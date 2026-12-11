@@ -1617,7 +1617,10 @@ class OwnershipAnalyzer:
         elif isinstance(node, ReturnStmt):
             if self._raw_expression_carries_parameter(node.value, name):
                 return False
-        elif isinstance(node, (LambdaExpr, NewExpr, SpawnExpr)):
+        elif isinstance(node, (LambdaExpr, SpawnExpr)):
+            # A nested scope that does not name the parameter cannot use it.
+            return not self.raw_expression_mentions_parameter(node, name)
+        elif isinstance(node, NewExpr):
             if self.raw_expression_mentions_parameter(node, name):
                 return False
         elif isinstance(node, UnaryExpr) and node.op in {"++", "--"}:

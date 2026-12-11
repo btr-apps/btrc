@@ -324,32 +324,14 @@ class BorrowValidator {
 		return "";
 	}
 
+	/* Every variable a body declares, at any depth (a for-loop initializer,
+	 * a switch case, a lambda body), as btrcpy's raw_local_names collects. */
 	public void rawCollectLocalNames(Node? node, Map<string, bool> names) {
 		if (node == null) { return; }
-		if (node.kind == NK_BLOCK) {
-			int index = 0;
-			while (index < node.statements().length) {
-				self.rawCollectLocalNames(node.statements().get(index), names);
-				index = index + 1;
-			}
-			return;
-		}
-		if (node.kind == NK_VAR_DECL_STMT) {
-			names.put(node.name, true);
-		} else if (node.kind == NK_IF_STMT) {
-			self.rawCollectLocalNames(node.thenBlock, names);
-			self.rawCollectLocalNames(node.elseBlock, names);
-		} else if (node.kind == NK_ELSE_BLOCK) {
-			self.rawCollectLocalNames(node.bodyNode, names);
-		} else if (node.kind == NK_ELSE_IF) {
-			self.rawCollectLocalNames(node.ifStmt, names);
-		} else if (node.kind == NK_WHILE_STMT || node.kind == NK_DO_WHILE_STMT || node.kind == NK_C_FOR_STMT || node.kind == NK_FOR_IN_STMT || node.kind == NK_PARALLEL_FOR_STMT) {
-			self.rawCollectLocalNames(node.bodyNode, names);
-		} else if (node.kind == NK_TRY_CATCH_STMT) {
-			self.rawCollectLocalNames(node.tryBlock, names);
-			self.rawCollectLocalNames(node.catchBlock, names);
-			self.rawCollectLocalNames(node.finallyBlock, names);
-		}
+		if (node.kind == NK_VAR_DECL_STMT) { names.put(node.name, true); }
+		Vector<Node> children = [];
+		AstStructure.children(node, children);
+		for child in children { self.rawCollectLocalNames(child, names); }
 	}
 
 	public bool rawExpressionMentionsParam(Node? expression, string name) {
@@ -494,15 +476,18 @@ class BorrowValidator {
 		Node? target = null;
 		bool unresolved = false;
 		if (callee != null && callee.kind == NK_IDENTIFIER) {
-			if (locals.has(callee.name)) { return false; }
-			if (self.ownership.hostedCallUsesOwnedSymbol(callee.name, vars)) {
-				unresolved = true;
-			} else if (self.state.analyzed.funcTable.has(callee.name)) {
-				Node concreteTarget = self.state.analyzed.funcTable.get(callee.name);
-				target = concreteTarget;
-				unresolved = concreteTarget.bodyNode == null;
-			} else {
-				unresolved = true;
+			/* A local callable value has no provable target, so the call is
+			 * safe only while no argument carries the parameter. */
+			if (!locals.has(callee.name)) {
+				if (self.ownership.hostedCallUsesOwnedSymbol(callee.name, vars)) {
+					unresolved = true;
+				} else if (self.state.analyzed.funcTable.has(callee.name)) {
+					Node concreteTarget = self.state.analyzed.funcTable.get(callee.name);
+					target = concreteTarget;
+					unresolved = concreteTarget.bodyNode == null;
+				} else {
+					unresolved = true;
+				}
 			}
 		} else if (callee != null && callee.kind == NK_FIELD_ACCESS_EXPR && callee.obj != null && callee.obj.kind == NK_SELF_EXPR && owner != "") {
 			target = self.state.analyzed.classMethod(owner, callee.field);
@@ -527,110 +512,25 @@ class BorrowValidator {
 		return true;
 	}
 
-	public bool rawParamExprSafe(Node? expression, string parameterName, string owner, Map<string, bool> locals, Map<string, Node> vars) {
-		if (expression == null) { return true; }
-		if (expression.kind == NK_ASSIGN_EXPR && (self.rawExpressionMentionsParam(expression.target, parameterName) || self.rawExpressionCarriesParam(expression.valueNode, parameterName, vars))) { return false; }
-		if (expression.kind == NK_UNARY_EXPR && (expression.op == "++" || expression.op == "--") && self.rawExpressionMentionsParam(expression.operand, parameterName)) { return false; }
-		if (expression.kind == NK_CALL_EXPR && !self.rawParamCallSafe(expression, parameterName, owner, locals, vars)) {
-			return false;
-		}
-		if ((expression.kind == NK_LIST_LITERAL || expression.kind == NK_BRACE_INITIALIZER || expression.kind == NK_TUPLE_LITERAL || expression.kind == NK_MAP_LITERAL || expression.kind == NK_LAMBDA_EXPR || expression.kind == NK_SPAWN_EXPR || expression.kind == NK_NEW_EXPR) && self.rawExpressionMentionsParam(expression, parameterName)) { return false; }
-		if (expression.kind == NK_BINARY_EXPR) {
-			return self.rawParamExprSafe(expression.left, parameterName, owner, locals, vars) && self.rawParamExprSafe(expression.right, parameterName, owner, locals, vars);
-		}
-		if (expression.kind == NK_UNARY_EXPR) {
-			return self.rawParamExprSafe(expression.operand, parameterName, owner, locals, vars);
-		}
-		if (expression.kind == NK_CAST_EXPR) {
-			return self.rawParamExprSafe(expression.expr, parameterName, owner, locals, vars);
-		}
-		if (expression.kind == NK_COMMA_EXPR) {
-			for element in expression.elements() {
-				if (!self.rawParamExprSafe(element, parameterName, owner, locals, vars)) { return false; }
-			}
-			return true;
-		}
-		if (expression.kind == NK_CALL_EXPR || expression.kind == NK_NEW_EXPR) {
-			int index = 0;
-			while (index < expression.args().length) {
-				if (!self.rawParamExprSafe(expression.args().get(index), parameterName, owner, locals, vars)) { return false; }
-				index = index + 1;
-			}
-		}
-		return true;
-	}
-
-	public bool rawParamStmtSafe(Node statement, string parameterName, string owner, Map<string, bool> locals, Map<string, Node> vars) {
-		if (statement.kind == NK_VAR_DECL_STMT) {
-			if (self.rawExpressionCarriesParam(statement.initializer, parameterName, vars)) { return false; }
-			return self.rawParamExprSafe(statement.initializer, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_RETURN_STMT) {
-			if (self.rawExpressionCarriesParam(statement.valueNode, parameterName, vars)) { return false; }
-			return self.rawParamExprSafe(statement.valueNode, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_EXPR_STMT) {
-			return self.rawParamExprSafe(statement.expr, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_IF_STMT) {
-			return self.rawParamExprSafe(statement.condition, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.thenBlock, parameterName, owner, locals, vars) && (statement.elseBlock == null || self.rawParamStmtSafe(statement.elseBlock, parameterName, owner, locals, vars));
-		}
-		if (statement.kind == NK_ELSE_BLOCK) {
-			return self.rawParamBlockSafe(statement.bodyNode, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_ELSE_IF) {
-			return self.rawParamStmtSafe(statement.ifStmt, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_WHILE_STMT || statement.kind == NK_DO_WHILE_STMT) {
-			return self.rawParamExprSafe(statement.condition, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.bodyNode, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_FOR_IN_STMT || statement.kind == NK_PARALLEL_FOR_STMT) {
-			return self.rawParamExprSafe(statement.iterable, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.bodyNode, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_C_FOR_STMT) {
-			bool initSafe = true;
-			if (statement.init != null) {
-				if (statement.init.kind == NK_FOR_INIT_VAR) {
-					for declaration in statement.init.declarations() {
-						if (!self.rawParamStmtSafe(declaration, parameterName, owner, locals, vars)) { initSafe = false; }
-					}
-				} else {
-					initSafe = self.rawParamExprSafe(statement.init.expression, parameterName, owner, locals, vars);
-				}
-			}
-			return initSafe && self.rawParamExprSafe(statement.condition, parameterName, owner, locals, vars) && self.rawParamExprSafe(statement.update, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.bodyNode, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_SWITCH_STMT) {
-			if (!self.rawParamExprSafe(statement.valueNode, parameterName, owner, locals, vars)) { return false; }
-			int caseIndex = 0;
-			while (caseIndex < statement.cases().length) {
-				Node caseClause = statement.cases().get(caseIndex);
-				if (!self.rawParamExprSafe(caseClause.valueNode, parameterName, owner, locals, vars)) { return false; }
-				int bodyIndex = 0;
-				while (bodyIndex < caseClause.bodyNodeList().length) {
-					if (!self.rawParamStmtSafe(caseClause.bodyNodeList().get(bodyIndex), parameterName, owner, locals, vars)) { return false; }
-					bodyIndex = bodyIndex + 1;
-				}
-				caseIndex = caseIndex + 1;
-			}
-			return true;
-		}
-		if (statement.kind == NK_TRY_CATCH_STMT) {
-			return self.rawParamBlockSafe(statement.tryBlock, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.catchBlock, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.finallyBlock, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_DELETE_STMT || statement.kind == NK_RELEASE_STMT || statement.kind == NK_KEEP_STMT || statement.kind == NK_THROW_STMT) {
-			if (self.rawExpressionMentionsParam(statement.expr, parameterName)) { return false; }
-			return self.rawParamExprSafe(statement.expr, parameterName, owner, locals, vars);
-		}
-		return true;
-	}
-
-	public bool rawParamBlockSafe(Node? block, string parameterName, string owner, Map<string, bool> locals, Map<string, Node> vars) {
-		if (block == null) { return false; }
-		int index = 0;
-		while (index < block.statements().length) {
-			if (!self.rawParamStmtSafe(block.statements().get(index), parameterName, owner, locals, vars)) { return false; }
-			index = index + 1;
+	/* Whether `node` keeps the raw parameter a read-only borrow: a rule for
+	 * each kind that can let the value escape, then every structural child,
+	 * as btrcpy's generic walk does. A lambda or spawn that does not name the
+	 * parameter is a separate scope, so the walk stops there. */
+	public bool rawParamNodeSafe(Node? node, string parameterName, string owner, Map<string, bool> locals, Map<string, Node> vars) {
+		if (node == null) { return true; }
+		int kind = node.kind;
+		if (kind == NK_VAR_DECL_STMT && self.rawExpressionCarriesParam(node.initializer, parameterName, vars)) { return false; }
+		if (kind == NK_RETURN_STMT && self.rawExpressionCarriesParam(node.valueNode, parameterName, vars)) { return false; }
+		if (kind == NK_ASSIGN_EXPR && (self.rawExpressionMentionsParam(node.target, parameterName) || self.rawExpressionCarriesParam(node.valueNode, parameterName, vars))) { return false; }
+		if (kind == NK_UNARY_EXPR && (node.op == "++" || node.op == "--") && self.rawExpressionMentionsParam(node.operand, parameterName)) { return false; }
+		if ((kind == NK_DELETE_STMT || kind == NK_RELEASE_STMT || kind == NK_KEEP_STMT || kind == NK_THROW_STMT) && self.rawExpressionMentionsParam(node.expr, parameterName)) { return false; }
+		if (kind == NK_LAMBDA_EXPR || kind == NK_SPAWN_EXPR) { return !self.rawExpressionMentionsParam(node, parameterName); }
+		if (kind == NK_NEW_EXPR && self.rawExpressionMentionsParam(node, parameterName)) { return false; }
+		if (kind == NK_CALL_EXPR && !self.rawParamCallSafe(node, parameterName, owner, locals, vars)) { return false; }
+		Vector<Node> children = [];
+		AstStructure.children(node, children);
+		for child in children {
+			if (!self.rawParamNodeSafe(child, parameterName, owner, locals, vars)) { return false; }
 		}
 		return true;
 	}
@@ -657,7 +557,7 @@ class BorrowValidator {
 		self.rawCollectLocalNames(declaration.bodyNode, locals);
 		Node? previousCallable = self.state.callable;
 		self.state.callable = declaration;
-		bool safe = self.rawParamBlockSafe(declaration.bodyNode, declaration.params().get(parameterIndex).name, self.rawBorrowOwner(declaration), locals, vars);
+		bool safe = self.rawParamNodeSafe(declaration.bodyNode, declaration.params().get(parameterIndex).name, self.rawBorrowOwner(declaration), locals, vars);
 		self.state.callable = previousCallable;
 		self.state.rawBorrowVisiting.remove(key);
 		self.state.rawBorrowEffectKnown.put(key, true);

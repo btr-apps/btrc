@@ -212,7 +212,7 @@ or adjacent string.
   effects (an assignment recording or clearing a non-null fact) apply per
   operand, in order. In btrcc the comma is handled by the
   type resolver, the expression validator, the raw-parameter safety walk
-  (`Borrows.rawParamExprSafe`) and the method-generic and generic-instance
+  (`Borrows.rawParamNodeSafe`) and the method-generic and generic-instance
   collectors; the value-origin and ownership classifiers never see one,
   because a `CommaExpr` is only ever the discarded root of a header.
 - **Lowering.** Both compilers lower it to `IRCommaExpr`, each operand exactly
