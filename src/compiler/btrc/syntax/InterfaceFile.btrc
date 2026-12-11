@@ -1,0 +1,97 @@
+/* The interface file of one import group (docs/design/modular-compilation.md,
+ * section 4). Version 1 holds the group's declarations as parsed, with
+ * non-template callable bodies elided to the summary today's validation
+ * interface renders. btrcpy writes the same bytes
+ * (syntax/ast/interface_file.py).
+ *
+ * Layout: "BTRI", varint version, varint section count, then per section a
+ * varint kind, varint offset and varint length (offsets count from the end
+ * of the table) and its SHA-256 as 64 hex digits; then the sections.
+ * Sections: 1 strings, 2 names, 3 declarations, 4 positions. Names is a
+ * varint count and per declaration, ordered by (kind, name, ordinal): kind,
+ * name's string index, ordinal, node offset, node length, position offset. */
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Crypto.Hash.SHA256;
+
+import ../generated/ast/Codec.btrc;
+import ../generated/ast/Node.btrc;
+import ./AstBinary.btrc;
+import ./Identity.btrc;
+
+class InterfaceFileEntry {
+	public int kind;
+	public string name;
+	public int ordinal;
+	public int nodeOffset;
+	public int nodeLength;
+	public int positionOffset;
+
+	public InterfaceFileEntry(int kind, string name, int ordinal, int nodeOffset, int nodeLength, int positionOffset) {
+		self.kind = kind;
+		self.name = name;
+		self.ordinal = ordinal;
+		self.nodeOffset = nodeOffset;
+		self.nodeLength = nodeLength;
+		self.positionOffset = positionOffset;
+	}
+
+	/// Whether this entry sorts before `other`: by kind, then name bytes, then ordinal.
+	public bool precedes(InterfaceFileEntry other) {
+		if (self.kind != other.kind) { return self.kind < other.kind; }
+		int order = strcmp(self.name, other.name);
+		if (order != 0) { return order < 0; }
+		return self.ordinal < other.ordinal;
+	}
+}
+
+class InterfaceFile {
+	class int version() { return 1; }
+
+	/// The interface file of `declarations`, with bodies summarized by `summary`.
+	class Bytes write(Vector<Node> declarations, IAstInterfaceSummary summary) {
+		AstBinaryWriter writer = AstBinaryWriter(summary);
+		Vector<InterfaceFileEntry> entries = [];
+		Map<string, int> ordinals = {};
+		for declaration in declarations {
+			int nodeOffset = writer.nodes.length;
+			int positionOffset = writer.positions.length;
+			AstBinaryCodec.encode(writer, declaration);
+			string name = AstBinaryCodec.declarationName(declaration);
+			string ordinalKey = f"{(int)declaration.kind}:{name}";
+			int ordinal = ordinals.has(ordinalKey) ? ordinals.get(ordinalKey) : 0;
+			ordinals.put(ordinalKey, ordinal + 1);
+			entries.push(InterfaceFileEntry((int)declaration.kind, name, ordinal, nodeOffset, writer.nodes.length - nodeOffset, positionOffset));
+		}
+		entries.sortBy((InterfaceFileEntry left, InterfaceFileEntry right) => left.precedes(right));
+		Bytes names = Bytes();
+		AstBinaryWriter.appendVarint(names, (unsigned long long)entries.length);
+		for entry in entries {
+			AstBinaryWriter.appendVarint(names, (unsigned long long)entry.kind);
+			AstBinaryWriter.appendVarint(names, (unsigned long long)writer.stringIndex(entry.name));
+			AstBinaryWriter.appendVarint(names, (unsigned long long)entry.ordinal);
+			AstBinaryWriter.appendVarint(names, (unsigned long long)entry.nodeOffset);
+			AstBinaryWriter.appendVarint(names, (unsigned long long)entry.nodeLength);
+			AstBinaryWriter.appendVarint(names, (unsigned long long)entry.positionOffset);
+		}
+		Vector<Bytes> sections = [writer.stringTable(), names, writer.nodes, writer.positions];
+		Bytes out = Bytes();
+		out.appendRaw("BTRI", 4);
+		AstBinaryWriter.appendVarint(out, (unsigned long long)InterfaceFile.version());
+		AstBinaryWriter.appendVarint(out, (unsigned long long)sections.length);
+		int offset = 0;
+		for (int index = 0; index < sections.length; index++) {
+			Bytes section = sections.get(index);
+			AstBinaryWriter.appendVarint(out, (unsigned long long)(index + 1));
+			AstBinaryWriter.appendVarint(out, (unsigned long long)offset);
+			AstBinaryWriter.appendVarint(out, (unsigned long long)section.length);
+			string digest = SHA256.digestBytes(section);
+			out.appendRaw(digest, digest.length);
+			offset += section.length;
+		}
+		for section in sections { out.appendBytes(section); }
+		return out;
+	}
+}

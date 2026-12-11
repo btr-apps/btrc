@@ -1923,4 +1923,33 @@ class AstBinaryCodec {
 		}
 		return node;
 	}
+
+	/// The name an interface index files `node` under: its `name` field, or "".
+	class string declarationName(Node node) {
+		switch (node.kind) {
+			case 4: { return node.name; }
+			case 5: { return node.name; }
+			case 6: { return node.name; }
+			case 7: { return node.name; }
+			case 8: { return node.name; }
+			case 9: { return node.name; }
+			case 11: { return node.name; }
+			case 12: { return node.name; }
+			case 20: { return node.name; }
+			case 21: { return node.name; }
+			case 22: { return node.name; }
+			case 23: { return node.name; }
+			case 24: { return node.name; }
+			case 25: { return node.name; }
+			case 26: { return node.name; }
+			case 27: { return node.name; }
+			case 28: { return node.name; }
+			case 31: { return node.name; }
+			case 48: { return node.name; }
+			case 49: { return node.name; }
+			case 61: { return node.name; }
+			case 92: { return node.name; }
+			default: { return ""; }
+		}
+	}
 }

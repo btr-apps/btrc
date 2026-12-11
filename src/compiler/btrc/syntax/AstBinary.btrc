@@ -11,13 +11,8 @@ import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 
 import ../generated/ast/Node.btrc;
+import ./Identity.btrc;
 import ./Literals.btrc;
-
-/// Decides which callable bodies an encoded stream leaves out, and what it records instead.
-interface IAstBodyElision {
-	/// The marker recorded for `callable`'s elided body, such as "defined consumed=0".
-	string callableBody(Node callable);
-}
 
 /// Maps a stored line number to the one a stream records (for example file-relative).
 interface IAstLineMap {
@@ -30,13 +25,13 @@ class AstBinaryWriter {
 	public Bytes nodes = Bytes();
 	public Bytes positions = Bytes();
 	private Vector<string> strings = [];
-	private Map<string, int> stringIndex = {};
-	private IAstBodyElision? elision = null;
+	private Map<string, int> stringIndexes = {};
+	private IAstInterfaceSummary? elision = null;
 	private IAstLineMap? lines = null;
 	private int templateDepth = 0;
 
 	/// Creates a writer; with `elision`, non-template callable bodies are left out.
-	public AstBinaryWriter(IAstBodyElision? elision = null, IAstLineMap? lines = null) {
+	public AstBinaryWriter(IAstInterfaceSummary? elision = null, IAstLineMap? lines = null) {
 		self.elision = elision;
 		self.lines = lines;
 	}
@@ -57,27 +52,28 @@ class AstBinaryWriter {
 	/// Appends a signed value, zigzag-encoded.
 	public void zigzag(long long value) { self.varint(AstBinaryWriter.zigzagOf(value)); }
 
-	private int intern(string value) {
-		if (self.stringIndex.has(value)) { return self.stringIndex.get(value); }
+	/// The string table index of `value`, adding it when new.
+	public int stringIndex(string value) {
+		if (self.stringIndexes.has(value)) { return self.stringIndexes.get(value); }
 		int index = self.strings.length;
 		self.strings.push(value);
-		self.stringIndex.put(value, index);
+		self.stringIndexes.put(value, index);
 		return index;
 	}
 
 	/// Appends a string by its table index.
-	public void str(string value) { self.varint((unsigned long long)self.intern(value)); }
+	public void str(string value) { self.varint((unsigned long long)self.stringIndex(value)); }
 
 	/// Appends an optional string: 0 when null, else its index plus one.
 	public void optStr(string? value) {
 		if (value == null) { self.varint(0ULL); return; }
-		self.varint((unsigned long long)self.intern((string)value) + 1ULL);
+		self.varint((unsigned long long)self.stringIndex((string)value) + 1ULL);
 	}
 
 	/// Appends an optional string held as "" when absent.
 	public void optStrEmpty(string value) {
 		if (value.isEmpty()) { self.varint(0ULL); return; }
-		self.varint((unsigned long long)self.intern(value) + 1ULL);
+		self.varint((unsigned long long)self.stringIndex(value) + 1ULL);
 	}
 
 	/// Appends a count, then each string's index.

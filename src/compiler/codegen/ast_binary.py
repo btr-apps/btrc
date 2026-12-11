@@ -237,6 +237,28 @@ class AstBinaryCodecGenerator:
                 "        }",
                 "        return node;",
                 "    }",
+                "",
+                '    /// The name an interface index files `node` under: its `name` field, or "".',
+                "    class string declarationName(Node node) {",
+                "        switch (node.kind) {",
+            )
+        )
+        for _name, tag, fields in self._constructors:
+            named = next(
+                (
+                    field
+                    for field in fields
+                    if field.name == "name" and field.kind == "str"
+                ),
+                None,
+            )
+            if named is not None:
+                out.append(f"            case {tag}: {{ return {self._read(named)}; }}")
+        out.extend(
+            (
+                '            default: { return ""; }',
+                "        }",
+                "    }",
                 "}",
             )
         )

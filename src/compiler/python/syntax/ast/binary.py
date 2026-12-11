@@ -54,6 +54,10 @@ class AstBinaryWriter:
         self._line_map = line_map
         self._template_depth = 0
 
+    def string_index(self, value: str) -> int:
+        """The string table index of ``value``, adding it when new."""
+        return self._intern(value)
+
     def _intern(self, value: str) -> int:
         index = self._index.get(value)
         if index is None:

@@ -18,7 +18,7 @@ import ../../../../src/compiler/btrc/parser/Parser.btrc;
 import ../../../../src/compiler/btrc/syntax/AstBinary.btrc;
 import ../../../../src/compiler/btrc/syntax/Grammar.btrc;
 
-class FixtureElision implements IAstBodyElision {
+class FixtureElision implements IAstInterfaceSummary {
 	public FixtureElision() {}
 
 	public string callableBody(Node callable) { return "defined"; }

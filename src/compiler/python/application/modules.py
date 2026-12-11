@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import copy
 import gc
@@ -37,6 +38,7 @@ from ..ir.verifier import IRVerifier
 from ..runtime.catalog import RuntimeHelperCatalog
 from ..syntax.ast.codec import AstCanonicalRenderer
 from ..syntax.ast.generated import ClassDecl, FunctionDecl, MethodDecl, VarDeclStmt
+from ..syntax.ast.interface_file import InterfaceFile
 from .results import CompilerOptions
 
 # The unit that defines every runtime helper of a module-unit program; a
@@ -990,6 +992,15 @@ class ProgramInterface:
             cached[group] = digest
             headers[group] = header
             store.store_module_unit(keys[group], "validation-interface-v3", header, input_path)
+            # Stage M0 writes the group's interface file; nothing reads it yet. The
+            # module store holds text, so the bytes are stored as base64.
+            interface = InterfaceFile.write(items, self.callable_body)
+            store.store_module_unit(
+                self.cache_key(context, "bti:" + group, sources[group]),
+                "interface-file-v1",
+                base64.b64encode(interface).decode("ascii"),
+                input_path,
+            )
         for owner, items in owned_natives.items():
             group_natives[owner] = self.digest(items)
             if owner in native_keys:

@@ -2,12 +2,14 @@
 
 import Library.System.Concurrency.WorkerPools;
 import Library.System.Platform;
+import Library.Core.Bytes.Base64;
 import Library.Core.Text.Strings;
 
 import ../frontend/Models.btrc;
 import ../frontend/Packages.btrc;
 import ../frontend/SourceIo.btrc;
 import ../frontend/Timing.btrc;
+import ../syntax/InterfaceFile.btrc;
 import ../syntax/Literals.btrc;
 import ../ir/gpu/Shaders.btrc;
 import ../ir/Stage.btrc;
@@ -3870,6 +3872,7 @@ class ModuleUnitInterfaces {
 		var renderer = AstCanonicalRenderer.interfaceRenderer(ModuleUnitInterfaceSummary());
 		Map<string, StringBuilder> rendered = {};
 		Map<string, StringBuilder> renderedDigests = {};
+		Map<string, Vector<Node>> renderedDeclarations = {};
 		Map<string, string> cached = {};
 		if (store != null) {
 			for group in sources.keys() {
@@ -3930,7 +3933,10 @@ class ModuleUnitInterfaces {
 					header.append(ModuleUnitInterfaces.headerPrefix());
 					rendered.put(group, header);
 					renderedDigests.put(group, StringBuilder());
+					Vector<Node> members = [];
+					renderedDeclarations.put(group, members);
 				}
+				renderedDeclarations.get(group).push(declaration);
 				string text = renderer.render(declaration);
 				rendered.get(group).append(Strings.fromInt(text.length) + ":" + text);
 				renderedDigests.get(group).append(BtrccFastDigest.digest(text));
@@ -3941,7 +3947,13 @@ class ModuleUnitInterfaces {
 			string digest = BtrccFastDigest.digest(renderedDigests.get(group).toString());
 			cached.put(group, digest);
 			self.groupHeaders.put(group, header);
-			if (store != null) { store.storeModuleUnit(ModuleUnitInterfaces.cacheKey(context, group, sources.get(group)), BtrccModuleUnitPayload("validation-interface-v3", header)); }
+			if (store != null) {
+				store.storeModuleUnit(ModuleUnitInterfaces.cacheKey(context, group, sources.get(group)), BtrccModuleUnitPayload("validation-interface-v3", header));
+				/* Stage M0 writes the group's interface file; nothing reads it yet. The
+				 * module store holds text, so the bytes are stored as base64. */
+				Bytes file = InterfaceFile.write(renderedDeclarations.get(group), ModuleUnitInterfaceSummary());
+				store.storeModuleUnit(ModuleUnitInterfaces.cacheKey(context, "bti:" + group, sources.get(group)), BtrccModuleUnitPayload("interface-file-v1", Base64.encode(file)));
+			}
 		}
 		self.unownedNativesDigest = BtrccFastDigest.digest(unownedNatives.toString());
 		for owner in groupNatives.keys() {
