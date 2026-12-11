@@ -4622,9 +4622,20 @@ class _DirectRecords:
             ".mm": "objective-c++",
         }
     )
-    # Coarse file system clocks (a Linux tick, a FAT second) may stamp a
-    # change made just after the build started with an earlier time.
+    # A file system may stamp a change made just after the build started with
+    # an earlier time. A stamp in whole seconds comes from one that keeps no
+    # finer time (FAT keeps two seconds, HFS+ and ext3 one) and may be that
+    # far behind; a finer stamp trails the clock by at most a scheduler tick,
+    # or exFAT's 10 ms.
     SLACK_NS = 2_000_000_000
+    FINE_SLACK_NS = 100_000_000
+
+    @classmethod
+    def may_postdate(cls, stamp_ns: int, started_ns: int) -> bool:
+        """Whether a file system time stamp may record a change made at or
+        after `started_ns`."""
+        slack = cls.SLACK_NS if stamp_ns % 1_000_000_000 == 0 else cls.FINE_SLACK_NS
+        return stamp_ns >= started_ns - slack
 
     def __init__(self, directory: Path, target: str, digest: Callable[[Path], str]) -> None:
         self.directory = directory
@@ -4957,7 +4968,7 @@ class _DirectRecords:
         if known is not None:
             return known
         try:
-            fresh = os.stat(directory).st_mtime_ns >= self.started_ns - self.SLACK_NS
+            fresh = self.may_postdate(os.stat(directory).st_mtime_ns, self.started_ns)
         except OSError:
             fresh = True
         with self._lock:
@@ -5495,11 +5506,17 @@ class _ObjectCache:
             pass
         return result
 
-    # A file changed this close before an observed compile began may have
-    # changed after it (coarse file system clocks, as for direct records).
-    OBSERVED_SLACK_NS = _DirectRecords.SLACK_NS
+    # A file stamped this close before an observed compile began may have
+    # changed after it (_DirectRecords.may_postdate). A number replaces that
+    # rule with a fixed slack, for tests that write files just before building.
+    OBSERVED_SLACK_NS: int | None = None
     OBSERVED_FLAGS = ("-MD", "-MF", "{depfile}", "-MT", "btrc-object", "-Xclang", "-header-include-file")
     OBSERVED_FLAGS += ("-Xclang", "{headers}", "-Xclang", "-fshow-skipped-includes")
+
+    def _may_postdate(self, stamp_ns: int, started_ns: int) -> bool:
+        if self.OBSERVED_SLACK_NS is None:
+            return _DirectRecords.may_postdate(stamp_ns, started_ns)
+        return stamp_ns >= started_ns - self.OBSERVED_SLACK_NS
 
     def observable(self, command: list[str]) -> bool:
         """Whether `command` can report the files it reads as it compiles:
@@ -5556,7 +5573,7 @@ class _ObjectCache:
                         return None, "inputs-changed"
                 else:
                     status = path.stat()
-                    if max(status.st_mtime_ns, status.st_ctime_ns) >= started_ns - self.OBSERVED_SLACK_NS:
+                    if any(self._may_postdate(stamp, started_ns) for stamp in (status.st_mtime_ns, status.st_ctime_ns)):
                         return None, "inputs-changed"
                 rows.append({"path": str(path), "sha256": self._cached_file_digest(path)})
             tool = Path(command[0])
