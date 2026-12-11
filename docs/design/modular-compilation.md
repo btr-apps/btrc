@@ -1,6 +1,7 @@
 # Design: modular compilation with interfaces
 
-Status: **proposed (December 11), for owner review before implementation**.
+Status: **approved (December 11)**, with decisions R1 to R4 settled in
+section 14. Stage M0 is in progress.
 
 This design replaces Stage B record-and-replay. It supersedes sections 5 to 9
 of [`stage-b-reuse-keys.md`](stage-b-reuse-keys.md) (the consulted-fact keys,
@@ -458,6 +459,28 @@ both today. Expectations to check against:
   bounds it. M0 measures that chain on btrdaw-ui.
 
 ## 14. Decisions for the owner
+
+Decided December 11:
+
+- **R1:** greatest fixed point per call-graph SCC.
+- **R2:** `@noreturn` declared on the method; every override is checked to
+  diverge.
+- **R3:** as proposed.
+- **R4:** effects declared on base and interface methods; every override and
+  implementation is checked against them.
+
+R2 and R4 land in stage M1 with their migration in the same stage:
+
+- A program that relied on the old inference gets a diagnostic that names the
+  method and the exact annotation to add (for example "add `@noreturn` to
+  `Base.fail`", or "declare `@ui` on `Panel.draw`, which `MainPanel.draw`
+  requires").
+- Every site in the stdlib, the compilers and the test corpus is fixed in
+  that stage.
+- Application repositories that need the same annotations are listed in the
+  stage report and are not edited.
+
+The table below is the proposal as reviewed.
 
 | Flag | Rule today | Proposal | Effect of saying no |
 | --- | --- | --- | --- |
