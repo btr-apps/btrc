@@ -6677,3 +6677,20 @@ Linux host's own btrcc (`cli/LinuxMain.btrc`) digests artifacts through it.
 Six interleaved leaf edits on the PC at load 4 to 5: 8.29 s median before,
 7.56 s after, with user time 6.7 s before and 6.0 s after in every pair.
 Clean output is byte-identical.
+
+### Canonical shared-declaration order (G12)
+
+G12 (`stage-b-reuse-keys.md`) changes what a unit emits, not how fast it is
+emitted. Before and after, on the PC: btrcc built from `cli/BtrccMain.btrc`
+(portable SHA-256) with gcc -O2, btrdaw-ui, each compiler with its own cache,
+since the two key shared declarations differently.
+
+- Six interleaved leaf edits at `--jobs 4`, load 6 to 11: median 8.49 s
+  before and 8.57 s after, user time 6.8 to 7.1 s before and 6.9 to 7.4 s
+  after. Each edit relowered 1 group and reused 448.
+- Cold builds of btrdaw-bench at 8 workers, load 6.1 to 6.7: btrcc 16.6 and
+  16.2 s before, 16.2 and 16.0 s after; the whole build 36.0 to 36.4 s.
+- Clean output: 23 of the 470 C files change, each only in the order of the
+  extern globals it pulls in, and the link plan changes only those units'
+  digests. After the six edits, each compiler's incremental output and link
+  plan equal its own clean build.
