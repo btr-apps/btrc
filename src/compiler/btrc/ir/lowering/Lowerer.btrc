@@ -186,7 +186,7 @@ class IRLowerer {
 				for argument in methodPlan.instance.classArgs { instantiatedTypes.push(argument); }
 				for argument in methodPlan.instance.methodArgs { instantiatedTypes.push(argument); }
 			}
-			self.context.reachability = StdlibReachability(program.declarations(), stdlibKeys, instantiated, instantiatedTypes);
+			self.context.reachability = StdlibReachability(program.declarations(), stdlibKeys, instantiated, instantiatedTypes, self.analyzed.stdlibMentions);
 		}
 		if (self.analyzed.unreachedStdlibBodies.length > 0) {
 			StdlibReachability? reachability = self.context.reachability;

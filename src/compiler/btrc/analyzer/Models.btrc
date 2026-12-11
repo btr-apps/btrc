@@ -276,6 +276,9 @@ class Analyzed {
 	public Map<Node, bool> unreachedStdlibBodies = {};
 	public Map<Node, bool> unreachedStdlibDeclarations = {};
 	public Map<string, bool> callableOwnerDemands = {};
+	/* Names each node mentions, shared by every stdlib reachability closure of
+	 * the compile; the AST they describe does not change after parsing. */
+	public Map<Node, Vector<string>> stdlibMentions = {};
 
 	public bool bodyReached(Node? body) { return body == null || !self.unreachedStdlibBodies.has(body); }
 

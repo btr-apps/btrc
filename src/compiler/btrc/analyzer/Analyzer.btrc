@@ -226,7 +226,7 @@ class SemanticAnalyzer {
 			Node owner = Node(); owner.kind = NK_IDENTIFIER; owner.name = name;
 			arguments.push(owner);
 		}
-		StdlibReachability reachability = StdlibReachability(program.declarations(), keys, owners, arguments);
+		StdlibReachability reachability = StdlibReachability(program.declarations(), keys, owners, arguments, self.analysis.stdlibMentions);
 		Map<Node, bool> previous = self.analysis.unreachedStdlibBodies;
 		Map<Node, bool> previousDecls = self.analysis.unreachedStdlibDeclarations;
 		Map<Node, bool> proposed = reachability.unreachedBodies(program.declarations());
