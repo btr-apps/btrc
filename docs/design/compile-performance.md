@@ -6694,3 +6694,40 @@ since the two key shared declarations differently.
   extern globals it pulls in, and the link plan changes only those units'
   digests. After the six edits, each compiler's incremental output and link
   plan equal its own clean build.
+
+### Where a leaf edit's time goes (before Stage B step 2b)
+
+Medians of the six G12 leaf edits above (btrcc from `BtrccMain`, PC, load 6
+to 11). The timed phases sum to 8.24 s of an 8.57 s wall. Each edit relowered
+one group, and analysis already replayed 1,417 declarations' body-validation
+records.
+
+| Bucket | s | Largest phases |
+| --- | --- | --- |
+| analysis | 3.94 | see below |
+| unit keys and stored records | 1.09 | `u-record-load` 0.51, `u-record-parse` 0.50 |
+| lex and parse | 1.02 | `parse` 0.77, `lex` 0.25 |
+| declarations lowering session | 0.72 | `l-types` 0.28, `l-declarations` 0.15 |
+| native bindings | 0.53 | `n-bindings` 0.40 |
+| resolve and packages | 0.45 | `r-graph` 0.27 |
+| visibility | 0.31 | |
+
+Analysis, by what it does:
+
+- generic discovery and closure, whole program: 1.5 s (`c-instances` 0.48,
+  `g-upgrade` 0.32, `g-transitive` 0.27, `g-collect` 0.12,
+  `a-close-generics` 0.12, `c-declarations` 0.11);
+- realtime, UI-effect and verifiability checks and generated symbols
+  (`a-realtime`): 0.62 s;
+- body validation, already replaying records: 0.52 s;
+- loading the validation records (`a-records`): 0.39 s;
+- program-level validation (`v-program`, `v-inheritance` and the rest):
+  0.37 s;
+- registering the program's declarations (`a-register`): 0.31 s;
+- stdlib reachability: 0.12 s.
+
+Removing all of analysis would leave about 4.6 s. The rest is per-file or
+per-group work that a one-shot process redoes on every edit: parsing every
+file, the whole-program declarations lowering, native header reading and
+loading 448 stored records. Under 2 s without a daemon needs reuse of those
+too, not only Stage B's analysis reuse.
