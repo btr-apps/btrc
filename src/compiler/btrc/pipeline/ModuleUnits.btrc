@@ -506,6 +506,13 @@ class ModuleUnitDeclarations {
 	private Vector<bool> preprocIsNative = [];
 	private Vector<Vector<string>> preprocNativeNames = [];
 	private Map<string, Vector<int>> providers = {};
+	/* Each entry's name for the canonical order: the declaration's own name,
+	 * or the smallest name it provides. */
+	private Vector<string> sortNames = [];
+	/* The entries in canonical order (by kind, then name, then shared
+	 * position), and each entry's rank in it. */
+	private Vector<int> rankedEntries = [];
+	private Vector<int> canonicalRanks = [];
 	/* --gpu-metallib: the MSL compiler emission hands GpuShaderEmitters. */
 	public GpuMetallibCompiler? gpuMetallibCompiler = null;
 
@@ -524,7 +531,7 @@ class ModuleUnitDeclarations {
 				names.put(value.name, true);
 				ModuleUnitDeclarations.collectNode(value.value, refs);
 			}
-			self.addNames(1, index, names, refs);
+			self.addNames(1, index, names, refs, definition.name);
 			index++;
 		}
 		index = 0;
@@ -556,7 +563,7 @@ class ModuleUnitDeclarations {
 				if (variant.fields.length > 0) { names.put(tagged.name + "_" + variant.name + "_Data", true); }
 				for field in variant.fields { ModuleUnitDeclarations.collectField(field, refs); }
 			}
-			self.addNames(4, index, names, refs);
+			self.addNames(4, index, names, refs, tagged.name);
 			index++;
 		}
 		index = 0;
@@ -587,6 +594,45 @@ class ModuleUnitDeclarations {
 			}
 			index++;
 		}
+		self.rankEntries();
+	}
+
+	/* A unit takes its shared declarations, and its dependency digest reads
+	 * them, in canonical order: by kind, then name, then shared position.
+	 * What a unit emits then depends on the set it pulls in, not on the
+	 * program order other groups decide. Entries of one kind are contiguous. */
+	private void rankEntries() {
+		int start = 0;
+		while (start < self.kinds.length) {
+			int kind = self.kinds.get(start);
+			int end = start;
+			Vector<string> names = [];
+			Map<string, Vector<int>> byName = {};
+			while (end < self.kinds.length && self.kinds.get(end) == kind) {
+				string name = self.sortNames.get(end);
+				if (!byName.has(name)) {
+					names.push(name);
+					Vector<int> none = [];
+					byName.put(name, none);
+				}
+				byName.get(name).push(end);
+				end++;
+			}
+			names.sort();
+			for name in names { for entry in byName.get(name) { self.rankedEntries.push(entry); } }
+			start = end;
+		}
+		for (int entry = 0; entry < self.kinds.length; entry++) { self.canonicalRanks.push(0); }
+		for (int rank = 0; rank < self.rankedEntries.length; rank++) { self.canonicalRanks.set(self.rankedEntries.get(rank), rank); }
+	}
+
+	private Vector<int> canonicalOrder(Vector<int> entries) {
+		Vector<int> ranks = [];
+		for entry in entries { ranks.push(self.canonicalRanks.get(entry)); }
+		ranks.sort();
+		Vector<int> ordered = [];
+		for rank in ranks { ordered.push(self.rankedEntries.get(rank)); }
+		return ordered;
 	}
 
 	private void add(int kind, int position, string name, Map<string, bool>? refs, Map<string, bool>? unused) {
@@ -594,13 +640,20 @@ class ModuleUnitDeclarations {
 		names.put(name, true);
 		Map<string, bool> resolved = {};
 		if (refs != null) { resolved = refs; }
-		self.addNames(kind, position, names, resolved);
+		self.addNames(kind, position, names, resolved, name);
 	}
 
-	private void addNames(int kind, int position, Map<string, bool> names, Map<string, bool> refs) {
+	private void addNames(int kind, int position, Map<string, bool> names, Map<string, bool> refs, string name) {
 		int entry = self.kinds.length;
 		self.kinds.push(kind);
 		self.positions.push(position);
+		string sortName = name;
+		if (sortName.isEmpty()) {
+			for provided in names.keys() {
+				if (!provided.isEmpty() && (sortName.isEmpty() || Strings.lessThan(provided, sortName))) { sortName = provided; }
+			}
+		}
+		self.sortNames.push(sortName);
 		self.provides.push(names);
 		self.references.push(refs);
 		self.referenceLists.push(refs.keys());
@@ -809,7 +862,7 @@ class ModuleUnitDeclarations {
 			}
 		}
 		StringBuilder buf = StringBuilder();
-		buf.append("btrc-dep-digest-v2\n");
+		buf.append("btrc-dep-digest-v3\n");
 		for (int index = 0; index < self.preprocKeys.length; index++) {
 			if (self.preprocIsNative.get(index)) {
 				Vector<string> names = self.preprocNativeNames.get(index);
@@ -821,9 +874,9 @@ class ModuleUnitDeclarations {
 			}
 			buf.append(self.preprocKeys.get(index));
 		}
-		entries.sort();
+		Vector<int> ordered = self.canonicalOrder(entries);
 		buf.append("\n");
-		for (int index = 0; index < entries.length; index++) { buf.append(self.entryDigest(entries.get(index))); }
+		for (int index = 0; index < ordered.length; index++) { buf.append(self.entryDigest(ordered.get(index))); }
 		return BtrccFastDigest.digest(buf.toString());
 	}
 
@@ -915,9 +968,7 @@ class ModuleUnitDeclarations {
 				}
 			}
 		}
-		Vector<int> entries = included.keys();
-		entries.sort();
-		for entry in entries { self.appendEntry(unit, entry); }
+		for entry in self.canonicalOrder(included.keys()) { self.appendEntry(unit, entry); }
 		/* The unit already lowered the program's whole directive list in source
 		 * order. A runtime header the shared declarations need is added once;
 		 * only identical includes are deduplicated, and macros never are. */

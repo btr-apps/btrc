@@ -46,7 +46,11 @@ def _records(cache: Path) -> dict[Path, tuple[int, int]]:
     last written as: every store replaces the record with a new file."""
     records = {}
     for path in cache.glob("modules-v1/*/record.txt") if cache.exists() else ():
-        if not path.read_text().split("\n", 3)[3].startswith("btrc-module-unit-record\t"):
+        if (
+            not path.read_text()
+            .split("\n", 3)[3]
+            .startswith("btrc-module-unit-record\t")
+        ):
             continue
         written = path.stat()
         records[path] = (written.st_ino, written.st_mtime_ns)
@@ -94,12 +98,20 @@ def _build(
         timeout=_BUILD_TIMEOUT,
     )
     assert (completed.returncode == 0) == succeeds, completed.stderr
-    diagnostics = [line for line in completed.stderr.splitlines() if not line.startswith("btrcc ")]
+    diagnostics = [
+        line for line in completed.stderr.splitlines() if not line.startswith("btrcc ")
+    ]
     if "module-units=lowered:" in completed.stderr:
-        lowered = int(completed.stderr.split("module-units=lowered:", 1)[1].split(",", 1)[0])
+        lowered = int(
+            completed.stderr.split("module-units=lowered:", 1)[1].split(",", 1)[0]
+        )
     else:
         # btrcpy stores a record for each group it lowers.
-        lowered = sum(1 for path, written in _records(cache).items() if before.get(path) != written)
+        lowered = sum(
+            1
+            for path, written in _records(cache).items()
+            if before.get(path) != written
+        )
     units = {path.name: path.read_text() for path in sorted(output.glob("p*.c"))}
     return _Build(units, diagnostics, lowered)
 
@@ -126,7 +138,9 @@ def _incremental_matches_clean(
     output = root / "out"
     cold = _build(command, source, output, root / "cache", *extra)
     _edit(source, edits)
-    incremental = _build(command, source, output, root / "cache", *extra, environment=environment)
+    incremental = _build(
+        command, source, output, root / "cache", *extra, environment=environment
+    )
     clean = _build(command, source, output, root / "fresh-cache", *extra)
     assert incremental.diagnostics == clean.diagnostics
     assert incremental.units.keys() == clean.units.keys()
@@ -190,7 +204,11 @@ int main() {
 def test_gpu_kernel_body_edit_relowers_its_dispatcher(compiler: str, tmp_path, request):
     """SB-D1: editing a GPU kernel's body relowers its unit and stays byte-identical to a clean build."""
     _, incremental, _ = _incremental_matches_clean(
-        compiler, request, tmp_path, _GPU_PROGRAM, {"Kernel.btrc": ("a[i] * 2.0f", "a[i] * 3.0f")}
+        compiler,
+        request,
+        tmp_path,
+        _GPU_PROGRAM,
+        {"Kernel.btrc": ("a[i] * 2.0f", "a[i] * 3.0f")},
     )
     _lowered(incremental, 2)
 
@@ -232,15 +250,23 @@ int main() {
 }
 
 
-def test_inherited_destructor_body_edit_relowers_the_child(compiler: str, tmp_path, request):
+def test_inherited_destructor_body_edit_relowers_the_child(
+    compiler: str, tmp_path, request
+):
     """SB-D2: `Derived_destroy` carries `Base.__del__`'s body, lowered in Derived's unit."""
     _, incremental, _ = _incremental_matches_clean(
-        compiler, request, tmp_path, _DESTRUCTOR_PROGRAM, {"Base.btrc": ("freed + 1", "freed + 2")}
+        compiler,
+        request,
+        tmp_path,
+        _DESTRUCTOR_PROGRAM,
+        {"Base.btrc": ("freed + 1", "freed + 2")},
     )
     _lowered(incremental, 2)
 
 
-def test_debug_lines_above_an_inherited_destructor_relower_the_child(compiler: str, tmp_path, request):
+def test_debug_lines_above_an_inherited_destructor_relower_the_child(
+    compiler: str, tmp_path, request
+):
     """SB-D4: in a debug build, the inherited body carries Base's positions."""
     _, incremental, _ = _incremental_matches_clean(
         compiler,
@@ -285,7 +311,9 @@ int main() {
 }
 
 
-def test_debug_lines_above_a_default_argument_relower_its_callers(compiler: str, tmp_path, request):
+def test_debug_lines_above_a_default_argument_relower_its_callers(
+    compiler: str, tmp_path, request
+):
     """Default evaluators retain the callee's locations, including after cache reuse."""
     cold, incremental, clean = _incremental_matches_clean(
         compiler,
@@ -308,7 +336,9 @@ def test_debug_lines_above_a_default_argument_relower_its_callers(compiler: str,
                     if name:
                         file = name[1:-1]
                     continue
-                if value.startswith("static int __btrc_default_") and value.endswith(" {"):
+                if value.startswith("static int __btrc_default_") and value.endswith(
+                    " {"
+                ):
                     helper = value.split("(", 1)[0].split()[-1]
                 elif value == "}":
                     helper = ""
@@ -340,7 +370,9 @@ int main() {
 }
 
 
-def test_lines_above_a_line_default_relower_its_callers(compiler: str, tmp_path, request):
+def test_lines_above_a_line_default_relower_its_callers(
+    compiler: str, tmp_path, request
+):
     """A `__LINE__` default is frozen at the callee's position, even in a release build."""
     cold, incremental, clean = _incremental_matches_clean(
         compiler,
@@ -446,7 +478,9 @@ int use(int key) {{
 
 
 @pytest.mark.parametrize("form", sorted(_DIVERGENCE_PROGRAMS))
-def test_a_callee_that_starts_returning_replays_no_stale_warning(compiler: str, form: str, tmp_path, request):
+def test_a_callee_that_starts_returning_replays_no_stale_warning(
+    compiler: str, form: str, tmp_path, request
+):
     """SB-D5: "never returns" is a body fact; the caller's warnings depend on it."""
     cold, _, clean = _incremental_matches_clean(
         compiler,
@@ -457,7 +491,9 @@ def test_a_callee_that_starts_returning_replays_no_stale_warning(compiler: str, 
         "--warn-nullable",
     )
     assert not cold.diagnostics
-    assert any("Possibly-null value stored" in line for line in clean.diagnostics), clean.diagnostics
+    assert any("Possibly-null value stored" in line for line in clean.diagnostics), (
+        clean.diagnostics
+    )
 
 
 _DISPATCH_PROGRAM = {
@@ -505,7 +541,9 @@ int main() {
 }
 
 
-def test_verify_mode_accepts_a_record_whose_answers_moved(compiler: str, tmp_path, request):
+def test_verify_mode_accepts_a_record_whose_answers_moved(
+    compiler: str, tmp_path, request
+):
     """A record a replay would reject, because a "never returns" answer moved,
     is not a disagreement for BTRC_VERIFY_VALIDATION_RECORDS (btrcc; btrcpy
     keeps no analysis records)."""
@@ -518,7 +556,9 @@ def test_verify_mode_accepts_a_record_whose_answers_moved(compiler: str, tmp_pat
         "--warn-nullable",
         environment={"BTRC_VERIFY_VALIDATION_RECORDS": "1"},
     )
-    assert any("Possibly-null value stored" in line for line in clean.diagnostics), clean.diagnostics
+    assert any("Possibly-null value stored" in line for line in clean.diagnostics), (
+        clean.diagnostics
+    )
 
 
 _IMPORT_ORDER_PROGRAM = {
@@ -548,7 +588,12 @@ def test_swapping_two_imports_matches_a_clean_build(compiler: str, tmp_path, req
         request,
         tmp_path,
         _IMPORT_ORDER_PROGRAM,
-        {"Main.btrc": ("import ./First.btrc;\nimport ./Second.btrc;", "import ./Second.btrc;\nimport ./First.btrc;")},
+        {
+            "Main.btrc": (
+                "import ./First.btrc;\nimport ./Second.btrc;",
+                "import ./Second.btrc;\nimport ./First.btrc;",
+            )
+        },
     )
     assert cold.lowered >= 3
     _lowered(incremental, cold.lowered)
@@ -586,13 +631,24 @@ def _run_tuple_units(build: _Build, tmp_path: Path, monkeypatch, expected: int) 
     golden.write_text(f"PASS {expected}\n")
     with monkeypatch.context() as native:
         native.setattr(
-            runner, "BTRC_CFLAGS", [*runner.BTRC_CFLAGS, "-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror"]
+            runner,
+            "BTRC_CFLAGS",
+            [
+                *runner.BTRC_CFLAGS,
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+            ],
         )
         runner._compile_run_check(tuple(build.units.values()), str(source), source.name)
 
 
 @pytest.mark.parametrize("debug", [False, True], ids=["release", "debug"])
-def test_a_new_tuple_shape_in_one_body_keeps_other_units_exact(compiler: str, debug, tmp_path, request, monkeypatch):
+def test_a_new_tuple_shape_in_one_body_keeps_other_units_exact(
+    compiler: str, debug, tmp_path, request, monkeypatch
+):
     """SB-D7: moving discovery of an existing shape changes only Lib's unit."""
     # Use already owns (double, int). Add its earlier discovery without moving
     # source lines, so debug positions in other units remain unchanged too.
@@ -611,7 +667,9 @@ def test_a_new_tuple_shape_in_one_body_keeps_other_units_exact(compiler: str, de
         },
         *(["--debug"] if debug else []),
     )
-    changed = {name for name, text in incremental.units.items() if text != cold.units[name]}
+    changed = {
+        name for name, text in incremental.units.items() if text != cold.units[name]
+    }
     assert len(changed) == 1 and next(iter(changed)).startswith("p.unit-Lib-"), changed
     _lowered(incremental, 1)
     _run_tuple_units(cold, tmp_path, monkeypatch, 6)
@@ -628,13 +686,20 @@ def test_a_new_tuple_shape_reuses_units_with_unchanged_declarations(
         request,
         tmp_path,
         _TUPLE_PROGRAM,
-        {"Lib.btrc": ("return pair._0;", "(int, int) left = (value, 7); return pair._0 + left._1;")},
+        {
+            "Lib.btrc": (
+                "return pair._0;",
+                "(int, int) left = (value, 7); return pair._0 + left._1;",
+            )
+        },
         *(["--debug"] if debug else []),
     )
     shape = "struct btrc_Tuple_int_int {"
     assert not any(shape in text for text in cold.units.values())
     assert any(shape in text for text in incremental.units.values())
-    changed = {name for name, text in incremental.units.items() if text != cold.units[name]}
+    changed = {
+        name for name, text in incremental.units.items() if text != cold.units[name]
+    }
     assert len(changed) == 1 and next(iter(changed)).startswith("p.unit-Lib-"), changed
     _lowered(incremental, 1)
     _run_tuple_units(cold, tmp_path, monkeypatch, 6)
@@ -671,7 +736,9 @@ int main() {
 
 
 @pytest.mark.parametrize("debug", [False, True], ids=["release", "debug"])
-def test_reordered_span_shapes_keep_other_units_exact(compiler: str, debug, tmp_path, request):
+def test_reordered_span_shapes_keep_other_units_exact(
+    compiler: str, debug, tmp_path, request
+):
     """Reordering existing Span shapes changes only the edited module."""
     cold, incremental, _ = _incremental_matches_clean(
         compiler,
@@ -688,15 +755,69 @@ def test_reordered_span_shapes_keep_other_units_exact(compiler: str, debug, tmp_
         },
         *(["--debug"] if debug else []),
     )
-    changed = {name for name, text in incremental.units.items() if text != cold.units[name]}
+    changed = {
+        name for name, text in incremental.units.items() if text != cold.units[name]
+    }
     assert len(changed) == 1 and next(iter(changed)).startswith("p.unit-Lib-"), changed
     _lowered(incremental, 1)
     root = tmp_path.resolve()
     warm = _build(
-        _command(compiler, request), root / "program", root / "out", root / "cache", *(["--debug"] if debug else [])
+        _command(compiler, request),
+        root / "program",
+        root / "out",
+        root / "cache",
+        *(["--debug"] if debug else []),
     )
-    assert warm.units == incremental.units and warm.diagnostics == incremental.diagnostics
+    assert (
+        warm.units == incremental.units and warm.diagnostics == incremental.diagnostics
+    )
     _lowered(warm, 0)
+
+
+_SHARED_ORDER_PROGRAM = {
+    "Lib.btrc": """int zeta = 1;
+int alpha = 2;
+""",
+    "Use.btrc": """import ./Lib.btrc;
+
+int combine() {
+	return zeta + alpha;
+}
+""",
+    "Main.btrc": """import ./Use.btrc;
+
+int main() {
+	print(f"{combine()}");
+	return 0;
+}
+""",
+}
+
+
+def test_swapped_shared_declarations_keep_other_units_exact(
+    compiler: str, tmp_path, request
+):
+    """G12: a unit takes the shared declarations it pulls in by name, not in the
+    program order another group's source decides."""
+    cold, incremental, _ = _incremental_matches_clean(
+        compiler,
+        request,
+        tmp_path,
+        _SHARED_ORDER_PROGRAM,
+        {
+            "Lib.btrc": (
+                "int zeta = 1;\nint alpha = 2;\n",
+                "int alpha = 2;\nint zeta = 1;\n",
+            )
+        },
+    )
+    (use,) = (name for name in cold.units if name.startswith("p.unit-Use-"))
+    text = cold.units[use]
+    assert -1 < text.find("extern int alpha;") < text.find("extern int zeta;"), text
+    changed = {
+        name for name, text in incremental.units.items() if text != cold.units.get(name)
+    }
+    assert changed and all(name.startswith("p.unit-Lib-") for name in changed), changed
 
 
 _INSTANCE_ORDER_PROGRAM = {
@@ -778,7 +899,9 @@ def test_swapping_instance_uses_keeps_the_template_unit_exact(
         {"Use.btrc": (first + between + second, second + between + first)},
         *(["--debug"] if debug else []),
     )
-    changed = {name for name, text in incremental.units.items() if text != cold.units[name]}
+    changed = {
+        name for name, text in incremental.units.items() if text != cold.units[name]
+    }
     assert len(changed) == 1 and next(iter(changed)).startswith("p.unit-Use-"), changed
     _lowered(incremental, 1)
 
@@ -800,9 +923,13 @@ def test_swapping_instance_uses_keeps_the_template_unit_exact(
         ),
     ],
 )
-def test_changed_instance_set_invalidates_template_units(compiler: str, files, old, new, tmp_path, request):
+def test_changed_instance_set_invalidates_template_units(
+    compiler: str, files, old, new, tmp_path, request
+):
     """Canonical order must still key every actually demanded specialization."""
-    cold, incremental, _ = _incremental_matches_clean(compiler, request, tmp_path, files, {"Use.btrc": (old, new)})
+    cold, incremental, _ = _incremental_matches_clean(
+        compiler, request, tmp_path, files, {"Use.btrc": (old, new)}
+    )
     templates = [name for name in cold.units if name.startswith("p.unit-Lib-")]
     assert len(templates) == 1
     assert incremental.units[templates[0]] != cold.units[templates[0]]
@@ -838,7 +965,9 @@ int main() { return total() == 9 ? 0 : 1; }
 }
 
 
-def test_canonical_instance_order_preserves_by_value_dependencies(compiler: str, tmp_path, request):
+def test_canonical_instance_order_preserves_by_value_dependencies(
+    compiler: str, tmp_path, request
+):
     """ABox sorts before ZRecord, but its by-value field needs ZRecord first."""
     first = "ABox<int> number = new ABox<int>(2);"
     second = "ABox<ZRecord> wrapped = new ABox<ZRecord>(record);"
@@ -853,18 +982,26 @@ def test_canonical_instance_order_preserves_by_value_dependencies(compiler: str,
     templates = [name for name in cold.units if name.startswith("p.unit-Lib-")]
     assert len(templates) == 1
     assert incremental.units[templates[0]] == cold.units[templates[0]]
-    definitions = [text for text in incremental.units.values() if "struct btrc_ABox_ZRecord {" in text]
+    definitions = [
+        text
+        for text in incremental.units.values()
+        if "struct btrc_ABox_ZRecord {" in text
+    ]
     assert definitions
     for text in definitions:
         assert text.index("struct ZRecord {") < text.index("struct btrc_ABox_ZRecord {")
 
 
 @pytest.mark.parametrize("debug", [False, True], ids=["release", "debug"])
-def test_an_unrelated_line_shift_reuses_every_other_unit(compiler: str, debug: bool, tmp_path, request):
+def test_an_unrelated_line_shift_reuses_every_other_unit(
+    compiler: str, debug: bool, tmp_path, request
+):
     """The fixes stay narrow: lines added above a plain function relower only its group."""
     files = dict(_DEFAULTS_PROGRAM)
     files["Other.btrc"] = "int other() { return 3; }\n"
-    files["Main.btrc"] = files["Main.btrc"].replace("import ./Use.btrc;", "import ./Use.btrc;\nimport ./Other.btrc;")
+    files["Main.btrc"] = files["Main.btrc"].replace(
+        "import ./Use.btrc;", "import ./Use.btrc;\nimport ./Other.btrc;"
+    )
     _, incremental, _ = _incremental_matches_clean(
         compiler,
         request,
@@ -895,7 +1032,9 @@ _SHADOW_FORMS = {
 
 
 @pytest.mark.parametrize("form", sorted(_SHADOW_FORMS))
-def test_a_newly_visible_flexible_struct_refuses_an_unchanged_generic(compiler: str, form: str, tmp_path, request):
+def test_a_newly_visible_flexible_struct_refuses_an_unchanged_generic(
+    compiler: str, form: str, tmp_path, request
+):
     declaration, body, refusal = _SHADOW_FORMS[form]
     root = tmp_path.resolve()
     source = root / "program"
@@ -903,12 +1042,16 @@ def test_a_newly_visible_flexible_struct_refuses_an_unchanged_generic(compiler: 
     (source / "Packet.btrc").write_text("struct Packet { int length; int items[]; };\n")
     (source / "Mid.btrc").write_text("int midValue() { return 0; }\n")
     (source / "Lib.btrc").write_text("import ./Mid.btrc;\n\n" + declaration)
-    (source / "Main.btrc").write_text("import ./Lib.btrc;\n\nint main() {\n" + body + "}\n")
+    (source / "Main.btrc").write_text(
+        "import ./Lib.btrc;\n\nint main() {\n" + body + "}\n"
+    )
     command = _command(compiler, request)
     output = root / "out"
     cold = _build(command, source, output, root / "cache")
     assert not cold.diagnostics
-    (source / "Mid.btrc").write_text("import ./Packet.btrc;\n\nint midValue() { return 0; }\n")
+    (source / "Mid.btrc").write_text(
+        "import ./Packet.btrc;\n\nint midValue() { return 0; }\n"
+    )
     incremental = _build(command, source, output, root / "cache", succeeds=False)
     clean = _build(command, source, output, root / "fresh-cache", succeeds=False)
     assert incremental.diagnostics == clean.diagnostics
@@ -920,9 +1063,13 @@ def test_module_error_effect_edits_rebuild_only_their_readers(
     compiler, request, tmp_path, monkeypatch, starts_throwing
 ):
     throwing = 'if (x > 0) { throw "leaf"; } '
-    before, after = (throwing, "") if starts_throwing else ("return x;", throwing + "return x;")
+    before, after = (
+        (throwing, "") if starts_throwing else ("return x;", throwing + "return x;")
+    )
     files = {
-        "Leaf.btrc": "int leaf(int x) { " + (throwing if starts_throwing else "") + "return x; }",
+        "Leaf.btrc": "int leaf(int x) { "
+        + (throwing if starts_throwing else "")
+        + "return x; }",
         "Middle.btrc": "import ./Leaf.btrc;\nint middle(int x) { return leaf(x); }",
         "Independent.btrc": "int independent() { return 7; }",
         "Main.btrc": """import ./Middle.btrc;
@@ -930,12 +1077,19 @@ import ./Independent.btrc;
 int main() { try { middle(1); } catch (string e) { print(e); } return independent(); }""",
     }
     _, incremental, _ = _incremental_matches_clean(
-        compiler, request, tmp_path, files, {"Leaf.btrc": (before, after)}, "--no-stdlib"
+        compiler,
+        request,
+        tmp_path,
+        files,
+        {"Leaf.btrc": (before, after)},
+        "--no-stdlib",
     )
     _lowered(incremental, 3)
 
 
-def test_external_function_values_share_a_thunk_after_its_first_owner_changes(compiler, request, tmp_path, monkeypatch):
+def test_external_function_values_share_a_thunk_after_its_first_owner_changes(
+    compiler, request, tmp_path, monkeypatch
+):
     files = {
         "Target.btrc": 'int target(int x) { if (x > 0) { throw "target"; } return x; }',
         "A.btrc": "import ./Target.btrc;\nCFunction<int, int>? pickA() { return target; }",
@@ -945,16 +1099,28 @@ import ./B.btrc;
 int main() { CFunction<int, int>? a = pickA(); CFunction<int, int>? b = pickB(); return a != b ? 1 : 0; }""",
     }
     cold, edited, _ = _incremental_matches_clean(
-        compiler, request, tmp_path, files, {"A.btrc": ("return target;", "return null;")}, "--no-stdlib"
+        compiler,
+        request,
+        tmp_path,
+        files,
+        {"A.btrc": ("return target;", "return null;")},
+        "--no-stdlib",
     )
     for build in (cold, edited):
         definitions = [
             name
             for name, text in build.units.items()
-            if any("__btrc_entry_target(" in line and line.rstrip().endswith("{") for line in text.splitlines())
+            if any(
+                "__btrc_entry_target(" in line and line.rstrip().endswith("{")
+                for line in text.splitlines()
+            )
         ]
         assert len(definitions) == 1, definitions
-    assert any("__btrc_entry_target(" in text for name, text in edited.units.items() if ".unit-B-" in name)
+    assert any(
+        "__btrc_entry_target(" in text
+        for name, text in edited.units.items()
+        if ".unit-B-" in name
+    )
 
 
 # One program for the edit kinds an incremental build must get exactly right.
@@ -1041,7 +1207,10 @@ _EDITS: dict[str, dict[str, tuple[str, str] | None]] = {
         "Shapes.btrc": ("Point corner = new Point(", "Spot corner = new Spot("),
     },
     "comment-only": {
-        "Geometry.btrc": ("// Geometry: points and the arithmetic on them.", "// Geometry: points, and arithmetic.")
+        "Geometry.btrc": (
+            "// Geometry: points and the arithmetic on them.",
+            "// Geometry: points, and arithmetic.",
+        )
     },
 }
 _EDIT_OUTPUTS = {
@@ -1056,12 +1225,19 @@ _EDIT_OUTPUTS = {
 
 @pytest.mark.parametrize("debug", [False, True], ids=["release", "debug"])
 @pytest.mark.parametrize("edit", sorted(_EDITS))
-def test_each_edit_kind_builds_the_clean_units(compiler: str, edit: str, debug: bool, tmp_path, request):
+def test_each_edit_kind_builds_the_clean_units(
+    compiler: str, edit: str, debug: bool, tmp_path, request
+):
     """An incremental build after each kind of edit emits a clean build's C,
     byte for byte, and relowers the edited group alone where its interface
     and its instance demand are unchanged."""
     _, incremental, _ = _incremental_matches_clean(
-        compiler, request, tmp_path, _EDITS_PROGRAM, _EDITS[edit], *(["--debug"] if debug else [])
+        compiler,
+        request,
+        tmp_path,
+        _EDITS_PROGRAM,
+        _EDITS[edit],
+        *(["--debug"] if debug else []),
     )
     if edit == "leaf-body":
         _lowered(incremental, 1)
@@ -1079,7 +1255,9 @@ def test_each_edit_kind_builds_the_clean_units(compiler: str, edit: str, debug: 
 
 
 @pytest.mark.parametrize("edit", sorted(_EDITS))
-def test_both_compilers_emit_the_same_units_after_each_edit(edit: str, tmp_path, request):
+def test_both_compilers_emit_the_same_units_after_each_edit(
+    edit: str, tmp_path, request
+):
     """Clean builds of each edited program, through each compiler, are equal
     unit for unit, and the program runs."""
     root = tmp_path.resolve()
@@ -1089,7 +1267,12 @@ def test_both_compilers_emit_the_same_units_after_each_edit(edit: str, tmp_path,
         (source / name).write_text(text)
     _edit(source, _EDITS[edit])
     builds = {
-        compiler: _build(_command(compiler, request), source, root / "out", root / f"cache-{compiler}")
+        compiler: _build(
+            _command(compiler, request),
+            source,
+            root / "out",
+            root / f"cache-{compiler}",
+        )
         for compiler in ("python", "btrc")
     }
     assert builds["python"].diagnostics == builds["btrc"].diagnostics
@@ -1102,9 +1285,20 @@ def test_both_compilers_emit_the_same_units_after_each_edit(edit: str, tmp_path,
         pytest.skip("a native C compiler is unavailable")
     units = [str(path) for path in sorted((root / "out").glob("p*.c"))]
     subprocess.run(
-        [*compiler, "-std=c11", "-w", *units, "-o", str(executable), "-lm", "-lpthread"],
+        [
+            *compiler,
+            "-std=c11",
+            "-w",
+            *units,
+            "-o",
+            str(executable),
+            "-lm",
+            "-lpthread",
+        ],
         check=True,
         timeout=_BUILD_TIMEOUT,
     )
-    completed = subprocess.run([str(executable)], capture_output=True, text=True, timeout=_BUILD_TIMEOUT)
+    completed = subprocess.run(
+        [str(executable)], capture_output=True, text=True, timeout=_BUILD_TIMEOUT
+    )
     assert completed.stdout.strip() == _EDIT_OUTPUTS[edit]

@@ -228,6 +228,12 @@ asserts how many groups relowered.
   CL-REQ-07 had to keep clean output byte-identical. The canonical orders
   stay CL-R-18 groundwork; the key covers the order until then.
 
+  **Since then.** Two October commits made the first two orders canonical in
+  both compilers: tuple shapes by symbol with nested shapes first
+  (e40ac963e), and class and method specializations by symbol (c3f709f70).
+  The tests for tuple and span shapes require that only `Lib` relowers. G12's
+  third order landed in December, as described under G12 below.
+
 ### 2.4 Groundwork slice 4 needs first
 
 Each item is a prerequisite of CL-R-18 and lands paired:
@@ -318,6 +324,18 @@ Each item is a prerequisite of CL-R-18 and lands paired:
   This removes order from the `shared` and `generic` answers, so a body edit
   elsewhere cannot cut off early only to leave a stale order. Output changes
   once, in a paired commit, with every frozen boundary record re-captured.
+
+  **Status (December 11): done in both compilers.** Tuple structs and
+  instances were already canonical (2.3.1, "Since then"). Of the shared
+  declarations a unit pulls in, struct forwards, type declarations and
+  prototypes already came out by name; only extern globals still followed
+  program order. `ModuleUnitDeclarations` (btrcc) and `SharedDeclarations`
+  (btrcpy) now take every pulled-in entry by kind, then name, then shared
+  position, and the dependency digest (`btrc-dep-digest-v3`) reads the
+  entries in that order, so it digests a set.
+  `test_swapped_shared_declarations_keep_other_units_exact` swaps two globals
+  in `Lib` and requires `Use`'s unit to stay byte-identical, with both
+  compilers; it fails on the earlier order.
 
 - **G13. Member-level instance demand in both compilers** (6.4).
 

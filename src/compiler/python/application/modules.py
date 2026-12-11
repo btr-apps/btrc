@@ -1065,6 +1065,27 @@ class SharedDeclarations:
             for name in self._provided(field_name, declaration):
                 self._providers.setdefault(name, []).append(index)
             self._references.append(frozenset(self._referenced(declaration)))
+        # A unit takes its shared declarations, and its dependency digest reads
+        # them, in canonical order: by kind, then name, then shared position.
+        # What a unit emits then depends on the set it pulls in, not on the
+        # program order other groups decide.
+        kinds = {field_name: kind for kind, field_name in enumerate(self._FIELDS)}
+        ranked = sorted(
+            range(len(self._entries)),
+            key=lambda index: (kinds[self._entries[index][0]], self._sort_name(*self._entries[index]), index),
+        )
+        self._ranks = [0] * len(ranked)
+        for rank, index in enumerate(ranked):
+            self._ranks[index] = rank
+
+    @classmethod
+    def _sort_name(cls, field_name: str, declaration) -> str:
+        """The declaration's own name, or the smallest name it provides."""
+        name = getattr(declaration, "name", None)
+        return name if name else min(cls._provided(field_name, declaration), default="")
+
+    def _canonical(self, included: set[int]) -> list[int]:
+        return sorted(included, key=self._ranks.__getitem__)
 
     @staticmethod
     def _provided(field_name: str, declaration) -> set[str]:
@@ -1166,7 +1187,7 @@ class SharedDeclarations:
         # The directives in order, less the binding includes that declare
         # nothing the closure names, then each declaration's own C in entry
         # order: an entry's digest is computed once per compile.
-        parts = ["btrc-dep-digest-v2\n"]
+        parts = ["btrc-dep-digest-v3\n"]
         for declaration in self._preprocessor:
             if self._native_include(declaration):
                 names = self._native_header_names[declaration.header]
@@ -1174,7 +1195,7 @@ class SharedDeclarations:
                     continue
             parts.append(self._preprocessor_key(declaration))
         parts.append("\n")
-        parts.extend(self._entry_digest(index) for index in sorted(included))
+        parts.extend(self._entry_digest(index) for index in self._canonical(included))
         return hashlib.sha256("".join(parts).encode("utf-8", errors="surrogatepass")).hexdigest()
 
     @staticmethod
@@ -1246,7 +1267,7 @@ class SharedDeclarations:
                     if reference not in seen:
                         seen.add(reference)
                         pending.append(reference)
-        for index in sorted(included):
+        for index in self._canonical(included):
             field_name, declaration = self._entries[index]
             getattr(unit, field_name).append(copy.copy(declaration))
         # The unit already lowered the program's whole directive list in source
