@@ -13,12 +13,54 @@ import ./Ownership.btrc;
 import ./Storage.btrc;
 import ./Types.btrc;
 
+/* One (callable, raw parameter) node of the borrow-only proof graph while
+ * its call-graph component is solved. */
+class RawBorrowProof {
+	public Node declaration;
+	public int parameter;
+	public string key;
+	/* Tarjan visit order and the lowest order reachable on the stack. */
+	public int order;
+	public int lowlink;
+	public bool onStack;
+	/* The local verdict, then the component's greatest fixed point. */
+	public bool safe;
+	/* The unsettled source callees the body forwards the parameter to. */
+	public Vector<Node> calleeDeclarations;
+	public Vector<int> calleeParameters;
+
+	public RawBorrowProof(Node declaration, int parameter, string key, int order) {
+		self.declaration = declaration;
+		self.parameter = parameter;
+		self.key = key;
+		self.order = order;
+		self.lowlink = order;
+		self.onStack = true;
+		self.safe = true;
+		self.calleeDeclarations = [];
+		self.calleeParameters = [];
+	}
+}
+
+/* The proofs one demand reached, and Tarjan's stack. */
+class RawBorrowSolve {
+	public Map<string, RawBorrowProof> proofs;
+	public Vector<RawBorrowProof> stack;
+
+	public RawBorrowSolve() {
+		self.proofs = {};
+		self.stack = [];
+	}
+}
+
 class BorrowValidator {
 	private SemanticValidationState state;
 	private HostedAbiRepository hostedAbi;
 	private TypeValidator types;
 	private StorageValidator storage;
 	private OwnershipValidator ownership;
+	/* The proof whose body is being walked; its callees become edges. */
+	private RawBorrowProof? rawBorrowProving = null;
 
 	public BorrowValidator(SemanticValidationState state, HostedAbiRepository hostedAbi, TypeValidator types, StorageValidator storage, OwnershipValidator ownership) {
 		self.state = state;
@@ -504,7 +546,7 @@ class BorrowValidator {
 				if (!(unresolved && self.rawUnresolvedCallBorrowOnly(callee, argumentIndex))) {
 					if (target == null) { return false; }
 					int targetIndex = self.rawBorrowArgumentParameter(target, call, argumentIndex);
-					if (targetIndex < 0 || !self.rawParameterBorrowOnly(target, targetIndex)) { return false; }
+					if (targetIndex < 0 || !self.rawCalleeBorrowOnly(target, targetIndex)) { return false; }
 				}
 			}
 			argumentIndex = argumentIndex + 1;
@@ -535,17 +577,129 @@ class BorrowValidator {
 		return true;
 	}
 
-	public bool rawParameterBorrowOnly(Node declaration, int parameterIndex) {
-		var nativeContract = self.state.analyzed.nativeCallContract(declaration);
-		if (nativeContract != null) { return parameterIndex >= 0 && parameterIndex < nativeContract.readOnlyBorrows.length && nativeContract.readOnlyBorrows.get(parameterIndex); }
-		if (declaration.bodyNode == null || parameterIndex < 0 || parameterIndex >= declaration.params().length) { return false; }
+	private string rawBorrowKey(Node declaration, int parameterIndex) {
 		string provenance = declaration.sourceFile == null ? "none" : declaration.sourceFile;
-		string key = AstIdentity.key(declaration) + "#" + Strings.fromInt(parameterIndex) + "#" + provenance;
-		if (self.state.rawBorrowEffectKnown.has(key)) {
-			return self.state.rawBorrowEffects.has(key);
+		return AstIdentity.key(declaration) + "#" + Strings.fromInt(parameterIndex) + "#" + provenance;
+	}
+
+	/* The answer for a parameter that needs no proof of its own (1 or 0): a
+	 * native contract, no body, no such parameter, or an already settled
+	 * proof. -1 when its body must be proven. */
+	private int rawBorrowSettled(Node declaration, int parameterIndex) {
+		var nativeContract = self.state.analyzed.nativeCallContract(declaration);
+		if (nativeContract != null) { return parameterIndex >= 0 && parameterIndex < nativeContract.readOnlyBorrows.length && nativeContract.readOnlyBorrows.get(parameterIndex) ? 1 : 0; }
+		if (declaration.bodyNode == null || parameterIndex < 0 || parameterIndex >= declaration.params().length) { return 0; }
+		string key = self.rawBorrowKey(declaration, parameterIndex);
+		if (self.state.rawBorrowEffectKnown.has(key)) { return self.state.rawBorrowEffects.has(key) ? 1 : 0; }
+		return -1;
+	}
+
+	/* Whether a raw parameter stays a read-only borrow in its callable. The
+	 * proofs form a graph: a parameter forwarded to a source callee holds only
+	 * if that callee's parameter does. Each strongly connected component of
+	 * the demanded graph settles as a greatest fixed point, so a call cycle
+	 * whose members only read the parameter is accepted, and the answer does
+	 * not depend on which member is asked first. */
+	public bool rawParameterBorrowOnly(Node declaration, int parameterIndex) {
+		int settled = self.rawBorrowSettled(declaration, parameterIndex);
+		if (settled >= 0) { return settled == 1; }
+		RawBorrowSolve solve = RawBorrowSolve();
+		self.rawBorrowConnect(solve, declaration, parameterIndex);
+		return self.state.rawBorrowEffects.has(self.rawBorrowKey(declaration, parameterIndex));
+	}
+
+	/* A callee's answer while a body is walked: settled answers directly; an
+	 * unsettled source callee becomes an edge of the proof being walked and is
+	 * assumed borrow-only until its component settles. */
+	private bool rawCalleeBorrowOnly(Node declaration, int parameterIndex) {
+		int settled = self.rawBorrowSettled(declaration, parameterIndex);
+		if (settled >= 0) { return settled == 1; }
+		RawBorrowProof? proving = self.rawBorrowProving;
+		if (proving == null) { return self.rawParameterBorrowOnly(declaration, parameterIndex); }
+		proving.calleeDeclarations.push(declaration);
+		proving.calleeParameters.push(parameterIndex);
+		return true;
+	}
+
+	/* Tarjan's algorithm over the proofs reached from one demand. A member
+	 * whose own body escapes the parameter is refuted without following its
+	 * edges: nothing they answer can rescue it. */
+	private RawBorrowProof rawBorrowConnect(RawBorrowSolve solve, Node declaration, int parameterIndex) {
+		string key = self.rawBorrowKey(declaration, parameterIndex);
+		RawBorrowProof proof = RawBorrowProof(declaration, parameterIndex, key, solve.proofs.length);
+		solve.proofs.put(key, proof);
+		solve.stack.push(proof);
+		proof.safe = self.rawBorrowLocalVerdict(proof);
+		if (proof.safe) {
+			int edge = 0;
+			while (edge < proof.calleeDeclarations.length) {
+				Node callee = proof.calleeDeclarations.get(edge);
+				int calleeParameter = proof.calleeParameters.get(edge);
+				string calleeKey = self.rawBorrowKey(callee, calleeParameter);
+				if (!self.state.rawBorrowEffectKnown.has(calleeKey)) {
+					if (!solve.proofs.has(calleeKey)) {
+						RawBorrowProof next = self.rawBorrowConnect(solve, callee, calleeParameter);
+						if (next.lowlink < proof.lowlink) { proof.lowlink = next.lowlink; }
+					} else {
+						RawBorrowProof seen = solve.proofs.get(calleeKey);
+						if (seen.onStack && seen.order < proof.lowlink) { proof.lowlink = seen.order; }
+					}
+				}
+				edge = edge + 1;
+			}
 		}
-		if (self.state.rawBorrowVisiting.has(key)) { return false; }
-		self.state.rawBorrowVisiting.put(key, true);
+		if (proof.lowlink == proof.order) { self.rawBorrowSettleComponent(solve, proof); }
+		return proof;
+	}
+
+	/* Pops the component rooted at `root` and solves it as a greatest fixed
+	 * point: members start at their local verdicts with edges inside the
+	 * component assumed to hold, then a member with an edge to a refuted
+	 * proof is refuted, until nothing changes. */
+	private void rawBorrowSettleComponent(RawBorrowSolve solve, RawBorrowProof root) {
+		Vector<RawBorrowProof> component = [];
+		bool popping = true;
+		while (popping) {
+			RawBorrowProof member = solve.stack.pop();
+			member.onStack = false;
+			component.push(member);
+			popping = member.key != root.key;
+		}
+		bool changed = true;
+		while (changed) {
+			changed = false;
+			for member in component {
+				if (member.safe && !self.rawBorrowEdgesHold(solve, member)) {
+					member.safe = false;
+					changed = true;
+				}
+			}
+		}
+		for member in component {
+			self.state.rawBorrowEffectKnown.put(member.key, true);
+			if (member.safe) { self.state.rawBorrowEffects.put(member.key, true); }
+		}
+	}
+
+	/* An edge reads a settled answer, or a member of the component being
+	 * solved: every other proof the walk reached has settled already. */
+	private bool rawBorrowEdgesHold(RawBorrowSolve solve, RawBorrowProof proof) {
+		int edge = 0;
+		while (edge < proof.calleeDeclarations.length) {
+			string key = self.rawBorrowKey(proof.calleeDeclarations.get(edge), proof.calleeParameters.get(edge));
+			if (self.state.rawBorrowEffectKnown.has(key)) {
+				if (!self.state.rawBorrowEffects.has(key)) { return false; }
+			} else if (!solve.proofs.get(key).safe) {
+				return false;
+			}
+			edge = edge + 1;
+		}
+		return true;
+	}
+
+	/* Walks one body with its unsettled source callees recorded as edges. */
+	private bool rawBorrowLocalVerdict(RawBorrowProof proof) {
+		Node declaration = proof.declaration;
 		Map<string, bool> locals = {};
 		Map<string, Node> vars = {};
 		int paramIndex = 0;
@@ -556,12 +710,12 @@ class BorrowValidator {
 		}
 		self.rawCollectLocalNames(declaration.bodyNode, locals);
 		Node? previousCallable = self.state.callable;
+		RawBorrowProof? previousProof = self.rawBorrowProving;
 		self.state.callable = declaration;
-		bool safe = self.rawParamNodeSafe(declaration.bodyNode, declaration.params().get(parameterIndex).name, self.rawBorrowOwner(declaration), locals, vars);
+		self.rawBorrowProving = proof;
+		bool safe = self.rawParamNodeSafe(declaration.bodyNode, declaration.params().get(proof.parameter).name, self.rawBorrowOwner(declaration), locals, vars);
+		self.rawBorrowProving = previousProof;
 		self.state.callable = previousCallable;
-		self.state.rawBorrowVisiting.remove(key);
-		self.state.rawBorrowEffectKnown.put(key, true);
-		if (safe) { self.state.rawBorrowEffects.put(key, true); }
 		return safe;
 	}
 

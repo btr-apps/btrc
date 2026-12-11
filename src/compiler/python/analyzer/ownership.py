@@ -272,6 +272,26 @@ _MANAGED_RUNTIME_BASES = frozenset({"string", "Mutex", "Thread", "Vector", "List
 _NON_CARRYING_BINARY_OPS = frozenset({"==", "!=", "<", "<=", ">", ">=", "&&", "||"})
 _CONDITIONAL_STORAGE_ERROR = "Conditional raw projection call arguments require branch-local backing storage"
 RawProjectionCarrier = RawProjectionLeaf | RawProjectionChoice
+RawBorrowKey = tuple[int, int, object]
+
+
+class RawBorrowProof:
+    """One (callable, raw parameter) node of the borrow-only proof graph."""
+
+    __slots__ = ("callees", "declaration", "index", "key", "lowlink", "on_stack", "order", "safe")
+
+    def __init__(self, declaration, index: int, key: RawBorrowKey, order: int) -> None:
+        self.declaration = declaration
+        self.index = index
+        self.key = key
+        # Tarjan visit order and the lowest order reachable on the stack.
+        self.order = order
+        self.lowlink = order
+        self.on_stack = True
+        # The local verdict, then the component's greatest fixed point.
+        self.safe = True
+        # The unsettled source callees the body forwards the parameter to.
+        self.callees: list[tuple[object, int]] = []
 
 
 class OwnershipAnalyzer:
@@ -291,8 +311,9 @@ class OwnershipAnalyzer:
         self.types = types
         self._callable_values = callable_values
         self._raw_borrow_proof_local_names: frozenset[str] | None = None
-        self._raw_borrow_effect_cache: dict[tuple[int, int, str | None], bool] = {}
-        self._raw_borrow_effect_visiting: set[tuple[int, int, str | None]] = set()
+        self._raw_borrow_effect_cache: dict[RawBorrowKey, bool] = {}
+        # The proof whose body is being walked; its callees become edges.
+        self._raw_borrow_proving: RawBorrowProof | None = None
         self._raw_borrow_owner_cache: dict[int, object] | None = None
         # (callee, parameter index, label, argument, source file) awaiting proof.
         self._raw_borrow_obligations: list[tuple[object, int, str, object, str | None]] = []
@@ -301,7 +322,7 @@ class OwnershipAnalyzer:
         """Reset the ownership facts owned by one analysis invocation."""
         self._raw_borrow_proof_local_names = None
         self._raw_borrow_effect_cache.clear()
-        self._raw_borrow_effect_visiting.clear()
+        self._raw_borrow_proving = None
         self._raw_borrow_owner_cache = None
         self._raw_borrow_obligations = []
 
@@ -1403,7 +1424,7 @@ class OwnershipAnalyzer:
             if declaration is None:
                 return False
             parameter_index = self._raw_bound_parameter_index(declaration, call, argument_index)
-            if parameter_index < 0 or not self._raw_parameter_is_borrow_only(declaration, parameter_index):
+            if parameter_index < 0 or not self._raw_callee_is_borrow_only(declaration, parameter_index):
                 return False
         return True
 
@@ -1555,8 +1576,16 @@ class OwnershipAnalyzer:
         collect(getattr(declaration, "body", None))
         return frozenset(names)
 
-    def _raw_parameter_is_borrow_only(self, declaration, index) -> bool:
-        cache = self._raw_borrow_effect_cache
+    @staticmethod
+    def _raw_borrow_key(declaration, index) -> RawBorrowKey:
+        return (id(declaration), index, getattr(declaration, "source_file", None))
+
+    def _raw_borrow_settled(self, declaration, index) -> bool | None:
+        """The answer for a parameter that needs no proof of its own, if any.
+
+        A native contract, no body, no such parameter, or an already settled
+        proof answers directly; None means the body must be proven.
+        """
         provenance = getattr(declaration, "source_file", None)
         if isinstance(provenance, NativeHeaderSource) and provenance.call_contract is not None:
             borrows = provenance.call_contract.read_only_borrows
@@ -1567,28 +1596,120 @@ class OwnershipAnalyzer:
             if contract is not None:
                 borrows = contract.read_only_borrows
                 return 0 <= index < len(borrows) and borrows[index]
-        key = (id(declaration), index, provenance)
-        if key in cache:
-            return cache[key]
-        if key in self._raw_borrow_effect_visiting:
-            return False
         params = getattr(declaration, "params", ()) or ()
-        body = getattr(declaration, "body", None)
-        if body is None or index >= len(params):
+        if getattr(declaration, "body", None) is None or not 0 <= index < len(params):
             return False
-        self._raw_borrow_effect_visiting.add(key)
+        return self._raw_borrow_effect_cache.get(self._raw_borrow_key(declaration, index))
+
+    def _raw_parameter_is_borrow_only(self, declaration, index) -> bool:
+        """Whether a raw parameter stays a read-only borrow in its callable.
+
+        The proofs form a graph: a parameter forwarded to a source callee holds
+        only if that callee's parameter does. Each strongly connected component
+        of the demanded graph settles as a greatest fixed point, so a call cycle
+        whose members only read the parameter is accepted, and the answer does
+        not depend on which member is asked first.
+        """
+        settled = self._raw_borrow_settled(declaration, index)
+        if settled is not None:
+            return settled
+        self._raw_borrow_connect({}, [], declaration, index)
+        return self._raw_borrow_effect_cache[self._raw_borrow_key(declaration, index)]
+
+    def _raw_callee_is_borrow_only(self, declaration, index) -> bool:
+        """A callee's answer while a body is walked.
+
+        Settled answers return directly; an unsettled source callee becomes an
+        edge of the proof being walked and is assumed borrow-only until its
+        component settles.
+        """
+        settled = self._raw_borrow_settled(declaration, index)
+        if settled is not None:
+            return settled
+        proving = self._raw_borrow_proving
+        if proving is None:
+            return self._raw_parameter_is_borrow_only(declaration, index)
+        proving.callees.append((declaration, index))
+        return True
+
+    def _raw_borrow_connect(self, proofs, stack, declaration, index) -> RawBorrowProof:
+        """Tarjan's algorithm over the proofs reached from one demand.
+
+        A member whose own body escapes the parameter is refuted without
+        following its edges: nothing they answer can rescue it.
+        """
+        cache = self._raw_borrow_effect_cache
+        key = self._raw_borrow_key(declaration, index)
+        proof = RawBorrowProof(declaration, index, key, len(proofs))
+        proofs[key] = proof
+        stack.append(proof)
+        proof.safe = self._raw_borrow_local_verdict(proof)
+        if proof.safe:
+            for callee, callee_index in proof.callees:
+                callee_key = self._raw_borrow_key(callee, callee_index)
+                if callee_key in cache:
+                    continue
+                seen = proofs.get(callee_key)
+                if seen is None:
+                    seen = self._raw_borrow_connect(proofs, stack, callee, callee_index)
+                    proof.lowlink = min(proof.lowlink, seen.lowlink)
+                elif seen.on_stack:
+                    proof.lowlink = min(proof.lowlink, seen.order)
+        if proof.lowlink == proof.order:
+            self._raw_borrow_settle_component(proofs, stack, proof)
+        return proof
+
+    def _raw_borrow_settle_component(self, proofs, stack, root) -> None:
+        """Pop the component rooted at `root` and solve its greatest fixed point.
+
+        Members start at their local verdicts with edges inside the component
+        assumed to hold; a member with an edge to a refuted proof is refuted,
+        until nothing changes.
+        """
+        cache = self._raw_borrow_effect_cache
+        component = []
+        while True:
+            member = stack.pop()
+            member.on_stack = False
+            component.append(member)
+            if member is root:
+                break
+
+        def edges_hold(proof) -> bool:
+            # An edge reads a settled answer or a member of this component:
+            # every other proof the walk reached has settled already.
+            for callee, callee_index in proof.callees:
+                callee_key = self._raw_borrow_key(callee, callee_index)
+                if not (cache[callee_key] if callee_key in cache else proofs[callee_key].safe):
+                    return False
+            return True
+
+        changed = True
+        while changed:
+            changed = False
+            for member in component:
+                if member.safe and not edges_hold(member):
+                    member.safe = False
+                    changed = True
+        for member in component:
+            cache[member.key] = member.safe
+
+    def _raw_borrow_local_verdict(self, proof) -> bool:
+        """Walk one body with its unsettled source callees recorded as edges."""
+        declaration = proof.declaration
         owner = self._raw_borrow_owner(declaration)
         local_names = self.raw_local_names(declaration)
-        previous_locals = self._raw_borrow_proof_local_names
+        previous_locals, previous_proof = self._raw_borrow_proof_local_names, self._raw_borrow_proving
         self._raw_borrow_proof_local_names = local_names
+        self._raw_borrow_proving = proof
         try:
-            with self.session.source(provenance):
-                result = self._raw_parameter_uses_are_safe(body, params[index].name, owner, local_names)
+            with self.session.source(getattr(declaration, "source_file", None)):
+                return self._raw_parameter_uses_are_safe(
+                    declaration.body, declaration.params[proof.index].name, owner, local_names
+                )
         finally:
             self._raw_borrow_proof_local_names = previous_locals
-            self._raw_borrow_effect_visiting.remove(key)
-        cache[key] = result
-        return result
+            self._raw_borrow_proving = previous_proof
 
     def _raw_borrow_owner(self, declaration):
         owners = self._raw_borrow_owner_cache

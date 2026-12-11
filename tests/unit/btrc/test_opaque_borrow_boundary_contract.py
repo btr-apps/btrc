@@ -294,6 +294,116 @@ def test_opaque_borrow_escapes_fail_in_both_frontends(
         assert diagnostic in result.stderr
 
 
+# A raw-borrow proof follows the parameter through source callees. A call
+# cycle settles as a greatest fixed point: it holds unless some member lets
+# the parameter escape, and then no member holds, whichever is asked first.
+ESCAPING_CYCLE = (
+    "void* retained;",
+    "void cycleA(void* value, int depth) { if (depth > 0) { cycleB(value, depth - 1); } }",
+    "void cycleB(void* value, int depth) { if (depth > 0) { cycleC(value, depth - 1); } }",
+    "void cycleC(void* value, int depth) { if (depth == 0) { retained = value; } else { cycleA(value, depth - 1); } }",
+)
+
+
+def escaping_cycle_source(entry: str, reverse: bool) -> str:
+    declarations = ESCAPING_CYCLE[:1] + (ESCAPING_CYCLE[:0:-1] if reverse else ESCAPING_CYCLE[1:])
+    main = f"class Box {{}} int main() {{ Box owner = new Box(); {entry}((void*)owner, 2); return 0; }}"
+    return " ".join(declarations) + " " + main
+
+
+ESCAPE_THROUGH_SUBEXPRESSION_CASES = (
+    pytest.param(
+        "int stash(void* value) { retained = value; return 0; } "
+        "int pick(void* value, bool chosen) { return chosen ? stash(value) : 0; }",
+        "pick((void*)owner, true)",
+        id="ternary-branch-call",
+    ),
+    pytest.param(
+        "struct Pair { int x; }; "
+        "Pair stash(void* value) { retained = value; Pair pair = {1}; return pair; } "
+        "int project(void* value) { return stash(value).x; }",
+        "project((void*)owner)",
+        id="field-access-on-call",
+    ),
+    pytest.param(
+        "int stash(void* value) { retained = value; return 0; } "
+        "int store(void* value) { int result = 0; result = stash(value); return result; }",
+        "store((void*)owner)",
+        id="assignment-operand-call",
+    ),
+)
+
+
+@pytest.mark.parametrize("reverse", (False, True), ids=("declared-forward", "declared-reversed"))
+@pytest.mark.parametrize("entry", ("cycleA", "cycleB", "cycleC"))
+def test_call_cycle_with_one_escaping_member_rejects_every_member(
+    semantic_btrcc: Path,
+    tmp_path: Path,
+    entry: str,
+    reverse: bool,
+) -> None:
+    source = escaping_cycle_source(entry, reverse)
+    for result in compile_diagnostic_pair(semantic_btrcc, tmp_path, source):
+        assert result.returncode != 0
+        assert f"Argument to '{entry}()' cannot forward a managed value" in result.stderr
+        assert "parameter is not proven borrow-only" in result.stderr
+
+
+@pytest.mark.parametrize(("declarations", "call"), ESCAPE_THROUGH_SUBEXPRESSION_CASES)
+def test_escaping_call_inside_a_subexpression_rejects_in_both_frontends(
+    semantic_btrcc: Path,
+    tmp_path: Path,
+    declarations: str,
+    call: str,
+) -> None:
+    source = f"void* retained; {declarations} class Box {{}} int main() {{ Box owner = new Box(); {call}; return 0; }}"
+    for result in compile_diagnostic_pair(semantic_btrcc, tmp_path, source):
+        assert result.returncode != 0
+        assert "parameter is not proven borrow-only" in result.stderr
+
+
+READ_ONLY_CYCLE_DECLARATIONS = (
+    "int countDown(void* value, int depth) { "
+    "return depth == 0 ? (int)(*(unsigned char*)value) : countDown(value, depth - 1); }",
+    "int evenPeek(void* value, int depth) { if (depth == 0) { return (int)(*(unsigned char*)value); } "
+    "return oddPeek(value, depth - 1); }",
+    "int oddPeek(void* value, int depth) { if (depth == 0) { return (int)(*(unsigned char*)value); } "
+    "return evenPeek(value, depth - 1); }",
+    "int seven() { return 7; }",
+    "int addLocal(void* value, __fn_ptr<int> make) { return make() + (int)(*(unsigned char*)value); }",
+    "int guarded(void* value) { int result = 0; try { result = (int)(*(unsigned char*)value); } "
+    "catch (string error) { result = -1; } return result; }",
+)
+
+READ_ONLY_CYCLE_MAIN = """
+int main() {
+    string text = "abc";
+    if (oddPeek((void*)text, 2) != 'a' || evenPeek((void*)text, 3) != 'a') { return 1; }
+    if (countDown((void*)text, 3) != 'a') { return 2; }
+    if (addLocal((void*)text, seven) != 'a' + 7) { return 3; }
+    if (guarded((void*)text) != 'a') { return 4; }
+    return 0;
+}
+"""
+
+
+@pytest.mark.parametrize("reverse", (False, True), ids=("declared-forward", "declared-reversed"))
+def test_read_only_recursion_and_mutual_recursion_remain_borrows(
+    semantic_btrcc: Path,
+    tmp_path: Path,
+    reverse: bool,
+) -> None:
+    declarations = READ_ONLY_CYCLE_DECLARATIONS[::-1] if reverse else READ_ONLY_CYCLE_DECLARATIONS
+    compiled = compile_pair(
+        semantic_btrcc,
+        tmp_path,
+        "\n".join(declarations) + READ_ONLY_CYCLE_MAIN,
+        "opaque-read-only-cycle",
+        include_stdlib=False,
+    )
+    run_strict_pair(compiled, tmp_path)
+
+
 READ_ONLY_SOURCE = (FIXTURES / "OpaqueBorrowReadOnlyRuntime.btrc").read_text()
 
 COMPARISON_CAST_SOURCE = r"""
