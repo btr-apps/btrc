@@ -20,7 +20,13 @@ from tests.unit.btrc import bootstrap_harness as bootstrap
 
 
 @pytest.mark.parametrize(
-    "entrypoint", ["BtrccMain.btrc", os.path.join("cli", "WindowsMain.btrc"), os.path.join("cli", "MacOSMain.btrc")]
+    "entrypoint",
+    [
+        "BtrccMain.btrc",
+        os.path.join("cli", "WindowsMain.btrc"),
+        os.path.join("cli", "MacOSMain.btrc"),
+        os.path.join("cli", "LinuxMain.btrc"),
+    ],
 )
 def test_snapshot_preserves_host_entrypoint(tmp_path, monkeypatch, entrypoint) -> None:
     monkeypatch.setattr(bootstrap, "COMPILER_ENTRYPOINT", entrypoint)
@@ -31,7 +37,8 @@ def test_snapshot_preserves_host_entrypoint(tmp_path, monkeypatch, entrypoint) -
     with open(compiler, encoding="utf-8") as source:
         text = source.read()
     assert ("FeNativeHeaderProcess.read" in text) == (entrypoint != os.path.join("cli", "WindowsMain.btrc"))
-    assert ("NativeSHA256()" in text) == (entrypoint == os.path.join("cli", "MacOSMain.btrc"))
+    hosted = {os.path.join("cli", name) for name in ("MacOSMain.btrc", "LinuxMain.btrc")}
+    assert ("NativeSHA256()" in text) == (entrypoint in hosted)
 
 
 def test_stage_one_is_the_suites_cached_compiler_unless_the_run_builds_it_differently(tmp_path, monkeypatch) -> None:

@@ -82,8 +82,9 @@ package: generated-check ## Build the Python sdist and wheel -> dist/
 
 # --- Self-hosted compiler (btrcc) native + cross builds ----------------------
 # btrcc is btrc source -> transpiled to C by btrcpy -> compiled by a C toolchain.
-# Linux uses dist/btrcc.c and macOS cross releases dist/btrcc-macos.c (the
-# stdlib's platform providers differ between them); Windows uses its
+# Linux releases use dist/btrcc.c and macOS cross releases dist/btrcc-macos.c
+# (the stdlib's platform providers differ between them); a Linux host's own
+# bin/btrcc uses dist/btrcc-linux-native.c; Windows uses its
 # capability-specific entry point in dist/btrcc-windows.c. Cross
 # builds use `zig cc` (one host -> many OS/arch). Release targets place private
 # raw binaries under build/btrcc/, then publish relocatable bundles containing
@@ -93,7 +94,8 @@ BTRCC_C := dist/btrcc.c
 BTRCC_MACOS_PORTABLE_C := dist/btrcc-macos.c
 BTRCC_WINDOWS_C := dist/btrcc-windows.c
 BTRCC_MACOS_C := dist/btrcc-macos-native.c
-BTRCC_NATIVE_C := $(if $(filter Darwin,$(shell uname -s)),$(BTRCC_MACOS_C),$(BTRCC_C))
+BTRCC_LINUX_C := dist/btrcc-linux-native.c
+BTRCC_NATIVE_C := $(if $(filter Darwin,$(shell uname -s)),$(BTRCC_MACOS_C),$(BTRCC_LINUX_C))
 BTRCC_NATIVE := bin/btrcc
 BTRCC_BUILD_ROOT := build/btrcc
 BTRCC_BUNDLER := $(NIX) python3 -m src.compiler.python.main bundle
@@ -139,6 +141,11 @@ $(BTRCC_MACOS_C): $(BTRCC_INPUTS) | generated-check
 	@mkdir -p dist
 	$(NIX) sh -eu -c 'target=$$(python3 -c "from src.compiler.python.artifacts.archive import TargetCatalog; print(TargetCatalog().host_target())"); python3 -m src.compiler.build transpile --entry src/compiler/btrc/cli/MacOSMain.btrc --target "$$target" --output "$(BTRCC_MACOS_C)"'
 
+# The Linux host's entry reads its SHA-256 instruction header for this host.
+$(BTRCC_LINUX_C): $(BTRCC_INPUTS) | generated-check
+	@mkdir -p dist
+	$(NIX) sh -eu -c 'target=$$(python3 -c "from src.compiler.python.artifacts.archive import TargetCatalog; print(TargetCatalog().host_target())"); python3 -m src.compiler.build transpile --entry src/compiler/btrc/cli/LinuxMain.btrc --target "$$target" --output "$(BTRCC_LINUX_C)"'
+
 # A missing receipt requires regeneration, never stamping an existing C file
 # with whatever sources happen to be present now.
 $(BTRCC_C).compiler-build: $(BTRCC_C)
@@ -152,6 +159,9 @@ $(BTRCC_WINDOWS_C).compiler-build: $(BTRCC_WINDOWS_C)
 
 $(BTRCC_MACOS_C).compiler-build: $(BTRCC_MACOS_C)
 	@test -f $@ || $(NIX) sh -eu -c 'target=$$(python3 -c "from src.compiler.python.artifacts.archive import TargetCatalog; print(TargetCatalog().host_target())"); python3 -m src.compiler.build transpile --entry src/compiler/btrc/cli/MacOSMain.btrc --target "$$target" --output "$(BTRCC_MACOS_C)"'
+
+$(BTRCC_LINUX_C).compiler-build: $(BTRCC_LINUX_C)
+	@test -f $@ || $(NIX) sh -eu -c 'target=$$(python3 -c "from src.compiler.python.artifacts.archive import TargetCatalog; print(TargetCatalog().host_target())"); python3 -m src.compiler.build transpile --entry src/compiler/btrc/cli/LinuxMain.btrc --target "$$target" --output "$(BTRCC_LINUX_C)"'
 
 btrcc: $(BTRCC_NATIVE) ## Build the self-hosted compiler for THIS machine -> bin/btrcc
 

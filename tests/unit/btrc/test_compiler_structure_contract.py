@@ -49,6 +49,7 @@ EXPECTED_BTRC_FILES = frozenset(
     artifacts/PackageArchive.btrc
     BtrccMain.btrc
     cli/Driver.btrc
+    cli/LinuxMain.btrc
     cli/MacOSMain.btrc
     cli/Output.btrc
     cli/WindowsMain.btrc
@@ -163,6 +164,7 @@ STAGE_MANIFESTS = frozenset(
 PUBLIC_ENTRY_POINTS = frozenset(
     {
         "BtrccMain.btrc",
+        "cli/LinuxMain.btrc",
         "cli/MacOSMain.btrc",
         "cli/WindowsMain.btrc",
         "tools/FrontendMain.btrc",
@@ -568,7 +570,7 @@ def test_selfhost_tree_is_the_exact_ownership_namespace() -> None:
     actual = {path.relative_to(SELFHOST).as_posix() for path in SELFHOST.rglob("*.btrc")}
 
     assert actual == EXPECTED_BTRC_FILES
-    assert len(actual) == 125
+    assert len(actual) == 127
     assert {path.name for path in SELFHOST.glob("*.btrc")} == {"BtrccMain.btrc", "Compiler.btrc"}
 
 
