@@ -1,0 +1,263 @@
+/* Stream primitives of the binary AST codec (generated/ast/Codec.btrc).
+ *
+ * A stream is three parts: a string table, the node bytes and the position
+ * bytes. Nodes refer to strings by index, so each distinct string is stored
+ * once. Positions are kept apart so an interface hash can leave them out. The
+ * format is shared with btrcpy (syntax/ast/binary.py) byte for byte; see
+ * docs/design/modular-compilation.md, "Interface file format". */
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+
+import ../generated/ast/Node.btrc;
+import ./Literals.btrc;
+
+/// Decides which callable bodies an encoded stream leaves out, and what it records instead.
+interface IAstBodyElision {
+	/// The marker recorded for `callable`'s elided body, such as "defined consumed=0".
+	string callableBody(Node callable);
+}
+
+/// Maps a stored line number to the one a stream records (for example file-relative).
+interface IAstLineMap {
+	/// The line to record for `line`.
+	int line(int line);
+}
+
+/// Writes one binary AST stream.
+class AstBinaryWriter {
+	public Bytes nodes = Bytes();
+	public Bytes positions = Bytes();
+	private Vector<string> strings = [];
+	private Map<string, int> stringIndex = {};
+	private IAstBodyElision? elision = null;
+	private IAstLineMap? lines = null;
+	private int templateDepth = 0;
+
+	/// Creates a writer; with `elision`, non-template callable bodies are left out.
+	public AstBinaryWriter(IAstBodyElision? elision = null, IAstLineMap? lines = null) {
+		self.elision = elision;
+		self.lines = lines;
+	}
+
+	/// Appends `value` as an unsigned LEB128 varint to the node bytes.
+	public void varint(unsigned long long value) { AstBinaryWriter.appendVarint(self.nodes, value); }
+
+	class void appendVarint(Bytes out, unsigned long long value) {
+		while (value >= 128ULL) {
+			out.append((int)((value & 127ULL) | 128ULL));
+			value = value >> 7;
+		}
+		out.append((int)value);
+	}
+
+	class unsigned long long zigzagOf(long long value) { return value < 0LL ? (((unsigned long long)(-(value + 1LL))) << 1) | 1ULL : ((unsigned long long)value) << 1; }
+
+	/// Appends a signed value, zigzag-encoded.
+	public void zigzag(long long value) { self.varint(AstBinaryWriter.zigzagOf(value)); }
+
+	private int intern(string value) {
+		if (self.stringIndex.has(value)) { return self.stringIndex.get(value); }
+		int index = self.strings.length;
+		self.strings.push(value);
+		self.stringIndex.put(value, index);
+		return index;
+	}
+
+	/// Appends a string by its table index.
+	public void str(string value) { self.varint((unsigned long long)self.intern(value)); }
+
+	/// Appends an optional string: 0 when null, else its index plus one.
+	public void optStr(string? value) {
+		if (value == null) { self.varint(0ULL); return; }
+		self.varint((unsigned long long)self.intern((string)value) + 1ULL);
+	}
+
+	/// Appends an optional string held as "" when absent.
+	public void optStrEmpty(string value) {
+		if (value.isEmpty()) { self.varint(0ULL); return; }
+		self.varint((unsigned long long)self.intern(value) + 1ULL);
+	}
+
+	/// Appends a count, then each string's index.
+	public void strList(Vector<string> values) {
+		self.varint((unsigned long long)values.length);
+		for value in values { self.str(value); }
+	}
+
+	/// Appends the eight little-endian bytes of `value`'s binary64 encoding.
+	public void float64(double value) {
+		unsigned long long bits = 0ULL;
+		memcpy(&bits, &value, sizeof(double));
+		self.nodes.appendU64LE(bits);
+	}
+
+	/// Appends a line position, mapped when the writer has a line map.
+	public void line(int value) {
+		var map = self.lines;
+		int recorded = map != null && value > 0 ? map.line(value) : value;
+		AstBinaryWriter.appendVarint(self.positions, AstBinaryWriter.zigzagOf((long long)recorded));
+	}
+
+	/// Appends a column position.
+	public void column(int value) { AstBinaryWriter.appendVarint(self.positions, AstBinaryWriter.zigzagOf((long long)value)); }
+
+	public void enterTemplate() { self.templateDepth++; }
+
+	public void leaveTemplate() { self.templateDepth--; }
+
+	/// Whether `callable`'s body is left out: an elision is set and no template encloses it.
+	public bool elides(Node callable) { return self.elision != null && self.templateDepth == 0; }
+
+	/// Appends the elided-body `tag` and `callable`'s marker.
+	public void elided(Node callable, int tag) {
+		var elision = self.elision;
+		if (elision == null) { return; }
+		self.varint((unsigned long long)tag);
+		self.str(elision.callableBody(callable));
+	}
+
+	/// The string table: a count, then each string's byte length and bytes.
+	public Bytes stringTable() {
+		Bytes out = Bytes();
+		AstBinaryWriter.appendVarint(out, (unsigned long long)self.strings.length);
+		for value in self.strings {
+			AstBinaryWriter.appendVarint(out, (unsigned long long)value.length);
+			out.appendRaw(value, value.length);
+		}
+		return out;
+	}
+}
+
+/// Reads one binary AST stream written by AstBinaryWriter (or btrcpy's writer).
+class AstBinaryReader {
+	private Bytes nodes;
+	private int offset;
+	private int end;
+	private Bytes positions;
+	private int positionOffset;
+	private int positionEnd;
+	private Vector<string> strings = [];
+
+	/// Reads nodes from `nodes[offset, end)`, strings from `table` and positions from `positions[positionOffset, positionEnd)`.
+	public AstBinaryReader(Bytes table, int tableOffset, int tableEnd, Bytes nodes, int offset, int end, Bytes positions, int positionOffset, int positionEnd) {
+		self.nodes = nodes;
+		self.offset = offset;
+		self.end = end;
+		self.positions = positions;
+		self.positionOffset = positionOffset;
+		self.positionEnd = positionEnd;
+		int cursor = tableOffset;
+		Vector<int> at = [cursor];
+		int count = (int)AstBinaryReader.readVarint(table, at, tableEnd);
+		for (int index = 0; index < count; index++) {
+			int length = (int)AstBinaryReader.readVarint(table, at, tableEnd);
+			int start = at.get(0);
+			if (length < 0 || start + length > tableEnd) { throw "binary AST: string table overruns its section"; }
+			self.strings.push(table.slice(start, start + length).toString());
+			at.set(0, start + length);
+		}
+	}
+
+	class unsigned long long readVarint(Bytes bytes, Vector<int> at, int end) {
+		unsigned long long value = 0ULL;
+		int shift = 0;
+		int cursor = at.get(0);
+		while (true) {
+			if (cursor >= end || shift > 63) { throw "binary AST: truncated varint"; }
+			int b = bytes.get(cursor);
+			cursor++;
+			value = value | (((unsigned long long)(b & 127)) << shift);
+			if ((b & 128) == 0) { break; }
+			shift += 7;
+		}
+		at.set(0, cursor);
+		return value;
+	}
+
+	class long long unzigzag(unsigned long long value) { return (value & 1ULL) != 0ULL ? -(long long)(value >> 1) - 1LL : (long long)(value >> 1); }
+
+	/// Whether every node byte was consumed.
+	public bool atEnd() { return self.offset == self.end; }
+
+	public unsigned long long varint() {
+		unsigned long long value = 0ULL;
+		int shift = 0;
+		while (true) {
+			if (self.offset >= self.end || shift > 63) { throw "binary AST: truncated varint"; }
+			int b = self.nodes.get(self.offset);
+			self.offset++;
+			value = value | (((unsigned long long)(b & 127)) << shift);
+			if ((b & 128) == 0) { return value; }
+			shift += 7;
+		}
+		return value;
+	}
+
+	public int tag() { return (int)self.varint(); }
+
+	public int count() {
+		unsigned long long value = self.varint();
+		if (value > (unsigned long long)(self.end - self.offset)) { throw "binary AST: count exceeds the stream"; }
+		return (int)value;
+	}
+
+	public long long zigzag() { return AstBinaryReader.unzigzag(self.varint()); }
+
+	public string str() {
+		unsigned long long index = self.varint();
+		if (index >= (unsigned long long)self.strings.length) { throw "binary AST: string index out of range"; }
+		return self.strings.get((int)index);
+	}
+
+	public string? optStr() {
+		unsigned long long index = self.varint();
+		if (index == 0ULL) { return null; }
+		if (index > (unsigned long long)self.strings.length) { throw "binary AST: string index out of range"; }
+		return self.strings.get((int)(index - 1ULL));
+	}
+
+	public string optStrEmpty() {
+		string? value = self.optStr();
+		return value == null ? "" : (string)value;
+	}
+
+	public double float64() {
+		if (self.offset + 8 > self.end) { throw "binary AST: truncated float"; }
+		unsigned long long bits = self.nodes.readU64LE(self.offset);
+		self.offset += 8;
+		double value = 0.0;
+		memcpy(&value, &bits, sizeof(double));
+		return value;
+	}
+
+	private int position() {
+		unsigned long long value = 0ULL;
+		int shift = 0;
+		while (true) {
+			if (self.positionOffset >= self.positionEnd || shift > 63) { throw "binary AST: truncated position"; }
+			int b = self.positions.get(self.positionOffset);
+			self.positionOffset++;
+			value = value | (((unsigned long long)(b & 127)) << shift);
+			if ((b & 128) == 0) { break; }
+			shift += 7;
+		}
+		return (int)AstBinaryReader.unzigzag(value);
+	}
+
+	public int line() { return self.position(); }
+
+	public int column() { return self.position(); }
+
+	/// The value an integer literal's spelling denotes, as the parser stores it.
+	public int integerFromRaw(string raw) { return IntegerLiteral(raw).storedValue(); }
+
+	/// An elided body: its marker is read, and the body decodes as an empty block.
+	public Node elidedBody() {
+		self.str();
+		Node block = Node();
+		block.kind = NK_BLOCK;
+		return block;
+	}
+}
