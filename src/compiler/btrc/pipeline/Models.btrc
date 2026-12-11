@@ -36,6 +36,10 @@ class BtrccModuleUnitPayload {
 	/* The SHA-256 of `text` when this process computed or verified it, else
 	 * empty: the link plan names each unit by it, so no one hashes it again. */
 	public string textDigest = "";
+	/* Set when the entry was read without its C text: `text` is empty and
+	 * `textDigest` is the digest its receipt lists, checked when the text is
+	 * read for publication. */
+	public bool textDeferred = false;
 
 	/// Creates a module-unit cache payload from its record, C text, and optional fragments.
 	public BtrccModuleUnitPayload(string record, string text, string interfaceHeader = "", string linkPlanFragment = "") {
@@ -54,6 +58,8 @@ interface IBtrccArtifactCache {
 	void store(string identity, BtrccCompilationResult result);
 	/// Loads a verified module-unit payload for `identity`, or returns null on miss.
 	BtrccModuleUnitPayload? loadModuleUnit(string identity);
+	/// Loads a module-unit payload for `identity` without its C text, or returns null on miss.
+	BtrccModuleUnitPayload? loadModuleUnitRecord(string identity);
 	/// Stores a module-unit payload under `identity`.
 	void storeModuleUnit(string identity, BtrccModuleUnitPayload payload);
 }
@@ -142,6 +148,11 @@ class BtrccOptions {
 	public string linkPlanPath;
 	/* Split the emitted C into units written as <prefix>.unit-<k>.c; empty means one unit. */
 	public string unitsPrefix = "";
+	/* Per module-unit name, the digest of the text its destination held after
+	 * this compiler's last publication there and still holds. A reused unit
+	 * with that digest leaves its text in the store; publication checks the
+	 * destination again under the generation lease. Set by the CLI. */
+	public Map<string, string> heldUnitOutputs = {};
 	/* With unitsPrefix: lower and emit one unit per compilation group. */
 	public bool moduleUnits = false;
 	/* --jobs: module-unit worker processes; 0 picks the host's suggestion, at most two. */
@@ -204,6 +215,10 @@ class BtrccCompilationResult {
 	public Vector<string> unitKeys = [];
 	/* Per unit, precomputed SHA-256 hex digest of `units`, if available. */
 	public Vector<string> unitDigests = [];
+	/* Per unit, whether its text was left in the module-unit store: `units`
+	 * holds "" and publication reads the text under `unitKeys` only if the
+	 * destination no longer holds it. */
+	public Vector<bool> unitDeferred = [];
 	/* Module units: groups lowered by this compile and those reused unchanged. */
 	public Vector<string> moduleUnitsLowered = [];
 	public Vector<string> moduleUnitsReused = [];

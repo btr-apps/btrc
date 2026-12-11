@@ -23,6 +23,8 @@ class EmptyModuleCache implements IBtrccArtifactCache {
 
 	public BtrccModuleUnitPayload? loadModuleUnit(string identity) { return null; }
 
+	public BtrccModuleUnitPayload? loadModuleUnitRecord(string identity) { return null; }
+
 	public void storeModuleUnit(string identity, BtrccModuleUnitPayload payload) {}
 }
 
@@ -108,6 +110,8 @@ class InterfaceProbeCache implements IBtrccArtifactCache {
 	public void store(string identity, BtrccCompilationResult result) {}
 
 	public BtrccModuleUnitPayload? loadModuleUnit(string identity) { return self.records.has(identity) ? self.records.get(identity) : null; }
+
+	public BtrccModuleUnitPayload? loadModuleUnitRecord(string identity) { return self.loadModuleUnit(identity); }
 
 	public void storeModuleUnit(string identity, BtrccModuleUnitPayload payload) { self.records.put(identity, payload); self.writes.push(identity); }
 }

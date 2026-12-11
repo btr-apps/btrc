@@ -1302,3 +1302,29 @@ def test_both_compilers_emit_the_same_units_after_each_edit(
         [str(executable)], capture_output=True, text=True, timeout=_BUILD_TIMEOUT
     )
     assert completed.stdout.strip() == _EDIT_OUTPUTS[edit]
+
+
+def test_a_tampered_reused_unit_output_is_republished(compiler: str, tmp_path, request):
+    """A reused unit's text may stay in the store while its destination still
+    holds it (btrcc). A destination changed since the last publication, even
+    at the same size and modification time, is read and replaced."""
+    root = tmp_path.resolve()
+    source = root / "program"
+    source.mkdir()
+    for name, text in _TUPLE_PROGRAM.items():
+        (source / name).write_text(text)
+    command = _command(compiler, request)
+    output = root / "out"
+    cold = _build(command, source, output, root / "cache")
+    (use,) = (name for name in cold.units if name.startswith("p.unit-Use-"))
+    target = output / use
+    before = target.stat()
+    original = target.read_bytes()
+    target.write_bytes(bytes(byte ^ 1 for byte in original))
+    os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+    _edit(source, {"Lib.btrc": ("return pair._0;", "return pair._0 + 0;")})
+    incremental = _build(command, source, output, root / "cache")
+    _lowered(incremental, 1)
+    assert target.read_bytes() == original
+    clean = _build(command, source, output, root / "fresh-cache")
+    assert incremental.units == clean.units
