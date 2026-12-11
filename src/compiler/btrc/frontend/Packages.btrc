@@ -3627,14 +3627,15 @@ class FeNativeLinkPlan {
 		return true;
 	}
 
-	/* Output paths are bound when the enclosing plan publishes its units. */
-	class string moduleFragment(string name, string source, bool kept) {
+	/* Output paths are bound when the enclosing plan publishes its units.
+	 * `digest`, when given, is `source`'s SHA-256 already in hand. */
+	class string moduleFragment(string name, string source, bool kept, string digest = "") {
 		if (!FeNativeLinkPlan.validUnitName(name)) { throw "module fragment requires a portable unit name"; }
 		var fragment = JSONValue.makeObject();
 		fragment.set("kept", JSONValue.makeBool(kept));
 		fragment.set("name", JSONValue.makeString(name));
 		fragment.set("schema", JSONValue.makeInt(1));
-		fragment.set("sha256", JSONValue.makeString(BtrccFastDigest.digest(source)));
+		fragment.set("sha256", JSONValue.makeString(digest.length == 64 ? digest : BtrccFastDigest.digest(source)));
 		return fragment.stringify() + "\n";
 	}
 

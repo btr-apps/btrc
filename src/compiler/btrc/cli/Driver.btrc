@@ -2239,9 +2239,24 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 
 	/// Stores a successful compilation `result` under `identity`.
 	public void store(string identity, BtrccCompilationResult result) {
+		/* Slot 0 is the primary output, so unit `index` is slot `index + 1`,
+		 * as in publication. */
+		var digests = self.artifactDigests;
+		if (digests != null && result.unitDigests.length == result.units.length) {
+			for (int index = 0; index < result.units.length; index++) { digests.seed(index + 1, result.units.get(index), result.unitDigests.get(index)); }
+		}
 		try { if (result.success && self.open(identity)) { self.write(identity, result); } }
 		catch (string error) { }
 		self.close();
+	}
+
+	/* `contents` holds the record and then each listed file, every one already
+	 * checked against its digest, so `textDigest` is the unit text's own. */
+	class BtrccModuleUnitPayload? verifiedPayload(bool bundle, Vector<string> contents, string textDigest) {
+		if (bundle && (contents.get(2).isEmpty() || contents.get(3).isEmpty())) { return null; }
+		BtrccModuleUnitPayload payload = bundle ? BtrccModuleUnitPayload(contents.get(0), contents.get(1), contents.get(2), contents.get(3)) : BtrccModuleUnitPayload(contents.get(0), contents.get(1));
+		payload.textDigest = textDigest;
+		return payload;
 	}
 
 	/* A receipt binds every file in the entry; the record is published last. */
@@ -2269,11 +2284,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			if (content == null) { return null; }
 			contents.push(content);
 		}
-		if (bundle) {
-			if (contents.get(2).isEmpty() || contents.get(3).isEmpty()) { return null; }
-			return BtrccModuleUnitPayload(record, contents.get(1), contents.get(2), contents.get(3));
-		}
-		return BtrccModuleUnitPayload(record, contents.get(1));
+		return BtrccArtifactCache.verifiedPayload(bundle, contents, hashes.get(1));
 	}
 
 	/* A stored generation needs only a referenced unit's C text, hashed once.
@@ -2335,11 +2346,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			remaining = remaining - content.length;
 			contents.push(content);
 		}
-		if (bundle) {
-			if (contents.get(2).isEmpty() || contents.get(3).isEmpty()) { return null; }
-			return BtrccModuleUnitPayload(record, contents.get(1), contents.get(2), contents.get(3));
-		}
-		return BtrccModuleUnitPayload(record, contents.get(1));
+		return BtrccArtifactCache.verifiedPayload(bundle, contents, hashes.get(1));
 	}
 
 	/// Loads a verified module-unit payload for `identity`, or returns null on miss.
@@ -2386,7 +2393,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			Bytes raw = Bytes.fromString(content);
 			if (!raw.isNulFreeUtf8()) { return; }
 			rawContents.push(raw);
-			hashes.push(self.payloadDigest(-1 - index, content));
+			hashes.push(index == 1 && payload.textDigest.length == 64 ? payload.textDigest : self.payloadDigest(-1 - index, content));
 		}
 		for (int index = 0; index < names.length; index++) {
 			if (!lease.replaceRegularChildAtomically(names.get(index), rawContents.get(index + 1)).ok()) { return; }

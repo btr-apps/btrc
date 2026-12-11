@@ -33,6 +33,9 @@ class BtrccModuleUnitPayload {
 	public string text;
 	public string interfaceHeader;
 	public string linkPlanFragment;
+	/* The SHA-256 of `text` when this process computed or verified it, else
+	 * empty: the link plan names each unit by it, so no one hashes it again. */
+	public string textDigest = "";
 
 	/// Creates a module-unit cache payload from its record, C text, and optional fragments.
 	public BtrccModuleUnitPayload(string record, string text, string interfaceHeader = "", string linkPlanFragment = "") {

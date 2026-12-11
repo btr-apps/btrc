@@ -213,6 +213,8 @@ class ModuleUnitRecord {
 
 	public string group = "";
 	public string text = "";
+	/* The SHA-256 of `text`, or empty until something needs it. */
+	public string textDigest = "";
 	public bool kept = false;
 	public Vector<string> exports = [];
 	public bool hasRaise = false;
@@ -395,6 +397,7 @@ class ModuleUnitRecord {
 		ModuleUnitRecord record = ModuleUnitRecord();
 		record.group = group;
 		record.text = payload.text;
+		record.textDigest = payload.textDigest;
 		record.kept = flags.get(1) == "1";
 		record.hasRaise = flags.get(5) == "1";
 		record.releasesCyclable = flags.get(2) == "1";
@@ -977,6 +980,8 @@ class ModuleUnitBuild {
 	public string primary = "";
 	public Vector<string> units = [];
 	public Vector<string> unitNames = [];
+	/* Per unit, its text's SHA-256 when already known, else empty. */
+	public Vector<string> unitDigests = [];
 	/* Per unit, the module-unit identity its text is stored under, or empty. */
 	public Vector<string> unitKeys = [];
 	public Vector<string> lowered = [];
@@ -2392,7 +2397,7 @@ class ModuleUnitCompiler {
 					BtrccPhaseTimer.mark("u-record-load");
 					state.record = ModuleUnitRecord.fromPayload(payload, stateName);
 					ModuleUnitRecord? cached = state.record;
-					if (cached != null && payload != null && (payload.interfaceHeader != self.interfaceHeader(name) || payload.linkPlanFragment != FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(stateName), cached.text, cached.kept))) {
+					if (cached != null && payload != null && (payload.interfaceHeader != self.interfaceHeader(name) || payload.linkPlanFragment != FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(stateName), cached.text, cached.kept, cached.textDigest))) {
 						state.record = null;
 					}
 					state.stored = state.record != null;
@@ -2583,6 +2588,7 @@ class ModuleUnitCompiler {
 			}
 			record.kept = header.get("kept").asBool();
 			record.text = reply.substring(newline + 1 + headerLength, reply.length - newline - 1 - headerLength);
+			if (header.get("textDigest").isString()) { record.textDigest = header.get("textDigest").asString(); }
 			JSONValue dropped = header.get("dropped");
 			for name in dropped.keys() {
 				if (state.keptInstances.has(name)) {
@@ -2612,7 +2618,7 @@ class ModuleUnitCompiler {
 				}
 				if (!ModuleUnitRecord.stringsFrom(header.get("declarationRoots"), record.declarationRoots)) { throw "module unit lacks declaration roots"; }
 				record.declarationDigest = header.get("declarationDigest").isString() ? header.get("declarationDigest").asString() : shared.dependencyDigest(record.declarationRoots);
-				string linkPlanFragment = header.get("linkPlanFragment").isString() ? header.get("linkPlanFragment").asString() : FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(state.name), record.text, record.kept);
+				string linkPlanFragment = header.get("linkPlanFragment").isString() ? header.get("linkPlanFragment").asString() : FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(state.name), record.text, record.kept, record.textDigest);
 				record.releasesCyclable = header.get("releases").asBool();
 				record.definesEntry = header.get("entry").asBool();
 				record.programRelease = releases;
@@ -2628,7 +2634,9 @@ class ModuleUnitCompiler {
 				IBtrccArtifactCache? store = self.store;
 				string recordText = hosted.length == 0 ? record.toText() : "";
 				if (store != null && !recordText.isEmpty()) {
-					store.storeModuleUnit(state.key, BtrccModuleUnitPayload(recordText, record.text, self.interfaceHeader(state.baseGroup), linkPlanFragment));
+					BtrccModuleUnitPayload storedPayload = BtrccModuleUnitPayload(recordText, record.text, self.interfaceHeader(state.baseGroup), linkPlanFragment);
+					storedPayload.textDigest = record.textDigest;
+					store.storeModuleUnit(state.key, storedPayload);
 				}
 				state.stored = store != null && !recordText.isEmpty();
 			}
@@ -2676,6 +2684,7 @@ class ModuleUnitCompiler {
 			}
 			build.units.push(CEmitter().emitRuntimeUnit(runtimeMod));
 			build.unitNames.push(ModuleUnitCompiler.runtimeUnitName());
+			build.unitDigests.push("");
 			build.unitKeys.push("");
 		}
 		Map<string, bool> loweredGroups = {};
@@ -2686,6 +2695,7 @@ class ModuleUnitCompiler {
 			if (finishedRecord != null && finishedRecord.kept) {
 				build.units.push(finishedRecord.text);
 				build.unitNames.push(ModuleUnitCompiler.unitName(state.name));
+				build.unitDigests.push(finishedRecord.textDigest);
 				build.unitKeys.push(state.stored ? state.key : "");
 			}
 			if (!seenBaseMap.has(state.baseGroup)) {
@@ -2930,7 +2940,8 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		bool releasesCyclable = boundaries.releasesCyclableValues(unit);
 		Vector<string> declRoots = self.declarationRoots.get(group);
 		string declDigest = self.shared.dependencyDigest(declRoots);
-		string linkPlanFragment = FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(group), text, kept);
+		string textDigest = BtrccFastDigest.digest(text);
+		string linkPlanFragment = FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(group), text, kept, textDigest);
 		Map<string, bool> files = {};
 		if (self.consulted.has(group)) { for file in self.consulted.get(group).keys() { files.put(file, true); } }
 		Vector<string> sources = files.keys();
@@ -2951,6 +2962,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			ModuleUnitRecord rec = ModuleUnitRecord();
 			rec.group = group;
 			rec.text = text;
+			rec.textDigest = textDigest;
 			rec.kept = kept;
 			rec.exports = exports;
 			ErrorUnitInputs errIn = self.errorInputsByGroup.get(group);
@@ -2980,7 +2992,9 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			rec.declarationDigest = declDigest;
 			string recordText = proofsOk ? rec.toText() : "";
 			if (!recordText.isEmpty()) {
-				store.storeModuleUnit(cacheKey, BtrccModuleUnitPayload(recordText, text, self.compiler.interfaceHeader(baseGroup), linkPlanFragment));
+				BtrccModuleUnitPayload stored = BtrccModuleUnitPayload(recordText, text, self.compiler.interfaceHeader(baseGroup), linkPlanFragment);
+				stored.textDigest = textDigest;
+				store.storeModuleUnit(cacheKey, stored);
 				storedInWorker = true;
 			}
 		}
@@ -2992,6 +3006,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		for name in dropped.keys() { invalid.set(name, JSONValue.makeString(dropped.get(name))); }
 		header.set("dropped", invalid);
 		header.set("hosted", ModuleUnitRecord.stringsJson(hosted));
+		header.set("textDigest", JSONValue.makeString(textDigest));
 		if (!storedInWorker) {
 			JSONValue reads = JSONValue.makeObject();
 			for atom in effectReads.keys() { reads.set(atom, JSONValue.makeBool(effectReads.get(atom))); }
