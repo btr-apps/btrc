@@ -3740,6 +3740,36 @@ class ModuleUnitInterfaces {
 			}
 			self.scopedDigests.put(group, ModuleUnitInterfaces.compose(selected, ModuleUnitInterfaces.composeNatives(selectedNatives, self.unownedNativesDigest), self.othersDigest));
 		}
+		if (BtrccPhaseTimer.enabled) { BtrccPhaseTimer.note(ModuleUnitInterfaces.closureSizes(self.reachedGroups, groups, resolved.dependencies.sourceIdentities())); }
+	}
+
+	/* The timing note on dependency closures: per group, how many groups and
+	 * files its import closure holds (itself included), as a distribution. */
+	class string closureSizes(Map<string, Map<string, bool>> reached, FeCompilationGroups groups, Vector<string> files) {
+		Map<string, int> filesByGroup = {};
+		for file in files {
+			string owner = groups.groupOfIdentity(file);
+			filesByGroup.put(owner, (filesByGroup.has(owner) ? filesByGroup.get(owner) : 0) + 1);
+		}
+		Vector<int> groupCounts = [];
+		Vector<int> fileCounts = [];
+		for group in reached.keys() {
+			Map<string, bool> closure = reached.get(group);
+			int closureFiles = 0;
+			for member in closure.keys() { closureFiles += filesByGroup.has(member) ? filesByGroup.get(member) : 0; }
+			groupCounts.push(closure.keys().length);
+			fileCounts.push(closureFiles);
+		}
+		return f"group-closure=groups:{ModuleUnitInterfaces.distribution(groupCounts)},files:{ModuleUnitInterfaces.distribution(fileCounts)}";
+	}
+
+	class string distribution(Vector<int> values) {
+		if (values.isEmpty()) { return "none"; }
+		values.sort();
+		long long total = 0LL;
+		for value in values { total += (long long)value; }
+		int n = values.length;
+		return f"n{n}/min{values.get(0)}/p50{values.get(n / 2)}/p90{values.get((n * 9) / 10)}/max{values.get(n - 1)}/mean{total / (long long)n}";
 	}
 
 	/// Combines per-group native interface digests into a scoped native digest.
