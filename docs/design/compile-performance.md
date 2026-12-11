@@ -6627,11 +6627,48 @@ relowers one group in both compilers; the interface, instance-set and rename
 edits relower more than their dependents because the keys still cover
 whole-program facts.
 
-The next measured lever for a Linux leaf edit is smaller. Checking each
-stored record recomputes its shared-declaration digest, which hashes the
-concatenated 64-character digests of every declaration in the group's
-closure. In a gprof run of a leaf edit, about 650 MB of portable SHA-256
-went through string digests, and these 500 checks are the only large ones;
-that is most of the 0.8 s `u-record-parse` (the Mac's CommonCrypto provider
-makes it cheaper). The digest exists only in btrcc, so a cheaper form changes no
-emitted C.
+The next measured lever for a Linux leaf edit was SHA-256: a gprof run of a
+leaf edit put about 650 MB through portable SHA-256. The section below
+measures where it went; the shared-declaration digest named here at first
+was not the main source.
+
+## One-shot edit wins (December 11, Phase 4)
+
+Every btrcc and btrc-build run stays a one-shot process. Numbers are from the
+PC (Ryzen 9 7950X, gcc -O2 btrcc, btrdaw-ui, `--module-units --jobs 4` for
+edits), with the load average each run started at; other agents shared the
+machine, so the loads vary.
+
+- **A stale stdlib symbol index.** `src/stdlib/btrc.symbols` had gone stale on
+  main after a merge. With a stale header btrcc parses every stdlib root
+  module for every target: `visibility-index` took 1.08 to 1.12 s per leaf
+  edit and 0.055 to 0.079 s once the index was regenerated (load 15 to 26).
+  `make lint` (through `generated-check`) and CI's static job already run
+  `codegen check`, so the index goes stale only between a merge on the local
+  hub and the generated-file refresh that follows it.
+- **Reachability walks.** Analysis rebuilt the stdlib reachability closure
+  three times and lowering a fourth, and each build walked the whole AST
+  again. The names each node mentions are now kept for the compile:
+  `a-generics` 0.23 to 0.06 s, `a-close-generics` 0.45 to 0.12 s, `l-setup`
+  0.38 to 0.06 s (medians of four interleaved leaf edits, load 2 to 8).
+- **Unit text digests.** A build that logged every SHA-256 input by caller
+  found, per leaf edit: 326 MB from verifying loaded cache entries and storing
+  the whole-program generation, 99 MB recomputing each loaded unit's
+  link-plan fragment, 99 MB listing each unit in the link plan, 33 MB of
+  source contents, about 60 MB of interface digests, and only 10.5 MB in the
+  shared-declaration dependency digest. A unit's text digest is now carried
+  from the check that verified it (or the worker that computed it), so the
+  fragment check, the link plan and both stores reuse it. `u-record-parse`
+  went from 0.72 to 0.51 s, and more falls after the timed phases.
+
+Together, btrcc's leaf-edit wall time went from a median of 9.7 s to 8.4 s
+(four interleaved edits, load 2 to 8). In six more pairs, at load 9 to 25,
+user time fell by 1.3 to 2.2 s in five of them; the sixth barely moved. Cold btrcc with 8 workers
+took 31.5 and 39.1 s before and 29.2 and 29.1 s after, at load 27 to 43, so
+the cold numbers are only indicative. Clean output is byte-identical to the
+previous compiler, and an incremental build's units and link plan equal a
+clean build's.
+
+What still hashes on a Linux leaf edit is mostly the cache-entry checks
+(about 230 MB). The Mac hashes through CommonCrypto; Linux could use the
+CPU's SHA extensions, which the PC has, without changing any digest.
