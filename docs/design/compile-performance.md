@@ -6670,5 +6670,10 @@ previous compiler, and an incremental build's units and link plan equal a
 clean build's.
 
 What still hashes on a Linux leaf edit is mostly the cache-entry checks
-(about 230 MB). The Mac hashes through CommonCrypto; Linux could use the
-CPU's SHA extensions, which the PC has, without changing any digest.
+(about 230 MB). The Mac hashes through CommonCrypto. On Linux, `NativeSHA256`
+now uses the CPU's SHA-256 instructions (SHA-NI on x86_64, ARMv8 SHA2 on
+64-bit Arm), chosen at run time with the portable code as fallback, and a
+Linux host's own btrcc (`cli/LinuxMain.btrc`) digests artifacts through it.
+Six interleaved leaf edits on the PC at load 4 to 5: 8.29 s median before,
+7.56 s after, with user time 6.7 s before and 6.0 s after in every pair.
+Clean output is byte-identical.
