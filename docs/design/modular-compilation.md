@@ -1,7 +1,7 @@
 # Design: modular compilation with interfaces
 
 Status: **approved (December 11)**, with decisions R1 to R4 settled in
-section 14. Stage M0 is in progress.
+section 14. Stage M0 is done (results in 13.2); M1 is next.
 
 This design replaces Stage B record-and-replay. It supersedes sections 5 to 9
 of [`stage-b-reuse-keys.md`](stage-b-reuse-keys.md) (the consulted-fact keys,
@@ -149,6 +149,44 @@ a template member is rejected by both compilers today, and stays rejected.
 Both compilers write the same bytes. A corpus check like
 `boundary-check` compares them for every group of every corpus program, and
 CI runs it on every change to either writer.
+
+### 4.3 Version 1, as stage M0 writes it
+
+M0 writes a smaller file than 4.1 describes, so the codecs and the byte check
+exist before anything reads them. Writers: `syntax/InterfaceFile.btrc` and
+`syntax/ast/interface_file.py`; codec: `syntax/AstBinary.btrc`,
+`syntax/ast/binary.py` and the generated `generated/ast/Codec.btrc` and
+`syntax/ast/binary_schema.py` (from `src/compiler/codegen/ast_binary.py`).
+
+- `BTRI`, a varint version (1), a varint section count, then per section a
+  varint kind, offset and length and its SHA-256 as 64 hex digits. Sections:
+  1 strings, 2 names, 3 declarations, 4 positions.
+- The declarations are the group's declarations as parsed, the same set
+  today's `validation-interface-v3` header renders. Non-template callable
+  bodies are elided to that header's summary (`defined consumed=...`).
+  Analysis results are not in the file yet; M1 adds summaries as their own
+  section.
+- Node encoding: the node kind as a varint tag, bool fields packed into one
+  varint, strings as string-table indexes, integers zigzag varints, floats as
+  binary64, lists as a count and items. `IntegerLiteral.value` is stored only
+  when `raw` is empty. Positions go to their own stream, so the declaration
+  bytes do not change when only lines move. `source_file` is not stored.
+- The names section is varint records ordered by (kind, name bytes,
+  ordinal), each pointing at its declaration's node and position offsets.
+- Records are varints, not the fixed-width records 4.2 plans, and positions
+  are the parser's line numbers, not file-relative yet. Both change when M2
+  adds the reader.
+- The module store holds text and rejects NUL bytes in both compilers, so
+  M0 stores the file base64-encoded as an `interface-file-v1` record next to
+  the group's validation interface. M2 moves it to a binary child of the
+  entry.
+
+`tests/unit/python/test_interface_files.py` checks that both compilers store
+the same files for a multi-group program, and `test_ast_binary_codec.py`
+checks that both codecs write the same streams for a sample of compiler and
+stdlib sources and that decoding then re-encoding gives the same bytes. The
+grouped interface tests in `test_module_record_interchange.py` compare
+btrcc's stored records with btrcpy's, interface files included.
 
 ## 5. Per-function summaries
 
@@ -412,7 +450,7 @@ a cold build.
 
 | Stage | What ships | Removes from a leaf edit |
 | --- | --- | --- |
-| M0 | AST and interface codecs generated from `ast.asdl` for both compilers; interface files written after today's whole-program analysis, not yet read; corpus byte check; repeated-declaration counter | nothing (adds the write of one group's interface) |
+| M0 (done December 11) | AST and interface codecs generated from `ast.asdl` for both compilers; interface files written after today's whole-program analysis, not yet read; corpus byte check; repeated-declaration counter | nothing (adds the write of one group's interface) |
 | M1 | summaries computed per group inside whole-program analysis and written; a differential mode that checks every summary-composed answer against whole-program analysis across the corpus; rules R1 to R4 as the owner decides | nothing |
 | M2 | modular analysis: a stale group is analyzed from its sources and its closure's interfaces; unchanged groups are not parsed or analyzed; analysis records per group; the program-facts step; early cutoff on interface and summary hashes; Stage B validation records and the replay journal deleted | lex and parse, visibility, most of analysis, record loading |
 | M3 | the instance store and symbolic closure | generic closure and instance relowering |
@@ -434,8 +472,8 @@ by more than half is the signal to stop and re-plan.
 
 | After | Expected | Keeps |
 | --- | ---: | --- |
-| today, with the December 11 record changes | 7.0 to 7.2 s (not yet measured at low load) | everything in section 1, with cheaper records |
-| M0 | 7.0 to 7.3 s | as today, plus one interface write |
+| today, with the December 11 record changes | 7.0 to 7.2 s; measured 7.58 to 7.77 s at load 5 to 6 (13.2) | everything in section 1, with cheaper records |
+| M0 | 7.0 to 7.3 s; measured 7.49 to 7.67 s at load 5 to 6, the same as the compiler before it (13.2) | as today, plus one interface write |
 | M1 | 7.0 to 7.4 s | as today, plus summaries |
 | M2 | 1.4 to 2.6 s | resolve (0.2 to 0.35), key checks over 448 groups (0.1 to 0.2), one group's front end and analysis with mapped dependency interfaces (0.3 to 0.6), generic closure over stored demand, rescanning templates only for new demand (0.2 to 0.6), one group's lowering (0.1 to 0.2), its declarations from a session over its closure's interfaces (0.2 to 0.3), program step (0.1 to 0.2), publication (0.1 to 0.2) |
 | M3 | 1.2 to 1.8 s | the closure becomes substitution over stored lists (0.05 to 0.15) |
@@ -457,6 +495,98 @@ both today. Expectations to check against:
 - a cold build does the same total analysis as today plus interface writes,
   spread over up to four workers along the DAG. The longest dependency chain
   bounds it. M0 measures that chain on btrdaw-ui.
+
+### 13.2 Stage M0 results (December 11)
+
+All numbers are from the PC, btrcc built from `cli/LinuxMain.btrc` with
+gcc -O2 (`-DBTRC_SINGLE_THREADED=1 -DBTRC_BATCH_FAST_RUNTIME=1`),
+`--module-units --jobs 4`, linux-x86_64. The PC is shared and its load
+average did not drop below about 5 during these runs, so none of them is a
+low-load number. BTRSmith is commit `b42b9b1` built from a scratch copy with
+two local changes to match this branch's stdlib: the `UITOMLTemplate`
+spelling in `AdaptiveUiSpec.btrc` and three `IGPUView` delegations in
+`PlayerRenderer.btrc`. The leaf edit changes a label in btrdaw's
+`AbletonLayout.btrc` (BTRSmith: `AudioSettingsForm.btrc`); the signature edit
+adds a public method to a class many groups import (btrdaw:
+`UiAudioDeviceItem` in `EngineModels.btrc`; BTRSmith: `PlaybackSpeed` in
+`PlaybackClock.btrc`, imported by 20 files). Each edit is new to every cache.
+
+**What M0 costs.** Interleaved A/B on btrdaw-ui, the M0 compiler against the
+one before it (item 2 of the record changes), six leaf edits each, load 5.3 to
+5.8:
+
+| | before M0 | M0 |
+| --- | ---: | ---: |
+| leaf edit, mean of 6 | 7.69 s | 7.58 s |
+| leaf edit, range | 7.58 to 7.77 s | 7.49 to 7.67 s |
+| no-op | 1.07 to 1.10 s | 1.07 to 1.09 s |
+
+The interface write is not measurable at this noise level, and the output is
+byte-identical (incremental equals clean, 471 files, 98,956,765 bytes, for
+both). The leaf edit is above the 7.0 to 7.3 s estimate by about 0.3 s, but
+the compiler before M0 measures the same in the same session: the estimate
+assumed a low-load PC that was not available.
+
+**Baselines with the M0 compiler:**
+
+| | btrdaw-ui | BTRSmith |
+| --- | ---: | ---: |
+| groups | 449 | 619 |
+| source lines in the program | 192,955 | 190,421 |
+| cold build (fresh cache) | 19.6 s | 20.6 to 21.1 s |
+| no-op | 1.07 to 1.15 s | 1.38 to 1.43 s |
+| leaf edit (4 runs) | 7.48 to 8.01 s | 8.22 to 8.50 s |
+| signature edit (4 runs) | 11.5 to 11.7 s, 52 groups lowered | 13.4 to 14.1 s, 223 groups lowered |
+
+BTRSmith's signature edit lowers 223 groups for a class 20 files import,
+because today's keys cover every group in a group's closure. That is the cost
+M6's used-hash keys remove.
+
+**Dependency closures** (each group's transitive imports, itself included;
+btrcc's new `group-closure` timing note, and the same numbers from btrcpy's
+group graph):
+
+| | btrdaw-ui | BTRSmith |
+| --- | --- | --- |
+| groups per closure | median 23, p90 366, max 449, mean 75 | median 26, p90 126, max 619, mean 60 |
+| longest dependency chain | 44 groups (`Main` to `Strings`) | 47 groups |
+| source lines on the heaviest chain | 40,371 | 29,775 |
+
+Half the groups read fewer than 30 other groups' interfaces. A tenth of
+btrdaw-ui's groups reach more than 80 % of the program, so M2's interface
+reading has to be lazy (the names index) for those.
+
+**Interface decode cost.** Every file of the program parsed, encoded as M0
+writes interfaces (non-template bodies elided), then all of them decoded into
+`Node` trees, the upper bound on what one group's analysis could read:
+
+| | btrdaw-ui | BTRSmith |
+| --- | ---: | ---: |
+| files | 455 | 629 |
+| source bytes | 8.5 MB | 9.0 MB |
+| encoded bytes | 2.96 MB | 3.33 MB |
+| btrcc, decode all | 171 ms | 230 ms |
+| btrcpy, decode all | 599 ms | 756 ms |
+
+(Load 10.6 for btrdaw-ui and 16 for BTRSmith; the decode benchmark is
+`AstBinaryDriver bench`.) At btrcc's rate a median closure decodes in about
+9 ms and a p90 btrdaw-ui closure in about 140 ms. That fits inside M2's
+0.3 to 0.6 s budget for one group's front end and analysis even before lazy
+decoding.
+
+**Repeated declarations in unit C** (top-level C chunks that appear in more
+than one unit; a chunk in k units counts k - 1 times):
+
+| | btrdaw-ui | BTRSmith |
+| --- | ---: | ---: |
+| unit C | 98.8 MB | 105.2 MB |
+| repeated | 28.1 MB | 29.9 MB |
+| of which types (struct, union, enum, typedef) | 18.3 MB | 17.5 MB |
+| prototypes | 4.3 MB | 5.9 MB |
+| macros | 3.8 MB | 5.0 MB |
+
+This is a lower bound for what M4's headers remove: a declaration that
+differs in any byte between units is not counted.
 
 ## 14. Decisions for the owner
 
