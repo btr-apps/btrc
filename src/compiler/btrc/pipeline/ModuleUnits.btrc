@@ -238,6 +238,9 @@ class ModuleUnitRecord {
 	public Map<string, string> consultedSources = {};
 	public Vector<string> declarationRoots = [];
 	public string declarationDigest = "";
+	/* The digest of the whole shared-declaration table the record was made
+	 * against. While the table is unchanged, so is `declarationDigest`. */
+	public string declarationTable = "";
 
 	/// Creates an empty module-unit metadata record.
 	public ModuleUnitRecord() {}
@@ -284,7 +287,7 @@ class ModuleUnitRecord {
 	 * is stored. */
 	/// Serializes this record to versioned cache text, or `""` if unencodable.
 	public string toText() {
-		Vector<string> lines = ["btrc-module-unit-record\t7", "group\t" + self.group];
+		Vector<string> lines = ["btrc-module-unit-record\t8", "group\t" + self.group];
 		Vector<string> flags = ["flags"];
 		Vector<bool> values = [self.kept, self.releasesCyclable, self.definesEntry, self.programRelease, self.hasRaise];
 		for flag in values { flags.push(flag ? "1" : "0"); }
@@ -330,6 +333,7 @@ class ModuleUnitRecord {
 		ModuleUnitRecord.section(lines, "consulted-sources", Strings.join(consulted, "\n"));
 		lines.push(ModuleUnitRecord.listLine("declaration-roots", self.declarationRoots));
 		lines.push("declaration-digest\t" + self.declarationDigest);
+		lines.push("declaration-table\t" + self.declarationTable);
 		if (self.group.indexOf("\t") >= 0 || self.group.indexOf("\n") >= 0) { return ""; }
 		return Strings.join(lines, "\n");
 	}
@@ -384,11 +388,22 @@ class ModuleUnitRecord {
 
 	/* A stored unit's record, or null for anything not exactly well formed. */
 	/// Parses and validates a `ModuleUnitRecord` from a cached `payload`, or returns null.
+	/* Empty, or 64 lowercase hex digits. */
+	class bool optionalDigest(string digest) {
+		if (digest.isEmpty()) { return true; }
+		if (digest.length != 64) { return false; }
+		for (int index = 0; index < 64; index++) {
+			char value = digest[index];
+			if (!(value >= '0' && value <= '9') && !(value >= 'a' && value <= 'f')) { return false; }
+		}
+		return true;
+	}
+
 	class ModuleUnitRecord? fromPayload(BtrccModuleUnitPayload? payload, string group) {
 		if (payload == null) { return null; }
 		Vector<string> lines = Strings.split(payload.record, "\n");
 		if (lines.length < 9 || lines.get(1) != "group\t" + group) { return null; }
-		if (lines.get(0) != "btrc-module-unit-record\t7") { return null; }
+		if (lines.get(0) != "btrc-module-unit-record\t8") { return null; }
 		Vector<string> flags = Strings.split(lines.get(2), "\t");
 		if (flags.length != 6 || flags.get(0) != "flags") { return null; }
 		for (int index = 1; index < flags.length; index++) {
@@ -463,7 +478,7 @@ class ModuleUnitRecord {
 			record.consultedSources.put(row.get(0), row.get(1));
 		}
 		int tail = cursor.get(0) + count;
-		if (tail + 2 != lines.length || !ModuleUnitRecord.listFrom(lines.get(tail), "declaration-roots", record.declarationRoots)) { return null; }
+		if (tail + 3 != lines.length || !ModuleUnitRecord.listFrom(lines.get(tail), "declaration-roots", record.declarationRoots)) { return null; }
 		Map<string, bool> declarationNames = {};
 		for name in record.declarationRoots {
 			if (declarationNames.has(name)) { return null; }
@@ -472,13 +487,11 @@ class ModuleUnitRecord {
 		Vector<string> digestRow = Strings.split(lines.get(tail + 1), "\t");
 		if (digestRow.length != 2 || digestRow.get(0) != "declaration-digest") { return null; }
 		record.declarationDigest = digestRow.get(1);
-		if (!record.declarationDigest.isEmpty()) {
-			if (record.declarationDigest.length != 64) { return null; }
-			for (int index = 0; index < 64; index++) {
-				char value = record.declarationDigest[index];
-				if (!(value >= '0' && value <= '9') && !(value >= 'a' && value <= 'f')) { return null; }
-			}
-		}
+		if (!ModuleUnitRecord.optionalDigest(record.declarationDigest)) { return null; }
+		Vector<string> tableRow = Strings.split(lines.get(tail + 2), "\t");
+		if (tableRow.length != 2 || tableRow.get(0) != "declaration-table") { return null; }
+		record.declarationTable = tableRow.get(1);
+		if (!ModuleUnitRecord.optionalDigest(record.declarationTable)) { return null; }
 		for name in instances { if (!record.graph.edges.has(name)) { return null; } }
 		return record;
 	}
@@ -736,10 +749,12 @@ class ModuleUnitDeclarations {
 	private Map<string, Map<string, bool>> nativeHeaderNames = {};
 	private Map<string, bool> allNativeNames = {};
 	private Map<int, string> entryDigestCache = {};
+	private string tableDigestCache = "";
 
 	/// Records which symbols each imported native header provides so unused includes can be trimmed.
 	public void configureNativeHeaders(Vector<FeNativeImportedDeclaration> imported) {
 		self.preprocDigestPrepared = false;
+		self.tableDigestCache = "";
 		for native in imported {
 			/* A Java class's adapters call JNI through Library.Java's JNI.h. */
 			if (native.language != "c" && native.language != "java") { continue; }
@@ -832,6 +847,36 @@ class ModuleUnitDeclarations {
 			}
 		}
 		self.preprocDigestPrepared = true;
+	}
+
+	/* The digest of the whole table: every directive, each native binding
+	 * header's names, and every entry's kind and digest in canonical order.
+	 * Any unit's dependency digest is a function of the table and its roots,
+	 * so a record made against an equal table needs no closure walk. btrcpy's
+	 * SharedDeclarations.table_digest computes the same bytes. */
+	public string tableDigest() {
+		if (!self.tableDigestCache.isEmpty()) { return self.tableDigestCache; }
+		self.preparePreprocDigest();
+		StringBuilder buf = StringBuilder();
+		buf.append("btrc-declaration-table-v1\n");
+		for key in self.preprocKeys { buf.append(key); }
+		buf.append("\n");
+		Vector<string> headers = self.nativeHeaderNames.keys();
+		headers.sort();
+		for header in headers {
+			Vector<string> names = self.nativeHeaderNames.get(header).keys();
+			names.sort();
+			ModuleUnitCompiler.appendKeyField(buf, header);
+			ModuleUnitCompiler.appendKeyField(buf, Strings.fromInt(names.length));
+			for name in names { ModuleUnitCompiler.appendKeyField(buf, name); }
+		}
+		buf.append("\n");
+		for entry in self.rankedEntries {
+			ModuleUnitCompiler.appendKeyField(buf, Strings.fromInt(self.kinds.get(entry)));
+			buf.append(self.entryDigest(entry));
+		}
+		self.tableDigestCache = BtrccFastDigest.digest(buf.toString());
+		return self.tableDigestCache;
 	}
 
 	/// Hashes the closed set of shared declarations reachable from `roots`.
@@ -2455,7 +2500,7 @@ class ModuleUnitCompiler {
 					/* A unit that copied another group's bodies or positions is
 					 * exact only while that group's source is unchanged. */
 					ModuleUnitRecord? loaded = state.record;
-					if (loaded != null && loaded.declarationDigest != shared.dependencyDigest(loaded.declarationRoots)) {
+					if (loaded != null && loaded.declarationTable != shared.tableDigest() && loaded.declarationDigest != shared.dependencyDigest(loaded.declarationRoots)) {
 						state.record = null;
 						state.stored = false;
 					}
@@ -2669,6 +2714,7 @@ class ModuleUnitCompiler {
 				}
 				if (!ModuleUnitRecord.stringsFrom(header.get("declarationRoots"), record.declarationRoots)) { throw "module unit lacks declaration roots"; }
 				record.declarationDigest = header.get("declarationDigest").isString() ? header.get("declarationDigest").asString() : shared.dependencyDigest(record.declarationRoots);
+				record.declarationTable = shared.tableDigest();
 				string linkPlanFragment = header.get("linkPlanFragment").isString() ? header.get("linkPlanFragment").asString() : FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(state.name), record.text, record.kept, record.textDigest);
 				record.releasesCyclable = header.get("releases").asBool();
 				record.definesEntry = header.get("entry").asBool();
@@ -3041,6 +3087,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			}
 			rec.declarationRoots = declRoots;
 			rec.declarationDigest = declDigest;
+			rec.declarationTable = self.shared.tableDigest();
 			string recordText = proofsOk ? rec.toText() : "";
 			if (!recordText.isEmpty()) {
 				BtrccModuleUnitPayload stored = BtrccModuleUnitPayload(recordText, text, self.compiler.interfaceHeader(baseGroup), linkPlanFragment);

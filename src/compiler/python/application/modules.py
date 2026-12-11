@@ -187,6 +187,9 @@ class ModuleUnitRecord:
     kept_instances: frozenset[str] = frozenset()
     declaration_roots: tuple[str, ...] = ()
     declaration_digest: str = ""
+    # The digest of the whole shared-declaration table the record was made
+    # against. While the table is unchanged, so is `declaration_digest`.
+    declaration_table: str = ""
     has_raise: bool = False
     effect_clauses: tuple[ErrorClause, ...] = ()
     effect_reads: Mapping[str, bool] = field(default_factory=dict)
@@ -210,7 +213,7 @@ class ModuleUnitRecord:
         """Encode the shared metadata; generated C travels separately."""
         try:
             lines = [
-                "btrc-module-unit-record\t7",
+                "btrc-module-unit-record\t8",
                 "group\t" + self._name(self.group),
             ]
             flags = (self.kept, self.releases_cyclable, self.defines_entry, self.program_release, self.has_raise)
@@ -250,6 +253,7 @@ class ModuleUnitRecord:
                     lines.append(row)
             lines.append("\t".join(("declaration-roots", *(self._name(name) for name in self.declaration_roots))))
             lines.append("declaration-digest\t" + self.declaration_digest)
+            lines.append("declaration-table\t" + self.declaration_table)
             return "\n".join(lines)
         except ValueError:
             # A valid compile with an unrepresentable path simply forgoes reuse.
@@ -263,7 +267,7 @@ class ModuleUnitRecord:
                 return None
             cls._name(group)
             lines = metadata.split("\n")
-            if len(lines) < 9 or lines[0] != "btrc-module-unit-record\t7" or lines[1] != "group\t" + group:
+            if len(lines) < 9 or lines[0] != "btrc-module-unit-record\t8" or lines[1] != "group\t" + group:
                 return None
             flags = lines[2].split("\t")
             if len(flags) != 6 or flags[0] != "flags" or any(flag not in ("0", "1") for flag in flags[1:]):
@@ -317,17 +321,23 @@ class ModuleUnitRecord:
                         entries[key] = tuple(cls._name(value) for value in values)
                 sections.append(entries)
                 cursor += count
-            if cursor + 2 != len(lines):
+            if cursor + 3 != len(lines):
                 return None
             label, *declaration_roots = lines[cursor].split("\t")
             digest_label, declaration_digest = lines[cursor + 1].split("\t")
-            if label != "declaration-roots" or digest_label != "declaration-digest":
+            table_label, declaration_table = lines[cursor + 2].split("\t")
+            if (
+                label != "declaration-roots"
+                or digest_label != "declaration-digest"
+                or table_label != "declaration-table"
+            ):
                 return None
             declaration_roots = tuple(cls._name(name) for name in declaration_roots)
             if len(set(declaration_roots)) != len(declaration_roots):
                 return None
-            if declaration_digest and (
-                len(declaration_digest) != 64 or any(c not in "0123456789abcdef" for c in declaration_digest)
+            if any(
+                digest and (len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest))
+                for digest in (declaration_digest, declaration_table)
             ):
                 return None
             exports, helpers, roots, kept, graph_roots, instances = lists
@@ -359,6 +369,7 @@ class ModuleUnitRecord:
                 kept_instances=kept_set,
                 declaration_roots=declaration_roots,
                 declaration_digest=declaration_digest,
+                declaration_table=declaration_table,
             )
         except ValueError, IndexError, RecursionError:
             return None
@@ -1061,6 +1072,7 @@ class SharedDeclarations:
         self._providers: dict[str, list[int]] = {}
         self._references: list[frozenset[str]] = []
         self._entry_digests: dict[int, str] = {}
+        self._table_digest = ""
         for index, (field_name, declaration) in enumerate(self._entries):
             for name in self._provided(field_name, declaration):
                 self._providers.setdefault(name, []).append(index)
@@ -1118,6 +1130,7 @@ class SharedDeclarations:
         Every unit otherwise includes every binding header of the program, and
         the SDK headers behind them dominate each unit's preprocessing.
         """
+        self._table_digest = ""
         for declaration in declarations:
             source = getattr(declaration, "source_file", None)
             # A Java class's adapters call JNI through Library.Java's JNI.h.
@@ -1197,6 +1210,29 @@ class SharedDeclarations:
         parts.append("\n")
         parts.extend(self._entry_digest(index) for index in self._canonical(included))
         return hashlib.sha256("".join(parts).encode("utf-8", errors="surrogatepass")).hexdigest()
+
+    def table_digest(self) -> str:
+        """The digest of the whole table: every directive, each native binding
+        header's names, and every entry's kind and digest in canonical order.
+
+        Any unit's dependency digest is a function of the table and its roots,
+        so a record made against an equal table needs no closure walk. btrcc's
+        ModuleUnitDeclarations.tableDigest computes the same bytes.
+        """
+        if not self._table_digest:
+            parts = ["btrc-declaration-table-v1\n"]
+            parts.extend(self._preprocessor_key(declaration) for declaration in self._preprocessor)
+            parts.append("\n")
+            for header in sorted(self._native_header_names):
+                names = sorted(self._native_header_names[header])
+                parts.append(ModuleUnitCompiler._fact_row((header, str(len(names)), *names)))
+            parts.append("\n")
+            kinds = {field_name: kind for kind, field_name in enumerate(self._FIELDS)}
+            for index in sorted(range(len(self._entries)), key=self._ranks.__getitem__):
+                parts.append(ModuleUnitCompiler._fact_row((str(kinds[self._entries[index][0]]),)))
+                parts.append(self._entry_digest(index))
+            self._table_digest = hashlib.sha256("".join(parts).encode("utf-8", errors="surrogatepass")).hexdigest()
+        return self._table_digest
 
     @staticmethod
     def _preprocessor_key(declaration: IRInclude | IRMacroDef | IRMacroUndef) -> str:
@@ -1777,8 +1813,10 @@ class ModuleUnitCompiler:
                     != NativeLinkPlan.module_fragment(self.unit_name(state_name), state.record.text, state.record.kept)
                 ):
                     state.record = None
-                if state.record is not None and state.record.declaration_digest != shared.dependency_digest(
-                    state.record.declaration_roots
+                if (
+                    state.record is not None
+                    and state.record.declaration_table != shared.table_digest()
+                    and state.record.declaration_digest != shared.dependency_digest(state.record.declaration_roots)
                 ):
                     state.record = None
                 # A unit that copied another group's bodies or positions is exact
@@ -1886,6 +1924,7 @@ class ModuleUnitCompiler:
                     kept_instances=state.kept_instances,
                     declaration_roots=reply["declaration_roots"],
                     declaration_digest=shared.dependency_digest(reply["declaration_roots"]),
+                    declaration_table=shared.table_digest(),
                     realtime_proofs={name: tuple(sorted(callees)) for name, callees in state.realtime_proofs.items()},
                     consulted_sources={
                         group: group_sources[group]

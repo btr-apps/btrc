@@ -189,7 +189,7 @@ path. The enclosing freshly resolved native plan binds paths and supplies packag
 requirements. Replay also checks that the header matches the current interface
 and that the fragment matches the record's unit name, C and kept state.
 
-Both module owners encode metadata as `btrc-module-unit-record\t7`. The
+Both module owners encode metadata as `btrc-module-unit-record\t8`. The
 generated C travels separately. The five flags record whether the group is
 kept, whether it releases cyclable values, whether it defines the entry,
 the program-wide cyclable-release fact, and whether the group contains an
@@ -202,10 +202,13 @@ on every build and relowers any unit whose recorded answers have changed.
 Section order and count spelling are fixed. Earlier record versions are cache
 misses. Paths containing tabs or newlines forgo reuse.
 
-The final two rows contain declaration roots and their dependency digest.
-Before reuse, each compiler resolves those names through the current shared
-IR declaration inventory and checks its emitted content and relative order,
-including global preprocessor directives. Unknown names stay in the root set
+The final three rows contain declaration roots, their dependency digest and
+the digest of the whole shared declaration table the record was made against
+(version 8). Before reuse, a record whose table digest equals the current
+table's is current, since the dependency digest is a function of the table and
+the roots. Otherwise each compiler resolves those names through the current
+shared IR declaration inventory and checks their emitted content, in canonical
+order, including global preprocessor directives. Unknown names stay in the root set
 so a new provider invalidates an old record. Interface keys include the group's
 transitive imports and its include component; unrelated interfaces are excluded.
 Generic demand and standard-library reachability remain conservative global facts.

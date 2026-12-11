@@ -62,6 +62,7 @@ def _record(group="/work/Module.btrc"):
         kept_instances=frozenset({"genericA"}),
         declaration_roots=("Alias", "external", "unknown"),
         declaration_digest="a" * 64,
+        declaration_table="b" * 64,
     )
 
 
@@ -182,7 +183,7 @@ def test_reference_cache_replays_selfhost_reencoded_records(
 @pytest.mark.parametrize(
     ("before", "after"),
     [
-        ("record\t7", "record\t6"),
+        ("record\t8", "record\t7"),
         ("flags\t1", "flags\ttrue"),
         ("@effect-clauses\t2", "@effect-clauses\t-1"),
         ("@effect-clauses\t2", "@effect-clauses\t01"),
@@ -200,6 +201,9 @@ def test_reference_cache_replays_selfhost_reencoded_records(
         ("@consulted-sources\t1", "@consulted-sources\t0"),
         ("declaration-roots\tAlias", "declaration-roots\tAlias\tAlias"),
         ("declaration-digest\t" + "a" * 64, "declaration-digest\tbad"),
+        ("declaration-table\t" + "b" * 64, "declaration-table\tbad"),
+        ("declaration-table\t" + "b" * 64, "declaration-table\t" + "B" * 64),
+        ("\ndeclaration-table\t" + "b" * 64, ""),
         ("@effect-reads\t2\nE\t1", "@effect-reads\t3\nE\t1\nE\t1"),
     ],
 )
@@ -981,3 +985,48 @@ def test_declaration_certificate_checks_content_and_new_providers_not_order(
     # order is not part of the answer.
     assert digest(list(reversed(original))) == baseline
     assert digest([*original, ("unknown", "int")]) != baseline
+
+
+@pytest.mark.parametrize("frontend", ["reference", "selfhost"])
+def test_declaration_table_digest_matches_between_frontends(
+    tmp_path, request, frontend
+):
+    """A record made against an equal shared table skips its closure walk, so
+    the table digest must move with any entry and agree between compilers."""
+    binary = (
+        request.getfixturevalue("module_record_driver")
+        if frontend == "selfhost"
+        else None
+    )
+
+    def digests(declarations):
+        unit = IRModule(
+            function_decls=[
+                IRFunctionDecl(name, CType(kind)) for name, kind in declarations
+            ]
+        )
+        reference = SharedDeclarations(unit).table_digest()
+        if binary is None:
+            return reference
+        path = tmp_path / "table.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "roots": [],
+                    "declarations": [
+                        {"name": name, "type": kind} for name, kind in declarations
+                    ],
+                }
+            )
+        )
+        completed = _driver(binary, "dependencies", path, "table")
+        assert completed.returncode == 0, completed.stderr
+        assert completed.stdout.strip() == reference
+        return reference
+
+    original = [("left", "int"), ("right", "int")]
+    baseline = digests(original)
+    assert digests(list(reversed(original))) == baseline
+    assert digests([("left", "long"), ("right", "int")]) != baseline
+    assert digests([*original, ("unrelated", "int")]) != baseline
+    assert digests([]) != baseline

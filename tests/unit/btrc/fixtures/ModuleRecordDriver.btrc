@@ -279,7 +279,8 @@ int main(int argc, char** argv) {
 		}
 		Vector<string> roots = [];
 		if (!ModuleUnitRecord.stringsFrom(input.get("roots"), roots)) { return 2; }
-		print(ModuleUnitDeclarations(unit).dependencyDigest(roots));
+		ModuleUnitDeclarations shared = ModuleUnitDeclarations(unit);
+		print(group == "table" ? shared.tableDigest() : shared.dependencyDigest(roots));
 		return 0;
 	}
 	if (mode == "pipeline") {
@@ -341,6 +342,7 @@ int main(int argc, char** argv) {
 	record.consultedSources.put("/work/imported.btrc", "abc123");
 	record.declarationRoots = ["Alias", "external", "unknown"];
 	record.declarationDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	record.declarationTable = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 	print(record.toText());
 	return 0;
 }
