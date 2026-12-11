@@ -3224,6 +3224,52 @@ def test_unique_resource_lifetime_helpers_match_frontends(
     assert generated["reference"] == generated["selfhost"]
 
 
+@pytest.mark.parametrize("module_units", [False, True], ids=["whole", "modules"])
+def test_snapshot_byte_copy_types_its_bytes_call_outside_the_bytes_unit(
+    tmp_path, immutable_btrcc, module_units
+):
+    """A snapshot's byte copy calls Bytes.fromRaw, which a module unit does not define."""
+    folder = tmp_path.resolve()
+    source = folder / "src"
+    source.mkdir()
+    (folder / "Span.h").write_text(
+        "#ifndef SPAN_H\n#define SPAN_H\n"
+        "typedef struct SpanStorage { unsigned char *data; int length; int kind; } *SpanRef;\n"
+        "SpanRef SpanCreate(int length);\nvoid SpanRelease(SpanRef span);\n#endif\n"
+    )
+    (source / "Span.c").write_text(
+        '#include "../Span.h"\n#include <stdlib.h>\n'
+        "SpanRef SpanCreate(int length) { SpanRef span = calloc(1, sizeof(*span)); if (!span) abort();\n"
+        " span->data = malloc((size_t)length + 1); if (!span->data) abort();\n"
+        " for (int i = 0; i < length; i++) span->data[i] = (unsigned char)(i + 1);\n"
+        " span->length = length; span->kind = 7; return span; }\n"
+        "void SpanRelease(SpanRef span) { free(span->data); free(span); }\n"
+    )
+    (folder / "btrc.toml").write_text(
+        'manifest-version = 1\n[package]\nname = "spanSnapshots"\n'
+        '[[native.sources]]\npath = "src/Span.c"\nlanguage = "c"\nstandard = "c11"\nmodules = ["Span"]\n'
+        '[[native.bindings]]\nmodule = "Span"\nheader = "Span.h"\nlanguage = "c"\nstandard = "c11"\n'
+        'symbols = ["SpanRef", "SpanCreate", "SpanRelease"]\nowned-results = ["SpanCreate"]\n'
+        '[native.bindings.resources.SpanRef]\nownership = "unique"\nrelease = "SpanRelease"\n'
+        '[native.bindings.record-snapshots.SpanSnapshot]\nowner = "SpanRef"\nname = "spanSnapshot"\n'
+        'fields = { kind = "kind" }\n'
+        'byte-span = { field = "bytes", pointer = "data", length = "length" }\n'
+    )
+    (source / "Span.btrc").write_text("import Library.Core.Bytes;\n")
+    (source / "Main.btrc").write_text(
+        "import ./Span.btrc;\nimport Library.Core.Bytes;\n"
+        "int main() {\n"
+        " var span = SpanCreate(5); if (span == null) { return 1; }\n"
+        " var copied = spanSnapshot(span, 16); if (copied == null) { return 2; }\n"
+        " assert(copied.kind == 7 && copied.bytes.length == 5 && copied.bytes.get(4) == 5);\n"
+        ' span.close(); print("PASS"); return 0;\n}\n'
+    )
+    generated = _compile_and_run_native_frontends(
+        source, tmp_path, immutable_btrcc, "PASS\n", module_units=module_units
+    )
+    assert generated["reference"] == generated["selfhost"]
+
+
 @pytest.mark.parametrize(
     "native_binding", [False, True], ids=["extern", "native-binding"]
 )
