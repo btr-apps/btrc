@@ -3771,7 +3771,7 @@ class ModuleUnitInterfaces {
 		long long total = 0LL;
 		for value in values { total += (long long)value; }
 		int n = values.length;
-		return f"n{n}/min{values.get(0)}/p50{values.get(n / 2)}/p90{values.get((n * 9) / 10)}/max{values.get(n - 1)}/mean{total / (long long)n}";
+		return f"n={n}/min={values.get(0)}/p50={values.get(n / 2)}/p90={values.get((n * 9) / 10)}/max={values.get(n - 1)}/mean={total / (long long)n}";
 	}
 
 	/// Combines per-group native interface digests into a scoped native digest.
