@@ -1535,6 +1535,14 @@ A private state entry holds two distinct records:
   transaction. Rolling back restores the previous ownership set; committing
   retains the new one. Candidate content and modes are checked again under
   the publication locks before public files change.
+- `revisions.json` (btrcc only, December 11) is a receipt written after each
+  successful publication: per output, the digest published and the file's
+  exact revision afterwards. A later btrcc build leaves a reused module
+  unit's text unread while its destination is still that revision, and
+  checks the receipt again under the owner lock before keeping the file. It
+  is a hint, never authority: a missing, stale or foreign receipt only means
+  the text is read. btrcpy ignores it, and any file it rewrites has a new
+  revision.
 
 A per-primary owner lock covers recovery, reading the committed state,
 preparing the next inventory, publication and intent cleanup. The shared
@@ -6731,3 +6739,32 @@ per-group work that a one-shot process redoes on every edit: parsing every
 file, the whole-program declarations lowering, native header reading and
 loading 448 stored records. Under 2 s without a daemon needs reuse of those
 too, not only Stage B's analysis reuse.
+
+### Unit records without closure walks or unit text (December 11)
+
+Two changes to the stored-record bucket, measured as interleaved btrdaw-ui
+leaf edits on the PC with btrcc built from `LinuxMain` (hardware SHA-256).
+Other tracks were building, so walls are noisy. The timed phases are the
+reliable part.
+
+- **Declaration-table digest (record version 8).** A record now carries the
+  digest of the whole shared declaration table it was made against. While
+  that digest is unchanged, the record's closure digest is not recomputed.
+  At load 30, four edits each: `u-record-parse` went from 0.73 to 0.44 s, and
+  the records bucket from 1.15 to 0.82 s. Walls were 11.8 to 12.9 s before and
+  10.9 to 11.8 s after.
+- **Reused unit text stays in the store.** After each publication, btrcc
+  writes a receipt (`revisions.json` in the generation owner's entry). Each
+  row is an output path, the digest published there, and the file's exact
+  revision (device, inode, size, mode, and modification and change times). On
+  the next build, a reused unit whose destination is still at that revision
+  with that digest is neither read from the store nor hashed, and
+  publication keeps the file without reading it. Any other reused unit is read
+  and verified as before, so a damaged store copy is still relowered.
+  btrcpy neither reads nor writes the receipt. At load 7 to 16, four edits
+  each: `u-record-load` went from 0.25 to 0.10 s. Walls were within noise
+  (7.8 to 12.5 s before, 7.7 to 11.9 s after). The publication tail, which
+  no longer reads about 99 MB of unit C, is not a timed phase.
+
+Both builds give incremental output equal to a clean build. Item 2's C output
+is byte-identical to item 1's.

@@ -1,5 +1,12 @@
 # Design: Stage B consulted-fact reuse keys and the skip-unchanged journal
 
+**Superseded in part (December 11).** Sections 5 to 9 (keys, journal,
+counters, oracle and invalidation rows) are replaced by
+[`modular-compilation.md`](modular-compilation.md): groups are compiled from
+their dependencies' interface files and summaries, so record-and-replay is not
+built further. Sections 2 and 3 (the defects and the pass audit) remain the
+reference for which facts cross declarations.
+
 Status: **approved design (CL-R-04)**, under the standing design-approval rule
 (section 10). It changes no compiler source. It is written against
 `main-kn9jxh` at `6c90ad8`, and every `file:line` below is on that tree.
