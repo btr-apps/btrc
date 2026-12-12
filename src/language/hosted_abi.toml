@@ -7652,7 +7652,9 @@ realtime_effect = "io"
 name = "__btrc_arc_collect_idle"
 origin = "runtime"
 result = { base = "int", pointer_depth = 0, is_const = false }
-parameters = []
+parameters = [
+  { base = "int", pointer_depth = 0, is_const = false, effect = "value" },
+]
 realtime_effect = "blocking"
 
 [[functions]]

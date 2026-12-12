@@ -3818,36 +3818,64 @@ static void __btrc_cycle_snapshot_edge(
     context->slot_keys[slot] = slot_storage;
     context->slot_values[slot] = edge;
 }
+/* The most suspects one collection takes as seeds; 0 takes them all. A
+ * collection over some of the suspects is still exact: it decides every
+ * object it reaches from those seeds, and the rest wait in the buffer. A
+ * time-budgeted collection takes them in small batches so it can stop
+ * between batches. */
+#ifdef BTRC_SINGLE_THREADED
+static int __btrc_cycle_seed_limit = 0;
+#else
+static _Thread_local int __btrc_cycle_seed_limit = 0;
+#endif
+static void __btrc_cycle_seed(
+        __btrc_cycle_context* context, void* object,
+        __btrc_visit_fn visit, __btrc_destroy_fn destroy) {
+    if (!object) return;
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
+    __BTRC_AS(&header->in_suspects, 0, memory_order_release);
+    __btrc_arc_validate(object);
+    if (__BTRC_AL(&header->rc, memory_order_acquire)
+            > __BTRC_AL(&header->edge_rc, memory_order_acquire))
+        return;
+    __btrc_arc_type fallback = {
+        .visit = visit, .destroy = destroy,
+        .hook = NULL, .guard = NULL, .raise = NULL};
+    int root = __btrc_cycle_add_object(context, object, &fallback);
+    if (context->vertices[root].state == 0) {
+        context->vertices[root].state = 3;
+        __btrc_cycle_push_queue(context, root);
+    }
+}
 static void __btrc_cycle_snapshot(__btrc_cycle_context* context) {
     int seeds = __btrc_suspect_count;
-    for (int i = 0; i < seeds; i++) {
-        void* object = __btrc_suspects[i];
-        if (!object) continue;
-        __btrc_arc_header* header = __btrc_arc_header_of(object);
-        __BTRC_AS(&header->in_suspects, 0, memory_order_release);
-        __btrc_arc_validate(object);
-        if (__BTRC_AL(&header->rc, memory_order_acquire)
-                > __BTRC_AL(&header->edge_rc, memory_order_acquire))
-            continue;
-        __btrc_arc_type fallback = {
-            .visit = __btrc_visit_table[i],
-            .destroy = __btrc_destroy_table[i],
-            .hook = NULL, .guard = NULL, .raise = NULL};
-        int root = __btrc_cycle_add_object(context, object, &fallback);
-        if (context->vertices[root].state == 0) {
-            context->vertices[root].state = 3;
-            __btrc_cycle_push_queue(context, root);
+    int limit = __btrc_cycle_seed_limit;
+    int partial = limit > 0 && limit < seeds;
+    if (partial) {
+        /* Take the newest suspects. Forgetting the last entry pops it, so
+         * the rest of the buffer and its hash stay as they are. */
+        for (int taken = 0; taken < limit; taken++) {
+            int i = __btrc_suspect_count - 1;
+            void* object = __btrc_suspects[i];
+            __btrc_visit_fn visit = __btrc_visit_table[i];
+            __btrc_destroy_fn destroy = __btrc_destroy_table[i];
+            __btrc_forget_suspect(object);
+            __btrc_cycle_seed(context, object, visit, destroy);
         }
+    } else {
+        for (int i = 0; i < seeds; i++)
+            __btrc_cycle_seed(context, __btrc_suspects[i],
+                __btrc_visit_table[i], __btrc_destroy_table[i]);
+        __btrc_suspect_count = 0;
+        __BTRC_AS(&__btrc_suspect_count_atomic, 0, memory_order_release);
     }
-    __btrc_suspect_count = 0;
-    __BTRC_AS(&__btrc_suspect_count_atomic, 0, memory_order_release);
     __BTRC_AS(&__btrc_s_last, __BTRC_AL(&__btrc_s_adds, memory_order_acquire), memory_order_release);
 #ifdef BTRC_SINGLE_THREADED
     __btrc_cycle_collections_atomic++;
 #else
     atomic_fetch_add_explicit(&__btrc_cycle_collections_atomic, 1ULL, memory_order_relaxed);
 #endif
-    if (__btrc_suspect_keys) {
+    if (!partial && __btrc_suspect_keys) {
         size_t bytes = __btrc_cycle_capacity_bytes(
             __btrc_suspect_key_cap, sizeof(void*),
             "cycle suspect hash size overflow");
@@ -4076,6 +4104,25 @@ static inline void __btrc_arc_drain_deferred(int force_cycles) {
 static __BTRC_ARC_AT(int) __btrc_arc_frame_depth = 0;
 /* A collection fell due inside a frame and runs when the frames end. */
 static __BTRC_ARC_AT(int) __btrc_arc_frame_collect_due = 0;
+/* A budgeted collection stops between batches once the monotonic clock
+ * passes this deadline; 0 means no deadline. Each thread has its own. */
+#ifdef BTRC_SINGLE_THREADED
+static long long __btrc_arc_collect_deadline_ns = 0;
+#else
+static _Thread_local long long __btrc_arc_collect_deadline_ns = 0;
+#endif
+/* A budgeted collection stopped with suspects left; frame ends keep
+ * collecting in slices until they are gone. */
+static __BTRC_ARC_AT(int) __btrc_arc_collect_backlog = 0;
+static long long __btrc_arc_now_ns(void) {
+    struct timespec now;
+#if defined(_WIN32)
+    if (timespec_get(&now, TIME_UTC) != TIME_UTC) return 0;
+#else
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+#endif
+    return (long long)now.tv_sec * 1000000000LL + (long long)now.tv_nsec;
+}
 static void __btrc_arc_drain_deferred(int force_cycles) {
     __btrc_tls_record* tls = &__btrc_tls;
     if (tls->arc_draining) return;
@@ -4173,6 +4220,9 @@ static void __btrc_arc_drain_deferred(int force_cycles) {
             __BTRC_AS(&__btrc_arc_frame_collect_due, 1, memory_order_release);
             break;
         }
+        if (__btrc_arc_collect_deadline_ns != 0
+                && __btrc_arc_now_ns() >= __btrc_arc_collect_deadline_ns)
+            break;
         if (__btrc_collect_cycles_once() == 1) {
             sa = __BTRC_AL(&__btrc_s_adds, memory_order_acquire);
             sc = __BTRC_AL(&__btrc_cycle_collections_atomic, memory_order_acquire);
@@ -4193,6 +4243,23 @@ static void __btrc_arc_drain_deferred(int force_cycles) {
         tls->error_pending = 1;
     }
 
+}
+/* Collects in batches of 32 seeds until no suspect is left or the budget
+ * (microseconds; 0 for none) runs out, and notes a backlog if it stops
+ * early. A batch is never cut short, so one batch whose garbage is large
+ * can overrun the budget. */
+static void __btrc_arc_collect_budgeted(long long budget_us) {
+    if (__btrc_tls.arc_draining) return;
+    if (budget_us > 0) {
+        __btrc_arc_collect_deadline_ns = __btrc_arc_now_ns() + budget_us * 1000LL;
+        __btrc_cycle_seed_limit = 32;
+    }
+    __btrc_arc_drain_deferred(1);
+    __btrc_cycle_seed_limit = 0;
+    __btrc_arc_collect_deadline_ns = 0;
+    __BTRC_AS(&__btrc_arc_collect_backlog,
+        __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire) > 0,
+        memory_order_release);
 }
 #endif
 /* btrc-runtime-helper:end __btrc_arc_drain */
@@ -4596,6 +4663,8 @@ static inline void __btrc_arc_frame_begin(void) {
 #endif
 /* btrc-runtime-helper:end __btrc_arc_frame_begin */
 /* btrc-runtime-helper:begin __btrc_arc_frame_end */
+/* The time a frame end may spend collecting, in microseconds. */
+#define __BTRC_ARC_FRAME_SLICE_US 200LL
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
 static inline void __btrc_arc_frame_end(void) {}
 #else
@@ -4610,26 +4679,29 @@ static void __btrc_arc_frame_end(void) {
         exit(1);
     }
     if (depth == 1 && (__BTRC_AL(&__btrc_arc_frame_collect_due, memory_order_acquire)
+            || __BTRC_AL(&__btrc_arc_collect_backlog, memory_order_acquire)
             || __btrc_arc_auto_cycles_due())) {
         __BTRC_AS(&__btrc_arc_frame_collect_due, 0, memory_order_release);
-        __btrc_arc_drain_deferred(1);
+        __btrc_arc_collect_budgeted(__BTRC_ARC_FRAME_SLICE_US);
     }
 }
 #endif
 /* btrc-runtime-helper:end __btrc_arc_frame_end */
 /* btrc-runtime-helper:begin __btrc_arc_collect_idle */
-/* Collects cycles now unless a display frame is running, and returns the
- * number of candidates still waiting. */
+/* Collects cycles now unless a display frame is running, for at most
+ * `budget_us` microseconds (0 for no limit), and returns the number of
+ * candidates still waiting. */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline int __btrc_arc_collect_idle(void) {
+static inline int __btrc_arc_collect_idle(int budget_us) {
+    (void)budget_us;
     __btrc_arc_drain_deferred(0);
     return 0;
 }
 #else
-static inline int __btrc_arc_collect_idle(void) {
+static inline int __btrc_arc_collect_idle(int budget_us) {
     if (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_acquire) == 0) {
         __BTRC_AS(&__btrc_arc_frame_collect_due, 0, memory_order_release);
-        __btrc_arc_drain_deferred(1);
+        __btrc_arc_collect_budgeted(budget_us);
     }
     return __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire);
 }

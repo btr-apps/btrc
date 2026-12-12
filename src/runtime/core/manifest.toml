@@ -1615,6 +1615,7 @@ headers = [
   "stdio.h",
   "stdlib.h",
   "string.h",
+  "time.h",
 ]
 source_visible = false
 order = { python = 101, btrc = 101 }
