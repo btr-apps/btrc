@@ -2,12 +2,10 @@
 //!
 //! Reference counting frees most objects at once. Objects that only cycles
 //! keep alive wait for the cycle collector, which stops every thread that
-//! touches managed objects while it looks at the graph. A display frame must
-//! not pay that pause: between `frameBegin()` and `frameEnd()` collection
-//! waits. When the outermost frame ends, a collection that fell due runs
-//! in batches for at most 200 microseconds, and later frame ends continue
-//! it; `collect()` at idle runs it with or without a budget. Frames nest
-//! and may run on any thread; the collector waits while any of them runs.
+//! touches managed objects while it looks at the graph. Collection waits
+//! while any display frame is open, including frames on other threads.
+//! The outermost `frameEnd()` gives pending work a 200 microsecond budget.
+//! Later frame ends continue the scan. Call `collect()` at idle to finish it.
 //!
 //! @example
 //!     import Library.Core.Memory.CycleCollector;
@@ -30,12 +28,11 @@ class CycleCollector {
 
 	/// Collects garbage cycles now unless a display frame is running.
 	///
-	/// With a budget it works in small batches and stops between batches
-	/// once the budget is spent; the rest waits for the next call or frame
-	/// end. One batch is never cut short, so a batch whose garbage is large
-	/// can overrun the budget.
+	/// A positive budget lets the scan pause every 32 objects. The next call
+	/// or frame end resumes it. Visiting one large container, deciding which
+	/// objects to free and running destructors can take longer than the budget.
 	///
-	/// @param budgetMicros the most time to spend, in microseconds; 0 for no limit
+	/// @param budgetMicros target time in microseconds, or 0 for no limit
 	/// @returns the number of collection candidates still waiting
 	class int collect(int budgetMicros = 0) { return __btrc_arc_collect_idle(budgetMicros); }
 }
