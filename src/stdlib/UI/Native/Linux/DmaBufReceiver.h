@@ -3,9 +3,17 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* One local Unix datagram per completed, immutable image. The 64-byte
- * little-endian header starts with "BTF1". SCM_RIGHTS carries one fd per
- * plane in the same order. Row zero is at the top of the image.
+/* One local Unix datagram per completed, immutable image. SCM_RIGHTS carries
+ * one fd per plane in order. All fields are little-endian.
+ *
+ * BTF1 consists of the 64-byte header alone, with damageCount zero.
+ * BTF2 appends 1 to 16 rectangles, counted by damageCount at byte 28.
+ * Each contains four uint32_t fields: x, y, width, height. Coordinates
+ * are buffer pixels from the top left, before scaling or clipping. The
+ * rectangles cover every pixel changed since the last successful send to
+ * this endpoint, even if intervening sends failed or used another buffer.
+ * Send BTF1 for a new subscription, a mode change or uncertain history.
+ * Both versions carry a complete image so the receiver can always recover.
  *
  * The datagram is the signal: a view that announces frames watches the
  * socket and counts each valid datagram once. It reads two ahead at most, so
@@ -14,13 +22,19 @@
 typedef struct {
     uint32_t magic, width, height, fourcc;
     uint64_t modifier;
-    uint32_t planes, reserved;
+    uint32_t planes, damageCount;
     struct { uint32_t stride, offset; } plane[4];
 } BtrcDmaBufHeader;
+
+enum { BTRC_DMABUF_MAX_DAMAGE = 16 };
+typedef struct {
+    uint32_t x, y, width, height;
+} BtrcDmaBufRect;
 
 typedef struct {
     BtrcDmaBufHeader header;
     int fd[4];
+    BtrcDmaBufRect damage[BTRC_DMABUF_MAX_DAMAGE];
 } BtrcDmaBufFrame;
 
 typedef struct BtrcDmaBufReceiver BtrcDmaBufReceiver;

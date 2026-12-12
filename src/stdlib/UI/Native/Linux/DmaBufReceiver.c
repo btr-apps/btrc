@@ -15,9 +15,11 @@
 #include <unistd.h>
 
 _Static_assert(sizeof(BtrcDmaBufHeader) == 64, "DMA-BUF header size");
+_Static_assert(sizeof(BtrcDmaBufRect) == 16, "DMA-BUF rectangle size");
 struct BtrcDmaBufReceiver {
     int socket;
     pid_t producer;
+    bool skipped;
     char directory[sizeof("/tmp/btrc-frame-XXXXXX")];
     struct sockaddr_un address;
 };
@@ -85,8 +87,8 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
         struct cmsghdr align;
         char data[CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(4 * sizeof(int))];
     } ancillary;
-    struct iovec payload = { &frame->header, sizeof frame->header };
-    struct msghdr msg = { .msg_iov = &payload, .msg_iovlen = 1,
+    struct iovec payload[] = {{&frame->header, sizeof frame->header}, {frame->damage, sizeof frame->damage}};
+    struct msghdr msg = { .msg_iov = payload, .msg_iovlen = 2,
                           .msg_control = ancillary.data, .msg_controllen = sizeof ancillary.data };
     ssize_t size = recvmsg(receiver->socket, &msg, MSG_CMSG_CLOEXEC);
     if (size < 0) { return 0; }
@@ -117,10 +119,22 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
     h->fourcc = le32toh(h->fourcc);
     h->modifier = le64toh(h->modifier);
     h->planes = le32toh(h->planes);
-    bool valid = authorized && size == sizeof *h && !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))
-        && !memcmp(&h->magic, "BTF1", 4) && !h->reserved && h->fourcc &&
+    h->damageCount = le32toh(h->damageCount);
+    bool valid = authorized && !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))
+        && !memcmp(&h->magic, h->damageCount ? "BTF2" : "BTF1", 4)
+        && h->damageCount <= BTRC_DMABUF_MAX_DAMAGE
+        && (size_t)size == sizeof *h + h->damageCount * sizeof *frame->damage && h->fourcc &&
         h->width && h->width <= 32768 && h->height && h->height <= 32768 &&
         count >= 1 && count <= 4 && h->planes == count;
+    for (uint32_t i = 0; valid && i < h->damageCount; ++i) {
+        BtrcDmaBufRect *r = &frame->damage[i];
+        r->x = le32toh(r->x);
+        r->y = le32toh(r->y);
+        r->width = le32toh(r->width);
+        r->height = le32toh(r->height);
+        valid = r->x < h->width && r->y < h->height && r->width && r->height &&
+                r->width <= h->width - r->x && r->height <= h->height - r->y;
+    }
     for (size_t i = 0; valid && i < count; ++i) {
         h->plane[i].stride = le32toh(h->plane[i].stride);
         h->plane[i].offset = le32toh(h->plane[i].offset);
@@ -132,6 +146,14 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
         valid = size > 0 && h->plane[i].stride && end <= (uint64_t)size && completedBuffer(frame->fd[i]);
         if (size >= 0) { lseek(frame->fd[i], 0, SEEK_SET); }
     }
-    if (!valid) { btrcDmaBufRelease(frame); }
-    return valid ? 1 : -1;
+    if (!valid) {
+        btrcDmaBufRelease(frame);
+        receiver->skipped = true;
+        return -1;
+    }
+    /* A refused packet may have been the producer's previous successful
+     * send. Clear the hint on the next packet, before it enters read-ahead. */
+    if (receiver->skipped) { h->damageCount = 0; }
+    receiver->skipped = false;
+    return 1;
 }
