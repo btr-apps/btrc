@@ -363,6 +363,8 @@ final class ShimTabs extends LinearLayout implements ShimViews.Composite {
             label.setTextSize(14);
             label.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
             label.setText(text);
+            // The clickable tab owns the name and selection. Keep the close button separate.
+            label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(label);
             close = new ImageButton(context);
             close.setImageDrawable(ShimViews.symbol("close", 18.0));
@@ -407,6 +409,7 @@ final class ShimTabs extends LinearLayout implements ShimViews.Composite {
         public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
             super.onInitializeAccessibilityNodeInfo(info);
             info.setClassName("android.app.ActionBar$Tab");
+            info.setText(label.getText());
             info.setSelected(isSelected());
             info.setCollectionItemInfo(AccessibilityNodeInfo.CollectionItemInfo.obtain(0, 1, tabs.indexOf(tab), 1, false, isSelected()));
         }

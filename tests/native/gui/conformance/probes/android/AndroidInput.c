@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "CompositeProbe.h"
+
 /* The provider's own way to its Java side (GUI/Android/AndroidShimPrivate.h). */
 JNIEnv *btrcAndroidEnv(void);
 jclass btrcAndroidShimClass(void);
@@ -128,6 +130,20 @@ static void androidExtent(double *width, double *height) {
     if (!refused(env) && size) { (*env)->GetIntArrayRegion(env, size, 0, 2, values); (*env)->DeleteLocalRef(env, size); }
     *width = values[0] / android.density;
     *height = values[1] / android.density;
+}
+
+/* Only a not-yet-laid-out target returns zero. Never retry an input once sent. */
+int androidCompositeAction(const char *title, const char *action, double x, double y) {
+    JNIEnv *env = btrcAndroidEnv();
+    if (!env || (*env)->PushLocalFrame(env, 8) < 0) { return -1; }
+    jclass probe = (*env)->FindClass(env, "dev/btrc/shim/CompositeAction");
+    jmethodID sendAction = probe ? (*env)->GetStaticMethodID(env, probe, "send", "(Ljava/lang/String;Ljava/lang/String;DD)I") : NULL;
+    jstring window = sendAction ? (*env)->NewStringUTF(env, title) : NULL;
+    jstring name = window ? (*env)->NewStringUTF(env, action) : NULL;
+    jint result = name ? (*env)->CallStaticIntMethod(env, probe, sendAction, window, name, x, y) : -1;
+    if (refused(env)) { result = -1; }
+    (*env)->PopLocalFrame(env, NULL);
+    return result;
 }
 
 /* A thread the system's runtime knows of has to take its leave of it. */

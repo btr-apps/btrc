@@ -16,6 +16,28 @@ import ./Probe.btrc;
 import ./Suite.btrc;
 import ./Views.btrc;
 
+#if defined(__ANDROID__)
+/* The framework posts layout, click and dismissal work to its UI thread.
+ * Service the program until that work arrives. Never send a second event
+ * to compensate for a late callback. */
+class AndroidComposite {
+	class bool wait(Turns turns, long long started) {
+		if (MonotonicClock.milliseconds() - started >= 3000LL) { return false; }
+		Timer.sleepMillis(5);
+		turns.turn();
+		return true;
+	}
+
+	class void act(IWindow window, Turns turns, string action, double x = 0.0, double y = 0.0) {
+		long long started = MonotonicClock.milliseconds();
+		int result = androidCompositeAction(window.title(), action, x, y);
+		while (result == 0 && AndroidComposite.wait(turns, started)) { result = androidCompositeAction(window.title(), action, x, y); }
+		if (result == 0) { throw f"Android timed out waiting for {action} in {window.title()}"; }
+		if (result != 1) { throw f"Android refused {action} in {window.title()}"; }
+	}
+}
+#endif
+
 /* What every unavailable composite view says: it is not there, and which
  * provider or toolkit lacks which family. */
 class Unavailable {
@@ -50,6 +72,9 @@ class CompositeToolbar implements IConformanceCase {
 	public void run(Turns turns) {
 		var window = GUI.createWindow("conformance composite.toolbar", 400.0, 240.0);
 		var toolbar = GUI.createToolbar(window);
+#if defined(__ANDROID__)
+		Expect.isTrue(toolbar.isAvailable(), "Android supplies a native toolbar");
+#endif
 		if (!toolbar.isAvailable()) {
 			Unavailable.expect(toolbar.isAvailable(), toolbar.limitation(), "toolbar");
 			string thrown = "";
@@ -77,6 +102,20 @@ class CompositeToolbar implements IConformanceCase {
 		Expect.intEq((long long)log.events.length, 0LL, "a setter raises no event");
 		double inset = toolbar.contentInset();
 		Expect.isTrue(inset >= 0.0, "the toolbar covers no negative height");
+#if defined(__ANDROID__)
+		Expect.isTrue(inset > 0.0, "the Android toolbar reserves its content band");
+		AndroidComposite.act(window, turns, "Go");
+		long long started = MonotonicClock.milliseconds();
+		while (log.events.isEmpty() && AndroidComposite.wait(turns, started)) {}
+		turns.settle();
+		Expect.isTrue(log.events.length == 1 && log.events.get(0).kind == TOOLBAR_ITEM_PRESSED && log.events.get(0).itemId == "go", "the leading button reports its own id once");
+		AndroidComposite.act(window, turns, "Pin");
+		started = MonotonicClock.milliseconds();
+		while (log.events.length == 1 && AndroidComposite.wait(turns, started)) {}
+		turns.settle();
+		Expect.isTrue(log.events.length == 2 && log.events.get(1).kind == TOOLBAR_TOGGLE_CHANGED && log.events.get(1).itemId == "pin" && !log.events.get(1).checked, "the trailing toggle reports its new state once");
+		AndroidComposite.act(window, turns, "unpin");
+#else
 		/* A toolbar in the content's top band takes a press there: the first
 		 * item is the leading one. One in the title bar is outside the
 		 * content points the probe reaches. */
@@ -87,6 +126,7 @@ class CompositeToolbar implements IConformanceCase {
 			for event in log.events { if (event.kind == TOOLBAR_ITEM_PRESSED && event.itemId == "go") { pressed = true; } }
 			Expect.isTrue(pressed, "a press names the item pressed");
 		}
+#endif
 		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
 		Expect.isTrue(toolbar.close() == CALLBACK_CANCELLATION_COMPLETE);
 		Expect.isFalse(toolbar.isOpen());
@@ -103,6 +143,9 @@ class CompositeSplit implements IConformanceCase {
 	public void run(Turns turns) {
 		var window = GUI.createWindow("conformance composite.split", 480.0, 240.0);
 		var split = GUI.createSplitLayout(window, 2);
+#if defined(__ANDROID__)
+		Expect.isTrue(split.isAvailable(), "Android supplies a native split layout");
+#endif
 		if (!split.isAvailable()) {
 			Unavailable.expect(split.isAvailable(), split.limitation(), "split");
 			Expect.intEq((long long)split.paneCount(), 2LL, "an unavailable split layout keeps its pane count");
@@ -127,6 +170,10 @@ class CompositeSplit implements IConformanceCase {
 		window.attachRoot(captureRoot);
 		window.show();
 		Unavailable.presentable(window, turns);
+#if defined(__ANDROID__)
+		long long started = MonotonicClock.milliseconds();
+		while (split.paneWidth(0) <= 0.0 && AndroidComposite.wait(turns, started)) {}
+#endif
 		Expect.isTrue(split.paneWidth(0) > 0.0, "a shown pane has a width");
 		var pointers = PointerLog();
 		var scope = CallbackScope();
@@ -137,7 +184,13 @@ class CompositeSplit implements IConformanceCase {
 		window.detachRoot();
 		captureRoot.close();
 		turns.settle();
+#if defined(__ANDROID__)
+		AndroidComposite.act(window, turns, "panel", found.x + 10.0, found.y + 10.0);
+		started = MonotonicClock.milliseconds();
+		while (pointers.presses() == 0 && AndroidComposite.wait(turns, started)) {}
+#else
 		Probe(window).click(found.x + 10.0, found.y + 10.0);
+#endif
 		turns.settle();
 		Expect.isTrue(pointers.presses() == 1, "a view in a pane hears a press over it");
 		panel.setAccessibilityLabel("Sidebar swatch");
@@ -165,6 +218,9 @@ class CompositeTable implements IConformanceCase {
 
 	public void run(Turns turns) {
 		var table = GUI.createTableView();
+#if defined(__ANDROID__)
+		Expect.isTrue(table.isAvailable(), "Android supplies a native table");
+#endif
 		if (!table.isAvailable()) {
 			Unavailable.expect(table.isAvailable(), table.limitation(), "table");
 			string thrown = "";
@@ -195,9 +251,18 @@ class CompositeTable implements IConformanceCase {
 		window.show();
 		Unavailable.presentable(window, turns);
 		Expect.intEq((long long)log.events.length, 0LL, "a setter raises no event");
+#if defined(__ANDROID__)
+		AndroidComposite.act(window, turns, "row");
+		long long started = MonotonicClock.milliseconds();
+		while (log.events.isEmpty() && AndroidComposite.wait(turns, started)) {}
+		turns.settle();
+		Expect.isTrue(log.events.length == 1 && log.events.get(0).kind == TABLE_VIEW_SELECTION_CHANGED, "a row tap changes selection once");
+		Expect.isTrue(table.selectedRows().length == 1 && table.selectedRows().get(0) == 0, "the tapped first row replaces the previous selection");
+#else
 		Probe(window).click(60.0, 150.0);
 		turns.settle();
 		Expect.isTrue(log.events.length >= 1, "a person's click changes the selection");
+#endif
 		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
 		window.close();
 		turns.settle();
@@ -219,6 +284,9 @@ class CompositePopover implements IConformanceCase {
 	public void run(Turns turns) {
 		var window = GUI.createWindow("conformance composite.popover", 400.0, 300.0);
 		var popover = GUI.createPopoverView();
+#if defined(__ANDROID__)
+		Expect.isTrue(popover.isAvailable(), "Android supplies a native popover");
+#endif
 		if (!popover.isAvailable()) {
 			Unavailable.expect(popover.isAvailable(), popover.limitation(), "popover");
 			string thrown = "";
@@ -243,7 +311,13 @@ class CompositePopover implements IConformanceCase {
 		Expect.isTrue(popover.showAt(window, 150.0, 40.0, 20.0, 20.0, POPOVER_VIEW_EDGE_BOTTOM), "the popover shows");
 		turns.settle();
 		Expect.isTrue(popover.isShown());
+#if defined(__ANDROID__)
+		AndroidComposite.act(window, turns, "Escape");
+		long long started = MonotonicClock.milliseconds();
+		while (log.events.isEmpty() && AndroidComposite.wait(turns, started)) {}
+#else
 		Probe(window).key(PROBE_KEY_ESCAPE);
+#endif
 		turns.settle();
 		Expect.isTrue(log.events.length == 1 && log.events.get(0).byPerson, "Escape is a person's dismissal");
 		Expect.isFalse(popover.isShown());
@@ -269,6 +343,9 @@ class CompositeDialog implements IConformanceCase {
 	public void run(Turns turns) {
 		var window = GUI.createWindow("conformance composite.dialog", 400.0, 300.0);
 		var dialog = GUI.createContentDialog(window, "Rename");
+#if defined(__ANDROID__)
+		Expect.isTrue(dialog.isAvailable(), "Android supplies a native dialog");
+#endif
 		Expect.strEq(dialog.title(), "Rename", "the dialog keeps its title");
 		if (!dialog.isAvailable()) {
 			Unavailable.expect(dialog.isAvailable(), dialog.limitation(), "dialog");
@@ -295,7 +372,13 @@ class CompositeDialog implements IConformanceCase {
 		Expect.isTrue(dialog.show(), "the dialog shows");
 		turns.settle();
 		Expect.isTrue(dialog.isShown());
+#if defined(__ANDROID__)
+		AndroidComposite.act(window, turns, "Return");
+		long long started = MonotonicClock.milliseconds();
+		while (log.events.isEmpty() && AndroidComposite.wait(turns, started)) {}
+#else
 		Probe(window).key(PROBE_KEY_RETURN);
+#endif
 		turns.settle();
 		Expect.isTrue(log.events.length == 1 && log.events.get(0).button == CONTENT_DIALOG_PRIMARY, "Return chooses the default button");
 		Expect.isFalse(dialog.isShown());
@@ -318,6 +401,9 @@ class CompositeTabs implements IConformanceCase {
 
 	public void run(Turns turns) {
 		var tabs = GUI.createTabView(TAB_VIEW_PAGES);
+#if defined(__ANDROID__)
+		Expect.isTrue(tabs.isAvailable(), "Android supplies a native tab view");
+#endif
 		if (!tabs.isAvailable()) {
 			Unavailable.expect(tabs.isAvailable(), tabs.limitation(), "tabs");
 			string thrown = "";
@@ -356,7 +442,13 @@ class CompositeTabs implements IConformanceCase {
 		second.onPointer(pointers, scope);
 		var found = Picture(window).find(blue);
 		if (found == null) { throw "the selected page's view is not in the picture"; }
+#if defined(__ANDROID__)
+		AndroidComposite.act(window, turns, "panel", found.x + 10.0, found.y + 10.0);
+		long long started = MonotonicClock.milliseconds();
+		while (pointers.presses() == 0 && AndroidComposite.wait(turns, started)) {}
+#else
 		Probe(window).click(found.x + 10.0, found.y + 10.0);
+#endif
 		turns.settle();
 		Expect.isTrue(pointers.presses() == 1, "a view in a page hears a press over it");
 		Expect.isTrue(hidden.presses() == 0, "the hidden page hears no press");
@@ -365,9 +457,22 @@ class CompositeTabs implements IConformanceCase {
 				Expect.isTrue(Frame.close(event.logicalX, 10.0, 1.0) && Frame.close(event.logicalY, 10.0, 1.0), "the page reports the press in the panel's own points");
 			}
 		}
+#if defined(__ANDROID__)
+		AndroidComposite.act(window, turns, "One");
+		started = MonotonicClock.milliseconds();
+		while (log.events.isEmpty() && AndroidComposite.wait(turns, started)) {}
+		turns.settle();
+		Expect.isTrue(log.events.length == 1 && log.events.get(0).kind == TAB_VIEW_SELECTED && log.events.get(0).tabId == "one", "the tab pressed reports its own id once");
+		Expect.isTrue(tabs.selectedTab() == "one", "the first tab is selected");
+		AndroidComposite.act(window, turns, "selected");
+		AndroidComposite.act(window, turns, "panel", found.x + 10.0, found.y + 10.0);
+		started = MonotonicClock.milliseconds();
+		while (hidden.presses() == 0 && AndroidComposite.wait(turns, started)) {}
+#else
 		tabs.selectTab("one");
 		turns.settle();
 		Probe(window).click(found.x + 10.0, found.y + 10.0);
+#endif
 		turns.settle();
 		Expect.isTrue(hidden.presses() == 1 && pointers.presses() == 1, "the visible page alone hears a press after changing tabs");
 		tabs.removeTab("one");
