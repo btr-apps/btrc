@@ -128,6 +128,56 @@ def test_plain_linux_gui_without_webkit(tmp_path, request, frontend):
 
 
 @pytest.mark.linux_gui
+@pytest.mark.parametrize("toolkit", ["gtk", "qt"])
+def test_linux_toolkit_composite_views(programs, request, tmp_path, toolkit):
+    """Each Linux toolkit module's composite views (Shim/ShimViews.h), taken
+    through the dispatcher by tests/native/gui/toolkit/ToolkitViews.c with
+    the probe's real input. The modules are the ones built beside the suite's
+    program."""
+    if sys.platform != "linux":
+        pytest.skip(LINUX_ONLY)
+    if error := linux_display_error():
+        pytest.skip(error)
+    if SESSION != "wayland":
+        pytest.skip("the composite view test drives a Wayland session's input")
+    modules = programs.program(request, "python", False).parent
+    if not (modules / f"libbtrc-toolkit-{toolkit}.so").exists():
+        pytest.skip(f"this host has no packages for the {toolkit} module")
+    native = REPO / "src/stdlib/UI/Native"
+    probes = SUITE / "probes"
+    wayland = subprocess.run(
+        ["pkg-config", "--cflags", "--libs", "wayland-client"], capture_output=True, text=True, timeout=TOOL_TIMEOUT, check=True
+    ).stdout.split()
+    program = tmp_path / "ToolkitViews"
+    sources = [
+        REPO / "tests/native/gui/toolkit/ToolkitViews.c",
+        native / "Shim/ShimDispatch.c",
+        native / "Shim/ShimAccessibility.c",
+        probes / "shim/ShimProbe.c",
+        probes / "linux/WaylandInput.c",
+        *sorted((probes / "linux/wayland").glob("*-protocol.c")),
+    ]
+    # FakeToolkit.h defines every family, and the linked-in table here uses few.
+    flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-variable"]
+    flags += ["-D_GNU_SOURCE", "-DBTRC_SHIM_DISPATCHED=1"]
+    includes = [f"-I{native}", f"-I{REPO / 'tests/native/gui/toolkit'}", f"-I{probes / 'shim'}"]
+    subprocess.run(
+        ["cc", *flags, *includes, *sources, "-o", program, *wayland, "-ldl", "-lm"],
+        check=True,
+        timeout=C_COMPILE_TIMEOUT,
+    )
+    result = subprocess.run(
+        [program, toolkit],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        env={**os.environ, "BTRC_UI_TOOLKIT_PATH": str(modules), "BTRC_GUI_BACKGROUND": "1"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("PASS") == 9, result.stdout
+
+
+@pytest.mark.linux_gui
 @pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "sanitized"])
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])
 @pytest.mark.parametrize("name", [name for name in NAMES if name not in NEEDS or NEEDS[name] in HAS])

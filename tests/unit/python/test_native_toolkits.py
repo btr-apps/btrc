@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -220,3 +221,14 @@ def test_the_reader_refuses_toolkits_for_other_targets(request, tmp_path):
     plan.write_text(json.dumps(document, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n")
     with pytest.raises(NativePlanError, match="toolkits require a linux or windows target"):
         NativePlanReader().read(plan)
+
+
+def test_the_linux_modules_know_every_symbol_by_its_names():
+    """Toolkits/SymbolNames.h is IconSymbols.btrc's set: each glyph's logical,
+    Apple and freedesktop names, in order."""
+    pattern = re.compile(r'IconSymbol\("([^"]*)", "([^"]*)", "([^"]*)"')
+    symbols = pattern.findall((REPO / "src/stdlib/UI/Icons/IconSymbols.btrc").read_text())
+    header = (REPO / "src/stdlib/UI/Native/Toolkits/SymbolNames.h").read_text()
+    table = re.findall(r'\{"([^"]*)", "([^"]*)", "([^"]*)"\}', header)
+    assert symbols
+    assert table == symbols

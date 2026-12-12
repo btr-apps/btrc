@@ -630,8 +630,7 @@ for pointer lock and the keyboard grab.
 `gtk` is C11 against GTK 4 and libadwaita. A window is an `AdwWindow`
 with an `AdwHeaderBar` over an `AdwToastOverlay` holding the content, a
 fixed-position canvas in which BTRC places controls. ABI 1 has no toast
-calls, so the overlay waits for a toast family, and `AdwNavigationSplitView`
-waits for the module to fill the `split` family of 8.7. `qt` is C++20 against
+calls, so the overlay waits for a toast family. `qt` is C++20 against
 Qt 6 Widgets with no moc: a window is a `QMainWindow` whose central widget
 is the content. Neither restyles a control: GTK's controls take
 libadwaita's stylesheet and Qt's take the desktop's style (Breeze under
@@ -655,15 +654,37 @@ for one.
 | `portal` | `gdk_wayland_toplevel_export_handle`, or the X11 window id | `zxdg_exporter_v2` on Qt's connection, or the X11 window id |
 | Accessibility | GTK's AT-SPI bridge | Qt's AT-SPI bridge |
 | Tray | the toolkit-independent StatusNotifierItem (`Tray/Linux`) | the same |
+| `host` | a canvas like the window's content, in a part of the view | a widget with its own placement, like the window's content |
+| `toolbar` | the items in the window's `AdwHeaderBar`, at its start and after a flexible space at its end: `GtkButton`, `GtkToggleButton`, a `GtkMenuButton` whose `GMenu` is built as it opens, `GtkSearchEntry`; no inset | a `QToolBar` across the top of the `QMainWindow`: `QAction`s, a `QToolButton` whose `QMenu` is built as it opens, a `QLineEdit` with a find icon; no inset |
+| `split` | `AdwOverlaySplitView`, nested for an inspector at the end, below the window's controls; the navigation sidebar is a `GtkListBox` with the `navigation-sidebar` style | `QSplitter` below the window's controls; the navigation sidebar is a `QTreeWidget` in place of the first pane's host |
+| `table` | `GtkColumnView` over a `GListModel` of BTRC's rows with a `GtkMultiSelection`; editable cells are `GtkEditableLabel`s, check boxes `GtkCheckButton`s, outlines an indented expander | `QTreeView` over a flat `QAbstractTableModel`; Qt's own editors and check boxes, an outline's first column indented with the style's branch arrow |
+| `popover` | `GtkPopover` pointing at the anchor or the rectangle | a `Qt::Popup` frame beside the anchor or the rectangle |
+| `dialog` | `AdwAlertDialog` with the host as its extra child | a window-modal `QDialog` with a `QDialogButtonBox` |
+| `tabs` | `AdwTabView` and `AdwTabBar` for documents, `AdwViewStack` and `AdwViewSwitcher` for pages | `QTabWidget`, in document mode with closable, movable tabs for documents |
+| `backdrop` | none but the plain backdrop | the same |
 
-Neither module has `material`: GTK and Qt Widgets cannot blur what lies
-behind a widget. Toolbars, split views, tables and tabs are the families
-of 8.7, which neither module fills yet; the mappings in 8.3 name the
-widgets they will use. Neither sets `accessibility` either: GTK and Qt
-publish their own widgets through their AT-SPI bridges, and drawn views
-wait for the module to answer through the program's element store (8.7). Qt has no
-web engine of its own that is not a large new dependency (QtWebEngine
-brings Chromium), so the Qt module shows WebKitGTK through `external`.
+Neither module has `material` or a backdrop other than the plain one: GTK
+and Qt Widgets cannot blur what lies behind a widget, and a Wayland
+compositor offers clients no material to request. Neither sets
+`accessibility` either: GTK and Qt publish their own widgets through their
+AT-SPI bridges, and drawn views wait for the module to answer through the
+program's element store (8.7). Qt has no web engine of its own that is
+not a large new dependency (QtWebEngine brings Chromium), so the Qt module
+shows WebKitGTK through `external`.
+
+Both modules fill the composite view families of 8.7. A symbol is shown
+as the icon theme's glyph for it: `Toolkits/SymbolNames.h` lists each
+symbol of `IconSymbols.btrc` with its freedesktop names, and a module takes
+the first one the theme has. GTK's split view is `AdwOverlaySplitView`
+rather than the `AdwNavigationSplitView` 8.3 names, because only the
+overlay view hides a sidebar while the window is wide; libadwaita gives
+it no divider to drag, so `SPLIT_RESIZED` comes
+from the window's size there, while Qt's `QSplitter` reports drags. Qt's
+table is a `QTreeView` over a flat model rather than a `QTableView`, since
+the tree view draws the header, row selection and branch arrows that
+Dolphin's details view has, and BTRC keeps the outline's structure itself.
+A view's events carry its window once it is in one: a popover or dialog
+takes its window when it is shown.
 Qt has no destructive button style of its own: the module gives such a
 button Breeze's negative text colour through the button's palette, which
 every widget style honours, where a style sheet would replace the native

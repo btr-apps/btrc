@@ -1,7 +1,8 @@
 /* The GTK toolkit module (libbtrc-toolkit-gtk.so): GTK 4 and libadwaita as
  * a shim provider table (Shim/ShimToolkit.h). It has every required family,
- * the canvas, shared frame, external control and portal families, and no
- * material family: GTK cannot blur what lies behind a widget. */
+ * the canvas, shared frame, external control, portal and composite view
+ * families, and no material family: GTK cannot blur what lies behind a
+ * widget. */
 #include "Gtk.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -47,6 +48,14 @@ static const BtrcShimToolkit toolkit = {
 	.sharedFrame = &btrcGtkSharedFrameFamily,
 	.external = &btrcGtkExternalFamily,
 	.portal = &btrcGtkPortalFamily,
+	.host = &btrcGtkHostFamily,
+	.toolbar = &btrcGtkToolbarFamily,
+	.split = &btrcGtkSplitFamily,
+	.table = &btrcGtkTableFamily,
+	.popover = &btrcGtkPopoverFamily,
+	.dialog = &btrcGtkDialogFamily,
+	.tabs = &btrcGtkTabsFamily,
+	.backdrop = &btrcGtkBackdropFamily,
 };
 
 BTRC_SHIM_TOOLKIT_EXPORT const BtrcShimToolkit* btrcShimToolkitEntry(unsigned int abiVersion);

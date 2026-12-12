@@ -183,3 +183,9 @@ void btrcShimMenuDismiss(BtrcShimMenu* tree) {
 }
 
 void btrcQtForgetWindowMenus(BtrcShimWindow* window) { dropPopup(window); }
+
+/* A toolbar's menu: the tree as it is each time the menu opens. */
+void btrcQtBuildMenu(QMenu* menu, const BtrcShimMenu* tree, unsigned int window) {
+	menu->clear();
+	if (tree != nullptr) { build(menu, tree, 0, window); }
+}

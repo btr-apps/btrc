@@ -113,6 +113,17 @@ void btrcGtkControlOnDestroy(BtrcShimControl* control, void (*release)(void* sta
 void* btrcGtkControlState(BtrcShimControl* control);
 /* Put another widget in the control's place; the control then holds it. */
 void btrcGtkControlReplaceWidget(BtrcShimControl* control, GtkWidget* widget);
+/* A control BTRC never places: a part of a composite view (a host, a
+ * toolbar), whose widget the view puts where it belongs. The control holds
+ * a reference to the widget until it is destroyed. */
+BtrcShimControl* btrcGtkControlNewPart(unsigned int id, GtkWidget* widget);
+unsigned int btrcGtkControlId(BtrcShimControl* control);
+/* The slot BTRC places, or NULL for a part. */
+GtkWidget* btrcGtkControlSlot(BtrcShimControl* control);
+void btrcGtkControlSetWindow(BtrcShimControl* control, BtrcShimWindow* window);
+/* Queues an event of the control with every field `event` sets, and the
+ * control's id and window. */
+void btrcGtkControlPushEvent(BtrcShimControl* control, BtrcShimEvent* event, const char* text);
 
 /* Canvas.c: the window's content, where each control sits in a slot at the
  * frame BTRC gave it, clipped to what its ancestors show. */
@@ -128,6 +139,9 @@ void btrcGtkCanvasSettle(GtkWidget* canvas);
 void btrcGtkCanvasSnapshotControls(GtkWidget* canvas, GtkSnapshot* snapshot);
 void btrcGtkCanvasSetPicture(GtkWidget* canvas, const unsigned char* pixels, int width, int height);
 void btrcGtkCanvasAwaitLayout(GtkWidget* canvas);
+void btrcGtkCanvasSetBase(GtkWidget* canvas, GtkWidget* base, GPtrArray* inner);
+void btrcGtkCanvasSetNatural(GtkWidget* canvas, int width, int height);
+void btrcGtkCanvasExtent(GtkWidget* canvas, int* width, int* height);
 
 /* Surface.c: the GPU surface below the window. */
 bool btrcGtkEnsureSurface(BtrcShimWindow* window);
@@ -137,6 +151,9 @@ void btrcGtkDestroySurface(BtrcShimWindow* window);
 /* Menus.c. */
 void btrcGtkAttachMenuBar(BtrcShimWindow* window);
 void btrcGtkForgetWindowMenus(BtrcShimWindow* window);
+/* A menu button showing `tree`, built afresh each time it opens, whose
+ * choices report as the window's menu (Menu.h). */
+GtkWidget* btrcGtkMenuButton(BtrcShimMenu* tree, BtrcShimControl* owner);
 
 /* External.c: runs the pollers other libraries registered. Returns how
  * long the loop may sleep for them in milliseconds, or -1 for as long as it
@@ -148,5 +165,14 @@ extern const BtrcShimCanvasFamily btrcGtkCanvasFamily;
 extern const BtrcShimSharedFrameFamily btrcGtkSharedFrameFamily;
 extern const BtrcShimExternalFamily btrcGtkExternalFamily;
 extern const BtrcShimPortalFamily btrcGtkPortalFamily;
+/* Views.c: the composite views. */
+extern const BtrcShimHostFamily btrcGtkHostFamily;
+extern const BtrcShimToolbarFamily btrcGtkToolbarFamily;
+extern const BtrcShimSplitFamily btrcGtkSplitFamily;
+extern const BtrcShimTableFamily btrcGtkTableFamily;
+extern const BtrcShimPopoverFamily btrcGtkPopoverFamily;
+extern const BtrcShimDialogFamily btrcGtkDialogFamily;
+extern const BtrcShimTabsFamily btrcGtkTabsFamily;
+extern const BtrcShimBackdropFamily btrcGtkBackdropFamily;
 #pragma GCC visibility pop
 #endif

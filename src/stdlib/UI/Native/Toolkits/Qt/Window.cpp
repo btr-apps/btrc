@@ -340,6 +340,7 @@ void BtrcQtCanvas::resizeEvent(QResizeEvent* event) {
 	QWidget::resizeEvent(event);
 	int width = this->width();
 	int height = this->height();
+	if (base != nullptr) { base->setGeometry(rect()); }
 	btrcQtPlaceSurface(owner);
 	if (width <= 0 || height <= 0 || (width == owner->width && height == owner->height)) { return; }
 	owner->width = width;

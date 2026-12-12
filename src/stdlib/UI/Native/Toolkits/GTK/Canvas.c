@@ -15,6 +15,10 @@ G_DECLARE_FINAL_TYPE(BtrcGtkCanvas, btrc_gtk_canvas, BTRC_GTK, CANVAS, GtkWidget
 #define BTRC_GTK_TYPE_SLOT (btrc_gtk_slot_get_type())
 G_DECLARE_FINAL_TYPE(BtrcGtkSlot, btrc_gtk_slot, BTRC_GTK, SLOT, GtkWidget)
 
+/* A canvas's children are its slots, besides a base (btrcGtkCanvasSetBase)
+ * and the popovers GTK keeps with their parent: a context menu's, and a
+ * popover view shown at a rectangle of the window. */
+
 /* A slot: one control, clipped. The slot is allocated the visible part of
  * the control's frame; the control keeps its whole frame behind it. */
 struct _BtrcGtkSlot {
@@ -101,6 +105,14 @@ struct _BtrcGtkCanvas {
 	/* A picture of BTRC's drawn content: its software frames, and its GPU
 	 * frames where they cannot be shown on a surface below the window (X11). */
 	GdkTexture* picture;
+	/* A view that fills the canvas below every slot (a split view), and the
+	 * canvases inside it whose holes it shows the drawn content through. */
+	GtkWidget* base;
+	GPtrArray* inner;
+	/* What the canvas asks for: nothing in a window, the size BTRC gave a
+	 * popover's or a dialog's content. */
+	int naturalWidth;
+	int naturalHeight;
 };
 
 G_DEFINE_FINAL_TYPE(BtrcGtkCanvas, btrc_gtk_canvas, GTK_TYPE_WIDGET)
@@ -109,17 +121,24 @@ enum { BTRC_GTK_CANVAS_RESIZED, BTRC_GTK_CANVAS_SIGNALS };
 static guint btrcGtkCanvasSignals[BTRC_GTK_CANVAS_SIGNALS];
 
 static void btrc_gtk_canvas_measure(GtkWidget* widget, GtkOrientation orientation, int forSize, int* minimum, int* natural, int* minimumBaseline, int* naturalBaseline) {
-	(void)widget;
-	(void)orientation;
+	BtrcGtkCanvas* canvas = BTRC_GTK_CANVAS(widget);
 	(void)forSize;
 	*minimum = 0;
-	*natural = 0;
+	*natural = orientation == GTK_ORIENTATION_HORIZONTAL ? canvas->naturalWidth : canvas->naturalHeight;
 	*minimumBaseline = -1;
 	*naturalBaseline = -1;
 }
 
 static void btrcGtkCanvasAllocateSlots(GtkWidget* widget) {
+	BtrcGtkCanvas* canvas = BTRC_GTK_CANVAS(widget);
+	if (canvas->base != NULL) {
+		GtkAllocation whole = {0, 0, gtk_widget_get_width(widget), gtk_widget_get_height(widget)};
+		gtk_widget_measure(canvas->base, GTK_ORIENTATION_HORIZONTAL, -1, NULL, NULL, NULL, NULL);
+		gtk_widget_size_allocate(canvas->base, &whole, -1);
+	}
 	for (GtkWidget* child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child)) {
+		if (GTK_IS_POPOVER(child)) { gtk_popover_present(GTK_POPOVER(child)); }
+		if (!BTRC_GTK_IS_SLOT(child)) { continue; }
 		BtrcGtkSlot* slot = BTRC_GTK_SLOT(child);
 		GdkRectangle visible;
 		bool shown = slot->placed && gdk_rectangle_intersect(&slot->frame, &slot->clip, &visible);
@@ -159,6 +178,53 @@ static void btrcGtkCanvasSnapshotSlot(BtrcGtkCanvas* canvas, GtkWidget* child, i
 	gtk_snapshot_pop(snapshot);
 }
 
+/* Each hole of the canvases inside the base, in this canvas's coordinates. */
+static GArray* btrcGtkCanvasInnerHoles(BtrcGtkCanvas* canvas) {
+	GArray* holes = g_array_new(FALSE, FALSE, sizeof(GdkRectangle));
+	for (guint index = 0; canvas->inner != NULL && index < canvas->inner->len; index++) {
+		BtrcGtkCanvas* inner = g_ptr_array_index(canvas->inner, index);
+		graphene_point_t origin;
+		if (!gtk_widget_get_mapped(GTK_WIDGET(inner)) || !gtk_widget_compute_point(GTK_WIDGET(inner), GTK_WIDGET(canvas), &GRAPHENE_POINT_INIT(0.0f, 0.0f), &origin)) { continue; }
+		for (guint at = 0; at < inner->holes->len; at++) {
+			GdkRectangle area = g_array_index(inner->holes, BtrcGtkHole, at).area;
+			area.x += (int)origin.x;
+			area.y += (int)origin.y;
+			g_array_append_val(holes, area);
+		}
+	}
+	return holes;
+}
+
+/* The base, with the holes of the canvases inside it cut out where the
+ * drawn content lies on a surface below, and filled from the picture where
+ * it is one. */
+static void btrcGtkCanvasSnapshotBase(BtrcGtkCanvas* canvas, GtkSnapshot* snapshot, const graphene_rect_t* whole) {
+	if (canvas->base == NULL || !gtk_widget_get_child_visible(canvas->base)) { return; }
+	GArray* holes = btrcGtkCanvasInnerHoles(canvas);
+	if (holes->len == 0) {
+		gtk_widget_snapshot_child(GTK_WIDGET(canvas), canvas->base, snapshot);
+	} else if (canvas->picture == NULL) {
+		GdkRGBA solid = {1.0f, 1.0f, 1.0f, 1.0f};
+		gtk_snapshot_push_mask(snapshot, GSK_MASK_MODE_INVERTED_ALPHA);
+		for (guint at = 0; at < holes->len; at++) {
+			const GdkRectangle* area = &g_array_index(holes, GdkRectangle, at);
+			gtk_snapshot_append_color(snapshot, &solid, &GRAPHENE_RECT_INIT((float)area->x, (float)area->y, (float)area->width, (float)area->height));
+		}
+		gtk_snapshot_pop(snapshot);
+		gtk_widget_snapshot_child(GTK_WIDGET(canvas), canvas->base, snapshot);
+		gtk_snapshot_pop(snapshot);
+	} else {
+		gtk_widget_snapshot_child(GTK_WIDGET(canvas), canvas->base, snapshot);
+		for (guint at = 0; at < holes->len; at++) {
+			const GdkRectangle* area = &g_array_index(holes, GdkRectangle, at);
+			gtk_snapshot_push_clip(snapshot, &GRAPHENE_RECT_INIT((float)area->x, (float)area->y, (float)area->width, (float)area->height));
+			gtk_snapshot_append_texture(snapshot, canvas->picture, whole);
+			gtk_snapshot_pop(snapshot);
+		}
+	}
+	g_array_unref(holes);
+}
+
 /* What the window shows. Where the drawn content is on a surface below, the
  * canvas draws only the controls, each with the holes above it cut out. GTK
  * presents nothing for a window whose picture is empty, and a window that
@@ -175,8 +241,10 @@ static void btrc_gtk_canvas_snapshot(GtkWidget* widget, GtkSnapshot* snapshot) {
 		GdkRGBA faint = {0.0f, 0.0f, 0.0f, 1.0f / 255.0f};
 		gtk_snapshot_append_color(snapshot, &faint, &GRAPHENE_RECT_INIT(0.0f, 0.0f, 1.0f, 1.0f));
 	}
+	btrcGtkCanvasSnapshotBase(canvas, snapshot, &whole);
 	int index = 0;
 	for (GtkWidget* child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child)) {
+		if (!BTRC_GTK_IS_SLOT(child)) { continue; }
 		btrcGtkCanvasSnapshotSlot(canvas, child, index, snapshot, canvas->picture == NULL);
 		index++;
 		for (guint at = 0; canvas->picture != NULL && at < canvas->holes->len; at++) {
@@ -193,6 +261,8 @@ static void btrc_gtk_canvas_dispose(GObject* object) {
 	GtkWidget* child = NULL;
 	g_clear_object(&BTRC_GTK_CANVAS(object)->picture);
 	g_clear_pointer(&BTRC_GTK_CANVAS(object)->holes, g_array_unref);
+	g_clear_pointer(&BTRC_GTK_CANVAS(object)->inner, g_ptr_array_unref);
+	BTRC_GTK_CANVAS(object)->base = NULL;
 	while ((child = gtk_widget_get_first_child(GTK_WIDGET(object))) != NULL) { gtk_widget_unparent(child); }
 	G_OBJECT_CLASS(btrc_gtk_canvas_parent_class)->dispose(object);
 }
@@ -212,10 +282,13 @@ GtkWidget* btrcGtkCanvasNew(void) { return g_object_new(BTRC_GTK_TYPE_CANVAS, NU
 
 /* A placement names, back to front, every control the canvas shows. */
 void btrcGtkCanvasBegin(GtkWidget* canvas) {
-	BTRC_GTK_CANVAS(canvas)->placedLast = NULL;
-	BTRC_GTK_CANVAS(canvas)->placedCount = 0;
-	g_array_set_size(BTRC_GTK_CANVAS(canvas)->holes, 0);
-	for (GtkWidget* child = gtk_widget_get_first_child(canvas); child != NULL; child = gtk_widget_get_next_sibling(child)) { BTRC_GTK_SLOT(child)->placed = false; }
+	BtrcGtkCanvas* self = BTRC_GTK_CANVAS(canvas);
+	self->placedLast = self->base;
+	self->placedCount = 0;
+	g_array_set_size(self->holes, 0);
+	for (GtkWidget* child = gtk_widget_get_first_child(canvas); child != NULL; child = gtk_widget_get_next_sibling(child)) {
+		if (BTRC_GTK_IS_SLOT(child)) { BTRC_GTK_SLOT(child)->placed = false; }
+	}
 }
 
 static int btrcGtkCanvasEdge(double value) { return (int)floor(value + 0.5); }
@@ -268,13 +341,47 @@ void btrcGtkCanvasEnd(GtkWidget* canvas) {
 	GtkWidget* child = gtk_widget_get_first_child(canvas);
 	while (child != NULL) {
 		GtkWidget* next = gtk_widget_get_next_sibling(child);
-		if (!BTRC_GTK_SLOT(child)->placed) { gtk_widget_unparent(child); }
+		if (BTRC_GTK_IS_SLOT(child) && !BTRC_GTK_SLOT(child)->placed) { gtk_widget_unparent(child); }
 		child = next;
 	}
 	gtk_widget_queue_allocate(canvas);
 }
 
-bool btrcGtkSlotPlaced(GtkWidget* slot) { return BTRC_GTK_SLOT(slot)->placed; }
+bool btrcGtkSlotPlaced(GtkWidget* slot) { return BTRC_GTK_IS_SLOT(slot) && BTRC_GTK_SLOT(slot)->placed; }
+
+/* Puts `base` below every slot, filling the canvas, or takes it away when
+ * null. `inner` lists the canvases inside it whose holes show the drawn
+ * content; the canvas keeps a reference to the list. */
+void btrcGtkCanvasSetBase(GtkWidget* canvas, GtkWidget* base, GPtrArray* inner) {
+	BtrcGtkCanvas* self = BTRC_GTK_CANVAS(canvas);
+	if (self->base != NULL) { gtk_widget_unparent(self->base); }
+	g_clear_pointer(&self->inner, g_ptr_array_unref);
+	self->base = base;
+	if (base != NULL) {
+		gtk_widget_insert_after(base, canvas, NULL);
+		self->inner = g_ptr_array_ref(inner);
+	}
+	gtk_widget_queue_allocate(canvas);
+}
+
+/* The size a canvas asks for, where something sizes itself to it. */
+void btrcGtkCanvasSetNatural(GtkWidget* canvas, int width, int height) {
+	BTRC_GTK_CANVAS(canvas)->naturalWidth = width < 0 ? 0 : width;
+	BTRC_GTK_CANVAS(canvas)->naturalHeight = height < 0 ? 0 : height;
+	gtk_widget_queue_resize(canvas);
+}
+
+/* The bottom right corner of the placed controls: the room they take. */
+void btrcGtkCanvasExtent(GtkWidget* canvas, int* width, int* height) {
+	*width = 0;
+	*height = 0;
+	for (GtkWidget* child = gtk_widget_get_first_child(canvas); child != NULL; child = gtk_widget_get_next_sibling(child)) {
+		if (!BTRC_GTK_IS_SLOT(child) || !BTRC_GTK_SLOT(child)->placed) { continue; }
+		const GdkRectangle* frame = &BTRC_GTK_SLOT(child)->frame;
+		*width = MAX(*width, frame->x + frame->width);
+		*height = MAX(*height, frame->y + frame->height);
+	}
+}
 
 /* Give every placed slot its frame now, not at GTK's next frame: a capture
  * taken right after a placement shows it. */
@@ -299,7 +406,9 @@ void btrcGtkCanvasSetPicture(GtkWidget* widget, const unsigned char* pixels, int
  * it cut out: what lies over a picture of the drawn content. */
 void btrcGtkCanvasSnapshotControls(GtkWidget* canvas, GtkSnapshot* snapshot) {
 	int index = 0;
+	btrcGtkCanvasSnapshotBase(BTRC_GTK_CANVAS(canvas), snapshot, &GRAPHENE_RECT_INIT(0.0f, 0.0f, (float)gtk_widget_get_width(canvas), (float)gtk_widget_get_height(canvas)));
 	for (GtkWidget* child = gtk_widget_get_first_child(canvas); child != NULL; child = gtk_widget_get_next_sibling(child)) {
+		if (!BTRC_GTK_IS_SLOT(child)) { continue; }
 		btrcGtkCanvasSnapshotSlot(BTRC_GTK_CANVAS(canvas), child, index, snapshot, true);
 		index++;
 	}

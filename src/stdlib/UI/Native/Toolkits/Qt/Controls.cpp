@@ -81,6 +81,8 @@ struct BtrcShimControl {
 	double borderWidth = 0.0;
 	/* A scroll bar. */
 	bool vertical = false;
+	/* A part of a composite view, which BTRC never places. */
+	bool part = false;
 };
 
 namespace {
@@ -388,6 +390,26 @@ BtrcShimControl* btrcQtControlNew(unsigned int id, QWidget* widget) {
 	return control;
 }
 
+BtrcShimControl* btrcQtControlNewPart(unsigned int id, QWidget* widget) {
+	auto* control = new BtrcShimControl;
+	control->id = id;
+	control->widget = widget;
+	control->part = true;
+	return control;
+}
+
+unsigned int btrcQtControlId(BtrcShimControl* control) { return control->id; }
+
+void btrcQtControlSetWindow(BtrcShimControl* control, BtrcShimWindow* window) { control->window = window; }
+
+void btrcQtControlPushEvent(BtrcShimControl* control, BtrcShimEvent& event, const char* text) {
+	if (control == nullptr || control->widget == nullptr) { return; }
+	event.window = control->window == nullptr ? 0u : control->window->id;
+	event.control = control->id;
+	event.timestampNs = btrcShimTicksNS();
+	btrcQtPush(event, text);
+}
+
 QWidget* btrcQtControlWidget(BtrcShimControl* control) { return control->widget; }
 
 BtrcShimWindow* btrcQtControlWindow(BtrcShimControl* control) { return control->window; }
@@ -420,6 +442,7 @@ QImage btrcQtImage(const unsigned char* rgba, int width, int height) {
 void btrcShimControlDestroy(BtrcShimControl* control) {
 	if (control == nullptr) { return; }
 	if (control->release != nullptr) { control->release(control->state); }
+	/* A part's widget belongs to its view, which let go of it above. */
 	QWidget* slot = control->slot;
 	control->widget = nullptr;
 	control->slot = nullptr;
@@ -471,17 +494,17 @@ int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int width) {
 
 /* Placement. */
 
-void btrcShimWindowBeginPlacement(BtrcShimWindow* window) {
-	window->content->placing.clear();
-	window->content->holes.clear();
+void btrcQtPlacementBegin(BtrcQtPlacement& placement) {
+	placement.placing.clear();
+	placement.holes.clear();
 }
 
-void btrcShimWindowPlace(BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	if (control == nullptr || control->slot == nullptr) { return; }
+void btrcQtPlacementPlace(BtrcQtPlacement& placement, QWidget* container, BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	if (control == nullptr || control->slot == nullptr || control->part) { return; }
 	QRectF frame(x, y, width, height);
 	QRectF visible = frame.intersected(QRectF(clipX, clipY, clipWidth, clipHeight));
 	QWidget* slot = control->slot;
-	if (slot->parentWidget() != window->content) { slot->setParent(window->content); }
+	if (slot->parentWidget() != container) { slot->setParent(container); }
 	control->window = window;
 	QRect area = visible.isEmpty() ? QRect() : rounded(visible);
 	slot->setGeometry(area);
@@ -490,41 +513,56 @@ void btrcShimWindowPlace(BtrcShimWindow* window, BtrcShimControl* control, doubl
 	control->widget->show();
 	slot->setVisible(!area.isEmpty());
 	slot->raise();
-	window->content->placing.append(slot);
+	placement.placing.append(slot);
 	if (control->wantsFocus && slot->isVisible()) {
 		control->wantsFocus = false;
 		control->widget->setFocus(Qt::OtherFocusReason);
 	}
 }
 
-void btrcShimWindowPlaceHole(BtrcShimWindow* window, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+void btrcQtPlacementHole(BtrcQtPlacement& placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
 	QRectF hole = QRectF(x, y, width, height).intersected(QRectF(clipX, clipY, clipWidth, clipHeight));
-	if (!hole.isEmpty()) { window->content->holes.append({(int)window->content->placing.size(), rounded(hole)}); }
+	if (!hole.isEmpty()) { placement.holes.append({(int)placement.placing.size(), rounded(hole)}); }
 }
 
-/* Controls the placement did not name leave the window; each one placed
- * before a hole has the hole cut out of it. */
-void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
-	BtrcQtCanvas* canvas = window->content;
-	for (const QPointer<QWidget>& was : canvas->placed) {
-		if (was == nullptr || canvas->placing.contains(was.data())) { continue; }
+/* Controls the placement did not name leave the container, unless another
+ * placement has taken them since; each one placed before a hole has the
+ * hole cut out of it. */
+void btrcQtPlacementEnd(BtrcQtPlacement& placement, QWidget* container, BtrcShimWindow* window) {
+	for (const QPointer<QWidget>& was : placement.placed) {
+		if (was == nullptr || placement.placing.contains(was.data())) { continue; }
 		auto* slot = static_cast<Slot*>(was.data());
+		if (slot->parentWidget() != container) { continue; }
 		slot->hide();
 		slot->setParent(nullptr);
 		if (slot->control->window == window) { slot->control->window = nullptr; }
 	}
-	canvas->placed.clear();
-	for (qsizetype index = 0; index < canvas->placing.size(); index++) {
-		QWidget* slot = canvas->placing[index];
-		canvas->placed.append(slot);
+	placement.placed.clear();
+	for (qsizetype index = 0; index < placement.placing.size(); index++) {
+		QWidget* slot = placement.placing[index];
+		placement.placed.append(slot);
 		QRegion cut;
-		for (const auto& hole : canvas->holes) {
+		for (const auto& hole : placement.holes) {
 			if (hole.first > index && hole.second.intersects(slot->geometry())) { cut += hole.second.translated(-slot->pos()); }
 		}
 		if (cut.isEmpty()) { slot->clearMask(); }
 		else { slot->setMask(QRegion(slot->rect()).subtracted(cut)); }
 	}
-	canvas->placing.clear();
+	placement.placing.clear();
+}
+
+void btrcShimWindowBeginPlacement(BtrcShimWindow* window) { btrcQtPlacementBegin(window->content->placement); }
+
+void btrcShimWindowPlace(BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	btrcQtPlacementPlace(window->content->placement, window->content, window, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+}
+
+void btrcShimWindowPlaceHole(BtrcShimWindow* window, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	btrcQtPlacementHole(window->content->placement, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+}
+
+void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
+	btrcQtPlacementEnd(window->content->placement, window->content, window);
 	btrcQtPlaceSurface(window);
 }
 

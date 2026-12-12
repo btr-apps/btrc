@@ -101,8 +101,32 @@ void btrcQtControlPush(BtrcShimControl* control, unsigned int type, int data = 0
 /* What runs when BTRC destroys the control, before its widget goes. */
 void btrcQtControlOnDestroy(BtrcShimControl* control, void (*release)(void* state), void* state);
 void* btrcQtControlState(BtrcShimControl* control);
+/* A control BTRC never places: a part of a composite view (a host, a
+ * toolbar), whose widget the view puts where it belongs. */
+BtrcShimControl* btrcQtControlNewPart(unsigned int id, QWidget* widget);
+unsigned int btrcQtControlId(BtrcShimControl* control);
+void btrcQtControlSetWindow(BtrcShimControl* control, BtrcShimWindow* window);
+/* Queues an event of the control with every field `event` sets, and the
+ * control's id and window. */
+void btrcQtControlPushEvent(BtrcShimControl* control, BtrcShimEvent& event, const char* text = nullptr);
 /* Straight RGBA rows as a premultiplied image Qt draws fast. */
 QImage btrcQtImage(const unsigned char* rgba, int width, int height);
+
+/* What a placement into a window's content or a host keeps: the slots of
+ * the placement under way, back to front, its holes, and the slots placed
+ * last time. */
+struct BtrcQtPlacement {
+	QList<QWidget*> placing;
+	QList<QPair<int, QRect>> holes;
+	QList<QPointer<QWidget>> placed;
+};
+
+/* Controls.cpp: a placement into `container`, whose controls report
+ * through `window` (null while the container is in none). */
+void btrcQtPlacementBegin(BtrcQtPlacement& placement);
+void btrcQtPlacementPlace(BtrcQtPlacement& placement, QWidget* container, BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcQtPlacementHole(BtrcQtPlacement& placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcQtPlacementEnd(BtrcQtPlacement& placement, QWidget* container, BtrcShimWindow* window);
 
 /* The window's content: where each control sits in a slot at the frame
  * BTRC gave it, clipped to what its ancestors show, over the last picture
@@ -111,10 +135,9 @@ class BtrcQtCanvas : public QWidget {
 public:
 	explicit BtrcQtCanvas(BtrcShimWindow* window);
 	BtrcShimWindow* owner;
-	/* The slots of the placement under way, back to front, and its holes. */
-	QList<QWidget*> placing;
-	QList<QPair<int, QRect>> holes;
-	QList<QPointer<QWidget>> placed;
+	BtrcQtPlacement placement;
+	/* A view that fills the content below every slot (a split view). */
+	QPointer<QWidget> base;
 
 protected:
 	void paintEvent(QPaintEvent* event) override;
@@ -160,6 +183,8 @@ void btrcQtModesRequest(BtrcShimWindow* window, int mode, bool on);
 /* Menus.cpp. */
 void btrcQtAttachMenuBar(BtrcShimWindow* window);
 void btrcQtForgetWindowMenus(BtrcShimWindow* window);
+class QMenu;
+void btrcQtBuildMenu(QMenu* menu, const BtrcShimMenu* tree, unsigned int window);
 
 /* External.cpp: runs the pollers other libraries registered. Returns how
  * long the loop may sleep for them in milliseconds, or -1. */
@@ -170,5 +195,14 @@ extern const BtrcShimCanvasFamily btrcQtCanvasFamily;
 extern const BtrcShimSharedFrameFamily btrcQtSharedFrameFamily;
 extern const BtrcShimExternalFamily btrcQtExternalFamily;
 extern const BtrcShimPortalFamily btrcQtPortalFamily;
+/* Views.cpp: the composite views. */
+extern const BtrcShimHostFamily btrcQtHostFamily;
+extern const BtrcShimToolbarFamily btrcQtToolbarFamily;
+extern const BtrcShimSplitFamily btrcQtSplitFamily;
+extern const BtrcShimTableFamily btrcQtTableFamily;
+extern const BtrcShimPopoverFamily btrcQtPopoverFamily;
+extern const BtrcShimDialogFamily btrcQtDialogFamily;
+extern const BtrcShimTabsFamily btrcQtTabsFamily;
+extern const BtrcShimBackdropFamily btrcQtBackdropFamily;
 #pragma GCC visibility pop
 #endif

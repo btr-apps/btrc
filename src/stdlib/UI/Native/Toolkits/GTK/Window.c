@@ -380,9 +380,14 @@ static void pushKey(BtrcShimWindow* window, GtkEventController* controller, guin
 
 /* Every key the controls leave is queued as a key and then offered to the
  * input method, whose text follows it in the queue. */
+/* A content dialog (Views.c) shown in the window has its keys, Escape
+ * among them: the window takes no input meanwhile. */
+static bool dialogShown(BtrcShimWindow* window) { return adw_window_get_visible_dialog(ADW_WINDOW(window->window)) != NULL; }
+
 static gboolean onKeyPressed(GtkEventControllerKey* controller, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
 	BtrcShimWindow* window = data;
 	arrivals++;
+	if (dialogShown(window)) { return FALSE; }
 	pushKey(window, GTK_EVENT_CONTROLLER(controller), keyval, keycode, state, 1);
 	GdkEvent* event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller));
 	if (event != NULL && !gtk_im_context_filter_keypress(window->input, event)) {
@@ -401,6 +406,7 @@ static gboolean onKeyPressed(GtkEventControllerKey* controller, guint keyval, gu
 
 static void onKeyReleased(GtkEventControllerKey* controller, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
 	BtrcShimWindow* window = data;
+	if (dialogShown(window)) { return; }
 	pushKey(window, GTK_EVENT_CONTROLLER(controller), keyval, keycode, state, 0);
 	GdkEvent* event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller));
 	if (event != NULL) { gtk_im_context_filter_keypress(window->input, event); }

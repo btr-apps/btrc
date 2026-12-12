@@ -1,7 +1,8 @@
 /* The Qt toolkit module (libbtrc-toolkit-qt.so): Qt 6 Widgets as a shim
  * provider table (Shim/ShimToolkit.h). It has every required family, the
- * canvas, shared frame, external control and portal families, and no
- * material family: Qt Widgets cannot blur what lies behind a widget. */
+ * canvas, shared frame, external control, portal and composite view
+ * families, and no material family: Qt Widgets cannot blur what lies
+ * behind a widget. */
 #include "Qt.h"
 #include <stdio.h>
 #include <unistd.h>
@@ -50,14 +51,14 @@ const BtrcShimToolkit toolkit = {
 	.accessibility = nullptr,
 	.external = &btrcQtExternalFamily,
 	.portal = &btrcQtPortalFamily,
-	.host = nullptr,
-	.toolbar = nullptr,
-	.split = nullptr,
-	.table = nullptr,
-	.popover = nullptr,
-	.dialog = nullptr,
-	.tabs = nullptr,
-	.backdrop = nullptr,
+	.host = &btrcQtHostFamily,
+	.toolbar = &btrcQtToolbarFamily,
+	.split = &btrcQtSplitFamily,
+	.table = &btrcQtTableFamily,
+	.popover = &btrcQtPopoverFamily,
+	.dialog = &btrcQtDialogFamily,
+	.tabs = &btrcQtTabsFamily,
+	.backdrop = &btrcQtBackdropFamily,
 	.accessibilityHooks = nullptr,
 	.connect = nullptr,
 };
