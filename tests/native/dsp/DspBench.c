@@ -5,7 +5,8 @@
  * O(n^2) DFT, the O(window * lag) autocorrelation and YIN difference
  * function, and the transport's WSOLA lag search, which runs whole in the
  * callback that needs the next grain. "short" runs each body once, to check
- * the program in a test. */
+ * the program in a test; "cpu" times by the thread's CPU clock instead of the
+ * monotonic one, for a machine under other load. */
 
 #define _POSIX_C_SOURCE 199309L
 #if defined(__APPLE__)
@@ -30,10 +31,16 @@
 #define TRIALS 9
 
 static int quick;
+/* With "cpu", the clock is the thread's CPU time, for a loaded machine. */
+static int cpuClock;
 static volatile float sink;
 
 static double nowNanoseconds(void) {
     struct timespec time;
+    if (cpuClock) {
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time);
+        return (double)time.tv_sec * 1e9 + (double)time.tv_nsec;
+    }
 #if defined(CLOCK_MONOTONIC_RAW)
     /* Nanosecond resolution on macOS, where CLOCK_MONOTONIC has microseconds. */
     clock_gettime(CLOCK_MONOTONIC_RAW, &time);
@@ -281,6 +288,7 @@ static void report(const char *isa, const char *what, double microseconds, doubl
 
 int main(int argc, char **argv) {
     quick = argc > 1 && strcmp(argv[1], "short") == 0;
+    cpuClock = argc > 1 && strcmp(argv[1], "cpu") == 0;
     for (int index = 0; index < 4 * WINDOW; index++) {
         double time = (double)index / RATE;
         tone[index] = (float)(0.4 * sin(2.0 * PI * 196.0 * time) + 0.2 * sin(2.0 * PI * 392.0 * time + 0.5) + 0.05 * sin(2.0 * PI * 1500.0 * time));
@@ -289,7 +297,7 @@ int main(int argc, char **argv) {
         cosines[index] = (float)cos(2.0 * PI * index / WINDOW);
         sines[index] = (float)sin(2.0 * PI * index / WINDOW);
     }
-    printf("best instruction set: %s\n", isaName(btrcDspBestIsa()));
+    printf("best instruction set: %s, clock: %s\n", isaName(btrcDspBestIsa()), cpuClock ? "thread CPU time" : "monotonic");
     double dft = measure(naiveDft, NULL, 3);
     report("direct", "real DFT, 2048 points", dft, 0.0);
     double autocorrelation = measure(naiveAutocorrelation, NULL, 20);
