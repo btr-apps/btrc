@@ -376,65 +376,22 @@ class BorrowValidator {
 		for child in children { self.rawCollectLocalNames(child, names); }
 	}
 
+	/* Whether `name` occurs as an identifier anywhere in `expression`, its
+	 * f-string parts, casts and type operands included; a lambda that
+	 * declares a parameter of that name shadows it. Mirrors btrcpy's
+	 * raw_expression_mentions_parameter, which walks every child. */
 	public bool rawExpressionMentionsParam(Node? expression, string name) {
 		if (expression == null) { return false; }
 		if (expression.kind == NK_IDENTIFIER) { return expression.name == name; }
 		if (expression.kind == NK_LAMBDA_EXPR) {
-			int parameter = 0;
-			while (parameter < expression.params().length) {
-				if (expression.params().get(parameter).name == name) { return false; }
-				parameter = parameter + 1;
-			}
-			Map<string, bool> used = {};
-			ExpressionTypeResolver.collectIdentifiers(expression.bodyNode, used);
-			return used.has(name);
-		}
-		if (expression.kind == NK_SPAWN_EXPR) {
-			return self.rawExpressionMentionsParam(expression.fn, name);
-		}
-		if (expression.kind == NK_CAST_EXPR) {
-			return self.rawExpressionMentionsParam(expression.expr, name);
-		}
-		if (expression.kind == NK_UNARY_EXPR) {
-			return self.rawExpressionMentionsParam(expression.operand, name);
-		}
-		if (expression.kind == NK_BINARY_EXPR) {
-			return self.rawExpressionMentionsParam(expression.left, name) || self.rawExpressionMentionsParam(expression.right, name);
-		}
-		if (expression.kind == NK_TERNARY_EXPR) {
-			return self.rawExpressionMentionsParam(expression.condition, name) || self.rawExpressionMentionsParam(expression.trueExpr, name) || self.rawExpressionMentionsParam(expression.falseExpr, name);
-		}
-		if (expression.kind == NK_ASSIGN_EXPR) {
-			return self.rawExpressionMentionsParam(expression.target, name) || self.rawExpressionMentionsParam(expression.valueNode, name);
-		}
-		if (expression.kind == NK_INDEX_EXPR) {
-			return self.rawExpressionMentionsParam(expression.obj, name) || self.rawExpressionMentionsParam(expression.index, name);
-		}
-		if (expression.kind == NK_FIELD_ACCESS_EXPR) {
-			return self.rawExpressionMentionsParam(expression.obj, name);
-		}
-		if (expression.kind == NK_CALL_EXPR || expression.kind == NK_NEW_EXPR) {
-			int index = 0;
-			while (index < expression.args().length) {
-				if (self.rawExpressionMentionsParam(expression.args().get(index), name)) { return true; }
-				index = index + 1;
-			}
-			return expression.kind == NK_CALL_EXPR && self.rawExpressionMentionsParam(expression.callee, name);
-		}
-		if (expression.kind == NK_LIST_LITERAL || expression.kind == NK_BRACE_INITIALIZER || expression.kind == NK_TUPLE_LITERAL) {
-			int index = 0;
-			while (index < expression.elements().length) {
-				if (self.rawExpressionMentionsParam(expression.elements().get(index), name)) { return true; }
-				index = index + 1;
+			for parameter in expression.params() {
+				if (parameter.name == name) { return false; }
 			}
 		}
-		if (expression.kind == NK_MAP_LITERAL) {
-			int index = 0;
-			while (index < expression.entries().length) {
-				Node entry = expression.entries().get(index);
-				if (self.rawExpressionMentionsParam(entry.key, name) || self.rawExpressionMentionsParam(entry.valueNode, name)) { return true; }
-				index = index + 1;
-			}
+		Vector<Node> children = [];
+		AstStructure.children(expression, children);
+		for child in children {
+			if (self.rawExpressionMentionsParam(child, name)) { return true; }
 		}
 		return false;
 	}

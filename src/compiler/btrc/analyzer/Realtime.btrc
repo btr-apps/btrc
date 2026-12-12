@@ -71,13 +71,21 @@ class RealtimeCallable {
 		self.scopeMarks = [];
 	}
 
-	public void enterScope(Map<string, Node> sharedGlobals) {
+	/* `self` in a method of `owner`: `Owner<T...>*` for a generic class, as
+	 * the validator types it, so its fields' types resolve; the bare name
+	 * otherwise. */
+	public void enterScope(Map<string, Node> sharedGlobals, Analyzed analyzed) {
 		self.variables = sharedGlobals;
 		self.openScope();
 		if (self.owner != "") {
 			Node selfType = Node();
 			selfType.kind = NK_TYPE_EXPR;
 			selfType.base = self.owner;
+			Node? declaration = analyzed.isGenericClass(self.owner) ? analyzed.classDecl(self.owner) : null;
+			if (declaration != null) {
+				selfType.pointerDepth = 1;
+				for parameter in declaration.genericParams() { selfType.genericArgsMut().push(SemanticTypeSystem.primitive(parameter)); }
+			}
 			self.bindLocal("self", selfType);
 		}
 		int index = 0;
@@ -558,7 +566,7 @@ class RealtimeAnalyzer {
 		if (declaration.kind != NK_PROPERTY_DECL && declaration.returnType != null && self.managedType(declaration.returnType, {})) {
 			self.effect(callable, "ARC", "managed return type", declaration.returnType);
 		}
-		callable.enterScope(sharedGlobals);
+		callable.enterScope(sharedGlobals, self.analyzed);
 		self.jumpRoot = callable.body;
 		self.visit(callable.body, callable);
 		self.jumpRoot = null;
@@ -2011,7 +2019,7 @@ class UiEffectAnalyzer {
 			self.currentOwner = "";
 		}
 		bool ownsMemo = self.expressionTypes.beginScopedMemo();
-		callable.enterScope(sharedGlobals);
+		callable.enterScope(sharedGlobals, self.analyzed);
 		self.visit(callable.body, callable);
 		callable.leaveScope();
 		self.expressionTypes.endScopedMemo(ownsMemo);

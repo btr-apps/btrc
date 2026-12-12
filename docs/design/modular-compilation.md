@@ -588,6 +588,52 @@ than one unit; a chunk in k units counts k - 1 times):
 This is a lower bound for what M4's headers remove: a declaration that
 differs in any byte between units is not counted.
 
+### 13.3 Stage M1 (December 11)
+
+`--emit-summaries DIR`, with `--module-units`, writes one summary file per
+group (`program.bts` for the program group, `unit-<slug>-<hash>.bts` for the
+others), from today's whole-program analysis. Both compilers write the same
+bytes; caching is off while it runs. Format: the interface file's container
+with magic `BTRS`, a string table, then per callable with an analyzed body,
+in label order:
+
+- the blocking category its body reaches (R4's inference);
+- its first realtime witness (category, operation, the call path's labels),
+  computed for every callable whether or not a `@realtime` root reaches it;
+- whether no call to it returns;
+- the owned parameters it consumes;
+- its raw-carrier parameters proven borrow-only (R1's fixed point), for
+  reached, non-generic callables.
+
+**Checking mode.** With `BTRC_CHECK_SUMMARIES=1`, btrcpy recomputes each
+group's realtime and blocking verdicts, divergence and borrow proofs from the
+group's own bodies, answering every call into another group from that
+callee's summary, and prints each fact that differs from whole-program
+analysis. It also counts what summaries do not carry: edges into another
+group's property accessors, and borrow proofs that walk another group's body
+(generic callees). The files are byte-identical across compilers, so one
+checker covers both.
+
+**Moved out of M1:**
+
+- Error-effect clauses and the cycle-boundary bit are lowering facts. They
+  already sit in each unit's module-unit record, where the program step
+  reads them. In the summary they would change every dependent's analysis
+  key whenever a body adds a throw.
+- Capability locality needs no bit. A capability parameter that is not
+  local is an error in its own group, and call cycles cannot cross groups, so
+  a caller in another group may assume it.
+- Generic symbolic demand lists move to M3, where the substitution closure
+  consumes and checks them. btrcpy records template dependencies during
+  analysis; btrcc closes generics by walking each instance body, so the lists
+  mean new btrcc code at each of btrcpy's recording sites, and nothing can
+  check them until the closure by substitution exists. M2's estimate
+  already assumes today's closure over stored demand.
+
+**Parity bug found:** btrcpy named a throw, try, delete, keep, release or
+collection literal in `@realtime` diagnostics by its AST class (`ThrowStmt`),
+btrcc in prose (`exception operation`). btrcpy now uses the prose.
+
 ## 14. Decisions for the owner
 
 Decided December 11:
