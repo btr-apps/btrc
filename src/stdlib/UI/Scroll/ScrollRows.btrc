@@ -20,7 +20,7 @@ import Library.UI.Layout.UILayoutArena;
 import Library.UI.Layout.UILayoutStyle;
 import Library.UI.Layout.UISizing;
 import Library.UI.Scroll.ScrollBody;
-import Library.UI.Scroll.ScrollExtents;
+import Library.UI.Layout.ScrollExtents;
 
 /// Rows of a virtual container and the scroll position over them.
 class ScrollRows {

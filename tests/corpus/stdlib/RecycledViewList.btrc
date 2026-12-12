@@ -1,0 +1,414 @@
+// RecycledViewList's first-party ring over 100,000 rows of two kinds, with
+// no window: a scripted viewport stands in for the native scroll view.
+// Checks that binds and unbinds pair, that pools never mix kinds, that the
+// bound rows are exactly the window and sit where their heights put them,
+// that a scroll binds only rows that entered, that inserts, removes and
+// moves leave other slots bound as they were, and that the list's storage
+// stops growing once the slots cover the viewport.
+import Library.Interop.Callback;
+import Library.Testing.Expect;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.IView;
+import Library.UI.Native.RecycledViewList;
+
+/* A slot's view: what it shows, and where the list put it. */
+class RowView implements IView {
+	public int kind;
+	public long long boundKey = -1LL;
+	public bool bound = false;
+	public int binds = 0;
+	public double top = -1.0;
+	public double width = 0.0;
+	public double height = 0.0;
+	public bool visible = true;
+	public double fitting = 0.0;
+
+	public RowView(int kind) { self.kind = kind; }
+
+	public ViewInteractionState interactionState() { return ViewInteractionState(); }
+	public ICallbackRegistration onInteractionStateChanged(IViewInteractionStateHandler handler, CallbackScope owner) { return owner; }
+	public bool isOpen() { return true; }
+	public double fittingWidth() { return 0.0; }
+	public double fittingHeight() { return self.fitting; }
+	public void arrange(double x, double y, double width, double height) {
+		self.top = y;
+		self.width = width;
+		self.height = height;
+	}
+	public bool isVisible() { return self.visible; }
+	public void setVisible(bool visible) { self.visible = visible; }
+	public void setCursor(ViewCursorKind kind) {}
+	public bool setPixelCursor(CursorImage? image) { return false; }
+	public void setAccessibilityLabel(string label) {}
+	public string accessibilityLabel() { return ""; }
+	public void setToolTip(string text) {}
+	public string toolTip() { return ""; }
+	public ICallbackRegistration onPointer(IViewPointerHandler handler, CallbackScope owner) { return owner; }
+	public ICallbackRegistration onScroll(IViewScrollHandler handler, CallbackScope owner) { return owner; }
+	public ICallbackRegistration onMagnify(IViewMagnifyHandler handler, CallbackScope owner) { return owner; }
+	public ICallbackRegistration onTouch(IViewTouchHandler handler, CallbackScope owner) { return owner; }
+	public ICallbackRegistration onContextAction(IViewContextActionHandler handler, CallbackScope owner) { return owner; }
+	public CallbackCancellation close() { return CALLBACK_CANCELLATION_COMPLETE; }
+	public CallbackCancellation pollClose() { return CALLBACK_CANCELLATION_COMPLETE; }
+}
+
+/* A scroll view without a window: an offset, a size and a document. */
+class ScriptedViewport implements IRecycledViewport {
+	private RowView _root = RowView(0);
+	public double top = 0.0;
+	public double viewWidth = 320.0;
+	public double viewHeight = 600.0;
+	public double content = 0.0;
+	public int adopted = 0;
+	public int placed = 0;
+	public RecycledRing? ring = null;
+
+	public IView root() { return self._root; }
+	public double offset() { return self.top; }
+	public double width() { return self.viewWidth; }
+	public double height() { return self.viewHeight; }
+	public void setContentHeight(double height) {
+		self.content = height;
+		self.clamp();
+	}
+	public void scrollTo(double offset) {
+		self.top = offset;
+		self.clamp();
+	}
+	private void clamp() {
+		double limit = self.content - self.viewHeight;
+		if (self.top > limit) { self.top = limit; }
+		if (self.top < 0.0) { self.top = 0.0; }
+	}
+	public void adopt(IView slot) { self.adopted++; }
+	public void place(IView slot, double top, double width, double height) {
+		self.placed++;
+		slot.setVisible(true);
+		slot.arrange(0.0, top, width, height);
+	}
+	public void hide(IView slot) { slot.setVisible(false); }
+	public void arrange(double x, double y, double width, double height) {
+		self.viewWidth = width;
+		self.viewHeight = height;
+	}
+	public void observe(RecycledRing? ring) { self.ring = ring; }
+	public CallbackCancellation close() { return CALLBACK_CANCELLATION_COMPLETE; }
+
+	/* A scroll the person made: the native view moves, then says so. */
+	public void scrollBy(double delta) {
+		self.scrollTo(self.top + delta);
+		var ring = self.ring;
+		if (ring != null) { ring.update(); }
+	}
+}
+
+/* 100,000 rows: every tenth a header that measures itself, the rest tracks
+ * of a fixed height. Keys are the rows' original numbers; inserted rows get
+ * keys from 1,000,000. */
+class Rows implements IRecycledRows {
+	public Vector<long long> keys = [];
+	public int failures = 0;
+	public string firstFailure = "";
+	public long long nextKey = 1000000LL;
+	/* The views made, in the order the list made its slots, so slot n's
+	 * view is views[n]; BTRC has no interface downcast. */
+	public Vector<RowView> views = [];
+
+	public Rows(int count) {
+		self.keys.reserve(count + 64);
+		for (int index = 0; index < count; index++) { self.keys.push((long long)index); }
+	}
+
+	private void fail(string message) {
+		if (self.failures == 0) { self.firstFailure = message; }
+		self.failures++;
+	}
+
+	public int count() { return self.keys.length; }
+	public int kind(int index) { return Rows.kindOfKey(self.keys.get(index)); }
+	public double height(int index) { return self.kind(index) == 1 ? -1.0 : 40.0; }
+	public long long key(int index) { return self.keys.get(index); }
+	public IView create(int kind) {
+		var view = RowView(kind);
+		self.views.push(view);
+		return view;
+	}
+
+	/* The height a row really has. */
+	public double trueHeight(int index) {
+		long long key = self.keys.get(index);
+		return Rows.kindOfKey(key) == 1 ? Rows.headerHeight(key) : 40.0;
+	}
+
+	public RowView viewOf(IView slot) {
+		for made in self.views {
+			IView candidate = made;
+			if (candidate == slot) { return made; }
+		}
+		throw "a slot is not a row view";
+	}
+
+	class int kindOfKey(long long key) { return key % 10LL == 0LL ? 1 : 0; }
+	class double headerHeight(long long key) { return 24.0 + (double)(key % 3LL) * 8.0; }
+
+	@ui
+	public void bind(IView slot, int kind, int index) {
+		var view = self.viewOf(slot);
+		if (view.bound) { self.fail(f"bind of a bound slot at row {index}"); }
+		if (view.kind != kind || self.kind(index) != kind) { self.fail(f"row {index} of kind {self.kind(index)} bound to a slot of kind {view.kind}"); }
+		view.bound = true;
+		view.binds++;
+		view.boundKey = self.keys.get(index);
+		if (kind == 1) { view.fitting = Rows.headerHeight(view.boundKey); }
+	}
+
+	@ui
+	public void unbind(IView slot, int kind, int index) {
+		var view = self.viewOf(slot);
+		if (!view.bound) { self.fail(f"unbind of a free slot at row {index}"); }
+		if (index < 0 || index >= self.keys.length || self.keys.get(index) != view.boundKey) {
+			bool removed = !self.keys.contains(view.boundKey);
+			if (!removed) { self.fail(f"unbind of row {index} from a slot showing key {view.boundKey}"); }
+		}
+		view.bound = false;
+	}
+
+	public void insert(int index, int count) {
+		for (int at = 0; at < count; at++) {
+			self.keys.insert(index + at, self.nextKey);
+			self.nextKey++;
+		}
+	}
+
+	public void remove(int index, int count) {
+		for (int at = 0; at < count; at++) { self.keys.remove(index); }
+	}
+
+	public void move(int from, int to) {
+		long long key = self.keys.get(from);
+		self.keys.remove(from);
+		self.keys.insert(to, key);
+	}
+}
+
+/* Checks the bound rows are exactly [firstRow, endRow), each once, in a
+ * slot of its kind showing its key, laid end to end at its true height and
+ * covering the viewport. Returns how many checks failed. */
+int checkWindow(RecycledViewList list, Rows rows, ScriptedViewport viewport, string when) {
+	int first = list.firstRow;
+	int end = list.endRow;
+	int problems = 0;
+	Vector<int> slotOfRow = [];
+	for (int row = first; row < end; row++) { slotOfRow.push(-1); }
+	for (int slot = 0; slot < list.slotCount; slot++) {
+		int row = list.rowOfSlot(slot);
+		var view = rows.views.get(slot);
+		if (row < 0) {
+			if (view.bound) { problems++; print(f"{when}: free slot {slot} is still bound"); }
+			if (view.visible) { problems++; print(f"{when}: free slot {slot} still shows"); }
+			continue;
+		}
+		if (row < first || row >= end) { problems++; print(f"{when}: row {row} bound outside the window [{first}, {end})"); continue; }
+		if (slotOfRow.get(row - first) >= 0) { problems++; print(f"{when}: row {row} bound twice"); }
+		slotOfRow.set(row - first, slot);
+		if (!view.bound || view.boundKey != rows.key(row)) { problems++; print(f"{when}: slot {slot} for row {row} shows key {view.boundKey}"); }
+		if (view.kind != rows.kind(row)) { problems++; print(f"{when}: slot {slot} of kind {view.kind} holds row {row}"); }
+	}
+	double expectedTop = -1.0;
+	for (int row = first; row < end; row++) {
+		int slot = slotOfRow.get(row - first);
+		if (slot < 0) { problems++; print(f"{when}: row {row} in the window has no slot"); continue; }
+		var view = rows.views.get(slot);
+		if (view.height != rows.trueHeight(row)) { problems++; print(f"{when}: row {row} is {view.height} tall, not {rows.trueHeight(row)}"); }
+		if (expectedTop >= 0.0 && view.top != expectedTop) { problems++; print(f"{when}: row {row} at {view.top}, not after the row above at {expectedTop}"); }
+		if (!view.visible) { problems++; print(f"{when}: row {row} is hidden"); }
+		expectedTop = view.top + view.height;
+	}
+	if (end > first) {
+		var firstView = rows.views.get(slotOfRow.get(0));
+		double bottom = viewport.offset() + viewport.height();
+		if (bottom > viewport.content) { bottom = viewport.content; }
+		if (firstView.top > viewport.offset()) { problems++; print(f"{when}: the first bound row starts at {firstView.top}, below the top {viewport.offset()}"); }
+		if (expectedTop < bottom) { problems++; print(f"{when}: the bound rows end at {expectedTop}, above the bottom {bottom}"); }
+	}
+	if (list.slotCountOfKind(0) + list.slotCountOfKind(1) != list.slotCount) { problems++; print(f"{when}: slots of the two kinds do not add up"); }
+	return problems;
+}
+
+/* The key of every bound slot, to see which stayed bound across an edit. */
+Vector<long long> boundKeys(RecycledViewList list, Rows rows) {
+	Vector<long long> keys = [];
+	for (int slot = 0; slot < list.slotCount; slot++) {
+		var view = rows.views.get(slot);
+		keys.push(view.bound ? view.boundKey : -1LL);
+	}
+	return keys;
+}
+
+Vector<int> bindCounts(RecycledViewList list, Rows rows) {
+	Vector<int> counts = [];
+	for (int slot = 0; slot < list.slotCount; slot++) { counts.push(rows.views.get(slot).binds); }
+	return counts;
+}
+
+/* Slots bound to the same key before and after an edit, without a bind. */
+int unaffectedRebinds(RecycledViewList list, Rows rows, Vector<long long> keys, Vector<int> counts) {
+	int rebinds = 0;
+	for (int slot = 0; slot < keys.length; slot++) {
+		var view = rows.views.get(slot);
+		if (keys.get(slot) >= 0LL && view.bound && view.boundKey == keys.get(slot) && view.binds != counts.get(slot)) { rebinds++; }
+	}
+	return rebinds;
+}
+
+int keptSlots(RecycledViewList list, Rows rows, Vector<long long> keys) {
+	int kept = 0;
+	for (int slot = 0; slot < keys.length; slot++) {
+		var view = rows.views.get(slot);
+		if (keys.get(slot) >= 0LL && view.bound && view.boundKey == keys.get(slot)) { kept++; }
+	}
+	return kept;
+}
+
+/* Rows of [first, end) not in [previousFirst, previousEnd). */
+int entering(int previousFirst, int previousEnd, int first, int end) {
+	int count = 0;
+	for (int row = first; row < end; row++) {
+		if (row < previousFirst || row >= previousEnd) { count++; }
+	}
+	return count;
+}
+
+int main() {
+	var rows = Rows(100000);
+	var viewport = ScriptedViewport();
+	var list = RecycledViewList(rows, viewport);
+	list.arrange(0.0, 0.0, 320.0, 600.0);
+	Expect.strEq(list.backend(), "ring");
+	Expect.intEq(checkWindow(list, rows, viewport, "open"), 0);
+	Expect.intEq(list.bindCount, (long long)(list.endRow - list.firstRow));
+	Expect.intEq(list.slotCount, list.endRow - list.firstRow);
+	Expect.intEq(viewport.adopted, list.slotCount);
+	Expect.intEq(list.accessibleRowCount(), -1);
+	print("PASS: opening binds the rows of the window once each");
+
+	// Scroll down in steps a person's wheel makes; every frame binds only the
+	// rows that entered and unbinds only those that left.
+	int problems = 0;
+	int mismatches = 0;
+	long long warmGrowths = -1LL;
+	int warmSlots = 0;
+	for (int frame = 0; frame < 2400; frame++) {
+		int previousFirst = list.firstRow;
+		int previousEnd = list.endRow;
+		long long binds = list.bindCount;
+		long long unbinds = list.unbindCount;
+		viewport.scrollBy(frame < 1800 ? 37.0 : -53.0);
+		int entered = entering(previousFirst, previousEnd, list.firstRow, list.endRow);
+		int left = entering(list.firstRow, list.endRow, previousFirst, previousEnd);
+		if (list.bindCount - binds != (long long)entered || list.unbindCount - unbinds != (long long)left) { mismatches++; }
+		problems += checkWindow(list, rows, viewport, f"frame {frame}");
+		if (frame == 600) {
+			warmGrowths = list.growths;
+			warmSlots = list.slotCount;
+		}
+	}
+	Expect.intEq(problems, 0);
+	Expect.intEq(mismatches, 0);
+	print("PASS: 2,400 frames of scrolling bind only rows that entered and keep the window right");
+	Expect.intEq(list.growths, warmGrowths);
+	Expect.intEq(list.slotCount, warmSlots);
+	print("PASS: once warm, scrolling grows no storage and makes no slots");
+
+	// Jumps by the scroll API: to the end, the middle, and back to the top.
+	list.scrollToRow(99999, RECYCLED_ROW_END);
+	Expect.intEq(list.endRow, 100000);
+	Expect.intEq(checkWindow(list, rows, viewport, "end"), 0);
+	Expect.isTrue(viewport.offset() + viewport.height() == viewport.content);
+	list.scrollToRow(50000, RECYCLED_ROW_CENTER);
+	Expect.isTrue(list.firstRow <= 50000 && list.endRow > 50000);
+	Expect.intEq(checkWindow(list, rows, viewport, "middle"), 0);
+	list.scrollToRow(0, RECYCLED_ROW_START);
+	Expect.intEq(list.firstRow, 0);
+	Expect.isTrue(viewport.offset() == 0.0);
+	Expect.intEq(checkWindow(list, rows, viewport, "top"), 0);
+	print("PASS: scrollToRow reaches the end, the middle and the top with the right rows bound");
+
+	// Edits in the middle of the window keep the other slots bound as they
+	// were, and the row at the top where it is.
+	list.scrollToRow(40000, RECYCLED_ROW_START);
+	viewport.scrollBy(13.0);
+	int anchor = list.firstRow + 2;
+	long long anchorKey = rows.key(anchor);
+	var keys = boundKeys(list, rows);
+	var counts = bindCounts(list, rows);
+	int at = list.firstRow + 6;
+	long long binds = list.bindCount;
+	rows.insert(at, 3);
+	list.insertRows(at, 3);
+	Expect.intEq(checkWindow(list, rows, viewport, "insert"), 0);
+	Expect.intEq(unaffectedRebinds(list, rows, keys, counts), 0);
+	Expect.isTrue(keptSlots(list, rows, keys) >= list.slotCount - 8);
+	Expect.intEq(rows.key(anchor), anchorKey);
+	Expect.isTrue(list.bindCount - binds <= 3LL);
+	print("PASS: inserting rows binds only the new rows and keeps the top row in place");
+
+	keys = boundKeys(list, rows);
+	counts = bindCounts(list, rows);
+	binds = list.bindCount;
+	double offset = viewport.offset();
+	rows.remove(at + 1, 4);
+	list.removeRows(at + 1, 4);
+	Expect.intEq(checkWindow(list, rows, viewport, "remove"), 0);
+	Expect.intEq(unaffectedRebinds(list, rows, keys, counts), 0);
+	Expect.isTrue(viewport.offset() == offset);
+	Expect.isTrue(list.bindCount - binds <= 4LL);
+	print("PASS: removing rows unbinds their slots and rebinds no other");
+
+	keys = boundKeys(list, rows);
+	counts = bindCounts(list, rows);
+	binds = list.bindCount;
+	rows.move(at + 3, at - 1);
+	list.moveRow(at + 3, at - 1);
+	Expect.intEq(checkWindow(list, rows, viewport, "move"), 0);
+	Expect.intEq(unaffectedRebinds(list, rows, keys, counts), 0);
+	Expect.intEq(list.bindCount, binds);
+	print("PASS: moving a row within the window moves its slot without a bind");
+
+	// A reload with the same rows keeps every slot on its key; one with new
+	// content binds them again in place.
+	keys = boundKeys(list, rows);
+	counts = bindCounts(list, rows);
+	binds = list.bindCount;
+	list.reload(false);
+	Expect.intEq(checkWindow(list, rows, viewport, "reload"), 0);
+	Expect.intEq(list.bindCount, binds);
+	Expect.intEq(keptSlots(list, rows, keys), list.endRow - list.firstRow);
+	list.reload(true);
+	Expect.intEq(checkWindow(list, rows, viewport, "reload content"), 0);
+	Expect.intEq(list.bindCount - binds, (long long)(list.endRow - list.firstRow));
+	print("PASS: reloads follow rows by key, binding again only for new content");
+
+	// Inserting above the window, out of sight, keeps what shows.
+	keys = boundKeys(list, rows);
+	counts = bindCounts(list, rows);
+	binds = list.bindCount;
+	rows.insert(10, 50);
+	list.insertRows(10, 50);
+	Expect.intEq(checkWindow(list, rows, viewport, "insert above"), 0);
+	Expect.intEq(list.bindCount, binds);
+	Expect.intEq(keptSlots(list, rows, keys), list.endRow - list.firstRow);
+	print("PASS: rows inserted above the window move nothing that shows");
+
+	// Pools per kind: both kinds have slots and neither ever held the other.
+	Expect.isTrue(list.slotCountOfKind(0) > 0 && list.slotCountOfKind(1) > 0);
+	Expect.intEq(rows.failures, 0);
+	if (rows.failures > 0) { print(f"first failure: {rows.firstFailure}"); }
+	print("PASS: slots of tracks and headers never mixed kinds");
+
+	list.close();
+	Expect.intEq(list.unbindCount, list.bindCount);
+	Expect.intEq(rows.failures, 0);
+	print("PASS: closing unbinds every bind exactly once");
+	return 0;
+}

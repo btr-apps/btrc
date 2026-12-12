@@ -28,6 +28,7 @@ BTRC_SHIM_POPOVER(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
 BTRC_SHIM_DIALOG(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
 BTRC_SHIM_TABS(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
 BTRC_SHIM_BACKDROP(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
+BTRC_SHIM_LIST(FAKE_FUNCTION, FAKE_VOID_FUNCTION)
 
 #define FAKE_ENTRY(type, function, member, parameters, arguments) .member = fake_##member,
 #define FAKE_VOID_ENTRY(function, member, parameters, arguments) .member = fake_##member,
@@ -48,4 +49,5 @@ static BtrcShimPopoverFamily fakePopover = {.size = sizeof(BtrcShimPopoverFamily
 static BtrcShimDialogFamily fakeDialog = {.size = sizeof(BtrcShimDialogFamily), BTRC_SHIM_DIALOG(FAKE_ENTRY, FAKE_VOID_ENTRY)};
 static BtrcShimTabsFamily fakeTabs = {.size = sizeof(BtrcShimTabsFamily), BTRC_SHIM_TABS(FAKE_ENTRY, FAKE_VOID_ENTRY)};
 static BtrcShimBackdropFamily fakeBackdrop = {.size = sizeof(BtrcShimBackdropFamily), BTRC_SHIM_BACKDROP(FAKE_ENTRY, FAKE_VOID_ENTRY)};
+static BtrcShimListFamily fakeList = {.size = sizeof(BtrcShimListFamily), BTRC_SHIM_LIST(FAKE_ENTRY, FAKE_VOID_ENTRY)};
 #endif

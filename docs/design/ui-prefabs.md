@@ -268,6 +268,8 @@ interface IRecycledRows {
 	int kind(int index);
 	/// The row's height, or -1 to measure it.
 	double height(int index);
+	/// A stable key, which slots and the scroll anchor follow.
+	long long key(int index);
 	/// Builds one slot of a kind, once per slot.
 	IView create(int kind);
 	/// Shows row `index` in a slot.
@@ -295,8 +297,10 @@ platform:
 - **a first-party ring over a native scroll view** where the platform's
   list cannot host arbitrary views or does not recycle: Qt (whose item views
   do not recycle widgets), Win32 and the first-party Wayland toolkit. It
-  positions slots by row offset from `ScrollRows` and `ScrollExtents`, the
-  stdlib's virtual engine.
+  positions slots by row offset from `ScrollExtents`, the stdlib's virtual
+  engine, which lives in Library.UI.Layout so Library.UI.Native can use it,
+  and anchors on edits the way `ScrollRows` does; the native scroll view
+  scrolls. Until a platform has its backend, this ring is its list.
 
 A `PrefabCollection` implements `IRecycledRows` for a template. Its `bind`
 does the work of section 2: compare each prop with the slot's last value,

@@ -1,0 +1,740 @@
+//! A long list of native views with no view per row: a few slots, each an
+//! arbitrary native view subtree, bound to rows by index as the list
+//! scrolls.
+//!
+//! `RecycledViewList` shows `IRecycledRows` through the platform's recycling
+//! list where it has one, so scroll physics, selection and accessibility are
+//! the platform's, and through a first-party ring over a native scroll view
+//! elsewhere. Either way a slot is created once, binds only rows of its own
+//! kind, and binds again only when a row enters the window of visible rows
+//! plus a margin.
+//!
+//! @platform macos full A view-based NSTableView with one column and no header, reusing a cell per kind through makeViewWithIdentifier; heights from `IRecycledRows.height` or measured; VoiceOver reads its rows and each row's views.
+//! @platform ios full A UICollectionView with a list layout and a cell registration per kind, through the shim's `list` family; the row's native controls are placed in the cell.
+//! @platform linux full The first-party ring in a native scroll view, under Wayland, GTK and Qt alike.
+//! @platform windows full The first-party ring in a native scroll view.
+//! @platform android full The first-party ring in a native scroll view.
+//! @platform web full The first-party ring in a native scroll view.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Layout.ScrollExtents;
+import Library.UI.Native;
+import Library.UI.Native.ControlEvents;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.IScrollView;
+import Library.UI.Native.IView;
+import Library.UI.Native.RecycledSlots;
+
+/// Where the first-party ring places its slots: a native scroll view, or
+/// any surface that scrolls vertically and holds views. Offsets and tops
+/// count points down from the content's top.
+interface IRecycledViewport {
+	/// The view to place in a container or window.
+	IView root();
+	/// The vertical scroll offset.
+	double offset();
+	/// The visible width.
+	double width();
+	/// The visible height.
+	double height();
+	/// Sets the height of the scrolled content.
+	void setContentHeight(double height);
+	/// Scrolls to an offset, clamped to the content.
+	void scrollTo(double offset);
+	/// Takes a slot's view, once, when the slot is created.
+	void adopt(IView slot);
+	/// Shows a slot's view at a row's place.
+	void place(IView slot, double top, double width, double height);
+	/// Hides a slot's view that shows no row.
+	void hide(IView slot);
+	/// Places the viewport in its parent.
+	void arrange(double x, double y, double width, double height);
+	/// Calls `ring.update()` after each scroll, or stops when null.
+	void observe(RecycledRing? ring);
+	/// Closes the viewport and the slots it holds.
+	CallbackCancellation close();
+}
+
+/// Sends each scroll of a native scroll view to its ring.
+class RecycledScrollObserver implements IScrollControlEventHandler {
+	/// The ring to update, or null once the list closes.
+	public RecycledRing? ring = null;
+
+	/// Updates the ring for the new offset.
+	@ui
+	public void scrollEvent(ScrollControlEvent event) {
+		var ring = self.ring;
+		if (ring != null) { ring.update(); }
+	}
+}
+
+/// The first-party ring's viewport: a native scroll view, so the scroll
+/// physics, bars and clipping are the platform's.
+class ScrollViewViewport implements IRecycledViewport {
+	private IScrollView _scroll;
+	private CallbackScope _scope = CallbackScope();
+	private RecycledScrollObserver _observer = RecycledScrollObserver();
+	private double _width = 0.0;
+	private double _height = 0.0;
+	private double _contentHeight = 0.0;
+
+	/// A new native scroll view with only its vertical bar.
+	public ScrollViewViewport() {
+		self._scroll = GUI.createScrollView();
+		self._scroll.setScrollBarsVisible(false, true);
+		self._scroll.onOffsetChanged(self._observer, self._scope);
+	}
+
+	/// The scroll view.
+	public IView root() { return self._scroll; }
+
+	/// The scroll view's vertical offset.
+	public double offset() { return self._scroll.scrollOffset(); }
+
+	/// The width the scroll view was arranged at.
+	public double width() { return self._width; }
+
+	/// The height the scroll view was arranged at.
+	public double height() { return self._height; }
+
+	/// Sets the document's height at the viewport's width.
+	public void setContentHeight(double height) {
+		self._contentHeight = height;
+		self._scroll.setContentSize(self._width, height);
+	}
+
+	/// Scrolls the scroll view.
+	public void scrollTo(double offset) { self._scroll.scrollTo(offset); }
+
+	/// Attaches the slot to the scroll view's document.
+	public void adopt(IView slot) { self._scroll.attach(slot); }
+
+	/// Shows the slot and arranges it in the document.
+	public void place(IView slot, double top, double width, double height) {
+		if (!slot.isVisible()) { slot.setVisible(true); }
+		slot.arrange(0.0, top, width, height);
+	}
+
+	/// Hides the slot.
+	public void hide(IView slot) { slot.setVisible(false); }
+
+	/// Arranges the scroll view and keeps the document as wide as it.
+	public void arrange(double x, double y, double width, double height) {
+		self._width = width;
+		self._height = height;
+		self._scroll.arrange(x, y, width, height);
+		self._scroll.setContentSize(width, self._contentHeight);
+	}
+
+	/// Sends each scroll to `ring`.
+	public void observe(RecycledRing? ring) { self._observer.ring = ring; }
+
+	/// Stops observing and closes the scroll view with its slots.
+	public CallbackCancellation close() {
+		self._observer.ring = null;
+		self._scope.cancel();
+		return self._scroll.close();
+	}
+}
+
+/// The first-party ring: the visible rows plus a margin, each in a slot
+/// held at index mod capacity, positioned by row offsets from
+/// `ScrollExtents`. Slots come from a pool per kind; a frame that scrolls
+/// binds only the rows that entered, unbinds only those that left, and
+/// allocates nothing once the ring covers the viewport.
+class RecycledRing implements IRecycledListBackend {
+	private IRecycledRows _rows;
+	private IRecycledViewport _viewport;
+	private RecycledSlots _slots;
+	private ScrollExtents _extents;
+	private Vector<int> _bound = [];
+	private Vector<int> _freed = [];
+	private Vector<int> _ring = [];
+	private int _capacity = 0;
+	private int _first = 0;
+	private int _end = 0;
+	private double _contentHeight = -1.0;
+	private bool _ringDirty = false;
+	private bool _updating = false;
+	private bool _closed = false;
+	private double _shift = 0.0;
+	/// Rows bound beyond each edge of the viewport.
+	public int margin = 2;
+
+	/// A ring over `rows` in `viewport`. Reads the first row's height as the
+	/// estimate for rows not yet shown, and nothing else, so opening costs
+	/// the visible rows, never the row count.
+	///
+	/// @param rows the rows
+	/// @param viewport where the slots go
+	public RecycledRing(IRecycledRows rows, IRecycledViewport viewport) {
+		if (rows == null || viewport == null) { throw "RecycledRing: the rows or the viewport are missing"; }
+		self._rows = rows;
+		self._viewport = viewport;
+		self._slots = RecycledSlots(rows);
+		int count = rows.count();
+		double estimate = count > 0 ? rows.height(0) : 44.0;
+		self._extents = ScrollExtents(estimate > 0.0 ? estimate : 44.0);
+		self._extents.resize(count);
+		viewport.observe(self);
+	}
+
+	/// "ring".
+	public string name() { return "ring"; }
+
+	/// The viewport's view.
+	public IView root() { return self._viewport.root(); }
+
+	/// The slots.
+	public RecycledSlots slots() { return self._slots; }
+
+	/// The rows' heights, measured once shown.
+	public ScrollExtents extents() { return self._extents; }
+
+	/// How many slots the ring holds by index.
+	public int capacity {
+		get { return self._capacity; }
+	}
+
+	/// The first row in the window.
+	public int firstRow() { return self._first; }
+
+	/// One past the last row in the window.
+	public int endRow() { return self._end; }
+
+	/// -1: assistive technology sees the slots' views in the scroll view.
+	public int accessibleRowCount() { return -1; }
+
+	/// Arranges the viewport and shows the rows that fit.
+	public void arrange(double x, double y, double width, double height) {
+		self._viewport.arrange(x, y, width, height);
+		self.update();
+	}
+
+	/// Shows the rows for the viewport's offset and size: unbinds rows that
+	/// left the window, binds rows that entered it, measures rows that
+	/// measure, and places the slots whose place changed.
+	public void update() {
+		if (self._updating || self._closed) { return; }
+		self._updating = true;
+		try { self.refresh(); }
+		finally { self._updating = false; }
+	}
+
+	private void refresh() {
+		for (int pass = 0; pass < 4; pass++) {
+			self._shift = 0.0;
+			double offset = self._viewport.offset();
+			int count = self._extents.length;
+			int first = 0;
+			int end = 0;
+			if (count > 0) {
+				first = self._extents.indexAt(offset) - self.margin;
+				int last = self._extents.indexAt(offset + self._viewport.height()) + self.margin;
+				if (first < 0) { first = 0; }
+				end = last + 1 > count ? count : last + 1;
+			}
+			self.dropOutside(first, end);
+			self.ensureCapacity(end - first);
+			if (self._ringDirty) { self.rebuildRing(); }
+			bool changed = self.bindMissing(first, end, offset);
+			self._first = first;
+			self._end = end;
+			self.publishContentHeight();
+			if (self._shift != 0.0) { self._viewport.scrollTo(offset + self._shift); }
+			if (!changed) { break; }
+		}
+		self.hideFreed();
+		self.placeBound();
+	}
+
+	private void dropOutside(int first, int end) {
+		for (int index = self._bound.length - 1; index >= 0; index--) {
+			int slot = self._bound.get(index);
+			int row = self._slots.rowOf(slot);
+			if (row >= first && row < end) { continue; }
+			self.free(index, slot);
+		}
+	}
+
+	/* Unbinds the bound slot at `index` of the bound list and returns it to
+	 * its pool; it is hidden after the update unless a row takes it. */
+	private void free(int index, int slot) {
+		int row = self._slots.rowOf(slot);
+		if (self._capacity > 0 && row >= 0) {
+			int position = row % self._capacity;
+			if (self._ring.get(position) == slot) { self._ring.set(position, -1); }
+		}
+		self._slots.unbind(slot);
+		self._slots.giveBack(slot);
+		int last = self._bound.length - 1;
+		if (index != last) { self._bound.set(index, self._bound.get(last)); }
+		self._bound.pop();
+		self._freed.push(slot);
+	}
+
+	private void ensureCapacity(int rows) {
+		if (rows <= self._capacity) { return; }
+		int capacity = rows + 4;
+		self._ring.clear();
+		self._ring.reserve(capacity);
+		for (int index = 0; index < capacity; index++) { self._ring.push(-1); }
+		self._bound.reserve(capacity);
+		self._freed.reserve(capacity * 2);
+		self._capacity = capacity;
+		self._ringDirty = true;
+	}
+
+	private void rebuildRing() {
+		self._ringDirty = false;
+		for (int index = 0; index < self._capacity; index++) { self._ring.set(index, -1); }
+		for (int index = self._bound.length - 1; index >= 0; index--) {
+			int slot = self._bound.get(index);
+			int position = self._slots.rowOf(slot) % self._capacity;
+			if (self._ring.get(position) >= 0) {
+				self.free(index, slot);
+				continue;
+			}
+			self._ring.set(position, slot);
+		}
+	}
+
+	/* Binds the rows of the window that have no slot. Returns whether a
+	 * row's length changed, which moves the rows after it. */
+	private bool bindMissing(int first, int end, double offset) {
+		bool changed = false;
+		int anchor = self._extents.length > 0 ? self._extents.indexAt(offset) : -1;
+		for (int row = first; row < end; row++) {
+			int position = row % self._capacity;
+			int held = self._ring.get(position);
+			if (held >= 0 && self._slots.rowOf(held) == row) { continue; }
+			int kind = self._rows.kind(row);
+			int slot = self._slots.take(kind);
+			if (slot < 0) {
+				slot = self._slots.create(kind);
+				self._viewport.adopt(self._slots.view(slot));
+			}
+			self._slots.bind(slot, row);
+			self._ring.set(position, slot);
+			self._bound.push(slot);
+			double delta = self._extents.setLength(row, self.heightOf(slot, row));
+			if (delta != 0.0) {
+				changed = true;
+				if (row < anchor) { self._shift += delta; }
+			}
+		}
+		return changed;
+	}
+
+	/* The row's height: its own, or its slot's fitting height. */
+	private double heightOf(int slot, int row) {
+		double height = self._rows.height(row);
+		if (height >= 0.0) { return height; }
+		return Math.maxDouble(1.0, self._slots.view(slot).fittingHeight());
+	}
+
+	private void hideFreed() {
+		for (int index = 0; index < self._freed.length; index++) {
+			int slot = self._freed.get(index);
+			if (self._slots.rowOf(slot) >= 0 || !self._slots.isShown(slot)) { continue; }
+			self._viewport.hide(self._slots.view(slot));
+			self._slots.noteHidden(slot);
+		}
+		self._freed.clear();
+	}
+
+	private void placeBound() {
+		double width = self._viewport.width();
+		for (int index = 0; index < self._bound.length; index++) {
+			int slot = self._bound.get(index);
+			int row = self._slots.rowOf(slot);
+			double top = self._extents.offsetOf(row);
+			double height = self._extents.lengthOf(row);
+			if (self._slots.placedAt(slot, top, width, height)) { continue; }
+			self._viewport.place(self._slots.view(slot), top, width, height);
+			self._slots.notePlaced(slot, top, width, height);
+		}
+	}
+
+	private void publishContentHeight() {
+		double total = self._extents.total;
+		if (total == self._contentHeight) { return; }
+		self._contentHeight = total;
+		self._viewport.setContentHeight(total);
+	}
+
+	/* The row at the viewport's top and how far into it the top is. */
+	private int anchorRow() { return self._extents.length > 0 ? self._extents.indexAt(self._viewport.offset()) : -1; }
+
+	/* Keeps `row` where the anchor was: `into` points of it above the top. */
+	private void keepAnchor(int row, double into) {
+		if (row < 0 || row >= self._extents.length) { return; }
+		self.publishContentHeight();
+		self._viewport.scrollTo(self._extents.offsetOf(row) + into);
+	}
+
+	/// Re-reads the rows. A visible slot whose row's key is still near its
+	/// index follows that row without a new slot, and binds again in place
+	/// when `contentChanged`; other slots unbind. The row at the top stays at
+	/// the top when its key is still there.
+	///
+	/// @param contentChanged whether the rows that stayed changed too
+	public void reload(bool contentChanged) {
+		int count = self._rows.count();
+		double offset = self._viewport.offset();
+		int anchor = self.anchorRow();
+		double into = anchor >= 0 ? offset - self._extents.offsetOf(anchor) : 0.0;
+		long long anchorKey = 0LL;
+		bool keyed = false;
+		for (int index = self._bound.length - 1; index >= 0; index--) {
+			int slot = self._bound.get(index);
+			int row = self._slots.rowOf(slot);
+			long long key = self._slots.keyOf(slot);
+			if (row == anchor) {
+				anchorKey = key;
+				keyed = true;
+			}
+			int found = self.findKey(key, row, count, self._slots.kindOf(slot));
+			if (found < 0) {
+				self.free(index, slot);
+				continue;
+			}
+			self._slots.follow(slot, found);
+		}
+		self._extents.resize(count);
+		self._extents.clearMeasurements();
+		for (int index = 0; index < self._bound.length; index++) {
+			int slot = self._bound.get(index);
+			int row = self._slots.rowOf(slot);
+			if (contentChanged) { self._slots.bind(slot, row); }
+			self._extents.setLength(row, self.heightOf(slot, row));
+		}
+		self._ringDirty = true;
+		int moved = keyed ? self.findKey(anchorKey, anchor, count, -1) : -1;
+		if (moved < 0 && anchor >= 0) {
+			moved = anchor < count ? anchor : count - 1;
+			into = 0.0;
+		}
+		self.keepAnchor(moved, into);
+		self.update();
+	}
+
+	/* The index of the row with `key` nearest `near`, searched as far as the
+	 * ring reaches; -1 when it is not there or is of another kind. */
+	private int findKey(long long key, int near, int count, int kind) {
+		int reach = self._capacity > 0 ? self._capacity : 1;
+		for (int distance = 0; distance <= reach; distance++) {
+			int below = near - distance;
+			if (below >= 0 && below < count && self._rows.key(below) == key) { return kind < 0 || self._rows.kind(below) == kind ? below : -1; }
+			int above = near + distance;
+			if (distance > 0 && above >= 0 && above < count && self._rows.key(above) == key) { return kind < 0 || self._rows.kind(above) == kind ? above : -1; }
+		}
+		return -1;
+	}
+
+	/// Binds the rows from `first` again in their slots, and re-reads their
+	/// heights. A row whose kind changed moves to a slot of its new kind.
+	public void reloadRows(int first, int count) {
+		if (first < 0 || count < 0 || first + count > self._extents.length) { throw "RecycledViewList: reloaded rows outside the rows"; }
+		for (int index = self._bound.length - 1; index >= 0; index--) {
+			int slot = self._bound.get(index);
+			int row = self._slots.rowOf(slot);
+			if (row < first || row >= first + count) { continue; }
+			if (self._rows.kind(row) != self._slots.kindOf(slot)) {
+				self.free(index, slot);
+				continue;
+			}
+			self._slots.bind(slot, row);
+			double delta = self._extents.setLength(row, self.heightOf(slot, row));
+			if (delta != 0.0 && row < self.anchorRow()) { self._viewport.scrollTo(self._viewport.offset() + delta); }
+		}
+		self.update();
+	}
+
+	/// Rows were inserted: slots after them follow their rows without a new
+	/// bind, and the row at the top stays where it is.
+	public void insertRows(int index, int count) {
+		if (index < 0 || index > self._extents.length) { throw "RecycledViewList: insert position outside the rows"; }
+		if (count <= 0) { return; }
+		double offset = self._viewport.offset();
+		int anchor = self.anchorRow();
+		double into = anchor >= 0 ? offset - self._extents.offsetOf(anchor) : 0.0;
+		self._extents.insert(index, count);
+		for (int at = 0; at < self._bound.length; at++) {
+			int slot = self._bound.get(at);
+			int row = self._slots.rowOf(slot);
+			if (row >= index) { self._slots.follow(slot, row + count); }
+		}
+		self._ringDirty = true;
+		if (anchor >= 0 && offset > 0.0) { self.keepAnchor(anchor >= index ? anchor + count : anchor, into); }
+		self.update();
+	}
+
+	/// Rows were removed: their slots unbind, slots after them follow their
+	/// rows, and the row at the top stays where it is, or the row after the
+	/// removed ones takes its place.
+	public void removeRows(int index, int count) {
+		if (index < 0 || count < 0 || index + count > self._extents.length) { throw "RecycledViewList: removed rows outside the rows"; }
+		if (count == 0) { return; }
+		double offset = self._viewport.offset();
+		int anchor = self.anchorRow();
+		double into = anchor >= 0 ? offset - self._extents.offsetOf(anchor) : 0.0;
+		for (int at = self._bound.length - 1; at >= 0; at--) {
+			int slot = self._bound.get(at);
+			int row = self._slots.rowOf(slot);
+			if (row >= index + count) {
+				self._slots.follow(slot, row - count);
+			} else if (row >= index) {
+				self.free(at, slot);
+			}
+		}
+		self._extents.remove(index, count);
+		self._ringDirty = true;
+		if (anchor >= 0 && offset > 0.0) {
+			int moved = anchor;
+			if (anchor >= index + count) {
+				moved = anchor - count;
+			} else if (anchor >= index) {
+				moved = index;
+				into = 0.0;
+			}
+			if (moved >= self._extents.length) { moved = self._extents.length - 1; }
+			self.keepAnchor(moved, into);
+		}
+		self.update();
+	}
+
+	/// A row moved: its slot follows it without a new bind, as do the slots
+	/// of the rows it passed, and the row at the top stays where it is.
+	public void moveRow(int from, int to) {
+		int count = self._extents.length;
+		if (from < 0 || from >= count || to < 0 || to >= count) { throw "RecycledViewList: moved row outside the rows"; }
+		if (from == to) { return; }
+		double offset = self._viewport.offset();
+		int anchor = self.anchorRow();
+		double into = anchor >= 0 ? offset - self._extents.offsetOf(anchor) : 0.0;
+		double length = self._extents.lengthOf(from);
+		bool measured = self._extents.isMeasured(from);
+		for (int at = 0; at < self._bound.length; at++) {
+			int slot = self._bound.get(at);
+			self._slots.follow(slot, RecycledSlots.movedIndex(self._slots.rowOf(slot), from, to));
+		}
+		self._extents.remove(from, 1);
+		self._extents.insert(to, 1);
+		if (measured) { self._extents.setLength(to, length); }
+		self._ringDirty = true;
+		if (anchor >= 0 && offset > 0.0) { self.keepAnchor(RecycledSlots.movedIndex(anchor, from, to), into); }
+		self.update();
+	}
+
+	/// Scrolls so `row` sits where `alignment` says. Rows measured on the
+	/// way may move it, so it aims again until the row stays put.
+	public void scrollToRow(int row, RecycledRowAlignment alignment) {
+		if (row < 0 || row >= self._extents.length) { throw "RecycledViewList: scroll target outside the rows"; }
+		for (int pass = 0; pass < 4; pass++) {
+			double top = self._extents.offsetOf(row);
+			double length = self._extents.lengthOf(row);
+			double height = self._viewport.height();
+			double offset = self._viewport.offset();
+			double target = top;
+			if (alignment == RECYCLED_ROW_CENTER) {
+				target = top - (height - length) / 2.0;
+			} else if (alignment == RECYCLED_ROW_END) {
+				target = top + length - height;
+			} else if (alignment == RECYCLED_ROW_NEAREST) {
+				target = top < offset ? top : top + length > offset + height ? top + length - height : offset;
+			}
+			double limit = Math.maxDouble(0.0, self._extents.total - height);
+			target = Math.maxDouble(0.0, Math.minDouble(limit, target));
+			self.publishContentHeight();
+			if (target != offset) { self._viewport.scrollTo(target); }
+			self.update();
+			if (self._extents.offsetOf(row) == top && self._extents.lengthOf(row) == length) { break; }
+		}
+	}
+
+	/// Unbinds every slot and closes the viewport with them.
+	public CallbackCancellation close() {
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._closed = true;
+		self._viewport.observe(null);
+		self._slots.unbindAll();
+		self._bound.clear();
+		return self._viewport.close();
+	}
+}
+
+/// A long list of native views over `IRecycledRows`, with a slot per
+/// visible row plus a margin and no object per row. Place `root()` in a
+/// container or window and `arrange` the list; the list binds rows as it
+/// scrolls. Every member belongs to the UI thread.
+///
+/// @example Show 100,000 rows
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.ILabel;
+/// import Library.UI.Native.IRecycledRows;
+/// import Library.UI.Native.IView;
+/// import Library.UI.Native.RecycledViewList;
+///
+/// class Numbers implements IRecycledRows {
+/// 	public int count() { return 100000; }
+/// 	public int kind(int index) { return 0; }
+/// 	public double height(int index) { return 32.0; }
+/// 	public long long key(int index) { return (long long)index; }
+/// 	public IView create(int kind) { return GUI.createLabel(""); }
+/// 	@ui
+/// 	public void bind(IView slot, int kind, int index) { ((ILabel)slot).setText(f"Row {index}"); }
+/// 	@ui
+/// 	public void unbind(IView slot, int kind, int index) {}
+/// }
+///
+/// GUI.initialize();
+/// var window = GUI.createWindow("Numbers", 360.0, 480.0);
+/// var list = RecycledViewList(Numbers());
+/// window.attachRoot(list.root());
+/// list.arrange(0.0, 0.0, 360.0, 480.0);
+/// list.scrollToRow(99999, RECYCLED_ROW_END);
+/// window.show();
+/// GUI.run();
+/// ```
+class RecycledViewList {
+	private IRecycledListBackend _backend;
+
+	/// A list over `rows`. With no viewport it uses the platform's recycling
+	/// list where the toolkit has one and the first-party ring in a native
+	/// scroll view elsewhere; with one, the first-party ring in it.
+	///
+	/// @param rows the rows to show
+	/// @param viewport where the first-party ring places its slots, or null
+	/// for the platform's choice
+	public RecycledViewList(IRecycledRows rows, IRecycledViewport? viewport = null) {
+		if (rows == null) { throw "RecycledViewList: the rows are missing"; }
+		if (viewport != null) {
+			self._backend = RecycledRing(rows, viewport);
+			return;
+		}
+		var platform = RecycledListProvider.platformBackend(rows);
+		self._backend = platform != null ? platform : RecycledRing(rows, ScrollViewViewport());
+	}
+
+	/// What shows the rows: "NSTableView", "UICollectionView" or "ring".
+	public string backend() { return self._backend.name(); }
+
+	/// The view to place in a container or window.
+	public IView root() { return self._backend.root(); }
+
+	/// Places the list in its parent and shows the rows that fit.
+	///
+	/// @param x left edge in the parent, in points
+	/// @param y top edge in the parent, in points
+	/// @param width width in points
+	/// @param height height in points
+	public void arrange(double x, double y, double width, double height) { self._backend.arrange(x, y, width, height); }
+
+	/// Shows the rows for the current scroll position and size. The list
+	/// does this itself after each scroll and arrange.
+	public void update() { self._backend.update(); }
+
+	/// The row count, kinds or keys changed in ways no insert, remove or move
+	/// described. Visible slots follow their rows by key; with
+	/// `contentChanged` they bind again in place.
+	///
+	/// @param contentChanged whether the rows that stayed changed too
+	public void reload(bool contentChanged = true) { self._backend.reload(contentChanged); }
+
+	/// The content of rows changed: those that are bound bind again.
+	///
+	/// @param first the first changed row
+	/// @param count how many
+	public void reloadRows(int first, int count) { self._backend.reloadRows(first, count); }
+
+	/// `count` rows were inserted at `index`. Rows already bound keep their
+	/// slots and the row at the top stays where it is.
+	///
+	/// @param index where the rows went
+	/// @param count how many
+	public void insertRows(int index, int count) { self._backend.insertRows(index, count); }
+
+	/// `count` rows were removed from `index`. Their slots unbind; other
+	/// rows keep theirs.
+	///
+	/// @param index the first removed row
+	/// @param count how many
+	public void removeRows(int index, int count) { self._backend.removeRows(index, count); }
+
+	/// The row at `from` moved to `to`. Its slot follows it without binding
+	/// again.
+	///
+	/// @param from where the row was
+	/// @param to where it is now
+	public void moveRow(int from, int to) { self._backend.moveRow(from, to); }
+
+	/// Scrolls so `row` sits where `alignment` says.
+	///
+	/// @param row the row
+	/// @param alignment where it should sit
+	public void scrollToRow(int row, RecycledRowAlignment alignment = RECYCLED_ROW_START) { self._backend.scrollToRow(row, alignment); }
+
+	/// The first row bound to a slot.
+	public int firstRow {
+		get { return self._backend.firstRow(); }
+	}
+
+	/// One past the last row bound to a slot.
+	public int endRow {
+		get { return self._backend.endRow(); }
+	}
+
+	/// How many rows assistive technology is told the list has: the row
+	/// count through the platform's list, or -1 through the first-party ring,
+	/// where it sees the bound slots' views.
+	public int accessibleRowCount() { return self._backend.accessibleRowCount(); }
+
+	/// How many slots exist.
+	public int slotCount {
+		get { return self._backend.slots().length; }
+	}
+
+	/// How many slots of a kind exist.
+	///
+	/// @param kind a row kind
+	/// @returns the count
+	public int slotCountOfKind(int kind) { return self._backend.slots().countOfKind(kind); }
+
+	/// How many binds there have been.
+	public long long bindCount {
+		get { return self._backend.slots().binds; }
+	}
+
+	/// How many unbinds there have been.
+	public long long unbindCount {
+		get { return self._backend.slots().unbinds; }
+	}
+
+	/// How many times the list's own storage grew: per slot created and per
+	/// new kind. It stops growing once the slots cover the viewport.
+	public long long growths {
+		get { return self._backend.slots().growths; }
+	}
+
+	/// The row a slot shows, or -1.
+	///
+	/// @param slot a slot from 0 to `slotCount - 1`
+	/// @returns the row
+	public int rowOfSlot(int slot) { return self._backend.slots().rowOf(slot); }
+
+	/// A slot's view.
+	///
+	/// @param slot a slot from 0 to `slotCount - 1`
+	/// @returns the view `IRecycledRows.create` made for it
+	public IView slotView(int slot) { return self._backend.slots().view(slot); }
+
+	/// Unbinds every slot and closes the list's views. Detach `root()` from
+	/// its parent first.
+	///
+	/// @returns the close state of the list's views
+	public CallbackCancellation close() { return self._backend.close(); }
+}

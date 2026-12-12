@@ -1,0 +1,140 @@
+// RecycledViewList on macOS: 100,000 rows of two kinds in a view-based
+// NSTableView. Scrolls to the end and back through the scroll API, checks
+// every bound slot shows its row's text, and reads the row count VoiceOver
+// sees through the table's accessibility, in process.
+import Library.Interop.Callback;
+import Library.Testing.Expect;
+import Library.UI.Native;
+import Library.UI.Native.ILabel;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.RecycledViewList;
+
+/* Every tenth row a section header that measures itself, the rest rows of
+ * a fixed height. */
+class Rows implements IRecycledRows {
+	public long long binds = 0LL;
+	public long long unbinds = 0LL;
+	public int failures = 0;
+	public string firstFailure = "";
+	/* The labels made, in the order the list made its slots, so slot n's
+	 * label is labels[n]; BTRC has no interface downcast. */
+	public Vector<ILabel> labels = [];
+
+	private void fail(string message) {
+		if (self.failures == 0) { self.firstFailure = message; }
+		self.failures++;
+	}
+
+	public int count() { return 100000; }
+	public int kind(int index) { return index % 10 == 0 ? 1 : 0; }
+	public double height(int index) { return index % 10 == 0 ? -1.0 : 28.0; }
+	public long long key(int index) { return (long long)index; }
+
+	public IView create(int kind) {
+		var label = GUI.createLabel("");
+		if (kind == 1) { label.setFont(17.0, true); }
+		self.labels.push(label);
+		return label;
+	}
+
+	public ILabel labelOf(IView slot) {
+		for label in self.labels {
+			IView candidate = label;
+			if (candidate == slot) { return label; }
+		}
+		throw "a slot is not a label";
+	}
+
+	class string textOf(int kind, int index) { return kind == 1 ? f"Section {index / 10}" : f"Row {index}"; }
+
+	@ui
+	public void bind(IView slot, int kind, int index) {
+		if (kind != self.kind(index)) { self.fail(f"row {index} bound as kind {kind}"); }
+		var label = self.labelOf(slot);
+		if (label.text() != "") { self.fail(f"row {index} bound to a slot still showing {label.text()}"); }
+		label.setText(Rows.textOf(kind, index));
+		self.binds++;
+	}
+
+	@ui
+	public void unbind(IView slot, int kind, int index) {
+		var label = self.labelOf(slot);
+		if (label.text() == "") { self.fail(f"row {index} unbound from an empty slot"); }
+		label.setText("");
+		self.unbinds++;
+	}
+}
+
+/* Whether every row the table shows has a slot showing its text, and no
+ * slot shows a row outside them. */
+int checkShown(RecycledViewList list, Rows rows, string when) {
+	int first = list.firstRow;
+	int end = list.endRow;
+	int problems = 0;
+	if (end <= first) {
+		print(f"{when}: no rows show");
+		return 1;
+	}
+	Vector<bool> seen = [];
+	for (int row = first; row < end; row++) { seen.push(false); }
+	for (int slot = 0; slot < list.slotCount; slot++) {
+		int row = list.rowOfSlot(slot);
+		if (row < 0) { continue; }
+		var label = rows.labels.get(slot);
+		if (label.text() != Rows.textOf(rows.kind(row), row)) {
+			problems++;
+			print(f"{when}: row {row} shows {label.text()}");
+		}
+		if (row >= first && row < end) { seen.set(row - first, true); }
+	}
+	for (int row = first; row < end; row++) {
+		if (!seen.get(row - first)) {
+			problems++;
+			print(f"{when}: row {row} shows but no slot is bound to it");
+		}
+	}
+	return problems;
+}
+
+int main() {
+	GUI.initialize();
+	var window = GUI.createWindow("Recycled rows", 360.0, 480.0);
+	var rows = Rows();
+	var list = RecycledViewList(rows);
+	Expect.strEq(list.backend(), "NSTableView");
+	window.attachRoot(list.root());
+	list.arrange(0.0, 0.0, 360.0, 480.0);
+	window.show();
+	list.update();
+	Expect.intEq(list.firstRow, 0);
+	Expect.intEq(checkShown(list, rows, "open"), 0);
+	int opened = list.slotCount;
+	print(f"PASS: the table opens with rows 0 to {list.endRow - 1} bound in {opened} slots");
+
+	list.scrollToRow(99999, RECYCLED_ROW_END);
+	Expect.intEq(list.endRow, 100000);
+	Expect.intEq(checkShown(list, rows, "end"), 0);
+	list.scrollToRow(50000, RECYCLED_ROW_CENTER);
+	Expect.isTrue(list.firstRow <= 50000 && list.endRow > 50000);
+	Expect.intEq(checkShown(list, rows, "middle"), 0);
+	list.scrollToRow(0, RECYCLED_ROW_START);
+	Expect.intEq(list.firstRow, 0);
+	Expect.intEq(checkShown(list, rows, "back"), 0);
+	Expect.isTrue(list.slotCount <= opened * 3);
+	Expect.intEq(rows.failures, 0);
+	if (rows.failures > 0) { print(f"first failure: {rows.firstFailure}"); }
+	print("PASS: scrolling to the end and back rebinds slots with each row's text");
+
+	Expect.intEq(list.accessibleRowCount(), 100000);
+	print("PASS: VoiceOver is told the table has 100000 rows");
+
+	window.detachRoot();
+	Expect.isTrue(list.close() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.intEq(rows.unbinds, rows.binds);
+	Expect.intEq(rows.failures, 0);
+	print("PASS: closing the list unbinds every bound row");
+	window.close();
+	return 0;
+}

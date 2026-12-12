@@ -32,5 +32,10 @@ const char* btrcShimToolkitError(void) { return lastError; }
 
 bool btrcShimToolkitHas(const char* family) {
 	if (!chosen || family == NULL) { return false; }
-	return strcmp(family, "canvas") == 0 || strcmp(family, "material") == 0 || strcmp(family, "sharedFrame") == 0 || strcmp(family, "accessibility") == 0;
+#if defined(__ANDROID__)
+	bool list = false;
+#else
+	bool list = strcmp(family, "list") == 0;
+#endif
+	return strcmp(family, "canvas") == 0 || strcmp(family, "material") == 0 || strcmp(family, "sharedFrame") == 0 || strcmp(family, "accessibility") == 0 || list;
 }

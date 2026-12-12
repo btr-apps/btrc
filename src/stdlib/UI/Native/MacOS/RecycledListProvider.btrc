@@ -1,0 +1,8 @@
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.MacOS.MacOSRecycledTable;
+import Library.UI.Native.RecycledSlots;
+
+/* Every list on macOS is a view-based NSTableView. */
+class RecycledListProvider {
+	class IRecycledListBackend? platformBackend(IRecycledRows rows) { return MacOSRecycledTable(rows); }
+}

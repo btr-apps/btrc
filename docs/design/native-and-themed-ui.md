@@ -731,3 +731,26 @@ to `ShimViews.h` and the hooks, and `ToolkitDispatch.c` adds three runs: a
 module's composite families serve calls, a table from before them lacks
 only them, and a module publishes drawn content through the program's
 store, which calls the module's hooks with the elements it kept.
+
+**Recycling lists.** `list` is appended after `connect`, the last member
+before it, so a table built before it ends there and reads it as absent.
+It is the toolkit's recycling list for `RecycledViewList`
+(docs/design/ui-prefabs.md 3.5), whose rows show BTRC's own controls.
+
+| Family | Functions | Events |
+| --- | --- | --- |
+| `list` | `listCreate(id)`, `listStage(list, kind, height)`, `listReload`, `listReloadRows`, `listInsert`, `listRemove`, `listMove`, `listScrollToRow`, `listFirstVisible`, `listEndVisible`, `listBeginPlacement(list, cell, height)`, `listPlace(list, cell, control, x, y, width, height)`, `listEndPlacement`, `listAccessibleRowCount` | `LIST_BIND`, `LIST_UNBIND` |
+
+The toolkit pools cells per row kind and asks for a row when a cell is
+about to show it (`LIST_BIND`: the cell in `data1`, the row in `data2`, its
+size in `x` and `y`, a generation in `clicks`) and lets it go when the cell
+stops showing it (`LIST_UNBIND`). BTRC binds the cell's slot and places the
+slot's controls in the cell with the placement calls, as it places them in
+a host. Each call that adds, removes, moves or replaces rows starts a
+generation and announces every cell still shown under it, so BTRC drops
+binds from before an edit. UIKit implements it (`IOS/UIKitList.m`, a
+`UICollectionView` with a list layout and a cell registration per kind);
+Android answers it absent from `Shim/ShimListAbsent.c`, as the dispatcher
+does for a table without it; the Linux and Windows toolkits leave it null.
+Without it `RecycledViewList` uses its first-party ring in a native scroll
+view. `ShimSingleToolkit.c` reports it on iOS only.

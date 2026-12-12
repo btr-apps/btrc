@@ -42,10 +42,11 @@ FAMILIES = {
     "TABS": ("ShimViews.h",),
     "BACKDROP": ("ShimViews.h",),
     "ACCESSIBILITY_HOOKS": ("ShimAccessibility.h",),
+    "LIST": ("ShimViews.h",),
 }
-# ShimViews.h's families, each the functions of one view; the backdrop's
-# are the rest.
-VIEWS = {"HOST": "Host", "TOOLBAR": "Toolbar", "SPLIT": "Split", "TABLE": "Table", "POPOVER": "Popover", "DIALOG": "Dialog", "TABS": "Tabs"}
+# ShimViews.h's families, each the functions of one view, the recycling list
+# included; the backdrop's are the rest.
+VIEWS = {"HOST": "Host", "TOOLBAR": "Toolbar", "SPLIT": "Split", "TABLE": "Table", "POPOVER": "Popover", "DIALOG": "Dialog", "TABS": "Tabs", "LIST": "List"}
 OPTIONAL = ("CANVAS", "MATERIAL", "SHARED_FRAME", "ACCESSIBILITY", "EXTERNAL", "PORTAL", *VIEWS, "BACKDROP", "ACCESSIBILITY_HOOKS")
 # Shim/Menu.c builds menus the same way for every toolkit.
 GENERIC = {"btrcShimMenuCreate", "btrcShimMenuAdd", "btrcShimMenuDestroy"}

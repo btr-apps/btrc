@@ -6,6 +6,7 @@ exports = [
 	"BoundingBox",
 	"IUITextMeasure",
 	"Layout",
+	"ScrollExtents",
 	"UIId",
 	"UILayoutArena",
 	"UILayoutStyle",

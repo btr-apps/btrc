@@ -7,7 +7,6 @@ exports = [
 	"LazyScrollPanel",
 	"Scroll",
 	"ScrollBody",
-	"ScrollExtents",
 	"ScrollPhysics",
 	"ScrollRows",
 	"ScrollSections",

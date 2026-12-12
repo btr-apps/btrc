@@ -36,6 +36,11 @@ static BtrcShimControl* moduleToolbarCreate(BtrcShimWindow* window, unsigned int
 
 static const char* moduleBackdropLimitation(void) { return "module backdrop"; }
 
+static int moduleListEndVisible(BtrcShimControl* list) {
+	(void)list;
+	return 7;
+}
+
 /* Publishing through the program's element store: the module takes the
  * store from the host services and answers the hooks the store calls. */
 static const BtrcShimHostServices* services;
@@ -153,9 +158,11 @@ BTRC_SHIM_TOOLKIT_EXPORT const BtrcShimToolkit* btrcShimToolkitEntry(unsigned in
 		table.dialog = &fakeDialog;
 		table.tabs = &fakeTabs;
 		table.backdrop = &fakeBackdrop;
+		fakeList.listEndVisible = moduleListEndVisible;
+		table.list = &fakeList;
 	}
 	/* A provider built before the composite views were appended: its table
-	 * ends at portal. */
+	 * ends at portal, so the list after `connect` is not its own either. */
 	if (MODULE_VARIANT == MODULE_ACCESSIBLE_TABLE) { table.size = (unsigned int)offsetof(BtrcShimToolkit, host); }
 	if (MODULE_VARIANT == MODULE_STORE) { table.accessibility = NULL; }
 	return &table;

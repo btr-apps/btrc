@@ -1,0 +1,299 @@
+//! The slots of a `RecycledViewList` and the seam its backends share: every
+//! backend keeps its slots here, so binds and unbinds pair the same way
+//! whether the platform's list or the first-party ring reuses them.
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.IView;
+
+/// One way of showing a `RecycledViewList`: the platform's recycling list or
+/// the first-party ring over a native scroll view.
+interface IRecycledListBackend {
+	/// What shows the rows: "NSTableView", "UICollectionView" or "ring".
+	string name();
+	/// The view to place in a container or window.
+	IView root();
+	/// The slots it shows rows in.
+	RecycledSlots slots();
+	/// Places the list in its parent and shows the rows that fit.
+	void arrange(double x, double y, double width, double height);
+	/// Shows the rows for the current scroll position and size.
+	void update();
+	/// Reads the row count, kinds and keys again; visible slots follow their
+	/// rows by key and rebind in place when `contentChanged`.
+	void reload(bool contentChanged);
+	/// Rebinds rows whose content changed.
+	void reloadRows(int first, int count);
+	/// Rows were inserted at `index`.
+	void insertRows(int index, int count);
+	/// Rows were removed from `index`.
+	void removeRows(int index, int count);
+	/// A row moved from `from` to `to`.
+	void moveRow(int from, int to);
+	/// Scrolls `row` to where `alignment` says.
+	void scrollToRow(int row, RecycledRowAlignment alignment);
+	/// The first row bound to a visible or margin slot.
+	int firstRow();
+	/// One past the last row bound to a visible or margin slot.
+	int endRow();
+	/// How many rows assistive technology is told the list has, or -1 when
+	/// it sees only the slots' views.
+	int accessibleRowCount();
+	/// Ends the backend and closes its slots.
+	CallbackCancellation close();
+}
+
+/// The slots of one list: each slot's view, kind, bound row and key, and a
+/// pool of free slots per kind. Nothing here is per row: the tables grow
+/// only when a slot is created, which stops once the slots cover the
+/// viewport. Slots are numbered from 0 in the order they were created.
+class RecycledSlots {
+	private IRecycledRows _rows;
+	private Vector<IView> _views = [];
+	private Vector<int> _kinds = [];
+	private Vector<int> _boundRows = [];
+	private Vector<long long> _keys = [];
+	private Vector<int> _nextFree = [];
+	private Vector<double> _placedTop = [];
+	private Vector<double> _placedWidth = [];
+	private Vector<double> _placedHeight = [];
+	private Vector<bool> _shown = [];
+	private Vector<int> _freeHeads = [];
+	private Vector<int> _ofKind = [];
+	private long long _binds = 0LL;
+	private long long _unbinds = 0LL;
+	private long long _growths = 0LL;
+
+	/// Slots for `rows`, none made yet.
+	///
+	/// @param rows the rows the slots show
+	public RecycledSlots(IRecycledRows rows) {
+		if (rows == null) { throw "RecycledSlots: the rows are missing"; }
+		self._rows = rows;
+	}
+
+	/// The rows the slots show.
+	public IRecycledRows rows() { return self._rows; }
+
+	/// How many slots exist.
+	public int length {
+		get { return self._views.length; }
+	}
+
+	/// How many binds there have been.
+	public long long binds {
+		get { return self._binds; }
+	}
+
+	/// How many unbinds there have been.
+	public long long unbinds {
+		get { return self._unbinds; }
+	}
+
+	/// How many times the slot tables grew: once per slot created and once
+	/// per new kind. Constant once the slots cover the viewport.
+	public long long growths {
+		get { return self._growths; }
+	}
+
+	/// How many slots of `kind` exist.
+	///
+	/// @param kind a row kind
+	/// @returns the count, 0 for a kind never seen
+	public int countOfKind(int kind) { return kind >= 0 && kind < self._ofKind.length ? self._ofKind.get(kind) : 0; }
+
+	private void requireSlot(int slot) {
+		if (slot < 0 || slot >= self._views.length) { throw "RecycledSlots: slot outside the slots"; }
+	}
+
+	private void ensureKind(int kind) {
+		if (kind < 0) { throw "RecycledSlots: a row kind is negative"; }
+		while (self._freeHeads.length <= kind) {
+			self._freeHeads.push(-1);
+			self._ofKind.push(0);
+			self._growths++;
+		}
+	}
+
+	/// Builds a slot of `kind` through the rows' `create`. The slot is free:
+	/// unbound and in no pool.
+	///
+	/// @param kind the kind
+	/// @returns the new slot's number
+	public int create(int kind) {
+		self.ensureKind(kind);
+		var view = self._rows.create(kind);
+		if (view == null) { throw "RecycledSlots: create returned no view"; }
+		self._views.push(view);
+		self._kinds.push(kind);
+		self._boundRows.push(-1);
+		self._keys.push(0LL);
+		self._nextFree.push(-1);
+		self._placedTop.push(-1.0);
+		self._placedWidth.push(-1.0);
+		self._placedHeight.push(-1.0);
+		self._shown.push(true);
+		self._ofKind.set(kind, self._ofKind.get(kind) + 1);
+		self._growths++;
+		return self._views.length - 1;
+	}
+
+	/// Takes a free slot of `kind` from its pool.
+	///
+	/// @param kind the kind
+	/// @returns the slot, or -1 when the pool is empty
+	public int take(int kind) {
+		if (kind < 0 || kind >= self._freeHeads.length) { return -1; }
+		int slot = self._freeHeads.get(kind);
+		if (slot < 0) { return -1; }
+		self._freeHeads.set(kind, self._nextFree.get(slot));
+		self._nextFree.set(slot, -1);
+		return slot;
+	}
+
+	/// Returns an unbound slot to its kind's pool.
+	///
+	/// @param slot the slot
+	public void giveBack(int slot) {
+		self.requireSlot(slot);
+		if (self._boundRows.get(slot) >= 0) { throw "RecycledSlots: giveBack of a bound slot"; }
+		int kind = self._kinds.get(slot);
+		self._nextFree.set(slot, self._freeHeads.get(kind));
+		self._freeHeads.set(kind, slot);
+	}
+
+	/// Binds a slot to a row of its kind, unbinding the row it showed first.
+	///
+	/// @param slot the slot
+	/// @param row the row
+	public void bind(int slot, int row) {
+		self.requireSlot(slot);
+		if (self._boundRows.get(slot) >= 0) { self.unbind(slot); }
+		int kind = self._kinds.get(slot);
+		self._boundRows.set(slot, row);
+		self._keys.set(slot, self._rows.key(row));
+		self._binds++;
+		self._rows.bind(self._views.get(slot), kind, row);
+	}
+
+	/// Lets a slot go of its row; nothing when it is unbound.
+	///
+	/// @param slot the slot
+	public void unbind(int slot) {
+		self.requireSlot(slot);
+		int row = self._boundRows.get(slot);
+		if (row < 0) { return; }
+		self._boundRows.set(slot, -1);
+		self._unbinds++;
+		self._rows.unbind(self._views.get(slot), self._kinds.get(slot), row);
+	}
+
+	/// Moves a bound slot to the row its row became after rows were
+	/// inserted, removed or moved, without binding it again.
+	///
+	/// @param slot the slot
+	/// @param row the row's new index
+	public void follow(int slot, int row) {
+		self.requireSlot(slot);
+		if (self._boundRows.get(slot) < 0) { throw "RecycledSlots: an unbound slot cannot follow a row"; }
+		self._boundRows.set(slot, row);
+	}
+
+	/// A slot's view.
+	public IView view(int slot) {
+		self.requireSlot(slot);
+		return self._views.get(slot);
+	}
+
+	/// A slot's kind.
+	public int kindOf(int slot) {
+		self.requireSlot(slot);
+		return self._kinds.get(slot);
+	}
+
+	/// The row a slot shows, or -1 when it is unbound.
+	public int rowOf(int slot) {
+		self.requireSlot(slot);
+		return self._boundRows.get(slot);
+	}
+
+	/// The key of the row a slot was bound to.
+	public long long keyOf(int slot) {
+		self.requireSlot(slot);
+		return self._keys.get(slot);
+	}
+
+	/// Whether the slot was last placed at this top, width and height and
+	/// shown, so placing it again would change nothing.
+	public bool placedAt(int slot, double top, double width, double height) {
+		self.requireSlot(slot);
+		return self._shown.get(slot) && self._placedTop.get(slot) == top && self._placedWidth.get(slot) == width && self._placedHeight.get(slot) == height;
+	}
+
+	/// Records where a slot was placed and that it shows.
+	public void notePlaced(int slot, double top, double width, double height) {
+		self.requireSlot(slot);
+		self._placedTop.set(slot, top);
+		self._placedWidth.set(slot, width);
+		self._placedHeight.set(slot, height);
+		self._shown.set(slot, true);
+	}
+
+	/// Whether a slot shows.
+	public bool isShown(int slot) {
+		self.requireSlot(slot);
+		return self._shown.get(slot);
+	}
+
+	/// Records that a slot was hidden.
+	public void noteHidden(int slot) {
+		self.requireSlot(slot);
+		self._shown.set(slot, false);
+	}
+
+	/// Where row `row` is after the row at `from` moved to `to`.
+	///
+	/// @param row a row's index before the move
+	/// @param from where the moved row was
+	/// @param to where it went
+	/// @returns the row's index after the move
+	class int movedIndex(int row, int from, int to) {
+		if (row == from) { return to; }
+		if (from < to && row > from && row <= to) { return row - 1; }
+		if (from > to && row >= to && row < from) { return row + 1; }
+		return row;
+	}
+
+	/// Unbinds every bound slot.
+	public void unbindAll() {
+		for (int slot = 0; slot < self._views.length; slot++) { self.unbind(slot); }
+	}
+
+	/// Unbinds every slot and closes its view; the slots are gone after.
+	/// Views still attached to a parent are the backend's to detach first.
+	///
+	/// @returns whether every view closed
+	public CallbackCancellation closeViews() {
+		self.unbindAll();
+		var state = CALLBACK_CANCELLATION_COMPLETE;
+		for view in self._views {
+			var closed = view.close();
+			if (closed != CALLBACK_CANCELLATION_COMPLETE) { state = closed; }
+		}
+		self._views.clear();
+		self._kinds.clear();
+		self._boundRows.clear();
+		self._keys.clear();
+		self._nextFree.clear();
+		self._placedTop.clear();
+		self._placedWidth.clear();
+		self._placedHeight.clear();
+		self._shown.clear();
+		for (int kind = 0; kind < self._freeHeads.length; kind++) {
+			self._freeHeads.set(kind, -1);
+			self._ofKind.set(kind, 0);
+		}
+		return state;
+	}
+}

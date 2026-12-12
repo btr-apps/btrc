@@ -73,6 +73,7 @@ BTRC_SHIM_FAMILY_CHECKER(ShimDialogFamily, BTRC_SHIM_DIALOG)
 BTRC_SHIM_FAMILY_CHECKER(ShimTabsFamily, BTRC_SHIM_TABS)
 BTRC_SHIM_FAMILY_CHECKER(ShimBackdropFamily, BTRC_SHIM_BACKDROP)
 BTRC_SHIM_FAMILY_CHECKER(ShimAccessibilityHooksFamily, BTRC_SHIM_ACCESSIBILITY_HOOKS)
+BTRC_SHIM_FAMILY_CHECKER(ShimListFamily, BTRC_SHIM_LIST)
 
 static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
 	if (toolkit->size < BTRC_SHIM_TOOLKIT_FIRST_SIZE) { return fail("the %s table is older than this program's ABI%s", name, ""); }
@@ -95,6 +96,7 @@ static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
 	if (toolkit->tabs != NULL && !checkShimTabsFamily(toolkit->tabs, "tabs")) { return false; }
 	if (toolkit->backdrop != NULL && !checkShimBackdropFamily(toolkit->backdrop, "backdrop")) { return false; }
 	if (toolkit->accessibilityHooks != NULL && !checkShimAccessibilityHooksFamily(toolkit->accessibilityHooks, "accessibilityHooks")) { return false; }
+	if (toolkit->list != NULL && !checkShimListFamily(toolkit->list, "list")) { return false; }
 	/* The composite views place controls in hosts. */
 	if ((toolkit->split != NULL || toolkit->popover != NULL || toolkit->dialog != NULL || toolkit->tabs != NULL) && toolkit->host == NULL) { return fail("the %s table has views with hosts but no host family%s", name, ""); }
 	return true;
@@ -296,6 +298,7 @@ bool btrcShimToolkitHas(const char* family) {
 	if (strcmp(family, "tabs") == 0) { return chosen->tabs != NULL; }
 	if (strcmp(family, "backdrop") == 0) { return chosen->backdrop != NULL; }
 	if (strcmp(family, "accessibilityHooks") == 0) { return chosen->accessibilityHooks != NULL; }
+	if (strcmp(family, "list") == 0) { return chosen->list != NULL; }
 	return false;
 }
 
@@ -607,8 +610,9 @@ long long btrcShimAccessibilityPlatformKeyAt(BtrcShimWindow* window, BtrcShimAcc
 }
 #undef USE_HOOKS
 
-/* The composite view families (ShimViews.h): without one, its creators
- * answer null, its queries zero or false, and its setters do nothing. */
+/* The composite view families and the list (ShimViews.h): without one, its
+ * creators answer null, its queries zero or false, and its setters do
+ * nothing. */
 #define BTRC_SHIM_OPTIONAL(Type, field, type, function, member, parameters, arguments) \
 	type function parameters { \
 		const BtrcShim##Type##Family* present = btrcShimActive()->field; \
@@ -640,6 +644,9 @@ BTRC_SHIM_DIALOG(BTRC_SHIM_FORWARD_DIALOG, BTRC_SHIM_FORWARD_DIALOG_VOID)
 #define BTRC_SHIM_FORWARD_TABS(type, function, member, parameters, arguments) BTRC_SHIM_OPTIONAL(Tabs, tabs, type, function, member, parameters, arguments)
 #define BTRC_SHIM_FORWARD_TABS_VOID(function, member, parameters, arguments) BTRC_SHIM_OPTIONAL_VOID(Tabs, tabs, function, member, parameters, arguments)
 BTRC_SHIM_TABS(BTRC_SHIM_FORWARD_TABS, BTRC_SHIM_FORWARD_TABS_VOID)
+#define BTRC_SHIM_FORWARD_LIST(type, function, member, parameters, arguments) BTRC_SHIM_OPTIONAL(List, list, type, function, member, parameters, arguments)
+#define BTRC_SHIM_FORWARD_LIST_VOID(function, member, parameters, arguments) BTRC_SHIM_OPTIONAL_VOID(List, list, function, member, parameters, arguments)
+BTRC_SHIM_LIST(BTRC_SHIM_FORWARD_LIST, BTRC_SHIM_FORWARD_LIST_VOID)
 
 bool btrcShimWindowSetBackdrop(BtrcShimWindow* window, int kind) {
 	const BtrcShimBackdropFamily* family = btrcShimActive()->backdrop;

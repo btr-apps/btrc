@@ -1,0 +1,18 @@
+import Library.UI.Native.ApplicationSlot;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.RecycledSlots;
+import Library.UI.Native.Shim.ShimApplication;
+import Library.UI.Native.Shim.ShimRecycledList;
+
+/* The toolkit's recycling list where it has the shim's `list` family
+ * (UIKit's UICollectionView); elsewhere the first-party ring. */
+class RecycledListProvider {
+	class IRecycledListBackend? platformBackend(IRecycledRows rows) {
+		if (!ShimRecycledList.available()) { return null; }
+		var application = (IShimApplication?)GUIApplicationSlot.require();
+		if (application == null) { throw "Recycled lists require an active GUI application"; }
+		var list = ShimRecycledList(rows, application.context());
+		application.adopt(list.root());
+		return list;
+	}
+}

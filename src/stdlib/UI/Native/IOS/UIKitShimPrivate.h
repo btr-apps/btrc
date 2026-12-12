@@ -22,7 +22,9 @@ enum {
 	BTRC_UIKIT_SCROLLBAR,
 	BTRC_UIKIT_WEB,
 	/* A system material (UIKitMaterial.m): placed beneath the drawn frame. */
-	BTRC_UIKIT_MATERIAL
+	BTRC_UIKIT_MATERIAL,
+	/* A recycling list (UIKitList.m) whose cells hold other controls. */
+	BTRC_UIKIT_LIST
 };
 
 @class BtrcUIKitWindow;
@@ -159,6 +161,9 @@ void btrcUIKitPushControl(BtrcUIKitControl* control, unsigned int type, int data
 /* For a kind of control that has a source file of its own (UIKitWeb.m): a
  * control around a view, which the control then owns. */
 BtrcShimControl* btrcUIKitControlAdopt(int kind, unsigned int identifier, UIView* view);
+/* A list control is being destroyed (UIKitList.m), on the main thread: it
+ * stops asking for rows and lets its cells' controls go. */
+void btrcUIKitListForget(UIView* view);
 
 /* What the window's own event observation asks of the controls
  * (UIKitControls.m), on the main thread. Each returns YES when the key was
