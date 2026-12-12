@@ -655,6 +655,8 @@ class GpuFunctionBuilder:
                     return self.per_component(node.type, operands, self.correctly_rounded_root, line)
                 if node.text == "exp":
                     return self.per_component(node.type, operands, self.precise_exponential, line)
+                if node.text == "log":
+                    return self.per_component(node.type, operands, self.precise_logarithm, line)
             return self.emit(IRGpuOp.BUILTIN, node.type, operands, text=node.text, line=line)
         if op == "context":
             return self.context(node)
@@ -889,6 +891,56 @@ class GpuFunctionBuilder:
         subnormal = self.emit(IRGpuOp.SHR, word, [rounded, shift])
         finite = self.emit(IRGpuOp.SELECT, word, [tiny, subnormal, normal])
         return self.emit(IRGpuOp.SELECT, word, [overflow, self.integer(word, 0x7F800000), finite])
+
+    def precise_logarithm(self, x: int, line: int) -> int:
+        """Write x = 2^n (1 + f), with |f| <= 1/3, and keep the linear term exact."""
+        single, word, signed, boolean = GpuType.FLOAT, GpuType.UINT, GpuType.INT, GpuType.BOOL
+
+        def real(value: float) -> int:
+            return self.constant(single, GpuLiterals.float_text(value))
+
+        def op(code: IRGpuOp, gpu_type: GpuType, *operands: int) -> int:
+            return self.emit(code, gpu_type, list(operands), line=line)
+
+        bits = op(IRGpuOp.BITCAST, word, x)
+        magnitude = op(IRGpuOp.BIT_AND, word, bits, self.integer(word, 0x7FFFFFFF))
+        tiny = op(IRGpuOp.LT, boolean, magnitude, self.integer(word, 0x800000))
+        # A subnormal is an integer times 2^-149. Convert that integer
+        # exactly, even on devices that flush subnormal float operands.
+        mask = self.integer(word, 0x7FFFFF)
+        fraction = op(IRGpuOp.BIT_AND, word, magnitude, mask)
+        scaled = op(IRGpuOp.BITCAST, word, op(IRGpuOp.CONVERT, single, fraction))
+        normal = op(IRGpuOp.SELECT, word, tiny, scaled, magnitude)
+        bias = op(IRGpuOp.SELECT, signed, tiny, self.integer(signed, 276), self.integer(signed, 127))
+        field = op(IRGpuOp.SHR, word, normal, self.integer(word, 23))
+        exponent = op(IRGpuOp.SUB, signed, op(IRGpuOp.BITCAST, signed, field), bias)
+        # Halve the significand at the first f32 above 4/3.
+        tail = op(IRGpuOp.BIT_AND, word, normal, mask)
+        halve = op(IRGpuOp.GE, boolean, tail, self.integer(word, 0x2AAAAB))
+        increment = op(IRGpuOp.SELECT, signed, halve, self.integer(signed, 1), self.integer(signed, 0))
+        n = op(IRGpuOp.CONVERT, single, op(IRGpuOp.ADD, signed, exponent, increment))
+        unit = op(IRGpuOp.SELECT, word, halve, self.integer(word, 0x3F000000), self.integer(word, 0x3F800000))
+        mantissa = op(IRGpuOp.BITCAST, single, op(IRGpuOp.BIT_OR, word, tail, unit))
+        f = op(IRGpuOp.SUB, single, mantissa, real(1.0))
+        # log(1+f) = f - f^2 (1/2 - f (1/3 - ...)). Add the low part of
+        # n ln(2) to the correction before rounding the linear term.
+        polynomial = real(1.0 / 17.0)
+        for divisor in range(16, 1, -1):
+            product = op(IRGpuOp.MUL, single, polynomial, f)
+            polynomial = op(IRGpuOp.SUB, single, real(1.0 / divisor), product)
+        correction = op(IRGpuOp.MUL, single, op(IRGpuOp.MUL, single, f, f), polynomial)
+        low = op(IRGpuOp.MUL, single, n, real(1.4286068203094172e-6))
+        reduced = op(IRGpuOp.ADD, single, f, op(IRGpuOp.SUB, single, low, correction))
+        high = op(IRGpuOp.MUL, single, n, real(0.693145751953125))
+        result = op(IRGpuOp.BITCAST, word, op(IRGpuOp.ADD, single, high, reduced))
+        infinity = self.integer(word, 0x7F800000)
+        positive_infinity = op(IRGpuOp.EQ, boolean, bits, infinity)
+        result = op(IRGpuOp.SELECT, word, positive_infinity, infinity, result)
+        invalid = op(IRGpuOp.GT, boolean, bits, infinity)
+        result = op(IRGpuOp.SELECT, word, invalid, self.integer(word, 0x7FC00000), result)
+        zero = op(IRGpuOp.EQ, boolean, magnitude, self.integer(word, 0))
+        result = op(IRGpuOp.SELECT, word, zero, self.integer(word, 0xFF800000), result)
+        return op(IRGpuOp.BITCAST, single, result)
 
     def correctly_rounded_quotient(self, a: int, b: int, line: int) -> int:
         """``a / b`` in f32, correctly rounded.

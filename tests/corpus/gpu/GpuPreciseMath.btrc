@@ -21,6 +21,13 @@ float ratio(float a, float b) { return a / b; }
 	outputBits[2 * i + 1] = floatBitsToUint(pair.y);
 }
 
+@gpu(compute, math = precise) void logarithm(ElementIndex element, ReadBuffer<uint> inputBits, ReadWriteBuffer<uint> outputBits) {
+	int i = 2 * element.index;
+	Float2 pair = log(Float2(uintBitsToFloat(inputBits[i]), uintBitsToFloat(inputBits[i + 1])));
+	outputBits[i] = floatBitsToUint(pair.x);
+	outputBits[i + 1] = floatBitsToUint(pair.y);
+}
+
 struct SpecialValues {
 	Float2 arithmetic;
 	uint quotient;
@@ -92,8 +99,27 @@ int main() {
 	var special = new GPUBuffer<SpecialValues>(device, cases.length);
 	const int steps = 6401;
 	var exponentials = new GPUBuffer<uint>(device, 2 * steps);
+	// Both zeros, negative inputs, NaNs, neighbors of one and the sums
+	// from two rows whose cross-entropy losses differed on Vulkan.
+	Vector<uint> logInputs = [0u, 0x80000000u, 0xBF800000u, 0x80000001u, 0x7F800000u, 0xFF800000u, 0x7F800001u, 0xFFC00000u, 1u, 0x3F7FFFFFu, 0x3F800000u, 0x3F800001u, 0x3F88269Fu, 0x40853F5Cu];
+	// Include both sides of the range reduction boundary in each binade.
+	for (uint field = 0u; field < 255u; field++) {
+		uint head = field << 23;
+		logInputs.push(head);
+		logInputs.push(head | 0x2AAAAAu);
+		logInputs.push(head | 0x2AAAABu);
+		logInputs.push(head | 0x7FFFFFu);
+		for (int i = 0; i < 16; i++) {
+			state = state * 1664525u + 1013904223u;
+			logInputs.push(head | (state >> 9));
+		}
+	}
+	var arguments = new GPUBuffer<uint>(device, logInputs.length);
+	for (int i = 0; i < logInputs.length; i++) { arguments.set(i, logInputs.get(i)); }
+	var logarithms = new GPUBuffer<uint>(device, logInputs.length);
 	var batch = GPUCommandBatch.begin(device);
 	batch.dispatch(exponential, steps, exponentials);
+	batch.dispatch(logarithm, logInputs.length / 2, arguments, logarithms);
 	batch.dispatch(precise, count, numerators, denominators, results);
 	batch.dispatch(preciseSpecial, cases.length, inputs, copied, special);
 	batch.submitAndWait();
@@ -113,6 +139,24 @@ int main() {
 	var copies = copied.toArray();
 	var values = special.toArray();
 	const uint quiet = 0x7FC00000u;
+	var logs = logarithms.toArray();
+	for (int i = 0; i < logInputs.length; i++) {
+		uint raw = logInputs.get(i);
+		uint expected = quiet;
+		uint tolerance = 0u;
+		if ((raw & 0x7FFFFFFFu) == 0u) { expected = 0xFF800000u; }
+		else if (raw == 0x7F800000u) { expected = raw; }
+		else if (raw < 0x7F800000u) {
+			expected = Float.toBits((float)Math.logDouble((double)Float.fromBits(raw)));
+			if (raw != 0x3F800000u) { tolerance = 1u; }
+		}
+		uint got = logs.get(i);
+		uint distance = got > expected ? got - expected : expected - got;
+		if (distance > tolerance) {
+			if (wrong < 10) { print(f"log input {raw}: got {got}, expected {expected}"); }
+			wrong++;
+		}
+	}
 	for (int i = 0; i < cases.length; i++) {
 		uint raw = cases.get(i);
 		uint magnitude = raw & 0x7FFFFFFFu;

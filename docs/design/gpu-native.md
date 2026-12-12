@@ -508,6 +508,17 @@ arithmetic. This fixes the operation order across vendors. It does not
 guarantee correct rounding of the polynomial approximation. Fast entries
 keep the native exponential.
 
+Precise `log` writes each positive finite f32 input as `2^n (1 + f)` with
+`|f| <= 1/3`. Stage 4 evaluates the degree-17 Taylor polynomial for
+`log(1 + f)` and adds `n ln(2)` in two parts. The low part joins the
+quadratic and higher terms before the addition of `f`. This preserves
+precision for inputs near one. A subnormal input supplies its integer
+significand and an exponent adjustment of -149. Both zeros give negative
+infinity. Positive infinity keeps its bits. Negative inputs and NaNs give
+`0x7FC00000`. The corpus checks finite results against a double-precision
+reference rounded to f32 with a limit of one ulp. Fast entries keep the
+native logarithm.
+
 ### 2.9 GPU compilation of a function body
 
 The **GPU call graph** of an entry is the entry plus every function reachable
@@ -1107,7 +1118,7 @@ differ between backends.
 | Format-less `WriteTexture2D` | rejected | native | image format `Unknown`; capability `StorageImageWriteWithoutFormat` | no payload | typed UAV declared with the sample type; D supplies the view format |
 | Floating-point contraction and fast math (must be off, so `a * b + c` is two rounded operations everywhere and only `fma` fuses) | native: WGSL does not contract | D compiles the library with fast math disabled (`MTLCompileOptions.mathMode = MTLMathModeSafe`, or `fastMathEnabled = NO` before macOS 15); `--gpu-metallib` passes `-fno-fast-math` | E decorates every floating-point arithmetic result `NoContraction` | E never emits `fma` for separate multiply and add | E sets the `precise` mask on every float `add`, `mul`, `div` |
 | Integer `/` and `%` (2.9 has already made the divisor nonzero) | native | native, except that E passes a 32-bit constant numerator through `simd_broadcast_first`: Metal on Apple silicon miscompiled `0xffffffffu / b` beside other divisions by `b` in compute, vertex and fragment functions (858993471 for b = 5; `tests/corpus/gpu/GpuSignedDivision.btrc`). A uniform zero would also do, but render entries have none | signed: E divides magnitudes with `OpUDiv`/`OpUMod`, the sign applied with `OpSelect`; never `OpSDiv` or `OpSRem`, which NVIDIA's Vulkan driver gets wrong for negative operands (`-1 % 1872873764` gave 549219767; `tests/corpus/gpu/GpuSignedDivision.btrc`) | native | E: magnitudes with `udiv`, the sign fixed after |
-| Float `/`, `sqrt` and `exp` in a `math = precise` entry (2.8) | none: Stage 4 has already expanded them | none | none | none | none |
+| Float `/`, `sqrt`, `exp` and `log` in a `math = precise` entry (2.8) | none: Stage 4 has already expanded them | none | none | none | none |
 | Language version | WGSL as accepted by `naga` 29 | MSL 3.0; 3.1 when the entry needs `BFLOAT16` | SPIR-V 1.5 for Vulkan 1.2 | PTX ISA 7.0, 64-bit addresses, target `sm_60` | DXBC shader model 5.0 (docs/design/gpu-d3d12.md) |
 
 The `bf16` conversions and the reserved-word list are data in `gpu.toml`, so

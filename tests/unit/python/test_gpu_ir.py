@@ -167,17 +167,19 @@ def test_precise_nan_stores_only_canonicalize_buffer_floats():
 
 
 @pytest.mark.parametrize("mode", ["precise", "fast"])
-def test_only_precise_exponential_replaces_the_native_builtin(mode):
+@pytest.mark.parametrize("builtin", ["exp", "log"])
+def test_precise_math_replaces_the_native_builtin(mode, builtin):
     source = (
-        "Float2 powers(Float2 x) { return exp(x); }\n"
+        f"Float2 apply(Float2 x) {{ return {builtin}(x); }}\n"
         f"@gpu(compute, math = {mode}) void transform(ElementIndex e, ReadWriteBuffer<Float2> v) {{"
-        " v[e.index] = powers(v[e.index]); }\n"
+        " v[e.index] = apply(v[e.index]); }\n"
         "int main() { return 0; }\n"
     )
     result = Compiler().compile(
-        source, "exponential.btrc", CompilerOptions(output=CompilerOutput.GPU_IR, dce=False, use_cache=False)
+        source, "precise.btrc", CompilerOptions(output=CompilerOutput.GPU_IR, dce=False, use_cache=False)
     )
     assert result.successful, result.diagnostics
     dump = "\n".join(result.gpu_ir_dump_lines())
-    assert dump.count('"exp"') == (0 if mode == "precise" else 1)
-    assert dump.count('"floor"') == (2 if mode == "precise" else 0)
+    assert dump.count(f'"{builtin}"') == (0 if mode == "precise" else 1)
+    assert dump.count('"floor"') == (2 if mode == "precise" and builtin == "exp" else 0)
+    assert dump.count(f"{0x2AAAAB}u") == (2 if mode == "precise" and builtin == "log" else 0)

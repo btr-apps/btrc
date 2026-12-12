@@ -689,7 +689,7 @@ class GpuFunctionBuilder {
 		}
 		if (op == "builtin") {
 			Vector<int> operands = self.values(node);
-			if (self.precise && GpuFunctionBuilder.isSingle(node.type) && (node.text == "sqrt" || node.text == "exp")) { return self.perComponent(node.type, operands, node.text, line); }
+			if (self.precise && GpuFunctionBuilder.isSingle(node.type) && (node.text == "sqrt" || node.text == "exp" || node.text == "log")) { return self.perComponent(node.type, operands, node.text, line); }
 			return self.emit(IRGPU_OP_BUILTIN, node.type, operands, -1, node.text, line);
 		}
 		if (op == "context") { return self.context(node); }
@@ -891,6 +891,7 @@ class GpuFunctionBuilder {
 	private int preciseScalar(Vector<int> operands, string op, int line) {
 		if (op == "div") { return self.correctlyRoundedQuotient(operands.get(0), operands.get(1), line); }
 		if (op == "exp") { return self.preciseExponential(operands.get(0), line); }
+		if (op == "log") { return self.preciseLogarithm(operands.get(0), line); }
 		return self.correctlyRoundedRoot(operands.get(0), line);
 	}
 
@@ -972,6 +973,78 @@ class GpuFunctionBuilder {
 		int finite = self.emitOp(IRGPU_OP_SELECT, wordType, [tiny, subnormal, normal]);
 		int infinity = self.integer(wordType, 0x7F800000LL);
 		return self.emitOp(IRGPU_OP_SELECT, wordType, [overflow, infinity, finite]);
+	}
+
+	/* Write x = 2^n (1 + f), with |f| <= 1/3, and keep the linear term exact. */
+	private int preciseLogarithm(int x, int line) {
+		GpuType single = GpuType.floatType();
+		GpuType wordType = GpuType.uintType();
+		GpuType signedType = GpuType.intType();
+		GpuType truthType = GpuType.boolType();
+		int bits = self.emitLine(IRGPU_OP_BITCAST, wordType, [x], line);
+		int magnitudeMask = self.integer(wordType, 0x7FFFFFFFLL);
+		int magnitude = self.emitLine(IRGPU_OP_BIT_AND, wordType, [bits, magnitudeMask], line);
+		int minimumNormal = self.integer(wordType, 0x800000LL);
+		int tiny = self.emitLine(IRGPU_OP_LT, truthType, [magnitude, minimumNormal], line);
+		/* A subnormal is an integer times 2^-149. Convert that integer
+		 * exactly, even on devices that flush subnormal float operands. */
+		int mask = self.integer(wordType, 0x7FFFFFLL);
+		int fraction = self.emitLine(IRGPU_OP_BIT_AND, wordType, [magnitude, mask], line);
+		int significand = self.emitLine(IRGPU_OP_CONVERT, single, [fraction], line);
+		int scaled = self.emitLine(IRGPU_OP_BITCAST, wordType, [significand], line);
+		int normal = self.emitLine(IRGPU_OP_SELECT, wordType, [tiny, scaled, magnitude], line);
+		int subnormalBias = self.integer(signedType, 276LL);
+		int normalBias = self.integer(signedType, 127LL);
+		int bias = self.emitLine(IRGPU_OP_SELECT, signedType, [tiny, subnormalBias, normalBias], line);
+		int position = self.integer(wordType, 23LL);
+		int field = self.emitLine(IRGPU_OP_SHR, wordType, [normal, position], line);
+		int biased = self.emitLine(IRGPU_OP_BITCAST, signedType, [field], line);
+		int exponent = self.emitLine(IRGPU_OP_SUB, signedType, [biased, bias], line);
+		/* Halve the significand at the first f32 above 4/3. */
+		int tail = self.emitLine(IRGPU_OP_BIT_AND, wordType, [normal, mask], line);
+		int threshold = self.integer(wordType, 0x2AAAABLL);
+		int halve = self.emitLine(IRGPU_OP_GE, truthType, [tail, threshold], line);
+		int one = self.integer(signedType, 1LL);
+		int zero = self.integer(signedType, 0LL);
+		int increment = self.emitLine(IRGPU_OP_SELECT, signedType, [halve, one, zero], line);
+		int adjusted = self.emitLine(IRGPU_OP_ADD, signedType, [exponent, increment], line);
+		int n = self.emitLine(IRGPU_OP_CONVERT, single, [adjusted], line);
+		int halfBits = self.integer(wordType, 0x3F000000LL);
+		int unitBits = self.integer(wordType, 0x3F800000LL);
+		int unit = self.emitLine(IRGPU_OP_SELECT, wordType, [halve, halfBits, unitBits], line);
+		int mantissaBits = self.emitLine(IRGPU_OP_BIT_OR, wordType, [tail, unit], line);
+		int mantissa = self.emitLine(IRGPU_OP_BITCAST, single, [mantissaBits], line);
+		int realOne = self.realConstant(1.0);
+		int f = self.emitLine(IRGPU_OP_SUB, single, [mantissa, realOne], line);
+		/* log(1+f) = f - f^2 (1/2 - f (1/3 - ...)). Add the low part of
+		 * n ln(2) to the correction before rounding the linear term. */
+		int polynomial = self.realConstant(1.0 / 17.0);
+		for (int divisor = 16; divisor >= 2; divisor--) {
+			int product = self.emitLine(IRGPU_OP_MUL, single, [polynomial, f], line);
+			int coefficient = self.realConstant(1.0 / (double)divisor);
+			polynomial = self.emitLine(IRGPU_OP_SUB, single, [coefficient, product], line);
+		}
+		int squared = self.emitLine(IRGPU_OP_MUL, single, [f, f], line);
+		int correction = self.emitLine(IRGPU_OP_MUL, single, [squared, polynomial], line);
+		int ln2Low = self.realConstant(1.4286068203094172e-6);
+		int low = self.emitLine(IRGPU_OP_MUL, single, [n, ln2Low], line);
+		int residual = self.emitLine(IRGPU_OP_SUB, single, [low, correction], line);
+		int reduced = self.emitLine(IRGPU_OP_ADD, single, [f, residual], line);
+		int ln2High = self.realConstant(0.693145751953125);
+		int high = self.emitLine(IRGPU_OP_MUL, single, [n, ln2High], line);
+		int logarithm = self.emitLine(IRGPU_OP_ADD, single, [high, reduced], line);
+		int result = self.emitLine(IRGPU_OP_BITCAST, wordType, [logarithm], line);
+		int infinity = self.integer(wordType, 0x7F800000LL);
+		int positiveInfinity = self.emitLine(IRGPU_OP_EQ, truthType, [bits, infinity], line);
+		result = self.emitLine(IRGPU_OP_SELECT, wordType, [positiveInfinity, infinity, result], line);
+		int invalid = self.emitLine(IRGPU_OP_GT, truthType, [bits, infinity], line);
+		int quiet = self.integer(wordType, 0x7FC00000LL);
+		result = self.emitLine(IRGPU_OP_SELECT, wordType, [invalid, quiet, result], line);
+		int zeroBits = self.integer(wordType, 0LL);
+		int isZero = self.emitLine(IRGPU_OP_EQ, truthType, [magnitude, zeroBits], line);
+		int negativeInfinity = self.integer(wordType, 0xFF800000LL);
+		result = self.emitLine(IRGPU_OP_SELECT, wordType, [isZero, negativeInfinity, result], line);
+		return self.emitLine(IRGPU_OP_BITCAST, single, [result], line);
 	}
 
 	/* `a / b` in f32, correctly rounded. With A and B the 24-bit
