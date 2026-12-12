@@ -230,6 +230,10 @@ class CommandSession {
 		if (command == null) { return CommandOutcome.rejected(f"{self.name} cannot run"); }
 		var result = command.perform(values, CommandContext(self._source, true));
 		if (result.rejected) { return CommandOutcome.rejected(result.reason); }
+		if (self._previewed) {
+			if (!result.job.isEmpty()) { return CommandOutcome.rejected("preview promotion must finish during perform"); }
+			self._previewed = false;
+		}
 		var edit = result.edit;
 		var snapshots = self._entry.spec.snapshotSource;
 		var before = self._before;
@@ -257,8 +261,13 @@ class CommandSession {
 	/// Ends the interaction at `args` as one history step.
 	///
 	/// @param args the final arguments
+	/// @param promotePreview with a project history and a preview handler,
+	/// keep the live preview in place through `perform`. On success the
+	/// handler must replace the preview and record the edit synchronously.
+	/// On failure the session calls `cancelPreview` to restore the original.
+	/// The default removes the preview before calling `perform`.
 	/// @returns the outcome; a rejection cancels the session
-	public CommandOutcome commit(JSONValue? args) {
+	public CommandOutcome commit(JSONValue? args, bool promotePreview = false) {
 		if (!self.open) { return CommandOutcome.rejected("the session has ended"); }
 		var spec = self._entry.spec;
 		string? problem = spec.validate(args);
@@ -267,7 +276,11 @@ class CommandSession {
 			return CommandOutcome.rejected(problem);
 		}
 		var preview = self._entry.preview;
-		if (preview != null && self._previewed) {
+		if (promotePreview && (!self._commands.delegatesHistory || preview == null)) {
+			self.cancel();
+			return CommandOutcome.rejected("preview promotion requires a project history and a preview handler");
+		}
+		if (preview != null && self._previewed && !promotePreview) {
 			preview.cancelPreview(CommandContext(self._source, true));
 			self._previewed = false;
 		}

@@ -280,6 +280,10 @@ void sessionsAreOneStep() {
 	open.update(args("{\"weight\": 7}"));
 	commands.undo();
 	Expect.isTrue(!open.open && weight.shown == -1.0, "undo during a session cancels it");
+	var unsupported = session(commands);
+	unsupported.update(args("{\"weight\": 2}"));
+	Expect.isTrue(unsupported.commit(args("{\"weight\": 3}"), promotePreview=true).kind == OUTCOME_REJECTED);
+	Expect.isTrue(weight.shown == -1.0 && notes.weight == 1.0 && commands.history.undoCount == 0);
 }
 
 void transactionsAreAtomic() {
@@ -493,6 +497,64 @@ class ProjectHistory implements IDocument, IHistoryAuthority, ICommand {
 	}
 }
 
+class ProjectPreview implements IPreviewCommand {
+	private ProjectHistory _project;
+	public double live = 1.0;
+	public double committed = 1.0;
+	public double atCommit = -1.0;
+	public int restores = 0;
+
+	public ProjectPreview(ProjectHistory project) { self._project = project; }
+
+	public CommandAvailability availability(CommandArguments? args) { return CommandAvailability.enabled(); }
+
+	public void preview(CommandArguments args, CommandContext context) { self.live = args.number("weight"); }
+
+	public void cancelPreview(CommandContext context) { self.live = self.committed; self.restores++; }
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		self.atCommit = self.live;
+		if (self._project.refuse) { return CommandResult.refuse("the target moved"); }
+		if (self._project.fail) { throw "session closed"; }
+		self.committed = args.number("weight");
+		self.live = self.committed;
+		return self._project.perform(args, context);
+	}
+}
+
+void previewPromotion() {
+	var project = ProjectHistory();
+	var commands = Commands(project, project);
+	var preview = ProjectPreview(project);
+	commands.registry.addPreview(CommandSpec.edit("note.weight", "Set Weight").argument(ArgumentSpec.number("weight").atLeast(0.0)), preview);
+	var drag = session(commands);
+	drag.update(args("{\"weight\": 3}"));
+	drag.update(args("{\"weight\": 4}"));
+	Expect.isTrue(project.depth == 1 && commands.revision == 0LL && preview.live == 4.0);
+	Expect.isTrue(drag.commit(args("{\"weight\": 5}"), promotePreview=true).ok());
+	Expect.isTrue(preview.atCommit == 4.0 && preview.live == 5.0 && preview.restores == 0, "commit did not republish the baseline");
+	Expect.isTrue(project.depth == 2 && commands.revision == 1LL && commands.history.undoCount == 0);
+	for attempt in [0, 1, 2, 3] {
+		project.refuse = attempt == 0;
+		project.fail = attempt == 1;
+		var retry = session(commands);
+		retry.update(args("{\"weight\": 7}"));
+		if (attempt == 3) { retry.cancel(); }
+		else {
+			var values = attempt == 2 ? args("{\"weight\": -1}") : args("{\"weight\": 8}");
+			var result = retry.commit(values, promotePreview=true);
+			Expect.isTrue(result.kind == (attempt == 1 ? OUTCOME_FAILED : OUTCOME_REJECTED));
+		}
+		retry.cancel();
+		Expect.isTrue(!retry.open && preview.live == 5.0 && preview.restores == attempt + 1);
+		Expect.isTrue(project.depth == 2 && commands.revision == 1LL);
+	}
+	var normal = session(commands);
+	normal.update(args("{\"weight\": 6}"));
+	Expect.isTrue(normal.commit(args("{\"weight\": 7}")).ok());
+	Expect.isTrue(preview.atCommit == 5.0 && preview.live == 7.0 && preview.restores == 5, "default commit restores first");
+}
+
 void projectHistory() {
 	var project = ProjectHistory();
 	var commands = Commands(project, project);
@@ -554,6 +616,7 @@ int main() {
 	limitsAndJournal();
 	observersComeAndGo();
 	projectHistory();
+	previewPromotion();
 	printf("PASS: commands\n");
 	return 0;
 }
