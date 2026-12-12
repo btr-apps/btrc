@@ -12,6 +12,11 @@
  * offsets. A layout that meets both is copied directly; any other goes
  * through a scratch buffer with aligned rows, filled or drained one row at a
  * time with CopyBufferRegion.
+ *
+ * Nothing here allocates once a frame loop is warm: a retired batch record
+ * goes back to the device with its arrays and arena, a call's bindings and a
+ * pass's views come from that arena, command lists and descriptor pages are
+ * reused, and fence records come from a pool.
  */
 
 typedef enum BdxOp {
@@ -135,8 +140,22 @@ typedef struct BdxCommand {
     } u;
 } BdxCommand;
 
+/* One block of a batch's arena. Blocks stay with the batch record. */
+typedef struct BdxArenaBlock {
+    struct BdxArenaBlock* next;
+    size_t size;
+    size_t used;
+    max_align_t bytes[];
+} BdxArenaBlock;
+
+#define BDX_ARENA_BLOCK (16u * 1024u)
+
 struct BtrcGpuBatch {
     BtrcGpuDevice* device;
+    struct BtrcGpuBatch* nextFree;
+    BdxArenaBlock* arena;
+    BdxArenaBlock* arenaCurrent;
+    uint32_t querySlot; /* BDX_QUERY_SLOTS when the batch has no timestamps */
     BdxCommand* commands;
     uint32_t commandCount;
     uint32_t commandCapacity;
@@ -169,13 +188,61 @@ static void bdx_surface_presented(BtrcGpuSurface* surface);
 
 static BtrcGpuBatch* bdx_batch_begin(BtrcGpuDevice* device, BtrcGpuError* error) {
     bdx_collect(device);
-    BtrcGpuBatch* batch = calloc(1, sizeof *batch);
-    if (batch == NULL) {
-        bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory beginning a batch");
-        return NULL;
+    BtrcGpuBatch* batch = device->freeBatches;
+    if (batch != NULL) {
+        device->freeBatches = batch->nextFree;
+        device->freeBatchCount--;
+        batch->nextFree = NULL;
+    } else {
+        batch = calloc(1, sizeof *batch);
+        if (batch == NULL) {
+            bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory beginning a batch");
+            return NULL;
+        }
     }
     batch->device = device;
+    batch->querySlot = BDX_QUERY_SLOTS;
     return batch;
+}
+
+/* Zeroed memory that lives until the batch retires, from the batch's arena. */
+static void* bdx_batch_allocate(BtrcGpuBatch* batch, size_t size) {
+    const size_t align = sizeof(max_align_t);
+    size = (size > 0 ? size : 1) + align - 1;
+    size -= size % align;
+    BdxArenaBlock* block = batch->arenaCurrent;
+    while (block != NULL && block->size - block->used < size) {
+        block = block->next;
+        if (block != NULL) { block->used = 0; }
+    }
+    if (block == NULL) {
+        size_t capacity = size > BDX_ARENA_BLOCK ? size : BDX_ARENA_BLOCK;
+        block = malloc(sizeof *block + capacity);
+        if (block == NULL) { return NULL; }
+        block->size = capacity;
+        block->used = 0;
+        block->next = NULL;
+        BdxArenaBlock** link = &batch->arena;
+        while (*link != NULL) { link = &(*link)->next; }
+        *link = block;
+    }
+    batch->arenaCurrent = block;
+    unsigned char* bytes = (unsigned char*)block->bytes + block->used;
+    block->used += size;
+    memset(bytes, 0, size);
+    return bytes;
+}
+
+static void bdx_batch_free(BtrcGpuBatch* batch) {
+    while (batch->arena != NULL) {
+        BdxArenaBlock* block = batch->arena;
+        batch->arena = block->next;
+        free(block);
+    }
+    free(batch->commands);
+    free(batch->objects);
+    free(batch->scratch);
+    free(batch);
 }
 
 static BdxCommand* bdx_command(BtrcGpuBatch* batch, uint32_t op, BtrcGpuError* error) {
@@ -293,7 +360,7 @@ static bool bdx_call_record(BtrcGpuBatch* batch, BdxCall* call, BtrcGpuPipeline*
     }
     uint32_t count = arguments != NULL ? arguments->resourceCount : 0u;
     if (count > 0) {
-        call->binds = calloc(count, sizeof *call->binds);
+        call->binds = bdx_batch_allocate(batch, count * sizeof *call->binds);
         if (call->binds == NULL) {
             bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory recording a call");
             return false;
@@ -321,23 +388,6 @@ static bool bdx_call_record(BtrcGpuBatch* batch, BdxCall* call, BtrcGpuPipeline*
     return true;
 }
 
-static void bdx_call_free(BdxCall* call) {
-    free(call->binds);
-    call->binds = NULL;
-}
-
-static void bdx_command_free(BdxCommand* command) {
-    switch (command->op) {
-        case BDX_OP_DISPATCH:
-        case BDX_OP_DISPATCH_INDIRECT: bdx_call_free(&command->u.dispatch.call); break;
-        case BDX_OP_DRAW:
-        case BDX_OP_DRAW_INDEXED:
-        case BDX_OP_DRAW_INDIRECT: bdx_call_free(&command->u.draw.call); break;
-        case BDX_OP_RENDER_BEGIN: free(command->u.pass); break;
-        default: break;
-    }
-}
-
 static bool bdx_batch_dispatch(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t x, uint32_t y, uint32_t z, BtrcGpuError* error) {
     BdxCommand* command = bdx_command(batch, BDX_OP_DISPATCH, error);
     if (command == NULL) { return false; }
@@ -345,7 +395,6 @@ static bool bdx_batch_dispatch(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, c
     command->u.dispatch.y = y;
     command->u.dispatch.z = z;
     if (!bdx_call_record(batch, &command->u.dispatch.call, pipeline, arguments, error)) {
-        bdx_command_free(command);
         bdx_command_drop(batch);
         return false;
     }
@@ -358,7 +407,6 @@ static bool bdx_batch_dispatch_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pi
     command->u.dispatch.indirect = indirect;
     command->u.dispatch.offset = offset;
     if (!bdx_call_record(batch, &command->u.dispatch.call, pipeline, arguments, error) || !bdx_reference(batch, &indirect->object, error)) {
-        bdx_command_free(command);
         bdx_command_drop(batch);
         return false;
     }
@@ -415,7 +463,7 @@ static bool bdx_batch_copy_texture_to_buffer(BtrcGpuBatch* batch, const BtrcGpuT
 }
 
 static bool bdx_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error) {
-    BdxPass* pass = calloc(1, sizeof *pass);
+    BdxPass* pass = bdx_batch_allocate(batch, sizeof *pass);
     if (pass == NULL) {
         bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory beginning a render pass");
         return false;
@@ -424,10 +472,7 @@ static bool bdx_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassD
     bool sized = false;
     for (uint32_t index = 0; index < descriptor->colorCount; index++) {
         const BtrcGpuColorAttachment* color = &descriptor->colors[index];
-        if (!bdx_texture_target(color->texture, color->layer, color->mipLevel, &pass->colors[index], error)) {
-            free(pass);
-            return false;
-        }
+        if (!bdx_texture_target(color->texture, color->layer, color->mipLevel, &pass->colors[index], error)) { return false; }
         if (!sized) {
             pass->width = bdx_mip_extent(color->texture->descriptor.width, color->mipLevel);
             pass->height = bdx_mip_extent(color->texture->descriptor.height, color->mipLevel);
@@ -436,10 +481,7 @@ static bool bdx_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassD
     }
     BtrcGpuTexture* depth = descriptor->depthStencil.texture;
     if (depth != NULL) {
-        if (!bdx_texture_target(depth, 0, 0, &pass->depth, error)) {
-            free(pass);
-            return false;
-        }
+        if (!bdx_texture_target(depth, 0, 0, &pass->depth, error)) { return false; }
         if (!sized) {
             pass->width = depth->descriptor.width;
             pass->height = depth->descriptor.height;
@@ -453,10 +495,7 @@ static bool bdx_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassD
         referenced = bdx_reference(batch, &color->texture->object, error) && bdx_reference(batch, color->resolve != NULL ? &color->resolve->object : NULL, error);
     }
     BdxCommand* command = referenced ? bdx_command(batch, BDX_OP_RENDER_BEGIN, error) : NULL;
-    if (command == NULL) {
-        free(pass);
-        return false;
-    }
+    if (command == NULL) { return false; }
     command->u.pass = pass;
     batch->inPass = true;
     return true;
@@ -517,7 +556,6 @@ static BdxCommand* bdx_draw_record(BtrcGpuBatch* batch, uint32_t op, BtrcGpuPipe
     BdxCommand* command = bdx_command(batch, op, error);
     if (command == NULL) { return NULL; }
     if (!bdx_call_record(batch, &command->u.draw.call, pipeline, arguments, error)) {
-        bdx_command_free(command);
         bdx_command_drop(batch);
         return NULL;
     }
@@ -556,7 +594,6 @@ static bool bdx_batch_draw_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeli
     command->u.draw.stride = stride != 0u ? stride : (indexed ? 20u : 16u);
     command->u.draw.indexed = indexed;
     if (!bdx_reference(batch, &indirect->object, error)) {
-        bdx_command_free(command);
         bdx_command_drop(batch);
         return false;
     }
@@ -1371,10 +1408,13 @@ static BdxCommands* bdx_commands_take(BtrcGpuDevice* device, BtrcGpuError* error
  * the command list go to the device, references are dropped. */
 static void bdx_batch_release(BtrcGpuBatch* batch) {
     BtrcGpuDevice* device = batch->device;
-    for (uint32_t index = 0; index < batch->commandCount; index++) { bdx_command_free(&batch->commands[index]); }
-    free(batch->commands);
+    if (batch->querySlot < BDX_QUERY_SLOTS) {
+        device->queryFree[device->queryFreeCount++] = batch->querySlot;
+        batch->querySlot = BDX_QUERY_SLOTS;
+    }
+    batch->commandCount = 0;
     for (uint32_t index = 0; index < batch->objectCount; index++) { bdx_object_unuse(batch->objects[index]); }
-    free(batch->objects);
+    batch->objectCount = 0;
     while (batch->chunks != NULL) {
         BdxChunk* chunk = batch->chunks;
         batch->chunks = chunk->next;
@@ -1397,13 +1437,85 @@ static void bdx_batch_release(BtrcGpuBatch* batch) {
         }
     }
     for (uint32_t index = 0; index < batch->scratchCount; index++) { ID3D12Resource_Release(batch->scratch[index]); }
-    free(batch->scratch);
+    batch->scratchCount = 0;
     bdx_memory_remove(device, batch->scratchBytes);
+    batch->scratchBytes = 0;
     if (batch->recorded != NULL) {
         batch->recorded->next = device->freeCommands;
         device->freeCommands = batch->recorded;
+        batch->recorded = NULL;
     }
-    free(batch);
+    for (BdxArenaBlock* block = batch->arena; block != NULL; block = block->next) { block->used = 0; }
+    batch->arenaCurrent = batch->arena;
+    batch->next = NULL;
+    batch->value = 0;
+    batch->execRecord = NULL;
+    batch->inPass = false;
+    if (device->freeBatchCount >= BDX_RECORD_POOL) {
+        bdx_batch_free(batch);
+        return;
+    }
+    batch->nextFree = device->freeBatches;
+    device->freeBatches = batch;
+    device->freeBatchCount++;
+}
+
+/* Frees the device's record pools and saved-state scratch. */
+static void bdx_records_free(BtrcGpuDevice* device) {
+    while (device->freeBatches != NULL) {
+        BtrcGpuBatch* batch = device->freeBatches;
+        device->freeBatches = batch->nextFree;
+        bdx_batch_free(batch);
+    }
+    device->freeBatchCount = 0;
+    while (device->freeFences != NULL) {
+        BtrcGpuFence* fence = device->freeFences;
+        device->freeFences = fence->nextFree;
+        free(fence);
+    }
+    device->freeFenceCount = 0;
+    free(device->saved);
+    device->saved = NULL;
+    free(device->savedTracks);
+    device->savedTracks = NULL;
+}
+
+static void bdx_fence_lock(BtrcGpuDevice* device) {
+    while (atomic_flag_test_and_set_explicit(&device->fenceLock, memory_order_acquire)) {}
+}
+
+static void bdx_fence_unlock(BtrcGpuDevice* device) { atomic_flag_clear_explicit(&device->fenceLock, memory_order_release); }
+
+/* A fence record from the device's pool, or a new one. */
+static BtrcGpuFence* bdx_fence_take(BtrcGpuDevice* device) {
+    bdx_fence_lock(device);
+    BtrcGpuFence* fence = device->freeFences;
+    if (fence != NULL) {
+        device->freeFences = fence->nextFree;
+        device->freeFenceCount--;
+    }
+    bdx_fence_unlock(device);
+    if (fence == NULL) { fence = malloc(sizeof *fence); }
+    if (fence == NULL) { return NULL; }
+    memset(fence, 0, sizeof *fence);
+    fence->device = device;
+    fence->querySlot = BDX_QUERY_SLOTS;
+    return fence;
+}
+
+/* Returns a fence record to the pool. Any thread. */
+static void bdx_fence_give(BtrcGpuFence* fence) {
+    if (fence == NULL) { return; }
+    BtrcGpuDevice* device = fence->device;
+    bdx_fence_lock(device);
+    bool kept = device->freeFenceCount < BDX_RECORD_POOL;
+    if (kept) {
+        fence->nextFree = device->freeFences;
+        device->freeFences = fence;
+        device->freeFenceCount++;
+    }
+    bdx_fence_unlock(device);
+    if (!kept) { free(fence); }
 }
 
 /* Unlinks a submitted batch whose work completed and releases it. */
@@ -1444,54 +1556,64 @@ static void bdx_batch_discard(BtrcGpuBatch* batch) {
 }
 
 /* The texture states an encoding started from, put back when the list it
- * produced is never executed. */
+ * produced is never executed. The records and the states live in device
+ * scratch that grows to the largest batch and is kept. */
 typedef struct BdxSaved {
     BtrcGpuTexture* texture;
-    BdxTrack* tracks;
+    size_t offset; /* into device->savedTracks */
 } BdxSaved;
 
-static void bdx_tracks_free(BdxSaved* saved, uint32_t count) {
-    for (uint32_t index = 0; index < count; index++) { free(saved[index].tracks); }
-    free(saved);
-}
-
-static bool bdx_tracks_save(BtrcGpuBatch* batch, BdxSaved** saved, uint32_t* count, BtrcGpuError* error) {
-    *saved = NULL;
+static bool bdx_tracks_save(BtrcGpuBatch* batch, uint32_t* count, BtrcGpuError* error) {
+    BtrcGpuDevice* device = batch->device;
     *count = 0;
     uint32_t textures = 0;
-    for (uint32_t index = 0; index < batch->objectCount; index++) { textures += batch->objects[index]->kind == BDX_KIND_TEXTURE ? 1u : 0u; }
-    if (textures == 0) { return true; }
-    BdxSaved* records = calloc(textures, sizeof *records);
-    if (records == NULL) {
-        bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory submitting a batch");
-        return false;
+    size_t total = 0;
+    for (uint32_t index = 0; index < batch->objectCount; index++) {
+        if (batch->objects[index]->kind != BDX_KIND_TEXTURE) { continue; }
+        const BtrcGpuTexture* texture = (const BtrcGpuTexture*)(const void*)batch->objects[index];
+        textures++;
+        total += (size_t)texture->mips * texture->layers * sizeof *texture->tracks;
     }
+    if (textures == 0) { return true; }
+    if (textures > device->savedCapacity) {
+        BdxSaved* grown = realloc(device->saved, textures * sizeof *grown);
+        if (grown == NULL) {
+            bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory submitting a batch");
+            return false;
+        }
+        device->saved = grown;
+        device->savedCapacity = textures;
+    }
+    if (total > device->savedTrackCapacity) {
+        unsigned char* grown = realloc(device->savedTracks, total);
+        if (grown == NULL) {
+            bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory submitting a batch");
+            return false;
+        }
+        device->savedTracks = grown;
+        device->savedTrackCapacity = total;
+    }
+    size_t offset = 0;
     uint32_t filled = 0;
     for (uint32_t index = 0; index < batch->objectCount; index++) {
         if (batch->objects[index]->kind != BDX_KIND_TEXTURE) { continue; }
         BtrcGpuTexture* texture = (BtrcGpuTexture*)(void*)batch->objects[index];
         size_t bytes = (size_t)texture->mips * texture->layers * sizeof *texture->tracks;
-        records[filled].texture = texture;
-        records[filled].tracks = malloc(bytes);
-        if (records[filled].tracks == NULL) {
-            bdx_tracks_free(records, filled);
-            bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory submitting a batch");
-            return false;
-        }
-        memcpy(records[filled].tracks, texture->tracks, bytes);
+        device->saved[filled].texture = texture;
+        device->saved[filled].offset = offset;
+        memcpy(device->savedTracks + offset, texture->tracks, bytes);
+        offset += bytes;
         filled++;
     }
-    *saved = records;
     *count = filled;
     return true;
 }
 
-static void bdx_tracks_restore(BdxSaved* saved, uint32_t count) {
+static void bdx_tracks_restore(BtrcGpuDevice* device, uint32_t count) {
     for (uint32_t index = 0; index < count; index++) {
-        BtrcGpuTexture* texture = saved[index].texture;
-        memcpy(texture->tracks, saved[index].tracks, (size_t)texture->mips * texture->layers * sizeof *texture->tracks);
+        BtrcGpuTexture* texture = device->saved[index].texture;
+        memcpy(texture->tracks, device->savedTracks + device->saved[index].offset, (size_t)texture->mips * texture->layers * sizeof *texture->tracks);
     }
-    bdx_tracks_free(saved, count);
 }
 
 static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) {
@@ -1502,7 +1624,7 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         bdx_batch_release(batch);
         return NULL;
     }
-    BtrcGpuFence* fence = calloc(1, sizeof *fence);
+    BtrcGpuFence* fence = bdx_fence_take(device);
     if (fence == NULL) {
         bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory submitting a batch");
         bdx_batch_release(batch);
@@ -1510,14 +1632,13 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
     }
     batch->recorded = bdx_commands_take(device, error);
     if (batch->recorded == NULL) {
-        free(fence);
+        bdx_fence_give(fence);
         bdx_batch_release(batch);
         return NULL;
     }
-    BdxSaved* saved = NULL;
     uint32_t savedCount = 0;
-    if (!bdx_tracks_save(batch, &saved, &savedCount, error)) {
-        free(fence);
+    if (!bdx_tracks_save(batch, &savedCount, error)) {
+        bdx_fence_give(fence);
         bdx_batch_release(batch);
         return NULL;
     }
@@ -1527,16 +1648,28 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
     encoder.device = device;
     encoder.list = batch->recorded->list;
     encoder.encoding = ++device->encodings;
+    /* The batch's GPU time: a timestamp before its first command and one
+     * after its last, resolved into the readback buffer. */
+    uint32_t slot = BDX_QUERY_SLOTS;
+    if (device->queryFreeCount > 0) {
+        slot = device->queryFree[--device->queryFreeCount];
+        batch->querySlot = slot;
+        atomic_fetch_add_explicit(&device->queryGeneration[slot], 1u, memory_order_acq_rel);
+        ID3D12GraphicsCommandList_EndQuery(encoder.list, device->timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 2u * slot);
+    }
     bool encoded = bdx_encode(&encoder, error);
+    if (slot < BDX_QUERY_SLOTS) {
+        ID3D12GraphicsCommandList_EndQuery(encoder.list, device->timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 2u * slot + 1u);
+        ID3D12GraphicsCommandList_ResolveQueryData(encoder.list, device->timestamps, D3D12_QUERY_TYPE_TIMESTAMP, 2u * slot, 2u, device->timestampReadback, 2u * slot * sizeof(uint64_t));
+    }
     HRESULT result = ID3D12GraphicsCommandList_Close(encoder.list);
     if (!encoded || !bdx_check(device, result, "ID3D12GraphicsCommandList::Close", error)) {
         /* The list never runs: the textures keep the states they had. */
-        bdx_tracks_restore(saved, savedCount);
-        free(fence);
+        bdx_tracks_restore(device, savedCount);
+        bdx_fence_give(fence);
         bdx_batch_release(batch);
         return NULL;
     }
-    bdx_tracks_free(saved, savedCount);
     bool telemetry = btrcGpuTelemetryIsActive();
     uint64_t submitNs = telemetry ? bdx_now_ns() : 0u;
     ID3D12CommandList* lists[1] = {(ID3D12CommandList*)(void*)encoder.list};
@@ -1557,7 +1690,7 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
     }
     device->pendingTail = batch;
     if (!signaled) {
-        free(fence);
+        bdx_fence_give(fence);
         return NULL;
     }
     atomic_store(&device->submitted, value);
@@ -1565,8 +1698,9 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         batch->execRecord = bdx_exec_record_create(submitNs);
         fence->execRecord = batch->execRecord;
     }
-    fence->device = device;
     fence->value = value;
+    fence->querySlot = slot;
+    fence->queryGeneration = slot < BDX_QUERY_SLOTS ? (uint64_t)atomic_load(&device->queryGeneration[slot]) : 0u;
     return fence;
 }
 
@@ -1594,5 +1728,21 @@ static BtrcGpuFenceState bdx_fence_wait(BtrcGpuFence* fence, uint64_t timeoutNan
 static void bdx_fence_destroy(BtrcGpuFence* fence) {
     if (fence == NULL) { return; }
     bdx_exec_record_release(fence->execRecord);
-    free(fence);
+    bdx_fence_give(fence);
+}
+
+/* The GPU time of a finished submission from its timestamps. Never blocks:
+ * false while the work runs, without timestamps, or once a later batch took
+ * the slot. Any thread. */
+static bool bdx_fence_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds) {
+    BtrcGpuDevice* device = fence->device;
+    uint32_t slot = fence->querySlot;
+    uint64_t completed = 0;
+    if (slot >= BDX_QUERY_SLOTS || !bdx_completed(device, &completed) || completed < fence->value) { return false; }
+    if ((uint64_t)atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) != fence->queryGeneration) { return false; }
+    uint64_t start = device->timestampValues[2u * slot];
+    uint64_t end = device->timestampValues[2u * slot + 1u];
+    if ((uint64_t)atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) != fence->queryGeneration) { return false; }
+    *nanoseconds = end >= start ? (uint64_t)((double)(end - start) * device->timestampPeriod) : 0u;
+    return true;
 }

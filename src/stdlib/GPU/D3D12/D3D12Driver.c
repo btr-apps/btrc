@@ -155,6 +155,13 @@ typedef struct BdxMipState {
     ID3D12PipelineState* state;
 } BdxMipState;
 
+/* Batches whose timestamps can be outstanding at once: two queries each. */
+#define BDX_QUERY_SLOTS 256u
+/* Retired batch records and fence records kept for reuse. */
+#define BDX_RECORD_POOL 32u
+
+struct BdxSaved;
+
 struct BtrcGpuDevice {
     IDXGIFactory4* factory;
     IDXGIAdapter1* adapter;
@@ -195,6 +202,28 @@ struct BtrcGpuDevice {
     /* Counts batch encodings; a resource remembers the last one that touched
      * it, which tells the encoder a buffer starts this batch in COMMON. */
     uint64_t encodings;
+    /* Retired batch records with their arrays and arena. Device thread. */
+    struct BtrcGpuBatch* freeBatches;
+    uint32_t freeBatchCount;
+    /* Fence records for reuse; any thread destroys a fence. */
+    atomic_flag fenceLock;
+    struct BtrcGpuFence* freeFences;
+    uint32_t freeFenceCount;
+    /* Texture states saved across an encoding, kept for the next one. */
+    struct BdxSaved* saved;
+    uint32_t savedCapacity;
+    unsigned char* savedTracks;
+    size_t savedTrackCapacity;
+    /* GPU timestamps: slot s owns queries 2s and 2s+1, resolved into the
+     * mapped readback buffer at the end of the batch's list. A slot's
+     * generation changes each time a batch takes it. */
+    ID3D12QueryHeap* timestamps;
+    ID3D12Resource* timestampReadback;
+    const uint64_t* timestampValues;
+    double timestampPeriod; /* nanoseconds per tick */
+    uint32_t queryFree[BDX_QUERY_SLOTS];
+    uint32_t queryFreeCount;
+    atomic_uint_fast64_t queryGeneration[BDX_QUERY_SLOTS];
 };
 
 struct BtrcGpuBuffer {
@@ -303,6 +332,9 @@ struct BtrcGpuFence {
     BtrcGpuDevice* device;
     uint64_t value;
     BdxExecRecord* execRecord;
+    struct BtrcGpuFence* nextFree;
+    uint32_t querySlot; /* BDX_QUERY_SLOTS when the batch has no timestamps */
+    uint64_t queryGeneration;
 };
 
 /* ------------------------------------------------------------------ */
@@ -586,6 +618,8 @@ static uint32_t bdx_max_samples(BtrcGpuDevice* device) {
     return 1u;
 }
 
+static D3D12_RESOURCE_DESC bdx_buffer_desc(uint64_t size, D3D12_RESOURCE_FLAGS flags);
+
 static BtrcGpuDevice* bdx_device_open(const BtrcGpuDeviceDescriptor* descriptor, BtrcGpuError* error) {
     if (!bdx_ready()) {
         bdx_fail(error, BTRC_GPU_UNAVAILABLE, "Direct3D 12: %s", bdx.failure);
@@ -631,6 +665,28 @@ static BtrcGpuDevice* bdx_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         .MaxLOD = D3D12_FLOAT32_MAX,
     };
     ID3D12Device_CreateSampler(device->device, &linear, bdx_heap_cpu(device->defaultSampler));
+
+    /* Timestamps are optional: without them fence_gpu_time reports nothing. */
+    atomic_flag_clear(&device->fenceLock);
+    for (uint32_t slot = 0; slot < BDX_QUERY_SLOTS; slot++) {
+        atomic_init(&device->queryGeneration[slot], 0u);
+        device->queryFree[slot] = BDX_QUERY_SLOTS - 1u - slot;
+    }
+    UINT64 frequency = 0;
+    if (SUCCEEDED(ID3D12CommandQueue_GetTimestampFrequency(device->queue, &frequency)) && frequency > 0) {
+        D3D12_QUERY_HEAP_DESC queries = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = 2u * BDX_QUERY_SLOTS};
+        D3D12_HEAP_PROPERTIES readback = {.Type = D3D12_HEAP_TYPE_READBACK};
+        D3D12_RESOURCE_DESC desc = bdx_buffer_desc(2u * BDX_QUERY_SLOTS * sizeof(uint64_t), D3D12_RESOURCE_FLAG_NONE);
+        void* mapped = NULL;
+        bool made = SUCCEEDED(ID3D12Device_CreateQueryHeap(device->device, &queries, &bdx_IID_ID3D12QueryHeap, (void**)&device->timestamps))
+            && SUCCEEDED(ID3D12Device_CreateCommittedResource(device->device, &readback, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &bdx_IID_ID3D12Resource, (void**)&device->timestampReadback))
+            && SUCCEEDED(ID3D12Resource_Map(device->timestampReadback, 0, NULL, &mapped));
+        if (made) {
+            device->timestampValues = mapped;
+            device->timestampPeriod = 1e9 / (double)frequency;
+            device->queryFreeCount = BDX_QUERY_SLOTS;
+        }
+    }
 
     IDXGIFactory5* factory5 = NULL;
     if (SUCCEEDED(IDXGIFactory4_QueryInterface(device->factory, &bdx_IID_IDXGIFactory5, (void**)&factory5)) && factory5 != NULL) {
@@ -721,6 +777,7 @@ static void bdx_pages_free(BdxPage* page) {
 }
 
 static BtrcGpuFenceState bdx_wait_value(BtrcGpuDevice* device, uint64_t value, uint64_t timeoutNanoseconds, BtrcGpuError* error);
+static void bdx_records_free(BtrcGpuDevice* device);
 
 static void bdx_device_close(BtrcGpuDevice* device) {
     if (device == NULL) { return; }
@@ -743,6 +800,9 @@ static void bdx_device_close(BtrcGpuDevice* device) {
         free(commands);
     }
     if (device->dispatchSignature != NULL) { ID3D12CommandSignature_Release(device->dispatchSignature); }
+    if (device->timestampReadback != NULL) { ID3D12Resource_Release(device->timestampReadback); }
+    if (device->timestamps != NULL) { ID3D12QueryHeap_Release(device->timestamps); }
+    bdx_records_free(device);
     for (uint32_t index = 0; index < device->mipStateCount; index++) { ID3D12PipelineState_Release(device->mipStates[index].state); }
     free(device->mipStates);
     if (device->mipRoot != NULL) { ID3D12RootSignature_Release(device->mipRoot); }
@@ -1788,6 +1848,7 @@ static const BtrcGpuDriver bdx_driver = {
     .blas_gemm = NULL,
     .fused_pipeline_create = NULL,
     .surface_capabilities = bdx_surface_capabilities,
+    .fence_gpu_time = bdx_fence_gpu_time,
 };
 
 /* The Direct3D 12 backend's driver table (docs/design/gpu-d3d12.md). */

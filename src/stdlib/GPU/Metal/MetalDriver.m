@@ -105,12 +105,22 @@ struct BtrcGpuPipeline {
 	MTLWinding winding;
 };
 
+/* Fences are pooled (btrcMetalFenceTake): the lock, the condition and the
+ * completion handler are made once per record, so a submit allocates
+ * nothing of this file's own. The handler captures the record alone and
+ * reads what one submission needs from it. */
 struct BtrcGpuFence {
 	atomic_int references;
 	pthread_mutex_t lock;
 	pthread_cond_t changed;
 	BtrcGpuFenceState state;
 	BtrcGpuError error;
+	void* completion;                 /* held block: the command buffer's completed handler */
+	BtrcGpuDevice* device;            /* of the submission in flight */
+	BtrcGpuSurface* presentedSurface; /* retained while the submission runs, or NULL */
+	uint64_t submitNs;
+	atomic_uint_least64_t gpuNs;      /* GPU time of the finished batch; 0 when unknown */
+	struct BtrcGpuFence* nextFree;
 };
 
 struct BtrcGpuSurface {
@@ -124,6 +134,7 @@ struct BtrcGpuSurface {
 	BtrcGpuTexture frame;
 	BtrcGpuSurfaceConfiguration configuration;
 	bool configured;
+	void* presentedHandler; /* held block counting a presented drawable, made once */
 };
 
 struct BtrcGpuBatch {
@@ -137,7 +148,20 @@ struct BtrcGpuBatch {
 	uint64_t indexOffset;
 	BtrcGpuSurface* presentedSurface; /* retained while batch is uncommitted or executing */
 	void* presentedDrawable;          /* retained id<CAMetalDrawable> until commit/discard */
+	void* passDescriptor;             /* held MTLRenderPassDescriptor, reused by every pass */
+	struct BtrcGpuBatch* nextFree;
 };
+
+/* Batch and fence records come back to these lists instead of being freed,
+ * up to a bound, so steady frames allocate no record. Process-wide: a record
+ * belongs to no device while it is free. */
+#define BTRC_METAL_POOL_LIMIT 32u
+
+static pthread_mutex_t gBtrcMetalPoolLock = PTHREAD_MUTEX_INITIALIZER;
+static BtrcGpuBatch* gBtrcMetalFreeBatches = NULL;
+static uint32_t gBtrcMetalFreeBatchCount = 0u;
+static BtrcGpuFence* gBtrcMetalFreeFences = NULL;
+static uint32_t gBtrcMetalFreeFenceCount = 0u;
 
 /* ------------------------------------------------------------------ */
 /* Object lifetime, errors and time                                    */
@@ -252,6 +276,16 @@ static void btrcMetalDeviceRelease(BtrcGpuDevice* device) {
 
 static void btrcMetalFenceRelease(BtrcGpuFence* fence) {
 	if (atomic_fetch_sub(&fence->references, 1) != 1) { return; }
+	pthread_mutex_lock(&gBtrcMetalPoolLock);
+	if (gBtrcMetalFreeFenceCount < BTRC_METAL_POOL_LIMIT) {
+		fence->nextFree = gBtrcMetalFreeFences;
+		gBtrcMetalFreeFences = fence;
+		gBtrcMetalFreeFenceCount++;
+		fence = NULL;
+	}
+	pthread_mutex_unlock(&gBtrcMetalPoolLock);
+	if (fence == NULL) { return; }
+	btrcMetalUnhold(fence->completion);
 	pthread_cond_destroy(&fence->changed);
 	pthread_mutex_destroy(&fence->lock);
 	free(fence);
@@ -263,6 +297,7 @@ static void btrcMetalSurfaceRelease(BtrcGpuSurface* surface) {
 	if (atomic_fetch_sub(&surface->references, 1) != 1) { return; }
 	@autoreleasepool {
 		btrcMetalSurfaceDiscard(surface);
+		btrcMetalUnhold(surface->presentedHandler);
 		btrcMetalUnhold(surface->layer);
 		btrcMetalDeviceRelease(surface->device);
 		free(surface);
@@ -1083,10 +1118,27 @@ static id<MTLBlitCommandEncoder> btrcMetalBlitEncoder(BtrcGpuBatch* batch) {
 	return BTRC_METAL(id<MTLBlitCommandEncoder>, batch->blit);
 }
 
+/* A cleared batch record, from the free list when it has one. The record
+ * keeps its render pass descriptor across uses. */
+static BtrcGpuBatch* btrcMetalBatchTake(void) {
+	pthread_mutex_lock(&gBtrcMetalPoolLock);
+	BtrcGpuBatch* batch = gBtrcMetalFreeBatches;
+	if (batch != NULL) {
+		gBtrcMetalFreeBatches = batch->nextFree;
+		gBtrcMetalFreeBatchCount--;
+	}
+	pthread_mutex_unlock(&gBtrcMetalPoolLock);
+	if (batch == NULL) { return calloc(1, sizeof *batch); }
+	void* passDescriptor = batch->passDescriptor;
+	memset(batch, 0, sizeof *batch);
+	batch->passDescriptor = passDescriptor;
+	return batch;
+}
+
 static BtrcGpuBatch* btrcMetalBatchBegin(BtrcGpuDevice* device, BtrcGpuError* error) {
 	@autoreleasepool {
 		id<MTLCommandBuffer> commands = [BTRC_METAL(id<MTLCommandQueue>, device->queue) commandBuffer];
-		BtrcGpuBatch* batch = commands == nil ? NULL : calloc(1, sizeof *batch);
+		BtrcGpuBatch* batch = commands == nil ? NULL : btrcMetalBatchTake();
 		if (batch == NULL) {
 			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot create a command buffer");
 			return NULL;
@@ -1100,13 +1152,26 @@ static BtrcGpuBatch* btrcMetalBatchBegin(BtrcGpuDevice* device, BtrcGpuError* er
 
 static void btrcMetalBatchFree(BtrcGpuBatch* batch) {
 	btrcMetalUnhold(batch->presentedDrawable);
+	batch->presentedDrawable = NULL;
 	if (batch->presentedSurface != NULL) {
 		atomic_fetch_sub(&batch->presentedSurface->inFlight, 1);
 		btrcMetalSurfaceRelease(batch->presentedSurface);
 		batch->presentedSurface = NULL;
 	}
 	btrcMetalUnhold(batch->commands);
+	batch->commands = NULL;
 	btrcMetalDeviceRelease(batch->device);
+	batch->device = NULL;
+	pthread_mutex_lock(&gBtrcMetalPoolLock);
+	if (gBtrcMetalFreeBatchCount < BTRC_METAL_POOL_LIMIT) {
+		batch->nextFree = gBtrcMetalFreeBatches;
+		gBtrcMetalFreeBatches = batch;
+		gBtrcMetalFreeBatchCount++;
+		batch = NULL;
+	}
+	pthread_mutex_unlock(&gBtrcMetalPoolLock);
+	if (batch == NULL) { return; }
+	btrcMetalUnhold(batch->passDescriptor);
 	free(batch);
 }
 
@@ -1118,20 +1183,116 @@ static void btrcMetalBatchDiscard(BtrcGpuBatch* batch) {
 	}
 }
 
+/* Runs once per finished command buffer, on a Metal thread. */
+static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> completed) {
+	BtrcGpuDevice* device = fence->device;
+	BtrcGpuSurface* presentedSurface = fence->presentedSurface;
+	uint64_t submitNs = fence->submitNs;
+	bool hadError = completed.status != MTLCommandBufferStatusCompleted;
+	uint64_t gpuNs = 0ull;
+	if (@available(macOS 10.15, iOS 10.3, *)) {
+		double start = (double)completed.GPUStartTime;
+		double end = (double)completed.GPUEndTime;
+		if (end >= start && start > 0.0) { gpuNs = (uint64_t)((end - start) * 1e9); }
+	}
+	/* Prefer the portable C11 bridge when registered so active dual
+	 * bridges (C11 + legacy ObjC BtrcTelemetryMetalBridge) never double-count. */
+	const BtrcGpuTelemetryHooks* c11Tel = btrcGpuTelemetryGet();
+	const BtrcMetalTelemetryHooks* legacyTel = c11Tel == NULL ? btrcMetalActiveTelemetry() : NULL;
+	if (c11Tel != NULL || legacyTel != NULL) {
+		uint64_t allocBytes = (uint64_t)[BTRC_METAL(id<MTLDevice>, device->device) currentAllocatedSize];
+		if (c11Tel != NULL) {
+			uint64_t execNs = gpuNs;
+			if (execNs == 0ull && submitNs != 0ull) {
+				uint64_t nowNs = btrcMetalNow();
+				execNs = nowNs >= submitNs ? (nowNs - submitNs) : 0ull;
+			}
+			btrcGpuTelemetryEmitExecution(execNs, hadError);
+			btrcGpuTelemetryEmitMemory(allocBytes);
+		} else {
+			legacyTel->recordGpuExec((double)gpuNs / 1e6, hadError ? 1 : 0);
+			legacyTel->recordAllocatedBytes(allocBytes);
+		}
+	}
+	pthread_mutex_lock(&fence->lock);
+	if (!hadError) {
+		atomic_store_explicit(&fence->gpuNs, gpuNs, memory_order_relaxed);
+		fence->state = BTRC_GPU_FENCE_SIGNALED;
+	} else {
+		NSError* failure = completed.error;
+		BtrcGpuStatus status = BTRC_GPU_INTERNAL;
+		if (failure != nil && failure.code == MTLCommandBufferErrorOutOfMemory) { status = BTRC_GPU_OUT_OF_MEMORY; }
+#if TARGET_OS_OSX
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+		/* An external GPU was unplugged; it cannot happen on Apple silicon. */
+		if (failure != nil && failure.code == MTLCommandBufferErrorDeviceRemoved) { status = BTRC_GPU_DEVICE_LOST; }
+#pragma clang diagnostic pop
+#endif
+		btrcMetalFail(&fence->error, status, "Metal: the batch failed: %s", btrcMetalReason(failure));
+		fence->state = BTRC_GPU_FENCE_FAILED;
+	}
+	fence->device = NULL;
+	fence->presentedSurface = NULL;
+	pthread_cond_broadcast(&fence->changed);
+	pthread_mutex_unlock(&fence->lock);
+	btrcMetalFenceRelease(fence);
+	if (presentedSurface != NULL) {
+		atomic_fetch_sub(&presentedSurface->inFlight, 1);
+		btrcMetalSurfaceRelease(presentedSurface);
+	}
+	pthread_mutex_lock(&device->lock);
+	device->pending--;
+	pthread_cond_broadcast(&device->idle);
+	pthread_mutex_unlock(&device->lock);
+	btrcMetalDeviceRelease(device);
+}
+
+/* A pending fence record with one reference for the caller and one for the
+ * completed handler, from the free list when it has one. */
+static BtrcGpuFence* btrcMetalFenceTake(void) {
+	pthread_mutex_lock(&gBtrcMetalPoolLock);
+	BtrcGpuFence* fence = gBtrcMetalFreeFences;
+	if (fence != NULL) {
+		gBtrcMetalFreeFences = fence->nextFree;
+		gBtrcMetalFreeFenceCount--;
+	}
+	pthread_mutex_unlock(&gBtrcMetalPoolLock);
+	if (fence == NULL) {
+		fence = calloc(1, sizeof *fence);
+		if (fence == NULL) { return NULL; }
+		pthread_mutex_init(&fence->lock, NULL);
+		pthread_cond_init(&fence->changed, NULL);
+		BtrcGpuFence* record = fence;
+		void (^completion)(id<MTLCommandBuffer>) = [^(id<MTLCommandBuffer> completed) {
+			btrcMetalFenceComplete(record, completed);
+		} copy];
+		fence->completion = btrcMetalHold(completion);
+		BTRC_METAL_DROP(completion);
+		if (fence->completion == NULL) {
+			pthread_cond_destroy(&fence->changed);
+			pthread_mutex_destroy(&fence->lock);
+			free(fence);
+			return NULL;
+		}
+	}
+	atomic_init(&fence->references, 2);
+	fence->state = BTRC_GPU_FENCE_PENDING;
+	memset(&fence->error, 0, sizeof fence->error);
+	atomic_store_explicit(&fence->gpuNs, 0ull, memory_order_relaxed);
+	fence->nextFree = NULL;
+	return fence;
+}
+
 static BtrcGpuFence* btrcMetalBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* error) {
 	@autoreleasepool {
 		btrcMetalEndEncoders(batch);
-		BtrcGpuFence* fence = calloc(1, sizeof *fence);
+		BtrcGpuFence* fence = btrcMetalFenceTake();
 		if (fence == NULL) {
 			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a fence");
 			btrcMetalBatchFree(batch);
 			return NULL;
 		}
-		/* One reference for the caller and one for the completion handler. */
-		atomic_init(&fence->references, 2);
-		pthread_mutex_init(&fence->lock, NULL);
-		pthread_cond_init(&fence->changed, NULL);
-		fence->state = BTRC_GPU_FENCE_PENDING;
 		BtrcGpuDevice* device = batch->device;
 		BtrcGpuSurface* presentedSurface = batch->presentedSurface;
 		batch->presentedSurface = NULL;
@@ -1149,82 +1310,21 @@ static BtrcGpuFence* btrcMetalBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* err
 #if !TARGET_OS_SIMULATOR
 			if (@available(macOS 10.15.4, iOS 10.3, *)) {
 				CAMetalLayer* layer = BTRC_METAL(CAMetalLayer*, presentedSurface->layer);
-				if (layer != nil && layer.superlayer != nil) {
+				if (layer != nil && layer.superlayer != nil && presentedSurface->presentedHandler != NULL) {
 					atomic_fetch_add(&presentedSurface->references, 1);
 					atomic_fetch_add(&presentedSurface->unpresented, 1);
 					atomic_store(&presentedSurface->lastPresentNs, btrcMetalNow());
 					id<CAMetalDrawable> drawable = BTRC_METAL(id<CAMetalDrawable>, presentedDrawableRaw);
-					[drawable addPresentedHandler:^(id<MTLDrawable> presented) {
-						(void)presented;
-						atomic_fetch_sub(&presentedSurface->unpresented, 1);
-						btrcMetalSurfaceRelease(presentedSurface);
-					}];
+					[drawable addPresentedHandler:BTRC_METAL(MTLDrawablePresentedHandler, presentedSurface->presentedHandler)];
 				}
 			}
 #endif
 			btrcMetalUnhold(presentedDrawableRaw);
 		}
-		uint64_t submitNs = (btrcGpuTelemetryIsActive() || btrcMetalActiveTelemetry() != NULL) ? btrcMetalNow() : 0ull;
-		[commands addCompletedHandler:^(id<MTLCommandBuffer> completed) {
-			/* Prefer the portable C11 bridge when registered so active dual
-			 * bridges (C11 + legacy ObjC BtrcTelemetryMetalBridge) never double-count. */
-			const BtrcGpuTelemetryHooks* c11Tel = btrcGpuTelemetryGet();
-			const BtrcMetalTelemetryHooks* legacyTel = c11Tel == NULL ? btrcMetalActiveTelemetry() : NULL;
-			if (c11Tel != NULL || legacyTel != NULL) {
-				bool hadError = completed.status != MTLCommandBufferStatusCompleted;
-				double gpuSec = -1.0;
-				if (@available(macOS 10.15, iOS 10.3, *)) {
-					double start = (double)completed.GPUStartTime;
-					double end = (double)completed.GPUEndTime;
-					if (end >= start && start > 0.0) { gpuSec = end - start; }
-				}
-				uint64_t allocBytes = (uint64_t)[BTRC_METAL(id<MTLDevice>, device->device) currentAllocatedSize];
-				if (c11Tel != NULL) {
-					uint64_t execNs = 0ull;
-					if (gpuSec >= 0.0) {
-						execNs = (uint64_t)(gpuSec * 1e9);
-					} else if (submitNs != 0ull) {
-						uint64_t nowNs = btrcMetalNow();
-						execNs = nowNs >= submitNs ? (nowNs - submitNs) : 0ull;
-					}
-					btrcGpuTelemetryEmitExecution(execNs, hadError);
-					btrcGpuTelemetryEmitMemory(allocBytes);
-				} else {
-					double gpuMs = gpuSec >= 0.0 ? gpuSec * 1000.0 : 0.0;
-					legacyTel->recordGpuExec(gpuMs, hadError ? 1 : 0);
-					legacyTel->recordAllocatedBytes(allocBytes);
-				}
-			}
-			pthread_mutex_lock(&fence->lock);
-			if (completed.status == MTLCommandBufferStatusCompleted) {
-				fence->state = BTRC_GPU_FENCE_SIGNALED;
-			} else {
-				NSError* failure = completed.error;
-				BtrcGpuStatus status = BTRC_GPU_INTERNAL;
-				if (failure != nil && failure.code == MTLCommandBufferErrorOutOfMemory) { status = BTRC_GPU_OUT_OF_MEMORY; }
-#if TARGET_OS_OSX
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-				/* An external GPU was unplugged; it cannot happen on Apple silicon. */
-				if (failure != nil && failure.code == MTLCommandBufferErrorDeviceRemoved) { status = BTRC_GPU_DEVICE_LOST; }
-#pragma clang diagnostic pop
-#endif
-				btrcMetalFail(&fence->error, status, "Metal: the batch failed: %s", btrcMetalReason(failure));
-				fence->state = BTRC_GPU_FENCE_FAILED;
-			}
-			pthread_cond_broadcast(&fence->changed);
-			pthread_mutex_unlock(&fence->lock);
-			btrcMetalFenceRelease(fence);
-			if (presentedSurface != NULL) {
-				atomic_fetch_sub(&presentedSurface->inFlight, 1);
-				btrcMetalSurfaceRelease(presentedSurface);
-			}
-			pthread_mutex_lock(&device->lock);
-			device->pending--;
-			pthread_cond_broadcast(&device->idle);
-			pthread_mutex_unlock(&device->lock);
-			btrcMetalDeviceRelease(device);
-		}];
+		fence->device = device;
+		fence->presentedSurface = presentedSurface;
+		fence->submitNs = (btrcGpuTelemetryIsActive() || btrcMetalActiveTelemetry() != NULL) ? btrcMetalNow() : 0ull;
+		[commands addCompletedHandler:BTRC_METAL(MTLCommandBufferHandler, fence->completion)];
 		[commands commit];
 		btrcMetalBatchFree(batch);
 		return fence;
@@ -1450,17 +1550,30 @@ static void btrcMetalAttach(MTLRenderPassAttachmentDescriptor* attachment, const
 	id<MTLTexture> target = BTRC_METAL(id<MTLTexture>, texture->texture);
 	attachment.texture = target;
 	attachment.level = mipLevel;
+	/* Both are set: a batch reuses its descriptor across passes. */
 	if (btrcMetalIs3D(target)) {
+		attachment.slice = 0u;
 		attachment.depthPlane = layer;
 	} else {
 		attachment.slice = layer;
+		attachment.depthPlane = 0u;
 	}
 }
 
 static bool btrcMetalBatchRenderBegin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error) {
 	@autoreleasepool {
 		btrcMetalEndEncoders(batch);
-		MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+		if (batch->passDescriptor == NULL) { batch->passDescriptor = btrcMetalHold([MTLRenderPassDescriptor renderPassDescriptor]); }
+		MTLRenderPassDescriptor* pass = BTRC_METAL(MTLRenderPassDescriptor*, batch->passDescriptor);
+		/* The descriptor is reused: clear what the last pass attached. */
+		for (uint32_t index = 0; index < BTRC_GPU_MAX_COLOR_TARGETS; index++) {
+			MTLRenderPassColorAttachmentDescriptor* stale = pass.colorAttachments[index];
+			if (stale.texture == nil && stale.resolveTexture == nil) { continue; }
+			stale.texture = nil;
+			stale.resolveTexture = nil;
+		}
+		pass.depthAttachment.texture = nil;
+		pass.stencilAttachment.texture = nil;
 		for (uint32_t index = 0; index < descriptor->colorCount; index++) {
 			const BtrcGpuColorAttachment* color = &descriptor->colors[index];
 			MTLRenderPassColorAttachmentDescriptor* attachment = pass.colorAttachments[index];
@@ -1468,6 +1581,7 @@ static bool btrcMetalBatchRenderBegin(BtrcGpuBatch* batch, const BtrcGpuRenderPa
 			attachment.loadAction = btrcMetalLoad(color->load);
 			attachment.clearColor = MTLClearColorMake(color->clear[0], color->clear[1], color->clear[2], color->clear[3]);
 			bool keep = color->store == BTRC_GPU_STORE_KEEP;
+			attachment.resolveTexture = nil;
 			if (color->resolve != NULL) {
 				attachment.resolveTexture = BTRC_METAL(id<MTLTexture>, color->resolve->texture);
 				attachment.storeAction = keep ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
@@ -1625,6 +1739,17 @@ static void btrcMetalFenceDestroy(BtrcGpuFence* fence) {
 	if (fence != NULL) { btrcMetalFenceRelease(fence); }
 }
 
+/* GPUStartTime to GPUEndTime of the finished command buffer. */
+static bool btrcMetalFenceGpuTime(BtrcGpuFence* fence, uint64_t* nanoseconds) {
+	pthread_mutex_lock(&fence->lock);
+	bool known = fence->state == BTRC_GPU_FENCE_SIGNALED;
+	uint64_t gpuNs = atomic_load_explicit(&fence->gpuNs, memory_order_relaxed);
+	pthread_mutex_unlock(&fence->lock);
+	if (!known || gpuNs == 0ull) { return false; }
+	*nanoseconds = gpuNs;
+	return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Surfaces: a CAMetalLayer the UI layer owns                          */
 /* ------------------------------------------------------------------ */
@@ -1649,6 +1774,15 @@ static BtrcGpuSurface* btrcMetalSurfaceCreate(BtrcGpuDevice* device, const BtrcG
 		atomic_fetch_add(&device->references, 1);
 		surface->device = device;
 		surface->layer = btrcMetalHold(layer);
+		/* Made once: every presented drawable of the surface runs it. */
+		BtrcGpuSurface* record = surface;
+		void (^presented)(id<MTLDrawable>) = [^(id<MTLDrawable> drawable) {
+			(void)drawable;
+			atomic_fetch_sub(&record->unpresented, 1);
+			btrcMetalSurfaceRelease(record);
+		} copy];
+		surface->presentedHandler = btrcMetalHold(presented);
+		BTRC_METAL_DROP(presented);
 		return surface;
 	}
 }
@@ -1789,7 +1923,10 @@ static bool btrcMetalSurfaceConfigure(BtrcGpuSurface* surface, const BtrcGpuSurf
 		CGSize nextSize = CGSizeMake(configuration->width, configuration->height);
 		BOOL fbOnly = !configuration->readable;
 #if TARGET_OS_OSX
-		BOOL displaySync = configuration->presentMode != BTRC_GPU_PRESENT_IMMEDIATE;
+		/* IMMEDIATE and MAILBOX both stop waiting for the display: Core
+		 * Animation composites the newest drawable at each refresh, so a
+		 * windowed layer never tears either way. */
+		BOOL displaySync = configuration->presentMode == BTRC_GPU_PRESENT_VSYNC;
 #endif
 		BOOL wantEDR = configuration->extendedRange && format == BTRC_GPU_FORMAT_RGBA16_FLOAT;
 		[CATransaction begin];
@@ -1806,6 +1943,9 @@ static bool btrcMetalSurfaceConfigure(BtrcGpuSurface* surface, const BtrcGpuSurf
 		if (!surface->configured || !layer.allowsNextDrawableTimeout) {
 			layer.allowsNextDrawableTimeout = YES;
 		}
+		/* Three drawables: one the display shows, one queued, one rendering.
+		 * Acquire keeps one free, so the frame-latency limit is two frames. */
+		if (layer.maximumDrawableCount != 3u) { layer.maximumDrawableCount = 3u; }
 		/* Core Animation composites a layer that is not opaque with
 		 * premultiplied alpha. An opaque configuration leaves the layer as
 		 * its owner made it. */
@@ -2286,9 +2426,10 @@ const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
 		.surface_acquire = btrcMetalSurfaceAcquire,
 		.surface_discard = btrcMetalSurfaceDiscard,
 		.surface_destroy = btrcMetalSurfaceDestroy,
-		.surface_capabilities = btrcMetalSurfaceCapabilities,
 		.blas_gemm = btrcMetalBlasGemm,
 		.fused_pipeline_create = btrcMetalFusedPipelineCreate,
+		.surface_capabilities = btrcMetalSurfaceCapabilities,
+		.fence_gpu_time = btrcMetalFenceGpuTime,
 	};
 	return &driver;
 }

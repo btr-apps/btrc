@@ -153,7 +153,12 @@ struct wl_surface;
     X(CmdDraw) \
     X(CmdDrawIndexed) \
     X(CmdDrawIndirect) \
-    X(CmdDrawIndexedIndirect)
+    X(CmdDrawIndexedIndirect) \
+    X(CreateQueryPool) \
+    X(DestroyQueryPool) \
+    X(GetQueryPoolResults) \
+    X(CmdResetQueryPool) \
+    X(CmdWriteTimestamp)
 
 /* Device-level entry points of Vulkan 1.2 or extensions; NULL when absent. */
 #define BVK_DEVICE_EXTENSION_FUNCTIONS(X) \
