@@ -156,6 +156,7 @@ class SemanticAnalyzer {
 			verifiability.validate();
 		}
 		validator.validateCompletedGeneratedSymbols();
+		if (self.summarize) { validator.summarizeBorrows(); }
 		BtrccPhaseTimer.mark("a-realtime");
 		/* Entry points and the functions they reach, typed under the GPU
 		 * rules after ordinary analysis, which skips entry bodies; then the

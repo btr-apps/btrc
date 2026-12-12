@@ -72,6 +72,8 @@ class GroupSummaries {
 		Vector<int> consumed = DeclarationRegistry.ownedTransferParameters(callable).keys();
 		consumed.sort();
 		summary.consumed = consumed;
+		string identity = AstIdentity.key(callable);
+		if (analyzed.borrowOnlyParameters.has(identity)) { summary.borrowOnly = analyzed.borrowOnlyParameters.get(identity); }
 		entries.push(summary);
 	}
 

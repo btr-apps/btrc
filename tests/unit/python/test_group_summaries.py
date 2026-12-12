@@ -40,6 +40,11 @@ void discard(int count, Item first, Item second) {
     release second;
     delete first;
 }
+
+int peek(int* values, int* kept, int count) {
+    int* alias = kept;
+    return values[0] + alias[0] + count;
+}
 """,
     "Uses.btrc": """
 import ./Disk.btrc;
@@ -148,9 +153,12 @@ def test_reference_summaries_hold_each_callables_facts(tmp_path, request):
     # Consumed parameters: the leading release and delete statements.
     assert callables["discard"].consumed == (1, 2)
     assert callables["nap"].consumed == ()
+    # Borrow-only: raw-carrier parameters only read where they arrive. `kept`
+    # is copied into a local and `count`, a raw integer, into the result.
+    assert callables["peek"].borrow_only == (0,)
     by_file = {name: {summary.label for summary in SummaryFile.read(data)} for name, data in files.items()}
     disk = next(name for name, labels in by_file.items() if "Disk.load" in labels)
-    assert by_file[disk] == {"Disk.load", "Disk.next", "nap", "fail", "discard"}
+    assert by_file[disk] == {"Disk.load", "Disk.next", "nap", "fail", "discard", "peek"}
     uses = next(name for name, labels in by_file.items() if "loadTwice" in labels)
     assert by_file[uses] == {"loadTwice", "twice", "Napper.Napper", "Napper.rest", "Napper.stop"}
 

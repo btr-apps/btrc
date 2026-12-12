@@ -17,10 +17,12 @@ from src.compiler.python.syntax.ast.generated import (
     BraceInitializer,
     CallExpr,
     CastExpr,
+    ClassDecl,
     DeleteStmt,
     FieldAccessExpr,
     FStringExpr,
     FStringLiteral,
+    FunctionDecl,
     GenericTypeRef,
     Identifier,
     IndexExpr,
@@ -28,6 +30,7 @@ from src.compiler.python.syntax.ast.generated import (
     LambdaExpr,
     ListLiteral,
     MapLiteral,
+    MethodDecl,
     NewExpr,
     NullLiteral,
     ReleaseStmt,
@@ -2014,6 +2017,37 @@ class OwnershipAnalyzer:
             )
             return
         self._report_unproven_borrow(label, argument)
+
+    def summary_borrow_only(self, program, unreached_bodies: frozenset[int]) -> dict[int, tuple[int, ...]]:
+        """Per ``id`` of each reached, non-generic function and method, its raw-carrier parameters proven borrow-only.
+
+        Proves every such parameter whether or not a call asks; the proofs
+        only fill the borrow cache. For the groups' summary files.
+        """
+
+        def generic(node) -> bool:
+            return bool(getattr(node, "generic_params", None) or getattr(node, "generic_value_params", None))
+
+        result = {}
+        for declaration in program.declarations:
+            if isinstance(declaration, FunctionDecl):
+                callables = [declaration]
+            elif isinstance(declaration, ClassDecl) and not declaration.is_aspect and not generic(declaration):
+                callables = [member for member in declaration.members if isinstance(member, MethodDecl)]
+            else:
+                continue
+            for callable_ in callables:
+                if callable_.body is None or id(callable_.body) in unreached_bodies or generic(callable_):
+                    continue
+                proven = tuple(
+                    index
+                    for index, parameter in enumerate(callable_.params)
+                    if self._opaque_raw_carrier_type(parameter.type)
+                    and self._raw_parameter_is_borrow_only(callable_, index)
+                )
+                if proven:
+                    result[id(callable_)] = proven
+        return result
 
     def settle_raw_borrow_obligations(self) -> None:
         """Prove every deferred borrow-only argument against analyzed bodies."""

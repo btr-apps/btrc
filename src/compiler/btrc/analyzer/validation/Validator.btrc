@@ -481,6 +481,33 @@ class SemanticValidator implements IParallelBodyTask {
 		return true;
 	}
 
+	/* Per reached, non-generic function and method, its raw-carrier
+	 * parameters proven borrow-only, into `borrowOnlyParameters` for the
+	 * groups' summary files. Proves every such parameter whether or not a
+	 * call asks; the proofs only fill the borrow cache. */
+	public void summarizeBorrows() {
+		for declaration in self.program.declarations() {
+			if (declaration.kind == NK_FUNCTION_DECL) {
+				self.summarizeCallableBorrows(declaration);
+			} else if (declaration.kind == NK_CLASS_DECL && !declaration.isAspect && !SemanticValidator.generic(declaration)) {
+				for member in declaration.members() {
+					if (member.kind == NK_METHOD_DECL) { self.summarizeCallableBorrows(member); }
+				}
+			}
+		}
+	}
+
+	private void summarizeCallableBorrows(Node callable) {
+		if (callable.bodyNode == null || !self.state.analyzed.bodyReached(callable.bodyNode) || SemanticValidator.generic(callable)) { return; }
+		Vector<int> proven = [];
+		for (int index = 0; index < callable.params().length; index++) {
+			if (self.borrows.opaqueRawCarrierType(callable.params().get(index).type) && self.borrows.rawParameterBorrowOnly(callable, index)) { proven.push(index); }
+		}
+		if (proven.length > 0) { self.state.analyzed.borrowOnlyParameters.put(AstIdentity.key(callable), proven); }
+	}
+
+	private class bool generic(Node declaration) { return declaration.genericParams().length > 0 || declaration.genericValueParams.length > 0; }
+
 	public void validateCompletedGeneratedSymbols() { self.names.validateCompletedGeneratedSymbols(self.program); }
 
 	public void validateGenericSpecializations() { self.ownership.validateGenericSpecializations(); }

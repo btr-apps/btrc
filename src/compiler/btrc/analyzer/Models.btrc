@@ -588,6 +588,9 @@ class Analyzed {
 	public Map<string, Vector<string>> realtimeWitnesses = {};
 	/* Identity keys of the functions and methods no call to which returns. */
 	public Map<string, bool> nonreturningCallables = {};
+	/* With summaries: per identity key of each reached, non-generic function
+	 * and method, its raw-carrier parameters proven borrow-only, ascending. */
+	public Map<string, Vector<int>> borrowOnlyParameters = {};
 	/* User-declared custom annotations (`annotation @name;`). */
 	public Map<string, Node> annotationTable = {};
 	/* Compile-time `@aspect` classes keyed by class name. */

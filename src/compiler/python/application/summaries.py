@@ -52,6 +52,7 @@ class GroupSummaries:
                 path,
                 id(callable_) in nonreturning,
                 tuple(sorted(OwnershipAnalyzer.owned_transfer_param_indices(callable_))),
+                analyzed.borrow_only_parameters.get(id(callable_), ()),
             )
             by_group.setdefault(group, {}).setdefault(label, summary)
 

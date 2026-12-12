@@ -217,6 +217,7 @@ class SemanticAnalyzer:
         self.ownership.validate_generic_type_facts()
         self.generated_symbols.validate_program_symbols(program)
         self.ownership.settle_raw_borrow_obligations()
+        borrow_only = self.ownership.summary_borrow_only(program, state.unreached_stdlib_bodies) if summarize else {}
         gpu_program = self.gpu.analyze_program(program)
         return AnalyzedProgram(
             program=program,
@@ -276,6 +277,7 @@ class SemanticAnalyzer:
             inferred_blocking_effects=inferred_blocking_effects,
             realtime_witnesses=self.realtime.summary_witnesses() if summarize else {},
             nonreturning_callable_ids=self.flow.nonreturning_callable_ids(),
+            borrow_only_parameters=borrow_only,
             typedef_table=self.index.typedef_table,
             struct_table=self.index.struct_table,
             node_types=state.node_types,

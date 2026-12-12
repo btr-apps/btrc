@@ -602,6 +602,9 @@ class AnalyzedProgram:
     realtime_witnesses: dict[str, tuple[str, str, tuple[str, ...]]] = field(default_factory=dict)
     # ``id`` of each function and method no call to which returns.
     nonreturning_callable_ids: frozenset[int] = frozenset()
+    # With summaries: per ``id`` of each reached, non-generic function and
+    # method, its raw-carrier parameters proven borrow-only, ascending.
+    borrow_only_parameters: dict[int, tuple[int, ...]] = field(default_factory=dict)
     typedef_table: dict[str, TypeExpr] = field(default_factory=dict)
     struct_table: dict[str, StructDecl] = field(default_factory=dict)
     node_types: dict[int, TypeExpr] = field(default_factory=dict)
