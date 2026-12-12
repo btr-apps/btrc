@@ -1,2 +1,3 @@
 PASS: rectangles, borders, gradients, text, clips and icons
 PASS: backing scale
+PASS: retained frames

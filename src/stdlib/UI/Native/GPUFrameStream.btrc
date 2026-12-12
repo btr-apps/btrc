@@ -60,6 +60,60 @@ class GPUFrameStream<T> {
 		return buffer;
 	}
 
+	/// For renderers that write a frame's elements in place, with no copy:
+	/// grows the buffer no earlier frame still reads to hold `count`
+	/// elements and returns its host address. Write at most `count`
+	/// elements, then call `driverCommit`.
+	///
+	/// @param count the most elements the frame writes
+	/// @returns where element 0 goes
+	/// @throws when the stream is closed or `count` is negative
+	public T* driverReserve(int count) {
+		if (self._closed) { throw "GPU frame stream is closed"; }
+		if (count < 0) { throw "GPU frame stream reservation is negative"; }
+		var buffer = self._buffers[self._next];
+		if (buffer.length < count) {
+			int length = buffer.length;
+			while (length < count) { length *= 2; }
+			buffer.close();
+			buffer = new GPUBuffer<T>(self._device, length, GPU_BUFFER_SHARED, self._usage);
+			self._buffers.set(self._next, buffer);
+		}
+		return buffer.driverHostElements();
+	}
+
+	/// For renderers that keep a frame's elements: the buffer the next
+	/// `driverReserve` or `driverCommitUnchanged` hands out, from 0 to
+	/// GPU_FRAME_STREAM_DEPTH - 1. Each buffer keeps what was written to it
+	/// until it is written again.
+	public int driverSlot {
+		get { return self._next; }
+	}
+
+	/// For renderers that keep a frame's elements: the next buffer as it is,
+	/// holding what an earlier frame wrote to it.
+	///
+	/// @returns the buffer this frame's draws read
+	/// @throws when the stream is closed
+	public GPUBuffer<T> driverCommitUnchanged() {
+		if (self._closed) { throw "GPU frame stream is closed"; }
+		var buffer = self._buffers[self._next];
+		self._next = (self._next + 1) % GPU_FRAME_STREAM_DEPTH;
+		return buffer;
+	}
+
+	/// Completes `driverReserve`: the frame wrote `count` elements.
+	///
+	/// @param count how many elements the frame wrote
+	/// @returns the buffer this frame's draws read
+	public GPUBuffer<T> driverCommit(int count) {
+		if (self._closed) { throw "GPU frame stream is closed"; }
+		var buffer = self._buffers[self._next];
+		buffer.driverDidModify(0, count);
+		self._next = (self._next + 1) % GPU_FRAME_STREAM_DEPTH;
+		return buffer;
+	}
+
 	/// Closes every buffer. Later uploads throw.
 	public void close() {
 		if (self._closed) { return; }

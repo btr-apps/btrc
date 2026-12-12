@@ -80,6 +80,30 @@ int main() {
 	Expect.isTrue(near(image.pixel(25, 25), 255, 255, 255) && near(image.pixel(55, 55), 255, 255, 255));
 	Expect.isTrue(near(image.pixel(65, 65), 0, 0, 0));
 	print("PASS: backing scale");
+
+	/* Unchanged commands: after one frame per stream buffer, the renderer
+	 * draws the instances it kept and converts nothing; a change converts
+	 * again. */
+	surface.setPresentMode(GPU_PRESENT_IMMEDIATE);
+	int retainedBefore = renderer.retainedFrames;
+	for (int frame = 0; frame < 6; frame++) {
+		surface.beginFrame(0.0, 0.0, 0.0, 1.0);
+		renderer.render(commands, surface, 2.0f);
+		surface.present();
+	}
+	Expect.isTrue(renderer.retainedFrames - retainedBefore >= 3);
+	image = target.readbackImage();
+	Expect.isTrue(near(image.pixel(25, 25), 255, 255, 255) && near(image.pixel(65, 65), 0, 0, 0));
+	commands.reset();
+	commands.rectangle(BoundingBoxes.of(30.0f, 30.0f, 20.0f, 20.0f), UIColors.hex(0xFF0000FF));
+	int retainedChanged = renderer.retainedFrames;
+	surface.beginFrame(0.0, 0.0, 0.0, 1.0);
+	renderer.render(commands, surface, 2.0f);
+	surface.present();
+	Expect.isTrue(renderer.retainedFrames == retainedChanged);
+	image = target.readbackImage();
+	Expect.isTrue(near(image.pixel(25, 25), 0, 0, 0) && near(image.pixel(65, 65), 255, 0, 0));
+	print("PASS: retained frames");
 	renderer.close();
 	return 0;
 }

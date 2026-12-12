@@ -5,11 +5,18 @@
 //! glyph), in backing pixels. Clips are evaluated per pixel, so they do not
 //! split a draw. Commands that sample the atlas or nothing share one draw;
 //! an image with its own texture, and a custom draw, start a new one. The
-//! instances of a frame go up in one buffer of a `GPUFrameStream`.
+//! instances of a frame are written straight into the mapped buffer of a
+//! `GPUFrameStream` that no earlier frame still reads: no copy, no
+//! allocation, one store per instance.
+//!
+//! Retained frames: a command buffer counts its changes (`revision`). When
+//! a frame draws the same buffer, unchanged, at the same scale and size, and
+//! the stream's next buffer already holds that content from an earlier
+//! frame, the renderer converts nothing and draws that buffer again.
 
-import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
 import Library.Core.Text.Strings;
+import Library.GPU.GPUBuffer;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPURenderPass;
 import Library.GPU.GPURenderPipeline;
@@ -98,16 +105,48 @@ class UIGPURenderer {
 	private UIGPUObjects? _gpu = null;
 	private UIFontSet _fonts;
 	private GPUTextureFormat _format;
-	private Array<UIDrawInstance> _instances;
+	/* The frame's instances, in the stream's mapped buffer while `render`
+	 * runs; room for `_room` of them. */
+	private UIDrawInstance* _out = null;
+	private int _room = 0;
 	private int _count = 0;
+	private Float4 _white = Float4(0.0f, 0.0f, 0.0f, 0.0f);
 	private UIDrawBatch* _batches = null;
 	private int _batchCapacity = 0;
 	private int _batchCount = 0;
 	private Float4* _clips = null;
 	private float* _clipRadii = null;
 	private int _clipDepth = 0;
-	private Vector<int> _imageTexture = [];
-	private Vector<Float4> _imageRegion = [];
+	/* Registered images: their own texture (-1 for the atlas), their atlas
+	 * image (-1 for their own texture), and their texture coordinates. */
+	private int* _imageTextures = null;
+	private int* _imageAtlas = null;
+	private Float4* _imageRegions = null;
+	private int _imageCount = 0;
+	private int _imageCapacity = 0;
+	private int _imageResets = 0;
+	/* The ASCII glyphs and the line metrics, in pixels, of the font and size
+	 * text last drew in, so text skips the atlas's hash lookup and the font
+	 * set's face lookup; the glyphs are valid while the atlas has not reset. */
+	private UIGlyph* _ascii = null;
+	private int _asciiFont = -1;
+	private int _asciiPixels = -1;
+	private int _asciiResets = -1;
+	private float _asciiAscent = 0.0f;
+	private float _asciiHeight = 0.0f;
+	/* Retained frames: what the stream's buffers were converted from. Slot i
+	 * holds the instances of `_slotRevision[i]` of `_source`, or -1; the
+	 * batches describe `_builtRevision`, the last converted. */
+	private UIRenderCommandBuffer? _source = null;
+	private long* _slotRevision = null;
+	private long _builtRevision = -1L;
+	private float _sourceScale = 0.0f;
+	private int _sourceWidth = 0;
+	private int _sourceHeight = 0;
+	private int _sourceResets = -1;
+	/// How many `render` calls drew instances kept from an earlier frame,
+	/// converting no command.
+	public int retainedFrames = 0;
 	private IUICustomDraw? _custom = null;
 	private IGPUView? _view = null;
 	private bool _closed = false;
@@ -130,12 +169,13 @@ class UIGPURenderer {
 		self._view = view;
 		var pipeline = self.makePipeline(device, format);
 		var stream = new GPUFrameStream<UIDrawInstance>(device, 4096);
-		Array<UIDrawInstance> instances = Array(4096);
-		self._instances = instances;
 		self._batchCapacity = 256;
 		self._batches = (UIDrawBatch*)__btrc_safe_calloc((size_t)self._batchCapacity, sizeof(UIDrawBatch));
 		self._clips = (Float4*)__btrc_safe_calloc((size_t)64, sizeof(Float4));
 		self._clipRadii = (float*)__btrc_safe_calloc((size_t)64, sizeof(float));
+		self._ascii = (UIGlyph*)__btrc_safe_calloc((size_t)128, sizeof(UIGlyph));
+		self._slotRevision = (long*)__btrc_safe_calloc((size_t)GPU_FRAME_STREAM_DEPTH, sizeof(long));
+		self.forget();
 		self._gpu = UIGPUObjects(device, pipeline, stream, UIGlyphAtlas(device, fonts));
 	}
 
@@ -181,7 +221,54 @@ class UIGPURenderer {
 	/// Sets who draws `UI_COMMAND_CUSTOM` commands.
 	///
 	/// @param drawer the drawer, or null to skip custom commands
-	public void setCustomDrawer(IUICustomDraw? drawer) { self._custom = drawer; }
+	public void setCustomDrawer(IUICustomDraw? drawer) {
+		self._custom = drawer;
+		self.forget();
+	}
+
+	/* Drops every retained frame: the next ones convert their commands. */
+	private void forget() {
+		for (int slot = 0; slot < GPU_FRAME_STREAM_DEPTH; slot++) { self._slotRevision[slot] = -1L; }
+		self._builtRevision = -1L;
+	}
+
+	/* Registers one image's texture and coordinates. */
+	private int addImageSlot(int texture, int atlasImage, Float4 region) {
+		if (self._imageCount == self._imageCapacity) {
+			int capacity = self._imageCapacity < 16 ? 16 : self._imageCapacity * 2;
+			int* textures = (int*)__btrc_safe_calloc((size_t)capacity, sizeof(int));
+			int* atlas = (int*)__btrc_safe_calloc((size_t)capacity, sizeof(int));
+			Float4* regions = (Float4*)__btrc_safe_calloc((size_t)capacity, sizeof(Float4));
+			if (self._imageCount > 0) {
+				memcpy(textures, self._imageTextures, (size_t)self._imageCount * sizeof(int));
+				memcpy(atlas, self._imageAtlas, (size_t)self._imageCount * sizeof(int));
+				memcpy(regions, self._imageRegions, (size_t)self._imageCount * sizeof(Float4));
+			}
+			free(self._imageTextures);
+			free(self._imageAtlas);
+			free(self._imageRegions);
+			self._imageTextures = textures;
+			self._imageAtlas = atlas;
+			self._imageRegions = regions;
+			self._imageCapacity = capacity;
+		}
+		self._imageTextures[self._imageCount] = texture;
+		self._imageAtlas[self._imageCount] = atlasImage;
+		self._imageRegions[self._imageCount] = region;
+		self._imageCount++;
+		self.forget();
+		return self._imageCount - 1;
+	}
+
+	/* An atlas reset packs its images again: follow them. */
+	private void refreshImages(UIGlyphAtlas atlas) {
+		if (atlas.resets == self._imageResets) { return; }
+		self._imageResets = atlas.resets;
+		for (int index = 0; index < self._imageCount; index++) {
+			int atlasImage = self._imageAtlas[index];
+			if (atlasImage >= 0) { self._imageRegions[index] = atlas.region(atlasImage); }
+		}
+	}
 
 	/// Registers an image for image commands. A small one goes in the
 	/// atlas and draws with everything else; a large one gets its own
@@ -194,14 +281,10 @@ class UIGPURenderer {
 		var atlas = gpu.atlas;
 		if (image.width * 4 <= atlas.size && image.height * 4 <= atlas.size) {
 			int region = atlas.addImage(image);
-			self._imageTexture.push(-1);
-			self._imageRegion.push(atlas.region(region));
-		} else {
-			gpu.textures.push(GPUTexture2D.fromImage(gpu.device, image));
-			self._imageTexture.push(gpu.textures.length - 1);
-			self._imageRegion.push(Float4(0.0f, 0.0f, 1.0f, 1.0f));
+			return self.addImageSlot(-1, region, atlas.region(region));
 		}
-		return self._imageTexture.length - 1;
+		gpu.textures.push(GPUTexture2D.fromImage(gpu.device, image));
+		return self.addImageSlot(gpu.textures.length - 1, -1, Float4(0.0f, 0.0f, 1.0f, 1.0f));
 	}
 
 	/// Registers an icon: a coverage mask in the alpha channel, drawn in the
@@ -212,19 +295,7 @@ class UIGPURenderer {
 	public int addIcon(Image mask) {
 		var atlas = self.gpu().atlas;
 		int region = atlas.addImage(mask);
-		self._imageTexture.push(-1);
-		self._imageRegion.push(atlas.region(region));
-		return self._imageTexture.length - 1;
-	}
-
-	private void reserve(int more) {
-		int needed = self._count + more;
-		if (needed <= self._instances.length) { return; }
-		int capacity = self._instances.length;
-		while (capacity < needed) { capacity *= 2; }
-		Array<UIDrawInstance> grown = Array(capacity);
-		for (int index = 0; index < self._count; index++) { grown.set(index, self._instances.get(index)); }
-		self._instances = grown;
+		return self.addImageSlot(-1, region, atlas.region(region));
 	}
 
 	private void batch(int texture, int custom, BoundingBox box) {
@@ -253,41 +324,60 @@ class UIGPURenderer {
 		self._batchCount++;
 	}
 
-	private void emit(UIDrawInstance instance, int texture) {
+	/* Opens a draw over `texture` unless the last one already samples it. */
+	private void drawing(int texture) {
+		if (self._batchCount > 0) {
+			int last = self._batchCount - 1;
+			if (self._batches[last].custom < 0 && (self._batches[last].texture == texture || self._batches[last].count == 0)) {
+				self._batches[last].texture = texture;
+				return;
+			}
+		}
 		self.batch(texture, -1, BoundingBoxes.empty());
-		self.reserve(1);
-		instance.clip = self._clips[self._clipDepth];
-		if (instance.clip.z <= instance.clip.x || instance.clip.w <= instance.clip.y) { return; }
-		self._instances.set(self._count, instance);
+	}
+
+	/* Stores one instance of the current draw with the current clip, unless
+	 * the clip is empty. One 144-byte store into the mapped buffer. */
+	private void store(UIDrawInstance* item) {
+		var clip = self._clips[self._clipDepth];
+		if (clip.z <= clip.x || clip.w <= clip.y) { return; }
+		if (self._count >= self._room) { throw "UIGPURenderer: more instances than the frame reserved"; }
+		item->clip = clip;
+		item->params.w = self._clipRadii[self._clipDepth];
+		self._out[self._count] = *item;
 		self._count++;
 		self._batches[self._batchCount - 1].count++;
 	}
 
-	private UIDrawInstance instance(UIRenderCommand command, float scale, UIDrawKind kind) {
-		UIDrawInstance item;
-		memset(&item, 0, sizeof(UIDrawInstance));
-		var shape = Float4(command.box.x * scale, command.box.y * scale, command.box.width * scale, command.box.height * scale);
-		item.rect = shape;
-		item.shape = shape;
-		item.color = command.color;
-		item.endColor = command.endColor;
-		item.radii = Float4(command.radii.x * scale, command.radii.y * scale, command.radii.z * scale, command.radii.w * scale);
-		item.uv = self.gpu().atlas.white();
-		item.params = Float4(command.borderWidth * scale, command.blur * scale, 0.0f, 0.0f);
-		item.kind = (int)kind;
+	/* A shape instance of `command`, in backing pixels. */
+	private void shape(UIRenderCommand* command, float scale, UIDrawKind kind, UIDrawInstance* item) {
+		float x = command->box.x * scale;
+		float y = command->box.y * scale;
+		float width = command->box.width * scale;
+		float height = command->box.height * scale;
+		item->rect = Float4(x, y, width, height);
+		item->shape = item->rect;
+		item->color = command->color;
+		item->endColor = command->endColor;
+		item->radii = Float4(command->radii.x * scale, command->radii.y * scale, command->radii.z * scale, command->radii.w * scale);
+		item->uv = self._white;
+		item->clip = Float4(0.0f, 0.0f, 0.0f, 0.0f);
+		item->params = Float4(command->borderWidth * scale, command->blur * scale, 0.0f, 0.0f);
+		item->kind = (int)kind;
+		item->squircle = command->shape == UI_SHAPE_SQUIRCLE ? 1 : 0;
+		item->reserved0 = 0;
+		item->reserved1 = 0;
 		if (kind == UI_DRAW_FILL) {
-			bool gradient = command.color.x != command.endColor.x || command.color.y != command.endColor.y || command.color.z != command.endColor.z || command.color.w != command.endColor.w;
+			bool gradient = command->color.x != command->endColor.x || command->color.y != command->endColor.y || command->color.z != command->endColor.z || command->color.w != command->endColor.w;
 			if (gradient) {
-				float directionX = cosf(command.gradientAngle);
-				float directionY = sinf(command.gradientAngle);
-				float extent = fabsf(shape.z * directionX) + fabsf(shape.w * directionY);
-				item.uv = Float4(directionX, directionY, extent > 0.0001f ? 1.0f / extent : 0.0f, 1.0f);
+				float directionX = cosf(command->gradientAngle);
+				float directionY = sinf(command->gradientAngle);
+				float extent = fabsf(width * directionX) + fabsf(height * directionY);
+				item->uv = Float4(directionX, directionY, extent > 0.0001f ? 1.0f / extent : 0.0f, 1.0f);
 			} else {
-				item.uv = Float4(0.0f, 0.0f, 0.0f, 0.0f);
+				item->uv = Float4(0.0f, 0.0f, 0.0f, 0.0f);
 			}
 		}
-		item.squircle = command.shape == UI_SHAPE_SQUIRCLE ? 1 : 0;
-		return item;
 	}
 
 	private void pushClip(UIRenderCommand command, float scale) {
@@ -302,39 +392,80 @@ class UIGPURenderer {
 		self._clipRadii[self._clipDepth] = command.radii.x * scale;
 	}
 
-	private void text(UIRenderCommandBuffer commands, UIRenderCommand command, float scale) {
-		var atlas = self.gpu().atlas;
+	/* One mask instance per inked glyph: the atlas lookup, then one store. */
+	private void text(UIRenderCommandBuffer commands, UIRenderCommand* command, float scale, UIGlyphAtlas atlas) {
+		char* content = commands.driverTextOf(command);
+		int length = command->textLength;
+		if (content == null || length == 0) { return; }
+		var clip = self._clips[self._clipDepth];
+		if (clip.z <= clip.x || clip.w <= clip.y) { return; }
 		var fonts = self._fonts;
-		int pixels = fonts.pixelSize(command.fontSize);
-		string content = commands.textOf(command);
-		float lineHeight = command.box.height * scale;
-		float ascent = fonts.ascent(command.font, command.fontSize) * scale;
-		float height = fonts.lineHeight(command.font, command.fontSize) * scale;
-		float baseline = (float)(int)(command.box.y * scale + (lineHeight - height) * 0.5f + ascent + 0.5f);
-		float pen = command.box.x * scale;
-		float side = (float)atlas.size;
+		int font = command->font;
+		int pixels = fonts.pixelSize(command->fontSize);
+		if (font != self._asciiFont || pixels != self._asciiPixels || atlas.resets != self._asciiResets) {
+			memset(self._ascii, 0, (size_t)128 * sizeof(UIGlyph));
+			self._asciiFont = font;
+			self._asciiPixels = pixels;
+			self._asciiResets = atlas.resets;
+			self._asciiAscent = fonts.ascent(font, command->fontSize) * scale;
+			self._asciiHeight = fonts.lineHeight(font, command->fontSize) * scale;
+		}
+		float lineHeight = command->box.height * scale;
+		float ascent = self._asciiAscent;
+		float height = self._asciiHeight;
+		float baseline = (float)(int)(command->box.y * scale + (lineHeight - height) * 0.5f + ascent + 0.5f);
+		float pen = command->box.x * scale;
+		float inverse = 1.0f / (float)atlas.size;
+		if (self._count + length > self._room) { throw "UIGPURenderer: more instances than the frame reserved"; }
+		self.drawing(-1);
+		UIDrawInstance item;
+		item.color = command->color;
+		item.endColor = command->color;
+		item.radii = Float4(0.0f, 0.0f, 0.0f, 0.0f);
+		item.clip = clip;
+		item.params = Float4(0.0f, 0.0f, 0.0f, self._clipRadii[self._clipDepth]);
+		item.kind = (int)UI_DRAW_MASK;
+		item.squircle = 0;
+		item.reserved0 = 0;
+		item.reserved1 = 0;
+		UIGlyph* ascii = self._ascii;
+		UIDrawInstance* out = self._out;
+		int count = self._count;
 		int position = 0;
-		int length = command.textLength;
+		UIGlyph glyph;
 		while (position < length) {
-			int codepoint = UTF8.decode(content, length, &position);
-			if (codepoint < 0) { break; }
-			var glyph = atlas.glyph(command.font, pixels, codepoint);
+			int codepoint = (int)(unsigned char)content[position];
+			if (codepoint < 128) {
+				position++;
+				glyph = ascii[codepoint];
+				if (glyph.key == 0ULL) {
+					glyph = atlas.glyph(font, pixels, codepoint);
+					/* Rasterizing may have reset the atlas: the cache holds
+					 * this glyph only while it did not. */
+					if (atlas.resets != self._asciiResets) {
+						memset(ascii, 0, (size_t)128 * sizeof(UIGlyph));
+						self._asciiResets = atlas.resets;
+					}
+					ascii[codepoint] = glyph;
+				}
+			} else {
+				codepoint = UTF8.decode((string)content, length, &position);
+				if (codepoint < 0) { break; }
+				glyph = atlas.glyph(font, pixels, codepoint);
+			}
 			if (glyph.width > 0) {
-				UIDrawInstance item;
-				memset(&item, 0, sizeof(UIDrawInstance));
 				float x = (float)(int)(pen + 0.5f) + (float)glyph.left;
 				float y = baseline - (float)glyph.top;
 				item.rect = Float4(x, y, (float)glyph.width, (float)glyph.height);
 				item.shape = item.rect;
-				item.color = command.color;
-				item.endColor = command.color;
-				item.uv = Float4((float)glyph.x / side, (float)glyph.y / side, (float)(glyph.x + glyph.width) / side, (float)(glyph.y + glyph.height) / side);
-				item.kind = (int)UI_DRAW_MASK;
-				item.params = Float4(0.0f, 0.0f, 0.0f, self._clipRadii[self._clipDepth]);
-				self.emit(item, -1);
+				item.uv = Float4((float)glyph.x * inverse, (float)glyph.y * inverse, (float)(glyph.x + glyph.width) * inverse, (float)(glyph.y + glyph.height) * inverse);
+				out[count] = item;
+				count++;
 			}
 			pen += glyph.advance;
 		}
+		self._batches[self._batchCount - 1].count += count - self._count;
+		self._count = count;
 	}
 
 	/// Converts the commands to instances, uploads them, and draws them in
@@ -353,54 +484,92 @@ class UIGPURenderer {
 			self._format = format;
 		}
 		self._fonts.scale = scale;
+		var atlas = gpu.atlas;
+		var stream = gpu.stream;
+		long revision = commands.revision;
+		if (commands != self._source || scale != self._sourceScale || target.width() != self._sourceWidth || target.height() != self._sourceHeight || atlas.resets != self._sourceResets) {
+			self.forget();
+			self._source = commands;
+			self._sourceScale = scale;
+			self._sourceWidth = target.width();
+			self._sourceHeight = target.height();
+			self._sourceResets = atlas.resets;
+		}
+		int slot = stream.driverSlot;
+		if (revision == self._builtRevision && self._slotRevision[slot] == revision) {
+			self.retainedFrames++;
+			self.draw(stream.driverCommitUnchanged(), target, gpu, scale);
+			return;
+		}
 		self._count = 0;
 		self._batchCount = 0;
 		self._clipDepth = 0;
 		self._clipRadii[0] = 0.0f;
 		self._clips[0] = Float4(0.0f, 0.0f, (float)target.width(), (float)target.height());
-		for (int index = 0; index < commands.length; index++) {
-			var command = commands.command(index);
-			var kind = command.kind;
+		self.refreshImages(atlas);
+		self._white = atlas.white();
+		/* At most one instance per command and one per byte of text. */
+		int commandCount = commands.length;
+		self._room = commandCount + commands.textBytes;
+		self._out = gpu.stream.driverReserve(self._room);
+		UIDrawInstance item;
+		for (int index = 0; index < commandCount; index++) {
+			UIRenderCommand* command = commands.driverCommand(index);
+			var kind = command->kind;
 			if (kind == UI_COMMAND_RECTANGLE) {
-				var item = self.instance(command, scale, UI_DRAW_FILL);
-				item.params.w = self._clipRadii[self._clipDepth];
-				self.emit(item, -1);
+				self.drawing(-1);
+				self.shape(command, scale, UI_DRAW_FILL, &item);
+				self.store(&item);
 			} else if (kind == UI_COMMAND_BORDER) {
-				var item = self.instance(command, scale, UI_DRAW_BORDER);
-				item.params.w = self._clipRadii[self._clipDepth];
-				self.emit(item, -1);
+				self.drawing(-1);
+				self.shape(command, scale, UI_DRAW_BORDER, &item);
+				self.store(&item);
 			} else if (kind == UI_COMMAND_SHADOW) {
-				var item = self.instance(command, scale, UI_DRAW_SHADOW);
-				float grow = command.spread * scale;
-				float margin = grow + command.blur * scale * 2.0f + 1.0f;
-				float x = (command.box.x + command.offsetX) * scale;
-				float y = (command.box.y + command.offsetY) * scale;
-				item.shape = Float4(x - grow, y - grow, command.box.width * scale + 2.0f * grow, command.box.height * scale + 2.0f * grow);
-				item.rect = Float4(x - margin, y - margin, command.box.width * scale + 2.0f * margin, command.box.height * scale + 2.0f * margin);
+				self.drawing(-1);
+				self.shape(command, scale, UI_DRAW_SHADOW, &item);
+				float grow = command->spread * scale;
+				float margin = grow + command->blur * scale * 2.0f + 1.0f;
+				float x = (command->box.x + command->offsetX) * scale;
+				float y = (command->box.y + command->offsetY) * scale;
+				item.shape = Float4(x - grow, y - grow, command->box.width * scale + 2.0f * grow, command->box.height * scale + 2.0f * grow);
+				item.rect = Float4(x - margin, y - margin, command->box.width * scale + 2.0f * margin, command->box.height * scale + 2.0f * margin);
 				item.radii = Float4(item.radii.x + grow, item.radii.y + grow, item.radii.z + grow, item.radii.w + grow);
-				item.params.w = self._clipRadii[self._clipDepth];
-				self.emit(item, -1);
+				self.store(&item);
 			} else if (kind == UI_COMMAND_TEXT) {
-				self.text(commands, command, scale);
+				self.text(commands, command, scale, atlas);
 			} else if (kind == UI_COMMAND_IMAGE || kind == UI_COMMAND_ICON) {
-				if (command.image < 0 || command.image >= self._imageTexture.length) { throw f"UIGPURenderer: no image {command.image}"; }
-				var item = self.instance(command, scale, kind == UI_COMMAND_ICON ? UI_DRAW_MASK : UI_DRAW_IMAGE);
-				var region = self._imageRegion.get(command.image);
-				item.uv = Float4(region.x + (region.z - region.x) * command.uv.x, region.y + (region.w - region.y) * command.uv.y, region.x + (region.z - region.x) * command.uv.z, region.y + (region.w - region.y) * command.uv.w);
-				item.params.w = self._clipRadii[self._clipDepth];
-				self.emit(item, self._imageTexture.get(command.image));
+				int image = command->image;
+				if (image < 0 || image >= self._imageCount) { throw f"UIGPURenderer: no image {image}"; }
+				self.drawing(self._imageTextures[image]);
+				self.shape(command, scale, kind == UI_COMMAND_ICON ? UI_DRAW_MASK : UI_DRAW_IMAGE, &item);
+				var region = self._imageRegions[image];
+				item.uv = Float4(region.x + (region.z - region.x) * command->uv.x, region.y + (region.w - region.y) * command->uv.y, region.x + (region.z - region.x) * command->uv.z, region.y + (region.w - region.y) * command->uv.w);
+				self.store(&item);
 			} else if (kind == UI_COMMAND_CLIP_BEGIN) {
-				self.pushClip(command, scale);
+				self.pushClip(*command, scale);
 			} else if (kind == UI_COMMAND_CLIP_END) {
 				if (self._clipDepth > 0) { self._clipDepth--; }
 			} else if (kind == UI_COMMAND_CUSTOM) {
-				if (self._custom != null) { self.batch(-1, command.custom, command.box); }
+				if (self._custom != null) { self.batch(-1, command->custom, command->box); }
 			}
 		}
+		self._out = null;
+		/* Glyphs rasterized this frame may have reset the atlas, which moves
+		 * what earlier instances sample: keep nothing of such a frame. */
+		if (atlas.resets == self._sourceResets) {
+			self._builtRevision = revision;
+			self._slotRevision[slot] = revision;
+		} else {
+			self.forget();
+		}
+		self.draw(stream.driverCommit(self._count), target, gpu, scale);
+	}
+
+	/* Draws the batches over the frame's instances. */
+	private void draw(GPUBuffer<UIDrawInstance> instances, GPUSurfaceRenderer target, UIGPUObjects gpu, float scale) {
 		self.instanceCount = self._count;
 		self.drawCalls = 0;
 		if (self._count == 0 && self._batchCount == 0) { return; }
-		var instances = gpu.stream.upload(self._instances, self._count);
 		var pass = target.pass();
 		var viewport = Float2((float)target.width(), (float)target.height());
 		for (int index = 0; index < self._batchCount; index++) {
@@ -439,9 +608,21 @@ class UIGPURenderer {
 		free(self._batches);
 		free(self._clips);
 		free(self._clipRadii);
+		free(self._imageTextures);
+		free(self._imageAtlas);
+		free(self._imageRegions);
+		free(self._ascii);
+		free(self._slotRevision);
 		self._batches = null;
 		self._clips = null;
 		self._clipRadii = null;
+		self._imageTextures = null;
+		self._imageAtlas = null;
+		self._imageRegions = null;
+		self._ascii = null;
+		self._slotRevision = null;
+		self._imageCount = 0;
+		self._imageCapacity = 0;
 	}
 
 	/// Frees the batch and clip tables. The GPU objects close in their own
@@ -452,8 +633,20 @@ class UIGPURenderer {
 		free(self._batches);
 		free(self._clips);
 		free(self._clipRadii);
+		free(self._imageTextures);
+		free(self._imageAtlas);
+		free(self._imageRegions);
+		free(self._ascii);
+		free(self._slotRevision);
 		self._batches = null;
 		self._clips = null;
 		self._clipRadii = null;
+		self._imageTextures = null;
+		self._imageAtlas = null;
+		self._imageRegions = null;
+		self._ascii = null;
+		self._slotRevision = null;
+		self._imageCount = 0;
+		self._imageCapacity = 0;
 	}
 }

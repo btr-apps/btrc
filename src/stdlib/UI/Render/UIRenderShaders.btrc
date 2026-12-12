@@ -111,6 +111,32 @@ float uiDrawDistance(UIDrawInstance item, Float2 pixel) {
 	return shapeRoundedBoxDistance(pixel, item.shape, item.radii);
 }
 
+/// Whether a pixel lies at least `margin` inside an instance's shape, away
+/// from its corners: there the distance is at most -margin without
+/// evaluating it, and most pixels of a large shape lie there.
+///
+/// @param item the instance
+/// @param pixel the pixel, in target pixels
+/// @param margin how far inside
+/// @returns true when the pixel is that far inside
+bool uiDrawInside(UIDrawInstance item, Float2 pixel, float margin) {
+	Float2 halfSize = item.shape.zw * 0.5f;
+	Float2 offset = pixel - (item.shape.xy + halfSize);
+	Float2 inner = halfSize - max(offset, -offset);
+	float corner = max(max(item.radii.x, item.radii.y), max(item.radii.z, item.radii.w));
+	return inner.x >= margin && inner.y >= margin && (inner.x >= corner || inner.y >= corner);
+}
+
+/// The coverage of an instance's shape at a pixel.
+///
+/// @param item the instance
+/// @param pixel the pixel, in target pixels
+/// @returns from 0 outside to 1 inside
+float uiDrawCoverage(UIDrawInstance item, Float2 pixel) {
+	if (uiDrawInside(item, pixel, 0.5f)) { return 1.0f; }
+	return shapeCoverage(uiDrawDistance(item, pixel));
+}
+
 /// Shades an instance's pixel.
 @gpu(pixel) Float4 uiDrawPixel(UIDrawVaryings varyings, UIDrawFrame frame, ReadBuffer<UIDrawInstance> instances, SampledTexture2D atlas) {
 	UIDrawInstance item = instances[varyings.instance];
@@ -124,7 +150,7 @@ float uiDrawDistance(UIDrawInstance item, Float2 pixel) {
 	Float4 color = item.color;
 	int kind = item.kind;
 	if (kind == 0) {
-		alpha = alpha * shapeCoverage(uiDrawDistance(item, pixel));
+		alpha = alpha * uiDrawCoverage(item, pixel);
 		if (item.uv.w > 0.0f) {
 			Float2 center = item.shape.xy + item.shape.zw * 0.5f;
 			float t = clamp(dot(pixel - center, item.uv.xy) * item.uv.z + 0.5f, 0.0f, 1.0f);
@@ -135,12 +161,12 @@ float uiDrawDistance(UIDrawInstance item, Float2 pixel) {
 		alpha = alpha * clamp(shapeCoverage(distance) - shapeCoverage(distance + item.params.x), 0.0f, 1.0f);
 	} else if (kind == 2) {
 		float blur = max(item.params.y, 0.5f);
-		alpha = alpha * (1.0f - smoothstep(-blur, blur, uiDrawDistance(item, pixel)));
+		if (!uiDrawInside(item, pixel, blur)) { alpha = alpha * (1.0f - smoothstep(-blur, blur, uiDrawDistance(item, pixel))); }
 	} else if (kind == 3) {
 		alpha = alpha * atlas.sampleLevel(varyings.uv, 0.0f).w;
 	} else {
 		color = color * atlas.sampleLevel(varyings.uv, 0.0f);
-		alpha = alpha * shapeCoverage(uiDrawDistance(item, pixel));
+		alpha = alpha * uiDrawCoverage(item, pixel);
 	}
 	color.w = color.w * alpha;
 	return color;

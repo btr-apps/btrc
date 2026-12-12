@@ -35,6 +35,7 @@ class UIRenderCommandBuffer {
 	/// Commands left out of the last frame because the buffer was full; the
 	/// next `reset` grows the buffer to fit them.
 	public int dropped = 0;
+	private long _revision = 0L;
 
 	/// A buffer for `capacity` commands.
 	///
@@ -77,6 +78,7 @@ class UIRenderCommandBuffer {
 	/// Empties the buffer without growing it. O(1).
 	@alloc(none)
 	public void clear() {
+		self._revision++;
 		self._count = 0;
 		self._wanted = 0;
 		self._clipDepth = 0;
@@ -111,6 +113,7 @@ class UIRenderCommandBuffer {
 	/// @returns its index, or -1 when the buffer is full this frame
 	@alloc(none)
 	public int add(UIRenderCommand command) {
+		self._revision++;
 		self._wanted++;
 		if (self._count >= self._capacity) {
 			self.dropped++;
@@ -367,6 +370,7 @@ class UIRenderCommandBuffer {
 			}
 		}
 		if (sorted) { return; }
+		self._revision++;
 		UIRenderCommand* source = self._commands;
 		UIRenderCommand* target = self._scratch;
 		for (int width = 1; width < self._count; width *= 2) {
@@ -413,6 +417,7 @@ class UIRenderCommandBuffer {
 	/// @param width the width of the area to mirror, in points
 	@alloc(none)
 	public void mirror(float width) {
+		self._revision++;
 		for (int index = 0; index < self._count; index++) {
 			UIRenderCommand command = self._commands[index];
 			command.box.x = width - command.box.x - command.box.width;
@@ -436,6 +441,40 @@ class UIRenderCommandBuffer {
 	/// How many commands the buffer holds.
 	public int length {
 		get { return self._count; }
+	}
+
+	/// Counts every change to the commands: it differs between two frames
+	/// whenever what they hold may differ, so a renderer can keep what it
+	/// made from an unchanged buffer.
+	public long revision {
+		get { return self._revision; }
+	}
+
+	/// Bytes of text the buffer holds, terminators included: no frame's
+	/// text commands draw more glyphs than this.
+	public int textBytes {
+		get { return self._textUsed; }
+	}
+
+	/// For renderers: the command at `index`, in place, valid until the
+	/// next `reset` or `add`.
+	///
+	/// @param index from 0 to `length - 1`
+	/// @returns the command's address
+	@alloc(none)
+	public UIRenderCommand* driverCommand(int index) {
+		if (index < 0 || index >= self._count) { throw "UIRenderCommandBuffer: command index out of range"; }
+		return self._commands + index;
+	}
+
+	/// For renderers: a text command's bytes, in place.
+	///
+	/// @param command a text command from this buffer
+	/// @returns its first byte, or null for another kind
+	@alloc(none)
+	public char* driverTextOf(UIRenderCommand* command) {
+		if (command->kind != UI_COMMAND_TEXT || command->textStart < 0 || command->textStart + command->textLength >= self._textCapacity) { return null; }
+		return self._textBytes + command->textStart;
 	}
 
 	/// One command.
