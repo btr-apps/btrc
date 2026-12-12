@@ -108,6 +108,7 @@
 	M(DesktopWindowXamlSource, get_SiteBridge) \
 	M(DesktopWindowXamlSource, Initialize) \
 	M(DesktopChildSiteBridge, put_ResizePolicy) \
+	M(DesktopSiteBridge, MoveAndResize) \
 	M(DesktopSiteBridge, Show) \
 	M(ApplicationFactory, CreateInstance) \
 	M(Application, get_Resources) \

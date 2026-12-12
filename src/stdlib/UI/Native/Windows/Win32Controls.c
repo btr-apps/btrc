@@ -53,6 +53,7 @@ struct BtrcShimControl {
 	 * through adopt. */
 	BtrcWinPlacement* in;
 	void (*adopt)(BtrcShimControl* control, BtrcShimWindow* window);
+	bool containsHosts;
 	BtrcShimControl* nextPlaced;
 	bool placed;
 	int order;
@@ -907,7 +908,10 @@ int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int width) {
 	return (int)btrcWinNatural(control, control->kind == BTRC_WIN_LABEL && width > 0 ? (int)((double)width * btrcWinControlScale(control)) : 0).cy;
 }
 
-void btrcWinControlSetAdopt(BtrcShimControl* control, void (*adopt)(BtrcShimControl* control, BtrcShimWindow* window)) { control->adopt = adopt; }
+void btrcWinControlSetAdopt(BtrcShimControl* control, void (*adopt)(BtrcShimControl* control, BtrcShimWindow* window), bool containsHosts) {
+	control->adopt = adopt;
+	control->containsHosts = containsHosts;
+}
 
 void btrcWinControlAdopt(BtrcShimControl* control, BtrcShimWindow* window) {
 	control->window = window;
@@ -939,6 +943,8 @@ void btrcWinPlacementPlace(BtrcWinPlacement* placement, BtrcShimControl* control
 	if (control->in != placement) {
 		/* It arrives from the nursery, or from another window or host. */
 		if (control->in != NULL) {
+			/* An island belongs to one top-level window for its lifetime. */
+			btrcWinControlAdopt(control, NULL);
 			for (BtrcShimControl** link = &control->in->placed; *link != NULL; link = &(*link)->nextPlaced) {
 				if (*link == control) { *link = control->nextPlaced; break; }
 			}
@@ -1032,7 +1038,7 @@ static void btrcWinShape(BtrcWinPlacement* placement, BtrcShimControl* control) 
 		shape = (((((shape ^ (unsigned long)hole->area.left) * 16777619ul) ^ (unsigned long)hole->area.top) * 16777619ul ^ (unsigned long)hole->area.right) * 16777619ul ^ (unsigned long)hole->area.bottom) * 16777619ul;
 	}
 	/* What hosts inside it hold changes without this placement knowing. */
-	bool holding = control->adopt != NULL;
+	bool holding = control->containsHosts;
 	if (control->shownOnce && shape == control->shape && !holding) { return; }
 	control->shape = shape;
 	HRGN region = shown ? CreateRectRgn(visible.left - control->frame.left, visible.top - control->frame.top, visible.right - control->frame.left, visible.bottom - control->frame.top) : CreateRectRgn(0, 0, 0, 0);

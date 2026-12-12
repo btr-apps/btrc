@@ -172,7 +172,7 @@ bool btrcWinEachPlacedControl(BtrcShimWindow* window, bool (*each)(void* context
  * how it hands its window on to them, and the region of its descendants'
  * holes in its client area, which a host and every view above it leave
  * out of their window regions so the drawn content shows there. */
-void btrcWinControlSetAdopt(struct BtrcShimControl* control, void (*adopt)(struct BtrcShimControl* control, struct BtrcShimWindow* window));
+void btrcWinControlSetAdopt(struct BtrcShimControl* control, void (*adopt)(struct BtrcShimControl* control, struct BtrcShimWindow* window), bool containsHosts);
 void btrcWinControlAdopt(struct BtrcShimControl* control, struct BtrcShimWindow* window);
 struct BtrcShimWindow* btrcWinControlWindow(struct BtrcShimControl* control);
 unsigned int btrcWinControlId(struct BtrcShimControl* control);

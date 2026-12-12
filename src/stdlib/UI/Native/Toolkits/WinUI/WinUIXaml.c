@@ -307,24 +307,60 @@ static bool offerRuntimeIndex(char* reason, size_t size) {
 /* Islands. */
 
 typedef HRESULT(STDMETHODCALLTYPE* BtrcXamlInitializeFn)(void* self, BtrcRtWindowId parent);
+typedef struct { INT32 x, y, width, height; } BtrcXamlRectInt32;
+typedef HRESULT(STDMETHODCALLTYPE* BtrcXamlResizeFn)(void* self, BtrcXamlRectInt32 bounds);
 
-void* btrcXamlIsland(HWND host, void* content) {
+static HRESULT fitIsland(BtrcXamlIsland* island) {
+	RECT client;
+	if (!GetClientRect(island->host, &client)) { return E_HANDLE; }
+	/* Placement can adopt the host before its first positive size. */
+	if (IsRectEmpty(&client)) { return S_OK; }
+	BtrcXamlRectInt32 bounds = {0, 0, client.right, client.bottom};
+	BtrcXamlResizeFn resize = (BtrcXamlResizeFn)btrcRtMethod(island->bridge, BTRC_RT_M_DesktopSiteBridge_MoveAndResize);
+	return resize(island->bridge, bounds);
+}
+
+static LRESULT CALLBACK islandProcedure(HWND host, UINT message, WPARAM wide, LPARAM value, UINT_PTR id, DWORD_PTR data) {
+	BtrcXamlIsland* island = (BtrcXamlIsland*)data;
+	if (message == WM_SIZE && FAILED(fitIsland(island))) { btrcWinFail("WinUI cannot resize the XAML island"); }
+	if (message == WM_NCDESTROY) {
+		RemoveWindowSubclass(host, islandProcedure, id);
+		island->host = NULL;
+	}
+	return DefSubclassProc(host, message, wide, value);
+}
+
+bool btrcXamlIslandOpen(BtrcXamlIsland* island, HWND host, void* content) {
 	BtrcRtWindowId parent = {0u};
 	HRESULT result = windowId(host, &parent);
-	if (FAILED(result)) { return NULL; }
-	void* island = btrcRtCompose(L"Microsoft.UI.Xaml.Hosting.DesktopWindowXamlSource", BTRC_RT_DesktopWindowXamlSourceFactory, BTRC_RT_M_DesktopWindowXamlSourceFactory_CreateInstance);
-	void* source = btrcRtAs(island, BTRC_RT_DesktopWindowXamlSource);
-	btrcRtRelease(island);
-	if (source == NULL) { return NULL; }
+	if (FAILED(result)) { btrcWinFail("WinUI cannot identify the XAML host window"); return false; }
+	void* instance = btrcRtCompose(L"Microsoft.UI.Xaml.Hosting.DesktopWindowXamlSource", BTRC_RT_DesktopWindowXamlSourceFactory, BTRC_RT_M_DesktopWindowXamlSourceFactory_CreateInstance);
+	void* source = btrcRtAs(instance, BTRC_RT_DesktopWindowXamlSource);
+	btrcRtRelease(instance);
+	if (source == NULL) { btrcWinFail("WinUI cannot create DesktopWindowXamlSource"); return false; }
+	island->source = source;
+	island->host = host;
 	result = ((BtrcXamlInitializeFn)btrcRtMethod(source, BTRC_RT_M_DesktopWindowXamlSource_Initialize))(source, parent);
 	void* bridge = NULL;
 	if (SUCCEEDED(result)) { result = btrcRtGetObject(source, BTRC_RT_M_DesktopWindowXamlSource_get_SiteBridge, &bridge); }
 	if (SUCCEEDED(result)) { result = btrcRtSetInt(bridge, BTRC_RT_M_DesktopChildSiteBridge_put_ResizePolicy, BTRC_XAML_RESIZE_CONTENT_TO_PARENT); }
-	if (SUCCEEDED(result)) { result = btrcRtCall(bridge, BTRC_RT_M_DesktopSiteBridge_Show); }
-	if (SUCCEEDED(result)) { result = btrcRtSetObject(source, BTRC_RT_M_DesktopWindowXamlSource_put_Content, content); }
+	island->bridge = btrcRtAs(bridge, BTRC_RT_DesktopSiteBridge);
 	btrcRtRelease(bridge);
-	if (FAILED(result)) { btrcXamlIslandClose(source); return NULL; }
-	return source;
+	void* root = btrcRtAs(content, BTRC_RT_UIElement);
+	if (SUCCEEDED(result) && (root == NULL || island->bridge == NULL)) { result = E_NOINTERFACE; }
+	if (SUCCEEDED(result)) { result = btrcRtSetObject(source, BTRC_RT_M_DesktopWindowXamlSource_put_Content, root); }
+	btrcRtRelease(root);
+	if (SUCCEEDED(result) && !SetWindowSubclass(host, islandProcedure, (UINT_PTR)island, (DWORD_PTR)island)) { result = E_FAIL; }
+	if (SUCCEEDED(result)) { result = fitIsland(island); }
+	if (SUCCEEDED(result)) { result = btrcRtCall(island->bridge, BTRC_RT_M_DesktopSiteBridge_Show); }
+	if (FAILED(result)) {
+		char reason[160];
+		snprintf(reason, sizeof reason, "WinUI cannot mount the XAML island (HRESULT 0x%08lx)", (unsigned long)result);
+		btrcXamlIslandClose(island);
+		btrcWinFail(reason);
+		return false;
+	}
+	return true;
 }
 
 void btrcXamlSetStyle(void* element, const char* key) {
@@ -339,10 +375,14 @@ void btrcXamlSetStyle(void* element, const char* key) {
 	btrcRtRelease(name);
 }
 
-void btrcXamlIslandClose(void* island) {
-	if (island == NULL) { return; }
-	(void)btrcRtCall(island, BTRC_RT_M_Closable_Close);
-	btrcRtRelease(island);
+void btrcXamlIslandClose(BtrcXamlIsland* island) {
+	if (island->source == NULL) { return; }
+	if (island->host != NULL) { RemoveWindowSubclass(island->host, islandProcedure, (UINT_PTR)island); }
+	(void)btrcRtSetObject(island->source, BTRC_RT_M_DesktopWindowXamlSource_put_Content, NULL);
+	btrcRtRelease(island->bridge);
+	(void)btrcRtCall(island->source, BTRC_RT_M_Closable_Close);
+	btrcRtRelease(island->source);
+	*island = (BtrcXamlIsland){0};
 }
 
 void btrcXamlApplyTheme(void* element) { (void)btrcRtSetInt(element, BTRC_RT_M_FrameworkElement_put_RequestedTheme, btrcWinIsDark() ? BTRC_XAML_THEME_DARK : BTRC_XAML_THEME_LIGHT); }
