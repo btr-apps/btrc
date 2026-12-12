@@ -11,9 +11,10 @@
 //! Importing the module there links ImageIO, CoreGraphics, CoreFoundation,
 //! CoreVideo, Foundation and Vision.
 //!
-//! On Linux, Windows and Android the provider uses btrc's own codecs through
-//! `PortableEncodedImageDecoder`, `PNG`, `JPEG` and a linear TIFF codec;
-//! each member says what changes. Every member is static and synchronous, and
+//! Linux uses portable codecs. Windows and Android use WIC and the NDK
+//! decoder where available, with portable fallbacks for decoding. Linear
+//! TIFF and encoding use btrc's own codecs on these systems.
+//! Every member is static and synchronous, and
 //! decoding and encoding throw when they fail.
 //!
 //! @platform web unsupported WebAssembly browser builds have no native platform image codec provider in this package.
@@ -188,17 +189,15 @@ class ImageCodec {
 	/// @throws "Apple ImageIO failed to decode linear image" on macOS and iOS when
 	/// ImageIO cannot decode the bytes
 	/// @throws a decode error on Linux, Windows and
-	/// Android when the bytes are outside the supported PNG, JPEG, DDS and linear TIFF formats, exceed
+	/// Android when the bytes are unsupported, exceed
 	/// the limit of 256 MiB, 32,768 pixels a side or 250 million pixels, or decoding fails
-	/// @platform linux partial Decodes PNG, JPEG, DDS and strip-based linear TIFF.
-	/// Assumes sRGB primaries and converts to Rec. 2020 on request. Scaling uses nearest
-	/// neighbour. TIFF orientation is applied. JPEG orientation, ICC profiles and HDR gain maps are ignored.
-	/// @platform windows partial Decodes PNG, JPEG, DDS and strip-based linear TIFF.
-	/// Assumes sRGB primaries and converts to Rec. 2020 on request. Scaling uses nearest
-	/// neighbour. TIFF orientation is applied. JPEG orientation, ICC profiles and HDR gain maps are ignored.
-	/// @platform android partial Decodes PNG, JPEG, DDS and strip-based linear TIFF.
-	/// Assumes sRGB primaries and converts to Rec. 2020 on request. Scaling uses nearest
-	/// neighbour. TIFF orientation is applied. JPEG orientation, ICC profiles and HDR gain maps are ignored.
+	/// @platform linux partial Portable PNG, JPEG, DDS and linear TIFF. Assumes
+	/// sRGB primaries and converts to Rec. 2020 on request. TIFF orientation
+	/// is applied. JPEG orientation, ICC profiles and HDR gain maps are ignored.
+	/// @platform windows partial WIC with portable fallback and linear TIFF strips.
+	/// Assumes sRGB primaries and ignores HDR gain maps.
+	/// @platform android partial NDK with portable fallback and linear TIFF strips.
+	/// Assumes sRGB primaries and ignores HDR gain maps.
 	@blocking(compute)
 	class DecodedPhoto decodeLinear(Bytes encoded, int maxEdge = 0, bool linearRec2020 = false) { return ImageCodecProvider.decodeLinear(encoded, maxEdge, linearRec2020); }
 
@@ -218,7 +217,7 @@ class ImageCodec {
 	/// @throws "Apple ImageIO failed to decode RGBA8 image" on macOS and iOS when
 	/// ImageIO cannot decode the bytes
 	/// @throws a decode error on Linux, Windows and
-	/// Android when the bytes are outside the supported PNG, JPEG, DDS and linear TIFF formats, exceed
+	/// Android when the bytes are unsupported, exceed
 	/// the limit of 256 MiB, 32,768 pixels a side or 250 million pixels, or decoding fails
 	/// @platform macos partial Pixels pass through a premultiplied 8-bit bitmap,
 	/// so a partly transparent pixel's colour is rounded (more coarsely the lower
@@ -228,18 +227,12 @@ class ImageCodec {
 	/// a partly transparent pixel's colour is rounded (more coarsely the lower its
 	/// alpha) and a fully transparent pixel comes back as 0, 0, 0, 0. Use
 	/// `PNG.decode` where exact stored values matter.
-	/// @platform linux partial Decodes PNG, JPEG, DDS and strip-based linear TIFF. TIFF
-	/// orientation is applied. JPEG orientation is ignored (read it with `JPEGHeader.inspect` and apply it
-	/// with `Image.oriented`), colour profiles are ignored, and scaling is nearest
-	/// neighbour.
-	/// @platform windows partial Decodes PNG, JPEG, DDS and strip-based linear TIFF. TIFF
-	/// orientation is applied. JPEG orientation is ignored (read it with `JPEGHeader.inspect` and apply it
-	/// with `Image.oriented`), colour profiles are ignored, and scaling is nearest
-	/// neighbour.
-	/// @platform android partial Decodes PNG, JPEG, DDS and strip-based linear TIFF. TIFF
-	/// orientation is applied. JPEG orientation is ignored (read it with `JPEGHeader.inspect` and apply it
-	/// with `Image.oriented`), colour profiles are ignored, and scaling is nearest
-	/// neighbour.
+	/// @platform linux partial Decodes PNG, JPEG, DDS and linear TIFF. Applies
+	/// TIFF orientation. JPEG orientation and embedded ICC profiles are ignored.
+	/// @platform windows partial WIC scales before converting to RGBA. Falls
+	/// back to portable codecs for unsupported input.
+	/// @platform android partial Requests the target size from Android's NDK
+	/// decoder. Falls back to portable codecs when unavailable.
 	@blocking(compute)
 	class Image decodeRGBA8(Bytes encoded, int maxEdge = 0) { return ImageCodecProvider.decodeRGBA8(encoded, maxEdge); }
 

@@ -7,11 +7,22 @@
 import Library.Media.Image.EncodedImage;
 import Library.Media.Image.EncodedImageDispatch;
 import Library.Media.Image.Pixels;
+import Library.Media.Image.PortableEncodedImageDecoder;
 
 class AppleEncodedImageDecoder implements IEncodedImageDecoder, IEncodedImageFormatDecoder {
 	public AppleEncodedImageDecoder() {}
 
 	public EncodedImageDecodeResult decode(Bytes encoded, EncodedImageDecodeLimits limits) { return EncodedImageDispatch.decode(encoded, limits, self); }
+
+	public EncodedImageDecodeResult decodeTarget(Bytes encoded, EncodedImageDecodeLimits limits, ImageDecodeTarget target) {
+		var rejected = EncodedImageSignature.admit(encoded, limits);
+		if (rejected != null) { return rejected; }
+		var format = EncodedImageSignature.sniff(encoded);
+		if (format == ENCODED_IMAGE_FORMAT_DDS) { return target.finish(self.decode(encoded, limits)); }
+		string type = AppleEncodedImageDecoder.contentType(format);
+		if (type == "") { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_UNSUPPORTED, encoded.length); }
+		return target.finish(ImageIODecodeSession.run(encoded, type, limits, target));
+	}
 
 	public EncodedImageDecodeResult decodeFormat(EncodedImageFormat format, Bytes encoded, EncodedImageDecodeLimits limits) {
 		string type = AppleEncodedImageDecoder.contentType(format);
@@ -64,9 +75,9 @@ class ImageIODecodeSession {
 		self._data = null;
 	}
 
-	class EncodedImageDecodeResult run(Bytes encoded, string format, EncodedImageDecodeLimits limits) { return ImageIODecodeSession(encoded).decode(format, limits); }
+	class EncodedImageDecodeResult run(Bytes encoded, string format, EncodedImageDecodeLimits limits, ImageDecodeTarget? target = null) { return ImageIODecodeSession(encoded).decode(format, limits, target); }
 
-	private EncodedImageDecodeResult decode(string format, EncodedImageDecodeLimits limits) {
+	private EncodedImageDecodeResult decode(string format, EncodedImageDecodeLimits limits, ImageDecodeTarget? target) {
 		var data = CFDataCreateMutable(kCFAllocatorDefault, (CFIndex)self._encoded.length);
 		if (data == null) { return self.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY); }
 		self._data = data;
@@ -93,11 +104,23 @@ class ImageIODecodeSession {
 		long long height = ImageIODecodeSession.dimension(properties, kCGImagePropertyPixelHeight);
 		if (width <= 0 || height <= 0) { return self.rejected(ENCODED_IMAGE_DECODE_CORRUPT); }
 		if (!Image.validDimensions(width, height) || !limits.allowsDimensions((int)width, (int)height)) { return self.rejected(ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED); }
-		var image = CGImageSourceCreateImageAtIndex(source, 0, options);
+		int edge = 0;
+		if (target != null) {
+			target.originalWidth = (int)width;
+			target.originalHeight = (int)height;
+			edge = target.maxEdge;
+		}
+		bool reduce = edge > 0 && (width > edge || height > edge);
+		var image = reduce ? btrcImageSourceCreateThumbnail(source, edge) : CGImageSourceCreateImageAtIndex(source, 0, options);
 		if (image == null) { return self.rejected(ENCODED_IMAGE_DECODE_CORRUPT); }
 		self._image = image;
+		if (reduce) {
+			width = (long long)CGImageGetWidth(image);
+			height = (long long)CGImageGetHeight(image);
+			if (width < 1 || width > edge || height < 1 || height > edge || !limits.allowsDimensions((int)width, (int)height)) { return self.rejected(ENCODED_IMAGE_DECODE_FAILED); }
+		}
 		if (CGImageGetWidth(image) != (size_t)width || CGImageGetHeight(image) != (size_t)height) { return self.rejected(ENCODED_IMAGE_DECODE_CORRUPT); }
-		var pixels = Image.tryCreate((int)width, (int)height);
+		var pixels = target == null ? Image.tryCreate((int)width, (int)height) : target.storage((int)width, (int)height);
 		if (pixels == null) { return self.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY); }
 		self._pixels = pixels;
 		var colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);

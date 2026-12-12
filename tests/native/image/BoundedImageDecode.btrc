@@ -1,0 +1,241 @@
+import Library.Core.Bytes;
+import Library.Media.Image.EncodedImage;
+import Library.Media.Image.ImageCodec;
+import Library.Media.Image.JPEG;
+import Library.Media.Image.PNG;
+import Library.Media.Image.Pixels;
+import Library.Media.Image.PortableEncodedImageDecoder;
+import Library.Media.Image.SystemImageDecoder;
+import Library.System.Concurrency.TaskScheduler;
+import Library.Testing.Expect;
+
+import ./ImageIoSamples.btrc;
+
+/* A blue JPEG thumbnail in the first APP1 of a red JPEG. The TIFF
+ * header starts at byte 12. IFD0 is empty and IFD1 holds two LONGs. */
+Bytes withThumbnail(Bytes original, Bytes preview, unsigned int offset) {
+	Bytes bytes = Bytes();
+	bytes.appendU16BE(0xffd8);
+	bytes.appendU16BE(0xffe1);
+	bytes.appendU16BE(2 + 6 + 44 + preview.length);
+	bytes.appendU32BE(0x45786966u);
+	bytes.appendU16BE(0);
+	bytes.appendU16BE(0x4949);
+	bytes.appendU16LE(42);
+	bytes.appendU32LE(8u);
+	bytes.appendU16LE(0);
+	bytes.appendU32LE(14u);
+	bytes.appendU16LE(2);
+	bytes.appendU16LE(0x201);
+	bytes.appendU16LE(4);
+	bytes.appendU32LE(1u);
+	bytes.appendU32LE(offset);
+	bytes.appendU16LE(0x202);
+	bytes.appendU16LE(4);
+	bytes.appendU32LE(1u);
+	bytes.appendU32LE((unsigned int)preview.length);
+	bytes.appendU32LE(0u);
+	bytes.appendBytes(preview);
+	bytes.appendBytes(original.slice(2, original.length));
+	return bytes;
+}
+
+void checkResize() {
+	Image source = Image(4, 1);
+	source.fill(RGBA(0, 0, 255, 0));
+	source.setRGBA(0, 0, 255, 0, 0);
+	Image dst = Image(1, 1);
+	dst.trackDirty(true);
+	Expect.isTrue(source.resizeInto(dst));
+	Expect.isTrue(dst.pixel(0, 0) == RGBA(255, 0, 0, 64) && dst.dirtyWidth() == 1);
+	var reduced = source.fitWithin(1);
+	Expect.isTrue(reduced != source && reduced.diff(dst).exact());
+	reduced.fill(RGBA(50, 60, 70));
+	Expect.isTrue(source.width == 4 && source.height == 1 && source.pixel(0, 0) == RGBA(255, 0, 0));
+	Expect.isTrue(source.pixel(1, 0) == RGBA(0, 0, 255, 0));
+	Expect.isTrue(source.fitWithin(0) == source && source.fitWithin(4) == source && source.fitWithin(2147483647) == source);
+	var empty = Image.empty();
+	Expect.isTrue(empty.fitWithin(1) == empty);
+	var tall = Image(33, 127);
+	var portrait = tall.fitWithin(64);
+	Expect.isTrue(portrait.width == 17 && portrait.height == 64 && tall.width == 33 && tall.height == 127);
+	var wide = Image(127, 33).fitWithin(64);
+	Expect.isTrue(wide.width == 64 && wide.height == 17);
+	var thin = Image(1, 1025).fitWithin(2);
+	Expect.isTrue(thin.width == 1 && thin.height == 2);
+	Expect.isTrue(source.resizeInto(dst, false) && dst.diff(source.scaled(1, 1)).exact());
+	Expect.isTrue(!source.resizeInto(Image.empty()) && !Image.empty().resizeInto(dst));
+	Expect.isTrue(source.resizeInto(source) && source.pixel(0, 0).red == 255);
+	Image stripe = Image(3, 1);
+	stripe.fill(RGBA(0, 0, 0));
+	stripe.setRGBA(1, 0, 255, 255, 255);
+	Image pair = Image(2, 1);
+	Expect.isTrue(stripe.resizeInto(pair));
+	Expect.isTrue(pair.pixel(0, 0).red == 85 && pair.pixel(1, 0).red == 85);
+}
+
+void checkJpeg(Bytes jpeg, EncodedImageDecodeLimits limits) {
+	var decoder = PortableEncodedImageDecoder();
+	Expect.isTrue(decoder.decodeTarget(jpeg, limits, ImageDecodeTarget(0, Image.empty())).status() == ENCODED_IMAGE_DECODE_INVALID_ARGUMENT);
+	Expect.isTrue(decoder.decodeTarget(jpeg, limits, ImageDecodeTarget(0, Image(129, 1))).status() == ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED);
+	for (int edge = 64; edge >= 16; edge /= 2) {
+		Image output = Image(edge, edge / 2);
+		output.trackDirty(true);
+		var decoded = decoder.decodeTarget(jpeg, limits, ImageDecodeTarget(0, output));
+		Expect.isTrue(decoded.succeeded() && decoded.image() == output);
+		Expect.isTrue(output.diff(JPEG.decodeScaled(jpeg, edge)).exact() && output.dirtyWidth() == edge);
+	}
+	Image small = Image(16, 8);
+	small.fill(RGBA(0, 0, 240));
+	Bytes preview = JPEG.encode(small);
+	Bytes embedded = withThumbnail(jpeg, preview, 44u);
+	var extracted = JPEGHeader.inspect(embedded).embeddedThumbnail(embedded);
+	Expect.isTrue(extracted != null && extracted.length == preview.length);
+	var normal = decoder.decodeTarget(embedded, limits, ImageDecodeTarget(16));
+	var fast = decoder.decodeTarget(embedded, limits, ImageDecodeTarget(16, null, true));
+	Expect.isTrue(normal.image().pixel(0, 0).red > 200 && fast.image().pixel(0, 0).blue > 200);
+	var tooSmall = decoder.decodeTarget(embedded, limits, ImageDecodeTarget(32, null, true));
+	Expect.isTrue(tooSmall.image().pixel(0, 0).red > 200);
+	Bytes broken = withThumbnail(jpeg, preview, 0xffffffffu);
+	Expect.isTrue(JPEGHeader.inspect(broken).embeddedThumbnail(broken) == null);
+	var fallback = decoder.decodeTarget(broken, limits, ImageDecodeTarget(16, null, true));
+	Expect.isTrue(fallback.image().pixel(0, 0).red > 200);
+	Bytes badStream = withThumbnail(jpeg, Bytes.fromRaw("\xff\xd8\xff\xd9", 4), 44u);
+	var valid = decoder.decodeTarget(badStream, limits, ImageDecodeTarget(16, null, true));
+	Expect.isTrue(valid.image().pixel(0, 0).red > 200);
+	var narrow = EncodedImageDecodeLimits(embedded.length, 127, 64, 8192LL);
+	Expect.isTrue(decoder.decodeTarget(embedded, narrow, ImageDecodeTarget(16, null, true)).status() == ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED);
+}
+
+void checkProgressive(EncodedImageDecodeLimits limits) {
+	/* The 23 by 13 grayscale fixture in tests/corpus/stdlib/JPEG.btrc
+	 * has AC refinement and restart markers. Its 3 by 2 padded blocks
+	 * require 384 int coefficients plus six samples at eighth size. */
+	var encoded = Bytes.fromHex("ffd8ffe000104a46494600010100000100010000ffdb0043000403030403030404040405050405070b07070606070e0a0a080b100e1111100e100f12141a16121318130f10161f17181b1b1d1d1d111620221f1c221a1c1d1cffc2000b08000d001701011100ffc40017000100030000000000000000000000000006050708ffdd00040002ffda00080101000000010ae3ffd06b1dffd1b333d7ffc4001810000301010000000000000000000000000004050203ffda00080101000105025660acc3ffd05a60aa983fffd1e99c248d1b6ddbd7ffc400221000000503040300000000000000000000000103113102041210132132415161ffda0008010100063f028103ffd08d3fffd1b8b9c72d94ea5318762715928a1a76a67c214756fbee3c8fffc4001a100002030101000000000000000000000000110121314151ffda0008010100013f21cce67fffd0acd73fffd1f4df8d647cc2dab0ca1451eb497d62c3ffda00080101000000103fffd07fffd1ff00ffc4001e100100030001050100000000000000000001001121f131415161a1b1ffda0008010100013f10e3a71d3fffd0cfe9e276ff0093ffd1fce1de24eb174d5f463b273ba4d2024e802c82d3ffd9");
+	if (encoded == null) { throw "Bad progressive fixture"; }
+	var decoder = PortableEncodedImageDecoder();
+	var direct = Image(3, 2);
+	direct.fill(RGBA(0, 0, 255));
+	var insufficient = decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, direct, false, 1541LL));
+	Expect.isTrue(insufficient.status() == ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED && direct.pixel(0, 0).blue == 255);
+	var exact = decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, direct, false, 1542LL));
+	Expect.isTrue(exact.succeeded() && exact.image() == direct && direct.diff(JPEG.decodeScaled(encoded, 2)).exact());
+	/* A 2 by 1 destination needs the same planes and a 24-byte raster. */
+	var fitted = Image(2, 1);
+	Expect.isTrue(decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, fitted, false, 1565LL)).status() == ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED);
+	Expect.isTrue(decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, fitted, false, 1566LL)).succeeded());
+	var expected = Image(2, 1);
+	Expect.isTrue(direct.resizeInto(expected) && expected.diff(fitted).exact());
+	/* A 3 by 5 crop-free stretch needs half size on the short axis. */
+	var stretched = Image(3, 5);
+	var reference = Image(3, 5);
+	Expect.isTrue(JPEG.decodeScaled(encoded, 11).resizeInto(reference));
+	Expect.isTrue(decoder.decodeTarget(encoded, limits, ImageDecodeTarget(0, stretched)).succeeded() && stretched.diff(reference).exact());
+	/* Full scan validation still runs on the reduced path. */
+	direct.fill(RGBA(0, 0, 255));
+	var truncated = encoded.slice(0, encoded.length - 2);
+	var malformed = decoder.decodeTarget(truncated, limits, ImageDecodeTarget(0, direct));
+	Expect.isTrue(malformed.status() == ENCODED_IMAGE_DECODE_CORRUPT && direct.pixel(0, 0).blue == 255);
+	var badScan = encoded.slice(0, encoded.length);
+	for (int i = 0; i < badScan.length - 10; i++) {
+		if (badScan.readU16BE(i) != 0xffda) { continue; }
+		badScan.set(i + 9, 0x0f);
+		break;
+	}
+	Expect.isTrue(decoder.decodeTarget(badScan, limits, ImageDecodeTarget(0, direct)).status() == ENCODED_IMAGE_DECODE_CORRUPT);
+	var reused = ImageDecodeTarget(3);
+	Expect.isTrue(decoder.decodeTarget(encoded, limits, reused).succeeded() && reused.originalWidth == 23);
+	var png = decoder.decodeTarget(PNG.encode(fitted), limits, reused);
+	Expect.isTrue(png.succeeded() && reused.originalWidth == 2 && reused.originalHeight == 1 && png.image().diff(fitted).exact());
+}
+
+void checkPlatform(Bytes encoded, EncodedImageDecodeLimits limits) {
+	var decoder = SystemImageDecoder();
+	var narrow = EncodedImageDecodeLimits(encoded.length, 127, 64, 8192LL);
+	Expect.isTrue(decoder.decodeScaled(encoded, narrow, 16).status() == ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED);
+	var tooMany = EncodedImageDecodeLimits(encoded.length, 128, 64, 8191LL);
+	Expect.isTrue(decoder.decodeScaled(encoded, tooMany, 16).status() == ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED);
+	Expect.isTrue(decoder.decodeInto(encoded, limits, Image.empty()).status() == ENCODED_IMAGE_DECODE_INVALID_ARGUMENT);
+	Expect.isTrue(decoder.decodeInto(encoded, limits, Image(129, 1)).status() == ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED);
+	var fitted = decoder.decodeScaled(encoded, limits, 19);
+	Expect.isTrue(fitted.succeeded() && fitted.image().width == 19 && fitted.image().height == 9);
+	Expect.isTrue(decoder.decodeScaled(encoded, limits, 256).image().width == 128);
+	Image dst = Image(16, 8);
+	dst.trackDirty(true);
+	var result = decoder.decodeInto(encoded, limits, dst);
+	Expect.isTrue(result.succeeded() && result.image() == dst && result.decodedBytes() == 512ULL);
+	Expect.isTrue(dst.dirtyWidth() == 16 && dst.dirtyHeight() == 8 && dst.pixel(0, 0).red > 200);
+	Image stretched = Image(13, 13);
+	Expect.isTrue(decoder.decodeInto(encoded, limits, stretched).image() == stretched);
+	Expect.isTrue(stretched.pixel(12, 12).red > 200);
+	Image eight = ImageCodec.decodeRGBA8(encoded, 16);
+	Expect.isTrue(eight.width == 16 && eight.height == 8);
+	var linear = ImageCodec.decodeLinear(encoded, 16);
+	Expect.isTrue(linear.originalWidth == 128 && linear.originalHeight == 64);
+	Expect.isTrue(linear.image.width == 16 && linear.image.height == 8);
+}
+
+ImageDecodeRequest awaitRequest(ImageDecodeQueue queue) {
+	for (int i = 0; i < 2000; i++) {
+		queue.pump();
+		var completed = queue.poll();
+		if (completed != null) { return completed; }
+		queue.waitForCompletion(5);
+	}
+	throw "Decode completion timeout";
+}
+
+void checkQueue(Bytes jpeg, Bytes png, EncodedImageDecodeLimits limits) {
+	var queue = ImageDecodeQueue(1, 2);
+	Image shared = Image(16, 8);
+	var later = ImageDecodeRequest(png, limits, 0, shared);
+	var same = ImageDecodeRequest(jpeg, limits, 0, shared);
+	var first = ImageDecodeRequest(jpeg, limits, 16);
+	var bad = ImageDecodeRequest(Bytes(), limits);
+	Expect.isTrue(queue.submit(later, TASK_PREFETCH));
+	Expect.isTrue(!queue.submit(same) && !queue.submit(later));
+	Expect.isTrue(queue.submit(first, TASK_VISIBLE) && !queue.submit(bad));
+	var visible = awaitRequest(queue);
+	var result = visible.result;
+	Expect.isTrue(visible == first && !visible.cancelled && result != null && result.image().width == 16);
+	queue.cancelAll();
+	Expect.isTrue(!queue.submit(same));
+	var cancelled = awaitRequest(queue);
+	Expect.isTrue(cancelled == later && cancelled.cancelled && cancelled.result == null);
+	Expect.isTrue(queue.submit(later));
+	queue.cancelAll();
+	Expect.isTrue(queue.submit(bad));
+	Expect.isTrue(awaitRequest(queue) == later && later.cancelled);
+	var failure = awaitRequest(queue).result;
+	Expect.isTrue(failure != null && failure.status() == ENCODED_IMAGE_DECODE_INVALID_ARGUMENT);
+	Expect.isTrue(queue.submit(same));
+	var reused = awaitRequest(queue).result;
+	Expect.isTrue(reused != null && reused.image() == shared && shared.pixel(0, 0).red > 200);
+	Expect.isTrue(queue.submit(same));
+	queue.pump();
+	queue.close();
+	queue.close();
+	Expect.isTrue(same.cancelled && same.result == null && same.task == -1);
+	Expect.isTrue(!queue.submit(first) && queue.poll() == null && queue.pump() == 0);
+}
+
+int main() {
+	var limits = EncodedImageDecodeLimits(1 << 20, 128, 64, 8192LL);
+	Image red = Image(128, 64);
+	red.fill(RGBA(240, 0, 0));
+	Bytes jpeg = JPEG.encode(red);
+	Bytes png = PNG.encode(red);
+	checkResize();
+	checkJpeg(jpeg, limits);
+	checkProgressive(limits);
+	checkPlatform(jpeg, limits);
+	checkPlatform(png, limits);
+	var decoder = SystemImageDecoder();
+	var dds = decoder.decodeScaled(dxt1Fixture(), limits, 2);
+	Expect.isTrue(dds.succeeded() && dds.image().width == 2 && dds.image().pixel(1, 1).red == 255);
+	var alpha = decoder.decodeInto(pngFixture(), limits, Image(2, 2));
+	Expect.isTrue(alpha.image().pixel(1, 0) == RGBA(0, 255, 0, 128));
+	checkQueue(jpeg, png, limits);
+	print("PASS BoundedImageDecode");
+	return 0;
+}
