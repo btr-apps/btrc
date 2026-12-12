@@ -80,6 +80,8 @@ def zig_compile(target: str, sources: list[Path], output: Path, *libraries: str)
 def probe(tmp_path_factory) -> Path:
     """windows_os.c's portable entries, built for this host."""
     output = tmp_path_factory.mktemp("quote-probe") / "quote_probe"
+    source = NATIVE / "quote_probe.c"
+    rows = RuntimeObjects.selected([source.read_text(encoding="utf-8")])
     built = subprocess.run(
         [
             *configured_c_compiler(),
@@ -88,8 +90,8 @@ def probe(tmp_path_factory) -> Path:
             str(CORE),
             "-I",
             str(RUNTIME),
-            str(NATIVE / "quote_probe.c"),
-            str(RUNTIME / "windows_os.c"),
+            str(source),
+            *map(str, RuntimeObjects.sources(rows)),
             "-o",
             str(output),
         ],
@@ -171,7 +173,8 @@ def decode(output: str) -> str:
 
 @pytest.mark.parametrize("target", sorted(TARGETS))
 def test_runtime_object_builds_strictly_for_windows(target, tmp_path):
-    zig_compile(target, [RUNTIME / "windows_os.c"], tmp_path / "windows_os.o", "-c")
+    rows = RuntimeObjects.selected([DECLARATION])
+    zig_compile(target, RuntimeObjects.sources(rows), tmp_path / "windows_os.o", "-c")
 
 
 @pytest.mark.parametrize("target", sorted(TARGETS))
@@ -441,7 +444,15 @@ def test_the_windows_harness_exercises_every_seam_section():
 @pytest.mark.parametrize("target", sorted(TARGETS))
 def test_launch_harness_builds_for_windows(target, tmp_path):
     executable = tmp_path / f"windows-launch-seam-{target}.exe"
-    zig_compile(target, [NATIVE / "launch_harness.c", RUNTIME / "windows_os.c"], executable, "-lshell32", "-ladvapi32")
+    source = NATIVE / "launch_harness.c"
+    rows = RuntimeObjects.selected([source.read_text(encoding="utf-8")])
+    zig_compile(
+        target,
+        [source, *RuntimeObjects.sources(rows)],
+        executable,
+        "-lshell32",
+        *RuntimeObjects.library_flags(rows, "windows"),
+    )
     assert executable.read_bytes()[:2] == b"MZ"
     evidence = os.environ.get("BTRC_WIN32_EVIDENCE_DIR")
     if evidence:

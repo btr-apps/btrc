@@ -50,6 +50,7 @@ def test_non_windows_object_has_no_metadata_or_bcrypt_link_dependency(tmp_path):
     if sys.platform == "win32":
         pytest.skip("the unsupported branch belongs to non-Windows hosts")
     executable = tmp_path / "image-probe"
+    rows = RuntimeObjects.selected([HARNESS.read_text(encoding="utf-8")])
     run_build(
         [
             *configured_c_compiler(),
@@ -57,7 +58,7 @@ def test_non_windows_object_has_no_metadata_or_bcrypt_link_dependency(tmp_path):
             "-I",
             str(RUNTIME),
             str(HARNESS),
-            str(RUNTIME / "windows_daemon_image.c"),
+            *map(str, RuntimeObjects.sources(rows)),
             "-o",
             str(executable),
         ]
