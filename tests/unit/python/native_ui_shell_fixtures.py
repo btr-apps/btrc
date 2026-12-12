@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from src.runtime.link_plan.native_plan import NativePlanBuilder
-from tests.harness.native import NativeBindingPackage
+from tests.harness.native import NativeBindingPackage, ProviderSources
 from tests.harness.toolchains import TOOL_TIMEOUT
 from tests.unit.python.linux_provider_fixtures import provider_environment
 from tests.unit.python.native_import_fixtures import apple_environment
@@ -99,7 +99,8 @@ def build_shell(tmp_path, frontend, sanitized, request, *, native_wayland=False)
     manifest = tmp_path / "package/btrc.toml"
     manifest.write_text(manifest.read_text() + 'read-only-borrows = ["shellStateCheckpoint.draft"]\n')
     generated, plan = tmp_path / "Shell.c", tmp_path / "Shell.json"
-    result = transpile(source, generated, plan, frontend, request, f"{system}-{architecture}")
+    target = f"{system}-{architecture}"
+    result = transpile(source, generated, plan, frontend, request, target)
     assert result.returncode == 0, result.stderr
     assert "warning:" not in result.stderr.lower(), result.stderr
     if native_wayland:
@@ -111,7 +112,7 @@ def build_shell(tmp_path, frontend, sanitized, request, *, native_wayland=False)
     compiler = "/usr/bin/clang" if system == "macos" else "cc"
     environment = shell_environment(sanitized)
     # The Linux probe sends real input through the conformance suite's probe for the provider.
-    real_input = ROOT / "tests/native/gui/conformance/probes/linux"
+    conformance = SHELL.parent / "conformance"
     input_packages = ["wayland-client"] if native_wayland else ["x11", "xtst", "wayland-client"]
     sdk_flags = (
         []
@@ -125,10 +126,10 @@ def build_shell(tmp_path, frontend, sanitized, request, *, native_wayland=False)
         if system == "macos"
         else subprocess.check_output(["pkg-config", "--libs", *input_packages], text=True, timeout=TOOL_TIMEOUT).split()
     )
-    units = [probe.with_suffix(".m" if system == "macos" else ".c"), SHELL / "ShellState.c"]
+    units = list(ProviderSources.fixture(SHELL, target, "NativeShell.btrc").sources)
     if system == "linux":
-        units.append(real_input.parent / "shim/ShimProbe.c")
-        input_units = [real_input / "WaylandInput.c", *sorted((real_input / "wayland").glob("*.c"))]
+        units.extend(ProviderSources.fixture(conformance, target, "ShellInput.btrc").sources)
+        input_units = ProviderSources.fixture(conformance, target, "WaylandInput.btrc").sources
         if native_wayland:
             subprocess.run(
                 [
@@ -155,7 +156,8 @@ def build_shell(tmp_path, frontend, sanitized, request, *, native_wayland=False)
             sdk_libraries = ["-ldl"]
         else:
             sdk_flags.append("-DBTRC_PROBE_X11")
-            units += [real_input / "X11Input.c", *input_units]
+            units.extend(ProviderSources.fixture(conformance, target, "X11Input.btrc").sources)
+            units.extend(input_units)
     objects = []
     for unit in units:
         output = tmp_path / f"{unit.stem}.o"
@@ -356,8 +358,9 @@ def macos_private_survivors(stderr, counts):
 
 def build_macos_control(tmp_path, sanitized):
     """Build the native control without starting AppKit or taking focus."""
-    probe = SHELL / "probes/macos"
-    sources = [probe / "AppKitControl.m", probe / "ShellProbe.m"]
+    architecture = "aarch64" if platform.machine() in {"arm64", "aarch64"} else "x86_64"
+    control = ProviderSources.fixture(SHELL, f"macos-{architecture}", "AppKitControl.btrc")
+    sources = control.sources
     executable = tmp_path / "AppKitControl"
     environment = shell_environment(sanitized)
     flags = (
@@ -372,10 +375,7 @@ def build_macos_control(tmp_path, sanitized):
         "-Werror",
         *flags,
         *map(str, sources),
-        "-framework",
-        "AppKit",
-        "-framework",
-        "CoreGraphics",
+        *control.framework_flags(),
         "-o",
         str(executable),
     ]

@@ -48,6 +48,11 @@ class SourceLists(ast.NodeVisitor):
             return self._path(node.right)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"str", "Path"}:
             return bool(node.args) and self._path(node.args[-1])
+        if isinstance(node, ast.Dict):
+            return any(
+                isinstance(key, ast.Constant) and key.value == "path" and self._path(value)
+                for key, value in zip(node.keys, node.values, strict=True)
+            )
         if isinstance(node, ast.Tuple):
             return any(self._path(item) for item in node.elts)
         return False
@@ -108,6 +113,7 @@ class SourceLists(ast.NodeVisitor):
         'files = [src / f"{name}.c" for name in ("Button", "Window")]',
         'files = (src / (name + ".c") for name in ("Button", "Window"))',
         'cases = [("Button.c", []), ("Window.c", ["-O1"])]',
+        'units = [{"path": str(src / "Button.c")}, {"path": str(src / "Window.c")}]',
     ],
 )
 def test_detects_provider_lists(code: str) -> None:
@@ -129,6 +135,8 @@ def test_no_test_lists_provider_sources_by_hand() -> None:
     # runtime objects come from the same catalog that the linker uses.
     all_units = _provider_files(ROOT / "src/stdlib") | _provider_files(ROOT / "src/runtime/gpu")
     all_units.update(row.source for row in RuntimeObjects.rows())
+    for package in ("conformance", "shell"):
+        all_units.update(_provider_files(ROOT / "tests/native/gui" / package))
     tracked = subprocess.run(
         ["git", "ls-files", "tests/*.py"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=TOOL_TIMEOUT
     ).stdout.splitlines()

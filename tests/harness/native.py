@@ -27,7 +27,7 @@ from pathlib import Path
 from src.compiler.python.abi.generated import TARGET_ROWS
 from src.compiler.python.artifacts.cache import CompilerOutputPublication
 from src.compiler.python.cli.compiler import CompilerFileIO
-from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget
+from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget, PackageUniverse
 from src.compiler.python.frontend.sources import (
     ConditionalEnvironment,
     PreprocessorConditionalError,
@@ -223,7 +223,18 @@ class ProviderSources:
     @classmethod
     @functools.cache
     def of(cls, target: str | None, *modules: str) -> ProviderSources:
-        plan = cls.plan(target, *modules)
+        return cls._selected(cls.plan(target, *modules))
+
+    @classmethod
+    @functools.cache
+    def fixture(cls, directory: Path, target: str, *modules: str) -> ProviderSources:
+        """Resolve a probe package with the compiler's manifest and module rules."""
+        package = PackageUniverse().resolve_manifest(str(directory / "btrc.toml"), target=target)
+        paths = [str(directory / module) for module in modules]
+        return cls._selected(package.native_plan.for_sources(paths))
+
+    @classmethod
+    def _selected(cls, plan: NativeLinkPlan) -> ProviderSources:
         selected = [declaration for declaration in plan.declarations if declaration.selected_for(plan.target)]
         return cls(
             tuple(

@@ -1,0 +1,49 @@
+manifest-version = 1
+
+[package]
+name = "guiShell"
+exports = ["NativeShell"]
+
+[[native.sources]]
+path = "ShellState.c"
+language = "c"
+standard = "c11"
+modules = ["NativeShell"]
+
+[[native.sources]]
+path = "probes/macos/ShellProbe.m"
+language = "objective-c"
+standard = "c11"
+modules = ["NativeShell", "AppKitControl"]
+os = ["macos"]
+
+[[native.sources]]
+path = "probes/macos/AppKitControl.m"
+language = "objective-c"
+standard = "c11"
+modules = ["AppKitControl"]
+os = ["macos"]
+
+[[native.frameworks]]
+name = "AppKit"
+modules = ["AppKitControl"]
+os = ["macos"]
+
+[[native.frameworks]]
+name = "CoreGraphics"
+modules = ["AppKitControl"]
+os = ["macos"]
+
+[[native.sources]]
+path = "probes/linux/ShellProbe.c"
+language = "c"
+standard = "c11"
+modules = ["NativeShell"]
+os = ["linux"]
+
+[[native.sources]]
+path = "probes/windows/ShellProbe.c"
+language = "c"
+standard = "c11"
+modules = ["NativeShell"]
+os = ["windows"]

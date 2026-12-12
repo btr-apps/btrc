@@ -1,0 +1,1 @@
+/* Shell tests link the shim probe without the conformance entry points. */

@@ -11,7 +11,14 @@ import pytest
 
 from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TOOL_TIMEOUT
-from tests.unit.python.test_first_party_wayland_window import NATIVE, PROBE, ROOT, SESSION, TARGET, wayland_session_env
+from tests.unit.python.test_first_party_wayland_window import (
+    NATIVE,
+    ROOT,
+    SESSION,
+    TARGET,
+    wayland_input_sources,
+    wayland_session_env,
+)
 from tests.unit.python.test_wayland_public_preview import build_app, empty_root_command
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="requires Linux Wayland client and compositor")
@@ -63,8 +70,7 @@ def edit_devices(tmp_path_factory):
             "-Wextra",
             "-Werror",
             NATIVE / "WaylandEditDriver.c",
-            PROBE / "WaylandInput.c",
-            *sorted((PROBE / "wayland").glob("*-protocol.c")),
+            *wayland_input_sources(),
             *flags,
             "-o",
             driver,

@@ -498,7 +498,7 @@ def build_shell(tmp_path, frontend, target, request, monkeypatch, sanitized):
     libraries = [record["name"] for record in json.loads(plan.read_text())["libraries"]]
     assert {"user32", "gdi32", "comctl32"} <= set(libraries), libraries
     flags = UBSAN if sanitized else []
-    units = [PROBE / "ShellProbe.c", SHELL / "ShellState.c"]
+    units = ProviderSources.fixture(SHELL, TARGETS[target][0], "NativeShell.btrc").sources
     objects = compile_probe_units(target, tmp_path, units, [REPO / "src/runtime/gpu"], flags)
     trace_flags = (
         ["-include", str(PROBE / "MessageTrace.h")]
