@@ -121,6 +121,7 @@ class WebDomView implements IWebDomView {
 	private bool _visible = true;
 	private bool _enabled = true;
 	private bool _attached = false;
+	private bool _borrowed = false;
 	private double _x = 0.0;
 	private double _y = 0.0;
 	private double _width = 0.0;
@@ -189,6 +190,12 @@ class WebDomView implements IWebDomView {
 		self._elementId = elementId;
 		self._open = true;
 		WebDomView.registerView(self);
+	}
+
+	/// Associates this view with an element another owner made and destroys, as a composite view's host or its own element in `WebDomViews.c`: closing the view lets the element go without destroying it.
+	public void adoptBorrowedElement(int elementId) {
+		self.adoptElement(elementId);
+		self._borrowed = true;
 	}
 
 	/// Returns the underlying browser DOM element identifier.
@@ -511,7 +518,7 @@ class WebDomView implements IWebDomView {
 		self._elementId = 0;
 		if (id > 0) {
 			WebDomView.unregisterView(id);
-			btrcWebDomElementDestroy(id);
+			if (!self._borrowed) { btrcWebDomElementDestroy(id); }
 		}
 	}
 

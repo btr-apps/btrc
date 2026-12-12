@@ -1,0 +1,268 @@
+//! A browser table, list or outline (`WebDomViews.h`): a `<table role="grid">` whose rows the program keeps and hands over as the page shows them.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Native.CompositeEvents;
+import Library.UI.Native.ITableView;
+import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebView;
+
+/// Rows the page asked for, answered in the delivery phase.
+class WebTableRequest {
+	/// The first row asked for.
+	public int first;
+	/// How many rows from `first`.
+	public int count;
+
+	/// Creates a request for `count` rows from `first`.
+	public WebTableRequest(int first, int count) {
+		self.first = first;
+		self.count = count;
+	}
+}
+
+/// A table placed like any other view, whose rows the program keeps. The
+/// page asks for the rows on screen and a screen ahead with TABLE_VISIBLE;
+/// the delivery phase asks the data source for exactly those rows' cells.
+class WebTableView extends WebDomView implements ITableView, IWebComposite {
+	private bool _outline;
+	private WebItemIds _columns;
+	private ITableViewDataSource? _source;
+	private int _rows;
+	private Vector<WebTableRequest> _requests;
+	private CompositeEventSource<ITableViewHandler, TableViewEvent> _selection;
+	private CompositeEventSource<ITableViewHandler, TableViewEvent> _activated;
+	private CompositeEventSource<ITableViewHandler, TableViewEvent> _sorted;
+	private CompositeEventSource<ITableViewHandler, TableViewEvent> _expanded;
+	private CompositeEventSource<ITableViewHandler, TableViewEvent> _edited;
+	private CompositeEventSource<ITableViewHandler, TableViewEvent> _toggled;
+
+	/// A table, or null when the page made none.
+	class WebTableView? create(bool outline) {
+		int view = btrcWebDomTableCreate(outline);
+		if (view <= 0) { return null; }
+		return WebTableView(view, outline);
+	}
+
+	/// Wraps the table element `view`, which `WebDomViews.c` owns.
+	public WebTableView(int view, bool outline) {
+		self.adoptBorrowedElement(view);
+		self._outline = outline;
+		self._columns = WebItemIds();
+		self._source = null;
+		self._rows = 0;
+		self._requests = [];
+		self._selection = new CompositeEventSource<ITableViewHandler, TableViewEvent>(WebTableView.deliver);
+		self._activated = new CompositeEventSource<ITableViewHandler, TableViewEvent>(WebTableView.deliver);
+		self._sorted = new CompositeEventSource<ITableViewHandler, TableViewEvent>(WebTableView.deliver);
+		self._expanded = new CompositeEventSource<ITableViewHandler, TableViewEvent>(WebTableView.deliver);
+		self._edited = new CompositeEventSource<ITableViewHandler, TableViewEvent>(WebTableView.deliver);
+		self._toggled = new CompositeEventSource<ITableViewHandler, TableViewEvent>(WebTableView.deliver);
+	}
+
+	/// Hands one event to one handler.
+	class void deliver(ITableViewHandler handler, TableViewEvent event) { handler.tableViewEvent(event); }
+
+	private int view() {
+		self.requireOpen();
+		return self.elementId();
+	}
+
+	private void requireRow(int row) { if (row < 0 || row >= self._rows) { throw "The table has no such row"; } }
+
+	/// A browser table is native.
+	public bool isAvailable() { return true; }
+
+	/// Empty: the table is available.
+	public string limitation() { return ""; }
+
+	/// Whether the table shows an outline rather than flat rows.
+	public bool isOutline() { return self._outline; }
+
+	/// Appends a column with a title, a width in CSS pixels and `TableColumnFlag` bits.
+	public void addColumn(string columnId, string title, double width, int flags) {
+		var view = self.view();
+		if (!Math.isFinite(width) || width < 0.0) { throw "Invalid table column width"; }
+		if (flags < 0 || flags > 15) { throw "Unknown table column flags"; }
+		btrcWebDomTableAddColumn(view, self._columns.add(columnId) - 1, title, width, (unsigned int)flags);
+	}
+
+	/// Sets who answers for the cells of shown rows; null shows empty cells.
+	public void setDataSource(ITableViewDataSource? source) {
+		var view = self.view();
+		self._source = source;
+		if (self._rows > 0) { btrcWebDomTableReloadRows(view, 0, self._rows); }
+	}
+
+	/// Sets how many rows the table has.
+	public void setRowCount(int rows) {
+		var view = self.view();
+		if (rows < 0) { throw "A table cannot have fewer than no rows"; }
+		self._rows = rows;
+		btrcWebDomTableSetRowCount(view, rows);
+	}
+
+	/// How many rows the table has.
+	public int rowCount() { return self._rows; }
+
+	/// Asks again for the cells of `count` rows from `first`.
+	public void reloadRows(int first, int count) {
+		var view = self.view();
+		if (first < 0 || count < 0 || first + count > self._rows) { throw "The rows to reload are out of range"; }
+		if (count > 0) { btrcWebDomTableReloadRows(view, first, count); }
+	}
+
+	/// Gives an outline row its depth and whether it can expand and is expanded.
+	public void setOutline(int row, int depth, bool expandable, bool expanded) {
+		var view = self.view();
+		if (!self._outline) { throw "The table is not an outline"; }
+		self.requireRow(row);
+		if (depth < 0) { throw "An outline row's depth is not negative"; }
+		btrcWebDomTableSetOutline(view, row, depth, expandable, expanded);
+	}
+
+	/// Selects exactly `rows`, in runs; an empty vector clears the selection.
+	public void setSelection(Vector<int> rows) {
+		var view = self.view();
+		if (rows == null) { throw "The rows to select are missing"; }
+		var sorted = rows.sorted();
+		for row in sorted { self.requireRow(row); }
+		if (sorted.isEmpty()) {
+			btrcWebDomTableSetSelection(view, 0, 0, false);
+			return;
+		}
+		int start = sorted.get(0);
+		int end = start;
+		bool extend = false;
+		for (int index = 1; index <= sorted.length; index++) {
+			if (index < sorted.length && sorted.get(index) <= end + 1) {
+				if (sorted.get(index) > end) { end = sorted.get(index); }
+				continue;
+			}
+			btrcWebDomTableSetSelection(view, start, end - start + 1, extend);
+			extend = true;
+			if (index < sorted.length) {
+				start = sorted.get(index);
+				end = start;
+			}
+		}
+	}
+
+	/// The selected rows in ascending order; empty once closed.
+	public Vector<int> selectedRows() {
+		Vector<int> rows = [];
+		if (!self.isOpen()) { return rows; }
+		int count = btrcWebDomTableSelectedCount(self.elementId());
+		for (int index = 0; index < count; index++) {
+			int row = btrcWebDomTableSelected(self.elementId(), index);
+			if (row >= 0) { rows.push(row); }
+		}
+		return rows;
+	}
+
+	/// Scrolls until `row` shows.
+	public void scrollToRow(int row) {
+		var view = self.view();
+		self.requireRow(row);
+		btrcWebDomTableScrollToRow(view, row);
+	}
+
+	/// Shows the table as sorted by a column, without sorting or raising an event.
+	public void setSort(string columnId, bool ascending) {
+		var view = self.view();
+		btrcWebDomTableSetSort(view, self._columns.number(columnId) - 1, ascending);
+	}
+
+	/// Registers a scoped handler for changes of the selection a person makes.
+	public ICallbackRegistration onSelectionChanged(ITableViewHandler handler, CallbackScope owner) { self.view(); return self._selection.add(handler, owner); }
+
+	/// Registers a scoped handler for rows a person activates.
+	public ICallbackRegistration onActivated(ITableViewHandler handler, CallbackScope owner) { self.view(); return self._activated.add(handler, owner); }
+
+	/// Registers a scoped handler for sorts a person asks for.
+	public ICallbackRegistration onSort(ITableViewHandler handler, CallbackScope owner) { self.view(); return self._sorted.add(handler, owner); }
+
+	/// Registers a scoped handler for outline rows a person expands or collapses.
+	public ICallbackRegistration onExpanded(ITableViewHandler handler, CallbackScope owner) { self.view(); return self._expanded.add(handler, owner); }
+
+	/// Registers a scoped handler for cells a person edits.
+	public ICallbackRegistration onEdited(ITableViewHandler handler, CallbackScope owner) { self.view(); return self._edited.add(handler, owner); }
+
+	/// Registers a scoped handler for check box cells a person toggles.
+	public ICallbackRegistration onToggled(ITableViewHandler handler, CallbackScope owner) { self.view(); return self._toggled.add(handler, owner); }
+
+	/// The table's element.
+	public int compositeElement() { return self.elementId(); }
+
+	/// Notes a request for rows or something a person did.
+	public void compositeEvent(WebViewEvent event) {
+		if (!self.isOpen()) { return; }
+		int row = event.first;
+		string column = self._columns.id(event.second + 1);
+		if (event.kind == BTRC_WEB_DOM_VIEW_TABLE_VISIBLE) { if (event.second > 0) { self._requests.push(WebTableRequest(event.first, event.second)); } }
+		else if (event.kind == BTRC_WEB_DOM_VIEW_TABLE_SELECTION) { self._selection.note(TableViewEvent(TABLE_VIEW_SELECTION_CHANGED, -1, "")); }
+		else if (event.kind == BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED) { self._activated.note(TableViewEvent(TABLE_VIEW_ACTIVATED, row, "")); }
+		else if (event.kind == BTRC_WEB_DOM_VIEW_TABLE_SORT) {
+			var sort = TableViewEvent(TABLE_VIEW_SORT, -1, self._columns.id(event.first + 1));
+			sort.ascending = event.second != 0;
+			self._sorted.note(sort);
+		} else if (event.kind == BTRC_WEB_DOM_VIEW_TABLE_EXPANDED) {
+			var expanded = TableViewEvent(TABLE_VIEW_EXPANDED, row, "");
+			expanded.expanded = event.second != 0;
+			self._expanded.note(expanded);
+		} else if (event.kind == BTRC_WEB_DOM_VIEW_TABLE_EDITED) {
+			var edited = TableViewEvent(TABLE_VIEW_EDITED, row, column);
+			edited.text = event.text;
+			self._edited.note(edited);
+		} else if (event.kind == BTRC_WEB_DOM_VIEW_TABLE_TOGGLED) {
+			var toggled = TableViewEvent(TABLE_VIEW_TOGGLED, row, column);
+			toggled.checked = event.down;
+			self._toggled.note(toggled);
+		}
+	}
+
+	/// Answers the rows asked for first, so the rows a person sees are filled before handlers run.
+	public int deliverEvents() {
+		int answered = 0;
+		var requests = self._requests;
+		self._requests = [];
+		for request in requests { answered += self.answer(request.first, request.count); }
+		int delivered = self._selection.deliver() + self._activated.deliver() + self._sorted.deliver();
+		return answered + delivered + self._expanded.deliver() + self._edited.deliver() + self._toggled.deliver();
+	}
+
+	/* The page asked for exactly these rows, a screen ahead included, and
+	 * keeps only rows near the screen: the data source is asked for no more. */
+	private int answer(int first, int count) {
+		if (!self.isOpen()) { return 0; }
+		int view = self.elementId();
+		int from = Math.max(0, first);
+		int to = Math.min(self._rows, first + count);
+		var source = self._source;
+		for (int row = from; row < to; row++) {
+			for (int column = 1; column <= self._columns.numbered(); column++) {
+				TableCell cell = source == null ? TableCell("") : source.cellAt(row, self._columns.id(column));
+				if (cell == null) { cell = TableCell(""); }
+				btrcWebDomTableSetCell(view, row, column - 1, cell.text, cell.symbol, cell.checked);
+			}
+		}
+		return to > from ? 1 : 0;
+	}
+
+	/// Closes the table: its registrations end and `WebDomViews.c` lets its element go.
+	public void closeSubtree() {
+		if (!self.isOpen()) { return; }
+		int view = self.elementId();
+		self._selection.close();
+		self._activated.close();
+		self._sorted.close();
+		self._expanded.close();
+		self._edited.close();
+		self._toggled.close();
+		self._source = null;
+		self._requests.clear();
+		self.closeOwnElement();
+		btrcWebDomViewDestroy(view);
+	}
+}

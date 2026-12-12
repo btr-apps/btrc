@@ -1,0 +1,170 @@
+//! A browser window's toolbar (`WebDomViews.h`): a `role="toolbar"` of buttons, toggles, menus and a search field.
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.CompositeEvents;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.Menu;
+import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebWindow;
+
+/// The menu a toolbar item shows: one of the application's menu sessions, held while the toolbar shows it.
+interface IWebToolbarMenu extends ICallbackRegistration {
+	/// The menu of `WebDom.h` the item shows.
+	int menuId();
+	/// Keeps the menu past a choice, a dismissal or a cancel, while the toolbar shows it.
+	void hold();
+	/// Lets the menu go: a cancelled session destroys it now.
+	void unhold();
+}
+
+/// Makes the menus toolbar items show. The application keeps their sessions, so a choice reaches its handler as a context menu's does.
+interface IWebMenuSource {
+	/// Opens a session for `menu` whose choices reach `handler` until `owner` or the session is cancelled.
+	IWebToolbarMenu openMenu(Menu menu, IMenuHandler handler, CallbackScope owner);
+}
+
+/// A browser window's toolbar. The window holds it as a part, so it closes before the window does.
+class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosable {
+	private int _view;
+	private WebWindow _window;
+	private IWebMenuSource _menus;
+	private WebItemIds _items = WebItemIds();
+	private Vector<IWebToolbarMenu> _sessions = [];
+	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _pressed;
+	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _toggled;
+	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _searched;
+
+	/// A toolbar across the top of `window`, or null when the page made none.
+	class WebToolbar? create(WebWindow window, IWebMenuSource menus) {
+		int view = btrcWebDomToolbarCreate(window.elementId());
+		if (view <= 0) { return null; }
+		var toolbar = WebToolbar(view, window, menus);
+		window.addPart(toolbar);
+		return toolbar;
+	}
+
+	/// Wraps the toolbar element `view` of `window`.
+	public WebToolbar(int view, WebWindow window, IWebMenuSource menus) {
+		self._view = view;
+		self._window = window;
+		self._menus = menus;
+		self._pressed = new CompositeEventSource<IToolbarHandler, ToolbarEvent>(WebToolbar.deliver);
+		self._toggled = new CompositeEventSource<IToolbarHandler, ToolbarEvent>(WebToolbar.deliver);
+		self._searched = new CompositeEventSource<IToolbarHandler, ToolbarEvent>(WebToolbar.deliver);
+	}
+
+	/// Hands one event to one handler.
+	class void deliver(IToolbarHandler handler, ToolbarEvent event) { handler.toolbarEvent(event); }
+
+	private int view() {
+		if (self._view <= 0) { throw "The toolbar is closed"; }
+		return self._view;
+	}
+
+	/// The window the toolbar belongs to.
+	public WebWindow window() { return self._window; }
+
+	/// A browser toolbar is native.
+	public bool isAvailable() { return true; }
+
+	/// Empty: the toolbar is available.
+	public string limitation() { return ""; }
+
+	/// Appends a button item.
+	public void addButton(string id, string label, string symbol, string toolTip) { var view = self.view(); btrcWebDomToolbarAddButton(view, self._items.add(id), label, symbol, toolTip); }
+
+	/// Appends a toggle item, on when `checked`.
+	public void addToggle(string id, string label, string symbol, bool checked) { var view = self.view(); btrcWebDomToolbarAddToggle(view, self._items.add(id), label, symbol, checked); }
+
+	/// Appends an item that shows `menu`; a choice reaches `handler` until `owner` or the returned registration is cancelled.
+	public ICallbackRegistration addMenu(string id, string label, string symbol, Menu menu, IMenuHandler handler, CallbackScope owner) {
+		var view = self.view();
+		if (menu == null) { throw "A toolbar menu item needs a menu"; }
+		self._items.check(id);
+		var session = self._menus.openMenu(menu, handler, owner);
+		session.hold();
+		self._sessions.push(session);
+		btrcWebDomToolbarAddMenu(view, self._items.add(id), label, symbol, session.menuId());
+		return session;
+	}
+
+	/// Appends a search field.
+	public void addSearch(string id, string placeholder) { var view = self.view(); btrcWebDomToolbarAddSearch(view, self._items.add(id), placeholder); }
+
+	/// Appends a space, flexible to push the items after it to the far end.
+	public void addSpace(bool flexible) { btrcWebDomToolbarAddSpace(self.view(), flexible); }
+
+	/// Appends a separator.
+	public void addSeparator() { btrcWebDomToolbarAddSeparator(self.view()); }
+
+	/// Enables or disables an item.
+	public void setItemEnabled(string id, bool enabled) { var view = self.view(); btrcWebDomToolbarSetItemEnabled(view, self._items.number(id), enabled); }
+
+	/// Turns a toggle item on or off without raising an event.
+	public void setItemChecked(string id, bool checked) { var view = self.view(); btrcWebDomToolbarSetItemChecked(view, self._items.number(id), checked); }
+
+	/// Replaces an item's label.
+	public void setItemLabel(string id, string label) { var view = self.view(); btrcWebDomToolbarSetItemLabel(view, self._items.number(id), label); }
+
+	/// Whether an item with `id` was added.
+	public bool hasItem(string id) { return self._items.has(id); }
+
+	/// The CSS pixels the bar takes from the top of the window; zero once closed.
+	public double contentInset() { return self._view <= 0 ? 0.0 : btrcWebDomToolbarContentInset(self._view); }
+
+	/// Registers a scoped handler for presses of button items.
+	public ICallbackRegistration onItemPressed(IToolbarHandler handler, CallbackScope owner) { self.view(); return self._pressed.add(handler, owner); }
+
+	/// Registers a scoped handler for changes of toggle items.
+	public ICallbackRegistration onToggleChanged(IToolbarHandler handler, CallbackScope owner) { self.view(); return self._toggled.add(handler, owner); }
+
+	/// Registers a scoped handler for the text of search items.
+	public ICallbackRegistration onSearchChanged(IToolbarHandler handler, CallbackScope owner) { self.view(); return self._searched.add(handler, owner); }
+
+	/// The toolbar's element.
+	public int compositeElement() { return self._view; }
+
+	/// Notes a press, a toggle or a search.
+	public void compositeEvent(WebViewEvent event) {
+		if (self._view <= 0) { return; }
+		string item = self._items.id(event.first);
+		if (item.isEmpty()) { return; }
+		if (event.kind == BTRC_WEB_DOM_VIEW_TOOLBAR_ITEM) { self._pressed.note(ToolbarEvent(TOOLBAR_ITEM_PRESSED, item, false, "")); }
+		else if (event.kind == BTRC_WEB_DOM_VIEW_TOOLBAR_TOGGLE) { self._toggled.note(ToolbarEvent(TOOLBAR_TOGGLE_CHANGED, item, event.second != 0, "")); }
+		else if (event.kind == BTRC_WEB_DOM_VIEW_TOOLBAR_SEARCH) { self._searched.note(ToolbarEvent(TOOLBAR_SEARCH_CHANGED, item, false, event.text)); }
+	}
+
+	/// Hands the noted events to their handlers.
+	public int deliverEvents() { return self._pressed.deliver() + self._toggled.deliver() + self._searched.deliver(); }
+
+	/// A toolbar has no hosts.
+	public Vector<WebHostPane> hostPanes() { return []; }
+
+	/// The toolbar closes with its window.
+	public CallbackCancellation windowClosing() { return self.close(); }
+
+	/// Reports whether the toolbar has not been closed.
+	public bool isOpen() { return self._view > 0; }
+
+	/// Removes the toolbar, ends its registrations and lets its menus go.
+	public CallbackCancellation close() {
+		int view = self._view;
+		if (view <= 0) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._view = 0;
+		self._pressed.close();
+		self._toggled.close();
+		self._searched.close();
+		btrcWebDomViewDestroy(view);
+		for session in self._sessions {
+			session.unhold();
+			session.cancel();
+		}
+		self._sessions.clear();
+		self._window.removePart(self);
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	/// Returns how far closing has got.
+	public CallbackCancellation pollClose() { return self._view <= 0 ? CALLBACK_CANCELLATION_COMPLETE : CALLBACK_CANCELLATION_NOT_REQUESTED; }
+}

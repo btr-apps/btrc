@@ -2226,19 +2226,54 @@ os = ["web"]
 
 # The composite views on the web (Web/WebDomViews.h): semantic HTML with
 # ARIA, a recycled <tr> pool for tables, [popover] and <dialog>, and the
-# symbol drawings they show.
+# symbol drawings they show. Web.WebComposites binds them for the provider's
+# toolbar, split layout, table, popover, dialog and tab view modules.
+[[native.bindings]]
+module = "Web.WebComposites"
+header = "Web/WebDomViews.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"BTRC_WEB_DOM_VIEW_HOST_RESIZED", "BTRC_WEB_DOM_VIEW_TOOLBAR_ITEM", "BTRC_WEB_DOM_VIEW_TOOLBAR_TOGGLE", "BTRC_WEB_DOM_VIEW_TOOLBAR_SEARCH",
+	"BTRC_WEB_DOM_VIEW_SPLIT_RESIZED", "BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED", "BTRC_WEB_DOM_VIEW_SPLIT_ITEM", "BTRC_WEB_DOM_VIEW_TABLE_VISIBLE",
+	"BTRC_WEB_DOM_VIEW_TABLE_SELECTION", "BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED", "BTRC_WEB_DOM_VIEW_TABLE_SORT", "BTRC_WEB_DOM_VIEW_TABLE_EXPANDED",
+	"BTRC_WEB_DOM_VIEW_TABLE_EDITED", "BTRC_WEB_DOM_VIEW_TABLE_TOGGLED", "BTRC_WEB_DOM_VIEW_POPOVER_CLOSED", "BTRC_WEB_DOM_VIEW_DIALOG_CLOSED",
+	"BTRC_WEB_DOM_VIEW_TAB_SELECTED", "BTRC_WEB_DOM_VIEW_TAB_CLOSE_REQUESTED", "BTRC_WEB_DOM_VIEW_TAB_MOVED", "BTRC_WEB_DOM_VIEW_TAB_ADD_REQUESTED",
+	"btrcWebDomViewDestroy", "btrcWebDomHostWidth", "btrcWebDomHostHeight",
+	"btrcWebDomToolbarCreate", "btrcWebDomToolbarAddButton", "btrcWebDomToolbarAddToggle", "btrcWebDomToolbarAddMenu", "btrcWebDomToolbarAddSearch",
+	"btrcWebDomToolbarAddSpace", "btrcWebDomToolbarAddSeparator", "btrcWebDomToolbarSetItemEnabled", "btrcWebDomToolbarSetItemChecked",
+	"btrcWebDomToolbarSetItemLabel", "btrcWebDomToolbarContentInset",
+	"btrcWebDomSplitCreate", "btrcWebDomSplitPane", "btrcWebDomSplitSetWidths", "btrcWebDomSplitSetCollapsed", "btrcWebDomSplitCollapsed",
+	"btrcWebDomSplitWidth", "btrcWebDomSplitAddItem", "btrcWebDomSplitSelectItem",
+	"btrcWebDomTableCreate", "btrcWebDomTableAddColumn", "btrcWebDomTableSetRowCount", "btrcWebDomTableSetCell", "btrcWebDomTableReloadRows",
+	"btrcWebDomTableSetOutline", "btrcWebDomTableSetSelection", "btrcWebDomTableSelectedCount", "btrcWebDomTableSelected",
+	"btrcWebDomTableScrollToRow", "btrcWebDomTableSetSort",
+	"btrcWebDomPopoverCreate", "btrcWebDomPopoverSetSize", "btrcWebDomPopoverShow", "btrcWebDomPopoverClose",
+	"btrcWebDomDialogCreate", "btrcWebDomDialogSetButtons", "btrcWebDomDialogContent", "btrcWebDomDialogShow", "btrcWebDomDialogClose",
+	"btrcWebDomTabsCreate", "btrcWebDomTabsInsert", "btrcWebDomTabsRemove", "btrcWebDomTabsSelect", "btrcWebDomTabsSetLabel", "btrcWebDomTabsSetAddButton"
+]
+read-only-borrows = [
+	"btrcWebDomToolbarAddButton.label", "btrcWebDomToolbarAddButton.symbol", "btrcWebDomToolbarAddButton.toolTip",
+	"btrcWebDomToolbarAddToggle.label", "btrcWebDomToolbarAddToggle.symbol", "btrcWebDomToolbarAddMenu.label", "btrcWebDomToolbarAddMenu.symbol",
+	"btrcWebDomToolbarAddSearch.placeholder", "btrcWebDomToolbarSetItemLabel.label", "btrcWebDomSplitAddItem.label", "btrcWebDomSplitAddItem.symbol",
+	"btrcWebDomTableAddColumn.title", "btrcWebDomTableSetCell.text", "btrcWebDomTableSetCell.symbol", "btrcWebDomDialogCreate.title",
+	"btrcWebDomDialogSetButtons.primary", "btrcWebDomDialogSetButtons.secondary", "btrcWebDomDialogSetButtons.close",
+	"btrcWebDomTabsInsert.label", "btrcWebDomTabsInsert.symbol", "btrcWebDomTabsSetLabel.label"
+]
+os = ["web"]
+
 [[native.sources]]
 path = "Web/WebDomViews.c"
 language = "c"
 standard = "c11"
-modules = ["Web.WebApplication"]
+modules = ["Web.WebApplication", "Web.WebComposites"]
 os = ["web"]
 
 [[native.sources]]
 path = "SymbolDrawings.c"
 language = "c"
 standard = "c11"
-modules = ["Web.WebApplication"]
+modules = ["Web.WebApplication", "Web.WebComposites"]
 os = ["web"]
 
 [[package.providers]]

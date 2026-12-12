@@ -1305,8 +1305,9 @@ static double clampWidth(const View* view, int pane, double wanted, double avail
 	return wanted < low ? low : wanted > high ? high : wanted;
 }
 
-/* The panes' widths for the split's width: side by side when every minimum fits, otherwise overlays over the content. */
-static void splitLayout(View* view) {
+/* The panes' widths for the split's width: side by side when every minimum fits, otherwise overlays over the content.
+ * A layout the program's setters cause is `quiet`: it reports no width, since a setter raises no event. */
+static void splitLayout(View* view, bool quiet) {
 	double needed = 0.0;
 	for (int pane = 0; pane < view->panes; pane++) { needed += view->minimum[pane]; }
 	bool narrow = view->width < needed;
@@ -1339,7 +1340,7 @@ static void splitLayout(View* view) {
 		double now = side(view, pane) && view->collapsed[pane] ? 0.0 : view->laid[pane];
 		if (now != view->reported[pane]) {
 			view->reported[pane] = now;
-			push(view, BTRC_WEB_DOM_VIEW_SPLIT_RESIZED, pane, 0, now, 0.0, 0, NULL);
+			if (!quiet) { push(view, BTRC_WEB_DOM_VIEW_SPLIT_RESIZED, pane, 0, now, 0.0, 0, NULL); }
 		}
 	}
 }
@@ -1392,14 +1393,14 @@ void btrcWebDomSplitSetWidths(int split, int pane, double minimum, double prefer
 	view->preferred[pane] = preferred;
 	view->maximum[pane] = maximum <= 0.0 ? 1.0e9 : (maximum < view->minimum[pane] ? view->minimum[pane] : maximum);
 	view->chosen[pane] = 0.0;
-	if (view->width > 0.0) { splitLayout(view); }
+	if (view->width > 0.0) { splitLayout(view, true); }
 }
 
 static void splitCollapse(View* view, int pane, bool collapsed, bool person) {
 	if (!side(view, pane) || view->collapsed[pane] == collapsed) { return; }
 	view->collapsed[pane] = collapsed;
 	if (person) { push(view, BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, pane, collapsed ? 1 : 0, 0.0, 0.0, 0, NULL); }
-	splitLayout(view);
+	splitLayout(view, !person);
 }
 
 void btrcWebDomSplitSetCollapsed(int split, int pane, bool collapsed) {
@@ -1514,14 +1515,14 @@ BTRC_WEB_KEEPALIVE void btrcWebDomSplitResized(int split, double width) {
 	View* view = viewOf(split, KIND_SPLIT);
 	if (view == NULL || (view->decided && view->width == width)) { return; }
 	view->width = width;
-	splitLayout(view);
+	splitLayout(view, false);
 }
 
 BTRC_WEB_KEEPALIVE void btrcWebDomSplitDragged(int split, int pane, double width) {
 	View* view = viewOf(split, KIND_SPLIT);
 	if (view == NULL || !side(view, pane) || view->overlay) { return; }
 	view->chosen[pane] = clampWidth(view, pane, width, view->width - view->minimum[1]);
-	splitLayout(view);
+	splitLayout(view, false);
 }
 
 BTRC_WEB_KEEPALIVE void btrcWebDomSplitToggled(int split, int pane, bool collapsed) {

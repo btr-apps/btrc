@@ -42,7 +42,14 @@ import Library.UI.Native.UIAppDriver;
 import Library.UI.Native.UITelemetry;
 import Library.UI.Native.Web.WebGPUCanvas;
 import Library.UI.Native.Web.WebAccessibilityProvider;
+import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebContentDialog;
+import Library.UI.Native.Web.WebPopoverView;
+import Library.UI.Native.Web.WebSplitLayout;
+import Library.UI.Native.Web.WebTableView;
+import Library.UI.Native.Web.WebTabView;
 import Library.UI.Native.Web.WebTextInputProvider;
+import Library.UI.Native.Web.WebToolbar;
 import Library.UI.Native.Web.WebView;
 import Library.UI.Native.Web.WebWindow;
 import Library.UI.Native.IToolbar;
@@ -317,14 +324,18 @@ class WebMenuDelivery implements IApplicationWork {
 	public void run() { self._session.deliver(self._actionId); }
 }
 
-/// Scoped browser DOM menu bar or context menu session backed by `WebDom`.
-class WebMenuSession implements ICallbackRegistration {
+/// Scoped browser DOM menu bar, context menu or toolbar menu session backed by `WebDom`.
+class WebMenuSession implements IWebToolbarMenu {
 	private int _token;
 	private bool _bar;
 	private int _menuId;
 	private MenuSelection? _selection;
 	private CallbackScope _deliveries = CallbackScope();
 	private bool _open = true;
+	/* A toolbar item shows a held menu: a choice or a dismissal leaves it
+	 * open, and cancelling ends delivery but keeps the menu until the
+	 * toolbar lets it go. */
+	private bool _held = false;
 
 	/// Builds a validated DOM menu tree and binds its lifecycle to `owner`.
 	public WebMenuSession(int token, bool bar, Menu menu, IMenuHandler handler, CallbackScope owner) {
@@ -385,6 +396,22 @@ class WebMenuSession implements ICallbackRegistration {
 	/// Returns the underlying `WebDom` menu identifier.
 	public int menuId() { return self._menuId; }
 
+	/// Keeps the menu past a choice, a dismissal or a cancel, while a toolbar item shows it.
+	public void hold() { self._held = true; }
+
+	/// Lets the menu go: a cancelled session destroys it now.
+	public void unhold() {
+		self._held = false;
+		if (!self._open && self._menuId > 0) {
+			int id = self._menuId;
+			self._menuId = 0;
+			btrcWebDomMenuDestroy(id);
+		}
+	}
+
+	/// Reports whether a toolbar item shows this menu, so a choice or a dismissal leaves the session open.
+	public bool isHeld() { return self._held; }
+
 	/// Installs this menu tree as the document's active `<nav role="menubar">`.
 	public void installBar() {
 		if (!self._open || !btrcWebDomMenuInstallBar(self._menuId)) {
@@ -410,7 +437,7 @@ class WebMenuSession implements ICallbackRegistration {
 		var selection = self._selection;
 		if (!self._open || selection == null) { return; }
 		bool chosen = selection.choose(actionId);
-		if (chosen && !self._bar) {
+		if (chosen && !self._bar && !self._held) {
 			self.cancel();
 		}
 	}
@@ -418,7 +445,7 @@ class WebMenuSession implements ICallbackRegistration {
 	/// Reports whether this menu session remains active.
 	public bool isOpen() { return self._open && self._menuId > 0; }
 
-	/// Dismisses the DOM menu, drops queued deliveries and frees native menu state.
+	/// Dismisses the DOM menu, drops queued deliveries and frees native menu state, which a held menu keeps until `unhold`.
 	public CallbackCancellation cancel() {
 		if (!self._open) { return CALLBACK_CANCELLATION_COMPLETE; }
 		self._open = false;
@@ -428,6 +455,7 @@ class WebMenuSession implements ICallbackRegistration {
 			self._selection = null;
 		}
 		self._deliveries.cancel();
+		if (self._held) { return CALLBACK_CANCELLATION_COMPLETE; }
 		int id = self._menuId;
 		self._menuId = 0;
 		if (id > 0) { btrcWebDomMenuDestroy(id); }
@@ -628,7 +656,7 @@ class WebDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
 }
 
 /// Browser DOM application owning windows, views, menus, pickers, event dispatch and scheduled UI work.
-class WebApplication implements IApplication, IScopeRetirer {
+class WebApplication implements IApplication, IScopeRetirer, IWebMenuSource, IWebWindowFinder {
 	private ApplicationScheduler _scheduler;
 	private WebNativeWake _wake = WebNativeWake();
 	private WebClipboard _clipboard = WebClipboard();
@@ -649,6 +677,13 @@ class WebApplication implements IApplication, IScopeRetirer {
 	private int _longPressViewId = 0;
 	private bool _longPressConsumedTouch = false;
 	private int _lastPointerViewId = 0;
+	/* Composite views by element, for their events; those that are not
+	 * views, which close before the windows; and the toolbars and split
+	 * layouts, one of each a window. */
+	private Vector<IWebComposite> _composites = [];
+	private Vector<IWebClosable> _parts = [];
+	private Vector<WebToolbar> _toolbars = [];
+	private Vector<WebSplitLayout> _layouts = [];
 
 	/// Creates a browser application with a bounded UI work queue.
 	public WebApplication(int workCapacity) {
@@ -866,6 +901,81 @@ class WebApplication implements IApplication, IScopeRetirer {
 		}
 	}
 
+	/* Notes a composite view's event; its handlers hear it in a later phase of the turn. */
+	private void routeComposite(WebViewEvent event) {
+		for composite in self._composites {
+			if (composite.isOpen() && composite.compositeElement() == event.target) {
+				composite.compositeEvent(event);
+				return;
+			}
+		}
+	}
+
+	/* Hands the composite views' noted events to their handlers, after the page's events are drained. */
+	private void deliverComposites() {
+		for composite in self._composites.copy() {
+			if (composite.isOpen()) { composite.deliverEvents(); }
+		}
+	}
+
+	private void rememberComposite(IWebComposite composite) {
+		for (int index = self._composites.length - 1; index >= 0; index--) {
+			if (!self._composites.get(index).isOpen()) { self._composites.remove(index); }
+		}
+		self._composites.push(composite);
+	}
+
+	private void rememberPart(IWebClosable part) {
+		for (int index = self._parts.length - 1; index >= 0; index--) {
+			if (!self._parts.get(index).isOpen()) { self._parts.remove(index); }
+		}
+		self._parts.push(part);
+	}
+
+	/* The composite views that are not views close before the windows they belong to. */
+	private void closeParts() {
+		for (int index = self._parts.length - 1; index >= 0; index--) { self._parts.get(index).close(); }
+		self._parts.clear();
+		self._composites.clear();
+		self._toolbars.clear();
+		self._layouts.clear();
+	}
+
+	/// Returns the application's window `window` is, or null when it belongs to another application.
+	public WebWindow? webWindowOf(IWindow window) {
+		if (window == null) { return null; }
+		for candidate in self._windows {
+			IWindow facade = candidate;
+			if (facade == window) { return candidate; }
+		}
+		return null;
+	}
+
+	/// Returns the open window whose views, or the views in its composite views' hosts, include the element.
+	public WebWindow? windowOwning(int elementId) {
+		for window in self._windows {
+			if (window.ownsElement(elementId)) { return window; }
+		}
+		return null;
+	}
+
+	private WebWindow requireWindow(IWindow window) {
+		var native = self.webWindowOf(window);
+		if (native == null || !native.isOpen()) { throw "The window is closed or belongs to another application"; }
+		return native;
+	}
+
+	/// Opens a menu session for a toolbar item, which holds it while it shows the menu; its choices arrive as a context menu's do.
+	public IWebToolbarMenu openMenu(Menu menu, IMenuHandler handler, CallbackScope owner) {
+		self.requireOpen();
+		if (menu == null || handler == null || owner == null) { throw "A toolbar menu requires a menu, handler and callback scope"; }
+		menu.validate();
+		int token = self._nextMenuToken++;
+		var session = WebMenuSession(token, false, menu, handler, owner);
+		self._menuSessions.push(session);
+		return session;
+	}
+
 	/// Polls queued DOM events from `WebDom` and delivers them to target windows, menus, pickers and views.
 	public void drainEvents() {
 		for (int limit = 0; limit < 128; limit++) {
@@ -883,7 +993,11 @@ class WebApplication implements IApplication, IScopeRetirer {
 			}
 			if (kind == BTRC_WEB_DOM_EVENT_MENU_DISMISSED) {
 				var menuSession = self.findMenuSession(targetId);
-				if (menuSession != null && !menuSession.isBar()) { menuSession.cancel(); }
+				if (menuSession != null && !menuSession.isBar() && !menuSession.isHeld()) { menuSession.cancel(); }
+				continue;
+			}
+			if (kind == BTRC_WEB_DOM_EVENT_VIEW) {
+				self.routeComposite(WebViewEvent(targetId, btrcWebDomEventIntData(), btrcWebDomEventButton(), btrcWebDomEventKey(), btrcWebDomEventX(), btrcWebDomEventY(), btrcWebDomEventModifiers() != 0, Strings.copy((char*)btrcWebDomEventText())));
 				continue;
 			}
 			if (kind == BTRC_WEB_DOM_EVENT_FILE_PICKER_DONE) {
@@ -1046,6 +1160,7 @@ class WebApplication implements IApplication, IScopeRetirer {
 		self.drainEvents();
 		WebAccessibilityHost.pump();
 		WebTextInputHost.pump();
+		self.deliverComposites();
 		for publisher in self._publishers {
 			if (publisher.isOpen() && publisher.pending()) { publisher.deliverOne(); }
 		}
@@ -1278,27 +1393,79 @@ class WebApplication implements IApplication, IScopeRetirer {
 		return WebGrid(columns, rows, columnSpacing, rowSpacing);
 	}
 
-	/// Returns the unavailable toolbar: the DOM provider has no native toolbars.
-	public IToolbar createToolbar(IWindow window) { self.requireOpen(); return UnavailableToolbar(UnavailableViews.limitation("the DOM provider", "toolbar")); }
+	/// Creates the window's toolbar, a `role="toolbar"` across its top; a window has one.
+	public IToolbar createToolbar(IWindow window) {
+		self.requireOpen();
+		var native = self.requireWindow(window);
+		for (int index = self._toolbars.length - 1; index >= 0; index--) {
+			var other = self._toolbars.get(index);
+			if (!other.isOpen()) { self._toolbars.remove(index); }
+			else if (other.window() == native) { throw "The window already has a toolbar"; }
+		}
+		var toolbar = WebToolbar.create(native, self);
+		if (toolbar == null) { return UnavailableToolbar(WebComposites.limitation("toolbar")); }
+		self._toolbars.push(toolbar);
+		self.rememberComposite(toolbar);
+		self.rememberPart(toolbar);
+		return toolbar;
+	}
 
-	/// Returns the unavailable split layout: the DOM provider has no native split views.
+	/// Creates a split layout of 2 or 3 panes filling the window under its toolbar; a window has one.
 	public ISplitLayout createSplitLayout(IWindow window, int panes) {
 		self.requireOpen();
 		if (panes != 2 && panes != 3) { throw "A split layout has 2 or 3 panes"; }
-		return UnavailableSplitLayout(UnavailableViews.limitation("the DOM provider", "split"), panes);
+		var native = self.requireWindow(window);
+		for (int index = self._layouts.length - 1; index >= 0; index--) {
+			var other = self._layouts.get(index);
+			if (!other.isOpen()) { self._layouts.remove(index); }
+			else if (other.window() == native) { throw "The window already has a split layout"; }
+		}
+		var layout = WebSplitLayout.create(native, panes);
+		if (layout == null) { return UnavailableSplitLayout(WebComposites.limitation("split"), panes); }
+		self._layouts.push(layout);
+		self.rememberComposite(layout);
+		self.rememberPart(layout);
+		return layout;
 	}
 
-	/// Returns the unavailable table: the DOM provider has no native tables.
-	public ITableView createTableView(bool outline) { self.requireOpen(); return UnavailableTableView(UnavailableViews.limitation("the DOM provider", "table"), outline); }
+	/// Creates a `<table role="grid">` whose data source is asked only for the rows the page shows.
+	public ITableView createTableView(bool outline) {
+		self.requireOpen();
+		var table = WebTableView.create(outline);
+		if (table == null) { return UnavailableTableView(WebComposites.limitation("table"), outline); }
+		self.rememberComposite(table);
+		return table;
+	}
 
-	/// Returns the unavailable popover: the DOM provider has no native popovers.
-	public IPopoverView createPopoverView() { self.requireOpen(); return UnavailablePopoverView(UnavailableViews.limitation("the DOM provider", "popover")); }
+	/// Creates a popover, an element in the top layer that a click outside dismisses.
+	public IPopoverView createPopoverView() {
+		self.requireOpen();
+		var popover = WebPopoverView.create(self);
+		if (popover == null) { return UnavailablePopoverView(WebComposites.limitation("popover")); }
+		self.rememberComposite(popover);
+		self.rememberPart(popover);
+		return popover;
+	}
 
-	/// Returns the unavailable content dialog: the DOM provider has no native content dialogs.
-	public IContentDialog createContentDialog(IWindow window, string title) { self.requireOpen(); return UnavailableContentDialog(UnavailableViews.limitation("the DOM provider", "dialog"), title); }
+	/// Creates a `<dialog>` shown modal over the window.
+	public IContentDialog createContentDialog(IWindow window, string title) {
+		self.requireOpen();
+		var native = self.requireWindow(window);
+		var dialog = WebContentDialog.create(native, title);
+		if (dialog == null) { return UnavailableContentDialog(WebComposites.limitation("dialog"), title); }
+		self.rememberComposite(dialog);
+		self.rememberPart(dialog);
+		return dialog;
+	}
 
-	/// Returns the unavailable tab view: the DOM provider has no native tab views.
-	public ITabView createTabView(TabViewStyle style) { self.requireOpen(); return UnavailableTabView(UnavailableViews.limitation("the DOM provider", "tabs")); }
+	/// Creates a tab view: a `role="tablist"` over its pages.
+	public ITabView createTabView(TabViewStyle style) {
+		self.requireOpen();
+		var tabs = WebTabView.create(style);
+		if (tabs == null) { return UnavailableTabView(WebComposites.limitation("tabs")); }
+		self.rememberComposite(tabs);
+		return tabs;
+	}
 
 	/// Reports the keyboard modifier flags currently observed by the browser DOM.
 	public AppKeyModifiers modifierState() {
@@ -1443,6 +1610,7 @@ class WebApplication implements IApplication, IScopeRetirer {
 			self._dirPickerSessions.get(index).cancel();
 		}
 		self._dirPickerSessions.clear();
+		self.closeParts();
 		for (int index = self._windows.length - 1; index >= 0; index--) {
 			self._windows.get(index).close();
 		}
