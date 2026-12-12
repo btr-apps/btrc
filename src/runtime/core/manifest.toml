@@ -1513,6 +1513,7 @@ name = "__btrc_arc_abandon_graph"
 category = "cycles"
 asset = "cycles.c"
 dependencies = [
+  "__btrc_tls_state",
   "__btrc_arc_graph_primitives",
   "__btrc_arc_unregister_incoming",
   "__btrc_forget_suspect",
@@ -1520,7 +1521,7 @@ dependencies = [
   "__btrc_arc_deferred_state",
   "__btrc_arc_drain",
 ]
-headers = ["stdlib.h"]
+headers = ["stdio.h", "stdlib.h"]
 source_visible = false
 order = { python = 140, btrc = 140 }
 

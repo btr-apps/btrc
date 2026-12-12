@@ -3414,6 +3414,17 @@ static void __btrc_cycle_reset_context(__btrc_cycle_context* context) {
 
 /* btrc-runtime-helper:end __btrc_arc_graph_primitives */
 /* btrc-runtime-helper:begin __btrc_arc_abandon_graph */
+/* A failed construction runs while the constructor's exception propagates.
+ * If releasing the partial object fails, the report names that exception
+ * too, so its message is not lost. */
+static void __btrc_abandon_fail(const char* message) {
+    if (__btrc_tls.error_pending && __btrc_tls.error_msg[0] != '\0')
+        fprintf(stderr, "btrc: %s while releasing an object whose constructor threw: %s\n",
+            message, __btrc_tls.error_msg);
+    else
+        fprintf(stderr, "btrc: %s\n", message);
+    exit(1);
+}
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
 static inline void __btrc_arc_abandon_many(
         void** roots, int root_count, int free_roots) {
@@ -3452,7 +3463,7 @@ static void __btrc_abandon_snapshot_edge(
         __btrc_cycle_grow_slots(context);
     int target = __btrc_cycle_add_object(context, object, type);
     if (context->vertices[target].internal == INT_MAX)
-        __btrc_cycle_fail("partial-construction edge overflow");
+        __btrc_abandon_fail("partial-construction edge overflow");
     context->vertices[target].internal++;
     if (context->edge_count < 0 || context->edge_count == INT_MAX)
         __btrc_cycle_fail("cycle edge overflow");
@@ -3519,12 +3530,12 @@ static void __btrc_abandon_mark_live(
         for (__btrc_arc_incoming* edge = header->incoming;
                 edge; edge = edge->next) {
             if (incoming == INT_MAX)
-                __btrc_cycle_fail("partial-construction incoming overflow");
+                __btrc_abandon_fail("partial-construction incoming overflow");
             incoming++;
         }
         int root_hold = vertex->root ? 1 : 0;
         if (root_hold && vertex->internal == INT_MAX)
-            __btrc_cycle_fail("partial-construction root count overflow");
+            __btrc_abandon_fail("partial-construction root count overflow");
         int owned = vertex->internal + root_hold;
         int hdr_state = __BTRC_AL(&header->state, memory_order_acquire);
         int hdr_rc = __BTRC_AL(&header->rc, memory_order_acquire);
@@ -3536,7 +3547,7 @@ static void __btrc_abandon_mark_live(
                 || !incoming_ok
                 || hdr_rc < owned
                 || hdr_erc < vertex->internal)
-            __btrc_cycle_fail("invalid partial construction graph");
+            __btrc_abandon_fail("invalid partial construction graph");
         /* References from outside the snapshot keep a vertex alive. On a
          * root that means the constructor published `self` before it
          * failed, for example to an action a live view now holds. */
@@ -3571,7 +3582,7 @@ static void __btrc_abandon_reclaim(__btrc_cycle_context* context) {
         int cur_rc = __BTRC_AL(&header->rc, memory_order_acquire);
         int cur_erc = __BTRC_AL(&header->edge_rc, memory_order_acquire);
         if (cur_rc <= 0 || cur_erc <= 0)
-            __btrc_cycle_fail("partial-construction edge underflow");
+            __btrc_abandon_fail("partial-construction edge underflow");
         __BTRC_AS(&header->edge_rc, cur_erc - 1, memory_order_release);
         __BTRC_AS(&header->rc, cur_rc - 1, memory_order_release);
     }
@@ -3587,7 +3598,7 @@ static void __btrc_abandon_reclaim(__btrc_cycle_context* context) {
             __btrc_arc_header_of(vertex->object);
         int cur_rc = __BTRC_AL(&root->rc, memory_order_acquire);
         if (cur_rc <= 0 || (vertex->live && cur_rc == 1))
-            __btrc_cycle_fail("partial-construction root underflow");
+            __btrc_abandon_fail("partial-construction root underflow");
         __BTRC_AS(&root->rc, cur_rc - 1, memory_order_release);
         if (vertex->live) root->suppress_hook = 1;
     }
@@ -3602,7 +3613,7 @@ static void __btrc_abandon_reclaim(__btrc_cycle_context* context) {
         if (__BTRC_AL(&header->rc, memory_order_acquire) != 0
                 || __BTRC_AL(&header->edge_rc, memory_order_acquire) != 0
                 || header->incoming != NULL)
-            __btrc_cycle_fail("partial construction retained a reference");
+            __btrc_abandon_fail("partial construction retained a reference");
         __btrc_forget_suspect(vertex->object);
     }
     for (int i = 0; i < context->vertex_count; i++) {
@@ -3687,39 +3698,33 @@ static inline void __btrc_arc_abandon(void* object) {
     __btrc_arc_header* header = __btrc_arc_header_of(object);
     if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
         __btrc_arc_mutator_leave(stripe);
-        fprintf(stderr, "btrc: invalid deferred construction abandon\n");
-        exit(1);
+        __btrc_abandon_fail("invalid deferred construction abandon");
     }
     if (__btrc_tls.abandon_count < 0 || __btrc_tls.abandon_cap < 0
             || __btrc_tls.abandon_count > __btrc_tls.abandon_cap) {
         __btrc_arc_mutator_leave(stripe);
-        fprintf(stderr, "btrc: invalid construction abandon capacity\n");
-        exit(1);
+        __btrc_abandon_fail("invalid construction abandon capacity");
     }
     for (int i = 0; i < __btrc_tls.abandon_count; i++) {
         if (__btrc_tls.abandon_queue[i] == object) {
             __btrc_arc_mutator_leave(stripe);
-            fprintf(stderr, "btrc: duplicate deferred construction abandon\n");
-            exit(1);
+            __btrc_abandon_fail("duplicate deferred construction abandon");
         }
     }
     if (__btrc_tls.abandon_count == INT_MAX) {
         __btrc_arc_mutator_leave(stripe);
-        fprintf(stderr, "btrc: construction abandon queue overflow\n");
-        exit(1);
+        __btrc_abandon_fail("construction abandon queue overflow");
     }
     if (__btrc_tls.abandon_count >= __btrc_tls.abandon_cap) {
         if (__btrc_tls.abandon_cap > INT_MAX / 2) {
             __btrc_arc_mutator_leave(stripe);
-            fprintf(stderr, "btrc: construction abandon capacity overflow\n");
-            exit(1);
+            __btrc_abandon_fail("construction abandon capacity overflow");
         }
         int cap = __btrc_tls.abandon_cap
             ? __btrc_tls.abandon_cap * 2 : 16;
         if ((size_t)cap > SIZE_MAX / sizeof(void*)) {
             __btrc_arc_mutator_leave(stripe);
-            fprintf(stderr, "btrc: construction abandon size overflow\n");
-            exit(1);
+            __btrc_abandon_fail("construction abandon size overflow");
         }
         size_t bytes = sizeof(void*) * (size_t)cap;
         __btrc_tls.abandon_queue = (void**)__btrc_safe_realloc(
