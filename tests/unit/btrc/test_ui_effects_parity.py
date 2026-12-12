@@ -156,8 +156,7 @@ def test_ui_annotation_parse_errors_match_both_frontends(
             "    pool.close();\n"
             "    return 0;\n"
             "}\n",
-            "@ui callable 'waitOnUi' reaches forbidden thread_wait operation 'InlineWorkerPool.awaitReply()' "
-            "via waitOnUi -> InlineWorkerPool.awaitReply",
+            "@ui callable 'waitOnUi' reaches forbidden thread_wait operation 'IWorkerPool.awaitReply()' via waitOnUi",
         ),
         (
             "class BlockingItem {\n"
@@ -800,7 +799,7 @@ def test_gui_dispatch_background_and_pbkdf2_and_contracts_parity(semantic_btrcc:
         "@ui void applyOnUi(int value) { gResult = value; }\n"
         "class Job implements IBackgroundWork, IBackgroundCompletion {\n"
         "\tpublic int answer = 0;\n"
-        "\tpublic void run() { Timer.sleepMillis(1); self.answer = 7; }\n"
+        "\t@blocking(io) public void run() { Timer.sleepMillis(1); self.answer = 7; }\n"
         "\tpublic void onComplete() { gResult += self.answer; }\n"
         "\tpublic void onError(string error) { gResult = -1; }\n"
         "}\n"

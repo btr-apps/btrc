@@ -120,7 +120,7 @@ interface IUserspaceFileSystem {
 	/// there.
 	///
 	/// @param handle the open file's handle, as `open` answered it
-	void read(UserspaceDataReply reply, long node, long handle, long offset, int size);
+	@blocking(io) void read(UserspaceDataReply reply, long node, long handle, long offset, int size);
 
 	/// Closes an open file: its last use is gone, so its handle may be released.
 	void close(UserspaceDoneReply reply, long node, long handle);
