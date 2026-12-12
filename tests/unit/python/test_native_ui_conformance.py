@@ -127,30 +127,31 @@ def test_plain_linux_gui_without_webkit(tmp_path, request, frontend):
     assert result.returncode == 0 and "PASS native controls" in result.stdout, result.stderr
 
 
-@pytest.mark.linux_gui
-@pytest.mark.parametrize("toolkit", ["gtk", "qt"])
-def test_linux_toolkit_composite_views(programs, request, tmp_path, toolkit):
-    """Each Linux toolkit module's composite views (Shim/ShimViews.h), taken
-    through the dispatcher by tests/native/gui/toolkit/ToolkitViews.c with
-    the probe's real input. The modules are the ones built beside the suite's
-    program."""
+def run_toolkit_program(programs, request, tmp_path, toolkit, name, *arguments, linker=()):
+    """Builds tests/native/gui/toolkit/<name>.c against the dispatcher and the
+    probe's input, then runs it with the toolkit module built beside the
+    suite's program. Skips where the host cannot."""
     if sys.platform != "linux":
         pytest.skip(LINUX_ONLY)
     if error := linux_display_error():
         pytest.skip(error)
     if SESSION != "wayland":
-        pytest.skip("the composite view test drives a Wayland session's input")
+        pytest.skip("the toolkit programs drive a Wayland session")
     modules = programs.program(request, "python", False).parent
     if not (modules / f"libbtrc-toolkit-{toolkit}.so").exists():
         pytest.skip(f"this host has no packages for the {toolkit} module")
     native = REPO / "src/stdlib/UI/Native"
     probes = SUITE / "probes"
     wayland = subprocess.run(
-        ["pkg-config", "--cflags", "--libs", "wayland-client"], capture_output=True, text=True, timeout=TOOL_TIMEOUT, check=True
+        ["pkg-config", "--cflags", "--libs", "wayland-client"],
+        capture_output=True,
+        text=True,
+        timeout=TOOL_TIMEOUT,
+        check=True,
     ).stdout.split()
-    program = tmp_path / "ToolkitViews"
+    program = tmp_path / name
     sources = [
-        REPO / "tests/native/gui/toolkit/ToolkitViews.c",
+        REPO / f"tests/native/gui/toolkit/{name}.c",
         native / "Shim/ShimDispatch.c",
         native / "Shim/ShimAccessibility.c",
         probes / "shim/ShimProbe.c",
@@ -162,19 +163,41 @@ def test_linux_toolkit_composite_views(programs, request, tmp_path, toolkit):
     flags += ["-D_GNU_SOURCE", "-DBTRC_SHIM_DISPATCHED=1"]
     includes = [f"-I{native}", f"-I{REPO / 'tests/native/gui/toolkit'}", f"-I{probes / 'shim'}"]
     subprocess.run(
-        ["cc", *flags, *includes, *sources, "-o", program, *wayland, "-ldl", "-lm"],
+        ["cc", *flags, *includes, *sources, "-o", program, *wayland, *linker, "-ldl", "-lm", "-lpthread"],
         check=True,
         timeout=C_COMPILE_TIMEOUT,
     )
-    result = subprocess.run(
-        [program, toolkit],
+    return subprocess.run(
+        [program, toolkit, *arguments],
         capture_output=True,
         text=True,
         timeout=180,
         env={**os.environ, "BTRC_UI_TOOLKIT_PATH": str(modules), "BTRC_GUI_BACKGROUND": "1"},
     )
+
+
+@pytest.mark.linux_gui
+@pytest.mark.parametrize("toolkit", ["gtk", "qt"])
+def test_linux_toolkit_composite_views(programs, request, tmp_path, toolkit):
+    """Each Linux toolkit module's composite views (Shim/ShimViews.h), taken
+    through the dispatcher by tests/native/gui/toolkit/ToolkitViews.c with
+    the probe's real input. The modules are the ones built beside the suite's
+    program."""
+    result = run_toolkit_program(programs, request, tmp_path, toolkit, "ToolkitViews")
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.count("PASS") == 9, result.stdout
+
+
+@pytest.mark.linux_gui
+@pytest.mark.parametrize("toolkit", ["gtk", "qt"])
+def test_linux_toolkit_touchpad_gestures(programs, request, tmp_path, toolkit):
+    """Touchpad scrolling with its phases and momentum, pinches and swipes
+    (and holds, which Qt does not report), given to each toolkit module as
+    its own Wayland listeners would get them, by
+    tests/native/gui/toolkit/ToolkitGestures.c."""
+    result = run_toolkit_program(programs, request, tmp_path, toolkit, "ToolkitGestures", linker=["-rdynamic"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("PASS") == (4 if toolkit == "gtk" else 3), result.stdout
 
 
 @pytest.mark.linux_gui

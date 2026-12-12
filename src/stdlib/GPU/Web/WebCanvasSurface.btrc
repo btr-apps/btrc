@@ -27,7 +27,7 @@ class WebCanvasSurface {
 	/// throws when nothing matches. Throws here when `selector` is empty.
 	class BtrcGpuSurfaceSource source(string selector) {
 		if (selector.isEmpty()) { throw "A canvas surface needs a CSS selector"; }
-		var source = btrcGpuWebCanvasSurfaceSource(selector);
+		BtrcGpuSurfaceSource source = btrcGpuWebCanvasSurfaceSource(selector);
 		if (source.kind == 0u) { throw "Out of memory naming a canvas surface"; }
 		return source;
 	}

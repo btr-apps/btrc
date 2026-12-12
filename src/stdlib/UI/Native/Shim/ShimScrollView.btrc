@@ -32,6 +32,7 @@ class ShimScrollView extends ShimContainerView implements IScrollView {
 
 	public ShimScrollView(ShimContext context) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "ScrollView";
 		self.node().clipsChildren = true;
 		self._vertical = btrcShimScrollbarCreate((unsigned int)self.node().id, true);
 		self._horizontal = btrcShimScrollbarCreate((unsigned int)self.node().id, false);

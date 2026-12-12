@@ -189,7 +189,10 @@ def test_the_object_cache_keeps_a_module_objects_until_a_source_changes(request,
     fake.write_text(fake.read_text().replace("return 7;", "return 8;"))
     (tmp_path / "changed").mkdir()
     output, changed = build(source, "linux-x86_64", request, tmp_path / "changed", **options)
-    assert [unit.cache_status == "hit" for unit in changed.toolkit_units] == [True, False]
+    assert {Path(unit.source).name: unit.cache_status == "hit" for unit in changed.toolkit_units} == {
+        "Other.c": True,
+        "Fake.c": False,
+    }
     assert ctypes.CDLL(str(output.parent / "libbtrc-toolkit-fake.so")).fakeToolkitVersion() == 8
 
 

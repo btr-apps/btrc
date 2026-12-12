@@ -117,6 +117,52 @@ void btrcGtkPlaceSurface(BtrcShimWindow* window) {
 #endif
 }
 
+#ifdef GDK_WINDOWING_WAYLAND
+static void onAfterPaint(GdkFrameClock* clock, gpointer data) {
+	(void)clock;
+	*(bool*)data = true;
+}
+
+static gboolean onWaited(gpointer data) {
+	*(bool*)data = true;
+	return G_SOURCE_REMOVE;
+}
+
+/* The GPU surface shows only once the window's own surface is on screen and
+ * has committed the subsurface; until then the compositor reports no frame
+ * of it, and a present on this thread waits on a frame that never comes,
+ * with GTK unable to run to show the window. GTK commits only when it draws
+ * something new, so the window's surface is committed here, once GTK has
+ * shown it: a window shown and drawn once. A window not shown within a few
+ * seconds is handed over as it is. */
+static void commitSubsurface(BtrcShimWindow* window) {
+	gint64 deadline = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+	GdkFrameClock* clock = NULL;
+	bool painted = false;
+	gulong handler = 0;
+	while (!painted && g_get_monotonic_time() < deadline) {
+		if (clock == NULL && window->mapped && (clock = gtk_widget_get_frame_clock(window->window)) != NULL) {
+			handler = g_signal_connect(clock, "after-paint", G_CALLBACK(onAfterPaint), &painted);
+			gtk_widget_queue_draw(window->window);
+		}
+		bool waited = false;
+		guint timer = g_timeout_add(20, onWaited, &waited);
+		g_main_context_iteration(NULL, TRUE);
+		if (!waited) { g_source_remove(timer); }
+	}
+	if (handler != 0) { g_signal_handler_disconnect(clock, handler); }
+	if (painted) { wl_surface_commit(gdk_wayland_surface_get_wl_surface(gtk_native_get_surface(GTK_NATIVE(window->window)))); }
+}
+#endif
+
+#ifdef GDK_WINDOWING_WAYLAND
+/* A beat of the display link, on the frames' thread. */
+static void onBeat(void* owner, unsigned long long at) {
+	(void)at;
+	btrcGtkDisplayFrame(owner);
+}
+#endif
+
 bool btrcGtkEnsureSurface(BtrcShimWindow* window) {
 #ifdef GDK_WINDOWING_WAYLAND
 	if (window->child != NULL) { return true; }
@@ -142,6 +188,9 @@ bool btrcGtkEnsureSurface(BtrcShimWindow* window) {
 	wl_surface_set_input_region(window->child, none);
 	wl_region_destroy(none);
 	btrcGtkPlaceSurface(window);
+	commitSubsurface(window);
+	window->frames = btrcWaylandFramesNew(window->display, window->child, onBeat, window);
+	btrcGtkLinkDisplay(window);
 	return true;
 #else
 	(void)window;
@@ -152,6 +201,9 @@ bool btrcGtkEnsureSurface(BtrcShimWindow* window) {
 
 void btrcGtkDestroySurface(BtrcShimWindow* window) {
 #ifdef GDK_WINDOWING_WAYLAND
+	btrcWaylandFramesFree(window->frames);
+	window->frames = NULL;
+	btrcGtkLinkDisplay(window);
 	if (window->viewport != NULL) {
 		destroyViewport(window->viewport);
 		window->viewport = NULL;

@@ -18,7 +18,7 @@ schema = 1
 # own headers.
 [supplied.common]
 headers = [
-	"atomic",
+	"algorithm", "atomic",
 	"assert.h", "ctype.h", "errno.h", "float.h", "inttypes.h", "limits.h", "locale.h", "math.h",
 	"setjmp.h", "signal.h", "stdalign.h", "stdarg.h", "stdatomic.h", "stdbool.h", "stddef.h",
 	"stdint.h", "stdio.h", "stdlib.h", "stdnoreturn.h", "string.h", "time.h", "wchar.h", "wctype.h",
@@ -294,9 +294,15 @@ binaries = ["libadwaita-1.so*"]
 
 [[dependencies]]
 name = "Qt 6"
-pkg-config = ["Qt6Widgets", "Qt6Gui", "Qt6Core"]
-headers = ["QtCore/*", "QtGui/*", "QtWidgets/*"]
+pkg-config = ["Qt6Widgets", "Qt6OpenGLWidgets", "Qt6OpenGL", "Qt6Gui", "Qt6Core"]
+headers = ["QtCore/*", "QtGui/*", "QtWidgets/*", "QtOpenGL/*", "QtOpenGLWidgets/*"]
 binaries = ["libQt6*.so*"]
+
+[[dependencies]]
+name = "EGL"
+pkg-config = ["egl"]
+headers = ["EGL/*"]
+binaries = ["libEGL.so*"]
 
 [[dependencies]]
 name = "WebKitGTK"
@@ -486,6 +492,12 @@ dependency = "libwayland-client"
 module = "UI/Native/Toolkits/qt"
 os = ["linux"]
 resolution = "The qt toolkit module's GPU subsurfaces and portal exports on Qt's Wayland connection; loaded with that module only"
+
+[[pending]]
+dependency = "EGL"
+module = "UI/Native/Toolkits/qt"
+os = ["linux"]
+resolution = "The qt toolkit module's shared frames where Qt draws with OpenGL on EGL and no Wayland subsurface can show them: each dma-buf is imported as an EGLImage texture; loaded with that module only"
 
 [[pending]]
 dependency = "WebKitGTK"

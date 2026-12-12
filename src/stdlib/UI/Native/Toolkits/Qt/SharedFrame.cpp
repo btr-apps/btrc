@@ -2,7 +2,13 @@
  * process renders, received as dma-bufs over the BTF1 datagram socket
  * (Linux/DmaBufReceiver.h).
  *
- * Where Qt draws with OpenGL on EGL and EGL imports dma-bufs, the view is a
+ * On Wayland, where the compositor takes dma-bufs, each frame's buffer goes
+ * to a subsurface of the view's own (Wayland.cpp): the compositor shows it
+ * as it is, and Qt repaints nothing for it. Where a widget in front covers
+ * the view, or the compositor declines a layout, that frame is copied and
+ * painted instead.
+ *
+ * Elsewhere, where Qt draws with OpenGL on EGL and EGL imports dma-bufs, the view is a
  * QOpenGLWidget: each frame's planes become an EGLImage bound to a texture
  * that the GPU samples, and no pixel is read or copied here. A frame is
  * immutable once sent, so the image is kept until the next one replaces
@@ -10,7 +16,8 @@
  * layout is mapped and copied into an image the widget paints, between the
  * kernel's read fences. A frame that neither path takes is refused.
  *
- * BTRC_QT_SHARED_FRAME=copy keeps every view on the copying path. */
+ * BTRC_QT_SHARED_FRAME=copy keeps every view on the copying path, and
+ * =texture keeps views off layers. */
 #include "Qt.h"
 #include <QtCore/QSocketNotifier>
 #include <QtGui/QOffscreenSurface>
@@ -182,6 +189,80 @@ protected:
 		QPainter painter(this);
 		painter.setRenderHint(QPainter::SmoothPixmapTransform);
 		painter.drawImage(fitted(shown.size(), size()), shown);
+	}
+};
+
+/* The layered view: the frames on a subsurface over the view. The widget
+ * itself paints only a copied frame, when the layer cannot show one. */
+class LayerView : public QWidget, public Feed {
+public:
+	explicit LayerView(BtrcQtFrameLayer* made) : layer(made) {
+		setAttribute(Qt::WA_TransparentForMouseEvents);
+		setAttribute(Qt::WA_NoSystemBackground);
+	}
+	~LayerView() override {
+		disconnectFrames();
+		btrcQtFrameLayerFree(layer);
+	}
+
+	BtrcQtFrameLayer* layer;
+	/* The last frame's layout, its descriptors gone, for following moves. */
+	BtrcQtDmaBuf frame = {};
+	QSize frameSize = QSize(0, 0);
+	QImage copy;
+
+	QWidget* widget() override { return this; }
+
+	bool show(const BtrcDmaBufFrame& packet) override {
+		const BtrcDmaBufHeader& header = packet.header;
+		BtrcQtDmaBuf buffer = {header.width, header.height, header.fourcc, header.modifier, (int)header.planes, {-1, -1, -1, -1}, {}, {}};
+		for (uint32_t plane = 0; plane < header.planes && plane < 4; plane++) {
+			buffer.fd[plane] = packet.fd[plane];
+			buffer.offset[plane] = header.plane[plane].offset;
+			buffer.stride[plane] = header.plane[plane].stride;
+		}
+		frameSize = QSize((int)header.width, (int)header.height);
+		frame = buffer;
+		if (isVisible() && btrcQtFrameLayerShow(layer, this, buffer, fitted(frameSize, size()))) {
+			if (!copy.isNull()) {
+				copy = QImage();
+				update();
+			}
+			return true;
+		}
+		btrcQtFrameLayerHide(layer);
+		QImage taken;
+		if (!copyFrame(packet, taken)) { return false; }
+		copy = taken;
+		update();
+		return true;
+	}
+
+	void clear() override {
+		copy = QImage();
+		frameSize = QSize(0, 0);
+		btrcQtFrameLayerHide(layer);
+		update();
+	}
+
+	QSize shownSize() const override { return frameSize; }
+
+protected:
+	/* Qt paints the view where it moved or what was over it changed: the layer follows. */
+	void paintEvent(QPaintEvent* event) override {
+		(void)event;
+		if (copy.isNull()) {
+			if (!frameSize.isEmpty()) { btrcQtFrameLayerPlace(layer, this, fitted(frameSize, size()), frame); }
+			return;
+		}
+		QPainter painter(this);
+		painter.setRenderHint(QPainter::SmoothPixmapTransform);
+		painter.drawImage(fitted(copy.size(), size()), copy);
+	}
+
+	void hideEvent(QHideEvent* event) override {
+		btrcQtFrameLayerHide(layer);
+		QWidget::hideEvent(event);
 	}
 };
 
@@ -427,7 +508,13 @@ Feed* feedOf(BtrcShimControl* control) { return static_cast<Feed*>(btrcQtControl
 const char* transport() { return "dmabuf"; }
 
 BtrcShimControl* create(unsigned int id) {
-	Feed* feed = importer().available ? static_cast<Feed*>(new TextureView) : static_cast<Feed*>(new CopyView);
+	const char* choice = getenv("BTRC_QT_SHARED_FRAME");
+	bool layered = choice == nullptr || (strcmp(choice, "copy") != 0 && strcmp(choice, "texture") != 0);
+	BtrcQtFrameLayer* layer = layered ? btrcQtFrameLayerNew() : nullptr;
+	Feed* feed = nullptr;
+	if (layer != nullptr) { feed = new LayerView(layer); }
+	else if (importer().available) { feed = new TextureView; }
+	else { feed = new CopyView; }
 	feed->id = id;
 	BtrcShimControl* control = btrcQtControlNew(id, feed->widget());
 	btrcQtControlOnDestroy(control, nullptr, feed);

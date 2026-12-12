@@ -20,6 +20,7 @@ class ShimStack extends ShimContainerView implements IStack {
 
 	public ShimStack(ShimContext context, bool vertical, double spacing) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "Stack";
 		self.validateLength(spacing);
 		self._vertical = vertical;
 		self._spacing = spacing;

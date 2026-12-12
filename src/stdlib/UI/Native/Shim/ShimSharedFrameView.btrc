@@ -15,6 +15,7 @@ class ShimSharedFrameView extends ShimNodeView implements ISharedFrameView, IShi
 
 	public ShimSharedFrameView(ShimContext context) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "SharedFrameView";
 		self._picture = btrcShimFrameCreate((unsigned int)self.node().id);
 		if (self._picture == null) { throw "Cannot create native shared frame view"; }
 		self._events = ShimFrameEvents(self.node(), self);

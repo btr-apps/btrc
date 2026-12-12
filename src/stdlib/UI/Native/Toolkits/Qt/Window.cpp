@@ -20,6 +20,7 @@
 #include <QtGui/QGuiApplication>
 #include <QtGui/QInputMethod>
 #include <QtGui/QKeyEvent>
+#include <QtGui/QPalette>
 #include <QtGui/QPainter>
 #include <QtGui/QPixmap>
 #include <QtGui/QScreen>
@@ -30,6 +31,7 @@
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QMenuBar>
 #include <QtWidgets/QPlainTextEdit>
+#include <QtWidgets/QStyle>
 #include <QtWidgets/QTextEdit>
 #include <atomic>
 #include <math.h>
@@ -180,23 +182,6 @@ protected:
 };
 
 Observer* observer;
-
-/* The display link: while frames are wanted a precise timer ticks at the
- * screen's rate and each tick queues one frame event. */
-void tick(BtrcShimWindow* window) {
-	unsigned long long now = btrcShimTicksNS();
-	int rate = btrcShimWindowRefreshRateMillihertz(window);
-	BtrcShimEvent event = {};
-	event.type = BTRC_SHIM_EVENT_DISPLAY_FRAME;
-	event.window = window->id;
-	event.frameTimestampNs = now;
-	event.frameTargetTimestampNs = now + (unsigned long long)(1e12 / (double)rate);
-	event.frameRefreshRateMillihertz = rate;
-	event.frameDisplayScale = btrcShimWindowPixelDensity(window);
-	event.frameSequence = ++window->frameSequence;
-	event.timestampNs = now;
-	btrcQtPush(event);
-}
 
 /* Click counting: Qt reports a second press as a double click and none
  * after it. */
@@ -377,27 +362,93 @@ void BtrcQtCanvas::mouseReleaseEvent(QMouseEvent* event) {
 	pushPointer(owner, BTRC_SHIM_EVENT_MOUSE_BUTTON_UP, event->position(), buttonOf(event->button()), 0, clicks.count);
 }
 
-/* A wheel turns in eighths of a degree, 120 to a notch; a touchpad's own
- * scrolling arrives in points. Qt's deltas are positive up and left, the
- * shim's wheel away from the user and right. */
-void BtrcQtCanvas::wheelEvent(QWheelEvent* event) {
+static void pushScroll(BtrcShimWindow* window, double dx, double dy, bool precise, int phase, int momentum) {
 	BtrcShimEvent wheel = {};
-	modifiers = btrcQtModifiers(event->modifiers());
 	wheel.type = BTRC_SHIM_EVENT_MOUSE_WHEEL;
-	wheel.window = owner->id;
-	wheel.x = (float)event->position().x();
-	wheel.y = (float)event->position().y();
-	if (!event->pixelDelta().isNull()) {
-		wheel.wheelX = (float)-event->pixelDelta().x();
-		wheel.wheelY = (float)event->pixelDelta().y();
-		wheel.data1 = 1;
-	} else {
-		wheel.wheelX = (float)(-event->angleDelta().x() / 120.0);
-		wheel.wheelY = (float)(event->angleDelta().y() / 120.0);
-	}
+	wheel.window = window->id;
+	wheel.x = (float)window->pointerX;
+	wheel.y = (float)window->pointerY;
+	wheel.wheelX = (float)dx;
+	wheel.wheelY = (float)dy;
+	wheel.data1 = precise ? 1 : 0;
+	wheel.data2 = BTRC_SHIM_SCROLL_PHASES(phase, momentum);
 	wheel.modifiers = modifiers;
 	wheel.timestampNs = btrcShimTicksNS();
 	btrcQtPush(wheel);
+}
+
+static double seconds() { return (double)btrcShimTicksNS() / 1e9; }
+
+/* Momentum stops where new fingers touch down; it owes its end first. */
+static void stopMomentum(BtrcShimWindow* window) {
+	if (window->kineticClock != nullptr) { window->kineticClock->stop(); }
+	if (btrcKineticStop(&window->kinetic)) { pushScroll(window, 0.0, 0.0, true, BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_ENDED); }
+}
+
+/* One step of momentum a frame. */
+static void stepMomentum(BtrcShimWindow* window) {
+	double dx = 0.0;
+	double dy = 0.0;
+	int phase = btrcKineticStep(&window->kinetic, seconds(), &dx, &dy);
+	if (phase != 0) { pushScroll(window, dx, dy, true, BTRC_SHIM_SCROLL_NONE, phase); }
+	if (!btrcKineticActive(&window->kinetic)) { window->kineticClock->stop(); }
+}
+
+/* A wheel turns in eighths of a degree, 120 to a notch; a touchpad's own
+ * scrolling arrives in points, between a begin and an end. Qt's deltas are
+ * positive up and left, the shim's wheel away from the user and right.
+ * Where Qt sends no momentum after the fingers lift (Wayland sends none),
+ * it is made here from their last motion (KineticScroll.h). */
+void BtrcQtCanvas::wheelEvent(QWheelEvent* event) {
+	modifiers = btrcQtModifiers(event->modifiers());
+	owner->pointerX = event->position().x();
+	owner->pointerY = event->position().y();
+	bool precise = !event->pixelDelta().isNull();
+	double dx = precise ? -event->pixelDelta().x() : -event->angleDelta().x() / 120.0;
+	double dy = precise ? event->pixelDelta().y() : event->angleDelta().y() / 120.0;
+	switch (event->phase()) {
+	case Qt::ScrollBegin:
+		/* Qt on Wayland may begin a scroll twice. */
+		if (owner->scrolling) {
+			if (dx != 0.0 || dy != 0.0) {
+				pushScroll(owner, dx, dy, true, BTRC_SHIM_SCROLL_CHANGED, BTRC_SHIM_SCROLL_NONE);
+				btrcKineticNote(&owner->kinetic, seconds(), dx, dy);
+			}
+			break;
+		}
+		stopMomentum(owner);
+		owner->scrolling = true;
+		btrcKineticBegin(&owner->kinetic);
+		pushScroll(owner, dx, dy, true, BTRC_SHIM_SCROLL_BEGAN, BTRC_SHIM_SCROLL_NONE);
+		btrcKineticNote(&owner->kinetic, seconds(), dx, dy);
+		break;
+	case Qt::ScrollUpdate:
+		pushScroll(owner, dx, dy, true, owner->scrolling ? BTRC_SHIM_SCROLL_CHANGED : BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_NONE);
+		btrcKineticNote(&owner->kinetic, seconds(), dx, dy);
+		break;
+	case Qt::ScrollEnd:
+		if (!owner->scrolling) { break; }
+		owner->scrolling = false;
+		pushScroll(owner, dx, dy, true, BTRC_SHIM_SCROLL_ENDED, BTRC_SHIM_SCROLL_NONE);
+		if (btrcKineticRelease(&owner->kinetic, seconds(), false, 0.0, 0.0)) {
+			if (owner->kineticClock == nullptr) {
+				BtrcShimWindow* window = owner;
+				window->kineticClock = new QTimer(window->window);
+				window->kineticClock->setTimerType(Qt::PreciseTimer);
+				QObject::connect(window->kineticClock, &QTimer::timeout, window->window, [window] { stepMomentum(window); });
+			}
+			owner->kineticClock->start(qMax(1, (int)lround(1000000.0 / (double)btrcShimWindowRefreshRateMillihertz(owner))));
+		}
+		break;
+	case Qt::ScrollMomentum:
+		stopMomentum(owner);
+		pushScroll(owner, dx, dy, true, BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_CHANGED);
+		break;
+	default:
+		stopMomentum(owner);
+		pushScroll(owner, dx, dy, precise, BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_NONE);
+		break;
+	}
 	event->accept();
 }
 
@@ -439,11 +490,86 @@ QVariant BtrcQtCanvas::inputMethodQuery(Qt::InputMethodQuery query) const {
 	}
 }
 
+/* A touchpad's pinch and swipe, as BTRC_SHIM_EVENT_TOUCH_GESTURE reports
+ * them: the swipe's travel, the pinch's scale and its rotation
+ * counterclockwise in radians, all from the beginning. Qt's native gesture
+ * events do not say which gesture began: libinput swipes with three or
+ * more fingers and pinches with two or more, so two fingers begin a pinch,
+ * more begin a swipe, and a swipe that then scales or turns ends cancelled
+ * as the pinch it was begins. */
+static void pushGesture(BtrcShimWindow* window, unsigned int phase) {
+	BtrcShimEvent* gesture = &window->gesture;
+	gesture->gesturePhase = phase;
+	gesture->modifiers = modifiers;
+	gesture->touchTime = seconds();
+	gesture->timestampNs = btrcShimTicksNS();
+	btrcQtPush(*gesture);
+}
+
+static void beginGesture(BtrcShimWindow* window, unsigned int kind, unsigned int fingers, QPointF position) {
+	BtrcShimEvent* gesture = &window->gesture;
+	*gesture = BtrcShimEvent{};
+	gesture->type = BTRC_SHIM_EVENT_TOUCH_GESTURE;
+	gesture->window = window->id;
+	gesture->gestureKind = kind;
+	gesture->gestureFingers = fingers;
+	gesture->gestureScale = 1.0;
+	gesture->x = (float)position.x();
+	gesture->y = (float)position.y();
+	gesture->touchWidth = window->width;
+	gesture->touchHeight = window->height;
+	pushGesture(window, 1u);
+}
+
+static void nativeGesture(BtrcShimWindow* window, QNativeGestureEvent* event) {
+	BtrcShimEvent* gesture = &window->gesture;
+	modifiers = btrcQtModifiers(event->modifiers());
+	switch (event->gestureType()) {
+	case Qt::BeginNativeGesture: {
+		if (gesture->gestureKind != 0u) { pushGesture(window, 4u); }
+		int fingers = event->fingerCount();
+		beginGesture(window, fingers >= 3 ? 1u : 2u, (unsigned int)(fingers > 0 ? fingers : 2), event->position());
+		break;
+	}
+	case Qt::PanNativeGesture:
+		if (gesture->gestureKind == 0u) { break; }
+		gesture->gestureX += event->delta().x();
+		gesture->gestureY += event->delta().y();
+		pushGesture(window, 2u);
+		break;
+	case Qt::ZoomNativeGesture:
+	case Qt::RotateNativeGesture:
+		if (gesture->gestureKind == 0u) { break; }
+		if (gesture->gestureKind == 1u) {
+			BtrcShimEvent swipe = *gesture;
+			pushGesture(window, 4u);
+			beginGesture(window, 2u, swipe.gestureFingers, QPointF(swipe.x, swipe.y));
+		}
+		/* A zoom is the change in scale; Qt turns clockwise in degrees. */
+		if (event->gestureType() == Qt::ZoomNativeGesture) { gesture->gestureScale += event->value(); }
+		else { gesture->gestureRotation -= event->value() * (3.14159265358979323846 / 180.0); }
+		pushGesture(window, 2u);
+		break;
+	case Qt::EndNativeGesture:
+		if (gesture->gestureKind == 0u) { break; }
+		pushGesture(window, 3u);
+		gesture->gestureKind = 0u;
+		break;
+	default: break;
+	}
+}
+
 bool BtrcQtCanvas::event(QEvent* event) {
+	if (event->type() == QEvent::NativeGesture) {
+		nativeGesture(owner, static_cast<QNativeGestureEvent*>(event));
+		event->accept();
+		return true;
+	}
 	if (event->type() == QEvent::DevicePixelRatioChange) {
 		btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_DISPLAY_SCALE_CHANGED);
 		btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED);
 		btrcQtPlaceSurface(owner);
+		btrcQtLinkDisplay(owner);
 	}
 	return QWidget::event(event);
 }
@@ -459,7 +585,7 @@ BtrcQtWindow::BtrcQtWindow(BtrcShimWindow* window) : owner(window) {
 	setCentralWidget(window->content);
 	window->frameClock = new QTimer(this);
 	window->frameClock->setTimerType(Qt::PreciseTimer);
-	QObject::connect(window->frameClock, &QTimer::timeout, this, [window] { tick(window); });
+	QObject::connect(window->frameClock, &QTimer::timeout, this, [window] { btrcQtDisplayFrame(window); });
 }
 
 void BtrcQtWindow::closeEvent(QCloseEvent* event) {
@@ -561,9 +687,71 @@ bool btrcShimInit(void) {
 const char* btrcShimError(void) { return failure; }
 
 /* Qt follows the desktop's colour scheme; a program that asks for one sets
- * it for the whole application. */
+ * it for the whole application. Where no platform theme answers that with
+ * a palette of the same scheme, as with Fusion and no desktop theme, the
+ * module gives the application one, so labels, menus and fields follow. */
+namespace {
+
+QPalette darkPalette() {
+	QPalette palette;
+	auto set = [&](QPalette::ColorRole role, QColor active, QColor disabled) {
+		palette.setColor(QPalette::Active, role, active);
+		palette.setColor(QPalette::Inactive, role, active);
+		palette.setColor(QPalette::Disabled, role, disabled);
+	};
+	QColor text(236, 236, 236);
+	QColor dimmed(127, 127, 127);
+	set(QPalette::Window, QColor(45, 45, 45), QColor(45, 45, 45));
+	set(QPalette::WindowText, text, dimmed);
+	set(QPalette::Base, QColor(30, 30, 30), QColor(37, 37, 37));
+	set(QPalette::AlternateBase, QColor(40, 40, 40), QColor(40, 40, 40));
+	set(QPalette::ToolTipBase, QColor(60, 60, 60), QColor(60, 60, 60));
+	set(QPalette::ToolTipText, text, dimmed);
+	set(QPalette::PlaceholderText, QColor(140, 140, 140), dimmed);
+	set(QPalette::Text, text, dimmed);
+	set(QPalette::Button, QColor(53, 53, 53), QColor(48, 48, 48));
+	set(QPalette::ButtonText, text, dimmed);
+	set(QPalette::BrightText, QColor(255, 85, 85), QColor(255, 85, 85));
+	set(QPalette::Light, QColor(74, 74, 74), QColor(74, 74, 74));
+	set(QPalette::Midlight, QColor(62, 62, 62), QColor(62, 62, 62));
+	set(QPalette::Mid, QColor(42, 42, 42), QColor(42, 42, 42));
+	set(QPalette::Dark, QColor(31, 31, 31), QColor(31, 31, 31));
+	set(QPalette::Shadow, QColor(0, 0, 0), QColor(0, 0, 0));
+	set(QPalette::Highlight, QColor(61, 127, 217), QColor(70, 70, 70));
+	set(QPalette::HighlightedText, QColor(255, 255, 255), dimmed);
+	set(QPalette::Link, QColor(111, 168, 255), dimmed);
+	set(QPalette::LinkVisited, QColor(181, 140, 255), dimmed);
+	return palette;
+}
+
+/* The palette the application had before the module gave it one. */
+bool paletteGiven = false;
+QPalette paletteBefore;
+
+bool looksDark(const QPalette& palette) { return palette.color(QPalette::Window).lightness() < 128; }
+
+void matchPalette(bool dark) {
+	QPalette current = QApplication::palette();
+	if (looksDark(current) == dark) { return; }
+	if (!paletteGiven) {
+		paletteBefore = current;
+		paletteGiven = true;
+	}
+	QApplication::setPalette(dark ? darkPalette() : (looksDark(paletteBefore) ? QApplication::style()->standardPalette() : paletteBefore));
+}
+
+void restorePalette() {
+	if (!paletteGiven) { return; }
+	paletteGiven = false;
+	QApplication::setPalette(paletteBefore);
+}
+
+} // namespace
+
 void btrcShimSetDarkAppearance(bool dark) {
-	if (application != nullptr) { QGuiApplication::styleHints()->setColorScheme(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light); }
+	if (application == nullptr) { return; }
+	QGuiApplication::styleHints()->setColorScheme(dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+	matchPalette(dark);
 }
 
 void btrcShimWindowSetDarkAppearance(BtrcShimWindow* window, bool dark) {
@@ -573,7 +761,9 @@ void btrcShimWindowSetDarkAppearance(BtrcShimWindow* window, bool dark) {
 
 void btrcShimWindowInheritAppearance(BtrcShimWindow* window) {
 	(void)window;
-	if (application != nullptr) { QGuiApplication::styleHints()->unsetColorScheme(); }
+	if (application == nullptr) { return; }
+	QGuiApplication::styleHints()->unsetColorScheme();
+	restorePalette();
 }
 
 void btrcShimSetLiveResizeCallback(BtrcShimLiveResizeFn callback) { liveResize = callback; }
@@ -604,6 +794,7 @@ void btrcShimWindowDestroy(BtrcShimWindow* window) {
 	if (window == nullptr) { return; }
 	windows.removeAll(window);
 	btrcQtForgetWindowMenus(window);
+	window->frames = false;
 	/* Controls still in the window leave it first: none keeps a pointer to it. */
 	btrcShimWindowBeginPlacement(window);
 	btrcShimWindowEndPlacement(window);
@@ -687,14 +878,26 @@ void btrcShimWindowSafeAreaInsets(BtrcShimWindow* window, double* top, double* b
 
 int btrcShimInputModality(void) { return 0; }
 
+/* The display link. Once the window has its GPU surface, the frames'
+ * thread beats it (../WaylandFrames.h): as the compositor shows each frame
+ * while the surface presents, so the program draws the next with a whole
+ * refresh to spare, and at the refresh rate while it presents nothing. Qt's
+ * main loop does nothing for it. Before then, a precise timer ticks at the
+ * screen's rate. */
+void btrcQtLinkDisplay(BtrcShimWindow* window) {
+	int rate = btrcShimWindowRefreshRateMillihertz(window);
+	double density = btrcShimWindowPixelDensity(window);
+	__atomic_store_n(&window->frameRate, rate > 0 ? rate : 60000, __ATOMIC_RELAXED);
+	__atomic_store(&window->frameDensity, &density, __ATOMIC_RELAXED);
+	if (window->frames && window->presents == nullptr) { window->frameClock->start(qMax(1, (int)lround(1000000.0 / (double)window->frameRate))); }
+	else { window->frameClock->stop(); }
+	btrcWaylandFramesSetPeriod(window->presents, window->frames ? (unsigned long long)(1e12 / (double)window->frameRate) : 0);
+}
+
 void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active) {
 	if (window == nullptr || active == window->frames) { return; }
 	window->frames = active;
-	if (!active) {
-		window->frameClock->stop();
-		return;
-	}
-	window->frameClock->start(qMax(1, (int)lround(1000000.0 / (double)btrcShimWindowRefreshRateMillihertz(window))));
+	btrcQtLinkDisplay(window);
 }
 
 static Qt::CursorShape cursorShape(int cursor) {
@@ -1036,13 +1239,16 @@ bool btrcShimInjectKey(unsigned int windowId, const char* keyName, const char* t
 	return btrcQtWindowWithId(windowId) != nullptr && btrcShimEmitKeyEvents(injected, nullptr, windowId, keyName, text, keyModifiers);
 }
 
-/* The last picture BTRC showed, or opaque black, with the controls over it. */
+/* The last picture BTRC showed, or opaque black, with the controls over it;
+ * none for a window whose frames go to its GPU surface. */
 unsigned char* btrcShimCaptureWindowRgba(unsigned int windowId, int* outWidth, int* outHeight) {
 	if (outWidth == nullptr || outHeight == nullptr) { return nullptr; }
 	*outWidth = 0;
 	*outHeight = 0;
 	BtrcShimWindow* window = btrcQtWindowWithId(windowId);
-	if (window == nullptr) { return nullptr; }
+	/* What the GPU surface shows is the compositor's; a window that presents
+	 * there is captured by drawing a frame off screen (ShimWindow.render). */
+	if (window == nullptr || (window->child != nullptr && window->picture.isNull())) { return nullptr; }
 	int width = btrcShimWindowPixelWidth(window);
 	int height = btrcShimWindowPixelHeight(window);
 	if (width <= 0 || height <= 0 || (size_t)width > SIZE_MAX / 4u / (size_t)height) { return nullptr; }
@@ -1059,4 +1265,22 @@ unsigned char* btrcShimCaptureWindowRgba(unsigned int windowId, int* outWidth, i
 	*outWidth = width;
 	*outHeight = height;
 	return rgba;
+}
+
+void btrcQtDisplayFrame(BtrcShimWindow* window) {
+	unsigned long long now = btrcShimTicksNS();
+	int rate = __atomic_load_n(&window->frameRate, __ATOMIC_RELAXED);
+	double density = 1.0;
+	__atomic_load(&window->frameDensity, &density, __ATOMIC_RELAXED);
+	BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_DISPLAY_FRAME;
+	event.window = window->id;
+	event.frameTimestampNs = now;
+	event.frameTargetTimestampNs = now + (unsigned long long)(1e12 / (double)rate);
+	event.frameRefreshRateMillihertz = rate;
+	event.frameDisplayScale = density;
+	event.frameSequence = __atomic_add_fetch(&window->frameSequence, 1ULL, __ATOMIC_RELAXED);
+	event.timestampNs = now;
+	btrcWaylandFramesWatch(window->presents);
+	btrcQtPush(event);
 }

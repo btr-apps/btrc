@@ -261,7 +261,7 @@ static inline bool btrcShimEmitScrollEvents(
 	ev.wheelX = (float)dx;
 	ev.wheelY = (float)dy;
 	ev.data1 = 1; /* precise touchpad points */
-	ev.data2 = momentum ? 1 : 0;
+	ev.data2 = momentum ? BTRC_SHIM_SCROLL_PHASES(BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_CHANGED) : 0;
 	return emit(ctx, &ev, NULL);
 }
 

@@ -6,6 +6,8 @@
  *
  * Physics match direct-manipulation lightbox conventions:
  *   - Only releases animate (210 ms cubic ease-out); a new press interrupts and picks up live state.
+ *   - A release that turns the page commits the new index at once and animates the new photo in;
+ *     a new press finishes that animation first, so back-to-back swipes each turn a page.
  *   - Panning inside zoomed bounds seamlessly overflows at the photo edge into horizontal
  *     pagination (`page`) or vertical pull-down dismiss (`pull`).
  *   - Release projects 160 ms of recent velocity (100 ms rolling window) to decide whether
@@ -179,7 +181,10 @@ class MediaPagerInteraction {
 	private double _toPull = 0.0;
 	private double _toPullDist = 0.0;
 	private double _toFade = 0.0;
-	private int _pendingIndexDelta = 0;
+	/* The animation brings in a photo whose index is already committed. */
+	private bool _pageSettle = false;
+	/* The index changed since the last tick reported it. */
+	private bool _indexChanged = false;
 	private bool _dismissRequested = false;
 
 	/* Optional tile target rect in stage pixels for fly-back dismiss animation. */
@@ -239,7 +244,8 @@ class MediaPagerInteraction {
 		self._pullCursorY = 0.0;
 		self._pullActive = false;
 		self._axis = PAGER_AXIS_NONE;
-		self._pendingIndexDelta = 0;
+		self._pageSettle = false;
+		self._indexChanged = false;
 		self._dismissRequested = false;
 		self._hasDismissRect = false;
 		self._history = [];
@@ -320,12 +326,42 @@ class MediaPagerInteraction {
 		self.clampWithinPhoto(stageW, stageH);
 	}
 
+	/* Interrupted, an animation leaves its live state for the new gesture to pick up, except a page
+	 * turn: its index is committed, so it jumps to its end and the new gesture starts from there. */
 	private void cancelAnimation() {
+		if (self.animating && self._pageSettle) {
+			self.zoom = self._toZoom;
+			self.x = self._toX;
+			self.y = self._toY;
+			self.page = self._toPage;
+			self.pull = self._toPull;
+			self._pullDist = self._toPullDist;
+			self.fade = self._toFade;
+		}
 		self.animating = false;
-		self._pendingIndexDelta = 0;
+		self._pageSettle = false;
 	}
 
-	private void startSettle(double targetZoom, double targetX, double targetY, double targetPage, double targetPull, double targetFade, double nowMs, int pendingDelta = 0, double durationMs = -1.0, double targetPullDist = 0.0) {
+	/* Turns `delta` pages now: the new photo takes the index and starts where it is on screen, a
+	 * page beside the old one's place, and the animation brings it to the centre. */
+	private void commitPage(int delta, double stageW, double nowMs) {
+		if (self.itemCount <= 0) { return; }
+		self.cancelAnimation();
+		self.index = ((self.index + delta) % self.itemCount + self.itemCount) % self.itemCount;
+		self.page += (double)delta * stageW;
+		self.zoom = 1.0;
+		self.x = 0.0;
+		self.y = 0.0;
+		self.pull = 0.0;
+		self.fade = 0.0;
+		self._pullActive = false;
+		self._pullDist = 0.0;
+		self._indexChanged = true;
+		self.startSettle(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, nowMs);
+		self._pageSettle = true;
+	}
+
+	private void startSettle(double targetZoom, double targetX, double targetY, double targetPage, double targetPull, double targetFade, double nowMs, double durationMs = -1.0, double targetPullDist = 0.0) {
 		self._fromZoom = self.zoom;
 		self._fromX = self.x;
 		self._fromY = self.y;
@@ -342,7 +378,7 @@ class MediaPagerInteraction {
 		self._toFade = targetFade;
 		self._animStartMs = nowMs;
 		self._animDurationMs = durationMs > 0.0 ? durationMs : self.settleDurationMs;
-		self._pendingIndexDelta = pendingDelta;
+		self._pageSettle = false;
 		self.animating = true;
 	}
 
@@ -498,9 +534,9 @@ class MediaPagerInteraction {
 			double diag = Math.sqrt(stageW * stageW + stageH * stageH);
 			double distFrac = diag > 1.0 ? MediaPagerInteraction.clampDouble(dist / diag, 0.0, 1.0) : 0.0;
 			double duration = 175.0 + 75.0 * distFrac;
-			self.startSettle(targetZ, targetX, targetY, 0.0, 0.0, 1.0, nowMs, 0, duration, travel);
+			self.startSettle(targetZ, targetX, targetY, 0.0, 0.0, 1.0, nowMs, duration, travel);
 		} else {
-			self.startSettle(0.65, 0.0, stageH * 0.18, 0.0, 0.0, 1.0, nowMs, 0, 200.0, travel);
+			self.startSettle(0.65, 0.0, stageH * 0.18, 0.0, 0.0, 1.0, nowMs, 200.0, travel);
 		}
 	}
 
@@ -527,19 +563,18 @@ class MediaPagerInteraction {
 				double dir = self.page > 0.0 ? 1.0 : -1.0;
 				double projPage = self.projectValue(self.page, beforePage, dt);
 				if (dir * projPage > stageW * self.pageSnapFraction) {
-					int delta = dir > 0.0 ? -1 : 1;
-					self.startSettle(self.zoom, self.x, self.y, dir * stageW, 0.0, 0.0, nowMs, delta);
+					self.commitPage(dir > 0.0 ? -1 : 1, stageW, nowMs);
 					return;
 				}
 			}
 		}
 		if (self.zoom < 1.0 || self._pullActive) {
-			self.startSettle(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, nowMs, 0, -1.0, 0.0);
+			self.startSettle(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, nowMs);
 		} else {
 			PagerGeometry g = self.geometry(stageW, stageH);
 			double cx = MediaPagerInteraction.clampDouble(self.x, -g.limitX, g.limitX);
 			double cy = MediaPagerInteraction.clampDouble(self.y, -g.limitY, g.limitY);
-			self.startSettle(self.zoom, cx, cy, 0.0, 0.0, 0.0, nowMs, 0);
+			self.startSettle(self.zoom, cx, cy, 0.0, 0.0, 0.0, nowMs);
 		}
 	}
 
@@ -790,7 +825,7 @@ class MediaPagerInteraction {
 	/// Smooth animated reset back to 1.0x fitted view (e.g. double-click when zoomed in).
 	public void animateToFitted(double nowMs) {
 		if (self.closing) { return; }
-		self.startSettle(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, nowMs, 0);
+		self.startSettle(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, nowMs);
 	}
 
 	/// Smooth animated zoom anchored at stage pixel (stageX, stageY), clamped within photo bounds.
@@ -808,15 +843,13 @@ class MediaPagerInteraction {
 		PagerGeometry g = self.geometry(stageW, stageH, nextZoom);
 		targetX = MediaPagerInteraction.clampDouble(targetX, -g.limitX, g.limitX);
 		targetY = MediaPagerInteraction.clampDouble(targetY, -g.limitY, g.limitY);
-		self.startSettle(nextZoom, targetX, targetY, 0.0, 0.0, 0.0, nowMs, 0);
+		self.startSettle(nextZoom, targetX, targetY, 0.0, 0.0, 0.0, nowMs);
 	}
 
-	/// Smooth animated pagination step (e.g. single click next/prev).
+	/// Smooth animated pagination step (e.g. single click next/prev), committed at once.
 	public void stepAnimated(int delta, double stageW, double nowMs) {
 		if (self.itemCount <= 1 || delta == 0 || self.closing) { return; }
-		int stepDir = delta > 0 ? 1 : -1;
-		double targetPage = stepDir > 0 ? -stageW : stageW;
-		self.startSettle(1.0, 0.0, 0.0, targetPage, 0.0, 0.0, nowMs, stepDir);
+		self.commitPage(delta > 0 ? 1 : -1, stageW, nowMs);
 	}
 
 	/// Instant keyboard pagination step (supports hold-to-repeat cleanly).
@@ -838,11 +871,14 @@ class MediaPagerInteraction {
 		return self.index;
 	}
 
-	/// Advance cubic ease-out settle animations; returns committed index change or dismiss event.
+	/// Advance cubic ease-out settle animations; returns a dismissal, or the index committed since the
+	/// last tick, at most once however many pages turned.
 	public PagerEvent tick(double nowMs, double stageW, double stageH) {
+		bool turned = self._indexChanged;
+		self._indexChanged = false;
 		if (!self.animating) {
 			self.updateShade(stageH);
-			return PagerEvent.None();
+			return turned ? PagerEvent.IndexChanged(self.index) : PagerEvent.None();
 		}
 		double elapsed = nowMs - self._animStartMs;
 		double dur = self._animDurationMs > 0.0 ? self._animDurationMs : self.settleDurationMs;
@@ -859,35 +895,21 @@ class MediaPagerInteraction {
 		self.updateShade(stageH);
 
 		if (t < 1.0) {
-			return PagerEvent.None();
+			return turned ? PagerEvent.IndexChanged(self.index) : PagerEvent.None();
 		}
 
 		self.animating = false;
+		self._pageSettle = false;
 		if (self.closing) {
 			self.closing = false;
 			self._pullActive = false;
 			self._pullDist = 0.0;
 			return PagerEvent.Dismissed();
 		}
-		if (self._pendingIndexDelta != 0 && self.itemCount > 0) {
-			int nextIdx = ((self.index + self._pendingIndexDelta) % self.itemCount + self.itemCount) % self.itemCount;
-			self._pendingIndexDelta = 0;
-			self._pullActive = false;
-			self._pullDist = 0.0;
-			self.index = nextIdx;
-			self.zoom = 1.0;
-			self.x = 0.0;
-			self.y = 0.0;
-			self.page = 0.0;
-			self.pull = 0.0;
-			self.fade = 0.0;
-			self.shade = 1.0;
-			return PagerEvent.IndexChanged(self.index);
-		}
 		if (self._pullActive && self._pullDist <= 0.5) {
 			self._pullActive = false;
 			self._pullDist = 0.0;
 		}
-		return PagerEvent.None();
+		return turned ? PagerEvent.IndexChanged(self.index) : PagerEvent.None();
 	}
 }

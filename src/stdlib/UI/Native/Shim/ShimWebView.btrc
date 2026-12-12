@@ -35,6 +35,7 @@ class ShimWebView extends ShimNodeView implements IWebView {
 	public ShimWebView(ShimContext context) {
 		if (!btrcShimWebInstalled()) { throw "Add the embedded-web package and call EmbeddedWeb.install() before creating a web view"; }
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "WebView";
 		self.node().focusable = true;
 		self._control = btrcShimWebCreate((unsigned int)self.node().id);
 		if (self._control == null) { throw "Cannot create native web view: " + Strings.copy((char*)btrcShimError()); }

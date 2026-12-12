@@ -64,6 +64,13 @@ interface IUIAppDriverNativeHost {
 	@ui bool writeScreenshotPng(string path, Image pixels);
 }
 
+/// Optional keyboard focus for the driver's `focus` method, implemented by the Shim driver host.
+interface IUIAppDriverFocusHost {
+	/// Gives the keyboard focus to the view `viewId` (an id `inspect` reports) in window `windowIndex`.
+	/// Returns false when no such view can take the focus.
+	@ui bool focusView(int windowIndex, int viewId);
+}
+
 /// Process-wide slot holding the dynamically registered provider telemetry bridge.
 class UITelemetryBridgeSlot {
 	private class IUITelemetryBridge? _bridge = null;

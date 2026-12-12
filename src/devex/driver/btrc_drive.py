@@ -1219,6 +1219,18 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "focus",
+        "description": "Give the keyboard focus to a view, by the id inspect reports.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer"},
+                "windowIndex": {"type": "integer"},
+            },
+            "required": ["id"],
+        },
+    },
+    {
         "name": "resize_sweep",
         "description": "Smoothly sweep window content dimensions across steps.",
         "inputSchema": {

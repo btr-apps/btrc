@@ -1189,6 +1189,26 @@ static void onDialogResponse(AdwAlertDialog* widget, const char* response, gpoin
 	pushView(dialog->control, BTRC_SHIM_EVENT_DIALOG_CLOSED, button, 0, 0.0, 0.0, 0, NULL);
 }
 
+/* A dialog that closes without answering, as AdwDialog may when Escape
+ * reaches it, counts as its close button. */
+static void onDialogClosed(AdwDialog* widget, gpointer data) {
+	Dialog* dialog = dialogOf(data);
+	(void)widget;
+	if (dialog == NULL || !dialog->shown) { return; }
+	dialog->shown = false;
+	pushView(dialog->control, BTRC_SHIM_EVENT_DIALOG_CLOSED, BTRC_SHIM_DIALOG_CLOSE, 0, 0.0, 0.0, 0, NULL);
+}
+
+/* A dialog takes the keyboard once it is on screen, so that Escape and
+ * Return reach it even when nothing in the window had the focus. */
+static void onDialogMapped(GtkWidget* widget, gpointer data) {
+	(void)data;
+	GtkRoot* root = gtk_widget_get_root(widget);
+	GtkWidget* focus = root == NULL ? NULL : gtk_root_get_focus(root);
+	if (focus != NULL && gtk_widget_is_ancestor(focus, widget)) { return; }
+	if (!gtk_widget_grab_focus(widget)) { gtk_widget_child_focus(widget, GTK_DIR_TAB_FORWARD); }
+}
+
 static void releaseDialog(void* state) {
 	Dialog* dialog = state;
 	g_signal_handlers_disconnect_by_data(dialog->dialog, dialog->control);
@@ -1219,6 +1239,8 @@ BtrcShimControl* btrcShimDialogCreate(BtrcShimWindow* window, unsigned int id, c
 	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog->dialog), dialog->host->canvas);
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog->dialog), "close");
 	g_signal_connect(dialog->dialog, "response", G_CALLBACK(onDialogResponse), dialog->control);
+	g_signal_connect(dialog->dialog, "closed", G_CALLBACK(onDialogClosed), dialog->control);
+	g_signal_connect(dialog->dialog, "map", G_CALLBACK(onDialogMapped), dialog->control);
 	return dialog->control;
 }
 
@@ -1253,8 +1275,6 @@ bool btrcShimDialogShow(BtrcShimControl* control) {
 	if (dialog->shown) { return true; }
 	dialog->shown = true;
 	adw_dialog_present(ADW_DIALOG(dialog->dialog), dialog->window->window);
-	/* Shown again, it takes the keyboard as it did the first time. */
-	gtk_widget_grab_focus(dialog->dialog);
 	return true;
 }
 
@@ -1262,6 +1282,8 @@ void btrcShimDialogClose(BtrcShimControl* control) {
 	Dialog* dialog = dialogOf(control);
 	if (dialog == NULL || !dialog->shown) { return; }
 	dialog->shown = false;
+	/* Known issue: forced shut while it is still animating open, the dialog
+	 * gets no keys when it is shown again (docs/design/native-and-themed-ui.md 8.7). */
 	adw_dialog_force_close(ADW_DIALOG(dialog->dialog));
 }
 

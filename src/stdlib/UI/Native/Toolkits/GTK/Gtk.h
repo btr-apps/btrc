@@ -32,6 +32,8 @@
 
 #pragma GCC visibility push(hidden)
 #include "../../Shim/ShimToolkit.h"
+#include "../KineticScroll.h"
+#include "../WaylandFrames.h"
 
 struct BtrcShimWindow {
 	unsigned int id;
@@ -56,8 +58,24 @@ struct BtrcShimWindow {
 	int height;
 	int minimumWidth;
 	int minimumHeight;
-	/* The display link: a tick callback while frames are wanted. */
+	/* The display link (Window.c): whether it runs, the frame clock's tick
+	 * callback before the GPU surface exists, and the GPU surface's frames
+	 * thread after. That thread reads the refresh rate in millihertz and the
+	 * pixel density from here; the main thread keeps them. */
 	guint tick;
+	bool linked;
+	struct BtrcWaylandFrames* frames;
+	int frameRate;
+	double frameDensity;
+	/* A touchpad scroll under way, and the momentum after it, stepped by
+	 * a tick callback of its own. */
+	bool scrolling;
+	/* The fingers lifted and GTK has not yet said how fast they went. */
+	bool lifted;
+	BtrcKineticScroll kinetic;
+	guint kineticTick;
+	/* A touchpad pinch or swipe under way (BTRC_SHIM_EVENT_TOUCH_GESTURE). */
+	BtrcShimEvent gesture;
 	unsigned long long frameSequence;
 	/* Modes: on now, and asked for and not yet answered. */
 	bool fullScreen;
@@ -147,6 +165,11 @@ void btrcGtkCanvasExtent(GtkWidget* canvas, int* width, int* height);
 bool btrcGtkEnsureSurface(BtrcShimWindow* window);
 void btrcGtkPlaceSurface(BtrcShimWindow* window);
 void btrcGtkDestroySurface(BtrcShimWindow* window);
+/* Window.c: one display-link frame event, from any thread. */
+void btrcGtkDisplayFrame(BtrcShimWindow* window);
+/* Runs the display link the way the window can now: after the GPU surface
+ * comes or goes, or the window's monitor changes. */
+void btrcGtkLinkDisplay(BtrcShimWindow* window);
 
 /* Menus.c. */
 void btrcGtkAttachMenuBar(BtrcShimWindow* window);

@@ -213,6 +213,7 @@ static void onScale(GObject* object, GParamSpec* property, gpointer data) {
 	btrcGtkPushWindow(data, BTRC_SHIM_EVENT_WINDOW_DISPLAY_SCALE_CHANGED);
 	btrcGtkPushWindow(data, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED);
 	btrcGtkPlaceSurface(data);
+	btrcGtkLinkDisplay(data);
 }
 
 static void onMap(GtkWidget* content, gpointer data) {
@@ -292,21 +293,133 @@ static void onReleased(GtkGestureClick* gesture, int presses, double x, double y
 
 /* GTK scrolls down with a positive dy; the shim's wheel is positive away
  * from the user. A scroll event carries no position: the wheel turns where
- * the pointer was last seen. A touchpad's own scrolling arrives in points. */
-static gboolean onScroll(GtkEventControllerScroll* controller, double dx, double dy, gpointer data) {
-	BtrcShimWindow* window = data;
+ * the pointer was last seen. A touchpad's own scrolling arrives in points,
+ * between a begin and an end, and its momentum follows (KineticScroll.h). */
+static void pushScroll(BtrcShimWindow* window, double dx, double dy, bool precise, int phase, int momentum) {
 	BtrcShimEvent event = {0};
-	observeModifiers(GTK_EVENT_CONTROLLER(controller));
 	event.type = BTRC_SHIM_EVENT_MOUSE_WHEEL;
 	event.window = window->id;
 	event.x = (float)window->pointerX;
 	event.y = (float)window->pointerY;
 	event.wheelX = (float)dx;
-	event.wheelY = (float)-dy;
+	event.wheelY = (float)dy;
 	event.modifiers = modifiers;
-	event.data1 = gtk_event_controller_scroll_get_unit(controller) == GDK_SCROLL_UNIT_SURFACE ? 1 : 0;
+	event.data1 = precise ? 1 : 0;
+	event.data2 = BTRC_SHIM_SCROLL_PHASES(phase, momentum);
 	event.timestampNs = btrcShimTicksNS();
 	btrcGtkPush(&event, NULL);
+}
+
+static double seconds(void) { return (double)btrcShimTicksNS() / 1e9; }
+
+/* Momentum stops where new fingers touch down; it owes its end first. */
+static void stopMomentum(BtrcShimWindow* window) {
+	if (window->kineticTick != 0) {
+		gtk_widget_remove_tick_callback(window->content, window->kineticTick);
+		window->kineticTick = 0;
+	}
+	if (btrcKineticStop(&window->kinetic)) { pushScroll(window, 0.0, 0.0, true, BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_ENDED); }
+}
+
+/* One step of momentum a frame, at the frame clock's time. */
+static gboolean onKineticTick(GtkWidget* widget, GdkFrameClock* clock, gpointer data) {
+	BtrcShimWindow* window = data;
+	(void)widget;
+	double dx = 0.0;
+	double dy = 0.0;
+	int phase = btrcKineticStep(&window->kinetic, (double)gdk_frame_clock_get_frame_time(clock) / 1e6, &dx, &dy);
+	if (phase != 0) { pushScroll(window, dx, dy, true, BTRC_SHIM_SCROLL_NONE, phase); }
+	if (btrcKineticActive(&window->kinetic)) { return G_SOURCE_CONTINUE; }
+	window->kineticTick = 0;
+	return G_SOURCE_REMOVE;
+}
+
+/* GTK begins and ends a wheel's turns too, after a pause: only a scroll in
+ * points, a touchpad's, has phases and momentum. */
+static void onScrollBegin(GtkEventControllerScroll* controller, gpointer data) {
+	BtrcShimWindow* window = data;
+	GdkEvent* event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller));
+	observeModifiers(GTK_EVENT_CONTROLLER(controller));
+	stopMomentum(window);
+	if (event == NULL || gdk_event_get_event_type(event) != GDK_SCROLL || gdk_scroll_event_get_unit(event) != GDK_SCROLL_UNIT_SURFACE) { return; }
+	window->scrolling = true;
+	window->lifted = false;
+	btrcKineticBegin(&window->kinetic);
+	pushScroll(window, 0.0, 0.0, true, BTRC_SHIM_SCROLL_BEGAN, BTRC_SHIM_SCROLL_NONE);
+}
+
+static void onScrollEnd(GtkEventControllerScroll* controller, gpointer data) {
+	BtrcShimWindow* window = data;
+	(void)controller;
+	if (!window->scrolling) { return; }
+	window->scrolling = false;
+	window->lifted = true;
+	pushScroll(window, 0.0, 0.0, true, BTRC_SHIM_SCROLL_ENDED, BTRC_SHIM_SCROLL_NONE);
+}
+
+/* GTK's velocity at the lift, in points a second. */
+static void onDecelerate(GtkEventControllerScroll* controller, double velocityX, double velocityY, gpointer data) {
+	BtrcShimWindow* window = data;
+	(void)controller;
+	if (!window->scrolling && !window->lifted) { return; }
+	window->lifted = false;
+	if (!btrcKineticRelease(&window->kinetic, seconds(), true, velocityX, -velocityY)) { return; }
+	window->kinetic.last = (double)gdk_frame_clock_get_frame_time(gtk_widget_get_frame_clock(window->content)) / 1e6;
+	if (window->kineticTick == 0) { window->kineticTick = gtk_widget_add_tick_callback(window->content, onKineticTick, window, NULL); }
+}
+
+static gboolean onScroll(GtkEventControllerScroll* controller, double dx, double dy, gpointer data) {
+	BtrcShimWindow* window = data;
+	observeModifiers(GTK_EVENT_CONTROLLER(controller));
+	bool precise = gtk_event_controller_scroll_get_unit(controller) == GDK_SCROLL_UNIT_SURFACE;
+	if (!window->scrolling) { stopMomentum(window); }
+	pushScroll(window, dx, -dy, precise, window->scrolling ? BTRC_SHIM_SCROLL_CHANGED : BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_NONE);
+	return TRUE;
+}
+
+/* A touchpad's swipe, pinch and hold, as BTRC_SHIM_EVENT_TOUCH_GESTURE
+ * reports them: from where the pointer is, with the swipe's travel, the
+ * pinch's scale and its rotation counterclockwise, all from the beginning. */
+static gboolean onTouchpad(GtkEventControllerLegacy* controller, GdkEvent* event, gpointer data) {
+	BtrcShimWindow* window = data;
+	(void)controller;
+	GdkEventType type = gdk_event_get_event_type(event);
+	unsigned int kind = type == GDK_TOUCHPAD_SWIPE ? 1u : type == GDK_TOUCHPAD_PINCH ? 2u : type == GDK_TOUCHPAD_HOLD ? 3u : 0u;
+	if (kind == 0u) { return FALSE; }
+	BtrcShimEvent* gesture = &window->gesture;
+	GdkTouchpadGesturePhase phase = gdk_touchpad_event_get_gesture_phase(event);
+	if (phase == GDK_TOUCHPAD_GESTURE_PHASE_BEGIN) {
+		memset(gesture, 0, sizeof *gesture);
+		gesture->type = BTRC_SHIM_EVENT_TOUCH_GESTURE;
+		gesture->window = window->id;
+		gesture->gestureKind = kind;
+		gesture->gestureFingers = gdk_touchpad_event_get_n_fingers(event);
+		gesture->gestureScale = 1.0;
+		gesture->x = (float)window->pointerX;
+		gesture->y = (float)window->pointerY;
+		gesture->touchWidth = window->width;
+		gesture->touchHeight = window->height;
+	} else if (gesture->gestureKind != kind) {
+		return TRUE;
+	}
+	gesture->gesturePhase = phase == GDK_TOUCHPAD_GESTURE_PHASE_BEGIN ? 1u : phase == GDK_TOUCHPAD_GESTURE_PHASE_UPDATE ? 2u : phase == GDK_TOUCHPAD_GESTURE_PHASE_END ? 3u : 4u;
+	if (kind != 3u && phase == GDK_TOUCHPAD_GESTURE_PHASE_UPDATE) {
+		double dx = 0.0;
+		double dy = 0.0;
+		gdk_touchpad_event_get_deltas(event, &dx, &dy);
+		gesture->gestureX += dx;
+		gesture->gestureY += dy;
+	}
+	/* GDK turns clockwise in radians. */
+	if (kind == 2u && phase == GDK_TOUCHPAD_GESTURE_PHASE_UPDATE) {
+		gesture->gestureScale = gdk_touchpad_event_get_pinch_scale(event);
+		gesture->gestureRotation -= gdk_touchpad_event_get_pinch_angle_delta(event);
+	}
+	gesture->modifiers = modifiersOf(gdk_event_get_modifier_state(event));
+	gesture->touchTime = seconds();
+	gesture->timestampNs = btrcShimTicksNS();
+	btrcGtkPush(gesture, NULL);
+	if (gesture->gesturePhase >= 3u) { gesture->gestureKind = 0u; }
 	return TRUE;
 }
 
@@ -575,9 +688,15 @@ BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height) {
 	g_signal_connect(click, "pressed", G_CALLBACK(onPressed), window);
 	g_signal_connect(click, "released", G_CALLBACK(onReleased), window);
 	gtk_widget_add_controller(window->content, GTK_EVENT_CONTROLLER(click));
-	GtkEventController* scroll = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
+	GtkEventController* scroll = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES | GTK_EVENT_CONTROLLER_SCROLL_KINETIC);
 	g_signal_connect(scroll, "scroll", G_CALLBACK(onScroll), window);
+	g_signal_connect(scroll, "scroll-begin", G_CALLBACK(onScrollBegin), window);
+	g_signal_connect(scroll, "scroll-end", G_CALLBACK(onScrollEnd), window);
+	g_signal_connect(scroll, "decelerate", G_CALLBACK(onDecelerate), window);
 	gtk_widget_add_controller(window->content, scroll);
+	GtkEventController* touchpad = gtk_event_controller_legacy_new();
+	g_signal_connect(touchpad, "event", G_CALLBACK(onTouchpad), window);
+	gtk_widget_add_controller(window->content, touchpad);
 	window->keys = gtk_event_controller_key_new();
 	g_signal_connect(window->keys, "key-pressed", G_CALLBACK(onKeyPressed), window);
 	g_signal_connect(window->keys, "key-released", G_CALLBACK(onKeyReleased), window);
@@ -617,7 +736,10 @@ void btrcShimWindowDestroy(BtrcShimWindow* window) {
 	if (window == NULL) { return; }
 	windows = g_list_remove(windows, window);
 	btrcGtkForgetWindowMenus(window);
+	window->linked = false;
 	if (window->tick != 0) { gtk_widget_remove_tick_callback(window->content, window->tick); }
+	window->tick = 0;
+	if (window->kineticTick != 0) { gtk_widget_remove_tick_callback(window->content, window->kineticTick); }
 	g_signal_handlers_disconnect_by_data(window->window, window);
 	g_signal_handlers_disconnect_by_data(window->content, window);
 	g_signal_handlers_disconnect_by_data(window->input, window);
@@ -739,37 +861,55 @@ void btrcShimWindowSafeAreaInsets(BtrcShimWindow* window, double* top, double* b
 
 int btrcShimInputModality(void) { return 0; }
 
-/* The display link is the window's frame clock: while frames are wanted it
- * ticks at the monitor's rate and each tick queues one frame event. */
-static gboolean onTick(GtkWidget* widget, GdkFrameClock* clock, gpointer data) {
-	BtrcShimWindow* window = data;
-	(void)widget;
-	gint64 refresh = 0;
-	gint64 presentation = 0;
-	gdk_frame_clock_get_refresh_info(clock, gdk_frame_clock_get_frame_time(clock), &refresh, &presentation);
+/* The display link. Once the window has its GPU surface, the frames'
+ * thread beats it (../WaylandFrames.h): as the compositor shows each frame
+ * while the surface presents, so the program draws the next with a whole
+ * refresh to spare, and at the refresh rate while it presents nothing. GTK's
+ * main loop does nothing for it. Before then, the window's frame clock
+ * ticks at the monitor's rate. */
+void btrcGtkDisplayFrame(BtrcShimWindow* window) {
 	unsigned long long now = btrcShimTicksNS();
-	unsigned long long period = refresh > 0 ? (unsigned long long)refresh * 1000ULL : 16666667ULL;
-	window->frameSequence++;
+	int rate = __atomic_load_n(&window->frameRate, __ATOMIC_RELAXED);
+	double density = 1.0;
+	__atomic_load(&window->frameDensity, &density, __ATOMIC_RELAXED);
 	BtrcShimEvent event = {0};
 	event.type = BTRC_SHIM_EVENT_DISPLAY_FRAME;
 	event.window = window->id;
 	event.frameTimestampNs = now;
-	event.frameTargetTimestampNs = presentation > 0 ? (unsigned long long)presentation * 1000ULL : now + period;
-	event.frameRefreshRateMillihertz = btrcShimWindowRefreshRateMillihertz(window);
-	event.frameDisplayScale = btrcShimWindowPixelDensity(window);
-	event.frameSequence = window->frameSequence;
+	event.frameTargetTimestampNs = now + (unsigned long long)(1e12 / (double)rate);
+	event.frameRefreshRateMillihertz = rate;
+	event.frameDisplayScale = density;
+	event.frameSequence = __atomic_add_fetch(&window->frameSequence, 1ULL, __ATOMIC_RELAXED);
 	event.timestampNs = now;
+	btrcWaylandFramesWatch(window->frames);
 	btrcGtkPush(&event, NULL);
+}
+
+static gboolean onTick(GtkWidget* widget, GdkFrameClock* clock, gpointer data) {
+	(void)widget;
+	(void)clock;
+	btrcGtkDisplayFrame(data);
 	return G_SOURCE_CONTINUE;
 }
 
-void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active) {
-	if (window == NULL || active == (window->tick != 0)) { return; }
-	if (active) { window->tick = gtk_widget_add_tick_callback(window->content, onTick, window, NULL); }
-	else {
+void btrcGtkLinkDisplay(BtrcShimWindow* window) {
+	int rate = btrcShimWindowRefreshRateMillihertz(window);
+	double density = btrcShimWindowPixelDensity(window);
+	__atomic_store_n(&window->frameRate, rate > 0 ? rate : 60000, __ATOMIC_RELAXED);
+	__atomic_store(&window->frameDensity, &density, __ATOMIC_RELAXED);
+	bool ticking = window->linked && window->frames == NULL;
+	if (ticking && window->tick == 0) { window->tick = gtk_widget_add_tick_callback(window->content, onTick, window, NULL); }
+	if (!ticking && window->tick != 0) {
 		gtk_widget_remove_tick_callback(window->content, window->tick);
 		window->tick = 0;
 	}
+	btrcWaylandFramesSetPeriod(window->frames, window->linked ? (unsigned long long)(1e12 / (double)window->frameRate) : 0);
+}
+
+void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active) {
+	if (window == NULL || active == window->linked) { return; }
+	window->linked = active;
+	btrcGtkLinkDisplay(window);
 }
 
 static const char* cursorName(int cursor) {
@@ -1220,13 +1360,16 @@ bool btrcShimInjectKey(unsigned int windowId, const char* keyName, const char* t
 	return btrcGtkWindowWithId(windowId) != NULL && btrcShimEmitKeyEvents(injected, NULL, windowId, keyName, text, keyModifiers);
 }
 
-/* The last picture BTRC showed, or opaque black, with the controls over it. */
+/* The last picture BTRC showed, or opaque black, with the controls over it;
+ * none for a window whose frames go to its GPU surface. */
 unsigned char* btrcShimCaptureWindowRgba(unsigned int windowId, int* outWidth, int* outHeight) {
 	if (outWidth == NULL || outHeight == NULL) { return NULL; }
 	*outWidth = 0;
 	*outHeight = 0;
 	BtrcShimWindow* window = btrcGtkWindowWithId(windowId);
-	if (window == NULL) { return NULL; }
+	/* What the GPU surface shows is the compositor's; a window that presents
+	 * there is captured by drawing a frame off screen (ShimWindow.render). */
+	if (window == NULL || (window->child != NULL && window->picture == NULL)) { return NULL; }
 	int width = btrcShimWindowPixelWidth(window);
 	int height = btrcShimWindowPixelHeight(window);
 	if (width <= 0 || height <= 0 || (size_t)width > SIZE_MAX / 4u / (size_t)height) { return NULL; }

@@ -624,8 +624,9 @@ shell `nix develop .#embedded-web` has all of them. Each module exports
 only `btrcShimToolkitEntry`; the shared drawing list (`Canvas2DList.c`)
 and the dma-buf receiver (`Linux/DmaBufReceiver.c`) are compiled into each
 module with hidden visibility, and both files build as C11 and as C++20
-for that reason. So does `Toolkits/WaylandModes.c`, which both modules use
-for pointer lock and the keyboard grab.
+for that reason. So do `Toolkits/WaylandModes.c`, which both modules use
+for pointer lock and the keyboard grab, `Toolkits/WaylandFrames.c`, their
+display link, and `Toolkits/KineticScroll.h`, Qt's touchpad momentum.
 
 `gtk` is C11 against GTK 4 and libadwaita. A window is an `AdwWindow`
 with an `AdwHeaderBar` over an `AdwToastOverlay` holding the content, a
@@ -647,9 +648,10 @@ for one.
 | Menus | `GMenu` models in a primary `GtkMenuButton` and `GtkPopoverMenu`, shortcuts through a `GtkShortcutController` | `QMenuBar` and `QMenu`, shortcuts as `QKeySequence` |
 | Alerts, prompts | `AdwAlertDialog` | `QMessageBox`, `QInputDialog` |
 | File and folder choosers | BTRC's portal pickers, parented through the `portal` family; `GtkFileDialog` for the shim's own dialog calls | BTRC's portal pickers, parented through the `portal` family; `QFileDialog` for the shim's own dialog calls |
-| GPU views | a Wayland subsurface below the toplevel (`Surface.c`) | a Wayland subsurface below the toplevel (`Wayland.cpp`), Qt on its Wayland platform only |
+| GPU views | a Wayland subsurface below the toplevel (`Surface.c`), paced by the frames thread | a Wayland subsurface below the toplevel (`Wayland.cpp`), paced by the frames thread, Qt on its Wayland platform only |
+| Touchpad | `GtkEventControllerScroll` with kinetic scrolling: phases from scroll-begin and scroll-end, momentum from GTK's deceleration; swipes, pinches and holds from GDK's touchpad events | `QWheelEvent` phases, with momentum made by the module; pinches and swipes from `QNativeGestureEvent` |
 | `canvas` | cairo | `QPainter` |
-| `sharedFrame` | dma-bufs shown as `GdkDmabufTexture`s in a `GtkGraphicsOffload`, zero copy | where Qt draws with OpenGL on EGL and EGL imports dma-bufs, a `QOpenGLWidget` samples each frame as an `EGLImage` texture, zero copy; otherwise, and for a frame EGL declines, linear 32-bit frames are mapped and copied into a `QImage` |
+| `sharedFrame` | dma-bufs shown as `GdkDmabufTexture`s in a `GtkGraphicsOffload`, zero copy | on Wayland, each frame's dma-buf as a `zwp_linux_dmabuf_v1` buffer on a subsurface of the view's own, zero copy and no repaint of the window; elsewhere, where Qt draws with OpenGL on EGL, a `QOpenGLWidget` samples each frame as an `EGLImage` texture; a frame neither takes, linear 32-bit, is mapped and copied into a `QImage` |
 | `external` (web view) | adopts WebKitGTK's own `WebKitWebView` | WebKitGTK renders offscreen and paints; Qt forwards input |
 | `portal` | `gdk_wayland_toplevel_export_handle`, or the X11 window id | `zxdg_exporter_v2` on Qt's connection, or the X11 window id |
 | Accessibility | GTK's AT-SPI bridge | Qt's AT-SPI bridge |
@@ -704,6 +706,43 @@ since Qt closes a list opened by a press when a held button comes up
 outside it. And a control keeps the keyboard, as far as BTRC hears, while
 its own popup has it.
 
+A touchpad scroll reaches BTRC with its phases. `BTRC_SHIM_EVENT_MOUSE_WHEEL`
+carries them in `data2`, the scroll's phase in the low byte and its momentum's
+in the next (`BTRC_SHIM_SCROLL_PHASES`), with the values of `AppScrollPhase`,
+so a drawn view gets one began, changes and one ended for the fingers, then
+the momentum's began, changes and ended. GTK makes the momentum itself from
+the controller's deceleration; Qt reports none, so its module makes it from
+the scroll's last tenth of a second (`KineticScroll.h`: velocity decaying
+with a 325 ms time constant until it is under 20 points a second). Swipes,
+pinches and holds arrive as `BTRC_SHIM_EVENT_TOUCH_GESTURE`; Qt reports no
+holds, and names no gesture kind, so two fingers make a pinch and three or
+more a swipe. `tests/native/gui/toolkit/ToolkitGestures.c` gives each module
+these as its own Wayland listeners would get them.
+
+The display link runs off the main thread. Once a window has its GPU
+surface, a thread of the module's own (`WaylandFrames.c`) asks for the
+surface's frame callbacks on an event queue of its own and sends
+`DISPLAY_FRAME` as each frame is on screen, so the program draws the next
+with a whole refresh to spare; while the surface presents nothing, the same
+thread beats at the refresh rate. Neither toolkit draws or commits its window
+for it, and an idle window commits nothing. Before the surface exists, GTK's
+frame clock and a precise Qt timer beat instead. Both modules commit the
+window once the GPU subsurface is made: a subsurface maps only with its
+parent's next commit, and until it maps the compositor sends no frame
+callback, so a driver presenting with FIFO waits on the main thread for one
+that never comes. On a loaded PC, 16 of about 45 Photo Editor starts under
+GTK hung that way before; none of 40 GTK and 20 Qt starts did after.
+
+Qt asks the platform theme for a dark or light scheme when a program sets
+one. Where no theme answers with a palette of that scheme, as with Fusion
+and no desktop theme, the module gives the application a palette of its
+own and puts the earlier one back when the program lets the desktop
+decide again. A GTK label that does not fit ends in an ellipsis, so it
+asks for no more than that. A capture of a window whose frames go to its
+GPU surface is drawn off screen by `ShimWindow.render`, GPU content and
+controls together, since neither toolkit can read back what the compositor
+shows on that surface.
+
 The suite builds its programs with an object cache per sanitizer mode, so
 a module's sources compile once per mode rather than once per program.
 One case (`toolkit.report` under `gtk`, plain) took 169 seconds before,
@@ -722,11 +761,37 @@ were checked by hand in private headless sessions: under labwc (pointer
 constraints and relative pointer, no shortcuts inhibitor) both modules
 lock, report `MODE_CHANGED` on with `REQUESTED`, deliver the relative
 motion and none of the absolute, and unlock; under sway both grab the
-keyboard. The zero-copy shared frame was checked under a labwc on the
+keyboard. The zero-copy shared frames were checked under a labwc on the
 NVIDIA GPU's GLES renderer, with a producer that renders into a tiled
-buffer (NVIDIA's block-linear modifier) a copy cannot read: the
-`QOpenGLWidget` imported and showed every frame, and with
-`BTRC_QT_SHARED_FRAME=copy` the copy path declined them as expected.
+buffer (NVIDIA's block-linear modifier) a copy cannot read, and a screen
+capture after each frame. Qt's subsurface layer showed every frame, a
+640 by 320 rectangle of the producer's colour on screen, even with the
+viewer's own EGL on a driver that cannot read the buffer, since only the
+compositor touches it. With the viewer on the NVIDIA EGL, the
+`QOpenGLWidget` (`BTRC_QT_SHARED_FRAME=texture`) and GTK's offload showed
+them too, and with `BTRC_QT_SHARED_FRAME=copy` the copy path declined
+them as expected.
+
+The display link was measured with `tests/native/gui/toolkit/ToolkitFrames.c`,
+which commits shared-memory frames to a window's GPU surface and counts
+what `wp_presentation` reports shown, in a private labwc whose headless
+output was set to 60, 120 and 240 Hz. The headless output paces its frames
+from commits, so it shows a little under the rate it is set to (about 117
+at 120 Hz and 225 at 240 Hz). On a PC with a load average near 24, paced
+by `DISPLAY_FRAME`, neither toolkit dropped a refresh at 120 Hz; at 240 Hz
+GTK dropped 4 of 1,126 and Qt 1 of 1,135, and an unpaced producer dropped
+about as many. The event reached the program a median 21 to 39 µs after the
+frame callback, 99th percentile under 0.12 ms; in an earlier run at load
+27, GTK's 99th percentile was 1 ms and it dropped 26 of 1,095 at 240 Hz,
+so GTK's main loop is the more sensitive to load. A producer that commits
+as fast as it can reached 48,000 to 69,000 commits a second in either
+toolkit's window. The toolkit's cost is the wakeups of
+the threads that read the shared Wayland connection: per committed frame,
+about 4 µs of CPU on GTK's main thread and 3.5 µs on its other threads,
+and 4 µs on Qt's main thread and 11 µs on its other threads (Qt reads the
+connection on two threads of its own). Neither window is repainted: over
+a paced 4 s run the window's surface committed 5 times under GTK and 7
+under Qt, all at start, against 244 commits of the GPU surface.
 
 ### 8.7 Composite view families
 
@@ -758,6 +823,12 @@ otherwise. And `HOST_RESIZED` names the view a host belongs to in
 own. Without a family, its creators answer null, its queries zero or
 false, `btrcShimBackdropLimitation` names the toolkit that lacks it, and
 `btrcShimToolkitHas` answers false for its name.
+
+One known issue remains in GTK's dialog: closed by the program while it is
+still animating open (`adw_dialog_force_close`), an `AdwAlertDialog` shown
+again gets no keys, so Escape does not close it
+(`tests/native/gui/toolkit/ToolkitViews.c` reports it). A dialog left to
+finish opening, or closed by a person, is not affected.
 
 **Accessibility from a module.** The element store
 (`ShimAccessibility.c`) is built into the program with the linked-in

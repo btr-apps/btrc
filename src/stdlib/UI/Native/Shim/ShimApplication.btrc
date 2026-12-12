@@ -164,7 +164,7 @@ class ShimClipboard implements IClipboard {
 	}
 }
 
-class ShimDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
+class ShimDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost, IUIAppDriverFocusHost {
 	private ShimApplication? _application;
 
 	public ShimDriverHost(ShimApplication application) { self._application = application; }
@@ -234,6 +234,7 @@ class ShimDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
 		obj.set("enabled", JSONValue.makeBool(view.locallyEnabled()));
 		obj.set("accessibilityLabel", JSONValue.makeString(node.accessibilityLabel));
 		obj.set("role", JSONValue.makeString(node.role));
+		obj.set("kind", JSONValue.makeString(node.kind));
 		if (!node.title.isEmpty()) { obj.set("title", JSONValue.makeString(node.title)); }
 		var frame = JSONValue.makeObject();
 		frame.set("x", JSONValue.makeFloat(absX));
@@ -318,6 +319,13 @@ class ShimDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
 	}
 
 	public double monotonicSeconds() { return btrcShimDriverMonotonicSeconds(); }
+
+	public bool focusView(int windowIndex, int viewId) {
+		var app = self._application;
+		if (app == null) { return false; }
+		var window = app.driverWindowAt(windowIndex);
+		return window != null && window.isOpen() && window.focusView(viewId);
+	}
 
 	public bool writeScreenshotPng(string path, Image pixels) { return false; }
 }

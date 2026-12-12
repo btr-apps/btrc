@@ -159,6 +159,16 @@ class ShimKeys {
 		return APP_TOUCH_CANCELLED;
 	}
 
+	/* A phase of BTRC_SHIM_EVENT_MOUSE_WHEEL's data2 (Shim.h). */
+	class AppScrollPhase scrollPhase(int value) {
+		if (value == (int)BTRC_SHIM_SCROLL_BEGAN) { return APP_SCROLL_BEGAN; }
+		if (value == (int)BTRC_SHIM_SCROLL_CHANGED) { return APP_SCROLL_CHANGED; }
+		if (value == (int)BTRC_SHIM_SCROLL_ENDED) { return APP_SCROLL_ENDED; }
+		if (value == (int)BTRC_SHIM_SCROLL_CANCELLED) { return APP_SCROLL_CANCELLED; }
+		if (value == (int)BTRC_SHIM_SCROLL_MAY_BEGIN) { return APP_SCROLL_MAY_BEGIN; }
+		return APP_SCROLL_NONE;
+	}
+
 	class AppKeyModifiers modifiers(unsigned int mod) { return AppKeyModifiers((mod & (unsigned int)BTRC_SHIM_MOD_SHIFT) != 0u, (mod & (unsigned int)BTRC_SHIM_MOD_CTRL) != 0u, (mod & (unsigned int)BTRC_SHIM_MOD_ALT) != 0u, (mod & (unsigned int)BTRC_SHIM_MOD_GUI) != 0u); }
 
 	class AppPointerButton button(unsigned int button) {
@@ -1241,8 +1251,9 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		}
 	}
 
-	/* `precise` deltas are a touchpad's points; the others are wheel notches. */
-	private void deliverScroll(double deltaX, double deltaY, bool precise) {
+	/* `precise` deltas are a touchpad's points; the others are wheel notches.
+	 * A touchpad's scroll has phases, and its momentum after the fingers lift. */
+	private void deliverScroll(double deltaX, double deltaY, bool precise, AppScrollPhase phase, AppScrollPhase momentum) {
 		var path = self.hitPath(self._pointerX, self._pointerY);
 		double scrollDeltaY = deltaY;
 		if (self._modifiers.control && deltaY != 0.0) {
@@ -1265,12 +1276,12 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		}
 		for (int index = path.length - 1; index >= 0; index--) {
 			var hit = path.get(index);
-			var local = AppScrollEvent(deltaX, scrollDeltaY, self._pointerX - hit.originX, self._pointerY - hit.originY, precise, APP_SCROLL_NONE, APP_SCROLL_NONE, self._modifiers);
+			var local = AppScrollEvent(deltaX, scrollDeltaY, self._pointerX - hit.originX, self._pointerY - hit.originY, precise, phase, momentum, self._modifiers);
 			for input in hit.view.node().inputs() { if (input.handlesScroll() && input.isOpen() && input.deliverScroll(local)) { return; } }
 		}
 		for (int index = path.length - 1; index >= 0; index--) {
 			var hit = path.get(index);
-			if (hit.view.scroll(AppScrollEvent(deltaX, scrollDeltaY, self._pointerX - hit.originX, self._pointerY - hit.originY, precise, APP_SCROLL_NONE, APP_SCROLL_NONE, self._modifiers))) { return; }
+			if (hit.view.scroll(AppScrollEvent(deltaX, scrollDeltaY, self._pointerX - hit.originX, self._pointerY - hit.originY, precise, phase, momentum, self._modifiers))) { return; }
 		}
 	}
 
@@ -1319,6 +1330,15 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 				self.requestNativeClose();
 			}
 		}
+	}
+
+	/// Gives the keyboard focus to the view `id`, as a click on it would; false when no view of
+	/// this window by that id can take it.
+	public bool focusView(int id) {
+		var found = self.locate(id);
+		if (found == null || !found.view.node().effectiveEligible()) { return false; }
+		self.moveFocus(id);
+		return true;
 	}
 
 	private void applyFocus() {
@@ -1455,7 +1475,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		if (type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_WHEEL) {
 			self._pointerX = (double)event->x;
 			self._pointerY = (double)event->y;
-			self.deliverScroll((double)event->wheelX, (double)event->wheelY, event->data1 != 0);
+			self.deliverScroll((double)event->wheelX, (double)event->wheelY, event->data1 != 0, ShimKeys.scrollPhase(event->data2 & 255), ShimKeys.scrollPhase((event->data2 >> 8) & 255));
 			return;
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_KEY_DOWN && event->down != 0 && self._host.focusedId != 0) {

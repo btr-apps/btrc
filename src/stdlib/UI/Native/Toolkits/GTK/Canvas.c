@@ -50,9 +50,16 @@ static void btrc_gtk_slot_size_allocate(GtkWidget* widget, int width, int height
 	if (slot->control == NULL) { return; }
 	GdkRectangle visible;
 	if (!gdk_rectangle_intersect(&slot->frame, &slot->clip, &visible)) { return; }
-	/* A widget must be measured before it is allocated, whatever it answers. */
-	gtk_widget_measure(slot->control, GTK_ORIENTATION_HORIZONTAL, -1, NULL, NULL, NULL, NULL);
-	GtkAllocation inside = {slot->frame.x - visible.x, slot->frame.y - visible.y, slot->frame.width, slot->frame.height};
+	/* A widget is never allocated less than its minimum, which GTK reports
+	 * as an error: a frame smaller than that keeps its leading edge and its
+	 * middle, and the slot clips what lies outside it. */
+	int minimumWidth = 0;
+	int minimumHeight = 0;
+	gtk_widget_measure(slot->control, GTK_ORIENTATION_HORIZONTAL, -1, &minimumWidth, NULL, NULL, NULL);
+	int wide = slot->frame.width < minimumWidth ? minimumWidth : slot->frame.width;
+	gtk_widget_measure(slot->control, GTK_ORIENTATION_VERTICAL, wide, &minimumHeight, NULL, NULL, NULL);
+	int tall = slot->frame.height < minimumHeight ? minimumHeight : slot->frame.height;
+	GtkAllocation inside = {slot->frame.x - visible.x, slot->frame.y - visible.y - (tall - slot->frame.height) / 2, wide, tall};
 	gtk_widget_size_allocate(slot->control, &inside, -1);
 }
 

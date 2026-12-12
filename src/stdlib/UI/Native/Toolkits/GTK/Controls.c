@@ -493,6 +493,9 @@ BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* text) {
 	if (control == NULL) { return NULL; }
 	control->title = label;
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	/* A line that does not fit ends in an ellipsis, so a label can be
+	 * given less room than its text and asks for no more than that. */
+	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
 	gtk_widget_set_can_target(label, FALSE);
 	return control;
 }
@@ -509,6 +512,7 @@ void btrcShimLabelSetCentered(BtrcShimControl* label, bool centered) { btrcShimL
 /* Wrapped text starts at the top of its frame; one line sits in the middle of it. */
 void btrcShimLabelSetWrapping(BtrcShimControl* label, bool wrapping) {
 	gtk_label_set_wrap(GTK_LABEL(label->widget), wrapping);
+	gtk_label_set_ellipsize(GTK_LABEL(label->widget), wrapping ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END);
 	gtk_label_set_wrap_mode(GTK_LABEL(label->widget), PANGO_WRAP_WORD_CHAR);
 	gtk_label_set_yalign(GTK_LABEL(label->widget), wrapping ? 0.0f : 0.5f);
 }

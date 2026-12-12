@@ -36,6 +36,8 @@ struct wl_proxy;
 
 #pragma GCC visibility push(hidden)
 #include "../../Shim/ShimToolkit.h"
+#include "../KineticScroll.h"
+#include "../WaylandFrames.h"
 
 class BtrcQtCanvas;
 class BtrcQtWindow;
@@ -59,6 +61,19 @@ struct BtrcShimWindow {
 	bool frames = false;
 	QTimer* frameClock = nullptr;
 	unsigned long long frameSequence = 0;
+	/* The GPU surface's frames thread, which beats the display link once the
+	 * surface exists (Window.cpp). It reads the refresh rate in millihertz
+	 * and the pixel density from here; the main thread keeps them. */
+	struct BtrcWaylandFrames* presents = nullptr;
+	int frameRate = 60000;
+	double frameDensity = 1.0;
+	/* A touchpad scroll under way, and the momentum after it, stepped by a
+	 * clock of its own (KineticScroll.h). */
+	bool scrolling = false;
+	BtrcKineticScroll kinetic = {};
+	QTimer* kineticClock = nullptr;
+	/* A touchpad pinch or swipe under way (BTRC_SHIM_EVENT_TOUCH_GESTURE). */
+	BtrcShimEvent gesture = {};
 	/* A context menu being shown. */
 	BtrcShimMenu* popupMenu = nullptr;
 	/* The last picture BTRC showed under the controls. */
@@ -176,6 +191,40 @@ protected:
 bool btrcQtEnsureSurface(BtrcShimWindow* window);
 void btrcQtPlaceSurface(BtrcShimWindow* window);
 void btrcQtDestroySurface(BtrcShimWindow* window);
+/* A dma-buf frame's buffer: its size, layout and planes, the descriptors
+ * borrowed. */
+struct BtrcQtDmaBuf {
+	uint32_t width;
+	uint32_t height;
+	uint32_t fourcc;
+	uint64_t modifier;
+	int planes;
+	int fd[4];
+	uint32_t offset[4];
+	uint32_t stride[4];
+};
+
+/* Wayland.cpp: a subsurface above the window where a shared frame view is,
+ * which shows each frame's dma-buf with no copy and no repaint of the
+ * window. Null where Qt is not on Wayland or the compositor takes no
+ * dma-bufs. */
+struct BtrcQtFrameLayer;
+BtrcQtFrameLayer* btrcQtFrameLayerNew();
+/* Shows the frame over `place`, in the widget's coordinates, cut to what
+ * shows of the widget. False, and nothing shown, when a widget in front
+ * covers the place or the compositor declines the buffer. */
+bool btrcQtFrameLayerShow(BtrcQtFrameLayer* layer, QWidget* widget, const BtrcQtDmaBuf& frame, QRectF place);
+/* Follows the widget after it moves; false, and the layer hidden, when it
+ * can no longer show there. */
+bool btrcQtFrameLayerPlace(BtrcQtFrameLayer* layer, QWidget* widget, QRectF place, const BtrcQtDmaBuf& frame);
+void btrcQtFrameLayerHide(BtrcQtFrameLayer* layer);
+void btrcQtFrameLayerFree(BtrcQtFrameLayer* layer);
+
+/* Window.cpp: one display-link frame event, from any thread. */
+void btrcQtDisplayFrame(BtrcShimWindow* window);
+/* Runs the display link the way the window can now: after the GPU surface
+ * comes or goes, or the window's screen changes. */
+void btrcQtLinkDisplay(BtrcShimWindow* window);
 /* Pointer lock and keyboard grab, when Qt runs on Wayland. */
 void btrcQtModesCreate(BtrcShimWindow* window);
 void btrcQtModesRequest(BtrcShimWindow* window, int mode, bool on);

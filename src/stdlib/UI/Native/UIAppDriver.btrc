@@ -909,6 +909,17 @@ class UIAppDriver {
 			return reply.stringify();
 		}
 
+		if (method == "focus") {
+			int viewId = UIAppDriver.intParam(params, "id", 0);
+			var focusHost = (IUIAppDriverFocusHost?)UIAppDriver._host;
+			if (focusHost == null) { return UIAppDriver.makeErrorReply(reqId, hasId, "focus is not supported by this host"); }
+			bool focused = focusHost.focusView(winIdx, viewId);
+			var reply = UIAppDriver.makeOkReply(reqId, hasId);
+			reply.set("id", JSONValue.makeInt(viewId));
+			reply.set("focused", JSONValue.makeBool(focused));
+			return reply.stringify();
+		}
+
 		if (method == "key") {
 			string keyName = UIAppDriver.stringParam(params, "key", "");
 			string text = UIAppDriver.stringParam(params, "text", "");

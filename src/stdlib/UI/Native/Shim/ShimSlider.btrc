@@ -23,6 +23,7 @@ class ShimSlider extends ShimNodeView implements ISlider {
 
 	public ShimSlider(ShimContext context, double minimum, double maximum, int intervals) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "Slider";
 		self._interaction = SliderInteraction(minimum, maximum, intervals);
 		self.node().focusable = true;
 		self._control = btrcShimSliderCreate((unsigned int)self.node().id);
