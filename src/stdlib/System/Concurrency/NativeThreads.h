@@ -108,4 +108,6 @@ static inline int btrcSyncCpuCount(void) {
 
 static inline void btrcSyncThreadYield(void) { (void)sched_yield(); }
 
+#include "NativeWorkerJoins.h"
+
 #endif

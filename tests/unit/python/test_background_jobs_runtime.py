@@ -16,6 +16,8 @@ from tests.targets.windows.executor import ExecutionRequest, WindowsNativeExecut
 from tests.targets.windows_toolchain.process_runner import Result
 from tests.targets.windows_toolchain.process_runner import run as run_process
 from tests.unit.btrc.selfhost_snippet_harness import assert_runtime_exit
+from tests.unit.python.test_native_shm_ring import _plain_environment
+from tests.unit.python.test_network_runtime import _transpile as _transpile_plan
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / "src" / "stdlib" / "System" / "Concurrency"
@@ -733,6 +735,76 @@ def test_completion_ready_subscription(compiler, tmp_path, request, sanitized):
     result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
     assert result.returncode == 0, result.stderr
     assert result.stdout == "PASS: completion-ready subscription\n"
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("sanitizer", ["", "address,undefined", "thread"], ids=["plain", "asan", "tsan"])
+@pytest.mark.parametrize(
+    "fixture, expected",
+    [
+        ("TypedCompletionReady", "typed completion-ready subscription"),
+        ("AsyncShutdown", "asynchronous executor shutdown"),
+    ],
+)
+def test_scoped_background_jobs(compiler, tmp_path, request, sanitizer, fixture, expected):
+    """Typed callbacks run after unlock. Scoped shutdown retains work until the workers exit."""
+    source = FIXTURE / f"{fixture}.btrc"
+    generated = tmp_path / f"{fixture}-{compiler}.c"
+    executable = generated.with_suffix("")
+    plan = _transpile_plan(compiler, source, generated, request)
+    if compiler == "btrc" and not sanitizer:
+        reference = tmp_path / "reference.c"
+        reference_plan = _transpile_plan("python", source, reference, request)
+        assert plan.read_bytes() == reference_plan.read_bytes()
+        assert generated.read_bytes() == reference.read_bytes()
+    flags = (f"-fsanitize={sanitizer}", "-fno-sanitize-recover=all") if sanitizer else ()
+
+    def run(command, **options):
+        if sys.platform == "darwin":
+            options["env"] = _plain_environment()
+        return subprocess.run(command, **options)
+
+    NativePlanBuilder(runner=run).build(
+        plan_path=plan,
+        generated_c=generated,
+        output=executable,
+        cc="/usr/bin/clang" if sys.platform == "darwin" else "clang",
+        compile_flags=flags,
+        link_flags=flags,
+    )
+    result = subprocess.run(
+        [str(executable)], capture_output=True, text=True, timeout=RUN_TIMEOUT, env=_plain_environment()
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"PASS: {expected}\n"
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("sanitizer", ["address,undefined", "thread"], ids=["asan", "tsan"])
+def test_background_worker_join_lifetime(tmp_path, sanitizer):
+    """A live TLS destructor prevents retirement, including after a failed join."""
+    executable = tmp_path / "join-lifetime"
+    command = [
+        "/usr/bin/clang" if sys.platform == "darwin" else "clang",
+        "-std=c11",
+        "-pedantic-errors",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-pthread",
+        f"-fsanitize={sanitizer}",
+        "-fno-sanitize-recover=all",
+        "-I",
+        RUNTIME,
+        FIXTURE / "WorkerJoinLifetime.c",
+        "-o",
+        executable,
+    ]
+    env = _plain_environment() if sys.platform == "darwin" else dict(os.environ)
+    subprocess.run(command, env=env, timeout=COMPILE_TIMEOUT, check=True)
+    result = subprocess.run([executable], capture_output=True, text=True, timeout=RUN_TIMEOUT, env=env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "PASS: worker lifetime through TLS cleanup\n"
     assert result.stderr == ""
 
 

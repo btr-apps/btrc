@@ -1,0 +1,115 @@
+import Library.Core.Time.Timer;
+import Library.Interop.Callback;
+import Library.System.Concurrency;
+import Library.System.Concurrency.ThreadId;
+import Library.Testing.Expect;
+
+class ShutdownProbe implements IBackgroundJobsClosed, IBackgroundJobFinalizer {
+	public Atomic<bool> started;
+	public Atomic<bool> releaseJob;
+	public Atomic<int> runs;
+	public Atomic<int> disposed;
+	private CallbackScope threadCheck = CallbackScope();
+	private ThreadId owner = ThreadId.current();
+	public long long worker = 0LL;
+	public int cleanups = 0;
+	public bool failCleanup = false;
+	public int callbacks = 0;
+	public BackgroundJobsClose? finalResult = null;
+
+	public ShutdownProbe() {
+		self.started.init(false);
+		self.releaseJob.init(false);
+		self.runs.init(0);
+		self.disposed.init(0);
+	}
+
+	public void finalizeWorker() {
+		Expect.isFalse(self.owner.isCurrent(), "cleanup cannot run on the owner");
+		Expect.isTrue(self.worker == 0LL || self.worker == ThreadId.current().number(), "cleanup runs where the resource was created");
+		self.cleanups++;
+		if (self.failCleanup) { throw "cleanup failed"; }
+	}
+
+	public void jobsClosed(BackgroundJobsClose result) {
+		self.threadCheck.requireExecutor();
+		Expect.isTrue(self.cleanups == 1, "owner callback follows worker cleanup");
+		Expect.isTrue(self.disposed.load(MemoryOrder.ACQUIRE) == 2, "owner callback follows disposal");
+		self.callbacks++;
+		self.finalResult = result;
+	}
+}
+
+class ShutdownWork extends BackgroundJobWork {
+	public ShutdownProbe probe;
+
+	public ShutdownWork(ShutdownProbe probe) { self.probe = probe; }
+
+	public void __del__() { self.probe.disposed.fetchAdd(1, MemoryOrder.ACQ_REL); }
+}
+
+BackgroundJobCompletionKind heldAction(BackgroundJobWork work, BackgroundJobCancellation cancellation) {
+	var probe = ((ShutdownWork)work).probe;
+	if (probe.worker == 0LL) { probe.worker = ThreadId.current().number(); }
+	probe.runs.fetchAdd(1, MemoryOrder.ACQ_REL);
+	probe.started.store(true, MemoryOrder.RELEASE);
+	while (!probe.releaseJob.load(MemoryOrder.ACQUIRE)) { Timer.sleepMillis(1); }
+	return cancellation.requested() ? BACKGROUND_JOB_CANCELLED : BACKGROUND_JOB_COMPLETED;
+}
+
+void shutdown(BackgroundJobsCloseMode mode, bool exitNow) {
+	var probe = ShutdownProbe();
+	var opened = BackgroundJobExecutor.openSingleWorker(2, probe);
+	var jobs = opened.executor;
+	if (jobs == null) { throw opened.error; }
+	var generation = BackgroundJobGeneration(1ULL);
+	var producer = jobs.producer();
+	var scope = CallbackScope();
+	Expect.isTrue(jobs.submit(generation, ShutdownWork(probe), heldAction).kind == BACKGROUND_JOB_SUBMITTED);
+	while (!probe.started.load(MemoryOrder.ACQUIRE)) { Timer.sleepMillis(1); }
+	Expect.isTrue(jobs.submit(generation, ShutdownWork(probe), heldAction).kind == BACKGROUND_JOB_SUBMITTED);
+	Expect.isTrue(jobs.submit(generation, BackgroundJobWork(), heldAction).kind == BACKGROUND_JOB_SUBMIT_QUEUE_FULL, "cleanup needs no free slot");
+	if (mode == BACKGROUND_JOBS_CANCEL_PENDING) { jobs.cancelGeneration(generation); }
+	/* Only the owner can open the gate. Any join on it would deadlock. */
+	var retirement = jobs.closeAsync(scope, mode, probe);
+	Expect.isFalse(retirement.isOpen());
+	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_PENDING);
+	Expect.isFalse(jobs.isOpen() || producer.isOpen());
+	Expect.isTrue(producer.submit(generation, BackgroundJobWork(), heldAction).kind == BACKGROUND_JOB_SUBMIT_CLOSED);
+	Expect.isTrue(retirement.pollCompletion() == CALLBACK_CANCELLATION_PENDING);
+	Expect.isTrue(probe.callbacks == 0 && probe.disposed.load(MemoryOrder.ACQUIRE) == 0);
+	probe.releaseJob.store(true, MemoryOrder.RELEASE);
+	if (exitNow) { Expect.isTrue(jobs.close(mode).kind == BACKGROUND_JOBS_CLOSED); }
+	while (scope.pollCompletion() == CALLBACK_CANCELLATION_PENDING) { Timer.sleepMillis(1); }
+	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE && scope.pendingCount() == 0);
+	Expect.isTrue(retirement.cancel() == CALLBACK_CANCELLATION_COMPLETE && probe.callbacks == 1);
+	var result = probe.finalResult;
+	if (result == null) { throw "missing shutdown result"; }
+	Expect.isTrue(result.kind == BACKGROUND_JOBS_CLOSED && result.disposed == 2);
+	if (mode == BACKGROUND_JOBS_DRAIN) {
+		Expect.isTrue(probe.runs.load(MemoryOrder.ACQUIRE) == 2 && result.completed == 2);
+	} else {
+		Expect.isTrue(probe.runs.load(MemoryOrder.ACQUIRE) == 1 && result.cancelled == 2);
+	}
+	Expect.isTrue(jobs.close(mode).kind == BACKGROUND_JOBS_CLOSE_ALREADY_CLOSED);
+	Expect.isTrue(probe.cleanups == 1);
+}
+
+void unusedWorker() {
+	var probe = ShutdownProbe();
+	probe.failCleanup = true;
+	var opened = BackgroundJobExecutor.openSingleWorker(1, probe);
+	var jobs = opened.executor;
+	if (jobs == null) { throw opened.error; }
+	Expect.isTrue(jobs.close().kind == BACKGROUND_JOBS_CLOSE_WORKER_FAILED);
+	Expect.isTrue(probe.cleanups == 1 && probe.worker == 0LL, "even an unused worker runs cleanup once");
+}
+
+int main() {
+	shutdown(BACKGROUND_JOBS_CANCEL_PENDING, false);
+	shutdown(BACKGROUND_JOBS_DRAIN, false);
+	shutdown(BACKGROUND_JOBS_CANCEL_PENDING, true);
+	unusedWorker();
+	print("PASS: asynchronous executor shutdown");
+	return 0;
+}
