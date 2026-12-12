@@ -1,0 +1,15 @@
+import Library.UI.Declarative;
+import Library.UI.Native.ViewportMetrics;
+
+int main() {
+	var grid = UI.grid().pad(0.0).gap(8.0).cols(AdaptiveInt.fixed(2147483647)).item(UIGridItem("first"));
+	double minimum = ViewportMetrics(640.0, 480.0).minHitTargetPt();
+	double exact = 4.0 * minimum + 3.0 * 8.0;
+	var four = grid.solve(ViewportMetrics(exact, 480.0));
+	if (four.resolvedColumns != 4 || four.requireRect("first").width != minimum) { return 1; }
+	if (grid.solve(ViewportMetrics(exact - 0.25, 480.0)).resolvedColumns != 3) { return 2; }
+	if (grid.solve(ViewportMetrics(minimum - 1.0, 480.0)).resolvedColumns != 1) { return 3; }
+	if (grid.cols(AdaptiveInt.fixed(2)).solve(ViewportMetrics(exact, 480.0)).resolvedColumns != 2) { return 4; }
+	print("PASS: oversized grid column counts respect the hit target and gap");
+	return 0;
+}

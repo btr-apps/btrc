@@ -882,10 +882,10 @@ class UIGrid implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 
 		if (!hasSpans) {
 			int colCount = self._cols.hasAny() ? self._cols.resolveWithDefault(metrics, 1) : AdaptiveInt().compact(1).medium(2).regular(3).wide(4).ultrawide(6).resolve(metrics);
-			colCount = Math.max(1, colCount);
-			while (colCount > 1 && (innerW - self._gap * (double)(colCount - 1)) / (double)colCount < minHit) {
-				colCount--;
-			}
+			// The first cell needs no gap. Each additional cell consumes a full pitch.
+			double fit = 1.0 + Math.floorDouble((innerW - minHit) / (minHit + self._gap));
+			colCount = (int)Math.minDouble((double)Math.max(1, colCount), fit);
+			if (colCount > 1 && (innerW - self._gap * (double)(colCount - 1)) / (double)colCount < minHit) { colCount--; }
 			snapshot.resolvedColumns = colCount;
 			double cellW = (innerW - self._gap * (double)(colCount - 1)) / (double)colCount;
 			double curY = startY;
