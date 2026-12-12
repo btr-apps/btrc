@@ -123,6 +123,10 @@ typedef struct BvkArenaBlock {
 } BvkArenaBlock;
 
 #define BVK_ARENA_BLOCK (16u * 1024u)
+/* The initial eight copy commands can each retain a source and a target.
+ * Every new batch has room for these, regardless of which record retires
+ * first. Larger lists stay with their record across subsequent uses. */
+#define BVK_INLINE_REFERENCES 16u
 
 struct BtrcGpuBatch {
     BtrcGpuDevice* device;
@@ -135,6 +139,7 @@ struct BtrcGpuBatch {
     BvkArenaBlock* arena;
     BvkArenaBlock* arenaCurrent;
     /* Every object a command references, once per reference. */
+    BvkObject* inlineObjects[BVK_INLINE_REFERENCES];
     BvkObject** objects;
     uint32_t objectCount;
     uint32_t objectCapacity;
@@ -172,6 +177,8 @@ static BtrcGpuBatch* bvk_batch_begin(BtrcGpuDevice* device, BtrcGpuError* error)
             bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory beginning a batch");
             return NULL;
         }
+        batch->objects = batch->inlineObjects;
+        batch->objectCapacity = BVK_INLINE_REFERENCES;
     }
     batch->device = device;
     batch->querySlot = BVK_QUERY_SLOTS;
@@ -187,7 +194,7 @@ static void bvk_batch_free(BtrcGpuBatch* batch) {
     }
     free(batch->descriptorPools);
     free(batch->framebuffers);
-    free(batch->objects);
+    if (batch->objects != batch->inlineObjects) { free(batch->objects); }
     free(batch->commands);
     free(batch);
 }
@@ -390,9 +397,17 @@ static void bvk_records_free(BtrcGpuDevice* device) {
 /* Keeps `object` alive until the batch retires. NULL is ignored. */
 static bool bvk_batch_reference(BtrcGpuBatch* batch, BvkObject* object) {
     if (object == NULL) { return true; }
-    BvkObject** grown = bvk_grow(batch->objects, &batch->objectCapacity, batch->objectCount + 1, sizeof *batch->objects);
-    if (grown == NULL) { return false; }
-    batch->objects = grown;
+    if (object->uses == UINT32_MAX) { return false; }
+    if (batch->objectCount == batch->objectCapacity) {
+        /* Keep all existing holds intact until growth succeeds. Never
+         * pass the embedded array to realloc, even on the first spill. */
+        if (batch->objectCapacity > UINT32_MAX / 2u || SIZE_MAX / (batch->objectCapacity * 2u) < sizeof *batch->objects) { return false; }
+        bool embedded = batch->objects == batch->inlineObjects;
+        BvkObject** grown = bvk_grow(embedded ? NULL : batch->objects, &batch->objectCapacity, batch->objectCount + 1, sizeof *grown);
+        if (grown == NULL) { return false; }
+        if (embedded) { memcpy(grown, batch->inlineObjects, batch->objectCount * sizeof *grown); }
+        batch->objects = grown;
+    }
     batch->objects[batch->objectCount++] = object;
     object->uses++;
     return true;
