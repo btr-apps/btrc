@@ -15,8 +15,8 @@ EM_JS(int, probeFlag, (int which), {
 	var on = window[names[which]] ? 1 : 0;
 	window[names[which]] = false;
 	return on;
-});
-EM_JS(void, probeReady, (void), { window.btrcReady = true; });
+})
+EM_JS(void, probeReady, (void), { window.btrcReady = true; })
 
 enum { ROWS = 100000 };
 

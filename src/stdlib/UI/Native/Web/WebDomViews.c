@@ -24,7 +24,9 @@
 #define BTRC_WEB_KEEPALIVE
 #endif
 
+#ifdef __EMSCRIPTEN__
 char* btrcWebDomJsScratchPtr(void);
+#endif
 
 enum {
 	VIEW_LIMIT = 256,
@@ -312,7 +314,7 @@ EM_JS(void, btrcJsViewsInstall, (void), {
 		scratch: function(text) { w.writeScratch(text, false); }
 	};
 	w.views = v;
-});
+})
 
 EM_JS(double, btrcJsElementSize, (int element, int which), {
 	var w = window.__btrcWebDom;
@@ -320,7 +322,7 @@ EM_JS(double, btrcJsElementSize, (int element, int which), {
 	if (!el) return 0;
 	var box = el.getBoundingClientRect();
 	return which ? box.height : box.width;
-});
+})
 
 /* Toolbar: a role="toolbar" across the top of the window, one tab stop, arrow keys between its items. */
 EM_JS(void, btrcJsToolbarCreate, (int toolbar), {
@@ -342,7 +344,7 @@ EM_JS(void, btrcJsToolbarCreate, (int toolbar), {
 		items[next].focus();
 		ev.preventDefault();
 	});
-});
+})
 
 EM_JS(void, btrcJsToolbarAdd, (int toolbar, int kind, int item, const char* label, const char* svg, const char* extra, int flag), {
 	var w = window.__btrcWebDom;
@@ -392,7 +394,7 @@ EM_JS(void, btrcJsToolbarAdd, (int toolbar, int kind, int item, const char* labe
 	var focusable = node.tagName === "BUTTON" || node.tagName === "INPUT";
 	if (focusable) node.tabIndex = el.querySelector("[tabindex=\"0\"]") ? -1 : 0;
 	el.appendChild(node);
-});
+})
 
 EM_JS(void, btrcJsToolbarSet, (int toolbar, int item, int what, int flag, const char* label), {
 	var w = window.__btrcWebDom;
@@ -406,7 +408,7 @@ EM_JS(void, btrcJsToolbarSet, (int toolbar, int item, int what, int flag, const 
 		if (span && span.textContent !== text) span.textContent = text;
 		if (node.hasAttribute("aria-label")) node.setAttribute("aria-label", text);
 	}
-});
+})
 
 /* Split: absolutely placed panes, dividers that are role="separator" sliders, and an overlay with a scrim when narrow. */
 EM_JS(void, btrcJsSplitCreate, (int split, int panes, int h0, int h1, int h2, double top), {
@@ -468,7 +470,7 @@ EM_JS(void, btrcJsSplitCreate, (int split, int panes, int h0, int h1, int h2, do
 		for (var p = 0; p < panes; p++) if (p !== 1) Module._btrcWebDomSplitToggled(split, p, 1);
 	});
 	if (w.views.observer) w.views.observer.observe(el);
-});
+})
 
 EM_JS(void, btrcJsSplitApply, (int split, int overlay, int h0, int h1, int h2, double w0, double w1, double w2, int collapsed), {
 	var w = window.__btrcWebDom;
@@ -512,7 +514,7 @@ EM_JS(void, btrcJsSplitApply, (int split, int overlay, int h0, int h1, int h2, d
 		d.setAttribute("aria-valuenow", String(Math.round(widths[pane])));
 	}
 	el.querySelector(".btrc-scrim").hidden = !open;
-});
+})
 
 /* The sidebar's navigation: a <nav> of <details> sections, each a list of buttons; the chosen one is aria-current="page". */
 EM_JS(void, btrcJsSplitNav, (int split, int host, const char* json, int selected), {
@@ -569,7 +571,7 @@ EM_JS(void, btrcJsSplitNav, (int split, int host, const char* json, int selected
 		return ul;
 	}
 	nav.appendChild(list(-1));
-});
+})
 
 /* Table: a <table role="grid"> in a scroller; the <tbody> is as tall as every row, and a pool of <tr>s is placed by transform. */
 EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
@@ -779,7 +781,7 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 		var ro = new ResizeObserver(function() { s.schedule(true); });
 		ro.observe(el);
 	}
-});
+})
 
 EM_JS(void, btrcJsTableColumns, (int table, const char* json), {
 	var w = window.__btrcWebDom;
@@ -809,7 +811,7 @@ EM_JS(void, btrcJsTableColumns, (int table, const char* json), {
 	s.body.style.width = total + "px";
 	s.pool.forEach(function(tr) { s.cells(tr); });
 	s.schedule(true);
-});
+})
 
 EM_JS(void, btrcJsTableRows, (int table, int rows), {
 	var s = window.__btrcWebDom.views.tables[table];
@@ -818,17 +820,17 @@ EM_JS(void, btrcJsTableRows, (int table, int rows), {
 	s.table.setAttribute("aria-rowcount", String(rows + 1));
 	s.body.style.height = rows * s.rowHeight + "px";
 	s.schedule(true);
-});
+})
 
 EM_JS(void, btrcJsTableInvalidate, (int table), {
 	var s = window.__btrcWebDom.views && window.__btrcWebDom.views.tables[table];
 	if (s) s.schedule(true);
-});
+})
 
 EM_JS(void, btrcJsTableReveal, (int table, int row), {
 	var s = window.__btrcWebDom.views && window.__btrcWebDom.views.tables[table];
 	if (s) s.reveal(row);
-});
+})
 
 /* Popover: a [popover] element in the top layer, light-dismissed, placed beside its anchor and flipped when it does not fit. */
 EM_JS(void, btrcJsPopoverCreate, (int popover), {
@@ -842,7 +844,7 @@ EM_JS(void, btrcJsPopoverCreate, (int popover), {
 		if (ev.newState === "closed") Module._btrcWebDomPopoverClosedFromPage(popover);
 	});
 	if (w.views.observer) w.views.observer.observe(el);
-});
+})
 
 EM_JS(int, btrcJsPopoverShow, (int popover, int anchor, int win, double x, double y, double width, double height, double popW, double popH, int edge), {
 	var w = window.__btrcWebDom;
@@ -880,14 +882,15 @@ EM_JS(int, btrcJsPopoverShow, (int popover, int anchor, int win, double x, doubl
 	el.style.top = py + "px";
 	el.style.width = popW + "px";
 	el.style.height = popH + "px";
+	if (!el.isConnected) document.body.appendChild(el);
 	if (!el.matches(":popover-open")) el.showPopover();
 	return 1;
-});
+})
 
 EM_JS(void, btrcJsPopoverHide, (int popover), {
 	var el = window.__btrcWebDom.nodes[popover];
 	if (el && el.matches(":popover-open")) el.hidePopover();
-});
+})
 
 /* Dialog: a <dialog> shown modal, with its title, a content host and a footer of buttons. */
 EM_JS(void, btrcJsDialogCreate, (int dialog, int content, const char* title), {
@@ -911,7 +914,7 @@ EM_JS(void, btrcJsDialogCreate, (int dialog, int content, const char* title), {
 	w.nodes[dialog] = d;
 	d.addEventListener("cancel", function(ev) { ev.preventDefault(); Module._btrcWebDomDialogAnswered(dialog, 0); });
 	if (w.views.observer) w.views.observer.observe(body);
-});
+})
 
 EM_JS(void, btrcJsDialogButtons, (int dialog, const char* primary, const char* secondary, const char* close, int preferred), {
 	var w = window.__btrcWebDom;
@@ -928,7 +931,7 @@ EM_JS(void, btrcJsDialogButtons, (int dialog, const char* primary, const char* s
 		b.addEventListener("click", function() { Module._btrcWebDomDialogAnswered(dialog, pair[0]); });
 		footer.appendChild(b);
 	});
-});
+})
 
 EM_JS(int, btrcJsDialogShow, (int dialog, int win), {
 	var w = window.__btrcWebDom;
@@ -940,12 +943,12 @@ EM_JS(int, btrcJsDialogShow, (int dialog, int win), {
 	var preferred = d.querySelector(".btrc-default");
 	if (preferred) preferred.focus();
 	return 1;
-});
+})
 
 EM_JS(void, btrcJsDialogHide, (int dialog), {
 	var d = window.__btrcWebDom.nodes[dialog];
 	if (d && d.open) d.close();
-});
+})
 
 /* Tabs: a role="tablist" of role="tab" buttons over role="tabpanel" hosts; arrow keys move between tabs. */
 EM_JS(void, btrcJsTabsCreate, (int tabs, int style, const char* addSvg), {
@@ -994,7 +997,7 @@ EM_JS(void, btrcJsTabsCreate, (int tabs, int style, const char* addSvg), {
 			Module._btrcWebDomTabsMoved(tabs, id, index);
 		});
 	}
-});
+})
 
 EM_JS(void, btrcJsTabsInsert, (int tabs, int index, int tab, int host, const char* label, const char* svg, const char* closeSvg, int closable, int draggable), {
 	var w = window.__btrcWebDom;
@@ -1012,8 +1015,10 @@ EM_JS(void, btrcJsTabsInsert, (int tabs, int index, int tab, int host, const cha
 	if (icon) b.appendChild(icon);
 	var span = document.createElement("span");
 	span.className = "btrc-label";
+	span.id = b.id + "-label";
 	span.textContent = UTF8ToString(label);
 	b.appendChild(span);
+	b.setAttribute("aria-labelledby", span.id);
 	if (closable) {
 		b.dataset.closable = "1";
 		var x = document.createElement("button");
@@ -1043,13 +1048,13 @@ EM_JS(void, btrcJsTabsInsert, (int tabs, int index, int tab, int host, const cha
 	page.style.visibility = "hidden";
 	pages.appendChild(page);
 	if (w.views.observer) w.views.observer.observe(page);
-});
+})
 
 EM_JS(void, btrcJsTabsRemove, (int tabs, int tab), {
 	var el = window.__btrcWebDom.nodes[tabs];
 	var b = el && el.querySelector("#btrc-tab-" + tabs + "-" + tab);
 	if (b) b.remove();
-});
+})
 
 EM_JS(void, btrcJsTabsSelect, (int tabs, int tab, int host), {
 	var w = window.__btrcWebDom;
@@ -1065,7 +1070,7 @@ EM_JS(void, btrcJsTabsSelect, (int tabs, int tab, int host), {
 		p.inert = !on;
 		p.style.visibility = on ? "" : "hidden";
 	});
-});
+})
 
 EM_JS(void, btrcJsTabsLabel, (int tabs, int tab, const char* label), {
 	var el = window.__btrcWebDom.nodes[tabs];
@@ -1076,13 +1081,13 @@ EM_JS(void, btrcJsTabsLabel, (int tabs, int tab, const char* label), {
 	if (span.textContent !== text) span.textContent = text;
 	var x = b.querySelector(".btrc-tab-close");
 	if (x) x.setAttribute("aria-label", "Close " + text);
-});
+})
 
 EM_JS(void, btrcJsTabsAddButton, (int tabs, int shown), {
 	var el = window.__btrcWebDom.nodes[tabs];
 	var add = el && el.querySelector(".btrc-tab-add");
 	if (add) add.hidden = !shown;
-});
+})
 
 EM_JS(void, btrcJsViewForget, (int view), {
 	var w = window.__btrcWebDom;
@@ -1092,7 +1097,7 @@ EM_JS(void, btrcJsViewForget, (int view), {
 	if (el && el.tagName === "DIALOG" && el.open) el.close();
 	if (el && el.matches && el.hasAttribute("popover") && el.matches(":popover-open")) el.hidePopover();
 	delete w.views.tables[view];
-});
+})
 
 #else
 
@@ -1285,7 +1290,10 @@ BTRC_WEB_KEEPALIVE void btrcWebDomToolbarMenuFromPage(int toolbar, int element, 
 	if (item != NULL && item->kind == ITEM_MENU && item->enabled && item->menu > 0) { (void)btrcWebDomMenuShowContext(item->menu, toolbar, x, y); }
 }
 
+#ifdef __EMSCRIPTEN__
+/* The text the page left in the scratch buffer. */
 BTRC_WEB_KEEPALIVE void btrcWebDomToolbarSearchedFromPage(int toolbar, int element) { btrcWebDomToolbarSearched(toolbar, element, btrcWebDomJsScratchPtr()); }
+#endif
 
 /* ---- Split ---------------------------------------------------------- */
 
@@ -1865,7 +1873,10 @@ void btrcWebDomTableEdited(int table, int row, int column, const char* text) {
 	push(view, BTRC_WEB_DOM_VIEW_TABLE_EDITED, row, column, 0.0, 0.0, 0, text);
 }
 
+#ifdef __EMSCRIPTEN__
+/* The text the page left in the scratch buffer. */
 BTRC_WEB_KEEPALIVE void btrcWebDomTableEditedFromPage(int table, int row, int column) { btrcWebDomTableEdited(table, row, column, btrcWebDomJsScratchPtr()); }
+#endif
 
 BTRC_WEB_KEEPALIVE void btrcWebDomTableExpandAsked(int table, int row) {
 	View* view = viewOf(table, KIND_TABLE);

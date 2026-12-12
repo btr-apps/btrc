@@ -96,6 +96,7 @@ int main(void) {
 	btrcWebDomSplitResized(split, 600.0);
 	CHECK(btrcWebDomSplitCollapsed(split, 0) && btrcWebDomSplitCollapsed(split, 2) && btrcWebDomSplitWidth(split, 1) == 600.0);
 	CHECK(expect(BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, &seen) && seen.data2 == 1);
+	while (take().type != 0) {}
 	btrcWebDomSplitAddItem(split, 1, -1, "Places", NULL);
 	btrcWebDomSplitAddItem(split, 10, 1, "Library \"main\"", "folder");
 	btrcWebDomSplitToggled(split, 0, false);

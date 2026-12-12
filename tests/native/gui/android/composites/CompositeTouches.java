@@ -263,8 +263,12 @@ public final class CompositeTouches {
         return null;
     }
 
+    @SuppressWarnings("deprecation")
     private static double refreshRate() {
-        android.view.Display display = ((ShimActivity) Shim.context()).getWindowManager().getDefaultDisplay();
+        ShimActivity activity = (ShimActivity) Shim.context();
+        android.view.Display display = android.os.Build.VERSION.SDK_INT >= 30
+            ? activity.getDisplay()
+            : activity.getWindowManager().getDefaultDisplay();
         return display.getRefreshRate();
     }
 

@@ -27,6 +27,9 @@ NATIVE = REPO / "src/stdlib/UI/Native"
 WEB = NATIVE / "Web"
 SOURCES = [WEB / "WebDomViews.c", WEB / "WebDom.c", NATIVE / "SymbolDrawings.c"]
 STRICT = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic-errors"]
+# EM_JS bodies are string literals longer than C99's 4095 characters, so emcc
+# builds without -pedantic-errors, as the other web tests do.
+WEB_STRICT = ["-std=c11", "-Wall", "-Wextra", "-Werror"]
 
 
 def test_web_views_keep_their_state_and_report_without_a_browser(tmp_path):
@@ -52,7 +55,7 @@ def build(directory):
     toolchain = WebToolchain.require()
     command = [
         toolchain.emcc,
-        *STRICT,
+        *WEB_STRICT,
         f"-I{WEB}",
         f"-I{NATIVE}",
         str(REPO / "tests/native/gui/web/views_probe.c"),
@@ -110,7 +113,8 @@ def test_web_views_are_semantic_html_a_person_can_use(tmp_path):
         assert len(tree.named("button", "More")) == 1 and prop(tree.named("button", "More")[0], "hasPopup") == "menu"
         assert len(tree.named("navigation", "Sidebar")) == 1
         assert {"grid", "columnheader", "row", "gridcell", "tablist", "tab", "tabpanel"} <= tree.roles(), tree.roles()
-        assert len(tree.named("tab", "Notes")) == 1 and prop(tree.named("tab", "Notes")[0], "selected") is True
+        tabs = [node.get("name", {}).get("value") for node in tree.nodes if node.get("role", {}).get("value") == "tab"]
+        assert len(tree.named("tab", "Notes")) == 1 and prop(tree.named("tab", "Notes")[0], "selected") is True, tabs
         assert len(tree.named("button", "New tab")) == 1
         assert len(tree.named("button", "Close Photos")) == 1
         grid = json.loads(

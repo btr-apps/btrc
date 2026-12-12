@@ -716,7 +716,8 @@ final class ShimViews {
         });
     }
 
-    static void tableSetRowCount(final int handle, final int rows) {
+    /* The table setters share one shape, (handle, int, int, boolean), so AndroidViews.c calls them all through one helper. */
+    static void tableSetRowCount(final int handle, final int rows, int unused, boolean unusedFlag) {
         Shim.onUi(() -> {
             ShimTable table = table(handle);
             if (table != null) {
@@ -740,7 +741,7 @@ final class ShimViews {
         });
     }
 
-    static void tableReloadRows(final int handle, final int first, final int count) {
+    static void tableReloadRows(final int handle, final int first, final int count, boolean unusedFlag) {
         Shim.onUi(() -> {
             ShimTable table = table(handle);
             if (table != null) {
@@ -772,7 +773,7 @@ final class ShimViews {
         });
     }
 
-    static void tableScrollToRow(final int handle, final int row) {
+    static void tableScrollToRow(final int handle, final int row, int unused, boolean unusedFlag) {
         Shim.onUi(() -> {
             ShimTable table = table(handle);
             if (table != null) {
@@ -781,7 +782,7 @@ final class ShimViews {
         });
     }
 
-    static void tableSetSort(final int handle, final int column, final boolean ascending) {
+    static void tableSetSort(final int handle, final int column, int unused, final boolean ascending) {
         Shim.onUi(() -> {
             ShimTable table = table(handle);
             if (table != null) {
