@@ -478,8 +478,15 @@ no `math` clause, keep the native instructions: correctly rounded on Metal
 (fast math is off), PTX (`div.rn`, `sqrt.rn`) and the CPU, but up to 2.5 ulp
 off on Vulkan, WebGPU and D3D. A helper shared by a precise and a fast entry
 of one module is lowered precise for both. Every `Library.ML` kernel is
-precise, so training gives the same division and square-root bits on every
-GPU.
+precise.
+
+Precise division and square root return the quiet NaN `0x7FC00000` for any
+NaN result, including one read through `floatBitsToUint`. Other operations
+can produce vendor-specific NaNs too. A precise entry therefore writes that
+same quiet NaN for every NaN in an f32 buffer store, including components of
+vectors, matrices, arrays and structs. Signed zeros, infinities and integer
+fields keep their bits. Local variables and explicit bitcasts preserve the
+bits of their operands.
 
 Stage 4 does the work, so the emitters see ordinary IR. A quotient takes the
 native quotient of the operands' significands, both scaled into `[1, 2)`, as
@@ -489,10 +496,17 @@ R = A * 2^s - Q0 * B is small, so its low 32 bits, from wrapping `u32`
 products, are all of it. One Newton step Q0 + R / B and a final comparison
 of 2R with B give Q, which the operands' exponents then scale. A square root
 does the same with N - S0^2 for the root's significand S. Zero, subnormal,
-infinite and NaN operands, and quotients below the normal range, keep the
-native result, so subnormal results follow each backend's flush mode. A
-quotient above the range is an infinity of the right sign. Precise `/` is 71
-IR operations and `sqrt` 49, besides their constants, against one each.
+infinite and NaN operands, and quotients below the normal range, use the
+native result with NaNs normalized. Subnormal results follow each backend's
+flush mode. A quotient above the range is an infinity of the right sign.
+
+Precise `exp` also runs in Stage 4. It reduces each f32 component by
+`n ln(2)` in two parts, evaluates the degree-eight Taylor polynomial on
+the remainder and scales by `2^n` using integer exponent fields. For tiny
+results it rounds the significand to nearest, ties to even, in integer
+arithmetic. This fixes the operation order across vendors. It does not
+guarantee correct rounding of the polynomial approximation. Fast entries
+keep the native exponential.
 
 ### 2.9 GPU compilation of a function body
 
@@ -1093,7 +1107,7 @@ differ between backends.
 | Format-less `WriteTexture2D` | rejected | native | image format `Unknown`; capability `StorageImageWriteWithoutFormat` | no payload | typed UAV declared with the sample type; D supplies the view format |
 | Floating-point contraction and fast math (must be off, so `a * b + c` is two rounded operations everywhere and only `fma` fuses) | native: WGSL does not contract | D compiles the library with fast math disabled (`MTLCompileOptions.mathMode = MTLMathModeSafe`, or `fastMathEnabled = NO` before macOS 15); `--gpu-metallib` passes `-fno-fast-math` | E decorates every floating-point arithmetic result `NoContraction` | E never emits `fma` for separate multiply and add | E sets the `precise` mask on every float `add`, `mul`, `div` |
 | Integer `/` and `%` (2.9 has already made the divisor nonzero) | native | native, except that E passes a 32-bit constant numerator through `simd_broadcast_first`: Metal on Apple silicon miscompiled `0xffffffffu / b` beside other divisions by `b` in compute, vertex and fragment functions (858993471 for b = 5; `tests/corpus/gpu/GpuSignedDivision.btrc`). A uniform zero would also do, but render entries have none | signed: E divides magnitudes with `OpUDiv`/`OpUMod`, the sign applied with `OpSelect`; never `OpSDiv` or `OpSRem`, which NVIDIA's Vulkan driver gets wrong for negative operands (`-1 % 1872873764` gave 549219767; `tests/corpus/gpu/GpuSignedDivision.btrc`) | native | E: magnitudes with `udiv`, the sign fixed after |
-| Float `/` and `sqrt` in a `math = precise` entry (2.8) | none: Stage 4 has already expanded them | none | none | none | none |
+| Float `/`, `sqrt` and `exp` in a `math = precise` entry (2.8) | none: Stage 4 has already expanded them | none | none | none | none |
 | Language version | WGSL as accepted by `naga` 29 | MSL 3.0; 3.1 when the entry needs `BFLOAT16` | SPIR-V 1.5 for Vulkan 1.2 | PTX ISA 7.0, 64-bit addresses, target `sm_60` | DXBC shader model 5.0 (docs/design/gpu-d3d12.md) |
 
 The `bf16` conversions and the reserved-word list are data in `gpu.toml`, so

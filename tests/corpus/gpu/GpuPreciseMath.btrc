@@ -12,6 +12,38 @@ import Library.GPU.GPUBuffer;
 
 float ratio(float a, float b) { return a / b; }
 
+// Span overflow, normals and underflow with exactly representable steps.
+@gpu(compute, math = precise) void exponential(ElementIndex element, ReadWriteBuffer<uint> outputBits) {
+	int i = element.index;
+	float x = (float)(i - 3360) * 0.03125f;
+	Float2 pair = exp(Float2(x, -x));
+	outputBits[2 * i] = floatBitsToUint(pair.x);
+	outputBits[2 * i + 1] = floatBitsToUint(pair.y);
+}
+
+struct SpecialValues {
+	Float2 arithmetic;
+	uint quotient;
+	uint root;
+	uint power;
+	uint tag;
+}
+
+// The float stores catch NaNs from ordinary arithmetic and copied payloads.
+// Reading the quotient and root as integers also tests the operations themselves.
+@gpu(compute, math = precise) void preciseSpecial(ElementIndex element, ReadBuffer<float> inputs, ReadWriteBuffer<float> copied, ReadWriteBuffer<SpecialValues> results) {
+	int i = element.index;
+	float x = inputs[i];
+	SpecialValues values;
+	values.arithmetic = Float2(x + (-x), x * 0.0f);
+	values.quotient = floatBitsToUint(ratio(x, x));
+	values.root = floatBitsToUint(sqrt(x));
+	values.power = floatBitsToUint(exp(x));
+	values.tag = 0xFFFFFFFFu;
+	copied[i] = x;
+	results[i] = values;
+}
+
 @gpu(compute, math = precise) void precise(ElementIndex element, ReadBuffer<uint> numerators, ReadBuffer<uint> denominators, ReadWriteBuffer<uint> results) {
 	int i = element.index;
 	float a = uintBitsToFloat(numerators[i]);
@@ -53,11 +85,54 @@ int main() {
 		denominators.set(i, bs.get(i));
 	}
 	var results = new GPUBuffer<uint>(device, 4 * count);
+	Vector<uint> cases = [0u, 0x80000000u, 0x3F800000u, 0xBF800000u, 0x7F800000u, 0xFF800000u, 0x7FFFFFFFu, 0xFFC00000u, 0x7F800001u];
+	var inputs = new GPUBuffer<float>(device, cases.length);
+	for (int i = 0; i < cases.length; i++) { inputs.set(i, Float.fromBits(cases.get(i))); }
+	var copied = new GPUBuffer<float>(device, cases.length);
+	var special = new GPUBuffer<SpecialValues>(device, cases.length);
+	const int steps = 6401;
+	var exponentials = new GPUBuffer<uint>(device, 2 * steps);
 	var batch = GPUCommandBatch.begin(device);
+	batch.dispatch(exponential, steps, exponentials);
 	batch.dispatch(precise, count, numerators, denominators, results);
+	batch.dispatch(preciseSpecial, cases.length, inputs, copied, special);
 	batch.submitAndWait();
 	var actual = results.toArray();
 	int wrong = 0;
+	var powers = exponentials.toArray();
+	for (int i = 0; i < 2 * steps; i++) {
+		double x = (double)(i / 2 - 3360) * 0.03125;
+		uint expected = Float.toBits((float)Math.expDouble(i % 2 == 0 ? x : -x));
+		uint got = powers.get(i);
+		uint distance = got > expected ? got - expected : expected - got;
+		if (distance > 1u) {
+			if (wrong < 10) { print(f"exp case {i}: got {got}, expected {expected}"); }
+			wrong++;
+		}
+	}
+	var copies = copied.toArray();
+	var values = special.toArray();
+	const uint quiet = 0x7FC00000u;
+	for (int i = 0; i < cases.length; i++) {
+		uint raw = cases.get(i);
+		uint magnitude = raw & 0x7FFFFFFFu;
+		bool finite = magnitude < 0x7F800000u;
+		uint copy = magnitude > 0x7F800000u ? quiet : raw;
+		uint sum = finite ? 0u : quiet;
+		uint product = finite ? raw & 0x80000000u : quiet;
+		uint quotient = finite && magnitude != 0u ? 0x3F800000u : quiet;
+		uint root = raw > 0x7F800000u && magnitude != 0u ? quiet : raw;
+		SpecialValues result = values.get(i);
+		uint power = raw == 0x7F800000u ? raw : raw == 0xFF800000u ? 0u : quiet;
+		if (result.tag != 0xFFFFFFFFu || (!finite && result.power != power)) {
+			print(f"input {raw}: exp {result.power}, tag {result.tag}");
+			wrong++;
+		}
+		if (Float.toBits(copies.get(i)) != copy || Float.toBits(result.arithmetic.x) != sum || Float.toBits(result.arithmetic.y) != product || result.quotient != quotient || result.root != root) {
+			print(f"input {raw}: copy {Float.toBits(copies.get(i))}, sum {Float.toBits(result.arithmetic.x)}, product {Float.toBits(result.arithmetic.y)}, quotient {result.quotient}, root {result.root}");
+			wrong++;
+		}
+	}
 	for (int i = 0; i < count; i++) {
 		float a = Float.fromBits(as.get(i));
 		float b = Float.fromBits(bs.get(i));

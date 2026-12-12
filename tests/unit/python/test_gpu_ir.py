@@ -145,3 +145,39 @@ def test_precise_math_expands_float_division_and_sqrt_only_where_asked():
     assert count("halve", "= div f32 ") == 3
     assert (count("quick", "= div f32 "), count("quick", '"sqrt"')) == (1, 1)
     assert count("plain", "= div ") == 1
+
+
+def test_precise_nan_stores_only_canonicalize_buffer_floats():
+    source = (
+        "struct Pair { Float2 xy; uint bits; float value; }\n"
+        "@gpu(compute, math = precise) void exact(ElementIndex e, ReadWriteBuffer<Pair> v) {"
+        " Pair p = v[e.index]; p.value = p.xy.x; v[e.index] = p; }\n"
+        "@gpu(compute, math = fast) void quick(ElementIndex e, ReadWriteBuffer<Pair> v) {"
+        " v[e.index] = v[e.index]; }\n"
+        "int main() { return 0; }\n"
+    )
+    result = Compiler().compile(
+        source, "stores.btrc", CompilerOptions(output=CompilerOutput.GPU_IR, dce=False, use_cache=False)
+    )
+    assert result.successful, result.diagnostics
+    # One per f32 leaf in the precise store. No checks on integer fields,
+    # local assignments, or the fast entry.
+    dump = "\n".join(result.gpu_ir_dump_lines())
+    assert dump.count(f"{0x7FC00000}u") == 3
+
+
+@pytest.mark.parametrize("mode", ["precise", "fast"])
+def test_only_precise_exponential_replaces_the_native_builtin(mode):
+    source = (
+        "Float2 powers(Float2 x) { return exp(x); }\n"
+        f"@gpu(compute, math = {mode}) void transform(ElementIndex e, ReadWriteBuffer<Float2> v) {{"
+        " v[e.index] = powers(v[e.index]); }\n"
+        "int main() { return 0; }\n"
+    )
+    result = Compiler().compile(
+        source, "exponential.btrc", CompilerOptions(output=CompilerOutput.GPU_IR, dce=False, use_cache=False)
+    )
+    assert result.successful, result.diagnostics
+    dump = "\n".join(result.gpu_ir_dump_lines())
+    assert dump.count('"exp"') == (0 if mode == "precise" else 1)
+    assert dump.count('"floor"') == (2 if mode == "precise" else 0)
