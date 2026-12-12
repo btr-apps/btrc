@@ -5,15 +5,14 @@
 #include <stdint.h>
 #include <string.h>
 
-/* Only plain interleaved buffers reach this boundary. The device caller
- * validates every channel once while opening the stream. No callback path
- * calls an allocator or takes a lock. */
+/* Keep the same limits as CoreAudioUnit.prepare. A duplex aggregate may
+ * expose 512 physical channels, of which at most 256 are routed. */
 static inline void btrcAudioClear(void *data, size_t bytes) {
     if (data && bytes) { memset(data, 0, bytes); }
 }
 
 static inline int btrcAudioSelection(const int *channels, int count, int width) {
-    if (!channels || count <= 0 || width <= 0) { return -2; }
+    if (!channels || count <= 0 || count > 256 || count > width || width > 512) { return -2; }
     int start = channels[0];
     int contiguous = 1;
     for (int c = 0; c < count; c++) {
@@ -28,15 +27,16 @@ static inline int btrcAudioSelection(const int *channels, int count, int width) 
 static inline int btrcAudioCopyFrames(const float *source, size_t sourceSamples, float *destination,
                                       size_t destinationSamples, int physical, const int *channels,
                                       int selected, int frames, int capture) {
-    if (!source || !destination || frames <= 0) { return 0; }
-    int start = btrcAudioSelection(channels, selected, physical);
-    if (start == -2) { return 0; }
+    if (!source || !destination || frames <= 0 || frames > 65536 || (capture != 0 && capture != 1)) { return 0; }
+    if (selected <= 0 || selected > 256 || selected > physical || physical > 512) { return 0; }
     size_t input = (size_t)(capture ? physical : selected);
     size_t output = (size_t)(capture ? selected : physical);
     size_t count = (size_t)frames;
     if (count > sourceSamples / input) { count = sourceSamples / input; }
     if (count > destinationSamples / output) { count = destinationSamples / output; }
     if (!count || count > SIZE_MAX / sizeof(float) / input || count > SIZE_MAX / sizeof(float) / output) { return 0; }
+    int start = btrcAudioSelection(channels, selected, physical);
+    if (start == -2) { return 0; }
     if (start == 0 && physical == selected) {
         memcpy(destination, source, count * input * sizeof(float));
     } else if (start >= 0) {

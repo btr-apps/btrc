@@ -1,9 +1,44 @@
 #include "AudioBlocks.h"
 
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 
+static void checkLimits(void) {
+    int channels[256];
+    float input[1024];
+    float dense[513];
+    float output[1025];
+    for (int i = 0; i < 256; i++) { channels[i] = 256 + i; }
+    for (int i = 0; i < 1024; i++) { input[i] = (float)(i + 1); }
+    btrcAudioClear(dense, sizeof dense);
+    btrcAudioClear(output, sizeof output);
+    assert(btrcAudioCopyFrames(input, 1024, dense, 513, 512, channels, 256, 2, 1) == 2);
+    assert(btrcAudioCopyFrames(dense, 513, output, 1025, 512, channels, 256, 2, 0) == 2);
+    for (int i = 0; i < 1024; i++) {
+        assert(output[i] == (i % 512 < 256 ? 0.0f : input[i]));
+    }
+    assert(dense[512] == 0 && output[1024] == 0);
+    /* Bad counts must fail before the first out-of-bounds route read. */
+    int one = 0;
+    float guard = -4.0f;
+    for (int capture = 0; capture <= 1; capture++) {
+        assert(btrcAudioCopyFrames(input, 1024, &guard, 1, 1, &one, 2, 1, capture) == 0);
+        assert(btrcAudioCopyFrames(input, 1024, output, 1025, 512, channels, 257, 1, capture) == 0);
+        assert(btrcAudioCopyFrames(input, 1024, output, 1025, 513, &one, 1, 1, capture) == 0);
+        assert(btrcAudioCopyFrames(input, 1024, &guard, 1, INT_MAX, &one, INT_MAX, 1, capture) == 0);
+        assert(btrcAudioCopyFrames(input, 1024, &guard, 1, 1, &one, 1, 65537, capture) == 0);
+        assert(btrcAudioCopyFrames(input, 1024, &guard, 1, 1, &one, 1, 65536, capture) == 1);
+        assert(guard == 1.0f);
+        guard = -4.0f;
+    }
+    assert(btrcAudioCopyFrames(input, 1, &guard, 1, 1, &one, 1, 1, -1) == 0);
+    assert(btrcAudioCopyFrames(input, 1, &guard, 1, 1, &one, 1, 1, 2) == 0);
+    assert(guard == -4.0f);
+}
+
 int main(void) {
+    checkLimits();
     const float input[9] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
     const int routes[][3] = {{0, 1, 2}, {1, 2, 0}, {2, 0, 1}, {1, 0, 2}};
     for (int route = 0; route < 4; route++) {

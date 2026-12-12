@@ -79,6 +79,43 @@ void checkUnit(int frames, int limit, bool timestamps, bool input, bool inputFai
 	Expect.isTrue(unitUninitializations() == 2 && unitDisposals() == 1);
 }
 
+struct CaptureShapeProbe {
+	int calls;
+	int fault;
+	bool failed;
+};
+
+@realtime void captureShapeProcess(void* context, struct AudioBlockView block, Span<const float> inputs, Span<float> outputs) {
+	var probe = (CaptureShapeProbe*)context;
+	int index = probe->calls;
+	bool changed = (block.flags & (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY) != 0u;
+	bool expected = index == 0 || (index == 1 && probe->fault != 6);
+	if (changed != expected || block.inputChannelCount != 2 || block.frameCount != 16 || inputs.length != (size_t)32 || outputs.length != (size_t)32) { probe->failed = true; }
+	for (int i = 0; i < 32; i++) {
+		float sample = -1.0f;
+		float value = index == 1 ? 0.0f : (float)((i >> 1) * 3 + (i & 1) * 2) + 0.25f;
+		if (!inputs.tryGet((size_t)i, &sample) || sample != value) { probe->failed = true; }
+	}
+	probe->calls++;
+}
+
+/* Warm the reusable buffers, return a bad or silent capture, then recover
+ * on the same stream. All timestamps stay contiguous. */
+void checkCaptureShape(int fault) {
+	unitReset(0);
+	CaptureShapeProbe probe = {0, fault, false};
+	var unit = CoreAudioUnit();
+	Expect.isTrue(unit.prepare(22u, 3, 3, 0, unitRequest(true, 16), RealtimeAudioProgram(captureShapeProcess, &probe)) == AUDIO_DEVICE_OK);
+	Expect.isTrue(unit.start() == AUDIO_DEVICE_OK);
+	unitDeliver(16, 1, 0);
+	unitDeliver(16, 2, fault);
+	unitDeliver(16, 3, 0);
+	Expect.isTrue(!probe.failed && probe.calls == 3 && unitRenders() == 3);
+	for (int i = 0; i < 48; i++) { Expect.isTrue(unitOutput(i) == 0.0f); }
+	Expect.isTrue(unit.suspend() == AUDIO_DEVICE_OK && unit.drain() == AUDIO_DEVICE_OK);
+	Expect.isTrue(unit.close() == AUDIO_DEVICE_OK && pendingSessions() == 0);
+}
+
 void checkTerminal(int phase) {
 	unitReset(phase == 1 ? 107 : 0);
 	UnitProbe probe = {0, 0, 128, true, false, true, false, 0ULL, 0ULL, null};
@@ -117,6 +154,7 @@ int main(int argc, char** argv) {
 	checkUnit(65536, 16, true, true, false);
 	checkUnit(65536, 8192, true, true, false);
 	checkUnit(139, 128, true, true, true);
+	for (int fault = 1; fault <= 7; fault++) { checkCaptureShape(fault); }
 	int failures[14] = {1, 2, 3, 4, 5, 6, 7, 10, 101, 102, 103, 104, 105, 106};
 	for (int index = 0; index < 14; index++) {
 		unitReset(failures[index]);

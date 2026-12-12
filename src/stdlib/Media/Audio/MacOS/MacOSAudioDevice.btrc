@@ -293,15 +293,18 @@ class CoreAudioUnit {
 			state->inputBuffers->mBuffers[0].mData = state->physicalInput;
 			AudioUnitRenderActionFlags inputFlags = flags == null ? 0u : *flags & ~kAudioUnitRenderAction_OutputIsSilence;
 			bool rendered = timestamp != null && invocation.input(&inputFlags, timestamp, 1u, (UInt32)frames, state->inputBuffers) == 0;
-			if (!rendered) { btrcAudioClear(state->physicalInput, bytes); }
+			/* Only a complete render into our own interleaved buffer is valid.
+			 * A driver can report silence without touching the samples. */
+			rendered = rendered && state->inputBuffers->mNumberBuffers == 1u && state->inputBuffers->mBuffers[0].mNumberChannels == (UInt32)state->physicalInputCount && state->inputBuffers->mBuffers[0].mData == (void*)state->physicalInput && (size_t)state->inputBuffers->mBuffers[0].mDataByteSize == bytes;
+			bool silent = (inputFlags & kAudioUnitRenderAction_OutputIsSilence) != 0u;
+			if (rendered && !silent) {
+				int captured = btrcAudioCopyFrames(state->physicalInput, physicalInputSamples, state->selectedInput, selectedInputSamples, state->physicalInputCount, state->inputChannels, inputCount, frames, 1);
+				rendered = captured == frames;
+			}
+			if (!rendered || silent) { btrcAudioClear(state->selectedInput, selectedInputSamples * sizeof(float)); }
 			if (!rendered || first || !validFrame || (state->haveInputFrame && frame != state->nextInputFrame)) { blockFlags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY; }
 			state->haveInputFrame = validFrame;
 			state->nextInputFrame = validFrame ? frame + (unsigned long long)frames : 0ULL;
-			int captured = btrcAudioCopyFrames(state->physicalInput, physicalInputSamples, state->selectedInput, selectedInputSamples, state->physicalInputCount, state->inputChannels, inputCount, frames, 1);
-			if (captured != frames) {
-				btrcAudioClear(state->selectedInput, selectedInputSamples * sizeof(float));
-				blockFlags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY;
-			}
 		}
 		btrcAudioClear(state->selectedOutput, selectedOutputSamples * sizeof(float));
 		bool validHost = timestamp != null && (timestamp->mFlags & kAudioTimeStampHostTimeValid) != 0u;
