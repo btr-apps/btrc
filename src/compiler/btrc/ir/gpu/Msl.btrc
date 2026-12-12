@@ -25,6 +25,8 @@ class GpuMslEmitter {
 	 * value that has no type yet holds `untyped`. */
 	private Vector<string> names;
 	private Vector<IRGpuType> types;
+	/* Per function: whether each value is a CONST. */
+	private Vector<bool> constants;
 	private IRGpuType untyped;
 	/* Open regions, innermost last: "if", "loop", "switch" or "case". */
 	private Vector<string> regions;
@@ -78,6 +80,7 @@ class GpuMslEmitter {
 		self.isEntry = false;
 		self.names = [];
 		self.types = [];
+		self.constants = [];
 		self.regions = [];
 		self.previous = -1;
 	}
@@ -281,9 +284,11 @@ class GpuMslEmitter {
 		self.isEntry = isEntry;
 		self.names = [];
 		self.types = [];
+		self.constants = [];
 		for index in range(body.valueCount + 1) {
 			self.names.push("");
 			self.types.push(self.untyped);
+			self.constants.push(false);
 		}
 		self.regions = [];
 		self.previous = -1;
@@ -665,6 +670,8 @@ class GpuMslEmitter {
 			self.define(instruction, self.typeName(type) + "(" + text + ")");
 		} else if (op == IRGPU_OP_REM && self.isFloat(type)) {
 			self.define(instruction, "fmod(" + left + ", " + right + ")");
+		} else if ((op == IRGPU_OP_DIV || op == IRGPU_OP_REM) && self.hidesNumerator(instruction, type)) {
+			self.define(instruction, "simd_broadcast_first(" + left + ") " + symbol + " " + right);
 		} else if (op == IRGPU_OP_EQ && type.kind == IRGPU_TYPE_VECTOR) {
 			self.define(instruction, "all(" + left + " == " + right + ")");
 		} else if (op == IRGPU_OP_NE && type.kind == IRGPU_TYPE_VECTOR) {
@@ -672,6 +679,22 @@ class GpuMslEmitter {
 		} else {
 			self.define(instruction, left + " " + symbol + " " + right);
 		}
+	}
+
+	/* Whether a 32-bit integer division's constant numerator must be hidden
+	 * from Metal's compiler. Metal on Apple silicon miscompiles a constant
+	 * divided by a guarded run-time divisor next to other divisions by it:
+	 * 0xffffffffu / 5u gave 858993471 (tests/corpus/gpu/GpuSignedDivision.btrc).
+	 * simd_broadcast_first returns the same constant in every thread, but the
+	 * compiler cannot fold through it. Compute-family functions only, where
+	 * SIMD-group functions are always available. */
+	private bool hidesNumerator(IRGpuInstruction instruction, IRGpuType type) {
+		int stage = self.entry.stage;
+		if (stage != IRGPU_STAGE_COMPUTE && stage != IRGPU_STAGE_POINTWISE && stage != IRGPU_STAGE_ELEMENT) { return false; }
+		if (type.kind != IRGPU_TYPE_SCALAR && type.kind != IRGPU_TYPE_VECTOR) { return false; }
+		if (type.scalar != IRGPU_SCALAR_INT && type.scalar != IRGPU_SCALAR_UINT) { return false; }
+		int numerator = instruction.operands.get(0);
+		return numerator > 0 && numerator < self.constants.length && self.constants.get(numerator);
 	}
 
 	private void convert(IRGpuInstruction instruction) {
@@ -974,6 +997,7 @@ class GpuMslEmitter {
 		int op = instruction.op;
 		if (op == IRGPU_OP_CONST) {
 			self.define(instruction, self.literal(instruction));
+			if (instruction.result > 0 && instruction.result < self.constants.length) { self.constants.set(instruction.result, true); }
 		} else if (op == IRGPU_OP_SPECIALIZATION) {
 			self.bind(instruction.result, f"__btrc_spec_{instruction.index}", self.orUntyped(instruction.type));
 		} else if (op == IRGPU_OP_PARAM) {

@@ -1206,6 +1206,8 @@ class MslFixtures:
         f.op(IRGpuOp.DIV, t.F32, scalar, f.float("0x1p+1"))
         f.op(IRGpuOp.REM, t.F32, scalar, f.float("0x1.8p+1"))
         f.op(IRGpuOp.REM, t.I32, signed, f.int(3))
+        f.op(IRGpuOp.DIV, t.U32, f.uint(4294967295), element)
+        f.op(IRGpuOp.REM, t.I32, f.int(-7), signed)
         f.op(IRGpuOp.BIT_OR, t.U32, element, f.uint(1))
         f.op(IRGpuOp.BIT_XOR, t.U32, element, f.uint(1))
         f.op(IRGpuOp.SHL, t.U32, element, f.uint(3))

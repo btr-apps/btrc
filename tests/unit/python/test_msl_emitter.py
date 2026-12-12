@@ -178,6 +178,13 @@ def test_signed_arithmetic_wraps_through_the_unsigned_twin(emitted):
     assert re.search(r"const long __v\d+ = long\(ulong\(__v\d+\) \* ulong\(__v\d+\)\);", coverage)
 
 
+def test_a_constant_integer_numerator_is_hidden_from_metal(emitted):
+    coverage = emitted["coverage.everything"]
+    hidden = re.findall(r"= simd_broadcast_first\(__v\d+\) ([/%]) __v\d+;", coverage)
+    assert hidden == ["/", "%"]
+    assert re.search(r"const int __v\d+ = __v\d+ % __v\d+;", coverage)
+
+
 def test_literals_are_spelled_for_metal(emitted):
     coverage = emitted["coverage.everything"]
     for literal in (
