@@ -7,11 +7,13 @@ import sys
 
 import pytest
 
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TOOL_TIMEOUT
 from tests.unit.python.test_first_party_wayland_window import (
     NATIVE,
     PROVIDER,
     SESSION,
+    TARGET,
     wayland_input_sources,
     wayland_session_env,
 )
@@ -35,7 +37,7 @@ def layout_tools(tmp_path_factory):
             "-pedantic-errors",
             f"-I{PROVIDER}",
             NATIVE / "WaylandLayoutOracle.c",
-            PROVIDER / "Keymap.c",
+            *ProviderSources.of(TARGET, "UI/Native/Linux/Wayland/Keymap.btrc").sources,
             *shlex.split(package.stdout),
             "-o",
             oracle,

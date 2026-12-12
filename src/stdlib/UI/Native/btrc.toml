@@ -190,7 +190,7 @@ os = ["linux"]
 path = "Linux/Wayland/Keymap.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim", "Linux.Wayland.Client"]
+modules = ["Shim.Shim", "Linux.Wayland.Client", "Linux.Wayland.Keymap"]
 os = ["linux"]
 
 [[native.sources]]

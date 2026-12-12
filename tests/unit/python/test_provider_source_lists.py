@@ -37,6 +37,7 @@ class SourceLists(ast.NodeVisitor):
     def __init__(self, names: set[str]):
         self.names = names
         self.aliases: set[str] = set()
+        self.series: dict[str, set[str]] = {}
         self.lines: set[int] = set()
 
     def _path(self, node: ast.expr) -> bool:
@@ -57,9 +58,52 @@ class SourceLists(ast.NodeVisitor):
             return any(self._path(item) for item in node.elts)
         return False
 
+    def _extend(self, node: ast.AST, name: str, items: list[ast.expr]) -> None:
+        paths = self.series.setdefault(name, set())
+        paths.update(ast.dump(item) for item in items if self._path(item))
+        if len(paths) > 1:
+            self.lines.add(node.lineno)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        aliases, series = self.aliases, self.series
+        self.aliases, self.series = aliases.copy(), {}
+        self.generic_visit(node)
+        self.aliases, self.series = aliases, series
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def _assignment(self, node: ast.AST, target: ast.expr, value: ast.expr) -> None:
+        if isinstance(target, ast.Name):
+            self.series.pop(target.id, None)
+            self.aliases.discard(target.id)
+            if isinstance(value, (ast.List, ast.Tuple)):
+                self._extend(node, target.id, value.elts)
+            elif self._path(value):
+                self.aliases.add(target.id)
+
     def visit_Assign(self, node: ast.Assign) -> None:
-        if not isinstance(node.value, ast.Tuple) and self._path(node.value):
-            self.aliases.update(target.id for target in node.targets if isinstance(target, ast.Name))
+        for target in node.targets:
+            self._assignment(node, target, node.value)
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        if node.value is not None:
+            self._assignment(node, node.target, node.value)
+        self.generic_visit(node)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        if isinstance(node.target, ast.Name) and isinstance(node.value, (ast.List, ast.Tuple)):
+            self._extend(node, node.target.id, node.value.elts)
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        op = node.func
+        if isinstance(op, ast.Attribute) and isinstance(op.value, ast.Name) and len(node.args) == 1:
+            arg = node.args[0]
+            if op.attr == "append":
+                self._extend(node, op.value.id, [arg])
+            if op.attr == "extend" and isinstance(arg, (ast.List, ast.Tuple)):
+                self._extend(node, op.value.id, arg.elts)
         self.generic_visit(node)
 
     def visit_Assert(self, node: ast.Assert) -> None:
@@ -114,6 +158,9 @@ class SourceLists(ast.NodeVisitor):
         'files = (src / (name + ".c") for name in ("Button", "Window"))',
         'cases = [("Button.c", []), ("Window.c", ["-O1"])]',
         'units = [{"path": str(src / "Button.c")}, {"path": str(src / "Window.c")}]',
+        'a: Path = src / "Button.c"\ncmd = [cc, a]\ncmd.append(src / "Window.c")',
+        'files = []\nfiles.append("Button.c")\nfiles.extend(["Window.c"])',
+        'files = [src / "Button.c"]\nfiles += [src / "Window.c"]',
     ],
 )
 def test_detects_provider_lists(code: str) -> None:
@@ -126,6 +173,7 @@ def test_a_manifest_assertion_and_a_source_read_are_not_a_build_list() -> None:
     audit = SourceLists({"Button.c", "Window.c"})
     audit.visit(ast.parse('assert sources == {"Button.c", "Window.c"}\ntext = (src / "Button.c").read_text()'))
     audit.visit(ast.parse('labels = [name.lower() for name in ("Button", "Window")]'))
+    audit.visit(ast.parse('def a(): files = ["Button.c"]\ndef b(): files = ["Window.c"]'))
     assert not audit.lines
 
 
@@ -135,8 +183,7 @@ def test_no_test_lists_provider_sources_by_hand() -> None:
     # runtime objects come from the same catalog that the linker uses.
     all_units = _provider_files(ROOT / "src/stdlib") | _provider_files(ROOT / "src/runtime/gpu")
     all_units.update(row.source for row in RuntimeObjects.rows())
-    for package in ("conformance", "shell"):
-        all_units.update(_provider_files(ROOT / "tests/native/gui" / package))
+    all_units.update(_provider_files(ROOT / "tests/native"))
     tracked = subprocess.run(
         ["git", "ls-files", "tests/*.py"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=TOOL_TIMEOUT
     ).stdout.splitlines()
@@ -175,5 +222,4 @@ KNOWN = {
     "tests/unit/python/test_wasm32_web_target.py": 1,
     "tests/unit/python/test_wave_f2_displaylink_and_primitives.py": 3,
     "tests/unit/python/test_wave_g2_ui_parity.py": 6,
-    "tests/unit/python/test_wayland_keyboard_layout.py": 1,
 }
