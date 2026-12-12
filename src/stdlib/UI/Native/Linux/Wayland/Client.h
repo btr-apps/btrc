@@ -148,12 +148,19 @@ struct BtrcWaylandWindow {
     bool mapped;
     bool dirty;
     unsigned frames;
+    /* The compositor's time, in milliseconds, of the last presented frame. */
+    uint32_t presentedMs;
     uint32_t *pixels;
-    /* Paints of `pixels` are numbered, and the changed area of each of the
-     * last four is kept, so a buffer that holds one of them receives only
-     * what changed since. */
+    /* Paints of `pixels` are numbered, and the changed areas of each of the
+     * last four are kept, so a buffer that holds one of them receives only
+     * what changed since. `committed` is what changed since the last commit,
+     * the damage the compositor is told; `commitAll` asks for all of it. The
+     * menu bar is drawn into a buffer only when `barSerial` moved on. */
     unsigned long long paintSerial;
-    int paintAreas[4][4];
+    BtrcWaylandDamage paintAreas[4];
+    BtrcWaylandDamage committed;
+    bool commitAll;
+    unsigned long long barSerial;
     BtrcWaylandGPUView *gpuViews;
     BtrcWaylandBuffer *buffers;
     BtrcWaylandEntered *entered;

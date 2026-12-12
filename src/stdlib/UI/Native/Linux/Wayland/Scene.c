@@ -18,7 +18,7 @@
 #include <string.h>
 
 enum ControlType { FILL, PICTURE, LEVEL, SPINNER, SCROLLBAR, BUTTON, SLIDER, LABEL, TEXT_FIELD, SELECT_MENU, EXTERNAL, DRAWN };
-enum { LEVEL_HEIGHT = 11, SPINNER_SIZE = 16, FRAME_MS = 70, FRAME_INTERVAL_MS = 16 };
+enum { LEVEL_HEIGHT = 11, SPINNER_SIZE = 16, FRAME_MS = 70, FRAME_INTERVAL_MS = 8 };
 static bool darkTheme = true;
 static unsigned long long accessibilityRevision = 1;
 void btrcWaylandAccessibilityChanged(void) { ++accessibilityRevision; }
@@ -131,18 +131,7 @@ static int bound(double position, double scale, int maximum);
 
 static void damagePixels(BtrcShimWindow *w, int left, int top, int right, int bottom) {
     w->sceneDirty = true;
-    if (left >= right || top >= bottom) { return; }
-    if (w->damageLeft >= w->damageRight || w->damageTop >= w->damageBottom) {
-        w->damageLeft = left;
-        w->damageTop = top;
-        w->damageRight = right;
-        w->damageBottom = bottom;
-        return;
-    }
-    if (left < w->damageLeft) { w->damageLeft = left; }
-    if (top < w->damageTop) { w->damageTop = top; }
-    if (right > w->damageRight) { w->damageRight = right; }
-    if (bottom > w->damageBottom) { w->damageBottom = bottom; }
+    btrcWaylandDamageAdd(&w->damage, left, top, right, bottom);
 }
 
 void btrcWaylandSceneDamageAll(BtrcShimWindow *window) {
@@ -1450,23 +1439,31 @@ bool btrcWaylandScenePresent(BtrcShimWindow *window) {
     }
     if (dark != window->frameDark || !window->native->pixels) { window->damageAll = true; }
     damageInteraction(window);
-    int left = 0, top = 0, right = width, bottom = height;
-    if (!window->damageAll) {
-        left = window->damageLeft > 0 ? window->damageLeft : 0;
-        top = window->damageTop > 0 ? window->damageTop : 0;
-        right = window->damageRight < width ? window->damageRight : width;
-        bottom = window->damageBottom < height ? window->damageBottom : height;
+    BtrcWaylandDamage damage = {.count = 0};
+    if (window->damageAll) {
+        btrcWaylandDamageAdd(&damage, 0, 0, width, height);
+        /* The menu bar follows the theme too. */
+        if (dark != window->frameDark) { ++window->native->barSerial; }
+    } else {
+        for (int i = 0; i < window->damage.count; i++) {
+            BtrcWaylandPixelRect r = window->damage.rects[i];
+            btrcWaylandDamageAdd(&damage, r.left > 0 ? r.left : 0, r.top > 0 ? r.top : 0,
+                                 r.right < width ? r.right : width, r.bottom < height ? r.bottom : height);
+        }
     }
     bool ok = true;
-    if (left < right && top < bottom) {
-        compose(window, left, top, right, bottom, scale);
-        ok = btrcWaylandWindowPaintArea(window->native, window->frame, width, height, (size_t)width * 4, left, top, right, bottom);
+    if (damage.count) {
+        for (int i = 0; i < damage.count; i++) {
+            BtrcWaylandPixelRect r = damage.rects[i];
+            compose(window, r.left, r.top, r.right, r.bottom, scale);
+        }
+        ok = btrcWaylandWindowPaintDamage(window->native, window->frame, width, height, (size_t)width * 4, &damage);
         if (ok) { window->presentedAt = btrcWaylandMilliseconds(); }
     }
     if (ok) {
         window->sceneDirty = false;
         window->damageAll = false;
-        window->damageLeft = window->damageTop = window->damageRight = window->damageBottom = 0;
+        window->damage.count = 0;
         window->frameDark = dark;
         window->paintedFocused = window->focused;
         window->paintedHovered = window->hovered;

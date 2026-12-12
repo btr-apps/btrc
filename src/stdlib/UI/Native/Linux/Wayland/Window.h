@@ -42,7 +42,23 @@ bool btrcWaylandWindowPaint(BtrcWaylandWindow *window, const uint32_t *pixels, i
  * bottom) changed since the last paint; the window copies just that area. */
 bool btrcWaylandWindowPaintArea(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t strideBytes,
                                 int left, int top, int right, int bottom);
+/* Up to BTRC_WAYLAND_DAMAGE_RECTS disjoint pixel rectangles, [left, right)
+ * x [top, bottom). Adding a rectangle merges it with those it overlaps or
+ * touches; past the limit it joins the one it grows least, so the area
+ * stays close to what changed even when changes are far apart. */
+enum { BTRC_WAYLAND_DAMAGE_RECTS = 8 };
+typedef struct { int left, top, right, bottom; } BtrcWaylandPixelRect;
+typedef struct {
+    BtrcWaylandPixelRect rects[BTRC_WAYLAND_DAMAGE_RECTS];
+    int count;
+} BtrcWaylandDamage;
+void btrcWaylandDamageAdd(BtrcWaylandDamage *damage, int left, int top, int right, int bottom);
+/* As btrcWaylandWindowPaintArea, for each rectangle of `damage`. */
+bool btrcWaylandWindowPaintDamage(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t strideBytes,
+                                  const BtrcWaylandDamage *damage);
 unsigned btrcWaylandWindowFrames(const BtrcWaylandWindow *window);
+/* The compositor's millisecond clock when it last presented a frame of the window. */
+uint32_t btrcWaylandWindowPresentedMs(const BtrcWaylandWindow *window);
 
 /* Display an input-transparent, compositor-positioned tooltip anchored to
  * the parent. Pixels are premultiplied ARGB at the parent's current scale. */

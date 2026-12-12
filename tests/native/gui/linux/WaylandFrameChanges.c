@@ -5,11 +5,11 @@
 #include <string.h>
 
 static unsigned presents;
-bool __real_btrcWaylandWindowPaintArea(BtrcWaylandWindow *, const uint32_t *, int, int, size_t, int, int, int, int);
-bool __wrap_btrcWaylandWindowPaintArea(BtrcWaylandWindow *w, const uint32_t *pixels, int width, int height, size_t stride,
-                                       int left, int top, int right, int bottom) {
+bool __real_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *, const uint32_t *, int, int, size_t, const BtrcWaylandDamage *);
+bool __wrap_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *w, const uint32_t *pixels, int width, int height, size_t stride,
+                                         const BtrcWaylandDamage *damage) {
     ++presents;
-    return __real_btrcWaylandWindowPaintArea(w, pixels, width, height, stride, left, top, right, bottom);
+    return __real_btrcWaylandWindowPaintDamage(w, pixels, width, height, stride, damage);
 }
 
 int main(void) {

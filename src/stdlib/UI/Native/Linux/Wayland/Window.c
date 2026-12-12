@@ -36,6 +36,8 @@ struct BtrcWaylandBuffer {
     bool popup;
     /* The paint whose content area this buffer holds; zero for none. */
     unsigned long long painted;
+    /* The menu bar drawing it holds, by the window's barSerial; zero for none. */
+    unsigned long long bar;
 };
 
 struct BtrcWaylandOutput {
@@ -386,7 +388,7 @@ static bool changeSize(BtrcWaylandWindow *w, int width, int height, int scale) {
     w->scale = scale;
     free(w->pixels);
     w->pixels = NULL;
-    w->dirty = true;
+    w->dirty = w->commitAll = true;
     discardOldBuffers(w);
     if (scaled) {
         for (BtrcWaylandGPUView *view = w->gpuViews; view; view = view->next) {
@@ -442,7 +444,7 @@ static bool fractionalScaleEvent(void *owner, uint32_t object, unsigned opcode, 
     }
     free(w->pixels);
     w->pixels = NULL;
-    w->dirty = true;
+    w->dirty = w->commitAll = true;
     discardOldBuffers(w);
     if (!windowEvent(w, BTRC_SHIM_EVENT_WINDOW_DISPLAY_SCALE_CHANGED, nextScale, (int)scale120)) { return false; }
     if (!windowEvent(w, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED, pxW, pxH)) { return false; }
@@ -1003,35 +1005,88 @@ void btrcWaylandWindowEndBatch(BtrcWaylandWindow *w) {
 
 static bool frameEvent(void *owner, uint32_t id, unsigned opcode, BtrcWaylandEvent *event) {
     if (opcode) { return false; }
-    (void)btrcWaylandUint(event);
     BtrcWaylandWindow *w = owner;
+    w->presentedMs = btrcWaylandUint(event);
     btrcWaylandRetire(event->wire, id);
     w->frame = 0;
     ++w->frames;
     return redraw(w);
 }
 
+static bool touches(BtrcWaylandPixelRect a, BtrcWaylandPixelRect b) {
+    return a.left <= b.right && b.left <= a.right && a.top <= b.bottom && b.top <= a.bottom;
+}
+
+static BtrcWaylandPixelRect unite(BtrcWaylandPixelRect a, BtrcWaylandPixelRect b) {
+    return (BtrcWaylandPixelRect){a.left < b.left ? a.left : b.left, a.top < b.top ? a.top : b.top,
+                                  a.right > b.right ? a.right : b.right, a.bottom > b.bottom ? a.bottom : b.bottom};
+}
+
+static long long rectArea(BtrcWaylandPixelRect r) { return (long long)(r.right - r.left) * (r.bottom - r.top); }
+
+void btrcWaylandDamageAdd(BtrcWaylandDamage *damage, int left, int top, int right, int bottom) {
+    if (left >= right || top >= bottom) { return; }
+    BtrcWaylandPixelRect rect = {left, top, right, bottom};
+    for (;;) {
+        int i = 0;
+        while (i < damage->count && !touches(damage->rects[i], rect)) { i++; }
+        if (i == damage->count) { break; }
+        rect = unite(rect, damage->rects[i]);
+        damage->rects[i] = damage->rects[--damage->count];
+    }
+    if (damage->count < BTRC_WAYLAND_DAMAGE_RECTS) {
+        damage->rects[damage->count++] = rect;
+        return;
+    }
+    int best = 0;
+    long long growth = -1;
+    for (int i = 0; i < damage->count; i++) {
+        long long grown = rectArea(unite(damage->rects[i], rect)) - rectArea(damage->rects[i]);
+        if (growth < 0 || grown < growth) { best = i; growth = grown; }
+    }
+    rect = unite(rect, damage->rects[best]);
+    damage->rects[best] = damage->rects[--damage->count];
+    btrcWaylandDamageAdd(damage, rect.left, rect.top, rect.right, rect.bottom);
+}
+
+static void copyRect(uint32_t *to, const uint32_t *from, int width, BtrcWaylandPixelRect r) {
+    for (int y = r.top; y < r.bottom; y++) {
+        memcpy(to + (size_t)y * width + r.left, from + (size_t)y * width + r.left, (size_t)(r.right - r.left) * 4);
+    }
+}
+
 /* A buffer that holds one of the last few paints needs only the areas the
  * paints since then changed; any other buffer takes the whole content. */
 static void copyContent(BtrcWaylandWindow *w, BtrcWaylandBuffer *b, uint32_t *content, int width, int height) {
     unsigned long long behind = w->paintSerial - b->painted;
-    if (!b->painted || behind > 4 || !behind) {
-        if (behind || !b->painted) { memcpy(content, w->pixels, (size_t)width * height * 4); }
-        b->painted = w->paintSerial;
-        return;
-    }
-    int left = width, top = height, right = 0, bottom = 0;
-    for (unsigned long long serial = b->painted + 1; serial <= w->paintSerial; serial++) {
-        const int *area = w->paintAreas[serial % 4];
-        if (area[0] < left) { left = area[0]; }
-        if (area[1] < top) { top = area[1]; }
-        if (area[2] > right) { right = area[2]; }
-        if (area[3] > bottom) { bottom = area[3]; }
-    }
-    for (int y = top; y < bottom; y++) {
-        memcpy(content + (size_t)y * width + left, w->pixels + (size_t)y * width + left, (size_t)(right - left) * 4);
+    if (b->painted && !behind) { return; }
+    if (!b->painted || behind > 4) {
+        memcpy(content, w->pixels, (size_t)width * height * 4);
+    } else {
+        for (unsigned long long serial = b->painted + 1; serial <= w->paintSerial; serial++) {
+            const BtrcWaylandDamage *areas = &w->paintAreas[serial % 4];
+            for (int i = 0; i < areas->count; i++) { copyRect(content, w->pixels, width, areas->rects[i]); }
+        }
     }
     b->painted = w->paintSerial;
+}
+
+/* Tells the compositor what changed since the last commit, in buffer pixels:
+ * the content areas painted since, below the menu bar, and the first `bar`
+ * rows when the bar was drawn again. Before wl_surface version 4, or when
+ * a change has no area, the whole surface. */
+static bool damageSurface(BtrcWaylandWindow *w, int bar, int barPx) {
+    BtrcWaylandWire *wire = w->display->wire;
+    if (w->commitAll || w->display->compositorVersion < 4) {
+        return btrcWaylandSend(wire, w->surface, 2, "iiii", 0, 0, w->width, w->height + w->barHeight);
+    }
+    int width = scaledPixels(w, w->width);
+    if (bar && !btrcWaylandSend(wire, w->surface, 9, "iiii", 0, 0, width, bar)) { return false; }
+    for (int i = 0; i < w->committed.count; i++) {
+        BtrcWaylandPixelRect r = w->committed.rects[i];
+        if (!btrcWaylandSend(wire, w->surface, 9, "iiii", r.left, r.top + barPx, r.right - r.left, r.bottom - r.top)) { return false; }
+    }
+    return true;
 }
 
 static bool redraw(BtrcWaylandWindow *w) {
@@ -1049,7 +1104,11 @@ static bool redraw(BtrcWaylandWindow *w) {
         if (!b) { return false; }
     }
     size_t header = (size_t)width * (size_t)barPx;
-    if (header && !w->paintBar(w, b->memory, width, barPx, w->scale)) return false;
+    bool barChanged = header && b->bar != w->barSerial;
+    if (barChanged) {
+        if (!w->paintBar(w, b->memory, width, barPx, w->scale)) { return false; }
+        b->bar = w->barSerial;
+    }
     uint32_t *content = (uint32_t *)b->memory + header;
     if (w->pixels) { copyContent(w, b, content, width, height - barPx); }
     else {
@@ -1066,8 +1125,10 @@ static bool redraw(BtrcWaylandWindow *w) {
         (!useViewport && w->viewportActive && w->viewport != 0u && !btrcWaylandSend(wire, w->viewport, 2, "ii", -1, -1)) ||
         !btrcWaylandSend(wire, w->xdg, 3, "iiii", 0, 0, w->width, w->height+w->barHeight) ||
         !btrcWaylandSend(wire, w->surface, 1, "uii", b->object, 0, 0) ||
-        !btrcWaylandSend(wire, w->surface, 2, "iiii", 0, 0, w->width, w->height+w->barHeight) ||
+        !damageSurface(w, barChanged ? barPx : 0, barPx) ||
         !btrcWaylandSend(wire, w->surface, 3, "u", w->frame) || !btrcWaylandSend(wire, w->surface, 6, "")) { return false; }
+    w->committed.count = 0;
+    w->commitAll = false;
     w->viewportActive = useViewport;
     w->dirty = false;
     b->busy = true;
@@ -1162,7 +1223,7 @@ BtrcWaylandWindow *btrcWaylandWindowCreate(BtrcWaylandDisplay *d, const char *ti
     w->height = w->requestedHeight = height;
     w->scale = 1;
     w->textWidth = w->textHeight = 1;
-    w->dirty = true;
+    w->dirty = w->commitAll = true;
     w->next = d->windows;
     d->windows = w;
     BtrcWaylandWire *wire = d->wire;
@@ -1233,7 +1294,7 @@ bool btrcWaylandWindowMinimum(BtrcWaylandWindow *w, int width, int height) {
 bool btrcWaylandWindowMenuBar(BtrcWaylandWindow *w, int height, BtrcWaylandBarPainter paint) {
     if (height < 0 || (height && !paint) || height > INT_MAX - w->height || height > INT_MAX-w->minHeight ||
         !dimensions(w->width,w->height+height,w->scale)) return false;
-    w->barHeight = height; w->paintBar = paint; w->dirty = true;
+    w->barHeight = height; w->paintBar = paint; w->dirty = w->commitAll = true; ++w->barSerial;
     discardOldBuffers(w);
     for (BtrcWaylandGPUView *v=w->gpuViews; v; v=v->next)
         if (!btrcWaylandGPUViewMove(v,v->x,v->y)) return false;
@@ -1252,7 +1313,7 @@ bool btrcWaylandWindowShow(BtrcWaylandWindow *w) {
         (fullscreen && !btrcWaylandSend(wire, w->toplevel, 11, "u", 0u)) ||
         !btrcWaylandSend(wire, w->surface, 6, "")) { return false; }
     w->visible = true;
-    w->dirty = true;
+    w->dirty = w->commitAll = true;
     if (w->displayFrameActive && !w->displayFrameCallback) { (void)requestDisplayFrame(w); }
     return true;
 }
@@ -1289,32 +1350,40 @@ bool btrcWaylandWindowPaint(BtrcWaylandWindow *w, const uint32_t *pixels, int wi
 
 bool btrcWaylandWindowPaintArea(BtrcWaylandWindow *w, const uint32_t *pixels, int width, int height, size_t stride,
                                 int left, int top, int right, int bottom) {
+    BtrcWaylandDamage damage = {.count = 0};
+    btrcWaylandDamageAdd(&damage, left, top, right, bottom);
+    return btrcWaylandWindowPaintDamage(w, pixels, width, height, stride, &damage);
+}
+
+bool btrcWaylandWindowPaintDamage(BtrcWaylandWindow *w, const uint32_t *pixels, int width, int height, size_t stride,
+                                  const BtrcWaylandDamage *damage) {
     int wantW = scaledPixels(w, w->width);
     int wantH = scaledPixels(w, w->height);
-    if (!pixels || width != wantW || height != wantH ||
+    if (!pixels || !damage || width != wantW || height != wantH ||
         stride < (size_t)width * 4 || (height > 1 && stride > (SIZE_MAX - (size_t)width * 4) / (size_t)(height-1))) { return false; }
+    BtrcWaylandDamage areas = {.count = 0};
     /* Until the window holds a whole frame, the area is all of it. */
     if (!w->pixels) {
         w->pixels = malloc((size_t)width * height * 4);
-        left = top = 0;
-        right = width;
-        bottom = height;
+        if (!w->pixels) { return false; }
+        btrcWaylandDamageAdd(&areas, 0, 0, width, height);
+    } else {
+        for (int i = 0; i < damage->count; i++) {
+            BtrcWaylandPixelRect r = damage->rects[i];
+            btrcWaylandDamageAdd(&areas, r.left < 0 ? 0 : r.left, r.top < 0 ? 0 : r.top,
+                                 r.right > width ? width : r.right, r.bottom > height ? height : r.bottom);
+        }
     }
-    if (!w->pixels) { return false; }
-    left = left < 0 ? 0 : left;
-    top = top < 0 ? 0 : top;
-    right = right > width ? width : right;
-    bottom = bottom > height ? height : bottom;
-    if (left >= right || top >= bottom) { return true; }
-    for (int y = top; y < bottom; y++) {
-        memcpy(w->pixels + (size_t)y * width + left, (const unsigned char *)pixels + (size_t)y * stride + (size_t)left * 4,
-               (size_t)(right - left) * 4);
+    if (!areas.count) { return true; }
+    for (int i = 0; i < areas.count; i++) {
+        BtrcWaylandPixelRect r = areas.rects[i];
+        for (int y = r.top; y < r.bottom; y++) {
+            memcpy(w->pixels + (size_t)y * width + r.left, (const unsigned char *)pixels + (size_t)y * stride + (size_t)r.left * 4,
+                   (size_t)(r.right - r.left) * 4);
+        }
+        btrcWaylandDamageAdd(&w->committed, r.left, r.top, r.right, r.bottom);
     }
-    int *area = w->paintAreas[++w->paintSerial % 4];
-    area[0] = left;
-    area[1] = top;
-    area[2] = right;
-    area[3] = bottom;
+    w->paintAreas[++w->paintSerial % 4] = areas;
     w->dirty = true;
     return redraw(w);
 }
@@ -1331,6 +1400,7 @@ int btrcWaylandWindowPixelWidth(const BtrcWaylandWindow *w) { return scaledPixel
 int btrcWaylandWindowPixelHeight(const BtrcWaylandWindow *w) { return scaledPixels(w, w ? w->height : 0); }
 uint32_t btrcWaylandWindowId(const BtrcWaylandWindow *w) { return w->id; }
 unsigned btrcWaylandWindowFrames(const BtrcWaylandWindow *w) { return w->frames; }
+uint32_t btrcWaylandWindowPresentedMs(const BtrcWaylandWindow *w) { return w->presentedMs; }
 void btrcWaylandWindowTextInput(BtrcWaylandWindow *w, bool active) {
     if (w->textInput == active) { return; }
     w->textInput = active;

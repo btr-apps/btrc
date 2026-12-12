@@ -1,8 +1,12 @@
-/* Budgets for the software scene's presents, in this thread's CPU time so a
- * busy host does not fail them: a whole window of rounded cards, and a
- * present after one card changed. A changed present repaints only that card,
- * a present with nothing changed paints nothing, and every damaged present
- * leaves exactly the frame a full repaint draws. */
+/* Budgets for the software scene's presents, in CPU time so a busy host does
+ * not fail them: a whole window of rounded cards, and a present after one
+ * card changed. A changed present repaints only that card, two changed cards
+ * far apart repaint only those two, a present with nothing changed paints
+ * nothing, and every damaged present leaves exactly the frame a full repaint
+ * draws. Then, on the compositor's display clock (120 Hz in the headless
+ * session), one card changes every frame for two seconds: no frame may be
+ * dropped and a frame may cost the whole process under 1 ms of CPU. An
+ * uncapped run changes and presents a card as fast as it can. */
 #define _POSIX_C_SOURCE 200809L
 #include "Platform.h"
 #include <assert.h>
@@ -17,25 +21,39 @@ enum { WIDTH = 1380, HEIGHT = 860, COLUMNS = 6, ROWS = 8, CARDS = COLUMNS * ROWS
  * repaints the whole window costs about as much as the full present. */
 static const double FULL_BUDGET_MS = 25.0;
 static const double CARD_BUDGET_MS = 1.0;
+/* Process CPU per displayed frame while one card changes every frame. */
+static const double FRAME_BUDGET_MS = 1.0;
+enum { ANIMATED_FRAMES = 240, UNCAPPED_FRAMES = 2000 };
 
 static unsigned paints;
+static BtrcWaylandDamage painted;
 static int paintedLeft, paintedTop, paintedRight, paintedBottom;
-bool __real_btrcWaylandWindowPaintArea(BtrcWaylandWindow *, const uint32_t *, int, int, size_t, int, int, int, int);
-bool __wrap_btrcWaylandWindowPaintArea(BtrcWaylandWindow *w, const uint32_t *pixels, int width, int height, size_t stride,
-                                       int left, int top, int right, int bottom) {
+static long long paintedArea;
+bool __real_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *, const uint32_t *, int, int, size_t, const BtrcWaylandDamage *);
+bool __wrap_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *w, const uint32_t *pixels, int width, int height, size_t stride,
+                                         const BtrcWaylandDamage *damage) {
     ++paints;
-    paintedLeft = left;
-    paintedTop = top;
-    paintedRight = right;
-    paintedBottom = bottom;
-    return __real_btrcWaylandWindowPaintArea(w, pixels, width, height, stride, left, top, right, bottom);
+    painted = *damage;
+    paintedArea = 0;
+    paintedLeft = paintedTop = paintedRight = paintedBottom = 0;
+    for (int i = 0; i < damage->count; i++) {
+        BtrcWaylandPixelRect r = damage->rects[i];
+        paintedArea += (long long)(r.right - r.left) * (r.bottom - r.top);
+        if (!i || r.left < paintedLeft) { paintedLeft = r.left; }
+        if (!i || r.top < paintedTop) { paintedTop = r.top; }
+        if (!i || r.right > paintedRight) { paintedRight = r.right; }
+        if (!i || r.bottom > paintedBottom) { paintedBottom = r.bottom; }
+    }
+    return __real_btrcWaylandWindowPaintDamage(w, pixels, width, height, stride, damage);
 }
 
-static double cpuMilliseconds(void) {
+static double clockMilliseconds(clockid_t clock) {
     struct timespec now;
-    assert(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) == 0);
+    assert(clock_gettime(clock, &now) == 0);
     return (double)now.tv_sec * 1e3 + (double)now.tv_nsec / 1e6;
 }
+
+static double cpuMilliseconds(void) { return clockMilliseconds(CLOCK_THREAD_CPUTIME_ID); }
 
 static int byTime(const void *a, const void *b) {
     double x = *(const double *)a, y = *(const double *)b;
@@ -142,6 +160,21 @@ int main(void) {
     }
     expectFullRepaint(w);
 
+    /* Two cards at opposite corners repaint two card-sized areas, not the
+     * window between them. */
+    double pair[SAMPLES];
+    for (int i = 0; i < SAMPLES; i++) {
+        btrcShimFillSet(cards[1], 70 + i, 90, 160, 255, 12);
+        btrcShimFillSet(cards[CARDS - 2], 70 + i, 160, 90, 255, 12);
+        unsigned previous = paints;
+        double start = cpuMilliseconds();
+        assert(btrcWaylandScenePresent(w));
+        pair[i] = cpuMilliseconds() - start;
+        assert(paints == previous + 1 && painted.count == 2);
+        assert(paintedArea <= 2 * (long long)((176 + 4) * scale + 2) * (long long)((92 + 4) * scale + 2));
+    }
+    expectFullRepaint(w);
+
     /* The same placements, background and controls paint nothing. */
     unsigned before = paints;
     place(w);
@@ -160,11 +193,67 @@ int main(void) {
     assert(paints == before + 2 && paintedTop == (height > 300 ? 300 : 0));
     expectFullRepaint(w);
 
-    double fullMs = median(full), cardMs = median(card);
-    printf("SCENE_PRESENT|%dx%d|full_ms=%.3f|card_ms=%.3f\n", width, height, fullMs, cardMs);
-    if (fullMs > FULL_BUDGET_MS * scale * scale || cardMs > CARD_BUDGET_MS * scale * scale) {
-        fprintf(stderr, "scene present over budget: full %.3f ms (budget %.1f), one card %.3f ms (budget %.1f)\n",
-                fullMs, FULL_BUDGET_MS * scale * scale, cardMs, CARD_BUDGET_MS * scale * scale);
+    double fullMs = median(full), cardMs = median(card), pairMs = median(pair);
+    printf("SCENE_PRESENT|%dx%d|full_ms=%.3f|card_ms=%.3f|two_cards_ms=%.3f\n", width, height, fullMs, cardMs, pairMs);
+    if (fullMs > FULL_BUDGET_MS * scale * scale || cardMs > CARD_BUDGET_MS * scale * scale ||
+        pairMs > 2 * CARD_BUDGET_MS * scale * scale) {
+        fprintf(stderr, "scene present over budget: full %.3f ms (budget %.1f), one card %.3f ms, two cards %.3f ms (budget %.1f a card)\n",
+                fullMs, FULL_BUDGET_MS * scale * scale, cardMs, pairMs, CARD_BUDGET_MS * scale * scale);
+        return 1;
+    }
+
+    /* On the display clock: change a card each frame and present it, as an
+     * application's render does. A presented frame more than one and a half
+     * refresh periods after the one before it means a frame was dropped. */
+    btrcShimWindowSetDisplayFrameActive(w, true);
+    int refresh = 0, displayFrames = 0, dropped = 0;
+    unsigned frames = btrcWaylandWindowFrames(w->native);
+    uint32_t lastPresented = 0;
+    bool seen = false;
+    double cpuStart = clockMilliseconds(CLOCK_PROCESS_CPUTIME_ID), wallStart = clockMilliseconds(CLOCK_MONOTONIC);
+    while (displayFrames < ANIMATED_FRAMES) {
+        assert(btrcShimWaitEvent(&event, 1000));
+        if (btrcWaylandWindowFrames(w->native) != frames) {
+            frames = btrcWaylandWindowFrames(w->native);
+            uint32_t presented = btrcWaylandWindowPresentedMs(w->native);
+            if (seen && refresh > 0) {
+                double period = 1e6 / refresh, gap = (double)(uint32_t)(presented - lastPresented);
+                if (gap > 1.5 * period) { dropped += (int)(gap / period + 0.5) - 1; }
+            }
+            lastPresented = presented;
+            seen = displayFrames > 0;
+        }
+        if (event.type != BTRC_SHIM_EVENT_DISPLAY_FRAME) { continue; }
+        refresh = event.frameRefreshRateMillihertz;
+        ++displayFrames;
+        btrcShimFillSet(cards[displayFrames % CARDS], (unsigned char)(displayFrames * 7), 90, 160, 255, 12);
+        assert(btrcWaylandScenePresent(w));
+    }
+    double frameMs = (clockMilliseconds(CLOCK_PROCESS_CPUTIME_ID) - cpuStart) / ANIMATED_FRAMES;
+    double seconds = (clockMilliseconds(CLOCK_MONOTONIC) - wallStart) / 1e3;
+    btrcShimWindowSetDisplayFrameActive(w, false);
+    printf("SCENE_DISPLAY|refresh_mhz=%d|frames=%d|seconds=%.3f|dropped=%d|cpu_ms_per_frame=%.3f\n",
+           refresh, ANIMATED_FRAMES, seconds, dropped, frameMs);
+    expectFullRepaint(w);
+
+    /* Uncapped: change and present back to back, taking whatever events
+     * are ready without waiting for the display. */
+    frames = btrcWaylandWindowFrames(w->native);
+    cpuStart = clockMilliseconds(CLOCK_PROCESS_CPUTIME_ID);
+    wallStart = clockMilliseconds(CLOCK_MONOTONIC);
+    for (int i = 0; i < UNCAPPED_FRAMES; i++) {
+        btrcShimFillSet(cards[i % CARDS], (unsigned char)i, 160, 90, 255, 12);
+        assert(btrcWaylandScenePresent(w));
+        while (btrcShimWaitEvent(&event, 0)) {}
+    }
+    double uncappedMs = (clockMilliseconds(CLOCK_PROCESS_CPUTIME_ID) - cpuStart) / UNCAPPED_FRAMES;
+    double uncappedSeconds = (clockMilliseconds(CLOCK_MONOTONIC) - wallStart) / 1e3;
+    printf("SCENE_UNCAPPED|presents=%d|presents_per_s=%.0f|committed=%u|cpu_ms_per_present=%.3f\n", UNCAPPED_FRAMES,
+           UNCAPPED_FRAMES / uncappedSeconds, btrcWaylandWindowFrames(w->native) - frames, uncappedMs);
+    expectFullRepaint(w);
+    if (refresh < 119000 || dropped || frameMs > FRAME_BUDGET_MS * scale * scale || uncappedMs > FRAME_BUDGET_MS * scale * scale) {
+        fprintf(stderr, "display run missed: %d mHz (want 120 Hz or faster), %d dropped, %.3f ms a frame, %.3f ms a present uncapped (budget %.1f)\n",
+                refresh, dropped, frameMs, uncappedMs, FRAME_BUDGET_MS * scale * scale);
         return 1;
     }
     free(background);

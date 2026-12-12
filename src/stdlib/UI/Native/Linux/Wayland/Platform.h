@@ -27,7 +27,7 @@ struct BtrcShimWindow {
     BtrcWaylandPlacements pending;
     bool placementFailed;
     bool sceneDirty;
-    /* A present repaints only the damaged area, in frame pixels, of the
+    /* A present repaints only the damaged areas, in frame pixels, of the
      * composed frame it keeps (premultiplied ARGB) over the straight-RGBA
      * layer its placements draw into. What a placement paints depends on
      * the window's focus, hover and press, so a present also damages the
@@ -38,7 +38,7 @@ struct BtrcShimWindow {
     double frameScale;
     bool frameDark;
     bool damageAll;
-    int damageLeft, damageTop, damageRight, damageBottom;
+    BtrcWaylandDamage damage;
     BtrcShimControl *paintedFocused, *paintedHovered, *paintedPressed;
     unsigned paintedPressKey;
     long long presentedAt;
