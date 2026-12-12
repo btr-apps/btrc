@@ -248,6 +248,19 @@ that project, an action's `history = N` checks the change in depth.
 `assert = "history"` with `count = N` checks the entire current depth,
 including edits made before the driver connected.
 
+Some project histories prepare a structural undo or redo on a worker.
+The first reply then carries `outcome: "pending"` and a `job` ID. The
+document stays at its original revision and position until the owner
+adopts the prepared change. While waiting, `history` reports `pendingJob`
+and disables undo and redo. Additional edits are rejected.
+
+Call the `history.status` query with the same `job` on the original
+dispatcher. Read `result.status` for `pending`, `done`, `cancelled`,
+`stale`, `rejected` or `failed`. Only `done` means the step moved.
+The query keeps the current job and the last 64 terminal results. A
+successful status query can describe a failed job. Both journal records
+carry the job ID. The synchronous journey runner requires `done`.
+
 With `undo_check`, after an action
 step that changed the digest, `undo` must restore the digest from before the
 step and `redo` the one after it. Undo-check entries are left out of the

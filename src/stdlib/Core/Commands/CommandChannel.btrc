@@ -177,6 +177,7 @@ class CommandChannel {
 			reply.set("delegated", history.get("delegated"));
 			reply.set("canUndo", history.get("canUndo"));
 			reply.set("canRedo", history.get("canRedo"));
+			if (history.has("pendingJob")) { reply.set("pendingJob", history.get("pendingJob")); }
 		}
 		return reply;
 	}

@@ -104,6 +104,7 @@ class CommandJournal implements ICommandObserver {
 		entry.set("source", JSONValue.makeString(CommandSources.name(event.source)));
 		entry.set("position", JSONValue.makeIntegral((double)event.outcome.position));
 		entry.set("outcome", JSONValue.makeString(event.outcome.status()));
+		if (!event.outcome.job.isEmpty()) { entry.set("job", JSONValue.makeString(event.outcome.job)); }
 		self._entries.push(entry);
 		string text = entry.stringify();
 		self.lines.push(text);
