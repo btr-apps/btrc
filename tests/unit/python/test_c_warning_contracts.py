@@ -1,5 +1,6 @@
 """Strict-C warning contracts for structured IR and archive emission."""
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +24,8 @@ from src.compiler.python.ir.nodes import (
 )
 from src.compiler.python.ir.optimization.optimizer import IROptimizer
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, HOST_C_COMPILERS, RUN_TIMEOUT
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_parameter_discards_run_after_function_dce_and_are_idempotent():
@@ -258,3 +261,50 @@ def test_desktop_open_dbus_helpers_are_warning_clean(tmp_path: Path, c_compiler:
             timeout=C_COMPILE_TIMEOUT,
         )
         assert build.returncode == 0, f"{level}: {build.stderr}"
+
+
+# SVM's VMNetwork.isValidMacAddress indexed a lowered string behind length
+# checks the C compiler cannot see. GCC 16, inlining the string helpers,
+# followed the empty-string path to a one-byte allocation and reported the
+# index as past it (-Warray-bounds) at -O2 and -O3, with either runtime.
+# GCC 16 runs here by its versioned name when the dev shell provides it.
+_INDEXED_LOWERED_STRING = REPO_ROOT / "tests/corpus/strings/IndexLoweredStringBehindLengthCheck.btrc"
+_INDEX_COMPILERS = tuple(dict.fromkeys(path for path in (*HOST_C_COMPILERS, shutil.which("gcc-16")) if path))
+
+
+@pytest.mark.skipif(not _INDEX_COMPILERS or sys.platform == "win32", reason="requires a hosted C11 compiler")
+@pytest.mark.parametrize("c_compiler", _INDEX_COMPILERS, ids=lambda path: Path(path).name)
+@pytest.mark.parametrize("runtime", ["default", "fast"])
+def test_indexing_a_lowered_string_is_warning_clean(tmp_path: Path, c_compiler: str, runtime: str):
+    source = _INDEXED_LOWERED_STRING.read_text(encoding="utf-8")
+    result = Compiler().compile(source, str(_INDEXED_LOWERED_STRING), CompilerOptions(use_cache=False))
+    assert result.successful, result.failure or result.diagnostics
+    generated = tmp_path / "IndexLowered.c"
+    generated.write_text(result.c_source)
+    defines = ["-DBTRC_SINGLE_THREADED=1", "-DBTRC_BATCH_FAST_RUNTIME=1"] if runtime == "fast" else []
+    for level in ("-O1", "-O2", "-O3"):
+        executable = tmp_path / f"index{level}"
+        build = subprocess.run(
+            [
+                c_compiler,
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                *defines,
+                level,
+                str(generated),
+                "-o",
+                str(executable),
+                "-lm",
+                "-lpthread",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=C_COMPILE_TIMEOUT,
+        )
+        assert build.returncode == 0, f"{level}: {build.stderr}"
+        ran = subprocess.run([str(executable)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
+        assert ran.returncode == 0, f"{level}: {ran.stderr}"
+        assert ran.stdout == "PASS: test_index_lowered_string_behind_length_check\n"
