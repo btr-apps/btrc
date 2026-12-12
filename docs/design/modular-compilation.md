@@ -173,9 +173,9 @@ exist before anything reads them. Writers: `syntax/InterfaceFile.btrc` and
   bytes do not change when only lines move. `source_file` is not stored.
 - The names section is varint records ordered by (kind, name bytes,
   ordinal), each pointing at its declaration's node and position offsets.
-- Records are varints, not the fixed-width records 4.2 plans, and positions
-  are the parser's line numbers, not file-relative yet. Both change when M2
-  adds the reader.
+- Version 1 uses varints and the parser's line numbers. The reader supports
+  this format while the fixed-width records and file-relative positions in
+  section 4.2 remain planned.
 - The module store holds text and rejects NUL bytes in both compilers, so
   M0 stores the file base64-encoded as an `interface-file-v1` record next to
   the group's validation interface. M2 moves it to a binary child of the
@@ -593,7 +593,7 @@ differs in any byte between units is not counted.
 `--emit-summaries DIR`, with `--module-units`, writes one summary file per
 group (`program.bts` for the program group, `unit-<slug>-<hash>.bts` for the
 others), from today's whole-program analysis. Both compilers write the same
-bytes; caching is off while it runs. Format: the interface file's container
+bytes. The format uses the interface file's container
 with magic `BTRS`, a string table, then per callable with an analyzed body,
 in label order:
 
@@ -605,14 +605,20 @@ in label order:
 - its raw-carrier parameters proven borrow-only (R1's fixed point), for
   reached, non-generic callables.
 
+Each property exports separate `Class.property.get` and
+`Class.property.set` rows for the accessors it provides. A managed
+auto-property has an ARC effect even though its accessors have no source body.
+Compound assignments, increments and decrements call both accessors. A
+plain assignment calls only the setter.
+
 **Checking mode.** With `BTRC_CHECK_SUMMARIES=1`, btrcpy recomputes each
 group's realtime and blocking verdicts, divergence and borrow proofs from the
 group's own bodies, answering every call into another group from that
 callee's summary, and prints each fact that differs from whole-program
-analysis. It also counts what summaries do not carry: edges into another
-group's property accessors, and borrow proofs that walk another group's body
-(generic callees). The files are byte-identical across compilers, so one
-checker covers both.
+analysis. It counts calls with missing exported effects and borrow proofs
+that still need another group's body (generic callees). Prototypes and
+native calls use their declarations. Both compilers share a summary format,
+so one checker covers both.
 
 **Moved out of M1:**
 
@@ -633,6 +639,40 @@ checker covers both.
 **Parity bug found:** btrcpy named a throw, try, delete, keep, release or
 collection literal in `@realtime` diagnostics by its AST class (`ThrowStmt`),
 btrcc in prose (`exception operation`). btrcpy now uses the prose.
+
+### 13.4 M2 cache admission
+
+A strict module build with `--emit-summaries DIR` can reuse a complete
+generation after resolving the inputs. The compiler keys this generation
+separately from ordinary builds. A hit restores the C, diagnostics and
+summary bytes and skips parsing, analysis and lowering. The summary output
+directory can change between runs.
+
+The `summary-generation-v1` receipt has one row per group, including the
+program group. In group name order, each row contains the SHA-256 digests
+of the output file name, BTRS summary and BTRI interface, each written as
+64 hex digits. Even a group with no declarations has an empty interface.
+The module store keys each file by kind, group and content digest, so two
+generations can share unchanged files. Both readers check section digests
+and bounds. The BTRI reader verifies the sorted index and decodes individual
+declarations by kind, name and ordinal on demand.
+
+Summary builds use a separate `group-interface-file-v1` record. Each line
+number is its one-based ordinal among the current group's resolved lines.
+When an imported file grows, the consumer's interface retains its content
+key. The inverse map uses the current resolution order, preserving the
+identity of two files in a cycle that both declare something on line one.
+The ordinary `interface-file-v1` records keep their merged line numbers.
+
+If a referenced file is missing or damaged, the compiler rebuilds. Admission
+is limited to 16,384 groups and 64 MiB of decoded files per generation.
+`--no-cache` bypasses reuse. `BTRC_CHECK_SUMMARIES=1` forces analysis for the
+checking pass.
+
+An edit still enters whole-program analysis. The compiler can reuse C units
+whose existing lowering keys match. Skipping analysis for unchanged groups
+requires the per-group records in section 7 and dependencies' position-free
+interface and summary hashes.
 
 ## 14. Decisions for the owner
 

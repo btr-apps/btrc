@@ -1,0 +1,56 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Data.JSON;
+import Library.Crypto.Hash.SHA256;
+import Library.System.FileSystem;
+
+import ../../../../src/compiler/btrc/generated/ast/Codec.btrc;
+import ../../../../src/compiler/btrc/syntax/AstBinary.btrc;
+import ../../../../src/compiler/btrc/syntax/InterfaceFile.btrc;
+import ../../../../src/compiler/btrc/syntax/SummaryFile.btrc;
+
+class ShiftedFixtureLines implements IAstLineMap {
+	public ShiftedFixtureLines() {}
+
+	public int line(int value) { return value + 20; }
+}
+
+void inspectInterface(string path, string queries) {
+	var index = InterfaceIndex(FileSystem.readBytes(path), ShiftedFixtureLines());
+	var keys = JSONValue.parse(queries);
+	for (int i = 0; i < keys.length; i++) {
+		var key = keys.at(i);
+		try {
+			var node = index.lookup(key.at(0).asInt(), key.at(1).asString(), key.at(2).asInt());
+			if (node == null) {
+				print("absent");
+			} else {
+				var writer = AstBinaryWriter();
+				AstBinaryCodec.encode(writer, node);
+				print(f"{SHA256.digestBytes(writer.stringTable())} {SHA256.digestBytes(writer.nodes)} {SHA256.digestBytes(writer.positions)}");
+			}
+		} catch (string error) {
+			print("invalid");
+		}
+	}
+}
+
+int main(Vector<string> args) {
+	if (args.length == 3 && args.get(0) == "--interface") {
+		try {
+			inspectInterface(args.get(1), args.get(2));
+		} catch (string error) {
+			print("invalid index");
+		}
+		return 0;
+	}
+	for path in args {
+		var data = FileSystem.readBytes(path);
+		try {
+			var rows = SummaryFile.read(data);
+			print(SHA256.digestBytes(SummaryFile.write(rows)));
+		} catch (string error) {
+			print("invalid");
+		}
+	}
+	return 0;
+}

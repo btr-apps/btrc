@@ -16,6 +16,7 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
 
 import ./AstBinary.btrc;
 import ./InterfaceFile.btrc;
@@ -49,7 +50,7 @@ class SummaryFile {
 	class Bytes write(Vector<CallableSummary> callables) {
 		Vector<CallableSummary> ordered = [];
 		for summary in callables { ordered.push(summary); }
-		ordered.sortBy((CallableSummary left, CallableSummary right) => strcmp(left.label, right.label) < 0);
+		ordered.sortBy((CallableSummary left, CallableSummary right) => Strings.compare(left.label, right.label) < 0);
 		AstBinaryWriter writer = AstBinaryWriter();
 		Bytes body = Bytes();
 		AstBinaryWriter.appendVarint(body, (unsigned long long)ordered.length);
@@ -68,5 +69,47 @@ class SummaryFile {
 		}
 		Vector<Bytes> sections = [writer.stringTable(), body];
 		return InterfaceFile.container("BTRS", SummaryFile.version(), sections);
+	}
+
+	/// Read one group's summary, rejecting malformed records before they can supply effects to another group.
+	class Vector<CallableSummary> read(Bytes data) {
+		var sections = InterfaceFile.sections(data, "BTRS", SummaryFile.version(), 2);
+		Bytes table = sections.get(0);
+		Bytes body = sections.get(1);
+		var reader = AstBinaryReader(table, 0, table.length, body, 0, body.length, Bytes(), 0, 0, true);
+		Vector<CallableSummary> result = [];
+		int count = reader.count();
+		string previous = "";
+		for (int index = 0; index < count; index++) {
+			string label = reader.str();
+			if (Strings.compare(previous, label) >= 0) { throw "summary file: unordered callable"; }
+			previous = label;
+			var summary = CallableSummary(label, reader.str());
+			summary.realtimeCategory = reader.str();
+			summary.realtimeOperation = reader.str();
+			int steps = reader.count();
+			for (int step = 0; step < steps; step++) { summary.realtimePath.push(reader.str()); }
+			unsigned long long flag = reader.varint();
+			if (flag > 1ULL) { throw "summary file: invalid divergence flag"; }
+			summary.diverges = flag == 1ULL;
+			summary.consumed = SummaryFile.indices(reader);
+			summary.borrowOnly = SummaryFile.indices(reader);
+			result.push(summary);
+		}
+		if (!reader.atEnd()) { throw "summary file: trailing callable bytes"; }
+		return result;
+	}
+
+	private class Vector<int> indices(AstBinaryReader reader) {
+		Vector<int> result = [];
+		int count = reader.count();
+		int previous = -1;
+		for (int index = 0; index < count; index++) {
+			unsigned long long value = reader.varint();
+			if (value > 2147483647ULL || (int)value <= previous) { throw "summary file: invalid parameter index"; }
+			previous = (int)value;
+			result.push(previous);
+		}
+		return result;
 	}
 }

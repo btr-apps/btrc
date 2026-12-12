@@ -6489,3 +6489,158 @@ int main() {
         "extern const BtrcGpuShaderDescriptor histogram__gpu;" in units[name]
         for name in importing
     )
+
+
+@pytest.mark.parametrize("frontend", ["python", "selfhost"])
+def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, frontend):
+    """A generation hit needs its exact interface and summary files, even after another build."""
+    import base64
+
+    from src.compiler.python.syntax.ast.binary_schema import CONSTRUCTORS
+    from src.compiler.python.syntax.ast.interface_file import InterfaceIndex
+    from src.compiler.python.syntax.ast.summary_file import SummaryFile
+
+    if frontend == "selfhost" and os.name == "nt":
+        pytest.skip("self-hosted artifact cache requires POSIX private directories")
+    command = (
+        [sys.executable, "-m", "src.compiler.python.main", "--profile"]
+        if frontend == "python"
+        else [str(request.getfixturevalue("immutable_btrcc"))]
+    )
+    root = tmp_path.resolve()
+    cache = root / "cache"
+    (root / "Main.btrc").write_text("import ./Worker.btrc;\nint main() { return work() - 7; }\n")
+    worker = root / "Worker.btrc"
+    worker.write_text("@blocking(io) int work() { return 7; }\n")
+    environment = {
+        **os.environ,
+        "BTRC_HOME": str(ROOT / "src"),
+        "BTRC_CACHE_DIR": str(cache),
+        "BTRC_TIMING": "1",
+        "PYTHONPATH": str(ROOT),
+    }
+    for key in ("BTRC_CHECK_SUMMARIES", "BTRC_VERIFY_VALIDATION_RECORDS"):
+        environment.pop(key, None)
+
+    def build(label, *, hit=False, summaries=True, use_cache=True, check=False):
+        directory = root / label
+        args = [*command, "--no-stdlib", "Main.btrc", "-o", "out.c"]
+        args += ["--emit-units", "out", "--module-units", "--jobs", "1"]
+        if summaries:
+            args += ["--emit-summaries", str(directory)]
+        if not use_cache:
+            args.append("--no-cache")
+        result = subprocess.run(
+            args,
+            cwd=root,
+            env={**environment, **({"BTRC_CHECK_SUMMARIES": "1"} if check else {})},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode == 0, result.stderr
+        assert ("artifact-hit=" in result.stderr) == hit, result.stderr
+        if check and frontend == "python":
+            assert "summary-check: gaps:" in result.stderr
+        files = {p.name: p.read_bytes() for p in directory.glob("*.bts")}
+        assert ("program.bts" in files) == summaries
+        return {p.name: p.read_bytes() for p in root.glob("out*.c")}, files
+
+    def records(kind):
+        return [
+            record.parent / "unit.c"
+            for record in cache.glob("modules-v1/*/record.txt")
+            if record.read_text().split("\n", 3)[-1] == kind
+        ]
+
+    ordinary, _ = build("ordinary", summaries=False)
+    cold = build("cold")
+    assert cold[0] == ordinary
+    assert build("warm", hit=True) == cold
+    assert build("checked", check=True) == cold
+    assert build("uncached", use_cache=False) == cold
+    for kind in ("summary-file-v5", "group-interface-file-v1", "summary-generation-v1"):
+        paths = records(kind)
+        assert paths
+        if kind == "group-interface-file-v1":
+            paths[0].unlink()
+        elif kind == "summary-file-v5":
+            # A valid module receipt for the wrong group's real summary must
+            # still miss. Repair the outer digest after substituting the file.
+            first = paths[0]
+            other = next(path for path in paths if path.read_bytes() != first.read_bytes())
+            record = first.with_name("record.txt")
+            old = hashlib.sha256(first.read_bytes()).hexdigest()
+            new = hashlib.sha256(other.read_bytes()).hexdigest()
+            assert old in record.read_text()
+            first.write_bytes(other.read_bytes())
+            record.write_text(record.read_text().replace(old, new))
+        else:
+            paths[0].write_bytes(b"damaged")
+        assert build(f"rebuild-{kind}") == cold
+        assert build(f"repaired-{kind}", hit=True) == cold
+
+    def category(result):
+        return next(
+            row.blocking for data in result[1].values() for row in SummaryFile.read(data) if row.label == "main"
+        )
+
+    keys = {kind: set(records(kind)) for kind in ("summary-file-v5", "group-interface-file-v1")}
+    worker.write_text("@blocking(io) int work() { return 8; }\n")
+    body = build("body")
+    assert body[0] != cold[0] and body[1] == cold[1]
+    assert all(set(records(kind)) == paths for kind, paths in keys.items())
+    assert build("body-clean", use_cache=False) == body
+    # A new declaration ahead of Main changes its merged line number. The
+    # unchanged consumer still has just one content-addressed interface.
+    worker.write_text("int other() { return 2; }\n@blocking(io) int work() { return 8; }\n")
+    build("insert")
+    tag = next(tag for name, tag, _ in CONSTRUCTORS if name == "FunctionDecl")
+    main_files = {
+        path
+        for path in records("group-interface-file-v1")
+        if InterfaceIndex(base64.b64decode(path.read_bytes(), validate=True)).lookup(tag, "main") is not None
+    }
+    assert len(main_files) == 1 and main_files <= keys["group-interface-file-v1"]
+    worker.write_text("@blocking(threadWait) int work() { return 8; }\n")
+    changed = build("edit")
+    assert category(cold) == "blocking_io"
+    assert category(changed) == "thread_wait"
+    assert build("edit-clean", use_cache=False) == changed
+    assert build("edit-warm", hit=True) == changed
+
+
+@pytest.mark.skipif(os.name == "nt", reason="self-hosted artifact cache requires POSIX private directories")
+def test_summary_generation_interchange_after_import_grows(tmp_path, immutable_btrcc):
+    """Both compilers must agree on every C unit, file payload and group receipt."""
+    workspace = _Workspace(tmp_path.resolve())
+    (workspace.modules / "Consumer.btrc").write_text("import ./Counter.btrc;\nint main() { return count() - 7; }\n")
+    counter = workspace.modules / "Counter.btrc"
+
+    def build(frontend, command):
+        output = workspace.root / frontend
+        destination = output / "summaries"
+        units = _cli_units(
+            [*command, "--no-stdlib", "--emit-summaries", str(destination)],
+            workspace,
+            "Consumer.btrc",
+            output,
+            1,
+        )
+        kinds = ("summary-generation-v1", "summary-file-v5", "group-interface-file-v1")
+        artifacts = {kind: [] for kind in kinds}
+        for record in (output / "cache").glob("modules-v1/*/record.txt"):
+            kind = record.read_text().split("\n", 3)[-1]
+            if kind in artifacts:
+                artifacts[kind].append(record.with_name("unit.c").read_bytes())
+        assert all(artifacts.values())
+        return (
+            units,
+            {p.name: p.read_bytes() for p in destination.glob("*.bts")},
+            {kind: sorted(files) for kind, files in artifacts.items()},
+        )
+
+    for insertion in ("", "int other() { return 2; }\n"):
+        counter.write_text(insertion + "int count() { return 7; }\n")
+        reference = build("python", [sys.executable, "-m", "src.compiler.python.main"])
+        assert build("btrcc", [str(immutable_btrcc)]) == reference

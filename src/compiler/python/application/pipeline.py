@@ -1151,6 +1151,7 @@ class CompilationPipeline:
         *,
         module_store: ModuleUnitStore | None = None,
         input_path: str | None = None,
+        summary_identity: str = "",
     ) -> CompilerResult:
         """Run a resolved source bundle through the requested terminal stage."""
 
@@ -1292,6 +1293,14 @@ class CompilationPipeline:
                 )
             except (CodegenError, IncludeResolutionError, StdlibArchiveError, RecursionError) as error:
                 return self._result(source, options, profile, failure=self.failure_for(error), **common)
+            summary_files = {}
+            if options.summaries_dir is not None:
+                groups = source.graph.compilation_groups(source.root_source_path)
+                summary_files = GroupSummaries.files(analyzed, groups)
+                if summary_identity and module_store is not None:
+                    GroupSummaries.publish(
+                        module_store, summary_identity, groups, summary_files, interfaces, input_path
+                    )
             return self._result(
                 source,
                 options,
@@ -1303,11 +1312,7 @@ class CompilationPipeline:
                 module_units_lowered=build.lowered,
                 module_units_reused=build.reused,
                 worker_profiles=build.worker_profiles,
-                summary_files=(
-                    GroupSummaries.files(analyzed, source.graph.compilation_groups(source.root_source_path))
-                    if options.summaries_dir is not None
-                    else {}
-                ),
+                summary_files=summary_files,
                 **common,
             )
 

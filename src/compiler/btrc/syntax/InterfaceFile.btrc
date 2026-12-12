@@ -14,6 +14,7 @@
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
 import Library.Crypto.Hash.SHA256;
 
 import ../generated/ast/Codec.btrc;
@@ -28,6 +29,7 @@ class InterfaceFileEntry {
 	public int nodeOffset;
 	public int nodeLength;
 	public int positionOffset;
+	public int positionEnd = 0;
 
 	public InterfaceFileEntry(int kind, string name, int ordinal, int nodeOffset, int nodeLength, int positionOffset) {
 		self.kind = kind;
@@ -41,7 +43,7 @@ class InterfaceFileEntry {
 	/// Whether this entry sorts before `other`: by kind, then name bytes, then ordinal.
 	public bool precedes(InterfaceFileEntry other) {
 		if (self.kind != other.kind) { return self.kind < other.kind; }
-		int order = strcmp(self.name, other.name);
+		int order = Strings.compare(self.name, other.name);
 		if (order != 0) { return order < 0; }
 		return self.ordinal < other.ordinal;
 	}
@@ -51,8 +53,8 @@ class InterfaceFile {
 	class int version() { return 1; }
 
 	/// The interface file of `declarations`, with bodies summarized by `summary`.
-	class Bytes write(Vector<Node> declarations, IAstInterfaceSummary summary) {
-		AstBinaryWriter writer = AstBinaryWriter(summary);
+	class Bytes write(Vector<Node> declarations, IAstInterfaceSummary summary, IAstLineMap? lines = null) {
+		AstBinaryWriter writer = AstBinaryWriter(summary, lines);
 		Vector<InterfaceFileEntry> entries = [];
 		Map<string, int> ordinals = {};
 		for declaration in declarations {
@@ -98,5 +100,119 @@ class InterfaceFile {
 		}
 		for section in sections { out.appendBytes(section); }
 		return out;
+	}
+
+	/// Verify the whole container before returning any section. Offsets are relative to the end of the table.
+	class Vector<Bytes> sections(Bytes data, string magic, int version, int count) {
+		if (data.length < magic.length || data.slice(0, magic.length) != Bytes.fromString(magic)) { throw "container: wrong magic"; }
+		Vector<int> at = [magic.length];
+		if (AstBinaryReader.readVarint(data, at, data.length) != (unsigned long long)version) { throw "container: unsupported version"; }
+		if (AstBinaryReader.readVarint(data, at, data.length) != (unsigned long long)count) { throw "container: wrong section count"; }
+		Vector<int> lengths = [];
+		Vector<string> digests = [];
+		int total = 0;
+		for (int index = 0; index < count; index++) {
+			unsigned long long number = AstBinaryReader.readVarint(data, at, data.length);
+			unsigned long long offset = AstBinaryReader.readVarint(data, at, data.length);
+			unsigned long long length = AstBinaryReader.readVarint(data, at, data.length);
+			if (number != (unsigned long long)(index + 1) || offset != (unsigned long long)total) { throw "container: sections out of order"; }
+			int start = at.get(0);
+			if (data.length - start < 64) { throw "container: truncated section table"; }
+			if (length > (unsigned long long)(data.length - total)) { throw "container: wrong payload length"; }
+			total += (int)length;
+			lengths.push((int)length);
+			digests.push(data.slice(start, start + 64).toString());
+			at.set(0, start + 64);
+		}
+		int cursor = at.get(0);
+		if (total != data.length - cursor) { throw "container: wrong payload length"; }
+		Vector<Bytes> result = [];
+		for (int index = 0; index < count; index++) {
+			int end = cursor + lengths.get(index);
+			Bytes section = data.slice(cursor, end);
+			if (SHA256.digestBytes(section) != digests.get(index)) { throw "container: section digest mismatch"; }
+			result.push(section);
+			cursor = end;
+		}
+		return result;
+	}
+}
+
+/// One import group's sorted name index. Each lookup decodes just the requested declaration.
+class InterfaceIndex {
+	private AstBinaryReader reader;
+	private Bytes nodes;
+	private Bytes positions;
+	private Vector<InterfaceFileEntry> entries = [];
+
+	public InterfaceIndex(Bytes data, IAstLineMap? lines = null) {
+		var sections = InterfaceFile.sections(data, "BTRI", InterfaceFile.version(), 4);
+		Bytes table = sections.get(0);
+		Bytes names = sections.get(1);
+		self.nodes = sections.get(2);
+		self.positions = sections.get(3);
+		self.reader = AstBinaryReader(table, 0, table.length, names, 0, names.length, Bytes(), 0, 0, true);
+		self.reader.lines = lines;
+		int count = self.reader.count();
+		Vector<InterfaceFileEntry> stream = [];
+		for (int index = 0; index < count; index++) {
+			int kind = self.integer();
+			string name = self.reader.str();
+			int ordinal = self.integer();
+			int offset = self.integer();
+			int length = self.integer();
+			int position = self.integer();
+			if (kind == 0 || kind >= AstBinaryCodec.elidedTag()) { throw "interface file: invalid kind"; }
+			var entry = InterfaceFileEntry(kind, name, ordinal, offset, length, position);
+			int expected = 0;
+			if (index > 0) {
+				var previous = self.entries.get(index - 1);
+				if (!previous.precedes(entry)) { throw "interface file: unordered entry"; }
+				if (previous.kind == kind && previous.name == name) { expected = previous.ordinal + 1; }
+			}
+			if (ordinal != expected) { throw "interface file: invalid ordinal"; }
+			self.entries.push(entry);
+			stream.push(entry);
+		}
+		if (!self.reader.atEnd()) { throw "interface file: trailing index bytes"; }
+		/* Names are sorted by key. Node and position streams follow source order. */
+		stream.sortBy((InterfaceFileEntry left, InterfaceFileEntry right) => left.nodeOffset > right.nodeOffset);
+		int offset = self.nodes.length;
+		int position = self.positions.length;
+		for entry in stream {
+			if (entry.nodeLength == 0 || entry.nodeLength != offset - entry.nodeOffset || entry.positionOffset > position) {
+				throw "interface file: invalid entry bounds";
+			}
+			entry.positionEnd = position;
+			offset = entry.nodeOffset;
+			position = entry.positionOffset;
+		}
+		if (offset != 0 || position != 0) { throw "interface file: unindexed bytes"; }
+	}
+
+	private int integer() {
+		unsigned long long value = self.reader.varint();
+		if (value > 2147483647ULL) { throw "interface file: index value out of range"; }
+		return (int)value;
+	}
+
+	/// A fresh declaration, or null if the group has no such key.
+	public Node? lookup(int kind, string name, int ordinal = 0) {
+		var key = InterfaceFileEntry(kind, name, ordinal, 0, 0, 0);
+		int low = 0;
+		int high = self.entries.length;
+		while (low < high) {
+			int middle = low + (high - low) / 2;
+			if (self.entries.get(middle).precedes(key)) { low = middle + 1; }
+			else { high = middle; }
+		}
+		if (low == self.entries.length || key.precedes(self.entries.get(low))) { return null; }
+		var entry = self.entries.get(low);
+		self.reader.select(self.nodes, entry.nodeOffset, entry.nodeOffset + entry.nodeLength, self.positions, entry.positionOffset, entry.positionEnd);
+		Node? node = AstBinaryCodec.decode(self.reader);
+		if (node == null || !self.reader.atEnd(true) || (int)node.kind != kind || AstBinaryCodec.declarationName(node) != name) {
+			throw "interface file: declaration disagrees with index";
+		}
+		return node;
 	}
 }

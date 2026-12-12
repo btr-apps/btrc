@@ -7,6 +7,7 @@ import Library.System.Platform;
 import Library.System.Process;
 
 import ./ir/gpu/Shaders.btrc;
+import ./pipeline/GroupSummaries.btrc;
 import ./pipeline/Stage.btrc;
 import ./frontend/Timing.btrc;
 
@@ -57,6 +58,12 @@ class Compiler {
 		BtrccPhaseTimer.mark("h-resolve");
 		if (input.nativeIdentity.isEmpty()) { return self.pipeline.compileResolved(input, options); }
 		string identity = self.artifactIdentity(source, input, options);
+		string summaryIdentity = "";
+		if (!options.summariesDir.isEmpty()) {
+			if (!options.strictImports || getenv("BTRC_CHECK_SUMMARIES") != null) { return self.pipeline.compileResolved(input, options); }
+			identity = BtrccFastDigest.digest("summary-generation-v1:" + identity);
+			summaryIdentity = BtrccFastDigest.digest("summary-files-v1:" + identity);
+		}
 		BtrccPhaseTimer.mark("h-identity");
 		/* Verifying validation records needs a real compile, so it never takes
 		 * a stored generation. */
@@ -65,6 +72,11 @@ class Compiler {
 		if (cached != null && cached.success) {
 			var restored = input.packages.linkPlan.withCachedArtifacts(cached.linkPlan, cached.units.length, options.unitsPrefix, cached.units, cached.unitDigests);
 			/* A no-op build reuses every unit of the stored generation. */
+			if (restored != null && !summaryIdentity.isEmpty()) {
+				var files = GroupSummaries.restore(cache, summaryIdentity, input.source);
+				if (files == null) { return self.compileAndStore(input, options, cache, identity, summaryIdentity); }
+				cached.summaryFiles = files;
+			}
 			if (restored != null) {
 				cached.inputPaths = input.inputPaths;
 				cached.unitPaths = restored.emittedUnits;
@@ -73,7 +85,11 @@ class Compiler {
 				return cached;
 			}
 		}
-		var result = self.pipeline.compileResolved(input, options);
+		return self.compileAndStore(input, options, cache, identity, summaryIdentity);
+	}
+
+	private BtrccCompilationResult compileAndStore(BtrccResolvedCompilation input, BtrccOptions options, IBtrccArtifactCache cache, string identity, string summaryIdentity) {
+		var result = self.pipeline.compileResolved(input, options, summaryIdentity);
 		if (result.success) { cache.store(identity, result); }
 		return result;
 	}

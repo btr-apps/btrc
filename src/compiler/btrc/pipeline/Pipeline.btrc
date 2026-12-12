@@ -1066,7 +1066,7 @@ class CompilerPipeline {
 	}
 
 	/// Runs parsing, analysis, lowering, optimization, and emission on a resolved compilation.
-	public BtrccCompilationResult compileResolved(BtrccResolvedCompilation input, BtrccOptions options) {
+	public BtrccCompilationResult compileResolved(BtrccResolvedCompilation input, BtrccOptions options, string summaryIdentity = "") {
 		var resolved = input.source;
 		FeNativeDeclarationImporter? natives = self.pendingNatives;
 		if (natives != null) {
@@ -1166,7 +1166,8 @@ class CompilerPipeline {
 		if (moduleUnitsActive && resolved.strictImports) {
 			interfaces = ModuleUnitInterfaces(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label());
 		}
-		if (moduleUnitsActive && options.useCache && store != null && resolved.strictImports) {
+		/* A summary miss needs fresh proof tables for every reachable body. */
+		if (moduleUnitsActive && options.useCache && store != null && resolved.strictImports && options.summariesDir.isEmpty()) {
 			records = ValidationRecords(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label(), interfaces);
 			analyzer.configureValidationRecords(records);
 			BtrccPhaseTimer.mark("a-records");
@@ -1275,7 +1276,12 @@ class CompilerPipeline {
 			moduleResult.inputPaths = input.inputPaths;
 			moduleResult.moduleUnitsLowered = build.lowered;
 			moduleResult.moduleUnitsReused = build.reused;
-			if (!options.summariesDir.isEmpty()) { moduleResult.summaryFiles = GroupSummaries.files(program, analyzed, resolved); }
+			if (!options.summariesDir.isEmpty()) {
+				moduleResult.summaryFiles = GroupSummaries.files(program, analyzed, resolved);
+				if (!summaryIdentity.isEmpty() && store != null && interfaces != null) {
+					GroupSummaries.publish(store, summaryIdentity, resolved, moduleResult.summaryFiles, interfaces);
+				}
+			}
 			return moduleResult;
 		}
 

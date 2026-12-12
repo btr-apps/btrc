@@ -366,8 +366,7 @@ class CompilerCommand:
             warn_nullable=args.warn_nullable,
             verify_opt=args.verify_opt,
             use_ast_cache=not args.no_cache and not args.debug,
-            # Summaries come from this compile's own analysis, never a cache.
-            use_cache=not args.no_cache and args.emit_summaries is None,
+            use_cache=not args.no_cache,
             map_stdlib_positions=True,
             debug=args.debug,
             freestanding=args.freestanding,

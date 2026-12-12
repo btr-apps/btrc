@@ -34,7 +34,18 @@ void nap() { Timer.sleepMillis(1); }
 
 void fail() { throw "stopped"; }
 
-class Item { public int value; }
+class Item {
+    public int value;
+    public string name { get; set; }
+    public int amount {
+        get { nap(); return self.value; }
+        set { Disk.load("count"); self.value = value; }
+    }
+    public int ticks {
+        get { return self.value; }
+        set { nap(); self.value = value; }
+    }
+}
 
 void discard(int count, Item first, Item second) {
     release second;
@@ -67,6 +78,16 @@ string loadTwice(string path) { return Disk.load(path) + Disk.load(path); }
 
 int twice(int value) { return Disk.next(Disk.next(value)); }
 
+int readAmount(Item item) { return item.amount; }
+
+void writeAmount(Item item) { item.amount = 1; }
+
+void increaseAmount(Item item) { item.amount += 1; }
+
+void incrementTicks(Item item) { item.ticks++; }
+
+void decrementTicks(Item item) { --item.ticks; }
+
 class Napper {
     public Napper() {}
     public void rest() { nap(); }
@@ -78,7 +99,9 @@ import ./Uses.btrc;
 
 int main() {
     Napper n = Napper();
-    return twice(1) == 3 ? 0 : 1;
+    List<int> values = new List<int>();
+    values.pushBack(twice(1));
+    return values.popBack() == 3 ? 0 : 1;
 }
 """,
 }
@@ -180,11 +203,48 @@ def test_reference_summaries_hold_each_callables_facts(tmp_path, request):
     assert callables["checked"].borrow_only == (0,)
     # `self` in a generic class has the class's type, so its managed field is seen first.
     assert callables["Holder.has"].realtime_operation == "managed field 'item'"
+    assert callables["List.popBack"].realtime_operation == "managed field 'head'"
+    # A property exports each accessor's own effects, including implicit ARC in auto accessors.
+    assert callables["Item.name.get"].realtime_operation == "managed property getter"
+    assert callables["Item.name.set"].realtime_operation == "managed property setter"
+    assert callables["Item.amount.get"].realtime_path == ("nap", "Timer.sleepMillis")
+    assert callables["Item.amount.get"].blocking == callables["readAmount"].blocking == "thread_wait"
+    assert callables["Item.amount.set"].blocking == callables["writeAmount"].blocking == "blocking_io"
+    assert callables["increaseAmount"].blocking == "thread_wait"  # The getter runs before the setter.
+    assert callables["Item.ticks.get"].blocking == ""
+    assert callables["Item.ticks.set"].blocking == "thread_wait"
+    assert callables["incrementTicks"].blocking == callables["decrementTicks"].blocking == "thread_wait"
     by_file = {name: {summary.label for summary in SummaryFile.read(data)} for name, data in files.items()}
     disk = next(name for name, labels in by_file.items() if "Disk.load" in labels)
-    assert by_file[disk] == {"Disk.load", "Disk.next", "nap", "fail", "discard", "checked", "Holder.has", "peek"}
+    assert by_file[disk] == {
+        "Disk.load",
+        "Disk.next",
+        "nap",
+        "fail",
+        "discard",
+        "checked",
+        "Holder.has",
+        "peek",
+        "Item.name.get",
+        "Item.name.set",
+        "Item.amount.get",
+        "Item.amount.set",
+        "Item.ticks.get",
+        "Item.ticks.set",
+    }
     uses = next(name for name, labels in by_file.items() if "loadTwice" in labels)
-    assert by_file[uses] == {"loadTwice", "twice", "Napper.Napper", "Napper.rest", "Napper.stop"}
+    assert by_file[uses] == {
+        "loadTwice",
+        "twice",
+        "readAmount",
+        "writeAmount",
+        "increaseAmount",
+        "incrementTicks",
+        "decrementTicks",
+        "Napper.Napper",
+        "Napper.rest",
+        "Napper.stop",
+    }
 
 
 @pytest.mark.usefixtures("immutable_btrcc")
@@ -208,6 +268,18 @@ def test_summaries_need_module_units(tmp_path, request, compiler):
     assert "--emit-summaries requires --module-units" in completed.stderr
 
 
+@pytest.mark.parametrize("method,accessor", [("increaseAmount", "amount.get"), ("incrementTicks", "ticks.set")])
+def test_ui_rejects_blocking_property_updates(tmp_path, request, monkeypatch, method, accessor):
+    # Exercise the ordinary worklist too. The --emit-summaries mode checks every callable.
+    source = SOURCES["Uses.btrc"].replace(f"void {method}(", f"@ui void {method}(")
+    monkeypatch.setitem(SOURCES, "Uses.btrc", source)
+    for compiler in ("python", "btrcc"):
+        result = _run(compiler, request, tmp_path)
+        assert result.returncode != 0
+        assert f"@ui callable '{method}' reaches forbidden thread_wait" in result.stderr, result.stderr
+        assert f"via {method} -> Item.{accessor} -> nap -> Timer.sleepMillis" in result.stderr, result.stderr
+
+
 def test_reference_summaries_compose_to_whole_program_answers(tmp_path, request):
     """Each group's facts, recomputed from its own bodies and the other groups' summaries, match."""
     output = tmp_path / "python" / "out"
@@ -227,6 +299,6 @@ def test_reference_summaries_compose_to_whole_program_answers(tmp_path, request)
     assert completed.returncode == 0, completed.stderr
     lines = [line for line in completed.stderr.splitlines() if line.startswith("summary-check: ")]
     assert lines == [
-        "summary-check: gaps: realtime edges into other groups' property accessors 0, blocking 0; "
+        "summary-check: gaps: calls missing exported effects: realtime 0, blocking 0; "
         "borrow proofs into other groups' bodies 0"
     ]

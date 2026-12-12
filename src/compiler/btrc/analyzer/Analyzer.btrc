@@ -152,7 +152,7 @@ class SemanticAnalyzer {
 			ranParallelChecks = checkRunner.runChecks(4 + mcSlices, checkTask);
 		}
 		if (!ranParallelChecks) {
-			uiEffects.validate(self.reportUiEscapes, self.warnUnmarkedBlocking, self.errorUnmarkedBlocking, self.exportedPackageFiles, self.collectBlockingEffects, self.externalBlockingEffects);
+			uiEffects.validate(self.reportUiEscapes, self.warnUnmarkedBlocking, self.errorUnmarkedBlocking, self.exportedPackageFiles, self.collectBlockingEffects, self.externalBlockingEffects, self.summarize);
 			verifiability.validate();
 		}
 		validator.validateCompletedGeneratedSymbols();

@@ -215,6 +215,7 @@ class SemanticAnalyzer:
             error_unmarked_blocking=error_unmarked_blocking,
             exported_package_files=exported_package_files,
             collect_blocking_effects=collect_blocking_effects or summarize,
+            summarize=summarize,
             external_blocking_effects=external_blocking_effects,
         )
         self.verifiability.analyze(program)
@@ -222,10 +223,11 @@ class SemanticAnalyzer:
         self.generated_symbols.validate_program_symbols(program)
         self.ownership.settle_raw_borrow_obligations()
         borrow_only = self.ownership.summary_borrow_only(program, state.unreached_stdlib_bodies) if summarize else {}
+        realtime_witnesses = self.realtime.summary_witnesses() if summarize else {}
         summary_check: list[str] = []
         if summarize and summary_group_of is not None:
-            realtime_lines, realtime_gaps = self.realtime.summary_check(summary_group_of)
-            blocking_lines, blocking_gaps = self.ui_effects.summary_check(summary_group_of)
+            realtime_lines, realtime_gaps = self.realtime.summary_check(summary_group_of, realtime_witnesses)
+            blocking_lines, blocking_gaps = self.ui_effects.summary_check(summary_group_of, inferred_blocking_effects)
             borrow_lines, borrow_walks = self.ownership.summary_check_borrows(
                 program, state.unreached_stdlib_bodies, summary_group_of, borrow_only
             )
@@ -234,7 +236,7 @@ class SemanticAnalyzer:
                 *blocking_lines,
                 *self.flow.summary_check(summary_group_of),
                 *borrow_lines,
-                f"gaps: realtime edges into other groups' property accessors {realtime_gaps}, "
+                f"gaps: calls missing exported effects: realtime {realtime_gaps}, "
                 f"blocking {blocking_gaps}; borrow proofs into other groups' bodies {borrow_walks}",
             ]
         gpu_program = self.gpu.analyze_program(program)
@@ -294,7 +296,7 @@ class SemanticAnalyzer:
             realtime_safe_callables=realtime_safe_callables,
             realtime_bounded_loop_ids=set(state.realtime_bounded_loop_ids),
             inferred_blocking_effects=inferred_blocking_effects,
-            realtime_witnesses=self.realtime.summary_witnesses() if summarize else {},
+            realtime_witnesses=realtime_witnesses,
             nonreturning_callable_ids=self.flow.nonreturning_callable_ids(),
             borrow_only_parameters=borrow_only,
             summary_check=tuple(summary_check),

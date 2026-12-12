@@ -143,26 +143,48 @@ class AstBinaryWriter:
 class AstBinaryReader:
     """Read one binary AST stream written by either compiler."""
 
-    def __init__(self, table: bytes, nodes: bytes, positions: bytes) -> None:
+    def __init__(
+        self,
+        table: bytes,
+        nodes: bytes,
+        positions: bytes,
+        *,
+        strict_text: bool = False,
+        line_map: Callable[[int], int] | None = None,
+    ) -> None:
+        self._line_map = line_map
+        self.select(nodes, positions)
+        view = memoryview(table)
+        at = [0]
+        count = self.read_varint(view, at)
+        if count > len(view) - at[0]:
+            raise ValueError("binary AST: string count exceeds the table")
+        strings = []
+        for _ in range(count):
+            length = self.read_varint(view, at)
+            start = at[0]
+            if start + length > len(view):
+                raise ValueError("binary AST: string table overruns its section")
+            raw = bytes(view[start : start + length])
+            value = raw.decode("utf-8", errors="strict" if strict_text else "surrogatepass")
+            if strict_text and "\0" in value:
+                raise ValueError("binary AST: invalid text")
+            strings.append(value)
+            at[0] = start + length
+        if at[0] != len(view):
+            raise ValueError("binary AST: trailing string table bytes")
+        self._strings = strings
+
+    def select(self, nodes: bytes | memoryview, positions: bytes | memoryview) -> None:
+        """Select another entry that uses the same string table."""
         self._nodes = memoryview(nodes)
         self._offset = 0
         self._positions = memoryview(positions)
         self._position_offset = 0
-        view = memoryview(table)
-        at = [0]
-        count = self._read(view, at)
-        strings = []
-        for _ in range(count):
-            length = self._read(view, at)
-            start = at[0]
-            if start + length > len(view):
-                raise ValueError("binary AST: string table overruns its section")
-            strings.append(bytes(view[start : start + length]).decode("utf-8", errors="surrogatepass"))
-            at[0] = start + length
-        self._strings = strings
 
     @staticmethod
-    def _read(view: memoryview, at: list[int]) -> int:
+    def read_varint(view: memoryview, at: list[int]) -> int:
+        """Read exactly one canonical unsigned 64-bit LEB128 value."""
         value = 0
         shift = 0
         cursor = at[0]
@@ -171,6 +193,8 @@ class AstBinaryReader:
                 raise ValueError("binary AST: truncated varint")
             byte = view[cursor]
             cursor += 1
+            if (shift == 63 and byte > 1) or (shift > 0 and byte == 0):
+                raise ValueError("binary AST: invalid varint")
             value |= (byte & 0x7F) << shift
             if not byte & 0x80:
                 break
@@ -178,9 +202,9 @@ class AstBinaryReader:
         at[0] = cursor
         return value
 
-    def _varint(self) -> int:
+    def varint(self) -> int:
         at = [self._offset]
-        value = self._read(self._nodes, at)
+        value = self.read_varint(self._nodes, at)
         self._offset = at[0]
         return value
 
@@ -190,19 +214,21 @@ class AstBinaryReader:
 
     def _position(self) -> int:
         at = [self._position_offset]
-        value = self._read(self._positions, at)
+        value = self.read_varint(self._positions, at)
+        if value > 0xFFFFFFFF:
+            raise ValueError("binary AST: position out of range")
         self._position_offset = at[0]
         return self._unzigzag(value)
 
-    def at_end(self) -> bool:
-        return self._offset == len(self._nodes)
+    def at_end(self, *, positions: bool = False) -> bool:
+        return self._offset == len(self._nodes) and (not positions or self._position_offset == len(self._positions))
 
     def decode(self) -> Any:
-        tag = self._varint()
+        tag = self.varint()
         if tag == 0:
             return None
         if tag == ELIDED_TAG:
-            self._string()
+            self.string()
             return generated_ast.Block(statements=[])
         entry = _BY_TAG.get(tag)
         if entry is None:
@@ -211,7 +237,7 @@ class AstBinaryReader:
         values: dict[str, Any] = {}
         bools = _BOOLS[node_type.__name__]
         if bools:
-            flags = self._varint()
+            flags = self.varint()
             for index, field in enumerate(bools):
                 values[field] = bool(flags & (1 << index))
         for field, kind in fields:
@@ -222,38 +248,41 @@ class AstBinaryReader:
             elif kind == "node":
                 values[field] = self.decode()
             elif kind == "nodelist":
-                values[field] = [self.decode() for _ in range(self._count())]
+                values[field] = [self.decode() for _ in range(self.count())]
             elif kind == "str":
-                values[field] = self._string()
+                values[field] = self.string()
             elif kind == "optstr":
-                index = self._varint()
+                index = self.varint()
                 values[field] = None if index == 0 else self._string_at(index - 1)
             elif kind == "strlist":
-                values[field] = [self._string() for _ in range(self._count())]
+                values[field] = [self.string() for _ in range(self.count())]
             elif kind == "int":
-                values[field] = self._unzigzag(self._varint())
+                values[field] = self._unzigzag(self.varint())
             elif kind == "derived-int":
                 raw = values["raw"]
-                values[field] = LiteralDecoder.parse_integer_value(raw) if raw else self._unzigzag(self._varint())
+                values[field] = LiteralDecoder.parse_integer_value(raw) if raw else self._unzigzag(self.varint())
             elif kind == "float":
                 if self._offset + 8 > len(self._nodes):
                     raise ValueError("binary AST: truncated float")
                 values[field] = struct.unpack_from("<d", self._nodes, self._offset)[0]
                 self._offset += 8
             elif kind in ("line", "column"):
-                values[field] = self._position()
+                value = self._position()
+                if kind == "line" and value > 0 and self._line_map is not None:
+                    value = self._line_map(value)
+                values[field] = value
             else:
                 raise ValueError(f"binary AST: unknown field kind {kind}")
         return node_type(**values)
 
-    def _count(self) -> int:
-        value = self._varint()
+    def count(self) -> int:
+        value = self.varint()
         if value > len(self._nodes) - self._offset:
             raise ValueError("binary AST: count exceeds the stream")
         return value
 
-    def _string(self) -> str:
-        return self._string_at(self._varint())
+    def string(self) -> str:
+        return self._string_at(self.varint())
 
     def _string_at(self, index: int) -> str:
         if index >= len(self._strings):

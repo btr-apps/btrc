@@ -791,6 +791,33 @@ class ForkedModuleUnitWorkers:
         self._workers = []
 
 
+class GroupLineNumbers:
+    """Map merged lines to and from one-based line ordinals within each import group."""
+
+    def __init__(self, source: ResolvedSource, groups: CompilationGroups):
+        self._relative = [0]
+        self._merged: dict[str, list[int]] = {}
+        for number, (path, _line) in enumerate(source.source_positions, 1):
+            lines = self._merged.setdefault(groups.group_of(path), [])
+            lines.append(number)
+            self._relative.append(len(lines))
+
+    def relative(self, line: int) -> int:
+        if not 0 < line < len(self._relative):
+            raise ValueError("interface file: line outside resolved source")
+        return self._relative[line]
+
+    def merged(self, group: str) -> Callable[[int], int]:
+        lines = self._merged.get(group, ())
+
+        def resolve(ordinal: int) -> int:
+            if not 0 < ordinal <= len(lines):
+                raise ValueError("interface file: line outside group")
+            return lines[ordinal - 1]
+
+        return resolve
+
+
 class ProgramInterface:
     """Digest the declaration-level facts every group's lowering may read.
 
@@ -801,6 +828,8 @@ class ProgramInterface:
     """
 
     HEADER = "btrc-module-interface-v1\n"
+    MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+    MAX_SNAPSHOT_GROUPS = 16384
 
     def header(self, declarations: Iterable[object]) -> str:
         renderer = AstCanonicalRenderer.interface_renderer(self.callable_body)
@@ -906,6 +935,30 @@ class ProgramInterface:
         digest = payload[1]
         return digest if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest) else None
 
+    @classmethod
+    def store_binary(cls, store: ModuleUnitStore, kind: str, group: str, data: bytes, input_path: str | None) -> str:
+        """Store an immutable group file shared by generations with identical contents."""
+        digest = hashlib.sha256(data).hexdigest()
+        key = cls.cache_key(kind, group, digest)
+        text = base64.b64encode(data).decode("ascii")
+        if store.load_module_unit(key, input_path) != (kind, text):
+            store.store_module_unit(key, kind, text, input_path)
+        return digest
+
+    @classmethod
+    def load_binary(
+        cls, store: ModuleUnitStore, kind: str, group: str, digest: str, remaining: int, input_path: str | None
+    ) -> bytes:
+        payload = store.load_module_unit(cls.cache_key(kind, group, digest), input_path)
+        if payload is None or payload[0] != kind or len(payload[1]) > 4 * ((remaining + 2) // 3):
+            raise ValueError("missing or oversized group file")
+        data = base64.b64decode(payload[1], validate=True)
+        if len(data) > remaining or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("invalid group file")
+        if base64.b64encode(data).decode("ascii") != payload[1]:
+            raise ValueError("noncanonical group file")
+        return data
+
     def capture(
         self,
         declarations: Iterable[object],
@@ -927,9 +980,17 @@ class ProgramInterface:
             ).hexdigest()
         context = self.context(options, source.native_plan.target.label)
         keys = {group: self.cache_key(context, group, digest) for group, digest in sources.items()}
+        self.interface_hashes: dict[str, str] = {}
+        self.remaining = self.MAX_SNAPSHOT_BYTES
+        capture_files = options.summaries_dir is not None and options.use_cache
+        numbers = GroupLineNumbers(source, groups) if capture_files else None
         cached = {}
         headers = {}
         for group, key in keys.items():
+            # The validation header excludes positions. A summary generation
+            # needs this parse's positions even if that header would match.
+            if capture_files:
+                continue
             payload = store.load_module_unit(key, input_path)
             if payload is not None and payload[0] == "validation-interface-v3":
                 digest = self.header_digest(payload[1])
@@ -991,9 +1052,22 @@ class ProgramInterface:
             assert digest is not None
             cached[group] = digest
             headers[group] = header
+            if numbers is not None:
+                try:
+                    interface = InterfaceFile.write(items, self.callable_body, line_map=numbers.relative)
+                except ValueError:
+                    # A declaration without a resolved source position cannot be reused.
+                    self.remaining = -1
+                    continue
+                if len(interface) > self.remaining or len(self.interface_hashes) >= self.MAX_SNAPSHOT_GROUPS:
+                    self.remaining = -1
+                    continue
+                self.remaining -= len(interface)
+                self.interface_hashes[group] = self.store_binary(
+                    store, "group-interface-file-v1", group, interface, input_path
+                )
+                continue
             store.store_module_unit(keys[group], "validation-interface-v3", header, input_path)
-            # Stage M0 writes the group's interface file; nothing reads it yet. The
-            # module store holds text, so the bytes are stored as base64.
             interface = InterfaceFile.write(items, self.callable_body)
             store.store_module_unit(
                 self.cache_key(context, "bti:" + group, sources[group]),
