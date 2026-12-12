@@ -322,7 +322,7 @@ jobs:
 
       - name: Prove dynamic native realpath compatibility
         run: |
-          zig cc -target "$ZIG_TARGET" -std=c11 -Wall -Wextra -Werror -pedantic -I src/runtime/windows-posix -include "$WIN_COMPAT_HEADER" tests/native/win_compat_main.c tests/native/win_compat_helper.c tests/native/win_compat_windows_header.c -o dist/win_compat.exe
+          python -m tests.native.win_compat.build dist/win_compat.exe
           ./dist/win_compat.exe
           zig cc -target "$ZIG_TARGET" -std=c11 -Wall -Wextra -Werror -pedantic \
             -DBTRC_WIN_GET_LAST_ERROR=btrc_test_get_last_error \

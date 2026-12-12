@@ -704,6 +704,7 @@ changed_paths = [
   "**/*.ps1",
   "src/devex/vscode/**",
   "tests/native/win_compat*",
+  "tests/native/win_compat/**",
   "tests/unit/python/test_native_win_compat.py",
   "tests/unit/python/test_artifact_storage.py",
   "tests/unit/python/test_artifact_reparse.py",

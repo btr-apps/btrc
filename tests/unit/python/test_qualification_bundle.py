@@ -144,7 +144,8 @@ def test_github_paths_follow_the_filter_pattern_rules() -> None:
     assert not GitHubPaths.selects(["src/*.btrc"], "src/stdlib/Core/Collections/Vector.btrc")
     assert GitHubPaths.selects(["src/**", "!src/stdlib/**"], "src/compiler/x.py")
     assert not GitHubPaths.selects(["src/**", "!src/stdlib/**"], "src/stdlib/Core/Collections/Vector.btrc")
-    assert GitHubPaths.selects(["tests/native/win_compat*"], "tests/native/win_compat_main.c")
+    assert GitHubPaths.selects(["tests/native/win_compat*"], "tests/native/win_compat_error_seam.c")
+    assert GitHubPaths.selects(["tests/native/win_compat/**"], "tests/native/win_compat/win_compat_main.c")
 
 
 # -------------------------------------------------------------------- plans

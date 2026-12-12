@@ -1,0 +1,1 @@
+/* Each translation unit links its own private POSIX matching engine. */

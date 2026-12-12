@@ -1,0 +1,19 @@
+manifest-version = 1
+
+[package]
+name = "posixOverlayUnits"
+exports = ["OverlayUnits"]
+
+[[native.sources]]
+path = "OverlayUnitMain.c"
+language = "c"
+standard = "c11"
+modules = ["OverlayUnits"]
+os = ["windows"]
+
+[[native.sources]]
+path = "OverlayUnitHelper.c"
+language = "c"
+standard = "c11"
+modules = ["OverlayUnits"]
+os = ["windows"]

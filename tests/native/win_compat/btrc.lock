@@ -1,0 +1,1 @@
+{"manifest-hash":"3a0055d630867b5362e1dedab7fe84193ad6d2e656ca55040aa9ed041a5bf539","packages":[{"dependencies":{},"manifest-hash":"d4998406c6145773db982cdca5fda30dbb8a739892ee407cedb4229b7888ec31","name":"windowsCompatibility","source":{"path":"."}}],"root":"windowsCompatibility","schema":3}
