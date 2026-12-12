@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_net_ipc"
-exports = ["IPC", "LocalApplicationChannel", "LocalPeerCredentials"]
+exports = ["IPC", "LocalApplicationChannel", "LocalPeerCredentials", "LocalSession"]
 
 [dependencies]
 Core = { path = "../../Core" }
@@ -98,7 +98,7 @@ os = ["windows"]
 
 [[native.libraries]]
 name = "advapi32"
-modules = ["Windows.LocalPeerCredentialsProvider", "LocalApplicationChannel"]
+modules = ["Windows.LocalPeerCredentialsProvider", "LocalApplicationChannel", "LocalSession"]
 os = ["windows"]
 
 [[native.bindings]]
@@ -139,6 +139,57 @@ os = ["windows"]
 
 [[native.libraries]]
 name = "ws2_32"
-modules = ["LocalApplicationChannel"]
+modules = ["LocalApplicationChannel", "LocalSession"]
 os = ["windows"]
 
+# The session: one framing core for every system, and one file per family for
+# its sockets, handle passing and waits.
+[[native.bindings]]
+module = "LocalSession"
+header = "Session.h"
+language = "c"
+standard = "c11"
+symbols = ["BtrcIpcSession", "BtrcIpcListener", "BtrcIpcWaitSet", "btrcIpcListen", "btrcIpcListenerClose", "btrcIpcListenerDescriptor", "btrcIpcListenerAccept", "btrcIpcConnect", "btrcIpcSessionPairDescriptors", "btrcIpcDescriptorClose", "btrcIpcSessionOpen", "btrcIpcSessionClose", "btrcIpcSessionShutdown", "btrcIpcSessionDescriptor", "btrcIpcSessionDetach", "btrcIpcSessionMaximumMessage", "btrcIpcSessionMaximumHandles", "btrcIpcSessionSystemError", "btrcIpcSessionNextId", "btrcIpcSessionSend", "btrcIpcSessionReceive", "btrcIpcSessionAwaitReply", "btrcIpcSessionBuffered", "btrcIpcSessionMessageKind", "btrcIpcSessionMessageType", "btrcIpcSessionMessageId", "btrcIpcSessionMessageLength", "btrcIpcSessionMessagePayload", "btrcIpcSessionMessageHandleCount", "btrcIpcSessionTakeHandle", "btrcIpcSessionRelease", "btrcIpcHandleClose", "btrcIpcHandleDuplicate", "btrcIpcWaitSetOpen", "btrcIpcWaitSetClose", "btrcIpcWaitSetWait", "btrcIpcWaitSetWake"]
+owned-results = ["btrcIpcListen", "btrcIpcSessionOpen", "btrcIpcWaitSetOpen"]
+borrowed-parameters = ["btrcIpcSessionShutdown.session", "btrcIpcSessionDescriptor.session", "btrcIpcSessionDetach.session", "btrcIpcSessionMaximumMessage.session", "btrcIpcSessionMaximumHandles.session", "btrcIpcSessionSystemError.session", "btrcIpcSessionNextId.session", "btrcIpcSessionSend.session", "btrcIpcSessionReceive.session", "btrcIpcSessionAwaitReply.session", "btrcIpcSessionBuffered.session", "btrcIpcSessionMessageKind.session", "btrcIpcSessionMessageType.session", "btrcIpcSessionMessageId.session", "btrcIpcSessionMessageLength.session", "btrcIpcSessionMessagePayload.session", "btrcIpcSessionMessageHandleCount.session", "btrcIpcSessionTakeHandle.session", "btrcIpcSessionRelease.session", "btrcIpcListenerDescriptor.listener", "btrcIpcListenerAccept.listener", "btrcIpcWaitSetWait.set", "btrcIpcWaitSetWake.set"]
+read-only-borrows = ["btrcIpcListen.path", "btrcIpcConnect.path", "btrcIpcSessionSend.payload"]
+os = ["android", "ios", "linux", "macos", "windows"]
+
+[native.bindings.resources.BtrcIpcSession]
+ownership = "unique"
+release = "btrcIpcSessionClose"
+
+[native.bindings.resources.BtrcIpcListener]
+ownership = "unique"
+release = "btrcIpcListenerClose"
+
+[native.bindings.resources.BtrcIpcWaitSet]
+ownership = "unique"
+release = "btrcIpcWaitSetClose"
+
+[[native.sources]]
+path = "Session.c"
+language = "c"
+standard = "c11"
+modules = ["LocalSession"]
+os = ["android", "ios", "linux", "macos", "windows"]
+
+[[native.sources]]
+path = "Unix/SessionPlatform.c"
+language = "c"
+standard = "c11"
+modules = ["LocalSession"]
+os = ["android", "ios", "linux", "macos"]
+
+[[native.sources]]
+path = "Windows/SessionPlatform.c"
+language = "c"
+standard = "c11"
+modules = ["LocalSession"]
+os = ["windows"]
+
+
+[[native.libraries]]
+name = "pthread"
+modules = ["LocalSession"]
+os = ["linux"]

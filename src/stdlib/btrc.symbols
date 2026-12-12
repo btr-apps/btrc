@@ -1,4 +1,4 @@
-btrc-symbols 1 23d4bb3f-6016729-406
+btrc-symbols 1 174e88b6-6048338-407
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -1624,6 +1624,20 @@ LOCAL_CHANNEL_READ_EOF	Net/IPC/LocalApplicationChannel.btrc
 LOCAL_CHANNEL_READ_FAILED	Net/IPC/LocalApplicationChannel.btrc
 LOCAL_CHANNEL_READ_TIMED_OUT	Net/IPC/LocalApplicationChannel.btrc
 LOCAL_CHANNEL_WRITING	Net/IPC/LocalApplicationChannel.btrc
+LOCAL_SESSION_CLOSED	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_CONNECTED	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_DISCONNECTED	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_FAILED	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_IDLE	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_MESSAGE	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_NOTICE	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_OK	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_OVERFLOW	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_REPLY	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_REQUEST	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_SERVER_CLOSED	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_TIMED_OUT	Net/IPC/LocalSession.btrc
+LOCAL_SESSION_WOKEN	Net/IPC/LocalSession.btrc
 LSB_FIRST	Core/Bytes/BitReader.btrc
 LayoutDirection	UI/Interaction/InterfacePreferences.btrc
 LayoutMotion	UI/Interaction/LayoutMotion.btrc
@@ -1654,6 +1668,16 @@ LocalChannelReadKind	Net/IPC/LocalApplicationChannel.btrc
 LocalChannelReadResult	Net/IPC/LocalApplicationChannel.btrc
 LocalChannelSocket	Net/IPC/LocalApplicationChannel.btrc
 LocalPeerCredentials	Net/IPC/LocalPeerCredentials.btrc
+LocalSession	Net/IPC/LocalSession.btrc
+LocalSessionEvent	Net/IPC/LocalSession.btrc
+LocalSessionEventKind	Net/IPC/LocalSession.btrc
+LocalSessionHandle	Net/IPC/LocalSession.btrc
+LocalSessionLimits	Net/IPC/LocalSession.btrc
+LocalSessionMessage	Net/IPC/LocalSession.btrc
+LocalSessionMessageKind	Net/IPC/LocalSession.btrc
+LocalSessionPair	Net/IPC/LocalSession.btrc
+LocalSessionServer	Net/IPC/LocalSession.btrc
+LocalSessionStatus	Net/IPC/LocalSession.btrc
 MARK_ENCLOSING	Core/Text/CharacterProperties.btrc
 MARK_NONE	Core/Text/CharacterProperties.btrc
 MARK_NONSPACING	Core/Text/CharacterProperties.btrc

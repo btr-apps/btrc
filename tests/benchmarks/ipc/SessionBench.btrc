@@ -1,0 +1,79 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.Net.IPC.LocalSession;
+
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/* LocalSession between two processes: the round trip of a call, and the rate
+ * of one-way notices. The echo process answers every request and counts
+ * notices; `iterations` scales both, so that the runner can difference two
+ * runs for the allocations of the steady state.
+ *
+ * IPC_BENCH|session_call|<calls>|<p50 ns>|<p99 ns>|<max ns>
+ * IPC_BENCH|session_notice|<notices>|<payload bytes>|<messages per s>|<MB per s> */
+
+bool earlier(long long a, long long b) { return a < b; }
+
+long long percentile(Vector<long long> sorted, double q) {
+	int index = (int)((double)(sorted.length - 1) * q + 0.5);
+	return sorted.get(index);
+}
+
+void echo(LocalSession session, int notices) {
+	var message = LocalSessionMessage();
+	int seen = 0;
+	while (session.receive(message, -1) == LOCAL_SESSION_OK) {
+		if (message.kind == LOCAL_SESSION_REQUEST) {
+			session.reply(message, message.type, message.payload);
+		} else {
+			seen++;
+			if (seen == notices) { session.notify(2, Bytes()); }
+		}
+	}
+}
+
+int main(Vector<string> args) {
+	int iterations = args.length > 0 ? Strings.toInt(args.get(0)) : 20000;
+	int noticeBytes = 256;
+	var limits = LocalSessionLimits(65536, 0, -1);
+	var pair = LocalSession.pair(limits);
+	int child = fork();
+	if (child == 0) {
+		pair.first.close();
+		echo(pair.second, iterations * 5);
+		_exit(0);
+	}
+	pair.second.close();
+	var session = pair.first;
+	var reply = LocalSessionMessage();
+	Bytes request = Bytes();
+	request.resize(64);
+	for (int warm = 0; warm < 1000; warm++) { session.call(1, request, reply, -1); }
+	Vector<long long> times = [];
+	times.reserve(iterations);
+	for (int call = 0; call < iterations; call++) {
+		long long started = MonotonicClock.nanoseconds();
+		if (session.call(1, request, reply, -1) != LOCAL_SESSION_OK) { return 1; }
+		times.push(MonotonicClock.nanoseconds() - started);
+	}
+	times.sortBy(earlier);
+	print(f"IPC_BENCH|session_call|{iterations}|{percentile(times, 0.5)}|{percentile(times, 0.99)}|{times.get(times.length - 1)}");
+	Bytes notice = Bytes();
+	notice.resize(noticeBytes);
+	int notices = iterations * 5;
+	long long started = MonotonicClock.nanoseconds();
+	for (int sent = 0; sent < notices; sent++) {
+		if (session.notify(1, notice) != LOCAL_SESSION_OK) { return 1; }
+	}
+	if (session.receive(reply, -1) != LOCAL_SESSION_OK || reply.type != 2) { return 1; }
+	long long elapsed = MonotonicClock.nanoseconds() - started;
+	double seconds = (double)elapsed / 1000000000.0;
+	print(f"IPC_BENCH|session_notice|{notices}|{noticeBytes}|{(long long)((double)notices / seconds)}|{(double)notices * (double)noticeBytes / seconds / 1000000.0}");
+	session.close();
+	int status = 0;
+	waitpid(child, &status, 0);
+	return status == 0 ? 0 : 1;
+}
