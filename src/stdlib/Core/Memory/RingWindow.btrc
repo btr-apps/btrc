@@ -50,11 +50,9 @@ class RingWindow {
 	/// The direction of the last move that changed the range: -1 toward
 	/// lower indexes, 1 toward higher ones, 0 for a change in width only.
 	public int direction = 0;
-
 	/// The speed of motion the caller reported, in indexes or content
 	/// units per second, signed.
 	public double velocity = 0.0;
-
 	/// The first index that entered below the old window.
 	public long long enteredLow = 0LL;
 	/// One past the last index that entered below the old window.

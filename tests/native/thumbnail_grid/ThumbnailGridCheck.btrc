@@ -14,6 +14,7 @@ import Library.Core.Memory.RingWindow;
 import Library.Core.Memory.SlotPool;
 import Library.System.FileSystem;
 import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUAssetPool;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPURenderPass;
 import Library.GPU.GPUTexture;
@@ -27,16 +28,19 @@ import Library.UI.Collections.ContentCache;
 import Library.UI.Collections.GridLayout;
 import Library.UI.Collections.ThumbnailGrid;
 import Library.UI.Collections.ThumbnailSource;
+
 import ./AllocationProbe.btrc;
 
 class Squares implements ITaskHandler {
 	public Squares() {}
+
 	public int runTask(long long subject, int argument, int worker) { return (int)subject * (int)subject + argument; }
 }
 
 /* Cancels subject 3 and pulls subject 0's deadline forward. */
 class DeadlineRanker implements ITaskRanker {
 	public DeadlineRanker() {}
+
 	public TaskRank rankTask(int task, long long subject, int argument, TaskRank current) {
 		TaskRank next = current;
 		if (subject == 3LL) { next.drop = true; }
@@ -53,6 +57,7 @@ class SharedSubmitter implements IParallelWork {
 		self._scheduler = scheduler;
 		self._client = client;
 	}
+
 	public void run(int index) {
 		for (int value = 0; value < 50; value++) {
 			int task = self._scheduler.submitBy(self._client, TASK_NEAR, 1000000000000LL + (long long)value * 1000LL, (long long)(index * 50 + value), 0, value % 3 == 0 ? TASK_IO : TASK_CPU);
@@ -115,10 +120,12 @@ int deadlines() {
 /* Each item a flat colour, so a cell's centre reads back exactly. */
 class FlatColors implements IThumbnailSource {
 	public FlatColors() {}
+
 	public bool drawThumbnail(int item, ThumbnailTile tile) {
 		tile.fill(tile.edge, tile.edge, FlatColors.red(item), 90, 200 - (item % 4) * 40);
 		return true;
 	}
+
 	class int red(int item) { return 40 + (item % 5) * 40; }
 }
 
@@ -366,6 +373,69 @@ int frames(GPUDevice device) {
 	return failures;
 }
 
+/* A 300 x 200 picture per key: red from the key, green and blue from x and y. */
+class Gradients implements IAssetDecoder {
+	public Gradients() {}
+	public Image? decodeAsset(long long key, int argument) {
+		if (key == 9LL) { return null; }
+		var image = Image(300, 200);
+		for (int y = 0; y < 200; y++) {
+			for (int x = 0; x < 300; x++) { image.setRGBA(x, y, (int)key * 40 + argument, (x * 255) / 299, (y * 255) / 199); }
+		}
+		return image;
+	}
+}
+
+/* Whole textures through the ring within a 64 KB frame budget, with mips,
+ * generations and a failed decode. */
+int assets(GPUDevice device) {
+	int failures = 0;
+	var scheduler = TaskScheduler(2, 0, 64);
+	var pool = GPUAssetPool(device, scheduler, Gradients(), 3, 65536LL, true, TASK_CPU, true);
+	pool.request(1LL, TASK_VISIBLE, 0.0, 5);
+	pool.request(2LL);
+	pool.request(9LL);
+	int frames = 0;
+	long long most = 0LL;
+	while (pool.pendingCount() > 0 && frames < 5000) {
+		scheduler.pump();
+		long long bytes = pool.update();
+		if (bytes > most) { most = bytes; }
+		device.flushUploads();
+		frames++;
+		if (bytes == 0LL) { scheduler.waitForCompletion(2); }
+	}
+	failures += check(pool.pendingCount() == 0 && pool.stateOf(1LL) == ASSET_RESIDENT && pool.stateOf(2LL) == ASSET_RESIDENT && pool.stateOf(9LL) == ASSET_FAILED, f"assets resident after {frames} frames");
+	failures += check(most <= 65536LL && pool.uploadedBytes > 2LL * 200LL * 1280LL, f"asset budget {most} of {pool.uploadedBytes}");
+	var first = pool.texture(1LL);
+	if (first == null) {
+		failures += check(false, "asset texture");
+	} else {
+		GPUCommandBatch.begin(device).submitAndWait();
+		failures += check(first.mipLevels() == 9 && first.width() == 300, f"asset mips {first.mipLevels()}");
+		Image pixels = first.readbackImage(30000);
+		var corner = pixels.pixel(299, 199);
+		var origin = pixels.pixel(0, 0);
+		failures += check(near(corner.red, 45) && near(corner.green, 255) && near(corner.blue, 255) && near(origin.green, 0), f"asset texel {corner.red},{corner.green},{corner.blue}");
+	}
+	/* A new generation keeps resident textures and drops what it does not repeat. */
+	pool.advance();
+	pool.evict(2LL);
+	int third = pool.request(3LL);
+	frames = 0;
+	while (pool.pendingCount() > 0 && frames < 5000) {
+		scheduler.pump();
+		pool.update();
+		device.flushUploads();
+		frames++;
+		scheduler.waitForCompletion(2);
+	}
+	failures += check(third >= 0 && pool.texture(3LL) != null && pool.texture(1LL) != null && pool.stateOf(2LL) == ASSET_ABSENT, f"asset generation: slot {third}, states {(int)pool.stateOf(1LL)} {(int)pool.stateOf(2LL)} {(int)pool.stateOf(3LL)}");
+	pool.close();
+	scheduler.close();
+	return failures;
+}
+
 int main() {
 	int failures = layers();
 	failures += caches();
@@ -378,7 +448,8 @@ int main() {
 	if (device == null) { return 77; }
 	int gpu = tiles(device);
 	gpu += frames(device);
-	print(gpu == 0 ? "PASS: ring uploads, grid pixels and an allocation-free update" : f"{gpu} GPU failures");
+	gpu += assets(device);
+	print(gpu == 0 ? "PASS: ring uploads, grid pixels, whole-texture assets and an allocation-free update" : f"{gpu} GPU failures");
 	device.close();
 	return failures + gpu == 0 ? 0 : 1;
 }

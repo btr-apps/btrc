@@ -210,6 +210,8 @@ class GPUCommandBatch {
 		self._fence = fence;
 	}
 
+	/// Hands the batch to the GPU. The batch is consumed either way; a
+	/// discarded result fence is legal.
 	@RequireBatchRecording(self._batch, self._submitted)
 	public GPUFence submit() {
 		var pass = self._pass;

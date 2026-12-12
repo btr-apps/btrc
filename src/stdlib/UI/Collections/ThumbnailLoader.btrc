@@ -49,7 +49,6 @@ class ThumbnailLoader implements ITaskHandler {
 	private Atomic<unsigned int>* _claims = null;
 	private int _claimCount = 0;
 	private Array<int> _claimBase;
-
 	/// The stage mask of each job.
 	public Array<int> jobMask;
 	/// The slot each job writes per stage: `job * stages + stage`.

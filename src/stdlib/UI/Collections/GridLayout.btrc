@@ -76,10 +76,8 @@ class GridLayout {
 	private bool _configured = false;
 	private int _passes = 0;
 	private int _laidOut = 0;
-
 	/// The aspect an item has until its real one arrives.
 	public float defaultAspect = 1.5f;
-
 	/// The height of a uniform cell over its width.
 	public float cellAspect = 1.0f;
 

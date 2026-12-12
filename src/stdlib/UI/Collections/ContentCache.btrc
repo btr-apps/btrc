@@ -49,7 +49,6 @@ class ContentCache {
 	private long long _diskBudget;
 	private long long _diskBytes = -1LL;
 	private bool _closed = false;
-
 	/// Lookups answered from memory.
 	public long long memoryHits = 0LL;
 	/// Lookups answered from disk.
@@ -202,6 +201,11 @@ class ContentCache {
 		return f"{self._directory}/{hex.substring(0, 2)}/{hex}.rec";
 	}
 
+	/// A key as sixteen lowercase hexadecimal digits, as the disk tier
+	/// names its files.
+	///
+	/// @param key the key
+	/// @returns the digits
 	class string hex(long long key) {
 		var digits = "0123456789abcdef";
 		var text = StringBuilder();

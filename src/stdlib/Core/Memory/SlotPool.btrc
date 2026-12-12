@@ -182,9 +182,7 @@ class SlotPool {
 	/// @param stage its stage
 	/// @returns true when resident
 	@alloc(none)
-	public bool holds(int slot, long long item, int stage) {
-		return self._item[slot] == item && self._stage[slot] == stage && self._state[slot] == (int)SLOT_RESIDENT;
-	}
+	public bool holds(int slot, long long item, int stage) { return self._item[slot] == item && self._stage[slot] == stage && self._state[slot] == (int)SLOT_RESIDENT; }
 
 	/// The slot holding `item` at `stage` with a complete payload.
 	///

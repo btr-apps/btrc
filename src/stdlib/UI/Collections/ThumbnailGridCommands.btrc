@@ -17,15 +17,37 @@
 //! | `<prefix>.zoom` | view | `factor` (above 1 enlarges) |
 //! | `<prefix>.selection` | query | none; returns the selected items |
 //!
-//! @example
+//! @example Select a range from a script, then undo it
 //! ```btrc no-run
 //! import Library.Core.Commands;
-//! import Library.UI.Collections.ThumbnailGridCommands;
+//! import Library.Core.Data.JSON;
+//! import Library.UI.Collections.ThumbnailGridView;
+//! import Library.UI.Collections.ThumbnailSource;
+//! import Library.UI.Native;
 //!
-//! var commands = Commands();
-//! ThumbnailGridCommands.install(commands, view, "library");
-//! commands.invoke("library.select-range", JSONValue.parse("{\"first\": 3, \"last\": 9}"), COMMAND_SOURCE_SCRIPT);
-//! commands.undo();
+//! class Swatches implements IThumbnailSource {
+//! 	public Swatches() {}
+//! 	public bool drawThumbnail(int item, ThumbnailTile tile) {
+//! 		tile.fill(tile.edge, tile.edge * 2 / 3, (item * 37) % 256, (item * 91) % 256, 160);
+//! 		return true;
+//! 	}
+//! }
+//!
+//! int main() {
+//! 	GUI.initialize();
+//! 	var window = GUI.createWindow("Library", 1280.0, 800.0);
+//! 	var view = GUI.createGPUView();
+//! 	window.attachRoot(view);
+//! 	var grid = ThumbnailGridView(window, view, Swatches());
+//! 	grid.setCount(1000);
+//! 	var commands = Commands();
+//! 	grid.registerCommands(commands, "library");
+//! 	commands.invoke("library.select-range", JSONValue.parse("{\"first\": 3, \"last\": 9}"), COMMAND_SOURCE_SCRIPT);
+//! 	commands.undo();
+//! 	window.show();
+//! 	GUI.run();
+//! 	return 0;
+//! }
 //! ```
 
 import Library.Core.Collections.Vector;

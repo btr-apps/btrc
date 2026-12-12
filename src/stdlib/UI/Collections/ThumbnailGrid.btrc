@@ -52,13 +52,16 @@
 //! 	}
 //! }
 //!
-//! var device = GPUDevice.open();
-//! var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, Swatches());
-//! grid.setCount(100000);
-//! grid.resize(1280.0, 800.0, 2.0);
-//! grid.update();
-//! if (grid.visibleCount == 0) { return 1; }
-//! grid.close();
+//! int main() {
+//! 	var device = GPUDevice.open();
+//! 	var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, Swatches());
+//! 	grid.setCount(100000);
+//! 	grid.resize(1280.0, 800.0, 2.0);
+//! 	grid.update();
+//! 	int visible = grid.visibleCount;
+//! 	grid.close();
+//! 	return visible > 0 ? 0 : 1;
+//! }
 //! ```
 
 import Library.Core.Collections.Array;
@@ -345,7 +348,6 @@ class ThumbnailGrid {
 	private GPUTexture2DArray _texture3;
 	private GPUTexture2DArray _texture4;
 	private GPUTexture2DArray _texture5;
-
 	/// The color of a cell with nothing resident, RGBA 0 to 1.
 	public Float4 placeholder = Float4(0.16f, 0.16f, 0.18f, 1.0f);
 	/// The selection outline's color.

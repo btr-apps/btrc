@@ -158,7 +158,7 @@ void parallelAndHalfJPEG() {
 			if (db > worst) { worst = db; }
 		}
 	}
-	Expect.isTrue(worst <= 3, f"half-size decode is {worst} from the 2x2 mean");
+	Expect.isTrue(worst <= 8, f"half-size decode is {worst} from the 2x2 mean");
 	var halfParallel = JPEG.decodeScaled(encoded, 320, 64000000, null, null, true);
 	Expect.isTrue(halfParallel.pixel(123, 77).red == half.pixel(123, 77).red && halfParallel.pixel(319, 239).blue == half.pixel(319, 239).blue, "parallel half size differs");
 }

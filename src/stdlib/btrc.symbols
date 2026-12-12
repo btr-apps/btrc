@@ -1,4 +1,4 @@
-btrc-symbols 1 496902e9-6249384-417
+btrc-symbols 1 52fcd6ed-6271134-418
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -161,6 +161,11 @@ ARGUMENT_LIST	Core/Commands/Arguments.btrc
 ARGUMENT_NUMBER	Core/Commands/Arguments.btrc
 ARGUMENT_PATH	Core/Commands/Arguments.btrc
 ARGUMENT_TEXT	Core/Commands/Arguments.btrc
+ASSET_ABSENT	GPU/GPUAssetPool.btrc
+ASSET_DECODING	GPU/GPUAssetPool.btrc
+ASSET_FAILED	GPU/GPUAssetPool.btrc
+ASSET_RESIDENT	GPU/GPUAssetPool.btrc
+ASSET_UPLOADING	GPU/GPUAssetPool.btrc
 AUDIO_BLOCK_CONTINUOUS	Media/Audio/RealtimeAudio.btrc
 AUDIO_BLOCK_INPUT_DISCONTINUITY	Media/Audio/RealtimeAudio.btrc
 AUDIO_BLOCK_OUTPUT_DISCONTINUITY	Media/Audio/RealtimeAudio.btrc
@@ -263,6 +268,8 @@ ArenaSlice	Core/Memory/Arena.btrc
 ArgumentSpec	Core/Commands/Arguments.btrc
 ArgumentType	Core/Commands/Arguments.btrc
 Array	Core/Collections/Array.btrc
+AssetBand	GPU/GPUAssetPool.btrc
+AssetState	GPU/GPUAssetPool.btrc
 AtomicBuffer	Media/Realtime/OwnedBuffer.btrc
 AttentionSettings	ML/Kernels.btrc
 Audio	Media/Audio/Audio.btrc
@@ -1014,6 +1021,7 @@ GGUF_VALUE_UINT32	ML/GGUFHeader.btrc
 GGUF_VALUE_UINT64	ML/GGUFHeader.btrc
 GGUF_VALUE_UINT8	ML/GGUFHeader.btrc
 GPUAddressMode	GPU/GPUSampler.btrc
+GPUAssetPool	GPU/GPUAssetPool.btrc
 GPUBackend	GPU/GPUDevice.btrc
 GPUBlend	GPU/GPURenderPipeline.btrc
 GPUBuffer	GPU/GPUBuffer.btrc
@@ -1286,6 +1294,7 @@ IApplicationHostAttachment	UI/Native/IApplication.btrc
 IApplicationPublicationHandler	UI/Native/IApplication.btrc
 IApplicationPublisher	UI/Native/IApplication.btrc
 IApplicationWork	UI/Native/IApplication.btrc
+IAssetDecoder	GPU/GPUAssetPool.btrc
 IAudioDevicePlatform	Media/Audio/AudioDevice.btrc
 IAudioDeviceProvider	Media/Audio/AudioDevice.btrc
 IAudioSessionBackend	Media/Audio/AudioDevice.btrc

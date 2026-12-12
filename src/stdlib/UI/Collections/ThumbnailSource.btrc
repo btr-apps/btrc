@@ -18,6 +18,11 @@
 //! 		return true;
 //! 	}
 //! }
+//!
+//! int main() {
+//! 	IThumbnailSource source = Swatches();
+//! 	return source == null ? 1 : 0;
+//! }
 //! ```
 
 import Library.GPU.GPUTilePool;
@@ -44,13 +49,10 @@ interface IThumbnailSource {
 class ThumbnailTile {
 	private GPUTileTarget? _target = null;
 	private int _extent = 0;
-
 	/// The tile edge in texels: the most the picture's long side may span.
 	public int edge = 0;
-
 	/// The stage the tile is for, 0 for the coarsest.
 	public int stage = 0;
-
 	/// The worker thread drawing it, for sources that keep per-worker
 	/// decode buffers.
 	public int worker = 0;

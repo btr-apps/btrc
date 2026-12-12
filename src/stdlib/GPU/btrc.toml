@@ -2,12 +2,13 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_gpu"
-exports = ["Blas", "Collective", "GPUBuffer", "GPUCommandBatch", "GPUDevice", "GPUFence", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "GPUTilePool", "Web.WebCanvasSurface"]
+exports = ["Blas", "Collective", "GPUAssetPool", "GPUBuffer", "GPUCommandBatch", "GPUDevice", "GPUFence", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "GPUTilePool", "Web.WebCanvasSurface"]
 
 [dependencies]
 core = { path = "../Core" }
 media_image = { path = "../Media/Image" }
 media_realtime = { path = "../Media/Realtime" }
+system_concurrency = { path = "../System/Concurrency" }
 interop_callback = { path = "../Interop/Callback" }
 
 # The driver front (src/runtime/gpu/btrc_gpu.c), for every OS. It selects among

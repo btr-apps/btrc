@@ -135,7 +135,6 @@ class BackgroundJobsOpen {
 	/// @returns the result
 	class BackgroundJobsOpen Opened(BackgroundJobExecutor executor) { return BackgroundJobsOpen(BACKGROUND_JOBS_OPENED, executor, ""); }
 
-
 	/// A result for an executor that ran out of memory while opening.
 	///
 	/// @returns the result

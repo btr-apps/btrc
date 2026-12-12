@@ -280,9 +280,7 @@ class GPUTileTarget {
 	/// @param source the target holding the source tile
 	/// @param sourceExtent the source content's packed size
 	/// @returns this content's packed extent
-	public int writeScaled(GPUTileTarget source, int sourceExtent) {
-		return self.writePixels(source.row(0), source.pitch, GPUTilePool.extentWidth(sourceExtent), GPUTilePool.extentHeight(sourceExtent));
-	}
+	public int writeScaled(GPUTileTarget source, int sourceExtent) { return self.writePixels(source.row(0), source.pitch, GPUTilePool.extentWidth(sourceExtent), GPUTilePool.extentHeight(sourceExtent)); }
 
 	private int writePixels(unsigned char* source, int sourcePitch, int sourceWidth, int sourceHeight) {
 		int fittedExtent = self.fitted(sourceWidth, sourceHeight);

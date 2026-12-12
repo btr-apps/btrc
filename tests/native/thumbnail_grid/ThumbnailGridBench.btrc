@@ -20,6 +20,7 @@ import Library.UI.Collections.GridLayout;
 import Library.UI.Collections.ThumbnailGrid;
 import Library.Testing.QA;
 import Library.UI.Collections.ThumbnailSource;
+
 import ./AllocationProbe.btrc;
 
 /* Synthetic photos: a flat field with two bands, colored by item. The work
@@ -60,24 +61,29 @@ string fixed(double value, int digits) {
 class Samples {
 	public Vector<double> values = [];
 	public Samples() {}
+
 	public void add(double value) { self.values.push(value); }
+
 	public double percentile(double fraction) {
 		if (self.values.length == 0) { return 0.0; }
 		var sorted = self.values.sorted();
 		int index = (int)(fraction * (double)(sorted.length - 1) + 0.5);
 		return sorted[index];
 	}
+
 	public double mean() {
 		if (self.values.length == 0) { return 0.0; }
 		double total = 0.0;
 		for value in self.values { total += value; }
 		return total / (double)self.values.length;
 	}
+
 	public double maximum() {
 		double most = 0.0;
 		for value in self.values { if (value > most) { most = value; } }
 		return most;
 	}
+
 	public int over(double limit) {
 		int count = 0;
 		for value in self.values { if (value > limit) { count++; } }

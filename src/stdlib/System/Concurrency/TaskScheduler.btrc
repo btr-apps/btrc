@@ -529,9 +529,7 @@ class TaskScheduler {
 	/// @param lane the lane that runs it
 	/// @returns the task number, or -1 when every task number is in use
 	@alloc(none)
-	public int submitBy(int client, TaskPriority priority, long long deadline, long long subject, int argument, TaskLane lane = TASK_CPU) {
-		return self.submit(client, priority, (double)deadline, subject, argument, lane);
-	}
+	public int submitBy(int client, TaskPriority priority, long long deadline, long long subject, int argument, TaskLane lane = TASK_CPU) { return self.submit(client, priority, (double)deadline, subject, argument, lane); }
 
 	/// Changes a pending task's score, its deadline when scores are
 	/// deadlines, keeping its class.
