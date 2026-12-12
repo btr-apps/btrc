@@ -1262,6 +1262,8 @@ void btrcShimWindowDestroy(BtrcShimWindow* window) {
 	if (window->customCursor != NULL) { DestroyIcon((HICON)window->customCursor); window->customCursor = NULL; }
 	free(btrcWinState(window)->cursorPixels);
 	free(window->holes);
+	free(window->ordered);
+	free(window->stacked);
 	free(window);
 }
 
