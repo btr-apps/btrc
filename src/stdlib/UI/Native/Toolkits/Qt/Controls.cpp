@@ -315,6 +315,25 @@ protected:
 	}
 };
 
+/* Keep the full text for accessibility and measurement. Only the displayed
+ * single line is shortened when the frame is too narrow. */
+class Label : public QLabel {
+public:
+	using QLabel::QLabel;
+
+protected:
+	void paintEvent(QPaintEvent* event) override {
+		if (wordWrap() || text().contains(QLatin1Char('\n')) || sizeHint().width() <= width()) {
+			QLabel::paintEvent(event);
+			return;
+		}
+		QStylePainter painter(this);
+		QString line = fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width());
+		int flags = (int)QStyle::visualAlignment(layoutDirection(), alignment()) | Qt::TextSingleLine;
+		painter.drawItemText(contentsRect(), flags, palette(), isEnabled(), line, foregroundRole());
+	}
+};
+
 /* A picture shown whole and undistorted in its frame. */
 class Picture : public QWidget {
 public:
@@ -384,6 +403,8 @@ BtrcShimControl* btrcQtControlNew(unsigned int id, QWidget* widget) {
 	control->id = id;
 	control->widget = widget;
 	control->slot = new Slot(control);
+	/* The slot itself would otherwise intercept hits over a passive child. */
+	control->slot->setAttribute(Qt::WA_TransparentForMouseEvents, widget->testAttribute(Qt::WA_TransparentForMouseEvents));
 	control->slot->hide();
 	widget->setParent(control->slot);
 	widget->installEventFilter(new Keeper(control));
@@ -677,7 +698,8 @@ void btrcShimButtonSetRole(BtrcShimControl* button, int role) {
 /* Text. */
 
 BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* text) {
-	auto* label = new QLabel(QString::fromUtf8(text == nullptr ? "" : text));
+	auto* label = new Label(QString::fromUtf8(text == nullptr ? "" : text));
+	label->setAttribute(Qt::WA_TransparentForMouseEvents);
 	label->setTextFormat(Qt::PlainText);
 	label->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
 	return btrcQtControlNew(id, label);
@@ -690,7 +712,11 @@ void btrcShimLabelSetSecondary(BtrcShimControl* label, bool secondary) { label->
 
 void btrcShimLabelSetCentered(BtrcShimControl* label, bool centered) { btrcShimLabelSetAlignment(label, centered ? 1 : 0); }
 
-void btrcShimLabelSetWrapping(BtrcShimControl* label, bool wrapping) { static_cast<QLabel*>(label->widget)->setWordWrap(wrapping); }
+void btrcShimLabelSetWrapping(BtrcShimControl* label, bool wrapping) {
+	auto* widget = static_cast<QLabel*>(label->widget);
+	widget->setWordWrap(wrapping);
+	widget->setAlignment((widget->alignment() & Qt::AlignHorizontal_Mask) | (wrapping ? Qt::AlignTop : Qt::AlignVCenter));
+}
 
 void btrcShimLabelSetMonospacedDigits(BtrcShimControl* label, bool enabled) {
 	QFont font = label->widget->font();
@@ -706,13 +732,15 @@ void btrcShimLabelSetColor(BtrcShimControl* label, bool custom, int red, int gre
 
 void btrcShimLabelSetAlignment(BtrcShimControl* label, int alignment) {
 	Qt::Alignment horizontal = alignment == 1 ? Qt::AlignHCenter : alignment == 2 ? Qt::AlignTrailing : Qt::AlignLeading;
-	static_cast<QLabel*>(label->widget)->setAlignment(horizontal | Qt::AlignVCenter);
+	auto* widget = static_cast<QLabel*>(label->widget);
+	widget->setAlignment(horizontal | (widget->wordWrap() ? Qt::AlignTop : Qt::AlignVCenter));
 }
 
 /* A spinner: Qt Widgets' busy indicator is a progress bar with no range,
  * which the style animates. A stopped one shows nothing. */
 BtrcShimControl* btrcShimSpinnerCreate(unsigned int id) {
 	auto* box = new QWidget;
+	box->setAttribute(Qt::WA_TransparentForMouseEvents);
 	auto* column = new QVBoxLayout(box);
 	column->setContentsMargins(0, 0, 0, 0);
 	auto* bar = new QProgressBar;
@@ -741,6 +769,7 @@ void btrcShimSpinnerSetColor(BtrcShimControl* spinner, bool custom, int red, int
 
 BtrcShimControl* btrcShimLevelCreate(unsigned int id, double warning, double critical) {
 	auto* bar = new QProgressBar;
+	bar->setAttribute(Qt::WA_TransparentForMouseEvents);
 	bar->setRange(0, 1000);
 	bar->setTextVisible(false);
 	BtrcShimControl* control = btrcQtControlNew(id, bar);

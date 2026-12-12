@@ -340,6 +340,9 @@ void btrcGtkCanvasPlace(GtkWidget* canvas, GtkWidget* slotWidget, double x, doub
 	self->placedLast = slotWidget;
 	self->placedCount++;
 	slot->placed = true;
+	/* The clipping widget must let a pointer through wherever its child
+	 * does, for example a label on top of a button. */
+	if (slot->control != NULL) { gtk_widget_set_can_target(slotWidget, gtk_widget_get_can_target(slot->control)); }
 	GdkRectangle frame = btrcGtkCanvasRectangle(x, y, width, height);
 	GdkRectangle clip = btrcGtkCanvasRectangle(clipX, clipY, clipWidth, clipHeight);
 	if (!gdk_rectangle_equal(&frame, &slot->frame) || !gdk_rectangle_equal(&clip, &slot->clip)) {

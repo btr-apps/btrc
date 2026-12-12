@@ -145,7 +145,7 @@ static int labelBrightness(BtrcShimWindow* window, bool dark) {
 	btrcShimFreePixels(pixels);
 	/* The gap in the label extends past the window. Only the ellipsis
 	 * can put ink in the trailing half. */
-	if (dark && strcmp(btrcShimToolkitName(), "gtk") == 0) { expect(trailing > 0, "a long GTK label ends in an ellipsis"); }
+	if (dark) { expect(trailing > 0, "a long label ends in an ellipsis"); }
 	return brightest;
 }
 

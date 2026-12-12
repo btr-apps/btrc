@@ -355,6 +355,30 @@ static bool buttonTarget(Scene* scene, int x, bool exposed) {
 	return false;
 }
 
+/* A passive control drawn over a button must leave the button reachable. */
+static bool passiveControls(Scene* scene) {
+	BtrcShimControl* overlays[] = {
+		btrcShimLabelCreate(5, "Label"), btrcShimSpinnerCreate(6), btrcShimLevelCreate(7, 0.6, 0.8),
+		btrcShimPictureCreate(8), btrcShimFillCreate(9),
+	};
+	bool passed = true;
+	for (size_t index = 0; index < sizeof overlays / sizeof overlays[0]; index++) {
+		BtrcShimControl* overlay = overlays[index];
+		if (overlay == NULL) { passed = false; continue; }
+		btrcShimWindowBeginPlacement(scene->window);
+		btrcShimWindowPlace(scene->window, scene->button, 280, 260, 240, 52, 0, 0, 800, 600);
+		btrcShimWindowPlace(scene->window, overlay, 280, 260, 240, 52, 0, 0, 800, 600);
+		btrcShimWindowEndPlacement(scene->window);
+		pump(100);
+		if (!buttonTarget(scene, 340, true)) {
+			fprintf(stderr, "FAIL: passive control %zu intercepted a hit\n", index + 5);
+			passed = false;
+		}
+		btrcShimControlDestroy(overlay);
+	}
+	return passed;
+}
+
 static bool visibility(Scene* scene, char** paths) {
 	measuring = 1;
 	btrcShimFillSet(scene->background, 166, 53, 170, 255, 0);
@@ -383,7 +407,7 @@ static bool visibility(Scene* scene, char** paths) {
 	if (!capture(scene, paths[1]) || !buttonTarget(scene, 340, false) || !buttonTarget(scene, 460, true)) { return false; }
 	placeScene(scene, 0);
 	pump(200);
-	return capture(scene, paths[2]) && buttonTarget(scene, 340, true);
+	return capture(scene, paths[2]) && buttonTarget(scene, 340, true) && passiveControls(scene);
 }
 
 int main(int argc, char** argv) {
