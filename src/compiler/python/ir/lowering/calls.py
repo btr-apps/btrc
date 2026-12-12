@@ -343,7 +343,7 @@ class CallBoundaryLowerer:
         if result.source_site is None:
             raise ValueError("opaque call result requires a source site")
         if suffix:
-            CallLowerer.reject_opaque_result_cleanup(result.source_site)
+            CallLowerer.reject_opaque_result_cleanup(result.source_site, self._session.source_map)
         self._lifetime.contain_untyped_call(call)
         sequence.append(call)
 
@@ -3173,9 +3173,14 @@ class CallLowerer:
         return result
 
     @staticmethod
-    def reject_opaque_result_cleanup(call):
+    def reject_opaque_result_cleanup(call, source_map: SourceMap | None):
+        line = call.line
+        if source_map is not None and line > source_map.stdlib_line_count:
+            mapped = source_map.map_line(line)
+            if mapped is not None:
+                line = mapped[1]
         raise CodegenError(
-            f"opaque C call result at {call.line}:{call.col} cannot cross an ownership cleanup boundary; provide a typed declaration or exact hosted ABI contract"
+            f"opaque C call result at {line}:{call.col} cannot cross an ownership cleanup boundary; provide a typed declaration or exact hosted ABI contract"
         )
 
     @staticmethod

@@ -203,14 +203,41 @@ def test_builtin_print_owned_argument_has_typed_void_result_in_both_frontends(
         strict_build_and_run(generated, tmp_path / f"typed-print-result-{index}")
 
 
-def test_opaque_result_cleanup_reports_call_site_in_both_frontends(
-    semantic_btrcc: Path,
-    tmp_path: Path,
-) -> None:
+def _opaque_result_header(tmp_path: Path) -> Path:
     header = tmp_path / "opaque_result_api.h"
     header.write_text(
         "#include <string.h>\nstatic inline int opaque_result(const char *value) {\n    return (int)strlen(value);\n}\n"
     )
+    return header
+
+
+def test_opaque_result_cleanup_reports_source_line_after_an_import(
+    semantic_btrcc: Path,
+    tmp_path: Path,
+) -> None:
+    header = _opaque_result_header(tmp_path)
+    (tmp_path / "Text.btrc").write_text('string ownedText() {\n    return "owned" + " value";\n}\n')
+    source = f"""#include "{header.as_posix()}"
+import ./Text.btrc;
+
+int main() {{
+    bool result = (int)opaque_result(ownedText()) == 11;
+    return result ? 0 : 1;
+}}
+"""
+    selfhost, _ = compile_source(semantic_btrcc, tmp_path, source)
+    reference, _ = compile_ownership_reference(tmp_path, source)
+    for result in (selfhost, reference):
+        assert result.returncode == 1
+        assert result.stdout == ""
+        assert "opaque C call result at 5:24 cannot cross an ownership cleanup boundary" in result.stderr
+
+
+def test_opaque_result_cleanup_reports_call_site_in_both_frontends(
+    semantic_btrcc: Path,
+    tmp_path: Path,
+) -> None:
+    header = _opaque_result_header(tmp_path)
     source = f"""#include \"{header.as_posix()}\"
 
 string ownedText() {{
