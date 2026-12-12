@@ -655,21 +655,28 @@ typedef struct Table {
 	GHashTable* cells;
 	GHashTable* bound;
 	/* Rows bound without cells, and asked for already. */
-	GHashTable* wanted;
-	GHashTable* asked;
+	GtkBitset* wanted;
+	GtkBitset* asked;
 	guint asking;
 	bool silent;
 } Table;
 
 static Table* tableOf(BtrcShimControl* control) { return recordOf(control, KIND_TABLE); }
 
-static void freeRowCells(gpointer data) {
-	RowCells* row = data;
+static void clearCells(RowCells* row) {
 	for (int index = 0; index < row->count; index++) {
 		g_free(row->cells[index].text);
 		g_free(row->cells[index].symbol);
 	}
 	g_free(row->cells);
+	row->cells = NULL;
+	row->count = 0;
+	row->filled = false;
+}
+
+static void freeRowCells(gpointer data) {
+	RowCells* row = data;
+	clearCells(row);
 	g_free(row);
 }
 
@@ -685,11 +692,6 @@ static RowCells* rowCells(Table* table, int row, bool create) {
 	if (cells == NULL && create) {
 		cells = g_new0(RowCells, 1);
 		g_hash_table_insert(table->cells, GINT_TO_POINTER(row), cells);
-	}
-	if (cells != NULL && create && cells->count < (int)table->columns->len) {
-		cells->cells = g_renew(Cell, cells->cells, table->columns->len);
-		memset(cells->cells + cells->count, 0, sizeof(Cell) * (table->columns->len - (guint)cells->count));
-		cells->count = (int)table->columns->len;
 	}
 	return cells;
 }
@@ -710,25 +712,22 @@ typedef struct CellView {
 static gboolean askForRows(gpointer data) {
 	Table* table = data;
 	table->asking = 0;
-	GHashTableIter iterator;
-	gpointer key = NULL;
-	int first = G_MAXINT;
-	int last = -1;
-	g_hash_table_iter_init(&iterator, table->wanted);
-	while (g_hash_table_iter_next(&iterator, &key, NULL)) {
-		int row = GPOINTER_TO_INT(key);
-		first = MIN(first, row);
-		last = MAX(last, row);
-		g_hash_table_add(table->asked, key);
+	/* GTK can keep a focused row bound across a jump. Request separate
+	 * runs so that the application never fills the gap between them. */
+	while (!gtk_bitset_is_empty(table->wanted)) {
+		guint first = gtk_bitset_get_minimum(table->wanted);
+		guint end = first + 1;
+		while (gtk_bitset_contains(table->wanted, end)) { end++; }
+		gtk_bitset_remove_range(table->wanted, first, end - first);
+		gtk_bitset_add_range(table->asked, first, end - first);
+		pushView(table->control, BTRC_SHIM_EVENT_TABLE_VISIBLE, (int)first, (int)(end - first), 0.0, 0.0, 0, NULL);
 	}
-	g_hash_table_remove_all(table->wanted);
-	if (last >= first) { pushView(table->control, BTRC_SHIM_EVENT_TABLE_VISIBLE, first, last - first + 1, 0.0, 0.0, 0, NULL); }
 	return G_SOURCE_REMOVE;
 }
 
 static void wantRow(Table* table, int row) {
-	if (g_hash_table_contains(table->asked, GINT_TO_POINTER(row))) { return; }
-	g_hash_table_add(table->wanted, GINT_TO_POINTER(row));
+	if (gtk_bitset_contains(table->asked, (guint)row)) { return; }
+	gtk_bitset_add(table->wanted, (guint)row);
 	if (table->asking == 0) { table->asking = g_idle_add(askForRows, table); }
 }
 
@@ -848,7 +847,17 @@ static void unbindCell(GtkSignalListItemFactory* factory, GtkListItem* item, gpo
 	GPtrArray* views = g_hash_table_lookup(view->table->bound, GINT_TO_POINTER(view->row));
 	if (views != NULL) {
 		g_ptr_array_remove(views, view);
-		if (views->len == 0) { g_hash_table_remove(view->table->bound, GINT_TO_POINTER(view->row)); }
+		if (views->len == 0) {
+			Table* table = view->table;
+			gpointer key = GINT_TO_POINTER(view->row);
+			g_hash_table_remove(table->bound, key);
+			gtk_bitset_remove(table->wanted, (guint)view->row);
+			gtk_bitset_remove(table->asked, (guint)view->row);
+			/* Only outline positions can outlive the bound widgets. */
+			RowCells* row = rowCells(table, view->row, false);
+			if (row != NULL && (row->depth || row->expandable || row->expanded)) { clearCells(row); }
+			else { g_hash_table_remove(table->cells, key); }
+		}
 	}
 	view->row = -1;
 }
@@ -903,8 +912,8 @@ static void releaseTable(void* state) {
 	g_array_unref(table->columns);
 	g_hash_table_unref(table->cells);
 	g_hash_table_unref(table->bound);
-	g_hash_table_unref(table->wanted);
-	g_hash_table_unref(table->asked);
+	gtk_bitset_unref(table->wanted);
+	gtk_bitset_unref(table->asked);
 	g_free(table);
 }
 
@@ -917,8 +926,8 @@ BtrcShimControl* btrcShimTableCreate(unsigned int id, bool outline) {
 	table->columns = g_array_new(FALSE, TRUE, sizeof(Column));
 	table->cells = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, freeRowCells);
 	table->bound = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
-	table->wanted = g_hash_table_new(g_direct_hash, g_direct_equal);
-	table->asked = g_hash_table_new(g_direct_hash, g_direct_equal);
+	table->wanted = gtk_bitset_new_empty();
+	table->asked = gtk_bitset_new_empty();
 	table->view = gtk_column_view_new(GTK_SELECTION_MODEL(g_object_ref(table->selection)));
 	gtk_column_view_set_show_column_separators(GTK_COLUMN_VIEW(table->view), FALSE);
 	table->scroller = gtk_scrolled_window_new();
@@ -972,7 +981,10 @@ void btrcShimTableSetRowCount(BtrcShimControl* control, int rows) {
 	while (g_hash_table_iter_next(&iterator, &key, NULL)) {
 		if (GPOINTER_TO_INT(key) >= rows) { g_hash_table_iter_remove(&iterator); }
 	}
-	g_hash_table_remove_all(table->asked);
+	if ((guint)rows < was) {
+		gtk_bitset_remove_range(table->wanted, (guint)rows, was - (guint)rows);
+		gtk_bitset_remove_range(table->asked, (guint)rows, was - (guint)rows);
+	}
 	table->rows->count = (guint)rows;
 	table->silent = true;
 	if ((guint)rows > was) { g_list_model_items_changed(G_LIST_MODEL(table->rows), was, 0, (guint)rows - was); }
@@ -984,7 +996,13 @@ void btrcShimTableSetCell(BtrcShimControl* control, int row, int column, const c
 	Table* table = tableOf(control);
 	int at = table == NULL ? -1 : columnIndex(table, column);
 	if (at < 0 || row < 0 || (guint)row >= table->rows->count) { return; }
+	if (!g_hash_table_contains(table->bound, GINT_TO_POINTER(row))) { return; }
 	RowCells* cells = rowCells(table, row, true);
+	if (cells->count < (int)table->columns->len) {
+		cells->cells = g_renew(Cell, cells->cells, table->columns->len);
+		memset(cells->cells + cells->count, 0, sizeof(Cell) * (table->columns->len - (guint)cells->count));
+		cells->count = (int)table->columns->len;
+	}
 	Cell* cell = &cells->cells[at];
 	g_free(cell->text);
 	g_free(cell->symbol);
@@ -992,7 +1010,8 @@ void btrcShimTableSetCell(BtrcShimControl* control, int row, int column, const c
 	cell->symbol = symbol == NULL || symbol[0] == '\0' ? NULL : g_strdup(symbol);
 	cell->checked = checked;
 	cells->filled = true;
-	g_hash_table_remove(table->asked, GINT_TO_POINTER(row));
+	gtk_bitset_remove(table->asked, (guint)row);
+	gtk_bitset_remove(table->wanted, (guint)row);
 	refreshRow(table, row);
 }
 
@@ -1000,11 +1019,19 @@ void btrcShimTableSetCell(BtrcShimControl* control, int row, int column, const c
 void btrcShimTableReloadRows(BtrcShimControl* control, int first, int count) {
 	Table* table = tableOf(control);
 	if (table == NULL || count <= 0) { return; }
-	for (int row = MAX(first, 0); row < first + count && (guint)row < table->rows->count; row++) {
+	GHashTableIter iterator;
+	gpointer key = NULL;
+	g_hash_table_iter_init(&iterator, table->bound);
+	while (g_hash_table_iter_next(&iterator, &key, NULL)) {
+		int row = GPOINTER_TO_INT(key);
+		if (row < first || row >= (long long)first + count) { continue; }
 		RowCells* cells = rowCells(table, row, false);
-		if (cells != NULL) { cells->filled = false; }
-		g_hash_table_remove(table->asked, GINT_TO_POINTER(row));
-		if (g_hash_table_contains(table->bound, GINT_TO_POINTER(row))) { wantRow(table, row); }
+		if (cells != NULL && cells->filled) {
+			clearCells(cells);
+			refreshRow(table, row);
+		}
+		gtk_bitset_remove(table->asked, (guint)row);
+		wantRow(table, row);
 	}
 }
 

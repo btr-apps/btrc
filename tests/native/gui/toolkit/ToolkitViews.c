@@ -240,6 +240,23 @@ static void toolbarAndSplit(void) {
 	pump(100);
 }
 
+/* A focused row can stay bound far from the viewport. Its request may
+ * arrive first, but no request may span all the intervening rows. */
+static bool awaitTableRow(unsigned int control, int row) {
+	unsigned long long until = btrcShimTicksNS() + 3000000000ULL;
+	int index = 0;
+	while (btrcShimTicksNS() < until) {
+		pump(20);
+		while (index < seenCount) {
+			const BtrcShimEvent* event = &seen[index++];
+			if (event->type != BTRC_SHIM_EVENT_TABLE_VISIBLE || event->control != control) { continue; }
+			expect(event->data2 > 0 && event->data2 < 1000, "the table asks for a bounded run of rows");
+			if (event->data1 <= row && row - event->data1 < event->data2) { return true; }
+		}
+	}
+	return false;
+}
+
 static void table(void) {
 	const char* title = "Views table";
 	BtrcShimWindow* window = openWindow(title);
@@ -248,11 +265,11 @@ static void table(void) {
 	expect(rows != NULL, "a table is made");
 	btrcShimTableAddColumn(rows, 0, "Name", 240.0, BTRC_SHIM_TABLE_RESIZABLE | BTRC_SHIM_TABLE_SORTABLE);
 	btrcShimTableAddColumn(rows, 1, "Done", 80.0, BTRC_SHIM_TABLE_CHECK_BOX);
-	btrcShimTableSetRowCount(rows, 1000);
+	btrcShimTableSetRowCount(rows, 100000);
 	placeWhole(window, rows);
 	const BtrcShimEvent* visible = await(BTRC_SHIM_EVENT_TABLE_VISIBLE, 30u, -1, 3000);
 	expect(visible != NULL && visible->data1 == 0 && visible->data2 > 0 && visible->data2 < 1000, "the table asks for the rows it shows, and only those");
-	int shown = visible == NULL ? 0 : visible->data2;
+	int shown = visible == NULL || visible->data2 >= 1000 ? 0 : visible->data2;
 	for (int row = 0; row < shown; row++) {
 		char text[32];
 		snprintf(text, sizeof text, "Row %d", row);
@@ -271,9 +288,22 @@ static void table(void) {
 	const BtrcShimEvent* sort = await(BTRC_SHIM_EVENT_TABLE_SORT, 30u, -1, 3000);
 	expect(sort != NULL && sort->data1 == 0, "a click on the sortable column's header asks to sort");
 	forget();
-	btrcShimTableScrollToRow(rows, 900);
-	const BtrcShimEvent* later = await(BTRC_SHIM_EVENT_TABLE_VISIBLE, 30u, -1, 3000);
-	expect(later != NULL && later->data1 > 500 && later->data1 + later->data2 > 900, "scrolling asks for the rows it reaches");
+	btrcShimTableReloadRows(rows, 1, 1);
+	btrcShimTableReloadRows(rows, 5, 1);
+	const BtrcShimEvent* first = await(BTRC_SHIM_EVENT_TABLE_VISIBLE, 30u, 1, 3000);
+	const BtrcShimEvent* second = await(BTRC_SHIM_EVENT_TABLE_VISIBLE, 30u, 5, 3000);
+	expect(first != NULL && second != NULL && first->data2 == 1 && second->data2 == 1, "separate changes leave the rows between them alone");
+	btrcShimTableSetCell(rows, 1, 0, "Updated", NULL, false);
+	forget();
+	btrcShimTableScrollToRow(rows, 90000);
+	expect(awaitTableRow(30u, 90000), "scrolling asks for the rows it reaches");
+	btrcShimTableSetCell(rows, 90000, 0, "Far row", NULL, false);
+	forget();
+	btrcShimTableReloadRows(rows, 0, 100000);
+	expect(awaitTableRow(30u, 90000), "a full reload asks again for the new viewport");
+	forget();
+	btrcShimTableScrollToRow(rows, 0);
+	expect(awaitTableRow(30u, 1), "returning to the first page requests its recycled cells again");
 	btrcShimControlDestroy(rows);
 	pump(100);
 	puts("PASS: a table asks for the rows it shows");

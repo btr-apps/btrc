@@ -537,10 +537,12 @@ struct Cell {
 
 struct RowCells {
 	QList<Cell> cells;
+};
+
+struct Outline {
 	int depth = 0;
 	bool expandable = false;
 	bool expanded = false;
-	bool filled = false;
 };
 
 struct Column {
@@ -563,7 +565,8 @@ public:
 	Qt::ItemFlags flags(const QModelIndex& index) const override;
 	bool setData(const QModelIndex& index, const QVariant& value, int role) override;
 	void appendColumn(Table* owner, const Column& column);
-	void changed(int row) { Q_EMIT dataChanged(createIndex(row, 0), createIndex(row, qMax(0, columnCount(QModelIndex()) - 1))); }
+	void changed(int first, int last) { Q_EMIT dataChanged(createIndex(first, 0), createIndex(last, qMax(0, columnCount(QModelIndex()) - 1))); }
+	void changed(int row) { changed(row, row); }
 	void insert(int first, int last) {
 		beginInsertRows(QModelIndex(), first, last);
 		count = last + 1;
@@ -583,9 +586,10 @@ struct Table : Record {
 	QTreeView* view = nullptr;
 	Rows* rows = nullptr;
 	QList<Column> columns;
+	QHash<int, Outline> outlines;
+	/* An empty entry is a request waiting for BTRC's answer. */
 	QHash<int, RowCells> cells;
 	QSet<int> wanted;
-	QSet<int> asked;
 	bool asking = false;
 	bool silent = false;
 	int sortSection = -1;
@@ -600,25 +604,44 @@ struct Table : Record {
 
 	const Cell* cell(int row, int at) const {
 		auto found = cells.constFind(row);
-		return found == cells.constEnd() || !found->filled || at >= found->cells.size() ? nullptr : &found->cells[at];
+		return found == cells.constEnd() || at >= found->cells.size() ? nullptr : &found->cells[at];
+	}
+
+	/* Qt can ask about a row for sizing or focus even when it is far from
+	 * the viewport. Keep only the visible rows and send one event for each
+	 * consecutive run of missing cells. */
+	void requestRows() {
+		int top = view->indexAt(QPoint(0, 0)).row();
+		int bottom = view->indexAt(QPoint(0, view->viewport()->height() - 1)).row();
+		if (bottom < top) { bottom = rows->count - 1; }
+		for (auto it = cells.begin(); it != cells.end();) {
+			if (top < 0 || it.key() < top || it.key() > bottom) {
+				wanted.remove(it.key());
+				it = cells.erase(it);
+			}
+			else { ++it; }
+		}
+		while (!wanted.isEmpty()) {
+			int first = *wanted.constBegin();
+			wanted.remove(first);
+			int end = first + 1;
+			while (wanted.remove(first - 1)) { first--; }
+			while (wanted.remove(end)) { end++; }
+			pushView(control, BTRC_SHIM_EVENT_TABLE_VISIBLE, first, end - first);
+		}
 	}
 
 	void want(int row) {
-		if (asked.contains(row)) { return; }
+		if (cells.contains(row)) { return; }
+		cells.insert(row, RowCells());
 		wanted.insert(row);
 		if (asking) { return; }
 		asking = true;
 		QPointer<QTreeView> guard = view;
-		BtrcShimControl* owner = control;
-		QTimer::singleShot(0, view, [this, guard, owner] {
+		QTimer::singleShot(0, view, [this, guard] {
 			if (guard == nullptr) { return; }
+			requestRows();
 			asking = false;
-			if (wanted.isEmpty()) { return; }
-			int first = *std::min_element(wanted.constBegin(), wanted.constEnd());
-			int last = *std::max_element(wanted.constBegin(), wanted.constEnd());
-			asked.unite(wanted);
-			wanted.clear();
-			pushView(owner, BTRC_SHIM_EVENT_TABLE_VISIBLE, first, last - first + 1);
 		});
 	}
 };
@@ -697,7 +720,7 @@ public:
 	Table* table;
 	static constexpr int indent = 18;
 
-	RowCells rowOf(int row) const { return table->cells.value(row); }
+	Outline rowOf(int row) const { return table->outlines.value(row); }
 
 	QRect arrow(const QStyleOptionViewItem& option, int depth) const { return QRect(option.rect.left() + depth * indent, option.rect.top(), indent, option.rect.height()); }
 
@@ -706,7 +729,7 @@ public:
 			QStyledItemDelegate::paint(painter, option, index);
 			return;
 		}
-		RowCells row = rowOf(index.row());
+		Outline row = rowOf(index.row());
 		QStyleOptionViewItem shifted = option;
 		shifted.rect.setLeft(option.rect.left() + (row.depth + 1) * indent);
 		if (row.expandable) {
@@ -722,7 +745,7 @@ public:
 
 	bool editorEvent(QEvent* event, QAbstractItemModel* model, const QStyleOptionViewItem& option, const QModelIndex& index) override {
 		if (index.column() == 0 && event->type() == QEvent::MouseButtonRelease) {
-			RowCells row = rowOf(index.row());
+			Outline row = rowOf(index.row());
 			auto* mouse = static_cast<QMouseEvent*>(event);
 			if (row.expandable && arrow(option, row.depth).contains(mouse->position().toPoint())) {
 				pushView(table->control, BTRC_SHIM_EVENT_TABLE_EXPANDED, index.row(), row.expanded ? 0 : 1, 0.0, 0.0, row.expanded ? 0 : 1);
@@ -807,11 +830,17 @@ void btrcShimTableSetRowCount(BtrcShimControl* control, int rows) {
 	else {
 		table->rows->remove(rows, table->rows->count - 1);
 		for (auto it = table->cells.begin(); it != table->cells.end();) {
-			if (it.key() >= rows) { it = table->cells.erase(it); }
+			if (it.key() >= rows) {
+				table->wanted.remove(it.key());
+				it = table->cells.erase(it);
+			}
+			else { ++it; }
+		}
+		for (auto it = table->outlines.begin(); it != table->outlines.end();) {
+			if (it.key() >= rows) { it = table->outlines.erase(it); }
 			else { ++it; }
 		}
 	}
-	table->asked.clear();
 	table->silent = false;
 }
 
@@ -819,32 +848,35 @@ void btrcShimTableSetCell(BtrcShimControl* control, int row, int column, const c
 	Table* table = tableOf(control);
 	int at = table == nullptr ? -1 : table->columnIndex(column);
 	if (at < 0 || row < 0 || row >= table->rows->count) { return; }
-	RowCells& cells = table->cells[row];
+	auto found = table->cells.find(row);
+	if (found == table->cells.end()) { return; }
+	RowCells& cells = found.value();
+	table->wanted.remove(row);
 	while (cells.cells.size() < table->columns.size()) { cells.cells.append(Cell()); }
 	cells.cells[at] = {textOf(text), textOf(symbol), checked};
-	cells.filled = true;
-	table->asked.remove(row);
 	table->rows->changed(row);
 }
 
 void btrcShimTableReloadRows(BtrcShimControl* control, int first, int count) {
 	Table* table = tableOf(control);
 	if (table == nullptr || count <= 0) { return; }
-	for (int row = qMax(first, 0); row < first + count && row < table->rows->count; row++) {
-		auto found = table->cells.find(row);
-		if (found != table->cells.end()) { found->filled = false; }
-		table->asked.remove(row);
-		table->rows->changed(row);
+	int start = table->rows->count;
+	int last = -1;
+	for (auto it = table->cells.begin(); it != table->cells.end();) {
+		int row = it.key();
+		if (row < first || row >= (long long)first + count) { ++it; continue; }
+		start = qMin(start, row);
+		last = qMax(last, row);
+		table->wanted.remove(row);
+		it = table->cells.erase(it);
 	}
+	if (last >= start) { table->rows->changed(start, last); }
 }
 
 void btrcShimTableSetOutline(BtrcShimControl* control, int row, int depth, bool expandable, bool expanded) {
 	Table* table = tableOf(control);
 	if (table == nullptr || row < 0 || row >= table->rows->count) { return; }
-	RowCells& cells = table->cells[row];
-	cells.depth = qMax(depth, 0);
-	cells.expandable = expandable;
-	cells.expanded = expanded;
+	table->outlines[row] = {qMax(depth, 0), expandable, expanded};
 	table->rows->changed(row);
 }
 
