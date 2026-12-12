@@ -28,10 +28,12 @@ struct BtrcWaylandBuffer {
     BtrcWaylandWindow *window;
     BtrcWaylandBuffer *next;
     uint32_t object;
+    uint32_t pool;
     int width;
     int height;
     void *memory;
     size_t size;
+    size_t capacity;
     bool busy;
     bool popup;
     /* The paint whose content area this buffer holds; zero for none. */
@@ -361,17 +363,19 @@ static void destroyRequest(BtrcWaylandWire *wire, uint32_t object, unsigned opco
 
 static void freeBuffer(BtrcWaylandBuffer *b) {
     destroyRequest(b->window->display->wire, b->object, 0);
-    munmap(b->memory, b->size);
+    destroyRequest(b->window->display->wire, b->pool, 1);
+    munmap(b->memory, b->capacity);
     free(b);
 }
 
 static void discardOldBuffers(BtrcWaylandWindow *w) {
     int wantW = scaledPixels(w, w->width);
     int wantH = scaledPixels(w, w->height) + scaledPixels(w, w->barHeight);
+    size_t size = (size_t)wantW * wantH * 4;
     BtrcWaylandBuffer **where = &w->buffers;
     while (*where) {
         BtrcWaylandBuffer *b = *where;
-        if (!b->busy && (b->width != wantW || b->height != wantH)) {
+        if (!b->busy && btrcWaylandFrameCapacity(b->capacity, size) != b->capacity) {
             *where = b->next;
             freeBuffer(b);
         } else { where = &b->next; }
@@ -988,32 +992,51 @@ static bool bufferEvent(void *owner, uint32_t id, unsigned opcode, BtrcWaylandEv
     return redraw(w);
 }
 
+/* A wl_buffer has fixed dimensions. Once released, its mapping can back a
+ * new wl_buffer with a different stride. Neither the old paint history nor
+ * the menu bar describes the new rows. */
+static bool sizeBuffer(BtrcWaylandBuffer *b, int width, int height) {
+    size_t size = (size_t)width * height * 4;
+    if (b->busy || b->popup || size > b->capacity) { return false; }
+    BtrcWaylandWire *wire = b->window->display->wire;
+    uint32_t object = btrcWaylandObject(wire, "wl_buffer", b, bufferEvent, 0);
+    if (!object) { return false; }
+    if (!btrcWaylandSend(wire, b->pool, 0, "uiiiiu", object, 0, width, height, width * 4, 0u)) {
+        btrcWaylandRetire(wire, object);
+        return false;
+    }
+    destroyRequest(wire, b->object, 0);
+    b->object = object;
+    b->width = width;
+    b->height = height;
+    b->size = size;
+    b->painted = b->bar = 0;
+    return true;
+}
+
 static BtrcWaylandBuffer *newBuffer(BtrcWaylandWindow *w, int width, int height) {
-    int size = width * height * 4;
+    if (!dimensions(width, height, 1)) { return NULL; }
+    size_t capacity = btrcWaylandFrameCapacity(0, (size_t)width * height * 4);
     int fd = memfd_create("btrc-wayland-buffer", MFD_CLOEXEC);
     if (fd < 0) { return NULL; }
     void *memory = MAP_FAILED;
-    if (ftruncate(fd, size) == 0) { memory = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); }
+    if (ftruncate(fd, (off_t)capacity) == 0) { memory = mmap(NULL, capacity, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); }
     BtrcWaylandBuffer *b = memory != MAP_FAILED ? calloc(1, sizeof(*b)) : NULL;
     BtrcWaylandWire *wire = w->display->wire;
     uint32_t pool = b ? btrcWaylandObject(wire, "wl_shm_pool", NULL, NULL, 0) : 0;
-    bool made = pool && btrcWaylandSend(wire, w->display->shm, 0, "uhi", pool, fd, size);
+    bool made = pool && btrcWaylandSend(wire, w->display->shm, 0, "uhi", pool, fd, (int)capacity);
     close(fd);
-    if (made) {
-        b->object = btrcWaylandObject(wire, "wl_buffer", b, bufferEvent, 0);
-        made = b->object && btrcWaylandSend(wire, pool, 0, "uiiiiu", b->object, 0, width, height, width * 4, 0u);
-        destroyRequest(wire, pool, 1);
-    }
     if (!made) {
-        if (memory != MAP_FAILED) { munmap(memory, (size_t)size); }
+        if (pool) { btrcWaylandRetire(wire, pool); }
+        if (memory != MAP_FAILED) { munmap(memory, capacity); }
         free(b);
         return NULL;
     }
     b->window = w;
-    b->width = width;
-    b->height = height;
+    b->pool = pool;
     b->memory = memory;
-    b->size = (size_t)size;
+    b->capacity = capacity;
+    if (!sizeBuffer(b, width, height)) { freeBuffer(b); return NULL; }
     b->next = w->buffers;
     w->buffers = b;
     return b;
@@ -1245,7 +1268,7 @@ static void copyRect(uint32_t *to, const uint32_t *from, int width, BtrcWaylandP
  * whole content. */
 static void copyContent(BtrcWaylandWindow *w, BtrcWaylandBuffer *b, uint32_t *content, int width, int height) {
     unsigned long long behind = w->paintSerial - b->painted;
-    if (b->painted && !behind) { return; }
+    if (b->painted && !behind && b->painted >= w->sizedSerial) { return; }
     if (!b->painted || behind > 4 || b->painted < w->sizedSerial) {
         memcpy(content, w->pixels, (size_t)width * height * 4);
     } else {
@@ -1283,7 +1306,16 @@ static bool redraw(BtrcWaylandWindow *w) {
     int height = scaledPixels(w, w->height) + barPx;
     int count = 0;
     BtrcWaylandBuffer *b = w->buffers;
-    while (b && (b->busy || b->width != width || b->height != height)) { ++count; b = b->next; }
+    BtrcWaylandBuffer *spare = NULL;
+    while (b && (b->busy || b->width != width || b->height != height)) {
+        if (!b->busy) { spare = b; }
+        ++count;
+        b = b->next;
+    }
+    if (!b && spare) {
+        if (!sizeBuffer(spare, width, height)) { return false; }
+        b = spare;
+    }
     if (!b) {
         if (count >= 3) { return true; }
         b = newBuffer(w, width, height);
@@ -1298,8 +1330,15 @@ static bool redraw(BtrcWaylandWindow *w) {
     uint32_t *content = (uint32_t *)b->memory + header;
     if (w->pixels) { copyContent(w, b, content, width, height - barPx); }
     else {
-        uint32_t *pixels = content;
-        for (size_t i = 0; i < b->size / 4 - header; i++) { pixels[i] = 0xff000000u; }
+        /* A resize can commit before the scene paints. Preserve the overlap
+         * here too, including a shrink that exposes no new pixels. */
+        int keepW = width < w->keptWidth ? width : w->keptWidth;
+        for (int y = 0; y < height - barPx; y++) {
+            uint32_t *row = content + (size_t)y * width;
+            int copied = w->keptPixels && y < w->keptHeight ? keepW : 0;
+            if (copied) { memcpy(row, w->keptPixels + (size_t)y * w->keptWidth, (size_t)copied * 4); }
+            for (int x = copied; x < width; x++) { row[x] = 0xff000000u; }
+        }
         b->painted = 0;
     }
     BtrcWaylandWire *wire = w->display->wire;
