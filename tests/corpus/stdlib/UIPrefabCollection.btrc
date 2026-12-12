@@ -1,0 +1,93 @@
+import Library.UI.Declarative;
+import Library.UI.Layout;
+import Library.UI.Prefabs;
+
+class TrackTable implements IPrefabSource {
+	public int length = 100000;
+	public int reads = 0;
+	public long long generation = 0LL;
+
+	public int count() { return self.length; }
+
+	public long long key(int index) {
+		self.reads++;
+		return 5000000000LL + (long long)index + (index == 2 ? self.generation : 0LL);
+	}
+
+	public long long structure(long long generation, ChangeRanges out) {
+		if (generation != self.generation) { out.add(2, 3); }
+		return self.generation;
+	}
+}
+
+class TrackSlots implements IPrefabSlots {
+	public int writes = 0;
+	public int hidden = 0;
+	public int placed = 0;
+	public int lastSlot = -1;
+	public int lastNode = -1;
+	public double lastValue = -1.0;
+
+	public void place(int slot, int index, long long key, double x, double y, PrefabGeometry geometry) {
+		self.placed++;
+		if (key < 5000000000LL || geometry.height != 56.0f) { throw "Wrong identity or layout"; }
+	}
+
+	public void change(int slot, int node, int input, double value) {
+		self.writes++;
+		self.lastSlot = slot;
+		self.lastNode = node;
+		self.lastValue = value;
+	}
+
+	public void hide(int slot) { self.hidden++; }
+}
+
+PrefabTemplate rowTemplate() { return PrefabCompiler.compile(PrefabDefinition("TrackRow").height(56.0).sizeClasses([0.0, 420.0]).prop("name", PROP_STRING).prop("muted", PROP_BOOL).prop("level", PROP_LEVEL).body(Parts.row("4", [Parts.use("Label").bind("text", "name").grow(1.0).truncate(TRUNCATE_END), Parts.use("Toggle").set("title", "M").bind("value", "muted"), Parts.draw("meter").bind("value", "level").width(120.0).fromSizeClass(1),]))); }
+
+int main() {
+	PrefabLibrary.addAll();
+	var template = rowTemplate();
+	var source = TrackTable();
+	var slots = TrackSlots();
+	var names = DenseTextColumn(100000);
+	var flags = DenseBoolColumn(100000);
+	Array<float> snapshot = Array(1024 * 4);
+	var levels = SharedFloatColumn(snapshot, 4, 0);
+	var rows = PrefabCollection(template, source, 6, 1, slots).bind("name", names).bind("level", levels).bind("muted", flags);
+	if (!rows.update(480.0, 224.0, 0.0) || rows.window.first != 0 || rows.window.end != 5) { return 1; }
+	if (rows.capacity != 6 || rows.changes != 15 || source.reads != 5 || slots.placed != 5 || slots.writes != 10) { return 2; }
+	long long steps = rows.geometry.steps;
+	if (rows.update(480.0, 224.0, 0.0) || rows.changes != 0 || rows.placements != 0 || slots.writes != 10) { return 3; }
+	flags.set(90000, true);
+	if (rows.update(480.0, 224.0, 0.0) || source.reads != 5) { return 4; }
+	snapshot[8] = 0.75f;
+	if (!rows.update(480.0, 224.0, 0.0) || rows.changes != 1 || slots.writes != 10) { return 5; }
+	if (rows.records.get(0).get(2, 0) != 0.75f || rows.damage.first(0) != 2 || rows.damage.end(0) != 3) { return 6; }
+	names.set(1, template.texts.intern("Kick"));
+	rows.update(480.0, 224.0, 0.0);
+	if (slots.writes != 11 || slots.lastSlot != 1 || slots.lastNode != 1 || template.texts.text(TextRefs.of((int)slots.lastValue)) != "Kick") { return 7; }
+	source.generation = 8LL;
+	rows.update(480.0, 224.0, 0.0);
+	if (rows.key(2) != 5000000010LL || rows.placements != 1 || slots.writes != 11) { return 8; }
+	rows.update(480.0, 224.0, 56.0);
+	if (rows.window.end != 6 || rows.placements != 1 || slots.writes != 13) { return 9; }
+	rows.update(480.0, 224.0, 112.0);
+	if (rows.window.first != 1 || rows.window.end != 7 || rows.slot(6) != 0 || rows.slot(0) != -1 || rows.placements != 1 || rows.changes != 0) { return 10; }
+	if (rows.geometry.steps != steps || slots.hidden != 0 || rows.box(2, 3).y != 0.0f) { return 11; }
+	rows.update(480.0, 224.0, 56.0 * 90000.0);
+	if (rows.placements != 6 || rows.value(90000, 1) != 1.0 || rows.value(90000, 2) != 0.0 || source.reads != 14) { return 12; }
+	rows.update(480.0, 224.0, 1e12);
+	if (rows.window.end != 100000 || rows.window.first != 99995 || slots.hidden != 1) { return 13; }
+	string error = "";
+	try { rows.update(480.0, 700.0, 0.0); } catch (string message) { error = message; }
+	if (error == "" || rows.window.first != 99995) { return 14; }
+	rows.update(640.0, 56.0, 56.0, 2);
+	if (rows.window.first != 0 || rows.window.end != 6 || rows.geometry.sizeClass != 0 || rows.box(3, 0).x != 320.0f) { return 15; }
+	source.length = 0;
+	rows.update(640.0, 56.0, 56.0, 2);
+	if (rows.window.end != 0 || rows.window.offset != 0.0 || slots.hidden != 7) { return 16; }
+	PrefabLibrary.removeAll();
+	print("PASS: 100000 rows use six slots and only changed native inputs reach the host");
+	return 0;
+}

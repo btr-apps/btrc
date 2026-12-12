@@ -17,6 +17,7 @@ DECLARATIVE_DIR = REPOSITORY / "src" / "stdlib" / "UI" / "Declarative"
 # Dependency order: a module imports only modules listed before it.
 MODULES = (
     "UIPresentation",
+    "PrefabWindow",
     "AdaptiveLayout",
     "UIBindings",
     "UINode",
@@ -31,6 +32,7 @@ MODULES = (
     "PrefabColumns",
     "PrefabDefinition",
     "PrefabTemplate",
+    "PrefabCollection",
     "PrefabCompiler",
     "TOMLPrefab",
 )
