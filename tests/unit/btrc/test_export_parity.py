@@ -34,6 +34,11 @@ REFUSALS = [
     pytest.param('@export("a", "b") ' + SIGNATURE, (ONE_LITERAL, 1, 1), id="two-arguments"),
     pytest.param("@export(f) " + SIGNATURE, (ONE_LITERAL, 1, 1), id="identifier-argument"),
     pytest.param(
+        '@export("vk_" "icd") ' + SIGNATURE,
+        ("@export symbol must be one string literal, not a concatenation", 1, 9),
+        id="concatenated-symbol",
+    ),
+    pytest.param(
         '@export("vk-icd") ' + SIGNATURE,
         ('@export symbol "vk-icd" is not a plain C identifier', 1, 1),
         id="not-an-identifier",

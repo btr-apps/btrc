@@ -22,6 +22,7 @@ from src.compiler.python.syntax.ast.generated import (
     ImportDecl,
     InterfaceDecl,
     RichEnumDecl,
+    StringConcat,
     StringLiteral,
     StructDecl,
     TypedefDecl,
@@ -45,7 +46,10 @@ class ExportAnalyzer:
 
     @staticmethod
     def symbol(decl: FunctionDecl) -> str:
-        """The C symbol a checked ``@export`` function is exported under, or ""."""
+        """The C symbol a checked ``@export`` function is exported under, or "".
+
+        The check refused a ``StringConcat`` symbol, so only a ``StringLiteral`` is read here.
+        """
         for decorator in decl.decorators:
             if decorator.name == EXPORT_DECORATOR and len(decorator.args) == 1:
                 literal = decorator.args[0]
@@ -103,6 +107,11 @@ class ExportAnalyzer:
             self.session.error(f"function '{decl.name}' is exported twice", decorators[1].line, decorators[1].col)
             return ""
         literal = decorator.args[0] if len(decorator.args) == 1 else None
+        if isinstance(literal, StringConcat):
+            self.session.error(
+                "@export symbol must be one string literal, not a concatenation", literal.line, literal.col
+            )
+            return ""
         if not isinstance(literal, StringLiteral) or decorator.arg_names[0]:
             self.session.error("@export takes one string literal naming the C symbol", decorator.line, decorator.col)
             return ""

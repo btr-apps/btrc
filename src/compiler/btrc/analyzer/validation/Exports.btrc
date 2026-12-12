@@ -64,6 +64,9 @@ class ExportValidator {
 		if (decorators.length > 1) {
 			TypeValidator.fail(f"function '{decl.name}' is exported twice", decorators.get(1));
 		}
+		if (decorator.args().length == 1 && decorator.args().get(0).kind == NK_STRING_CONCAT) {
+			TypeValidator.fail("@export symbol must be one string literal, not a concatenation", decorator.args().get(0));
+		}
 		if (decorator.args().length != 1 || decorator.args().get(0).kind != NK_STRING_LITERAL || !decorator.argNames().get(0).isEmpty()) {
 			TypeValidator.fail("@export takes one string literal naming the C symbol", decorator);
 		}

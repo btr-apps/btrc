@@ -9,6 +9,7 @@ import ../generated/ast/Node.btrc;
 /// Reads the C symbol an `@export` decorator names.
 class ExportSymbols {
 	/// Returns the symbol a checked `@export` function is exported under, or "".
+	/// The check refused an NK_STRING_CONCAT symbol, so only a literal is read here.
 	class string symbol(Node decl) {
 		for decorator in decl.decorators() {
 			if (decorator.name != "export" || decorator.args().length != 1) { continue; }

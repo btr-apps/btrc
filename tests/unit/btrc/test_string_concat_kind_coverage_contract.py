@@ -27,6 +27,8 @@ BTRC_SINGLE_LITERAL_SITES = {
     "syntax/Identity.btrc": "renders each constructor canonically",
     "syntax/Literals.btrc": "StringConstant.isNode itself",
     "analyzer/SourceMacros.btrc": "decodes each literal piece of a concatenation",
+    "analyzer/Exports.btrc": "an @export symbol is one literal; the check refuses a concatenation",
+    "analyzer/validation/Exports.btrc": "an @export symbol is one literal; a concatenation is refused",
     "analyzer/Realtime.btrc": "records one effect for a concatenation, then stops",
     "analyzer/validation/Names.btrc": "compares two literals' spellings; concatenations compare piecewise",
     "ir/lowering/Expressions.btrc": "emits one literal's spelling; lowerStringConcat joins the pieces",
@@ -38,6 +40,7 @@ PYTHON_SINGLE_LITERAL_SITES = {
     "analyzer/program.py": "STRING_CONSTANT_NODES and the piece decoder",
     "analyzer/expressions.py": "a lone literal needs no piece resolution",
     "analyzer/gpu.py": "labels each kind; StringConcat has its own label",
+    "analyzer/exports.py": "an @export symbol is one literal; a concatenation is refused",
     "analyzer/realtime.py": "records one effect for a concatenation, then stops",
     "ir/lowering/expressions.py": "emits one literal's spelling; the concatenation joins the pieces",
 }
