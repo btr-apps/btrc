@@ -281,7 +281,12 @@ once an app is launched or attached with `--socket`, the app's commands and
 queries as tools of their own. Their `inputSchema` comes from the app;
 queries carry `readOnlyHint` and `DESTRUCTIVE` commands `destructiveHint`. An
 app tool whose name collides with one of btrc-drive's gets an `app.` prefix.
-A call whose outcome is not `done` returns `isError: true`.
+MCP reports `isError: false` for `done` and for `pending` with a job ID.
+For a pending command, use the returned `job` with the app's status query
+to check whether the work finished, failed or was cancelled. A successful
+query can describe a failed job. Other command outcomes return
+`isError: true`. The CLI and journey runner still require `done` to count
+the action as complete.
 
 ## Status
 

@@ -1609,16 +1609,15 @@ class StdioMcpServer:
             tool_args = params.get("arguments") or {}
             try:
                 result = self._call_tool(tool_name, tool_args)
-                not_done = isinstance(result, dict) and result.get("outcome") not in (
-                    None,
-                    "done",
-                )
+                # A pending reply accepts the command. Its job ID remains
+                # visible so the caller can query the eventual result.
+                is_error = isinstance(result, dict) and result.get("outcome") not in (None, "done", "pending")
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
                         "content": [{"type": "text", "text": json.dumps(result)}],
-                        "isError": not_done,
+                        "isError": is_error,
                     },
                 }
             except Exception as exc:

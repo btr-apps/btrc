@@ -168,6 +168,10 @@ def _checked_outcome(method: str, reply: dict[str, Any]) -> dict[str, Any]:
     outcome = reply.get("outcome")
     if outcome not in OUTCOMES:
         raise CommandChannelError(f"{method}: unknown outcome {outcome!r}")
+    if outcome == "pending":
+        job = reply.get("job")
+        if not isinstance(job, str) or not job:
+            raise CommandChannelError(f"{method}: pending outcome needs a job ID")
     return reply
 
 
