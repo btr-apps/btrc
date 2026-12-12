@@ -1916,10 +1916,14 @@ bool btrcWaylandScenePresent(BtrcShimWindow *window) {
     bool kept = window->frame && serial != window->frameSerial && window->frameScale == scale && sameEvenBackground(window, width, height) &&
                 btrcWaylandWindowCanvasKept(window->native, serial, window->frameSerial, &keptWidth, &keptHeight);
     if (!window->layer || window->frameWidth != width || window->frameHeight != height) {
-        unsigned char *layer = malloc(size);
-        if (!layer) { return false; }
-        free(window->layer);
-        window->layer = layer;
+        size_t capacity = btrcWaylandFrameCapacity(window->layerCapacity, size);
+        if (capacity != window->layerCapacity) {
+            unsigned char *layer = malloc(capacity);
+            if (!layer) { return false; }
+            free(window->layer);
+            window->layer = layer;
+            window->layerCapacity = capacity;
+        }
         window->frameWidth = width;
         window->frameHeight = height;
         if (!kept) { window->damageAll = true; }
@@ -2029,12 +2033,18 @@ int btrcWaylandSceneAdvance(int timeout) {
     return timeout;
 }
 
+/* A one-pixel shift compares each pixel with its neighbour. */
+static bool uniformPicture(const unsigned char *rgba, size_t size) {
+    return size == 4 || memcmp(rgba, rgba + 4, size - 4) == 0;
+}
+
 void btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *rgba, int width, int height) {
     size_t size;
     if (!rgba) {
         if (window->background) { btrcWaylandSceneDamageAll(window); }
         free(window->background);
         window->background = NULL;
+        window->backgroundCapacity = 0;
         window->backgroundWidth = window->backgroundHeight = 0;
         presentOrDefer(window);
         return;
@@ -2052,9 +2062,7 @@ void btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *rgba
         }
         if (first >= 0) {
             memcpy(window->background + (size_t)first * stride, rgba + (size_t)first * stride, (size_t)(last + 1 - first) * stride);
-            bool uniform = true;
-            for (size_t i = 4; i < size && uniform; i += 4) { uniform = memcmp(rgba + i, rgba, 4) == 0; }
-            window->backgroundUniform = uniform;
+            window->backgroundUniform = uniformPicture(rgba, size);
             memcpy(window->backgroundColor, rgba, 4);
             double scale = btrcWaylandWindowPixelDensity(window->native);
             if (window->frame && window->frameWidth == width && window->frameHeight == height && window->frameScale == scale) {
@@ -2069,17 +2077,23 @@ void btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *rgba
     /* One colour at a new size, as a resized window's background is: the
      * present composes over it wherever the frame is drawn, and repaints
      * everything if it no longer matches what the frame was composed over. */
-    bool uniform = true;
-    for (size_t i = 4; i < size && uniform; i += 4) { uniform = memcmp(rgba + i, rgba, 4) == 0; }
+    bool uniform = uniformPicture(rgba, size);
     bool sameColor = window->background && window->backgroundUniform && uniform && memcmp(window->backgroundColor, rgba, 4) == 0;
-    unsigned char *background = realloc(window->background, size);
-    if (!background) { return; }
-    window->background = background;
+    size_t capacity = btrcWaylandFrameCapacity(window->backgroundCapacity, size);
+    if (capacity != window->backgroundCapacity) {
+        unsigned char *background = realloc(window->background, capacity);
+        if (!background) { return; }
+        window->background = background;
+        window->backgroundCapacity = capacity;
+    }
+    /* A solid picture is the same byte sequence at any stride. A shrink
+     * needs no copy and a grow only needs the new tail. */
+    size_t kept = sameColor ? (size_t)window->backgroundWidth * window->backgroundHeight * 4 : 0;
+    if (size > kept) { memcpy(window->background + kept, rgba + kept, size - kept); }
     window->backgroundWidth = width;
     window->backgroundHeight = height;
     window->backgroundUniform = uniform;
     memcpy(window->backgroundColor, rgba, 4);
-    memcpy(background, rgba, size);
     if (sameColor) { window->sceneDirty = true; } else { btrcWaylandSceneDamageAll(window); }
     presentOrDefer(window);
 }

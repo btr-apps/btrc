@@ -189,9 +189,44 @@ static void expectFullRepaint(BtrcShimWindow *w) {
     free(rgba);
 }
 
+/* Distinct pixels catch a row overwritten before the new stride can read it.
+ * Keep the window hidden so no compositor configure can change the sizes. */
+static void checkCanvasResize(void) {
+    BtrcShimWindow *w = btrcShimWindowCreate("canvas resize", 40, 32);
+    assert(w);
+    const int sizes[][2] = {{40, 32}, {34, 31}, {42, 32}, {42, 28}, {42, 33}, {80, 60}, {20, 20}};
+    uint32_t *canvas = NULL;
+    unsigned serial = 0;
+    int oldWidth = 0, oldHeight = 0;
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        int width = sizes[i][0], height = sizes[i][1];
+        if (i == 2) { btrcShimWindowSetSize(w, 33, 30); }
+        btrcShimWindowSetSize(w, width, height);
+        unsigned previous = serial;
+        uint32_t *next = btrcWaylandWindowCanvas(w->native, width, height, &serial);
+        assert(next && previous != serial);
+        if (i && i < 5) { assert(next == canvas); }
+        canvas = next;
+        if (i) {
+            int keepW, keepH;
+            assert(btrcWaylandWindowCanvasKept(w->native, serial, previous, &keepW, &keepH));
+            assert(keepW == (width < oldWidth ? width : oldWidth));
+            assert(keepH == (height < oldHeight ? height : oldHeight));
+            for (int y = 0; y < keepH; y++) {
+                for (int x = 0; x < keepW; x++) { assert(canvas[y * width + x] == (uint32_t)(y * oldWidth + x)); }
+            }
+        }
+        for (int p = 0; p < width * height; p++) { canvas[p] = (uint32_t)p; }
+        oldWidth = width;
+        oldHeight = height;
+    }
+    btrcShimWindowDestroy(w);
+}
+
 int main(void) {
     checkDamageSplits();
     assert(btrcShimInit());
+    checkCanvasResize();
     BtrcShimWindow *w = btrcShimWindowCreate("btrc scene present budget", WIDTH, HEIGHT);
     assert(w);
     page = btrcShimFillCreate(1);
@@ -390,8 +425,8 @@ int main(void) {
     expectFullRepaint(w);
     /* Resized at the same scale: the old frame is kept where it overlaps,
      * and the result is still a full repaint's. */
-    const int sizes[][2] = {{WIDTH - 80, HEIGHT - 60}, {WIDTH, HEIGHT}};
-    for (int i = 0; i < 2; i++) {
+    const int sizes[][2] = {{WIDTH - 80, HEIGHT - 60}, {WIDTH, HEIGHT}, {WIDTH, HEIGHT - 60}, {WIDTH, HEIGHT}};
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
         btrcShimWindowSetSize(w, sizes[i][0], sizes[i][1]);
         for (int turn = 0; turn < 20; turn++) { btrcShimWaitEvent(&event, 5); }
         listWidth = sizes[i][0];
@@ -399,6 +434,7 @@ int main(void) {
         int pixelWidth = btrcWaylandWindowPixelWidth(w->native), pixelHeight = btrcWaylandWindowPixelHeight(w->native);
         assert(pixelWidth <= width && pixelHeight <= height);
         btrcShimWindowShowPicture(w, background, pixelWidth, pixelHeight);
+        assert(w->backgroundUniform && !memcmp(w->background, background, (size_t)pixelWidth * pixelHeight * 4));
         placeList(w, offset);
         assert(btrcWaylandScenePresent(w));
         expectFullRepaint(w);

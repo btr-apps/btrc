@@ -37,6 +37,7 @@ struct BtrcShimWindow {
     uint32_t *frame;
     unsigned frameSerial;
     unsigned char *layer;
+    size_t layerCapacity;
     int frameWidth, frameHeight;
     double frameScale;
     bool frameDark;
@@ -49,6 +50,7 @@ struct BtrcShimWindow {
     unsigned paintedPressKey;
     long long presentedAt;
     unsigned char *background;
+    size_t backgroundCapacity;
     int backgroundWidth;
     int backgroundHeight;
     /* Whether the background is one colour, and which; and what the last
