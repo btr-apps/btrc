@@ -15,6 +15,7 @@
 
 import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.RealtimeClock;
+import Library.Media.Transport.PracticeInputProjection;
 
 /// One contiguous run of captured input within a device callback. A loop
 /// wrap splits the callback so every sample has the same clock mapping.
@@ -29,6 +30,16 @@ struct PracticeInputBlockHeader {
 	uint offset;
 	/// Number of mono samples in this run.
 	uint frames;
+	/// Output device frame of the first sample after latency compensation.
+	long long observedDeviceFrame;
+	/// Device frame where this clock mapping began.
+	long long anchorDeviceFrame;
+	/// Practice frame at that anchor.
+	long long anchorTransportFrame;
+	/// Rate ratio including the playback speed at capture time.
+	double transportFramesPerDeviceFrame;
+	/// Device rate used to bound the projection interval.
+	int deviceSampleRate;
 };
 
 /// Borrowed destination for a realtime reader. Keep the owner alive until
@@ -68,6 +79,21 @@ class PracticeInputBlocks {
 	/// Returns header `index` from the last read. Use only indices below the
 	/// number of blocks the read returned.
 	public struct PracticeInputBlockHeader header(int index) { return self._headers.get((size_t)index); }
+
+	/// Returns the practice frame of sample `index` within this run, or -1
+	/// outside the run. The original mapping includes playback speed and
+	/// known input latency. Negative or unrepresentable positions map to
+	/// zero, as they do for scalar polls.
+	@realtime
+	class long long transportFrameAt(struct PracticeInputBlockHeader header, uint index) {
+		if (index >= header.frames) { return -1LL; }
+		if (index == 0u) { return header.transportFrame; }
+		long long offset = (long long)index;
+		long long observed = header.observedDeviceFrame > 9223372036854775807LL - offset ? 9223372036854775807LL : header.observedDeviceFrame + offset;
+		long long result = 0LL;
+		if (!btrcRealtimeClipPracticeProject(header.deviceSampleRate, header.anchorDeviceFrame, header.anchorTransportFrame, header.transportFramesPerDeviceFrame, observed, &result) || result < 0LL) { return 0LL; }
+		return result;
+	}
 
 	/// Borrows the samples named by a header, or null for an invalid range.
 	public const float* samples(struct PracticeInputBlockHeader header) {

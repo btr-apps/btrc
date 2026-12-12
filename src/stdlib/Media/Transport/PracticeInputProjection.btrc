@@ -1,0 +1,22 @@
+/* Both the practice clock and saved input runs use these checked
+ * conversions. Always project from the original anchor to keep fractions. */
+
+@realtime static bool btrcRealtimeClockScaleRaw(long long deviceDelta, long long maximumAbsoluteDelta, double transportFramesPerDeviceFrame, long long* output) {
+	if (output == null || maximumAbsoluteDelta < 0LL || transportFramesPerDeviceFrame != transportFramesPerDeviceFrame || transportFramesPerDeviceFrame <= 0.0 || transportFramesPerDeviceFrame > 384000000.0 || deviceDelta < -maximumAbsoluteDelta || deviceDelta > maximumAbsoluteDelta) { return false; }
+	double projected = (double)deviceDelta * transportFramesPerDeviceFrame;
+	if (projected != projected || projected < -9223372036854775807.0 - 1.0 || projected >= 9223372036854775807.0) { return false; }
+	*output = (long long)projected;
+	return true;
+}
+
+@realtime static bool btrcRealtimeClipPracticeProject(int sampleRate, long long anchorDeviceFrame, long long anchorTransportFrame, double rate, long long deviceFrame, long long* output) {
+	if (output == null) { return false; }
+	if ((anchorDeviceFrame < 0LL && deviceFrame > 9223372036854775807LL + anchorDeviceFrame) || (anchorDeviceFrame > 0LL && deviceFrame < (-9223372036854775807LL - 1LL) + anchorDeviceFrame)) { return false; }
+	long long delta = deviceFrame - anchorDeviceFrame;
+	long long scaled = 0LL;
+	long long oneDayOfDeviceFrames = (long long)sampleRate * 86400LL;
+	if (!btrcRealtimeClockScaleRaw(delta, oneDayOfDeviceFrames, rate, &scaled)) { return false; }
+	if ((scaled > 0LL && anchorTransportFrame > 9223372036854775807LL - scaled) || (scaled < 0LL && anchorTransportFrame < (-9223372036854775807LL - 1LL) - scaled)) { return false; }
+	*output = anchorTransportFrame + scaled;
+	return true;
+}

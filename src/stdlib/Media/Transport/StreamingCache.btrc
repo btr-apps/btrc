@@ -175,7 +175,7 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 	public void close() {
 		if (self.cache == null) { return; }
 		self._stop.store(true, MemoryOrder.RELEASE);
-		self._coordinator.join();
+		if (!self._coordinator.join()) { throw "Cannot join audio stream planner"; }
 		self._scheduler.close();
 		self._decoders.clear();
 		btrcStreamClose(self.cache);
@@ -679,6 +679,9 @@ class StreamingCache {
 	}
 
 	/// Joins the workers and frees the cache. Stop all audio callbacks first.
+	///
+	/// @throws if the planning thread could not be joined. Keep the cache
+	/// alive and call close again before releasing any decoder state.
 	public void close() { self._owner.close(); }
 
 	public void __del__() { self.close(); }

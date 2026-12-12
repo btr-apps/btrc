@@ -159,6 +159,64 @@ void provePracticeInputBlocks() {
 	assert(transport.readPracticeInput(blocks) == 0);
 }
 
+@realtime static long long projected(struct PracticeInputBlockHeader header, uint index) { return PracticeInputBlocks.transportFrameAt(header, index); }
+
+RealtimeClipTransport captureMappedInput() {
+	var format = RealtimeAudioFormat(8000, 1);
+	var transport = openTransport(format);
+	var practice = RealtimeClipPracticeConfiguration(RealtimeFrameRate(6000), 32LL, 0, false, 0, 1, false, 0, 0, true, 3LL);
+	assert(transport.configurePractice(practice) == REALTIME_CLIP_TRANSPORT_OK);
+	var token = transport.stage(RealtimeClip.open(format, 128LL).clip()).token();
+	assert(transport.activate(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.setSpeed(token, RealtimePlaybackSpeed(1.5)) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	var program = transport.realtimeProgram();
+	const float input[7] = {0.5f, -0.5f, 0.25f, 0.75f, 0.125f, -0.25f, 0.0f};
+	float output[7];
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 7, 8589934592ULL, 4294967296ULL, 1ULL, 0u);
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 7, 8589934599ULL, 4294967303ULL, 1ULL, 0u);
+	assert(transport.seek(token, 64LL) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.setSpeed(token, RealtimePlaybackSpeed(0.5)) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.setLoop(token, RealtimePlaybackLoop.active(64LL, 66LL)) == REALTIME_CLIP_TRANSPORT_OK);
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 7, 8589934606ULL, 4294967310ULL, 1ULL, 0u);
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 7, 100ULL, 0ULL, 2ULL, 0u);
+	return transport;
+}
+
+void provePracticeProjection() {
+	var scalar = captureMappedInput();
+	var batched = captureMappedInput();
+	/* Consume one scalar from a batch before projecting the remaining
+	 * samples. Both readers see the later mappings already in the queue. */
+	assert(batched.pollPracticeInput().sample().transportFrame() == scalar.pollPracticeInput().sample().transportFrame());
+	var blocks = PracticeInputBlocks(16u, 64u);
+	int count = batched.readPracticeInput(blocks);
+	assert(count > 4);
+	int total = 1;
+	long long expected[14] = {0LL, 0LL, 0LL, 0LL, 1LL, 2LL, 3LL, 4LL, 5LL, 6LL, 7LL, 9LL, 10LL, 11LL};
+	for (int i = 0; i < count; i++) {
+		struct PracticeInputBlockHeader header = blocks.header(i);
+		assert(projected(header, header.frames) == -1LL && projected(header, 4294967295u) == -1LL);
+		for (uint j = 0u; j < header.frames; j++) {
+			var sample = scalar.pollPracticeInput().sample();
+			assert(header.deviceFrame + (long long)j == sample.deviceFrame());
+			assert(projected(header, j) == sample.transportFrame() && blocks.samples(header)[j] == sample.sample());
+			if (total < 14) { assert(projected(header, j) == expected[total]); }
+			total++;
+		}
+	}
+	assert(total == 28 && scalar.pollPracticeInput().kind() == REALTIME_CLIP_PRACTICE_INPUT_EMPTY);
+	struct PracticeInputBlockHeader saturated = blocks.header(0);
+	saturated.observedDeviceFrame = 9223372036854775807LL;
+	saturated.anchorDeviceFrame = 9223372036854775807LL;
+	saturated.anchorTransportFrame = 123LL;
+	assert(projected(saturated, 2u) == 123LL);
+	saturated.anchorDeviceFrame = -1LL;
+	assert(projected(saturated, 2u) == 0LL);
+	assert(batched.suspend() == REALTIME_CLIP_TRANSPORT_OK && batched.close() == REALTIME_CLIP_TRANSPORT_OK);
+	assert(scalar.suspend() == REALTIME_CLIP_TRANSPORT_OK && scalar.close() == REALTIME_CLIP_TRANSPORT_OK);
+}
+
 void proveCompletionPolicy(RealtimeClipCompletionPolicy policy) {
 	RealtimeAudioFormat format = RealtimeAudioFormat(1000, 1);
 	RealtimeClipTransportLimits limits = RealtimeClipTransportLimits(16, 1, 16, 16, 1, 64, 8);
@@ -428,6 +486,7 @@ int main() {
 	proveFractionalLoopBoundaries();
 	proveCaptureAndPracticeClock();
 	provePracticeInputBlocks();
+	provePracticeProjection();
 	proveCompletionPolicy(REALTIME_CLIP_RETIRE_AT_END);
 	proveCompletionPolicy(REALTIME_CLIP_RETAIN_AT_END);
 	print("PASS RealtimeClipTransportRuntime");
