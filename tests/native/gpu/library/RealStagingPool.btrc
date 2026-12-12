@@ -15,7 +15,9 @@ int main() {
 		print("requires a GPU device");
 		return 77;
 	}
-	var device = GPUDevice.openForCompute();
+	/* Textures need a graphics backend: openForCompute picks CUDA where the
+	 * machine has it. */
+	var device = GPUDevice.open();
 	var pool = GPUStagingPool(device, 4096ULL, 2, 32768ULL);
 
 	/* 1. Buffer staging via Bytes + Span + overflow (> 4096 bytes). */
