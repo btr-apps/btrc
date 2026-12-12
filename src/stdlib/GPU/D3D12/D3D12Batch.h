@@ -1532,7 +1532,7 @@ static void bdx_batch_retire(BtrcGpuBatch* batch) {
         if (device->pendingTail == batch) { device->pendingTail = previous; }
     }
     if (batch->execRecord != NULL) {
-        bdx_exec_record_complete(batch->execRecord, atomic_load(&device->lost));
+        bdx_exec_record_complete(device, batch->execRecord, atomic_load(&device->lost));
         bdx_exec_record_release(batch->execRecord);
     }
     bdx_batch_release(batch);
@@ -1694,13 +1694,14 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         return NULL;
     }
     atomic_store(&device->submitted, value);
+    uint64_t queryGeneration = slot < BDX_QUERY_SLOTS ? (uint64_t)atomic_load(&device->queryGeneration[slot]) : 0u;
     if (telemetry) {
-        batch->execRecord = bdx_exec_record_create(submitNs);
+        batch->execRecord = bdx_exec_record_create(submitNs, slot, queryGeneration);
         fence->execRecord = batch->execRecord;
     }
     fence->value = value;
     fence->querySlot = slot;
-    fence->queryGeneration = slot < BDX_QUERY_SLOTS ? (uint64_t)atomic_load(&device->queryGeneration[slot]) : 0u;
+    fence->queryGeneration = queryGeneration;
     return fence;
 }
 
@@ -1711,17 +1712,17 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
 static BtrcGpuFenceState bdx_fence_state(BtrcGpuFence* fence) {
     uint64_t completed = 0;
     if (!bdx_completed(fence->device, &completed)) {
-        bdx_exec_record_complete(fence->execRecord, true);
+        bdx_exec_record_complete(fence->device, fence->execRecord, true);
         return BTRC_GPU_FENCE_FAILED;
     }
     if (completed < fence->value) { return BTRC_GPU_FENCE_PENDING; }
-    bdx_exec_record_complete(fence->execRecord, false);
+    bdx_exec_record_complete(fence->device, fence->execRecord, false);
     return BTRC_GPU_FENCE_SIGNALED;
 }
 
 static BtrcGpuFenceState bdx_fence_wait(BtrcGpuFence* fence, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
     BtrcGpuFenceState state = bdx_wait_value(fence->device, fence->value, timeoutNanoseconds, error);
-    if (state != BTRC_GPU_FENCE_PENDING) { bdx_exec_record_complete(fence->execRecord, state == BTRC_GPU_FENCE_FAILED); }
+    if (state != BTRC_GPU_FENCE_PENDING) { bdx_exec_record_complete(fence->device, fence->execRecord, state == BTRC_GPU_FENCE_FAILED); }
     return state;
 }
 
@@ -1731,18 +1732,23 @@ static void bdx_fence_destroy(BtrcGpuFence* fence) {
     bdx_fence_give(fence);
 }
 
+/* The GPU time of the finished submission whose timestamps are in `slot`,
+ * while the slot still holds them (`generation`). Never blocks. */
+static bool bdx_slot_gpu_ns(BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* nanoseconds) {
+    if (slot >= BDX_QUERY_SLOTS) { return false; }
+    if ((uint64_t)atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) != generation) { return false; }
+    uint64_t start = device->timestampValues[2u * slot];
+    uint64_t end = device->timestampValues[2u * slot + 1u];
+    if ((uint64_t)atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) != generation) { return false; }
+    *nanoseconds = end >= start ? (uint64_t)((double)(end - start) * device->timestampPeriod) : 0u;
+    return true;
+}
+
 /* The GPU time of a finished submission from its timestamps. Never blocks:
  * false while the work runs, without timestamps, or once a later batch took
  * the slot. Any thread. */
 static bool bdx_fence_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds) {
-    BtrcGpuDevice* device = fence->device;
-    uint32_t slot = fence->querySlot;
     uint64_t completed = 0;
-    if (slot >= BDX_QUERY_SLOTS || !bdx_completed(device, &completed) || completed < fence->value) { return false; }
-    if ((uint64_t)atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) != fence->queryGeneration) { return false; }
-    uint64_t start = device->timestampValues[2u * slot];
-    uint64_t end = device->timestampValues[2u * slot + 1u];
-    if ((uint64_t)atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) != fence->queryGeneration) { return false; }
-    *nanoseconds = end >= start ? (uint64_t)((double)(end - start) * device->timestampPeriod) : 0u;
-    return true;
+    if (!bdx_completed(fence->device, &completed) || completed < fence->value) { return false; }
+    return bdx_slot_gpu_ns(fence->device, fence->querySlot, fence->queryGeneration, nanoseconds);
 }

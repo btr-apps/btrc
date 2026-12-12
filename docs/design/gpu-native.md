@@ -1363,7 +1363,10 @@ GPU-bound frame's time matches the frame rate. Direct3D 12 reports each
 batch's own span. `GPUFence.gpuNanoseconds()` and
 `GPUSurfaceRenderer.gpuNanoseconds()` expose it; the renderer also reports
 `presentWaitNanoseconds()` (frame-latency wait plus acquire) and
-`submitNanoseconds()`.
+`submitNanoseconds()`. The execution time each backend reports to the
+telemetry bridge (`gpu_exec_p95_ms`, `gpu_exec_max_ms`) is the same GPU time
+where the batch has timestamps; only a batch without them falls back to the
+wall time from submit to completion.
 
 **No allocation per frame.** Batch and fence records come from free lists in
 the front and in every backend. Metal reuses one render pass descriptor per
@@ -1422,7 +1425,8 @@ allocation counter (`tests/benchmarks/pools/alloc_counter.c`) and runs each
 scene for 200 and for 1,200 frames; the program's own allocations must not
 differ, so 1,000 steady frames allocate nothing. Allocations system libraries
 make for the program (Metal creates command buffers and encoders per frame)
-are reported beside it.
+are reported beside it. Vulkan keeps each batch's command pool with its one
+command buffer as a pair and reuses both.
 
 ### 5.9 The upload ring
 

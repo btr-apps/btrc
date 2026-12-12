@@ -441,6 +441,8 @@ GPUBUFFER_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
     BuiltinMemberSpec("toArray", "Array<T>", "method", (("int", "sourceIndex"), ("int", "count"), ("long", "timeoutMilliseconds"),), "Reads the requested range into a new host array. A negative count reads to the end."),
     BuiltinMemberSpec("toBytes", "Bytes", "method", (("long", "byteOffset"), ("long", "byteCount"), ("long", "timeoutMilliseconds"),), "Copies the specified byte range to a new host buffer, waiting up to the deadline."),
     BuiltinMemberSpec("clearZero", "void", "method", (), "Sets all allocated bytes to zero."),
+    BuiltinMemberSpec("driverHostElements", "T*", "method", (), "For renderers that write elements in place: the host address of a SHARED or UPLOAD buffer's elements. Write only elements no submitted draw still reads, then call `driverDidModify`."),
+    BuiltinMemberSpec("driverDidModify", "void", "method", (("int", "first"), ("int", "count"),), "For renderers that write elements in place: tells the backend the host wrote elements `first` to `first + count - 1`."),
     BuiltinMemberSpec("get", "T", "method", (("int", "index"),), "One element of a SHARED, UPLOAD or READBACK buffer, as the host sees it now. Throws on DEVICE storage. It does not wait for submitted work: call the device's waitIdle() or use read() when a batch may be writing."),
     BuiltinMemberSpec("set", "void", "method", (("int", "index"), ("T", "value"),), "Writes one element from the host at the given index."),
     BuiltinMemberSpec("device", "GPUDevice", "method", (), "Returns the GPU device that owns this resource."),
@@ -596,7 +598,11 @@ GUIBACKGROUNDVALUEACTION_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
 
 # Generated from src/stdlib/gpuframestream.btrc
 GPUFRAMESTREAM_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
+    BuiltinMemberSpec("driverSlot", "int", "field", doc="For renderers that keep a frame's elements: the buffer the next `driverReserve` or `driverCommitUnchanged` hands out, from 0 to GPU_FRAME_STREAM_DEPTH - 1. Each buffer keeps what was written to it until it is written again."),
     BuiltinMemberSpec("upload", "GPUBuffer<T>", "method", (("Array<T>", "elements"), ("int", "count"),), "Elements 0 to count - 1 of `elements`, in a buffer no earlier frame still reads."),
+    BuiltinMemberSpec("driverReserve", "T*", "method", (("int", "count"),), "For renderers that write a frame's elements in place, with no copy: grows the buffer no earlier frame still reads to hold `count` elements and returns its host address. Write at most `count` elements, then call `driverCommit`."),
+    BuiltinMemberSpec("driverCommitUnchanged", "GPUBuffer<T>", "method", (), "For renderers that keep a frame's elements: the next buffer as it is, holding what an earlier frame wrote to it."),
+    BuiltinMemberSpec("driverCommit", "GPUBuffer<T>", "method", (("int", "count"),), "Completes `driverReserve`: the frame wrote `count` elements."),
     BuiltinMemberSpec("close", "void", "method", (), "Closes every buffer. Later uploads throw."),
 )
 
@@ -2147,7 +2153,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("stop", "void", "method", (), "Stops the background hitch watchdog and releases its resources cleanly."),
         BuiltinMemberSpec("isRunning", "bool", "method", (), "Reports whether the telemetry watchdog and GPU frame hooks are active."),
         BuiltinMemberSpec("configureFromEnvironment", "bool", "method", (), "Reads `BTRC_TELEMETRY` and `BTRC_TELEMETRY_OUT` and starts telemetry when enabled."),
-        BuiltinMemberSpec("uncappedFromEnvironment", "bool", "method", (), "uncappedFromEnvironment"),
+        BuiltinMemberSpec("uncappedFromEnvironment", "bool", "method", (), "Whether `BTRC_UI_UNCAPPED` asks surfaces to render uncapped: as fast as the GPU allows, presenting without waiting for the display."),
         BuiltinMemberSpec("finishApplicationSession", "void", "method", (), "Flushes `BTRC_TELEMETRY_OUT` if configured and stops telemetry when it was auto-started by the environment."),
         BuiltinMemberSpec("reset", "void", "method", (), "Resets all hitch buckets, stack samples, frame pacing rings, and input counters."),
         BuiltinMemberSpec("recordInputEvent", "void", "method", (("unsigned long long", "count"),), "Records `count` delivered pointer, scroll, touch, or keyboard input events for coalescing telemetry."),
@@ -2171,13 +2177,13 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("resetFrameWork", "void", "method", (), "Forgets the recorded frame work."),
         BuiltinMemberSpec("frameWorkPercentile", "double", "method", (("double", "fraction"),), "A percentile of the recorded frame work."),
         BuiltinMemberSpec("frameWorkDropped", "int", "method", (("double", "hertz"),), "How many recorded frames took longer than one display period."),
-        BuiltinMemberSpec("recordFramePhases", "void", "method", (("long long", "input"), ("long long", "update"), ("long long", "layout"), ("long long", "record"), ("long long", "submit"), ("long long", "gpu"), ("long long", "presentWait"),), "recordFramePhases"),
-        BuiltinMemberSpec("framePhaseFrames", "long long", "method", (), "framePhaseFrames"),
-        BuiltinMemberSpec("resetFramePhases", "void", "method", (), "resetFramePhases"),
-        BuiltinMemberSpec("framesPerSecond", "double", "method", (), "framesPerSecond"),
-        BuiltinMemberSpec("framePhaseMeanNanoseconds", "long long", "method", (("UIFramePhase", "phase"),), "framePhaseMeanNanoseconds"),
-        BuiltinMemberSpec("framePhasePercentileNanoseconds", "long long", "method", (("UIFramePhase", "phase"), ("double", "fraction"),), "framePhasePercentileNanoseconds"),
-        BuiltinMemberSpec("framePhaseReport", "string", "method", (), "framePhaseReport"),
+        BuiltinMemberSpec("recordFramePhases", "void", "method", (("long long", "input"), ("long long", "update"), ("long long", "layout"), ("long long", "record"), ("long long", "submit"), ("long long", "gpu"), ("long long", "presentWait"),), "Records the phases of one drawn frame, in nanoseconds. A negative value (a GPU time not measured yet) is kept as unknown and left out of that phase's statistics. Allocates nothing after the first call."),
+        BuiltinMemberSpec("framePhaseFrames", "long long", "method", (), "Frames recorded since the last resetFramePhases, ring or not."),
+        BuiltinMemberSpec("resetFramePhases", "void", "method", (), "Forgets the recorded frame phases."),
+        BuiltinMemberSpec("framesPerSecond", "double", "method", (), "Frames per second across the recorded frames: from the first frame's end to the last one's."),
+        BuiltinMemberSpec("framePhaseMeanNanoseconds", "long long", "method", (("UIFramePhase", "phase"),), "The mean of a phase over the frames the ring holds."),
+        BuiltinMemberSpec("framePhasePercentileNanoseconds", "long long", "method", (("UIFramePhase", "phase"), ("double", "fraction"),), "A percentile of a phase over the frames the ring holds. Sorts in a buffer made with the ring, so it allocates nothing."),
+        BuiltinMemberSpec("framePhaseReport", "string", "method", (), "One line naming the frame rate and each phase's mean and 99th percentile, for benchmark logs: `fps=... cpu_ns=... gpu_ns=... input=mean/p99 update=... ...`. cpu_ns is the mean of input, update, layout, record and submit."),
         BuiltinMemberSpec("requireFrameBudget", "void", "method", (("double", "maxP95Milliseconds"), ("double", "hertz"),), "Fails when the recorded frame work is over budget."),
     )),
     ("UIWatchdog", (

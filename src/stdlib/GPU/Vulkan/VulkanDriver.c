@@ -204,6 +204,8 @@ typedef struct BvkExecRecord {
     atomic_uint refs;
     atomic_bool recorded;
     uint64_t submitNs;
+    uint32_t querySlot;        /* the batch's timestamps; BVK_QUERY_SLOTS when none */
+    uint64_t queryGeneration;
 } BvkExecRecord;
 
 struct BtrcGpuDevice {
@@ -501,20 +503,29 @@ static uint64_t bvk_now_ns(void) {
 #endif
 }
 
-static BvkExecRecord* bvk_exec_record_create(uint64_t submitNs) {
+static BvkExecRecord* bvk_exec_record_create(uint64_t submitNs, uint32_t querySlot, uint64_t queryGeneration) {
     BvkExecRecord* record = (BvkExecRecord*)calloc(1u, sizeof *record);
     if (record == NULL) { return NULL; }
     atomic_init(&record->refs, 2u);
     atomic_init(&record->recorded, false);
     record->submitNs = submitNs;
+    record->querySlot = querySlot;
+    record->queryGeneration = queryGeneration;
     return record;
 }
 
-static void bvk_exec_record_complete(BvkExecRecord* record, bool hadError) {
+static bool bvk_slot_gpu_ns(BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* nanoseconds);
+
+/* Reports a finished submission's execution time once: its GPU time from
+ * the timestamps when the batch has them, else the wall time since submit. */
+static void bvk_exec_record_complete(BtrcGpuDevice* device, BvkExecRecord* record, bool hadError) {
     if (record == NULL) { return; }
     if (!atomic_exchange_explicit(&record->recorded, true, memory_order_acq_rel)) {
-        uint64_t nowNs = bvk_now_ns();
-        uint64_t elapsedNs = nowNs >= record->submitNs ? (nowNs - record->submitNs) : 0ull;
+        uint64_t elapsedNs = 0ull;
+        if (hadError || !bvk_slot_gpu_ns(device, record->querySlot, record->queryGeneration, &elapsedNs)) {
+            uint64_t nowNs = bvk_now_ns();
+            elapsedNs = nowNs >= record->submitNs ? (nowNs - record->submitNs) : 0ull;
+        }
         btrcGpuTelemetryEmitExecution(elapsedNs, hadError);
     }
 }

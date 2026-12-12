@@ -165,8 +165,6 @@ class GPUCommandBatch {
 		return pass;
 	}
 
-	/// Hands the batch to the GPU. The batch is consumed either way; a
-	/// discarded result fence is legal.
 	/// Begins the pass in a pass object this batch ended before, instead of
 	/// making a new one: GPUSurfaceRenderer records every frame this way.
 	@RequireOutsideRenderPass(self._batch, self._submitted, self._pass, "render pass")
@@ -210,6 +208,8 @@ class GPUCommandBatch {
 		self._fence = fence;
 	}
 
+	/// Hands the batch to the GPU. The batch is consumed either way; a
+	/// discarded result fence is legal.
 	@RequireBatchRecording(self._batch, self._submitted)
 	public GPUFence submit() {
 		var pass = self._pass;
