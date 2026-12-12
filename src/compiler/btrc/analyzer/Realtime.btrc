@@ -73,15 +73,15 @@ class RealtimeCallable {
 
 	/* `self` in a method of `owner`: `Owner<T...>*` for a generic class, as
 	 * the validator types it, so its fields' types resolve; the bare name
-	 * otherwise. */
-	public void enterScope(Map<string, Node> sharedGlobals, Analyzed analyzed) {
+	 * otherwise, and always when `analyzed` is null. */
+	public void enterScope(Map<string, Node> sharedGlobals, Analyzed? analyzed) {
 		self.variables = sharedGlobals;
 		self.openScope();
 		if (self.owner != "") {
 			Node selfType = Node();
 			selfType.kind = NK_TYPE_EXPR;
 			selfType.base = self.owner;
-			Node? declaration = analyzed.isGenericClass(self.owner) ? analyzed.classDecl(self.owner) : null;
+			Node? declaration = analyzed != null && analyzed.isGenericClass(self.owner) ? analyzed.classDecl(self.owner) : null;
 			if (declaration != null) {
 				selfType.pointerDepth = 1;
 				for parameter in declaration.genericParams() { selfType.genericArgsMut().push(SemanticTypeSystem.primitive(parameter)); }
@@ -2963,7 +2963,7 @@ class VerifiabilityAnalyzer {
 			if (body != null) {
 				self.currentOwner = self.ownerOf(c);
 				bool ownsMemo = self.expressionTypes.beginScopedMemo();
-				c.enterScope(self.preparedGlobals);
+				c.enterScope(self.preparedGlobals, null);
 				try {
 					Map<string, MustCloseSlot> openVars = {};
 					Vector<Map<string, bool>> finallyStack = [];
@@ -3355,7 +3355,7 @@ class VerifiabilityAnalyzer {
 			if (c.body != null) {
 				self.currentOwner = self.ownerOf(c);
 				bool ownsMemo = self.expressionTypes.beginScopedMemo();
-				c.enterScope(sharedGlobals);
+				c.enterScope(sharedGlobals, null);
 				self.scanNothrowNode(c, c.body, 0);
 				c.leaveScope();
 				self.expressionTypes.endScopedMemo(ownsMemo);
@@ -3558,7 +3558,7 @@ class VerifiabilityAnalyzer {
 				self.currentOwner = self.ownerOf(c);
 				if (!(arenaAllowed && VerifiabilityAnalyzer.isArenaExemptType(self.currentOwner))) {
 					bool ownsMemo = self.expressionTypes.beginScopedMemo();
-					c.enterScope(sharedGlobals);
+					c.enterScope(sharedGlobals, null);
 					self.scanAllocNode(c, c.body, arenaAllowed);
 					c.leaveScope();
 					self.expressionTypes.endScopedMemo(ownsMemo);
