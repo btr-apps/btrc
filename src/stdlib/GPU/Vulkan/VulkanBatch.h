@@ -8,6 +8,13 @@
  * barrier and layout transition is decided, from the device's record of each
  * resource's last use, so batches recorded side by side still transition
  * resources in the order they are submitted.
+ *
+ * Nothing here allocates once a frame loop is warm. A retired batch record
+ * goes back to the device with its arrays and its memory arena, and the next
+ * batch_begin takes it again; command pools keep their command buffer, the
+ * encoder's scratch lives on the device, framebuffers are cached per
+ * attachment set, descriptor pools are reset and reused, and fence records
+ * come from a pool.
  */
 #ifndef BTRC_GPU_VULKAN_BATCH_H
 #define BTRC_GPU_VULKAN_BATCH_H
@@ -107,23 +114,34 @@ typedef struct BvkCommand {
     } u;
 } BvkCommand;
 
+/* One block of a batch's arena. Blocks stay with the batch record. */
+typedef struct BvkArenaBlock {
+    struct BvkArenaBlock* next;
+    size_t size;
+    size_t used;
+    max_align_t bytes[];
+} BvkArenaBlock;
+
+#define BVK_ARENA_BLOCK (16u * 1024u)
+
 struct BtrcGpuBatch {
     BtrcGpuDevice* device;
     BtrcGpuBatch* next;
+    BtrcGpuBatch* nextFree;
     BvkCommand* commands;
     uint32_t commandCount;
     uint32_t commandCapacity;
-    /* Memory the commands point at, freed with the batch. */
-    void** blocks;
-    uint32_t blockCount;
-    uint32_t blockCapacity;
+    /* Memory the commands point at: a bump arena reset when the batch retires. */
+    BvkArenaBlock* arena;
+    BvkArenaBlock* arenaCurrent;
     /* Every object a command references, once per reference. */
     BvkObject** objects;
     uint32_t objectCount;
     uint32_t objectCapacity;
     /* Staging ring chunks holding this batch's uniform block images. */
     BvkChunk* chunks;
-    VkCommandPool commandPool;
+    BvkCommandSet commandSet;
+    uint32_t querySlot;        /* BVK_QUERY_SLOTS when the batch has no timestamps */
     VkDescriptorPool* descriptorPools;
     uint32_t descriptorPoolCount;
     uint32_t descriptorPoolCapacity;
@@ -143,19 +161,61 @@ struct BtrcGpuBatch {
 
 static BtrcGpuBatch* bvk_batch_begin(BtrcGpuDevice* device, BtrcGpuError* error) {
     bvk_collect(device);
-    BtrcGpuBatch* batch = calloc(1, sizeof *batch);
-    if (batch == NULL) {
-        bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory beginning a batch");
-        return NULL;
+    BtrcGpuBatch* batch = device->freeBatches;
+    if (batch != NULL) {
+        device->freeBatches = batch->nextFree;
+        device->freeBatchCount--;
+        batch->nextFree = NULL;
+    } else {
+        batch = calloc(1, sizeof *batch);
+        if (batch == NULL) {
+            bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory beginning a batch");
+            return NULL;
+        }
     }
     batch->device = device;
+    batch->querySlot = BVK_QUERY_SLOTS;
     return batch;
 }
 
-/* Releases everything a batch holds and the batch itself. Its staging
- * chunks, descriptor pools and command pool go back to the device. */
+/* Frees a batch record and its arrays; it holds no Vulkan objects then. */
+static void bvk_batch_free(BtrcGpuBatch* batch) {
+    while (batch->arena != NULL) {
+        BvkArenaBlock* block = batch->arena;
+        batch->arena = block->next;
+        free(block);
+    }
+    free(batch->descriptorPools);
+    free(batch->framebuffers);
+    free(batch->objects);
+    free(batch->commands);
+    free(batch);
+}
+
+/* The GPU time between a retired batch's two timestamps, kept in its slot
+ * for the fence; the slot goes back to the free list. */
+static void bvk_batch_read_timestamps(BtrcGpuBatch* batch) {
+    BtrcGpuDevice* device = batch->device;
+    uint32_t slot = batch->querySlot;
+    if (slot >= BVK_QUERY_SLOTS) { return; }
+    batch->querySlot = BVK_QUERY_SLOTS;
+    if (batch->submittedToQueue && !atomic_load(&device->lost)) {
+        uint64_t stamps[2] = {0, 0};
+        VkResult result = device->vk.GetQueryPoolResults(device->device, device->timestamps, 2u * slot, 2u, sizeof stamps, stamps, sizeof stamps[0], VK_QUERY_RESULT_64_BIT);
+        if (result == VK_SUCCESS) {
+            uint64_t ticks = ((stamps[1] & device->timestampMask) - (stamps[0] & device->timestampMask)) & device->timestampMask;
+            atomic_store_explicit(&device->queryNs[slot], (uint_fast64_t)((double)ticks * device->timestampPeriod), memory_order_release);
+        }
+    }
+    device->queryFree[device->queryFreeCount++] = slot;
+}
+
+/* Releases everything a batch holds and returns the record to the device for
+ * the next batch_begin. Its staging chunks, descriptor pools and command set
+ * go back to the device. */
 static void bvk_batch_retire(BtrcGpuBatch* batch) {
     BtrcGpuDevice* device = batch->device;
+    bvk_batch_read_timestamps(batch);
     if (device->pendingHead == batch) {
         device->pendingHead = batch->next;
         if (device->pendingHead == NULL) { device->pendingTail = NULL; }
@@ -178,19 +238,24 @@ static void bvk_batch_retire(BtrcGpuBatch* batch) {
             device->vk.DestroyDescriptorPool(device->device, pool, NULL);
         }
     }
-    if (batch->commandPool != VK_NULL_HANDLE) {
-        VkCommandPool* grown = bvk_grow(device->freeCommandPools, &device->freeCommandPoolCapacity, device->freeCommandPoolCount + 1, sizeof *grown);
-        if (grown != NULL && device->vk.ResetCommandPool(device->device, batch->commandPool, 0) == VK_SUCCESS) {
-            device->freeCommandPools = grown;
-            device->freeCommandPools[device->freeCommandPoolCount++] = batch->commandPool;
+    batch->descriptorPoolCount = 0;
+    if (batch->commandSet.pool != VK_NULL_HANDLE) {
+        BvkCommandSet* grown = bvk_grow(device->freeCommandSets, &device->freeCommandSetCapacity, device->freeCommandSetCount + 1, sizeof *grown);
+        if (grown != NULL && device->vk.ResetCommandPool(device->device, batch->commandSet.pool, 0) == VK_SUCCESS) {
+            device->freeCommandSets = grown;
+            device->freeCommandSets[device->freeCommandSetCount++] = batch->commandSet;
         } else {
-            if (grown != NULL) { device->freeCommandPools = grown; }
-            device->vk.DestroyCommandPool(device->device, batch->commandPool, NULL);
+            if (grown != NULL) { device->freeCommandSets = grown; }
+            device->vk.DestroyCommandPool(device->device, batch->commandSet.pool, NULL);
         }
+        batch->commandSet = (BvkCommandSet){VK_NULL_HANDLE, VK_NULL_HANDLE};
     }
     for (uint32_t index = 0; index < batch->framebufferCount; index++) { device->vk.DestroyFramebuffer(device->device, batch->framebuffers[index], NULL); }
+    batch->framebufferCount = 0;
     for (uint32_t index = 0; index < batch->objectCount; index++) { bvk_object_unuse(batch->objects[index]); }
-    for (uint32_t index = 0; index < batch->blockCount; index++) { free(batch->blocks[index]); }
+    batch->objectCount = 0;
+    for (BvkArenaBlock* block = batch->arena; block != NULL; block = block->next) { block->used = 0; }
+    batch->arenaCurrent = batch->arena;
     if (batch->execRecord != NULL) {
         if (batch->submittedToQueue) {
             bvk_exec_record_complete(batch->execRecord, atomic_load(&device->lost));
@@ -202,12 +267,18 @@ static void bvk_batch_retire(BtrcGpuBatch* batch) {
         bvk_sync_release(device, batch->sync);
         batch->sync = NULL;
     }
-    free(batch->descriptorPools);
-    free(batch->framebuffers);
-    free(batch->objects);
-    free(batch->blocks);
-    free(batch->commands);
-    free(batch);
+    batch->commandCount = 0;
+    batch->value = 0;
+    batch->next = NULL;
+    batch->submittedToQueue = false;
+    batch->exhausted = false;
+    if (device->freeBatchCount >= BVK_RECORD_POOL) {
+        bvk_batch_free(batch);
+        return;
+    }
+    batch->nextFree = device->freeBatches;
+    device->freeBatches = batch;
+    device->freeBatchCount++;
 }
 
 /* Retires the submitted batches whose work has completed. Device thread. */
@@ -246,14 +317,53 @@ static void bvk_batch_discard(BtrcGpuBatch* batch) {
     if (batch != NULL) { bvk_batch_retire(batch); }
 }
 
-/* Memory that lives as long as the batch. */
+/* Zeroed memory that lives until the batch retires, from the batch's arena. */
 static void* bvk_batch_allocate(BtrcGpuBatch* batch, size_t size) {
-    void** grown = bvk_grow(batch->blocks, &batch->blockCapacity, batch->blockCount + 1, sizeof *batch->blocks);
-    if (grown == NULL) { return NULL; }
-    batch->blocks = grown;
-    void* block = calloc(1, size > 0 ? size : 1);
-    if (block != NULL) { batch->blocks[batch->blockCount++] = block; }
-    return block;
+    const size_t align = sizeof(max_align_t);
+    size = (size > 0 ? size : 1) + align - 1;
+    size -= size % align;
+    BvkArenaBlock* block = batch->arenaCurrent;
+    while (block != NULL && block->size - block->used < size) {
+        block = block->next;
+        if (block != NULL) { block->used = 0; }
+    }
+    if (block == NULL) {
+        size_t capacity = size > BVK_ARENA_BLOCK ? size : BVK_ARENA_BLOCK;
+        block = malloc(sizeof *block + capacity);
+        if (block == NULL) { return NULL; }
+        block->size = capacity;
+        block->used = 0;
+        /* Append so earlier blocks keep their order for the next reuse. */
+        block->next = NULL;
+        BvkArenaBlock** link = &batch->arena;
+        while (*link != NULL) { link = &(*link)->next; }
+        *link = block;
+    }
+    batch->arenaCurrent = block;
+    unsigned char* bytes = (unsigned char*)block->bytes + block->used;
+    block->used += size;
+    memset(bytes, 0, size);
+    return bytes;
+}
+
+/* Frees the device's record pools and encoder scratch. After DestroyDevice:
+ * none of these hold Vulkan objects. */
+static void bvk_encoder_free(struct BvkEncoder* encoder);
+static void bvk_records_free(BtrcGpuDevice* device) {
+    while (device->freeBatches != NULL) {
+        BtrcGpuBatch* batch = device->freeBatches;
+        device->freeBatches = batch->nextFree;
+        bvk_batch_free(batch);
+    }
+    device->freeBatchCount = 0;
+    while (device->freeFences != NULL) {
+        BtrcGpuFence* fence = device->freeFences;
+        device->freeFences = fence->nextFree;
+        free(fence);
+    }
+    device->freeFenceCount = 0;
+    bvk_encoder_free(device->encoder);
+    device->encoder = NULL;
 }
 
 /* Keeps `object` alive until the batch retires. NULL is ignored. */
@@ -1096,6 +1206,61 @@ static void bvk_use_color(BvkEncoder* encoder, BtrcGpuTexture* texture, uint32_t
  * pass makes (attachments, the resources of each draw, vertex, index and
  * indirect buffers) is declared and settled first: no barrier can be put
  * inside a pass. */
+/* The framebuffer for `pass` over `views`: the device's cached one, else a
+ * new one cached in a free entry, in one the GPU is done with, or, when every
+ * entry is in flight, kept by the batch and destroyed when it retires. */
+static VkFramebuffer bvk_framebuffer(BvkEncoder* encoder, VkRenderPass pass, const VkImageView* views, uint32_t count, uint32_t width, uint32_t height, BtrcGpuError* error) {
+    BtrcGpuBatch* batch = encoder->batch;
+    BtrcGpuDevice* device = encoder->device;
+    uint64_t value = atomic_load(&device->submitted) + 1;
+    for (uint32_t index = 0; index < device->framebufferCount; index++) {
+        BvkFramebuffer* entry = &device->framebuffers[index];
+        if (entry->pass != pass || entry->viewCount != count || entry->width != width || entry->height != height) { continue; }
+        if (memcmp(entry->views, views, count * sizeof *views) != 0) { continue; }
+        entry->lastValue = value;
+        return entry->framebuffer;
+    }
+    VkFramebufferCreateInfo create = {
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = pass,
+        .attachmentCount = count,
+        .pAttachments = views,
+        .width = width,
+        .height = height,
+        .layers = 1,
+    };
+    VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    if (!bvk_check(device, device->vk.CreateFramebuffer(device->device, &create, NULL, &framebuffer), "vkCreateFramebuffer", error)) { return VK_NULL_HANDLE; }
+    BvkFramebuffer* slot = NULL;
+    if (device->framebufferCount < BVK_FRAMEBUFFER_CACHE) {
+        slot = &device->framebuffers[device->framebufferCount++];
+    } else {
+        for (uint32_t index = 0; index < device->framebufferCount && slot == NULL; index++) {
+            if (bvk_submission_complete(device, device->framebuffers[index].lastValue)) { slot = &device->framebuffers[index]; }
+        }
+        if (slot != NULL) { device->vk.DestroyFramebuffer(device->device, slot->framebuffer, NULL); }
+    }
+    if (slot == NULL) {
+        VkFramebuffer* grown = bvk_grow(batch->framebuffers, &batch->framebufferCapacity, batch->framebufferCount + 1, sizeof *batch->framebuffers);
+        if (grown == NULL) {
+            device->vk.DestroyFramebuffer(device->device, framebuffer, NULL);
+            bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a framebuffer");
+            return VK_NULL_HANDLE;
+        }
+        batch->framebuffers = grown;
+        batch->framebuffers[batch->framebufferCount++] = framebuffer;
+        return framebuffer;
+    }
+    slot->framebuffer = framebuffer;
+    slot->pass = pass;
+    slot->viewCount = count;
+    slot->width = width;
+    slot->height = height;
+    slot->lastValue = value;
+    memcpy(slot->views, views, count * sizeof *views);
+    return framebuffer;
+}
+
 static bool bvk_encode_render_begin(BvkEncoder* encoder, uint32_t position, BtrcGpuError* error) {
     BtrcGpuBatch* batch = encoder->batch;
     BtrcGpuDevice* device = encoder->device;
@@ -1187,24 +1352,8 @@ static bool bvk_encode_render_begin(BvkEncoder* encoder, uint32_t position, Btrc
 
     VkRenderPass pass = bvk_render_pass(device, &key, error);
     if (pass == VK_NULL_HANDLE) { return false; }
-    VkFramebuffer* grown = bvk_grow(batch->framebuffers, &batch->framebufferCapacity, batch->framebufferCount + 1, sizeof *batch->framebuffers);
-    if (grown == NULL) {
-        bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a framebuffer");
-        return false;
-    }
-    batch->framebuffers = grown;
-    VkFramebufferCreateInfo create = {
-        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-        .renderPass = pass,
-        .attachmentCount = count,
-        .pAttachments = views,
-        .width = width,
-        .height = height,
-        .layers = 1,
-    };
-    VkFramebuffer framebuffer = VK_NULL_HANDLE;
-    if (!bvk_check(device, device->vk.CreateFramebuffer(device->device, &create, NULL, &framebuffer), "vkCreateFramebuffer", error)) { return false; }
-    batch->framebuffers[batch->framebufferCount++] = framebuffer;
+    VkFramebuffer framebuffer = bvk_framebuffer(encoder, pass, views, count, width, height, error);
+    if (framebuffer == VK_NULL_HANDLE) { return false; }
     VkRenderPassBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = pass,
@@ -1406,28 +1555,44 @@ static void bvk_encode_readbacks(BvkEncoder* encoder) {
 static bool bvk_begin_commands(BvkEncoder* encoder, BtrcGpuError* error) {
     BtrcGpuBatch* batch = encoder->batch;
     BtrcGpuDevice* device = encoder->device;
-    if (device->freeCommandPoolCount > 0) {
-        batch->commandPool = device->freeCommandPools[--device->freeCommandPoolCount];
+    if (device->freeCommandSetCount > 0) {
+        batch->commandSet = device->freeCommandSets[--device->freeCommandSetCount];
     } else {
         VkCommandPoolCreateInfo create = {
             .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
             .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
             .queueFamilyIndex = device->queueFamily,
         };
-        if (!bvk_check(device, device->vk.CreateCommandPool(device->device, &create, NULL, &batch->commandPool), "vkCreateCommandPool", error)) { return false; }
+        if (!bvk_check(device, device->vk.CreateCommandPool(device->device, &create, NULL, &batch->commandSet.pool), "vkCreateCommandPool", error)) { return false; }
+        VkCommandBufferAllocateInfo allocate = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = batch->commandSet.pool,
+            .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            .commandBufferCount = 1,
+        };
+        if (!bvk_check(device, device->vk.AllocateCommandBuffers(device->device, &allocate, &batch->commandSet.buffer), "vkAllocateCommandBuffers", error)) {
+            device->vk.DestroyCommandPool(device->device, batch->commandSet.pool, NULL);
+            batch->commandSet.pool = VK_NULL_HANDLE;
+            return false;
+        }
     }
-    VkCommandBufferAllocateInfo allocate = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = batch->commandPool,
-        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-        .commandBufferCount = 1,
-    };
+    encoder->commands = batch->commandSet.buffer;
     VkCommandBufferBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
-    return bvk_check(device, device->vk.AllocateCommandBuffers(device->device, &allocate, &encoder->commands), "vkAllocateCommandBuffers", error)
-        && bvk_check(device, device->vk.BeginCommandBuffer(encoder->commands, &begin), "vkBeginCommandBuffer", error);
+    if (!bvk_check(device, device->vk.BeginCommandBuffer(encoder->commands, &begin), "vkBeginCommandBuffer", error)) { return false; }
+    /* The batch's GPU time: a timestamp before its first command and one
+     * after its last. */
+    if (device->queryFreeCount > 0) {
+        uint32_t slot = device->queryFree[--device->queryFreeCount];
+        atomic_fetch_add_explicit(&device->queryGeneration[slot], 1u, memory_order_acq_rel);
+        atomic_store_explicit(&device->queryNs[slot], UINT64_MAX, memory_order_release);
+        batch->querySlot = slot;
+        device->vk.CmdResetQueryPool(encoder->commands, device->timestamps, 2u * slot, 2u);
+        device->vk.CmdWriteTimestamp(encoder->commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, device->timestamps, 2u * slot);
+    }
+    return true;
 }
 
 static bool bvk_encode(BvkEncoder* encoder, BtrcGpuError* error) {
@@ -1446,6 +1611,8 @@ static bool bvk_encode(BvkEncoder* encoder, BtrcGpuError* error) {
         .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
     };
     encoder->device->vk.CmdPipelineBarrier(encoder->commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &host, 0, NULL, 0, NULL);
+    uint32_t slot = encoder->batch->querySlot;
+    if (slot < BVK_QUERY_SLOTS) { encoder->device->vk.CmdWriteTimestamp(encoder->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, encoder->device->timestamps, 2u * slot + 1u); }
     if (encoder->exhausted) {
         bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory encoding a batch");
         return false;
@@ -1457,30 +1624,91 @@ static bool bvk_encode(BvkEncoder* encoder, BtrcGpuError* error) {
 /* Submission and fences                                               */
 /* ------------------------------------------------------------------ */
 
+/* The device's encoder, its scratch arrays emptied for `batch`. */
+static BvkEncoder* bvk_encoder_take(BtrcGpuDevice* device, BtrcGpuBatch* batch) {
+    BvkEncoder* encoder = device->encoder;
+    if (encoder == NULL) {
+        encoder = calloc(1, sizeof *encoder);
+        if (encoder == NULL) { return NULL; }
+        device->encoder = encoder;
+    }
+    encoder->batch = batch;
+    encoder->device = device;
+    encoder->commands = VK_NULL_HANDLE;
+    encoder->pendingBufferCount = 0;
+    encoder->pendingImageCount = 0;
+    encoder->bufferBarrierCount = 0;
+    encoder->imageBarrierCount = 0;
+    encoder->sourceStages = 0;
+    encoder->destinationStages = 0;
+    encoder->writtenCount = 0;
+    encoder->waitCount = 0;
+    encoder->presentCount = 0;
+    encoder->width = 0;
+    encoder->height = 0;
+    encoder->resolveMask = 0;
+    encoder->exhausted = false;
+    return encoder;
+}
+
+static void bvk_encoder_free(BvkEncoder* encoder) {
+    if (encoder == NULL) { return; }
+    free(encoder->pendingBuffers);
+    free(encoder->pendingImages);
+    free(encoder->bufferBarriers);
+    free(encoder->imageBarriers);
+    free(encoder->written);
+    free(encoder->waits);
+    free(encoder->presents);
+    free(encoder);
+}
+
+/* A fence record from the device's pool, or a new one. */
+static BtrcGpuFence* bvk_fence_take(BtrcGpuDevice* device) {
+    bvk_fence_lock(device);
+    BtrcGpuFence* fence = device->freeFences;
+    if (fence != NULL) {
+        device->freeFences = fence->nextFree;
+        device->freeFenceCount--;
+    }
+    bvk_fence_unlock(device);
+    if (fence == NULL) { fence = malloc(sizeof *fence); }
+    if (fence == NULL) { return NULL; }
+    memset(fence, 0, sizeof *fence);
+    fence->device = device;
+    fence->querySlot = BVK_QUERY_SLOTS;
+    fence->gpuNs = UINT64_MAX;
+    return fence;
+}
+
+/* Returns a fence record to the pool. Any thread. */
+static void bvk_fence_give(BtrcGpuFence* fence) {
+    if (fence == NULL) { return; }
+    BtrcGpuDevice* device = fence->device;
+    bvk_fence_lock(device);
+    bool kept = device->freeFenceCount < BVK_RECORD_POOL;
+    if (kept) {
+        fence->nextFree = device->freeFences;
+        device->freeFences = fence;
+        device->freeFenceCount++;
+    }
+    bvk_fence_unlock(device);
+    if (!kept) { free(fence); }
+}
+
 static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) {
     BtrcGpuDevice* device = batch->device;
     bvk_collect(device);
-    BtrcGpuFence* fence = calloc(1, sizeof *fence);
-    if (fence == NULL || batch->exhausted) {
-        free(fence);
+    BtrcGpuFence* fence = batch->exhausted ? NULL : bvk_fence_take(device);
+    BvkEncoder* encoder = fence != NULL ? bvk_encoder_take(device, batch) : NULL;
+    if (encoder == NULL) {
+        bvk_fence_give(fence);
         bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory submitting a batch");
         bvk_batch_retire(batch);
         return NULL;
     }
-    BvkEncoder encoder;
-    memset(&encoder, 0, sizeof encoder);
-    encoder.batch = batch;
-    encoder.device = device;
-    bool encoded = bvk_encode(&encoder, error);
-    free(encoder.pendingBuffers);
-    free(encoder.pendingImages);
-    free(encoder.bufferBarriers);
-    free(encoder.imageBarriers);
-    free(encoder.written);
-    if (!encoded) {
-        free(encoder.waits);
-        free(encoder.presents);
-        free(fence);
+    if (!bvk_encode(encoder, error)) {
+        bvk_fence_give(fence);
         bvk_batch_retire(batch);
         return NULL;
     }
@@ -1497,11 +1725,11 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
     uint64_t* waitValues = inlineWaitValues;
     VkSemaphore* signals = inlineSignals;
     uint64_t* signalValues = inlineSignalValues;
-    uint32_t totalSignals = encoder.presentCount + (device->hasTimeline ? 1u : 0u);
-    if (encoder.waitCount > BVK_INLINE_SURFACES) {
-        waits = (VkSemaphore*)calloc(encoder.waitCount, sizeof *waits);
-        waitStages = (VkPipelineStageFlags*)calloc(encoder.waitCount, sizeof *waitStages);
-        waitValues = (uint64_t*)calloc(encoder.waitCount, sizeof *waitValues);
+    uint32_t totalSignals = encoder->presentCount + (device->hasTimeline ? 1u : 0u);
+    if (encoder->waitCount > BVK_INLINE_SURFACES) {
+        waits = (VkSemaphore*)calloc(encoder->waitCount, sizeof *waits);
+        waitStages = (VkPipelineStageFlags*)calloc(encoder->waitCount, sizeof *waitStages);
+        waitValues = (uint64_t*)calloc(encoder->waitCount, sizeof *waitValues);
     }
     if (totalSignals > BVK_INLINE_SURFACES + 1u) {
         signals = (VkSemaphore*)calloc(totalSignals, sizeof *signals);
@@ -1513,15 +1741,13 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         if (waitValues != inlineWaitValues) { free(waitValues); }
         if (signals != inlineSignals) { free(signals); }
         if (signalValues != inlineSignalValues) { free(signalValues); }
-        free(encoder.waits);
-        free(encoder.presents);
-        free(fence);
+        bvk_fence_give(fence);
         bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory allocating submission semaphores");
         bvk_batch_retire(batch);
         return NULL;
     }
-    for (uint32_t index = 0; index < encoder.waitCount; index++) {
-        waits[index] = encoder.waits[index]->acquired;
+    for (uint32_t index = 0; index < encoder->waitCount; index++) {
+        waits[index] = encoder->waits[index]->acquired;
         waitStages[index] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
         waitValues[index] = 0;
     }
@@ -1540,9 +1766,7 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
             if (waitValues != inlineWaitValues) { free(waitValues); }
             if (signals != inlineSignals) { free(signals); }
             if (signalValues != inlineSignalValues) { free(signalValues); }
-            free(encoder.waits);
-            free(encoder.presents);
-            free(fence);
+            bvk_fence_give(fence);
             bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory allocating a submission fence");
             bvk_batch_retire(batch);
             return NULL;
@@ -1557,22 +1781,20 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
             if (waitValues != inlineWaitValues) { free(waitValues); }
             if (signals != inlineSignals) { free(signals); }
             if (signalValues != inlineSignalValues) { free(signalValues); }
-            free(encoder.waits);
-            free(encoder.presents);
-            free(fence);
+            bvk_fence_give(fence);
             bvk_batch_retire(batch);
             return NULL;
         }
         submitFence = sync->fence;
     }
-    for (uint32_t index = 0; index < encoder.presentCount; index++) {
-        signals[signalCount] = encoder.presents[index]->rendered;
+    for (uint32_t index = 0; index < encoder->presentCount; index++) {
+        signals[signalCount] = encoder->presents[index]->rendered;
         signalValues[signalCount] = 0;
         signalCount++;
     }
     VkTimelineSemaphoreSubmitInfo timeline = {
         .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
-        .waitSemaphoreValueCount = encoder.waitCount,
+        .waitSemaphoreValueCount = encoder->waitCount,
         .pWaitSemaphoreValues = waitValues,
         .signalSemaphoreValueCount = signalCount,
         .pSignalSemaphoreValues = signalValues,
@@ -1580,11 +1802,11 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
     VkSubmitInfo submit = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .pNext = device->hasTimeline ? &timeline : NULL,
-        .waitSemaphoreCount = encoder.waitCount,
+        .waitSemaphoreCount = encoder->waitCount,
         .pWaitSemaphores = waits,
         .pWaitDstStageMask = waitStages,
         .commandBufferCount = 1,
-        .pCommandBuffers = &encoder.commands,
+        .pCommandBuffers = &encoder->commands,
         .signalSemaphoreCount = signalCount,
         .pSignalSemaphores = signals,
     };
@@ -1603,9 +1825,7 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
             btrcGpuTelemetryEmitExecution(elapsedNs, true);
         }
         bvk_sync_release(device, sync);
-        free(encoder.waits);
-        free(encoder.presents);
-        free(fence);
+        bvk_fence_give(fence);
         bvk_batch_retire(batch);
         return NULL;
     }
@@ -1618,15 +1838,15 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         bvk_sync_release(device, previous);
     }
     atomic_store(&device->submitted, value);
-    for (uint32_t index = 0; index < encoder.waitCount; index++) {
-        BtrcGpuSurface* surface = encoder.waits[index];
+    for (uint32_t index = 0; index < encoder->waitCount; index++) {
+        BtrcGpuSurface* surface = encoder->waits[index];
         surface->waitPending = false;
         if (surface->acquireValues != NULL && surface->acquiredSlot < surface->semaphoreCount) {
             surface->acquireValues[surface->acquiredSlot] = value;
         }
     }
-    for (uint32_t index = 0; index < encoder.presentCount; index++) {
-        BtrcGpuSurface* surface = encoder.presents[index];
+    for (uint32_t index = 0; index < encoder->presentCount; index++) {
+        BtrcGpuSurface* surface = encoder->presents[index];
         VkPresentInfoKHR present = {
             .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
             .waitSemaphoreCount = 1,
@@ -1656,8 +1876,6 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         }
         surface->holding = false;
     }
-    free(encoder.waits);
-    free(encoder.presents);
     batch->value = value;
     batch->sync = bvk_sync_retain(sync);
     batch->execRecord = execRecord;
@@ -1669,10 +1887,11 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         device->pendingHead = batch;
     }
     device->pendingTail = batch;
-    fence->device = device;
     fence->value = value;
     fence->sync = sync;
     fence->execRecord = execRecord;
+    fence->querySlot = batch->querySlot;
+    fence->queryGeneration = batch->querySlot < BVK_QUERY_SLOTS ? (uint64_t)atomic_load(&device->queryGeneration[batch->querySlot]) : 0u;
     return fence;
 }
 
@@ -1728,7 +1947,35 @@ static void bvk_fence_destroy(BtrcGpuFence* fence) {
     if (fence == NULL) { return; }
     if (fence->sync != NULL) { bvk_sync_release(fence->device, fence->sync); }
     bvk_exec_record_release(fence->execRecord);
-    free(fence);
+    bvk_fence_give(fence);
+}
+
+/* The GPU time of a finished submission from its timestamps. Never blocks:
+ * false while the work runs, without timestamps, or once the slot was taken
+ * by a later batch. Any thread. */
+static bool bvk_fence_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds) {
+    if (fence->gpuNs != UINT64_MAX) {
+        *nanoseconds = fence->gpuNs;
+        return true;
+    }
+    BtrcGpuDevice* device = fence->device;
+    uint32_t slot = fence->querySlot;
+    if (slot >= BVK_QUERY_SLOTS || !bvk_submission_complete(device, fence->value) || atomic_load(&device->lost)) { return false; }
+    if ((uint64_t)atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) != fence->queryGeneration) { return false; }
+    uint64_t ns = (uint64_t)atomic_load_explicit(&device->queryNs[slot], memory_order_acquire);
+    if (ns == UINT64_MAX) {
+        /* Finished but not retired yet: read the queries directly. */
+        uint64_t stamps[2] = {0, 0};
+        VkResult result = device->vk.GetQueryPoolResults(device->device, device->timestamps, 2u * slot, 2u, sizeof stamps, stamps, sizeof stamps[0], VK_QUERY_RESULT_64_BIT);
+        if (result != VK_SUCCESS) { return false; }
+        uint64_t ticks = ((stamps[1] & device->timestampMask) - (stamps[0] & device->timestampMask)) & device->timestampMask;
+        ns = (uint64_t)((double)ticks * device->timestampPeriod);
+    }
+    /* A later batch may have taken the slot while this read. */
+    if ((uint64_t)atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) != fence->queryGeneration) { return false; }
+    fence->gpuNs = ns;
+    *nanoseconds = ns;
+    return true;
 }
 
 #endif /* BTRC_GPU_VULKAN_BATCH_H */

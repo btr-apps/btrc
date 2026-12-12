@@ -10,7 +10,7 @@
  *      nothing else. Its public classes expose only opaque handles from
  *      here, through methods named `driver*` that exist for the compiler and
  *      for platform surface providers.
- *   3. Backends. Metal, Vulkan, CUDA and WebGPU each export one
+ *   3. Backends. Metal, Vulkan, CUDA, WebGPU and Direct3D 12 each export one
  *      `BtrcGpuDriver` table. The front (`btrc_gpu.c`) validates, selects a
  *      backend and forwards; a backend never sees an invalid argument.
  *
@@ -57,7 +57,7 @@ extern "C" {
 /* Bumped on any incompatible change to a record or a table in this file.
  * Every descriptor the compiler emits carries it, and the front refuses a
  * descriptor or a driver table with another value. */
-#define BTRC_GPU_DRIVER_ABI 4u
+#define BTRC_GPU_DRIVER_ABI 5u
 #define BTRC_GPU_MAX_FUSED_STAGES 16u
 
 /* Limits the compiler enforces and backends may rely on. */
@@ -94,7 +94,8 @@ typedef enum BtrcGpuBackend {
     BTRC_GPU_BACKEND_METAL = 1,
     BTRC_GPU_BACKEND_VULKAN = 2,
     BTRC_GPU_BACKEND_CUDA = 3,
-    BTRC_GPU_BACKEND_WEBGPU = 4 /* a browser's navigator.gpu */
+    BTRC_GPU_BACKEND_WEBGPU = 4, /* a browser's navigator.gpu */
+    BTRC_GPU_BACKEND_D3D12 = 5   /* Direct3D 12; WARP when no hardware adapter opens */
 } BtrcGpuBackend;
 
 typedef enum BtrcGpuStatus {
@@ -157,7 +158,8 @@ typedef enum BtrcGpuPayloadFormat {
     BTRC_GPU_PAYLOAD_METALLIB = 2,   /* a compiled .metallib */
     BTRC_GPU_PAYLOAD_SPIRV = 3,      /* host-endian 32-bit words; size in bytes */
     BTRC_GPU_PAYLOAD_PTX = 4,        /* NUL-terminated PTX text */
-    BTRC_GPU_PAYLOAD_WGSL = 5        /* NUL-terminated WGSL text */
+    BTRC_GPU_PAYLOAD_WGSL = 5,       /* NUL-terminated WGSL text */
+    BTRC_GPU_PAYLOAD_DXBC = 6        /* a DXBC container, shader model 5.0; size in bytes */
 } BtrcGpuPayloadFormat;
 
 typedef enum BtrcGpuBindingKind {
@@ -355,9 +357,24 @@ typedef enum BtrcGpuVertexFormat {
     BTRC_GPU_VERTEX_UINT4 = 12
 } BtrcGpuVertexFormat;
 
+/* How a surface hands finished frames to the display.
+ *
+ *   VSYNC      Every frame is shown, one per refresh. Rendering faster than
+ *              the display makes `surface_acquire` report RETRY until an
+ *              image frees up.
+ *   IMMEDIATE  A frame is shown as soon as it is presented, tearing where
+ *              the window system allows it. Frame rate is bounded by
+ *              rendering cost alone.
+ *   MAILBOX    Frames render as fast as IMMEDIATE, but the display shows the
+ *              newest finished frame at each refresh and never tears; older
+ *              queued frames are dropped.
+ *
+ * A backend that lacks IMMEDIATE or MAILBOX uses the other one, then VSYNC,
+ * and never fails `surface_configure` over the present mode. */
 typedef enum BtrcGpuPresentMode {
     BTRC_GPU_PRESENT_VSYNC = 1,
-    BTRC_GPU_PRESENT_IMMEDIATE = 2
+    BTRC_GPU_PRESENT_IMMEDIATE = 2,
+    BTRC_GPU_PRESENT_MAILBOX = 3
 } BtrcGpuPresentMode;
 
 typedef enum BtrcGpuSurfaceKind {
@@ -365,7 +382,8 @@ typedef enum BtrcGpuSurfaceKind {
     BTRC_GPU_SURFACE_WAYLAND = 2,        /* first: wl_display*, second: wl_surface* */
     BTRC_GPU_SURFACE_ANDROID_WINDOW = 3, /* first: ANativeWindow* */
     BTRC_GPU_SURFACE_WIN32 = 4,          /* first: HINSTANCE, second: HWND */
-    BTRC_GPU_SURFACE_WEB_CANVAS = 5      /* first: const char*, the CSS selector of a <canvas> */
+    BTRC_GPU_SURFACE_WEB_CANVAS = 5,     /* first: const char*, the CSS selector of a <canvas> */
+    BTRC_GPU_SURFACE_COMPOSITION = 6     /* first: const BtrcGpuCompositionTarget*; second: the host HWND or NULL */
 } BtrcGpuSurfaceKind;
 
 /* How a surface's pixels are encoded and which display primaries they name.
@@ -568,6 +586,28 @@ typedef struct BtrcGpuSurfaceSource {
     void* first;
     void* second;
 } BtrcGpuSurfaceSource;
+
+/* A composition swapchain's host: what BTRC_GPU_SURFACE_COMPOSITION names.
+ * The Direct3D 12 backend makes the swapchain with
+ * IDXGIFactory2::CreateSwapChainForComposition and hands it to `attach`,
+ * which sets it as the content of the host's visual: a DirectComposition
+ * IDCompositionVisual::SetContent followed by a commit, or WinUI's
+ * ISwapChainPanelNative::SetSwapChain. `swapChain` is an IDXGISwapChain1*,
+ * borrowed: the host adds its own reference if it keeps one. The backend
+ * calls `attach` once from `surface_configure` when the swapchain is made,
+ * again after any recreation, and with NULL from `surface_destroy`, so the
+ * host can drop the old content. `width` and `height` are the swapchain's
+ * pixels; the host scales its visual by its own DPI. The record and the
+ * context must outlive the surface. UI thread.
+ *
+ * A source that also sets `second` to the HWND hosting the visual offers
+ * both paths: Direct3D 12 presents through the composition swapchain, and
+ * Vulkan, which has none, presents to that window and never calls `attach`.
+ * The toolkit leaves the visual empty until `attach` gives it content. */
+typedef struct BtrcGpuCompositionTarget {
+    void* context;
+    void (*attach)(void* context, void* swapChain, uint32_t width, uint32_t height);
+} BtrcGpuCompositionTarget;
 
 typedef struct BtrcGpuDeviceDescriptor {
     uint32_t backend;          /* BtrcGpuBackend; AUTO applies the platform order */
@@ -774,7 +814,7 @@ typedef void (*BtrcGpuHostRelease)(void* bytes, uint64_t size, void* context);
 typedef struct BtrcGpuDriver {
     uint32_t abi;     /* BTRC_GPU_DRIVER_ABI */
     uint32_t backend; /* BtrcGpuBackend */
-    const char* name; /* "metal", "vulkan", "cuda", "webgpu" */
+    const char* name; /* "metal", "vulkan", "cuda", "webgpu", "d3d12" */
 
     /* Whether the backend can open a device on this machine at all. Cheap
      * after the first call; loads the vendor library on first use. */
@@ -887,12 +927,13 @@ typedef struct BtrcGpuDriver {
      * can change when the window moves to another display. */
     bool (*surface_capabilities)(BtrcGpuSurface* surface, BtrcGpuSurfaceCapabilities* capabilities, BtrcGpuError* error);
 
-    /* Optional (ABI v4): NULL means the backend does not time its batches.
-     * Any thread. The nanoseconds the GPU spent executing the fence's batch,
-     * from its first command starting to its last finishing, read from GPU
-     * timestamps; 0 while the fence is pending or when the GPU reported no
-     * timestamps. */
-    uint64_t (*fence_gpu_nanoseconds)(BtrcGpuFence* fence);
+    /* Optional (ABI v5): NULL means the backend measures no GPU time. Once
+     * `fence` has signaled, stores the nanoseconds the GPU spent executing
+     * the batch it stands for, from its first command starting to its last
+     * finishing, measured with GPU timestamps, and returns true. Returns
+     * false while the fence is pending, after a failure, or when the device
+     * offers no timestamps. Never blocks and never allocates. Any thread. */
+    bool (*fence_gpu_time)(BtrcGpuFence* fence, uint64_t* nanoseconds);
 } BtrcGpuDriver;
 
 /* Each backend's one exported symbol. A build links exactly the tables its
@@ -902,6 +943,7 @@ const BtrcGpuDriver* btrc_gpu_metal_driver(void);
 const BtrcGpuDriver* btrc_gpu_vulkan_driver(void);
 const BtrcGpuDriver* btrc_gpu_cuda_driver(void);
 const BtrcGpuDriver* btrc_gpu_webgpu_driver(void);
+const BtrcGpuDriver* btrc_gpu_d3d12_driver(void);
 /* ------------------------------------------------------------------ */
 /* The front: what Library.GPU binds                                   */
 /* ------------------------------------------------------------------ */
@@ -973,12 +1015,56 @@ bool btrc_gpu_batch_draw_indexed(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline,
 bool btrc_gpu_batch_draw_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, bool indexed, BtrcGpuError* error);
 bool btrc_gpu_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, BtrcGpuError* error);
 
+/* The device's upload ring (docs/design/gpu-native.md, "The upload ring").
+ * Bytes bound for DEVICE buffers and textures are written into a span of a
+ * persistently mapped UPLOAD page, and their copies are recorded into one
+ * upload batch the front submits just before the device's next batch (or at
+ * btrc_gpu_upload_flush). A page is filled again once the flush that last
+ * copied out of it has finished. Nothing is created per upload and nothing
+ * is submitted per upload; a warm ring allocates nothing. Any thread. */
+typedef struct BtrcGpuUploadSpan {
+    void* bytes;           /* host-visible, write-only, `size` bytes */
+    BtrcGpuBuffer* buffer; /* the ring page holding them */
+    uint64_t offset;       /* of `bytes` in `buffer` */
+    uint64_t size;
+} BtrcGpuUploadSpan;
+
+typedef struct BtrcGpuUploadStatistics {
+    uint64_t pageBytes; /* bytes of every page made, which stay for reuse */
+    uint32_t pages;     /* pages made */
+    uint64_t flushes;   /* upload batches submitted */
+    uint64_t copies;    /* copies recorded */
+    uint64_t bytes;     /* bytes reserved */
+} BtrcGpuUploadStatistics;
+
+/* Reserves `size` bytes on an `alignment` boundary (a power of two, at least
+ * 16) and returns their address, or NULL with `error` filled. Commit the
+ * span before the device's next batch submits, or its bytes are not copied. */
+void* btrc_gpu_upload_reserve(BtrcGpuDevice* device, uint64_t size, uint64_t alignment, BtrcGpuUploadSpan* span, BtrcGpuError* error);
+/* Records the copy of the whole span to `destination` at `destinationOffset`. */
+bool btrc_gpu_upload_commit_buffer(BtrcGpuDevice* device, const BtrcGpuUploadSpan* span, BtrcGpuBuffer* destination, uint64_t destinationOffset, BtrcGpuError* error);
+/* Records the copy of texels laid out in the span (`layout.offset` counts
+ * from the span's start) into a texture region. */
+bool btrc_gpu_upload_commit_texture(BtrcGpuDevice* device, const BtrcGpuUploadSpan* span, const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* destination, BtrcGpuError* error);
+/* Reserves room for a texture region's texels in the layout every backend
+ * copies directly (rows 256 bytes apart where the texel size allows, images
+ * on 512-byte boundaries), fills `layout` and returns the bytes. Write row r
+ * of slice s at s * rowsPerImage * bytesPerRow + r * bytesPerRow, then
+ * commit with btrc_gpu_upload_commit_texture. */
+void* btrc_gpu_upload_reserve_texture(BtrcGpuDevice* device, const BtrcGpuTextureRegion* destination, BtrcGpuUploadSpan* span, BtrcGpuTexelLayout* layout, BtrcGpuError* error);
+/* Copies rows of texels into the ring, in that layout, and records their
+ * copy into the region. */
+bool btrc_gpu_upload_texture(BtrcGpuDevice* device, const BtrcGpuTextureRegion* destination, const void* rows, uint64_t sourceBytesPerRow, uint64_t sourceBytesPerImage, BtrcGpuError* error);
+/* Submits the copies recorded since the last flush now. */
+bool btrc_gpu_upload_flush(BtrcGpuDevice* device, BtrcGpuError* error);
+void btrc_gpu_upload_statistics(BtrcGpuDevice* device, BtrcGpuUploadStatistics* statistics);
+
 BtrcGpuFenceState btrc_gpu_fence_state(BtrcGpuFence* fence);
+/* The GPU execution time of a signaled fence's batch; false when unknown.
+ * Never blocks. */
+bool btrc_gpu_fence_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds);
 BtrcGpuFenceState btrc_gpu_fence_wait(BtrcGpuFence* fence, uint64_t timeoutNanoseconds, BtrcGpuError* error);
 void btrc_gpu_fence_destroy(BtrcGpuFence* fence);
-/* GPU execution time of a signaled fence's batch in nanoseconds, from GPU
- * timestamps; 0 while pending or when the backend does not time batches. */
-uint64_t btrc_gpu_fence_gpu_nanoseconds(BtrcGpuFence* fence);
 
 BtrcGpuSurface* btrc_gpu_surface_create(BtrcGpuDevice* device, const BtrcGpuSurfaceSource* source, BtrcGpuError* error);
 bool btrc_gpu_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceConfiguration* configuration, BtrcGpuError* error);

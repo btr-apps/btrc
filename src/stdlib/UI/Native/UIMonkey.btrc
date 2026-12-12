@@ -42,6 +42,7 @@ import Library.Core.Time.Timer;
 import Library.UI.Native.App;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWindow;
+import Library.UI.Native.UITelemetry;
 import Library.UI.Native.UIWatchdog;
 
 /// Classifies a UI interaction driven by `UIMonkeyRunner`.
@@ -212,8 +213,10 @@ class UIMonkeyBudget {
 	public double maxP95Ms = 16.0;
 	/// Maximum allowed wall-clock duration for any `MONKEY_ACTION_VIEW_SWITCH` step, in milliseconds.
 	public double maxViewSwitchMs = 16.0;
-	/// Minimum achievable sustained frames per second required by `benchmarkPlayback`.
-	public double minSustainedFps = 60.0;
+	/// Minimum achievable sustained frames per second required by
+	/// `benchmarkPlayback`. Negative, the default, means the display's refresh
+	/// rate (`UITelemetry.displayRefreshHz()`) when playback is checked.
+	public double minSustainedFps = -1.0;
 	/// Maximum allowed 95th-percentile frame duration during `benchmarkPlayback`, in milliseconds.
 	public double maxPlaybackFrameP95Ms = 8.0;
 	/// Maximum allowed caught exceptions across the run (default 0).
@@ -221,16 +224,17 @@ class UIMonkeyBudget {
 	/// Maximum allowed `UIWatchdog` stall or blocking trips across the run (default 0).
 	public int maxAllowedWatchdogTrips = 0;
 
-	/// Creates a budget with responsive 60+ fps interactive defaults.
+	/// Creates a budget with responsive interactive defaults; playback must
+	/// keep up with the display's refresh rate.
 	///
 	/// @param maxActionStallMs hard per-step ceiling in milliseconds (0 disables)
 	/// @param maxP95Ms 95th-percentile step ceiling in milliseconds (0 disables)
 	/// @param maxViewSwitchMs view-switch ceiling in milliseconds (0 disables)
-	/// @param minSustainedFps minimum sustained playback FPS (0 disables)
+	/// @param minSustainedFps minimum sustained playback FPS (0 disables; negative means the display's refresh rate)
 	/// @param maxPlaybackFrameP95Ms playback frame p95 ceiling in milliseconds (0 disables)
 	/// @param maxAllowedExceptions maximum tolerated exceptions
 	/// @param maxAllowedWatchdogTrips maximum tolerated `UIWatchdog` trips
-	public UIMonkeyBudget(double maxActionStallMs = 33.0, double maxP95Ms = 16.0, double maxViewSwitchMs = 16.0, double minSustainedFps = 60.0, double maxPlaybackFrameP95Ms = 8.0, int maxAllowedExceptions = 0, int maxAllowedWatchdogTrips = 0) {
+	public UIMonkeyBudget(double maxActionStallMs = 33.0, double maxP95Ms = 16.0, double maxViewSwitchMs = 16.0, double minSustainedFps = -1.0, double maxPlaybackFrameP95Ms = 8.0, int maxAllowedExceptions = 0, int maxAllowedWatchdogTrips = 0) {
 		self.maxActionStallMs = maxActionStallMs;
 		self.maxP95Ms = maxP95Ms;
 		self.maxViewSwitchMs = maxViewSwitchMs;
@@ -814,9 +818,10 @@ class UIMonkeyRunner {
 		long long totalNs = (totalStartNs >= 0LL && totalEndNs > totalStartNs) ? (totalEndNs - totalStartNs) : 1LL;
 		report.sustainedFps = ((double)frames * 1000000000.0) / (double)totalNs;
 
-		if (budget.minSustainedFps > 0.0 && report.sustainedFps < budget.minSustainedFps) {
+		double minFps = budget.minSustainedFps < 0.0 ? UITelemetry.displayRefreshHz() : budget.minSustainedFps;
+		if (minFps > 0.0 && report.sustainedFps < minFps) {
 			double fpsRounded = Math.roundDouble(report.sustainedFps * 10.0) / 10.0;
-			report.recordFailure(f"sustained playback FPS {fpsRounded} fell below budget {budget.minSustainedFps}");
+			report.recordFailure(f"sustained playback FPS {fpsRounded} fell below budget {minFps}");
 		}
 		if (budget.maxPlaybackFrameP95Ms > 0.0 && report.playbackFrameP95Ms > budget.maxPlaybackFrameP95Ms) {
 			double p95Rounded = Math.roundDouble(report.playbackFrameP95Ms * 1000.0) / 1000.0;

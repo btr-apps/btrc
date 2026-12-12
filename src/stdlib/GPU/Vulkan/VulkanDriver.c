@@ -81,6 +81,12 @@
 /* Bytes of one staging ring chunk; a larger uniform block gets its own. */
 #define BVK_CHUNK_SIZE (256u * 1024u)
 #define BVK_POOL_SETS 256u
+/* Batches whose timestamps can be outstanding at once: two queries each. */
+#define BVK_QUERY_SLOTS 256u
+/* Retired batch records and fence records kept for reuse. */
+#define BVK_RECORD_POOL 32u
+/* Framebuffers kept for reuse, one per attachment set. */
+#define BVK_FRAMEBUFFER_CACHE 64u
 
 typedef enum BvkKind {
     BVK_KIND_BUFFER = 1,
@@ -160,6 +166,28 @@ typedef struct BvkPass {
     VkRenderPass pass;
 } BvkPass;
 
+/* A framebuffer made for one render pass and attachment set, kept until a
+ * texture it attaches is freed. `lastValue` is the latest submission that
+ * used it, so a full cache evicts only one the GPU is done with. */
+typedef struct BvkFramebuffer {
+    VkFramebuffer framebuffer;
+    VkRenderPass pass;
+    VkImageView views[2 * BTRC_GPU_MAX_COLOR_TARGETS + 1];
+    uint32_t viewCount;
+    uint32_t width;
+    uint32_t height;
+    uint64_t lastValue;
+} BvkFramebuffer;
+
+/* A command pool with its one primary command buffer. Resetting the pool
+ * returns the buffer to the initial state, so the pair is reused whole. */
+typedef struct BvkCommandSet {
+    VkCommandPool pool;
+    VkCommandBuffer buffer;
+} BvkCommandSet;
+
+struct BvkEncoder;
+
 /* Per-submission VkFence for Vulkan 1.1 devices without timeline semaphores.
  * Reference-counted so fence_wait / fence_state / device_wait_idle can wait
  * without holding the device lock while batches retire on the device thread. */
@@ -217,9 +245,30 @@ struct BtrcGpuDevice {
     VkDescriptorPool* freeDescriptorPools;
     uint32_t freeDescriptorPoolCount;
     uint32_t freeDescriptorPoolCapacity;
-    VkCommandPool* freeCommandPools;
-    uint32_t freeCommandPoolCount;
-    uint32_t freeCommandPoolCapacity;
+    BvkCommandSet* freeCommandSets;
+    uint32_t freeCommandSetCount;
+    uint32_t freeCommandSetCapacity;
+    /* Retired batch records, kept with their arrays' capacity. Device thread. */
+    BtrcGpuBatch* freeBatches;
+    uint32_t freeBatchCount;
+    /* Fence records for reuse. Guarded by fenceLock: any thread destroys. */
+    BtrcGpuFence* freeFences;
+    uint32_t freeFenceCount;
+    /* The encoder's scratch arrays, kept across submissions. */
+    struct BvkEncoder* encoder;
+    BvkFramebuffer framebuffers[BVK_FRAMEBUFFER_CACHE];
+    uint32_t framebufferCount;
+    /* GPU timestamps: slot s owns queries 2s (start) and 2s+1 (end). A slot's
+     * generation changes each time a batch takes it, so a fence holding an
+     * older generation knows its result is gone. `queryNs` keeps a retired
+     * batch's GPU time until the slot is taken again. */
+    VkQueryPool timestamps;
+    double timestampPeriod;
+    uint64_t timestampMask;
+    uint32_t queryFree[BVK_QUERY_SLOTS];
+    uint32_t queryFreeCount;
+    atomic_uint_fast64_t queryGeneration[BVK_QUERY_SLOTS];
+    atomic_uint_fast64_t queryNs[BVK_QUERY_SLOTS];
     /* Submitted batches whose work has not been seen to complete, oldest first. */
     BtrcGpuBatch* pendingHead;
     BtrcGpuBatch* pendingTail;
@@ -330,6 +379,10 @@ struct BtrcGpuFence {
     uint64_t value;
     BvkSync* sync;             /* non-NULL when !device->hasTimeline */
     BvkExecRecord* execRecord; /* non-NULL when telemetry was active at submit */
+    BtrcGpuFence* nextFree;
+    uint32_t querySlot;        /* BVK_QUERY_SLOTS when the batch has no timestamps */
+    uint64_t queryGeneration;
+    uint64_t gpuNs;            /* UINT64_MAX until read */
 };
 
 struct BtrcGpuSurface {
@@ -590,6 +643,7 @@ static VkCompareOp bvk_compare(uint32_t compare) {
 
 static void bvk_collect(BtrcGpuDevice* device);
 static void bvk_batch_retire(BtrcGpuBatch* batch);
+static void bvk_records_free(BtrcGpuDevice* device);
 
 static bool bvk_available(void) { return bvk_instance_ready(); }
 
@@ -615,11 +669,16 @@ static bool bvk_create_window_surface(const BtrcGpuSurfaceSource* source, VkSurf
     }
     VkResult result = VK_ERROR_EXTENSION_NOT_PRESENT;
 #if defined(_WIN32)
-    if (source->kind == BTRC_GPU_SURFACE_WIN32 && bvk.CreateWin32SurfaceKHR != NULL) {
+    /* A composition source that names its host window is presented to that
+     * window: Vulkan has no composition swapchain. */
+    HWND window = (HWND)source->second;
+    bool windowed = source->kind == BTRC_GPU_SURFACE_WIN32 || (source->kind == BTRC_GPU_SURFACE_COMPOSITION && window != NULL);
+    if (windowed && bvk.CreateWin32SurfaceKHR != NULL) {
+        HINSTANCE instance = source->kind == BTRC_GPU_SURFACE_WIN32 ? (HINSTANCE)source->first : (HINSTANCE)GetWindowLongPtrW(window, GWLP_HINSTANCE);
         VkWin32SurfaceCreateInfoKHR create = {
             .sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
-            .hinstance = (HINSTANCE)source->first,
-            .hwnd = (HWND)source->second,
+            .hinstance = instance,
+            .hwnd = window,
         };
         result = bvk.CreateWin32SurfaceKHR(bvk.instance, &create, NULL, surface);
     }
@@ -884,6 +943,14 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     }
     bvk.GetPhysicalDeviceMemoryProperties(physical, &device->memory);
     device->limits = properties.properties.limits;
+    {
+        VkQueueFamilyProperties families[32];
+        uint32_t familyCount = 32;
+        bvk.GetPhysicalDeviceQueueFamilyProperties(physical, &familyCount, families);
+        uint32_t bits = queueFamily < familyCount ? families[queueFamily].timestampValidBits : 0u;
+        device->timestampMask = bits >= 64u ? UINT64_MAX : bits == 0u ? 0u : ((uint64_t)1 << bits) - 1u;
+        device->timestampPeriod = (double)device->limits.timestampPeriod;
+    }
 
     /* Every optional feature this backend can use, where the adapter has it. */
     VkPhysicalDeviceVulkan12Features wanted12 = {
@@ -1045,6 +1112,21 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         bvk_device_close(device);
         return NULL;
     }
+    /* Timestamps are optional: without them fence_gpu_time reports nothing. */
+    if (device->timestampMask != 0u && device->timestampPeriod > 0.0) {
+        VkQueryPoolCreateInfo queries = {
+            .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+            .queryType = VK_QUERY_TYPE_TIMESTAMP,
+            .queryCount = 2u * BVK_QUERY_SLOTS,
+        };
+        if (device->vk.CreateQueryPool(device->device, &queries, NULL, &device->timestamps) != VK_SUCCESS) { device->timestamps = VK_NULL_HANDLE; }
+    }
+    for (uint32_t slot = 0; slot < BVK_QUERY_SLOTS; slot++) {
+        atomic_init(&device->queryGeneration[slot], 0u);
+        atomic_init(&device->queryNs[slot], UINT64_MAX);
+        device->queryFree[slot] = BVK_QUERY_SLOTS - 1u - slot;
+    }
+    device->queryFreeCount = device->timestamps != VK_NULL_HANDLE ? BVK_QUERY_SLOTS : 0u;
     return device;
 }
 
@@ -1072,7 +1154,10 @@ static void bvk_device_close(BtrcGpuDevice* device) {
             bvk_chunk_free(device, chunk);
         }
         for (uint32_t index = 0; index < device->freeDescriptorPoolCount; index++) { device->vk.DestroyDescriptorPool(device->device, device->freeDescriptorPools[index], NULL); }
-        for (uint32_t index = 0; index < device->freeCommandPoolCount; index++) { device->vk.DestroyCommandPool(device->device, device->freeCommandPools[index], NULL); }
+        for (uint32_t index = 0; index < device->freeCommandSetCount; index++) { device->vk.DestroyCommandPool(device->device, device->freeCommandSets[index].pool, NULL); }
+        for (uint32_t index = 0; index < device->framebufferCount; index++) { device->vk.DestroyFramebuffer(device->device, device->framebuffers[index].framebuffer, NULL); }
+        device->framebufferCount = 0;
+        if (device->timestamps != VK_NULL_HANDLE) { device->vk.DestroyQueryPool(device->device, device->timestamps, NULL); }
         for (uint32_t index = 0; index < device->passCount; index++) { device->vk.DestroyRenderPass(device->device, device->passes[index].pass, NULL); }
         if (device->defaultSampler != VK_NULL_HANDLE) { device->vk.DestroySampler(device->device, device->defaultSampler, NULL); }
         if (device->pipelineCache != VK_NULL_HANDLE) { device->vk.DestroyPipelineCache(device->device, device->pipelineCache, NULL); }
@@ -1086,8 +1171,9 @@ static void bvk_device_close(BtrcGpuDevice* device) {
         pthread_mutex_destroy(&device->fenceLock);
 #endif
     }
+    bvk_records_free(device);
     free(device->freeDescriptorPools);
-    free(device->freeCommandPools);
+    free(device->freeCommandSets);
     free(device->passes);
     free(device);
 }
@@ -1346,8 +1432,28 @@ static VkImageViewType bvk_view_type(uint32_t dimension) {
     return VK_IMAGE_VIEW_TYPE_2D;
 }
 
+/* Destroys the cached framebuffers that attach `view`. */
+static void bvk_framebuffers_forget(BtrcGpuDevice* device, VkImageView view) {
+    if (view == VK_NULL_HANDLE) { return; }
+    uint32_t index = 0;
+    while (index < device->framebufferCount) {
+        BvkFramebuffer* entry = &device->framebuffers[index];
+        bool attaches = false;
+        for (uint32_t slot = 0; slot < entry->viewCount && !attaches; slot++) { attaches = entry->views[slot] == view; }
+        if (!attaches) {
+            index++;
+            continue;
+        }
+        device->vk.DestroyFramebuffer(device->device, entry->framebuffer, NULL);
+        device->framebuffers[index] = device->framebuffers[--device->framebufferCount];
+    }
+}
+
 static void bvk_texture_free(BtrcGpuTexture* texture) {
     BtrcGpuDevice* device = texture->device;
+    if (device->device != VK_NULL_HANDLE) {
+        for (uint32_t index = 0; index < texture->viewCount; index++) { bvk_framebuffers_forget(device, texture->views[index].view); }
+    }
     for (uint32_t index = 0; index < texture->viewCount; index++) { device->vk.DestroyImageView(device->device, texture->views[index].view, NULL); }
     if (texture->view != VK_NULL_HANDLE) { device->vk.DestroyImageView(device->device, texture->view, NULL); }
     /* A swapchain owns its images. */
@@ -2252,6 +2358,7 @@ static const BtrcGpuDriver bvk_driver = {
     .blas_gemm = NULL,
     .fused_pipeline_create = bvk_fused_pipeline_create,
     .surface_capabilities = bvk_surface_capabilities,
+    .fence_gpu_time = bvk_fence_gpu_time,
 };
 
 

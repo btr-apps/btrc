@@ -1,6 +1,8 @@
 //! Acquires, draws and presents frames on a native surface or an offscreen texture.
 
+import Library.Core.Collections.Vector;
 import Library.Core.Math;
+import Library.Core.Time.Timer;
 import Library.GPU.Driver;
 import Library.GPU.GPUCommandBatch;
 import Library.GPU.GPUDevice;
@@ -17,16 +19,24 @@ enum GPUFrameAvailability {
 	GPU_SURFACE_FRAME_UNAVAILABLE
 };
 
-/// When a surface shows a presented frame.
+/// How finished frames reach the display.
 enum GPUPresentMode {
-	/// At the display's next refresh: at most one frame per refresh, no
-	/// tearing. Every surface offers it.
+	/// One frame per display refresh, never torn. Rendering faster than the
+	/// display makes beginFrame answer RETRY until an image frees up.
 	GPU_PRESENT_VSYNC,
-	/// As soon as the frame is ready, without waiting for a refresh: Metal
-	/// with display sync off, Vulkan immediate or mailbox. A surface that
-	/// offers neither presents with vsync.
-	GPU_PRESENT_IMMEDIATE
+	/// Each frame is shown as soon as it is presented, tearing where the
+	/// window system allows it: the frame rate is bounded by rendering cost.
+	GPU_PRESENT_IMMEDIATE,
+	/// Frames render as fast as IMMEDIATE, and the display shows the newest
+	/// finished one at each refresh without tearing.
+	GPU_PRESENT_MAILBOX
 };
+
+/// Frames a renderer keeps in flight, counting the one it records: before
+/// recording frame N it waits for frame N - 3 to finish on the GPU. This is
+/// the frame-latency limit, the only place the frame path waits for the GPU,
+/// and it matches the three buffers a GPUFrameStream rotates through.
+const int GPU_FRAMES_IN_FLIGHT = 3;
 
 /// The depth and stencil storage a view attaches to each frame.
 enum GPUDepthFormat {
@@ -156,7 +166,7 @@ class GPUSurfaceRenderer {
 	private bool _captureRequested = false;
 	private bool _configured = false;
 	private bool _needsConfigure = false;
-	private bool _immediate = false;
+	private GPUPresentMode _presentMode = GPU_PRESENT_VSYNC;
 	private bool _backendChoosesFormat = false;
 	private bool _closed = false;
 	private int _width = 0;
@@ -170,6 +180,19 @@ class GPUSurfaceRenderer {
 	private GPURenderPass? _pass = null;
 	private GPUTexture2D? _frame = null;
 	private bool _frameCapturable = false;
+	/* The objects every frame reuses, so a steady frame allocates nothing:
+	 * the batch and pass it records into, its targets, the borrowed wrapper
+	 * of the swapchain frame, and one fence per frame in flight. */
+	private GPUCommandBatch? _recorder = null;
+	private GPURenderPass? _passObject = null;
+	private GPURenderTargets _targets = GPURenderTargets();
+	private GPUTexture2D? _borrowed = null;
+	private Vector<GPUFence> _inFlight = [];
+	private int _inFlightCursor = 0;
+	private long long _presentWaitNanoseconds = 0LL;
+	private long long _submitNanoseconds = 0LL;
+	private long long _gpuNanoseconds = -1LL;
+	private unsigned long long _gpuFrames = 0ULL;
 	/* Set by configure(). Until then the surface is configured exactly as it
 	 * was before view configurations existed. */
 	private bool _explicit = false;
@@ -227,6 +250,51 @@ class GPUSurfaceRenderer {
 
 	/// Reports whether the resource still has its native handle.
 	public bool isOpen() { return !self._closed && self._device.state() == GPU_DEVICE_READY; }
+
+	/// Selects how the frames that follow reach the display. Call it between
+	/// frames; the surface is configured anew. A surface that lacks the mode
+	/// uses the nearest one it has (IMMEDIATE and MAILBOX stand in for each
+	/// other, then VSYNC), and an offscreen renderer records the choice only.
+	///
+	/// @param mode the present mode
+	public void setPresentMode(GPUPresentMode mode) {
+		self.requireOpen();
+		if (self.frameOpen()) { throw "GPU frame is already active"; }
+		if (mode == self._presentMode) { return; }
+		self._presentMode = mode;
+		if (self._surface != null) { self._needsConfigure = true; }
+	}
+
+	/// The present mode setPresentMode last selected.
+	///
+	/// @returns the mode; GPU_PRESENT_VSYNC until set
+	public GPUPresentMode presentMode() { return self._presentMode; }
+
+	/// Nanoseconds the last beginFrame spent at the frame-latency limit and
+	/// acquiring the frame: the time the frame waited for the GPU and the
+	/// display.
+	///
+	/// @returns the time, 0 before the first frame
+	public long long presentWaitNanoseconds() { return self._presentWaitNanoseconds; }
+
+	/// Nanoseconds the last present spent submitting the frame's batch and
+	/// scheduling its presentation.
+	///
+	/// @returns the time, 0 before the first present
+	public long long submitNanoseconds() { return self._submitNanoseconds; }
+
+	/// GPU execution time of the latest frame known to have finished, from
+	/// GPU timestamps: up to GPU_FRAMES_IN_FLIGHT frames behind the one being
+	/// recorded. Never blocks.
+	///
+	/// @returns the nanoseconds, or -1 until a frame finished on a backend
+	/// and device that measure GPU time
+	public long long gpuNanoseconds() { return self._gpuNanoseconds; }
+
+	/// Frames whose GPU time has been read: the count gpuNanoseconds advanced.
+	///
+	/// @returns the count
+	public unsigned long long gpuFramesMeasured() { return self._gpuFrames; }
 
 	/// An extended-range swapchain or a 10-bit or float target.
 	public bool isHDR() {
@@ -317,27 +385,6 @@ class GPUSurfaceRenderer {
 		return true;
 	}
 
-	/// Presents the frames that follow at the display's refresh or as soon as
-	/// they are ready. Call it between frames; the surface is configured
-	/// anew. Benchmarks use GPU_PRESENT_IMMEDIATE to measure how fast frames
-	/// can be made rather than how often the display refreshes.
-	///
-	/// @param mode when frames are shown
-	public void setPresentMode(GPUPresentMode mode) {
-		self.requireOpen();
-		if (self.frameOpen()) { throw "GPU frame is already active"; }
-		bool immediate = mode == GPU_PRESENT_IMMEDIATE;
-		if (immediate == self._immediate) { return; }
-		self._immediate = immediate;
-		if (self._surface != null) { self._needsConfigure = true; }
-	}
-
-	/// The present mode in effect. A surface that refused immediate
-	/// presentation reports GPU_PRESENT_VSYNC once it has been configured.
-	///
-	/// @returns the mode frames are presented in
-	public GPUPresentMode presentMode() { return self._immediate ? GPU_PRESENT_IMMEDIATE : GPU_PRESENT_VSYNC; }
-
 	/// Whether frames are presented with premultiplied alpha.
 	///
 	/// @returns the setting setTransparent last took
@@ -392,7 +439,8 @@ class GPUSurfaceRenderer {
 	/* The attachments of the frame's pass: the frame itself, or its
 	 * multisampled twin resolving into it, and the configured depth. */
 	private GPURenderTargets frameTargets(GPUTexture2D frame, double red, double green, double blue, double alpha) {
-		var targets = GPURenderTargets();
+		var targets = self._targets;
+		targets.reset();
 		if (self._sampleCount > 1) {
 			var multisample = self.attachment(self._multisample, frame, frame.format());
 			self._multisample = multisample;
@@ -493,17 +541,11 @@ class GPUSurfaceRenderer {
 		bool configured = false;
 		while (true) {
 			configuration.format = self._backendChoosesFormat ? (uint32_t)BTRC_GPU_FORMAT_UNDEFINED : GPUTextureFormats.driverFormat(self._format);
-			/* Immediate presentation is bounded by rendering cost, not by the
-			 * display's refresh; vsync is the fallback every surface offers. */
-			configuration.presentMode = self._immediate ? (uint32_t)BTRC_GPU_PRESENT_IMMEDIATE : (uint32_t)BTRC_GPU_PRESENT_VSYNC;
+			/* A backend maps a mode it lacks to its nearest one, so the present
+			 * mode never fails a configuration. */
+			configuration.presentMode = (uint32_t)self._presentMode + 1u;
 			error = GPUDriver.noError();
 			configured = btrc_gpu_surface_configure(self._surface, &configuration, &error);
-			if (!configured && self._immediate) {
-				self._immediate = false;
-				configuration.presentMode = (uint32_t)BTRC_GPU_PRESENT_VSYNC;
-				error = GPUDriver.noError();
-				configured = btrc_gpu_surface_configure(self._surface, &configuration, &error);
-			}
 			if (!configured && !self._backendChoosesFormat) {
 				/* The surface does not take the usual format; the first frame
 				 * reports the one the backend chose. */
@@ -552,7 +594,14 @@ class GPUSurfaceRenderer {
 		}
 		self._format = GPUTextureFormats.fromDriverFormat(acquired.format);
 		self._extendedRange = acquired.extendedRange;
-		self._frame = GPUTexture2D.driverBorrow(self._device, acquired.texture);
+		var borrowed = self._borrowed;
+		if (borrowed == null || borrowed.isOpen()) {
+			borrowed = GPUTexture2D.driverBorrow(self._device, acquired.texture);
+			self._borrowed = borrowed;
+		} else {
+			borrowed.driverRebind(acquired.texture);
+		}
+		self._frame = borrowed;
 		return GPU_SURFACE_FRAME_READY;
 	}
 
@@ -564,16 +613,36 @@ class GPUSurfaceRenderer {
 		if (self.frameOpen()) { throw "GPU frame is already active"; }
 		if (self._frameNumber == ULLONG_MAX) { throw "GPU frame sequence exhausted"; }
 		if (!Math.isFinite(red) || !Math.isFinite(green) || !Math.isFinite(blue) || !Math.isFinite(alpha)) { throw "GPU clear color must be finite"; }
-		self._error = "";
+		if (!self._error.isEmpty()) { self._error = ""; }
 		if (self._width == 0 || self._height == 0) { return GPU_SURFACE_FRAME_EMPTY; }
+		long long waitStart = MonotonicClock.nanoseconds();
+		if (!self.awaitFrameSlot()) {
+			self._presentWaitNanoseconds = MonotonicClock.nanoseconds() - waitStart;
+			return GPU_SURFACE_FRAME_RETRY;
+		}
 		var availability = self.acquire();
+		self._presentWaitNanoseconds = MonotonicClock.nanoseconds() - waitStart;
 		var frame = self._frame;
 		if (availability != GPU_SURFACE_FRAME_READY || frame == null) { return availability; }
 		self._frameCapturable = self._capture || self._captureRequested;
 		try {
-			var batch = GPUCommandBatch.begin(self._device);
+			var batch = self._recorder;
+			if (batch == null) {
+				batch = GPUCommandBatch.begin(self._device);
+				self._recorder = batch;
+			} else {
+				batch.restart();
+			}
 			self._batch = batch;
-			self._pass = batch.beginRenderPass(self.frameTargets(frame, red, green, blue, alpha));
+			var targets = self.frameTargets(frame, red, green, blue, alpha);
+			var pass = self._passObject;
+			if (pass == null) {
+				pass = batch.beginRenderPass(targets);
+				self._passObject = pass;
+			} else {
+				batch.reopenRenderPass(pass, targets);
+			}
+			self._pass = pass;
 		} catch (string failure) {
 			self.releaseFrame();
 			self._error = failure;
@@ -581,6 +650,43 @@ class GPUSurfaceRenderer {
 		}
 		self._frameNumber++;
 		return GPU_SURFACE_FRAME_READY;
+	}
+
+	/* The frame-latency limit: the fence slot the next frame takes must be
+	 * free, so frame N waits for frame N - GPU_FRAMES_IN_FLIGHT. A display
+	 * paced renderer only polls, and answers RETRY while the GPU is behind;
+	 * an unsynced one waits here, which is what bounds its frame rate by the
+	 * GPU. A finished frame's GPU time is read on the way. */
+	private bool awaitFrameSlot() {
+		while (self._inFlight.length < GPU_FRAMES_IN_FLIGHT) { self._inFlight.push(GPUFence.vacant(self._device)); }
+		var fence = self._inFlight[self._inFlightCursor];
+		if (fence.isVacant()) { return true; }
+		var state = fence.state();
+		if (state == GPU_FENCE_PENDING && self._presentMode != GPU_PRESENT_VSYNC) {
+			BlockingGuard.enterAllowed();
+			try { state = fence.wait(250L); } finally { BlockingGuard.leaveAllowed(); }
+		}
+		if (state == GPU_FENCE_PENDING) { return false; }
+		if (state == GPU_FENCE_SIGNALED) {
+			long long gpu = fence.gpuNanoseconds();
+			if (gpu >= 0LL) {
+				self._gpuNanoseconds = gpu;
+				self._gpuFrames++;
+			}
+		}
+		fence.close();
+		/* A readback still watching the old fence keeps it; the slot takes a
+		 * new one. */
+		if (!fence.isVacant()) { self._inFlight.set(self._inFlightCursor, GPUFence.vacant(self._device)); }
+		return true;
+	}
+
+	/* Submits the frame's batch into the free fence slot and advances it. */
+	private GPUFence submitFrame(GPUCommandBatch batch) {
+		var fence = self._inFlight[self._inFlightCursor];
+		batch.submitInto(fence);
+		self._inFlightCursor = (self._inFlightCursor + 1) % GPU_FRAMES_IN_FLIGHT;
+		return fence;
 	}
 
 	private GPUCommandBatch activeBatch() {
@@ -624,16 +730,20 @@ class GPUSurfaceRenderer {
 
 	/// For GPUReadback: presents the frame and returns the fence of its
 	/// batch, or null with error() set.
+	/// The fence stays the renderer's: a caller that keeps watching it calls
+	/// driverRetain and driverRelease around its use.
 	public GPUFence? driverPresent() {
 		var batch = self.activeBatch();
 		self.finishDrawing();
 		GPUFence? fence = null;
+		long long submitStart = MonotonicClock.nanoseconds();
 		try {
 			if (self._target == null) { self.schedulePresent(batch); }
-			fence = batch.submit();
+			fence = self.submitFrame(batch);
 		} catch (string failure) {
 			self._error = failure;
 		}
+		self._submitNanoseconds = MonotonicClock.nanoseconds() - submitStart;
 		self.retireFrame(fence == null);
 		self.consumeCaptureRequest();
 		if (fence != null) { self._presented++; }
@@ -641,13 +751,9 @@ class GPUSurfaceRenderer {
 	}
 
 	/// Submits the frame once and presents it. False with error() set when
-	/// the frame could not be submitted.
-	public bool present() {
-		var fence = self.driverPresent();
-		if (fence == null) { return false; }
-		fence.close();
-		return true;
-	}
+	/// the frame could not be submitted. Never waits for the GPU: the next
+	/// beginFrame does, at the frame-latency limit.
+	public bool present() { return self.driverPresent() != null; }
 
 	/// Frames submitted so far; a compositor samples an offscreen target only
 	/// after the count moves.
@@ -688,6 +794,12 @@ class GPUSurfaceRenderer {
 		if (self._closed) { return; }
 		self.releaseFrame();
 		self.releaseAttachments();
+		for fence in self._inFlight { fence.close(); }
+		self._inFlight.clear();
+		self._recorder = null;
+		self._passObject = null;
+		self._borrowed = null;
+		self._targets.reset();
 		self._target = null;
 		if (self._surface != null) {
 			btrc_gpu_surface_destroy(self._surface);
