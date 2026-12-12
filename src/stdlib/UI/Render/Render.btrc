@@ -10,6 +10,7 @@
 //!     commands.rectangle(BoundingBoxes.of(0.0f, 0.0f, 10.0f, 10.0f), UIColors.hex(0xFFFFFFFF));
 //!     if (commands.length != 1) { return 1; }
 
+import Library.UI.Render.PrefabPainter;
 import Library.UI.Render.UIFontSet;
 import Library.UI.Render.UIGPURenderer;
 import Library.UI.Render.UIGlyphAtlas;

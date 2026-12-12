@@ -1,9 +1,11 @@
 //! The hash cache between the layout solver and `IUITextMeasure`.
 //!
 //! An entry holds a text's words, spaces and newlines with their measured
-//! widths, keyed by the text's bytes, font and size. Wrapping at any width
-//! reads the words, so a text is measured once however its box changes. A
-//! lookup that hits allocates nothing.
+//! widths, keyed by the text's bytes, font and size, or by its interned id
+//! in a `TextTable` (`lookupRef`, `measureRef`), which binds and templates
+//! use so a lookup compares ints instead of hashing bytes. Wrapping at any
+//! width reads the words, so a text is measured once however its box
+//! changes. A lookup that hits allocates nothing.
 //!
 //! @example
 //!     import Library.UI.Layout.IUITextMeasure;
@@ -14,8 +16,13 @@
 //!     int entry = cache.measure("two words", 0, 10.0f, measure);
 //!     if (cache.lookup("two words", 0, 10.0f) != entry || cache.wordCount(entry) != 3) { return 1; }
 //!     if (cache.minWidth(entry) != 5.0f * 10.0f * 0.58f) { return 1; }
+//!     var table = TextTable();
+//!     TextRef name = table.intern("Kick");
+//!     int byId = cache.measureRef(name, table, 0, 10.0f, measure);
+//!     if (cache.lookupRef(name, 0, 10.0f) != byId || cache.naturalWidth(byId) != 4.0f * 10.0f * 0.58f) { return 1; }
 
 import Library.UI.Layout.IUITextMeasure;
+import Library.UI.Layout.TextTable;
 
 /// What a run inside a text is.
 enum UITextWordKind {
@@ -45,6 +52,8 @@ struct UITextMeasureEntry {
 	uint64_t hash;
 	/// The text's length in bytes, compared with the hash on lookup.
 	int textLength;
+	/// The text's id in a `TextTable` when the entry is keyed by id, else -1.
+	int textId;
 	/// The font.
 	int font;
 	/// The font size.
@@ -122,7 +131,7 @@ class UITextMeasureCache {
 		int mask = self._slots - 1;
 		int slot = (int)(hash & (uint64_t)mask);
 		while (self._entries[slot].hash != 0ULL) {
-			if (self._entries[slot].hash == hash && self._entries[slot].textLength == textLength && self._entries[slot].font == font && self._entries[slot].size == size) {
+			if (self._entries[slot].hash == hash && self._entries[slot].textId == -1 && self._entries[slot].textLength == textLength && self._entries[slot].font == font && self._entries[slot].size == size) {
 				self.hits++;
 				return slot;
 			}
@@ -151,6 +160,66 @@ class UITextMeasureCache {
 	public int measure(string text, int font, float size, IUITextMeasure measure) {
 		int found = self.lookup(text, font, size);
 		if (found >= 0) { return found; }
+		return self.store(text, -1, UITextMeasureCache.key(text, text.length, font, size), font, size, measure);
+	}
+
+	/// The hash of an interned text's id, font and size: what `lookupRef`
+	/// keys on.
+	///
+	/// @param id the text's id in its table
+	/// @param font the font's number
+	/// @param size the font size
+	/// @returns a non-zero 64-bit hash
+	@alloc(none)
+	class uint64_t keyOfId(int id, int font, float size) {
+		uint64_t hash = 0x9E3779B97F4A7C15ULL;
+		hash = (hash ^ (uint64_t)(uint32_t)id) * 1099511628211ULL;
+		hash = (hash ^ (uint64_t)(uint32_t)font) * 1099511628211ULL;
+		hash = (hash ^ (uint64_t)(uint32_t)(size * 64.0f)) * 1099511628211ULL;
+		return hash == 0ULL ? 1ULL : hash;
+	}
+
+	/// The entry for an interned text, font and size, or -1 when it has
+	/// not been measured since the cache last emptied. Compares ids, never
+	/// bytes, and allocates nothing.
+	///
+	/// @param text the text's reference in its table
+	/// @param font the font's number
+	/// @param size the font size
+	/// @returns an entry number for the accessors, or -1
+	@alloc(none)
+	public int lookupRef(TextRef text, int font, float size) {
+		uint64_t hash = UITextMeasureCache.keyOfId(text.id, font, size);
+		int mask = self._slots - 1;
+		int slot = (int)(hash & (uint64_t)mask);
+		while (self._entries[slot].hash != 0ULL) {
+			if (self._entries[slot].hash == hash && self._entries[slot].textId == text.id && self._entries[slot].font == font && self._entries[slot].size == size) {
+				self.hits++;
+				return slot;
+			}
+			slot = (slot + 1) & mask;
+		}
+		return -1;
+	}
+
+	/// The entry for an interned text, font and size, measuring the text
+	/// `table` holds for it on a miss. Keep to one table per cache: ids of
+	/// two tables collide.
+	///
+	/// @param text the text's reference
+	/// @param table the table that interned it
+	/// @param font the font's number
+	/// @param size the font size
+	/// @param measure the measure a miss calls
+	/// @returns an entry number for the accessors
+	/// @throws when `table` never handed out the id
+	public int measureRef(TextRef text, TextTable table, int font, float size, IUITextMeasure measure) {
+		int found = self.lookupRef(text, font, size);
+		if (found >= 0) { return found; }
+		return self.store(table.text(text), text.id, UITextMeasureCache.keyOfId(text.id, font, size), font, size, measure);
+	}
+
+	private int store(string text, int textId, uint64_t hash, int font, float size, IUITextMeasure measure) {
 		self.misses++;
 		int textLength = text.length;
 		int runs = UITextMeasureCache.countRuns(text, textLength);
@@ -161,13 +230,13 @@ class UITextMeasureCache {
 			self.clear();
 		}
 		if ((self._entryCount + 1) * 2 > self._slots || self._wordCount + runs > self._wordCapacity) { self.clear(); }
-		uint64_t hash = UITextMeasureCache.key(text, textLength, font, size);
 		int mask = self._slots - 1;
 		int slot = (int)(hash & (uint64_t)mask);
 		while (self._entries[slot].hash != 0ULL) { slot = (slot + 1) & mask; }
 		UITextMeasureEntry entry;
 		entry.hash = hash;
 		entry.textLength = textLength;
+		entry.textId = textId;
 		entry.font = font;
 		entry.size = size;
 		entry.firstWord = self._wordCount;

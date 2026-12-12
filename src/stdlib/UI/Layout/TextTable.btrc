@@ -1,0 +1,119 @@
+//! Interned text: a `TextTable` gives each distinct string one small id, a
+//! `TextRef`. Binding text then compares two ints, and the measure and
+//! shaped-run caches key on the id, so a bind never hashes or retains a
+//! string. Columns of app strings intern once, when the data changes, not
+//! when a row binds.
+//!
+//! Id 0 is the empty string in every table. Ids are never reused while
+//! the table lives, so a cache keyed by id stays valid until the table is
+//! cleared.
+//!
+//! @example
+//!     import Library.UI.Layout.TextTable;
+//!
+//!     var table = TextTable();
+//!     TextRef kick = table.intern("Kick");
+//!     if (!TextRefs.same(kick, table.intern("Kick")) || table.text(kick) != "Kick") { return 1; }
+//!     if (table.find("Snare").id != -1 || table.intern("").id != 0 || table.length != 2) { return 1; }
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+
+/// One interned string: its id in the table that interned it.
+struct TextRef {
+	/// The id; 0 is the empty string and -1 is no text.
+	int id;
+};
+
+/// Builds and compares `TextRef` values. Every member is static and
+/// allocates nothing.
+class TextRefs {
+	/// The reference with id `id`.
+	///
+	/// @param id an id a table handed out, or -1
+	/// @returns the reference
+	@alloc(none)
+	class TextRef of(int id) {
+		TextRef ref;
+		ref.id = id;
+		return ref;
+	}
+
+	/// The empty string, id 0 in every table.
+	///
+	/// @returns the reference
+	@alloc(none)
+	class TextRef empty() { return TextRefs.of(0); }
+
+	/// No text at all, as `find` answers for a string never interned.
+	///
+	/// @returns the reference with id -1
+	@alloc(none)
+	class TextRef none() { return TextRefs.of(-1); }
+
+	/// Whether two references name the same text of one table.
+	///
+	/// @param left a reference
+	/// @param right another
+	/// @returns true when the ids are equal
+	@alloc(none)
+	class bool same(TextRef left, TextRef right) { return left.id == right.id; }
+}
+
+/// Distinct strings by id, and ids by string.
+class TextTable {
+	private class TextTable? _shared = null;
+	private Map<string, int> _ids = {};
+	private Vector<string> _texts = [];
+
+	/// A table holding only the empty string, as id 0.
+	public TextTable() {
+		self._ids.put("", 0);
+		self._texts.push("");
+	}
+
+	/// The table templates and collections share unless they are given
+	/// one, so their ids agree.
+	///
+	/// @returns the process's shared table
+	class TextTable shared() {
+		var table = TextTable._shared;
+		if (table != null) { return table; }
+		var made = TextTable();
+		TextTable._shared = made;
+		return made;
+	}
+
+	/// The id of `text`, adding it when the table does not hold it yet.
+	///
+	/// @param text any string
+	/// @returns its reference; the same text always gets the same id
+	public TextRef intern(string text) {
+		if (self._ids.has(text)) { return TextRefs.of(self._ids.get(text)); }
+		int id = self._texts.length;
+		self._ids.put(text, id);
+		self._texts.push(text);
+		return TextRefs.of(id);
+	}
+
+	/// The id of `text` when the table holds it.
+	///
+	/// @param text any string
+	/// @returns its reference, or `TextRefs.none()`
+	public TextRef find(string text) { return self._ids.has(text) ? TextRefs.of(self._ids.get(text)) : TextRefs.none(); }
+
+	/// The text an id stands for.
+	///
+	/// @param ref a reference this table handed out
+	/// @returns the text
+	/// @throws when the table never handed out the id
+	public string text(TextRef ref) {
+		if (ref.id < 0 || ref.id >= self._texts.length) { throw f"TextTable: no text has id {ref.id}"; }
+		return self._texts.get(ref.id);
+	}
+
+	/// How many texts the table holds, the empty string included.
+	public int length {
+		get { return self._texts.length; }
+	}
+}

@@ -1,5 +1,6 @@
-//! Imports the built-in prefab library: ten semantic components, each with
-//! a native and a themed renderer, and `PrefabLibrary` to register them.
+//! Imports the built-in prefab library: ten semantic components and the
+//! `Label` definitions use, each with a native and a themed renderer, and
+//! `PrefabLibrary` to register them.
 //!
 //! @example
 //!     import Library.UI.Prefabs;
@@ -9,6 +10,7 @@
 import Library.UI.Prefabs.ButtonPrefab;
 import Library.UI.Prefabs.DialogPrefab;
 import Library.UI.Prefabs.InspectorPrefab;
+import Library.UI.Prefabs.LabelPrefab;
 import Library.UI.Prefabs.ListPrefab;
 import Library.UI.Prefabs.PrefabLibrary;
 import Library.UI.Prefabs.PrefabSupport;

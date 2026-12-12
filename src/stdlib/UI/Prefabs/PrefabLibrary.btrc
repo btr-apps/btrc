@@ -1,8 +1,13 @@
 //! The built-in prefabs: `Button`, `Toggle`, `Slider`, `TextField`,
-//! `List`, `Toolbar`, `Split`, `Inspector`, `Tabs` and `Dialog`. Each has a
-//! native renderer, from the platform's controls, and a themed one, drawn
-//! from theme tokens; which one a use gets follows its presentation
-//! setting (see `UIPresentations`). Both run the same commands.
+//! `List`, `Toolbar`, `Split`, `Inspector`, `Tabs` and `Dialog`, and the
+//! `Label` that definitions use for text. Each has a native renderer, from
+//! the platform's controls, and a themed one, drawn from theme tokens;
+//! which one a use gets follows its presentation setting (see
+//! `UIPresentations`). Both run the same commands.
+//!
+//! `Button`, `Toggle`, `Slider` and `Label` are prefab definitions, each
+//! one control part, so app definitions use them by name and compiled
+//! templates inline them. `define` declares an app's own definitions.
 //!
 //! @example
 //!     import Library.UI.Declarative.UIPrefabRegistry;
@@ -10,17 +15,22 @@
 //!
 //!     int main() {
 //!     	PrefabLibrary.addAll();
-//!     	bool found = UIPrefabRegistry.find("Dialog") != null;
+//!     	bool found = UIPrefabRegistry.find("Dialog") != null && UIPrefabRegistry.find("Label") != null;
 //!     	PrefabLibrary.removeAll();
 //!     	return found && UIPrefabRegistry.find("Button") == null ? 0 : 1;
 //!     }
 
 import Library.Core.Collections.Vector;
+import Library.UI.Declarative.PrefabCompiler;
+import Library.UI.Declarative.PrefabDefinition;
+import Library.UI.Declarative.PrefabTemplate;
 import Library.UI.Declarative.UIPrefab;
 import Library.UI.Declarative.UIPrefabRegistry;
+import Library.UI.Native.NativeMetricsCache;
 import Library.UI.Prefabs.ButtonPrefab;
 import Library.UI.Prefabs.DialogPrefab;
 import Library.UI.Prefabs.InspectorPrefab;
+import Library.UI.Prefabs.LabelPrefab;
 import Library.UI.Prefabs.ListPrefab;
 import Library.UI.Prefabs.SliderPrefab;
 import Library.UI.Prefabs.SplitPrefab;
@@ -29,21 +39,48 @@ import Library.UI.Prefabs.TextFieldPrefab;
 import Library.UI.Prefabs.TogglePrefab;
 import Library.UI.Prefabs.ToolbarPrefab;
 
-/// Registers the built-in prefabs.
+/// Registers the built-in prefabs and app definitions.
 class PrefabLibrary {
-	/// The built-in prefabs, in documentation order.
+	/// The built-in prefabs that are definitions: `Button`, `Toggle`,
+	/// `Slider` and `Label`, each one control part over its renderer.
 	///
-	/// @returns a new instance of each
-	class Vector<IUIPrefab> all() { return [ButtonPrefab(), TogglePrefab(), SliderPrefab(), TextFieldPrefab(), ListPrefab(), ToolbarPrefab(), SplitPrefab(), InspectorPrefab(), TabsPrefab(), DialogPrefab()]; }
-
-	/// Registers every built-in prefab under its name, replacing any
-	/// registered under the same name.
-	class void addAll() {
-		for prefab in PrefabLibrary.all() { UIPrefabRegistry.add(prefab); }
+	/// @returns a new definition of each
+	class Vector<PrefabDefinition> definitions() {
+		return [PrefabDefinition.wrap(NATIVE_CONTROL_BUTTON, ButtonPrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_TOGGLE, TogglePrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_SLIDER, SliderPrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_LABEL, LabelPrefab())];
 	}
 
-	/// Unregisters the built-in prefabs.
+	/// The ten built-in prefabs, in documentation order: `Button`,
+	/// `Toggle` and `Slider` as their compiled templates, the rest as
+	/// their hand-written renderers.
+	///
+	/// @returns each prefab
+	class Vector<IUIPrefab> all() {
+		var compiled = PrefabLibrary.definitions();
+		return [PrefabCompiler.compile(compiled.get(0)), PrefabCompiler.compile(compiled.get(1)), PrefabCompiler.compile(compiled.get(2)), TextFieldPrefab(), ListPrefab(), ToolbarPrefab(), SplitPrefab(), InspectorPrefab(), TabsPrefab(), DialogPrefab()];
+	}
+
+	/// Registers every built-in prefab and `Label` under its name,
+	/// replacing any registered under the same name. The definitions are
+	/// declared, so app definitions can use them.
+	class void addAll() {
+		for definition in PrefabLibrary.definitions() { PrefabDefinitions.define(definition); }
+		for prefab in PrefabLibrary.all() {
+			if (PrefabDefinitions.find(prefab.schema().name) == null) { UIPrefabRegistry.add(prefab); }
+		}
+	}
+
+	/// Unregisters the built-in prefabs and forgets their definitions.
 	class void removeAll() {
+		for definition in PrefabLibrary.definitions() { PrefabDefinitions.remove(definition.name()); }
 		for prefab in PrefabLibrary.all() { UIPrefabRegistry.remove(prefab.schema().name); }
 	}
+
+	/// Declares an app's prefab definition: checks and compiles it, and
+	/// registers its template under its name so uses and other
+	/// definitions resolve it. The prefabs it uses must be defined first.
+	///
+	/// @param definition the definition
+	/// @returns its template
+	/// @throws `where: what` for a mistake in the definition
+	class PrefabTemplate define(PrefabDefinition definition) { return PrefabDefinitions.define(definition); }
 }

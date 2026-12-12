@@ -1,0 +1,1006 @@
+//! A prefab declared in btrc: typed props, slots, and a body of parts.
+//! `PrefabDefinition` is what both a `.prefab.toml` file (`TOMLPrefab`)
+//! and code build; `PrefabCompiler` turns it into a `PrefabTemplate`.
+//!
+//! A body is a tree of parts (`Parts`):
+//! - layouts: `row`, `column`, `grid`, `overlay` and `spacer`, with gaps
+//!   and padding in points or theme tokens such as "space.small";
+//! - controls: a platform control with its hand-written renderer, which
+//!   the stdlib's Label, Button, Toggle and Slider definitions wrap;
+//! - drawn parts: `rect`, `swatch`, `text`, `image`, `meter`, `waveform`,
+//!   `badge` and `shimmer`, or an app's `IPrefabPainter`;
+//! - uses of other prefabs by name, inlined when the template compiles;
+//! - slots the use fills, with a `cap` for a nested repeat;
+//! - `when`, a part shown while a bool prop is true.
+//!
+//! Each part can grow, take a fixed width or height, truncate its text,
+//! stay native always or only on focus or hover, show only from a size
+//! class up, and run a command with props as its arguments.
+//!
+//! A field's value is a constant, a prop (`"{name}"` or `bind`), or text
+//! mixing props with words (`"{position} at {tempo}"`).
+//!
+//! @example
+//!     import Library.UI.Declarative.PrefabDefinition;
+//!     import Library.UI.Declarative.UIPrefab;
+//!
+//!     int main() {
+//!     	var row = PrefabDefinition("TrackRow").height(56.0).sizeClasses([0.0, 420.0])
+//!     		.prop("name", PROP_STRING).prop("color", PROP_COLOR).prop("level", PROP_LEVEL).prop("track", PROP_KEY)
+//!     		.body(Parts.row("space.small", [
+//!     			Parts.draw("swatch").bind("color", "color").width(4.0),
+//!     			Parts.use("Label").bind("text", "name").grow(1.0).truncate(TRUNCATE_END),
+//!     			Parts.draw("meter").bind("value", "level").width(120.0).fromSizeClass(1),
+//!     		]));
+//!     	row.check();
+//!     	return row.uses().join(",") == "Label" && row.schema.find("level") != null ? 0 : 1;
+//!     }
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Text.StringBuilder;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Native.NativeMetricsCache;
+import Library.UI.Render.PrefabPainter;
+
+/// What a part is.
+enum PartKind {
+	/// A row, column, grid, overlay or spacer.
+	PART_LAYOUT = 0,
+	/// A platform control with its renderer.
+	PART_CONTROL = 1,
+	/// A stock drawn primitive.
+	PART_DRAW = 2,
+	/// An app's drawn part.
+	PART_PAINTER = 3,
+	/// Another prefab, by name.
+	PART_USE = 4,
+	/// Content the use supplies.
+	PART_SLOT = 5,
+	/// A part shown while a bool prop is true.
+	PART_WHEN = 6
+};
+
+/// How a layout part arranges its parts.
+enum PartLayout {
+	/// Left to right.
+	PART_ROW = 0,
+	/// Top to bottom.
+	PART_COLUMN = 1,
+	/// Rows of a fixed number of equal columns.
+	PART_GRID = 2,
+	/// Each part over the one before, in the same box.
+	PART_OVERLAY = 3,
+	/// Empty space that grows.
+	PART_SPACER = 4
+};
+
+/// Where text that does not fit is cut.
+enum PartTruncate {
+	/// Not cut; the text's width counts in the layout.
+	TRUNCATE_NONE = 0,
+	/// At the end, with an ellipsis.
+	TRUNCATE_END = 1,
+	/// In the middle.
+	TRUNCATE_MIDDLE = 2,
+	/// At the start.
+	TRUNCATE_START = 3
+};
+
+/// When a control part is a native control.
+enum PartNative {
+	/// In every instance.
+	PART_NATIVE_ALWAYS = 0,
+	/// Drawn until its row has focus.
+	PART_NATIVE_FOCUS = 1,
+	/// Drawn until the pointer is over its row.
+	PART_NATIVE_HOVER = 2
+};
+
+/// What a field's value is.
+enum PartValueKind {
+	/// A prop.
+	PART_VALUE_PROP = 0,
+	/// Constant text.
+	PART_VALUE_TEXT = 1,
+	/// A constant number.
+	PART_VALUE_NUMBER = 2,
+	/// A constant bool.
+	PART_VALUE_FLAG = 3,
+	/// A constant list of strings.
+	PART_VALUE_LIST = 4,
+	/// Text made of words and props.
+	PART_VALUE_FORMAT = 5
+};
+
+/// The stock drawn primitives.
+enum PrefabDrawKind {
+	/// A filled rounded rectangle: `color`, `radius`.
+	DRAW_RECT = 0,
+	/// A strip of colour: `color`.
+	DRAW_SWATCH = 1,
+	/// One line of text: `text`, `color`, `size`.
+	DRAW_TEXT = 2,
+	/// An image: `image`, `tint`, `radius`.
+	DRAW_IMAGE = 3,
+	/// A level with peak hold: `value`, `peak`, `color`.
+	DRAW_METER = 4,
+	/// Peaks from a source: `source`, `color`.
+	DRAW_WAVEFORM = 5,
+	/// A short label on a pill: `text`, `color`.
+	DRAW_BADGE = 6,
+	/// A loading placeholder: `color`, `phase`.
+	DRAW_SHIMMER = 7
+};
+
+/// A field's value: a constant, a prop, or words and props.
+class PartValue {
+	/// What the value is.
+	public PartValueKind kind;
+	/// The prop a prop value reads.
+	public string prop = "";
+	/// Constant text.
+	public string text = "";
+	/// A constant number.
+	public double number = 0.0;
+	/// A constant bool.
+	public bool flag = false;
+	/// A constant list.
+	public Vector<string> list = [];
+	/// A format's words: one more than its props, the first before the
+	/// first prop.
+	public Vector<string> words = [];
+	/// A format's props, in order.
+	public Vector<string> refs = [];
+	/// The props whose values a command named by this value takes.
+	public Vector<string> args = [];
+
+	/// A value of a kind; the factories read better.
+	///
+	/// @param kind what it is
+	public PartValue(PartValueKind kind) { self.kind = kind; }
+
+	/// A prop.
+	///
+	/// @param name the prop
+	/// @returns the value
+	class PartValue ofProp(string name) {
+		var value = PartValue(PART_VALUE_PROP);
+		value.prop = name;
+		return value;
+	}
+
+	/// Constant text.
+	///
+	/// @param text the text
+	/// @returns the value
+	class PartValue ofText(string text) {
+		var value = PartValue(PART_VALUE_TEXT);
+		value.text = text;
+		return value;
+	}
+
+	/// A constant number.
+	///
+	/// @param number the number
+	/// @returns the value
+	class PartValue ofNumber(double number) {
+		var value = PartValue(PART_VALUE_NUMBER);
+		value.number = number;
+		return value;
+	}
+
+	/// A constant bool.
+	///
+	/// @param flag the bool
+	/// @returns the value
+	class PartValue ofFlag(bool flag) {
+		var value = PartValue(PART_VALUE_FLAG);
+		value.flag = flag;
+		return value;
+	}
+
+	/// A constant list.
+	///
+	/// @param list the strings
+	/// @returns the value
+	class PartValue ofList(Vector<string> list) {
+		var value = PartValue(PART_VALUE_LIST);
+		for item in list { value.list.push(item); }
+		return value;
+	}
+
+	/// Text as a template writes it: `"{name}"` alone is the prop `name`,
+	/// text with `{name}` among words is a format, and anything else is
+	/// constant. `{{` and `}}` are not special.
+	///
+	/// @param text the text
+	/// @returns the value
+	class PartValue parse(string text) {
+		Vector<string> words = [];
+		Vector<string> refs = [];
+		int start = 0;
+		int open = text.indexOf("{");
+		while (open >= 0) {
+			int close = text.find("}", open + 1);
+			if (close < 0) { break; }
+			string inner = text.substring(open + 1, close - open - 1).trim();
+			if (PrefabSchema.validName(inner)) {
+				words.push(text.substring(start, open - start));
+				refs.push(inner);
+				start = close + 1;
+			}
+			open = text.find("{", close + 1);
+		}
+		if (refs.isEmpty()) { return PartValue.ofText(text); }
+		words.push(text.substring(start, text.length - start));
+		if (refs.length == 1 && words.get(0).isEmpty() && words.get(1).isEmpty()) { return PartValue.ofProp(refs.get(0)); }
+		var value = PartValue(PART_VALUE_FORMAT);
+		value.words = words;
+		value.refs = refs;
+		return value;
+	}
+
+	/// The props the value reads: its prop, or a format's props.
+	///
+	/// @returns their names
+	public Vector<string> reads() {
+		if (self.kind == PART_VALUE_PROP) { return [self.prop]; }
+		Vector<string> names = [];
+		for name in self.refs { names.push(name); }
+		return names;
+	}
+
+	/// The value in canonical text, which `PrefabDefinition.canonical` hashes.
+	///
+	/// @returns the text
+	public string describe() {
+		string args = self.args.isEmpty() ? "" : f" args({self.args.join(",")})";
+		if (self.kind == PART_VALUE_PROP) { return f"{{{self.prop}}}{args}"; }
+		if (self.kind == PART_VALUE_TEXT) { return f"\"{JSONValue.encodeString(self.text)}\"{args}"; }
+		if (self.kind == PART_VALUE_NUMBER) { return f"{self.number}"; }
+		if (self.kind == PART_VALUE_FLAG) { return self.flag ? "true" : "false"; }
+		if (self.kind == PART_VALUE_LIST) { return f"[{self.list.join(",")}]"; }
+		var out = StringBuilder();
+		for (int index = 0; index < self.refs.length; index++) { out.append(f"{self.words.get(index)}{{{self.refs.get(index)}}}"); }
+		out.append(self.words.get(self.refs.length));
+		return f"format(\"{JSONValue.encodeString(out.toString())}\")";
+	}
+}
+
+/// The stock drawn primitives' names and records.
+class PrefabDraws {
+	/// Whether `name` names a stock drawn primitive.
+	///
+	/// @param name the name
+	/// @returns true for rect, swatch, text, image, meter, waveform, badge and shimmer
+	class bool known(string name) { return name == "rect" || name == "swatch" || name == "text" || name == "image" || name == "meter" || name == "waveform" || name == "badge" || name == "shimmer"; }
+
+	/// The primitive a name spells.
+	///
+	/// @param name a name `known` accepts
+	/// @returns the kind
+	/// @throws when `known` refuses the name
+	class PrefabDrawKind kind(string name) {
+		if (name == "rect") { return DRAW_RECT; }
+		if (name == "swatch") { return DRAW_SWATCH; }
+		if (name == "text") { return DRAW_TEXT; }
+		if (name == "image") { return DRAW_IMAGE; }
+		if (name == "meter") { return DRAW_METER; }
+		if (name == "waveform") { return DRAW_WAVEFORM; }
+		if (name == "badge") { return DRAW_BADGE; }
+		if (name == "shimmer") { return DRAW_SHIMMER; }
+		throw f"'{name}' is not a drawn part: use rect, swatch, text, image, meter, waveform, badge or shimmer";
+	}
+
+	/// The record each instance of a primitive has: colours are four
+	/// floats, text is its id in the template's `TextTable`, an image or a
+	/// waveform source is the app's number for it.
+	///
+	/// @param kind the primitive
+	/// @returns a new layout
+	class PrefabRecordLayout record(PrefabDrawKind kind) {
+		var record = PrefabRecordLayout();
+		if (kind == DRAW_RECT) { return record.field("color", 4).field("radius", 1); }
+		if (kind == DRAW_SWATCH) { return record.field("color", 4); }
+		if (kind == DRAW_TEXT) { return record.field("text", 1).field("color", 4).field("size", 1); }
+		if (kind == DRAW_IMAGE) { return record.field("image", 1).field("tint", 4).field("radius", 1); }
+		if (kind == DRAW_METER) { return record.field("value", 1).field("peak", 1).field("color", 4); }
+		if (kind == DRAW_WAVEFORM) { return record.field("source", 1).field("color", 4); }
+		if (kind == DRAW_BADGE) { return record.field("text", 1).field("color", 4); }
+		return record.field("color", 4).field("phase", 1);
+	}
+}
+
+/// One part of a prefab's body, built with `Parts` and the chained setters.
+class Part {
+	/// What the part is.
+	public PartKind kind;
+	/// A layout part's arrangement.
+	public PartLayout layout = PART_ROW;
+	/// The draw kind, the prefab a use names, the slot, or the prop a
+	/// `when` reads.
+	public string name = "";
+	/// A control part's control.
+	public NativeControlKind control = NATIVE_CONTROL_LABEL;
+	/// A control part's renderer.
+	public IUIPrefab? renderer = null;
+	/// A painter part's painter.
+	public IPrefabPainter? painter = null;
+	/// A layout's parts, or the one part a `when` shows.
+	public Vector<Part> children = [];
+	/// The fields given, in order.
+	public Vector<string> fields = [];
+	/// Each field's value.
+	public Vector<PartValue> values = [];
+	/// The gap's theme token, or "" for `gap`.
+	public string gapToken = "";
+	/// The gap in points, when `gapToken` is "".
+	public double gap = 0.0;
+	/// The padding's theme token, or "" for `padding`.
+	public string paddingToken = "";
+	/// The padding in points on every side, when `paddingToken` is "".
+	public double padding = 0.0;
+	/// A grid's columns.
+	public int columns = 1;
+	/// The share of spare room the part takes; 0 keeps its own size.
+	public double grows = 0.0;
+	/// A fixed width in points, or -1 for the part's own.
+	public double fixedWidth = -1.0;
+	/// A fixed height in points, or -1 for the part's own.
+	public double fixedHeight = -1.0;
+	/// Where its text is cut.
+	public PartTruncate cut = TRUNCATE_NONE;
+	/// When a control is native.
+	public PartNative nativeMode = PART_NATIVE_ALWAYS;
+	/// The first size class the part shows in.
+	public int firstSizeClass = 0;
+	/// The command the part runs, or a command prop's name; "" for none.
+	public string commandName = "";
+	/// The props a command takes as its arguments.
+	public Vector<string> commandArgs = [];
+	/// The slots a use fills, in order.
+	public Vector<string> fillNames = [];
+	/// The part each fill puts in its slot.
+	public Vector<Part> fillParts = [];
+	/// Where the part was written, as `file:line: path`, or "" for code.
+	public string where = "";
+
+	/// A part; `Parts` builds them.
+	///
+	/// @param kind what it is
+	public Part(PartKind kind) { self.kind = kind; }
+
+	/// Feeds a field from a prop.
+	///
+	/// @param field the field: a control's or used prefab's prop, or a drawn part's record field
+	/// @param prop the definition's prop
+	/// @returns this part
+	public Part bind(string field, string prop) { return self.give(field, PartValue.ofProp(prop)); }
+
+	/// Gives a field text: `"{prop}"` binds a prop and words with props
+	/// make a format.
+	///
+	/// @param field the field
+	/// @param text the text
+	/// @returns this part
+	public Part set(string field, string text) { return self.give(field, PartValue.parse(text)); }
+
+	/// Gives a field a number.
+	///
+	/// @param field the field
+	/// @param number the number
+	/// @returns this part
+	public Part setNumber(string field, double number) { return self.give(field, PartValue.ofNumber(number)); }
+
+	/// Gives a field a bool.
+	///
+	/// @param field the field
+	/// @param flag the bool
+	/// @returns this part
+	public Part setFlag(string field, bool flag) { return self.give(field, PartValue.ofFlag(flag)); }
+
+	/// Gives a field a list of strings.
+	///
+	/// @param field the field
+	/// @param list the strings
+	/// @returns this part
+	public Part setList(string field, Vector<string> list) { return self.give(field, PartValue.ofList(list)); }
+
+	/// Gives a field a value, replacing one given before.
+	///
+	/// @param field the field
+	/// @param value the value
+	/// @returns this part
+	public Part give(string field, PartValue value) {
+		for (int index = 0; index < self.fields.length; index++) {
+			if (self.fields.get(index) == field) {
+				self.values.set(index, value);
+				return self;
+			}
+		}
+		self.fields.push(field);
+		self.values.push(value);
+		return self;
+	}
+
+	/// The value given to a field.
+	///
+	/// @param field the field
+	/// @returns it, or null
+	public PartValue? value(string field) {
+		for (int index = 0; index < self.fields.length; index++) {
+			if (self.fields.get(index) == field) { return self.values.get(index); }
+		}
+		return null;
+	}
+
+	/// Takes a share of the spare room along its layout.
+	///
+	/// @param weight the share, relative to the other growing parts
+	/// @returns this part
+	public Part grow(double weight) {
+		self.grows = weight;
+		return self;
+	}
+
+	/// Fixes the part's width.
+	///
+	/// @param points the width
+	/// @returns this part
+	public Part width(double points) {
+		self.fixedWidth = points;
+		return self;
+	}
+
+	/// Fixes the part's height.
+	///
+	/// @param points the height
+	/// @returns this part
+	public Part height(double points) {
+		self.fixedHeight = points;
+		return self;
+	}
+
+	/// Cuts text that does not fit; a growing part that truncates takes
+	/// its width from the layout, so its text cannot move anything.
+	///
+	/// @param where where to cut
+	/// @returns this part
+	public Part truncate(PartTruncate where) {
+		self.cut = where;
+		return self;
+	}
+
+	/// Sets when a control is native.
+	///
+	/// @param mode always, or only on focus or hover
+	/// @returns this part
+	public Part native(PartNative mode) {
+		self.nativeMode = mode;
+		return self;
+	}
+
+	/// Shows the part only from a size class up.
+	///
+	/// @param index the first size class, from 0
+	/// @returns this part
+	public Part fromSizeClass(int index) {
+		self.firstSizeClass = index;
+		return self;
+	}
+
+	/// Runs a command when the part is pressed, with props as arguments.
+	/// On a use or a control the command goes to its command prop.
+	///
+	/// @param name the command, or the name of a command prop
+	/// @param args the props whose values the command takes, by name
+	/// @returns this part
+	public Part command(string name, Vector<string> args) {
+		self.commandName = name;
+		self.commandArgs = [];
+		for arg in args { self.commandArgs.push(arg); }
+		return self;
+	}
+
+	/// Fills a slot of the prefab a use names.
+	///
+	/// @param slot the slot
+	/// @param part what goes there
+	/// @returns this part
+	public Part fill(string slot, Part part) {
+		self.fillNames.push(slot);
+		self.fillParts.push(part);
+		return self;
+	}
+
+	/// Sets a layout's gap in points.
+	///
+	/// @param points the gap
+	/// @returns this part
+	public Part gapPoints(double points) {
+		self.gapToken = "";
+		self.gap = points;
+		return self;
+	}
+
+	/// Sets a layout's padding to a theme token or a number of points.
+	///
+	/// @param token a token such as "space.small", or points such as "6"
+	/// @returns this part
+	public Part pad(string token) {
+		if (Parts.isPoints(token)) {
+			self.paddingToken = "";
+			self.padding = token.toDouble();
+		} else { self.paddingToken = token; }
+		return self;
+	}
+
+	/// Sets a layout's padding in points.
+	///
+	/// @param points the padding on every side
+	/// @returns this part
+	public Part padPoints(double points) {
+		self.paddingToken = "";
+		self.padding = points;
+		return self;
+	}
+
+	/// Records where the part was written, for messages.
+	///
+	/// @param where such as `TrackRow.prefab.toml:14: body.items[2]`
+	/// @returns this part
+	public Part at(string where) {
+		self.where = where;
+		return self;
+	}
+
+	/// The part's place in messages: where it was written, or its kind and
+	/// name.
+	///
+	/// @param definition the definition it belongs to
+	/// @returns the text
+	public string location(string definition) { return self.where.isEmpty() ? f"{definition}: {Parts.kindName(self)}" : self.where; }
+
+	/// The part and its children in canonical text, which
+	/// `PrefabDefinition.canonical` hashes.
+	///
+	/// @param out where the text goes
+	/// @param depth the nesting depth
+	public void describe(StringBuilder out, int depth) {
+		string indent = "\t".repeat(depth);
+		string inner = "\t".repeat(depth + 1);
+		int cut = (int)self.cut;
+		int nativeMode = (int)self.nativeMode;
+		out.append(indent);
+		out.append(Parts.kindName(self));
+		if (self.kind == PART_LAYOUT) { out.append(f" gap={self.gapToken}/{self.gap} pad={self.paddingToken}/{self.padding} columns={self.columns}"); }
+		var renderer = self.renderer;
+		if (renderer != null) { out.append(f" control={NativeFits.name(self.control)}/{renderer.schema().name}"); }
+		var painter = self.painter;
+		if (painter != null) { out.append(f" painter={painter.name()}"); }
+		out.append(f" grow={self.grows} w={self.fixedWidth} h={self.fixedHeight} cut={cut} native={nativeMode} class={self.firstSizeClass}");
+		if (!self.commandName.isEmpty()) { out.append(f" command={self.commandName}({self.commandArgs.join(",")})"); }
+		for (int index = 0; index < self.fields.length; index++) { out.append(f" {self.fields.get(index)}={self.values.get(index).describe()}"); }
+		out.append("\n");
+		for child in self.children { child.describe(out, depth + 1); }
+		for (int index = 0; index < self.fillNames.length; index++) {
+			out.append(f"{inner}fill {self.fillNames.get(index)}\n");
+			self.fillParts.get(index).describe(out, depth + 2);
+		}
+	}
+}
+
+/// Builds parts.
+class Parts {
+	/// Whether text is a number of points rather than a token name.
+	///
+	/// @param text the text
+	/// @returns true for text such as "6" or "4.5"
+	class bool isPoints(string text) {
+		if (text.isEmpty()) { return false; }
+		for (int index = 0; index < text.length; index++) {
+			char c = text.charAt(index);
+			if (!((c >= '0' && c <= '9') || c == '.' || c == '-')) { return false; }
+		}
+		return true;
+	}
+
+	private class Part arranged(PartLayout layout, string gap, Vector<Part> parts) {
+		var part = Part(PART_LAYOUT);
+		part.layout = layout;
+		if (Parts.isPoints(gap)) { part.gap = gap.toDouble(); } else { part.gapToken = gap; }
+		for child in parts { part.children.push(child); }
+		return part;
+	}
+
+	/// Parts left to right.
+	///
+	/// @param gap a theme token such as "space.small", points such as "6", or ""
+	/// @param parts the parts
+	/// @returns the row
+	class Part row(string gap, Vector<Part> parts) { return Parts.arranged(PART_ROW, gap, parts); }
+
+	/// Parts top to bottom.
+	///
+	/// @param gap a theme token, points, or ""
+	/// @param parts the parts
+	/// @returns the column
+	class Part column(string gap, Vector<Part> parts) { return Parts.arranged(PART_COLUMN, gap, parts); }
+
+	/// Parts in rows of `columns` equal cells.
+	///
+	/// @param gap a theme token, points, or ""
+	/// @param columns cells per row, at least 1
+	/// @param parts the parts
+	/// @returns the grid
+	class Part grid(string gap, int columns, Vector<Part> parts) {
+		var part = Parts.arranged(PART_GRID, gap, parts);
+		part.columns = columns < 1 ? 1 : columns;
+		return part;
+	}
+
+	/// Parts over each other in one box, the first at the back.
+	///
+	/// @param parts the parts
+	/// @returns the overlay
+	class Part overlay(Vector<Part> parts) { return Parts.arranged(PART_OVERLAY, "", parts); }
+
+	/// Empty space that grows.
+	///
+	/// @returns the spacer
+	class Part spacer() {
+		var part = Parts.arranged(PART_SPACER, "", []);
+		part.grows = 1.0;
+		return part;
+	}
+
+	/// A platform control drawn by `renderer`, whose props are the part's
+	/// fields. The stdlib's Label, Button, Toggle and Slider definitions
+	/// wrap one each; apps use those by name.
+	///
+	/// @param kind the control, for its fitting size and role
+	/// @param renderer its native and themed renderer
+	/// @returns the control
+	class Part control(NativeControlKind kind, IUIPrefab renderer) {
+		var part = Part(PART_CONTROL);
+		part.control = kind;
+		part.renderer = renderer;
+		part.name = NativeFits.name(kind);
+		return part;
+	}
+
+	/// A stock drawn primitive.
+	///
+	/// @param kind rect, swatch, text, image, meter, waveform, badge or shimmer
+	/// @returns the part
+	/// @throws when the kind is none of those
+	class Part draw(string kind) {
+		PrefabDraws.kind(kind);
+		var part = Part(PART_DRAW);
+		part.name = kind;
+		return part;
+	}
+
+	/// An app's drawn part.
+	///
+	/// @param painter what draws it
+	/// @returns the part
+	class Part paint(IPrefabPainter painter) {
+		var part = Part(PART_PAINTER);
+		part.painter = painter;
+		part.name = painter.name();
+		return part;
+	}
+
+	/// Another prefab, stdlib or app, by name; it is inlined when the
+	/// template compiles.
+	///
+	/// @param name the prefab's name
+	/// @returns the use
+	class Part use(string name) {
+		var part = Part(PART_USE);
+		part.name = name;
+		return part;
+	}
+
+	/// The content a use puts in the slot `name`.
+	///
+	/// @param name the slot
+	/// @returns the part
+	class Part slot(string name) {
+		var part = Part(PART_SLOT);
+		part.name = name;
+		return part;
+	}
+
+	/// `part`, shown while the bool prop `prop` is true. A hidden part
+	/// keeps its place in the layout.
+	///
+	/// @param prop the bool prop
+	/// @param part what it shows
+	/// @returns the part
+	class Part when(string prop, Part part) {
+		var made = Part(PART_WHEN);
+		made.name = prop;
+		made.children.push(part);
+		return made;
+	}
+
+	/// A part's kind as messages and canonical text name it.
+	///
+	/// @param part the part
+	/// @returns such as "row", "control label", "draw meter" or "use Label"
+	class string kindName(Part part) {
+		if (part.kind == PART_LAYOUT) {
+			if (part.layout == PART_ROW) { return "row"; }
+			if (part.layout == PART_COLUMN) { return "column"; }
+			if (part.layout == PART_GRID) { return "grid"; }
+			if (part.layout == PART_OVERLAY) { return "overlay"; }
+			return "spacer";
+		}
+		if (part.kind == PART_CONTROL) { return f"control {part.name}"; }
+		if (part.kind == PART_DRAW) { return f"draw {part.name}"; }
+		if (part.kind == PART_PAINTER) { return f"paint {part.name}"; }
+		if (part.kind == PART_USE) { return f"use {part.name}"; }
+		if (part.kind == PART_SLOT) { return f"slot {part.name}"; }
+		return f"when {part.name}";
+	}
+}
+
+/// A prefab declared in code or read from a file: props, slots, tokens,
+/// size classes and a body of parts.
+class PrefabDefinition {
+	/// The name, props, slots and tokens, as every use sees them.
+	public PrefabSchema schema;
+	/// The height of every instance in points, or -1 to measure it.
+	public double rowHeight = -1.0;
+	/// The widths at which the layout changes, ascending, from 0.
+	public Vector<double> classWidths = [0.0];
+	/// Each slot's cap, parallel to `schema.slots`: 0 for content, more
+	/// for a nested repeat of up to that many items.
+	public Vector<int> slotCaps = [];
+	/// The body, or null before `body` is called.
+	public Part? root = null;
+	/// The file the definition came from, or "".
+	public string source = "";
+
+	/// A definition with no props and no body.
+	///
+	/// @param name the prefab's name, PascalCase
+	/// @throws when the name is not PascalCase
+	public PrefabDefinition(string name) { self.schema = PrefabSchema(name); }
+
+	/// The definition of a prefab that is one control: the renderer's
+	/// schema, and a body that is the control with each prop fed from the
+	/// prop of the same name.
+	///
+	/// @param kind the control
+	/// @param renderer its renderer
+	/// @returns the definition
+	class PrefabDefinition wrap(NativeControlKind kind, IUIPrefab renderer) {
+		PrefabSchema schema = renderer.schema();
+		var definition = PrefabDefinition(schema.name);
+		definition.schema = schema;
+		for (int index = 0; index < schema.slots.length; index++) { definition.slotCaps.push(0); }
+		var part = Parts.control(kind, renderer);
+		for spec in schema.props { part.bind(spec.name, spec.name); }
+		definition.root = part;
+		return definition;
+	}
+
+	/// The prefab's name.
+	///
+	/// @returns it
+	public string name() { return self.schema.name; }
+
+	/// Describes the prefab.
+	///
+	/// @param text one sentence
+	/// @returns this definition
+	public PrefabDefinition describe(string text) {
+		self.schema.summary = text;
+		return self;
+	}
+
+	/// Fixes every instance's height.
+	///
+	/// @param points the height; -1 measures it
+	/// @returns this definition
+	public PrefabDefinition height(double points) {
+		self.rowHeight = points;
+		return self;
+	}
+
+	/// Sets the widths at which the layout changes.
+	///
+	/// @param widths ascending, the first 0
+	/// @returns this definition
+	/// @throws when the widths are empty, do not start at 0 or do not ascend
+	public PrefabDefinition sizeClasses(Vector<double> widths) {
+		if (widths.isEmpty() || widths.get(0) != 0.0) { throw f"{self.name()}: size classes start at width 0"; }
+		for (int index = 1; index < widths.length; index++) {
+			if (widths.get(index) <= widths.get(index - 1)) { throw f"{self.name()}: size class widths must ascend"; }
+		}
+		self.classWidths = [];
+		for width in widths { self.classWidths.push(width); }
+		return self;
+	}
+
+	/// Adds a prop at its type's default: false, 0, "" or an empty list.
+	///
+	/// @param name the prop
+	/// @param type what it holds; a choice needs `propSpec`
+	/// @returns this definition
+	/// @throws when the name is malformed or taken, or the type is choice
+	public PrefabDefinition prop(string name, PrefabPropType type) {
+		if (type == PROP_CHOICE) { throw f"{self.name()}.{name}: a choice prop needs its values; use propSpec(PrefabPropSpec.choice(...))"; }
+		self.schema.prop(PrefabPropSpec(name, type));
+		return self;
+	}
+
+	/// Adds a prop with its default, values and summary.
+	///
+	/// @param spec the prop
+	/// @returns this definition
+	/// @throws when the name is taken
+	public PrefabDefinition propSpec(PrefabPropSpec spec) {
+		self.schema.prop(spec);
+		return self;
+	}
+
+	/// Adds a slot.
+	///
+	/// @param name the slot
+	/// @param required whether every use must fill it
+	/// @param cap 0 for content, or the most items of a nested repeat
+	/// @returns this definition
+	/// @throws when the name is malformed or taken, or the cap is negative
+	public PrefabDefinition slot(string name, bool required = false, int cap = 0) {
+		if (cap < 0) { throw f"{self.name()}.{name}: a slot's cap is 0 or more"; }
+		self.schema.slot(name, required);
+		self.slotCaps.push(cap);
+		return self;
+	}
+
+	/// Declares a theme token the prefab reads.
+	///
+	/// @param name the prefab's token
+	/// @param fallback the theme token it takes when the theme does not set it
+	/// @returns this definition
+	public PrefabDefinition token(string name, string fallback) {
+		self.schema.token(name, fallback);
+		return self;
+	}
+
+	/// Sets the body.
+	///
+	/// @param part the body's root part
+	/// @returns this definition
+	public PrefabDefinition body(Part part) {
+		self.root = part;
+		return self;
+	}
+
+	/// Records the file the definition came from.
+	///
+	/// @param path the file
+	/// @returns this definition
+	public PrefabDefinition from(string path) {
+		self.source = path;
+		return self;
+	}
+
+	/// A slot's cap.
+	///
+	/// @param name the slot
+	/// @returns its cap, or -1 when the prefab has no such slot
+	public int cap(string name) {
+		for (int index = 0; index < self.schema.slots.length; index++) {
+			if (self.schema.slots.get(index).name == name) { return index < self.slotCaps.length ? self.slotCaps.get(index) : 0; }
+		}
+		return -1;
+	}
+
+	/// The body's root part.
+	///
+	/// @returns it
+	/// @throws when the definition has no body
+	public Part bodyPart() {
+		var root = self.root;
+		if (root == null) { throw f"{self.name()} has no body"; }
+		return root;
+	}
+
+	/// The prefabs the body uses by name, each once, in body order, fills
+	/// included.
+	///
+	/// @returns the names
+	public Vector<string> uses() {
+		Vector<string> names = [];
+		var root = self.root;
+		if (root != null) { PrefabDefinition.collectUses(root, names); }
+		return names;
+	}
+
+	private class void collectUses(Part part, Vector<string> names) {
+		if (part.kind == PART_USE && !names.contains(part.name)) { names.push(part.name); }
+		for child in part.children { PrefabDefinition.collectUses(child, names); }
+		for fill in part.fillParts { PrefabDefinition.collectUses(fill, names); }
+	}
+
+	/// Checks what the definition can check alone: it has a body, every
+	/// prop a part reads exists, a `when` reads a bool, a slot part names
+	/// a slot, a command's arguments are props, and drawn parts are given
+	/// only their record's fields. What a use gives the prefab it names is
+	/// checked when the template compiles.
+	///
+	/// @throws `where: what` for the first mistake
+	public void check() {
+		self.checkPart(self.bodyPart());
+	}
+
+	private void checkPart(Part part) {
+		string where = part.location(self.name());
+		for value in part.values {
+			for name in value.reads() {
+				if (self.schema.find(name) == null) { throw f"{where}: {self.name()} has no prop {name} for {{{name}}}"; }
+			}
+		}
+		if (part.kind == PART_WHEN) {
+			PrefabPropSpec? spec = self.schema.find(part.name);
+			if (spec == null || spec.type != PROP_BOOL) { throw f"{where}: when needs a bool prop, and {self.name()} has no bool prop {part.name}"; }
+		}
+		if (part.kind == PART_SLOT && self.schema.findSlot(part.name) == null) { throw f"{where}: {self.name()} has no slot {part.name}"; }
+		for arg in part.commandArgs {
+			if (self.schema.find(arg) == null) { throw f"{where}: the command takes {arg}, which is not a prop of {self.name()}"; }
+		}
+		if (part.kind == PART_DRAW || part.kind == PART_PAINTER) {
+			var painter = part.painter;
+			PrefabRecordLayout record = painter != null ? painter.record() : PrefabDraws.record(PrefabDraws.kind(part.name));
+			for field in part.fields {
+				if (record.offset(field) < 0) { throw f"{where}: a {part.name} has no field {field}; it has {record.names.join(", ")}"; }
+			}
+		}
+		if (part.kind == PART_LAYOUT && part.layout == PART_SPACER && !part.children.isEmpty()) { throw f"{where}: a spacer holds no parts"; }
+		for child in part.children { self.checkPart(child); }
+		for fill in part.fillParts { self.checkPart(fill); }
+	}
+
+	/// The whole definition in canonical text: two definitions with the
+	/// same text compile to the same template.
+	///
+	/// @returns the text
+	public string canonical() {
+		var out = StringBuilder();
+		out.append(f"prefab {self.name()} height={self.rowHeight} classes=");
+		for width in self.classWidths { out.append(f"{width},"); }
+		out.append(f"\nsummary {self.schema.summary}\n");
+		for spec in self.schema.props {
+			out.append(f"prop {spec.name} {PrefabPropTypes.name(spec.type)} required={spec.required} {spec.defaultFlag} {spec.defaultInteger} {spec.defaultNumber} \"{JSONValue.encodeString(spec.defaultText)}\" [{spec.defaultList.join(",")}] [{spec.values.join(",")}] {spec.summary}\n");
+		}
+		for (int index = 0; index < self.schema.slots.length; index++) {
+			var slot = self.schema.slots.get(index);
+			out.append(f"slot {slot.name} required={slot.required} cap={index < self.slotCaps.length ? self.slotCaps.get(index) : 0}\n");
+		}
+		for name in self.schema.tokenNames { out.append(f"token {name}={self.schema.tokens.get(name)}\n"); }
+		var root = self.root;
+		if (root != null) { root.describe(out, 0); }
+		return out.toString();
+	}
+
+	/// The FNV-1a hash of `canonical`.
+	///
+	/// @returns a 64-bit hash
+	public uint64_t hash() { return PrefabDefinition.hashText(self.canonical()); }
+
+	/// The FNV-1a hash of text.
+	///
+	/// @param text the text
+	/// @returns a 64-bit hash
+	class uint64_t hashText(string text) {
+		uint64_t hash = 14695981039346656037ULL;
+		for (int position = 0; position < text.length; position++) { hash = (hash ^ (uint64_t)((int)text[position] & 0xFF)) * 1099511628211ULL; }
+		return hash;
+	}
+}

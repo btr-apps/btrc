@@ -12,6 +12,7 @@
 
 import Library.UI.Layout.BoundingBox;
 import Library.UI.Layout.IUITextMeasure;
+import Library.UI.Layout.TextTable;
 import Library.UI.Layout.UIId;
 import Library.UI.Layout.UILayoutArena;
 import Library.UI.Layout.UILayoutStyle;

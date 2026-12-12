@@ -39,6 +39,31 @@
 //! `write` gives the file back in a canonical form that parses to the same
 //! prefab, which is what an editor saves.
 //!
+//! The same file is a `PrefabDefinition` (`definition`), the form
+//! `PrefabCompiler` compiles. `[prefab]` may give the row `height` and
+//! the `size-classes`, and `[slots.name]` a `cap`. In the body:
+//!
+//! - `preset = "row"`, `"column"`, `"grid"` (with `columns`), `"overlay"`
+//!   or `"spacer"` arranges `items`; `gap` and `padding` are points or a
+//!   theme token such as `"space.small"`.
+//! - `preset = "label"`, `"button"`, `"toggle"` and `"slider"` use the
+//!   stdlib `Label`, `Button`, `Toggle` and `Slider`, with the widget
+//!   language's keys: `text`, `font_size`, `bold`, `mono_digits`; `title`,
+//!   `role`, `symbol`; `label`, `bind`, `value`; `min`, `max`, `step`.
+//! - A PascalCase preset uses that prefab; its other keys are its props,
+//!   and `fills = { slot = { ... } }` fills its slots.
+//! - `draw = "rect"` (or swatch, text, image, meter, waveform, badge,
+//!   shimmer) is a drawn part; its other keys are its record's fields.
+//! - `preset = "slot"` with `slot = "name"` shows a slot's content.
+//! - Any part takes `grow`, `width`, `height`, `truncate` (`"end"`,
+//!   `"middle"`, `"start"`), `native` (`"always"`, `"focus"`, `"hover"`),
+//!   `size-class`, `when` (a bool prop) and `command` with `args`.
+//!
+//! Text values read props as `"{name}"`; numbers, bools and lists are
+//! constants. A body that uses only the widget language mounts through
+//! it, as before; one that uses drawn parts, grids, overlays, spacers or
+//! the layout keys mounts through its compiled template.
+//!
 //! @example
 //!     import Library.UI.Declarative.TOMLPrefab;
 //!
@@ -58,6 +83,9 @@ import Library.Core.Data.TOML;
 import Library.Core.Math;
 import Library.Core.Reactive.StateCell;
 import Library.Core.Text.StringBuilder;
+import Library.UI.Declarative.PrefabCompiler;
+import Library.UI.Declarative.PrefabDefinition;
+import Library.UI.Declarative.PrefabTemplate;
 import Library.UI.Declarative.UIBindings;
 import Library.UI.Declarative.UINode;
 import Library.UI.Declarative.UIPrefab;
@@ -72,14 +100,20 @@ class TOMLPrefab implements IUIPrefab {
 	/// The file it was read from, or the name it was parsed under.
 	public string source;
 	private PrefabSchema _schema;
+	private TOMLTable _head;
+	private TOMLTable? _slotTable;
 	private TOMLTable _body;
-	private UITOMLWidgetSpec _bodySpec;
+	private UITOMLWidgetSpec? _bodySpec = null;
+	private PrefabDefinition? _definition = null;
+	private string _definitionError = "";
 
-	private TOMLPrefab(string source, PrefabSchema schema, TOMLTable body) {
+	private TOMLPrefab(string source, PrefabSchema schema, TOMLTable head, TOMLTable? slots, TOMLTable body) {
 		self.source = source;
 		self._schema = schema;
+		self._head = head;
+		self._slotTable = slots;
 		self._body = body;
-		self._bodySpec = UITOMLDocument.widget(body, "body");
+		if (!TOMLParts.needsParts(body)) { self._bodySpec = UITOMLDocument.widget(body, "body"); }
 	}
 
 	/// Reads a prefab from text.
@@ -105,7 +139,7 @@ class TOMLPrefab implements IUIPrefab {
 			}
 		}
 		TOMLTable head = root.requireTable("prefab");
-		TOMLPrefab.only(head, ["name", "summary"]);
+		TOMLPrefab.only(head, ["name", "summary", "height", "size-classes"]);
 		TOMLValue nameValue = head.require("name");
 		string prefabName = nameValue.asString();
 		if (!PrefabSchema.validPrefabName(prefabName)) { throw f"{nameValue.location()}: '{prefabName}' is not a prefab name: use PascalCase letters and digits"; }
@@ -120,7 +154,7 @@ class TOMLPrefab implements IUIPrefab {
 			for name in slots.keys() {
 				TOMLValue value = TOMLPrefab.at(slots, name);
 				TOMLTable slot = value.asTable();
-				TOMLPrefab.only(slot, ["required"]);
+				TOMLPrefab.only(slot, ["required", "cap"]);
 				bool required = slot.optionalBool("required", false);
 				try {
 					schema.slot(name, required);
@@ -138,10 +172,73 @@ class TOMLPrefab implements IUIPrefab {
 			}
 		}
 		TOMLTable body = root.requireTable("body");
-		var prefab = TOMLPrefab(source, schema, body);
-		prefab.check(prefab._bodySpec);
+		var prefab = TOMLPrefab(source, schema, head, slots, body);
+		var spec = prefab._bodySpec;
+		if (spec != null) {
+			prefab.check(spec);
+			try {
+				prefab._definition = prefab.readDefinition();
+			} catch (string message) {
+				prefab._definitionError = message;
+			}
+		} else {
+			prefab._definition = prefab.readDefinition();
+			prefab.definition().check();
+		}
 		return prefab;
 	}
+
+	private PrefabDefinition readDefinition() {
+		var definition = PrefabDefinition(self._schema.name);
+		definition.schema = self._schema;
+		definition.source = self.source;
+		TOMLValue? height = self._head.entry("height");
+		if (height != null) { definition.height(height.asDouble()); }
+		TOMLArray? classes = self._head.optionalArray("size-classes");
+		if (classes != null) {
+			Vector<double> widths = [];
+			for item in classes { widths.push(item.asDouble()); }
+			try {
+				definition.sizeClasses(widths);
+			} catch (string message) {
+				throw f"{TOMLPrefab.at(self._head, "size-classes").location()}: {message}";
+			}
+		}
+		for slot in self._schema.slots {
+			int cap = 0;
+			var table = self._slotTable;
+			if (table != null) { cap = TOMLPrefab.at(table, slot.name).asTable().optionalInt("cap", 0); }
+			definition.slotCaps.push(cap);
+		}
+		definition.body(TOMLParts.part(self._body, self._schema.name));
+		return definition;
+	}
+
+	/// The prefab as a definition, which `PrefabCompiler` compiles and
+	/// `PrefabDefinitions.define` declares.
+	///
+	/// @returns the definition
+	/// @throws `source:line: path: ...` when the body uses a widget the
+	/// definition form lacks, such as a select
+	public PrefabDefinition definition() {
+		var definition = self._definition;
+		if (definition == null) { throw self._definitionError; }
+		return definition;
+	}
+
+	/// Whether the body mounts through its compiled template rather than
+	/// the widget language.
+	///
+	/// @returns true when it uses parts the widget language lacks
+	public bool compiled() { return self._bodySpec == null; }
+
+	/// Reads a `.prefab.toml` file and declares its definition, so uses
+	/// and other definitions resolve it by name.
+	///
+	/// @param path the file
+	/// @returns its template
+	/// @throws as `load` and `PrefabDefinitions.define` do
+	class PrefabTemplate define(string path) { return PrefabDefinitions.define(TOMLPrefab.load(path).definition()); }
 
 	/// The value of one key of `table` itself; a key may hold dots, as
 	/// `"transport.record"` does, so it is not read as a path.
@@ -167,7 +264,7 @@ class TOMLPrefab implements IUIPrefab {
 		TOMLPrefab.only(table, ["type", "default", "values", "required", "summary"]);
 		TOMLValue typeValue = table.require("type");
 		string typeName = typeValue.asString();
-		if (!PrefabPropTypes.known(typeName)) { throw f"{typeValue.location()}: '{typeName}' is not a prop type: use bool, int, number, string, choice, command, token, symbol or list"; }
+		if (!PrefabPropTypes.known(typeName)) { throw f"{typeValue.location()}: {PrefabPropTypes.unknown(typeName)}"; }
 		PrefabPropType type = PrefabPropTypes.parse(typeName);
 		if (type != PROP_CHOICE && table.has("values")) { throw f"{table.require("values").location()}: only a choice prop has values"; }
 		Vector<string> values = [];
@@ -176,7 +273,7 @@ class TOMLPrefab implements IUIPrefab {
 		}
 		bool flag = type == PROP_BOOL ? table.optionalBool("default", false) : false;
 		int integer = type == PROP_INT ? table.optionalInt("default", 0) : 0;
-		double number = type == PROP_NUMBER ? table.optionalDouble("default", 0.0) : 0.0;
+		double number = PrefabPropTypes.isNumber(type) ? table.optionalDouble("default", 0.0) : 0.0;
 		string text = PrefabPropTypes.isText(type) ? table.optionalString("default", values.isEmpty() ? "" : values.get(0)) : "";
 		Vector<string> items = [];
 		if (type == PROP_LIST && table.has("default")) { items = PrefabProps.strings(table.require("default")); }
@@ -268,25 +365,38 @@ class TOMLPrefab implements IUIPrefab {
 	/// @param context the mount's lifetime
 	/// @returns the body's root view
 	public IView mount(PrefabProps props, PrefabBindings bindings, UIMountContext context) {
+		var spec = self._bodySpec;
+		if (spec == null) { return PrefabCompiler.compile(self.definition()).mount(props, bindings, context); }
 		var scope = PrefabScope(props, bindings.commands);
 		context.track(scope);
-		IUINode node = UITOMLDocument.fragment(bindings.commands).buildWidget(self._bodySpec, scope, bindings);
+		IUINode node = UITOMLDocument.fragment(bindings.commands).buildWidget(spec, scope, bindings);
 		return node.mount(context);
 	}
 
-	/// A file prefab has no engine renderer of its own; a themed window
-	/// places its native views at its element.
+	/// A widget-language body has no engine renderer of its own, so a
+	/// themed window places its native views at its element; a compiled
+	/// body draws through its template.
 	///
 	/// @param props the use's props
 	/// @param bindings its commands and slot content
-	/// @returns null
-	public IThemedPrefab? themed(PrefabProps props, PrefabBindings bindings) { return null; }
+	/// @returns the template's renderer, or null
+	public IThemedPrefab? themed(PrefabProps props, PrefabBindings bindings) {
+		if (self._bodySpec != null) { return null; }
+		return PrefabCompiler.compile(self.definition()).themed(props, bindings);
+	}
 
 	/// Reports every command the body runs that is not registered.
 	///
 	/// @param props the use's props, which name the commands of command props
 	/// @param audit where findings go
-	public void audit(PrefabProps props, PrefabAudit audit) { self.auditSpec(self._bodySpec, props, audit); }
+	public void audit(PrefabProps props, PrefabAudit audit) {
+		var spec = self._bodySpec;
+		if (spec == null) {
+			PrefabCompiler.compile(self.definition()).audit(props, audit);
+			return;
+		}
+		self.auditSpec(spec, props, audit);
+	}
 
 	private void auditSpec(UITOMLWidgetSpec spec, PrefabProps props, PrefabAudit audit) {
 		if (!spec.actionName.isEmpty()) {
@@ -307,6 +417,10 @@ class TOMLPrefab implements IUIPrefab {
 		var out = StringBuilder();
 		out.append(f"[prefab]\nname = {TOMLPrefab.quote(self._schema.name)}\n");
 		if (!self._schema.summary.isEmpty()) { out.append(f"summary = {TOMLPrefab.quote(self._schema.summary)}\n"); }
+		for key in ["height", "size-classes"] {
+			TOMLValue? value = self._head.entry(key);
+			if (value != null) { out.append(f"{key} = {TOMLPrefab.value(value, 0)}\n"); }
+		}
 		for prop in self._schema.props {
 			out.append(f"\n[props.{TOMLKeys.render(prop.name)}]\ntype = {TOMLPrefab.quote(PrefabPropTypes.name(prop.type))}\n");
 			if (prop.type == PROP_CHOICE) {
@@ -316,7 +430,7 @@ class TOMLPrefab implements IUIPrefab {
 			}
 			if (prop.type == PROP_BOOL) { out.append(f"default = {prop.defaultFlag ? "true" : "false"}\n"); }
 			else if (prop.type == PROP_INT) { out.append(f"default = {prop.defaultInteger}\n"); }
-			else if (prop.type == PROP_NUMBER) { out.append(f"default = {TOMLPrefab.number(prop.defaultNumber)}\n"); }
+			else if (PrefabPropTypes.isNumber(prop.type)) { out.append(f"default = {TOMLPrefab.number(prop.defaultNumber)}\n"); }
 			else if (prop.type == PROP_LIST) {
 				Vector<string> quoted = [];
 				for item in prop.defaultList { quoted.push(TOMLPrefab.quote(item)); }
@@ -327,6 +441,11 @@ class TOMLPrefab implements IUIPrefab {
 		}
 		for slot in self._schema.slots {
 			out.append(f"\n[slots.{TOMLKeys.render(slot.name)}]\nrequired = {slot.required ? "true" : "false"}\n");
+			var table = self._slotTable;
+			if (table != null) {
+				TOMLValue? cap = TOMLPrefab.at(table, slot.name).asTable().entry("cap");
+				if (cap != null) { out.append(f"cap = {TOMLPrefab.value(cap, 0)}\n"); }
+			}
 		}
 		if (!self._schema.tokenNames.isEmpty()) {
 			out.append("\n[theme.tokens]\n");
@@ -492,7 +611,7 @@ class PrefabScope implements IUITemplateBindingSource, ICommandObserver, IUIDisp
 	/// @returns the cell, or null
 	public StateCell<double>? doubleCell(string name) {
 		PrefabPropSpec? spec = self.props.schema.find(name);
-		return spec != null && spec.type == PROP_NUMBER ? self.props.prop(name).numbers() : null;
+		return spec != null && PrefabPropTypes.isNumber(spec.type) ? self.props.prop(name).numbers() : null;
 	}
 
 	/// A text prop's cell.
@@ -581,5 +700,203 @@ class PrefabScopeAction implements IUIAction {
 		string command = self._scope.command(self._name);
 		if (command.isEmpty() || self._commands.registry.entry(command) == null) { return; }
 		self._commands.invoke(command, null, COMMAND_SOURCE_BUTTON);
+	}
+}
+
+/// Reads a `.prefab.toml` body into parts.
+class TOMLParts {
+	/// Whether a body needs the definition form: a drawn part, a grid,
+	/// overlay or spacer, a token gap, or a layout key the widget language
+	/// lacks, anywhere in it.
+	///
+	/// @param table the body or one of its parts
+	/// @returns true when it does
+	class bool needsParts(TOMLTable table) {
+		string preset = table.optionalString("preset", "").trim();
+		if (preset == "grid" || preset == "overlay" || preset == "spacer") { return true; }
+		for key in table.keys() {
+			if (key == "draw" || key == "grow" || key == "width" || key == "truncate" || key == "native" || key == "size-class" || key == "when" || key == "args" || key == "padding" || key == "columns" || key == "fills") { return true; }
+		}
+		TOMLValue? gap = table.entry("gap");
+		if (gap != null && gap.kind() == TOMLKind.TOML_STRING) { return true; }
+		TOMLArray? items = table.optionalArray("items");
+		if (items != null) {
+			for item in items {
+				if (item.kind() == TOMLKind.TOML_TABLE && TOMLParts.needsParts(item.asTable())) { return true; }
+			}
+		}
+		return false;
+	}
+
+	private class string where(TOMLTable table) { return TOMLKeys.where(table.source, table.line, table.path); }
+
+	private class bool common(string key) { return key == "grow" || key == "width" || key == "height" || key == "truncate" || key == "native" || key == "size-class" || key == "when" || key == "command" || key == "args" || key == "id"; }
+
+	/// The part a table spells.
+	///
+	/// @param table the body or one of its parts
+	/// @param owner the prefab whose body it is, for messages
+	/// @returns the part
+	/// @throws `source:line: path: ...` for an unknown preset, key or value
+	class Part part(TOMLTable table, string owner) {
+		string where = TOMLParts.where(table);
+		Part part = Parts.spacer();
+		TOMLValue? drawn = table.entry("draw");
+		string preset = table.optionalString("preset", drawn != null ? "" : "row").trim();
+		if (drawn != null) {
+			if (table.has("preset")) { throw f"{where}: a part is a preset or a draw, not both"; }
+			string kind = drawn.asString();
+			if (!PrefabDraws.known(kind)) { throw f"{drawn.location()}: {kind} is not a drawn part: use rect, swatch, text, image, meter, waveform, badge or shimmer"; }
+			part = Parts.draw(kind);
+			TOMLParts.fields(table, part, ["draw"]);
+		} else if (preset == "row" || preset == "column" || preset == "grid" || preset == "overlay" || preset == "spacer") {
+			part = TOMLParts.layout(table, preset, owner);
+		} else if (preset == "slot") {
+			TOMLParts.only(table, ["preset", "slot"]);
+			part = Parts.slot(table.requireString("slot"));
+		} else if (preset == "label") {
+			part = TOMLParts.stock(table, "Label", ["text", "font_size", "bold", "mono_digits", "secondary"], ["text", "size", "bold", "mono", "secondary"]);
+		} else if (preset == "button") {
+			part = TOMLParts.stock(table, "Button", ["title", "role", "symbol"], ["title", "role", "symbol"]);
+		} else if (preset == "toggle") {
+			part = TOMLParts.stock(table, "Toggle", ["label", "title", "bind", "value"], ["title", "title", "value", "value"]);
+		} else if (preset == "slider") {
+			part = TOMLParts.stock(table, "Slider", ["label", "title", "bind", "value", "min", "max", "step"], ["title", "title", "value", "value", "minimum", "maximum", "step"]);
+		} else if (PrefabSchema.validPrefabName(preset)) {
+			part = Parts.use(preset);
+			TOMLParts.fields(table, part, ["preset", "fills"]);
+			TOMLTable? fills = table.optionalTable("fills");
+			if (fills != null) {
+				for slot in fills.keys() { part.fill(slot, TOMLParts.part(TOMLPrefab.at(fills, slot).asTable(), owner)); }
+			}
+		} else {
+			throw f"{where}: '{preset}' is not a part: use row, column, grid, overlay, spacer, slot, label, button, toggle, slider, a prefab's PascalCase name, or draw";
+		}
+		part.at(where);
+		TOMLParts.attributes(table, part);
+		TOMLValue? when = table.entry("when");
+		if (when != null) { return Parts.when(when.asString(), part).at(where); }
+		return part;
+	}
+
+	private class void only(TOMLTable table, Vector<string> allowed) {
+		for key in table.keys() {
+			if (!allowed.contains(key) && !TOMLParts.common(key)) { throw f"{TOMLPrefab.at(table, key).location()}: unknown key {key}; use {allowed.join(", ")} or a part key"; }
+		}
+	}
+
+	private class Part layout(TOMLTable table, string preset, string owner) {
+		TOMLParts.only(table, ["preset", "gap", "padding", "pad", "columns", "items"]);
+		string gap = TOMLParts.spacing(table, "gap");
+		Vector<Part> children = [];
+		TOMLArray? items = table.optionalArray("items");
+		if (items != null) {
+			for item in items { children.push(TOMLParts.part(item.asTable(), owner)); }
+		}
+		Part part = Parts.spacer();
+		if (preset == "row") { part = Parts.row(gap, children); }
+		else if (preset == "column") { part = Parts.column(gap, children); }
+		else if (preset == "grid") { part = Parts.grid(gap, table.optionalInt("columns", 1), children); }
+		else if (preset == "overlay") { part = Parts.overlay(children); }
+		else if (!children.isEmpty()) { throw f"{TOMLParts.where(table)}: a spacer holds no parts"; }
+		string padding = TOMLParts.spacing(table, table.has("padding") ? "padding" : "pad");
+		if (!padding.isEmpty()) {
+			if (Parts.isPoints(padding)) { part.padPoints(padding.toDouble()); } else { part.pad(padding); }
+		}
+		return part;
+	}
+
+	/* A gap or padding as `Parts` reads it: a token's name or points. */
+	private class string spacing(TOMLTable table, string key) {
+		TOMLValue? value = table.entry(key);
+		if (value == null) { return ""; }
+		if (value.kind() == TOMLKind.TOML_STRING) { return value.asString(); }
+		return TOMLPrefab.number(value.asDouble());
+	}
+
+	private class Part stock(TOMLTable table, string name, Vector<string> keys, Vector<string> props) {
+		TOMLParts.only(table, TOMLParts.with(keys, "preset"));
+		var part = Parts.use(name);
+		for (int index = 0; index < keys.length; index++) {
+			string key = keys.get(index);
+			TOMLValue? value = table.entry(key);
+			if (value == null) { continue; }
+			if (key == "bind") { part.bind(props.get(index), value.asString()); } else { part.give(props.get(index), TOMLParts.value(value)); }
+		}
+		return part;
+	}
+
+	private class Vector<string> with(Vector<string> keys, string extra) {
+		Vector<string> all = [extra];
+		for key in keys { all.push(key); }
+		return all;
+	}
+
+	/* Every key that is not `skip` or a part key is a field. */
+	private class void fields(TOMLTable table, Part part, Vector<string> skip) {
+		for key in table.keys() {
+			if (skip.contains(key) || TOMLParts.common(key)) { continue; }
+			part.give(key, TOMLParts.value(TOMLPrefab.at(table, key)));
+		}
+	}
+
+	/// The value a TOML value gives a field: text as `PartValue.parse`
+	/// reads it, or a constant number, bool or list of strings.
+	///
+	/// @param value the value
+	/// @returns the field's value
+	/// @throws for a table or a date
+	class PartValue value(TOMLValue value) {
+		TOMLKind kind = value.kind();
+		if (kind == TOMLKind.TOML_STRING) { return PartValue.parse(value.asString()); }
+		if (kind == TOMLKind.TOML_INTEGER || kind == TOMLKind.TOML_FLOAT) { return PartValue.ofNumber(value.asDouble()); }
+		if (kind == TOMLKind.TOML_BOOLEAN) { return PartValue.ofFlag(value.asBool()); }
+		if (kind == TOMLKind.TOML_ARRAY) {
+			Vector<string> items = [];
+			for item in value.asArray() { items.push(item.asString()); }
+			return PartValue.ofList(items);
+		}
+		throw f"{value.location()}: a field is text, a number, a bool or a list of strings";
+	}
+
+	private class void attributes(TOMLTable table, Part part) {
+		TOMLValue? grow = table.entry("grow");
+		if (grow != null) { part.grow(grow.asDouble()); }
+		TOMLValue? width = table.entry("width");
+		if (width != null) { part.width(width.asDouble()); }
+		TOMLValue? height = table.entry("height");
+		if (height != null) { part.height(height.asDouble()); }
+		TOMLValue? cut = table.entry("truncate");
+		if (cut != null) {
+			string text = cut.asString();
+			if (text == "end") { part.truncate(TRUNCATE_END); }
+			else if (text == "middle") { part.truncate(TRUNCATE_MIDDLE); }
+			else if (text == "start") { part.truncate(TRUNCATE_START); }
+			else if (text != "none") { throw f"{cut.location()}: truncate is end, middle, start or none, not {text}"; }
+		}
+		TOMLValue? native = table.entry("native");
+		if (native != null) {
+			string text = native.asString();
+			if (text == "focus") { part.native(PART_NATIVE_FOCUS); }
+			else if (text == "hover") { part.native(PART_NATIVE_HOVER); }
+			else if (text != "always") { throw f"{native.location()}: native is always, focus or hover, not {text}"; }
+		}
+		TOMLValue? sizeClass = table.entry("size-class");
+		if (sizeClass != null) { part.fromSizeClass(sizeClass.asInt()); }
+		TOMLValue? command = table.entry("command");
+		if (command != null) {
+			Vector<string> args = [];
+			TOMLArray? given = table.optionalArray("args");
+			if (given != null) {
+				for item in given {
+					string text = item.asString().trim();
+					if (text.startsWith("{") && text.endsWith("}")) { text = text.substring(1, text.length - 2).trim(); }
+					args.push(text);
+				}
+			}
+			part.command(command.asString(), args);
+		} else if (table.has("args")) {
+			throw f"{TOMLPrefab.at(table, "args").location()}: args go with a command";
+		}
 	}
 }
