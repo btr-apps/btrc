@@ -10,10 +10,10 @@
 //! | Command | Kind | Arguments |
 //! |---|---|---|
 //! | `<prefix>.select` | edit | `items` (list of integers), `mode` (`replace`, `add`, `remove`, `toggle`; default `replace`) |
-//! | `<prefix>.selectRange` | edit | `first`, `last` |
-//! | `<prefix>.selectAll` | edit | none |
-//! | `<prefix>.clearSelection` | edit | none |
-//! | `<prefix>.scrollTo` | view | `item`, `animated` (flag, optional) |
+//! | `<prefix>.select-range` | edit | `first`, `last` |
+//! | `<prefix>.select-all` | edit | none |
+//! | `<prefix>.clear-selection` | edit | none |
+//! | `<prefix>.scroll-to` | view | `item`, `animated` (flag, optional) |
 //! | `<prefix>.zoom` | view | `factor` (above 1 enlarges) |
 //! | `<prefix>.selection` | query | none; returns the selected items |
 //!
@@ -24,7 +24,7 @@
 //!
 //! var commands = Commands();
 //! ThumbnailGridCommands.install(commands, view, "library");
-//! commands.invoke("library.selectRange", JSONValue.parse("{\"first\": 3, \"last\": 9}"), COMMAND_SOURCE_SCRIPT);
+//! commands.invoke("library.select-range", JSONValue.parse("{\"first\": 3, \"last\": 9}"), COMMAND_SOURCE_SCRIPT);
 //! commands.undo();
 //! ```
 
@@ -204,18 +204,18 @@ class ThumbnailGridCommands {
 		select.argument(ArgumentSpec.list("items", ArgumentSpec.integer("item")).describe("item indexes"));
 		select.argument(ArgumentSpec.choice("mode", ["replace", "add", "remove", "toggle"]).optional(JSONValue.makeString("replace")));
 		registry.add(select, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_SELECT));
-		var range = CommandSpec.edit(f"{prefix}.selectRange", "Select Range");
+		var range = CommandSpec.edit(f"{prefix}.select-range", "Select Range");
 		range.summary = "Adds the items from first to last, both included, to the selection.";
 		range.argument(ArgumentSpec.integer("first"));
 		range.argument(ArgumentSpec.integer("last"));
 		registry.add(range, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_SELECT_RANGE));
-		var all = CommandSpec.edit(f"{prefix}.selectAll", "Select All");
+		var all = CommandSpec.edit(f"{prefix}.select-all", "Select All");
 		all.summary = "Selects every item.";
 		registry.add(all, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_SELECT_ALL));
-		var none = CommandSpec.edit(f"{prefix}.clearSelection", "Deselect All");
+		var none = CommandSpec.edit(f"{prefix}.clear-selection", "Deselect All");
 		none.summary = "Deselects every item.";
 		registry.add(none, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_CLEAR));
-		var scroll = CommandSpec.view(f"{prefix}.scrollTo", "Scroll to Photo");
+		var scroll = CommandSpec.view(f"{prefix}.scroll-to", "Scroll to Photo");
 		scroll.summary = "Scrolls the least distance that shows the item.";
 		scroll.argument(ArgumentSpec.integer("item"));
 		scroll.argument(ArgumentSpec.flag("animated").optional(JSONValue.makeBool(false)));

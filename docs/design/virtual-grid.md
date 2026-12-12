@@ -42,7 +42,7 @@ crossfading as a finer stage arrives.
 | `Library.UI.Collections.ContentCache` | Content-keyed records in a fixed memory tier and an optional disk tier trimmed to a byte budget. |
 | `Library.UI.Collections.ThumbnailGrid` | The component: stages, windows, scheduling, selection, hit testing, the viewer, instances and drawing. |
 | `Library.UI.Collections.ThumbnailGridView` | Hosts the grid in a native window's `IGPUView`: display frames, uncapped mode with immediate presents, frame phase telemetry, input, accessibility. |
-| `Library.UI.Collections.ThumbnailGridCommands` | `select`, `selectRange`, `selectAll`, `clearSelection`, `scrollTo`, `zoom` and `selection` through `Library.Core.Commands`, with undo for selection. |
+| `Library.UI.Collections.ThumbnailGridCommands` | `select`, `select-range`, `select-all`, `clear-selection`, `scroll-to`, `zoom` and `selection` through `Library.Core.Commands`, with undo for selection. |
 
 ## Residency
 

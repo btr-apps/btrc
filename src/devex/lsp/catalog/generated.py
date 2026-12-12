@@ -1243,12 +1243,12 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("segmentForegroundMaskWithProvenance", "ForegroundMask", "method", (("Image", "image"), ("int", "outWidth"), ("int", "outHeight"),), "Segments a foreground matte and reports whether hardware ML or the fallback border heuristic produced it."),
     )),
     ("JPEG", (
-        BuiltinMemberSpec("decode", "Image", "method", (("Bytes", "bytes"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"),), "Decodes a JPEG to an opaque RGBA image in its stored orientation."),
-        BuiltinMemberSpec("decodeScaled", "Image", "method", (("Bytes", "bytes"), ("int", "maxEdge"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"),), "Decodes at full, quarter or eighth resolution, keeping the long edge at least maxEdge when possible."),
+        BuiltinMemberSpec("decode", "Image", "method", (("Bytes", "bytes"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"), ("bool", "threaded"),), "Decodes a JPEG to an opaque RGBA image in its stored orientation."),
+        BuiltinMemberSpec("decodeScaled", "Image", "method", (("Bytes", "bytes"), ("int", "maxEdge"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"), ("bool", "threaded"),), "Decodes at full, quarter or eighth resolution, keeping the long edge at least maxEdge when possible."),
         BuiltinMemberSpec("decodeDctBlocks", "JPEGDctImage", "method", (("Bytes", "bytes"), ("int", "maxPixels"),), "Decodes sequential, progressive or arithmetic 8-bit JPEG entropy streams into quantized zig-zag DCT blocks, without the CPU inverse transform or color conversion. A JPEG decoded to quantized DCT blocks, one `JPEGDctComponent` per color component."),
         BuiltinMemberSpec("decodeLossless16", "JPEGLosslessPlane", "method", (("Bytes", "bytes"), ("int", "maxPixels"),), "Decodes a lossless Huffman JPEG (`SOF3`) of 2 to 16 bits, as DNG and TIFF camera RAW tiles hold, to its raw samples."),
         BuiltinMemberSpec("encodeLossless16", "Bytes", "method", (("int", "width"), ("int", "height"), ("int", "components"), ("int", "precision"), ("Array<unsigned short>", "samples"),), "Encodes raw samples as a lossless Huffman JPEG (`SOF3`) with predictor 1 and no point transform."),
-        BuiltinMemberSpec("encode", "Bytes", "method", (("Image", "image"), ("int", "quality"),), "Encodes an image as a baseline JPEG, dropping its alpha."),
+        BuiltinMemberSpec("encode", "Bytes", "method", (("Image", "image"), ("int", "quality"), ("int", "restartInterval"),), "Encodes an image as a baseline JPEG, dropping its alpha."),
     )),
     ("JPEGHeader", (
         BuiltinMemberSpec("exifOrientation", "int", "method", (("Bytes", "bytes"), ("int", "start"), ("int", "end"),), "Reads the orientation tag from the payload of an `APP1` segment."),
@@ -1890,6 +1890,9 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("tint", "void", "method", (("Image", "image"), ("UIColor", "color"),), "Tint a white straight-alpha raster in place: rgb from the colour, alpha scaled by the colour's alpha."),
         BuiltinMemberSpec("rasterize", "Image", "method", (("UITypography", "typography"), ("string", "value"), ("int", "fontSize"), ("int", "lineHeight"), ("int", "fontWeight"), ("UIColor", "color"), ("float", "backingScale"),), "The deterministic raster: the 5x7 glyph run's own width (one advance per scalar at the scaled size) by the scaled line height. measure() still validates the run."),
         BuiltinMemberSpec("blit", "void", "method", (("Image", "target"), ("Image", "source"), ("int", "left"), ("int", "top"),), "Straight-alpha \"over\" of a raster onto a canvas; keeps the canvas's own transparency, unlike the frame compositor."),
+    )),
+    ("ThumbnailGridCommands", (
+        BuiltinMemberSpec("install", "void", "method", (("Commands", "commands"), ("IThumbnailGridHost", "host"), ("string", "prefix"),), "install"),
     )),
     ("AdaptiveLayout", (
         BuiltinMemberSpec("presentationModeName", "string", "method", (("AdaptivePresentationMode", "mode"),), "Stable lowercase name for an `AdaptivePresentationMode`."),

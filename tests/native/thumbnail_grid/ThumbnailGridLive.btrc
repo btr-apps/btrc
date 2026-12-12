@@ -78,7 +78,7 @@ class Journey implements IApplicationWork {
 	private void advance(ThumbnailGrid grid) {
 		if (self.step == 0 && grid.visibleCount > 0 && grid.visibleResident(0) == grid.visibleCount) {
 			print(f"PASS: first screen coarse after {fixed((double)self._clock.elapsed() * 1000.0)} ms, {grid.visibleCount} cells, {self._view.frames} frames");
-			self._commands.invoke("grid.selectRange", JSONValue.parse("{\"first\": 2, \"last\": 6}"), COMMAND_SOURCE_SCRIPT);
+			self._commands.invoke("grid.select-range", JSONValue.parse("{\"first\": 2, \"last\": 6}"), COMMAND_SOURCE_SCRIPT);
 			Expect.isTrue(grid.selectedCount == 5);
 			self._commands.invoke("grid.select", JSONValue.parse("{\"items\": [4], \"mode\": \"remove\"}"), COMMAND_SOURCE_SCRIPT);
 			Expect.isTrue(grid.selectedCount == 4 && !grid.isSelected(4));
