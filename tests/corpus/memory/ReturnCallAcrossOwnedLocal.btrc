@@ -1,0 +1,77 @@
+/* A method that owns string locals returns a call's result directly: a
+ * string, a class instance, a nullable instance and a struct. The result is
+ * evaluated into a temporary, the locals are released, and the temporary is
+ * returned, whether the call's receiver is a field or an owned local. */
+import Library.Testing.Expect;
+
+struct Point { int x; int y; };
+
+class Item {
+	public string name;
+
+	public Item(string name) { self.name = name; }
+}
+
+class Ring {
+	public string tag;
+
+	public Ring(string tag) { self.tag = tag; }
+
+	public string label(string prefix) { return prefix + ":" + self.tag; }
+
+	public Item item(string name) { return new Item(name + self.tag); }
+
+	public Item? find(string name) { return name == "none/ring" ? null : new Item(name); }
+
+	public struct Point point(string name) {
+		struct Point p = {name.len(), self.tag.len()};
+		return p;
+	}
+}
+
+class Journal {
+	public Ring ring = new Ring("!");
+
+	public string label(string dir) {
+		string path = dir + "/ring";
+		return self.ring.label(path);
+	}
+
+	public Item item(string dir) {
+		string path = dir + "/ring";
+		Ring local = new Ring(path);
+		return local.item(path);
+	}
+
+	public Item? find(string dir) {
+		string path = dir + "/ring";
+		return self.ring.find(path);
+	}
+
+	public struct Point point(string dir) {
+		string path = dir + "/ring";
+		Ring local = new Ring(path + path);
+		return local.point(path);
+	}
+
+	public string tag(string dir) {
+		string path = dir + "/ring";
+		Ring local = new Ring(path);
+		return local.tag;
+	}
+}
+
+int main() {
+	Journal journal = new Journal();
+	Expect.strEq(journal.label("a"), "a/ring:!");
+	Expect.strEq(journal.item("b").name, "b/ringb/ring");
+	Item? found = journal.find("c");
+	Expect.isTrue(found != null && found.name == "c/ring");
+	Expect.isTrue(journal.find("none") == null);
+	struct Point p = journal.point("d");
+	Expect.intEq(p.x, 6);
+	Expect.intEq(p.y, 12);
+	Expect.strEq(journal.tag("e"), "e/ring");
+	print("PASS: test_return_call_across_owned_local");
+	return 0;
+}

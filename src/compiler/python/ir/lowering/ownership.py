@@ -1824,6 +1824,20 @@ class ManagedLifetimeLowerer:
         return IRCast(target_type=CType(text="void"), expr=IRLiteral(text="0"))
 
 
+def _ast_descendants(root):
+    """Every syntax node under ``root``, ``root`` included, in no fixed order."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        yield node
+        for name in getattr(type(node), "__dataclass_fields__", ()):
+            value = getattr(node, name)
+            if isinstance(value, list):
+                pending.extend(item for item in value if hasattr(type(item), "__dataclass_fields__"))
+            elif hasattr(type(value), "__dataclass_fields__"):
+                pending.append(value)
+
+
 class OwnershipOperandOrder:
     """Compute stabilization pins and concrete temporary value types."""
 
@@ -1840,6 +1854,7 @@ class OwnershipOperandOrder:
         self._values = values
         self._types = types
         self._ownership = ownership
+        self._addressed_identifiers: frozenset[int] | None = None
 
     def has_effect(self, node) -> bool:
         """Whether evaluating ``node`` can change a later operand."""
@@ -1871,6 +1886,53 @@ class OwnershipOperandOrder:
             )
             for index in range(len(nodes))
         ]
+
+    def unpin_stable_locals(self, nodes, pins, provenance) -> list[bool]:
+        """Drop the pins an opaque C call result could not cross.
+
+        A local that owns its reference keeps its value alive on its own. Only
+        an assignment, a move or a write through its address can drop that
+        reference, and a later operand can do none of them unless it names the
+        local or its declaration takes the local's address: lambdas capture
+        copies. Without the pin there is no cleanup after the call, so its
+        untyped result needs no temporary. btrcc's
+        CallOwnershipLowerer.unpinStableLocals is the same rule.
+        """
+        result = list(pins)
+        for index, node in enumerate(nodes):
+            if not result[index] or not isinstance(node, Identifier):
+                continue
+            if self._ownership.local_cleanup_kind(node.name, provenance) != "arc":
+                continue
+            if id(node) in self.addressed_identifiers():
+                continue
+            if any(
+                isinstance(later_node, Identifier) and later_node.name == node.name
+                for later in nodes[index + 1 :]
+                for later_node in _ast_descendants(later)
+            ):
+                continue
+            result[index] = False
+        return result
+
+    def addressed_identifiers(self) -> frozenset[int]:
+        """Identifiers whose name some ``&name`` in the same declaration addresses."""
+        if self._addressed_identifiers is None:
+            addressed: set[int] = set()
+            for declaration in self._analyzed.program.declarations:
+                names = {
+                    node.operand.name
+                    for node in _ast_descendants(declaration)
+                    if isinstance(node, UnaryExpr) and node.op == "&" and isinstance(node.operand, Identifier)
+                }
+                if names:
+                    addressed.update(
+                        id(node)
+                        for node in _ast_descendants(declaration)
+                        if isinstance(node, Identifier) and node.name in names
+                    )
+            self._addressed_identifiers = frozenset(addressed)
+        return self._addressed_identifiers
 
     def operand_c_type(self, node, type_expr):
         if isinstance(node, Identifier) and any(node.name in values for values in self._analyzed.enum_table.values()):

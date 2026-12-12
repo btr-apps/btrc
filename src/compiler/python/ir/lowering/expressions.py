@@ -837,6 +837,8 @@ class ExpressionLowerer:
             for key, source, *_rest in rows
         ]
         pins = self._operand_order.source_order_pin_flags(nodes, types, owned, effects=effects)
+        if plan.result_type is None:
+            pins = self._operand_order.unpin_stable_locals(nodes, pins, provenance)
         first_default = next(
             (index for index, row in enumerate(rows) if isinstance(row[0], int) and plan.bindings[row[0]].is_default),
             None,

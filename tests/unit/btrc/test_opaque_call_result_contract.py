@@ -233,3 +233,66 @@ int main() {{
         assert result.stdout == ""
         assert diagnostic in result.stderr
         assert "cast it explicitly" not in result.stderr
+
+
+_STABLE_LOCAL_HEADER = (
+    "#include <string.h>\n"
+    "static inline int opaque_measure(const char *value, unsigned int extra) {\n"
+    "    return (int)(strlen(value) + extra);\n"
+    "}\n"
+)
+
+
+def _stable_local_source(header: Path, body: str) -> str:
+    return f"""#include \"{header.as_posix()}\"
+
+int extra(string text) {{
+    return text.len();
+}}
+
+int pad() {{
+    return 2;
+}}
+
+int measure(string dir) {{
+    string path = dir + "/ring";
+    {body}
+}}
+
+int main() {{
+    return measure("abc") == 10 ? 0 : 1;
+}}
+"""
+
+
+def test_opaque_result_skips_the_pin_of_a_stable_owned_local_in_both_frontends(
+    semantic_btrcc: Path,
+    tmp_path: Path,
+) -> None:
+    header = tmp_path / "opaque_measure_api.h"
+    header.write_text(_STABLE_LOCAL_HEADER)
+    source = _stable_local_source(header, "return opaque_measure(path, (unsigned int)pad());")
+    for index, generated in enumerate(_compile_success_pair(semantic_btrcc, tmp_path, source)):
+        assert "__btrc_kept_operand" not in generated.read_text()
+        strict_build_and_run(generated, tmp_path / f"stable-local-{index}")
+
+
+def test_opaque_result_keeps_the_pin_a_later_operand_or_an_address_needs(
+    semantic_btrcc: Path,
+    tmp_path: Path,
+) -> None:
+    """A later operand that names the local, or an address of it anywhere in
+    the declaration, could drop its reference, so the pin and the refusal stay."""
+    header = tmp_path / "opaque_measure_api.h"
+    header.write_text(_STABLE_LOCAL_HEADER)
+    bodies = (
+        "return opaque_measure(path, (unsigned int)extra(path));",
+        "string* slot = &path;\n    return slot != null ? opaque_measure(path, (unsigned int)pad()) : 0;",
+    )
+    for body in bodies:
+        source = _stable_local_source(header, body)
+        selfhost, _ = compile_source(semantic_btrcc, tmp_path, source)
+        reference, _ = compile_ownership_reference(tmp_path, source)
+        for result in (selfhost, reference):
+            assert result.returncode == 1
+            assert "cannot cross an ownership cleanup boundary" in result.stderr
