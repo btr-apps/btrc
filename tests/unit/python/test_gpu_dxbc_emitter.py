@@ -36,11 +36,13 @@ ROOT = Path(__file__).resolve().parents[3]
 DCL_RESOURCE = 88
 DCL_CONSTANT_BUFFER = 89
 DCL_SAMPLER = 90
+DCL_GLOBAL_FLAGS = 106
+REFACTORING_ALLOWED = 1 << 11
 DCL_UAV_TYPED = 156
 DCL_UAV_RAW = 157
 DCL_RESOURCE_RAW = 161
 DCL_THREAD_GROUP = 155
-ADD, MUL, DIV, MAD = 0, 56, 14, 50
+ADD, MUL, DIV = 0, 56, 14
 RESOURCE, SAMPLER, UAV = 7, 6, 30
 
 # Containers d3dcompiler_47 (D3DCompile) wrote in the Windows VM for
@@ -240,10 +242,20 @@ def test_resources_use_the_registers_of_their_slots(name: str, module: IRGpuModu
         assert groups == [list(entry.workgroup_size)]
 
 
+def test_refactoring_flag_is_visible_in_the_fxc_fixture() -> None:
+    blob = bytes.fromhex(FXC_CONTAINERS["tiny_cs"])
+    flags = DxbcValidator.parse(blob).instructions[0]
+    assert flags.opcode == DCL_GLOBAL_FLAGS
+    assert flags.controls & REFACTORING_ALLOWED
+    assert "dcl_globalFlags refactoringAllowed" in DxbcValidator.disassemble(blob)
+
+
 @pytest.mark.parametrize(("name", "module", "entry"), CARRIED, ids=[name for name, _, _ in CARRIED])
 def test_float_arithmetic_is_precise(name: str, module: IRGpuModule, entry: IRGpuEntry) -> None:
-    """Every float add, mul, div and mad carries the precise mask of its destination, so it is never contracted."""
+    """The shader forbids arithmetic refactoring. Add, mul and div also carry destination masks."""
     for instruction in _program(module, entry).instructions:
+        if instruction.opcode == DCL_GLOBAL_FLAGS:
+            assert not instruction.controls & REFACTORING_ALLOWED, name
         if instruction.opcode in (ADD, MUL, DIV):
             mask = instruction.operands[0].bits
             assert instruction.controls >> 19 & 0xF == mask, f"{name}: word {instruction.offset}"

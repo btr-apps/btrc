@@ -142,9 +142,16 @@ The emitter formats and decides nothing (`gpu-native.md`, section 4).
   relative register, or a raw buffer (`t#`, `u#`, `g#`) with a byte offset and
   a run-time register. Memory moves with `ld_raw` and `store_raw` per scalar,
   vector or matrix column, at the C layout offsets of section 2.6.
-- **Arithmetic.** Bools are 0 and `0xFFFFFFFF`. Float `add`, `mul`, `div`,
-  `mad` carry the `precise` mask so the runtime's compiler never contracts
-  them. Signed division and remainder run on magnitudes with `udiv` and fix
+- **Arithmetic.** Bools are 0 and `0xFFFFFFFF`. The shader leaves
+  [arithmetic refactoring](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/dcl-globalflags)
+  disabled, keeping separate multiplications and additions in order.
+  The emitter also sets component masks on float `add`, `mul` and `div`.
+  Microsoft documents [these masks](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/precise)
+  only for shaders that enable refactoring. Hardware acceptance of that
+  combination remains unverified. Explicit `fma` emits an unmasked
+  [`mad`](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/mad),
+  which may use fused or separate rounding.
+  Signed division and remainder run on magnitudes with `udiv` and fix
   the sign; float remainder is `x - y * trunc(x / y)`. `gt` and `le` swap the
   operands of `lt` and `ge`; vector equality reduces with `and` or `or`.
   Matrix products and `dot` sum the products in index order, like PTX.
@@ -205,5 +212,10 @@ payload either; the front runs them unfused.
 - `tests/unit/python/test_gpu_dxbc_emitter.py` runs it on every corpus entry
   and on the fixtures of the SPIR-V tests, and checks that both compilers
   produce the same words.
-- In the Windows VM, `tests/native/gpu/d3d12/` runs the kernel fixtures on
-  WARP and compares the results with the Vulkan run on lavapipe.
+- `python3 -m tests.unit.python.gpu_d3d12_parity compare <directory> vulkan.txt d3d12.txt`
+  compares KernelRunner output from Vulkan and Direct3D 12. Both logs must
+  end with `DONE` and list the same kernels in build order because that order
+  sets the input seeds. PowerShell can write the Windows log in UTF-16 with
+  a byte order mark. Add `--exact` to compare every scalar and texel bit,
+  including the sign of zero and NaN payloads. The default comparison uses
+  per-kernel tolerances.

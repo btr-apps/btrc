@@ -1033,12 +1033,14 @@ class BackendComparison:
         return first == second
 
     @classmethod
-    def _texels(cls, binding: Binding, first: bytes, second: bytes, tolerance: int) -> list[str]:
+    def _texels(cls, binding: Binding, first: bytes, second: bytes, tolerance: int, exact: bool) -> list[str]:
         size, kind = _FORMATS.get(binding.format, (4, "u32"))
         problems = []
         for at in range(0, min(len(first), len(second)), size):
             a, b = first[at : at + size], second[at : at + size]
-            if kind == "unorm8":
+            if exact:
+                close = a == b
+            elif kind == "unorm8":
                 close = all(abs(x - y) <= 1 for x, y in zip(a, b, strict=True))
             elif kind == "rgb10a2":
                 x, y = int.from_bytes(a, "little"), int.from_bytes(b, "little")
@@ -1066,21 +1068,35 @@ class BackendComparison:
         return problems
 
     @classmethod
-    def problems(cls, kernel: Kernel, metal: dict[int, bytes], vulkan: dict[int, bytes]) -> list[str]:
+    def problems(
+        cls,
+        kernel: Kernel,
+        left: dict[int, bytes],
+        right: dict[int, bytes],
+        *,
+        backends: tuple[str, str] = ("Metal", "Vulkan"),
+        exact: bool = False,
+    ) -> list[str]:
+        """Exact comparisons preserve NaN payloads and signed zeros, ignoring layout padding."""
         found: list[str] = []
+        mode = "bit-exact" if exact else f"tolerance {kernel.tolerance} ULP"
         for binding in kernel.bindings:
             if not binding.output:
                 continue
             slot = binding.resource.slot
-            assert slot in metal and slot in vulkan, f"{kernel.entry.name}: no output for slot {slot}"
-            first, second = metal[slot], vulkan[slot]
+            assert slot in left and slot in right, f"{kernel.entry.name}: no output for slot {slot}"
+            first, second = left[slot], right[slot]
             assert len(first) == len(second), f"{kernel.entry.name}: slot {slot} sizes differ"
             if binding.resource.kind == IRGpuResourceKind.STORAGE_TEXTURE:
+                expected = SIDE * SIDE * binding.layers * _FORMATS.get(binding.format, (4, "u32"))[0]
+                assert len(first) == expected, f"{kernel.entry.name}: slot {slot} expected {expected} bytes"
                 found.extend(
                     f"{kernel.entry.name} {binding.resource.name}: {problem}"
-                    for problem in cls._texels(binding, first, second, kernel.tolerance)
+                    for problem in cls._texels(binding, first, second, kernel.tolerance, exact)
                 )
                 continue
+            expected = binding.element_size * binding.count
+            assert len(first) == expected, f"{kernel.entry.name}: slot {slot} expected {expected} bytes"
             for element in range(binding.count):
                 base = element * binding.element_size
                 for leaf in binding.leaves:
@@ -1089,10 +1105,11 @@ class BackendComparison:
                         at = base + leaf.offset + component * step
                         a = cls._scalar(first, at, leaf.scalar)
                         b = cls._scalar(second, at, leaf.scalar)
-                        if not cls._close(a, b, leaf.scalar, kernel.tolerance):
+                        close = a == b if exact else cls._close(a, b, leaf.scalar, kernel.tolerance)
+                        if not close:
                             found.append(
                                 f"{kernel.entry.name} {binding.resource.name}[{element}] at byte {leaf.offset + component * step}: "
-                                f"Metal 0x{a:x}, Vulkan 0x{b:x} ({leaf.scalar.value}, tolerance {kernel.tolerance} ULP)"
+                                f"{backends[0]} 0x{a:x}, {backends[1]} 0x{b:x} ({leaf.scalar.value}, {mode})"
                             )
         return found
 
