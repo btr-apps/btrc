@@ -731,11 +731,12 @@ class GpuCallTypes {
 
 	/* A refined type converts to the plain type and to an identical
 	 * refinement only: 1 when the conversion holds, 0 when it does not, -1
-	 * when neither type is a refinement. */
+	 * when neither type is a refinement or the source is null, whose fit is
+	 * the ordinary rule's call, as for any class. */
 	class int refinementCompatible(Node target, Node source, Map<string, Node> classTable) {
 		bool targetRefined = GpuCallTypes.isRefinement(target, classTable);
 		bool sourceRefined = GpuCallTypes.isRefinement(source, classTable);
-		if (!targetRefined && !sourceRefined) { return -1; }
+		if ((!targetRefined && !sourceRefined) || source.base == "null") { return -1; }
 		if (target.base != source.base || GpuCallTypes.referenceDepth(target) != GpuCallTypes.referenceDepth(source)) { return 0; }
 		if (!targetRefined) { return 1; }
 		if (!sourceRefined) { return 0; }

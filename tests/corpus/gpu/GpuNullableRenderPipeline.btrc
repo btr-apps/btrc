@@ -1,0 +1,68 @@
+/* A nullable generic class instance and a nullable GPURenderPipeline<V, P>
+ * refinement, as a field, a local, a parameter and a return value: null as an
+ * initializer, in an assignment, in a comparison and as a return. The
+ * refinement used to reject null everywhere because its conversion rule
+ * answered before the ordinary null rule. No device is opened. */
+import Library.GPU.GPURenderPipeline;
+import Library.Testing.Expect;
+
+struct Varyings {
+	@position Float4 clip;
+}
+
+@gpu(vertex) Varyings place(VertexContext vertex) {
+	Varyings out;
+	out.clip = Float4(0.0f, 0.0f, 0.0f, 1.0f);
+	return out;
+}
+
+@gpu(pixel) Float4 paint(Varyings input) { return Float4(1.0f, 0.0f, 0.0f, 1.0f); }
+
+class Pair<A, B> {
+	public A first;
+	public B second;
+
+	public Pair(A first, B second) {
+		self.first = first;
+		self.second = second;
+	}
+}
+
+class Holder {
+	public GPURenderPipeline<place, paint>? pipeline = null;
+	public Pair<int, string>? pair = null;
+
+	public void clear() {
+		self.pipeline = null;
+		self.pair = null;
+	}
+}
+
+GPURenderPipeline<place, paint>? noPipeline() { return null; }
+
+Pair<int, string>? noPair() { return null; }
+
+bool pipelineMissing(GPURenderPipeline<place, paint>? pipeline) { return pipeline == null; }
+
+bool pairMissing(Pair<int, string>? pair) { return pair == null; }
+
+int main() {
+	Holder holder = Holder();
+	Expect.isTrue(holder.pipeline == null);
+	holder.pair = new Pair<int, string>(1, "one");
+	Expect.isTrue(holder.pair != null);
+	holder.clear();
+	Expect.isTrue(holder.pipeline == null && holder.pair == null);
+
+	GPURenderPipeline<place, paint>? pipeline = null;
+	pipeline = noPipeline();
+	Expect.isTrue(pipelineMissing(pipeline));
+	Expect.isTrue(pipelineMissing(null));
+
+	Pair<int, string>? pair = new Pair<int, string>(2, "two");
+	Expect.isTrue(!pairMissing(pair));
+	pair = noPair();
+	Expect.isTrue(pairMissing(pair));
+	print("PASS: test_gpu_nullable_render_pipeline");
+	return 0;
+}
