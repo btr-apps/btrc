@@ -1,0 +1,246 @@
+// Building a UI subtree: what a panel constructor asks of the ARC runtime.
+//
+// The graph has the shape of the native UI shim (Library.UI.Native.Shim):
+// - every view owns a node and the node owns its view back, the two-object
+//   cycle ShimNodeView and ShimViewNode form;
+// - every node holds the one shared context and a weak reference to its
+//   parent node;
+// - attaching a child runs a short-lived mutation object that copies the
+//   parent's child list, the way ShimContainerMutation does;
+// - each button holds an action object that keeps the panel alive, and the
+//   panel's scope keeps a registration for every action;
+// - a lambda that captures the panel runs once per row.
+//
+// The panel attaches its root to a long-lived host first and builds
+// downward: sections, then rows, then the controls of each row. One build
+// makes 1,025 views and 200 actions.
+//
+// Usage: UITreeBuild [rounds]
+// Prints UI_TREE|<views>|<rounds>|<best build us>|<median build us>|<median teardown us>|<checksum>
+
+interface IViewAction {
+	void invoke();
+}
+
+class UIContext {
+	public int nextId = 0;
+
+	public UIContext() {}
+}
+
+class ViewNode {
+	public int id;
+	public UIContext context;
+	public View? owner = null;
+	public weak ViewNode? parent = null;
+	public Vector<View> children = [];
+	public long long revision = 1LL;
+
+	public ViewNode(UIContext context) {
+		self.context = context;
+		context.nextId++;
+		self.id = context.nextId;
+	}
+
+	public bool contains(ViewNode other) {
+		ViewNode? current = other;
+		while (current != null) {
+			if (current == self) { return true; }
+			current = current.parent;
+		}
+		return false;
+	}
+}
+
+class View {
+	public string name;
+	public IViewAction? action = null;
+	public double width = 0.0;
+	private ViewNode _node;
+
+	public View(UIContext context, string name) {
+		self.name = name;
+		self._node = ViewNode(context);
+		self._node.owner = self;
+	}
+
+	public ViewNode node() { return self._node; }
+
+	public void attach(View child) { TreeMutation(self).insert(child); }
+
+	public void close() {
+		for child in self._node.children { child.close(); }
+		self._node.children.clear();
+		self._node.owner = null;
+		self.action = null;
+	}
+}
+
+class TreeMutation {
+	private View _owner;
+	private ViewNode _node;
+	private Vector<View> _original;
+
+	public TreeMutation(View owner) {
+		self._owner = owner;
+		self._node = owner.node();
+		self._original = self._node.children.copy();
+	}
+
+	public void insert(View child) {
+		var childNode = child.node();
+		if (childNode.context != self._node.context) { throw "child belongs to another context"; }
+		if (childNode == self._node || childNode.contains(self._node)) { throw "child would create a cycle"; }
+		var proposed = self._original.copy();
+		proposed.push(child);
+		childNode.parent = self._node;
+		self._node.children = proposed;
+		self._node.revision++;
+	}
+}
+
+class ActionRegistration {
+	public View view;
+	public IViewAction action;
+
+	public ActionRegistration(View view, IViewAction action) {
+		self.view = view;
+		self.action = action;
+	}
+}
+
+class ActionScope {
+	public Vector<ActionRegistration> registrations = [];
+
+	public ActionScope() {}
+
+	public void track(View view, IViewAction action) {
+		view.action = action;
+		self.registrations.push(ActionRegistration(view, action));
+	}
+}
+
+class PanelAction implements IViewAction {
+	private Panel _panel;
+	private int _id;
+
+	public PanelAction(Panel panel, int id) {
+		self._panel = panel;
+		self._id = id;
+	}
+
+	public void invoke() { self._panel.pressed(self._id); }
+}
+
+class PanelRow {
+	public View pill;
+	public View button;
+	public View label;
+	public View value;
+
+	public PanelRow(View pill, View button, View label, View value) {
+		self.pill = pill;
+		self.button = button;
+		self.label = label;
+		self.value = value;
+	}
+}
+
+class Panel {
+	public int presses = 0;
+	private UIContext _context;
+	private View _root;
+	private ActionScope _scope;
+	private Vector<PanelRow> _rows = [];
+
+	public Panel(View host, UIContext context, int sections, int rowsPerSection) {
+		self._context = context;
+		self._scope = ActionScope();
+		self._root = View(context, "root");
+		host.attach(self._root);
+		for (int s = 0; s < sections; s++) {
+			View section = View(context, "section");
+			self._root.attach(section);
+			View header = View(context, "header");
+			section.attach(header);
+			View body = View(context, "body");
+			section.attach(body);
+			for (int r = 0; r < rowsPerSection; r++) { self.addRow(body, s * rowsPerSection + r); }
+		}
+	}
+
+	private void addRow(View body, int id) {
+		View pill = View(self._context, "pill");
+		body.attach(pill);
+		View button = View(self._context, "button");
+		pill.attach(button);
+		self._scope.track(button, PanelAction(self, id));
+		View label = View(self._context, "label");
+		pill.attach(label);
+		View value = View(self._context, "value");
+		pill.attach(value);
+		View track = View(self._context, "track");
+		value.attach(track);
+		var measure = double function() { return (double)(self._rows.length + id); };
+		value.width = measure();
+		self._rows.push(PanelRow(pill, button, label, value));
+	}
+
+	public void pressed(int id) { self.presses += id; }
+
+	public int rowCount() { return self._rows.length; }
+
+	public void press(int index) {
+		IViewAction? action = self._rows.get(index).button.action;
+		if (action != null) { action.invoke(); }
+	}
+
+	public void close() {
+		self._root.close();
+		self._rows.clear();
+		self._scope.registrations.clear();
+	}
+}
+
+int countViews(View view) {
+	int total = 1;
+	for child in view.node().children { total += countViews(child); }
+	return total;
+}
+
+long long median(Vector<long long> samples) {
+	Vector<long long> sorted = samples.sortedBy((long long a, long long b) => a < b);
+	return sorted.get(sorted.length / 2);
+}
+
+int main(Vector<string> args) {
+	int rounds = 40;
+	if (args.length > 0) { rounds = args.get(0).toInt(); }
+	UIContext context = UIContext();
+	View host = View(context, "host");
+	Vector<long long> builds = [];
+	Vector<long long> teardowns = [];
+	long long best = 0LL;
+	long long checksum = 0LL;
+	int views = 0;
+	for (int round = 0; round < rounds; round++) {
+		long long start = MonotonicClock.nanoseconds();
+		Panel panel = Panel(host, context, 8, 25);
+		long long built = MonotonicClock.nanoseconds();
+		views = countViews(host) - 1;
+		panel.press(round % panel.rowCount());
+		checksum += (long long)panel.presses + (long long)panel.rowCount();
+		long long closing = MonotonicClock.nanoseconds();
+		panel.close();
+		host.node().children.clear();
+		release panel;
+		long long closed = MonotonicClock.nanoseconds();
+		long long buildNs = built - start;
+		builds.push(buildNs);
+		teardowns.push(closed - closing);
+		if (round == 0 || buildNs < best) { best = buildNs; }
+	}
+	host.close();
+	print(f"UI_TREE|{views}|{rounds}|{best / 1000LL}|{median(builds) / 1000LL}|{median(teardowns) / 1000LL}|{checksum}");
+	return 0;
+}

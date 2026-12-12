@@ -19,6 +19,7 @@ RUNTIME_CASES = (
     "LifecycleFifoErrorsRuntime.btrc",
     "LifecycleEmptyErrorRuntime.btrc",
     "LifecycleConstructorAbandonRuntime.btrc",
+    "LifecycleConstructorEscapeRuntime.btrc",
     "LifecycleSharedDeleteRuntime.btrc",
     "LifecycleResurrectionRuntime.btrc",
 )
@@ -35,6 +36,7 @@ SANITIZER_CASES = (
     "LifecycleThrowingCycleRuntime.btrc",
     "LifecycleEmptyErrorRuntime.btrc",
     "LifecycleConstructorAbandonRuntime.btrc",
+    "LifecycleConstructorEscapeRuntime.btrc",
     "LifecycleResurrectionRuntime.btrc",
 )
 
@@ -79,5 +81,5 @@ def test_arc_lifecycle_teardown_is_sanitizer_clean(
             generated,
             tmp_path / f"{compiler_name}-{Path(fixture_name).stem}-san",
             toolchain,
-            fatal_error=FATAL_ERRORS[fixture_name],
+            fatal_error=FATAL_ERRORS.get(fixture_name),
         )

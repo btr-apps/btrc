@@ -47,10 +47,12 @@ typedef struct __btrc_arc_header {
     _Atomic unsigned char in_suspects;
     _Atomic unsigned short pin_lock;
     _Atomic int state;
+    _Atomic unsigned char witness_root;
+    _Atomic unsigned long long live_epoch;
 } __btrc_arc_header;
 ```
 
-The header is 48 bytes. `type` points to an immutable descriptor of the
+The header is 64 bytes on a 64-bit target. `type` points to an immutable descriptor of the
 object's concrete class, so destruction and cycle visiting are correct even
 when the release site knows only a base type.
 
@@ -159,6 +161,18 @@ find cycles cheaply and trial deletion to confirm them.
   marks as live every object with a reference from outside. Liveness spreads
   along outgoing edges. Whatever remains unmarked is a dead cycle and is
   detached and destroyed.
+
+Before queueing a candidate, a release follows each object's cached owner,
+its witness, toward an object with an outside reference. The runtime keeps
+witnesses from pointing back at the object they witness, so building a tree
+whose nodes point back to their owners costs one short walk per release and
+no collection. [ARC runtime invariants](../design/arc-runtime.md#witness-choice)
+gives the rules.
+
+A constructor that throws loses its own reference to the partial object, and
+the error propagates. Whatever the partial object reached is reclaimed unless
+an outside reference keeps it alive; a partial object that escaped is
+destroyed later, without its destructor hook.
 
 A class whose fields cannot reach a managed object has no visit function. It
 is never a candidate, and it takes lock-free paths for retain and release.

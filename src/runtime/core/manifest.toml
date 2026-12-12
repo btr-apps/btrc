@@ -1183,7 +1183,7 @@ order = { python = 85, btrc = 85 }
 name = "__btrc_arc_register_incoming"
 category = "cycles"
 asset = "cycles.c"
-dependencies = ["__btrc_arc_header_of", "__btrc_safe_realloc", "__btrc_tls_state"]
+dependencies = ["__btrc_arc_header_of", "__btrc_arc_lock_state", "__btrc_safe_realloc", "__btrc_tls_state"]
 headers = []
 source_visible = false
 order = { python = 115, btrc = 115 }
@@ -1331,6 +1331,7 @@ dependencies = [
   "__btrc_arc_topology_state",
   "__btrc_arc_topology_depth_state",
   "__btrc_arc_validate_unlocked",
+  "__btrc_arc_lock_state",
 ]
 headers = []
 source_visible = false

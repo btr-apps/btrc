@@ -31,6 +31,10 @@ typedef struct __btrc_arc_header {
     /* Bit 15: per-object edge spinlock; bits 0..14: active witness-walk pins. */
     _Atomic unsigned short pin_lock;
     _Atomic int state;
+    /* Bit 0: proven live root; bit 1: on a cached liveness path. */
+    _Atomic unsigned char witness_root;
+    /* The liveness epoch in which a witness walk last proved this object. */
+    _Atomic unsigned long long live_epoch;
 } __btrc_arc_header;
 struct __btrc_arc_incoming {
     void* owner;
@@ -45,9 +49,12 @@ object itself as a full-snapshot sentinel); `deferred_next` links the object
 into the thread's deferred-destruction queue, `state` records whether it is
 live, queued or being destroyed, `in_suspects` tracks suspect-table membership
 for fast lock-free terminal release, `pin_lock` packs a per-object edge lock in
-bit 15 and a witness-walk pin count in bits 0..14 while keeping the header at
-48 bytes, and `suppress_hook` makes that queue skip the type's destruction
-hook, which the collector sets on unreachable roots of a partial construction.
+bit 15 and a witness-walk pin count in bits 0..14, `witness_root` and
+`live_epoch` cache a witness walk's proof that the object is live until an
+edge on the proven path is removed, and `suppress_hook` makes destruction skip
+the type's hook. Construction abandon sets `suppress_hook` on the root of a
+failed construction: the object was never constructed, so its hook never runs,
+whether it is reclaimed at once or later.
 
 `type` points to one immutable, process-lifetime descriptor for the object's
 concrete type. It is never inferred from a base-typed release site. This keeps
@@ -115,6 +122,49 @@ liveness propagates along outgoing edges. Only the remaining vertices are
 detached and destroyed. Exact global edge counts accelerate candidate
 selection; they do not replace trial-deletion verification.
 
+## Witness choice
+
+A release that leaves `rc == edge_rc` asks whether some chain of owners
+reaches an external root. The witness walk follows `live_witness` from owner to
+owner and stops at the first object with `rc > edge_rc`. A walk that fails
+costs an exclusive snapshot and a reverse search of `incoming` lists, or,
+inside a topology scope, a suspect and a full collection when the scope ends.
+Most failures come from two objects that are each other's witness, such as a
+view and the node it owns that points back to it. The runtime avoids them in
+three places:
+
+- When an owner is registered and the current witness points straight back at
+  the object, the new owner becomes the witness, unless it points back too.
+  When the witness's edge is removed, the replacement prefers an owner that
+  does not point back.
+- A walk that meets a missing witness, an object it already visited, or a
+  witness that points back takes a detour through the object's other
+  `incoming` owners and repoints the witness to the owner it takes.
+- When the reverse search proves an object live, it repoints the witness of
+  every object on the path it found, so the next release along that path
+  succeeds without a search.
+
+Repointing a witness clears bit 1 of `witness_root` and advances the liveness
+epoch when the object was on a cached path, because the cached proof no
+longer follows the witness. A walk that still fails falls back as before; the
+rules change only which owner is tried, never what counts as proof.
+
+A collector drain that finds no queued terminal object, no suspect and no
+pending topology flush returns before it claims a stripe or parks the error
+state.
+
+## Failed construction
+
+When a constructor throws, the constructor's own reference is abandoned. The
+runtime snapshots the graph reachable from the partial object, marks live
+everything that a reference from outside the snapshot keeps alive, and cuts
+and destroys the rest. If the partial object itself is live, because the
+constructor stored `self` in an object something else owns (an action held by
+a button attached to a live parent, for example), it loses only the
+constructor's reference and keeps `suppress_hook`. It is destroyed, hook
+skipped, when the last outside reference goes, or by the collector if that
+leaves it in a dead cycle. The error propagates to the caller either way.
+
 ## Cross-thread design
 
 The runtime uses C11 `stdatomic.h` directly so `--freestanding` builds require
@@ -130,7 +180,10 @@ from exclusive cycle snapshots with a strict lock hierarchy:
    `seq_cst` first, then checks every `topology` stripe and drains every
    `active` stripe with `seq_cst` (Dekker ordering), guaranteeing that visitors
    observe a stable object graph without serializing mutators against one
-   global lock.
+   global lock. Stripes are claimed in order by a `seq_cst` increment of
+   `next_stripe`, so the gate scans only the stripes claimed so far: a thread
+   that claims one after the scan read the counter is ordered after the
+   `snapshotting` store and sees it before touching the graph.
 2. **Level 1 (Striped slot locks):** Slot transactions (`__btrc_arc_replace_edge`,
    `__btrc_arc_destroy_slot`, `__btrc_arc_destroy_edge`) lock at most one
    128-byte-aligned stripe in `__btrc_arc_shared.slot_locks[512]` hashed by the
@@ -144,7 +197,8 @@ from exclusive cycle snapshots with a strict lock hierarchy:
    suspect table guarded by `__btrc_arc_shared.suspect_lock`, deduplicated with
    `header->in_suspects`. Witness walks pin the candidate in bits 0..14 of
    `header->pin_lock` and traverse `live_witness` hand-over-hand with Brent's
-   cycle check before falling back to suspect insertion.
+   cycle check before falling back to suspect insertion. The witness rules
+   below keep that fallback rare.
 5. **Lock-free terminal drains:** User destructors and hooks never run while
    any lock or snapshot gate is held. Objects reaching `rc == 0` enqueue onto
    the releasing thread's intrusive deferred FIFO, wait for any active witness
