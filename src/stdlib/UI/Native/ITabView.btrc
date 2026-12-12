@@ -1,0 +1,104 @@
+//! A native tab view: a bar of tabs over the selected tab's page, each page a host for views.
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IView;
+
+/// How a tab view's tabs behave.
+enum TabViewStyle {
+	/// Document tabs a person can close and reorder.
+	TAB_VIEW_DOCUMENTS,
+	/// Fixed pages.
+	TAB_VIEW_PAGES
+};
+
+/// What a tab view event reports.
+enum TabViewEventKind {
+	/// A person selected a tab.
+	TAB_VIEW_SELECTED,
+	/// A person asked to close a tab; the program decides and calls `removeTab`.
+	TAB_VIEW_CLOSE_REQUESTED,
+	/// A person dragged a tab to a new index.
+	TAB_VIEW_MOVED,
+	/// A person pressed the add button.
+	TAB_VIEW_ADD_REQUESTED
+};
+
+/// One thing a person did to a tab view.
+class TabViewEvent {
+	/// Which of the tab view's events this is.
+	public TabViewEventKind kind;
+	/// The caller's id of the tab; empty for an add request.
+	public string tabId;
+	/// For a move, the tab's new index; -1 otherwise.
+	public int index;
+
+	/// Creates an event about `tabId`.
+	public TabViewEvent(TabViewEventKind kind, string tabId, int index) {
+		self.kind = kind;
+		self.tabId = tabId;
+		self.index = index;
+	}
+}
+
+/// Receives a tab view's events on the UI executor, after native dispatch.
+interface ITabViewHandler {
+	/// Receives one thing a person did to the tab view.
+	@ui void tabViewEvent(TabViewEvent event);
+}
+
+/// A tab view. Each tab's page is a host: an `IContainer` whose frame follows
+/// the page, in which the caller arranges views in points from its top-left.
+/// Views attached to a page belong to it; `removeTab` detaches them, open, and
+/// closing the tab view closes them. Tabs are keyed by the caller's ids.
+/// Setters raise no events; only a person does.
+///
+/// A provider or toolkit without native tab views answers an unavailable tab
+/// view: `isAvailable()` is false, `limitation()` says which provider or
+/// toolkit lacks them, queries answer zero or null, and the other tab members
+/// and input registrations throw that limitation. As a view it keeps its
+/// frame, visibility and labels, takes no input, and containers refuse it.
+///
+/// @example Two pages
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.ITabView;
+///
+/// GUI.initialize();
+/// var tabs = GUI.createTabView(TAB_VIEW_PAGES);
+/// if (tabs.isAvailable()) {
+///     tabs.insertTab(0, "general", "General", "gearshape", false).attach(GUI.createLabel("General settings"));
+///     tabs.insertTab(1, "advanced", "Advanced", "", false);
+///     tabs.selectTab("general");
+/// }
+/// GUI.close();
+/// ```
+interface ITabView extends IView {
+	/// Whether the tab view is native and its members work.
+	bool isAvailable();
+	/// Why the tab view is unavailable, naming the provider or toolkit; empty when it is available.
+	string limitation();
+	/// Inserts a tab at `index` and returns its page's host.
+	IContainer insertTab(int index, string tabId, string label, string symbol, bool closable);
+	/// Removes a tab; the views of its page are detached and stay open.
+	void removeTab(string tabId);
+	/// Selects a tab without raising an event.
+	void selectTab(string tabId);
+	/// The id of the selected tab, or null.
+	string? selectedTab();
+	/// Replaces a tab's label.
+	void setTabLabel(string tabId, string label);
+	/// Shows or hides the button that asks for a new tab.
+	void setAddButton(bool shown);
+	/// The tabs' ids in display order; empty when unavailable.
+	Vector<string> tabIds();
+	/// Registers a scoped handler for tabs a person selects.
+	ICallbackRegistration onSelected(ITabViewHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for tabs a person asks to close.
+	ICallbackRegistration onCloseRequested(ITabViewHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for tabs a person moves.
+	ICallbackRegistration onMoved(ITabViewHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for presses of the add button.
+	ICallbackRegistration onAddRequested(ITabViewHandler handler, CallbackScope owner);
+}

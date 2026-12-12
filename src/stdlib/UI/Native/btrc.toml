@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_ui_native"
-exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IProgressIndicator", "IScrollView", "ISelect", "ISharedFrameView", "ISlider", "IStack", "ITextField", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "Popover", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
+exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "CompositeEvents", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IContentDialog", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IPopoverView", "IProgressIndicator", "IScrollView", "ISelect", "ISharedFrameView", "ISlider", "ISplitLayout", "IStack", "ITabView", "ITableView", "ITextField", "IToolbar", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "Popover", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "Unavailable.Views", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
 [dependencies]
 core = { path = "../../Core" }
 gpu = { path = "../../GPU" }
@@ -97,6 +97,7 @@ symbols = [
 	"btrcShimFolderDialogState", "btrcShimFolderDialogPath", "btrcShimFolderDialogRelease", "btrcShimFileDialogOpen", "btrcShimFileDialogState", "btrcShimFileDialogPathCount", "btrcShimFileDialogPathAt", "btrcShimFileDialogRelease", "BTRC_SHIM_EVENT_NONE", "BTRC_SHIM_EVENT_QUIT",
 	"BTRC_SHIM_EVENT_USER", "BTRC_SHIM_EVENT_WINDOW_SHOWN", "BTRC_SHIM_EVENT_WINDOW_HIDDEN", "BTRC_SHIM_EVENT_WINDOW_EXPOSED",
 	"BTRC_SHIM_EVENT_WINDOW_RESIZED", "BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED", "BTRC_SHIM_EVENT_WINDOW_DISPLAY_SCALE_CHANGED", "BTRC_SHIM_EVENT_WINDOW_SCREEN_CHANGED", "BTRC_SHIM_EVENT_DISPLAY_FRAME", "BTRC_SHIM_EVENT_WINDOW_LIVE_RESIZE_START", "BTRC_SHIM_EVENT_WINDOW_LIVE_RESIZE_END", "BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED", "BTRC_SHIM_EVENT_POINTER_MOTION_RELATIVE", "BTRC_SHIM_EVENT_ACCESSIBILITY_ACTION", "BTRC_SHIM_EVENT_TEXT_COMMAND",
+	"BTRC_SHIM_EVENT_HOST_RESIZED", "BTRC_SHIM_EVENT_TOOLBAR_ITEM", "BTRC_SHIM_EVENT_TOOLBAR_TOGGLE", "BTRC_SHIM_EVENT_TOOLBAR_SEARCH", "BTRC_SHIM_EVENT_SPLIT_RESIZED", "BTRC_SHIM_EVENT_SPLIT_COLLAPSED", "BTRC_SHIM_EVENT_SPLIT_ITEM", "BTRC_SHIM_EVENT_TABLE_VISIBLE", "BTRC_SHIM_EVENT_TABLE_SELECTION", "BTRC_SHIM_EVENT_TABLE_ACTIVATED", "BTRC_SHIM_EVENT_TABLE_SORT", "BTRC_SHIM_EVENT_TABLE_EXPANDED", "BTRC_SHIM_EVENT_TABLE_EDITED", "BTRC_SHIM_EVENT_TABLE_TOGGLED", "BTRC_SHIM_EVENT_POPOVER_CLOSED", "BTRC_SHIM_EVENT_DIALOG_CLOSED", "BTRC_SHIM_EVENT_TAB_SELECTED", "BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED", "BTRC_SHIM_EVENT_TAB_MOVED", "BTRC_SHIM_EVENT_TAB_ADD_REQUESTED",
 	"BTRC_SHIM_EVENT_WINDOW_MINIMIZED", "BTRC_SHIM_EVENT_WINDOW_RESTORED", "BTRC_SHIM_EVENT_WINDOW_MOUSE_ENTER", "BTRC_SHIM_EVENT_WINDOW_MOUSE_LEAVE",
 	"BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED", "BTRC_SHIM_EVENT_WINDOW_FOCUS_LOST", "BTRC_SHIM_EVENT_WINDOW_CLOSE_REQUESTED", "BTRC_SHIM_EVENT_KEY_DOWN",
 	"BTRC_SHIM_EVENT_KEY_UP", "BTRC_SHIM_EVENT_TEXT_EDITING", "BTRC_SHIM_EVENT_TEXT_INPUT", "BTRC_SHIM_EVENT_MOUSE_MOTION",
@@ -144,6 +145,28 @@ symbols = [
 	"btrcShimPictureCreate", "btrcShimPictureSet", "btrcShimFillCreate", "btrcShimFillSet", "btrcShimFillSetBorder", "btrcShimScrollbarCreate", "btrcShimScrollbarSet"
 ]
 read-only-borrows = ["btrcShimControlSetToolTip.text", "btrcShimControlSetAccessibilityLabel.label", "btrcShimButtonCreate.title", "btrcShimButtonSetTitle.title", "btrcShimLabelCreate.text", "btrcShimLabelSetText.text", "btrcShimSelectAppend.title", "btrcShimSelectShow.shown", "btrcShimTextCreate.text", "btrcShimTextCreate.placeholder", "btrcShimTextSet.text", "btrcShimTextSetPlaceholder.placeholder", "btrcShimPictureSet.pixels"]
+os = ["linux", "windows", "android", "ios"]
+
+[[native.bindings]]
+module = "Shim.ShimViews"
+header = "Shim/ShimViews.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"btrcShimHostBeginPlacement", "btrcShimHostPlace", "btrcShimHostPlaceHole", "btrcShimHostEndPlacement", "btrcShimHostWidth", "btrcShimHostHeight",
+	"btrcShimToolbarCreate", "btrcShimToolbarAddButton", "btrcShimToolbarAddToggle", "btrcShimToolbarAddMenu", "btrcShimToolbarAddSearch", "btrcShimToolbarAddSpace",
+	"btrcShimToolbarAddSeparator", "btrcShimToolbarSetItemEnabled", "btrcShimToolbarSetItemChecked", "btrcShimToolbarSetItemLabel", "btrcShimToolbarContentInset", "btrcShimSplitCreate",
+	"btrcShimSplitPane", "btrcShimSplitSetWidths", "btrcShimSplitSetCollapsed", "btrcShimSplitCollapsed", "btrcShimSplitWidth", "btrcShimSplitAddItem",
+	"btrcShimSplitSelectItem", "btrcShimTableCreate", "btrcShimTableAddColumn", "btrcShimTableSetRowCount", "btrcShimTableSetCell", "btrcShimTableReloadRows",
+	"btrcShimTableSetOutline", "btrcShimTableSetSelection", "btrcShimTableSelectedCount", "btrcShimTableSelected", "btrcShimTableScrollToRow", "btrcShimTableSetSort",
+	"btrcShimPopoverCreate", "btrcShimPopoverSetSize", "btrcShimPopoverShow", "btrcShimPopoverClose", "btrcShimDialogCreate", "btrcShimDialogSetButtons",
+	"btrcShimDialogContent", "btrcShimDialogShow", "btrcShimDialogClose", "btrcShimTabsCreate", "btrcShimTabsInsert", "btrcShimTabsRemove",
+	"btrcShimTabsSelect", "btrcShimTabsSetLabel", "btrcShimTabsSetAddButton", "btrcShimWindowSetBackdrop", "btrcShimBackdropLimitation", "BTRC_SHIM_TABLE_RESIZABLE",
+	"BTRC_SHIM_TABLE_SORTABLE", "BTRC_SHIM_TABLE_EDITABLE", "BTRC_SHIM_TABLE_CHECK_BOX", "BTRC_SHIM_EDGE_BOTTOM", "BTRC_SHIM_EDGE_TOP", "BTRC_SHIM_EDGE_LEADING",
+	"BTRC_SHIM_EDGE_TRAILING", "BTRC_SHIM_DIALOG_CLOSE", "BTRC_SHIM_DIALOG_PRIMARY", "BTRC_SHIM_DIALOG_SECONDARY", "BTRC_SHIM_TABS_DOCUMENTS", "BTRC_SHIM_TABS_PAGES",
+	"BTRC_SHIM_BACKDROP_NONE", "BTRC_SHIM_BACKDROP_BASE", "BTRC_SHIM_BACKDROP_ALTERNATE", "BTRC_SHIM_BACKDROP_TRANSIENT"
+]
+read-only-borrows = ["btrcShimToolbarAddButton.label", "btrcShimToolbarAddButton.symbol", "btrcShimToolbarAddButton.toolTip", "btrcShimToolbarAddToggle.label", "btrcShimToolbarAddToggle.symbol", "btrcShimToolbarAddMenu.label", "btrcShimToolbarAddMenu.symbol", "btrcShimToolbarAddSearch.placeholder", "btrcShimToolbarSetItemLabel.label", "btrcShimSplitAddItem.label", "btrcShimSplitAddItem.symbol", "btrcShimTableAddColumn.title", "btrcShimTableSetCell.text", "btrcShimTableSetCell.symbol", "btrcShimDialogCreate.title", "btrcShimDialogSetButtons.primary", "btrcShimDialogSetButtons.secondary", "btrcShimDialogSetButtons.close", "btrcShimTabsInsert.label", "btrcShimTabsInsert.symbol", "btrcShimTabsSetLabel.label"]
 os = ["linux", "windows", "android", "ios"]
 
 [[native.bindings]]

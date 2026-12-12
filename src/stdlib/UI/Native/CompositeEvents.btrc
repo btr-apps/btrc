@@ -1,0 +1,154 @@
+//! Holds the scoped handlers of a composite view's events and delivers what its provider noted, on the UI thread.
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+
+/// One scoped handler of a composite view event. Cancelling it stops delivery; a delivery in progress finishes first.
+class CompositeEventRegistration<Handler> implements ICallbackRegistration {
+	private Handler _handler;
+	private bool _open = true;
+	private bool _held = true;
+	private int _active = 0;
+
+	/// Creates an open registration for `handler`.
+	public CompositeEventRegistration(Handler handler) { self._handler = handler; }
+
+	/// Reports whether events are still delivered.
+	public bool isOpen() { return self._open; }
+
+	/// The handler while the registration holds it; check `holds` first.
+	public Handler handler() { return self._handler; }
+
+	/// Whether the registration still holds its handler.
+	public bool holds() { return self._held; }
+
+	/// Marks a delivery as running, so cancelling waits for it.
+	public void enter() { self._active++; }
+
+	/// Marks a delivery as finished and releases the handler once cancelled.
+	public void leave() {
+		if (self._active > 0) { self._active--; }
+		if (!self._open && self._active == 0) { self._held = false; }
+	}
+
+	/// Stops delivery, reporting pending while a delivery is on the stack.
+	public CallbackCancellation cancel() {
+		self._open = false;
+		if (self._active > 0) { return CALLBACK_CANCELLATION_PENDING; }
+		self._held = false;
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	/// Reports how far cancelling has got.
+	public CallbackCancellation pollCompletion() {
+		if (self._open) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
+		if (self._active > 0) { return CALLBACK_CANCELLATION_PENDING; }
+		self._held = false;
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+}
+
+/// One kind of event of a composite view: its scoped handlers and the events
+/// its provider noted and has not delivered yet. The provider notes events
+/// as the toolkit reports them and delivers them in a later phase of the same
+/// turn, so a handler never runs inside native event dispatch.
+///
+/// @example Note an event and deliver it to a handler
+/// ```btrc
+/// import Library.Interop.Callback;
+/// import Library.UI.Native.CompositeEvents;
+///
+/// interface ICountHandler { void counted(int value); }
+///
+/// class Total implements ICountHandler {
+///     public int sum = 0;
+///     public void counted(int value) { self.sum += value; }
+/// }
+///
+/// class Counting {
+///     class void deliver(ICountHandler handler, int value) { handler.counted(value); }
+/// }
+///
+/// int main() {
+///     var total = Total();
+///     var scope = CallbackScope();
+///     var source = new CompositeEventSource<ICountHandler, int>(Counting.deliver);
+///     source.add(total, scope);
+///     source.note(2);
+///     source.note(3);
+///     source.deliver();
+///     scope.cancel();
+///     source.note(4);
+///     source.deliver();
+///     return total.sum == 5 ? 0 : 1;
+/// }
+/// ```
+class CompositeEventSource<Handler, Event> {
+	private Vector<CompositeEventRegistration<Handler>> _registrations = [];
+	private Vector<Event> _pending = [];
+	private CFunction<void, Handler, Event> _deliver;
+	private bool _closed = false;
+
+	/// Creates a source that hands each event to a handler with `deliver`.
+	public CompositeEventSource(CFunction<void, Handler, Event> deliver) {
+		if (deliver == null) { throw "A composite event source needs a delivery function"; }
+		self._deliver = deliver;
+	}
+
+	/// Registers `handler` until `owner` or the returned registration is cancelled.
+	public ICallbackRegistration add(Handler handler, CallbackScope owner) {
+		if (self._closed) { throw "The composite view is closed"; }
+		if (owner == null) { throw "A composite event handler needs an owning scope"; }
+		self.prune();
+		var registration = new CompositeEventRegistration<Handler>(handler);
+		owner.track(registration);
+		self._registrations.push(registration);
+		return registration;
+	}
+
+	/// Whether an open registration would receive an event noted now.
+	public bool isObserved() {
+		for registration in self._registrations { if (registration.isOpen()) { return true; } }
+		return false;
+	}
+
+	/// Keeps `event` for the next delivery when someone listens; otherwise drops it.
+	public void note(Event event) {
+		if (self._closed || !self.isObserved()) { return; }
+		self._pending.push(event);
+	}
+
+	/// The events noted and not yet delivered.
+	public int pendingCount() { return self._pending.length; }
+
+	/// Hands every noted event to every open handler, in order, and returns how many events it delivered.
+	public int deliver() {
+		if (self._pending.isEmpty()) { return 0; }
+		var events = self._pending;
+		self._pending = [];
+		var registrations = self._registrations.copy();
+		for event in events {
+			for registration in registrations {
+				if (!registration.isOpen() || !registration.holds()) { continue; }
+				registration.enter();
+				try { self._deliver(registration.handler(), event); }
+				finally { registration.leave(); }
+			}
+		}
+		self.prune();
+		return events.length;
+	}
+
+	/// Drops undelivered events and cancels every registration.
+	public void close() {
+		self._closed = true;
+		self._pending.clear();
+		for registration in self._registrations { registration.cancel(); }
+	}
+
+	private void prune() {
+		for (int index = self._registrations.length - 1; index >= 0; index--) {
+			if (self._registrations.get(index).pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) { self._registrations.remove(index); }
+		}
+	}
+}

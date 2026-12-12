@@ -30,6 +30,12 @@ import Library.UI.Native.ISlider;
 import Library.UI.Native.ISelect;
 import Library.UI.Native.IScrollView;
 import Library.UI.Native.IGrid;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.ISplitLayout;
+import Library.UI.Native.ITableView;
+import Library.UI.Native.IPopoverView;
+import Library.UI.Native.IContentDialog;
+import Library.UI.Native.ITabView;
 import Library.UI.Native.Shim;
 import Library.UI.Native.ApplicationPublisher;
 import Library.UI.Native.ApplicationScheduler;
@@ -52,6 +58,14 @@ import Library.UI.Native.Shim.ShimImageView;
 import Library.UI.Native.Shim.ShimIndicators;
 import Library.UI.Native.Shim.ShimGPUView;
 import Library.UI.Native.Shim.DialogPump;
+import Library.UI.Native.Shim.ShimViews;
+import Library.UI.Native.Unavailable.Views;
+import Library.UI.Native.Shim.ShimToolbar;
+import Library.UI.Native.Shim.ShimSplitLayout;
+import Library.UI.Native.Shim.ShimTableView;
+import Library.UI.Native.Shim.ShimPopoverView;
+import Library.UI.Native.Shim.ShimContentDialog;
+import Library.UI.Native.Shim.ShimTabView;
 
 /* The public attachment retains the work result. Its scope registration owns
  * physical detach, so a drained work failure does not strand the owning scope. */
@@ -322,7 +336,7 @@ class ShimDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
 	public bool writeScreenshotPng(string path, Image pixels) { return false; }
 }
 
-class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetirer {
+class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetirer, IShimMenuSource, IShimWindowFinder {
 	class ShimApplication? liveResizeOwner = null;
 	class ShimApplication? telemetryOwner = null;
 	private ShimContext _context;
@@ -330,6 +344,12 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 	private Vector<ShimMenuSession> _menus = [];
 	private int _menuToken = 0;
 	private Vector<IView> _views = [];
+	/* Composite views by id, for their events; and those that are not views,
+	 * which the application closes itself. */
+	private Vector<IShimComposite> _composites = [];
+	private Vector<IShimClosable> _parts = [];
+	/* The open toolbars, one per window. */
+	private Vector<ShimToolbar> _toolbars = [];
 	private Vector<IView> _closingRoots = [];
 	private ApplicationScheduler _scheduler;
 	private Vector<ApplicationPublisher> _publishers = [];
@@ -618,6 +638,125 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 
 	public IGrid createGrid(int columns, int rows, double columnSpacing, double rowSpacing) { self.requireCreation(); var view = ShimGrid(self._context, columns, rows, columnSpacing, rowSpacing); self.rememberView(view); return view; }
 
+	/* The facade window, as one of the application's own. */
+	public ShimWindow? shimWindowOf(IWindow window) {
+		if (window == null) { return null; }
+		for candidate in self._windows { IWindow facade = candidate; if (facade == window) { return candidate; } }
+		return null;
+	}
+
+	private ShimWindow requireWindow(IWindow window) {
+		var native = self.shimWindowOf(window);
+		if (native == null || !native.isOpen()) { throw "The window is closed or belongs to another application"; }
+		return native;
+	}
+
+	private void rememberComposite(IShimComposite composite) {
+		for (int index = self._composites.length - 1; index >= 0; index--) { if (!self._composites.get(index).isOpen()) { self._composites.remove(index); } }
+		self._composites.push(composite);
+	}
+
+	private void rememberPart(IShimClosable part) {
+		var composite = (IShimComposite?)part;
+		if (composite != null) { self.rememberComposite(composite); }
+		for (int index = self._parts.length - 1; index >= 0; index--) { var previous = self._parts.get(index); if (!previous.isOpen() && previous.pollClose() == CALLBACK_CANCELLATION_COMPLETE) { self._parts.remove(index); } }
+		self._parts.push(part);
+	}
+
+	public IToolbar createToolbar(IWindow window) {
+		self.requireCreation();
+		var native = self.requireWindow(window);
+		for (int index = self._toolbars.length - 1; index >= 0; index--) {
+			var other = self._toolbars.get(index);
+			if (!other.isOpen()) { self._toolbars.remove(index); }
+			else if (other.window() == native) { throw "The window already has a toolbar"; }
+		}
+		var toolbar = ShimToolbar.create(self._context, native, self);
+		if (toolbar == null) { return UnavailableToolbar(ShimComposites.limitation("toolbar")); }
+		self._toolbars.push(toolbar);
+		self.rememberPart(toolbar);
+		return toolbar;
+	}
+
+	public ISplitLayout createSplitLayout(IWindow window, int panes) {
+		self.requireCreation();
+		var native = self.requireWindow(window);
+		var layout = ShimSplitLayout.create(self._context, native, panes);
+		var part = (IShimClosable?)layout;
+		if (part != null) { self.rememberPart(part); }
+		return layout;
+	}
+
+	public ITableView createTableView(bool outline) {
+		self.requireCreation();
+		var table = ShimTableView.create(self._context, outline);
+		/* An unavailable view holds nothing native, so the application does not close it. */
+		var composite = (IShimComposite?)table;
+		if (composite != null) { self.rememberView(table); self.rememberComposite(composite); }
+		return table;
+	}
+
+	public IPopoverView createPopoverView() {
+		self.requireCreation();
+		var popover = ShimPopoverView.create(self._context, self);
+		var part = (IShimClosable?)popover;
+		if (part != null) { self.rememberPart(part); }
+		return popover;
+	}
+
+	public IContentDialog createContentDialog(IWindow window, string title) {
+		self.requireCreation();
+		var native = self.requireWindow(window);
+		var dialog = ShimContentDialog.create(self._context, native, title);
+		var part = (IShimClosable?)dialog;
+		if (part != null) { self.rememberPart(part); }
+		return dialog;
+	}
+
+	public ITabView createTabView(TabViewStyle style) {
+		self.requireCreation();
+		var tabs = ShimTabView.create(self._context, style);
+		/* An unavailable view holds nothing native, so the application does not close it. */
+		var composite = (IShimComposite?)tabs;
+		if (composite != null) { self.rememberView(tabs); self.rememberComposite(composite); }
+		return tabs;
+	}
+
+	/* A toolbar item's menu: a popup session the application keeps, so its
+	 * choices arrive as any popup menu's do. */
+	public ShimMenuSession openMenu(Menu menu, IMenuHandler handler, CallbackScope owner) {
+		menu.validate();
+		var session = self.menuSession(false, handler, owner);
+		try { session.append(menu, 0); }
+		catch (string error) { session.cancel(); throw error; }
+		return session;
+	}
+
+	/* Hands the composite views' noted events to their handlers. */
+	private void deliverComposites() {
+		for composite in self._composites.copy() {
+			if (!composite.isOpen()) { continue; }
+			try { composite.deliverEvents(); } catch (string error) { self.failWork(error); }
+		}
+	}
+
+	private void routeComposite(BtrcShimEvent* event) {
+		int id = (int)event->control;
+		for composite in self._composites { if (composite.compositeId() == id && composite.isOpen()) { composite.compositeEvent(event); return; } }
+	}
+
+	/* The composite views that are not views close before the windows they belong to. */
+	private CallbackCancellation closeParts() {
+		CallbackCancellation result = CALLBACK_CANCELLATION_COMPLETE;
+		for (int index = self._parts.length - 1; index >= 0; index--) {
+			var part = self._parts.get(index);
+			var state = part.isOpen() ? part.close() : part.pollClose();
+			if (state == CALLBACK_CANCELLATION_COMPLETE) { self._parts.remove(index); }
+			else { result = self.combine(result, state); }
+		}
+		return result;
+	}
+
 	public bool hasSystemMenuBar() { self.requireUIThread(); return btrcShimHasMenuBar(); }
 
 	public bool hasNativeContextMenus() { self.requireUIThread(); return btrcShimHasContextMenus(); }
@@ -739,6 +878,7 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 					}
 				}
 			}
+			else if (ShimComposites.isCompositeEvent(event.type)) { self.routeComposite(&event); }
 			else if (event.window != 0u) {
 				if (event.type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_MOTION || event.type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN || event.type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_BUTTON_UP || event.type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_WHEEL || event.type == (unsigned int)BTRC_SHIM_EVENT_KEY_DOWN || event.type == (unsigned int)BTRC_SHIM_EVENT_KEY_UP || event.type == (unsigned int)BTRC_SHIM_EVENT_TOUCH || event.type == (unsigned int)BTRC_SHIM_EVENT_TOUCH_GESTURE) {
 					btrcShimTelemetryRecordInputEvent((uint64_t)1);
@@ -871,6 +1011,7 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 			(void)btrcShimDrainPosted(64);
 			self.serviceNativeQuit();
 			for window in self._windows { if (window.isOpen()) { window.settle(); } }
+			self.deliverComposites();
 			for (int offset = 0; offset < 5; offset++) {
 				int phase = (self._rotation + offset) % 5;
 				if (phase == 0) { self.runDelayed(); }
@@ -921,7 +1062,8 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 	}
 
 	private CallbackCancellation closeViews() {
-		CallbackCancellation result = CALLBACK_CANCELLATION_COMPLETE;
+		CallbackCancellation result = self.closeParts();
+		if (result != CALLBACK_CANCELLATION_COMPLETE) { return result; }
 		for (int index = self._windows.length - 1; index >= 0; index--) {
 			var window = self._windows.get(index);
 			var state = window.isOpen() ? window.close() : window.pollClose();

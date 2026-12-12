@@ -1,0 +1,89 @@
+//! A native popover (flyout): a transient panel shown next to a view or a rectangle of a window, hosting views.
+
+import Library.Interop.Callback;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+
+/// The side of its anchor a popover prefers to show on; the toolkit may choose another when there is no room.
+enum PopoverViewEdge {
+	/// Below the anchor.
+	POPOVER_VIEW_EDGE_BOTTOM,
+	/// Above the anchor.
+	POPOVER_VIEW_EDGE_TOP,
+	/// Before the anchor in reading order: its left in left-to-right text.
+	POPOVER_VIEW_EDGE_LEADING,
+	/// After the anchor in reading order.
+	POPOVER_VIEW_EDGE_TRAILING
+};
+
+/// A popover went away.
+class PopoverEvent {
+	/// True when a person dismissed it (clicked outside or pressed Escape); false when the program did.
+	public bool byPerson;
+
+	/// Creates the event.
+	public PopoverEvent(bool byPerson) { self.byPerson = byPerson; }
+}
+
+/// Receives a popover's events on the UI executor, after native dispatch.
+interface IPopoverViewHandler {
+	/// Receives the popover going away.
+	@ui void popoverDismissed(PopoverEvent event);
+}
+
+/// A transient panel. Its content is a host: an `IContainer` whose frame
+/// follows the panel, in which the caller arranges views in points from its
+/// top-left; `setContentSize` asks for the panel's size. Views attached to the
+/// content belong to it, take input only while the popover shows, and close
+/// with it.
+///
+/// A provider or toolkit without native popovers answers an unavailable
+/// popover: `isAvailable()` is false, `limitation()` says which provider or
+/// toolkit lacks them, queries answer false and every other member throws
+/// that limitation. The drawn `Popover` is the fallback.
+///
+/// @example Show a popover below a button
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.IPopoverView;
+///
+/// GUI.initialize();
+/// var window = GUI.createWindow("Popover", 400.0, 300.0);
+/// var button = GUI.createButton("Details");
+/// window.attachRoot(button);
+/// window.show();
+/// var popover = GUI.createPopoverView();
+/// if (popover.isAvailable()) {
+///     popover.setContentSize(220.0, 120.0);
+///     popover.content().attach(GUI.createLabel("More about this item"));
+///     popover.showFrom(button, POPOVER_VIEW_EDGE_BOTTOM);
+/// }
+/// GUI.close();
+/// ```
+interface IPopoverView {
+	/// Whether the popover is native and its members work.
+	bool isAvailable();
+	/// Why the popover is unavailable, naming the provider or toolkit; empty when it is available.
+	string limitation();
+	/// The host of the popover's views.
+	IContainer content();
+	/// Asks for the panel's content size in points.
+	void setContentSize(double width, double height);
+	/// Shows the popover next to `anchor`, a view attached to a shown window. False when it cannot show.
+	bool showFrom(IView anchor, PopoverViewEdge edge);
+	/// Shows the popover next to a rectangle of `window`'s content, in points. False when it cannot show.
+	bool showAt(IWindow window, double x, double y, double width, double height, PopoverViewEdge edge);
+	/// Whether the popover shows now; false when unavailable.
+	bool isShown();
+	/// Hides the popover; its handlers hear it with `byPerson` false.
+	void dismiss();
+	/// Registers a scoped handler for the popover going away.
+	ICallbackRegistration onDismissed(IPopoverViewHandler handler, CallbackScope owner);
+	/// Reports whether the popover has not been closed.
+	bool isOpen();
+	/// Hides and removes the popover, closes its views and ends its registrations.
+	CallbackCancellation close();
+	/// Returns how far closing has got.
+	CallbackCancellation pollClose();
+}

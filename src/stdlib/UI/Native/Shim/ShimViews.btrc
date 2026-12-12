@@ -1,0 +1,200 @@
+/* The composite views' C declarations (ShimViews.h), the host BTRC places
+ * views in, and what windows and the application need to know of a
+ * composite view: its panes, its events and its lifetime. */
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.Unavailable.Views;
+import Library.UI.Native.Shim;
+import Library.UI.Native.Shim.ShimContainer;
+import Library.UI.Native.Shim.ShimContext;
+import Library.UI.Native.Shim.ShimControls;
+import Library.UI.Native.Shim.ShimPainter;
+import Library.UI.Native.Shim.ShimToolkits;
+import Library.UI.Native.Shim.ShimView;
+
+class ShimComposites {
+	/* Why the chosen toolkit has no views of `family`. */
+	class string limitation(string family) {
+		string name = ShimToolkits.name();
+		if (name.isEmpty()) { name = ShimToolkits.builtin(); }
+		return UnavailableViews.limitation(f"the {name} toolkit", family);
+	}
+
+	/* Whether `type` is an event of ShimViews.h, which names its view in `control`. */
+	class bool isCompositeEvent(unsigned int type) { return type >= (unsigned int)BTRC_SHIM_EVENT_HOST_RESIZED && type <= (unsigned int)BTRC_SHIM_EVENT_TAB_ADD_REQUESTED; }
+
+	/* The text of an event, or empty. */
+	class string text(BtrcShimEvent* event) { return event->text == null ? "" : Strings.copy((char*)event->text); }
+}
+
+/* A composite view the application routes events to by its id. Events are
+ * noted while the shim's events are dispatched and delivered in a later
+ * phase of the same turn. */
+interface IShimComposite {
+	int compositeId();
+	bool isOpen();
+	void compositeEvent(BtrcShimEvent* event);
+	/* Hands what was noted to the handlers; returns how many events. */
+	int deliverEvents();
+}
+
+/* A composite view that is not a view (a toolbar, split view, popover or
+ * dialog), which the application closes when it closes. */
+interface IShimClosable {
+	bool isOpen();
+	CallbackCancellation close();
+	CallbackCancellation pollClose();
+}
+
+/* A composite view a window holds (a toolbar, a split view, a shown popover
+ * or a dialog): the window places its panes after its own views, finds
+ * views in them and tells them its eligibility. Before the window closes it
+ * lets go of each part: a toolbar, split view or dialog closes with it, a
+ * popover is hidden. Polled until complete; a part leaves the window with
+ * `removePart`. */
+interface IShimWindowPart {
+	Vector<ShimHostPane> hostPanes();
+	void refreshPanes(bool eligible);
+	CallbackCancellation windowClosing();
+}
+
+/* A host of a composite view (ShimViews.h): a container whose frame follows
+ * the native host, in which views are arranged in points from its top-left
+ * as in a window, and placed by a pass of its own after the pass of the
+ * window or host that holds its view. The host belongs to its composite
+ * view, which destroys it; until then the pane is attached to that view (a
+ * tab view's child, or claimed) and can be neither attached elsewhere nor
+ * closed by an alias. Drawn content
+ * (a GPU or canvas view) is not composed in a host, which has no GPU surface
+ * of its own: it is placed as a hole. */
+class ShimHostPane extends ShimContainerView implements IContainer, IShimHostPass {
+	private BtrcShimControl* _host;
+
+	public ShimHostPane(ShimContext context, BtrcShimControl* host) {
+		self.adoptNode(ShimViewNode(context));
+		if (host == null) { throw "A composite view handed out no host"; }
+		self._host = host;
+		self.node().separateHost = true;
+		self.node().clipsChildren = true;
+	}
+
+	/* The pane belongs to a composite view that is not a view itself (a split
+	 * view, popover or dialog), so no container may take it. */
+	public void claim() { self.node().attached = true; }
+
+	/* The host's frame is the native host's. */
+	public void arrange(double x, double y, double width, double height) {
+		var node = self.node();
+		if (x == node.x && y == node.y && width == node.width && height == node.height) { return; }
+		throw "A host's frame follows its native host";
+	}
+
+	/* The native host has a new size (HOST_RESIZED or a pass). */
+	public void resize(double width, double height) {
+		var node = self.node();
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) { return; }
+		if (width == node.width && height == node.height) { return; }
+		node.width = width;
+		node.height = height;
+		node.invalidate();
+	}
+
+	/* One pass: every view of the host is handed to it with its frame, back to front. */
+	public void placeHost() {
+		var host = self._host;
+		var node = self.node();
+		if (host == null || !node.isOpen()) { return; }
+		self.resize(btrcShimHostWidth(host), btrcShimHostHeight(host));
+		var placer = ShimPlacer(node.width, node.height, null);
+		if (node.visible) { ShimComposite.paintChildren(node, placer, 0.0, 0.0); }
+		btrcShimHostBeginPlacement(host);
+		for placement in placer.placements() {
+			var clip = placement.clip;
+			if (placement.control == null) { btrcShimHostPlaceHole(host, placement.x, placement.y, placement.width, placement.height, clip.x, clip.y, clip.width, clip.height); }
+			else { btrcShimHostPlace(host, placement.control, placement.x, placement.y, placement.width, placement.height, clip.x, clip.y, clip.width, clip.height); }
+		}
+		btrcShimHostEndPlacement(host);
+		placer.placeHosts();
+	}
+
+	/* Moves the host's views to another window host (or none), as a window
+	 * moves its root: their event routes follow, then their eligibility. */
+	public void rehost(ShimViewHost? host, bool eligible) {
+		var node = self.node();
+		if (!node.isOpen()) { return; }
+		var transition = ShimAttachmentTransition();
+		if (!transition.prepare(node, host)) { throw "Native host attachment capture capacity unavailable"; }
+		self.attachTo(host);
+		node.markInteraction(eligible);
+		node.settleInteraction();
+		transition.commit();
+		node.publishInteraction();
+		transition.finish();
+		node.invalidate();
+	}
+
+	/* Whether the host's views may take input now. */
+	public void refresh(bool eligible) { var node = self.node(); if (node.isOpen()) { node.refreshInteraction(eligible); } }
+
+	/* Detaches every view of the host; they stay open and are the caller's. */
+	public void detachAll() {
+		var node = self.node();
+		for (int index = node.children.length - 1; index >= 0; index--) { node.detachChild(node.children.get(index)); }
+	}
+
+	/* The native host is going away: no call reaches it after this. */
+	public void forgetHost() { self._host = null; }
+
+	/* Closes the host and its views, its composite view having let it go. */
+	public CallbackCancellation closePane() {
+		var node = self.node();
+		if (node.attached) {
+			node.attached = false;
+			self.attachTo(null);
+		}
+		return self.isOpen() ? self.close() : self.pollClose();
+	}
+}
+
+/* The panes of a composite view, closed together. */
+class ShimHostPanes {
+	class CallbackCancellation close(Vector<ShimHostPane> panes) {
+		CallbackCancellation result = CALLBACK_CANCELLATION_COMPLETE;
+		for pane in panes {
+			var state = pane.closePane();
+			if (state == CALLBACK_CANCELLATION_FAILED || state == CALLBACK_CANCELLATION_RETRYABLE_FAILURE) { return state; }
+			if (state != CALLBACK_CANCELLATION_COMPLETE) { result = CALLBACK_CANCELLATION_PENDING; }
+		}
+		return result;
+	}
+}
+
+/* The caller's string ids of a composite view's items, numbered for the shim. */
+class ShimItemIds {
+	private Vector<string> _ids = [];
+
+	/* Numbers a new id; ids are unique and not empty. */
+	public int add(string id) {
+		if (id == null || id.isEmpty()) { throw "A composite view item needs an id"; }
+		if (self._ids.contains(id)) { throw f"A composite view already has an item \"{id}\""; }
+		self._ids.push(id);
+		return self._ids.length;
+	}
+
+	/* The number of an added id. */
+	public int number(string id) {
+		int index = self._ids.indexOf(id);
+		if (id == null || index < 0) { throw f"A composite view has no item \"{id}\""; }
+		return index + 1;
+	}
+
+	public bool has(string id) { return id != null && self._ids.contains(id); }
+
+	/* How many ids are numbered: the last number. */
+	public int numbered() { return self._ids.length; }
+
+	/* The id numbered `number`, or empty. */
+	public string id(int number) { return number < 1 || number > self._ids.length ? "" : self._ids.get(number - 1); }
+}

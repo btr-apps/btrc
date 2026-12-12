@@ -1,0 +1,153 @@
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.CompositeEvents;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.ISplitLayout;
+import Library.UI.Native.Unavailable.Views;
+import Library.UI.Native.Shim;
+import Library.UI.Native.Shim.ShimContext;
+import Library.UI.Native.Shim.ShimControls;
+import Library.UI.Native.Shim.ShimToolkits;
+import Library.UI.Native.Shim.ShimViews;
+import Library.UI.Native.Shim.ShimWindow;
+
+/* A split view filling a window's content (ShimViews.h), each pane a host.
+ * The window holds it as a part: it places the panes after its own views
+ * and closes the layout, and so the panes' views, before it closes. */
+class ShimSplitLayout implements ISplitLayout, IShimComposite, IShimWindowPart, IShimClosable {
+	private BtrcShimControl* _control;
+	private ShimWindow _window;
+	private int _id;
+	private Vector<ShimHostPane> _panes = [];
+	private ShimItemIds _items = ShimItemIds();
+	private string? _selected = null;
+	private bool _closing = false;
+	private CompositeEventSource<ISplitLayoutHandler, SplitLayoutEvent> _resized;
+	private CompositeEventSource<ISplitLayoutHandler, SplitLayoutEvent> _collapsed;
+	private CompositeEventSource<ISplitLayoutHandler, SplitLayoutEvent> _chosen;
+
+	/* A layout of `panes` panes for `window`, or the unavailable one where the toolkit has none. */
+	class ISplitLayout create(ShimContext context, ShimWindow window, int panes) {
+		if (panes != 2 && panes != 3) { throw "A split layout has 2 or 3 panes"; }
+		if (!ShimToolkits.has("split")) { return UnavailableSplitLayout(ShimComposites.limitation("split"), panes); }
+		int id = context.ids.next();
+		var control = btrcShimSplitCreate(window.nativeWindowHandle(), (unsigned int)id, panes);
+		if (control == null) { return UnavailableSplitLayout(ShimComposites.limitation("split"), panes); }
+		var layout = ShimSplitLayout(control, window, id);
+		try {
+			for (int index = 0; index < panes; index++) {
+				var pane = ShimHostPane(context, btrcShimSplitPane(control, index));
+				pane.claim();
+				layout._panes.push(pane);
+				pane.rehost(window.viewHost(), window.viewHost().eligible);
+			}
+		} catch (string error) { layout.close(); throw error; }
+		window.addPart(layout);
+		return layout;
+	}
+
+	public ShimSplitLayout(BtrcShimControl* control, ShimWindow window, int id) {
+		self._control = control;
+		self._window = window;
+		self._id = id;
+		self._resized = new CompositeEventSource<ISplitLayoutHandler, SplitLayoutEvent>(ShimSplitLayout.deliver);
+		self._collapsed = new CompositeEventSource<ISplitLayoutHandler, SplitLayoutEvent>(ShimSplitLayout.deliver);
+		self._chosen = new CompositeEventSource<ISplitLayoutHandler, SplitLayoutEvent>(ShimSplitLayout.deliver);
+	}
+
+	class void deliver(ISplitLayoutHandler handler, SplitLayoutEvent event) { handler.splitLayoutEvent(event); }
+
+	private BtrcShimControl* control() { if (self._control == null || self._closing) { throw "The split layout is closed"; } return self._control; }
+
+	private void requirePane(int index) { if (index < 0 || index >= self._panes.length) { throw "The split layout has no such pane"; } }
+
+	public bool isAvailable() { return true; }
+
+	public string limitation() { return ""; }
+
+	public int paneCount() { return self._panes.length; }
+
+	public IContainer pane(int index) { self.control(); self.requirePane(index); return self._panes.get(index); }
+
+	public void setPaneWidths(int index, double minimum, double preferred, double maximum) {
+		var control = self.control();
+		self.requirePane(index);
+		if (!(minimum >= 0.0 && minimum <= preferred && preferred <= maximum)) { throw "A pane's widths run from its least to its greatest"; }
+		btrcShimSplitSetWidths(control, index, minimum, preferred, maximum);
+	}
+
+	public void setCollapsed(int index, bool collapsed) { var control = self.control(); self.requirePane(index); btrcShimSplitSetCollapsed(control, index, collapsed); }
+
+	public bool isCollapsed(int index) { self.requirePane(index); return self._control != null && !self._closing && btrcShimSplitCollapsed(self._control, index); }
+
+	public double paneWidth(int index) { self.requirePane(index); return self._control == null || self._closing ? 0.0 : btrcShimSplitWidth(self._control, index); }
+
+	public void addItem(string itemId, string parentId, string label, string symbol) {
+		var control = self.control();
+		int parent = parentId == null || parentId.isEmpty() ? -1 : self._items.number(parentId);
+		btrcShimSplitAddItem(control, self._items.add(itemId), parent, label, symbol);
+	}
+
+	public void selectItem(string itemId) { var control = self.control(); btrcShimSplitSelectItem(control, self._items.number(itemId)); self._selected = itemId; }
+
+	public string? selectedItem() { return self._selected; }
+
+	public ICallbackRegistration onResized(ISplitLayoutHandler handler, CallbackScope owner) { self.control(); return self._resized.add(handler, owner); }
+
+	public ICallbackRegistration onCollapsed(ISplitLayoutHandler handler, CallbackScope owner) { self.control(); return self._collapsed.add(handler, owner); }
+
+	public ICallbackRegistration onItemSelected(ISplitLayoutHandler handler, CallbackScope owner) { self.control(); return self._chosen.add(handler, owner); }
+
+	public int compositeId() { return self._id; }
+
+	public void compositeEvent(BtrcShimEvent* event) {
+		if (self._control == null || self._closing) { return; }
+		unsigned int type = event->type;
+		int pane = event->data1;
+		bool known = pane >= 0 && pane < self._panes.length;
+		if (type == (unsigned int)BTRC_SHIM_EVENT_HOST_RESIZED) { if (known) { self._panes.get(pane).resize((double)event->x, (double)event->y); } }
+		else if (type == (unsigned int)BTRC_SHIM_EVENT_SPLIT_RESIZED) { if (known) { self._resized.note(SplitLayoutEvent(SPLIT_LAYOUT_RESIZED, pane, (double)event->x, false, "")); } }
+		else if (type == (unsigned int)BTRC_SHIM_EVENT_SPLIT_COLLAPSED) { if (known) { self._collapsed.note(SplitLayoutEvent(SPLIT_LAYOUT_COLLAPSED, pane, 0.0, event->data2 != 0, "")); } }
+		else if (type == (unsigned int)BTRC_SHIM_EVENT_SPLIT_ITEM) {
+			string item = self._items.id(event->data1);
+			if (item.isEmpty()) { return; }
+			self._selected = item;
+			self._chosen.note(SplitLayoutEvent(SPLIT_LAYOUT_ITEM_SELECTED, -1, 0.0, false, item));
+		}
+	}
+
+	public int deliverEvents() { return self._resized.deliver() + self._collapsed.deliver() + self._chosen.deliver(); }
+
+	public Vector<ShimHostPane> hostPanes() { return self._closing ? [] : self._panes; }
+
+	public void refreshPanes(bool eligible) { for pane in self._panes { pane.refresh(eligible); } }
+
+	public CallbackCancellation windowClosing() { return self.close(); }
+
+	public bool isOpen() { return self._control != null && !self._closing; }
+
+	/* The panes and their views close first; the native split goes last. */
+	public CallbackCancellation close() {
+		if (self._control == null) { return CALLBACK_CANCELLATION_COMPLETE; }
+		if (!self._closing) {
+			self._closing = true;
+			self._resized.close();
+			self._collapsed.close();
+			self._chosen.close();
+		}
+		return self.pollClose();
+	}
+
+	public CallbackCancellation pollClose() {
+		var control = self._control;
+		if (control == null) { return CALLBACK_CANCELLATION_COMPLETE; }
+		if (!self._closing) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
+		var state = ShimHostPanes.close(self._panes);
+		if (state != CALLBACK_CANCELLATION_COMPLETE) { return state; }
+		for pane in self._panes { pane.forgetHost(); }
+		self._control = null;
+		btrcShimControlDestroy(control);
+		self._window.removePart(self);
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+}

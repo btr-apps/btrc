@@ -952,6 +952,11 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		window.setAppearance(null);
 	}
 
+	/* The AppKit provider sets no backdrop yet: only the plain background, which the window has. */
+	public bool setBackdrop(WindowBackdrop kind) { self.mutationWindow(); return kind == WINDOW_BACKDROP_NONE; }
+
+	public string backdropLimitation() { return "the AppKit provider has no window backdrops"; }
+
 	@AllowUIBlocking
 	@ui(allowBlocking)
 	@blocking(threadWait)

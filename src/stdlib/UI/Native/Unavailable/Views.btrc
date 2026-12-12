@@ -1,0 +1,469 @@
+//! The composite views a provider or toolkit lacks: each reports why, answers its queries with zero, false or empty, and throws that reason from its other members.
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IContentDialog;
+import Library.UI.Native.IPopoverView;
+import Library.UI.Native.ISplitLayout;
+import Library.UI.Native.ITabView;
+import Library.UI.Native.ITableView;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.Menu;
+
+/// The documented fallback of a composite view family (docs/design/native-and-themed-ui.md, 8.7):
+/// a provider without native toolbars, split views, tables, popovers, content
+/// dialogs or tab views hands out these, so a program checks `isAvailable()`
+/// and draws its own instead.
+///
+/// @example Read why a toolkit has no toolbar
+/// ```btrc
+/// import Library.UI.Native.Unavailable.Views;
+///
+/// var toolbar = UnavailableToolbar(UnavailableViews.limitation("the wayland toolkit", "toolbar"));
+/// if (toolbar.isAvailable() || toolbar.limitation() != "the wayland toolkit lacks the toolbar view family") { return 1; }
+/// if (toolbar.contentInset() != 0.0 || toolbar.hasItem("run")) { return 1; }
+/// bool refused = false;
+/// try { toolbar.addButton("run", "Run", "play.fill", ""); } catch (string error) { refused = error == toolbar.limitation(); }
+/// return refused ? 0 : 1;
+/// ```
+class UnavailableViews {
+	/// The limitation text naming `provider` (as "the wayland toolkit") and the view `family` it lacks (as "toolbar").
+	class string limitation(string provider, string family) { return f"{provider} lacks the {family} view family"; }
+}
+
+/// A toolbar of a provider or toolkit without native toolbars.
+class UnavailableToolbar implements IToolbar {
+	private string _limitation;
+	private bool _open = true;
+
+	/// Creates the toolbar, which reports `limitation`.
+	public UnavailableToolbar(string limitation) { self._limitation = limitation; }
+
+	/// False: the toolbar is not native.
+	public bool isAvailable() { return false; }
+
+	/// Which provider or toolkit lacks toolbars.
+	public string limitation() { return self._limitation; }
+
+	/// Throws the limitation.
+	public void addButton(string id, string label, string symbol, string toolTip) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void addToggle(string id, string label, string symbol, bool checked) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration addMenu(string id, string label, string symbol, Menu menu, IMenuHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void addSearch(string id, string placeholder) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void addSpace(bool flexible) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void addSeparator() { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setItemEnabled(string id, bool enabled) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setItemChecked(string id, bool checked) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setItemLabel(string id, string label) { throw self._limitation; }
+
+	/// False: the toolbar has no items.
+	public bool hasItem(string id) { return false; }
+
+	/// Zero: the toolbar takes no room.
+	public double contentInset() { return 0.0; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onItemPressed(IToolbarHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onToggleChanged(IToolbarHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onSearchChanged(IToolbarHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Whether `close` has not been called.
+	public bool isOpen() { return self._open; }
+
+	/// Marks the toolbar closed; there is nothing native to release.
+	public CallbackCancellation close() { self._open = false; return CALLBACK_CANCELLATION_COMPLETE; }
+
+	/// Complete once closed.
+	public CallbackCancellation pollClose() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
+}
+
+/// A split layout of a provider or toolkit without native split views.
+class UnavailableSplitLayout implements ISplitLayout {
+	private string _limitation;
+	private int _panes;
+	private bool _open = true;
+
+	/// Creates a layout of `panes` panes, which reports `limitation`.
+	public UnavailableSplitLayout(string limitation, int panes) { self._limitation = limitation; self._panes = panes; }
+
+	/// False: the layout is not native.
+	public bool isAvailable() { return false; }
+
+	/// Which provider or toolkit lacks split views.
+	public string limitation() { return self._limitation; }
+
+	/// The number of panes asked for.
+	public int paneCount() { return self._panes; }
+
+	/// Throws the limitation: there is no pane to host views.
+	public IContainer pane(int index) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setPaneWidths(int index, double minimum, double preferred, double maximum) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setCollapsed(int index, bool collapsed) { throw self._limitation; }
+
+	/// False.
+	public bool isCollapsed(int index) { return false; }
+
+	/// Zero.
+	public double paneWidth(int index) { return 0.0; }
+
+	/// Throws the limitation.
+	public void addItem(string itemId, string parentId, string label, string symbol) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void selectItem(string itemId) { throw self._limitation; }
+
+	/// Null: nothing is selected.
+	public string? selectedItem() { return null; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onResized(ISplitLayoutHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onCollapsed(ISplitLayoutHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onItemSelected(ISplitLayoutHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Whether `close` has not been called.
+	public bool isOpen() { return self._open; }
+
+	/// Marks the layout closed; there is nothing native to release.
+	public CallbackCancellation close() { self._open = false; return CALLBACK_CANCELLATION_COMPLETE; }
+
+	/// Complete once closed.
+	public CallbackCancellation pollClose() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
+}
+
+/// A popover of a provider or toolkit without native popovers.
+class UnavailablePopoverView implements IPopoverView {
+	private string _limitation;
+	private bool _open = true;
+
+	/// Creates the popover, which reports `limitation`.
+	public UnavailablePopoverView(string limitation) { self._limitation = limitation; }
+
+	/// False: the popover is not native.
+	public bool isAvailable() { return false; }
+
+	/// Which provider or toolkit lacks popovers.
+	public string limitation() { return self._limitation; }
+
+	/// Throws the limitation: there is no panel to host views.
+	public IContainer content() { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setContentSize(double width, double height) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public bool showFrom(IView anchor, PopoverViewEdge edge) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public bool showAt(IWindow window, double x, double y, double width, double height, PopoverViewEdge edge) { throw self._limitation; }
+
+	/// False: it never shows.
+	public bool isShown() { return false; }
+
+	/// Throws the limitation.
+	public void dismiss() { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onDismissed(IPopoverViewHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Whether `close` has not been called.
+	public bool isOpen() { return self._open; }
+
+	/// Marks the popover closed; there is nothing native to release.
+	public CallbackCancellation close() { self._open = false; return CALLBACK_CANCELLATION_COMPLETE; }
+
+	/// Complete once closed.
+	public CallbackCancellation pollClose() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
+}
+
+/// A content dialog of a provider or toolkit without native content dialogs.
+class UnavailableContentDialog implements IContentDialog {
+	private string _limitation;
+	private string _title;
+	private bool _open = true;
+
+	/// Creates the dialog titled `title`, which reports `limitation`.
+	public UnavailableContentDialog(string limitation, string title) { self._limitation = limitation; self._title = title; }
+
+	/// False: the dialog is not native.
+	public bool isAvailable() { return false; }
+
+	/// Which provider or toolkit lacks content dialogs.
+	public string limitation() { return self._limitation; }
+
+	/// The title asked for.
+	public string title() { return self._title; }
+
+	/// Throws the limitation.
+	public void setButtons(string primary, string secondary, string close, ContentDialogButton defaultButton) { throw self._limitation; }
+
+	/// Throws the limitation: there is no dialog to host views.
+	public IContainer content() { throw self._limitation; }
+
+	/// Throws the limitation.
+	public bool show() { throw self._limitation; }
+
+	/// False: it never shows.
+	public bool isShown() { return false; }
+
+	/// Throws the limitation.
+	public void dismiss() { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onDismissed(IContentDialogHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Whether `close` has not been called.
+	public bool isOpen() { return self._open; }
+
+	/// Marks the dialog closed; there is nothing native to release.
+	public CallbackCancellation close() { self._open = false; return CALLBACK_CANCELLATION_COMPLETE; }
+
+	/// Complete once closed.
+	public CallbackCancellation pollClose() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
+}
+
+/// The view members of an unavailable table or tab view. It keeps its frame,
+/// visibility, labels and cursor as plain values, is never eligible for input
+/// and cannot be attached to a provider's container, which refuses views it
+/// did not make. btrc applies no field defaults to a subclass, so a subclass
+/// calls `startView` from its constructor.
+class UnavailableView implements IView {
+	private string _reason;
+	private bool _closed;
+	private bool _visible;
+	private string _label;
+	private string _tip;
+
+	/// Sets the view's starting state and the limitation its input registrations throw.
+	public void startView(string limitation) {
+		self._reason = limitation;
+		self._closed = false;
+		self._visible = true;
+		self._label = "";
+		self._tip = "";
+	}
+
+	/// The view's own flags, never eligible for input.
+	public ViewInteractionState interactionState() {
+		var state = ViewInteractionState();
+		state.localVisible = self._visible;
+		state.localEnabled = true;
+		state.inheritedEligible = false;
+		state.effectiveEligible = false;
+		state.layoutParticipating = false;
+		state.exposure = WINDOW_EXPOSURE_UNKNOWN;
+		state.faulted = false;
+		state.stateRevision = 1LL;
+		return state;
+	}
+
+	/// Throws the limitation: the state never changes.
+	public ICallbackRegistration onInteractionStateChanged(IViewInteractionStateHandler handler, CallbackScope owner) { throw self._reason; }
+
+	/// Whether `close` has not been called.
+	public bool isOpen() { return !self._closed; }
+
+	/// Zero: nothing is shown.
+	public double fittingWidth() { return 0.0; }
+
+	/// Zero: nothing is shown.
+	public double fittingHeight() { return 0.0; }
+
+	/// Accepts a frame; nothing is shown in it.
+	public void arrange(double x, double y, double width, double height) {}
+
+	/// The visibility flag last set.
+	public bool isVisible() { return self._visible; }
+
+	/// Sets the visibility flag.
+	public void setVisible(bool visible) { self._visible = visible; }
+
+	/// Accepts a cursor; nothing shows it.
+	public void setCursor(ViewCursorKind kind) {}
+
+	/// False: no pixel cursor is shown.
+	public bool setPixelCursor(CursorImage? image) { return false; }
+
+	/// Keeps the accessibility label.
+	public void setAccessibilityLabel(string label) { self._label = label == null ? "" : label; }
+
+	/// The accessibility label last set.
+	public string accessibilityLabel() { return self._label; }
+
+	/// Keeps the tool tip.
+	public void setToolTip(string text) { self._tip = text == null ? "" : text; }
+
+	/// The tool tip last set.
+	public string toolTip() { return self._tip; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onPointer(IViewPointerHandler handler, CallbackScope owner) { throw self._reason; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onScroll(IViewScrollHandler handler, CallbackScope owner) { throw self._reason; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onMagnify(IViewMagnifyHandler handler, CallbackScope owner) { throw self._reason; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onTouch(IViewTouchHandler handler, CallbackScope owner) { throw self._reason; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onContextAction(IViewContextActionHandler handler, CallbackScope owner) { throw self._reason; }
+
+	/// Marks the view closed; there is nothing native to release.
+	public CallbackCancellation close() { self._closed = true; return CALLBACK_CANCELLATION_COMPLETE; }
+
+	/// Complete once closed.
+	public CallbackCancellation pollClose() { return self._closed ? CALLBACK_CANCELLATION_COMPLETE : CALLBACK_CANCELLATION_NOT_REQUESTED; }
+}
+
+/// A table of a provider or toolkit without native tables.
+class UnavailableTableView extends UnavailableView implements ITableView {
+	private string _limitation;
+	private bool _outline;
+
+	/// Creates the table, an outline when `outline`, which reports `limitation`.
+	public UnavailableTableView(string limitation, bool outline) {
+		self.startView(limitation);
+		self._limitation = limitation;
+		self._outline = outline;
+	}
+
+	/// False: the table is not native.
+	public bool isAvailable() { return false; }
+
+	/// Which provider or toolkit lacks tables.
+	public string limitation() { return self._limitation; }
+
+	/// Whether an outline was asked for.
+	public bool isOutline() { return self._outline; }
+
+	/// Throws the limitation.
+	public void addColumn(string columnId, string title, double width, int flags) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setDataSource(ITableViewDataSource? source) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setRowCount(int rows) { throw self._limitation; }
+
+	/// Zero.
+	public int rowCount() { return 0; }
+
+	/// Throws the limitation.
+	public void reloadRows(int first, int count) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setOutline(int row, int depth, bool expandable, bool expanded) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setSelection(Vector<int> rows) { throw self._limitation; }
+
+	/// Empty.
+	public Vector<int> selectedRows() { return []; }
+
+	/// Throws the limitation.
+	public void scrollToRow(int row) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setSort(string columnId, bool ascending) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onSelectionChanged(ITableViewHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onActivated(ITableViewHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onSort(ITableViewHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onExpanded(ITableViewHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onEdited(ITableViewHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onToggled(ITableViewHandler handler, CallbackScope owner) { throw self._limitation; }
+}
+
+/// A tab view of a provider or toolkit without native tab views.
+class UnavailableTabView extends UnavailableView implements ITabView {
+	private string _limitation;
+
+	/// Creates the tab view, which reports `limitation`.
+	public UnavailableTabView(string limitation) {
+		self.startView(limitation);
+		self._limitation = limitation;
+	}
+
+	/// False: the tab view is not native.
+	public bool isAvailable() { return false; }
+
+	/// Which provider or toolkit lacks tab views.
+	public string limitation() { return self._limitation; }
+
+	/// Throws the limitation: there is no page to host views.
+	public IContainer insertTab(int index, string tabId, string label, string symbol, bool closable) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void removeTab(string tabId) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void selectTab(string tabId) { throw self._limitation; }
+
+	/// Null: nothing is selected.
+	public string? selectedTab() { return null; }
+
+	/// Throws the limitation.
+	public void setTabLabel(string tabId, string label) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public void setAddButton(bool shown) { throw self._limitation; }
+
+	/// Empty.
+	public Vector<string> tabIds() { return []; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onSelected(ITabViewHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onCloseRequested(ITabViewHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onMoved(ITabViewHandler handler, CallbackScope owner) { throw self._limitation; }
+
+	/// Throws the limitation.
+	public ICallbackRegistration onAddRequested(ITabViewHandler handler, CallbackScope owner) { throw self._limitation; }
+}

@@ -1,0 +1,192 @@
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.CompositeEvents;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.ITabView;
+import Library.UI.Native.Unavailable.Views;
+import Library.UI.Native.Shim;
+import Library.UI.Native.Shim.ShimContext;
+import Library.UI.Native.Shim.ShimControls;
+import Library.UI.Native.Shim.ShimPainter;
+import Library.UI.Native.Shim.ShimToolkits;
+import Library.UI.Native.Shim.ShimView;
+import Library.UI.Native.Shim.ShimViews;
+
+/* One tab: the caller's id, the shim's number and the page's host. */
+class ShimTabPage {
+	public string id;
+	public int number;
+	public ShimHostPane pane;
+
+	public ShimTabPage(string id, int number, ShimHostPane pane) { self.id = id; self.number = number; self.pane = pane; }
+}
+
+/* A tab view (ShimViews.h): a native control placed like any other, whose
+ * pages are its node's children, so they follow its window, eligibility
+ * and close. A page is placed by a pass of its own after the pass that
+ * placed the tab view. */
+class ShimTabView extends ShimNodeView implements ITabView, IShimComposite {
+	private BtrcShimControl* _control;
+	private Vector<ShimTabPage> _pages;
+	private int _nextNumber;
+	private string? _selected;
+	private CompositeEventSource<ITabViewHandler, TabViewEvent> _chosen;
+	private CompositeEventSource<ITabViewHandler, TabViewEvent> _closeRequests;
+	private CompositeEventSource<ITabViewHandler, TabViewEvent> _moved;
+	private CompositeEventSource<ITabViewHandler, TabViewEvent> _addRequests;
+
+	/* A tab view, or the unavailable one where the toolkit has none. */
+	class ITabView create(ShimContext context, TabViewStyle style) {
+		if (!ShimToolkits.has("tabs")) { return UnavailableTabView(ShimComposites.limitation("tabs")); }
+		var node = ShimViewNode(context);
+		int kind = style == TAB_VIEW_PAGES ? (int)BTRC_SHIM_TABS_PAGES : (int)BTRC_SHIM_TABS_DOCUMENTS;
+		var control = btrcShimTabsCreate((unsigned int)node.id, kind);
+		if (control == null) { return UnavailableTabView(ShimComposites.limitation("tabs")); }
+		return ShimTabView(node, control);
+	}
+
+	public ShimTabView(ShimViewNode node, BtrcShimControl* control) {
+		self.adoptNode(node);
+		self._control = control;
+		self._pages = [];
+		self._nextNumber = 1;
+		self._selected = null;
+		self._chosen = new CompositeEventSource<ITabViewHandler, TabViewEvent>(ShimTabView.deliver);
+		self._closeRequests = new CompositeEventSource<ITabViewHandler, TabViewEvent>(ShimTabView.deliver);
+		self._moved = new CompositeEventSource<ITabViewHandler, TabViewEvent>(ShimTabView.deliver);
+		self._addRequests = new CompositeEventSource<ITabViewHandler, TabViewEvent>(ShimTabView.deliver);
+	}
+
+	class void deliver(ITabViewHandler handler, TabViewEvent event) { handler.tabViewEvent(event); }
+
+	private BtrcShimControl* control() { self.node().requireOpen(); if (self._control == null) { throw "The tab view is closed"; } return self._control; }
+
+	private int indexOf(string tabId) {
+		for (int index = 0; index < self._pages.length; index++) { if (self._pages.get(index).id == tabId) { return index; } }
+		return -1;
+	}
+
+	private ShimTabPage page(string tabId) {
+		int index = self.indexOf(tabId);
+		if (tabId == null || index < 0) { throw f"The tab view has no tab \"{tabId}\""; }
+		return self._pages.get(index);
+	}
+
+	private ShimTabPage? numbered(int number) {
+		for page in self._pages { if (page.number == number) { return page; } }
+		return null;
+	}
+
+	public bool isAvailable() { return true; }
+
+	public string limitation() { return ""; }
+
+	public IContainer insertTab(int index, string tabId, string label, string symbol, bool closable) {
+		var control = self.control();
+		if (tabId == null || tabId.isEmpty()) { throw "A tab needs an id"; }
+		if (self.indexOf(tabId) >= 0) { throw f"The tab view already has a tab \"{tabId}\""; }
+		if (index < 0 || index > self._pages.length) { throw "The tab index is out of range"; }
+		if (self._nextNumber == 2147483647) { throw "Tab numbers are exhausted"; }
+		int number = self._nextNumber++;
+		var pane = ShimHostPane(self.node().context, btrcShimTabsInsert(control, index, number, label, symbol, closable));
+		self.node().attachChild(pane);
+		self._pages.insert(index, ShimTabPage(tabId, number, pane));
+		if (self._selected == null) { self._selected = tabId; }
+		return pane;
+	}
+
+	public void removeTab(string tabId) {
+		var control = self.control();
+		var page = self.page(tabId);
+		page.pane.detachAll();
+		self.node().detachChild(page.pane);
+		page.pane.close();
+		page.pane.forgetHost();
+		self._pages.remove(self.indexOf(tabId));
+		btrcShimTabsRemove(control, page.number);
+		if (self._selected != null && self._selected == tabId) { self._selected = null; }
+	}
+
+	public void selectTab(string tabId) { var control = self.control(); var page = self.page(tabId); btrcShimTabsSelect(control, page.number); self._selected = tabId; }
+
+	public string? selectedTab() { return self._selected; }
+
+	public void setTabLabel(string tabId, string label) { var control = self.control(); btrcShimTabsSetLabel(control, self.page(tabId).number, label); }
+
+	public void setAddButton(bool shown) { btrcShimTabsSetAddButton(self.control(), shown); }
+
+	public Vector<string> tabIds() {
+		Vector<string> ids = [];
+		for page in self._pages { ids.push(page.id); }
+		return ids;
+	}
+
+	public ICallbackRegistration onSelected(ITabViewHandler handler, CallbackScope owner) { self.control(); return self._chosen.add(handler, owner); }
+
+	public ICallbackRegistration onCloseRequested(ITabViewHandler handler, CallbackScope owner) { self.control(); return self._closeRequests.add(handler, owner); }
+
+	public ICallbackRegistration onMoved(ITabViewHandler handler, CallbackScope owner) { self.control(); return self._moved.add(handler, owner); }
+
+	public ICallbackRegistration onAddRequested(ITabViewHandler handler, CallbackScope owner) { self.control(); return self._addRequests.add(handler, owner); }
+
+	public int compositeId() { return self.node().id; }
+
+	public void compositeEvent(BtrcShimEvent* event) {
+		if (self._control == null || !self.node().isOpen()) { return; }
+		unsigned int type = event->type;
+		if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_ADD_REQUESTED) { self._addRequests.note(TabViewEvent(TAB_VIEW_ADD_REQUESTED, "", -1)); return; }
+		var page = self.numbered(event->data1);
+		if (page == null) { return; }
+		if (type == (unsigned int)BTRC_SHIM_EVENT_HOST_RESIZED) { page.pane.resize((double)event->x, (double)event->y); }
+		else if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_SELECTED) { self._selected = page.id; self._chosen.note(TabViewEvent(TAB_VIEW_SELECTED, page.id, -1)); }
+		else if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED) { self._closeRequests.note(TabViewEvent(TAB_VIEW_CLOSE_REQUESTED, page.id, -1)); }
+		else if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_MOVED) {
+			int destination = event->data2;
+			if (destination < 0 || destination >= self._pages.length) { return; }
+			self._pages.remove(self.indexOf(page.id));
+			self._pages.insert(destination, page);
+			self._moved.note(TabViewEvent(TAB_VIEW_MOVED, page.id, destination));
+		}
+	}
+
+	public int deliverEvents() { return self._chosen.deliver() + self._closeRequests.deliver() + self._moved.deliver() + self._addRequests.deliver(); }
+
+	/* The tab view is one native control; each page places its views after the pass that places it. */
+	public void paint(ShimPlacer painter, double x, double y) {
+		painter.place(self.control(), x, y, self.node().width, self.node().height);
+		for page in self._pages { painter.deferHost(page.pane); }
+	}
+
+	public void setToolTip(string text) { self.node().requireOpen(); self.node().toolTip = text == null ? "" : text; btrcShimControlSetToolTip(self.control(), self.node().toolTip); }
+
+	public void setAccessibilityLabel(string label) { self.node().requireOpen(); self.node().accessibilityLabel = label == null ? "" : label; btrcShimControlSetAccessibilityLabel(self.control(), self.node().accessibilityLabel); }
+
+	public double fittingWidth() { return (double)btrcShimControlNaturalWidth(self.control()); }
+
+	public double fittingHeight() { return (double)btrcShimControlNaturalHeight(self.control()); }
+
+	/* The pages close with the node, as its children; the native tab view, which owns their hosts, goes last. */
+	private void releaseNative() {
+		self._chosen.close();
+		self._closeRequests.close();
+		self._moved.close();
+		self._addRequests.close();
+		for page in self._pages { page.pane.forgetHost(); }
+		self._pages.clear();
+		if (self._control != null) { btrcShimControlDestroy(self._control); self._control = null; }
+	}
+
+	public CallbackCancellation close() {
+		var state = self.node().close();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self.releaseNative(); }
+		return state;
+	}
+
+	public CallbackCancellation pollClose() {
+		var state = self.node().pollClose();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self.releaseNative(); }
+		return state;
+	}
+
+	public void __del__() { if (self._control != null) { btrcShimControlDestroy(self._control); self._control = null; } }
+}

@@ -523,6 +523,12 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		btrcWebDomWindowSetAppearance(self._elementId, 0);
 	}
 
+	/// The DOM provider sets no backdrop: true only for `WINDOW_BACKDROP_NONE`, the plain background the window has.
+	public bool setBackdrop(WindowBackdrop kind) { self.requireOpen(); return kind == WINDOW_BACKDROP_NONE; }
+
+	/// Names the DOM provider as lacking backdrops.
+	public string backdropLimitation() { return "the DOM provider has no window backdrops"; }
+
 	/// Composites this window's DOM subtree and canvases into an owned RGBA image.
 	public Image capture() {
 		self.requireOpen();
