@@ -88,6 +88,13 @@ from .runtime_state import RuntimeUnitState
 _INLINE_EXPRESSION_LIMIT = 1000
 
 
+def _inline_width(text: str) -> int:
+    """Measure emitted UTF-8 bytes. A multiline or oversized child forces a break."""
+    if len(text) > _INLINE_EXPRESSION_LIMIT or "\n" in text or "\r" in text:
+        return _INLINE_EXPRESSION_LIMIT + 1
+    return len(text) if text.isascii() else len(text.encode("utf-8"))
+
+
 @dataclass(slots=True)
 class _BinaryGroup:
     node: IRBinOp
@@ -631,7 +638,7 @@ class CEmitter:
         """Keep one structured expression group within the inline budget."""
 
         inline = opening + inline_separator.join(values) + closing
-        if "\n" not in inline and len(inline) <= _INLINE_EXPRESSION_LIMIT:
+        if _inline_width(inline) <= _INLINE_EXPRESSION_LIMIT:
             return inline
         return opening + "\n" + line_separator.join(values) + "\n" + closing
 
@@ -708,7 +715,7 @@ class CEmitter:
                 current = current.left
             leaf = self._expr(current)
             parts.append(leaf)
-            width = _INLINE_EXPRESSION_LIMIT + 1 if "\n" in leaf else len(leaf)
+            width = _inline_width(leaf)
             while groups:
                 group = groups[-1]
                 if group.operator < 0:

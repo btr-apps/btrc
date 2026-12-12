@@ -18,6 +18,9 @@ import ./RuntimeState.btrc;
  * formatting. Output ends with a trailing newline (lines joined by "\n" + "\n").
  */
 
+/* string.length counts the UTF-8 bytes written to the generated C file. */
+const int C_INLINE_EXPRESSION_LIMIT = 1000;
+
 /* One binary group whose closing token has not yet been written. */
 class CBinaryLayoutGroup {
 	public IRNode node;
@@ -1464,12 +1467,18 @@ class CEmitter {
 
 	/* --- expression emission (matches backend/c_emitter.py exactly) --- */
 
+	private int inlineWidth(string text) {
+		int width = text.length;
+		if (width > C_INLINE_EXPRESSION_LIMIT || self.stringHasLineBreak(text)) { return C_INLINE_EXPRESSION_LIMIT + 1; }
+		return width;
+	}
+
 	/* Every expression's text passes through here, once per enclosing
 	 * expression, so the values are joined in one pass rather than appended
 	 * piece by piece, each piece copying the text built so far. */
 	private string compound(string opening, Vector<string> values, string closing, string inlineSeparator, string lineSeparator) {
 		string inlineText = opening + (values.length == 1 ? values.get(0) : values.join(inlineSeparator)) + closing;
-		if (inlineText.length <= 1000 && !self.stringHasLineBreak(inlineText)) {
+		if (self.inlineWidth(inlineText) <= C_INLINE_EXPRESSION_LIMIT) {
 			return inlineText;
 		}
 		return opening + "\n" + (values.length == 1 ? values.get(0) : values.join(lineSeparator)) + "\n" + closing;
@@ -1545,7 +1554,7 @@ class CEmitter {
 			}
 			string leaf = self.expr(current);
 			parts.push(leaf);
-			int width = leaf.length > 1000 || self.stringHasLineBreak(leaf) ? 1001 : leaf.length;
+			int width = self.inlineWidth(leaf);
 			while (!groups.isEmpty()) {
 				var group = groups.last();
 				if (group.operatorIndex < 0) {
@@ -1556,11 +1565,11 @@ class CEmitter {
 					break;
 				}
 				width += group.leftWidth + group.node.op.length + 4;
-				if (width > 1000) {
+				if (width > C_INLINE_EXPRESSION_LIMIT) {
 					parts.set(group.opening, "(\n");
 					parts.set(group.operatorIndex, "\n" + group.node.op + "\n");
 					parts.push("\n)");
-					width = 1001;
+					width = C_INLINE_EXPRESSION_LIMIT + 1;
 				} else { parts.push(")"); }
 				groups.pop();
 			}
