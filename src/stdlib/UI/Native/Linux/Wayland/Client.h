@@ -170,6 +170,9 @@ struct BtrcWaylandWindow {
      * the damage the compositor is told; `commitAll` asks for all of it. The
      * menu bar is drawn into a buffer only when `barSerial` moved on. */
     unsigned long long paintSerial;
+    /* The first paint at the current size and scale: a buffer holding an
+     * earlier paint holds another size's content, whatever its own size. */
+    unsigned long long sizedSerial;
     BtrcWaylandDamage paintAreas[4];
     BtrcWaylandDamage committed;
     bool commitAll;

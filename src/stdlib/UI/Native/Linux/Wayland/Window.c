@@ -398,6 +398,7 @@ static bool changeSize(BtrcWaylandWindow *w, int width, int height, int scale) {
     w->scale = scale;
     w->pixels = NULL;
     w->dirty = w->commitAll = true;
+    w->sizedSerial = w->paintSerial + 1;
     discardOldBuffers(w);
     if (scaled) {
         for (BtrcWaylandGPUView *view = w->gpuViews; view; view = view->next) {
@@ -456,6 +457,7 @@ static bool fractionalScaleEvent(void *owner, uint32_t object, unsigned opcode, 
     free(w->keptPixels);
     w->keptPixels = NULL;
     w->dirty = w->commitAll = true;
+    w->sizedSerial = w->paintSerial + 1;
     discardOldBuffers(w);
     if (!windowEvent(w, BTRC_SHIM_EVENT_WINDOW_DISPLAY_SCALE_CHANGED, nextScale, (int)scale120)) { return false; }
     if (!windowEvent(w, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED, pxW, pxH)) { return false; }
@@ -1196,12 +1198,13 @@ static void copyRect(uint32_t *to, const uint32_t *from, int width, BtrcWaylandP
     }
 }
 
-/* A buffer that holds one of the last few paints needs only the areas the
- * paints since then changed; any other buffer takes the whole content. */
+/* A buffer that holds one of the last few paints at the current size needs
+ * only the areas the paints since then changed; any other buffer takes the
+ * whole content. */
 static void copyContent(BtrcWaylandWindow *w, BtrcWaylandBuffer *b, uint32_t *content, int width, int height) {
     unsigned long long behind = w->paintSerial - b->painted;
     if (b->painted && !behind) { return; }
-    if (!b->painted || behind > 4) {
+    if (!b->painted || behind > 4 || b->painted < w->sizedSerial) {
         memcpy(content, w->pixels, (size_t)width * height * 4);
     } else {
         for (unsigned long long serial = b->painted + 1; serial <= w->paintSerial; serial++) {
