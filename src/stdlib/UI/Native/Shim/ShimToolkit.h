@@ -56,6 +56,7 @@
 #include "ShimExternal.h"
 #include "ShimPortal.h"
 #include "ShimViews.h"
+#include "ShimWeb.h"
 
 #define BTRC_SHIM_TOOLKIT_ABI 1u
 
@@ -398,6 +399,16 @@
 	F(bool, btrcShimAccessibilityPlatformPerform, accessibilityPlatformPerform, (BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, int action), (window, view, index, action)) \
 	F(long long, btrcShimAccessibilityPlatformKeyAt, accessibilityPlatformKeyAt, (BtrcShimWindow* window, BtrcShimAccessibleView* view, double x, double y), (window, view, x, y))
 
+/* Web views that the toolkit hosts itself (ShimWeb.h). Optional. */
+#define BTRC_SHIM_WEB(F, V) \
+	F(BtrcShimControl*, btrcShimWebCreate, webCreate, (unsigned int id), (id)) \
+	V(btrcShimWebServeDirectory, webServeDirectory, (BtrcShimControl* web, const char* directory), (web, directory)) \
+	V(btrcShimWebServeFiles, webServeFiles, (BtrcShimControl* web), (web)) \
+	V(btrcShimWebServeFile, webServeFile, (BtrcShimControl* web, const char* path, const unsigned char* bytes, unsigned long long length), (web, path, bytes, length)) \
+	V(btrcShimWebAllowOrigin, webAllowOrigin, (BtrcShimControl* web, const char* origin), (web, origin)) \
+	V(btrcShimWebLoad, webLoad, (BtrcShimControl* web, const char* entryPath), (web, entryPath)) \
+	V(btrcShimWebPost, webPost, (BtrcShimControl* web, const char* json), (web, json))
+
 #define BTRC_SHIM_MEMBER(type, function, member, parameters, arguments) type (*member) parameters;
 #define BTRC_SHIM_VOID_MEMBER(function, member, parameters, arguments) void (*member) parameters;
 
@@ -491,6 +502,11 @@ typedef struct BtrcShimAccessibilityHooksFamily {
 	BTRC_SHIM_ACCESSIBILITY_HOOKS(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimAccessibilityHooksFamily;
 
+typedef struct BtrcShimWebFamily {
+	unsigned int size;
+	BTRC_SHIM_WEB(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimWebFamily;
+
 /* What the program offers a toolkit module, handed to the module's
  * `connect` before its table is checked and before init: the program's
  * element store (ShimAccessibility.c), so that a module answering the
@@ -557,7 +573,13 @@ typedef struct BtrcShimToolkit {
 	/* Called once on a module's table with the program's services, before
 	 * the table is checked; may be null. The services outlive the module. */
 	void (*connect)(const BtrcShimHostServices* services);
+	/* Optional, appended after connect. Older modules lack this family. */
+	const BtrcShimWebFamily* web;
 } BtrcShimToolkit;
+
+/* Only programs importing Shim.ShimWeb link the built-in web engine. */
+extern const BtrcShimWebFamily btrcShimBuiltinWeb;
+const BtrcShimWebFamily* btrcShimSelectedWeb(const BtrcShimWebFamily* builtin);
 
 /* The size of ABI 1's first table, which ended at sharedFrame: the
  * smallest the dispatcher takes. Members past a table's size are absent. */

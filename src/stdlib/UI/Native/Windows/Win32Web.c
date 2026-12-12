@@ -12,7 +12,7 @@
  * the engine as a secure one, and every request to it is answered here from
  * the bundle's directory or files. */
 #include "../Shim/ShimBuiltinNames.h"
-#include "../Shim/ShimWeb.h"
+#include "../Shim/ShimToolkit.h"
 #include "Win32ShimPrivate.h"
 
 #include <shellapi.h>
@@ -20,6 +20,10 @@
 #include <stdio.h>
 #include <wchar.h>
 #include "WebView2Interfaces.h"
+
+#define BTRC_SHIM_ENTRY(type, function, member, parameters, arguments) .member = function,
+#define BTRC_SHIM_ENTRY_VOID(function, member, parameters, arguments) .member = function,
+const BtrcShimWebFamily btrcShimBuiltinWeb = {.size = sizeof(BtrcShimWebFamily), BTRC_SHIM_WEB(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 
 #define BTRC_WIN_GUID(name, a, b, c, d0, d1, d2, d3, d4, d5, d6, d7) static const GUID name = {a, b, c, {d0, d1, d2, d3, d4, d5, d6, d7}}
 BTRC_WIN_GUID(btrcWinIidUnknown, 0x00000000, 0x0000, 0x0000, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46);

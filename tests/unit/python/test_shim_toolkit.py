@@ -43,11 +43,12 @@ FAMILIES = {
     "TABS": ("ShimViews.h",),
     "BACKDROP": ("ShimViews.h",),
     "ACCESSIBILITY_HOOKS": ("ShimAccessibility.h",),
+    "WEB": ("ShimWeb.h",),
 }
 # ShimViews.h's families, each the functions of one view; the backdrop's
 # are the rest.
 VIEWS = {"HOST": "Host", "TOOLBAR": "Toolbar", "SPLIT": "Split", "TABLE": "Table", "POPOVER": "Popover", "DIALOG": "Dialog", "TABS": "Tabs"}
-OPTIONAL = ("CANVAS", "MATERIAL", "SHARED_FRAME", "ACCESSIBILITY", "EXTERNAL", "PORTAL", *VIEWS, "BACKDROP", "ACCESSIBILITY_HOOKS")
+OPTIONAL = ("CANVAS", "MATERIAL", "SHARED_FRAME", "ACCESSIBILITY", "EXTERNAL", "PORTAL", *VIEWS, "BACKDROP", "ACCESSIBILITY_HOOKS", "WEB")
 # Shim/Menu.c builds menus the same way for every toolkit.
 GENERIC = {"btrcShimMenuCreate", "btrcShimMenuAdd", "btrcShimMenuDestroy"}
 # The hooks the element store calls in the toolkit that publishes for it.
@@ -114,6 +115,8 @@ def listed(family: str) -> list[tuple[str, str]]:
 
 def carried(family: str, name: str) -> bool:
     """Whether a function of the family's headers belongs to the family."""
+    if family == "WEB":
+        return name != "btrcShimWebInstalled"
     if family == "ACCESSIBILITY_HOOKS":
         return name in HOOKS
     if family in VIEWS:
@@ -153,9 +156,11 @@ def test_linked_in_toolkit_sources_include_the_rename_header_first():
 
 def test_dispatcher_defines_every_optional_function():
     text = (SHIM / "ShimDispatch.c").read_text(encoding="utf-8")
+    web = (SHIM / "ShimWebDispatch.c").read_text(encoding="utf-8")
     for family in OPTIONAL:
-        if family in VIEWS:
-            assert f"BTRC_SHIM_{family}(BTRC_SHIM_FORWARD_{family}, BTRC_SHIM_FORWARD_{family}_VOID)" in text, family
+        if family in VIEWS or family == "WEB":
+            source = web if family == "WEB" else text
+            assert f"BTRC_SHIM_{family}(BTRC_SHIM_FORWARD_{family}, BTRC_SHIM_FORWARD_{family}_VOID)" in source, family
             continue
         for function, member in listed(family):
             assert re.search(rf"^[\w* ]+\b{function}\(", text, flags=re.M), function
@@ -190,7 +195,11 @@ def test_winui_module_is_the_win32_window_system_with_xaml_controls():
         and entry["path"] != "Windows/Win32Toolkit.c"
     }
     own = {str(path.relative_to(NATIVE)) for path in (NATIVE / "Toolkits/WinUI").glob("*.c")}
-    assert set(winui["sources"]) == win32 | own | {"Canvas2DList.c"}
+    assert set(winui["sources"]) == win32 | own | {"Canvas2DList.c", "Windows/Win32Web.c"}
+    assert "shlwapi" in winui["libraries"]
+    for source in ("Windows/Win32Web.c", "Shim/ShimWebDispatch.c"):
+        (entry,) = [row for row in native["sources"] if row["path"] == source]
+        assert entry["modules"] == ["Shim.ShimWeb"] and entry["os"] == ["windows"]
     for path in sorted(own - {"Toolkits/WinUI/WinRT.c"}):
         includes = re.findall(r'^#include [<"]([^>"]+)[>"]', (NATIVE / path).read_text(encoding="utf-8"), flags=re.M)
         assert includes and includes[0].endswith("Shim/ShimBuiltinNames.h"), path
@@ -225,6 +234,9 @@ def dispatcher(tmp_path_factory):
         ("nohost", "nohost", 8),
         ("accessible", "accessible", 9),
         ("store", "store", 10),
+        ("web", "web", 11),
+        ("badweb", "badweb", 12),
+        ("beforeweb", "beforeweb", 13),
     )
     for file, name, variant in variants:
         subprocess.run(
@@ -248,7 +260,7 @@ def dispatcher(tmp_path_factory):
     # With the element store as a linked-in toolkit builds it, for the module that publishes through it.
     store = ["-DBTRC_SHIM_DISPATCHED=1", SHIM / "ShimAccessibility.c"]
     subprocess.run(
-        [*compiler, *flags, FIXTURES / "ToolkitDispatch.c", SHIM / "ShimDispatch.c", *store, "-o", program, *libraries],
+        [*compiler, *flags, FIXTURES / "ToolkitDispatch.c", SHIM / "ShimDispatch.c", SHIM / "ShimWebDispatch.c", *store, "-o", program, *libraries],
         check=True,
         timeout=C_COMPILE_TIMEOUT,
     )
@@ -295,6 +307,12 @@ def test_dispatcher_takes_a_table_from_before_a_family_was_appended(dispatcher):
     result = run(dispatcher, "first", str(dispatcher.parent))
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["PASS: a table from before a family was appended lacks only that family"]
+
+
+@pytest.mark.parametrize("mode", ["web", "beforeweb"])
+def test_dispatcher_keeps_web_views_in_the_selected_toolkit(dispatcher, mode):
+    result = run(dispatcher, mode, str(dispatcher.parent))
+    assert result.returncode == 0, result.stderr
 
 
 def test_dispatcher_init_takes_the_linked_in_toolkit(dispatcher):

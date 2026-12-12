@@ -7,6 +7,8 @@
 #include "FakeToolkit.h"
 #include "Shim/ShimSelection.h"
 
+const BtrcShimWebFamily btrcShimBuiltinWeb = {.size = sizeof(BtrcShimWebFamily), BTRC_SHIM_WEB(FAKE_ENTRY, FAKE_VOID_ENTRY)};
+
 const BtrcShimToolkit btrcShimBuiltinToolkit = {
 	.size = sizeof(BtrcShimToolkit),
 	.abiVersion = BTRC_SHIM_TOOLKIT_ABI,
@@ -126,12 +128,31 @@ static int store(void) {
 	return failures == 0 ? 0 : 1;
 }
 
+static int web(bool current) {
+	expect(refused("badweb", "web.webPost is not set"), "an incomplete web family is refused");
+	expect(btrcShimToolkitUse(current ? "web" : "beforeweb"), "the requested module is chosen");
+	expect(btrcShimToolkitHas("web") == current, "only the current module reports web support");
+	BtrcShimControl* view = btrcShimWebCreate(0u);
+	expect((view != NULL) == current, "only the current module creates a web view");
+	btrcShimWebServeDirectory(view, "web");
+	btrcShimWebServeFiles(view);
+	btrcShimWebServeFile(view, "index.html", (const unsigned char*)"ab", 2u);
+	btrcShimWebAllowOrigin(view, "https://example.com");
+	btrcShimWebLoad(view, "index.html");
+	btrcShimWebPost(view, "{}");
+	expect(btrcShimWebCreate(6u) == view && fakeCalls == 0, "all web calls stay in the selected toolkit");
+	return failures == 0 ? 0 : 1;
+}
+
 static int initialize(void) {
 	expect(!btrcShimInit(), "init forwards to the linked-in toolkit");
 	expect(strcmp(btrcShimToolkitName(), "fake") == 0, "init without a choice takes the linked-in toolkit");
 	expect(btrcShimToolkitHas("canvas") && !btrcShimToolkitHas("material"), "the linked-in toolkit's families are reported");
 	expect(strstr(btrcShimMaterialLimitation(), "the fake toolkit has no material views") != NULL, "an absent family names what is missing");
 	expect(!btrcShimToolkitUse("fake") && strstr(btrcShimToolkitError(), "already chosen") != NULL, "init fixes the choice");
+	int before = fakeCalls;
+	btrcShimWebCreate(0u);
+	expect(fakeCalls == before + 1, "the linked-in toolkit uses its own web engine");
 	puts("PASS: init without a choice takes the linked-in toolkit");
 	return failures == 0 ? 0 : 1;
 }
@@ -143,6 +164,8 @@ int main(int argc, char** argv) {
 	if (argc == 2 && strcmp(argv[1], "views") == 0) { return views(); }
 	if (argc == 2 && strcmp(argv[1], "accessible") == 0) { return accessible(); }
 	if (argc == 2 && strcmp(argv[1], "store") == 0) { return store(); }
-	fprintf(stderr, "usage: ToolkitDispatch choose|first|init|views|accessible|store\n");
+	if (argc == 2 && strcmp(argv[1], "web") == 0) { return web(true); }
+	if (argc == 2 && strcmp(argv[1], "beforeweb") == 0) { return web(false); }
+	fprintf(stderr, "usage: ToolkitDispatch choose|first|init|views|accessible|store|web|beforeweb\n");
 	return 2;
 }

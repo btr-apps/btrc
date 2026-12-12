@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include "FakeToolkit.h"
 
-enum { MODULE_GOOD, MODULE_UNSET_MEMBER, MODULE_OLD_ABI, MODULE_REFUSES, MODULE_NO_TABLE, MODULE_SHORT_FAMILY, MODULE_FIRST_TABLE, MODULE_VIEWS, MODULE_NO_HOST, MODULE_ACCESSIBLE_TABLE, MODULE_STORE };
+enum { MODULE_GOOD, MODULE_UNSET_MEMBER, MODULE_OLD_ABI, MODULE_REFUSES, MODULE_NO_TABLE, MODULE_SHORT_FAMILY, MODULE_FIRST_TABLE, MODULE_VIEWS, MODULE_NO_HOST, MODULE_ACCESSIBLE_TABLE, MODULE_STORE, MODULE_WEB, MODULE_BAD_WEB, MODULE_BEFORE_WEB };
 
 static unsigned int moduleWindowId(BtrcShimWindow* window) {
 	(void)window;
@@ -35,6 +35,13 @@ static BtrcShimControl* moduleToolbarCreate(BtrcShimWindow* window, unsigned int
 }
 
 static const char* moduleBackdropLimitation(void) { return "module backdrop"; }
+
+/* The id tells us how many calls should have reached this module already. */
+static BtrcShimControl* moduleWebCreate(unsigned int id) {
+	return id == (unsigned int)fakeCalls ? (BtrcShimControl*)&fakeCalls : NULL;
+}
+
+static BtrcShimWebFamily web = {.size = sizeof(BtrcShimWebFamily), BTRC_SHIM_WEB(FAKE_ENTRY, FAKE_VOID_ENTRY)};
 
 /* Publishing through the program's element store: the module takes the
  * store from the host services and answers the hooks the store calls. */
@@ -158,5 +165,11 @@ BTRC_SHIM_TOOLKIT_EXPORT const BtrcShimToolkit* btrcShimToolkitEntry(unsigned in
 	 * ends at portal. */
 	if (MODULE_VARIANT == MODULE_ACCESSIBLE_TABLE) { table.size = (unsigned int)offsetof(BtrcShimToolkit, host); }
 	if (MODULE_VARIANT == MODULE_STORE) { table.accessibility = NULL; }
+	if (MODULE_VARIANT == MODULE_WEB || MODULE_VARIANT == MODULE_BAD_WEB || MODULE_VARIANT == MODULE_BEFORE_WEB) {
+		web.webCreate = moduleWebCreate;
+		table.web = &web;
+		if (MODULE_VARIANT == MODULE_BAD_WEB) { web.webPost = NULL; }
+		if (MODULE_VARIANT == MODULE_BEFORE_WEB) { table.size = (unsigned int)offsetof(BtrcShimToolkit, web); }
+	}
 	return &table;
 }
