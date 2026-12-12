@@ -154,6 +154,7 @@ void btrcWaylandSceneDamageAll(BtrcShimWindow *window) {
 /* A placement paints at most the pixels whose centers lie in its frame and
  * clip. One more pixel on each side keeps rounding at the edges inside. */
 static bool placementPixels(const BtrcWaylandPlacement *p, double scale, int width, int height, BtrcWaylandPixelRect *pixels) {
+    if (p->control && p->control->type == PICTURE && !p->control->image) { return false; }
     double left = larger(p->frame.x, p->clip.x), top = larger(p->frame.y, p->clip.y);
     double right = smaller(p->frame.x + p->frame.width, p->clip.x + p->clip.width);
     double bottom = smaller(p->frame.y + p->frame.height, p->clip.y + p->clip.height);
@@ -653,15 +654,50 @@ void btrcShimPictureSet(BtrcShimControl *picture, const unsigned char *pixels, i
         memcpy(copy, pixels, size);
     }
     btrcWaylandPictureStorage(picture, copy, copy ? (size_t)width * 4 : 0,
-                            copy ? width : 0, copy ? height : 0, BTRC_WL_RGBA, NULL, NULL);
+                            copy ? width : 0, copy ? height : 0, BTRC_WL_RGBA, NULL, NULL, NULL);
+}
+
+static double fitPicture(BtrcWaylandRect *frame, const BtrcShimControl *picture) {
+    double fit = smaller(frame->width / picture->width, frame->height / picture->height);
+    frame->x += (frame->width - picture->width * fit) / 2;
+    frame->y += (frame->height - picture->height * fit) / 2;
+    frame->width = picture->width * fit;
+    frame->height = picture->height * fit;
+    return fit;
+}
+
+/* Map damage through the same aspect fit as draw(). A bilinear sample
+ * can see a changed texel up to half a source pixel outside its edges. */
+static void damagePicture(const BtrcShimControl *picture, const BtrcWaylandDamage *damage) {
+    for (BtrcShimWindow *w = btrcWaylandPlatformWindows(); w; w = w->next) {
+        for (size_t i = 0; i < w->visible.count; i++) {
+            if (w->visible.items[i].control != picture) { continue; }
+            BtrcWaylandPlacement p = w->visible.items[i];
+            double fit = fitPicture(&p.frame, picture);
+            if (!(fit > 0)) { continue; }
+            if (!damage || !damage->count) { damagePlacement(w, &p); continue; }
+            BtrcWaylandRect frame = p.frame;
+            for (int j = 0; j < damage->count; j++) {
+                BtrcWaylandPixelRect r = damage->rects[j];
+                double x = larger(0, r.left - 0.5), y = larger(0, r.top - 0.5);
+                p.frame = (BtrcWaylandRect){frame.x + x * fit, frame.y + y * fit,
+                    (smaller(picture->width, r.right + 0.5) - x) * fit,
+                    (smaller(picture->height, r.bottom + 0.5) - y) * fit};
+                damagePlacement(w, &p);
+            }
+        }
+    }
 }
 
 void btrcWaylandPictureStorage(BtrcShimControl *picture, unsigned char *pixels, size_t stride,
                                int width, int height, enum BtrcWaylandPixelLayout layout,
-                               void *owner, void (*release)(void *)) {
+                               void *owner, void (*release)(void *), const BtrcWaylandDamage *damage) {
     /* Clearing a picture that shows nothing changes nothing: a shared frame
      * on the direct path clears it for every frame. */
     if (!pixels && !picture->image && !release && !picture->releaseImage) { return; }
+    bool resized = !picture->image || !pixels || picture->width != width || picture->height != height;
+    if (resized && picture->image) { damagePicture(picture, NULL); }
+    if (resized || picture->layout != layout) { damage = NULL; }
     if (picture->releaseImage) { picture->releaseImage(picture->imageOwner); }
     else { free(picture->image); }
     picture->image = pixels;
@@ -671,7 +707,8 @@ void btrcWaylandPictureStorage(BtrcShimControl *picture, unsigned char *pixels, 
     picture->layout = layout;
     picture->imageOwner = owner;
     picture->releaseImage = release;
-    btrcWaylandControlChanged(picture);
+    btrcWaylandAccessibilityChanged();
+    if (pixels) { damagePicture(picture, damage); }
 }
 
 void btrcShimWindowBeginPlacement(BtrcShimWindow *window) {
@@ -756,7 +793,7 @@ static bool sameRect(BtrcWaylandRect a, BtrcWaylandRect b) {
 /* Whether a control paints the same wherever it is placed. Animated,
  * external and owner-drawn controls are repainted instead. */
 static bool movable(const BtrcShimControl *c) {
-    return c && !c->closed && !c->running && c->type != EXTERNAL && c->type != DRAWN;
+    return c && !c->closed && !c->running && c->type != EXTERNAL && c->type != DRAWN && (c->type != PICTURE || c->image);
 }
 
 enum { SCROLL_LOOKAHEAD = 64, SCROLL_MATCHES = 4, SCROLL_AREA = 64 * 64 };
@@ -882,6 +919,7 @@ static BtrcWaylandPixelRect paintedPixels(const BtrcWaylandPlacement *p, double 
  * wider on each side as damagePlacement is. */
 static void damageClipChange(BtrcShimWindow *w, const BtrcWaylandPlacement *from, const BtrcWaylandPlacement *to,
                              double scale, int width, int height) {
+    if (from->control->type == PICTURE && !from->control->image) { return; }
     BtrcWaylandPixelRect a = paintedPixels(from, scale, width, height), b = meet(paintedPixels(to, scale, width, height), a);
     if (a.left == a.right) { return; }
     if (b.left == b.right) { damageRect(w, (BtrcWaylandPixelRect){a.left - 1, a.top - 1, a.right + 1, a.bottom + 1}); return; }
@@ -1750,13 +1788,7 @@ static void draw(BtrcShimWindow *window, const BtrcWaylandPlacement *placement, 
         frame.width = frame.height = size;
         phase = (unsigned)((btrcWaylandMilliseconds() / FRAME_MS) % 12);
     }
-    if (c && c->type == PICTURE) {
-        fit = smaller(frame.width / c->width, frame.height / c->height);
-        frame.x += (frame.width - c->width * fit) / 2;
-        frame.y += (frame.height - c->height * fit) / 2;
-        frame.width = c->width * fit;
-        frame.height = c->height * fit;
-    }
+    if (c && c->type == PICTURE) { fit = fitPicture(&frame, c); }
     int left = bound(larger(frame.x, p->clip.x), scale, width);
     int top = bound(larger(frame.y, p->clip.y), scale, height);
     int right = bound(smaller(frame.x + frame.width, p->clip.x + p->clip.width), scale, width);

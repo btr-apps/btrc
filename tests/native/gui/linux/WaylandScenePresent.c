@@ -253,11 +253,76 @@ static void checkSolidBackground(void) {
     btrcShimWindowDestroy(w);
 }
 
+static void releasePlane(void *owner) { ++*(unsigned *)owner; }
+
+/* A padded plane fitted into a letterboxed, clipped view. Two deliveries
+ * before a present must repaint both source changes, including the pixels
+ * that interpolate them, without touching the rest of the view. */
+static void checkPictureDamage(void) {
+    enum { W = 80, H = 56, PW = 32, PH = 8, STRIDE = 4 * PW + 5 };
+    BtrcShimWindow *w = btrcShimWindowCreate("picture damage", W, H);
+    BtrcShimControl *picture = btrcShimPictureCreate(7);
+    assert(w && picture && btrcShimWindowShowColor(w, W, H, 0, 0, 0, 255));
+    btrcShimWindowBeginPlacement(w);
+    btrcShimWindowPlace(w, picture, 8, 4, 64, 48, 10, 0, 56, H);
+    btrcShimWindowEndPlacement(w);
+    unsigned released = 0;
+    unsigned char planes[4][1 + STRIDE * PH];
+    memset(planes, 0, sizeof planes);
+    for (int y = 0; y < PH; ++y) {
+        for (int x = 0; x < PW; ++x) {
+            memcpy(planes[0] + 1 + y * STRIDE + x * 4, (unsigned char[]){19, 37, 89, 0}, 4);
+        }
+    }
+    BtrcWaylandDamage damage = {.count = 1, .rects = {{4, 1, 5, 2}}};
+    btrcWaylandPictureStorage(picture, planes[0] + 1, STRIDE, PW, PH, BTRC_WL_DRM_XRGB, &released, releasePlane, &damage);
+    assert(btrcWaylandScenePresent(w) && !released);
+    assert(paintedTop == 19 && paintedBottom == 37 && paintedArea <= 58 * 18);
+    assert(w->frame[20 * W + 12] == 0xff592513u && w->frame[19 * W + 12] == 0xff000000u);
+    expectFullRepaint(w);
+    memcpy(planes[1], planes[0], sizeof planes[0]);
+    planes[1][1 + STRIDE + 4 * 4 + 2] = 255;
+    btrcWaylandPictureStorage(picture, planes[1] + 1, STRIDE, PW, PH, BTRC_WL_DRM_XRGB, &released, releasePlane, &damage);
+    memcpy(planes[2], planes[1], sizeof planes[0]);
+    planes[2][1 + 6 * STRIDE + 22 * 4] = 255;
+    damage.rects[0] = (BtrcWaylandPixelRect){22, 6, 23, 7};
+    btrcWaylandPictureStorage(picture, planes[2] + 1, STRIDE, PW, PH, BTRC_WL_DRM_XRGB, &released, releasePlane, &damage);
+    assert(btrcWaylandScenePresent(w) && released == 2);
+    assert(painted.count == 2 && paintedArea <= 2 * 6 * 6);
+    assert(w->frame[21 * W + 15] != 0xff592513u && w->frame[31 * W + 51] != 0xff592513u);
+    expectFullRepaint(w);
+    unsigned before = paints;
+    memcpy(planes[3], planes[2], sizeof planes[0]);
+    planes[3][1 + 31 * 4] = 0;
+    damage.rects[0] = (BtrcWaylandPixelRect){31, 0, 32, 1};
+    btrcWaylandPictureStorage(picture, planes[3] + 1, STRIDE, PW, PH, BTRC_WL_DRM_XRGB, &released, releasePlane, &damage);
+    assert(btrcWaylandScenePresent(w) && paints == before && released == 3);
+    expectFullRepaint(w);
+    /* A change in aspect must also clear the old picture. */
+    damage.rects[0] = (BtrcWaylandPixelRect){0, 0, 1, 1};
+    btrcWaylandPictureStorage(picture, planes[0] + 1, STRIDE, 4, PH, BTRC_WL_DRM_XRGB, &released, releasePlane, &damage);
+    assert(btrcWaylandScenePresent(w) && released == 4);
+    assert(w->frame[20 * W + 12] == 0xff000000u && w->frame[4 * W + 40] == 0xff592513u);
+    expectFullRepaint(w);
+    btrcShimPictureSet(picture, NULL, 0, 0);
+    assert(btrcWaylandScenePresent(w) && released == 5);
+    expectFullRepaint(w);
+    before = paints;
+    btrcShimPictureSet(picture, NULL, 0, 0);
+    btrcShimWindowBeginPlacement(w);
+    btrcShimWindowPlace(w, picture, 0, 4, 64, 48, 0, 0, W, H);
+    btrcShimWindowEndPlacement(w);
+    assert(paints == before && !w->sceneDirty);
+    btrcShimWindowDestroy(w);
+    btrcShimControlDestroy(picture);
+}
+
 int main(void) {
     checkDamageSplits();
     assert(btrcShimInit());
     checkCanvasResize();
     checkSolidBackground();
+    checkPictureDamage();
     BtrcShimWindow *w = btrcShimWindowCreate("btrc scene present budget", WIDTH, HEIGHT);
     assert(w);
     page = btrcShimFillCreate(1);

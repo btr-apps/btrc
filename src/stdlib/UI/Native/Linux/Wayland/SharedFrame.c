@@ -252,6 +252,8 @@ struct BtrcLinuxFrameView {
      * the view moves to another window. `fresh` says it has not been
      * committed yet. */
     bool direct, fresh;
+    /* An accepted datagram might still fail import or presentation. */
+    bool skipped;
     BtrcDmaBufFrame current;
     /* The child surface and the window it belongs to. */
     BtrcWaylandDisplay *display;
@@ -468,6 +470,25 @@ static bool makeChild(BtrcLinuxFrameView *view, BtrcWaylandDisplay *display, Btr
 static int32_t fixed(double value) { return (int32_t)lround(value * 256.0); }
 static int32_t within(int32_t value, int32_t least, int32_t most) { return value < least ? least : value > most ? most : value; }
 
+/* damage_buffer uses the producer's buffer coordinates, even when the
+ * viewport crops or scales them. Older wl_surface versions only accept
+ * destination coordinates, so keep the full destination update there. */
+static bool damageChild(BtrcLinuxFrameView *view, bool resized, int wide, int high) {
+    BtrcWaylandWire *wire = view->display->wire;
+    const BtrcDmaBufFrame *frame = &view->current;
+    if (view->display->compositorVersion < 4) {
+        return btrcWaylandSend(wire, view->surface, 2, "iiii", 0, 0, wide, high);
+    }
+    if (resized || !frame->header.damageCount) {
+        return btrcWaylandSend(wire, view->surface, 9, "iiii", 0, 0, view->width, view->height);
+    }
+    for (uint32_t i = 0; i < frame->header.damageCount; ++i) {
+        const BtrcDmaBufRect *r = &frame->damage[i];
+        if (!btrcWaylandSend(wire, view->surface, 9, "iiii", (int)r->x, (int)r->y, (int)r->width, (int)r->height)) { return false; }
+    }
+    return true;
+}
+
 /* Put the direct frame where the scene placed the view: fitted to the view's
  * rectangle with its proportions kept, cut to what the view's ancestors show.
  * Called after each presented frame and on every turn of the event loop, so
@@ -521,25 +542,24 @@ static void place(BtrcLinuxFrameView *view) {
     Buffer *buffer = bufferFor(view, &view->current);
     if (!buffer) { leaveDirect(view); view->width = view->height = 0; return; }
     bool attach = view->fresh || !view->placed || view->attached != buffer;
-    if (moved) { btrcWaylandSend(wire, view->subsurface, 1, "ii", x, y); }
-    if (resized) {
-        btrcWaylandSend(wire, view->viewport, 1, "iiii", sourceX, sourceY, sourceWide, sourceHigh);
-        btrcWaylandSend(wire, view->viewport, 2, "ii", wide, high);
+    bool sent = !moved || btrcWaylandSend(wire, view->subsurface, 1, "ii", x, y);
+    if (sent && resized) {
+        sent = btrcWaylandSend(wire, view->viewport, 1, "iiii", sourceX, sourceY, sourceWide, sourceHigh) &&
+               btrcWaylandSend(wire, view->viewport, 2, "ii", wide, high);
     }
+    if (sent && attach) {
+        sent = btrcWaylandSend(wire, view->surface, 1, "uii", buffer->object, 0, 0) && damageChild(view, resized, wide, high);
+    }
+    if (!sent || !btrcWaylandSend(wire, view->surface, 6, "")) { leaveDirect(view); view->width = view->height = 0; return; }
     if (attach) {
-        btrcWaylandSend(wire, view->surface, 1, "uii", buffer->object, 0, 0);
-        /* The whole frame is new: the producer names no smaller region. */
-        if (display->compositorVersion >= 4) { btrcWaylandSend(wire, view->surface, 9, "iiii", 0, 0, view->width, view->height); }
-        else { btrcWaylandSend(wire, view->surface, 2, "iiii", 0, 0, wide, high); }
         buffer->busy = true;
         buffer->used = ++view->clock;
         view->attached = buffer;
         view->fresh = false;
     }
-    btrcWaylandSend(wire, view->surface, 6, "");
-    /* A child's position takes effect when its parent next commits. */
-    if (moved) { btrcWaylandSend(wire, parent->surface, 6, ""); }
     view->placed = true;
+    /* A child's position takes effect when its parent next commits. */
+    if (moved && !btrcWaylandSend(wire, parent->surface, 6, "")) { leaveDirect(view); view->width = view->height = 0; return; }
     view->x = x; view->y = y; view->wide = wide; view->high = high;
     view->sourceX = sourceX; view->sourceY = sourceY; view->sourceWide = sourceWide; view->sourceHigh = sourceHigh;
 }
@@ -648,14 +668,22 @@ static bool presentLinear(BtrcShimControl *picture, BtrcDmaBufFrame *packet) {
     *mapping = (ReadMapping){memory, (size_t)length, fd};
     packet->fd[0] = -1;
     enum BtrcWaylandPixelLayout layout = header->fourcc == XRGB8888 ? BTRC_WL_DRM_XRGB : BTRC_WL_DRM_ARGB;
+    _Static_assert((int)BTRC_DMABUF_MAX_DAMAGE <= (int)BTRC_WAYLAND_DAMAGE_RECTS, "DMA-BUF damage capacity");
+    BtrcWaylandDamage damage;
+    damage.count = (int)header->damageCount;
+    for (int i = 0; i < damage.count; ++i) {
+        BtrcDmaBufRect r = packet->damage[i];
+        damage.rects[i] = (BtrcWaylandPixelRect){(int)r.x, (int)r.y, (int)(r.x + r.width), (int)(r.y + r.height)};
+    }
     btrcWaylandPictureStorage(picture, (unsigned char *)memory + offset, stride,
-                              (int)header->width, (int)header->height, layout, mapping, releaseMapping);
+                              (int)header->width, (int)header->height, layout, mapping, releaseMapping, &damage);
     return true;
 }
 
 /* Show one received frame. The frame's descriptors are the caller's to
  * release afterwards; any this keeps are marked taken. */
 static bool show(BtrcLinuxFrameView *view, BtrcDmaBufFrame *frame) {
+    if (view->skipped) { frame->header.damageCount = 0; }
     if (presentLinear(view->picture, frame)) {
         leaveDirect(view);
         view->width = (int)frame->header.width;
@@ -664,6 +692,13 @@ static bool show(BtrcLinuxFrameView *view, BtrcDmaBufFrame *frame) {
     }
     BtrcWaylandDisplay *display = btrcWaylandPlatformDisplay();
     if (!display || !display->viewporter || !display->subcompositorName || !offered(display, &frame->header)) { return false; }
+    /* A hidden child may still have an older frame attached. The producer
+     * describes changes since its last send, which may have skipped place(). */
+    if (!view->direct || view->fresh || !view->attached ||
+        view->current.header.width != frame->header.width || view->current.header.height != frame->header.height ||
+        view->current.header.fourcc != frame->header.fourcc || view->current.header.modifier != frame->header.modifier) {
+        frame->header.damageCount = 0;
+    }
     releaseCurrent(view);
     view->current = *frame;
     for (int i = 0; i < 4; i++) { frame->fd[i] = -1; }
@@ -671,7 +706,7 @@ static bool show(BtrcLinuxFrameView *view, BtrcDmaBufFrame *frame) {
     view->width = (int)view->current.header.width;
     view->height = (int)view->current.header.height;
     /* The scene stops painting the last software frame under the child. */
-    btrcWaylandPictureStorage(view->picture, NULL, 0, 0, 0, BTRC_WL_RGBA, NULL, NULL);
+    btrcWaylandPictureStorage(view->picture, NULL, 0, 0, 0, BTRC_WL_RGBA, NULL, NULL, NULL);
     place(view);
     /* The compositor refused the planes after all. */
     return view->direct;
@@ -750,6 +785,7 @@ void btrcLinuxFrameDisconnect(BtrcLinuxFrameView *view) {
     if (view->receiver) { btrcDmaBufDisconnect(view->receiver); view->receiver = NULL; }
     while (view->heldCount > 0) { btrcDmaBufRelease(&view->held[--view->heldCount]); }
     view->announcements = 0;
+    view->skipped = false;
     leaveDirect(view);
     btrcShimPictureSet(view->picture, NULL, 0, 0);
     view->width = view->height = 0;
@@ -790,6 +826,7 @@ bool btrcLinuxFramePresent(BtrcLinuxFrameView *view) {
         return false;
     }
     bool shown = show(view, &frame);
+    view->skipped = !shown;
     btrcDmaBufRelease(&frame);
     queueWake(view);
     return shown;
@@ -818,4 +855,4 @@ bool btrcLinuxFrameTakeAnnouncement(BtrcLinuxFrameView *view) {
 
 int btrcLinuxFrameWidth(BtrcLinuxFrameView *view) { return view->width; }
 int btrcLinuxFrameHeight(BtrcLinuxFrameView *view) { return view->height; }
-bool btrcLinuxFrameDirect(BtrcLinuxFrameView *view) { return view->direct && view->attached != NULL; }
+bool btrcLinuxFrameDirect(BtrcLinuxFrameView *view) { return view->direct && !view->fresh && view->attached != NULL; }

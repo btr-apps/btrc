@@ -78,11 +78,12 @@ struct BtrcShimWindow {
 };
 
 /* The software painter samples immutable, premultiplied DRM XRGB/ARGB planes
- * directly from their producer's mapping. Replacing a plane releases its owner. */
+ * directly from their producer's mapping. Replacing a plane releases its owner.
+ * Damage is in source pixels. NULL or empty means a complete replacement. */
 enum BtrcWaylandPixelLayout { BTRC_WL_RGBA, BTRC_WL_DRM_XRGB, BTRC_WL_DRM_ARGB };
 void btrcWaylandPictureStorage(BtrcShimControl *picture, unsigned char *pixels, size_t stride,
                                int width, int height, enum BtrcWaylandPixelLayout layout,
-                               void *owner, void (*release)(void *));
+                               void *owner, void (*release)(void *), const BtrcWaylandDamage *damage);
 BtrcShimWindow *btrcWaylandPlatformWindows(void);
 /* The open connection, or NULL. Application thread. */
 BtrcWaylandDisplay *btrcWaylandPlatformDisplay(void);

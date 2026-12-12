@@ -11,6 +11,7 @@
  * wire, the event loop and the DMA-BUF receiver are stubbed below. */
 #include "../../../../src/stdlib/UI/Native/Linux/Wayland/SharedFrame.c"
 
+#include <assert.h>
 #include <stdarg.h>
 
 enum { OBJECT_LIMIT = 4096, FRAMES = 24 };
@@ -21,6 +22,12 @@ static struct {
 } objects[OBJECT_LIMIT];
 static uint32_t nextObject = 2;
 static uint32_t pendingCallback;
+static uint32_t child;
+static BtrcWaylandDisplay *connection;
+static BtrcShimWindow *host;
+static bool mapped, refuseCommit;
+static unsigned commits, damageCount, damageOpcode;
+static int rectangles[BTRC_DMABUF_MAX_DAMAGE][4];
 
 uint32_t btrcWaylandObject(BtrcWaylandWire *wire, const char *interface, void *owner, BtrcWaylandDispatch dispatch, uint32_t fdEventMask) {
     (void)wire;
@@ -30,13 +37,25 @@ uint32_t btrcWaylandObject(BtrcWaylandWire *wire, const char *interface, void *o
     objects[id].owner = owner;
     objects[id].dispatch = dispatch;
     if (strcmp(interface, "wl_callback") == 0) { pendingCallback = id; }
+    if (strcmp(interface, "wl_surface") == 0) { child = id; }
     return id;
 }
 
 bool btrcWaylandSend(BtrcWaylandWire *wire, uint32_t object, unsigned opcode, const char *signature, ...) {
     (void)wire;
-    (void)opcode;
-    (void)signature;
+    if (object == child && opcode == 6) {
+        if (refuseCommit) { return false; }
+        ++commits;
+    }
+    if (object == child && (opcode == 2 || opcode == 9)) {
+        assert(damageCount < BTRC_DMABUF_MAX_DAMAGE && !strcmp(signature, "iiii"));
+        va_list args;
+        va_start(args, signature);
+        for (size_t i = 0; i < 4; ++i) { rectangles[damageCount][i] = va_arg(args, int); }
+        va_end(args);
+        damageOpcode = opcode;
+        ++damageCount;
+    }
     return object != 0;
 }
 
@@ -65,12 +84,13 @@ bool btrcWaylandWake(BtrcWaylandWire *wire) { (void)wire; return true; }
 const void *btrcWaylandArray(BtrcWaylandEvent *event, uint32_t *size) { (void)event; *size = 0; return NULL; }
 int btrcWaylandFd(BtrcWaylandEvent *event) { (void)event; return -1; }
 const char *btrcWaylandString(BtrcWaylandEvent *event) { (void)event; return ""; }
-BtrcWaylandDisplay *btrcWaylandPlatformDisplay(void) { return NULL; }
-BtrcShimWindow *btrcWaylandPlatformWindows(void) { return NULL; }
-bool btrcWaylandWindowMapped(const BtrcWaylandWindow *window) { (void)window; return false; }
+BtrcWaylandDisplay *btrcWaylandPlatformDisplay(void) { return connection; }
+BtrcShimWindow *btrcWaylandPlatformWindows(void) { return host; }
+bool btrcWaylandWindowMapped(const BtrcWaylandWindow *window) { (void)window; return mapped; }
 bool btrcWaylandQueueEvent(BtrcWaylandDisplay *display, BtrcShimEvent event) { (void)display; (void)event; return false; }
 void btrcWaylandPictureStorage(BtrcShimControl *picture, unsigned char *pixels, size_t stride, int width, int height,
-                               enum BtrcWaylandPixelLayout layout, void *owner, void (*release)(void *)) {
+                               enum BtrcWaylandPixelLayout layout, void *owner, void (*release)(void *), const BtrcWaylandDamage *damage) {
+    (void)damage;
     (void)picture; (void)pixels; (void)stride; (void)width; (void)height; (void)layout; (void)owner; (void)release;
 }
 BtrcShimControl *btrcShimPictureCreate(unsigned int id) { (void)id; return NULL; }
@@ -82,11 +102,77 @@ void btrcExternalControlRegisterPoller(int (*poll)(void *context), void *context
 BtrcDmaBufReceiver *btrcDmaBufListen(int producerPid) { (void)producerPid; return NULL; }
 const char *btrcDmaBufAddress(BtrcDmaBufReceiver *receiver) { (void)receiver; return ""; }
 void btrcDmaBufDisconnect(BtrcDmaBufReceiver *receiver) { (void)receiver; }
-int btrcDmaBufTake(BtrcDmaBufReceiver *receiver, BtrcDmaBufFrame *frame) { (void)receiver; (void)frame; return 0; }
+struct BtrcDmaBufReceiver { BtrcDmaBufFrame frame; };
+int btrcDmaBufTake(BtrcDmaBufReceiver *receiver, BtrcDmaBufFrame *frame) { *frame = receiver->frame; return 1; }
 int btrcDmaBufDescriptor(BtrcDmaBufReceiver *receiver) { (void)receiver; return -1; }
 void btrcDmaBufRelease(BtrcDmaBufFrame *frame) { (void)frame; }
 
+/* Drive the actual presentation path, including a clipped 2x viewport.
+ * Buffer damage stays in source coordinates. */
+static void checkDamage(void) {
+    BtrcWaylandDisplay display = {.registry = 1, .compositor = 1, .compositorVersion = 4, .viewporter = 1, .subcompositorName = 1};
+    BtrcWaylandWindow parent = {.display = &display, .id = 10, .surface = 11};
+    BtrcWaylandPlacement placement = {.frame = {0, 0, 128, 128}, .clip = {16, 20, 96, 80}};
+    BtrcShimWindow window = {.native = &parent, .visible = {.items = &placement, .count = 1}};
+    connection = &display;
+    host = &window;
+    mapped = true;
+    imports.searched = true;
+    imports.display = &display;
+    imports.name = imports.global = 1;
+    addPair(&imports.offered, XRGB8888, 1);
+    int fd = memfd_create("shared-frame-damage", MFD_CLOEXEC);
+    assert(fd >= 0);
+    BtrcDmaBufReceiver receiver = {.frame = {
+        .header = {.width = 64, .height = 64, .fourcc = XRGB8888, .modifier = 1, .planes = 1,
+                   .plane = {{256, 0}}, .damageCount = 2},
+        .fd = {fd, -1, -1, -1}, .damage = {{12, 14, 3, 2}, {48, 32, 5, 9}}}};
+    BtrcLinuxFrameView view = {.receiver = &receiver};
+    const int full[] = {0, 0, 64, 64};
+    assert(btrcLinuxFramePresent(&view) && btrcLinuxFrameDirect(&view));
+    assert(commits == 1 && damageOpcode == 9 && damageCount == 1 && !memcmp(rectangles[0], full, sizeof full));
+    for (unsigned i = 0; i < 120; i++) {
+        damageCount = 0;
+        assert(btrcLinuxFramePresent(&view));
+        assert(commits == i + 2 && damageOpcode == 9 && damageCount == 2);
+        assert(!memcmp(rectangles[0], (int[]){12, 14, 3, 2}, sizeof full));
+        assert(!memcmp(rectangles[1], (int[]){48, 32, 5, 9}, sizeof full));
+        place(&view);
+        assert(commits == i + 2);
+    }
+    damageCount = 0;
+    receiver.frame.header.fourcc = ARGB8888;
+    assert(!btrcLinuxFramePresent(&view) && !damageCount);
+    receiver.frame.header.fourcc = XRGB8888;
+    assert(btrcLinuxFramePresent(&view) && damageCount == 1 && !memcmp(rectangles[0], full, sizeof full));
+    damageCount = 0;
+    mapped = false;
+    assert(btrcLinuxFramePresent(&view) && !damageCount && !btrcLinuxFrameDirect(&view));
+    mapped = true;
+    assert(btrcLinuxFramePresent(&view) && damageCount == 1 && !memcmp(rectangles[0], full, sizeof full));
+    damageCount = 0;
+    placement.clip.width = 88;
+    assert(btrcLinuxFramePresent(&view) && damageCount == 1 && !memcmp(rectangles[0], full, sizeof full));
+    damageCount = 0;
+    display.compositorVersion = 3;
+    assert(btrcLinuxFramePresent(&view) && damageOpcode == 2 && damageCount == 1);
+    assert(!memcmp(rectangles[0], (int[]){0, 0, 88, 80}, sizeof full));
+    display.compositorVersion = 4;
+    refuseCommit = true;
+    assert(!btrcLinuxFramePresent(&view) && !btrcLinuxFrameDirect(&view));
+    refuseCommit = false;
+    damageCount = 0;
+    assert(btrcLinuxFramePresent(&view) && damageCount == 1 && !memcmp(rectangles[0], full, sizeof full));
+    leaveDirect(&view);
+    dropChild(&view, true);
+    forgetImports();
+    close(fd);
+    connection = NULL;
+    host = NULL;
+}
+
 int main(void) {
+    checkDamage();
     BtrcWaylandDisplay display;
     memset(&display, 0, sizeof display);
     BtrcLinuxFrameView view;

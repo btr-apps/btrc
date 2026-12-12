@@ -33,7 +33,7 @@ int main(void) {
     assert(fill && picture);
     unsigned char mapped[4] = {0, 0, 128, 128};
     bool released = false;
-    btrcWaylandPictureStorage(picture, mapped, 4, 1, 1, BTRC_WL_DRM_ARGB, &released, releaseTestPlane);
+    btrcWaylandPictureStorage(picture, mapped, 4, 1, 1, BTRC_WL_DRM_ARGB, &released, releaseTestPlane, NULL);
     btrcShimWindowBeginPlacement(w);
     btrcShimWindowPlace(w, picture, 0, 0, 1, 1, 0, 0, 1, 1);
     btrcShimWindowEndPlacement(w);

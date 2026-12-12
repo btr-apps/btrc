@@ -47,7 +47,7 @@ int main(void) {
     for (int i = 0; i < 5; ++i) { btrcShimWaitEvent(&event, 10); }
     previous = presents;
     for (int i = 0; i < 120; i++) {
-        btrcWaylandPictureStorage(picture, NULL, 0, 0, 0, BTRC_WL_RGBA, NULL, NULL);
+        btrcWaylandPictureStorage(picture, NULL, 0, 0, 0, BTRC_WL_RGBA, NULL, NULL, NULL);
         btrcShimWaitEvent(&event, 0);
     }
     for (int i = 0; i < 5; ++i) { btrcShimWaitEvent(&event, 10); }
