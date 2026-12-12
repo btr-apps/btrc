@@ -2,12 +2,14 @@
  * frames into a 4K target, uncapped or paced at 120 Hz, over synthetic
  * collections.
  *
- *   ThumbnailGridBench <scenario> <items> <frames> [uniform|justified|masonry] [paced]
+ *   ThumbnailGridBench <scenario> <items> <frames> [uniform|justified|masonry] [paced] [phases]
  *
  * Scenarios: fling, pinch, cold, rest, layout, alloc. Each prints
  * THUMB|<scenario>|<items>|<arrangement>|key=value|... lines. CPU times are
  * wall time on the recording thread; GPU times come from the driver's
- * command-buffer timestamps. */
+ * command-buffer timestamps. With phases, report the slowest recording
+ * frame's elapsed and thread CPU times. Submission includes upload flushes.
+ * The fence wait after submission is outside the recording interval. */
 
 import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
@@ -98,6 +100,16 @@ class Bench {
 	public GridArrangement arrangement;
 	public string arrangementName;
 	public bool paced;
+	public bool phases = false;
+	private int _slowFrame = 0;
+	private long long _slowWall = 0LL;
+	private long long _update = 0LL;
+	private long long _record = 0LL;
+	private long long _submit = 0LL;
+	private long long _cpuUpdate = 0LL;
+	private long long _cpuRecord = 0LL;
+	private long long _cpuSubmit = 0LL;
+	private long long _maxWait = 0LL;
 	public GPUDevice device;
 	public ThumbnailGrid grid;
 	public GPUTexture2D target;
@@ -152,27 +164,46 @@ class Bench {
 
 	/* One frame: update, draw, uploads, submit; at most three in flight. */
 	public void step(bool measure) {
+		bool profile = self.phases && measure;
 		long long begin = MonotonicClock.nanoseconds();
 		long long cpuBegin = AllocationProbe.threadCpuNanos();
 		self.grid.driver.clock.setTime(self.simulated);
 		self.grid.update();
 		long long updated = MonotonicClock.nanoseconds();
+		long long cpuUpdated = profile ? AllocationProbe.threadCpuNanos() : 0LL;
 		var batch = GPUCommandBatch.begin(self.device);
 		var pass = batch.beginRenderPass(GPURenderTargets().color(self.target, GPU_LOAD_CLEAR, 0.05, 0.05, 0.06, 1.0));
 		self.grid.draw(pass);
 		pass.end();
+		long long recorded = profile ? MonotonicClock.nanoseconds() : 0LL;
+		long long cpuRecorded = profile ? AllocationProbe.threadCpuNanos() : 0LL;
 		var fence = batch.submit();
 		long long submitted = MonotonicClock.nanoseconds();
 		long long cpuEnd = AllocationProbe.threadCpuNanos();
 		self.inFlight.push(fence);
 		if (self.inFlight.length >= 3) {
 			var oldest = self.inFlight[0];
+			long long waiting = profile ? MonotonicClock.nanoseconds() : 0LL;
 			oldest.wait();
+			if (profile) {
+				long long waited = MonotonicClock.nanoseconds() - waiting;
+				if (waited > self._maxWait) { self._maxWait = waited; }
+			}
 			long long gpuTime = oldest.gpuNanoseconds();
 			if (measure && gpuTime >= 0LL) { self.gpu.add((double)gpuTime / 1000000.0); }
 			self.inFlight.remove(0);
 		}
 		if (measure) {
+			if (profile && submitted - begin > self._slowWall) {
+				self._slowFrame = self.cpuFrame.values.length;
+				self._slowWall = submitted - begin;
+				self._update = updated - begin;
+				self._record = recorded - updated;
+				self._submit = submitted - recorded;
+				self._cpuUpdate = cpuBegin >= 0LL && cpuUpdated >= 0LL ? cpuUpdated - cpuBegin : -1LL;
+				self._cpuRecord = cpuUpdated >= 0LL && cpuRecorded >= 0LL ? cpuRecorded - cpuUpdated : -1LL;
+				self._cpuSubmit = cpuRecorded >= 0LL && cpuEnd >= 0LL ? cpuEnd - cpuRecorded : -1LL;
+			}
 			self.cpuUpdate.add((double)(updated - begin) / 1000000.0);
 			self.cpuFrame.add((double)(submitted - begin) / 1000000.0);
 			if (cpuBegin >= 0LL) { self.threadCpu.add((double)(cpuEnd - cpuBegin) / 1000000.0); }
@@ -230,6 +261,8 @@ class Bench {
 	}
 
 	public void reset() {
+		self._slowWall = 0LL;
+		self._maxWait = 0LL;
 		self.cpuUpdate = Samples();
 		self.cpuFrame = Samples();
 		self.threadCpu = Samples();
@@ -250,6 +283,11 @@ class Bench {
 		line.append(f"|thread_cpu_p50={fixed(self.threadCpu.percentile(0.5), 3)}|thread_cpu_p99={fixed(self.threadCpu.percentile(0.99), 3)}|thread_cpu_max={fixed(self.threadCpu.maximum(), 3)}");
 		line.append(f"|gpu_p50={fixed(self.gpu.percentile(0.5), 3)}|gpu_p99={fixed(self.gpu.percentile(0.99), 3)}|gpu_max={fixed(self.gpu.maximum(), 3)}");
 		line.append(f"|interval_p99={fixed(self.interval.percentile(0.99), 3)}|over_8_33ms={self.cpuFrame.over(8.333) + self.gpu.over(8.333)}");
+		if (self.phases) {
+			line.append(f"|slow_frame={self._slowFrame}|slow_wall_ns={self._slowWall}|slow_update_ns={self._update}|slow_record_ns={self._record}|slow_submit_ns={self._submit}");
+			line.append(f"|slow_thread_update_ns={self._cpuUpdate}|slow_thread_record_ns={self._cpuRecord}|slow_thread_submit_ns={self._cpuSubmit}|max_fence_wait_ns={self._maxWait}");
+			line.append(f"|wall_over_1ms={self.cpuFrame.over(1.0)}|thread_over_1ms={self.threadCpu.values.length > 0 ? self.threadCpu.over(1.0) : -1}|gpu_over_1ms={self.gpu.values.length > 0 ? self.gpu.over(1.0) : -1}");
+		}
 		double cells = self.cells > 0LL ? (double)self.cells : 1.0;
 		line.append(f"|placeholder_pct={fixed(100.0 * (double)self.placeholderCells / cells, 2)}|coarse_pct={fixed(100.0 * (double)self.coarseCells / cells, 2)}|display_pct={fixed(100.0 * (double)self.fineCells / cells, 2)}");
 		line.append(f"|coarse_latency_p50={fixed(self.coarseLatency.percentile(0.5), 2)}|coarse_latency_p95={fixed(self.coarseLatency.percentile(0.95), 2)}|display_latency_p50={fixed(self.fineLatency.percentile(0.5), 2)}|display_latency_p95={fixed(self.fineLatency.percentile(0.95), 2)}");
@@ -286,7 +324,7 @@ class Bench {
 
 int main(Vector<string> args) {
 	if (args.length < 3) {
-		print("usage: ThumbnailGridBench <scenario> <items> <frames> [uniform|justified|masonry] [paced]");
+		print("usage: ThumbnailGridBench <scenario> <items> <frames> [uniform|justified|masonry] [paced] [phases]");
 		return 2;
 	}
 	long long launched = MonotonicClock.nanoseconds();
@@ -299,6 +337,7 @@ int main(Vector<string> args) {
 	var device = GPUDevice.open();
 	long long opened = MonotonicClock.nanoseconds();
 	var bench = Bench(scenario, items, frames, arrangement, paced, device);
+	bench.phases = (args.length > 4 && args[4] == "phases") || (args.length > 5 && args[5] == "phases");
 	if (scenario == "cold") {
 		bench.step(false);
 		bench.drain();
