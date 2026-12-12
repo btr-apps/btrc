@@ -15,6 +15,8 @@ typedef struct {
 
 typedef struct {
     BtrcWaylandPlacement *items;
+    /* One scratch byte per slot, stored after the items in the same block. */
+    unsigned char *matches;
     size_t count;
     size_t capacity;
 } BtrcWaylandPlacements;

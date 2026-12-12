@@ -131,6 +131,7 @@ static void checkDamageSplits(void) {
 
 static BtrcShimControl *page, *sidebar, *cards[CARDS], *bar, *labels[CARDS], *buttons[CARDS];
 static double shift;
+static int barInset;
 
 static void cardFrame(int index, double *x, double *y) {
     *x = 220 + (index % COLUMNS) * 190 + (index == 0 ? shift : 0);
@@ -146,7 +147,7 @@ static void place(BtrcShimWindow *w) {
         cardFrame(i, &x, &y);
         btrcShimWindowPlace(w, cards[i], x, y, 176, 92, 210, 0, WIDTH - 230, HEIGHT);
     }
-    btrcShimWindowPlace(w, bar, WIDTH - 16, 0, 14, HEIGHT, 0, 0, WIDTH, HEIGHT);
+    btrcShimWindowPlace(w, bar, WIDTH - 16 - barInset, 0, 14, HEIGHT, 0, 0, WIDTH, HEIGHT);
     btrcShimWindowEndPlacement(w);
 }
 
@@ -331,6 +332,16 @@ int main(void) {
     btrcShimWindowShowPicture(w, background, width, height);
     assert(btrcWaylandScenePresent(w));
     assert(paints == before);
+
+    /* A single moving bar matches the old one but cannot scroll the view.
+     * Its match must not suppress damage at the old position. */
+    barInset = 20;
+    place(w);
+    expectFullRepaint(w);
+    barInset = 0;
+    place(w);
+    expectFullRepaint(w);
+    before = paints;
 
     /* A moved card damages where it was and where it is; a changed band of
      * the background damages those rows. */

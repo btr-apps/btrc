@@ -685,11 +685,13 @@ void btrcShimWindowPlace(BtrcShimWindow *window, BtrcShimControl *control, doubl
     if (window->placementFailed || (control && control->closed)) { return; }
     if (list->count == list->capacity) {
         size_t n = list->capacity ? list->capacity * 2 : 16;
-        if (n < list->capacity || n > SIZE_MAX / sizeof(*list->items)) { window->placementFailed = true; return; }
-        BtrcWaylandPlacement *items = realloc(list->items, n * sizeof(*items));
+        size_t slot = sizeof(*list->items) + sizeof(*list->matches);
+        if (n < list->capacity || n > SIZE_MAX / slot) { window->placementFailed = true; return; }
+        BtrcWaylandPlacement *items = realloc(list->items, n * slot);
         if (!items) { window->placementFailed = true; return; }
         list->capacity = n;
         list->items = items;
+        list->matches = (unsigned char *)items + n * sizeof(*items);
     }
     if (control) { control->refs++; }
     list->items[list->count++] = (BtrcWaylandPlacement){control, {x,y,width,height}, {clipX,clipY,clipWidth,clipHeight}};
@@ -779,8 +781,9 @@ static bool scrollPlacements(BtrcShimWindow *w, const BtrcWaylandPlacements *bef
         w->frameWidth != width || w->frameHeight != height || w->frameScale != scale) { return false; }
     size_t n = before->count - tail, m = after->count - tail;
     if (n <= head || m <= head) { return false; }
-    unsigned char *movedBefore = calloc(n - head, 1), *movedAfter = calloc(m - head, 1);
-    if (!movedBefore || !movedAfter) { free(movedBefore); free(movedAfter); return false; }
+    unsigned char *movedBefore = before->matches, *movedAfter = after->matches;
+    memset(movedBefore, 0, n - head);
+    memset(movedAfter, 0, m - head);
     bool known = false, viewKnown = false;
     double dx = 0, dy = 0;
     BtrcWaylandRect clip = {0, 0, 0, 0};
@@ -797,7 +800,7 @@ static bool scrollPlacements(BtrcShimWindow *w, const BtrcWaylandPlacements *bef
                 dy = a->frame.y - b->frame.y;
                 known = (dx != 0 || dy != 0) && binaryFraction(dx) && binaryFraction(dy) &&
                         dx * scale == floor(dx * scale) && dy * scale == floor(dy * scale);
-                if (!known) { free(movedBefore); free(movedAfter); return false; }
+                if (!known) { return false; }
             }
             /* The clip either stays, as the scrolled viewport does, or moves
              * with the placement, as a scrolled card's clip of its contents. */
@@ -820,8 +823,6 @@ static bool scrollPlacements(BtrcShimWindow *w, const BtrcWaylandPlacements *bef
                                  bound(clip.x + clip.width, scale, width), bound(clip.y + clip.height, scale, height)};
     BtrcWaylandPixelRect kept = meet(view, moveRect(view, sx, sy));
     if (!known || !viewKnown || matches < SCROLL_MATCHES || (long long)(kept.right - kept.left) * (kept.bottom - kept.top) < SCROLL_AREA) {
-        free(movedBefore);
-        free(movedAfter);
         return false;
     }
     BtrcWaylandPixelRect source = moveRect(kept, -sx, -sy);
@@ -864,8 +865,6 @@ static bool scrollPlacements(BtrcShimWindow *w, const BtrcWaylandPlacements *bef
     for (size_t i = head; i < m; i++) {
         if (!movedAfter[i - head]) { damagePlacement(w, &after->items[i]); }
     }
-    free(movedBefore);
-    free(movedAfter);
     return true;
 }
 
@@ -929,7 +928,9 @@ static void damagePlacementChanges(BtrcShimWindow *w, const BtrcWaylandPlacement
     while (head < n && head < m && samePlacement(&before->items[head], &after->items[head])) { head++; }
     while (tail < n - head && tail < m - head && samePlacement(&before->items[n - 1 - tail], &after->items[m - 1 - tail])) { tail++; }
     if (scrollPlacements(w, before, after, head, tail)) { return; }
-    unsigned char *paired = n - tail > head ? calloc(n - tail - head, 1) : NULL;
+    /* A rejected scroll may have marked some of the old placements. */
+    unsigned char *paired = before->matches;
+    if (n - tail > head) { memset(paired, 0, n - tail - head); }
     double scale = btrcWaylandWindowPixelDensity(w->native);
     int width = btrcWaylandWindowPixelWidth(w->native), height = btrcWaylandWindowPixelHeight(w->native);
     size_t next = head;
@@ -937,7 +938,7 @@ static void damagePlacementChanges(BtrcShimWindow *w, const BtrcWaylandPlacement
         const BtrcWaylandPlacement *a = &after->items[i];
         bool kept = false;
         size_t limit = n - tail - next > SCROLL_LOOKAHEAD ? next + SCROLL_LOOKAHEAD : n - tail;
-        for (size_t k = next; paired && a->control && !a->control->closed && k < limit; k++) {
+        for (size_t k = next; a->control && !a->control->closed && k < limit; k++) {
             const BtrcWaylandPlacement *b = &before->items[k];
             if (b->control != a->control) { continue; }
             if (sameRect(a->frame, b->frame)) {
@@ -956,9 +957,8 @@ static void damagePlacementChanges(BtrcShimWindow *w, const BtrcWaylandPlacement
         if (!kept) { damagePlacement(w, a); }
     }
     for (size_t i = head; i < n - tail; i++) {
-        if (!paired || !paired[i - head]) { damagePlacement(w, &before->items[i]); }
+        if (!paired[i - head]) { damagePlacement(w, &before->items[i]); }
     }
-    free(paired);
 }
 
 static bool placed(const BtrcShimWindow *w, const BtrcShimControl *control) {
