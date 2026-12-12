@@ -177,7 +177,28 @@ def run_windows(args: argparse.Namespace) -> int:
         plan = build / "FrameWindow.plan.json"
         transpile(source, plan, "FrameWindow")
         binary = build / "FrameWindow"
-        compile_program(source, plan, binary, cc, counted=False)
+        # A window links both manual-retain AppKit sources and generated
+        # ARC adapters. The native plan owns each unit's memory policy.
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "src.runtime.link_plan.native_plan",
+                "--plan",
+                str(plan.resolve()),
+                "--generated-c",
+                str(source.resolve()),
+                "--output",
+                str(binary.resolve()),
+                "--cc",
+                cc,
+                "--jobs",
+                "2",
+            ],
+            cwd=REPO,
+            check=True,
+            timeout=600,
+        )
         results = []
         failed = False
         for scene in [scene for scene in args.scenes.split(",") if scene]:
