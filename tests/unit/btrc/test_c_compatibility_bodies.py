@@ -137,7 +137,7 @@ PAIRS = [
             for (i = 0; i < 5; i++);
             ;;
             while (*p++);
-            if (i == 5) ; else   i = 0;
+            if (i == 5) ;  else   i = 0;
             do ; while (i-- > 3);
             return i == 2 ? 0 : 1;;
         }

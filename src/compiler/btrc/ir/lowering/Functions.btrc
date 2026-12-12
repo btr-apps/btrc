@@ -685,6 +685,8 @@ class FunctionLowerer {
 		self.statements.resetArrayCapacities();
 		IRFunction fn = IRFunction();
 		fn.name = self.declarations.sourceFunctionSymbol(d.name);
+		IRNode? declarationMarker = self.statements.sourceMarker(d);
+		fn.declarationMarker = declarationMarker;
 		bool isRealtime = d.isRealtime || d.dspMode == "elementwise";
 		fn.isRealtime = isRealtime;
 		/* A source `static` lives on the return type, as functions.py reads it. */

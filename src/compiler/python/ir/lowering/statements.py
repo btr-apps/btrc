@@ -19,6 +19,7 @@ from src.compiler.python.ir.nodes import (
     IRExprStmt,
     IRGoto,
     IRIf,
+    IRLineMarker,
     IRLiteral,
     IRStatementSequence,
     IRStmt,
@@ -258,21 +259,23 @@ class StatementLowerer:
             provenance.finish_scope(enclosing_callables)
         return self._exceptions.place_array_pads(IRStatementSequence(stmts).lexical_block(), array_pads)
 
-    def _emit_line_marker(self, ast_stmt, out: list) -> None:
-        """In --debug mode, prepend a ``#line`` marker mapping this statement back to
-        its .btrc source, so the compiled binary's DWARF points at btrc source."""
+    def source_marker(self, node) -> IRLineMarker | None:
+        """Map a declaration or statement to its location in a debug build."""
         if not (self._session.debug and self._session.source_map):
-            return
-        line = getattr(ast_stmt, "line", 0)
+            return None
+        line = getattr(node, "line", 0)
         if not line:
-            return
+            return None
         mapped = self._session.source_map.combined(line)
         if not mapped:
-            return
-        from ..nodes import IRLineMarker
-
+            return None
         self._session.consult_source(mapped[0])
-        out.append(IRLineMarker(file=mapped[0], line=mapped[1]))
+        return IRLineMarker(file=mapped[0], line=mapped[1], column=getattr(node, "col", 0))
+
+    def _emit_line_marker(self, ast_stmt, out: list) -> None:
+        marker = self.source_marker(ast_stmt)
+        if marker is not None:
+            out.append(marker)
 
     def lower_expression_body(self, node: ReturnStmt, provenance: CallableProvenance) -> list[IRStmt]:
         """Lower an expression-bodied lambda's implicit return.
@@ -282,7 +285,9 @@ class StatementLowerer:
         """
         self._cleanup_scope.push()
         try:
-            statements = self.lower_return(node, provenance)
+            statements = []
+            self._emit_line_marker(node, statements)
+            statements.extend(self.lower_return(node, provenance))
             self._exceptions.place(statements, 0, 0)
             statements.extend(self._exceptions.close_block_scope(statements, False))
         finally:
@@ -658,12 +663,15 @@ class StatementLowerer:
             with self._iteration.c_for_scope(node, provenance) as plan:
                 if plan.declarations:
                     for declaration in plan.declarations:
+                        self._emit_line_marker(declaration, plan.prefix)
                         plan.prefix.extend(
                             self.lower_declaration(
                                 declaration,
                                 provenance,
                             )
                         )
+                    # The lifted declarations precede the loop in the same block.
+                    self._emit_line_marker(node, plan.prefix)
                 elif isinstance(node.init, ForInitExpr):
                     plan.init = IRExprStmt(
                         expr=self._lower_discarded_header_expr(

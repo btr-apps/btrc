@@ -47,15 +47,13 @@ class CEmitter {
 	/* A module-unit program guards each native include so a precompiled
 	 * prelude that already included it leaves the unit's copy out. */
 	private bool includeOnce = false;
-	/* --debug: every content line inside a function body is preceded by a
-	 * #line directive naming its .btrc origin, or the generated file itself
-	 * once a marker-less stretch begins (the line number is patched in last). */
+	/* A source marker lasts to the end of its block. Generated lines use the
+	 * unit's own file, with their numbers filled after the prologue. */
 	private bool debug = false;
 	private string debugCfile = "";
 	private bool dbgEnabled = false;
-	private bool dbgHasLocation = false;
-	private string dbgFile = "";
-	private int dbgLine = 0;
+	private IRSourcePayload? dbgLocation = null;
+	private Vector<int> generatedResets = [];
 	/* The mapping the next physical line already has, as the last #line left
 	 * it: a file and line, or the unit's own lines (dbgNextLine -1); and the
 	 * file that #line last named. */
@@ -163,6 +161,8 @@ class CEmitter {
 		int total = 0;
 		self.language = m.language;
 		self.sharedLinkage = true;
+		self.debug = m.debug;
+		self.debugCfile = m.debugCfile;
 		for fn in m.functions {
 			self.resetLines();
 			self.indent = 0;
@@ -319,7 +319,7 @@ class CEmitter {
 		/* Build and splice in the ordered structured preprocessor prologue. */
 		Vector<string> preprocessorLines = self.buildPreprocessorLines(m);
 		self.spliceLines(preprocessorSlot, preprocessorLines);
-		if (self.debug) { self.fixGeneratedLineResets(); }
+		if (self.debug) { self.fixGeneratedLineResets(preprocessorLines.length); }
 
 		return self.joinLines();
 	}
@@ -1106,18 +1106,21 @@ class CEmitter {
 		string prefix = "";
 		if (fn.isStatic && !self.sharedLinkage) { prefix = "static "; }
 		if (fn.cLinkage) { self.requireCpp(); if (fn.isStatic) { throw "C language linkage requires a nonstatic C++ adapter function"; } prefix = "extern \"C\" "; }
+		self.dbgEnabled = self.debug;
+		self.dbgLocation = null;
+		/* Function lookups use the declaration. Unmarked prologues and
+		 * synthetic helpers still belong to generated code. */
+		IRNode? declaration = fn.declarationMarker;
+		if (declaration != null) { self.dbgLocation = (IRSourcePayload)declaration.payload; }
 		self.line(prefix + fn.returnType + " " + fn.name + "(" + self.paramList(fn.params) + ") {");
+		self.dbgLocation = null;
 		if (fn.body != null) {
 			self.indent = self.indent + 1;
-			/* A #line left active by the previous function must not leak into
-			 * this one: start every body mapped to the generated file until its
-			 * first marker. */
-			if (self.debug) { self.dbgEnabled = true; self.dbgHasLocation = false; }
 			self.emitBlockContents(fn.body);
-			self.dbgEnabled = false;
 			self.indent = self.indent - 1;
 		}
 		self.line("}");
+		self.dbgEnabled = false;
 		self.line("");
 		self.registerBindings = enclosingRegisters;
 		if (self.sawJump) { IRJumpVerifier().validate(fn.body); }
@@ -1148,24 +1151,32 @@ class CEmitter {
 	 * that restates the mapping the next line already has is left out, and one
 	 * naming the file already in effect gives only the line, so every C line
 	 * keeps exactly the mapping it would have had. */
-	private void emitLineDirective() {
+	private void emitLineDirective(IRSourcePayload? location) {
 		string file = self.debugCfile.isEmpty() ? "<btrc-generated>" : self.debugCfile;
-		string number = "@@BTRC_CLINE@@";
 		int mapped = -1;
-		if (self.dbgHasLocation) { file = self.dbgFile; number = Strings.fromInt(self.dbgLine); mapped = self.dbgLine; }
+		if (location != null) { file = location.sourceFile; mapped = location.sourceLine; }
 		if (self.dbgNextKnown && self.dbgNextFile == file && self.dbgNextLine == mapped) { return; }
 		self.dbgNextKnown = true;
 		self.dbgNextFile = file;
 		self.dbgNextLine = mapped;
-		if (self.dbgPresumedKnown && self.dbgPresumed == file) { self.lines.push("#line " + number); return; }
-		self.dbgPresumedKnown = true;
-		self.dbgPresumed = file;
-		self.lines.push("#line " + number + " \"" + self.cLineFilename(file) + "\"");
+		string suffix = "";
+		if (!self.dbgPresumedKnown || self.dbgPresumed != file) {
+			self.dbgPresumedKnown = true;
+			self.dbgPresumed = file;
+			suffix = " \"" + self.cLineFilename(file) + "\"";
+		}
+		if (mapped < 0) {
+			self.generatedResets.push(self.lines.length);
+			self.lines.push(suffix);
+		} else {
+			self.lines.push(f"#line {mapped}{suffix}");
+		}
 	}
 
 	/* Start an empty unit, whose line mapping is not yet known. */
 	private void resetLines() {
 		self.lines = [];
+		self.generatedResets.clear();
 		self.dbgNextKnown = false;
 		self.dbgPresumedKnown = false;
 	}
@@ -1176,13 +1187,11 @@ class CEmitter {
 		if (self.dbgNextKnown && self.dbgNextLine >= 0) { self.dbgNextLine = self.dbgNextLine + 1; }
 	}
 
-	/* Generated-file resets name the line after themselves once the layout is final. */
-	private void fixGeneratedLineResets() {
-		int index = 0;
-		while (index < self.lines.length) {
-			string current = self.lines.get(index);
-			if (current.contains("@@BTRC_CLINE@@")) { self.lines.set(index, current.replace("@@BTRC_CLINE@@", Strings.fromInt(index + 2))); }
-			index = index + 1;
+	/* Fill only reserved directives. User strings and paths are opaque. */
+	private void fixGeneratedLineResets(int prologueLength) {
+		for slot in self.generatedResets {
+			int index = slot + prologueLength;
+			self.lines.set(index, f"#line {index + 2}{self.lines.get(index)}");
 		}
 	}
 
@@ -1208,18 +1217,24 @@ class CEmitter {
 
 	private void emitBlockContents(IRNode block) {
 		Map<string, bool> enclosingRegisters = self.registerBindings;
+		self.emitStatements(block);
+		self.registerBindings = enclosingRegisters;
+	}
+
+	private void emitStatements(IRNode block) {
+		IRSourcePayload? enclosingLocation = self.dbgLocation;
 		int i = 0;
 		while (i < block.stmts().length) {
 			self.emitStmt(block.stmts().get(i));
 			i = i + 1;
 		}
-		self.registerBindings = enclosingRegisters;
+		self.dbgLocation = enclosingLocation;
 	}
 
 	/* --- statement emission --- */
 
 	private void emitStmt(IRNode s) {
-		if (s.kind == IRK_LINE_MARKER) { self.dbgHasLocation = true; self.dbgFile = ((IRSourcePayload)s.payload).sourceFile; self.dbgLine = ((IRSourcePayload)s.payload).sourceLine; return; }
+		if (s.kind == IRK_LINE_MARKER) { self.dbgLocation = (IRSourcePayload)s.payload; return; }
 		if (s.kind == IRK_CXX_DELETE) { self.requireCpp(); self.line("delete " + self.expr(((IRNativePayload)s.payload).value) + ";"); return; }
 		if (s.kind == IRK_CXX_EXCEPTION_BOUNDARY) {
 			self.requireCpp();
@@ -1363,8 +1378,7 @@ class CEmitter {
 				}
 				self.line("{");
 				self.indent = self.indent + 1;
-				int j = 0;
-				while (j < c.stmts().length) { self.emitStmt(c.stmts().get(j)); j = j + 1; }
+				self.emitStatements(c);
 				self.indent = self.indent - 1;
 				self.line("}");
 				if ((caseDomain == IR_PAYLOAD_CONTROL_SEQUENCE && ((IRControlPayload)c.payload).fallsThrough) && ci + 1 < s.args().length) {
@@ -1780,7 +1794,15 @@ class CEmitter {
 			self.append("");
 			return;
 		}
-		if (self.dbgEnabled) { self.emitLineDirective(); }
+		if (self.dbgEnabled) {
+			IRSourcePayload? location = self.dbgLocation;
+			self.emitLineDirective(location);
+			/* C11 #line has no column operand. Bound padding for long lines. */
+			if (location != null && location.sourceColumn > 0 && location.sourceColumn <= 256) {
+				self.append(" ".repeat(location.sourceColumn - 1) + part);
+				return;
+			}
+		}
 		self.append(self.indent > 0 ? self.indentation(self.indent) + part : part);
 	}
 

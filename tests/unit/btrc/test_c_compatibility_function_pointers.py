@@ -31,8 +31,8 @@ REPO = Path(__file__).resolve().parents[3]
 CORPUS = REPO / "tests/corpus/c_compat"
 PARSE_TOOL = REPO / "src/compiler/btrc/tools/ParseMain.btrc"
 
-# Each pair is (C declarator, CFunction); every declaration keeps its line, so
-# the #line markers of the two spellings are identical.
+# Each pair keeps statement starts on the same lines and columns so both
+# debug builds describe the same locations despite different type spellings.
 TWINS = [
     pytest.param(
         """
@@ -76,12 +76,18 @@ TWINS = [
         """
         int add(int a, int b) { return a + b; }
         int (*table[2])(int, int) = {add, add};
-        int main() { int (*local[])(int, int) = {add}; return table[1](1, 1) + local[0](0, 0) - 2; }
+        int main() {
+            int (*local[])(int, int) = {add};
+            return table[1](1, 1) + local[0](0, 0) - 2;
+        }
         """,
         """
         int add(int a, int b) { return a + b; }
         CFunction<int, int, int> table[2] = {add, add};
-        int main() { CFunction<int, int, int> local[] = {add}; return table[1](1, 1) + local[0](0, 0) - 2; }
+        int main() {
+            CFunction<int, int, int> local[] = {add};
+            return table[1](1, 1) + local[0](0, 0) - 2;
+        }
         """,
         id="arrays",
     ),
@@ -89,9 +95,13 @@ TWINS = [
         """
         #include <stdlib.h>
         int ascending(const void* left, const void* right) { return *(const int*)left - *(const int*)right; }
-        void sortInts(int* values, size_t count, int (*compare)(const void* left, const void* right)) { qsort(values, count, sizeof(int), compare); }
+        void sortInts(int* values, size_t count, int (*compare)(const void* left, const void* right)) {
+            qsort(values, count, sizeof(int), compare);
+        }
         int run(int (*)(int), int);
-        int run(int (*entry)(int), int value) { return entry(value); }
+        int run(int (*entry)(int), int value) {
+            return entry(value);
+        }
         void each(void (*visit)(int), void (*)(void (*)(int)));
         int same(int value) { return value; }
         int main() { int values[2] = {2, 1}; sortInts(values, 2, ascending); return run(same, values[0]) - 1; }
@@ -99,9 +109,13 @@ TWINS = [
         """
         #include <stdlib.h>
         int ascending(const void* left, const void* right) { return *(const int*)left - *(const int*)right; }
-        void sortInts(int* values, size_t count, CFunction<int, const void*, const void*> compare) { qsort(values, count, sizeof(int), compare); }
+        void sortInts(int* values, size_t count, CFunction<int, const void*, const void*> compare) {
+            qsort(values, count, sizeof(int), compare);
+        }
         int run(CFunction<int, int>, int);
-        int run(CFunction<int, int> entry, int value) { return entry(value); }
+        int run(CFunction<int, int> entry, int value) {
+            return entry(value);
+        }
         void each(CFunction<void, int> visit, CFunction<void, CFunction<void, int>>);
         int same(int value) { return value; }
         int main() { int values[2] = {2, 1}; sortInts(values, 2, ascending); return run(same, values[0]) - 1; }
@@ -143,15 +157,23 @@ TWINS = [
     pytest.param(
         """
         int twice(int value) { return value * 2; }
-        int apply(int (*outer)(int (*inner)(int), int), int value) { return value; }
-        int call(int (*f)(int), int value) { return f(value); }
+        int apply(int (*outer)(int (*inner)(int), int), int value) {
+            return value;
+        }
+        int call(int (*f)(int), int value) {
+            return f(value);
+        }
         int takesArray(int (*f)(int values[4]));
         int main() { return apply(call, 0); }
         """,
         """
         int twice(int value) { return value * 2; }
-        int apply(CFunction<int, CFunction<int, int>, int> outer, int value) { return value; }
-        int call(CFunction<int, int> f, int value) { return f(value); }
+        int apply(CFunction<int, CFunction<int, int>, int> outer, int value) {
+            return value;
+        }
+        int call(CFunction<int, int> f, int value) {
+            return f(value);
+        }
         int takesArray(CFunction<int, int*> f);
         int main() { return apply(call, 0); }
         """,
@@ -163,14 +185,26 @@ TWINS = [
         static int (*plus)(int, int) = add, (*minus)(int, int) = add;
         typedef int (*BinaryOp)(int, int), *Counter;
         struct Ops { int (*first)(int, int), count, (*second)(void); };
-        int main() { int (*f)(int, int) = add, v = 1, *p = &v, (*g)(int, int) = f; return g(v, *p) - 2; }
+        int main() {
+            int (*f)(int, int) = add,
+            v = 1,
+            *p = &v,
+            (*g)(int, int) = f;
+            return g(v, *p) - 2;
+        }
         """,
         """
         int add(int a, int b) { return a + b; }
         static CFunction<int, int, int> plus = add; static CFunction<int, int, int> minus = add;
         typedef CFunction<int, int, int> BinaryOp; typedef int* Counter;
         struct Ops { CFunction<int, int, int> first; int count; CFunction<int> second; };
-        int main() { CFunction<int, int, int> f = add; int v = 1; int* p = &v; CFunction<int, int, int> g = f; return g(v, *p) - 2; }
+        int main() {
+            CFunction<int, int, int> f = add;
+            int v = 1;
+            int* p = &v;
+            CFunction<int, int, int> g = f;
+            return g(v, *p) - 2;
+        }
         """,
         id="declarator-lists",
     ),

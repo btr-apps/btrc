@@ -99,14 +99,13 @@ class _BinaryGroup:
 class CEmitter:
     """Emits C source text from an IRModule."""
 
-    _CLINE_PLACEHOLDER = "@@BTRC_CLINE@@"
-
     def __init__(self):
         self._lines: list[str] = []
         self._indent: int = 0
         self._module = None  # set by emit(); archive header/impl paths leave None
         self._dbg_enabled = False  # stamp #line on each content line (in func bodies)
-        self._dbg_loc = None  # current (btrc_file, line) or None for .c-mapped
+        self._dbg_loc: IRLineMarker | None = None
+        self._generated_resets: list[int] = []
         # The mapping the next physical line already has, as the last #line
         # left it: (file, line), (file, None) for the unit's own lines, or None
         # when unknown; and the file that #line last named.
@@ -167,6 +166,7 @@ class CEmitter:
             return [self._emit_unit(module, -1, 0, len(module.function_defs))]
         self._module = module
         self._shared_linkage = True
+        self._debug_cfile = module.debug_cfile
         sizes = []
         for func in module.function_defs:
             self._reset_lines()
@@ -307,9 +307,9 @@ class CEmitter:
         preprocessor_lines = self._build_preprocessor_lines(module)
         self._lines[preprocessor_slot:preprocessor_slot] = preprocessor_lines
 
-        # Resolve #line-reset placeholders now that all line positions are final.
+        # All generated-file directives follow the slot reserved for the prologue.
         if module.debug:
-            self._fix_cline_resets()
+            self._fix_cline_resets(len(preprocessor_lines))
 
         return "\n".join(self._lines) + "\n"
 
@@ -438,6 +438,7 @@ class CEmitter:
         self._prepare_module(module)
         shared_names = shared_names or set()
         self._reset_lines()
+        self._module = None  # Archive definitions do not carry source directives.
         self._indent = 0
 
         self._line(self._include_text(IRInclude(header=header_include, is_system=False)))
@@ -513,33 +514,25 @@ class CEmitter:
     # --- Function emission ---
 
     def _emit_function(self, func: IRFunctionDef):
+        # LLDB uses the signature for a function lookup. Keep unmarked
+        # prologues, generated helpers and closing braces in generated code.
+        self._dbg_enabled = getattr(self._module, "debug", False)
+        self._dbg_loc = func.declaration_marker
         self._line(f"{self._function_signature(func)} {{")
+        self._dbg_loc = None
         if func.body:
             self._indent += 1
-            # Reset #line to the generated .c at function entry so a btrc #line
-            # left active by the previous function cannot leak into this one's
-            # body (which matters for synthesized functions that emit no markers
-            # of their own — otherwise a btrc breakpoint binds to glue code).
-            debug = getattr(self._module, "debug", False)
-            if debug:
-                # Stamp every body line with its btrc location. #line only sets a
-                # *starting* line — each subsequent physical line auto-increments,
-                # so a btrc statement spanning several C lines (e.g. a Vector
-                # literal -> N pushes) would smear across N btrc lines unless each
-                # line is restamped. Reset to None first so a synthesized function
-                # with no markers (e.g. Point_new) maps to the .c, not stale lines.
-                self._dbg_enabled = True
-                self._dbg_loc = None
             self._emit_block_contents(func.body)
-            self._dbg_enabled = False
             self._indent -= 1
         self._line("}")
+        self._dbg_enabled = False
         self._line("")
 
     # --- Output helpers ---
     def _reset_lines(self) -> None:
         """Start an empty unit, whose line mapping is not yet known."""
         self._lines = []
+        self._generated_resets.clear()
         self._dbg_next = None
         self._dbg_presumed = None
         self._include_once = False
@@ -556,6 +549,11 @@ class CEmitter:
             if part.strip():
                 if self._dbg_enabled:
                     self._emit_line_directive()
+                    # C11 #line has no column operand. Bound extra whitespace
+                    # for single-line functions containing many statements.
+                    if self._dbg_loc is not None and 1 <= self._dbg_loc.column <= 256:
+                        self._append(" " * (self._dbg_loc.column - 1) + part)
+                        continue
                 self._append("    " * min(self._indent, 8) + part)
             else:
                 self._append("")
@@ -574,9 +572,7 @@ class CEmitter:
             codepoint = ord(character)
             if character in {"\\", '"', "?"}:
                 escaped.append("\\" + character)
-            elif 0x20 <= codepoint < 0x7F:
-                escaped.append(character)
-            elif codepoint <= 0xFF:
+            elif codepoint < 0x20 or codepoint == 0x7F:
                 escaped.append(f"\\{codepoint:03o}")
             else:
                 escaped.append(character)
@@ -589,33 +585,31 @@ class CEmitter:
         left out, and one naming the file already in effect gives only the
         line, so every C line keeps exactly the mapping it would have had."""
 
-        if self._dbg_loc is not None:
-            filename, line = self._dbg_loc
-            mapping = (filename, line)
+        if self._dbg_loc is None:
+            filename, line = self._debug_cfile or "<btrc-generated>", None
         else:
-            filename, line = self._debug_cfile or "<btrc-generated>", self._CLINE_PLACEHOLDER
-            mapping = (filename, None)
+            filename, line = self._dbg_loc.file, self._dbg_loc.line
+        mapping = (filename, line)
         if mapping == self._dbg_next:
             return
         self._dbg_next = mapping
-        if filename == self._dbg_presumed:
-            self._lines.append(f"#line {line}")
-            return
-        self._dbg_presumed = filename
-        # One encoding per path across the count pass and all emitted units.
-        if filename not in self._line_filenames:
-            self._line_filenames[filename] = self._c_line_filename(filename)
-        self._lines.append(f'#line {line} "{self._line_filenames[filename]}"')
+        suffix = ""
+        if filename != self._dbg_presumed:
+            self._dbg_presumed = filename
+            if filename not in self._line_filenames:
+                self._line_filenames[filename] = self._c_line_filename(filename)
+            suffix = f' "{self._line_filenames[filename]}"'
+        if line is None:
+            self._generated_resets.append(len(self._lines))
+            self._lines.append(suffix)
+        else:
+            self._lines.append(f"#line {line}{suffix}")
 
-    def _fix_cline_resets(self):
-        """Resolve generated-source placeholders after final layout is known."""
-
-        for index, line in enumerate(self._lines):
-            if self._CLINE_PLACEHOLDER in line:
-                self._lines[index] = line.replace(
-                    self._CLINE_PLACEHOLDER,
-                    str(index + 2),
-                )
+    def _fix_cline_resets(self, prologue_length: int):
+        """Fill only the reserved directives. User strings and paths are opaque."""
+        for slot in self._generated_resets:
+            index = slot + prologue_length
+            self._lines[index] = f"#line {index + 2}{self._lines[index]}"
 
     def _compound(
         self,
@@ -920,12 +914,17 @@ class CEmitter:
         self._line(f"{self._qualified_global_type(declaration)} {declaration.name}{suffix}{initializer};")
 
     def _emit_block_contents(self, block):
-        for statement in block.stmts:
+        self._emit_statements(block.stmts)
+
+    def _emit_statements(self, statements):
+        enclosing = self._dbg_loc
+        for statement in statements:
             self._emit_stmt(statement)
+        self._dbg_loc = enclosing
 
     def _emit_stmt(self, statement: IRStmt):
         if isinstance(statement, IRLineMarker):
-            self._dbg_loc = (statement.file, statement.line)
+            self._dbg_loc = statement
             return
         if isinstance(statement, IRVarDecl):
             c_type = self._qualified_decl_type(statement)
@@ -1017,8 +1016,7 @@ class CEmitter:
                 self._line(label)
                 self._line("{")
                 self._indent += 1
-                for child in case.body:
-                    self._emit_stmt(child)
+                self._emit_statements(case.body)
                 self._indent -= 1
                 self._line("}")
                 if case.falls_through and index + 1 < len(statement.cases):

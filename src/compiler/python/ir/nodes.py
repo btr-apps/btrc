@@ -859,6 +859,9 @@ class IRFunctionDef(IRNode):
     # once at entry and every guard reads error_pending through it.
     error_state: str = ""
     may_throw: bool = False
+    # Only a source definition supplies this. Generated helpers can share a
+    # source_file for unit grouping without inheriting a declaration line.
+    declaration_marker: IRLineMarker | None = None
 
     ROLES: ClassVar[frozenset[str]] = frozenset(
         {
@@ -912,14 +915,11 @@ class IRCxxExceptionBoundary(IRStmt):
 
 @dataclass
 class IRLineMarker(IRStmt):
-    """A ``#line N "file"`` directive (emitted only under --debug).
-
-    Re-points the C compiler's notion of the current source location at the
-    originating .btrc file/line, so the generated binary's DWARF references btrc
-    source directly — giving native breakpoints and step locations in .btrc."""
+    """Source of the following statements in this block. Zero means no column."""
 
     file: str = ""
     line: int = 0
+    column: int = 0
 
 
 @dataclass
@@ -1916,6 +1916,9 @@ class IRCanonicalRenderer:
                 field_path = f"{path}.{node_field.name}"
                 if isinstance(value, IRModule) and node_field.name == "ordered_type_declarations":
                     encoded[node_field.name] = self._ordered_type_references(value, field_value, field_path)
+                elif isinstance(value, IRFunctionDef) and node_field.name == "declaration_marker":
+                    if field_value is not None:
+                        encoded[node_field.name] = self._encode(field_value, field_path)
                 elif isinstance(value, IRStructDef) and node_field.name == "is_gpu_uniform_block":
                     if field_value:
                         encoded[node_field.name] = True
