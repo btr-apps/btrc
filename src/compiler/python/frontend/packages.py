@@ -1515,7 +1515,7 @@ class PackageManifestValidator:
 
     _RUNTIME_FUNCTIONS = frozenset(row.name for row in HOSTED_FUNCTION_ROWS if row.origin == "runtime")
     _BUILD_TOP_LEVEL_FIELDS = frozenset(
-        {"workspace", "defaults", "build", "bin", "tests", "checks", "task", "bundle", "update"}
+        {"workspace", "defaults", "build", "bin", "lib", "tests", "checks", "task", "bundle", "update"}
     )
     _TOP_LEVEL_FIELDS = frozenset({"manifest-version", "package", "dependencies", "native"}) | _BUILD_TOP_LEVEL_FIELDS
     _NATIVE_FIELDS = frozenset(

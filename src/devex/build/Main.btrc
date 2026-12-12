@@ -21,7 +21,7 @@ class BtrcBuildCLI {
 		self.spec.option("--manifest", "PATH", "Path to workspace btrc.toml (default: discover upward)", "-m");
 		self.spec.option("--dir", "DIR", "Workspace directory to run in", "-C");
 
-		CLISpec buildCmd = CLISpec("build", "Compile and link one or more declared [bin.*] targets");
+		CLISpec buildCmd = CLISpec("build", "Compile and link one or more declared [bin.*] and [lib.*] targets");
 		buildCmd.flag("--release", "Build with release optimization (-O2, no debug info; the default is -O0 -g, with -O1 for hot units)");
 		buildCmd.flag("--sanitize", "Enable ASan + UBSan instrumentation");
 		buildCmd.flag("--bundle", "Assemble desktop .app bundle for targets with bundle metadata");
@@ -29,7 +29,7 @@ class BtrcBuildCLI {
 		buildCmd.option("--jobs", "N", "Maximum parallel build jobs", "-j");
 		buildCmd.flag("--dry-run", "Print planned build commands without executing them");
 		buildCmd.flag("--verbose", "Print commands as they execute", "-v");
-		buildCmd.positional("bin_name", "Optional binary target name(s); omit to build all", false);
+		buildCmd.positional("bin_name", "Optional binary or library target name(s); omit to build all", false);
 		buildCmd.allowExtraPositionals();
 
 		CLISpec testCmd = CLISpec("test", "Build and run declared [tests.*] suites");
@@ -73,7 +73,7 @@ class BtrcBuildCLI {
 		cleanCmd.flag("--dry-run", "Print paths that would be removed without deleting them");
 		cleanCmd.flag("--verbose", "Print each removed path", "-v");
 
-		CLISpec listCmd = CLISpec("list", "List discovered binaries, test suites, checks, and tasks");
+		CLISpec listCmd = CLISpec("list", "List discovered binaries, libraries, test suites, checks, and tasks");
 
 		CLISpec bundleCmd = CLISpec("bundle", "Build the [bundle] app and package it: macOS .app, Linux AppDir and AppImage, or Windows MSIX layout");
 		bundleCmd.option("--target", "TRIPLE", "Package for this target (default: host); picks the platform");

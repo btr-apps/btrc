@@ -134,20 +134,27 @@ class BuildRunner {
 		if (FileSystem.mkdirp(layout.binDir, 0o755) != 0) {
 			throw f"cannot create bin directory '{layout.binDir}'";
 		}
+		if (FileSystem.mkdirp(layout.libDir, 0o755) != 0) {
+			throw f"cannot create lib directory '{layout.libDir}'";
+		}
 	}
 
 	/// `btrc-build build [bin_name...]`
 	public int cmdBuild(Vector<string> requestedBins, BuildOptions opts) {
 		Vector<BinTarget> selected = self.planner.selectBins(requestedBins);
-		if (selected.isEmpty()) {
-			Console.error(f"btrc-build: no [bin.*] targets declared in {self.manifest.manifestPath}");
+		Vector<LibTarget> libraries = self.planner.selectLibs(requestedBins);
+		if (selected.isEmpty() && libraries.isEmpty()) {
+			Console.error(f"btrc-build: no [bin.*] or [lib.*] targets declared in {self.manifest.manifestPath}");
 			return 1;
 		}
 		int jobs = self.planner.resolveJobs(opts.jobs);
-		int innerJobs = BuildPlanner.innerJobs(jobs, selected.length);
+		int innerJobs = BuildPlanner.innerJobs(jobs, selected.length + libraries.length);
 		Vector<CompileTargetPlan> plans = [];
 		for bin in selected {
 			plans.push(self.planner.planBinary(bin, opts, innerJobs));
+		}
+		for lib in libraries {
+			plans.push(self.planner.planLibrary(lib, opts, innerJobs));
 		}
 		bool ok = self.executeCompilePlans(plans, jobs, opts.dryRun, opts.verbose);
 		if (!ok) { return 1; }
@@ -575,6 +582,17 @@ class BuildRunner {
 				string modTag = bin.useModuleUnits(self.manifest.defaults) ? "module-units" : "single-unit";
 				string bundleTag = bin.hasBundleMetadata() ? f", bundle={bin.bundleName}" : "";
 				Console.log(f"  {bin.name}  ->  {bin.entry} [{modTag}{bundleTag}]");
+			}
+		}
+
+		Console.log("");
+		Console.log(self.style.bold(f"Libraries ({self.manifest.libs.length})"));
+		if (self.manifest.libs.isEmpty()) {
+			Console.log("  (none)");
+		} else {
+			for lib in self.manifest.libs {
+				string modTag = lib.useModuleUnits(self.manifest.defaults) ? "module-units" : "single-unit";
+				Console.log(f"  {lib.name}  ->  {lib.entry} [{lib.shared ? "shared" : "static"}, {modTag}, {lib.fileName(target)}]");
 			}
 		}
 

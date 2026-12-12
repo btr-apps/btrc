@@ -609,6 +609,85 @@ class LayerLeak {}
         assert not member_cache.exists()
 
 
+LIBRARY_MANIFEST = """manifest-version = 1
+
+[package]
+name = "library_workspace"
+exports = []
+
+[bin.app]
+entry = "src/App.btrc"
+
+[lib.demo]
+entry = "src/Demo.btrc"
+
+[lib.archive]
+entry = "src/Demo.btrc"
+kind = "static"
+"""
+
+LIBRARY_SOURCE = """int helper(int x) { return x * 3; }
+
+@export("demo_triple")
+@noThrow
+int triple(int x) { return helper(x); }
+"""
+
+
+class TestLibraryTargets:
+    @pytest.mark.parametrize(
+        ("toml_body", "expected_fragment"),
+        [
+            ('manifest-version = 1\n[lib.core]\nkind = "shared"\n', "required key 'entry'"),
+            ('manifest-version = 1\n[lib.core]\nentry = "a.btrc"\nkind = "dynamic"\n', 'must be "shared" or "static"'),
+            ('manifest-version = 1\n[lib.core]\nentry = "a.btrc"\nsoname = "x"\n', "unexpected key 'soname'"),
+            ('manifest-version = 1\n[lib."../core"]\nentry = "a.btrc"\n', "letters, digits, '_' and '-'"),
+            (
+                'manifest-version = 1\n[bin.core]\nentry = "a.btrc"\n[lib.core]\nentry = "a.btrc"\n',
+                "has the name of a [bin] target",
+            ),
+        ],
+    )
+    def test_invalid_library_tables(
+        self, btrc_build_bin: Path, tmp_path: Path, toml_body: str, expected_fragment: str
+    ) -> None:
+        manifest = tmp_path / "btrc.toml"
+        _write_text(manifest, toml_body)
+        res = _run_cli(btrc_build_bin, ["--manifest", str(manifest), "list"], cwd=tmp_path)
+        assert res.returncode != 0
+        assert expected_fragment in res.stderr, res.stderr
+
+    def test_builds_shared_and_static_libraries(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        ws = tmp_path / "libs"
+        _write_text(ws / "btrc.toml", LIBRARY_MANIFEST)
+        _write_text(ws / "src" / "Demo.btrc", LIBRARY_SOURCE)
+        _write_text(ws / "src" / "App.btrc", "int main() { return 0; }\n")
+
+        listed = _run_cli(btrc_build_bin, ["list"], cwd=ws)
+        assert listed.returncode == 0, listed.stderr
+        assert "Libraries (2)" in listed.stdout
+        assert "archive  ->  src/Demo.btrc [static, single-unit, libarchive.a]" in listed.stdout
+
+        planned = _run_cli(btrc_build_bin, ["build", "demo", "--target", "windows-x86_64", "--dry-run"], cwd=ws)
+        assert planned.returncode == 0, planned.stderr
+        assert "[dry-run] compile demo:" in planned.stdout
+        assert "[dry-run] compile app:" not in planned.stdout
+        assert f"{os.sep}lib{os.sep}demo.dll --library shared" in planned.stdout
+
+        built = _run_cli(btrc_build_bin, ["build", "demo", "archive"], cwd=ws)
+        assert built.returncode == 0, f"{built.stdout}\n{built.stderr}"
+        assert "Total: 2/2 targets built in " in built.stdout
+        assert not (ws / "build" / "bin" / "app").exists()
+        archive = ws / "build" / "lib" / "libarchive.a"
+        assert archive.is_file()
+        shared = ws / "build" / "lib" / ("libdemo.dylib" if sys.platform == "darwin" else "libdemo.so")
+        listing = (
+            ["nm", "-gU", str(shared)] if sys.platform == "darwin" else ["nm", "-D", "--defined-only", str(shared)]
+        )
+        symbols = subprocess.run(listing, capture_output=True, text=True, check=True, timeout=TOOL_TIMEOUT).stdout
+        assert [line.split()[-1].lstrip("_") for line in symbols.splitlines() if line.strip()] == ["demo_triple"]
+
+
 class TestBtrdawPrototypeManifest:
     def test_btrdaw_prototype_list_dry_run_and_check(self, btrc_build_bin: Path, tmp_path: Path) -> None:
         """Validate a prototype manifest matching `btrdaw`'s exact workspace schema."""

@@ -197,6 +197,78 @@ Manifests cannot inject compiler flags or shell commands. Pass
 plans for the host. The Nix package installs the builder as
 `btrc-native-plan`.
 
+## Shared libraries
+
+A program can be built as a shared library that C code loads and calls, such
+as a Vulkan driver loaded by the Vulkan loader. `@export("symbol")` exports a
+top-level function under a fixed C name:
+
+```btrc
+#include <stdint.h>
+
+int commands = 0;
+
+@export("vk_icdNegotiateLoaderICDInterfaceVersion")
+@noThrow
+int negotiate(uint32_t* supported) {
+    if (*supported > 7) { *supported = 7; }
+    commands = commands + 1;
+    return 0;
+}
+```
+
+The function is defined in C as `vk_icdNegotiateLoaderICDInterfaceVersion`
+with the signature written in btrc. The compiler refuses an export that C
+could not call as written:
+
+- The symbol is one string literal holding a C identifier. It cannot start
+  with `__` or `_` and a capital letter, name a C library function, or name
+  another top-level declaration or export.
+- The function has a body, is not `main`, and is `@noThrow`, since an error
+  has no way across the C ABI. Catch errors inside and return a status.
+- Parameters have no defaults, and every parameter and the result have a C
+  type: numbers, `bool`, enums, structs whose fields are all C types,
+  pointers, and `CFunction` values with C types. A `?` is allowed on a
+  pointer or `CFunction`, which C spells as the pointer itself. Strings,
+  classes, collections and other managed values are refused; take
+  `const char*` and copy it with `Strings.copy` instead.
+
+Build the library with `--library shared`:
+
+```bash
+./bin/btrcpy --emit-link-plan build/icd.link.json src/Icd.btrc -o build/icd.c
+python3 -m src.runtime.link_plan.native_plan --library shared \
+    --plan build/icd.link.json --generated-c build/icd.c --output build/libicd.so
+```
+
+The output is a `.so`, `.dylib` or `.dll` depending on the target. Only the
+exported functions are visible: the build passes the linker a version script
+on Linux and Android and `-exported_symbol` on Apple platforms, and on
+Windows only the exported functions are marked `dllexport`. The runtime and
+every other function stay internal, so two btrc libraries in one process
+never share a symbol. A Web side module cannot export symbols.
+
+`btrc-build` builds a library from a `[lib.<name>]` table in the workspace
+`btrc.toml`:
+
+```toml
+[lib.icd]
+entry = "src/Icd.btrc"
+kind = "shared"   # or "static" for an archive; "shared" is the default
+```
+
+`btrc-build build icd` writes `build/lib/libicd.so` (`libicd.dylib` on
+Apple platforms, `icd.dll` on Windows, `libicd.a` for a static archive).
+
+The library needs no initialization call. Globals and class statics have
+constant initializers, and the runtime's per-thread state starts empty on
+each thread the first time an export runs there, so the host may call
+exports from any of its own threads. Nothing is registered with `atexit` and
+nothing runs when the library unloads. When a host thread that called an
+export exits, the runtime does not run its thread cleanup, so the small
+queue it keeps for values released across threads stays allocated if that
+thread used one.
+
 ## Callbacks
 
 A C function pointer is typed `CFunction<Result, Parameters...>`. It carries

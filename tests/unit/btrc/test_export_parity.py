@@ -1,0 +1,210 @@
+"""`@export("symbol")` is checked and emitted the same way by both compilers.
+
+Every refusal is pinned to one diagnostic (message, line and column) that the
+reference compiler and btrcc must both report. Every accepted export compiles
+to the same C in both, under strict C11, with the symbol as the function's C
+name and `__BTRC_EXPORT` on its declaration and definition.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.unit.btrc.diagnostic_harness import diagnostic_identity
+from tests.unit.btrc.production_readiness_harness import compile_diagnostic_pair
+from tests.unit.btrc.selfhost_snippet_harness import CC, compile_reference_source, compile_source
+
+TOP_LEVEL = "@export applies only to top-level functions"
+ONE_LITERAL = "@export takes one string literal naming the C symbol"
+BODY = "@export function '{}' must be an ordinary function with a body"
+NO_C_TYPE = "@export function 'f': parameter '{}' has no C type"
+SIGNATURE = "@noThrow int f(int x) { return x; }\n"
+
+REFUSALS = [
+    pytest.param('class C {\n    @export("c_m") public int m() { return 1; }\n}\n', (TOP_LEVEL, 2, 5), id="method"),
+    pytest.param('@export("s") struct S { int x; };\n', (TOP_LEVEL, 1, 1), id="struct"),
+    pytest.param(
+        '@export("a") @export("b") ' + SIGNATURE, ("function 'f' is exported twice", 1, 14), id="exported-twice"
+    ),
+    pytest.param("@export " + SIGNATURE, (ONE_LITERAL, 1, 1), id="no-argument"),
+    pytest.param('@export("a", "b") ' + SIGNATURE, (ONE_LITERAL, 1, 1), id="two-arguments"),
+    pytest.param("@export(f) " + SIGNATURE, (ONE_LITERAL, 1, 1), id="identifier-argument"),
+    pytest.param(
+        '@export("vk-icd") ' + SIGNATURE,
+        ('@export symbol "vk-icd" is not a plain C identifier', 1, 1),
+        id="not-an-identifier",
+    ),
+    pytest.param(
+        '@export("a\\x41") ' + SIGNATURE,
+        ('@export symbol "a\\x41" is not a plain C identifier', 1, 1),
+        id="escape",
+    ),
+    pytest.param(
+        '@export("__entry") ' + SIGNATURE,
+        ("@export symbol '__entry' is reserved for the C implementation", 1, 1),
+        id="reserved-double-underscore",
+    ),
+    pytest.param(
+        '@export("_Entry") ' + SIGNATURE,
+        ("@export symbol '_Entry' is reserved for the C implementation", 1, 1),
+        id="reserved-underscore-capital",
+    ),
+    pytest.param(
+        '@export("malloc") ' + SIGNATURE,
+        ("@export symbol 'malloc' names a C library function", 1, 1),
+        id="c-library-name",
+    ),
+    pytest.param('@export("entry") @noThrow int main() { return 0; }\n', (BODY.format("main"), 1, 27), id="main"),
+    pytest.param(
+        '@export("entry") @noThrow int f(int x);\nint f(int x) { return x; }\n',
+        (BODY.format("f"), 1, 27),
+        id="prototype",
+    ),
+    pytest.param(
+        '@export("entry") int f(int x) { return x; }\n',
+        ("@export function 'f' must be @noThrow: an error cannot cross the C ABI", 1, 18),
+        id="may-throw",
+    ),
+    pytest.param(
+        '@export("entry") @noThrow int f(int x = 2) { return x; }\n',
+        ("@export function 'f': parameter 'x' cannot have a default value", 1, 33),
+        id="default-argument",
+    ),
+    pytest.param(
+        '@export("entry") @noThrow int f(string s) { return 1; }\n', (NO_C_TYPE.format("s"), 1, 33), id="string"
+    ),
+    pytest.param(
+        'class C { public int v; }\n@export("entry") @noThrow int f(C c) { return 1; }\n',
+        (NO_C_TYPE.format("c"), 2, 33),
+        id="class",
+    ),
+    pytest.param(
+        '@export("entry") @noThrow int f(int? v) { return 1; }\n', (NO_C_TYPE.format("v"), 1, 33), id="nullable-int"
+    ),
+    pytest.param(
+        '@export("entry") @noThrow int f(int v[4]) { return 1; }\n', (NO_C_TYPE.format("v"), 1, 33), id="array"
+    ),
+    pytest.param(
+        'enum class Shape { Circle(float r), Square(float s) }\n@export("entry") @noThrow int f(Shape s) { return 1; }\n',
+        (NO_C_TYPE.format("s"), 2, 33),
+        id="rich-enum",
+    ),
+    pytest.param(
+        'struct Named { string name; };\n@export("entry") @noThrow void f(struct Named n) { }\n',
+        (NO_C_TYPE.format("n"), 2, 34),
+        id="struct-holding-a-string",
+    ),
+    pytest.param(
+        '@export("entry") @noThrow void f(CFunction<void, string> cb) { }\n',
+        (NO_C_TYPE.format("cb"), 1, 34),
+        id="callback-taking-a-string",
+    ),
+    pytest.param(
+        '@export("entry") @noThrow string f() { return "x"; }\n',
+        ("@export function 'f': its return type has no C type", 1, 27),
+        id="string-result",
+    ),
+    pytest.param(
+        '@export("entry") @noThrow int f() { return 1; }\n@export("entry") @noThrow int g() { return 2; }\n',
+        ("@export symbol 'entry' is already exported by function 'f'", 2, 27),
+        id="exported-symbol-twice",
+    ),
+    pytest.param(
+        'int other() { return 2; }\n@export("other") @noThrow int f() { return 1; }\n',
+        ("@export symbol 'other' is the name of another declaration", 2, 27),
+        id="function-name",
+    ),
+    pytest.param(
+        'int entry = 3;\n@export("entry") @noThrow int f() { return 1; }\n',
+        ("@export symbol 'entry' is the name of another declaration", 2, 27),
+        id="global-name",
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "expected"), REFUSALS)
+def test_refusal_is_identical_in_both_compilers(
+    semantic_btrcc: Path, tmp_path: Path, source: str, expected: tuple[str, int, int]
+) -> None:
+    selfhost, reference = compile_diagnostic_pair(semantic_btrcc, tmp_path, source)
+
+    assert selfhost.returncode != 0 and reference.returncode != 0
+    assert diagnostic_identity(selfhost.stderr) == expected
+    assert diagnostic_identity(reference.stderr) == expected
+
+
+ACCEPTED = [
+    pytest.param(
+        "#include <stdint.h>\n"
+        "int helper(int x) { return x * 3; }\n"
+        '@export("lib_square") @noThrow int square(int x) { return helper(x) * x; }\n'
+        '@export("lib_version") @noThrow void version(uint32_t* major, uint32_t* minor) { *major = 1; *minor = 3; }\n',
+        {"lib_square", "lib_version"},
+        id="renamed-and-pointers",
+    ),
+    pytest.param(
+        "struct Pair { int left; float right; };\n"
+        "enum Mode { FAST, SAFE };\n"
+        '@export("pair_sum") @noThrow double pair_sum(struct Pair pair, struct Pair* other, enum Mode mode, bool flag) {\n'
+        "    return (double)(pair.left + other->left) + (flag ? 1.0 : 0.0) + (double)mode;\n"
+        "}\n",
+        {"pair_sum"},
+        id="same-name-structs-enums-bool",
+    ),
+    pytest.param(
+        "void ping(int code) { }\n"
+        '@export("lookup") @noThrow CFunction<void, int>? lookup(const char* name, void** slot, int*? count) {\n'
+        "    if (name == null) { return null; }\n"
+        "    return ping;\n"
+        "}\n",
+        {"lookup"},
+        id="nullable-pointers-and-callbacks",
+    ),
+]
+
+
+@pytest.mark.parametrize(("source", "symbols"), ACCEPTED)
+def test_export_compiles_to_the_same_strict_c_in_both_compilers(
+    semantic_btrcc: Path, tmp_path: Path, source: str, symbols: set[str]
+) -> None:
+    selfhost, selfhost_c = compile_source(semantic_btrcc, tmp_path, source)
+    reference, reference_c = compile_reference_source(tmp_path, source)
+    assert selfhost.returncode == 0, selfhost.stderr
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost_c.read_bytes() == reference_c.read_bytes()
+
+    generated = reference_c.read_text()
+    assert "#define __BTRC_EXPORT __declspec(dllexport)" in generated
+    exported = re.findall(r"^__BTRC_EXPORT .*?(\w+)\(", generated, re.MULTILINE)
+    assert sorted(exported) == sorted([*symbols, *symbols])
+    built = subprocess.run(
+        [
+            *CC,
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+            str(reference_c),
+            "-o",
+            str(tmp_path / "unit.o"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert built.returncode == 0, built.stderr
+
+
+def test_program_without_exports_has_no_export_macro(semantic_btrcc: Path, tmp_path: Path) -> None:
+    source = "int helper(int x) { return x; }\nint main() { return helper(0); }\n"
+    selfhost, selfhost_c = compile_source(semantic_btrcc, tmp_path, source)
+    reference, reference_c = compile_reference_source(tmp_path, source)
+    assert selfhost.returncode == 0 and reference.returncode == 0
+    assert selfhost_c.read_bytes() == reference_c.read_bytes()
+    assert "__BTRC_EXPORT" not in reference_c.read_text()
