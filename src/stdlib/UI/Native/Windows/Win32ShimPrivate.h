@@ -162,6 +162,12 @@ void btrcWinPlacementPlace(BtrcWinPlacement* placement, struct BtrcShimControl* 
 void btrcWinPlacementHole(BtrcWinPlacement* placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
 void btrcWinPlacementEnd(BtrcWinPlacement* placement);
 void btrcWinPlacementAdopt(BtrcWinPlacement* placement, struct BtrcShimWindow* window);
+/* The controls placed in a window's content, back to front, for a toolkit
+ * that pictures them itself: each one's window, its frame in client pixels,
+ * the part its clip shows, and its window region in its own pixels (NULL
+ * when it has none; one whose region is empty is left out). Stops when
+ * `each` returns false, and returns what it last returned. */
+bool btrcWinEachPlacedControl(BtrcShimWindow* window, bool (*each)(void* context, HWND handle, const RECT* frame, const RECT* visible, HRGN region), void* context);
 /* A control that holds placements of its own (a host, or a view of hosts):
  * how it hands its window on to them, and the region of its descendants'
  * holes in its client area, which a host and every view above it leave

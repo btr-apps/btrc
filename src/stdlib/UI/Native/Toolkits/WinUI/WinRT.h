@@ -78,6 +78,9 @@ HRESULT btrcRtLastActivation(void);
 void btrcRtLastError(HRESULT failure, char* text, size_t size);
 void* btrcRtCompose(const wchar_t* className, int factoryIndex, int createMethod);
 void* btrcRtFactory(const wchar_t* className, int interfaceIndex);
+/* A class's factory as an interface no metadata describes, such as a COM
+ * interop interface, by its identifier. */
+void* btrcRtFactoryAs(const wchar_t* className, const IID* iid);
 /* A composable class's instance with `outer` as its controlling object;
  * `inner` receives the non-delegating inner object. */
 void* btrcRtComposeWith(const wchar_t* className, int factoryIndex, int createMethod, void* outer, void** inner);

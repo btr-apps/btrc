@@ -125,6 +125,11 @@ name = "user32"
 modules = ["Probe"]
 os = ["windows"]
 
+[[native.libraries]]
+name = "ole32"
+modules = ["Probe"]
+os = ["windows"]
+
 [[native.sources]]
 path = "probes/macos/AppKitProbe.m"
 language = "objective-c"

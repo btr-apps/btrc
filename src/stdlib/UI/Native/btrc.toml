@@ -1834,6 +1834,7 @@ sources = [
   "Toolkits/WinUI/WinRT.c",
   "Toolkits/WinUI/WinUIAccessibility.c",
   "Toolkits/WinUI/WinUIBootstrap.c",
+  "Toolkits/WinUI/WinUICapture.c",
   "Toolkits/WinUI/WinUIControls.c",
   "Toolkits/WinUI/WinUISurface.c",
   "Toolkits/WinUI/WinUIToolkit.c",

@@ -1,7 +1,16 @@
-/* Real input on Windows: SendInput, which the system delivers as it does a
- * person's mouse and keyboard, to whatever window is under the pointer or
- * has the keyboard. The probe also does a person's part of bringing a
- * window to the front, and asks it to close the way its title bar does. */
+/* Input on Windows, as Windows' own UI testing gives it. The keyboard, the
+ * wheel and the pointer's position are SendInput, which the system delivers
+ * as it does a person's devices, to whatever window has the keyboard or is
+ * under the pointer. A press and release on a native control (a child
+ * window of a program's window that is neither its drawn content nor a web
+ * engine's) is UI Automation: the control under the point is focused and
+ * driven through its pattern (Invoke, Toggle, SelectionItem,
+ * ExpandCollapse), which works whether the system or XAML draws it. A press
+ * that moves before its release is a gesture, and a gesture on a control is
+ * a synthetic touch (InjectSyntheticPointerInput). Everything on drawn or
+ * web content is the real mouse. The probe also does a person's part of
+ * bringing a window to the front, and asks it to close the way its title
+ * bar does. */
 #include "../shim/RealInput.h"
 #include "../ConformanceProbe.h"
 
@@ -9,7 +18,10 @@
 #define UNICODE
 #endif
 #define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
 #include <windows.h>
+#include <ole2.h>
+#include <uiautomation.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +39,7 @@ static HWND titled(const char *title) {
 static bool send(INPUT *inputs, UINT count) { return SendInput(count, inputs, sizeof *inputs) == count; }
 
 /* Absolute positions are in 65536ths of the primary screen. */
-static bool win32Move(double x, double y) {
+static bool sendMove(double x, double y) {
     int width = GetSystemMetrics(SM_CXSCREEN);
     int height = GetSystemMetrics(SM_CYSCREEN);
     INPUT input;
@@ -39,12 +51,221 @@ static bool win32Move(double x, double y) {
     return send(&input, 1);
 }
 
-static bool win32Button(bool down) {
+static bool sendButton(bool down) {
     INPUT input;
     memset(&input, 0, sizeof input);
     input.type = INPUT_MOUSE;
     input.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
     return send(&input, 1);
+}
+
+static bool traced(void);
+
+/* UI Automation's identifiers (UIAutomationClient.idl), named here so the
+ * probe links no table of them. */
+static const CLSID automationClass = {0xff48dba4, 0x60ef, 0x4201, {0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e}};
+static const IID automationInterface = {0x30cbe57d, 0xd9d0, 0x452a, {0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee}};
+static const IID invokeInterface = {0xfb377fbe, 0x8ea6, 0x46d5, {0x9c, 0x73, 0x64, 0x99, 0x64, 0x2d, 0x30, 0x59}};
+static const IID toggleInterface = {0x94cf8058, 0x9b8d, 0x4ab9, {0x8b, 0xfd, 0x4c, 0xd0, 0xa3, 0x3c, 0x8c, 0x70}};
+static const IID selectionItemInterface = {0xa8efa66a, 0x0fda, 0x421a, {0x91, 0x94, 0x38, 0x02, 0x1f, 0x35, 0x78, 0xea}};
+static const IID expandCollapseInterface = {0x619be086, 0x1f4e, 0x4ee4, {0xba, 0xfa, 0x21, 0x01, 0x28, 0x73, 0x87, 0x30}};
+
+/* The pointer: where it was last sent, and a press on a control, which is
+ * held until it is known to be a click or a gesture. */
+static struct {
+    double x, y;
+    bool held;
+    bool gesture;
+    POINT press;
+    HSYNTHETICPOINTERDEVICE touch;
+} pointer;
+
+/* Whether a screen position is on a native control of this program's
+ * window: a child window that is not the drawn content (BtrcShimContent,
+ * with the panel XAML shows it in) and not a web engine's. A window of the
+ * caller's thread that hit-tests as transparent is passed through. */
+static bool onControl(POINT at) {
+    HWND under = WindowFromPoint(at);
+    DWORD process = 0;
+    if (under == NULL) { return false; }
+    GetWindowThreadProcessId(under, &process);
+    HWND root = GetAncestor(under, GA_ROOT);
+    wchar_t name[64] = L"";
+    if (process != GetCurrentProcessId() || root == NULL || root == under || !GetClassNameW(root, name, 64) || wcscmp(name, L"BtrcShimWindow") != 0) { return false; }
+    for (HWND window = under; window != NULL && window != root; window = GetParent(window)) {
+        if (!GetClassNameW(window, name, 64)) { return false; }
+        if (wcscmp(name, L"BtrcShimContent") == 0 || wcsncmp(name, L"Chrome_", 7) == 0) { return false; }
+    }
+    return true;
+}
+
+typedef struct Press {
+    POINT at;
+    HRESULT result;
+    /* What was done, for BTRC_CONFORMANCE_TRACE. */
+    char done[160];
+} Press;
+
+static bool supports(IUIAutomationElement *element, PATTERNID pattern, const IID *type, IUnknown **found) {
+    *found = NULL;
+    return SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(element, pattern, type, (void **)found)) && *found != NULL;
+}
+
+static bool has(IUIAutomationElement *element, PATTERNID pattern) {
+    IUnknown *found = NULL;
+    if (FAILED(IUIAutomationElement_GetCurrentPattern(element, pattern, &found)) || found == NULL) { return false; }
+    IUnknown_Release(found);
+    return true;
+}
+
+/* A control's own action, as a click gives it. The element under a point
+ * may be a part of the control (a button's text): the nearest ancestor with
+ * an action is the control. S_FALSE when nothing up to the window has one. */
+static HRESULT act(IUIAutomation *automation, IUIAutomationElement *element, Press *press) {
+    IUIAutomationTreeWalker *walker = NULL;
+    HRESULT result = IUIAutomation_get_ControlViewWalker(automation, &walker);
+    IUIAutomationElement_AddRef(element);
+    for (int depth = 0; SUCCEEDED(result) && element != NULL && depth < 12; depth++) {
+        CONTROLTYPEID kind = 0;
+        BOOL enabled = TRUE;
+        BOOL focusable = FALSE;
+        IUnknown *pattern = NULL;
+        IUIAutomationElement_get_CurrentControlType(element, &kind);
+        if (kind == UIA_WindowControlTypeId) { break; }
+        IUIAutomationElement_get_CurrentIsEnabled(element, &enabled);
+        IUIAutomationElement_get_CurrentIsKeyboardFocusable(element, &focusable);
+        bool invoke = supports(element, UIA_InvokePatternId, &invokeInterface, &pattern);
+        bool toggle = !invoke && supports(element, UIA_TogglePatternId, &toggleInterface, &pattern);
+        bool select = !invoke && !toggle && supports(element, UIA_SelectionItemPatternId, &selectionItemInterface, &pattern);
+        bool expand = !invoke && !toggle && !select && supports(element, UIA_ExpandCollapsePatternId, &expandCollapseInterface, &pattern);
+        bool editable = !invoke && !toggle && !select && !expand && focusable && (has(element, UIA_ValuePatternId) || has(element, UIA_TextPatternId));
+        if (invoke || toggle || select || expand || editable) {
+            /* A click on a disabled control does nothing. */
+            if (!enabled) {
+                snprintf(press->done, sizeof press->done, "nothing: control type %d is disabled", (int)kind);
+                result = S_OK;
+            } else {
+                if (focusable) { IUIAutomationElement_SetFocus(element); }
+                if (invoke) { result = IUIAutomationInvokePattern_Invoke((IUIAutomationInvokePattern *)pattern); }
+                if (toggle) { result = IUIAutomationTogglePattern_Toggle((IUIAutomationTogglePattern *)pattern); }
+                if (select) { result = IUIAutomationSelectionItemPattern_Select((IUIAutomationSelectionItemPattern *)pattern); }
+                if (expand) {
+                    enum ExpandCollapseState state = ExpandCollapseState_Collapsed;
+                    IUIAutomationExpandCollapsePattern_get_CurrentExpandCollapseState((IUIAutomationExpandCollapsePattern *)pattern, &state);
+                    result = state == ExpandCollapseState_Expanded ? IUIAutomationExpandCollapsePattern_Collapse((IUIAutomationExpandCollapsePattern *)pattern) : IUIAutomationExpandCollapsePattern_Expand((IUIAutomationExpandCollapsePattern *)pattern);
+                }
+                snprintf(press->done, sizeof press->done, "%s control type %d at depth %d: 0x%08lx", invoke ? "invoked" : toggle ? "toggled" : select ? "selected" : expand ? "expanded or collapsed" : "focused",
+                    (int)kind, depth, (unsigned long)result);
+            }
+            if (pattern != NULL) { IUnknown_Release(pattern); }
+            IUIAutomationElement_Release(element);
+            IUIAutomationTreeWalker_Release(walker);
+            return result;
+        }
+        IUIAutomationElement *parent = NULL;
+        result = IUIAutomationTreeWalker_GetParentElement(walker, element, &parent);
+        IUIAutomationElement_Release(element);
+        element = parent;
+    }
+    if (element != NULL) { IUIAutomationElement_Release(element); }
+    if (walker != NULL) { IUIAutomationTreeWalker_Release(walker); }
+    snprintf(press->done, sizeof press->done, "no control with an action");
+    return FAILED(result) ? result : S_FALSE;
+}
+
+/* UI Automation is a client of this thread's windows, so it runs on a
+ * thread of its own while this one answers it. */
+static DWORD WINAPI pressing(void *context) {
+    Press *press = context;
+    HRESULT started = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    IUIAutomation *automation = NULL;
+    IUIAutomationElement *element = NULL;
+    HRESULT result = CoCreateInstance(&automationClass, NULL, CLSCTX_INPROC_SERVER, &automationInterface, (void **)&automation);
+    if (SUCCEEDED(result)) { result = IUIAutomation_ElementFromPoint(automation, press->at, &element); }
+    if (SUCCEEDED(result) && element == NULL) { result = E_FAIL; }
+    if (SUCCEEDED(result)) { result = act(automation, element, press); }
+    if (element != NULL) { IUIAutomationElement_Release(element); }
+    if (automation != NULL) { IUIAutomation_Release(automation); }
+    if (SUCCEEDED(started)) { CoUninitialize(); }
+    press->result = result;
+    return 0;
+}
+
+static HRESULT automate(POINT at) {
+    Press press = {at, E_FAIL, ""};
+    HANDLE thread = CreateThread(NULL, 0, pressing, &press, 0, NULL);
+    if (thread == NULL) { return HRESULT_FROM_WIN32(GetLastError()); }
+    ULONGLONG deadline = GetTickCount64() + 10000u;
+    for (;;) {
+        ULONGLONG now = GetTickCount64();
+        DWORD woke = MsgWaitForMultipleObjectsEx(1, &thread, now >= deadline ? 0u : (DWORD)(deadline - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (woke != WAIT_OBJECT_0 + 1) { break; }
+        MSG message;
+        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    bool finished = WaitForSingleObject(thread, 0) == WAIT_OBJECT_0;
+    CloseHandle(thread);
+    if (!finished) { return HRESULT_FROM_WIN32(ERROR_TIMEOUT); }
+    if (traced()) { fprintf(stderr, "probe: automation at %ld,%ld: %s\n", at.x, at.y, press.done); }
+    return press.result;
+}
+
+/* One contact of a synthetic touch screen. */
+static bool touch(POINT at, POINTER_FLAGS flags) {
+    if (pointer.touch == NULL) { pointer.touch = CreateSyntheticPointerDevice(PT_TOUCH, 1, POINTER_FEEDBACK_NONE); }
+    if (pointer.touch == NULL) { return false; }
+    POINTER_TYPE_INFO contact;
+    memset(&contact, 0, sizeof contact);
+    contact.type = PT_TOUCH;
+    contact.touchInfo.pointerInfo.pointerType = PT_TOUCH;
+    contact.touchInfo.pointerInfo.pointerId = 0;
+    contact.touchInfo.pointerInfo.ptPixelLocation = at;
+    contact.touchInfo.pointerInfo.pointerFlags = flags;
+    contact.touchInfo.touchFlags = TOUCH_FLAG_NONE;
+    contact.touchInfo.touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_ORIENTATION | TOUCH_MASK_PRESSURE;
+    contact.touchInfo.rcContact = (RECT){at.x - 2, at.y - 2, at.x + 2, at.y + 2};
+    contact.touchInfo.orientation = 90;
+    contact.touchInfo.pressure = 32000;
+    return InjectSyntheticPointerInput(pointer.touch, &contact, 1);
+}
+
+static POINT pixel(double x, double y) { return (POINT){(LONG)(x + 0.5), (LONG)(y + 0.5)}; }
+
+static bool win32Move(double x, double y) {
+    POINT at = pixel(x, y);
+    if (pointer.held && !pointer.gesture && (at.x != pointer.press.x || at.y != pointer.press.y)) {
+        if (!touch(pointer.press, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT)) { return false; }
+        pointer.gesture = true;
+    }
+    if (pointer.gesture && !touch(at, POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT)) { return false; }
+    pointer.x = x;
+    pointer.y = y;
+    return sendMove(x, y);
+}
+
+/* A press on a control waits for what follows it; anywhere else it is the
+ * mouse's. */
+static bool win32Button(bool down) {
+    POINT at = pixel(pointer.x, pointer.y);
+    if (down) {
+        pointer.held = onControl(at);
+        pointer.gesture = false;
+        pointer.press = at;
+        return pointer.held || sendButton(true);
+    }
+    if (!pointer.held) { return sendButton(false); }
+    pointer.held = false;
+    if (pointer.gesture) {
+        pointer.gesture = false;
+        return touch(at, POINTER_FLAG_UP);
+    }
+    HRESULT result = automate(pointer.press);
+    if (result != S_FALSE) { return SUCCEEDED(result); }
+    /* Nothing there acts on a click: it is the mouse's after all. */
+    return sendButton(true) && sendButton(false);
 }
 
 static bool win32Wheel(double deltaX, double deltaY) {
@@ -134,9 +355,9 @@ static void clickTitle(HWND window) {
     if (last != 0 && now - last < 2000u) { return; }
     if (!GetWindowRect(window, &frame) || frame.right - frame.left < 120) { return; }
     last = now;
-    win32Move((double)(frame.left + (frame.right - frame.left) / 3), (double)(frame.top + 12));
-    win32Button(true);
-    win32Button(false);
+    sendMove((double)(frame.left + (frame.right - frame.left) / 3), (double)(frame.top + 12));
+    sendButton(true);
+    sendButton(false);
 }
 
 /* The system lets a process bring its own window to the front only after

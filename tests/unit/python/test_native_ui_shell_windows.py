@@ -458,6 +458,29 @@ def test_windows_direct_composition_com_abi():
     ]
 
 
+# The conformance probe's UI Automation identifiers, by the name uiautomationclient.h gives each.
+AUTOMATION_IDENTIFIERS = {
+    "automationClass": "CLSID_CUIAutomation",
+    "automationInterface": "IID_IUIAutomation",
+    "invokeInterface": "IID_IUIAutomationInvokePattern",
+    "toggleInterface": "IID_IUIAutomationTogglePattern",
+    "selectionItemInterface": "IID_IUIAutomationSelectionItemPattern",
+    "expandCollapseInterface": "IID_IUIAutomationExpandCollapsePattern",
+}
+
+
+def test_windows_probe_automation_identifiers():
+    """The Windows conformance probe names UI Automation's class and patterns as the cross-toolchain's header does."""
+    toolchain = (zig_libc() / "include/any-windows-any/uiautomationclient.h").read_text(encoding="utf-8")
+    probe = (REPO / "tests/native/gui/conformance/probes/windows/Win32Input.c").read_text(encoding="utf-8")
+    for ours, theirs in AUTOMATION_IDENTIFIERS.items():
+        wanted = re.search(rf"DEFINE_GUID\({theirs},([^)]*)\);", toolchain)[1]
+        actual = re.search(rf"(?:CLSID|IID) {ours} = \{{([^;]*)\}};", probe)[1]
+        assert [int(part, 16) for part in re.findall(r"0x[0-9a-fA-F]+", actual)] == [
+            int(part, 16) for part in re.findall(r"0x[0-9a-fA-F]+", wanted)
+        ], ours
+
+
 def cross_environment(target, monkeypatch):
     """Select the requested Windows SDK for both the reader and native plan."""
     monkeypatch.setenv("BTRC_NATIVE_TARGET", TARGETS[target][1])

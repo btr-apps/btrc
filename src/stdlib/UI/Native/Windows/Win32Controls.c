@@ -1193,6 +1193,28 @@ void btrcShimWindowEndBatchUpdates(BtrcShimWindow* window) {
 	}
 }
 
+bool btrcWinEachPlacedControl(BtrcShimWindow* window, bool (*each)(void* context, HWND handle, const RECT* frame, const RECT* visible, HRGN region), void* context) {
+	int count = window->placement.placedCount;
+	if (count <= 0) { return true; }
+	BtrcShimControl** ordered = calloc((size_t)count, sizeof *ordered);
+	if (ordered == NULL) { return false; }
+	for (BtrcShimControl* control = window->placement.placed; control != NULL; control = control->nextPlaced) {
+		if (control->placed && control->order >= 0 && control->order < count) { ordered[control->order] = control; }
+	}
+	bool going = true;
+	for (int index = 0; going && index < count; index++) {
+		BtrcShimControl* control = ordered[index];
+		RECT visible;
+		if (control == NULL || control->frame.right <= control->frame.left || control->frame.bottom <= control->frame.top || !IntersectRect(&visible, &control->frame, &control->clip)) { continue; }
+		HRGN region = CreateRectRgn(0, 0, 0, 0);
+		int kind = region == NULL ? ERROR : GetWindowRgn(control->handle, region);
+		if (kind != NULLREGION) { going = each(context, control->handle, &control->frame, &visible, kind == ERROR ? NULL : region); }
+		if (region != NULL) { DeleteObject(region); }
+	}
+	free(ordered);
+	return going;
+}
+
 /* The controls as the system draws them, over a picture of the content:
  * each control is printed into a bitmap of its own and copied where its
  * window region shows it. */

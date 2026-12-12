@@ -26,7 +26,7 @@ static char failure[512];
  * probe made. */
 static bool probe(char* reason, unsigned int reasonSize) {
 	if (!btrcRtStart(reason, reasonSize) || !btrcRtSelfTest(reason, reasonSize) || !btrcXamlBootstrap(reason, reasonSize)) { return false; }
-	if (!btrcRtResolve("", reason, reasonSize)) {
+	if (!btrcRtResolve("Microsoft.", reason, reasonSize) || !btrcRtResolve("Windows.Foundation.", reason, reasonSize)) {
 		btrcXamlBootstrapShutdown();
 		return false;
 	}
@@ -76,7 +76,7 @@ static const BtrcShimControlsFamily controls = {
 	.windowPlace = btrcShimWindowPlace,
 	.windowPlaceHole = btrcShimWindowPlaceHole,
 	.windowEndPlacement = btrcShimWindowEndPlacement,
-	.windowDrawControls = btrcShimWindowDrawControls,
+	.windowDrawControls = btrcXamlWindowDrawControls,
 	.buttonCreate = btrcXamlButtonCreate,
 	.buttonSetTitle = btrcXamlButtonSetTitle,
 	.buttonSetCentered = btrcXamlButtonSetCentered,

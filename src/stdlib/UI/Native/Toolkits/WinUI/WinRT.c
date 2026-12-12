@@ -356,14 +356,16 @@ void* btrcRtActivate(const wchar_t* className) {
 
 HRESULT btrcRtLastActivation(void) { return lastActivation; }
 
-void* btrcRtFactory(const wchar_t* className, int interfaceIndex) {
-	if (!resolved[interfaceIndex]) { return NULL; }
+void* btrcRtFactoryAs(const wchar_t* className, const IID* iid) {
+	if (!rt.started || iid == NULL) { return NULL; }
 	HSTRING name = btrcRtWide(className);
 	void* factory = NULL;
-	HRESULT got = name == NULL ? E_OUTOFMEMORY : rt.factory(name, &iids[interfaceIndex], &factory);
+	HRESULT got = name == NULL ? E_OUTOFMEMORY : rt.factory(name, iid, &factory);
 	btrcRtDrop(name);
 	return SUCCEEDED(got) ? factory : NULL;
 }
+
+void* btrcRtFactory(const wchar_t* className, int interfaceIndex) { return resolved[interfaceIndex] ? btrcRtFactoryAs(className, &iids[interfaceIndex]) : NULL; }
 
 typedef HRESULT(STDMETHODCALLTYPE* BtrcRtComposeFn)(void* self, void* outer, void** inner, void** instance);
 

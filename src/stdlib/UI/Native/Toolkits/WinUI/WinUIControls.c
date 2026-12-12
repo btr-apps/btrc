@@ -35,8 +35,10 @@ typedef struct BtrcXamlControl {
 	/* A select: whether the open list ended in a choice. */
 	bool chose;
 	int shown;
-	/* A slider: a person is dragging it. */
+	/* A slider: a person is dragging it, or dragged it until Escape put the
+	 * value back and has not let go yet. */
 	bool dragging;
+	bool cancelled;
 	/* A level. */
 	double warning;
 	double critical;
@@ -619,6 +621,7 @@ static void onSliderPressed(void* context, void* sender, void* args) {
 	BtrcXamlControl* xaml = context;
 	if (xaml->dragging) { return; }
 	xaml->dragging = true;
+	xaml->cancelled = false;
 	push(xaml, BTRC_SHIM_EVENT_CONTROL_SLIDER_PRESSED, 0, 0.0, NULL);
 }
 
@@ -626,15 +629,31 @@ static void onSliderReleased(void* context, void* sender, void* args) {
 	(void)sender;
 	(void)args;
 	BtrcXamlControl* xaml = context;
+	xaml->cancelled = false;
 	if (!xaml->dragging) { return; }
 	xaml->dragging = false;
 	push(xaml, BTRC_SHIM_EVENT_CONTROL_SLIDER_RELEASED, 0, 0.0, NULL);
 }
 
+/* What XAML's slider does after Escape, until it is let go, is not a value. */
 static void onSliderChanged(void* context, void* sender, void* args) {
 	(void)sender;
+	BtrcXamlControl* xaml = context;
 	double value = 0.0;
-	if (SUCCEEDED(btrcRtGetDouble(args, BTRC_RT_M_RangeBaseValueChangedEventArgs_get_NewValue, &value))) { push(context, BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED, BTRC_SHIM_SLIDER_JUMP, value, NULL); }
+	if (!xaml->cancelled && SUCCEEDED(btrcRtGetDouble(args, BTRC_RT_M_RangeBaseValueChangedEventArgs_get_NewValue, &value))) { push(xaml, BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED, BTRC_SHIM_SLIDER_JUMP, value, NULL); }
+}
+
+/* Escape during a drag cancels it, as Win32's trackbar does: the program
+ * puts the value back. */
+static void onSliderKey(void* context, void* sender, void* args) {
+	(void)sender;
+	BtrcXamlControl* xaml = context;
+	INT32 key = 0;
+	if (!xaml->dragging || FAILED(btrcRtGetInt(args, BTRC_RT_M_KeyRoutedEventArgs_get_Key, &key)) || key != BTRC_XAML_KEY_ESCAPE) { return; }
+	xaml->dragging = false;
+	xaml->cancelled = true;
+	push(xaml, BTRC_SHIM_EVENT_CONTROL_SLIDER_CANCELLED, 0, 0.0, NULL);
+	(void)btrcRtSetBool(args, BTRC_RT_M_KeyRoutedEventArgs_put_Handled, true);
 }
 
 BtrcShimControl* btrcXamlSliderCreate(unsigned int id) {
@@ -645,6 +664,7 @@ BtrcShimControl* btrcXamlSliderCreate(unsigned int id) {
 		listenHandled(xaml, BTRC_RT_M_UIElementStatics_get_PointerPressedEvent, onSliderPressed);
 		listenHandled(xaml, BTRC_RT_M_UIElementStatics_get_PointerReleasedEvent, onSliderReleased);
 		listenHandled(xaml, BTRC_RT_M_UIElementStatics_get_PointerCaptureLostEvent, onSliderReleased);
+		listen(xaml, BTRC_RT_M_UIElement_add_KeyDown, btrcRtIid(BTRC_RT_KeyEventHandler), onSliderKey);
 	}
 	return control;
 }

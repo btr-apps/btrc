@@ -832,6 +832,20 @@ Win32's content window. When the panel cannot be made, the source is
 Win32's. A panel whose swap chain has alpha would show what lies beneath it,
 which a `material` family needs.
 
+A capture's controls under `winui` come from the window as the system
+composes it. `GUI.capture` renders the drawn content offscreen and asks
+the toolkit's `windowDrawControls` to put the controls over it. Win32
+prints each control with `WM_PRINT`, which does not reach a XAML island,
+because XAML draws through the system's compositor. `WinUICapture.c`
+instead takes one frame of the top-level window through
+Windows.Graphics.Capture (`IGraphicsCaptureItemInterop::CreateForWindow`,
+a free-threaded frame pool, the pointer left out), reads it back through
+Direct3D 11, and copies each placed control's visible part over the drawn
+content, where Win32 copies its prints. A capture therefore needs the
+window on the screen: not hidden and not minimized. The first capture
+resolves the Windows.Graphics.Capture interfaces, not the probe, so a
+system without them refuses captures and still runs the toolkit.
+
 Drawn content is accessible under `winui` as under `win32`.
 `Win32Accessibility.c` is compiled into the module and answers UI
 Automation and the input method from the module's window procedure, while
