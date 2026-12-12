@@ -59,10 +59,15 @@ StreamingSource take = cache.pcmSource(PcmFileRegion(path, dataOffset, PCM_INT24
 ```
 
 A source is keyed by identity: `source(key, decoder)` returns the existing
-source for a key it has seen, and `pcmSource` keys by path, offset and
-format. Registering the same audio twice therefore costs nothing and shares
-every resident block. A source stays registered until `close()` on every
-handle that `source` returned for it.
+source for a key it has seen, and `pcmSource` keys by path, offset, format,
+file size, modification time and (where the system has one) file id.
+Registering the same audio twice therefore costs nothing and shares every
+resident block, and a file rewritten in place, such as a punch-in
+re-recorded over the same WAV, gets a new key and is never served from stale
+blocks. When the audio behind a decoder key changes, `source.invalidate()`
+drops its resident blocks: readers miss until decoding catches up. A source
+stays registered until `close()` on every handle that `source` returned for
+it.
 
 PCM regions (8, 16, 24 and 32-bit integer, 32 and 64-bit float, any channel
 count) are read with `pread` (`ReadFile` with an offset on Windows) and
@@ -84,6 +89,13 @@ StreamingCacheOpenResult opened = StreamingCache.open(options);
 | `blockFrames` | 8192 | Frames per block. A block holds two channels of float, 64 KiB by default. |
 | `seekStartShare` | 0.25 | The largest share of the budget that seek-start blocks may hold. |
 | `decodeWorkers` | 2 | Decode and read threads. |
+
+The budget can change while audio plays: `cache.setBudget(bytes)` shrinks
+it by evicting (pinned blocks last) and grows it by allocating more blocks on
+the calling thread, which must not be an audio thread. Block memory comes in
+fixed chunks behind a table sized at open, so growing never moves a block a
+reader may be copying. `setBudget` also caps growth at `maximumBudgetBytes`
+(default 4 GiB).
 
 `StreamingCache.shared()` opens a process-wide cache with these defaults the
 first time it is called. Two btrc libraries loaded in one process each get
@@ -126,7 +138,8 @@ StreamingGroups.setPlayhead(song.handle(), songFrame, velocity);   // @realtime,
 plays in reverse, 0.5 at half speed, 0.0 when stopped. Read-ahead follows it:
 the window is `aheadSeconds × |velocity|` of song time in the direction of
 play and `behindSeconds` the other way. Nothing on the audio thread costs
-O(clips).
+O(clips). `song.setWindow(aheadSeconds, behindSeconds)` changes the window
+of a live group; the next pass uses it.
 
 ### Scheduling
 
@@ -181,6 +194,22 @@ pointers. Any number of realtime workers may read at once: different readers
 in parallel, and the same reader from several threads. A block being
 replaced is detected with its sequence number, and the read counts as a miss
 instead of returning mixed audio.
+
+Memory a reader can reach is never freed under it:
+
+- Block memory lives as long as the cache. Evicting or invalidating a block
+  only changes its sequence number and its table entry.
+- `close()` on a reader, source or group marks it closed at once; from then
+  on a read through it returns 0 and fills zeros. Its memory is reclaimed
+  only after its group's playhead has been set twice more, which means every
+  audio thread has finished the callback that might still hold it. A group
+  that is no longer playing reclaims when the cache closes.
+- `commitSpans` never invalidates readers; a reader belongs to a group and a
+  source, not to a span.
+
+The contract this relies on: every read for a callback happens between that
+callback's `setPlayhead` and the next one, which is how a callback-driven
+engine already works.
 
 ### Offline rendering
 
