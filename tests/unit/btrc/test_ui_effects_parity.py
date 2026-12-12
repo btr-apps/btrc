@@ -424,7 +424,7 @@ def test_watchdog_dynamic_blocking_guard_and_codec_pools_run(
         "class WorkerIoBody implements INativeWorkerBody {\n"
         "\tpublic bool ok = false;\n"
         "\tpublic WorkerIoBody() {}\n"
-        "\tpublic int workLoop() {\n"
+        "\t@blocking(io) public int workLoop() {\n"
         "\t\tTimer.sleepMillis(1);\n"
         '\t\tFileSystem.readText("/nonexistent-watchdog-worker-path");\n'
         "\t\tself.ok = true;\n"
