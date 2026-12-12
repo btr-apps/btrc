@@ -57,18 +57,8 @@ def test_android_java_half_compiles_with_the_shim_activity(tmp_path):
     sdk = os.environ.get("ANDROID_HOME")
     if not sdk:
         pytest.skip("android-x86_64 is NDK-bound: no toolchain for android-x86_64: ANDROID_HOME is not set")
-    from tests.targets.android.gui import (
-        BLUETOOTH_JAVA,
-        GAMEPAD_JAVA,
-        MEDIA_TRASH_JAVA,
-        MIDI_JAVA,
-        SHIM_JAVA,
-        THEME_JAVA,
-        USB_HOST_JAVA,
-        GUIAppBuilder,
-    )
+    from tests.targets.android.gui import STDLIB_JAVA, GUIAppBuilder
 
     builder = GUIAppBuilder(sdk)
-    sources = [SHIM_JAVA, MEDIA_TRASH_JAVA, MIDI_JAVA, USB_HOST_JAVA, BLUETOOTH_JAVA, GAMEPAD_JAVA, THEME_JAVA]
-    dex = builder.dex(sources, tmp_path)
+    dex = builder.dex(STDLIB_JAVA, tmp_path)
     assert b"Ldev/btrc/theme/Appearance;" in dex.read_bytes()
