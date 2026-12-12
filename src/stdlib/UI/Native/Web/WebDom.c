@@ -7051,7 +7051,7 @@ const char* btrcWebTelemetrySnapshotJson(void) {
 		"\"hitches_16ms\":%llu,\"hitches_33ms\":%llu,\"hitches_100ms\":%llu,\"hitches_500ms\":%llu,\"max_hitch_ms\":%.4f,"
 		"\"frame_count\":%llu,\"frames_presented\":%llu,\"present_p50_ms\":%.4f,\"present_p95_ms\":%.4f,"
 		"\"present_p99_ms\":%.4f,\"present_max_ms\":%.4f,\"fps_avg\":%.4f,\"fps_1pct_low\":%.4f,\"fps_0_1pct_low\":%.4f,"
-		"\"dropped_vsyncs\":%llu,\"gpu_exec_p95_ms\":%.4f,\"gpu_exec_max_ms\":%.4f,"
+		"\"dropped_vsyncs\":%llu,\"gpu_exec_samples\":%zu,\"gpu_exec_p95_ms\":%.4f,\"gpu_exec_max_ms\":%.4f,"
 		"\"next_drawable_wait_p95_ms\":%.4f,\"next_drawable_wait_max_ms\":%.4f,\"drawable_retries\":%llu,\"gpu_errors\":%llu,"
 		"\"input_events_received\":%llu,\"coalesce_ratio\":%.4f,"
 		"\"phys_footprint_mb\":%.4f,\"internal_mb\":%.4f,\"compressed_mb\":0.0000,\"gpu_allocated_mb\":%.4f,"
@@ -7075,6 +7075,7 @@ const char* btrcWebTelemetrySnapshotJson(void) {
 		fps1Low,
 		fps01Low,
 		(unsigned long long)gWebTel.droppedVsyncs,
+		gWebTel.gpuExecCount,
 		gpuExecP95,
 		gpuExecMax,
 		nextWaitP95,

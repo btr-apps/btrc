@@ -290,14 +290,9 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
 			btrcWebTelemetryRecordGpuError();
 			return false;
 		}
-		uint64_t startNs = btrcWebDomMonotonicNowNs();
 		bool ok = btrcWebDomCanvasPresentRGBA(self.elementId(), pixels.width, pixels.height, pixels.data);
-		uint64_t endNs = btrcWebDomMonotonicNowNs();
-		double execMs = endNs >= startNs ? (double)(endNs - startNs) / 1000000.0 : 0.0;
-		btrcWebTelemetryRecordGpuExecution(execMs, !ok);
-		if (ok) {
-			btrcWebTelemetryRecordGpuPresent((double)endNs / 1000000000.0);
-		}
+		if (ok) { btrcWebTelemetryRecordGpuPresent((double)btrcWebDomMonotonicNowNs() / 1000000000.0); }
+		else { btrcWebTelemetryRecordGpuError(); }
 		return ok;
 	}
 
@@ -328,12 +323,8 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
 		bool cleared = self.presentsOnCanvas() || btrcWebDomCanvasClearRGBA(self.elementId(), self.clampChannel(red), self.clampChannel(green), self.clampChannel(blue), self.clampChannel(alpha));
 		var renderer = self._renderer;
 		if (renderer == null) {
-			uint64_t endNs = btrcWebDomMonotonicNowNs();
-			double execMs = endNs >= acquiredNs ? (double)(endNs - acquiredNs) / 1000000.0 : 0.0;
-			btrcWebTelemetryRecordGpuExecution(execMs, !cleared);
-			if (cleared) {
-				btrcWebTelemetryRecordGpuPresent((double)endNs / 1000000000.0);
-			}
+			if (cleared) { btrcWebTelemetryRecordGpuPresent((double)btrcWebDomMonotonicNowNs() / 1000000000.0); }
+			else { btrcWebTelemetryRecordGpuError(); }
 			return cleared ? GPU_SURFACE_FRAME_READY : GPU_SURFACE_FRAME_UNAVAILABLE;
 		}
 		if (self._capture || self._captureRequested) {
@@ -341,12 +332,11 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
 			self._captureRequested = false;
 		}
 		var avail = renderer.beginFrame(red, green, blue, alpha);
-		uint64_t endNs = btrcWebDomMonotonicNowNs();
-		double execMs = endNs >= acquiredNs ? (double)(endNs - acquiredNs) / 1000000.0 : 0.0;
-		bool hadError = avail == GPU_SURFACE_FRAME_UNAVAILABLE;
-		btrcWebTelemetryRecordGpuExecution(execMs, hadError);
+		/* Host submission gives no GPU duration. Only a timestamp query
+		 * can contribute a sample to the execution percentiles. */
+		if (avail == GPU_SURFACE_FRAME_UNAVAILABLE) { btrcWebTelemetryRecordGpuError(); }
 		if (avail == GPU_SURFACE_FRAME_READY) {
-			btrcWebTelemetryRecordGpuPresent((double)endNs / 1000000000.0);
+			btrcWebTelemetryRecordGpuPresent((double)btrcWebDomMonotonicNowNs() / 1000000000.0);
 		}
 		return avail;
 	}

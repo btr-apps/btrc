@@ -57,6 +57,22 @@ static bool expect(int type, Seen* found) {
 
 int main(void) {
 	CHECK(btrcWebDomInit());
+	/* Present and acquire timings are independent of the GPU execution ring. */
+	CHECK(btrcWebTelemetryStart());
+	btrcWebTelemetryRecordGpuAcquire(1000, false);
+	btrcWebTelemetryRecordGpuPresent(1.0);
+	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"gpu_exec_samples\":0,") != NULL);
+	btrcWebTelemetryRecordGpuExecution(1.25, false);
+	btrcWebTelemetryRecordGpuExecution(-1.0, true);
+	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"gpu_exec_samples\":1,") != NULL);
+	CHECK(btrcWebTelemetryGpuErrorCount() == 1);
+	for (int index = 0; index < 2100; index++) { btrcWebTelemetryRecordGpuExecution(0.5, false); }
+	const char* snapshot = btrcWebTelemetrySnapshotJson();
+	CHECK(strstr(snapshot, "\"gpu_exec_samples\":2048,") != NULL);
+	CHECK(strstr(snapshot, "\"gpu_exec_max_ms\":0.5000,") != NULL);
+	btrcWebTelemetryReset();
+	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"gpu_exec_samples\":0,") != NULL);
+	btrcWebTelemetryStop();
 	int window = btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_WINDOW, "Views");
 	CHECK(window > 0);
 	Seen seen;
