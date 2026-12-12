@@ -34,6 +34,7 @@ class PeakPyramid {
 	private float _lowR;
 	private float _highR;
 	private bool _finished = false;
+	private bool _publishing = false;
 
 	/// Allocates one reusable tile per level for the entire source.
 	public PeakPyramid(IPeakTileSink sink) {
@@ -68,7 +69,11 @@ class PeakPyramid {
 	}
 
 	private void publish(int level, int count) {
+		/* A throwing sink leaves a complete tile in the buffer. Reject new
+		 * samples in that case, and reject reentry while it is borrowed. */
+		self._publishing = true;
 		self._sink.writePeakTile(level, self._tiles[level], self._values, level * 4096, count);
+		self._publishing = false;
 		self._tiles[level] = self._tiles[level] + 1LL;
 		self._filled[level] = 0;
 	}
@@ -114,7 +119,7 @@ class PeakPyramid {
 
 	/// Appends planar samples. Blocks may start or end inside a bucket.
 	public void push(const float* left, const float* right, int frames) {
-		if (self._finished || frames < 0 || (left == null && frames != 0)) { throw "Invalid waveform input"; }
+		if (self._publishing || self._finished || frames < 0 || (left == null && frames != 0)) { throw "Invalid waveform input"; }
 		for (int i = 0; i < frames; i++) {
 			float l = left[i];
 			float r = right == null ? l : right[i];
@@ -131,6 +136,7 @@ class PeakPyramid {
 
 	/// Flushes the final partial bucket and tiles. Repeated calls do nothing.
 	public void finish() {
+		if (self._publishing) { throw "Waveform tile delivery is active or failed"; }
 		if (self._finished) { return; }
 		self._finished = true;
 		if (self._partial > 0) { self.bucket(); }

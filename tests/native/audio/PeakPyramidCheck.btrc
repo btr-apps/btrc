@@ -20,6 +20,33 @@ class PeakCheck implements IPeakTileSink {
 	}
 }
 
+class FailedPeakSink implements IPeakTileSink {
+	public int calls = 0;
+
+	public void writePeakTile(int level, long long tile, Array<short> data, int offset, int buckets) {
+		self.calls++;
+		throw "Cannot persist peak tile";
+	}
+}
+
+bool checkFailedSink() {
+	var sink = FailedPeakSink();
+	var pyramid = PeakPyramid(sink);
+	const float block[16] = {0.5f};
+	bool failed = false;
+	try {
+		for (int i = 0; i < 1024; i++) { pyramid.push(block, null, 16); }
+	} catch (string error) {
+		failed = error == "Cannot persist peak tile";
+	}
+	if (!failed || sink.calls != 1) { return false; }
+	bool refused = false;
+	try { pyramid.push(block, null, 16); } catch (string error) { refused = true; }
+	if (!refused) { return false; }
+	try { pyramid.finish(); } catch (string error) { return sink.calls == 1; }
+	return false;
+}
+
 int main() {
 	var sink = PeakCheck();
 	var pyramid = PeakPyramid(sink);
@@ -42,6 +69,7 @@ int main() {
 	if (range.level != 1 || range.firstTile != 65535LL || range.endTile != 65537LL) { return 4; }
 	var high = PeakPyramid.window(9223372036854775806LL, 9223372036854775807LL, 1000000.0);
 	if (high.level != 6 || high.endBucket != 140737488355328LL || high.endTile != 137438953472LL) { return 5; }
+	if (!checkFailedSink()) { return 6; }
 	print("PASS");
 	return 0;
 }
