@@ -238,6 +238,22 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 	private string _closeFailure = "";
 	private unsigned long long _paintedRevision = 0ULL;
 	private unsigned long long _placedRevision = 0ULL;
+	/* A frame does only what changed since the last: the layout revision the
+	 * tree was last laid out at, the placement revision of the last pass over
+	 * the views, and whether the painter still holds that pass's draws, at
+	 * the size and scale it recorded them. The placer lasts across passes. */
+	private unsigned long long _laidOutRevision = 0ULL;
+	private int _laidOutRoot = 0;
+	private double _laidOutScale = 0.0;
+	private unsigned long long _passRevision = 0ULL;
+	private bool _painterRecorded = false;
+	private int _recordedWidth = 0;
+	private int _recordedHeight = 0;
+	private double _recordedScale = 0.0;
+	private ShimPlacer _placer = ShimPlacer();
+	private Vector<IShimView> _hitViews = [];
+	private Vector<double> _hitOrigins = [];
+	private Vector<ShimHit> _lastPath = [];
 	private unsigned long long _wakeAt = 0ULL;
 	private int _frameFailures = 0;
 	private double _pointerX = 0.0;
@@ -698,7 +714,8 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 		 * again only when its size or colour changed. */
 		btrcShimWindowBeginBatchUpdates(self._window);
 		try {
-			self.place(null);
+			if (self._host.invalidation.placementRevision() != self._passRevision) { self.place(null); }
+			self._placedRevision = self._host.invalidation.revision();
 			var shown = self._softwareBackground;
 			if (!self._showingSoftware || shown == null || shown.width != width || shown.height != height || self._softwareDark != self._dark) {
 				var image = Image(width, height);
@@ -722,7 +739,11 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 		if (self._software && presenter == null) { return self.renderSoftware(capture); }
 		/* Until the GPU device is ready there is nothing to draw, and the
 		 * native controls are placed all the same. */
-		if (presenter == null || painter == null || surface == null || device == null) { self.place(null); return null; }
+		if (presenter == null || painter == null || surface == null || device == null) {
+			if (self._host.invalidation.placementRevision() != self._passRevision) { self.place(null); }
+			self._placedRevision = self._host.invalidation.revision();
+			return null;
+		}
 		surface.refreshBackingSize();
 		double scale = surface.backingScale();
 		self._host.scale = scale;
@@ -753,7 +774,12 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 		}
 		self._frameFailures = 0;
 		if (availability != GPU_SURFACE_FRAME_READY) { return null; }
-		self._host.wakeSeconds = -1.0;
+		/* Nothing moved since the painter recorded its draws, and no view
+		 * asked to be woken: only drawn content changed, so the recorded
+		 * draws are replayed and no view is visited. */
+		bool woken = self._wakeAt != 0ULL && btrcShimTicksNS() >= self._wakeAt;
+		bool replay = !offscreen && !woken && self._painterRecorded && self._host.invalidation.placementRevision() == self._passRevision &&
+			self._recordedWidth == surface.pixelWidth() && self._recordedHeight == surface.pixelHeight() && self._recordedScale == scale;
 		self._paintedRevision = self._host.invalidation.revision();
 		if (!offscreen && self._spaceConfigured) {
 			/* Acquiring the frame may have configured the swapchain again, on
@@ -765,10 +791,16 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 			self._announcedSpace = frameSpace;
 			btrcShimWindowSetColorSpace(self._window, (int)frameSpace);
 		}
-		painter.beginFrame(surface.pixelWidth(), surface.pixelHeight(), scale);
-		self._host.paintedSpace = GPU_COLOR_SPACE_SRGB;
-		self.place(painter);
-		self._wakeAt = self._host.wakeSeconds >= 0.0 ? ShimClock.after(self._host.wakeSeconds) : 0ULL;
+		if (!replay) {
+			self._host.wakeSeconds = -1.0;
+			painter.beginFrame(surface.pixelWidth(), surface.pixelHeight(), scale);
+			self._host.paintedSpace = GPU_COLOR_SPACE_SRGB;
+			self.place(painter);
+			self._recordedWidth = surface.pixelWidth();
+			self._recordedHeight = surface.pixelHeight();
+			self._recordedScale = scale;
+			self._wakeAt = self._host.wakeSeconds >= 0.0 ? ShimClock.after(self._host.wakeSeconds) : 0ULL;
+		}
 		painter.render(renderer, frameSpace);
 		/* The views painted now render in another space than the swapchain
 		 * was asked for: the next frame asks for theirs. */
@@ -797,21 +829,39 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 		return image;
 	}
 
-	/* One pass over the views: every native control is handed to GTK with its
-	 * frame, back to front, and with `gpu` the drawn content is composed. */
+	/* Lay out the views that asked to be since the tree last was; all of
+	 * them when the root or the window's scale changed, since every measure
+	 * may differ then. A new window size reaches the root as an arrange. Laying out marks what it moves, so the
+	 * revision is read after. */
+	private void layoutTree() {
+		var root = self._root;
+		if (root == null || self._host.invalidation.layoutRevision() == self._laidOutRevision) { return; }
+		var node = root.node();
+		if (node.isOpen()) {
+			bool everything = node.id != self._laidOutRoot || self._host.scale != self._laidOutScale;
+			ShimComposite.markLayout(node, everything);
+			root.layoutTree();
+			self._laidOutRoot = node.id;
+			self._laidOutScale = self._host.scale;
+		}
+		self._laidOutRevision = self._host.invalidation.layoutRevision();
+	}
+
+	/* One pass over the views: every native control is handed to the toolkit
+	 * with its frame, back to front, and with `gpu` the drawn content is
+	 * composed. Views outside their clips are skipped. */
 	private void place(ShimPainter? gpu) {
 		if (self._window == null) { return; }
-		var placer = ShimPlacer(self._host.width, self._host.height, gpu);
+		self.layoutTree();
+		var placer = self._placer;
+		self._host.passSerial++;
+		placer.begin(self._window, self._host.width, self._host.height, gpu);
 		var root = self._root;
 		if (root != null && root.node().visible) { root.paint(placer, root.node().x, root.node().y); }
-		btrcShimWindowBeginPlacement(self._window);
-		for placement in placer.placements() {
-			var clip = placement.clip;
-			if (placement.control == null) { btrcShimWindowPlaceHole(self._window, placement.x, placement.y, placement.width, placement.height, clip.x, clip.y, clip.width, clip.height); }
-			else { btrcShimWindowPlace(self._window, placement.control, placement.x, placement.y, placement.width, placement.height, clip.x, clip.y, clip.width, clip.height); }
-		}
-		btrcShimWindowEndPlacement(self._window);
+		placer.end();
 		self._placedRevision = self._host.invalidation.revision();
+		self._passRevision = self._host.invalidation.placementRevision();
+		self._painterRecorded = gpu != null;
 	}
 
 	public void setDarkAppearance(bool dark) {
@@ -856,17 +906,36 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 		return null;
 	}
 
-	/* The visible views under a window point, root first. */
+	/* The visible views under a window point, root first. The walk fills
+	 * lasting scratch vectors; the path it finds is the same object as the
+	 * last one whenever it holds the same views at the same origins, so a
+	 * pointer moving within a view allocates nothing. Callers only read it. */
 	private Vector<ShimHit> hitPath(double x, double y) {
+		self._hitViews.clear();
+		self._hitOrigins.clear();
+		self.walkHits(x, y);
+		var last = self._lastPath;
+		bool same = last.length == self._hitViews.length;
+		for (int index = 0; same && index < last.length; index++) {
+			var hit = last.get(index);
+			same = hit.view == self._hitViews.get(index) && hit.originX == self._hitOrigins.get(index * 2) && hit.originY == self._hitOrigins.get(index * 2 + 1);
+		}
+		if (same) { return last; }
 		Vector<ShimHit> path = [];
+		for (int index = 0; index < self._hitViews.length; index++) { path.push(ShimHit(self._hitViews.get(index), self._hitOrigins.get(index * 2), self._hitOrigins.get(index * 2 + 1))); }
+		self._lastPath = path;
+		return path;
+	}
+
+	private void walkHits(double x, double y) {
 		var root = self._root;
-		if (root == null) { return path; }
+		if (root == null) { return; }
 		var node = root.node();
-		if (!node.effectiveEligible() || x < node.x || y < node.y || x >= node.x + node.width || y >= node.y + node.height) { return path; }
+		if (!node.effectiveEligible() || x < node.x || y < node.y || x >= node.x + node.width || y >= node.y + node.height) { return; }
 		IShimView current = root;
 		double originX = node.x;
 		double originY = node.y;
-		path.push(ShimHit(current, originX, originY));
+		self._hitViews.push(current); self._hitOrigins.push(originX); self._hitOrigins.push(originY);
 		while (true) {
 			var currentNode = current.node();
 			IShimView? next = null;
@@ -885,9 +954,8 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 			current = next;
 			originX = nextX;
 			originY = nextY;
-			path.push(ShimHit(current, originX, originY));
+			self._hitViews.push(current); self._hitOrigins.push(originX); self._hitOrigins.push(originY);
 		}
-		return path;
 	}
 
 	private AppPointerEvent localEvent(AppPointerAction action, AppPointerButton button, int clicks, double originX, double originY) {
@@ -897,6 +965,10 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 
 	/* Enter/exit bookkeeping for subscriptions and controls along the path. */
 	private void updateHover(Vector<ShimHit> path) {
+		/* The same views as before, in the same order: nothing entered or left. */
+		bool unchanged = path.length == self._hoveredViews.length;
+		for (int index = 0; unchanged && index < path.length; index++) { unchanged = path.get(index).view.node().id == self._hoveredViews.get(index); }
+		if (unchanged) { return; }
 		Vector<int> current = [];
 		for hit in path { current.push(hit.view.node().id); }
 		for (int index = self._hoveredViews.length - 1; index >= 0; index--) {

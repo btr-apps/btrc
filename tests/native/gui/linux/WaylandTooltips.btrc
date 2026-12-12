@@ -38,15 +38,11 @@ int main() {
 	Expect.isTrue(button.toolTip() == "AVfi");
 	nativeSlider.arrange(0.0, 0.0, 100.0, 40.0);
 	nativeButton.arrange(0.0, 0.0, 44.0, 34.0);
-	var placer = ShimPlacer(180.0, 100.0, null);
+	var placer = ShimPlacer();
+	placer.begin(window, 180.0, 100.0, null);
 	nativeSlider.paint(placer, 8.0, 24.0);
 	nativeButton.paint(placer, 121.0, 24.0);
-	btrcShimWindowBeginPlacement(window);
-	for placement in placer.placements() {
-		var clip = placement.clip;
-		btrcShimWindowPlace(window, placement.control, placement.x, placement.y, placement.width, placement.height, clip.x, clip.y, clip.width, clip.height);
-	}
-	btrcShimWindowEndPlacement(window);
+	placer.end();
 	tooltipBackground(window);
 	Expect.isTrue(btrcShimWindowShow(window));
 	bool done = false;

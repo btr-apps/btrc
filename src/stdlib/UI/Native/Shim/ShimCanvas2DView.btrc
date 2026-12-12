@@ -35,7 +35,8 @@ class ShimCanvas2DView extends ShimNodeView implements ICanvas2DView {
 			for (int index = 0; index < drawing.numberCount(); index++) { btrcShimCanvasNumber(control, drawing.number(index)); }
 		}
 		bool accepted = btrcShimCanvasEnd(control);
-		self.node().invalidate();
+		/* New drawing changes no size. */
+		self.node().invalidatePlacement();
 		if (!accepted) { throw "Canvas view refused the drawing"; }
 	}
 

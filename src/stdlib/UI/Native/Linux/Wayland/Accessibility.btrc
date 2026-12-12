@@ -59,6 +59,10 @@ class WaylandAccessibility {
 	class string desktopOwner = "org.a11y.atspi.Registry";
 	class string desktopPath = "/org/a11y/atspi/accessible/root";
 	class unsigned long long revision = 0;
+	/* When the tree may next be rebuilt unasked. A scroll or a resize
+	 * changes it every frame; assistive technology hears of it at most ten
+	 * times a second, and a question it asks is always answered fresh. */
+	class long long refreshAt = 0;
 	class Vector<WaylandAccessible>? previous = null;
 	class string root() { return "/org/a11y/atspi/accessible/root"; }
 
@@ -359,7 +363,12 @@ class WaylandAccessibility {
 		 * successful write reply must follow its GUI event, even when the client
 		 * pipelines a Get behind the Set. */
 		if (btrcWaylandAccessibleValuePending()) { return channel.descriptor(); }
-		WaylandAccessibility.snapshot(channel);
+		if (WaylandAccessibility.previous == null || WaylandAccessibility.revision == btrcWaylandAccessibilityRevision()) { WaylandAccessibility.snapshot(channel); }
+		else {
+			long long wait = MonotonicClock.remaining(WaylandAccessibility.refreshAt);
+			if (wait > 0) { WaylandAccessibility.capWait(timeout, (int)wait); }
+			else { WaylandAccessibility.snapshot(channel); WaylandAccessibility.refreshAt = MonotonicClock.deadlineAfter(100); }
+		}
 		var settled = WaylandAccessibility.valueReply;
 		if (settled != null) { channel.send(settled); WaylandAccessibility.valueReply = null; }
 		var message = channel.popMessage();

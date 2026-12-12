@@ -33,33 +33,6 @@ class ShimDrawRun {
 	}
 }
 
-/* A logical-point clip rectangle on the painter's stack. */
-class ShimClip {
-	public double x;
-	public double y;
-	public double width;
-	public double height;
-
-	public ShimClip(double x, double y, double width, double height) { self.x = x; self.y = y; self.width = width; self.height = height; }
-}
-
-/* Where one native control goes this frame: its frame and the clip of the
- * views around it, in logical points from the window's top-left. With no
- * control it is a hole: a rectangle of drawn content (a GPU view) that shows
- * through the controls placed before it. */
-class ShimPlacement {
-	public BtrcShimControl* control;
-	public double x;
-	public double y;
-	public double width;
-	public double height;
-	public ShimClip clip;
-
-	public ShimPlacement(BtrcShimControl* control, double x, double y, double width, double height, ShimClip clip) {
-		self.control = control; self.x = x; self.y = y; self.width = width; self.height = height; self.clip = clip;
-	}
-}
-
 /* The per-window compositor of drawn content. Each GPU view's target is
  * recorded as one textured quad, in backing pixels, and the stream replays
  * inside the window's render pass through shimPainterVertex and
@@ -80,8 +53,12 @@ class ShimPainter {
 	private GPUFrameStream<ShimPainterVertex> _vertices;
 	private Array<ShimPainterVertex> _stream;
 	private int _vertexCount = 0;
+	/* The frame's runs are the first _runCount; the rest are kept for the
+	 * next frame. The clip stack is four values a level: x, y, width,
+	 * height. Neither allocates once grown. */
 	private Vector<ShimDrawRun> _runs = [];
-	private Vector<ShimClip> _clips = [];
+	private int _runCount = 0;
+	private Vector<double> _clips = [];
 	private double _scale = 1.0;
 	private int _pixelWidth = 0;
 	private int _pixelHeight = 0;
@@ -110,28 +87,28 @@ class ShimPainter {
 		self._pixelHeight = pixelHeight;
 		self._scale = scale;
 		self._vertexCount = 0;
-		self._runs.clear();
+		self._runCount = 0;
 		self._clips.clear();
-		self._clips.push(ShimClip(0.0, 0.0, (double)pixelWidth / scale, (double)pixelHeight / scale));
+		self._clips.push(0.0); self._clips.push(0.0); self._clips.push((double)pixelWidth / scale); self._clips.push((double)pixelHeight / scale);
 	}
+
+	private double clipValue(int field) { return self._clips.get(self._clips.length - 4 + field); }
 
 	public void pushClip(double x, double y, double width, double height) {
-		var current = self._clips.last();
-		double left = Math.maxDouble(current.x, x);
-		double top = Math.maxDouble(current.y, y);
-		double right = Math.minDouble(current.x + current.width, x + width);
-		double bottom = Math.minDouble(current.y + current.height, y + height);
-		self._clips.push(ShimClip(left, top, Math.maxDouble(0.0, right - left), Math.maxDouble(0.0, bottom - top)));
+		double left = Math.maxDouble(self.clipValue(0), x);
+		double top = Math.maxDouble(self.clipValue(1), y);
+		double right = Math.minDouble(self.clipValue(0) + self.clipValue(2), x + width);
+		double bottom = Math.minDouble(self.clipValue(1) + self.clipValue(3), y + height);
+		self._clips.push(left); self._clips.push(top); self._clips.push(Math.maxDouble(0.0, right - left)); self._clips.push(Math.maxDouble(0.0, bottom - top));
 	}
 
-	public void popClip() { if (self._clips.length > 1) { self._clips.pop(); } }
+	public void popClip() { if (self._clips.length > 4) { for (int field = 0; field < 4; field++) { self._clips.pop(); } } }
 
 	private ShimDrawRun run(GPUTexture2D texture) {
-		var clip = self._clips.last();
-		int clipX = (int)Math.floorDouble(clip.x * self._scale);
-		int clipY = (int)Math.floorDouble(clip.y * self._scale);
-		int clipRight = (int)Math.ceilDouble((clip.x + clip.width) * self._scale);
-		int clipBottom = (int)Math.ceilDouble((clip.y + clip.height) * self._scale);
+		int clipX = (int)Math.floorDouble(self.clipValue(0) * self._scale);
+		int clipY = (int)Math.floorDouble(self.clipValue(1) * self._scale);
+		int clipRight = (int)Math.ceilDouble((self.clipValue(0) + self.clipValue(2)) * self._scale);
+		int clipBottom = (int)Math.ceilDouble((self.clipValue(1) + self.clipValue(3)) * self._scale);
 		if (clipX < 0) { clipX = 0; }
 		if (clipY < 0) { clipY = 0; }
 		if (clipRight > self._pixelWidth) { clipRight = self._pixelWidth; }
@@ -140,13 +117,21 @@ class ShimPainter {
 		int clipHeight = clipBottom - clipY;
 		if (clipWidth < 0) { clipWidth = 0; }
 		if (clipHeight < 0) { clipHeight = 0; }
-		if (!self._runs.isEmpty()) {
-			var last = self._runs.last();
+		if (self._runCount > 0) {
+			var last = self._runs.get(self._runCount - 1);
 			if (last.texture == texture && last.clipX == clipX && last.clipY == clipY && last.clipWidth == clipWidth && last.clipHeight == clipHeight) { return last; }
 		}
-		var created = ShimDrawRun(texture, self._vertexCount, clipX, clipY, clipWidth, clipHeight);
-		self._runs.push(created);
-		return created;
+		if (self._runCount == self._runs.length) {
+			var created = ShimDrawRun(texture, self._vertexCount, clipX, clipY, clipWidth, clipHeight);
+			self._runs.push(created);
+			self._runCount++;
+			return created;
+		}
+		var reused = self._runs.get(self._runCount);
+		self._runCount++;
+		reused.texture = texture; reused.first = self._vertexCount; reused.count = 0;
+		reused.clipX = clipX; reused.clipY = clipY; reused.clipWidth = clipWidth; reused.clipHeight = clipHeight;
+		return reused;
 	}
 
 	private void reserve(int vertices) {
@@ -175,8 +160,7 @@ class ShimPainter {
 	/* Emit one axis-aligned quad in pixel space with the given uv rectangle. */
 	private void quad(GPUTexture2D texture, double px, double py, double pw, double ph, double u0, double v0, double u1, double v1, RGBA color, double radius, int mode, double inset, int space) {
 		if (pw <= 0.0 || ph <= 0.0 || color.alpha == 0) { return; }
-		var clip = self._clips.last();
-		if (clip.width <= 0.0 || clip.height <= 0.0) { return; }
+		if (self.clipValue(2) <= 0.0 || self.clipValue(3) <= 0.0) { return; }
 		var run = self.run(texture);
 		self.reserve(6);
 		var tint = Float4((float)color.red / 255.0f, (float)color.green / 255.0f, (float)color.blue / 255.0f, (float)color.alpha / 255.0f);
@@ -226,7 +210,8 @@ class ShimPainter {
 		var vertices = self._vertices.upload(self._stream, self._vertexCount);
 		var viewport = Float2((float)self._pixelWidth, (float)self._pixelHeight);
 		var pass = renderer.pass();
-		for run in self._runs {
+		for (int index = 0; index < self._runCount; index++) {
+			var run = self._runs.get(index);
 			if (run.count == 0 || run.clipWidth <= 0 || run.clipHeight <= 0) { continue; }
 			pass.setScissor(run.clipX, run.clipY, run.clipWidth, run.clipHeight);
 			pass.setVertexBuffer(0, vertices, (long)run.first * (long)sizeof(ShimPainterVertex));
@@ -238,6 +223,7 @@ class ShimPainter {
 		if (self._closed) { return; }
 		self._closed = true;
 		self._runs.clear();
+		self._runCount = 0;
 		self._vertices.close();
 		self._sampler.close();
 		self._pipeline.close();
@@ -253,42 +239,62 @@ class ShimPainter {
  * among the controls. The pass needs no GPU: without one, `gpu` is null and
  * only the controls are placed. */
 class ShimPlacer {
-	private Vector<ShimClip> _clips = [];
-	private Vector<ShimPlacement> _placements = [];
-	public ShimPainter? gpu;
+	/* The clip stack, four values a level: x, y, width, height. It and the
+	 * placer last across frames, so a pass allocates nothing. */
+	private Vector<double> _clips = [];
+	private BtrcShimWindow* _window = null;
+	public ShimPainter? gpu = null;
 
-	public ShimPlacer(double width, double height, ShimPainter? gpu) {
+	public ShimPlacer() {}
+
+	/* Begin a pass over a window of `width` by `height` logical points. Each
+	 * placement goes to the window as it is made; end() finishes the pass. */
+	public void begin(BtrcShimWindow* window, double width, double height, ShimPainter? gpu) {
+		self._window = window;
 		self.gpu = gpu;
-		self._clips.push(ShimClip(0.0, 0.0, width, height));
+		self._clips.clear();
+		self._clips.push(0.0); self._clips.push(0.0); self._clips.push(width); self._clips.push(height);
+		btrcShimWindowBeginPlacement(window);
 	}
 
+	public void end() { btrcShimWindowEndPlacement(self._window); }
+
+	private double clipValue(int field) { return self._clips.get(self._clips.length - 4 + field); }
+
 	public void pushClip(double x, double y, double width, double height) {
-		var current = self._clips.last();
-		double left = Math.maxDouble(current.x, x);
-		double top = Math.maxDouble(current.y, y);
-		double right = Math.minDouble(current.x + current.width, x + width);
-		double bottom = Math.minDouble(current.y + current.height, y + height);
-		self._clips.push(ShimClip(left, top, Math.maxDouble(0.0, right - left), Math.maxDouble(0.0, bottom - top)));
+		double left = Math.maxDouble(self.clipValue(0), x);
+		double top = Math.maxDouble(self.clipValue(1), y);
+		double right = Math.minDouble(self.clipValue(0) + self.clipValue(2), x + width);
+		double bottom = Math.minDouble(self.clipValue(1) + self.clipValue(3), y + height);
+		self._clips.push(left); self._clips.push(top); self._clips.push(Math.maxDouble(0.0, right - left)); self._clips.push(Math.maxDouble(0.0, bottom - top));
 		var gpu = self.gpu;
 		if (gpu != null) { gpu.pushClip(x, y, width, height); }
 	}
 
 	public void popClip() {
-		if (self._clips.length > 1) { self._clips.pop(); }
+		if (self._clips.length > 4) { for (int field = 0; field < 4; field++) { self._clips.pop(); } }
 		var gpu = self.gpu;
 		if (gpu != null) { gpu.popClip(); }
 	}
 
-	/* A native control is not drawn here: GTK draws it, where this says. */
+	/* Whether a rectangle shows at all inside the current clip. */
+	public bool shows(double x, double y, double width, double height) {
+		double left = self.clipValue(0);
+		double top = self.clipValue(1);
+		return width > 0.0 && height > 0.0 && x < left + self.clipValue(2) && y < top + self.clipValue(3) && x + width > left && y + height > top;
+	}
+
+	/* A native control is not drawn here: the toolkit draws it, where this says. */
 	public void place(BtrcShimControl* control, double x, double y, double width, double height) {
-		var clip = self._clips.last();
-		self._placements.push(ShimPlacement(control, x, y, width, height, ShimClip(clip.x, clip.y, clip.width, clip.height)));
+		double clipX = self.clipValue(0);
+		double clipY = self.clipValue(1);
+		double clipWidth = self.clipValue(2);
+		double clipHeight = self.clipValue(3);
+		if (control == null) { btrcShimWindowPlaceHole(self._window, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
+		else { btrcShimWindowPlace(self._window, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
 	}
 
 	/* Drawn content that must show among the native controls: what was placed
 	 * before it lies under it, what is placed after lies over it. */
 	public void hole(double x, double y, double width, double height) { self.place(null, x, y, width, height); }
-
-	/* The native controls and holes of this pass, back to front. */
-	public Vector<ShimPlacement> placements() { return self._placements; }
 }

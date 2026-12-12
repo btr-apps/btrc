@@ -14,15 +14,46 @@ class ShimComposite {
 		return native;
 	}
 
+	/* Children wholly outside the clip are skipped, with everything they hold
+	 * inside their own bounds: a leaf, or a view that clips its children. */
 	class void paintChildren(ShimViewNode node, ShimPlacer painter, double x, double y) {
 		if (node.clipsChildren) { painter.pushClip(x, y, node.width, node.height); }
 		for child in node.children {
 			var childNode = child.node();
 			if (!childNode.visible || !childNode.isOpen()) { continue; }
-			child.paint(painter, x + node.contentOffsetX + childNode.x, y + node.contentOffsetY + childNode.y);
+			double childX = x + node.contentOffsetX + childNode.x;
+			double childY = y + node.contentOffsetY + childNode.y;
+			if ((childNode.clipsChildren || childNode.children.isEmpty()) && !painter.shows(childX, childY, childNode.width, childNode.height)) { continue; }
+			child.paint(painter, childX, childY);
 		}
 		if (node.clipsChildren) { painter.popClip(); }
 	}
+
+	/* Records on each open view whether it, or one under it, asked to be
+	 * laid out; with `everything`, all of them have. A view whose child's
+	 * size may change lays that child out, so an ancestor of a changed view
+	 * is laid out too. */
+	class bool markLayout(ShimViewNode node, bool everything) {
+		bool dirty = everything || node.layoutDirty;
+		for child in node.children {
+			var childNode = child.node();
+			if (childNode.isOpen() && ShimComposite.markLayout(childNode, everything)) { dirty = true; }
+		}
+		node.subtreeDirty = dirty;
+		return dirty;
+	}
+
+	/* Whether the view is due a layout, which this pass then gives it. */
+	class bool layoutDue(ShimViewNode node) {
+		bool due = node.layoutDirty || node.subtreeDirty;
+		node.layoutDirty = false;
+		node.subtreeDirty = false;
+		return due;
+	}
+
+	/* Children laid out by their parent may have moved: each that did, or
+	 * that holds a view that asked, is laid out in turn. */
+	class void layoutChildren(ShimViewNode node) { for child in node.children { if (child.node().isOpen()) { child.layoutTree(); } } }
 }
 
 /* Retains every potentially affected child and its pre-mutation native route.

@@ -27,7 +27,9 @@ class ShimStack extends ShimContainerView implements IStack {
 
 	private void validateLength(double value) { if (!Math.isFinite(value) || value < 0.0) { throw "Stack spacing and padding must be finite and nonnegative"; } }
 
-	public void paint(ShimPlacer painter, double x, double y) { self.relayout(); ShimComposite.paintChildren(self.node(), painter, x, y); }
+	public void paint(ShimPlacer painter, double x, double y) { ShimComposite.paintChildren(self.node(), painter, x, y); }
+
+	public void layoutTree() { if (ShimComposite.layoutDue(self.node())) { self.relayout(); ShimComposite.layoutChildren(self.node()); } }
 
 	public double fittingWidth() {
 		self.node().requireOpen();

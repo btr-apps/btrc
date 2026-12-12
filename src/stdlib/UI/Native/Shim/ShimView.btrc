@@ -81,6 +81,9 @@ class ShimViewHost {
 	public double width = 0.0;
 	public double height = 0.0;
 	public double wakeSeconds = -1.0;
+	/* Counts the window's passes over its views; a GPU view notes the pass
+	 * that recorded its quad. */
+	public unsigned long long passSerial = 0ULL;
 
 	public ShimViewHost(BtrcShimWindow* window, ShimContext context) { self.window = window; self.context = context; self.invalidation = ShimInvalidation(); self.events = context.createSemanticQueue(); }
 
@@ -177,6 +180,9 @@ interface IShimView extends IView {
 	void eligibilityLost();
 	void attachTo(ShimViewHost? host);
 	void paint(ShimPlacer painter, double x, double y);
+	/* Lay out again, outside paint, the views under this one that asked to
+	 * be (ShimComposite.markLayout): run by the window before a frame. */
+	void layoutTree();
 	bool pointer(AppPointerEvent event);
 	bool scroll(AppScrollEvent event);
 	bool key(AppKeyboardEvent event);
@@ -415,6 +421,11 @@ class ShimViewNode implements IControlEventTarget, IShimActionTarget {
 	public double contentOffsetX = 0.0;
 	public double contentOffsetY = 0.0;
 	public bool clipsChildren = false;
+	/* The view asked to be laid out again: its size, visibility or what it
+	 * measures changed. Its parent lays it out with it. subtreeDirty records,
+	 * for one layout pass, that the view or one under it asked. */
+	public bool layoutDirty = true;
+	public bool subtreeDirty = true;
 	public bool focusable = false;
 	public string toolTip = "";
 	public string accessibilityLabel = "";
@@ -545,7 +556,14 @@ class ShimViewNode implements IControlEventTarget, IShimActionTarget {
 	public bool isOpen() { return !self.closing && !self.closed; }
 
 	/* A detached subtree has nothing to repaint; attaching it invalidates its new window. */
-	public void invalidate() { var host = self.host; if (host != null) { host.invalidation.mark(); } }
+	public void invalidate() { self.layoutDirty = true; var host = self.host; if (host != null) { host.invalidation.mark(); } }
+
+	/* The view moved within its parent, or its content scrolled: nothing it
+	 * measures changed, so the tree is placed again but not laid out. */
+	public void invalidatePlacement() { var host = self.host; if (host != null) { host.invalidation.markPlacement(); } }
+
+	/* Only the view's drawn content changed: nothing is placed again. */
+	public void invalidatePaint() { var host = self.host; if (host != null) { host.invalidation.markPaint(); } }
 
 	/* The backing scale of the window this view measures for; one when detached. */
 	public double scale() { var host = self.host; return host == null ? 1.0 : host.scale; }
@@ -747,6 +765,8 @@ class ShimNodeView implements IShimView {
 	public void attachTo(ShimViewHost? host) { self._node.setHost(host); }
 
 	public void paint(ShimPlacer painter, double x, double y) {}
+
+	public void layoutTree() { if (ShimComposite.layoutDue(self._node)) { ShimComposite.layoutChildren(self._node); } }
 
 	public bool pointer(AppPointerEvent event) { return false; }
 

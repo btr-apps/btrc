@@ -80,7 +80,7 @@ class ShimScrollView extends ShimContainerView implements IScrollView {
 		if (self._sequence == 9223372036854775807LL) { throw "Scroll observation identities exhausted"; }
 		self._sequence++; self._offsetX = clampedX; self._offset = clampedY;
 		self._observedWidth = width; self._observedHeight = height;
-		self.node().contentOffsetX = -clampedX; self.node().contentOffsetY = -clampedY; self.node().invalidate(); self.show();
+		self.node().contentOffsetX = -clampedX; self.node().contentOffsetY = -clampedY; self.node().invalidatePlacement(); self.show();
 		var changes = self._changes;
 		if (changes != null && changes.isOpen()) {
 			var context = ControlEventContext(); context.generation = self.node().generation(); context.interaction = 0LL;
