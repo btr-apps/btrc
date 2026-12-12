@@ -136,6 +136,54 @@ int check(bool ok, string what) {
 
 bool near(int value, int expected) { return value >= expected - 6 && value <= expected + 6; }
 
+/* A resize deep in a library places only the visible band. Later frames
+ * must converge to the same rectangles as one uninterrupted pass. */
+int deepLayout(GridArrangement arrangement) {
+	int failures = 0;
+	int anchor = 90013;
+	Array<unsigned short> aspects = Array(100000);
+	for (int item = 0; item < aspects.length; item++) {
+		aspects[item] = GridLayout.encodeAspect(0.6f + (float)((item * 37) % 100) / 100.0f);
+	}
+	var layout = GridLayout(arrangement);
+	layout.setAspects(aspects);
+	layout.configure(1920.0f, 180.0f, 4.0f);
+	layout.update();
+	for (int step = 0; step < 3; step++) {
+		float target = step == 0 ? 40.0f : (step == 1 ? 600.0f : 155.0f);
+		AllocationProbe.arm();
+		layout.configure(1920.0f, target, 4.0f);
+		int work = layout.updateAround(anchor, 2700.0f, 0);
+		AllocationProbe.disarm();
+		long calls = AllocationProbe.threadCalls();
+		failures += check(!AllocationProbe.available() || calls == 0L, f"pinch allocated {calls} times");
+		failures += check(work > 0 && work < 16384 && layout.placedCount == 0 && layout.firstPlaced > 0, f"pinch placed {work} items");
+		float middle = layout.itemY(anchor) + layout.itemHeight(anchor) * 0.5f;
+		int first = layout.firstVisible(middle - 1080.0f);
+		int end = layout.endVisible(middle + 1080.0f);
+		failures += check(first > layout.firstPlaced && first <= anchor && end > anchor && end < layout.endPlaced, f"pinch band {first} to {end}");
+		failures += check(layout.itemAt(layout.itemX(anchor) + layout.itemWidth(anchor) * 0.5f, middle) == anchor, "pinch hit");
+	}
+	for (int frame = 0; frame < 120 && !layout.isComplete; frame++) {
+		int work = layout.updateAround(anchor, 2700.0f, 1024);
+		failures += check(work < 4096, f"backfill placed {work} items in frame {frame}");
+		float top = layout.itemY(anchor);
+		failures += check(layout.firstVisible(top) <= anchor && layout.endVisible(top + 1.0f) > anchor, "anchor visible during backfill");
+	}
+	var exact = GridLayout(arrangement);
+	exact.setAspects(aspects);
+	exact.configure(1920.0f, 155.0f, 4.0f);
+	exact.update();
+	failures += check(layout.isComplete && layout.firstPlaced == 0 && layout.endPlaced == aspects.length && layout.contentHeight == exact.contentHeight, "backfill completes");
+	for (int item = 0; item < aspects.length; item++) {
+		if (layout.itemX(item) != exact.itemX(item) || layout.itemY(item) != exact.itemY(item) || layout.itemWidth(item) != exact.itemWidth(item) || layout.itemHeight(item) != exact.itemHeight(item)) {
+			failures += check(false, f"backfill differs from full layout at item {item}");
+			break;
+		}
+	}
+	return failures;
+}
+
 int layers() {
 	int failures = 0;
 	var ring = SlotPool(4, SLOT_PLACE_RING);
@@ -193,6 +241,8 @@ int layers() {
 	failures += check(ran == 0 && scheduler.freeTasks == 64, f"cancel ran {ran} free {scheduler.freeTasks}");
 	scheduler.close();
 	failures += deadlines();
+	failures += deepLayout(GRID_JUSTIFIED);
+	failures += deepLayout(GRID_MASONRY);
 
 	for (int mode = 0; mode < 3; mode++) {
 		var layout = GridLayout(mode == 0 ? GRID_UNIFORM : (mode == 1 ? GRID_JUSTIFIED : GRID_MASONRY));
@@ -369,6 +419,36 @@ int frames(GPUDevice device) {
 	} else {
 		print("update allocations: not counted on this system");
 	}
+	/* Pinch at a tile centre before the prefix has been placed. The tile
+	 * stays at the same screen y while the exact layout catches up. */
+	for (int mode = 0; mode < 2; mode++) {
+		big.layout.setArrangement(mode == 0 ? GRID_JUSTIFIED : GRID_MASONRY);
+		big.setCount(100000);
+		big.resize(640.0, 400.0, 1.0);
+		int anchor = 90013;
+		big.scrollToItem(anchor, false);
+		double x = (double)big.layout.itemX(anchor) + (double)big.layout.itemWidth(anchor) * 0.5;
+		double y = (double)big.layout.itemY(anchor) + (double)big.layout.itemHeight(anchor) * 0.5 - big.offset;
+		failures += check(big.itemAt(x, y) == anchor && y > 0.0 && y < 400.0, "jump into unplaced items");
+		big.zoomBy(0.5, x, y);
+		for (int frame = 0; frame < 120; frame++) {
+			big.driver.clock.setTime(now);
+			now += 1.0 / 120.0;
+			AllocationProbe.arm();
+			big.update();
+			AllocationProbe.disarm();
+			long allocated = AllocationProbe.threadCalls();
+			if (AllocationProbe.available() && allocated != 0L) { failures += check(false, f"pinch frame {frame} allocated {allocated} times"); break; }
+			double centre = (double)big.layout.itemY(anchor) + (double)big.layout.itemHeight(anchor) * 0.5 - big.offset;
+			if (centre < y - 0.5 || centre > y + 0.5 || big.visibleCount == 0 || big.visibleFirst > anchor || big.visibleEnd <= anchor) {
+				failures += check(false, f"pinch frame {frame} moved anchor from {y} to {centre}");
+				break;
+			}
+			device.flushUploads();
+			if (big.layout.isComplete) { break; }
+		}
+		failures += check(big.layout.isComplete, "pinch layout completes");
+	}
 	big.close();
 	return failures;
 }
@@ -376,6 +456,7 @@ int frames(GPUDevice device) {
 /* A 300 x 200 picture per key: red from the key, green and blue from x and y. */
 class Gradients implements IAssetDecoder {
 	public Gradients() {}
+
 	public Image? decodeAsset(long long key, int argument) {
 		if (key == 9LL) { return null; }
 		var image = Image(300, 200);

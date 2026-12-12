@@ -98,3 +98,4 @@ def test_layout_of_100000_items_fits_its_budget(
     assert float(fields["full_ms"]) < 25.0, ran.stdout
     assert float(fields["reflow_ms"]) <= float(fields["full_ms"]) * 1.5, ran.stdout
     assert fields["anchor_stable"] == "true", ran.stdout
+    assert 0 < int(fields["resize_frame_max_items"]) < 4096, ran.stdout

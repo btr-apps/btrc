@@ -379,9 +379,8 @@ int main(Vector<string> args) {
 			bench.step(true);
 		}
 	} else if (scenario == "pinch") {
-		/* 180 pt cells down to 40, up to 600 and back, around the center of
-		 * a view in the middle of the collection: the anchor's position
-		 * depends on every item above it. */
+		/* 180 pt cells down to 40, up to 600 and back around the centre
+		 * of a view in the middle of the collection. */
 		bench.grid.scroll.vertical.jumpTo(bench.grid.scroll.vertical.maximum * 0.5);
 		bench.settle(0, 2000);
 		bench.reset();
@@ -423,16 +422,17 @@ int layoutBench(int items, string name) {
 	layout.setCount(items + 1000);
 	layout.update();
 	double append = (double)(MonotonicClock.nanoseconds() - begin) / 1000000.0;
-	/* The same sweep as a grid runs it: per frame, the items through a
-	 * mid-collection anchor and the view below it, plus a budget of 16,384. */
+	/* The interactive sweep covers the view plus prefetch on each side.
+	 * The exact layout catches up after the resize. */
 	var framed = Samples();
 	int middle = (items + 1000) / 2;
+	int most = 0;
 	for (int step = 0; step < 60; step++) {
 		float width = 800.0f + (float)step * (3840.0f - 800.0f) / 59.0f;
 		long long started = MonotonicClock.nanoseconds();
 		layout.configure(width, 180.0f, 4.0f);
-		layout.updateThrough(middle, 0.0f, 0);
-		layout.updateThrough(-1, layout.itemY(middle) + 2700.0f, 16384);
+		int placed = layout.updateAround(middle, 2700.0f, 0);
+		if (placed > most) { most = placed; }
 		framed.add((double)(MonotonicClock.nanoseconds() - started) / 1000000.0);
 	}
 	layout.update();
@@ -451,6 +451,6 @@ int layoutBench(int items, string name) {
 		int end = layout.endVisible((float)probe * layout.contentHeight / 1000.0f + 1080.0f);
 		search.add((double)(MonotonicClock.nanoseconds() - started) / 1000.0 + 0.0 * (double)(end - first));
 	}
-	print(f"THUMB|layout|{items}|{name}|full_ms={fixed(full, 3)}|reflow_ms={fixed(reflow, 3)}|reflowed_items={reflowed}|anchor_stable={stable}|append_1000_ms={fixed(append, 3)}|resize_p50_ms={fixed(sweep.percentile(0.5), 3)}|resize_max_ms={fixed(sweep.maximum(), 3)}|resize_frame_p50_ms={fixed(framed.percentile(0.5), 3)}|resize_frame_max_ms={fixed(framed.maximum(), 3)}|window_search_us_p50={fixed(search.percentile(0.5), 3)}");
+	print(f"THUMB|layout|{items}|{name}|full_ms={fixed(full, 3)}|reflow_ms={fixed(reflow, 3)}|reflowed_items={reflowed}|anchor_stable={stable}|append_1000_ms={fixed(append, 3)}|resize_p50_ms={fixed(sweep.percentile(0.5), 3)}|resize_max_ms={fixed(sweep.maximum(), 3)}|resize_frame_p50_ms={fixed(framed.percentile(0.5), 3)}|resize_frame_max_ms={fixed(framed.maximum(), 3)}|resize_frame_max_items={most}|window_search_us_p50={fixed(search.percentile(0.5), 3)}");
 	return stable ? 0 : 1;
 }

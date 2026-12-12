@@ -225,10 +225,8 @@ class ThumbnailGridOptions {
 	public double fineSpeed = 1500.0;
 	/// How far ahead of motion to fill, in viewports.
 	public double prefetchViewports = 1.5;
-	/// Items a justified or masonry layout places per frame past the view
-	/// when a resize or pinch lays everything out again; the rest follow in
-	/// later frames.
-	public int layoutItemsPerFrame = 16384;
+	/// Items to place outside the visible band per frame after a resize or pinch.
+	public int layoutItemsPerFrame = 1024;
 	/// How long a finer stage takes to fade in, in seconds; 0 switches at once.
 	public double crossfadeSeconds = 0.12;
 	/// Computation workers of the grid's own scheduler; 0 picks the core
@@ -319,7 +317,9 @@ class ThumbnailGrid {
 	/* A pinch waiting for the next frame: steps that arrive between two
 	 * frames multiply, and the layout runs once. */
 	private double _zoomFactor = 1.0;
-	private int _layoutBudget = 16384;
+	private int _layoutBudget = 1024;
+	private int _layoutAnchor = -1;
+	private double _anchorFraction = 0.0;
 	private double _zoomX = -1.0;
 	private double _zoomY = -1.0;
 	private double _now = 0.0;
@@ -639,7 +639,7 @@ class ThumbnailGrid {
 	/// Whether anything is still moving or loading, so another frame is
 	/// wanted.
 	public bool isBusy {
-		get { return self._scroll.isAnimating || self._scheduler.outstanding(self._client) > 0 || self.isFading(); }
+		get { return self._layout.needsUpdate || self._scroll.isAnimating || self._scheduler.outstanding(self._client) > 0 || self.isFading(); }
 	}
 
 	@alloc(none)
@@ -710,15 +710,15 @@ class ThumbnailGrid {
 		int anchor = -1;
 		double fractionY = 0.0;
 		double screenY = 0.0;
-		if (self._layout.placedCount > 0) {
+		if (self._layout.endPlaced > 0) {
 			if (anchorY >= 0.0) {
 				anchor = self._layout.itemAt((float)anchorX, (float)(anchorY + offset));
 				screenY = anchorY;
 			}
 			if (anchor < 0) {
 				anchor = self._layout.firstVisible((float)offset);
-				screenY = (double)self._layout.itemY(anchor < self._layout.placedCount ? anchor : 0) - offset;
-				if (anchor >= self._layout.placedCount) { anchor = -1; }
+				if (anchor >= self._layout.endPlaced) { anchor = -1; }
+				if (anchor >= 0) { screenY = (double)self._layout.itemY(anchor) - offset; }
 			}
 			if (anchor >= 0) {
 				double top = (double)self._layout.itemY(anchor);
@@ -728,23 +728,47 @@ class ThumbnailGrid {
 		}
 		self._layout.configure((float)self._width, target, self._layout.gap);
 		if (anchor < 0) {
-			self.continueLayout(-1);
+			self.continueLayout();
 			return;
 		}
-		/* Place through the anchor, put it back under the point, then cover
-		 * the view from there. */
-		self._layout.updateThrough(anchor, 0.0f, 0);
-		double top = (double)self._layout.itemY(anchor) + fractionY * (double)self._layout.itemHeight(anchor);
-		self._scroll.setLengths(self._width, (double)self._layout.contentHeight, self._width, self._height);
-		self._scroll.vertical.jumpTo(top - screenY);
-		self.continueLayout(anchor);
+		self.placeAround(anchor, fractionY, screenY, 0);
 	}
 
-	/* Places the items down to the prefetch distance below the view and a
-	 * frame's budget more, then updates the scroll extent. */
-	private void continueLayout(int anchor) {
+	private void placeAround(int anchor, double fractionY, double screenY, int budget) {
+		self._layoutAnchor = anchor;
+		self._anchorFraction = fractionY;
+		self._layout.updateAround(anchor, (float)(self._height * (1.0 + self._prefetch)), budget);
+		double top = (double)self._layout.itemY(anchor) + fractionY * (double)self._layout.itemHeight(anchor);
+		self._scroll.setLengths(self._width, (double)self._layout.contentHeight, self._width, self._height);
+		self._scroll.vertical.shift(top - screenY - self._scroll.offsetY);
+	}
+
+	/* While the prefix catches up, keep the point the user pinched in
+	 * place. If it scrolls away, take a new anchor from the visible band. */
+	private void continueLayout() {
+		if (self._layout.firstPlaced > 0) {
+			int anchor = self._layoutAnchor;
+			double fraction = self._anchorFraction;
+			double offset = self._scroll.offsetY;
+			double screenY = (double)self._layout.itemY(anchor) + fraction * (double)self._layout.itemHeight(anchor) - offset;
+			if (screenY < 0.0 || screenY > self._height) {
+				anchor = self._layout.firstVisible((float)offset);
+				fraction = 0.0;
+				if (anchor >= self._layout.endPlaced || (double)self._layout.itemY(anchor) - offset > self._height) {
+					/* The scrollbar jumped past the band. */
+					anchor = (int)((double)self.length * offset / (double)self._layout.contentHeight);
+					if (anchor < 0) { anchor = 0; }
+					if (anchor >= self.length) { anchor = self.length - 1; }
+					screenY = 0.0;
+				} else {
+					screenY = (double)self._layout.itemY(anchor) - offset;
+				}
+			}
+			self.placeAround(anchor, fraction, screenY, self._layoutBudget);
+			return;
+		}
 		float bottom = (float)(self._scroll.offsetY + self._height * (1.0 + self._prefetch));
-		self._layout.updateThrough(anchor, bottom, self._layoutBudget);
+		self._layout.updateThrough(-1, bottom, self._layoutBudget);
 		self._scroll.setLengths(self._width, (double)self._layout.contentHeight, self._width, self._height);
 	}
 
@@ -797,6 +821,12 @@ class ThumbnailGrid {
 	/// @param animated whether to glide there
 	public void scrollToItem(int item, bool animated) {
 		if (item < 0 || item >= self._layout.length) { return; }
+		if (item < self._layout.firstPlaced || item >= self._layout.endPlaced) {
+			self._layout.updateAround(item, (float)(self._height * (1.0 + self._prefetch)), 0);
+			self._layoutAnchor = item;
+			self._anchorFraction = 0.0;
+			self._scroll.setLengths(self._width, (double)self._layout.contentHeight, self._width, self._height);
+		}
 		double target = self._scroll.verticalTarget((double)self._layout.itemY(item), (double)self._layout.itemHeight(item), SCROLL_ALIGN_NEAREST);
 		self._scroll.scrollTo(0.0, target, animated);
 	}
@@ -945,7 +975,7 @@ class ThumbnailGrid {
 		self._frame++;
 		self._scroll.update();
 		if (self._zoomFactor != 1.0) { self.applyZoom(); }
-		if (self._layout.needsUpdate) { self.continueLayout(-1); }
+		else if (self._layout.needsUpdate) { self.continueLayout(); }
 		self.measureMotion();
 		self.placeWindows();
 		self.collectFinished();
