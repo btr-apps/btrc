@@ -1975,6 +1975,11 @@ class DxbcEmitter:
     TAN_3PI_8 = 0x401A827A
     TAN_PI_8 = 0x3ED413CD
     TANH_SPLIT = 0x3F200000
+    # ln 2 in two parts for exp's range reduction (Cephes expf): the high part
+    # has 9 significant bits, so n * LN2_HIGH is exact for |n| <= 150.
+    LN2_HIGH = 0x3F318000
+    LN2_LOW = 0xB95E8083
+    EXP_LIMIT = 0x43160000
     # Cephes single-precision minimax coefficients, highest power first.
     ATAN: ClassVar[tuple[int, ...]] = (0x3DA4F0D1, 0xBE0E1B85, 0x3E4C925F, 0xBEAAAA2A)
     ASIN: ClassVar[tuple[int, ...]] = (0x3D2CB352, 0x3CC617E3, 0x3D3A3EC7, 0x3D9980F6, 0x3E2AAAE4)
@@ -2086,8 +2091,7 @@ class DxbcEmitter:
             self._alu(self.MUL, register, width, [self._register(register), self._register(magnitude)], True)
             self._release([magnitude])
         elif name == "exp":
-            self._alu(self.MUL, register, width, [source(0), self._bits(self.LOG2E, width)], True)
-            self._alu(self.EXP, register, width, [self._register(register)])
+            self._exponential(register, width, source(0))
         elif name == "log":
             self._alu(self.LOG, register, width, [source(0)])
             self._alu(self.MUL, register, width, [self._register(register), self._bits(self.LN2, width)], True)
@@ -2182,6 +2186,37 @@ class DxbcEmitter:
             [self._register(negative), self._negated(self._register(register)), self._register(register)],
         )
         self._release([negative])
+
+    def _exponential(self, register: int, width: int, value: DxbcOperand) -> None:
+        """e^x as 2^(r log2 e) 2^h 2^(n - h), with n = round(x log2 e), h = floor(n / 2) and
+        r = x - n ln 2 reduced in two parts (Cody and Waite).
+
+        ``exp`` of x log2 e loses |x log2 e| ULP to the rounding of the
+        product; the reduced r keeps that under a quarter ULP. n is clamped
+        to +-150, which keeps both powers of two normal and sends infinite x
+        to 0 and infinity. ``value`` is read before ``register`` is written.
+        """
+        whole = self._scratch()
+        part = self._scratch()
+        self._alu(self.MUL, whole, width, [value, self._bits(self.LOG2E, width)], True)
+        self._alu(self.ROUND_NE, whole, width, [self._register(whole)])
+        self._alu(self.MAX, whole, width, [self._register(whole), self._bits(self.EXP_LIMIT | 0x80000000, width)])
+        self._alu(self.MIN, whole, width, [self._register(whole), self._bits(self.EXP_LIMIT, width)])
+        self._alu(self.MUL, part, width, [self._register(whole), self._bits(self.LN2_HIGH, width)], True)
+        self._alu(self.ADD, register, width, [value, self._negated(self._register(part))], True)
+        self._alu(self.MUL, part, width, [self._register(whole), self._bits(self.LN2_LOW, width)], True)
+        self._alu(self.ADD, register, width, [self._register(register), self._negated(self._register(part))], True)
+        self._alu(self.MUL, register, width, [self._register(register), self._bits(self.LOG2E, width)], True)
+        self._alu(self.EXP, register, width, [self._register(register)])
+        # 2^h and 2^(n - h) from their exponent fields.
+        self._alu(self.FTOI, whole, width, [self._register(whole)])
+        self._alu(self.ISHR, part, width, [self._register(whole), self._bits(1, width)])
+        self._alu(self.IADD, whole, width, [self._register(whole), self._negated(self._register(part), False)])
+        for power in (part, whole):
+            self._alu(self.IADD, power, width, [self._register(power), self._bits(127, width)])
+            self._alu(self.ISHL, power, width, [self._register(power), self._bits(23, width)])
+            self._alu(self.MUL, register, width, [self._register(register), self._register(power)], True)
+        self._release([whole, part])
 
     def _atan(self, register: int, width: int, value: DxbcOperand) -> None:
         """Cephes atanf: reduce |x| by tan(3pi/8) and tan(pi/8), then a degree-9 odd polynomial."""
@@ -2287,8 +2322,8 @@ class DxbcEmitter:
         self._alu(self.MOV, magnitude, width, [self._absolute(value)])
         if name == "tanh":
             # 1 - 2 / (e^(2|x|) + 1)
-            self._alu(self.MUL, exponential, width, [self._register(magnitude), self._bits(0x4038AA3B, width)], True)
-            self._alu(self.EXP, exponential, width, [self._register(exponential)])
+            self._alu(self.ADD, exponential, width, [self._register(magnitude), self._register(magnitude)], True)
+            self._exponential(exponential, width, self._register(exponential))
             self._alu(
                 self.ADD, exponential, width, [self._register(exponential), self._bits(self.FLOAT_ONE, width)], True
             )
@@ -2305,8 +2340,7 @@ class DxbcEmitter:
             split = self.TANH_SPLIT
         else:
             # e^|x| / 2 -+ e^-|x| / 2
-            self._alu(self.MUL, exponential, width, [self._register(magnitude), self._bits(self.LOG2E, width)], True)
-            self._alu(self.EXP, exponential, width, [self._register(exponential)])
+            self._exponential(exponential, width, self._register(magnitude))
             self._alu(self.DIV, other, width, [self._bits(self.HALF, width), self._register(exponential)], True)
             self._alu(self.MUL, exponential, width, [self._register(exponential), self._bits(self.HALF, width)], True)
             if name == "cosh":
