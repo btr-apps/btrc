@@ -11,7 +11,9 @@
  *     with active-item pinning for full-screen inspection and hover prefetch. */
 
 import Library.Core.Collections.Array;
+import Library.Core.Memory.SlotPool;
 import Library.System.Concurrency;
+import Library.System.Concurrency.TaskScheduler;
 import Library.Core.Bytes;
 import Library.System.FileSystem;
 import Library.System.FileSystem.MappedFile;
@@ -67,7 +69,8 @@ class ImageAtlasSlotCoords {
 }
 
 /// Spatial-distance-weighted LRU slot allocator for paged GPU texture_2d_array atlases.
-/// Keeps visible and pinned items resident and evicts the farthest off-screen unpinned slot first.
+/// A free list holds empty slots. Otherwise the allocator chooses among
+/// the eight oldest unpinned items, preferring distant items within that set.
 ///
 /// @example Assign and release a thumbnail slot
 /// ```btrc
@@ -96,6 +99,12 @@ class ImageAtlasAllocator {
 	private Array<int> _slotItem;
 	private Array<unsigned long long> _slotLastTouch;
 	private Array<bool> _slotPinned;
+	private Array<int> _next;
+	private Array<int> _previous;
+	private Array<unsigned int> _generation;
+	private int _firstFree = -1;
+	private int _oldest = -1;
+	private int _newest = -1;
 	private Map<int, int> _itemToSlot = {};
 	private unsigned long long _clock;
 
@@ -109,42 +118,66 @@ class ImageAtlasAllocator {
 		self.totalSlots = self.cellsPerLayer * layerCount;
 		self.usedCount = 0;
 		self._clock = 1ULL;
-		Array<int> items = Array(self.totalSlots);
-		Array<unsigned long long> touches = Array(self.totalSlots);
-		Array<bool> pins = Array(self.totalSlots);
-		for (int i = 0; i < self.totalSlots; i++) {
-			items.set(i, -1);
-			touches.set(i, 0ULL);
-			pins.set(i, false);
-		}
-		self._slotItem = items;
-		self._slotLastTouch = touches;
-		self._slotPinned = pins;
+		self._slotItem = Array(self.totalSlots);
+		self._slotLastTouch = Array(self.totalSlots);
+		self._slotPinned = Array(self.totalSlots);
+		self._next = Array(self.totalSlots);
+		self._previous = Array(self.totalSlots);
+		self._generation = Array(self.totalSlots);
+		/* Grow the index at setup. Map.clear retains its storage. */
+		for (int slot = 0; slot < self.totalSlots; slot++) { self._itemToSlot.put(slot, slot); }
+		self.clear();
 	}
 
 	/// Returns the atlas slot assigned to an item, or -1 for an uncached item.
-	public int lookupSlot(int itemIndex) {
-		if (self._itemToSlot.has(itemIndex)) {
-			return self._itemToSlot.get(itemIndex);
-		}
-		return -1;
+	public int lookupSlot(int itemIndex) { return self._itemToSlot.getOrDefault(itemIndex, -1); }
+
+	/// @param slot the slot returned by acquire
+	/// @returns its assignment generation
+	public unsigned int generationAt(int slot) { return self._generation[slot]; }
+
+	/// @param itemIndex the original source item
+	/// @param slot the original slot
+	/// @param generation the original assignment generation
+	/// @returns whether a delayed write still owns the cell
+	public bool owns(int itemIndex, int slot, unsigned int generation) { return itemIndex >= 0 && slot >= 0 && slot < self.totalSlots && self._slotItem[slot] == itemIndex && self._generation[slot] == generation; }
+
+	private void unlinkSlot(int slot) {
+		int before = self._previous[slot];
+		int after = self._next[slot];
+		if (before >= 0) { self._next[before] = after; }
+		else { self._oldest = after; }
+		if (after >= 0) { self._previous[after] = before; }
+		else { self._newest = before; }
+	}
+
+	private void appendSlot(int slot) {
+		if (self._newest >= 0) { self._next[self._newest] = slot; }
+		else { self._oldest = slot; }
+		self._previous[slot] = self._newest;
+		self._next[slot] = -1;
+		self._newest = slot;
 	}
 
 	/// Marks an item's atlas slot as recently used for eviction decisions.
 	public void touch(int itemIndex) {
 		int slot = self.lookupSlot(itemIndex);
-		if (slot >= 0) {
-			self._clock++;
-			self._slotLastTouch.set(slot, self._clock);
+		if (slot < 0) { return; }
+		self._clock++;
+		self._slotLastTouch[slot] = self._clock;
+		if (!self._slotPinned[slot] && slot != self._newest) {
+			self.unlinkSlot(slot);
+			self.appendSlot(slot);
 		}
 	}
 
 	/// Changes whether the item's atlas slot can be evicted.
 	public void setPinned(int itemIndex, bool pinned) {
 		int slot = self.lookupSlot(itemIndex);
-		if (slot >= 0) {
-			self._slotPinned.set(slot, pinned);
-		}
+		if (slot < 0 || self._slotPinned[slot] == pinned) { return; }
+		if (pinned) { self.unlinkSlot(slot); }
+		else { self.appendSlot(slot); }
+		self._slotPinned[slot] = pinned;
 	}
 
 	/// Releases an item's claim on an atlas slot.
@@ -152,19 +185,25 @@ class ImageAtlasAllocator {
 		int slot = self.lookupSlot(itemIndex);
 		if (slot < 0) { return; }
 		self._itemToSlot.remove(itemIndex);
-		self._slotItem.set(slot, -1);
-		self._slotLastTouch.set(slot, 0ULL);
-		self._slotPinned.set(slot, false);
-		if (self.usedCount > 0) { self.usedCount--; }
+		if (!self._slotPinned[slot]) { self.unlinkSlot(slot); }
+		self._slotItem[slot] = -1;
+		self._slotPinned[slot] = false;
+		self._next[slot] = self._firstFree;
+		self._firstFree = slot;
+		self.usedCount--;
 	}
 
 	/// Returns all atlas slots to the unassigned state.
 	public void clear() {
-		self._itemToSlot = {};
-		for (int i = 0; i < self.totalSlots; i++) {
-			self._slotItem.set(i, -1);
-			self._slotLastTouch.set(i, 0ULL);
-			self._slotPinned.set(i, false);
+		self._itemToSlot.clear();
+		self._firstFree = -1;
+		self._oldest = -1;
+		self._newest = -1;
+		for (int slot = self.totalSlots - 1; slot >= 0; slot--) {
+			self._slotItem[slot] = -1;
+			self._slotPinned[slot] = false;
+			self._next[slot] = self._firstFree;
+			self._firstFree = slot;
 		}
 		self.usedCount = 0;
 	}
@@ -178,48 +217,44 @@ class ImageAtlasAllocator {
 		return ImageAtlasSlotCoords(layer, col * self.cellSize, row * self.cellSize);
 	}
 
-	/// Acquire a slot for itemIndex. Evicts the farthest off-screen unpinned slot when full.
+	/// Acquires a free slot or selects a distant item from the oldest
+	/// unpinned entries. The candidate count is independent of atlas size.
+	///
+	/// @returns the slot, or -1 if every slot is pinned
 	public int acquire(int itemIndex, int viewportCenterIndex) {
+		if (itemIndex < 0) { return -1; }
 		int existing = self.lookupSlot(itemIndex);
 		if (existing >= 0) {
-			self._clock++;
-			self._slotLastTouch.set(existing, self._clock);
+			self.touch(itemIndex);
 			return existing;
 		}
-		int chosen = -1;
-		if (self.usedCount < self.totalSlots) {
-			for (int i = 0; i < self.totalSlots; i++) {
-				if (self._slotItem.get(i) < 0) {
-					chosen = i;
-					break;
-				}
-			}
+		int chosen = self._firstFree;
+		if (chosen >= 0) {
+			self._firstFree = self._next[chosen];
 			self.usedCount++;
 		} else {
-			long long bestScore = -1LL;
-			for (int i = 0; i < self.totalSlots; i++) {
-				if (self._slotPinned.get(i)) { continue; }
-				int resident = self._slotItem.get(i);
-				long long dist = (long long)(resident - viewportCenterIndex);
-				if (dist < 0LL) { dist = -dist; }
-				long long age = (long long)(self._clock - self._slotLastTouch.get(i));
-				long long score = dist * 8LL + age;
-				if (score > bestScore) {
-					bestScore = score;
-					chosen = i;
+			long long best = -1LL;
+			int slot = self._oldest;
+			for (int sample = 0; sample < 8 && slot >= 0; sample++) {
+				long long distance = (long long)self._slotItem[slot] - (long long)viewportCenterIndex;
+				if (distance < 0LL) { distance = -distance; }
+				long long score = distance * 8LL + (long long)(self._clock - self._slotLastTouch[slot]);
+				if (score > best) {
+					best = score;
+					chosen = slot;
 				}
+				slot = self._next[slot];
 			}
-			if (chosen < 0) { chosen = 0; }
-			int evicted = self._slotItem.get(chosen);
-			if (evicted >= 0 && self._itemToSlot.has(evicted)) {
-				self._itemToSlot.remove(evicted);
-			}
+			if (chosen < 0) { return -1; }
+			self.unlinkSlot(chosen);
+			self._itemToSlot.remove(self._slotItem[chosen]);
 		}
 		self._clock++;
-		self._slotItem.set(chosen, itemIndex);
-		self._slotLastTouch.set(chosen, self._clock);
-		self._slotPinned.set(chosen, false);
+		self._generation[chosen] = self._generation[chosen] + 1u;
+		self._slotItem[chosen] = itemIndex;
+		self._slotLastTouch[chosen] = self._clock;
 		self._itemToSlot.put(itemIndex, chosen);
+		self.appendSlot(chosen);
 		return chosen;
 	}
 }
@@ -441,8 +476,11 @@ class ImageThumbnailAtlas {
 			throw "ImageThumbnailAtlas.uploadTile expects tile matching cellSize";
 		}
 		int slot = self.allocator.acquire(itemIndex, viewportCenterIndex);
-		ImageAtlasSlotCoords c = self.allocator.coordsOf(slot);
-		self.texture.uploadImageRegion(tile, c.pixelX, c.pixelY, c.layer);
+		if (slot < 0) { return -1; }
+		int local = slot % self.allocator.cellsPerLayer;
+		int x = (local % self.allocator.cellsPerRow) * self.cellSize;
+		int y = (local / self.allocator.cellsPerRow) * self.cellSize;
+		self.texture.uploadImageRegion(tile, x, y, slot / self.allocator.cellsPerLayer);
 		return slot;
 	}
 
@@ -472,21 +510,62 @@ class ImagePreviewEntry {
 	}
 }
 
-/// Bounded VRAM LRU cache for high-resolution viewer previews (<= 2048 px) with active-item pinning.
+/// Size of the occupied rectangle at the top left of a preview texture.
+struct ImagePreviewSize {
+	int width;
+	int height;
+};
+
+/// A fixed number of keyed preview slots. The active preview stays pinned.
+/// With a positive page edge, a slot reuses one RGBA8 page for all aspects.
 class ImagePreviewCache {
 	private GPUDevice _device;
 	/// Maximum number of cached preview entries.
 	public int capacity;
-	private Vector<ImagePreviewEntry> _entries = [];
+	private SlotPool _slots;
+	private Vector<GPUTexture2D?> _textures = [];
+	private Array<ImagePreviewSize> _sizes;
+	private int _pageEdge = 0;
 	private unsigned long long _tick;
 	private int _activeItem;
 	private int _hoverItem;
 	private int _mouseDownItem;
 
-	/// Starts a bounded cache of device-owned preview textures.
-	public ImagePreviewCache(GPUDevice device, int capacity = 16) {
+	private class long long pageBudget() { return 268435456LL; }
+
+	/// Chooses an edge that fits the device and two RGBA8 pages.
+	///
+	/// @param requested square edge in pixels, or zero for exact textures
+	/// @param deviceLimit maximum 2D texture edge, or zero if unreported
+	/// @returns effective pixel edge, or zero for exact textures
+	class int pageEdgeFor(int requested, int deviceLimit) {
+		if (requested <= 0) { return 0; }
+		int limit = (int)Math.sqrtDouble((double)(ImagePreviewCache.pageBudget() / 8LL));
+		if (deviceLimit > 0 && deviceLimit < limit) { limit = deviceLimit; }
+		return requested < limit ? requested : limit;
+	}
+
+	/// Allocates preview textures on their first upload. Paged caches
+	/// reserve room for the active item and one neighbour in 256 MiB of
+	/// texels. Each page has one level and four 8-bit channels. External
+	/// viewer overrides never enter this cache.
+	///
+	/// @param device the gallery device
+	/// @param capacity requested number of entries, at least two
+	/// @param pageEdge square page edge, or zero for exact-size textures
+	public ImagePreviewCache(GPUDevice device, int capacity = 16, int pageEdge = 0) {
 		self._device = device;
 		self.capacity = capacity < 2 ? 2 : capacity;
+		if (pageEdge > 0) {
+			self._pageEdge = ImagePreviewCache.pageEdgeFor(pageEdge, device.maxTextureDimension2D());
+			long long bytes = (long long)self._pageEdge * self._pageEdge * 4LL;
+			int pages = (int)(ImagePreviewCache.pageBudget() / bytes);
+			if (pages < self.capacity) { self.capacity = pages; }
+		}
+		self._slots = SlotPool(self.capacity, SLOT_PLACE_KEYED);
+		self._sizes = Array(self.capacity);
+		self._textures.reserve(self.capacity);
+		for (int i = 0; i < self.capacity; i++) { self._textures.push(null); }
 		self._tick = 1ULL;
 		self._activeItem = -1;
 		self._hoverItem = -1;
@@ -494,7 +573,33 @@ class ImagePreviewCache {
 	}
 
 	/// Number of image previews currently cached.
-	public int length { get { return self._entries.length; } }
+	public int length { get { return self._slots.residentCount; } }
+
+	/// The page edge after applying device and byte limits, or zero for exact textures.
+	public int pageEdge { get { return self._pageEdge; } }
+
+	/// Counts all retained RGBA8 texels, including unused page space
+	/// and pages kept for reuse. Excludes driver metadata and alignment.
+	public long long allocatedBytes() {
+		long long bytes = 0LL;
+		for texture in self._textures {
+			if (texture != null && texture.isOpen()) { bytes += (long long)texture.width() * texture.height() * 4LL; }
+		}
+		return bytes;
+	}
+
+	/// Returns the decoded dimensions, or zero when the item is absent.
+	///
+	/// @param itemIndex source index
+	/// @returns the valid extent of the texture returned by getTexture
+	public ImagePreviewSize contentSize(int itemIndex) {
+		int slot = self._slots.find((long long)itemIndex, 0);
+		if (slot >= 0) { return self._sizes[slot]; }
+		ImagePreviewSize empty;
+		empty.width = 0;
+		empty.height = 0;
+		return empty;
+	}
 
 	/// Returns the source index currently treated as active by the preview cache.
 	public int activeItem() { return self._activeItem; }
@@ -514,95 +619,77 @@ class ImagePreviewCache {
 	/// Updates the active viewer index used to prioritize and pin its preview.
 	public void setActiveItem(int itemIndex) {
 		self._activeItem = itemIndex;
-		for (int i = 0; i < self._entries.length; i++) {
-			var e = self._entries.get(i);
-			bool isAct = (e.itemIndex == itemIndex);
-			e.pinned = isAct;
-			if (isAct) {
-				self._tick++;
-				e.lastUsedTick = self._tick;
-			}
-		}
+		self._slots.pin((long long)itemIndex, (long long)itemIndex + 1LL);
 	}
 
 	/// Reports whether the preview cache contains the source item.
-	public bool has(int itemIndex) {
-		for (int i = 0; i < self._entries.length; i++) {
-			if (self._entries.get(i).itemIndex == itemIndex) { return true; }
-		}
-		return false;
-	}
+	public bool has(int itemIndex) { return self._slots.find((long long)itemIndex, 0) >= 0; }
 
-	/// Returns the preview texture for the item when cached.
+	/// Returns the preview texture for the item when cached. Sample only
+	/// contentSize(itemIndex) and borrow until the next cache change.
 	public GPUTexture2D? getTexture(int itemIndex) {
-		for (int i = 0; i < self._entries.length; i++) {
-			var e = self._entries.get(i);
-			if (e.itemIndex == itemIndex) {
-				self._tick++;
-				e.lastUsedTick = self._tick;
-				return e.texture;
-			}
-		}
-		return null;
-	}
-
-	/// Removes the item's preview and releases its texture.
-	public void evictItem(int itemIndex) {
-		for (int i = 0; i < self._entries.length; i++) {
-			if (self._entries.get(i).itemIndex == itemIndex) {
-				self._entries.get(i).texture.close();
-				self._entries.remove(i);
-				return;
-			}
-		}
-	}
-
-	/// Uploads the decoded preview and updates the cache entry for its source index.
-	public GPUTexture2D uploadImage(int itemIndex, Image img) {
-		bool shouldPin = (itemIndex == self._activeItem);
-		for (int i = 0; i < self._entries.length; i++) {
-			var e = self._entries.get(i);
-			if (e.itemIndex == itemIndex) {
-				if (e.texture.width() == img.width && e.texture.height() == img.height) {
-					e.texture.uploadImage(img);
-					self._tick++;
-					e.lastUsedTick = self._tick;
-					e.pinned = shouldPin;
-					return e.texture;
-				}
-				e.texture.close();
-				self._entries.remove(i);
-				break;
-			}
-		}
-		if (self._entries.length >= self.capacity) {
-			int victimIdx = -1;
-			unsigned long long oldest = 0xFFFFFFFFFFFFFFFFULL;
-			for (int i = 0; i < self._entries.length; i++) {
-				var e = self._entries.get(i);
-				if (e.pinned || e.itemIndex == self._activeItem) { continue; }
-				if (e.lastUsedTick < oldest) {
-					oldest = e.lastUsedTick;
-					victimIdx = i;
-				}
-			}
-			if (victimIdx < 0) { victimIdx = 0; }
-			self._entries.get(victimIdx).texture.close();
-			self._entries.remove(victimIdx);
-		}
-		GPUTexture2D tex = GPUTexture2D.create(self._device, img.width, img.height, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_SAMPLED + GPU_TEXTURE_USE_COPY_SOURCE, true);
-		tex.uploadImage(img);
+		int slot = self._slots.find((long long)itemIndex, 0);
+		if (slot < 0) { return null; }
 		self._tick++;
-		self._entries.push(ImagePreviewEntry(itemIndex, tex, self._tick, shouldPin));
-		return tex;
+		self._slots.touch(slot, (long long)self._tick);
+		return self._textures[slot];
+	}
+
+	/// Removes the preview. Paged caches retain the backing for reuse.
+	public void evictItem(int itemIndex) {
+		int slot = self._slots.find((long long)itemIndex, 0);
+		if (slot < 0) { return; }
+		self._slots.evict(slot);
+		if (self._pageEdge > 0) { return; }
+		var texture = self._textures[slot];
+		if (texture != null) { texture.close(); }
+		self._textures[slot] = null;
+	}
+
+	/// Fits a preview without changing the source. A worker can call
+	/// `img.fitWithin(edge)` before handing the result to the UI.
+	///
+	/// @param img decoded preview
+	/// @param edge maximum edge, or zero for no reduction
+	/// @returns the same image if it already fits
+	class Image fitPreview(Image img, int edge) { return img.fitWithin(edge); }
+
+	/// Uploads the decoded preview at the origin of its backing texture.
+	public GPUTexture2D uploadImage(int itemIndex, Image img) {
+		if (img == null || img.isEmpty()) { throw "Empty preview"; }
+		var content = ImagePreviewCache.fitPreview(img, self._pageEdge);
+		int width = self._pageEdge > 0 ? self._pageEdge : content.width;
+		int height = self._pageEdge > 0 ? self._pageEdge : content.height;
+		SlotLease lease = self._slots.acquire((long long)itemIndex, 0);
+		if (lease.slot < 0) { throw "No preview slot available"; }
+		try {
+			var texture = self._textures[lease.slot];
+			if (texture == null || !texture.isOpen() || texture.width() != width || texture.height() != height) {
+				if (texture != null) { texture.close(); }
+				texture = GPUTexture2D.create(self._device, width, height, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_SAMPLED + GPU_TEXTURE_USE_COPY_SOURCE, true);
+				self._textures[lease.slot] = texture;
+			}
+			texture.uploadImageRegion(content, 0, 0);
+			ImagePreviewSize size;
+			size.width = content.width;
+			size.height = content.height;
+			self._sizes.set(lease.slot, size);
+			self._slots.commit(lease);
+			return texture;
+		} catch (string error) {
+			self._slots.cancel(lease);
+			throw error;
+		}
 	}
 
 	/// Releases the textures held by all cached previews.
 	public void clear() {
-		for (int i = 0; i < self._entries.length; i++) {
-			self._entries.get(i).texture.close();
+		self._slots.clear();
+		for (int i = 0; i < self._textures.length; i++) {
+			var texture = self._textures[i];
+			if (texture != null) { texture.close(); }
+			self._textures[i] = null;
 		}
-		self._entries = [];
 	}
 
 	/// Releases all preview textures.
@@ -633,6 +720,20 @@ class ImageTileRequest {
 class ImageTileWork extends BackgroundJobWork {
 	/// Identifies this submission even if a later job uses the same key.
 	public long long ticket = 0LL;
+	/// Index in the streamer's reusable slot table.
+	public int slot = -1;
+	/// Live scheduler task, or -1 once collected.
+	public int task = -1;
+	/// Maximum backing edge for a paged preview, otherwise zero.
+	public int pageEdge = 0;
+	/// Reusable thumbnail and micro storage owned by this job slot.
+	public Image? tileBuffer = null;
+	/// Companion micro storage.
+	public Image? microBuffer = null;
+	/// Whether to derive a missing thumbnail from this preview decode.
+	public bool makeTile = false;
+	/// Whether the UI still accepts the preview's derived cells.
+	public bool publishTile = false;
 	/// Image source that supplies the decoded pixels.
 	public IImageGridSource source;
 	/// Index of the item in the image source.
@@ -669,6 +770,31 @@ class ImageTileWork extends BackgroundJobWork {
 	}
 }
 
+/// Runs decode jobs in a fixed table. A slot stays occupied until its
+/// last pending upload is consumed or discarded.
+class ImageTileHandler implements ITaskHandler {
+	/// Job table, sized once before the workers start.
+	public Vector<ImageTileWork> jobs = [];
+
+	/// @param source gallery data source
+	/// @param count number of jobs including preview headroom
+	/// @param tileEdge thumbnail edge
+	/// @param microEdge micro edge
+	public ImageTileHandler(IImageGridSource source, int count, int tileEdge, int microEdge) {
+		self.jobs.reserve(count);
+		for (int slot = 0; slot < count; slot++) {
+			var work = ImageTileWork(source, -1, 0, 0, microEdge, 0ULL);
+			work.slot = slot;
+			work.tileBuffer = Image(tileEdge, tileEdge);
+			work.microBuffer = Image(microEdge, microEdge);
+			self.jobs.push(work);
+		}
+	}
+
+	/// @returns the status of the decode
+	public int runTask(long long subject, int argument, int worker) { return (int)ImageTileStreamer.decodeWork(self.jobs[argument], null); }
+}
+
 /// 4-lane priority image streamer with scroll-generation cancellation and frame-budgeted GPU uploads.
 ///
 /// Lanes:
@@ -681,10 +807,27 @@ class ImageTileStreamer {
 	private ImageMicroAtlas _microAtlas;
 	private ImageThumbnailAtlas _thumbnailAtlas;
 	private ImagePreviewCache _previewCache;
-	private BackgroundJobExecutor _executor;
+	private TaskScheduler _scheduler;
+	private ImageTileHandler _handler;
+	private int _client;
+	private Array<int> _free;
+	private int _available;
+	private int _first = -1;
+	private int _end = -1;
+	private int _direction = 0;
+	private int _ahead = 0;
+	private int _priorityOwner = -1;
+	private Map<int, int>? _positions = null;
+	private bool _closed = true;
+	private bool _joinPending = false;
+	private Vector<ImageTileRequest> _spareRequests = [];
 	private unsigned long long _scrollGeneration;
 	private int _viewportCenterIndex;
 	private int _maxInFlight;
+	/* Count full-size CPU images until upload, including results held
+	 * while motion defers speculative uploads. */
+	private int _previewReservations = 0;
+	private int _previewLimit;
 	private Vector<ImageTileRequest> _lane0 = [];
 	private Vector<ImageTileRequest> _lane1 = [];
 	private Vector<ImageTileRequest> _lane2 = [];
@@ -726,11 +869,54 @@ class ImageTileStreamer {
 		self.aspectRatiosUpdated = false;
 
 		int workers = workerCount < 1 ? 1 : (workerCount > 8 ? 8 : workerCount);
-		var opened = BackgroundJobExecutor.open(workers, self._maxInFlight * 4);
-		if (opened.kind != BACKGROUND_JOBS_OPENED || opened.executor == null) {
-			throw f"ImageTileStreamer failed to open worker pool: {opened.error}";
+		int count = self._maxInFlight + 4;
+		self._previewLimit = previewCache.pageEdge > 0 && previewCache.capacity < count ? previewCache.capacity : count;
+		/* Recycle request descriptors after dispatch or cancellation. Allow
+		 * larger windows to grow once and retain their high-water capacity. */
+		int reserve = count * 4 + 128;
+		self._spareRequests.reserve(reserve);
+		for (int i = 0; i < reserve; i++) {
+			self._spareRequests.push(ImageTileRequest(-1, 0, 0, 0ULL));
+			self._queuedKeys.put((long long)i, true);
 		}
-		self._executor = opened.executor;
+		self._queuedKeys.clear();
+		for (int i = 0; i < count; i++) { self._inFlightKeys.put((long long)i, 0LL); }
+		self._inFlightKeys.clear();
+		self._lane0.reserve(count);
+		self._lane1.reserve(count * 2);
+		self._lane2.reserve(count * 3);
+		self._lane3.reserve(128);
+		self._handler = ImageTileHandler(source, count, thumbnailAtlas.cellSize, microAtlas.cellSize);
+		self._free = Array(count);
+		for (int slot = 0; slot < count; slot++) { self._free[slot] = count - slot - 1; }
+		self._available = count;
+		self._readyPreviewUploads.reserve(count);
+		self._readyTileUploads.reserve(count);
+		self._scheduler = TaskScheduler(workers, 0, count, 1);
+		self._client = self._scheduler.addClient(self._handler);
+		self._closed = false;
+	}
+
+	private ImageTileRequest newRequest(int itemIndex, int lane, int targetSize, unsigned long long generation) {
+		if (self._spareRequests.length == 0) { return ImageTileRequest(itemIndex, lane, targetSize, generation); }
+		var request = self._spareRequests.pop();
+		request.itemIndex = itemIndex;
+		request.lane = lane;
+		request.targetSize = targetSize;
+		request.generation = generation;
+		return request;
+	}
+
+	private void releaseWork(ImageTileWork job) {
+		long long key = ImageTileStreamer.requestKey(job.itemIndex, job.lane);
+		if (self._inFlightKeys.getOrDefault(key, 0LL) == job.ticket) { self._inFlightKeys.remove(key); }
+		if (job.lane == 0) { self._previewReservations--; }
+		job.decoded = null;
+		job.decodedMicro = null;
+		job.itemIndex = -1;
+		job.task = -1;
+		self._free[self._available] = job.slot;
+		self._available++;
 	}
 
 	/// Builds the deduplication key for a source index and decode lane.
@@ -740,27 +926,41 @@ class ImageTileStreamer {
 	}
 
 	/// Runs the source decode on a worker and records output for the upload stage.
-	class BackgroundJobCompletionKind workerDecode(BackgroundJobWork rawWork, BackgroundJobCancellation cancel) {
-		if (cancel.requested()) { return BACKGROUND_JOB_CANCELLED; }
-		ImageTileWork job = (ImageTileWork)rawWork;
+	class BackgroundJobCompletionKind workerDecode(BackgroundJobWork rawWork, BackgroundJobCancellation cancel) { return ImageTileStreamer.decodeWork((ImageTileWork)rawWork, cancel); }
+
+	/// Runs a scheduler slot or a standalone background job.
+	///
+	/// @returns completion status
+	class BackgroundJobCompletionKind decodeWork(ImageTileWork job, BackgroundJobCancellation? cancel) {
+		if (cancel != null && cancel.requested()) { return BACKGROUND_JOB_CANCELLED; }
 		try {
 			if (job.lane == 0) {
 				Image img = job.source.decodeItem(job.itemIndex, job.targetSize);
 				if (img.isEmpty()) { return BACKGROUND_JOB_FAILED; }
-				job.decoded = img;
+				job.decoded = ImagePreviewCache.fitPreview(img, job.pageEdge);
 				if (img.height > 0) { job.decodedAspect = (float)img.width / (float)img.height; }
+				if (job.makeTile) {
+					var tile = job.tileBuffer;
+					var micro = job.microBuffer;
+					if (tile != null && micro != null && img.resizeInto(tile) && tile.resizeInto(micro)) { job.decodedMicro = micro; }
+				}
 			} else {
 				int decodeEdge = job.targetSize < 64 ? 64 : job.targetSize;
 				Image raw = job.source.decodeItem(job.itemIndex, decodeEdge);
 				if (raw.isEmpty()) { return BACKGROUND_JOB_FAILED; }
 				if (raw.height > 0) { job.decodedAspect = (float)raw.width / (float)raw.height; }
-				/* Full-cell bilinear packing avoids atlas padding artifacts and gives max sharpness. */
-				job.decoded = raw.scaled(job.targetSize, job.targetSize);
+				var tile = job.lane == 3 ? job.microBuffer : job.tileBuffer;
+				if (tile == null) { tile = Image(job.targetSize, job.targetSize); }
+				if (!raw.resizeInto(tile)) { return BACKGROUND_JOB_FAILED; }
+				job.decoded = tile;
 				if ((job.lane == 1 || job.lane == 2) && job.microSize > 0 && job.microSize < job.targetSize) {
-					job.decodedMicro = raw.scaled(job.microSize, job.microSize);
+					var micro = job.microBuffer;
+					if (micro == null) { micro = Image(job.microSize, job.microSize); }
+					if (!tile.resizeInto(micro)) { return BACKGROUND_JOB_FAILED; }
+					job.decodedMicro = micro;
 				}
 			}
-			if (cancel.requested()) {
+			if (cancel != null && cancel.requested()) {
 				job.decoded = null;
 				job.decodedMicro = null;
 				return BACKGROUND_JOB_CANCELLED;
@@ -783,6 +983,11 @@ class ImageTileStreamer {
 	/// @param itemIndex the source index that changed
 	/// @param includePreview whether the full-size preview also changed
 	public void supersedeItem(int itemIndex, bool includePreview) {
+		for work in self._handler.jobs {
+			if (work.itemIndex != itemIndex) { continue; }
+			work.publishTile = false;
+			if (work.task >= 0 && (includePreview || work.lane != 0)) { self._scheduler.cancelTask(work.task); }
+		}
 		self._inFlightKeys.remove(ImageTileStreamer.requestKey(itemIndex, 1));
 		self._inFlightKeys.remove(ImageTileStreamer.requestKey(itemIndex, 3));
 		if (includePreview) {
@@ -792,61 +997,185 @@ class ImageTileStreamer {
 		self.dropReady(self._readyTileUploads, itemIndex);
 	}
 
-	private void dropReady(Vector<ImageTileWork> ready, int itemIndex) {
+	/// Retires only one preview request and its unpublished derivatives.
+	/// Call on the owner before publishing an edited preview. Existing
+	/// thumbnails, pins and independent tile requests stay valid.
+	///
+	/// @param itemIndex source index of the preview to replace
+	public void supersedePreview(int itemIndex) {
+		if (self._closed || itemIndex < 0) { return; }
+		long long key = ImageTileStreamer.requestKey(itemIndex, 0);
+		if (self._queuedKeys.has(key)) {
+			for (int i = self._lane0.length - 1; i >= 0; i--) {
+				var req = self._lane0[i];
+				if (req.itemIndex != itemIndex) { continue; }
+				self._lane0.remove(i);
+				self._spareRequests.push(req);
+				self._queuedKeys.remove(key);
+				self.totalDroppedStale++;
+				break;
+			}
+		}
+		for work in self._handler.jobs {
+			if (work.itemIndex == itemIndex && work.lane == 0 && work.task >= 0) { self.retireWork(work); }
+		}
+		self.dropReady(self._readyPreviewUploads, itemIndex);
+		self.dropReady(self._readyTileUploads, itemIndex, true);
+	}
+
+	private void dropReady(Vector<ImageTileWork> ready, int itemIndex, bool derivedOnly = false) {
 		for (int i = ready.length - 1; i >= 0; i--) {
-			if (ready.get(i).itemIndex != itemIndex) { continue; }
+			if (ready.get(i).itemIndex != itemIndex || (derivedOnly && !ready.get(i).makeTile)) { continue; }
+			self.releaseWork(ready.get(i));
 			ready.remove(i);
 			self.totalDroppedStale++;
 		}
 	}
 
+	private void clearViewportQueue() {
+		for req in self._lane1 {
+			self._queuedKeys.remove(ImageTileStreamer.requestKey(req.itemIndex, 1));
+			self._spareRequests.push(req);
+		}
+		for req in self._lane2 {
+			self._queuedKeys.remove(ImageTileStreamer.requestKey(req.itemIndex, 2));
+			self._spareRequests.push(req);
+		}
+		self._lane1.clear();
+		self._lane2.clear();
+	}
+
+	private void retireWork(ImageTileWork work) {
+		long long key = ImageTileStreamer.requestKey(work.itemIndex, work.lane);
+		if (self._inFlightKeys.getOrDefault(key, 0LL) == work.ticket) { self._inFlightKeys.remove(key); }
+		if (work.task >= 0) { self._scheduler.cancelTask(work.task); }
+	}
+
 	/// Retires obsolete viewport requests and starts a new scroll generation.
 	public void beginViewportJump(int newCenterIndex) {
-		unsigned long long prevGen = self._scrollGeneration;
+		if (self._closed) { return; }
 		self._scrollGeneration++;
 		self._viewportCenterIndex = newCenterIndex;
-		for (int i = 0; i < self._lane1.length; i++) {
-			long long k = ImageTileStreamer.requestKey(self._lane1.get(i).itemIndex, 1);
-			if (self._queuedKeys.has(k)) { self._queuedKeys.remove(k); }
+		self._positions = null;
+		self._first = -1;
+		self._end = -1;
+		self.clearViewportQueue();
+		for work in self._handler.jobs {
+			if (work.itemIndex >= 0 && (work.lane == 1 || work.lane == 2)) { self.retireWork(work); }
 		}
-		for (int i = 0; i < self._lane2.length; i++) {
-			long long k = ImageTileStreamer.requestKey(self._lane2.get(i).itemIndex, 2);
-			if (self._queuedKeys.has(k)) { self._queuedKeys.remove(k); }
-		}
-		self._lane1 = [];
-		self._lane2 = [];
-		self._executor.cancelGeneration(BackgroundJobGeneration(prevGen));
 		self.totalCancelledGenerations++;
+	}
+
+	/// Updates the visible interval in display order. Retain work in the
+	/// overlap, drop stale requests and refill nearest to the leading edge.
+	///
+	/// @param order visible position to source index
+	/// @param positions inverse map for the same order
+	/// @param first first visible position
+	/// @param end position after the last visible item
+	/// @param velocity scroll speed in viewports per second
+	public void requestWindow(Vector<int> order, Map<int, int> positions, int first, int end, double velocity) {
+		if (self._closed || first < 0 || end <= first || end > order.length) { return; }
+		self._positions = positions;
+		int direction = velocity < -0.01 ? -1 : (velocity > 0.01 ? 1 : self._direction);
+		int visible = end - first;
+		int span = visible > self._maxInFlight ? self._maxInFlight : visible;
+		int ahead = Math.absDouble(velocity) > 2.0 ? span * 2 : span;
+		int behind = (span + 1) / 2;
+		int low = first - (direction < 0 ? ahead : behind);
+		int high = end + (direction < 0 ? behind : ahead);
+		if (low < 0) { low = 0; }
+		if (high > order.length) { high = order.length; }
+		if (first != self._first || end != self._end || direction != self._direction || ahead != self._ahead) {
+			self._first = first;
+			self._end = end;
+			self._direction = direction;
+			self._ahead = ahead;
+			self._scrollGeneration++;
+			self._viewportCenterIndex = order.get(first + visible / 2);
+			self.clearViewportQueue();
+			for work in self._handler.jobs {
+				if (work.itemIndex < 0 || (work.lane != 1 && work.lane != 2)) { continue; }
+				int pos = positions.getOrDefault(work.itemIndex, -1);
+				if (pos < low || pos >= high) { self.retireWork(work); continue; }
+				if (work.generation != self._scrollGeneration - 1ULL) { continue; }
+				work.generation = self._scrollGeneration;
+				if (work.task < 0) { continue; }
+				bool shown = pos >= first && pos < end;
+				bool leading = (pos < first) == (direction < 0);
+				int distance = shown ? (direction < 0 ? pos - first : end - 1 - pos) : (pos < first ? first - 1 - pos : pos - end);
+				self._scheduler.reprioritize(work.task, shown ? TASK_VISIBLE : TASK_PREFETCH, (!shown && !leading ? 1000000.0 : 0.0) + (double)distance);
+			}
+		}
+		/* Queue overflow is held as a stack. Push distant items first. */
+		for (int step = 0; step < visible; step++) { self.requestThumbnail(order.get(direction < 0 ? end - 1 - step : first + step), true); }
+		for (int pass = 0; pass < 2; pass++) {
+			bool above = (pass == 1) == (direction < 0);
+			int count = above ? first - low : high - end;
+			for (int step = count - 1; step >= 0; step--) { self.requestThumbnail(order.get(above ? first - 1 - step : end + step), false); }
+		}
+	}
+
+	private void queuePreview(int itemIndex, int maxEdge, long long key) {
+		/* Keep the active request and the newest speculative requests.
+		 * A long hover sweep must not grow the request table. */
+		if (self._previewCache.pageEdge > 0 && self._lane0.length == self._maxInFlight + 4) {
+			int drop = self._lane0[0].itemIndex == self._previewCache.activeItem() ? 1 : 0;
+			var oldest = self._lane0[drop];
+			self._lane0.remove(drop);
+			self._queuedKeys.remove(ImageTileStreamer.requestKey(oldest.itemIndex, 0));
+			self._spareRequests.push(oldest);
+			self.totalDroppedStale++;
+		}
+		self._queuedKeys.put(key, true);
+		self._lane0.push(self.newRequest(itemIndex, 0, maxEdge, 1ULL));
+	}
+
+	private void prioritizePreview(int itemIndex) {
+		for (int i = self._lane0.length - 1; i >= 0; i--) {
+			if (self._lane0[i].itemIndex == itemIndex) {
+				if (i == self._lane0.length - 1) { return; }
+				var active = self._lane0[i];
+				self._lane0.remove(i);
+				self._lane0.push(active);
+				return;
+			}
+		}
 	}
 
 	/// Queues a preview decode for the selected item and maximum edge length.
 	public void requestPreview(int itemIndex, int maxEdge = 2048) {
-		if (itemIndex < 0 || itemIndex >= self._source.itemCount()) { return; }
+		if (self._closed || itemIndex < 0 || itemIndex >= self._source.itemCount()) { return; }
 		if (self._previewCache.has(itemIndex)) { return; }
 		long long key = ImageTileStreamer.requestKey(itemIndex, 0);
 		if (self._inFlightKeys.has(key) || self._queuedKeys.has(key)) { return; }
-		self._queuedKeys.put(key, true);
-		self._lane0.push(ImageTileRequest(itemIndex, 0, maxEdge, 1ULL));
+		self.queuePreview(itemIndex, maxEdge, key);
 	}
 
 	/// Prioritizes the preview for the active viewer item.
 	public void requestActivePreview(int itemIndex, int maxEdge = 2048) {
-		if (itemIndex < 0 || itemIndex >= self._source.itemCount()) { return; }
+		if (self._closed || itemIndex < 0 || itemIndex >= self._source.itemCount()) { return; }
+		if (itemIndex != self._priorityOwner) {
+			self._priorityOwner = itemIndex;
+			for work in self._handler.jobs {
+				if (work.lane != 0 || work.task < 0) { continue; }
+				bool active = work.itemIndex == itemIndex;
+				self._scheduler.reprioritize(work.task, active ? TASK_INTERACTIVE : TASK_NEAR, active ? 0.0 : (double)work.ticket);
+			}
+		}
 		if (self._previewCache.has(itemIndex)) { return; }
 		long long key = ImageTileStreamer.requestKey(itemIndex, 0);
 		if (self._inFlightKeys.has(key)) { return; }
 		if (self._queuedKeys.has(key)) {
-			if (self._lane0.length > 0 && self._lane0.get(self._lane0.length - 1).itemIndex == itemIndex) {
-				return;
-			}
+			self.prioritizePreview(itemIndex);
+			return;
 		}
-		self._queuedKeys.put(key, true);
-		self._lane0.push(ImageTileRequest(itemIndex, 0, maxEdge, 1ULL));
+		self.queuePreview(itemIndex, maxEdge, key);
 	}
 
 	/// Queues a thumbnail decode for a grid item.
 	public void requestThumbnail(int itemIndex, bool isVisible) {
-		if (itemIndex < 0 || itemIndex >= self._source.itemCount()) { return; }
+		if (self._closed || itemIndex < 0 || itemIndex >= self._source.itemCount()) { return; }
 		if (self._thumbnailAtlas.lookupSlot(itemIndex) >= 0) {
 			self._thumbnailAtlas.touch(itemIndex);
 			return;
@@ -855,19 +1184,19 @@ class ImageTileStreamer {
 		long long key = ImageTileStreamer.requestKey(itemIndex, lane);
 		if (self._inFlightKeys.has(key) || self._queuedKeys.has(key)) { return; }
 		self._queuedKeys.put(key, true);
-		var req = ImageTileRequest(itemIndex, lane, self._thumbnailAtlas.cellSize, self._scrollGeneration);
+		var req = self.newRequest(itemIndex, lane, self._thumbnailAtlas.cellSize, self._scrollGeneration);
 		if (isVisible) { self._lane1.push(req); }
 		else { self._lane2.push(req); }
 	}
 
 	/// Queues the lowest-resolution tile for a grid item.
 	public void requestMicro(int itemIndex) {
-		if (itemIndex < 0 || itemIndex >= self._source.itemCount()) { return; }
+		if (self._closed || itemIndex < 0 || itemIndex >= self._source.itemCount()) { return; }
 		if (self._microAtlas.hasSlot(itemIndex)) { return; }
 		long long key = ImageTileStreamer.requestKey(itemIndex, 3);
 		if (self._inFlightKeys.has(key) || self._queuedKeys.has(key)) { return; }
 		self._queuedKeys.put(key, true);
-		self._lane3.push(ImageTileRequest(itemIndex, 3, self._microAtlas.cellSize, 1ULL));
+		self._lane3.push(self.newRequest(itemIndex, 3, self._microAtlas.cellSize, 1ULL));
 	}
 
 	private void pushBackRequest(ImageTileRequest req) {
@@ -897,15 +1226,46 @@ class ImageTileStreamer {
 		if ((req.lane == 1 || req.lane == 2) && self._thumbnailAtlas.lookupSlot(req.itemIndex) >= 0) { return 0; }
 		if (self._inFlightKeys.has(key)) { return 0; }
 
-		var work = ImageTileWork(self._source, req.itemIndex, req.lane, req.targetSize, self._microAtlas.cellSize, req.generation);
+		if (req.lane == 3 && (self._microAtlas.hasSlot(req.itemIndex) || self._inFlightKeys.has(ImageTileStreamer.requestKey(req.itemIndex, 1)))) { return 0; }
+		if (self._available == 0) { self.pushBackRequest(req); return -1; }
+		int slot = self._free[self._available - 1];
+		var work = self._handler.jobs[slot];
+		work.itemIndex = req.itemIndex;
+		work.lane = req.lane;
+		work.targetSize = req.targetSize;
+		work.pageEdge = req.lane == 0 ? self._previewCache.pageEdge : 0;
+		if (work.pageEdge > 0 && (work.targetSize <= 0 || work.targetSize > work.pageEdge)) { work.targetSize = work.pageEdge; }
+		work.generation = req.generation;
+		work.succeeded = false;
+		work.decodedAspect = 0.0f;
+		long long tileKey = ImageTileStreamer.requestKey(req.itemIndex, 1);
+		work.makeTile = req.lane == 0 && self._thumbnailAtlas.lookupSlot(req.itemIndex) < 0 && !self._queuedKeys.has(tileKey) && !self._inFlightKeys.has(tileKey);
+		work.publishTile = work.makeTile;
 		work.ticket = self._nextTicket++;
-		var sub = self._executor.submit(BackgroundJobGeneration(req.generation), work, ImageTileStreamer.workerDecode);
-		if (sub.kind == BACKGROUND_JOB_SUBMITTED) {
+		TaskPriority priority = req.lane == 1 ? TASK_VISIBLE : (req.lane == 2 ? TASK_PREFETCH : TASK_IDLE);
+		if (req.lane == 0) { priority = req.itemIndex == self._previewCache.activeItem() ? TASK_INTERACTIVE : TASK_NEAR; }
+		double score = (double)work.ticket;
+		var positions = self._positions;
+		if (positions != null && (req.lane == 1 || req.lane == 2)) {
+			int pos = positions.getOrDefault(req.itemIndex, -1);
+			if (pos >= self._first && pos < self._end) {
+				score = (double)(self._direction < 0 ? pos - self._first : self._end - 1 - pos);
+			} else if (pos >= 0) {
+				bool above = pos < self._first;
+				bool leading = above == (self._direction < 0);
+				score = (leading ? 0.0 : 1000000.0) + (double)(above ? self._first - 1 - pos : pos - self._end);
+			}
+		}
+		work.task = self._scheduler.submit(self._client, priority, score, (long long)req.itemIndex, slot);
+		if (work.task >= 0) {
+			self._available--;
+			if (req.lane == 0) { self._previewReservations++; }
 			self._inFlightKeys.put(key, work.ticket);
 			self._inFlight++;
 			self.totalSubmitted++;
 			return 1;
 		}
+		work.itemIndex = -1;
 		self.pushBackRequest(req);
 		return -1;
 	}
@@ -913,21 +1273,72 @@ class ImageTileStreamer {
 	/// Dispatches eligible pending requests to available workers.
 	public int pumpDispatch() {
 		int launched = 0;
+		if (self._closed) { return 0; }
 		int previewCap = self._maxInFlight + 4;
-		while (self._lane0.length > 0 && self._inFlight < previewCap) {
+		int active = self._previewCache.activeItem();
+		if (self._previewCache.pageEdge > 0 && active >= 0 && self._queuedKeys.has(ImageTileStreamer.requestKey(active, 0))) {
+			self.prioritizePreview(active);
+			/* A page turn can turn the last active decode into speculative
+			 * work. Reclaim its oldest deferred result for the new photo. */
+			if (self._previewReservations == self._previewLimit && self._readyPreviewUploads.length > 0) {
+				var stale = self._readyPreviewUploads[0];
+				self._readyPreviewUploads.remove(0);
+				self.releaseWork(stale);
+				self.totalDroppedStale++;
+			}
+		}
+		while (self._lane0.length > 0 && self._inFlight < previewCap && self._available > 0 && self._previewReservations < self._previewLimit) {
 			ImageTileRequest req = self._lane0.pop();
+			if ((self._available == 1 || self._previewReservations == self._previewLimit - 1) && req.itemIndex != active) {
+				self._lane0.push(req);
+				break;
+			}
 			int res = self.trySubmitRequest(req);
 			if (res < 0) { break; }
+			self._spareRequests.push(req);
 			launched += res;
 		}
-		while (self._inFlight < self._maxInFlight) {
+		while (self._inFlight < self._maxInFlight && self._available > 4) {
 			ImageTileRequest? next = self.popBackgroundRequest();
 			if (next == null) { break; }
 			int res = self.trySubmitRequest(next);
 			if (res < 0) { break; }
+			self._spareRequests.push(next);
 			launched += res;
 		}
+		if (self._inFlight > 0) { self._scheduler.pump(); }
 		return launched;
+	}
+
+	private bool uploadPreview(ImageTileWork work) {
+		bool retained = false;
+		try {
+			var image = work.decoded;
+			if (image == null) { return false; }
+			/* An edit may arrive while a completed preview waits to upload. */
+			if (self._previewCache.has(work.itemIndex)) {
+				self.totalDroppedStale++;
+				return false;
+			}
+			self._previewCache.uploadImage(work.itemIndex, image);
+			self.totalUploaded++;
+			/* Reuse this job slot for the smaller uploads without holding
+			 * the full preview raster or bypassing the frame budget. */
+			long long tileKey = ImageTileStreamer.requestKey(work.itemIndex, 1);
+			if (work.publishTile && work.decodedMicro != null && self._thumbnailAtlas.lookupSlot(work.itemIndex) < 0 && !self._inFlightKeys.has(tileKey)) {
+				self._inFlightKeys.remove(ImageTileStreamer.requestKey(work.itemIndex, 0));
+				self._previewReservations--;
+				work.lane = 2;
+				work.generation = self._scrollGeneration;
+				work.decoded = work.tileBuffer;
+				self._inFlightKeys.put(tileKey, work.ticket);
+				self._readyTileUploads.push(work);
+				retained = true;
+			}
+			return true;
+		} finally {
+			if (!retained) { self.releaseWork(work); }
+		}
 	}
 
 	/// Processes decoded tiles on the render thread within the supplied time budget.
@@ -936,25 +1347,27 @@ class ImageTileStreamer {
 	/// @param allowHoverPreviews whether previews requested by hover are eligible for upload
 	public int drainUploads(float budgetMs = 1.5f, bool allowHoverPreviews = true) {
 		self.aspectRatiosUpdated = false;
-		if (self._inFlight == 0 && self.pendingUploadCount() == 0) { return 0; }
+		if (self._closed || (self._inFlight == 0 && self.pendingUploadCount() == 0)) { return 0; }
 		var frameClock = self._uploadTimer;
 		frameClock.start();
 		int totalItems = self._source.itemCount();
 
+		if (self._inFlight > 0) { self._scheduler.pump(); }
 		while (self._inFlight > 0) {
-			var polled = self._executor.poll();
-			var comp = polled.completion;
-			if (polled.kind != BACKGROUND_JOB_POLL_READY || comp == null) { break; }
+			TaskCompletion comp = self._scheduler.poll(self._client);
+			if (comp.task < 0) { break; }
 			self._inFlight--;
-			ImageTileWork done = (ImageTileWork)comp.work();
+			var done = self._handler.jobs[comp.argument];
+			done.task = -1;
 			long long key = ImageTileStreamer.requestKey(done.itemIndex, done.lane);
-			if (self._inFlightKeys.getOrDefault(key, 0LL) != done.ticket) {
+			if (self._inFlightKeys.getOrDefault(key, 0LL) != done.ticket || (done.lane == 0 && self._previewCache.has(done.itemIndex))) {
 				self.totalDroppedStale++;
+				self.releaseWork(done);
 				continue;
 			}
-			self._inFlightKeys.remove(key);
-			if (comp.kind != BACKGROUND_JOB_COMPLETED || !done.succeeded || done.decoded == null) {
-				if (comp.kind == BACKGROUND_JOB_CANCELLED) { self.totalDroppedStale++; }
+			if (!comp.ran || comp.result != (int)BACKGROUND_JOB_COMPLETED || !done.succeeded || done.decoded == null) {
+				if (!comp.ran) { self.totalDroppedStale++; }
+				self.releaseWork(done);
 				continue;
 			}
 			/* Only the preview and thumbnail lanes decode at the photo's shape;
@@ -968,6 +1381,7 @@ class ImageTileStreamer {
 			}
 			if ((done.lane == 1 || done.lane == 2) && done.generation != self._scrollGeneration) {
 				self.totalDroppedStale++;
+				self.releaseWork(done);
 				continue;
 			}
 			if (done.lane == 0) {
@@ -985,12 +1399,7 @@ class ImageTileStreamer {
 				var cand = self._readyPreviewUploads.get(i);
 				if (cand.itemIndex == activeIdx) {
 					self._readyPreviewUploads.remove(i);
-					Image? activeImg = cand.decoded;
-					if (activeImg != null) {
-						self._previewCache.uploadImage(cand.itemIndex, activeImg);
-						uploaded++;
-						self.totalUploaded++;
-					}
+					if (self.uploadPreview(cand)) { uploaded++; }
 					break;
 				}
 			}
@@ -998,12 +1407,7 @@ class ImageTileStreamer {
 		if (allowHoverPreviews) {
 			while (self._readyPreviewUploads.length > 0) {
 				if (uploaded > 0 && frameClock.elapsedMillis() >= budgetMs) { break; }
-				ImageTileWork item = self._readyPreviewUploads.pop();
-				Image? decodedOpt = item.decoded;
-				if (decodedOpt == null) { continue; }
-				self._previewCache.uploadImage(item.itemIndex, decodedOpt);
-				uploaded++;
-				self.totalUploaded++;
+				if (self.uploadPreview(self._readyPreviewUploads.pop())) { uploaded++; }
 			}
 		}
 
@@ -1011,31 +1415,35 @@ class ImageTileStreamer {
 		while (self._readyTileUploads.length > 0) {
 			if (uploaded > 0 && frameClock.elapsedMillis() >= budgetMs) { break; }
 			ImageTileWork item = self._readyTileUploads.pop();
-			if ((item.lane == 1 || item.lane == 2) && item.generation != self._scrollGeneration) {
-				self.totalDroppedStale++;
-				continue;
-			}
-			Image? decodedOpt = item.decoded;
-			if (decodedOpt == null) { continue; }
-			Image decodedImg = decodedOpt;
-			if (item.lane == 3) {
-				if (item.itemIndex >= 0 && item.itemIndex < self._microAtlas.totalSlots) {
-					self._microAtlas.uploadCell(item.itemIndex, decodedImg);
-				}
-			} else {
-				/* The host can install an edited tile after dispatch. */
-				if (self._thumbnailAtlas.lookupSlot(item.itemIndex) >= 0) {
+			try {
+				if ((item.lane == 1 || item.lane == 2) && item.generation != self._scrollGeneration) {
 					self.totalDroppedStale++;
 					continue;
 				}
-				self._thumbnailAtlas.uploadTile(item.itemIndex, decodedImg, self._viewportCenterIndex);
-				Image? microOpt = item.decodedMicro;
-				if (microOpt != null && item.itemIndex >= 0 && item.itemIndex < self._microAtlas.totalSlots) {
-					self._microAtlas.uploadCell(item.itemIndex, microOpt);
+				Image? decodedOpt = item.decoded;
+				if (decodedOpt == null) { continue; }
+				Image decodedImg = decodedOpt;
+				if (item.lane == 3) {
+					if (item.itemIndex >= 0 && item.itemIndex < self._microAtlas.totalSlots) {
+						self._microAtlas.uploadCell(item.itemIndex, decodedImg);
+					}
+				} else {
+					/* The host can install an edited tile after dispatch. */
+					if (self._thumbnailAtlas.lookupSlot(item.itemIndex) >= 0) {
+						self.totalDroppedStale++;
+						continue;
+					}
+					if (self._thumbnailAtlas.uploadTile(item.itemIndex, decodedImg, self._viewportCenterIndex) < 0) { continue; }
+					Image? microOpt = item.decodedMicro;
+					if (microOpt != null && item.itemIndex >= 0 && item.itemIndex < self._microAtlas.totalSlots) {
+						self._microAtlas.uploadCell(item.itemIndex, microOpt);
+					}
 				}
+				uploaded++;
+				self.totalUploaded++;
+			} finally {
+				self.releaseWork(item);
 			}
-			uploaded++;
-			self.totalUploaded++;
 		}
 		return uploaded;
 	}
@@ -1057,28 +1465,35 @@ class ImageTileStreamer {
 
 	/// Clears pending requests and resets the streamer's scheduling state.
 	public void resetQueues() {
+		if (self._closed) { return; }
 		self._scrollGeneration++;
-		self._lane0 = [];
-		self._lane1 = [];
-		self._lane2 = [];
-		self._lane3 = [];
-		self._queuedKeys = {};
-		self._readyPreviewUploads = [];
-		self._readyTileUploads = [];
-		self._executor.cancelGeneration(BackgroundJobGeneration(self._scrollGeneration - 1ULL));
+		self._first = -1;
+		self._end = -1;
+		self._positions = null;
+		self.clearViewportQueue();
+		while (self._lane0.length > 0) { self._spareRequests.push(self._lane0.pop()); }
+		while (self._lane3.length > 0) { self._spareRequests.push(self._lane3.pop()); }
+		self._queuedKeys.clear();
+		self._inFlightKeys.clear();
+		while (self._readyPreviewUploads.length > 0) { self.releaseWork(self._readyPreviewUploads.pop()); }
+		while (self._readyTileUploads.length > 0) { self.releaseWork(self._readyTileUploads.pop()); }
+		self._scheduler.cancel(self._client);
 	}
 
 	/// Stops tile work and releases the streamer's resources.
+	/// On join failure keep the streamer and its dependencies for retry.
 	public void close() {
-		self._lane0 = [];
-		self._lane1 = [];
-		self._lane2 = [];
-		self._lane3 = [];
-		self._queuedKeys = {};
-		self._inFlightKeys = {};
-		self._readyPreviewUploads = [];
-		self._readyTileUploads = [];
-		self._executor.close(BACKGROUND_JOBS_CANCEL_PENDING);
+		if (self._closed && !self._joinPending) { return; }
+		self.resetQueues();
+		self._closed = true;
+		self._joinPending = true;
+		self._scheduler.close();
+		self._joinPending = false;
+		self._handler.jobs.clear();
+		self._spareRequests.clear();
+		self._previewReservations = 0;
 		self._inFlight = 0;
 	}
+
+	public void __del__() { self.close(); }
 }

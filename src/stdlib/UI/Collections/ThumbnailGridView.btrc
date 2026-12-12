@@ -285,6 +285,7 @@ class ThumbnailGridView implements IWindowDisplayFrameHandler, IViewPointerHandl
 	private int _count = 0;
 	private Array<unsigned short>? _aspects = null;
 	private bool _closed = false;
+	private bool _retryClose = false;
 	private bool _linkActive = false;
 	private bool _uncapped = false;
 	private bool _dirty = true;
@@ -401,15 +402,22 @@ class ThumbnailGridView implements IWindowDisplayFrameHandler, IViewPointerHandl
 
 	/// Stops drawing, closes the grid and removes the accessibility
 	/// elements. The window's scope ends the registrations.
+	/// If a worker cannot join, retry close before dropping the view.
 	public void close() {
-		if (self._closed) { return; }
+		if (self._closed && !self._retryClose) { return; }
 		self._closed = true;
-		var bridge = self._bridge;
-		if (bridge != null) { bridge.close(); }
-		self._bridge = null;
-		var grid = self._grid;
-		if (grid != null) { grid.close(); }
-		self._grid = null;
+		self._retryClose = false;
+		try {
+			var bridge = self._bridge;
+			if (bridge != null) { bridge.close(); }
+			self._bridge = null;
+			var grid = self._grid;
+			if (grid != null) { grid.close(); }
+			self._grid = null;
+		} catch (string error) {
+			self._retryClose = true;
+			throw error;
+		}
 	}
 
 	/* ---- frames ---- */

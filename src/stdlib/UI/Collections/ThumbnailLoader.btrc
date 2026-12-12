@@ -45,7 +45,6 @@ class ThumbnailLoader implements ITaskHandler {
 	private Vector<GPUTileTarget> _targets = [];
 	private Vector<GPUTileScratch?> _scratch = [];
 	private int _stages;
-	private int _focusStage;
 	private Atomic<unsigned int>* _claims = null;
 	private int _claimCount = 0;
 	private Array<int> _claimBase;
@@ -59,10 +58,6 @@ class ThumbnailLoader implements ITaskHandler {
 	public Array<unsigned int> jobGeneration;
 	/// The packed extent written for each job and stage.
 	public Array<int> jobExtent;
-	/// The first item the grid still wants.
-	public Atomic<int> keepFirst;
-	/// One past the last item the grid still wants.
-	public Atomic<int> keepEnd;
 
 	/// A loader over `pools`, one per stage, coarsest first, the viewer's
 	/// stage last.
@@ -75,7 +70,6 @@ class ThumbnailLoader implements ITaskHandler {
 		self._source = source;
 		for pool in pools { self._pools.push(pool); }
 		self._stages = pools.length;
-		self._focusStage = pools.length - 1;
 		for (int worker = 0; worker < workers; worker++) {
 			self._tiles.push(ThumbnailTile());
 			self._scratch.push(null);
@@ -89,16 +83,29 @@ class ThumbnailLoader implements ITaskHandler {
 		}
 		self._claimBase[self._stages] = slots;
 		self._claimCount = slots;
-		self._claims = (Atomic<unsigned int>*)calloc((size_t)slots, sizeof(Atomic<unsigned int>));
+		/* A flag per job follows the slot claims. The owner can retire a
+		 * dispatched job without racing the worker over a pair of bounds. */
+		self._claims = (Atomic<unsigned int>*)calloc((size_t)slots + (size_t)jobs, sizeof(Atomic<unsigned int>));
 		if (self._claims == null) { throw f"ThumbnailLoader claims for {slots} slots are out of memory"; }
 		self.jobMask = Array(jobs);
 		self.jobSource = Array(jobs);
 		self.jobSlot = Array(jobs * self._stages);
 		self.jobGeneration = Array(jobs * self._stages);
 		self.jobExtent = Array(jobs * self._stages);
-		self.keepFirst.init(0);
-		self.keepEnd.init(0);
 	}
+
+	/// Publishes whether a job is still inside the current window. A retired
+	/// job stays retired until its completion has been collected.
+	///
+	/// @param job index in the fixed job table
+	/// @param wanted true before dispatch, false on retirement
+	@alloc(none)
+	public void setWanted(int job, bool wanted) { self._claims[self._claimCount + job].store(wanted ? 1u : 0u, MemoryOrder.RELEASE); }
+
+	/// @param job index in the fixed job table
+	/// @returns true while the worker may still stage a copy
+	@alloc(none)
+	public bool wanted(int job) { return self._claims[self._claimCount + job].load(MemoryOrder.ACQUIRE) != 0u; }
 
 	/// Host memory the workers hold for tiles they derive others from.
 	public long long scratchBytes {
@@ -134,14 +141,12 @@ class ThumbnailLoader implements ITaskHandler {
 	/// @param worker the worker
 	/// @returns a `ThumbnailJobResult`
 	public int runTask(long long subject, int argument, int worker) {
-		int item = (int)subject;
 		int job = argument;
 		int mask = self.jobMask[job];
 		int first = worker * self._stages;
 		/* A source that threw last time left its targets open. */
 		for (int stage = 0; stage < self._stages; stage++) { self._targets[first + stage].cancel(); }
-		bool forFocus = (mask & (1 << self._focusStage)) != 0;
-		if (!forFocus && (item < self.keepFirst.load(MemoryOrder.ACQUIRE) || item >= self.keepEnd.load(MemoryOrder.ACQUIRE))) { return (int)THUMBNAIL_JOB_DROPPED; }
+		if (!self.wanted(job)) { return (int)THUMBNAIL_JOB_DROPPED; }
 		int finest = self._stages - 1;
 		while (finest >= 0 && (mask & (1 << finest)) == 0) { finest--; }
 		if (finest < 0) { return (int)THUMBNAIL_JOB_DROPPED; }
@@ -160,6 +165,10 @@ class ThumbnailLoader implements ITaskHandler {
 			fine.cancel();
 			return (int)THUMBNAIL_JOB_EMPTY;
 		}
+		if (!self.wanted(job)) {
+			fine.cancel();
+			return (int)THUMBNAIL_JOB_DROPPED;
+		}
 		int fineExtent = tile.extent;
 		self.jobExtent[job * self._stages + finest] = fineExtent;
 		for (int stage = finest - 1; stage >= 0; stage--) {
@@ -169,6 +178,10 @@ class ThumbnailLoader implements ITaskHandler {
 			self.jobExtent[job * self._stages + stage] = target.writeScaled(fine, fineExtent);
 		}
 		fine.stageInRing(finePool, fineExtent);
+		if (!self.wanted(job)) {
+			for (int stage = 0; stage < self._stages; stage++) { self._targets[first + stage].cancel(); }
+			return (int)THUMBNAIL_JOB_DROPPED;
+		}
 		for (int stage = 0; stage < self._stages; stage++) {
 			if ((mask & (1 << stage)) == 0) { continue; }
 			int at = job * self._stages + stage;

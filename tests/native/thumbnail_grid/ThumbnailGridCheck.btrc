@@ -235,6 +235,26 @@ int deepLayout(GridArrangement arrangement) {
 
 int layers() {
 	int failures = 0;
+	failures += check(ImagePreviewCache.pageEdgeFor(0, 4096) == 0, "exact textures use no pages");
+	failures += check(ImagePreviewCache.pageEdgeFor(2048, 4096) == 2048, "a requested page is never enlarged");
+	failures += check(ImagePreviewCache.pageEdgeFor(2147483647, 4096) == 4096, "the device limit can be tighter than the budget");
+	failures += check(ImagePreviewCache.pageEdgeFor(2147483647, 0) == 5792, "the byte limit applies without a reported device limit");
+	var atlas = ImageAtlasAllocator(32, 16, 1);
+	int cell = atlas.acquire(30, 0);
+	unsigned int generation = atlas.generationAt(cell);
+	for (int item = 31; item < 34; item++) { atlas.acquire(item, 0); }
+	for (int item = 30; item < 34; item++) { atlas.setPinned(item, true); }
+	failures += check(atlas.acquire(90, 0) == -1 && atlas.usedCount == 4, "a full pinned atlas rejects replacement");
+	atlas.setPinned(30, false);
+	failures += check(atlas.acquire(90, 0) == cell && !atlas.owns(30, cell, generation), "an evicted generation is stale");
+	atlas.releaseItem(90);
+	failures += check(atlas.acquire(30, 0) == cell && !atlas.owns(30, cell, generation), "returning item cannot revive its old write");
+	atlas.clear();
+	for (int item = 0; item < 10000; item++) {
+		int slot = atlas.acquire(item, item);
+		if (slot < 0 || atlas.lookupSlot(item) != slot || atlas.usedCount > 4) { failures++; break; }
+		if (item % 3 == 0) { atlas.releaseItem(item); }
+	}
 	var ring = SlotPool(4, SLOT_PLACE_RING);
 	SlotLease a = ring.lease(10, 0);
 	SlotLease b = ring.lease(14, 0);
@@ -620,12 +640,372 @@ class GalleryPhotos implements IImageGridSource {
 	}
 }
 
+/* Hold all work pending. An ordinary one-row scroll must cancel what
+ * left the window and promote the old read-ahead to visible priority. */
+int movingWindow(GPUDevice device) {
+	int failures = 0;
+	var scheduler = TaskScheduler(1, 0, 64, 1);
+	scheduler.setClassLimit(TASK_VISIBLE, 0);
+	scheduler.setClassLimit(TASK_NEAR, 0);
+	scheduler.setClassLimit(TASK_PREFETCH, 0);
+	var options = ThumbnailGridOptions();
+	options.target = 64.0f;
+	options.tierCapacities.fill(16);
+	options.focusSize = 128;
+	options.focusCapacity = 1;
+	options.coarseOnlySpeed = 0.0;
+	options.prefetchViewports = 1.0;
+	options.crossfadeSeconds = 0.0;
+	var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, FlatColors(), options, scheduler);
+	grid.setCount(100000);
+	grid.placeViewport(72.0f, 68.0f, 0.0f, -1);
+	grid.driver.clock.setTime(0.0);
+	grid.update();
+	long long initial = grid.windowGeneration;
+	failures += check(grid.pendingCount >= 2 && scheduler.dispatched == 0LL, "visible and nearby work queued");
+	grid.driver.clock.setTime(1.0 / 120.0);
+	grid.placeViewport(72.0f, 68.0f, 68.0f, -1);
+	grid.update();
+	long long moved = grid.windowGeneration;
+	failures += check(moved > initial && grid.visibleFirst == 1, "single-row move updates the window");
+	grid.driver.clock.setTime(2.0 / 120.0);
+	grid.placeViewport(72.0f, 68.0f, 0.0f, -1);
+	grid.update();
+	failures += check(grid.windowGeneration > moved && scheduler.cancelled > 0LL, "reversal cancels requests outside the new band");
+	grid.driver.clock.setTime(3.0 / 120.0);
+	grid.placeViewport(72.0f, 68.0f, 68.0f, -1);
+	grid.update();
+	scheduler.setClassLimit(TASK_VISIBLE, 1);
+	for (int tick = 0; tick < 2000 && grid.residentStage(1) < 0; tick++) {
+		grid.driver.clock.setTime((double)(tick + 4) / 120.0);
+		grid.update();
+		if (grid.residentStage(1) < 0) { scheduler.waitForCompletion(1); }
+	}
+	failures += check(grid.residentStage(1) == 0 && grid.residentStage(2) < 0, "current item outranks paused prefetch");
+	grid.close();
+	failures += check(scheduler.freeTasks == 64, "pending prefetch retired without draining other clients");
+	scheduler.close();
+	return failures;
+}
+
+/* A single worker records its calls. The test reads them only after
+ * collecting the last completion. */
+class OrderedPhotos implements IImageGridSource {
+	public Atomic<bool> started;
+	public Atomic<bool> resume;
+	public Vector<int> called = [];
+
+	public OrderedPhotos() {
+		self.started.init(false);
+		self.resume.init(false);
+		self.called.reserve(16);
+	}
+
+	public int itemCount() { return 16; }
+
+	public float itemAspectRatio(int index) { return 2.0f; }
+
+	public bool itemHasKnownAspectRatio(int index) { return true; }
+
+	public bool itemDimmed(int index) { return false; }
+
+	public bool itemFlagged(int index) { return false; }
+
+	public void onAspectRatioResolved(int index, float aspectRatio) {}
+
+	public Image decodeItem(int index, int maxEdge) {
+		self.called.push(index);
+		if (index == 13) {
+			self.started.store(true, MemoryOrder.RELEASE);
+			for (int tick = 0; tick < 2000 && !self.resume.load(MemoryOrder.ACQUIRE); tick++) { Timer.sleepMillis(1); }
+		}
+		var image = Image(maxEdge, maxEdge / 2);
+		image.fill(RGBA(index * 10, 70, 40));
+		return image;
+	}
+}
+
+int streamOrder(GPUDevice device) {
+	int failures = 0;
+	var source = OrderedPhotos();
+	var micro = ImageMicroAtlas(device, 16, 64, 16);
+	var thumbs = ImageThumbnailAtlas(device, 1, 128, 64);
+	var previews = ImagePreviewCache(device, 2);
+	var stream = ImageTileStreamer(source, micro, thumbs, previews, 1, 4);
+	Vector<int> order = [10, 11, 12, 13, 14, 15];
+	Map<int, int> positions = {};
+	for (int i = 0; i < order.length; i++) { positions.put(order[i], i); }
+	AllocationProbe.arm();
+	stream.requestWindow(order, positions, 3, 4, 3.0);
+	AllocationProbe.disarm();
+	long calls = AllocationProbe.threadCalls();
+	failures += check(!AllocationProbe.available() || calls == 0L, f"directional window requests allocated {calls} times");
+	unsigned long long generation = stream.scrollGeneration();
+	failures += check(stream.pumpDispatch() == 4, "visible, two leading and one trailing queued");
+	for (int tick = 0; tick < 1000 && !source.started.load(MemoryOrder.ACQUIRE); tick++) { Timer.sleepMillis(1); }
+	failures += check(source.started.load(MemoryOrder.ACQUIRE), "visible runs first");
+	stream.requestWindow(order, positions, 2, 3, -3.0);
+	stream.requestMicro(12);
+	failures += check(stream.scrollGeneration() == generation + 1ULL, "reverse one position advances generation");
+	source.resume.store(true, MemoryOrder.RELEASE);
+	for (int tick = 0; tick < 2000 && stream.pendingCount() > 0; tick++) {
+		stream.pumpDispatch();
+		stream.drainUploads();
+		if (stream.pendingCount() > 0) { Timer.sleepMillis(1); }
+	}
+	failures += check(stream.pendingCount() == 0 && stream.totalDroppedStale == 2, "reversal drops stale queued work");
+	if (stream.pendingCount() == 0) {
+		failures += check(source.called.length == 4 && source.called[0] == 13 && source.called[1] == 12 && source.called[2] == 11 && source.called[3] == 10, "overlap retained and new neighbours nearest first");
+	}
+	failures += check(micro.hasSlot(12) && thumbs.lookupSlot(12) >= 0, "one source decode fills both atlas sizes");
+	previews.setActiveItem(4);
+	int submitted = stream.totalSubmitted;
+	stream.requestActivePreview(4, 128);
+	stream.requestActivePreview(4, 128);
+	for (int tick = 0; tick < 2000 && stream.pendingCount() > 0; tick++) {
+		stream.pumpDispatch();
+		stream.drainUploads();
+		if (stream.pendingCount() > 0) { Timer.sleepMillis(1); }
+	}
+	failures += check(stream.totalSubmitted == submitted + 1 && previews.has(4) && thumbs.lookupSlot(4) >= 0 && micro.hasSlot(4), "one preview decode supplies three tiers");
+	stream.requestPreview(3, 128);
+	stream.pumpDispatch();
+	for (int tick = 0; tick < 2000 && stream.outstanding() > 0; tick++) {
+		stream.drainUploads(1.0f, false);
+		if (stream.outstanding() > 0) { Timer.sleepMillis(1); }
+	}
+	failures += check(stream.pendingUploadCount() == 1 && !previews.has(3), "hover upload remains pending during interaction");
+	stream.resetQueues();
+	failures += check(stream.pendingCount() == 0 && !previews.has(3), "reset releases deferred preview without publishing");
+	stream.close();
+	stream.close();
+	stream.requestPreview(3, 128);
+	stream.requestWindow(order, positions, 2, 3, 1.0);
+	failures += check(stream.pendingCount() == 0 && stream.pumpDispatch() == 0, "closed streamer rejects new requests");
+	previews.close();
+	thumbs.close();
+	micro.close();
+	return failures;
+}
+
+bool collectPreviews(ImageTileStreamer stream) {
+	for (int tick = 0; tick < 2000 && stream.outstanding() > 0; tick++) {
+		stream.drainUploads(100.0f, false);
+		if (stream.outstanding() > 0) { Timer.sleepMillis(1); }
+	}
+	stream.drainUploads(100.0f, false);
+	return stream.outstanding() == 0;
+}
+
+int publishedPreviews(GPUDevice device) {
+	int failures = 0;
+	var source = OrderedPhotos();
+	var micro = ImageMicroAtlas(device, 16, 64, 16);
+	var thumbs = ImageThumbnailAtlas(device, 1, 128, 64);
+	var previews = ImagePreviewCache(device, 2, 64);
+	var stream = ImageTileStreamer(source, micro, thumbs, previews, 1, 4);
+	var edited = Image(17, 9);
+	edited.fill(RGBA(230, 31, 73));
+	previews.setActiveItem(1);
+	stream.requestPreview(2, 64);
+	failures += check(stream.pumpDispatch() == 1 && collectPreviews(stream) && stream.pendingUploadCount() == 1, "defer the original preview");
+	var changed = previews.uploadImage(2, edited);
+	stream.drainUploads(100.0f);
+	failures += check(previews.contentSize(2).width == 17 && changed.readbackImage().pixel(5, 3).red == 230, "a deferred preview cannot overwrite an edit");
+	failures += check(!micro.hasSlot(2) && thumbs.lookupSlot(2) < 0, "a replaced preview cannot publish its derived cells");
+
+	previews.evictItem(2);
+	stream.requestPreview(2, 64);
+	failures += check(stream.pumpDispatch() == 1 && collectPreviews(stream), "an evicted preview can be requested again");
+	stream.requestPreview(3, 64);
+	stream.requestPreview(4, 64);
+	stream.requestThumbnail(4, true);
+	stream.supersedePreview(4);
+	stream.supersedePreview(2);
+	failures += check(stream.pendingCount() == 2, "retire a queued and a deferred preview only");
+	previews.setActiveItem(3);
+	failures += check(stream.pumpDispatch() == 2 && collectPreviews(stream), "complete the other preview and the independent thumbnail");
+	stream.drainUploads(100.0f);
+	failures += check(previews.has(3) && !previews.has(4) && thumbs.lookupSlot(4) >= 0, "preview replacement preserves independent tiles");
+	int slot = thumbs.lookupSlot(3);
+	thumbs.setPinned(3, true);
+	stream.supersedePreview(3);
+	failures += check(slot >= 0 && thumbs.lookupSlot(3) == slot && micro.hasSlot(3), "resident edit cells survive preview retirement");
+
+	previews.setActiveItem(13);
+	stream.requestActivePreview(13, 64);
+	failures += check(stream.pumpDispatch() == 1, "submit a preview before editing");
+	for (int tick = 0; tick < 1000 && !source.started.load(MemoryOrder.ACQUIRE); tick++) { Timer.sleepMillis(1); }
+	failures += check(source.started.load(MemoryOrder.ACQUIRE), "the old preview is running");
+	stream.supersedePreview(13);
+	previews.uploadImage(13, edited);
+	previews.evictItem(13);
+	stream.requestActivePreview(13, 32);
+	failures += check(stream.pumpDispatch() == 1, "a new ticket can replace a running preview");
+	source.resume.store(true, MemoryOrder.RELEASE);
+	failures += check(collectPreviews(stream) && previews.contentSize(13).width == 32, "a late completion cannot retire the new preview");
+
+	stream.requestPreview(5, 64);
+	failures += check(stream.pumpDispatch() == 1 && collectPreviews(stream), "defer a preview with derived tiles");
+	stream.drainUploads(0.0f);
+	failures += check(previews.has(5) && stream.pendingUploadCount() == 1, "hold derived cells for the next frame");
+	stream.supersedePreview(5);
+	failures += check(stream.pendingCount() == 0 && !micro.hasSlot(5) && thumbs.lookupSlot(5) < 0, "drop only unpublished derivatives");
+	stream.close();
+	previews.close();
+	thumbs.close();
+	micro.close();
+	return failures;
+}
+
+int previewQueue(GPUDevice device) {
+	int failures = 0;
+	var source = OrderedPhotos();
+	source.resume.store(true, MemoryOrder.RELEASE);
+	var micro = ImageMicroAtlas(device, 16, 64, 16);
+	var thumbs = ImageThumbnailAtlas(device, 1, 128, 64);
+	var previews = ImagePreviewCache(device, 2, 64);
+	var stream = ImageTileStreamer(source, micro, thumbs, previews, 1, 4);
+	previews.setActiveItem(0);
+	stream.requestActivePreview(0, 128);
+	AllocationProbe.arm();
+	for (int item = 1; item < 16; item++) { stream.requestPreview(item, 128); }
+	AllocationProbe.disarm();
+	long calls = AllocationProbe.threadCalls();
+	failures += check(stream.pendingCount() == 8 && (!AllocationProbe.available() || calls == 0L), f"bounded hover queue allocated {calls} times");
+	failures += check(stream.pumpDispatch() == 1 && collectPreviews(stream), "prioritize the active item despite newer hover requests");
+	failures += check(previews.has(0) && previews.contentSize(0).width == 64 && previews.contentSize(0).height == 32, "worker requests the page edge");
+	failures += check(stream.pumpDispatch() == 1 && collectPreviews(stream), "one speculative preview can be deferred");
+	if (stream.outstanding() == 0) { failures += check(source.called.length == 2 && source.called[0] == 0 && source.called[1] == 15, "active first, then most recent hover"); }
+	failures += check(stream.pendingUploadCount() == 1 && stream.pumpDispatch() == 0, "the remaining CPU slot is reserved for the active photo");
+	previews.setActiveItem(1);
+	stream.requestActivePreview(1, 128);
+	failures += check(stream.pumpDispatch() == 1, "an evicted hover request can be promoted again");
+	previews.setActiveItem(2);
+	stream.requestActivePreview(2, 128);
+	failures += check(collectPreviews(stream) && stream.pendingUploadCount() == 2, "the previous active decode can finish while uploads are deferred");
+	failures += check(stream.pumpDispatch() == 1 && collectPreviews(stream) && previews.has(2), "the active photo can replace a full deferred queue");
+	failures += check(!previews.has(1) && stream.pendingUploadCount() == 1, "older work never replaces the active photo");
+	stream.resetQueues();
+	failures += check(stream.pendingCount() == 0, "reset releases deferred jobs and requests");
+	stream.requestPreview(3, 64);
+	failures += check(stream.pumpDispatch() == 1 && collectPreviews(stream), "released preview reservations are reusable");
+	stream.close();
+	previews.close();
+	thumbs.close();
+	micro.close();
+	return failures;
+}
+
+int checkPreviewBudget(ImagePreviewCache cache, int requested, int capacity, int limit) {
+	int edge = requested < 5792 ? requested : 5792;
+	if (limit > 0 && limit < edge) { edge = limit; }
+	int pages = (int)(268435456LL / ((long long)edge * edge * 4LL));
+	int expected = pages < capacity ? pages : capacity;
+	return check(cache.pageEdge == edge && cache.capacity == expected, f"preview edge {cache.pageEdge} and capacity {cache.capacity} for device limit {limit}");
+}
+
+int mixedPreviews(GPUDevice device, ImageGrid grid, GPUTexture2D target, IImageGridSource source, ImageMicroAtlas micro, ImageThumbnailAtlas thumbs) {
+	int failures = 0;
+	var standard = ImagePreviewCache(device, 32, 2048);
+	var large = ImagePreviewCache(device, 16, 4096);
+	var huge = ImagePreviewCache(device, 16, 2147483647);
+	int limit = device.maxTextureDimension2D();
+	failures += checkPreviewBudget(standard, 2048, 32, limit);
+	failures += checkPreviewBudget(large, 4096, 16, limit);
+	failures += checkPreviewBudget(huge, 2147483647, 16, limit);
+	failures += check(standard.allocatedBytes() + large.allocatedBytes() + huge.allocatedBytes() == 0LL, "unused pages cost no texture bytes");
+	failures += check((long long)huge.pageEdge * huge.pageEdge * 8LL <= 268435456LL, "two pages fit even with a very large requested edge");
+	standard.close();
+	large.close();
+	huge.close();
+	var exact = ImagePreviewCache(device, 2);
+	var pages = ImagePreviewCache(device, 2, 64);
+	var red = Image(64, 64);
+	red.fill(RGBA(255, 0, 0));
+	pages.setActiveItem(4);
+	var pinned = pages.uploadImage(4, red);
+	var spare = pages.uploadImage(5, red);
+	var dot = Image(1, 1);
+	dot.fill(RGBA(0, 255, 0));
+	var tall = Image(9, 25);
+	tall.fill(RGBA(25, 90, 220));
+	for (int y = 0; y < 25; y++) { tall.setRGBA(8, y, 240, y * 10, 30); }
+	var wide = Image(127, 33);
+	wide.fill(RGBA(15, 35, 190));
+	for (int x = 0; x < wide.width; x++) { wide.setRGBA(x, 32, x, 220, 70); }
+	var reduced = Image(64, 17);
+	failures += check(wide.resizeInto(reduced), "reference preview reduction");
+	for (int i = 0; i < 6; i++) {
+		int item = 6 + i;
+		var input = i % 3 == 0 ? dot : (i % 3 == 1 ? tall : wide);
+		var expected = i % 3 == 2 ? reduced : input;
+		var page = pages.uploadImage(item, input);
+		var size = pages.contentSize(item);
+		failures += check(page == spare && pages.getTexture(4) == pinned && !pages.has(item - 1), "mixed-size replacement reuses a page and protects the active item");
+		failures += check(size.width == expected.width && size.height == expected.height && pages.allocatedBytes() == 32768LL, "charge both full pages regardless of image size");
+		exact.uploadImage(item, expected);
+		grid.renderPreviewOffscreen(target, source, item, micro, thumbs, exact);
+		var reference = target.readbackImage();
+		grid.renderPreviewOffscreen(target, source, item, micro, thumbs, pages);
+		failures += check(reference.diff(target.readbackImage(), 1).matches(), "paged aspect and filtered edge pixels match an exact texture");
+	}
+	AllocationProbe.arm();
+	var texture = pages.getTexture(11);
+	var extent = pages.contentSize(11);
+	var ready = ImagePreviewCache.fitPreview(reduced, pages.pageEdge);
+	AllocationProbe.disarm();
+	long allocations = AllocationProbe.threadCalls();
+	failures += check(ready == reduced && texture == spare && extent.width == 64 && extent.height == 17 && (!AllocationProbe.available() || allocations == 0L), f"paged lookup and fit check allocated {allocations} times");
+	pages.evictItem(11);
+	failures += check(!pages.has(11) && pages.contentSize(11).width == 0 && pages.allocatedBytes() == 32768LL, "eviction forgets the image but still accounts for its page");
+	failures += check(pages.uploadImage(5, dot) == spare, "an evicted page is reusable");
+	pages.clear();
+	failures += check(!spare.isOpen() && !pinned.isOpen() && pages.allocatedBytes() == 0LL, "clearing closes all pages");
+	exact.close();
+	pages.close();
+	return failures;
+}
+
 int editedThumbnails(GPUDevice device) {
 	int failures = 0;
 	var source = GalleryPhotos();
 	var micro = ImageMicroAtlas(device, 16, 64, 16);
 	var thumbs = ImageThumbnailAtlas(device, 1, 128, 64);
 	var previews = ImagePreviewCache(device, 2);
+	var swatch = Image(8, 4);
+	swatch.fill(RGBA(20, 40, 110));
+	previews.setActiveItem(4);
+	var current = previews.uploadImage(4, swatch);
+	var neighbour = previews.uploadImage(5, swatch);
+	swatch.fill(RGBA(170, 60, 110));
+	var next = previews.uploadImage(6, swatch);
+	failures += check(next == neighbour && previews.getTexture(4) == current && !previews.has(5) && previews.length == 2, "reuse equal-size preview and preserve active pin");
+	failures += check(near(next.readbackImage().pixel(0, 0).red, 170) && near(current.readbackImage().pixel(0, 0).red, 20), "reused preview does not overwrite the active image");
+	previews.evictItem(6);
+	failures += check(!previews.has(6) && !next.isOpen() && previews.length == 1, "explicit preview release invalidates the slot");
+	previews.clear();
+	var grid = ImageGrid.createForFormat(device, GPU_FORMAT_BGRA8_UNORM, 64);
+	grid.layout = IMAGE_GRID_FIXED;
+	grid.targetTileSize = 64.0f;
+	grid.gap = 4.0f;
+	Vector<int> order = [4, 7];
+	grid.prepareVisibleGrid(source, order, thumbs, 144.0f, 72.0f, micro);
+	var first = grid.lastVisibleRects[0];
+	AllocationProbe.arm();
+	int count = grid.prepareVisibleGrid(source, order, thumbs, 144.0f, 72.0f, micro);
+	AllocationProbe.disarm();
+	long reused = AllocationProbe.threadCalls();
+	failures += check(count == 2 && grid.lastVisibleRects[0] == first && (!AllocationProbe.available() || reused == 0L), f"reused fallback rects allocated {reused} times");
+	var target = GPUTexture2D.create(device, 144, 72, GPU_FORMAT_BGRA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET + GPU_TEXTURE_USE_COPY_SOURCE);
+	var commands = GPUCommandBatch.begin(device);
+	count = grid.recordGridOffscreen(commands, target, source, order, micro, thumbs);
+	var tier = grid.recordPreviewOffscreen(commands, target, source, 4, micro, thumbs, previews);
+	commands.submitAndWait();
+	failures += check(count == 2 && tier == IMAGE_TILE_MICRO, "two offscreen passes share the caller's batch");
+	failures += mixedPreviews(device, grid, target, source, micro, thumbs);
+	target.close();
+	grid.close();
 	var streamer = ImageTileStreamer(source, micro, thumbs, previews, 2, 4);
 	streamer.requestThumbnail(7, true);
 	streamer.requestThumbnail(4, true);
@@ -828,7 +1208,11 @@ int main() {
 	int gpu = tiles(device);
 	gpu += frames(device);
 	gpu += residency(device);
+	gpu += movingWindow(device);
+	gpu += streamOrder(device);
 	gpu += editedThumbnails(device);
+	gpu += publishedPreviews(device);
+	gpu += previewQueue(device);
 	gpu += galleryContent(device);
 	gpu += assets(device);
 	print(gpu == 0 ? "PASS: ring uploads, grid pixels, whole-texture assets and an allocation-free update" : f"{gpu} GPU failures");

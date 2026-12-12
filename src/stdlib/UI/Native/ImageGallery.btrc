@@ -259,6 +259,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	private double _displayPeriodMs = 16.6667;
 	private double _lastPresentMs = -1000.0;
 	private double _lastRenderMs = -1000.0;
+	private float _lastGridOffset = 0.0f;
 	private bool _wheelScrollActive = false;
 	private float _wheelTargetY = 0.0f;
 	private double _dismissStartMs = -10000.0;
@@ -287,9 +288,12 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	private bool _suppressGridMagnifyUntilNewGesture = false;
 	private bool _userPinchedGrid = false;
 	private bool _closed = false;
+	private bool _retryResources = false;
 	private bool _inRenderFrame = false;
 	private bool _needsRender = true;
 	private bool _frameLoopStarted = false;
+	private Vector<IApplicationWork> _beforePresent = [];
+	private Vector<IApplicationWork> _presenting = [];
 
 	/// Attaches a gallery to the supplied window, GPU view and source. Streaming and capture verification can be configured independently.
 	public ImageGallery(IWindow window, IGPUView view, IImageGridSource source, ImageGridOptions? options = null, bool enableStreaming = true, bool verifyCapture = false) {
@@ -301,6 +305,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._options = options == null ? ImageGridOptions() : options;
 		self._enableStreaming = enableStreaming;
 		self._verifyCapture = verifyCapture;
+		self._beforePresent.reserve(4);
+		self._presenting.reserve(4);
 		self._pager = MediaPagerInteraction();
 		self._zoomGrid = ZoomGridInteraction(180.0, 56.0, 0.56, 1.18);
 		self._gridTouch = ContinuousTransformSolver(ImageGalleryGridTransformAdapter(self));
@@ -402,6 +408,17 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	/// Heavy GPU work (a full-resolution swap) waits until this is false so motion never stutters.
 	public bool isViewerInMotion() { return self.mode == GALLERY_MODE_VIEWER && self._pager.needsFrame(); }
 
+	/// Signed horizontal page displacement in physical pixels. Panning
+	/// inside a zoomed photo does not change this value.
+	///
+	/// @returns the current page offset, or zero outside the viewer
+	public double viewerPageOffset() { return self.mode == GALLERY_MODE_VIEWER ? self._pager.page : 0.0; }
+
+	/// Signed vertical dismissal displacement in physical pixels.
+	///
+	/// @returns the current pull offset, or zero outside the viewer
+	public double viewerPullOffset() { return self.mode == GALLERY_MODE_VIEWER ? self._pager.pull : 0.0; }
+
 	/// Reports whether the thumbnail grid is actively scrolling or settling from a scroll gesture.
 	///
 	/// @returns true while the grid is scrolling or within its post-scroll settle window
@@ -493,7 +510,10 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 				thumbs.setPinned(oldest, false);
 				grid.setThumbnailOverride(oldest, false);
 			}
-			thumbs.uploadTile(itemIndex, thumbnail, self.activeItemIndex);
+			if (thumbs.uploadTile(itemIndex, thumbnail, self.activeItemIndex) < 0) {
+				grid.setThumbnailOverride(itemIndex, false);
+				return;
+			}
 			thumbs.setPinned(itemIndex, limit > 0);
 			self._editedThumbnails.push(itemIndex);
 		}
@@ -514,10 +534,51 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	/// Marks the gallery for rendering on the next frame.
 	public void requestRedraw(double durationMs = 200.0) { self.markInteractive(durationMs); }
 
+	/// Runs UI work once a drawable is available, before the gallery draws
+	/// the grid or viewer. Repeated requests for the same object coalesce.
+	/// Work requested by a callback runs on a later frame. Closing the
+	/// gallery discards outstanding callbacks.
+	///
+	/// @param work a callback on the gallery's UI thread
+	/// @returns true when pending, false when closed or the callback is null
+	public bool requestBeforePresent(IApplicationWork work) {
+		if (self._closed || work == null) { return false; }
+		for pending in self._beforePresent {
+			if (pending == work) { return true; }
+		}
+		self._beforePresent.push(work);
+		self.wakeDisplayLink();
+		return true;
+	}
+
+	/* Swap the queues before delivery so a callback can request itself
+	 * for another frame without extending the current pass. */
+	private void runBeforePresent() {
+		var snapshot = self._beforePresent;
+		self._beforePresent = self._presenting;
+		self._presenting = snapshot;
+		int next = 0;
+		try {
+			while (!self._closed && next < snapshot.length) {
+				var work = snapshot.get(next);
+				next++;
+				work.run();
+			}
+		} finally {
+			while (!self._closed && next < snapshot.length) {
+				self.requestBeforePresent(snapshot.get(next));
+				next++;
+			}
+			snapshot.clear();
+		}
+	}
+
 	/// Replaces the visible source-index ordering used for layout and navigation.
 	public void setVisibleOrder(Vector<int> order) {
 		/* Keep pager navigation and inverse lookup on the same snapshot
 		 * even when the caller reuses its search results vector. */
+		var streamer = self._streamer;
+		if (streamer != null) { streamer.resetQueues(); }
 		self._visibleOrder = order.copy();
 		self.rebuildVisiblePosIndex();
 		self._scrubber.setItemCount(order.length);
@@ -753,7 +814,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		int microPage = content == null ? 4096 : self._options.microTileSize * 16;
 		ImageMicroAtlas micro = ImageMicroAtlas(device, content == null ? cap : 256, microPage, self._options.microTileSize);
 		ImageThumbnailAtlas thumbs = ImageThumbnailAtlas(device, content == null ? self._options.thumbnailAtlasLayers : 1, 4096, self._options.thumbnailTileSize);
-		ImagePreviewCache previews = ImagePreviewCache(device, self._options.previewCacheCapacity);
+		int pageEdge = self._options.previewMaxEdge > 0 ? self._options.previewMaxEdge : 2048;
+		ImagePreviewCache previews = ImagePreviewCache(device, self._options.previewCacheCapacity, content == null ? 0 : pageEdge);
 		ImageGrid grid = ImageGrid.createForSurface(surface, self._options.maxVisibleTiles);
 
 		double scale = self._view.backingScale();
@@ -799,17 +861,18 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		if (self._setupHook != null) {
 			self._setupHook.onGalleryGPUReady(self, device, micro, thumbs, previews);
 		}
-		if (self._enableStreaming && totalItems > 0) {
+		if (!self._closed && self._enableStreaming && totalItems > 0) {
 			ImageTileStreamer streamer = ImageTileStreamer(self._source, micro, thumbs, previews, self._options.workerCount, 24);
 			self._streamer = streamer;
 			if (content != null) { return; }
-			int initBatch = totalItems < 36 ? totalItems : 36;
-			for (int i = 0; i < initBatch; i++) {
-				streamer.requestThumbnail(i, true);
+			int visible = self._visibleOrder.length;
+			int initBatch = visible < 36 ? visible : 36;
+			for (int i = initBatch - 1; i >= 0; i--) {
+				streamer.requestThumbnail(self._visibleOrder.get(i), true);
 			}
-			int backfillEnd = totalItems < 128 ? totalItems : 128;
-			for (int i = initBatch; i < backfillEnd; i++) {
-				streamer.requestMicro(i);
+			int backfillEnd = visible < 128 ? visible : 128;
+			for (int i = backfillEnd - 1; i >= initBatch; i--) {
+				streamer.requestMicro(self._visibleOrder.get(i));
 			}
 		}
 	}
@@ -821,10 +884,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		}
 		var previews = self._previewCache;
 		if (previews != null) {
-			var tex = previews.getTexture(itemIdx);
-			if (tex != null && tex.width() > 0 && tex.height() > 0) {
-				return (double)tex.width() / (double)tex.height();
-			}
+			var size = previews.contentSize(itemIdx);
+			if (size.width > 0 && size.height > 0) { return (double)size.width / (double)size.height; }
 		}
 		if (itemIdx >= 0 && itemIdx < self._source.itemCount()) {
 			float ar = self._source.itemAspectRatio(itemIdx);
@@ -842,7 +903,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		int edge = self._options.previewMaxEdge;
 		/* Prefetch +-2 neighbors so continuous swiping has sharp previews resident immediately. */
 		int offsets = 2;
-		for (int d = 1; d <= offsets; d++) {
+		for (int d = offsets; d >= 1; d--) {
 			int nextIdx = self._visibleOrder.get((pos + d) % n);
 			int prevIdx = self._visibleOrder.get((pos + n - (d % n)) % n);
 			if (nextIdx != itemIndex) { streamer.requestPreview(nextIdx, edge); }
@@ -1257,17 +1318,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 			float nextY = g.scrollY - (float)(ev.deltaY * scale);
 			if (nextY < 0.0f) { nextY = 0.0f; }
 			if (nextY > maxY) { nextY = maxY; }
-			float jump = nextY - g.scrollY;
-			if (jump < 0.0f) { jump = -jump; }
 			g.scrollY = nextY;
-			var streamer = self._streamer;
-			if (streamer != null && jump > self._lastVh * 1.5f) {
-				int estCenter = 0;
-				if (g.lastVisibleRects.length > 0) {
-					estCenter = g.lastVisibleRects.get(g.lastVisibleRects.length / 2).itemIndex;
-				}
-				streamer.beginViewportJump(estCenter);
-			}
 		} else {
 			/* Notched / high-DPI desktop mouse wheel: accumulate target delta at arbitrary
 			 * polling rates (60 Hz..8000 Hz) and apply dt-independent damping once per display frame. */
@@ -1441,7 +1492,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	public void renderNow() {
 		if (self._closed || self._verifyCapture || self._inRenderFrame) { return; }
 		self.renderFrame(false);
-		if (self._frameLoopStarted && !self._closed && (self._needsRender || self._pager.needsFrame() || self._zoomGrid.active || self._wheelScrollActive || self._gridTouch.isMomentumActive() || self.nowMs() < self._activeUntilMs)) {
+		if (self._frameLoopStarted && !self._closed && (self._beforePresent.length > 0 || self._needsRender || self._pager.needsFrame() || self._zoomGrid.active || self._wheelScrollActive || self._gridTouch.isMomentumActive() || self.nowMs() < self._activeUntilMs)) {
 			self.wakeDisplayLink();
 		}
 	}
@@ -1553,7 +1604,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 
 			/* If a display-link tick fires after an already-settled render, turn off the display link without presenting a redundant frame. */
 			bool hoverPending = self.mode == GALLERY_MODE_GRID && self._pendingHoverItem >= 0;
-			if (scheduleNext && !self._verifyCapture && self._readback == null && !self._needsRender && !self._pager.needsFrame() && !self._zoomGrid.active && !self._wheelScrollActive && !self._gridTouch.isMomentumActive() && !(self.mode == GALLERY_MODE_VIEWER && self._scrubber.needsFrame(now)) && !hasStreamingWork && !hoverPending && now >= self._activeUntilMs) {
+			if (scheduleNext && self._beforePresent.length == 0 && !self._verifyCapture && self._readback == null && !self._needsRender && !self._pager.needsFrame() && !self._zoomGrid.active && !self._wheelScrollActive && !self._gridTouch.isMomentumActive() && !(self.mode == GALLERY_MODE_VIEWER && self._scrubber.needsFrame(now)) && !hasStreamingWork && !hoverPending && now >= self._activeUntilMs) {
 				float chkVw = (float)self._view.pixelWidth();
 				float chkVh = (float)self._view.pixelHeight();
 				if (self._grid != null && (chkVw <= 0.0f || chkVh <= 0.0f || (chkVw == self._lastVw && chkVh == self._lastVh))) {
@@ -1654,6 +1705,19 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 						float vw = (float)surface.width();
 						float vh = (float)surface.height();
 						self.syncViewportSize(g, vw, vh);
+						if (self._beforePresent.length > 0) {
+							try {
+								self.runBeforePresent();
+							} catch (string error) {
+								if (surface.isOpen()) { surface.discardFrame(); }
+								throw error;
+							}
+							if (self._closed || !self._window.isOpen()) {
+								if (surface.isOpen()) { surface.discardFrame(); }
+								if (!self._closed) { self.close(); }
+								return;
+							}
+						}
 
 						if (self.mode == GALLERY_MODE_GRID) {
 							g.renderGridToSurface(surface, self._source, self._visibleOrder, micro, thumbs, vw, vh);
@@ -1665,25 +1729,13 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 								int maxVisPos = -1;
 								for (int vi = 0; vi < g.lastVisibleRects.length; vi++) {
 									int itemIdx = g.lastVisibleRects.get(vi).itemIndex;
-									if (thumbs.lookupSlot(itemIdx) < 0) {
-										activeStreamer.requestThumbnail(itemIdx, true);
-									}
 									int vPos = self.visiblePositionOf(itemIdx);
 									if (vPos < minVisPos) { minVisPos = vPos; }
 									if (vPos > maxVisPos) { maxVisPos = vPos; }
 								}
-								int aheadEnd = maxVisPos + 24;
-								if (aheadEnd >= self._visibleOrder.length) { aheadEnd = self._visibleOrder.length - 1; }
-								for (int p = maxVisPos + 1; p <= aheadEnd; p++) {
-									int iIdx = self._visibleOrder.get(p);
-									if (thumbs.lookupSlot(iIdx) < 0) { activeStreamer.requestThumbnail(iIdx, false); }
-								}
-								int behindStart = minVisPos - 12;
-								if (behindStart < 0) { behindStart = 0; }
-								for (int p = behindStart; p < minVisPos; p++) {
-									int iIdx = self._visibleOrder.get(p);
-									if (thumbs.lookupSlot(iIdx) < 0) { activeStreamer.requestThumbnail(iIdx, false); }
-								}
+								double velocity = vh > 0.0f ? (double)(g.scrollY - self._lastGridOffset) / ((double)vh * dtSec) : 0.0;
+								self._lastGridOffset = g.scrollY;
+								activeStreamer.requestWindow(self._visibleOrder, self._itemToVisiblePos, minVisPos, maxVisPos + 1, velocity);
 							}
 						} else {
 							if (!self._pager.closing && activeStreamer != null && !previews.has(self.activeItemIndex)) {
@@ -1744,22 +1796,27 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		var endContent = self._content;
 		if (endContent != null && self.mode == GALLERY_MODE_GRID && endContent.needsFrame()) { hasStreamingWork = true; }
 		double nowCheck = self.nowMs();
-		bool needsMoreFrames = !ready || frameRetry || self._needsRender || self._readback != null || self._verifyCapture || self._pager.needsFrame() || self._zoomGrid.active || self._wheelScrollActive || self._gridTouch.isMomentumActive() || (self.mode == GALLERY_MODE_VIEWER && self._scrubber.needsFrame(nowCheck)) || hasStreamingWork || nowCheck < self._activeUntilMs || nowCheck < self._scrollQuietUntilMs || (self.mode == GALLERY_MODE_GRID && self._pendingHoverItem >= 0);
+		bool needsMoreFrames = !ready || frameRetry || self._beforePresent.length > 0 || self._needsRender || self._readback != null || self._verifyCapture || self._pager.needsFrame() || self._zoomGrid.active || self._wheelScrollActive || self._gridTouch.isMomentumActive() || (self.mode == GALLERY_MODE_VIEWER && self._scrubber.needsFrame(nowCheck)) || hasStreamingWork || nowCheck < self._activeUntilMs || nowCheck < self._scrollQuietUntilMs || (self.mode == GALLERY_MODE_GRID && self._pendingHoverItem >= 0);
 		if (self._window.isOpen()) {
 			self._window.setDisplayFrameActive(needsMoreFrames);
 		}
 	}
 
 	/// Releases the gallery's native registrations, tile pipeline and GPU resources.
+	/// On join failure callbacks stay retired. Keep the gallery and its
+	/// device alive and retry close before releasing the window.
 	@ui(allowBlocking)
 	public void close() {
 		var scope = self._scope;
 		if (self._closed) {
 			if (scope != null) { try { scope.pollCompletion(); } catch (string ignored) {} }
+			if (self._retryResources) { self.closeResources(); }
 			return;
 		}
 		self._closed = true;
 		self._frameLoopStarted = false;
+		self._beforePresent.clear();
+		self._presenting.clear();
 		if (self._window.isOpen()) {
 			try { self._window.setDisplayFrameActive(false); } catch (string ignored) {}
 		}
@@ -1779,14 +1836,27 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._zoomHandler = null;
 		self._viewerOverrideTex = null;
 		self._viewerOverrideItem = -1;
-		/* Each owner closes even when one before it fails, so none outlives the device. */
-		if (self._streamer != null) { try { self._streamer.close(); } catch (string ignored) {} self._streamer = null; }
-		if (self._grid != null) { try { self._grid.close(); } catch (string ignored) {} self._grid = null; }
-		self._content = null;
-		if (self._previewCache != null) { try { self._previewCache.close(); } catch (string ignored) {} self._previewCache = null; }
-		if (self._thumbnailAtlas != null) { try { self._thumbnailAtlas.close(); } catch (string ignored) {} self._thumbnailAtlas = null; }
-		if (self._microAtlas != null) { try { self._microAtlas.close(); } catch (string ignored) {} self._microAtlas = null; }
-		self._readback = null;
+		self.closeResources();
+	}
+
+	/* Retire callbacks once. If either worker owner cannot join, retain
+	 * its dependencies and retry only resource teardown on the next close.
+	 * A close called recursively during teardown must still do nothing. */
+	@ui(allowBlocking)
+	private void closeResources() {
+		self._retryResources = false;
+		try {
+			if (self._streamer != null) { self._streamer.close(); self._streamer = null; }
+			if (self._grid != null) { self._grid.close(); self._grid = null; }
+			self._content = null;
+			if (self._previewCache != null) { self._previewCache.close(); self._previewCache = null; }
+			if (self._thumbnailAtlas != null) { self._thumbnailAtlas.close(); self._thumbnailAtlas = null; }
+			if (self._microAtlas != null) { self._microAtlas.close(); self._microAtlas = null; }
+			self._readback = null;
+		} catch (string error) {
+			self._retryResources = true;
+			throw error;
+		}
 	}
 
 	public void __del__() { self.close(); }
