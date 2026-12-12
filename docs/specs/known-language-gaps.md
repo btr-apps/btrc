@@ -39,6 +39,17 @@ modifiers. Constructors, fields, properties and methods that only implement
 an interface cannot use it. Existing overrides without the modifier remain
 valid.
 
+An interface method signature takes the effect annotations a caller relies
+on: `@ui`, `@blocking(category)`, `@nothrow`, `@noalloc` (`@alloc(none)`),
+`@alloc(arena)` and custom decorators. `@gpu`, `@realtime`, `@dsp`,
+`@noreturn`, `@requires`, `@ensures`, `@resource`, `@aspect`, `@state` and
+`@effect` are refused there. A call through an interface or to an abstract
+method has exactly the effects its declaration states, and each
+implementation and override is checked against them
+(`docs/design/compiler-parity.md`, effects of dispatched calls). A
+declaration names one blocking category; an implementation that blocks in
+another declares the base's category itself.
+
 `auto` is a declaration storage class, as in `auto int count = 0;`. It is
 allowed on block-scope objects and C-for initializers, uses the existing
 prefix qualifier syntax, and does not change the generated C. It cannot

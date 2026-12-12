@@ -379,3 +379,24 @@ constructors, an abstract method included, and not to interface method
 signatures.
 `@gpu(compute)`, `@gpu(vertex)`, `@gpu(pixel)` and `@gpu(stage)` mark functions that run on the
 GPU ([GPU and ML](gpu-and-ml.md)).
+
+A call through an interface, or to an abstract method, has the effects its
+declaration states and no others. An interface method signature can say that
+it blocks (`@blocking(io)`, `@blocking(threadWait)` and the other
+categories), that it does not throw (`@nothrow`) or allocate (`@noalloc`,
+`@alloc(arena)`), and can carry `@ui` and custom effect tags:
+
+```btrc
+interface IStore {
+    @blocking(io) Bytes load(string key);
+    @nothrow int count();
+}
+```
+
+Each implementation and override is checked against the declarations it
+satisfies. One that blocks needs its base to declare that category, unless
+the base is a class method whose own body blocks the same way; one of a
+`@nothrow`, `@noalloc` or `@alloc(arena)` method repeats the annotation; one
+that carries a custom effect tag needs its base to carry it. The error names
+the annotation to add, for example
+"declare `@blocking(io)` on `IStore.load`, which `FileStore.load` requires".

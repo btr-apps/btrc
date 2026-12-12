@@ -100,10 +100,7 @@ def test_interface_method_effects_round_trip_and_are_part_of_the_interface():
     table, nodes, positions = _encode(program, elide=False)
     decoded = AstBinaryReader(table, nodes, positions).decode()
     (interface_decl,) = decoded.declarations
-    rows = [
-        (sig.ui_effect, sig.is_nothrow, sig.is_noalloc, sig.is_alloc_arena)
-        for sig in interface_decl.methods
-    ]
+    rows = [(sig.ui_effect, sig.is_nothrow, sig.is_noalloc, sig.is_alloc_arena) for sig in interface_decl.methods]
     assert rows == [
         ("blocking_io", True, False, False),
         ("", False, True, False),

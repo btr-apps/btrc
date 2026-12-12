@@ -16,10 +16,7 @@ from pathlib import Path
 import pytest
 
 from tests.harness.toolchains import host_c_compiler
-from tests.unit.btrc.selfhost_snippet_harness import (
-    compile_reference_source,
-    compile_source,
-)
+from tests.unit.btrc.selfhost_snippet_harness import compile_reference_source, compile_source
 
 pytestmark = pytest.mark.skipif(host_c_compiler() is None, reason="needs a C compiler")
 
@@ -282,9 +279,7 @@ def test_both_compilers_accept(semantic_btrcc: Path, tmp_path: Path, name: str) 
 
 
 @pytest.mark.parametrize("name", sorted(REFUSED))
-def test_both_compilers_refuse_with_the_same_text(
-    semantic_btrcc: Path, tmp_path: Path, name: str
-) -> None:
+def test_both_compilers_refuse_with_the_same_text(semantic_btrcc: Path, tmp_path: Path, name: str) -> None:
     body, diagnostic = REFUSED[name]
     source = _program(body)
     reference, _ = compile_reference_source(tmp_path, source)
@@ -294,9 +289,7 @@ def test_both_compilers_refuse_with_the_same_text(
     assert diagnostic in selfhost.stderr, selfhost.stderr
 
 
-def test_an_override_is_checked_without_a_ui_root(
-    semantic_btrcc: Path, tmp_path: Path
-) -> None:
+def test_an_override_is_checked_without_a_ui_root(semantic_btrcc: Path, tmp_path: Path) -> None:
     """The check is modular: another module's @ui root may call the base, so none is needed here."""
     body, diagnostic = REFUSED["implementation-blocks-under-an-unannotated-interface"]
     source = _program(body)
@@ -308,9 +301,7 @@ def test_an_override_is_checked_without_a_ui_root(
         assert result.returncode != 0 and diagnostic in result.stderr, result.stderr
 
 
-def test_a_blocking_implementation_is_refused_where_it_is_written(
-    semantic_btrcc: Path, tmp_path: Path
-) -> None:
+def test_a_blocking_implementation_is_refused_where_it_is_written(semantic_btrcc: Path, tmp_path: Path) -> None:
     """The @ui caller of an unannotated interface method stays proved; the implementation is refused."""
     source = _program(
         """
@@ -323,8 +314,5 @@ class Slow implements IView { public void paint() { readDisk(); } }
         compile_reference_source(tmp_path, source)[0],
         compile_source(semantic_btrcc, tmp_path, source)[0],
     ):
-        assert (
-            "declare `@blocking(io)` on `IView.paint`, which `Slow.paint` requires"
-            in result.stderr
-        )
+        assert "declare `@blocking(io)` on `IView.paint`, which `Slow.paint` requires" in result.stderr
         assert "@ui callable 'repaint'" not in result.stderr, result.stderr

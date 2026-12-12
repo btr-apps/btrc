@@ -2156,6 +2156,9 @@ _MEMBER_MODIFIERS: frozenset[TokenKind] = frozenset(
         TokenKind.AT_MUST_CLOSE,
     }
 )
+_MEMBER_MODIFIER_ARGUMENTS: frozenset[TokenKind] = frozenset(
+    {TokenKind.AT_BLOCKING, TokenKind.AT_ALLOC, TokenKind.AT_UI}
+)
 _COLLECTION_ELEMENT_ARGUMENT: dict[str, int] = {"Vector": 0, "Array": 0, "List": 0, "Set": 0, "Map": 1}
 
 
@@ -2478,6 +2481,16 @@ class DeclarationScanner:
         cursor = index
         while cursor < stop and spans[cursor].token.type in _MEMBER_MODIFIERS:
             cursor += 1
+            # `@blocking(io)`, `@alloc(arena)` and `@ui(allowBlocking)` carry an argument.
+            if (
+                spans[cursor - 1].token.type in _MEMBER_MODIFIER_ARGUMENTS
+                and cursor < stop
+                and spans[cursor].token.type is TokenKind.LPAREN
+            ):
+                close = ExpressionMigrator._find_matching_close(spans, cursor, TokenKind.LPAREN, TokenKind.RPAREN)
+                if close is None or close >= stop:
+                    return None
+                cursor = close + 1
         private = any(spans[modifier].token.type is TokenKind.PRIVATE for modifier in range(index, cursor))
         type_start = cursor
         if cursor >= stop or (

@@ -598,7 +598,10 @@ Decided December 11:
   rule, its checks and the migration hint.
 - **R3:** as proposed.
 - **R4:** effects declared on base and interface methods; every override and
-  implementation is checked against them.
+  implementation is checked against them. Landed: `docs/design/compiler-parity.md`
+  (effects of dispatched calls) states the rule, its checks and the hints. A
+  base class method with a body also covers the blocking category its own
+  body is inferred to block in, a fact of the base's group.
 
 R2 and R4 land in stage M1 with their migration in the same stage:
 

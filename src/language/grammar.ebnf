@@ -384,10 +384,23 @@
                    "{" { method_signature } "}"
                    (* Generic interfaces (interface Box<T>) are supported. *) ;
 
-  method_signature = [ "@ui" ] [ "keep" ] type_expr IDENT "(" param_list ")" ";"
+  method_signature = { signature_annotation } [ "keep" ] type_expr IDENT "(" param_list ")" ";"
                      (* "@ui" makes every implementing class method a @ui root
                         unless that implementation carries @ui(blocking). "keep"
                         marks the returned value as keep-retained. *) ;
+
+  signature_annotation = "@ui"
+                       | "@blocking" "(" IDENT ")"
+                       | "@noThrow" | "@nothrow"
+                       | "@noalloc"
+                       | "@alloc" "(" ( "none" | "arena" ) ")"
+                       | decorator
+                         (* A call through the interface has exactly these effects.
+                            Every implementation blocks only in the declared
+                            category and repeats "@noThrow", "@noalloc" and
+                            "@alloc(arena)"; a sub-interface that redeclares the
+                            method repeats them too. Any other annotation is refused:
+                            "'@x' is not allowed on interface method signatures". *) ;
 
   -- ----------------------------------------------------------------
   -- Struct declaration
