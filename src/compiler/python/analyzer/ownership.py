@@ -1889,7 +1889,7 @@ class OwnershipAnalyzer:
                 (declaration, parameter_index, label, argument, self.session.current_source_file)
             )
             return
-        self._report_unproven_borrow(label, argument)
+        self._report_unproven_borrow(label, argument, declaration, parameter_index)
 
     def settle_raw_borrow_obligations(self) -> None:
         """Prove every deferred borrow-only argument against analyzed bodies."""
@@ -1898,13 +1898,35 @@ class OwnershipAnalyzer:
             if self._raw_parameter_is_borrow_only(declaration, parameter_index):
                 continue
             with self.session.source(source_file):
-                self._report_unproven_borrow(label, argument)
+                self._report_unproven_borrow(label, argument, declaration, parameter_index)
 
-    def _report_unproven_borrow(self, label, argument) -> None:
+    def _report_unproven_borrow(self, label, argument, declaration=None, parameter_index=-1) -> None:
         self.session.error(
-            f"Argument to '{label}()' cannot forward a managed value as a raw representation because the parameter is not proven borrow-only",
+            f"Argument to '{label}()' cannot forward a managed value as a raw representation because the parameter is not proven borrow-only"
+            + self._read_only_borrow_hint(declaration, parameter_index),
             getattr(argument, "line", 0),
             getattr(argument, "col", 0),
+        )
+
+    @staticmethod
+    def _read_only_borrow_hint(declaration, parameter_index) -> str:
+        """Name the manifest entry that proves a bound C parameter borrow-only.
+
+        A native binding's `const T*` parameter can be declared read-only for
+        the call in btrc.toml; C's const alone does not promise the callee
+        keeps no copy of the pointer, so the compiler cannot assume it.
+        """
+        if declaration is None or not isinstance(getattr(declaration, "source_file", None), NativeHeaderSource):
+            return ""
+        params = getattr(declaration, "params", None) or []
+        if not 0 <= parameter_index < len(params):
+            return ""
+        parameter = params[parameter_index]
+        if parameter.type is None or not parameter.type.is_const or parameter.type.pointer_depth != 1:
+            return ""
+        return (
+            f"; if '{declaration.name}' only reads it during the call, list "
+            f'"{declaration.name}.{parameter.name}" in the native binding\'s read-only-borrows'
         )
 
     def validate_managed_parameter_consumption(self, statement, expression, operand_type) -> None:

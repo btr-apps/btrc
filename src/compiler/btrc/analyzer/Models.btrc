@@ -420,6 +420,9 @@ class Analyzed {
 		return self.nativeClassLanguage(imported.declaration.type.base) == "objective-c" || (imported.callContract != null && !imported.callContract.resourceResult.isEmpty());
 	}
 
+	/* Whether a native binding imported this declaration from its header. */
+	public bool nativeDeclaration(Node declaration) { return self.nativeByDeclaration.has(AstIdentity.key(declaration)); }
+
 	public FeNativeCallContract? nativeCallContract(Node declaration) {
 		string identity = AstIdentity.key(declaration);
 		if (self.nativeByDeclaration.has(identity)) { return self.nativeByDeclaration.get(identity).callContract; }

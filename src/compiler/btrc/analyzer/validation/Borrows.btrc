@@ -693,7 +693,20 @@ class BorrowValidator {
 				return;
 			}
 		}
-		TypeValidator.fail("Argument to '" + label + "()' cannot forward a managed value as a raw representation " + "because the parameter is not proven borrow-only", argument);
+		TypeValidator.fail("Argument to '" + label + "()' cannot forward a managed value as a raw representation " + "because the parameter is not proven borrow-only" + self.readOnlyBorrowHint(declaration, parameterIndex), argument);
+	}
+
+	/* Names the manifest entry that proves a bound C parameter borrow-only. A
+	 * native binding's `const T*` parameter can be declared read-only for the
+	 * call in btrc.toml; C's const alone does not promise the callee keeps no
+	 * copy of the pointer, so the compiler cannot assume it. */
+	private string readOnlyBorrowHint(Node? declaration, int parameterIndex) {
+		if (declaration == null || !self.state.analyzed.nativeDeclaration(declaration)) { return ""; }
+		if (parameterIndex < 0 || parameterIndex >= declaration.params().length) { return ""; }
+		Node parameter = declaration.params().get(parameterIndex);
+		Node? type = parameter.type;
+		if (type == null || !type.isConst || type.pointerDepth != 1) { return ""; }
+		return "; if '" + declaration.name + "' only reads it during the call, list \"" + declaration.name + "." + parameter.name + "\" in the native binding's read-only-borrows";
 	}
 
 	public void validateOpaqueCallArguments(Node? declaration, Vector<Node> params, Node call, string label, Map<string, Node> substitutions, bool bodylessFfi, Map<string, Node> vars) {
