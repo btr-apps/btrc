@@ -3,7 +3,7 @@
  * Without a GPU: SlotPool placement and eviction, RingWindow motion,
  * TaskScheduler totals and cancellation, and GridLayout ordering, window
  * search, anchoring, incremental reflow and hit testing for each
- * arrangement. With one: a tile written through the upload ring reads back
+ * arrangement; ContentCache keys, tiers, invalidation and trimming. With one: a tile written through the upload ring reads back
  * from its slot, a JPEG decodes at a reduced size into a ring span, a
  * grid frame shows each cell's picture and the selection
  * outline, and a flinging grid's update allocates nothing. Exits 77 after
@@ -12,6 +12,7 @@
 import Library.Core.Collections.Array;
 import Library.Core.Memory.RingWindow;
 import Library.Core.Memory.SlotPool;
+import Library.System.FileSystem;
 import Library.GPU.GPUCommandBatch;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPURenderPass;
@@ -20,6 +21,7 @@ import Library.GPU.GPUTilePool;
 import Library.Media.Image;
 import Library.Media.Image.JPEG;
 import Library.System.Concurrency.TaskScheduler;
+import Library.UI.Collections.ContentCache;
 import Library.UI.Collections.GridLayout;
 import Library.UI.Collections.ThumbnailGrid;
 import Library.UI.Collections.ThumbnailSource;
@@ -137,6 +139,32 @@ int layers() {
 		int hit = layout.itemAt(layout.itemX(77) + 2.0f, layout.itemY(77) + 2.0f);
 		failures += check(hit == 77, f"layout {mode} hit {hit}");
 	}
+	return failures;
+}
+
+int caches() {
+	int failures = 0;
+	string directory = TemporaryDirectory.reserveDir("thumbnail-cache");
+	long long first = ContentCache.keyOf("library/a.jpg", 100LL, 64);
+	failures += check(first == ContentCache.keyOf("library/a.jpg", 100LL, 64) && first != ContentCache.keyOf("library/a.jpg", 101LL, 64) && first != ContentCache.keyOf("library/a.jpg", 100LL, 256), "cache keys");
+	var cache = ContentCache(2, directory, 1000000LL);
+	failures += check(cache.get(first) == null && cache.misses == 1LL, "cache miss");
+	for (int item = 0; item < 5; item++) { cache.put(ContentCache.keyOf(f"library/{item}.jpg", 1LL, 64), Bytes.fromString(f"record {item}")); }
+	failures += check(cache.memoryCount == 2 && cache.diskWrites == 5LL, f"cache memory {cache.memoryCount} disk {cache.diskWrites}");
+	var reopened = ContentCache(2, directory, 1000000LL);
+	var fromDisk = reopened.get(ContentCache.keyOf("library/0.jpg", 1LL, 64));
+	failures += check(fromDisk != null && fromDisk.toString() == "record 0" && reopened.diskHits == 1LL, "cache disk tier");
+	var again = reopened.get(ContentCache.keyOf("library/0.jpg", 1LL, 64));
+	failures += check(again != null && reopened.memoryHits == 1LL, "cache promotes disk records");
+	reopened.invalidate(ContentCache.keyOf("library/0.jpg", 1LL, 64));
+	failures += check(reopened.get(ContentCache.keyOf("library/0.jpg", 1LL, 64)) == null, "cache invalidate");
+	var small = ContentCache(1, directory, 200LL);
+	for (int item = 0; item < 20; item++) { small.put(ContentCache.keyOf(f"trim/{item}", 1LL, 0), Bytes.fromString("0123456789012345678901234567890123456789")); }
+	failures += check(small.diskBytes <= 200LL, f"cache trims disk to {small.diskBytes}");
+	cache.close();
+	reopened.close();
+	small.close();
+	FileSystem.removeRecursive(directory);
 	return failures;
 }
 
@@ -259,7 +287,8 @@ int frames(GPUDevice device) {
 
 int main() {
 	int failures = layers();
-	print(failures == 0 ? "PASS: slot pools, ring window, scheduler and layouts" : f"{failures} layer failures");
+	failures += caches();
+	print(failures == 0 ? "PASS: slot pools, ring window, scheduler, layouts and content cache" : f"{failures} layer failures");
 	GPUDevice? device = null;
 	try { device = GPUDevice.open(); } catch (string reason) {
 		print(f"SKIP: no GPU device ({reason})");

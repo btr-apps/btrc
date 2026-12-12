@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "tests" / "native" / "thumbnail_grid"
 RUN_TIMEOUT = 300
 NO_DEVICE = "requires a GPU device"
-LAYERS = "PASS: slot pools, ring window, scheduler and layouts\n"
+LAYERS = "PASS: slot pools, ring window, scheduler, layouts and content cache\n"
 GPU = "PASS: ring uploads, grid pixels and an allocation-free update\n"
 
 

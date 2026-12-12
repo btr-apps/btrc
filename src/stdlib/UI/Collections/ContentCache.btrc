@@ -1,0 +1,291 @@
+//! Content-addressed records, such as decoded thumbnails, kept in memory
+//! and on disk so a second visit to a collection skips the decode.
+//!
+//! A record's key is a 64-bit digest of what made it: `keyOf(identity,
+//! version, variant)` hashes a stable name (a path or asset id), a version
+//! that changes when the content does (a modification time or edit count)
+//! and a variant (the stage or size). A changed version is a new key, so
+//! stale records are never found; they age out.
+//!
+//! The memory tier holds `records` records in a `SlotPool` with clock
+//! eviction, so its size never depends on the collection. The disk tier,
+//! when a directory is given, keeps one file per record under a two-level
+//! fan-out, written atomically, checked on read against its key and
+//! length, and trimmed oldest first to `diskBytes`. A record read from
+//! disk enters the memory tier.
+//!
+//! Every method is safe to call from several worker threads; one lock
+//! guards the memory tier and the counters, and disk reads and writes run
+//! outside it. Records are shared: a caller must not change the bytes `get`
+//! returns.
+//!
+//! @example
+//! ```btrc
+//! import Library.UI.Collections.ContentCache;
+//!
+//! int main() {
+//! 	var cache = ContentCache(4, "");
+//! 	long long key = ContentCache.keyOf("photos/IMG_0001.JPG", 1717171717LL, 0);
+//! 	if (cache.get(key) != null) { return 1; }
+//! 	cache.put(key, Bytes.fromString("tile"));
+//! 	var found = cache.get(key);
+//! 	if (found == null || found.length != 4 || cache.memoryHits != 1LL) { return 1; }
+//! 	cache.close();
+//! 	return 0;
+//! }
+//! ```
+
+import Library.Core.Collections.Vector;
+import Library.Core.Memory.SlotPool;
+import Library.System.Concurrency.ConcurrentQueue;
+import Library.System.FileSystem;
+
+/// Decoded records in memory and on disk, by content key.
+class ContentCache {
+	private SlotPool _slots;
+	private Vector<Bytes?> _records = [];
+	private MutexLock _lock;
+	private string _directory;
+	private long long _diskBudget;
+	private long long _diskBytes = -1LL;
+	private bool _closed = false;
+
+	/// Lookups answered from memory.
+	public long long memoryHits = 0LL;
+	/// Lookups answered from disk.
+	public long long diskHits = 0LL;
+	/// Lookups neither tier answered.
+	public long long misses = 0LL;
+	/// Records written to disk.
+	public long long diskWrites = 0LL;
+
+	/// A cache of `records` records in memory and, when `directory` is not
+	/// empty, up to `diskBytes` bytes of them on disk.
+	///
+	/// @param records how many records memory holds
+	/// @param directory where disk records live, created when missing; "" for
+	/// memory only
+	/// @param diskBytes the most bytes the disk tier keeps
+	/// @throws when the directory cannot be created
+	public ContentCache(int records, string directory, long long diskBytes = 1073741824LL) {
+		self._slots = SlotPool(records > 0 ? records : 1, SLOT_PLACE_KEYED);
+		for (int slot = 0; slot < self._slots.capacity; slot++) { self._records.push(null); }
+		self._lock = MutexLock();
+		self._directory = directory;
+		self._diskBudget = diskBytes;
+		if (!directory.isEmpty() && FileSystem.mkdirp(directory, 0o755) != 0 && !FileSystem.isDir(directory)) {
+			throw f"ContentCache cannot create {directory}";
+		}
+	}
+
+	/// The key of a record: FNV-1a over the identity, then the version and
+	/// variant.
+	///
+	/// @param identity a stable name for the source, such as its path
+	/// @param version changes whenever the source's content does
+	/// @param variant which derived record, such as a stage
+	/// @returns the key
+	class long long keyOf(string identity, long long version, int variant) {
+		unsigned long long hash = 14695981039346656037ULL;
+		var bytes = Bytes.fromString(identity);
+		for (int index = 0; index < bytes.length; index++) {
+			hash = (hash ^ (unsigned long long)bytes.get(index)) * 1099511628211ULL;
+		}
+		unsigned long long tail = (unsigned long long)version;
+		for (int index = 0; index < 8; index++) {
+			hash = (hash ^ (tail & 255ULL)) * 1099511628211ULL;
+			tail = tail >> 8;
+		}
+		for (int index = 0; index < 4; index++) {
+			hash = (hash ^ (unsigned long long)((variant >> (index * 8)) & 255)) * 1099511628211ULL;
+		}
+		return (long long)hash;
+	}
+
+	/// A record, from memory or else from disk, or null.
+	///
+	/// @param key the record's key
+	/// @returns the shared bytes, or null when neither tier has them
+	public Bytes? get(long long key) {
+		self._lock.lock();
+		try {
+			if (self._closed) { return null; }
+			int slot = self._slots.find(key, 0);
+			if (slot >= 0) {
+				self.memoryHits++;
+				return self._records.get(slot);
+			}
+		} finally {
+			self._lock.unlock();
+		}
+		Bytes? stored = self.readDisk(key);
+		self._lock.lock();
+		try {
+			if (stored == null) {
+				self.misses++;
+				return null;
+			}
+			self.diskHits++;
+			self.remember(key, stored);
+		} finally {
+			self._lock.unlock();
+		}
+		return stored;
+	}
+
+	/// Keeps a record in memory and, with a directory, on disk. The cache
+	/// keeps `record` itself; do not change it afterwards.
+	///
+	/// @param key the record's key
+	/// @param record its bytes
+	public void put(long long key, Bytes record) {
+		self._lock.lock();
+		try {
+			if (self._closed) { return; }
+			self.remember(key, record);
+		} finally {
+			self._lock.unlock();
+		}
+		self.writeDisk(key, record);
+	}
+
+	/// Forgets a record in both tiers.
+	///
+	/// @param key the record's key
+	public void invalidate(long long key) {
+		self._lock.lock();
+		try {
+			int slot = self._slots.find(key, 0);
+			if (slot >= 0) {
+				self._slots.evict(slot);
+				self._records.set(slot, null);
+			}
+		} finally {
+			self._lock.unlock();
+		}
+		if (!self._directory.isEmpty()) { FileSystem.removeIfExists(self.pathOf(key)); }
+	}
+
+	/// Records in memory.
+	public int memoryCount {
+		get {
+			self._lock.lock();
+			try { return self._slots.residentCount; } finally { self._lock.unlock(); }
+		}
+	}
+
+	/// Bytes the disk tier holds, as of its last trim; 0 before any write.
+	public long long diskBytes { get { return self._diskBytes < 0LL ? 0LL : self._diskBytes; } }
+
+	/// Drops the memory tier and stops answering. The disk tier stays.
+	public void close() {
+		self._lock.lock();
+		try {
+			self._closed = true;
+			for (int slot = 0; slot < self._records.length; slot++) { self._records.set(slot, null); }
+		} finally {
+			self._lock.unlock();
+		}
+	}
+
+	/* Under the lock: puts a record in a memory slot, replacing what the
+	 * clock gives up. */
+	private void remember(long long key, Bytes record) {
+		SlotLease lease = self._slots.acquire(key, 0);
+		if (lease.slot < 0) { return; }
+		self._records.set(lease.slot, record);
+		self._slots.commit(lease);
+	}
+
+	private string pathOf(long long key) {
+		string hex = ContentCache.hex(key);
+		return f"{self._directory}/{hex.substring(0, 2)}/{hex}.rec";
+	}
+
+	class string hex(long long key) {
+		var digits = "0123456789abcdef";
+		var text = StringBuilder();
+		unsigned long long value = (unsigned long long)key;
+		for (int shift = 60; shift >= 0; shift -= 4) {
+			int digit = (int)((value >> (unsigned long long)shift) & 15ULL);
+			text.append(digits.substring(digit, 1));
+		}
+		return text.toString();
+	}
+
+	/* A record file: "BTCC", the key and the payload's length, then the
+	 * payload. Anything else reads as missing. */
+	private Bytes? readDisk(long long key) {
+		if (self._directory.isEmpty()) { return null; }
+		string path = self.pathOf(key);
+		if (!FileSystem.exists(path)) { return null; }
+		Bytes file = FileSystem.readBytes(path);
+		if (file.length < 16 || file.readU32BE(0) != 0x42544343u) { return null; }
+		long long stored = ((long long)file.readU32BE(4) << 32) | (long long)file.readU32BE(8);
+		int length = (int)file.readU32BE(12);
+		if (stored != key || length != file.length - 16) { return null; }
+		return file.slice(16, file.length);
+	}
+
+	private void writeDisk(long long key, Bytes record) {
+		if (self._directory.isEmpty()) { return; }
+		string path = self.pathOf(key);
+		FileSystem.mkdirp(f"{self._directory}/{ContentCache.hex(key).substring(0, 2)}", 0o755);
+		var file = Bytes();
+		file.appendU32BE(0x42544343u);
+		file.appendU32BE((unsigned int)((unsigned long long)key >> 32));
+		file.appendU32BE((unsigned int)((unsigned long long)key & 0xFFFFFFFFULL));
+		file.appendU32BE((unsigned int)record.length);
+		file.appendBytes(record);
+		if (!FileSystem.writeAtomicBytes(path, file)) { return; }
+		bool trim = false;
+		self._lock.lock();
+		try {
+			self.diskWrites++;
+			if (self._diskBytes < 0LL) {
+				trim = true;
+			} else {
+				self._diskBytes += (long long)file.length;
+				trim = self._diskBytes > self._diskBudget;
+			}
+		} finally {
+			self._lock.unlock();
+		}
+		if (trim) { self.trimDisk(); }
+	}
+
+	/* Measures the disk tier and, over budget, removes the oldest records
+	 * until it is at nine tenths of it. */
+	private void trimDisk() {
+		Vector<string> paths = [];
+		Vector<long long> ages = [];
+		Vector<long long> sizes = [];
+		long long total = 0LL;
+		for fan in FileSystem.listDir(self._directory) {
+			string folder = f"{self._directory}/{fan}";
+			if (!FileSystem.isDir(folder)) { continue; }
+			for name in FileSystem.listDir(folder) {
+				var status = FileSystem.stat(f"{folder}/{name}");
+				if (!status.found) { continue; }
+				paths.push(status.path);
+				ages.push(status.mtimeSeconds);
+				sizes.push(status.size);
+				total += status.size;
+			}
+		}
+		if (total > self._diskBudget) {
+			/* Oldest first: the age in the high bits, the index in the low 24. */
+			Vector<long long> order = [];
+			for (int index = 0; index < paths.length && index < 16777216; index++) { order.push((ages.get(index) << 24) | (long long)index); }
+			order.sort();
+			long long target = self._diskBudget / 10LL * 9LL;
+			for packed in order {
+				if (total <= target) { break; }
+				int index = (int)(packed & 16777215LL);
+				if (FileSystem.removeIfExists(paths.get(index))) { total -= sizes.get(index); }
+			}
+		}
+		self._lock.lock();
+		try { self._diskBytes = total; } finally { self._lock.unlock(); }
+	}
+}

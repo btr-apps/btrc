@@ -21,6 +21,7 @@
 //! ```
 
 import Library.GPU.GPUTilePool;
+import Library.UI.Collections.ContentCache;
 import Library.Media.Image.JPEG;
 import Library.Media.Image.Pixels;
 
@@ -82,6 +83,22 @@ class ThumbnailTile {
 	/// @param image the pixels, RGBA
 	public void writeImage(Image image) { self._extent = self.bound().writeImage(image); }
 
+	/// Copies what was written out, for a `ContentCache`.
+	///
+	/// @returns the record: size, then RGBA rows
+	public Bytes record() { return self.bound().record(self._extent); }
+
+	/// Writes a record from `record` back, unscaled.
+	///
+	/// @param record a record of a tile of the same edge
+	/// @returns false when it does not fit, leaving the tile unwritten
+	public bool writeRecord(Bytes record) {
+		int extent = self.bound().writeRecord(record);
+		if (extent == 0) { return false; }
+		self._extent = extent;
+		return true;
+	}
+
 	/// Decodes a JPEG into the tile upright: at the smallest of half,
 	/// quarter or eighth size that still covers the tile, straight from the
 	/// DCT coefficients, then scaled to fit. Big tiles of the viewer's stages
@@ -121,5 +138,54 @@ class ThumbnailTile {
 		int bottom = y + height > pictureHeight ? pictureHeight : y + height;
 		if (right <= x || bottom <= y) { return; }
 		self.bound().fillRect(x, y, right - x, bottom - y, red, green, blue);
+	}
+}
+
+/// Names an item's content for a cache: what it is and which version.
+interface IThumbnailIdentity {
+	/// A stable name, such as the file's path or the asset's id.
+	///
+	/// @param item the item
+	/// @returns the name
+	string thumbnailIdentity(int item);
+
+	/// Changes whenever the item's pixels do, such as the modification time.
+	///
+	/// @param item the item
+	/// @returns the version
+	long long thumbnailVersion(int item);
+}
+
+/// A source that answers from a `ContentCache` before asking the source it
+/// wraps, and keeps what that source draws. Each stage is its own record,
+/// keyed by the tile's edge, so a second visit to a library draws nothing.
+class CachedThumbnailSource implements IThumbnailSource {
+	private IThumbnailSource _source;
+	private IThumbnailIdentity _identity;
+	private ContentCache _cache;
+
+	/// Caches what `source` draws in `cache`, by `identity`.
+	///
+	/// @param source draws on a miss
+	/// @param identity names items
+	/// @param cache the records
+	public CachedThumbnailSource(IThumbnailSource source, IThumbnailIdentity identity, ContentCache cache) {
+		self._source = source;
+		self._identity = identity;
+		self._cache = cache;
+	}
+
+	/// Writes the cached record, or draws and caches one.
+	///
+	/// @param item the item
+	/// @param tile where it goes
+	/// @returns false when the wrapped source has nothing for the item
+	public bool drawThumbnail(int item, ThumbnailTile tile) {
+		long long key = ContentCache.keyOf(self._identity.thumbnailIdentity(item), self._identity.thumbnailVersion(item), tile.edge);
+		Bytes? cached = self._cache.get(key);
+		if (cached != null && tile.writeRecord(cached)) { return true; }
+		if (!self._source.drawThumbnail(item, tile)) { return false; }
+		if (tile.extent != 0) { self._cache.put(key, tile.record()); }
+		return true;
 	}
 }

@@ -222,6 +222,43 @@ class GPUTileTarget {
 		return GPUTilePool.extent(fittedWidth < 1 ? 1 : fittedWidth, edge);
 	}
 
+	/// Copies the top-left `extent` of the tile out, for a cache: its width
+	/// and height as two big-endian 16-bit numbers, then its RGBA rows.
+	///
+	/// @param extent the packed size to copy
+	/// @returns the record
+	public Bytes record(int extent) {
+		int width = GPUTilePool.extentWidth(extent);
+		int height = GPUTilePool.extentHeight(extent);
+		if (self._bytes == null || width <= 0 || height <= 0 || width > self._edge || height > self._edge) { throw "GPUTileTarget.record needs an open target and an extent inside it"; }
+		var out = Bytes();
+		out.appendU16BE(width);
+		out.appendU16BE(height);
+		for (int y = 0; y < height; y++) {
+			unsigned char* line = self.row(y);
+			for (int x = 0; x < width * 4; x++) { out.append((int)line[x]); }
+		}
+		return out;
+	}
+
+	/// Writes a record made by `record` back into the tile, unscaled.
+	///
+	/// @param record the record
+	/// @returns the content's packed extent, or 0 when the record does not
+	/// fit this tile or is malformed
+	public int writeRecord(Bytes record) {
+		if (self._bytes == null || record.length < 4) { return 0; }
+		int width = record.readU16BE(0);
+		int height = record.readU16BE(2);
+		if (width <= 0 || height <= 0 || width > self._edge || height > self._edge || record.length != 4 + width * height * 4) { return 0; }
+		for (int y = 0; y < height; y++) {
+			unsigned char* line = self.row(y);
+			int base = 4 + y * width * 4;
+			for (int x = 0; x < width * 4; x++) { line[x] = (unsigned char)record.get(base + x); }
+		}
+		return GPUTilePool.extent(width, height);
+	}
+
 	/// Scales `image` into the tile, fitted with its aspect kept. Shrinking
 	/// averages up to 4 x 4 source texels per texel; enlarging takes the
 	/// nearest.
