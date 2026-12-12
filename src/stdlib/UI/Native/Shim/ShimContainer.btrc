@@ -46,11 +46,13 @@ class ShimChildState {
 class ShimContainerMutation {
 	private IShimView _owner;
 	private ShimViewNode _node;
-	private Vector<IShimView> _original;
+	private Vector<IShimView> _original = [];
 	private Vector<ShimChildState> _saved = [];
 	private Vector<ContainerEdit> _steps = [];
+	private string _failure = "";
+	private int _failedStep = -1;
 
-	public ShimContainerMutation(IShimView owner) { self._owner = owner; self._node = owner.node(); self._original = self._node.children.copy(); }
+	public ShimContainerMutation(IShimView owner) { self._owner = owner; self._node = owner.node(); }
 
 	private ShimChildState save(IShimView child) {
 		for saved in self._saved { if (saved.child == child) { return saved; } }
@@ -71,12 +73,122 @@ class ShimContainerMutation {
 		return result;
 	}
 
-	public ContainerBatchResult apply(long long expectedRevision, Vector<ContainerEdit> edits) {
+	/* Inserting views that belong to no container touches only them: the
+	 * other children keep their places, routes and interaction state, so
+	 * nothing about them is saved, compared or settled again. */
+	private bool freshInserts(Vector<ContainerEdit> edits) {
+		if (edits.isEmpty()) { return false; }
+		bool fresh = true;
+		int length = self._node.children.length;
+		for edit in edits {
+			if (edit == null || edit.kind != CONTAINER_EDIT_INSERT || edit.child == null) { fresh = false; break; }
+			IShimView? child = (IShimView?)edit.child;
+			if (child == null) { fresh = false; break; }
+			var childNode = child.node();
+			if (childNode.attached || childNode.insertPending || !childNode.isOpen() || childNode.faulted || childNode.context != self._node.context || childNode == self._node || childNode.contains(self._node) || edit.index < 0 || edit.index > length) { fresh = false; break; }
+			childNode.insertPending = true;
+			length++;
+		}
+		for edit in edits {
+			if (edit == null || edit.child == null) { continue; }
+			IShimView? child = (IShimView?)edit.child;
+			if (child != null) { child.node().insertPending = false; }
+		}
+		return fresh;
+	}
+
+	/* Containers place their children when they paint (a stack) or leave
+	 * that to their consumer, so an insert arranges nothing: the next frame
+	 * places the new views with the rest. */
+	private ContainerBatchResultKind insertFresh(Vector<ContainerEdit> edits) {
+		var transition = ShimAttachmentTransition();
+		Vector<IShimView> inserted = [];
+		try {
+			for edit in edits {
+				var child = ShimComposite.projection(edit.child);
+				inserted.push(child);
+				self._saved.push(ShimChildState(child));
+				if (!transition.prepare(child.node(), self._node.host)) { self._failure = "Native attachment capture capacity unavailable"; return CONTAINER_BATCH_REJECTED; }
+			}
+		} catch (string error) { self._failure = error; return CONTAINER_BATCH_REJECTED; }
+		bool eligible = self._node.effectiveEligible();
+		self._node.treeMutation = true; self._node.context.mutationDepth++;
+		ContainerBatchResultKind kind = CONTAINER_BATCH_COMMITTED;
+		string settlementFailure = "";
+		try {
+			int step = 0;
+			try {
+				for edit in edits {
+					var child = inserted.get(step);
+					var saved = self._saved.get(step);
+					if (edit.index == self._node.children.length) { self._node.children.push(child); }
+					else { self._node.children.insert(edit.index, child); }
+					saved.attempted = true; child.node().attached = true; child.attachTo(self._node.host);
+					step++;
+				}
+				self._node.treeRevision++;
+			} catch (string error) {
+				self._failure = error; self._failedStep = step < edits.length ? step : edits.length - 1;
+				bool restored = true;
+				for (int index = inserted.length - 1; index >= 0; index--) {
+					var child = inserted.get(index);
+					int at = self._node.childIndex(child);
+					if (at >= 0) { self._node.children.remove(at); }
+					var saved = self._saved.get(index);
+					try { if (saved.attempted) { child.node().attached = saved.attached; child.attachTo(saved.host); } }
+					catch (string inverse) { restored = false; self._failure = self._failure + "; inverse: " + inverse; }
+				}
+				kind = restored ? CONTAINER_BATCH_ROLLED_BACK : CONTAINER_BATCH_FAILED_QUARANTINED;
+				if (!restored) { self._node.treeRevision++; self._node.quarantine(inserted); }
+			}
+			bool committed = kind == CONTAINER_BATCH_COMMITTED;
+			for child in inserted { child.node().markInteraction(committed && eligible); }
+			for child in inserted { child.node().settleInteraction(); }
+			if (committed) { transition.commit(); }
+			else {
+				transition.abort();
+				if (kind == CONTAINER_BATCH_FAILED_QUARANTINED) {
+					self._node.cancelSemanticForest();
+					for child in inserted { child.node().cancelSemanticForest(); }
+				}
+			}
+			for child in inserted { child.node().publishInteraction(); }
+			self._node.invalidate();
+		} catch (string error) { settlementFailure = error; }
+		finally { self._node.context.mutationDepth--; self._node.treeMutation = false; }
+		try { transition.finish(); } catch (string error) { if (settlementFailure == "") { settlementFailure = error; } }
+		if (settlementFailure != "") { throw settlementFailure; }
+		return kind;
+	}
+
+	/* The entry checks every mutation shares; false when the revision is stale. */
+	private bool admit(long long expectedRevision, Vector<ContainerEdit> edits) {
 		self._node.requireOpen();
 		if (self._node.treeMutation || self._node.context.mutationDepth > 0) { throw "Native tree mutation cannot re-enter"; }
 		if (edits == null) { throw "Native tree edit sequence is missing"; }
-		if (expectedRevision != self._node.treeRevision) { return self.result(CONTAINER_BATCH_REJECTED, -1, "Container tree revision is stale"); }
+		if (expectedRevision != self._node.treeRevision) { return false; }
 		if (self._node.treeRevision == 9223372036854775807LL) { throw "Container tree revisions exhausted"; }
+		return true;
+	}
+
+	/* Applies the edits for a caller that needs only whether they committed,
+	 * without the batch result's list of every child; `failure()` says why not. */
+	public ContainerBatchResultKind commit(long long expectedRevision, Vector<ContainerEdit> edits) {
+		if (self.admit(expectedRevision, edits) && self.freshInserts(edits)) { return self.insertFresh(edits); }
+		var result = self.apply(expectedRevision, edits);
+		self._failure = result.error;
+		return result.kind;
+	}
+
+	public string failure() { return self._failure; }
+
+	public ContainerBatchResult apply(long long expectedRevision, Vector<ContainerEdit> edits) {
+		if (!self.admit(expectedRevision, edits)) { return self.result(CONTAINER_BATCH_REJECTED, -1, "Container tree revision is stale"); }
+		if (self.freshInserts(edits)) {
+			var kind = self.insertFresh(edits);
+			return self.result(kind, self._failedStep, self._failure);
+		}
+		self._original = self._node.children.copy();
 		var proposed = self._original.copy();
 		for child in self._original { self.save(child); }
 		int step = 0;
@@ -179,8 +291,8 @@ class ShimContainerView extends ShimNodeView {
 
 	public void insert(IView child, int index) {
 		var edit = ContainerEdit(); edit.kind = CONTAINER_EDIT_INSERT; edit.child = child; edit.index = index; Vector<ContainerEdit> edits = [edit];
-		IShimView owner = self; var result = ShimContainerMutation(owner).apply(self.node().treeRevision, edits);
-		if (result.kind != CONTAINER_BATCH_COMMITTED) { throw "Container insert failed: " + result.error; }
+		IShimView owner = self; var mutation = ShimContainerMutation(owner);
+		if (mutation.commit(self.node().treeRevision, edits) != CONTAINER_BATCH_COMMITTED) { throw "Container insert failed: " + mutation.failure(); }
 	}
 
 	public void move(IView child, int destinationIndex) {
@@ -191,8 +303,8 @@ class ShimContainerView extends ShimNodeView {
 
 	public void attach(IView child) {
 		var edit = ContainerEdit(); edit.kind = CONTAINER_EDIT_INSERT; edit.child = child; edit.index = self.node().children.length; Vector<ContainerEdit> edits = [edit];
-		IShimView owner = self; var result = ShimContainerMutation(owner).apply(self.node().treeRevision, edits);
-		if (result.kind != CONTAINER_BATCH_COMMITTED) { throw "Container attach failed: " + result.error; }
+		IShimView owner = self; var mutation = ShimContainerMutation(owner);
+		if (mutation.commit(self.node().treeRevision, edits) != CONTAINER_BATCH_COMMITTED) { throw "Container attach failed: " + mutation.failure(); }
 	}
 
 	public IView detach(IView child) {

@@ -405,6 +405,8 @@ class ShimViewNode implements IControlEventTarget, IShimActionTarget {
 	public bool closed = false;
 	public bool faulted = false;
 	public bool treeMutation = false;
+	/* Set while a container checks one batch's inserts, to find a view named twice. */
+	public bool insertPending = false;
 	public long long treeRevision = 1LL;
 	private Vector<IShimView> _quarantined = [];
 	private ShimViewHost? _routedHost = null;
