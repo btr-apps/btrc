@@ -356,6 +356,7 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 	private ShimWindowQuitCoordinator? _quitCoordinator;
 	private bool _running = false;
 	private bool _dispatching = false;
+	private bool _dispatchingFrame = false;
 	private bool _liveResizing = false;
 	private bool _closing = false;
 	private bool _closed = false;
@@ -429,16 +430,16 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 	/* GTK's thread is the one GUI.initialize started it on. */
 	private void requireUIThread() { if (!btrcShimIsMainThread()) { throw "Native application dispatch requires the main thread"; } }
 
-	private void requireIdle() {
+	private void requireCreation(bool allowDuringFrame = false) {
 		self.requireUIThread();
-		if (self._dispatching) { throw "Native event dispatch is already active"; }
+		if (self._dispatching && !(allowDuringFrame && self._dispatchingFrame)) { throw "Native event dispatch is already active"; }
 		if (self._closing || self._closed) { throw "Application shutdown has started"; }
-	}
-
-	private void requireCreation() {
-		self.requireIdle();
 		if (self._quitRequested) { throw "Application quit has been requested"; }
 	}
+
+	/* A display tick can grow the window's pool of child views. Keep the
+	 * dispatch guard on windows, dialogs and the event loop itself. */
+	private void requireViewCreation() { self.requireCreation(true); }
 
 	public bool isRunning() { self.requireUIThread(); return self._running || self._attachment != null; }
 
@@ -586,7 +587,7 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 		return window;
 	}
 
-	public void adopt(IView view) { self.requireCreation(); self.rememberView(view); }
+	public void adopt(IView view) { self.requireViewCreation(); self.rememberView(view); }
 
 	private void rememberView(IView view) {
 		for (int index = self._views.length - 1; index >= 0; index--) {
@@ -596,35 +597,35 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 		self._views.push(view);
 	}
 
-	public IButton createButton(string title) { self.requireCreation(); var view = ShimButton(self._context, title); self.rememberView(view); return view; }
+	public IButton createButton(string title) { self.requireViewCreation(); var view = ShimButton(self._context, title); self.rememberView(view); return view; }
 
-	public ITextField createTextField(string text, string placeholder) { self.requireCreation(); var view = ShimFeatures.createTextField(self._context, text, placeholder); self.rememberView(view); return view; }
+	public ITextField createTextField(string text, string placeholder) { self.requireViewCreation(); var view = ShimFeatures.createTextField(self._context, text, placeholder); self.rememberView(view); return view; }
 
-	public IContainer createContainer() { self.requireCreation(); var view = ShimContainer(self._context); self.rememberView(view); return view; }
+	public IContainer createContainer() { self.requireViewCreation(); var view = ShimContainer(self._context); self.rememberView(view); return view; }
 
-	public IStack createRow(double spacing) { self.requireCreation(); var view = ShimStack(self._context, false, spacing); self.rememberView(view); return view; }
+	public IStack createRow(double spacing) { self.requireViewCreation(); var view = ShimStack(self._context, false, spacing); self.rememberView(view); return view; }
 
-	public IStack createColumn(double spacing) { self.requireCreation(); var view = ShimStack(self._context, true, spacing); self.rememberView(view); return view; }
+	public IStack createColumn(double spacing) { self.requireViewCreation(); var view = ShimStack(self._context, true, spacing); self.rememberView(view); return view; }
 
-	public IGPUView createGPUView(bool capture) { self.requireCreation(); var view = ShimGPUView(self._context, capture); self.rememberView(view); return view; }
+	public IGPUView createGPUView(bool capture) { self.requireViewCreation(); var view = ShimGPUView(self._context, capture); self.rememberView(view); return view; }
 
-	public ILabel createLabel(string text) { self.requireCreation(); var view = ShimLabel(self._context, text); self.rememberView(view); return view; }
+	public ILabel createLabel(string text) { self.requireViewCreation(); var view = ShimLabel(self._context, text); self.rememberView(view); return view; }
 
-	public IImageView createImageView() { self.requireCreation(); var view = ShimImageView(self._context); self.rememberView(view); return view; }
+	public IImageView createImageView() { self.requireViewCreation(); var view = ShimImageView(self._context); self.rememberView(view); return view; }
 
-	public IPanel createPanel(RGBA fill, double radius) { self.requireCreation(); var view = ShimPanel(self._context, fill, radius); self.rememberView(view); return view; }
+	public IPanel createPanel(RGBA fill, double radius) { self.requireViewCreation(); var view = ShimPanel(self._context, fill, radius); self.rememberView(view); return view; }
 
-	public IProgressIndicator createProgressIndicator() { self.requireCreation(); var view = ShimProgressIndicator(self._context); self.rememberView(view); return view; }
+	public IProgressIndicator createProgressIndicator() { self.requireViewCreation(); var view = ShimProgressIndicator(self._context); self.rememberView(view); return view; }
 
-	public ILevelIndicator createLevelIndicator(double warning, double critical) { self.requireCreation(); var view = ShimLevelIndicator(self._context, warning, critical); self.rememberView(view); return view; }
+	public ILevelIndicator createLevelIndicator(double warning, double critical) { self.requireViewCreation(); var view = ShimLevelIndicator(self._context, warning, critical); self.rememberView(view); return view; }
 
-	public ISlider createSlider(double minimum, double maximum, int intervals) { self.requireCreation(); var view = ShimSlider(self._context, minimum, maximum, intervals); self.rememberView(view); return view; }
+	public ISlider createSlider(double minimum, double maximum, int intervals) { self.requireViewCreation(); var view = ShimSlider(self._context, minimum, maximum, intervals); self.rememberView(view); return view; }
 
-	public ISelect createSelect() { self.requireCreation(); var view = ShimFeatures.createSelect(self._context); self.rememberView(view); return view; }
+	public ISelect createSelect() { self.requireViewCreation(); var view = ShimFeatures.createSelect(self._context); self.rememberView(view); return view; }
 
-	public IScrollView createScrollView() { self.requireCreation(); var view = ShimScrollView(self._context); self.rememberView(view); return view; }
+	public IScrollView createScrollView() { self.requireViewCreation(); var view = ShimScrollView(self._context); self.rememberView(view); return view; }
 
-	public IGrid createGrid(int columns, int rows, double columnSpacing, double rowSpacing) { self.requireCreation(); var view = ShimGrid(self._context, columns, rows, columnSpacing, rowSpacing); self.rememberView(view); return view; }
+	public IGrid createGrid(int columns, int rows, double columnSpacing, double rowSpacing) { self.requireViewCreation(); var view = ShimGrid(self._context, columns, rows, columnSpacing, rowSpacing); self.rememberView(view); return view; }
 
 	public bool hasSystemMenuBar() { self.requireUIThread(); return btrcShimHasMenuBar(); }
 
@@ -752,7 +753,10 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 					btrcShimTelemetryRecordInputEvent((uint64_t)1);
 				}
 				var target = self.windowFor(event.window);
-				if (target != null) { target.dispatch(&event); }
+				if (target != null && event.type == (unsigned int)BTRC_SHIM_EVENT_DISPLAY_FRAME) {
+					self._dispatchingFrame = true;
+					try { target.dispatch(&event); } finally { self._dispatchingFrame = false; }
+				} else if (target != null) { target.dispatch(&event); }
 			}
 			if (dispatched == 4096 || btrcShimTicksNS() >= deadline || !self.canPollInput()) { self.signalTurn(); break; }
 			received = btrcShimPollEvent(&event) != 0;

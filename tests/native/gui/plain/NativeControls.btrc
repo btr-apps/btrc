@@ -1,14 +1,56 @@
+import Library.Testing.Expect;
 import Library.UI.Native;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IContainer;
 import Library.UI.Native.IWindow;
+
+/* Use the native display link. A synthetic tick outside event dispatch
+ * would miss the guard that used to reject every view factory. */
+class FrameControls implements IWindowDisplayFrameHandler, IApplicationWork {
+	private IWindow window;
+	private IContainer root;
+	public int frames = 0;
+
+	public FrameControls(IWindow window, IContainer root) { self.window = window; self.root = root; }
+
+	class void openWindow() { GUI.createWindow("Nested", 240.0, 120.0); }
+
+	class void createAfterQuit() { GUI.createLabel("Too late"); }
+
+	public void displayFrame(DisplayFrameEvent event) {
+		self.frames++;
+		if (self.frames == 1) {
+			var row = GUI.createRow();
+			row.attach(GUI.createLabel("Ready"));
+			row.attach(GUI.createButton("OK"));
+			self.root.attach(row);
+			row.arrange(0.0, 0.0, 240.0, 48.0);
+			Expect.throws(FrameControls.openWindow, "Native event dispatch is already active");
+			return;
+		}
+		Expect.isTrue(self.root.childCount() == 1 && self.root.childAt(0).isOpen(), "the new row survives the next display tick");
+		self.window.setDisplayFrameActive(false);
+		self.window.hide();
+		GUI.requestQuit();
+		Expect.throws(FrameControls.createAfterQuit, "Application quit has been requested");
+	}
+
+	public void run() { throw "Timed out waiting for two native display frames"; }
+}
 
 int main() {
 	GUI.initialize();
 	try {
 		var window = GUI.createWindow("Native controls", 240.0, 120.0);
-		var button = GUI.createButton("OK");
-		window.attachRoot(button);
+		var root = GUI.createContainer();
+		window.attachRoot(root);
+		var controls = FrameControls(window, root);
+		window.onDisplayFrame(controls, window.scope());
 		window.show();
-		window.hide();
+		window.setDisplayFrameActive(true);
+		GUI.postAfter(10.0, controls);
+		GUI.run();
+		Expect.intEq((long long)controls.frames, 2LL);
 	} finally { GUI.close(); }
 	print("PASS native controls");
 	return 0;
