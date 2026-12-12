@@ -178,8 +178,6 @@ def drive(tools: DevTools, url: str) -> None:
     # The table: select, activate, check, sort.
     page.click(".btrc-grid tbody tr[aria-rowindex='4'] td[data-col='0']")
     page.wait("table selection 2")
-    page.click(".btrc-grid tbody tr[aria-rowindex='4'] td[data-col='0']", count=2)
-    page.wait("table activated 2")
     page.click(".btrc-grid tbody tr[aria-rowindex='3'] input[type=checkbox]")
     page.wait("table toggled 1 done true")
     page.click(".btrc-grid th button")
@@ -188,10 +186,16 @@ def drive(tools: DevTools, url: str) -> None:
         "document.querySelector('[role=columnheader]').getAttribute('aria-sort') === 'ascending'"
     )
 
-    # A jump far down: the rows on screen fill from the data source's answer.
+    # The editor belongs to row 2 even when its DOM row is recycled on a far jump.
+    page.click(".btrc-grid tbody tr[aria-rowindex='4'] td[data-col='0']", count=2)
+    page.wait("table activated 2")
+    tools.wait_for("""document.activeElement.matches('.btrc-grid tbody input[type="text"]')""")
+    tools.send("Input.insertText", {"text": "Renamed"})
     tools.evaluate(
         f"document.querySelector('.btrc-grid').scrollTop = {FAR_ROW * ROW_HEIGHT}"
     )
+    page.wait("table edited 2 name Renamed")
+    assert tools.evaluate("""!document.querySelector('.btrc-grid tbody input[type="text"]')""")
     tools.wait_for(
         "(() => { const g = document.querySelector('.btrc-grid'); const first = Math.floor(g.scrollTop / 32);"
         " const tr = document.querySelector('.btrc-grid tbody tr[aria-rowindex=\"' + (first + 2) + '\"]');"
@@ -310,6 +314,7 @@ def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, comp
         "menu chose 90",
         "split selected recent now recent",
         "table activated 2",
+        "table edited 2 name Renamed",
         "table toggled 1 done true",
         "table sort name true",
         "tabs selected photos",

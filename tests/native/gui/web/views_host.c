@@ -107,6 +107,8 @@ int main(void) {
 	CHECK(btrcWebDomSplitWidth(split, 0) == 330.0 && btrcWebDomSplitWidth(split, 1) == 570.0);
 	btrcWebDomSplitDragged(split, 0, 9000.0);
 	CHECK(btrcWebDomSplitWidth(split, 0) == 400.0);
+	btrcWebDomSplitResized(split, 760.0);
+	CHECK(btrcWebDomSplitWidth(split, 0) == 200.0 && btrcWebDomSplitWidth(split, 1) == 320.0 && btrcWebDomSplitWidth(split, 2) == 240.0);
 	(void)take();
 	while (take().type != 0) {}
 	btrcWebDomSplitResized(split, 600.0);
@@ -120,6 +122,15 @@ int main(void) {
 	btrcWebDomSplitChose(split, 10);
 	CHECK(expect(BTRC_WEB_DOM_VIEW_SPLIT_ITEM, &seen) && seen.data1 == 10);
 	CHECK(btrcWebDomSplitCollapsed(split, 0));
+	/* A person closed the sidebar. Only the automatically folded inspector reopens. */
+	btrcWebDomSplitResized(split, 1200.0);
+	CHECK(btrcWebDomSplitCollapsed(split, 0) && !btrcWebDomSplitCollapsed(split, 2));
+	while (take().type != 0) {}
+	btrcWebDomSplitSetWidths(split, 1, 800.0, 800.0, 900.0);
+	CHECK(btrcWebDomSplitCollapsed(split, 2));
+	btrcWebDomSplitSetWidths(split, 1, 320.0, 320.0, 900.0);
+	CHECK(!btrcWebDomSplitCollapsed(split, 2));
+	for (Seen event = take(); event.type != 0; event = take()) { CHECK(event.type == BTRC_WEB_DOM_VIEW_HOST_RESIZED); }
 
 	/* Table: rows asked for by range, kept in a ring, selection by click and key. */
 	int table = btrcWebDomTableCreate(false);
@@ -172,8 +183,19 @@ int main(void) {
 	CHECK(take().type == 0);
 	btrcWebDomTableSetSelection(table, 0, 0, false);
 	CHECK(btrcWebDomTableSelectedCount(table) == 0);
+	btrcWebDomTableSetCell(table, 5000000, 0, "Renamed", NULL, false);
+	btrcWebDomTableReloadRows(table, 0, 10000000);
+	CHECK(btrcWebDomTableCellText(table, 5000000, 0) == NULL && btrcWebDomTableCellText(table, 7, 0) == NULL);
+	CHECK(expect(BTRC_WEB_DOM_VIEW_TABLE_VISIBLE, NULL));
 	btrcWebDomTableSetRowCount(table, 3);
 	CHECK(btrcWebDomTableCellText(table, 5000000, 0) == NULL);
+	btrcWebDomTableSetSelection(table, 1, 2, false);
+	btrcWebDomTableSetRowCount(table, 2);
+	CHECK(btrcWebDomTableSelectedCount(table) == 1 && btrcWebDomTableSelected(table, 0) == 1);
+	btrcWebDomTableSetRowCount(table, 3);
+	CHECK(!btrcWebDomTableRowSelected(table, 2));
+	btrcWebDomTableToggled(table, 3, 1);
+	CHECK(take().type == 0);
 
 	/* Outline. */
 	int outline = btrcWebDomTableCreate(true);
@@ -190,6 +212,8 @@ int main(void) {
 	CHECK(take().type == 0);
 	btrcWebDomTableEdited(outline, 1, 0, "Renamed");
 	CHECK(expect(BTRC_WEB_DOM_VIEW_TABLE_EDITED, &seen) && seen.data1 == 1 && strcmp(seen.text, "Renamed") == 0);
+	btrcWebDomTableEdited(outline, 10, 0, "Removed");
+	CHECK(take().type == 0);
 
 	/* Popover: a person's dismissal is reported, the program's close is not. */
 	int popover = btrcWebDomPopoverCreate();

@@ -132,7 +132,7 @@ class Composites implements IToolbarHandler, ISplitLayoutHandler, ITableViewHand
 		self.remove.arrange(620.0, 50.0, 120.0, 32.0);
 		self.remove.onAction(ShowDialog(self), self.scope);
 
-		self.table.addColumn("name", "Name", 300.0, (int)TABLE_COLUMN_SORTABLE | (int)TABLE_COLUMN_RESIZABLE);
+		self.table.addColumn("name", "Name", 300.0, (int)TABLE_COLUMN_SORTABLE | (int)TABLE_COLUMN_RESIZABLE | (int)TABLE_COLUMN_EDITABLE);
 		self.table.addColumn("done", "Done", 80.0, (int)TABLE_COLUMN_CHECK_BOX);
 		self.table.setDataSource(self.rows);
 		self.table.setRowCount(100000);
@@ -140,6 +140,7 @@ class Composites implements IToolbarHandler, ISplitLayoutHandler, ITableViewHand
 		self.table.onSelectionChanged(self, self.scope);
 		self.table.onActivated(self, self.scope);
 		self.table.onSort(self, self.scope);
+		self.table.onEdited(self, self.scope);
 		self.table.onToggled(self, self.scope);
 		content.attach(self.table);
 		self.table.arrange(0.0, 140.0, 600.0, 400.0);
@@ -185,6 +186,8 @@ class Composites implements IToolbarHandler, ISplitLayoutHandler, ITableViewHand
 		} else if (event.kind == TABLE_VIEW_SORT) {
 			print(f"table sort {event.columnId} {event.ascending}");
 			self.table.setSort(event.columnId, event.ascending);
+		} else if (event.kind == TABLE_VIEW_EDITED) {
+			print(f"table edited {event.row} {event.columnId} {event.text}");
 		} else if (event.kind == TABLE_VIEW_TOGGLED) {
 			print(f"table toggled {event.row} {event.columnId} {event.checked}");
 			if (event.checked && !self.rows.done.contains(event.row)) { self.rows.done.push(event.row); }

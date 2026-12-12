@@ -427,6 +427,13 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
     }
 
     void setRowCount(int rows) {
+        if (rows < rowCount) {
+            for (Cells cells : ring) {
+                if (cells.row >= rows) {
+                    cells.reset(-1, columns.size());
+                }
+            }
+        }
         rowCount = Math.max(0, rows);
         if (selection.length() > rowCount) {
             selection.clear(rowCount, selection.length());
@@ -440,10 +447,23 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
     }
 
     void reloadRows(int first, int count) {
-        for (int row = Math.max(0, first); row < Math.min(rowCount, first + count); row++) {
-            Cells cells = slot(row);
-            if (cells != null) {
-                cells.stale = true;
+        if (count <= 0) {
+            return;
+        }
+        long end = (long) first + count;
+        if (count >= ring.length) {
+            /* A full reload only needs to invalidate rows held by the ring. */
+            for (Cells cells : ring) {
+                if (cells.row >= 0 && cells.row >= first && cells.row < end) {
+                    cells.stale = true;
+                }
+            }
+        } else {
+            for (int row = Math.max(0, first); row < rowCount && row < end; row++) {
+                Cells cells = slot(row);
+                if (cells != null) {
+                    cells.stale = true;
+                }
             }
         }
         askedFirst = -1;
@@ -529,8 +549,8 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
         if (!extend) {
             selection.clear();
         }
-        if (count > 0 && first >= 0) {
-            selection.set(first, Math.min(rowCount, first + count));
+        if (count > 0 && first >= 0 && first < rowCount) {
+            selection.set(first, first + Math.min(count, rowCount - first));
         }
         picking &= !selection.isEmpty();
         rebindVisible();
