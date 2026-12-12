@@ -50,6 +50,7 @@ class GroupSummaries:
             return
         groups = source.graph.compilation_groups(source.root_source_path)
         candidates: dict[str, dict[str, FunctionDecl]] = {}
+        parameter_groups: set[str] = set()
         for declaration in program.declarations:
             if isinstance(declaration, (ImportDecl, TypedefDecl)):
                 continue
@@ -64,6 +65,9 @@ class GroupSummaries:
             group = groups.group_of(declaration.source_file)
             if group not in interfaces.summary_inputs:
                 return
+            if not declaration.params:
+                continue
+            parameter_groups.add(group)
             if any(param.type.pointer_depth > 0 for param in declaration.params):
                 candidates.setdefault(group, {})[declaration.name] = declaration
 
@@ -72,8 +76,10 @@ class GroupSummaries:
             _, dependencies = interfaces.summary_inputs[group]
             if not dependencies <= interfaces.summary_inputs.keys():
                 continue
-            # Include every imported body, even when its public header did
-            # not change. The program header covers aliases in other groups.
+            # A borrow edge needs a callee parameter. Filter only after
+            # taking the full closure. Keep every parameter type since an
+            # alias can hide a pointer. All headers still bind the key.
+            dependencies = dependencies & parameter_groups
             digest = hashlib.sha256(interface_digest.encode("ascii"))
             for name in sorted(dependencies):
                 ModuleUnitCompiler._append_key_field(digest, interfaces.summary_inputs[name][0])

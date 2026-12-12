@@ -726,11 +726,14 @@ program made up of free functions with bodies and typedefs, the compiler
 can reuse a positive borrow-only proof for a pointer parameter. The
 program must have no native declarations, classes, decorators, DSP or GPU
 functions. A `group-borrow-input-v1` key includes the whole program's
-position-free header digest and the exact source inputs of every group in
-the import closure. Even a callee body edit that keeps the same signature
-invalidates that proof. A typedef change also changes the program digest.
+position-free header digest and the exact source inputs of each group
+in the import closure that declares a function with parameters. A borrow
+proof follows an argument to a callee parameter. Changing a parameterless
+helper's body alone therefore preserves the proof if every function in
+that group is parameterless. The compiler still follows all imports through
+that group. Typedef edits change the program digest.
 
-The reader requires a verified BTRI for every group in that closure and
+The reader requires a verified BTRI for every group whose source it keys and
 reads the named function's BTRS row under a separate bound of 64 MiB.
 Only reached functions with matching pointer positions and current raw
 carrier types can use those facts. Unknown and negative answers go through

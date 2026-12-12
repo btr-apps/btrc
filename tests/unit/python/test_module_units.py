@@ -6273,8 +6273,8 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
             if row.label in {"readValue", "forward"}
         }
 
-    # A caller-only edit leaves both proofs intact. The proof keys include
-    # all imported bodies and typedefs, even for identical public signatures.
+    # A caller-only edit leaves both proofs intact. A callee taking a
+    # parameter binds its body, even for identical public signatures.
     types = root / "Types.btrc"
     types.write_text("typedef int Scalar;\nint readValue(Scalar* data) { return (int)data[0]; }\n")
     worker.write_text(
@@ -6328,6 +6328,35 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
     assert build("pointer-alias-clean", use_cache=False) == escaped
     caller(5)
     assert borrows(build("pointer-unproven", borrows=0)) == borrows(escaped)
+
+    # No borrow edge can land on scale(), but the compiler still validates
+    # its body and follows the import to offset(int).
+    settings = root / "Settings.btrc"
+    offset_file = root / "Offset.btrc"
+    offset_file.write_text("int offset(int value) { return value; }\n")
+    settings.write_text("import ./Offset.btrc;\nint scale() { return offset(1); }\n")
+    types.write_text("typedef int Scalar;\nint readValue(Scalar* data) { return (int)data[0]; }\n")
+    worker.write_text(
+        "import ./Types.btrc;\nimport ./Settings.btrc;\n"
+        "int forward(Scalar* data) { return readValue(data) + scale(); }\n"
+        "int inspect() { Scalar value = 7; return forward(&value); }\n"
+    )
+    seeded = build("pointer-scale", borrows=0)
+    assert borrows(seeded) == borrows(initial)
+    settings.write_text(settings.read_text().replace("offset(1)", "offset(2)"))
+    scaled = build("pointer-scale-edit", borrows=2)
+    assert scaled[1] == seeded[1] and scaled[0] != seeded[0]
+    assert build("pointer-scale-clean", use_cache=False) == scaled
+    assert build("pointer-scale-check", check=True) == scaled
+    valid = settings.read_text()
+    settings.write_text(valid.replace("offset(2)", "unknownValue"))
+    build("pointer-scale-invalid", failure=True)
+    settings.write_text(valid)
+    assert build("pointer-scale-rollback", hit=True) == scaled
+    offset_file.write_text("int offset(int value) { return value + 1; }\n")
+    changed_offset = build("pointer-offset-edit", borrows=1)
+    assert changed_offset[1] == scaled[1] and changed_offset[0] != scaled[0]
+    assert build("pointer-offset-clean", use_cache=False) == changed_offset
 
 
 @pytest.mark.skipif(os.name == "nt", reason="self-hosted artifact cache requires POSIX private directories")

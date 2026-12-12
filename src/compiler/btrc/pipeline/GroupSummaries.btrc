@@ -48,11 +48,14 @@ class GroupSummaries {
 		FeCompilationGroups groups = resolved.dependencies.compilationGroups(paths.identity(resolved.rootSourcePath));
 		Map<string, string> groupOfFile = {};
 		Map<string, Map<string, Node>> candidates = {};
+		Map<string, bool> parameterGroups = {};
 		for declaration in program.declarations() {
 			if (declaration.kind == NK_IMPORT_DECL || declaration.kind == NK_TYPEDEF_DECL) { continue; }
 			if (declaration.kind != NK_FUNCTION_DECL || declaration.bodyNode == null || declaration.gpu != null || !declaration.dspMode.isEmpty() || declaration.decorators().length > 0) { return hints; }
 			string group = GroupSummaries.groupOf(declaration, resolved, groups, paths, groupOfFile);
 			if (!interfaces.summaryInputs.has(group)) { return hints; }
+			if (declaration.params().length == 0) { continue; }
+			parameterGroups.put(group, true);
 			for param in declaration.params() {
 				if (param.type.pointerDepth <= 0) { continue; }
 				if (!candidates.has(group)) { candidates.put(group, {}); }
@@ -64,14 +67,16 @@ class GroupSummaries {
 		for group in candidates.keys() {
 			Vector<string> dependencies = interfaces.reachedGroups.get(group).keys();
 			dependencies.sort();
-			/* Include every imported body, even when its public header did
-			 * not change. The program header covers aliases in other groups. */
+			/* A borrow edge needs a callee parameter. Filter only after
+			 * taking the full closure. Keep every parameter type since an
+			 * alias can hide a pointer. All headers still bind the key. */
 			StringBuilder digest = StringBuilder();
 			digest.append(interfaces.digest);
 			bool complete = true;
 			bool available = true;
 			for name in dependencies {
 				if (!interfaces.summaryInputs.has(name)) { complete = false; break; }
+				if (!parameterGroups.has(name)) { continue; }
 				ModuleUnitCompiler.appendKeyField(digest, interfaces.summaryInputs.get(name));
 				if (!interfaces.interfaceHashes.has("group:" + name)) { available = false; }
 			}
