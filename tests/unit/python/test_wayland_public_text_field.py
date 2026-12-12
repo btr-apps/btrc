@@ -9,8 +9,9 @@ import time
 
 import pytest
 
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TOOL_TIMEOUT
-from tests.unit.python.test_first_party_wayland_window import NATIVE, PROBE, ROOT, SESSION, wayland_session_env
+from tests.unit.python.test_first_party_wayland_window import NATIVE, PROBE, ROOT, SESSION, TARGET, wayland_session_env
 from tests.unit.python.test_wayland_public_preview import build_app, empty_root_command
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="requires Linux Wayland client and compositor")
@@ -29,7 +30,8 @@ def test_unicode_edit_transactions(tmp_path):
             "-fsanitize=address,undefined",
             "-fno-omit-frame-pointer",
             NATIVE / "WaylandEditBuffer.c",
-            ROOT / "src/stdlib/UI/Native/Linux/Wayland/EditBuffer.c",
+            *ProviderSources.of(TARGET, "UI/Native/Linux/Wayland/EditBufferBridge.btrc").sources,
+            # Independent C reference for this isolated test of the editor.
             ROOT / "src/stdlib/Core/Text/Unicode/Grapheme.c",
             "-o",
             output,

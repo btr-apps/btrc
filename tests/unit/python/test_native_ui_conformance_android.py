@@ -28,7 +28,7 @@ from pathlib import Path
 import pytest
 
 from src.runtime.link_plan.native_plan import NativePlanBuilder
-from tests.harness.native import NativeBindingPackage
+from tests.harness.native import NativeBindingPackage, ProviderSources
 from tests.targets.android.gui import GUIAppBuilder, GUIAppRunner
 from tests.unit.python import test_native_ui_shell_windows as shell
 from tests.unit.python.native_ui_shell_fixtures import transpile
@@ -424,6 +424,7 @@ def test_android_menu_and_contact_frames(android_device, tmp_path, request):  # 
     abi = device.property("ro.product.cpu.abi")
     tools = AndroidBuildTools(device.sdk, abi)
     provider = REPO / "src/stdlib/UI/Native"
+    linked = ProviderSources.of(tools.label, "UI/Native/Shim/Shim.btrc", "UI/Native/Shim/ShimSurface.btrc")
     fixture = REPO / "tests/native/gui/android/menus"
     library = tmp_path / "libbtrcprogram.so"
     subprocess.run(
@@ -440,13 +441,8 @@ def test_android_menu_and_contact_frames(android_device, tmp_path, request):  # 
             "-I",
             provider,
             fixture / "MenuTouches.c",
-            provider / "Shim/Menu.c",
-            provider / "Android/Menus.c",
-            provider / "Android/AndroidShim.c",
-            provider / "Android/AndroidDrawn.c",
-            provider / "Shim/ShimAccessibility.c",
-            provider / "Android/AndroidSurface.c",
-            "-landroid",
+            *linked.sources,
+            *(f"-l{lib}" for lib in linked.libraries),
             "-Wl,-z,max-page-size=16384",
             "-Wl,--no-undefined",
             "-o",

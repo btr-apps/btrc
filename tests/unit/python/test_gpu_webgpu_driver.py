@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from src.compiler.python.application.compiler import Compiler, CompilerOptions
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TOOL_TIMEOUT
 from tests.harness.webgpu_browser import MAIN, WebProgram, WebReport, WebToolchain, run_script
 from tests.unit.python.test_media_dsp_parity import PARITY_HARNESS_BTRC
@@ -180,13 +181,15 @@ def test_webgpu_driver_is_a_web_only_source_of_the_driver_module() -> None:
 @pytest.mark.parametrize(
     ("source", "extra"),
     [
-        ("src/stdlib/GPU/Web/WebGPUDriver.c", ()),
-        ("src/stdlib/GPU/Web/WebCanvasSurface.c", ()),
-        ("src/stdlib/GPU/DriverFront.c", ()),
-        # Its EM_JS blocks end with the semicolon Emscripten documents, which
-        # the link plan allows on the Web.
-        ("src/stdlib/UI/Native/Web/WebDom.c", ("-Wno-extra-semi",)),
-        ("src/stdlib/UI/Native/Web/WebDomMaterial.c", ("-Wno-extra-semi",)),
+        # The DOM provider's EM_JS blocks end with Emscripten's documented semicolon.
+        (str(path.relative_to(REPO)), () if path.is_relative_to(GPU) else ("-Wno-extra-semi",))
+        for path in ProviderSources.of(
+            "web-wasm32",
+            "GPU/Driver.btrc",
+            "GPU/Web/WebCanvasSurface.btrc",
+            "UI/Native/Web/WebApplication.btrc",
+            "UI/Native/Web/WebMaterialView.btrc",
+        ).sources
     ],
 )
 def test_web_sources_compile_as_strict_c11_with_emscripten(tmp_path: Path, source: str, extra: tuple[str, ...]) -> None:

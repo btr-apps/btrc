@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.harness.native import ProviderSources
 from tests.harness.runner import BTRC_TRANSPILE_TIMEOUT
 from tests.harness.toolchains import HOST_C_COMPILERS
 from tests.unit.python.native_import_fixtures import apple_environment
@@ -224,36 +225,13 @@ int main(void) {
         encoding="utf-8",
     )
 
-    metal_obj = tmp_path / "MetalDriver.o"
-    gpu_obj = tmp_path / "btrc_gpu.o"
-    fuse_obj = tmp_path / "btrc_gpu_spirv_fuse.o"
+    plan = ProviderSources.of(None, "GPU/Driver.btrc")
     exe = tmp_path / "metal_fused_asan"
-
     asan_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g", "-O1"]
-    built_metal = _run_cc(
-        [
-            "/usr/bin/clang",
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-pedantic",
-            *arc_flag,
-            *asan_flags,
-            "-I",
-            str(ROOT / "src/runtime/gpu"),
-            "-c",
-            str(ROOT / "src/stdlib/GPU/Metal/MetalDriver.m"),
-            "-o",
-            str(metal_obj),
-        ]
-    )
-    assert built_metal.returncode == 0, built_metal.stderr
-
-    for src_path, obj_path in [
-        (ROOT / "src/runtime/gpu/btrc_gpu.c", gpu_obj),
-        (ROOT / "src/runtime/gpu/btrc_gpu_spirv_fuse.c", fuse_obj),
-    ]:
+    objects = []
+    for src_path in plan.sources:
+        obj_path = tmp_path / f"{src_path.stem}.o"
+        objects.append(str(obj_path))
         built = _run_cc(
             [
                 "/usr/bin/clang",
@@ -262,6 +240,7 @@ int main(void) {
                 "-Wextra",
                 "-Werror",
                 *asan_flags,
+                *(["-pedantic", *arc_flag] if src_path.suffix == ".m" else []),
                 "-I",
                 str(ROOT / "src/runtime/gpu"),
                 "-I",
@@ -285,19 +264,8 @@ int main(void) {
             "-I",
             str(ROOT / "src/runtime/gpu"),
             str(driver_c),
-            str(metal_obj),
-            str(gpu_obj),
-            str(fuse_obj),
-            "-framework",
-            "Foundation",
-            "-framework",
-            "CoreGraphics",
-            "-framework",
-            "Metal",
-            "-framework",
-            "MetalPerformanceShaders",
-            "-framework",
-            "QuartzCore",
+            *objects,
+            *plan.framework_flags(),
             "-lm",
             "-pthread",
             "-o",
@@ -316,10 +284,7 @@ int main(void) {
 def test_vulkan_and_cuda_drivers_compile_strict_c11_and_fix_fused_descriptors(tmp_path: Path) -> None:
     """Verify VulkanDriver.c and CudaDriver.c compile under strict C11 and contain heap-owned descriptors."""
     cc = HOST_C_COMPILERS[0]
-    for name, rel in [
-        ("VulkanDriver.o", "src/stdlib/GPU/Vulkan/VulkanDriver.c"),
-        ("CudaDriver.o", "src/stdlib/GPU/Cuda/CudaDriver.c"),
-    ]:
+    for source in ProviderSources.of("linux-x86_64", "GPU/Driver.btrc").sources:
         res = _run_cc(
             [
                 cc,
@@ -333,12 +298,12 @@ def test_vulkan_and_cuda_drivers_compile_strict_c11_and_fix_fused_descriptors(tm
                 "-I",
                 str(ROOT / "src/runtime/gpu"),
                 "-c",
-                str(ROOT / rel),
+                str(source),
                 "-o",
-                str(tmp_path / name),
+                str(tmp_path / source.with_suffix(".o").name),
             ]
         )
-        assert res.returncode == 0, f"{rel}: {res.stderr}"
+        assert res.returncode == 0, f"{source}: {res.stderr}"
 
     vk_src = (ROOT / "src/stdlib/GPU/Vulkan/VulkanDriver.c").read_text(encoding="utf-8")
     vk_batch = (ROOT / "src/stdlib/GPU/Vulkan/VulkanBatch.h").read_text(encoding="utf-8")

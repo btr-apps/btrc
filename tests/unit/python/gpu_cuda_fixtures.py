@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.harness.native import ProviderSources
+
 ROOT = Path(__file__).resolve().parents[3]
 BACKEND = ROOT / "src" / "stdlib" / "GPU" / "Cuda"
 DRIVER_HEADERS = ROOT / "src" / "runtime" / "gpu"
@@ -86,18 +88,24 @@ def compile_strict(
     )
 
 
+def cuda_sources(collective: bool) -> tuple[Path, ...]:
+    """The CUDA part of the Linux plan, also used with the stand-in on other hosts."""
+    modules = ["GPU/Driver.btrc"]
+    if collective:
+        modules.append("GPU/Cuda/CollectiveBinding.btrc")
+    return ProviderSources.of("linux-x86_64", *modules).in_directory(BACKEND)
+
+
 def build_native_test(compiler: str, program: str, directory: Path, *, collective: bool = False) -> Path:
     """Link one program of `tests/native/gpu/cuda` with the backend, as strict C11."""
 
     directory.mkdir(parents=True, exist_ok=True)
     executable = directory / program
-    sources = [FIXTURE / f"{program}.c", BACKEND / "CudaDriver.c"]
+    sources = [FIXTURE / f"{program}.c", *cuda_sources(collective)]
     defines: list[str] = []
-    if collective:
-        sources.append(BACKEND / "CudaCollective.c")
+    if collective and not sys.platform.startswith("linux"):
         # NCCL exists only for Linux; elsewhere the binding is built against the stand-in.
-        if not sys.platform.startswith("linux"):
-            defines.append("-DBTRC_GPU_CUDA_COLLECTIVE_ENABLED")
+        defines.append("-DBTRC_GPU_CUDA_COLLECTIVE_ENABLED")
     libraries = ["-lpthread", "-lm"] + (["-ldl"] if sys.platform.startswith("linux") else [])
     built = subprocess.run(
         [compiler, *STRICT_C11, *INCLUDES, *defines, *map(str, sources), "-o", str(executable), *libraries],

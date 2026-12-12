@@ -14,6 +14,7 @@ import pytest
 from src.compiler.python.application.compiler import Compiler, CompilerOptions
 from src.compiler.python.frontend import sources as frontend_sources
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanReader
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import RUN_TIMEOUT, TOOL_TIMEOUT
 from tests.unit.python.dom_host_fixtures import keep_host_services
 
@@ -196,8 +197,7 @@ int main(void) {
             "-Werror",
             "-I",
             str(mac_dir),
-            str(mac_dir / "AppKitControls.m"),
-            str(mac_dir / "AppKitDisplay.m"),
+            *ProviderSources.of(None, "UI/Native/MacOS/MacOSTextField.btrc").sources,
             str(driver),
             "-framework",
             "AppKit",

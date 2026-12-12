@@ -18,6 +18,7 @@ from src.compiler.python.application.compiler import Compiler, CompilerOptions
 from src.compiler.python.frontend import sources as frontend_sources
 from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder, TargetToolchain
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import RUN_TIMEOUT, TOOL_TIMEOUT
 
 REPO = Path(__file__).resolve().parents[3]
@@ -173,7 +174,7 @@ def test_web_dom_c11_emscripten_branch_and_js_helpers_verify_strictly(tmp_path: 
             "-I",
             str(WEB_DIR),
             "-c",
-            str(WEB_DIR / "WebDom.c"),
+            *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources,
             "-o",
             str(tmp_path / "WebDom.em.o"),
         ],
@@ -661,7 +662,7 @@ int main(void) {
             "-pedantic-errors",
             "-I",
             str(WEB_DIR),
-            str(WEB_DIR / "WebDom.c"),
+            *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources,
             str(driver_c),
             "-o",
             str(binary),

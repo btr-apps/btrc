@@ -23,10 +23,12 @@ from src.compiler.python.frontend.packages import (
 )
 from src.devex.driver import btrc_drive
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanError, TargetToolchain
+from tests.harness.native import ProviderSources
 from tests.unit.python.dom_host_fixtures import keep_host_services
 
 REPO = Path(__file__).resolve().parents[3]
 UI_NATIVE = REPO / "src/stdlib/UI/Native"
+TELEMETRY = "UI/Native/UITelemetry.btrc"
 
 EXPECTED_TELEMETRY_KEYS = {
     "running",
@@ -361,7 +363,7 @@ int main(int argc, char** argv) {
             "-fsanitize=address,undefined",
             "-I",
             str(UI_NATIVE / "Shim"),
-            str(UI_NATIVE / "Shim/ShimTelemetry.c"),
+            *ProviderSources.of("linux-x86_64", TELEMETRY).sources,
             str(harness_c),
             "-lm",
             "-lpthread",
@@ -841,11 +843,10 @@ def test_cross_compile_all_six_platforms_strict_c11_and_objc(tmp_path: Path) -> 
     # 1. macOS ObjC AppKitTelemetry.m and AppKitSharedFrame.m (both MRC and ARC)
     if sys.platform == "darwin":
         apple_env = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "DEVELOPER_DIR")}
-        for src_rel, extra, out_name in (
-            ("MacOS/AppKitTelemetry.m", [], "appkit_tel.o"),
-            ("MacOS/AppKitSharedFrame.m", [], "appkit_shared_frame_mrc.o"),
-            ("MacOS/AppKitSharedFrame.m", ["-fobjc-arc"], "appkit_shared_frame_arc.o"),
-        ):
+        shared = ProviderSources.of(None, "UI/Native/MacOS/MacOSSharedFrameView.btrc")
+        jobs = [(path, []) for path in ProviderSources.of(None, TELEMETRY).sources]
+        jobs.extend((path, flags) for path in shared.sources for flags in ([], ["-fobjc-arc"]))
+        for path, extra in jobs:
             mac_res = subprocess.run(
                 [
                     cc,
@@ -856,16 +857,16 @@ def test_cross_compile_all_six_platforms_strict_c11_and_objc(tmp_path: Path) -> 
                     "-Werror",
                     *extra,
                     "-c",
-                    str(UI_NATIVE / src_rel),
+                    path,
                     "-o",
-                    str(tmp_path / out_name),
+                    tmp_path / f"{path.stem}_{'arc' if extra else 'mrc'}.o",
                 ],
                 capture_output=True,
                 text=True,
                 timeout=60,
                 env=apple_env,
             )
-            assert mac_res.returncode == 0, f"{src_rel} {extra}: {mac_res.stderr}"
+            assert mac_res.returncode == 0, f"{path} {extra}: {mac_res.stderr}"
 
     # 2. WebDom.c (both host strict C11 -pedantic-errors AND -D__EMSCRIPTEN__)
     em_stub = tmp_path / "em_stub"
@@ -895,7 +896,7 @@ def test_cross_compile_all_six_platforms_strict_c11_and_objc(tmp_path: Path) -> 
                 "-pedantic-errors",
                 *extra_flags,
                 "-c",
-                str(UI_NATIVE / "Web/WebDom.c"),
+                *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources,
                 "-o",
                 str(tmp_path / out_name),
             ],
@@ -916,14 +917,10 @@ def test_cross_compile_all_six_platforms_strict_c11_and_objc(tmp_path: Path) -> 
         )
         if sdk_probe.returncode == 0 and sdk_probe.stdout.strip():
             ios_sdk = sdk_probe.stdout.strip()
-            for src_rel, extra, out_name in (
-                ("Shim/ShimTelemetry.c", ["-std=c11"], "ios_shim_tel.o"),
-                (
-                    "IOS/UIKitShim.m",
-                    ["-x", "objective-c", "-fno-objc-arc"],
-                    "ios_uikit_shim.o",
-                ),
-            ):
+            target = "ios-aarch64-simulator"
+            toolkit = ProviderSources.of(target).in_directory(UI_NATIVE / "IOS")
+            for path in (*ProviderSources.of(target, TELEMETRY).sources, *toolkit):
+                extra = ["-std=c11"] if path.suffix == ".c" else ["-x", "objective-c", "-fno-objc-arc"]
                 res = subprocess.run(
                     [
                         xcrun,
@@ -939,15 +936,15 @@ def test_cross_compile_all_six_platforms_strict_c11_and_objc(tmp_path: Path) -> 
                         "-Werror",
                         *extra,
                         "-c",
-                        str(UI_NATIVE / src_rel),
+                        path,
                         "-o",
-                        str(tmp_path / out_name),
+                        tmp_path / f"ios_{path.stem}.o",
                     ],
                     capture_output=True,
                     text=True,
                     timeout=60,
                 )
-                assert res.returncode == 0, f"{src_rel}: {res.stderr}"
+                assert res.returncode == 0, f"{path}: {res.stderr}"
 
     # 4. Linux (x86_64-linux-gnu & aarch64-linux-gnu), Windows (x86_64-windows-gnu), Android (-D__ANDROID__) via zig cc
     zig = shutil.which("zig")
@@ -987,6 +984,7 @@ typedef jarray jobjectArray;
 typedef jarray jbooleanArray;
 typedef jarray jbyteArray;
 typedef jarray jintArray;
+typedef jarray jlongArray;
 typedef jarray jfloatArray;
 typedef jarray jdoubleArray;
 typedef jobject jthrowable;
@@ -1032,6 +1030,7 @@ struct JNINativeInterface_ {
     jbooleanArray (*NewBooleanArray)(JNIEnv*, jsize);
     jbyteArray (*NewByteArray)(JNIEnv*, jsize);
     jintArray (*NewIntArray)(JNIEnv*, jsize);
+    jlongArray (*NewLongArray)(JNIEnv*, jsize);
     jfloatArray (*NewFloatArray)(JNIEnv*, jsize);
     jdoubleArray (*NewDoubleArray)(JNIEnv*, jsize);
     jbyte* (*GetByteArrayElements)(JNIEnv*, jbyteArray, jboolean*);
@@ -1041,6 +1040,7 @@ struct JNINativeInterface_ {
     void (*SetBooleanArrayRegion)(JNIEnv*, jbooleanArray, jsize, jsize, const jboolean*);
     void (*SetByteArrayRegion)(JNIEnv*, jbyteArray, jsize, jsize, const jbyte*);
     void (*SetIntArrayRegion)(JNIEnv*, jintArray, jsize, jsize, const jint*);
+    void (*SetLongArrayRegion)(JNIEnv*, jlongArray, jsize, jsize, const jlong*);
     void (*SetFloatArrayRegion)(JNIEnv*, jfloatArray, jsize, jsize, const jfloat*);
     void (*SetDoubleArrayRegion)(JNIEnv*, jdoubleArray, jsize, jsize, const jdouble*);
 };
@@ -1052,26 +1052,19 @@ struct JNIInvokeInterface_ {
 """,
         encoding="utf-8",
     )
-    cross_jobs = [
-        ("x86_64-linux-gnu", "Shim/ShimTelemetry.c", [], "linux_x64_tel.o"),
-        ("aarch64-linux-gnu", "Shim/ShimTelemetry.c", [], "linux_arm64_tel.o"),
-        (
-            "aarch64-linux-gnu",
-            "Shim/ShimTelemetry.c",
-            ["-D__ANDROID__"],
-            "android_arm64_tel.o",
-        ),
-        ("x86_64-windows-gnu", "Shim/ShimTelemetry.c", [], "win_x64_tel.o"),
-        ("x86_64-linux-gnu", "Linux/Wayland/Platform.c", [], "wayland_platform.o"),
-        ("x86_64-windows-gnu", "Windows/Win32Shim.c", [], "win32_shim.o"),
-        (
-            "aarch64-linux-gnu",
-            "Android/AndroidShim.c",
-            ["-D__ANDROID__", "-D_POSIX_C_SOURCE=200809L", "-I", str(android_inc)],
-            "android_shim.o",
-        ),
-    ]
-    for target, src_rel, extra, out_name in cross_jobs:
+    cross_jobs = []
+    for label, triple, folder in (
+        ("linux-x86_64", "x86_64-linux-gnu", "Linux/Wayland"),
+        ("linux-aarch64", "aarch64-linux-gnu", None),
+        ("android-aarch64", "aarch64-linux-gnu", "Android"),
+        ("windows-x86_64", "x86_64-windows-gnu", "Windows"),
+    ):
+        extra = ["-D__ANDROID__", "-D_POSIX_C_SOURCE=200809L", "-I", str(android_inc)] if folder == "Android" else []
+        units = ProviderSources.of(label, TELEMETRY).sources
+        if folder:
+            units += ProviderSources.of(label).in_directory(UI_NATIVE / folder)
+        cross_jobs.extend((triple, path, extra, f"{label}_{path.stem}.o") for path in units if path.suffix == ".c")
+    for target, path, extra, out_name in cross_jobs:
         res = subprocess.run(
             [
                 zig,
@@ -1084,7 +1077,7 @@ struct JNIInvokeInterface_ {
                 "-Werror",
                 *extra,
                 "-c",
-                str(UI_NATIVE / src_rel),
+                path,
                 "-o",
                 str(tmp_path / out_name),
             ],
@@ -1092,7 +1085,7 @@ struct JNIInvokeInterface_ {
             text=True,
             timeout=60,
         )
-        assert res.returncode == 0, f"{target} {src_rel}: {res.stdout}\n{res.stderr}"
+        assert res.returncode == 0, f"{target} {path}: {res.stdout}\n{res.stderr}"
 
 
 def test_shim_clipboard_and_manifest_parity_across_all_platforms() -> None:
@@ -1281,7 +1274,7 @@ int main(int argc, char** argv) {
             str(UI_NATIVE / "Shim"),
             "-I",
             str(gpu_runtime),
-            str(UI_NATIVE / "Shim/ShimTelemetry.c"),
+            *ProviderSources.of("linux-x86_64", TELEMETRY).sources,
             str(driver_tu),
             str(shim_main),
             "-lm",
@@ -1413,8 +1406,7 @@ int main(int argc, char** argv) {
                 str(UI_NATIVE / "MacOS"),
                 "-I",
                 str(gpu_runtime),
-                str(UI_NATIVE / "MacOS/AppKitTelemetry.m"),
-                str(REPO / "src/stdlib/GPU/Metal/MetalDriver.m"),
+                *ProviderSources.of(None, TELEMETRY, "GPU/Driver.btrc").sources,
                 str(driver_tu),
                 str(appkit_main),
                 "-framework",

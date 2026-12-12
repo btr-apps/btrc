@@ -14,6 +14,7 @@ headless page; nothing reaches the system's input.
 import subprocess
 from pathlib import Path
 
+from tests.harness.native import ProviderSources
 from tests.harness.webgpu_browser import WebToolchain, run_script
 
 REPO = Path(__file__).resolve().parents[3]
@@ -68,7 +69,7 @@ def build(directory):
         *STRICT,
         f"-I{WEB}",
         str(PROBE),
-        str(WEB / "WebAccessibility.c"),
+        *ProviderSources.of("web-wasm32", "UI/Native/Web/WebAccessibility.btrc").sources,
         "-sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8",
         "-o",
         str(directory / "probe.js"),

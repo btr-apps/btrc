@@ -34,6 +34,7 @@ from tests.harness.gpu import (
     ShaderHeader,
     VulkanRuntime,
 )
+from tests.harness.native import ProviderSources
 from tests.harness.runner import TargetEnvironment, TargetRows
 from tests.harness.toolchains import TOOL_TIMEOUT, TRANSPILE_TIMEOUT
 from tests.unit.python.gpu_spirv_fixtures import fixtures as gpu_fixtures
@@ -174,7 +175,7 @@ def test_wayland_edr_strict_c11_and_color_manager_wiring(tmp_path: Path) -> None
     wayland_dir = REPO / "src/stdlib/UI/Native/Linux/Wayland"
     shim_dir = REPO / "src/stdlib/UI/Native/Shim"
 
-    for src in (wayland_dir / "Wire.c", wayland_dir / "Window.c"):
+    for src in ProviderSources.of("linux-x86_64").in_directory(wayland_dir):
         obj = tmp_path / f"{src.stem}.o"
         res = subprocess.run(
             [
@@ -528,12 +529,9 @@ def test_apple_http_and_bluetooth_ubsan_and_ios_sdk_compile(tmp_path: Path) -> N
             "-fno-sanitize-recover=all",
             f"-I{REPO}",
             str(driver_m),
-            str(REPO / "src/stdlib/Net/HTTP/Apple/URLSessionTransport.m"),
-            str(REPO / "src/stdlib/Net/HTTP/Apple/URLSessionTrust.m"),
-            str(REPO / "src/stdlib/Net/HTTP/Apple/NetworkTLSTransport.m"),
-            str(REPO / "src/stdlib/Net/HTTP/Unix/ClientResolver.c"),
-            str(REPO / "src/stdlib/Hardware/Bluetooth/Apple/RunLoop.m"),
-            str(REPO / "src/stdlib/Hardware/Bluetooth/MacOS/Classic.m"),
+            *ProviderSources.of(
+                None, "Net/HTTP/Apple/HTTPNetworkTLS.btrc", "Hardware/Bluetooth/MacOS/L2CAPProvider.btrc"
+            ).sources,
             "-framework",
             "Foundation",
             "-framework",
@@ -558,7 +556,7 @@ def test_apple_http_and_bluetooth_ubsan_and_ios_sdk_compile(tmp_path: Path) -> N
     ran = subprocess.run([str(driver_bin)], capture_output=True, text=True, timeout=30, check=False)
     assert ran.returncode == 0, (ran.returncode, ran.stderr)
 
-    # Also compile both Apple HTTP Objective-C files against the iOS Simulator SDK if installed.
+    # Also compile the HTTP provider against the iOS Simulator SDK if installed.
     ios_sdk_proc = subprocess.run(
         ["/usr/bin/xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"],
         capture_output=True,
@@ -568,10 +566,7 @@ def test_apple_http_and_bluetooth_ubsan_and_ios_sdk_compile(tmp_path: Path) -> N
     )
     if ios_sdk_proc.returncode == 0 and ios_sdk_proc.stdout.strip():
         ios_sdk = ios_sdk_proc.stdout.strip()
-        for src in (
-            REPO / "src/stdlib/Net/HTTP/Apple/URLSessionTransport.m",
-            REPO / "src/stdlib/Net/HTTP/Apple/NetworkTLSTransport.m",
-        ):
+        for src in ProviderSources.of("ios-aarch64-simulator", "Net/HTTP/Apple/HTTPNetworkTLS.btrc").sources:
             res = subprocess.run(
                 [
                     "/usr/bin/clang",
@@ -670,23 +665,18 @@ int main() {{
 def test_slices_b1_b2_b3a_windows_c11_native_units_compile(tmp_path: Path) -> None:
     """Verifies strict C11 compilation of Slice B1/B2 native Windows C shims (Tray, FileWatcher, Display/EDR, IPC)."""
     zig = _zig_path()
-    units = [
-        (REPO / "src/stdlib/UI/Native/Tray/Windows/Win32Tray.c", []),
-        (REPO / "src/stdlib/System/FileSystem/Windows/Win32FileWatcher.c", []),
-        (REPO / "src/stdlib/Net/IPC/Windows/PeerCredentials.c", []),
-        (
-            REPO / "src/stdlib/UI/Native/Windows/Win32Shim.c",
-            [REPO / "src/stdlib/UI/Native/Shim", REPO / "src/stdlib/UI/Native/Windows"],
-        ),
-        (
-            REPO / "src/stdlib/UI/Native/Windows/Win32Controls.c",
-            [REPO / "src/stdlib/UI/Native/Shim", REPO / "src/stdlib/UI/Native/Windows"],
-        ),
-    ]
-    for src, includes in units:
-        inc_flags: list[str] = []
-        for inc in includes:
-            inc_flags.extend(["-I", str(inc)])
+    native = REPO / "src/stdlib/UI/Native"
+    units = ProviderSources.of(
+        "windows-x86_64",
+        "UI/Native/Tray/Windows/WindowsTray.btrc",
+        "System/FileSystem/Windows/FileWatcherProvider.btrc",
+        "Net/IPC/Windows/LocalPeerCredentialsProvider.btrc",
+        "UI/Native/Shim/Shim.btrc",
+    )
+    for src in units.sources:
+        inc_flags = []
+        if src.parent == native / "Windows":
+            inc_flags = ["-I", str(native / "Shim"), "-I", str(native / "Windows")]
         res = subprocess.run(
             [
                 zig,

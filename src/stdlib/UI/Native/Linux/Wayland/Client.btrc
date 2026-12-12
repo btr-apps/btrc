@@ -1,0 +1,2 @@
+/* The Wayland protocol client owns windows, input, cursors and clipboard
+ * transfers. It has no dependency on the widget toolkit or dispatcher. */

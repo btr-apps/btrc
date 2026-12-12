@@ -23,7 +23,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT
+from tests.targets.android.build import ROWS
 from tests.targets.android.gui import STDLIB_JAVA
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -86,10 +88,9 @@ def test_windows_drawn_accessibility_and_ime_compile(architecture, tmp_path):
     zig = shutil.which("zig")
     if zig is None:
         pytest.skip("needs zig for the MinGW targets")
-    for source in ("Windows/Win32Accessibility.c", "Windows/Win32Shim.c", "Shim/ShimAccessibility.c"):
-        compiled(
-            [zig, "cc", "-target", WINDOWS[architecture], *STRICT, "-c", NATIVE / source, "-o", tmp_path / "out.o"]
-        )
+    target = WINDOWS[architecture]
+    for source in ProviderSources.of("windows-" + target.split("-")[0]).sources:
+        compiled([zig, "cc", "-target", target, *STRICT, "-c", source, "-o", tmp_path / "out.o"])
 
 
 def ndk_clang(name):
@@ -103,8 +104,8 @@ def ndk_clang(name):
 @pytest.mark.parametrize("abi", sorted(ANDROID))
 def test_android_drawn_accessibility_and_input_connection_compile(abi, tmp_path):
     clang = ndk_clang(ANDROID[abi])
-    for source in ("Android/AndroidDrawn.c", "Android/AndroidShim.c", "Shim/ShimAccessibility.c"):
-        compiled([clang, *STRICT, "-c", NATIVE / source, "-o", tmp_path / "out.o"])
+    for source in ProviderSources.of(ROWS[abi][0]).sources:
+        compiled([clang, *STRICT, "-c", source, "-o", tmp_path / "out.o"])
 
 
 def test_android_shim_java_compiles_against_the_platform(tmp_path):

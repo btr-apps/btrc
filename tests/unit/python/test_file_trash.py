@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import configured_c_compiler
 
 FILESYSTEM = Path(__file__).resolve().parents[3] / "src/stdlib/System/FileSystem"
@@ -31,20 +32,8 @@ int main(int argc, char **argv) {
 """
     )
     # The positive cases use a private freedesktop trash in the temporary directory.
-    if sys.platform == "darwin":
-        driver, provider, libraries = (
-            ["/usr/bin/clang"],
-            "Apple/Trash.m",
-            ["-framework", "Foundation"],
-        )
-    elif sys.platform == "win32":
-        driver, provider, libraries = (
-            configured_c_compiler(),
-            "Windows/Trash.c",
-            ["-lshell32", "-lole32", "-luuid"],
-        )
-    else:
-        driver, provider, libraries = configured_c_compiler(), "Linux/Trash.c", []
+    driver = ["/usr/bin/clang"] if sys.platform == "darwin" else configured_c_compiler()
+    plan = ProviderSources.of(None, "System/FileSystem/Trash.btrc")
     binary = tmp_path / ("trash.exe" if sys.platform == "win32" else "trash")
     subprocess.run(
         [
@@ -53,8 +42,9 @@ int main(int argc, char **argv) {
             "-I",
             FILESYSTEM,
             source,
-            FILESYSTEM / provider,
-            *libraries,
+            *plan.sources,
+            *plan.framework_flags(),
+            *(f"-l{name}" for name in plan.libraries),
             "-o",
             binary,
         ],

@@ -21,6 +21,7 @@ import pytest
 
 from src.compiler.python.frontend.packages import PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanError, TargetToolchain
+from tests.harness.native import ProviderSources
 from tests.harness.runner import TargetEnvironment, TargetRows
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -44,11 +45,6 @@ SANITIZE = ("-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-g")
 # The dev shell's SDK and linker variables point Apple's clang at Nix's SQLite
 # and make a sanitized binary deadlock in dyld.
 SHELL_VARIABLES = ("DEVELOPER_DIR", "SDKROOT", "NIX_CFLAGS_COMPILE", "NIX_LDFLAGS", "MACOSX_DEPLOYMENT_TARGET")
-UNITS = {
-    "system": {"Apple/SystemSQLite.c"},
-    "winsqlite3": {"Windows/WinSQLite.c"},
-    "bundled": {"Bundled/Amalgamation.c", "Bundled/BundledSQLite.c"},
-}
 TARGETS = {
     "macos-aarch64": "system",
     "macos-x86_64": "system",
@@ -115,7 +111,14 @@ def _build(compiler, target, directory, request, *, sanitized=False, compile_fla
             for unit in json.loads(plan.read_text())["units"]
             if Path(unit["path"]).is_relative_to(PACKAGE)
         }
-        assert units == UNITS[TARGETS[target]]
+        assert (
+            units
+            == {
+                "system": {"Apple/SystemSQLite.c"},
+                "winsqlite3": {"Windows/WinSQLite.c"},
+                "bundled": {"Bundled/Amalgamation.c", "Bundled/BundledSQLite.c"},
+            }[TARGETS[target]]
+        )
         sanitizer = SANITIZE if sanitized else ()
         host_apple = sys.platform == "darwin" and row.operating_system == "macos" and target == _host()
         builder = NativePlanBuilder(runner=_system_clang) if host_apple else NativePlanBuilder()
@@ -224,9 +227,9 @@ def test_the_web_units_pass_under_node(tmp_path):
         return ran
 
     objects = []
-    for unit in sorted(UNITS["bundled"]):
-        objects.append(tmp_path / (Path(unit).stem + ".o"))
-        compiled = run([emcc, *STRICT, "-O2", "-c", PACKAGE / unit, "-o", objects[-1]])
+    for unit in ProviderSources.of("web-wasm32", "Data/SQLite/SQLiteDatabase.btrc").sources:
+        objects.append(tmp_path / (unit.stem + ".o"))
+        compiled = run([emcc, *STRICT, "-O2", "-c", unit, "-o", objects[-1]])
         assert compiled.stderr == "", compiled.stderr
     harness = tmp_path / "harness.js"
     run([emcc, *STRICT, "-O1", f"-I{PACKAGE}", NATIVE / "web" / "WebSQLiteHarness.c", *objects, "-o", harness])

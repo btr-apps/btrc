@@ -34,7 +34,7 @@ from src.compiler.python.application.compiler import Compiler, CompilerOptions
 from src.compiler.python.frontend import sources as frontend_sources
 from src.compiler.python.frontend.packages import PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder
-from tests.harness.native import stub_sysroot
+from tests.harness.native import ProviderSources, stub_sysroot
 from tests.harness.toolchains import RUN_TIMEOUT
 from tests.unit.python.dom_host_fixtures import keep_host_services
 
@@ -559,7 +559,7 @@ int main(void) {
             "-Werror",
             "-I",
             str(UI_NATIVE / "Web"),
-            str(UI_NATIVE / "Web/WebDom.c"),
+            *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources,
             str(dom_harness),
             "-o",
             str(dom_bin),
@@ -725,7 +725,7 @@ def test_cross_platform_c11_and_objc_backend_compile_clean(tmp_path: Path) -> No
             "-Wextra",
             "-Werror",
             "-c",
-            str(UI_NATIVE / "Web/WebDom.c"),
+            *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources,
             "-o",
             str(tmp_path / "webdom.o"),
         ],
@@ -746,7 +746,7 @@ def test_cross_platform_c11_and_objc_backend_compile_clean(tmp_path: Path) -> No
                 "-Wextra",
                 "-Werror",
                 "-c",
-                str(UI_NATIVE / "MacOS/AppKitTouches.m"),
+                *ProviderSources.of(None, "UI/Native/MacOS/MacOSViewInput.btrc").sources,
                 "-o",
                 str(tmp_path / "touches.o"),
             ],
@@ -766,77 +766,59 @@ def test_cross_platform_c11_and_objc_backend_compile_clean(tmp_path: Path) -> No
             timeout=30,
         )
         if sdk_probe.returncode == 0:
-            res_ios = subprocess.run(
-                [
-                    "/usr/bin/xcrun",
-                    "--sdk",
-                    "iphonesimulator",
-                    "clang",
-                    "-arch",
-                    "arm64",
-                    "-mios-simulator-version-min=17.0",
-                    "-ObjC",
-                    "-std=c11",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    "-c",
-                    str(UI_NATIVE / "IOS/UIKitShim.m"),
-                    "-o",
-                    str(tmp_path / "uikit.o"),
-                ],
-                env=apple_env,
-                capture_output=True,
-                text=True,
-                timeout=90,
-            )
-            assert res_ios.returncode == 0, res_ios.stderr
+            toolkit = ProviderSources.of("ios-aarch64-simulator")
+            for path in toolkit.in_directory(UI_NATIVE / "IOS"):
+                res_ios = subprocess.run(
+                    [
+                        "/usr/bin/xcrun",
+                        "--sdk",
+                        "iphonesimulator",
+                        "clang",
+                        "-arch",
+                        "arm64",
+                        "-mios-simulator-version-min=17.0",
+                        "-ObjC",
+                        "-std=c11",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        "-c",
+                        path,
+                        "-o",
+                        tmp_path / f"{path.stem}.o",
+                    ],
+                    env=apple_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                assert res_ios.returncode == 0, res_ios.stderr
 
     zig = shutil.which("zig")
     if zig is not None:
-        for fname in ("Keymap.c", "Input.c", "TouchInput.c", "Platform.c"):
-            res_wl = subprocess.run(
-                [
-                    zig,
-                    "cc",
-                    "-target",
-                    "x86_64-linux-gnu",
-                    "-std=c11",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    "-c",
-                    str(UI_NATIVE / "Linux/Wayland" / fname),
-                    "-o",
-                    str(tmp_path / f"wl_{fname}.o"),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=90,
-            )
-            assert res_wl.returncode == 0, f"{fname}: {res_wl.stderr}"
-
-        for fname in ("Win32Shim.c", "Touches.c"):
-            res_win = subprocess.run(
-                [
-                    zig,
-                    "cc",
-                    "-target",
-                    "x86_64-windows-gnu",
-                    "-std=c11",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    "-c",
-                    str(UI_NATIVE / "Windows" / fname),
-                    "-o",
-                    str(tmp_path / f"win_{fname}.o"),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=90,
-            )
-            assert res_win.returncode == 0, f"{fname}: {res_win.stderr}"
+        for target, folder in (("linux", "Linux/Wayland"), ("windows", "Windows")):
+            linked = ProviderSources.of(f"{target}-x86_64")
+            for source in linked.in_directory(UI_NATIVE / folder):
+                compiled = subprocess.run(
+                    [
+                        zig,
+                        "cc",
+                        "-target",
+                        f"x86_64-{target}-gnu",
+                        "-std=c11",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        "-c",
+                        source,
+                        "-o",
+                        tmp_path / f"{target}_{source.stem}.o",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                assert compiled.returncode == 0, f"{source}: {compiled.stderr}"
 
 
 def _link_tree(src: Path, dst: Path) -> None:

@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanReader
+from tests.harness.native import ProviderSources
 from tests.unit.python.test_network_runtime import _transpile
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -39,12 +40,6 @@ def _plain_environment() -> dict[str, str]:
     if sys.platform != "darwin":
         return dict(os.environ)
     return {key: value for key, value in os.environ.items() if key not in NIX_ON_APPLE}
-
-
-def _platform_sources() -> list[Path]:
-    if sys.platform == "darwin":
-        return [PACKAGE / "Apple" / "WorkerThreads.c"]
-    return [PACKAGE / "Posix" / "WorkerThreads.c", PACKAGE / "Linux" / "RealtimeKit.c"]
 
 
 def _platform_libraries() -> list[str]:
@@ -67,8 +62,7 @@ def _build_c(executable: Path, program: str, *flags: str) -> None:
         "-pthread",
         *flags,
         f"-I{PACKAGE / 'Native'}",
-        str(PACKAGE / "Native" / "WorkerPool.c"),
-        *map(str, _platform_sources()),
+        *ProviderSources.of(None, "Media/Realtime/RealtimeWorkerPool.btrc").sources,
         str(FIXTURE / program),
         "-o",
         str(executable),
@@ -107,7 +101,10 @@ def test_pool_program_is_the_same_c_and_plan_on_both_frontends(
         for unit in NativePlanReader().read(plan).units
         if unit.package == "btrc_stdlib_media_realtime"
     }
-    assert sources == {"Native/WorkerPool.c", *(p.relative_to(PACKAGE).as_posix() for p in _platform_sources())}
+    if sys.platform == "darwin":
+        assert sources == {"Native/WorkerPool.c", "Apple/WorkerThreads.c"}
+    else:
+        assert sources == {"Native/WorkerPool.c", "Posix/WorkerThreads.c", "Linux/RealtimeKit.c"}
     if compiler == "btrc":
         reference = tmp_path / "pool-reference.c"
         reference_plan = _transpile("python", FIXTURE / "PoolConformance.btrc", reference, request)

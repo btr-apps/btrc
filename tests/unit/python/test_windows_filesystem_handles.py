@@ -34,13 +34,13 @@ from src.compiler.python.application.results import CompilerOptions
 from src.compiler.python.artifacts.selfhost import SelfhostBundleBuilder
 from src.compiler.python.frontend.packages import PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanError, RuntimeObjects, TargetToolchain
+from tests.harness.native import ProviderSources
 from tests.harness.runner import TargetEnvironment, TargetRows
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, RUN_TIMEOUT, TRANSPILE_TIMEOUT
 from tests.unit.python.btrcc_binary_fixtures import bundle_fixture
 
 REPO = Path(__file__).resolve().parents[3]
 CASES = REPO / "tests/native/filesystem_windows/WindowsFileSystemCases.btrc"
-PROVIDER_C = "src/stdlib/System/FileSystem/Windows/Win32FileSystem.c"
 TARGETS = {"windows-x64": "x86_64", "windows-arm64": "aarch64"}
 # Every case the program runs; unc and dacl-denied may report a classified skip
 # where the runner denies the administrative share or bypasses access lists.
@@ -155,9 +155,10 @@ def zig() -> str:
 @pytest.mark.parametrize("architecture", TARGETS.values())
 def test_relocated_bundle_shares_windows_object_security(architecture, zig, tmp_path):
     source_root, binary = bundle_fixture(tmp_path / "source")
+    # The relocated provider includes private implementation files beside it.
+    provider = Path("src/stdlib/System/FileSystem/Windows")
+    shutil.copytree(REPO / provider, source_root / provider)
     for relative in (
-        PROVIDER_C,
-        "src/stdlib/System/FileSystem/Windows/Win32FileIdentity.c",
         "src/runtime/windows-win32/windows_security.h",
         "src/runtime/windows-win32/windows_file_identity.h",
         "src/runtime/windows-win32/windows_filesystem.h",
@@ -270,7 +271,7 @@ def test_both_frontends_build_the_windows_cases(target, zig, request, tmp_path):
                 "-include",
                 str(REPO / "src/runtime/windows-posix/btrc_win_compat.h"),
                 str(generated),
-                str(REPO / "src/stdlib/System/FileSystem/MappedFileNative.c"),
+                *ProviderSources.of(target, "System/FileSystem/MappedFile.btrc").sources,
                 *runtime_objects,
                 "-o",
                 str(executable),

@@ -30,10 +30,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from tests.harness.gpu import (
-    DRIVER,
     DRIVER_HEADER_DIRECTORY,
+    DRIVER_MODULE,
     RUNNER,
-    SPIRV_FUSE,
     STRICT_C11,
     BackendComparison,
     EmittedDescriptors,
@@ -43,6 +42,7 @@ from tests.harness.gpu import (
     RunnerHeader,
     ShaderHeader,
 )
+from tests.harness.native import ProviderSources
 from tests.harness.runner import language_test_files
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TRANSPILE_TIMEOUT, configured_c_compiler
 from tests.unit.python.gpu_spirv_fixtures import fixtures
@@ -50,7 +50,6 @@ from tests.unit.python.gpu_vulkan_kernels import kernels
 
 REPO = Path(__file__).resolve().parents[3]
 CORPUS = REPO / "tests" / "corpus"
-D3D12_DRIVER = REPO / "src" / "stdlib" / "GPU" / "D3D12" / "D3D12Driver.c"
 # The hand-built entries test_gpu_vulkan_metal_parity.py compares.
 HAND_BUILT = (
     "scaleValues",
@@ -145,8 +144,7 @@ def build(directory: Path) -> None:
         f"-I{directory}",
         f"-I{DRIVER_HEADER_DIRECTORY}",
         str(RUNNER),
-        str(DRIVER),
-        str(SPIRV_FUSE),
+        *map(str, ProviderSources.of("linux-x86_64", DRIVER_MODULE).sources),
         "-o",
         str(directory / "KernelRunner"),
         "-lm",
@@ -167,9 +165,7 @@ def build(directory: Path) -> None:
         f"-I{directory}",
         f"-I{DRIVER_HEADER_DIRECTORY}",
         str(RUNNER),
-        str(D3D12_DRIVER),
-        str(DRIVER),
-        str(SPIRV_FUSE),
+        *map(str, ProviderSources.of("windows-x86_64", DRIVER_MODULE).sources),
         "-o",
         str(directory / "KernelRunner.exe"),
     ]

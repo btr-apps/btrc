@@ -1,11 +1,13 @@
 """Exercise HTTPClient with a local forward proxy, bypass rules and a stalled resolver."""
 
 import http.server
+import json
 import os
 import socketserver
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -409,9 +411,9 @@ def test_android_http_client_never_references_curl(compiler, request, tmp_path, 
         assert forbidden not in generated, f"{android_target} emitted C still references {forbidden!r}"
     assert "btrcJSSEConnect" in generated
     assert "HTTPS on Android requires an Android application VM" in generated
-    plan_text = artifact.plan.read_text(encoding="utf-8")
-    for required_unit in ("JSSESocket.c", "JSSETrust.c", "JSSEEngine.c", "JSSEName.c"):
-        assert required_unit in plan_text, f"{android_target} link plan missing {required_unit}"
+    plan = json.loads(artifact.plan.read_text(encoding="utf-8"))
+    units = {Path(unit["path"]).name for unit in plan["units"]}
+    assert {"JSSESocket.c", "JSSETrust.c", "JSSEEngine.c", "JSSEName.c"} <= units, android_target
     if have_ndk:
         executable = tmp_path / f"probe-{android_target}"
         artifact.build(executable)

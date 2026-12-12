@@ -19,12 +19,12 @@ from pathlib import Path
 import pytest
 
 from tests.unit.python.gpu_cuda_fixtures import (
-    BACKEND,
     NVIDIA_REASON,
     SKIPPED,
     StandInLibraries,
     build_native_test,
     compile_strict,
+    cuda_sources,
     run_native_test,
 )
 
@@ -55,9 +55,9 @@ def stand_in(tmp_path_factory) -> StandInLibraries:
     return StandInLibraries(tmp_path_factory.mktemp("cuda-stand-in"), COMPILER)
 
 
-@pytest.mark.parametrize("source", ["CudaDriver.c", "CudaCollective.c"])
+@pytest.mark.parametrize("source", cuda_sources(collective=True), ids=lambda path: path.name)
 def test_backend_sources_are_strict_c11(tmp_path, source):
-    compiled = compile_strict(COMPILER, BACKEND / source, tmp_path / "unit.o")
+    compiled = compile_strict(COMPILER, source, tmp_path / "unit.o")
     assert compiled.returncode == 0, compiled.stderr
 
 

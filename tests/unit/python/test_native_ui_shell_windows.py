@@ -514,17 +514,10 @@ def build_observer(tmp_path, frontend, target, sanitized):
     flags = UBSAN if sanitized else []
     directory = tmp_path / "observer"
     directory.mkdir()
-    gpu = REPO / "src/stdlib/GPU"
     objects = compile_probe_units(
         target,
         directory,
-        [
-            PROBE / "Observer.c",
-            gpu / "DriverFront.c",
-            gpu / "D3D12/D3D12Driver.c",
-            gpu / "Vulkan/VulkanDriver.c",
-            gpu / "Cuda/CudaDriver.c",
-        ],
+        [PROBE / "Observer.c", *ProviderSources.of(TARGETS[target][0], "GPU/Driver.btrc").sources],
         [REPO / "src/runtime/gpu"],
         flags,
     )

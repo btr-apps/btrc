@@ -30,16 +30,14 @@ from tests.unit.python.test_first_party_wayland_window import (
 )
 
 
-@pytest.mark.parametrize("frontend", ["python", "selfhost"])
-def test_wayland_button_title_measurement_and_pixels(frontend, native_wayland_root, input_device, tmp_path, request):  # noqa: F811
+def build_layout_probe(stem, tmp_path, frontend, request, data_root):
+    """Only the test companion is external to the program's native link plan."""
     require_linux_reader()
-    generated, plan, program = (tmp_path / name for name in ("titles.c", "titles.json", "titles"))
-    transpile_provider_program(
-        NATIVE / "WaylandButtonTitles.btrc", generated, plan, frontend, request, native_wayland_root
-    )
+    generated, plan, program = (tmp_path / name for name in (f"{stem}.c", f"{stem}.json", stem))
+    transpile_provider_program(NATIVE / f"{stem}.btrc", generated, plan, frontend, request, data_root)
     native = json.loads(plan.read_text())
     assert not native["pkg-config"]
-    companion = tmp_path / "WaylandButtonTitles.o"
+    companion = tmp_path / f"{stem}.o"
     subprocess.run(
         [
             "cc",
@@ -50,7 +48,7 @@ def test_wayland_button_title_measurement_and_pixels(frontend, native_wayland_ro
             "-pedantic-errors",
             f"-I{PROVIDER}",
             "-c",
-            NATIVE / "WaylandButtonTitles.c",
+            NATIVE / f"{stem}.c",
             "-o",
             companion,
         ],
@@ -66,6 +64,12 @@ def test_wayland_button_title_measurement_and_pixels(frontend, native_wayland_ro
         link_flags=[str(companion), "-Wl,--gc-sections", "-lm"],
     )
     assert not DependencyAudit().binary_problems(program, f"linux-{platform.machine()}")
+    return program
+
+
+@pytest.mark.parametrize("frontend", ["python", "selfhost"])
+def test_wayland_button_title_measurement_and_pixels(frontend, native_wayland_root, input_device, tmp_path, request):  # noqa: F811
+    program = build_layout_probe("WaylandButtonTitles", tmp_path, frontend, request, native_wayland_root)
     fonts = tmp_path / "fonts"
     fonts.mkdir()
     shutil.copyfile(NATIVE.parent / "fixtures/shaping-fixture.ttf", fonts / "title.ttf")
