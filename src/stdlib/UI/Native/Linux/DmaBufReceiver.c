@@ -87,8 +87,12 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
         struct cmsghdr align;
         char data[CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(4 * sizeof(int))];
     } ancillary;
-    struct iovec payload[] = {{&frame->header, sizeof frame->header}, {frame->damage, sizeof frame->damage}};
-    struct msghdr msg = { .msg_iov = payload, .msg_iovlen = 2,
+    /* Only the default color metadata and implicit sync are supported here. */
+    const unsigned char implicit[32] = {0};
+    unsigned char extension[32] = {0};
+    struct iovec payload[] = {{&frame->header, sizeof frame->header}, {extension, sizeof extension},
+                              {frame->damage, sizeof frame->damage}};
+    struct msghdr msg = { .msg_iov = payload, .msg_iovlen = 3,
                           .msg_control = ancillary.data, .msg_controllen = sizeof ancillary.data };
     ssize_t size = recvmsg(receiver->socket, &msg, MSG_CMSG_CLOEXEC);
     if (size < 0) { return 0; }
@@ -121,9 +125,10 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
     h->planes = le32toh(h->planes);
     h->damageCount = le32toh(h->damageCount);
     bool valid = authorized && !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))
-        && !memcmp(&h->magic, h->damageCount ? "BTF2" : "BTF1", 4)
-        && h->damageCount <= BTRC_DMABUF_MAX_DAMAGE
-        && (size_t)size == sizeof *h + h->damageCount * sizeof *frame->damage && h->fourcc &&
+        && !memcmp(&h->magic, h->damageCount ? "BTF4" : "BTF1", 4)
+        && !memcmp(extension, implicit, sizeof extension) && h->damageCount <= BTRC_DMABUF_MAX_DAMAGE
+        && (size_t)size == sizeof *h + (h->damageCount ? sizeof extension : 0) + h->damageCount * sizeof *frame->damage
+        && h->fourcc &&
         h->width && h->width <= 32768 && h->height && h->height <= 32768 &&
         count >= 1 && count <= 4 && h->planes == count;
     for (uint32_t i = 0; valid && i < h->damageCount; ++i) {

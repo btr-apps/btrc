@@ -7,7 +7,8 @@
  * one fd per plane in order. All fields are little-endian.
  *
  * BTF1 consists of the 64-byte header alone, with damageCount zero.
- * BTF2 appends 1 to 16 rectangles, counted by damageCount at byte 28.
+ * BTF4 adds a 32-byte color and synchronization extension (all zero for
+ * this implicit-sync receiver) and 1 to 16 rectangles. The count is at byte 28.
  * Each contains four uint32_t fields: x, y, width, height. Coordinates
  * are buffer pixels from the top left, before scaling or clipping. The
  * rectangles cover every pixel changed since the last successful send to

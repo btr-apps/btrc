@@ -79,9 +79,9 @@ def test_discard_malformed_dma_bufs_without_leaking_fds(tmp_path):
             receiver.enableTestFence()
             rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [file.fileno()]))]
 
-            def packet(*rects, version=b"BTF2", count=None):
+            def packet(*rects, version=b"BTF4", count=None, extension=bytes(32)):
                 prefix = version + header[4:28] + struct.pack("<I", len(rects) if count is None else count)
-                return prefix + header[32:] + b"".join(struct.pack("<4I", *rect) for rect in rects)
+                return prefix + header[32:] + extension + b"".join(struct.pack("<4I", *rect) for rect in rects)
 
             def accepted(payload, count):
                 sender.sendmsg([payload], rights, 0, address)
@@ -94,7 +94,11 @@ def test_discard_malformed_dma_bufs_without_leaking_fds(tmp_path):
             accepted(header, 0)
             accepted(packet(*[(x, x, 1, 1) for x in range(16)]), 16)
             for invalid in [
+                packet(edge, version=b"BTF2", extension=b""),
                 packet(edge, version=b"BTF3"),
+                packet(edge, extension=b""),
+                packet(edge, extension=struct.pack("<8I", 0, 0, 1, 0, 1, 0, 0, 0)),
+                packet(edge, extension=struct.pack("<8I", 2, 0, 0, 0, 0, 0, 0, 0)),
                 packet(edge, version=b"BTF1"),
                 packet(),
                 packet(edge, count=2),

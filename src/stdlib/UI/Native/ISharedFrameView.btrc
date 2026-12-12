@@ -34,7 +34,7 @@ class SharedFrameEndpoint {
 
 	/// True when the receiver accepts changed rectangles with a complete frame.
 	/// The producer may always send a full update. Linux DMA-BUF producers can
-	/// send BTF2 with up to 16 rectangles in top-left buffer pixels, covering
+	/// send BTF4 with up to 16 rectangles in top-left buffer pixels, covering
 	/// all changes since the last successful send to this endpoint. Send BTF1
 	/// for the first frame, a mode change or any gap in the producer's history.
 	public bool damageRectangles() { return self._damageRectangles; }
