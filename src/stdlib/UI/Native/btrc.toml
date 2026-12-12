@@ -1813,6 +1813,13 @@ standard = "c11"
 modules = ["Shim.Shim"]
 os = ["android", "ios"]
 
+[[native.sources]]
+path = "Shim/ShimViewsAbsent.c"
+language = "c"
+standard = "c11"
+modules = ["Shim.Shim"]
+os = ["android", "ios"]
+
 [[native.bindings]]
 module = "Shim.ShimToolkits"
 header = "Shim/ShimSelection.h"
