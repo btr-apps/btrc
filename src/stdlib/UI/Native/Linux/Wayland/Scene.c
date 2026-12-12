@@ -1053,6 +1053,16 @@ static inline void over(unsigned char *dst, const unsigned char *src) {
     dst[3] = (unsigned char)((alpha + 127) / 255);
 }
 
+/* Store straight RGBA, including the alpha of a translucent background. */
+static void storeColor(unsigned char *dst, size_t bytes, const unsigned char color[4]) {
+    memcpy(dst, color, 4);
+    for (size_t done = 4; done < bytes;) {
+        size_t step = done < bytes - done ? done : bytes - done;
+        memcpy(dst + done, dst, step);
+        done += step;
+    }
+}
+
 /* over() along a run of one colour. An opaque colour is stored; over an
  * opaque destination the blend's divisor is known and the colour's part is
  * the same for every pixel. */
@@ -1060,14 +1070,7 @@ static void blendSpan(unsigned char *dst, int count, const unsigned char color[4
     unsigned sa = color[3];
     if (!sa || count <= 0) { return; }
     if (sa == 255) {
-        /* The run so far, copied after itself until it is long enough. */
-        size_t done = 4, total = (size_t)count * 4;
-        memcpy(dst, color, 4);
-        while (done < total) {
-            size_t step = done < total - done ? done : total - done;
-            memcpy(dst + done, dst, step);
-            done += step;
-        }
+        storeColor(dst, (size_t)count * 4, color);
         return;
     }
 #if SCENE_LITTLE_ENDIAN
@@ -2038,6 +2041,37 @@ static bool uniformPicture(const unsigned char *rgba, size_t size) {
     return size == 4 || memcmp(rgba, rgba + 4, size - 4) == 0;
 }
 
+/* A solid background needs only one pixel from the caller. Keep its RGBA
+ * bytes available to readers of the window, filling just the new tail on
+ * growth. The same colour has the same byte sequence at any stride. */
+static bool replaceBackground(BtrcShimWindow *window, int width, int height, size_t size, const unsigned char *rgba, bool uniform) {
+    bool sameColor = window->background && window->backgroundUniform && uniform && memcmp(window->backgroundColor, rgba, 4) == 0;
+    size_t capacity = btrcWaylandFrameCapacity(window->backgroundCapacity, size);
+    if (capacity != window->backgroundCapacity) {
+        unsigned char *background = realloc(window->background, capacity);
+        if (!background) { return false; }
+        window->background = background;
+        window->backgroundCapacity = capacity;
+    }
+    size_t kept = sameColor ? (size_t)window->backgroundWidth * window->backgroundHeight * 4 : 0;
+    if (!uniform) { memcpy(window->background, rgba, size); }
+    else if (size > kept) { storeColor(window->background + kept, size - kept, rgba); }
+    window->backgroundWidth = width;
+    window->backgroundHeight = height;
+    window->backgroundUniform = uniform;
+    memcpy(window->backgroundColor, rgba, 4);
+    if (sameColor) { window->sceneDirty = true; } else { btrcWaylandSceneDamageAll(window); }
+    presentOrDefer(window);
+    return true;
+}
+
+bool btrcShimWindowShowColor(BtrcShimWindow *window, int width, int height, int red, int green, int blue, int alpha) {
+    size_t size;
+    if (!window || !pixelSize(width, height, &size) || (unsigned)(red | green | blue | alpha) > 255u) { return false; }
+    const unsigned char color[4] = {(unsigned char)red, (unsigned char)green, (unsigned char)blue, (unsigned char)alpha};
+    return replaceBackground(window, width, height, size, color, true);
+}
+
 void btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *rgba, int width, int height) {
     size_t size;
     if (!rgba) {
@@ -2074,28 +2108,7 @@ void btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *rgba
         presentOrDefer(window);
         return;
     }
-    /* One colour at a new size, as a resized window's background is: the
-     * present composes over it wherever the frame is drawn, and repaints
-     * everything if it no longer matches what the frame was composed over. */
-    bool uniform = uniformPicture(rgba, size);
-    bool sameColor = window->background && window->backgroundUniform && uniform && memcmp(window->backgroundColor, rgba, 4) == 0;
-    size_t capacity = btrcWaylandFrameCapacity(window->backgroundCapacity, size);
-    if (capacity != window->backgroundCapacity) {
-        unsigned char *background = realloc(window->background, capacity);
-        if (!background) { return; }
-        window->background = background;
-        window->backgroundCapacity = capacity;
-    }
-    /* A solid picture is the same byte sequence at any stride. A shrink
-     * needs no copy and a grow only needs the new tail. */
-    size_t kept = sameColor ? (size_t)window->backgroundWidth * window->backgroundHeight * 4 : 0;
-    if (size > kept) { memcpy(window->background + kept, rgba + kept, size - kept); }
-    window->backgroundWidth = width;
-    window->backgroundHeight = height;
-    window->backgroundUniform = uniform;
-    memcpy(window->backgroundColor, rgba, 4);
-    if (sameColor) { window->sceneDirty = true; } else { btrcWaylandSceneDamageAll(window); }
-    presentOrDefer(window);
+    (void)replaceBackground(window, width, height, size, rgba, uniformPicture(rgba, size));
 }
 
 /* Ordered scene placements contain decorative paint as well as semantic controls. */

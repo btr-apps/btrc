@@ -34,6 +34,7 @@ static unsigned paints;
 static BtrcWaylandDamage painted;
 static int paintedLeft, paintedTop, paintedRight, paintedBottom;
 static long long paintedArea;
+bool btrcShimWindowShowColor(BtrcShimWindow *, int, int, int, int, int, int);
 bool __real_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *, const uint32_t *, int, int, size_t, const BtrcWaylandDamage *);
 bool __wrap_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *w, const uint32_t *pixels, int width, int height, size_t stride,
                                          const BtrcWaylandDamage *damage) {
@@ -223,10 +224,39 @@ static void checkCanvasResize(void) {
     btrcShimWindowDestroy(w);
 }
 
+static void checkSolidBackground(void) {
+    BtrcShimWindow *w = btrcShimWindowCreate("background", 12, 8);
+    assert(w);
+    assert(!btrcShimWindowShowColor(w, 0, 8, 9, 73, 195, 128));
+    assert(!btrcShimWindowShowColor(w, 12, 8, -1, 73, 195, 128));
+    assert(!btrcShimWindowShowColor(w, 12, 8, 9, 73, 195, 256));
+    assert(btrcShimWindowShowColor(w, 12, 8, 9, 73, 195, 128));
+    assert(w->backgroundUniform);
+    expectFullRepaint(w);
+    unsigned before = paints;
+    assert(btrcShimWindowShowColor(w, 12, 8, 9, 73, 195, 128));
+    assert(paints == before);
+    unsigned char rgba[12 * 8 * 4];
+    for (size_t i = 0; i < sizeof rgba; i += 4) { memcpy(rgba + i, (unsigned char[]){9, 73, 195, 128}, 4); }
+    assert(!memcmp(w->background, rgba, sizeof rgba));
+    rgba[sizeof rgba - 1] = 127;
+    btrcShimWindowShowPicture(w, rgba, 12, 8);
+    assert(!w->backgroundUniform && !memcmp(w->background, rgba, sizeof rgba));
+    expectFullRepaint(w);
+    assert(btrcShimWindowShowColor(w, 12, 8, 9, 73, 195, 128));
+    assert(w->backgroundUniform && w->background[sizeof rgba - 1] == 128);
+    expectFullRepaint(w);
+    btrcShimWindowShowPicture(w, NULL, 0, 0);
+    assert(!w->background);
+    expectFullRepaint(w);
+    btrcShimWindowDestroy(w);
+}
+
 int main(void) {
     checkDamageSplits();
     assert(btrcShimInit());
     checkCanvasResize();
+    checkSolidBackground();
     BtrcShimWindow *w = btrcShimWindowCreate("btrc scene present budget", WIDTH, HEIGHT);
     assert(w);
     page = btrcShimFillCreate(1);
@@ -433,7 +463,8 @@ int main(void) {
         listHeight = sizes[i][1];
         int pixelWidth = btrcWaylandWindowPixelWidth(w->native), pixelHeight = btrcWaylandWindowPixelHeight(w->native);
         assert(pixelWidth <= width && pixelHeight <= height);
-        btrcShimWindowShowPicture(w, background, pixelWidth, pixelHeight);
+        if (i < 2) { btrcShimWindowShowPicture(w, background, pixelWidth, pixelHeight); }
+        else { assert(btrcShimWindowShowColor(w, pixelWidth, pixelHeight, 30, 30, 33, 255)); }
         assert(w->backgroundUniform && !memcmp(w->background, background, (size_t)pixelWidth * pixelHeight * 4));
         placeList(w, offset);
         assert(btrcWaylandScenePresent(w));
