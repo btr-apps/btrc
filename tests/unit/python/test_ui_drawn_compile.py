@@ -29,7 +29,6 @@ from tests.targets.android.build import ROWS
 from tests.targets.android.gui import STDLIB_JAVA
 
 ROOT = Path(__file__).resolve().parents[3]
-NATIVE = ROOT / "src/stdlib/UI/Native"
 STRICT = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic-errors"]
 WINDOWS = {"x64": "x86_64-windows-gnu", "arm64": "aarch64-windows-gnu"}
 ANDROID = {"arm64-v8a": "aarch64-linux-android29-clang", "x86_64": "x86_64-linux-android29-clang"}
@@ -68,7 +67,7 @@ def test_the_ui_automation_mapping_runs_on_the_host(tmp_path):
             # toolkit dispatcher to forward calls to the element store.
             "-DBTRC_SHIM_DISPATCHED=0",
             ROOT / "tests/native/gui/UIAMappingCheck.c",
-            NATIVE / "Shim/ShimAccessibility.c",
+            *ProviderSources.of("windows-x86_64", "UI/Native/Shim/ShimAccessibility.btrc").sources,
             "-o",
             program,
         ],

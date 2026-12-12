@@ -171,7 +171,6 @@ KNOWN = {
     "tests/unit/python/test_shim_toolkit.py": 8,
     "tests/unit/python/test_stdlib_dependencies.py": 6,
     "tests/unit/python/test_stdlib_platform_gaps_runtime.py": 1,
-    "tests/unit/python/test_ui_drawn_compile.py": 1,
     "tests/unit/python/test_ui_surface_gui.py": 1,
     "tests/unit/python/test_ui_text_input_gui.py": 1,
     "tests/unit/python/test_wasm32_web_target.py": 1,

@@ -263,7 +263,9 @@ def dispatcher(tmp_path_factory):
     libraries = ["-ldl"] if sys.platform.startswith("linux") else []
     # Exercise the portable dispatcher and store from the Linux plan. The
     # fixture supplies the platform toolkit, including on macOS.
-    dispatcher = ProviderSources.of("linux-x86_64").in_directory(SHIM)
+    dispatcher = ProviderSources.of(
+        "linux-x86_64", "UI/Native/Shim/ShimToolkits.btrc", "UI/Native/Shim/ShimAccessibility.btrc"
+    ).sources
     subprocess.run(
         [
             *compiler,
