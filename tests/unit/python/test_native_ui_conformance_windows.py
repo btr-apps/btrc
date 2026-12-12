@@ -35,7 +35,8 @@ NEEDS = {case["name"]: case["needs"] for case in CASES if "needs" in case}
 # What the Windows provider has of what a case may need: a web view, and no
 # FreeType (a font face from a file is FreeType's, which the Windows SDK
 # does not carry).
-HAS = {"web", "modal", "wheel"}
+HAS = {"web", "modal", "wheel", "draw"}
+WINDOWS_CASES = [name for name in NAMES if name not in NEEDS or NEEDS[name] in HAS]
 
 
 def suite_name(frontend, target, sanitized):
@@ -45,6 +46,12 @@ def suite_name(frontend, target, sanitized):
 def published(target):
     evidence = os.environ.get("BTRC_WIN32_EVIDENCE_DIR")
     return Path(evidence) / f"gui-conformance-{target}" if evidence else None
+
+
+def test_windows_conformance_coverage():
+    # The previous Windows selector also omitted the textured draw.
+    assert "gpu.texture" in WINDOWS_CASES
+    assert set(NAMES) - set(WINDOWS_CASES) == {"font.face"}
 
 
 def test_windows_conformance_input_stays_in_the_application():
@@ -107,11 +114,7 @@ def test_windows_conformance_builds(tmp_path, request, monkeypatch, frontend, ta
     shutil.copytree(SUITE / "web", directory / "web", dirs_exist_ok=True)
 
 
-@pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "ubsan"])
-@pytest.mark.parametrize("target", sorted(shell.TARGETS))
-@pytest.mark.parametrize("frontend", sorted(shell.FRONTENDS))
-@pytest.mark.parametrize("name", [name for name in NAMES if name not in NEEDS or NEEDS[name] in HAS])
-def test_windows_conformance_case(name, frontend, target, sanitized):
+def windows_suite(frontend, target, sanitized):
     if sys.platform != "win32":
         pytest.skip("requires Windows: windows.yml's win32-native job runs the executables the build tests publish")
     directory = published(target)
@@ -121,7 +124,7 @@ def test_windows_conformance_case(name, frontend, target, sanitized):
     assert not (directory / "WebView2Loader.dll").exists()
     executable = directory / suite_name(frontend, target, sanitized)
     assert executable.is_file(), sorted(path.name for path in directory.iterdir()) if directory.is_dir() else directory
-    environment = {
+    return executable, {
         **os.environ,
         "BTRC_UI_PRIVATE_SESSION": "1",
         "BTRC_GUI_BACKGROUND": "1",
@@ -130,9 +133,24 @@ def test_windows_conformance_case(name, frontend, target, sanitized):
         "BTRC_CONFORMANCE_WEB": str(directory / "web"),
         "UBSAN_OPTIONS": "halt_on_error=1",
     }
+
+
+def case_failure(executable, name, environment):
     result = shell.run_shell([str(executable), name], environment, 180)
-    report = f"{name} on {target} ({frontend}, {'ubsan' if sanitized else 'plain'})\n{result.stdout}{result.stderr}"
-    assert result.returncode == 0 and f"CASE {name} PASS" in result.stdout, report
+    if result.returncode == 0 and f"CASE {name} PASS" in result.stdout:
+        return ""
+    toolkit = environment.get("BTRC_UI_TOOLKIT", "automatic")
+    return f"{name} on {toolkit} ({executable.name})\n{result.stdout}{result.stderr}"
+
+
+@pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "ubsan"])
+@pytest.mark.parametrize("target", sorted(shell.TARGETS))
+@pytest.mark.parametrize("frontend", sorted(shell.FRONTENDS))
+@pytest.mark.parametrize("name", WINDOWS_CASES)
+def test_windows_conformance_case(name, frontend, target, sanitized):
+    executable, environment = windows_suite(frontend, target, sanitized)
+    failure = case_failure(executable, name, environment)
+    assert not failure, failure
 
 
 def toolkit_report(executable, environment, choice=""):
@@ -153,6 +171,31 @@ def windows_report_environment():
     return environment
 
 
+@pytest.mark.parametrize("toolkit", ["win32", "winui"])
+@pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "ubsan"])
+@pytest.mark.parametrize("target", sorted(shell.TARGETS))
+@pytest.mark.parametrize("frontend", sorted(shell.FRONTENDS))
+def test_windows_forced_toolkit(frontend, target, sanitized, toolkit):
+    """Qualify each toolkit on WARP in a guest with the Windows App Runtime.
+
+    A forced toolkit must start. Report every failing case in the row so
+    control, capture and web failures can be compared between providers.
+    """
+    executable, environment = windows_suite(frontend, target, sanitized)
+    environment.update({"BTRC_UI_TOOLKIT": toolkit, "BTRC_GPU_BACKEND": "d3d12", "BTRC_GPU_D3D12_WARP": "1"})
+    code, output, chosen = toolkit_report(executable, environment, toolkit)
+    assert code == 0 and "CASE toolkit.report PASS" in output, f"{toolkit} failed to start in {executable.name}\n{output}"
+    assert chosen == (toolkit, f"BTRC_UI_TOOLKIT={toolkit}"), output
+    failures = []
+    for name in WINDOWS_CASES:
+        if name == "toolkit.report":
+            continue
+        failure = case_failure(executable, name, environment)
+        if failure:
+            failures.append(failure)
+    assert not failures, "\n".join(failures)
+
+
 @pytest.mark.parametrize("target", sorted(shell.TARGETS))
 @pytest.mark.parametrize("frontend", sorted(shell.FRONTENDS))
 def test_windows_winui_starts_or_says_why(frontend, target):
@@ -170,6 +213,9 @@ def test_windows_winui_starts_or_says_why(frontend, target):
     environment = windows_report_environment()
     code, output, chosen = toolkit_report(executable, environment)
     assert code == 0 and "CASE toolkit.report PASS" in output and chosen is not None, output
+    linked_code, linked, linked_chosen = toolkit_report(executable, environment, "win32")
+    assert linked_code == 0 and "CASE toolkit.report PASS" in linked, linked
+    assert linked_chosen == ("win32", "BTRC_UI_TOOLKIT=win32"), linked
     forced_code, forced, forced_chosen = toolkit_report(executable, environment, "winui")
     if forced_code != 0:
         assert "BTRC_UI_TOOLKIT=winui: winui cannot start here: " in forced, forced

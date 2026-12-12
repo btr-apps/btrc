@@ -84,9 +84,14 @@ A case prints `CASE <name> PASS`, or `CASE <name> FAIL <what it found>`.
 driver supplies both. A case with `needs` in `cases.toml` applies to the
 providers that have what it names: the web view's cases need `web`, the
 alert's and the folder chooser's `modal`, and the wheel's `wheel`, a pointer
-device a phone does not have. `draw` is the textured draw's (`gpu.texture`),
-which the macOS driver and the iOS simulators' run; the other drivers name it
-once their platform has run the case.
+device a phone does not have. The `draw` case (`gpu.texture`) runs on macOS,
+the iOS simulators and Windows.
+
+On a Windows guest with the Windows App Runtime, select
+`test_windows_forced_toolkit` in `test_native_ui_conformance_windows.py`
+to qualify Win32 and WinUI separately on Direct3D 12 WARP. Each row checks
+the selected provider before running the remaining cases in fresh processes.
+A missing runtime fails the forced WinUI row with the startup reason.
 
 ## Coverage
 
