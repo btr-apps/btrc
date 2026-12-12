@@ -557,15 +557,13 @@ them; the first five items record the mappings 8.7 started from.
 - **Surface** (required since version 1; listed for its mapping). A GPU
   view is a control whose `surfaceSource` fills a
   `BtrcGpuSurfaceSource`: `BTRC_GPU_SURFACE_WAYLAND` from a subsurface of the
-  toplevel for `gtk`, `qt` and `wayland`; `BTRC_GPU_SURFACE_WIN32` from a
-  child `HWND` for `win32` and for `winui`, whose controls are islands in
-  child windows of their own above it (section 8.6). A `SwapChainPanel`
-  surface, a composition swap chain made with
-  `CreateSwapChainForComposition` and given to the panel through
-  `ISwapChainPanelNative`, needs a Direct3D backend: Vulkan, the only GPU
-  backend on Windows, cannot present to one, so the driver has no surface
-  kind for it yet. Bars drawn by the toolkit sit
-  above the GPU view, so content scrolls under them (section 4).
+  toplevel for `gtk`, `qt` and `wayland`; `BTRC_GPU_SURFACE_COMPOSITION` for
+  `win32` and `winui` (`gpu-native.md`, section 5.7), whose `second` is the
+  child `HWND` below every control. Direct3D 12 hands its composition swap
+  chain to the source's `attach`, which shows it in a DirectComposition
+  visual (`win32`) or a `SwapChainPanel` (`winui`, section 8.6); Vulkan
+  presents to the `HWND`. Bars drawn by the toolkit sit above the GPU view,
+  so content scrolls under them (section 4).
 - **Accessibility** (appended to version 1; listed for its mapping). A GPU
   view's drawn elements are published with `GtkAccessible`,
   `QAccessibleInterface`, a WinUI `AutomationPeer`, or UI Automation
@@ -704,6 +702,21 @@ roles for native controls through `IAccPropServices`. UI Automation
 providers for drawn content and input methods through IMM are
 `Win32Accessibility.c`.
 
+DirectComposition shows drawn content (`Win32Surface.c`). The window's
+surface source is a composition target: a visual under a topmost
+DirectComposition target on the content window, the child window below
+every control. The visual covers that window's own background, and the
+controls above the window cover the visual, as toolbars, split views and
+holes expect. It stays empty until the Direct3D 12 backend's `attach`
+sets its swap chain, once when the backend makes the swap chain and once
+per resize; DWM composes every frame from then on. The top-level window
+keeps its redirection surface. On Windows 11 with WARP, under
+`WS_EX_NOREDIRECTIONBITMAP` plain child controls do not show, layered ones
+show beneath the visual even when the target is not topmost, and a
+layered child takes neither a DirectComposition target nor a swap chain.
+When DirectComposition cannot be made, the source is the content window
+as a `WIN32` source.
+
 The composite views of 8.7 are `Win32Views.c`, mapped as 8.8's Win32
 rows say. A host is a child window with a placement of its own: the code
 that places controls in a window (`Win32Controls.c`) takes a placement,
@@ -722,7 +735,7 @@ Assets on Windows 10) by the code point `IconSymbols` gives it.
 `winui` is a toolkit module, `Toolkits/WinUI/`, written in C against the
 Windows Runtime ABI with no Windows App SDK headers, libraries or
 packages. Its window system is Win32's, compiled into the module: windows,
-events, menus, dialogs, the GPU surface, the canvas, the shared frame and
+events, menus, dialogs, the canvas, the shared frame and
 the composite views are the same code, so a XAML control sits in a Win32
 host as it sits in a window. Each control is a WinUI 3 element (`Button`,
 `TextBlock`, `TextBox`, `ComboBox`, `Slider`, `ProgressRing`,
@@ -803,23 +816,21 @@ Reading identifiers and slots from the installed metadata, rather than
 copying them from SDK headers, means a runtime that lacks a method the
 module calls refuses at the probe instead of calling a wrong slot. The
 module has no `material` family: a material sits beneath the drawn
-content, which on Windows is a Vulkan swap chain in a child window that
-cannot show what is behind it.
+content, and the swap chain the panel shows is opaque.
 
-The GPU view's surface is the one place `winui` is meant to differ from
-`win32` and does not yet. A WinUI GPU view belongs in a `SwapChainPanel`,
-which composes with the XAML around it, but a panel takes only a swap
-chain made for composition, and Vulkan cannot make one. The Direct3D 12
-backend being built on m2/d3d12 can. Until it lands, `surfaceSource` in
-`WinUIToolkit.c`, the module's only surface entry, returns Win32's
-content window. When it lands, that function is the hook: it creates the
-panel in a XAML island over the content window and returns a new surface
-kind in `btrc_gpu_driver.h` carrying the panel's `ISwapChainPanelNative`,
-for the backend to call `SetSwapChain`, resize the buffers on the panel's
-size changes and follow its `CompositionScale`. A backend that cannot take
-the panel keeps getting the window. The same change can give `winui` a
-`material` family, since a panel whose swap chain has alpha shows what
-lies beneath it.
+The GPU view's surface is where `winui` differs from `win32`.
+`WinUISurface.c` puts a `SwapChainPanel` in a XAML island in Win32's
+content window, below every control's island, and `surfaceSource` returns
+it as a composition target. Its `attach` sets the Direct3D 12 backend's swap
+chain on the panel with `ISwapChainPanelNative::SetSwapChain`, once when the
+backend makes the swap chain and once per resize, and scales the swap chain
+by the inverse of the window's scale (`IDXGISwapChain2::SetMatrixTransform`),
+because a panel shows a swap chain's pixels as device-independent pixels.
+XAML composes every frame from then on. The island's own window is
+disabled, so the pointer falls through it to the window, as it does over
+Win32's content window. When the panel cannot be made, the source is
+Win32's. A panel whose swap chain has alpha would show what lies beneath it,
+which a `material` family needs.
 
 Drawn content is accessible under `winui` as under `win32`.
 `Win32Accessibility.c` is compiled into the module and answers UI
@@ -924,8 +935,8 @@ controls into it. Qt uses a `QWidget` without a layout and GTK a
 dialog or tab) is a `Canvas`, and a control placed there is its XAML
 element itself, positioned with `Canvas.SetLeft`/`SetTop`, not an island of
 its own. The `winui` controls therefore need to move between their own
-island and a host's `Canvas`. A GPU view can sit in a XAML host only once
-the `SwapChainPanel` surface of 8.6 exists.
+island and a host's `Canvas`. A GPU view in a XAML host would be its
+`SwapChainPanel` in the host's `Canvas`; the module does not do that yet.
 
 **Toolbar** (command bar), one per window:
 
@@ -1055,10 +1066,10 @@ the rows:
 | Qt | False: Qt has no backdrop API |
 | GTK | False: GTK has none; the `wayland` toolkit's material views use the compositor's blur |
 
-On Windows a backdrop shows only where nothing opaque covers it. A GPU view
-is a Vulkan swap chain in an opaque child window that fills the client
-area, so under `win32` and `winui` the backdrop shows in the title bar,
-and in the content only once drawn content presents with alpha (8.6).
+On Windows a backdrop shows only where nothing opaque covers it. A GPU
+view's swap chain is opaque and fills the client area, so under `win32`
+and `winui` the backdrop shows in the title bar, and in the content only
+once drawn content presents with alpha (8.6).
 `backdropLimitation` is empty after a backdrop was set, and otherwise
 names the build or the refusal.
 

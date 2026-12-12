@@ -1835,6 +1835,7 @@ sources = [
   "Toolkits/WinUI/WinUIAccessibility.c",
   "Toolkits/WinUI/WinUIBootstrap.c",
   "Toolkits/WinUI/WinUIControls.c",
+  "Toolkits/WinUI/WinUISurface.c",
   "Toolkits/WinUI/WinUIToolkit.c",
   "Toolkits/WinUI/WinUIXaml.c",
   "Windows/Menus.c",

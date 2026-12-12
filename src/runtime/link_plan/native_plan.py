@@ -39,8 +39,8 @@ from src.compiler.python.artifacts.publication import (
     StagedPublicationPolicy,
 )
 from src.runtime.link_plan.daemon_supervisor import SupervisorImage
-from src.runtime.link_plan.windows_resources import ResourceScriptError, WindowsResources
 from src.runtime.link_plan.hot_units import HotUnits
+from src.runtime.link_plan.windows_resources import ResourceScriptError, WindowsResources
 
 MAX_PLAN_BYTES = 8 * 1024 * 1024
 # What Asyncify may save of one suspended call stack on the Web. Emscripten's

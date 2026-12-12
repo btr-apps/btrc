@@ -963,6 +963,7 @@ static LRESULT CALLBACK btrcWinWindowProcedure(HWND handle, UINT message, WPARAM
 		if (btrcWinState(window)->fullScreen) { btrcWinModesPlaced(window); }
 		else { SetWindowPos(handle, NULL, suggested->left, suggested->top, suggested->right - suggested->left, suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE); }
 		window->lastMonitor = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST);
+		InterlockedExchange(&window->refreshMillihertz, 0);
 		/* A pixel cursor is drawn for one DPI. If it cannot be drawn for
 		 * the new one, the one it has stays. */
 		if (btrcWinState(window)->cursorPixels != NULL && HIWORD(wide) != btrcWinState(window)->cursorDpi) { btrcWinDrawPixelCursor(window, HIWORD(wide)); }
@@ -974,12 +975,14 @@ static LRESULT CALLBACK btrcWinWindowProcedure(HWND handle, UINT message, WPARAM
 	case WM_DISPLAYCHANGE:
 		btrcWinModesPlaced(window);
 		window->lastMonitor = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST);
+		InterlockedExchange(&window->refreshMillihertz, 0);
 		btrcWinPushWindow(window, BTRC_SHIM_EVENT_WINDOW_SCREEN_CHANGED);
 		return 0;
 	case WM_WINDOWPOSCHANGED: {
 		HMONITOR nowMon = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST);
 		if (nowMon != NULL && nowMon != window->lastMonitor) {
 			window->lastMonitor = nowMon;
+			InterlockedExchange(&window->refreshMillihertz, 0);
 			btrcWinPushWindow(window, BTRC_SHIM_EVENT_WINDOW_SCREEN_CHANGED);
 		}
 		/* DefWindowProc sends the size and the move this message stands for. */
@@ -1271,6 +1274,9 @@ void btrcShimWindowDestroy(BtrcShimWindow* window) {
 	for (BtrcShimWindow* other = btrcWinWindows; other != NULL; other = other->next) {
 		if (other->sheetParent == window) { other->sheetParent = NULL; }
 	}
+	if (window->releaseComposition != NULL) { window->releaseComposition(window->composition); }
+	window->composition = NULL;
+	window->releaseComposition = NULL;
 	HWND handle = window->handle;
 	btrcWinTouchReset(window);
 	btrcWinMenuDetach(handle);
@@ -1365,9 +1371,9 @@ int btrcShimWindowPixelHeight(BtrcShimWindow* window) {
 
 double btrcShimWindowPixelDensity(BtrcShimWindow* window) { return btrcWinScale(window->handle); }
 
-int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window) {
-	if (window == NULL || window->handle == NULL) { return 0; }
-	HMONITOR mon = MonitorFromWindow(window->handle, MONITOR_DEFAULTTONEAREST);
+/* The monitor's refresh rate, read from the display settings. */
+static LONG btrcWinReadRefreshRate(HWND handle) {
+	HMONITOR mon = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST);
 	if (mon == NULL) { return 60000; }
 	MONITORINFOEXW info;
 	memset(&info, 0, sizeof(info));
@@ -1377,10 +1383,20 @@ int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window) {
 		memset(&mode, 0, sizeof(mode));
 		mode.dmSize = sizeof(mode);
 		if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1) {
-			return (int)mode.dmDisplayFrequency * 1000;
+			return (LONG)mode.dmDisplayFrequency * 1000;
 		}
 	}
 	return 60000;
+}
+
+/* Every frame asks, so the answer is the one kept for the window. */
+int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window) {
+	if (window == NULL || window->handle == NULL) { return 0; }
+	LONG kept = window->refreshMillihertz;
+	if (kept != 0) { return (int)kept; }
+	kept = btrcWinReadRefreshRate(window->handle);
+	InterlockedExchange(&window->refreshMillihertz, kept);
+	return (int)kept;
 }
 
 long long btrcShimWindowDisplayId(BtrcShimWindow* window) {

@@ -415,6 +415,49 @@ def test_windows_canvas_com_abi(tmp_path, target):
     compile_probe_units(target, tmp_path, [fixture], [directory])
 
 
+COMPOSITION_TABLES = {
+    "BtrcDCompVisualVtbl": "IDCompositionVisual2",
+    "BtrcDCompTargetVtbl": "IDCompositionTarget",
+    "BtrcDCompDeviceVtbl": "IDCompositionDesktopDevice",
+}
+
+
+def dcomp_slots(header, interface):
+    """An interface's methods in binary slot order, from dcomp.h's declarations for compilers other than MSVC."""
+    if interface == "IUnknown":
+        return ["QueryInterface", "AddRef", "Release"]
+    found = re.search(rf"DECLARE_INTERFACE_IID_\(\s*{interface}\s*,\s*(\w+)\s*,[^)]*\)\s*\{{(.*?)\n\}};", header, re.S)
+    base, body = found[1], found[2]
+    # dcomp.h orders overloads as MSVC's vtable does in its #else branches.
+    body = re.sub(r"#if defined\(_MSC_VER\) && defined\(__cplusplus\)\n.*?#else\n(.*?)#endif", r"\1", body, flags=re.S)
+    return dcomp_slots(header, base) + re.findall(r"STDMETHOD\((\w+)\)", body)
+
+
+def test_windows_direct_composition_com_abi():
+    """Every slot of the composition surface's DirectComposition tables matches the cross-toolchain's dcomp.h."""
+    toolchain = (zig_libc() / "include/any-windows-any/dcomp.h").read_text(encoding="utf-8")
+    ours = (REPO / "src/stdlib/UI/Native/Windows/DirectCompositionInterfaces.h").read_text(encoding="utf-8")
+    tables = re.findall(r"typedef struct \{\n(.*?)\} (BtrcDComp\w+Vtbl);", ours, re.S)
+    assert sorted(table for _, table in tables) == sorted(COMPOSITION_TABLES)
+    for body, table in tables:
+        slots = dcomp_slots(toolchain, COMPOSITION_TABLES[table])
+        position = 0
+        for field in re.findall(r"STDMETHODCALLTYPE\* (\w+)\)|BtrcDCompUnusedMethod slot(\d+)\[(\d+)\]", body):
+            name, first, count = field
+            if name:
+                assert slots[position] == name, f"{table}: slot {position} is {slots[position]}, not {name}"
+                position += 1
+            else:
+                assert int(first) == position, f"{table}: slot{first} starts at {position}"
+                position += int(count)
+        assert position == len(slots), f"{table} has {position} slots, {COMPOSITION_TABLES[table]} {len(slots)}"
+    wanted = re.search(r"__CRT_UUID_DECL\(IDCompositionDesktopDevice,([^)]*)\);", toolchain)[1]
+    actual = re.search(r"btrcDCompDesktopDeviceId = \{([^;]*)\};", ours)[1]
+    assert [int(part, 16) for part in re.findall(r"0x[0-9a-fA-F]+", actual)] == [
+        int(part, 16) for part in re.findall(r"0x[0-9a-fA-F]+", wanted)
+    ]
+
+
 def cross_environment(target, monkeypatch):
     """Select the requested Windows SDK for both the reader and native plan."""
     monkeypatch.setenv("BTRC_NATIVE_TARGET", TARGETS[target][1])

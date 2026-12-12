@@ -1,10 +1,11 @@
 /* The WinUI 3 toolkit module, btrc-toolkit-winui.dll (../../Shim/ShimToolkit.h).
  *
  * Its window system is Win32's, compiled into the module: windows, events,
- * menus, dialogs, clipboard, the GPU surface (for now: surfaceSource),
- * the canvas, the shared frame, the composite views, and UI Automation and
- * the input method for drawn content are the Win32 toolkit's. Its controls are WinUI 3 elements, each in
- * a XAML island of its own (WinUIControls.c). The probe starts the Windows
+ * menus, dialogs, clipboard, the canvas, the shared frame, the composite
+ * views, and UI Automation and the input method for drawn content are the
+ * Win32 toolkit's. Its controls are WinUI 3 elements, each in a XAML island
+ * of its own (WinUIControls.c), and a SwapChainPanel shows drawn content
+ * (WinUISurface.c). The probe starts the Windows
  * Runtime, checks the metadata reader on Windows.Foundation, bootstraps the
  * Windows App Runtime, resolves every interface the toolkit calls and
  * starts XAML; any failure names its cause, and automatic selection goes on
@@ -51,15 +52,9 @@ static bool start(void) {
 #define BTRC_SHIM_ENTRY(type, function, member, parameters, arguments) .member = function,
 #define BTRC_SHIM_ENTRY_VOID(function, member, parameters, arguments) .member = function,
 
-/* The GPU view's surface: the hook for SwapChainPanel (native-and-themed-ui.md,
- * 8.6). Today it is Win32's, the content window's HWND, because Vulkan, the
- * only Windows GPU backend, cannot present to a composition swap chain. Once
- * the Direct3D 12 backend lands with a surface kind for a SwapChainPanel,
- * this function creates the panel in a XAML island over the content window,
- * returns that kind with the panel's ISwapChainPanelNative, and leaves
- * SetSwapChain, resizing and CompositionScale to the backend. A backend that
- * cannot take the panel still gets the HWND from here. */
-static bool surfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* source) { return btrcShimWindowSurfaceSource(window, source); }
+/* The GPU view's surface: a SwapChainPanel (WinUISurface.c), else Win32's
+ * DirectComposition visual when the panel cannot be made. */
+static bool surfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* source) { return btrcXamlWindowSurfaceSource(window, source) || btrcShimWindowSurfaceSource(window, source); }
 
 static BtrcShimCoreFamily core = {.size = sizeof(BtrcShimCoreFamily), BTRC_SHIM_CORE(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimSurfaceFamily surface = {.size = sizeof(BtrcShimSurfaceFamily), .windowSurfaceSource = surfaceSource};

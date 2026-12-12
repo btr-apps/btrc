@@ -71,6 +71,7 @@
 	I(WriteableBitmap, "Microsoft.UI.Xaml.Media.Imaging.IWriteableBitmap") \
 	I(Border, "Microsoft.UI.Xaml.Controls.IBorder") \
 	I(SolidColorBrushFactory, "Microsoft.UI.Xaml.Media.ISolidColorBrushFactory") \
+	I(SwapChainPanelFactory, "Microsoft.UI.Xaml.Controls.ISwapChainPanelFactory") \
 	I(ScrollBar, "Microsoft.UI.Xaml.Controls.Primitives.IScrollBar") \
 	I(ScrollEventArgs, "Microsoft.UI.Xaml.Controls.Primitives.IScrollEventArgs") \
 	I(Shape, "Microsoft.UI.Xaml.Shapes.IShape") \
@@ -193,6 +194,7 @@
 	M(Border, put_BorderThickness) \
 	M(Border, put_CornerRadius) \
 	M(SolidColorBrushFactory, CreateInstanceWithColor) \
+	M(SwapChainPanelFactory, CreateInstance) \
 	M(ScrollBar, put_Orientation) \
 	M(ScrollBar, put_ViewportSize) \
 	M(ScrollBar, put_IndicatorMode) \

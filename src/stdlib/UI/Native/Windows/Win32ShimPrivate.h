@@ -75,6 +75,10 @@ struct BtrcShimWindow {
 	int cursor;
 	HCURSOR customCursor;
 	HMONITOR lastMonitor;
+	/* The refresh rate of the window's monitor in millihertz, read when the
+	 * window moves to another monitor or the display changes, never per
+	 * frame; 0 until read. The display link's thread reads it too. */
+	volatile LONG refreshMillihertz;
 	bool edrEnabled;
 	/* The swapchain's frames are extended linear (btrcShimWindowSetColorSpace). */
 	bool extendedSpace;
@@ -98,6 +102,11 @@ struct BtrcShimWindow {
 	unsigned long long displayFrameSeq;
 	int batchDepth;
 	bool batchRedrawPending;
+	/* What shows the window's composition swap chain, made by the toolkit's
+	 * surface source (Win32Surface.c, or WinUI's panel), and how to release
+	 * it when the window goes. */
+	void* composition;
+	void (*releaseComposition)(void* composition);
 };
 
 void btrcWinFail(const char* message);
