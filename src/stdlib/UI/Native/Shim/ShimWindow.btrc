@@ -1,6 +1,5 @@
 import Library.UI.Native.Shim.Features;
 import Library.Interop.Callback;
-import Library.Core.Time.Timer;
 import Library.Core.Math;
 import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
@@ -267,6 +266,10 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	private Vector<DisplayFrameRegistration> _displayFrameHandlers = [];
 	private bool _displayFrameActive = false;
 	private unsigned long long _displayFrameSequence = 0ULL;
+	private DisplayFramePacing _displayFramePacing = DISPLAY_FRAME_PACING_DISPLAY;
+	/* Reused by every frame, so delivering one allocates nothing. */
+	private DisplayFrameEvent _displayFrameEvent = DisplayFrameEvent(0ULL, 0ULL, 0, 1.0, 0ULL);
+	private Vector<DisplayFrameRegistration> _displayFrameSnapshot = [];
 	private bool _liveResizing = false;
 	private int _batchDepth = 0;
 	private unsigned long long _pointerTimestampNs = 0ULL;
@@ -736,7 +739,10 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		}
 		/* A material placed in the last pass needs a transparent frame, and the
 		 * frame stays opaque where the surface cannot present one. */
-		if (!offscreen) { presenter.setTransparent(self._materials > 0); }
+		if (!offscreen) {
+			presenter.setTransparent(self._materials > 0);
+			presenter.setPresentMode(self._host.presentMode);
+		}
 		var availability = renderer.beginFrame(red, green, blue, 1.0);
 		if (availability == GPU_SURFACE_FRAME_UNAVAILABLE) {
 			self._frameFailures++;
@@ -775,13 +781,11 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		renderer.finishDrawing();
 		var readback = GPUReadback.create(renderer, 268435200, null);
 		if (!readback.submit()) { throw "Cannot submit native capture: " + readback.error(); }
-		var deadline = Timer();
-		deadline.start();
-		while (readback.poll() != GPU_READBACK_READY) {
-			if (readback.state() == GPU_READBACK_FAILED) { throw "Native capture failed: " + readback.error(); }
-			if (deadline.elapsedMillis() > 5000.0) { readback.close(); throw "Native capture timed out"; }
-			Timer.sleepMillis(1);
-		}
+		/* The frame is ready when its present fence signals: wait on that
+		 * instead of polling around a sleep. */
+		var reached = readback.wait(5000);
+		if (reached == GPU_READBACK_FAILED) { throw "Native capture failed: " + readback.error(); }
+		if (reached != GPU_READBACK_READY) { readback.close(); throw "Native capture timed out"; }
 		var image = readback.takeImage();
 		if (!capture) { btrcShimWindowShowPicture(self._window, image.data, image.width, image.height); return null; }
 		/* A capture is what a person sees: the drawn content with GTK's controls over it. */
@@ -1719,7 +1723,21 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	private void syncDisplayFrameLink() {
 		if (self._window == null) { return; }
 		bool shouldRun = self.isOpen() && self._displayFrameActive && self.hasOpenDisplayFrameHandlers();
-		btrcShimWindowSetDisplayFrameActive(self._window, shouldRun);
+		/* Uncapped frames come from the application loop's turns instead. */
+		btrcShimWindowSetDisplayFrameActive(self._window, shouldRun && self._displayFramePacing == DISPLAY_FRAME_PACING_DISPLAY);
+	}
+
+	/// Whether an uncapped frame is due: pacing is uncapped and frames are
+	/// active with a handler. The application loop then delivers one a turn.
+	public bool uncappedFrameDue() {
+		return self._displayFramePacing == DISPLAY_FRAME_PACING_UNCAPPED && self.isOpen() && self._displayFrameActive && self.hasOpenDisplayFrameHandlers();
+	}
+
+	/// Delivers one uncapped frame, stamped now.
+	public void deliverUncappedFrame() {
+		if (!self.uncappedFrameDue()) { return; }
+		unsigned long long now = btrcShimTicksNS();
+		self.deliverDisplayFrame(now, now, btrcShimWindowRefreshRateMillihertz(self._window), btrcShimWindowPixelDensity(self._window), self._displayFrameSequence + 1ULL);
 	}
 
 	public void displayFrameHandlersChanged() {
@@ -1732,8 +1750,10 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		unsigned long long seq = sequence > self._displayFrameSequence ? sequence : (self._displayFrameSequence + 1ULL);
 		self._displayFrameSequence = seq;
 		double scale = displayScale > 0.0 ? displayScale : self._host.scale;
-		var event = DisplayFrameEvent(timestampNs, targetTimestampNs, refreshRateMillihertz, scale, seq);
-		Vector<DisplayFrameRegistration> snapshot = [];
+		var event = self._displayFrameEvent;
+		event.reuse(timestampNs, targetTimestampNs, refreshRateMillihertz, scale, seq);
+		var snapshot = self._displayFrameSnapshot;
+		snapshot.clear();
 		for (int i = self._displayFrameHandlers.length - 1; i >= 0; i--) {
 			var reg = self._displayFrameHandlers.get(i);
 			if (!reg.isOpen()) {
@@ -1747,6 +1767,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			var reg = snapshot.get(i);
 			if (reg.isOpen()) { reg.invoke(event); }
 		}
+		snapshot.clear();
 		self.syncDisplayFrameLink();
 	}
 
@@ -1805,6 +1826,15 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		self._context.requireUI();
 		return self.isOpen() && self._displayFrameActive;
 	}
+
+	public void setDisplayFramePacing(DisplayFramePacing pacing) {
+		self.requireOpen();
+		if (pacing == self._displayFramePacing) { return; }
+		self._displayFramePacing = pacing;
+		self.syncDisplayFrameLink();
+	}
+
+	public DisplayFramePacing displayFramePacing() { return self._displayFramePacing; }
 
 	public void triggerDisplayFrame(unsigned long long timestampNs, unsigned long long targetTimestampNs, int refreshRateMillihertz, double displayScale) {
 		self.requireOpen();

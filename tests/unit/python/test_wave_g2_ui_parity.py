@@ -23,6 +23,7 @@ from src.compiler.python.frontend.packages import (
 )
 from src.devex.driver import btrc_drive
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanError, TargetToolchain
+from tests.unit.python.dom_host_fixtures import keep_host_services
 
 REPO = Path(__file__).resolve().parents[3]
 UI_NATIVE = REPO / "src/stdlib/UI/Native"
@@ -628,6 +629,7 @@ def test_web_telemetry_driver_gpu_canvas_and_ui_affinity_e2e(tmp_path: Path, mon
         '"ApplicationSlot", "DomHost.WebApplication", "DomHost.WebGPUCanvas", "DomHost.WebView", "DomHost.WebWindow", "WebView", "ZoomGridInteraction"]',
     )
     text = text.replace('os = ["web"]', 'os = ["web", "macos", "linux", "windows"]')
+    text = keep_host_services(ui_native, text)
     for duplicate in (
         '[[package.providers]]\nmodule = "Native"\nimplementation = "DomHost.WebApplication"\nos = ["web", "macos", "linux", "windows"]\n',
         '[[package.providers]]\nmodule = "WebView"\nimplementation = "DomHost.WebView"\nos = ["web", "macos", "linux", "windows"]\n',
@@ -1019,6 +1021,10 @@ struct JNINativeInterface_ {
     jstring (*NewStringUTF)(JNIEnv*, const char*);
     const char* (*GetStringUTFChars)(JNIEnv*, jstring, jboolean*);
     void (*ReleaseStringUTFChars)(JNIEnv*, jstring, const char*);
+    jstring (*NewString)(JNIEnv*, const jchar*, jsize);
+    jsize (*GetStringLength)(JNIEnv*, jstring);
+    const jchar* (*GetStringChars)(JNIEnv*, jstring, jboolean*);
+    void (*ReleaseStringChars)(JNIEnv*, jstring, const jchar*);
     jsize (*GetArrayLength)(JNIEnv*, jarray);
     jobject (*GetObjectArrayElement)(JNIEnv*, jobjectArray, jsize);
     jobjectArray (*NewObjectArray)(JNIEnv*, jsize, jclass, jobject);
@@ -1150,13 +1156,27 @@ def test_shim_clipboard_and_manifest_parity_across_all_platforms() -> None:
     assert "btrc_register_ui_destructor_dispatcher(WebApplication.dispatchUiDestroy" in web_app
     assert "btrc_clear_ui_destructor_dispatcher()" in web_app
 
-    # 7. Zero third-party Python imports in btrc_drive.py
-    drive_src = (REPO / "src/devex/driver/btrc_drive.py").read_text(encoding="utf-8")
-    for line in drive_src.splitlines():
-        stripped = line.strip()
-        if stripped.startswith(("import ", "from ")):
-            mod = stripped.split()[1].split(".")[0]
-            assert mod in sys.stdlib_module_names or mod == "__future__", f"Non-stdlib import in btrc_drive.py: {mod}"
+    # 7. Zero third-party Python imports in btrc_drive.py and the driver modules it imports
+    driver_package = "src.devex.driver"
+    pending = ["btrc_drive"]
+    seen: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        source = (REPO / "src/devex/driver" / f"{name}.py").read_text(encoding="utf-8")
+        for line in source.splitlines():
+            stripped = line.strip()
+            if stripped.startswith(("import ", "from ")):
+                module = stripped.split()[1]
+                if module.startswith(f"{driver_package}."):
+                    pending.append(module.removeprefix(f"{driver_package}.").split(".")[0])
+                    continue
+                top = module.split(".")[0]
+                assert top in sys.stdlib_module_names or top == "__future__", (
+                    f"Non-stdlib import in {name}.py: {module}"
+                )
 
 
 def test_gpu_telemetry_bridge_end_to_end_shim_and_appkit_asan(tmp_path: Path) -> None:
@@ -1594,6 +1614,7 @@ int main() {
     text = text.replace("Web.Web", "DomHost.Web")
     text = text.replace("Web/WebDom", "DomHost/WebDom")
     text = text.replace('os = ["web"]', 'os = ["web", "macos", "linux", "windows"]')
+    text = keep_host_services(ui_native, text)
     for duplicate in (
         '[[package.providers]]\nmodule = "Native"\nimplementation = "DomHost.WebApplication"\nos = ["web", "macos", "linux", "windows"]\n',
         '[[package.providers]]\nmodule = "WebView"\nimplementation = "DomHost.WebView"\nos = ["web", "macos", "linux", "windows"]\n',

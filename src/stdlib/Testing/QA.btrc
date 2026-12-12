@@ -126,8 +126,10 @@ class QABudget {
 	public double maxP95Millis = 16.0;
 	/// Ceiling in milliseconds for any `QA_ACTION_VIEW_SWITCH` transition.
 	public double maxViewSwitchMillis = 16.0;
-	/// Minimum achievable sustained frames per second required for `benchmarkLoop`.
-	public double minSustainedFpsValue = 60.0;
+	/// Minimum achievable sustained frames per second required for
+	/// `benchmarkLoop`. Negative, the default, means `paceHertz` when set and
+	/// 120 otherwise, the lowest refresh rate the frame path targets.
+	public double minSustainedFpsValue = -1.0;
 	/// Ceiling in milliseconds for 95th-percentile frame latency in `benchmarkLoop`.
 	public double maxFrameP95Millis = 8.0;
 	/// Maximum allowed process CPU percentage during `idleCheck` windows.
@@ -145,7 +147,7 @@ class QABudget {
 	/// Maximum benchmark frames allowed to take longer than one display period at `paceHertz`; negative disables.
 	public int maxAllowedDroppedFrames = -1;
 
-	/// Creates a budget initialized with interactive 60+ fps, low-idle-CPU, and 100% edge-coverage defaults.
+	/// Creates a budget initialized with interactive 120+ fps, low-idle-CPU, and 100% edge-coverage defaults.
 	public QABudget() {}
 
 	/// Sets the maximum allowed single-step stall duration in milliseconds (0 disables).
@@ -1371,6 +1373,7 @@ class QASuite {
 			report.benchmarkFrames = report.benchmarkFrames + spec.frames;
 
 			double effectiveMinFps = spec.minFps >= 0.0 ? spec.minFps : self._budget.minSustainedFpsValue;
+			if (effectiveMinFps < 0.0) { effectiveMinFps = self._budget.paceHertz > 0.0 ? self._budget.paceHertz : 120.0; }
 			double effectiveMaxP95Ms = spec.maxP95Ms >= 0.0 ? spec.maxP95Ms : self._budget.maxFrameP95Millis;
 			if (effectiveMinFps > 0.0 && fps < effectiveMinFps) {
 				double fpsRounded = Math.roundDouble(fps * 10.0) / 10.0;

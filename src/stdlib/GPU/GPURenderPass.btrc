@@ -35,6 +35,15 @@ class GPURenderTargets {
 	/// Starts with an empty attachment descriptor.
 	public GPURenderTargets() { memset(&self._descriptor, 0, sizeof(BtrcGpuRenderPassDescriptor)); }
 
+	/// Empties the targets so the object describes another pass. The texture
+	/// lists keep their storage, so a renderer that resets one set of targets
+	/// every frame allocates nothing for them.
+	public void reset() {
+		memset(&self._descriptor, 0, sizeof(BtrcGpuRenderPassDescriptor));
+		self._textures.clear();
+		self._layers.clear();
+	}
+
 	private uint32_t nextColor() {
 		uint32_t index = self._descriptor.colorCount;
 		if (index >= 8u) { throw "A GPU render pass has at most 8 color targets"; }
@@ -128,6 +137,17 @@ class GPURenderPass {
 		BtrcGpuError error = GPUDriver.noError();
 		if (!btrc_gpu_batch_render_begin(batch, &descriptor, &error)) { throw GPUDriver.describe(error); }
 		return GPURenderPass(device, batch, targets);
+	}
+
+	/// For GPUCommandBatch: begins a new pass in this ended pass object, so a
+	/// batch recorded every frame reuses one pass object.
+	public void driverReopen(BtrcGpuBatch* batch, GPURenderTargets targets) {
+		if (self._batch != null) { throw "GPU render pass is still open"; }
+		var descriptor = targets.driverDescriptor();
+		BtrcGpuError error = GPUDriver.noError();
+		if (!btrc_gpu_batch_render_begin(batch, &descriptor, &error)) { throw GPUDriver.describe(error); }
+		self._batch = batch;
+		self._targets = targets;
 	}
 
 	/// Reports whether the resource still has its native handle.

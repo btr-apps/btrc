@@ -8,15 +8,25 @@
  *   COMPOSITION  `first` is a BtrcGpuCompositionTarget; the swapchain comes
  *                from CreateSwapChainForComposition and is handed to the
  *                target's `attach` whenever it is made or resized, and NULL
- *                when the surface goes.
+ *                when the surface goes. `second`, when set, is the HWND that
+ *                hosts the visual: it names the display for HDR and lets a
+ *                Vulkan device present to the same window (section 5.7 of
+ *                docs/design/gpu-native.md). This backend always takes the
+ *                composition path.
  *
  * Every swapchain is FLIP_DISCARD with three buffers and a frame-latency
- * waitable object. `surface_acquire` waits on that object (at most one
- * second, then BTRC_GPU_TIMEOUT) and takes the buffer
- * GetCurrentBackBufferIndex names; an acquired frame that is discarded stays
- * acquired, so the next acquire returns it without waiting again. The batch
- * that presents a frame calls Present on the queue right after its command
- * list.
+ * waitable object. `surface_acquire` polls that object, never waiting on it:
+ * a swapchain at its frame-latency limit answers BTRC_GPU_SURFACE_RETRY, and
+ * the caller tries again on a later turn. An acquire that succeeds takes the
+ * buffer GetCurrentBackBufferIndex names; an acquired frame that is
+ * discarded stays acquired, so the next acquire returns it without polling
+ * again. The batch that presents a frame calls Present on the queue right
+ * after its command list: VSYNC with sync interval 1, MAILBOX with interval
+ * 0 (DWM shows the newest frame at each refresh), IMMEDIATE with interval 0
+ * and ALLOW_TEARING where the system supports tearing. Composition
+ * swapchains ask for tearing too; when the system refuses the flag on one,
+ * it is made without it and IMMEDIATE presents as MAILBOX does, still
+ * without waiting for the display.
  *
  * Color spaces map to DXGI's: DEFAULT and SRGB to G22_NONE_P709 on an 8-bit
  * buffer, EXTENDED_LINEAR_FLOAT16 (and DEFAULT with extendedRange) to
@@ -24,13 +34,12 @@
  * no Display P3 space, so DISPLAY_P3 is refused.
  */
 
-/* How long an acquire waits for the swapchain to accept another frame. */
-#define BDX_ACQUIRE_TIMEOUT_MS 1000u
 
 struct BtrcGpuSurface {
     BtrcGpuDevice* device;
     uint32_t kind;
-    HWND window;
+    HWND window; /* a WIN32 surface's window; NULL for composition */
+    HWND host;   /* the window the frames appear in, when known */
     const BtrcGpuCompositionTarget* target;
     IDXGISwapChain3* swapChain;
     HANDLE waitable;
@@ -77,9 +86,9 @@ static BtrcGpuSurface* bdx_surface_create(BtrcGpuDevice* device, const BtrcGpuSu
     } else {
         surface->target = source->first;
     }
-    /* Tearing (immediate presents) is for windows only. */
+    surface->host = (HWND)source->second;
     surface->flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    if (device->tearing && surface->window != NULL) { surface->flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING; }
+    if (device->tearing) { surface->flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING; }
     return surface;
 }
 
@@ -182,6 +191,13 @@ static bool bdx_surface_make(BtrcGpuSurface* surface, DXGI_FORMAT format, BtrcGp
     } else {
         what = "IDXGIFactory2::CreateSwapChainForComposition";
         result = IDXGIFactory4_CreateSwapChainForComposition(device->factory, (IUnknown*)(void*)device->queue, &desc, NULL, &created);
+        if (FAILED(result) && (surface->flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0) {
+            /* No tearing for this composition swapchain: IMMEDIATE presents
+             * as MAILBOX. The flag stays off for every ResizeBuffers. */
+            surface->flags &= ~(UINT)DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+            desc.Flags = surface->flags;
+            result = IDXGIFactory4_CreateSwapChainForComposition(device->factory, (IUnknown*)(void*)device->queue, &desc, NULL, &created);
+        }
     }
     if (!bdx_check(device, result, what, error)) { return false; }
     result = IDXGISwapChain1_QueryInterface(created, &bdx_IID_IDXGISwapChain3, (void**)&surface->swapChain);
@@ -306,11 +322,11 @@ static bool bdx_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
     if (!surface->holding) {
         bool telemetry = btrcGpuTelemetryIsActive();
         uint64_t start = telemetry ? bdx_now_ns() : 0u;
-        DWORD waited = surface->waitable != NULL ? WaitForSingleObjectEx(surface->waitable, BDX_ACQUIRE_TIMEOUT_MS, FALSE) : WAIT_OBJECT_0;
+        DWORD waited = surface->waitable != NULL ? WaitForSingleObjectEx(surface->waitable, 0u, FALSE) : WAIT_OBJECT_0;
         uint64_t waitNs = telemetry ? bdx_now_ns() - start : 0u;
         if (waited == WAIT_TIMEOUT) {
             btrcGpuTelemetryEmitAcquire(waitNs, true);
-            bdx_fail(error, BTRC_GPU_SURFACE_RETRY, "Direct3D 12: the swapchain took no new frame within %u ms", BDX_ACQUIRE_TIMEOUT_MS);
+            bdx_fail(error, BTRC_GPU_SURFACE_RETRY, "Direct3D 12: the swapchain is at its frame-latency limit");
             return false;
         }
         if (waited != WAIT_OBJECT_0) {
@@ -352,9 +368,9 @@ static bool bdx_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, Btrc
  * command list that drew it. */
 static void bdx_surface_presented(BtrcGpuSurface* surface) {
     if (surface->swapChain == NULL) { return; }
-    bool immediate = surface->presentMode == BTRC_GPU_PRESENT_IMMEDIATE;
-    UINT flags = immediate && (surface->flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 ? DXGI_PRESENT_ALLOW_TEARING : 0u;
-    HRESULT result = IDXGISwapChain3_Present(surface->swapChain, immediate ? 0u : 1u, flags);
+    bool unsynced = surface->presentMode != BTRC_GPU_PRESENT_VSYNC;
+    bool tearing = surface->presentMode == BTRC_GPU_PRESENT_IMMEDIATE && (surface->flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
+    HRESULT result = IDXGISwapChain3_Present(surface->swapChain, unsynced ? 0u : 1u, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u);
     surface->holding = false;
     if (bdx_removed(result)) {
         atomic_store(&surface->device->lost, true);
@@ -391,8 +407,8 @@ static void bdx_surface_destroy(BtrcGpuSurface* surface) {
 static IDXGIOutput* bdx_surface_output(BtrcGpuSurface* surface) {
     IDXGIOutput* output = NULL;
     if (surface->swapChain != NULL && SUCCEEDED(IDXGISwapChain3_GetContainingOutput(surface->swapChain, &output)) && output != NULL) { return output; }
-    if (surface->window == NULL || bdx.MonitorFromWindow == NULL) { return NULL; }
-    HMONITOR monitor = bdx.MonitorFromWindow(surface->window, MONITOR_DEFAULTTONEAREST);
+    if (surface->host == NULL || bdx.MonitorFromWindow == NULL) { return NULL; }
+    HMONITOR monitor = bdx.MonitorFromWindow(surface->host, MONITOR_DEFAULTTONEAREST);
     for (UINT index = 0;; index++) {
         if (IDXGIAdapter1_EnumOutputs(surface->device->adapter, index, &output) != S_OK || output == NULL) { return NULL; }
         DXGI_OUTPUT_DESC desc;
@@ -406,7 +422,7 @@ static IDXGIOutput* bdx_surface_output(BtrcGpuSurface* surface) {
 static bool bdx_surface_capabilities(BtrcGpuSurface* surface, BtrcGpuSurfaceCapabilities* capabilities, BtrcGpuError* error) {
     (void)error;
     capabilities->colorSpaces = (1u << BTRC_GPU_COLOR_SPACE_DEFAULT) | (1u << BTRC_GPU_COLOR_SPACE_SRGB);
-    capabilities->reserved = 0;
+    capabilities->transparent = 0; /* an HWND swapchain is opaque */
     IDXGIOutput* output = bdx_surface_output(surface);
     if (output == NULL) { return true; }
     IDXGIOutput6* output6 = NULL;

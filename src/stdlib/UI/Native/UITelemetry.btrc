@@ -35,8 +35,36 @@ import Library.Core.Collections.Vector;
 import Library.Core.Data.JSON;
 import Library.Core.Math;
 import Library.Core.Text.Strings;
+import Library.Core.Text.StringBuilder;
+import Library.Core.Time.Timer;
+import Library.Core.Collections.Array;
 import Library.System.Platform;
 import Library.UI.Native.DriverBridge;
+
+/// The phases a UI frame's time divides into. Each frame records one value
+/// per phase, in nanoseconds.
+enum UIFramePhase {
+	/// Input handlers the surface ran since the previous frame.
+	UI_PHASE_INPUT,
+	/// Building the element tree from the application's state.
+	UI_PHASE_UPDATE,
+	/// Solving the layout of the element tree.
+	UI_PHASE_LAYOUT,
+	/// Recording draw commands and encoding them into the GPU batch.
+	UI_PHASE_RECORD,
+	/// Submitting the batch and scheduling the frame's presentation.
+	UI_PHASE_SUBMIT,
+	/// GPU execution, from GPU timestamps, of the latest finished frame.
+	UI_PHASE_GPU,
+	/// Waiting at the frame-latency limit and for the swapchain image.
+	UI_PHASE_PRESENT_WAIT
+};
+
+/// Phases in UIFramePhase.
+const int UI_FRAME_PHASES = 7;
+
+/// Frames the phase rings keep.
+const int UI_FRAME_PHASE_FRAMES = 2048;
 
 /// Process-wide game-dev telemetry controller for main-thread hitches, Metal
 /// frame pacing, input coalescing, GPU memory, and OS memory/CPU pressure.
@@ -115,6 +143,15 @@ class UITelemetry {
 			return UITelemetry._autoStarted;
 		}
 		return true;
+	}
+
+	/// Whether `BTRC_UI_UNCAPPED` asks surfaces to render uncapped: as fast
+	/// as the GPU allows, presenting without waiting for the display.
+	///
+	/// @returns true for `1` or `true`
+	class bool uncappedFromEnvironment() {
+		string raw = Environment.get("BTRC_UI_UNCAPPED", "");
+		return raw == "1" || raw == "true" || raw == "TRUE";
 	}
 
 	/// Flushes `BTRC_TELEMETRY_OUT` if configured and stops telemetry when it was auto-started by the environment.
@@ -512,6 +549,152 @@ class UITelemetry {
 			if (ring.get(index) > period) { dropped++; }
 		}
 		return dropped;
+	}
+
+	/* Phase rings: frame f's phase p sits at (f % UI_FRAME_PHASE_FRAMES) *
+	 * UI_FRAME_PHASES + p. Made at the first frame and never grown, so
+	 * recording a frame allocates nothing. */
+	private class Array<long long>? _phases = null;
+	private class Array<long long>? _phaseScratch = null;
+	private class long long _phaseFrames = 0LL;
+	private class long long _phaseFirstNs = 0LL;
+	private class long long _phaseLastNs = 0LL;
+
+	/// Records the phases of one drawn frame, in nanoseconds. A negative value
+	/// (a GPU time not measured yet) is kept as unknown and left out of that
+	/// phase's statistics. Allocates nothing after the first call.
+	///
+	/// @param input input handling since the previous frame
+	/// @param update building the element tree
+	/// @param layout solving the layout
+	/// @param record recording and encoding the draws
+	/// @param submit submitting and scheduling presentation
+	/// @param gpu GPU execution of the latest finished frame, or -1
+	/// @param presentWait waiting at the frame-latency limit and for the image
+	class void recordFramePhases(long long input, long long update, long long layout, long long record, long long submit, long long gpu, long long presentWait) {
+		var ring = UITelemetry._phases;
+		if (ring == null) {
+			Array<long long> created = Array(UI_FRAME_PHASE_FRAMES * UI_FRAME_PHASES);
+			Array<long long> scratch = Array(UI_FRAME_PHASE_FRAMES);
+			UITelemetry._phases = created;
+			UITelemetry._phaseScratch = scratch;
+			ring = created;
+		}
+		int base = (int)(UITelemetry._phaseFrames % (long long)UI_FRAME_PHASE_FRAMES) * UI_FRAME_PHASES;
+		ring.set(base + (int)UI_PHASE_INPUT, input);
+		ring.set(base + (int)UI_PHASE_UPDATE, update);
+		ring.set(base + (int)UI_PHASE_LAYOUT, layout);
+		ring.set(base + (int)UI_PHASE_RECORD, record);
+		ring.set(base + (int)UI_PHASE_SUBMIT, submit);
+		ring.set(base + (int)UI_PHASE_GPU, gpu);
+		ring.set(base + (int)UI_PHASE_PRESENT_WAIT, presentWait);
+		long long now = MonotonicClock.nanoseconds();
+		if (UITelemetry._phaseFrames == 0LL) { UITelemetry._phaseFirstNs = now; }
+		UITelemetry._phaseLastNs = now;
+		UITelemetry._phaseFrames = UITelemetry._phaseFrames + 1LL;
+	}
+
+	/// Frames recorded since the last resetFramePhases, ring or not.
+	///
+	/// @returns the count
+	class long long framePhaseFrames() { return UITelemetry._phaseFrames; }
+
+	/// Forgets the recorded frame phases.
+	class void resetFramePhases() {
+		UITelemetry._phaseFrames = 0LL;
+		UITelemetry._phaseFirstNs = 0LL;
+		UITelemetry._phaseLastNs = 0LL;
+	}
+
+	/// Frames per second across the recorded frames: from the first frame's
+	/// end to the last one's.
+	///
+	/// @returns the rate; 0 with fewer than two frames
+	class double framesPerSecond() {
+		long long span = UITelemetry._phaseLastNs - UITelemetry._phaseFirstNs;
+		if (UITelemetry._phaseFrames < 2LL || span <= 0LL) { return 0.0; }
+		return (double)(UITelemetry._phaseFrames - 1LL) * 1000000000.0 / (double)span;
+	}
+
+	/* The ring's known values of `phase` into the scratch array; their count. */
+	private class int gatherPhase(UIFramePhase phase) {
+		var ring = UITelemetry._phases;
+		var scratch = UITelemetry._phaseScratch;
+		if (ring == null || scratch == null) { return 0; }
+		long long frames = UITelemetry._phaseFrames < (long long)UI_FRAME_PHASE_FRAMES ? UITelemetry._phaseFrames : (long long)UI_FRAME_PHASE_FRAMES;
+		int count = 0;
+		for (int frame = 0; frame < (int)frames; frame++) {
+			long long value = ring.get(frame * UI_FRAME_PHASES + (int)phase);
+			if (value >= 0LL) {
+				scratch.set(count, value);
+				count++;
+			}
+		}
+		return count;
+	}
+
+	/// The mean of a phase over the frames the ring holds.
+	///
+	/// @param phase the phase
+	/// @returns nanoseconds; -1 when no frame measured it
+	class long long framePhaseMeanNanoseconds(UIFramePhase phase) {
+		int count = UITelemetry.gatherPhase(phase);
+		var scratch = UITelemetry._phaseScratch;
+		if (count == 0 || scratch == null) { return -1LL; }
+		long long total = 0LL;
+		for (int index = 0; index < count; index++) { total += scratch.get(index); }
+		return total / (long long)count;
+	}
+
+	/// A percentile of a phase over the frames the ring holds. Sorts in a
+	/// buffer made with the ring, so it allocates nothing.
+	///
+	/// @param phase the phase
+	/// @param fraction the percentile as a fraction, for example 0.99
+	/// @returns nanoseconds; -1 when no frame measured it
+	class long long framePhasePercentileNanoseconds(UIFramePhase phase, double fraction) {
+		int count = UITelemetry.gatherPhase(phase);
+		var scratch = UITelemetry._phaseScratch;
+		if (count == 0 || scratch == null) { return -1LL; }
+		/* Shell sort, gaps shrinking by 5/11: in place, quick enough for 2,048. */
+		for (int gap = count / 2; gap > 0; gap = gap == 2 ? 1 : gap * 5 / 11) {
+			for (int index = gap; index < count; index++) {
+				long long value = scratch.get(index);
+				int slot = index;
+				while (slot >= gap && scratch.get(slot - gap) > value) {
+					scratch.set(slot, scratch.get(slot - gap));
+					slot -= gap;
+				}
+				scratch.set(slot, value);
+			}
+		}
+		int rank = (int)Math.ceilDouble(fraction * (double)count) - 1;
+		if (rank < 0) { rank = 0; }
+		if (rank >= count) { rank = count - 1; }
+		return scratch.get(rank);
+	}
+
+	/// One line naming the frame rate and each phase's mean and 99th
+	/// percentile, for benchmark logs:
+	/// `fps=... cpu_ns=... gpu_ns=... input=mean/p99 update=... ...`.
+	/// cpu_ns is the mean of input, update, layout, record and submit.
+	///
+	/// @returns the line
+	class string framePhaseReport() {
+		var names = ["input", "update", "layout", "record", "submit", "gpu", "present_wait"];
+		long long cpu = 0LL;
+		for (int phase = 0; phase <= (int)UI_PHASE_SUBMIT; phase++) {
+			long long mean = UITelemetry.framePhaseMeanNanoseconds((UIFramePhase)phase);
+			if (mean > 0LL) { cpu += mean; }
+		}
+		var line = StringBuilder();
+		line.append(f"frames={UITelemetry._phaseFrames} fps={UITelemetry.framesPerSecond()} cpu_ns={cpu} gpu_ns={UITelemetry.framePhaseMeanNanoseconds(UI_PHASE_GPU)}");
+		for (int phase = 0; phase < UI_FRAME_PHASES; phase++) {
+			long long mean = UITelemetry.framePhaseMeanNanoseconds((UIFramePhase)phase);
+			long long p99 = UITelemetry.framePhasePercentileNanoseconds((UIFramePhase)phase, 0.99);
+			line.append(f" {names.get(phase)}={mean}/{p99}");
+		}
+		return line.toString();
 	}
 
 	/// Fails when the recorded frame work is over budget.

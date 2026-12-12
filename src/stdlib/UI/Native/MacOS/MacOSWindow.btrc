@@ -278,6 +278,11 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	private CallbackScope? _ownedScope = null;
 	private Vector<DisplayFrameRegistration> _displayFrameHandlers = [];
 	private bool _displayFrameActive = false;
+	private DisplayFramePacing _displayFramePacing = DISPLAY_FRAME_PACING_DISPLAY;
+	/* Reused by every frame, so delivering one allocates nothing. */
+	private DisplayFrameEvent _displayFrameEvent = DisplayFrameEvent(0ULL, 0ULL, 0, 1.0, 0ULL);
+	private Vector<DisplayFrameRegistration> _displayFrameSnapshot = [];
+	private unsigned long long _uncappedSequence = 0ULL;
 	private int _batchDepth = 0;
 	private WindowModeEvents _modes = WindowModeEvents();
 
@@ -687,6 +692,12 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		var window = self._window;
 		if (window == null) { return; }
 		bool shouldRun = self.isOpen() && self._displayFrameActive && self.hasOpenDisplayFrameHandlers();
+		if (shouldRun && self._displayFramePacing == DISPLAY_FRAME_PACING_UNCAPPED) {
+			/* Uncapped frames come from the event loop's turns, not the link. */
+			window.btrcSetDisplayFrameActive(false, null);
+			self._events.wake();
+			return;
+		}
 		if (shouldRun) {
 			NSString? wakeName = self._signal != null ? self._signal.notificationName() : null;
 			window.btrcSetDisplayFrameActive(true, wakeName);
@@ -703,10 +714,20 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	private void dispatchDisplayFrame() {
 		var window = self._window;
 		if (window == null || !self.isOpen()) { return; }
-		if (!window.btrcTakeDisplayFrame()) { return; }
-		if (!self._displayFrameActive) { return; }
-		var event = DisplayFrameEvent(window.btrcDisplayFrameTimestampNs(), window.btrcDisplayFrameTargetTimestampNs(), window.btrcDisplayFrameRefreshRateMillihertz(), window.btrcDisplayFrameDisplayScale(), window.btrcDisplayFrameSequence());
-		Vector<DisplayFrameRegistration> snapshot = [];
+		var event = self._displayFrameEvent;
+		if (self._displayFramePacing == DISPLAY_FRAME_PACING_UNCAPPED) {
+			if (!self._displayFrameActive || !self.hasOpenDisplayFrameHandlers()) { return; }
+			long long now = MonotonicClock.nanoseconds();
+			unsigned long long stamp = now > 0LL ? (unsigned long long)now : 0ULL;
+			self._uncappedSequence++;
+			event.reuse(stamp, stamp, window.btrcRefreshRateMillihertz(), window.backingScaleFactor(), self._uncappedSequence);
+		} else {
+			if (!window.btrcTakeDisplayFrame()) { return; }
+			if (!self._displayFrameActive) { return; }
+			event.reuse(window.btrcDisplayFrameTimestampNs(), window.btrcDisplayFrameTargetTimestampNs(), window.btrcDisplayFrameRefreshRateMillihertz(), window.btrcDisplayFrameDisplayScale(), window.btrcDisplayFrameSequence());
+		}
+		var snapshot = self._displayFrameSnapshot;
+		snapshot.clear();
 		for (int i = self._displayFrameHandlers.length - 1; i >= 0; i--) {
 			var reg = self._displayFrameHandlers.get(i);
 			if (!reg.isOpen()) {
@@ -720,6 +741,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 			var reg = snapshot.get(i);
 			if (reg.isOpen()) { reg.invoke(event); }
 		}
+		snapshot.clear();
 		self.syncDisplayFrameLink();
 	}
 
@@ -929,6 +951,15 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		self.requireMainThread();
 		return self.isOpen() && self._displayFrameActive;
 	}
+
+	public void setDisplayFramePacing(DisplayFramePacing pacing) {
+		self.nativeWindow();
+		if (pacing == self._displayFramePacing) { return; }
+		self._displayFramePacing = pacing;
+		self.syncDisplayFrameLink();
+	}
+
+	public DisplayFramePacing displayFramePacing() { return self._displayFramePacing; }
 
 	public void setMinimumContentSize(double width, double height) {
 		self.requireSize(width, height);

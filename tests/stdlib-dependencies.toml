@@ -47,7 +47,7 @@ headers = [
 	"jni.h", "linux/*", "net/*", "netdb.h", "netinet/*", "poll.h", "pthread.h", "pty.h", "pwd.h",
 	"regex.h", "sched.h", "semaphore.h", "sound/*", "spawn.h", "sys/*", "termios.h", "unistd.h", "utime.h",
 ]
-loads = ["libaaudio.so", "libjnigraphics.so"]
+loads = ["libaaudio.so", "libandroid.so", "libjnigraphics.so"]
 programs = ["/system/bin/sh"]
 classes = ["android.*", "dalvik.*", "java.*", "javax.*", "org.json.*", "org.w3c.*", "org.xml.*"]
 binaries = ["libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libaaudio.so", "libamidi.so", "libjnigraphics.so", "libnativewindow.so", "libmediandk.so", "libEGL.so", "libGLESv2.so", "libGLESv3.so", "libvulkan.so"]
@@ -65,7 +65,7 @@ frameworks = [
 ]
 headers = [
 	"IOSurface/IOSurface.h", "IOSurface/IOSurfaceRef.h", "FSKit/*", "IOUSBHost/*", "bsm/libbsm.h", "crt_externs.h", "servers/bootstrap.h", "uuid/uuid.h",
-	"TargetConditionals.h", "dispatch/dispatch.h",
+	"TargetConditionals.h", "dispatch/dispatch.h", "os/workgroup.h",
 	"AppKit/*", "AudioToolbox/*", "AVFoundation/*", "Carbon/*", "CFNetwork/*", "CommonCrypto/*",
 	"CoreAudio/*", "CoreBluetooth/*", "CoreFoundation/*", "CoreGraphics/*", "CoreHaptics/*", "CoreMIDI/*",
 	"CoreServices/*", "CoreText/*", "CoreVideo/*", "Foundation/*", "GameController/*", "ImageIO/*",
@@ -96,7 +96,7 @@ frameworks = [
 	"UIKit", "UniformTypeIdentifiers", "Vision", "WebKit",
 ]
 headers = [
-	"TargetConditionals.h", "crt_externs.h", "dispatch/dispatch.h",
+	"TargetConditionals.h", "crt_externs.h", "dispatch/dispatch.h", "os/workgroup.h",
 	"AudioToolbox/*", "AVFAudio/*", "AVFoundation/*", "CFNetwork/*", "CommonCrypto/*", "CoreAudio/*",
 	"CoreBluetooth/*", "CoreFoundation/*", "CoreGraphics/*", "CoreHaptics/*", "CoreMIDI/*", "CoreText/*",
 	"CoreVideo/*", "Foundation/*", "GameController/*", "ImageIO/*",
@@ -124,7 +124,7 @@ libraries = [
 	"advapi32", "avrt", "bcrypt", "bthprops", "comctl32", "comdlg32", "crypt32", "d2d1", "d3d11",
 	"d3d12", "dwmapi", "dwrite", "dxgi", "dxguid", "gdi32", "hid", "imm32", "iphlpapi", "kernel32", "mfplat",
 	"ncrypt", "ntdll", "ole32", "oleaut32", "propsys", "secur32", "setupapi", "shell32", "shlwapi",
-	"uiautomationcore", "user32", "userenv", "uuid", "uxtheme", "version", "windowscodecs", "winhttp", "winmm", "winusb", "ws2_32", "xinput1_4",
+	"synchronization", "uiautomationcore", "user32", "userenv", "uuid", "uxtheme", "version", "windowscodecs", "winhttp", "winmm", "winusb", "ws2_32", "xinput1_4",
 ]
 headers = [
 	"aclapi.h", "afunix.h", "audioclient.h", "avrt.h", "bluetoothapis.h", "functiondiscoverykeys_devpkey.h",
@@ -381,6 +381,13 @@ source = "https://github.com/unicode-org/unicodetools/tree/725fb6055cd42915c74bc
 "src/stdlib/Core/Text/Unicode/GraphemeData.h" = "8996d4574374a85fb6576cccf0d990cd46dd45264d2151eed2e4e27b0ae38c54"
 "src/stdlib/Core/Text/Unicode/UNICODE-LICENSE.txt" = "fe5c62b543e287981db198f2acfa0ca732d12591a1024536dc8fd85dacd77104"
 "src/stdlib/UI/Native/Linux/Wayland/KeysymCaseData.h" = "2a2be111180e220fe30ec8f7fd95a87410196646eb4f0b523527339c2ea87b43"
+
+[[standard-data]]
+name = "Unicode Character Database 16.0.0"
+description = "The text-layout property table holds bidi classes, joining types, mark kinds, emoji flags, scripts, mirroring and bracket pairs, generated from the 16.0.0 property files Perl's Unicode::UCD carries until the pinned 17.0.0 files are available to regenerate it. First-party code implements bidi and shaping. The audit checks the table by SHA-256 and its arrays as literal data; the 17.0.0 entry pins the license."
+source = "https://www.unicode.org/Public/16.0.0/ucd/"
+[standard-data.sha256]
+"src/stdlib/Core/Text/CharacterProperties.btrc" = "f99f7a59c58b0a927f687a39e82b2199d0984ac74fcce5f7b4ae0f8d192ebd09"
 
 [[standard-data]]
 name = "X.Org protocol keysym registry 2024.1"

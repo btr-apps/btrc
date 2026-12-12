@@ -797,6 +797,20 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("pop", "void", "method", (), "Pops the innermost reactive observer from the tracking stack."),
         BuiltinMemberSpec("track", "void", "method", (("IReactiveSource", "source"),), "Records a read dependency from the active observer to `source`."),
     )),
+    ("CharacterProperties", (
+        BuiltinMemberSpec("bidiClass", "BidiClass", "method", (("int", "cp"),), "The bidirectional class of a code point."),
+        BuiltinMemberSpec("joiningType", "JoiningType", "method", (("int", "cp"),), "The joining type of a code point; most characters do not join."),
+        BuiltinMemberSpec("markKind", "MarkKind", "method", (("int", "cp"),), "Whether a code point is a combining mark (General_Category Mn, Mc or Me), and which kind."),
+        BuiltinMemberSpec("isDefaultIgnorable", "bool", "method", (("int", "cp"),), "Whether a code point is Default_Ignorable_Code_Point: drawn with no ink and no advance when a font has no glyph for it."),
+        BuiltinMemberSpec("isEmojiPresentation", "bool", "method", (("int", "cp"),), "Whether a code point has Emoji_Presentation, so it prefers a color emoji face."),
+        BuiltinMemberSpec("isExtendedPictographic", "bool", "method", (("int", "cp"),), "Whether a code point is Extended_Pictographic."),
+        BuiltinMemberSpec("script", "int", "method", (("int", "cp"),), "The script of a code point as an index: 0 is Common, 1 is Inherited and 2 is Unknown."),
+        BuiltinMemberSpec("openTypeScript", "long long", "method", (("int", "script"),), "The OpenType script tag of a script index; DFLT for Common, Inherited and Unknown."),
+        BuiltinMemberSpec("legacyOpenTypeScript", "long long", "method", (("int", "script"),), "The older OpenType script tag a font may use instead, or 0 when the script has one tag."),
+        BuiltinMemberSpec("mirror", "int", "method", (("int", "cp"),), "The Bidi_Mirroring_Glyph of a code point, or the code point itself."),
+        BuiltinMemberSpec("bracketPair", "int", "method", (("int", "cp"),), "The Bidi_Paired_Bracket of a code point, or -1 when it is not a paired bracket."),
+        BuiltinMemberSpec("isOpeningBracket", "bool", "method", (("int", "cp"),), "Whether a code point is an opening paired bracket (Bidi_Paired_Bracket_Type Open)."),
+    )),
     ("Glob", (
         BuiltinMemberSpec("matches", "bool", "method", (("string", "pattern"), ("string", "text"),), "Whether `text` matches `pattern` from start to end."),
         BuiltinMemberSpec("anyMatches", "bool", "method", (("Vector<string>", "patterns"), ("string", "text"),), "Whether `text` matches at least one of several patterns."),
@@ -1374,6 +1388,17 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("tryCopyBetween", "bool", "method", (("struct OwnedBufferStorage*", "destination"), ("size_t", "expectedValueSize"), ("size_t", "destinationIndex"), ("struct OwnedBufferStorage*", "source"), ("size_t", "sourceIndex"), ("size_t", "elementCount"),), "Copies elements from one buffer to another, or within one buffer."),
         BuiltinMemberSpec("close", "void", "method", (("struct OwnedBufferStorage**", "owner"),), "Frees a buffer and sets the caller's token to null."),
     )),
+    ("RealtimeWorkers", (
+        BuiltinMemberSpec("run", "RealtimeRunStatus", "method", (("struct RealtimeWorkerPoolView", "pool"), ("struct RealtimeTaskGraphView", "graph"), ("RealtimeTask", "task"), ("void*", "context"), ("long long", "timeoutNanoseconds"),), "Runs every task of a sealed graph, each after the tasks it waits for."),
+        BuiltinMemberSpec("runLevel", "RealtimeRunStatus", "method", (("struct RealtimeWorkerPoolView", "pool"), ("struct RealtimeTaskGraphView", "graph"), ("int", "level"), ("RealtimeTask", "task"), ("void*", "context"), ("long long", "timeoutNanoseconds"),), "Runs the tasks of one level of a sealed graph, side by side."),
+        BuiltinMemberSpec("beginPeriod", "void", "method", (("struct RealtimeWorkerPoolView", "pool"),), "Marks the start of one device period on the thread that makes the runs."),
+        BuiltinMemberSpec("endPeriod", "void", "method", (("struct RealtimeWorkerPoolView", "pool"),), "Marks the end of the period `beginPeriod` started."),
+        BuiltinMemberSpec("nowNanoseconds", "long long", "method", (), "A monotonic clock for timing callbacks, in nanoseconds."),
+    )),
+    ("RealtimeThreads", (
+        BuiltinMemberSpec("promoteCurrentThread", "bool", "method", (("long long", "periodNanoseconds"),), "Gives the calling thread realtime scheduling, as the pool gives its workers: for a thread that makes runs and is not a device's own."),
+        BuiltinMemberSpec("performanceCores", "int", "method", (), "The machine's performance cores: Apple silicon's P-cores, the cores of the highest efficiency class on Windows, the CPUs with the highest maximum clock on Linux and Android, and 1 on the web."),
+    )),
     ("SPSCQueues", (
         BuiltinMemberSpec("nextCursor", "uint", "method", (("uint", "cursor"), ("uint", "slotCount"),), "The ring position after `cursor`, wrapping to 0 at `slotCount`."),
         BuiltinMemberSpec("copyBytes", "void", "method", (("unsigned char*", "destination"), ("unsigned char*", "source"), ("size_t", "count"),), "Copies `count` bytes with a plain loop, so a realtime thread never calls into the C library."),
@@ -1947,9 +1972,13 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("DefaultTextFont", (
         BuiltinMemberSpec("invalidate", "void", "method", (), "Discards cached Linux font choices before resolving the next face."),
         BuiltinMemberSpec("path", "string", "method", (("bool", "bold"), ("double", "logicalSize"),), "Resolves the file path of the default text face for the requested use."),
+        BuiltinMemberSpec("fallback", "InstalledFont?", "method", (("Vector<int>", "scalars"), ("bool", "bold"), ("bool", "color"),), "Finds an installed face for characters the default face lacks, following the desktop's sans-serif family order, as fontconfig does."),
     )),
     ("SystemTextABI", (
         BuiltinMemberSpec("install", "void", "method", (), "Registers the Linux system font operations used by native text layout."),
+    )),
+    ("SystemPaintedGlyph", (
+        BuiltinMemberSpec("colored", "SystemPaintedGlyph", "method", (("ColorGlyphImage", "image"), ("int", "x"), ("int", "y"),), "Places a color glyph image at the supplied ink-run offset."),
     )),
     ("GUIRaster", (
         BuiltinMemberSpec("glyph", "unsigned long long", "method", (("int", "codepoint"),), "One byte per glyph row, top row in the low byte; bit zero is leftmost."),
@@ -2163,6 +2192,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("stop", "void", "method", (), "Stops the background hitch watchdog and releases its resources cleanly."),
         BuiltinMemberSpec("isRunning", "bool", "method", (), "Reports whether the telemetry watchdog and GPU frame hooks are active."),
         BuiltinMemberSpec("configureFromEnvironment", "bool", "method", (), "Reads `BTRC_TELEMETRY` and `BTRC_TELEMETRY_OUT` and starts telemetry when enabled."),
+        BuiltinMemberSpec("uncappedFromEnvironment", "bool", "method", (), "uncappedFromEnvironment"),
         BuiltinMemberSpec("finishApplicationSession", "void", "method", (), "Flushes `BTRC_TELEMETRY_OUT` if configured and stops telemetry when it was auto-started by the environment."),
         BuiltinMemberSpec("reset", "void", "method", (), "Resets all hitch buckets, stack samples, frame pacing rings, and input counters."),
         BuiltinMemberSpec("recordInputEvent", "void", "method", (("unsigned long long", "count"),), "Records `count` delivered pointer, scroll, touch, or keyboard input events for coalescing telemetry."),
@@ -2186,6 +2216,13 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("resetFrameWork", "void", "method", (), "Forgets the recorded frame work."),
         BuiltinMemberSpec("frameWorkPercentile", "double", "method", (("double", "fraction"),), "A percentile of the recorded frame work."),
         BuiltinMemberSpec("frameWorkDropped", "int", "method", (("double", "hertz"),), "How many recorded frames took longer than one display period."),
+        BuiltinMemberSpec("recordFramePhases", "void", "method", (("long long", "input"), ("long long", "update"), ("long long", "layout"), ("long long", "record"), ("long long", "submit"), ("long long", "gpu"), ("long long", "presentWait"),), "recordFramePhases"),
+        BuiltinMemberSpec("framePhaseFrames", "long long", "method", (), "framePhaseFrames"),
+        BuiltinMemberSpec("resetFramePhases", "void", "method", (), "resetFramePhases"),
+        BuiltinMemberSpec("framesPerSecond", "double", "method", (), "framesPerSecond"),
+        BuiltinMemberSpec("framePhaseMeanNanoseconds", "long long", "method", (("UIFramePhase", "phase"),), "framePhaseMeanNanoseconds"),
+        BuiltinMemberSpec("framePhasePercentileNanoseconds", "long long", "method", (("UIFramePhase", "phase"), ("double", "fraction"),), "framePhasePercentileNanoseconds"),
+        BuiltinMemberSpec("framePhaseReport", "string", "method", (), "framePhaseReport"),
         BuiltinMemberSpec("requireFrameBudget", "void", "method", (("double", "maxP95Milliseconds"), ("double", "hertz"),), "Fails when the recorded frame work is over budget."),
     )),
     ("UIWatchdog", (

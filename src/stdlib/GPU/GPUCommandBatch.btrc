@@ -167,6 +167,49 @@ class GPUCommandBatch {
 
 	/// Hands the batch to the GPU. The batch is consumed either way; a
 	/// discarded result fence is legal.
+	/// Begins the pass in a pass object this batch ended before, instead of
+	/// making a new one: GPUSurfaceRenderer records every frame this way.
+	@RequireOutsideRenderPass(self._batch, self._submitted, self._pass, "render pass")
+	public GPURenderPass reopenRenderPass(GPURenderPass pass, GPURenderTargets targets) {
+		pass.driverReopen(self._batch, targets);
+		self._pass = pass;
+		return pass;
+	}
+
+	/// Starts recording again in this object once its last batch was
+	/// submitted or closed: a renderer records every frame into one object.
+	public void restart() {
+		if (self._batch != null) { throw "GPU command batch is still recording"; }
+		self._batch = GPUDriver.beginBatch(self._device.driverDevice());
+		self._device.driverRetain();
+		self._submitted = false;
+		self._pass = null;
+		self._fence = null;
+	}
+
+	/// Submits like submit(), handing the completion to `fence`, a fence
+	/// object whose last fence was closed (GPUFence.isVacant), instead of
+	/// making a new one.
+	@RequireBatchRecording(self._batch, self._submitted)
+	public void submitInto(GPUFence fence) {
+		if (!fence.isVacant()) { throw "GPU fence still watches earlier work"; }
+		var pass = self._pass;
+		if (pass != null) { pass.end(); }
+		self._pass = null;
+		BtrcGpuBatch* batch = self._batch;
+		self._batch = null;
+		self._submitted = true;
+		BtrcGpuError error = GPUDriver.noError();
+		BtrcGpuFence* submitted = btrc_gpu_batch_submit(batch, &error);
+		if (submitted == null) {
+			self._device.driverRelease();
+			throw GPUDriver.describe(error);
+		}
+		fence.driverAdopt(submitted);
+		self._device.driverRelease();
+		self._fence = fence;
+	}
+
 	@RequireBatchRecording(self._batch, self._submitted)
 	public GPUFence submit() {
 		var pass = self._pass;

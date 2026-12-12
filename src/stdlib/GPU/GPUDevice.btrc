@@ -230,6 +230,39 @@ class GPUDevice {
 		GPUDriver.awaitIdle(self.driverDevice(), timeoutMilliseconds);
 	}
 
+	/// Submits the copies waiting in the device's upload ring now. Texture
+	/// uploads and writes to DEVICE buffers go into the ring and their copies
+	/// run just before the device's next batch, so a flush is needed only
+	/// when no batch follows soon. Never waits for the GPU.
+	public void flushUploads() {
+		BtrcGpuError error = GPUDriver.noError();
+		if (!btrc_gpu_upload_flush(self.driverDevice(), &error)) { throw GPUDriver.describe(error); }
+	}
+
+	/// Bytes of upload ring pages the device has made. Pages are kept and
+	/// filled again once the GPU has copied out of them, so a steady upload
+	/// load holds this constant.
+	public long uploadRingBytes() {
+		BtrcGpuUploadStatistics statistics;
+		btrc_gpu_upload_statistics(self.driverDevice(), &statistics);
+		return (long)statistics.pageBytes;
+	}
+
+	/// Upload batches the ring has submitted: at most one per batch the
+	/// device submits, however many uploads it carried.
+	public long uploadFlushes() {
+		BtrcGpuUploadStatistics statistics;
+		btrc_gpu_upload_statistics(self.driverDevice(), &statistics);
+		return (long)statistics.flushes;
+	}
+
+	/// Copies the upload ring has recorded since the device opened.
+	public long uploadCopies() {
+		BtrcGpuUploadStatistics statistics;
+		btrc_gpu_upload_statistics(self.driverDevice(), &statistics);
+		return (long)statistics.copies;
+	}
+
 	/// Borrows the native device handle. Throws when the device is no longer ready.
 	public BtrcGpuDevice* driverDevice() {
 		self.requireReady();

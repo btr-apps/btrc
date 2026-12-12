@@ -54,6 +54,7 @@ class MacOSGPUView implements IMacOSGPUView, IMacOSView {
 	/* What configure() asked for; null while the view was never configured. */
 	private GPUViewConfiguration? _configuration = null;
 	private bool _captureRequestPending = false;
+	private GPUPresentMode _presentMode = GPU_PRESENT_VSYNC;
 	private bool _closing = false;
 	private bool _deviceClosing = false;
 	private bool _closed = false;
@@ -159,6 +160,7 @@ class MacOSGPUView implements IMacOSGPUView, IMacOSView {
 					self._target.setExtendedDynamicRange(true);
 				}
 				if (self._captureRequestPending) { self._captureRequestPending = false; renderer.requestCapture(); }
+				renderer.setPresentMode(self._presentMode);
 			}
 		} catch (string error) { self._error = error; return false; }
 		return true;
@@ -201,6 +203,14 @@ class MacOSGPUView implements IMacOSGPUView, IMacOSView {
 		if (renderer != null) { renderer.configure(kept); }
 		self._configuration = kept;
 	}
+
+	public void setPresentMode(GPUPresentMode mode) {
+		self._presentMode = mode;
+		var renderer = self._renderer;
+		if (renderer != null) { renderer.setPresentMode(mode); }
+	}
+
+	public GPUPresentMode presentMode() { return self._presentMode; }
 
 	public GPUViewConfiguration configuration() {
 		var renderer = self._renderer;
