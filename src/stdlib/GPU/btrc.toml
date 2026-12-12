@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_gpu"
-exports = ["Blas", "Collective", "GPUBuffer", "GPUCommandBatch", "GPUDevice", "GPUFence", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "Web.WebCanvasSurface"]
+exports = ["Blas", "Collective", "GPUBuffer", "GPUCommandBatch", "GPUDevice", "GPUFence", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "GPUTilePool", "Web.WebCanvasSurface"]
 
 [dependencies]
 core = { path = "../Core" }
@@ -159,7 +159,7 @@ symbols = [
 	"btrc_gpu_batch_copy_buffer", "btrc_gpu_batch_copy_texture", "btrc_gpu_batch_copy_buffer_to_texture", "btrc_gpu_batch_copy_texture_to_buffer", "btrc_gpu_batch_generate_mipmaps",
 	"btrc_gpu_batch_render_begin", "btrc_gpu_batch_render_end", "btrc_gpu_batch_set_viewport", "btrc_gpu_batch_set_scissor", "btrc_gpu_batch_set_stencil_reference",
 	"btrc_gpu_batch_set_vertex_buffer", "btrc_gpu_batch_set_index_buffer", "btrc_gpu_batch_draw", "btrc_gpu_batch_draw_indexed", "btrc_gpu_batch_draw_indirect", "btrc_gpu_batch_present",
-	"btrc_gpu_fence_state", "btrc_gpu_fence_wait", "btrc_gpu_fence_destroy",
+	"btrc_gpu_fence_state", "btrc_gpu_fence_wait", "btrc_gpu_fence_destroy", "btrc_gpu_fence_gpu_nanoseconds",
 	"btrc_gpu_surface_create", "btrc_gpu_surface_configure", "btrc_gpu_surface_acquire", "btrc_gpu_surface_discard", "btrc_gpu_surface_destroy", "btrc_gpu_surface_capabilities",
 	"btrc_gpu_blas_gemm",
 	"BTRC_GPU_STAGE_POINTWISE", "BTRC_GPU_STAGE_ELEMENT", "BTRC_GPU_MAX_FUSED_STAGES", "BTRC_GPU_BINDING_UNIFORM_BLOCK", "BTRC_GPU_BINDING_SAMPLED_TEXTURE", "BtrcGpuBindingDescriptor", "BtrcGpuBoundResource", "btrc_gpu_batch_dispatch_fused", "btrc_gpu_stage_chain_execute_cpu_float4", "btrc_gpu_stage_chain_execute_cpu_elements"

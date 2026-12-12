@@ -1,0 +1,451 @@
+//! Fixed-size square tiles in one preallocated texture array, with a
+//! `SlotPool` that says which item each tile holds and a host-visible staging
+//! ring that background threads fill.
+//!
+//! A pool is one stage of a progressive image path (one LOD tier), a page of
+//! glyphs, or a band of waveform tiles: a fixed number of tiles of one size,
+//! laid out row by row in pages, each page a layer of a `GPUTexture2DArray`.
+//! Nothing is allocated after the constructor, so memory is fixed however
+//! large the collection behind it grows.
+//!
+//! Pixels travel in three steps.
+//! 1. A worker fills a staging tile (`writeImage`, `writeScaled`, `fill`).
+//!    Staging tiles belong to whoever the owner hands them to; the pool does
+//!    not track that.
+//! 2. The recording thread leases a slot (`slots.lease` or `slots.acquire`)
+//!    and records a copy of the staging tile into it (`upload`), outside any
+//!    render pass. The copy is ordered after every frame already submitted.
+//! 3. Once the batch holding the copy is ordered before the draws that read
+//!    it (the next frame), the owner commits the lease; draws then find the
+//!    tile with `slots.find` or `slots.holds` and read its content size with
+//!    `extentOf`.
+//!
+//! The staging ring stands in for the frame upload ring the GPU layer is
+//! getting; `upload` is the only call that will change when it lands.
+//!
+//! @example Fill a tile and copy it into slot 17
+//! ```btrc no-run
+//! import Library.Core.Memory.SlotPool;
+//! import Library.GPU.GPUCommandBatch;
+//! import Library.GPU.GPUDevice;
+//! import Library.GPU.GPUTilePool;
+//!
+//! var device = GPUDevice.open();
+//! var pool = GPUTilePool(device, 64, 256, 8);
+//! int extent = pool.fill(0, 64, 48, 200, 40, 40, 255);
+//! SlotLease lease = pool.slots.lease(17, 0);
+//! var batch = GPUCommandBatch.begin(device);
+//! pool.upload(batch, 0, lease, extent);
+//! batch.submitAndWait();
+//! if (!pool.slots.commit(lease) || pool.slots.find(17, 0) != 17) { return 1; }
+//! pool.close();
+//! ```
+
+import Library.Core.Collections.Array;
+import Library.Core.Memory.SlotPool;
+import Library.GPU.Driver;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUTexture;
+import Library.Media.Image.Pixels;
+
+/// Fixed-size square tiles in one texture array, indexed by a slot pool,
+/// with a staging ring that background threads write.
+class GPUTilePool {
+	private GPUDevice _device;
+	private GPUTexture2DArray? _texture = null;
+	private BtrcGpuBuffer* _staging = null;
+	private unsigned char* _stagingBytes = null;
+	private int _tileSize;
+	private int _capacity;
+	private int _pageWidth;
+	private int _pageHeight;
+	private int _tilesPerRow;
+	private int _tilesPerLayer;
+	private int _layers;
+	private int _stagingTiles;
+	private unsigned long long _tileBytes;
+	private bool _retained = false;
+	private SlotPool _slots;
+	private Array<int> _extent;
+
+	/// Allocates the texture array and the staging ring.
+	///
+	/// @param device the device that samples the pool
+	/// @param tileSize the edge of one square tile, in texels
+	/// @param capacity how many tiles the pool holds
+	/// @param stagingTiles how many tiles the staging ring holds
+	/// @param placement how the slot pool places items: by ring, for a
+	/// sliding window, or by key
+	/// @param maxPageSize the largest page edge to use; the device limit
+	/// caps it as well
+	/// @param readable whether the texture can be read back, for tests
+	/// @throws when a size is not positive, a tile is larger than a page, or
+	/// the device cannot allocate the texture or the buffer
+	public GPUTilePool(GPUDevice device, int tileSize, int capacity, int stagingTiles, SlotPlacement placement = SLOT_PLACE_RING, int maxPageSize = 4096, bool readable = false) {
+		if (tileSize <= 0 || capacity <= 0 || stagingTiles <= 0) { throw f"GPUTilePool needs a positive tile size, capacity and staging ring, not {tileSize}, {capacity} and {stagingTiles}"; }
+		self._slots = SlotPool(capacity, placement);
+		self._extent = Array(capacity);
+		int limit = device.maxTextureDimension2D();
+		int page = maxPageSize < limit ? maxPageSize : limit;
+		if (tileSize > page) { throw f"GPUTilePool tile of {tileSize} texels exceeds the page limit of {page}"; }
+		int perRow = page / tileSize;
+		/* The page shape that allocates the fewest tiles in all: a small pool
+		 * keeps a small page, and a few large tiles take a layer each rather
+		 * than rounding up to a full page of them. */
+		int columns = 1;
+		int rows = 1;
+		long long fewest = -1LL;
+		long long fewestLayers = 0LL;
+		for (int across = 1; across <= perRow; across++) {
+			int down = (capacity + across - 1) / across;
+			if (down > perRow) { down = perRow; }
+			long long perLayer = (long long)across * (long long)down;
+			long long layerCount = ((long long)capacity + perLayer - 1LL) / perLayer;
+			long long allocated = layerCount * perLayer;
+			if (fewest < 0LL || allocated < fewest || (allocated == fewest && layerCount < fewestLayers)) {
+				fewest = allocated;
+				fewestLayers = layerCount;
+				columns = across;
+				rows = down;
+			}
+		}
+		device.driverRetain();
+		self._device = device;
+		self._retained = true;
+		self._tileSize = tileSize;
+		self._capacity = capacity;
+		self._tilesPerRow = columns;
+		self._tilesPerLayer = columns * rows;
+		self._pageWidth = columns * tileSize;
+		self._pageHeight = rows * tileSize;
+		self._layers = (capacity + self._tilesPerLayer - 1) / self._tilesPerLayer;
+		if (self._layers > device.maxTextureArrayLayers()) {
+			self.close();
+			throw f"GPUTilePool of {capacity} tiles needs {self._layers} layers; the device allows {device.maxTextureArrayLayers()}";
+		}
+		self._stagingTiles = stagingTiles;
+		self._tileBytes = (unsigned long long)tileSize * (unsigned long long)tileSize * 4ULL;
+		self._texture = GPUTexture2DArray.create(device, self._pageWidth, self._pageHeight, self._layers, GPU_FORMAT_RGBA8_UNORM, readable ? GPU_TEXTURE_USE_SAMPLED + GPU_TEXTURE_USE_COPY_SOURCE : GPU_TEXTURE_USE_SAMPLED, true);
+		BtrcGpuBufferDescriptor descriptor;
+		memset(&descriptor, 0, sizeof(BtrcGpuBufferDescriptor));
+		descriptor.size = self._tileBytes * (unsigned long long)stagingTiles;
+		descriptor.usage = (uint32_t)BTRC_GPU_BUFFER_COPY_SOURCE;
+		descriptor.storage = (uint32_t)BTRC_GPU_STORAGE_UPLOAD;
+		BtrcGpuError error = GPUDriver.noError();
+		self._staging = btrc_gpu_buffer_create(device.driverDevice(), &descriptor, &error);
+		if (self._staging == null) {
+			self.close();
+			throw GPUDriver.describe(error);
+		}
+		self._stagingBytes = (unsigned char*)btrc_gpu_buffer_contents(self._staging);
+		if (self._stagingBytes == null) {
+			self.close();
+			throw "GPUTilePool staging buffer has no host address";
+		}
+	}
+
+	/// Which item each tile holds. Owning thread only.
+	public SlotPool slots { get { return self._slots; } }
+
+	/// The content size of the tile in `slot`, packed as `extent` packs it:
+	/// what `upload` copied there last.
+	///
+	/// @param slot the slot
+	/// @returns the packed extent
+	@alloc(none)
+	public int extentOf(int slot) { return self._extent[slot]; }
+
+	/// Marks the tile in `slot` as holding nothing: an item with no
+	/// picture keeps its slot so it is not asked for again.
+	///
+	/// @param slot the slot
+	@alloc(none)
+	public void clearExtent(int slot) { self._extent[slot] = 0; }
+
+	/// The edge of one tile, in texels.
+	public int tileSize { get { return self._tileSize; } }
+
+	/// How many tiles the pool holds.
+	public int capacity { get { return self._capacity; } }
+
+	/// The width of one page (one texture layer), in texels.
+	public int pageWidth { get { return self._pageWidth; } }
+
+	/// The height of one page, in texels.
+	public int pageHeight { get { return self._pageHeight; } }
+
+	/// Tiles across one page.
+	public int tilesPerRow { get { return self._tilesPerRow; } }
+
+	/// Tiles on one page.
+	public int tilesPerLayer { get { return self._tilesPerLayer; } }
+
+	/// Pages in the texture array.
+	public int layers { get { return self._layers; } }
+
+	/// Tiles in the staging ring.
+	public int stagingTiles { get { return self._stagingTiles; } }
+
+	/// Bytes of GPU memory the texture array and the staging ring hold.
+	public unsigned long long byteCount {
+		get { return (unsigned long long)self._pageWidth * (unsigned long long)self._pageHeight * 4ULL * (unsigned long long)self._layers + self._tileBytes * (unsigned long long)self._stagingTiles; }
+	}
+
+	/// The texture array to bind to a shader's `Texture2DArray` parameter.
+	///
+	/// @returns the pool texture
+	public GPUTexture2DArray texture() {
+		var texture = self._texture;
+		if (texture == null) { throw "GPUTilePool is closed"; }
+		return texture;
+	}
+
+	/// Packs a content size into one int, as `writeImage` and `fill` return it.
+	///
+	/// @param width the content width, 0 to 65535
+	/// @param height the content height, 0 to 65535
+	/// @returns the packed extent
+	@alloc(none)
+	class int extent(int width, int height) { return (height << 16) | (width & 0xFFFF); }
+
+	/// The width of a packed extent.
+	///
+	/// @param extent a value `extent` made
+	/// @returns the width
+	@alloc(none)
+	class int extentWidth(int extent) { return extent & 0xFFFF; }
+
+	/// The height of a packed extent.
+	///
+	/// @param extent a value `extent` made
+	/// @returns the height
+	@alloc(none)
+	class int extentHeight(int extent) { return (extent >> 16) & 0xFFFF; }
+
+	/// The content size of an image of `width` by `height` fitted inside a
+	/// tile with its aspect ratio kept, at least 1 by 1.
+	///
+	/// @param width the image width
+	/// @param height the image height
+	/// @returns the packed extent
+	@alloc(none)
+	public int fittedExtent(int width, int height) {
+		if (width <= 0 || height <= 0) { return GPUTilePool.extent(1, 1); }
+		int edge = self._tileSize;
+		if (width >= height) {
+			int fittedHeight = (int)(((long long)height * (long long)edge + (long long)width / 2LL) / (long long)width);
+			return GPUTilePool.extent(edge, fittedHeight < 1 ? 1 : fittedHeight);
+		}
+		int fittedWidth = (int)(((long long)width * (long long)edge + (long long)height / 2LL) / (long long)height);
+		return GPUTilePool.extent(fittedWidth < 1 ? 1 : fittedWidth, edge);
+	}
+
+	private unsigned char* stagingTile(int staging) {
+		if (staging < 0 || staging >= self._stagingTiles || self._stagingBytes == null) { throw f"GPUTilePool staging tile {staging} is outside the ring of {self._stagingTiles}"; }
+		return self._stagingBytes + (size_t)((unsigned long long)staging * self._tileBytes);
+	}
+
+	/// Scales `image` into staging tile `staging`, fitted inside the tile
+	/// with its aspect ratio kept, rows packed at the content width. Shrinking
+	/// averages up to 4 x 4 source texels per texel; enlarging takes the
+	/// nearest. Safe on any thread that owns the staging tile.
+	///
+	/// @param staging the staging tile
+	/// @param image the pixels, RGBA
+	/// @returns the content's packed extent; upload exactly that region
+	public int writeImage(int staging, Image image) {
+		if (image.data == null) {
+			int fitted = self.fittedExtent(image.width, image.height);
+			return self.fill(staging, GPUTilePool.extentWidth(fitted), GPUTilePool.extentHeight(fitted), 0, 0, 0, 0);
+		}
+		return self.writePixels(staging, image.data, image.width, image.height);
+	}
+
+	private int writePixels(int staging, unsigned char* source, int sourceWidth, int sourceHeight) {
+		unsigned char* target = self.stagingTile(staging);
+		int fitted = self.fittedExtent(sourceWidth, sourceHeight);
+		int width = GPUTilePool.extentWidth(fitted);
+		int height = GPUTilePool.extentHeight(fitted);
+		/* Each target texel covers a footprint of source texels; up to four
+		 * samples a side are averaged, spread evenly over it. */
+		int footprintX = sourceWidth / width;
+		int footprintY = sourceHeight / height;
+		int samplesX = footprintX < 1 ? 1 : (footprintX > 4 ? 4 : footprintX);
+		int samplesY = footprintY < 1 ? 1 : (footprintY > 4 ? 4 : footprintY);
+		int strideX = footprintX > samplesX ? footprintX / samplesX : 1;
+		int strideY = footprintY > samplesY ? footprintY / samplesY : 1;
+		int samples = samplesX * samplesY;
+		for (int y = 0; y < height; y++) {
+			int originY = (int)(((long long)y * (long long)sourceHeight) / (long long)height);
+			unsigned char* row = target + (size_t)y * (size_t)width * (size_t)4;
+			for (int x = 0; x < width; x++) {
+				int originX = (int)(((long long)x * (long long)sourceWidth) / (long long)width);
+				int red = 0;
+				int green = 0;
+				int blue = 0;
+				int alpha = 0;
+				for (int sy = 0; sy < samplesY; sy++) {
+					int py = originY + sy * strideY;
+					if (py >= sourceHeight) { py = sourceHeight - 1; }
+					unsigned char* line = source + (size_t)py * (size_t)sourceWidth * (size_t)4;
+					for (int sx = 0; sx < samplesX; sx++) {
+						int px = originX + sx * strideX;
+						if (px >= sourceWidth) { px = sourceWidth - 1; }
+						unsigned char* texel = line + (size_t)px * (size_t)4;
+						red += (int)texel[0];
+						green += (int)texel[1];
+						blue += (int)texel[2];
+						alpha += (int)texel[3];
+					}
+				}
+				unsigned char* out = row + (size_t)x * (size_t)4;
+				out[0] = (unsigned char)(red / samples);
+				out[1] = (unsigned char)(green / samples);
+				out[2] = (unsigned char)(blue / samples);
+				out[3] = (unsigned char)(alpha / samples);
+			}
+		}
+		return fitted;
+	}
+
+	/// Fills a `width` by `height` region of staging tile `staging` with one
+	/// color, rows packed at that width. Safe on any thread that owns the
+	/// staging tile.
+	///
+	/// @param staging the staging tile
+	/// @param width the region width, 1 to the tile size
+	/// @param height the region height, 1 to the tile size
+	/// @param red the red channel, 0 to 255
+	/// @param green the green channel, 0 to 255
+	/// @param blue the blue channel, 0 to 255
+	/// @param alpha the alpha channel, 0 to 255
+	/// @returns the region's packed extent
+	public int fill(int staging, int width, int height, int red, int green, int blue, int alpha) {
+		if (width < 1 || height < 1 || width > self._tileSize || height > self._tileSize) { throw f"GPUTilePool fill of {width} x {height} does not fit a tile of {self._tileSize}"; }
+		unsigned char* target = self.stagingTile(staging);
+		size_t count = (size_t)width * (size_t)height;
+		for (size_t texel = (size_t)0; texel < count; texel++) {
+			unsigned char* out = target + texel * (size_t)4;
+			out[0] = (unsigned char)red;
+			out[1] = (unsigned char)green;
+			out[2] = (unsigned char)blue;
+			out[3] = (unsigned char)alpha;
+		}
+		return GPUTilePool.extent(width, height);
+	}
+
+	/// Fills a rectangle inside a region already written to staging tile
+	/// `staging` with one color. Safe on any thread that owns the tile.
+	///
+	/// @param staging the staging tile
+	/// @param regionWidth the row width the region was written with
+	/// @param x the rectangle's left edge in the region
+	/// @param y its top edge
+	/// @param width its width; clipped to the region
+	/// @param height its height; clipped to the tile
+	/// @param red the red channel, 0 to 255
+	/// @param green the green channel, 0 to 255
+	/// @param blue the blue channel, 0 to 255
+	public void fillRect(int staging, int regionWidth, int x, int y, int width, int height, int red, int green, int blue) {
+		unsigned char* target = self.stagingTile(staging);
+		int right = x + width > regionWidth ? regionWidth : x + width;
+		int bottom = y + height > self._tileSize ? self._tileSize : y + height;
+		for (int row = y < 0 ? 0 : y; row < bottom; row++) {
+			for (int column = x < 0 ? 0 : x; column < right; column++) {
+				unsigned char* out = target + ((size_t)row * (size_t)regionWidth + (size_t)column) * (size_t)4;
+				out[0] = (unsigned char)red;
+				out[1] = (unsigned char)green;
+				out[2] = (unsigned char)blue;
+				out[3] = (unsigned char)255;
+			}
+		}
+	}
+
+	/// The texel at (x, y) of a region written to a staging tile, packed as
+	/// 0xRRGGBBAA. For tests and tools.
+	///
+	/// @param staging the staging tile
+	/// @param regionWidth the row width the region was written with
+	/// @param x the column
+	/// @param y the row
+	/// @returns the texel
+	public unsigned int stagedTexel(int staging, int regionWidth, int x, int y) {
+		unsigned char* texel = self.stagingTile(staging) + ((size_t)y * (size_t)regionWidth + (size_t)x) * (size_t)4;
+		return ((unsigned int)texel[0] << 24) | ((unsigned int)texel[1] << 16) | ((unsigned int)texel[2] << 8) | (unsigned int)texel[3];
+	}
+
+	/// Records a copy of a staged region into the top-left corner of a
+	/// leased tile and remembers its content size. Call it on the recording
+	/// thread, outside a render pass, once the staging tile is complete. The
+	/// staging tile may be written again only after the batch has executed,
+	/// and the lease should be committed only once the batch is ordered
+	/// before the draws that read the tile.
+	///
+	/// @param batch the batch to record into
+	/// @param staging the staging tile holding the region
+	/// @param lease the slot to fill, from `slots`
+	/// @param extent the region's packed size, as `writeImage` returned it
+	/// @throws when the lease is stale or the region does not fit a tile
+	public void upload(GPUCommandBatch batch, int staging, SlotLease lease, int extent) {
+		if (!self._slots.isCurrent(lease)) { throw f"GPUTilePool upload into slot {lease.slot}, whose lease is stale"; }
+		int width = GPUTilePool.extentWidth(extent);
+		int height = GPUTilePool.extentHeight(extent);
+		if (width < 1 || height < 1 || width > self._tileSize || height > self._tileSize) { throw f"GPUTilePool upload of {width} x {height} does not fit a tile of {self._tileSize}"; }
+		self.stagingTile(staging);
+		var texture = self.texture();
+		int tile = lease.slot;
+		unsigned long long offset = (unsigned long long)staging * self._tileBytes;
+		unsigned long long bytes = (unsigned long long)width * (unsigned long long)height * 4ULL;
+		btrc_gpu_buffer_did_modify(self._staging, offset, bytes);
+		int layer = tile / self._tilesPerLayer;
+		int inLayer = tile - layer * self._tilesPerLayer;
+		int x = (inLayer % self._tilesPerRow) * self._tileSize;
+		int y = (inLayer / self._tilesPerRow) * self._tileSize;
+		BtrcGpuTexelLayout layout;
+		memset(&layout, 0, sizeof(BtrcGpuTexelLayout));
+		layout.offset = offset;
+		layout.bytesPerRow = (uint32_t)width * 4u;
+		layout.rowsPerImage = (uint32_t)height;
+		BtrcGpuTextureRegion region = GPUDriver.region(texture.driverTexture(), x, y, layer, width, height, 1);
+		BtrcGpuError error = GPUDriver.noError();
+		if (!btrc_gpu_batch_copy_buffer_to_texture(batch.driverBatch(), self._staging, &layout, &region, &error)) { throw GPUDriver.describe(error); }
+		self._extent[tile] = extent;
+	}
+
+	/// Scales a region staged in another pool's staging tile into staging
+	/// tile `staging` of this one, fitted inside a tile with its aspect kept,
+	/// averaging the source texels each target texel covers. A coarse stage
+	/// is derived this way from the fine stage the same decode produced.
+	/// Safe on any thread that owns both staging tiles.
+	///
+	/// @param staging the target staging tile
+	/// @param source the pool holding the source region
+	/// @param sourceStaging the source staging tile
+	/// @param sourceExtent the source region's packed size
+	/// @returns the target region's packed extent
+	public int writeScaled(int staging, GPUTilePool source, int sourceStaging, int sourceExtent) {
+		int sourceWidth = GPUTilePool.extentWidth(sourceExtent);
+		int sourceHeight = GPUTilePool.extentHeight(sourceExtent);
+		return self.writePixels(staging, source.stagingTile(sourceStaging), sourceWidth, sourceHeight);
+	}
+
+	/// Releases the texture array and the staging ring. Idempotent; safe
+	/// while submitted work still reads them.
+	public void close() {
+		var texture = self._texture;
+		self._texture = null;
+		if (texture != null) { texture.close(); }
+		self._stagingBytes = null;
+		if (self._staging != null) {
+			btrc_gpu_buffer_destroy(self._staging);
+			self._staging = null;
+		}
+		if (self._retained) {
+			self._retained = false;
+			self._device.driverRelease();
+		}
+	}
+
+	public void __del__() { self.close(); }
+}
