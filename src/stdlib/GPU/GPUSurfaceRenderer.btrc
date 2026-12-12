@@ -17,6 +17,17 @@ enum GPUFrameAvailability {
 	GPU_SURFACE_FRAME_UNAVAILABLE
 };
 
+/// When a surface shows a presented frame.
+enum GPUPresentMode {
+	/// At the display's next refresh: at most one frame per refresh, no
+	/// tearing. Every surface offers it.
+	GPU_PRESENT_VSYNC,
+	/// As soon as the frame is ready, without waiting for a refresh: Metal
+	/// with display sync off, Vulkan immediate or mailbox. A surface that
+	/// offers neither presents with vsync.
+	GPU_PRESENT_IMMEDIATE
+};
+
 /// The depth and stencil storage a view attaches to each frame.
 enum GPUDepthFormat {
 	/// No depth attachment: draws are ordered by submission.
@@ -305,6 +316,27 @@ class GPUSurfaceRenderer {
 		if (self._surface != null) { self._needsConfigure = true; }
 		return true;
 	}
+
+	/// Presents the frames that follow at the display's refresh or as soon as
+	/// they are ready. Call it between frames; the surface is configured
+	/// anew. Benchmarks use GPU_PRESENT_IMMEDIATE to measure how fast frames
+	/// can be made rather than how often the display refreshes.
+	///
+	/// @param mode when frames are shown
+	public void setPresentMode(GPUPresentMode mode) {
+		self.requireOpen();
+		if (self.frameOpen()) { throw "GPU frame is already active"; }
+		bool immediate = mode == GPU_PRESENT_IMMEDIATE;
+		if (immediate == self._immediate) { return; }
+		self._immediate = immediate;
+		if (self._surface != null) { self._needsConfigure = true; }
+	}
+
+	/// The present mode in effect. A surface that refused immediate
+	/// presentation reports GPU_PRESENT_VSYNC once it has been configured.
+	///
+	/// @returns the mode frames are presented in
+	public GPUPresentMode presentMode() { return self._immediate ? GPU_PRESENT_IMMEDIATE : GPU_PRESENT_VSYNC; }
 
 	/// Whether frames are presented with premultiplied alpha.
 	///

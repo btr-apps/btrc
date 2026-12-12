@@ -77,6 +77,17 @@ class GPUFence {
 	/// The driver's message once the fence has failed; empty otherwise.
 	public string error() { return self._error; }
 
+	/// How long the GPU spent executing the submitted batch, in nanoseconds,
+	/// from GPU timestamps: from its first command starting to its last
+	/// finishing. 0 while the fence is pending, after it failed, or on a
+	/// backend that does not time its batches. Never blocks.
+	///
+	/// @returns the GPU execution time, or 0
+	public unsigned long long gpuNanoseconds() {
+		if (self.state() != GPU_FENCE_SIGNALED || self._fence == null) { return 0ULL; }
+		return (unsigned long long)btrc_gpu_fence_gpu_nanoseconds(self._fence);
+	}
+
 	/// For the blocking methods of Library.GPU: wait, and throw the timeout or
 	/// failure message of the package.
 	@blocking(gpuWait)

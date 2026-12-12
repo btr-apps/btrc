@@ -270,6 +270,15 @@ class GPUBuffer<T> implements IGPUBuffer {
 		int resolved = GPUBufferRanges.resolve("write", source.length, sourceIndex, count);
 		GPUBufferRanges.requireRoom("write", self._length, destinationIndex, resolved);
 		if (resolved == 0) { return; }
+		if (self._storage == GPU_BUFFER_SHARED || self._storage == GPU_BUFFER_UPLOAD) {
+			/* Host-visible storage takes the elements in place: no transfer
+			 * object, one change notice for the whole range. A frame that
+			 * rewrites its instances this way allocates nothing. */
+			T* direct = self.hostElements() + destinationIndex;
+			for (int index = 0; index < resolved; index++) { direct[index] = source.iterGet(sourceIndex + index); }
+			btrc_gpu_buffer_did_modify(self._buffer, self.elementBytes(destinationIndex), self.elementBytes(resolved));
+			return;
+		}
 		var transfer = GPUBufferTransfer.write(self._device, self._buffer, self._storage, self.elementBytes(destinationIndex), self.elementBytes(resolved));
 		T* elements = (T*)transfer.bytes();
 		for (int index = 0; index < resolved; index++) { elements[index] = source.iterGet(sourceIndex + index); }

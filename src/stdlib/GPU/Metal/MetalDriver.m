@@ -111,6 +111,8 @@ struct BtrcGpuFence {
 	pthread_cond_t changed;
 	BtrcGpuFenceState state;
 	BtrcGpuError error;
+	/* GPUEndTime - GPUStartTime of the batch, set when it completes. */
+	uint64_t gpuNanoseconds;
 };
 
 struct BtrcGpuSurface {
@@ -1195,7 +1197,14 @@ static BtrcGpuFence* btrcMetalBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* err
 					legacyTel->recordAllocatedBytes(allocBytes);
 				}
 			}
+			uint64_t executed = 0u;
+			if (@available(macOS 10.15, iOS 10.3, *)) {
+				double began = (double)completed.GPUStartTime;
+				double ended = (double)completed.GPUEndTime;
+				if (ended >= began && began > 0.0) { executed = (uint64_t)((ended - began) * 1e9); }
+			}
 			pthread_mutex_lock(&fence->lock);
+			fence->gpuNanoseconds = executed;
 			if (completed.status == MTLCommandBufferStatusCompleted) {
 				fence->state = BTRC_GPU_FENCE_SIGNALED;
 			} else {
@@ -1607,6 +1616,13 @@ static BtrcGpuFenceState btrcMetalFenceState(BtrcGpuFence* fence) {
 	BtrcGpuFenceState state = fence->state;
 	pthread_mutex_unlock(&fence->lock);
 	return state;
+}
+
+static uint64_t btrcMetalFenceGpuNanoseconds(BtrcGpuFence* fence) {
+	pthread_mutex_lock(&fence->lock);
+	uint64_t nanoseconds = fence->state == BTRC_GPU_FENCE_SIGNALED ? fence->gpuNanoseconds : 0u;
+	pthread_mutex_unlock(&fence->lock);
+	return nanoseconds;
 }
 
 static BtrcGpuFenceState btrcMetalFenceWait(BtrcGpuFence* fence, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
@@ -2287,6 +2303,7 @@ const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
 		.surface_discard = btrcMetalSurfaceDiscard,
 		.surface_destroy = btrcMetalSurfaceDestroy,
 		.surface_capabilities = btrcMetalSurfaceCapabilities,
+		.fence_gpu_nanoseconds = btrcMetalFenceGpuNanoseconds,
 		.blas_gemm = btrcMetalBlasGemm,
 		.fused_pipeline_create = btrcMetalFusedPipelineCreate,
 	};

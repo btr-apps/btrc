@@ -886,6 +886,13 @@ typedef struct BtrcGpuDriver {
      * `capabilities` for the display the surface is on now. Cheap; the answer
      * can change when the window moves to another display. */
     bool (*surface_capabilities)(BtrcGpuSurface* surface, BtrcGpuSurfaceCapabilities* capabilities, BtrcGpuError* error);
+
+    /* Optional (ABI v4): NULL means the backend does not time its batches.
+     * Any thread. The nanoseconds the GPU spent executing the fence's batch,
+     * from its first command starting to its last finishing, read from GPU
+     * timestamps; 0 while the fence is pending or when the GPU reported no
+     * timestamps. */
+    uint64_t (*fence_gpu_nanoseconds)(BtrcGpuFence* fence);
 } BtrcGpuDriver;
 
 /* Each backend's one exported symbol. A build links exactly the tables its
@@ -969,6 +976,9 @@ bool btrc_gpu_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, BtrcGp
 BtrcGpuFenceState btrc_gpu_fence_state(BtrcGpuFence* fence);
 BtrcGpuFenceState btrc_gpu_fence_wait(BtrcGpuFence* fence, uint64_t timeoutNanoseconds, BtrcGpuError* error);
 void btrc_gpu_fence_destroy(BtrcGpuFence* fence);
+/* GPU execution time of a signaled fence's batch in nanoseconds, from GPU
+ * timestamps; 0 while pending or when the backend does not time batches. */
+uint64_t btrc_gpu_fence_gpu_nanoseconds(BtrcGpuFence* fence);
 
 BtrcGpuSurface* btrc_gpu_surface_create(BtrcGpuDevice* device, const BtrcGpuSurfaceSource* source, BtrcGpuError* error);
 bool btrc_gpu_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceConfiguration* configuration, BtrcGpuError* error);

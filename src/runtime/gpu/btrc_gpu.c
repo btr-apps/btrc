@@ -407,6 +407,22 @@ static const BtrcGpuDriver* front_find_backend(uint32_t backend) {
 
 /* The backend BTRC_GPU_BACKEND names, AUTO when it names none. `*invalid` is
  * set when the variable holds an unknown name. */
+/* BTRC_GPU_PRESENT=immediate presents every surface without waiting for the
+ * display, read once per process. Benchmarks set it to measure uncapped
+ * frame rates in an application that asks for vsync; any other value, or
+ * none, leaves each surface's own choice. 0 unread, 1 leave, 2 immediate. */
+static atomic_uint front_present_environment = 0u;
+
+static bool front_environment_presents_immediately(void) {
+    unsigned int state = atomic_load_explicit(&front_present_environment, memory_order_acquire);
+    if (state == 0u) {
+        const char* value = getenv("BTRC_GPU_PRESENT");
+        state = value != NULL && strcmp(value, "immediate") == 0 ? 2u : 1u;
+        atomic_store_explicit(&front_present_environment, state, memory_order_release);
+    }
+    return state == 2u;
+}
+
 static uint32_t front_environment_backend(bool* invalid) {
     unsigned int state = atomic_load_explicit(&front_environment, memory_order_acquire);
     if (state == 0u) {
@@ -2237,6 +2253,12 @@ BtrcGpuFenceState btrc_gpu_fence_state(BtrcGpuFence* handle) {
     return fence->driver->fence_state(fence->backend);
 }
 
+uint64_t btrc_gpu_fence_gpu_nanoseconds(BtrcGpuFence* handle) {
+    FrontFence* fence = front_fence(handle);
+    if (fence == NULL || fence->driver->fence_gpu_nanoseconds == NULL) { return 0u; }
+    return fence->driver->fence_gpu_nanoseconds(fence->backend);
+}
+
 BtrcGpuFenceState btrc_gpu_fence_wait(BtrcGpuFence* handle, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
     FrontFence* fence = front_fence(handle);
     if (fence == NULL) {
@@ -2333,6 +2355,9 @@ bool btrc_gpu_surface_configure(BtrcGpuSurface* handle, const BtrcGpuSurfaceConf
         }
     }
     front_retire_frame(surface, true);
+    BtrcGpuSurfaceConfiguration effective = *configuration;
+    if (front_environment_presents_immediately()) { effective.presentMode = BTRC_GPU_PRESENT_IMMEDIATE; }
+    configuration = &effective;
     if (!surface->device->driver->surface_configure(surface->backend, configuration, error)) {
         surface->configured = false;
         return false;
