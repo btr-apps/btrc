@@ -305,6 +305,7 @@ class RealtimeAnalyzer {
 	private Map<string, Node> ownerOfCallable = {};
 	private Map<string, Vector<ValidationFact>> replays = {};
 	private Map<string, string> externalBlockingEffects = {};
+	private bool summarize = false;
 
 	public RealtimeAnalyzer(Node program, Analyzed analyzed, HostedAbiRepository hostedAbi, SourceRuntimeSymbols runtimeSymbols, ExpressionTypeResolver expressionTypes) {
 		self.program = program;
@@ -322,6 +323,12 @@ class RealtimeAnalyzer {
 	public void useRecords(IValidationRecords? records) { self.records = records; }
 
 	public void configureExternalBlockingEffects(Map<string, string> effects) { self.externalBlockingEffects = effects; }
+
+	/* With summaries, every callable is proven whether or not a root reaches
+	 * it, and each unsafe function and method keeps its first witness in
+	 * `analyzed.realtimeWitnesses` for its group's summary file. Without a
+	 * root, the bounded-loop marks lowering reads stay as if nothing ran. */
+	public void configureSummaries(bool summarize) { self.summarize = summarize; }
 
 	public void validate() {
 		self.analyzed.hasRealtimeSafeCallable = false;
@@ -343,7 +350,7 @@ class RealtimeAnalyzer {
 			}
 			index = index + 1;
 		}
-		if (!hasRealtimeRoot) { return; }
+		if (!hasRealtimeRoot && !self.summarize) { return; }
 		self.indexCallables();
 		BtrccPhaseTimer.mark("r-index");
 		self.installReplays();
@@ -397,6 +404,36 @@ class RealtimeAnalyzer {
 				self.fail(callable, witness);
 			}
 			index = index + 1;
+		}
+		if (self.summarize) { self.summarizeAll(queued, sharedGlobals); }
+	}
+
+	/* Proves the callables no root reached, then records every unsafe
+	 * function's and method's first witness, as the reference compiler's
+	 * fixed point does over all callables. */
+	private void summarizeAll(Map<string, bool> scanned, Map<string, Node> sharedGlobals) {
+		Map<string, bool> bounded = {};
+		bounded.merge(self.analyzed.realtimeBoundedLoopKeys);
+		for key in self.order {
+			if (scanned.has(key)) { continue; }
+			RealtimeCallable callable = self.callables.get(key);
+			if (!self.replays.has(AstIdentity.key(self.ownerOfCallable.get(key)))) {
+				self.prepareLocals(callable);
+				self.scanCallable(callable, sharedGlobals);
+			}
+		}
+		self.analyzed.realtimeBoundedLoopKeys.clear();
+		self.analyzed.realtimeBoundedLoopKeys.merge(bounded);
+		Map<string, bool> unsafe = self.unsafeFixedPoint(self.order);
+		for key in self.order {
+			RealtimeCallable callable = self.callables.get(key);
+			if (!unsafe.has(key) || callable.declaration.kind == NK_PROPERTY_DECL) { continue; }
+			Map<string, bool> visiting = {};
+			RealtimeWitness? witness = self.firstWitness(key, unsafe, visiting);
+			if (witness == null) { throw f"internal compiler error: realtime fixed-point lost witness for {callable.label}"; }
+			Vector<string> row = [witness.category, witness.operation];
+			for label in witness.path { row.push(label); }
+			self.analyzed.realtimeWitnesses.put(callable.label, row);
 		}
 	}
 

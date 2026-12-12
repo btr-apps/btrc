@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from .binary import AstBinaryWriter, _varint
 from .interface_file import InterfaceFile
 
-VERSION = 1
+VERSION = 2
 MAGIC = b"BTRS"
 
 
@@ -23,6 +23,12 @@ class CallableSummary:
     label: str
     # The canonical blocking category its body is inferred to reach, "" for none.
     blocking: str = ""
+    # Its first realtime witness when a forbidden effect is reachable from it:
+    # the effect's category ("" when realtime-safe), its operation, and the
+    # labels of the calls that lead there.
+    realtime_category: str = ""
+    realtime_operation: str = ""
+    realtime_path: tuple[str, ...] = ()
 
 
 class SummaryFile:
@@ -37,6 +43,11 @@ class SummaryFile:
         for summary in ordered:
             _varint(body, writer.string_index(summary.label))
             _varint(body, writer.string_index(summary.blocking))
+            _varint(body, writer.string_index(summary.realtime_category))
+            _varint(body, writer.string_index(summary.realtime_operation))
+            _varint(body, len(summary.realtime_path))
+            for label in summary.realtime_path:
+                _varint(body, writer.string_index(label))
         return InterfaceFile.container(MAGIC, VERSION, (writer.string_table(), bytes(body)))
 
     @staticmethod
@@ -65,6 +76,7 @@ class SummaryFile:
         at[0] = 0
         result = []
         for _ in range(varint(body)):
-            label = strings[varint(body)]
-            result.append(CallableSummary(label, strings[varint(body)]))
+            label, blocking, category, operation = (strings[varint(body)] for _ in range(4))
+            path = tuple(strings[varint(body)] for _ in range(varint(body)))
+            result.append(CallableSummary(label, blocking, category, operation, path))
         return tuple(result)

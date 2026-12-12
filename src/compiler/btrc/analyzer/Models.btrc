@@ -583,6 +583,9 @@ class Analyzed {
 	public bool warnNullable = false;
 	/* Inferred transitive blocking effect categories keyed by callable label. */
 	public Map<string, string> inferredBlockingEffects = {};
+	/* With summaries: per unsafe function and method label, its first realtime
+	 * witness as its category, its operation, then the call path's labels. */
+	public Map<string, Vector<string>> realtimeWitnesses = {};
 	/* User-declared custom annotations (`annotation @name;`). */
 	public Map<string, Node> annotationTable = {};
 	/* Compile-time `@aspect` classes keyed by class name. */

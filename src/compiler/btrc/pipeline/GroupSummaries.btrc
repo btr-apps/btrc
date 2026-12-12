@@ -58,7 +58,14 @@ class GroupSummaries {
 		if (body == null || !analyzed.bodyReached(body) || labels.has(label)) { return; }
 		labels.put(label, true);
 		string blocking = analyzed.inferredBlockingEffects.has(label) ? analyzed.inferredBlockingEffects.get(label) : "";
-		entries.push(CallableSummary(label, blocking));
+		CallableSummary summary = CallableSummary(label, blocking);
+		if (analyzed.realtimeWitnesses.has(label)) {
+			Vector<string> row = analyzed.realtimeWitnesses.get(label);
+			summary.realtimeCategory = row.get(0);
+			summary.realtimeOperation = row.get(1);
+			for (int index = 2; index < row.length; index++) { summary.realtimePath.push(row.get(index)); }
+		}
+		entries.push(summary);
 	}
 
 	/* The group whose file declares `declaration`; "" (the program group) for

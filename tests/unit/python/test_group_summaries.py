@@ -62,7 +62,8 @@ def _command(compiler: str, request) -> list[str]:
 
 
 def _run(compiler: str, request, tmp_path: Path, *flags: str) -> subprocess.CompletedProcess[str]:
-    source = tmp_path / compiler / "src"
+    # One source tree for both compilers: a unit's name hashes its group's path.
+    source = tmp_path / "src"
     source.mkdir(parents=True, exist_ok=True)
     for name, text in SOURCES.items():
         (source / name).write_text(text)
@@ -111,7 +112,7 @@ def _callables(files: dict[str, bytes]) -> dict[str, CallableSummary]:
     return found
 
 
-def test_reference_summaries_hold_each_callables_blocking_category(tmp_path, request):
+def test_reference_summaries_hold_each_callables_facts(tmp_path, request):
     files = _summaries("python", request, tmp_path)
     # One file per group, the imported stdlib modules' groups and the program group included.
     assert "program.bts" in files
@@ -123,6 +124,12 @@ def test_reference_summaries_hold_each_callables_blocking_category(tmp_path, req
     assert callables["Disk.next"].blocking == ""
     assert callables["twice"].blocking == ""
     assert callables["main"].blocking == ""
+    # Realtime witnesses: every callable is proven, root or not.
+    assert callables["Disk.next"].realtime_category == ""
+    assert callables["twice"].realtime_category == ""
+    assert callables["Disk.load"].realtime_category == "ARC"
+    assert callables["Napper.rest"].realtime_path == ("nap", "Timer.sleepMillis")
+    assert callables["Napper.rest"].realtime_operation == callables["nap"].realtime_operation
     by_file = {name: {summary.label for summary in SummaryFile.read(data)} for name, data in files.items()}
     disk = next(name for name, labels in by_file.items() if "Disk.load" in labels)
     assert by_file[disk] == {"Disk.load", "Disk.next", "nap"}

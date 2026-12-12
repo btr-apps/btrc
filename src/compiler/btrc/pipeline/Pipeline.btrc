@@ -1181,7 +1181,8 @@ class CompilerPipeline {
 		if (options.packageArchives.length > 0) {
 			archiveBlockingEffects = PackageArchiveAdapter(self.packageArchive, runtimeHelpers).loadBlockingEffects(options.packageArchives, packages.linkPlan.target.label());
 		}
-		analyzer.configureBlockingAnalysis(options.warnUnmarkedBlocking, options.errorUnmarkedBlocking, packages.exportedModuleFiles(), packageBuild != null || !options.summariesDir.isEmpty(), archiveBlockingEffects);
+		analyzer.configureBlockingAnalysis(options.warnUnmarkedBlocking, options.errorUnmarkedBlocking, packages.exportedModuleFiles(), packageBuild != null, archiveBlockingEffects);
+		analyzer.configureSummaries(!options.summariesDir.isEmpty());
 		analyzer.configureDspAnalysis(packages.dspOnlyRootMap(), resolved.stdlibLineCount, resolved.userLines);
 		analyzer.configureWarnNullable(options.warnNullable);
 		Analyzed analyzed = analyzer.analyze(program, self.hostedAbi);

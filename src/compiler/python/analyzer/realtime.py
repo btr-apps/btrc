@@ -125,22 +125,37 @@ class RealtimeAnalyzer:
         self._jump_root: ast.Block | None = None
         self._jump_indexes: dict[int, JumpScopeIndex] = {}
         self._external_blocking_effects: Mapping[str, str] = {}
+        self.witnesses: dict[str, RealtimeWitness] = {}
 
     def analyze(
         self,
         program: ast.Program,
         *,
         external_blocking_effects: Mapping[str, str] | None = None,
+        summarize: bool = False,
     ) -> frozenset[str]:
-        """Return the callable keys proven free of every forbidden effect."""
+        """Return the callable keys proven free of every forbidden effect.
+
+        With ``summarize``, every callable is proven whether or not a root
+        reaches it, and ``witnesses`` keeps each unsafe callable's first
+        witness for its group's summary; without a root the result and the
+        bounded-loop marks lowering reads stay as if nothing ran.
+        """
 
         self._external_blocking_effects = external_blocking_effects or {}
-        if not self._has_realtime_root(program):
+        has_root = self._has_realtime_root(program)
+        if not has_root and not summarize:
             return frozenset()
+        bounded = None if has_root else set(self.session.realtime_bounded_loop_ids)
         self._index_callables(program)
         for callable_ in self.callables.values():
             self._scan_callable(callable_)
         summaries = self._fixed_point()
+        self.witnesses = summaries
+        if bounded is not None:
+            self.session.realtime_bounded_loop_ids.clear()
+            self.session.realtime_bounded_loop_ids.update(bounded)
+            return frozenset()
         for callable_ in self.callables.values():
             if not (
                 getattr(callable_.declaration, "is_realtime", False)
@@ -151,6 +166,20 @@ class RealtimeAnalyzer:
             if witness is not None:
                 self._report(callable_, witness)
         return frozenset(key for key in self.callables if key not in summaries)
+
+    def summary_witnesses(self) -> dict[str, tuple[str, str, tuple[str, ...]]]:
+        """Per function and method label, its first witness: category, operation and call path labels."""
+        result = {}
+        for key, witness in self.witnesses.items():
+            callable_ = self.callables[key]
+            if isinstance(callable_.declaration, ast.PropertyDecl):
+                continue
+            path = tuple(
+                self.callables[edge.target].label if edge.target in self.callables else edge.target
+                for edge in witness.path
+            )
+            result[callable_.label] = (witness.effect.category, witness.effect.operation, path)
+        return result
 
     @staticmethod
     def _has_realtime_root(program: ast.Program) -> bool:

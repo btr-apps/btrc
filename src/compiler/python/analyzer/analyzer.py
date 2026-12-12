@@ -155,8 +155,13 @@ class SemanticAnalyzer:
         collect_blocking_effects: bool = False,
         external_blocking_effects: Mapping[str, str] | None = None,
         warn_nullable: bool = False,
+        summarize: bool = False,
     ) -> AnalyzedProgram:
-        """Register declarations, analyze bodies, and freeze the result."""
+        """Register declarations, analyze bodies, and freeze the result.
+
+        ``summarize`` also computes every callable's facts for its group's
+        summary file (modular compilation, stage M1).
+        """
         state = self.session
         state.begin(program)
         state.warn_nullable = warn_nullable
@@ -197,6 +202,7 @@ class SemanticAnalyzer:
         realtime_safe_callables = self.realtime.analyze(
             program,
             external_blocking_effects=external_blocking_effects,
+            summarize=summarize,
         )
         inferred_blocking_effects = self.ui_effects.analyze(
             program,
@@ -204,7 +210,7 @@ class SemanticAnalyzer:
             warn_unmarked_blocking=warn_unmarked_blocking,
             error_unmarked_blocking=error_unmarked_blocking,
             exported_package_files=exported_package_files,
-            collect_blocking_effects=collect_blocking_effects,
+            collect_blocking_effects=collect_blocking_effects or summarize,
             external_blocking_effects=external_blocking_effects,
         )
         self.verifiability.analyze(program)
@@ -268,6 +274,7 @@ class SemanticAnalyzer:
             realtime_safe_callables=realtime_safe_callables,
             realtime_bounded_loop_ids=set(state.realtime_bounded_loop_ids),
             inferred_blocking_effects=inferred_blocking_effects,
+            realtime_witnesses=self.realtime.summary_witnesses() if summarize else {},
             typedef_table=self.index.typedef_table,
             struct_table=self.index.struct_table,
             node_types=state.node_types,

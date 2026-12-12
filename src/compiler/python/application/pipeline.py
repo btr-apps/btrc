@@ -925,6 +925,7 @@ class CompilationPipeline:
         collect_blocking_effects: bool = False,
         external_blocking_effects: dict[str, str] | None = None,
         warn_nullable: bool = False,
+        summarize: bool = False,
     ):
         """Analyze for ``target``'s data model, the host's when unset."""
         start = time.perf_counter()
@@ -939,6 +940,7 @@ class CompilationPipeline:
             collect_blocking_effects=collect_blocking_effects,
             external_blocking_effects=external_blocking_effects,
             warn_nullable=warn_nullable,
+            summarize=summarize,
         )
         self._timed(profile, "analyze", start)
         return analyzed
@@ -1221,7 +1223,7 @@ class CompilationPipeline:
                 dsp_only_roots=source.dsp_only_roots,
                 external_blocking_effects=archive_blocking_effects,
                 warn_nullable=options.warn_nullable,
-                collect_blocking_effects=options.summaries_dir is not None,
+                summarize=options.summaries_dir is not None,
             )
         except RecursionError as error:
             return self._result(

@@ -36,11 +36,15 @@ class GroupSummaries:
         }
         unreached = analyzed.unreached_stdlib_bodies
         blocking = analyzed.inferred_blocking_effects
+        realtime = analyzed.realtime_witnesses
 
         def add(group: str, label: str, body: object) -> None:
             if body is None or id(body) in unreached:
                 return
-            by_group.setdefault(group, {}).setdefault(label, CallableSummary(label, blocking.get(label, "")))
+            category, operation, path = realtime.get(label, ("", "", ()))
+            by_group.setdefault(group, {}).setdefault(
+                label, CallableSummary(label, blocking.get(label, ""), category, operation, path)
+            )
 
         for declaration in analyzed.program.declarations:
             group = groups.group_of(getattr(declaration, "source_file", None))

@@ -597,6 +597,9 @@ class AnalyzedProgram:
     realtime_safe_callables: frozenset[str] = frozenset()
     realtime_bounded_loop_ids: set[int] = field(default_factory=set)
     inferred_blocking_effects: dict[str, str] = field(default_factory=dict)
+    # With summaries: per unsafe function and method label, its first realtime
+    # witness (category, operation, call path labels).
+    realtime_witnesses: dict[str, tuple[str, str, tuple[str, ...]]] = field(default_factory=dict)
     typedef_table: dict[str, TypeExpr] = field(default_factory=dict)
     struct_table: dict[str, StructDecl] = field(default_factory=dict)
     node_types: dict[int, TypeExpr] = field(default_factory=dict)
