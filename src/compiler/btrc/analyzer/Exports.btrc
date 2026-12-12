@@ -1,0 +1,43 @@
+/* `@export("symbol")`: the fixed C name a top-level function is exported
+ * under from a shared library. ExportValidator (validation/Exports.btrc)
+ * checks the decorator; mirrors exports.py's ExportAnalyzer.symbol. */
+
+import Library.Core.Text.Strings;
+
+import ../generated/ast/Node.btrc;
+
+/// Reads the C symbol an `@export` decorator names.
+class ExportSymbols {
+	/// Returns the symbol a checked `@export` function is exported under, or "".
+	class string symbol(Node decl) {
+		for decorator in decl.decorators() {
+			if (decorator.name != "export" || decorator.args().length != 1) { continue; }
+			Node literal = decorator.args().get(0);
+			if (literal.kind == NK_STRING_LITERAL && ExportSymbols.quotedIdentifier(literal.valueString)) {
+				return literal.valueString.substring(1, literal.valueString.length - 1);
+			}
+		}
+		return "";
+	}
+
+	/// Returns the sorted symbols a checked program's functions export.
+	class Vector<string> programSymbols(Map<string, Node> functions) {
+		Vector<string> symbols = [];
+		for name in functions.keys() {
+			string symbol = ExportSymbols.symbol(functions.get(name));
+			if (!symbol.isEmpty() && !symbols.contains(symbol)) { symbols.push(symbol); }
+		}
+		symbols.sortBy((string left, string right) => Strings.lessThan(left, right));
+		return symbols;
+	}
+
+	/// Returns whether `text` is a double-quoted C identifier with no escapes.
+	class bool quotedIdentifier(string text) {
+		if (text.length < 3 || text[0] != '"' || text[text.length - 1] != '"') { return false; }
+		if (!Strings.isAlpha(text[1]) && text[1] != '_') { return false; }
+		for index in range(2, text.length - 1) {
+			if (!Strings.isAlnum(text[index]) && text[index] != '_') { return false; }
+		}
+		return true;
+	}
+}

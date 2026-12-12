@@ -1,0 +1,92 @@
+/* A fake Vulkan ICD: the entry points a Vulkan loader looks up by name in a
+ * driver's shared library. The C host loads it with dlopen or LoadLibrary
+ * and calls only the exported names; the library's runtime state (class
+ * statics, strings, collections) starts on the first call. */
+
+import Library.Core.Text.Strings;
+
+#include <stdint.h>
+
+/* What the driver has seen, kept in class statics. */
+class Driver {
+	public class int instances = 0;
+	public class int lookups = 0;
+	public class uint32_t interfaceVersion = 0;
+}
+
+int fakeCreateInstance(const void* info, const void* allocator, void** instance) {
+	Driver.instances += 1;
+	*instance = (void*)(intptr_t)(0x1000 + Driver.instances);
+	return 0;
+}
+
+void fakeDestroyInstance(void* instance, const void* allocator) { Driver.instances -= 1; }
+
+int fakeEnumerateInstanceVersion(uint32_t* version) {
+	*version = (1u << 22) | (3u << 12);
+	return 0;
+}
+
+/* The commands the driver implements, by name. */
+int commandIndex(string name) {
+	Vector<string> known = ["vkCreateInstance", "vkDestroyInstance", "vkEnumerateInstanceVersion"];
+	for (int i = 0; i < known.length; i++) {
+		if (known[i] == name) { return i; }
+	}
+	return -1;
+}
+
+/* The loader asks for the highest interface version both sides support. */
+@export("vk_icdNegotiateLoaderICDInterfaceVersion")
+@noThrow
+int negotiateInterfaceVersion(uint32_t* supported) {
+	if (*supported > 7) { *supported = 7; }
+	Driver.interfaceVersion = *supported;
+	return 0;
+}
+
+@export("vk_icdGetInstanceProcAddr")
+@noThrow
+CFunction<void>? getInstanceProcAddr(void* instance, const char* name) {
+	Driver.lookups += 1;
+	int index = -1;
+	try {
+		index = commandIndex(Strings.copy((char*)name));
+	} catch (string error) {
+		return null;
+	}
+	if (index == 0) { return (CFunction<void>)fakeCreateInstance; }
+	if (index == 1) { return (CFunction<void>)fakeDestroyInstance; }
+	if (index == 2) { return (CFunction<void>)fakeEnumerateInstanceVersion; }
+	return null;
+}
+
+/* How many lookups and live instances the driver has seen, as one number. */
+@export("fake_icd_state")
+@noThrow
+int state() { return Driver.lookups * 100 + Driver.instances * 10 + (int)Driver.interfaceVersion; }
+
+/* The words of `text`, counted through strings and a vector: runtime work a
+ * host may start on any of its own threads. */
+@export("fake_icd_count_words")
+@noThrow
+int countWords(const char* text) {
+	try {
+		Vector<string> words = [];
+		for word in Strings.split(Strings.copy((char*)text), " ") {
+			if (!word.isEmpty()) { words.push(word.toUpper()); }
+		}
+		return words.length;
+	} catch (string error) {
+		return -1;
+	}
+}
+
+/* Twin.btrc declares the same internal names; they must not meet in one process. */
+@export("fake_icd_label")
+@noThrow
+const char* label() { return LabelText.value(); }
+
+class LabelText {
+	class const char* value() { return "fake-icd"; }
+}

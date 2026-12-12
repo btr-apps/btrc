@@ -862,6 +862,9 @@ class IRFunctionDef(IRNode):
     archive_export: bool = False
     is_realtime: bool = False
     c_linkage: bool = False
+    # Exported from a shared library under its own name (@export): emitted with
+    # __BTRC_EXPORT and kept by dead-code elimination as an entry point.
+    c_export: bool = False
     source_file: str = ""  # the .btrc module this came from; "" for synthesized code
     # Error-return lowering (docs/design/error-return-exceptions.md, section
     # 2.3). Stage 4 sets every field but may_throw, which Stage 5 solves.

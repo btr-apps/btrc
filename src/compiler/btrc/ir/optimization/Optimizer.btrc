@@ -1050,12 +1050,12 @@ class IROptimizer {
 			}
 			descriptorIndex = descriptorIndex + 1;
 		}
-		/* Roots: the entry points main / btrc_main. */
+		/* Roots: the entry points main / btrc_main and the @export functions. */
 		int r = 0;
 		while (r < names.length) {
 			string nm = names.get(r);
 			var fn = m.functions.get(r);
-			bool keepRoot = nm == "main" || nm == "btrc_main";
+			bool keepRoot = nm == "main" || nm == "btrc_main" || fn.cExport;
 			if (self.moduleUnit && !fn.isStatic && !self.droppedInvalid.has(nm) && !self.unneededInstances.has(nm)) { keepRoot = true; }
 			if (self.forArchive && (!fn.isStatic || nm.startsWith("btrc_") || fn.archiveExport) && !self.droppedInvalid.has(nm) && !self.unneededInstances.has(nm)) { keepRoot = true; }
 			if (keepRoot) {

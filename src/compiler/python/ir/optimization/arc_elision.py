@@ -1368,6 +1368,7 @@ class ArcElisionPass:
     def _make_borrowed_twin(cls, fn: IRFunctionDef, twin_name: str) -> IRFunctionDef:
         twin = deepcopy(fn)
         twin.name = twin_name
+        twin.c_export = False
         if isinstance(twin.body, IRBlock):
             for stmts in cls._iter_statement_lists(twin.body):
                 new_stmts: list[IRNode] = []

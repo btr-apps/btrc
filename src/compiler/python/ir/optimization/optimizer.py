@@ -612,6 +612,7 @@ class IROptimizer:
         self._function_names = set(self._functions)
         self._global_names = set(self._globals_by_name)
         live_functions = self._function_names & _ENTRY_POINTS
+        live_functions |= {function.name for function in self._module.function_defs if function.c_export}
         if self._module_unit:
             live_functions |= {
                 function.name

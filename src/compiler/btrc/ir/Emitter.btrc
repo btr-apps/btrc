@@ -41,6 +41,8 @@ class CEmitter {
 	 * linkage, and a secondary unit only declares the globals and kernels. */
 	private bool sharedLinkage = false;
 	private bool declarationsOnly = false;
+	/* The C symbols this unit's module exports (@export). */
+	private Map<string, bool> exported = {};
 	private int unitIndex = -1;
 	/* Module unit: -1 none, 0 declares helper state extern, 1 defines it. */
 	private int moduleUnitState = -1;
@@ -225,6 +227,8 @@ class CEmitter {
 		self.sharedLinkage = unitIndex >= 0;
 		self.declarationsOnly = unitIndex > 0;
 		self.includeOnce = self.moduleUnitState >= 0;
+		self.exported = {};
+		for fn in m.functions { if (fn.cExport) { self.exported.put(fn.name, true); } }
 		self.unitIndex = unitIndex;
 		self.debug = m.debug;
 		self.debugCfile = m.debugCfile;
@@ -289,6 +293,7 @@ class CEmitter {
 			 * module only declares some of them itself. */
 			for fn in m.functions {
 				string prefix = fn.cLinkage ? "extern \"C\" " : "";
+				if (self.exported.has(fn.name)) { prefix = "__BTRC_EXPORT "; }
 				self.line(prefix + fn.returnType + " " + fn.name + "(" + self.paramList(fn.params) + ");");
 			}
 			if (m.functions.length > 0) { self.line(""); }
@@ -318,6 +323,17 @@ class CEmitter {
 
 		/* Build and splice in the ordered structured preprocessor prologue. */
 		Vector<string> preprocessorLines = self.buildPreprocessorLines(m);
+		if (self.exported.length > 0) {
+			/* What marks an @export function visible outside a shared library:
+			 * the build hides every other symbol, and Windows exports only the
+			 * functions marked dllexport. Mirrors c_emitter.py EXPORT_MACRO. */
+			preprocessorLines.push("#if defined(_WIN32)");
+			preprocessorLines.push("#define __BTRC_EXPORT __declspec(dllexport)");
+			preprocessorLines.push("#else");
+			preprocessorLines.push("#define __BTRC_EXPORT __attribute__((visibility(\"default\")))");
+			preprocessorLines.push("#endif");
+			preprocessorLines.push("");
+		}
 		self.spliceLines(preprocessorSlot, preprocessorLines);
 		if (self.debug) { self.fixGeneratedLineResets(); }
 
@@ -334,6 +350,7 @@ class CEmitter {
 		self.sharedLinkage = false;
 		self.declarationsOnly = false;
 		self.includeOnce = false;
+		self.exported = {};
 		self.unitIndex = -1;
 		self.debug = false;
 		self.dbgEnabled = false;
@@ -924,6 +941,7 @@ class CEmitter {
 		string storage = "";
 		if (declaration.isStatic && !self.sharedLinkage) { storage = "static "; }
 		if (declaration.cLinkage) { self.requireCpp(); if (declaration.isStatic) { throw "C language linkage requires a nonstatic C++ adapter function"; } storage = "extern \"C\" "; }
+		if (self.exported.has(declaration.name)) { storage = "__BTRC_EXPORT "; }
 		self.line(storage + declaration.returnType + " " + declaration.name + "(" + self.paramList(declaration.params) + ");");
 	}
 
@@ -1127,6 +1145,7 @@ class CEmitter {
 		string prefix = "";
 		if (fn.isStatic && !self.sharedLinkage) { prefix = "static "; }
 		if (fn.cLinkage) { self.requireCpp(); if (fn.isStatic) { throw "C language linkage requires a nonstatic C++ adapter function"; } prefix = "extern \"C\" "; }
+		if (self.exported.has(fn.name)) { prefix = "__BTRC_EXPORT "; }
 		self.line(prefix + fn.returnType + " " + fn.name + "(" + self.paramList(fn.params) + ") {");
 		if (fn.body != null) {
 			self.indent = self.indent + 1;

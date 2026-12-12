@@ -1,0 +1,24 @@
+/* A second library loaded beside FakeIcd.btrc. Its class, its static and its
+ * helper function have the same names as the ICD's; with only the exports
+ * visible, each library keeps its own. */
+
+class Driver {
+	public class int lookups = 0;
+}
+
+int commandIndex(int step) {
+	Driver.lookups += step;
+	return Driver.lookups;
+}
+
+@export("twin_bump")
+@noThrow
+int bump(int step) { return commandIndex(step); }
+
+@export("twin_label")
+@noThrow
+const char* label() { return LabelText.value(); }
+
+class LabelText {
+	class const char* value() { return "twin"; }
+}

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 from src.compiler.python.abi.declarations import DEALLOC_FREE, RETURN_ALIAS, RETURN_FRESH, RETURN_INDEPENDENT
 from src.compiler.python.abi.hosted import HOSTED_ABI
+from src.compiler.python.analyzer.exports import ExportAnalyzer
 from src.compiler.python.analyzer.gpu import GpuTypedCallPlan
 from src.compiler.python.analyzer.ownership import OwnershipAnalyzer
 from src.compiler.python.analyzer.program import AnalyzedProgram
@@ -907,6 +908,9 @@ class CallableSignatureLowerer:
             return name
         if call is not None and id(call) in self._analyzed.hosted_call_ids:
             return name
+        exported = ExportAnalyzer.symbol(declaration)
+        if exported:
+            return exported
         return HOSTED_ABI.source_function_symbol(name)
 
     def lower_source_param(self, parameter, *, resolved_type=None) -> IRParam:

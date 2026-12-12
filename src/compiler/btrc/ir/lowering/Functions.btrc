@@ -759,6 +759,8 @@ class FunctionLowerer {
 			/* An error that reaches it is reported there (section 3.3). */
 			fn.role = "program_entry";
 		}
+		/* An @export function is named by its symbol (sourceFunctionSymbol). */
+		fn.cExport = !ExportSymbols.symbol(d).isEmpty();
 		return fn;
 	}
 

@@ -18,6 +18,7 @@ import ./Models.btrc;
 import ./ModuleUnits.btrc;
 import ../frontend/SourceIo.btrc;
 import ../frontend/Timing.btrc;
+import ../analyzer/Exports.btrc;
 import ../analyzer/Reachability.btrc;
 
 /* Shape compiler IR into and out of plain persisted archive values
@@ -1185,6 +1186,7 @@ class CompilerPipeline {
 		analyzer.configureWarnNullable(options.warnNullable);
 		Analyzed analyzed = analyzer.analyze(program, self.hostedAbi);
 		BtrccPhaseTimer.mark("analyze");
+		packages.linkPlan.exports = ExportSymbols.programSymbols(analyzed.funcTable);
 		/* The shader payloads --gpu-target and --gpu-metallib select for the
 		 * compile target's platform (section 4.2); the driver already refused
 		 * an invalid selection before reading any input. */

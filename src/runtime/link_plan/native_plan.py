@@ -75,6 +75,7 @@ TARGET_ROWS_BY_LABEL = MappingProxyType({row.label: row for row in TARGET_ROWS})
 # Rows whose executables are Mach-O: Darwin debug maps and link receipts apply.
 APPLE_OPERATING_SYSTEMS = frozenset({"macos", "ios"})
 SHA256_DIGEST = re.compile(r"[0-9a-f]{64}")
+C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SOURCE_STANDARDS = {
     "c": frozenset({"c11"}),
     "c++": frozenset({"c++17", "c++20"}),
@@ -99,6 +100,28 @@ DEFINE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 class NativePlanError(ValueError):
     """A plan or build input violated the closed adapter contract."""
+
+
+class SharedExports:
+    """What makes a shared library's @export functions its only visible symbols.
+
+    Apple's linker takes each symbol on the command line and ELF linkers take
+    a version script; both then hide every other global, the runtime's and the
+    packages' included. A Windows DLL exports exactly the functions the
+    generated C marks dllexport, which also turns off MinGW's auto-export.
+    """
+
+    @staticmethod
+    def link_flags(plan: NativeBuildPlan, apple: bool, scratch: Path) -> list[str]:
+        if not plan.exports or plan.operating_system == "windows":
+            return []
+        if plan.operating_system == "web":
+            raise NativePlanError("a Web side module cannot export C symbols with @export")
+        if apple:
+            return [f"-Wl,-exported_symbol,_{name}" for name in plan.exports]
+        script = scratch / "exports.map"
+        script.write_text("{\n  global:\n" + "".join(f"    {name};\n" for name in plan.exports) + "  local: *;\n};\n")
+        return [f"-Wl,--version-script={script}"]
 
 
 class PlanJson:
@@ -247,6 +270,8 @@ class NativeBuildPlan:
     auxiliary: NativeAuxiliaryExecutable | None = None
     # Precompiled stdlib archive directory when linked via --stdlib DIR.
     stdlib_archive: Path | None = None
+    # The C symbols a shared library makes visible (@export), sorted.
+    exports: tuple[str, ...] = ()
 
     @property
     def operating_system(self) -> str:
@@ -364,6 +389,7 @@ class NativePlanReader:
                         "libraries",
                         "auxiliary-executables",
                         "stdlib-archive",
+                        "exports",
                     }
                     & payload.keys()
                 )
@@ -486,7 +512,15 @@ class NativePlanReader:
             )
             if "stdlib-archive" in root
             else None,
+            self._exports(root["exports"]) if "exports" in root else (),
         )
+
+    @staticmethod
+    def _exports(value: object) -> tuple[str, ...]:
+        names = tuple(PlanJson.text(name, "native link plan export") for name in PlanJson.array(value, "exports"))
+        if not names or list(names) != sorted(set(names)) or not all(C_IDENTIFIER.fullmatch(name) for name in names):
+            raise NativePlanError("native link plan exports must be sorted, distinct C identifiers")
+        return names
 
     def _auxiliary(
         self, value: object, roots: Mapping[str, Path], row: GeneratedTargetRow
@@ -3008,6 +3042,7 @@ class NativePlanBuilder:
                                 shared_flags = ["-sSIDE_MODULE=1"]
                             else:
                                 shared_flags = ["-shared", f"-Wl,-soname,{install_name or output.name}"]
+                            shared_flags += SharedExports.link_flags(plan, apple, temporary)
                         report.link_command = [
                             *link_driver,
                             *toolchain.arguments,

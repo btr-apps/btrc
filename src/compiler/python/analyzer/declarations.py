@@ -9,6 +9,7 @@ from types import MappingProxyType
 
 from src.compiler.python.abi.declarations import AbiType
 from src.compiler.python.abi.hosted import HOSTED_ABI
+from src.compiler.python.analyzer.exports import EXPORT_DECORATOR
 from src.compiler.python.analyzer.ownership import OwnershipAnalyzer
 from src.compiler.python.analyzer.program import (
     AnalysisContext,
@@ -2573,9 +2574,14 @@ class AspectWeaver:
                     self._forbid_proceed(getattr(node, f.name), call_param)
 
     def _validate_decorator_list(
-        self, decorators: list[Decorator], *, allow_aspect: bool, is_gpu: bool = False
+        self, decorators: list[Decorator], *, allow_aspect: bool, is_gpu: bool = False, allow_export: bool = False
     ) -> None:
         for dec in decorators:
+            if dec.name == EXPORT_DECORATOR:
+                # ExportAnalyzer checks the symbol and signature once types resolve.
+                if not allow_export:
+                    self.session.error("@export applies only to top-level functions", dec.line, dec.col)
+                continue
             if dec.name == "skip":
                 for arg in dec.args:
                     if not isinstance(arg, Identifier) or arg.name not in self.index.aspect_table:
@@ -2627,7 +2633,9 @@ class AspectWeaver:
                 elif isinstance(member, (FieldDecl, PropertyDecl)):
                     self._validate_decorator_list(member.decorators, allow_aspect=False)
         elif isinstance(decl, FunctionDecl):
-            self._validate_decorator_list(decl.decorators, allow_aspect=True, is_gpu=decl.gpu is not None)
+            self._validate_decorator_list(
+                decl.decorators, allow_aspect=True, is_gpu=decl.gpu is not None, allow_export=True
+            )
         elif isinstance(decl, InterfaceDecl):
             self._validate_decorator_list(decl.decorators, allow_aspect=False)
             for sig in decl.methods:
