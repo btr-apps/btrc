@@ -1,0 +1,242 @@
+// AudioDeviceWatcher against a fake platform whose devices change under it:
+// events arrive in order, latest() catches up quickly, a stale request still
+// fails, and neither poll() nor latest() waits while a slow listing runs.
+import Library.Core.Time.Timer;
+import Library.Media.Audio.AudioDevice;
+import Library.Media.Audio.AudioDeviceWatcher;
+import Library.Media.Audio.RealtimeAudio;
+import Library.System.Concurrency.ThreadId;
+
+class ImmediateBackend implements IAudioSessionBackend {
+	public AudioDeviceStatus start() { return AUDIO_DEVICE_OK; }
+
+	public AudioDeviceStatus suspend() { return AUDIO_DEVICE_OK; }
+
+	public AudioDeviceStatus drain() { return AUDIO_DEVICE_OK; }
+
+	public AudioDeviceStatus close() { return AUDIO_DEVICE_OK; }
+
+	public unsigned long long epoch() { return 1ULL; }
+}
+
+/* The bench's devices are chosen by an atomic phase, so the test thread can
+ * change them while the watcher's thread lists. Generation = phase + 1. */
+class Bench implements IAudioDevicePlatform {
+	public Atomic<int> phase;
+	public Atomic<int> slowMillis;
+	public Atomic<int> listings;
+	public ThreadId owner;
+	/* 1 when the last listing ran on the thread that made the bench, else 2. */
+	public Atomic<int> listedOn;
+
+	public Bench() {
+		self.phase.init(0);
+		self.slowMillis.init(0);
+		self.listings.init(0);
+		self.listedOn.init(0);
+		self.owner = ThreadId.current();
+	}
+
+	public string name() { return "bench"; }
+
+	public AudioDeviceInventoryResult inventory() {
+		int slow = self.slowMillis.load(MemoryOrder.ACQUIRE);
+		if (slow > 0) { Timer.sleepMillis(slow); }
+		self.listings.fetchAdd(1, MemoryOrder.ACQ_REL);
+		self.listedOn.store(self.owner.isCurrent() ? 1 : 2, MemoryOrder.RELEASE);
+		var unknown = AudioStreamCapability.unknown();
+		int phase = self.phase.load(MemoryOrder.ACQUIRE);
+		Vector<AudioDeviceDescriptor> devices = [];
+		if (phase == 0) {
+			devices.push(AudioDeviceDescriptor("speakers", "Speakers", 0, 2, false, true, unknown));
+		} else if (phase == 1) {
+			devices.push(AudioDeviceDescriptor("interface", "USB Interface", 2, 2, true, false, unknown));
+			devices.push(AudioDeviceDescriptor("speakers", "Speakers", 0, 2, false, true, unknown));
+		} else {
+			devices.push(AudioDeviceDescriptor("interface", "USB Interface", 2, 2, true, true, unknown));
+		}
+		return AudioDeviceInventoryResult.Available(AudioDeviceInventory((unsigned long long)phase + 1ULL, devices));
+	}
+
+	public AudioSessionSetup prepare(DuplexAudioOpenRequest request, RealtimeAudioProgram program, AudioDeviceInventory inventory) { return AudioSessionSetup.prepared(ImmediateBackend(), inventory.generation()); }
+}
+
+/* Reports raised by the test thread, waited on by the watcher's thread. */
+class BenchReports implements IAudioDeviceChanges {
+	public Atomic<int> raised;
+	public Atomic<int> watching;
+	public ThreadId owner;
+	/* 1 when reports started on the thread that made them, else 2. */
+	public Atomic<int> watchedOn;
+	private int _seen = 0;
+
+	public BenchReports() {
+		self.raised.init(0);
+		self.watching.init(0);
+		self.watchedOn.init(0);
+		self.owner = ThreadId.current();
+	}
+
+	public bool watchChanges() {
+		self.watching.store(1, MemoryOrder.RELEASE);
+		self.watchedOn.store(self.owner.isCurrent() ? 1 : 2, MemoryOrder.RELEASE);
+		self._seen = self.raised.load(MemoryOrder.ACQUIRE);
+		return true;
+	}
+
+	public bool awaitChange(int timeoutMillis) {
+		long long deadline = MonotonicClock.deadlineAfter((long long)timeoutMillis);
+		while (true) {
+			int now = self.raised.load(MemoryOrder.ACQUIRE);
+			if (now != self._seen) {
+				self._seen = now;
+				return true;
+			}
+			if (!MonotonicClock.before(deadline)) { return false; }
+			Timer.sleepMillis(1);
+		}
+		return false;
+	}
+
+	public void unwatchChanges() { self.watching.store(2, MemoryOrder.RELEASE); }
+
+	public void raise() { self.raised.fetchAdd(1, MemoryOrder.ACQ_REL); }
+}
+
+class Log implements IAudioDeviceListener {
+	public Vector<string> lines = [];
+	public AudioDeviceInventory? ready = null;
+
+	public void onAudioInventoryReady(AudioDeviceInventory inventory) {
+		self.lines.push(f"ready {inventory.generation()}");
+		self.ready = inventory;
+	}
+
+	public void onAudioDeviceAdded(AudioDeviceDescriptor device) { self.lines.push("added " + device.id()); }
+
+	public void onAudioDeviceRemoved(AudioDeviceDescriptor device) { self.lines.push("removed " + device.id()); }
+
+	public void onAudioDefaultDeviceChanged(AudioDeviceDescriptor? input, AudioDeviceDescriptor? output) {
+		string inputId = input == null ? "-" : input.id();
+		string outputId = output == null ? "-" : output.id();
+		self.lines.push(f"defaults {inputId} {outputId}");
+	}
+}
+
+void check(bool condition, string what) {
+	if (!condition) { throw "FAIL " + what; }
+}
+
+/* Polls until the log holds `count` lines; true when it did within the time. */
+bool collect(AudioDeviceWatcher watcher, Log log, int count, long long withinMillis) {
+	long long deadline = MonotonicClock.deadlineAfter(withinMillis);
+	while (log.lines.length < count && MonotonicClock.before(deadline)) {
+		watcher.poll(log);
+		Timer.sleepMillis(1);
+	}
+	return log.lines.length >= count;
+}
+
+@realtime void silent(void* context, struct AudioBlockView block, Span<const float> inputs, Span<float> outputs) { RealtimeAudioSamples.silence(outputs); }
+
+long long worstCall(AudioDeviceWatcher watcher, Log log, int calls) {
+	long long worst = 0LL;
+	for (int index = 0; index < calls; index++) {
+		long long before = MonotonicClock.nanoseconds();
+		watcher.poll(log);
+		watcher.latest();
+		long long spent = MonotonicClock.nanoseconds() - before;
+		if (spent > worst) { worst = spent; }
+		Timer.sleepMillis(1);
+	}
+	return worst;
+}
+
+void reported() {
+	var bench = Bench();
+	var reports = BenchReports();
+	IAudioDeviceProvider provider = PlatformAudioDeviceProvider.open(bench, reports).provider();
+	var opened = AudioDevices.watch(provider);
+	check(opened.succeeded(), "watch opens");
+	AudioDeviceWatcher watcher = opened.watcher();
+	var log = Log();
+
+	check(collect(watcher, log, 1, 2000LL), "first snapshot arrives");
+	check(log.lines[0] == "ready 1", "the first snapshot gives only ready: " + log.lines.join(","));
+	check(watcher.latest().generation() == 1ULL && watcher.latest().length == 1, "latest is the first snapshot");
+	check(reports.watching.load(MemoryOrder.ACQUIRE) == 1, "reports started");
+	check(reports.watchedOn.load(MemoryOrder.ACQUIRE) == 2, "reports start on the watcher's thread");
+	check(bench.listedOn.load(MemoryOrder.ACQUIRE) == 2, "the watcher lists on its own thread");
+	var firstRequest = DuplexAudioOpenRequest.outputOnly(watcher.latest().generation(), "speakers", AudioChannelSelection.leading(2));
+
+	/* Plug in an interface that becomes the default input. */
+	bench.phase.store(1, MemoryOrder.RELEASE);
+	long long plugged = MonotonicClock.milliseconds();
+	reports.raise();
+	check(collect(watcher, log, 4, 2000LL), "hot-plug events arrive: " + log.lines.join(","));
+	long long caughtUp = MonotonicClock.milliseconds() - plugged;
+	check(log.lines[1] == "added interface" && log.lines[2] == "defaults interface speakers" && log.lines[3] == "ready 2", "added, defaults, ready: " + log.lines.join(","));
+	check(caughtUp < 500LL, f"events within 500 ms of the report, took {caughtUp} ms");
+	check(watcher.latest().generation() == 2ULL && watcher.latest().find("interface") != null, "latest follows the plug");
+
+	/* A request from the older snapshot is stale; one from latest() opens. */
+	var program = RealtimeAudioProgram(silent, null);
+	check(provider.openDuplex(firstRequest, program).status() == AUDIO_DEVICE_STALE_INVENTORY, "a stale request still fails");
+	var fresh = DuplexAudioOpenRequest.outputOnly(watcher.latest().generation(), "speakers", AudioChannelSelection.leading(2));
+	var session = provider.openDuplex(fresh, program);
+	check(session.succeeded(), "a request from latest() opens: " + session.message());
+	check(session.session().close() == AUDIO_DEVICE_OK, "the session closes");
+
+	/* Unplug the speakers while listing is slow: poll and latest never wait. */
+	bench.slowMillis.store(300, MemoryOrder.RELEASE);
+	bench.phase.store(2, MemoryOrder.RELEASE);
+	reports.raise();
+	long long worst = worstCall(watcher, log, 100);
+	check(worst < 5000000LL, f"poll and latest return at once during a 300 ms listing, worst {worst} ns");
+	check(collect(watcher, log, 7, 3000LL), "the unplug arrives: " + log.lines.join(","));
+	check(log.lines[4] == "removed speakers" && log.lines[5] == "defaults interface interface" && log.lines[6] == "ready 3", "removed, defaults, ready: " + log.lines.join(","));
+	bench.slowMillis.store(0, MemoryOrder.RELEASE);
+
+	/* A report with nothing changed lists again and says nothing. */
+	int before = watcher.listings();
+	reports.raise();
+	long long deadline = MonotonicClock.deadlineAfter(2000LL);
+	while (watcher.listings() == before && MonotonicClock.before(deadline)) { Timer.sleepMillis(1); }
+	check(watcher.listings() > before, "a report lists again");
+	check(watcher.poll(log) == 0 && log.lines.length == 7, "an unchanged listing queues nothing");
+
+	long long closing = MonotonicClock.milliseconds();
+	check(watcher.close() == AUDIO_DEVICE_OK, "the watcher closes");
+	check(MonotonicClock.milliseconds() - closing < 500LL, "close returns promptly");
+	check(reports.watching.load(MemoryOrder.ACQUIRE) == 2, "reports stop at close");
+	check(watcher.poll(log) == -1, "a closed watcher polls nothing");
+	check(provider.close() == AUDIO_DEVICE_OK, "the provider closes");
+}
+
+void unreported() {
+	var bench = Bench();
+	IAudioDeviceProvider provider = PlatformAudioDeviceProvider.open(bench).provider();
+	AudioDeviceWatcher watcher = AudioDevices.watch(provider).watcher();
+	var log = Log();
+	check(collect(watcher, log, 1, 2000LL), "first snapshot without reports");
+	bench.phase.store(1, MemoryOrder.RELEASE);
+	long long changed = MonotonicClock.milliseconds();
+	check(collect(watcher, log, 4, 3000LL), "a platform without reports is listed again on a timer: " + log.lines.join(","));
+	long long took = MonotonicClock.milliseconds() - changed;
+	check(took < 1500LL, f"the timer lists within about a second, took {took} ms");
+	check(watcher.close() == AUDIO_DEVICE_OK && provider.close() == AUDIO_DEVICE_OK, "close without reports");
+}
+
+int main() {
+	try {
+		reported();
+		unreported();
+		IAudioDeviceProvider closed = PlatformAudioDeviceProvider.open(Bench()).provider();
+		check(closed.close() == AUDIO_DEVICE_OK && AudioDevices.watch(closed).status() == AUDIO_DEVICE_INVALID_ARGUMENT, "a closed provider is refused");
+	} catch (string error) {
+		print(error);
+		return 1;
+	}
+	print("PASS AudioDeviceWatcherContract");
+	return 0;
+}

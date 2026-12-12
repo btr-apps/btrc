@@ -1,0 +1,559 @@
+//! Audio device hot-plug: an inventory kept current on its own thread.
+//!
+//! `AudioDevices.watch(provider)` starts an `AudioDeviceWatcher`. Its thread
+//! lists the devices once, then waits for the system to report a change and
+//! lists again: CoreAudio property listeners on macOS, `AVAudioSession` route
+//! changes on iOS, `IMMNotificationClient` on Windows, the sound server's
+//! subscription and `/dev/snd` on Linux, `AudioDeviceCallback` on Android and
+//! `devicechange` on the Web. Where a platform reports nothing, the thread
+//! lists again every second instead.
+//!
+//! The caller's side never waits and never asks the system anything.
+//! `latest()` returns the newest snapshot the thread has published, and
+//! `poll(listener)` hands over the events queued since the last call. A
+//! snapshot carries the provider's own inventory generation, so a request
+//! built from one that has since gone stale still fails with
+//! `AUDIO_DEVICE_STALE_INVENTORY`.
+//!
+//! To be told on the UI thread instead of polling, see `AudioDeviceDelivery`
+//! in `Library.UI.Native`, which wakes the UI through `wakeWith`.
+//!
+//! @example Waiting for the first snapshot of a fixed platform
+//!     import Library.Core.Time.Timer;
+//!     import Library.Media.Audio.AudioDevice;
+//!     import Library.Media.Audio.AudioDeviceWatcher;
+//!     import Library.Media.Audio.RealtimeAudio;
+//!
+//!     class OneOutput implements IAudioDevicePlatform {
+//!     	public string name() { return "one output"; }
+//!     	public AudioDeviceInventoryResult inventory() {
+//!     		Vector<AudioDeviceDescriptor> devices = [AudioDeviceDescriptor("out", "Speakers", 0, 2, false, true, AudioStreamCapability.unknown())];
+//!     		return AudioDeviceInventoryResult.Available(AudioDeviceInventory(1ULL, devices));
+//!     	}
+//!     	public AudioSessionSetup prepare(DuplexAudioOpenRequest request, RealtimeAudioProgram program, AudioDeviceInventory inventory) { return AudioSessionSetup.failed(AUDIO_DEVICE_UNAVAILABLE, null); }
+//!     }
+//!
+//!     int main() {
+//!     	IAudioDeviceProvider provider = PlatformAudioDeviceProvider.open(OneOutput()).provider();
+//!     	AudioDeviceWatcher watcher = AudioDevices.watch(provider).watcher();
+//!     	for (int tries = 0; tries < 500 && watcher.latest().generation() == 0ULL; tries++) { Timer.sleepMillis(2); }
+//!     	AudioDeviceInventory current = watcher.latest();
+//!     	if (watcher.close() != AUDIO_DEVICE_OK || provider.close() != AUDIO_DEVICE_OK) { return 1; }
+//!     	return current.generation() == 1ULL && current.length == 1 ? 0 : 1;
+//!     }
+
+import Library.Core.Time.Timer;
+import Library.Media.Audio.AudioDevice;
+import Library.System.Concurrency.ConcurrentQueue;
+import Library.System.Concurrency.NativeWorker;
+
+/// What an `AudioDeviceWatcher` tells its listener, on the thread that calls
+/// `poll`.
+///
+/// For each new snapshot the listener hears the removals, then the additions,
+/// then a change of defaults if there was one, and last `onAudioInventoryReady`
+/// with the snapshot itself. The first snapshot gives only
+/// `onAudioInventoryReady`. A snapshot whose devices changed only in name or
+/// capability gives only `onAudioInventoryReady`.
+///
+/// @example
+///     import Library.Media.Audio.AudioDevice;
+///     import Library.Media.Audio.AudioDeviceWatcher;
+///
+///     class Log implements IAudioDeviceListener {
+///     	public Vector<string> lines = [];
+///     	public void onAudioInventoryReady(AudioDeviceInventory inventory) { self.lines.push(f"ready {inventory.length}"); }
+///     	public void onAudioDeviceAdded(AudioDeviceDescriptor device) { self.lines.push("added " + device.id()); }
+///     	public void onAudioDeviceRemoved(AudioDeviceDescriptor device) { self.lines.push("removed " + device.id()); }
+///     	public void onAudioDefaultDeviceChanged(AudioDeviceDescriptor? input, AudioDeviceDescriptor? output) { self.lines.push("defaults"); }
+///     }
+///
+///     var log = Log();
+///     log.onAudioInventoryReady(AudioDeviceInventory.empty());
+///     if (log.lines[0] != "ready 0") { return 1; }
+interface IAudioDeviceListener {
+	/// A new snapshot is current: the first one, or one that follows the
+	/// change events before it.
+	///
+	/// @param inventory the snapshot, whose generation an open request names
+	void onAudioInventoryReady(AudioDeviceInventory inventory);
+	/// A device appeared.
+	///
+	/// @param device the device as the new snapshot describes it
+	void onAudioDeviceAdded(AudioDeviceDescriptor device);
+	/// A device went away. A session open on it reports a fault from `drain`.
+	///
+	/// @param device the device as the old snapshot described it
+	void onAudioDeviceRemoved(AudioDeviceDescriptor device);
+	/// The system's default input or output changed.
+	///
+	/// @param input the new default input, or null when there is none
+	/// @param output the new default output, or null when there is none
+	void onAudioDefaultDeviceChanged(AudioDeviceDescriptor? input, AudioDeviceDescriptor? output);
+}
+
+/// Wakes a loop that sleeps, so it calls `AudioDeviceWatcher.poll`.
+///
+/// The watcher calls `wake` on its own thread after it queues events, so an
+/// implementation must be safe on any thread and must not wait.
+interface IAudioDeviceWatcherWake {
+	/// Events are queued; arrange for `poll` to be called soon.
+	void wake();
+}
+
+/// The kind of an `AudioDeviceEvent`.
+enum AudioDeviceEventKind {
+	/// A new snapshot is current.
+	AUDIO_DEVICE_EVENT_READY = 0,
+	/// A device appeared.
+	AUDIO_DEVICE_EVENT_ADDED = 1,
+	/// A device went away.
+	AUDIO_DEVICE_EVENT_REMOVED = 2,
+	/// The default input or output changed.
+	AUDIO_DEVICE_EVENT_DEFAULTS = 3
+};
+
+/// One queued change, as the watcher's thread found it. `poll` turns each
+/// into one listener call.
+///
+/// @example
+///     import Library.Media.Audio.AudioDevice;
+///     import Library.Media.Audio.AudioDeviceWatcher;
+///
+///     var ready = AudioDeviceEvent.ready(AudioDeviceInventory.empty());
+///     if (ready.kind() != AUDIO_DEVICE_EVENT_READY || ready.inventory() == null) { return 1; }
+class AudioDeviceEvent {
+	private AudioDeviceEventKind _kind;
+	private AudioDeviceDescriptor? _device;
+	private AudioDeviceDescriptor? _output;
+	private AudioDeviceInventory? _inventory;
+
+	private AudioDeviceEvent(AudioDeviceEventKind kind, AudioDeviceDescriptor? device, AudioDeviceDescriptor? output, AudioDeviceInventory? inventory) {
+		self._kind = kind;
+		self._device = device;
+		self._output = output;
+		self._inventory = inventory;
+	}
+
+	/// A new current snapshot.
+	///
+	/// @returns the event
+	class AudioDeviceEvent ready(AudioDeviceInventory inventory) { return AudioDeviceEvent(AUDIO_DEVICE_EVENT_READY, null, null, inventory); }
+
+	/// A device that appeared.
+	///
+	/// @returns the event
+	class AudioDeviceEvent added(AudioDeviceDescriptor device) { return AudioDeviceEvent(AUDIO_DEVICE_EVENT_ADDED, device, null, null); }
+
+	/// A device that went away.
+	///
+	/// @returns the event
+	class AudioDeviceEvent removed(AudioDeviceDescriptor device) { return AudioDeviceEvent(AUDIO_DEVICE_EVENT_REMOVED, device, null, null); }
+
+	/// New defaults.
+	///
+	/// @param input the default input, or null
+	/// @param output the default output, or null
+	/// @returns the event
+	class AudioDeviceEvent defaults(AudioDeviceDescriptor? input, AudioDeviceDescriptor? output) { return AudioDeviceEvent(AUDIO_DEVICE_EVENT_DEFAULTS, input, output, null); }
+
+	/// What happened.
+	public AudioDeviceEventKind kind() { return self._kind; }
+
+	/// The device added or removed, or the default input.
+	///
+	/// @returns null for a ready event, and for defaults with no input
+	public AudioDeviceDescriptor? device() { return self._device; }
+
+	/// The default output of a defaults event.
+	///
+	/// @returns null for every other kind, and when there is no default output
+	public AudioDeviceDescriptor? output() { return self._output; }
+
+	/// The snapshot of a ready event.
+	///
+	/// @returns null for every other kind
+	public AudioDeviceInventory? inventory() { return self._inventory; }
+
+	/// Hands the event to `listener`.
+	public void deliver(IAudioDeviceListener listener) {
+		if (self._kind == AUDIO_DEVICE_EVENT_READY) {
+			AudioDeviceInventory? inventory = self._inventory;
+			if (inventory != null) { listener.onAudioInventoryReady(inventory); }
+		} else if (self._kind == AUDIO_DEVICE_EVENT_ADDED) {
+			AudioDeviceDescriptor? device = self._device;
+			if (device != null) { listener.onAudioDeviceAdded(device); }
+		} else if (self._kind == AUDIO_DEVICE_EVENT_REMOVED) {
+			AudioDeviceDescriptor? device = self._device;
+			if (device != null) { listener.onAudioDeviceRemoved(device); }
+		} else {
+			listener.onAudioDefaultDeviceChanged(self._device, self._output);
+		}
+	}
+}
+
+/// The wake an owner asks the watcher's thread to use; null clears it.
+class AudioDeviceWakeSlot {
+	/// The wake, or null for none.
+	public IAudioDeviceWatcherWake? wake;
+
+	/// Holds `wake`.
+	public AudioDeviceWakeSlot(IAudioDeviceWatcherWake? wake) { self.wake = wake; }
+}
+
+/* The state both threads share. The worker thread alone lists, diffs and owns
+ * `_previous`, `_wake` and the timers; the owner reads only through the
+ * queues and atomics, whose operations hold their lock for a constant time. */
+/// What an `AudioDeviceWatcher`'s thread runs: it lists, compares the new
+/// snapshot with the last one, and queues the events and the snapshot for the
+/// owner.
+///
+/// The watcher makes one; programs use the watcher.
+class AudioDeviceWatchLoop implements INativeWorkerBody {
+	private IAudioDeviceWatchSource _source;
+	private ConcurrentQueue<AudioDeviceEvent> _events;
+	private ConcurrentQueue<AudioDeviceInventory> _snapshots;
+	private ConcurrentQueue<AudioDeviceWakeSlot> _wakes;
+	private Atomic<bool> _stopping;
+	private Atomic<bool> _overflowed;
+	private Atomic<int> _listings;
+	private Atomic<int> _failures;
+	private AudioDeviceInventory _previous;
+	private IAudioDeviceWatcherWake? _wake = null;
+	private bool _reported = false;
+	private long long _nextListing = 0LL;
+
+	/// Makes the loop over `source`.
+	public AudioDeviceWatchLoop(IAudioDeviceWatchSource source) {
+		self._source = source;
+		self._events = new ConcurrentQueue<AudioDeviceEvent>(1024);
+		self._snapshots = new ConcurrentQueue<AudioDeviceInventory>(8);
+		self._wakes = new ConcurrentQueue<AudioDeviceWakeSlot>(8);
+		self._stopping.init(false);
+		self._overflowed.init(false);
+		self._listings.init(0);
+		self._failures.init(0);
+		self._previous = AudioDeviceInventory.empty();
+	}
+
+	/// Runs on the watcher's thread until `stop`.
+	///
+	/// @returns 0
+	public int workLoop() {
+		self.begin();
+		while (!self._stopping.load(MemoryOrder.ACQUIRE)) { self.step(50); }
+		self._source.unwatchChanges();
+		return 0;
+	}
+
+	/// Starts the reports and lists for the first time.
+	public void begin() {
+		self._reported = self._source.watchChanges();
+		self.list();
+	}
+
+	/// One turn: waits up to `waitMillis` for a report, and lists when one
+	/// came or a timer is due.
+	public void step(int waitMillis) {
+		self.adoptWake();
+		bool due = false;
+		if (self._reported) { due = self._source.awaitChange(waitMillis); }
+		else if (waitMillis > 0) { Timer.sleepMillis(waitMillis); }
+		if (!due && !MonotonicClock.before(self._nextListing)) { due = true; }
+		if (!due) { return; }
+		/* One plug often brings several reports: let the burst finish, but
+		 * never for more than ten settle periods. */
+		for (int settled = 0; self._reported && waitMillis > 0 && settled < 10 && self._source.awaitChange(20); settled++) {}
+		self.list();
+	}
+
+	/// Asks the thread to finish its turn and stop. Any thread.
+	public void stop() { self._stopping.store(true, MemoryOrder.RELEASE); }
+
+	/// Stops the reports when the loop ran on the owner's thread.
+	public void finish() { self._source.unwatchChanges(); }
+
+	/// Hands the thread a new wake, or null to clear it. Any thread.
+	public void offerWake(IAudioDeviceWatcherWake? wake) {
+		var slot = AudioDeviceWakeSlot(wake);
+		while (!self._wakes.tryPush(slot)) { self._wakes.tryPop(); }
+	}
+
+	/// The next queued event.
+	///
+	/// @returns the event, or null when none is queued
+	public AudioDeviceEvent? takeEvent() {
+		var popped = self._events.tryPop();
+		if (popped.kind != CONCURRENT_QUEUE_READY) { return null; }
+		return popped.value();
+	}
+
+	/// The newest published snapshot newer than `current`.
+	///
+	/// @returns the newest one, or `current` when none was published since
+	public AudioDeviceInventory takeSnapshot(AudioDeviceInventory current) {
+		AudioDeviceInventory newest = current;
+		for (int taken = 0; taken < 8; taken++) {
+			var popped = self._snapshots.tryPop();
+			if (popped.kind != CONCURRENT_QUEUE_READY) { break; }
+			newest = popped.value();
+		}
+		return newest;
+	}
+
+	/// Whether events were dropped since the last call, clearing the flag.
+	public bool takeOverflow() { return self._overflowed.exchange(false, MemoryOrder.ACQ_REL); }
+
+	/// How many listings have succeeded.
+	public int listings() { return self._listings.load(MemoryOrder.ACQUIRE); }
+
+	/// How many listings have failed.
+	public int failures() { return self._failures.load(MemoryOrder.ACQUIRE); }
+
+	/// Whether the source reports changes, so the thread lists only when told.
+	public bool reported() { return self._reported; }
+
+	private void adoptWake() {
+		for (int taken = 0; taken < 8; taken++) {
+			var popped = self._wakes.tryPop();
+			if (popped.kind != CONCURRENT_QUEUE_READY) { return; }
+			self._wake = popped.value().wake;
+		}
+	}
+
+	private void queue(AudioDeviceEvent event) {
+		if (!self._events.tryPush(event)) { self._overflowed.store(true, MemoryOrder.RELEASE); }
+	}
+
+	private void list() {
+		AudioDeviceInventoryResult listed = AudioDeviceInventoryResult.Failed(AUDIO_DEVICE_FAILED);
+		try { listed = self._source.inventory(); } catch (string error) { listed = AudioDeviceInventoryResult.Failed(AUDIO_DEVICE_FAILED, error); }
+		if (!listed.succeeded()) {
+			self._failures.fetchAdd(1, MemoryOrder.ACQ_REL);
+			self._nextListing = MonotonicClock.deadlineAfter(1000LL);
+			return;
+		}
+		/* A source with reports is still listed hourly, in case one was lost. */
+		self._nextListing = MonotonicClock.deadlineAfter(self._reported ? 3600000LL : 1000LL);
+		self._listings.fetchAdd(1, MemoryOrder.ACQ_REL);
+		AudioDeviceInventory next = listed.inventory();
+		AudioDeviceInventory previous = self._previous;
+		if (previous.generation() != 0ULL && next.generation() == previous.generation()) { return; }
+		self._previous = next;
+		while (!self._snapshots.tryPush(next)) { self._snapshots.tryPop(); }
+		if (previous.generation() != 0ULL) {
+			for (int index = 0; index < previous.length; index++) {
+				AudioDeviceDescriptor gone = previous.at(index);
+				if (next.find(gone.id()) == null) { self.queue(AudioDeviceEvent.removed(gone)); }
+			}
+			for (int index = 0; index < next.length; index++) {
+				AudioDeviceDescriptor arrived = next.at(index);
+				if (previous.find(arrived.id()) == null) { self.queue(AudioDeviceEvent.added(arrived)); }
+			}
+			if (AudioDeviceWatchLoop.defaultId(previous.defaultInput()) != AudioDeviceWatchLoop.defaultId(next.defaultInput()) || AudioDeviceWatchLoop.defaultId(previous.defaultOutput()) != AudioDeviceWatchLoop.defaultId(next.defaultOutput())) {
+				self.queue(AudioDeviceEvent.defaults(next.defaultInput(), next.defaultOutput()));
+			}
+		}
+		self.queue(AudioDeviceEvent.ready(next));
+		IAudioDeviceWatcherWake? wake = self._wake;
+		if (wake != null) { wake.wake(); }
+	}
+
+	class string defaultId(AudioDeviceDescriptor? device) { return device == null ? "" : device.id(); }
+}
+
+/// A live audio device inventory: a thread that lists the devices whenever
+/// the system reports a change, and a queue of what changed.
+///
+/// Everything here is for the owner's thread and returns at once; the
+/// watcher's own thread does the listing. `close` is the one call that waits,
+/// for the thread to finish the turn it is on.
+///
+/// @platform web partial A browser page has one thread, so `latest` and `poll`
+/// list on the caller's thread when `devicechange` has fired. The WebAudio
+/// provider's inventory is one fixed output, so it never changes.
+class AudioDeviceWatcher {
+	private AudioDeviceWatchLoop _loop;
+	private NativeWorker _worker;
+	private bool _threaded = false;
+	private bool _open = true;
+	private AudioDeviceInventory _latest;
+
+	private AudioDeviceWatcher(AudioDeviceWatchLoop loop) {
+		self._loop = loop;
+		self._worker = NativeWorker();
+		self._latest = AudioDeviceInventory.empty();
+	}
+
+	/// Starts a watcher over `source`; `AudioDevices.watch` passes a
+	/// provider's.
+	///
+	/// @returns the watcher; `AUDIO_DEVICE_INVALID_ARGUMENT` for a null source;
+	/// `AUDIO_DEVICE_FAILED` when the thread cannot start
+	class AudioDeviceWatcherOpenResult open(IAudioDeviceWatchSource source) {
+		if (source == null) { return AudioDeviceWatcherOpenResult.Failed(AUDIO_DEVICE_INVALID_ARGUMENT); }
+		var watcher = AudioDeviceWatcher(AudioDeviceWatchLoop(source));
+		var started = watcher._worker.start(watcher._loop);
+		if (started == NATIVE_WORKER_STARTED) {
+			watcher._threaded = true;
+			return AudioDeviceWatcherOpenResult.Opened(watcher);
+		}
+#if defined(__EMSCRIPTEN__)
+		watcher._loop.begin();
+		return AudioDeviceWatcherOpenResult.Opened(watcher);
+#else
+		return AudioDeviceWatcherOpenResult.Failed(AUDIO_DEVICE_FAILED, "the audio device watcher's thread could not start");
+#endif
+	}
+
+	/// Whether the watcher has not been closed.
+	///
+	/// @returns false after `close`
+	public bool isOpen() { return self._open; }
+
+	/// The newest snapshot the watcher's thread has published. Never waits.
+	///
+	/// @returns the snapshot; `AudioDeviceInventory.empty()`, generation 0, until
+	/// the first listing completes
+	public AudioDeviceInventory latest() {
+		self.turnInline();
+		self._latest = self._loop.takeSnapshot(self._latest);
+		return self._latest;
+	}
+
+	/// Hands every queued event to `listener` on the calling thread, oldest
+	/// first. Never waits.
+	///
+	/// When more than 1024 events were waiting, the newer ones were dropped;
+	/// the call then ends with
+	/// `onAudioInventoryReady` for the newest snapshot.
+	///
+	/// @returns how many listener calls it made; -1 for a null listener or a
+	/// closed watcher
+	public int poll(IAudioDeviceListener listener) {
+		if (listener == null || !self._open) { return -1; }
+		self.turnInline();
+		int calls = 0;
+		for (int taken = 0; taken < 1024; taken++) {
+			AudioDeviceEvent? event = self._loop.takeEvent();
+			if (event == null) { break; }
+			event.deliver(listener);
+			calls++;
+		}
+		if (self._loop.takeOverflow()) {
+			listener.onAudioInventoryReady(self.latest());
+			calls++;
+		}
+		return calls;
+	}
+
+	/// Asks the watcher's thread to call `wake` after it queues events, so a
+	/// loop that sleeps knows to `poll`. Never waits.
+	///
+	/// @param wake the wake, safe on any thread; null to stop waking
+	public void wakeWith(IAudioDeviceWatcherWake? wake) { self._loop.offerWake(wake); }
+
+	/// How many times the watcher has listed the devices successfully.
+	///
+	/// @returns a count that rises by one for each listing, changed or not
+	public int listings() { return self._loop.listings(); }
+
+	/// How many listings have failed. A failed listing keeps the last
+	/// snapshot and is retried a second later.
+	public int failures() { return self._loop.failures(); }
+
+	/// Stops the thread and drops the queued events.
+	///
+	/// Waits for the thread's current turn: at most 50 ms plus a listing
+	/// already under way.
+	///
+	/// @returns `AUDIO_DEVICE_OK`, also when already closed;
+	/// `AUDIO_DEVICE_INDETERMINATE` when the thread could not be joined
+	public AudioDeviceStatus close() {
+		if (!self._open) { return AUDIO_DEVICE_OK; }
+		self._loop.stop();
+		if (self._threaded) {
+			if (!self._worker.join()) { return AUDIO_DEVICE_INDETERMINATE; }
+		} else {
+			self._loop.finish();
+		}
+		self._open = false;
+		return AUDIO_DEVICE_OK;
+	}
+
+	private void turnInline() {
+		if (self._open && !self._threaded) { self._loop.step(0); }
+	}
+
+	public void __del__() { self.close(); }
+}
+
+/// The outcome of starting a watcher: the watcher, or a status and message.
+///
+/// @example
+///     import Library.Media.Audio.AudioDevice;
+///     import Library.Media.Audio.AudioDeviceWatcher;
+///
+///     var failed = AudioDeviceWatcherOpenResult.Failed(AUDIO_DEVICE_INVALID_ARGUMENT);
+///     if (failed.succeeded() || failed.status() != AUDIO_DEVICE_INVALID_ARGUMENT) { return 1; }
+class AudioDeviceWatcherOpenResult {
+	private AudioDeviceStatus _status;
+	private string _message;
+	private AudioDeviceWatcher? _watcher;
+
+	private AudioDeviceWatcherOpenResult(AudioDeviceStatus status, string message, AudioDeviceWatcher? watcher) {
+		self._status = status;
+		self._message = message;
+		self._watcher = watcher;
+	}
+
+	/// A successful result.
+	///
+	/// @returns a result holding `watcher`
+	class AudioDeviceWatcherOpenResult Opened(AudioDeviceWatcher watcher) { return AudioDeviceWatcherOpenResult(AUDIO_DEVICE_OK, "", watcher); }
+
+	/// A failed result.
+	///
+	/// @param message the text to report; "" uses `audioDeviceStatusMessage`
+	/// @returns a result with no watcher
+	/// @throws when a success status is supplied
+	class AudioDeviceWatcherOpenResult Failed(AudioDeviceStatus status, string message = "") {
+		if (status == AUDIO_DEVICE_OK) { throw "AudioDeviceWatcherOpenResult requires an error status"; }
+		return AudioDeviceWatcherOpenResult(status, message.isEmpty() ? audioDeviceStatusMessage(status) : message, null);
+	}
+
+	/// Whether the watcher started.
+	public bool succeeded() { return self._status == AUDIO_DEVICE_OK; }
+
+	/// The result's status.
+	public AudioDeviceStatus status() { return self._status; }
+
+	/// What went wrong, for a person; "" on success.
+	public string message() { return self._message; }
+
+	/// The started watcher.
+	///
+	/// @throws "audio device watcher open failed" when the result failed
+	public AudioDeviceWatcher watcher() {
+		AudioDeviceWatcher? opened = self._watcher;
+		if (opened == null) { throw "audio device watcher open failed"; }
+		return opened;
+	}
+}
+
+/// The entry point for watching a provider's devices.
+class AudioDevices {
+	/// Starts a watcher over `provider`'s devices. Returns at once: the first
+	/// listing happens on the watcher's thread.
+	///
+	/// The watcher keeps the provider alive. Close the watcher before the
+	/// provider; a listing after the provider closes fails and keeps the last
+	/// snapshot.
+	///
+	/// @returns the watcher; `AUDIO_DEVICE_INVALID_ARGUMENT` for a null or
+	/// closed provider; `AUDIO_DEVICE_FAILED` when the thread cannot start
+	class AudioDeviceWatcherOpenResult watch(IAudioDeviceProvider provider) {
+		if (provider == null || !provider.isOpen()) { return AudioDeviceWatcherOpenResult.Failed(AUDIO_DEVICE_INVALID_ARGUMENT); }
+		return AudioDeviceWatcher.open(provider.watchSource());
+	}
+}

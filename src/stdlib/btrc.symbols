@@ -1,4 +1,4 @@
-btrc-symbols 1 23d4bb3f-6016729-406
+btrc-symbols 1 c75cd1e5-6048815-407
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -170,6 +170,10 @@ AUDIO_BLOCK_POOL_OPENED	Media/Realtime/AudioBlockPool.btrc
 AUDIO_BLOCK_POOL_OUT_OF_MEMORY	Media/Realtime/AudioBlockPool.btrc
 AUDIO_BLOCK_POOL_SIZE_OVERFLOW	Media/Realtime/AudioBlockPool.btrc
 AUDIO_DEVICE_BUSY	Media/Audio/AudioDevice.btrc
+AUDIO_DEVICE_EVENT_ADDED	Media/Audio/AudioDeviceWatcher.btrc
+AUDIO_DEVICE_EVENT_DEFAULTS	Media/Audio/AudioDeviceWatcher.btrc
+AUDIO_DEVICE_EVENT_READY	Media/Audio/AudioDeviceWatcher.btrc
+AUDIO_DEVICE_EVENT_REMOVED	Media/Audio/AudioDeviceWatcher.btrc
 AUDIO_DEVICE_FAILED	Media/Audio/AudioDevice.btrc
 AUDIO_DEVICE_INDETERMINATE	Media/Audio/AudioDevice.btrc
 AUDIO_DEVICE_INVALID_ARGUMENT	Media/Audio/AudioDevice.btrc
@@ -275,10 +279,18 @@ AudioBlockPools	Media/Realtime/AudioBlockPool.btrc
 AudioBlockView	Media/Audio/RealtimeAudio.btrc
 AudioChannelSelection	Media/Audio/AudioDevice.btrc
 AudioDeviceDescriptor	Media/Audio/AudioDevice.btrc
+AudioDeviceEvent	Media/Audio/AudioDeviceWatcher.btrc
+AudioDeviceEventKind	Media/Audio/AudioDeviceWatcher.btrc
 AudioDeviceInventory	Media/Audio/AudioDevice.btrc
 AudioDeviceInventoryResult	Media/Audio/AudioDevice.btrc
 AudioDeviceProviderOpenResult	Media/Audio/AudioDevice.btrc
 AudioDeviceStatus	Media/Audio/AudioDevice.btrc
+AudioDeviceWakeSlot	Media/Audio/AudioDeviceWatcher.btrc
+AudioDeviceWatchLoop	Media/Audio/AudioDeviceWatcher.btrc
+AudioDeviceWatchSource	Media/Audio/AudioDevice.btrc
+AudioDeviceWatcher	Media/Audio/AudioDeviceWatcher.btrc
+AudioDeviceWatcherOpenResult	Media/Audio/AudioDeviceWatcher.btrc
+AudioDevices	Media/Audio/AudioDeviceWatcher.btrc
 AudioRing	Media/Realtime/AudioRing.btrc
 AudioRingStorage	Media/Realtime/AudioRing.btrc
 AudioRings	Media/Realtime/AudioRing.btrc
@@ -1268,8 +1280,12 @@ IApplicationHostAttachment	UI/Native/IApplication.btrc
 IApplicationPublicationHandler	UI/Native/IApplication.btrc
 IApplicationPublisher	UI/Native/IApplication.btrc
 IApplicationWork	UI/Native/IApplication.btrc
+IAudioDeviceChanges	Media/Audio/AudioDevice.btrc
+IAudioDeviceListener	Media/Audio/AudioDeviceWatcher.btrc
 IAudioDevicePlatform	Media/Audio/AudioDevice.btrc
 IAudioDeviceProvider	Media/Audio/AudioDevice.btrc
+IAudioDeviceWatchSource	Media/Audio/AudioDevice.btrc
+IAudioDeviceWatcherWake	Media/Audio/AudioDeviceWatcher.btrc
 IAudioSessionBackend	Media/Audio/AudioDevice.btrc
 IBackgroundCompletion	UI/Native/BackgroundDispatch.btrc
 IBackgroundDispatchAction	UI/Native/BackgroundDispatch.btrc
@@ -3104,6 +3120,7 @@ USERSPACE_UNSUPPORTED	System/FUSE/UserspaceRequest.btrc
 UTF8	Core/Text/Strings.btrc
 UndoHistory	Core/Commands/UndoHistory.btrc
 UnixShell	System/Process/ChildProcess.btrc
+UnreportedAudioDeviceChanges	Media/Audio/AudioDevice.btrc
 Updated	UI/Native/ZoomGridInteraction.btrc
 Userspace	System/FUSE/Userspace.btrc
 UserspaceAnswer	System/FUSE/UserspaceRequest.btrc

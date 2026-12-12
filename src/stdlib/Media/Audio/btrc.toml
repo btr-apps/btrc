@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_media_audio"
-exports = ["Audio", "AudioDevice", "RealtimeAudio", "RealtimeAudioRouter"]
+exports = ["Audio", "AudioDevice", "AudioDeviceWatcher", "RealtimeAudio", "RealtimeAudioRouter"]
 
 [dependencies]
 core = { path = "../../Core" }

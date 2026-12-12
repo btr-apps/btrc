@@ -94,6 +94,8 @@ class FakeAudioDeviceProvider implements IAudioDeviceProvider {
 		return AudioDeviceInventoryResult.Available(AudioDeviceInventory(self._generation, devices));
 	}
 
+	public IAudioDeviceWatchSource watchSource() { return AudioDeviceWatchSource.unsynchronized(self); }
+
 	public DuplexAudioSessionOpenResult openDuplex(DuplexAudioOpenRequest request, RealtimeAudioProgram program) {
 		if (!self._open || request == null || program == null) { return DuplexAudioSessionOpenResult.Failed(AUDIO_DEVICE_INVALID_ARGUMENT); }
 		if (request.inventoryGeneration() != self._generation) { return DuplexAudioSessionOpenResult.Failed(AUDIO_DEVICE_STALE_INVENTORY); }
