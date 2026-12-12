@@ -164,6 +164,45 @@ void menus() {
 	print("PASS: menu items follow command state and invoke commands through the history");
 }
 
+class ProjectSteps implements IHistoryAuthority {
+	public bool applied = true;
+	public bool stale = false;
+
+	public bool canUndo() {
+		if (self.stale) { throw "project unavailable"; }
+		return self.applied;
+	}
+
+	public bool canRedo() { return !self.applied; }
+
+	public bool undo() { self.applied = false; return true; }
+
+	public bool redo() { self.applied = true; return true; }
+
+	public bool dirty() { return self.applied; }
+
+	public long long position() { return self.applied ? 1LL : 0LL; }
+}
+
+void projectMenus() {
+	var project = ProjectSteps();
+	var commands = Commands(null, project);
+	var menus = CommandMenus(commands);
+	var before = menus.addUndoRedo(Menu());
+	Expect.isTrue(before.items.get(0).title == "Undo" && before.items.get(0).enabled && !before.items.get(1).enabled);
+	menus.choose(menus.id("history.undo"));
+	var after = menus.addUndoRedo(Menu());
+	Expect.isTrue(!after.items.get(0).enabled && after.items.get(1).enabled && after.items.get(1).title == "Redo");
+	var keys = CommandKeymap(commands);
+	if (Platform.isWindows()) { keys.key(primaryKey(APP_KEY_Y)); }
+	else { keys.key(primaryKey(APP_KEY_Z, true)); }
+	Expect.isTrue(project.applied && commands.revision == 2LL && commands.history.undoCount == 0);
+	project.stale = true;
+	var disabled = menus.addUndoRedo(Menu());
+	Expect.isTrue(!disabled.items.get(0).enabled && !disabled.items.get(1).enabled);
+	Expect.isTrue(commands.registry.state("history.undo").reason == "project unavailable");
+}
+
 void shortcuts() {
 	var canvas = Canvas();
 	var commands = make(canvas);
@@ -273,6 +312,7 @@ void driver() {
 
 int main() {
 	menus();
+	projectMenus();
 	shortcuts();
 	templates();
 	sliders();
