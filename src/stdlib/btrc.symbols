@@ -1,4 +1,4 @@
-btrc-symbols 1 23d4bb3f-6016729-406
+btrc-symbols 1 176040b9-6021573-406
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -216,6 +216,7 @@ AdaptiveLayoutAuditResult	UI/Declarative/AdaptiveLayout.btrc
 AdaptiveLayoutSnapshot	UI/Declarative/AdaptiveLayout.btrc
 AdaptiveLayoutViolation	UI/Declarative/AdaptiveLayout.btrc
 AdaptivePresentationMode	UI/Declarative/AdaptiveLayout.btrc
+AdaptivePresetTheme	UI/Declarative/AdaptivePresets.btrc
 AdaptiveRect	UI/Declarative/AdaptiveLayout.btrc
 AdaptiveString	UI/Declarative/AdaptiveLayout.btrc
 AdvisoryFileLock	System/FileSystem/FileSystemHandles.btrc
@@ -730,6 +731,7 @@ DaemonSpec	System/Daemon/Daemon.btrc
 DateTime	Core/Time/DateTime.btrc
 DecodedPhoto	Media/Image/ImageCodec.btrc
 DefaultTextFont	UI/Fonts/Linux/Fonts/DefaultTextFont.btrc
+DefaultTextFontChoice	UI/Fonts/Linux/Fonts/DefaultTextFont.btrc
 DeltaOutOfRange	Media/Realtime/RealtimeClock.btrc
 DescriptorFlags	System/FileSystem/IO.btrc
 DigestQuery	Core/Commands/Commands.btrc
@@ -2458,7 +2460,9 @@ SystemShapedRun	UI/Fonts/Linux/Fonts/SystemTextFont.btrc
 SystemSymbols	UI/Icons/SystemSymbols.btrc
 SystemTextABI	UI/Fonts/Linux/Fonts/SystemTextABI.btrc
 SystemTextFace	UI/Fonts/Linux/Fonts/SystemTextFont.btrc
+SystemTextFaces	UI/Fonts/Linux/Fonts/SystemTextABI.btrc
 SystemTextFont	UI/Fonts/Linux/Fonts/SystemTextFont.btrc
+SystemTextOpenFace	UI/Fonts/Linux/Fonts/SystemTextABI.btrc
 SystemTray	UI/Native/Tray/Tray.btrc
 TAPE_ADD	ML/Tape.btrc
 TAPE_ATTENTION	ML/Tape.btrc
