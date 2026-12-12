@@ -48,6 +48,29 @@ int btrcShmPlatformOpenDescriptor(int descriptor, BtrcShmMapping *mapping, int *
 int btrcShmPlatformRemove(const char *name, int *systemError);
 void btrcShmPlatformUnmap(BtrcShmMapping *mapping);
 
+/* A region without a name that another process maps once it holds the
+ * descriptor (Unix) or handle (Windows, as an int: a handle's value fits in
+ * 32 bits). The same as CreateAnonymous and OpenDescriptor on Unix; Windows
+ * makes an unnamed section, with no wait events. OpenShared works on a
+ * duplicate and leaves `handle` with the caller. */
+int btrcShmPlatformCreateShared(size_t bytes, BtrcShmMapping *mapping, int *systemError);
+int btrcShmPlatformOpenShared(int handle, BtrcShmMapping *mapping, int *systemError);
+
+/* A doorbell: something a consumer sleeps on, in its own wait or in a run
+ * loop, and a producer in any process rings (RecordRing.h's
+ * btrcRecordRingRingDoorbell). Linux and Android: an eventfd, whose
+ * consumer end is also its producer end. macOS and iOS: a pipe, read end
+ * and write end. Windows: an auto-reset event. Each returns a
+ * BTRC_SHM_RING_ERROR_* value. */
+int btrcShmPlatformDoorbellOpen(int *consumerEnd, int *producerEnd, int *systemError);
+/* A duplicate of a producer end this process was given, or -1. */
+int btrcShmPlatformDoorbellAdopt(int producerEnd, int *systemError);
+void btrcShmPlatformDoorbellClose(int end);
+/* 1 when rung, 0 after `milliseconds` (negative waits without limit). */
+int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds);
+/* Takes back the rings that woke it, so the next wait sleeps. */
+void btrcShmPlatformDoorbellDrain(int consumerEnd);
+
 int btrcShmPlatformCapabilities(void);
 uint32_t btrcShmPlatformProcessId(void);
 /* 0 when no such process runs (a zombie does not run), 1 when it runs and

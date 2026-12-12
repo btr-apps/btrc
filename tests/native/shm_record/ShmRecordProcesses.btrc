@@ -1,0 +1,248 @@
+import Library.Core.Bytes;
+import Library.Core.Time.Timer;
+import Library.System.IPC;
+import Library.Testing.Expect;
+
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/* A child inherits the consumer's region and doorbell across fork, opens its
+ * own producer end on them, and leaves with _exit so that nothing it
+ * inherited is released twice. */
+class Peers {
+	class void putInt(Bytes bytes, int offset, int value) {
+		bytes.set(offset, value & 255);
+		bytes.set(offset + 1, (value >> 8) & 255);
+		bytes.set(offset + 2, (value >> 16) & 255);
+		bytes.set(offset + 3, (value >> 24) & 255);
+	}
+
+	class int getInt(Bytes bytes, int offset) { return bytes.get(offset) | (bytes.get(offset + 1) << 8) | (bytes.get(offset + 2) << 16) | (bytes.get(offset + 3) << 24); }
+
+	/* A 16-byte input event: producer, sequence, and two words that depend on them. */
+	class void event(Bytes record, int producer, int sequence) {
+		Peers.putInt(record, 0, producer);
+		Peers.putInt(record, 4, sequence);
+		Peers.putInt(record, 8, sequence * 7 + producer);
+		Peers.putInt(record, 12, sequence ^ 0x5a5a5a);
+	}
+
+	class void report(string error) { fprintf(stderr, "child %d: %s\n", (int)getpid(), error); }
+
+	class void expectExit(int child, int code) {
+		int status = 0;
+		Expect.intEq((long long)waitpid(child, &status, 0), (long long)child, "waitpid");
+		Expect.intEq((long long)status, (long long)(code << 8), "child exit status");
+	}
+
+	/* Writes `count` events, spinning on a full ring. */
+	class int produce(int region, int doorbell, int producer, int count) {
+		int code = 1;
+		try {
+			ShmRecordRing ring = ShmRecordRing.openProducer(region, doorbell);
+			Bytes record = Bytes();
+			record.resize(16);
+			for (int sequence = 0; sequence < count; sequence++) {
+				Peers.event(record, producer, sequence);
+				while (!ring.tryWrite(record)) { sched_yield(); }
+			}
+			ring.close();
+			code = 0;
+		} catch (string error) { Peers.report(error); }
+		return code;
+	}
+}
+
+class Scenarios {
+	/* Messages of changing length read into one buffer, which grows once. */
+	class void ringReadsIntoOneBuffer() {
+		var producer = ShmRingBuffer.createAnonymous(1 << 18, SHM_RING_SINGLE_PRODUCER, SHM_RING_PRODUCER);
+		var consumer = ShmRingBuffer.openDescriptor(producer.descriptor(), SHM_RING_CONSUMER);
+		Bytes into = Bytes();
+		Expect.isTrue(!consumer.tryReadInto(into), "empty");
+		for (int round = 0; round < 300; round++) {
+			int length = (round * 997) % 20000;
+			Bytes message = Bytes();
+			message.resize(length);
+			message.fill(round & 255);
+			Expect.isTrue(producer.tryWrite(message), "write");
+			if (round % 2 == 0) {
+				Expect.isTrue(consumer.tryReadInto(into), "tryReadInto");
+			} else {
+				Expect.intEq((long long)consumer.readInto(into, 1000), (long long)SHM_RING_OK, "readInto");
+			}
+			Expect.isTrue(into.equals(message), f"message {round}");
+		}
+		int capacity = into.capacity;
+		Bytes big = Bytes();
+		big.resize(capacity + 100);
+		Expect.isTrue(producer.tryWrite(big), "a message longer than the buffer");
+		Expect.isTrue(consumer.tryReadInto(into) && into.length == capacity + 100, "the buffer grew for it");
+		producer.close();
+		Expect.intEq((long long)consumer.readInto(into, 1000), (long long)SHM_RING_PEER_CLOSED, "closed");
+		Expect.intEq((long long)into.length, (long long)(capacity + 100), "a read without a message leaves the buffer");
+		print("PASS: ShmRingBuffer reads 300 messages of 0 to 20000 bytes into one buffer");
+	}
+
+	/* One producer process, 200000 records, the consumer waiting on its doorbell. */
+	class void singleProducerProcess() {
+		var ring = ShmRecordRing.create(16, 1024, SHM_RING_SINGLE_PRODUCER);
+		int child = fork();
+		if (child == 0) { _exit(Peers.produce(ring.region(), ring.producerDoorbell(), 3, 200000)); }
+		Bytes record = Bytes();
+		int waits = 0;
+		for (int sequence = 0; sequence < 200000; sequence++) {
+			if (!ring.tryReadInto(record)) {
+				waits++;
+				Expect.intEq((long long)ring.readInto(record, 10000), (long long)SHM_RING_OK, "readInto");
+			}
+			Expect.isTrue(Peers.getInt(record, 0) == 3 && Peers.getInt(record, 4) == sequence && Peers.getInt(record, 8) == sequence * 7 + 3 && Peers.getInt(record, 12) == (sequence ^ 0x5a5a5a), f"record {sequence}");
+		}
+		Expect.intEq((long long)ring.readInto(record, 10000), (long long)SHM_RING_PEER_CLOSED, "the producer closed");
+		Peers.expectExit(child, 0);
+		Expect.isTrue(waits > 0, "the consumer waited at least once");
+		print("PASS: 200000 records from one producer process in order, consumer woken by its doorbell");
+	}
+
+	/* Four producer processes on one ring; each one's records keep their order. */
+	class void multipleProducerProcesses() {
+		var ring = ShmRecordRing.create(16, 256, SHM_RING_MULTI_PRODUCER);
+		int children[4];
+		for (int producer = 0; producer < 4; producer++) {
+			children[producer] = fork();
+			if (children[producer] == 0) { _exit(Peers.produce(ring.region(), ring.producerDoorbell(), producer, 50000)); }
+		}
+		int next[4] = {0, 0, 0, 0};
+		Bytes record = Bytes();
+		for (int received = 0; received < 200000; received++) {
+			Expect.intEq((long long)ring.readInto(record, 10000), (long long)SHM_RING_OK, "readInto");
+			int producer = Peers.getInt(record, 0);
+			Expect.isTrue(producer >= 0 && producer < 4, "producer");
+			int sequence = Peers.getInt(record, 4);
+			Expect.isTrue(sequence == next[producer] && Peers.getInt(record, 8) == sequence * 7 + producer, f"record {sequence} of producer {producer}");
+			next[producer]++;
+		}
+		for (int producer = 0; producer < 4; producer++) { Peers.expectExit(children[producer], 0); }
+		Expect.intEq((long long)ring.readInto(record, 1000), (long long)SHM_RING_PEER_CLOSED, "every producer closed");
+		print("PASS: 200000 records from 4 producer processes, each in order");
+	}
+
+	/* A killed producer is reported gone; the consumer sleeps in a run loop on
+	 * its doorbell and wakes for a record. */
+	class void deathAndRunLoop() {
+		var ring = ShmRecordRing.create(8, 64, SHM_RING_SINGLE_PRODUCER);
+		int ready[2];
+		Expect.intEq((long long)pipe(ready), 0LL, "pipe");
+		int child = fork();
+		if (child == 0) {
+			ShmRecordRing producer = ShmRecordRing.openProducer(ring.region(), ring.producerDoorbell());
+			char go = 0;
+			if ((long long)read(ready[0], &go, (size_t)1) != 1LL) { _exit(1); }
+			producer.tryWrite(Bytes.fromString("wake"));
+			if ((long long)read(ready[0], &go, (size_t)1) != 1LL) { _exit(1); }
+			kill(getpid(), SIGKILL);
+			_exit(1);
+		}
+		var deadline = MonotonicClock.deadlineAfter(10000LL);
+		while (ring.peerState() != SHM_PEER_ALIVE && MonotonicClock.before(deadline)) { Timer.sleepMillis(1); }
+		Bytes record = Bytes();
+		Expect.isTrue(!ring.tryReadInto(record) && ring.prepareWait(), "empty, parked");
+		struct pollfd entry;
+		entry.fd = ring.consumerDoorbell();
+		entry.events = POLLIN;
+		entry.revents = 0;
+		Expect.intEq((long long)poll(&entry, (nfds_t)1, 50), 0LL, "the doorbell is quiet while nothing is written");
+		char go = 1;
+		long long started = MonotonicClock.milliseconds();
+		Expect.intEq((long long)write(ready[1], &go, (size_t)1), 1LL, "release the producer");
+		Expect.intEq((long long)poll(&entry, (nfds_t)1, 10000), 1LL, "the doorbell rang");
+		Expect.isTrue(MonotonicClock.milliseconds() - started < 1000LL, "promptly");
+		ring.acknowledgeWake();
+		Expect.isTrue(ring.tryReadInto(record) && record.slice(0, 4).toString() == "wake", "the record");
+		Expect.intEq((long long)write(ready[1], &go, (size_t)1), 1LL, "let the producer die");
+		int status = 0;
+		waitpid(child, &status, 0);
+		Expect.intEq((long long)ring.readInto(record, 10000), (long long)SHM_RING_PEER_GONE, "the producer is gone");
+		close(ready[0]);
+		close(ready[1]);
+		print("PASS: a run loop sleeps on the doorbell until a record comes; a killed producer is reported gone");
+	}
+
+	/* A writer process publishes 20000 versions; every copy the reader takes
+	 * is whole and the versions only go up. */
+	class void snapshotAcrossProcesses() {
+		var cell = ShmSnapshot.create(256);
+		int child = fork();
+		if (child == 0) {
+			int code = 1;
+			try {
+				ShmSnapshot writer = ShmSnapshot.openShared(cell.region());
+				Bytes record = Bytes();
+				record.resize(256);
+				for (int version = 1; version <= 20000; version++) {
+					for (int offset = 0; offset < 256; offset += 4) { Peers.putInt(record, offset, version); }
+					if (writer.publish(record) != (long long)version) { throw "version"; }
+				}
+				code = 0;
+			} catch (string error) { Peers.report(error); }
+			_exit(code);
+		}
+		Bytes copy = Bytes();
+		long long last = 0;
+		int reads = 0;
+		while (last < 20000LL) {
+			long long version = cell.readInto(copy);
+			if (version == -1LL) { continue; } /* the writer publishes without pause */
+			Expect.isTrue(version >= last, "versions only go up");
+			int first = Peers.getInt(copy, 0);
+			Expect.intEq((long long)first, version, "the record is the version's");
+			for (int offset = 4; offset < 256; offset += 4) {
+				if (Peers.getInt(copy, offset) != first) { Expect.isTrue(false, f"a torn copy at version {version}"); }
+			}
+			last = version;
+			reads++;
+		}
+		Peers.expectExit(child, 0);
+		Expect.isTrue(reads > 1, "reads");
+		print("PASS: 20000 snapshots published by another process, every copy whole");
+	}
+
+	/* What the records refuse. */
+	class void refusals() {
+		bool refused = false;
+		try { ShmRecordRing.create(16, 100, SHM_RING_SINGLE_PRODUCER); } catch (string error) { refused = error.contains("power of two"); }
+		Expect.isTrue(refused, "a capacity that is not a power of two");
+		var ring = ShmRecordRing.create(4, 2, SHM_RING_SINGLE_PRODUCER, false);
+		var producer = ShmRecordRing.openProducer(ring.region());
+		refused = false;
+		try { producer.tryWrite(Bytes.fromString("12345")); } catch (string error) { refused = error.contains("exceeds the ring's 4"); }
+		Expect.isTrue(refused, "a record too long");
+		refused = false;
+		try { ShmRecordRing.openProducer(ring.region()); } catch (string error) { refused = error.contains("another running process holds that role"); }
+		Expect.isTrue(refused, "a second single producer");
+		Expect.isTrue(producer.tryWrite(Bytes.fromString("a")) && producer.tryWrite(Bytes.fromString("b")) && !producer.tryWrite(Bytes.fromString("c")), "two records fill it");
+		Bytes record = Bytes();
+		Expect.isTrue(ring.tryReadInto(record) && record.get(0) == 97 && record.get(1) == 0, "padded with zeros");
+		refused = false;
+		Expect.isTrue(ring.tryReadInto(record) && !ring.tryReadInto(record), "drained");
+		try { ring.readInto(record, 10); } catch (string error) { refused = error.contains("no doorbell"); }
+		Expect.isTrue(refused, "a ring without a doorbell cannot wait");
+		refused = false;
+		try { ShmSnapshot.create(16).publish(Bytes.fromString("seventeen bytes!!")); } catch (string error) { refused = error.contains("exceeds the cell's 16"); }
+		Expect.isTrue(refused, "a snapshot too long");
+		print("PASS: refusals");
+	}
+}
+
+int main() {
+	Scenarios.refusals();
+	Scenarios.ringReadsIntoOneBuffer();
+	Scenarios.singleProducerProcess();
+	Scenarios.multipleProducerProcesses();
+	Scenarios.deathAndRunLoop();
+	Scenarios.snapshotAcrossProcesses();
+	return 0;
+}

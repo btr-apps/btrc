@@ -1,0 +1,119 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.System.IPC;
+
+#include <sched.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/* The shared-memory data planes between two processes. `iterations` scales
+ * every case, so that the runner can difference two runs for the
+ * allocations of the steady state.
+ *
+ * IPC_BENCH|record_stream|<records>|<record bytes>|<records per s>
+ * IPC_BENCH|record_wake|<wakes>|<p50 ns>|<p99 ns>   a record to a consumer parked on its doorbell
+ * IPC_BENCH|ring_read_into|<messages>|<bytes>|<messages per s>
+ * IPC_BENCH|snapshot|<reads>|<record bytes>|<ns per read>|<ns per publish> */
+
+bool earlier(long long a, long long b) { return a < b; }
+
+long long percentile(Vector<long long> sorted, double q) { return sorted.get((int)((double)(sorted.length - 1) * q + 0.5)); }
+
+void recordStream(int records) {
+	var ring = ShmRecordRing.create(16, 4096, SHM_RING_SINGLE_PRODUCER);
+	int child = fork();
+	if (child == 0) {
+		ShmRecordRing producer = ShmRecordRing.openProducer(ring.region(), ring.producerDoorbell());
+		Bytes record = Bytes();
+		record.resize(16);
+		for (int sequence = 0; sequence < records; sequence++) {
+			record.set(0, sequence & 255);
+			while (!producer.tryWrite(record)) { sched_yield(); }
+		}
+		producer.close();
+		_exit(0);
+	}
+	Bytes record = Bytes();
+	long long started = MonotonicClock.nanoseconds();
+	for (int received = 0; received < records; received++) {
+		if (!ring.tryReadInto(record) && ring.readInto(record, -1) != SHM_RING_OK) { _exit(1); }
+	}
+	double seconds = (double)(MonotonicClock.nanoseconds() - started) / 1000000000.0;
+	int status = 0;
+	waitpid(child, &status, 0);
+	print(f"IPC_BENCH|record_stream|{records}|16|{(long long)((double)records / seconds)}");
+}
+
+/* The producer writes one record, the consumer (asleep on its doorbell)
+ * answers on a second ring; half the round trip is one wake. */
+void recordWake(int wakes) {
+	var forth = ShmRecordRing.create(8, 64, SHM_RING_SINGLE_PRODUCER);
+	var back = ShmRecordRing.create(8, 64, SHM_RING_SINGLE_PRODUCER);
+	int child = fork();
+	if (child == 0) {
+		ShmRecordRing answer = ShmRecordRing.openProducer(back.region(), back.producerDoorbell());
+		Bytes record = Bytes();
+		for (int round = 0; round < wakes; round++) {
+			if (forth.readInto(record, -1) != SHM_RING_OK) { _exit(1); }
+			answer.tryWrite(record);
+		}
+		answer.close();
+		_exit(0);
+	}
+	ShmRecordRing ask = ShmRecordRing.openProducer(forth.region(), forth.producerDoorbell());
+	Bytes record = Bytes();
+	record.resize(8);
+	Vector<long long> times = [];
+	times.reserve(wakes);
+	for (int round = 0; round < wakes; round++) {
+		Timer.sleep(0.0002);
+		long long started = MonotonicClock.nanoseconds();
+		ask.tryWrite(record);
+		if (back.readInto(record, -1) != SHM_RING_OK) { _exit(1); }
+		times.push((MonotonicClock.nanoseconds() - started) / 2LL);
+	}
+	int status = 0;
+	waitpid(child, &status, 0);
+	times.sortBy(earlier);
+	print(f"IPC_BENCH|record_wake|{wakes}|{percentile(times, 0.5)}|{percentile(times, 0.99)}");
+}
+
+void ringReadInto(int messages) {
+	var producer = ShmRingBuffer.createAnonymous(1 << 20, SHM_RING_SINGLE_PRODUCER, SHM_RING_PRODUCER);
+	var consumer = ShmRingBuffer.openDescriptor(producer.descriptor(), SHM_RING_CONSUMER);
+	Bytes message = Bytes();
+	message.resize(256);
+	Bytes into = Bytes();
+	long long started = MonotonicClock.nanoseconds();
+	for (int sent = 0; sent < messages; sent++) {
+		producer.tryWrite(message);
+		consumer.tryReadInto(into);
+	}
+	double seconds = (double)(MonotonicClock.nanoseconds() - started) / 1000000000.0;
+	print(f"IPC_BENCH|ring_read_into|{messages}|256|{(long long)((double)messages / seconds)}");
+}
+
+void snapshot(int reads) {
+	var writer = ShmSnapshot.create(64);
+	var reader = ShmSnapshot.openShared(writer.region());
+	Bytes record = Bytes();
+	record.resize(64);
+	long long started = MonotonicClock.nanoseconds();
+	for (int round = 0; round < reads; round++) { writer.publish(record); }
+	long long published = MonotonicClock.nanoseconds() - started;
+	Bytes copy = Bytes();
+	started = MonotonicClock.nanoseconds();
+	for (int round = 0; round < reads; round++) { reader.readInto(copy); }
+	long long read = MonotonicClock.nanoseconds() - started;
+	print(f"IPC_BENCH|snapshot|{reads}|64|{read / (long long)reads}|{published / (long long)reads}");
+}
+
+int main(Vector<string> args) {
+	int iterations = args.length > 0 ? Strings.toInt(args.get(0)) : 20000;
+	recordStream(iterations * 50);
+	recordWake(iterations / 10);
+	ringReadInto(iterations * 10);
+	snapshot(iterations * 10);
+	return 0;
+}

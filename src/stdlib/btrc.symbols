@@ -1,4 +1,4 @@
-btrc-symbols 1 174e88b6-6048338-407
+btrc-symbols 1 2fddd9b4-6075401-409
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -2412,6 +2412,7 @@ Set	Core/Collections/Set.btrc
 SharedFrameEndpoint	UI/Native/ISharedFrameView.btrc
 SharedFrameView	UI/Native/SharedFrameView.btrc
 ShellWords	System/Process/ShellWords.btrc
+ShmRecordRing	System/IPC/ShmRecordRing.btrc
 ShmRingBuffer	System/IPC/ShmRingBuffer.btrc
 ShmRingCapabilities	System/IPC/ShmRingBuffer.btrc
 ShmRingMessage	System/IPC/ShmRingBuffer.btrc
@@ -2419,6 +2420,7 @@ ShmRingMode	System/IPC/ShmRingBuffer.btrc
 ShmRingPeerState	System/IPC/ShmRingBuffer.btrc
 ShmRingRole	System/IPC/ShmRingBuffer.btrc
 ShmRingStatus	System/IPC/ShmRingBuffer.btrc
+ShmSnapshot	System/IPC/ShmSnapshot.btrc
 SignalBuffer	Media/DSP/Signal.btrc
 SignalGPUBufferSlot	Media/DSP/GPUDSP.btrc
 SignalGraph	Media/DSP/SignalGraph.btrc

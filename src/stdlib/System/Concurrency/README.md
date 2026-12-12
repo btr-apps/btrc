@@ -210,3 +210,14 @@ Only owner-thread `poll()` or `awaitCompletion()` transfers a
 work ownership. No managed result is handed to a worker-side UI callback.
 The paired, sanitized regression is
 `test_background_jobs_runtime.py::test_completion_ready_subscription`.
+
+## Publishing state between threads
+
+`import Library.System.Concurrency;` also brings in `BankSwitch` and its raw
+boundary `BankSwitches` from `Library.Media.Realtime`. A control thread
+fills the bank no reader can see and publishes it with one atomic store;
+readers enter and leave the published bank with a few atomic operations and
+never wait, lock or allocate. It stays in `Media.Realtime`, which this
+package already depends on, and is reachable from here as the general
+cross-thread publish. Between processes, or for a record that readers copy
+rather than read in place, use `Library.System.IPC.ShmSnapshot`.

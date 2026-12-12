@@ -1,0 +1,186 @@
+//! One record of plain data published to any number of readers, in threads
+//! or in processes that map the same memory.
+//!
+//! The writer replaces the whole record with `publish`; a reader copies the
+//! latest one with `readInto` whenever it likes, for instance once per
+//! frame, and `version()` tells it in one atomic load whether anything
+//! changed. Neither side waits for the other: a reader whose copy overlapped
+//! a publish copies again. It is a seqlock, and suits small state that many
+//! read and one writes, such as a pointer map, a display size or a status
+//! word; for a stream of events use `ShmRecordRing`.
+//!
+//! Costs: a publish is two atomic stores and a copy; a read is two loads and
+//! a copy, repeated only when a publish overlapped it. Nothing allocates,
+//! locks or calls the system. C without the btrc runtime includes
+//! `SnapshotCell.h` from this package and reads or publishes the same cell.
+//!
+//! One writer publishes at a time; two writers must take turns by other
+//! means. Within one process, `Library.Media.Realtime.BankSwitch` (also
+//! reachable as `import Library.System.Concurrency;`) publishes larger state
+//! in place, without copying it.
+
+import Library.Core.Bytes;
+
+/// A shared record that one writer publishes and any number of readers copy.
+///
+/// The memory is released when the last process that has the cell open
+/// closes it (and, for a named cell on macOS, iOS and Linux, once its name is
+/// removed with `ShmRingBuffer.remove`).
+///
+/// @example
+///     import Library.Core.Bytes;
+///     import Library.System.IPC;
+///
+///     ShmSnapshot writer = ShmSnapshot.create(32);
+///     ShmSnapshot reader = ShmSnapshot.openShared(writer.region());
+///     bool ok = reader.version() == 0;
+///     writer.publish(Bytes.fromString("1920x1080"));
+///     Bytes copy = Bytes();
+///     ok = ok && reader.readInto(copy) == 1 && copy.length == 32 && copy.slice(0, 9).toString() == "1920x1080";
+///     ok = ok && reader.version() == 1;
+///     if (!ok) { return 1; }
+class ShmSnapshot {
+	private BtrcShmSnapshotRef? _snapshot;
+
+	private ShmSnapshot(BtrcShmSnapshotRef snapshot) { self._snapshot = snapshot; }
+
+	private class string failure(string action) {
+		int error = btrcShmSnapshotLastError();
+		if (error == 1) { return f"{action}: the name must be 1 to 30 letters, digits, '.', '_' or '-'"; }
+		if (error == 2) { return f"{action}: a record is 1 to 1048576 bytes"; }
+		if (error == 3) { return f"{action}: a region of that name exists"; }
+		if (error == 4) { return f"{action}: no such snapshot"; }
+		if (error == 5) { return f"{action}: not available on this system"; }
+		if (error == 6) { return f"{action}: system error {btrcShmSnapshotSystemError()}"; }
+		if (error == 7) { return f"{action}: the region does not hold a snapshot this version reads"; }
+		return f"{action}: out of memory";
+	}
+
+	/// Creates a cell without a name, with nothing published: version 0 and a
+	/// record of zeros. Other processes open it with `openShared` once
+	/// `region()` has reached them.
+	///
+	/// @param recordBytes the record's size, from 1 to 1048576 bytes
+	/// @returns the cell
+	/// @throws "ShmSnapshot.create: <reason>" when the size is out of range,
+	/// the system has no such regions (the web), or the system refused
+	class ShmSnapshot create(int recordBytes) {
+		var snapshot = btrcShmSnapshotCreate(recordBytes);
+		if (snapshot == null) { throw ShmSnapshot.failure("ShmSnapshot.create"); }
+		return ShmSnapshot(snapshot);
+	}
+
+	/// Creates a named cell, with nothing published.
+	///
+	/// @param name 1 to 30 letters, digits, '.', '_' or '-'
+	/// @param recordBytes the record's size, from 1 to 1048576 bytes
+	/// @returns the cell
+	/// @throws "ShmSnapshot.createNamed <name>: <reason>" when the name or the
+	/// size is not valid, a region of that name exists, the system has no
+	/// named regions (Android), or the system refused
+	class ShmSnapshot createNamed(string name, int recordBytes) {
+		var snapshot = btrcShmSnapshotCreateNamed(name, recordBytes);
+		if (snapshot == null) { throw ShmSnapshot.failure(f"ShmSnapshot.createNamed {name}"); }
+		return ShmSnapshot(snapshot);
+	}
+
+	/// Opens a named cell another process created.
+	///
+	/// @param name the name it was created under
+	/// @returns the cell; null when none of that name exists yet
+	/// @throws "ShmSnapshot.openNamed <name>: <reason>" when the name is not
+	/// valid, the region is not a snapshot, or the system refused
+	class ShmSnapshot? openNamed(string name) {
+		var snapshot = btrcShmSnapshotOpenNamed(name);
+		if (snapshot == null) {
+			if (btrcShmSnapshotLastError() == 4) { return null; }
+			throw ShmSnapshot.failure(f"ShmSnapshot.openNamed {name}");
+		}
+		return ShmSnapshot(snapshot);
+	}
+
+	/// Opens the cell behind a region handle, which stays the caller's.
+	///
+	/// @param region another end's `region()`, as this process received it
+	/// @returns the cell
+	/// @throws "ShmSnapshot.openShared: <reason>" when the region is not a
+	/// snapshot or the system refused
+	class ShmSnapshot openShared(int region) {
+		var snapshot = btrcShmSnapshotOpenShared(region);
+		if (snapshot == null) { throw ShmSnapshot.failure("ShmSnapshot.openShared"); }
+		return ShmSnapshot(snapshot);
+	}
+
+	private void requireOpen() {
+		if (self._snapshot == null) { throw "ShmSnapshot is closed"; }
+	}
+
+	/// Whether the cell is open here.
+	///
+	/// @returns false after `close`
+	public bool isOpen() { return self._snapshot != null; }
+
+	/// The record's size.
+	///
+	/// @returns the size in bytes
+	/// @throws "ShmSnapshot is closed" after `close`
+	public int recordBytes() {
+		self.requireOpen();
+		return btrcShmSnapshotRecordBytes(self._snapshot);
+	}
+
+	/// The handle of the cell's memory, for readers in other processes: a
+	/// file descriptor on Unix, a section handle on Windows.
+	///
+	/// @returns the handle; -1 for a named cell on Windows and on the web
+	/// @throws "ShmSnapshot is closed" after `close`
+	public int region() {
+		self.requireOpen();
+		return btrcShmSnapshotRegion(self._snapshot);
+	}
+
+	/// Replaces the record, from the one writer.
+	///
+	/// @param record the new record; shorter than `recordBytes()` is padded
+	/// with zeros
+	/// @returns the new version
+	/// @throws "ShmSnapshot.publish: a record of <n> bytes exceeds the cell's
+	/// <size>" for a longer record
+	/// @throws "ShmSnapshot is closed" after `close`
+	public long long publish(Bytes record) {
+		self.requireOpen();
+		int size = btrcShmSnapshotRecordBytes(self._snapshot);
+		if (record.length > size) { throw f"ShmSnapshot.publish: a record of {record.length} bytes exceeds the cell's {size}"; }
+		return btrcShmSnapshotPublish(self._snapshot, record.rawPointer(), record.length);
+	}
+
+	/// How many times a record has been published: one atomic load, so a
+	/// reader can skip the copy when nothing changed.
+	///
+	/// @returns the version; 0 before the first publish
+	/// @throws "ShmSnapshot is closed" after `close`
+	public long long version() {
+		self.requireOpen();
+		return btrcShmSnapshotVersion(self._snapshot);
+	}
+
+	/// Copies the latest record. `into` is resized to `recordBytes()` the
+	/// first time and its storage reused after that.
+	///
+	/// @param into the buffer to fill
+	/// @returns the version copied; -1 when a publish overlapped every one of
+	/// 1024 attempts, as when the writer stopped in the middle of one, and
+	/// `into` then holds nothing usable
+	/// @throws "ShmSnapshot is closed" after `close`
+	public long long readInto(Bytes into) {
+		self.requireOpen();
+		int size = btrcShmSnapshotRecordBytes(self._snapshot);
+		if (into.length != size) { into.resize(size); }
+		return btrcShmSnapshotRead(self._snapshot, into.rawPointer());
+	}
+
+	/// Unmaps the cell here; calling it again does nothing.
+	public void close() { self._snapshot = null; }
+
+	public void __del__() { self.close(); }
+}

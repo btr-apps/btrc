@@ -35,8 +35,11 @@
 #include <sys/sysctl.h>
 #elif defined(__linux__)
 #include <linux/futex.h>
+#include <sys/eventfd.h>
 #include <sys/syscall.h>
 #endif
+
+#include <poll.h>
 
 #if defined(__ANDROID__)
 #include <android/sharedmem.h>
@@ -243,6 +246,10 @@ int btrcShmPlatformOpenDescriptor(int descriptor, BtrcShmMapping *mapping, int *
 	return mapDescriptor(own, bytes, mapping, systemError);
 }
 
+int btrcShmPlatformCreateShared(size_t bytes, BtrcShmMapping *mapping, int *systemError) { return btrcShmPlatformCreateAnonymous(bytes, mapping, systemError); }
+
+int btrcShmPlatformOpenShared(int handle, BtrcShmMapping *mapping, int *systemError) { return btrcShmPlatformOpenDescriptor(handle, mapping, systemError); }
+
 void btrcShmPlatformUnmap(BtrcShmMapping *mapping) {
 	if (mapping->base != NULL) { munmap(mapping->base, mapping->bytes); }
 	if (mapping->descriptor >= 0) { close(mapping->descriptor); }
@@ -373,4 +380,72 @@ void btrcShmPlatformWake(BtrcShmMapping *mapping, int which, _Atomic uint32_t *w
 #else
 	syscall(SYS_futex, (void *)word, FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
 #endif
+}
+
+/* ---- doorbells ---- */
+
+static int nonblockingCloseOnExec(int descriptor) {
+	int flags = fcntl(descriptor, F_GETFL);
+	return flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 && fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0;
+}
+
+int btrcShmPlatformDoorbellOpen(int *consumerEnd, int *producerEnd, int *systemError) {
+#if defined(__linux__)
+	int bell = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+	int other = bell < 0 ? -1 : fcntl(bell, F_DUPFD_CLOEXEC, 0);
+	if (bell < 0 || other < 0) {
+		*systemError = errno;
+		if (bell >= 0) { close(bell); }
+		return BTRC_SHM_RING_ERROR_SYSTEM;
+	}
+	*consumerEnd = bell;
+	*producerEnd = other;
+	return BTRC_SHM_RING_ERROR_NONE;
+#else
+	int ends[2];
+	if (pipe(ends) != 0) {
+		*systemError = errno;
+		return BTRC_SHM_RING_ERROR_SYSTEM;
+	}
+	if (!nonblockingCloseOnExec(ends[0]) || !nonblockingCloseOnExec(ends[1])) {
+		*systemError = errno;
+		close(ends[0]);
+		close(ends[1]);
+		return BTRC_SHM_RING_ERROR_SYSTEM;
+	}
+	*consumerEnd = ends[0];
+	*producerEnd = ends[1];
+	return BTRC_SHM_RING_ERROR_NONE;
+#endif
+}
+
+int btrcShmPlatformDoorbellAdopt(int producerEnd, int *systemError) {
+	int own = fcntl(producerEnd, F_DUPFD_CLOEXEC, 0);
+	if (own < 0) {
+		*systemError = errno;
+		return -1;
+	}
+	/* O_NONBLOCK belongs to the open file, which the giver already set; set
+	 * it again for a descriptor that came from elsewhere. */
+	if (!nonblockingCloseOnExec(own)) {
+		*systemError = errno;
+		close(own);
+		return -1;
+	}
+	return own;
+}
+
+void btrcShmPlatformDoorbellClose(int end) {
+	if (end >= 0) { close(end); }
+}
+
+int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds) {
+	struct pollfd entry = {consumerEnd, POLLIN, 0};
+	int ready = poll(&entry, 1, milliseconds < 0 ? -1 : milliseconds);
+	return ready > 0 ? 1 : 0;
+}
+
+void btrcShmPlatformDoorbellDrain(int consumerEnd) {
+	uint64_t taken[8];
+	while (read(consumerEnd, taken, sizeof taken) > 0) {}
 }

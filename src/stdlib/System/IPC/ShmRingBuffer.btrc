@@ -432,6 +432,75 @@ class ShmRingBuffer {
 		return message;
 	}
 
+	/// Takes the next message into a buffer the caller keeps, without
+	/// waiting and without allocating once the buffer has grown to the
+	/// longest message: the bytes are copied straight from the shared memory.
+	///
+	/// `into` takes the message's length. Its storage is reused; a message
+	/// longer than its capacity grows it once.
+	///
+	/// @param into the buffer to fill; its old contents are replaced
+	/// @returns true when a message was taken; false when none is ready, and
+	/// `into` is then unchanged
+	/// @throws "ShmRingBuffer.tryReadInto needs the consumer endpoint" on a
+	/// producer
+	/// @throws "ShmRingBuffer.tryReadInto: the ring is corrupt" when the
+	/// memory does not hold what a ring holds
+	/// @throws "ShmRingBuffer is closed" after `close`
+	public bool tryReadInto(Bytes into) {
+		self.requireRole(SHM_RING_CONSUMER, "tryReadInto");
+		int kept = into.length;
+		self.openRoom(into);
+		int taken = btrcShmRingTryReadTo(self._ring, into.rawPointer(), into.length);
+		if (taken == 2) {
+			into.resize(btrcShmRingMessageLength(self._ring));
+			taken = btrcShmRingTryReadTo(self._ring, into.rawPointer(), into.length);
+		}
+		if (taken < 0) { self.fault(taken, "tryReadInto"); }
+		into.resize(taken == 1 ? btrcShmRingMessageLength(self._ring) : kept);
+		return taken == 1;
+	}
+
+	/// Takes the next message into a buffer the caller keeps, waiting for
+	/// one when the ring is empty. As `read`, without allocating once `into`
+	/// has grown to the longest message.
+	///
+	/// @param into the buffer to fill; replaced when the status is
+	/// `SHM_RING_OK`, unchanged otherwise
+	/// @param timeoutMilliseconds how long to wait for a message; 0 does not
+	/// wait, a negative value waits without limit
+	/// @returns `SHM_RING_OK` when a message was read, otherwise why not
+	/// @throws "ShmRingBuffer.readInto needs the consumer endpoint" on a
+	/// producer
+	/// @throws "ShmRingBuffer.readInto: this thread cannot wait" where
+	/// `capabilities().blockingWait` is false and the ring is empty
+	/// @throws "ShmRingBuffer.readInto: the ring is corrupt" when the memory
+	/// does not hold what a ring holds
+	/// @throws "ShmRingBuffer is closed" after `close`
+	@blocking(threadWait)
+	public ShmRingStatus readInto(Bytes into, int timeoutMilliseconds = -1) {
+		self.requireRole(SHM_RING_CONSUMER, "readInto");
+		if (timeoutMilliseconds != 0) { BlockingGuard.check("ShmRingBuffer.readInto"); }
+		int kept = into.length;
+		self.openRoom(into);
+		int status = btrcShmRingReadTo(self._ring, into.rawPointer(), into.length, timeoutMilliseconds);
+		if (status == 4) {
+			into.resize(btrcShmRingMessageLength(self._ring));
+			status = btrcShmRingReadTo(self._ring, into.rawPointer(), into.length, 0);
+		}
+		if (status < 0) { self.fault(status, "readInto"); }
+		into.resize(status == 0 ? btrcShmRingMessageLength(self._ring) : kept);
+		return (ShmRingStatus)status;
+	}
+
+	/* Lengthens `into` to its whole capacity, so that a read may fill all of
+	 * it; the read shortens it again. Only the bytes past its old length are
+	 * zeroed, which for messages of one size is none after the first. */
+	private void openRoom(Bytes into) {
+		if (into.capacity < 256) { into.reserve(256); }
+		if (into.length < into.capacity) { into.resize(into.capacity); }
+	}
+
 	/// Takes the next message, waiting for one when the ring is empty.
 	///
 	/// Messages written before the producers closed or died are still

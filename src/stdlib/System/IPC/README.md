@@ -6,6 +6,13 @@ messages through without a system call per message.
 | Module | Owns |
 |--------|------|
 | `Library.System.IPC.ShmRingBuffer` | `ShmRingBuffer`, one endpoint of a shared-memory ring; `ShmRingMode`, `ShmRingRole`, `ShmRingStatus`, `ShmRingPeerState`; `ShmRingMessage`, what a waiting read returns; `ShmRingCapabilities`. |
+| `Library.System.IPC.ShmRecordRing` | `ShmRecordRing`, one end of a ring of fixed-size records with a doorbell. |
+| `Library.System.IPC.ShmSnapshot` | `ShmSnapshot`, one record published to many readers (a seqlock). |
+
+`RecordRing.h` and `SnapshotCell.h` are the raw C boundaries of the last
+two: header-only C11 with no allocation and no btrc runtime, for code that
+maps the region itself (an emulator core, a QEMU backend, code injected into
+another process).
 
 `import Library.System.IPC;` brings it in.
 
@@ -28,7 +35,14 @@ if (opened == null) { return; }                  // not created yet; try again l
 ShmRingBuffer consumer = opened;
 Bytes? next = consumer.tryRead();                // null when nothing is ready
 ShmRingMessage got = consumer.read(250);         // waits up to 250 ms
+Bytes buffer = Bytes();
+consumer.tryReadInto(buffer);                    // the same, into a buffer kept across reads
 ```
+
+`tryReadInto` and `readInto` copy a message straight from the shared memory
+into a `Bytes` the caller keeps. The buffer grows once to the longest
+message and is reused after that, so a reader that uses them allocates
+nothing per message; `tryRead` and `read` return a new `Bytes` each time.
 
 A ring has one consumer and either one producer (`SHM_RING_SINGLE_PRODUCER`)
 or up to 64 (`SHM_RING_MULTI_PRODUCER`). A message is a `Bytes` of any length
@@ -58,6 +72,106 @@ a ring no producer has ever attached to waits for the first one.
 `SHM_PEER_NEVER_ATTACHED`, `SHM_PEER_ALIVE`, `SHM_PEER_CLOSED`, `SHM_PEER_GONE`.
 A consumer sees its producers as one peer: alive while any of them runs, gone
 when none runs and at least one left without closing.
+
+## Record rings
+
+```btrc
+// The consumer, say QEMU's input backend or the renderer:
+ShmRecordRing events = ShmRecordRing.create(16, 1024, SHM_RING_SINGLE_PRODUCER);
+// send events.region() and events.producerDoorbell() over a LocalSession
+
+// The producer, in the process that received them:
+ShmRecordRing input = ShmRecordRing.openProducer(region, doorbell);
+input.tryWrite(event);                           // false when full; never waits or allocates
+
+// The consumer drains on its own clock, or waits:
+Bytes record = Bytes();
+while (events.tryReadInto(record)) { handle(record); }
+events.readInto(record, 250);                    // sleeps on the doorbell
+```
+
+A record ring carries records of one size, fixed when it is made (1 to
+65536 bytes), in a power-of-two number of cells (2 to 16777216). Each cell
+is the record and an 8-byte sequence word, the scheme of Dmitry Vyukov's
+bounded queue. One consumer reads; one producer or up to 64 write, and with
+several each producer's records keep their order.
+
+Cost model:
+
+- A write is one copy of the record. With one producer it is three atomic
+  stores and two loads; with several, a compare-and-swap that is repeated
+  only when another producer took the same cell first.
+- A read of an empty ring is one atomic load (with several producers, two).
+  A read is one copy and two atomic stores, into a `Bytes` the reader keeps.
+- Nothing allocates, locks or calls the system, except the doorbell: a
+  consumer that found the ring empty parks, and the first write after that
+  rings its doorbell once. A busy consumer is never rung, so a burst costs
+  one system call at most.
+- A full ring makes `tryWrite` return false at once. A producer never waits.
+
+The doorbell is an eventfd on Linux and Android, a pipe on macOS and iOS and
+an auto-reset event on Windows. `readInto` sleeps on it and also wakes every
+100 ms to check that a producer still runs, so it reports a producer that
+closed or died. A consumer with its own run loop sleeps on
+`consumerDoorbell()` instead: drain with `tryReadInto`, call `prepareWait`,
+and when it returns true sleep; when the loop wakes, call `acknowledgeWake`
+and drain again. That form wakes for nothing else.
+
+A producer that dies before committing a record leaves a claimed cell. With
+several producers each announces the index it claims in its slot, and the
+consumer steps over a claim once the announcing process has ended, as the
+message ring does. A single producer has nothing to step over; its
+replacement starts where it stopped.
+
+`RecordRing.h` holds the layout and every operation as static inline C11.
+Foreign C maps the region it was handed (`mmap` of the descriptor, or
+`MapViewOfFile` of the section handle), calls `btrcRecordRingView`, attaches
+with `btrcRecordRingAttachProducer` or `btrcRecordRingAttachConsumer`, and
+then `btrcRecordRingTryWrite` (ringing `btrcRecordRingRingDoorbell` when it
+returns `BTRC_RECORD_RING_WRITTEN_WAKE`) or `btrcRecordRingTryRead`.
+
+Measured on the M1 Max (`tests/benchmarks/ipc/run_ipc.py`): 16-byte records
+stream between two processes at 5.8 million a second; a record reaches a
+consumer asleep on its doorbell in about 20 us at the median; a message ring
+read into a kept buffer runs at 4 million 256-byte messages a second; every
+case allocates nothing per iteration. On a 32-thread x86_64 Linux PC, measured
+while other jobs kept its load near 11: 16 million records a second, a
+3 us doorbell wake at the median (10 us at the 99th percentile), and 7.5
+million 256-byte reads into a kept buffer a second.
+
+## Snapshots
+
+`ShmSnapshot` publishes one record of plain data, up to 1 MiB, to any number
+of readers in threads or processes. The writer replaces it with `publish`;
+a reader copies the latest with `readInto`, and `version()` tells it with
+one atomic load whether anything changed. It is a seqlock in Hans Boehm's
+C11 form: the record moves as relaxed 64-bit atomic words between the
+sequence's acquire and release, so it is free of data races for the
+language and for ThreadSanitizer. A reader whose copy overlapped a publish
+copies again; after 1024 overlapping attempts (a writer that publishes
+without pause, or one that died in the middle of a publish) `readInto`
+returns -1. One writer publishes at a time.
+
+A 64-byte publish takes about 90 ns and a read about 110 ns through the
+btrc API on the M1 Max, and about 40 ns each on the Linux PC.
+`SnapshotCell.h` is the raw boundary.
+
+Within one process `Library.Media.Realtime.BankSwitch`, which `import
+Library.System.Concurrency;` also brings in, publishes larger state in place:
+the writer fills the bank readers do not see and switches with one atomic
+store.
+
+## Region handles
+
+`ShmRecordRing.create` and `ShmSnapshot.create` make a region without a name
+and give its handle with `region()`: a file descriptor on Unix (as
+`ShmRingBuffer.createAnonymous`), an unnamed section handle on Windows. Send
+it, and a record ring's `producerDoorbell()`, with a `LocalSession` message's
+handles; the receiver passes the values it got to `openProducer` or
+`openShared`, which work on duplicates. Named forms (`createNamed`,
+`openNamed`) use the same names as `ShmRingBuffer`, and `ShmRingBuffer.remove`
+removes them. The web has neither handles nor doorbells: a record ring there
+is named, and read on the reader's clock.
 
 ## A process that dies
 
@@ -160,8 +274,14 @@ killed and a closed consumer, timeouts, wake-up latency and descriptor
 attach. `tests/native/shm_ring/ShmRingThreads.c` drives the C core from four
 producer threads under ThreadSanitizer.
 `tests/unit/python/test_native_shm_ring.py` builds and runs both.
+`tests/native/shm_record/ShmRecordProcesses.btrc` runs record rings and
+snapshots between processes and `ShmRingBuffer` reads into one buffer;
+`tests/native/shm_record/RecordRingThreads.c` uses the raw headers from
+threads under ThreadSanitizer and kills a producer that holds a claim;
+`tests/unit/python/test_shm_record_runtime.py` runs both.
 
-Both have run on macOS only. The Linux, Android, Windows and iOS backends
-compile for their targets and have not been run. The web backend's C ran as
+Both run on macOS and Linux, under gcc and clang, with AddressSanitizer
+and ThreadSanitizer. The Android, Windows and iOS backends compile for their
+targets and have not been run. The web backend's C ran as
 WebAssembly under Node with the thread test; the BTRC module has not been
 built for the web.

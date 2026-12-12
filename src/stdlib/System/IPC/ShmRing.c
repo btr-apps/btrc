@@ -535,8 +535,13 @@ static void ringSkipDeadClaim(BtrcShmRing *ring, uint64_t position, uint64_t wri
 	atomic_compare_exchange_strong(wordAt(ring, position), &expected, recordHeader(RECORD_PADDING, (uint32_t)(end - position)));
 }
 
-/* 1 a message is in ring->message, 0 nothing ready, negative a fault. */
-static int ringTake(BtrcShmRing *ring) {
+enum { TAKE_NEEDS_ROOM = 2 };
+
+/* 1 a message was taken, 0 nothing ready, TAKE_NEEDS_ROOM the next message
+ * is longer than `room` and stays in the ring (its length in messageLength),
+ * negative a fault. The message goes to `destination`, or to ring->message
+ * when `internal` is set. */
+static int ringTake(BtrcShmRing *ring, char *destination, size_t room, int internal) {
 	ShmRingHeader *header = ring->header;
 	for (;;) {
 		uint64_t position = ring->readLocal;
@@ -565,6 +570,14 @@ static int ringTake(BtrcShmRing *ring) {
 			continue;
 		}
 		size_t payload = (size_t)length - RING_WORD;
+		if (!internal) {
+			ring->messageLength = (int)payload;
+			if (payload > room) { return TAKE_NEEDS_ROOM; }
+			if (payload != 0) { memcpy(destination, (const char *)(record + 1), payload); }
+			atomic_store(record, recordHeader(RECORD_PADDING, bytes));
+			ringRelease(ring, position, bytes);
+			return 1;
+		}
 		if (payload > ring->messageCapacity || ring->message == NULL) {
 			size_t capacity = payload < 256 ? 256 : payload;
 			char *grown = (char *)realloc(ring->message, capacity);
@@ -582,21 +595,40 @@ static int ringTake(BtrcShmRing *ring) {
 	}
 }
 
-int btrcShmRingTryRead(BtrcShmRing *ring) { return ring->consumer ? ringTake(ring) : BTRC_SHM_RING_FAULT_ROLE; }
+int btrcShmRingTryRead(BtrcShmRing *ring) { return ring->consumer ? ringTake(ring, NULL, 0, 1) : BTRC_SHM_RING_FAULT_ROLE; }
 
-int btrcShmRingRead(BtrcShmRing *ring, int timeoutMilliseconds) {
+int btrcShmRingTryReadTo(BtrcShmRing *ring, char *destination, int room) {
+	if (!ring->consumer) { return BTRC_SHM_RING_FAULT_ROLE; }
+	return ringTake(ring, destination, room > 0 ? (size_t)room : 0u, 0);
+}
+
+static int ringRead(BtrcShmRing *ring, char *destination, size_t room, int internal, int timeoutMilliseconds);
+
+int btrcShmRingRead(BtrcShmRing *ring, int timeoutMilliseconds) { return ringRead(ring, NULL, 0, 1, timeoutMilliseconds); }
+
+int btrcShmRingReadTo(BtrcShmRing *ring, char *destination, int room, int timeoutMilliseconds) {
+	return ringRead(ring, destination, room > 0 ? (size_t)room : 0u, 0, timeoutMilliseconds);
+}
+
+/* What ringTake returned, as a status. */
+static int takenStatus(int taken) {
+	if (taken == 1) { return BTRC_SHM_RING_OK; }
+	return taken == TAKE_NEEDS_ROOM ? BTRC_SHM_RING_NEEDS_ROOM : taken;
+}
+
+static int ringRead(BtrcShmRing *ring, char *destination, size_t room, int internal, int timeoutMilliseconds) {
 	if (!ring->consumer) { return BTRC_SHM_RING_FAULT_ROLE; }
 	ShmRingHeader *header = ring->header;
 	uint64_t deadline = btrcShmPlatformNowMilliseconds() + (timeoutMilliseconds > 0 ? (uint64_t)timeoutMilliseconds : 0u);
 	for (;;) {
 		uint32_t sequence = atomic_load(&header->dataSequence);
-		int taken = ringTake(ring);
-		if (taken != 0) { return taken == 1 ? BTRC_SHM_RING_OK : taken; }
+		int taken = ringTake(ring, destination, room, internal);
+		if (taken != 0) { return takenStatus(taken); }
 		int peer = btrcShmRingPeerState(ring);
 		if (peer == BTRC_SHM_PEER_CLOSED || peer == BTRC_SHM_PEER_GONE) {
 			/* What the producers wrote before they left is still delivered. */
-			taken = ringTake(ring);
-			if (taken != 0) { return taken == 1 ? BTRC_SHM_RING_OK : taken; }
+			taken = ringTake(ring, destination, room, internal);
+			if (taken != 0) { return takenStatus(taken); }
 			return peer == BTRC_SHM_PEER_CLOSED ? BTRC_SHM_RING_PEER_CLOSED : BTRC_SHM_RING_PEER_GONE;
 		}
 		if (timeoutMilliseconds == 0) { return BTRC_SHM_RING_TIMEOUT; }
@@ -604,10 +636,10 @@ int btrcShmRingRead(BtrcShmRing *ring, int timeoutMilliseconds) {
 		int slice = waitSlice(timeoutMilliseconds, deadline);
 		if (slice == 0) { return BTRC_SHM_RING_TIMEOUT; }
 		atomic_fetch_add(&header->dataWaiters, 1u);
-		taken = ringTake(ring);
+		taken = ringTake(ring, destination, room, internal);
 		if (taken == 0) { btrcShmPlatformWait(&ring->mapping, BTRC_SHM_WAIT_DATA, &header->dataSequence, sequence, slice); }
 		atomic_fetch_sub(&header->dataWaiters, 1u);
-		if (taken != 0) { return taken == 1 ? BTRC_SHM_RING_OK : taken; }
+		if (taken != 0) { return takenStatus(taken); }
 	}
 }
 

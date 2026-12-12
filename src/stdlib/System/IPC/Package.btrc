@@ -7,6 +7,13 @@
 //! acts asks for it with a timeout, and is told when the other side closed or
 //! died instead of waiting for it forever.
 //!
+//! `ShmRecordRing` is a ring of fixed-size records, read into a buffer the
+//! reader keeps, with a doorbell that a run loop can sleep on; nothing
+//! allocates per record and an empty ring costs one atomic load.
+//! `ShmSnapshot` publishes one record of plain data to any number of
+//! readers with a seqlock. Both have a C boundary, `RecordRing.h` and
+//! `SnapshotCell.h`, for code that runs without the btrc runtime.
+//!
 //! `Library.Net.IPC` is the other half of local IPC: a request channel over a
 //! Unix socket that checks who the peer is. Use it to find the other process,
 //! check its user and agree on a ring; use this package for the stream of

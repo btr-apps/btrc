@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_system_ipc"
-exports = ["IPC", "ShmRingBuffer"]
+exports = ["IPC", "ShmRecordRing", "ShmRingBuffer", "ShmSnapshot"]
 
 [dependencies]
 Core = { path = "../../Core" }
@@ -14,9 +14,9 @@ module = "ShmRingBuffer"
 header = "ShmRing.h"
 language = "c"
 standard = "c11"
-symbols = ["BtrcShmRing", "btrcShmRingCapabilities", "btrcShmRingLastError", "btrcShmRingSystemError", "btrcShmRingCreate", "btrcShmRingOpen", "btrcShmRingCreateAnonymous", "btrcShmRingOpenDescriptor", "btrcShmRingRemove", "btrcShmRingClose", "btrcShmRingDescriptor", "btrcShmRingCapacity", "btrcShmRingMaxMessage", "btrcShmRingIsMultiProducer", "btrcShmRingIsConsumer", "btrcShmRingPendingBytes", "btrcShmRingPeerState", "btrcShmRingTryWrite", "btrcShmRingWrite", "btrcShmRingTryRead", "btrcShmRingRead", "btrcShmRingMessage", "btrcShmRingMessageLength", "btrcShmRingAbandonClaim"]
+symbols = ["BtrcShmRing", "btrcShmRingCapabilities", "btrcShmRingLastError", "btrcShmRingSystemError", "btrcShmRingCreate", "btrcShmRingOpen", "btrcShmRingCreateAnonymous", "btrcShmRingOpenDescriptor", "btrcShmRingRemove", "btrcShmRingClose", "btrcShmRingDescriptor", "btrcShmRingCapacity", "btrcShmRingMaxMessage", "btrcShmRingIsMultiProducer", "btrcShmRingIsConsumer", "btrcShmRingPendingBytes", "btrcShmRingPeerState", "btrcShmRingTryWrite", "btrcShmRingWrite", "btrcShmRingTryRead", "btrcShmRingRead", "btrcShmRingTryReadTo", "btrcShmRingReadTo", "btrcShmRingMessage", "btrcShmRingMessageLength", "btrcShmRingAbandonClaim"]
 owned-results = ["btrcShmRingCreate", "btrcShmRingOpen", "btrcShmRingCreateAnonymous", "btrcShmRingOpenDescriptor"]
-borrowed-parameters = ["btrcShmRingDescriptor.ring", "btrcShmRingCapacity.ring", "btrcShmRingMaxMessage.ring", "btrcShmRingIsMultiProducer.ring", "btrcShmRingIsConsumer.ring", "btrcShmRingPendingBytes.ring", "btrcShmRingPeerState.ring", "btrcShmRingTryWrite.ring", "btrcShmRingWrite.ring", "btrcShmRingTryRead.ring", "btrcShmRingRead.ring", "btrcShmRingMessage.ring", "btrcShmRingMessageLength.ring", "btrcShmRingAbandonClaim.ring"]
+borrowed-parameters = ["btrcShmRingDescriptor.ring", "btrcShmRingCapacity.ring", "btrcShmRingMaxMessage.ring", "btrcShmRingIsMultiProducer.ring", "btrcShmRingIsConsumer.ring", "btrcShmRingPendingBytes.ring", "btrcShmRingPeerState.ring", "btrcShmRingTryWrite.ring", "btrcShmRingWrite.ring", "btrcShmRingTryRead.ring", "btrcShmRingRead.ring", "btrcShmRingTryReadTo.ring", "btrcShmRingReadTo.ring", "btrcShmRingMessage.ring", "btrcShmRingMessageLength.ring", "btrcShmRingAbandonClaim.ring"]
 read-only-borrows = ["btrcShmRingCreate.name", "btrcShmRingOpen.name", "btrcShmRingRemove.name", "btrcShmRingTryWrite.data", "btrcShmRingWrite.data"]
 os = ["android", "ios", "linux", "macos", "web", "windows"]
 
@@ -31,6 +31,41 @@ length-function = "btrcShmRingMessageLength"
 length-arguments = ["ring"]
 length-preserves-result = true
 
+# Fixed-size records and published snapshots, on the same regions. Their
+# operations are in RecordRing.h and SnapshotCell.h, which C without the
+# btrc runtime includes directly.
+[[native.bindings]]
+module = "ShmRecordRing"
+header = "ShmRecordRing.h"
+language = "c"
+standard = "c11"
+symbols = ["BtrcShmRecordRingRef", "btrcShmRecordRingLastError", "btrcShmRecordRingSystemError", "btrcShmRecordRingCreate", "btrcShmRecordRingCreateNamed", "btrcShmRecordRingOpenNamed", "btrcShmRecordRingOpenProducer", "btrcShmRecordRingRetain", "btrcShmRecordRingClose", "btrcShmRecordRingRegion", "btrcShmRecordRingProducerDoorbell", "btrcShmRecordRingConsumerDoorbell", "btrcShmRecordRingRecordBytes", "btrcShmRecordRingCapacity", "btrcShmRecordRingIsConsumer", "btrcShmRecordRingIsMultiProducer", "btrcShmRecordRingPending", "btrcShmRecordRingPeerState", "btrcShmRecordRingTryWrite", "btrcShmRecordRingTryRead", "btrcShmRecordRingRead", "btrcShmRecordRingPrepareWait", "btrcShmRecordRingAcknowledgeWake"]
+owned-results = ["btrcShmRecordRingCreate", "btrcShmRecordRingCreateNamed", "btrcShmRecordRingOpenNamed", "btrcShmRecordRingOpenProducer"]
+borrowed-parameters = ["btrcShmRecordRingRegion.ring", "btrcShmRecordRingProducerDoorbell.ring", "btrcShmRecordRingConsumerDoorbell.ring", "btrcShmRecordRingRecordBytes.ring", "btrcShmRecordRingCapacity.ring", "btrcShmRecordRingIsConsumer.ring", "btrcShmRecordRingIsMultiProducer.ring", "btrcShmRecordRingPending.ring", "btrcShmRecordRingPeerState.ring", "btrcShmRecordRingTryWrite.ring", "btrcShmRecordRingTryRead.ring", "btrcShmRecordRingRead.ring", "btrcShmRecordRingPrepareWait.ring", "btrcShmRecordRingAcknowledgeWake.ring"]
+read-only-borrows = ["btrcShmRecordRingCreateNamed.name", "btrcShmRecordRingOpenNamed.name", "btrcShmRecordRingTryWrite.record"]
+os = ["android", "ios", "linux", "macos", "web", "windows"]
+
+[native.bindings.resources.BtrcShmRecordRingRef]
+ownership = "reference-counted"
+retain = "btrcShmRecordRingRetain"
+release = "btrcShmRecordRingClose"
+
+[[native.bindings]]
+module = "ShmSnapshot"
+header = "ShmSnapshot.h"
+language = "c"
+standard = "c11"
+symbols = ["BtrcShmSnapshotRef", "btrcShmSnapshotLastError", "btrcShmSnapshotSystemError", "btrcShmSnapshotCreate", "btrcShmSnapshotCreateNamed", "btrcShmSnapshotOpenNamed", "btrcShmSnapshotOpenShared", "btrcShmSnapshotRetain", "btrcShmSnapshotClose", "btrcShmSnapshotRegion", "btrcShmSnapshotRecordBytes", "btrcShmSnapshotPublish", "btrcShmSnapshotVersion", "btrcShmSnapshotRead"]
+owned-results = ["btrcShmSnapshotCreate", "btrcShmSnapshotCreateNamed", "btrcShmSnapshotOpenNamed", "btrcShmSnapshotOpenShared"]
+borrowed-parameters = ["btrcShmSnapshotRegion.snapshot", "btrcShmSnapshotRecordBytes.snapshot", "btrcShmSnapshotPublish.snapshot", "btrcShmSnapshotVersion.snapshot", "btrcShmSnapshotRead.snapshot"]
+read-only-borrows = ["btrcShmSnapshotCreateNamed.name", "btrcShmSnapshotOpenNamed.name", "btrcShmSnapshotPublish.record"]
+os = ["android", "ios", "linux", "macos", "web", "windows"]
+
+[native.bindings.resources.BtrcShmSnapshotRef]
+ownership = "reference-counted"
+retain = "btrcShmSnapshotRetain"
+release = "btrcShmSnapshotClose"
+
 [[native.sources]]
 path = "ShmRing.c"
 language = "c"
@@ -39,34 +74,48 @@ modules = ["ShmRingBuffer"]
 os = ["android", "ios", "linux", "macos", "web", "windows"]
 
 [[native.sources]]
+path = "ShmRecordRing.c"
+language = "c"
+standard = "c11"
+modules = ["ShmRecordRing"]
+os = ["android", "ios", "linux", "macos", "web", "windows"]
+
+[[native.sources]]
+path = "ShmSnapshot.c"
+language = "c"
+standard = "c11"
+modules = ["ShmSnapshot"]
+os = ["android", "ios", "linux", "macos", "web", "windows"]
+
+[[native.sources]]
 path = "Unix/ShmRegion.c"
 language = "c"
 standard = "c11"
-modules = ["ShmRingBuffer"]
+modules = ["ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
 os = ["android", "ios", "linux", "macos"]
 
 [[native.sources]]
 path = "Windows/ShmRegion.c"
 language = "c"
 standard = "c11"
-modules = ["ShmRingBuffer"]
+modules = ["ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
 os = ["windows"]
 
 [[native.sources]]
 path = "Web/ShmRegion.c"
 language = "c"
 standard = "c11"
-modules = ["ShmRingBuffer"]
+modules = ["ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
 os = ["web"]
 
 # shm_open is in librt before glibc 2.34.
 [[native.libraries]]
 name = "rt"
-modules = ["ShmRingBuffer"]
+modules = ["ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
 os = ["linux"]
 
 # ASharedMemory_create.
 [[native.libraries]]
 name = "android"
-modules = ["ShmRingBuffer"]
+modules = ["ShmRingBuffer", "ShmRecordRing", "ShmSnapshot"]
 os = ["android"]

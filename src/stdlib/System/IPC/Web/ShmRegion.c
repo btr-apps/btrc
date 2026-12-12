@@ -168,3 +168,45 @@ void btrcShmPlatformWake(BtrcShmMapping *mapping, int which, _Atomic uint32_t *w
 	(void)which;
 	emscripten_futex_wake((void *)word, INT_MAX);
 }
+
+/* ---- what a page has no use for ----
+ * A page is one process: no region needs a handle to reach another. There
+ * is no doorbell either, so a record ring on a page is read on the reader's
+ * own clock and a waiting read is refused. */
+
+int btrcShmPlatformCreateShared(size_t bytes, BtrcShmMapping *mapping, int *systemError) {
+	(void)bytes;
+	(void)mapping;
+	(void)systemError;
+	return BTRC_SHM_RING_ERROR_UNSUPPORTED;
+}
+
+int btrcShmPlatformOpenShared(int handle, BtrcShmMapping *mapping, int *systemError) {
+	(void)handle;
+	(void)mapping;
+	(void)systemError;
+	return BTRC_SHM_RING_ERROR_UNSUPPORTED;
+}
+
+int btrcShmPlatformDoorbellOpen(int *consumerEnd, int *producerEnd, int *systemError) {
+	(void)systemError;
+	*consumerEnd = -1;
+	*producerEnd = -1;
+	return BTRC_SHM_RING_ERROR_UNSUPPORTED;
+}
+
+int btrcShmPlatformDoorbellAdopt(int producerEnd, int *systemError) {
+	(void)producerEnd;
+	(void)systemError;
+	return -1;
+}
+
+void btrcShmPlatformDoorbellClose(int end) { (void)end; }
+
+int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds) {
+	(void)consumerEnd;
+	(void)milliseconds;
+	return 0;
+}
+
+void btrcShmPlatformDoorbellDrain(int consumerEnd) { (void)consumerEnd; }
