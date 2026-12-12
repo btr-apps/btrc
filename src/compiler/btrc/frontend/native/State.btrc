@@ -101,5 +101,6 @@ class NativeBindingState {
 		self.layoutIdentities = {};
 	}
 
+	@noreturn
 	public void fail(string message) { throw f"{self.module}: native header: {message}"; }
 }

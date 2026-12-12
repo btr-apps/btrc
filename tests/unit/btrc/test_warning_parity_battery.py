@@ -23,7 +23,10 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[3]
 WARNING = re.compile(r"^warning: (.*)\n\s*--> (.*?):(\d+):(\d+)$", re.MULTILINE)
-ACCESS = re.compile(r"^Non-optional access '\.(\w+)' on nullable type '(\w+)\?' — use '\?\.\1' or check for null$")
+ACCESS = re.compile(
+    r"^Non-optional access '\.(\w+)' on nullable type '(\w+)\?' — use '\?\.\1' or check for null"
+    r"(?:; add `@noreturn` to `([\w.]+)`)?$"
+)
 STORE = re.compile(r"^Possibly-null value stored in non-nullable (.+) of type '(\w+)' — check for null first$")
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="requires the POSIX self-host driver")
@@ -47,7 +50,8 @@ PRELUDE_LINES = PRELUDE.count("\n")
 class WarningProbe:
     """A program after the Box prelude, and every warning it reports.
 
-    A warning is (line, column, label): the field of a nullable access, or
+    A warning is (line, column, label): the field of a nullable access (and
+    `@noreturn <Class.method>` when it names the annotation to add), or
     `store <context>` for a possibly-null store.
     """
 
@@ -105,20 +109,38 @@ PROBES = (
         "diverging-methods",
         "class Checks {\n"
         '    class void fail(string message) { fprintf(stderr, "%s\\n", message); exit(1); }\n'
-        "    public void stop(string message) { throw message; }\n"
-        "    public int viaSelf(Box? box) {\n"
+        "    @noreturn public void stop(string message) { throw message; }\n"
+        "    public void halt(string message) { throw message; }\n"
+        "    public int viaSelf(Box? box, Box? other) {\n"
         '        if (box == null) { self.stop("missing"); }\n'
-        "        return box.value;\n"
+        '        if (other == null) { self.halt("missing"); }\n'
+        "        return box.value + other.value;\n"
         "    }\n"
         "}\n"
-        "class Lenient extends Checks {\n"
-        "    public void stop(string message) { }\n"
+        "class Strict extends Checks {\n"
+        "    @noreturn public void stop(string message) { exit(2); }\n"
         "}\n"
         "int viaStatic(Box? box) {\n"
         '    if (box == null) { Checks.fail("missing"); }\n'
         "    return box.value;\n"
         "}\n",
-        (_at(6, 16),),
+        (_at(8, 28, "value @noreturn Checks.halt"),),
+    ),
+    WarningProbe(
+        "hint-on-one-line",
+        "class Lines {\n"
+        "    public void halt(string message) { throw message; }\n"
+        "    public int pick(int first, int second) { return first; }\n"
+        "    public int both(Box? box, Box? other) {\n"
+        '        if (box == null || other == null) { self.halt("missing"); }\n'
+        "        return box.value + self.pick(other.value, box.value);\n"
+        "    }\n"
+        "}\n",
+        (
+            _at(6, 16, "value @noreturn Lines.halt"),
+            _at(6, 38, "value @noreturn Lines.halt"),
+            _at(6, 51, "value @noreturn Lines.halt"),
+        ),
     ),
     WarningProbe(
         "unreachable-after-divergence",
@@ -217,7 +239,7 @@ PROBES = (
         "    }\n"
         "}\n"
         "class Reporter {\n"
-        '    public void fail(string message) { fprintf(stderr, "%s\\n", message); exit(1); }\n'
+        '    @noreturn public void fail(string message) { fprintf(stderr, "%s\\n", message); exit(1); }\n'
         "}\n"
         "class User {\n"
         "    private Reporter reporter = Reporter();\n"
@@ -315,7 +337,10 @@ def test_both_compilers_report_the_same_nullable_warnings(
         access, store = ACCESS.match(match.group(1)), STORE.match(match.group(1))
         assert (access or store) is not None and (access or store).group(2) == "Box", match.group(1)
         assert match.group(2) == str(source)
-        label = access.group(1) if access is not None else f"store {store.group(1)}"
+        if access is not None:
+            label = access.group(1) + (f" @noreturn {access.group(3)}" if access.group(3) else "")
+        else:
+            label = f"store {store.group(1)}"
         reported.append((int(match.group(3)), int(match.group(4)), label))
     assert sorted(reported) == sorted(probe.warnings)
 

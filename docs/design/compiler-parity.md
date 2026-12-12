@@ -142,15 +142,42 @@ lost its facts at a loop's first unknown store, a warning `btrcc` never printed
 
 A call can be known never to return: a hosted function listed in
 `hosted_abi.toml`'s `noreturn` set (`exit`, `abort`, `_Exit`, `quick_exit`,
-`longjmp`, `pthread_exit`), or a source function or method every path of whose
-body ends in a `throw` or in such a call. The second set is the least fixed
-point over a syntactic call graph: `f()` names a top-level function, `C.m()` a
-static method of class `C`, and `self.m()` every implementation a subclass can
-dispatch to; a local binding of the same name shadows the callee. Code after a
-return, a throw or such a call is unreachable and reports nothing, and a
-branch that never completes adds no facts to the code after it, so
-`if (x == null) { TypeValidator.fail(...); }` proves `x` afterwards. btrc has
-no `_Noreturn` marker of its own; `_Noreturn` stays a reserved C spelling.
+`longjmp`, `pthread_exit`), a function or method declared `@noreturn`, or a
+top-level function or static method every path of whose body ends in a
+`throw` or in such a call. The inferred set is the least fixed point over a
+syntactic call graph: `f()` names a top-level function and `C.m()` a static
+method of class `C`; a local binding of the same name shadows the callee. A
+dispatched call, `self.m()` or `self.field.m()`, never returns only when the
+method the receiver's class (or the field's declared class) resolves is
+declared `@noreturn`: no override is consulted, so a subclass a later module
+adds cannot change a caller's analysis (decision R2,
+`docs/design/modular-compilation.md`). Code after a return, a throw or such a
+call is unreachable and reports nothing, and a branch that never completes
+adds no facts to the code after it, so
+`if (x == null) { self.state.fail(...); }` proves `x` afterwards when
+`State.fail` is `@noreturn`. `_Noreturn` stays a reserved C spelling.
+
+`@noreturn` is checked where it is declared. A `@noreturn` body must diverge
+by the same body rule (`@noreturn callable 'C.m' can return`), and an override
+of a `@noreturn` method must be declared `@noreturn`
+(`Override 'D.m' of @noreturn method 'C.m' must be declared @noreturn`); an
+abstract `@noreturn` method has no body to check. Interface method signatures
+take no `@noreturn`: a call through an interface-typed field never diverges.
+The annotation is part of the declaration's interface, so changing it
+revalidates importers, while an override's body is no longer read by any
+caller.
+
+The nullable diagnostics name the annotation that would prove them. Each
+dispatched statement call whose method is not `@noreturn` waits in its
+callable body; the body's next nullable diagnostic takes the waiting calls and
+appends `; add `@noreturn` to `C.m`` for each whose method's body would
+diverge if the dispatched methods it calls were `@noreturn` too (a second
+least fixed point, solved only when a diagnostic asks). Every other nullable
+diagnostic on that diagnostic's line repeats its hint: the two compilers check
+the expressions of one statement in different orders, and grouping by line
+keeps the hinted diagnostics the same. A `@noreturn` body
+that can return names the same way the dispatched methods it relies on.
+`btrcc` journals those answers, which are body facts, with the warning.
 
 In `btrcc` the flow is `NullableFlow`, beside `ControlFlowValidator`, and
 module-unit validation records carry each body's warnings, so a replayed

@@ -111,6 +111,8 @@ class HoverProvider:
                 badges.append(f"`@blocking({inferred})` (inferred)")
         if getattr(declaration, "is_nothrow", False):
             badges.append("`@nothrow`")
+        if getattr(declaration, "is_noreturn", False):
+            badges.append("`@noreturn`")
         if getattr(declaration, "is_noalloc", False):
             badges.append("`@noalloc`")
         if getattr(declaration, "is_alloc_arena", False):

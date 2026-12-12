@@ -66,6 +66,27 @@ def _row(path: Path, elide: bool) -> str:
     return f"{path} {digests} {size} roundtrip={'ok' if ok else 'FAIL'}"
 
 
+def test_noreturn_round_trips_and_is_part_of_the_interface():
+    source = (
+        "@noreturn void die(string message) { throw message; }\n"
+        "class C {\n"
+        "    @noreturn public void fail(string message) { throw message; }\n"
+        "    public void log(string message) { }\n"
+        "}\n"
+    )
+    program = Parser(Lexer(source, "<noreturn>").tokenize()).parse()
+    table, nodes, positions = _encode(program, elide=False)
+    decoded = AstBinaryReader(table, nodes, positions).decode()
+    function, cls = decoded.declarations
+    assert function.is_noreturn
+    assert [member.is_noreturn for member in cls.members] == [True, False]
+    interface = AstCanonicalRenderer.interface_renderer(lambda _node: "defined")
+    rendered = interface.render(decoded)
+    assert rendered == interface.render(program)
+    assert rendered.count("is_noreturn=true") == 2
+    assert "is_noreturn=false" not in rendered
+
+
 @pytest.mark.parametrize("elide", [False, True], ids=["full", "elided"])
 def test_reference_codec_round_trips(elide):
     rows = [_row(path, elide) for path in SAMPLES]

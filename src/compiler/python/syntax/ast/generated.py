@@ -84,6 +84,7 @@ class FunctionDecl:
     ui_blocking: bool = False
     ui_effect: str = ""
     is_nothrow: bool = False
+    is_noreturn: bool = False
     is_noalloc: bool = False
     is_alloc_arena: bool = False
     requires_clauses: list[expr] = _dc_field(default_factory=list)
@@ -278,6 +279,7 @@ class MethodDecl:
     ui_blocking: bool = False
     ui_effect: str = ""
     is_nothrow: bool = False
+    is_noreturn: bool = False
     is_noalloc: bool = False
     is_alloc_arena: bool = False
     requires_clauses: list[expr] = _dc_field(default_factory=list)

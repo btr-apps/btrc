@@ -183,6 +183,7 @@ class CallTargetResolver {
 		return self.nativeUniqueMethods.has(key) ? self.nativeUniqueMethods.get(key) : prefix + "_" + name;
 	}
 
+	@noreturn
 	private void fail(string message) {
 		fprintf(stderr, "error: %s\n", message);
 		exit(1);
@@ -886,6 +887,7 @@ class CallLowerer implements IGpuArgumentHandles {
 		self.pendingDefaultHelpers = [];
 	}
 
+	@noreturn
 	private void fail(string message) {
 		fprintf(stderr, "error: %s\n", message);
 		exit(1);

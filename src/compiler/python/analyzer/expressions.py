@@ -67,6 +67,7 @@ if TYPE_CHECKING:
     from src.compiler.python.analyzer.aggregates import AggregateAnalyzer
     from src.compiler.python.analyzer.calls import CallAnalyzer
     from src.compiler.python.analyzer.declarations import DeclarationRegistry
+    from src.compiler.python.analyzer.flow import ControlFlowAnalyzer
     from src.compiler.python.analyzer.generics import GenericAnalyzer
     from src.compiler.python.analyzer.gpu import GpuAnalyzer
     from src.compiler.python.analyzer.ownership import OwnershipAnalyzer
@@ -105,8 +106,10 @@ class ExpressionAnalyzer:
         calls: CallAnalyzer,
         gpu: GpuAnalyzer,
         generics: GenericAnalyzer,
+        flow: ControlFlowAnalyzer,
     ) -> None:
         self.session = session
+        self.flow = flow
         self.declarations = declarations
         self.index = index
         self.aggregates = aggregates
@@ -3508,7 +3511,10 @@ class ExpressionAnalyzer:
             and (not getattr(expr, "optional", False))
             and id(expr.obj) not in self.session.known_nonnull_expression_ids
         ):
-            msg = f"Non-optional access '.{expr.field}' on nullable type '{obj_type.base}?' — use '?.{expr.field}' or check for null"
+            msg = self.flow.noreturn_hint(
+                f"Non-optional access '.{expr.field}' on nullable type '{obj_type.base}?' — use '?.{expr.field}' or check for null",
+                expr.line,
+            )
             if getattr(self.session, "warn_nullable", False):
                 self.session.warning(msg, expr.line, expr.col)
             else:

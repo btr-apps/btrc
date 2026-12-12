@@ -1138,6 +1138,7 @@ class DeclarationValidator {
 		NullableFlowState previousFlow = self.controlFlow.flow.snapshot();
 		Map<string, string> previousFlowBindings = self.controlFlow.flow.saveBindings();
 		string previousFlowOwner = self.controlFlow.flow.ownerClass;
+		NoreturnHints previousHints = self.controlFlow.flow.beginHints();
 		self.controlFlow.flow.enterBody();
 		self.controlFlow.flow.ownerClass = classDeclaration == null ? "" : classDeclaration.name;
 		Map<string, Node> vars = self.state.beginGlobalVarScope();
@@ -1227,6 +1228,10 @@ class DeclarationValidator {
 		if (callable.bodyNode != null && self.state.analyzed.bodyReached(callable.bodyNode) && nonVoid && !self.controlFlow.callableTerminates(callable.bodyNode)) {
 			TypeValidator.fail("Callable '" + self.state.owner + "' has non-void return type but does not return on every path", callable);
 		}
+		if (callable.isNoreturn && callable.bodyNode != null && self.state.analyzed.bodyReached(callable.bodyNode)) {
+			string noreturnError = self.controlFlow.flow.noreturnBodyError(callable, classDeclaration == null ? "" : classDeclaration.name, self.state.owner);
+			if (!noreturnError.isEmpty()) { TypeValidator.fail(noreturnError, callable); }
+		}
 		self.state.leaveVarScope(vars);
 		self.state.returnType = previousReturn;
 		self.state.owner = previousOwner;
@@ -1246,6 +1251,7 @@ class DeclarationValidator {
 		self.controlFlow.flow.restoreBindings(previousFlowBindings);
 		self.controlFlow.flow.ownerClass = previousFlowOwner;
 		self.controlFlow.flow.returnTarget = previousReturnTarget;
+		self.controlFlow.flow.endHints(previousHints);
 	}
 
 	public void validateRichEnumDefaults(Node declaration) {

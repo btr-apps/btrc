@@ -1454,6 +1454,25 @@ class NullableFlowState {
 	}
 }
 
+/* The dispatched statement calls of one callable body whose method is not
+ * @noreturn, waiting for the body's next nullable diagnostic: each call, the
+ * class its method was looked up in, the method's name and its declaring
+ * `Class.method` label. */
+class NoreturnHints {
+	public Vector<Node> calls = [];
+	public Vector<Node> methods = [];
+	public Vector<string> owners = [];
+	public Vector<string> names = [];
+	public Vector<string> labels = [];
+	/* The line of the diagnostic that consumed the last calls, and the hint
+	 * it got: another diagnostic on that line gets the same hint, so the
+	 * order expressions in one statement are checked in cannot matter. */
+	public int line = -1;
+	public string text = "";
+
+	public NoreturnHints() {}
+}
+
 /* What evaluating an expression can do to non-null facts: stores (a path, or
  * an unknown target), calls, and addresses taken as call arguments. */
 class NullableFlowEffects {
@@ -1487,7 +1506,24 @@ class NullableFlow {
 	/* The class whose member is being validated, or "". */
 	public string ownerClass = "";
 	private Map<Node, bool> nonreturning = {};
+	/* The set a divergence question reads: the solved one, or one a fixed
+	 * point is building. */
+	private Map<Node, bool> diverging = {};
+	/* Whether a dispatched call diverges when its method's body would, as if
+	 * declared @noreturn (the migration hint's question). */
+	private bool potential = false;
+	private Map<Node, bool>? potentialNonreturning = null;
+	/* Whether a body walk journals the program-wide answers it reads. */
+	private bool journalBody = false;
+	private Vector<Node> divergenceCallables = [];
+	private Vector<string> divergenceOwners = [];
+	private Vector<Map<string, bool>> divergenceLocals = [];
 	private Map<string, Node> functionDefinitions = {};
+	/* Top-level functions declared @noreturn, with a body or without. */
+	private Map<string, bool> noreturnFunctions = {};
+	private NoreturnHints hints = NoreturnHints();
+	/* The statement call endsFlow is asking about, while it asks. */
+	private Node? hintCall = null;
 	private Map<Node, bool> warned = {};
 	private Map<Node, bool> storeWarned = {};
 	private Map<Node, NullableFlowState> jumpFlows = {};
@@ -1911,6 +1947,7 @@ class NullableFlow {
 		if (objectType == null || !objectType.isNullable) { return; }
 		self.warned.put(access, true);
 		string msg = "Non-optional access '." + access.field + "' on nullable type '" + objectType.base + "?' — use '?." + access.field + "' or check for null";
+		msg = self.noreturnHint(msg, access.line);
 		if (self.state.analyzed.warnNullable) { self.state.analyzed.recordWarning(msg, access); }
 		else { TypeValidator.fail(msg, access); }
 	}
@@ -1925,7 +1962,7 @@ class NullableFlow {
 		if (!self.types.nullableFunctionPointer(calleeType)) { return; }
 		string known = self.path(call.callee);
 		if (!known.isEmpty() && facts.has(known)) { return; }
-		TypeValidator.fail("Nullable function pointer of type '" + self.types.formatType(calleeType) + "' may be null; compare it with null before calling it", call);
+		TypeValidator.fail(self.noreturnHint("Nullable function pointer of type '" + self.types.formatType(calleeType) + "' may be null; compare it with null before calling it", call.line), call);
 	}
 
 	private bool nullableType(Node? typeExpr) { return typeExpr != null && typeExpr.isNullable; }
@@ -1939,7 +1976,7 @@ class NullableFlow {
 		if (value == null || targetType == null || targetNullable || !self.nonnullReference(targetType) || self.storeWarned.has(value)) { return; }
 		if (!self.mayBeNull(value, facts, vars)) { return; }
 		self.storeWarned.put(value, true);
-		string msg = "Possibly-null value stored in non-nullable " + context + " of type '" + targetType.base + "' — check for null first";
+		string msg = self.noreturnHint("Possibly-null value stored in non-nullable " + context + " of type '" + targetType.base + "' — check for null first", value.line);
 		if (self.state.analyzed.warnNullable) { self.state.analyzed.recordWarning(msg, value); }
 		else { TypeValidator.fail(msg, value); }
 	}
@@ -2127,63 +2164,161 @@ class NullableFlow {
 		if (statement.kind == NK_RETURN_STMT || statement.kind == NK_THROW_STMT || statement.kind == NK_GOTO_STMT) { return true; }
 		Node? called = statement.expr;
 		if (statement.kind != NK_EXPR_STMT || called == null || called.kind != NK_CALL_EXPR) { return false; }
-		if (self.state.analyzed.journal == null) { return self.callDiverges(called, self.ownerClass, {}, true, null); }
-		Vector<string> asked = [];
-		bool diverges = self.callDiverges(called, self.ownerClass, {}, true, asked);
-		if (asked.length == 3) {
-			ValidationFact? fact = self.state.analyzed.journalFact(VALIDATION_DIVERGENCE, called, null);
-			if (fact != null) {
-				fact.detail = asked.get(0);
-				fact.name = asked.get(1);
-				fact.member = asked.get(2);
-				fact.parameter = diverges ? 1 : 0;
-			}
-		}
+		self.hintCall = called;
+		bool diverges = self.journaledCallDiverges(called, self.ownerClass, {}, true);
+		self.hintCall = null;
 		return diverges;
+	}
+
+	/* callDiverges, journaling the body-reading question it asked, if any. */
+	private bool journaledCallDiverges(Node called, string owner, Map<string, bool> locals, bool scoped) {
+		if (self.state.analyzed.journal == null) { return self.callDiverges(called, owner, locals, scoped, null); }
+		Vector<string> asked = [];
+		bool diverges = self.callDiverges(called, owner, locals, scoped, asked);
+		if (asked.length == 3) { self.journalDivergence(called, asked.get(0), asked.get(1), asked.get(2), diverges); }
+		return diverges;
+	}
+
+	private void journalDivergence(Node node, string kind, string owner, string name, bool answer) {
+		ValidationFact? fact = self.state.analyzed.journalFact(VALIDATION_DIVERGENCE, node, null);
+		if (fact != null) {
+			fact.detail = kind;
+			fact.name = owner;
+			fact.member = name;
+			fact.parameter = answer ? 1 : 0;
+		}
+	}
+
+	/* ---- @noreturn ---- */
+
+	/* The error for a callable declared @noreturn whose body has a path that
+	 * returns or completes, naming the dispatched methods it calls that would
+	 * make it diverge were they declared @noreturn too; "" when it diverges.
+	 * The answers it reads about callee bodies are journaled, so a replay
+	 * asks them again. */
+	public string noreturnBodyError(Node callable, string owner, string label) {
+		if (callable.bodyNode == null) { return ""; }
+		NoreturnHints previousHints = self.beginHints();
+		bool previous = self.journalBody;
+		self.journalBody = true;
+		bool diverges = self.statementsDiverge(callable.bodyNode.statements(), owner, NullableFlow.localNames(callable));
+		self.journalBody = previous;
+		string message = diverges ? "" : self.noreturnHint("@noreturn callable '" + label + "' can return", callable.line);
+		self.endHints(previousHints);
+		return message;
+	}
+
+	/* Starts a callable body with no pending hint; returns what to restore. */
+	public NoreturnHints beginHints() {
+		NoreturnHints previous = self.hints;
+		self.hints = NoreturnHints();
+		return previous;
+	}
+
+	public void endHints(NoreturnHints previous) { self.hints = previous; }
+
+	/* A nullable diagnostic, naming the methods to declare @noreturn. The
+	 * dispatched calls the body made since its last nullable diagnostic used
+	 * to count as never returning when every override's body diverged. Those
+	 * whose method's body would diverge, were the dispatched methods it calls
+	 * declared @noreturn too, are named; the diagnostic consumes them, and
+	 * every other diagnostic on its line repeats its hint. Each answer is a
+	 * body fact a replayed warning depends on, so it is journaled. */
+	private string noreturnHint(string message, int line) {
+		NoreturnHints pending = self.hints;
+		if (pending.methods.length == 0) { return pending.line == line ? message + pending.text : message; }
+		NoreturnHints consumed = NoreturnHints();
+		consumed.line = line;
+		self.hints = consumed;
+		Vector<string> labels = [];
+		for (int index = 0; index < pending.methods.length; index++) {
+			bool would = self.potentialSet().has(pending.methods.get(index));
+			self.journalDivergence(pending.calls.get(index), "potential", pending.owners.get(index), pending.names.get(index), would);
+			string label = pending.labels.get(index);
+			if (would && !labels.contains(label)) { labels.push(label); }
+		}
+		if (labels.length == 0) { return message; }
+		Vector<string> quoted = [];
+		for label in labels { quoted.push("`" + label + "`"); }
+		consumed.text = "; add `@noreturn` to " + quoted.join(", ");
+		return message + consumed.text;
+	}
+
+	/* The callables that would never return if every dispatched method whose
+	 * body diverges were declared @noreturn. */
+	private Map<Node, bool> potentialSet() {
+		Map<Node, bool>? solved = self.potentialNonreturning;
+		if (solved != null) { return solved; }
+		Map<Node, bool> computed = self.solveDivergence(true);
+		self.potentialNonreturning = computed;
+		return computed;
 	}
 
 	/* ---- calls that never return ---- */
 
 	/* Find every function and method no call to which returns: every path
 	 * through its body ends in a throw or in such a call (a hosted noreturn
-	 * function, or another such callable). The least fixed point over the
-	 * syntactic call graph, as the reference computes it: `f()` names a
-	 * top-level function, `C.m()` a static method, and `self.m()` and
-	 * `self.field.m()` every implementation the receiver's class (or the
-	 * field's declared class) and its subclasses dispatch to. */
+	 * function, a callable declared @noreturn, or another such callable). The
+	 * least fixed point over the syntactic call graph, as the reference
+	 * computes it: `f()` names a top-level function, `C.m()` a static method,
+	 * and `self.m()` and `self.field.m()` the method the receiver's class (or
+	 * the field's declared class) resolves, which diverges only when it is
+	 * declared @noreturn, so an override a later module adds cannot change
+	 * the answer. */
 	public void computeNonreturning(Node program) {
-		self.nonreturning = {};
 		self.functionDefinitions = {};
-		Vector<Node> callables = [];
-		Vector<string> owners = [];
+		self.noreturnFunctions = {};
+		self.divergenceCallables = [];
+		self.divergenceOwners = [];
 		for declaration in program.declarations() {
-			if (declaration.kind == NK_FUNCTION_DECL && declaration.bodyNode != null) {
-				callables.push(declaration);
-				owners.push("");
-				self.functionDefinitions.put(declaration.name, declaration);
+			if (declaration.kind == NK_FUNCTION_DECL) {
+				if (declaration.isNoreturn) { self.noreturnFunctions.put(declaration.name, true); }
+				if (declaration.bodyNode != null) {
+					self.divergenceCallables.push(declaration);
+					self.divergenceOwners.push("");
+					self.functionDefinitions.put(declaration.name, declaration);
+				}
 			} else if (declaration.kind == NK_CLASS_DECL) {
 				for member in declaration.members() {
 					if (member.kind == NK_METHOD_DECL && member.bodyNode != null && !member.isConstructor && member.name != "__del__") {
-						callables.push(member);
-						owners.push(declaration.name);
+						self.divergenceCallables.push(member);
+						self.divergenceOwners.push(declaration.name);
 					}
 				}
 			}
 		}
-		Vector<Map<string, bool>> locals = [];
-		for callable in callables { locals.push(NullableFlow.localNames(callable)); }
+		self.divergenceLocals = [];
+		for callable in self.divergenceCallables { self.divergenceLocals.push(NullableFlow.localNames(callable)); }
+		self.potentialNonreturning = null;
+		self.nonreturning = self.solveDivergence(false);
+		self.diverging = self.nonreturning;
+	}
+
+	/* The least fixed point of the bodies that diverge, reading `diverging` as it grows. */
+	private Map<Node, bool> solveDivergence(bool potential) {
+		Map<Node, bool> previous = self.diverging;
+		bool previousPotential = self.potential;
+		bool previousJournal = self.journalBody;
+		Map<Node, bool> solved = {};
+		self.diverging = solved;
+		self.potential = potential;
+		self.journalBody = false;
 		bool changed = true;
 		while (changed) {
 			changed = false;
-			for (int index = 0; index < callables.length; index++) {
-				Node callable = callables.get(index);
-				if (self.nonreturning.has(callable)) { continue; }
-				if (self.statementsDiverge(callable.bodyNode.statements(), owners.get(index), locals.get(index))) {
-					self.nonreturning.put(callable, true);
+			for (int index = 0; index < self.divergenceCallables.length; index++) {
+				Node callable = self.divergenceCallables.get(index);
+				if (solved.has(callable)) { continue; }
+				if (self.statementsDiverge(callable.bodyNode.statements(), self.divergenceOwners.get(index), self.divergenceLocals.get(index))) {
+					solved.put(callable, true);
 					changed = true;
 				}
 			}
 		}
+		self.diverging = previous;
+		self.potential = previousPotential;
+		self.journalBody = previousJournal;
+		return solved;
 	}
 
 	/* Every name a callable's parameters or body binds, which shadows a callee of that name. */
@@ -2243,32 +2378,30 @@ class NullableFlow {
 
 	/* Whether an answer reads a callable's body. Otherwise it follows from
 	 * the hosted ABI and the program interface alone, which every record's
-	 * key covers. */
+	 * key covers: a @noreturn declaration, and so every dispatched call. */
 	private bool divergenceReadsBodies(string kind, string owner, string name) {
-		if (kind == "function") { return !self.hostedAbi.noreturnFunction(name) && self.functionDefinitions.has(name); }
+		if (kind == "function") { return !self.hostedAbi.noreturnFunction(name) && !self.noreturnFunctions.has(name) && self.functionDefinitions.has(name); }
 		if (kind == "static") {
 			Node? method = self.method(owner, name);
-			return method != null && method.access == "class";
+			return method != null && method.access == "class" && !method.isNoreturn;
 		}
-		Vector<string> classes = [];
-		if (self.state.analyzed.isGenericClass(owner)) { classes.push(owner); }
-		else { classes = self.state.analyzed.subclassesOf(owner); }
-		for cls in classes { if (self.method(cls, name) != null) { return true; } }
-		return false;
+		return kind == "potential";
 	}
 
 	/* Whether every call the program resolves this way never returns:
 	 * "function" a top-level function or hosted noreturn function `name`,
-	 * "static" the static method `owner.name`, "dispatch" every method
-	 * `self.name()` dispatches to from class `owner`. */
+	 * "static" the static method `owner.name`, "dispatch" the method
+	 * `self.name()` resolves to from class `owner`; "potential" whether that
+	 * method's body would diverge (noreturnHint). */
 	public bool divergenceAnswer(string kind, string owner, string name) {
 		if (kind == "function") {
-			if (self.hostedAbi.noreturnFunction(name)) { return true; }
-			return self.functionDefinitions.has(name) && self.nonreturning.has(self.functionDefinitions.get(name));
+			if (self.hostedAbi.noreturnFunction(name) || self.noreturnFunctions.has(name)) { return true; }
+			return self.functionDefinitions.has(name) && self.diverging.has(self.functionDefinitions.get(name));
 		}
 		if (kind == "dispatch") { return self.dispatchNeverReturns(owner, name); }
 		Node? method = self.method(owner, name);
-		return method != null && method.access == "class" && self.nonreturning.has(method);
+		if (kind == "potential") { return method != null && self.potentialSet().has(method); }
+		return method != null && method.access == "class" && (method.isNoreturn || self.diverging.has(method));
 	}
 
 	/* The class `self.field` is declared as in non-generic class `owner`, or "". */
@@ -2294,19 +2427,26 @@ class NullableFlow {
 		return null;
 	}
 
-	/* Whether every method `self.name()` can dispatch to from class `owner` diverges. */
+	/* Whether `self.name()` from class `owner` never returns: its method is
+	 * declared @noreturn. No override is consulted, so a subclass in a later
+	 * module cannot change the answer; an override of a @noreturn method is
+	 * @noreturn too. */
 	private bool dispatchNeverReturns(string owner, string name) {
-		Vector<string> classes = [];
-		if (self.state.analyzed.isGenericClass(owner)) { classes.push(owner); }
-		else { classes = self.state.analyzed.subclassesOf(owner); }
-		bool found = false;
-		for cls in classes {
-			Node? method = self.method(cls, name);
-			if (method == null) { continue; }
-			if (method.access == "class" || !self.nonreturning.has(method)) { return false; }
-			found = true;
+		Node? method = self.method(owner, name);
+		if (method == null) { return false; }
+		if (method.isNoreturn) { return true; }
+		if (self.potential) { return self.diverging.has(method); }
+		Node? call = self.hintCall;
+		if (call != null) {
+			string declaring = self.state.analyzed.methodOwner(owner, name);
+			if (declaring.isEmpty()) { declaring = owner; }
+			self.hints.calls.push(call);
+			self.hints.methods.push(method);
+			self.hints.owners.push(owner);
+			self.hints.names.push(name);
+			self.hints.labels.push(declaring + "." + name);
 		}
-		return found;
+		return false;
 	}
 
 	private bool statementsDiverge(Vector<Node> statements, string owner, Map<string, bool> locals) {
@@ -2322,7 +2462,12 @@ class NullableFlow {
 		if (statement.kind == NK_THROW_STMT) { return true; }
 		if (statement.kind == NK_EXPR_STMT) {
 			Node? called = statement.expr;
-			return called != null && called.kind == NK_CALL_EXPR && self.callDiverges(called, owner, locals, false, null);
+			if (called == null || called.kind != NK_CALL_EXPR) { return false; }
+			if (!self.journalBody) { return self.callDiverges(called, owner, locals, false, null); }
+			self.hintCall = called;
+			bool diverges = self.journaledCallDiverges(called, owner, locals, false);
+			self.hintCall = null;
+			return diverges;
 		}
 		if (statement.kind == NK_BLOCK) { return self.statementsDiverge(statement.statements(), owner, locals); }
 		if (statement.kind == NK_IF_STMT) {

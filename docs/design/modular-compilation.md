@@ -594,7 +594,8 @@ Decided December 11:
 
 - **R1:** greatest fixed point per call-graph SCC.
 - **R2:** `@noreturn` declared on the method; every override is checked to
-  diverge.
+  diverge. Landed: `docs/design/compiler-parity.md` (nullable flow) states the
+  rule, its checks and the migration hint.
 - **R3:** as proposed.
 - **R4:** effects declared on base and interface methods; every override and
   implementation is checked against them.

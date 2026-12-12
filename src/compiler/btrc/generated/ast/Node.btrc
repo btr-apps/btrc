@@ -307,6 +307,7 @@ class Node {
 	public bool isRealtime;
 	public bool uiBlocking;
 	public bool isNothrow;
+	public bool isNoreturn;
 	public bool isNoalloc;
 	public bool isAllocArena;
 	public bool keepReturn;
@@ -375,6 +376,7 @@ class Node {
 		self.uiBlocking = false;
 		self.uiEffect = "";
 		self.isNothrow = false;
+		self.isNoreturn = false;
 		self.isNoalloc = false;
 		self.isAllocArena = false;
 		self.keepReturn = false;

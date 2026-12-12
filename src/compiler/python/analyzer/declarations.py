@@ -803,6 +803,14 @@ class HierarchyValidator:
                         f"parent class '{declaration.parent}'",
                         parent_sub,
                     )
+                    if parent_method.is_noreturn and not member.is_noreturn:
+                        base = parent.method_owners.get(member.name, parent.name)
+                        self.context.error(
+                            f"Override '{declaration.name}.{member.name}' of @noreturn method "
+                            f"'{base}.{member.name}' must be declared @noreturn",
+                            member.line,
+                            member.col,
+                        )
 
     def _validate_signature(self, class_name, implementation, expected, source, substitutions=None) -> None:
         name = implementation.name

@@ -80,7 +80,7 @@ class AstBinaryCodec {
 				break;
 			}
 			case 6: {
-				w.varint((node.isRealtime ? 1ULL : 0ULL) | (node.isUi ? 2ULL : 0ULL) | (node.uiBlocking ? 4ULL : 0ULL) | (node.isNothrow ? 8ULL : 0ULL) | (node.isNoalloc ? 16ULL : 0ULL) | (node.isAllocArena ? 32ULL : 0ULL) | (node.keepReturn ? 64ULL : 0ULL));
+				w.varint((node.isRealtime ? 1ULL : 0ULL) | (node.isUi ? 2ULL : 0ULL) | (node.uiBlocking ? 4ULL : 0ULL) | (node.isNothrow ? 8ULL : 0ULL) | (node.isNoreturn ? 16ULL : 0ULL) | (node.isNoalloc ? 32ULL : 0ULL) | (node.isAllocArena ? 64ULL : 0ULL) | (node.keepReturn ? 128ULL : 0ULL));
 				AstBinaryCodec.encode(w, node.returnType);
 				w.str(node.name);
 				w.varint((unsigned long long)node.params().length);
@@ -245,7 +245,7 @@ class AstBinaryCodec {
 				break;
 			}
 			case 23: {
-				w.varint((node.isPrivateStatic ? 1ULL : 0ULL) | (node.isConstructor ? 2ULL : 0ULL) | (node.isRealtime ? 4ULL : 0ULL) | (node.isUi ? 8ULL : 0ULL) | (node.uiBlocking ? 16ULL : 0ULL) | (node.isNothrow ? 32ULL : 0ULL) | (node.isNoalloc ? 64ULL : 0ULL) | (node.isAllocArena ? 128ULL : 0ULL) | (node.isAbstract ? 256ULL : 0ULL) | (node.isOverride ? 512ULL : 0ULL) | (node.keepReturn ? 1024ULL : 0ULL));
+				w.varint((node.isPrivateStatic ? 1ULL : 0ULL) | (node.isConstructor ? 2ULL : 0ULL) | (node.isRealtime ? 4ULL : 0ULL) | (node.isUi ? 8ULL : 0ULL) | (node.uiBlocking ? 16ULL : 0ULL) | (node.isNothrow ? 32ULL : 0ULL) | (node.isNoreturn ? 64ULL : 0ULL) | (node.isNoalloc ? 128ULL : 0ULL) | (node.isAllocArena ? 256ULL : 0ULL) | (node.isAbstract ? 512ULL : 0ULL) | (node.isOverride ? 1024ULL : 0ULL) | (node.keepReturn ? 2048ULL : 0ULL));
 				bool template = node.genericParams().length > 0;
 				if (template) { w.enterTemplate(); }
 				w.str(node.access);
@@ -921,9 +921,10 @@ class AstBinaryCodec {
 				node.isUi = (flags & 2ULL) != 0ULL;
 				node.uiBlocking = (flags & 4ULL) != 0ULL;
 				node.isNothrow = (flags & 8ULL) != 0ULL;
-				node.isNoalloc = (flags & 16ULL) != 0ULL;
-				node.isAllocArena = (flags & 32ULL) != 0ULL;
-				node.keepReturn = (flags & 64ULL) != 0ULL;
+				node.isNoreturn = (flags & 16ULL) != 0ULL;
+				node.isNoalloc = (flags & 32ULL) != 0ULL;
+				node.isAllocArena = (flags & 64ULL) != 0ULL;
+				node.keepReturn = (flags & 128ULL) != 0ULL;
 				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.returnType = (Node)child; } }
 				node.name = r.str();
 				{
@@ -1217,11 +1218,12 @@ class AstBinaryCodec {
 				node.isUi = (flags & 8ULL) != 0ULL;
 				node.uiBlocking = (flags & 16ULL) != 0ULL;
 				node.isNothrow = (flags & 32ULL) != 0ULL;
-				node.isNoalloc = (flags & 64ULL) != 0ULL;
-				node.isAllocArena = (flags & 128ULL) != 0ULL;
-				node.isAbstract = (flags & 256ULL) != 0ULL;
-				node.isOverride = (flags & 512ULL) != 0ULL;
-				node.keepReturn = (flags & 1024ULL) != 0ULL;
+				node.isNoreturn = (flags & 64ULL) != 0ULL;
+				node.isNoalloc = (flags & 128ULL) != 0ULL;
+				node.isAllocArena = (flags & 256ULL) != 0ULL;
+				node.isAbstract = (flags & 512ULL) != 0ULL;
+				node.isOverride = (flags & 1024ULL) != 0ULL;
+				node.keepReturn = (flags & 2048ULL) != 0ULL;
 				node.access = r.str();
 				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.returnType = (Node)child; } }
 				node.name = r.str();

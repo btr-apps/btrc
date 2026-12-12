@@ -79,10 +79,10 @@ class SemanticAnalyzer:
             generics,
             generated_symbols,
         )
-        expressions = ExpressionAnalyzer(
-            session, declarations, index, types, aggregates, storage, ownership, calls, gpu, generics
-        )
         flow = ControlFlowAnalyzer(session, types, index)
+        expressions = ExpressionAnalyzer(
+            session, declarations, index, types, aggregates, storage, ownership, calls, gpu, generics, flow
+        )
         realtime = RealtimeAnalyzer(session, index, runtime_helpers)
         ui_effects = UiEffectAnalyzer(session, index)
         verifiability = VerifiabilityAnalyzer(session, index)

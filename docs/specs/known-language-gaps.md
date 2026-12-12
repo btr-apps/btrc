@@ -529,8 +529,8 @@ a possibly-null value (`null`, a `T?` value, a `?:` with such an arm, an
 `a ?? b` whose fallback may be null) stored into a non-nullable class,
 interface or `string` reference by an initializer, `=`, `return`, a call
 argument, or a field or parameter default. A null check, an early `return`,
-`throw` or call that never returns (`exit`, `abort`, or a function every path
-of which ends in one), or a store of a non-null value silences them on the
+`throw` or call that never returns (`exit`, `abort`, a function or method
+declared `@noreturn`, or a function every path of which ends in one), or a store of a non-null value silences them on the
 paths it proves. A warning never fails a compile; the compiler, the stdlib and
 the examples are kept free of them. `docs/design/compiler-parity.md` records
 the exact rule.

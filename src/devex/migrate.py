@@ -2150,6 +2150,7 @@ _MEMBER_MODIFIERS: frozenset[TokenKind] = frozenset(
         TokenKind.AT_UI,
         TokenKind.AT_BLOCKING,
         TokenKind.AT_NOTHROW,
+        TokenKind.AT_NORETURN,
         TokenKind.AT_NOALLOC,
         TokenKind.AT_ALLOC,
         TokenKind.AT_MUST_CLOSE,

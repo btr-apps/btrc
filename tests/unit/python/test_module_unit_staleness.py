@@ -401,6 +401,8 @@ int main() {
 
 # Each way a call can never return: a top-level function, a static method, and
 # a method `self` dispatches to, each defined in `Lib` and called from `Use`.
+# A dispatched call never returns only when its method is declared @noreturn,
+# so its edit drops the annotation: an interface change, not a body fact.
 _DIVERGENCE_PROGRAMS = {
     "function": {
         "Lib.btrc": """void fail() {
@@ -446,6 +448,7 @@ int use(int key) {{
         "Lib.btrc": """class Guard {
 	public Guard() {}
 
+	@noreturn
 	public void stop() {
 		exit(1);
 	}
@@ -477,6 +480,16 @@ int use(int key) {{
 }
 
 
+_DIVERGENCE_EDITS = {
+    "function": ("exit(1);", "return;"),
+    "static": ("exit(1);", "return;"),
+    "dispatch": (
+        "@noreturn\n\tpublic void stop() {\n\t\texit(1);",
+        "public void stop() {\n\t\treturn;",
+    ),
+}
+
+
 @pytest.mark.parametrize("form", sorted(_DIVERGENCE_PROGRAMS))
 def test_a_callee_that_starts_returning_replays_no_stale_warning(
     compiler: str, form: str, tmp_path, request
@@ -487,7 +500,7 @@ def test_a_callee_that_starts_returning_replays_no_stale_warning(
         request,
         tmp_path,
         _DIVERGENCE_PROGRAMS[form],
-        {"Lib.btrc": ("exit(1);", "return;")},
+        {"Lib.btrc": _DIVERGENCE_EDITS[form]},
         "--warn-nullable",
     )
     assert not cold.diagnostics
@@ -505,6 +518,7 @@ _DISPATCH_PROGRAM = {
 class Base {
 	public Base() {}
 
+	@noreturn
 	public void stop() {
 		exit(1);
 	}
@@ -524,6 +538,7 @@ class Base {
 class Sub extends Base {
 	public Sub() {}
 
+	@noreturn
 	public void stop() {
 		exit(2);
 	}
@@ -541,24 +556,61 @@ int main() {
 }
 
 
-def test_verify_mode_accepts_a_record_whose_answers_moved(
+def test_an_override_body_edit_is_no_answer_a_dispatching_caller_reads(
     compiler: str, tmp_path, request
 ):
-    """A record a replay would reject, because a "never returns" answer moved,
-    is not a disagreement for BTRC_VERIFY_VALIDATION_RECORDS (btrcc; btrcpy
-    keeps no analysis records)."""
-    _, _, clean = _incremental_matches_clean(
+    """A dispatched call reads only the @noreturn declaration (decision R2):
+    an override's body is no fact of its base's callers, and a record replayed
+    after the override changes agrees with live validation
+    (BTRC_VERIFY_VALIDATION_RECORDS, btrcc; btrcpy keeps no analysis
+    records)."""
+    cold, _, clean = _incremental_matches_clean(
         compiler,
         request,
         tmp_path,
         _DISPATCH_PROGRAM,
-        {"Sub.btrc": ("exit(2);", "return;")},
+        {"Sub.btrc": ("exit(2);", 'throw "stopped";')},
         "--warn-nullable",
         environment={"BTRC_VERIFY_VALIDATION_RECORDS": "1"},
+    )
+    assert not cold.diagnostics
+    assert not clean.diagnostics
+
+
+_HINT_PROGRAM = {
+    "Lib.btrc": """class Guard {
+	public Guard() {}
+
+	public void stop() {
+		exit(1);
+	}
+}
+""",
+    "Use.btrc": _DIVERGENCE_PROGRAMS["dispatch"]["Use.btrc"],
+    "Main.btrc": _MAIN_USES,
+}
+
+
+def test_a_hint_whose_method_starts_returning_is_not_replayed(
+    compiler: str, tmp_path, request
+):
+    """Whether a method's body diverges decides the @noreturn hint a warning
+    carries: a body fact, journaled with the warning."""
+    cold, _, clean = _incremental_matches_clean(
+        compiler,
+        request,
+        tmp_path,
+        _HINT_PROGRAM,
+        {"Lib.btrc": ("exit(1);", "return;")},
+        "--warn-nullable",
+    )
+    assert any("add `@noreturn` to `Guard.stop`" in line for line in cold.diagnostics), (
+        cold.diagnostics
     )
     assert any("Possibly-null value stored" in line for line in clean.diagnostics), (
         clean.diagnostics
     )
+    assert not any("@noreturn" in line for line in clean.diagnostics), clean.diagnostics
 
 
 _IMPORT_ORDER_PROGRAM = {
