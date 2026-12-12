@@ -237,7 +237,9 @@ class TaskScheduler {
 	private Array<int> _gathered;
 	private long long _dispatched = 0LL;
 	private long long _cancelled = 0LL;
-	private bool _closed = false;
+	/* Stop admission before shutdown. A nonempty thread list while
+	 * closed means a join still needs to succeed before teardown. */
+	private bool _closed = true;
 
 	/// Starts the workers.
 	///
@@ -315,11 +317,14 @@ class TaskScheduler {
 			}
 			self._inboxes[worker] = inbox;
 		}
+		self._closed = false;
 		for (int worker = 0; worker < self._workerCount; worker++) {
 			var body = TaskWorker(self, worker, worker < cpu ? (int)TASK_CPU : (int)TASK_IO);
 			var thread = NativeWorker();
 			if (thread.start(body) != NATIVE_WORKER_STARTED) {
-				self.close();
+				/* The caller never receives a partially constructed scheduler
+				 * to retry a transient join failure on. */
+				if (!self.finishClose()) { self.close(); }
 				throw f"TaskScheduler cannot start worker {worker}";
 			}
 			self._bodies.push(body);
@@ -361,9 +366,13 @@ class TaskScheduler {
 	///
 	/// @param handler the work the client's tasks run
 	/// @returns the client number for `submit`, `poll` and `cancel`
-	/// @throws when 64 clients are already registered
+	/// @throws when closing or 64 clients are already registered
 	public int addClient(ITaskHandler handler) {
 		self.enter();
+		if (self._closed) {
+			self.leave();
+			throw "TaskScheduler is closed";
+		}
 		int client = 0;
 		while (client < self._clients && self._handlers[client] != null) { client++; }
 		if (client >= self._maxClients) {
@@ -383,8 +392,12 @@ class TaskScheduler {
 	/// number can be reused once this returns.
 	///
 	/// @param client the registration to retire
+	/// @throws while a failed scheduler close still has workers to join
 	public void removeClient(int client) {
-		if (self._closed) { return; }
+		if (self._closed) {
+			if (self._threads.length > 0) { throw "Retry TaskScheduler.close before releasing clients"; }
+			return;
+		}
 		self.enter();
 		if (client < 0 || client >= self._clients || !self._accepting[client]) {
 			self.leave();
@@ -418,17 +431,17 @@ class TaskScheduler {
 	/// A client's current generation.
 	///
 	/// @param client the client
-	/// @returns the generation its new tasks carry
+	/// @returns the generation its new tasks carry, or -1 after teardown
 	@alloc(none)
-	public int generation(int client) { return self._generations[client].load(MemoryOrder.ACQUIRE); }
+	public int generation(int client) { return self._generations == null ? -1 : self._generations[client].load(MemoryOrder.ACQUIRE); }
 
 	/// Whether a task's client has not cancelled since it was submitted.
 	/// Safe on any thread; a handler calls it to stop early.
 	///
 	/// @param task the task
-	/// @returns false once its generation is stale
+	/// @returns false once its generation is stale or shutdown starts
 	@alloc(none)
-	public bool isCurrent(int task) { return self._generations[self._client[task]].load(MemoryOrder.ACQUIRE) == self._generation[task]; }
+	public bool isCurrent(int task) { return !self._stopping.load(MemoryOrder.ACQUIRE) && self._generations[self._client[task]].load(MemoryOrder.ACQUIRE) == self._generation[task]; }
 
 	/// How many of a client's tasks are pending or running.
 	///
@@ -439,7 +452,7 @@ class TaskScheduler {
 
 	@alloc(none)
 	private int submitHeld(int client, TaskPriority priority, double score, long long subject, int argument, TaskLane lane) {
-		if (self._freeCount == 0 || client < 0 || client >= self._clients || !self._accepting[client]) { return -1; }
+		if (self._closed || self._freeCount == 0 || client < 0 || client >= self._clients || !self._accepting[client]) { return -1; }
 		self._freeCount--;
 		int task = self._freeTasks[self._freeCount];
 		self._subject[task] = subject;
@@ -482,9 +495,9 @@ class TaskScheduler {
 	/// `isCurrent` turn false. Safe on any thread.
 	///
 	/// @param client the client
-	/// @returns the generation the client's new tasks carry
+	/// @returns the generation the client's new tasks carry, or -1 during shutdown
 	@alloc(none)
-	public int cancel(int client) { return self._generations[client].fetchAdd(1, MemoryOrder.ACQ_REL) + 1; }
+	public int cancel(int client) { return self._stopping.load(MemoryOrder.ACQUIRE) ? -1 : self._generations[client].fetchAdd(1, MemoryOrder.ACQ_REL) + 1; }
 
 	private int rescoreHeld(int client, ITaskRanker ranker) {
 		int current = self._generations[client].load(MemoryOrder.ACQUIRE);
@@ -530,7 +543,7 @@ class TaskScheduler {
 	/// @param task the task
 	/// @returns true while `setScore`, `reprioritize` and `cancelTask` apply
 	@alloc(none)
-	public bool isPending(int task) { return task >= 0 && task < self._capacity && self._state[task] == (int)TASK_SLOT_PENDING; }
+	public bool isPending(int task) { return !self._closed && task >= 0 && task < self._capacity && self._state[task] == (int)TASK_SLOT_PENDING; }
 
 	/// Queues a task.
 	///
@@ -540,7 +553,7 @@ class TaskScheduler {
 	/// @param subject what the task is about, passed to the handler
 	/// @param argument a second number for the handler
 	/// @param lane the lane that runs it
-	/// @returns the task number, or -1 when the table is full or the client has retired
+	/// @returns the task number, or -1 when closed, full or the client has retired
 	@alloc(none)
 	public int submit(int client, TaskPriority priority, double score, long long subject, int argument, TaskLane lane = TASK_CPU) {
 		self.enter();
@@ -571,7 +584,7 @@ class TaskScheduler {
 	@alloc(none)
 	public bool setScore(int task, double score) {
 		self.enter();
-		bool moved = self.setScoreHeld(task, score);
+		bool moved = !self._closed && self.setScoreHeld(task, score);
 		self.leave();
 		return moved;
 	}
@@ -593,7 +606,7 @@ class TaskScheduler {
 	@alloc(none)
 	public bool reprioritize(int task, TaskPriority priority, double score) {
 		self.enter();
-		bool moved = self.reprioritizeHeld(task, priority, score);
+		bool moved = !self._closed && self.reprioritizeHeld(task, priority, score);
 		self.leave();
 		return moved;
 	}
@@ -610,7 +623,7 @@ class TaskScheduler {
 	public int rescore(int client, ITaskRanker ranker) {
 		self.enter();
 		try {
-			return self.rescoreHeld(client, ranker);
+			return self._closed ? 0 : self.rescoreHeld(client, ranker);
 		} finally {
 			self.leave();
 		}
@@ -623,7 +636,7 @@ class TaskScheduler {
 	@alloc(none)
 	public bool cancelTask(int task) {
 		self.enter();
-		bool cancelled = self.cancelHeld(task);
+		bool cancelled = !self._closed && self.cancelHeld(task);
 		self.leave();
 		return cancelled;
 	}
@@ -636,7 +649,7 @@ class TaskScheduler {
 	@alloc(none)
 	public int pump() {
 		self.enter();
-		int sent = self.pumpHeld();
+		int sent = self._closed ? 0 : self.pumpHeld();
 		self.leave();
 		return sent;
 	}
@@ -867,6 +880,7 @@ class TaskScheduler {
 		completion.argument = 0;
 		completion.result = 0;
 		completion.ran = false;
+		if (self._closed) { return completion; }
 		int task = self._doneHead[client];
 		if (task < 0) { return completion; }
 		self._doneHead[client] = self._next[task];
@@ -887,7 +901,7 @@ class TaskScheduler {
 	///
 	/// @param milliseconds the longest wait
 	public void waitForCompletion(int milliseconds) {
-		if (self._finished.length > 0u) { return; }
+		if (self._closed || self._finished.length > 0u) { return; }
 		int seen = self._doneSignal.generation;
 		if (self._finished.length > 0u) { return; }
 		self._doneSignal.parkFor(seen, milliseconds);
@@ -905,7 +919,7 @@ class TaskScheduler {
 			int task = 0;
 			if (SPSCQueues.tryPopBorrowed(inbox, &task)) {
 				int client = self._client[task];
-				bool current = self._generations[client].load(MemoryOrder.ACQUIRE) == self._generation[task];
+				bool current = self.isCurrent(task);
 				int result = 0;
 				if (current) {
 					var handler = self._handlers[client];
@@ -929,15 +943,24 @@ class TaskScheduler {
 		}
 	}
 
-	/// Stops and joins the workers. Tasks still queued are dropped.
-	/// Idempotent.
-	public void close() {
-		if (self._closed) { return; }
-		self._closed = true;
-		self._stopping.store(true, MemoryOrder.RELEASE);
-		self._cpuSignal.notify();
-		self._ioSignal.notify();
-		for thread in self._threads { thread.join(); }
+	private bool finishClose() {
+		if (self._closed && self._threads.length == 0) { return true; }
+		if (!self._closed) {
+			self.enter();
+			self._closed = true;
+			self._stopping.store(true, MemoryOrder.RELEASE);
+			self.leave();
+			self._cpuSignal.notify();
+			self._ioSignal.notify();
+		}
+		/* A failed join can leave a worker reading its inbox or publishing
+		 * a completion. Keep every table, handler and signal until all
+		 * joins succeed. NativeWorker skips handles already joined. */
+		bool joined = true;
+		for thread in self._threads {
+			if (!thread.join()) { joined = false; }
+		}
+		if (!joined) { return false; }
 		for body in self._bodies { body.owner = null; }
 		self._threads.clear();
 		self._bodies.clear();
@@ -947,6 +970,16 @@ class TaskScheduler {
 		self._ioSignal.close();
 		self._doneSignal.close();
 		self._finished.close();
+		return true;
+	}
+
+	/// Stops accepting work, joins all workers and drops pending tasks.
+	/// Stop producers first and call from the owner thread. Safe to repeat.
+	///
+	/// @throws on a failed native join. Retain all client resources and
+	/// retry close on the same thread before releasing them.
+	public void close() {
+		if (!self.finishClose()) { throw "TaskScheduler worker join failed. Retry close"; }
 	}
 
 	public void __del__() { self.close(); }
