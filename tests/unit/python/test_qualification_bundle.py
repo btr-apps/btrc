@@ -180,6 +180,7 @@ def test_the_main_tier_is_the_full_matrix_and_extended_and_release_contain_it() 
         "bootstrap",
         "c11-gcc",
         "c11-clang",
+        "c11-gcc-16",
     ]
     # Native Wayland gates Linux GUI and E40 on every push and nightly tier.
     assert list(_rows(ci, "linux-gui")) == [f"wayland-{index}" for index in range(4)]
@@ -191,6 +192,7 @@ def test_the_main_tier_is_the_full_matrix_and_extended_and_release_contain_it() 
     assert [name for name in _rows(nightly, "tests") if name not in _rows(ci, "tests")] == [
         "c11-gcc-nightly",
         "c11-clang-nightly",
+        "c11-gcc-16-nightly",
     ]
     assert list(_rows(nightly, "linux-gui")) == [f"wayland-{index}" for index in range(4)]
     assert list(_rows(nightly, "linux-gui-coverage")) == ["wayland"]

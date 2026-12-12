@@ -182,6 +182,7 @@ c_compat/RecordTagGenericCollision.btrc
 c_compat/RecordTagGenericShadow.btrc
 c_compat/RecordTagSpelling.btrc
 c_compat/RegisterStorage.btrc
+c_compat/SignedAbiIntegerMixes.btrc
 c_compat/TypedefRecords.btrc
 c_compat/UnionDeclaration.btrc
 c_compat/UnionLayout.btrc
@@ -1036,6 +1037,7 @@ strings/FstringWithListSize.btrc
 strings/FstringWithString.btrc
 strings/FstringWithStringMethod.btrc
 strings/Fstrings.btrc
+strings/IndexLoweredStringBehindLengthCheck.btrc
 strings/LiteralBraces.btrc
 strings/Regex.btrc
 strings/RegexSafety.btrc

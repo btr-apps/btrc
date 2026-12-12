@@ -1,0 +1,37 @@
+/* Indexes a freshly lowered string behind a length check the C compiler
+ * cannot see, as SVM's VMNetwork.isValidMacAddress did. GCC 16, with the
+ * runtime's string helpers inlined, followed the empty-string path to a
+ * one-byte allocation and reported the index as out of bounds; the strict
+ * C11 rows compile this with -Werror. */
+import Library.Testing.Expect;
+
+class Mac {
+	class bool isHexByte(string part) {
+		if (part.length != 2) { return false; }
+		for (int i = 0; i < 2; i++) {
+			var c = part[i];
+			bool ok = Strings.isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+			if (!ok) { return false; }
+		}
+		return true;
+	}
+
+	class bool isValid(string mac) {
+		var parts = Strings.split(mac.trim(), ":");
+		if (parts.length != 6) { return false; }
+		for part in parts {
+			if (!Mac.isHexByte(part)) { return false; }
+		}
+		// Multicast addresses set bit 0 of the first octet: the low bit of its second hex digit.
+		var secondNibble = parts.get(0).toLower()[1];
+		return !(secondNibble == '1' || secondNibble == '3' || secondNibble == '5' || secondNibble == '7' || secondNibble == '9' || secondNibble == 'b' || secondNibble == 'd' || secondNibble == 'f');
+	}
+}
+
+int main() {
+	Expect.isTrue(Mac.isValid("52:54:00:12:34:56"));
+	Expect.isTrue(!Mac.isValid("01:00:5E:00:00:01"));
+	Expect.isTrue(!Mac.isValid("52:54:00:12:34"));
+	print("PASS: test_index_lowered_string_behind_length_check");
+	return 0;
+}

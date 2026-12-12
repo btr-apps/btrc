@@ -689,15 +689,21 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         c_source=(
             'static inline char* __btrc_string_alloc(int length) {\n    if (length < 0'
             ') {\n        fprintf(stderr, "btrc: negative string allocation\\n"); exit('
-            '1);\n    }\n#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_R'
-            'UNTIME)\n    if (length <= 4079) return __btrc_fast_slab_alloc(length);\n '
-            '   char* result = (char*)__btrc_safe_realloc(NULL, (size_t)length + 1);\n'
-            "    result[length] = '\\0';\n    return __btrc_fast_large_adopt(result, (u"
-            'nsigned int)length);\n#else\n    char* result = (char*)__btrc_safe_realloc'
-            "(\n        NULL, (size_t)length + 1);\n    result[length] = '\\0';\n    char"
-            '* adopted = __btrc_string_adopt(result);\n    if (!adopted) {\n        fpr'
-            'intf(stderr, "btrc: string allocation adoption failed\\n"); exit(1);\n    '
-            '}\n    return adopted;\n#endif\n}'
+            '1);\n    }\n    char* string;\n#if defined(BTRC_SINGLE_THREADED) && defined'
+            '(BTRC_BATCH_FAST_RUNTIME)\n    if (length <= 4079) {\n        string = __b'
+            'trc_fast_slab_alloc(length);\n    } else {\n        char* result = (char*)'
+            '__btrc_safe_realloc(NULL, (size_t)length + 1);\n        result[length] = '
+            "'\\0';\n        string = __btrc_fast_large_adopt(result, (unsigned int)len"
+            'gth);\n    }\n#else\n    char* result = (char*)__btrc_safe_realloc(\n       '
+            " NULL, (size_t)length + 1);\n    result[length] = '\\0';\n    string = __bt"
+            'rc_string_adopt(result);\n    if (!string) {\n        fprintf(stderr, "btr'
+            'c: string allocation adoption failed\\n"); exit(1);\n    }\n#endif\n    /* G'
+            'enerated code indexes strings behind length checks the C compiler\n     *'
+            ' cannot see. Once this helper is inlined, GCC 16 follows the path where\n'
+            '     * the string is empty and reports an index past its one-byte object'
+            '\n     * (-Warray-bounds), which -Werror turns into a failed build. Readi'
+            'ng the\n     * pointer back through a volatile slot hides the allocation '
+            'size. */\n    char* volatile unbounded = string;\n    return unbounded;\n}'
         ),
         depends_on=('__btrc_safe_realloc', '__btrc_string_adopt'),
         required_headers=(),

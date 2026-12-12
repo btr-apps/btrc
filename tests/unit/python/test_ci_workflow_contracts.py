@@ -1382,20 +1382,21 @@ def test_linux_test_shards_partition_the_suite_across_parallel_jobs() -> None:
         "bootstrap",
         "c11-gcc",
         "c11-clang",
+        "c11-gcc-16",
     ]
     for _, target in shards:
         rule = target.split()[0]
         assert f"\n{rule}:" in makefile, target
     # One row per C compiler: its -O0 and -O2 cells run in sequence and share their generated C.
     assert [target for shard, target in shards if shard.startswith("c11-")] == [
-        f"test-c11-compiler C11_CC={cc}" for cc in ("gcc", "clang")
+        f"test-c11-compiler C11_CC={cc}" for cc in ("gcc", "clang", "gcc-16")
     ]
     # -O1 and -O3 are nightly: the extended tier adds them, and a release runs every row.
-    nightly = [f"c11-{cc}-nightly" for cc in ("gcc", "clang")]
+    nightly = [f"c11-{cc}-nightly" for cc in ("gcc", "clang", "gcc-16")]
     for tier in ("extended", "release"):
         added = [row for row in _tier_shards("ci.yml", tier) if row not in shards]
         assert added == [
-            (f"c11-{cc}-nightly", f"test-c11-compiler C11_CC={cc} C11_SET=nightly") for cc in ("gcc", "clang")
+            (f"c11-{cc}-nightly", f"test-c11-compiler C11_CC={cc} C11_SET=nightly") for cc in ("gcc", "clang", "gcc-16")
         ]
     # Every shard restores the run's image and compiler and runs one make
     # target with the budgets the container needs: a helper driver is still

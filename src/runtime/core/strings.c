@@ -657,21 +657,31 @@ static inline char* __btrc_string_alloc(int length) {
     if (length < 0) {
         fprintf(stderr, "btrc: negative string allocation\n"); exit(1);
     }
+    char* string;
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-    if (length <= 4079) return __btrc_fast_slab_alloc(length);
-    char* result = (char*)__btrc_safe_realloc(NULL, (size_t)length + 1);
-    result[length] = '\0';
-    return __btrc_fast_large_adopt(result, (unsigned int)length);
+    if (length <= 4079) {
+        string = __btrc_fast_slab_alloc(length);
+    } else {
+        char* result = (char*)__btrc_safe_realloc(NULL, (size_t)length + 1);
+        result[length] = '\0';
+        string = __btrc_fast_large_adopt(result, (unsigned int)length);
+    }
 #else
     char* result = (char*)__btrc_safe_realloc(
         NULL, (size_t)length + 1);
     result[length] = '\0';
-    char* adopted = __btrc_string_adopt(result);
-    if (!adopted) {
+    string = __btrc_string_adopt(result);
+    if (!string) {
         fprintf(stderr, "btrc: string allocation adoption failed\n"); exit(1);
     }
-    return adopted;
 #endif
+    /* Generated code indexes strings behind length checks the C compiler
+     * cannot see. Once this helper is inlined, GCC 16 follows the path where
+     * the string is empty and reports an index past its one-byte object
+     * (-Warray-bounds), which -Werror turns into a failed build. Reading the
+     * pointer back through a volatile slot hides the allocation size. */
+    char* volatile unbounded = string;
+    return unbounded;
 }
 /* btrc-runtime-helper:end __btrc_string_alloc */
 /* btrc-runtime-helper:begin __btrc_ascii_upper */
