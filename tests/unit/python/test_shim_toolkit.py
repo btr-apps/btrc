@@ -93,6 +93,10 @@ def declared(header: Path) -> list[str]:
             depth += 1
         elif character == "}":
             depth -= 1
+            # An inline function such as ShimWeb.h's availability check
+            # ends here, without a semicolon before the next declaration.
+            if depth == 0:
+                kept.append(";")
         elif depth == 0:
             kept.append(character)
     names = []
