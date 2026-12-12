@@ -22,4 +22,9 @@ class AllocationProbe {
 	///
 	/// @returns the count since `arm`
 	class long allCalls() { return thumbnailProbeAllCalls(); }
+
+	/// CPU time the calling thread has used, unaffected by other load.
+	///
+	/// @returns nanoseconds, or -1 where the system cannot say
+	class long long threadCpuNanos() { return thumbnailProbeThreadCpuNanos(); }
 }

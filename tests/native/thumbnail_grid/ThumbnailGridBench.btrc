@@ -102,6 +102,7 @@ class Bench {
 	public long long started = 0LL;
 	public Samples cpuUpdate = Samples();
 	public Samples cpuFrame = Samples();
+	public Samples threadCpu = Samples();
 	public Samples gpu = Samples();
 	public Samples interval = Samples();
 	/* Fill-in latency: when each item came into view, and when its coarse
@@ -146,6 +147,7 @@ class Bench {
 	/* One frame: update, draw, uploads, submit; at most three in flight. */
 	public void step(bool measure) {
 		long long begin = MonotonicClock.nanoseconds();
+		long long cpuBegin = AllocationProbe.threadCpuNanos();
 		self.grid.driver.clock.setTime(self.simulated);
 		self.grid.update();
 		long long updated = MonotonicClock.nanoseconds();
@@ -155,6 +157,7 @@ class Bench {
 		pass.end();
 		var fence = batch.submit();
 		long long submitted = MonotonicClock.nanoseconds();
+		long long cpuEnd = AllocationProbe.threadCpuNanos();
 		self.inFlight.push(fence);
 		if (self.inFlight.length >= 3) {
 			var oldest = self.inFlight[0];
@@ -166,6 +169,7 @@ class Bench {
 		if (measure) {
 			self.cpuUpdate.add((double)(updated - begin) / 1000000.0);
 			self.cpuFrame.add((double)(submitted - begin) / 1000000.0);
+			if (cpuBegin >= 0LL) { self.threadCpu.add((double)(cpuEnd - cpuBegin) / 1000000.0); }
 			if (self.lastFrameEnd > 0LL) { self.interval.add((double)(submitted - self.lastFrameEnd) / 1000000.0); }
 			self.observe(submitted);
 		}
@@ -222,6 +226,7 @@ class Bench {
 	public void reset() {
 		self.cpuUpdate = Samples();
 		self.cpuFrame = Samples();
+		self.threadCpu = Samples();
 		self.gpu = Samples();
 		self.interval = Samples();
 		self.forgetSeen();
@@ -236,6 +241,7 @@ class Bench {
 		line.append(f"|frames={self.cpuFrame.values.length}|fps={fixed(fps, 0)}");
 		line.append(f"|cpu_update_p50={fixed(self.cpuUpdate.percentile(0.5), 3)}|cpu_update_p99={fixed(self.cpuUpdate.percentile(0.99), 3)}|cpu_update_max={fixed(self.cpuUpdate.maximum(), 3)}");
 		line.append(f"|cpu_frame_p50={fixed(self.cpuFrame.percentile(0.5), 3)}|cpu_frame_p99={fixed(self.cpuFrame.percentile(0.99), 3)}|cpu_frame_max={fixed(self.cpuFrame.maximum(), 3)}");
+		line.append(f"|thread_cpu_p50={fixed(self.threadCpu.percentile(0.5), 3)}|thread_cpu_p99={fixed(self.threadCpu.percentile(0.99), 3)}|thread_cpu_max={fixed(self.threadCpu.maximum(), 3)}");
 		line.append(f"|gpu_p50={fixed(self.gpu.percentile(0.5), 3)}|gpu_p99={fixed(self.gpu.percentile(0.99), 3)}|gpu_max={fixed(self.gpu.maximum(), 3)}");
 		line.append(f"|interval_p99={fixed(self.interval.percentile(0.99), 3)}|over_8_33ms={self.cpuFrame.over(8.333) + self.gpu.over(8.333)}");
 		double cells = self.cells > 0LL ? (double)self.cells : 1.0;

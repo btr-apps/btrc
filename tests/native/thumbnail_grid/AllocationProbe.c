@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <time.h>
 
 static _Atomic int armed;
 static _Atomic long allCalls;
@@ -110,3 +111,9 @@ void thumbnailProbeDisarm(void) {
 long thumbnailProbeThreadCalls(void) { return atomic_load(&threadCalls); }
 
 long thumbnailProbeAllCalls(void) { return atomic_load(&allCalls); }
+
+long long thumbnailProbeThreadCpuNanos(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) != 0) { return -1; }
+    return (long long)now.tv_sec * 1000000000LL + (long long)now.tv_nsec;
+}

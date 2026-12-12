@@ -10,5 +10,8 @@ void thumbnailProbeArm(void);
 void thumbnailProbeDisarm(void);
 long thumbnailProbeThreadCalls(void);
 long thumbnailProbeAllCalls(void);
+/* CPU time the calling thread has used, in nanoseconds, or -1: frame cost
+ * that other load on the machine does not inflate. */
+long long thumbnailProbeThreadCpuNanos(void);
 
 #endif

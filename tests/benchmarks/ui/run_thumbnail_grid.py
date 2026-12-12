@@ -116,9 +116,9 @@ def main() -> int:
             for row in run(executable, "layout", str(size), "0", arrangement)
         ]
     frame_columns = [
-        "items", "arrangement", "fps", "cpu_update_p50", "cpu_update_p99", "cpu_frame_p50", "cpu_frame_p99",
+        "items", "arrangement", "fps", "cpu_update_p50", "cpu_update_p99", "cpu_frame_p50", "cpu_frame_p99", "thread_cpu_p50", "thread_cpu_p99",
         "gpu_p50", "gpu_p99", "gpu_max", "over_8_33ms", "placeholder_pct", "display_pct",
-        "coarse_latency_p95", "display_latency_p50", "display_latency_p95", "tile_mb", "rss_mb",
+        "coarse_latency_p95", "display_latency_p50", "display_latency_p95", "tile_mb", "scratch_mb", "ring_mb", "rss_mb",
     ]  # fmt: skip
     host = f"{platform.node()} {platform.system()} {platform.machine()}"
     print(f"## ThumbnailGrid on {host}, 3840x2160 at scale 2, {'paced at 120 Hz' if arguments.paced else 'uncapped'}\n")

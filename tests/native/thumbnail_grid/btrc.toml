@@ -10,7 +10,7 @@ module = "AllocationProbe"
 header = "AllocationProbe.h"
 language = "c"
 standard = "c11"
-symbols = ["thumbnailProbeAvailable", "thumbnailProbeArm", "thumbnailProbeDisarm", "thumbnailProbeThreadCalls", "thumbnailProbeAllCalls"]
+symbols = ["thumbnailProbeAvailable", "thumbnailProbeArm", "thumbnailProbeDisarm", "thumbnailProbeThreadCalls", "thumbnailProbeAllCalls", "thumbnailProbeThreadCpuNanos"]
 
 [[native.sources]]
 path = "AllocationProbe.c"
