@@ -11,6 +11,16 @@
 
 import Library.Core.Math;
 
+/// An existing prefix index, for example track tops that include extra
+/// take lanes below a fixed header. Indices run from zero through count.
+interface IPrefabOffsets {
+	/// Top of a row in document points. Starts are strictly increasing.
+	///
+	/// @param index row index, or the row count for the document end
+	/// @returns the top, or the bottom of the last row for the sentinel
+	double top(int index);
+}
+
 /// Bounds in item indices. Each end is exclusive.
 class PrefabWindow {
 	/// First resident item, including the leading margin.
@@ -28,6 +38,44 @@ class PrefabWindow {
 
 	/// An empty window.
 	public PrefabWindow() {}
+
+	/// Finds both ends of a variable-height list by binary search. The
+	/// source already owns its layout facts, so the window allocates no
+	/// duplicate prefix table.
+	///
+	/// @param count number of rows
+	/// @param offsets existing row starts
+	/// @param offset requested scroll position
+	/// @param height viewport height
+	/// @param margin additional rows at either end
+	/// @param trailingSpace padding below the last row
+	/// @throws for invalid dimensions
+	public void selectRows(int count, IPrefabOffsets offsets, double offset, double height, int margin, double trailingSpace = 0.0) {
+		if (count < 0 || margin < 0 || height < 0.0 || !Math.isFinite(offset) || !Math.isFinite(height) || trailingSpace < 0.0 || !Math.isFinite(trailingSpace)) { throw "Invalid prefab row window dimensions"; }
+		self.contentHeight = (count > 0 ? offsets.top(count) : 0.0) + trailingSpace;
+		self.offset = Math.clampDouble(offset, 0.0, Math.maxDouble(0.0, self.contentHeight - height));
+		int low = 0;
+		int high = count;
+		while (low < high) {
+			int mid = low + (high - low) / 2;
+			if (offsets.top(mid + 1) <= self.offset) { low = mid + 1; } else { high = mid; }
+		}
+		self.visibleFirst = low;
+		if (height == 0.0 || low == count) {
+			self.first = low;
+			self.end = low;
+			self.visibleEnd = low;
+			return;
+		}
+		high = count;
+		while (low < high) {
+			int mid = low + (high - low) / 2;
+			if (offsets.top(mid) < self.offset + height) { low = mid + 1; } else { high = mid; }
+		}
+		self.visibleEnd = low;
+		self.first = Math.max(0, self.visibleFirst - margin);
+		self.end = count - low <= margin ? count : low + margin;
+	}
 
 	/// Selects a bounded range without visiting any rows.
 	///

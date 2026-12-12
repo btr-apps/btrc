@@ -178,6 +178,9 @@ class PrefabCollection {
 	public int placements = 0;
 	private IPrefabSource _source;
 	private IPrefabSlots? _slots;
+	private IPrefabOffsets? _offsets;
+	private Array<double> _tops;
+	private double _trailingSpace;
 	private int _margin;
 	private int _columns = 1;
 	private double _width = 0.0;
@@ -197,14 +200,20 @@ class PrefabCollection {
 	/// @param capacity maximum resident items, including margins
 	/// @param margin extra rows above and below the viewport
 	/// @param slots native controls, if any
+	/// @param offsets optional row positions for headers above variable-height lanes
+	/// @param trailingSpace padding after the last variable-height row
 	/// @throws for an invalid ring or a template requiring per-item layout or formatting
-	public PrefabCollection(PrefabTemplate template, IPrefabSource source, int capacity, int margin = 1, IPrefabSlots? slots = null) {
+	public PrefabCollection(PrefabTemplate template, IPrefabSource source, int capacity, int margin = 1, IPrefabSlots? slots = null, IPrefabOffsets? offsets = null, double trailingSpace = 0.0) {
 		if (capacity < 1 || margin < 0) { throw "Invalid prefab ring dimensions"; }
 		if (!template.sharedLayout() || template.definition.rowHeight <= 0.0) { throw "PrefabCollection needs a shared layout and a positive row height"; }
 		self.template = template;
 		self.geometry = template.geometry();
 		self._source = source;
 		self._slots = slots;
+		self._offsets = offsets;
+		self._tops = new Array<double>(capacity);
+		self._trailingSpace = trailingSpace;
+		if (offsets == null && trailingSpace != 0.0) { throw "Trailing space needs a row offset source"; }
 		self._margin = margin;
 		self._keys = new Array<long long>(capacity);
 		for (int op = 0; op < template.opCount; op++) {
@@ -279,12 +288,15 @@ class PrefabCollection {
 	private void place(int index) {
 		int slot = index % self._keys.length;
 		long long key = self._source.key(index);
-		if (self._keys[slot] != key) { self.damage.add(index, index + 1); }
+		var offsets = self._offsets;
+		double y = offsets == null ? (double)(index / self._columns) * self.template.definition.rowHeight : offsets.top(index);
+		if (self._tops[slot] != y) { self.damage.invalidate(); }
+		else if (self._keys[slot] != key) { self.damage.add(index, index + 1); }
+		self._tops[slot] = y;
 		self._keys[slot] = key;
 		var slots = self._slots;
 		if (slots != null) {
 			double x = (double)(index % self._columns) * self._width;
-			double y = (double)(index / self._columns) * self.template.definition.rowHeight;
 			slots.place(slot, index, key, x, y, self.geometry);
 		}
 		self.placements++;
@@ -312,7 +324,13 @@ class PrefabCollection {
 	/// @throws if a prop is unbound or the viewport exceeds the ring
 	public bool update(double width, double height, double offset, int columns = 1) {
 		if (width <= 0.0 || !Math.isFinite(width)) { throw "Invalid prefab viewport width"; }
-		self._next.select(self._source.count(), columns, self.template.definition.rowHeight, offset, height, self._margin);
+		var offsets = self._offsets;
+		if (offsets != null) {
+			if (columns != 1) { throw "Variable row offsets need a single column"; }
+			self._next.selectRows(self._source.count(), offsets, offset, height, self._margin, self._trailingSpace);
+		} else {
+			self._next.select(self._source.count(), columns, self.template.definition.rowHeight, offset, height, self._margin);
+		}
 		if (self._next.end - self._next.first > self._keys.length) { throw "Prefab viewport and margins exceed the reserved slots"; }
 		if (!self._started) {
 			for (int prop = 0; prop < self._bindings.length; prop++) {
@@ -363,7 +381,7 @@ class PrefabCollection {
 	public BoundingBox box(int index, int node) {
 		BoundingBox box = self.geometry.box(node);
 		box.x += (float)((double)(index % self._columns) * self._width);
-		box.y += (float)((double)(index / self._columns) * self.template.definition.rowHeight - self.window.offset);
+		box.y += (float)(self._tops[self.slot(index)] - self.window.offset);
 		return box;
 	}
 }

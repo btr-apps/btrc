@@ -111,8 +111,8 @@ interface IPrefabSource {
 	/// @param index current row index
 	/// @returns the stable key
 	long long key(int index);
-	/// Appends ranges whose index to key mapping changed. Include shifted
-	/// indices after an insertion or removal. Invalidate on missed history.
+	/// Appends ranges whose identity or top changed. Include shifted indices
+	/// after an insertion or removal. Invalidate on missed history.
 	///
 	/// @param generation last value seen by this reader, initially zero
 	/// @param out empty ranges supplied by the reader
@@ -227,6 +227,7 @@ class SharedFloatColumn implements IPrefabColumn {
 	private int _stride;
 	private int _channel;
 	private int _first = 0;
+	private int _count = -1;
 
 	/// Borrows a snapshot. For stereo peak and RMS use stride four and
 	/// channel zero or one for the peaks.
@@ -246,9 +247,11 @@ class SharedFloatColumn implements IPrefabColumn {
 	///
 	/// @param values stable snapshot buffer
 	/// @param first row represented by the first record
-	public void window(Array<float> values, int first) {
+	/// @param count complete records copied, or -1 to use the entire buffer
+	public void window(Array<float> values, int first, int count = -1) {
 		self._values = values;
 		self._first = first;
+		self._count = count;
 	}
 
 	/// Numeric values.
@@ -261,7 +264,9 @@ class SharedFloatColumn implements IPrefabColumn {
 	/// @param index row index
 	/// @returns the level or zero
 	public double sample(int index) {
-		long long offset = ((long long)index - (long long)self._first) * (long long)self._stride + (long long)self._channel;
+		long long row = (long long)index - (long long)self._first;
+		if (self._count >= 0 && row >= (long long)self._count) { return 0.0; }
+		long long offset = row * (long long)self._stride + (long long)self._channel;
 		if (offset < 0LL || offset >= (long long)self._values.length) { return 0.0; }
 		return (double)self._values[(int)offset];
 	}
