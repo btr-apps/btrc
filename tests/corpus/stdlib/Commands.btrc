@@ -673,6 +673,29 @@ JSONValue historyTool(MCPServer server, string name, string job = "") {
 	return reply.get("structuredContent");
 }
 
+void preparedJournal(Vector<string> lines) {
+	var project = ProjectHistory();
+	var staged = StagedHistory(project);
+	var commands = Commands(project, project, staged);
+	staged.dispatcher = commands;
+	var journal = CommandJournal(commands);
+	bool cancelled = false;
+	try { CommandJournal.replay(commands, lines); }
+	catch (string error) { cancelled = error.contains("synchronous undo and redo"); }
+	Expect.isTrue(cancelled && commands.pendingHistoryJob.isEmpty() && commands.revision == 0LL);
+	Expect.isTrue(staged.discards == 1 && staged.adoptions == 0 && staged.staged == 0 && staged.live == 11);
+	Expect.isTrue(project.depth == 1 && project.future == 0);
+	var events = journal.since(0);
+	string job = events.at(0).get("job").asString();
+	Expect.isTrue(events.length == 2 && events.at(1).get("outcome").asString() == "cancelled");
+	Expect.isTrue(commands.historyStatus(job).get("status").asString() == "cancelled");
+	Expect.isTrue(commands.finishHistory(job, HISTORY_PREPARATION_READY).kind == OUTCOME_REJECTED);
+	staged.mode = HISTORY_PREPARATION_IMMEDIATE;
+	Expect.intEq(CommandJournal.replay(commands, lines), 1, "only the completed undo replays");
+	Expect.isTrue(project.depth == 0 && project.future == 1 && commands.revision == 1LL);
+	staged.dispatcher = null;
+}
+
 void preparedHistory() {
 	var project = ProjectHistory();
 	var staged = StagedHistory(project);
@@ -701,6 +724,7 @@ void preparedHistory() {
 	var journal = channel.journal.since(0);
 	Expect.isTrue(journal.at(0).get("job").asString() == job && journal.at(0).get("outcome").asString() == "pending");
 	Expect.isTrue(journal.at(journal.length - 1).get("outcome").asString() == "done");
+	preparedJournal(channel.journal.lines);
 	var again = channel.answer("redo", JSONValue.makeObject());
 	if (again == null) { throw "missing pending redo"; }
 	string redoJob = again.get("job").asString();
