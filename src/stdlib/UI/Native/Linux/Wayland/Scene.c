@@ -18,7 +18,7 @@
 #include <string.h>
 
 enum ControlType { FILL, PICTURE, LEVEL, SPINNER, SCROLLBAR, BUTTON, SLIDER, LABEL, TEXT_FIELD, SELECT_MENU, EXTERNAL, DRAWN };
-enum { LEVEL_HEIGHT = 11, SPINNER_SIZE = 16, FRAME_MS = 70 };
+enum { LEVEL_HEIGHT = 11, SPINNER_SIZE = 16, FRAME_MS = 70, FRAME_INTERVAL_MS = 16 };
 static bool darkTheme = true;
 static unsigned long long accessibilityRevision = 1;
 void btrcWaylandAccessibilityChanged(void) { ++accessibilityRevision; }
@@ -93,6 +93,12 @@ static void release(BtrcShimControl *control) {
         if (control->releaseImage) { control->releaseImage(control->imageOwner); }
         else { free(control->image); }
         if (control->drawnMethods) { control->drawnMethods->destroy(control->drawnState); }
+        /* Another control may take this address: forget its painted state. */
+        for (BtrcShimWindow *w = btrcWaylandPlatformWindows(); w; w = w->next) {
+            if (w->paintedFocused == control) { w->paintedFocused = NULL; }
+            if (w->paintedHovered == control) { w->paintedHovered = NULL; }
+            if (w->paintedPressed == control) { w->paintedPressed = NULL; }
+        }
         free(control);
     }
 }
@@ -115,15 +121,67 @@ void btrcWaylandSceneClose(BtrcShimWindow *window) {
     free(window->visible.items);
     free(window->pending.items);
     free(window->background);
+    free(window->frame);
+    free(window->layer);
+    window->frame = NULL;
+    window->layer = NULL;
+}
+
+static int bound(double position, double scale, int maximum);
+
+static void damagePixels(BtrcShimWindow *w, int left, int top, int right, int bottom) {
+    w->sceneDirty = true;
+    if (left >= right || top >= bottom) { return; }
+    if (w->damageLeft >= w->damageRight || w->damageTop >= w->damageBottom) {
+        w->damageLeft = left;
+        w->damageTop = top;
+        w->damageRight = right;
+        w->damageBottom = bottom;
+        return;
+    }
+    if (left < w->damageLeft) { w->damageLeft = left; }
+    if (top < w->damageTop) { w->damageTop = top; }
+    if (right > w->damageRight) { w->damageRight = right; }
+    if (bottom > w->damageBottom) { w->damageBottom = bottom; }
+}
+
+void btrcWaylandSceneDamageAll(BtrcShimWindow *window) {
+    window->damageAll = true;
+    window->sceneDirty = true;
+}
+
+/* A placement paints at most the pixels whose centers lie in its frame and
+ * clip. One more pixel on each side keeps rounding at the edges inside. */
+static void damagePlacement(BtrcShimWindow *w, const BtrcWaylandPlacement *p) {
+    double left = fmax(p->frame.x, p->clip.x), top = fmax(p->frame.y, p->clip.y);
+    double right = fmin(p->frame.x + p->frame.width, p->clip.x + p->clip.width);
+    double bottom = fmin(p->frame.y + p->frame.height, p->clip.y + p->clip.height);
+    if (!(right > left && bottom > top && p->frame.width > 0 && p->frame.height > 0)) { return; }
+    double scale = btrcWaylandWindowPixelDensity(w->native);
+    int width = btrcWaylandWindowPixelWidth(w->native), height = btrcWaylandWindowPixelHeight(w->native);
+    int x0 = bound(left, scale, width) - 1, y0 = bound(top, scale, height) - 1;
+    int x1 = bound(right, scale, width) + 1, y1 = bound(bottom, scale, height) + 1;
+    damagePixels(w, x0 < 0 ? 0 : x0, y0 < 0 ? 0 : y0, x1 > width ? width : x1, y1 > height ? height : y1);
+}
+
+static void damageControl(BtrcShimWindow *w, const BtrcShimControl *control) {
+    if (!control) { return; }
+    for (size_t i = 0; i < w->visible.count; i++) {
+        if (w->visible.items[i].control == control) { damagePlacement(w, &w->visible.items[i]); }
+    }
+}
+
+void btrcWaylandSceneDamageControl(BtrcShimWindow *window, unsigned id) {
+    for (size_t i = 0; i < window->visible.count; i++) {
+        const BtrcShimControl *c = window->visible.items[i].control;
+        if (c && c->id == id) { damagePlacement(window, &window->visible.items[i]); }
+    }
+    window->sceneDirty = true;
 }
 
 void btrcWaylandControlChanged(BtrcShimControl *control) {
     btrcWaylandAccessibilityChanged();
-    for (BtrcShimWindow *w = btrcWaylandPlatformWindows(); w; w = w->next) {
-        for (size_t i = 0; i < w->visible.count; i++) {
-            if (w->visible.items[i].control == control) { w->sceneDirty = true; break; }
-        }
-    }
+    for (BtrcShimWindow *w = btrcWaylandPlatformWindows(); w; w = w->next) { damageControl(w, control); }
 }
 
 static BtrcShimControl *createControl(enum ControlType type, unsigned id) {
@@ -331,6 +389,7 @@ void btrcShimControlSetEnabled(BtrcShimControl *control, bool enabled) {
 void btrcShimControlSetFont(BtrcShimControl *control, double size, bool bold) {
     if (control->field) {
         btrcWaylandFieldSetFont(control->field, size);
+        btrcWaylandControlChanged(control);
     } else if (control->select) {
         btrcWaylandSelectFont(control->select, size, bold);
         btrcWaylandControlChanged(control);
@@ -376,6 +435,7 @@ BtrcShimControl *btrcShimLevelCreate(unsigned id, double warning, double critica
 }
 
 void btrcShimLevelSetValue(BtrcShimControl *c, double value) {
+    if (c->value == value) { return; }
     c->value = value;
     btrcWaylandControlChanged(c);
 }
@@ -488,6 +548,8 @@ void btrcShimScrollbarSet(BtrcShimControl *bar, double offset, double viewport, 
 BtrcShimControl *btrcShimFillCreate(unsigned id) { return createControl(FILL, id); }
 
 void btrcShimFillSet(BtrcShimControl *fill, int red, int green, int blue, int alpha, double radius) {
+    const unsigned char color[4] = {(unsigned char)red, (unsigned char)green, (unsigned char)blue, (unsigned char)alpha};
+    if (!memcmp(fill->color, color, 4) && fill->radius == radius) { return; }
     fill->color[0] = (unsigned char)red;
     fill->color[1] = (unsigned char)green;
     fill->color[2] = (unsigned char)blue;
@@ -498,6 +560,8 @@ void btrcShimFillSet(BtrcShimControl *fill, int red, int green, int blue, int al
 
 void btrcShimFillSetBorder(BtrcShimControl *fill, int red, int green, int blue, int alpha, double width) {
     if (!fill) { return; }
+    const unsigned char color[4] = {(unsigned char)red, (unsigned char)green, (unsigned char)blue, (unsigned char)alpha};
+    if (!memcmp(fill->borderColor, color, 4) && fill->borderWidth == (width > 0.0 ? width : 0.0)) { return; }
     fill->borderColor[0] = (unsigned char)red;
     fill->borderColor[1] = (unsigned char)green;
     fill->borderColor[2] = (unsigned char)blue;
@@ -561,6 +625,25 @@ void btrcShimWindowPlaceHole(BtrcShimWindow *window, double x, double y, double 
     btrcShimWindowPlace(window, NULL, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
 }
 
+static bool samePlacement(const BtrcWaylandPlacement *a, const BtrcWaylandPlacement *b) {
+    return a->control == b->control &&
+           a->frame.x == b->frame.x && a->frame.y == b->frame.y && a->frame.width == b->frame.width && a->frame.height == b->frame.height &&
+           a->clip.x == b->clip.x && a->clip.y == b->clip.y && a->clip.width == b->clip.width && a->clip.height == b->clip.height;
+}
+
+/* A pixel outside every placement that differs between the two passes is
+ * covered by the same placements in the same order, so it paints the same.
+ * The passes share their unchanged start and end; what lies between them is
+ * damaged, as it was and as it is. A control's own changes damage it when
+ * they happen (btrcWaylandControlChanged). */
+static void damagePlacementChanges(BtrcShimWindow *w, const BtrcWaylandPlacements *before, const BtrcWaylandPlacements *after) {
+    size_t n = before->count, m = after->count, head = 0, tail = 0;
+    while (head < n && head < m && samePlacement(&before->items[head], &after->items[head])) { head++; }
+    while (tail < n - head && tail < m - head && samePlacement(&before->items[n - 1 - tail], &after->items[m - 1 - tail])) { tail++; }
+    for (size_t i = head; i < n - tail; i++) { damagePlacement(w, &before->items[i]); }
+    for (size_t i = head; i < m - tail; i++) { damagePlacement(w, &after->items[i]); }
+}
+
 static bool placed(const BtrcShimWindow *w, const BtrcShimControl *control) {
     for (size_t i = 0; i < w->visible.count; ++i) {
         const BtrcWaylandPlacement *p = &w->visible.items[i];
@@ -576,6 +659,7 @@ void btrcShimWindowEndPlacement(BtrcShimWindow *window) {
     window->visible = window->pending;
     btrcWaylandAccessibilityChanged();
     window->pending = previous;
+    damagePlacementChanges(window, &window->pending, &window->visible);
     if (window->tooltipTarget) {
         const BtrcWaylandPlacement *p = inputTarget(window, window->tooltipX, window->tooltipY);
         if (!p || p->control != window->tooltipTarget) { dismissTooltip(window); }
@@ -632,10 +716,15 @@ void btrcShimWindowEndPlacement(BtrcShimWindow *window) {
     }
 }
 
-static void over(unsigned char *dst, const unsigned char *src) {
+static inline void over(unsigned char *dst, const unsigned char *src) {
     unsigned sa = src[3], da = dst[3];
     if (!sa) { return; }
     if (sa == 255 || !da) { memcpy(dst, src, 4); return; }
+    if (da == 255) {
+        /* The general formula with its divisor known: 255 * 255. */
+        for (int i = 0; i < 3; i++) { dst[i] = (unsigned char)((src[i] * sa * 255 + dst[i] * 255 * (255 - sa) + 32512) / 65025); }
+        return;
+    }
     unsigned alpha = sa * 255 + da * (255 - sa);
     for (int i = 0; i < 3; i++) {
         dst[i] = (unsigned char)((src[i] * sa * 255 + dst[i] * da * (255 - sa) + alpha / 2) / alpha);
@@ -649,14 +738,37 @@ static int bound(double position, double scale, int maximum) {
     return pixel < maximum ? (int)pixel : maximum;
 }
 
-static bool rounded(BtrcWaylandRect frame, double radius, double x, double y) {
+static inline bool rounded(BtrcWaylandRect frame, double radius, double x, double y) {
     double dx = fmax(fmax(frame.x + radius - x, x - (frame.x + frame.width - radius)), 0);
     double dy = fmax(fmax(frame.y + radius - y, y - (frame.y + frame.height - radius)), 0);
     return dx * dx + dy * dy <= radius * radius;
 }
 
+/* rounded(), answered at once for a point inside the frame's straight band
+ * across or down, where no corner can reach it. */
+static inline bool insideRounded(BtrcWaylandRect frame, double radius, double x, double y) {
+    double edge = 1.0 / 64, band = radius + edge;
+    if (x >= frame.x + edge && x <= frame.x + frame.width - edge && y >= frame.y + edge && y <= frame.y + frame.height - edge &&
+        ((x >= frame.x + band && x <= frame.x + frame.width - band) || (y >= frame.y + band && y <= frame.y + frame.height - band))) {
+        return true;
+    }
+    return rounded(frame, radius, x, y);
+}
+
 static unsigned coverage(BtrcWaylandRect frame, double radius, double x, double y, double scale) {
     if (radius <= 0) { return 16; }
+    /* The outermost samples bound all sixteen. A pixel whose samples lie
+     * inside the frame and inside its straight band across or down is
+     * covered, so only pixels at an edge or a corner take the full test. */
+    double left = x + (0.5 / 4 - 0.5) / scale, right = x + (3.5 / 4 - 0.5) / scale;
+    double top = y + (0.5 / 4 - 0.5) / scale, bottom = y + (3.5 / 4 - 0.5) / scale;
+    double edge = 1.0 / 64, band = radius + edge;
+    if (left >= frame.x + edge && right <= frame.x + frame.width - edge &&
+        top >= frame.y + edge && bottom <= frame.y + frame.height - edge &&
+        ((left >= frame.x + band && right <= frame.x + frame.width - band) ||
+         (top >= frame.y + band && bottom <= frame.y + frame.height - band))) {
+        return 16;
+    }
     unsigned count = 0;
     for (unsigned v = 0; v < 4; v++) {
         for (unsigned u = 0; u < 4; u++) {
@@ -960,7 +1072,7 @@ bool btrcWaylandSceneInput(BtrcWaylandDisplay *display, const BtrcShimEvent *eve
         } else if (type == BTRC_SHIM_EVENT_MOUSE_BUTTON_UP && event->button == 1 && w->pressed == c) {
             w->pressed = NULL;
         } else { return true; }
-        w->sceneDirty = true;
+        damageControl(w, c);
         btrcWaylandFieldModelChanged(c);
         *handled = true;
         return true;
@@ -1063,11 +1175,91 @@ void btrcWaylandPaintPixel(const BtrcWaylandControlCanvas *canvas, int x, int y,
     }
 }
 
-static void draw(BtrcShimWindow *window, const BtrcWaylandPlacement *p, unsigned char *pixels, int width, int height, double scale) {
+static BtrcWaylandRect intersection(BtrcWaylandRect a, BtrcWaylandRect b) {
+    double left = fmax(a.x, b.x), top = fmax(a.y, b.y);
+    double right = fmin(a.x + a.width, b.x + b.width), bottom = fmin(a.y + a.height, b.y + b.height);
+    return (BtrcWaylandRect){left, top, fmax(0, right - left), fmax(0, bottom - top)};
+}
+
+/* Paint one placement into the pixels whose centers lie in `area` too. Every
+ * pixel's colour depends only on where it is, so painting an area paints
+ * exactly what painting the whole window paints there. */
+/* Whether coverage() and insideRounded() answer this pixel by their fast
+ * paths: then it is wholly inside the fill and its border. For one row the
+ * pixels this holds for are one run, since each condition bounds x on both
+ * sides. */
+static bool fillInterior(BtrcWaylandRect frame, double radius, bool border, BtrcWaylandRect inner, double innerRadius,
+                         double px, double py, double scale) {
+    double edge = 1.0 / 64;
+    double left = px + (0.5 / 4 - 0.5) / scale, right = px + (3.5 / 4 - 0.5) / scale;
+    double top = py + (0.5 / 4 - 0.5) / scale, bottom = py + (3.5 / 4 - 0.5) / scale;
+    if (radius > 0) {
+        double band = radius + edge;
+        if (!(left >= frame.x + edge && right <= frame.x + frame.width - edge &&
+              top >= frame.y + edge && bottom <= frame.y + frame.height - edge &&
+              ((left >= frame.x + band && right <= frame.x + frame.width - band) ||
+               (top >= frame.y + band && bottom <= frame.y + frame.height - band)))) { return false; }
+    }
+    if (!border) { return true; }
+    double band = innerRadius + edge;
+    return inner.width > 0.0 && inner.height > 0.0 &&
+           px >= inner.x + edge && px <= inner.x + inner.width - edge && py >= inner.y + edge && py <= inner.y + inner.height - edge &&
+           ((px >= inner.x + band && px <= inner.x + inner.width - band) || (py >= inner.y + band && py <= inner.y + inner.height - band));
+}
+
+static void fillPixel(const BtrcShimControl *c, BtrcWaylandRect frame, double radius, bool border, BtrcWaylandRect inner,
+                      double innerRadius, double px, double py, double scale, unsigned char *dst) {
+    unsigned cov = coverage(frame, radius, px, py, scale);
+    unsigned char color[4];
+    memcpy(color, c->color, 4);
+    color[3] = (unsigned char)((color[3] * cov + 8) / 16);
+    if (border && cov > 0) {
+        bool inInner = inner.width > 0.0 && inner.height > 0.0 && insideRounded(inner, innerRadius, px, py);
+        if (!inInner) {
+            unsigned char bc[4] = {c->borderColor[0], c->borderColor[1], c->borderColor[2], (unsigned char)((c->borderColor[3] * cov + 8) / 16)};
+            over(color, bc);
+        }
+    }
+    over(dst, color);
+}
+
+/* A fill's pixels from its edges inward on each row, then its interior run
+ * in one colour: what painting each pixel draws, without testing each. */
+static void drawFill(const BtrcShimControl *c, BtrcWaylandRect frame, double radius, unsigned char *pixels, int width,
+                     double scale, int left, int top, int right, int bottom) {
+    bool border = c->borderWidth > 0.0 && c->borderColor[3] > 0;
+    double bw = c->borderWidth;
+    BtrcWaylandRect inner = {frame.x + bw, frame.y + bw, fmax(0.0, frame.width - 2.0 * bw), fmax(0.0, frame.height - 2.0 * bw)};
+    double innerRadius = fmax(0.0, radius - bw);
+    unsigned char solid[4];
+    memcpy(solid, c->color, 4);
+    solid[3] = (unsigned char)((solid[3] * 16 + 8) / 16);
+    for (int y = top; y < bottom; y++) {
+        unsigned char *row = pixels + (size_t)y * width * 4;
+        double py = (y + 0.5) / scale;
+        int x = left;
+        for (; x < right && !fillInterior(frame, radius, border, inner, innerRadius, (x + 0.5) / scale, py, scale); x++) {
+            fillPixel(c, frame, radius, border, inner, innerRadius, (x + 0.5) / scale, py, scale, row + (size_t)x * 4);
+        }
+        int end = right;
+        while (end > x && !fillInterior(frame, radius, border, inner, innerRadius, (end - 1 + 0.5) / scale, py, scale)) {
+            end--;
+            fillPixel(c, frame, radius, border, inner, innerRadius, (end + 0.5) / scale, py, scale, row + (size_t)end * 4);
+        }
+        for (; x < end; x++) { over(row + (size_t)x * 4, solid); }
+    }
+}
+
+static void draw(BtrcShimWindow *window, const BtrcWaylandPlacement *placement, unsigned char *pixels, int width, int height,
+                 double scale, BtrcWaylandRect area) {
+    BtrcWaylandPlacement clipped = {placement->control, placement->frame, intersection(placement->clip, area)};
+    const BtrcWaylandPlacement *p = &clipped;
     BtrcShimControl *c = p->control;
     if (c && (c->closed || (c->type == PICTURE && !c->image))) { return; }
     BtrcWaylandRect frame = p->frame;
     if (frame.width <= 0 || frame.height <= 0 || p->clip.width <= 0 || p->clip.height <= 0) { return; }
+    if (!(fmin(frame.x + frame.width, p->clip.x + p->clip.width) > fmax(frame.x, p->clip.x) &&
+          fmin(frame.y + frame.height, p->clip.y + p->clip.height) > fmax(frame.y, p->clip.y))) { return; }
     if (c && c->type == EXTERNAL) {
         if (c->externalMethods && c->externalMethods->paint) {
             int bw = (int)floor(frame.width * scale + 0.5);
@@ -1162,33 +1354,27 @@ static void draw(BtrcShimWindow *window, const BtrcWaylandPlacement *p, unsigned
     int right = bound(fmin(frame.x + frame.width, p->clip.x + p->clip.width), scale, width);
     int bottom = bound(fmin(frame.y + frame.height, p->clip.y + p->clip.height), scale, height);
     double radius = c ? fmin(c->radius, fmin(frame.width, frame.height) / 2) : 0;
+    if (c && c->type == FILL) {
+        drawFill(c, frame, radius, pixels, width, scale, left, top, right, bottom);
+        return;
+    }
     for (int y = top; y < bottom; y++) {
         for (int x = left; x < right; x++) {
             unsigned char *dst = pixels + ((size_t)y * width + x) * 4;
             if (!c) { memset(dst, 0, 4); continue; }
             double px = (x + 0.5) / scale, py = (y + 0.5) / scale;
             unsigned char color[4];
-            if (c->type == FILL) {
-                unsigned cov = coverage(frame, radius, px, py, scale);
-                memcpy(color, c->color, 4);
-                color[3] = (unsigned char)((color[3] * cov + 8) / 16);
-                if (c->borderWidth > 0.0 && c->borderColor[3] > 0 && cov > 0) {
-                    double bw = c->borderWidth;
-                    BtrcWaylandRect inner = {frame.x + bw, frame.y + bw, fmax(0.0, frame.width - 2.0 * bw), fmax(0.0, frame.height - 2.0 * bw)};
-                    double innerRadius = fmax(0.0, radius - bw);
-                    bool inInner = inner.width > 0.0 && inner.height > 0.0 && rounded(inner, innerRadius, px, py);
-                    if (!inInner) {
-                        unsigned char bc[4] = {c->borderColor[0], c->borderColor[1], c->borderColor[2], (unsigned char)((c->borderColor[3] * cov + 8) / 16)};
-                        over(color, bc);
-                    }
-                }
-            } else if (c->type == LEVEL) { levelPixel(c, frame, px, py, btrcWaylandWindowDark(window), color); }
+            if (c->type == LEVEL) { levelPixel(c, frame, px, py, btrcWaylandWindowDark(window), color); }
             else if (c->type == SCROLLBAR) { scrollPixel(c, frame, &thumb, px, py, btrcWaylandWindowDark(window), color); }
             else if (c->type == SPINNER) { spinnerPixel(c, frame, px, py, phase, btrcWaylandWindowDark(window), color); }
             else { sample(c, (px - frame.x) / fit - 0.5, (py - frame.y) / fit - 0.5, color); }
             over(dst, color);
         }
     }
+}
+
+static BtrcWaylandRect pixelArea(int left, int top, int right, int bottom, double scale) {
+    return (BtrcWaylandRect){left / scale, top / scale, (right - left) / scale, (bottom - top) / scale};
 }
 
 bool btrcShimWindowDrawControls(BtrcShimWindow *window, unsigned char *rgba, int width, int height) {
@@ -1198,40 +1384,108 @@ bool btrcShimWindowDrawControls(BtrcShimWindow *window, unsigned char *rgba, int
     unsigned char *overlay = calloc(1, size);
     if (!overlay) { return false; }
     double scale = btrcWaylandWindowPixelDensity(window->native);
-    for (size_t i = 0; i < window->visible.count; i++) { draw(window, &window->visible.items[i], overlay, width, height, scale); }
+    BtrcWaylandRect area = pixelArea(0, 0, width, height, scale);
+    for (size_t i = 0; i < window->visible.count; i++) { draw(window, &window->visible.items[i], overlay, width, height, scale, area); }
     for (size_t i = 0; i < size; i += 4) { over(rgba + i, overlay + i); }
     free(overlay);
     return true;
 }
 
+/* The controls' layer over the window's background, premultiplied, in the
+ * damaged area only. */
+static void compose(BtrcShimWindow *window, int left, int top, int right, int bottom, double scale) {
+    int width = window->frameWidth, height = window->frameHeight;
+    unsigned char *layer = window->layer;
+    for (int y = top; y < bottom; y++) { memset(layer + ((size_t)y * width + left) * 4, 0, (size_t)(right - left) * 4); }
+    BtrcWaylandRect area = pixelArea(left, top, right, bottom, scale);
+    for (size_t i = 0; i < window->visible.count; i++) { draw(window, &window->visible.items[i], layer, width, height, scale, area); }
+    const unsigned char *background = window->background && window->backgroundWidth == width && window->backgroundHeight == height
+        ? window->background : NULL;
+    for (int y = top; y < bottom; y++) {
+        size_t row = (size_t)y * width;
+        for (int x = left; x < right; x++) {
+            size_t at = row + x;
+            unsigned char pixel[4] = {0, 0, 0, 0};
+            if (background) { memcpy(pixel, background + at * 4, 4); }
+            over(pixel, layer + at * 4);
+            unsigned r = pixel[0], g = pixel[1], b = pixel[2], a = pixel[3];
+            window->frame[at] = a == 255 ? 0xff000000u | r << 16 | g << 8 | b
+                                         : a << 24 | ((r*a+127)/255) << 16 | ((g*a+127)/255) << 8 | ((b*a+127)/255);
+        }
+    }
+}
+
+/* What a control looks like depends on whether it is focused, hovered or
+ * pressed; damage the controls whose look may differ from the last present. */
+static void damageInteraction(BtrcShimWindow *w) {
+    if (w->focused == w->paintedFocused && w->hovered == w->paintedHovered &&
+        w->pressed == w->paintedPressed && w->pressKey == w->paintedPressKey) { return; }
+    damageControl(w, w->paintedFocused);
+    damageControl(w, w->focused);
+    damageControl(w, w->paintedHovered);
+    damageControl(w, w->hovered);
+    damageControl(w, w->paintedPressed);
+    damageControl(w, w->pressed);
+}
+
 bool btrcWaylandScenePresent(BtrcShimWindow *window) {
     int width = btrcWaylandWindowPixelWidth(window->native);
     int height = btrcWaylandWindowPixelHeight(window->native);
+    double scale = btrcWaylandWindowPixelDensity(window->native);
+    bool dark = btrcWaylandWindowDark(window);
     size_t size;
     if (!pixelSize(width, height, &size)) { return false; }
-    uint32_t *pixels = calloc(1, size);
-    if (!pixels) { return false; }
-    unsigned char *rgba = (unsigned char *)pixels;
-    if (window->backgroundWidth == width && window->backgroundHeight == height) {
-        memcpy(rgba, window->background, size);
+    if (!window->frame || window->frameWidth != width || window->frameHeight != height || window->frameScale != scale) {
+        uint32_t *frame = malloc(size);
+        unsigned char *layer = malloc(size);
+        if (!frame || !layer) { free(frame); free(layer); return false; }
+        free(window->frame);
+        free(window->layer);
+        window->frame = frame;
+        window->layer = layer;
+        window->frameWidth = width;
+        window->frameHeight = height;
+        window->frameScale = scale;
+        window->damageAll = true;
     }
-    bool ok = btrcShimWindowDrawControls(window, rgba, width, height);
+    if (dark != window->frameDark || !window->native->pixels) { window->damageAll = true; }
+    damageInteraction(window);
+    int left = 0, top = 0, right = width, bottom = height;
+    if (!window->damageAll) {
+        left = window->damageLeft > 0 ? window->damageLeft : 0;
+        top = window->damageTop > 0 ? window->damageTop : 0;
+        right = window->damageRight < width ? window->damageRight : width;
+        bottom = window->damageBottom < height ? window->damageBottom : height;
+    }
+    bool ok = true;
+    if (left < right && top < bottom) {
+        compose(window, left, top, right, bottom, scale);
+        ok = btrcWaylandWindowPaintArea(window->native, window->frame, width, height, (size_t)width * 4, left, top, right, bottom);
+        if (ok) { window->presentedAt = btrcWaylandMilliseconds(); }
+    }
     if (ok) {
-        for (size_t i = 0; i < size / 4; i++) {
-            unsigned r = rgba[i*4], g = rgba[i*4+1], b = rgba[i*4+2], a = rgba[i*4+3];
-            pixels[i] = a << 24 | ((r*a+127)/255) << 16 | ((g*a+127)/255) << 8 | ((b*a+127)/255);
-        }
-        ok = btrcWaylandWindowPaint(window->native, pixels, width, height, (size_t)width * 4);
+        window->sceneDirty = false;
+        window->damageAll = false;
+        window->damageLeft = window->damageTop = window->damageRight = window->damageBottom = 0;
+        window->frameDark = dark;
+        window->paintedFocused = window->focused;
+        window->paintedHovered = window->hovered;
+        window->paintedPressed = window->pressed;
+        window->paintedPressKey = window->pressKey;
     }
-    free(pixels);
-    if (ok) { window->sceneDirty = false; }
     return ok;
+}
+
+static void presentOrDefer(BtrcShimWindow *window) {
+    if (window->native->batchDepth > 0) { window->native->batchScenePending = true; }
+    else { btrcWaylandScenePresent(window); }
 }
 
 /* A native spinner animates on the event loop even while BTRC is waiting
  * for input. Hidden windows and stopped controls leave no timer behind. */
 int btrcWaylandSceneAdvance(int timeout) {
     long long now = btrcWaylandMilliseconds();
+    bool sleeping = timeout != 0;
     for (BtrcShimWindow *w = btrcWaylandPlatformWindows(); w; w = w->next) {
         if (!btrcWaylandWindowMapped(w->native) || btrcShimWindowIsMinimized(w)) { dismissTooltip(w); continue; }
         if (w->tooltipTarget && w->tooltipAt) {
@@ -1241,21 +1495,25 @@ int btrcWaylandSceneAdvance(int timeout) {
                 btrcWaylandShowTooltip(w->native, w->tooltipTarget->tooltip, (int)w->tooltipX, (int)w->tooltipY, btrcWaylandWindowDark(w));
             } else if (timeout < 0 || left < timeout) { timeout = (int)left; }
         }
+        bool animating = false, due = now >= w->animationAt;
         for (size_t i = 0; i < w->visible.count; i++) {
             const BtrcWaylandPlacement *p = &w->visible.items[i];
             const BtrcShimControl *c = p->control;
             if (!c || c->closed || !c->running || p->clip.width <= 0 || p->clip.height <= 0) { continue; }
-            if (now >= w->animationAt) {
-                w->sceneDirty = true;
-                w->animationAt = now + FRAME_MS - now % FRAME_MS;
-            }
+            animating = true;
+            if (due) { damagePlacement(w, p); }
+        }
+        if (animating) {
+            if (due) { w->animationAt = now + FRAME_MS - now % FRAME_MS; }
             int left = (int)(w->animationAt - now);
             if (timeout < 0 || left < timeout) { timeout = left; }
-            break;
         }
         /* Many setters can assemble a single control in one application
-         * turn. Present their final state once before sleeping for input. */
-        if (w->sceneDirty) { btrcWaylandScenePresent(w); }
+         * turn. Present their final state once before sleeping for input.
+         * While the application still has work this turn (it polls), its
+         * own render presents the scene, so an intermediate state waits a
+         * display frame before it is presented here. */
+        if (w->sceneDirty && (sleeping || now - w->presentedAt >= FRAME_INTERVAL_MS)) { btrcWaylandScenePresent(w); }
     }
     return timeout;
 }
@@ -1263,20 +1521,44 @@ int btrcWaylandSceneAdvance(int timeout) {
 void btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *rgba, int width, int height) {
     size_t size;
     if (!rgba) {
+        if (window->background) { btrcWaylandSceneDamageAll(window); }
         free(window->background);
         window->background = NULL;
         window->backgroundWidth = window->backgroundHeight = 0;
-        btrcWaylandScenePresent(window);
+        presentOrDefer(window);
         return;
     }
     if (!pixelSize(width, height, &size)) { return; }
+    if (window->background && window->backgroundWidth == width && window->backgroundHeight == height) {
+        /* The same picture again damages only the rows that changed. */
+        size_t stride = (size_t)width * 4;
+        int first = -1, last = -1;
+        for (int y = 0; y < height; y++) {
+            if (memcmp(window->background + (size_t)y * stride, rgba + (size_t)y * stride, stride)) {
+                if (first < 0) { first = y; }
+                last = y;
+            }
+        }
+        if (first >= 0) {
+            memcpy(window->background + (size_t)first * stride, rgba + (size_t)first * stride, (size_t)(last + 1 - first) * stride);
+            double scale = btrcWaylandWindowPixelDensity(window->native);
+            if (window->frame && window->frameWidth == width && window->frameHeight == height && window->frameScale == scale) {
+                damagePixels(window, 0, first, width, last + 1);
+            } else {
+                btrcWaylandSceneDamageAll(window);
+            }
+        }
+        presentOrDefer(window);
+        return;
+    }
     unsigned char *background = realloc(window->background, size);
     if (!background) { return; }
     window->background = background;
     window->backgroundWidth = width;
     window->backgroundHeight = height;
     memcpy(background, rgba, size);
-    btrcWaylandScenePresent(window);
+    btrcWaylandSceneDamageAll(window);
+    presentOrDefer(window);
 }
 
 /* Ordered scene placements contain decorative paint as well as semantic controls. */

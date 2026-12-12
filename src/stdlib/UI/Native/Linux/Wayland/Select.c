@@ -73,7 +73,7 @@ bool btrcWaylandSelectClose(BtrcWaylandSelect *s, bool notify, bool escaped) {
     w->menu = NULL;
     s->pressed = -1;
     btrcWaylandWindowClosePopup(w->native);
-    w->sceneDirty = true;
+    btrcWaylandSceneDamageControl(w, s->id);
     return ok;
 }
 
@@ -436,7 +436,7 @@ bool btrcWaylandSelectOpen(BtrcWaylandSelect *s, BtrcShimWindow *w, BtrcWaylandR
         btrcWaylandSelectClose(s, false, false);
         return false;
     }
-    w->sceneDirty = true;
+    btrcWaylandSceneDamageControl(w, s->id);
     return event(s, BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED, 0);
 }
 

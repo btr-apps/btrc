@@ -486,8 +486,16 @@ def shim_program(fixture, directory, link_flags=()):
 
 
 def test_control_changes_submit_one_software_frame(client):
-    program = shim_program("WaylandFrameChanges", client.parent, ["-Wl,--wrap=btrcWaylandWindowPaint"])
+    program = shim_program("WaylandFrameChanges", client.parent, ["-Wl,--wrap=btrcWaylandWindowPaintArea"])
     subprocess.run([SESSION, "--wayland", "--", program], check=True, timeout=15)
+
+
+def test_scene_present_budgets(client):
+    """A full present and a one-card present stay within their CPU budgets at -O2."""
+    program = shim_program("WaylandScenePresent", client.parent, ["-O2", "-Wl,--wrap=btrcWaylandWindowPaintArea"])
+    result = subprocess.run([SESSION, "--wayland", "--", program], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SCENE_PRESENT|" in result.stdout
 
 
 @pytest.mark.parametrize(

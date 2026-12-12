@@ -38,6 +38,10 @@ void btrcWaylandWindowEndBatch(BtrcWaylandWindow *window);
 void btrcWaylandWindowTextInput(BtrcWaylandWindow *window, bool active);
 bool btrcWaylandWindowMapped(const BtrcWaylandWindow *window);
 bool btrcWaylandWindowPaint(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t strideBytes);
+/* `pixels` is a whole frame of which only the area [left, right) x [top,
+ * bottom) changed since the last paint; the window copies just that area. */
+bool btrcWaylandWindowPaintArea(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t strideBytes,
+                                int left, int top, int right, int bottom);
 unsigned btrcWaylandWindowFrames(const BtrcWaylandWindow *window);
 
 /* Display an input-transparent, compositor-positioned tooltip anchored to

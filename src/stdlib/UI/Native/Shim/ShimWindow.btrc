@@ -209,6 +209,9 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 	private string _title;
 	private bool _software = false;
 	private bool _showingSoftware = false;
+	/* The background the software scene shows, kept to show it only when it changes. */
+	private Image? _softwareBackground = null;
+	private bool _softwareDark = false;
 	private bool _visible = false;
 	private bool _requestedVisible = false;
 	private bool _focusObserved = false;
@@ -683,14 +686,28 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 		int height = btrcShimWindowPixelHeight(self._window);
 		if (width <= 0 || height <= 0) { return null; }
 		self._host.scale = btrcShimWindowPixelDensity(self._window);
-		self.place(null);
-		var image = Image(width, height);
-		image.fill(self.background());
 		if (capture) {
+			self.place(null);
+			var image = Image(width, height);
+			image.fill(self.background());
 			if (!btrcShimWindowDrawControls(self._window, image.data, width, height)) { throw "Cannot draw the window's native controls into a capture"; }
 			return image;
 		}
-		btrcShimWindowShowPicture(self._window, image.data, width, height);
+		/* Placing the controls and showing the background each present the
+		 * scene; as one batch they present it once. The background is shown
+		 * again only when its size or colour changed. */
+		btrcShimWindowBeginBatchUpdates(self._window);
+		try {
+			self.place(null);
+			var shown = self._softwareBackground;
+			if (!self._showingSoftware || shown == null || shown.width != width || shown.height != height || self._softwareDark != self._dark) {
+				var image = Image(width, height);
+				image.fill(self.background());
+				btrcShimWindowShowPicture(self._window, image.data, width, height);
+				self._softwareBackground = image;
+				self._softwareDark = self._dark;
+			}
+		} finally { btrcShimWindowEndBatchUpdates(self._window); }
 		self._showingSoftware = true;
 		return null;
 	}

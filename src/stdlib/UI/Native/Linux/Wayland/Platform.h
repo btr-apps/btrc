@@ -27,6 +27,21 @@ struct BtrcShimWindow {
     BtrcWaylandPlacements pending;
     bool placementFailed;
     bool sceneDirty;
+    /* A present repaints only the damaged area, in frame pixels, of the
+     * composed frame it keeps (premultiplied ARGB) over the straight-RGBA
+     * layer its placements draw into. What a placement paints depends on
+     * the window's focus, hover and press, so a present also damages the
+     * controls whose state differs from the one it last painted. */
+    uint32_t *frame;
+    unsigned char *layer;
+    int frameWidth, frameHeight;
+    double frameScale;
+    bool frameDark;
+    bool damageAll;
+    int damageLeft, damageTop, damageRight, damageBottom;
+    BtrcShimControl *paintedFocused, *paintedHovered, *paintedPressed;
+    unsigned paintedPressKey;
+    long long presentedAt;
     unsigned char *background;
     int backgroundWidth;
     int backgroundHeight;
@@ -64,6 +79,10 @@ bool btrcWaylandApplicationMenuInput(BtrcShimWindow *window, const BtrcShimEvent
 void btrcWaylandSceneClose(BtrcShimWindow *window);
 int btrcWaylandSceneAdvance(int timeout);
 bool btrcWaylandScenePresent(BtrcShimWindow *window);
+/* The next present repaints the whole window, or the placements of the
+ * control with `id`. */
+void btrcWaylandSceneDamageAll(BtrcShimWindow *window);
+void btrcWaylandSceneDamageControl(BtrcShimWindow *window, unsigned id);
 struct BtrcEditContext;
 bool btrcWaylandSceneEditContext(BtrcWaylandWindow *window, struct BtrcEditContext *context);
 bool btrcWaylandSceneDeleteAround(BtrcWaylandWindow *window, unsigned before, unsigned after);

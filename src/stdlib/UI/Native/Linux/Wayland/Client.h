@@ -149,6 +149,11 @@ struct BtrcWaylandWindow {
     bool dirty;
     unsigned frames;
     uint32_t *pixels;
+    /* Paints of `pixels` are numbered, and the changed area of each of the
+     * last four is kept, so a buffer that holds one of them receives only
+     * what changed since. */
+    unsigned long long paintSerial;
+    int paintAreas[4][4];
     BtrcWaylandGPUView *gpuViews;
     BtrcWaylandBuffer *buffers;
     BtrcWaylandEntered *entered;

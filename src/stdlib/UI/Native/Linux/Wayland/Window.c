@@ -34,6 +34,8 @@ struct BtrcWaylandBuffer {
     size_t size;
     bool busy;
     bool popup;
+    /* The paint whose content area this buffer holds; zero for none. */
+    unsigned long long painted;
 };
 
 struct BtrcWaylandOutput {
@@ -1009,6 +1011,29 @@ static bool frameEvent(void *owner, uint32_t id, unsigned opcode, BtrcWaylandEve
     return redraw(w);
 }
 
+/* A buffer that holds one of the last few paints needs only the areas the
+ * paints since then changed; any other buffer takes the whole content. */
+static void copyContent(BtrcWaylandWindow *w, BtrcWaylandBuffer *b, uint32_t *content, int width, int height) {
+    unsigned long long behind = w->paintSerial - b->painted;
+    if (!b->painted || behind > 4 || !behind) {
+        if (behind || !b->painted) { memcpy(content, w->pixels, (size_t)width * height * 4); }
+        b->painted = w->paintSerial;
+        return;
+    }
+    int left = width, top = height, right = 0, bottom = 0;
+    for (unsigned long long serial = b->painted + 1; serial <= w->paintSerial; serial++) {
+        const int *area = w->paintAreas[serial % 4];
+        if (area[0] < left) { left = area[0]; }
+        if (area[1] < top) { top = area[1]; }
+        if (area[2] > right) { right = area[2]; }
+        if (area[3] > bottom) { bottom = area[3]; }
+    }
+    for (int y = top; y < bottom; y++) {
+        memcpy(content + (size_t)y * width + left, w->pixels + (size_t)y * width + left, (size_t)(right - left) * 4);
+    }
+    b->painted = w->paintSerial;
+}
+
 static bool redraw(BtrcWaylandWindow *w) {
     if (!w->visible || !w->configured || !w->dirty || w->frame) { return true; }
     if (w->batchDepth > 0) { w->batchCommitPending = true; return true; }
@@ -1026,10 +1051,11 @@ static bool redraw(BtrcWaylandWindow *w) {
     size_t header = (size_t)width * (size_t)barPx;
     if (header && !w->paintBar(w, b->memory, width, barPx, w->scale)) return false;
     uint32_t *content = (uint32_t *)b->memory + header;
-    if (w->pixels) { memcpy(content, w->pixels, b->size - header * 4); }
+    if (w->pixels) { copyContent(w, b, content, width, height - barPx); }
     else {
         uint32_t *pixels = content;
         for (size_t i = 0; i < b->size / 4 - header; i++) { pixels[i] = 0xff000000u; }
+        b->painted = 0;
     }
     BtrcWaylandWire *wire = w->display->wire;
     bool useViewport = w->fractionalScale120 > 0u && (w->fractionalScale120 % 120u) != 0u && w->viewport != 0u;
@@ -1258,13 +1284,37 @@ bool btrcWaylandWindowResize(BtrcWaylandWindow *w, int width, int height) {
 }
 
 bool btrcWaylandWindowPaint(BtrcWaylandWindow *w, const uint32_t *pixels, int width, int height, size_t stride) {
+    return btrcWaylandWindowPaintArea(w, pixels, width, height, stride, 0, 0, width, height);
+}
+
+bool btrcWaylandWindowPaintArea(BtrcWaylandWindow *w, const uint32_t *pixels, int width, int height, size_t stride,
+                                int left, int top, int right, int bottom) {
     int wantW = scaledPixels(w, w->width);
     int wantH = scaledPixels(w, w->height);
     if (!pixels || width != wantW || height != wantH ||
         stride < (size_t)width * 4 || (height > 1 && stride > (SIZE_MAX - (size_t)width * 4) / (size_t)(height-1))) { return false; }
-    if (!w->pixels) { w->pixels = malloc((size_t)width * height * 4); }
+    /* Until the window holds a whole frame, the area is all of it. */
+    if (!w->pixels) {
+        w->pixels = malloc((size_t)width * height * 4);
+        left = top = 0;
+        right = width;
+        bottom = height;
+    }
     if (!w->pixels) { return false; }
-    for (int y = 0; y < height; y++) { memcpy(w->pixels + (size_t)y * width, (const unsigned char *)pixels + (size_t)y * stride, (size_t)width * 4); }
+    left = left < 0 ? 0 : left;
+    top = top < 0 ? 0 : top;
+    right = right > width ? width : right;
+    bottom = bottom > height ? height : bottom;
+    if (left >= right || top >= bottom) { return true; }
+    for (int y = top; y < bottom; y++) {
+        memcpy(w->pixels + (size_t)y * width + left, (const unsigned char *)pixels + (size_t)y * stride + (size_t)left * 4,
+               (size_t)(right - left) * 4);
+    }
+    int *area = w->paintAreas[++w->paintSerial % 4];
+    area[0] = left;
+    area[1] = top;
+    area[2] = right;
+    area[3] = bottom;
     w->dirty = true;
     return redraw(w);
 }

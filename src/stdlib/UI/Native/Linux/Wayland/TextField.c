@@ -211,7 +211,7 @@ void btrcWaylandFieldPaint(BtrcWaylandTextField *field, const BtrcWaylandControl
 
 static bool publish(BtrcWaylandTextField *field, BtrcShimWindow *window, unsigned id, unsigned type) {
     if (!refresh(field)) { return false; }
-    window->sceneDirty = true;
+    btrcWaylandSceneDamageControl(window, id);
     if (window->native->textInput) { btrcWaylandUpdateTextInputs(window->native, false); }
     return btrcWaylandQueueEvent(window->native->display, (BtrcShimEvent){
         .type=type, .window=btrcShimWindowId(window), .control=id, .data1=field->composition != NULL,
