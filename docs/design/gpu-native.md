@@ -1380,6 +1380,19 @@ link ticks, and `IGPUView.setPresentMode` selects the view's present mode.
 its phases with `UITelemetry.recordFramePhases`: input, update, layout, record,
 submit, GPU and present wait, in nanoseconds; `UITelemetry.framePhaseReport()`
 prints the frame rate with each phase's mean and 99th percentile.
+`UIMonkeyBudget.minSustainedFps` defaults to the display's refresh rate and
+`QABudget.minSustainedFpsValue` to `paceHertz`, or 120 when unpaced.
+
+**Measuring.** `tests/benchmarks/frame/run_frame_path.py` draws four scenes
+through `UIGPURenderer` into a 2560 by 1600 target, uncapped: an empty frame,
+10,000 glyphs of text, 1,000 instanced sprites and one image covering the
+target. It reports frames per second, CPU nanoseconds per frame (record plus
+submit), the present wait and GPU nanoseconds. A second build links the
+allocation counter (`tests/benchmarks/pools/alloc_counter.c`) and runs each
+scene for 200 and for 1,200 frames; the program's own allocations must not
+differ, so 1,000 steady frames allocate nothing. Allocations system libraries
+make for the program (Metal creates command buffers and encoders per frame)
+are reported beside it.
 
 ### 5.9 The upload ring
 
@@ -1422,8 +1435,9 @@ void btrc_gpu_upload_statistics(BtrcGpuDevice* device, BtrcGpuUploadStatistics* 
   backend copies directly, Direct3D 12 included. Write row r of slice s at
   `s * rowsPerImage * bytesPerRow + r * bytesPerRow`.
 - **Threads.** Every call is safe from any thread; one lock guards the ring.
-  Commit a span before the device's next batch submits, or its bytes are not
-  copied.
+  Commit a span before the device's next batch submits: once that flush has
+  finished, a later reservation may reuse the bytes of a span still
+  uncommitted.
 
 In `Library.GPU`, `GPUTexture2D`, `GPUTexture2DArray` and the other texture
 upload methods write into the ring (swizzling BGRA and converting halves on

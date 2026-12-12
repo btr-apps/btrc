@@ -1,0 +1,107 @@
+/* The GPU frame path, uncapped: UIGPURenderer draws one scene into a 2560 by
+ * 1600 target as fast as the CPU and GPU allow, with the frame-latency limit
+ * of GPUSurfaceRenderer (three frames in flight) as the only wait.
+ *
+ * Usage: FramePath <scene> <frames>, scene one of empty, text, sprites,
+ * image. Prints
+ * FRAME_PATH|scene|frames|instances|draws|fps|cpu_ns|record_ns|submit_ns|present_wait_ns|gpu_ns|gpu_frames
+ * where every _ns field is a mean per frame: record is UIGPURenderer.render
+ * (instances, upload, draw encoding), submit is GPUSurfaceRenderer's submit,
+ * present wait is the frame-latency wait, and gpu comes from GPU timestamps.
+ *
+ * The scenes: an empty frame (clear only); 10,000 glyphs of text in 100
+ * lines; 1,000 sprites of one image, drawn instanced; one image covering the
+ * whole target. */
+
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.Media.Image;
+import Library.UI.Layout;
+import Library.UI.Render;
+
+const int WIDTH = 2560;
+const int HEIGHT = 1600;
+
+/* Records the scene's commands once; every frame draws them again. */
+void record(string scene, UIGPURenderer renderer, UIRenderCommandBuffer commands) {
+	commands.reset();
+	var white = UIColors.hex(0xFFFFFFFF);
+	if (scene == "text") {
+		/* 100 lines of 100 characters, no spaces: 10,000 glyphs. */
+		var line = StringBuilder();
+		for (int index = 0; index < 100; index++) { line.append(f"{(char)(65 + index % 26)}"); }
+		string text = line.toString();
+		for (int row = 0; row < 100; row++) {
+			commands.text(BoundingBoxes.of(8.0f, 8.0f + (float)row * 7.9f, 1260.0f, 8.0f), text, 0, text.length, 0, 6.0f, white);
+		}
+	} else if (scene == "sprites") {
+		int sprite = renderer.addImage(Image(32, 32));
+		for (int index = 0; index < 1000; index++) {
+			float x = (float)(index % 40) * 32.0f;
+			float y = (float)(index / 40) * 32.0f;
+			commands.image(BoundingBoxes.of(x, y, 30.0f, 30.0f), sprite, white);
+		}
+	} else if (scene == "image") {
+		int picture = renderer.addImage(Image(WIDTH, HEIGHT));
+		commands.image(BoundingBoxes.of(0.0f, 0.0f, (float)WIDTH / 2.0f, (float)HEIGHT / 2.0f), picture, white);
+	} else if (scene != "empty") {
+		throw f"FramePath: unknown scene {scene}";
+	}
+}
+
+int main(Vector<string> args) {
+	if (args.length != 2) { throw "usage: FramePath <empty|text|sprites|image> <frames>"; }
+	string scene = args.get(0);
+	int frames = Strings.toInt(args.get(1));
+	if (!GPUDevice.isAvailable()) { throw "FramePath needs a GPU device"; }
+	string? fontPath = UIFontSet.systemFontPath();
+	if (fontPath == null) { throw "FramePath needs a system interface font"; }
+	var fonts = UIFontSet(fontPath);
+	fonts.scale = 2.0f;
+	var device = GPUDevice.openHeadless();
+	var target = GPUTexture2D.create(device, WIDTH, HEIGHT, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_SAMPLED, false);
+	var surface = GPUSurfaceRenderer.offscreen(device, target);
+	surface.setPresentMode(GPU_PRESENT_IMMEDIATE);
+	var renderer = UIGPURenderer(device, GPU_FORMAT_RGBA8_UNORM, fonts);
+	var commands = UIRenderCommandBuffer(4096);
+	record(scene, renderer, commands);
+
+	long long recordTotal = 0LL;
+	long long submitTotal = 0LL;
+	long long waitTotal = 0LL;
+	long long gpuTotal = 0LL;
+	int gpuFrames = 0;
+	long long started = 0LL;
+	/* 100 frames warm the glyph atlas, the pools and the caches first. */
+	for (int frame = -100; frame < frames; frame++) {
+		if (frame == 0) { started = MonotonicClock.nanoseconds(); }
+		if (surface.beginFrame(0.0, 0.0, 0.0, 1.0) != GPU_SURFACE_FRAME_READY) { throw surface.error(); }
+		long long recordStart = MonotonicClock.nanoseconds();
+		renderer.render(commands, surface, 2.0f);
+		long long recorded = MonotonicClock.nanoseconds();
+		if (!surface.present()) { throw surface.error(); }
+		if (frame >= 0) {
+			recordTotal += recorded - recordStart;
+			submitTotal += surface.submitNanoseconds();
+			waitTotal += surface.presentWaitNanoseconds();
+			long long gpu = surface.gpuNanoseconds();
+			if (gpu >= 0LL) {
+				gpuTotal += gpu;
+				gpuFrames++;
+			}
+		}
+	}
+	long long elapsed = MonotonicClock.nanoseconds() - started;
+	device.waitIdle();
+	long long count = (long long)(frames > 0 ? frames : 1);
+	double fps = elapsed > 0LL ? (double)frames * 1000000000.0 / (double)elapsed : 0.0;
+	long long gpuMean = gpuFrames > 0 ? gpuTotal / (long long)gpuFrames : -1LL;
+	long long cpu = (recordTotal + submitTotal) / count;
+	print(f"FRAME_PATH|{scene}|{frames}|{renderer.instanceCount}|{renderer.drawCalls}|{fps}|{cpu}|{recordTotal / count}|{submitTotal / count}|{waitTotal / count}|{gpuMean}|{gpuFrames}");
+	renderer.close();
+	surface.close();
+	target.close();
+	device.close();
+	return 0;
+}

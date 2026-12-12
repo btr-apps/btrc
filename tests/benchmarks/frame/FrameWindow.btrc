@@ -1,0 +1,114 @@
+/* The frame path in a real window: a UISurface draws one scene uncapped
+ * (window pacing UNCAPPED, present mode IMMEDIATE) for a few seconds, then
+ * prints UITelemetry's frame phase report as
+ * FRAME_WINDOW|scene|frames=... fps=... cpu_ns=... gpu_ns=... input=... ...
+ *
+ * Usage: FrameWindow <scene> <seconds>, whole seconds, scene one of empty, text, sprites,
+ * image, the scenes of FramePath.btrc at the window's size. Run with
+ * BTRC_GUI_BACKGROUND=1. */
+import Library.Interop.Callback;
+import Library.Media.Image;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IGPUView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.UITelemetry;
+import Library.UI.Render;
+
+const float WIDTH = 1280.0f;
+const float HEIGHT = 800.0f;
+
+class Scene implements IUISurfaceContent {
+	public string name;
+	public UISurface? surface = null;
+	private string _line = "";
+	private int _image = -1;
+
+	public Scene(string name) {
+		self.name = name;
+		var line = StringBuilder();
+		for (int index = 0; index < 100; index++) { line.append(f"{(char)(65 + index % 26)}"); }
+		self._line = line.toString();
+	}
+
+	public void build(UILayoutArena layout) {}
+
+	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) {
+		var white = UIColors.hex(0xFFFFFFFF);
+		if (self.name == "text") {
+			for (int row = 0; row < 100; row++) {
+				commands.text(BoundingBoxes.of(8.0f, 8.0f + (float)row * 7.9f, 1260.0f, 8.0f), self._line, 0, self._line.length, 0, 6.0f, white);
+			}
+			return;
+		}
+		if (self.name != "sprites" && self.name != "image") { return; }
+		var surface = self.surface;
+		var renderer = surface != null ? surface.renderer() : null;
+		if (renderer == null) { return; }
+		if (self._image < 0) { self._image = renderer.addImage(self.name == "sprites" ? Image(32, 32) : Image(2560, 1600)); }
+		if (self.name == "image") {
+			commands.image(BoundingBoxes.of(0.0f, 0.0f, WIDTH, HEIGHT), self._image, white);
+			return;
+		}
+		for (int index = 0; index < 1000; index++) {
+			commands.image(BoundingBoxes.of((float)(index % 40) * 32.0f, (float)(index / 40) * 32.0f, 30.0f, 30.0f), self._image, white);
+		}
+	}
+}
+
+class Finish implements IApplicationWork {
+	public UISurface surface;
+	public string scene;
+	public double seconds;
+	private Timer _clock = Timer();
+	private bool _measuring = false;
+
+	public Finish(UISurface surface, string scene, double seconds) {
+		self.surface = surface;
+		self.scene = scene;
+		self.seconds = seconds;
+		self._clock.start();
+	}
+
+	public void run() {
+		/* One second warms the atlas and the pools; then the report counts
+		 * only the measured frames. */
+		if (!self._measuring && self._clock.elapsed() > 1.0f) {
+			UITelemetry.resetFramePhases();
+			self._measuring = true;
+			self._clock.start();
+		} else if (self._measuring && (double)self._clock.elapsed() >= self.seconds) {
+			print(f"FRAME_WINDOW|{self.scene}|{UITelemetry.framePhaseReport()}");
+			self.surface.close();
+			GUI.requestQuit();
+			return;
+		}
+		GUI.postAfter(0.1, self);
+	}
+}
+
+int main(Vector<string> args) {
+	if (args.length != 2) { throw "usage: FrameWindow <empty|text|sprites|image> <seconds>"; }
+	string? path = UIFontSet.systemFontPath();
+	if (path == null) { return 77; }
+	GUI.initialize();
+	var window = GUI.createWindow("FrameWindow", (double)WIDTH, (double)HEIGHT);
+	var root = GUI.createContainer();
+	var view = GUI.createGPUView(false);
+	root.attach(view);
+	window.attachRoot(root);
+	var scene = Scene(args.get(0));
+	var fonts = UIFontSet(path);
+	var surface = UISurface(scene, fonts);
+	scene.surface = surface;
+	surface.attach(window, view);
+	surface.arrange(0.0, 0.0, (double)WIDTH, (double)HEIGHT);
+	surface.setUncapped(true);
+	window.show();
+	GUI.postAfter(0.1, Finish(surface, args.get(0), (double)Strings.toInt(args.get(1))));
+	GUI.run();
+	GUI.close();
+	return 0;
+}

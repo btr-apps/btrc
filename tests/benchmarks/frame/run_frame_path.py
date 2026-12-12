@@ -1,0 +1,191 @@
+"""Measure the GPU frame path uncapped and prove it allocates nothing per frame.
+
+Builds FramePath.btrc twice from its link plan: once plain, timed per scene
+(empty, text, sprites, image), and once with the pools benchmark's allocation
+counter. The counted build runs each scene for WARM and WARM + 1,000 frames;
+the difference in allocations made by the program's own code is what 1,000
+steady frames allocate, and the check asserts it is zero. Allocations system
+libraries make for the program (Metal's command buffers and encoders, which
+Apple's API creates per frame) are reported beside it, not asserted.
+
+With --window it runs FrameWindow.btrc instead: each scene in a real window,
+uncapped through UISurface, reporting UITelemetry's frame phases (input,
+update, layout, record, submit, GPU, present wait). Hold the GUI lock around
+that run and set BTRC_GUI_BACKGROUND=1 on macOS.
+
+Usage: python3 tests/benchmarks/frame/run_frame_path.py [--frames N] [--scenes LIST] [--json PATH] [--cc CC] [--window SECONDS]
+
+Exits 1 when a steady frame allocates in the program's own code.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+FRAME_DIR = Path(__file__).resolve().parent
+ALLOC_COUNTER = REPO / "tests" / "benchmarks" / "pools" / "alloc_counter.c"
+SCENES = ("empty", "text", "sprites", "image")
+WARM = 200
+COUNTED = 1000
+
+
+def transpile(out_c: Path, plan: Path, program: str = "FramePath") -> None:
+    env = {**os.environ, "BTRC_HOME": str(REPO / "src")}
+    cmd = [sys.executable, "-m", "src.compiler.python.main", str(FRAME_DIR / f"{program}.btrc"), "-o", str(out_c), "--emit-link-plan", str(plan)]
+    subprocess.run(cmd, cwd=REPO, env=env, check=True, timeout=600)
+
+
+def compile_program(source: Path, plan_path: Path, output: Path, cc: str, counted: bool) -> None:
+    plan = json.loads(plan_path.read_text())
+    objects: list[str] = []
+    gpu_include = str(REPO / "src" / "runtime" / "gpu")
+    common = ["-O2", "-DNDEBUG", f"-I{gpu_include}", *plan.get("toolchain", {}).get("target-arguments", [])]
+    common = list(dict.fromkeys(common))
+    for define in plan.get("defines", []):
+        if isinstance(define, dict):
+            common.append(f"-D{define['name']}={define.get('value', '1')}")
+        else:
+            common.append(f"-D{define}")
+    for include in plan.get("include-directories", []):
+        common.append(f"-I{include['path'] if isinstance(include, dict) else include}")
+    build = output.parent
+    for index, unit in enumerate(plan.get("units", [])):
+        obj = build / f"{output.name}.unit{index}.o"
+        if unit["language"] == "objective-c":
+            flags = ["-x", "objective-c", "-fobjc-arc", "-fblocks"]
+        else:
+            flags = ["-std=c11"]
+        subprocess.run([cc, *common, *flags, "-c", unit["path"], "-o", str(obj)], check=True, timeout=600)
+        objects.append(str(obj))
+    cmd = [cc, *common, "-std=c11", str(source), *objects]
+    if counted:
+        cmd.append(str(ALLOC_COUNTER))
+        if platform.system() == "Linux":
+            cmd.extend(["-Wl,--wrap=malloc", "-Wl,--wrap=calloc", "-Wl,--wrap=realloc", "-Wl,--wrap=free"])
+    for framework in sorted({entry["name"] for entry in plan.get("frameworks", [])}):
+        cmd.extend(["-framework", framework])
+    for library in plan.get("libraries", []):
+        cmd.append(f"-l{library['name'] if isinstance(library, dict) else library}")
+    for package in plan.get("pkg-config", []):
+        name = package["name"] if isinstance(package, dict) else package
+        flags = subprocess.run(["pkg-config", "--cflags", "--libs", name], capture_output=True, text=True, check=True).stdout.split()
+        cmd.extend(flags)
+    cmd.extend(["-lm", "-lpthread", "-o", str(output)])
+    if platform.system() == "Linux":
+        cmd.append("-ldl")
+    subprocess.run(cmd, check=True, timeout=600)
+
+
+def parse(prefix: str, text: str) -> list[str]:
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            return line.split("|")[1:]
+    raise RuntimeError(f"missing {prefix} in output: {text[-2000:]!r}")
+
+
+def alloc_stats(stderr: str) -> dict[str, int]:
+    return {key: int(value) for key, value in (item.split("=", 1) for item in parse("ALLOC_STATS|", stderr))}
+
+
+def run(binary: Path, scene: str, frames: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([str(binary), scene, str(frames)], capture_output=True, text=True, check=True, timeout=900)
+
+
+def run_windows(args: argparse.Namespace) -> int:
+    cc = shutil.which(args.cc) or args.cc
+    with tempfile.TemporaryDirectory() as scratch:
+        build = Path(args.build) if args.build else Path(scratch)
+        build.mkdir(parents=True, exist_ok=True)
+        source = build / "FrameWindow.c"
+        plan = build / "FrameWindow.plan.json"
+        transpile(source, plan, "FrameWindow")
+        binary = build / "FrameWindow"
+        compile_program(source, plan, binary, cc, counted=False)
+        results = []
+        for scene in [scene for scene in args.scenes.split(",") if scene]:
+            done = subprocess.run([str(binary), scene, str(args.window)], capture_output=True, text=True, timeout=args.window + 120, check=False)
+            if done.returncode != 0:
+                print(f"{scene}: exit {done.returncode}: {done.stderr[-2000:]}", file=sys.stderr)
+                return 1
+            fields = parse("FRAME_WINDOW|", done.stdout)
+            print(f"{scene:8} {fields[1]}")
+            results.append({"scene": scene, "report": fields[1]})
+        if args.json:
+            Path(args.json).write_text(json.dumps({"host": platform.platform(), "window": results}, indent=2) + "\n")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--frames", type=int, default=5000)
+    parser.add_argument("--scenes", default=",".join(SCENES))
+    parser.add_argument("--json")
+    parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
+    parser.add_argument("--build", help="keep the binaries in this directory")
+    parser.add_argument("--window", type=int, help="run each scene this many seconds in a window instead")
+    args = parser.parse_args()
+    if args.window:
+        return run_windows(args)
+    cc = shutil.which(args.cc) or args.cc
+    scenes = [scene for scene in args.scenes.split(",") if scene]
+    keep = Path(args.build) if args.build else None
+    with tempfile.TemporaryDirectory() as scratch:
+        build = keep or Path(scratch)
+        build.mkdir(parents=True, exist_ok=True)
+        source = build / "FramePath.c"
+        plan = build / "FramePath.plan.json"
+        transpile(source, plan)
+        timed = build / "FramePath"
+        counted = build / "FramePath.counted"
+        compile_program(source, plan, timed, cc, counted=False)
+        compile_program(source, plan, counted, cc, counted=True)
+        results = []
+        failed = False
+        for scene in scenes:
+            fields = parse("FRAME_PATH|", run(timed, scene, args.frames).stdout)
+            short = alloc_stats(run(counted, scene, WARM).stderr)
+            long = alloc_stats(run(counted, scene, WARM + COUNTED).stderr)
+            program = long["program_allocs"] - short["program_allocs"]
+            system = long["system_allocs"] - short["system_allocs"]
+            result = {
+                "scene": scene,
+                "frames": int(fields[1]),
+                "instances": int(fields[2]),
+                "draws": int(fields[3]),
+                "fps": float(fields[4]),
+                "cpu_ns": int(fields[5]),
+                "record_ns": int(fields[6]),
+                "submit_ns": int(fields[7]),
+                "present_wait_ns": int(fields[8]),
+                "gpu_ns": int(fields[9]),
+                "gpu_frames": int(fields[10]),
+                "program_allocs_per_1000_frames": program,
+                "system_allocs_per_1000_frames": system,
+            }
+            results.append(result)
+            print(
+                f"{scene:8} {result['fps']:10.1f} fps  cpu {result['cpu_ns']:8d} ns  record {result['record_ns']:8d}  submit {result['submit_ns']:7d}  "
+                f"wait {result['present_wait_ns']:8d}  gpu {result['gpu_ns']:8d} ns  instances {result['instances']:6d}  draws {result['draws']:3d}  "
+                f"allocs/1000 frames: program {program}, system {system}"
+            )
+            if program != 0:
+                failed = True
+        if args.json:
+            Path(args.json).write_text(json.dumps({"host": platform.platform(), "results": results}, indent=2) + "\n")
+    if failed:
+        print("FAIL: a steady frame allocates in the program's own code", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

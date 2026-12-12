@@ -6,13 +6,23 @@
 
 /* Deterministic heap allocation counter for pool A/B benchmarks.
  * Linux builds link with -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free.
- * macOS builds install a libmalloc malloc_logger callback at startup. */
+ * macOS builds install a libmalloc malloc_logger callback at startup.
+ *
+ * Attribution: `program_allocs` counts the allocations the program's own
+ * code made (generated C, the GPU front and backends linked into it), and
+ * `system_allocs` those system libraries made for it (Metal's command
+ * buffers, Foundation). Linux's --wrap only sees calls from the program's
+ * objects, so everything it counts is the program's. macOS walks the stack
+ * of each allocation and asks whether the first frame past libmalloc lies in
+ * the executable's __TEXT segment. */
 
 static _Atomic uint64_t g_malloc_calls = 0;
 static _Atomic uint64_t g_calloc_calls = 0;
 static _Atomic uint64_t g_realloc_calls = 0;
 static _Atomic uint64_t g_free_calls = 0;
 static _Atomic uint64_t g_alloc_bytes = 0;
+static _Atomic uint64_t g_program_allocs = 0;
+static _Atomic uint64_t g_system_allocs = 0;
 static _Atomic int g_reporting = 0;
 
 static void btrc_alloc_report(void) {
@@ -22,12 +32,46 @@ static void btrc_alloc_report(void) {
     uint64_t r = atomic_load_explicit(&g_realloc_calls, memory_order_relaxed);
     uint64_t f = atomic_load_explicit(&g_free_calls, memory_order_relaxed);
     uint64_t b = atomic_load_explicit(&g_alloc_bytes, memory_order_relaxed);
-    fprintf(stderr, "ALLOC_STATS|malloc=%llu|calloc=%llu|realloc=%llu|free=%llu|total_allocs=%llu|bytes=%llu\n",
+#if defined(__APPLE__)
+    uint64_t program = atomic_load_explicit(&g_program_allocs, memory_order_relaxed);
+    uint64_t system = atomic_load_explicit(&g_system_allocs, memory_order_relaxed);
+#else
+    uint64_t program = m + c + r;
+    uint64_t system = 0;
+#endif
+    fprintf(stderr, "ALLOC_STATS|malloc=%llu|calloc=%llu|realloc=%llu|free=%llu|total_allocs=%llu|bytes=%llu|program_allocs=%llu|system_allocs=%llu\n",
             (unsigned long long)m, (unsigned long long)c, (unsigned long long)r,
-            (unsigned long long)f, (unsigned long long)(m + c + r), (unsigned long long)b);
+            (unsigned long long)f, (unsigned long long)(m + c + r), (unsigned long long)b,
+            (unsigned long long)program, (unsigned long long)system);
 }
 
 #if defined(__APPLE__)
+#include <execinfo.h>
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
+#include <string.h>
+
+static uintptr_t g_program_low, g_program_high, g_malloc_low, g_malloc_high;
+
+static void btrc_text_range(uint32_t image, uintptr_t* low, uintptr_t* high) {
+    unsigned long size = 0;
+    const uint8_t* text = getsegmentdata((const struct mach_header_64*)(const void*)_dyld_get_image_header(image), "__TEXT", &size);
+    *low = (uintptr_t)text;
+    *high = (uintptr_t)text + size;
+}
+
+/* Whether the code that called malloc is the program's own. */
+static int btrc_program_caller(void) {
+    void* frames[32];
+    int count = backtrace(frames, 32);
+    int index = 0;
+    while (index < count && !((uintptr_t)frames[index] >= g_malloc_low && (uintptr_t)frames[index] < g_malloc_high)) { index++; }
+    while (index < count && (uintptr_t)frames[index] >= g_malloc_low && (uintptr_t)frames[index] < g_malloc_high) { index++; }
+    if (index >= count) { return 0; }
+    uintptr_t caller = (uintptr_t)frames[index];
+    return caller >= g_program_low && caller < g_program_high;
+}
+
 typedef void (*btrc_malloc_logger_t)(uint32_t type_flags, uintptr_t zone_ptr, uintptr_t arg2,
                                      uintptr_t arg3, uintptr_t return_val, uint32_t num_hot_to_skip);
 extern btrc_malloc_logger_t malloc_logger;
@@ -48,6 +92,9 @@ static void btrc_apple_malloc_logger(uint32_t type_flags, uintptr_t zone_ptr, ui
         return;
     }
     uint32_t base = type_flags & ~(uint32_t)BTRC_MALLOC_LOG_TYPE_HAS_ZONE;
+    if ((base & BTRC_MALLOC_LOG_TYPE_ALLOCATE) != 0u && g_malloc_high != 0u) {
+        atomic_fetch_add_explicit(btrc_program_caller() ? &g_program_allocs : &g_system_allocs, 1, memory_order_relaxed);
+    }
     if (base == (BTRC_MALLOC_LOG_TYPE_ALLOCATE | BTRC_MALLOC_LOG_TYPE_DEALLOCATE)) {
         atomic_fetch_add_explicit(&g_realloc_calls, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&g_alloc_bytes, (uint64_t)arg3, memory_order_relaxed);
@@ -64,6 +111,11 @@ static void btrc_apple_malloc_logger(uint32_t type_flags, uintptr_t zone_ptr, ui
 
 __attribute__((constructor)) static void btrc_alloc_counter_init(void) {
     atexit(btrc_alloc_report);
+    btrc_text_range(0, &g_program_low, &g_program_high);
+    for (uint32_t image = 0; image < _dyld_image_count(); image++) {
+        const char* name = _dyld_get_image_name(image);
+        if (name != NULL && strstr(name, "libsystem_malloc") != NULL) { btrc_text_range(image, &g_malloc_low, &g_malloc_high); }
+    }
     malloc_logger = btrc_apple_malloc_logger;
 }
 #elif defined(__linux__)
