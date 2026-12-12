@@ -10,6 +10,7 @@ import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 
+import ../analyzer/Declarations.btrc;
 import ../analyzer/Models.btrc;
 import ../frontend/Models.btrc;
 import ../frontend/SourceIo.btrc;
@@ -68,6 +69,9 @@ class GroupSummaries {
 			for (int index = 2; index < row.length; index++) { summary.realtimePath.push(row.get(index)); }
 		}
 		summary.diverges = analyzed.nonreturningCallables.has(AstIdentity.key(callable));
+		Vector<int> consumed = DeclarationRegistry.ownedTransferParameters(callable).keys();
+		consumed.sort();
+		summary.consumed = consumed;
 		entries.push(summary);
 	}
 

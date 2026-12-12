@@ -3,14 +3,15 @@
  * what a caller in another group may know without reading that body. btrcpy
  * writes the same bytes (syntax/ast/summary_file.py).
  *
- * Layout: InterfaceFile.container with magic "BTRS", version 3 and two
+ * Layout: InterfaceFile.container with magic "BTRS", version 4 and two
  * sections: 1 strings (as AstBinaryWriter writes its table), 2 callables. The
  * callables section is a varint count and per callable, ordered by label
  * bytes, string indexes of: its label; the canonical blocking category its
  * body is inferred to reach ("" for none); its first realtime witness's
  * category ("" when realtime-safe) and operation; then a varint count and the
- * labels of the witness's call path; then a byte, 1 when no call to it
- * returns. */
+ * labels of the witness's call path; then a varint, 1 when no call to it
+ * returns; then a varint count and the ascending indices of the owned
+ * parameters its body consumes. */
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Vector;
@@ -29,6 +30,8 @@ class CallableSummary {
 	public Vector<string> realtimePath = [];
 	/// No call to it returns: every path through its body throws or calls such a callable.
 	public bool diverges = false;
+	/// Indices of the owned parameters its body consumes, ascending.
+	public Vector<int> consumed = [];
 
 	public CallableSummary(string label, string blocking) {
 		self.label = label;
@@ -37,7 +40,7 @@ class CallableSummary {
 }
 
 class SummaryFile {
-	class int version() { return 3; }
+	class int version() { return 4; }
 
 	/// The summary file of `callables`, in label order whatever order they come in.
 	class Bytes write(Vector<CallableSummary> callables) {
@@ -55,6 +58,8 @@ class SummaryFile {
 			AstBinaryWriter.appendVarint(body, (unsigned long long)summary.realtimePath.length);
 			for label in summary.realtimePath { AstBinaryWriter.appendVarint(body, (unsigned long long)writer.stringIndex(label)); }
 			AstBinaryWriter.appendVarint(body, summary.diverges ? 1ULL : 0ULL);
+			AstBinaryWriter.appendVarint(body, (unsigned long long)summary.consumed.length);
+			for index in summary.consumed { AstBinaryWriter.appendVarint(body, (unsigned long long)index); }
 		}
 		Vector<Bytes> sections = [writer.stringTable(), body];
 		return InterfaceFile.container("BTRS", SummaryFile.version(), sections);

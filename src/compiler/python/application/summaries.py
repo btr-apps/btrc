@@ -9,6 +9,7 @@ yet. btrcc writes the same bytes (pipeline/GroupSummaries.btrc).
 
 from __future__ import annotations
 
+from ..analyzer.ownership import OwnershipAnalyzer
 from ..frontend.sources import CompilationGroups
 from ..syntax.ast.generated import ClassDecl, FunctionDecl, MethodDecl
 from ..syntax.ast.summary_file import CallableSummary, SummaryFile
@@ -44,7 +45,13 @@ class GroupSummaries:
                 return
             category, operation, path = realtime.get(label, ("", "", ()))
             summary = CallableSummary(
-                label, blocking.get(label, ""), category, operation, path, id(callable_) in nonreturning
+                label,
+                blocking.get(label, ""),
+                category,
+                operation,
+                path,
+                id(callable_) in nonreturning,
+                tuple(sorted(OwnershipAnalyzer.owned_transfer_param_indices(callable_))),
             )
             by_group.setdefault(group, {}).setdefault(label, summary)
 
