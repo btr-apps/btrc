@@ -73,7 +73,7 @@ class GPUFence {
 	/// or on a backend or device without GPU timestamps
 	public long long gpuNanoseconds() {
 		if (self._fence == null || self.state() != GPU_FENCE_SIGNALED) { return -1LL; }
-		unsigned long long nanoseconds = 0ULL;
+		uint64_t nanoseconds = (uint64_t)0;
 		if (!btrc_gpu_fence_gpu_time(self._fence, &nanoseconds)) { return -1LL; }
 		return (long long)nanoseconds;
 	}
