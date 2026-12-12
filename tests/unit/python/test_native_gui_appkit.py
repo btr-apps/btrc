@@ -896,6 +896,8 @@ int main() {
 	pixels.setRGBA(2, 0, 30, 180, 240, 64);
 	pixels.setRGBA(3, 0, 0, 0, 0, 0);
 	var handle = MacOSImageHandle.create(pixels);
+	/* The decoder owns its storage and can reuse it before the first draw. */
+	pixels.fill(RGBA(255, 255, 255, 255));
 	Expect.isTrue(handle.width() == 4 && handle.height() == 1);
 	Expect.isTrue(ImageFidelityProbe.verifyFidelity(handle.nativeImage()));
 	handle.close();
@@ -951,6 +953,7 @@ int main() {
         "    NSBitmapImageRep *rep = (NSBitmapImageRep *)raw;\n"
         "    if (rep.pixelsWide != 4 || rep.pixelsHigh != 1 || rep.samplesPerPixel != 4 || rep.bitsPerSample != 8) { return NO; }\n"
         "    if ((rep.bitmapFormat & NSBitmapFormatAlphaNonpremultiplied) == 0) { return NO; }\n"
+        "    if (![rep.colorSpace isEqual:NSColorSpace.sRGBColorSpace]) { return NO; }\n"
         "    NSUInteger p0[4] = {0}, p1[4] = {0}, p2[4] = {0}, p3[4] = {0};\n"
         "    [rep getPixel:p0 atX:0 y:0];\n"
         "    [rep getPixel:p1 atX:1 y:0];\n"

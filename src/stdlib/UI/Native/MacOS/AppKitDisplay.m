@@ -530,32 +530,49 @@ static void btrcMacApplyViewCursor(NSView *view, NSCursor *cursor) {
 	size_t totalBytes = (size_t)pixelCount * 4u;
 	NSImage *image = nil;
 	@autoreleasepool {
-		/* An owned bitmap filled with one memcpy, then retagged to sRGB. Wrapping
-		 * the caller's buffer and retagging that instead is nearly free on
-		 * macOS 27 but took about 5.6 ms for 1024x1024 on macOS 15.8, where
-		 * this path stayed under the 5 ms budget (macOS runs 48362091280 and
-		 * 48734725166 on the same 15.8.3 image). */
-		NSBitmapImageRep *rawRep = [[NSBitmapImageRep alloc]
-			initWithBitmapDataPlanes:NULL
-			pixelsWide:width
-			pixelsHigh:height
-			bitsPerSample:8
-			samplesPerPixel:4
-			hasAlpha:YES
-			isPlanar:NO
-			colorSpaceName:NSCalibratedRGBColorSpace
-			bitmapFormat:NSBitmapFormatAlphaNonpremultiplied
-			bytesPerRow:(NSInteger)rowBytes
-			bitsPerPixel:32];
-		if (rawRep == nil || [rawRep bitmapData] == NULL) {
+		/* The decoder can reuse its pixels immediately. Give Core Graphics
+		 * an owned copy in the source's straight RGBA layout and tag that
+		 * copy sRGB before AppKit creates the representation. */
+		CFDataRef bytes = CFDataCreate(NULL, rgba, (CFIndex)totalBytes);
+		if (bytes == NULL) { return nil; }
+		CGDataProviderRef provider = CGDataProviderCreateWithCFData(bytes);
+		CFRelease(bytes);
+		if (provider == NULL) { return nil; }
+		CGImageRef source = CGImageCreate((size_t)width, (size_t)height, 8, 32, rowBytes,
+			NSColorSpace.sRGBColorSpace.CGColorSpace, kCGBitmapByteOrder32Big | kCGImageAlphaLast,
+			provider, NULL, false, kCGRenderingIntentDefault);
+		CGDataProviderRelease(provider);
+		if (source == NULL) { return nil; }
+		NSBitmapImageRep *rawRep = [[NSBitmapImageRep alloc] initWithCGImage:source];
+		CGImageRelease(source);
+		if (rawRep == nil) { return nil; }
+		NSBitmapImageRep *rep = rawRep;
+		if (([rep bitmapFormat] & NSBitmapFormatAlphaNonpremultiplied) == 0) {
+			/* Premultiplication loses the original channel values. Use an
+			 * explicit straight-alpha bitmap on systems that converted them. */
 			BTRC_OBJC_RELEASE(rawRep);
-			return nil;
-		}
-		memcpy([rawRep bitmapData], rgba, totalBytes);
-		NSBitmapImageRep *rep = [rawRep bitmapImageRepByRetaggingWithColorSpace:[NSColorSpace sRGBColorSpace]];
-		if (rep == nil) {
-			BTRC_OBJC_RELEASE(rawRep);
-			return nil;
+			rawRep = [[NSBitmapImageRep alloc]
+				initWithBitmapDataPlanes:NULL
+				pixelsWide:width
+				pixelsHigh:height
+				bitsPerSample:8
+				samplesPerPixel:4
+				hasAlpha:YES
+				isPlanar:NO
+				colorSpaceName:NSCalibratedRGBColorSpace
+				bitmapFormat:NSBitmapFormatAlphaNonpremultiplied
+				bytesPerRow:(NSInteger)rowBytes
+				bitsPerPixel:32];
+			if (rawRep == nil || [rawRep bitmapData] == NULL) {
+				BTRC_OBJC_RELEASE(rawRep);
+				return nil;
+			}
+			memcpy([rawRep bitmapData], rgba, totalBytes);
+			rep = [rawRep bitmapImageRepByRetaggingWithColorSpace:[NSColorSpace sRGBColorSpace]];
+			if (rep == nil) {
+				BTRC_OBJC_RELEASE(rawRep);
+				return nil;
+			}
 		}
 		image = [[NSImage alloc] initWithSize:NSMakeSize((CGFloat)width, (CGFloat)height)];
 		if (image != nil) {
