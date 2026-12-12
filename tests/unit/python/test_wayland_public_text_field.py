@@ -19,6 +19,7 @@ from tests.unit.python.test_first_party_wayland_window import (
     wayland_input_sources,
     wayland_session_env,
 )
+from tests.unit.python.test_gui_grapheme import grapheme_package
 from tests.unit.python.test_wayland_public_preview import build_app, empty_root_command
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="requires Linux Wayland client and compositor")
@@ -26,6 +27,8 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="requires Linux 
 
 def test_unicode_edit_transactions(tmp_path):
     output = tmp_path / "edit"
+    package = tmp_path / "grapheme"
+    reference = grapheme_package(package)
     subprocess.run(
         [
             "cc",
@@ -39,7 +42,7 @@ def test_unicode_edit_transactions(tmp_path):
             NATIVE / "WaylandEditBuffer.c",
             *ProviderSources.of(TARGET, "UI/Native/Linux/Wayland/EditBufferBridge.btrc").sources,
             # Independent C reference for this isolated test of the editor.
-            ROOT / "src/stdlib/Core/Text/Unicode/Grapheme.c",
+            *ProviderSources.fixture(package, TARGET, str(reference.relative_to(package))).sources,
             "-o",
             output,
         ],

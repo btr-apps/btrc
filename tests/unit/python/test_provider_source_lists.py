@@ -160,7 +160,6 @@ KNOWN = {
     "tests/unit/btrc/test_native_header_descriptions.py": 1,
     "tests/unit/python/native_ui_shell_fixtures.py": 2,
     "tests/unit/python/test_gpu_fused_pipeline_safety.py": 1,
-    "tests/unit/python/test_linux_dmabuf_receiver.py": 1,
     "tests/unit/python/test_native_gui_runtime.py": 1,
     "tests/unit/python/test_native_ui2_macos_controls.py": 1,
     "tests/unit/python/test_native_ui2_macos_select_capture.py": 1,

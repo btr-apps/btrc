@@ -49,10 +49,8 @@ def grapheme_cases(tmp_path_factory):
     return output
 
 
-@pytest.mark.parametrize("sanitized", [False, True])
-def test_gui_grapheme(tmp_path, compiler, request, grapheme_cases, sanitized):
-    NativeBindingPackage.require_reader()
-    package = tmp_path / "fixture"
+def grapheme_package(package: Path) -> Path:
+    """Build the independent Unicode reference used by the ABI and editor tests."""
     source = NativeBindingPackage.write(
         FIXTURE / "GraphemeConformance.btrc",
         package,
@@ -65,6 +63,13 @@ def test_gui_grapheme(tmp_path, compiler, request, grapheme_cases, sanitized):
         manifest.write(
             '\n[[native.sources]]\npath = "Grapheme.c"\nmodules = ["GraphemeConformance"]\nlanguage = "c"\nstandard = "c11"\n'
         )
+    return source
+
+
+@pytest.mark.parametrize("sanitized", [False, True])
+def test_gui_grapheme(tmp_path, compiler, request, grapheme_cases, sanitized):
+    NativeBindingPackage.require_reader()
+    source = grapheme_package(tmp_path / "fixture")
     generated, client = tmp_path / "Program.c", tmp_path / "Program"
     plan = _transpile(compiler, source, generated, request)
     flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if sanitized else []
