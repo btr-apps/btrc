@@ -17,6 +17,7 @@
 
 import Library.UI.Declarative.AdaptiveLayout;
 import Library.UI.Declarative.AdaptivePresets;
+import Library.UI.Declarative.PrefabColumns;
 import Library.UI.Declarative.PrefabCompiler;
 import Library.UI.Declarative.PrefabDefinition;
 import Library.UI.Declarative.PrefabTemplate;

@@ -28,6 +28,7 @@ MODULES = (
     "UIPrefabRegistry",
     "UITOMLTemplate",
     "UITemplate",
+    "PrefabColumns",
     "PrefabDefinition",
     "PrefabTemplate",
     "PrefabCompiler",
