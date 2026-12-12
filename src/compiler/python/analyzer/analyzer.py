@@ -156,11 +156,15 @@ class SemanticAnalyzer:
         external_blocking_effects: Mapping[str, str] | None = None,
         warn_nullable: bool = False,
         summarize: bool = False,
+        summary_group_of=None,
     ) -> AnalyzedProgram:
         """Register declarations, analyze bodies, and freeze the result.
 
         ``summarize`` also computes every callable's facts for its group's
-        summary file (modular compilation, stage M1).
+        summary file (modular compilation, stage M1). With ``summary_group_of``
+        too, each fact is recomputed per group from the group's bodies and the
+        other groups' summaries and checked against whole-program analysis;
+        the mismatches land in ``summary_check``.
         """
         state = self.session
         state.begin(program)
@@ -218,6 +222,21 @@ class SemanticAnalyzer:
         self.generated_symbols.validate_program_symbols(program)
         self.ownership.settle_raw_borrow_obligations()
         borrow_only = self.ownership.summary_borrow_only(program, state.unreached_stdlib_bodies) if summarize else {}
+        summary_check: list[str] = []
+        if summarize and summary_group_of is not None:
+            realtime_lines, realtime_gaps = self.realtime.summary_check(summary_group_of)
+            blocking_lines, blocking_gaps = self.ui_effects.summary_check(summary_group_of)
+            borrow_lines, borrow_walks = self.ownership.summary_check_borrows(
+                program, state.unreached_stdlib_bodies, summary_group_of, borrow_only
+            )
+            summary_check = [
+                *realtime_lines,
+                *blocking_lines,
+                *self.flow.summary_check(summary_group_of),
+                *borrow_lines,
+                f"gaps: realtime edges into other groups' property accessors {realtime_gaps}, "
+                f"blocking {blocking_gaps}; borrow proofs into other groups' bodies {borrow_walks}",
+            ]
         gpu_program = self.gpu.analyze_program(program)
         return AnalyzedProgram(
             program=program,
@@ -278,6 +297,7 @@ class SemanticAnalyzer:
             realtime_witnesses=self.realtime.summary_witnesses() if summarize else {},
             nonreturning_callable_ids=self.flow.nonreturning_callable_ids(),
             borrow_only_parameters=borrow_only,
+            summary_check=tuple(summary_check),
             typedef_table=self.index.typedef_table,
             struct_table=self.index.struct_table,
             node_types=state.node_types,

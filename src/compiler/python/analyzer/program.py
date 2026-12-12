@@ -605,6 +605,9 @@ class AnalyzedProgram:
     # With summaries: per ``id`` of each reached, non-generic function and
     # method, its raw-carrier parameters proven borrow-only, ascending.
     borrow_only_parameters: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    # With a summary check: the facts whose per-group composition differs from
+    # whole-program analysis, then one line of gap counts.
+    summary_check: tuple[str, ...] = ()
     typedef_table: dict[str, TypeExpr] = field(default_factory=dict)
     struct_table: dict[str, StructDecl] = field(default_factory=dict)
     node_types: dict[int, TypeExpr] = field(default_factory=dict)

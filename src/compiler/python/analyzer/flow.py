@@ -446,15 +446,45 @@ class ControlFlowAnalyzer:
         """``id`` of each function and method with a body no call to which returns."""
         return frozenset(self._nonreturning_callables)
 
-    def _solve_divergence(self, *, potential: bool) -> set[int]:
-        """The least fixed point of the bodies that diverge, reading ``_diverging`` as it grows."""
+    def summary_check(self, group_of) -> list[str]:
+        """Composition check of divergence (modular compilation, stage M1).
+
+        Per group, solves which of its callables never return from their own
+        bodies, with every other group's callables answered by their
+        whole-program result, as their summaries record it; returns a line
+        per callable whose answer differs.
+        """
+        members: dict[str, list] = {}
+        for body in self._divergence_bodies:
+            members.setdefault(group_of(getattr(body[0], "source_file", None)), []).append(body)
+        mismatches = []
+        for group, bodies in sorted(members.items(), key=lambda item: item[0]):
+            inside = {id(body[0]) for body in bodies}
+            seed = {key for key in self._nonreturning_callables if key not in inside}
+            composed = self._solve_divergence(potential=False, bodies=bodies, seed=seed)
+            for callable_, _owner, _names in bodies:
+                if (id(callable_) in composed) != (id(callable_) in self._nonreturning_callables):
+                    verdict = "diverges" if id(callable_) in composed else "returns"
+                    mismatches.append(
+                        f"divergence: '{getattr(callable_, 'name', '?')}' composes {verdict} in group '{group or 'program'}'"
+                    )
+        return mismatches
+
+    def _solve_divergence(
+        self, *, potential: bool, bodies=None, seed: frozenset[int] | set[int] = frozenset()
+    ) -> set[int]:
+        """The least fixed point of the bodies that diverge, reading ``_diverging`` as it grows.
+
+        ``bodies`` limits the solve to those callables, with ``seed`` the
+        others already known to diverge.
+        """
         previous = (self._diverging, self._potential, self._noreturn_walk)
-        self._diverging, self._potential, self._noreturn_walk = set(), potential, False
+        self._diverging, self._potential, self._noreturn_walk = set(seed), potential, False
         try:
             changed = True
             while changed:
                 changed = False
-                for callable_, owner, local_names in self._divergence_bodies:
+                for callable_, owner, local_names in self._divergence_bodies if bodies is None else bodies:
                     if id(callable_) in self._diverging:
                         continue
                     if self._statements_diverge(callable_.body.statements, owner, local_names):

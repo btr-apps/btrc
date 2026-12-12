@@ -72,6 +72,59 @@ class RealtimeLoopGuard:
     violated: bool = False
 
 
+def summary_composition_mismatches(
+    kind: str,
+    callables: Mapping[str, RealtimeCallable],
+    unsafe: set[str] | frozenset[str],
+    group_of,
+    recursive=None,
+) -> tuple[list[str], int]:
+    """Check one effect analysis against its groups' summaries (modular compilation, stage M1).
+
+    Per group, recomputes which of its callables are unsafe from their own
+    events, with an edge into another group answered by that callee's
+    whole-program verdict, as its summary records it. ``recursive``, given a
+    group's keys, names those in a call cycle inside the group. Returns a line
+    per callable whose composed verdict differs from ``unsafe``, and the
+    number of edges into another group's property accessors, which summaries
+    do not carry.
+    """
+    members: dict[str, list[str]] = {}
+    for key, callable_ in callables.items():
+        members.setdefault(group_of(callable_.source_file), []).append(key)
+    mismatches: list[str] = []
+    gaps = 0
+    for group, keys in sorted(members.items()):
+        inside = frozenset(keys)
+        composed = set(recursive(inside)) if recursive is not None else set()
+        for key in keys:
+            for event in callables[key].events:
+                if isinstance(event, RealtimeEffect):
+                    composed.add(key)
+                elif event.target in callables and event.target not in inside:
+                    if isinstance(callables[event.target].declaration, ast.PropertyDecl):
+                        gaps += 1
+                    if event.target in unsafe:
+                        composed.add(key)
+        changed = True
+        while changed:
+            changed = False
+            for key in keys:
+                if key not in composed and any(
+                    isinstance(event, RealtimeEdge) and event.target in composed and event.target in inside
+                    for event in callables[key].events
+                ):
+                    composed.add(key)
+                    changed = True
+        for key in keys:
+            if (key in composed) != (key in unsafe):
+                verdict = "unsafe" if key in composed else "safe"
+                mismatches.append(
+                    f"{kind}: '{callables[key].label}' composes {verdict} in group '{group or 'program'}'"
+                )
+    return mismatches, gaps
+
+
 class RealtimeAnalyzer:
     """Prove every ``@realtime`` root's complete reachable source call graph."""
 
@@ -166,6 +219,12 @@ class RealtimeAnalyzer:
             if witness is not None:
                 self._report(callable_, witness)
         return frozenset(key for key in self.callables if key not in summaries)
+
+    def summary_check(self, group_of) -> tuple[list[str], int]:
+        """Composition check of the realtime verdicts; see summary_composition_mismatches."""
+        return summary_composition_mismatches(
+            "realtime", self.callables, frozenset(self.witnesses), group_of, self._recursive_callables
+        )
 
     def summary_witnesses(self) -> dict[str, tuple[str, str, tuple[str, ...]]]:
         """Per function and method label, its first witness: category, operation and call path labels."""
@@ -464,7 +523,7 @@ class RealtimeAnalyzer:
         if isinstance(node, (ast.StringLiteral, ast.FStringLiteral)):
             self._effect(callable_, "strings", "string value", node)
         elif isinstance(node, (ast.ListLiteral, ast.MapLiteral)):
-            self._effect(callable_, "collections", type(node).__name__, node)
+            self._effect(callable_, "collections", "collection literal", node)
         elif isinstance(node, ast.LambdaExpr):
             self._effect(callable_, "allocation", "closure construction", node)
             previous = self._jump_root
@@ -477,9 +536,9 @@ class RealtimeAnalyzer:
         elif isinstance(node, ast.SpawnExpr):
             self._effect(callable_, "blocking", "thread spawn", node)
         elif isinstance(node, (ast.TryCatchStmt, ast.ThrowStmt)):
-            self._effect(callable_, "exceptions", type(node).__name__, node)
+            self._effect(callable_, "exceptions", "exception operation", node)
         elif isinstance(node, (ast.DeleteStmt, ast.KeepStmt, ast.ReleaseStmt)):
-            self._effect(callable_, "ARC", type(node).__name__, node)
+            self._effect(callable_, "ARC", "managed lifetime operation", node)
         elif isinstance(node, ast.ParallelForStmt):
             self._effect(callable_, "blocking", "parallel for", node)
         elif isinstance(node, ast.BinaryExpr):
@@ -1087,17 +1146,19 @@ class RealtimeAnalyzer:
                 summaries[key] = witness
         return summaries
 
-    def _recursive_callables(self) -> set[str]:
+    def _recursive_callables(self, keys: frozenset[str] | None = None) -> set[str]:
         # A callable is recursive exactly when its strongly connected component
         # has multiple members or a self-edge. Iterative Kosaraju traversals
         # bound work to O(V + E), including convergent DAGs and deep call chains.
+        # With `keys`, over the subgraph those callables induce.
+        members = self.callables.keys() if keys is None else keys
         graph = {
             key: tuple(
                 event.target
-                for event in callable_.events
-                if isinstance(event, RealtimeEdge) and event.target in self.callables
+                for event in self.callables[key].events
+                if isinstance(event, RealtimeEdge) and event.target in members
             )
-            for key, callable_ in self.callables.items()
+            for key in members
         }
         incoming: dict[str, list[str]] = {key: [] for key in graph}
         for key, targets in graph.items():
@@ -1285,6 +1346,11 @@ class UiEffectAnalyzer:
         self._custom_effects = False
         self._current_owner: str = ""
         self._external_blocking_effects: Mapping[str, str] = {}
+        self.unsafe: frozenset[str] = frozenset()
+
+    def summary_check(self, group_of) -> tuple[list[str], int]:
+        """Composition check of the blocking verdicts; see summary_composition_mismatches."""
+        return summary_composition_mismatches("blocking", self.callables, self.unsafe, group_of)
 
     def analyze(
         self,
@@ -1322,6 +1388,7 @@ class UiEffectAnalyzer:
         for callable_ in list(self.callables.values()):
             self._scan_callable(callable_)
         unsafe, summaries = self._fixed_point()
+        self.unsafe = frozenset(unsafe)
         for key, callable_ in self.callables.items():
             if key not in self._ui_roots:
                 continue

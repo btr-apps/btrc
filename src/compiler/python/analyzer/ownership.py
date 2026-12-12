@@ -320,6 +320,9 @@ class OwnershipAnalyzer:
         self._raw_borrow_owner_cache: dict[int, object] | None = None
         # (callee, parameter index, label, argument, source file) awaiting proof.
         self._raw_borrow_obligations: list[tuple[object, int, str, object, str | None]] = []
+        # While summary_check_borrows runs: the group checked and its group_of.
+        self._summary_check_group = None
+        self._summary_check_walks = 0
 
     def begin(self) -> None:
         """Reset the ownership facts owned by one analysis invocation."""
@@ -1700,6 +1703,9 @@ class OwnershipAnalyzer:
     def _raw_borrow_local_verdict(self, proof) -> bool:
         """Walk one body with its unsettled source callees recorded as edges."""
         declaration = proof.declaration
+        check = self._summary_check_group
+        if check is not None and check[1](getattr(declaration, "source_file", None)) != check[0]:
+            self._summary_check_walks += 1
         owner = self._raw_borrow_owner(declaration)
         local_names = self.raw_local_names(declaration)
         previous_locals, previous_proof = self._raw_borrow_proof_local_names, self._raw_borrow_proving
@@ -2025,10 +2031,55 @@ class OwnershipAnalyzer:
         only fill the borrow cache. For the groups' summary files.
         """
 
+        result = {}
+        for callable_ in self._summary_callables(program, unreached_bodies):
+            proven = self._summary_borrow_only(callable_)
+            if proven:
+                result[id(callable_)] = proven
+        return result
+
+    def summary_check_borrows(
+        self, program, unreached_bodies: frozenset[int], group_of, proven: dict[int, tuple[int, ...]]
+    ) -> tuple[list[str], int]:
+        """Composition check of the borrow-only proofs (modular compilation, stage M1).
+
+        Per group, re-proves its callables' parameters with only the other
+        groups' answers kept in the borrow cache, as their summaries record
+        them. Returns a line per callable whose answer differs from
+        ``proven``, and how many proofs walked another group's body (a callee
+        no summary carries, such as a generic one).
+        """
+        members: dict[str, list] = {}
+        for callable_ in self._summary_callables(program, unreached_bodies):
+            members.setdefault(group_of(getattr(callable_, "source_file", None)), []).append(callable_)
+        saved = self._raw_borrow_effect_cache
+        mismatches = []
+        self._summary_check_walks = 0
+        try:
+            for group, callables in sorted(members.items(), key=lambda item: item[0]):
+                self._raw_borrow_effect_cache = {
+                    key: value for key, value in saved.items() if group_of(key[2]) != group
+                }
+                self._summary_check_group = (group, group_of)
+                for callable_ in callables:
+                    composed = self._summary_borrow_only(callable_)
+                    if composed != proven.get(id(callable_), ()):
+                        mismatches.append(
+                            f"borrow: '{callable_.name}' composes {composed} in group '{group or 'program'}', "
+                            f"whole program {proven.get(id(callable_), ())}"
+                        )
+        finally:
+            self._raw_borrow_effect_cache = saved
+            self._summary_check_group = None
+        return mismatches, self._summary_check_walks
+
+    @staticmethod
+    def _summary_callables(program, unreached_bodies: frozenset[int]):
+        """The reached, non-generic functions and methods with bodies that summaries describe."""
+
         def generic(node) -> bool:
             return bool(getattr(node, "generic_params", None) or getattr(node, "generic_value_params", None))
 
-        result = {}
         for declaration in program.declarations:
             if isinstance(declaration, FunctionDecl):
                 callables = [declaration]
@@ -2037,17 +2088,15 @@ class OwnershipAnalyzer:
             else:
                 continue
             for callable_ in callables:
-                if callable_.body is None or id(callable_.body) in unreached_bodies or generic(callable_):
-                    continue
-                proven = tuple(
-                    index
-                    for index, parameter in enumerate(callable_.params)
-                    if self._opaque_raw_carrier_type(parameter.type)
-                    and self._raw_parameter_is_borrow_only(callable_, index)
-                )
-                if proven:
-                    result[id(callable_)] = proven
-        return result
+                if callable_.body is not None and id(callable_.body) not in unreached_bodies and not generic(callable_):
+                    yield callable_
+
+    def _summary_borrow_only(self, callable_) -> tuple[int, ...]:
+        return tuple(
+            index
+            for index, parameter in enumerate(callable_.params)
+            if self._opaque_raw_carrier_type(parameter.type) and self._raw_parameter_is_borrow_only(callable_, index)
+        )
 
     def settle_raw_borrow_obligations(self) -> None:
         """Prove every deferred borrow-only argument against analyzed bodies."""

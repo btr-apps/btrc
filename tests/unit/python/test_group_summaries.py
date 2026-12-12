@@ -32,7 +32,7 @@ class Disk {
 
 void nap() { Timer.sleepMillis(1); }
 
-void fail(string message) { throw message; }
+void fail() { throw "stopped"; }
 
 class Item { public int value; }
 
@@ -56,7 +56,7 @@ int twice(int value) { return Disk.next(Disk.next(value)); }
 class Napper {
     public Napper() {}
     public void rest() { nap(); }
-    public void stop() { fail("stopped"); }
+    public void stop() { fail(); }
 }
 """,
     "Main.btrc": """
@@ -76,7 +76,7 @@ def _command(compiler: str, request) -> list[str]:
     return [str(request.getfixturevalue("immutable_btrcc"))]
 
 
-def _run(compiler: str, request, tmp_path: Path, *flags: str) -> subprocess.CompletedProcess[str]:
+def _run(compiler: str, request, tmp_path: Path, *flags: str, check: bool = False) -> subprocess.CompletedProcess[str]:
     # One source tree for both compilers: a unit's name hashes its group's path.
     source = tmp_path / "src"
     source.mkdir(parents=True, exist_ok=True)
@@ -92,6 +92,7 @@ def _run(compiler: str, request, tmp_path: Path, *flags: str) -> subprocess.Comp
             "BTRC_HOME": str(ROOT / "src"),
             "PYTHONPATH": str(ROOT),
             "BTRC_CACHE_DIR": str(tmp_path / compiler / "cache"),
+            **({"BTRC_CHECK_SUMMARIES": "1"} if check else {}),
         },
         capture_output=True,
         text=True,
@@ -145,6 +146,11 @@ def test_reference_summaries_hold_each_callables_facts(tmp_path, request):
     assert callables["Disk.load"].realtime_category == "ARC"
     assert callables["Napper.rest"].realtime_path == ("nap", "Timer.sleepMillis")
     assert callables["Napper.rest"].realtime_operation == callables["nap"].realtime_operation
+    # Operations are named in prose, as both compilers' diagnostics print them.
+    assert (callables["fail"].realtime_category, callables["fail"].realtime_operation) == (
+        "exceptions",
+        "exception operation",
+    )
     # Divergence: a throw on every path, or a call to a callable that diverges.
     assert callables["fail"].diverges
     assert callables["Napper.stop"].diverges
@@ -182,3 +188,27 @@ def test_summaries_need_module_units(tmp_path, request, compiler):
     completed = _run(compiler, request, tmp_path, "--emit-summaries", str(tmp_path / "summaries"))
     assert completed.returncode != 0
     assert "--emit-summaries requires --module-units" in completed.stderr
+
+
+def test_reference_summaries_compose_to_whole_program_answers(tmp_path, request):
+    """Each group's facts, recomputed from its own bodies and the other groups' summaries, match."""
+    output = tmp_path / "python" / "out"
+    completed = _run(
+        "python",
+        request,
+        tmp_path,
+        "--emit-units",
+        str(output / "p"),
+        "--module-units",
+        "--jobs",
+        "1",
+        "--emit-summaries",
+        str(tmp_path / "summaries"),
+        check=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    lines = [line for line in completed.stderr.splitlines() if line.startswith("summary-check: ")]
+    assert lines == [
+        "summary-check: gaps: realtime edges into other groups' property accessors 0, blocking 0; "
+        "borrow proofs into other groups' bodies 0"
+    ]
