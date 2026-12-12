@@ -66,6 +66,84 @@ static bool rejectSecond(const BtrcShimEvent *event) {
     return event->type != BTRC_SHIM_EVENT_TOUCH || event->touchId != 18;
 }
 
+typedef struct PlacementMessages {
+    unsigned positions, moves, sizes, metrics;
+} PlacementMessages;
+
+static LRESULT CALLBACK observePlacement(HWND handle, UINT message, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    (void)id;
+    PlacementMessages *seen = (PlacementMessages *)data;
+    if (message == WM_WINDOWPOSCHANGING) {
+        const WINDOWPOS *position = (const WINDOWPOS *)l;
+        seen->positions++;
+        if (!(position->flags & SWP_NOMOVE)) seen->moves++;
+        if (!(position->flags & SWP_NOSIZE)) seen->sizes++;
+    }
+    if (message == CB_GETITEMHEIGHT || message == CB_SETITEMHEIGHT) seen->metrics++;
+    return DefSubclassProc(handle, message, w, l);
+}
+
+static void place(BtrcShimWindow *window, BtrcShimControl *fill, BtrcShimControl *combo, int x, bool clip, bool reverse) {
+    btrcShimWindowBeginPlacement(window);
+    for (int index = 0; index < 2; index++) {
+        if ((index == 0) != reverse) {
+            btrcShimWindowPlace(window, fill, x, 12, 96, 72, x, 12, clip ? 64 : 96, 72);
+            if (clip) btrcShimWindowPlaceHole(window, x + 8, 20, 16, 16, 0, 0, 320, 240);
+        } else {
+            btrcShimWindowPlace(window, combo, 32, 32, 144, 32, 0, 0, 320, 240);
+        }
+    }
+    btrcShimWindowEndPlacement(window);
+}
+
+/* Observe actual control messages. A repeated placement touches neither
+ * HWND. Scrolling one unclipped child moves it without another resize. */
+static void controlMovement(BtrcShimWindow *window) {
+    BtrcShimControl *fill = btrcShimFillCreate(21), *combo = btrcShimSelectCreate(22);
+    assert(fill && combo);
+    HWND panel = btrcWinControlHandle(fill), list = btrcWinControlHandle(combo);
+    PlacementMessages panelMessages = {0}, listMessages = {0};
+    assert(SetWindowSubclass(panel, observePlacement, 1, (DWORD_PTR)&panelMessages));
+    assert(SetWindowSubclass(list, observePlacement, 1, (DWORD_PTR)&listMessages));
+    place(window, fill, combo, 12, false, false);
+    assert(GetWindow(panel, GW_HWNDPREV) == list && listMessages.metrics > 0);
+    panelMessages = listMessages = (PlacementMessages){0};
+    place(window, fill, combo, 12, false, false);
+    assert(panelMessages.positions == 0 && listMessages.positions == 0 && listMessages.metrics == 0);
+    place(window, fill, combo, 48, false, false);
+    assert(panelMessages.positions == 1 && panelMessages.moves == 1 && panelMessages.sizes == 0);
+    assert(listMessages.positions == 0 && listMessages.metrics == 0);
+    RECT actual;
+    assert(GetWindowRect(panel, &actual));
+    MapWindowPoints(NULL, window->handle, (POINT *)&actual, 2);
+    double scale = btrcWinScale(window->handle);
+    assert(actual.left == (LONG)(48 * scale + 0.5));
+    place(window, fill, combo, 48, true, false);
+    assert(listMessages.positions == 0 && listMessages.metrics == 0);
+    HRGN region = CreateRectRgn(0, 0, 0, 0);
+    assert(region && GetWindowRgn(panel, region) == COMPLEXREGION);
+    assert(!PtInRegion(region, (int)(16 * scale), (int)(16 * scale)));
+    assert(PtInRegion(region, (int)(48 * scale), (int)(16 * scale)));
+    assert(!PtInRegion(region, (int)(80 * scale), (int)(16 * scale)));
+    place(window, fill, combo, 48, false, true);
+    assert(GetWindow(list, GW_HWNDPREV) == panel);
+    assert(GetWindowRgn(panel, region) == SIMPLEREGION);
+    DeleteObject(region);
+    /* An external z-order change also needs repair. */
+    assert(SetWindowPos(list, HWND_TOP, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE));
+    place(window, fill, combo, 48, false, true);
+    assert(GetWindow(list, GW_HWNDPREV) == panel && listMessages.metrics == 0);
+    btrcShimWindowBeginPlacement(window);
+    btrcShimWindowEndPlacement(window);
+    assert(GetParent(panel) == btrcWinNurseryWindow() && GetParent(list) == btrcWinNurseryWindow());
+    place(window, fill, combo, 48, false, false);
+    assert(GetParent(panel) == window->handle && GetWindow(panel, GW_HWNDPREV) == list);
+    RemoveWindowSubclass(panel, observePlacement, 1);
+    RemoveWindowSubclass(list, observePlacement, 1);
+    btrcShimControlDestroy(combo);
+    btrcShimControlDestroy(fill);
+}
+
 int main(void) {
     assert(btrcShimInit());
     BtrcShimMenu *tree = btrcShimMenuCreate(41, true);
@@ -94,6 +172,7 @@ int main(void) {
     btrcShimMenuDestroy(tree);
     assert(!GetMenu(window->handle));
 
+    controlMovement(window);
     POINTER_FLAGS down = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
     POINTER_FLAGS move = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
     frame(window, 1, down, BTRC_SHIM_TOUCH_BEGAN, true);
