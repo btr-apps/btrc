@@ -492,12 +492,14 @@ def test_control_changes_submit_one_software_frame(client):
 
 def test_scene_present_budgets(client):
     """Presents stay within their CPU budgets at -O2 and scale with the damaged area; on the session's 120 Hz
-    output a card changing every frame drops no frame and costs under 1 ms of CPU a frame, uncapped too."""
+    output a card changing every frame drops no frame and costs under 1 ms of CPU a frame, uncapped too; a
+    scrolled list moves the frame and stays exact."""
     program = shim_program("WaylandScenePresent", client.parent, ["-O2", "-Wl,--wrap=btrcWaylandWindowPaintDamage"])
     result = subprocess.run([SESSION, "--wayland", "--", program], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "SCENE_PRESENT|" in result.stdout
     assert "SCENE_DISPLAY|" in result.stdout and "SCENE_UNCAPPED|" in result.stdout
+    assert "SCENE_SCROLL|" in result.stdout
 
 
 @pytest.mark.parametrize(

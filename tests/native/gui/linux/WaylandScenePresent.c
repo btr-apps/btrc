@@ -6,7 +6,10 @@
  * draws. Then, on the compositor's display clock (120 Hz in the headless
  * session), one card changes every frame for two seconds: no frame may be
  * dropped and a frame may cost the whole process under 1 ms of CPU. An
- * uncapped run changes and presents a card as fast as it can. */
+ * uncapped run changes and presents a card as fast as it can. Last, a list
+ * of cards with labels and buttons scrolls: the frame moves, only what
+ * scrolled into view is drawn, every present still matches a full repaint,
+ * and a scroll frame costs under 1 ms. */
 #define _POSIX_C_SOURCE 200809L
 #include "Platform.h"
 #include <assert.h>
@@ -23,6 +26,8 @@ static const double FULL_BUDGET_MS = 25.0;
 static const double CARD_BUDGET_MS = 1.0;
 /* Process CPU per displayed frame while one card changes every frame. */
 static const double FRAME_BUDGET_MS = 1.0;
+/* Process CPU for a scrolled present of the list. */
+static const double SCROLL_BUDGET_MS = 1.0;
 enum { ANIMATED_FRAMES = 240, UNCAPPED_FRAMES = 2000 };
 
 static unsigned paints;
@@ -65,7 +70,7 @@ static double median(double *samples) {
     return samples[SAMPLES / 2];
 }
 
-static BtrcShimControl *page, *sidebar, *cards[CARDS], *bar;
+static BtrcShimControl *page, *sidebar, *cards[CARDS], *bar, *labels[CARDS], *buttons[CARDS];
 static double shift;
 
 static void cardFrame(int index, double *x, double *y) {
@@ -83,6 +88,27 @@ static void place(BtrcShimWindow *w) {
         btrcShimWindowPlace(w, cards[i], x, y, 176, 92, 210, 0, WIDTH - 230, HEIGHT);
     }
     btrcShimWindowPlace(w, bar, WIDTH - 16, 0, 14, HEIGHT, 0, 0, WIDTH, HEIGHT);
+    btrcShimWindowEndPlacement(w);
+}
+
+static double listWidth = WIDTH, listHeight = HEIGHT;
+
+/* The cards in one column, scrolled by `offset` inside a viewport, each with a
+ * label and a button; the sidebar before them and the scroll bar after. */
+static void placeList(BtrcShimWindow *w, double offset) {
+    btrcShimWindowBeginPlacement(w);
+    btrcShimWindowPlace(w, page, 0, 0, listWidth, listHeight, 0, 0, listWidth, listHeight);
+    btrcShimWindowPlace(w, sidebar, 8, 8, 196, listHeight - 16, 0, 0, listWidth, listHeight);
+    for (int i = 0; i < CARDS; i++) {
+        double y = 16 + i * 72 - offset;
+        if (y + 64 < 0 || y > listHeight) { continue; }
+        btrcShimWindowPlace(w, cards[i], 236, y, listWidth - 280, 64, 220, 0, listWidth - 236, listHeight);
+        /* The label is clipped to its card, as a card clips its contents. */
+        double top = y > 0 ? y : 0, bottom = y + 64 < listHeight ? y + 64 : listHeight;
+        btrcShimWindowPlace(w, labels[i], 252, y + 20, 300, 24, 236, top, listWidth - 280, bottom - top);
+        btrcShimWindowPlace(w, buttons[i], listWidth - 160, y + 14, 96, 36, 220, 0, listWidth - 236, listHeight);
+    }
+    btrcShimWindowPlace(w, bar, listWidth - 16, 0, 14, listHeight, 0, 0, listWidth, listHeight);
     btrcShimWindowEndPlacement(w);
 }
 
@@ -268,9 +294,64 @@ int main(void) {
                 refresh, dropped, frameMs, uncappedMs, FRAME_BUDGET_MS * scale * scale);
         return 1;
     }
+
+    /* Scrolling a list. Whole-pixel offsets move the frame; a fractional one
+     * repaints what moved. Either way the frame is a full repaint's. */
+    btrcShimWindowShowPicture(w, NULL, 0, 0);
+    for (int i = 0; i < CARDS; i++) {
+        char text[32];
+        snprintf(text, sizeof text, "Virtual machine %d", i + 1);
+        labels[i] = btrcShimLabelCreate((unsigned)(100 + i), text);
+        buttons[i] = btrcShimButtonCreate((unsigned)(200 + i), "Open");
+        assert(labels[i] && buttons[i]);
+        btrcShimFillSet(cards[i], 58, 58, 64, 230, 10);
+    }
+    double offset = 0;
+    placeList(w, offset);
+    assert(btrcWaylandScenePresent(w));
+    expectFullRepaint(w);
+    const double steps[] = {7, 7, 13, -5, 0.5, 9.5, 48, -120, 3};
+    double scroll[SAMPLES];
+    for (int i = 0; i < SAMPLES; i++) {
+        offset += steps[i];
+        double start = cpuMilliseconds();
+        placeList(w, offset);
+        btrcShimScrollbarSet(bar, offset, HEIGHT, CARDS * 72);
+        assert(btrcWaylandScenePresent(w));
+        scroll[i] = cpuMilliseconds() - start;
+        expectFullRepaint(w);
+    }
+    /* Scrolled twice before a present, with a card changed between. */
+    placeList(w, offset += 11);
+    btrcShimFillSet(cards[20], 120, 60, 60, 255, 10);
+    placeList(w, offset += 6);
+    assert(btrcWaylandScenePresent(w));
+    expectFullRepaint(w);
+    /* Resized at the same scale: the old frame is kept where it overlaps,
+     * and the result is still a full repaint's. */
+    const int sizes[][2] = {{WIDTH - 80, HEIGHT - 60}, {WIDTH, HEIGHT}};
+    for (int i = 0; i < 2; i++) {
+        btrcShimWindowSetSize(w, sizes[i][0], sizes[i][1]);
+        for (int turn = 0; turn < 20; turn++) { btrcShimWaitEvent(&event, 5); }
+        listWidth = sizes[i][0];
+        listHeight = sizes[i][1];
+        placeList(w, offset);
+        assert(btrcWaylandScenePresent(w));
+        expectFullRepaint(w);
+    }
+    double scrollMs = median(scroll);
+    printf("SCENE_SCROLL|cpu_ms_per_frame=%.3f\n", scrollMs);
+    if (scrollMs > SCROLL_BUDGET_MS * scale * scale) {
+        fprintf(stderr, "scrolled present over budget: %.3f ms (budget %.1f)\n", scrollMs, SCROLL_BUDGET_MS * scale * scale);
+        return 1;
+    }
     free(background);
     btrcShimWindowDestroy(w);
-    for (int i = 0; i < CARDS; i++) { btrcShimControlDestroy(cards[i]); }
+    for (int i = 0; i < CARDS; i++) {
+        btrcShimControlDestroy(cards[i]);
+        btrcShimControlDestroy(labels[i]);
+        btrcShimControlDestroy(buttons[i]);
+    }
     btrcShimControlDestroy(page);
     btrcShimControlDestroy(sidebar);
     btrcShimControlDestroy(bar);

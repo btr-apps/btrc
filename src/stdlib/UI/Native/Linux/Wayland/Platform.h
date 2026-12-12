@@ -28,17 +28,23 @@ struct BtrcShimWindow {
     bool placementFailed;
     bool sceneDirty;
     /* A present repaints only the damaged areas, in frame pixels, of the
-     * composed frame it keeps (premultiplied ARGB) over the straight-RGBA
-     * layer its placements draw into. What a placement paints depends on
-     * the window's focus, hover and press, so a present also damages the
-     * controls whose state differs from the one it last painted. */
+     * composed frame (premultiplied ARGB) over the straight-RGBA layer its
+     * placements draw into. The frame is the native window's own pixels
+     * (btrcWaylandWindowCanvas), numbered by frameSerial. What a placement
+     * paints depends on the window's focus, hover and press, so a present
+     * also damages the controls whose state differs from the one it last
+     * painted. */
     uint32_t *frame;
+    unsigned frameSerial;
     unsigned char *layer;
     int frameWidth, frameHeight;
     double frameScale;
     bool frameDark;
     bool damageAll;
     BtrcWaylandDamage damage;
+    /* Areas of the frame a scroll moved since the last present: they are
+     * presented again but not composed. */
+    BtrcWaylandDamage moved;
     BtrcShimControl *paintedFocused, *paintedHovered, *paintedPressed;
     unsigned paintedPressKey;
     long long presentedAt;

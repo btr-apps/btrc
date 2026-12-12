@@ -383,10 +383,19 @@ static bool changeSize(BtrcWaylandWindow *w, int width, int height, int scale) {
     bool resized = w->width != width || w->height != height;
     bool scaled = w->scale != scale;
     if (!resized && !scaled) { return true; }
+    free(w->keptPixels);
+    w->keptPixels = NULL;
+    if (!scaled && w->pixels) {
+        w->keptPixels = w->pixels;
+        w->keptWidth = scaledPixels(w, w->width);
+        w->keptHeight = scaledPixels(w, w->height);
+        w->keptSerial = w->pixelsSerial;
+    } else {
+        free(w->pixels);
+    }
     w->width = width;
     w->height = height;
     w->scale = scale;
-    free(w->pixels);
     w->pixels = NULL;
     w->dirty = w->commitAll = true;
     discardOldBuffers(w);
@@ -444,6 +453,8 @@ static bool fractionalScaleEvent(void *owner, uint32_t object, unsigned opcode, 
     }
     free(w->pixels);
     w->pixels = NULL;
+    free(w->keptPixels);
+    w->keptPixels = NULL;
     w->dirty = w->commitAll = true;
     discardOldBuffers(w);
     if (!windowEvent(w, BTRC_SHIM_EVENT_WINDOW_DISPLAY_SCALE_CHANGED, nextScale, (int)scale120)) { return false; }
@@ -1366,6 +1377,7 @@ bool btrcWaylandWindowPaintDamage(BtrcWaylandWindow *w, const uint32_t *pixels, 
     if (!w->pixels) {
         w->pixels = malloc((size_t)width * height * 4);
         if (!w->pixels) { return false; }
+        ++w->pixelsSerial;
         btrcWaylandDamageAdd(&areas, 0, 0, width, height);
     } else {
         for (int i = 0; i < damage->count; i++) {
@@ -1377,7 +1389,7 @@ bool btrcWaylandWindowPaintDamage(BtrcWaylandWindow *w, const uint32_t *pixels, 
     if (!areas.count) { return true; }
     for (int i = 0; i < areas.count; i++) {
         BtrcWaylandPixelRect r = areas.rects[i];
-        for (int y = r.top; y < r.bottom; y++) {
+        for (int y = r.top; y < r.bottom && pixels != w->pixels; y++) {
             memcpy(w->pixels + (size_t)y * width + r.left, (const unsigned char *)pixels + (size_t)y * stride + (size_t)r.left * 4,
                    (size_t)(r.right - r.left) * 4);
         }
@@ -1386,6 +1398,37 @@ bool btrcWaylandWindowPaintDamage(BtrcWaylandWindow *w, const uint32_t *pixels, 
     w->paintAreas[++w->paintSerial % 4] = areas;
     w->dirty = true;
     return redraw(w);
+}
+
+uint32_t *btrcWaylandWindowCanvas(BtrcWaylandWindow *w, int width, int height, unsigned *serial) {
+    if (width <= 0 || height <= 0 || width != scaledPixels(w, w->width) || height != scaledPixels(w, w->height) ||
+        (size_t)width > SIZE_MAX / 4 / (size_t)height) { return NULL; }
+    if (!w->pixels) {
+        w->pixels = malloc((size_t)width * height * 4);
+        if (!w->pixels) { return NULL; }
+        ++w->pixelsSerial;
+        if (w->keptPixels) {
+            int keepW = width < w->keptWidth ? width : w->keptWidth, keepH = height < w->keptHeight ? height : w->keptHeight;
+            for (int y = 0; y < keepH; y++) {
+                memcpy(w->pixels + (size_t)y * width, w->keptPixels + (size_t)y * w->keptWidth, (size_t)keepW * 4);
+            }
+            w->copiedSerial = w->pixelsSerial;
+            w->copiedFrom = w->keptSerial;
+            w->copiedWidth = keepW;
+            w->copiedHeight = keepH;
+            free(w->keptPixels);
+            w->keptPixels = NULL;
+        }
+    }
+    *serial = w->pixelsSerial;
+    return w->pixels;
+}
+
+bool btrcWaylandWindowCanvasKept(const BtrcWaylandWindow *w, unsigned serial, unsigned from, int *width, int *height) {
+    if (!w->copiedSerial || w->copiedSerial != serial || w->copiedFrom != from) { return false; }
+    *width = w->copiedWidth;
+    *height = w->copiedHeight;
+    return true;
 }
 
 int btrcWaylandWindowWidth(const BtrcWaylandWindow *w) { return w->width; }
@@ -1730,6 +1773,7 @@ void btrcWaylandWindowDestroy(BtrcWaylandWindow *w) {
     while (w->buffers) { BtrcWaylandBuffer *b = w->buffers; w->buffers = b->next; freeBuffer(b); }
     while (w->entered) { BtrcWaylandEntered *e = w->entered; w->entered = e->next; free(e); }
     free(w->pixels);
+    free(w->keptPixels);
     free(w->title);
     free(w);
 }

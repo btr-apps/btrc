@@ -151,6 +151,15 @@ struct BtrcWaylandWindow {
     /* The compositor's time, in milliseconds, of the last presented frame. */
     uint32_t presentedMs;
     uint32_t *pixels;
+    /* Counts the allocations of `pixels`: a new one holds no frame yet. */
+    unsigned pixelsSerial;
+    /* The pixels before a resize at the same scale, until new ones copy
+     * them, and which pixels the current ones were copied from. */
+    uint32_t *keptPixels;
+    int keptWidth, keptHeight;
+    unsigned keptSerial;
+    unsigned copiedSerial, copiedFrom;
+    int copiedWidth, copiedHeight;
     /* Paints of `pixels` are numbered, and the changed areas of each of the
      * last four are kept, so a buffer that holds one of them receives only
      * what changed since. `committed` is what changed since the last commit,

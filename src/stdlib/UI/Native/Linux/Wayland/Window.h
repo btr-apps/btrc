@@ -59,6 +59,14 @@ bool btrcWaylandWindowPaintDamage(BtrcWaylandWindow *window, const uint32_t *pix
 unsigned btrcWaylandWindowFrames(const BtrcWaylandWindow *window);
 /* The compositor's millisecond clock when it last presented a frame of the window. */
 uint32_t btrcWaylandWindowPresentedMs(const BtrcWaylandWindow *window);
+/* The window's own frame pixels, width by height, for a painter to draw in
+ * place: btrcWaylandWindowPaintDamage then copies nothing. `serial` changes
+ * when the pixels are new and hold no frame. NULL for another size. */
+uint32_t *btrcWaylandWindowCanvas(BtrcWaylandWindow *window, int width, int height, unsigned *serial);
+/* After a resize at the same scale, new pixels start as a copy of the old
+ * ones where both sizes overlap. True when the pixels numbered `serial` were
+ * made so from the pixels numbered `from`, with the overlap's size. */
+bool btrcWaylandWindowCanvasKept(const BtrcWaylandWindow *window, unsigned serial, unsigned from, int *width, int *height);
 
 /* Display an input-transparent, compositor-positioned tooltip anchored to
  * the parent. Pixels are premultiplied ARGB at the parent's current scale. */
