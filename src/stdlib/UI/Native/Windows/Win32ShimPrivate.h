@@ -31,6 +31,10 @@ typedef struct BtrcWinHole {
  * (Win32Views.c). The placement in progress and the one before it. */
 typedef struct BtrcWinPlacement {
 	struct BtrcShimControl* placed;
+	/* Current pass in front-to-back order, using the controls' own links. */
+	struct BtrcShimControl* ordered;
+	double scale;
+	bool stackChanged;
 	int placedCount;
 	BtrcWinHole* holes;
 	int holeCount;
