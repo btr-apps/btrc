@@ -168,10 +168,9 @@ void btrcWinPlacementAdopt(BtrcWinPlacement* placement, struct BtrcShimWindow* w
  * when it has none; one whose region is empty is left out). Stops when
  * `each` returns false, and returns what it last returned. */
 bool btrcWinEachPlacedControl(BtrcShimWindow* window, bool (*each)(void* context, HWND handle, const RECT* frame, const RECT* visible, HRGN region), void* context);
-/* A control that holds placements of its own (a host, or a view of hosts):
- * how it hands its window on to them, and the region of its descendants'
- * holes in its client area, which a host and every view above it leave
- * out of their window regions so the drawn content shows there. */
+/* A control adopts a window after reparenting and releases it before
+ * leaving. Hosts pass the window to their children. Set containsHosts
+ * when descendants can introduce new holes in the control's clip. */
 void btrcWinControlSetAdopt(struct BtrcShimControl* control, void (*adopt)(struct BtrcShimControl* control, struct BtrcShimWindow* window), bool containsHosts);
 void btrcWinControlAdopt(struct BtrcShimControl* control, struct BtrcShimWindow* window);
 struct BtrcShimWindow* btrcWinControlWindow(struct BtrcShimControl* control);

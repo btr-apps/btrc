@@ -331,6 +331,11 @@ static LRESULT CALLBACK islandProcedure(HWND host, UINT message, WPARAM wide, LP
 }
 
 bool btrcXamlIslandOpen(BtrcXamlIsland* island, HWND host, void* content) {
+	HWND top = GetAncestor(host, GA_ROOT);
+	if (top == NULL || top == btrcWinNurseryWindow()) {
+		btrcWinFail("WinUI needs a window for the XAML host");
+		return false;
+	}
 	BtrcRtWindowId parent = {0u};
 	HRESULT result = windowId(host, &parent);
 	if (FAILED(result)) { btrcWinFail("WinUI cannot identify the XAML host window"); return false; }
