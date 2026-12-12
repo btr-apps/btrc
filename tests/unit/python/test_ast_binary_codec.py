@@ -87,6 +87,37 @@ def test_noreturn_round_trips_and_is_part_of_the_interface():
     assert "is_noreturn=false" not in rendered
 
 
+def test_interface_method_effects_round_trip_and_are_part_of_the_interface():
+    source = (
+        "interface IJob {\n"
+        "    @blocking(io) @nothrow void load();\n"
+        "    @alloc(none) int size();\n"
+        "    @alloc(arena) void fill();\n"
+        "    void plain();\n"
+        "}\n"
+    )
+    program = Parser(Lexer(source, "<effects>").tokenize()).parse()
+    table, nodes, positions = _encode(program, elide=False)
+    decoded = AstBinaryReader(table, nodes, positions).decode()
+    (interface_decl,) = decoded.declarations
+    rows = [
+        (sig.ui_effect, sig.is_nothrow, sig.is_noalloc, sig.is_alloc_arena)
+        for sig in interface_decl.methods
+    ]
+    assert rows == [
+        ("blocking_io", True, False, False),
+        ("", False, True, False),
+        ("", False, False, True),
+        ("", False, False, False),
+    ]
+    interface = AstCanonicalRenderer.interface_renderer(lambda _node: "defined")
+    rendered = interface.render(decoded)
+    assert rendered == interface.render(program)
+    # Unset effects render nothing, so an interface without them keeps its identity.
+    for field in ("ui_effect", "is_nothrow", "is_noalloc", "is_alloc_arena"):
+        assert rendered.count(f"{field}=") == 1
+
+
 @pytest.mark.parametrize("elide", [False, True], ids=["full", "elided"])
 def test_reference_codec_round_trips(elide):
     rows = [_row(path, elide) for path in SAMPLES]
