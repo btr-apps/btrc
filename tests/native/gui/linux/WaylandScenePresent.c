@@ -255,6 +255,35 @@ static void checkSolidBackground(void) {
 
 static void releasePlane(void *owner) { ++*(unsigned *)owner; }
 
+static void checkAlignedPlane(void) {
+    enum { W = 8, H = 6, STRIDE = 4 * W + 3 };
+    BtrcShimWindow *w = btrcShimWindowCreate("aligned plane", W, H);
+    BtrcShimControl *picture = btrcShimPictureCreate(8);
+    assert(w && picture && btrcShimWindowShowColor(w, W, H, 0, 0, 0, 255));
+    btrcShimWindowBeginPlacement(w);
+    btrcShimWindowPlace(w, picture, -2, 0, W, H, 1, 0, 5, H);
+    btrcShimWindowEndPlacement(w);
+    unsigned released = 0;
+    unsigned char bytes[1 + 2 * STRIDE] = {0};
+    unsigned char *plane = bytes + 1;
+    memcpy(plane + 12, (unsigned char[]){33, 17, 128, 128, 7, 21, 61, 0, 11, 19, 23, 255, 0, 0, 255, 64}, 16);
+    memcpy(plane + STRIDE + 12, (unsigned char[]){1, 2, 3, 123}, 4);
+    btrcWaylandPictureStorage(picture, plane, STRIDE, W, 2, BTRC_WL_DRM_XRGB, &released, releasePlane, NULL);
+    assert(btrcWaylandScenePresent(w) && !released);
+    assert(w->frame[2 * W] == 0xff000000u && w->frame[2 * W + 2] == 0xff3d1507u && w->frame[3 * W + 1] == 0xff030201u);
+    BtrcWaylandDamage damage = {.count = 1, .rects = {{0, 0, 1, 1}}};
+    btrcWaylandPictureStorage(picture, plane, STRIDE, W, 2, BTRC_WL_DRM_ARGB, &released, releasePlane, &damage);
+    assert(btrcWaylandScenePresent(w) && released == 1);
+    assert(w->frame[2 * W + 1] == 0xff801121u && w->frame[2 * W + 2] == 0xff000000u);
+    assert(w->frame[2 * W + 3] == 0xff17130bu && w->frame[2 * W + 4] == 0xff400000u);
+    btrcWaylandPictureStorage(picture, plane, STRIDE, W, 2, BTRC_WL_RGBA, &released, releasePlane, NULL);
+    assert(btrcWaylandScenePresent(w) && released == 2);
+    assert(w->frame[2 * W + 1] == 0xff110940u && w->frame[2 * W + 3] == 0xff0b1317u);
+    btrcShimWindowDestroy(w);
+    btrcShimControlDestroy(picture);
+    assert(released == 3);
+}
+
 /* A padded plane fitted into a letterboxed, clipped view. Two deliveries
  * before a present must repaint both source changes, including the pixels
  * that interpolate them, without touching the rest of the view. */
@@ -322,6 +351,7 @@ int main(void) {
     assert(btrcShimInit());
     checkCanvasResize();
     checkSolidBackground();
+    checkAlignedPlane();
     checkPictureDamage();
     BtrcShimWindow *w = btrcShimWindowCreate("btrc scene present budget", WIDTH, HEIGHT);
     assert(w);

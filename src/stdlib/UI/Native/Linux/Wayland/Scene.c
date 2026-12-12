@@ -1202,6 +1202,38 @@ static inline unsigned coverage(BtrcWaylandRect frame, double radius, double x, 
     return count;
 }
 
+/* At one source pixel per display pixel, aligned samples have a single
+ * nonzero weight. Read that pixel directly, including on padded DMA-BUFs
+ * whose first row need not be word aligned. */
+static bool drawAlignedPicture(const BtrcShimControl *c, BtrcWaylandRect frame, double fit, double scale,
+                               unsigned char *pixels, int width, int left, int top, int right, int bottom) {
+    if (left >= right || top >= bottom) { return true; }
+    if (!(scale == 1 || scale == 2 || scale == 4) || fit * scale != 1) { return false; }
+    double originX = frame.x * scale, originY = frame.y * scale;
+    if (floor(originX) != originX || floor(originY) != originY ||
+        left < originX || top < originY || right > originX + c->width || bottom > originY + c->height) { return false; }
+    int sx = (int)(left - originX), sy = (int)(top - originY);
+    for (int y = top; y < bottom; ++y, ++sy) {
+        const unsigned char *src = c->image + (size_t)sy * c->stride + (size_t)sx * 4;
+        unsigned char *dst = pixels + ((size_t)y * width + left) * 4;
+        for (int x = left; x < right; ++x, src += 4, dst += 4) {
+            if (c->layout == BTRC_WL_RGBA) { over(dst, src); continue; }
+            if (c->layout == BTRC_WL_DRM_XRGB || src[3] == 255) {
+                dst[0] = src[2]; dst[1] = src[1]; dst[2] = src[0]; dst[3] = 255;
+            } else if (src[3]) {
+                unsigned a = src[3];
+                unsigned char color[4] = {0, 0, 0, src[3]};
+                for (int k = 0; k < 3; ++k) {
+                    unsigned v = src[2 - k];
+                    color[k] = v >= a ? 255 : (unsigned char)((v * 255 + a / 2) / a);
+                }
+                over(dst, color);
+            }
+        }
+    }
+    return true;
+}
+
 static void sample(const BtrcShimControl *c, double x, double y, unsigned char pixel[4]) {
     x = larger(0, smaller(x, c->width - 1));
     y = larger(0, smaller(y, c->height - 1));
@@ -1793,6 +1825,7 @@ static void draw(BtrcShimWindow *window, const BtrcWaylandPlacement *placement, 
     int top = bound(larger(frame.y, p->clip.y), scale, height);
     int right = bound(smaller(frame.x + frame.width, p->clip.x + p->clip.width), scale, width);
     int bottom = bound(smaller(frame.y + frame.height, p->clip.y + p->clip.height), scale, height);
+    if (c && c->type == PICTURE && drawAlignedPicture(c, frame, fit, scale, pixels, width, left, top, right, bottom)) { return; }
     double radius = c ? smaller(c->radius, smaller(frame.width, frame.height) / 2) : 0;
     if (c && c->type == FILL) {
         drawFill(c, frame, radius, pixels, width, scale, left, top, right, bottom);
