@@ -1845,6 +1845,9 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("parsePresentationMode", "AdaptivePresentationMode", "method", (("string", "name"),), "Parses a presentation mode name (`docked`, `overlay`, `sheet`, `tab_page`, `overflow_menu`, `hidden`)."),
         BuiltinMemberSpec("estimateTextWidth", "double", "method", (("string", "text"), ("double", "fontSize"), ("bool", "mono"),), "Conservative logical width estimate in points so labels like `\"100%\"` or `\"Grid: 1/16\"` never truncate."),
     )),
+    ("AdaptivePresetTheme", (
+        BuiltinMemberSpec("standard", "UIThemeTokens", "method", (), "standard"),
+    )),
     ("UI", (
         BuiltinMemberSpec("window", "UIWindowSpec", "method", (("string", "title"), ("double", "width"), ("double", "height"),), "Creates a declarative window specification with title and logical content dimensions."),
         BuiltinMemberSpec("column", "UIStack", "method", (("Vector<IUINode>?", "children"), ("double", "gap"), ("double", "pad"),), "Creates a vertical stack layout with optional children, spacing and uniform padding."),
@@ -1888,6 +1891,11 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("DefaultTextFont", (
         BuiltinMemberSpec("invalidate", "void", "method", (), "Discards cached Linux font choices before resolving the next face."),
         BuiltinMemberSpec("path", "string", "method", (("bool", "bold"), ("double", "logicalSize"),), "Resolves the file path of the default text face for the requested use."),
+    )),
+    ("SystemTextFaces", (
+        BuiltinMemberSpec("capacity", "int", "method", (), "capacity"),
+        BuiltinMemberSpec("open", "SystemTextFont", "method", (("string", "path"), ("double", "logicalSize"), ("double", "scale"), ("bool", "desktop"),), "open"),
+        BuiltinMemberSpec("clear", "void", "method", (), "clear"),
     )),
     ("SystemTextABI", (
         BuiltinMemberSpec("install", "void", "method", (), "Registers the Linux system font operations used by native text layout."),

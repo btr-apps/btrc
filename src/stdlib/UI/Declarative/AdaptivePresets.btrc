@@ -27,6 +27,28 @@ interface IAdaptiveUINode extends IUINode {
 	void applyViewport(ViewportMetrics metrics);
 }
 
+/// The theme a preset reads until `theme(...)` gives it another.
+///
+/// Resolving a theme reads its whole definition, and an application builds
+/// presets each time it lays a window out, so every preset shares one
+/// resolution. Presets only read their tokens.
+class AdaptivePresetTheme {
+	/// The shared `studio-dark` tokens, resolved on first use.
+	class UIThemeTokens? resolved = null;
+
+	/// The `studio-dark` tokens every preset starts with.
+	///
+	/// @returns the shared tokens; callers must not change them
+	class UIThemeTokens standard() {
+		var tokens = AdaptivePresetTheme.resolved;
+		if (tokens == null) {
+			tokens = UIThemeTokens.studioDark();
+			AdaptivePresetTheme.resolved = tokens;
+		}
+		return tokens;
+	}
+}
+
 // ============================================================================
 // Preset 3: Priority-Aware Adaptive Toolbar (`flow_bar`)
 // ============================================================================
@@ -147,7 +169,7 @@ class UIFlowBar implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private AdaptiveDouble _height;
 	private double _gap = 8.0;
 	private double _padX = 8.0;
-	private UIThemeTokens _theme = UIThemeTokens.studioDark();
+	private UIThemeTokens _theme = AdaptivePresetTheme.standard();
 	private UINodeStyle _style = UINodeStyle();
 	private IContainer? _mountedContainer = null;
 	private Vector<IView> _mountedItemViews = [];
@@ -365,7 +387,7 @@ class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private AdaptiveDimension _bottomHeight;
 	private bool _bottomOpen = true;
 	private AdaptiveDouble _canvasMinShare;
-	private UIThemeTokens _theme = UIThemeTokens.studioDark();
+	private UIThemeTokens _theme = AdaptivePresetTheme.standard();
 	private UINodeStyle _style = UINodeStyle();
 	private IContainer? _mountedRoot = null;
 	private IView? _mountedTopBar = null;
@@ -1178,7 +1200,7 @@ class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private bool _overlayDrawerOpen = false;
 	private double _stageMinShare = 0.85;
 	private double _hudInset = 12.0;
-	private UIThemeTokens _theme = UIThemeTokens.studioDark();
+	private UIThemeTokens _theme = AdaptivePresetTheme.standard();
 	private UINodeStyle _style = UINodeStyle();
 	private IContainer? _mountedRoot = null;
 	private IView? _mountedStage = null;
@@ -1485,7 +1507,7 @@ class UIInspectorForm implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private double _rowGap = 10.0;
 	private double _sectionGap = 18.0;
 	private double _columnGap = 12.0;
-	private UIThemeTokens _theme = UIThemeTokens.studioDark();
+	private UIThemeTokens _theme = AdaptivePresetTheme.standard();
 	private UINodeStyle _style = UINodeStyle();
 	private IScrollView? _mountedScroll = null;
 	private IContainer? _mountedContent = null;
