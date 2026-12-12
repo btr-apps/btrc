@@ -716,7 +716,9 @@ void btrcWinControlPushText(BtrcShimControl* control, unsigned int type, int dat
 
 void btrcWinControlPushEvent(BtrcShimControl* control, unsigned int type, int data, double value, const char* text) { btrcWinControlPush(control, type, data, value, text); }
 
-static void btrcWinUnlink(BtrcShimControl* control) {
+/* When a nested view leaves, its old ancestors must drop the holes it
+ * carried. Wait until its HWND has actually left before reshaping them. */
+static HWND btrcWinUnlink(BtrcShimControl* control) {
 	BtrcWinPlacement* placement = control->in;
 	for (BtrcShimControl** link = &placement->placed; *link != NULL; link = &(*link)->nextPlaced) {
 		if (*link == control) { *link = control->nextPlaced; break; }
@@ -729,16 +731,18 @@ static void btrcWinUnlink(BtrcShimControl* control) {
 	else if (control->placed && control->order == placement->placedCount - 1) { placement->placedCount--; }
 	control->in = NULL;
 	control->placed = false;
+	return control->containsHosts ? placement->parent : NULL;
 }
 
 void btrcShimControlDestroy(BtrcShimControl* control) {
 	if (control == NULL) { return; }
-	if (control->in != NULL) { btrcWinUnlink(control); }
+	HWND reshape = control->in != NULL ? btrcWinUnlink(control) : NULL;
 	if (control->release != NULL) { control->release(control->extension); }
 	btrcWinForget(control);
 	RemovePropW(control->handle, L"BtrcShimControl");
 	RemoveWindowSubclass(control->handle, btrcWinControlProcedure, 1u);
 	DestroyWindow(control->handle);
+	if (reshape != NULL) { btrcWinReshapeAbove(reshape); }
 	if (control->font != NULL) { DeleteObject(control->font); }
 	free(control->shapes);
 	free(control->enabledItems);
@@ -963,16 +967,18 @@ static RECT btrcWinPixels(double scale, double x, double y, double width, double
 void btrcWinPlacementPlace(BtrcWinPlacement* placement, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
 	if (control->in != placement) {
 		/* It arrives from the nursery, or from another window or host. */
+		HWND reshape = NULL;
 		if (control->in != NULL) {
 			/* An island belongs to one top-level window for its lifetime. */
 			btrcWinControlAdopt(control, NULL);
-			btrcWinUnlink(control);
+			reshape = btrcWinUnlink(control);
 		}
 		control->in = placement;
 		control->nextPlaced = placement->placed;
 		placement->placed = control;
 		control->shownOnce = false;
 		SetParent(control->handle, placement->parent);
+		if (reshape != NULL) { btrcWinReshapeAbove(reshape); }
 		btrcWinControlAdopt(control, placement->window);
 		btrcWinControlRefont(control);
 	}
