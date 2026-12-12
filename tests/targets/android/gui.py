@@ -41,6 +41,9 @@ STDLIB_JAVA = (
     GAMEPAD_JAVA,
     THEME_JAVA,
 )
+# Match Java 11 APIs and class files even when the host JDK restricts
+# System.loadLibrary. Android's own APIs come from the platform jar.
+JAVAC_FLAGS = ("-Xlint:all,-options", "-Werror", "--release", "11")
 ACTIVITY = "dev.btrc.shim.ShimActivity"
 ABIS = {"x86_64": "x86_64-linux-android29", "arm64-v8a": "aarch64-linux-android29"}
 MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
@@ -97,12 +100,7 @@ class GUIAppBuilder:
         self.run(
             [
                 "javac",
-                "-Xlint:all,-options",
-                "-Werror",
-                "-source",
-                "11",
-                "-target",
-                "11",
+                *JAVAC_FLAGS,
                 "-cp",
                 self.platform,
                 "-d",

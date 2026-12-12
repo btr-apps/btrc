@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from tests.harness.toolchains import C_COMPILE_TIMEOUT
-from tests.targets.android.gui import STDLIB_JAVA
+from tests.targets.android.gui import JAVAC_FLAGS, STDLIB_JAVA
 
 ROOT = Path(__file__).resolve().parents[3]
 NATIVE = ROOT / "src/stdlib/UI/Native"
@@ -114,6 +114,5 @@ def test_android_shim_java_compiles_against_the_platform(tmp_path):
     if not platforms or javac is None:
         pytest.skip("needs javac and an Android platform (ANDROID_HOME)")
     files = sorted(path for root in STDLIB_JAVA for path in root.rglob("*.java"))
-    flags = ["-Xlint:all,-options", "-Werror", "-source", "11", "-target", "11"]
-    compiled([javac, *flags, "-cp", platforms[-1], "-d", tmp_path, *files])
+    compiled([javac, *JAVAC_FLAGS, "-cp", platforms[-1], "-d", tmp_path, *files])
     assert (tmp_path / "dev/btrc/shim/ShimDrawn.class").is_file()
