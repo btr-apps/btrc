@@ -16,6 +16,7 @@ from src.compiler.python.analyzer.program import (
     AnalyzedProgram,
     ClassInfo,
     DeclarationIndex,
+    DeclaredEffects,
     InterfaceInfo,
     SourceMacroNamespace,
     SymbolInfo,
@@ -743,6 +744,15 @@ class HierarchyValidator:
                 f"interface '{interface_name}'",
                 substitutions,
             )
+            implementation_label = f"{class_info.method_owners.get(method_name, declaration.name)}.{method_name}"
+            resolved = self.index.interface_method(interface_name, method_name)
+            signature_label = f"{resolved[0] if resolved is not None else interface_name}.{method_name}"
+            for message in DeclaredEffects.mismatches(implementation, implementation_label, signature, signature_label):
+                self.context.error(
+                    message,
+                    getattr(implementation, "line", declaration.line),
+                    getattr(implementation, "col", declaration.col),
+                )
             if getattr(implementation, "access", "public") != "public":
                 self.context.error(
                     f"Interface method implementation '{declaration.name}.{method_name}' must be public",
@@ -803,14 +813,18 @@ class HierarchyValidator:
                         f"parent class '{declaration.parent}'",
                         parent_sub,
                     )
+                    base = parent.method_owners.get(member.name, parent.name)
                     if parent_method.is_noreturn and not member.is_noreturn:
-                        base = parent.method_owners.get(member.name, parent.name)
                         self.context.error(
                             f"Override '{declaration.name}.{member.name}' of @noreturn method "
                             f"'{base}.{member.name}' must be declared @noreturn",
                             member.line,
                             member.col,
                         )
+                    for message in DeclaredEffects.mismatches(
+                        member, f"{declaration.name}.{member.name}", parent_method, f"{base}.{member.name}"
+                    ):
+                        self.context.error(message, member.line, member.col)
 
     def _validate_signature(self, class_name, implementation, expected, source, substitutions=None) -> None:
         name = implementation.name

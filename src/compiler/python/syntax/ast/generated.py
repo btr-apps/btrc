@@ -317,6 +317,10 @@ class MethodSig:
     name: str = ""
     params: list[Param] = _dc_field(default_factory=list)
     is_ui: bool = False
+    ui_effect: str = ""
+    is_nothrow: bool = False
+    is_noalloc: bool = False
+    is_alloc_arena: bool = False
     decorators: list[Decorator] = _dc_field(default_factory=list)
     keep_return: bool = False
     name_line: int = _dc_field(default=0, compare=False)

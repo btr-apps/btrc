@@ -20,6 +20,8 @@ class RealtimeEvent {
 	public string operation;
 	public int line;
 	public int col;
+	/* The annotation a dispatched call's declaration lacks, as a diagnostic suffix. */
+	public string hint;
 
 	public RealtimeEvent() {
 		self.isEffect = false;
@@ -28,6 +30,7 @@ class RealtimeEvent {
 		self.operation = "";
 		self.line = 0;
 		self.col = 0;
+		self.hint = "";
 	}
 }
 
@@ -134,6 +137,7 @@ class RealtimeWitness {
 	public int line;
 	public int col;
 	public Vector<string> path;
+	public string hint;
 
 	public RealtimeWitness() {
 		self.category = "";
@@ -141,6 +145,7 @@ class RealtimeWitness {
 		self.line = 0;
 		self.col = 0;
 		self.path = [];
+		self.hint = "";
 	}
 }
 
@@ -1621,9 +1626,8 @@ class UiEffectAnalyzer {
 	private Map<string, string> propertyKeys;
 	private Map<string, bool> uiRoots;
 	private Map<string, bool> interfaceUiMethods;
-	private Map<string, Vector<string>> interfaceImplementors;
-	private Map<string, Vector<string>> overrideImplementors;
 	private Map<string, Vector<string>> classInterfacesCache = {};
+	private bool customEffects = false;
 	private string currentOwner;
 	private Map<string, string> externalBlockingEffects;
 
@@ -1637,8 +1641,6 @@ class UiEffectAnalyzer {
 		self.propertyKeys = {};
 		self.uiRoots = {};
 		self.interfaceUiMethods = {};
-		self.interfaceImplementors = {};
-		self.overrideImplementors = {};
 		self.currentOwner = "";
 		self.externalBlockingEffects = {};
 	}
@@ -1654,8 +1656,8 @@ class UiEffectAnalyzer {
 			if (ann.forbids().length > 0 || ann.requiresCaller().length > 0) { hasCustomEffects = true; break; }
 		}
 		if (!self.hasUiRoot() && !checkUnmarked && !collectBlockingEffects && !hasCustomEffects) { return; }
+		self.customEffects = hasCustomEffects;
 		self.indexCallables();
-		self.indexDispatchTables();
 		Map<string, Node> sharedGlobals = {};
 		sharedGlobals.merge(self.analyzed.globalVarTypes);
 		Vector<string> activeOrder = self.order;
@@ -1670,6 +1672,16 @@ class UiEffectAnalyzer {
 					worklist.push(key);
 				}
 				rIdx = rIdx + 1;
+			}
+			/* Every override is checked against its base declaration, reached or not. */
+			for key in self.order {
+				Vector<string> baseLabels = [];
+				Vector<Node> bases = [];
+				self.baseDeclarations(self.callables.get(key), baseLabels, bases);
+				if (bases.length > 0 && !queued.has(key)) {
+					queued.put(key, true);
+					worklist.push(key);
+				}
 			}
 			int head = 0;
 			while (head < worklist.length) {
@@ -1709,6 +1721,7 @@ class UiEffectAnalyzer {
 			}
 			index = index + 1;
 		}
+		self.checkOverrideBlocking(unsafe);
 		if (hasCustomEffects) {
 			self.checkCustomEffects(unsafe);
 		}
@@ -1792,9 +1805,11 @@ class UiEffectAnalyzer {
 		Map<string, bool> seenClasses = {};
 		Map<string, bool> seenIfaces = {};
 		string cur = className;
-		while (!cur.isEmpty() && !seenClasses.has(cur) && self.analyzed.classTable.has(cur)) {
+		while (!cur.isEmpty() && !seenClasses.has(cur)) {
+			Node? found = self.analyzed.classDecl(cur);
+			if (found == null) { break; }
 			seenClasses.put(cur, true);
-			Node decl = self.analyzed.classTable.get(cur);
+			Node decl = found;
 			int i = 0;
 			while (i < decl.interfaces().length) {
 				Vector<string> stack = [decl.interfaces().get(i)];
@@ -1926,73 +1941,9 @@ class UiEffectAnalyzer {
 		self.declarationKeys.put(AstIdentity.key(declaration), key);
 	}
 
-	private void indexDispatchTables() {
-		int index = 0;
-		while (index < self.program.declarations().length) {
-			Node declaration = self.program.declarations().get(index);
-			if (declaration.kind != NK_CLASS_DECL || declaration.isAbstract || declaration.isAspect) {
-				index = index + 1;
-				continue;
-			}
-			string className = declaration.name;
-			Vector<string> ifaces = self.classInterfaces(className);
-			int i = 0;
-			while (i < ifaces.length) {
-				string iface = ifaces.get(i);
-				Map<string, bool> seenIfaces = {};
-				string curIface = iface;
-				while (!curIface.isEmpty() && !seenIfaces.has(curIface) && self.analyzed.interfaceTable.has(curIface)) {
-					seenIfaces.put(curIface, true);
-					Node idecl = self.analyzed.interfaceTable.get(curIface);
-					int m = 0;
-					while (m < idecl.methods().length) {
-						string mname = idecl.methods().get(m).name;
-						Node? impl = self.analyzed.classMethod(className, mname);
-						if (impl != null) {
-							string dkey = AstIdentity.key(impl);
-							if (self.declarationKeys.has(dkey)) {
-								string target = self.declarationKeys.get(dkey);
-								string mapKey = iface + "." + mname;
-								if (!self.interfaceImplementors.has(mapKey)) { self.interfaceImplementors.put(mapKey, []); }
-								Vector<string> bucket = self.interfaceImplementors.get(mapKey);
-								if (!bucket.contains(target)) { bucket.push(target); }
-							}
-						}
-						m = m + 1;
-					}
-					curIface = idecl.parent ?? "";
-				}
-				i = i + 1;
-			}
-			int mIdx = 0;
-			while (mIdx < declaration.members().length) {
-				Node member = declaration.members().get(mIdx);
-				if (member.kind == NK_METHOD_DECL && !member.isConstructor && member.access != "class") {
-					string dkey = AstIdentity.key(member);
-					if (self.declarationKeys.has(dkey)) {
-						string target = self.declarationKeys.get(dkey);
-						Map<string, bool> seen = {};
-						seen.put(className, true);
-						string cur = declaration.parent ?? "";
-						while (!cur.isEmpty() && !seen.has(cur) && self.analyzed.classTable.has(cur)) {
-							seen.put(cur, true);
-							if (self.analyzed.classMethod(cur, member.name) != null) {
-								string mapKey = cur + "." + member.name;
-								if (!self.overrideImplementors.has(mapKey)) { self.overrideImplementors.put(mapKey, []); }
-								Vector<string> bucket = self.overrideImplementors.get(mapKey);
-								if (!bucket.contains(target)) { bucket.push(target); }
-							}
-							cur = self.analyzed.classTable.get(cur).parent ?? "";
-						}
-					}
-				}
-				mIdx = mIdx + 1;
-			}
-			index = index + 1;
-		}
-	}
-
 	private void scanCallable(RealtimeCallable callable, Map<string, Node> sharedGlobals) {
+		/* An interface signature's callable carries decorators, not a body. */
+		if (callable.key.startsWith("interface:")) { return; }
 		Node declaration = callable.declaration;
 		string explicitEffect = declaration.uiEffect;
 		if (!explicitEffect.isEmpty()) {
@@ -2222,30 +2173,81 @@ class UiEffectAnalyzer {
 				return;
 			}
 			if (self.analyzed.isInterface(receiver.base)) {
-				string mapKey = receiver.base + "." + callee.field;
-				if (self.interfaceUiMethods.has(mapKey)) { return; }
-				if (self.interfaceImplementors.has(mapKey)) {
-					Vector<string> impls = self.interfaceImplementors.get(mapKey);
-					int i = 0;
-					while (i < impls.length) {
-						self.edge(callable, impls.get(i), call);
-						i = i + 1;
-					}
+				if (self.interfaceUiMethods.has(receiver.base + "." + callee.field)) { return; }
+				Node? signature = self.analyzed.interfaceMethod(receiver.base, callee.field);
+				if (signature == null) { return; }
+				string label = self.analyzed.interfaceMethodOwner(receiver.base, callee.field) + "." + callee.field;
+				if (self.customEffects) {
+					self.edge(callable, self.interfaceCallable(label, signature), call);
+				}
+				if (!signature.uiEffect.isEmpty()) {
+					self.effect(callable, signature.uiEffect, label + "()", call);
 				}
 				return;
 			}
 			if (self.analyzed.isClass(receiver.base) || self.analyzed.isGenericClass(receiver.base)) {
 				Node? decl = self.analyzed.isGenericClass(receiver.base) ? self.analyzed.genericClassMethod(receiver.base, callee.field) : self.analyzed.classMethod(receiver.base, callee.field);
 				if (decl != null) { self.sourceCall(decl, call, callable, receiver.base); }
-				string mapKey = receiver.base + "." + callee.field;
-				if (self.overrideImplementors.has(mapKey)) {
-					Vector<string> overrides = self.overrideImplementors.get(mapKey);
-					int i = 0;
-					while (i < overrides.length) {
-						self.edge(callable, overrides.get(i), call);
-						i = i + 1;
-					}
+			}
+		}
+	}
+
+	/* The callable that carries an interface signature's decorators to custom effect checks. */
+	private string interfaceCallable(string label, Node signature) {
+		string key = "interface:" + label;
+		if (!self.callables.has(key)) {
+			self.callables.put(key, RealtimeCallable(key, label, signature));
+			self.order.push(key);
+		}
+		return key;
+	}
+
+	/* The base class method and interface signatures a method body overrides or implements. */
+	private void baseDeclarations(RealtimeCallable callable, Vector<string> labels, Vector<Node> bases) {
+		Node declaration = callable.declaration;
+		if (!callable.key.startsWith("method:") || callable.body == null || declaration.kind != NK_METHOD_DECL || declaration.isConstructor || declaration.access == "class") { return; }
+		Node? classDeclaration = self.analyzed.classDecl(callable.owner);
+		if (classDeclaration == null) { return; }
+		string parent = classDeclaration.parent ?? "";
+		if (!parent.isEmpty() && self.analyzed.classDecl(parent) != null) {
+			Node? inherited = self.analyzed.isGenericClass(parent) ? self.analyzed.genericClassMethod(parent, declaration.name) : self.analyzed.classMethod(parent, declaration.name);
+			if (inherited != null && !inherited.isConstructor) {
+				string owner = self.analyzed.methodOwner(parent, declaration.name);
+				labels.push((owner != "" ? owner : parent) + "." + declaration.name);
+				bases.push(inherited);
+			}
+		}
+		for iface in self.classInterfaces(callable.owner) {
+			Node? signature = self.analyzed.interfaceMethod(iface, declaration.name);
+			if (signature == null) { continue; }
+			string label = self.analyzed.interfaceMethodOwner(iface, declaration.name) + "." + declaration.name;
+			if (!labels.contains(label)) {
+				labels.push(label);
+				bases.push(signature);
+			}
+		}
+	}
+
+	/* An override blocks only in a category its base declares (R4). */
+	private void checkOverrideBlocking(Map<string, bool> unsafe) {
+		for key in self.order {
+			if (!unsafe.has(key) || self.uiRoots.has(key)) { continue; }
+			RealtimeCallable callable = self.callables.get(key);
+			if (!callable.declaration.uiEffect.isEmpty()) { continue; }
+			Vector<string> labels = [];
+			Vector<Node> bases = [];
+			self.baseDeclarations(callable, labels, bases);
+			if (bases.length == 0) { continue; }
+			Map<string, bool> visiting = {};
+			RealtimeWitness? witness = self.firstWitness(key, unsafe, visiting);
+			if (witness == null) { continue; }
+			int b = 0;
+			while (b < bases.length) {
+				Node base = bases.get(b);
+				if (base.uiEffect != witness.category && !base.isUi && !base.uiBlocking) {
+					FeDiagnosticSources.fail(DeclaredEffects.declare(DeclaredEffects.blocking(witness.category), labels.get(b), callable.label), callable.declaration.line, callable.declaration.col);
 				}
+				b = b + 1;
 			}
 		}
 	}
@@ -2637,6 +2639,62 @@ class UiEffectAnalyzer {
 				}
 			}
 		}
+
+		/* An override carries an effect tag a caller can see only when its base does. */
+		Map<string, bool> effectTags = {};
+		for aname in self.analyzed.annotationTable.keys() {
+			Node ann = self.analyzed.annotationTable.get(aname);
+			for tag in ann.forbids() {
+				if (tag != "blocking" && !tag.startsWith("blocking:")) { effectTags.put(tag, true); }
+			}
+			if (ann.requiresCaller().length > 0) { effectTags.put(ann.name, true); }
+		}
+		Map<string, Vector<string>> classTags = {};
+		for decl in self.program.declarations() {
+			if (decl.kind == NK_CLASS_DECL && !decl.isAspect) {
+				Vector<string> names = [];
+				for d in decl.decorators() {
+					if (self.analyzed.annotationTable.has(d.name)) { names.push(d.name); }
+				}
+				classTags.put(decl.name, names);
+			}
+		}
+		for key in self.order {
+			RealtimeCallable callable = self.callables.get(key);
+			Vector<string> labels = [];
+			Vector<Node> bases = [];
+			self.baseDeclarations(callable, labels, bases);
+			if (bases.length == 0) { continue; }
+			Vector<string> required = [];
+			for tag in UiEffectAnalyzer.declaredTags(callable.declaration, classTags.has(callable.owner) ? classTags.get(callable.owner) : []) {
+				if (effectTags.has(tag)) { required.push(tag); }
+			}
+			int b = 0;
+			while (b < bases.length) {
+				string label = labels.get(b);
+				int dot = label.indexOf(".");
+				string baseOwner = dot > 0 ? label.substring(0, dot) : label;
+				Vector<string> carried = UiEffectAnalyzer.declaredTags(bases.get(b), classTags.has(baseOwner) ? classTags.get(baseOwner) : []);
+				for tag in required {
+					if (!carried.contains(tag)) {
+						FeDiagnosticSources.fail(DeclaredEffects.declare("@" + tag, label, callable.label), callable.declaration.line, callable.declaration.col);
+					}
+				}
+				b = b + 1;
+			}
+		}
+	}
+
+	/* A method's own decorator names, then its class's, in source order and once each. */
+	private class Vector<string> declaredTags(Node declaration, Vector<string> classTags) {
+		Vector<string> tags = [];
+		for d in declaration.decorators() {
+			if (d.name != "skip" && !tags.contains(d.name)) { tags.push(d.name); }
+		}
+		for name in classTags {
+			if (!tags.contains(name)) { tags.push(name); }
+		}
+		return tags;
 	}
 
 	private void fail(RealtimeCallable root, RealtimeWitness witness) {
@@ -2722,9 +2780,8 @@ class VerifiabilityAnalyzer {
 	private Vector<string> order = [];
 	private Map<string, string> declarationKeys = {};
 	private Map<string, string> propertyKeys = {};
-	private Map<string, Vector<string>> interfaceImplementors = {};
-	private Map<string, Vector<string>> overrideImplementors = {};
-	private Map<string, Vector<string>> classInterfacesCache = {};
+	/* The annotation a dispatched call's declaration must carry in the running check. */
+	private string dispatchAnnotation = "";
 	private Map<string, bool> nothrowRoots = {};
 	private Map<string, bool> noallocRoots = {};
 	private Map<string, bool> allocArenaRoots = {};
@@ -2783,7 +2840,6 @@ class VerifiabilityAnalyzer {
 			return false;
 		}
 		self.indexCallables();
-		self.indexDispatchTables();
 		self.preparedGlobals = {};
 		self.preparedGlobals.merge(self.analyzed.globalVarTypes);
 		if (self.mustCloseClasses.length > 0) {
@@ -2962,102 +3018,6 @@ class VerifiabilityAnalyzer {
 		self.declarationKeys.put(AstIdentity.key(declaration), key);
 	}
 
-	private Vector<string> classInterfaces(string className) {
-		if (self.classInterfacesCache.has(className)) { return self.classInterfacesCache.get(className); }
-		Vector<string> result = [];
-		Map<string, bool> seenClasses = {};
-		Map<string, bool> seenIfaces = {};
-		string cur = className;
-		while (!cur.isEmpty() && !seenClasses.has(cur) && self.analyzed.classTable.has(cur)) {
-			seenClasses.put(cur, true);
-			Node decl = self.analyzed.classTable.get(cur);
-			int i = 0;
-			while (i < decl.interfaces().length) {
-				Vector<string> stack = [decl.interfaces().get(i)];
-				while (stack.length > 0) {
-					string iname = stack.pop();
-					if (iname.isEmpty() || seenIfaces.has(iname)) { continue; }
-					seenIfaces.put(iname, true);
-					result.push(iname);
-					if (self.analyzed.interfaceTable.has(iname)) {
-						string iparent = self.analyzed.interfaceTable.get(iname).parent ?? "";
-						if (!iparent.isEmpty()) { stack.push(iparent); }
-					}
-				}
-				i = i + 1;
-			}
-			cur = decl.parent ?? "";
-		}
-		self.classInterfacesCache.put(className, result);
-		return result;
-	}
-
-	private void indexDispatchTables() {
-		int index = 0;
-		while (index < self.program.declarations().length) {
-			Node decl = self.program.declarations().get(index);
-			if (decl.kind != NK_CLASS_DECL || decl.isAbstract) {
-				index = index + 1;
-				continue;
-			}
-			string className = decl.name;
-			Vector<string> ifaces = self.classInterfaces(className);
-			int i = 0;
-			while (i < ifaces.length) {
-				string iface = ifaces.get(i);
-				Map<string, bool> seenIfaces = {};
-				string curIface = iface;
-				while (!curIface.isEmpty() && !seenIfaces.has(curIface) && self.analyzed.interfaceTable.has(curIface)) {
-					seenIfaces.put(curIface, true);
-					Node idecl = self.analyzed.interfaceTable.get(curIface);
-					int m = 0;
-					while (m < idecl.methods().length) {
-						string mname = idecl.methods().get(m).name;
-						Node? impl = self.analyzed.classMethod(className, mname);
-						if (impl != null) {
-							string dkey = AstIdentity.key(impl);
-							if (self.declarationKeys.has(dkey)) {
-								string target = self.declarationKeys.get(dkey);
-								string mapKey = iface + "." + mname;
-								if (!self.interfaceImplementors.has(mapKey)) { self.interfaceImplementors.put(mapKey, []); }
-								self.interfaceImplementors.get(mapKey).push(target);
-							}
-						}
-						m = m + 1;
-					}
-					curIface = idecl.parent ?? "";
-				}
-				i = i + 1;
-			}
-			Map<string, bool> seenParents = {};
-			seenParents.put(className, true);
-			string curParent = decl.parent ?? "";
-			while (!curParent.isEmpty() && !seenParents.has(curParent) && self.analyzed.classTable.has(curParent)) {
-				seenParents.put(curParent, true);
-				Node pdecl = self.analyzed.classTable.get(curParent);
-				int pm = 0;
-				while (pm < pdecl.members().length) {
-					Node pitem = pdecl.members().get(pm);
-					if (pitem.kind == NK_METHOD_DECL && !pitem.isConstructor && pitem.access != "class") {
-						Node? impl = self.analyzed.classMethod(className, pitem.name);
-						if (impl != null) {
-							string implKey = AstIdentity.key(impl);
-							string pKey = AstIdentity.key(pitem);
-							if (self.declarationKeys.has(implKey) && implKey != pKey) {
-								string mapKey = curParent + "." + pitem.name;
-								if (!self.overrideImplementors.has(mapKey)) { self.overrideImplementors.put(mapKey, []); }
-								self.overrideImplementors.get(mapKey).push(self.declarationKeys.get(implKey));
-							}
-						}
-					}
-					pm = pm + 1;
-				}
-				curParent = pdecl.parent ?? "";
-			}
-			index = index + 1;
-		}
-	}
-
 	private void resetEvents() {
 		int i = 0;
 		while (i < self.order.length) {
@@ -3082,7 +3042,7 @@ class VerifiabilityAnalyzer {
 		c.events.push(ev);
 	}
 
-	private void addEffect(RealtimeCallable c, string category, string operation, Node node) {
+	private void addEffect(RealtimeCallable c, string category, string operation, Node node, string hint = "") {
 		if (c.settled) { return; }
 		c.settled = true;
 		RealtimeEvent ev = RealtimeEvent();
@@ -3091,7 +3051,18 @@ class VerifiabilityAnalyzer {
 		ev.operation = operation;
 		ev.line = node.line;
 		ev.col = node.col;
+		ev.hint = hint;
 		c.events.push(ev);
+	}
+
+	/* A call to a method with no body to prove is safe only when its declaration says so (R4). */
+	private void dispatchCall(RealtimeCallable c, string label, Node declaration, Node call) {
+		string annotation = self.dispatchAnnotation;
+		if (annotation == "@nothrow" && declaration.isNothrow) { return; }
+		if (annotation == "@noalloc" && declaration.isNoalloc) { return; }
+		if (annotation == "@alloc(arena)" && (declaration.isAllocArena || declaration.isNoalloc)) { return; }
+		string category = annotation == "@nothrow" ? "throw" : "allocation";
+		self.addEffect(c, category, label + "()", call, "; declare `" + annotation + "` on `" + label + "`");
 	}
 
 	private void resolveCallEdges(RealtimeCallable c, Node call, bool arenaAllowed) {
@@ -3148,31 +3119,20 @@ class VerifiabilityAnalyzer {
 			if (receiver == null) { return; }
 			if (arenaAllowed && VerifiabilityAnalyzer.isArenaExemptType(receiver.base)) { return; }
 			if (self.analyzed.interfaceTable.has(receiver.base)) {
-				string ikey = receiver.base + "." + callee.field;
-				if (self.interfaceImplementors.has(ikey)) {
-					Vector<string> impls = self.interfaceImplementors.get(ikey);
-					int idx = 0;
-					while (idx < impls.length) {
-						self.addEdge(c, impls.get(idx), call);
-						idx = idx + 1;
-					}
+				Node? signature = self.analyzed.interfaceMethod(receiver.base, callee.field);
+				if (signature != null) {
+					self.dispatchCall(c, self.analyzed.interfaceMethodOwner(receiver.base, callee.field) + "." + callee.field, signature, call);
 				}
 				return;
 			}
 			if (self.analyzed.classTable.has(receiver.base)) {
 				Node? decl = self.analyzed.classMethod(receiver.base, callee.field);
-				if (decl != null) {
+				if (decl != null && decl.isAbstract) {
+					string owner = self.analyzed.methodOwner(receiver.base, callee.field);
+					self.dispatchCall(c, (owner != "" ? owner : receiver.base) + "." + callee.field, decl, call);
+				} else if (decl != null) {
 					string dkey = AstIdentity.key(decl);
 					if (self.declarationKeys.has(dkey)) { self.addEdge(c, self.declarationKeys.get(dkey), call); }
-				}
-				string okey = receiver.base + "." + callee.field;
-				if (self.overrideImplementors.has(okey)) {
-					Vector<string> ovs = self.overrideImplementors.get(okey);
-					int idx = 0;
-					while (idx < ovs.length) {
-						self.addEdge(c, ovs.get(idx), call);
-						idx = idx + 1;
-					}
 				}
 			}
 		}
@@ -3252,6 +3212,7 @@ class VerifiabilityAnalyzer {
 				w.operation = ev.operation;
 				w.line = ev.line;
 				w.col = ev.col;
+				w.hint = ev.hint;
 				return w;
 			}
 			if (unsafe.has(ev.target) && !nextVisiting.has(ev.target)) {
@@ -3262,6 +3223,7 @@ class VerifiabilityAnalyzer {
 					w.operation = downstream.operation;
 					w.line = downstream.line;
 					w.col = downstream.col;
+					w.hint = downstream.hint;
 					w.path.push(self.callables.get(ev.target).label);
 					int p = 0;
 					while (p < downstream.path.length) {
@@ -3288,6 +3250,7 @@ class VerifiabilityAnalyzer {
 
 	private void checkNothrow(Map<string, Node> sharedGlobals) {
 		self.resetEvents();
+		self.dispatchAnnotation = "@nothrow";
 		Vector<string> worklist = [];
 		Map<string, bool> queued = {};
 		int i = 0;
@@ -3330,7 +3293,7 @@ class VerifiabilityAnalyzer {
 				RealtimeWitness? witness = self.firstWitness(key, unsafe, visiting);
 				if (witness != null) {
 					string path = self.witnessPath(root, witness);
-					FeDiagnosticSources.fail(f"@nothrow callable '{root.label}' reaches forbidden throw operation '{witness.operation}' via {path}", witness.line, witness.col);
+					FeDiagnosticSources.fail(f"@nothrow callable '{root.label}' reaches forbidden throw operation '{witness.operation}' via {path}{witness.hint}", witness.line, witness.col);
 				}
 			}
 			i = i + 1;
@@ -3488,6 +3451,7 @@ class VerifiabilityAnalyzer {
 
 	private void checkAlloc(bool arenaAllowed, Map<string, Node> sharedGlobals) {
 		self.resetEvents();
+		self.dispatchAnnotation = arenaAllowed ? "@alloc(arena)" : "@noalloc";
 		Map<string, bool> roots = arenaAllowed ? self.allocArenaRoots : self.noallocRoots;
 		Vector<string> worklist = [];
 		Map<string, bool> queued = {};
@@ -3535,7 +3499,7 @@ class VerifiabilityAnalyzer {
 				RealtimeWitness? witness = self.firstWitness(key, unsafe, visiting);
 				if (witness != null) {
 					string path = self.witnessPath(root, witness);
-					FeDiagnosticSources.fail(f"{prefix} callable '{root.label}' reaches forbidden {kindWord} '{witness.operation}' via {path}", witness.line, witness.col);
+					FeDiagnosticSources.fail(f"{prefix} callable '{root.label}' reaches forbidden {kindWord} '{witness.operation}' via {path}{witness.hint}", witness.line, witness.col);
 				}
 			}
 			i = i + 1;

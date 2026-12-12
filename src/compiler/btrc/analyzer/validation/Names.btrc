@@ -653,9 +653,12 @@ class NameValidator {
 					if (!self.overrideSignatureSame(member, inheritedMethod, parentSubs)) {
 						TypeValidator.fail("Override '" + declaration.name + "." + member.name + "' does not match inherited signature", member);
 					}
+					string base = inheritedOwner != "" ? inheritedOwner : parent;
 					if (inheritedMethod.isNoreturn && !member.isNoreturn) {
-						string base = inheritedOwner != "" ? inheritedOwner : parent;
 						TypeValidator.fail("Override '" + declaration.name + "." + member.name + "' of @noreturn method '" + base + "." + member.name + "' must be declared @noreturn", member);
+					}
+					for message in DeclaredEffects.mismatches(member, declaration.name + "." + member.name, inheritedMethod, base + "." + member.name) {
+						TypeValidator.fail(message, member);
 					}
 				}
 			}

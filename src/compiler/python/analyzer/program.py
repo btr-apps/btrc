@@ -227,6 +227,60 @@ class InterfaceInfo:
     generic_value_params: dict[str, TypeExpr] = field(default_factory=dict)
 
 
+class DeclaredEffects:
+    """The effect annotations a base or interface method declares for every override."""
+
+    # A dispatched call sees only the declaration it resolves, so each of
+    # these on a base method binds every override and implementation.
+    INHERITED = (("is_nothrow", "@nothrow"), ("is_noalloc", "@noalloc"), ("is_alloc_arena", "@alloc(arena)"))
+    _SPELLINGS = MappingProxyType(
+        {
+            "blocking_io": "io",
+            "gpu_wait": "gpuWait",
+            "thread_wait": "threadWait",
+            "heavy_compute": "compute",
+            "process_spawn": "spawn",
+        }
+    )
+
+    @classmethod
+    def blocking(cls, category: str) -> str:
+        return f"@blocking({cls._SPELLINGS.get(category, category)})"
+
+    @classmethod
+    def declare(cls, annotation: str, base: str, implementation: str) -> str:
+        return f"declare `{annotation}` on `{base}`, which `{implementation}` requires"
+
+    @staticmethod
+    def missing(implementation: str, annotation: str, base: str) -> str:
+        return f"Override '{implementation}' of {annotation} method '{base}' must be declared {annotation}"
+
+    @staticmethod
+    def carries(implementation, flag: str) -> bool:
+        if getattr(implementation, flag, False):
+            return True
+        # @alloc(none) is the stricter promise, so it keeps an @alloc(arena) one.
+        return flag == "is_alloc_arena" and bool(getattr(implementation, "is_noalloc", False))
+
+    @classmethod
+    def mismatches(cls, implementation, implementation_label: str, base, base_label: str) -> list[str]:
+        """Diagnostics for an override's declared effects its base does not declare."""
+        messages = [
+            cls.missing(implementation_label, annotation, base_label)
+            for flag, annotation in cls.INHERITED
+            if getattr(base, flag, False) and not cls.carries(implementation, flag)
+        ]
+        category = getattr(implementation, "ui_effect", "")
+        if (
+            category
+            and category != getattr(base, "ui_effect", "")
+            and not getattr(base, "is_ui", False)
+            and not getattr(base, "ui_blocking", False)
+        ):
+            messages.append(cls.declare(cls.blocking(category), base_label, implementation_label))
+        return messages
+
+
 class SourceMacroNamespace:
     """Immutable declared-name and final-active-definition namespace."""
 
@@ -421,6 +475,22 @@ class DeclarationIndex:
                 self.typedef_table,
             )
         )
+
+    def interface_method(self, interface_name: str, method_name: str) -> tuple[str, MethodSig] | None:
+        """The interface declaring the signature `interface_name.method_name` resolves to, and that signature."""
+        info = self.interface_table.get(interface_name)
+        signature = info.methods.get(method_name) if info is not None else None
+        if signature is None:
+            return None
+        owner = info
+        seen = {owner.name}
+        while owner.parent and owner.parent not in seen:
+            parent = self.interface_table.get(owner.parent)
+            if parent is None or parent.methods.get(method_name) is not signature:
+                break
+            owner = parent
+            seen.add(owner.name)
+        return owner.name, signature
 
     def can_access_private(self, current_class_name: str | None, owner: str) -> bool:
         """Whether ``current_class_name`` may access private members declared on ``owner``."""

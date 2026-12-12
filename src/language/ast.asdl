@@ -158,7 +158,9 @@ module Btrc {
 
     -- Interface method signature (method with no body)
     method_sig = MethodSig(type_expr return_type, identifier name,
-                           param* params, bool is_ui, decorator* decorators,
+                           param* params, bool is_ui, string ui_effect,
+                           bool is_nothrow, bool is_noalloc, bool is_alloc_arena,
+                           decorator* decorators,
                            bool keep_return,
                            int name_line, int name_col)
                  attributes(int line, int col)

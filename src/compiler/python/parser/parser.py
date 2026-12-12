@@ -120,6 +120,7 @@ SPECIALIZE_PLACEMENT = "'@specialize' is only allowed on a scalar or enum parame
 VERTEX_INPUT_PLACEMENT = "'@vertex_input' is only allowed on a parameter of a '@gpu(vertex)' function"
 UI_CLAUSE_ERROR = "'@ui' only accepts '(blocking)'"
 UI_INTERFACE_BLOCKING = "'@ui(blocking)' is not allowed on interface method signatures; write '@ui'"
+INTERFACE_SIGNATURE_ANNOTATION = "'{}' is not allowed on interface method signatures"
 BLOCKING_CATEGORIES = MappingProxyType(
     {
         "blocking_io": "blocking_io",
@@ -2262,6 +2263,31 @@ class Parser:
             is_union=keyword.type == TokenKind.UNION, fields=fields, line=keyword.line, col=keyword.col
         )
 
+    @staticmethod
+    def _interface_signature_refusal(bundle: AnnotationBundle) -> str:
+        """Name the first annotation an interface method signature cannot take, or ''."""
+        if bundle.gpu is not None:
+            return "@gpu"
+        if bundle.is_realtime:
+            return "@realtime"
+        if bundle.dsp_mode:
+            return "@dsp"
+        if bundle.is_noreturn:
+            return "@noreturn"
+        if bundle.requires_clauses:
+            return "@requires"
+        if bundle.ensures_clauses:
+            return "@ensures"
+        if bundle.must_close:
+            return "@resource"
+        if bundle.is_aspect:
+            return "@aspect"
+        if bundle.is_state:
+            return "@state"
+        if bundle.has_effect_decl:
+            return "@effect"
+        return ""
+
     def _parse_interface_decl(self, decorators: list[Decorator] | None = None) -> InterfaceDecl:
         tok = self._expect(TokenKind.INTERFACE)
         name_tok = self._expect(TokenKind.IDENT, "interface name")
@@ -2275,19 +2301,20 @@ class Parser:
         methods = []
         while not self._check(TokenKind.RBRACE) and not self._at_end():
             doc = self._doc_before()
-            sig_ui = False
-            sig_decorators: list[Decorator] = []
-            while self._peek().type in (TokenKind.AT_UI, TokenKind.AT_CUSTOM, TokenKind.AT_SKIP):
+            sig = AnnotationBundle()
+            while self._peek().type in self._BUNDLE_ANNOTATION_TOKENS:
                 if self._match(TokenKind.AT_UI):
                     if self._check(TokenKind.LPAREN) and not self._lparen_has_top_level_comma():
                         raise ParseError(UI_INTERFACE_BLOCKING, self._peek().line, self._peek().col)
-                    sig_ui = True
+                    sig.is_ui = True
+                    self._validate_ui_blocking_combo(sig)
                 else:
-                    sub = self._parse_annotation_bundle()
-                    if sub.ui_blocking:
+                    self._parse_annotation_bundle(sig)
+                    if sig.ui_blocking:
                         raise ParseError(UI_INTERFACE_BLOCKING, self._peek().line, self._peek().col)
-                    sig_ui = sig_ui or sub.is_ui
-                    sig_decorators.extend(sub.decorators)
+                    refused = self._interface_signature_refusal(sig)
+                    if refused:
+                        raise self._error(INTERFACE_SIGNATURE_ANNOTATION.format(refused))
                     break
             keep_return = bool(self._match(TokenKind.KEEP))
             return_type = self._parse_type_expr()
@@ -2301,9 +2328,13 @@ class Parser:
                     return_type=return_type,
                     name=method_name.value,
                     params=params,
-                    is_ui=sig_ui,
+                    is_ui=sig.is_ui,
+                    ui_effect=sig.ui_effect,
+                    is_nothrow=sig.is_nothrow,
+                    is_noalloc=sig.is_noalloc,
+                    is_alloc_arena=sig.is_alloc_arena,
                     keep_return=keep_return,
-                    decorators=sig_decorators,
+                    decorators=sig.decorators,
                     line=return_type.line,
                     col=return_type.col,
                     name_line=method_name.line,

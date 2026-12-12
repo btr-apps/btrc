@@ -15,6 +15,9 @@ class AstCanonicalRenderer:
     """Render Python AST values in the self-hosted compiler's canonical format."""
 
     _POSITIONS = frozenset({"line", "col", "name_line", "name_col", "source_file"})
+    # An interface method's effect annotations render only when set, so an
+    # interface without them keeps its identity.
+    _SIG_EFFECTS = frozenset({"ui_effect", "is_nothrow", "is_noalloc", "is_alloc_arena"})
 
     def __init__(self, *, positions: bool = True, callable_body: Callable[[Any], str] | None = None) -> None:
         self._positions = positions
@@ -81,6 +84,8 @@ class AstCanonicalRenderer:
             return bool(getattr(node, name))
         if name == "is_ui" and isinstance(node, generated_ast.ClassDecl):
             return bool(node.is_ui)
+        if isinstance(node, generated_ast.MethodSig) and name in self._SIG_EFFECTS:
+            return bool(getattr(node, name))
         return self._positions or name not in self._POSITIONS
 
     def _field(self, node: Any, name: str, depth: int, template: bool) -> str:

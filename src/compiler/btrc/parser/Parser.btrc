@@ -1685,21 +1685,23 @@ class Parser {
 
 	/// Parses one method signature inside an `interface` body.
 	public Node parseMethodSig() {
-		bool sigUi = false;
-		Vector<Node> sigDecorators = [];
-		while (self.check("AT_UI") || self.check("AT_CUSTOM") || self.check("AT_SKIP")) {
+		AnnotationBundle sigBundle = AnnotationBundle();
+		while (Parser.isBundleAnnotationToken(self.peek().type)) {
 			if (self.matchTok("AT_UI")) {
 				if (self.check("LPAREN") && !self.lparenHasTopLevelComma()) {
 					self.failAt("'@ui(blocking)' is not allowed on interface method signatures; write '@ui'", self.peek());
 				}
-				sigUi = true;
+				sigBundle.isUi = true;
+				self.validateUiBlockingCombo(sigBundle);
 			} else {
-				AnnotationBundle sub = self.parseAnnotationBundle();
-				if (sub.uiBlocking) {
+				self.parseAnnotationBundle(sigBundle);
+				if (sigBundle.uiBlocking) {
 					self.failAt("'@ui(blocking)' is not allowed on interface method signatures; write '@ui'", self.peek());
 				}
-				if (sub.isUi) { sigUi = true; }
-				for d in sub.decorators { sigDecorators.push(d); }
+				string refused = Parser.interfaceSignatureRefusal(sigBundle);
+				if (!refused.isEmpty()) {
+					self.failAt(f"'{refused}' is not allowed on interface method signatures", self.peek());
+				}
 				break;
 			}
 		}
@@ -1719,14 +1721,33 @@ class Parser {
 		n.returnType = retType;
 		n.name = mnameTok.value;
 		n.paramsStorage = params;
-		n.isUi = sigUi;
+		n.isUi = sigBundle.isUi;
+		n.uiEffect = sigBundle.uiEffect;
+		n.isNothrow = sigBundle.isNothrow;
+		n.isNoalloc = sigBundle.isNoalloc;
+		n.isAllocArena = sigBundle.isAllocArena;
 		n.keepReturn = sigKeep;
-		Parser.attachDecorators(n, sigDecorators);
+		Parser.attachDecorators(n, sigBundle.decorators);
 		n.line = retType.line;
 		n.col = retType.col;
 		n.nameLine = mnameTok.line;
 		n.nameCol = mnameTok.col;
 		return n;
+	}
+
+	/// Names the first annotation an interface method signature cannot take, or "".
+	private class string interfaceSignatureRefusal(AnnotationBundle bundle) {
+		if (bundle.gpu != null) { return "@gpu"; }
+		if (bundle.isRealtime) { return "@realtime"; }
+		if (!bundle.dspMode.isEmpty()) { return "@dsp"; }
+		if (bundle.isNoreturn) { return "@noreturn"; }
+		if (bundle.requiresClauses.length > 0) { return "@requires"; }
+		if (bundle.ensuresClauses.length > 0) { return "@ensures"; }
+		if (bundle.mustClose) { return "@resource"; }
+		if (bundle.isAspect) { return "@aspect"; }
+		if (bundle.isState) { return "@state"; }
+		if (bundle.hasEffectDecl) { return "@effect"; }
+		return "";
 	}
 
 	/* ---- Enum declaration ---- */

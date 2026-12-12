@@ -437,6 +437,11 @@ class DeclarationValidator {
 			if (!self.methodSignatureMatches(requirement, concreteImplementation, substitutions)) {
 				TypeValidator.fail("Method '" + classDeclaration.name + "." + requirement.name + "' does not match interface signature '" + interfaceName + "." + requirement.name + "'", concreteImplementation);
 			}
+			string implementationOwner = self.state.analyzed.methodOwner(classDeclaration.name, requirement.name);
+			string implementationLabel = (implementationOwner != "" ? implementationOwner : classDeclaration.name) + "." + requirement.name;
+			for message in DeclaredEffects.mismatches(concreteImplementation, implementationLabel, requirement, interfaceName + "." + requirement.name) {
+				TypeValidator.fail(message, concreteImplementation);
+			}
 			if (concreteImplementation.access != "public") {
 				TypeValidator.fail("Interface method implementation '" + classDeclaration.name + "." + requirement.name + "' must be public", concreteImplementation);
 			}

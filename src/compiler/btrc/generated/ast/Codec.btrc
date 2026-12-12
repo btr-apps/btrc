@@ -292,11 +292,12 @@ class AstBinaryCodec {
 				break;
 			}
 			case 25: {
-				w.varint((node.isUi ? 1ULL : 0ULL) | (node.keepReturn ? 2ULL : 0ULL));
+				w.varint((node.isUi ? 1ULL : 0ULL) | (node.isNothrow ? 2ULL : 0ULL) | (node.isNoalloc ? 4ULL : 0ULL) | (node.isAllocArena ? 8ULL : 0ULL) | (node.keepReturn ? 16ULL : 0ULL));
 				AstBinaryCodec.encode(w, node.returnType);
 				w.str(node.name);
 				w.varint((unsigned long long)node.params().length);
 				for item in node.params() { AstBinaryCodec.encode(w, item); }
+				w.str(node.uiEffect);
 				w.varint((unsigned long long)node.decorators().length);
 				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
 				w.line(node.nameLine);
@@ -1307,7 +1308,10 @@ class AstBinaryCodec {
 			case 25: {
 				unsigned long long flags = r.varint();
 				node.isUi = (flags & 1ULL) != 0ULL;
-				node.keepReturn = (flags & 2ULL) != 0ULL;
+				node.isNothrow = (flags & 2ULL) != 0ULL;
+				node.isNoalloc = (flags & 4ULL) != 0ULL;
+				node.isAllocArena = (flags & 8ULL) != 0ULL;
+				node.keepReturn = (flags & 16ULL) != 0ULL;
 				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.returnType = (Node)child; } }
 				node.name = r.str();
 				{
@@ -1317,6 +1321,7 @@ class AstBinaryCodec {
 						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
 					}
 				}
+				node.uiEffect = r.str();
 				{
 					int count = r.count();
 					if (count > 0) {
