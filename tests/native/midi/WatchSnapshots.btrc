@@ -1,0 +1,51 @@
+import Library.Core.Time.Timer;
+import Library.Media.MIDI;
+import Library.Media.MIDI.MidiDevice;
+
+class WatchEvents implements IMidiDeviceListener {
+	public int added = 0;
+	public int removed = 0;
+
+	public void onMidiDeviceAdded(MidiDeviceInfo device) {
+		if (device.id() == "in:1") { self.added++; }
+	}
+
+	public void onMidiDeviceRemoved(MidiDeviceInfo device) {
+		if (device.id() == "in:1") { self.removed++; }
+	}
+}
+
+bool waitForSize(IMidiDeviceWatcher watcher, int size) {
+	long long deadline = MonotonicClock.deadlineAfter(5000LL);
+	while (MonotonicClock.before(deadline)) {
+		if (watcher.latest().length == size) { return true; }
+		Timer.sleepMillis(1);
+	}
+	return false;
+}
+
+int main() {
+	var opened = Midi.watchDevices();
+	if (!opened.succeeded()) { return 1; }
+	var watcher = opened.watcher();
+	var events = WatchEvents();
+	if (watcher.latest().length != 0 || watcher.poll(events) != 0) { return 2; }
+	for (int round = 1; round <= 6; round++) {
+		var output = Midi.createVirtualOutput("Keys").output();
+		if (!waitForSize(watcher, 1) || watcher.devices().length != 0) { return 3; }
+		var snapshot = watcher.latest();
+		if (watcher.poll(events) != 1 || events.added != round || watcher.poll(events) != 0) { return 4; }
+		if (output.close() != MIDI_OK || !waitForSize(watcher, 0)) { return 5; }
+		if (snapshot.length != 1 || snapshot[0].id() != "in:1" || watcher.devices().length != 1) { return 6; }
+		if (watcher.poll(events) != 1 || events.removed != round || watcher.poll(events) != 0) { return 7; }
+	}
+
+	/* The fake service stops inside enumerate until the output closes. */
+	var stalled = Midi.createVirtualOutput("stall").output();
+	if (watcher.latest().length != 0 || watcher.poll(events) != 0) { return 8; }
+	if (watcher.close() != MIDI_BUSY || !watcher.isOpen()) { return 9; }
+	if (stalled.close() != MIDI_OK || watcher.close() != MIDI_OK) { return 10; }
+	if (watcher.isOpen() || watcher.poll(events) != -1 || watcher.close() != MIDI_OK) { return 11; }
+	print("PASS");
+	return 0;
+}

@@ -288,7 +288,10 @@ interface IMidiDeviceWatcher {
 	bool isOpen();
 	/// The ports as of the last `poll`, inputs and outputs together.
 	Vector<MidiDeviceInfo> devices();
-	/// Compares the system's ports with the last ones seen and tells
+	/// The newest published ports, without consuming listener events.
+	/// Treat the returned snapshot as read-only. Call on the owner thread.
+	Vector<MidiDeviceInfo> latest();
+	/// Compares published ports with the last ones seen and tells
 	/// `listener` about each difference on the calling thread: removals
 	/// first, then additions. It does not wait; call it from the program's
 	/// own loop.
@@ -296,9 +299,11 @@ interface IMidiDeviceWatcher {
 	/// @returns how many listener calls it made, or -1 when the device list
 	/// could not be read or the watcher is closed
 	int poll(IMidiDeviceListener listener);
-	/// Stops watching.
+	/// Stops watching on the opening thread. The native registration stays
+	/// open until the worker finishes its outstanding list operation.
 	///
-	/// @returns `MIDI_OK`, also when the watcher was already closed
+	/// @returns `MIDI_OK` when closed, or `MIDI_BUSY` to retry if a device
+	/// service has taken longer than 250 ms to finish listing
 	MidiStatus close();
 }
 
