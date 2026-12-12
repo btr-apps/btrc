@@ -16,11 +16,23 @@
 //! first, while each lane has fewer than `depth` tasks per worker in flight
 //! and each class is under its limit. Finished tasks wait in their client's
 //! list for `poll`. `cancel` moves a client's generation on: its pending
-//! tasks complete without running, and a handler can check `isCurrent` to
-//! stop early.
+//! tasks complete without running at the next `pump`, and a handler can
+//! check `isCurrent` to stop early.
 //!
-//! Everything but `isCurrent` and the handlers themselves runs on the owning
-//! thread.
+//! A score can be a deadline, so a class runs earliest deadline first.
+//! Deadlines change after submission: `setScore` moves one pending task,
+//! `reprioritize` moves it to another class too, and `rescore` asks an
+//! `ITaskRanker` for a new class and score, or a cancellation, for every
+//! pending task of a client's current generation: read-ahead that follows
+//! a playhead or a scroll velocity re-ranks its queue in one call, and a
+//! seek calls `cancel`.
+//!
+//! By default everything but `cancel`, `isCurrent` and the handlers runs on
+//! the owning thread, with no lock. A scheduler constructed `shared` takes
+//! a short spin lock in each call instead, so any thread that is not
+//! realtime may submit, move, cancel, pump and poll: a streaming cache's
+//! control and decode threads, say. Tasks on the `TASK_IO` lane may block
+//! on file reads without holding up computation.
 //!
 //! @example Square numbers on a worker
 //! ```btrc
@@ -105,6 +117,29 @@ struct TaskCompletion {
 	bool ran;
 };
 
+/// A pending task's class and score, for `ITaskRanker`.
+struct TaskRank {
+	/// Its class.
+	TaskPriority priority;
+	/// Its order inside the class: lower runs first, so a deadline works.
+	double score;
+	/// True cancels the task: it completes without running.
+	bool drop;
+};
+
+/// Places a client's pending tasks again, for `TaskScheduler.rescore`.
+/// Runs on the owning thread.
+interface ITaskRanker {
+	/// The new place of one pending task.
+	///
+	/// @param task the task number
+	/// @param subject its subject, as submitted
+	/// @param argument its argument
+	/// @param current its class and score now, with `drop` false
+	/// @returns its class and score from now on, or `drop` true to cancel it
+	TaskRank rankTask(int task, long long subject, int argument, TaskRank current);
+}
+
 /// Where a task number is in its life. Internal to `TaskScheduler`.
 enum TaskSlotState {
 	/// Free for `submit`.
@@ -162,6 +197,8 @@ class TaskScheduler {
 	private WakeSignal _doneSignal;
 	private Atomic<bool> _stopping;
 	private Atomic<bool> _interacting;
+	private bool _shared = false;
+	private Atomic<int> _guard;
 	private struct SPSCQueueStorage** _inboxes = null;
 	private MPSCQueue<int> _finished;
 	private Atomic<int>* _generations = null;
@@ -193,6 +230,10 @@ class TaskScheduler {
 	private Array<int> _doneHead;
 	private Array<int> _doneTail;
 	private Array<int> _clientPending;
+	/* Each client's generation as the last `pump` saw it, and room to
+	 * collect the tasks a sweep or `rescore` moves. */
+	private Array<int> _seenGeneration;
+	private Array<int> _gathered;
 	private long long _dispatched = 0LL;
 	private long long _cancelled = 0LL;
 	private bool _closed = false;
@@ -205,8 +246,10 @@ class TaskScheduler {
 	/// @param capacity the most tasks pending, running or unpolled at once
 	/// @param depth tasks in flight per worker: one running and the rest
 	/// queued so the worker never waits for the next `pump`
+	/// @param shared whether threads other than the owner call it; each
+	/// call then takes a spin lock
 	/// @throws when a worker or a queue cannot be created
-	public TaskScheduler(int cpuWorkers = 0, int ioWorkers = 2, int capacity = 4096, int depth = 2) {
+	public TaskScheduler(int cpuWorkers = 0, int ioWorkers = 2, int capacity = 4096, int depth = 2, bool shared = false) {
 		int cores = btrcSyncCpuCount();
 		int cpu = cpuWorkers > 0 ? cpuWorkers : (cores > 3 ? cores - 2 : 1);
 		int io = ioWorkers > 0 ? ioWorkers : 0;
@@ -217,6 +260,9 @@ class TaskScheduler {
 		self._workerCount = cpu + io;
 		self._stopping.init(false);
 		self._interacting.init(false);
+		self._shared = shared;
+		self._guard.init(0);
+		self._handlers.reserve(self._maxClients);
 		self._cpuSignal = WakeSignal();
 		self._ioSignal = WakeSignal();
 		self._doneSignal = WakeSignal();
@@ -249,6 +295,8 @@ class TaskScheduler {
 		self._doneHead.fill(-1);
 		self._doneTail.fill(-1);
 		self._clientPending = Array(self._maxClients);
+		self._seenGeneration = Array(self._maxClients);
+		self._gathered = Array(capacity);
 		self._generations = (Atomic<int>*)calloc((size_t)self._maxClients, sizeof(Atomic<int>));
 		self._inboxes = (struct SPSCQueueStorage**)calloc((size_t)self._workerCount, sizeof(struct SPSCQueueStorage*));
 		if (self._generations == null || self._inboxes == null) {
@@ -312,10 +360,16 @@ class TaskScheduler {
 	/// @returns the client number for `submit`, `poll` and `cancel`
 	/// @throws when 64 clients are already registered
 	public int addClient(ITaskHandler handler) {
-		if (self._clients >= self._maxClients) { throw f"TaskScheduler holds at most {self._maxClients} clients"; }
+		self.enter();
+		if (self._clients >= self._maxClients) {
+			self.leave();
+			throw f"TaskScheduler holds at most {self._maxClients} clients";
+		}
+		/* Reserved for every client, so a worker reading it never sees it move. */
 		self._handlers.push(handler);
 		int client = self._clients;
 		self._clients++;
+		self.leave();
 		return client;
 	}
 
@@ -352,17 +406,8 @@ class TaskScheduler {
 	@alloc(none)
 	public int outstanding(int client) { return self._clientPending[client]; }
 
-	/// Queues a task.
-	///
-	/// @param client the client from `addClient`
-	/// @param priority its class
-	/// @param score its order inside the class: lower runs first
-	/// @param subject what the task is about, passed to the handler
-	/// @param argument a second number for the handler
-	/// @param lane the lane that runs it
-	/// @returns the task number, or -1 when every task number is in use
 	@alloc(none)
-	public int submit(int client, TaskPriority priority, double score, long long subject, int argument, TaskLane lane = TASK_CPU) {
+	private int submitHeld(int client, TaskPriority priority, double score, long long subject, int argument, TaskLane lane) {
 		if (self._freeCount == 0) { return -1; }
 		self._freeCount--;
 		int task = self._freeTasks[self._freeCount];
@@ -384,14 +429,14 @@ class TaskScheduler {
 		return task;
 	}
 
-	/// Moves a pending task to another class or score.
-	///
-	/// @param task the task
-	/// @param priority its new class
-	/// @param score its new score
-	/// @returns false when the task is no longer pending
 	@alloc(none)
-	public bool reprioritize(int task, TaskPriority priority, double score) {
+	private bool setScoreHeld(int task, double score) {
+		if (task < 0 || task >= self._capacity || self._state[task] != (int)TASK_SLOT_PENDING) { return false; }
+		return self.reprioritizeHeld(task, (TaskPriority)self._priority[task], score);
+	}
+
+	@alloc(none)
+	private bool reprioritizeHeld(int task, TaskPriority priority, double score) {
 		if (task < 0 || task >= self._capacity || self._state[task] != (int)TASK_SLOT_PENDING) { return false; }
 		int heap = self._lane[task] * 5 + self._priority[task];
 		self.heapRemove(heap, task);
@@ -402,11 +447,145 @@ class TaskScheduler {
 	}
 
 	/// Cancels every task a client has submitted so far: pending ones
-	/// complete without running, and running ones see `isCurrent` turn false.
+	/// complete without running at the next `pump`, and running ones see
+	/// `isCurrent` turn false. Safe on any thread.
 	///
 	/// @param client the client
+	/// @returns the generation the client's new tasks carry
 	@alloc(none)
-	public void cancel(int client) { self._generations[client].fetchAdd(1, MemoryOrder.ACQ_REL); }
+	public int cancel(int client) { return self._generations[client].fetchAdd(1, MemoryOrder.ACQ_REL) + 1; }
+
+	private int rescoreHeld(int client, ITaskRanker ranker) {
+		int current = self._generations[client].load(MemoryOrder.ACQUIRE);
+		int count = self.gather(client, false);
+		int kept = 0;
+		for (int index = 0; index < count; index++) {
+			int task = self._gathered[index];
+			if (self._generation[task] != current) {
+				self.cancelHeld(task);
+				continue;
+			}
+			TaskRank now;
+			now.priority = (TaskPriority)self._priority[task];
+			now.score = self._score[task];
+			now.drop = false;
+			TaskRank next = ranker.rankTask(task, self._subject[task], self._argument[task], now);
+			if (next.drop) {
+				self.cancelHeld(task);
+				continue;
+			}
+			if ((int)next.priority != self._priority[task] || next.score != self._score[task]) { self.reprioritizeHeld(task, next.priority, next.score); }
+			kept++;
+		}
+		return kept;
+	}
+
+	/// The generation a task was submitted under.
+	///
+	/// @param task the task
+	/// @returns the generation, compared with `generation(client)`
+	@alloc(none)
+	public int taskGeneration(int task) { return self._generation[task]; }
+
+	/// A task's score.
+	///
+	/// @param task the task
+	/// @returns the score it was submitted or last moved with
+	@alloc(none)
+	public double taskScore(int task) { return self._score[task]; }
+
+	/// Whether a task is still waiting for a worker.
+	///
+	/// @param task the task
+	/// @returns true while `setScore`, `reprioritize` and `cancelTask` apply
+	@alloc(none)
+	public bool isPending(int task) { return task >= 0 && task < self._capacity && self._state[task] == (int)TASK_SLOT_PENDING; }
+
+	/// Queues a task.
+	///
+	/// @param client the client from `addClient`
+	/// @param priority its class
+	/// @param score its order inside the class: lower runs first
+	/// @param subject what the task is about, passed to the handler
+	/// @param argument a second number for the handler
+	/// @param lane the lane that runs it
+	/// @returns the task number, or -1 when every task number is in use
+	@alloc(none)
+	public int submit(int client, TaskPriority priority, double score, long long subject, int argument, TaskLane lane = TASK_CPU) {
+		self.enter();
+		int task = self.submitHeld(client, priority, score, subject, argument, lane);
+		self.leave();
+		return task;
+	}
+
+	/// Queues a task due by a monotonic time: earliest deadline first
+	/// inside its class. Nanosecond deadlines keep their order as scores.
+	///
+	/// @param client the client from `addClient`
+	/// @param priority its class
+	/// @param deadline when it must be done, in monotonic nanoseconds
+	/// @param subject what the task is about, passed to the handler
+	/// @param argument a second number for the handler
+	/// @param lane the lane that runs it
+	/// @returns the task number, or -1 when every task number is in use
+	@alloc(none)
+	public int submitBy(int client, TaskPriority priority, long long deadline, long long subject, int argument, TaskLane lane = TASK_CPU) {
+		return self.submit(client, priority, (double)deadline, subject, argument, lane);
+	}
+
+	/// Changes a pending task's score, its deadline when scores are
+	/// deadlines, keeping its class.
+	///
+	/// @param task the task
+	/// @param score its new score: lower runs first
+	/// @returns false when the task is no longer pending
+	@alloc(none)
+	public bool setScore(int task, double score) {
+		self.enter();
+		bool moved = self.setScoreHeld(task, score);
+		self.leave();
+		return moved;
+	}
+
+	/// Moves a pending task's deadline, keeping its class.
+	///
+	/// @param task the task
+	/// @param deadline its new deadline, in monotonic nanoseconds
+	/// @returns false when the task is no longer pending
+	@alloc(none)
+	public bool setDeadline(int task, long long deadline) { return self.setScore(task, (double)deadline); }
+
+	/// Moves a pending task to another class or score.
+	///
+	/// @param task the task
+	/// @param priority its new class
+	/// @param score its new score
+	/// @returns false when the task is no longer pending
+	@alloc(none)
+	public bool reprioritize(int task, TaskPriority priority, double score) {
+		self.enter();
+		bool moved = self.reprioritizeHeld(task, priority, score);
+		self.leave();
+		return moved;
+	}
+
+	/// Asks `ranker` for a new class and score for every pending task of a
+	/// client's current generation, and cancels those it does not keep.
+	/// Pending tasks of an older generation complete without running. The
+	/// ranker runs under the scheduler's lock when it is shared, so it must
+	/// not call the scheduler.
+	///
+	/// @param client the client
+	/// @param ranker decides each task's place
+	/// @returns how many tasks it kept
+	public int rescore(int client, ITaskRanker ranker) {
+		self.enter();
+		try {
+			return self.rescoreHeld(client, ranker);
+		} finally {
+			self.leave();
+		}
+	}
 
 	/// Cancels one pending task. A running task is left to finish.
 	///
@@ -414,6 +593,90 @@ class TaskScheduler {
 	/// @returns false when it was not pending
 	@alloc(none)
 	public bool cancelTask(int task) {
+		self.enter();
+		bool cancelled = self.cancelHeld(task);
+		self.leave();
+		return cancelled;
+	}
+
+	/// Collects finished tasks and dispatches pending ones to idle lane
+	/// capacity, most urgent class first. Call it once a frame on the owning
+	/// thread.
+	///
+	/// @returns how many tasks were dispatched
+	@alloc(none)
+	public int pump() {
+		self.enter();
+		int sent = self.pumpHeld();
+		self.leave();
+		return sent;
+	}
+
+	/// Takes the oldest finished task of a client and frees its number.
+	///
+	/// @param client the client
+	/// @returns the completion; its task is -1 when none had finished
+	@alloc(none)
+	public TaskCompletion poll(int client) {
+		self.enter();
+		TaskCompletion completion = self.pollHeld(client);
+		self.leave();
+		return completion;
+	}
+
+	/* The shared scheduler's lock: a spin lock, since every call holds it
+	 * for a few heap steps. An owner-only scheduler takes none. */
+	@alloc(none)
+	private void enter() {
+		if (!self._shared) { return; }
+		int spins = 0;
+		int expected = 0;
+		while (!self._guard.compareExchangeStrong(&expected, 1, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED)) {
+			expected = 0;
+			spins++;
+			if (spins > 64) { btrcSyncThreadYield(); }
+		}
+	}
+
+	@alloc(none)
+	private void leave() {
+		if (self._shared) { self._guard.store(0, MemoryOrder.RELEASE); }
+	}
+
+	/* Collects a client's pending tasks into `_gathered`, or only those of
+	 * an older generation when `staleOnly`. */
+	@alloc(none)
+	private int gather(int client, bool staleOnly) {
+		int current = self._generations[client].load(MemoryOrder.ACQUIRE);
+		int count = 0;
+		for (int heap = 0; heap < 10; heap++) {
+			int base = heap * self._capacity;
+			int size = self._heapSize[heap];
+			for (int position = 0; position < size; position++) {
+				int task = self._heaps[base + position];
+				if (self._client[task] != client || (staleOnly && self._generation[task] == current)) { continue; }
+				self._gathered[count] = task;
+				count++;
+			}
+		}
+		return count;
+	}
+
+	/* Completes the pending tasks of clients that cancelled since the last
+	 * pump, so a seek frees their numbers at once. */
+	@alloc(none)
+	private void sweepCancelled() {
+		for (int client = 0; client < self._clients; client++) {
+			int current = self._generations[client].load(MemoryOrder.ACQUIRE);
+			if (current == self._seenGeneration[client]) { continue; }
+			self._seenGeneration[client] = current;
+			int count = self.gather(client, true);
+			for (int index = 0; index < count; index++) { self.cancelHeld(self._gathered[index]); }
+		}
+	}
+
+	@alloc(none)
+	private bool cancelHeld(int task) {
 		if (task < 0 || task >= self._capacity || self._state[task] != (int)TASK_SLOT_PENDING) { return false; }
 		self.heapRemove(self._lane[task] * 5 + self._priority[task], task);
 		self.finish(task, false, 0);
@@ -512,13 +775,8 @@ class TaskScheduler {
 		self._doneTail[client] = task;
 	}
 
-	/// Collects finished tasks and dispatches pending ones to idle lane
-	/// capacity, most urgent class first. Call it once a frame on the owning
-	/// thread.
-	///
-	/// @returns how many tasks were dispatched
 	@alloc(none)
-	public int pump() {
+	private int pumpHeld() {
 		int done = 0;
 		while (self._finished.tryPop(&done)) {
 			int worker = self._worker[done];
@@ -527,6 +785,7 @@ class TaskScheduler {
 			self._classRunning[self._priority[done]]--;
 			self.finish(done, self._ran[done] != (unsigned char)0, self._result[done]);
 		}
+		self.sweepCancelled();
 		int sent = 0;
 		bool interacting = self._interacting.load(MemoryOrder.ACQUIRE);
 		for (int lane = 0; lane < 2; lane++) {
@@ -571,12 +830,8 @@ class TaskScheduler {
 		return sent;
 	}
 
-	/// Takes the oldest finished task of a client and frees its number.
-	///
-	/// @param client the client
-	/// @returns the completion; its task is -1 when none had finished
 	@alloc(none)
-	public TaskCompletion poll(int client) {
+	private TaskCompletion pollHeld(int client) {
 		TaskCompletion completion;
 		completion.task = -1;
 		completion.subject = 0LL;

@@ -20,6 +20,8 @@ import Library.GPU.GPUTexture;
 import Library.GPU.GPUTilePool;
 import Library.Media.Image;
 import Library.Media.Image.JPEG;
+import Library.System.Concurrency.Parallel;
+import Library.System.Concurrency.ParallelWork;
 import Library.System.Concurrency.TaskScheduler;
 import Library.UI.Collections.ContentCache;
 import Library.UI.Collections.GridLayout;
@@ -30,6 +32,84 @@ import ./AllocationProbe.btrc;
 class Squares implements ITaskHandler {
 	public Squares() {}
 	public int runTask(long long subject, int argument, int worker) { return (int)subject * (int)subject + argument; }
+}
+
+/* Cancels subject 3 and pulls subject 0's deadline forward. */
+class DeadlineRanker implements ITaskRanker {
+	public DeadlineRanker() {}
+	public TaskRank rankTask(int task, long long subject, int argument, TaskRank current) {
+		TaskRank next = current;
+		if (subject == 3LL) { next.drop = true; }
+		if (subject == 0LL) { next.score = 1.0; }
+		return next;
+	}
+}
+
+/* Submits fifty tasks with deadlines from each of several threads. */
+class SharedSubmitter implements IParallelWork {
+	private TaskScheduler _scheduler;
+	private int _client;
+	public SharedSubmitter(TaskScheduler scheduler, int client) {
+		self._scheduler = scheduler;
+		self._client = client;
+	}
+	public void run(int index) {
+		for (int value = 0; value < 50; value++) {
+			int task = self._scheduler.submitBy(self._client, TASK_NEAR, 1000000000000LL + (long long)value * 1000LL, (long long)(index * 50 + value), 0, value % 3 == 0 ? TASK_IO : TASK_CPU);
+			if (task >= 0 && value % 7 == 0) { self._scheduler.setDeadline(task, 5LL); }
+		}
+	}
+}
+
+/* Earliest deadline first with deadlines moved after submission, a ranked
+ * cancellation, and a cancel that frees its tasks at the next pump. */
+int deadlines() {
+	int failures = 0;
+	var scheduler = TaskScheduler(1, 0, 16, 1);
+	int client = scheduler.addClient(Squares());
+	int late = -1;
+	for (int subject = 0; subject < 6; subject++) {
+		int task = scheduler.submit(client, TASK_NEAR, subject == 5 ? 60.0 : (double)(50 - subject * 10), (long long)subject, 0);
+		if (subject == 5) { late = task; }
+	}
+	failures += check(scheduler.setScore(late, 5.0) && scheduler.taskScore(late) == 5.0, "setScore");
+	failures += check(scheduler.rescore(client, DeadlineRanker()) == 5, "rescore kept five");
+	string order = "";
+	int done = 0;
+	while (done < 6) {
+		scheduler.pump();
+		TaskCompletion finished = scheduler.poll(client);
+		if (finished.task < 0) { scheduler.waitForCompletion(5); continue; }
+		if (finished.ran) { order = f"{order}{finished.subject}"; }
+		done++;
+	}
+	failures += check(order == "05421", f"deadline order {order}");
+	scheduler.setClassLimit(TASK_IDLE, 0);
+	for (int subject = 0; subject < 5; subject++) { scheduler.submit(client, TASK_IDLE, 0.0, (long long)subject, 0); }
+	int generation = scheduler.cancel(client);
+	int fresh = scheduler.submit(client, TASK_IDLE, 0.0, 99LL, 0);
+	failures += check(generation == scheduler.generation(client) && scheduler.taskGeneration(fresh) == generation && scheduler.isPending(fresh), "generation after cancel");
+	scheduler.pump();
+	int swept = 0;
+	while (scheduler.poll(client).task >= 0) { swept++; }
+	failures += check(swept == 5 && scheduler.isPending(fresh) && scheduler.outstanding(client) == 1, f"cancel swept {swept}");
+	scheduler.close();
+
+	var shared = TaskScheduler(2, 1, 256, 2, true);
+	int sharedClient = shared.addClient(Squares());
+	Parallel.forRange(4, ParallelBudget.all(), SharedSubmitter(shared, sharedClient));
+	long long sum = 0LL;
+	int finished = 0;
+	while (finished < 200) {
+		shared.pump();
+		TaskCompletion completion = shared.poll(sharedClient);
+		if (completion.task < 0) { shared.waitForCompletion(5); continue; }
+		sum += (long long)completion.result;
+		finished++;
+	}
+	failures += check(sum == 2646700LL && shared.freeTasks == 256, f"shared scheduler sum {sum} free {shared.freeTasks}");
+	shared.close();
+	return failures;
 }
 
 /* Each item a flat colour, so a cell's centre reads back exactly. */
@@ -105,6 +185,7 @@ int layers() {
 	}
 	failures += check(ran == 0 && scheduler.freeTasks == 64, f"cancel ran {ran} free {scheduler.freeTasks}");
 	scheduler.close();
+	failures += deadlines();
 
 	for (int mode = 0; mode < 3; mode++) {
 		var layout = GridLayout(mode == 0 ? GRID_UNIFORM : (mode == 1 ? GRID_JUSTIFIED : GRID_MASONRY));
