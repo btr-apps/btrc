@@ -124,7 +124,8 @@ void focusFollowsPresses() {
 
 	pair.click(pair.button, "Button");
 	pair.button.dispose();
-	Expect.isTrue(ThemedFocus.host() == null && pair.space(false) == 0, "a disposed host gives focus up");
+	var space = AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_SPACE, AppKeyModifiers(false, false, false, false));
+	Expect.isTrue(ThemedFocus.host() == null && !pair.button.key(space) && !pair.toggle.key(space), "a disposed host gives focus up");
 	pair.toggle.dispose();
 	print("PASS: disposing the focused host clears focus");
 }
