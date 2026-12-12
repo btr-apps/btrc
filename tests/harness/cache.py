@@ -96,7 +96,7 @@ def reference_compiler_flags() -> tuple[str, ...]:
 
     from src.compiler.python.artifacts.archive import TargetCatalog
 
-    return ("--strict-imports", "--target", TargetCatalog().host_target(), "--no-cache")
+    return ("--strict-imports", "--target", TargetCatalog().host_target(), "--no-cache", "--batch-runtime")
 
 
 @contextlib.contextmanager
@@ -361,8 +361,6 @@ class SelfhostCompilerCache:
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-DBTRC_SINGLE_THREADED=1",
-                "-DBTRC_BATCH_FAST_RUNTIME=1",
                 "-O2",
                 str(generated),
                 *runtime_objects,

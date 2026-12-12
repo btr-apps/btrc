@@ -156,6 +156,9 @@ class BtrccOptions {
 	 * (gpu-native.md 4.2); `auto` selects from the compile target's platform. */
 	public string gpuTarget = "auto";
 	public bool gpuMetallib = false;
+	/* --batch-runtime: emit the single-threaded batch runtime, for a program
+	 * that starts no thread and exits when its work is done. */
+	public bool batchRuntime = false;
 	public bool useCache = true;
 	/* --build-stdlib [DIR] (or -o DIR): compile the stdlib into a linkable archive. */
 	public bool buildStdlibGiven = false;

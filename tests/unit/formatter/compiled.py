@@ -29,8 +29,10 @@ from tests.harness.toolchains import C_COMPILE_TIMEOUT, TRANSPILE_TIMEOUT
 
 SOURCE = REPO / "src" / "devex" / "format"
 ENTRY = SOURCE / "Main.btrc"
-# The runtime the Makefile and the flake build the formatter with.
-COMPILE_FLAGS = ("-DBTRC_SINGLE_THREADED=1", "-DBTRC_BATCH_FAST_RUNTIME=1", "-O2")
+# How the Makefile and the flake build the formatter: the single-threaded
+# batch runtime, and -O2.
+TRANSPILE_FLAGS = ("--batch-runtime",)
+COMPILE_FLAGS = ("-O2",)
 RUN_TIMEOUT = 120.0
 
 
@@ -60,7 +62,7 @@ class CompiledFormatterBuild:
         for source in sorted(path for path in SOURCE.rglob("*") if path.suffix in (".btrc", ".toml")):
             digest.update(source.relative_to(SOURCE).as_posix().encode())
             digest.update(source.read_bytes())
-        digest.update("\0".join(COMPILE_FLAGS).encode())
+        digest.update("\0".join((*TRANSPILE_FLAGS, *COMPILE_FLAGS)).encode())
         digest.update(inspect.getsource(CompiledFormatterBuild._build).encode())
         return digest.hexdigest()[:32]
 
@@ -84,7 +86,16 @@ class CompiledFormatterBuild:
             "PYTHONPATH": str(REPO),
         }
         transpile = subprocess.run(
-            [str(selfhost_compiler), "--no-cache", "--emit-link-plan", str(plan), str(ENTRY), "-o", str(generated)],
+            [
+                str(selfhost_compiler),
+                "--no-cache",
+                *TRANSPILE_FLAGS,
+                "--emit-link-plan",
+                str(plan),
+                str(ENTRY),
+                "-o",
+                str(generated),
+            ],
             cwd=REPO,
             env=environment,
             capture_output=True,

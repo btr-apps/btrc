@@ -363,6 +363,7 @@ def run_btrcc_units(
             "--target",
             COMPILER_HOST_TARGET,
             "--no-cache",
+            "--batch-runtime",
             "-o",
             out_c,
             "--emit-units",

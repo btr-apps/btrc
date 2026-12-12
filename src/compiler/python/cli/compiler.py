@@ -147,6 +147,11 @@ class CompilerCommand:
             action="store_true",
             help="Route runtime symbols through btrc_rt.h for kernel/embedded targets",
         )
+        parser.add_argument(
+            "--batch-runtime",
+            action="store_true",
+            help="Emit the single-threaded batch runtime, for a program that starts no thread and exits when done",
+        )
         import_group = parser.add_mutually_exclusive_group()
         import_group.add_argument(
             "--strict-imports",
@@ -318,6 +323,12 @@ class CompilerCommand:
         parser = self.argument_parser()
         args = parser.parse_args(argv)
 
+        if args.batch_runtime and (
+            args.stdlib or args.package_archive or args.build_stdlib is not None or args.build_package is not None
+        ):
+            parser.error(
+                "--batch-runtime cannot be combined with --stdlib, --package-archive, --build-stdlib or --build-package: an archive holds the threaded runtime"
+            )
         if args.stdlib_dir:
             print(self.compiler.stdlib_directory)
             return 0
@@ -365,6 +376,7 @@ class CompilerCommand:
             map_stdlib_positions=True,
             debug=args.debug,
             freestanding=args.freestanding,
+            batch_runtime=args.batch_runtime,
             dce=not args.no_dce,
             profile=args.profile,
             refresh_packages=args.fetch,

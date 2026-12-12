@@ -675,7 +675,7 @@ class TranslationUnitLowerer:
 
     def _emit_helpers(self):
         for definition in self._session.runtime_helpers.definitions():
-            declaration = IRHelperDecl.from_runtime(definition)
+            declaration = IRHelperDecl.from_runtime(definition, self._session.module.batch_runtime)
             for header in declaration.required_headers:
                 self._session.require_runtime_header(header)
             self._session.module.helper_decls.append(declaration)

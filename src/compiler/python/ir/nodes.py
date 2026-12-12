@@ -806,16 +806,25 @@ class IRHelperDecl(IRNode):
     def from_runtime(
         cls,
         definition: GeneratedRuntimeHelperRow,
+        batch_runtime: bool = False,
     ) -> IRHelperDecl:
         """Project one generated runtime definition into structured IR."""
 
         return cls(
             category=definition.category,
             name=definition.name,
-            c_source=definition.c_source,
+            c_source=cls.runtime_source(definition, batch_runtime),
             depends_on=list(definition.depends_on),
             required_headers=list(definition.required_headers),
         )
+
+    @staticmethod
+    def runtime_source(definition: GeneratedRuntimeHelperRow, batch_runtime: bool) -> str:
+        """The helper's source in the runtime variant the program takes."""
+
+        if batch_runtime and definition.batch_c_source is not None:
+            return definition.batch_c_source
+        return definition.c_source
 
 
 @dataclass
@@ -1710,6 +1719,11 @@ class IRModule(IRNode):
     )
     preprocessor_decls: list[IRInclude | IRMacroDef | IRMacroUndef] = field(default_factory=list)
     freestanding: bool = False
+    # The program takes the single-threaded batch runtime (--batch-runtime):
+    # its runtime helpers carry that variant's source.
+    batch_runtime: bool = field(
+        default=False, repr=False, compare=False, metadata={"ir_traverse": False, "ir_render": False}
+    )
     runtime_roots: set[str] = field(default_factory=set)
     native_external_names: set[str] = field(default_factory=set, metadata={"ir_traverse": False})
     realtime_safe_externals: set[str] = field(default_factory=set)

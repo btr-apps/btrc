@@ -948,7 +948,7 @@ class IROptimizer:
             # their local names do not reference application declarations.
             if self._runtime_catalog.contains(helper.name):
                 definition = self._runtime_catalog.definition(helper.name)
-                if helper.c_source == definition.c_source:
+                if helper.c_source == IRHelperDecl.runtime_source(definition, self._module.batch_runtime):
                     continue
             self._scan_identifiers(pattern, helper.c_source, referenced)
         dead = names - referenced
@@ -1616,7 +1616,9 @@ class IROptimizer:
 
         existing = {helper.name: helper for helper in self._module.helper_decls}
         materialized = [
-            existing[definition.name] if definition.name in existing else IRHelperDecl.from_runtime(definition)
+            existing[definition.name]
+            if definition.name in existing
+            else IRHelperDecl.from_runtime(definition, self._module.batch_runtime)
             for definition in self._runtime_catalog.definitions_for(roots)
         ]
         materialized_names = {helper.name for helper in materialized}

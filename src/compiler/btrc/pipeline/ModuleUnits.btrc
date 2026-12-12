@@ -1369,7 +1369,7 @@ class ModuleUnitCompiler {
 	class string cacheContext(BtrccOptions options, string target, Map<string, string> nativeDefines, string stdlibArchiveDigest = "") {
 		StringBuilder digest = StringBuilder();
 		digest.append("btrc-module-context-v1\n");
-		for flag in [options.debug, options.runDce, options.strictImports, options.includeStdlib, options.stdlibStrict, options.gpuUnchecked, options.gpuMetallib] {
+		for flag in [options.debug, options.runDce, options.strictImports, options.includeStdlib, options.stdlibStrict, options.gpuUnchecked, options.gpuMetallib, options.batchRuntime] {
 			ModuleUnitCompiler.appendKeyField(digest, flag ? "1" : "0");
 		}
 		ModuleUnitCompiler.appendKeyField(digest, options.gpuTarget);
@@ -1472,6 +1472,7 @@ class ModuleUnitCompiler {
 		self.lastInstances = lowerer.instanceDefinitions();
 		self.lastConsulted = lowerer.consultedSources();
 		unit.debug = self.options.debug;
+		unit.batchRuntime = self.options.batchRuntime;
 		self.lastDeclarationRoots = shared.mergeInto(unit);
 		self.addNativeRealtimeExternals(unit);
 		BtrccPhaseTimer.mark("u-merge");

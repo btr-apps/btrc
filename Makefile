@@ -157,7 +157,7 @@ btrcc: $(BTRCC_NATIVE) ## Build the self-hosted compiler for THIS machine -> bin
 
 $(BTRCC_NATIVE): $(BTRCC_NATIVE_C) $(BTRCC_NATIVE_C).compiler-build Makefile
 	@mkdir -p bin
-	$(BTRCC_BUILDER) compile --input $(BTRCC_NATIVE_C) --output $(BTRCC_NATIVE) -- $(HOST_CC) $(NATIVE_CFLAGS) -DBTRC_SINGLE_THREADED=1 -DBTRC_BATCH_FAST_RUNTIME=1 -O2 {input} -o {output} -lm -lpthread
+	$(BTRCC_BUILDER) compile --input $(BTRCC_NATIVE_C) --output $(BTRCC_NATIVE) -- $(HOST_CC) $(NATIVE_CFLAGS) -O2 {input} -o {output} -lm -lpthread
 	@echo "Built bin/btrcc (native $$(uname -s) $$(uname -m))"
 
 btrcc-dist: btrcc-macos-arm64 btrcc-macos-x64 btrcc-linux-x64 btrcc-linux-arm64 btrcc-windows-x64 ## Build all relocatable btrcc distributions -> dist/
@@ -399,21 +399,21 @@ lsp-catalog: $(BTRCDOC) ## Refresh the LSP catalog's documentation from the stdl
 # self-hosted compiler's lexer and parser. bin/btrcc compiles it in a few
 # seconds. A fresh checkout has no bin/btrcc, so the reference compiler does
 # it there, which takes about a minute; it also takes over when a bin/btrcc
-# older than the sources fails. The runtime flags are the ones bin/btrcc is
-# built with: the single-threaded batch string runtime, which suits a program
-# that forks its workers, formats and exits.
+# older than the sources fails. Like bin/btrcc it takes the single-threaded
+# batch runtime (--batch-runtime), which suits a program that forks its
+# workers, formats and exits.
 BTRC_FORMAT := build/format/bin/btrc-format
 BTRC_FORMAT_SOURCES := $(shell find src/devex/format src/compiler/btrc/frontend src/compiler/btrc/generated src/compiler/btrc/lexer src/compiler/btrc/parser src/compiler/btrc/syntax -type f \( -name '*.btrc' -o -name '*.toml' \) -print | LC_ALL=C sort)
 BTRC_FORMAT_ENTRY := src/devex/format/Main.btrc
-BTRC_FORMAT_RUNTIME := --compile-flag=-DBTRC_SINGLE_THREADED=1 --compile-flag=-DBTRC_BATCH_FAST_RUNTIME=1 --compile-flag=-O2
+BTRC_FORMAT_RUNTIME := --compile-flag=-O2
 
 $(BTRC_FORMAT): $(BTRC_FORMAT_SOURCES) $(BTRCC_STDLIB_SOURCES) $(BTRCC_RUNTIME_SPECS) $(BTRCDOC_NATIVE_PLAN)
 	@mkdir -p $(dir $@)
-	@if [ -x $(BTRCC_NATIVE) ] && $(NIX) $(BTRCC_NATIVE) --emit-link-plan $@.plan.json $(BTRC_FORMAT_ENTRY) -o $@.c; then \
+	@if [ -x $(BTRCC_NATIVE) ] && $(NIX) $(BTRCC_NATIVE) --batch-runtime --emit-link-plan $@.plan.json $(BTRC_FORMAT_ENTRY) -o $@.c; then \
 		echo "Compiled btrc-format with $(BTRCC_NATIVE)"; \
 	else \
 		echo "Compiling btrc-format with the reference compiler (about a minute)"; \
-		$(NIX) python3 -m src.compiler.python.main --strict-imports --emit-link-plan $@.plan.json $(BTRC_FORMAT_ENTRY) -o $@.c; \
+		$(NIX) python3 -m src.compiler.python.main --strict-imports --batch-runtime --emit-link-plan $@.plan.json $(BTRC_FORMAT_ENTRY) -o $@.c; \
 	fi
 	$(NIX) $(BTRCDOC_NATIVE_PLAN) $(BTRC_FORMAT_RUNTIME) --plan $@.plan.json --generated-c $@.c --output $@
 

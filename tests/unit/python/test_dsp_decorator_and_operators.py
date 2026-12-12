@@ -142,8 +142,6 @@ def btrcc_dsp_binary() -> Iterator[Path]:
             _host_cc(),
             "-std=c11",
             "-O0",
-            "-DBTRC_SINGLE_THREADED=1",
-            "-DBTRC_BATCH_FAST_RUNTIME=1",
             str(c_out),
             "-o",
             str(TEMP_BTRCC),

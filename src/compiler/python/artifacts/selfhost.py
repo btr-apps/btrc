@@ -84,6 +84,8 @@ class SelfhostCompilerBuild:
                     entry,
                     "--strict-imports",
                     "--no-cache",
+                    # A compiler starts no thread: it forks its workers.
+                    "--batch-runtime",
                     "--target",
                     target,
                     "-o",
