@@ -25,9 +25,8 @@ import Library.UI.Layout.BoundingBox;
 import Library.UI.Render.PrefabPainter;
 import Library.UI.Render.UIRenderCommand;
 
-/// Receives slot placement and changes to native props. A host creates
-/// native controls once per slot, using the template's constant inputs.
-interface IPrefabSlots {
+/// Places a template's native content in reusable slots.
+interface IPrefabPlacement {
 	/// Places or reassigns a slot. A new key replaces the previous identity.
 	///
 	/// @param slot physical slot
@@ -37,6 +36,14 @@ interface IPrefabSlots {
 	/// @param y vertical position in the document
 	/// @param geometry shared layout in cell coordinates
 	void place(int slot, int index, long long key, double x, double y, PrefabGeometry geometry);
+	/// Hides a slot with no replacement in this update.
+	///
+	/// @param slot physical slot
+	void hide(int slot);
+}
+
+/// Receives changes to native control props as well as slot placement.
+interface IPrefabSlots extends IPrefabPlacement {
 	/// Patches an input of a native control.
 	///
 	/// @param slot physical slot
@@ -44,10 +51,6 @@ interface IPrefabSlots {
 	/// @param input input index in the compiled template
 	/// @param value new scalar, a text id for strings
 	void change(int slot, int node, int input, double value);
-	/// Hides a slot with no replacement in this update.
-	///
-	/// @param slot physical slot
-	void hide(int slot);
 }
 
 /// One column's cached values and its compiled destinations.
@@ -178,6 +181,7 @@ class PrefabCollection {
 	public int placements = 0;
 	private IPrefabSource _source;
 	private IPrefabSlots? _slots;
+	private IPrefabPlacement? _placement = null;
 	private IPrefabOffsets? _offsets;
 	private Array<double> _tops;
 	private double _trailingSpace;
@@ -185,6 +189,7 @@ class PrefabCollection {
 	private int _columns = 1;
 	private double _width = 0.0;
 	private double _height = 0.0;
+	private double _pitch = 0.0;
 	private long long _generation = 0LL;
 	private Array<long long> _keys;
 	private Vector<PrefabColumnBinding> _bindings = [];
@@ -210,6 +215,7 @@ class PrefabCollection {
 		self.geometry = template.geometry();
 		self._source = source;
 		self._slots = slots;
+		if (slots != null) { self._placement = slots; }
 		self._offsets = offsets;
 		self._tops = new Array<double>(capacity);
 		self._trailingSpace = trailingSpace;
@@ -239,6 +245,17 @@ class PrefabCollection {
 	/// Number of allocated slots.
 	public int capacity {
 		get { return self._keys.length; }
+	}
+
+	/// Supplies a placement host for a template containing a native slot.
+	///
+	/// @param host owner of the native cards
+	/// @returns this collection
+	/// @throws if the collection has already been placed or has a control host
+	public PrefabCollection positionWith(IPrefabPlacement host) {
+		if (self._started || self._slots != null) { throw "Configure one placement host before showing the collection"; }
+		self._placement = host;
+		return self;
 	}
 
 	/// Connects a named prop to its column before the first update.
@@ -289,12 +306,12 @@ class PrefabCollection {
 		int slot = index % self._keys.length;
 		long long key = self._source.key(index);
 		var offsets = self._offsets;
-		double y = offsets == null ? (double)(index / self._columns) * self.template.definition.rowHeight : offsets.top(index);
+		double y = offsets == null ? (double)(index / self._columns) * self._pitch : offsets.top(index);
 		if (self._tops[slot] != y) { self.damage.invalidate(); }
 		else if (self._keys[slot] != key) { self.damage.add(index, index + 1); }
 		self._tops[slot] = y;
 		self._keys[slot] = key;
-		var slots = self._slots;
+		var slots = self._placement;
 		if (slots != null) {
 			double x = (double)(index % self._columns) * self._width;
 			slots.place(slot, index, key, x, y, self.geometry);
@@ -303,7 +320,7 @@ class PrefabCollection {
 	}
 
 	private void retire(int first, int end) {
-		var slots = self._slots;
+		var slots = self._placement;
 		if (slots == null) { return; }
 		for (int index = first; index < end; index++) {
 			int slot = index % self._keys.length;
@@ -320,16 +337,18 @@ class PrefabCollection {
 	/// @param height viewport height
 	/// @param offset vertical scroll position
 	/// @param columns cells per row
+	/// @param pitch optional distance between row starts for a responsive grid
 	/// @returns whether the viewport needs repainting
 	/// @throws if a prop is unbound or the viewport exceeds the ring
-	public bool update(double width, double height, double offset, int columns = 1) {
+	public bool update(double width, double height, double offset, int columns = 1, double pitch = -1.0) {
 		if (width <= 0.0 || !Math.isFinite(width)) { throw "Invalid prefab viewport width"; }
+		if (pitch == -1.0) { pitch = self.template.definition.rowHeight; }
 		var offsets = self._offsets;
 		if (offsets != null) {
-			if (columns != 1) { throw "Variable row offsets need a single column"; }
+			if (columns != 1 || pitch != self.template.definition.rowHeight) { throw "Variable row offsets need a single column with the template height"; }
 			self._next.selectRows(self._source.count(), offsets, offset, height, self._margin, self._trailingSpace);
 		} else {
-			self._next.select(self._source.count(), columns, self.template.definition.rowHeight, offset, height, self._margin);
+			self._next.select(self._source.count(), columns, pitch, offset, height, self._margin);
 		}
 		if (self._next.end - self._next.first > self._keys.length) { throw "Prefab viewport and margins exceed the reserved slots"; }
 		if (!self._started) {
@@ -343,7 +362,7 @@ class PrefabCollection {
 		self.changes = 0;
 		long long generation = self._source.structure(self._generation, self._moved);
 		double cellWidth = width / (double)columns;
-		bool resized = cellWidth != self._width || columns != self._columns;
+		bool resized = cellWidth != self._width || columns != self._columns || pitch != self._pitch;
 		if (resized || height != self._height || self._next.offset != self.window.offset || self._next.end != self.window.end || self._next.first != self.window.first) { self.damage.invalidate(); }
 		self.retire(self.window.first, Math.min(self.window.end, self._next.first));
 		self.retire(Math.max(self.window.first, self._next.end), self.window.end);
@@ -355,6 +374,7 @@ class PrefabCollection {
 		self._columns = columns;
 		self._width = cellWidth;
 		self._height = height;
+		self._pitch = pitch;
 		if (resized) { self.template.layout(self.geometry, cellWidth); }
 		if (resized || self._moved.all) {
 			for (int index = self.window.first; index < self.window.end; index++) { self.place(index); }

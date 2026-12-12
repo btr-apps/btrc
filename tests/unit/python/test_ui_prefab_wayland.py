@@ -61,6 +61,21 @@ def test_prefabs_mount_patch_run_commands_and_reload_in_a_wayland_window(tmp_pat
     assert result.stdout.splitlines() == EXPECTED
 
 
+def test_gallery_recycles_native_cards(tmp_path):
+    program = build(tmp_path / "gallery", ROOT / "tests/native/gui/PrefabGalleryLive.btrc")
+    result = subprocess.run(
+        [str(SESSION), "--wayland", "--", str(program)],
+        env=wayland_session_env() | {"BTRC_GUI_BACKGROUND": "1"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == [
+        "PASS: mounted gallery recycles native cards and releases bindings",
+    ]
+
+
 def test_one_prefab_renders_native_and_themed_and_runs_the_same_commands(tmp_path):
     if not shutil.which("fc-match"):
         pytest.skip("needs fc-match to find a font")

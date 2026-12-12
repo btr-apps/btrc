@@ -14,6 +14,7 @@ import Library.Core.Reactive.StateCell;
 import Library.Core.Text.Strings;
 import Library.UI.Declarative.AdaptiveLayout;
 import Library.UI.Declarative.AdaptivePresets;
+import Library.UI.Declarative.GalleryCards;
 import Library.UI.Declarative.UI;
 import Library.UI.Declarative.UIBindings;
 import Library.UI.Declarative.UINode;
@@ -233,6 +234,31 @@ class UITOMLModalSpec {
 	}
 }
 
+/// Resolves a named modal only when its parent opens it.
+class UITOMLModals implements IUIModalSource {
+	private UITOMLDocument _document;
+	private IUITemplateBindingSource? _bindings;
+
+	/// Keeps the template and its original binding registry together.
+	///
+	/// @param document parsed template
+	/// @param bindings parent window's live bindings
+	public UITOMLModals(UITOMLDocument document, IUITemplateBindingSource? bindings) {
+		self._document = document;
+		self._bindings = bindings;
+	}
+
+	/// Mounts the controls in a hidden window ready for sheet presentation.
+	///
+	/// @param name modal name
+	/// @param parent owning window
+	/// @returns mounted child
+	public MountedWindow mountModal(string name, IWindow parent) {
+		var spec = self._document.buildModalWindow(name, self._bindings, parent.contentWidth(), parent.contentHeight());
+		return UI.mountSheet(spec);
+	}
+}
+
 /// Parsed schema-1 `.ui.toml` layout document supporting headless multi-screen solving and live native mounting.
 class UITOMLDocument {
 	private int _schema = 1;
@@ -244,6 +270,7 @@ class UITOMLDocument {
 	private double _minWidth = 320.0;
 	private double _minHeight = 480.0;
 	private string _themeName = "studio-dark";
+	private bool _explicitTheme = false;
 	private ThemeDefinition? _theme = null;
 	private UIThemeTokens? _tokens = null;
 	private Vector<string> _colorFindings = [];
@@ -454,6 +481,29 @@ class UITOMLDocument {
 	/// Solves a named `[modals.<modalName>]` layout deterministically for `metrics`.
 	public AdaptiveLayoutSnapshot solveModal(string modalName, ViewportMetrics metrics) { return self.buildModalNode(modalName, null).solve(metrics); }
 
+	private UIWindowSpec windowSpec(string title, double width, double height) {
+		var spec = UI.window(title, width, height).presentation(self._presentation);
+		if (self._explicitTheme || UIPresentations.resolve(UI_PRESENTATION_INHERIT, self._presentation) == UI_PRESENTATION_THEMED) {
+			spec.theme(self.themeTokens());
+		}
+		return spec;
+	}
+
+	/// Builds a sheet specification constrained to its parent's content area.
+	///
+	/// @param name modal name
+	/// @param bindings live widget bindings
+	/// @param width parent width
+	/// @param height parent height
+	/// @returns a window specification without any mounted controls
+	/// @throws when the named modal is missing
+	public UIWindowSpec buildModalWindow(string name, IUITemplateBindingSource? bindings, double width, double height) {
+		var body = self.buildModalNode(name, bindings);
+		var title = self._modals.get(name).title;
+		if (bindings != null && title.indexOf("{") >= 0) { title = bindings.evaluateTextOnce(title); }
+		return self.windowSpec(title, Math.minDouble(width, 640.0), Math.minDouble(height, 560.0)).body(body);
+	}
+
 	/// Builds a complete ready-to-mount `UIWindowSpec` with reactive state/action/gesture bindings and live resize support.
 	public UIWindowSpec buildWindowSpec(IUITemplateBindingSource? bindings = null) {
 		string resolvedTitle = self._windowTitle;
@@ -461,7 +511,8 @@ class UITOMLDocument {
 			resolvedTitle = bindings.evaluateTextOnce(resolvedTitle);
 		}
 		if (self._appPresentation != UI_PRESENTATION_INHERIT) { UIPresentations.setApp(self._appPresentation); }
-		UIWindowSpec spec = UI.window(resolvedTitle, self._windowWidth, self._windowHeight).theme(self.themeTokens()).presentation(self._presentation);
+		UIWindowSpec spec = self.windowSpec(resolvedTitle, self._windowWidth, self._windowHeight);
+		if (!self._modalNames.isEmpty()) { spec.modals(UITOMLModals(self, bindings)); }
 		if (!self._windowGestures.isEmpty()) {
 			spec.gestures(self._windowGestures);
 		}
@@ -670,6 +721,19 @@ class UITOMLDocument {
 		var gallery = UI.gallery(self._minCardWidth, self._aspectRatio).gap(self._gap).pad(self._pad).densityScale(self._densityScale);
 		if (self._minCols.hasAny()) { gallery.minColumns(self._minCols); }
 		if (self._maxCols.hasAny()) { gallery.maxColumns(self._maxCols); }
+		if (bindings != null && !self._layoutBind.isEmpty()) {
+			var handler = bindings.contextActionHandler(self._layoutBind);
+			if (handler != null) { gallery.onContextAction(handler); }
+			var indexed = (IGalleryBindings?)bindings;
+			if (indexed != null) {
+				var provider = indexed.galleryTitles(self._layoutBind);
+				var selection = indexed.gallerySelection(self._layoutBind);
+				if (selection != null) { gallery.selection(selection); }
+				if (provider != null) { return gallery.source(provider); }
+			}
+			var titles = bindings.stringListCell(self._layoutBind);
+			if (titles != null) { return gallery.bindTitles(titles); }
+		}
 		if (self._galleryItemTitles.length > 0) {
 			gallery.itemTitles(self._galleryItemTitles);
 		} else if (self._layoutItems.length > 0) {
@@ -1147,6 +1211,7 @@ class UITOMLDocument {
 				doc._minHeight = winTbl.optionalDouble("min_height", 480.0);
 			}
 			doc._themeName = winTbl.optionalString("theme", "studio-dark");
+			doc._explicitTheme = winTbl.has("theme");
 			doc._windowCloseAction = winTbl.optionalString("on_close", winTbl.optionalString("action", ""));
 			doc._presentation = UIPresentations.read(winTbl);
 			TOMLValue? gVal = winTbl.entry("gestures");
@@ -1167,7 +1232,10 @@ class UITOMLDocument {
 
 		// [theme]: palette, scales and tokens over the window's built-in theme
 		TOMLTable? themeTbl = root.optionalTable("theme");
-		if (themeTbl != null) { doc._theme = ThemeDefinition.fromTable(themeTbl, UIThemeTokens.definitionNamed(doc._themeName)); }
+		if (themeTbl != null) {
+			doc._theme = ThemeDefinition.fromTable(themeTbl, UIThemeTokens.definitionNamed(doc._themeName));
+			doc._explicitTheme = true;
+		}
 		doc._colorFindings = ThemeDefinition.hardCodedColors(root);
 
 		// [layout]

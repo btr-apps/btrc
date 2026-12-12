@@ -1,0 +1,174 @@
+// Exercise the real scroll view through its own input and event queue.
+import Library.Core.Collections.Vector;
+import Library.Core.Reactive.StateCell;
+import Library.Media.Image;
+import Library.Testing.Expect;
+import Library.UI.Declarative;
+import Library.UI.Native;
+import Library.UI.Native.App;
+import Library.UI.Native.IScrollView;
+import Library.UI.Native.ViewportMetrics;
+
+class GameTitles implements IGalleryTitles, IGalleryActions, IGalleryCovers {
+	public int size = 100000;
+	public int reads = 0;
+	public int coverReads = 0;
+	public int lastCover = -1;
+	public IImageHandle? thumbnail = null;
+	public int current = -1;
+	public int launched = -1;
+	public int launches = 0;
+	public int count() { return self.size; }
+
+	public string title(int index) {
+		Expect.isTrue(index >= 0 && index < self.size);
+		self.reads++;
+		return index == 0 ? "First" : (index == 99999 ? "Last" : "Game");
+	}
+
+	@ui
+	public IImageHandle? cover(int index) {
+		Expect.isTrue(index >= 0 && index < self.size);
+		self.coverReads++;
+		self.lastCover = index;
+		return index == 99999 ? self.thumbnail : null;
+	}
+
+	@ui
+	public void selected(int index) { self.current = index; }
+
+	@ui
+	public void activate(int index) { self.launched = index; self.launches++; }
+}
+
+class GalleryJourney implements IApplicationWork {
+	private MountedWindow _mounted;
+	private IScrollView _scroll;
+	private GallerySelection _selection;
+	private GameTitles _games;
+	private StateCell<string> _folder;
+	private int _initial;
+	private int _stage = 0;
+	private int _turns = 0;
+	public bool passed = false;
+
+	public GalleryJourney(MountedWindow mounted, IScrollView scroll, GallerySelection selection, GameTitles games, StateCell<string> folder) {
+		self._mounted = mounted;
+		self._scroll = scroll;
+		self._selection = selection;
+		self._games = games;
+		self._folder = folder;
+		self._initial = scroll.childCount();
+	}
+
+	private bool visible(string title) {
+		var labels = self._mounted.labels();
+		for (int slot = 0; slot < labels.length; slot++) {
+			if (self._scroll.childAt(slot).isVisible() && labels.get(slot).text() == title) { return true; }
+		}
+		return false;
+	}
+
+	@ui
+	public void run() {
+		self._turns++;
+		Expect.isTrue(self._turns < 100, f"Gallery stopped at stage {self._stage}");
+		if (self._stage == 0) {
+			Expect.isTrue(self._initial > 0 && self._initial < 100 && self.visible("First"));
+			Expect.isTrue(self._games.reads <= self._initial);
+			Expect.isTrue(self._mounted.imageViews().length == self._initial && self._games.coverReads == self._games.reads);
+			var plain = AppKeyModifiers(false, false, false, false);
+			Expect.isTrue(self._selection.pointer(AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 60.0, 60.0, plain)));
+			Expect.isTrue(self._selection.pointer(AppPointerEvent(APP_POINTER_RELEASED, APP_POINTER_BUTTON_PRIMARY, 60.0, 60.0, plain)));
+			Expect.isTrue(self._games.current == 0 && self._games.launches == 0);
+			self._selection.pointer(AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 60.0, 60.0, plain, 2));
+			self._selection.pointer(AppPointerEvent(APP_POINTER_DRAGGED, APP_POINTER_BUTTON_PRIMARY, 80.0, 60.0, plain, 2));
+			self._selection.pointer(AppPointerEvent(APP_POINTER_RELEASED, APP_POINTER_BUTTON_PRIMARY, 60.0, 60.0, plain, 2));
+			Expect.isTrue(self._games.launches == 0);
+			self._selection.pointer(AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 60.0, 60.0, plain, 2));
+			self._selection.pointer(AppPointerEvent(APP_POINTER_RELEASED, APP_POINTER_BUTTON_PRIMARY, 60.0, 60.0, plain, 2));
+			Expect.isTrue(self._games.launches == 1 && self._games.launched == 0);
+			Expect.isTrue(self._selection.key(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_RIGHT, plain)));
+			Expect.isTrue(self._selection.key(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_ENTER, plain)));
+			Expect.isTrue(self._games.launches == 2 && self._games.launched == 1);
+			self._selection.pointer(AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 60.0, 60.0, plain, 1, 0ULL, true));
+			self._selection.pointer(AppPointerEvent(APP_POINTER_RELEASED, APP_POINTER_BUTTON_PRIMARY, 60.0, 60.0, plain, 1, 0ULL, true));
+			Expect.isTrue(self._games.launches == 3 && self._games.launched == 0);
+			self._scroll.scrollTo(1e12);
+			self._stage++;
+		} else if (self._stage == 1 && self.visible("Last")) {
+			Expect.isTrue(self._scroll.childCount() == self._initial && !self.visible("First"));
+			Expect.isTrue(self._games.reads <= 2 * self._initial);
+			int covers = self._games.coverReads;
+			int reads = self._games.reads;
+			Expect.isTrue(!self._selection.refreshCover(0) && self._games.coverReads == covers);
+			Expect.isTrue(self._selection.refreshCover(99999));
+			Expect.isTrue(self._games.coverReads == covers + 1 && self._games.lastCover == 99999 && self._games.reads == reads);
+			Expect.isTrue(self._selection.select(99999) && self._games.current == 99999);
+			Expect.isTrue(self._selection.activate() && self._games.launched == 99999);
+			self._games.size = 0;
+			self._selection.reload();
+			Expect.isTrue(self._games.current == -1 && !self._selection.activate());
+			Expect.isTrue(!self._selection.refreshCover(99999));
+			for (int slot = 0; slot < self._scroll.childCount(); slot++) { Expect.isTrue(!self._scroll.childAt(slot).isVisible()); }
+			self._games.size = 100000;
+			self._selection.reload();
+			self._mounted.applyViewport(ViewportMetrics(1200.0, 900.0));
+			self._stage++;
+		} else if (self._stage == 2 && self._scroll.childCount() > self._initial) {
+			Expect.isTrue(self.visible("First") && self._scroll.childCount() < 150);
+			Expect.isTrue(self._mounted.mountCount() == 1);
+			Expect.isTrue(self._folder.observerCount() == 0);
+			var sheet = self._mounted.present("settings");
+			Expect.isTrue(self._mounted.present("settings") == sheet && sheet.window().isOpen());
+			Expect.isTrue(sheet.textFields().get(0).text() == "Games");
+			self._folder.set("Arcade");
+			Expect.isTrue(sheet.textFields().get(0).text() == "Arcade");
+			Expect.isTrue(!self._mounted.dismiss("other") && self._mounted.dismiss("settings"));
+			Expect.isTrue(!sheet.window().isOpen() && self._folder.observerCount() == 0);
+			Expect.isTrue(!self._mounted.dismiss("settings"));
+			self._mounted.disposeBindings();
+			Expect.isTrue(!self._selection.select(0) && !self._selection.activate());
+			Expect.isTrue(!self._selection.refreshCover(0));
+			self.passed = true;
+			GUI.requestQuit();
+			return;
+		}
+		GUI.postAfter(0.01, self);
+	}
+}
+
+int main() {
+	string text = "schema = 1\n[window]\ntitle = \"Games\"\nwidth = 640\nheight = 400\n[layout]\npreset = \"gallery\"\nbind = \"games\"\n";
+	text += "[modals.settings]\npreset = \"inspector_form\"\ntitle = \"Settings\"\nsections = [{ title = \"Library\", fields = [{ id = \"folder\", kind = \"text_field\", label = \"Folder\", bind = \"folder\" }] }]\n";
+	var doc = UITOMLDocument.parse(text);
+	var games = GameTitles();
+	var thumbnail = GUI.createImageHandle(Image(2, 3));
+	games.thumbnail = thumbnail;
+	var selection = GallerySelection(games, games);
+	var folder = new StateCell<string>("Games");
+	var spec = doc.buildWindowSpec(UITemplateBindings().bindGallery("games", games, selection).bindString("folder", folder));
+	Expect.isTrue(spec.appearance() == UI_WINDOW_APPEARANCE_SYSTEM);
+	var mounted = UI.mount(spec);
+	var scroll = (IScrollView?)mounted.rootView();
+	if (scroll == null) { mounted.close(); thumbnail.close(); return 1; }
+
+	Vector<string> titles = ["Old"];
+	var cell = new StateCell<Vector<string>>(titles);
+	var reactive = UI.mount(doc.buildWindowSpec(UITemplateBindings().bindStringList("games", cell)), false);
+	Expect.isTrue(reactive.labels().get(0).text() == "Old" && cell.observerCount() == 1);
+	Expect.isTrue(reactive.imageViews().length == 0);
+	Vector<string> changed = ["New"];
+	cell.set(changed);
+	Expect.isTrue(reactive.labels().get(0).text() == "New");
+	reactive.close();
+	Expect.isTrue(cell.observerCount() == 0);
+	var journey = GalleryJourney(mounted, scroll, selection, games, folder);
+	GUI.post(journey);
+	GUI.run();
+	mounted.close();
+	thumbnail.close();
+	if (!journey.passed) { return 2; }
+	print("PASS: mounted gallery recycles native cards and releases bindings");
+	return 0;
+}

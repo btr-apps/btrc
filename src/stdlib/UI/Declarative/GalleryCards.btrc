@@ -1,0 +1,629 @@
+//! The responsive gallery uses one compiled content slot per card and
+//! one native scroll view. Card positions come from a uniform grid.
+//! Scrolling changes the identities of entering slots only.
+//!
+//! @example
+//!     import Library.UI.Declarative.GalleryCards;
+//!
+//!     var grid = GalleryGrid();
+//!     grid.configure(100000, 4, 100.0, 80.0, 8.0, 12.0, 12.0, 12.0);
+//!     if (grid.x(7) != 336.0 || grid.y(7) != 100.0 || grid.capacity(352.0) != 28) { return 1; }
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Reactive.StateCell;
+import Library.Media.Image.Pixels;
+import Library.UI.Declarative.AdaptiveLayout;
+import Library.UI.Declarative.PrefabCollection;
+import Library.UI.Declarative.PrefabColumns;
+import Library.UI.Declarative.PrefabCompiler;
+import Library.UI.Declarative.PrefabDefinition;
+import Library.UI.Declarative.PrefabTemplate;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Native;
+import Library.UI.Native.App;
+import Library.UI.Native.ContextInteraction;
+import Library.UI.Native.ControlEvents;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IScrollView;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+
+/// A gallery reads titles only for cards entering its window. Return a
+/// placeholder for missing data and reload when the next page is ready.
+interface IGalleryTitles {
+	/// Number of items in the current index.
+	///
+	/// @returns number of available titles
+	int count();
+	/// Title for a valid zero-based index. This read must never wait for I/O.
+	///
+	/// @param index source index
+	/// @returns title or placeholder
+	string title(int index);
+}
+
+/// The application owns the thumbnail cache. Return a prepared native image
+/// or null immediately. File access, decoding and GUI.createImageHandle belong
+/// on a worker. Notify the selection on the UI thread after filling the cache.
+interface IGalleryCovers {
+	/// Looks up the current thumbnail. The native view preserves its aspect ratio.
+	///
+	/// @param index source index
+	/// @returns a borrowed open handle, or null for a missing thumbnail
+	@ui IImageHandle? cover(int index);
+}
+
+/// Selection and activation use source indices, never recycled slot numbers.
+interface IGalleryActions {
+	/// Selection changed. A value of -1 clears the selection.
+	///
+	/// @param index source index or -1
+	@ui void selected(int index);
+	/// Open the selected item.
+	///
+	/// @param index source index
+	@ui void activate(int index);
+}
+
+/// Optional gallery bindings for a template with an indexed library.
+interface IGalleryBindings {
+	/// Looks up the title source for a layout binding.
+	///
+	/// @param name layout binding
+	/// @returns the indexed source, if present
+	IGalleryTitles? galleryTitles(string name);
+	/// Looks up selection and actions for a layout binding.
+	///
+	/// @param name layout binding
+	/// @returns the selection, if present
+	GallerySelection? gallerySelection(string name);
+}
+
+/// Shared keyboard, pointer and controller selection for a mounted gallery.
+class GallerySelection implements IWindowKeyHandler, IViewPointerHandler {
+	private IGalleryActions _actions;
+	private IGalleryCovers? _covers;
+	private GalleryCards? _host = null;
+	private int _index = -1;
+
+	/// Creates an empty selection.
+	///
+	/// @param actions receiver of selection changes and activation
+	/// @param covers optional cache of prepared native thumbnails
+	public GallerySelection(IGalleryActions actions, IGalleryCovers? covers = null) {
+		self._actions = actions;
+		self._covers = covers;
+	}
+
+	/// Returns the optional thumbnail cache used by this gallery.
+	public IGalleryCovers? covers() { return self._covers; }
+
+	/// Looks up the current image for a resident item. Completions never
+	/// carry a physical slot or a stale image into a recycled card.
+	///
+	/// @param index source index whose cached thumbnail changed
+	/// @returns false when the requested card is no longer resident
+	@ui
+	public bool refreshCover(int index) {
+		var host = self._host;
+		return host != null && host.refreshCover(index);
+	}
+
+	/// Connects the selection to its viewport for the lifetime of the mount.
+	///
+	/// @param host the mounted gallery, or null at disposal
+	public void attach(GalleryCards? host) {
+		if (host != null && self._host != null) { throw "Gallery selection already has a viewport"; }
+		self._host = host;
+		self._index = -1;
+	}
+
+	/// Returns the selected source index, or -1 if nothing is selected.
+	public int index() { return self._index; }
+
+	/// Routes navigation keys to the attached gallery.
+	///
+	/// @param event native keyboard event
+	/// @returns whether the gallery handled the key
+	@ui
+	public bool key(AppKeyboardEvent event) {
+		var host = self._host;
+		return host != null && host.handleKey(event);
+	}
+
+	/// Routes pointer events in viewport coordinates to the attached gallery.
+	///
+	/// @param event native pointer event
+	/// @returns whether the gallery handled the event
+	@ui
+	public bool pointer(AppPointerEvent event) {
+		var host = self._host;
+		return host != null && host.handlePointer(event);
+	}
+
+	/// Selects and reveals an item. Pass -1 to clear the selection.
+	///
+	/// @param index source index
+	/// @returns false for an invalid index or an unmounted gallery
+	@ui
+	public bool select(int index) {
+		var host = self._host;
+		if (host == null || index < -1 || index >= host.count()) { return false; }
+		int previous = self._index;
+		self._index = index;
+		host.reveal(previous, index);
+		if (previous != index) { self._actions.selected(index); }
+		return true;
+	}
+
+	/// Activates the selected item if it is still in the source.
+	///
+	/// @returns whether an action ran
+	@ui
+	public bool activate() {
+		var host = self._host;
+		if (host == null || self._index < 0 || self._index >= host.count()) { return false; }
+		self._actions.activate(self._index);
+		return true;
+	}
+
+	/// Rechecks the visible titles after an indexed source changes.
+	@ui
+	public void reload() {
+		var host = self._host;
+		if (host == null) { return; }
+		host.onStateChanged();
+	}
+}
+
+/// One responsive grid layout shared by the native and preview paths.
+class GalleryGrid {
+	/// Number of cards.
+	public int count = 0;
+	/// Cards per row.
+	public int columns = 1;
+	/// Card width, excluding spacing.
+	public double width = 0.0;
+	/// Card height, excluding spacing.
+	public double height = 0.0;
+	/// Spacing between cards.
+	public double gap = 0.0;
+	/// Document x of the first column.
+	public double left = 0.0;
+	/// Document y of the first row.
+	public double top = 0.0;
+	/// Full scrollable height.
+	public double contentHeight = 0.0;
+
+	/// An empty grid.
+	public GalleryGrid() {}
+
+	/// Stores the resolved dimensions without allocating any per-card geometry.
+	///
+	/// @param count number of cards
+	/// @param columns cards per row
+	/// @param width card width
+	/// @param height card height
+	/// @param gap spacing between cards
+	/// @param left leading inset
+	/// @param top top inset
+	/// @param bottom bottom inset
+	/// @throws for invalid card counts or dimensions
+	public void configure(int count, int columns, double width, double height, double gap, double left, double top, double bottom) {
+		if (count < 0 || columns < 1 || width <= 0.0 || height <= 0.0 || gap < 0.0 || !Math.isFinite(width) || !Math.isFinite(height) || !Math.isFinite(gap) || !Math.isFinite(left) || !Math.isFinite(top) || !Math.isFinite(bottom)) { throw "Invalid gallery grid dimensions"; }
+		self.count = count;
+		self.columns = columns;
+		self.width = width;
+		self.height = height;
+		self.gap = gap;
+		self.left = left;
+		self.top = top;
+		self.contentHeight = count > 0 ? self.y(count - 1) + height + bottom : 0.0;
+	}
+
+	/// A card's document x.
+	///
+	/// @param index card index
+	/// @returns the left edge
+	public double x(int index) { return self.left + (double)(index % self.columns) * (self.width + self.gap); }
+
+	/// A card's document y.
+	///
+	/// @param index card index
+	/// @returns the top edge
+	public double y(int index) { return self.top + (double)(index / self.columns) * (self.height + self.gap); }
+
+	/// Finds a card in document coordinates. Spacing and empty cells are not targets.
+	///
+	/// @param x horizontal document coordinate
+	/// @param y vertical document coordinate
+	/// @returns the source index, or -1 outside a card
+	public int indexAt(double x, double y) {
+		if (self.count == 0 || !Math.isFinite(x) || !Math.isFinite(y) || x < self.left || y < self.top || x >= self.left + (self.width + self.gap) * (double)self.columns || y >= self.y(self.count - 1) + self.height) { return -1; }
+		int col = (int)((x - self.left) / (self.width + self.gap));
+		int row = (int)((y - self.top) / (self.height + self.gap));
+		int first = row * self.columns;
+		if (col >= self.columns || col >= self.count - first) { return -1; }
+		int index = first + col;
+		if (x >= self.x(index) + self.width || y >= self.y(index) + self.height) { return -1; }
+		return index;
+	}
+
+	/// Keeps the point inside the card under the pinch at the same height.
+	///
+	/// @param previous layout before the pinch
+	/// @param offset previous scroll offset
+	/// @param anchorX pinch x in the viewport
+	/// @param anchorY pinch y in the viewport
+	/// @returns the desired scroll offset before clamping to the document
+	public double offsetAfterZoom(GalleryGrid previous, double offset, double anchorX, double anchorY) {
+		int index = previous.indexAt(anchorX, offset + anchorY);
+		if (index < 0 || index >= self.count) { return offset; }
+		double part = (offset + anchorY - previous.y(index)) / previous.height;
+		return self.y(index) + part * self.height - anchorY;
+	}
+
+	/// Includes one partial row and a margin row on both sides.
+	///
+	/// @param viewport height in points
+	/// @returns the maximum number of resident cards
+	public int capacity(double viewport) {
+		double slots = (Math.ceilDouble(viewport / (self.height + self.gap)) + 3.0) * (double)self.columns;
+		return (int)Math.minDouble((double)self.count, slots);
+	}
+}
+
+/// A native card host for a string column. The source notifies all visible
+/// rows when its vector is replaced. Each label skips unchanged text.
+class GalleryCards implements IPrefabSource, IPrefabPlacement, IScrollControlEventHandler, IApplicationWork, IReactiveObserver, IUIDisposable, IUIInWindow, IViewContextActionHandler {
+	private IScrollView _scroll;
+	private UIMountContext _context;
+	private PrefabTemplate _template;
+	private PrefabCollection? _rows = null;
+	private Vector<IPanel> _cards = [];
+	private Vector<ILabel> _labels = [];
+	private Vector<IImageView> _images = [];
+	private IGalleryCovers? _covers = null;
+	private Vector<string> _shown = [];
+	private Vector<int> _indices = [];
+	private Vector<bool> _selected = [];
+	private IGalleryTitles _titles;
+	private GallerySelection? _selection;
+	private IViewContextActionHandler? _contextHandler;
+	private double _pendingOffset = -1.0;
+	private int _pressed = -1;
+	private bool _activate = false;
+	private RGBA _fill = RGBA(128, 128, 128, 28);
+	private RGBA _focus;
+	private StateCell<Vector<string>>? _cell;
+	private int _subscription = 0;
+	private long long _revision = 0LL;
+	private GalleryGrid _grid = GalleryGrid();
+	private double _width = 0.0;
+	private double _height = 0.0;
+	private double _bottom = 0.0;
+	private bool _queued = false;
+	private bool _ready = false;
+	private bool _disposed = false;
+	private bool _arranging = false;
+
+	/// Prepares a content slot. Creation waits for the viewport dimensions.
+	///
+	/// @param scroll native scroll view
+	/// @param context owning mount
+	/// @param titles title provider
+	/// @param cell optional reactive titles
+	/// @param selection optional selection and activation controller
+	/// @param contextHandler optional context menu action
+	public GalleryCards(IScrollView scroll, UIMountContext context, IGalleryTitles titles, StateCell<Vector<string>>? cell, GallerySelection? selection = null, IViewContextActionHandler? contextHandler = null) {
+		self._scroll = scroll;
+		self._context = context;
+		self._titles = titles;
+		self._cell = cell;
+		self._selection = selection;
+		self._contextHandler = contextHandler;
+		self._focus = UIThemeTokens(context.themeTokens()).rgba("control.focus");
+		self._template = PrefabCompiler.compile(PrefabDefinition("GalleryCard").height(1.0).slot("card", true).body(Parts.slot("card")));
+		if (selection != null) {
+			selection.attach(self);
+			self._covers = selection.covers();
+		}
+		context.track(self);
+		if (cell != null) { self._subscription = cell.subscribe(self); }
+		context.registry().whenInWindow(self);
+	}
+
+	/// Starts native observation after the scroll view is attached to the window.
+	public void inWindow() {
+		if (self._disposed) { return; }
+		self._scroll.onOffsetChanged(self, self._context.scope());
+		if (self._contextHandler != null) { self._scroll.onContextAction(self, self._context.scope()); }
+		var selection = self._selection;
+		if (selection != null) {
+			self._scroll.onPointer(selection, self._context.scope());
+			var window = self._context.window();
+			if (window != null) { window.onKey(selection, self._context.scope()); }
+		}
+	}
+
+	/// Number of cards.
+	///
+	/// @returns current source length
+	public int count() { return self._titles.count(); }
+
+	/// Each card's source index identifies it for the current revision.
+	///
+	/// @param index card index
+	/// @returns the card index
+	public long long key(int index) { return (long long)index; }
+
+	/// Rechecks resident labels after the list changes.
+	///
+	/// @param generation last revision
+	/// @param out changed rows
+	/// @returns the current revision
+	public long long structure(long long generation, ChangeRanges out) {
+		if (generation != self._revision) { out.invalidate(); }
+		return self._revision;
+	}
+
+	private void grow(int capacity) {
+		while (self._cards.length < capacity) {
+			var label = GUI.createLabel("");
+			self._context.stats().recordNativeControl();
+			var card = GUI.createPanel(self._fill, 6.0);
+			self._context.stats().recordNativeControl();
+			if (self._covers != null) {
+				var image = GUI.createImageView();
+				self._context.stats().recordNativeControl();
+				card.attach(image);
+				self._images.push(image);
+				self._context.registry().registerImageView(image);
+			}
+			card.attach(label);
+			self._scroll.attach(card);
+			self._labels.push(label);
+			self._shown.push("");
+			self._indices.push(-1);
+			self._selected.push(false);
+			self._cards.push(card);
+			self._context.registry().registerLabel(label);
+		}
+		for (int slot = 0; slot < self._cards.length; slot++) { self._cards.get(slot).setVisible(false); }
+		self._rows = PrefabCollection(self._template, self, capacity).positionWith(self);
+	}
+
+	/// Places a recycled card and changes the label only when needed.
+	///
+	/// @param slot physical card
+	/// @param index title index
+	/// @param key card identity
+	/// @param x grid x before insets
+	/// @param y grid y before insets
+	/// @param geometry shared cell layout
+	public void place(int slot, int index, long long key, double x, double y, PrefabGeometry geometry) {
+		if (self._indices.get(slot) != index) {
+			var title = self._titles.title(index);
+			if (self._shown.get(slot) != title) {
+				self._labels.get(slot).setText(title);
+				self._shown.set(slot, title);
+			}
+			self._indices.set(slot, index);
+			var covers = self._covers;
+			if (covers != null) { self._images.get(slot).setImageHandle(covers.cover(index)); }
+		}
+		var card = self._cards.get(slot);
+		var selection = self._selection;
+		if (selection != null) { self.mark(slot, index == selection.index()); }
+		if (!card.isVisible()) { card.setVisible(true); }
+		card.arrange(self._grid.left + x, self._grid.top + y, self._grid.width, self._grid.height);
+		double innerWidth = Math.maxDouble(0.0, self._grid.width - 16.0);
+		double innerHeight = Math.maxDouble(0.0, self._grid.height - 16.0);
+		double labelHeight = self._covers == null ? innerHeight : Math.minDouble(innerHeight, 20.0);
+		if (self._covers != null) {
+			self._images.get(slot).arrange(8.0, 8.0, innerWidth, Math.maxDouble(0.0, innerHeight - labelHeight - 4.0));
+		}
+		self._labels.get(slot).arrange(8.0, 8.0 + innerHeight - labelHeight, innerWidth, labelHeight);
+	}
+
+	/// Refreshes one thumbnail without reading any other cards or labels.
+	///
+	/// @param index source index of a completed thumbnail
+	/// @returns whether a matching live card exists
+	@ui
+	public bool refreshCover(int index) {
+		var rows = self._rows;
+		var covers = self._covers;
+		if (self._disposed || self._queued || rows == null || covers == null || index < 0 || index >= self.count() || !self._scroll.isOpen()) { return false; }
+		int slot = rows.slot(index);
+		if (slot < 0 || self._indices.get(slot) != index) { return false; }
+		self._images.get(slot).setImageHandle(covers.cover(index));
+		return true;
+	}
+
+	private void mark(int slot, bool selected) {
+		if (slot < 0 || self._selected.get(slot) == selected) { return; }
+		self._cards.get(slot).setBorder(self._focus, selected ? 2.0 : 0.0);
+		self._selected.set(slot, selected);
+	}
+
+	/// Moves the selection border and scrolls only enough to reveal the card.
+	///
+	/// @param previous former source index
+	/// @param index new source index
+	public void reveal(int previous, int index) {
+		var rows = self._rows;
+		if (rows == null || self._disposed || !self._scroll.isOpen()) { return; }
+		self.mark(rows.slot(previous), false);
+		if (index < 0) { return; }
+		self.mark(rows.slot(index), true);
+		double top = self._grid.y(index);
+		double offset = self._scroll.scrollOffset();
+		if (top < offset) { self._scroll.scrollTo(top); }
+		else if (top + self._grid.height > offset + self._height) { self._scroll.scrollTo(top + self._grid.height - self._height); }
+	}
+
+	/// Click to select, then double-click or tap to activate. A drag cancels activation.
+	///
+	/// @param event native pointer event
+	/// @returns whether the gallery consumed the event
+	@ui
+	public bool handlePointer(AppPointerEvent event) {
+		var selection = self._selection;
+		if (selection == null || self._disposed || self._queued || !self._scroll.interactionState().effectiveEligible) { return false; }
+		if (event.action == APP_POINTER_CANCELLED || event.action == APP_POINTER_DRAGGED) {
+			self._pressed = -1;
+			return false;
+		}
+		if (event.action != APP_POINTER_PRESSED && event.action != APP_POINTER_RELEASED) { return false; }
+		int index = self._grid.indexAt(event.logicalX, event.logicalY + self._scroll.scrollOffset());
+		if (event.action == APP_POINTER_PRESSED) {
+			self._pressed = -1;
+			if (index < 0) { return false; }
+			if (event.isContextTrigger()) { selection.select(index); return false; }
+			if (event.button != APP_POINTER_BUTTON_PRIMARY && !event.isDirectTouch) { return false; }
+			self._pressed = index;
+			self._activate = event.isDirectTouch || event.clickCount == 2;
+			return selection.select(index);
+		}
+		int pressed = self._pressed;
+		self._pressed = -1;
+		if (pressed >= 0 && self._activate && pressed == index && index == selection.index()) { selection.activate(); }
+		return pressed >= 0;
+	}
+
+	/// Selects the card under a long press or secondary click before opening the menu.
+	///
+	/// @param event context menu request
+	/// @returns whether the registered handler accepted the request
+	@ui
+	public bool contextAction(AppContextActionEvent event) {
+		var handler = self._contextHandler;
+		if (self._disposed || self._queued || handler == null) { return false; }
+		self._pressed = -1;
+		var selection = self._selection;
+		if (selection != null && !event.isKeyboardTriggered()) {
+			int index = self._grid.indexAt(event.logicalX, event.logicalY + self._scroll.scrollOffset());
+			if (index < 0 || !selection.select(index)) { return false; }
+		}
+		return handler.contextAction(event);
+	}
+
+	/// Arrow keys move within the grid. Enter activates the current selection.
+	///
+	/// @param event native keyboard event
+	/// @returns whether the gallery handled the key
+	@ui
+	public bool handleKey(AppKeyboardEvent event) {
+		var selection = self._selection;
+		if (selection == null || self._disposed || event.action == APP_KEY_RELEASED || event.textEditing || event.modifiers.primary() || event.modifiers.alt || !self._scroll.interactionState().effectiveEligible) { return false; }
+		if (event.key == APP_KEY_ENTER) { return event.action == APP_KEY_PRESSED && selection.activate(); }
+		int delta = 0;
+		if (event.key == APP_KEY_RIGHT) { delta = 1; }
+		else if (event.key == APP_KEY_LEFT) { delta = -1; }
+		else if (event.key == APP_KEY_DOWN) { delta = self._grid.columns; }
+		else if (event.key == APP_KEY_UP) { delta = -self._grid.columns; }
+		else { return false; }
+		return selection.select(selection.index() < 0 ? 0 : Math.clamp(selection.index() + delta, 0, self.count() - 1));
+	}
+
+	/// Releases an unused slot without closing its controls.
+	///
+	/// @param slot physical card
+	public void hide(int slot) { self._cards.get(slot).setVisible(false); }
+
+	private void update(double offset) {
+		var rows = self._rows;
+		if (self._queued || rows == null || self._disposed) { return; }
+		rows.update((self._grid.width + self._grid.gap) * (double)self._grid.columns, self._height, offset - self._grid.top, self._grid.columns, self._grid.height + self._grid.gap);
+	}
+
+	private void refresh(bool canCreate) {
+		if (self._disposed || !self._scroll.isOpen()) { return; }
+		int capacity = self._grid.capacity(self._height);
+		if (capacity > self._cards.length) {
+			if (!canCreate) {
+				if (!self._queued) {
+					self._queued = true;
+					GUI.post(self);
+				}
+				return;
+			}
+			self.grow(capacity);
+		}
+		self._arranging = true;
+		try {
+			self._scroll.setContentSize(self._width, Math.maxDouble(self._height, self._grid.contentHeight));
+			if (self._pendingOffset >= 0.0) {
+				self._scroll.scrollTo(self._pendingOffset);
+				self._pendingOffset = -1.0;
+			}
+		}
+		finally { self._arranging = false; }
+		self.update(self._scroll.scrollOffset());
+	}
+
+	/// Reflows a mounted gallery after a resize or pinch.
+	///
+	/// @param grid resolved grid
+	/// @param width viewport width
+	/// @param height viewport height
+	/// @param bottom trailing inset
+	/// @param anchorX horizontal pinch coordinate, or -1 for ordinary layout
+	/// @param anchorY vertical pinch coordinate
+	public void arrange(GalleryGrid grid, double width, double height, double bottom, double anchorX = -1.0, double anchorY = -1.0) {
+		if (anchorX >= 0.0 && anchorY >= 0.0 && self._ready) {
+			double offset = self._pendingOffset >= 0.0 ? self._pendingOffset : self._scroll.scrollOffset();
+			self._pendingOffset = Math.clampDouble(grid.offsetAfterZoom(self._grid, offset, anchorX, anchorY), 0.0, Math.maxDouble(0.0, grid.contentHeight - height));
+		}
+		if (self._grid.left != grid.left || self._grid.top != grid.top || self._bottom != bottom || self._grid.gap != grid.gap || Math.maxDouble(self._height, self._grid.contentHeight) != Math.maxDouble(height, grid.contentHeight)) { self._revision++; }
+		self._width = width;
+		self._height = height;
+		self._bottom = bottom;
+		self._grid.configure(self.count(), grid.columns, grid.width, grid.height, grid.gap, grid.left, grid.top, bottom);
+		self.refresh(!self._ready);
+		self._ready = true;
+	}
+
+	/// Grows the ring outside native event dispatch after a size change.
+	@ui
+	public void run() {
+		self._queued = false;
+		self.refresh(true);
+	}
+
+	/// Advances the existing ring during native scrolling.
+	///
+	/// @param event updated offset
+	@ui
+	public void scrollEvent(ScrollControlEvent event) {
+		if (!self._arranging) { self.update(event.offset.y); }
+	}
+
+	/// Reads the new vector and refreshes resident cards.
+	public void onStateChanged() {
+		if (self._disposed) { return; }
+		self._pressed = -1;
+		self._revision++;
+		for (int slot = 0; slot < self._indices.length; slot++) { self._indices.set(slot, -1); }
+		var selection = self._selection;
+		if (selection != null && selection.index() >= self.count()) { selection.select(-1); }
+		if (!self._ready) { return; }
+		self.arrange(self._grid, self._width, self._height, self._bottom);
+	}
+
+	/// Drops the observer and the collection's references to its host.
+	public void dispose() {
+		self._disposed = true;
+		var selection = self._selection;
+		if (selection != null) { selection.attach(null); }
+		self._selection = null;
+		self._covers = null;
+		self._contextHandler = null;
+		var cell = self._cell;
+		if (cell != null && self._subscription > 0) { cell.unsubscribe(self._subscription); }
+		self._cell = null;
+		self._rows = null;
+	}
+}

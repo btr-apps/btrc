@@ -7,6 +7,7 @@ import Library.UI.Declarative.UIBindings;
 import Library.UI.Declarative.UINode;
 import Library.UI.Declarative.UIPresentation;
 import Library.UI.Native;
+import Library.UI.Native.App;
 import Library.UI.Native.ViewportMetrics;
 
 /// Appearance override requested for a declarative window.
@@ -79,6 +80,46 @@ class UIWindowAdaptiveResizeAdapter implements IWindowStateHandler {
 	}
 }
 
+/// Creates a named sheet on demand using the parent window's bindings.
+interface IUIModalSource {
+	/// Mounts the child without showing it. The parent presents the sheet.
+	///
+	/// @param name modal name in the template
+	/// @param parent owner of the new sheet
+	/// @returns the mounted child window
+	MountedWindow mountModal(string name, IWindow parent);
+}
+
+/// Routes Escape and native close requests to a mounted sheet.
+class UISheetCloseAdapter implements IWindowCloseRequestHandler, IWindowKeyHandler {
+	private MountedWindow _sheet;
+
+	/// Creates a close handler for one sheet.
+	///
+	/// @param sheet mounted child window
+	public UISheetCloseAdapter(MountedWindow sheet) { self._sheet = sheet; }
+
+	/// Requests a close on Escape, leaving other keys to native controls.
+	///
+	/// @param event native key event
+	/// @returns whether the sheet handled the event
+	@ui
+	public bool key(AppKeyboardEvent event) {
+		if (event.action != APP_KEY_PRESSED || event.key != APP_KEY_ESCAPE || event.textEditing) { return false; }
+		self._sheet.window().requestClose(WINDOW_CLOSE_PROGRAM_REQUEST);
+		return true;
+	}
+
+	/// Ends the child subscriptions once the native window starts closing.
+	///
+	/// @param transaction native close request
+	@ui
+	public void closeRequested(IWindowCloseTransaction transaction) {
+		transaction.decide(WINDOW_CLOSE_DECISION_DISCARD, 0LL);
+		if (!self._sheet.window().isOpen()) { self._sheet.disposeBindings(); }
+	}
+}
+
 /// Declarative window builder describing title, size, appearance, close handler and root body.
 ///
 /// @example Configure a dark declarative window
@@ -98,6 +139,7 @@ class UIWindowSpec {
 	private double _minHeight = 0.0;
 	private IUIAction? _onClose = null;
 	private IUINode? _body = null;
+	private IUIModalSource? _modals = null;
 	private string _themeName = "";
 	private string _gestureMode = "";
 	private UIThemeTokens? _tokens = null;
@@ -147,6 +189,15 @@ class UIWindowSpec {
 		self._body = root;
 		return self;
 	}
+
+	/// Registers a source of named sheets without mounting their controls.
+	///
+	/// @param source factory shared with the mounted window
+	/// @returns this specification
+	public UIWindowSpec modals(IUIModalSource source) { self._modals = source; return self; }
+
+	/// Returns the source of named sheets, if configured.
+	public IUIModalSource? modalSource() { return self._modals; }
 
 	/// Applies studio design tokens (`studio-dark` or `studio-light`) and sets matching native window appearance.
 	public UIWindowSpec theme(UIThemeTokens tokens) {
@@ -237,13 +288,63 @@ class MountedWindow {
 	private UIMountContext _context;
 	private bool _ownsGUI;
 	private bool _closed = false;
+	private IUIModalSource? _modals = null;
+	private MountedWindow? _sheet = null;
+	private string _sheetName = "";
 
 	/// Creates a live handle wrapping an already-mounted native window and its binding context.
-	public MountedWindow(IWindow window, IView? rootView, UIMountContext context, bool ownsGUI) {
+	public MountedWindow(IWindow window, IView? rootView, UIMountContext context, bool ownsGUI, IUIModalSource? modals = null) {
 		self._window = window;
 		self._rootView = rootView;
 		self._context = context;
 		self._ownsGUI = ownsGUI;
+		self._modals = modals;
+	}
+
+	/// Presents a named native sheet without entering a nested event loop.
+	/// Repeating a request for the open sheet returns the same mount.
+	///
+	/// @param name modal name in the template
+	/// @returns the child window and its controls
+	/// @throws for a closed parent, missing modal or conflicting open sheet
+	public MountedWindow present(string name) {
+		if (self._closed || self._context.isDisposed() || !self._window.isOpen()) { throw "Cannot present a sheet on a closed window"; }
+		var source = self._modals;
+		if (source == null) { throw f"Modal '{name}' is not defined"; }
+		var current = self._sheet;
+		if (current != null && current.window().isOpen()) {
+			if (self._sheetName == name) { return current; }
+			throw f"Dismiss '{self._sheetName}' before presenting '{name}'";
+		}
+		if (current != null) { self.dismiss(self._sheetName); }
+		var sheet = source.mountModal(name, self._window);
+		try {
+			var close = UISheetCloseAdapter(sheet);
+			sheet.window().onCloseRequested(close, sheet.scope());
+			sheet.window().onKey(close, sheet.scope());
+			sheet.window().presentSheet(self._window);
+		} catch (string error) {
+			sheet.closeNative();
+			throw error;
+		}
+		self._sheet = sheet;
+		self._sheetName = name;
+		return sheet;
+	}
+
+	/// Closes the matching sheet and releases its bindings.
+	///
+	/// @param name modal name in the template
+	/// @returns whether this sheet was still open
+	public bool dismiss(string name) {
+		var sheet = self._sheet;
+		if (sheet == null || name != self._sheetName) { return false; }
+		bool open = sheet.window().isOpen();
+		if (open) { sheet.window().hide(); }
+		self._sheet = null;
+		self._sheetName = "";
+		sheet.closeNative();
+		return open;
 	}
 
 	/// Underlying native `IWindow` handle.
@@ -304,16 +405,25 @@ class MountedWindow {
 	public bool isClosed() { return self._closed; }
 
 	/// Disposes reactive bindings and cancels native callbacks without closing the GUI application.
-	public void disposeBindings() { self._context.dispose(); }
+	public void disposeBindings() {
+		self.dismiss(self._sheetName);
+		self._modals = null;
+		self._context.dispose();
+	}
+
+	private void closeNative() {
+		if (self._closed) { return; }
+		self._closed = true;
+		self.disposeBindings();
+		if (self._window.isOpen()) {
+			self._window.close();
+		}
+	}
 
 	/// Disposes all reactive bindings, closes the native window and closes `GUI` if owned by this mount.
 	public void close() {
 		if (self._closed) { return; }
-		self._closed = true;
-		self._context.dispose();
-		if (self._window.isOpen()) {
-			self._window.close();
-		}
+		self.closeNative();
 		if (self._ownsGUI) {
 			GUI.close();
 		}

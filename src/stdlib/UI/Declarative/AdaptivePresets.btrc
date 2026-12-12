@@ -13,10 +13,13 @@ import Library.Core.Reactive.StateCell;
 import Library.Core.Text.Strings;
 import Library.Media.Image.Pixels;
 import Library.UI.Declarative.AdaptiveLayout;
+import Library.UI.Declarative.GalleryCards;
+import Library.UI.Declarative.PrefabWindow;
 import Library.UI.Declarative.UIBindings;
 import Library.UI.Declarative.UINode;
 import Library.UI.Native;
 import Library.UI.Native.ContinuousGesture;
+import Library.UI.Native.IView;
 import Library.UI.Native.ViewportMetrics;
 
 /// Declarative node capable of pure headless responsive solving and live viewport re-layout.
@@ -982,7 +985,7 @@ class UIGrid implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 // ============================================================================
 
 /// Bridges `ContinuousTransformSolver` pinch-to-scale frames directly into a `UIGallery`.
-class UIGalleryTransformHook implements IContinuousTransformHandler {
+class UIGalleryTransformHook implements IContinuousTransformHandler, IUIInWindow {
 	private UIGallery _gallery;
 	private UIMountContext _context;
 
@@ -990,6 +993,19 @@ class UIGalleryTransformHook implements IContinuousTransformHandler {
 	public UIGalleryTransformHook(UIGallery gallery, UIMountContext context) {
 		self._gallery = gallery;
 		self._context = context;
+	}
+
+	/// Subscribes after the gallery's scroll view joins a native window.
+	public void inWindow() {
+		var scroll = self._gallery.scrollView();
+		if (scroll == null || self._context.isDisposed()) { return; }
+		var solver = ContinuousTransformSolver(self);
+		/* The native scroll view owns pan and momentum. */
+		solver.allowPanX = false;
+		solver.allowPanY = false;
+		solver.allowPanMomentum = false;
+		scroll.onTouch(solver, self._context.scope());
+		scroll.onMagnify(solver, self._context.scope());
 	}
 
 	/// Updates gallery card density from pinch `scaleFactor` and triggers immediate re-layout.
@@ -1005,7 +1021,7 @@ class UIGalleryTransformHook implements IContinuousTransformHandler {
 }
 
 /// Virtualized responsive media grid computing column counts and aspect-preserving card bounds with pinch-to-scale density.
-class UIGallery implements IAdaptiveUINode, IAdaptiveLayoutTarget {
+class UIGallery implements IAdaptiveUINode, IAdaptiveLayoutTarget, IGalleryTitles {
 	private double _minCardWidth = 160.0;
 	private double _aspectRatio = 1.0;
 	private double _gap = 12.0;
@@ -1014,10 +1030,17 @@ class UIGallery implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private AdaptiveInt _minColumns = AdaptiveInt();
 	private AdaptiveInt _maxColumns = AdaptiveInt();
 	private Vector<string> _itemTitles = [];
+	private StateCell<Vector<string>>? _titleSource = null;
+	private IGalleryTitles? _provider = null;
+	private GallerySelection? _selection = null;
+	private IViewContextActionHandler? _contextHandler = null;
+	private double _anchorX = -1.0;
+	private double _anchorY = -1.0;
+	private GalleryCards? _titleCards = null;
+	private GalleryGrid _grid = GalleryGrid();
 	private Vector<IUINode> _itemNodes = [];
 	private UINodeStyle _style = UINodeStyle();
 	private IScrollView? _mountedScroll = null;
-	private IContainer? _mountedContent = null;
 	private Vector<IView> _mountedCards = [];
 
 	/// Creates a responsive media gallery with target `minCardWidth` and `aspectRatio` (`width / height`).
@@ -1045,7 +1068,62 @@ class UIGallery implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	public UIGallery maxColumns(AdaptiveInt cols) { self._maxColumns = cols; return self; }
 
 	/// Sets card titles for declarative or headless preview layouts.
-	public UIGallery itemTitles(Vector<string> titles) { self._itemTitles = titles; return self; }
+	public UIGallery itemTitles(Vector<string> titles) { self._provider = null; self._titleSource = null; self._itemTitles = titles; return self; }
+
+	/// Reads the title column from a reactive list. Empty lists stay empty.
+	///
+	/// @param titles source of card titles
+	/// @returns this gallery
+	public UIGallery bindTitles(StateCell<Vector<string>> titles) { self._provider = null; self._titleSource = titles; return self; }
+
+	/// Reads titles by index without copying the library into a vector.
+	///
+	/// @param provider indexed library
+	/// @returns this gallery
+	public UIGallery source(IGalleryTitles provider) { self._provider = provider; self._titleSource = null; return self; }
+
+	/// Enables selection and activation for a gallery of titles.
+	///
+	/// @param selection controller shared by native input and application commands
+	/// @returns this gallery
+	public UIGallery selection(GallerySelection selection) { self._selection = selection; return self; }
+
+	/// Handles context menu events for the selected title.
+	///
+	/// @param handler menu action
+	/// @returns this gallery
+	public UIGallery onContextAction(IViewContextActionHandler handler) { self._contextHandler = handler; return self; }
+
+	/// Returns the live scroll view, or null before mounting or after close.
+	public IScrollView? scrollView() {
+		var scroll = self._mountedScroll;
+		if (scroll == null || !scroll.isOpen()) { return null; }
+		return scroll;
+	}
+
+	private Vector<string> titles() {
+		var cell = self._titleSource;
+		if (cell != null) { return cell.peek(); }
+		return self._itemTitles;
+	}
+
+	/// Returns the number of items in the library.
+	public int count() {
+		if (self._itemNodes.length > 0) { return self._itemNodes.length; }
+		var provider = self._provider;
+		return provider == null ? self.titles().length : provider.count();
+	}
+
+	/// Reads one title or generates the preview label for a sample card.
+	///
+	/// @param index source index
+	/// @returns title of the card
+	public string title(int index) {
+		var provider = self._provider;
+		if (provider != null) { return provider.title(index); }
+		var titles = self.titles();
+		return index < titles.length ? titles.get(index) : f"Item {index + 1}";
+	}
 
 	/// Sets explicit declarative card subtrees.
 	public UIGallery items(Vector<IUINode> nodes) { self._itemNodes = nodes; return self; }
@@ -1063,6 +1141,8 @@ class UIGallery implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	public double applyTransform(ContinuousTransformFrame frame) {
 		if (frame != null && frame.scaleFactor > 0.0 && Math.isFinite(frame.scaleFactor)) {
 			self._densityScale = Math.clampDouble(self._densityScale * frame.scaleFactor, 0.5, 2.5);
+			self._anchorX = frame.anchorX;
+			self._anchorY = frame.anchorY;
 		}
 		return self._densityScale;
 	}
@@ -1070,9 +1150,7 @@ class UIGallery implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	/// Assigns a lookup ID retrievable from `MountedWindow.viewById`.
 	public UIGallery id(string value) { self._style.setId(value); return self; }
 
-	/// Computes responsive column count and aspect-preserving card bounds for `metrics`.
-	public AdaptiveLayoutSnapshot solve(ViewportMetrics metrics) {
-		var snapshot = AdaptiveLayoutSnapshot("gallery", metrics);
+	private void measureGrid(ViewportMetrics metrics, GalleryGrid grid, bool preview) {
 		double minHit = metrics.minHitTargetPt();
 		double startX = metrics.safeAreaLeft + self._pad;
 		double startY = metrics.safeAreaTop + self._pad;
@@ -1087,24 +1165,34 @@ class UIGallery implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 			int cap = self._maxColumns.resolveWithDefault(metrics, cols);
 			if (cap >= 1) { cols = Math.min(cols, cap); }
 		}
-		while (cols > 1 && (innerW - self._gap * (double)(cols - 1)) / (double)cols < minHit) {
-			cols--;
-		}
-		snapshot.resolvedColumns = cols;
+		cols = Math.min(cols, Math.max(1, (int)Math.floorDouble((innerW + self._gap) / (minHit + self._gap))));
 
 		double cardW = (innerW - self._gap * (double)(cols - 1)) / (double)cols;
 		double cardH = Math.maxDouble(minHit, cardW / self._aspectRatio);
 
-		int count = self._itemNodes.length > 0 ? self._itemNodes.length : self._itemTitles.length;
-		if (count == 0) { count = cols * 2; }
+		int count = self.count();
+		if (preview && count == 0 && self._titleSource == null && self._provider == null) { count = cols * 2; }
+		grid.configure(count, cols, cardW, cardH, self._gap, startX, startY, self._pad + metrics.safeAreaBottom);
+	}
 
-		for (int i = 0; i < count; i++) {
-			int col = i % cols;
-			int row = i / cols;
-			double x = startX + (double)col * (cardW + self._gap);
-			double y = startY + (double)row * (cardH + self._gap);
-			string title = i < self._itemTitles.length ? self._itemTitles.get(i) : f"Item {i + 1}";
-			var rect = AdaptiveRect(f"gallery_card_{i}", "gallery_card", title, x, y, cardW, cardH, true, ADAPTIVE_PRESENTATION_DOCKED, minHit, true, 0.0, "gallery");
+	/// Previews the first screen and one margin row.
+	public AdaptiveLayoutSnapshot solve(ViewportMetrics metrics) { return self.solveAt(metrics, 0.0); }
+
+	/// Previews the resident window in document coordinates.
+	///
+	/// @param metrics viewport dimensions
+	/// @param offset vertical scroll position
+	/// @returns the current window's rectangles
+	public AdaptiveLayoutSnapshot solveAt(ViewportMetrics metrics, double offset) {
+		var snapshot = AdaptiveLayoutSnapshot("gallery", metrics);
+		var grid = GalleryGrid();
+		self.measureGrid(metrics, grid, true);
+		snapshot.resolvedColumns = grid.columns;
+		var window = PrefabWindow();
+		window.select(grid.count, grid.columns, grid.height + grid.gap, offset - grid.top, metrics.logicalHeight, 1);
+		for (int i = window.first; i < window.end; i++) {
+			string title = self.title(i);
+			var rect = AdaptiveRect(f"gallery_card_{i}", "gallery_card", title, grid.x(i), grid.y(i), grid.width, grid.height, true, ADAPTIVE_PRESENTATION_DOCKED, metrics.minHitTargetPt(), true, 0.0, "gallery");
 			rect.scrollableVertical = true;
 			snapshot.addRect(rect);
 		}
@@ -1115,28 +1203,20 @@ class UIGallery implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	public IView mount(UIMountContext context) {
 		IScrollView scroll = GUI.createScrollView();
 		context.stats().recordNativeControl();
-		IContainer content = GUI.createContainer();
-		context.stats().recordNativeControl();
 		self._mountedScroll = scroll;
-		self._mountedContent = content;
 		self._mountedCards = [];
-
-		int count = self._itemNodes.length > 0 ? self._itemNodes.length : self._itemTitles.length;
-		for (int i = 0; i < count; i++) {
-			IUINode cardNode = i < self._itemNodes.length ? self._itemNodes.get(i) : UIPanel(UILabel(null, self._itemTitles.get(i)), null, 6.0, 8.0);
-			IView v = cardNode.mount(context);
-			content.attach(v);
-			self._mountedCards.push(v);
+		self._titleCards = null;
+		if (self._itemNodes.length == 0) {
+			self._titleCards = GalleryCards(scroll, context, self, self._titleSource, self._selection, self._contextHandler);
+		} else {
+			for (int i = 0; i < self._itemNodes.length; i++) {
+				IView v = self._itemNodes.get(i).mount(context);
+				scroll.attach(v);
+				self._mountedCards.push(v);
+			}
 		}
-		scroll.attach(content);
 
-		var solver = ContinuousTransformSolver(UIGalleryTransformHook(self, context));
-		/* The scroll view scrolls; the solver only measures the pinch that sizes the cards. */
-		solver.allowPanX = false;
-		solver.allowPanY = false;
-		solver.allowPanMomentum = false;
-		scroll.onTouch(solver, context.scope());
-		scroll.onMagnify(solver, context.scope());
+		context.registry().whenInWindow(UIGalleryTransformHook(self, context));
 		context.registerAdaptiveTarget(self);
 		return self._style.apply(scroll, context);
 	}
@@ -1144,21 +1224,21 @@ class UIGallery implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	/// Re-solves and arranges mounted media cards when `metrics` or pinch density changes.
 	public void applyViewport(ViewportMetrics metrics) {
 		IScrollView? scroll = self._mountedScroll;
-		IContainer? content = self._mountedContent;
-		if (scroll == null || content == null || !scroll.isOpen()) { return; }
-		AdaptiveLayoutSnapshot snap = self.solve(metrics);
-		double maxBottom = 0.0;
+		if (scroll == null || !scroll.isOpen()) { return; }
+		self.measureGrid(metrics, self._grid, false);
+		var titles = self._titleCards;
+		if (titles != null) {
+			titles.arrange(self._grid, metrics.logicalWidth, metrics.logicalHeight, self._pad + metrics.safeAreaBottom, self._anchorX, self._anchorY);
+			self._anchorX = -1.0;
+			self._anchorY = -1.0;
+			return;
+		}
 		for (int i = 0; i < self._mountedCards.length; i++) {
 			IView card = self._mountedCards.get(i);
 			if (!card.isOpen()) { continue; }
-			AdaptiveRect? r = snap.findRect(f"gallery_card_{i}");
-			if (r != null && r.visible) {
-				card.setVisible(true);
-				card.arrange(r.x, r.y, r.width, r.height);
-				maxBottom = Math.maxDouble(maxBottom, r.bottom() + self._pad);
-			}
+			card.arrange(self._grid.x(i), self._grid.y(i), self._grid.width, self._grid.height);
 		}
-		scroll.setContentSize(metrics.logicalWidth, Math.maxDouble(metrics.logicalHeight, maxBottom));
+		scroll.setContentSize(metrics.logicalWidth, Math.maxDouble(metrics.logicalHeight, self._grid.contentHeight));
 	}
 }
 
