@@ -21,6 +21,11 @@ BtrcWaylandWindow *btrcWaylandWindowCreate(BtrcWaylandDisplay *display, const ch
 void btrcWaylandWindowDestroy(BtrcWaylandWindow *window);
 uint32_t btrcWaylandWindowId(const BtrcWaylandWindow *window);
 bool btrcWaylandWindowShow(BtrcWaylandWindow *window);
+/* Asks the compositor to focus the first shown window through
+ * xdg_activation_v1, with the serial of the person's last input to it when
+ * there is one. False without the protocol or a shown window; a compositor
+ * may answer by marking the window as wanting attention instead. */
+bool btrcWaylandActivate(BtrcWaylandDisplay *display);
 bool btrcWaylandWindowHide(BtrcWaylandWindow *window);
 bool btrcWaylandWindowMakeDialog(BtrcWaylandWindow *window, BtrcWaylandWindow *parent);
 /* Which protocol blurs what is behind a window here: 2 for

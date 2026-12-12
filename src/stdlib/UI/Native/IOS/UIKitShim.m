@@ -246,6 +246,9 @@ bool btrcShimPushWake(void) {
 	return btrcUIKitPush(&event, NULL);
 }
 
+/* iOS brings an app forward only at the person's request. */
+bool btrcShimApplicationActivate(void) { return false; }
+
 /* Keys. UIKey's codes are the keyboard page's usages. */
 
 static unsigned int btrcUIKitKey(UIKeyboardHIDUsage usage) {

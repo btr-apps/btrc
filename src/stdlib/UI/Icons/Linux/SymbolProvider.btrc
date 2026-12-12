@@ -112,6 +112,21 @@ class PlatformSymbols {
 		return found;
 	}
 
+	/// The icon theme's name for `symbol`: the first of its freedesktop names
+	/// the theme has, preferring the symbolic variant, which a host recolours
+	/// for its panel.
+	///
+	/// @param symbol the logical icon
+	/// @returns the name, such as `computer-symbolic`, or an empty string
+	/// when the theme has none
+	class string themeName(IconSymbol symbol) {
+		string path = PlatformSymbols.find(symbol, 22);
+		if (path.isEmpty()) { return ""; }
+		int slash = path.lastIndexOf("/");
+		string file = path.substring(slash + 1, path.length - slash - 1);
+		return file.substring(0, file.length - 4);
+	}
+
 	private class string lookup(IconTheme theme, string variant, int pixels) {
 		/* Nearest size first; equal distances keep the theme's order. */
 		Vector<IconThemeDirectory> ordered = [];

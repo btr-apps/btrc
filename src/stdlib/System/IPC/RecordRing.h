@@ -27,8 +27,8 @@
  * Layout, in the machine's byte order (both ends run on one machine):
  *
  *   0     magic "BTRECRG1" (stored last by the creator), then version,
- *         header bytes, record bytes, cell bytes, capacity, mode and
- *         producer slots as 32-bit words
+ *         header bytes, record bytes, cell bytes, capacity, mode, producer
+ *         slots and the epoch as 32-bit words
  *   64    tail: the next index a producer claims (64 bits)
  *   128   head: the next index the consumer reads (64 bits)
  *   192   parked: nonzero while the consumer waits on its doorbell
@@ -89,7 +89,8 @@ typedef struct BtrcRecordRingHeader {
 	uint32_t capacity;
 	uint32_t mode;
 	uint32_t producerSlots;
-	uint8_t pad0[28];
+	_Atomic uint32_t epoch; /* 36: producer attaches so far */
+	uint8_t pad0[24];
 	_Atomic uint64_t tail; /* 64 */
 	uint8_t pad1[56];
 	_Atomic uint64_t head; /* 128 */
@@ -102,6 +103,7 @@ typedef struct BtrcRecordRingHeader {
 } BtrcRecordRingHeader;
 
 _Static_assert(sizeof(BtrcRecordRingSlot) == 32, "record ring slot layout");
+_Static_assert(offsetof(BtrcRecordRingHeader, epoch) == 36, "record ring header layout");
 _Static_assert(offsetof(BtrcRecordRingHeader, tail) == 64, "record ring header layout");
 _Static_assert(offsetof(BtrcRecordRingHeader, head) == 128, "record ring header layout");
 _Static_assert(offsetof(BtrcRecordRingHeader, parked) == 192, "record ring header layout");
@@ -244,11 +246,18 @@ static inline int btrcRecordRingAttachProducer(BtrcRecordRingView *view, uint32_
 				atomic_store(&view->header->tail, index);
 			}
 			view->index = index;
+			atomic_fetch_add(&view->header->epoch, 1u);
 			return 1;
 		}
 	}
 	return 0;
 }
+
+/* The ring's epoch: how many times a producer has attached, 0 before the
+ * first. A consumer that sees it move knows a writer started or restarted and
+ * drops what it built from the old writer's records. Records the old writer
+ * committed are still delivered, before the new writer's. */
+static inline uint32_t btrcRecordRingEpoch(const BtrcRecordRingView *view) { return atomic_load_explicit(&view->header->epoch, memory_order_acquire); }
 
 /* Takes the consumer role. Returns 1, or 0 when a running process holds it. */
 static inline int btrcRecordRingAttachConsumer(BtrcRecordRingView *view, uint32_t processId, uint64_t token, BtrcRecordRingProcessToken tokenOf) {

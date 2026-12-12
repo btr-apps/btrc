@@ -61,6 +61,10 @@ class LinuxTrayItem implements ITrayItemPeer {
 	/* A StatusNotifierItem has no template pictures: the host draws the pixels as they are. */
 	public void setIcon(Image? pixels, bool asTemplate) { self.protocol().setIcon(pixels); self.flush(); }
 
+	/* The host draws the theme icon in its panel's colours, and the mask where
+	 * its theme lacks the name. */
+	public void setSymbol(string appleName, string themeName, Image picture) { self.protocol().setIcon(picture, themeName); self.flush(); }
+
 	/* ":1.54" -> "54": unique per connection, so an item shown again never races the
 	 * bus daemon for the name its old connection still holds. */
 	class string connectionSerial(DBusConnection connection) {

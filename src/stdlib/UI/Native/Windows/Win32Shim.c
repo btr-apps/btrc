@@ -2048,6 +2048,28 @@ bool btrcShimPushWake(void) {
 	return queued;
 }
 
+/* EnumWindows walks top-level windows front to back: the first visible,
+ * unowned one of this process is the one the person last had in front. */
+static BOOL CALLBACK btrcWinFrontmostOwnWindow(HWND handle, LPARAM found) {
+	DWORD process = 0;
+	GetWindowThreadProcessId(handle, &process);
+	if (process != GetCurrentProcessId() || !IsWindowVisible(handle) || GetWindow(handle, GW_OWNER) != NULL) { return TRUE; }
+	*(HWND *)found = handle;
+	return FALSE;
+}
+
+/* Windows lets a process take the foreground while it handles the person's
+ * last input, which covers a choice from its tray menu; otherwise the
+ * taskbar button flashes instead. */
+bool btrcShimApplicationActivate(void) {
+	HWND front = NULL;
+	EnumWindows(btrcWinFrontmostOwnWindow, (LPARAM)&front);
+	if (front == NULL) { return false; }
+	if (IsIconic(front)) { ShowWindow(front, SW_RESTORE); }
+	SetForegroundWindow(front);
+	return true;
+}
+
 static char* btrcWinDup(const char* text) {
 	if (text == NULL || text[0] == '\0') { return NULL; }
 	size_t len = strlen(text) + 1u;

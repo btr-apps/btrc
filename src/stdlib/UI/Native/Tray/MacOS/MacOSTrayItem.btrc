@@ -199,6 +199,18 @@ class MacOSTrayItem implements ITrayItemPeer {
 		button.setImage(image);
 	}
 
+	/* An SF Symbol image is a template that AppKit draws at the menu bar's size;
+	 * a name this macOS lacks falls back to the mask. */
+	public void setSymbol(string appleName, string themeName, Image picture) {
+		NSImage? symbol = appleName.isEmpty() ? null : NSImage.imageWithSystemSymbolName(MacOSTrayItem.nativeString(appleName), null);
+		if (symbol == null) {
+			self.setIcon(picture, true);
+			return;
+		}
+		symbol.setTemplate(true);
+		self.button().setImage(symbol);
+	}
+
 	public void setVisible(bool visible) { self.status().setVisible(visible); }
 
 	public bool isVisible() {

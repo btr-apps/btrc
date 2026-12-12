@@ -425,6 +425,10 @@ int btrcShimPollEvent(BtrcShimEvent* out);
 int btrcShimWaitEvent(BtrcShimEvent* out, int timeoutMilliseconds);
 /* Wake a waiting thread with a USER event; safe from any thread. */
 bool btrcShimPushWake(void);
+/* Bring the application forward: raise and focus its frontmost window,
+ * restoring it when minimized. False when the system was not asked: no
+ * window is shown, or the platform lets no app take the front. */
+bool btrcShimApplicationActivate(void);
 
 /* One folder-dialog transaction: 0 while pending, then 1 selected,
  * 2 cancelled, 3 failed. The caller releases what Open returned. */

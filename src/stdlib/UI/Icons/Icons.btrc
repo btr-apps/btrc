@@ -1,6 +1,6 @@
 //! Imports vector icons: the SVG subset parser, the rasterizer, logical
-//! icon names with their system symbols and bundled drawings, and the atlas
-//! that hands icons to the engine's renderer.
+//! icon names with their system symbols and bundled drawings, tray symbols,
+//! and the atlas that hands icons to the engine's renderer.
 //!
 //! @example
 //!     import Library.UI.Icons;
@@ -10,6 +10,7 @@
 
 import Library.UI.Icons.IconSymbols;
 import Library.UI.Icons.SystemSymbols;
+import Library.UI.Icons.TraySymbols;
 import Library.UI.Icons.VectorDrawing;
 import Library.UI.Icons.VectorIcon;
 import Library.UI.Icons.VectorIconAtlas;

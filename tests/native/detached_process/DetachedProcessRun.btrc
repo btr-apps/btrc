@@ -1,0 +1,77 @@
+import Library.System.FileSystem;
+import Library.System.Platform;
+import Library.System.Process;
+import Library.Testing.Expect;
+
+/* A detached program reports its own pid, parent, process group and
+ * environment to a log file, waits, then exits. The test checks that the
+ * caller is neither its parent nor in its group, that it outlives a short
+ * wait, and that once it exits nothing is left: `kill -0` succeeds on a
+ * zombie, so it must start failing. */
+class Detached {
+	class string groupOf(int pid) { return Process.run("/bin/ps", ["-o", "pgid=", "-p", f"{pid}"]).trimmed(); }
+
+	class bool alive(int pid) { return Process.run("/bin/sh", ["-c", f"kill -0 {pid} 2>/dev/null"]).code == 0; }
+
+	class string waitForLine(string path, string marker) {
+		for (int attempt = 0; attempt < 400; attempt++) {
+			if (FileSystem.exists(path)) {
+				string text = FileSystem.readText(path);
+				if (text.contains(marker)) { return text; }
+			}
+			Timer.sleepMillis(10);
+		}
+		throw f"no {marker} in {path}";
+	}
+
+	class void runs(string directory) {
+		string log = f"{directory}/program.log";
+		string script = "echo \"pid=$$ parent=$PPID group=$(/bin/ps -o pgid= -p $$ | tr -d ' ') value=$DETACHED_VALUE home=${HOME:-unset}\"; echo to-stderr >&2; sleep 0.5; echo done";
+		int pid = Process.spawnDetached("/bin/sh", ["-c", script], cwd=directory, environment=["DETACHED_VALUE=forty two"], unsetEnvironment=["HOME"], stdoutPath=log, stderrPath=log);
+		Expect.isTrue(pid > 0, "spawnDetached returns a pid");
+		string started = Detached.waitForLine(log, "to-stderr");
+		Expect.isTrue(started.contains(f"pid={pid} "), "the pid returned is the program's");
+		Expect.isFalse(started.contains(f"parent={Platform.pid()} "), "the caller is not the program's parent");
+		Expect.isFalse(started.contains(f"group={Detached.groupOf(Platform.pid())} "), "the program is not in the caller's process group");
+		Expect.isTrue(started.contains("value=forty two home=unset"), "overrides and unsets reach the program");
+		Expect.isTrue(Detached.alive(pid), "the program runs after spawnDetached returns");
+		Detached.waitForLine(log, "done");
+		bool gone = false;
+		for (int attempt = 0; attempt < 300 && !gone; attempt++) {
+			gone = !Detached.alive(pid);
+			if (!gone) { Timer.sleepMillis(10); }
+		}
+		Expect.isTrue(gone, "an exited program leaves no zombie behind");
+		print("PASS: detached: own group, not the caller's child, environment applied, no zombie");
+	}
+
+	class string refusal(string executable, string cwd, string output) {
+		try {
+			Process.spawnDetached(executable, [], cwd=cwd, stdoutPath=output);
+		} catch (string message) {
+			return message;
+		}
+		return "";
+	}
+
+	class void refusals(string directory) {
+		Expect.isTrue(Detached.refusal("/no/such/program", "", "").contains("/no/such/program"), "a missing program is refused");
+		Expect.isTrue(Detached.refusal("/bin/sh", f"{directory}/missing", "").contains("cannot "), "a missing working directory is refused");
+		Expect.isTrue(Detached.refusal("/bin/sh", "", f"{directory}/missing/out.log").contains(f"cannot open {directory}/missing/out.log"), "an output file that cannot be opened is refused");
+		string script = f"{directory}/not-a-program";
+		FileSystem.writeText(script, "no interpreter line\n");
+		FileSystem.chmod(script, 0o755);
+		string message = Detached.refusal(script, "", "");
+		Expect.isTrue(message.contains("cannot execute") || message.contains("cannot find"), f"a file the system cannot run is refused: {message}");
+		print("PASS: refusals: missing program, directory and output file, and an unrunnable file");
+	}
+}
+
+int main() {
+	string directory = FileSystem.tempDir("detached-process-");
+	Detached.runs(directory);
+	Detached.refusals(directory);
+	FileSystem.removeRecursive(directory);
+	print("PASS: detached process");
+	return 0;
+}

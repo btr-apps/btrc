@@ -39,6 +39,8 @@ int btrcShmRecordRingIsConsumer(BtrcShmRecordRingRef ring);
 int btrcShmRecordRingIsMultiProducer(BtrcShmRecordRingRef ring);
 int btrcShmRecordRingPending(BtrcShmRecordRingRef ring);
 int btrcShmRecordRingPeerState(BtrcShmRecordRingRef ring);
+/* How many times a producer has attached; see btrcRecordRingEpoch. */
+int btrcShmRecordRingEpoch(BtrcShmRecordRingRef ring);
 
 /* 1 written, 0 full, or a negative fault. `length` may be short of the
  * record size; the rest of the record is zero. */

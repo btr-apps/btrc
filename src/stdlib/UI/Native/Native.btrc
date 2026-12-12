@@ -300,6 +300,27 @@ class GUI {
 	/// Reports whether the active GUI provider can render the named system symbol on buttons.
 	class bool supportsSystemSymbol(string name) { return GUIProvider.supportsSystemSymbol(name); }
 
+	/// Brings the application forward: unhides it, raises and focuses its
+	/// frontmost window, and restores that window when every window is
+	/// minimized. Call it when the person asked for the app, such as after a
+	/// choice in its tray menu; systems refuse focus to an app the person did
+	/// not just use.
+	///
+	/// @returns whether a window was brought forward or the system was asked
+	/// to; false when no window is shown or the platform does not let an app
+	/// take the front
+	/// @throws when called off the UI thread or before `GUI.initialize()`
+	/// @platform linux partial Asks the compositor through `xdg_activation_v1`, with the serial of the last input to the window when there is one; a compositor may mark the window as wanting attention instead of focusing it. Without the protocol nothing happens and the result is false.
+	/// @platform windows partial Windows grants the foreground while the app handles the person's last input, which covers its tray menu; otherwise the taskbar button flashes.
+	/// @platform android unsupported An activity comes forward only at the person's request; returns false.
+	/// @platform ios unsupported An app comes forward only at the person's request; returns false.
+	/// @platform web unsupported A page cannot bring its tab forward; returns false.
+	@RequireUIThread
+	class bool activateApplication() {
+		GUIApplicationSlot.require();
+		return GUIProvider.activateApplication();
+	}
+
 	/// Asks the application's event loop to exit.
 	@RequireUIThread
 	class void requestQuit() { GUIApplicationSlot.require().requestQuit(); }

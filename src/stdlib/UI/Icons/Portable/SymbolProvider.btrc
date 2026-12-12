@@ -18,4 +18,11 @@ class PlatformSymbols {
 	/// @param pixels the mask's side in pixels
 	/// @returns null: `VectorIcon` draws the bundled drawing instead
 	class Image? render(IconSymbol symbol, int pixels) { return null; }
+
+	/// The icon theme's name for `symbol`, for hosts that draw theme icons
+	/// themselves.
+	///
+	/// @param symbol the logical icon
+	/// @returns an empty string: this system has no icon theme
+	class string themeName(IconSymbol symbol) { return ""; }
 }

@@ -500,6 +500,33 @@ static void btrcMacApplyViewCursor(NSView *view, NSCursor *cursor) {
 }
 @end
 
+@implementation NSApplication (BtrcActivation)
+/* Unhides the app, brings it forward and, when every window is in the Dock,
+ * restores the frontmost one. Returns whether any window is now shown. */
+- (BOOL)btrcActivate {
+	[self unhide:nil];
+	if (@available(macOS 14.0, *)) {
+		[self activate];
+	} else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+		[self activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+	}
+	NSWindow *minimized = nil;
+	for (NSWindow *window in [self orderedWindows]) {
+		if (window.isVisible && !window.isMiniaturized && window.canBecomeMainWindow) {
+			[window makeKeyAndOrderFront:nil];
+			return YES;
+		}
+		if (minimized == nil && window.isMiniaturized) { minimized = window; }
+	}
+	if (minimized == nil) { return NO; }
+	[minimized deminiaturize:nil];
+	return YES;
+}
+@end
+
 @implementation NSApplication (BtrcClipboard)
 - (BOOL)btrcClipboardHasText {
 	NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];

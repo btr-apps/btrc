@@ -865,6 +865,9 @@ bool btrcShimPushWake(void) {
 	return btrcAndroidPush(&event, NULL);
 }
 
+/* Android brings an activity forward only at the person's request. */
+bool btrcShimApplicationActivate(void) { return false; }
+
 /* Directory selection uses Storage Access Framework ACTION_OPEN_DOCUMENT_TREE. */
 BtrcShimFolderDialog* btrcShimFolderDialogOpen(BtrcShimWindow* window, const char* initialDirectory, const char* title) {
 	(void)window;

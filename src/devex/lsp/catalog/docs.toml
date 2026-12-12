@@ -9012,6 +9012,11 @@ name = "nonblocking"
 doc = "Puts a descriptor in nonblocking mode."
 
 [[members]]
+type = "DetachedProcess"
+name = "start"
+doc = "Starts `executable` detached from the caller and returns its process id."
+
+[[members]]
 type = "DigestQuery"
 name = "read"
 doc = "The digest, revision, position and dirty state."
@@ -15140,6 +15145,11 @@ doc = "Selects 1 or 4 samples per pixel."
 type = "GPUViewConfiguration"
 name = "space"
 doc = "Selects the color space frames are presented in."
+
+[[members]]
+type = "GUI"
+name = "activateApplication"
+doc = "Brings the application forward: unhides it, raises and focuses its frontmost window, and restores that window when every window is minimized. Call it when the person asked for the app, such as after a choice in its tray menu; systems refuse focus to an app the person did not just use."
 
 [[members]]
 type = "GUI"
@@ -24463,6 +24473,11 @@ doc = "Runs a command line through `/bin/sh -c` and returns its result."
 
 [[members]]
 type = "Process"
+name = "spawnDetached"
+doc = "Starts a program that outlives the caller, in a session of its own, and returns its process id. The caller never waits for it."
+
+[[members]]
+type = "Process"
 name = "start"
 doc = "Starts a program that runs alongside the caller."
 
@@ -29978,6 +29993,11 @@ doc = "Creates a named ring and takes its consumer end. Producers open it with `
 
 [[members]]
 type = "ShmRecordRing"
+name = "epoch"
+doc = "How many times a producer has attached to the ring, 0 before the first. A consumer that sees it move knows a writer started or restarted, and drops what it built from the old writer's records. Records the old writer committed still arrive, before the new writer's. One atomic load."
+
+[[members]]
+type = "ShmRecordRing"
 name = "isOpen"
 doc = "Whether the end is attached."
 
@@ -32075,6 +32095,11 @@ doc = "Draws the system's symbol for `symbol`, fitted and centred in a `pixels` 
 type = "SystemSymbols"
 name = "source"
 doc = "The symbol set this platform draws from, such as `SF Symbols`."
+
+[[members]]
+type = "SystemSymbols"
+name = "themeName"
+doc = "The name the icon theme in use gives `symbol`, for hosts that draw theme icons themselves, such as a Linux panel's tray."
 
 [[members]]
 type = "SystemTextABI"
@@ -34915,6 +34940,31 @@ doc = "Whether this target has a status area for applications."
 type = "TraySignal"
 name = "quit"
 doc = "Returns the reserved tray command that asks the native event loop to exit."
+
+[[members]]
+type = "TraySymbol"
+name = "appleName"
+doc = "The SF Symbols name macOS draws; empty for none."
+
+[[members]]
+type = "TraySymbol"
+name = "name"
+doc = "The logical name, for reports."
+
+[[members]]
+type = "TraySymbol"
+name = "picture"
+doc = "A white mask whose alpha is the coverage, drawn in the bar's colour where the system's own symbol is not used."
+
+[[members]]
+type = "TraySymbol"
+name = "themeName"
+doc = "The icon theme name a Linux panel draws; empty when the theme has none."
+
+[[members]]
+type = "TraySymbols"
+name = "named"
+doc = "The tray symbol for a logical icon name."
 
 [[members]]
 type = "TrustedKey"

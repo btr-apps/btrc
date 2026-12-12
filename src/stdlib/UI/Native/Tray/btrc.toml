@@ -208,6 +208,11 @@ modules = ["Windows.WindowsTray", "Windows.WindowsTrayItem"]
 name = "gdi32"
 os = ["windows"]
 
+[[native.libraries]]
+modules = ["Windows.WindowsTray", "Windows.WindowsTrayItem"]
+name = "advapi32"
+os = ["windows"]
+
 # Typed tray items (TrayItemPeer): the native side of GUI.createTrayItem().
 [[package.providers]]
 module = "TrayItemPeer"
@@ -236,7 +241,7 @@ language = "c"
 standard = "c11"
 symbols = [
 	"BtrcWin32StatusItem", "btrcWin32StatusItemCreate", "btrcWin32StatusItemDestroy",
-	"btrcWin32StatusItemSetTitle", "btrcWin32StatusItemSetToolTip", "btrcWin32StatusItemSetIcon",
+	"btrcWin32StatusItemSetTitle", "btrcWin32StatusItemSetToolTip", "btrcWin32StatusItemSetIcon", "btrcWin32StatusItemSetSymbol",
 	"btrcWin32StatusItemSetVisible", "btrcWin32StatusItemIsVisible",
 	"btrcWin32StatusItemMenuBegin", "btrcWin32StatusItemMenuAction", "btrcWin32StatusItemMenuSeparator",
 	"btrcWin32StatusItemMenuOpenSubmenu", "btrcWin32StatusItemMenuCloseSubmenu",
@@ -248,7 +253,7 @@ symbols = [
 	"BTRC_WIN32_STATUS_ROW_OPEN_SUBMENU", "BTRC_WIN32_STATUS_ROW_CLOSE_SUBMENU"
 ]
 read-only-borrows = [
-	"btrcWin32StatusItemSetTitle.title", "btrcWin32StatusItemSetToolTip.toolTip", "btrcWin32StatusItemSetIcon.rgba",
+	"btrcWin32StatusItemSetTitle.title", "btrcWin32StatusItemSetToolTip.toolTip", "btrcWin32StatusItemSetIcon.rgba", "btrcWin32StatusItemSetSymbol.mask",
 	"btrcWin32StatusItemMenuAction.title", "btrcWin32StatusItemMenuOpenSubmenu.title"
 ]
 os = ["windows"]
@@ -308,7 +313,8 @@ symbols = [
 	"+[NSData dataWithBytes:length:]",
 	"-[NSImage initWithData:]",
 	"-[NSImage setSize:]",
-	"-[NSImage setTemplate:]"
+	"-[NSImage setTemplate:]",
+	"+[NSImage imageWithSystemSymbolName:accessibilityDescription:]"
 ]
 os = ["macos"]
 

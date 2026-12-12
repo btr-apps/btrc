@@ -58,6 +58,9 @@ struct BtrcWaylandDisplay {
     uint32_t colorManager;
     uint32_t fractionalScaleManager;
     uint32_t viewporter;
+    /* xdg_activation_v1, the token being made, and the id of the window it
+     * is for: one request at a time. */
+    uint32_t activation, activationToken, activationWindow;
     /* zwp_pointer_constraints_v1 and zwp_relative_pointer_manager_v1 give
      * the pointer lock; zwp_keyboard_shortcuts_inhibit_manager_v1 gives the
      * keyboard grab. Each is 0 when the compositor does not advertise it. */

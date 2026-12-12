@@ -174,6 +174,11 @@ void btrcShimWindowSetTextInputArea(BtrcShimWindow *w, int x, int y, int width, 
 }
 bool btrcShimWindowTextInputActive(BtrcShimWindow *w) { return w->native->textInput; }
 
+bool btrcShimApplicationActivate(void) {
+    BtrcWaylandDisplay *current = btrcWaylandPlatformDisplay();
+    return current && btrcWaylandActivate(current);
+}
+
 bool btrcShimPushWake(void) {
     BtrcWaylandDisplay *current = display;
     return current && btrcWaylandDisplayWake(current);

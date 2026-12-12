@@ -1455,6 +1455,9 @@ class GUIProvider {
 	/// Reports whether the browser button renderer supports the named portable symbol.
 	class bool supportsSystemSymbol(string name) { return WebButton.symbolSupported(name); }
 
+	/* A page cannot bring its tab or window forward. */
+	class bool activateApplication() { return false; }
+
 	/// Opens the browser directory picker via Asyncify and returns the MEMFS directory path, or null on cancel.
 	class string? chooseDirectory(IApplication application, DirectoryPickerRequest request) {
 		if (application == null) { throw "Initialize GUI before opening pickers"; }

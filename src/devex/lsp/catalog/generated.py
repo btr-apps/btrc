@@ -1766,9 +1766,13 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("render", "string", "method", (("string", "executable"), ("Vector<string>", "arguments"),), "A program and its arguments as one POSIX shell line, for logs and `ExecResult.command`."),
         BuiltinMemberSpec("run", "ExecResult", "method", (("string", "executable"), ("Vector<string>", "arguments"), ("string", "cwd"), ("Vector<string>", "environment"), ("Vector<string>", "unsetEnvironment"), ("int", "timeoutMilliseconds"), ("int", "maxStdoutBytes"), ("int", "maxStderrBytes"), ("string", "stdinData"), ("CommandOutput", "stdout"), ("CommandOutput", "stderr"), ("int", "executableDescriptor"), ("Vector<ChildDescriptorMapping>", "descriptorMappings"), ("int", "workingDirectoryDescriptor"), ("bool", "foreground"), ("ChildStdin", "stdinMode"), ("Bytes?", "stdinBytes"), ("bool", "check"),), "Runs a program to completion and returns its exit code and captured output."),
     )),
+    ("DetachedProcess", (
+        BuiltinMemberSpec("start", "int", "method", (("string", "executable"), ("Vector<string>", "arguments"), ("string", "cwd"), ("Vector<string>", "environment"), ("Vector<string>", "unsetEnvironment"), ("string", "stdoutPath"), ("string", "stderrPath"),), "Starts `executable` detached from the caller and returns its process id."),
+    )),
     ("Process", (
         BuiltinMemberSpec("run", "ExecResult", "method", (("string", "executable"), ("Vector<string>", "arguments"), ("string", "cwd"), ("Vector<string>", "environment"), ("Vector<string>", "unsetEnvironment"), ("int", "timeoutMilliseconds"), ("int", "maxStdoutBytes"), ("int", "maxStderrBytes"), ("string", "stdinData"), ("Bytes?", "stdinBytes"), ("CommandOutput", "stdout"), ("CommandOutput", "stderr"), ("bool", "foreground"), ("ChildStdin", "stdinMode"), ("bool", "check"),), "Runs a program to completion and returns its exit code and captured output."),
         BuiltinMemberSpec("shell", "ExecResult", "method", (("string", "command"), ("CommandOutput", "stdout"), ("CommandOutput", "stderr"), ("bool", "logCommand"), ("bool", "logFailure"), ("bool", "check"), ("string", "redactSubstring"), ("string", "stdin"), ("Bytes?", "stdinBytes"), ("string", "cwd"), ("Vector<string>", "env"), ("int", "timeoutMilliseconds"), ("int", "maxStdoutBytes"), ("int", "maxStderrBytes"), ("bool", "foreground"),), "Runs a command line through `/bin/sh -c` and returns its result."),
+        BuiltinMemberSpec("spawnDetached", "int", "method", (("string", "executable"), ("Vector<string>", "arguments"), ("string", "cwd"), ("Vector<string>", "environment"), ("Vector<string>", "unsetEnvironment"), ("string", "stdoutPath"), ("string", "stderrPath"),), "Starts a program that outlives the caller, in a session of its own, and returns its process id. The caller never waits for it."),
         BuiltinMemberSpec("start", "BackgroundProcess", "method", (("string", "executable"), ("Vector<string>", "arguments"), ("Vector<string>", "environment"), ("Vector<string>", "unsetEnvironment"), ("string", "cwd"), ("CommandOutput", "stdout"), ("CommandOutput", "stderr"), ("ChildStdin", "stdinMode"), ("bool", "killOnDrop"),), "Starts a program that runs alongside the caller."),
         BuiltinMemberSpec("findExecutable", "string?", "method", (("string", "executable"), ("string", "cwd"), ("Vector<string>", "environment"), ("Vector<string>", "unsetEnvironment"),), "The file `run` would execute for a program name."),
         BuiltinMemberSpec("pipe", "PipeProcess", "method", (("string", "executable"), ("Vector<string>", "arguments"), ("string", "errorLog"), ("string", "cwd"), ("Vector<string>", "environment"), ("Vector<string>", "unsetEnvironment"), ("bool", "killOnDrop"),), "Starts a program whose standard input and output are pipes the caller writes and reads."),
@@ -1970,6 +1974,10 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("SystemSymbols", (
         BuiltinMemberSpec("source", "string", "method", (), "The symbol set this platform draws from, such as `SF Symbols`."),
         BuiltinMemberSpec("render", "Image?", "method", (("IconSymbol", "symbol"), ("int", "pixels"),), "Draws the system's symbol for `symbol`, fitted and centred in a `pixels` by `pixels` square."),
+        BuiltinMemberSpec("themeName", "string", "method", (("IconSymbol", "symbol"),), "The name the icon theme in use gives `symbol`, for hosts that draw theme icons themselves, such as a Linux panel's tray."),
+    )),
+    ("TraySymbols", (
+        BuiltinMemberSpec("named", "TraySymbol?", "method", (("string", "name"), ("int", "pixels"),), "The tray symbol for a logical icon name."),
     )),
     ("VectorRasterizer", (
         BuiltinMemberSpec("samplesPerPixel", "int", "method", (), "Sample rows per pixel row."),
@@ -2098,6 +2106,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("attachHost", "IApplicationHostAttachment", "method", (("IApplicationHost", "host"), ("CallbackScope", "owner"),), "The facade owns slot cleanup even when the host, not run(), drives turns."),
         BuiltinMemberSpec("touchCapability", "AppTouchCapability", "method", (), "Which raw touch streams IView.onTouch delivers on this target, and why the others are missing. Needs no initialized application."),
         BuiltinMemberSpec("supportsSystemSymbol", "bool", "method", (("string", "name"),), "Reports whether the active GUI provider can render the named system symbol on buttons."),
+        BuiltinMemberSpec("activateApplication", "bool", "method", (), "Brings the application forward: unhides it, raises and focuses its frontmost window, and restores that window when every window is minimized. Call it when the person asked for the app, such as after a choice in its tray menu; systems refuse focus to an app the person did not just use."),
         BuiltinMemberSpec("requestQuit", "void", "method", (), "Asks the application's event loop to exit."),
         BuiltinMemberSpec("run", "void", "method", (), "Runs the native event loop on the UI thread and closes the application as the loop exits."),
         BuiltinMemberSpec("close", "CallbackCancellation", "method", (), "Closes the initialized application on the UI thread."),

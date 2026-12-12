@@ -77,6 +77,11 @@ class MacOSClipboard implements IClipboard {
 	}
 }
 
+/* Brings the app forward through AppKit (BtrcActivation in AppKitDisplay.m). */
+class MacOSActivation {
+	class bool activate() { return NSApplication.sharedApplication().btrcActivate(); }
+}
+
 /* Native quit captures a reversible group. Returning Cancel keeps AppKit
  * from exiting before the ordinary UI turn resolves it and runs shutdown. */
 class MacOSApplicationEvents implements IAppKitApplicationEvents, IAppKitNotificationObserver, IMacOSRunLoopFailure, IScopeRetirer {

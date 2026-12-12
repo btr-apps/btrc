@@ -156,6 +156,10 @@ class Scenario {
 		item.setIcon(null, false);
 		item.setToolTip("");
 		self.button("btrc||0x0|none", "no picture and no tooltip");
+		item.setSymbol(TraySymbol("missing", "no.such.symbol", "", picture));
+		self.button("btrc||36x18|template", "a symbol the system lacks shows its mask as a template");
+		item.setSymbol(TraySymbol("computer", "desktopcomputer", "computer", picture));
+		Expect.isFalse(GUI.activateApplication(), "with no window shown there is nothing to bring forward");
 		item.setIcon(picture, true);
 
 		item.setMenu(self.menu());
