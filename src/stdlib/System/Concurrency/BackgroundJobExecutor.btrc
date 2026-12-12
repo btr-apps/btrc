@@ -94,8 +94,6 @@ enum BackgroundQueueInitState {
 enum BackgroundJobsOpenKind {
 	/// The executor is running.
 	BACKGROUND_JOBS_OPENED = 0,
-	/// The worker count or capacity is out of range.
-	BACKGROUND_JOBS_OPEN_INVALID = 1,
 	/// Memory ran out.
 	BACKGROUND_JOBS_OPEN_OOM = 2,
 	/// A thread, mutex or condition variable could not be created.
@@ -108,9 +106,13 @@ enum BackgroundJobsOpenKind {
 /// @example
 ///     import Library.System.Concurrency;
 ///
-///     BackgroundJobsOpen tooMany = BackgroundJobExecutor.open(17, 8);
-///     if (tooMany.kind != BACKGROUND_JOBS_OPEN_INVALID || tooMany.executor != null) { return 1; }
-///     if (tooMany.error != "worker count must be 1..16 and capacity 1..4096") { return 1; }
+///     BackgroundJobsOpen opened = BackgroundJobExecutor.open(2, 8);
+///     var executor = opened.executor;
+///     if (opened.kind != BACKGROUND_JOBS_OPENED || executor == null) { return 1; }
+///     executor.close(BACKGROUND_JOBS_CANCEL_PENDING);
+///     bool refused = false;
+///     try { BackgroundJobExecutor.open(2, 100000); } catch (string message) { refused = message.contains("4096"); }
+///     if (!refused) { return 1; }
 class BackgroundJobsOpen {
 	/// Whether the executor opened, and if not why.
 	public BackgroundJobsOpenKind kind;
@@ -133,10 +135,6 @@ class BackgroundJobsOpen {
 	/// @returns the result
 	class BackgroundJobsOpen Opened(BackgroundJobExecutor executor) { return BackgroundJobsOpen(BACKGROUND_JOBS_OPENED, executor, ""); }
 
-	/// A result for a worker count or capacity out of range.
-	///
-	/// @returns the result
-	class BackgroundJobsOpen Invalid(string error) { return BackgroundJobsOpen(BACKGROUND_JOBS_OPEN_INVALID, null, error); }
 
 	/// A result for an executor that ran out of memory while opening.
 	///
@@ -1303,20 +1301,28 @@ class BackgroundJobExecutor {
 	/// @param capacity the most jobs outstanding at once, 1 to 4096: queued,
 	/// running, or finished and unclaimed
 	/// @returns the result: `BACKGROUND_JOBS_OPENED` with the executor;
-	/// `BACKGROUND_JOBS_OPEN_INVALID` with "worker count must be 1..16 and
-	/// capacity 1..4096"; `BACKGROUND_JOBS_OPEN_OOM` or
+	/// `BACKGROUND_JOBS_OPEN_OOM` or
 	/// `BACKGROUND_JOBS_OPEN_THREAD_FAILED` when memory, a thread or a
 	/// synchronization object could not be had, the latter with the executor
 	/// and "partial worker startup requires close retry" when the workers
 	/// already started could not be stopped
+	/// @throws when the worker count or capacity is out of range. A caller
+	/// that sizes the queue to its item count must cap it instead: the
+	/// executor bounds outstanding work, and admission beyond it is the
+	/// caller's (or `TaskScheduler`'s) job
 	class BackgroundJobsOpen open(int workerCount, int capacity) { return BackgroundJobExecutor.openWithPolicy(workerCount, capacity, true); }
 
 	/// Starts a shared executor callable from any thread (multi-producer / multi-consumer).
+	///
+	/// @param workerCount the number of worker threads, 1 to 16
+	/// @param capacity the most jobs outstanding at once, 1 to 4096
+	/// @returns the result, as `open` returns it
+	/// @throws when the worker count or capacity is out of range
 	class BackgroundJobsOpen openShared(int workerCount, int capacity) { return BackgroundJobExecutor.openWithPolicy(workerCount, capacity, false); }
 
 	private class BackgroundJobsOpen openWithPolicy(int workerCount, int capacity, bool ownerBound) {
 		if (workerCount <= 0 || workerCount > 16 || capacity <= 0 || capacity > 4096) {
-			return BackgroundJobsOpen.Invalid("worker count must be 1..16 and capacity 1..4096");
+			throw f"BackgroundJobExecutor needs 1 to 16 workers and a capacity of 1 to 4096 jobs, not {workerCount} workers and {capacity} jobs";
 		}
 		BackgroundJobQueue queue = BackgroundJobQueue(capacity);
 		if (queue.status() == QUEUE_INIT_OOM) { return BackgroundJobsOpen.OutOfMemory("background job initialization failed"); }

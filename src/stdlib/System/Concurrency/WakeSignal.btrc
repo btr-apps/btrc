@@ -1,0 +1,132 @@
+//! Parks idle worker threads until there is work, without costing the
+//! producer a lock while nobody is parked.
+//!
+//! A worker reads `generation`, looks for work, and when it finds none calls
+//! `park` with the generation it read. A producer publishes work and then
+//! calls `notify`, which moves the generation on and takes the lock only when
+//! a thread is parked. A producer that publishes work every frame while its
+//! workers are busy therefore pays one atomic add. Because `park` returns at
+//! once when the generation has moved since the worker read it, work
+//! published between the worker's check and its sleep is never missed.
+//!
+//! @example A worker parks until it is told to stop
+//! ```btrc
+//! import Library.System.Concurrency.NativeWorker;
+//! import Library.System.Concurrency.WakeSignal;
+//!
+//! class Sleeper implements INativeWorkerBody {
+//! 	public WakeSignal signal = WakeSignal();
+//! 	public Atomic<bool> stop;
+//! 	public Sleeper() { self.stop.init(false); }
+//! 	public int workLoop() {
+//! 		while (true) {
+//! 			int seen = self.signal.generation;
+//! 			if (self.stop.load(MemoryOrder.ACQUIRE)) { return 0; }
+//! 			self.signal.park(seen);
+//! 		}
+//! 		return 0;
+//! 	}
+//! }
+//!
+//! int main() {
+//! 	var sleeper = Sleeper();
+//! 	var worker = NativeWorker();
+//! 	if (worker.start(sleeper) != NATIVE_WORKER_STARTED) { return 1; }
+//! 	sleeper.stop.store(true, MemoryOrder.RELEASE);
+//! 	sleeper.signal.notify();
+//! 	return worker.join() ? 0 : 1;
+//! }
+//! ```
+
+/// A parking place for idle threads that producers wake.
+class WakeSignal {
+	private BtrcSyncMutex* _mutex = null;
+	private BtrcSyncCond* _cond = null;
+	private Atomic<int> _parked;
+	private Atomic<int> _generation;
+
+	/// A signal with nobody parked.
+	///
+	/// @throws when the lock or the condition cannot be created
+	public WakeSignal() {
+		self._parked.init(0);
+		self._generation.init(0);
+		self._mutex = btrcSyncMutexAlloc();
+		self._cond = btrcSyncCondAlloc();
+		if (self._mutex == null || self._cond == null || btrcSyncMutexInit(self._mutex) != 0) {
+			self.freeHandles();
+			throw "WakeSignal: cannot create its lock";
+		}
+		if (btrcSyncCondInit(self._cond) != 0) {
+			btrcSyncMutexDestroy(self._mutex);
+			self.freeHandles();
+			throw "WakeSignal: cannot create its condition";
+		}
+	}
+
+	private void freeHandles() {
+		if (self._cond != null) { btrcSyncCondFree(self._cond); }
+		if (self._mutex != null) { btrcSyncMutexFree(self._mutex); }
+		self._cond = null;
+		self._mutex = null;
+	}
+
+	/// The count of notifications so far. Read it before looking for work
+	/// and pass it to `park`.
+	public int generation { get { return self._generation.load(MemoryOrder.SEQ_CST); } }
+
+	/// How many threads are parked now.
+	public int parked { get { return self._parked.load(MemoryOrder.SEQ_CST); } }
+
+	/// Parks the calling thread until the generation differs from `seen`.
+	/// Returns at once when it already does.
+	///
+	/// @param seen the generation read before the thread looked for work
+	public void park(int seen) {
+		btrcSyncMutexLock(self._mutex);
+		self._parked.fetchAdd(1, MemoryOrder.SEQ_CST);
+		while (self._generation.load(MemoryOrder.SEQ_CST) == seen) { btrcSyncCondWait(self._cond, self._mutex); }
+		self._parked.fetchSub(1, MemoryOrder.SEQ_CST);
+		btrcSyncMutexUnlock(self._mutex);
+	}
+
+	/// Parks like `park`, but for at most `milliseconds`.
+	///
+	/// @param seen the generation read before the thread looked for work
+	/// @param milliseconds the longest wait
+	/// @returns false when the time ran out first
+	public bool parkFor(int seen, int milliseconds) {
+		btrcSyncMutexLock(self._mutex);
+		self._parked.fetchAdd(1, MemoryOrder.SEQ_CST);
+		bool woken = true;
+		while (self._generation.load(MemoryOrder.SEQ_CST) == seen) {
+			if (btrcSyncCondWaitMillis(self._cond, self._mutex, milliseconds) != 0) {
+				woken = self._generation.load(MemoryOrder.SEQ_CST) != seen;
+				break;
+			}
+		}
+		self._parked.fetchSub(1, MemoryOrder.SEQ_CST);
+		btrcSyncMutexUnlock(self._mutex);
+		return woken;
+	}
+
+	/// Moves the generation on and wakes every parked thread. Call it after
+	/// publishing work. Takes the lock only when a thread is parked.
+	public void notify() {
+		self._generation.fetchAdd(1, MemoryOrder.SEQ_CST);
+		if (self._parked.load(MemoryOrder.SEQ_CST) == 0) { return; }
+		btrcSyncMutexLock(self._mutex);
+		btrcSyncCondBroadcast(self._cond);
+		btrcSyncMutexUnlock(self._mutex);
+	}
+
+	/// Releases the lock and the condition. Call it once no thread can park.
+	public void close() {
+		if (self._mutex == null) { return; }
+		btrcSyncCondDestroy(self._cond);
+		btrcSyncMutexDestroy(self._mutex);
+		self.freeHandles();
+	}
+
+	public void __del__() { self.close(); }
+}

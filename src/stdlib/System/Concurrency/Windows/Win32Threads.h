@@ -80,6 +80,12 @@ static inline int btrcSyncCondWait(BtrcSyncCond *cond, BtrcSyncMutex *mutex) {
 	return SleepConditionVariableSRW((CONDITION_VARIABLE *)(void *)cond, (SRWLOCK *)(void *)mutex, INFINITE, 0) ? 0 : -1;
 }
 
+/* Waits at most `milliseconds`; returns 0 when signalled, -1 when the time
+ * ran out. */
+static inline int btrcSyncCondWaitMillis(BtrcSyncCond *cond, BtrcSyncMutex *mutex, int milliseconds) {
+	return SleepConditionVariableSRW((CONDITION_VARIABLE *)(void *)cond, (SRWLOCK *)(void *)mutex, (DWORD)(milliseconds < 0 ? 0 : milliseconds), 0) ? 0 : -1;
+}
+
 static inline int btrcSyncCondSignal(BtrcSyncCond *cond) {
 	WakeConditionVariable((CONDITION_VARIABLE *)(void *)cond);
 	return 0;

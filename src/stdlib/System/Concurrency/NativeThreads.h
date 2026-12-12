@@ -6,6 +6,7 @@
 #include <sched.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
 #if defined(__APPLE__)
@@ -62,6 +63,17 @@ static inline int btrcSyncCondDestroy(BtrcSyncCond *cond) {
 
 static inline int btrcSyncCondWait(BtrcSyncCond *cond, BtrcSyncMutex *mutex) {
 	return pthread_cond_wait((pthread_cond_t *)(void *)cond, (pthread_mutex_t *)(void *)mutex);
+}
+
+/* Waits at most `milliseconds`; returns 0 when signalled, ETIMEDOUT when the
+ * time ran out. The condition uses the default (realtime) clock. */
+static inline int btrcSyncCondWaitMillis(BtrcSyncCond *cond, BtrcSyncMutex *mutex, int milliseconds) {
+	struct timespec deadline;
+	if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) { return -1; }
+	long long nanoseconds = (long long)deadline.tv_nsec + (long long)(milliseconds < 0 ? 0 : milliseconds) * 1000000LL;
+	deadline.tv_sec += (time_t)(nanoseconds / 1000000000LL);
+	deadline.tv_nsec = (long)(nanoseconds % 1000000000LL);
+	return pthread_cond_timedwait((pthread_cond_t *)(void *)cond, (pthread_mutex_t *)(void *)mutex, &deadline);
 }
 
 static inline int btrcSyncCondSignal(BtrcSyncCond *cond) {
