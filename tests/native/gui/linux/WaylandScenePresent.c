@@ -295,9 +295,11 @@ int main(void) {
         return 1;
     }
 
-    /* Scrolling a list. Whole-pixel offsets move the frame; a fractional one
-     * repaints what moved. Either way the frame is a full repaint's. */
-    btrcShimWindowShowPicture(w, NULL, 0, 0);
+    /* Scrolling a list over the one-colour background. Whole-pixel offsets
+     * move the frame; a fractional one repaints what moved. Either way the
+     * frame is a full repaint's. */
+    for (size_t i = 0; i < (size_t)width * height; i++) { memcpy(background + i * 4, (unsigned char[]){30, 30, 33, 255}, 4); }
+    btrcShimWindowShowPicture(w, background, width, height);
     for (int i = 0; i < CARDS; i++) {
         char text[32];
         snprintf(text, sizeof text, "Virtual machine %d", i + 1);
@@ -335,6 +337,9 @@ int main(void) {
         for (int turn = 0; turn < 20; turn++) { btrcShimWaitEvent(&event, 5); }
         listWidth = sizes[i][0];
         listHeight = sizes[i][1];
+        int pixelWidth = btrcWaylandWindowPixelWidth(w->native), pixelHeight = btrcWaylandWindowPixelHeight(w->native);
+        assert(pixelWidth <= width && pixelHeight <= height);
+        btrcShimWindowShowPicture(w, background, pixelWidth, pixelHeight);
         placeList(w, offset);
         assert(btrcWaylandScenePresent(w));
         expectFullRepaint(w);

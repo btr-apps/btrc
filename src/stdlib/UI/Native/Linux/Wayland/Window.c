@@ -1123,15 +1123,57 @@ static BtrcWaylandPixelRect unite(BtrcWaylandPixelRect a, BtrcWaylandPixelRect b
 
 static long long rectArea(BtrcWaylandPixelRect r) { return (long long)(r.right - r.left) * (r.bottom - r.top); }
 
+static bool holds(BtrcWaylandPixelRect a, BtrcWaylandPixelRect b) {
+    return a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom;
+}
+
+static bool overlaps(BtrcWaylandPixelRect a, BtrcWaylandPixelRect b) {
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+/* `rect` less `cut`, when `cut` spans it on one axis and covers one end of
+ * the other, so that what is left is one rectangle. */
+static bool trim(BtrcWaylandPixelRect *rect, BtrcWaylandPixelRect cut) {
+    BtrcWaylandPixelRect r = *rect;
+    if (cut.left <= r.left && cut.right >= r.right && cut.top <= r.top) { r.top = cut.bottom; }
+    else if (cut.left <= r.left && cut.right >= r.right && cut.bottom >= r.bottom) { r.bottom = cut.top; }
+    else if (cut.top <= r.top && cut.bottom >= r.bottom && cut.left <= r.left) { r.left = cut.right; }
+    else if (cut.top <= r.top && cut.bottom >= r.bottom && cut.right >= r.right) { r.right = cut.left; }
+    else { return false; }
+    *rect = r;
+    return true;
+}
+
 void btrcWaylandDamageAdd(BtrcWaylandDamage *damage, int left, int top, int right, int bottom) {
     if (left >= right || top >= bottom) { return; }
     BtrcWaylandPixelRect rect = {left, top, right, bottom};
-    for (;;) {
-        int i = 0;
-        while (i < damage->count && !touches(damage->rects[i], rect)) { i++; }
-        if (i == damage->count) { break; }
-        rect = unite(rect, damage->rects[i]);
+    /* Two rectangles become one when that adds no area. Otherwise they stay
+     * apart, cut so as not to overlap where a cut leaves one rectangle: a
+     * thin strip along an edge is not grown into the box around both. */
+    for (int i = 0; i < damage->count;) {
+        BtrcWaylandPixelRect old = damage->rects[i];
+        if (!touches(old, rect)) { i++; continue; }
+        if (holds(old, rect)) { return; }
+        BtrcWaylandPixelRect both = unite(old, rect);
+        bool overlap = overlaps(old, rect);
+        long long shared = 0;
+        if (overlap) {
+            BtrcWaylandPixelRect in = {old.left > rect.left ? old.left : rect.left, old.top > rect.top ? old.top : rect.top,
+                                       old.right < rect.right ? old.right : rect.right, old.bottom < rect.bottom ? old.bottom : rect.bottom};
+            shared = rectArea(in);
+        }
+        if (rectArea(both) <= rectArea(old) + rectArea(rect) - shared || holds(rect, old)) {
+            if (!holds(rect, old)) { rect = both; }
+            damage->rects[i] = damage->rects[--damage->count];
+            i = 0;
+            continue;
+        }
+        if (!overlap) { i++; continue; }
+        if (trim(&rect, old)) { i = 0; continue; }
+        if (trim(&old, rect)) { damage->rects[i++] = old; continue; }
+        rect = both;
         damage->rects[i] = damage->rects[--damage->count];
+        i = 0;
     }
     if (damage->count < BTRC_WAYLAND_DAMAGE_RECTS) {
         damage->rects[damage->count++] = rect;

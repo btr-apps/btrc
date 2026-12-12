@@ -53,10 +53,11 @@ bool btrcWaylandWindowPaint(BtrcWaylandWindow *window, const uint32_t *pixels, i
 bool btrcWaylandWindowPaintArea(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t strideBytes,
                                 int left, int top, int right, int bottom);
 /* Up to BTRC_WAYLAND_DAMAGE_RECTS disjoint pixel rectangles, [left, right)
- * x [top, bottom). Adding a rectangle merges it with those it overlaps or
- * touches; past the limit it joins the one it grows least, so the area
- * stays close to what changed even when changes are far apart. */
-enum { BTRC_WAYLAND_DAMAGE_RECTS = 8 };
+ * x [top, bottom). Adding a rectangle merges it with one it overlaps or
+ * touches when the two make a rectangle, and otherwise cuts it to fit;
+ * past the limit it joins the one it grows least, so the area stays close
+ * to what changed even when changes are far apart. */
+enum { BTRC_WAYLAND_DAMAGE_RECTS = 16 };
 typedef struct { int left, top, right, bottom; } BtrcWaylandPixelRect;
 typedef struct {
     BtrcWaylandPixelRect rects[BTRC_WAYLAND_DAMAGE_RECTS];

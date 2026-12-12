@@ -51,6 +51,12 @@ struct BtrcShimWindow {
     unsigned char *background;
     int backgroundWidth;
     int backgroundHeight;
+    /* Whether the background is one colour, and which; and what the last
+     * present composed the controls over (a SceneBackground). */
+    bool backgroundUniform;
+    unsigned char backgroundColor[4];
+    int paintedBackground;
+    unsigned char paintedColor[4];
     long long animationAt;
     struct BtrcWaylandSelect *menu;
     struct BtrcWaylandMenuLevel *applicationMenu;

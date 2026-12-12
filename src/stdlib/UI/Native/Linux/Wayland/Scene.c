@@ -708,6 +708,23 @@ static bool samePlacement(const BtrcWaylandPlacement *a, const BtrcWaylandPlacem
 
 static bool fillsArea(const BtrcWaylandPlacement *p, int left, int top, int right, int bottom, double scale, bool opaque);
 
+/* What the controls are composed over: nothing, one colour, or a picture.
+ * A background of another size than the frame is not shown. */
+enum SceneBackground { BACKGROUND_NONE, BACKGROUND_COLOR, BACKGROUND_PICTURE };
+
+static enum SceneBackground backgroundKind(const BtrcShimWindow *w, int width, int height) {
+    if (!w->background || w->backgroundWidth != width || w->backgroundHeight != height) { return BACKGROUND_NONE; }
+    return w->backgroundUniform ? BACKGROUND_COLOR : BACKGROUND_PICTURE;
+}
+
+/* Whether the frame was composed over the background shown now, and that
+ * background is the same everywhere, so moved pixels keep their colour. */
+static bool sameEvenBackground(const BtrcShimWindow *w, int width, int height) {
+    enum SceneBackground kind = backgroundKind(w, width, height);
+    return kind != BACKGROUND_PICTURE && (int)kind == w->paintedBackground &&
+           (kind == BACKGROUND_NONE || memcmp(w->backgroundColor, w->paintedColor, 4) == 0);
+}
+
 static BtrcWaylandPixelRect meet(BtrcWaylandPixelRect a, BtrcWaylandPixelRect b) {
     BtrcWaylandPixelRect r = {a.left > b.left ? a.left : b.left, a.top > b.top ? a.top : b.top,
                               a.right < b.right ? a.right : b.right, a.bottom < b.bottom ? a.bottom : b.bottom};
@@ -757,7 +774,7 @@ static bool scrollPlacements(BtrcShimWindow *w, const BtrcWaylandPlacements *bef
                              size_t head, size_t tail) {
     double scale = btrcWaylandWindowPixelDensity(w->native);
     int width = btrcWaylandWindowPixelWidth(w->native), height = btrcWaylandWindowPixelHeight(w->native);
-    if (!(scale == 1.0 || scale == 2.0 || scale == 4.0) || w->damageAll || w->background || !w->frame ||
+    if (!(scale == 1.0 || scale == 2.0 || scale == 4.0) || w->damageAll || !sameEvenBackground(w, width, height) || !w->frame ||
         w->frame != w->native->pixels || w->frameSerial != w->native->pixelsSerial ||
         w->frameWidth != width || w->frameHeight != height || w->frameScale != scale) { return false; }
     size_t n = before->count - tail, m = after->count - tail;
@@ -875,11 +892,36 @@ static void damageClipChange(BtrcShimWindow *w, const BtrcWaylandPlacement *from
     if (b.right < a.right) { damageRect(w, (BtrcWaylandPixelRect){b.right - 1, b.top - 1, a.right + 1, b.bottom + 1}); }
 }
 
+/* A fill that moved or changed size paints its one colour, as before, over
+ * the inside both frames share away from their edges, corners and border:
+ * damage the rest of what it painted, before and after. */
+static bool damageFillChange(BtrcShimWindow *w, const BtrcWaylandPlacement *from, const BtrcWaylandPlacement *to,
+                             double scale, int width, int height) {
+    const BtrcShimControl *c = to->control;
+    if (!c || c->type != FILL) { return false; }
+    BtrcWaylandPixelRect a = paintedPixels(from, scale, width, height), b = paintedPixels(to, scale, width, height);
+    if (a.left == a.right || b.left == b.right) { return false; }
+    int edge = (int)ceil((c->radius + c->borderWidth) * scale) + 2;
+    BtrcWaylandPixelRect inside = meet(a, b);
+    inside = (BtrcWaylandPixelRect){inside.left + edge, inside.top + edge, inside.right - edge, inside.bottom - edge};
+    if (inside.left >= inside.right || inside.top >= inside.bottom ||
+        !fillsArea(from, inside.left, inside.top, inside.right, inside.bottom, scale, false) ||
+        !fillsArea(to, inside.left, inside.top, inside.right, inside.bottom, scale, false)) { return false; }
+    BtrcWaylandPixelRect all = {(a.left < b.left ? a.left : b.left) - 1, (a.top < b.top ? a.top : b.top) - 1,
+                                (a.right > b.right ? a.right : b.right) + 1, (a.bottom > b.bottom ? a.bottom : b.bottom) + 1};
+    damageRect(w, (BtrcWaylandPixelRect){all.left, all.top, all.right, inside.top});
+    damageRect(w, (BtrcWaylandPixelRect){all.left, inside.bottom, all.right, all.bottom});
+    damageRect(w, (BtrcWaylandPixelRect){all.left, inside.top, inside.left, inside.bottom});
+    damageRect(w, (BtrcWaylandPixelRect){inside.right, inside.top, all.right, inside.bottom});
+    return true;
+}
+
 /* A pixel outside every placement that differs between the two passes is
  * covered by the same placements in the same order, so it paints the same.
  * The passes share their unchanged start and end; what lies between them is
- * damaged, as it was and as it is, unless it scrolled, or is the same
- * control at the same frame in the same order with only its clip changed.
+ * damaged, as it was and as it is, unless it scrolled, is the same control
+ * at the same frame in the same order with only its clip changed, or is a
+ * fill in the same order that moved or changed size.
  * A control's own changes damage it when they happen
  * (btrcWaylandControlChanged). */
 static void damagePlacementChanges(BtrcShimWindow *w, const BtrcWaylandPlacements *before, const BtrcWaylandPlacements *after) {
@@ -904,6 +946,10 @@ static void damagePlacementChanges(BtrcShimWindow *w, const BtrcWaylandPlacement
                 kept = true;
                 damageClipChange(w, b, a, scale, width, height);
                 damageClipChange(w, a, b, scale, width, height);
+            } else if (damageFillChange(w, b, a, scale, width, height)) {
+                paired[k - head] = 1;
+                next = k + 1;
+                kept = true;
             }
             break;
         }
@@ -1867,7 +1913,7 @@ bool btrcWaylandScenePresent(BtrcShimWindow *window) {
      * frame where both sizes overlap: placements that did not change paint
      * the same there, so only the new area and what changed are drawn. */
     int keptWidth = 0, keptHeight = 0;
-    bool kept = window->frame && serial != window->frameSerial && window->frameScale == scale && !window->background &&
+    bool kept = window->frame && serial != window->frameSerial && window->frameScale == scale && sameEvenBackground(window, width, height) &&
                 btrcWaylandWindowCanvasKept(window->native, serial, window->frameSerial, &keptWidth, &keptHeight);
     if (!window->layer || window->frameWidth != width || window->frameHeight != height) {
         unsigned char *layer = malloc(size);
@@ -1891,6 +1937,10 @@ bool btrcWaylandScenePresent(BtrcShimWindow *window) {
         }
     }
     if (dark != window->frameDark || !window->native->pixels) { window->damageAll = true; }
+    /* Composed over another background than the last present's. */
+    enum SceneBackground background = backgroundKind(window, width, height);
+    if ((int)background != window->paintedBackground ||
+        (background == BACKGROUND_COLOR && memcmp(window->backgroundColor, window->paintedColor, 4) != 0)) { window->damageAll = true; }
     damageInteraction(window);
     BtrcWaylandDamage damage = {.count = 0};
     if (window->damageAll) {
@@ -1927,6 +1977,8 @@ bool btrcWaylandScenePresent(BtrcShimWindow *window) {
         window->damage.count = 0;
         window->moved.count = 0;
         window->frameDark = dark;
+        window->paintedBackground = (int)background;
+        memcpy(window->paintedColor, window->backgroundColor, 4);
         window->paintedFocused = window->focused;
         window->paintedHovered = window->hovered;
         window->paintedPressed = window->pressed;
@@ -2000,6 +2052,10 @@ void btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *rgba
         }
         if (first >= 0) {
             memcpy(window->background + (size_t)first * stride, rgba + (size_t)first * stride, (size_t)(last + 1 - first) * stride);
+            bool uniform = true;
+            for (size_t i = 4; i < size && uniform; i += 4) { uniform = memcmp(rgba + i, rgba, 4) == 0; }
+            window->backgroundUniform = uniform;
+            memcpy(window->backgroundColor, rgba, 4);
             double scale = btrcWaylandWindowPixelDensity(window->native);
             if (window->frame && window->frameWidth == width && window->frameHeight == height && window->frameScale == scale) {
                 damagePixels(window, 0, first, width, last + 1);
@@ -2010,13 +2066,21 @@ void btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *rgba
         presentOrDefer(window);
         return;
     }
+    /* One colour at a new size, as a resized window's background is: the
+     * present composes over it wherever the frame is drawn, and repaints
+     * everything if it no longer matches what the frame was composed over. */
+    bool uniform = true;
+    for (size_t i = 4; i < size && uniform; i += 4) { uniform = memcmp(rgba + i, rgba, 4) == 0; }
+    bool sameColor = window->background && window->backgroundUniform && uniform && memcmp(window->backgroundColor, rgba, 4) == 0;
     unsigned char *background = realloc(window->background, size);
     if (!background) { return; }
     window->background = background;
     window->backgroundWidth = width;
     window->backgroundHeight = height;
+    window->backgroundUniform = uniform;
+    memcpy(window->backgroundColor, rgba, 4);
     memcpy(background, rgba, size);
-    btrcWaylandSceneDamageAll(window);
+    if (sameColor) { window->sceneDirty = true; } else { btrcWaylandSceneDamageAll(window); }
     presentOrDefer(window);
 }
 
