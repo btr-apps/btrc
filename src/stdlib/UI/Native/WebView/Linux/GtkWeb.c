@@ -338,6 +338,15 @@ static void btrcGtkWebHostPlace(void* state, int x, int y, int width, int height
 	if (web->loaded) { btrcGtkWebRequestSnapshot(web); }
 }
 
+/* The UI thread replaces these bytes only in btrcGtkWebOnSnapshot. */
+static const unsigned char* btrcGtkWebBorrow(void* state, int* width, int* height) {
+	BtrcGtkWeb* web = state;
+	if (web == NULL || web->destroyed || web->pixels == NULL) { return NULL; }
+	*width = web->pixelWidth;
+	*height = web->pixelHeight;
+	return web->pixels;
+}
+
 static bool btrcGtkWebHostPaint(void* state, unsigned char* rgba, size_t stride, int width, int height) {
 	BtrcGtkWeb* web = state;
 	if (web == NULL || web->destroyed || web->pixels == NULL || web->pixelWidth <= 0 || web->pixelHeight <= 0 ||
@@ -523,6 +532,8 @@ static const BtrcExternalControlMethods btrcGtkWebMethods = {
 static BtrcShimControl* btrcEmbeddedWebCreate(unsigned int id) {
 	if (!btrcGtkWebInitialized) {
 		if (!gtk_init_check()) { return NULL; }
+		static const BtrcEmbeddedWebSnapshots snapshots = {&btrcGtkWebMethods, btrcGtkWebBorrow};
+		btrcEmbeddedWebRegisterSnapshots(&snapshots);
 		btrcExternalControlRegisterPoller(btrcGtkWebPoll, NULL);
 		btrcGtkWebInitialized = true;
 	}

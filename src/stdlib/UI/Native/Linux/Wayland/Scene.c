@@ -32,6 +32,12 @@ static inline double smaller(double a, double b) { return a < b ? a : b; }
 enum ControlType { FILL, PICTURE, LEVEL, SPINNER, SCROLLBAR, BUTTON, SLIDER, LABEL, TEXT_FIELD, SELECT_MENU, EXTERNAL, DRAWN, MATERIAL };
 enum { LEVEL_HEIGHT = 11, SPINNER_SIZE = 16, FRAME_MS = 70, FRAME_INTERVAL_MS = 8 };
 static bool darkTheme = true;
+static const BtrcEmbeddedWebSnapshots *webSnapshots;
+
+void btrcEmbeddedWebRegisterSnapshots(const BtrcEmbeddedWebSnapshots *snapshots) {
+    if (!webSnapshots && snapshots && snapshots->methods && snapshots->borrow) { webSnapshots = snapshots; }
+}
+
 static unsigned long long accessibilityRevision = 1;
 void btrcWaylandAccessibilityChanged(void) { ++accessibilityRevision; }
 unsigned long long btrcWaylandAccessibilityRevision(void) { return accessibilityRevision; }
@@ -1738,59 +1744,45 @@ static void draw(BtrcShimWindow *window, const BtrcWaylandPlacement *placement, 
     if (frame.width <= 0 || frame.height <= 0 || p->clip.width <= 0 || p->clip.height <= 0) { return; }
     if (!(smaller(frame.x + frame.width, p->clip.x + p->clip.width) > larger(frame.x, p->clip.x) &&
           smaller(frame.y + frame.height, p->clip.y + p->clip.height) > larger(frame.y, p->clip.y))) { return; }
-    if (c && c->type == EXTERNAL) {
-        if (c->externalMethods && c->externalMethods->paint) {
-            int bw = (int)floor(frame.width * scale + 0.5);
-            int bh = (int)floor(frame.height * scale + 0.5);
-            size_t bytes;
-            if (pixelSize(bw, bh, &bytes)) {
-                unsigned char *buf = calloc(1, bytes);
-                if (buf) {
-                    if (c->externalMethods->paint(c->externalState, buf, (size_t)bw * 4, bw, bh)) {
-                        int left = bound(larger(frame.x, p->clip.x), scale, width);
-                        int top = bound(larger(frame.y, p->clip.y), scale, height);
-                        int right = bound(smaller(frame.x + frame.width, p->clip.x + p->clip.width), scale, width);
-                        int bottom = bound(smaller(frame.y + frame.height, p->clip.y + p->clip.height), scale, height);
-                        int originX = (int)floor(frame.x * scale + 0.5);
-                        int originY = (int)floor(frame.y * scale + 0.5);
-                        for (int y = top; y < bottom; y++) {
-                            int sy = y - originY;
-                            if (sy < 0 || sy >= bh) { continue; }
-                            for (int x = left; x < right; x++) {
-                                int sx = x - originX;
-                                if (sx < 0 || sx >= bw) { continue; }
-                                over(pixels + ((size_t)y * width + x) * 4, buf + ((size_t)sy * bw + sx) * 4);
-                            }
-                        }
-                    }
-                    free(buf);
-                }
-            }
-        }
-        return;
-    }
-    if (c && c->type == DRAWN) {
-        /* The owner's pixels cover the frame one to one, from its rounded corner. */
+    if (c && (c->type == DRAWN || c->type == EXTERNAL)) {
         int bw = (int)floor(frame.width * scale + 0.5);
         int bh = (int)floor(frame.height * scale + 0.5);
         size_t bytes;
-        const unsigned char *buf = pixelSize(bw, bh, &bytes) ? c->drawnMethods->pixels(c->drawnState, bw, bh, scale) : NULL;
-        if (!buf) { return; }
+        if (!pixelSize(bw, bh, &bytes)) { return; }
+        int sw = bw, sh = bh;
+        const unsigned char *buf = NULL;
+        unsigned char *owned = NULL;
+        if (c->type == DRAWN) {
+            buf = c->drawnMethods->pixels(c->drawnState, bw, bh, scale);
+        } else if (webSnapshots && webSnapshots->methods == c->externalMethods) {
+            buf = webSnapshots->borrow(c->externalState, &sw, &sh);
+            if (!buf || !pixelSize(sw, sh, &bytes)) { return; }
+        } else if (c->externalMethods && c->externalMethods->paint) {
+            owned = calloc(1, bytes);
+            if (owned && c->externalMethods->paint(c->externalState, owned, (size_t)bw * 4, bw, bh)) { buf = owned; }
+        }
+        if (!buf) { free(owned); return; }
         int left = bound(larger(frame.x, p->clip.x), scale, width);
         int top = bound(larger(frame.y, p->clip.y), scale, height);
         int right = bound(smaller(frame.x + frame.width, p->clip.x + p->clip.width), scale, width);
         int bottom = bound(smaller(frame.y + frame.height, p->clip.y + p->clip.height), scale, height);
         int originX = (int)floor(frame.x * scale + 0.5);
         int originY = (int)floor(frame.y * scale + 0.5);
+        /* During resize the last snapshot may still have the old size.
+         * Match the engine's nearest-neighbor paint, only inside the clip. */
         for (int y = top; y < bottom; y++) {
             int sy = y - originY;
             if (sy < 0 || sy >= bh) { continue; }
+            if (sh != bh) { sy = (int)((long long)sy * sh / bh); }
+            const unsigned char *row = buf + (size_t)sy * sw * 4;
             for (int x = left; x < right; x++) {
                 int sx = x - originX;
                 if (sx < 0 || sx >= bw) { continue; }
-                over(pixels + ((size_t)y * width + x) * 4, buf + ((size_t)sy * bw + sx) * 4);
+                if (sw != bw) { sx = (int)((long long)sx * sw / bw); }
+                over(pixels + ((size_t)y * width + x) * 4, row + (size_t)sx * 4);
             }
         }
+        free(owned);
         return;
     }
     if (c && (c->button || c->field || c->label || c->select || c->type == SLIDER)) {
