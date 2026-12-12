@@ -1,6 +1,8 @@
 import Library.Media.Audio.AudioDevice;
 import Library.Media.Audio.RealtimeAudio;
 
+import ../Changes/AudioChanges.btrc;
+
 class WebAudioBackend implements IAudioSessionBackend {
 	private bool _started = false;
 	private bool _suspended = false;
@@ -59,7 +61,7 @@ class WebAudioPlatform implements IAudioDevicePlatform {
 }
 
 class AudioProvider {
-	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(WebAudioPlatform()); }
+	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(WebAudioPlatform(), SystemAudioDeviceFeed()); }
 
 	class string backendName() { return "WebAudio"; }
 }

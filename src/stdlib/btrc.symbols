@@ -1,4 +1,4 @@
-btrc-symbols 1 c75cd1e5-6048815-407
+btrc-symbols 1 111adb14-6050215-407
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -1280,6 +1280,7 @@ IApplicationHostAttachment	UI/Native/IApplication.btrc
 IApplicationPublicationHandler	UI/Native/IApplication.btrc
 IApplicationPublisher	UI/Native/IApplication.btrc
 IApplicationWork	UI/Native/IApplication.btrc
+IAudioDeviceChangeFeed	Media/Audio/AudioDevice.btrc
 IAudioDeviceChanges	Media/Audio/AudioDevice.btrc
 IAudioDeviceListener	Media/Audio/AudioDeviceWatcher.btrc
 IAudioDevicePlatform	Media/Audio/AudioDevice.btrc

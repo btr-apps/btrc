@@ -5,6 +5,8 @@ import Library.Media.Audio.AudioDevice;
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Realtime.OwnedBuffer;
 
+import ../Changes/AudioChanges.btrc;
+
 class NativeAudioReceiver implements INativeAudioRender {
 	private float* _inputData;
 	private float* _outputData;
@@ -194,7 +196,7 @@ class NativeAudioPlatform implements IAudioDevicePlatform {
 }
 
 class AudioProvider {
-	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(NativeAudioPlatform()); }
+	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(NativeAudioPlatform(), SystemAudioDeviceFeed()); }
 
 	class string backendName() {
 #if defined(_WIN32)

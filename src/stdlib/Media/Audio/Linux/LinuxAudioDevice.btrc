@@ -19,6 +19,7 @@ import Library.System.Concurrency.NativeWorker;
 import Library.System.FileSystem.IO;
 
 import ./ConfiguredRoutes.btrc;
+import ./DeviceChanges.btrc;
 import ./KernelRate.btrc;
 import ./PulseStream.btrc;
 
@@ -843,5 +844,5 @@ class AlsaPlatform implements IAudioDevicePlatform {
 }
 
 class LinuxAudioDevice {
-	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(AlsaPlatform()); }
+	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(AlsaPlatform(), AlsaDeviceFeed()); }
 }

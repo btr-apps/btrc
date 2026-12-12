@@ -1,0 +1,82 @@
+// The platform's own provider under an AudioDeviceWatcher, on real hardware:
+// the first snapshot matches the provider's inventory and generation, the
+// platform's change reports are wired, poll() and latest() return at once,
+// and the watcher closes promptly. Prints the devices it saw.
+import Library.Core.Time.Timer;
+import Library.Media.Audio;
+import Library.Media.Audio.AudioDevice;
+import Library.Media.Audio.AudioDeviceWatcher;
+
+class Quiet implements IAudioDeviceListener {
+	public int ready = 0;
+	public int other = 0;
+	public void onAudioInventoryReady(AudioDeviceInventory inventory) { self.ready++; }
+
+	public void onAudioDeviceAdded(AudioDeviceDescriptor device) { self.other++; }
+
+	public void onAudioDeviceRemoved(AudioDeviceDescriptor device) { self.other++; }
+
+	public void onAudioDefaultDeviceChanged(AudioDeviceDescriptor? input, AudioDeviceDescriptor? output) { self.other++; }
+}
+
+int main() {
+	var opened = Audio.createDevice();
+	if (!opened.succeeded()) {
+		print("SKIP: no audio provider: " + opened.message());
+		return 0;
+	}
+	IAudioDeviceProvider provider = opened.provider();
+	long long started = MonotonicClock.nanoseconds();
+	var watched = AudioDevices.watch(provider);
+	long long openNanoseconds = MonotonicClock.nanoseconds() - started;
+	if (!watched.succeeded()) {
+		print("FAIL: watch: " + watched.message());
+		return 1;
+	}
+	AudioDeviceWatcher watcher = watched.watcher();
+	var quiet = Quiet();
+	long long worst = 0LL;
+	long long firstAt = 0LL;
+	long long deadline = MonotonicClock.deadlineAfter(5000LL);
+	while (MonotonicClock.before(deadline) && (quiet.ready == 0 || !watcher.reportsChanges())) {
+		long long before = MonotonicClock.nanoseconds();
+		watcher.poll(quiet);
+		AudioDeviceInventory current = watcher.latest();
+		long long spent = MonotonicClock.nanoseconds() - before;
+		if (spent > worst) { worst = spent; }
+		if (firstAt == 0LL && current.generation() != 0ULL) { firstAt = MonotonicClock.nanoseconds() - started; }
+		Timer.sleepMillis(1);
+	}
+	AudioDeviceInventory seen = watcher.latest();
+	if (quiet.ready == 0 || seen.generation() == 0ULL) {
+		print(f"FAIL: no snapshot within 5 s ({watcher.failures()} failed listings)");
+		return 1;
+	}
+	var direct = provider.inventory();
+	if (!direct.succeeded() || direct.inventory().generation() != seen.generation() || direct.inventory().length != seen.length) {
+		print("FAIL: the watcher's snapshot differs from the provider's");
+		return 1;
+	}
+	for (int index = 0; index < seen.length; index++) {
+		AudioDeviceDescriptor device = seen.at(index);
+		string roles = (device.isDefaultInput() ? " default-in" : "") + (device.isDefaultOutput() ? " default-out" : "");
+		print(f"device {device.id()} \"{device.name()}\" in={device.inputChannels()} out={device.outputChannels()}{roles}");
+	}
+	print(f"watch() returned in {openNanoseconds / 1000LL} us; first snapshot after {firstAt / 1000000LL} ms; worst poll+latest {worst / 1000LL} us; reports={watcher.reportsChanges()}");
+	if (!watcher.reportsChanges()) {
+		print("FAIL: the platform's change reports are not wired");
+		return 1;
+	}
+	if (worst > 5000000LL) {
+		print("FAIL: poll and latest took longer than 5 ms");
+		return 1;
+	}
+	long long closing = MonotonicClock.nanoseconds();
+	if (watcher.close() != AUDIO_DEVICE_OK || provider.close() != AUDIO_DEVICE_OK) {
+		print("FAIL: close");
+		return 1;
+	}
+	print(f"close took {(MonotonicClock.nanoseconds() - closing) / 1000000LL} ms");
+	print("PASS: live audio device watcher");
+	return 0;
+}

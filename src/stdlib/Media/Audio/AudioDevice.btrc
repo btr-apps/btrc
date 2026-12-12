@@ -1348,6 +1348,26 @@ interface IAudioDeviceChanges {
 	void unwatchChanges();
 }
 
+/// Where a provider gets the change reports for each watcher.
+///
+/// Every watcher waits on its own `IAudioDeviceChanges`, because each one
+/// remembers which reports it has seen; `subscribe` makes one.
+///
+/// @example
+///     import Library.Media.Audio.AudioDevice;
+///
+///     class NoReports implements IAudioDeviceChangeFeed {
+///     	public IAudioDeviceChanges subscribe() { return UnreportedAudioDeviceChanges(); }
+///     }
+///
+///     if (NoReports().subscribe().watchChanges()) { return 1; }
+interface IAudioDeviceChangeFeed {
+	/// Makes the reports for one watcher.
+	///
+	/// @returns reports that only that watcher's thread uses
+	IAudioDeviceChanges subscribe();
+}
+
 /// The changes of a platform that reports none: the watcher lists again on a
 /// timer.
 ///
@@ -1939,12 +1959,12 @@ interface IAudioDevicePlatform {
 class PlatformAudioDeviceProvider implements IAudioDeviceProvider {
 	private Atomic<bool> _open;
 	private IAudioDevicePlatform _platform;
-	private IAudioDeviceChanges _changes;
+	private IAudioDeviceChangeFeed? _changes;
 	private MutexLock _platformLock = MutexLock();
 	private AudioSessionLease _lease = AudioSessionLease();
 	private IAudioSessionBackend? _pending = null;
 
-	private PlatformAudioDeviceProvider(IAudioDevicePlatform platform, IAudioDeviceChanges changes) {
+	private PlatformAudioDeviceProvider(IAudioDevicePlatform platform, IAudioDeviceChangeFeed? changes) {
 		self._open.init(true);
 		self._platform = platform;
 		self._changes = changes;
@@ -1953,13 +1973,13 @@ class PlatformAudioDeviceProvider implements IAudioDeviceProvider {
 	/* Opens a provider whose first inventory succeeds. */
 	/// Opens a provider over `platform` and reads its first inventory.
 	///
-	/// @param changes the system's change reports a watcher waits on; null when
-	/// the platform has none, so a watcher lists again on a timer
+	/// @param changes where each watcher gets the system's change reports; null
+	/// when the platform has none, so a watcher lists again on a timer
 	/// @returns the provider; `AUDIO_DEVICE_INVALID_ARGUMENT` for a null platform;
 	/// or the first inventory's failure
-	class AudioDeviceProviderOpenResult open(IAudioDevicePlatform platform, IAudioDeviceChanges? changes = null) {
+	class AudioDeviceProviderOpenResult open(IAudioDevicePlatform platform, IAudioDeviceChangeFeed? changes = null) {
 		if (platform == null) { return AudioDeviceProviderOpenResult.Failed(AUDIO_DEVICE_INVALID_ARGUMENT, audioDeviceStatusMessage(AUDIO_DEVICE_INVALID_ARGUMENT)); }
-		var provider = PlatformAudioDeviceProvider(platform, changes == null ? UnreportedAudioDeviceChanges() : changes);
+		var provider = PlatformAudioDeviceProvider(platform, changes);
 		var inventoryResult = provider.inventory();
 		if (!inventoryResult.succeeded()) { return AudioDeviceProviderOpenResult.Failed(inventoryResult.status(), inventoryResult.message()); }
 		return AudioDeviceProviderOpenResult.Opened(provider);
@@ -1988,11 +2008,14 @@ class PlatformAudioDeviceProvider implements IAudioDeviceProvider {
 	}
 
 	/// The source a watcher lists through: this provider's `inventory`, and
-	/// the change reports given to `open`.
+	/// reports subscribed from the feed given to `open`.
 	///
 	/// @returns a source that keeps the provider alive; once the provider is
 	/// closed its listings fail with `AUDIO_DEVICE_WRONG_STATE`
-	public IAudioDeviceWatchSource watchSource() { return AudioDeviceWatchSource.unsynchronized(self, self._changes); }
+	public IAudioDeviceWatchSource watchSource() {
+		IAudioDeviceChangeFeed? feed = self._changes;
+		return AudioDeviceWatchSource.unsynchronized(self, feed == null ? null : feed.subscribe());
+	}
 
 	/// Opens a session for a request, ready to start.
 	///
