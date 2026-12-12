@@ -14,6 +14,14 @@ static const BtrcShimSurfaceFamily surface = {.size = sizeof(BtrcShimSurfaceFami
 static const BtrcShimCanvasFamily canvas = {.size = sizeof(BtrcShimCanvasFamily), BTRC_SHIM_CANVAS(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimSharedFrameFamily sharedFrame = {.size = sizeof(BtrcShimSharedFrameFamily), BTRC_SHIM_SHARED_FRAME(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimAccessibilityFamily accessibility = {.size = sizeof(BtrcShimAccessibilityFamily), BTRC_SHIM_ACCESSIBILITY(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimHostFamily host = {.size = sizeof(BtrcShimHostFamily), BTRC_SHIM_HOST(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimToolbarFamily toolbar = {.size = sizeof(BtrcShimToolbarFamily), BTRC_SHIM_TOOLBAR(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimSplitFamily split = {.size = sizeof(BtrcShimSplitFamily), BTRC_SHIM_SPLIT(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimTableFamily table = {.size = sizeof(BtrcShimTableFamily), BTRC_SHIM_TABLE(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimPopoverFamily popover = {.size = sizeof(BtrcShimPopoverFamily), BTRC_SHIM_POPOVER(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimDialogFamily dialog = {.size = sizeof(BtrcShimDialogFamily), BTRC_SHIM_DIALOG(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimTabsFamily tabs = {.size = sizeof(BtrcShimTabsFamily), BTRC_SHIM_TABS(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimBackdropFamily backdrop = {.size = sizeof(BtrcShimBackdropFamily), BTRC_SHIM_BACKDROP(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimAccessibilityHooksFamily accessibilityHooks = {.size = sizeof(BtrcShimAccessibilityHooksFamily), BTRC_SHIM_ACCESSIBILITY_HOOKS(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 
 /* Win32 is part of every Windows installation. */
@@ -35,5 +43,13 @@ const BtrcShimToolkit btrcShimBuiltinToolkit = {
 	.material = NULL,
 	.sharedFrame = &sharedFrame,
 	.accessibility = &accessibility,
+	.host = &host,
+	.toolbar = &toolbar,
+	.split = &split,
+	.table = &table,
+	.popover = &popover,
+	.dialog = &dialog,
+	.tabs = &tabs,
+	.backdrop = &backdrop,
 	.accessibilityHooks = &accessibilityHooks,
 };

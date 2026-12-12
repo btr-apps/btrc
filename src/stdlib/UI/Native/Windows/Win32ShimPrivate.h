@@ -27,6 +27,23 @@ typedef struct BtrcWinHole {
 	int after;
 } BtrcWinHole;
 
+/* Where BTRC places controls: a window's content, or a host
+ * (Win32Views.c). The placement in progress and the one before it. */
+typedef struct BtrcWinPlacement {
+	struct BtrcShimControl* placed;
+	int placedCount;
+	BtrcWinHole* holes;
+	int holeCount;
+	int holeCapacity;
+	/* The window the controls are children of, and the child they stack
+	 * above (NULL: they are its lowest children). */
+	HWND parent;
+	HWND bottom;
+	/* The window whose events and DPI the controls take: the host's window,
+	 * or NULL while the host is in none. */
+	struct BtrcShimWindow* window;
+} BtrcWinPlacement;
+
 struct BtrcShimWindow {
 	BtrcShimWindow* next;
 	unsigned int id;
@@ -70,12 +87,10 @@ struct BtrcShimWindow {
 	HWND tracked;
 	double pointerX;
 	double pointerY;
-	/* The placement in progress, and the one before it. */
-	struct BtrcShimControl* placed;
-	int placedCount;
-	BtrcWinHole* holes;
-	int holeCount;
-	int holeCapacity;
+	BtrcWinPlacement placement;
+	/* The window's toolbar and split view (Win32Views.c), or NULL. */
+	struct BtrcShimControl* toolbar;
+	struct BtrcShimControl* split;
 	/* Demand-driven DWM vblank display-link worker state. */
 	bool displayFrameActive;
 	HANDLE displayThread;
@@ -130,10 +145,39 @@ void btrcWinPaintCircle(double centerX, double centerY, double radius, COLORREF 
 void btrcWinPaintPicture(const unsigned char* rgba, int width, int height, const RECT* into);
 void btrcWinPaintEnd(void);
 
+/* Placing controls in a window or a host (Win32Controls.c): the window
+ * calls of Shim.h for either. Adopt gives the controls placed, and the
+ * hosts among them, the window they are now in. */
+void btrcWinPlacementBegin(BtrcWinPlacement* placement);
+void btrcWinPlacementPlace(BtrcWinPlacement* placement, struct BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcWinPlacementHole(BtrcWinPlacement* placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcWinPlacementEnd(BtrcWinPlacement* placement);
+void btrcWinPlacementAdopt(BtrcWinPlacement* placement, struct BtrcShimWindow* window);
+/* A control that holds placements of its own (a host, or a view of hosts):
+ * how it hands its window on to them, and the region of its descendants'
+ * holes in its client area, which a host and every view above it leave
+ * out of their window regions so the drawn content shows there. */
+void btrcWinControlSetAdopt(struct BtrcShimControl* control, void (*adopt)(struct BtrcShimControl* control, struct BtrcShimWindow* window));
+void btrcWinControlAdopt(struct BtrcShimControl* control, struct BtrcShimWindow* window);
+struct BtrcShimWindow* btrcWinControlWindow(struct BtrcShimControl* control);
+unsigned int btrcWinControlId(struct BtrcShimControl* control);
+void btrcWinReshapeAbove(HWND handle);
+
 /* The controls of a window after its DPI changed (Win32Controls.c). */
 void btrcWinControlsRescaled(BtrcShimWindow* window);
 /* The controls of every window after the appearance changed. */
 void btrcWinControlsRestyled(void);
+
+/* The composite views (Win32Views.c): a window's toolbar and split view
+ * follow its size, and leave it before it is destroyed. */
+void btrcWinViewsResized(BtrcShimWindow* window);
+void btrcWinViewsWindowGone(BtrcShimWindow* window);
+bool btrcWinRegisterViews(void);
+/* Escape, Tab and Return in a popover or a dialog, before the message is
+ * dispatched; true when the view took it. */
+bool btrcWinViewsKey(MSG* message);
+/* Where controls in no window or host wait (Win32Controls.c). */
+HWND btrcWinNurseryWindow(void);
 
 /* What the driver surface of the window's drawn content is made on (Win32Surface.c). */
 void* btrcWinContentWindow(BtrcShimWindow* window);

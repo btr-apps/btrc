@@ -1,8 +1,8 @@
 /* The Win32 shim's controls; ../Shim/ShimControls.h is the contract.
  *
- * A control is a child window of the window it is placed in, above the
- * content window. Until it is placed, and after it leaves, it lives in a
- * hidden window of the shim's own. Its frame is its window's; the rectangle
+ * A control is a child window of the window or host it is placed in, in a
+ * window above the content window. Until it is placed, and after it leaves,
+ * it lives in a hidden window of the shim's own. Its frame is its window's; the rectangle
  * its ancestors clip it to, and the holes placed after it, are its window
  * region. Every control's messages pass through one procedure that queues
  * what the mouse and keyboard did for the window, and what a person did to
@@ -47,8 +47,12 @@ struct BtrcShimControl {
 	bool fontBold;
 	UINT fontDpi;
 	bool silent;
-	/* Placement: the frame and clip in device pixels, the place in the
-	 * order, and what the window region was last made from. */
+	/* Placement: where it is placed, the frame and clip in device pixels,
+	 * the place in the order, and what the window region was last made
+	 * from. A control holding placements of its own hands its window on
+	 * through adopt. */
+	BtrcWinPlacement* in;
+	void (*adopt)(BtrcShimControl* control, BtrcShimWindow* window);
 	BtrcShimControl* nextPlaced;
 	bool placed;
 	int order;
@@ -345,6 +349,8 @@ bool btrcWinRegisterControls(void) {
 	return btrcWinNursery != NULL;
 }
 
+HWND btrcWinNurseryWindow(void) { return btrcWinNursery; }
+
 static void btrcWinSelectRestore(BtrcShimControl* select) { SendMessageW(select->handle, CB_SETCURSEL, (WPARAM)select->selected, 0); }
 
 bool btrcWinControlMessage(BtrcShimWindow* window, HWND handle, UINT message, WPARAM wide, LPARAM value, LRESULT* result) {
@@ -591,7 +597,8 @@ static LRESULT CALLBACK btrcWinControlProcedure(HWND handle, UINT message, WPARA
 		RemoveWindowSubclass(handle, btrcWinControlProcedure, 1u);
 		return DefSubclassProc(handle, message, wide, value);
 	}
-	if (control->window != NULL) { btrcWinObserve(control->window, handle, message, wide, value); }
+	/* A control in a popover or a dialog is not over the window's content. */
+	if (control->window != NULL && IsChild(control->window->handle, handle)) { btrcWinObserve(control->window, handle, message, wide, value); }
 	switch (message) {
 	case WM_SETFOCUS: btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_FOCUS_GAINED, 0, 0.0, NULL); break;
 	case WM_KILLFOCUS:
@@ -702,9 +709,9 @@ void btrcWinControlPushEvent(BtrcShimControl* control, unsigned int type, int da
 
 void btrcShimControlDestroy(BtrcShimControl* control) {
 	if (control == NULL) { return; }
-	if (control->window != NULL) {
-		for (BtrcShimControl** link = &control->window->placed; *link != NULL; link = &(*link)->nextPlaced) {
-			if (*link == control) { *link = control->nextPlaced; control->window->placedCount--; break; }
+	if (control->in != NULL) {
+		for (BtrcShimControl** link = &control->in->placed; *link != NULL; link = &(*link)->nextPlaced) {
+			if (*link == control) { *link = control->nextPlaced; control->in->placedCount--; break; }
 		}
 	}
 	if (control->release != NULL) { control->release(control->extension); }
@@ -795,15 +802,21 @@ void btrcShimControlSetAccessibilityLabel(BtrcShimControl* control, const char* 
 	btrcWinAnnounce(control);
 }
 
-/* Each control placed in the window, in the font of the window's new DPI. */
-void btrcWinControlsRescaled(BtrcShimWindow* window) {
-	for (BtrcShimControl* control = window->placed; control != NULL; control = control->nextPlaced) {
+static BOOL CALLBACK btrcWinRescale(HWND handle, LPARAM unused) {
+	(void)unused;
+	BtrcShimControl* control = btrcWinControlOf(handle);
+	if (control != NULL && control->handle == handle) {
 		btrcWinControlRefont(control);
 		control->shownOnce = control->shownOnce && control->kind != BTRC_WIN_FILL;
 		control->shape = 0ul;
 		InvalidateRect(control->handle, NULL, TRUE);
 	}
+	return TRUE;
 }
+
+/* Each control in the window, in hosts too, in the font of the window's
+ * new DPI. */
+void btrcWinControlsRescaled(BtrcShimWindow* window) { EnumChildWindows(window->handle, btrcWinRescale, 0); }
 
 static BOOL CALLBACK btrcWinRestyle(HWND handle, LPARAM unused) {
 	(void)unused;
@@ -894,93 +907,194 @@ int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int width) {
 	return (int)btrcWinNatural(control, control->kind == BTRC_WIN_LABEL && width > 0 ? (int)((double)width * btrcWinControlScale(control)) : 0).cy;
 }
 
-void btrcShimWindowBeginPlacement(BtrcShimWindow* window) {
-	for (BtrcShimControl* control = window->placed; control != NULL; control = control->nextPlaced) { control->placed = false; }
-	window->placedCount = 0;
-	window->holeCount = 0;
+void btrcWinControlSetAdopt(BtrcShimControl* control, void (*adopt)(BtrcShimControl* control, BtrcShimWindow* window)) { control->adopt = adopt; }
+
+void btrcWinControlAdopt(BtrcShimControl* control, BtrcShimWindow* window) {
+	control->window = window;
+	if (control->adopt != NULL) { control->adopt(control, window); }
 }
 
-static RECT btrcWinPixels(BtrcShimWindow* window, double x, double y, double width, double height) {
-	double scale = btrcWinScale(window->handle);
+BtrcShimWindow* btrcWinControlWindow(BtrcShimControl* control) { return control->window; }
+
+unsigned int btrcWinControlId(BtrcShimControl* control) { return control->id; }
+
+void btrcWinPlacementAdopt(BtrcWinPlacement* placement, BtrcShimWindow* window) {
+	placement->window = window;
+	for (BtrcShimControl* control = placement->placed; control != NULL; control = control->nextPlaced) { btrcWinControlAdopt(control, window); }
+}
+
+void btrcWinPlacementBegin(BtrcWinPlacement* placement) {
+	for (BtrcShimControl* control = placement->placed; control != NULL; control = control->nextPlaced) { control->placed = false; }
+	placement->placedCount = 0;
+	placement->holeCount = 0;
+}
+
+static RECT btrcWinPixels(HWND parent, double x, double y, double width, double height) {
+	double scale = btrcWinScale(parent);
 	RECT area = {(LONG)(x * scale + 0.5), (LONG)(y * scale + 0.5), (LONG)((x + width) * scale + 0.5), (LONG)((y + height) * scale + 0.5)};
 	return area;
 }
 
-void btrcShimWindowPlace(BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	if (control->window != window) {
-		/* It arrives from the nursery, or from another window. */
-		if (control->window != NULL) {
-			for (BtrcShimControl** link = &control->window->placed; *link != NULL; link = &(*link)->nextPlaced) {
+void btrcWinPlacementPlace(BtrcWinPlacement* placement, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	if (control->in != placement) {
+		/* It arrives from the nursery, or from another window or host. */
+		if (control->in != NULL) {
+			for (BtrcShimControl** link = &control->in->placed; *link != NULL; link = &(*link)->nextPlaced) {
 				if (*link == control) { *link = control->nextPlaced; break; }
 			}
 		}
-		control->window = window;
-		control->nextPlaced = window->placed;
-		window->placed = control;
+		control->in = placement;
+		control->nextPlaced = placement->placed;
+		placement->placed = control;
 		control->shownOnce = false;
-		SetParent(control->handle, window->handle);
+		SetParent(control->handle, placement->parent);
+		btrcWinControlAdopt(control, placement->window);
 		btrcWinControlRefont(control);
 	}
 	control->placed = true;
-	control->order = window->placedCount++;
-	control->frame = btrcWinPixels(window, x, y, width, height);
-	control->clip = btrcWinPixels(window, clipX, clipY, clipWidth, clipHeight);
+	control->order = placement->placedCount++;
+	control->frame = btrcWinPixels(placement->parent, x, y, width, height);
+	control->clip = btrcWinPixels(placement->parent, clipX, clipY, clipWidth, clipHeight);
 }
 
-void btrcShimWindowPlaceHole(BtrcShimWindow* window, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	if (window->holeCount == window->holeCapacity) {
-		int capacity = window->holeCapacity == 0 ? 8 : window->holeCapacity * 2;
-		BtrcWinHole* holes = realloc(window->holes, (size_t)capacity * sizeof *holes);
+void btrcWinPlacementHole(BtrcWinPlacement* placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	if (placement->holeCount == placement->holeCapacity) {
+		int capacity = placement->holeCapacity == 0 ? 8 : placement->holeCapacity * 2;
+		BtrcWinHole* holes = realloc(placement->holes, (size_t)capacity * sizeof *holes);
 		if (holes == NULL) { return; }
-		window->holes = holes;
-		window->holeCapacity = capacity;
+		placement->holes = holes;
+		placement->holeCapacity = capacity;
 	}
-	RECT frame = btrcWinPixels(window, x, y, width, height);
-	RECT clip = btrcWinPixels(window, clipX, clipY, clipWidth, clipHeight);
-	BtrcWinHole* hole = &window->holes[window->holeCount];
+	RECT frame = btrcWinPixels(placement->parent, x, y, width, height);
+	RECT clip = btrcWinPixels(placement->parent, clipX, clipY, clipWidth, clipHeight);
+	BtrcWinHole* hole = &placement->holes[placement->holeCount];
 	if (!IntersectRect(&hole->area, &frame, &clip)) { return; }
-	hole->after = window->placedCount;
-	window->holeCount++;
+	hole->after = placement->placedCount;
+	placement->holeCount++;
+}
+
+void btrcShimWindowBeginPlacement(BtrcShimWindow* window) { btrcWinPlacementBegin(&window->placement); }
+
+void btrcShimWindowPlace(BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) { btrcWinPlacementPlace(&window->placement, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
+
+void btrcShimWindowPlaceHole(BtrcShimWindow* window, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) { btrcWinPlacementHole(&window->placement, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
+
+/* The toolbar stays above the controls BTRC places. */
+void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
+	btrcWinPlacementEnd(&window->placement);
+	if (window->toolbar != NULL && GetWindow(window->handle, GW_CHILD) != window->toolbar->handle) { SetWindowPos(window->toolbar->handle, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+}
+
+/* The holes placed in hosts below `handle`, and in `handle` itself when it
+ * is one, in its client coordinates; NULL when there are none. */
+typedef struct BtrcWinHoleSearch {
+	HWND top;
+	HRGN region;
+} BtrcWinHoleSearch;
+
+static void btrcWinAddHoles(BtrcWinHoleSearch* search, HWND handle) {
+	const BtrcWinPlacement* placement = GetPropW(handle, L"BtrcWinPlacement");
+	if (placement == NULL || placement->holeCount == 0 || !IsWindowVisible(handle)) { return; }
+	for (int index = 0; index < placement->holeCount; index++) {
+		RECT area = placement->holes[index].area;
+		MapWindowPoints(handle, search->top, (POINT*)&area, 2u);
+		HRGN hole = CreateRectRgnIndirect(&area);
+		if (search->region == NULL) { search->region = hole; continue; }
+		CombineRgn(search->region, search->region, hole, RGN_OR);
+		DeleteObject(hole);
+	}
+}
+
+static BOOL CALLBACK btrcWinFindHoles(HWND handle, LPARAM data) {
+	btrcWinAddHoles((BtrcWinHoleSearch*)data, handle);
+	return TRUE;
+}
+
+static HRGN btrcWinHolesBelow(HWND handle) {
+	BtrcWinHoleSearch search = {handle, NULL};
+	btrcWinAddHoles(&search, handle);
+	EnumChildWindows(handle, btrcWinFindHoles, (LPARAM)&search);
+	return search.region;
 }
 
 /* A control's window region: what its ancestors let show of its frame, less
- * the holes placed after it, and for a fill its rounded corners. */
-static void btrcWinShape(BtrcShimWindow* window, BtrcShimControl* control) {
+ * the holes placed after it and those in hosts inside it, and for a fill
+ * its rounded corners. */
+static void btrcWinShape(BtrcWinPlacement* placement, BtrcShimControl* control) {
 	RECT visible;
 	bool shown = IntersectRect(&visible, &control->frame, &control->clip) != 0;
 	unsigned long shape = 2166136261ul;
 	const LONG parts[9] = {visible.left, visible.top, visible.right, visible.bottom, control->frame.left, control->frame.top, control->frame.right, control->frame.bottom, (LONG)(control->radius * 16.0)};
 	for (int index = 0; index < 9; index++) { shape = (shape ^ (unsigned long)parts[index]) * 16777619ul; }
-	for (int index = 0; index < window->holeCount; index++) {
-		const BtrcWinHole* hole = &window->holes[index];
+	for (int index = 0; index < placement->holeCount; index++) {
+		const BtrcWinHole* hole = &placement->holes[index];
 		if (hole->after <= control->order) { continue; }
 		shape = (((((shape ^ (unsigned long)hole->area.left) * 16777619ul) ^ (unsigned long)hole->area.top) * 16777619ul ^ (unsigned long)hole->area.right) * 16777619ul ^ (unsigned long)hole->area.bottom) * 16777619ul;
 	}
-	if (control->shownOnce && shape == control->shape) { return; }
+	/* What hosts inside it hold changes without this placement knowing. */
+	bool holding = control->adopt != NULL;
+	if (control->shownOnce && shape == control->shape && !holding) { return; }
 	control->shape = shape;
 	HRGN region = shown ? CreateRectRgn(visible.left - control->frame.left, visible.top - control->frame.top, visible.right - control->frame.left, visible.bottom - control->frame.top) : CreateRectRgn(0, 0, 0, 0);
 	if (shown && control->kind == BTRC_WIN_FILL && control->radius > 0.0) {
-		int corner = (int)(control->radius * btrcWinScale(window->handle) * 2.0 + 0.5);
+		int corner = (int)(control->radius * btrcWinScale(placement->parent) * 2.0 + 0.5);
 		HRGN rounded = CreateRoundRectRgn(0, 0, control->frame.right - control->frame.left + 1, control->frame.bottom - control->frame.top + 1, corner, corner);
 		CombineRgn(region, region, rounded, RGN_AND);
 		DeleteObject(rounded);
 	}
-	for (int index = 0; shown && index < window->holeCount; index++) {
-		const BtrcWinHole* hole = &window->holes[index];
+	for (int index = 0; shown && index < placement->holeCount; index++) {
+		const BtrcWinHole* hole = &placement->holes[index];
 		if (hole->after <= control->order) { continue; }
 		HRGN cut = CreateRectRgn(hole->area.left - control->frame.left, hole->area.top - control->frame.top, hole->area.right - control->frame.left, hole->area.bottom - control->frame.top);
 		CombineRgn(region, region, cut, RGN_DIFF);
 		DeleteObject(cut);
 	}
+	HRGN inner = shown && holding ? btrcWinHolesBelow(control->handle) : NULL;
+	if (inner != NULL) {
+		CombineRgn(region, region, inner, RGN_DIFF);
+		DeleteObject(inner);
+	}
 	/* The system owns the region from here. */
 	SetWindowRgn(control->handle, region, TRUE);
 }
 
-/* A control the placement left out no longer belongs to this window. The
- * others take their frames, their regions, and their order: the first
- * placed lowest, just above the content. */
-void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
-	BtrcShimControl** link = &window->placed;
+/* After the holes in a host changed: the host and each window above it up
+ * to the top-level one leave out the holes below them. A placed control
+ * keeps the region its placement gives it besides. */
+void btrcWinReshapeAbove(HWND handle) {
+	for (HWND at = handle; at != NULL && (GetWindowLongPtrW(at, GWL_STYLE) & WS_CHILD) != 0; at = GetParent(at)) {
+		BtrcShimControl* control = btrcWinControlOf(at);
+		if (control != NULL && control->handle == at && control->in != NULL && control->placed) {
+			btrcWinShape(control->in, control);
+			continue;
+		}
+		HRGN holes = btrcWinHolesBelow(at);
+		if (holes == NULL) {
+			SetWindowRgn(at, NULL, TRUE);
+			continue;
+		}
+		RECT client;
+		GetClientRect(at, &client);
+		HRGN region = CreateRectRgnIndirect(&client);
+		CombineRgn(region, region, holes, RGN_DIFF);
+		DeleteObject(holes);
+		SetWindowRgn(at, region, TRUE);
+	}
+}
+
+/* The lowest of a placement's windows: the child above its bottom one, or
+ * its parent's lowest child. */
+static HWND btrcWinLowest(const BtrcWinPlacement* placement) {
+	if (placement->bottom != NULL) { return GetWindow(placement->bottom, GW_HWNDPREV); }
+	HWND first = GetWindow(placement->parent, GW_CHILD);
+	return first == NULL ? NULL : GetWindow(first, GW_HWNDLAST);
+}
+
+/* A control the placement left out no longer belongs to its window or
+ * host. The others take their frames, their regions, and their order: the
+ * first placed lowest, just above the content. */
+void btrcWinPlacementEnd(BtrcWinPlacement* placement) {
+	BtrcShimControl** link = &placement->placed;
 	bool reorder = false;
 	int count = 0;
 	while (*link != NULL) {
@@ -988,7 +1102,8 @@ void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
 		if (!control->placed) {
 			*link = control->nextPlaced;
 			control->nextPlaced = NULL;
-			control->window = NULL;
+			control->in = NULL;
+			btrcWinControlAdopt(control, NULL);
 			if (control->dragging) { control->dragging = false; ReleaseCapture(); }
 			ShowWindow(control->handle, SW_HIDE);
 			SetParent(control->handle, btrcWinNursery);
@@ -1002,22 +1117,18 @@ void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
 	/* The list in placement order. */
 	BtrcShimControl** ordered = calloc((size_t)count, sizeof *ordered);
 	if (ordered == NULL) { return; }
-	int previous = -1;
-	int index = 0;
-	for (BtrcShimControl* control = window->placed; control != NULL; control = control->nextPlaced) {
+	for (BtrcShimControl* control = placement->placed; control != NULL; control = control->nextPlaced) {
 		if (control->order >= 0 && control->order < count) { ordered[control->order] = control; }
-		index++;
 	}
 	/* Whether the windows are already stacked in this order, lowest first. */
-	HWND above = window->content;
-	for (index = 0; index < count && !reorder; index++) {
-		HWND next = GetWindow(above, GW_HWNDPREV);
+	HWND above = NULL;
+	for (int index = 0; index < count && !reorder; index++) {
+		HWND next = index == 0 ? btrcWinLowest(placement) : GetWindow(above, GW_HWNDPREV);
 		if (ordered[index] == NULL || next != ordered[index]->handle) { reorder = true; }
 		above = next;
 	}
-	(void)previous;
 	HDWP hdwp = BeginDeferWindowPos(count);
-	for (index = 0; index < count; index++) {
+	for (int index = 0; index < count; index++) {
 		BtrcShimControl* control = ordered[index];
 		if (control == NULL) { continue; }
 		int width = control->frame.right - control->frame.left;
@@ -1032,7 +1143,7 @@ void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
 			edges = button.bottom - button.top - edges;
 			if (edges < 0 || edges > 16) { edges = 6; }
 			if (height > edges) { SendMessageW(control->handle, CB_SETITEMHEIGHT, (WPARAM)-1, height - edges); }
-			given = height + (int)(240.0 * btrcWinScale(window->handle));
+			given = height + (int)(240.0 * btrcWinScale(placement->parent));
 		}
 		UINT flags = SWP_NOACTIVATE | (reorder ? 0u : SWP_NOZORDER);
 		if (!control->shownOnce || !EqualRect(&control->frame, &control->shownFrame)) {
@@ -1051,13 +1162,14 @@ void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
 		}
 	}
 	if (hdwp != NULL) { EndDeferWindowPos(hdwp); }
-	for (index = 0; index < count; index++) {
+	for (int index = 0; index < count; index++) {
 		BtrcShimControl* control = ordered[index];
 		if (control == NULL) { continue; }
-		btrcWinShape(window, control);
+		btrcWinShape(placement, control);
 		if (!control->shownOnce) { control->shownOnce = true; ShowWindow(control->handle, SW_SHOWNA); }
 	}
-	if (window->batchDepth > 0) { window->batchRedrawPending = true; }
+	BtrcShimWindow* window = placement->window;
+	if (window != NULL && window->batchDepth > 0) { window->batchRedrawPending = true; }
 	free(ordered);
 }
 
@@ -1086,11 +1198,11 @@ void btrcShimWindowEndBatchUpdates(BtrcShimWindow* window) {
  * window region shows it. */
 bool btrcShimWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight) {
 	if (pixels == NULL || pixelWidth <= 0 || pixelHeight <= 0) { return false; }
-	int count = window->placedCount;
+	int count = window->placement.placedCount;
 	if (count <= 0) { return true; }
 	BtrcShimControl** ordered = calloc((size_t)count, sizeof *ordered);
 	if (ordered == NULL) { return false; }
-	for (BtrcShimControl* control = window->placed; control != NULL; control = control->nextPlaced) {
+	for (BtrcShimControl* control = window->placement.placed; control != NULL; control = control->nextPlaced) {
 		if (control->placed && control->order >= 0 && control->order < count) { ordered[control->order] = control; }
 	}
 	HDC screen = GetDC(NULL);

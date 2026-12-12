@@ -492,9 +492,10 @@ material views. `btrcShimToolkitHas(family)` tells BTRC which optional
 families the chosen toolkit has. `wayland` fills `canvas`, `material`,
 `accessibility`, `external` and `portal` (its shared frame view is
 `LinuxSharedFrameView`, which needs no family); `win32` fills `canvas`,
-`sharedFrame` and `accessibility`; `winui` fills `canvas` and
-`sharedFrame` (8.6); `gtk` and `qt` fill every optional family but
-`material` and `accessibility` (8.5).
+`sharedFrame`, `accessibility` and the composite families of 8.7;
+`winui` fills the same, its `accessibility` over the program's element
+store (8.6); `gtk` and `qt` fill every optional family but `material` and
+`accessibility` (8.5).
 
 The `accessibility` family carries the public functions of
 `ShimAccessibility.h`: a drawn view's elements handed over per view,
@@ -692,7 +693,8 @@ resource 124) for a program linked without it; the message font in Segoe UI
 Variable's optical sizes where installed (`Win32Look.c`); dark title bars,
 dark field and list colours and the `DarkMode_Explorer` and
 `DarkMode_CFD` visual styles from build 17763; Mica behind the window
-(`DWMWA_SYSTEMBACKDROP_TYPE`) from build 22621; wheel scrolling by the
+(`DWMWA_SYSTEMBACKDROP_TYPE`) from build 22621, or the backdrop the
+program sets; wheel scrolling by the
 system's lines and characters per notch; the common item dialogs for files
 and folders; Direct2D for drawn controls, symbols and pictures
 (`Win32Paint.c`) and for the canvas (`Win32Canvas2D.c`); and names and
@@ -700,11 +702,27 @@ roles for native controls through `IAccPropServices`. UI Automation
 providers for drawn content and input methods through IMM are
 `Win32Accessibility.c`.
 
+The composite views of 8.7 are `Win32Views.c`, mapped as 8.8's Win32
+rows say. A host is a child window with a placement of its own: the code
+that places controls in a window (`Win32Controls.c`) takes a placement,
+which a window and each host have, so a host clips, stacks and cuts holes
+as a window does. A hole placed in a host is left out of the host's window
+region and of every window above it up to the top-level one, so the
+drawn content beneath shows through. A toolbar and a split view are
+children of their window that follow its size, the split just above the
+content window and below the controls placed in the window. A popover
+and a dialog are top-level windows their window owns; while a dialog
+shows, its window is disabled, and Escape, Tab and Return reach it
+through the message pump, since `DialogBox`'s own loop would block
+`btrcShimPoll`. A symbol is drawn from Segoe Fluent Icons (Segoe MDL2
+Assets on Windows 10) by the code point `IconSymbols` gives it.
+
 `winui` is a toolkit module, `Toolkits/WinUI/`, written in C against the
 Windows Runtime ABI with no Windows App SDK headers, libraries or
 packages. Its window system is Win32's, compiled into the module: windows,
-events, menus, dialogs, the GPU surface, the canvas and the shared frame
-are the same code. Each control is a WinUI 3 element (`Button`,
+events, menus, dialogs, the GPU surface, the canvas, the shared frame and
+the composite views are the same code, so a XAML control sits in a Win32
+host as it sits in a window. Each control is a WinUI 3 element (`Button`,
 `TextBlock`, `TextBox`, `ComboBox`, `Slider`, `ProgressRing`,
 `ProgressBar`, `Image`, `Border`, `ScrollBar`) in a XAML island of its own,
 a `DesktopWindowXamlSource` filling the child window Win32 places, clips and
@@ -778,6 +796,18 @@ the panel keeps getting the window. The same change can give `winui` a
 `material` family, since a panel whose swap chain has alpha shows what
 lies beneath it.
 
+Drawn content is accessible under `winui` as under `win32`.
+`Win32Accessibility.c` is compiled into the module and answers UI
+Automation and the input method from the module's window procedure, while
+the element store stays in the program. The module's `connect`
+(`WinUIAccessibility.c`) keeps the host services: its `accessibility`
+family is the services' store with `Win32Accessibility.c`'s platform name
+and text input members, its `accessibilityHooks` are
+`Win32Accessibility.c`'s hooks, and the store helpers that file calls
+(`btrcShimAccessibleViewOf`, `btrcShimAccessibleNode` and the rest) forward
+to the services. A program built without a store leaves the module's
+`accessibility` null.
+
 ### 8.7 Composite view families
 
 The proposal for version 2 families, written on the Windows toolkit track
@@ -828,9 +858,10 @@ own. A module may still build `ShimAccessibility.c` in instead. Linked-in
 sources include `Shim/ShimBuiltinNames.h` first, as before, which now also
 renames the hooks; `Win32Accessibility.c` does.
 
-`win32` and `wayland` set `accessibilityHooks` and leave the composite
-families null for now, which makes those views unavailable there; the
-toolkit agents fill them in for `win32`, `winui`, `qt` and `gtk`. iOS and
+`wayland` sets `accessibilityHooks` and leaves the composite families
+null, which makes those views unavailable there. `win32` and `winui` fill
+them and set `accessibilityHooks` (8.6); the toolkit agents fill them in
+for `qt` and `gtk`. iOS and
 Android link one toolkit without the dispatcher; they gain these functions
 with the BTRC views that call them. `test_shim_toolkit.py` holds the lists
 to `ShimViews.h` and the hooks, and `ToolkitDispatch.c` adds three runs: a
@@ -844,7 +875,10 @@ The families of 8.7 began as a proposal on the Windows toolkit track.
 Where its function lists differ from 8.7 and `Shim/ShimViews.h`, those
 two are the contract: the backdrop is a family of its own, and
 `HOST_RESIZED` carries the view and the pane or tab. What the proposal
-adds is how each toolkit maps each family, kept here.
+adds is how each toolkit maps each family, kept here. The Win32 rows are
+what `win32` and `winui` do today (8.6); the WinUI rows are where `winui`
+goes next, once its controls can move from their own islands into a XAML
+host.
 
 A `symbol` argument is a name from BTRC's symbol set. Each toolkit maps it
 to a glyph of Segoe Fluent Icons on Windows or a freedesktop icon name on
@@ -883,7 +917,7 @@ the `SwapChainPanel` surface of 8.6 exists.
 
 | Toolkit | Toolbar |
 |---|---|
-| Win32 | `TOOLBARCLASSNAME` with `TBSTYLE_FLAT` and `TBSTYLE_LIST`, glyphs drawn into its image list, a `WC_EDIT` with a cue banner for search, in a rebar band for the overflow chevron |
+| Win32 | `TOOLBARCLASSNAME` with `TBSTYLE_FLAT` and `TBSTYLE_LIST`, glyphs drawn into its image list, a `WC_EDIT` with a cue banner for search over a placeholder item; items that do not fit are hidden (`TBSTYLE_EX_HIDECLIPPEDBUTTONS`) |
 | WinUI | `CommandBar` of `AppBarButton`, `AppBarToggleButton` and `AppBarSeparator`, with an `AutoSuggestBox` as its content for search, in an island across the window's top |
 | Qt | `QToolBar` in a `QMainWindow`: `QAction`s, checkable ones for toggles, a `QLineEdit` with a clear button |
 | GTK | `AdwHeaderBar` in an `AdwToolbarView`: icon `GtkButton`s, `GtkToggleButton`s, `GtkMenuButton`, `GtkSearchEntry` |
@@ -929,7 +963,7 @@ the rows:
 
 | Toolkit | Table |
 |---|---|
-| Win32 | `WC_LISTVIEW`, `LVS_REPORT` with `LVS_OWNERDATA`: `LVN_ODCACHEHINT` gives `TABLE_VISIBLE` and `LVN_GETDISPINFO` reads the cells set. An outline is the same list with `LVIF_INDENT` and a drawn expander, since a tree view has neither columns nor a virtual mode |
+| Win32 | `WC_LISTVIEW`, `LVS_REPORT` with `LVS_OWNERDATA`: `LVN_ODCACHEHINT` gives `TABLE_VISIBLE` and `LVN_GETDISPINFO` reads the cells set. An outline is the same list with `LVIF_INDENT` and an expander glyph as the first column's image, since a tree view has neither columns nor a virtual mode. Check boxes are glyphs too, and an editable cell takes an edit field over it on a double click |
 | WinUI | WinUI has no data grid: a header `Grid` over an `ItemsRepeater` in a `ScrollViewer`, whose element factory, written in C, builds the rows it is asked for and reports them as `TABLE_VISIBLE` |
 | Qt | `QTableView`, or `QTreeView` for an outline, over a model whose `data` reads the cells set; the visible range from the viewport |
 | GTK | `GtkColumnView` over a `GListModel` of row numbers (`GtkTreeListModel` for an outline), its factory's `bind` giving the visible rows |
@@ -945,7 +979,7 @@ the rows:
 
 | Toolkit | Popover |
 |---|---|
-| Win32 | An owned `WS_POPUP` window with rounded corners and the transient backdrop (`DWMSBT_TRANSIENTWINDOW`), closed when it loses activation |
+| Win32 | An owned `WS_POPUP` window with rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`) and a drop shadow, closed when it loses activation or on Escape |
 | WinUI | A `Popup` with `ShouldConstrainToRootBounds` false, so it is a window of its own and may leave the anchor's small island, holding a `Flyout`-styled presenter |
 | Qt | A `QWidget` with `Qt::Popup` |
 | GTK | `GtkPopover`, parented to the anchor, with `pointing-to` |
@@ -983,24 +1017,25 @@ the rows:
 | Qt | `QTabWidget` with closable, movable tabs |
 | GTK | `AdwTabView` with an `AdwTabBar` (`close-page`, `page-reordered`) |
 
-**Backdrop**, appended to `material`: a window's system backdrop rather
-than a material view.
+**Backdrop**: a window's system backdrop rather than a material view.
 
-- `materialSetBackdrop(window, kind)`, kind 0 none, 1 base (Mica), 2 alt
+- `windowSetBackdrop(window, kind)`, kind 0 none, 1 base (Mica), 2 alt
   (Mica Alt, for tabbed windows), 3 transient (acrylic); false where the
-  toolkit cannot, with `materialLimitation` saying why.
+  toolkit cannot, with `backdropLimitation` saying why.
 
 | Toolkit | Backdrop |
 |---|---|
-| Win32 | `DWMWA_SYSTEMBACKDROP_TYPE` (`DWMSBT_MAINWINDOW`, `DWMSBT_TABBEDWINDOW`, `DWMSBT_TRANSIENTWINDOW`) from build 22621, which `Win32Look.c` sets to Mica today |
+| Win32 | `DWMWA_SYSTEMBACKDROP_TYPE` (`DWMSBT_MAINWINDOW`, `DWMSBT_TABBEDWINDOW`, `DWMSBT_TRANSIENTWINDOW`) from build 22621; `Win32Look.c` sets Mica until the program chooses, and keeps the choice when the appearance changes |
 | WinUI | The same DWM attribute, since its windows are Win32's, with the islands' backgrounds left transparent |
 | Qt | False: Qt has no backdrop API |
 | GTK | False: GTK has none; the `wayland` toolkit's material views use the compositor's blur |
 
 On Windows a backdrop shows only where nothing opaque covers it. A GPU view
-is a Vulkan swap chain in an opaque child window, so `win32` and `winui`
-show the backdrop around and beneath native controls, and behind drawn
-content only once that content presents with alpha (8.6).
+is a Vulkan swap chain in an opaque child window that fills the client
+area, so under `win32` and `winui` the backdrop shows in the title bar,
+and in the content only once drawn content presents with alpha (8.6).
+`backdropLimitation` is empty after a backdrop was set, and otherwise
+names the build or the refusal.
 
 Accessibility and text input for drawn content, which the proposal left
 to the ui-foundation track, became the host services and

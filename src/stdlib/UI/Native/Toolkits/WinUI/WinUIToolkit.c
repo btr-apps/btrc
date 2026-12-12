@@ -2,7 +2,8 @@
  *
  * Its window system is Win32's, compiled into the module: windows, events,
  * menus, dialogs, clipboard, the GPU surface (for now: surfaceSource),
- * the canvas and the shared frame are the Win32 toolkit's. Its controls are WinUI 3 elements, each in
+ * the canvas, the shared frame, the composite views, and UI Automation and
+ * the input method for drawn content are the Win32 toolkit's. Its controls are WinUI 3 elements, each in
  * a XAML island of its own (WinUIControls.c). The probe starts the Windows
  * Runtime, checks the metadata reader on Windows.Foundation, bootstraps the
  * Windows App Runtime and resolves every interface the toolkit calls; any
@@ -38,7 +39,7 @@ static bool start(void) {
 #define BTRC_SHIM_ENTRY_VOID(function, member, parameters, arguments) .member = function,
 
 /* The GPU view's surface: the hook for SwapChainPanel (native-and-themed-ui.md,
- * 8.5). Today it is Win32's, the content window's HWND, because Vulkan, the
+ * 8.6). Today it is Win32's, the content window's HWND, because Vulkan, the
  * only Windows GPU backend, cannot present to a composition swap chain. Once
  * the Direct3D 12 backend lands with a surface kind for a SwapChainPanel,
  * this function creates the panel in a XAML island over the content window,
@@ -117,7 +118,22 @@ static const BtrcShimControlsFamily controls = {
 	.scrollbarSet = btrcXamlScrollbarSet,
 };
 
-static const BtrcShimToolkit toolkit = {
+/* The composite views are Win32's for now (Win32Views.c): a XAML control
+ * sits in a Win32 host as it sits in a window, each in an island of its
+ * own. */
+static const BtrcShimHostFamily host = {.size = sizeof(BtrcShimHostFamily), BTRC_SHIM_HOST(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimToolbarFamily toolbar = {.size = sizeof(BtrcShimToolbarFamily), BTRC_SHIM_TOOLBAR(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimSplitFamily split = {.size = sizeof(BtrcShimSplitFamily), BTRC_SHIM_SPLIT(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimTableFamily table = {.size = sizeof(BtrcShimTableFamily), BTRC_SHIM_TABLE(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimPopoverFamily popover = {.size = sizeof(BtrcShimPopoverFamily), BTRC_SHIM_POPOVER(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimDialogFamily dialog = {.size = sizeof(BtrcShimDialogFamily), BTRC_SHIM_DIALOG(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimTabsFamily tabs = {.size = sizeof(BtrcShimTabsFamily), BTRC_SHIM_TABS(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimBackdropFamily backdrop = {.size = sizeof(BtrcShimBackdropFamily), BTRC_SHIM_BACKDROP(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimAccessibilityHooksFamily accessibilityHooks = {.size = sizeof(BtrcShimAccessibilityHooksFamily), BTRC_SHIM_ACCESSIBILITY_HOOKS(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+
+static void connect(const BtrcShimHostServices* services);
+
+static BtrcShimToolkit toolkit = {
 	.size = sizeof(BtrcShimToolkit),
 	.abiVersion = BTRC_SHIM_TOOLKIT_ABI,
 	.name = "winui",
@@ -130,7 +146,23 @@ static const BtrcShimToolkit toolkit = {
 	 * Vulkan swap chain in a child window that cannot show it through. */
 	.material = NULL,
 	.sharedFrame = &sharedFrame,
+	/* Set by connect when the program has an element store. */
+	.accessibility = NULL,
+	.host = &host,
+	.toolbar = &toolbar,
+	.split = &split,
+	.table = &table,
+	.popover = &popover,
+	.dialog = &dialog,
+	.tabs = &tabs,
+	.backdrop = &backdrop,
+	.accessibilityHooks = &accessibilityHooks,
+	.connect = connect,
 };
+
+/* Drawn accessibility answers from the module's windows over the program's
+ * element store (WinUIAccessibility.c). */
+static void connect(const BtrcShimHostServices* services) { toolkit.accessibility = btrcWinUIConnect(services); }
 
 BTRC_SHIM_TOOLKIT_EXPORT const BtrcShimToolkit* btrcShimToolkitEntry(unsigned int abiVersion);
 

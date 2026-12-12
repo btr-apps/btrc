@@ -551,6 +551,7 @@ static void btrcWinResized(BtrcShimWindow* window) {
 	int width = (int)((double)(client.right - client.left) / scale + 0.5);
 	int height = (int)((double)(client.bottom - client.top) / scale + 0.5);
 	if (window->content != NULL) { MoveWindow(window->content, 0, 0, client.right - client.left, client.bottom - client.top, FALSE); }
+	btrcWinViewsResized(window);
 	if (width <= 0 || height <= 0) { return; }
 	window->width = width;
 	window->height = height;
@@ -1126,7 +1127,7 @@ bool btrcShimInit(void) {
 	content.style = 0;
 	content.lpfnWndProc = btrcWinContentProcedure;
 	content.lpszClassName = L"BtrcShimContent";
-	if (btrcWinQueue.wake == NULL || !RegisterClassExW(&top) || !RegisterClassExW(&content) || !btrcWinRegisterControls()) {
+	if (btrcWinQueue.wake == NULL || !RegisterClassExW(&top) || !RegisterClassExW(&content) || !btrcWinRegisterControls() || !btrcWinRegisterViews()) {
 		btrcWinFail("the window classes cannot be registered");
 		return false;
 	}
@@ -1213,6 +1214,9 @@ BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height) {
 	RECT client;
 	GetClientRect(window->handle, &client);
 	window->content = CreateWindowExW(0u, L"BtrcShimContent", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, client.right, client.bottom, window->handle, NULL, btrcWinInstance, NULL);
+	window->placement.parent = window->handle;
+	window->placement.bottom = window->content;
+	window->placement.window = window;
 	btrcWinLookWindow(window->handle, btrcWinWindowIsDark(window));
 	/* A second size on a monitor with another scale than the system's. */
 	btrcWinFrame(window->handle, WS_OVERLAPPEDWINDOW, width, height, &frameWidth, &frameHeight);
@@ -1249,7 +1253,9 @@ void btrcShimWindowDestroy(BtrcShimWindow* window) {
 	if (btrcWinGrab.window == window) { btrcWinGrabEnd(false, BTRC_SHIM_WINDOW_MODE_REQUESTED); }
 	btrcShimWindowSetDisplayFrameActive(window, false);
 	btrcShimAccessibilityForget(window);
-	/* Controls still in the window leave it first: none keeps a pointer to it. */
+	/* Controls and views still in the window leave it first: none keeps a
+	 * pointer to it. */
+	btrcWinViewsWindowGone(window);
 	btrcShimWindowBeginPlacement(window);
 	btrcShimWindowEndPlacement(window);
 	for (BtrcShimWindow** link = &btrcWinWindows; *link != NULL; link = &(*link)->next) {
@@ -1272,7 +1278,7 @@ void btrcShimWindowDestroy(BtrcShimWindow* window) {
 	DestroyWindow(handle);
 	if (window->customCursor != NULL) { DestroyIcon((HICON)window->customCursor); window->customCursor = NULL; }
 	free(btrcWinState(window)->cursorPixels);
-	free(window->holes);
+	free(window->placement.holes);
 	free(window);
 }
 
@@ -2003,6 +2009,7 @@ static bool btrcWinPumpOne(void) {
 	if (!PeekMessageW(&message, NULL, 0u, 0u, PM_REMOVE)) { return false; }
 	btrcWinSerial++;
 	if (btrcWinMenuShortcut(&message)) return true;
+	if (btrcWinViewsKey(&message)) { return true; }
 	TranslateMessage(&message);
 	DispatchMessageW(&message);
 	return true;
