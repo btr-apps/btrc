@@ -103,6 +103,9 @@ int main(Vector<string> args) {
 		root.attach(frame);
 		frame.arrange(0.0, 0.0, 640.0, 320.0);
 		var endpoint = frame.listen(args.get(1).toInt());
+		if (!endpoint.damageRectangles() || SharedFrameEndpoint("dmabuf", endpoint.address()).damageRectangles()) {
+			throw "Unexpected DMA-BUF damage capability";
+		}
 		if (!FileSystem.writeAtomic(PathTools.join(args.get(0), "address"), endpoint.address(), 0o600)) { return 1; }
 		var work = SharedFrameCaptureWork(window, root, frame, args.get(0));
 		GUI.post(work);
