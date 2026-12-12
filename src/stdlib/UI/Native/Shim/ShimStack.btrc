@@ -29,7 +29,7 @@ class ShimStack extends ShimContainerView implements IStack {
 
 	public void paint(ShimPlacer painter, double x, double y) { ShimComposite.paintChildren(self.node(), painter, x, y); }
 
-	public void layoutTree() { if (ShimComposite.layoutDue(self.node())) { self.relayout(); ShimComposite.layoutChildren(self.node()); } }
+	public void layoutTree() { if (self.node().takeLayout()) { self.relayout(); self.node().layoutChildren(); } }
 
 	public double fittingWidth() {
 		self.node().requireOpen();

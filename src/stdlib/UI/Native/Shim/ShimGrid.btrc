@@ -49,7 +49,7 @@ class ShimGrid extends ShimNodeView implements IGrid {
 
 	public void paint(ShimPlacer painter, double x, double y) { ShimComposite.paintChildren(self.node(), painter, x, y); }
 
-	public void layoutTree() { if (ShimComposite.layoutDue(self.node())) { self.relayout(); ShimComposite.layoutChildren(self.node()); } }
+	public void layoutTree() { if (self.node().takeLayout()) { self.relayout(); self.node().layoutChildren(); } }
 
 	private void resolve() {
 		for (int column = 0; column < self._columns; column++) {

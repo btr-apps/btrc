@@ -183,7 +183,7 @@ interface IShimView extends IView {
 	void attachTo(ShimViewHost? host);
 	void paint(ShimPlacer painter, double x, double y);
 	/* Lay out again, outside paint, the views under this one that asked to
-	 * be (ShimComposite.markLayout): run by the window before a frame. */
+	 * be (ShimViewNode.markLayout): run by the window before a frame. */
 	void layoutTree();
 	bool pointer(AppPointerEvent event);
 	bool scroll(AppScrollEvent event);
@@ -592,6 +592,32 @@ class ShimViewNode implements IControlEventTarget, IShimActionTarget {
 	/* A detached subtree has nothing to repaint; attaching it invalidates its new window. */
 	public void invalidate() { self.layoutDirty = true; var host = self.host; if (host != null) { host.invalidation.mark(); } }
 
+	/* Records on each open view whether it, or one under it, asked to be
+	 * laid out; with `everything`, all of them have. A view whose child's
+	 * size may change lays that child out, so an ancestor of a changed view
+	 * is laid out too. */
+	public bool markLayout(bool everything) {
+		bool dirty = everything || self.layoutDirty;
+		for child in self.children {
+			var childNode = child.node();
+			if (childNode.isOpen() && childNode.markLayout(everything)) { dirty = true; }
+		}
+		self.subtreeDirty = dirty;
+		return dirty;
+	}
+
+	/* Whether the view is due a layout, which this pass then gives it. */
+	public bool takeLayout() {
+		bool due = self.layoutDirty || self.subtreeDirty;
+		self.layoutDirty = false;
+		self.subtreeDirty = false;
+		return due;
+	}
+
+	/* Children laid out by their parent may have moved: each that did, or
+	 * that holds a view that asked, is laid out in turn. */
+	public void layoutChildren() { for child in self.children { if (child.node().isOpen()) { child.layoutTree(); } } }
+
 	/* The view moved within its parent, or its content scrolled: nothing it
 	 * measures changed, so the tree is placed again but not laid out. */
 	public void invalidatePlacement() { var host = self.host; if (host != null) { host.invalidation.markPlacement(); } }
@@ -800,7 +826,7 @@ class ShimNodeView implements IShimView {
 
 	public void paint(ShimPlacer painter, double x, double y) {}
 
-	public void layoutTree() { if (ShimComposite.layoutDue(self._node)) { ShimComposite.layoutChildren(self._node); } }
+	public void layoutTree() { if (self._node.takeLayout()) { self._node.layoutChildren(); } }
 
 	public bool pointer(AppPointerEvent event) { return false; }
 

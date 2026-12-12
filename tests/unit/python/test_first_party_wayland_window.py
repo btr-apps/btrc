@@ -54,6 +54,7 @@ PLATFORM_SOURCES = tuple(
         "EditBuffer",
         "TextField",
         "AccessibleField",
+        "DrawnAccessibility",
     )
 ) + (
     ROOT / "src/stdlib/UI/Native/Shim/ShimAccessibility.c",

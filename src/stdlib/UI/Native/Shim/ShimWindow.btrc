@@ -848,7 +848,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		var node = root.node();
 		if (node.isOpen()) {
 			bool everything = node.id != self._laidOutRoot || self._host.scale != self._laidOutScale;
-			ShimComposite.markLayout(node, everything);
+			node.markLayout(everything);
 			root.layoutTree();
 			self._laidOutRoot = node.id;
 			self._laidOutScale = self._host.scale;
