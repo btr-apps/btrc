@@ -200,6 +200,8 @@ class PrefabGeometry {
 	public float width = 0.0f;
 	/// The root's solved height.
 	public float height = 0.0f;
+	/// A collection can size the root to the viewport without changing the template.
+	public float requestedHeight = -1.0f;
 	/// Each node's left edge.
 	public Vector<float> x = [];
 	/// Each node's top edge.
@@ -260,7 +262,6 @@ class PrefabTemplate implements IUIPrefab {
 	public TextTable texts;
 	/// The theme its tokens resolved against.
 	public ThemeTokens tokens;
-
 	/// Each node's `PrefabNodeKind`.
 	public Vector<int> nodeKind = [];
 	/// Each node's parent, -1 for the root.
@@ -301,7 +302,6 @@ class PrefabTemplate implements IUIPrefab {
 	public Vector<PartValue> inputValue = [];
 	/// Each input's prop index, or -1 for a constant or a format.
 	public Vector<int> inputProp = [];
-
 	/// Each style's `PartLayout`.
 	public Vector<int> styleLayout = [];
 	/// Each style's gap in points.
@@ -320,7 +320,6 @@ class PrefabTemplate implements IUIPrefab {
 	public Vector<int> styleTruncate = [];
 	/// Whether each style stretches across its layout.
 	public Vector<bool> styleStretch = [];
-
 	/// The size classes' widths, ascending from 0.
 	public Vector<double> classWidths = [];
 	/// Whether node n shows in class c, at `c * nodeCount + n`.
@@ -337,7 +336,6 @@ class PrefabTemplate implements IUIPrefab {
 	public Vector<int> stepOp = [];
 	/// Each step's node.
 	public Vector<int> stepNode = [];
-
 	/// Each measure's node.
 	public Vector<int> measureNode = [];
 	/// Each measure's `PrefabMeasureKind`.
@@ -362,7 +360,6 @@ class PrefabTemplate implements IUIPrefab {
 	public Vector<int> dependentNodeCount = [];
 	/// The dependent nodes.
 	public Vector<int> dependentNodes = [];
-
 	/// Each op's node.
 	public Vector<int> opNode = [];
 	/// Each op's `PrefabDrawKind`, or -1 for a painter.
@@ -387,7 +384,6 @@ class PrefabTemplate implements IUIPrefab {
 	public Vector<int> feedConst = [];
 	/// The constant floats feeds copy.
 	public Vector<float> constants = [];
-
 	/// Each accessible node.
 	public Vector<int> accessNode = [];
 	/// Each one's `AccessibleRole`.
@@ -398,7 +394,6 @@ class PrefabTemplate implements IUIPrefab {
 	public Vector<int> accessValue = [];
 	/// Each one's command, or -1.
 	public Vector<int> accessCommand = [];
-
 	/// Each command's node.
 	public Vector<int> commandNode = [];
 	/// Each command's constant name, or "".
@@ -413,7 +408,6 @@ class PrefabTemplate implements IUIPrefab {
 	public Vector<int> argProp = [];
 	/// Each argument's name.
 	public Vector<string> argName = [];
-
 	/// Whether no measure moves any box, so all instances share one layout.
 	public bool shared = true;
 
@@ -621,7 +615,7 @@ class PrefabTemplate implements IUIPrefab {
 			self.natural(geometry, node);
 		} else if (op == (int)PREFAB_STEP_ROOT) {
 			int style = self.nodeStyle.get(0);
-			float height = (float)self.definition.rowHeight;
+			float height = geometry.requestedHeight >= 0.0f ? geometry.requestedHeight : (float)self.definition.rowHeight;
 			if (height < 0.0f) { height = self.styleHeight.get(style) >= 0.0f ? self.styleHeight.get(style) : geometry.naturalH.get(0); }
 			self.setBox(geometry, 0, 0.0f, 0.0f, geometry.width, height);
 			geometry.height = height;

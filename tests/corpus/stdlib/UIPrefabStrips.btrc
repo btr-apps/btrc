@@ -1,0 +1,69 @@
+/* Mixer strips switch control variants as the ring rotates. A new
+ * control must receive a value even when the last slot held the same one. */
+import Library.UI.Declarative;
+import Library.UI.Prefabs;
+
+class StripHost implements IPrefabSlots {
+	public PrefabCollection? rows = null;
+	public int writes = 0;
+	public int lastSlot = -1;
+	public double lastValue = -1.0;
+	public double lastX = -1.0;
+	public double lastY = -1.0;
+
+	public void place(int slot, int index, long long key, double x, double y, PrefabGeometry geometry) {
+		self.lastX = x;
+		self.lastY = y;
+		var rows = self.rows;
+		if (index == 3 && rows != null) { rows.invalidateSlot(slot); }
+	}
+
+	public void change(int slot, int node, int input, double value) {
+		self.writes++;
+		self.lastSlot = slot;
+		self.lastValue = value;
+	}
+
+	public void hide(int slot) {}
+}
+
+int main() {
+	var window = PrefabWindow();
+	window.selectStrips(100000, 98.0, 102.0, 0.0, 2.0, 1, 2.0, 2.0);
+	if (window.end != 0 || window.contentWidth != 10200004.0) { return 1; }
+	window.selectStrips(100000, 98.0, 102.0, 100.0, 4.0, 1, 2.0, 2.0);
+	if (window.visibleFirst != 1 || window.visibleEnd != 1 || window.first != window.end) { return 2; }
+	window.selectStrips(100000, 98.0, 102.0, 99.5, 5.0, 1, 2.0, 2.0);
+	if (window.visibleFirst != 0 || window.visibleEnd != 2 || window.first != 0 || window.end != 3) { return 3; }
+	window.selectStrips(100000, 98.0, 102.0, 1e12, 204.0, 1, 2.0, 2.0);
+	if (window.visibleFirst != 99998 || window.visibleEnd != 100000 || window.first != 99997 || window.end != 100000) { return 4; }
+	PrefabLibrary.addAll();
+	var strip = PrefabDefinition("MixerStrip").height(120.0).prop("muted", PROP_BOOL).body(Parts.use("Toggle").set("title", "M").bind("value", "muted"));
+	var template = PrefabCompiler.compile(strip);
+	var host = StripHost();
+	var mute = DenseBoolColumn(1024);
+	var rows = PrefabCollection(template, IndexedRows(1024), 3, 0, host).horizontal(88.0, 91.0, 2.0, 2.0).bind("muted", mute);
+	host.rows = rows;
+	rows.update(182.0, 200.0, 0.0);
+	if (rows.window.contentWidth != 93188.0 || rows.window.contentHeight != 200.0 || rows.window.visibleEnd != 2 || host.writes != 2) { return 5; }
+	if (host.lastX != 93.0 || host.lastY != 0.0 || rows.box(0, 0).x != 2.0f || rows.box(1, 0).width != 88.0f || rows.box(1, 0).height != 200.0f) { return 6; }
+	rows.update(182.0, 200.0, 275.0);
+	if (rows.window.first != 3 || rows.window.end != 5 || rows.box(3, 0).x != 0.0f || rows.box(4, 0).x != 91.0f) { return 7; }
+	if (rows.placements != 2 || rows.changes != 1 || host.writes != 3 || host.lastSlot != 0 || host.lastValue != 0.0) { return 8; }
+	if (rows.update(182.0, 200.0, 275.0) || host.writes != 3) { return 9; }
+	rows.update(182.0, 220.0, 275.0);
+	if (rows.geometry.height != 220.0f || rows.changes != 1 || host.writes != 4) { return 10; }
+	rows.invalidateSlot(rows.slot(4));
+	mute.set(4, true);
+	rows.update(182.0, 220.0, 275.0);
+	if (rows.placements != 0 || rows.changes != 1 || host.writes != 5 || host.lastSlot != 1 || host.lastValue != 1.0) { return 11; }
+	rows.update(182.0, 220.0, 1e12);
+	if (rows.window.offset != 93006.0 || rows.box(1023, 0).x != 89.0f || rows.box(1023, 0).y != 0.0f) { return 12; }
+	var vertical = PrefabCollection(template, IndexedRows(1), 1).bind("muted", mute);
+	vertical.update(88.0, 300.0, 0.0);
+	if (vertical.geometry.height != 120.0f) { return 13; }
+	host.rows = null;
+	PrefabLibrary.removeAll();
+	print("PASS: horizontal strips keep their insets and replay props only for replaced controls");
+	return 0;
+}
