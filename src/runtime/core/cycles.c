@@ -3740,6 +3740,34 @@ static inline void __btrc_arc_abandon(void* object) {
 #define __btrc_collect_cycles_once() \
     ((void)__btrc_safe_realloc, (void)__btrc_arc_type_of, 0)
 #else
+/* Whether `object`'s witness chain reaches an object something outside the
+ * managed graph holds. Each witness is a current owner of the object before
+ * it, so such a chain proves every object on it live, and the snapshot need
+ * not look past `object`: without this a garbage row that points at a large
+ * live model makes every collection walk the whole model. The world is
+ * stopped, so the chain is stable. A failed proof costs a few hops, and the
+ * snapshot then traverses as before. */
+static int __btrc_cycle_witness_live(void* object) {
+    void* seen[16];
+    int seen_count = 0;
+    void* cur = object;
+    for (int hops = 0; hops < 64; hops++) {
+        if (seen_count < 16) seen[seen_count++] = cur;
+        void* next = __BTRC_AL(
+            &__btrc_arc_header_of(cur)->live_witness, memory_order_acquire);
+        if (!next || next == cur) return 0;
+        for (int i = 0; i < seen_count; i++)
+            if (seen[i] == next) return 0;
+        __btrc_arc_header* header = __btrc_arc_header_of(next);
+        if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE)
+            return 0;
+        if (__BTRC_AL(&header->rc, memory_order_acquire)
+                > __BTRC_AL(&header->edge_rc, memory_order_acquire))
+            return 1;
+        cur = next;
+    }
+    return 0;
+}
 static void __btrc_cycle_snapshot_edge(
         volatile void* slot_storage, __btrc_arc_slot_access_fn access,
         const __btrc_arc_type* type, void* opaque) {
@@ -3760,7 +3788,8 @@ static void __btrc_cycle_snapshot_edge(
         __btrc_arc_header* header =
             __btrc_arc_header_of(target_vertex->object);
         if (__BTRC_AL(&header->rc, memory_order_acquire)
-                > __BTRC_AL(&header->edge_rc, memory_order_acquire)) {
+                > __BTRC_AL(&header->edge_rc, memory_order_acquire)
+                || __btrc_cycle_witness_live(target_vertex->object)) {
             target_vertex->state = 2;
             target_vertex->live = 1;
         } else {
@@ -4036,6 +4065,12 @@ static inline void __btrc_arc_drain_deferred(int force_cycles) {
     }
 }
 #else
+/* Display frames in progress anywhere in the process. A collection drains
+ * every mutator, the UI thread's too, so while a frame runs collection
+ * waits; terminal objects still drain. */
+static __BTRC_ARC_AT(int) __btrc_arc_frame_depth = 0;
+/* A collection fell due inside a frame and runs when the frames end. */
+static __BTRC_ARC_AT(int) __btrc_arc_frame_collect_due = 0;
 static void __btrc_arc_drain_deferred(int force_cycles) {
     __btrc_tls_record* tls = &__btrc_tls;
     if (tls->arc_draining) return;
@@ -4123,6 +4158,16 @@ static void __btrc_arc_drain_deferred(int force_cycles) {
             }
         }
         if (!(pending && (force_cycles || flush_req || due))) break;
+        if (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_acquire) > 0) {
+            /* The suspects stay queued until the frames end. A flush
+             * request would hold every new topology scope until a
+             * collection the frame forbids, so it becomes a note for
+             * __btrc_arc_frame_end. */
+            if (flush_req)
+                __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order_release);
+            __BTRC_AS(&__btrc_arc_frame_collect_due, 1, memory_order_release);
+            break;
+        }
         if (__btrc_collect_cycles_once() == 1) {
             sa = __BTRC_AL(&__btrc_s_adds, memory_order_acquire);
             sc = __BTRC_AL(&__btrc_cycle_collections_atomic, memory_order_acquire);
@@ -4531,3 +4576,57 @@ static inline int __btrc_arc_release_stack(
 #endif
 }
 /* btrc-runtime-helper:end __btrc_arc_release_stack */
+/* Display frames tell the collector when it must not pause the process. A
+ * collection that falls due inside a frame runs when the outermost frame
+ * ends, after the frame is presented, or at __btrc_arc_collect_idle. */
+/* btrc-runtime-helper:begin __btrc_arc_frame_begin */
+#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+static inline void __btrc_arc_frame_begin(void) {}
+#elif defined(BTRC_SINGLE_THREADED)
+static inline void __btrc_arc_frame_begin(void) { __btrc_arc_frame_depth++; }
+#else
+static inline void __btrc_arc_frame_begin(void) {
+    atomic_fetch_add_explicit(&__btrc_arc_frame_depth, 1, memory_order_acq_rel);
+}
+#endif
+/* btrc-runtime-helper:end __btrc_arc_frame_begin */
+/* btrc-runtime-helper:begin __btrc_arc_frame_end */
+#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+static inline void __btrc_arc_frame_end(void) {}
+#else
+static void __btrc_arc_frame_end(void) {
+#ifdef BTRC_SINGLE_THREADED
+    int depth = __btrc_arc_frame_depth--;
+#else
+    int depth = atomic_fetch_sub_explicit(&__btrc_arc_frame_depth, 1, memory_order_acq_rel);
+#endif
+    if (depth <= 0) {
+        fprintf(stderr, "btrc: display frame ended without a begin\n");
+        exit(1);
+    }
+    if (depth == 1 && (__BTRC_AL(&__btrc_arc_frame_collect_due, memory_order_acquire)
+            || __btrc_arc_auto_cycles_due())) {
+        __BTRC_AS(&__btrc_arc_frame_collect_due, 0, memory_order_release);
+        __btrc_arc_drain_deferred(1);
+    }
+}
+#endif
+/* btrc-runtime-helper:end __btrc_arc_frame_end */
+/* btrc-runtime-helper:begin __btrc_arc_collect_idle */
+/* Collects cycles now unless a display frame is running, and returns the
+ * number of candidates still waiting. */
+#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+static inline int __btrc_arc_collect_idle(void) {
+    __btrc_arc_drain_deferred(0);
+    return 0;
+}
+#else
+static inline int __btrc_arc_collect_idle(void) {
+    if (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_acquire) == 0) {
+        __BTRC_AS(&__btrc_arc_frame_collect_due, 0, memory_order_release);
+        __btrc_arc_drain_deferred(1);
+    }
+    return __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire);
+}
+#endif
+/* btrc-runtime-helper:end __btrc_arc_collect_idle */

@@ -153,6 +153,33 @@ A collector drain that finds no queued terminal object, no suspect and no
 pending topology flush returns before it claims a stripe or parks the error
 state.
 
+## Display frames
+
+A collection drains every mutator stripe, so whichever thread runs it stops
+the UI thread at its next ARC operation. `Library.Core.Memory.CycleCollector`
+keeps that pause out of a frame: between `frameBegin()` and `frameEnd()`
+(`__btrc_arc_frame_begin` and `__btrc_arc_frame_end`, a process-wide depth)
+a drain that would collect leaves the suspects queued, clears any topology
+flush request (which would otherwise hold new topology scopes for a
+collection the frame forbids) and notes that a collection is due. Terminal
+objects still drain. When the outermost frame ends, `frameEnd()` collects
+if one is due or the suspect thresholds are met; `CycleCollector.collect()`
+(`__btrc_arc_collect_idle`) collects at idle. `UISurface.displayFrame` ends
+its frame after the present and calls `collect()` when it stops the display
+link. A collection is not split: it moves out of the frame and keeps its
+length.
+
+## Snapshot pruning
+
+The snapshot used to traverse every object whose count is all edges, so a
+garbage row that pointed at a large live model walked the whole model on
+every collection. Before it queues such an object it now follows the
+object's witness chain (at most 64 hops, giving up on a repeat). Each
+witness is a current owner, so a chain that ends at a live object with a
+count beyond its edges proves the object live, and the snapshot stops
+there. The world is stopped, so the chain cannot change during the check. A
+failed proof costs those hops, and the snapshot traverses as before.
+
 ## Failed construction
 
 When a constructor throws, the constructor's own reference is abandoned. The

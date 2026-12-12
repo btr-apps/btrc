@@ -27,6 +27,9 @@ functions = [
   "_Exit",
   "__btrc_apple_preferred_languages",
   "__btrc_apple_process_thread_count",
+  "__btrc_arc_collect_idle",
+  "__btrc_arc_frame_begin",
+  "__btrc_arc_frame_end",
   "__btrc_close_descriptors_except",
   "__btrc_close_descriptors_except_many",
   "__btrc_close_descriptors_from",
@@ -7644,6 +7647,26 @@ origin = "runtime"
 result = { base = "int", pointer_depth = 0, is_const = false }
 parameters = []
 realtime_effect = "io"
+
+[[functions]]
+name = "__btrc_arc_collect_idle"
+origin = "runtime"
+result = { base = "int", pointer_depth = 0, is_const = false }
+parameters = []
+realtime_effect = "blocking"
+
+[[functions]]
+name = "__btrc_arc_frame_begin"
+origin = "runtime"
+result = { base = "void", pointer_depth = 0, is_const = false }
+parameters = []
+
+[[functions]]
+name = "__btrc_arc_frame_end"
+origin = "runtime"
+result = { base = "void", pointer_depth = 0, is_const = false }
+parameters = []
+realtime_effect = "blocking"
 
 [[functions]]
 name = "__btrc_close_descriptors_except"

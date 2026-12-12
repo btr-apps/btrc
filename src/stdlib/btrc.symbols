@@ -1,4 +1,4 @@
-btrc-symbols 1 8dcc36fd-5365832-352
+btrc-symbols 1 fbbebbbe-5368856-353
 ADAPTIVE_PRESENTATION_DOCKED	UI/Declarative/AdaptiveLayout.btrc
 ADAPTIVE_PRESENTATION_HIDDEN	UI/Declarative/AdaptiveLayout.btrc
 ADAPTIVE_PRESENTATION_OVERFLOW_MENU	UI/Declarative/AdaptiveLayout.btrc
@@ -520,6 +520,7 @@ ControlEventContext	UI/Native/ControlEvents.btrc
 ControlOrigin	UI/Native/ControlEvents.btrc
 ControlPhase	UI/Native/ControlEvents.btrc
 CursorImage	UI/Native/IView.btrc
+CycleCollector	Core/Memory/CycleCollector.btrc
 DBUS_MESSAGE_TYPE_ERROR	Interop/DBus/DBusMessage.btrc
 DBUS_MESSAGE_TYPE_INVALID	Interop/DBus/DBusMessage.btrc
 DBUS_MESSAGE_TYPE_METHOD_CALL	Interop/DBus/DBusMessage.btrc

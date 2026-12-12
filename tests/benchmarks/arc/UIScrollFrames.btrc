@@ -1,0 +1,160 @@
+// Building and scrolling a list through UISurface, frame by frame, without a
+// window: what a display frame asks of ARC, StateCell and the cycle
+// collector.
+//
+// Each frame moves the scroll offset (a StateCell the build reads), builds
+// the visible rows as text and rectangles, and records them. Every row the
+// build touches makes a row model and a handler that point at each other, as
+// a list whose rows own their action handlers does, so the frames leave
+// cyclic garbage behind. Each row model holds the list, and the list holds
+// 20,000 live items, so every collection walks them. A frame is the same work UISurface.displayFrame does
+// before it presents, bracketed by CycleCollector.frameBegin()/frameEnd().
+//
+// Usage: UIScrollFrames [frames]
+// Prints UI_SCROLL|<frames>|<frame p50 us>|<frame p95 us>|<frame max us>|
+// <frames over 8.33 ms>|<post-present p50 us>|<post-present max us>|<loop ms>|
+// <builds>|<row models alive>
+
+import Library.Core.Memory.CycleCollector;
+import Library.Core.Reactive.StateCell;
+import Library.UI.Layout;
+import Library.UI.Render;
+
+interface IRowAction {
+	void invoke();
+}
+
+class Item {
+	public string name;
+	public Item? previous = null;
+
+	public Item(int index) { self.name = f"Item {index}"; }
+}
+
+int rowModelsAlive = 0;
+
+class RowModel {
+	public int index;
+	public string title;
+	public ScrollList list;
+	public IRowAction? action = null;
+
+	public RowModel(ScrollList list, int index) {
+		self.list = list;
+		self.index = index;
+		self.title = list.items.get(index % list.items.length).name;
+		rowModelsAlive++;
+	}
+
+	public void __del__() { rowModelsAlive--; }
+}
+
+class RowHandler implements IRowAction {
+	public RowModel row;
+	public int presses = 0;
+
+	public RowHandler(RowModel row) { self.row = row; }
+
+	public void invoke() { self.presses += self.row.index; }
+}
+
+class ScrollList implements IUISurfaceContent {
+	public StateCell<double> offset = new StateCell<double>(0.0);
+	public StateCell<int> selection = new StateCell<int>(0);
+	public int rowsBuilt = 0;
+	public Vector<Item> items = [];
+	private int _rowCount;
+	private float _rowHeight = 24.0f;
+	private float _height = 0.0f;
+
+	public ScrollList(int rowCount, int itemCount) {
+		self._rowCount = rowCount;
+		for (int i = 0; i < itemCount; i++) {
+			Item item = Item(i);
+			if (i > 0) { item.previous = self.items.get(i - 1); }
+			self.items.push(item);
+		}
+	}
+
+	public void build(UILayoutArena layout) {
+		double scroll = self.offset.get();
+		int selected = self.selection.get();
+		self._height = 900.0f;
+		int first = (int)(scroll / (double)self._rowHeight);
+		int visible = (int)(self._height / self._rowHeight) + 2;
+		layout.open(UIIds.of("list"), UILayoutStyle.column().withPadding(4.0f).withGap(2.0f));
+		for (int i = first; i < first + visible && i < self._rowCount; i++) {
+			RowModel row = RowModel(self, i);
+			row.action = RowHandler(row);
+			layout.open(UIIds.of("row", i), UILayoutStyle.row().withHeight(UISizing.fixed(self._rowHeight)).withGap(8.0f));
+			layout.leaf(UIIds.of("swatch", i), UILayoutStyle.row().withSize(UISizing.fixed(16.0f), UISizing.fixed(16.0f)));
+			layout.text(UIIds.of("title", i), row.title, UITextStyle(13.0f));
+			if (i == selected) { layout.text(UIIds.of("badge", i), "selected", UITextStyle(11.0f)); }
+			layout.close();
+			self.rowsBuilt++;
+		}
+		layout.close();
+	}
+
+	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) {
+		for (int i = 0; i < layout.length; i++) {
+			if (layout.element(i).isText) {
+				commands.textElement(layout, i, UIColors.hex(0xE8E8E8FF));
+			} else {
+				commands.rectangle(layout.box(i), UIColors.hex(0x2A2D36FF), 4.0f);
+			}
+		}
+	}
+}
+
+/// One display frame's work, the part before the present, in nanoseconds.
+/// A collection the frame deferred runs at frameEnd(), after the present;
+/// `after` receives its duration.
+long long runFrame(UISurface surface, StateCell<double> offset, StateCell<int> selection, int frame, Vector<long long> after) {
+	long long start = MonotonicClock.nanoseconds();
+	CycleCollector.frameBegin();
+	offset.set((double)frame * 7.5);
+	selection.set(selection.peek());
+	surface.update(1200.0f, 900.0f, 2.0f);
+	long long presented = MonotonicClock.nanoseconds();
+	CycleCollector.frameEnd();
+	after.push(MonotonicClock.nanoseconds() - presented);
+	return presented - start;
+}
+
+long long percentile(Vector<long long> sorted, int percent) {
+	int index = (sorted.length * percent) / 100;
+	if (index >= sorted.length) { index = sorted.length - 1; }
+	return sorted.get(index);
+}
+
+int main(Vector<string> args) {
+	int frames = 600;
+	if (args.length > 0) { frames = args.get(0).toInt(); }
+	string? path = UIFontSet.systemFontPath();
+	if (path == null) {
+		print("SKIP: requires a system interface font");
+		return 77;
+	}
+	/* Only the surface holds the list, as a window holds its content, so a
+	 * collection that reaches the list walks it and its items. */
+	ScrollList? created = ScrollList(100000, 20000);
+	StateCell<double> offset = created.offset;
+	StateCell<int> selection = created.selection;
+	var surface = UISurface(created, UIFontSet(path));
+	created = null;
+	surface.update(1200.0f, 900.0f, 2.0f);
+	Vector<long long> times = [];
+	Vector<long long> after = [];
+	long long loopStart = MonotonicClock.nanoseconds();
+	for (int frame = 1; frame <= frames; frame++) { times.push(runFrame(surface, offset, selection, frame, after)); }
+	long long loopNs = MonotonicClock.nanoseconds() - loopStart;
+	int over = 0;
+	for t in times {
+		if (t > 8333333LL) { over++; }
+	}
+	Vector<long long> sorted = times.sortedBy((long long a, long long b) => a < b);
+	Vector<long long> sortedAfter = after.sortedBy((long long a, long long b) => a < b);
+	print(f"UI_SCROLL|{frames}|{percentile(sorted, 50) / 1000LL}|{percentile(sorted, 95) / 1000LL}|{sorted.get(sorted.length - 1) / 1000LL}|{over}|{percentile(sortedAfter, 50) / 1000LL}|{sortedAfter.get(sortedAfter.length - 1) / 1000LL}|{loopNs / 1000000LL}|{surface.builds}|{rowModelsAlive}");
+	return 0;
+}

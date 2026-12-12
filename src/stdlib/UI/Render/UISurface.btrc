@@ -43,6 +43,7 @@
 //! ```
 
 import Library.Core.Collections.Vector;
+import Library.Core.Memory.CycleCollector;
 import Library.Core.Reactive.StateCell;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.Interop.Callback;
@@ -424,6 +425,7 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		if (!ready) { return; }
 		if (!self._dirty && !self._animating) {
 			self.sleep();
+			CycleCollector.collect();
 			return;
 		}
 		var availability = view.beginFrame((double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w);
@@ -431,16 +433,25 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 			if (availability == GPU_SURFACE_FRAME_EMPTY) { self.sleep(); }
 			return;
 		}
-		self._clock.start();
-		var target = view.frameRenderer();
-		float scale = (float)view.backingScale();
-		if (scale <= 0.0f) { scale = 1.0f; }
-		self.update((float)target.width() / scale, (float)target.height() / scale, scale);
-		self.draw(target);
-		self.lastFrameMillis = (double)self._clock.elapsed() * 1000.0;
-		UITelemetry.recordFrameWork(self.lastFrameMillis);
-		if (!target.present()) { throw f"UISurface: present failed: {target.error()}"; }
-		if (!self._animating && !self._dirty) { self.sleep(); }
+		/* The cycle collector waits until the frame is presented. */
+		CycleCollector.frameBegin();
+		try {
+			self._clock.start();
+			var target = view.frameRenderer();
+			float scale = (float)view.backingScale();
+			if (scale <= 0.0f) { scale = 1.0f; }
+			self.update((float)target.width() / scale, (float)target.height() / scale, scale);
+			self.draw(target);
+			self.lastFrameMillis = (double)self._clock.elapsed() * 1000.0;
+			UITelemetry.recordFrameWork(self.lastFrameMillis);
+			if (!target.present()) { throw f"UISurface: present failed: {target.error()}"; }
+		} finally {
+			CycleCollector.frameEnd();
+		}
+		if (!self._animating && !self._dirty) {
+			self.sleep();
+			CycleCollector.collect();
+		}
 	}
 
 	/// Routes a pointer event to the element under it; a press captures its

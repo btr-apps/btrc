@@ -85,10 +85,21 @@ class ReactiveScope {
 }
 
 /// Heap-backed reactive state container backing `@state T` declarations.
+///
+/// `set` notifies only when the value changes under `==`: by value for
+/// numbers, booleans and strings, by identity for objects. After mutating an
+/// object held in a cell in place, call `notify()`.
+///
+/// Notification walks the observer list in place. While a notification runs,
+/// a new subscriber is appended past the end the walk stops at, and an
+/// unsubscribed observer leaves an empty slot that the walk skips, so indices
+/// stay stable; the slots are compacted when the outermost notification ends.
 class StateCell<T> implements IReactiveSource {
 	private T value;
 	private Vector<int> observerIds;
-	private Vector<IReactiveObserver> observers;
+	private Vector<IReactiveObserver?> observers;
+	private int _notifyDepth = 0;
+	private int _vacated = 0;
 
 	/// Creates a reactive cell initialized to `initial`.
 	public StateCell(T initial) {
@@ -106,8 +117,9 @@ class StateCell<T> implements IReactiveSource {
 	/// Reads the stored value without registering a reactive dependency.
 	public T peek() { return self.value; }
 
-	/// Stores `nextValue`, notifies all subscribed observers, and returns `nextValue`.
+	/// Stores `nextValue` and returns it, notifying subscribed observers when it differs from the current value.
 	public T set(T nextValue) {
+		if (nextValue == self.value) { return self.value; }
 		self.value = nextValue;
 		self.notify();
 		return self.value;
@@ -120,7 +132,7 @@ class StateCell<T> implements IReactiveSource {
 	public int subscribeWithId(int observerId, IReactiveObserver observer) {
 		if (observerId > 0) {
 			for (int i = 0; i < self.observerIds.length; i++) {
-				if (self.observerIds.get(i) == observerId) { return observerId; }
+				if (self.observerIds.get(i) == observerId && self.observers.get(i) != null) { return observerId; }
 			}
 		}
 		self.observerIds.push(observerId);
@@ -131,26 +143,53 @@ class StateCell<T> implements IReactiveSource {
 	/// Unsubscribes the observer registered with `subscriptionId`.
 	public void unsubscribe(int subscriptionId) {
 		for (int i = 0; i < self.observerIds.length; i++) {
-			if (self.observerIds.get(i) == subscriptionId) {
-				self.observerIds.remove(i);
-				self.observers.remove(i);
+			if (self.observerIds.get(i) == subscriptionId && self.observers.get(i) != null) {
+				if (self._notifyDepth > 0) {
+					self.observers.set(i, null);
+					self._vacated++;
+				} else {
+					self.observerIds.remove(i);
+					self.observers.remove(i);
+				}
 				return;
 			}
 		}
 	}
 
 	/// Returns the number of active subscribers on this cell.
-	public int observerCount() { return self.observers.length; }
+	public int observerCount() { return self.observers.length - self._vacated; }
 
-	/// Notifies every currently subscribed observer in registration order.
+	/// Notifies every observer subscribed when the call began, in registration order.
 	public void notify() {
-		if (self.observers.length == 0) { return; }
-		Vector<IReactiveObserver> snapshot = [];
+		int count = self.observers.length;
+		if (count == 0) { return; }
+		self._notifyDepth++;
+		try {
+			for (int i = 0; i < count; i++) {
+				IReactiveObserver? observer = self.observers.get(i);
+				if (observer != null) { observer.onStateChanged(); }
+			}
+		} finally {
+			self._notifyDepth--;
+			if (self._notifyDepth == 0 && self._vacated > 0) { self.compact(); }
+		}
+	}
+
+	private void compact() {
+		int kept = 0;
 		for (int i = 0; i < self.observers.length; i++) {
-			snapshot.push(self.observers.get(i));
+			IReactiveObserver? observer = self.observers.get(i);
+			if (observer == null) { continue; }
+			if (kept != i) {
+				self.observers.set(kept, observer);
+				self.observerIds.set(kept, self.observerIds.get(i));
+			}
+			kept++;
 		}
-		for (int i = 0; i < snapshot.length; i++) {
-			snapshot.get(i).onStateChanged();
+		while (self.observers.length > kept) {
+			self.observers.pop();
+			self.observerIds.pop();
 		}
+		self._vacated = 0;
 	}
 }

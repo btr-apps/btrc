@@ -785,6 +785,11 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("fsign", "float", "method", (("float", "x"),), "The sign of a `float`."),
         BuiltinMemberSpec("signDouble", "double", "method", (("double", "x"),), "The sign of a `double`."),
     )),
+    ("CycleCollector", (
+        BuiltinMemberSpec("frameBegin", "void", "method", (), "frameBegin"),
+        BuiltinMemberSpec("frameEnd", "void", "method", (), "frameEnd"),
+        BuiltinMemberSpec("collect", "int", "method", (), "collect"),
+    )),
     ("ReactiveScope", (
         BuiltinMemberSpec("nextObserverId", "int", "method", (), "Allocates a fresh positive observer identifier."),
         BuiltinMemberSpec("hasActiveObserver", "bool", "method", (), "Reports whether an observer is currently collecting dependencies."),
