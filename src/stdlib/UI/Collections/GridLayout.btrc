@@ -278,7 +278,8 @@ class GridLayout {
 	private void markDirty(int index) { if (index < self._dirty) { self._dirty = index; } }
 
 	/// Sets the available width, the target size and the gap. A change lays
-	/// everything out again at the next `update`.
+	/// everything out again at the next `update`, except a masonry target
+	/// that keeps the column count, which moves nothing.
 	///
 	/// @param width the available width
 	/// @param target a uniform cell's width, a justified row's height or a
@@ -289,6 +290,13 @@ class GridLayout {
 		float wanted = target > 4.0f ? target : 4.0f;
 		float spacing = gap > 0.0f ? gap : 0.0f;
 		if (self._configured && usable == self._width && wanted == self._target && spacing == self._gap) { return; }
+		/* Masonry places by column count alone: a target that keeps the
+		 * count keeps every item where it is, so a pinch between two counts
+		 * costs nothing. */
+		if (self._configured && self._arrangement == GRID_MASONRY && usable == self._width && spacing == self._gap && self.columnsFor(wanted) == self.columnsFor(self._target)) {
+			self._target = wanted;
+			return;
+		}
 		self._width = usable;
 		self._target = wanted;
 		self._gap = spacing;
