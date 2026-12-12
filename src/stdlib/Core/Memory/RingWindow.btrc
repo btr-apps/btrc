@@ -1,0 +1,175 @@
+//! A sliding window over a long index space, mapped onto a fixed ring of
+//! slots as `index mod capacity`.
+//!
+//! A virtual container moves its window every frame: the rows or items on
+//! screen plus a margin. `move` reports which indexes entered and left, the
+//! direction and speed of motion, and moves a generation on whenever the
+//! range changes. Work queued for an index can carry the generation and
+//! check `contains` before it runs, so work for indexes that scrolled away
+//! is dropped. As long as the window is no wider than the ring, every index
+//! inside it owns its slot outright, so a pool of `capacity` slots
+//! (`SlotPool` with `SLOT_PLACE_RING`) holds the window with no index and no
+//! eviction policy. Nothing allocates.
+//!
+//! Entered and left indexes are each up to two ranges, because a window can
+//! grow or shrink at both ends in one move: `enteredLow` to `enteredLowEnd`
+//! below the old window, `enteredHigh` to `enteredHighEnd` above it, and the
+//! same for `left`.
+//!
+//! @example Scroll forward by three items
+//! ```btrc
+//! import Library.Core.Memory.RingWindow;
+//!
+//! var window = RingWindow(16);
+//! window.move(0, 10, 0.0);
+//! window.move(3, 13, 120.0);
+//! if (window.enteredHigh != 10 || window.enteredHighEnd != 13) { return 1; }
+//! if (window.leftLow != 0 || window.leftLowEnd != 3 || window.direction != 1) { return 1; }
+//! if (window.slotOf(13) != 13 || window.slotOf(17) != 1) { return 1; }
+//! ```
+
+/// A window of indexes over a fixed ring of slots.
+class RingWindow {
+	private int _capacity;
+	private long long _first = 0LL;
+	private long long _end = 0LL;
+	private int _generation = 0;
+
+	/// The first index of the window.
+	public long long first { get { return self._first; } }
+
+	/// One past the last index of the window.
+	public long long end { get { return self._end; } }
+
+	/// How many slots the ring has: the widest window it maps.
+	public int capacity { get { return self._capacity; } }
+
+	/// Moves on every time `move` changes the range.
+	public int generation { get { return self._generation; } }
+
+	/// The direction of the last move that changed the range: -1 toward
+	/// lower indexes, 1 toward higher ones, 0 for a change in width only.
+	public int direction = 0;
+
+	/// The speed of motion the caller reported, in indexes or content
+	/// units per second, signed.
+	public double velocity = 0.0;
+
+	/// The first index that entered below the old window.
+	public long long enteredLow = 0LL;
+	/// One past the last index that entered below the old window.
+	public long long enteredLowEnd = 0LL;
+	/// The first index that entered above the old window.
+	public long long enteredHigh = 0LL;
+	/// One past the last index that entered above the old window.
+	public long long enteredHighEnd = 0LL;
+	/// The first index that left below the new window.
+	public long long leftLow = 0LL;
+	/// One past the last index that left below the new window.
+	public long long leftLowEnd = 0LL;
+	/// The first index that left above the new window.
+	public long long leftHigh = 0LL;
+	/// One past the last index that left above the new window.
+	public long long leftHighEnd = 0LL;
+
+	/// An empty window over a ring of `capacity` slots.
+	///
+	/// @param capacity how many slots, 1 or more
+	/// @throws when the capacity is not positive
+	public RingWindow(int capacity) {
+		if (capacity <= 0) { throw f"RingWindow capacity must be positive, not {capacity}"; }
+		self._capacity = capacity;
+	}
+
+	/// Moves the window to `first` to `end - 1`, clipped to the ring's
+	/// capacity around the leading edge of motion, and records what entered
+	/// and left.
+	///
+	/// @param first the first index wanted
+	/// @param end one past the last
+	/// @param velocity the speed of motion, signed; it decides which end a
+	/// window wider than the ring keeps
+	/// @returns true when the range changed
+	@alloc(none)
+	public bool move(long long first, long long end, double velocity) {
+		long long low = first;
+		long long high = end < first ? first : end;
+		if (high - low > (long long)self._capacity) {
+			if (velocity < 0.0) { high = low + (long long)self._capacity; } else { low = high - (long long)self._capacity; }
+		}
+		self.velocity = velocity;
+		long long oldFirst = self._first;
+		long long oldEnd = self._end;
+		if (low == oldFirst && high == oldEnd) {
+			self.enteredLow = low;
+			self.enteredLowEnd = low;
+			self.enteredHigh = high;
+			self.enteredHighEnd = high;
+			self.leftLow = low;
+			self.leftLowEnd = low;
+			self.leftHigh = high;
+			self.leftHighEnd = high;
+			return false;
+		}
+		bool disjoint = oldEnd <= low || high <= oldFirst || oldFirst == oldEnd;
+		if (disjoint) {
+			self.enteredLow = low;
+			self.enteredLowEnd = high;
+			self.enteredHigh = high;
+			self.enteredHighEnd = high;
+			self.leftLow = oldFirst;
+			self.leftLowEnd = oldEnd;
+			self.leftHigh = oldEnd;
+			self.leftHighEnd = oldEnd;
+		} else {
+			self.enteredLow = low;
+			self.enteredLowEnd = low < oldFirst ? oldFirst : low;
+			self.enteredHigh = high > oldEnd ? oldEnd : high;
+			self.enteredHighEnd = high;
+			self.leftLow = oldFirst;
+			self.leftLowEnd = oldFirst < low ? low : oldFirst;
+			self.leftHigh = oldEnd > high ? high : oldEnd;
+			self.leftHighEnd = oldEnd;
+		}
+		long long shift = (low + high) - (oldFirst + oldEnd);
+		self.direction = shift > 0LL ? 1 : (shift < 0LL ? -1 : 0);
+		self._first = low;
+		self._end = high;
+		self._generation++;
+		return true;
+	}
+
+	/// Whether an index lies inside the window.
+	///
+	/// @param index the index
+	/// @returns true from `first` to `end - 1`
+	@alloc(none)
+	public bool contains(long long index) { return index >= self._first && index < self._end; }
+
+	/// The ring slot of an index: `index mod capacity`, never negative.
+	///
+	/// @param index the index
+	/// @returns the slot
+	@alloc(none)
+	public int slotOf(long long index) {
+		long long slot = index % (long long)self._capacity;
+		return (int)(slot < 0LL ? slot + (long long)self._capacity : slot);
+	}
+
+	/// How far an index lies from the window's leading edge in the
+	/// direction of motion, for ordering work: 0 at the leading edge, rising
+	/// toward the trailing edge, and larger still outside the window.
+	///
+	/// @param index the index
+	/// @returns the distance, 0 or more
+	@alloc(none)
+	public long long distanceAhead(long long index) {
+		long long width = self._end - self._first;
+		if (self.direction < 0) {
+			if (index < self._first) { return width + (self._first - index); }
+			return index - self._first;
+		}
+		if (index >= self._end) { return width + (index - self._end) + 1LL; }
+		return self._end - 1LL - index;
+	}
+}
