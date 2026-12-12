@@ -240,6 +240,9 @@ class GpuEntryInfo:
     context: str = ""
     shape: str = ""
     workgroup: tuple[int, int, int] = (1, 1, 1)
+    # `math = precise`: f32 division and sqrt are correctly rounded on every
+    # backend (docs/design/gpu-native.md, "Precise math").
+    precise: bool = False
     params: list[GpuParameter] = field(default_factory=list)
     # The struct a vertex stage returns and a pixel stage takes.
     interface_struct: str = ""
@@ -863,6 +866,7 @@ class GpuAnalyzer:
             c_function=c_function,
             c_name=f"{c_function}__gpu",
             symbol=f"btrc_{c_function}",
+            precise=declaration.gpu.math == "precise",
         )
         is_method = isinstance(declaration, MethodDecl)
         if (

@@ -113,7 +113,9 @@ from ..syntax.tokens import TYPE_KEYWORDS, Token, TokenKind, TokenVocabulary
 VOID_PARAMETER_LIST = "A 'void' parameter must be the only one, unnamed and unqualified: write '(void)'"
 GPU_STAGE_REQUIRED = "'@gpu' requires a stage: write '@gpu(compute)', '@gpu(vertex)', '@gpu(pixel)' or '@gpu(stage)'"
 GPU_WORKGROUP_COMPUTE_ONLY = "only '@gpu(compute)' accepts a 'workgroup' clause"
-GPU_WORKGROUP_CLAUSE = "Expected 'workgroup = [...]' in '@gpu(compute, ...)'"
+GPU_WORKGROUP_CLAUSE = "Expected 'workgroup = [...]' or 'math = precise' or 'math = fast' in '@gpu(...)'"
+GPU_MATH_MODE = "'@gpu' math must be 'precise' or 'fast'"
+GPU_CLAUSE_REPEATED = "'@gpu' accepts each clause once"
 GPU_WORKGROUP_EXTENTS = "'@gpu(compute)' workgroup must have one to three positive integer constants"
 FIELD_ANNOTATION_PLACEMENT = "'{}' is only allowed on a struct field"
 SPECIALIZE_PLACEMENT = "'@specialize' is only allowed on a scalar or enum parameter of a GPU entry point"
@@ -1336,7 +1338,11 @@ class Parser:
         return names, value_params
 
     def _parse_gpu_stage(self) -> GpuStage | None:
-        """``@gpu(compute)``, ``@gpu(vertex)``, ``@gpu(pixel)`` or ``@gpu(stage)``, when one starts here."""
+        """``@gpu(compute)``, ``@gpu(vertex)``, ``@gpu(pixel)`` or ``@gpu(stage)``, when one starts here.
+
+        Clauses follow the stage: ``workgroup = [...]`` (compute only) and
+        ``math = precise`` or ``math = fast``, each at most once.
+        """
         at = self._match(TokenKind.AT_GPU)
         if not at:
             return None
@@ -1364,27 +1370,37 @@ class Parser:
         if word.type != TokenKind.IDENT or word.value not in ("compute", "vertex", "pixel", "stage"):
             raise ParseError(GPU_STAGE_REQUIRED, at.line, at.col)
         self._advance()
-        workgroup = []
-        if self._match(TokenKind.COMMA):
-            if word.value != "compute":
-                raise ParseError(GPU_WORKGROUP_COMPUTE_ONLY, at.line, at.col)
+        workgroup: list = []
+        math = ""
+        seen: set[str] = set()
+        while self._match(TokenKind.COMMA):
             clause = self._peek()
-            if clause.type != TokenKind.IDENT or clause.value != "workgroup":
+            if clause.type != TokenKind.IDENT or clause.value not in ("workgroup", "math"):
                 raise ParseError(GPU_WORKGROUP_CLAUSE, clause.line, clause.col)
+            if clause.value in seen:
+                raise ParseError(GPU_CLAUSE_REPEATED, clause.line, clause.col)
+            seen.add(clause.value)
             self._advance()
             self._expect(TokenKind.EQ)
+            if clause.value == "math":
+                mode = self._peek()
+                if mode.type != TokenKind.IDENT or mode.value not in ("precise", "fast"):
+                    raise ParseError(GPU_MATH_MODE, mode.line, mode.col)
+                self._advance()
+                math = mode.value
+                continue
+            if word.value != "compute":
+                raise ParseError(GPU_WORKGROUP_COMPUTE_ONLY, at.line, at.col)
             self._expect(TokenKind.LBRACKET)
             if not self._check(TokenKind.RBRACKET):
                 workgroup.append(self._parse_expr())
                 while self._match(TokenKind.COMMA):
                     workgroup.append(self._parse_expr())
             self._expect(TokenKind.RBRACKET)
-            self._expect(TokenKind.RPAREN)
-            if not 1 <= len(workgroup) <= 3:
-                raise ParseError(GPU_WORKGROUP_EXTENTS, at.line, at.col)
-            return GpuStage(kind=word.value, workgroup=workgroup, line=at.line, col=at.col)
         self._expect(TokenKind.RPAREN)
-        return GpuStage(kind=word.value, workgroup=workgroup, line=at.line, col=at.col)
+        if "workgroup" in seen and not 1 <= len(workgroup) <= 3:
+            raise ParseError(GPU_WORKGROUP_EXTENTS, at.line, at.col)
+        return GpuStage(kind=word.value, workgroup=workgroup, math=math, line=at.line, col=at.col)
 
     def _refuse_field_annotation(self) -> None:
         """``@position`` and ``@flat`` outside a struct field."""

@@ -203,6 +203,7 @@ class Node {
      * managed edge for a `workgroup` it never fills. Read it
      * through workgroup(), write it through workgroupMut(). */
 	public Vector<Node>? workgroupStorage;
+	public string math;
 	/* Null until written: a node pays neither a list allocation nor a
      * managed edge for a `names` it never fills. Read it
      * through names(), write it through namesMut(). */
@@ -382,6 +383,7 @@ class Node {
 		self.isUnion = false;
 		self.alias = "";
 		self.kind_ = "";
+		self.math = "";
 		self.recursive = false;
 		self.path = "";
 		self.base = "";

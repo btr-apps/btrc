@@ -2843,9 +2843,10 @@ class Parser {
 	}
 
 	/* `@gpu(compute)`, `@gpu(vertex)`, `@gpu(pixel)` or `@gpu(stage)`, when one
-	 * starts here. The stage words and `workgroup` are contextual: identifiers
+	 * starts here, with its `workgroup` and `math` clauses. The stage words,
+	 * the clause names and `precise` and `fast` are contextual: identifiers
 	 * everywhere else. */
-	/// Parses a `@gpu(compute/vertex/pixel/stage)` annotation and optional compute workgroup clause.
+	/// Parses a `@gpu(compute/vertex/pixel/stage)` annotation and its optional workgroup and math clauses.
 	public Node? parseGpuStage() {
 		if (!self.check("AT_GPU")) { return null; }
 		Token at = self.advance();
@@ -2873,18 +2874,37 @@ class Parser {
 		stage.kind_ = word.value;
 		stage.line = at.line;
 		stage.col = at.col;
-		if (self.matchTok("COMMA")) {
-			if (word.value != "compute") {
-				self.failAt(Parser.gpuWorkgroupComputeOnlyMessage(), at);
+		bool sawWorkgroup = false;
+		bool sawMath = false;
+		while (self.matchTok("COMMA")) {
+			Token clause = self.peek();
+			if (clause.type != "IDENT" || (clause.value != "workgroup" && clause.value != "math")) {
+				self.failAt(Parser.gpuWorkgroupClauseMessage(), clause);
 				return null;
 			}
-			Token clause = self.peek();
-			if (clause.type != "IDENT" || clause.value != "workgroup") {
-				self.failAt(Parser.gpuWorkgroupClauseMessage(), clause);
+			if ((clause.value == "workgroup" && sawWorkgroup) || (clause.value == "math" && sawMath)) {
+				self.failAt(Parser.gpuClauseRepeatedMessage(), clause);
 				return null;
 			}
 			self.advance();
 			self.expect("EQ");
+			if (self.failed) { return null; }
+			if (clause.value == "math") {
+				sawMath = true;
+				Token mode = self.peek();
+				if (mode.type != "IDENT" || (mode.value != "precise" && mode.value != "fast")) {
+					self.failAt(Parser.gpuMathModeMessage(), mode);
+					return null;
+				}
+				self.advance();
+				stage.math = mode.value;
+				continue;
+			}
+			sawWorkgroup = true;
+			if (word.value != "compute") {
+				self.failAt(Parser.gpuWorkgroupComputeOnlyMessage(), at);
+				return null;
+			}
 			self.expect("LBRACKET");
 			if (!self.check("RBRACKET")) {
 				Node first = self.parseExpression();
@@ -2895,14 +2915,13 @@ class Parser {
 				}
 			}
 			self.expect("RBRACKET");
-			self.expect("RPAREN");
 			if (self.failed) { return null; }
-			if (stage.workgroup().length < 1 || stage.workgroup().length > 3) {
-				self.failAt(Parser.gpuWorkgroupExtentsMessage(), at);
-			}
-			return stage;
 		}
 		self.expect("RPAREN");
+		if (self.failed) { return null; }
+		if (sawWorkgroup && (stage.workgroup().length < 1 || stage.workgroup().length > 3)) {
+			self.failAt(Parser.gpuWorkgroupExtentsMessage(), at);
+		}
 		return stage;
 	}
 
@@ -2912,8 +2931,14 @@ class Parser {
 	/// Returns the diagnostic restricting the `workgroup` clause to `@gpu(compute)`.
 	class string gpuWorkgroupComputeOnlyMessage() { return "only '@gpu(compute)' accepts a 'workgroup' clause"; }
 
-	/// Returns the diagnostic requiring `workgroup = [...]` after the comma in `@gpu(compute, ...)`.
-	class string gpuWorkgroupClauseMessage() { return "Expected 'workgroup = [...]' in '@gpu(compute, ...)'"; }
+	/// Returns the diagnostic requiring a `workgroup` or `math` clause after a comma in `@gpu(...)`.
+	class string gpuWorkgroupClauseMessage() { return "Expected 'workgroup = [...]' or 'math = precise' or 'math = fast' in '@gpu(...)'"; }
+
+	/// Returns the diagnostic requiring `precise` or `fast` after `math =`.
+	class string gpuMathModeMessage() { return "'@gpu' math must be 'precise' or 'fast'"; }
+
+	/// Returns the diagnostic refusing a repeated `@gpu` clause.
+	class string gpuClauseRepeatedMessage() { return "'@gpu' accepts each clause once"; }
 
 	/// Returns the diagnostic requiring one to three positive integer workgroup extents.
 	class string gpuWorkgroupExtentsMessage() { return "'@gpu(compute)' workgroup must have one to three positive integer constants"; }

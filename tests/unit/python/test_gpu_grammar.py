@@ -27,7 +27,9 @@ from src.compiler.python.syntax.ast.generated import (
 
 GPU_STAGE_REQUIRED = "'@gpu' requires a stage: write '@gpu(compute)', '@gpu(vertex)', '@gpu(pixel)' or '@gpu(stage)'"
 GPU_WORKGROUP_COMPUTE_ONLY = "only '@gpu(compute)' accepts a 'workgroup' clause"
-GPU_WORKGROUP_CLAUSE = "Expected 'workgroup = [...]' in '@gpu(compute, ...)'"
+GPU_WORKGROUP_CLAUSE = "Expected 'workgroup = [...]' or 'math = precise' or 'math = fast' in '@gpu(...)'"
+GPU_MATH_MODE = "'@gpu' math must be 'precise' or 'fast'"
+GPU_CLAUSE_REPEATED = "'@gpu' accepts each clause once"
 GPU_WORKGROUP_EXTENTS = "'@gpu(compute)' workgroup must have one to three positive integer constants"
 POSITION_PLACEMENT = "'@position' is only allowed on a struct field"
 FLAT_PLACEMENT = "'@flat' is only allowed on a struct field"
@@ -51,6 +53,12 @@ PROGRAMS = {
         "void one(WorkgroupPosition at) {}\n"
         "@gpu(compute, workgroup = [8, 4]) void two(WorkgroupPosition at) {}\n"
         "@gpu(compute, workgroup = [2 * 4, SIZE, 0x10]) void three(WorkgroupPosition at) {}\n"
+    ),
+    "math": (
+        "@gpu(compute, math = precise) void exact(ElementIndex at) {}\n"
+        "@gpu(vertex, math = fast) Corner place(VertexContext context) { Corner corner; return corner; }\n"
+        "@gpu(compute, workgroup = [8], math = precise) void sized(WorkgroupPosition at) {}\n"
+        "@gpu(compute, math = fast, workgroup = [8, 8]) void flipped(WorkgroupPosition at) {}\n"
     ),
     "compute-before-tuple-type": (
         "@gpu(compute) (int, int) pair() { return (1, 2); }\n"
@@ -254,6 +262,10 @@ RELATED_REFUSALS = (
     ("workgroup-unknown-option", "@gpu(compute, threads = [8]) void f() {}", GPU_WORKGROUP_CLAUSE, 1, 15),
     ("workgroup-without-equals", "@gpu(compute, workgroup [8]) void f() {}", "Expected EQ, got LBRACKET '['", 1, 25),
     ("workgroup-unclosed", "@gpu(compute, workgroup = [8) void f() {}", "Expected RBRACKET, got RPAREN ')'", 1, 29),
+    ("math-unknown-mode", "@gpu(compute, math = exact) void f() {}", GPU_MATH_MODE, 1, 22),
+    ("math-without-mode", "@gpu(pixel, math = ) Float4 f() {}", GPU_MATH_MODE, 1, 20),
+    ("math-repeated", "@gpu(compute, math = fast, math = fast) void f() {}", GPU_CLAUSE_REPEATED, 1, 28),
+    ("workgroup-repeated", "@gpu(compute, workgroup = [8], workgroup = [8]) void f() {}", GPU_CLAUSE_REPEATED, 1, 32),
     ("stage-unclosed", "@gpu(compute void f() {}", "Expected RPAREN, got VOID 'void'", 1, 14),
     ("stage-and-realtime", "@gpu(compute) @realtime void f() {}", "@gpu and @realtime cannot be combined", 1, 25),
     ("stage-on-var", "@gpu(compute) var x = 1;", "@gpu cannot be applied to variables", 1, 15),
@@ -387,6 +399,14 @@ class TestGpuStage:
         assert isinstance(name, Identifier) and name.name == "SIZE"
         assert isinstance(literal, IntLiteral) and (literal.value, literal.raw) == (16, "0x10")
         assert (product.line, product.col) == (1, 28)
+
+    @pytest.mark.parametrize("mode", ["precise", "fast"])
+    def test_math_clause_names_the_mode(self, mode):
+        f = function(f"@gpu(pixel, math = {mode}) Float4 entry(Corner corner) {{ return corner.position; }}")
+        assert f.gpu == GpuStage(kind="pixel", workgroup=[], math=mode)
+
+    def test_math_clause_is_optional(self):
+        assert function("@gpu(compute) void entry() {}").gpu.math == ""
 
     def test_workgroup_belongs_to_compute_only(self):
         with pytest.raises(ParseError, match=r"only '@gpu\(compute\)' accepts a 'workgroup' clause at 1:1"):

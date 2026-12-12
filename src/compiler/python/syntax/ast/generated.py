@@ -171,6 +171,7 @@ class Decorator:
 class GpuStage:
     kind: str = ""
     workgroup: list[expr] = _dc_field(default_factory=list)
+    math: str = ""
     line: int = _dc_field(default=0, compare=False)
     col: int = _dc_field(default=0, compare=False)
 

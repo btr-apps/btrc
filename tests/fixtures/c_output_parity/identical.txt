@@ -699,6 +699,7 @@ gpu/GpuNestedFor.btrc
 gpu/GpuNestedIf.btrc
 gpu/GpuNestedLoops.btrc
 gpu/GpuOffscreenTriangle.btrc
+gpu/GpuPreciseMath.btrc
 gpu/GpuReadWriteBuffers.btrc
 gpu/GpuRenderTargets.btrc
 gpu/GpuRoundClampNot.btrc

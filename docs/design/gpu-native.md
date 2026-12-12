@@ -63,15 +63,16 @@ New and changed productions:
 ```ebnf
   gpu_annotation = "@gpu" "(" gpu_stage ")" ;
 
-  gpu_stage   = "compute" [ "," "workgroup" "=" "[" expr { "," expr } "]" ]
-              | "vertex"
-              | "pixel"
-              | "stage"
-                (* compute, vertex, pixel, stage, workgroup and instance are
-                   contextual words: IDENT tokens with these spellings, read
-                   as stage words only here. They are not keywords.
+  gpu_stage   = ( "compute" | "vertex" | "pixel" | "stage" ) { "," gpu_clause }
+                (* compute, vertex, pixel, stage, workgroup, math, precise,
+                   fast and instance are contextual words: IDENT tokens with
+                   these spellings, read as stage words only here. They are
+                   not keywords. Each clause appears at most once.
                    "workgroup" is only allowed for the "compute" stage, with
                    one to three extents, each an integer constant expression. *) ;
+
+  gpu_clause  = "workgroup" "=" "[" expr { "," expr } "]"
+              | "math" "=" ( "precise" | "fast" ) ;
 
   member_body = [ "abstract" ] [ "override" ] [ gpu_annotation ] [ "@realtime" ]
                 [ "keep" ] method_or_field_or_property ;
@@ -113,7 +114,8 @@ parsing exactly as today.
 ```asdl
     -- kind is "compute", "vertex" or "pixel". workgroup holds the one to
     -- three extents of `@gpu(compute, workgroup = [...])`, empty otherwise.
-    gpu_stage = GpuStage(string kind, expr* workgroup)
+    -- math is "precise" or "fast" from a `math = ...` clause, "" without one.
+    gpu_stage = GpuStage(string kind, expr* workgroup, string math)
                 attributes(int line, int col)
 
     decl = ...
@@ -468,6 +470,29 @@ The call keeps the same argument order. Each stage numbers these read-only
 parameters from zero in declaration order and carries their scalar types in
 the shader descriptor. Dispatch and draw pack their bits separately from
 uniforms. See [GPU IR and backends](../compiler/gpu-ir-and-backends.md).
+
+**Precise math.** `math = precise` in any stage's `@gpu(...)` makes every
+`float` (and float vector) `/` and `sqrt` in the entry, and in every helper it
+reaches, correctly rounded on every backend. `math = fast`, and an entry with
+no `math` clause, keep the native instructions: correctly rounded on Metal
+(fast math is off), PTX (`div.rn`, `sqrt.rn`) and the CPU, but up to 2.5 ulp
+off on Vulkan, WebGPU and D3D. A helper shared by a precise and a fast entry
+of one module is lowered precise for both. Every `Library.ML` kernel is
+precise, so training gives the same division and square-root bits on every
+GPU.
+
+Stage 4 does the work, so the emitters see ordinary IR. A quotient takes the
+native quotient of the operands' significands, both scaled into `[1, 2)`, as
+an estimate Q0 of Q = round(A * 2^s / B), where A and B are the 24-bit
+significands and s is 24 when A < B and 23 otherwise. The residual
+R = A * 2^s - Q0 * B is small, so its low 32 bits, from wrapping `u32`
+products, are all of it. One Newton step Q0 + R / B and a final comparison
+of 2R with B give Q, which the operands' exponents then scale. A square root
+does the same with N - S0^2 for the root's significand S. Zero, subnormal,
+infinite and NaN operands, and quotients below the normal range, keep the
+native result, so subnormal results follow each backend's flush mode. A
+quotient above the range is an infinity of the right sign. Precise `/` is 71
+IR operations and `sqrt` 49, besides their constants, against one each.
 
 ### 2.9 GPU compilation of a function body
 
@@ -1068,6 +1093,7 @@ differ between backends.
 | Format-less `WriteTexture2D` | rejected | native | image format `Unknown`; capability `StorageImageWriteWithoutFormat` | no payload | typed UAV declared with the sample type; D supplies the view format |
 | Floating-point contraction and fast math (must be off, so `a * b + c` is two rounded operations everywhere and only `fma` fuses) | native: WGSL does not contract | D compiles the library with fast math disabled (`MTLCompileOptions.mathMode = MTLMathModeSafe`, or `fastMathEnabled = NO` before macOS 15); `--gpu-metallib` passes `-fno-fast-math` | E decorates every floating-point arithmetic result `NoContraction` | E never emits `fma` for separate multiply and add | E sets the `precise` mask on every float `add`, `mul`, `div` |
 | Integer `/` and `%` (2.9 has already made the divisor nonzero) | native | native, except that E passes a 32-bit constant numerator through `simd_broadcast_first`: Metal on Apple silicon miscompiled `0xffffffffu / b` beside other divisions by `b` in compute, vertex and fragment functions (858993471 for b = 5; `tests/corpus/gpu/GpuSignedDivision.btrc`). A uniform zero would also do, but render entries have none | signed: E divides magnitudes with `OpUDiv`/`OpUMod`, the sign applied with `OpSelect`; never `OpSDiv` or `OpSRem`, which NVIDIA's Vulkan driver gets wrong for negative operands (`-1 % 1872873764` gave 549219767; `tests/corpus/gpu/GpuSignedDivision.btrc`) | native | E: magnitudes with `udiv`, the sign fixed after |
+| Float `/` and `sqrt` in a `math = precise` entry (2.8) | none: Stage 4 has already expanded them | none | none | none | none |
 | Language version | WGSL as accepted by `naga` 29 | MSL 3.0; 3.1 when the entry needs `BFLOAT16` | SPIR-V 1.5 for Vulkan 1.2 | PTX ISA 7.0, 64-bit addresses, target `sm_60` | DXBC shader model 5.0 (docs/design/gpu-d3d12.md) |
 
 The `bf16` conversions and the reserved-word list are data in `gpu.toml`, so
