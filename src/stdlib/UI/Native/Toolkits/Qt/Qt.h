@@ -24,6 +24,7 @@
 #include <QtGui/QCursor>
 #include <QtGui/QImage>
 #include <QtWidgets/QMainWindow>
+#include <QtWidgets/QMenu>
 #include <QtWidgets/QWidget>
 #include <stdlib.h>
 #include <string.h>
@@ -233,7 +234,6 @@ void btrcQtModesRequest(BtrcShimWindow* window, int mode, bool on);
 /* Menus.cpp. */
 void btrcQtAttachMenuBar(BtrcShimWindow* window);
 void btrcQtForgetWindowMenus(BtrcShimWindow* window);
-class QMenu;
 void btrcQtBuildMenu(QMenu* menu, const BtrcShimMenu* tree, unsigned int window);
 
 /* External.cpp: runs the pollers other libraries registered. Returns how
