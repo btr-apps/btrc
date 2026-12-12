@@ -567,7 +567,7 @@ static void releaseMapping(void *owner) {
 /* Linear GPU resources can expose a CPU mapping of a different backing
  * store, even after a successful DMA_BUF_IOCTL_SYNC. Only sample buffers
  * allocated directly in system memory by these kernel exporters. */
-static bool hasCpuStorage(int fd) {
+static bool readCpuStorage(int fd) {
     char path[64], line[256];
     snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
     FILE *info = fopen(path, "re");
@@ -581,6 +581,49 @@ static bool hasCpuStorage(int fd) {
     }
     fclose(info);
     return supported;
+}
+
+/* A producer cycles through a few buffers, so the answer for each is kept,
+ * by inode, with a descriptor that keeps the kernel from giving the inode to
+ * another buffer: a frame reads /proc only for a buffer it has not seen.
+ * Like a view's imports, at most BUFFER_LIMIT are held, and they go when
+ * the last view does. */
+enum { STORAGE_LIMIT = BUFFER_LIMIT };
+static struct { dev_t device; ino_t inode; int fd; bool cpu; unsigned long long used; } storage[STORAGE_LIMIT];
+static int storageCount;
+static unsigned long long storageClock;
+
+static void forgetStorage(void) {
+    for (int i = 0; i < storageCount; i++) { close(storage[i].fd); }
+    storageCount = 0;
+}
+
+static bool hasCpuStorage(int fd) {
+    struct stat info;
+    if (fstat(fd, &info)) { return false; }
+    for (int i = 0; i < storageCount; i++) {
+        if (storage[i].device == info.st_dev && storage[i].inode == info.st_ino) {
+            storage[i].used = ++storageClock;
+            return storage[i].cpu;
+        }
+    }
+    bool cpu = readCpuStorage(fd);
+    int kept = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (kept < 0) { return cpu; }
+    int slot = storageCount;
+    if (storageCount == STORAGE_LIMIT) {
+        slot = 0;
+        for (int i = 1; i < storageCount; i++) { if (storage[i].used < storage[slot].used) { slot = i; } }
+        close(storage[slot].fd);
+    } else {
+        storageCount++;
+    }
+    storage[slot].device = info.st_dev;
+    storage[slot].inode = info.st_ino;
+    storage[slot].fd = kept;
+    storage[slot].cpu = cpu;
+    storage[slot].used = ++storageClock;
+    return cpu;
 }
 
 static bool presentLinear(BtrcShimControl *picture, BtrcDmaBufFrame *packet) {
@@ -718,6 +761,7 @@ void btrcLinuxFrameDestroy(BtrcLinuxFrameView *view) {
     if (*where) { *where = view->next; }
     btrcShimControlDestroy(view->picture);
     free(view);
+    if (!views) { forgetStorage(); }
 }
 
 const char *btrcLinuxFrameListen(BtrcLinuxFrameView *view, int producerPid) {

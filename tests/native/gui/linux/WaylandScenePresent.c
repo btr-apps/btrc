@@ -203,27 +203,33 @@ int main(void) {
     }
 
     /* On the display clock: change a card each frame and present it, as an
-     * application's render does. A presented frame more than one and a half
-     * refresh periods after the one before it means a frame was dropped. */
+     * application's render does. Each display frame's change must reach the
+     * screen in a frame of its own: a display frame without a presented
+     * frame of the window is a dropped frame. The compositor's own timing is
+     * reported too: a presented frame more than one and a half refresh
+     * periods after the one before it means the compositor skipped a frame. */
     btrcShimWindowSetDisplayFrameActive(w, true);
-    int refresh = 0, displayFrames = 0, dropped = 0;
-    unsigned frames = btrcWaylandWindowFrames(w->native);
+    int refresh = 0, displayFrames = 0, late = 0;
+    unsigned frames = btrcWaylandWindowFrames(w->native), firstFrames = 0;
     uint32_t lastPresented = 0;
-    bool seen = false;
-    double cpuStart = clockMilliseconds(CLOCK_PROCESS_CPUTIME_ID), wallStart = clockMilliseconds(CLOCK_MONOTONIC);
+    double cpuStart = 0, wallStart = 0;
     while (displayFrames < ANIMATED_FRAMES) {
         assert(btrcShimWaitEvent(&event, 1000));
         if (btrcWaylandWindowFrames(w->native) != frames) {
-            frames = btrcWaylandWindowFrames(w->native);
             uint32_t presented = btrcWaylandWindowPresentedMs(w->native);
-            if (seen && refresh > 0) {
+            if (displayFrames > 1 && refresh > 0) {
                 double period = 1e6 / refresh, gap = (double)(uint32_t)(presented - lastPresented);
-                if (gap > 1.5 * period) { dropped += (int)(gap / period + 0.5) - 1; }
+                if (gap > 1.5 * period) { late += (int)(gap / period + 0.5) - 1; }
             }
+            frames = btrcWaylandWindowFrames(w->native);
             lastPresented = presented;
-            seen = displayFrames > 0;
         }
         if (event.type != BTRC_SHIM_EVENT_DISPLAY_FRAME) { continue; }
+        if (!displayFrames) {
+            firstFrames = btrcWaylandWindowFrames(w->native);
+            cpuStart = clockMilliseconds(CLOCK_PROCESS_CPUTIME_ID);
+            wallStart = clockMilliseconds(CLOCK_MONOTONIC);
+        }
         refresh = event.frameRefreshRateMillihertz;
         ++displayFrames;
         btrcShimFillSet(cards[displayFrames % CARDS], (unsigned char)(displayFrames * 7), 90, 160, 255, 12);
@@ -232,8 +238,14 @@ int main(void) {
     double frameMs = (clockMilliseconds(CLOCK_PROCESS_CPUTIME_ID) - cpuStart) / ANIMATED_FRAMES;
     double seconds = (clockMilliseconds(CLOCK_MONOTONIC) - wallStart) / 1e3;
     btrcShimWindowSetDisplayFrameActive(w, false);
-    printf("SCENE_DISPLAY|refresh_mhz=%d|frames=%d|seconds=%.3f|dropped=%d|cpu_ms_per_frame=%.3f\n",
-           refresh, ANIMATED_FRAMES, seconds, dropped, frameMs);
+    /* The last change is presented at the next display frame. */
+    double settle = clockMilliseconds(CLOCK_MONOTONIC) + 200;
+    while (btrcWaylandWindowFrames(w->native) - firstFrames < (unsigned)ANIMATED_FRAMES && clockMilliseconds(CLOCK_MONOTONIC) < settle) {
+        btrcShimWaitEvent(&event, 10);
+    }
+    int dropped = ANIMATED_FRAMES - (int)(btrcWaylandWindowFrames(w->native) - firstFrames);
+    printf("SCENE_DISPLAY|refresh_mhz=%d|frames=%d|seconds=%.3f|dropped=%d|compositor_late=%d|cpu_ms_per_frame=%.3f\n",
+           refresh, ANIMATED_FRAMES, seconds, dropped, late, frameMs);
     expectFullRepaint(w);
 
     /* Uncapped: change and present back to back, taking whatever events
@@ -251,7 +263,7 @@ int main(void) {
     printf("SCENE_UNCAPPED|presents=%d|presents_per_s=%.0f|committed=%u|cpu_ms_per_present=%.3f\n", UNCAPPED_FRAMES,
            UNCAPPED_FRAMES / uncappedSeconds, btrcWaylandWindowFrames(w->native) - frames, uncappedMs);
     expectFullRepaint(w);
-    if (refresh < 119000 || dropped || frameMs > FRAME_BUDGET_MS * scale * scale || uncappedMs > FRAME_BUDGET_MS * scale * scale) {
+    if (refresh < 119000 || dropped > 0 || frameMs > FRAME_BUDGET_MS * scale * scale || uncappedMs > FRAME_BUDGET_MS * scale * scale) {
         fprintf(stderr, "display run missed: %d mHz (want 120 Hz or faster), %d dropped, %.3f ms a frame, %.3f ms a present uncapped (budget %.1f)\n",
                 refresh, dropped, frameMs, uncappedMs, FRAME_BUDGET_MS * scale * scale);
         return 1;

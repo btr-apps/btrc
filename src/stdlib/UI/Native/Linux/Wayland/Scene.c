@@ -576,6 +576,9 @@ void btrcShimPictureSet(BtrcShimControl *picture, const unsigned char *pixels, i
 void btrcWaylandPictureStorage(BtrcShimControl *picture, unsigned char *pixels, size_t stride,
                                int width, int height, enum BtrcWaylandPixelLayout layout,
                                void *owner, void (*release)(void *)) {
+    /* Clearing a picture that shows nothing changes nothing: a shared frame
+     * on the direct path clears it for every frame. */
+    if (!pixels && !picture->image && !release && !picture->releaseImage) { return; }
     if (picture->releaseImage) { picture->releaseImage(picture->imageOwner); }
     else { free(picture->image); }
     picture->image = pixels;
