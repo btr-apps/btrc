@@ -264,21 +264,16 @@ class DeclaredEffects:
 
     @classmethod
     def mismatches(cls, implementation, implementation_label: str, base, base_label: str) -> list[str]:
-        """Diagnostics for an override's declared effects its base does not declare."""
-        messages = [
+        """Diagnostics for the inherited effect annotations an override does not repeat.
+
+        Blocking is checked by the UI effect analysis, where a base class
+        method's inferred effect is known.
+        """
+        return [
             cls.missing(implementation_label, annotation, base_label)
             for flag, annotation in cls.INHERITED
             if getattr(base, flag, False) and not cls.carries(implementation, flag)
         ]
-        category = getattr(implementation, "ui_effect", "")
-        if (
-            category
-            and category != getattr(base, "ui_effect", "")
-            and not getattr(base, "is_ui", False)
-            and not getattr(base, "ui_blocking", False)
-        ):
-            messages.append(cls.declare(cls.blocking(category), base_label, implementation_label))
-        return messages
 
 
 class SourceMacroNamespace:
@@ -491,6 +486,27 @@ class DeclarationIndex:
             owner = parent
             seen.add(owner.name)
         return owner.name, signature
+
+    def interface_declarations(self, interface_name: str, method_name: str) -> list[tuple[str, MethodSig]]:
+        """Every declaration of `method_name` in `interface_name` and the interfaces it extends, parent first.
+
+        A sub-interface that redeclares a method adds a declaration of its own;
+        each declaration binds the classes that implement the sub-interface.
+        """
+        declarations: list[tuple[str, MethodSig]] = []
+        seen: set[str] = set()
+        current = interface_name
+        while current and current not in seen:
+            seen.add(current)
+            resolved = self.interface_method(current, method_name)
+            if resolved is None:
+                break
+            if all(resolved[1] is not signature for _owner, signature in declarations):
+                declarations.append(resolved)
+            info = self.interface_table.get(resolved[0])
+            current = info.parent if info is not None else None
+        declarations.reverse()
+        return declarations
 
     def can_access_private(self, current_class_name: str | None, owner: str) -> bool:
         """Whether ``current_class_name`` may access private members declared on ``owner``."""

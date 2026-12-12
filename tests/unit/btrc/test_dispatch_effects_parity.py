@@ -23,13 +23,32 @@ from tests.unit.btrc.selfhost_snippet_harness import (
 
 pytestmark = pytest.mark.skipif(host_c_compiler() is None, reason="needs a C compiler")
 
-# A blocking operation and a @ui root, so the UI effect analysis runs.
+# Blocking operations. The override checks run with or without a @ui root.
 PRELUDE = """
 @blocking(io) void readDisk() { }
-@ui void frame() { }
+@blocking(threadWait) void waitForPeer() { }
 """
 
 ACCEPTED = {
+    "override-blocks-like-its-base-body": """
+class Base {
+    public Base() {}
+    public void save() { readDisk(); }
+}
+class Derived extends Base {
+    public Derived() {}
+    public override void save() { readDisk(); }
+}
+class Declared extends Base {
+    public Declared() {}
+    @blocking(io) public override void save() { }
+}
+""",
+    "sub-interface-repeats-the-parent-declaration": """
+interface IJob { @nothrow @blocking(io) void run(); }
+interface IBatch extends IJob { @nothrow @blocking(io) void run(); }
+class Batch implements IBatch { @nothrow public void run() { readDisk(); } }
+""",
     "annotated-interface-blocking": """
 interface IStore { @blocking(io) void load(); }
 class FileStore implements IStore {
@@ -109,6 +128,62 @@ class Derived extends Base {
 }
 """,
         "declare `@blocking(io)` on `Base.save`, which `Derived.save` requires",
+    ),
+    "override-blocks-in-another-category-than-its-base-body": (
+        """
+class Base {
+    public Base() {}
+    public void save() { readDisk(); }
+}
+class Derived extends Base {
+    public Derived() {}
+    public override void save() { waitForPeer(); }
+}
+""",
+        "declare `@blocking(threadWait)` on `Base.save`, which `Derived.save` requires",
+    ),
+    "override-blocks-under-an-abstract-method": (
+        """
+abstract class Base {
+    public abstract void save();
+}
+class Derived extends Base {
+    public Derived() {}
+    public override void save() { readDisk(); }
+}
+""",
+        "declare `@blocking(io)` on `Base.save`, which `Derived.save` requires",
+    ),
+    "implementation-blocks-under-an-inherited-declaration": (
+        """
+interface IJob { void run(); }
+interface IBatch extends IJob { @blocking(io) void run(); }
+class Batch implements IBatch { public void run() { readDisk(); } }
+""",
+        "declare `@blocking(io)` on `IJob.run`, which `Batch.run` requires",
+    ),
+    "blocking-hint-names-the-first-listed-interface": (
+        """
+interface IFirst { void run(); }
+interface ISecond { void run(); }
+class Job implements IFirst, ISecond { public void run() { readDisk(); } }
+""",
+        "declare `@blocking(io)` on `IFirst.run`, which `Job.run` requires",
+    ),
+    "sub-interface-drops-a-nothrow-declaration": (
+        """
+interface IJob { @nothrow void run(); }
+interface IBatch extends IJob { void run(); }
+""",
+        "Override 'IBatch.run' of @nothrow method 'IJob.run' must be declared @nothrow",
+    ),
+    "implementation-of-a-redeclared-nothrow-method": (
+        """
+interface IJob { @nothrow void run(); }
+interface IBatch extends IJob { @nothrow void run(); }
+class Batch implements IBatch { public void run() { } }
+""",
+        "Override 'Batch.run' of @nothrow method 'IJob.run' must be declared @nothrow",
     ),
     "override-of-a-nothrow-method": (
         """
@@ -217,6 +292,20 @@ def test_both_compilers_refuse_with_the_same_text(
     assert reference.returncode != 0 and selfhost.returncode != 0
     assert diagnostic in reference.stderr, reference.stderr
     assert diagnostic in selfhost.stderr, selfhost.stderr
+
+
+def test_an_override_is_checked_without_a_ui_root(
+    semantic_btrcc: Path, tmp_path: Path
+) -> None:
+    """The check is modular: another module's @ui root may call the base, so none is needed here."""
+    body, diagnostic = REFUSED["implementation-blocks-under-an-unannotated-interface"]
+    source = _program(body)
+    assert "@ui" not in source
+    for result in (
+        compile_reference_source(tmp_path, source)[0],
+        compile_source(semantic_btrcc, tmp_path, source)[0],
+    ):
+        assert result.returncode != 0 and diagnostic in result.stderr, result.stderr
 
 
 def test_a_blocking_implementation_is_refused_where_it_is_written(

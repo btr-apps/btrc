@@ -604,6 +604,10 @@ class DeclarationValidator {
 						if (!self.names.callableSignatureSame(method, inheritedMethod)) {
 							TypeValidator.fail("Interface method '" + declaration.name + "." + method.name + "' conflicts with inherited signature", method);
 						}
+						string inheritedOwner = self.state.analyzed.interfaceMethodOwner(declaration.parent, method.name);
+						for message in DeclaredEffects.mismatches(method, declaration.name + "." + method.name, inheritedMethod, inheritedOwner + "." + method.name) {
+							TypeValidator.fail(message, method);
+						}
 					}
 				}
 				methodIndex = methodIndex + 1;

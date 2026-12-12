@@ -655,8 +655,10 @@ class HierarchyValidator:
             class_info = self.index.class_table.get(declaration.name)
             if class_info is None:
                 continue
+            # A class that lists an interface and its parent meets each declaration once.
+            reported: set[str] = set()
             for interface_name in class_info.interfaces:
-                self._validate_interface(declaration, class_info, interface_name)
+                self._validate_interface(declaration, class_info, interface_name, reported)
             self._validate_abstract_parent(declaration, class_info)
 
     def _validate_interface_redeclarations(self, program: Program) -> None:
@@ -672,8 +674,14 @@ class HierarchyValidator:
                     self._validate_signature(
                         declaration.name, method, inherited, f"parent interface '{declaration.parent}'"
                     )
+                    resolved = self.index.interface_method(declaration.parent, method.name)
+                    owner = resolved[0] if resolved is not None else declaration.parent
+                    for message in DeclaredEffects.mismatches(
+                        method, f"{declaration.name}.{method.name}", inherited, f"{owner}.{method.name}"
+                    ):
+                        self.context.error(message, method.line, method.col)
 
-    def _validate_interface(self, declaration, class_info, interface_name) -> None:
+    def _validate_interface(self, declaration, class_info, interface_name, reported: set[str]) -> None:
         if interface_name not in self.index.interface_table:
             self.context.error(f"Interface '{interface_name}' not found", declaration.line, declaration.col)
             return
@@ -745,14 +753,18 @@ class HierarchyValidator:
                 substitutions,
             )
             implementation_label = f"{class_info.method_owners.get(method_name, declaration.name)}.{method_name}"
-            resolved = self.index.interface_method(interface_name, method_name)
-            signature_label = f"{resolved[0] if resolved is not None else interface_name}.{method_name}"
-            for message in DeclaredEffects.mismatches(implementation, implementation_label, signature, signature_label):
-                self.context.error(
-                    message,
-                    getattr(implementation, "line", declaration.line),
-                    getattr(implementation, "col", declaration.col),
-                )
+            for owner, declared in self.index.interface_declarations(interface_name, method_name):
+                for message in DeclaredEffects.mismatches(
+                    implementation, implementation_label, declared, f"{owner}.{method_name}"
+                ):
+                    if message in reported:
+                        continue
+                    reported.add(message)
+                    self.context.error(
+                        message,
+                        getattr(implementation, "line", declaration.line),
+                        getattr(implementation, "col", declaration.col),
+                    )
             if getattr(implementation, "access", "public") != "public":
                 self.context.error(
                     f"Interface method implementation '{declaration.name}.{method_name}' must be public",

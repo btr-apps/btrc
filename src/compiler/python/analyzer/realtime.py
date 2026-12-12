@@ -1276,15 +1276,18 @@ class UiEffectAnalyzer:
         has_custom_effects = any(
             bool(ann.forbids or ann.requires_caller) for ann in self.index.annotation_table.values()
         )
+        self._index_callables(program)
+        # Every override is checked against its base declarations, whether or
+        # not a @ui root reaches it: another module's root may.
         if (
             not self._has_ui_root(program)
             and not check_unmarked
             and not collect_blocking_effects
             and not has_custom_effects
+            and not any(self._base_declarations(callable_) for callable_ in self.callables.values())
         ):
             return {}
         self._custom_effects = has_custom_effects
-        self._index_callables(program)
         # A call through an interface adds its signature's callable while
         # the bodies are scanned; a signature has no body to scan.
         for callable_ in list(self.callables.values()):
@@ -1348,9 +1351,15 @@ class UiEffectAnalyzer:
         return bases
 
     def _check_override_blocking(self, unsafe: set[str]) -> None:
-        """An override blocks only in a category its base declares (R4)."""
+        """An override blocks only in a category each of its base declarations covers (R4).
+
+        A base covers the categories it declares; a base class method with a
+        body also covers the category its own body is inferred to block in.
+        The hint names the first base, in declaration order, that does not
+        cover the override's category.
+        """
         for key, callable_ in self.callables.items():
-            if key not in unsafe or key in self._ui_roots or getattr(callable_.declaration, "ui_effect", ""):
+            if key not in unsafe or key in self._ui_roots:
                 continue
             bases = self._base_declarations(callable_)
             if not bases:
@@ -1360,11 +1369,10 @@ class UiEffectAnalyzer:
                 continue
             category = witness.effect.category
             for label, base in bases:
-                if (
-                    getattr(base, "ui_effect", "") == category
-                    or getattr(base, "is_ui", False)
-                    or getattr(base, "ui_blocking", False)
-                ):
+                # A @ui base already forbids every category to its overrides.
+                if getattr(base, "is_ui", False) or getattr(base, "ui_blocking", False):
+                    continue
+                if category in self._covered_categories(label, base, unsafe):
                     continue
                 with self.session.source(callable_.source_file):
                     self.session.error(
@@ -1372,6 +1380,25 @@ class UiEffectAnalyzer:
                         callable_.declaration.line,
                         callable_.declaration.col,
                     )
+                break
+
+    def _covered_categories(self, label: str, base, unsafe: set[str]) -> set[str]:
+        """The blocking categories a base declaration lets its overrides block in."""
+        covered = {getattr(base, "ui_effect", "")} - {""}
+        if not isinstance(base, ast.MethodDecl) or getattr(base, "is_abstract", False):
+            return covered
+        # The base's own body is part of its group, which this one depends on.
+        base_key = self._declaration_keys.get(id(base))
+        if base_key is not None:
+            if base_key in unsafe:
+                witness = self._first_witness(base_key, unsafe, frozenset())
+                if witness is not None:
+                    covered.add(witness.effect.category)
+        else:
+            inferred = self._external_blocking_effects.get(label, "")
+            if inferred:
+                covered.add(inferred)
+        return covered
 
     def _callable_custom_tags(self, callable_: RealtimeCallable, class_decorators: dict[str, set[str]]) -> set[str]:
         decl = callable_.declaration

@@ -1260,16 +1260,15 @@ class DeclaredEffects {
 
 	class string missing(string implementation, string annotation, string base) { return f"Override '{implementation}' of {annotation} method '{base}' must be declared {annotation}"; }
 
-	/* Diagnostics for an override's declared effects its base does not declare.
-	 * @alloc(none) is the stricter promise, so it keeps an @alloc(arena) one. */
+	/* Diagnostics for the inherited effect annotations an override does not
+	 * repeat. @alloc(none) is the stricter promise, so it keeps an
+	 * @alloc(arena) one. Blocking is checked by the UI effect analysis, where a
+	 * base class method's inferred effect is known. */
 	class Vector<string> mismatches(Node implementation, string implementationLabel, Node base, string baseLabel) {
 		Vector<string> messages = [];
 		if (base.isNothrow && !implementation.isNothrow) { messages.push(DeclaredEffects.missing(implementationLabel, "@nothrow", baseLabel)); }
 		if (base.isNoalloc && !implementation.isNoalloc) { messages.push(DeclaredEffects.missing(implementationLabel, "@noalloc", baseLabel)); }
 		if (base.isAllocArena && !implementation.isAllocArena && !implementation.isNoalloc) { messages.push(DeclaredEffects.missing(implementationLabel, "@alloc(arena)", baseLabel)); }
-		if (!implementation.uiEffect.isEmpty() && implementation.uiEffect != base.uiEffect && !base.isUi && !base.uiBlocking) {
-			messages.push(DeclaredEffects.declare(DeclaredEffects.blocking(implementation.uiEffect), baseLabel, implementationLabel));
-		}
 		return messages;
 	}
 }

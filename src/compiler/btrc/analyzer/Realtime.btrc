@@ -1655,9 +1655,11 @@ class UiEffectAnalyzer {
 			Node ann = self.analyzed.annotationTable.get(aname);
 			if (ann.forbids().length > 0 || ann.requiresCaller().length > 0) { hasCustomEffects = true; break; }
 		}
-		if (!self.hasUiRoot() && !checkUnmarked && !collectBlockingEffects && !hasCustomEffects) { return; }
-		self.customEffects = hasCustomEffects;
 		self.indexCallables();
+		/* Every override is checked against its base declarations, whether or
+		 * not a @ui root reaches it: another module's root may. */
+		if (!self.hasUiRoot() && !checkUnmarked && !collectBlockingEffects && !hasCustomEffects && !self.hasOverride()) { return; }
+		self.customEffects = hasCustomEffects;
 		Map<string, Node> sharedGlobals = {};
 		sharedGlobals.merge(self.analyzed.globalVarTypes);
 		Vector<string> activeOrder = self.order;
@@ -1673,7 +1675,8 @@ class UiEffectAnalyzer {
 				}
 				rIdx = rIdx + 1;
 			}
-			/* Every override is checked against its base declaration, reached or not. */
+			/* Every override is checked against its base declarations, reached
+			 * or not, and a base class method's body is inferred with it. */
 			for key in self.order {
 				Vector<string> baseLabels = [];
 				Vector<Node> bases = [];
@@ -1681,6 +1684,13 @@ class UiEffectAnalyzer {
 				if (bases.length > 0 && !queued.has(key)) {
 					queued.put(key, true);
 					worklist.push(key);
+				}
+				for base in bases {
+					string baseKey = AstIdentity.key(base);
+					if (self.declarationKeys.has(baseKey) && !queued.has(self.declarationKeys.get(baseKey))) {
+						queued.put(self.declarationKeys.get(baseKey), true);
+						worklist.push(self.declarationKeys.get(baseKey));
+					}
 				}
 			}
 			int head = 0;
@@ -2228,12 +2238,25 @@ class UiEffectAnalyzer {
 		}
 	}
 
-	/* An override blocks only in a category its base declares (R4). */
+	private bool hasOverride() {
+		for key in self.order {
+			Vector<string> labels = [];
+			Vector<Node> bases = [];
+			self.baseDeclarations(self.callables.get(key), labels, bases);
+			if (bases.length > 0) { return true; }
+		}
+		return false;
+	}
+
+	/* An override blocks only in a category each of its base declarations
+	 * covers (R4). A base covers the categories it declares; a base class
+	 * method with a body also covers the category its own body is inferred to
+	 * block in. The hint names the first base, in declaration order, that does
+	 * not cover the override's category. */
 	private void checkOverrideBlocking(Map<string, bool> unsafe) {
 		for key in self.order {
 			if (!unsafe.has(key) || self.uiRoots.has(key)) { continue; }
 			RealtimeCallable callable = self.callables.get(key);
-			if (!callable.declaration.uiEffect.isEmpty()) { continue; }
 			Vector<string> labels = [];
 			Vector<Node> bases = [];
 			self.baseDeclarations(callable, labels, bases);
@@ -2244,12 +2267,29 @@ class UiEffectAnalyzer {
 			int b = 0;
 			while (b < bases.length) {
 				Node base = bases.get(b);
-				if (base.uiEffect != witness.category && !base.isUi && !base.uiBlocking) {
+				/* A @ui base already forbids every category to its overrides. */
+				if (!base.isUi && !base.uiBlocking && !self.coversCategory(labels.get(b), base, witness.category, unsafe)) {
 					FeDiagnosticSources.fail(DeclaredEffects.declare(DeclaredEffects.blocking(witness.category), labels.get(b), callable.label), callable.declaration.line, callable.declaration.col);
 				}
 				b = b + 1;
 			}
 		}
+	}
+
+	/* Whether a base declaration lets its overrides block in `category`. */
+	private bool coversCategory(string label, Node base, string category, Map<string, bool> unsafe) {
+		if (base.uiEffect == category) { return true; }
+		if (base.kind != NK_METHOD_DECL || base.isAbstract) { return false; }
+		/* The base's own body is part of its group, which this one depends on. */
+		string baseKey = AstIdentity.key(base);
+		if (self.declarationKeys.has(baseKey)) {
+			string callableKey = self.declarationKeys.get(baseKey);
+			if (!unsafe.has(callableKey)) { return false; }
+			Map<string, bool> visiting = {};
+			RealtimeWitness? witness = self.firstWitness(callableKey, unsafe, visiting);
+			return witness != null && witness.category == category;
+		}
+		return self.externalBlockingEffects.has(label) && self.externalBlockingEffects.get(label) == category;
 	}
 
 	private void sourceCall(Node declaration, Node call, RealtimeCallable callable, string owner = "") {
