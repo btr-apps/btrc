@@ -255,9 +255,7 @@ class CoreAudioUnit {
 			int count = (int)data->mNumberBuffers;
 			AudioBuffer* buffers = &data->mBuffers[0];
 			for (int index = 0; index < count; index++) {
-				unsigned char* dataBytes = (unsigned char*)buffers[index].mData;
-				int bytes = (int)buffers[index].mDataByteSize;
-				if (dataBytes != null) { for (int byte = 0; byte < bytes; byte++) { dataBytes[byte] = 0; } }
+				btrcAudioClear(buffers[index].mData, (size_t)buffers[index].mDataByteSize);
 			}
 		}
 		if (flags != null) { *flags |= kAudioUnitRenderAction_OutputIsSilence; }
@@ -288,20 +286,24 @@ class CoreAudioUnit {
 		size_t selectedOutputSamples = (size_t)frames * (size_t)outputCount;
 		if (inputCount > 0) {
 			size_t bytes = physicalInputSamples * sizeof(float);
-			RealtimeAudioSamples.silence(Span(state->physicalInput, physicalInputSamples));
+			btrcAudioClear(state->physicalInput, bytes);
 			state->inputBuffers->mNumberBuffers = 1u;
 			state->inputBuffers->mBuffers[0].mNumberChannels = (UInt32)state->physicalInputCount;
 			state->inputBuffers->mBuffers[0].mDataByteSize = (UInt32)bytes;
 			state->inputBuffers->mBuffers[0].mData = state->physicalInput;
 			AudioUnitRenderActionFlags inputFlags = flags == null ? 0u : *flags & ~kAudioUnitRenderAction_OutputIsSilence;
 			bool rendered = timestamp != null && invocation.input(&inputFlags, timestamp, 1u, (UInt32)frames, state->inputBuffers) == 0;
-			if (!rendered) { RealtimeAudioSamples.silence(Span(state->physicalInput, physicalInputSamples)); }
+			if (!rendered) { btrcAudioClear(state->physicalInput, bytes); }
 			if (!rendered || first || !validFrame || (state->haveInputFrame && frame != state->nextInputFrame)) { blockFlags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY; }
 			state->haveInputFrame = validFrame;
 			state->nextInputFrame = validFrame ? frame + (unsigned long long)frames : 0ULL;
-			RealtimeAudioSamples.gather(Span((const float*)state->physicalInput, physicalInputSamples), state->physicalInputCount, Span((const int*)state->inputChannels, (size_t)inputCount), Span(state->selectedInput, selectedInputSamples), frames);
+			int captured = btrcAudioCopyFrames(state->physicalInput, physicalInputSamples, state->selectedInput, selectedInputSamples, state->physicalInputCount, state->inputChannels, inputCount, frames, 1);
+			if (captured != frames) {
+				btrcAudioClear(state->selectedInput, selectedInputSamples * sizeof(float));
+				blockFlags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY;
+			}
 		}
-		RealtimeAudioSamples.silence(Span(state->selectedOutput, selectedOutputSamples));
+		btrcAudioClear(state->selectedOutput, selectedOutputSamples * sizeof(float));
 		bool validHost = timestamp != null && (timestamp->mFlags & kAudioTimeStampHostTimeValid) != 0u;
 		unsigned long long host = validHost ? AudioConvertHostTimeToNanos(timestamp->mHostTime) : 0ULL;
 		int slices = state->maximumSlices;
@@ -315,7 +317,8 @@ class CoreAudioUnit {
 			state->process(state->processContext, block, Span(inputCount > 0 ? (const float*)state->selectedInput + (size_t)offset * (size_t)inputCount : (const float*)null, (size_t)count * (size_t)inputCount), Span(state->selectedOutput + (size_t)offset * (size_t)outputCount, (size_t)count * (size_t)outputCount));
 		}
 		float* physical = (float*)output->mBuffers[0].mData;
-		RealtimeAudioSamples.scatter(Span((const float*)state->selectedOutput, selectedOutputSamples), Span((const int*)state->outputChannels, (size_t)outputCount), Span(physical, (size_t)frames * (size_t)state->physicalOutputCount), state->physicalOutputCount, frames);
+		int written = btrcAudioCopyFrames(state->selectedOutput, selectedOutputSamples, physical, (size_t)frames * (size_t)state->physicalOutputCount, state->physicalOutputCount, state->outputChannels, outputCount, frames, 0);
+		if (written != frames) { CoreAudioUnit.silence(output, flags); return; }
 		if (flags != null) { *flags &= ~kAudioUnitRenderAction_OutputIsSilence; }
 	}
 

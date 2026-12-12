@@ -72,6 +72,15 @@ os = ["linux"]
 
 [[native.bindings]]
 module = "MacOS.MacOSAudioDevice"
+header = "Native/AudioBlocks.h"
+language = "c"
+standard = "c11"
+symbols = ["btrcAudioClear", "btrcAudioCopyFrames"]
+realtime-safe = ["btrcAudioClear", "btrcAudioCopyFrames"]
+os = ["macos"]
+
+[[native.bindings]]
+module = "MacOS.MacOSAudioDevice"
 header = "MacOS/Hardware.h"
 language = "c"
 standard = "c11"
