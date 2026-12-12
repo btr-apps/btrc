@@ -1,0 +1,6 @@
+PASS: equal values notify nobody
+PASS: observers unsubscribe themselves and others during a notification
+PASS: observers subscribe during a notification
+PASS: a set during a notification supersedes it
+PASS: a failing observer leaves the cell working
+PASS: a frame clock hears one change per frame

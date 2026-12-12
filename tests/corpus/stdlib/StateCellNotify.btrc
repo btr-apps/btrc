@@ -1,0 +1,272 @@
+// StateCell notifies only on a change, walks its subscriptions in place,
+// survives observers that subscribe and unsubscribe during a walk, lets a
+// set made during a walk supersede it, and coalesces a frame clock's
+// notifications to one per frame.
+
+import Library.Core.Reactive.StateCell;
+import Library.Testing.Expect;
+
+class Counter implements IReactiveObserver {
+	public int heard = 0;
+
+	public Counter() {}
+
+	public void onStateChanged() { self.heard++; }
+}
+
+/* Unsubscribes a subscription (its own or another's) the first time it is notified. */
+class Leaver implements IReactiveObserver {
+	public int heard = 0;
+	public int target = 0;
+	private StateCell<int> _cell;
+
+	public Leaver(StateCell<int> cell) { self._cell = cell; }
+
+	public void onStateChanged() {
+		self.heard++;
+		if (self.target != 0) {
+			self._cell.unsubscribe(self.target);
+			self.target = 0;
+		}
+	}
+}
+
+/* Subscribes `joiner` the first time it is notified. */
+class Inviter implements IReactiveObserver {
+	public int heard = 0;
+	private StateCell<int> _cell;
+	private IReactiveObserver? _joiner;
+
+	public Inviter(StateCell<int> cell, IReactiveObserver joiner) {
+		self._cell = cell;
+		self._joiner = joiner;
+	}
+
+	public void onStateChanged() {
+		self.heard++;
+		var joiner = self._joiner;
+		if (joiner != null) {
+			self._joiner = null;
+			self._cell.subscribe(joiner);
+		}
+	}
+}
+
+/* Sets the cell to 10 when it first sees 1, recording each value it sees. */
+class Bumper implements IReactiveObserver {
+	public string seen = "";
+	private StateCell<int> _cell;
+
+	public Bumper(StateCell<int> cell) { self._cell = cell; }
+
+	public void onStateChanged() {
+		int value = self._cell.peek();
+		self.seen = f"{self.seen}{value};";
+		if (value == 1) { self._cell.set(10); }
+	}
+}
+
+/* Records each value it is notified of. */
+class Recorder implements IReactiveObserver {
+	public string seen = "";
+	private StateCell<int> _cell;
+
+	public Recorder(StateCell<int> cell) { self._cell = cell; }
+
+	public void onStateChanged() { self.seen = f"{self.seen}{self._cell.peek()};"; }
+}
+
+class Thrower implements IReactiveObserver {
+	public Thrower() {}
+
+	public void onStateChanged() { throw "observer failed"; }
+}
+
+/* A frame clock: reads its cells inside a frame-coalesced scope, as UISurface does. */
+class Clock implements IReactiveObserver {
+	public int invalidations = 0;
+	public int sum = 0;
+	private ReactiveFrame _frame = ReactiveFrame();
+	private int _id;
+	private StateCell<int> _first;
+	private StateCell<int> _second;
+
+	public Clock(StateCell<int> first, StateCell<int> second) {
+		self._first = first;
+		self._second = second;
+		self._id = ReactiveScope.nextObserverId();
+	}
+
+	public void frame() {
+		self._frame.begin();
+		ReactiveScope.pushFrame(self._id, self, self._frame);
+		try {
+			self.sum = self._first.get() + self._second.get();
+		} finally {
+			ReactiveScope.pop();
+		}
+	}
+
+	public bool pending() { return self._frame.pending(); }
+
+	public void onStateChanged() { self.invalidations++; }
+}
+
+void equalValues() {
+	var number = new StateCell<int>(1);
+	var counter = Counter();
+	number.subscribe(counter);
+	number.set(1);
+	Expect.isTrue(counter.heard == 0, "an equal int notifies nobody");
+	number.set(2);
+	number.set(2);
+	Expect.isTrue(counter.heard == 1, "a changed int notifies once, its repeat not at all");
+
+	var text = new StateCell<string>("a");
+	var texts = Counter();
+	text.subscribe(texts);
+	text.set("A".toLower());
+	Expect.isTrue(texts.heard == 0, "an equal string, another copy, notifies nobody");
+	text.set("b");
+	Expect.isTrue(texts.heard == 1 && text.peek() == "b", "a changed string notifies");
+
+	var real = new StateCell<double>(0.5);
+	var reals = Counter();
+	real.subscribe(reals);
+	real.set(0.5);
+	real.set(0.25);
+	Expect.isTrue(reals.heard == 1, "doubles compare by value");
+
+	var flag = new StateCell<bool>(false);
+	var flags = Counter();
+	flag.subscribe(flags);
+	flag.set(false);
+	flag.set(true);
+	Expect.isTrue(flags.heard == 1, "bools compare by value");
+
+	Vector<string> items = ["x"];
+	var list = new StateCell<Vector<string>>(items);
+	var lists = Counter();
+	list.subscribe(lists);
+	list.set(items);
+	Expect.isTrue(lists.heard == 0, "the same vector is the same value");
+	list.set(["x"]);
+	Expect.isTrue(lists.heard == 1, "another vector is another value");
+	list.peek().push("y");
+	list.notify();
+	Expect.isTrue(lists.heard == 2, "notify() tells observers of a change made in place");
+	print("PASS: equal values notify nobody");
+}
+
+void unsubscribingDuringNotify() {
+	var cell = new StateCell<int>(0);
+	var leaving = Leaver(cell);
+	int selfId = cell.subscribe(leaving);
+	leaving.target = selfId;
+	var after = Counter();
+	cell.subscribe(after);
+	cell.set(1);
+	Expect.isTrue(leaving.heard == 1 && after.heard == 1, "an observer leaving during its notification does not skip the next one");
+	Expect.isTrue(cell.observerCount() == 1, "the observer that left is gone");
+	cell.set(2);
+	Expect.isTrue(leaving.heard == 1 && after.heard == 2, "and hears nothing more");
+
+	var other = new StateCell<int>(0);
+	var leaver = Leaver(other);
+	other.subscribe(leaver);
+	var victim = Counter();
+	leaver.target = other.subscribe(victim);
+	var last = Counter();
+	other.subscribe(last);
+	other.set(1);
+	Expect.isTrue(victim.heard == 0 && last.heard == 1, "an observer removed during a walk is skipped at once");
+	Expect.isTrue(other.observerCount() == 2, "and counted out");
+	other.set(2);
+	Expect.isTrue(leaver.heard == 2 && victim.heard == 0 && last.heard == 2, "after the walk the list is compact and keeps its order");
+	print("PASS: observers unsubscribe themselves and others during a notification");
+}
+
+void subscribingDuringNotify() {
+	var cell = new StateCell<int>(0);
+	var joiner = Counter();
+	var inviter = Inviter(cell, joiner);
+	cell.subscribe(inviter);
+	cell.set(1);
+	Expect.isTrue(inviter.heard == 1 && joiner.heard == 0, "an observer subscribed during a walk does not hear that change");
+	Expect.isTrue(cell.observerCount() == 2, "it is subscribed");
+	cell.set(2);
+	Expect.isTrue(inviter.heard == 2 && joiner.heard == 1, "it hears the next one");
+	print("PASS: observers subscribe during a notification");
+}
+
+void nestedSet() {
+	var cell = new StateCell<int>(0);
+	var first = Recorder(cell);
+	cell.subscribe(first);
+	var bumper = Bumper(cell);
+	cell.subscribe(bumper);
+	var last = Recorder(cell);
+	cell.subscribe(last);
+	long long before = cell.generation();
+	cell.set(1);
+	Expect.isTrue(cell.peek() == 10, "the nested set wins");
+	Expect.isTrue(first.seen == "1;10;", "an observer before the setter hears both values");
+	Expect.isTrue(bumper.seen == "1;10;", "the setter hears its own change");
+	Expect.isTrue(last.seen == "10;", "an observer after the setter hears only the newer value, once");
+	Expect.isTrue(cell.generation() == before + 2LL, "two changes, two generations");
+	print("PASS: a set during a notification supersedes it");
+}
+
+void throwingObserver() {
+	var cell = new StateCell<int>(0);
+	int id = cell.subscribe(Thrower());
+	bool threw = false;
+	try {
+		cell.set(1);
+	} catch (string error) {
+		threw = error == "observer failed";
+	}
+	Expect.isTrue(threw, "an observer's failure reaches the setter");
+	cell.unsubscribe(id);
+	Expect.isTrue(cell.observerCount() == 0, "the walk ended, so unsubscribing removes at once");
+	var counter = Counter();
+	cell.subscribe(counter);
+	cell.set(2);
+	Expect.isTrue(counter.heard == 1, "the cell keeps notifying");
+	print("PASS: a failing observer leaves the cell working");
+}
+
+void frameCoalescing() {
+	var first = new StateCell<int>(1);
+	var second = new StateCell<int>(2);
+	var clock = Clock(first, second);
+	var plain = Counter();
+	first.subscribe(plain);
+	clock.frame();
+	Expect.isTrue(clock.sum == 3 && !clock.pending(), "the first frame reads both cells");
+	Expect.isTrue(first.observerCount() == 2 && second.observerCount() == 1, "it subscribed to each once");
+	first.set(10);
+	first.set(11);
+	second.set(20);
+	second.set(21);
+	Expect.isTrue(clock.invalidations == 1 && clock.pending(), "four sets to two cells invalidate the clock once");
+	Expect.isTrue(plain.heard == 2, "an ordinary observer still hears every change");
+	clock.frame();
+	Expect.isTrue(clock.sum == 32 && first.observerCount() == 2, "the next frame reads the newest values, without subscribing twice");
+	second.set(22);
+	Expect.isTrue(clock.invalidations == 2, "after the frame the next change invalidates again");
+	second.set(22);
+	clock.frame();
+	Expect.isTrue(clock.invalidations == 2 && clock.sum == 33, "an equal set invalidates nothing");
+	print("PASS: a frame clock hears one change per frame");
+}
+
+int main() {
+	equalValues();
+	unsubscribingDuringNotify();
+	subscribingDuringNotify();
+	nestedSet();
+	throwingObserver();
+	frameCoalescing();
+	return 0;
+}

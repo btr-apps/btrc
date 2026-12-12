@@ -7,7 +7,9 @@
 //! frame builds the element tree once, solves it, records commands, uploads
 //! and draws them, places the native views, and stops the display frames
 //! again when nothing else is pending. However many writes happen between
-//! two display frames, the surface builds once.
+//! two display frames, the surface builds once, and it hears only the first
+//! of them: it observes through a `ReactiveFrame` that each build begins
+//! again.
 //!
 //! The renderer's GPU objects live on the view's device, so call `close()`
 //! before `GUI.close()` closes that device.
@@ -167,6 +169,7 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 	private IGPUView? _view = null;
 	private Vector<UISurfacePlacement> _children = [];
 	private int _observer;
+	private ReactiveFrame _frame = ReactiveFrame();
 	private bool _dirty = true;
 	private bool _animating = false;
 	private bool _linkActive = false;
@@ -290,7 +293,8 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		self.wake();
 	}
 
-	/// Called when a `@state` value the last build read changes.
+	/// Called on the first change since the last build to a `@state` value
+	/// that build read; later changes before the next build are not heard.
 	public void onStateChanged() { self.invalidate(); }
 
 	/// Keeps display frames coming while an animation runs, whether or not
@@ -374,10 +378,11 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 			self._fonts.scale = scale;
 			self._layout.textCache().clear();
 		}
+		self._frame.begin();
 		self._dirty = false;
 		self._width = width;
 		self._layout.beginFrame(width, height);
-		ReactiveScope.pushWithId(self._observer, self);
+		ReactiveScope.pushFrame(self._observer, self, self._frame);
 		try {
 			self._content.build(self._layout);
 		} finally {
