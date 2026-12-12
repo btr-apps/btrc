@@ -80,6 +80,7 @@ import Library.UI.Collections.ThumbnailLoader;
 import Library.UI.Collections.ThumbnailSource;
 import Library.UI.Interaction.MotionDriver;
 import Library.UI.Native.App;
+import Library.UI.Native.ImageGrid;
 import Library.UI.Scroll.ScrollBody;
 import Library.UI.Scroll.ScrollPhysics;
 
@@ -101,12 +102,12 @@ struct ThumbnailInstance {
 	/* The coarser stage it fades over, or -1. */
 	int fallbackStage;
 	int fallbackLayer;
-	/* 1 selected, 2 hovered, 4 keyboard focus. */
+	/* 1 selected, 2 hovered, 4 keyboard focus, 8 dimmed, 16 flagged. */
 	int flags;
 	/* How far the fade from the fallback has gone, 0 to 1. */
 	float fade;
-	float reserved0;
-	float reserved1;
+	float containRatio;
+	int position;
 };
 
 /// What every thumbnail of a draw shares.
@@ -116,6 +117,7 @@ struct ThumbnailGridParams {
 	Float2 viewport;
 	float outline;
 	float cornerRadius;
+	int shape;
 };
 
 /// Values the grid's vertex shader hands its pixel shader.
@@ -142,8 +144,11 @@ Float2 thumbnailQuadCorner(int index) {
 	Float2 pixel = tile.rect.xy + corner * tile.rect.zw;
 	ThumbnailVaryings varyings;
 	varyings.position = Float4((pixel.x / params.viewport.x) * 2.0f - 1.0f, 1.0f - (pixel.y / params.viewport.y) * 2.0f, 0.0f, 1.0f);
-	varyings.uv = Float2(mix(tile.uv.x, tile.uv.z, corner.x), mix(tile.uv.y, tile.uv.w, corner.y));
-	varyings.fallbackUv = Float2(mix(tile.fallbackUv.x, tile.fallbackUv.z, corner.x), mix(tile.fallbackUv.y, tile.fallbackUv.w, corner.y));
+	Float2 uv = corner;
+	if (tile.containRatio > 1.0f) { uv.y = 0.5f + (corner.y - 0.5f) * tile.containRatio; }
+	if (tile.containRatio < 1.0f) { uv.x = 0.5f + (corner.x - 0.5f) / tile.containRatio; }
+	varyings.uv = Float2(mix(tile.uv.x, tile.uv.z, uv.x), mix(tile.uv.y, tile.uv.w, uv.y));
+	varyings.fallbackUv = Float2(mix(tile.fallbackUv.x, tile.fallbackUv.z, uv.x), mix(tile.fallbackUv.y, tile.fallbackUv.w, uv.y));
 	varyings.local = corner;
 	varyings.tile = context.instanceIndex;
 	return varyings;
@@ -153,8 +158,22 @@ Float2 thumbnailQuadCorner(int index) {
 /// draws the selection outline.
 @gpu(pixel) Float4 thumbnailGridPixel(ThumbnailVaryings varyings, ThumbnailGridParams params, ReadBuffer<ThumbnailInstance> instances, Texture2DArray stage0, Texture2DArray stage1, Texture2DArray stage2, Texture2DArray stage3, Texture2DArray stage4, Texture2DArray stage5) {
 	ThumbnailInstance tile = instances[varyings.tile];
+	float alpha = 1.0f;
+	float edge = 0.0f;
+	if (params.shape != 0 || params.cornerRadius > 0.25f) {
+		edge = -imageTileShapeDistance(varyings.local, tile.rect.zw, params.shape, params.cornerRadius);
+		if (edge < -0.75f) {
+			discardPixel();
+			return Float4(0.0f);
+		}
+		alpha = smoothstep(-0.75f, 0.75f, edge);
+	} else if ((tile.flags & 5) != 0) {
+		Float2 inset = min(varyings.local, Float2(1.0f, 1.0f) - varyings.local) * tile.rect.zw;
+		edge = min(inset.x, inset.y);
+	}
+	bool mat = tile.containRatio != 1.0f && (varyings.uv.x < tile.uv.x || varyings.uv.x > tile.uv.z || varyings.uv.y < tile.uv.y || varyings.uv.y > tile.uv.w);
 	Float4 under = params.placeholder;
-	int fallback = tile.fallbackStage;
+	int fallback = mat ? -1 : tile.fallbackStage;
 	if (fallback == 0) {
 		under = stage0.sampleLevel(varyings.fallbackUv, tile.fallbackLayer, 0.0f);
 	} else if (fallback == 1) {
@@ -167,7 +186,7 @@ Float2 thumbnailQuadCorner(int index) {
 		under = stage4.sampleLevel(varyings.fallbackUv, tile.fallbackLayer, 0.0f);
 	}
 	Float4 over = under;
-	int stage = tile.stage;
+	int stage = mat ? -1 : tile.stage;
 	if (stage == 0) {
 		over = stage0.sampleLevel(varyings.uv, tile.layer, 0.0f);
 	} else if (stage == 1) {
@@ -182,15 +201,15 @@ Float2 thumbnailQuadCorner(int index) {
 		over = stage5.sampleLevel(varyings.uv, tile.layer, 0.0f);
 	}
 	Float4 color = stage >= 0 ? mix(under, over, tile.fade) : under;
-	if ((tile.flags & 7) != 0) {
-		Float2 size = tile.rect.zw;
-		Float2 inset = min(varyings.local, Float2(1.0f, 1.0f) - varyings.local) * size;
-		float edge = min(inset.x, inset.y);
+	if (mat) { color = Float4(0.13f, 0.13f, 0.15f, 1.0f); }
+	if (tile.flags != 0) {
+		if ((tile.flags & 8) != 0) { color = Float4(color.xyz * 0.45f, color.w); }
+		if ((tile.flags & 2) != 0) { color = Float4(color.xyz * 0.85f, color.w); }
+		if ((tile.flags & 16) != 0 && varyings.local.x < 0.08f && varyings.local.y < 0.08f) { color = Float4(0.95f, 0.95f, 0.98f, 1.0f); }
 		if ((tile.flags & 1) != 0 && edge < params.outline) { color = params.accent; }
 		if ((tile.flags & 4) != 0 && edge < params.outline * 0.5f) { color = Float4(1.0f, 1.0f, 1.0f, 1.0f); }
-		if ((tile.flags & 2) != 0) { color = Float4(color.xyz * 0.85f, color.w); }
 	}
-	return Float4(color.xyz, 1.0f);
+	return Float4(color.xyz, alpha);
 }
 
 /// Settings fixed when a `ThumbnailGrid` is made.
@@ -263,6 +282,7 @@ class ThumbnailGrid {
 	private int _client;
 	private ThumbnailLoader _loader;
 	private GPURenderPipeline<thumbnailGridVertex, thumbnailGridPixel> _pipeline;
+	private GPUTextureFormat _format;
 	/* One pool and its slot headers per stage, held in fields so the frame
 	 * path reaches them without reference counting. */
 	private GPUTilePool _pool0;
@@ -288,11 +308,12 @@ class ThumbnailGrid {
 	/* Per-slot facts, at `_stageSlotBase[stage] + slot`: when the tile
 	 * became resident, for the crossfade. */
 	private Array<double> _residentSince;
-	/* Jobs: a free stack, and each job's item. */
+	/* Work and leases use positions. Only the source reads catalog indices. */
+	private Array<int>? _sourceOrder = null;
 	private int _jobCapacity;
 	private Array<int> _freeJobs;
 	private int _freeJobCount;
-	private Array<int> _jobItem;
+	private bool _retry = false;
 	/* Instances, and one mapped buffer per frame in flight. */
 	private Array<ThumbnailInstance> _instances;
 	private GPUBuffer<ThumbnailInstance> _buffer0;
@@ -328,6 +349,9 @@ class ThumbnailGrid {
 	private int _visibleEnd = 0;
 	private int _displayStage = 0;
 	private double _velocity = 0.0;
+	private double _hostDelta = 0.0;
+	private double _hostFrame = -1.0;
+	private bool _hostMoving = false;
 	private int _direction = 0;
 	private int _keepFirst = 0;
 	private int _keepEnd = 0;
@@ -354,6 +378,12 @@ class ThumbnailGrid {
 	public Float4 accent = Float4(0.04f, 0.52f, 1.0f, 1.0f);
 	/// The selection outline's width in points.
 	public float outline = 3.0f;
+	/// The tile shape.
+	public ImageGridShape shape = IMAGE_SHAPE_RECT;
+	/// The radius of a rectangular tile's corners in points.
+	public float cornerRadius = 0.0f;
+	/// Whether to fit the entire photo in each cell.
+	public bool contain = false;
 
 	/// A grid with no items.
 	///
@@ -429,10 +459,10 @@ class ThumbnailGrid {
 		self._freeJobs = Array(jobs);
 		for (int job = 0; job < jobs; job++) { self._freeJobs[job] = jobs - 1 - job; }
 		self._freeJobCount = jobs;
-		self._jobItem = Array(jobs);
 		self._loader = ThumbnailLoader(source, pools, jobs, self._scheduler.workerCount);
 		self._client = self._scheduler.addClient(self._loader);
-		self._pipeline = GPURenderPipeline.create(device, thumbnailGridVertex, thumbnailGridPixel, GPURenderState().colorTarget(format, GPU_BLEND_NONE).cull(GPU_CULL_NONE));
+		self._format = format;
+		self._pipeline = ThumbnailGrid.pipeline(device, format);
 		int instanceCapacity = 16384;
 		self._instances = Array(instanceCapacity);
 		self._buffer0 = new GPUBuffer<ThumbnailInstance>(device, instanceCapacity, GPU_BUFFER_SHARED, GPU_BUFFER_USE_STORAGE);
@@ -588,6 +618,42 @@ class ThumbnailGrid {
 	/// How many items `update` found on screen.
 	public int visibleCount { get { return self._instanceCount; } }
 
+	/// Maximum number of instances in a draw.
+	public int visibleCapacity { get { return self._instances.length; } }
+
+	/// Returns a prepared instance, with its position and rectangle in pixels.
+	///
+	/// @param index the draw index, less than `visibleCount`
+	/// @returns the instance
+	@alloc(none)
+	public ThumbnailInstance instanceAt(int index) { return self._instances[index]; }
+
+	/// Applies host decorations to this frame's instance.
+	///
+	/// @param index the draw index, less than `visibleCount`
+	/// @param selected whether to outline the photo
+	/// @param hovered whether the pointer is over it
+	/// @param dimmed whether to reduce brightness
+	/// @param flagged whether to show the corner marker
+	@alloc(none)
+	public void decorate(int index, bool selected, bool hovered, bool dimmed, bool flagged) {
+		var tile = self._instances[index];
+		tile.flags = (selected ? 1 : 0) | (hovered ? 2 : 0) | (dimmed ? 8 : (flagged ? 16 : 0));
+		self._instances[index] = tile;
+	}
+
+	/// Width over height of a resident thumbnail, or zero for a placeholder.
+	///
+	/// @param item the position in the grid
+	/// @returns the aspect ratio
+	@alloc(none)
+	public float residentAspect(int item) {
+		int stage = self.residentStage(item);
+		if (stage < 0) { return 0.0f; }
+		int extent = self.stageExtent(stage, self.ringSlot(stage, item));
+		return (float)GPUTilePool.extentWidth(extent) / (float)GPUTilePool.extentHeight(extent);
+	}
+
 	/// The tier that matches the cell size: the one the grid fills when still.
 	public int displayStage { get { return self._displayStage; } }
 
@@ -607,6 +673,9 @@ class ThumbnailGrid {
 	/// given to another item.
 	public long long droppedResults { get { return self._droppedResults; } }
 
+	/// Jobs queued, running or waiting for the next update to collect them.
+	public int pendingCount { get { return self._jobCapacity - self._freeJobCount; } }
+
 	/// How many visible items have `stage` or a finer stage resident.
 	///
 	/// @param stage the stage
@@ -620,8 +689,16 @@ class ThumbnailGrid {
 	/// @returns the stage, or -1 when only the placeholder would draw
 	@alloc(none)
 	public int residentStage(int item) {
-		for (int stage = THUMBNAIL_STAGES - 1; stage >= 0; stage--) {
-			if (self.stageHolds(stage, item)) { return stage; }
+		if (item < 0 || item >= self._layout.length) { return -1; }
+		return self.finest(item, THUMBNAIL_FOCUS_STAGE);
+	}
+
+	/* An empty result prevents repeated requests at this stage. Only a
+	 * stage with pixels can replace a coarser image or serve as fallback. */
+	@alloc(none)
+	private int finest(int item, int ceiling) {
+		for (int stage = ceiling; stage >= 0; stage--) {
+			if (self.stageHolds(stage, item) && self.stageExtent(stage, self.ringSlot(stage, item)) != 0) { return stage; }
 		}
 		return -1;
 	}
@@ -639,7 +716,7 @@ class ThumbnailGrid {
 	/// Whether anything is still moving or loading, so another frame is
 	/// wanted.
 	public bool isBusy {
-		get { return self._layout.needsUpdate || self._scroll.isAnimating || self._scheduler.outstanding(self._client) > 0 || self.isFading(); }
+		get { return self._layout.needsUpdate || self._scroll.isAnimating || self._hostMoving || self._freeJobCount < self._jobCapacity || self._retry || self.isFading(); }
 	}
 
 	@alloc(none)
@@ -653,8 +730,10 @@ class ThumbnailGrid {
 	///
 	/// @param count the item count
 	public void setCount(int count) {
-		self._layout.setCount(count);
+		if (count < 0) { throw "ThumbnailGrid count must not be negative"; }
+		if (self._sourceOrder != null) { self.useSourceOrder(null); }
 		self.resizeSelection(count);
+		self._layout.setCount(count);
 	}
 
 	/// Sets every item's aspect from encoded aspects (`GridLayout.encodeAspect`)
@@ -662,8 +741,40 @@ class ThumbnailGrid {
 	///
 	/// @param aspects one encoded aspect per item
 	public void setAspects(Array<unsigned short> aspects) {
-		self._layout.setAspects(aspects);
+		if (self._sourceOrder != null) { self.useSourceOrder(null); }
 		self.resizeSelection(aspects.length);
+		self._layout.setAspects(aspects);
+	}
+
+	/// Replaces the list with a filtered or sorted view. Each position in
+	/// the layout, selection and viewer uses the new order. Workers receive
+	/// the source index captured when their job was submitted.
+	///
+	/// @param order source indices, immutable until the next replacement
+	/// @param aspects encoded aspects in the same order
+	public void setSourceOrder(Array<int> order, Array<unsigned short> aspects) {
+		if (order.length != aspects.length) { throw "ThumbnailGrid requires one aspect per source index"; }
+		self.useSourceOrder(order);
+		self.resizeSelection(order.length);
+		self._layout.setCount(0);
+		self._layout.setAspects(aspects);
+	}
+
+	private void useSourceOrder(Array<int>? order) {
+		self.invalidate();
+		self._sourceOrder = order;
+		self.clearSelection();
+		self._hovered = -1;
+		self._anchor = -1;
+		self._keyboardFocus = -1;
+		self._viewerItem = -1;
+		self._hostDelta = 0.0;
+		self._hostFrame = -1.0;
+		self._hostMoving = false;
+		self._instanceCount = 0;
+		self._visibleFirst = 0;
+		self._visibleEnd = 0;
+		self._visibleResident.fill(0);
 	}
 
 	private void resizeSelection(int count) {
@@ -673,9 +784,13 @@ class ThumbnailGrid {
 			Array<int> grown = Array(words);
 			grown.copyFrom(0, self._selection, 0, self._selection.length);
 			self._selection = grown;
-		} else if (count < self._layout.length || words < self._selection.length) {
+		} else if (count < self._layout.length) {
 			/* Items went away: their selection goes with them. */
 			self.clearSelection();
+			if (self._hovered >= count) { self._hovered = -1; }
+			if (self._anchor >= count) { self._anchor = -1; }
+			if (self._keyboardFocus >= count) { self._keyboardFocus = -1; }
+			if (self._viewerItem >= count) { self._viewerItem = -1; }
 		}
 	}
 
@@ -691,16 +806,64 @@ class ThumbnailGrid {
 		self._slots5.clear();
 	}
 
+	/// Evicts a single position, including writes still in flight.
+	///
+	/// @param item the position whose pixels changed
+	@alloc(none)
+	public void invalidateItem(int item) {
+		if (item < 0 || item >= self.length) { return; }
+		if (self.stageClaimed(0, item)) { self._slots0.evict(self.ringSlot(0, item)); }
+		if (self.stageClaimed(1, item)) { self._slots1.evict(self.ringSlot(1, item)); }
+		if (self.stageClaimed(2, item)) { self._slots2.evict(self.ringSlot(2, item)); }
+		if (self.stageClaimed(3, item)) { self._slots3.evict(self.ringSlot(3, item)); }
+		if (self.stageClaimed(4, item)) { self._slots4.evict(self.ringSlot(4, item)); }
+		if (self.stageClaimed(5, item)) { self._slots5.evict(self.ringSlot(5, item)); }
+	}
+
 	/// Sets the viewport.
 	///
 	/// @param width the width in points
 	/// @param height the height in points
 	/// @param scale pixels per point
 	public void resize(double width, double height, double scale) {
+		self._hostDelta = 0.0;
+		self._hostFrame = -1.0;
+		self._hostMoving = false;
 		self._width = width > 1.0 ? width : 1.0;
 		self._height = height > 1.0 ? height : 1.0;
 		self._scale = scale > 0.0 ? scale : 1.0;
 		self.relayoutKeepingAnchor(self._layout.target, -1.0, -1.0);
+	}
+
+	/// Adopts an external scroll owner's pixel viewport. A distant target
+	/// gets a provisional layout before the first frame at the new offset.
+	///
+	/// @param width viewport width in pixels
+	/// @param height viewport height in pixels
+	/// @param offset desired vertical scroll position in pixels
+	/// @param item position that must have a rectangle, or -1
+	public void placeViewport(float width, float height, float offset, int item) {
+		self._width = width > 1.0f ? (double)width : 1.0;
+		self._height = height > 1.0f ? (double)height : 1.0;
+		self._scale = 1.0;
+		var layout = self._layout;
+		layout.configure(width, layout.target, layout.gap);
+		if (layout.arrangement == GRID_UNIFORM || self.length == 0) {
+			layout.update();
+		} else if (item >= 0 && item < self.length && (item < layout.firstPlaced || item >= layout.endPlaced || layout.dirtyFrom <= item)) {
+			self._layoutAnchor = item;
+			self._anchorFraction = 0.0;
+			layout.updateAround(item, (float)(self._height * (1.0 + self._prefetch)), 0);
+		} else if (layout.endPlaced == 0) {
+			layout.updateThrough(-1, (float)(self._height * (1.0 + self._prefetch)), self._layoutBudget);
+		}
+		self._scroll.setLengths(self._width, (double)layout.contentHeight, self._width, self._height);
+		if (self._hostFrame < 0.0) { self._hostFrame = self._now; }
+		if (offset != (float)self.offset) {
+			double previous = self.offset;
+			self._scroll.vertical.jumpTo((double)offset);
+			self._hostDelta += self.offset - previous;
+		}
 	}
 
 	/// The anchor of a relayout: the item at a point, or the first visible
@@ -768,6 +931,15 @@ class ThumbnailGrid {
 			return;
 		}
 		float bottom = (float)(self._scroll.offsetY + self._height * (1.0 + self._prefetch));
+		/* An external scrollbar can jump past the exact prefix before the
+		 * first band exists. Bound that first jump like a later pinch. */
+		int end = self._layout.endPlaced;
+		if (self._layout.arrangement != GRID_UNIFORM && end > 0 && end < self.length && self._layout.contentHeight > 0.0f && self._scroll.offsetY > (double)self._layout.itemY(end - 1) + self._height) {
+			int destination = (int)((double)self.length * self._scroll.offsetY / (double)self._layout.contentHeight);
+			if (destination >= self.length) { destination = self.length - 1; }
+			self.placeAround(destination, 0.0, 0.0, self._layoutBudget);
+			return;
+		}
 		self._layout.updateThrough(-1, bottom, self._layoutBudget);
 		self._scroll.setLengths(self._width, (double)self._layout.contentHeight, self._width, self._height);
 	}
@@ -979,6 +1151,7 @@ class ThumbnailGrid {
 		self.measureMotion();
 		self.placeWindows();
 		self.collectFinished();
+		self._retry = false;
 		self.schedule();
 		self._scheduler.pump();
 		self.buildInstances();
@@ -988,6 +1161,16 @@ class ThumbnailGrid {
 	@alloc(none)
 	private void measureMotion() {
 		double velocity = self._scroll.vertical.velocity;
+		/* A native host supplies absolute offsets. Recover its velocity
+		 * from the steps since the last display frame, excluding shifts
+		 * made by the provisional layout. Keep one frame for refinement. */
+		if (self._hostFrame >= 0.0) {
+			double elapsed = self._now - self._hostFrame;
+			velocity = elapsed > 0.0 ? self._hostDelta / elapsed : 0.0;
+			self._hostMoving = self._hostDelta != 0.0;
+			self._hostDelta = 0.0;
+			self._hostFrame = self._now;
+		}
 		self._velocity = velocity;
 		self._direction = velocity > 1.0 ? 1 : (velocity < -1.0 ? -1 : 0);
 		double offset = self._scroll.offsetY;
@@ -1096,6 +1279,20 @@ class ThumbnailGrid {
 		}
 	}
 
+	/* Return a partially leased job to the stack. A busy slot must not hold
+	 * up the rest of the visible window. */
+	@alloc(none)
+	private void deferJob(int job, int item, int mask) {
+		for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
+			if ((mask & (1 << stage)) == 0) { continue; }
+			int at = job * THUMBNAIL_STAGES + stage;
+			self.stageCancel(stage, self.leaseOf(self._loader.jobSlot[at], (long long)item, self._loader.jobGeneration[at]));
+		}
+		self._freeJobs[self._freeJobCount] = job;
+		self._freeJobCount++;
+		self._retry = true;
+	}
+
 	/* Submits one job for `item` covering the stages in `mask`, leasing their
 	 * ring slots now and handing the job their claims. Returns false when
 	 * the job table or the scheduler is full. */
@@ -1112,17 +1309,15 @@ class ThumbnailGrid {
 			self._loader.jobSlot[at] = lease.slot;
 			self._loader.jobGeneration[at] = lease.generation;
 			self._loader.jobExtent[at] = 0;
-			self._loader.claim(stage, lease.slot, lease.generation);
-		}
-		self._jobItem[job] = item;
-		if (self._scheduler.submit(self._client, priority, score, (long long)item, job) < 0) {
-			for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
-				if ((mask & (1 << stage)) == 0) { continue; }
-				int at = job * THUMBNAIL_STAGES + stage;
-				self.stageCancel(stage, self.leaseOf(self._loader.jobSlot[at], (long long)item, self._loader.jobGeneration[at]));
+			if (!self._loader.tryClaim(stage, lease.slot, lease.generation)) {
+				self.deferJob(job, item, mask & ((1 << (stage + 1)) - 1));
+				return true;
 			}
-			self._freeJobs[self._freeJobCount] = job;
-			self._freeJobCount++;
+		}
+		var order = self._sourceOrder;
+		self._loader.jobSource[job] = order == null ? item : order[item];
+		if (self._scheduler.submit(self._client, priority, score, (long long)item, job) < 0) {
+			self.deferJob(job, item, mask);
 			return false;
 		}
 		return true;
@@ -1169,7 +1364,9 @@ class ThumbnailGrid {
 		bool up = self._direction < 0;
 		int first = self._visibleFirst;
 		int end = self._visibleEnd;
-		if (!self.walk(0, first, end, self._direction > 0, false, TASK_VISIBLE, 0.0)) { return; }
+		int coarseFirst = first > self._stageFirst[0] ? first : self._stageFirst[0];
+		int coarseEnd = end < self._stageEnd[0] ? end : self._stageEnd[0];
+		if (!self.walk(0, coarseFirst, coarseEnd, self._direction > 0, false, TASK_VISIBLE, 0.0)) { return; }
 		int aheadFirst0 = up ? self._stageFirst[0] : end;
 		int aheadEnd0 = up ? first : self._stageEnd[0];
 		if (speed >= self._coarseOnlySpeed) {
@@ -1249,10 +1446,10 @@ class ThumbnailGrid {
 	@alloc(none)
 	private int layerOf(int stage, int slot) { return slot / self._tilesPerLayer[stage]; }
 
-	/* One instance: the finest resident stage at or below `ceiling`, fading
+	/* One instance: the finest resident stage, fading
 	 * over the next resident coarser stage while the crossfade runs. */
 	@alloc(none)
-	private void placeInstance(int index, int item, float x, float y, float width, float height, int ceiling, bool contain) {
+	private void placeInstance(int index, int item, float x, float y, float width, float height, bool contain) {
 		ThumbnailInstance instance;
 		instance.rect = Float4(x, y, width, height);
 		instance.stage = -1;
@@ -1262,23 +1459,24 @@ class ThumbnailGrid {
 		instance.fade = 1.0f;
 		instance.uv = Float4(0.0f, 0.0f, 0.0f, 0.0f);
 		instance.fallbackUv = Float4(0.0f, 0.0f, 0.0f, 0.0f);
-		instance.reserved0 = 0.0f;
-		instance.reserved1 = 0.0f;
+		instance.containRatio = 1.0f;
+		instance.position = item;
 		float cellAspect = height > 0.0f ? width / height : 1.0f;
-		int stage = ceiling;
-		while (stage >= 0 && !self.stageHolds(stage, item)) { stage--; }
-		if (stage >= 0 && self.stageExtent(stage, self.ringSlot(stage, item)) == 0) { stage = -1; }
+		int stage = self.finest(item, THUMBNAIL_FOCUS_STAGE);
 		if (stage >= 0) {
 			int slot = self.ringSlot(stage, item);
 			instance.stage = stage;
 			instance.layer = self.layerOf(stage, slot);
 			instance.uv = self.coverUv(stage, slot, cellAspect, contain);
+			if (contain && self._viewerItem < 0 && cellAspect > 0.0f) {
+				int extent = self.stageExtent(stage, slot);
+				instance.containRatio = (float)GPUTilePool.extentWidth(extent) / ((float)GPUTilePool.extentHeight(extent) * cellAspect);
+			}
 			for (int counted = 0; counted <= stage; counted++) { self._visibleResident[counted]++; }
 			double age = self._now - self._residentSince[self._stageSlotBase[stage] + slot];
 			if (self._crossfade > 0.0 && age < self._crossfade) {
 				instance.fade = (float)(age / self._crossfade);
-				int under = stage - 1;
-				while (under >= 0 && !self.stageHolds(under, item)) { under--; }
+				int under = self.finest(item, stage - 1);
 				if (under >= 0) {
 					int underSlot = self.ringSlot(under, item);
 					instance.fallbackStage = under;
@@ -1310,14 +1508,13 @@ class ThumbnailGrid {
 				height = viewHeight;
 				width = height * aspect;
 			}
-			self.placeInstance(0, item, (viewWidth - width) * 0.5f * scale, (viewHeight - height) * 0.5f * scale, width * scale, height * scale, THUMBNAIL_FOCUS_STAGE, true);
+			self.placeInstance(0, item, (viewWidth - width) * 0.5f * scale, (viewHeight - height) * 0.5f * scale, width * scale, height * scale, true);
 			self._instanceCount = 1;
 			return;
 		}
 		float offset = (float)self._scroll.offsetY;
 		int count = self._visibleEnd - self._visibleFirst;
 		if (count > self._instances.length) { count = self._instances.length; }
-		int ceiling = self._displayStage + 1 < 5 ? self._displayStage + 1 : 4;
 		int index = 0;
 		for (int item = self._visibleFirst; item < self._visibleFirst + count; item++) {
 			float x = self._layout.itemX(item);
@@ -1325,10 +1522,26 @@ class ThumbnailGrid {
 			float width = self._layout.itemWidth(item);
 			float height = self._layout.itemHeight(item);
 			if (y + height <= 0.0f || y >= (float)self._height) { continue; }
-			self.placeInstance(index, item, x * scale, y * scale, width * scale, height * scale, ceiling, false);
+			self.placeInstance(index, item, x * scale, y * scale, width * scale, height * scale, self.contain);
 			index++;
 		}
 		self._instanceCount = index;
+	}
+
+	private class GPURenderPipeline<thumbnailGridVertex, thumbnailGridPixel> pipeline(GPUDevice device, GPUTextureFormat format) { return GPURenderPipeline.create(device, thumbnailGridVertex, thumbnailGridPixel, GPURenderState().colorTarget(format, GPU_BLEND_ALPHA).cull(GPU_CULL_NONE)); }
+
+	/// Draws on a surface whose format may settle at the first frame.
+	///
+	/// @param pass the render pass of the target
+	/// @param format the actual color format of this frame
+	public void drawInto(GPURenderPass pass, GPUTextureFormat format) {
+		if (format != self._format) {
+			var next = ThumbnailGrid.pipeline(self._device, format);
+			self._pipeline.close();
+			self._pipeline = next;
+			self._format = format;
+		}
+		self.draw(pass);
 	}
 
 	/// Draws the frame `update` prepared: one instanced draw.
@@ -1342,7 +1555,8 @@ class ThumbnailGrid {
 		params.accent = self.accent;
 		params.viewport = Float2((float)(self._width * self._scale), (float)(self._height * self._scale));
 		params.outline = self.outline * (float)self._scale;
-		params.cornerRadius = 0.0f;
+		params.cornerRadius = self.cornerRadius * (float)self._scale;
+		params.shape = (int)self.shape;
 		int which = self._bufferIndex;
 		self._bufferIndex = (which + 1) % 3;
 		if (which == 0) {
@@ -1365,7 +1579,8 @@ class ThumbnailGrid {
 		if (self._ownsScheduler) {
 			self._scheduler.close();
 		} else {
-			self._scheduler.cancel(self._client);
+			/* A cancelled generation can still be decoding into our pools. */
+			self._scheduler.removeClient(self._client);
 		}
 		self._loader.close();
 		self._pool0.close();

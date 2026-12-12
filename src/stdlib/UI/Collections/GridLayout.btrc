@@ -78,6 +78,7 @@ class GridLayout {
 	 * deep in the collection need not visit the items above it. */
 	private int _bandFirst = 0;
 	private int _bandEnd = 0;
+	private bool _bandDirty = false;
 	private float _bandOrigin = 0.0f;
 	private float _bandBottom = 0.0f;
 	private float _bandTallest = 0.0f;
@@ -276,7 +277,9 @@ class GridLayout {
 		if (index < 0 || index >= self._count) { throw f"GridLayout item {index} is outside 0 to {self._count - 1}"; }
 		if (self._aspects[index] == encoded) { return; }
 		self._aspects[index] = encoded;
-		if (index >= self._bandFirst && index < self._bandEnd) { self.clearBand(); }
+		/* Keep the old anchor coordinates until updateAround can use them
+		 * to position the replacement band. */
+		if (index >= self._bandFirst && index < self._bandEnd) { self._bandDirty = true; }
 		if (self._arrangement != GRID_UNIFORM) { self.markDirty(index); }
 	}
 
@@ -389,6 +392,7 @@ class GridLayout {
 	private void clearBand() {
 		self._bandFirst = 0;
 		self._bandEnd = 0;
+		self._bandDirty = false;
 		self._bandOrigin = 0.0f;
 	}
 
@@ -406,7 +410,7 @@ class GridLayout {
 		if (!self._configured) { self.configure(self._width, self._target, self._gap); }
 		int work = 0;
 		if (self._dirty < anchor) {
-			bool covered = anchor >= self._bandFirst && anchor < self._bandEnd && self._y[anchor] >= radius * 0.5f && (self._bandEnd == self._count || self._bandBottom >= self._y[anchor] + self._h[anchor] + radius * 0.5f);
+			bool covered = !self._bandDirty && anchor >= self._bandFirst && anchor < self._bandEnd && self._y[anchor] >= radius * 0.5f && (self._bandEnd == self._count || self._bandBottom >= self._y[anchor] + self._h[anchor] + radius * 0.5f);
 			if (!covered) { work = self.placeBand(anchor, radius); }
 			if (self._bandEnd > 0 && budget > 0) {
 				work += self.placeThrough(-1, 0.0f, budget);

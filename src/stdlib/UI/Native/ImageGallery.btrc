@@ -222,12 +222,14 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	private int _lastNotifiedZoomItem = -1;
 	private int _viewerOverrideItem = -1;
 	private GPUTexture2D? _viewerOverrideTex = null;
+	private Vector<int> _editedThumbnails = [];
 	private bool _enableStreaming = true;
 	private bool _verifyCapture = false;
 	private ImageMicroAtlas? _microAtlas = null;
 	private ImageThumbnailAtlas? _thumbnailAtlas = null;
 	private ImagePreviewCache? _previewCache = null;
 	private ImageGrid? _grid = null;
+	private IImageGridContent? _content = null;
 	private ImageTileStreamer? _streamer = null;
 	private GPUReadback? _readback = null;
 	private MediaPagerInteraction _pager;
@@ -339,6 +341,15 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	/// Returns the grid that owns tile layout and the render pipelines.
 	public ImageGrid? grid() { return self._grid; }
 
+	/// Gives the gallery a grid renderer before its first GPU frame. The
+	/// gallery owns the renderer, all input handlers and the display link.
+	///
+	/// @param content the renderer to attach when the device is ready
+	public void setGridContent(IImageGridContent content) {
+		if (self._closed || self._grid != null || self._content != null) { throw "Install grid content once before the first gallery frame"; }
+		self._content = content;
+	}
+
 	/// Returns the atlas used for low-resolution placeholder images.
 	public ImageMicroAtlas? microAtlas() { return self._microAtlas; }
 
@@ -433,6 +444,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 
 	/// Number of currently visible grid tiles that have a decoded thumbnail resident.
 	public int visibleThumbLoadedCount() {
+		var content = self._content;
+		if (content != null) { return content.visibleResident(); }
 		var g = self._grid;
 		var thumbnails = self._thumbnailAtlas;
 		if (g == null || thumbnails == null) { return 0; }
@@ -448,7 +461,44 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	/// Number of tile requests still awaiting completion.
 	public int tilePendingCount() {
 		var streamer = self._streamer;
-		return streamer != null ? streamer.pendingCount() : 0;
+		var content = self._content;
+		int queued = streamer != null ? streamer.pendingCount() : 0;
+		return content == null ? queued : queued + content.pendingCount();
+	}
+
+	/// Displays an edit while the source writes new thumbnails. The image
+	/// is copied into the pager atlas immediately. The grid looks up the
+	/// slot by source index at draw time. At most 16 edits and half the
+	/// atlas are pinned, so a failed bake cannot starve the scrubber.
+	/// Call `invalidateItem` after the source has committed the edit.
+	///
+	/// @param itemIndex the source index of the edited image
+	/// @param thumbnail a square image of the atlas cell size, or null to clear
+	public void setGridThumbnailOverride(int itemIndex, Image? thumbnail) {
+		var grid = self._grid;
+		var thumbs = self._thumbnailAtlas;
+		if (grid == null || thumbs == null || itemIndex < 0 || itemIndex >= self._source.itemCount()) { return; }
+		if (thumbnail != null && (thumbnail.width != thumbs.cellSize || thumbnail.height != thumbs.cellSize)) { throw "Thumbnail override must match the atlas cell size"; }
+		int previous = self._editedThumbnails.indexOf(itemIndex);
+		if (previous >= 0) { self._editedThumbnails.remove(previous); }
+		if (thumbnail == null) {
+			if (previous >= 0) { thumbs.releaseItem(itemIndex); }
+		} else {
+			if (self._streamer != null) { self._streamer.supersedeItem(itemIndex, false); }
+			int limit = thumbs.allocator.totalSlots / 2;
+			if (limit > 16) { limit = 16; }
+			if (self._editedThumbnails.length >= limit && self._editedThumbnails.length > 0) {
+				int oldest = self._editedThumbnails.get(0);
+				self._editedThumbnails.remove(0);
+				thumbs.setPinned(oldest, false);
+				grid.setThumbnailOverride(oldest, false);
+			}
+			thumbs.uploadTile(itemIndex, thumbnail, self.activeItemIndex);
+			thumbs.setPinned(itemIndex, limit > 0);
+			self._editedThumbnails.push(itemIndex);
+		}
+		grid.setThumbnailOverride(itemIndex, thumbnail != null);
+		self.markInteractive(200.0);
 	}
 
 	/// Assigns an alternate texture to display for an item, or clears the override with null.
@@ -466,10 +516,34 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 
 	/// Replaces the visible source-index ordering used for layout and navigation.
 	public void setVisibleOrder(Vector<int> order) {
-		self._visibleOrder = order;
+		/* Keep pager navigation and inverse lookup on the same snapshot
+		 * even when the caller reuses its search results vector. */
+		self._visibleOrder = order.copy();
 		self.rebuildVisiblePosIndex();
 		self._scrubber.setItemCount(order.length);
-		if (self._grid != null) { self._grid.invalidateLayout(); }
+		var grid = self._grid;
+		if (grid != null) {
+			grid.invalidateLayout();
+			grid.lastVisibleRects.clear();
+			grid.hoveredItemIndex = -1;
+			if (!self._itemToVisiblePos.has(grid.selectedItemIndex)) { grid.selectedItemIndex = -1; }
+			var content = self._content;
+			if (content != null) { content.setOrder(self._visibleOrder, self._itemToVisiblePos); }
+		}
+		self._pendingHoverItem = -1;
+		self._lastGridClickItem = -1;
+		self._wheelScrollActive = false;
+		if (self.mode == GALLERY_MODE_VIEWER) {
+			if (!self._itemToVisiblePos.has(self.activeItemIndex)) {
+				self._savedGridOpenItem = -1;
+				self.closeViewer();
+			} else {
+				int pos = self.visiblePositionOf(self.activeItemIndex);
+				self._pager.setItemCount(order.length);
+				self._pager.index = pos;
+				self._scrubber.reset(order.length, pos);
+			}
+		}
 		self.markInteractive(200.0);
 	}
 
@@ -573,11 +647,18 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 
 	/// Discards cached image state for a changed item and schedules fresh content.
 	public void invalidateItem(int itemIndex) {
+		var content = self._content;
+		if (content != null) { content.invalidateItem(itemIndex); }
+		int edit = self._editedThumbnails.indexOf(itemIndex);
+		if (edit >= 0) { self._editedThumbnails.remove(edit); }
+		if (self._grid != null) { self._grid.setThumbnailOverride(itemIndex, false); }
 		if (self._previewCache != null) { self._previewCache.evictItem(itemIndex); }
+		if (self._microAtlas != null) { self._microAtlas.invalidateSlot(itemIndex); }
 		if (self._thumbnailAtlas != null) { self._thumbnailAtlas.releaseItem(itemIndex); }
 		var streamer = self._streamer;
 		if (streamer != null) {
-			streamer.requestThumbnail(itemIndex, true);
+			streamer.supersedeItem(itemIndex, true);
+			if (content == null || self.mode == GALLERY_MODE_VIEWER) { streamer.requestThumbnail(itemIndex, true); }
 			if (self.mode == GALLERY_MODE_VIEWER && self.activeItemIndex == itemIndex) {
 				streamer.requestActivePreview(itemIndex, self._options.previewMaxEdge);
 			}
@@ -655,20 +736,23 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		}
 	}
 
-	private int visiblePositionOf(int itemIndex) {
-		if (self._itemToVisiblePos.has(itemIndex)) {
-			return self._itemToVisiblePos.get(itemIndex);
-		}
-		return 0;
-	}
+	/// Looks up a source item in the current sort or search result.
+	///
+	/// @param itemIndex the source index
+	/// @returns the zero-based position, or -1 when filtered out
+	public int visiblePositionOf(int itemIndex) { return self._itemToVisiblePos.getOrDefault(itemIndex, -1); }
 
 	@ui(allowBlocking)
 	private void initializeGPU(GPUSurfaceRenderer surface) {
 		GPUDevice device = surface.device();
 		int totalItems = self._source.itemCount();
 		int cap = totalItems > 256 ? totalItems : 256;
-		ImageMicroAtlas micro = ImageMicroAtlas(device, cap, 4096, self._options.microTileSize);
-		ImageThumbnailAtlas thumbs = ImageThumbnailAtlas(device, self._options.thumbnailAtlasLayers, 4096, self._options.thumbnailTileSize);
+		/* With separate grid pools the atlases only serve the pager, the
+		 * scrubber and recent edits. Their sizes stay independent of count. */
+		var content = self._content;
+		int microPage = content == null ? 4096 : self._options.microTileSize * 16;
+		ImageMicroAtlas micro = ImageMicroAtlas(device, content == null ? cap : 256, microPage, self._options.microTileSize);
+		ImageThumbnailAtlas thumbs = ImageThumbnailAtlas(device, content == null ? self._options.thumbnailAtlasLayers : 1, 4096, self._options.thumbnailTileSize);
 		ImagePreviewCache previews = ImagePreviewCache(device, self._options.previewCacheCapacity);
 		ImageGrid grid = ImageGrid.createForSurface(surface, self._options.maxVisibleTiles);
 
@@ -707,12 +791,18 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._thumbnailAtlas = thumbs;
 		self._previewCache = previews;
 		self._grid = grid;
+		if (content != null) {
+			grid.attachContent(content, self._source);
+			content.setOrder(self._visibleOrder, self._itemToVisiblePos);
+		}
 
 		if (self._setupHook != null) {
 			self._setupHook.onGalleryGPUReady(self, device, micro, thumbs, previews);
 		}
 		if (self._enableStreaming && totalItems > 0) {
 			ImageTileStreamer streamer = ImageTileStreamer(self._source, micro, thumbs, previews, self._options.workerCount, 24);
+			self._streamer = streamer;
+			if (content != null) { return; }
 			int initBatch = totalItems < 36 ? totalItems : 36;
 			for (int i = 0; i < initBatch; i++) {
 				streamer.requestThumbnail(i, true);
@@ -721,7 +811,6 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 			for (int i = initBatch; i < backfillEnd; i++) {
 				streamer.requestMicro(i);
 			}
-			self._streamer = streamer;
 		}
 	}
 
@@ -749,6 +838,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		if (streamer == null || self._visibleOrder.length <= 1) { return; }
 		int n = self._visibleOrder.length;
 		int pos = self.visiblePositionOf(itemIndex);
+		if (pos < 0) { return; }
 		int edge = self._options.previewMaxEdge;
 		/* Prefetch +-2 neighbors so continuous swiping has sharp previews resident immediately. */
 		int offsets = 2;
@@ -783,6 +873,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		var streamer = self._streamer;
 		if (streamer != null) {
 			self.prefetchViewerNeighbors(itemIndex);
+			if (self._content != null) { streamer.requestThumbnail(itemIndex, true); }
 			streamer.requestActivePreview(itemIndex, self._options.previewMaxEdge);
 		}
 		int vPos = self.visiblePositionOf(itemIndex);
@@ -831,6 +922,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 
 	/// Opens the single-image viewer at a source item index.
 	public void openViewer(int itemIndex) {
+		if (!self._itemToVisiblePos.has(itemIndex)) { return; }
 		Timer t = Timer();
 		t.start();
 		self._lastGridClickItem = -1;
@@ -1296,7 +1388,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 			curItem = grid.selectedItemIndex;
 		}
 		int pos = self.visiblePositionOf(curItem);
-		int nextPos = ((pos + delta) % n + n) % n;
+		int nextPos = pos < 0 ? (delta < 0 ? n - 1 : 0) : ((pos + delta) % n + n) % n;
 		int nextItem = self._visibleOrder.get(nextPos);
 		self.activeItemIndex = nextItem;
 		if (grid != null) {
@@ -1456,6 +1548,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 				activeStreamer.pumpDispatch();
 				hasStreamingWork = activeStreamer.outstanding() > 0 || activeStreamer.pendingUploadCount() > 0;
 			}
+			var content = self._content;
+			if (content != null && self.mode == GALLERY_MODE_GRID && content.needsFrame()) { hasStreamingWork = true; }
 
 			/* If a display-link tick fires after an already-settled render, turn off the display link without presenting a redundant frame. */
 			bool hoverPending = self.mode == GALLERY_MODE_GRID && self._pendingHoverItem >= 0;
@@ -1566,7 +1660,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 							if (!self._verifyCapture && self._gridOverlayRenderer != null && g.lastVisibleRects.length > 0) {
 								self._gridOverlayRenderer.renderGridOverlay(self, surface, g.lastVisibleRects, vw, vh, self._lastScale);
 							}
-							if (activeStreamer != null && g.lastVisibleRects.length > 0) {
+							if (content == null && activeStreamer != null && g.lastVisibleRects.length > 0) {
 								int minVisPos = self._visibleOrder.length;
 								int maxVisPos = -1;
 								for (int vi = 0; vi < g.lastVisibleRects.length; vi++) {
@@ -1647,6 +1741,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		}
 		var endStreamer = self._streamer;
 		if (endStreamer != null && endStreamer.pendingCount() > 0) { hasStreamingWork = true; }
+		var endContent = self._content;
+		if (endContent != null && self.mode == GALLERY_MODE_GRID && endContent.needsFrame()) { hasStreamingWork = true; }
 		double nowCheck = self.nowMs();
 		bool needsMoreFrames = !ready || frameRetry || self._needsRender || self._readback != null || self._verifyCapture || self._pager.needsFrame() || self._zoomGrid.active || self._wheelScrollActive || self._gridTouch.isMomentumActive() || (self.mode == GALLERY_MODE_VIEWER && self._scrubber.needsFrame(nowCheck)) || hasStreamingWork || nowCheck < self._activeUntilMs || nowCheck < self._scrollQuietUntilMs || (self.mode == GALLERY_MODE_GRID && self._pendingHoverItem >= 0);
 		if (self._window.isOpen()) {
@@ -1686,6 +1782,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		/* Each owner closes even when one before it fails, so none outlives the device. */
 		if (self._streamer != null) { try { self._streamer.close(); } catch (string ignored) {} self._streamer = null; }
 		if (self._grid != null) { try { self._grid.close(); } catch (string ignored) {} self._grid = null; }
+		self._content = null;
 		if (self._previewCache != null) { try { self._previewCache.close(); } catch (string ignored) {} self._previewCache = null; }
 		if (self._thumbnailAtlas != null) { try { self._thumbnailAtlas.close(); } catch (string ignored) {} self._thumbnailAtlas = null; }
 		if (self._microAtlas != null) { try { self._microAtlas.close(); } catch (string ignored) {} self._microAtlas = null; }

@@ -191,7 +191,8 @@ class TaskScheduler {
 	private int _cpuWorkers;
 	private Vector<NativeWorker> _threads = [];
 	private Vector<TaskWorker> _bodies = [];
-	private Vector<ITaskHandler> _handlers = [];
+	private Vector<ITaskHandler?> _handlers = [];
+	private Array<bool> _accepting;
 	private WakeSignal _cpuSignal;
 	private WakeSignal _ioSignal;
 	private WakeSignal _doneSignal;
@@ -263,6 +264,8 @@ class TaskScheduler {
 		self._shared = shared;
 		self._guard.init(0);
 		self._handlers.reserve(self._maxClients);
+		self._accepting = Array(self._maxClients);
+		for (int client = 0; client < self._maxClients; client++) { self._handlers.push(null); }
 		self._cpuSignal = WakeSignal();
 		self._ioSignal = WakeSignal();
 		self._doneSignal = WakeSignal();
@@ -361,16 +364,44 @@ class TaskScheduler {
 	/// @throws when 64 clients are already registered
 	public int addClient(ITaskHandler handler) {
 		self.enter();
-		if (self._clients >= self._maxClients) {
+		int client = 0;
+		while (client < self._clients && self._handlers[client] != null) { client++; }
+		if (client >= self._maxClients) {
 			self.leave();
 			throw f"TaskScheduler holds at most {self._maxClients} clients";
 		}
-		/* Reserved for every client, so a worker reading it never sees it move. */
-		self._handlers.push(handler);
-		int client = self._clients;
-		self._clients++;
+		self._handlers[client] = handler;
+		self._accepting[client] = true;
+		if (client == self._clients) { self._clients++; }
 		self.leave();
 		return client;
+	}
+
+	/// Cancels one client's queue and waits for its running handlers to
+	/// return. The other clients keep their completions. Stop the client's
+	/// producers before calling this on the owner thread. The client
+	/// number can be reused once this returns.
+	///
+	/// @param client the registration to retire
+	public void removeClient(int client) {
+		if (self._closed) { return; }
+		self.enter();
+		if (client < 0 || client >= self._clients || !self._accepting[client]) {
+			self.leave();
+			return;
+		}
+		self._accepting[client] = false;
+		self.cancel(client);
+		while (true) {
+			self.pumpHeld();
+			while (self._doneHead[client] >= 0) { self.pollHeld(client); }
+			if (self._clientPending[client] == 0) { break; }
+			self.leave();
+			self.waitForCompletion(2);
+			self.enter();
+		}
+		self._handlers[client] = null;
+		self.leave();
 	}
 
 	/// Caps how many tasks of a class run at once across all lanes.
@@ -408,7 +439,7 @@ class TaskScheduler {
 
 	@alloc(none)
 	private int submitHeld(int client, TaskPriority priority, double score, long long subject, int argument, TaskLane lane) {
-		if (self._freeCount == 0) { return -1; }
+		if (self._freeCount == 0 || client < 0 || client >= self._clients || !self._accepting[client]) { return -1; }
 		self._freeCount--;
 		int task = self._freeTasks[self._freeCount];
 		self._subject[task] = subject;
@@ -509,7 +540,7 @@ class TaskScheduler {
 	/// @param subject what the task is about, passed to the handler
 	/// @param argument a second number for the handler
 	/// @param lane the lane that runs it
-	/// @returns the task number, or -1 when every task number is in use
+	/// @returns the task number, or -1 when the table is full or the client has retired
 	@alloc(none)
 	public int submit(int client, TaskPriority priority, double score, long long subject, int argument, TaskLane lane = TASK_CPU) {
 		self.enter();
@@ -878,10 +909,13 @@ class TaskScheduler {
 				int result = 0;
 				if (current) {
 					var handler = self._handlers[client];
-					try {
-						result = handler.runTask(self._subject[task], self._argument[task], worker);
-					} catch (string message) {
-						result = -1;
+					if (handler == null) { current = false; }
+					else {
+						try {
+							result = handler.runTask(self._subject[task], self._argument[task], worker);
+						} catch (string message) {
+							result = -1;
+						}
 					}
 				}
 				self._result[task] = result;

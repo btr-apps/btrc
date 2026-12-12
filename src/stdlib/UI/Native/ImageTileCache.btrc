@@ -274,6 +274,15 @@ class ImageMicroAtlas {
 	/// Marks an existing slot as containing valid micro-thumbnail data.
 	public void markSlotUploaded(int slot) { self.markUploaded(slot); }
 
+	/// Hides the old micro image until its replacement arrives.
+	///
+	/// @param slot the source index
+	public void invalidateSlot(int slot) {
+		if (!self.hasSlot(slot)) { return; }
+		self._uploaded.set(slot, false);
+		self._uploadedCount--;
+	}
+
 	private void markUploaded(int slot) {
 		if (slot < 0 || slot >= self.totalSlots) { return; }
 		if (!self._uploaded.get(slot)) {
@@ -622,6 +631,8 @@ class ImageTileRequest {
 
 /// Input and decoded images passed between a tile worker and the upload queue.
 class ImageTileWork extends BackgroundJobWork {
+	/// Identifies this submission even if a later job uses the same key.
+	public long long ticket = 0LL;
 	/// Image source that supplies the decoded pixels.
 	public IImageGridSource source;
 	/// Index of the item in the image source.
@@ -679,7 +690,12 @@ class ImageTileStreamer {
 	private Vector<ImageTileRequest> _lane2 = [];
 	private Vector<ImageTileRequest> _lane3 = [];
 	private Map<long long, bool> _queuedKeys = {};
-	private Map<long long, bool> _inFlightKeys = {};
+	private Map<long long, long long> _inFlightKeys = {};
+	private long long _nextTicket = 1LL;
+	/* The owner both submits and polls. Count even superseded jobs until
+	 * they are polled, without locking the executor on each display tick. */
+	private int _inFlight = 0;
+	private Timer _uploadTimer = Timer();
 	private Vector<ImageTileWork> _readyPreviewUploads = [];
 	private Vector<ImageTileWork> _readyTileUploads = [];
 	/// Cumulative number of requests submitted to workers.
@@ -759,6 +775,30 @@ class ImageTileStreamer {
 
 	/// Returns the current viewport generation associated with tile requests.
 	public unsigned long long scrollGeneration() { return self._scrollGeneration; }
+
+	/// Retires decodes of one edited photo without dropping other photos
+	/// in the same viewport. A replacement may start before the old decode
+	/// finishes. Queued requests have not read the source yet.
+	///
+	/// @param itemIndex the source index that changed
+	/// @param includePreview whether the full-size preview also changed
+	public void supersedeItem(int itemIndex, bool includePreview) {
+		self._inFlightKeys.remove(ImageTileStreamer.requestKey(itemIndex, 1));
+		self._inFlightKeys.remove(ImageTileStreamer.requestKey(itemIndex, 3));
+		if (includePreview) {
+			self._inFlightKeys.remove(ImageTileStreamer.requestKey(itemIndex, 0));
+			self.dropReady(self._readyPreviewUploads, itemIndex);
+		}
+		self.dropReady(self._readyTileUploads, itemIndex);
+	}
+
+	private void dropReady(Vector<ImageTileWork> ready, int itemIndex) {
+		for (int i = ready.length - 1; i >= 0; i--) {
+			if (ready.get(i).itemIndex != itemIndex) { continue; }
+			ready.remove(i);
+			self.totalDroppedStale++;
+		}
+	}
 
 	/// Retires obsolete viewport requests and starts a new scroll generation.
 	public void beginViewportJump(int newCenterIndex) {
@@ -858,9 +898,11 @@ class ImageTileStreamer {
 		if (self._inFlightKeys.has(key)) { return 0; }
 
 		var work = ImageTileWork(self._source, req.itemIndex, req.lane, req.targetSize, self._microAtlas.cellSize, req.generation);
+		work.ticket = self._nextTicket++;
 		var sub = self._executor.submit(BackgroundJobGeneration(req.generation), work, ImageTileStreamer.workerDecode);
 		if (sub.kind == BACKGROUND_JOB_SUBMITTED) {
-			self._inFlightKeys.put(key, true);
+			self._inFlightKeys.put(key, work.ticket);
+			self._inFlight++;
 			self.totalSubmitted++;
 			return 1;
 		}
@@ -872,13 +914,13 @@ class ImageTileStreamer {
 	public int pumpDispatch() {
 		int launched = 0;
 		int previewCap = self._maxInFlight + 4;
-		while (self._lane0.length > 0 && self._executor.outstanding() < previewCap) {
+		while (self._lane0.length > 0 && self._inFlight < previewCap) {
 			ImageTileRequest req = self._lane0.pop();
 			int res = self.trySubmitRequest(req);
 			if (res < 0) { break; }
 			launched += res;
 		}
-		while (self._executor.outstanding() < self._maxInFlight) {
+		while (self._inFlight < self._maxInFlight) {
 			ImageTileRequest? next = self.popBackgroundRequest();
 			if (next == null) { break; }
 			int res = self.trySubmitRequest(next);
@@ -893,18 +935,24 @@ class ImageTileStreamer {
 	/// @param budgetMs time budget in milliseconds for this upload pass
 	/// @param allowHoverPreviews whether previews requested by hover are eligible for upload
 	public int drainUploads(float budgetMs = 1.5f, bool allowHoverPreviews = true) {
-		Timer frameClock = Timer();
-		frameClock.start();
 		self.aspectRatiosUpdated = false;
+		if (self._inFlight == 0 && self.pendingUploadCount() == 0) { return 0; }
+		var frameClock = self._uploadTimer;
+		frameClock.start();
 		int totalItems = self._source.itemCount();
 
-		for (;;) {
+		while (self._inFlight > 0) {
 			var polled = self._executor.poll();
 			var comp = polled.completion;
 			if (polled.kind != BACKGROUND_JOB_POLL_READY || comp == null) { break; }
+			self._inFlight--;
 			ImageTileWork done = (ImageTileWork)comp.work();
 			long long key = ImageTileStreamer.requestKey(done.itemIndex, done.lane);
-			if (self._inFlightKeys.has(key)) { self._inFlightKeys.remove(key); }
+			if (self._inFlightKeys.getOrDefault(key, 0LL) != done.ticket) {
+				self.totalDroppedStale++;
+				continue;
+			}
+			self._inFlightKeys.remove(key);
 			if (comp.kind != BACKGROUND_JOB_COMPLETED || !done.succeeded || done.decoded == null) {
 				if (comp.kind == BACKGROUND_JOB_CANCELLED) { self.totalDroppedStale++; }
 				continue;
@@ -975,6 +1023,11 @@ class ImageTileStreamer {
 					self._microAtlas.uploadCell(item.itemIndex, decodedImg);
 				}
 			} else {
+				/* The host can install an edited tile after dispatch. */
+				if (self._thumbnailAtlas.lookupSlot(item.itemIndex) >= 0) {
+					self.totalDroppedStale++;
+					continue;
+				}
 				self._thumbnailAtlas.uploadTile(item.itemIndex, decodedImg, self._viewportCenterIndex);
 				Image? microOpt = item.decodedMicro;
 				if (microOpt != null && item.itemIndex >= 0 && item.itemIndex < self._microAtlas.totalSlots) {
@@ -988,7 +1041,7 @@ class ImageTileStreamer {
 	}
 
 	/// Number of tile jobs currently in flight.
-	public int outstanding() { return self._executor.outstanding(); }
+	public int outstanding() { return self._inFlight; }
 
 	/// Number of completed tile jobs awaiting upload.
 	public int pendingUploadCount() { return self._readyPreviewUploads.length + self._readyTileUploads.length; }
@@ -1000,7 +1053,7 @@ class ImageTileStreamer {
 	public int thumbUploadedCount() { return self._thumbnailAtlas.allocator.usedCount; }
 
 	/// Requests queued, decoding, or decoded and waiting to upload.
-	public int pendingCount() { return self._lane0.length + self._lane1.length + self._lane2.length + self._lane3.length + self._executor.outstanding() + self._readyPreviewUploads.length + self._readyTileUploads.length; }
+	public int pendingCount() { return self._lane0.length + self._lane1.length + self._lane2.length + self._lane3.length + self._inFlight + self._readyPreviewUploads.length + self._readyTileUploads.length; }
 
 	/// Clears pending requests and resets the streamer's scheduling state.
 	public void resetQueues() {
@@ -1026,5 +1079,6 @@ class ImageTileStreamer {
 		self._readyPreviewUploads = [];
 		self._readyTileUploads = [];
 		self._executor.close(BACKGROUND_JOBS_CANCEL_PENDING);
+		self._inFlight = 0;
 	}
 }
