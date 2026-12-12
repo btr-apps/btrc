@@ -325,13 +325,23 @@ static bool win32Wheel(double deltaX, double deltaY) {
     return !deltaX || PostMessageW(selected, WM_MOUSEHWHEEL, MAKEWPARAM(0, (SHORT)(deltaX * WHEEL_DELTA)), point);
 }
 
+/* A select's focused popup can be an owned top-level window. It must
+ * belong to the same UI thread and be owned directly by our window tree. */
+static bool localFocus(HWND target) {
+    if (belongs(selected, target)) { return true; }
+    HWND popup = target ? GetAncestor(target, GA_ROOT) : NULL;
+    if (!popup || !belongs(popup, target) || !belongs(selected, GetWindow(popup, GW_OWNER))) { return false; }
+    DWORD thread = GetWindowThreadProcessId(selected, NULL);
+    return thread && GetWindowThreadProcessId(popup, NULL) == thread && GetWindowThreadProcessId(target, NULL) == thread;
+}
+
 static HWND keyboardTarget(void) {
     if (!belongs(selected, selected) || !IsWindowEnabled(selected) || !IsWindowVisible(selected)) { return NULL; }
     DWORD thread = GetWindowThreadProcessId(selected, NULL);
     GUITHREADINFO info = {.cbSize = sizeof info};
     if (!thread || !GetGUIThreadInfo(thread, &info)) { return NULL; }
-    if (belongs(selected, info.hwndFocus)) { return info.hwndFocus; }
-    return selected;
+    if (!info.hwndFocus) { return selected; }
+    return localFocus(info.hwndFocus) ? info.hwndFocus : NULL;
 }
 
 static bool tap(WORD key) {
@@ -340,7 +350,7 @@ static bool tap(WORD key) {
     DWORD scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
     DWORD flags = (scan << 16) | 1u;
     if (key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN) { flags |= 1u << 24; }
-    return PostMessageW(target, WM_KEYDOWN, key, flags) && belongs(selected, target) &&
+    return PostMessageW(target, WM_KEYDOWN, key, flags) && localFocus(target) &&
         PostMessageW(target, WM_KEYUP, key, flags | 0xc0000000u);
 }
 
@@ -350,7 +360,7 @@ static bool win32Text(const char *text, void (*typed)(void)) {
     bool sent = wide && MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, length) > 0;
     HWND target = keyboardTarget();
     for (int index = 0; sent && wide[index]; index++) {
-        sent = belongs(selected, target) && PostMessageW(target, WM_CHAR, wide[index], 1);
+        sent = localFocus(target) && PostMessageW(target, WM_CHAR, wide[index], 1);
         if (sent) { typed(); }
     }
     free(wide);
