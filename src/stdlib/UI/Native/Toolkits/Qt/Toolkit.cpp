@@ -61,6 +61,7 @@ const BtrcShimToolkit toolkit = {
 	.accessibilityHooks = nullptr,
 	.connect = nullptr,
 	.web = nullptr,
+	.color = nullptr,
 };
 
 } // namespace

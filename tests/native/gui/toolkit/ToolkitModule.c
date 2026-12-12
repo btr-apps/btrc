@@ -3,7 +3,11 @@
 #include <stdio.h>
 #include "FakeToolkit.h"
 
-enum { MODULE_GOOD, MODULE_UNSET_MEMBER, MODULE_OLD_ABI, MODULE_REFUSES, MODULE_NO_TABLE, MODULE_SHORT_FAMILY, MODULE_FIRST_TABLE, MODULE_VIEWS, MODULE_NO_HOST, MODULE_ACCESSIBLE_TABLE, MODULE_STORE, MODULE_WEB, MODULE_BAD_WEB, MODULE_BEFORE_WEB };
+enum {
+	MODULE_GOOD, MODULE_UNSET_MEMBER, MODULE_OLD_ABI, MODULE_REFUSES, MODULE_NO_TABLE, MODULE_SHORT_FAMILY,
+	MODULE_FIRST_TABLE, MODULE_VIEWS, MODULE_NO_HOST, MODULE_ACCESSIBLE_TABLE, MODULE_STORE, MODULE_WEB,
+	MODULE_BAD_WEB, MODULE_BEFORE_WEB, MODULE_COLOR, MODULE_BAD_COLOR, MODULE_BEFORE_COLOR
+};
 
 static unsigned int moduleWindowId(BtrcShimWindow* window) {
 	(void)window;
@@ -42,6 +46,12 @@ static BtrcShimControl* moduleWebCreate(unsigned int id) {
 }
 
 static BtrcShimWebFamily web = {.size = sizeof(BtrcShimWebFamily), BTRC_SHIM_WEB(FAKE_ENTRY, FAKE_VOID_ENTRY)};
+
+static bool moduleShowColor(BtrcShimWindow* window, int width, int height, int red, int green, int blue, int alpha) {
+	return window != NULL && width == 640 && height == 480 && red == 5 && green == 47 && blue == 129 && alpha == 254;
+}
+
+static BtrcShimColorFamily color = {.size = sizeof(BtrcShimColorFamily), .windowShowColor = moduleShowColor};
 
 /* Publishing through the program's element store: the module takes the
  * store from the host services and answers the hooks the store calls. */
@@ -170,6 +180,11 @@ BTRC_SHIM_TOOLKIT_EXPORT const BtrcShimToolkit* btrcShimToolkitEntry(unsigned in
 		table.web = &web;
 		if (MODULE_VARIANT == MODULE_BAD_WEB) { web.webPost = NULL; }
 		if (MODULE_VARIANT == MODULE_BEFORE_WEB) { table.size = (unsigned int)offsetof(BtrcShimToolkit, web); }
+	}
+	if (MODULE_VARIANT == MODULE_COLOR || MODULE_VARIANT == MODULE_BAD_COLOR || MODULE_VARIANT == MODULE_BEFORE_COLOR) {
+		table.color = &color;
+		if (MODULE_VARIANT == MODULE_BAD_COLOR) { color.windowShowColor = NULL; }
+		if (MODULE_VARIANT == MODULE_BEFORE_COLOR) { table.size = (unsigned int)offsetof(BtrcShimToolkit, color); }
 	}
 	return &table;
 }

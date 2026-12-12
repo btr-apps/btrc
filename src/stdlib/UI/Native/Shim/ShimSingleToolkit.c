@@ -1,6 +1,7 @@
 /* Toolkit selection (ShimSelection.h) where the shim has exactly one
  * toolkit, linked in: UIKit on iOS and iPadOS, the framework's views on
  * Android. Choosing it by name succeeds; any other name is unavailable. */
+#include "Shim.h"
 #include "ShimSelection.h"
 #include <stdio.h>
 #include <string.h>
@@ -13,6 +14,18 @@
 
 static bool chosen = false;
 static char lastError[256];
+
+/* Mobile toolkits take pictures through btrcShimWindowShowPicture. */
+bool btrcShimWindowShowColor(BtrcShimWindow* window, int width, int height, int red, int green, int blue, int alpha) {
+	(void)window;
+	(void)width;
+	(void)height;
+	(void)red;
+	(void)green;
+	(void)blue;
+	(void)alpha;
+	return false;
+}
 
 bool btrcShimToolkitUse(const char* name) {
 	lastError[0] = '\0';

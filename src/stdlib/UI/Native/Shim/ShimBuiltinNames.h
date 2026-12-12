@@ -279,4 +279,5 @@
 #define btrcShimWebAllowOrigin btrcShimBuiltinWebAllowOrigin
 #define btrcShimWebLoad btrcShimBuiltinWebLoad
 #define btrcShimWebPost btrcShimBuiltinWebPost
+#define btrcShimWindowShowColor btrcShimBuiltinWindowShowColor
 #endif

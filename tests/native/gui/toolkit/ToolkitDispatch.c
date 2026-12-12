@@ -66,6 +66,7 @@ static int choose(void) {
 	puts("PASS: a module is loaded, chosen once, and serves every call");
 
 	expect(!btrcShimToolkitHas("canvas") && btrcShimToolkitHas("material") && !btrcShimToolkitHas("sharedFrame") && !btrcShimToolkitHas("core"), "families are reported");
+	expect(!btrcShimWindowShowColor(NULL, 640, 480, 5, 47, 129, 254), "a module without solid pictures requests the pixel buffer");
 	expect(btrcShimCanvasCreate(1u) == NULL && !btrcShimCanvasEnd(NULL), "an absent canvas family creates nothing");
 	btrcShimCanvasBegin(NULL);
 	expect(btrcShimFrameCreate(1u) == NULL && strcmp(btrcShimFrameTransport(), "") == 0, "an absent shared frame family creates nothing");
@@ -144,6 +145,16 @@ static int web(bool current) {
 	return failures == 0 ? 0 : 1;
 }
 
+static int color(bool current) {
+	expect(refused("badcolor", "color.windowShowColor is not set"), "an incomplete color family is refused");
+	expect(btrcShimToolkitUse(current ? "color" : "beforecolor"), "the requested module is chosen");
+	expect(btrcShimToolkitHas("color") == current, "only the current module reports solid picture support");
+	BtrcShimWindow* window = (BtrcShimWindow*)&fakeCalls;
+	expect(btrcShimWindowShowColor(window, 640, 480, 5, 47, 129, 254) == current, "the window, size and straight RGBA reach the module");
+	expect(!btrcShimWindowShowColor(window, 640, 480, 5, 47, 129, 255), "the module can decline a frame");
+	return failures == 0 ? 0 : 1;
+}
+
 static int initialize(void) {
 	expect(!btrcShimInit(), "init forwards to the linked-in toolkit");
 	expect(strcmp(btrcShimToolkitName(), "fake") == 0, "init without a choice takes the linked-in toolkit");
@@ -166,6 +177,8 @@ int main(int argc, char** argv) {
 	if (argc == 2 && strcmp(argv[1], "store") == 0) { return store(); }
 	if (argc == 2 && strcmp(argv[1], "web") == 0) { return web(true); }
 	if (argc == 2 && strcmp(argv[1], "beforeweb") == 0) { return web(false); }
-	fprintf(stderr, "usage: ToolkitDispatch choose|first|init|views|accessible|store|web|beforeweb\n");
+	if (argc == 2 && strcmp(argv[1], "color") == 0) { return color(true); }
+	if (argc == 2 && strcmp(argv[1], "beforecolor") == 0) { return color(false); }
+	fprintf(stderr, "usage: ToolkitDispatch choose|first|init|views|accessible|store|web|beforeweb|color|beforecolor\n");
 	return 2;
 }

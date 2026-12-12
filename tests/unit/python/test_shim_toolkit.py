@@ -44,11 +44,12 @@ FAMILIES = {
     "BACKDROP": ("ShimViews.h",),
     "ACCESSIBILITY_HOOKS": ("ShimAccessibility.h",),
     "WEB": ("ShimWeb.h",),
+    "COLOR": ("Shim.h",),
 }
 # ShimViews.h's families, each the functions of one view; the backdrop's
 # are the rest.
 VIEWS = {"HOST": "Host", "TOOLBAR": "Toolbar", "SPLIT": "Split", "TABLE": "Table", "POPOVER": "Popover", "DIALOG": "Dialog", "TABS": "Tabs"}
-OPTIONAL = ("CANVAS", "MATERIAL", "SHARED_FRAME", "ACCESSIBILITY", "EXTERNAL", "PORTAL", *VIEWS, "BACKDROP", "ACCESSIBILITY_HOOKS", "WEB")
+OPTIONAL = ("CANVAS", "MATERIAL", "SHARED_FRAME", "ACCESSIBILITY", "EXTERNAL", "PORTAL", *VIEWS, "BACKDROP", "ACCESSIBILITY_HOOKS", "WEB", "COLOR")
 # Shim/Menu.c builds menus the same way for every toolkit.
 GENERIC = {"btrcShimMenuCreate", "btrcShimMenuAdd", "btrcShimMenuDestroy"}
 # The hooks the element store calls in the toolkit that publishes for it.
@@ -115,6 +116,10 @@ def listed(family: str) -> list[tuple[str, str]]:
 
 def carried(family: str, name: str) -> bool:
     """Whether a function of the family's headers belongs to the family."""
+    if family == "COLOR":
+        return name == "btrcShimWindowShowColor"
+    if name == "btrcShimWindowShowColor":
+        return False
     if family == "WEB":
         return name != "btrcShimWebInstalled"
     if family == "ACCESSIBILITY_HOOKS":
@@ -237,6 +242,9 @@ def dispatcher(tmp_path_factory):
         ("web", "web", 11),
         ("badweb", "badweb", 12),
         ("beforeweb", "beforeweb", 13),
+        ("color", "color", 14),
+        ("badcolor", "badcolor", 15),
+        ("beforecolor", "beforecolor", 16),
     )
     for file, name, variant in variants:
         subprocess.run(
@@ -311,6 +319,12 @@ def test_dispatcher_takes_a_table_from_before_a_family_was_appended(dispatcher):
 
 @pytest.mark.parametrize("mode", ["web", "beforeweb"])
 def test_dispatcher_keeps_web_views_in_the_selected_toolkit(dispatcher, mode):
+    result = run(dispatcher, mode, str(dispatcher.parent))
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("mode", ["color", "beforecolor"])
+def test_dispatcher_forwards_solid_pictures_only_when_supported(dispatcher, mode):
     result = run(dispatcher, mode, str(dispatcher.parent))
     assert result.returncode == 0, result.stderr
 

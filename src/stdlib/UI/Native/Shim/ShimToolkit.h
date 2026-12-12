@@ -409,6 +409,10 @@
 	V(btrcShimWebLoad, webLoad, (BtrcShimControl* web, const char* entryPath), (web, entryPath)) \
 	V(btrcShimWebPost, webPost, (BtrcShimControl* web, const char* json), (web, json))
 
+/* A solid frame without a pixel buffer (Shim.h). Optional. */
+#define BTRC_SHIM_COLOR(F, V) \
+	F(bool, btrcShimWindowShowColor, windowShowColor, (BtrcShimWindow* window, int width, int height, int red, int green, int blue, int alpha), (window, width, height, red, green, blue, alpha))
+
 #define BTRC_SHIM_MEMBER(type, function, member, parameters, arguments) type (*member) parameters;
 #define BTRC_SHIM_VOID_MEMBER(function, member, parameters, arguments) void (*member) parameters;
 
@@ -507,6 +511,11 @@ typedef struct BtrcShimWebFamily {
 	BTRC_SHIM_WEB(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimWebFamily;
 
+typedef struct BtrcShimColorFamily {
+	unsigned int size;
+	BTRC_SHIM_COLOR(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimColorFamily;
+
 /* What the program offers a toolkit module, handed to the module's
  * `connect` before its table is checked and before init: the program's
  * element store (ShimAccessibility.c), so that a module answering the
@@ -573,8 +582,9 @@ typedef struct BtrcShimToolkit {
 	/* Called once on a module's table with the program's services, before
 	 * the table is checked; may be null. The services outlive the module. */
 	void (*connect)(const BtrcShimHostServices* services);
-	/* Optional, appended after connect. Older modules lack this family. */
+	/* Optional families appended after connect. */
 	const BtrcShimWebFamily* web;
+	const BtrcShimColorFamily* color;
 } BtrcShimToolkit;
 
 /* Only programs importing Shim.ShimWeb link the built-in web engine. */

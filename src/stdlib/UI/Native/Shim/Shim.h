@@ -404,6 +404,10 @@ bool btrcShimWindowShowsPictures(BtrcShimWindow* window);
 /* One copied RGBA frame, or NULL to remove a software image after the
  * first frame has actually been presented on the GPU surface below it. */
 void btrcShimWindowShowPicture(BtrcShimWindow* window, const unsigned char* pixels, int pixelWidth, int pixelHeight);
+/* Present a uniform picture of width by height pixels, with straight RGBA
+ * channels in 0..255. On false the caller should supply the pixels with
+ * btrcShimWindowShowPicture. Passing NULL there removes either kind. */
+bool btrcShimWindowShowColor(BtrcShimWindow* window, int width, int height, int red, int green, int blue, int alpha);
 
 /* Text entry for the provider's own editor. Text a key types always follows
  * that key as a TEXT_INPUT event; while text input is active the input method
