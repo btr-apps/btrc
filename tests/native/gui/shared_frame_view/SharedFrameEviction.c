@@ -22,10 +22,11 @@ static struct {
 } objects[OBJECT_LIMIT];
 static uint32_t nextObject = 2;
 static uint32_t pendingCallback;
+static uint32_t pendingParams;
 static uint32_t child;
 static BtrcWaylandDisplay *connection;
 static BtrcShimWindow *host;
-static bool mapped, refuseCommit;
+static bool mapped, refuseCommit, refuseImport;
 static unsigned commits, damageCount, damageOpcode;
 static int rectangles[BTRC_DMABUF_MAX_DAMAGE][4];
 
@@ -37,6 +38,7 @@ uint32_t btrcWaylandObject(BtrcWaylandWire *wire, const char *interface, void *o
     objects[id].owner = owner;
     objects[id].dispatch = dispatch;
     if (strcmp(interface, "wl_callback") == 0) { pendingCallback = id; }
+    if (strcmp(interface, "zwp_linux_buffer_params_v1") == 0) { pendingParams = id; }
     if (strcmp(interface, "wl_surface") == 0) { child = id; }
     return id;
 }
@@ -64,14 +66,17 @@ void btrcWaylandRetire(BtrcWaylandWire *wire, uint32_t object) {
     if (object < OBJECT_LIMIT) { objects[object].owner = NULL; objects[object].dispatch = NULL; }
 }
 
-/* The compositor imports every frame: the sync callback is answered and no
- * zwp_linux_buffer_params_v1.failed arrives. */
+/* The compositor acknowledges the import, optionally reporting a refusal
+ * on the parameters before answering the sync request. */
 int btrcWaylandPoll(BtrcWaylandWire *wire, int timeoutMs) {
     (void)timeoutMs;
     uint32_t id = pendingCallback;
     pendingCallback = 0;
     if (!id || !objects[id].dispatch) { return -1; }
     BtrcWaylandEvent event = {wire, NULL, 0, true};
+    if (refuseImport) {
+        assert(objects[pendingParams].dispatch(objects[pendingParams].owner, pendingParams, 1, &event));
+    }
     objects[id].dispatch(objects[id].owner, id, 0, &event);
     return 1;
 }
@@ -163,8 +168,32 @@ static void checkDamage(void) {
     refuseCommit = false;
     damageCount = 0;
     assert(btrcLinuxFramePresent(&view) && damageCount == 1 && !memcmp(rectangles[0], full, sizeof full));
+    /* Exhaust the cache without releasing any earlier frames. Keep the
+     * attached buffer visible until one release lets the newest through. */
+    Buffer *first = view.attached;
+    int pressure[BUFFER_LIMIT + 1];
+    for (int i = 0; i <= BUFFER_LIMIT; ++i) {
+        pressure[i] = memfd_create("shared-frame-pressure", MFD_CLOEXEC);
+        assert(pressure[i] >= 0);
+        receiver.frame.fd[0] = pressure[i];
+        damageCount = 0;
+        unsigned previous = commits;
+        Buffer *shown = view.attached;
+        assert(btrcLinuxFramePresent(&view));
+        if (i < BUFFER_LIMIT - 1) {
+            assert(commits == previous + 1 && damageCount == 2);
+        } else {
+            assert(view.fresh && view.placed && view.attached == shown && commits == previous && !damageCount);
+        }
+    }
+    assert(bufferEvent(first, first->object, 0, NULL));
+    place(&view);
+    assert(btrcLinuxFrameDirect(&view) && damageCount == 1 && !memcmp(rectangles[0], full, sizeof full));
+    struct stat latest;
+    assert(!fstat(pressure[BUFFER_LIMIT], &latest) && view.attached->inode[0] == latest.st_ino);
     leaveDirect(&view);
     dropChild(&view, true);
+    for (int i = 0; i <= BUFFER_LIMIT; ++i) { close(pressure[i]); }
     forgetImports();
     close(fd);
     connection = NULL;
@@ -192,7 +221,8 @@ int main(void) {
         frame.header.planes = 1;
         frame.header.plane[0].stride = 256;
         frame.fd[0] = planes[index];
-        Buffer *buffer = bufferFor(&view, &frame);
+        bool waiting;
+        Buffer *buffer = bufferFor(&view, &frame, &waiting);
         if (!buffer) { fprintf(stderr, "frame %d was not imported\n", index); return 1; }
         /* What place() does with it: attach the buffer, then the compositor
          * releases the one it showed before. */
@@ -209,12 +239,28 @@ int main(void) {
     size_t kept = 0;
     bool newestKept = false;
     for (Buffer *buffer = view.buffers; buffer; buffer = buffer->next) {
-        if (!buffer->doomed) { kept++; }
+        kept++;
         if (buffer == view.attached) { newestKept = true; }
     }
     if (kept > BUFFER_LIMIT || !newestKept) {
         fprintf(stderr, "the view keeps %zu buffers%s\n", kept, newestKept ? "" : " and lost the attached one");
         return 1;
+    }
+    while (view.buffers) { freeBuffer(&view, view.buffers, true); }
+    refuseImport = true;
+    for (int index = 0; index < FRAMES; index++) {
+        BtrcDmaBufFrame frame = {.header = {.width = 64, .height = 64, .fourcc = XRGB8888, .planes = 1, .plane = {{256, 0}}},
+                                 .fd = {planes[index], -1, -1, -1}};
+        bool waiting;
+        assert(!bufferFor(&view, &frame, &waiting) && !waiting);
+        uint32_t afterRefusal = nextObject;
+        assert(!bufferFor(&view, &frame, &waiting) && !waiting && afterRefusal == nextObject);
+        size_t refused = 0;
+        for (Buffer *buffer = view.buffers; buffer; buffer = buffer->next) {
+            assert(buffer->refused && !buffer->object && buffer->descriptor >= 0);
+            ++refused;
+        }
+        assert(refused && refused <= BUFFER_LIMIT);
     }
     while (view.buffers) { freeBuffer(&view, view.buffers, true); }
     for (int index = 0; index < FRAMES; index++) { close(planes[index]); }

@@ -223,7 +223,6 @@ static bool offered(BtrcWaylandDisplay *display, const BtrcDmaBufHeader *header)
 
 typedef struct Buffer {
     struct Buffer *next;
-    struct BtrcLinuxFrameView *view;
     uint32_t object;
     BtrcDmaBufHeader layout;
     ino_t inode[4];
@@ -231,8 +230,6 @@ typedef struct Buffer {
     int descriptor;
     /* Committed and not yet released by the compositor. */
     bool busy;
-    /* Leaves when the compositor releases it. */
-    bool doomed;
     bool refused;
     unsigned long used;
 } Buffer;
@@ -295,7 +292,6 @@ static bool bufferEvent(void *owner, uint32_t id, unsigned opcode, BtrcWaylandEv
     Buffer *buffer = owner;
     if (!buffer) { return true; }
     buffer->busy = false;
-    if (buffer->doomed && buffer->view->attached != buffer) { freeBuffer(buffer->view, buffer, true); }
     return true;
 }
 
@@ -370,36 +366,34 @@ static bool sameBuffer(const Buffer *buffer, const BtrcDmaBufFrame *frame, const
     return true;
 }
 
-static void evict(BtrcLinuxFrameView *view) {
-    size_t count = 0;
-    Buffer *oldest = NULL;
-    for (Buffer *buffer = view->buffers; buffer; buffer = buffer->next) {
-        if (buffer->doomed) { continue; }
-        count++;
-        if (buffer != view->attached && (!oldest || buffer->used < oldest->used)) { oldest = buffer; }
-    }
-    if (count <= BUFFER_LIMIT || !oldest) { return; }
-    if (oldest->busy) { oldest->doomed = true; }
-    else { freeBuffer(view, oldest, true); }
-}
-
 /* The compositor's buffer for the frame's planes: the one made for the same
  * planes before, or a new one. A producer that draws into a few buffers in
  * turn costs one import each, then nothing. */
-static Buffer *bufferFor(BtrcLinuxFrameView *view, const BtrcDmaBufFrame *frame) {
+static Buffer *bufferFor(BtrcLinuxFrameView *view, const BtrcDmaBufFrame *frame, bool *waiting) {
+    *waiting = false;
     ino_t inode[4] = {0};
     for (uint32_t i = 0; i < frame->header.planes; i++) {
         struct stat info;
         if (fstat(frame->fd[i], &info)) { return NULL; }
         inode[i] = info.st_ino;
     }
+    size_t count = 0;
+    Buffer *oldest = NULL;
     for (Buffer *buffer = view->buffers; buffer; buffer = buffer->next) {
-        if (!buffer->doomed && sameBuffer(buffer, frame, inode)) { return buffer->refused ? NULL : buffer; }
+        if (sameBuffer(buffer, frame, inode)) { return buffer->refused ? NULL : buffer; }
+        count++;
+        if (!buffer->busy && buffer != view->attached && (!oldest || buffer->used < oldest->used)) { oldest = buffer; }
+    }
+    /* Reserve a slot before importing, including for a cached refusal. If
+     * every slot is busy, keep the child visible. The event loop retries
+     * the latest complete frame after wl_buffer.release. */
+    if (count >= BUFFER_LIMIT) {
+        if (!oldest) { *waiting = true; return NULL; }
+        freeBuffer(view, oldest, true);
     }
     BtrcWaylandWire *wire = view->display->wire;
     Buffer *buffer = calloc(1, sizeof *buffer);
     if (!buffer) { return NULL; }
-    buffer->view = view;
     buffer->layout = frame->header;
     memcpy(buffer->inode, inode, sizeof inode);
     buffer->descriptor = fcntl(frame->fd[0], F_DUPFD_CLOEXEC, 0);
@@ -422,16 +416,14 @@ static Buffer *bufferFor(BtrcLinuxFrameView *view, const BtrcDmaBufFrame *frame)
      * before the buffer is attached to anything. */
     bool heard = sent && settle(wire);
     if (params) { destroyObject(wire, &params); }
-    if (!heard || failed) {
+    if (!heard) { freeBuffer(view, buffer, true); return NULL; }
+    buffer->used = ++view->clock;
+    if (failed) {
         /* Remember the planes so the next frame in them is not tried again. */
         buffer->refused = true;
         destroyObject(wire, &buffer->object);
         return NULL;
     }
-    /* Newest first: with `used` still 0 the new buffer was the oldest, and
-     * past BUFFER_LIMIT evict() freed it before the caller attached it. */
-    buffer->used = ++view->clock;
-    evict(view);
     return buffer;
 }
 
@@ -539,7 +531,9 @@ static void place(BtrcLinuxFrameView *view) {
     if (!offered(display, &view->current.header)) { leaveDirect(view); return; }
     if (!view->surface && !makeChild(view, display, parent)) { return; }
     BtrcWaylandWire *wire = display->wire;
-    Buffer *buffer = bufferFor(view, &view->current);
+    bool waiting;
+    Buffer *buffer = bufferFor(view, &view->current, &waiting);
+    if (waiting) { return; }
     if (!buffer) { leaveDirect(view); view->width = view->height = 0; return; }
     bool attach = view->fresh || !view->placed || view->attached != buffer;
     bool sent = !moved || btrcWaylandSend(wire, view->subsurface, 1, "ii", x, y);
