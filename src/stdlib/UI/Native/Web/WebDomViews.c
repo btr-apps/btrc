@@ -138,6 +138,12 @@ typedef struct View {
 	int ringSize;
 	unsigned char* selection;
 	int selectionBytes;
+	int selectedCount;
+	int firstSelectedByte;
+	int lastSelectedByte;
+	/* selectedRows() reads ascending indices. Resume after the last answer. */
+	int nextSelectedIndex;
+	int nextSelectedRow;
 	int anchor;
 	int sortColumn;
 	bool ascending;
@@ -1768,9 +1774,27 @@ void btrcWebDomTableAddColumn(int table, int column, const char* title, double w
 	tableColumns(view);
 }
 
+static void trimSelection(View* view) {
+	view->nextSelectedIndex = 0;
+	if (view->selectedCount == 0) { return; }
+	while (view->selection[view->firstSelectedByte] == 0u) { view->firstSelectedByte++; }
+	while (view->selection[view->lastSelectedByte] == 0u) { view->lastSelectedByte--; }
+}
+
 static void selectionResize(View* view) {
 	int tail = view->rowCount % 8;
 	int bytes = view->rowCount / 8 + (tail != 0);
+	/* Shrinking can remove selected rows even within the same byte. */
+	if (view->selectedCount != 0 && view->lastSelectedByte >= view->rowCount / 8) {
+		int boundary = view->rowCount / 8;
+		for (int byte = view->lastSelectedByte; byte >= boundary && byte >= view->firstSelectedByte; byte--) {
+			unsigned int keep = byte == boundary ? (1u << tail) - 1u : 0u;
+			unsigned int removed = view->selection[byte] & ~keep;
+			for (; removed != 0u; removed &= removed - 1u) { view->selectedCount--; }
+			view->selection[byte] &= (unsigned char)keep;
+		}
+		trimSelection(view);
+	}
 	if (bytes != view->selectionBytes) {
 		unsigned char* selection = realloc(view->selection, bytes == 0 ? 1u : (size_t)bytes);
 		if (selection != NULL) { view->selection = selection; }
@@ -1780,20 +1804,42 @@ static void selectionResize(View* view) {
 		}
 		view->selectionBytes = bytes;
 	}
-	/* Shrinking can remove selected rows without changing the byte count. */
-	if (tail) { view->selection[bytes - 1] &= (unsigned char)((1u << tail) - 1u); }
 }
 
 static bool selected(const View* view, int row) { return row >= 0 && row < view->rowCount && row / 8 < view->selectionBytes && (view->selection[row / 8] >> (row % 8) & 1u) != 0u; }
 
-static void selectRow(View* view, int row, bool on) {
-	if (row < 0 || row >= view->rowCount || row / 8 >= view->selectionBytes) { return; }
-	if (on) { view->selection[row / 8] |= (unsigned char)(1u << (row % 8)); }
-	else { view->selection[row / 8] &= (unsigned char)~(1u << (row % 8)); }
+static bool selectRow(View* view, int row, bool on) {
+	int byte = row / 8;
+	if (row < 0 || row >= view->rowCount || byte >= view->selectionBytes || selected(view, row) == on) { return false; }
+	view->selection[byte] ^= (unsigned char)(1u << (row % 8));
+	view->nextSelectedIndex = 0;
+	if (on) {
+		if (view->selectedCount == 0 || byte < view->firstSelectedByte) { view->firstSelectedByte = byte; }
+		if (view->selectedCount == 0 || byte > view->lastSelectedByte) { view->lastSelectedByte = byte; }
+		view->selectedCount++;
+	} else {
+		view->selectedCount--;
+		trimSelection(view);
+	}
+	return true;
 }
 
 static void selectNone(View* view) {
-	if (view->selection != NULL) { memset(view->selection, 0, (size_t)view->selectionBytes); }
+	if (view->selectedCount == 0) { return; }
+	memset(view->selection + view->firstSelectedByte, 0, (size_t)(view->lastSelectedByte - view->firstSelectedByte + 1));
+	view->nextSelectedIndex = 0;
+	view->selectedCount = 0;
+}
+
+static bool selectRange(View* view, int low, int high) {
+	if (view->selectedCount == high - low + 1) {
+		int at = low;
+		while (at <= high && selected(view, at)) { at++; }
+		if (at > high) { return false; }
+	}
+	selectNone(view);
+	for (int at = low; at <= high; at++) { selectRow(view, at, true); }
+	return true;
 }
 
 void btrcWebDomTableSetRowCount(int table, int rows) {
@@ -1861,7 +1907,7 @@ void btrcWebDomTableSetOutline(int table, int row, int depth, bool expandable, b
 void btrcWebDomTableSetSelection(int table, int first, int count, bool extend) {
 	View* view = viewOf(table, KIND_TABLE);
 	if (view == NULL) { return; }
-	if (!extend) { selectNone(view); }
+	if (!extend) { selectNone(view); view->anchor = -1; }
 	for (int row = first < 0 ? 0 : first; row < (long long)first + count && row < view->rowCount; row++) { selectRow(view, row, true); }
 	if (count > 0 && first >= 0 && first < view->rowCount) { view->anchor = first; }
 	btrcJsTableInvalidate(table);
@@ -1869,20 +1915,29 @@ void btrcWebDomTableSetSelection(int table, int first, int count, bool extend) {
 
 int btrcWebDomTableSelectedCount(int table) {
 	View* view = viewOf(table, KIND_TABLE);
-	int count = 0;
-	for (int index = 0; view != NULL && index < view->selectionBytes; index++) {
-		for (unsigned int bits = view->selection[index]; bits != 0u; bits &= bits - 1u) { count++; }
-	}
-	return count;
+	return view == NULL ? 0 : view->selectedCount;
 }
 
 int btrcWebDomTableSelected(int table, int index) {
 	View* view = viewOf(table, KIND_TABLE);
-	if (view == NULL || index < 0) { return -1; }
-	for (int byte = 0; byte < view->selectionBytes; byte++) {
+	if (view == NULL || index < 0 || index >= view->selectedCount) { return -1; }
+	int first = view->firstSelectedByte * 8;
+	if (view->nextSelectedIndex != 0 && index >= view->nextSelectedIndex) {
+		first = view->nextSelectedRow;
+		index -= view->nextSelectedIndex;
+	} else {
+		view->nextSelectedIndex = 0;
+	}
+	for (int byte = first / 8; byte <= view->lastSelectedByte; byte++) {
 		if (view->selection[byte] == 0u) { continue; }
-		for (int bit = 0; bit < 8; bit++) {
-			if ((view->selection[byte] >> bit & 1u) != 0u && index-- == 0) { return byte * 8 + bit; }
+		for (int bit = byte == first / 8 ? first % 8 : 0; bit < 8; bit++) {
+			if ((view->selection[byte] >> bit & 1u) == 0u) { continue; }
+			view->nextSelectedIndex++;
+			if (index-- == 0) {
+				int row = byte * 8 + bit;
+				view->nextSelectedRow = row + 1;
+				return row;
+			}
 		}
 	}
 	return -1;
@@ -1929,21 +1984,21 @@ BTRC_WEB_KEEPALIVE void btrcWebDomTableClicked(int table, int row, int column, i
 	View* view = viewOf(table, KIND_TABLE);
 	if (view == NULL || row < 0 || row >= view->rowCount) { return; }
 	(void)column;
+	bool changed;
+	int previousAnchor = view->anchor;
 	if ((modifiers & MOD_SHIFT) != 0 && view->anchor >= 0) {
-		selectNone(view);
 		int low = view->anchor < row ? view->anchor : row;
 		int high = view->anchor < row ? row : view->anchor;
-		for (int at = low; at <= high; at++) { selectRow(view, at, true); }
+		changed = selectRange(view, low, high);
 	} else if ((modifiers & (MOD_CTRL | MOD_META)) != 0) {
-		selectRow(view, row, !selected(view, row));
+		changed = selectRow(view, row, !selected(view, row));
 		view->anchor = row;
 	} else {
-		selectNone(view);
-		selectRow(view, row, true);
+		changed = selectRange(view, row, row);
 		view->anchor = row;
 	}
-	btrcJsTableInvalidate(table);
-	push(view, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, NULL);
+	if (changed || previousAnchor != view->anchor) { btrcJsTableInvalidate(table); }
+	if (changed) { push(view, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, NULL); }
 	if (clicks >= 2) { push(view, BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED, row, 0, 0.0, 0.0, 0, NULL); }
 }
 
@@ -1960,7 +2015,7 @@ BTRC_WEB_KEEPALIVE int btrcWebDomTableKey(int table, int key, int modifiers) {
 		case KEY_HOME: next = 0; break;
 		case KEY_END: next = view->rowCount - 1; break;
 		case KEY_PAGE_UP: next = at - page; break;
-		case KEY_PAGE_DOWN: next = at + page; break;
+		case KEY_PAGE_DOWN: next = page >= view->rowCount - at ? view->rowCount - 1 : at + page; break;
 		case KEY_RETURN:
 			if (view->anchor >= 0) { push(view, BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED, view->anchor, 0, 0.0, 0.0, 0, NULL); }
 			return -1;
@@ -1977,15 +2032,11 @@ BTRC_WEB_KEEPALIVE int btrcWebDomTableKey(int table, int key, int modifiers) {
 	}
 	if (next < 0) { next = 0; }
 	if (next >= view->rowCount) { next = view->rowCount - 1; }
-	if ((modifiers & MOD_SHIFT) != 0 && view->anchor >= 0) {
-		selectRow(view, next, true);
-	} else {
-		selectNone(view);
-		selectRow(view, next, true);
-	}
+	bool extend = (modifiers & MOD_SHIFT) != 0 && view->anchor >= 0;
+	bool changed = extend ? selectRow(view, next, true) : selectRange(view, next, next);
+	if (changed || view->anchor != next) { btrcJsTableInvalidate(table); }
 	view->anchor = next;
-	btrcJsTableInvalidate(table);
-	push(view, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, NULL);
+	if (changed) { push(view, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, NULL); }
 	return next;
 }
 

@@ -329,6 +329,7 @@ def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, comp
         "toolbar searched find abc",
         "menu chose 90",
         "split selected recent now recent",
+        "table selection 2",
         "table activated 2",
         "table edited 2 name Renamed",
         "table toggled 1 done true",
@@ -345,7 +346,7 @@ def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, comp
         "toolbar pressed finish",
     ):
         assert output.count(line) == 1, (line, output)
-    assert "table selection 2" in output, output
+    assert [line for line in output if line.startswith("table selection ")] == ["table selection 2"]
     # Setters raise nothing: selecting a sidebar item, a sort, a tab and sizing panes from the program printed no event.
     assert not any(
         line.startswith("split selected library")

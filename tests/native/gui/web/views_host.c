@@ -178,6 +178,10 @@ int main(void) {
 	CHECK(expect(BTRC_WEB_DOM_VIEW_TABLE_VISIBLE, NULL));
 	btrcWebDomTableClicked(table, 5000003, 0, 0, 1);
 	CHECK(expect(BTRC_WEB_DOM_VIEW_TABLE_SELECTION, NULL) && take().type == 0);
+	/* A repeated click activates without reporting a second selection change. */
+	btrcWebDomTableClicked(table, 5000003, 0, 0, 2);
+	seen = take();
+	CHECK(seen.type == BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED && seen.data1 == 5000003 && take().type == 0);
 	btrcWebDomTableClicked(table, 5000005, 0, 1, 1);
 	CHECK(btrcWebDomTableSelectedCount(table) == 3 && btrcWebDomTableSelected(table, 0) == 5000003 && btrcWebDomTableSelected(table, 2) == 5000005 && btrcWebDomTableSelected(table, 3) == -1);
 	btrcWebDomTableClicked(table, 5000004, 0, 2, 1);
@@ -198,17 +202,41 @@ int main(void) {
 	CHECK(take().type == 0);
 	btrcWebDomTableSetSelection(table, 0, 0, false);
 	CHECK(btrcWebDomTableSelectedCount(table) == 0);
+	CHECK(btrcWebDomTableKey(table, 13, 0) == -1 && take().type == 0);
+	/* A long selection near the end must enumerate in order without
+	 * restarting the scan at the first byte for each selected row. */
+	btrcWebDomTableSetSelection(table, 9900000, 100000, false);
+	CHECK(btrcWebDomTableSelectedCount(table) == 100000);
+	for (int index = 0; index < 100000; index++) {
+		CHECK(btrcWebDomTableSelected(table, index) == 9900000 + index);
+	}
+	CHECK(btrcWebDomTableSelected(table, 17) == 9900017);
+	CHECK(btrcWebDomTableSelected(table, 3) == 9900003);
+	btrcWebDomTableSetSelection(table, 2, 1, true);
+	CHECK(btrcWebDomTableSelected(table, 4) == 9900003);
+	CHECK(btrcWebDomTableSelected(table, 0) == 2);
+	btrcWebDomTableClicked(table, 2, 0, 2, 1);
+	CHECK(btrcWebDomTableSelected(table, 1) == 9900001);
+	CHECK(expect(BTRC_WEB_DOM_VIEW_TABLE_SELECTION, NULL) && take().type == 0);
 	btrcWebDomTableSetCell(table, 5000000, 0, "Renamed", NULL, false);
 	btrcWebDomTableReloadRows(table, 0, 10000000);
 	CHECK(btrcWebDomTableCellText(table, 5000000, 0) == NULL && btrcWebDomTableCellText(table, 7, 0) == NULL);
 	CHECK(expect(BTRC_WEB_DOM_VIEW_TABLE_VISIBLE, NULL));
 	btrcWebDomTableSetRowCount(table, 3);
 	CHECK(btrcWebDomTableCellText(table, 5000000, 0) == NULL);
+	CHECK(btrcWebDomTableSelectedCount(table) == 0 && btrcWebDomTableSelected(table, 0) == -1);
 	btrcWebDomTableSetSelection(table, 1, 2, false);
 	btrcWebDomTableSetRowCount(table, 2);
 	CHECK(btrcWebDomTableSelectedCount(table) == 1 && btrcWebDomTableSelected(table, 0) == 1);
 	btrcWebDomTableSetRowCount(table, 3);
 	CHECK(!btrcWebDomTableRowSelected(table, 2));
+	btrcWebDomTableSetRowCount(table, 24);
+	btrcWebDomTableSetSelection(table, 6, 12, false);
+	btrcWebDomTableSetRowCount(table, 9);
+	CHECK(btrcWebDomTableSelectedCount(table) == 3 && btrcWebDomTableSelected(table, 2) == 8);
+	btrcWebDomTableSetRowCount(table, 8);
+	CHECK(btrcWebDomTableSelectedCount(table) == 2 && btrcWebDomTableSelected(table, 1) == 7);
+	btrcWebDomTableSetRowCount(table, 3);
 	btrcWebDomTableToggled(table, 3, 1);
 	CHECK(take().type == 0);
 
