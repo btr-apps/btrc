@@ -7,7 +7,46 @@ gap ID.
 
 ## Open gaps
 
-No open language gaps remain.
+### A program's free function retypes a stdlib call to a C function of the same name
+
+A source function may shadow a hosted C name in the program's own files.
+Inside the stdlib the call keeps its C binding: the generated C calls the C
+function and names the program's function `__btrc_source_<name>`. For a
+hosted name with a signature in the hosted ABI tables (`close`, `pipe`,
+`socket`) the analyzer types that call from the tables, and this works.
+
+A reserved hosted name with no signature in those tables (`connect`,
+`recvmsg`) gets its type from the native header declaration in the global
+function table. A free function of the same name in the program replaces that
+entry, so the stdlib's call takes the program's parameter and return types.
+Both compilers then reject the stdlib file:
+
+```btrc
+// Linux. Library.Interop.DBus's transport calls the C library's connect.
+import Library.Interop.DBus;
+
+DBusConnection? connect() { return DBusConnection.session(); }
+
+int main() { return connect() == null ? 1 : 0; }
+```
+
+The reference compiler reports, among others:
+
+```text
+error: Cannot assign 'DBusConnection' to 'int'
+  --> src/stdlib/Interop/DBus/Linux/DBusTransportProvider.btrc:365:3
+```
+
+and `btrcc` reports, for the call at line 328:
+
+```text
+error: Initializer for 'status' cannot persist a managed value as a raw representation; ...
+```
+
+Renaming the program's function (`sessionBus`) avoids it, and both
+compilers then emit the same C. The fix is to keep a native
+header declaration and a source function of the same name apart in the
+function table, so stdlib code types the call from the declaration it binds.
 
 ## Tooling gaps
 
@@ -560,6 +599,7 @@ the exact rule.
 | - | Static methods on generic classes | Qualified static method calls (`Box<int>.make(42)`), generic static methods on generic classes, and static method values (`__fn_ptr<Box<int>, int>`) specialize against the concrete receiver type arguments across single-unit and `--module-units` builds. Bare `Box.make()` and unspecialized generic static method values are rejected. | `btrc/test_generic_language_features.py` |
 | - | Lambda expressions inside generic declarations | Arrow and function-literal lambdas declared inside generic classes and generic methods lift per specialization with substituted parameter, return, and capture-environment types (including `self`, managed values, and captured array lengths), preserving nonescaping borrow, `@realtime`, and growing-type checks. | `btrc/test_generic_language_features.py` |
 | - | `spawn` expressions inside generic declarations | `spawn` expressions inside generic classes and generic methods specialize their thread entry wrapper, heap capture environment, and disposal hooks per concrete specialization, enforcing sendability and nonescaping borrow rules per specialization. | `btrc/test_generic_language_features.py` |
+| - | Names that `windows.h` defines as macros (`near`, `far`, `pascal`, `cdecl`) | Both C emitters end the include prologue with an `#ifdef _WIN32` block that undefines them (and makes MSVC's `FAR` and `NEAR` empty), so a function, parameter, field or local with one of these names compiles for Windows. | `functions/WindowsMacroNames.btrc` |
 
 Single-dimensional top-level fixed arrays are also represented by typed
 `IRGlobalDecl` nodes and covered by `basics/GlobalFixedArray.btrc`.

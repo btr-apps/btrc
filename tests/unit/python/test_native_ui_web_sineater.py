@@ -695,8 +695,9 @@ def test_web_wasm32_transpiles_web_fixture_verifies_bindings_and_links_asyncify(
         "WebDom.h",
         "WebDomCanvas2D.h",
         "WebDomFrame.h",
+        "WebDomMaterial.h",
     ]
-    assert len(web_bindings) == 6
+    assert len(web_bindings) == 7
     for binding in web_bindings:
         header_text = (ui_root / binding.header).read_text(encoding="utf-8")
         for sym in binding.symbols:
@@ -811,6 +812,7 @@ def test_ui_native_web_sineater_end_to_end_execution(tmp_path: Path, monkeypatch
         '[[package.providers]]\nmodule = "WebView"\nimplementation = "DomHost.WebView"\nos = ["web", "macos", "linux", "windows"]\n',
         '[[package.providers]]\nmodule = "SharedFrameView"\nimplementation = "DomHost.WebSharedFrameView"\nos = ["web", "macos", "linux", "windows"]\n',
         '[[package.providers]]\nmodule = "Canvas2DView"\nimplementation = "DomHost.WebCanvas2DView"\nos = ["web", "macos", "linux", "windows"]\n',
+        '[[package.providers]]\nmodule = "MaterialView"\nimplementation = "DomHost.WebMaterialView"\nos = ["web", "macos", "linux", "windows"]\n',
     ):
         text = text.replace(duplicate, "", 1)
     manifest_path.write_text(text, encoding="utf-8")

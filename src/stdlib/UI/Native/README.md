@@ -251,6 +251,24 @@ only records its preference there. The Shim views render offscreen in the
 space they settled on, and the window presents in the widest space its
 views use; the painter converts the rest.
 
+`MaterialView.tryCreate(kind)` returns the system's translucent material as
+an `IMaterialView`, or null where none can show behind GPU content.
+Attach it before a GPU view and call `MaterialView.showThrough(view)`: the
+view's frames then composite with premultiplied alpha, and the material
+shows wherever they are transparent. On macOS it is an NSVisualEffectView
+or NSGlassEffectView beneath a Metal layer that is no longer opaque. The
+shim places a material control beneath the window's drawn frame, presents
+that frame with premultiplied alpha (`GPUSurfaceRenderer.setTransparent`)
+and clears it over the material: a UIVisualEffectView (UIGlassEffect on
+iOS 26) on iOS, the compositor's blur behind the window
+(ext-background-effect-v1 or KWin's org_kde_kwin_blur) on Wayland, and the
+system's blur behind a translucent activity, whose content is then a
+TextureView, on Android 12 and later. On the Web it is a `<div>` with a
+CSS backdrop filter beneath the canvas, which presents premultiplied. A
+Win32 Vulkan surface composites opaque frames on most drivers, so Windows
+has none. `Library.UI.Material.MaterialSurface` draws a frosted fill
+wherever there is no material.
+
 `GUI.capture(root, layers)` returns an image of a view subtree with each
 `GUICaptureLayer`'s completed GPU readback composed in. It does not depend on
 capturing an unlocked desktop. The Linux window already composites its GPU
@@ -515,7 +533,10 @@ the system's own views through JNI (`Android/Java`, package `dev.btrc.shim`):
 - An app has no pkg-config search path, so its build gives the compiler and
   the linker the GPU driver's libraries (Library.GPU's manifest names them)
   and packs them and the shim's Java into the app (`tests/targets/android/gui.py` does this
-  for tests, with the SDK's own tools).
+  for tests, with the SDK's own tools). `ShimActivity` also installs the
+  Java halves of other packages and calls them, so those go into the app
+  too: Library.UI.Theme's `Android/Appearance.java` among them, which
+  `onConfigurationChanged` tells of each change.
 
 On iOS and iPadOS the same provider runs over `IOS/UIKit*.m`:
 

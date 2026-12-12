@@ -1107,3 +1107,49 @@ def test_explicit_c_output_rejects_conflicting_dump_before_publication(
     assert "--emit-c" in result.stderr and dump in result.stderr
     assert "unknown option" not in result.stderr and "unrecognized arguments" not in result.stderr
     assert output.read_text() == "previous generation"
+
+
+def _frontend_command(frontend: str, immutable_btrcc: Path) -> list[str]:
+    return [sys.executable, "-m", "src.compiler.python.main"] if frontend == "reference" else [str(immutable_btrcc)]
+
+
+def test_jobs_without_module_units_means_the_same_in_both_compilers(immutable_btrcc, tmp_path):
+    """Without --module-units, --jobs N sizes the workers of a one-unit
+    compile's read-only analyses in both CLIs: each accepts it, and the C is
+    the same for every worker count and between the compilers."""
+    outputs: dict[tuple[str, str], str] = {}
+    for frontend in ("reference", "selfhost"):
+        for jobs in ("", "1", "3"):
+            output = tmp_path / f"{frontend}-{jobs or 'default'}.c"
+            arguments = [
+                "--strict-imports",
+                "--no-cache",
+                str(PROGRAM),
+                "-o",
+                str(output),
+            ]
+            arguments += ["--jobs", jobs] if jobs else []
+            result = subprocess.run(
+                _frontend_command(frontend, immutable_btrcc) + arguments,
+                cwd=REPO,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            assert result.returncode == 0, f"{frontend} --jobs {jobs}: {result.stderr}"
+            outputs[frontend, jobs] = output.read_text()
+    assert len(set(outputs.values())) == 1
+
+
+@pytest.mark.parametrize("frontend", ["reference", "selfhost"])
+@pytest.mark.parametrize("count", ["0", "65", "two"])
+def test_jobs_outside_one_to_sixty_four_is_rejected_by_both_compilers(immutable_btrcc, frontend, count):
+    result = subprocess.run(
+        _frontend_command(frontend, immutable_btrcc) + [str(PROGRAM), "--jobs", count],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert "--jobs requires a worker count from 1 to 64" in result.stderr

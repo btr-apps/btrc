@@ -1,0 +1,43 @@
+//! Creates native translucent materials where the system has them.
+//!
+//! @platform macos full NSGlassEffectView (Liquid Glass) for bars, popovers and sheets on macOS 26 and later; NSVisualEffectView for every other kind and on older systems.
+//! @platform ios full UIGlassEffect (Liquid Glass) for bars, popovers and sheets on iOS 26 and later; a UIBlurEffect system material for every other kind and on older systems. Both lie beneath the window's Metal layer, which then presents with premultiplied alpha.
+//! @platform linux partial The compositor's blur behind the window (ext-background-effect-v1, or KWin's org_kde_kwin_blur) under a premultiplied Vulkan swapchain. Where the compositor offers neither, `tryCreate` returns null.
+//! @platform windows partial A Win32 Vulkan surface composites opaque frames only, so a DWM system backdrop cannot show through the client area; `tryCreate` returns null.
+//! @platform android partial The system's blur behind the window (API 31 and later), in an activity whose theme is translucent and while the system allows cross-window blur; otherwise `tryCreate` returns null. Kinds that blend within the window blur what is behind it too.
+//! @platform web full A `<div>` with CSS `backdrop-filter` beneath the canvas, which then presents with premultiplied alpha. Where the browser has no `backdrop-filter`, `tryCreate` returns null.
+
+import Library.UI.Native.IGPUView;
+import Library.UI.Native.IMaterialView;
+
+/// Native materials. Every member is static and belongs to the UI thread.
+///
+/// @example Fall back to drawing when the system has no material
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.IMaterialView;
+/// import Library.UI.Native.MaterialView;
+///
+/// GUI.initialize();
+/// var material = MaterialView.tryCreate(MATERIAL_VIEW_BAR);
+/// if (material == null) { print("draw a frosted fill instead"); }
+/// GUI.close();
+/// ```
+class MaterialView {
+	/// A material view of `kind`, when this system composites one.
+	///
+	/// @param kind what the material stands for
+	/// @returns the view, not yet attached, or null where the system has no
+	/// material a view can show
+	class IMaterialView? tryCreate(MaterialViewKind kind) { return MaterialViewProvider.tryCreate(kind); }
+
+	/// Makes `view` composite with transparency, so the views beneath it,
+	/// a material among them, show wherever its frame is transparent. Its
+	/// renderer then clears to a transparent colour where the material
+	/// should show.
+	///
+	/// @param view a GPU view of this application
+	/// @returns true when the view now lets views beneath it show through;
+	/// false where this system has no materials
+	class bool showThrough(IGPUView view) { return MaterialViewProvider.showThrough(view); }
+}

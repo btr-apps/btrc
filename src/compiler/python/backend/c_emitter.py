@@ -130,9 +130,14 @@ class CEmitter:
 
         IRVerifier(module).validate()
 
-    def emit(self, module: IRModule) -> str:
-        """Emit the entire IR module as C source text."""
-        self._prepare_module(module)
+    def emit(self, module: IRModule, *, validated: bool = False) -> str:
+        """Emit the entire IR module as C source text.
+
+        ``validated`` says the caller ran the complete IR verification on this
+        module and changed nothing since, so it is not repeated.
+        """
+        if not validated:
+            self._prepare_module(module)
         self._line_filenames = {}
         return self._emit_unit(module, -1, 0, len(module.function_defs))
 
@@ -155,13 +160,17 @@ class CEmitter:
         self._line_filenames = {}
         return self._emit_unit(module, -1, 0, len(module.function_defs), runtime_definitions=True)
 
-    def emit_units(self, module: IRModule, target_lines: int, units_prefix: str | None = None) -> list[str]:
+    def emit_units(
+        self, module: IRModule, target_lines: int, units_prefix: str | None = None, *, validated: bool = False
+    ) -> list[str]:
         """The module as one primary unit followed by secondaries of about
         `target_lines` lines of function definitions each. Every unit carries
         the prologue, helpers, types and prototypes; the primary defines the
         globals and kernels and the secondaries declare them. Functions are
-        split in module order. Objective-C and C++ modules stay one unit."""
-        self._prepare_module(module)
+        split in module order. Objective-C and C++ modules stay one unit.
+        ``validated`` is as for ``emit``."""
+        if not validated:
+            self._prepare_module(module)
         self._line_filenames = {}
         if module.language != "c" or module.objective_c_classes or target_lines <= 0:
             return [self._emit_unit(module, -1, 0, len(module.function_defs))]
@@ -493,20 +502,13 @@ class CEmitter:
             )
             if module.needs_runtime and not has_seam:
                 raise ValueError("freestanding runtime dependency lacks a typed btrc_rt.h include")
-            lines = [
-                line
-                for declaration in module.preprocessor_decls
-                for line in self._preprocessor_text(declaration).split("\n")
-            ]
-            if lines:
-                lines.append("")
-            return lines
         lines = [
             line
             for declaration in module.preprocessor_decls
             for line in self._preprocessor_text(declaration).split("\n")
         ]
         if lines:
+            lines.extend(self.WINDOWS_NAME_MACROS)
             lines.append("")
         return lines
 
@@ -1424,6 +1426,27 @@ class CEmitter:
             self._line(f"{declarator}{suffix};")
         self._indent -= 1
 
+    # windows.h defines these ordinary names as macros (minwindef.h), so a
+    # btrc function, parameter or local named `near` would vanish from the C.
+    # Nothing is included after the prologue, so undefining them there is
+    # safe; FAR and NEAR, which MSVC defines as far and near, become empty.
+    WINDOWS_NAME_MACROS = (
+        "#ifdef _WIN32",
+        "#undef near",
+        "#undef far",
+        "#undef pascal",
+        "#undef cdecl",
+        "#ifdef FAR",
+        "#undef FAR",
+        "#define FAR",
+        "#endif",
+        "#ifdef NEAR",
+        "#undef NEAR",
+        "#define NEAR",
+        "#endif",
+        "#endif",
+    )
+
     @staticmethod
     def _include_text(include: IRInclude) -> str:
         if include.is_system:
@@ -1460,4 +1483,6 @@ class CEmitter:
         for declaration in module.preprocessor_decls:
             self._line(self._preprocessor_text(declaration))
         if module.preprocessor_decls:
+            for line in self.WINDOWS_NAME_MACROS:
+                self._line(line)
             self._line("")

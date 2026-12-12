@@ -20,7 +20,9 @@ enum {
 	BTRC_UIKIT_PICTURE,
 	BTRC_UIKIT_FILL,
 	BTRC_UIKIT_SCROLLBAR,
-	BTRC_UIKIT_WEB
+	BTRC_UIKIT_WEB,
+	/* A system material (UIKitMaterial.m): placed beneath the drawn frame. */
+	BTRC_UIKIT_MATERIAL
 };
 
 @class BtrcUIKitWindow;
@@ -106,9 +108,9 @@ enum {
 	BtrcUIKitWindow* sheetParent;
 	UIViewController* sheetController;
 	UIWindow* native;
-	/* The content's view: its first subview holds the CAMetalLayer drawn
-	 * content is presented on, and the controls' slots are the subviews after
-	 * it, back to front. */
+	/* The content's view: the materials' slots come first, back to front,
+	 * then the subview holding the CAMetalLayer drawn content is presented
+	 * on, then the controls' slots, back to front. */
 	UIView* content;
 	NSMutableArray<BtrcUIKitSlot*>* placed;
 	BOOL pointerInside;
@@ -170,6 +172,15 @@ void btrcUIKitControlsTouchUp(void);
 void btrcUIKitControlsLeave(BtrcUIKitWindow* window);
 /* Whether the keyboard is in a text field of this window. */
 BOOL btrcUIKitControlsTextFocused(BtrcUIKitWindow* window);
+/* Drawn views' accessibility and text input (UIKitDrawn.m), main thread.
+ * The forget calls let go of what the window had while it is destroyed. */
+void btrcUIKitDrawnForget(BtrcUIKitWindow* window);
+void btrcUIKitDrawnTextForget(BtrcUIKitWindow* window);
+/* Whether a drawn field's input view is first responder: the keyboard's text
+ * reaches it through UITextInput rather than through the key events. */
+BOOL btrcUIKitDrawnTextActive(BtrcUIKitWindow* window);
+/* Whether a hardware key of the window is down. */
+BOOL btrcUIKitHardwareKeyHeld(BtrcUIKitWindow* window);
 /* The window's root view controller, which presents what is modal to it. */
 UIViewController* btrcUIKitPresenter(BtrcUIKitWindow* window);
 #endif

@@ -30,6 +30,11 @@ failure names the module, the target and the dependency.
   - `src/stdlib/UI/Native/Linux/Wayland/KEYSYM-LICENSE.txt`
   - `src/stdlib/UI/Native/Linux/Wayland/KeysymData.h`
 
+## Bundled data drawn for this project
+
+- Bundled icon drawings. The 61 SVG drawings in Library.UI.Icons, the fallback where a system has no symbol for a logical icon and what Android and the Web draw. They were drawn for btrc on a 24 unit grid from circles, lines and arcs; none is traced from or derived from SF Symbols, Segoe Fluent Icons, Material Symbols or a freedesktop theme. The table also records each icon's name in those sets so the system's own glyph can be drawn at run time; no glyph of theirs is copied. Licence: MIT, as the rest of btrc (LICENSE).
+  - `src/stdlib/UI/Icons/IconSymbols.btrc`
+
 ## Reviewed vendored source
 
 Third-party source the stdlib carries by an owner decision. Each file is pinned by
@@ -96,8 +101,8 @@ DoS bounds are hardened per independent security review (docs/design/linux-tls-s
 
 ## What each operating system supplies, as the stdlib uses it
 
-- **android**: classes: `android.Manifest.*`, `android.app.*`, `android.bluetooth.*`, `android.content.*`, `android.database.*`, `android.graphics.*`, `android.hardware.*`, `android.media.*`, `android.net.*`, `android.os.*`, `android.provider.*`, `android.system.*`, `android.text.*`, `android.util.*`, `android.view.*`, `android.webkit.*`, `android.widget.*`, `java.io.*`, `java.nio.*`, `java.util.*`; libraries: `amidi`, `android`, `dl`, `log`, `m`; loads: `libaaudio.so`, `libjnigraphics.so`
+- **android**: classes: `android.Manifest.*`, `android.app.*`, `android.bluetooth.*`, `android.content.*`, `android.database.*`, `android.graphics.*`, `android.hardware.*`, `android.media.*`, `android.net.*`, `android.os.*`, `android.provider.*`, `android.system.*`, `android.text.*`, `android.util.*`, `android.view.*`, `android.webkit.*`, `android.widget.*`, `java.io.*`, `java.lang.*`, `java.nio.*`, `java.util.*`; libraries: `amidi`, `android`, `dl`, `log`, `m`; loads: `libaaudio.so`, `libjnigraphics.so`
 - **ios**: frameworks: `AVFAudio`, `AudioToolbox`, `CFNetwork`, `CoreBluetooth`, `CoreFoundation`, `CoreGraphics`, `CoreHaptics`, `CoreImage`, `CoreMIDI`, `CoreText`, `CoreVideo`, `Foundation`, `GameController`, `IOSurface`, `ImageIO`, `Metal`, `MetalPerformanceShaders`, `Network`, `QuartzCore`, `Security`, `UIKit`, `UniformTypeIdentifiers`, `Vision`, `WebKit`; libraries: `dl`, `m`, `pthread`, `sqlite3`; loads: `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation`, `/System/Library/Frameworks/Foundation.framework/Foundation`, `/System/Library/Frameworks/Security.framework/Security`, `/usr/lib/libobjc.A.dylib`
 - **linux**: libraries: `dl`, `m`, `pthread`, `rt`, `util`; programs: `/bin/sh`
 - **macos**: frameworks: `AVFoundation`, `AppKit`, `AudioToolbox`, `CFNetwork`, `CoreAudio`, `CoreBluetooth`, `CoreFoundation`, `CoreGraphics`, `CoreHaptics`, `CoreMIDI`, `CoreMedia`, `CoreServices`, `CoreText`, `CoreVideo`, `Foundation`, `GameController`, `IOBluetooth`, `IOKit`, `IOSurface`, `IOUSBHost`, `ImageIO`, `Metal`, `MetalPerformanceShaders`, `Network`, `QuartzCore`, `Security`, `UniformTypeIdentifiers`, `Vision`, `WebKit`; libraries: `bsm`, `sqlite3`; loads: `/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation`, `/System/Library/Frameworks/Foundation.framework/Foundation`, `/System/Library/Frameworks/Security.framework/Security`, `/usr/lib/libobjc.A.dylib`; programs: `/bin/sh`
-- **windows**: libraries: `advapi32`, `avrt`, `bcrypt`, `bthprops`, `comctl32`, `d2d1`, `d3d11`, `dwmapi`, `dwrite`, `dxgi`, `dxguid`, `gdi32`, `hid`, `kernel32`, `ole32`, `oleaut32`, `setupapi`, `shell32`, `shlwapi`, `user32`, `uuid`, `windowscodecs`, `winhttp`, `winmm`, `winusb`, `ws2_32`, `xinput1_4`; loads: `ProjectedFSLib.dll`, `comctl32.dll`, `crypt32.dll`, `dxgi.dll`, `ole32.dll`, `powrprof.dll`, `shell32.dll`, `user32.dll`, `uxtheme.dll`, `winsqlite3.dll`
+- **windows**: libraries: `advapi32`, `avrt`, `bcrypt`, `bthprops`, `comctl32`, `d2d1`, `d3d11`, `dwmapi`, `dwrite`, `dxgi`, `dxguid`, `gdi32`, `hid`, `imm32`, `kernel32`, `ole32`, `oleaut32`, `setupapi`, `shell32`, `shlwapi`, `synchronization`, `uiautomationcore`, `user32`, `uuid`, `windowscodecs`, `winhttp`, `winmm`, `winusb`, `ws2_32`, `xinput1_4`; loads: `ProjectedFSLib.dll`, `comctl32.dll`, `crypt32.dll`, `dxgi.dll`, `ole32.dll`, `powrprof.dll`, `shell32.dll`, `user32.dll`, `uxtheme.dll`, `winsqlite3.dll`

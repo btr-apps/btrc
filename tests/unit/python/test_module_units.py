@@ -27,10 +27,17 @@ from src.compiler.python.application.modules import (
     SharedDeclarations,
     _GroupState,
 )
+from src.compiler.python.application.pipeline import ForkedFunctionMap
 from src.compiler.python.application.results import CompilerOptions
 from src.compiler.python.artifacts.cache import CompilerCache
-from src.compiler.python.frontend.native.models import NativeGeneratedSource, NativeHeaderSource
-from src.compiler.python.frontend.sources import CompilationGroups, SourceDependencyGraph
+from src.compiler.python.frontend.native.models import (
+    NativeGeneratedSource,
+    NativeHeaderSource,
+)
+from src.compiler.python.frontend.sources import (
+    CompilationGroups,
+    SourceDependencyGraph,
+)
 from src.compiler.python.ir.lowering.session import ModuleLoweringFacts
 from src.compiler.python.ir.nodes import (
     CType,
@@ -53,14 +60,27 @@ from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
 from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.harness import runner
 from tests.harness.native import NativeBindingPackage
-from tests.harness.toolchains import HOST_C_COMPILERS, HOST_CLANG, TOOL_TIMEOUT, host_c_compiler
-from tests.unit.btrc.runtime_ownership_harness import require_sanitizers, sanitizer_environment
+from tests.harness.toolchains import (
+    HOST_C_COMPILERS,
+    HOST_CLANG,
+    TOOL_TIMEOUT,
+    host_c_compiler,
+)
+from tests.unit.btrc.runtime_ownership_harness import (
+    require_sanitizers,
+    sanitizer_environment,
+)
 from tests.unit.btrc.selfhost_snippet_harness import assert_runtime_exit
-from tests.unit.python.core_audio_fixtures import audio_provider_data_root, fault_package
+from tests.unit.python.core_audio_fixtures import (
+    audio_provider_data_root,
+    fault_package,
+)
 from tests.unit.python.native_import_fixtures import apple_environment
 from tests.unit.python.native_import_fixtures import native_project as native_project
 from tests.unit.python.pugixml_fixtures import pugixml_project as pugixml_project
-from tests.unit.python.test_native_c_completions import c_one_shot_project as c_one_shot_project
+from tests.unit.python.test_native_c_completions import (
+    c_one_shot_project as c_one_shot_project,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "tests" / "native" / "modules"
@@ -106,7 +126,11 @@ def test_native_declarations_belong_to_the_program_unit(tmp_path):
     # Resolve the plain path first, so a native stamp would hit its memo entry.
     assert groups.group_of(str(module)) == canonical
     header = NativeHeaderSource(str(module), "Bindings.h", language="objective-c")
-    for stamp in (header, NativeGeneratedSource(header), NativeGeneratedSource(str(module))):
+    for stamp in (
+        header,
+        NativeGeneratedSource(header),
+        NativeGeneratedSource(str(module)),
+    ):
         assert stamp == str(module) and hash(stamp) == hash(str(module))
         assert groups.group_of(stamp) == CompilationGroups.PROGRAM
     assert groups.group_of(str(module)) == canonical
@@ -240,7 +264,12 @@ def _function_bodies(texts) -> dict[str, set[str]]:
 def test_private_body_edit_relowers_only_its_group(tmp_path, monkeypatch):
     workspace = _Workspace(tmp_path)
     clean, clean_units = workspace.build("CatalogMain.btrc", tmp_path / "clean", monkeypatch)
-    assert {"Catalog.btrc", "CatalogMain.btrc", "Gallery.btrc", "Shapes.btrc"} <= _names(clean.module_units_lowered)
+    assert {
+        "Catalog.btrc",
+        "CatalogMain.btrc",
+        "Gallery.btrc",
+        "Shapes.btrc",
+    } <= _names(clean.module_units_lowered)
     assert not clean.module_units_reused
     assert workspace.run(clean, tmp_path / "clean") == (
         "catalog skipped empty shape of area 0\ncatalog total 15\ngallery value 1\n"
@@ -250,7 +279,11 @@ def test_private_body_edit_relowers_only_its_group(tmp_path, monkeypatch):
     assert not repeated.module_units_lowered
     assert repeated_units == clean_units
 
-    workspace.edit("Catalog/Catalog.btrc", 'print(f"catalog skipped {error}");', 'print(f"catalog skip: {error}");')
+    workspace.edit(
+        "Catalog/Catalog.btrc",
+        'print(f"catalog skipped {error}");',
+        'print(f"catalog skip: {error}");',
+    )
     edited, edited_units = workspace.build("CatalogMain.btrc", tmp_path / "edit", monkeypatch)
     assert _names(edited.module_units_lowered) == {"Catalog.btrc"}
     changed = {name for name in edited_units if edited_units[name] != clean_units.get(name)}
@@ -275,7 +308,11 @@ def test_interface_edit_and_corrupt_records_rebuild(tmp_path, monkeypatch):
     )
     widened, _ = workspace.build("GalleryMain.btrc", tmp_path / "widened", monkeypatch)
     # The changed interface reaches its consumers, but not unrelated stdlib units.
-    assert _names(widened.module_units_lowered) == {"Shapes.btrc", "Gallery.btrc", "GalleryMain.btrc"}
+    assert _names(widened.module_units_lowered) == {
+        "Shapes.btrc",
+        "Gallery.btrc",
+        "GalleryMain.btrc",
+    }
     assert _names(widened.module_units_reused) == {
         "Array.btrc",
         "Bytes.btrc",
@@ -377,7 +414,11 @@ def test_selfhost_private_body_edit_relowers_only_its_group(tmp_path, immutable_
     assert repeated == {"lowered": 0, "reused": 19}
     assert repeated_units == clean_units
 
-    workspace.edit("Catalog/Catalog.btrc", 'print(f"catalog skipped {error}");', 'print(f"catalog skip: {error}");')
+    workspace.edit(
+        "Catalog/Catalog.btrc",
+        'print(f"catalog skipped {error}");',
+        'print(f"catalog skip: {error}");',
+    )
     edited, edited_units, edited_primary = _btrcc_build(
         immutable_btrcc, workspace, "CatalogMain.btrc", workspace.root / "edit"
     )
@@ -413,7 +454,10 @@ def test_module_cache_distinguishes_output_destinations(
         "int answer() { var value = Value(42); return value.number; }\n"
     )
     prefix, middle, output = "units", "middle", "primary.c"
-    configurations = [(root, prefix + ";output=" + middle, output), (root, prefix, middle + ";output=" + output)]
+    configurations = [
+        (root, prefix + ";output=" + middle, output),
+        (root, prefix, middle + ";output=" + output),
+    ]
     if change == "working-directory":
         configurations = [(root / name, prefix, output) for name in ("first", "second")]
     if reverse:
@@ -429,11 +473,20 @@ def test_module_cache_distinguishes_output_destinations(
             result = Compiler(cache=CompilerCache()).compile(
                 source.read_text(),
                 str(source),
-                CompilerOptions(debug=debug, module_units=True, units_prefix=prefix, generated_c_path=output),
+                CompilerOptions(
+                    debug=debug,
+                    module_units=True,
+                    units_prefix=prefix,
+                    generated_c_path=output,
+                ),
             )
             assert result.failure is None, result.failure
             counts = (len(result.module_units_lowered), len(result.module_units_reused))
-            return counts, result.c_source, dict(zip(result.unit_names, result.c_units, strict=True))
+            return (
+                counts,
+                result.c_source,
+                dict(zip(result.unit_names, result.c_units, strict=True)),
+            )
         Path(prefix).parent.mkdir(parents=True, exist_ok=True)
         Path(output).parent.mkdir(parents=True, exist_ok=True)
         process = subprocess.run(
@@ -492,7 +545,11 @@ def test_selfhost_unchanged_groups_replay_validation_records(tmp_path, immutable
     clean = _validation_records(clean_log)
     assert clean["replayed"] == 0 and clean["journaled"] > 0
 
-    workspace.edit("Catalog/Catalog.btrc", 'print(f"catalog skipped {error}");', 'print(f"catalog skip: {error}");')
+    workspace.edit(
+        "Catalog/Catalog.btrc",
+        'print(f"catalog skipped {error}");',
+        'print(f"catalog skip: {error}");',
+    )
     _, edited_units, edited_primary, edited_log = _btrcc_build_logged(
         immutable_btrcc, workspace, "CatalogMain.btrc", workspace.root / "edit"
     )
@@ -500,7 +557,11 @@ def test_selfhost_unchanged_groups_replay_validation_records(tmp_path, immutable
     assert edited["replayed"] > 0 and edited["journaled"] > 0
     assert edited["replayed"] + edited["journaled"] == clean["journaled"]
 
-    workspace.edit("Catalog/Catalog.btrc", 'print(f"catalog skip: {error}");', 'print(f"catalog skip - {error}");')
+    workspace.edit(
+        "Catalog/Catalog.btrc",
+        'print(f"catalog skip: {error}");',
+        'print(f"catalog skip - {error}");',
+    )
     _, _, _, verified_log = _btrcc_build_logged(
         immutable_btrcc,
         workspace,
@@ -508,9 +569,16 @@ def test_selfhost_unchanged_groups_replay_validation_records(tmp_path, immutable
         workspace.root / "verify",
         {"BTRC_VERIFY_VALIDATION_RECORDS": "1"},
     )
-    assert _validation_records(verified_log) == {"replayed": 0, "journaled": clean["journaled"]}
+    assert _validation_records(verified_log) == {
+        "replayed": 0,
+        "journaled": clean["journaled"],
+    }
 
-    workspace.edit("Catalog/Catalog.btrc", 'print(f"catalog skip - {error}");', 'print(f"catalog skip: {error}");')
+    workspace.edit(
+        "Catalog/Catalog.btrc",
+        'print(f"catalog skip - {error}");',
+        'print(f"catalog skip: {error}");',
+    )
     shutil.rmtree(workspace.cache)
     _, fresh_units, fresh_primary, _ = _btrcc_build_logged(
         immutable_btrcc, workspace, "CatalogMain.btrc", workspace.root / "fresh"
@@ -610,7 +678,14 @@ def test_realtime_proofs_cross_units_into_native_adapters(compiler: str, tmp_pat
     ]
     data_root = audio_provider_data_root((tmp_path / "btrc-home").resolve())
     if compiler == "python":
-        command = [sys.executable, "-m", "tests.harness.gui", "provider", str(data_root), *arguments]
+        command = [
+            sys.executable,
+            "-m",
+            "tests.harness.gui",
+            "provider",
+            str(data_root),
+            *arguments,
+        ]
     else:
         command = [str(request.getfixturevalue("immutable_btrcc")), *arguments]
     environment = {
@@ -705,7 +780,11 @@ def objective_c_units_project(native_project):
     manifest = 'manifest-version = 1\n[package]\nname = "nativeModuleUnits"\n'
     for module, header, symbols in (
         ("Alpha", "Base.h", ["+[NativeWidget new]", "-[NativeWidget baseValue]"]),
-        ("Beta", "Extra.h", ["-[NativeWidget baseValue]", "-[NativeWidget offsetValue:]"]),
+        (
+            "Beta",
+            "Extra.h",
+            ["-[NativeWidget baseValue]", "-[NativeWidget offsetValue:]"],
+        ),
         ("Gamma", "Modal.h", ["NSModalResponseOK"]),
     ):
         manifest += (
@@ -742,7 +821,9 @@ def cxx_units_project(pugixml_project):
     """pugixml's C++ owners, whose initializer outcome class the importer writes."""
     source, _sdk, _triple = pugixml_project
     return source, _NativeAdapters(
-        "CxxAdapters", "c++", ("__btrc_cxx_PugiDocument_load_buffer", "__btrc_cxx_PugiNode_name")
+        "CxxAdapters",
+        "c++",
+        ("__btrc_cxx_PugiDocument_load_buffer", "__btrc_cxx_PugiNode_name"),
     )
 
 
@@ -808,7 +889,10 @@ def test_module_unit_link_plans_carry_native_adapters(compiler: str, project: st
     assert plan["linker-language"] == whole["linker-language"] == expected.linker
     assert plan["generated-units"] == whole["generated-units"]
     adapters = plan["generated-units"][0]["source"]
-    units = [tmp_path / "module" / "program.c", *(tmp_path / "module" / name for name in plan["emitted-units"])]
+    units = [
+        tmp_path / "module" / "program.c",
+        *(tmp_path / "module" / name for name in plan["emitted-units"]),
+    ]
     for symbol in expected.symbols:
         # A definition opens at column zero with its linkage and return type; a
         # call never does.
@@ -820,7 +904,9 @@ def test_module_unit_link_plans_carry_native_adapters(compiler: str, project: st
     def run(command, **kwargs):
         flags = ["-O1"] if command[0].endswith(("clang", "clang++")) else []
         return subprocess.run(
-            [command[0], *flags, *command[1:]], env=apple_environment(kwargs.pop("env", environment)), **kwargs
+            [command[0], *flags, *command[1:]],
+            env=apple_environment(kwargs.pop("env", environment)),
+            **kwargs,
         )
 
     executable = tmp_path / "module" / "program"
@@ -844,7 +930,12 @@ def test_module_unit_link_plans_match_across_compilers(project: str, tmp_path, r
     source, _expected = request.getfixturevalue(project)
     source = source.resolve()
     plans = {
-        compiler: _native_unit_plan(_native_command(compiler, request), source, tmp_path / compiler, module_units=True)
+        compiler: _native_unit_plan(
+            _native_command(compiler, request),
+            source,
+            tmp_path / compiler,
+            module_units=True,
+        )
         for compiler in ("python", "btrc")
     }
     assert plans["python"] == plans["btrc"]
@@ -916,7 +1007,10 @@ def test_enum_functions_belong_to_the_enums_unit(tmp_path, request):
             definition = re.compile(rf"^(static )?[A-Za-z_][\w \t*]*\b{symbol}\([^;\n]*\)\s*\{{", re.M)
             defining = [name for name, text in texts.items() if definition.search(text)]
             assert defining == [f"p.{kinds}.c"], (compiler, symbol, defining)
-            assert not definition.search(texts[f"p.{kinds}.c"]).group(1), (compiler, symbol)
+            assert not definition.search(texts[f"p.{kinds}.c"]).group(1), (
+                compiler,
+                symbol,
+            )
             assert re.search(rf"^[^\n]*\b{symbol}\([^;\n]*\);$", texts[f"p.{main}.c"], re.M), (compiler, symbol)
     if C_COMPILER is None:
         return
@@ -1012,7 +1106,10 @@ def test_module_enum_declarations_match_their_owning_group_order(tmp_path, reque
         main_unit = next(path for path in sources if ".unit-Main-" in path.name)
         declarations[compiler] = re.findall(enum_pattern, main_unit.read_text(), re.M)
         suffix = "_Tag" if rich else ""
-        assert [name for name, _body in declarations[compiler]] == [f"LocalKind{suffix}", f"SharedKind{suffix}"]
+        assert [name for name, _body in declarations[compiler]] == [
+            f"LocalKind{suffix}",
+            f"SharedKind{suffix}",
+        ]
         shared_unit = next(path for path in sources if ".unit-Shared-" in path.name)
         shared_declarations = re.findall(enum_pattern, shared_unit.read_text(), re.M)
         assert shared_declarations == [declarations[compiler][1]]
@@ -1210,7 +1307,14 @@ def test_forked_workers_report_timing_through_the_owner(compiler: str, tmp_path,
     assert sum(int(entry["lower"]) for entry in requests) == lowered
     for line in build.workers:
         assert "w-wait=" in line
-        for token in ("grammar=", "analyze=", "u-plan=", "module-units=", "a-records-stored(", "artifact-hit="):
+        for token in (
+            "grammar=",
+            "analyze=",
+            "u-plan=",
+            "module-units=",
+            "a-records-stored(",
+            "artifact-hit=",
+        ):
             assert token not in line
         if compiler == "btrc":
             assert "l-setup=" in line and "w-reply=" in line
@@ -1252,7 +1356,11 @@ def test_inline_and_incremental_builds_print_no_worker_timing(compiler: str, tmp
     assert re.search(r"\bartifact-hit=\d+us", again.owner[0]), again.owner[0]
     warm = _timed_cli_build(command, workspace, workspace.root / "warm", 2, cache=cache)
     assert len(warm.owner) == 1 and not warm.workers
-    workspace.edit("Catalog/Catalog.btrc", 'print(f"catalog skipped {error}");', 'print(f"catalog skip: {error}");')
+    workspace.edit(
+        "Catalog/Catalog.btrc",
+        'print(f"catalog skipped {error}");',
+        'print(f"catalog skip: {error}");',
+    )
     edited = _timed_cli_build(command, workspace, workspace.root / "edited", 2, cache=cache)
     assert len(edited.owner) == 1 and not edited.workers
 
@@ -1362,7 +1470,15 @@ def test_module_units_emit_the_whole_program_functions(compiler: str, tmp_path, 
     def build(output: Path, *mode: str) -> list[Path]:
         output.mkdir(parents=True)
         completed = subprocess.run(
-            [*command, "Main.btrc", "-o", str(output / "p.c"), "--emit-units", str(output / "p"), *mode],
+            [
+                *command,
+                "Main.btrc",
+                "-o",
+                str(output / "p.c"),
+                "--emit-units",
+                str(output / "p"),
+                *mode,
+            ],
             cwd=source,
             env={
                 **os.environ,
@@ -1386,7 +1502,15 @@ def test_module_units_emit_the_whole_program_functions(compiler: str, tmp_path, 
         pytest.skip("module-unit execution needs a C compiler")
     executable = tmp_path / "units" / "program"
     subprocess.run(
-        [*C_COMPILER, "-std=c11", *map(str, units), "-o", str(executable), "-lm", "-lpthread"],
+        [
+            *C_COMPILER,
+            "-std=c11",
+            *map(str, units),
+            "-o",
+            str(executable),
+            "-lm",
+            "-lpthread",
+        ],
         check=True,
         capture_output=True,
         timeout=180,
@@ -1406,7 +1530,10 @@ def _runtime_definitions(text: str) -> dict[str, str]:
     found = {}
     for match in _DEFINITION.finditer(text):
         rest = text[match.end() :]
-        end = min((index for index in (rest.find(";"), rest.find("{")) if index >= 0), default=-1)
+        end = min(
+            (index for index in (rest.find(";"), rest.find("{")) if index >= 0),
+            default=-1,
+        )
         if end >= 0 and rest[end] == "{" and "=" not in rest[:end]:
             found[match.group(2)] = match.group(1)
     return found
@@ -1427,7 +1554,15 @@ def test_runtime_helpers_are_compiled_once_in_the_runtime_unit(compiler: str, tm
     output = tmp_path.resolve() / "units"
     output.mkdir()
     completed = subprocess.run(
-        [*command, "Main.btrc", "-o", str(output / "p.c"), "--emit-units", str(output / "p"), "--module-units"],
+        [
+            *command,
+            "Main.btrc",
+            "-o",
+            str(output / "p.c"),
+            "--emit-units",
+            str(output / "p"),
+            "--module-units",
+        ],
         cwd=source,
         env={
             **os.environ,
@@ -1445,7 +1580,11 @@ def test_runtime_helpers_are_compiled_once_in_the_runtime_unit(compiler: str, tm
     defined = _runtime_definitions(runtime.read_text())
     # The ARC release path and the try stack are always in a program with
     # cycles and exceptions; each is defined here and declared elsewhere.
-    assert {"__btrc_arc_release", "__btrc_arc_release_locked_obj", "__btrc_error_raise"} <= defined.keys()
+    assert {
+        "__btrc_arc_release",
+        "__btrc_arc_release_locked_obj",
+        "__btrc_error_raise",
+    } <= defined.keys()
     assert not any("static" in storage or "inline" in storage for storage in defined.values())
     for path in others:
         text = path.read_text()
@@ -1502,7 +1641,15 @@ def test_an_edit_replaces_only_the_changed_unit_files(compiler: str, tmp_path, r
 
     def build() -> dict[str, os.stat_result]:
         completed = subprocess.run(
-            [*command, "Main.btrc", "-o", str(output / "p.c"), "--emit-units", str(output / "p"), "--module-units"],
+            [
+                *command,
+                "Main.btrc",
+                "-o",
+                str(output / "p.c"),
+                "--emit-units",
+                str(output / "p"),
+                "--module-units",
+            ],
             cwd=source,
             env=environment,
             capture_output=True,
@@ -1626,7 +1773,15 @@ def test_every_unit_carries_the_whole_directive_list_in_source_order(compiler: s
     def build(output: Path, cache: Path, *mode: str) -> dict[str, str]:
         output.mkdir(parents=True)
         completed = subprocess.run(
-            [*command, "Main.btrc", "-o", str(output / "p.c"), "--emit-units", str(output / "p"), *mode],
+            [
+                *command,
+                "Main.btrc",
+                "-o",
+                str(output / "p.c"),
+                "--emit-units",
+                str(output / "p"),
+                *mode,
+            ],
             cwd=source,
             env={
                 **os.environ,
@@ -1666,7 +1821,11 @@ def test_every_unit_carries_the_whole_directive_list_in_source_order(compiler: s
     warm = build(root / "warm", root / "cache", "--module-units")
     assert warm == build(root / "cold", root / "cold-cache", "--module-units")
     edited = (*_DIRECTIVES[:-1], "#define MAIN_OFFSET 20")
-    check(warm, whole["p.c"].replace("#define MAIN_OFFSET 10", "#define MAIN_OFFSET 20"), edited)
+    check(
+        warm,
+        whole["p.c"].replace("#define MAIN_OFFSET 10", "#define MAIN_OFFSET 20"),
+        edited,
+    )
 
     if not HOST_C_COMPILERS:
         pytest.skip("module-unit compilation needs a C compiler")
@@ -1832,9 +1991,19 @@ def test_a_dying_worker_fails_the_compile_and_leaves_no_workers(tmp_path):
     output = workspace.root / "out"
     output.mkdir()
     completed = subprocess.run(
-        [sys.executable, "-c", _DYING_WORKER, str(workspace.modules / "CatalogMain.btrc"), str(output)],
+        [
+            sys.executable,
+            "-c",
+            _DYING_WORKER,
+            str(workspace.modules / "CatalogMain.btrc"),
+            str(output),
+        ],
         cwd=ROOT,
-        env={**os.environ, "BTRC_CACHE_DIR": str(workspace.cache), "PYTHONPATH": str(ROOT)},
+        env={
+            **os.environ,
+            "BTRC_CACHE_DIR": str(workspace.cache),
+            "PYTHONPATH": str(ROOT),
+        },
         capture_output=True,
         text=True,
         timeout=300,
@@ -1891,7 +2060,11 @@ def test_a_raising_request_surfaces_its_own_diagnostic_from_any_pool(tmp_path):
                 str(jobs),
             ],
             cwd=ROOT,
-            env={**os.environ, "BTRC_CACHE_DIR": str(workspace.cache), "PYTHONPATH": str(ROOT)},
+            env={
+                **os.environ,
+                "BTRC_CACHE_DIR": str(workspace.cache),
+                "PYTHONPATH": str(ROOT),
+            },
             capture_output=True,
             text=True,
             timeout=300,
@@ -1919,6 +2092,112 @@ def test_workers_never_fork_beside_another_thread():
 def test_suggested_worker_count_matches_the_self_hosted_pools():
     """btrcc's pools suggest one worker per online CPU, at most four."""
     assert ForkedModuleUnitWorkers.suggested_count() == max(1, min(os.sysconf("SC_NPROCESSORS_ONLN"), 4))
+
+
+# The forked function map runs in a fresh interpreter: a pool never forks
+# beside another thread, and a pytest-xdist worker runs one.
+_FUNCTION_MAP_PROBE = """
+import json, os, sys
+from src.compiler.python.application.modules import ForkedModuleUnitWorkers
+from src.compiler.python.application.pipeline import ForkedFunctionMap
+from src.compiler.python.ir.lowering.types import CodegenError
+
+mode, jobs = sys.argv[1], int(sys.argv[2])
+started = []
+start = ForkedModuleUnitWorkers.start.__func__
+
+def recorded(cls, count, handler):
+    workers = start(cls, count, handler)
+    started.append(count if workers is not None else 0)
+    return workers
+
+ForkedModuleUnitWorkers.start = classmethod(recorded)
+minimum = ForkedFunctionMap.MINIMUM_FUNCTIONS_PER_WORKER
+if mode == "order":
+    functions = list(range(5 * minimum + 7))
+    answers = ForkedFunctionMap(jobs)(functions, lambda function: (function * function, os.getpid()))
+    report = {
+        "squares": [square for square, _pid in answers] == [function * function for function in functions],
+        "owner_answered": os.getpid() in {pid for _square, pid in answers},
+        "processes": len({pid for _square, pid in answers}),
+    }
+elif mode == "raise":
+    def analyze(function):
+        if function in (3, 4, 200):
+            raise CodegenError(f"function {function} failed")
+        return function
+    try:
+        ForkedFunctionMap(jobs)(list(range(4 * minimum)), analyze)
+        report = {"raised": None}
+    except CodegenError as error:
+        report = {"raised": str(error)}
+else:
+    from pathlib import Path
+    from src.compiler.python.application.compiler import Compiler
+    from src.compiler.python.application.results import CompilerOptions
+    from src.compiler.python.artifacts.cache import CompilerCache
+    path = Path(sys.argv[3])
+    result = Compiler(cache=CompilerCache()).compile(
+        path.read_text(), str(path), CompilerOptions(module_jobs=jobs, use_cache=False)
+    )
+    assert result.failure is None, result.failure
+    report = {"c": result.c_source}
+report["started"] = started
+print(json.dumps(report))
+"""
+
+
+def _function_map_probe(mode: str, jobs: int, *arguments: str) -> dict:
+    completed = subprocess.run(
+        [sys.executable, "-c", _FUNCTION_MAP_PROBE, mode, str(jobs), *arguments],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout.splitlines()[-1])
+
+
+@pytest.mark.parametrize("jobs", [1, 2, 3, 5])
+def test_function_map_answers_in_function_order_for_any_worker_count(jobs):
+    """Forked workers answer every n-th function; the owner puts each answer
+    back at its function's place, so the list never depends on the count."""
+    report = _function_map_probe("order", jobs)
+    assert report["squares"]
+    assert report["owner_answered"] == (jobs == 1)
+    assert report["processes"] == jobs
+    assert report["started"] == ([] if jobs == 1 else [jobs])
+
+
+def test_function_map_stays_in_the_owner_for_few_functions():
+    """Below the per-worker minimum a fork costs more than it saves."""
+    functions = list(range(2 * ForkedFunctionMap.MINIMUM_FUNCTIONS_PER_WORKER - 1))
+    answers = ForkedFunctionMap(4)(functions, lambda _function: os.getpid())
+    assert set(answers) == {os.getpid()}
+
+
+@pytest.mark.parametrize("jobs", [1, 2, 3])
+def test_function_map_raises_the_first_failure_in_function_order(jobs):
+    """Function 3 goes to the second worker and 4 to the first; whichever
+    reports first, the owner raises function 3's error, as one process does."""
+    report = _function_map_probe("raise", jobs)
+    assert report["raised"] == "function 3 failed"
+    assert report["started"] == ([] if jobs == 1 else [jobs])
+
+
+def test_one_unit_compile_emits_the_same_c_for_any_worker_count():
+    """--jobs without --module-units runs ARC elision's per-function analysis
+    and the error-return protocol check on forked workers; the C is the same
+    as with one worker."""
+    program = str(ROOT / "tests/corpus/stdlib/ChildProcess.btrc")
+    single = _function_map_probe("compile", 1, program)
+    forked = _function_map_probe("compile", 3, program)
+    assert single["started"] == []
+    # ARC elision and error-guard verification each fork one pool.
+    assert forked["started"] and set(forked["started"]) == {3}
+    assert forked["c"] == single["c"]
 
 
 _EFFECTS_PROGRAM = {
@@ -1993,11 +2272,16 @@ def test_an_effect_changing_edit_matches_a_clean_build(compiler: str, tmp_path, 
                 main.read_text(),
                 str(main),
                 CompilerOptions(
-                    units_prefix=str(output / "p"), module_units=module_units, generated_c_path=str(output / "p.c")
+                    units_prefix=str(output / "p"),
+                    module_units=module_units,
+                    generated_c_path=str(output / "p.c"),
                 ),
             )
             assert result.failure is None, result.failure
-            units = {"p.c": result.c_source, **dict(zip(result.unit_names, result.c_units, strict=True))}
+            units = {
+                "p.c": result.c_source,
+                **dict(zip(result.unit_names, result.c_units, strict=True)),
+            }
             return units, _names(result.module_units_lowered)
         completed = subprocess.run(
             [
@@ -2010,7 +2294,12 @@ def test_an_effect_changing_edit_matches_a_clean_build(compiler: str, tmp_path, 
                 *(["--module-units", "--jobs", "1"] if module_units else []),
             ],
             cwd=source,
-            env={**os.environ, "BTRC_HOME": str(ROOT / "src"), "BTRC_TIMING": "1", "BTRC_CACHE_DIR": str(cache)},
+            env={
+                **os.environ,
+                "BTRC_HOME": str(ROOT / "src"),
+                "BTRC_TIMING": "1",
+                "BTRC_CACHE_DIR": str(cache),
+            },
             capture_output=True,
             text=True,
             timeout=300,
@@ -2040,7 +2329,12 @@ def test_an_effect_changing_edit_matches_a_clean_build(compiler: str, tmp_path, 
         assert lowered == {"lowered": 2}
     clean, _ = build(tmp_path / "clean", tmp_path.resolve() / "fresh-cache", monkeypatch)
     assert incremental == clean
-    whole, _ = build(tmp_path / "whole", tmp_path.resolve() / "whole-cache", monkeypatch, module_units=False)
+    whole, _ = build(
+        tmp_path / "whole",
+        tmp_path.resolve() / "whole-cache",
+        monkeypatch,
+        module_units=False,
+    )
     bodies = _function_bodies(clean.values())
     whole_bodies = _function_bodies(whole.values())
     assert "useGrow" in bodies and "useFill" in bodies
@@ -2053,7 +2347,10 @@ def test_an_effect_changing_edit_matches_a_clean_build(compiler: str, tmp_path, 
         assert bodies[name] == whole_bodies[name], name
     shared = (bodies.keys() & whole_bodies.keys()) - {"useFill", "useGrow"}
     assert {name: bodies[name] for name in shared} == {name: whole_bodies[name] for name in shared}
-    for name, call_prefix in (("useFill", "fill(values));"), ("useGrow", "grow(values));")):
+    for name, call_prefix in (
+        ("useFill", "fill(values));"),
+        ("useGrow", "grow(values));"),
+    ):
         module_body = next(iter(bodies[name]))
         whole_body = next(iter(whole_bodies[name]))
         assert (call_prefix + "if(_->error_pending)" in module_body) == (
@@ -2124,14 +2421,24 @@ def test_native_plan_rebuilds_only_the_edited_unit(compiler: str, tmp_path, requ
             object_cache=workspace.root / "objects",
         )
         compiled = {Path(unit.source).name for unit in report.units if unit.cache_status != "hit"}
-        ran = subprocess.run([str(output / "program")], capture_output=True, text=True, timeout=30, check=True)
+        ran = subprocess.run(
+            [str(output / "program")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
         return compiled, ran.stdout
 
     compiled, stdout = build()
     assert "program.c" in compiled and len(compiled) > 3
     assert stdout.startswith("catalog skipped empty shape")
     assert build()[0] == set()
-    workspace.edit("Catalog/Catalog.btrc", 'print(f"catalog skipped {error}");', 'print(f"catalog skip: {error}");')
+    workspace.edit(
+        "Catalog/Catalog.btrc",
+        'print(f"catalog skipped {error}");',
+        'print(f"catalog skip: {error}");',
+    )
     compiled, stdout = build()
     assert len(compiled) == 1 and next(iter(compiled)).startswith("program.unit-Catalog-")
     assert stdout.startswith("catalog skip: empty shape")
@@ -2166,13 +2473,22 @@ def test_cancelling_the_owner_leaves_no_workers(tmp_path, immutable_btrcc):
             "2",
         ],
         cwd=ROOT,
-        env={**os.environ, "BTRC_HOME": str(ROOT / "src"), "BTRC_CACHE_DIR": str(output / "cache")},
+        env={
+            **os.environ,
+            "BTRC_HOME": str(ROOT / "src"),
+            "BTRC_CACHE_DIR": str(output / "cache"),
+        },
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
 
     def workers() -> list[str]:
-        found = subprocess.run(["pgrep", "-P", str(owner.pid)], capture_output=True, text=True, timeout=TOOL_TIMEOUT)
+        found = subprocess.run(
+            ["pgrep", "-P", str(owner.pid)],
+            capture_output=True,
+            text=True,
+            timeout=TOOL_TIMEOUT,
+        )
         return found.stdout.split()
 
     try:
@@ -2205,7 +2521,10 @@ def test_cancelling_the_owner_leaves_no_workers(tmp_path, immutable_btrcc):
 # share an explicit value (its `_toString` was a switch with duplicate labels),
 # and a program whose C type came from a runtime helper header that only another
 # unit includes. The module-unit corpus run is opt-in, so these keep running.
-_MODULE_UNIT_CORPUS_REGRESSIONS = ("enums/EnumDuplicateExplicitValues.btrc", "stdlib/ChildProcessClosedFds.btrc")
+_MODULE_UNIT_CORPUS_REGRESSIONS = (
+    "enums/EnumDuplicateExplicitValues.btrc",
+    "stdlib/ChildProcessClosedFds.btrc",
+)
 
 
 @pytest.mark.parametrize("program", _MODULE_UNIT_CORPUS_REGRESSIONS)
@@ -2250,13 +2569,21 @@ def test_selfhost_strict_stdlib_validation_has_separate_records(tmp_path, immuta
         immutable_btrcc, workspace, "CatalogMain.btrc", workspace.root / "normal"
     )
     strict, strict_units, _, strict_log = _btrcc_build_logged(
-        immutable_btrcc, workspace, "CatalogMain.btrc", workspace.root / "strict", stdlib_strict=True
+        immutable_btrcc,
+        workspace,
+        "CatalogMain.btrc",
+        workspace.root / "strict",
+        stdlib_strict=True,
     )
     assert normal == strict == {"lowered": 19, "reused": 0}
     assert _validation_records(strict_log) == _validation_records(normal_log)
     assert _validation_records(strict_log)["replayed"] == 0
     repeated, repeated_units, _, repeated_log = _btrcc_build_logged(
-        immutable_btrcc, workspace, "CatalogMain.btrc", workspace.root / "repeat", stdlib_strict=True
+        immutable_btrcc,
+        workspace,
+        "CatalogMain.btrc",
+        workspace.root / "repeat",
+        stdlib_strict=True,
     )
     assert repeated == {"lowered": 0, "reused": 19}
     assert _validation_records(repeated_log)["replayed"] > 0
@@ -2456,7 +2783,17 @@ def _compile_and_run_native_frontends(
                 "--strict-imports",
                 "--no-cache",
                 *(["--no-stdlib"] if no_stdlib else []),
-                *(["--module-units", "--jobs", "1", "--emit-units", str(output / "program")] if module_units else []),
+                *(
+                    [
+                        "--module-units",
+                        "--jobs",
+                        "1",
+                        "--emit-units",
+                        str(output / "program"),
+                    ]
+                    if module_units
+                    else []
+                ),
                 "--emit-link-plan",
                 str(plan),
                 "-o",
@@ -2500,7 +2837,13 @@ def _compile_and_run_native_frontends(
                 cc=compiler,
                 optimization=optimization,
                 jobs=1,
-                compile_flags=["-pedantic-errors", "-Wall", "-Wextra", "-Werror", *flags],
+                compile_flags=[
+                    "-pedantic-errors",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    *flags,
+                ],
                 link_flags=flags,
             )
             ran = subprocess.run(
@@ -2523,10 +2866,26 @@ def _compile_and_run_native_frontends(
 @pytest.mark.parametrize(
     "header_order,symbol_order,resource_order",
     [
-        (("Gamma", "Beta", "Alpha"), ("Alpha", "Beta", "Gamma"), ("Beta", "Gamma", "Alpha")),
-        (("Alpha", "Beta", "Gamma"), ("Alpha", "Beta", "Gamma"), ("Beta", "Gamma", "Alpha")),
-        (("Gamma", "Beta", "Alpha"), ("Gamma", "Beta", "Alpha"), ("Beta", "Gamma", "Alpha")),
-        (("Gamma", "Beta", "Alpha"), ("Alpha", "Beta", "Gamma"), ("Alpha", "Gamma", "Beta")),
+        (
+            ("Gamma", "Beta", "Alpha"),
+            ("Alpha", "Beta", "Gamma"),
+            ("Beta", "Gamma", "Alpha"),
+        ),
+        (
+            ("Alpha", "Beta", "Gamma"),
+            ("Alpha", "Beta", "Gamma"),
+            ("Beta", "Gamma", "Alpha"),
+        ),
+        (
+            ("Gamma", "Beta", "Alpha"),
+            ("Gamma", "Beta", "Alpha"),
+            ("Beta", "Gamma", "Alpha"),
+        ),
+        (
+            ("Gamma", "Beta", "Alpha"),
+            ("Alpha", "Beta", "Gamma"),
+            ("Alpha", "Gamma", "Beta"),
+        ),
     ],
     ids=["mixed-order", "reverse-header", "reverse-symbols", "reverse-resources"],
 )
@@ -2588,7 +2947,11 @@ def test_native_resource_shared_declarations_keep_frontend_order(
     }
     for text in local_units.values():
         forwards = re.findall(rb"^typedef struct (__btrc_native_\w+) ", text, re.MULTILINE)
-        assert set(forwards) == {b"__btrc_native_AlphaRef", b"__btrc_native_BetaRef", b"__btrc_native_GammaRef"}
+        assert set(forwards) == {
+            b"__btrc_native_AlphaRef",
+            b"__btrc_native_BetaRef",
+            b"__btrc_native_GammaRef",
+        }
     assert local_units["reference"] == local_units["selfhost"]
 
 
@@ -2739,13 +3102,21 @@ def test_ordered_function_values_normalize_class_signatures(
     [
         ("", "Value value = 42;", "&value"),
         ("", "Value value = 42; Pointer pointer = &value;", "pointer"),
-        ("", "Value value = 42; Pointer pointer = &value; Pointer* outer = &pointer;", "*outer"),
+        (
+            "",
+            "Value value = 42; Pointer pointer = &value; Pointer* outer = &pointer;",
+            "*outer",
+        ),
         (
             "struct Record { Pointer output; };",
             "Value value = 42; Record record = {&value};",
             "record.output",
         ),
-        ("Pointer read(Pointer value) { return value; }", "Value value = 42;", "read(&value)"),
+        (
+            "Pointer read(Pointer value) { return value; }",
+            "Value value = 42;",
+            "read(&value)",
+        ),
         (
             "",
             "Value value = 42; bool condition = true; Pointer first = &value; Pointer second = &value;",
@@ -2753,7 +3124,15 @@ def test_ordered_function_values_normalize_class_signatures(
         ),
         ("", "Value values[2] = {42, 43};", "values"),
     ],
-    ids=["address", "identifier", "dereference", "field", "call-result", "conditional", "array"],
+    ids=[
+        "address",
+        "identifier",
+        "dereference",
+        "field",
+        "call-result",
+        "conditional",
+        "array",
+    ],
 )
 def test_ordered_pointer_aliases_preserve_qualifiers(
     tmp_path, immutable_btrcc, module_units, volatile, declaration, local, argument
@@ -2794,7 +3173,10 @@ def test_ordered_pointer_aliases_preserve_qualifiers(
     [
         ("", "&handle"),
         ("Slot* pointer = &handle;", "pointer"),
-        ("Slot* first = &handle; Slot* second = &handle; bool condition = true;", "condition ? first : second"),
+        (
+            "Slot* first = &handle; Slot* second = &handle; bool condition = true;",
+            "condition ? first : second",
+        ),
     ],
     ids=["address", "identifier", "conditional"],
 )
@@ -2851,7 +3233,14 @@ def test_ordered_const_handle_slots_preserve_mutable_pointees(tmp_path, immutabl
     ids=["vector", "map"],
 )
 def test_collection_construction_cleanup_matches_frontends(
-    tmp_path, immutable_btrcc, module_units, method, kind, collection, literal, assertion
+    tmp_path,
+    immutable_btrcc,
+    module_units,
+    method,
+    kind,
+    collection,
+    literal,
+    assertion,
 ):
     source = tmp_path.resolve() / "source"
     source.mkdir()
@@ -2885,7 +3274,10 @@ def test_collection_construction_cleanup_matches_frontends(
         assert generated["reference"] == generated["selfhost"]
         return
     function_name = "Factory_makeValues" if method else "makeValues"
-    pattern = re.compile(rb"^\w+\* " + function_name.encode() + rb"\([^;\n]*\) \{\n.*?^\}", re.MULTILINE | re.DOTALL)
+    pattern = re.compile(
+        rb"^\w+\* " + function_name.encode() + rb"\([^;\n]*\) \{\n.*?^\}",
+        re.MULTILINE | re.DOTALL,
+    )
     bodies = {}
     for frontend, units in generated.items():
         main = next(text for name, text in units.items() if ".unit-Main-" in name)
@@ -2951,7 +3343,10 @@ def test_interface_declarations_preserve_source_order(tmp_path, immutable_btrcc,
     source.mkdir()
     (tmp_path / "btrc.toml").write_text('manifest-version = 1\n[package]\nname = "interfaceOrder"\n')
     parent = " extends IShort" if inherited else ""
-    declarations = ["interface IShort { int read(); }", f"interface ILongName{parent} {{ int write(int value); }}"]
+    declarations = [
+        "interface IShort { int read(); }",
+        f"interface ILongName{parent} {{ int write(int value); }}",
+    ]
     if reverse:
         declarations.reverse()
     (source / "Owners.btrc").write_text(
@@ -3438,7 +3833,11 @@ class Box<T> implements IValue {
         )
         assert compiled.returncode == 0, compiled.stderr
         ran = subprocess.run([str(executable)], capture_output=True, text=True, timeout=30)
-        assert ran.returncode == 0 and ran.stdout == "PASS\n", (phase, ran.stdout, ran.stderr)
+        assert ran.returncode == 0 and ran.stdout == "PASS\n", (
+            phase,
+            ran.stdout,
+            ran.stderr,
+        )
         previous = units, primary
 
 
@@ -3532,7 +3931,10 @@ int probe() {
             ),
         )
         assert result.successful, (result.failure, result.diagnostics)
-        counters = {"lowered": len(result.module_units_lowered), "reused": len(result.module_units_reused)}
+        counters = {
+            "lowered": len(result.module_units_lowered),
+            "reused": len(result.module_units_reused),
+        }
         units = {f"program.{name}.c": text for name, text in zip(result.unit_names, result.c_units, strict=True)}
         generated = {"program.c": result.c_source, **units}
         for name, text in generated.items():
@@ -3578,8 +3980,19 @@ int probe() {
                 timeout=180,
             )
             assert compiled.returncode == 0, compiled.stderr
-            ran = subprocess.run([str(executable)], env=environment, capture_output=True, text=True, timeout=30)
-            assert ran.returncode == 0 and ran.stdout == "PASS\n", (phase, mode, ran.stdout, ran.stderr)
+            ran = subprocess.run(
+                [str(executable)],
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert ran.returncode == 0 and ran.stdout == "PASS\n", (
+                phase,
+                mode,
+                ran.stdout,
+                ran.stderr,
+            )
         if phase in {"add", "remove"}:
             with monkeypatch.context() as clean_environment:
                 clean_environment.setenv("BTRC_CACHE_DIR", str(tmp_path / f"fresh-{phase}"))
@@ -3733,11 +4146,21 @@ def test_instance_demand_keeps_cross_unit_roots_and_cycles(route, cached, dce):
         reference = IRCall("genericA") if route == "call" else IRCall("registerCallback", [IRFunctionRef("genericA")])
         consumer.function_defs = [
             IRFunctionDef("entry", CType("void"), body=IRBlock([IRExprStmt(IRCall("dispatch"))])),
-            IRFunctionDef("dispatch", CType("void"), body=IRBlock([IRExprStmt(reference)]), is_static=True),
+            IRFunctionDef(
+                "dispatch",
+                CType("void"),
+                body=IRBlock([IRExprStmt(reference)]),
+                is_static=True,
+            ),
         ]
     elif route == "global":
         consumer.global_decls = [
-            IRGlobalDecl(CType("Callback"), "registration", IRFunctionRef("genericA"), is_static=False)
+            IRGlobalDecl(
+                CType("Callback"),
+                "registration",
+                IRFunctionRef("genericA"),
+                is_static=False,
+            )
         ]
     elif route == "macro":
         consumer.preprocessor_decls = [IRMacroDef(name="REGISTERED", replacement="&genericA /* genericUnused */")]
@@ -3746,19 +4169,39 @@ def test_instance_demand_keeps_cross_unit_roots_and_cycles(route, cached, dce):
             IRObjectiveCClass(
                 "NativeOwner",
                 "NSObject",
-                methods=[IRObjectiveCMethod("invoke", CType("void"), [], IRBlock([IRExprStmt(IRCall("genericA"))]))],
+                methods=[
+                    IRObjectiveCMethod(
+                        "invoke",
+                        CType("void"),
+                        [],
+                        IRBlock([IRExprStmt(IRCall("genericA"))]),
+                    )
+                ],
             )
         ]
     left = IRModule(
         function_defs=[
-            IRFunctionDef("genericA", CType("void"), body=IRBlock([IRExprStmt(IRCall("dispatch"))])),
-            IRFunctionDef("dispatch", CType("void"), body=IRBlock([IRExprStmt(IRCall("genericB"))]), is_static=True),
+            IRFunctionDef(
+                "genericA",
+                CType("void"),
+                body=IRBlock([IRExprStmt(IRCall("dispatch"))]),
+            ),
+            IRFunctionDef(
+                "dispatch",
+                CType("void"),
+                body=IRBlock([IRExprStmt(IRCall("genericB"))]),
+                is_static=True,
+            ),
             IRFunctionDef("genericUnused", CType("void"), body=IRBlock()),
         ]
     )
     right = IRModule(
         function_defs=[
-            IRFunctionDef("genericB", CType("void"), body=IRBlock([IRExprStmt(IRCall("genericA"))])),
+            IRFunctionDef(
+                "genericB",
+                CType("void"),
+                body=IRBlock([IRExprStmt(IRCall("genericA"))]),
+            ),
         ]
     )
     units = [consumer, left, right]
@@ -3770,7 +4213,12 @@ def test_instance_demand_keeps_cross_unit_roots_and_cycles(route, cached, dce):
     states = []
     for name, unit, metadata in zip(["consumer", "left", "right"], units, facts, strict=True):
         graph = ModuleUnitGraph.from_unit(unit, metadata)
-        state = _GroupState(name, name, stale=not cached, graph=graph if not cached else ModuleUnitGraph())
+        state = _GroupState(
+            name,
+            name,
+            stale=not cached,
+            graph=graph if not cached else ModuleUnitGraph(),
+        )
         if cached:
             record = replace(_instance_graph_record(graph), group=name)
             state.record = ModuleUnitRecord.from_text(record.to_text(), record.text, name)
@@ -3783,7 +4231,10 @@ def test_instance_demand_keeps_cross_unit_roots_and_cycles(route, cached, dce):
     for state, unit, metadata in zip(states, units, facts, strict=True):
         graph = ModuleUnitGraph.from_unit(unit, metadata)
         IROptimizer(
-            unit, dce=dce, module_unit=True, unneeded_instances=graph.instances - state.kept_instances
+            unit,
+            dce=dce,
+            module_unit=True,
+            unneeded_instances=graph.instances - state.kept_instances,
         ).optimize()
     assert {function.name for function in left.function_defs} == (
         {"genericA", "dispatch"} if dce else {"genericA", "dispatch", "genericUnused"}
@@ -4010,8 +4461,19 @@ int probe() {
                 timeout=180,
             )
             assert compiled.returncode == 0, compiled.stderr
-            ran = subprocess.run([str(executable)], env=environment, capture_output=True, text=True, timeout=30)
-            assert ran.returncode == 0 and ran.stdout == "PASS\n", (phase, mode, ran.stdout, ran.stderr)
+            ran = subprocess.run(
+                [str(executable)],
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert ran.returncode == 0 and ran.stdout == "PASS\n", (
+                phase,
+                mode,
+                ran.stdout,
+                ran.stderr,
+            )
         previous = generated
 
 
@@ -4634,7 +5096,9 @@ def test_call_argument_pins_preserve_self_and_owned_bindings(
 def test_stored_callback_prototypes_keep_declared_parameter_qualifiers(
     tmp_path, native_project, immutable_btrcc, module_units
 ):
-    from tests.unit.python.test_native_objective_c_delegates import stored_objective_c_project
+    from tests.unit.python.test_native_objective_c_delegates import (
+        stored_objective_c_project,
+    )
 
     source = native_project[0].parent
     stored_objective_c_project.__wrapped__(native_project)
@@ -4652,10 +5116,18 @@ def test_stored_callback_prototypes_keep_declared_parameter_qualifiers(
                 pattern = rb"^.* __btrc_objc_NativeSubscription_listen_" + suffix.encode() + rb"\(([^)]*)\)([; {]+)$"
                 for match in re.finditer(pattern, text, re.MULTILINE):
                     if match[2] == b";":
-                        assert match[1].decode() == parameters, (frontend, suffix, match[0])
+                        assert match[1].decode() == parameters, (
+                            frontend,
+                            suffix,
+                            match[0],
+                        )
                         declarations += 1
                     else:
-                        assert match[1].decode() == parameters, (frontend, suffix, match[0])
+                        assert match[1].decode() == parameters, (
+                            frontend,
+                            suffix,
+                            match[0],
+                        )
                         definitions += 1
         assert definitions == 3, (frontend, definitions)
         if module_units:
@@ -4722,7 +5194,10 @@ def test_nested_tuple_operands_preserve_effects(tmp_path, immutable_btrcc, modul
 
 @pytest.mark.parametrize("future", [False, True], ids=["one-shot", "future"])
 def test_native_completion_cleanup_matches_frontends(tmp_path, immutable_btrcc, c_one_shot_project, future):
-    from tests.unit.python.test_native_c_completions import c_future_project, c_owned_completion_project
+    from tests.unit.python.test_native_c_completions import (
+        c_future_project,
+        c_owned_completion_project,
+    )
 
     source = c_one_shot_project
     if future:
@@ -4762,7 +5237,10 @@ def test_native_completion_cleanup_matches_frontends(tmp_path, immutable_btrcc, 
 def test_realtime_native_declarations_match_frontends(
     tmp_path, native_project, immutable_btrcc, header_name, in_flight
 ):
-    from tests.unit.python.native_import_fixtures import resource_project, unique_project
+    from tests.unit.python.native_import_fixtures import (
+        resource_project,
+        unique_project,
+    )
     from tests.unit.python.test_native_realtime_callbacks import realtime_project
 
     source, _sdk, _triple = realtime_project.__wrapped__(
@@ -4846,7 +5324,10 @@ int main() {
 
 @pytest.mark.parametrize("mode", [0, 3], ids=["normal", "cancel-during-call"])
 def test_scoped_super_native_unit_matches_frontends(tmp_path, native_project, immutable_btrcc, mode):
-    from tests.unit.python.test_native_objective_c_super_admission import PROGRAM, admission_project
+    from tests.unit.python.test_native_objective_c_super_admission import (
+        PROGRAM,
+        admission_project,
+    )
 
     source = admission_project.__wrapped__(native_project)
     source.write_text(PROGRAM.replace("MODE", str(mode)))
@@ -4900,7 +5381,12 @@ def test_collection_literals_evaluate_leaves_before_construction(
         f'assert(caught == {caught} && trace == {expected}); print("PASS"); return 0; }}\n'
     )
     generated = _compile_and_run_native_frontends(
-        source, tmp_path, immutable_btrcc, "PASS\n", module_units=module_units, no_stdlib=True
+        source,
+        tmp_path,
+        immutable_btrcc,
+        "PASS\n",
+        module_units=module_units,
+        no_stdlib=True,
     )
     assert generated["reference"] == generated["selfhost"]
 
@@ -5439,7 +5925,13 @@ int main() {
 }
 """
     )
-    units = _cli_units(command, SimpleNamespace(modules=modules), "Main.btrc", tmp_path.resolve() / "out", 1)
+    units = _cli_units(
+        command,
+        SimpleNamespace(modules=modules),
+        "Main.btrc",
+        tmp_path.resolve() / "out",
+        1,
+    )
     definition = "\nconst BtrcGpuShaderDescriptor histogram__gpu = {"
     defining = [name for name, text in units.items() if definition in text]
     assert len(defining) == 1 and "Kernels" in defining[0], defining

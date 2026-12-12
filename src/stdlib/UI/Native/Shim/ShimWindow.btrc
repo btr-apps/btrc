@@ -1,6 +1,5 @@
 import Library.UI.Native.Shim.Features;
 import Library.Interop.Callback;
-import Library.Core.Time.Timer;
 import Library.Core.Math;
 import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
@@ -183,7 +182,7 @@ interface IShimWindow extends IWindow {
  * hit-testing that tree, and keyboard input goes to window subscriptions,
  * then the focused control. Closing drains the subtree, then the GPU
  * resources, then the native window, in that order. */
-class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget, IDisplayFrameLifecycle {
+class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IControlEventTarget, IDisplayFrameLifecycle {
 	private BtrcShimWindow* _window;
 	private unsigned int _id = 0u;
 	private ShimContext _context;
@@ -212,6 +211,11 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 	/* The background the software scene shows, kept to show it only when it changes. */
 	private Image? _softwareBackground = null;
 	private bool _softwareDark = false;
+	/* How many system materials the last pass placed. While there are any,
+	 * the window presents with premultiplied alpha where it can, and each
+	 * material's rectangle of the frame is cleared so the material beneath
+	 * shows through. */
+	private int _materials = 0;
 	private bool _visible = false;
 	private bool _requestedVisible = false;
 	private bool _focusObserved = false;
@@ -250,6 +254,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 	private int _recordedWidth = 0;
 	private int _recordedHeight = 0;
 	private double _recordedScale = 0.0;
+	private bool _recordedTransparent = false;
 	private ShimPlacer _placer = ShimPlacer();
 	private Vector<IShimView> _hitViews = [];
 	private Vector<double> _hitOrigins = [];
@@ -301,6 +306,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 		btrcShimSetDarkAppearance(self._dark);
 		self._host = ShimViewHost(self._window, context);
 		self._host.poller = self;  // released in destroyNative
+		self._host.locator = self;  // released in destroyNative
 		try {
 			self._software = btrcShimWindowSupportsSoftware(self._window);
 			self._host.scale = btrcShimWindowPixelDensity(self._window);
@@ -766,6 +772,9 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 			green = (double)cleared.y;
 			blue = (double)cleared.z;
 		}
+		/* A material placed in the last pass needs a transparent frame, and the
+		 * frame stays opaque where the surface cannot present one. */
+		if (!offscreen) { presenter.setTransparent(self._materials > 0); }
 		var availability = renderer.beginFrame(red, green, blue, 1.0);
 		if (availability == GPU_SURFACE_FRAME_UNAVAILABLE) {
 			self._frameFailures++;
@@ -791,14 +800,16 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 			self._announcedSpace = frameSpace;
 			btrcShimWindowSetColorSpace(self._window, (int)frameSpace);
 		}
-		if (!replay) {
+		bool transparent = offscreen || presenter.isTransparent();
+		if (!replay || transparent != self._recordedTransparent) {
 			self._host.wakeSeconds = -1.0;
 			painter.beginFrame(surface.pixelWidth(), surface.pixelHeight(), scale);
 			self._host.paintedSpace = GPU_COLOR_SPACE_SRGB;
-			self.place(painter);
+			self.place(painter, transparent);
 			self._recordedWidth = surface.pixelWidth();
 			self._recordedHeight = surface.pixelHeight();
 			self._recordedScale = scale;
+			self._recordedTransparent = transparent;
 			self._wakeAt = self._host.wakeSeconds >= 0.0 ? ShimClock.after(self._host.wakeSeconds) : 0ULL;
 		}
 		painter.render(renderer, frameSpace);
@@ -815,13 +826,11 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 		renderer.finishDrawing();
 		var readback = GPUReadback.create(renderer, 268435200, null);
 		if (!readback.submit()) { throw "Cannot submit native capture: " + readback.error(); }
-		var deadline = Timer();
-		deadline.start();
-		while (readback.poll() != GPU_READBACK_READY) {
-			if (readback.state() == GPU_READBACK_FAILED) { throw "Native capture failed: " + readback.error(); }
-			if (deadline.elapsedMillis() > 5000.0) { readback.close(); throw "Native capture timed out"; }
-			Timer.sleepMillis(1);
-		}
+		/* The frame is ready when its present fence signals: wait on that
+		 * instead of polling around a sleep. */
+		var reached = readback.wait(5000);
+		if (reached == GPU_READBACK_FAILED) { throw "Native capture failed: " + readback.error(); }
+		if (reached != GPU_READBACK_READY) { readback.close(); throw "Native capture timed out"; }
 		var image = readback.takeImage();
 		if (!capture) { btrcShimWindowShowPicture(self._window, image.data, image.width, image.height); return null; }
 		/* A capture is what a person sees: the drawn content with GTK's controls over it. */
@@ -831,8 +840,8 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 
 	/* Lay out the views that asked to be since the tree last was; all of
 	 * them when the root or the window's scale changed, since every measure
-	 * may differ then. A new window size reaches the root as an arrange. Laying out marks what it moves, so the
-	 * revision is read after. */
+	 * may differ then. A new window size reaches the root as an arrange.
+	 * Laying out marks what it moves, so the revision is read after. */
 	private void layoutTree() {
 		var root = self._root;
 		if (root == null || self._host.invalidation.layoutRevision() == self._laidOutRevision) { return; }
@@ -850,14 +859,20 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 	/* One pass over the views: every native control is handed to the toolkit
 	 * with its frame, back to front, and with `gpu` the drawn content is
 	 * composed. Views outside their clips are skipped. */
-	private void place(ShimPainter? gpu) {
+	private void place(ShimPainter? gpu, bool transparent = false) {
 		if (self._window == null) { return; }
 		self.layoutTree();
 		var placer = self._placer;
 		self._host.passSerial++;
+		placer.transparent = transparent;
+		placer.background = self.background();
 		placer.begin(self._window, self._host.width, self._host.height, gpu);
 		var root = self._root;
 		if (root != null && root.node().visible) { root.paint(placer, root.node().x, root.node().y); }
+		/* A material came or went: the next frame presents with or without
+		 * transparency, and clears or keeps its rectangle accordingly. */
+		if ((placer.materials > 0) != (self._materials > 0)) { self._host.invalidation.mark(); }
+		self._materials = placer.materials;
 		placer.end();
 		self._placedRevision = self._host.invalidation.revision();
 		self._passRevision = self._host.invalidation.placementRevision();
@@ -887,6 +902,8 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 			self.render(false);
 		}
 	}
+
+	public ShimHit? locateView(int id) { return self.locate(id); }
 
 	/* Find a view by identity with its absolute origin. */
 	private ShimHit? locate(int id) {
@@ -1415,7 +1432,9 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 				if (next != null) {
 					next.view.setFocusState(true);
 					IShimTextTarget? field = (IShimTextTarget?)next.view;
+					var sink = next.view.node().textSink;
 					if (field != null) { field.textInputArea(self._host, next.originX, next.originY); }
+					else if (sink != null) { sink.textInputArea(self._host, next.originX, next.originY); }
 				}
 			}
 			self.syncTextInput(); self._host.invalidation.mark();
@@ -1478,6 +1497,17 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_TOUCH) { self.deliverTouch(event); return; }
 		if (!self._host.eligible) { return; }
+		/* An assistive action names the drawn view in `control`. */
+		if (type == (unsigned int)BTRC_SHIM_EVENT_ACCESSIBILITY_ACTION) {
+			var located = self.locate((int)event->control);
+			if (located != null) {
+				var sink = located.view.node().accessibilitySink;
+				long long key = ((long long)(unsigned int)event->data2 << 32) | (long long)(unsigned int)event->data1;
+				if (sink != null) { sink.accessibleAction(key, (int)event->button); }
+			}
+			self._host.invalidation.mark();
+			return;
+		}
 		if (event->control != 0u) {
 			int id = (int)event->control;
 			/* GTK gave a native control the keyboard, or took it away: the
@@ -1517,6 +1547,14 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 			self.deliverScroll((double)event->wheelX, (double)event->wheelY, event->data1 != 0);
 			return;
 		}
+		if (type == (unsigned int)BTRC_SHIM_EVENT_KEY_DOWN && event->down != 0 && self._host.focusedId != 0) {
+			var editing = self.locate(self._host.focusedId);
+			var sink = editing == null ? null : editing.view.node().textSink;
+			if (sink != null && sink.textKey(event->key, event->modifiers)) {
+				self._host.invalidation.mark();
+				return;
+			}
+		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_KEY_DOWN || type == (unsigned int)BTRC_SHIM_EVENT_KEY_UP) {
 			self._modifiers = ShimKeys.modifiers(event->modifiers);
 			var code = ShimKeys.keyCode(event->key, event->scancode);
@@ -1530,8 +1568,10 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 			if (event->text != null && self._host.focusedId != 0) {
 				var focused = self.locate(self._host.focusedId);
 				if (focused != null && focused.view.node().effectiveEligible()) {
+					var sink = focused.view.node().textSink;
 					var target = (IShimTextTarget?)focused.view;
-					if (target != null) { target.textEditing(Strings.copy((char*)event->text), event->data1, event->data2); }
+					if (sink != null) { sink.textEditing(Strings.copy((char*)event->text), event->data1, event->data2); }
+					else if (target != null) { target.textEditing(Strings.copy((char*)event->text), event->data1, event->data2); }
 				}
 			}
 			return;
@@ -1539,7 +1579,21 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 		if (type == (unsigned int)BTRC_SHIM_EVENT_TEXT_INPUT) {
 			if (event->text != null && self._host.focusedId != 0) {
 				var focused = self.locate(self._host.focusedId);
-				if (focused != null && focused.view.node().effectiveEligible()) { focused.view.textInput(Strings.copy((char*)event->text)); }
+				if (focused != null && focused.view.node().effectiveEligible()) {
+					var sink = focused.view.node().textSink;
+					if (sink != null) { sink.textInput(Strings.copy((char*)event->text)); }
+					else { focused.view.textInput(Strings.copy((char*)event->text)); }
+				}
+			}
+			return;
+		}
+		if (type == (unsigned int)BTRC_SHIM_EVENT_TEXT_COMMAND) {
+			if (event->text != null && self._host.focusedId != 0) {
+				var focused = self.locate(self._host.focusedId);
+				if (focused != null && focused.view.node().effectiveEligible()) {
+					var sink = focused.view.node().textSink;
+					if (sink != null) { sink.textCommand(Strings.copy((char*)event->text)); }
+				}
 			}
 			return;
 		}
@@ -1874,7 +1928,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IControlEventTarget,
 	}
 
 	private void destroyNative() {
-		self._host.poller = null; self._host.events.close();
+		self._host.poller = null; self._host.locator = null; self._host.events.close();
 		self._painter = null;
 		self._captureRenderer = null;
 		self._captureTarget = null;

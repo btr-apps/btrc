@@ -664,6 +664,10 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("unsigned32", "uint", "method", (("uint", "word"),), "Returns the word unchanged, as an unsigned 32-bit integer."),
         BuiltinMemberSpec("binary16", "float", "method", (("uint", "word"),), "Reads the low 16 bits of a word as an IEEE half-precision float."),
     )),
+    ("CommandSources", (
+        BuiltinMemberSpec("name", "string", "method", (("CommandSource", "source"),), "The source's name, as the design and `btrc-drive` spell it."),
+        BuiltinMemberSpec("parse", "CommandSource", "method", (("string", "name"),), "The source a name spells."),
+    )),
     ("Gzip", (
         BuiltinMemberSpec("decode", "Bytes", "method", (("Bytes", "input"), ("int", "maximum"), ("BufferPool?", "pool"),), "Decompresses a complete gzip file."),
     )),
@@ -1088,6 +1092,28 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("liveNatives", "int", "method", (), "The number of Java natives registrations whose holder is not freed yet."),
         BuiltinMemberSpec("shutdown", "void", "method", (), "Destroys a VM that btrc created."),
     )),
+    ("MCPChannelClient", (
+        BuiltinMemberSpec("call", "JSONValue", "method", (("string", "path"), ("JSONValue", "message"), ("int", "timeoutMilliseconds"),), "Sends one message and waits for the reply."),
+    )),
+    ("JSONRPC", (
+        BuiltinMemberSpec("request", "JSONValue", "method", (("JSONValue", "id"), ("string", "method"), ("JSONValue?", "params"),), "A request that expects a reply."),
+        BuiltinMemberSpec("notification", "JSONValue", "method", (("string", "method"), ("JSONValue?", "params"),), "A notification, which gets no reply."),
+        BuiltinMemberSpec("result", "JSONValue", "method", (("JSONValue", "id"), ("JSONValue", "result"),), "A successful reply."),
+        BuiltinMemberSpec("error", "JSONValue", "method", (("JSONValue", "id"), ("JSONRPCErrorCode", "code"), ("string", "message"),), "An error reply."),
+        BuiltinMemberSpec("isNotification", "bool", "method", (("JSONValue", "message"),), "Whether `message` is a notification: a method and no id."),
+        BuiltinMemberSpec("isRequest", "bool", "method", (("JSONValue", "message"),), "Whether `message` is a well-formed request or notification."),
+    )),
+    ("MCPTools", (
+        BuiltinMemberSpec("expectRevisionArgument", "string", "method", (), "The argument name that carries the revision the caller saw."),
+        BuiltinMemberSpec("confirmationArgument", "string", "method", (), "The argument name that carries a destructive command's confirmation token."),
+        BuiltinMemberSpec("tool", "JSONValue", "method", (("CommandSpec", "spec"),), "The tool for one command."),
+        BuiltinMemberSpec("list", "JSONValue", "method", (("CommandRegistry", "registry"),), "The `tools/list` result for a registry."),
+        BuiltinMemberSpec("callResult", "JSONValue", "method", (("CommandOutcome", "outcome"),), "The `tools/call` result for an outcome."),
+    )),
+    ("MCPStdio", (
+        BuiltinMemberSpec("serve", "int", "method", (("MCPServer", "server"), ("int", "maximumBytes"),), "Reads messages until the end of input and writes each reply on its own line, flushed. Blank lines are skipped. Nothing else may write to standard output while it serves."),
+        BuiltinMemberSpec("relay", "int", "method", (("string", "path"), ("int", "timeoutMilliseconds"), ("int", "maximumBytes"),), "Forwards each line of standard input to the MCP channel socket at `path` and writes each reply on its own line, until the input ends. A message that is not JSON is answered here as a parse error."),
+    )),
     ("GGUFQuantization", (
         BuiltinMemberSpec("halfToFloat", "float", "method", (("int", "bits"),), "The float an IEEE 754 binary16 bit pattern denotes."),
         BuiltinMemberSpec("requireBlocks", "void", "method", (("Bytes", "blocks"), ("int", "elementCount"), ("int", "blockBytes"), ("string", "format"),), "Checks the weight count and input byte count before decoding a quantized block sequence."),
@@ -1361,6 +1387,17 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("tryCopyTo", "bool", "method", (("struct OwnedBufferStorage*", "storage"), ("size_t", "expectedValueSize"), ("size_t", "sourceIndex"), ("void*", "output"), ("size_t", "elementCount"),), "Copies elements out of the buffer."),
         BuiltinMemberSpec("tryCopyBetween", "bool", "method", (("struct OwnedBufferStorage*", "destination"), ("size_t", "expectedValueSize"), ("size_t", "destinationIndex"), ("struct OwnedBufferStorage*", "source"), ("size_t", "sourceIndex"), ("size_t", "elementCount"),), "Copies elements from one buffer to another, or within one buffer."),
         BuiltinMemberSpec("close", "void", "method", (("struct OwnedBufferStorage**", "owner"),), "Frees a buffer and sets the caller's token to null."),
+    )),
+    ("RealtimeWorkers", (
+        BuiltinMemberSpec("run", "RealtimeRunStatus", "method", (("struct RealtimeWorkerPoolView", "pool"), ("struct RealtimeTaskGraphView", "graph"), ("RealtimeTask", "task"), ("void*", "context"), ("long long", "timeoutNanoseconds"),), "Runs every task of a sealed graph, each after the tasks it waits for."),
+        BuiltinMemberSpec("runLevel", "RealtimeRunStatus", "method", (("struct RealtimeWorkerPoolView", "pool"), ("struct RealtimeTaskGraphView", "graph"), ("int", "level"), ("RealtimeTask", "task"), ("void*", "context"), ("long long", "timeoutNanoseconds"),), "Runs the tasks of one level of a sealed graph, side by side."),
+        BuiltinMemberSpec("beginPeriod", "void", "method", (("struct RealtimeWorkerPoolView", "pool"),), "Marks the start of one device period on the thread that makes the runs."),
+        BuiltinMemberSpec("endPeriod", "void", "method", (("struct RealtimeWorkerPoolView", "pool"),), "Marks the end of the period `beginPeriod` started."),
+        BuiltinMemberSpec("nowNanoseconds", "long long", "method", (), "A monotonic clock for timing callbacks, in nanoseconds."),
+    )),
+    ("RealtimeThreads", (
+        BuiltinMemberSpec("promoteCurrentThread", "bool", "method", (("long long", "periodNanoseconds"),), "Gives the calling thread realtime scheduling, as the pool gives its workers: for a thread that makes runs and is not a device's own."),
+        BuiltinMemberSpec("performanceCores", "int", "method", (), "The machine's performance cores: Apple silicon's P-cores, the cores of the highest efficiency class on Windows, the CPUs with the highest maximum clock on Linux and Android, and 1 on the web."),
     )),
     ("SPSCQueues", (
         BuiltinMemberSpec("nextCursor", "uint", "method", (("uint", "cursor"), ("uint", "slotCount"),), "The ring position after `cursor`, wrapping to 0 at `slotCount`."),
@@ -1758,6 +1795,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     )),
     ("Terminal", (
         BuiltinMemberSpec("readLine", "string", "method", (("int", "maxBytes"),), "Reads one line from standard input, without its newline."),
+        BuiltinMemberSpec("readLineOrEnd", "string?", "method", (("int", "maxBytes"),), "Reads one line from standard input, telling the end of input apart from an empty line. Line protocols read with it, such as an MCP server on standard input."),
         BuiltinMemberSpec("prompt", "string", "method", (("string", "label"),), "Writes a label to standard error and reads one line from standard input."),
         BuiltinMemberSpec("promptPassword", "string", "method", (("string", "label"),), "Reads a password without echoing it."),
         BuiltinMemberSpec("size", "TerminalSize?", "method", (), "The visible size of the terminal on standard output."),
@@ -1933,6 +1971,40 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("fontWidth", "int", "method", (("Font", "font"), ("string", "text"),), "Measures the widest line using the supplied font's advances."),
         BuiltinMemberSpec("fontText", "void", "method", (("struct GUIRasterPixels*", "pixels"), ("Font", "font"), ("int", "x"), ("int", "y"), ("string", "text"), ("unsigned int", "rgba"),), "Paints text using the supplied face's glyph coverage."),
     )),
+    ("IconSymbols", (
+        BuiltinMemberSpec("find", "IconSymbol?", "method", (("string", "name"),), "The entry for a logical name."),
+        BuiltinMemberSpec("names", "Vector<string>", "method", (), "Every logical name, in table order."),
+    )),
+    ("SystemSymbols", (
+        BuiltinMemberSpec("source", "string", "method", (), "The symbol set this platform draws from, such as `SF Symbols`."),
+        BuiltinMemberSpec("render", "Image?", "method", (("IconSymbol", "symbol"), ("int", "pixels"),), "Draws the system's symbol for `symbol`, fitted and centred in a `pixels` by `pixels` square."),
+    )),
+    ("VectorRasterizer", (
+        BuiltinMemberSpec("samplesPerPixel", "int", "method", (), "Sample rows per pixel row."),
+        BuiltinMemberSpec("tolerance", "double", "method", (), "How far, in pixels, flattened curves may stray from the true curve."),
+        BuiltinMemberSpec("render", "Image", "method", (("VectorDrawing", "drawing"), ("int", "width"), ("int", "height"),), "The drawing's coverage at `width` by `height` pixels, fitted to its view box, as a white image whose alpha is the coverage."),
+        BuiltinMemberSpec("coverage", "Array<float>", "method", (("VectorDrawing", "drawing"), ("int", "width"), ("int", "height"),), "The drawing's coverage at `width` by `height` pixels, row after row, each value from 0 to 1."),
+    )),
+    ("AccessibleElements", (
+        BuiltinMemberSpec("keyOf", "long long", "method", (("UIId", "id"),), "The accessibility key of a layout id: its value without the sign bit."),
+        BuiltinMemberSpec("add", "AccessibleNode?", "method", (("AccessibilityTree", "tree"), ("UILayoutArena", "layout"), ("UIId", "id"), ("AccessibleRole", "role"), ("string", "label"), ("UIId", "parent"),), "Adds an element with its solved frame."),
+    )),
+    ("MeasuredSizes", (
+        BuiltinMemberSpec("of", "MeasuredSize", "method", (("float", "width"), ("float", "height"),), "A size."),
+    )),
+    ("SpringCurves", (
+        BuiltinMemberSpec("of", "SpringCurve", "method", (("double", "response"), ("double", "dampingRatio"), ("double", "restDistance"),), "A curve from how long one oscillation takes and how strongly it is damped, the way designers describe springs."),
+        BuiltinMemberSpec("smooth", "SpringCurve", "method", (), "No overshoot, about a third of a second: layout changes and most transitions."),
+        BuiltinMemberSpec("snappy", "SpringCurve", "method", (), "Quick and without overshoot: small movements such as focus rings."),
+        BuiltinMemberSpec("bouncy", "SpringCurve", "method", (), "A visible overshoot: playful motion and drops."),
+        BuiltinMemberSpec("dampingRatio", "double", "method", (("SpringCurve", "curve"),), "The damping ratio of a curve: 1 is critical damping."),
+    )),
+    ("Springs", (
+        BuiltinMemberSpec("at", "SpringValue", "method", (("double", "position"),), "A spring resting at `position`."),
+        BuiltinMemberSpec("retarget", "SpringValue", "method", (("SpringValue", "value"), ("double", "target"),), "The same spring heading for a new target, keeping its position and velocity."),
+        BuiltinMemberSpec("advance", "SpringValue", "method", (("SpringValue", "value"), ("SpringCurve", "curve"), ("double", "seconds"),), "The spring after `seconds`, from the exact solution of its motion."),
+        BuiltinMemberSpec("settle", "SpringValue", "method", (("SpringValue", "value"),), "The spring moved straight to its target and stopped, as reduced motion asks."),
+    )),
     ("BoundingBoxes", (
         BuiltinMemberSpec("of", "BoundingBox", "method", (("float", "x"), ("float", "y"), ("float", "width"), ("float", "height"),), "A box with the given edges and size."),
         BuiltinMemberSpec("empty", "BoundingBox", "method", (), "The empty box at the origin."),
@@ -1955,6 +2027,10 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("grow", "UIAxisSizing", "method", (("float", "min"), ("float", "max"),), "Fit the content, then share the parent's leftover space."),
         BuiltinMemberSpec("fixed", "UIAxisSizing", "method", (("float", "points"),), "Exactly `points`."),
         BuiltinMemberSpec("percent", "UIAxisSizing", "method", (("float", "fraction"), ("float", "min"), ("float", "max"),), "A fraction of the parent's inner size."),
+    )),
+    ("FrostedNoise", (
+        BuiltinMemberSpec("side", "int", "method", (), "The tile's side in pixels."),
+        BuiltinMemberSpec("tile", "Image", "method", (), "The tile: white pixels whose alpha is uniform noise, the same on every run and every platform. It wraps without seams, since every pixel is independent."),
     )),
     ("GUIBackgroundSlot", (
         BuiltinMemberSpec("shutdown", "void", "method", (), "Tears down the active background dispatcher when `GUI.close()` runs."),
@@ -1981,6 +2057,10 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("AppKitText", (
         BuiltinMemberSpec("nativeValue", "NSString", "method", (("string", "text"),), "Returns a native AppKit string representation of BTRC text."),
         BuiltinMemberSpec("ownedValue", "string", "method", (("NSString", "text"),), "Copies native AppKit text into an owned BTRC string."),
+    )),
+    ("MaterialView", (
+        BuiltinMemberSpec("tryCreate", "IMaterialView?", "method", (("MaterialViewKind", "kind"),), "A material view of `kind`, when this system composites one."),
+        BuiltinMemberSpec("showThrough", "bool", "method", (("IGPUView", "view"),), "Makes `view` composite with transparency, so the views beneath it, a material among them, show wherever its frame is transparent. Its renderer then clears to a transparent colour where the material should show."),
     )),
     ("GUI", (
         BuiltinMemberSpec("initialize", "void", "method", (("int", "workCapacity"),), "Creates the native application on the UI thread with a bounded work queue. Throws for duplicate initialization or an invalid capacity."),
@@ -2047,6 +2127,9 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("quit", "string", "method", (), "Returns the reserved tray command that asks the native event loop to exit."),
     )),
     ("UIAppDriver", (
+        BuiltinMemberSpec("attachCommands", "void", "method", (("Commands?", "commands"),), "Answers `btrc-drive`'s command channel (`commands`, `command`, `query`, `undo`, `redo`, `history`, `digest`, `revision`, `journal`) from `commands`, with source `DRIVER`, replacing any attached before. The journal starts recording here."),
+        BuiltinMemberSpec("requireToken", "void", "method", (("string", "token"),), "Requires every request to carry `token` as its top-level `token` field. `start` reads it from `BTRC_DRIVER_TOKEN`, which `btrc-drive` sets for each run."),
+        BuiltinMemberSpec("attachMethods", "void", "method", (("IUIAppDriverMethods?", "methods"),), "Adds methods to the driver socket, replacing any added before."),
         BuiltinMemberSpec("start", "bool", "method", (("string", "socketPath"), ("IUIAppDriverHost", "host"),), "Starts the Unix domain socket app-driver listener at `socketPath`, bound to `host`."),
         BuiltinMemberSpec("configureFromEnvironment", "bool", "method", (("IUIAppDriverHost", "host"),), "Reads `BTRC_DRIVER_SOCK` from the process environment and starts the driver when set."),
         BuiltinMemberSpec("stop", "void", "method", (), "Stops the driver listener thread, unlinks the socket path, and detaches the host."),

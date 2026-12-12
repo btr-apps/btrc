@@ -407,6 +407,11 @@ class DependencyPolicy:
                 self.vendored_files[name] = row
         self.pending = tuple(document.get("pending", ()))
         self.decisions = tuple(document.get("decisions", ()))
+        self.original_data = tuple(document.get("original-data", ()))
+        for row in self.original_data:
+            for key in ("name", "description", "license", "files"):
+                if key not in row:
+                    raise ValueError(f"{path}: an original-data row lacks {key!r}: {row}")
         for row in self.pending:
             for key in ("dependency", "module", "os", "resolution"):
                 if key not in row:
@@ -1171,6 +1176,13 @@ class DependencyAudit:
             for entry in self.policy.standard_data:
                 lines += [f"- {entry['name']}. {entry['description']} [Upstream data]({entry['source']})"]
                 for name in sorted(entry["sha256"]):
+                    lines += [f"  - `{name}`"]
+            lines.append("")
+        if self.policy.original_data:
+            lines += ["## Bundled data drawn for this project", ""]
+            for entry in self.policy.original_data:
+                lines += [f"- {entry['name']}. {entry['description']} Licence: {entry['license']}."]
+                for name in sorted(entry["files"]):
                     lines += [f"  - `{name}`"]
             lines.append("")
         if self.policy.vendored_sources:
