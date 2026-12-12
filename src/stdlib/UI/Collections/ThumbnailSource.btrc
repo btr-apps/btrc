@@ -1,0 +1,112 @@
+//! Where a `ThumbnailGrid` gets its pictures: an `IThumbnailSource` draws one
+//! item into a `ThumbnailTile` on a worker thread.
+//!
+//! The grid asks for the coarsest stage of every visible item first and for
+//! finer stages as motion slows, so a source should take the cheapest path
+//! the requested `edge` allows: an embedded preview for small edges, a
+//! reduced-size decode for middle ones, a full decode only for the viewer's
+//! stage. Whatever it writes is fitted inside the tile with its aspect kept.
+//!
+//! @example A source of flat colors
+//! ```btrc
+//! import Library.UI.Collections.ThumbnailSource;
+//!
+//! class Swatches implements IThumbnailSource {
+//! 	public Swatches() {}
+//! 	public bool drawThumbnail(int item, ThumbnailTile tile) {
+//! 		tile.fill(tile.edge, tile.edge * 2 / 3, (item * 37) % 256, (item * 91) % 256, 160);
+//! 		return true;
+//! 	}
+//! }
+//! ```
+
+import Library.GPU.GPUTilePool;
+import Library.Media.Image.Pixels;
+
+/// Draws items for a `ThumbnailGrid`. Called on worker threads, several at
+/// once, never twice at the same moment with the same tile.
+interface IThumbnailSource {
+	/// Writes item `item` into `tile`, no larger than `tile.edge` on its long
+	/// side.
+	///
+	/// @param item the item
+	/// @param tile where the pixels go
+	/// @returns false when the item has no picture; the grid keeps its
+	/// placeholder
+	bool drawThumbnail(int item, ThumbnailTile tile);
+}
+
+/// The staging tile a source writes one item into. A worker reuses one per
+/// thread, so writing into it allocates nothing.
+class ThumbnailTile {
+	private GPUTilePool? _pool = null;
+	private int _staging = 0;
+	private int _extent = 0;
+
+	/// The tile's edge in pixels: the long side of what to write.
+	public int edge = 0;
+
+	/// The stage being drawn: 0 for the coarsest tier, rising to the
+	/// finest; the viewer's stage is the highest.
+	public int stage = 0;
+
+	/// The worker thread drawing, for per-thread scratch space.
+	public int worker = 0;
+
+	/// An unbound tile.
+	public ThumbnailTile() {}
+
+	/// Binds the tile to staging tile `staging` of `pool`. Internal to the
+	/// grid's loader.
+	///
+	/// @param pool the pool of the stage being drawn
+	/// @param staging the staging tile
+	/// @param stage the stage
+	public void bind(GPUTilePool pool, int staging, int stage) {
+		self._pool = pool;
+		self._staging = staging;
+		self._extent = 0;
+		self.edge = pool.tileSize;
+		self.stage = stage;
+	}
+
+	private GPUTilePool bound() {
+		var pool = self._pool;
+		if (pool == null) { throw "ThumbnailTile is not bound to a staging tile"; }
+		return pool;
+	}
+
+	/// The packed size of what was written, 0 before anything was.
+	public int extent { get { return self._extent; } }
+
+	/// Writes an image, scaled to fit the tile with its aspect kept.
+	///
+	/// @param image the pixels, RGBA
+	public void writeImage(Image image) { self._extent = self.bound().writeImage(self._staging, image); }
+
+	/// Fills a `width` by `height` picture with one opaque color.
+	///
+	/// @param width the width, 1 to `edge`
+	/// @param height the height, 1 to `edge`
+	/// @param red the red channel, 0 to 255
+	/// @param green the green channel, 0 to 255
+	/// @param blue the blue channel, 0 to 255
+	public void fill(int width, int height, int red, int green, int blue) { self._extent = self.bound().fill(self._staging, width, height, red, green, blue, 255); }
+
+	/// Paints an opaque rectangle over what `fill` or `writeImage` wrote.
+	///
+	/// @param x the left edge
+	/// @param y the top edge
+	/// @param width the width; clipped to the picture
+	/// @param height the height; clipped to the picture
+	/// @param red the red channel, 0 to 255
+	/// @param green the green channel, 0 to 255
+	/// @param blue the blue channel, 0 to 255
+	public void fillRect(int x, int y, int width, int height, int red, int green, int blue) {
+		int pictureWidth = GPUTilePool.extentWidth(self._extent);
+		int pictureHeight = GPUTilePool.extentHeight(self._extent);
+		int clippedHeight = y + height > pictureHeight ? pictureHeight - y : height;
+		if (pictureWidth <= 0 || clippedHeight <= 0) { return; }
+		self.bound().fillRect(self._staging, pictureWidth, x, y, width, clippedHeight, red, green, blue);
+	}
+}

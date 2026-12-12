@@ -1,0 +1,449 @@
+/* Headless benchmark of Library.UI.Collections.ThumbnailGrid: offscreen
+ * frames into a 4K target, uncapped or paced at 120 Hz, over synthetic
+ * collections.
+ *
+ *   ThumbnailGridBench <scenario> <items> <frames> [uniform|justified|masonry] [paced]
+ *
+ * Scenarios: fling, pinch, cold, rest, layout, alloc. Each prints
+ * THUMB|<scenario>|<items>|<arrangement>|key=value|... lines. CPU times are
+ * wall time on the recording thread; GPU times come from the driver's
+ * command-buffer timestamps. */
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUFence;
+import Library.GPU.GPURenderPass;
+import Library.GPU.GPUTexture;
+import Library.UI.Collections.GridLayout;
+import Library.UI.Collections.ThumbnailGrid;
+import Library.Testing.QA;
+import Library.UI.Collections.ThumbnailSource;
+import ./AllocationProbe.btrc;
+
+/* Synthetic photos: a flat field with two bands, colored by item. The work
+ * per tile scales with its area, like a resize of a decoded picture. */
+class SyntheticPhotos implements IThumbnailSource {
+	private Array<unsigned short> _aspects;
+
+	public SyntheticPhotos(Array<unsigned short> aspects) { self._aspects = aspects; }
+
+	public bool drawThumbnail(int item, ThumbnailTile tile) {
+		float aspect = GridLayout.decodeAspect(self._aspects[item]);
+		int edge = tile.edge;
+		int width = aspect >= 1.0f ? edge : (int)((float)edge * aspect);
+		int height = aspect >= 1.0f ? (int)((float)edge / aspect) : edge;
+		if (width < 1) { width = 1; }
+		if (height < 1) { height = 1; }
+		int hue = (int)(((unsigned int)item * 2654435761u) >> 8);
+		tile.fill(width, height, 40 + (hue & 127), 40 + ((hue >> 7) & 127), 40 + ((hue >> 14) & 127));
+		tile.fillRect(0, height / 3, width, height / 6, 230, 230, 230);
+		tile.fillRect(width / 4, 0, width / 8, height, 20, 20, 20);
+		return true;
+	}
+}
+
+/* `value` with `digits` decimals. */
+string fixed(double value, int digits) {
+	long long scale = 1LL;
+	for (int digit = 0; digit < digits; digit++) { scale = scale * 10LL; }
+	bool negative = value < 0.0;
+	long long scaled = (long long)((negative ? -value : value) * (double)scale + 0.5);
+	string whole = f"{scaled / scale}";
+	if (digits == 0) { return negative ? f"-{whole}" : whole; }
+	string fraction = f"{scaled % scale + scale}";
+	string sign = negative ? "-" : "";
+	return f"{sign}{whole}.{fraction.substring(1, digits)}";
+}
+
+class Samples {
+	public Vector<double> values = [];
+	public Samples() {}
+	public void add(double value) { self.values.push(value); }
+	public double percentile(double fraction) {
+		if (self.values.length == 0) { return 0.0; }
+		var sorted = self.values.sorted();
+		int index = (int)(fraction * (double)(sorted.length - 1) + 0.5);
+		return sorted[index];
+	}
+	public double mean() {
+		if (self.values.length == 0) { return 0.0; }
+		double total = 0.0;
+		for value in self.values { total += value; }
+		return total / (double)self.values.length;
+	}
+	public double maximum() {
+		double most = 0.0;
+		for value in self.values { if (value > most) { most = value; } }
+		return most;
+	}
+	public int over(double limit) {
+		int count = 0;
+		for value in self.values { if (value > limit) { count++; } }
+		return count;
+	}
+}
+
+class Bench {
+	public string scenario;
+	public int items;
+	public int frames;
+	public GridArrangement arrangement;
+	public string arrangementName;
+	public bool paced;
+	public GPUDevice device;
+	public ThumbnailGrid grid;
+	public GPUTexture2D target;
+	public Array<unsigned short> aspects;
+	public Vector<GPUFence> inFlight = [];
+	public int frame = 0;
+	public double simulated = 0.0;
+	public long long started = 0LL;
+	public Samples cpuUpdate = Samples();
+	public Samples cpuFrame = Samples();
+	public Samples gpu = Samples();
+	public Samples interval = Samples();
+	/* Fill-in latency: when each item came into view, and when its coarse
+	 * and display stages first drew. */
+	public Array<long long> enteredAt;
+	public Array<unsigned char> seen;
+	public Samples coarseLatency = Samples();
+	public Samples fineLatency = Samples();
+	public long long visibleFrames = 0LL;
+	public long long placeholderCells = 0LL;
+	public long long coarseCells = 0LL;
+	public long long fineCells = 0LL;
+	public long long cells = 0LL;
+	public long long lastFrameEnd = 0LL;
+
+	public Bench(string scenario, int items, int frames, string arrangementName, bool paced, GPUDevice device) {
+		self.scenario = scenario;
+		self.items = items;
+		self.frames = frames;
+		self.arrangementName = arrangementName;
+		self.arrangement = arrangementName == "justified" ? GRID_JUSTIFIED : (arrangementName == "masonry" ? GRID_MASONRY : GRID_UNIFORM);
+		self.paced = paced;
+		self.device = device;
+		self.aspects = Array(items);
+		Array<float> choices = Array(5);
+		choices[0] = 1.5f;
+		choices[1] = 0.6667f;
+		choices[2] = 1.3333f;
+		choices[3] = 0.75f;
+		choices[4] = 1.0f;
+		for (int item = 0; item < items; item++) { self.aspects[item] = GridLayout.encodeAspect(choices[(item * 7 + item / 3) % 5]); }
+		var options = ThumbnailGridOptions();
+		options.arrangement = self.arrangement;
+		self.grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, SyntheticPhotos(self.aspects), options);
+		self.grid.setAspects(self.aspects);
+		self.grid.resize(1920.0, 1080.0, 2.0);
+		self.target = GPUTexture2D.create(device, 3840, 2160, GPU_FORMAT_BGRA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET);
+		self.enteredAt = Array(items);
+		self.seen = Array(items);
+	}
+
+	/* One frame: update, draw, uploads, submit; at most three in flight. */
+	public void step(bool measure) {
+		long long begin = MonotonicClock.nanoseconds();
+		self.grid.driver.clock.setTime(self.simulated);
+		self.grid.update();
+		long long updated = MonotonicClock.nanoseconds();
+		var batch = GPUCommandBatch.begin(self.device);
+		var pass = batch.beginRenderPass(GPURenderTargets().color(self.target, GPU_LOAD_CLEAR, 0.05, 0.05, 0.06, 1.0));
+		self.grid.draw(pass);
+		pass.end();
+		self.grid.recordUploads(batch);
+		var fence = batch.submit();
+		long long submitted = MonotonicClock.nanoseconds();
+		self.inFlight.push(fence);
+		if (self.inFlight.length >= 3) {
+			var oldest = self.inFlight[0];
+			oldest.wait();
+			if (measure) { self.gpu.add((double)oldest.gpuNanoseconds() / 1000000.0); }
+			self.inFlight.remove(0);
+		}
+		if (measure) {
+			self.cpuUpdate.add((double)(updated - begin) / 1000000.0);
+			self.cpuFrame.add((double)(submitted - begin) / 1000000.0);
+			if (self.lastFrameEnd > 0LL) { self.interval.add((double)(submitted - self.lastFrameEnd) / 1000000.0); }
+			self.observe(submitted);
+		}
+		self.lastFrameEnd = submitted;
+		self.frame++;
+		self.simulated += 1.0 / 120.0;
+		if (self.paced) {
+			long long deadline = begin + 8333333LL;
+			while (MonotonicClock.nanoseconds() < deadline) {
+				long long left = deadline - MonotonicClock.nanoseconds();
+				if (left > 1500000LL) { Timer.sleepMillis(1); }
+			}
+		}
+	}
+
+	public void drain() {
+		for fence in self.inFlight { fence.wait(); }
+		self.inFlight.clear();
+	}
+
+	public void observe(long long now) {
+		int display = self.grid.displayStage;
+		for (int item = self.grid.visibleFirst; item < self.grid.visibleEnd; item++) {
+			if (self.seen[item] == (unsigned char)0) {
+				self.seen[item] = (unsigned char)1;
+				self.enteredAt[item] = now;
+			}
+			int stage = self.grid.residentStage(item);
+			self.cells++;
+			if (stage < 0) { self.placeholderCells++; }
+			if (stage >= 0) { self.coarseCells++; }
+			if (stage >= display) { self.fineCells++; }
+			if (stage >= 0 && self.seen[item] == (unsigned char)1) {
+				self.seen[item] = (unsigned char)2;
+				self.coarseLatency.add((double)(now - self.enteredAt[item]) / 1000000.0);
+			}
+			if (stage >= display && self.seen[item] == (unsigned char)2) {
+				self.seen[item] = (unsigned char)3;
+				self.fineLatency.add((double)(now - self.enteredAt[item]) / 1000000.0);
+			}
+		}
+	}
+
+	public void forgetSeen() {
+		self.seen.fill((unsigned char)0);
+		self.coarseLatency = Samples();
+		self.fineLatency = Samples();
+		self.cells = 0LL;
+		self.placeholderCells = 0LL;
+		self.coarseCells = 0LL;
+		self.fineCells = 0LL;
+	}
+
+	public void reset() {
+		self.cpuUpdate = Samples();
+		self.cpuFrame = Samples();
+		self.gpu = Samples();
+		self.interval = Samples();
+		self.forgetSeen();
+	}
+
+	public string prefix() { return f"THUMB|{self.scenario}|{self.items}|{self.arrangementName}"; }
+
+	public void report(double wallMs) {
+		double fps = wallMs > 0.0 ? (double)self.cpuFrame.values.length * 1000.0 / wallMs : 0.0;
+		var line = StringBuilder();
+		line.append(self.prefix());
+		line.append(f"|frames={self.cpuFrame.values.length}|fps={fixed(fps, 0)}");
+		line.append(f"|cpu_update_p50={fixed(self.cpuUpdate.percentile(0.5), 3)}|cpu_update_p99={fixed(self.cpuUpdate.percentile(0.99), 3)}|cpu_update_max={fixed(self.cpuUpdate.maximum(), 3)}");
+		line.append(f"|cpu_frame_p50={fixed(self.cpuFrame.percentile(0.5), 3)}|cpu_frame_p99={fixed(self.cpuFrame.percentile(0.99), 3)}|cpu_frame_max={fixed(self.cpuFrame.maximum(), 3)}");
+		line.append(f"|gpu_p50={fixed(self.gpu.percentile(0.5), 3)}|gpu_p99={fixed(self.gpu.percentile(0.99), 3)}|gpu_max={fixed(self.gpu.maximum(), 3)}");
+		line.append(f"|interval_p99={fixed(self.interval.percentile(0.99), 3)}|over_8_33ms={self.cpuFrame.over(8.333) + self.gpu.over(8.333)}");
+		double cells = self.cells > 0LL ? (double)self.cells : 1.0;
+		line.append(f"|placeholder_pct={fixed(100.0 * (double)self.placeholderCells / cells, 2)}|coarse_pct={fixed(100.0 * (double)self.coarseCells / cells, 2)}|display_pct={fixed(100.0 * (double)self.fineCells / cells, 2)}");
+		line.append(f"|coarse_latency_p50={fixed(self.coarseLatency.percentile(0.5), 2)}|coarse_latency_p95={fixed(self.coarseLatency.percentile(0.95), 2)}|display_latency_p50={fixed(self.fineLatency.percentile(0.5), 2)}|display_latency_p95={fixed(self.fineLatency.percentile(0.95), 2)}");
+		line.append(f"|visible={self.grid.visibleCount}|display_stage={self.grid.displayStage}|tile_mb={fixed((double)self.grid.tileBytes / 1048576.0, 1)}|rss_mb={fixed(QAProcessMetrics.rssMb(), 1)}|uploaded={self.grid.uploadedTiles}|dropped={self.grid.droppedResults}");
+		print(line.toString());
+	}
+
+	/* Frames until every visible item has `stage` or finer, or `limit` frames. */
+	public double settle(int stage, int limit) {
+		long long begin = MonotonicClock.nanoseconds();
+		for (int count = 0; count < limit; count++) {
+			self.step(false);
+			if (self.grid.visibleCount > 0 && self.grid.visibleResident(stage) >= self.grid.visibleCount) {
+				return (double)(MonotonicClock.nanoseconds() - begin) / 1000000.0;
+			}
+		}
+		return -1.0;
+	}
+
+	public void flingStep(double speed) {
+		var physics = self.grid.scroll.vertical;
+		double now = self.simulated;
+		if (!physics.isAnimating) {
+			double offset = physics.offset;
+			double direction = offset > physics.maximum * 0.5 ? -1.0 : 1.0;
+			physics.fling(direction * speed, now);
+		} else if ((physics.offset >= physics.maximum - 1.0 && physics.velocity > 0.0) || (physics.offset <= 1.0 && physics.velocity < 0.0)) {
+			/* At an end while still heading into it: turn around. */
+			physics.fling((physics.velocity < 0.0 ? 1.0 : -1.0) * speed, now);
+		}
+	}
+}
+
+
+int main(Vector<string> args) {
+	if (args.length < 3) {
+		print("usage: ThumbnailGridBench <scenario> <items> <frames> [uniform|justified|masonry] [paced]");
+		return 2;
+	}
+	long long launched = MonotonicClock.nanoseconds();
+	string scenario = args[0];
+	int items = args[1].toInt();
+	int frames = args[2].toInt();
+	string arrangement = args.length > 3 ? args[3] : "uniform";
+	bool paced = args.length > 4 && args[4] == "paced";
+	if (scenario == "layout") { return layoutBench(items, arrangement); }
+	var device = GPUDevice.open();
+	long long opened = MonotonicClock.nanoseconds();
+	var bench = Bench(scenario, items, frames, arrangement, paced, device);
+	if (scenario == "cold") {
+		bench.step(false);
+		bench.drain();
+		long long firstFrame = MonotonicClock.nanoseconds();
+		double coarse = bench.settle(0, 2000);
+		double display = bench.settle(bench.grid.displayStage, 4000);
+		print(f"{bench.prefix()}|device_open_ms={fixed((double)(opened - launched) / 1000000.0, 2)}|first_frame_ms={fixed((double)(firstFrame - opened) / 1000000.0, 2)}|launch_to_interactive_ms={fixed((double)(firstFrame - launched) / 1000000.0, 2)}|coarse_resident_ms={fixed(coarse, 2)}|display_resident_ms={fixed(display, 2)}|visible={bench.grid.visibleCount}|display_stage={bench.grid.displayStage}");
+		bench.grid.close();
+		return 0;
+	}
+	if (scenario == "rest") {
+		bench.settle(bench.grid.displayStage, 4000);
+		bench.grid.scroll.vertical.jumpTo(bench.grid.scroll.vertical.maximum * 0.5);
+		double coarse = bench.settle(0, 4000);
+		double display = bench.settle(bench.grid.displayStage, 8000);
+		/* Then a fling, and the time after it stops. */
+		for (int count = 0; count < 120; count++) {
+			bench.flingStep(12000.0);
+			bench.step(false);
+		}
+		bench.grid.scroll.vertical.stop();
+		double afterCoarse = bench.settle(0, 4000);
+		double afterDisplay = bench.settle(bench.grid.displayStage, 8000);
+		print(f"{bench.prefix()}|rest_coarse_ms={fixed(coarse, 2)}|rest_display_ms={fixed(display, 2)}|after_fling_coarse_ms={fixed(afterCoarse, 2)}|after_fling_display_ms={fixed(afterDisplay, 2)}|visible={bench.grid.visibleCount}|display_stage={bench.grid.displayStage}");
+		bench.grid.close();
+		return 0;
+	}
+	/* Warm up at rest, then measure. */
+	bench.settle(bench.grid.displayStage, 2000);
+	for (int count = 0; count < 30; count++) { bench.step(false); }
+	bench.reset();
+	if (scenario == "alloc") {
+		/* Fling while counting: once around update alone (the component's
+		 * frame path), once around the whole frame. */
+		for (int count = 0; count < 60; count++) {
+			bench.flingStep(12000.0);
+			bench.step(false);
+		}
+		long updateCalls = 0L;
+		long updateAll = 0L;
+		for (int count = 0; count < frames; count++) {
+			bench.flingStep(12000.0);
+			bench.grid.driver.clock.setTime(bench.simulated);
+			AllocationProbe.arm();
+			bench.grid.update();
+			AllocationProbe.disarm();
+			updateCalls += AllocationProbe.threadCalls();
+			updateAll += AllocationProbe.allCalls();
+			var batch = GPUCommandBatch.begin(bench.device);
+			var pass = batch.beginRenderPass(GPURenderTargets().color(bench.target, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0));
+			AllocationProbe.arm();
+			bench.grid.draw(pass);
+			AllocationProbe.disarm();
+			long drawCalls = AllocationProbe.threadCalls();
+			pass.end();
+			AllocationProbe.arm();
+			bench.grid.recordUploads(batch);
+			AllocationProbe.disarm();
+			long uploadCalls = AllocationProbe.threadCalls();
+			batch.submitAndWait();
+			updateCalls += 0L * drawCalls;
+			if (count == 0) { print(f"{bench.prefix()}|first_draw_allocs={drawCalls}|first_upload_allocs={uploadCalls}"); }
+			bench.simulated += 1.0 / 120.0;
+		}
+		/* Whole frames, recording thread only. */
+		long frameCalls = 0L;
+		for (int count = 0; count < frames; count++) {
+			bench.flingStep(12000.0);
+			AllocationProbe.arm();
+			bench.step(false);
+			AllocationProbe.disarm();
+			frameCalls += AllocationProbe.threadCalls();
+		}
+		print(f"{bench.prefix()}|probe={AllocationProbe.available()}|frames={frames}|update_allocs_per_frame={fixed((double)updateCalls / (double)frames, 3)}|update_allocs_all_threads_per_frame={fixed((double)updateAll / (double)frames, 3)}|full_frame_allocs_per_frame={fixed((double)frameCalls / (double)frames, 3)}");
+		bench.drain();
+		bench.grid.close();
+		return 0;
+	}
+	long long begin = MonotonicClock.nanoseconds();
+	if (scenario == "fling") {
+		for (int count = 0; count < frames; count++) {
+			bench.flingStep(12000.0);
+			bench.step(true);
+		}
+	} else if (scenario == "pinch") {
+		/* 180 pt cells down to 40, up to 600 and back, around the center of
+		 * a view in the middle of the collection: the anchor's position
+		 * depends on every item above it. */
+		bench.grid.scroll.vertical.jumpTo(bench.grid.scroll.vertical.maximum * 0.5);
+		bench.settle(0, 2000);
+		bench.reset();
+		begin = MonotonicClock.nanoseconds();
+		int third = frames / 3;
+		for (int count = 0; count < frames; count++) {
+			double factor = count < third ? Math.powDouble(40.0 / 180.0, 1.0 / (double)third) : (count < 2 * third ? Math.powDouble(600.0 / 40.0, 1.0 / (double)third) : Math.powDouble(180.0 / 600.0, 1.0 / (double)(frames - 2 * third)));
+			bench.grid.zoomBy(factor, 960.0, 540.0);
+			bench.step(true);
+		}
+	}
+	bench.drain();
+	bench.report((double)(MonotonicClock.nanoseconds() - begin) / 1000000.0);
+	bench.grid.close();
+	return 0;
+}
+
+/* Layout alone: a full pass, an append, an aspect reflow below the anchor
+ * and a 60-step window resize sweep. */
+int layoutBench(int items, string name) {
+	GridArrangement arrangement = name == "justified" ? GRID_JUSTIFIED : (name == "masonry" ? GRID_MASONRY : GRID_UNIFORM);
+	var layout = GridLayout(arrangement);
+	Array<unsigned short> aspects = Array(items);
+	for (int item = 0; item < items; item++) { aspects[item] = GridLayout.encodeAspect(0.6f + (float)((item * 37) % 100) / 100.0f); }
+	long long begin = MonotonicClock.nanoseconds();
+	layout.setAspects(aspects);
+	layout.configure(1920.0f, 180.0f, 4.0f);
+	layout.update();
+	double full = (double)(MonotonicClock.nanoseconds() - begin) / 1000000.0;
+	int anchor = layout.firstVisible(layout.contentHeight * 0.5f);
+	float anchorY = layout.itemY(anchor);
+	begin = MonotonicClock.nanoseconds();
+	for (int item = anchor + 50; item < anchor + 1050 && item < items; item++) { layout.setAspect(item, 1.0f); }
+	layout.update();
+	double reflow = (double)(MonotonicClock.nanoseconds() - begin) / 1000000.0;
+	int reflowed = layout.lastPassItems;
+	bool stable = layout.itemY(anchor) == anchorY;
+	begin = MonotonicClock.nanoseconds();
+	layout.setCount(items + 1000);
+	layout.update();
+	double append = (double)(MonotonicClock.nanoseconds() - begin) / 1000000.0;
+	/* The same sweep as a grid runs it: per frame, the items through a
+	 * mid-collection anchor and the view below it, plus a budget of 16,384. */
+	var framed = Samples();
+	int middle = (items + 1000) / 2;
+	for (int step = 0; step < 60; step++) {
+		float width = 800.0f + (float)step * (3840.0f - 800.0f) / 59.0f;
+		long long started = MonotonicClock.nanoseconds();
+		layout.configure(width, 180.0f, 4.0f);
+		layout.updateThrough(middle, 0.0f, 0);
+		layout.updateThrough(-1, layout.itemY(middle) + 2700.0f, 16384);
+		framed.add((double)(MonotonicClock.nanoseconds() - started) / 1000000.0);
+	}
+	layout.update();
+	var sweep = Samples();
+	for (int step = 0; step < 60; step++) {
+		float width = 800.0f + (float)step * (3840.0f - 800.0f) / 59.0f;
+		long long started = MonotonicClock.nanoseconds();
+		layout.configure(width, 180.0f, 4.0f);
+		layout.update();
+		sweep.add((double)(MonotonicClock.nanoseconds() - started) / 1000000.0);
+	}
+	var search = Samples();
+	for (int probe = 0; probe < 1000; probe++) {
+		long long started = MonotonicClock.nanoseconds();
+		int first = layout.firstVisible((float)probe * layout.contentHeight / 1000.0f);
+		int end = layout.endVisible((float)probe * layout.contentHeight / 1000.0f + 1080.0f);
+		search.add((double)(MonotonicClock.nanoseconds() - started) / 1000.0 + 0.0 * (double)(end - first));
+	}
+	print(f"THUMB|layout|{items}|{name}|full_ms={fixed(full, 3)}|reflow_ms={fixed(reflow, 3)}|reflowed_items={reflowed}|anchor_stable={stable}|append_1000_ms={fixed(append, 3)}|resize_p50_ms={fixed(sweep.percentile(0.5), 3)}|resize_max_ms={fixed(sweep.maximum(), 3)}|resize_frame_p50_ms={fixed(framed.percentile(0.5), 3)}|resize_frame_max_ms={fixed(framed.maximum(), 3)}|window_search_us_p50={fixed(search.percentile(0.5), 3)}");
+	return stable ? 0 : 1;
+}

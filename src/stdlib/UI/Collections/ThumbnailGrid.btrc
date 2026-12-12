@@ -1,0 +1,1511 @@
+//! A scrolling grid of photos that stays smooth at any collection size: a
+//! recycled, virtual grid drawn as instanced quads from fixed tile pools that
+//! background workers fill coarse to fine.
+//!
+//! **Instant.** The layout needs only the item count and an aspect ratio per
+//! item (`GridLayout`), so the first frame is interactive before any picture
+//! is decoded. A cell with nothing resident draws a placeholder.
+//!
+//! **Fixed memory.** Each stage has one `GPUTilePool` allocated at
+//! construction: five grid tiers (32 to 512 pixels by default) and a pool
+//! for the viewer's full-size pictures. A tier's slots are a ring: item `i`
+//! lives in slot `i mod capacity`, and the tier's window (the visible items
+//! plus a margin in the direction of motion, never wider than the ring)
+//! owns its slots outright. Memory does not grow with the collection.
+//! Residency lives only in the pools' slot headers; there is no per-item
+//! residency array.
+//!
+//! **Progressive.** Every frame the grid walks the window and asks the
+//! `TaskScheduler` for what is missing: the coarsest tier for every visible
+//! item first, then the tier that matches the cell size once motion is slow
+//! enough to see it. One decode fills the requested tier and every coarser
+//! tier the job names. A cell draws the finest resident stage and fades over
+//! a short crossfade when a finer one arrives. Work for items that scrolled
+//! away is dropped before it decodes, and a result whose slot was given to
+//! another item meanwhile is dropped by the slot's generation.
+//!
+//! **Cheap frames.** `update` and `draw` allocate nothing, take no locks
+//! and do no ARC on the steady path: scrolling changes the scroll offset, a
+//! binary search finds the visible items, and one instance per visible item
+//! goes into a mapped buffer for one instanced draw.
+//!
+//! A frame runs `update` (physics, windows, completed work, new work,
+//! instances), then `draw` inside the render pass, then `recordUploads`
+//! after it, outside the pass, in the same batch. Tiles uploaded in one
+//! frame are drawn from the next.
+//!
+//! @example A headless grid over 100,000 items
+//! ```btrc no-run
+//! import Library.GPU.GPUDevice;
+//! import Library.UI.Collections.ThumbnailGrid;
+//! import Library.UI.Collections.ThumbnailSource;
+//!
+//! class Swatches implements IThumbnailSource {
+//! 	public Swatches() {}
+//! 	public bool drawThumbnail(int item, ThumbnailTile tile) {
+//! 		tile.fill(tile.edge, tile.edge * 2 / 3, (item * 37) % 256, (item * 91) % 256, 160);
+//! 		return true;
+//! 	}
+//! }
+//!
+//! var device = GPUDevice.open();
+//! var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, Swatches());
+//! grid.setCount(100000);
+//! grid.resize(1280.0, 800.0, 2.0);
+//! grid.update();
+//! if (grid.visibleCount == 0) { return 1; }
+//! grid.close();
+//! ```
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Memory.SlotPool;
+import Library.GPU.GPUBuffer;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPURenderPass;
+import Library.GPU.GPURenderPipeline;
+import Library.GPU.GPUTexture;
+import Library.GPU.GPUTilePool;
+import Library.System.Concurrency.TaskScheduler;
+import Library.UI.Collections.GridLayout;
+import Library.UI.Collections.ThumbnailLoader;
+import Library.UI.Collections.ThumbnailSource;
+import Library.UI.Interaction.MotionDriver;
+import Library.UI.Native.App;
+import Library.UI.Scroll.ScrollBody;
+import Library.UI.Scroll.ScrollPhysics;
+
+/// The grid tiers plus the viewer's stage.
+const int THUMBNAIL_STAGES = 6;
+
+/// The viewer's stage: full-size pictures around the focused item.
+const int THUMBNAIL_FOCUS_STAGE = 5;
+
+/// One drawn thumbnail. Sizes are in pixels; `uv` and `fallbackUv` are
+/// texture coordinates of the corners in their stage's page.
+struct ThumbnailInstance {
+	Float4 rect;
+	Float4 uv;
+	Float4 fallbackUv;
+	/* The stage drawn, or -1 for the placeholder. */
+	int stage;
+	int layer;
+	/* The coarser stage it fades over, or -1. */
+	int fallbackStage;
+	int fallbackLayer;
+	/* 1 selected, 2 hovered, 4 keyboard focus. */
+	int flags;
+	/* How far the fade from the fallback has gone, 0 to 1. */
+	float fade;
+	float reserved0;
+	float reserved1;
+};
+
+/// What every thumbnail of a draw shares.
+struct ThumbnailGridParams {
+	Float4 placeholder;
+	Float4 accent;
+	Float2 viewport;
+	float outline;
+	float cornerRadius;
+};
+
+/// Values the grid's vertex shader hands its pixel shader.
+struct ThumbnailVaryings {
+	@position Float4 position;
+	Float2 uv;
+	Float2 fallbackUv;
+	Float2 local;
+	@flat int tile;
+};
+
+/// Corner `index` (0 to 5) of the two triangles covering a unit quad.
+Float2 thumbnailQuadCorner(int index) {
+	if (index == 1 || index == 4) { return Float2(1.0f, 0.0f); }
+	if (index == 2 || index == 3) { return Float2(0.0f, 1.0f); }
+	if (index == 5) { return Float2(1.0f, 1.0f); }
+	return Float2(0.0f, 0.0f);
+}
+
+/// Places one thumbnail quad.
+@gpu(vertex) ThumbnailVaryings thumbnailGridVertex(VertexContext context, ThumbnailGridParams params, ReadBuffer<ThumbnailInstance> instances) {
+	Float2 corner = thumbnailQuadCorner(context.vertexIndex);
+	ThumbnailInstance tile = instances[context.instanceIndex];
+	Float2 pixel = tile.rect.xy + corner * tile.rect.zw;
+	ThumbnailVaryings varyings;
+	varyings.position = Float4((pixel.x / params.viewport.x) * 2.0f - 1.0f, 1.0f - (pixel.y / params.viewport.y) * 2.0f, 0.0f, 1.0f);
+	varyings.uv = Float2(mix(tile.uv.x, tile.uv.z, corner.x), mix(tile.uv.y, tile.uv.w, corner.y));
+	varyings.fallbackUv = Float2(mix(tile.fallbackUv.x, tile.fallbackUv.z, corner.x), mix(tile.fallbackUv.y, tile.fallbackUv.w, corner.y));
+	varyings.local = corner;
+	varyings.tile = context.instanceIndex;
+	return varyings;
+}
+
+/// Samples the finest resident stage, fading over the coarser one, and
+/// draws the selection outline.
+@gpu(pixel) Float4 thumbnailGridPixel(ThumbnailVaryings varyings, ThumbnailGridParams params, ReadBuffer<ThumbnailInstance> instances, Texture2DArray stage0, Texture2DArray stage1, Texture2DArray stage2, Texture2DArray stage3, Texture2DArray stage4, Texture2DArray stage5) {
+	ThumbnailInstance tile = instances[varyings.tile];
+	Float4 under = params.placeholder;
+	int fallback = tile.fallbackStage;
+	if (fallback == 0) {
+		under = stage0.sampleLevel(varyings.fallbackUv, tile.fallbackLayer, 0.0f);
+	} else if (fallback == 1) {
+		under = stage1.sampleLevel(varyings.fallbackUv, tile.fallbackLayer, 0.0f);
+	} else if (fallback == 2) {
+		under = stage2.sampleLevel(varyings.fallbackUv, tile.fallbackLayer, 0.0f);
+	} else if (fallback == 3) {
+		under = stage3.sampleLevel(varyings.fallbackUv, tile.fallbackLayer, 0.0f);
+	} else if (fallback == 4) {
+		under = stage4.sampleLevel(varyings.fallbackUv, tile.fallbackLayer, 0.0f);
+	}
+	Float4 over = under;
+	int stage = tile.stage;
+	if (stage == 0) {
+		over = stage0.sampleLevel(varyings.uv, tile.layer, 0.0f);
+	} else if (stage == 1) {
+		over = stage1.sampleLevel(varyings.uv, tile.layer, 0.0f);
+	} else if (stage == 2) {
+		over = stage2.sampleLevel(varyings.uv, tile.layer, 0.0f);
+	} else if (stage == 3) {
+		over = stage3.sampleLevel(varyings.uv, tile.layer, 0.0f);
+	} else if (stage == 4) {
+		over = stage4.sampleLevel(varyings.uv, tile.layer, 0.0f);
+	} else if (stage == 5) {
+		over = stage5.sampleLevel(varyings.uv, tile.layer, 0.0f);
+	}
+	Float4 color = stage >= 0 ? mix(under, over, tile.fade) : under;
+	if ((tile.flags & 7) != 0) {
+		Float2 size = tile.rect.zw;
+		Float2 inset = min(varyings.local, Float2(1.0f, 1.0f) - varyings.local) * size;
+		float edge = min(inset.x, inset.y);
+		if ((tile.flags & 1) != 0 && edge < params.outline) { color = params.accent; }
+		if ((tile.flags & 4) != 0 && edge < params.outline * 0.5f) { color = Float4(1.0f, 1.0f, 1.0f, 1.0f); }
+		if ((tile.flags & 2) != 0) { color = Float4(color.xyz * 0.85f, color.w); }
+	}
+	return Float4(color.xyz, 1.0f);
+}
+
+/// Settings fixed when a `ThumbnailGrid` is made.
+class ThumbnailGridOptions {
+	/// How items are placed.
+	public GridArrangement arrangement = GRID_UNIFORM;
+	/// A uniform cell's width, a justified row's height or a masonry
+	/// column's width, in points.
+	public float target = 180.0f;
+	/// The space between items, in points.
+	public float gap = 4.0f;
+	/// The edge of each grid tier's tiles in pixels, coarsest first.
+	public Array<int> tierSizes;
+	/// How many tiles each grid tier holds: the widest window it covers.
+	public Array<int> tierCapacities;
+	/// The edge of the viewer's tiles in pixels.
+	public int focusSize = 2048;
+	/// How many viewer tiles: the focused item and its neighbours.
+	public int focusCapacity = 5;
+	/// Staging tiles per stage: how many results can wait for upload.
+	public int stagingPerStage = 32;
+	/// The scroll feel; the platform's by default.
+	public ScrollFeel feel = ScrollPhysics.platformFeel();
+	/// Whether scrolling may pass the ends and spring back. Off gives hard
+	/// stops on every platform.
+	public bool overscroll = true;
+	/// Scrolling faster than this, in points per second, asks only for the
+	/// coarsest tier.
+	public double coarseOnlySpeed = 6000.0;
+	/// Scrolling faster than this asks for nothing finer than a middle tier.
+	public double fineSpeed = 1500.0;
+	/// How far ahead of motion to fill, in viewports.
+	public double prefetchViewports = 1.5;
+	/// Items a justified or masonry layout places per frame past the view
+	/// when a resize or pinch lays everything out again; the rest follow in
+	/// later frames.
+	public int layoutItemsPerFrame = 16384;
+	/// The most tile bytes uploaded in one frame.
+	public long long uploadBytesPerFrame = 24LL * 1024LL * 1024LL;
+	/// How long a finer stage takes to fade in, in seconds; 0 switches at once.
+	public double crossfadeSeconds = 0.12;
+	/// Computation workers of the grid's own scheduler; 0 picks the core
+	/// count less two.
+	public int workers = 0;
+
+	/// The defaults: tiers of 32, 64, 128, 256 and 512 pixels holding 16384,
+	/// 4096, 2048, 640 and 192 tiles (608 MiB in all), and 5 viewer tiles of
+	/// 2048 pixels (80 MiB).
+	public ThumbnailGridOptions() {
+		self.tierSizes = Array(5);
+		self.tierCapacities = Array(5);
+		int size = 32;
+		for (int tier = 0; tier < 5; tier++) {
+			self.tierSizes[tier] = size;
+			size = size * 2;
+		}
+		self.tierCapacities[0] = 16384;
+		self.tierCapacities[1] = 4096;
+		self.tierCapacities[2] = 2048;
+		self.tierCapacities[3] = 640;
+		self.tierCapacities[4] = 192;
+	}
+}
+
+/// A virtual grid of photos drawn from fixed, progressively filled tile pools.
+class ThumbnailGrid {
+	private GPUDevice _device;
+	private GridLayout _layout;
+	private MotionDriver _driver;
+	private ScrollBody _scroll;
+	private TaskScheduler _scheduler;
+	private bool _ownsScheduler;
+	private int _client;
+	private ThumbnailLoader _loader;
+	private GPURenderPipeline<thumbnailGridVertex, thumbnailGridPixel> _pipeline;
+	/* One pool and its slot headers per stage, held in fields so the frame
+	 * path reaches them without reference counting. */
+	private GPUTilePool _pool0;
+	private GPUTilePool _pool1;
+	private GPUTilePool _pool2;
+	private GPUTilePool _pool3;
+	private GPUTilePool _pool4;
+	private GPUTilePool _pool5;
+	private SlotPool _slots0;
+	private SlotPool _slots1;
+	private SlotPool _slots2;
+	private SlotPool _slots3;
+	private SlotPool _slots4;
+	private SlotPool _slots5;
+	/* Per-stage facts. */
+	private Array<int> _stageSize;
+	private Array<int> _stageCapacity;
+	private Array<int> _stageSlotBase;
+	private Array<float> _pageWidth;
+	private Array<float> _pageHeight;
+	private Array<int> _tilesPerRow;
+	private Array<int> _tilesPerLayer;
+	/* Per-slot facts, at `_stageSlotBase[stage] + slot`: when the tile
+	 * became resident, for the crossfade. */
+	private Array<double> _residentSince;
+	/* Staging tiles: a free stack per stage at `stage * staging`. */
+	private int _stagingPerStage;
+	private Array<int> _freeStaging;
+	private Array<int> _freeStagingCount;
+	/* Staging tiles waiting for the frames that copied them to finish. */
+	private Array<int> _retireStage;
+	private Array<int> _retireStaging;
+	private Array<long long> _retireFrame;
+	private int _retireHead = 0;
+	private int _retireCount = 0;
+	/* Jobs: a free stack, and each job's item. */
+	private int _jobCapacity;
+	private Array<int> _freeJobs;
+	private int _freeJobCount;
+	private Array<int> _jobItem;
+	private Array<unsigned int> _jobGeneration;
+	/* Results to copy this frame, then to commit next frame. */
+	private Array<int> _uploadStage;
+	private Array<int> _uploadStaging;
+	private Array<int> _uploadSlot;
+	private Array<long long> _uploadItem;
+	private Array<unsigned int> _uploadGeneration;
+	private Array<int> _uploadExtent;
+	private int _uploadCount = 0;
+	private Array<int> _commitStage;
+	private Array<int> _commitSlot;
+	private Array<long long> _commitItem;
+	private Array<unsigned int> _commitGeneration;
+	private int _commitCount = 0;
+	/* Instances, and one mapped buffer per frame in flight. */
+	private Array<ThumbnailInstance> _instances;
+	private GPUBuffer<ThumbnailInstance> _buffer0;
+	private GPUBuffer<ThumbnailInstance> _buffer1;
+	private GPUBuffer<ThumbnailInstance> _buffer2;
+	private int _instanceCount = 0;
+	private int _bufferIndex = 0;
+	/* Selection, one bit per item. */
+	private Array<int> _selection;
+	private int _selectedCount = 0;
+	private int _hovered = -1;
+	private int _keyboardFocus = -1;
+	private int _anchor = -1;
+	/* The viewer. */
+	private int _viewerItem = -1;
+	private int _focusRadius;
+	/* Geometry and time. */
+	private double _width = 1.0;
+	private double _height = 1.0;
+	private double _scale = 1.0;
+	/* A pinch waiting for the next frame: steps that arrive between two
+	 * frames multiply, and the layout runs once. */
+	private double _zoomFactor = 1.0;
+	private int _layoutBudget = 16384;
+	private double _zoomX = -1.0;
+	private double _zoomY = -1.0;
+	private double _now = 0.0;
+	private long long _frame = 0LL;
+	private int _visibleFirst = 0;
+	private int _visibleEnd = 0;
+	private int _displayStage = 0;
+	private double _velocity = 0.0;
+	private int _direction = 0;
+	private int _keepFirst = 0;
+	private int _keepEnd = 0;
+	private Array<int> _stageFirst;
+	private Array<int> _stageEnd;
+	private Array<int> _visibleResident;
+	private long long _uploadBytes = 0LL;
+	private long long _uploadedTiles = 0LL;
+	private long long _droppedResults = 0LL;
+	private bool _closed = false;
+	private double _coarseOnlySpeed;
+	private double _fineSpeed;
+	private double _prefetch;
+	private long long _uploadBudget;
+	private double _crossfade;
+	private double _lastResident = -1000.0;
+	private GPUTexture2DArray _texture0;
+	private GPUTexture2DArray _texture1;
+	private GPUTexture2DArray _texture2;
+	private GPUTexture2DArray _texture3;
+	private GPUTexture2DArray _texture4;
+	private GPUTexture2DArray _texture5;
+
+	/// The color of a cell with nothing resident, RGBA 0 to 1.
+	public Float4 placeholder = Float4(0.16f, 0.16f, 0.18f, 1.0f);
+	/// The selection outline's color.
+	public Float4 accent = Float4(0.04f, 0.52f, 1.0f, 1.0f);
+	/// The selection outline's width in points.
+	public float outline = 3.0f;
+
+	/// A grid with no items.
+	///
+	/// @param device the device that draws it
+	/// @param format the color format of the targets it draws into
+	/// @param source draws items on worker threads
+	/// @param options sizes and behaviour; the defaults when null
+	/// @param scheduler a shared scheduler to run on; the grid starts its
+	/// own when null
+	public ThumbnailGrid(GPUDevice device, GPUTextureFormat format, IThumbnailSource source, ThumbnailGridOptions? options = null, TaskScheduler? scheduler = null) {
+		var settings = options ?? ThumbnailGridOptions();
+		self._device = device;
+		self._layout = GridLayout(settings.arrangement);
+		self._layout.configure(1.0f, settings.target, settings.gap);
+		self._driver = MotionDriver();
+		self._scroll = ScrollBody(self._driver, false, true, settings.feel);
+		self._scroll.vertical.overscroll = settings.overscroll;
+		self._coarseOnlySpeed = settings.coarseOnlySpeed;
+		self._fineSpeed = settings.fineSpeed;
+		self._prefetch = settings.prefetchViewports;
+		self._layoutBudget = settings.layoutItemsPerFrame > 0 ? settings.layoutItemsPerFrame : 1;
+		self._uploadBudget = settings.uploadBytesPerFrame;
+		self._crossfade = settings.crossfadeSeconds;
+		self._focusRadius = (settings.focusCapacity - 1) / 2;
+		self._stagingPerStage = settings.stagingPerStage < 4 ? 4 : settings.stagingPerStage;
+		self._stageSize = Array(THUMBNAIL_STAGES);
+		self._stageCapacity = Array(THUMBNAIL_STAGES);
+		for (int tier = 0; tier < 5; tier++) {
+			self._stageSize[tier] = settings.tierSizes[tier];
+			self._stageCapacity[tier] = settings.tierCapacities[tier];
+		}
+		self._stageSize[THUMBNAIL_FOCUS_STAGE] = settings.focusSize;
+		self._stageCapacity[THUMBNAIL_FOCUS_STAGE] = settings.focusCapacity < 1 ? 1 : settings.focusCapacity;
+		int staging = self._stagingPerStage;
+		self._pool0 = GPUTilePool(device, self._stageSize[0], self._stageCapacity[0], staging);
+		self._pool1 = GPUTilePool(device, self._stageSize[1], self._stageCapacity[1], staging);
+		self._pool2 = GPUTilePool(device, self._stageSize[2], self._stageCapacity[2], staging);
+		self._pool3 = GPUTilePool(device, self._stageSize[3], self._stageCapacity[3], staging);
+		self._pool4 = GPUTilePool(device, self._stageSize[4], self._stageCapacity[4], staging);
+		/* The viewer's tiles are large and few: staging for each plus one. */
+		int focusStaging = self._stageCapacity[5] + 1 < staging ? self._stageCapacity[5] + 1 : staging;
+		self._pool5 = GPUTilePool(device, self._stageSize[5], self._stageCapacity[5], focusStaging);
+		self._slots0 = self._pool0.slots;
+		self._slots1 = self._pool1.slots;
+		self._slots2 = self._pool2.slots;
+		self._slots3 = self._pool3.slots;
+		self._slots4 = self._pool4.slots;
+		self._slots5 = self._pool5.slots;
+		self._texture0 = self._pool0.texture();
+		self._texture1 = self._pool1.texture();
+		self._texture2 = self._pool2.texture();
+		self._texture3 = self._pool3.texture();
+		self._texture4 = self._pool4.texture();
+		self._texture5 = self._pool5.texture();
+		Vector<GPUTilePool> pools = [self._pool0, self._pool1, self._pool2, self._pool3, self._pool4, self._pool5];
+		self._stageSlotBase = Array(THUMBNAIL_STAGES + 1);
+		self._pageWidth = Array(THUMBNAIL_STAGES);
+		self._pageHeight = Array(THUMBNAIL_STAGES);
+		self._tilesPerRow = Array(THUMBNAIL_STAGES);
+		self._tilesPerLayer = Array(THUMBNAIL_STAGES);
+		int base = 0;
+		for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
+			var pool = pools[stage];
+			self._stageSlotBase[stage] = base;
+			base += pool.capacity;
+			self._pageWidth[stage] = (float)pool.pageWidth;
+			self._pageHeight[stage] = (float)pool.pageHeight;
+			self._tilesPerRow[stage] = pool.tilesPerRow;
+			self._tilesPerLayer[stage] = pool.tilesPerLayer;
+		}
+		self._stageSlotBase[THUMBNAIL_STAGES] = base;
+		self._residentSince = Array(base);
+		self._freeStaging = Array(THUMBNAIL_STAGES * staging);
+		self._freeStagingCount = Array(THUMBNAIL_STAGES);
+		for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
+			int tiles = stage == THUMBNAIL_FOCUS_STAGE ? focusStaging : staging;
+			for (int tile = 0; tile < tiles; tile++) { self._freeStaging[stage * staging + tile] = tiles - 1 - tile; }
+			self._freeStagingCount[stage] = tiles;
+		}
+		int retire = THUMBNAIL_STAGES * staging;
+		self._retireStage = Array(retire);
+		self._retireStaging = Array(retire);
+		self._retireFrame = Array(retire);
+		self._uploadStage = Array(retire);
+		self._uploadStaging = Array(retire);
+		self._uploadSlot = Array(retire);
+		self._uploadItem = Array(retire);
+		self._uploadGeneration = Array(retire);
+		self._uploadExtent = Array(retire);
+		self._commitStage = Array(retire);
+		self._commitSlot = Array(retire);
+		self._commitItem = Array(retire);
+		self._commitGeneration = Array(retire);
+		var ownScheduler = scheduler == null;
+		self._ownsScheduler = ownScheduler;
+		self._scheduler = scheduler ?? TaskScheduler(settings.workers, 0, 1024, 2);
+		self._jobCapacity = staging;
+		self._freeJobs = Array(staging);
+		for (int job = 0; job < staging; job++) { self._freeJobs[job] = staging - 1 - job; }
+		self._freeJobCount = staging;
+		self._jobItem = Array(staging);
+		self._jobGeneration = Array(staging * THUMBNAIL_STAGES);
+		self._loader = ThumbnailLoader(source, pools, staging, self._scheduler.workerCount);
+		self._client = self._scheduler.addClient(self._loader);
+		self._pipeline = GPURenderPipeline.create(device, thumbnailGridVertex, thumbnailGridPixel, GPURenderState().colorTarget(format, GPU_BLEND_NONE).cull(GPU_CULL_NONE));
+		int instanceCapacity = 16384;
+		self._instances = Array(instanceCapacity);
+		self._buffer0 = new GPUBuffer<ThumbnailInstance>(device, instanceCapacity, GPU_BUFFER_SHARED, GPU_BUFFER_USE_STORAGE);
+		self._buffer1 = new GPUBuffer<ThumbnailInstance>(device, instanceCapacity, GPU_BUFFER_SHARED, GPU_BUFFER_USE_STORAGE);
+		self._buffer2 = new GPUBuffer<ThumbnailInstance>(device, instanceCapacity, GPU_BUFFER_SHARED, GPU_BUFFER_USE_STORAGE);
+		self._selection = Array(1);
+		self._stageFirst = Array(THUMBNAIL_STAGES);
+		self._stageEnd = Array(THUMBNAIL_STAGES);
+		self._visibleResident = Array(THUMBNAIL_STAGES);
+	}
+
+	/* ---- per-stage dispatch: fields, never a collection lookup ---- */
+
+	@alloc(none)
+	private int ringSlot(int stage, int item) { return item % self._stageCapacity[stage]; }
+
+	@alloc(none)
+	private bool stageHolds(int stage, int item) {
+		int slot = item % self._stageCapacity[stage];
+		long long key = (long long)item;
+		switch (stage) {
+			case 0: return self._slots0.holds(slot, key, 0);
+			case 1: return self._slots1.holds(slot, key, 0);
+			case 2: return self._slots2.holds(slot, key, 0);
+			case 3: return self._slots3.holds(slot, key, 0);
+			case 4: return self._slots4.holds(slot, key, 0);
+			case 5: return self._slots5.holds(slot, key, 0);
+		}
+		return false;
+	}
+
+	@alloc(none)
+	private bool stageClaimed(int stage, int item) {
+		long long key = (long long)item;
+		switch (stage) {
+			case 0: return self._slots0.locate(key, 0) >= 0;
+			case 1: return self._slots1.locate(key, 0) >= 0;
+			case 2: return self._slots2.locate(key, 0) >= 0;
+			case 3: return self._slots3.locate(key, 0) >= 0;
+			case 4: return self._slots4.locate(key, 0) >= 0;
+			case 5: return self._slots5.locate(key, 0) >= 0;
+		}
+		return false;
+	}
+
+	@alloc(none)
+	private SlotLease stageLease(int stage, int item) {
+		long long key = (long long)item;
+		switch (stage) {
+			case 0: return self._slots0.lease(key, 0);
+			case 1: return self._slots1.lease(key, 0);
+			case 2: return self._slots2.lease(key, 0);
+			case 3: return self._slots3.lease(key, 0);
+			case 4: return self._slots4.lease(key, 0);
+		}
+		return self._slots5.lease(key, 0);
+	}
+
+	@alloc(none)
+	private SlotLease leaseOf(int slot, long long item, unsigned int generation) {
+		SlotLease lease;
+		lease.slot = slot;
+		lease.item = item;
+		lease.stage = 0;
+		lease.generation = generation;
+		return lease;
+	}
+
+	@alloc(none)
+	private bool stageCurrent(int stage, SlotLease lease) {
+		switch (stage) {
+			case 0: return self._slots0.isCurrent(lease);
+			case 1: return self._slots1.isCurrent(lease);
+			case 2: return self._slots2.isCurrent(lease);
+			case 3: return self._slots3.isCurrent(lease);
+			case 4: return self._slots4.isCurrent(lease);
+		}
+		return self._slots5.isCurrent(lease);
+	}
+
+	@alloc(none)
+	private bool stageCommit(int stage, SlotLease lease) {
+		switch (stage) {
+			case 0: return self._slots0.commit(lease);
+			case 1: return self._slots1.commit(lease);
+			case 2: return self._slots2.commit(lease);
+			case 3: return self._slots3.commit(lease);
+			case 4: return self._slots4.commit(lease);
+		}
+		return self._slots5.commit(lease);
+	}
+
+	@alloc(none)
+	private void stageCancel(int stage, SlotLease lease) {
+		switch (stage) {
+			case 0: self._slots0.cancel(lease); return;
+			case 1: self._slots1.cancel(lease); return;
+			case 2: self._slots2.cancel(lease); return;
+			case 3: self._slots3.cancel(lease); return;
+			case 4: self._slots4.cancel(lease); return;
+		}
+		self._slots5.cancel(lease);
+	}
+
+	@alloc(none)
+	private int stageExtent(int stage, int slot) {
+		switch (stage) {
+			case 0: return self._pool0.extentOf(slot);
+			case 1: return self._pool1.extentOf(slot);
+			case 2: return self._pool2.extentOf(slot);
+			case 3: return self._pool3.extentOf(slot);
+			case 4: return self._pool4.extentOf(slot);
+		}
+		return self._pool5.extentOf(slot);
+	}
+
+	@alloc(none)
+	private void stageClearExtent(int stage, int slot) {
+		switch (stage) {
+			case 0: self._pool0.clearExtent(slot); return;
+			case 1: self._pool1.clearExtent(slot); return;
+			case 2: self._pool2.clearExtent(slot); return;
+			case 3: self._pool3.clearExtent(slot); return;
+			case 4: self._pool4.clearExtent(slot); return;
+		}
+		self._pool5.clearExtent(slot);
+	}
+
+	private void stageUpload(int stage, GPUCommandBatch batch, int staging, SlotLease lease, int extent) {
+		switch (stage) {
+			case 0: self._pool0.upload(batch, staging, lease, extent); return;
+			case 1: self._pool1.upload(batch, staging, lease, extent); return;
+			case 2: self._pool2.upload(batch, staging, lease, extent); return;
+			case 3: self._pool3.upload(batch, staging, lease, extent); return;
+			case 4: self._pool4.upload(batch, staging, lease, extent); return;
+		}
+		self._pool5.upload(batch, staging, lease, extent);
+	}
+
+	/* ---- public state ---- */
+
+	/// Where items are placed. Set aspects on it, or call `setAspects`.
+	public GridLayout layout { get { return self._layout; } }
+
+	/// The scroll position and its physics.
+	public ScrollBody scroll { get { return self._scroll; } }
+
+	/// The clock and frame requests the scroll motion runs on. Tests and
+	/// benchmarks set its clock by hand.
+	public MotionDriver driver { get { return self._driver; } }
+
+	/// The scheduler the grid's work runs on.
+	public TaskScheduler scheduler { get { return self._scheduler; } }
+
+	/// The number of items.
+	public int length { get { return self._layout.length; } }
+
+	/// The first visible item.
+	public int visibleFirst { get { return self._visibleFirst; } }
+
+	/// One past the last visible item.
+	public int visibleEnd { get { return self._visibleEnd; } }
+
+	/// How many items `update` found on screen.
+	public int visibleCount { get { return self._instanceCount; } }
+
+	/// The tier that matches the cell size: the one the grid fills when still.
+	public int displayStage { get { return self._displayStage; } }
+
+	/// Bytes the tile pools hold on the GPU, fixed at construction.
+	public long long tileBytes {
+		get { return (long long)(self._pool0.byteCount + self._pool1.byteCount + self._pool2.byteCount + self._pool3.byteCount + self._pool4.byteCount + self._pool5.byteCount); }
+	}
+
+	/// Tiles copied to the GPU so far.
+	public long long uploadedTiles { get { return self._uploadedTiles; } }
+
+	/// Results dropped because their item scrolled away or their slot was
+	/// given to another item.
+	public long long droppedResults { get { return self._droppedResults; } }
+
+	/// How many visible items have `stage` or a finer stage resident.
+	///
+	/// @param stage the stage
+	/// @returns the count, as of the last `update`
+	@alloc(none)
+	public int visibleResident(int stage) { return self._visibleResident[stage]; }
+
+	/// The finest stage resident for an item: what its cell would draw.
+	///
+	/// @param item the item
+	/// @returns the stage, or -1 when only the placeholder would draw
+	@alloc(none)
+	public int residentStage(int item) {
+		for (int stage = THUMBNAIL_STAGES - 1; stage >= 0; stage--) {
+			if (self.stageHolds(stage, item)) { return stage; }
+		}
+		return -1;
+	}
+
+	/// The tile edge of a stage in pixels.
+	///
+	/// @param stage the stage
+	/// @returns the edge
+	@alloc(none)
+	public int stageSize(int stage) { return self._stageSize[stage]; }
+
+	/// The vertical scroll position in points.
+	public double offset { get { return self._scroll.offsetY; } }
+
+	/// Whether anything is still moving or loading, so another frame is
+	/// wanted.
+	public bool isBusy {
+		get { return self._scroll.isAnimating || self._scheduler.outstanding(self._client) > 0 || self._uploadCount > 0 || self._commitCount > 0 || self.isFading(); }
+	}
+
+	@alloc(none)
+	private bool isFading() { return self._crossfade > 0.0 && self._now - self._lastResident < self._crossfade; }
+
+	/* ---- content ---- */
+
+	/// Sets the item count. New items lay out with the default aspect until
+	/// theirs is set. Tiles of removed items are dropped as their slots are
+	/// reused.
+	///
+	/// @param count the item count
+	public void setCount(int count) {
+		self._layout.setCount(count);
+		self.resizeSelection(count);
+	}
+
+	/// Sets every item's aspect from encoded aspects (`GridLayout.encodeAspect`)
+	/// and the count from their length.
+	///
+	/// @param aspects one encoded aspect per item
+	public void setAspects(Array<unsigned short> aspects) {
+		self._layout.setAspects(aspects);
+		self.resizeSelection(aspects.length);
+	}
+
+	private void resizeSelection(int count) {
+		int words = (count + 31) / 32;
+		if (words < 1) { words = 1; }
+		if (words > self._selection.length) {
+			Array<int> grown = Array(words);
+			grown.copyFrom(0, self._selection, 0, self._selection.length);
+			self._selection = grown;
+		} else if (count < self._layout.length || words < self._selection.length) {
+			/* Items went away: their selection goes with them. */
+			self.clearSelection();
+		}
+	}
+
+	/// Drops every tile and work in flight, for a source whose pictures all
+	/// changed. The next frames refill coarse to fine.
+	public void invalidate() {
+		self._scheduler.cancel(self._client);
+		self._slots0.clear();
+		self._slots1.clear();
+		self._slots2.clear();
+		self._slots3.clear();
+		self._slots4.clear();
+		self._slots5.clear();
+		self._commitCount = 0;
+	}
+
+	/// Sets the viewport.
+	///
+	/// @param width the width in points
+	/// @param height the height in points
+	/// @param scale pixels per point
+	public void resize(double width, double height, double scale) {
+		self._width = width > 1.0 ? width : 1.0;
+		self._height = height > 1.0 ? height : 1.0;
+		self._scale = scale > 0.0 ? scale : 1.0;
+		self.relayoutKeepingAnchor(self._layout.target, -1.0, -1.0);
+	}
+
+	/// The anchor of a relayout: the item at a point, or the first visible
+	/// one, and where in it the point lies.
+	private void relayoutKeepingAnchor(float target, double anchorX, double anchorY) {
+		double offset = self._scroll.offsetY;
+		int anchor = -1;
+		double fractionY = 0.0;
+		double screenY = 0.0;
+		if (self._layout.placedCount > 0) {
+			if (anchorY >= 0.0) {
+				anchor = self._layout.itemAt((float)anchorX, (float)(anchorY + offset));
+				screenY = anchorY;
+			}
+			if (anchor < 0) {
+				anchor = self._layout.firstVisible((float)offset);
+				screenY = (double)self._layout.itemY(anchor < self._layout.placedCount ? anchor : 0) - offset;
+				if (anchor >= self._layout.placedCount) { anchor = -1; }
+			}
+			if (anchor >= 0) {
+				double top = (double)self._layout.itemY(anchor);
+				double height = (double)self._layout.itemHeight(anchor);
+				fractionY = height > 0.0 ? (screenY + offset - top) / height : 0.0;
+			}
+		}
+		self._layout.configure((float)self._width, target, self._layout.gap);
+		if (anchor < 0) {
+			self.continueLayout(-1);
+			return;
+		}
+		/* Place through the anchor, put it back under the point, then cover
+		 * the view from there. */
+		self._layout.updateThrough(anchor, 0.0f, 0);
+		double top = (double)self._layout.itemY(anchor) + fractionY * (double)self._layout.itemHeight(anchor);
+		self._scroll.setLengths(self._width, (double)self._layout.contentHeight, self._width, self._height);
+		self._scroll.vertical.jumpTo(top - screenY);
+		self.continueLayout(anchor);
+	}
+
+	/* Places the items down to the prefetch distance below the view and a
+	 * frame's budget more, then updates the scroll extent. */
+	private void continueLayout(int anchor) {
+		float bottom = (float)(self._scroll.offsetY + self._height * (1.0 + self._prefetch));
+		self._layout.updateThrough(anchor, bottom, self._layoutBudget);
+		self._scroll.setLengths(self._width, (double)self._layout.contentHeight, self._width, self._height);
+	}
+
+	/// Scales the cells by `factor` around a point, keeping the item under it
+	/// in place: one step of a pinch. Steps that arrive between two frames
+	/// combine, and the next `update` lays out once.
+	///
+	/// @param factor the scale step; above 1 enlarges
+	/// @param x the pinch point in view points
+	/// @param y the pinch point in view points
+	@alloc(none)
+	public void zoomBy(double factor, double x, double y) {
+		if (factor <= 0.0) { return; }
+		self._zoomFactor *= factor;
+		self._zoomX = x;
+		self._zoomY = y;
+	}
+
+	private void applyZoom() {
+		double factor = self._zoomFactor;
+		self._zoomFactor = 1.0;
+		float target = (float)((double)self._layout.target * factor);
+		float lowest = (float)self._stageSize[0] / (float)self._scale;
+		float highest = (float)(self._width < self._height ? self._width : self._height);
+		if (target < lowest) { target = lowest; }
+		if (target > highest) { target = highest; }
+		if (target == self._layout.target) { return; }
+		self.relayoutKeepingAnchor(target, self._zoomX, self._zoomY);
+	}
+
+	/// Follows a trackpad pinch.
+	///
+	/// @param event the platform's magnify event
+	/// @returns true
+	public bool magnify(AppMagnifyEvent event) {
+		self.zoomBy(1.0 + event.magnification, event.logicalX, event.logicalY);
+		return true;
+	}
+
+	/// Follows a wheel or trackpad scroll, with the platform's phases and
+	/// momentum.
+	///
+	/// @param event the event
+	/// @returns true when the grid can scroll
+	public bool scrollEvent(AppScrollEvent event) { return self._scroll.scroll(event); }
+
+	/// Scrolls so an item shows, by the nearest distance.
+	///
+	/// @param item the item
+	/// @param animated whether to glide there
+	public void scrollToItem(int item, bool animated) {
+		if (item < 0 || item >= self._layout.length) { return; }
+		double target = self._scroll.verticalTarget((double)self._layout.itemY(item), (double)self._layout.itemHeight(item), SCROLL_ALIGN_NEAREST);
+		self._scroll.scrollTo(0.0, target, animated);
+	}
+
+	/* ---- selection and hit testing ---- */
+
+	/// The item at a point in view points, or -1.
+	///
+	/// @param x the x in points from the view's left edge
+	/// @param y the y in points from the view's top edge
+	/// @returns the item
+	@alloc(none)
+	public int itemAt(double x, double y) { return self._layout.itemAt((float)x, (float)(y + self._scroll.offsetY)); }
+
+	/// Whether an item is selected.
+	///
+	/// @param item the item
+	/// @returns true when selected
+	@alloc(none)
+	public bool isSelected(int item) {
+		if (item < 0 || item >= self._layout.length) { return false; }
+		return (self._selection[item >> 5] & (1 << (item & 31))) != 0;
+	}
+
+	/// How many items are selected.
+	public int selectedCount { get { return self._selectedCount; } }
+
+	/// Selects or deselects one item.
+	///
+	/// @param item the item
+	/// @param selected whether it ends up selected
+	@alloc(none)
+	public void setSelected(int item, bool selected) {
+		if (item < 0 || item >= self._layout.length || self.isSelected(item) == selected) { return; }
+		self._selection[item >> 5] = self._selection[item >> 5] ^ (1 << (item & 31));
+		self._selectedCount += selected ? 1 : -1;
+	}
+
+	/// Deselects every item.
+	@alloc(none)
+	public void clearSelection() {
+		self._selection.fill(0);
+		self._selectedCount = 0;
+	}
+
+	/// Selects items `first` to `last`, both included, in either order.
+	///
+	/// @param first one end
+	/// @param last the other end
+	@alloc(none)
+	public void selectRange(int first, int last) {
+		int low = first < last ? first : last;
+		int high = first < last ? last : first;
+		for (int item = low; item <= high; item++) { self.setSelected(item, true); }
+	}
+
+	/// The items selected, in order. Allocates the result.
+	///
+	/// @returns the items
+	public Vector<int> selectedItems() {
+		Vector<int> items = [];
+		for (int item = 0; item < self._layout.length; item++) {
+			if (self.isSelected(item)) { items.push(item); }
+		}
+		return items;
+	}
+
+	/// The item under the pointer, drawn dimmed, or -1.
+	public int hovered {
+		get { return self._hovered; }
+		set { self._hovered = value; }
+	}
+
+	/// The item with keyboard focus, drawn with an inner ring, or -1.
+	public int keyboardFocus {
+		get { return self._keyboardFocus; }
+		set { self._keyboardFocus = value; }
+	}
+
+	/// Follows a click: plain selects one item, Command or Control toggles
+	/// it, Shift extends from the last plain click.
+	///
+	/// @param item the item clicked
+	/// @param toggle whether the toggle modifier is down
+	/// @param extend whether the extend modifier is down
+	public void click(int item, bool toggle, bool extend) {
+		if (item < 0) {
+			if (!toggle && !extend) { self.clearSelection(); }
+			return;
+		}
+		if (extend && self._anchor >= 0) {
+			if (!toggle) { self.clearSelection(); }
+			self.selectRange(self._anchor, item);
+		} else if (toggle) {
+			self.setSelected(item, !self.isSelected(item));
+			self._anchor = item;
+		} else {
+			self.clearSelection();
+			self.setSelected(item, true);
+			self._anchor = item;
+		}
+		self._keyboardFocus = item;
+	}
+
+	/* ---- the viewer ---- */
+
+	/// The item the viewer shows, or -1 when the grid shows.
+	public int viewerItem { get { return self._viewerItem; } }
+
+	/// Shows one item filling the view, refining to the viewer's stage, and
+	/// loads its neighbours for paging. -1 returns to the grid.
+	///
+	/// @param item the item
+	public void showViewer(int item) {
+		self._viewerItem = item >= 0 && item < self._layout.length ? item : -1;
+		if (self._viewerItem >= 0) { self._keyboardFocus = self._viewerItem; }
+	}
+
+	/// Moves the viewer by `delta` items.
+	///
+	/// @param delta items forward, or back when negative
+	public void pageViewer(int delta) {
+		if (self._viewerItem < 0) { return; }
+		int item = self._viewerItem + delta;
+		if (item < 0) { item = 0; }
+		if (item >= self._layout.length) { item = self._layout.length - 1; }
+		self.showViewer(item);
+	}
+
+	/* ---- the frame ---- */
+
+	/// Advances one frame: scroll motion to the driver's clock, windows,
+	/// finished work, new work and the instances `draw` reads. Allocates
+	/// nothing on the steady path.
+	///
+	/// @returns true while another frame is wanted
+	public bool update() {
+		double now = self._driver.beginFrame();
+		self._now = now;
+		self._frame++;
+		self._scroll.update();
+		if (self._zoomFactor != 1.0) { self.applyZoom(); }
+		if (self._layout.needsUpdate) { self.continueLayout(-1); }
+		self.commitUploaded();
+		self.retireStaging();
+		self.measureMotion();
+		self.placeWindows();
+		self.collectFinished();
+		self.schedule();
+		self._scheduler.pump();
+		self.buildInstances();
+		return self.isBusy || self._driver.isRunning;
+	}
+
+	@alloc(none)
+	private void measureMotion() {
+		double velocity = self._scroll.vertical.velocity;
+		self._velocity = velocity;
+		self._direction = velocity > 1.0 ? 1 : (velocity < -1.0 ? -1 : 0);
+		double offset = self._scroll.offsetY;
+		self._visibleFirst = self._layout.firstVisible((float)offset);
+		self._visibleEnd = self._layout.endVisible((float)(offset + self._height));
+		if (self._visibleEnd < self._visibleFirst) { self._visibleEnd = self._visibleFirst; }
+		if (self._viewerItem >= 0) {
+			self._visibleFirst = self._viewerItem;
+			self._visibleEnd = self._viewerItem + 1;
+		}
+		/* The tier whose tiles are at least as large as a cell's long side. */
+		double cell = (double)self._layout.target * self._scale;
+		if (self._layout.arrangement == GRID_JUSTIFIED) { cell = cell * 1.5; }
+		int stage = 0;
+		while (stage < 4 && (double)self._stageSize[stage] < cell) { stage++; }
+		self._displayStage = stage;
+	}
+
+	/* Each tier's window: the visible items, extended ahead of motion and a
+	 * little behind, clipped to the tier's ring. The coarsest tier's window
+	 * is the widest; work outside it is dropped on the worker. */
+	@alloc(none)
+	private void placeWindows() {
+		int count = self._layout.length;
+		int visible = self._visibleEnd - self._visibleFirst;
+		double offset = self._scroll.offsetY;
+		double forwardSpan = self._height * self._prefetch;
+		double belowSpan = self._direction < 0 ? forwardSpan * 0.5 : forwardSpan;
+		double aboveSpan = self._direction < 0 ? forwardSpan : forwardSpan * 0.5;
+		int below = self._layout.endVisible((float)(offset + self._height + belowSpan)) - self._visibleEnd;
+		int above = self._visibleFirst - self._layout.firstVisible((float)(offset - aboveSpan));
+		if (self._viewerItem >= 0) {
+			below = self._focusRadius;
+			above = self._focusRadius;
+		}
+		if (below < 0) { below = 0; }
+		if (above < 0) { above = 0; }
+		for (int stage = 0; stage < 5; stage++) {
+			int capacity = self._stageCapacity[stage];
+			int first = self._visibleFirst - above;
+			int end = self._visibleEnd + below;
+			if (end - first > capacity) {
+				/* Keep the visible items, then as much margin as fits, ahead of
+				 * motion first. */
+				int room = capacity - visible;
+				if (room <= 0) {
+					first = self._direction < 0 ? self._visibleFirst : self._visibleEnd - capacity;
+					end = first + capacity;
+				} else if (self._direction < 0) {
+					int take = above < room ? above : room;
+					int rest = room - take;
+					first = self._visibleFirst - take;
+					end = self._visibleEnd + (rest < below ? rest : below);
+				} else {
+					int take = below < room ? below : room;
+					int rest = room - take;
+					end = self._visibleEnd + take;
+					first = self._visibleFirst - (rest < above ? rest : above);
+				}
+			}
+			if (first < 0) { first = 0; }
+			if (end > count) { end = count; }
+			self._stageFirst[stage] = first;
+			self._stageEnd[stage] = end;
+		}
+		self._keepFirst = self._stageFirst[0];
+		self._keepEnd = self._stageEnd[0];
+		self._loader.keepFirst.store(self._keepFirst, MemoryOrder.RELEASE);
+		self._loader.keepEnd.store(self._keepEnd, MemoryOrder.RELEASE);
+	}
+
+	/* Leases claimed when work was submitted become resident once the batch
+	 * that copied their tiles is ordered before this frame's draws. */
+	@alloc(none)
+	private void commitUploaded() {
+		for (int index = 0; index < self._commitCount; index++) {
+			int stage = self._commitStage[index];
+			int slot = self._commitSlot[index];
+			if (self.stageCommit(stage, self.leaseOf(slot, self._commitItem[index], self._commitGeneration[index]))) {
+				self._residentSince[self._stageSlotBase[stage] + slot] = self._now;
+				self._lastResident = self._now;
+			}
+		}
+		self._commitCount = 0;
+	}
+
+	/* Staging tiles return to their stack once the frames that copied them
+	 * are past every frame in flight. */
+	@alloc(none)
+	private void retireStaging() {
+		while (self._retireCount > 0) {
+			int index = self._retireHead;
+			if (self._frame - self._retireFrame[index] <= 4LL) { break; }
+			int stage = self._retireStage[index];
+			self.pushStaging(stage, self._retireStaging[index]);
+			self._retireHead = (index + 1) % self._retireStage.length;
+			self._retireCount--;
+		}
+	}
+
+	@alloc(none)
+	private void pushStaging(int stage, int staging) {
+		int count = self._freeStagingCount[stage];
+		self._freeStaging[stage * self._stagingPerStage + count] = staging;
+		self._freeStagingCount[stage] = count + 1;
+	}
+
+	@alloc(none)
+	private int popStaging(int stage) {
+		int count = self._freeStagingCount[stage] - 1;
+		self._freeStagingCount[stage] = count;
+		return self._freeStaging[stage * self._stagingPerStage + count];
+	}
+
+	@alloc(none)
+	private void retireLater(int stage, int staging) {
+		int capacity = self._retireStage.length;
+		int index = (self._retireHead + self._retireCount) % capacity;
+		self._retireStage[index] = stage;
+		self._retireStaging[index] = staging;
+		self._retireFrame[index] = self._frame;
+		self._retireCount++;
+	}
+
+	/* Finished jobs: each stage's result is queued for upload when its
+	 * lease is still current, and dropped otherwise. */
+	@alloc(none)
+	private void collectFinished() {
+		while (true) {
+			TaskCompletion finished = self._scheduler.poll(self._client);
+			if (finished.task < 0) { break; }
+			int job = finished.argument;
+			int item = (int)finished.subject;
+			int mask = self._loader.jobMask[job];
+			bool drawn = finished.ran && finished.result == (int)THUMBNAIL_JOB_DRAWN;
+			for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
+				if ((mask & (1 << stage)) == 0) { continue; }
+				int staging = self._loader.jobStaging[job * THUMBNAIL_STAGES + stage];
+				SlotLease lease = self.leaseOf(self.ringSlot(stage, item), (long long)item, self._jobGeneration[job * THUMBNAIL_STAGES + stage]);
+				if (finished.ran && finished.result == (int)THUMBNAIL_JOB_EMPTY && self.stageCurrent(stage, lease)) {
+					/* No picture: resident with nothing in it, so the walk
+					 * stops asking and the cell keeps its placeholder. */
+					self.stageClearExtent(stage, lease.slot);
+					self.stageCommit(stage, lease);
+					self.pushStaging(stage, staging);
+				} else if (drawn && self.stageCurrent(stage, lease)) {
+					int index = self._uploadCount;
+					self._uploadStage[index] = stage;
+					self._uploadStaging[index] = staging;
+					self._uploadSlot[index] = lease.slot;
+					self._uploadItem[index] = lease.item;
+					self._uploadGeneration[index] = lease.generation;
+					self._uploadExtent[index] = self._loader.jobExtent[job * THUMBNAIL_STAGES + stage];
+					self._uploadCount = index + 1;
+				} else {
+					/* A dropped job frees its slot for the next walk; a
+					 * staging tile nobody copied returns at once. */
+					if (!drawn) { self.stageCancel(stage, lease); }
+					self._droppedResults++;
+					self.pushStaging(stage, staging);
+				}
+			}
+			self._freeJobs[self._freeJobCount] = job;
+			self._freeJobCount++;
+		}
+	}
+
+	/* Submits one job for `item` covering the stages in `mask`, leasing their
+	 * ring slots now. Returns false when staging or jobs ran out. */
+	@alloc(none)
+	private bool submitJob(int item, int mask, TaskPriority priority, double score) {
+		if (self._freeJobCount == 0) { return false; }
+		for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
+			if ((mask & (1 << stage)) != 0 && self._freeStagingCount[stage] == 0) { return false; }
+		}
+		self._freeJobCount--;
+		int job = self._freeJobs[self._freeJobCount];
+		self._loader.jobMask[job] = mask;
+		for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
+			if ((mask & (1 << stage)) == 0) { continue; }
+			SlotLease lease = self.stageLease(stage, item);
+			self._jobGeneration[job * THUMBNAIL_STAGES + stage] = lease.generation;
+			self._loader.jobStaging[job * THUMBNAIL_STAGES + stage] = self.popStaging(stage);
+			self._loader.jobExtent[job * THUMBNAIL_STAGES + stage] = 0;
+		}
+		self._jobItem[job] = item;
+		if (self._scheduler.submit(self._client, priority, score, (long long)item, job) < 0) {
+			for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
+				if ((mask & (1 << stage)) == 0) { continue; }
+				self.stageCancel(stage, self.leaseOf(self.ringSlot(stage, item), (long long)item, self._jobGeneration[job * THUMBNAIL_STAGES + stage]));
+				self.pushStaging(stage, self._loader.jobStaging[job * THUMBNAIL_STAGES + stage]);
+			}
+			self._freeJobs[self._freeJobCount] = job;
+			self._freeJobCount++;
+			return false;
+		}
+		return true;
+	}
+
+	/* The stages a fine job for `item` fills: the target stage, plus every
+	 * coarser grid tier above the coarsest that the item lacks, derived from
+	 * the same pixels. */
+	@alloc(none)
+	private int fineMask(int item, int target) {
+		int mask = 1 << target;
+		for (int stage = 1; stage < target && stage < 5; stage++) {
+			if (item >= self._stageFirst[stage] && item < self._stageEnd[stage] && !self.stageClaimed(stage, item)) { mask = mask | (1 << stage); }
+		}
+		return mask;
+	}
+
+	/* Walks a range nearest-first (from `first` up, or from `end` down when
+	 * `descending`) and submits jobs for items whose `stage` is neither
+	 * resident nor loading. Returns false once nothing more can be submitted
+	 * this frame. */
+	@alloc(none)
+	private bool walk(int stage, int first, int end, bool descending, bool fine, TaskPriority priority, double baseScore) {
+		int count = end - first;
+		for (int step = 0; step < count; step++) {
+			int item = descending ? end - 1 - step : first + step;
+			if (self.stageClaimed(stage, item)) { continue; }
+			int mask = fine ? self.fineMask(item, stage) : (1 << stage);
+			if (!self.submitJob(item, mask, priority, baseScore + (double)step)) { return false; }
+		}
+		return true;
+	}
+
+	/* Coarse first across what is visible, from the leading edge of motion;
+	 * then the tier matching the cell size when motion is slow enough to see
+	 * it; then the margins, ahead of motion before behind. */
+	@alloc(none)
+	private void schedule() {
+		if (self._viewerItem >= 0) {
+			self.scheduleViewer();
+			return;
+		}
+		double speed = Math.absDouble(self._velocity);
+		bool up = self._direction < 0;
+		int first = self._visibleFirst;
+		int end = self._visibleEnd;
+		if (!self.walk(0, first, end, self._direction > 0, false, TASK_VISIBLE, 0.0)) { return; }
+		int aheadFirst0 = up ? self._stageFirst[0] : end;
+		int aheadEnd0 = up ? first : self._stageEnd[0];
+		if (speed >= self._coarseOnlySpeed) {
+			self.walk(0, aheadFirst0, aheadEnd0, up, false, TASK_NEAR, 0.0);
+			return;
+		}
+		int target = self._displayStage;
+		if (speed >= self._fineSpeed && target > 2) { target = 2; }
+		if (target > 0) {
+			int clipFirst = first > self._stageFirst[target] ? first : self._stageFirst[target];
+			int clipEnd = end < self._stageEnd[target] ? end : self._stageEnd[target];
+			if (!self.walk(target, clipFirst, clipEnd, self._direction > 0, true, TASK_VISIBLE, 1000000.0)) { return; }
+		}
+		if (!self.walk(0, aheadFirst0, aheadEnd0, up, false, TASK_NEAR, 0.0)) { return; }
+		if (target > 0) {
+			int aheadFirst = up ? self._stageFirst[target] : end;
+			int aheadEnd = up ? first : self._stageEnd[target];
+			if (!self.walk(target, aheadFirst, aheadEnd, up, true, TASK_PREFETCH, 0.0)) { return; }
+		}
+		int behindFirst0 = up ? end : self._stageFirst[0];
+		int behindEnd0 = up ? self._stageEnd[0] : first;
+		self.walk(0, behindFirst0, behindEnd0, !up, false, TASK_PREFETCH, 1000000.0);
+	}
+
+	@alloc(none)
+	private void scheduleViewer() {
+		int item = self._viewerItem;
+		/* The coarsest tier first so the viewer never shows a placeholder,
+		 * then the viewer's stage for the item and its neighbours. */
+		if (!self.stageClaimed(0, item) && !self.submitJob(item, 1, TASK_INTERACTIVE, 0.0)) { return; }
+		for (int distance = 0; distance <= self._focusRadius; distance++) {
+			for (int side = 0; side < 2; side++) {
+				int neighbour = side == 0 ? item + distance : item - distance;
+				if (distance == 0 && side == 1) { continue; }
+				if (neighbour < 0 || neighbour >= self._layout.length) { continue; }
+				if (self.stageClaimed(THUMBNAIL_FOCUS_STAGE, neighbour)) { continue; }
+				TaskPriority priority = distance == 0 ? TASK_INTERACTIVE : TASK_NEAR;
+				if (!self.submitJob(neighbour, 1 << THUMBNAIL_FOCUS_STAGE, priority, (double)distance)) { return; }
+			}
+		}
+	}
+
+	/* The texture coordinates of a tile's content, cropped to cover a cell of
+	 * `cellAspect`, inset half a texel so filtering stays inside the tile. */
+	@alloc(none)
+	private Float4 coverUv(int stage, int slot, float cellAspect, bool contain) {
+		int extent = self.stageExtent(stage, slot);
+		float width = (float)GPUTilePool.extentWidth(extent);
+		float height = (float)GPUTilePool.extentHeight(extent);
+		int perLayer = self._tilesPerLayer[stage];
+		int inLayer = slot % perLayer;
+		int perRow = self._tilesPerRow[stage];
+		float size = (float)self._stageSize[stage];
+		float originX = (float)(inLayer % perRow) * size;
+		float originY = (float)(inLayer / perRow) * size;
+		float u0 = 0.0f;
+		float v0 = 0.0f;
+		float u1 = width;
+		float v1 = height;
+		if (!contain && height > 0.0f && cellAspect > 0.0f) {
+			float aspect = width / height;
+			if (aspect > cellAspect * 1.001f) {
+				float shown = height * cellAspect;
+				u0 = (width - shown) * 0.5f;
+				u1 = u0 + shown;
+			} else if (aspect < cellAspect * 0.999f) {
+				float shown = width / cellAspect;
+				v0 = (height - shown) * 0.5f;
+				v1 = v0 + shown;
+			}
+		}
+		float pageWidth = self._pageWidth[stage];
+		float pageHeight = self._pageHeight[stage];
+		return Float4((originX + u0 + 0.5f) / pageWidth, (originY + v0 + 0.5f) / pageHeight, (originX + u1 - 0.5f) / pageWidth, (originY + v1 - 0.5f) / pageHeight);
+	}
+
+	@alloc(none)
+	private int layerOf(int stage, int slot) { return slot / self._tilesPerLayer[stage]; }
+
+	/* One instance: the finest resident stage at or below `ceiling`, fading
+	 * over the next resident coarser stage while the crossfade runs. */
+	@alloc(none)
+	private void placeInstance(int index, int item, float x, float y, float width, float height, int ceiling, bool contain) {
+		ThumbnailInstance instance;
+		instance.rect = Float4(x, y, width, height);
+		instance.stage = -1;
+		instance.layer = 0;
+		instance.fallbackStage = -1;
+		instance.fallbackLayer = 0;
+		instance.fade = 1.0f;
+		instance.uv = Float4(0.0f, 0.0f, 0.0f, 0.0f);
+		instance.fallbackUv = Float4(0.0f, 0.0f, 0.0f, 0.0f);
+		instance.reserved0 = 0.0f;
+		instance.reserved1 = 0.0f;
+		float cellAspect = height > 0.0f ? width / height : 1.0f;
+		int stage = ceiling;
+		while (stage >= 0 && !self.stageHolds(stage, item)) { stage--; }
+		if (stage >= 0 && self.stageExtent(stage, self.ringSlot(stage, item)) == 0) { stage = -1; }
+		if (stage >= 0) {
+			int slot = self.ringSlot(stage, item);
+			instance.stage = stage;
+			instance.layer = self.layerOf(stage, slot);
+			instance.uv = self.coverUv(stage, slot, cellAspect, contain);
+			for (int counted = 0; counted <= stage; counted++) { self._visibleResident[counted]++; }
+			double age = self._now - self._residentSince[self._stageSlotBase[stage] + slot];
+			if (self._crossfade > 0.0 && age < self._crossfade) {
+				instance.fade = (float)(age / self._crossfade);
+				int under = stage - 1;
+				while (under >= 0 && !self.stageHolds(under, item)) { under--; }
+				if (under >= 0) {
+					int underSlot = self.ringSlot(under, item);
+					instance.fallbackStage = under;
+					instance.fallbackLayer = self.layerOf(under, underSlot);
+					instance.fallbackUv = self.coverUv(under, underSlot, cellAspect, contain);
+				}
+			}
+		}
+		int flags = 0;
+		if (self.isSelected(item)) { flags = flags | 1; }
+		if (item == self._hovered) { flags = flags | 2; }
+		if (item == self._keyboardFocus) { flags = flags | 4; }
+		instance.flags = flags;
+		self._instances[index] = instance;
+	}
+
+	@alloc(none)
+	private void buildInstances() {
+		self._visibleResident.fill(0);
+		float scale = (float)self._scale;
+		if (self._viewerItem >= 0) {
+			int item = self._viewerItem;
+			float aspect = self._layout.aspect(item);
+			float viewWidth = (float)self._width;
+			float viewHeight = (float)self._height;
+			float width = viewWidth;
+			float height = width / aspect;
+			if (height > viewHeight) {
+				height = viewHeight;
+				width = height * aspect;
+			}
+			self.placeInstance(0, item, (viewWidth - width) * 0.5f * scale, (viewHeight - height) * 0.5f * scale, width * scale, height * scale, THUMBNAIL_FOCUS_STAGE, true);
+			self._instanceCount = 1;
+			return;
+		}
+		float offset = (float)self._scroll.offsetY;
+		int count = self._visibleEnd - self._visibleFirst;
+		if (count > self._instances.length) { count = self._instances.length; }
+		int ceiling = self._displayStage + 1 < 5 ? self._displayStage + 1 : 4;
+		int index = 0;
+		for (int item = self._visibleFirst; item < self._visibleFirst + count; item++) {
+			float x = self._layout.itemX(item);
+			float y = self._layout.itemY(item) - offset;
+			float width = self._layout.itemWidth(item);
+			float height = self._layout.itemHeight(item);
+			if (y + height <= 0.0f || y >= (float)self._height) { continue; }
+			self.placeInstance(index, item, x * scale, y * scale, width * scale, height * scale, ceiling, false);
+			index++;
+		}
+		self._instanceCount = index;
+	}
+
+	/// Draws the frame `update` prepared: one instanced draw.
+	///
+	/// @param pass the render pass of the target
+	public void draw(GPURenderPass pass) {
+		int count = self._instanceCount;
+		if (count == 0) { return; }
+		ThumbnailGridParams params;
+		params.placeholder = self.placeholder;
+		params.accent = self.accent;
+		params.viewport = Float2((float)(self._width * self._scale), (float)(self._height * self._scale));
+		params.outline = self.outline * (float)self._scale;
+		params.cornerRadius = 0.0f;
+		int which = self._bufferIndex;
+		self._bufferIndex = (which + 1) % 3;
+		if (which == 0) {
+			self._buffer0.write(self._instances, 0, 0, count);
+			pass.draw(self._pipeline, 6, count, params, self._buffer0, self._texture0, self._texture1, self._texture2, self._texture3, self._texture4, self._texture5);
+		} else if (which == 1) {
+			self._buffer1.write(self._instances, 0, 0, count);
+			pass.draw(self._pipeline, 6, count, params, self._buffer1, self._texture0, self._texture1, self._texture2, self._texture3, self._texture4, self._texture5);
+		} else {
+			self._buffer2.write(self._instances, 0, 0, count);
+			pass.draw(self._pipeline, 6, count, params, self._buffer2, self._texture0, self._texture1, self._texture2, self._texture3, self._texture4, self._texture5);
+		}
+	}
+
+	/// Records this frame's tile copies, outside any render pass, after
+	/// `draw` in the same batch. They become drawable next frame.
+	///
+	/// @param batch the frame's batch
+	/// @returns how many tiles were copied
+	public int recordUploads(GPUCommandBatch batch) {
+		long long budget = self._uploadBudget;
+		long long spent = 0LL;
+		int copied = 0;
+		int kept = 0;
+		for (int index = 0; index < self._uploadCount; index++) {
+			int stage = self._uploadStage[index];
+			int staging = self._uploadStaging[index];
+			int extent = self._uploadExtent[index];
+			long long bytes = (long long)GPUTilePool.extentWidth(extent) * (long long)GPUTilePool.extentHeight(extent) * 4LL;
+			SlotLease lease = self.leaseOf(self._uploadSlot[index], self._uploadItem[index], self._uploadGeneration[index]);
+			if (!self.stageCurrent(stage, lease)) {
+				self.pushStaging(stage, staging);
+				self._droppedResults++;
+				continue;
+			}
+			if (copied > 0 && spent + bytes > budget) {
+				/* Over the frame's budget: wait for the next frame. */
+				self._uploadStage[kept] = stage;
+				self._uploadStaging[kept] = staging;
+				self._uploadSlot[kept] = lease.slot;
+				self._uploadItem[kept] = lease.item;
+				self._uploadGeneration[kept] = lease.generation;
+				self._uploadExtent[kept] = extent;
+				kept++;
+				continue;
+			}
+			self.stageUpload(stage, batch, staging, lease, extent);
+			spent += bytes;
+			copied++;
+			self.retireLater(stage, staging);
+			int commit = self._commitCount;
+			self._commitStage[commit] = stage;
+			self._commitSlot[commit] = lease.slot;
+			self._commitItem[commit] = lease.item;
+			self._commitGeneration[commit] = lease.generation;
+			self._commitCount = commit + 1;
+		}
+		self._uploadCount = kept;
+		self._uploadBytes += spent;
+		self._uploadedTiles += (long long)copied;
+		return copied;
+	}
+
+	/// Stops the workers and releases the pools, buffers and pipeline.
+	/// Idempotent.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		if (self._ownsScheduler) {
+			self._scheduler.close();
+		} else {
+			self._scheduler.cancel(self._client);
+		}
+		self._loader.close();
+		self._pool0.close();
+		self._pool1.close();
+		self._pool2.close();
+		self._pool3.close();
+		self._pool4.close();
+		self._pool5.close();
+		self._buffer0.close();
+		self._buffer1.close();
+		self._buffer2.close();
+		self._pipeline.close();
+	}
+}

@@ -1,0 +1,104 @@
+//! The worker side of a `ThumbnailGrid`: one task draws one item into the
+//! staging tiles of the stages its job asks for.
+//!
+//! A job names an item and a mask of stages. The worker asks the source for
+//! the finest stage in the mask and derives every coarser stage in the mask
+//! from those pixels, so one decode fills several tiers. Before drawing it
+//! checks the item against the window the grid still wants; an item that
+//! scrolled away is dropped without decoding. The job tables are fixed
+//! arrays the grid fills before it submits and reads after completion.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.GPU.GPUTilePool;
+import Library.System.Concurrency.TaskScheduler;
+import Library.UI.Collections.ThumbnailSource;
+
+/// What a loader task returns.
+enum ThumbnailJobResult {
+	/// The item left the wanted window before it was drawn.
+	THUMBNAIL_JOB_DROPPED = 0,
+	/// Every stage in the mask was written.
+	THUMBNAIL_JOB_DRAWN = 1,
+	/// The source had no picture for the item.
+	THUMBNAIL_JOB_EMPTY = 2
+};
+
+/// Draws thumbnail jobs on worker threads. Internal to `ThumbnailGrid`.
+class ThumbnailLoader implements ITaskHandler {
+	private IThumbnailSource _source;
+	private Vector<GPUTilePool> _pools = [];
+	private Vector<ThumbnailTile> _tiles = [];
+	private int _stages;
+	private int _focusStage;
+
+	/// The stage mask of each job.
+	public Array<int> jobMask;
+	/// The staging tile of each job and stage: `job * stages + stage`.
+	public Array<int> jobStaging;
+	/// The packed extent written for each job and stage.
+	public Array<int> jobExtent;
+	/// The first item the grid still wants.
+	public Atomic<int> keepFirst;
+	/// One past the last item the grid still wants.
+	public Atomic<int> keepEnd;
+
+	/// A loader over `pools`, one per stage, coarsest first, the viewer's
+	/// stage last.
+	///
+	/// @param source draws the items
+	/// @param pools the stage pools
+	/// @param jobs how many jobs can be outstanding
+	/// @param workers how many worker threads may call it
+	public ThumbnailLoader(IThumbnailSource source, Vector<GPUTilePool> pools, int jobs, int workers) {
+		self._source = source;
+		for pool in pools { self._pools.push(pool); }
+		self._stages = pools.length;
+		self._focusStage = pools.length - 1;
+		for (int worker = 0; worker < workers; worker++) { self._tiles.push(ThumbnailTile()); }
+		self.jobMask = Array(jobs);
+		self.jobStaging = Array(jobs * self._stages);
+		self.jobExtent = Array(jobs * self._stages);
+		self.keepFirst.init(0);
+		self.keepEnd.init(0);
+	}
+
+	/// Draws one job. Worker thread.
+	///
+	/// @param subject the item
+	/// @param argument the job
+	/// @param worker the worker
+	/// @returns a `ThumbnailJobResult`
+	public int runTask(long long subject, int argument, int worker) {
+		int item = (int)subject;
+		int job = argument;
+		int mask = self.jobMask[job];
+		bool forFocus = (mask & (1 << self._focusStage)) != 0;
+		if (!forFocus && (item < self.keepFirst.load(MemoryOrder.ACQUIRE) || item >= self.keepEnd.load(MemoryOrder.ACQUIRE))) { return (int)THUMBNAIL_JOB_DROPPED; }
+		int finest = self._stages - 1;
+		while (finest >= 0 && (mask & (1 << finest)) == 0) { finest--; }
+		if (finest < 0) { return (int)THUMBNAIL_JOB_DROPPED; }
+		var tile = self._tiles[worker];
+		var finePool = self._pools[finest];
+		int fineStaging = self.jobStaging[job * self._stages + finest];
+		tile.bind(finePool, fineStaging, finest);
+		tile.worker = worker;
+		if (!self._source.drawThumbnail(item, tile) || tile.extent == 0) { return (int)THUMBNAIL_JOB_EMPTY; }
+		int fineExtent = tile.extent;
+		self.jobExtent[job * self._stages + finest] = fineExtent;
+		for (int stage = finest - 1; stage >= 0; stage--) {
+			if ((mask & (1 << stage)) == 0) { continue; }
+			var pool = self._pools[stage];
+			int staging = self.jobStaging[job * self._stages + stage];
+			self.jobExtent[job * self._stages + stage] = pool.writeScaled(staging, finePool, fineStaging, fineExtent);
+		}
+		return (int)THUMBNAIL_JOB_DRAWN;
+	}
+
+	/// Drops the pools and the source so nothing they hold outlives the
+	/// grid. Call it after the scheduler has stopped.
+	public void close() {
+		self._pools.clear();
+		self._tiles.clear();
+	}
+}

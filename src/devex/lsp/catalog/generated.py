@@ -1513,7 +1513,6 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     )),
     ("BackgroundJobsOpen", (
         BuiltinMemberSpec("Opened", "BackgroundJobsOpen", "method", (("BackgroundJobExecutor", "executor"),), "A result for an executor that opened."),
-        BuiltinMemberSpec("Invalid", "BackgroundJobsOpen", "method", (("string", "error"),), "A result for a worker count or capacity out of range."),
         BuiltinMemberSpec("OutOfMemory", "BackgroundJobsOpen", "method", (("string", "error"),), "A result for an executor that ran out of memory while opening."),
         BuiltinMemberSpec("ThreadFailed", "BackgroundJobsOpen", "method", (("string", "error"), ("BackgroundJobExecutor?", "executor"),), "A result for a thread or synchronization object that could not be created."),
     )),
