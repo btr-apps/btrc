@@ -18,8 +18,8 @@ REPO = Path(__file__).resolve().parents[3]
 SOURCE = Path(__file__).with_name("UIPrefabRows.btrc")
 sys.path.insert(0, str(REPO))
 
-from src.runtime.link_plan.native_plan import NativePlanBuilder  # noqa: E402
-from tests.benchmarks.pools.run_pools import (  # noqa: E402
+from src.runtime.link_plan.native_plan import NativePlanBuilder
+from tests.benchmarks.pools.run_pools import (
     ALLOC_COUNTER,
     cc_version,
     detect_host_provenance,
