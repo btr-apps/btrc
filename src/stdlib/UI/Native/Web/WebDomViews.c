@@ -234,12 +234,10 @@ static Host* hostOf(int element) {
 
 #ifdef __EMSCRIPTEN__
 
-/* The views' styles and helpers, once a page. */
-EM_JS(void, btrcJsViewsInstall, (void), {
-	if (typeof document === "undefined" || !window.__btrcWebDom || window.__btrcWebDom.views) return;
-	var w = window.__btrcWebDom;
-	var st = document.createElement("style");
-	st.textContent =
+/* Each EM_JS body becomes one C string. Keep the style groups and table
+ * helpers separately below C11's guaranteed 4095-character limit. */
+EM_JS(void, btrcJsNavigationStyles, (void), {
+	window.__btrcWebDom.views.style(
 		".btrc-toolbar{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;gap:2px;padding:4px 8px;min-height:48px;box-sizing:border-box;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);border-bottom:1px solid var(--btrc-border,#d2d2d7);font:13px system-ui,sans-serif;z-index:2;}" +
 		".btrc-toolbar button{min-width:40px;min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;}" +
 		".btrc-toolbar button:hover{background:color-mix(in srgb,currentColor 10%,transparent);}" +
@@ -260,7 +258,11 @@ EM_JS(void, btrcJsViewsInstall, (void), {
 		".btrc-nav{position:absolute;inset:0;overflow:auto;padding:8px;font:14px system-ui,sans-serif;color:var(--btrc-fg,#1d1d1f);}" +
 		".btrc-nav ul{list-style:none;margin:0;padding:0;}.btrc-nav summary{padding:8px 12px;font-weight:600;opacity:0.7;cursor:default;}" +
 		".btrc-nav button{width:100%;min-height:40px;display:flex;align-items:center;gap:12px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:inherit;font:inherit;text-align:start;}" +
-		".btrc-nav button[aria-current=page]{background:color-mix(in srgb,var(--btrc-accent,#0a84ff) 22%,transparent);font-weight:600;}" +
+		".btrc-nav button[aria-current=page]{background:color-mix(in srgb,var(--btrc-accent,#0a84ff) 22%,transparent);font-weight:600;}");
+})
+
+EM_JS(void, btrcJsDataStyles, (void), {
+	window.__btrcWebDom.views.style(
 		".btrc-grid{position:absolute;inset:0;overflow:auto;contain:strict;font:14px system-ui,sans-serif;color:var(--btrc-fg,#1d1d1f);background:var(--btrc-surface,#fff);outline:none;}" +
 		".btrc-grid table{border-collapse:collapse;table-layout:fixed;display:block;}" +
 		".btrc-grid thead{display:block;position:sticky;top:0;z-index:1;background:var(--btrc-surface,#fff);border-bottom:1px solid var(--btrc-border,#d2d2d7);}" +
@@ -282,7 +284,11 @@ EM_JS(void, btrcJsViewsInstall, (void), {
 		".btrc-tablist .btrc-tab-close,.btrc-tablist .btrc-tab-add{all:unset;min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;}" +
 		".btrc-tablist .btrc-tab-close:hover,.btrc-tablist .btrc-tab-add:hover{background:color-mix(in srgb,currentColor 10%,transparent);}" +
 		".btrc-tabs .btrc-page{position:relative;flex:1;}" +
-		".btrc-tabs .btrc-page[inert]{visibility:hidden;}" +
+		".btrc-tabs .btrc-page[inert]{visibility:hidden;}");
+})
+
+EM_JS(void, btrcJsDialogStyles, (void), {
+	window.__btrcWebDom.views.style(
 		"[popover].btrc-popover{position:fixed;inset:auto;margin:0;padding:0;border:1px solid var(--btrc-border,#d2d2d7);border-radius:12px;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);box-shadow:0 12px 32px rgba(0,0,0,0.24);overflow:hidden;}" +
 		"dialog.btrc-dialog{padding:0;border:0;border-radius:16px;min-width:320px;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);box-shadow:0 24px 48px rgba(0,0,0,0.3);font:14px system-ui,sans-serif;}" +
 		"dialog.btrc-dialog::backdrop{background:rgba(0,0,0,0.4);}" +
@@ -290,9 +296,18 @@ EM_JS(void, btrcJsViewsInstall, (void), {
 		"dialog.btrc-dialog .btrc-dialog-content{position:relative;width:448px;max-width:calc(100vw - 48px);height:200px;}" +
 		"dialog.btrc-dialog footer{display:flex;justify-content:flex-end;gap:8px;padding:12px 24px 20px;}" +
 		"dialog.btrc-dialog footer button{min-height:40px;min-width:72px;padding:0 16px;border-radius:999px;border:1px solid var(--btrc-border,#d2d2d7);background:transparent;color:inherit;font:inherit;}" +
-		"dialog.btrc-dialog footer button.btrc-default{background:var(--btrc-accent,#0a84ff);border-color:transparent;color:#fff;}";
-	(document.head || document.documentElement).appendChild(st);
+		"dialog.btrc-dialog footer button.btrc-default{background:var(--btrc-accent,#0a84ff);border-color:transparent;color:#fff;}");
+})
+
+EM_JS(int, btrcJsViewHelpers, (void), {
+	if (typeof document === "undefined" || !window.__btrcWebDom || window.__btrcWebDom.views) return 0;
+	var w = window.__btrcWebDom;
 	var v = {
+		style: function(css) {
+			var st = document.createElement("style");
+			st.textContent = css;
+			(document.head || document.documentElement).appendChild(st);
+		},
 		tables: Object.create(null),
 		observer: typeof ResizeObserver === "undefined" ? null : new ResizeObserver(function(entries) {
 			for (var i = 0; i < entries.length; i++) {
@@ -315,7 +330,15 @@ EM_JS(void, btrcJsViewsInstall, (void), {
 		scratch: function(text) { w.writeScratch(text, false); }
 	};
 	w.views = v;
+	return 1;
 })
+
+static void btrcJsViewsInstall(void) {
+	if (!btrcJsViewHelpers()) { return; }
+	btrcJsNavigationStyles();
+	btrcJsDataStyles();
+	btrcJsDialogStyles();
+}
 
 EM_JS(double, btrcJsElementSize, (int element, int which), {
 	var w = window.__btrcWebDom;
@@ -575,7 +598,7 @@ EM_JS(void, btrcJsSplitNav, (int split, int host, const char* json, int selected
 })
 
 /* Table: a <table role="grid"> in a scroller; the <tbody> is as tall as every row, and a pool of <tr>s is placed by transform. */
-EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
+EM_JS(void, btrcJsTableBuild, (int table, int outline), {
 	var w = window.__btrcWebDom;
 	var v = w.views;
 	var el = w.nodes[table];
@@ -602,6 +625,12 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 		s.rowHeight = coarse ? 48 : 32;
 	};
 	s.measure();
+})
+
+EM_JS(void, btrcJsTableActions, (int table), {
+	var v = window.__btrcWebDom.views;
+	var s = v.tables[table];
+	var el = s.el;
 	s.slot = function() {
 		var tr = document.createElement("tr");
 		tr.setAttribute("role", "row");
@@ -655,6 +684,11 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 		s.body.appendChild(tr);
 		return tr;
 	};
+})
+
+EM_JS(void, btrcJsTableCells, (int table, const char* chevron), {
+	var v = window.__btrcWebDom.views;
+	var s = v.tables[table];
 	s.cells = function(tr) {
 		tr.textContent = "";
 		tr.btrc = { row: -1, texts: [], symbols: [], checks: [], selected: null, outline: -1 };
@@ -741,6 +775,13 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 		}
 		tr.classList.toggle("btrc-anchor", Module._btrcWebDomTableAnchor(table) === row);
 	};
+})
+
+EM_JS(void, btrcJsTableFrames, (int table), {
+	var w = window.__btrcWebDom;
+	var v = w.views;
+	var s = v.tables[table];
+	var el = s.el;
 	/* Once a frame: the pool sized to the view, every <tr> on the row its slot holds now. */
 	s.frame = function() {
 		s.scheduled = false;
@@ -777,6 +818,8 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 	};
 	el.addEventListener("scroll", function() { s.schedule(false); }, { passive: true });
 	el.addEventListener("keydown", function(ev) {
+		/* Enter and Space activate the focused control, not the selected row. */
+		if ((ev.key === "Enter" || ev.key === " ") && ev.target.closest("button,input")) return;
 		var k = w.keyCodeFromEvent(ev);
 		var mods = (ev.shiftKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.metaKey ? 8 : 0);
 		var reveal = Module._btrcWebDomTableKey(table, k, mods);
@@ -797,6 +840,13 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 		s.observer.observe(el);
 	}
 })
+
+static void btrcJsTableCreate(int table, int outline, const char* chevron) {
+	btrcJsTableBuild(table, outline);
+	btrcJsTableActions(table);
+	btrcJsTableCells(table, chevron);
+	btrcJsTableFrames(table);
+}
 
 EM_JS(void, btrcJsTableColumns, (int table, const char* json), {
 	var w = window.__btrcWebDom;
@@ -827,6 +877,19 @@ EM_JS(void, btrcJsTableColumns, (int table, const char* json), {
 	s.body.style.width = total + "px";
 	s.pool.forEach(function(tr) { s.cells(tr); });
 	s.schedule(true);
+})
+
+/* A sort indicator changes no cells. Keep the focused header and row pool. */
+EM_JS(void, btrcJsTableSort, (int table, int column, int ascending), {
+	var s = window.__btrcWebDom.views.tables[table];
+	if (!s) return;
+	s.columns.forEach(function(c, index) {
+		if (!(c.flags & 2)) return;
+		var order = c.id !== column ? "none" : ascending ? "ascending" : "descending";
+		if (c.sort === order) return;
+		c.sort = order;
+		s.headRow.children[index].setAttribute("aria-sort", order);
+	});
 })
 
 EM_JS(void, btrcJsTableRows, (int table, int rows), {
@@ -1169,6 +1232,7 @@ static void btrcJsSplitApply(int split, int overlay, int h0, int h1, int h2, dou
 static void btrcJsSplitNav(int split, int host, const char* json, int selected) { (void)split; (void)host; (void)json; (void)selected; }
 static void btrcJsTableCreate(int table, int outline, const char* chevron) { (void)table; (void)outline; (void)chevron; }
 static void btrcJsTableColumns(int table, const char* json) { (void)table; (void)json; }
+static void btrcJsTableSort(int table, int column, int ascending) { (void)table; (void)column; (void)ascending; }
 static void btrcJsTableRows(int table, int rows) { (void)table; (void)rows; }
 static void btrcJsTableInvalidate(int table) { (void)table; }
 static void btrcJsTableReveal(int table, int row) { (void)table; (void)row; }
@@ -1831,10 +1895,10 @@ void btrcWebDomTableScrollToRow(int table, int row) {
 
 void btrcWebDomTableSetSort(int table, int column, bool ascending) {
 	View* view = viewOf(table, KIND_TABLE);
-	if (view == NULL) { return; }
+	if (view == NULL || (column == view->sortColumn && ascending == view->ascending)) { return; }
 	view->sortColumn = column;
 	view->ascending = ascending;
-	tableColumns(view);
+	btrcJsTableSort(table, column, ascending);
 }
 
 /* Asks BTRC for the rows on screen and a screenful ahead, when one of them is missing or stale. */

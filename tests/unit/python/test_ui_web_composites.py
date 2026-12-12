@@ -92,6 +92,13 @@ class Page:
             *self.center(f"document.querySelector({json.dumps(selector)})"), count=count
         )
 
+    def key(self, name: str, code: int) -> None:
+        for kind in ("keyDown", "keyUp"):
+            self.tools.send(
+                "Input.dispatchKeyEvent",
+                {"type": kind, "key": name, "code": name, "windowsVirtualKeyCode": code},
+            )
+
     def click_button(self, text: str) -> None:
         """Clicks the button whose text is `text`, as the views' buttons and the sidebar's entries are."""
         element = (
@@ -180,11 +187,19 @@ def drive(tools: DevTools, url: str) -> None:
     page.wait("table selection 2")
     page.click(".btrc-grid tbody tr[aria-rowindex='3'] input[type=checkbox]")
     page.wait("table toggled 1 done true")
+    tools.evaluate("window.firstCell = document.querySelector('.btrc-grid tbody td'); void 0")
     page.click(".btrc-grid th button")
     page.wait("table sort name true")
     tools.wait_for(
         "document.querySelector('[role=columnheader]').getAttribute('aria-sort') === 'ascending'"
     )
+    # The accessible header keeps focus. Return sorts again, without activating the selected row.
+    assert tools.evaluate("document.activeElement === document.querySelector('.btrc-grid th button')")
+    page.key("Enter", 13)
+    page.wait("table sort name false")
+    tools.wait_for("document.querySelector('[role=columnheader]').getAttribute('aria-sort') === 'descending'")
+    assert tools.evaluate("window.firstCell === document.querySelector('.btrc-grid tbody td')")
+    assert tools.evaluate("document.activeElement === document.querySelector('.btrc-grid th button')")
 
     # The editor belongs to row 2 even when its DOM row is recycled on a far jump.
     page.click(".btrc-grid tbody tr[aria-rowindex='4'] td[data-col='0']", count=2)
@@ -260,7 +275,8 @@ def drive(tools: DevTools, url: str) -> None:
     page.wait("closed")
 
 
-def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, compiler, request) -> None:
+def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, compiler, request, monkeypatch) -> None:
+    monkeypatch.setenv("BTRC_HOME", str(REPO / "src"))
     toolchain = WebToolchain.require()
     program = WebProgram(toolchain, tmp_path / "composites", timeout=240.0)
     generated, plan = program.compile(PROGRAM.read_text(encoding="utf-8"), "composites")
@@ -282,7 +298,7 @@ def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, comp
         compiled = subprocess.run(
             command,
             cwd=REPO,
-            env={**program.environment(), "BTRC_HOME": str(REPO / "src")},
+            env=program.environment(),
             capture_output=True,
             text=True,
             timeout=600,
@@ -317,6 +333,7 @@ def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, comp
         "table edited 2 name Renamed",
         "table toggled 1 done true",
         "table sort name true",
+        "table sort name false",
         "tabs selected photos",
         "tabs moved photos to 0, now photos,notes",
         "tabs closed notes, now photos with photos selected",
