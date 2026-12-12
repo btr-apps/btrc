@@ -553,6 +553,7 @@ class Parser {
 				}
 				self.validateUiBlockingCombo(bundle);
 			} else if (tt == "AT_BLOCKING") {
+				if (!bundle.uiEffect.isEmpty()) { self.failAt("Duplicate @blocking annotation", tok); }
 				self.advance();
 				self.expect("LPAREN");
 				Token cat = self.peek();

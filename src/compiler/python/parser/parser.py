@@ -1683,6 +1683,8 @@ class Parser:
                     bundle.is_ui = True
                 self._validate_ui_blocking_combo(bundle)
             elif kind == TokenKind.AT_BLOCKING:
+                if bundle.ui_effect:
+                    raise self._error("Duplicate @blocking annotation")
                 self._advance()
                 self._expect(TokenKind.LPAREN, "'(' after @blocking")
                 cat = self._peek()
