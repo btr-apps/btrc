@@ -338,26 +338,45 @@ gains `latest()` like the audio watcher.
 
 ## Pitch detection and time-stretch
 
-`Library.Media.DSP` gains three preallocated, `@realtime` kernels. Each
-allocates at construction and never again.
+`Library.Media.DSP` has three preallocated, `@realtime` kernels:
+`RealFft`, `PitchDetector` and `TimeStretcher`. Each allocates at
+construction and never again, and its hot methods take no lock and do no
+I/O. Buffers are raw `float` pointers with counts, as on `AudioTap`.
+
+A `@realtime` function cannot take a managed object, so each kernel also
+hands out a plain-data view (`fft.view()`, `detector.view()`,
+`stretch.view()`) that the callback passes to the matching static class:
+`RealFfts`, `PitchDetectors` and `TimeStretchers`. The view borrows the
+object, which must outlive it.
+
+```btrc
+@realtime void onBlock(struct PitchDetectorView detector, const float* samples, int count) {
+	PitchEstimate estimate = PitchDetectors.detect(detector, samples, count);
+	publish(estimate);
+}
+```
 
 ### FFT
 
 ```btrc
-RealFft fft = RealFft(2048);            // power of two; twiddle tables built here
-fft.forward(input, spectrum);           // n reals -> n/2 + 1 complex bins, interleaved
-fft.inverse(spectrum, output);
+RealFft fft = RealFft(2048);            // power of two from 2 to 2^24; twiddle tables built here
+fft.forward(input, spectrum);           // n reals -> n/2 + 1 complex bins, interleaved (n + 2 floats)
+fft.inverse(spectrum, output);          // scaled by 1/n, so inverse(forward(x)) is x
 fft.powerSpectrum(input, power);        // n/2 + 1 squared magnitudes
 ```
 
-Today the CPU FFT is magnitude-only, computes twiddles per butterfly and is
-reachable only through `IDSP.fftMagnitudeSpectrum`.
+It is a complex FFT of half the size with an untangling pass: a radix-4
+first pass, then radix-2 passes over precomputed twiddles. `bins()` is
+n/2 + 1. A size that is not a power of two throws.
+
+The CPU FFT before this, `IDSP.fftMagnitudeSpectrum`, is magnitude-only and
+computes twiddles per butterfly; it is unchanged.
 
 ### Pitch
 
 ```btrc
 PitchDetectorOptions options = PitchDetectorOptions(48000, 2048);   // sample rate, window
-options.minimumHz = 60.0f;
+options.minimumHz = 60.0f;              // the defaults
 options.maximumHz = 1400.0f;
 options.method = PITCH_MPM;             // or PITCH_YIN
 PitchDetector detector = PitchDetector(options);
@@ -366,30 +385,65 @@ PitchEstimate estimate = detector.detect(samples, 2048);            // @realtime
 if (estimate.voiced) { show(estimate.hz, estimate.midiNote, estimate.cents); }
 ```
 
-`PitchEstimate` holds `hz`, `midiNote`, `cents` (from the nearest
-equal-tempered note), `clarity` (0 to 1) and `level` (RMS), plus `voiced`.
+`PitchEstimate` is a plain struct: `hz`, `midiNote`, `cents` (from the
+nearest equal-tempered note, -50 to 50), `clarity` (0 for noise to 1 for a
+pure tone), `level` (RMS) and `voiced`. When `voiced` is false, `hz` still
+names the best candidate; silence and windows too short for one give 0.
 
-Both methods are O(n log n): the autocorrelation comes from one forward and
-one inverse FFT of the zero-padded window, YIN's difference function from
-that and running sums of squares, and MPM's normalized square difference
-the same way. The peak is refined by parabolic interpolation. Today
-`computeYinCmndf` is the direct O(window × lag) sum and allocates per call.
+The other options: `yinThreshold` (0.15) is YIN's dip threshold,
+`mpmCutoff` (0.93) is how close to the highest NSDF peak MPM's chosen peak
+must be, and a window is voiced only with `clarity` of at least
+`minimumClarity` (0.5) and `level` of at least `minimumLevel` (0.001). The
+window must hold two periods of `minimumHz`; `PitchDetector.minimumWindow`
+gives the least, and the constructor throws below it. `detect` reads at
+most `window` samples.
+
+Both methods are O(n log n). MPM's normalized square difference is the
+autocorrelation from one forward and one inverse FFT of the zero-padded
+window, over running sums of squares. YIN uses a fixed integration span:
+the cross-correlation of the window's first part with the whole comes from
+two forward FFTs and one inverse, and the difference function from that and
+running energies, summed in double. The chosen lag is refined by parabolic
+interpolation. `CPUDSP.computeYinCmndf`, the direct O(window × lag) sum that
+allocates per call, is unchanged.
 
 ### Time-stretch
 
 ```btrc
 TimeStretcher stretch = TimeStretcher(TimeStretchOptions(48000, 2, 1024));   // rate, channels, largest block
-int written = stretch.process(input, inputFrames, output, outputFrames, 0.75);   // @realtime
+int needed = stretch.inputFramesNeeded(outputFrames, 0.75);                  // @realtime
+readSource(input, needed);
+int written = stretch.process(input, needed, output, outputFrames, 0.75);    // @realtime
 ```
 
-WSOLA with the same 42 ms window as the transport. The best-lag search is a
-cross-correlation through the FFT, and its work is spread over the callbacks
-of each hop, so no single callback carries the whole search. The transport's
-time-stretch moves onto it.
+The caller pushes source frames and pulls output, both interleaved: ask
+`inputFramesNeeded` how many source frames the next block needs, read that
+many, and pass them to `process`. Most calls need none. `position()` is the
+source frame the next output frame plays, `reset()` forgets everything for
+a seek, and the speed may change on every call. `maximumSpeed` (4, at most
+8) sizes the input buffer; speeds are clamped to 0.05 through it.
+
+It is WSOLA with the transport's 42 ms Hann window (rounded down to a
+multiple of 8 frames), half-window hops and a quarter-window search. Grain
+placement follows the transport's metric, including its small penalty for
+large offsets. The best-lag search is one cross-correlation through the FFT,
+done in four steps (the reference grain's FFT, the search region's FFT with
+its energies, the product and inverse, the scan), and each callback runs
+only the steps due so far in the hop before the grain. A 128-frame callback
+runs at most one step. Speed 1 plays the input unchanged. Telemetry:
+`grains()`, `lateSearchSteps()` (steps forced at a hop's start because
+callbacks were too large to spread them), `mostSearchStepsPerCall()` and
+`droppedInputFrames()`.
+
+The transport's own time-stretch moves onto it; that move is separate work.
 
 ### SIMD
 
-The inner loops (butterflies, windowing, multiply-accumulate, the running
-sums) are C kernels with NEON (ARM64), SSE2 and AVX2 (x86-64, chosen at run
-time) and WebAssembly SIMD paths, and a scalar path that gives the same
-results within float rounding. No third-party library is used.
+The inner loops (butterflies, the untangling pass, complex products and
+dot products) are C kernels with NEON (ARM64), SSE2 and AVX2 with FMA
+(x86-64, chosen at run time by CPUID) and WebAssembly SIMD paths, and a
+scalar path that agrees within float rounding. Running sums stay scalar, in
+double. The web build compiles the WebAssembly SIMD path in, so it needs a
+browser with SIMD (every current one); it is not chosen at run time.
+`instructionSet()` on each kernel says which path it uses. No third-party
+library is used.

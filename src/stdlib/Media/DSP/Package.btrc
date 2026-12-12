@@ -7,3 +7,9 @@
 //! `HybridDspScheduler` and `DSP.create()` route small live buffers to the CPU
 //! and multi-track wavefronts, spectral analysis, pitch tracking, and waveform
 //! LOD reductions to hardware GPU compute automatically.
+//!
+//! For the audio callback itself, `RealFft`, `PitchDetector` and
+//! `TimeStretcher` are `@realtime` kernels that allocate only at construction:
+//! a real FFT, YIN and MPM pitch detection in O(n log n), and WSOLA
+//! time-stretch whose lag search is spread over callbacks. Their loops are C
+//! with NEON, SSE2, AVX2 and WebAssembly SIMD paths beside a scalar one.
