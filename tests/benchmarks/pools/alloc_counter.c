@@ -46,12 +46,35 @@ static void btrc_alloc_report(void) {
 }
 
 #if defined(__APPLE__)
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <string.h>
 
 static uintptr_t g_program_low, g_program_high, g_malloc_low, g_malloc_high;
+
+/* BTRC_ALLOC_TRACE=FIRST,COUNT prints the callers of system allocations
+ * FIRST to FIRST + COUNT - 1, to find what a system library allocates per
+ * frame. */
+static uint64_t g_trace_first = 0, g_trace_last = 0;
+static _Thread_local int g_tracing = 0;
+
+static void btrc_trace_system(void** frames, int count, int index, uint64_t ordinal) {
+    if (g_trace_last == 0u || ordinal < g_trace_first || ordinal >= g_trace_last || g_tracing) { return; }
+    g_tracing = 1;
+    fprintf(stderr, "ALLOC_TRACE|%llu", (unsigned long long)ordinal);
+    for (int frame = index; frame < count && frame < index + 8; frame++) {
+        Dl_info info;
+        if (dladdr(frames[frame], &info) != 0 && info.dli_sname != NULL) {
+            fprintf(stderr, "|%s", info.dli_sname);
+        } else {
+            fprintf(stderr, "|%p", frames[frame]);
+        }
+    }
+    fprintf(stderr, "\n");
+    g_tracing = 0;
+}
 
 static void btrc_text_range(uint32_t image, uintptr_t* low, uintptr_t* high) {
     unsigned long size = 0;
@@ -67,9 +90,16 @@ static int btrc_program_caller(void) {
     int index = 0;
     while (index < count && !((uintptr_t)frames[index] >= g_malloc_low && (uintptr_t)frames[index] < g_malloc_high)) { index++; }
     while (index < count && (uintptr_t)frames[index] >= g_malloc_low && (uintptr_t)frames[index] < g_malloc_high) { index++; }
-    if (index >= count) { return 0; }
+    if (index >= count) {
+        if (g_trace_last != 0u) { btrc_trace_system(frames, count, 0, atomic_load_explicit(&g_system_allocs, memory_order_relaxed)); }
+        return 0;
+    }
     uintptr_t caller = (uintptr_t)frames[index];
-    return caller >= g_program_low && caller < g_program_high;
+    int program = caller >= g_program_low && caller < g_program_high;
+    if (!program && g_trace_last != 0u) {
+        btrc_trace_system(frames, count, index, atomic_load_explicit(&g_system_allocs, memory_order_relaxed));
+    }
+    return program;
 }
 
 typedef void (*btrc_malloc_logger_t)(uint32_t type_flags, uintptr_t zone_ptr, uintptr_t arg2,
@@ -115,6 +145,12 @@ __attribute__((constructor)) static void btrc_alloc_counter_init(void) {
     for (uint32_t image = 0; image < _dyld_image_count(); image++) {
         const char* name = _dyld_get_image_name(image);
         if (name != NULL && strstr(name, "libsystem_malloc") != NULL) { btrc_text_range(image, &g_malloc_low, &g_malloc_high); }
+    }
+    const char* trace = getenv("BTRC_ALLOC_TRACE");
+    if (trace != NULL) {
+        char* rest = NULL;
+        g_trace_first = strtoull(trace, &rest, 10);
+        g_trace_last = g_trace_first + (rest != NULL && *rest == ',' ? strtoull(rest + 1, NULL, 10) : 50u);
     }
     malloc_logger = btrc_apple_malloc_logger;
 }

@@ -33,7 +33,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 FRAME_DIR = Path(__file__).resolve().parent
 ALLOC_COUNTER = REPO / "tests" / "benchmarks" / "pools" / "alloc_counter.c"
-SCENES = ("empty", "text", "sprites", "image")
+SCENES = ("empty", "text", "sprites", "image", "text-live", "sprites-live")
 WARM = 200
 COUNTED = 1000
 
@@ -173,7 +173,7 @@ def main() -> int:
             }
             results.append(result)
             print(
-                f"{scene:8} {result['fps']:10.1f} fps  cpu {result['cpu_ns']:8d} ns  record {result['record_ns']:8d}  submit {result['submit_ns']:7d}  "
+                f"{scene:12} {result['fps']:10.1f} fps  cpu {result['cpu_ns']:8d} ns  record {result['record_ns']:8d}  submit {result['submit_ns']:7d}  "
                 f"wait {result['present_wait_ns']:8d}  gpu {result['gpu_ns']:8d} ns  instances {result['instances']:6d}  draws {result['draws']:3d}  "
                 f"allocs/1000 frames: program {program}, system {system}"
             )

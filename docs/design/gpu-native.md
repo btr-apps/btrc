@@ -1355,14 +1355,28 @@ writes `vkCmdWriteTimestamp` at the top and bottom of the batch into a query
 pool of 256 slots, Direct3D 12 ends timestamp queries around the list and
 resolves them into a mapped readback buffer. A slot carries a generation, so a
 fence read after its slot was reused reports nothing rather than another
-batch's time. `GPUFence.gpuNanoseconds()` and
+batch's time. Consecutive batches overlap on the GPU (Apple GPUs run one
+command buffer's vertex work beside the previous one's pixels), so Metal and
+Vulkan start a batch's time at the previous batch's end when that is later
+than its own start: the times then add up to how long the GPU was busy, and a
+GPU-bound frame's time matches the frame rate. Direct3D 12 reports each
+batch's own span. `GPUFence.gpuNanoseconds()` and
 `GPUSurfaceRenderer.gpuNanoseconds()` expose it; the renderer also reports
 `presentWaitNanoseconds()` (frame-latency wait plus acquire) and
 `submitNanoseconds()`.
 
 **No allocation per frame.** Batch and fence records come from free lists in
 the front and in every backend. Metal reuses one render pass descriptor per
-batch record and one completion block per fence record. Vulkan keeps a
+batch record and one completion block per fence record, and opens one encoder
+per pass. Its command buffers hold unretained references
+(`commandBufferWithUnretainedReferences`), so binding a resource costs Metal
+no retain; instead the backend retires what it drops (a destroyed buffer,
+texture, sampler or pipeline, a batch's own temporary objects, a presented
+drawable) until every batch begun before then has finished. Metal itself
+still allocates about nine small objects per frame: the command buffer, its
+resource-usage tables, the render encoder and the completion-handler entry.
+Removing those needs Metal 4's reusable `MTL4CommandBuffer` and
+`MTL4CommandAllocator`. Vulkan keeps a
 retired batch record with its arrays and a bump arena, pairs each command pool
 with its command buffer, keeps the encoder's scratch arrays on the device,
 caches framebuffers per render pass and attachment set (destroyed with the
@@ -1383,10 +1397,26 @@ prints the frame rate with each phase's mean and 99th percentile.
 `UIMonkeyBudget.minSustainedFps` defaults to the display's refresh rate and
 `QABudget.minSustainedFpsValue` to `paceHertz`, or 120 when unpaced.
 
+**Recording a frame.** `UIGPURenderer.render` reserves room for the frame's
+instances in the mapped buffer its `GPUFrameStream` hands out
+(`driverReserve`: one instance per command, one per byte of text) and writes
+each instance there: a command costs one 144-byte store, with no copy, no
+growable array and no reference counting. Text keeps the ASCII glyphs and the
+line metrics of the font and size it last drew, so a glyph skips the atlas's
+hash lookup. A command buffer counts its changes (`revision`); when a frame
+draws the same buffer unchanged, at the same scale and target size, and the
+stream's next buffer already holds those instances, the renderer converts
+nothing and draws that buffer again (a retained frame). The pixel shader skips
+the distance field for pixels well inside a shape, where most pixels of a
+large shape lie.
+
 **Measuring.** `tests/benchmarks/frame/run_frame_path.py` draws four scenes
 through `UIGPURenderer` into a 2560 by 1600 target, uncapped: an empty frame,
 10,000 glyphs of text, 1,000 instanced sprites and one image covering the
-target. It reports frames per second, CPU nanoseconds per frame (record plus
+target. They record their commands once, so frames after the third are
+retained; `text-live` and `sprites-live` record the same commands every frame
+(outside the timed part), so the renderer converts every command every
+frame. It reports frames per second, CPU nanoseconds per frame (record plus
 submit), the present wait and GPU nanoseconds. A second build links the
 allocation counter (`tests/benchmarks/pools/alloc_counter.c`) and runs each
 scene for 200 and for 1,200 frames; the program's own allocations must not
