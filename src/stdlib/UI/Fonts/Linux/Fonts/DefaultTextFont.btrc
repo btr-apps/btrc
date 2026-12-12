@@ -6,6 +6,19 @@ import Library.Core.Collections.Vector;
 import ./DesktopFontSettings.btrc;
 import ./InstalledFontCatalog.btrc;
 
+/// The default face resolved for one weight and size.
+class DefaultTextFontChoice {
+	/// Whether the face is bold.
+	public bool bold;
+	/// The logical size the face was resolved for.
+	public double logicalSize;
+	/// The face's file, or empty when none matched.
+	public string path;
+
+	/// Records one resolution.
+	public DefaultTextFontChoice(bool bold, double logicalSize, string path) { self.bold = bold; self.logicalSize = logicalSize; self.path = path; }
+}
+
 /// The desktop's native font matcher consumes SFNT resources. Follow its
 /// configured family order among these files, with web-format fonts available
 /// when they are the only installed candidates. An explicit file selection
@@ -32,16 +45,36 @@ class DefaultTextFont {
 	class InstalledFontCatalog? desktop = null;
 	/// Cached web font selection.
 	class InstalledFontCatalog? web = null;
+	/// Resolved paths by weight and size: every control that lays out text
+	/// asks for one, and resolving matches the desktop's rules again.
+	class Vector<DefaultTextFontChoice>? resolved = null;
 
 	/// Discards cached Linux font choices before resolving the next face.
 	class void invalidate() {
 		DefaultTextFont.settings = null;
 		DefaultTextFont.desktop = null;
 		DefaultTextFont.web = null;
+		DefaultTextFont.resolved = null;
 	}
 
 	/// Resolves the file path of the default text face for the requested use.
 	class string path(bool bold, double logicalSize = 16.0) {
+		var choices = DefaultTextFont.resolved;
+		if (choices == null) {
+			Vector<DefaultTextFontChoice> created = [];
+			choices = created;
+			DefaultTextFont.resolved = created;
+		}
+		for choice in choices {
+			if (choice.bold == bold && choice.logicalSize == logicalSize) { return choice.path; }
+		}
+		string found = DefaultTextFont.resolve(bold, logicalSize);
+		if (choices.length >= 32) { choices.remove(0); }
+		choices.push(DefaultTextFontChoice(bold, logicalSize, found));
+		return found;
+	}
+
+	private class string resolve(bool bold, double logicalSize) {
 		var config = DefaultTextFont.settings;
 		if (config == null) {
 			config = DesktopFontSettings.system();
