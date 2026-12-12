@@ -484,7 +484,7 @@ def _loss_detail(launch: Launch, row: int, actual: float) -> str:
     base = wrap(row * width)
     logits, targets = launch.buffers[1], launch.buffers[2]
     target = int(read(targets, row))
-    valid = 0 <= target < width and 0 <= base and base + width <= len(logits) and row < len(targets)
+    valid = 0 <= target < width and base >= 0 and base + width <= len(logits) and row < len(targets)
     values = [read(logits, wrap(base + j)) for j in range(width)]
     if not values:
         return f"LOSS row {row} has width {width}"
