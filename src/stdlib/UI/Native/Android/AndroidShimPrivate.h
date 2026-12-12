@@ -65,6 +65,8 @@ JNIEnv* btrcAndroidEnv(void);
 jclass btrcAndroidShimClass(void);
 /* dev.btrc.shim.ShimDrawn, the drawn views' accessibility and text input (AndroidDrawn.c). */
 jclass btrcAndroidDrawnClass(void);
+/* dev.btrc.shim.ShimViews, the composite views (AndroidViews.c). */
+jclass btrcAndroidViewsClass(void);
 jmethodID btrcAndroidMethod(JNIEnv* env, jclass class, const char* name, const char* signature);
 jstring btrcAndroidString(JNIEnv* env, const char* text);
 /* True, with the exception described and cleared, when the last call threw. */
@@ -76,6 +78,12 @@ bool btrcAndroidPush(const BtrcShimEvent* event, const char* text);
 int btrcAndroidQueued(unsigned int firstType, unsigned int lastType);
 void btrcAndroidQueueFlush(void);
 void btrcAndroidQueueFilter(bool (*accept)(const BtrcShimEvent* event));
+
+/* Hands a control's symbol or items, given piece by piece, to its view. */
+void btrcAndroidSettle(BtrcShimControl* control);
+/* Sends the composite views' batched changes, the cells of tables, before
+ * events are read (AndroidViews.c). */
+void btrcAndroidViewsFlush(void);
 
 /* For a kind of control that has a source file of its own (AndroidWeb.c). */
 BtrcShimControl* btrcAndroidControlNew(int kind, unsigned int id, const char* text, const char* more, bool flag);

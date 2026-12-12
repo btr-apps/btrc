@@ -100,7 +100,13 @@ def ndk_clang(name):
 @pytest.mark.parametrize("abi", sorted(ANDROID))
 def test_android_drawn_accessibility_and_input_connection_compile(abi, tmp_path):
     clang = ndk_clang(ANDROID[abi])
-    for source in ("Android/AndroidDrawn.c", "Android/AndroidShim.c", "Shim/ShimAccessibility.c"):
+    for source in (
+        "Android/AndroidDrawn.c",
+        "Android/AndroidShim.c",
+        "Android/AndroidViews.c",
+        "SymbolDrawings.c",
+        "Shim/ShimAccessibility.c",
+    ):
         compiled([clang, *STRICT, "-c", NATIVE / source, "-o", tmp_path / "out.o"])
 
 
@@ -114,3 +120,4 @@ def test_android_shim_java_compiles_against_the_platform(tmp_path):
     flags = ["-Xlint:all,-options", "-Werror", "-source", "11", "-target", "11"]
     compiled([javac, *flags, "-cp", platforms[-1], "-d", tmp_path, *files])
     assert (tmp_path / "dev/btrc/shim/ShimDrawn.class").is_file()
+    assert (tmp_path / "dev/btrc/shim/ShimViews.class").is_file()
