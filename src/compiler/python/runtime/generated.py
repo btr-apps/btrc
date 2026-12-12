@@ -27,17 +27,49 @@ class GeneratedIntrinsicEffectRow(NamedTuple):
 RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     GeneratedRuntimeHelperRow(
         category='alloc',
+        name='__btrc_allocation_state',
+        c_source=(
+            '/* Heap blocks the allocator helpers below have handed out since the pro'
+            'gram\n * started: objects, closures, collection storage, string copies an'
+            "d the\n * string registry's own tables. One relaxed atomic add per alloca"
+            'tion keeps\n * it cheap enough to stay on; it only ever grows. */\nstatic '
+            '_Atomic unsigned long long __btrc_allocations;'
+        ),
+        depends_on=(),
+        required_headers=('stdatomic.h',),
+        provided_types=(),
+        provided_objects=('__btrc_allocations',),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='alloc',
+        name='__btrc_allocation_count',
+        c_source=(
+            'static inline unsigned long long __btrc_allocation_count(void) {\n    ret'
+            'urn atomic_load_explicit(&__btrc_allocations, memory_order_relaxed);\n}'
+        ),
+        depends_on=('__btrc_allocation_state',),
+        required_headers=('stdatomic.h',),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=True,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='alloc',
         name='__btrc_strdup',
         c_source=(
             'static inline char* __btrc_strdup(const char* s) {\n    if (!s) return NU'
             'LL;\n    size_t len = strlen(s);\n    if (len == SIZE_MAX) { fprintf(stder'
             'r, "btrc: strdup size overflow\\n"); exit(1); }\n    len++;\n    char* copy'
             ' = (char*)malloc(len);\n    if (!copy) { fprintf(stderr, "btrc: out of me'
-            'mory (strdup %zu bytes)\\n", len); exit(1); }\n    memcpy(copy, s, len);\n '
-            '   return copy;\n}'
+            'mory (strdup %zu bytes)\\n", len); exit(1); }\n    atomic_fetch_add_explic'
+            'it(&__btrc_allocations, 1ULL, memory_order_relaxed);\n    memcpy(copy, s,'
+            ' len);\n    return copy;\n}'
         ),
-        depends_on=(),
-        required_headers=(),
+        depends_on=('__btrc_allocation_state',),
+        required_headers=('stdatomic.h',),
         provided_types=(),
         provided_objects=(),
         source_visible=True,
@@ -50,10 +82,11 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'static inline void* __btrc_safe_realloc(void* ptr, size_t size) {\n    if'
             ' (size == 0) { free(ptr); return NULL; }\n    void* result = realloc(ptr,'
             ' size);\n    if (!result) { fprintf(stderr, "btrc: out of memory (realloc'
-            ' %zu bytes)\\n", size); exit(1); }\n    return result;\n}'
+            ' %zu bytes)\\n", size); exit(1); }\n    atomic_fetch_add_explicit(&__btrc_'
+            'allocations, 1ULL, memory_order_relaxed);\n    return result;\n}'
         ),
-        depends_on=(),
-        required_headers=(),
+        depends_on=('__btrc_allocation_state',),
+        required_headers=('stdatomic.h',),
         provided_types=(),
         provided_objects=(),
         source_visible=True,
@@ -67,11 +100,12 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'if (size != 0 && count > SIZE_MAX / size) { fprintf(stderr, "btrc: callo'
             'c size overflow\\n"); exit(1); }\n    void* result = calloc(count, size);\n'
             '    if (!result && count != 0 && size != 0) { fprintf(stderr, "btrc: out'
-            ' of memory (calloc %zu bytes)\\n", count * size); exit(1); }\n    return r'
-            'esult;\n}'
+            ' of memory (calloc %zu bytes)\\n", count * size); exit(1); }\n    atomic_f'
+            'etch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);\n    '
+            'return result;\n}'
         ),
-        depends_on=(),
-        required_headers=(),
+        depends_on=('__btrc_allocation_state',),
+        required_headers=('stdatomic.h',),
         provided_types=(),
         provided_objects=(),
         source_visible=True,

@@ -33,6 +33,7 @@ exports = [
 	"Math.Random",
 	"Memory.Arena",
 	"Memory.BufferPool",
+	"Memory.RuntimeCounters",
 	"Memory.SlabPool",
 	"Reactive.StateCell",
 	"Text.Glob",

@@ -132,6 +132,7 @@ def test_mutable_helper_groups_have_complete_ownership():
                 "__btrc_string_live_count",
             }
         ),
+        "allocation_counter": frozenset({"__btrc_allocation_state"}),
     }
     expected_names = frozenset().union(*SHARED.HELPER_GROUPS.values())
     assert expected_groups == SHARED.HELPER_GROUPS

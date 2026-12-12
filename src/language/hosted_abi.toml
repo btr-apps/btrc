@@ -25,6 +25,7 @@ functions = [
   "GetFileAttributesA",
   "RemoveDirectoryA",
   "_Exit",
+  "__btrc_allocation_count",
   "__btrc_apple_preferred_languages",
   "__btrc_apple_process_thread_count",
   "__btrc_close_descriptors_except",
@@ -7627,6 +7628,12 @@ result = { base = "void", pointer_depth = 0, is_const = false }
 parameters = [
   { base = "int", pointer_depth = 0, is_const = false, effect = "value" },
 ]
+
+[[functions]]
+name = "__btrc_allocation_count"
+origin = "runtime"
+result = { base = "unsigned long long", pointer_depth = 0, is_const = false }
+parameters = []
 
 [[functions]]
 name = "__btrc_apple_preferred_languages"

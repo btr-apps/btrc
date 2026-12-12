@@ -1,0 +1,37 @@
+import Library.Core.Memory.RuntimeCounters;
+
+class Point {
+	public int x;
+	public int y;
+
+	public Point(int x, int y) {
+		self.x = x;
+		self.y = y;
+	}
+}
+
+int sum(Vector<Point> points) {
+	int total = 0;
+	for (int i = 0; i < points.length; i++) { total += points.get(i).x + points.get(i).y; }
+	return total;
+}
+
+int main() {
+	unsigned long long start = RuntimeCounters.allocations();
+	Vector<Point> points = [];
+	for (int i = 0; i < 100; i++) { points.push(Point(i, 1)); }
+	unsigned long long made = RuntimeCounters.allocationsSince(start);
+	/* A hundred objects, and the vector's storage at least once. */
+	if (made < 101ULL) { return 1; }
+
+	unsigned long long before = RuntimeCounters.allocations();
+	int total = 0;
+	for (int round = 0; round < 1000; round++) { total += sum(points); }
+	if (RuntimeCounters.allocations() != before) { return 2; }
+	if (total != 5050000) { return 3; }
+
+	string text = f"{total}";
+	if (RuntimeCounters.allocationsSince(before) == 0ULL || text != "5050000") { return 4; }
+	print("PASS RuntimeCounters");
+	return 0;
+}
