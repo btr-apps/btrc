@@ -10,136 +10,223 @@ wait. The callback touches only preallocated memory and atomics. Disk reads,
 decoding, device enumeration and analysis run on their own threads and
 publish results the other threads read without locks.
 
-## Streaming clips
+## Streaming audio from disk
 
-`Library.Media.Transport.StreamingClip` plays a clip from disk through a
-fixed pool of blocks. Memory stays constant however long the clip is, play
-starts as soon as the first block is decoded, and the clip is never decoded
-whole into memory.
+`Library.Media.Transport` plays audio from disk through one block cache that
+every stream in the process shares. Memory is set by one byte budget, however
+many clips, takes and tracks there are. Play starts as soon as the blocks
+under the playhead are in, and no clip is ever decoded whole into memory.
 
-Today `RealtimeClip` holds every sample in RAM, and `stage` copies it once
-more. `StreamingClip` is staged the same way and plays through the same
-transport, so tokens, `play`, `seek`, `setLoop`, `setSpeed` and events work
-unchanged.
+The design is BTRDAW's `DiskStream`, which already streams 1,024 tracks,
+made general: any decoder, any number of groups, and a C ABI for engines.
 
-### The decoder
+There are four kinds of object:
 
-The app supplies the decoder, for example an incremental vgmstream or FLAC
-reader. The stream calls it only from its decode job, never on the audio
-callback and never on the UI thread, and never from two threads at once.
+- **Source:** one decoder or PCM file region. Blocks belong to sources, so
+  every clip, split, copy and take of the same audio shares them.
+- **Cache:** the shared block pool, its byte budget and its decode workers.
+- **Group:** the clips that play against one song playhead (a song's stems,
+  or a DAW arrangement), described as spans.
+- **Reader:** a handle the audio thread reads one source through. It is
+  plain data with a C ABI.
+
+### Sources
+
+The app supplies a decoder, for example an incremental vgmstream or FLAC
+reader. The cache calls it only from its decode workers, one call at a time
+per source, never on an audio thread and never on the UI thread.
 
 ```btrc
 interface IAudioBlockDecoder {
-    /// The clip's sample rate and channel count.
+    /// The audio's sample rate and channel count.
     RealtimeAudioFormat format();
-    /// The clip's length in frames, or -1 while it is unknown.
+    /// The length in frames.
     long long frameCount();
-    /// Moves the read position to `frame`. Returns false on an error.
-    bool seek(long long frame);
-    /// Decodes up to `frames` frames at the read position into one planar
-    /// buffer per channel and advances. Returns the frames written: 0 at the
-    /// end of the clip, -1 on an error.
-    int decode(float** channels, int frames);
+    /// Decodes `frames` frames starting at `firstFrame` into `left` and
+    /// `right` (mono writes the same samples to both). Returns the frames
+    /// written: fewer only at the end, -1 on an error.
+    int decode(long long firstFrame, int frames, float* left, float* right);
+    /// A plain PCM region of a file, when the audio is one, so the cache can
+    /// read it straight; null for compressed audio.
+    PcmFileRegion? pcmRegion();
 }
 ```
 
-### Opening and staging
-
 ```btrc
-StreamingClipOptions options = StreamingClipOptions();   // the defaults below
-StreamingClipOpenResult opened = StreamingClip.open(decoder, options);
-if (!opened.ok()) { return; }
-StreamingClip clip = opened.clip();
-RealtimeClipStageResult staged = transport.stageStreaming(clip);
+StreamingCache cache = StreamingCache.shared();                     // or StreamingCache.open(options)
+StreamingSource vocals = cache.source("song-42/vocals", decoder);   // keyed by the first argument
+StreamingSource take = cache.pcmSource(PcmFileRegion(path, dataOffset, PCM_INT24, 2, 48000, frames));
 ```
 
-`StreamingClipOptions` sizes everything once, at open:
+A source is keyed by identity: `source(key, decoder)` returns the existing
+source for a key it has seen, and `pcmSource` keys by path, offset and
+format. Registering the same audio twice therefore costs nothing and shares
+every resident block. A source stays registered until `close()` on every
+handle that `source` returned for it.
+
+PCM regions (8, 16, 24 and 32-bit integer, 32 and 64-bit float, any channel
+count) are read with `pread` (`ReadFile` with an offset on Windows) and
+converted in place; no decoder call happens per block. Sources with more than
+two channels play their first two through the reader; `channelPair(a, b)`
+picks others.
+
+### The cache
+
+```btrc
+StreamingCacheOptions options = StreamingCacheOptions();
+options.budgetBytes = 512LL * 1024LL * 1024LL;
+StreamingCacheOpenResult opened = StreamingCache.open(options);
+```
 
 | Field | Default | Meaning |
 |---|---|---|
-| `blockFrames` | 4096 | Frames per pool block. |
-| `aheadSeconds` | 8.0 | How far past the playhead decoding keeps blocks resident. |
-| `behindSeconds` | 2.0 | How far before the playhead blocks stay resident, for short seeks back. |
-| `cueSeconds` | 1.0 | How much of each cue point stays decoded (the seek-start cache). |
-| `maximumCues` | 16 | How many cue points the cache holds. |
-| `pinSeconds` | 30.0 | The longest loop region that can be pinned. |
+| `budgetBytes` | 512 MiB | All resident audio, every group together. Allocated and touched once, at open. |
+| `blockFrames` | 8192 | Frames per block. A block holds two channels of float, 64 KiB by default. |
+| `seekStartShare` | 0.25 | The largest share of the budget that seek-start blocks may hold. |
+| `decodeWorkers` | 2 | Decode and read threads. |
 
-The pool holds `ceil((ahead + behind) / block) + ceil(pin / block) +
-maximumCues * ceil(cue / block)` blocks per stem, allocated once. With the
-defaults, 48 kHz and two channels, that is 662 blocks, about 22 MB per stem.
+`StreamingCache.shared()` opens a process-wide cache with these defaults the
+first time it is called. Two btrc libraries loaded in one process each get
+their own.
 
-### Stems
+Blocks outside every group's window are evicted least recently needed first.
+Pinned blocks (seek-start and loop regions) are evicted only when the spans
+that pinned them are gone.
 
-A clip can have several decoders that play together, such as a song's
-separated stems. They share one pool, one block table and one decode job,
-and the callback mixes them with a gain per stem:
+### Groups and spans
 
-```btrc
-StreamingClipOpenResult opened = StreamingClip.openStems([drums, bass, guitar, vocals], options);
-clip.setStemGain(2, 0.0f);   // mute the guitar; takes effect at the next callback
-```
-
-Stems must share a sample rate and channel count. A stem whose rate differs
-from the device's is resampled per block in the callback.
-
-### What the callback does
-
-Each block of the clip has one atomic table entry holding the pool slot that
-has it and that slot's generation. The callback reads a sample by looking up
-its block, checking the generation, and reading the slot. It never waits:
-
-- When the block is resident, it plays it.
-- When it is not (a seek far ahead outran the decoder), that block plays as
-  silence, `telemetry().starvedFrames()` counts the frames, and the transport
-  posts one `REALTIME_CLIP_STARVED` event per starvation.
-
-The time-stretch path reads through the same lookup, so speed changes work
-on a streaming clip.
-
-### Decoding
-
-Decode jobs run on one process-wide `BackgroundJobExecutor` with a worker
-per two performance cores, so the thread count does not grow with the number
-of clips. The transport publishes the playhead after every callback. Each
-clip's job keeps `[playhead - behind, playhead + ahead]` resident, nearest blocks
-first, and evicts blocks outside that window unless they are pinned or
-cached. A seek moves the window: blocks already resident stay, a new
-generation invalidates the rest, and decoding restarts at the target.
-
-### Seek-start cache and loops
+A group is one timeline. The app registers spans, which say where each
+source's audio sits on that timeline, and publishes one playhead per audio
+callback.
 
 ```btrc
-clip.addCue(0LL);              // song start; open adds this one by itself
-clip.addCue(loopStartFrame);   // keep the first cueSeconds decoded
-clip.removeCue(loopStartFrame);
-clip.pin(loopStart, loopEnd);  // keep a loop region resident, up to pinSeconds
-clip.unpin();
+StreamingGroupOptions options = StreamingGroupOptions(48000);   // song frames per second
+options.aheadSeconds = 4.0;
+options.behindSeconds = 1.0;
+StreamingGroup song = cache.openGroup(options);
+
+song.beginSpans();
+// source, songStart, sourceOffset, frames, and the source frames per song frame
+song.addSpan(take, 96000LL, 0LL, 480000LL, 1.0);
+song.addSpan(vocals, 0LL, 0LL, vocals.frames(), 1.0);
+song.commitSpans();   // swaps in the new set; resident blocks stay
 ```
 
-A seek to a cue plays at once from the cache while the decoder catches up
-behind it. A pinned loop never touches the decoder while it repeats, so loops
-are gapless.
+After an edit (a split, a move, a new take), the app registers the spans
+again. Blocks are keyed by source, so whatever is resident stays resident and
+nothing is read again.
 
-`clip.residency()` returns a `StreamingClipResidency` snapshot (resident
-block ranges, decode lead in frames, starvations) for a waveform overview or
-a buffering indicator. It never blocks.
-
-### Without the transport
-
-An engine with its own graph, such as a DAW's, reads a stream directly. The
-reader is plain data for the audio thread:
+On the audio thread, once per callback:
 
 ```btrc
-StreamingClipReader reader = clip.reader();
-// on the audio thread:
-int resident = StreamingClips.read(reader, frame, channels, frames);   // @realtime
-StreamingClips.setPlayhead(reader, frame + frames);                   // @realtime, steers decoding
+StreamingGroups.setPlayhead(song.handle(), songFrame, velocity);   // @realtime, O(1)
 ```
 
-`read` fills `frames` frames per channel starting at `frame`, mixing stems at
-their gains. It returns how many leading frames were resident; the rest are
-zeros and count as starved. An engine with many clips opens one stream per
-clip; each has its own pool, and all of them decode on the shared executor.
+`velocity` is song frames per frame of playback: 1.0 plays forward, -1.0
+plays in reverse, 0.5 at half speed, 0.0 when stopped. Read-ahead follows it:
+the window is `aheadSeconds × |velocity|` of song time in the direction of
+play and `behindSeconds` the other way. Nothing on the audio thread costs
+O(clips).
+
+### Scheduling
+
+The decode workers serve every group earliest deadline first, by the time
+until the playhead reaches a block at the group's velocity. Each pass fills
+the first block under each playhead, then the next quarter of each window,
+then the rest, so when the budget cannot hold every window, all groups keep
+an even lead instead of one starving the others.
+
+Each group keeps its spans in an interval index sorted by song time, so a
+pass touches only spans that overlap `[playhead - behind, playhead + ahead]`.
+An arrangement of 4,096 clips with 16 under the playhead costs a pass 16
+spans of work, not 4,096.
+
+### Seek-start cache, cues and loops
+
+The first block of every span stays resident while the span is registered
+(the seek-start reservation, one block per span). A seek to the start of any
+clip therefore plays at once while decoding catches up behind it. Spans that
+start in the same source block share it. The reservation is capped at
+`seekStartShare` of the budget; past it, spans nearest the playhead keep
+theirs.
+
+```btrc
+song.addCue(sectionStart);         // keep the block under this song frame resident too
+song.pin(loopStart, loopEnd);      // keep a loop region resident: it repeats with no decoding
+song.unpin();
+```
+
+### Reading on the audio thread
+
+```btrc
+StreamingReader reader = song.reader(take);   // control thread; the handle the audio thread uses
+// on an audio thread:
+int resident = StreamingReaders.read(reader, sourceFrame, left, right, frames);   // @realtime
+```
+
+The same call from C, for engines with their own native graph:
+
+```c
+#include "StreamingCache.h"
+
+/* Copies source frames [frame, frame + frames) into dstL and dstR. Returns how
+ * many leading frames were resident; the rest are zeros and count as misses.
+ * Never blocks, allocates or locks. */
+int btrcStreamRead(BtrcStreamReader *reader, long long frame, float *dstL, float *dstR, int frames);
+void btrcStreamSetPlayhead(BtrcStreamGroup *group, long long songFrame, double velocity);
+```
+
+`StreamingReader.native()` and `StreamingGroup.native()` return those
+pointers. Any number of realtime workers may read at once: different readers
+in parallel, and the same reader from several threads. A block being
+replaced is detected with its sequence number, and the read counts as a miss
+instead of returning mixed audio.
+
+### Offline rendering
+
+A bounce or freeze must not miss. Off the audio thread, either wait for the
+cache or decode on the caller:
+
+```btrc
+bool ready = song.prefetch(songFrom, songTo, 2000);                  // waits up to 2 s for the range
+int frames = reader.readBlocking(sourceFrame, left, right, count);   // decodes what is missing on this thread
+```
+
+Both may block, so neither is `@realtime`: the compiler refuses a call to
+either from realtime code.
+
+### Telemetry
+
+```btrc
+StreamingGroupTelemetry stats = song.telemetry();   // lock-free; any thread
+```
+
+It holds `reads` and `misses` (frames), `residentBlocks` (blocks under the
+window), `pinnedBlocks`, `leadFrames` (how far ahead of the playhead
+everything is resident), `decodeErrors`, and the cache's `budgetBlocks` and
+`residentBlocks`. Every field is a relaxed atomic load.
+
+### Streaming clips in the transport
+
+`StreamingClip` puts one group behind `RealtimeClipTransport`, for apps that
+play songs rather than arrangements. It is staged like `RealtimeClip`, so
+tokens, `play`, `seek`, `setLoop`, `setSpeed` and events work unchanged.
+
+```btrc
+StreamingClipOpenResult opened = StreamingClip.open(cache, [drums, bass, guitar, vocals]);
+StreamingClip clip = opened.clip();
+RealtimeClipStageResult staged = transport.stageStreaming(clip);
+clip.setStemGain(2, 0.0f);   // mute the guitar from the next callback
+```
+
+The transport publishes its playhead and speed to the clip's group each
+callback, pins the loop region when a loop is set, and adds a cue for every
+seek target it is given ahead of time with `clip.addCue`. A block that is not
+resident plays as silence, counts in the clip's telemetry, and posts one
+`REALTIME_CLIP_STARVED` event per starvation. The time-stretch path reads
+through the same readers, so speed changes work on a streaming clip. Stems
+must share a sample rate; a clip whose rate differs from the device's is
+resampled in the callback.
 
 ## Block-batched practice input
 
