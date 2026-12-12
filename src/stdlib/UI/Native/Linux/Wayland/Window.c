@@ -1146,13 +1146,66 @@ static bool trim(BtrcWaylandPixelRect *rect, BtrcWaylandPixelRect cut) {
     return true;
 }
 
+/* Cut the stored rectangles around the incoming one. Each band lies inside
+ * one old rectangle, so it cannot overlap another one. Keep the original
+ * list intact if the bands and the incoming rectangle do not all fit. */
+static bool splitDamage(BtrcWaylandDamage *damage, BtrcWaylandPixelRect rect) {
+    BtrcWaylandDamage split = *damage;
+    for (int i = 0; i < damage->count; i++) {
+        BtrcWaylandPixelRect old = damage->rects[i];
+        if (!overlaps(old, rect)) { continue; }
+        BtrcWaylandPixelRect bands[4];
+        int n = 0;
+        if (old.top < rect.top) {
+            bands[n++] = (BtrcWaylandPixelRect){old.left, old.top, old.right, rect.top};
+            old.top = rect.top;
+        }
+        if (old.bottom > rect.bottom) {
+            bands[n++] = (BtrcWaylandPixelRect){old.left, rect.bottom, old.right, old.bottom};
+            old.bottom = rect.bottom;
+        }
+        if (old.left < rect.left) { bands[n++] = (BtrcWaylandPixelRect){old.left, old.top, rect.left, old.bottom}; }
+        if (old.right > rect.right) { bands[n++] = (BtrcWaylandPixelRect){rect.right, old.top, old.right, old.bottom}; }
+        /* One band replaces old. Reserve one slot for rect. */
+        if (!n || split.count + n > BTRC_WAYLAND_DAMAGE_RECTS) { return false; }
+        split.rects[i] = bands[0];
+        for (int j = 1; j < n; j++) { split.rects[split.count++] = bands[j]; }
+    }
+    *damage = split;
+    return true;
+}
+
+static BtrcWaylandPixelRect mergeDamage(BtrcWaylandDamage *damage, BtrcWaylandPixelRect rect) {
+    int best = 0;
+    long long growth = -1;
+    for (int i = 0; i < damage->count; i++) {
+        long long grown = rectArea(unite(damage->rects[i], rect)) - rectArea(damage->rects[i]);
+        if (growth < 0 || grown < growth) { best = i; growth = grown; }
+    }
+    rect = unite(rect, damage->rects[best]);
+    damage->rects[best] = damage->rects[--damage->count];
+    return rect;
+}
+
 void btrcWaylandDamageAdd(BtrcWaylandDamage *damage, int left, int top, int right, int bottom) {
     if (left >= right || top >= bottom) { return; }
     BtrcWaylandPixelRect rect = {left, top, right, bottom};
     /* Two rectangles become one when that adds no area. Otherwise they stay
-     * apart, cut so as not to overlap where a cut leaves one rectangle: a
-     * thin strip along an edge is not grown into the box around both. */
-    for (int i = 0; i < damage->count;) {
+     * apart so two scrollbars crossing at a corner leave the view clean. */
+    bool split = false;
+    for (int i = 0;;) {
+        if (i == damage->count) {
+            if (damage->count < BTRC_WAYLAND_DAMAGE_RECTS && (!split || splitDamage(damage, rect))) {
+                damage->rects[damage->count++] = rect;
+                return;
+            }
+            /* Every retry removes one rectangle, even when the enlarged
+             * rectangle crosses another one. */
+            rect = mergeDamage(damage, rect);
+            split = false;
+            i = 0;
+            continue;
+        }
         BtrcWaylandPixelRect old = damage->rects[i];
         if (!touches(old, rect)) { i++; continue; }
         if (holds(old, rect)) { return; }
@@ -1173,23 +1226,9 @@ void btrcWaylandDamageAdd(BtrcWaylandDamage *damage, int left, int top, int righ
         if (!overlap) { i++; continue; }
         if (trim(&rect, old)) { i = 0; continue; }
         if (trim(&old, rect)) { damage->rects[i++] = old; continue; }
-        rect = both;
-        damage->rects[i] = damage->rects[--damage->count];
-        i = 0;
+        split = true;
+        i++;
     }
-    if (damage->count < BTRC_WAYLAND_DAMAGE_RECTS) {
-        damage->rects[damage->count++] = rect;
-        return;
-    }
-    int best = 0;
-    long long growth = -1;
-    for (int i = 0; i < damage->count; i++) {
-        long long grown = rectArea(unite(damage->rects[i], rect)) - rectArea(damage->rects[i]);
-        if (growth < 0 || grown < growth) { best = i; growth = grown; }
-    }
-    rect = unite(rect, damage->rects[best]);
-    damage->rects[best] = damage->rects[--damage->count];
-    btrcWaylandDamageAdd(damage, rect.left, rect.top, rect.right, rect.bottom);
 }
 
 static void copyRect(uint32_t *to, const uint32_t *from, int width, BtrcWaylandPixelRect r) {

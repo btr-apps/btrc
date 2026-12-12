@@ -70,6 +70,64 @@ static double median(double *samples) {
     return samples[SAMPLES / 2];
 }
 
+/* Check coverage after each insertion. Once the list fills, a merge may
+ * cover extra pixels, but must never drop one or paint it twice. */
+static void expectDamage(const BtrcWaylandPixelRect *input, int count, int exactThrough) {
+    enum { SIDE = 40 };
+    bool changed[SIDE][SIDE] = {0};
+    BtrcWaylandDamage damage = {0};
+    for (int i = 0; i < count; i++) {
+        BtrcWaylandPixelRect r = input[i];
+        btrcWaylandDamageAdd(&damage, r.left, r.top, r.right, r.bottom);
+        assert(damage.count >= 0 && damage.count <= BTRC_WAYLAND_DAMAGE_RECTS);
+        for (int y = r.top; y < r.bottom; y++) {
+            for (int x = r.left; x < r.right; x++) { changed[y][x] = true; }
+        }
+        bool covered[SIDE][SIDE] = {0};
+        for (int k = 0; k < damage.count; k++) {
+            BtrcWaylandPixelRect d = damage.rects[k];
+            assert(d.left >= 0 && d.left < d.right && d.right <= SIDE);
+            assert(d.top >= 0 && d.top < d.bottom && d.bottom <= SIDE);
+            for (int y = d.top; y < d.bottom; y++) {
+                for (int x = d.left; x < d.right; x++) {
+                    assert(!covered[y][x]);
+                    covered[y][x] = true;
+                }
+            }
+        }
+        for (int y = 0; y < SIDE; y++) {
+            for (int x = 0; x < SIDE; x++) {
+                assert(!changed[y][x] || covered[y][x]);
+                if (i < exactThrough) { assert(covered[y][x] == changed[y][x]); }
+            }
+        }
+    }
+}
+
+static void checkDamageSplits(void) {
+    /* Scrollbars overlap at a corner. The pixels inside the view stay clean
+     * whichever bar moves first. */
+    BtrcWaylandPixelRect vertical = {34, 0, 39, 36}, horizontal = {1, 34, 36, 39};
+    expectDamage((BtrcWaylandPixelRect[]){vertical, horizontal, vertical}, 3, 3);
+    expectDamage((BtrcWaylandPixelRect[]){horizontal, vertical, horizontal}, 3, 3);
+    /* A band crosses several disjoint rectangles. */
+    expectDamage((BtrcWaylandPixelRect[]){{3, 1, 6, 38}, {11, 2, 14, 39}, {23, 1, 26, 39},
+                                          {1, 5, 36, 8}, {1, 15, 36, 18}}, 5, 5);
+    BtrcWaylandPixelRect strips[32];
+    for (int i = 0; i < 16; i++) {
+        strips[i] = (BtrcWaylandPixelRect){2 * i + 1, 0, 2 * i + 2, 39};
+        strips[i + 16] = (BtrcWaylandPixelRect){0, 2 * i + 1, 39, 2 * i + 2};
+    }
+    expectDamage(strips, 32, 16);
+    /* Two bands plus the new rectangle exactly fill the list. The same
+     * split one slot later needs a merge. */
+    strips[14] = (BtrcWaylandPixelRect){0, 1, 3, 2};
+    strips[15] = (BtrcWaylandPixelRect){2, 3, 5, 4};
+    expectDamage(strips, 16, 15);
+    strips[14] = (BtrcWaylandPixelRect){29, 0, 30, 39};
+    expectDamage(strips, 16, 15);
+}
+
 static BtrcShimControl *page, *sidebar, *cards[CARDS], *bar, *labels[CARDS], *buttons[CARDS];
 static double shift;
 
@@ -132,6 +190,7 @@ static void expectFullRepaint(BtrcShimWindow *w) {
 }
 
 int main(void) {
+    checkDamageSplits();
     assert(btrcShimInit());
     BtrcShimWindow *w = btrcShimWindowCreate("btrc scene present budget", WIDTH, HEIGHT);
     assert(w);
