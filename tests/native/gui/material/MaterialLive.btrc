@@ -151,7 +151,17 @@ class Journey implements IApplicationWork {
 	}
 
 	private void advance() {
-		if (self._deadline.elapsed() > 20.0f) { throw f"timeout at step {self.step}"; }
+		if (self._deadline.elapsed() > 20.0f) {
+			if (self.step == 3 || self.step == 4) { MaterialProbe.describe(); }
+			throw f"timeout at step {self.step}";
+		}
+		/* AppKit installs backdrop layers asynchronously, both when the views
+		 * appear and when inactive views become active. Yield the main loop
+		 * until this phase's layers are present, within the journey deadline. */
+		if (self.step == 3 || self.step == 4) {
+			int expected = self.step == 3 ? 5 - MaterialProbe.inactiveFollowers() : 5;
+			if (MaterialProbe.backdropMaterials() != expected) { GUI.postAfter(0.016, self); return; }
+		}
 		if (self.step == 1) {
 			/* The first frame creates the renderer. The second uses it for
 			 * the icon and the grain. */
@@ -163,18 +173,13 @@ class Journey implements IApplicationWork {
 			if (maybe == null) { GUI.postAfter(0.005, self); return; }
 			self.check(self.scene.complete, "the second frame records everything");
 			self._pixels = maybe;
-			/* AppKit builds the materials' layers in its next turns. */
 			self.step = 3;
-			GUI.postAfter(0.3, self);
-			return;
 		} else if (self.step == 3) {
 			MaterialProbe.describe();
 			int followers = MaterialProbe.inactiveFollowers();
 			self.check(MaterialProbe.backdropMaterials() == 5 - followers, f"every active material has a backdrop layer, found {MaterialProbe.backdropMaterials()} with {followers} inactive");
 			MaterialProbe.activateFollowers();
 			self.step = 4;
-			GUI.postAfter(0.3, self);
-			return;
 		} else if (self.step == 4) {
 			var pixels = self._pixels ?? Image(1, 1);
 			int glass = (self.scene.bar.isGlass() ? 1 : 0) + (self.scene.popover.isGlass() ? 1 : 0) + (self.scene.sheet.isGlass() ? 1 : 0);
