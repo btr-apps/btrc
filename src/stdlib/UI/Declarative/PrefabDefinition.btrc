@@ -936,9 +936,7 @@ class PrefabDefinition {
 	/// checked when the template compiles.
 	///
 	/// @throws `where: what` for the first mistake
-	public void check() {
-		self.checkPart(self.bodyPart());
-	}
+	public void check() { self.checkPart(self.bodyPart()); }
 
 	private void checkPart(Part part) {
 		string where = part.location(self.name());
