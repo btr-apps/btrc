@@ -262,6 +262,14 @@ static void btrcWinWebAttach(BtrcWinWeb* web, ICoreWebView2Controller* controlle
 	web->controller = controller;
 	controller->lpVtbl->AddRef(controller);
 	if (FAILED(controller->lpVtbl->get_CoreWebView2(controller, &web->view)) || web->view == NULL) { return; }
+	/* A web view's input window may belong to its browser process. Let a
+	 * private test session verify that process against the hosting view. */
+	wchar_t session[2];
+	UINT32 browser = 0;
+	if (GetEnvironmentVariableW(L"BTRC_UI_PRIVATE_SESSION", session, 2) == 1 && session[0] == L'1' &&
+		SUCCEEDED(web->view->lpVtbl->get_BrowserProcessId(web->view, &browser)) && browser != 0) {
+		SetPropW(web->host, L"BtrcWebBrowserProcess", (HANDLE)(UINT_PTR)browser);
+	}
 	ICoreWebView2Settings* settings = NULL;
 	if (SUCCEEDED(web->view->lpVtbl->get_Settings(web->view, &settings)) && settings != NULL) {
 		settings->lpVtbl->put_IsStatusBarEnabled(settings, FALSE);
@@ -906,6 +914,7 @@ static LRESULT CALLBACK btrcWinWebHostProcedure(HWND handle, UINT message, WPARA
 static void btrcWinWebFree(void* data) {
 	BtrcWinWeb* web = data;
 	web->closed = true;
+	RemovePropW(web->host, L"BtrcWebBrowserProcess");
 	for (int index = 0; index < btrcWinEngine.waitingCount; index++) {
 		if (btrcWinEngine.waiting[index] == web) { btrcWinEngine.waiting[index] = btrcWinEngine.waiting[--btrcWinEngine.waitingCount]; break; }
 	}

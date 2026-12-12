@@ -8,10 +8,9 @@ each row's executable, the toolkit module built beside it
 (btrc-toolkit-winui.dll), and the suite's web bundle are copied into
 gui-conformance-<target> there; WebView2 runs directly against the
 system Evergreen runtime without shipping WebView2Loader.dll. On Windows, each
-case of each published executable runs as its own process, with real input: the
-probe moves the session's pointer and types on its keyboard (SendInput), so the
-rows run only in a session made for tests. windows.yml's win32-native job
-is one; the local guest is another (tests/targets/windows/vm.py).
+case of each published executable runs as its own process. The probe uses UI
+Automation and targeted window messages in a private test session on
+the win32-native runner or in the local guest (tests/targets/windows/vm.py).
 """
 
 import os
@@ -48,6 +47,18 @@ def published(target):
     return Path(evidence) / f"gui-conformance-{target}" if evidence else None
 
 
+def test_windows_conformance_input_stays_in_the_application():
+    source = (SUITE / "probes/windows/Win32Input.c").read_text(encoding="utf-8")
+    forbidden = (
+        "SendInput", "InjectSyntheticPointerInput", "InjectTouchInput", "SetCursorPos", "SetPhysicalCursorPos",
+        "keybd_event", "mouse_event", "AttachThreadInput", "SetForegroundWindow", "BringWindowToTop",
+    )
+    assert not any(name in source for name in forbidden)
+    assert "IUIAutomationElement_get_CurrentProcessId" in source
+    assert "IUIAutomationElement_get_CurrentNativeWindowHandle" in source
+    assert "BtrcWebBrowserProcess" in source
+
+
 @pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "ubsan"])
 @pytest.mark.parametrize("target", sorted(shell.TARGETS))
 @pytest.mark.parametrize("frontend", sorted(shell.FRONTENDS))
@@ -72,12 +83,13 @@ def test_windows_conformance_builds(tmp_path, request, monkeypatch, frontend, ta
         assert DependencyAudit().binary_problems(module, target_label) == []
     imports = {name.lower() for name in BinaryImports.read(executable)}
     assert "advapi32.dll" in imports and "webview2loader.dll" not in imports, sorted(imports)
-    binary = executable.read_bytes()
-    assert b"webview2loader" not in binary.lower()
-    assert re.search(b"w\x00e\x00b\x00v\x00i\x00e\x00w\x002\x00l\x00o\x00a\x00d\x00e\x00r\x00", binary, re.I) is None
     architecture = "x64" if target == "windows-x64" else "arm64"
-    assert f"EBWebView\\{architecture}\\EmbeddedBrowserWebView.dll".encode("utf-16le") in binary
-    assert b"CreateWebViewEnvironmentWithOptionsInternal" in binary
+    for artifact in (executable, *toolkits):
+        binary = artifact.read_bytes()
+        assert b"webview2loader" not in binary.lower()
+        assert "webview2loader".encode("utf-16le") not in binary.lower()
+        assert f"EBWebView\\{architecture}\\EmbeddedBrowserWebView.dll".encode("utf-16le") in binary
+        assert b"CreateWebViewEnvironmentWithOptionsInternal" in binary
     directory = published(target)
     if directory is None:
         return
@@ -111,8 +123,8 @@ def test_windows_conformance_case(name, frontend, target, sanitized):
     assert executable.is_file(), sorted(path.name for path in directory.iterdir()) if directory.is_dir() else directory
     environment = {
         **os.environ,
-        # The probe sends real input: this session was made for tests.
         "BTRC_UI_PRIVATE_SESSION": "1",
+        "BTRC_GUI_BACKGROUND": "1",
         # A hosted runner cannot be watched: the probe says what it found.
         "BTRC_CONFORMANCE_TRACE": "1",
         "BTRC_CONFORMANCE_WEB": str(directory / "web"),
@@ -137,7 +149,7 @@ def toolkit_report(executable, environment, choice=""):
 
 def windows_report_environment():
     environment = {key: value for key, value in os.environ.items() if key != "BTRC_UI_TOOLKIT"}
-    environment.update({"BTRC_UI_PRIVATE_SESSION": "1", "BTRC_CONFORMANCE_TRACE": "1"})
+    environment.update({"BTRC_UI_PRIVATE_SESSION": "1", "BTRC_CONFORMANCE_TRACE": "1", "BTRC_GUI_BACKGROUND": "1"})
     return environment
 
 

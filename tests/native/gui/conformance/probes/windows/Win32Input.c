@@ -1,16 +1,6 @@
-/* Input on Windows, as Windows' own UI testing gives it. The keyboard, the
- * wheel and the pointer's position are SendInput, which the system delivers
- * as it does a person's devices, to whatever window has the keyboard or is
- * under the pointer. A press and release on a native control (a child
- * window of a program's window that is neither its drawn content nor a web
- * engine's) is UI Automation: the control under the point is focused and
- * driven through its pattern (Invoke, Toggle, SelectionItem,
- * ExpandCollapse), which works whether the system or XAML draws it. A press
- * that moves before its release is a gesture, and a gesture on a control is
- * a synthetic touch (InjectSyntheticPointerInput). Everything on drawn or
- * web content is the real mouse. The probe also does a person's part of
- * bringing a window to the front, and asks it to close the way its title
- * bar does. */
+/* The probe addresses a conformance window directly. Clicks on native
+ * controls use UI Automation. Pointer gestures, wheel and keyboard input
+ * are messages to the window or its children. */
 #include "../shim/RealInput.h"
 #include "../ConformanceProbe.h"
 
@@ -22,41 +12,38 @@
 #include <windows.h>
 #include <ole2.h>
 #include <uiautomation.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
+/* ModalProbe selects a dialog on a helper thread. It must never change
+ * which window the main thread addresses. */
+static _Thread_local HWND selected;
+
+static DWORD processOf(HWND window) {
+    DWORD process = 0;
+    if (window != NULL) { GetWindowThreadProcessId(window, &process); }
+    return process;
+}
+
+static bool belongs(HWND root, HWND window) {
+    return processOf(root) == GetCurrentProcessId() && processOf(window) == GetCurrentProcessId() && GetAncestor(window, GA_ROOT) == root;
+}
+
 static HWND titled(const char *title) {
     int length = MultiByteToWideChar(CP_UTF8, 0, title, -1, NULL, 0);
     wchar_t *wide = length > 0 ? malloc((size_t)length * sizeof *wide) : NULL;
     HWND window = NULL;
-    if (wide && MultiByteToWideChar(CP_UTF8, 0, title, -1, wide, length) > 0) { window = FindWindowW(L"BtrcShimWindow", wide); }
+    if (wide && MultiByteToWideChar(CP_UTF8, 0, title, -1, wide, length) > 0) {
+        while ((window = FindWindowExW(NULL, window, L"BtrcShimWindow", wide)) != NULL) {
+            if (belongs(window, window) && IsWindowVisible(window)) { break; }
+        }
+    }
     free(wide);
-    return window && IsWindowVisible(window) ? window : NULL;
-}
-
-static bool send(INPUT *inputs, UINT count) { return SendInput(count, inputs, sizeof *inputs) == count; }
-
-/* Absolute positions are in 65536ths of the primary screen. */
-static bool sendMove(double x, double y) {
-    int width = GetSystemMetrics(SM_CXSCREEN);
-    int height = GetSystemMetrics(SM_CYSCREEN);
-    INPUT input;
-    memset(&input, 0, sizeof input);
-    input.type = INPUT_MOUSE;
-    input.mi.dx = (LONG)(x * 65535.0 / (double)(width > 1 ? width - 1 : 1) + 0.5);
-    input.mi.dy = (LONG)(y * 65535.0 / (double)(height > 1 ? height - 1 : 1) + 0.5);
-    input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
-    return send(&input, 1);
-}
-
-static bool sendButton(bool down) {
-    INPUT input;
-    memset(&input, 0, sizeof input);
-    input.type = INPUT_MOUSE;
-    input.mi.dwFlags = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
-    return send(&input, 1);
+    return window;
 }
 
 static bool traced(void);
@@ -70,41 +57,48 @@ static const IID toggleInterface = {0x94cf8058, 0x9b8d, 0x4ab9, {0x8b, 0xfd, 0x4
 static const IID selectionItemInterface = {0xa8efa66a, 0x0fda, 0x421a, {0x91, 0x94, 0x38, 0x02, 0x1f, 0x35, 0x78, 0xea}};
 static const IID expandCollapseInterface = {0x619be086, 0x1f4e, 0x4ee4, {0xba, 0xfa, 0x21, 0x01, 0x28, 0x73, 0x87, 0x30}};
 
-/* The pointer: where it was last sent, and a press on a control, which is
- * held until it is known to be a click or a gesture. */
-static struct {
-    double x, y;
-    bool held;
-    bool gesture;
-    POINT press;
-    HSYNTHETICPOINTERDEVICE touch;
-} pointer;
-
-/* Whether a screen position is on a native control of this program's
- * window: a child window that is not the drawn content (BtrcShimContent,
- * with the panel XAML shows it in) and not a web engine's. A window of the
- * caller's thread that hit-tests as transparent is passed through. */
-static bool onControl(POINT at) {
-    HWND under = WindowFromPoint(at);
-    DWORD process = 0;
-    if (under == NULL) { return false; }
-    GetWindowThreadProcessId(under, &process);
-    HWND root = GetAncestor(under, GA_ROOT);
-    wchar_t name[64] = L"";
-    if (process != GetCurrentProcessId() || root == NULL || root == under || !GetClassNameW(root, name, 64) || wcscmp(name, L"BtrcShimWindow") != 0) { return false; }
-    for (HWND window = under; window != NULL && window != root; window = GetParent(window)) {
-        if (!GetClassNameW(window, name, 64)) { return false; }
-        if (wcscmp(name, L"BtrcShimContent") == 0 || wcsncmp(name, L"Chrome_", 7) == 0) { return false; }
-    }
-    return true;
-}
-
 typedef struct Press {
+    LONG references;
+    LONG cancelled;
+    HWND root;
+    HWND target;
     POINT at;
     HRESULT result;
     /* What was done, for BTRC_CONFORMANCE_TRACE. */
     char done[160];
 } Press;
+
+static void releasePress(Press *press) {
+    if (InterlockedDecrement(&press->references) == 0) { free(press); }
+}
+
+static bool canPress(Press *press) {
+    return !InterlockedCompareExchange(&press->cancelled, 0, 0) && belongs(press->root, press->target) &&
+        WindowFromPoint(press->at) == press->target;
+}
+
+/* XAML elements often have no HWND. Check the process on the path to
+ * their nearest native ancestor, then check the ancestor's window. */
+static bool localElement(IUIAutomation *automation, IUIAutomationElement *element, Press *press) {
+    IUIAutomationTreeWalker *walker = NULL;
+    bool local = false;
+    IUIAutomationElement_AddRef(element);
+    for (int depth = 0; element && depth < 32; depth++) {
+        int process = 0;
+        UIA_HWND window = NULL;
+        if (FAILED(IUIAutomationElement_get_CurrentProcessId(element, &process)) || (DWORD)process != GetCurrentProcessId() ||
+            FAILED(IUIAutomationElement_get_CurrentNativeWindowHandle(element, &window))) { break; }
+        if (window != NULL) { local = belongs(press->root, (HWND)window); break; }
+        if (!walker && FAILED(IUIAutomation_get_RawViewWalker(automation, &walker))) { break; }
+        IUIAutomationElement *parent = NULL;
+        if (!walker || FAILED(IUIAutomationTreeWalker_GetParentElement(walker, element, &parent))) { break; }
+        IUIAutomationElement_Release(element);
+        element = parent;
+    }
+    if (element) { IUIAutomationElement_Release(element); }
+    if (walker) { IUIAutomationTreeWalker_Release(walker); }
+    return local;
+}
 
 static bool supports(IUIAutomationElement *element, PATTERNID pattern, const IID *type, IUnknown **found) {
     *found = NULL;
@@ -126,6 +120,7 @@ static HRESULT act(IUIAutomation *automation, IUIAutomationElement *element, Pre
     HRESULT result = IUIAutomation_get_ControlViewWalker(automation, &walker);
     IUIAutomationElement_AddRef(element);
     for (int depth = 0; SUCCEEDED(result) && element != NULL && depth < 12; depth++) {
+        if (!localElement(automation, element, press) || !canPress(press)) { result = E_ACCESSDENIED; break; }
         CONTROLTYPEID kind = 0;
         BOOL enabled = TRUE;
         BOOL focusable = FALSE;
@@ -141,15 +136,18 @@ static HRESULT act(IUIAutomation *automation, IUIAutomationElement *element, Pre
         bool editable = !invoke && !toggle && !select && !expand && focusable && (has(element, UIA_ValuePatternId) || has(element, UIA_TextPatternId));
         if (invoke || toggle || select || expand || editable) {
             /* A click on a disabled control does nothing. */
-            if (!enabled) {
+            if (!canPress(press)) {
+                result = E_ACCESSDENIED;
+            } else if (!enabled) {
                 snprintf(press->done, sizeof press->done, "nothing: control type %d is disabled", (int)kind);
                 result = S_OK;
             } else {
-                if (focusable) { IUIAutomationElement_SetFocus(element); }
-                if (invoke) { result = IUIAutomationInvokePattern_Invoke((IUIAutomationInvokePattern *)pattern); }
-                if (toggle) { result = IUIAutomationTogglePattern_Toggle((IUIAutomationTogglePattern *)pattern); }
-                if (select) { result = IUIAutomationSelectionItemPattern_Select((IUIAutomationSelectionItemPattern *)pattern); }
-                if (expand) {
+                if (focusable) { result = IUIAutomationElement_SetFocus(element); }
+                if (!canPress(press)) { result = E_ACCESSDENIED; }
+                else if (invoke) { result = IUIAutomationInvokePattern_Invoke((IUIAutomationInvokePattern *)pattern); }
+                else if (toggle) { result = IUIAutomationTogglePattern_Toggle((IUIAutomationTogglePattern *)pattern); }
+                else if (select) { result = IUIAutomationSelectionItemPattern_Select((IUIAutomationSelectionItemPattern *)pattern); }
+                else if (expand) {
                     enum ExpandCollapseState state = ExpandCollapseState_Collapsed;
                     IUIAutomationExpandCollapsePattern_get_CurrentExpandCollapseState((IUIAutomationExpandCollapsePattern *)pattern, &state);
                     result = state == ExpandCollapseState_Expanded ? IUIAutomationExpandCollapsePattern_Collapse((IUIAutomationExpandCollapsePattern *)pattern) : IUIAutomationExpandCollapsePattern_Expand((IUIAutomationExpandCollapsePattern *)pattern);
@@ -180,7 +178,8 @@ static DWORD WINAPI pressing(void *context) {
     HRESULT started = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     IUIAutomation *automation = NULL;
     IUIAutomationElement *element = NULL;
-    HRESULT result = CoCreateInstance(&automationClass, NULL, CLSCTX_INPROC_SERVER, &automationInterface, (void **)&automation);
+    HRESULT result = FAILED(started) ? started : CoCreateInstance(&automationClass, NULL, CLSCTX_INPROC_SERVER, &automationInterface, (void **)&automation);
+    if (SUCCEEDED(result) && !canPress(press)) { result = E_ACCESSDENIED; }
     if (SUCCEEDED(result)) { result = IUIAutomation_ElementFromPoint(automation, press->at, &element); }
     if (SUCCEEDED(result) && element == NULL) { result = E_FAIL; }
     if (SUCCEEDED(result)) { result = act(automation, element, press); }
@@ -188,216 +187,179 @@ static DWORD WINAPI pressing(void *context) {
     if (automation != NULL) { IUIAutomation_Release(automation); }
     if (SUCCEEDED(started)) { CoUninitialize(); }
     press->result = result;
+    releasePress(press);
     return 0;
 }
 
-static HRESULT automate(POINT at) {
-    Press press = {at, E_FAIL, ""};
-    HANDLE thread = CreateThread(NULL, 0, pressing, &press, 0, NULL);
-    if (thread == NULL) { return HRESULT_FROM_WIN32(GetLastError()); }
+static HRESULT automate(HWND target, POINT at) {
+    /* A timed-out COM call may outlive the message pump's deadline. */
+    Press *press = calloc(1, sizeof *press);
+    if (!press) { return E_OUTOFMEMORY; }
+    press->references = 2;
+    press->root = selected;
+    press->target = target;
+    press->at = at;
+    HANDLE thread = CreateThread(NULL, 0, pressing, press, 0, NULL);
+    if (thread == NULL) {
+        HRESULT error = HRESULT_FROM_WIN32(GetLastError());
+        free(press);
+        return error;
+    }
     ULONGLONG deadline = GetTickCount64() + 10000u;
     for (;;) {
         ULONGLONG now = GetTickCount64();
-        DWORD woke = MsgWaitForMultipleObjectsEx(1, &thread, now >= deadline ? 0u : (DWORD)(deadline - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (now >= deadline) { break; }
+        DWORD woke = MsgWaitForMultipleObjectsEx(1, &thread, (DWORD)(deadline - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (woke != WAIT_OBJECT_0 + 1) { break; }
         MSG message;
-        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+        if (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
     }
     bool finished = WaitForSingleObject(thread, 0) == WAIT_OBJECT_0;
     CloseHandle(thread);
-    if (!finished) { return HRESULT_FROM_WIN32(ERROR_TIMEOUT); }
-    if (traced()) { fprintf(stderr, "probe: automation at %ld,%ld: %s\n", at.x, at.y, press.done); }
-    return press.result;
+    if (!finished) { InterlockedExchange(&press->cancelled, 1); }
+    if (finished && traced()) { fprintf(stderr, "probe: automation at %ld,%ld: %s\n", at.x, at.y, press->done); }
+    HRESULT result = finished ? press->result : HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    releasePress(press);
+    return result;
 }
 
-/* One contact of a synthetic touch screen. */
-static bool touch(POINT at, POINTER_FLAGS flags) {
-    if (pointer.touch == NULL) { pointer.touch = CreateSyntheticPointerDevice(PT_TOUCH, 1, POINTER_FEEDBACK_NONE); }
-    if (pointer.touch == NULL) { return false; }
-    POINTER_TYPE_INFO contact;
-    memset(&contact, 0, sizeof contact);
-    contact.type = PT_TOUCH;
-    contact.touchInfo.pointerInfo.pointerType = PT_TOUCH;
-    contact.touchInfo.pointerInfo.pointerId = 0;
-    contact.touchInfo.pointerInfo.ptPixelLocation = at;
-    contact.touchInfo.pointerInfo.pointerFlags = flags;
-    contact.touchInfo.touchFlags = TOUCH_FLAG_NONE;
-    contact.touchInfo.touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_ORIENTATION | TOUCH_MASK_PRESSURE;
-    contact.touchInfo.rcContact = (RECT){at.x - 2, at.y - 2, at.x + 2, at.y + 2};
-    contact.touchInfo.orientation = 90;
-    contact.touchInfo.pressure = 32000;
-    return InjectSyntheticPointerInput(pointer.touch, &contact, 1);
+/* A press stays on its original target throughout a drag. A control click
+ * waits for release so UI Automation and the mouse never both activate it. */
+static struct {
+    HWND held;
+    bool pending;
+    POINT at;
+    POINT press;
+} pointer;
+
+static bool hasClass(HWND window, const wchar_t *wanted) {
+    wchar_t name[96];
+    return GetClassNameW(window, name, 96) != 0 && wcscmp(name, wanted) == 0;
 }
 
-static POINT pixel(double x, double y) { return (POINT){(LONG)(x + 0.5), (LONG)(y + 0.5)}; }
+/* Only the selected window's own WebView2 may cross a process boundary.
+ * Its host records the browser PID obtained from the control's COM object. */
+static bool webTarget(HWND target) {
+    DWORD process = processOf(target);
+    if (!process || GetAncestor(target, GA_ROOT) != selected) { return false; }
+    for (HWND at = target; at != NULL && at != selected; at = GetAncestor(at, GA_PARENT)) {
+        if (hasClass(at, L"BtrcShimWebHost") && belongs(selected, at)) {
+            return process == GetCurrentProcessId() || process == (DWORD)(UINT_PTR)GetPropW(at, L"BtrcWebBrowserProcess");
+        }
+        DWORD owner = processOf(at);
+        if (owner != process && owner != GetCurrentProcessId()) { return false; }
+    }
+    return false;
+}
+
+static HWND targetAt(POINT at) {
+    HWND hit = WindowFromPoint(at);
+    if (!belongs(selected, hit)) { return webTarget(hit) ? hit : NULL; }
+    for (HWND parent = hit; parent != NULL && parent != selected; parent = GetAncestor(parent, GA_PARENT)) {
+        if (hasClass(parent, L"BtrcShimContent")) { return selected; }
+    }
+    return hit;
+}
+
+static bool mouse(HWND target, UINT message, POINT at, WPARAM flags) {
+    if (!target || !ScreenToClient(target, &at)) { return false; }
+    if (!belongs(selected, target) && !webTarget(target)) { return false; }
+    return PostMessageW(target, message, flags, MAKELPARAM(at.x, at.y)) != 0;
+}
 
 static bool win32Move(double x, double y) {
-    POINT at = pixel(x, y);
-    if (pointer.held && !pointer.gesture && (at.x != pointer.press.x || at.y != pointer.press.y)) {
-        if (!touch(pointer.press, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT)) { return false; }
-        pointer.gesture = true;
+    if (!(x >= LONG_MIN && x <= LONG_MAX && y >= LONG_MIN && y <= LONG_MAX)) { return false; }
+    POINT at = {(LONG)lround(x), (LONG)lround(y)};
+    HWND target = pointer.held ? pointer.held : targetAt(at);
+    if (!target) { return false; }
+    if (pointer.pending) {
+        if (at.x == pointer.press.x && at.y == pointer.press.y) { return true; }
+        if (!mouse(target, WM_LBUTTONDOWN, pointer.press, MK_LBUTTON)) { return false; }
+        pointer.pending = false;
     }
-    if (pointer.gesture && !touch(at, POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT)) { return false; }
-    pointer.x = x;
-    pointer.y = y;
-    return sendMove(x, y);
+    pointer.at = at;
+    return mouse(target, WM_MOUSEMOVE, at, pointer.held ? MK_LBUTTON : 0);
 }
 
-/* A press on a control waits for what follows it; anywhere else it is the
- * mouse's. */
+static bool win32MoveInWindow(double x, double y) {
+    POINT origin = {0, 0};
+    if (!belongs(selected, selected) || !ClientToScreen(selected, &origin)) { return false; }
+    double scale = (double)GetDpiForWindow(selected) / 96.0;
+    return scale > 0.0 && win32Move(origin.x + x * scale, origin.y + y * scale);
+}
+
 static bool win32Button(bool down) {
-    POINT at = pixel(pointer.x, pointer.y);
     if (down) {
-        pointer.held = onControl(at);
-        pointer.gesture = false;
-        pointer.press = at;
-        return pointer.held || sendButton(true);
+        HWND target = targetAt(pointer.at);
+        if (!target || pointer.held) { return false; }
+        pointer.pending = target != selected && !webTarget(target);
+        if (!pointer.pending && !mouse(target, WM_LBUTTONDOWN, pointer.at, MK_LBUTTON)) { return false; }
+        pointer.held = target;
+        pointer.press = pointer.at;
+        return true;
     }
-    if (!pointer.held) { return sendButton(false); }
-    pointer.held = false;
-    if (pointer.gesture) {
-        pointer.gesture = false;
-        return touch(at, POINTER_FLAG_UP);
+    HWND target = pointer.held;
+    pointer.held = NULL;
+    if (!target) { return false; }
+    if (pointer.pending) {
+        pointer.pending = false;
+        HRESULT result = automate(target, pointer.press);
+        if (result != S_FALSE) { return SUCCEEDED(result); }
+        /* A noninteractive XAML panel leaves pointer events to its host. */
+        for (HWND parent = target; parent != NULL && parent != selected; parent = GetAncestor(parent, GA_PARENT)) {
+            if (hasClass(parent, L"BtrcXamlHost")) { target = parent; break; }
+        }
+        if (!mouse(target, WM_LBUTTONDOWN, pointer.press, MK_LBUTTON)) { return false; }
     }
-    HRESULT result = automate(pointer.press);
-    if (result != S_FALSE) { return SUCCEEDED(result); }
-    /* Nothing there acts on a click: it is the mouse's after all. */
-    return sendButton(true) && sendButton(false);
+    return mouse(target, WM_LBUTTONUP, pointer.at, 0);
 }
 
+/* The shim routes wheel events to the view under the indicated screen point. */
 static bool win32Wheel(double deltaX, double deltaY) {
-    INPUT inputs[2];
-    UINT count = 0;
-    memset(inputs, 0, sizeof inputs);
-    if (deltaY != 0.0) {
-        inputs[count].type = INPUT_MOUSE;
-        inputs[count].mi.dwFlags = MOUSEEVENTF_WHEEL;
-        inputs[count].mi.mouseData = (DWORD)(LONG)(deltaY * WHEEL_DELTA);
-        count++;
-    }
-    if (deltaX != 0.0) {
-        inputs[count].type = INPUT_MOUSE;
-        inputs[count].mi.dwFlags = MOUSEEVENTF_HWHEEL;
-        inputs[count].mi.mouseData = (DWORD)(LONG)(deltaX * WHEEL_DELTA);
-        count++;
-    }
-    return count == 0 || send(inputs, count);
+    LPARAM point = MAKELPARAM(pointer.at.x, pointer.at.y);
+    if (!belongs(selected, selected) || !targetAt(pointer.at)) { return false; }
+    if (deltaY && !PostMessageW(selected, WM_MOUSEWHEEL, MAKEWPARAM(0, (SHORT)(deltaY * WHEEL_DELTA)), point)) { return false; }
+    return !deltaX || PostMessageW(selected, WM_MOUSEHWHEEL, MAKEWPARAM(0, (SHORT)(deltaX * WHEEL_DELTA)), point);
 }
 
-static void stroke(INPUT *input, WORD key, bool down) {
-    memset(input, 0, sizeof *input);
-    input->type = INPUT_KEYBOARD;
-    input->ki.wVk = key;
-    input->ki.wScan = (WORD)MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
-    /* The arrows share their scan codes with the number pad. */
-    bool extended = key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN;
-    input->ki.dwFlags = (down ? 0u : KEYEVENTF_KEYUP) | (extended ? KEYEVENTF_EXTENDEDKEY : 0u);
+static HWND keyboardTarget(void) {
+    if (!belongs(selected, selected) || !IsWindowEnabled(selected) || !IsWindowVisible(selected)) { return NULL; }
+    DWORD thread = GetWindowThreadProcessId(selected, NULL);
+    GUITHREADINFO info = {.cbSize = sizeof info};
+    if (!thread || !GetGUIThreadInfo(thread, &info)) { return NULL; }
+    if (belongs(selected, info.hwndFocus)) { return info.hwndFocus; }
+    return selected;
 }
 
-static bool tap(WORD key, bool control) {
-    INPUT inputs[4];
-    UINT count = 0;
-    if (control) { stroke(&inputs[count++], VK_CONTROL, true); }
-    stroke(&inputs[count++], key, true);
-    stroke(&inputs[count++], key, false);
-    if (control) { stroke(&inputs[count++], VK_CONTROL, false); }
-    return send(inputs, count);
+static bool tap(WORD key) {
+    HWND target = keyboardTarget();
+    if (!target) { return false; }
+    DWORD scan = MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
+    DWORD flags = (scan << 16) | 1u;
+    if (key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN) { flags |= 1u << 24; }
+    return PostMessageW(target, WM_KEYDOWN, key, flags) && belongs(selected, target) &&
+        PostMessageW(target, WM_KEYUP, key, flags | 0xc0000000u);
 }
 
-/* Each UTF-16 unit is typed as itself: no layout has every character. */
 static bool win32Text(const char *text, void (*typed)(void)) {
     int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, NULL, 0);
     wchar_t *wide = length > 0 ? malloc((size_t)length * sizeof *wide) : NULL;
     bool sent = wide && MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, length) > 0;
+    HWND target = keyboardTarget();
     for (int index = 0; sent && wide[index]; index++) {
-        INPUT inputs[2];
-        memset(inputs, 0, sizeof inputs);
-        inputs[0].type = INPUT_KEYBOARD;
-        inputs[0].ki.wScan = wide[index];
-        inputs[0].ki.dwFlags = KEYEVENTF_UNICODE;
-        inputs[1] = inputs[0];
-        inputs[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-        sent = send(inputs, 2);
-        typed();
+        sent = belongs(selected, target) && PostMessageW(target, WM_CHAR, wide[index], 1);
+        if (sent) { typed(); }
     }
     free(wide);
     return sent;
 }
 
-/* BTRC_CONFORMANCE_TRACE=1 says on stderr why a window could not be brought
- * to the front, for a host that cannot be watched. */
-static void explain(HWND window, UINT sent) {
-    const char *wanted = getenv("BTRC_CONFORMANCE_TRACE");
-    if (!wanted || strcmp(wanted, "1") != 0) { return; }
-    HWND front = GetForegroundWindow();
-    wchar_t name[64] = L"";
-    wchar_t desktop[64] = L"";
-    DWORD session = 0;
-    DWORD needed = 0;
-    HDESK input = OpenInputDesktop(0, FALSE, GENERIC_READ);
-    if (front) { GetClassNameW(front, name, 64); }
-    if (input) { GetUserObjectInformationW(input, UOI_NAME, desktop, sizeof desktop, &needed); CloseDesktop(input); }
-    ProcessIdToSessionId(GetCurrentProcessId(), &session);
-    fprintf(stderr, "probe: wanted window %p in front, found %p (%ls); keys sent %u of 2, last error %lu; session %lu, input desktop %ls\n",
-        (void *)window, (void *)front, name, sent, (unsigned long)GetLastError(), (unsigned long)session, input ? desktop : L"(none)");
-}
-
-/* A click on a window's title bar, in its left half: what a person does to a
- * window they want in front. It reaches nothing in the window's content. */
-static void clickTitle(HWND window) {
-    static DWORD last;
-    RECT frame;
-    DWORD now = GetTickCount();
-    /* Two clicks in one place inside the double-click time would maximize it. */
-    if (last != 0 && now - last < 2000u) { return; }
-    if (!GetWindowRect(window, &frame) || frame.right - frame.left < 120) { return; }
-    last = now;
-    sendMove((double)(frame.left + (frame.right - frame.left) / 3), (double)(frame.top + 12));
-    sendButton(true);
-    sendButton(false);
-}
-
-/* The system lets a process bring its own window to the front only after
- * input reached it; a tap of Alt is the least input that counts. Where that
- * is not enough, the thread joins the input of the one that has the front,
- * which is allowed to hand it over. A shell surface that will not (the Start
- * menu, the search box, a first-run panel: a host that was just started may
- * have one open) is dismissed as a person dismisses it, with Escape and then
- * a click on the window wanted. */
-static bool toFront(HWND window) {
-    if (GetForegroundWindow() == window) { return true; }
-    INPUT inputs[2];
-    stroke(&inputs[0], VK_MENU, true);
-    stroke(&inputs[1], VK_MENU, false);
-    UINT sent = SendInput(2, inputs, sizeof *inputs);
-    if (IsIconic(window)) { ShowWindow(window, SW_RESTORE); }
-    for (int attempt = 0; attempt < 2; attempt++) {
-        HWND front = GetForegroundWindow();
-        DWORD other = front ? GetWindowThreadProcessId(front, NULL) : 0;
-        DWORD self = GetCurrentThreadId();
-        bool joined = other != 0 && other != self && AttachThreadInput(self, other, TRUE);
-        BringWindowToTop(window);
-        SetForegroundWindow(window);
-        if (joined) { AttachThreadInput(self, other, FALSE); }
-        if (GetForegroundWindow() == window) { return true; }
-        if (attempt == 0) {
-            tap(VK_ESCAPE, false);
-            Sleep(120);
-        }
-    }
-    clickTitle(window);
-    Sleep(120);
-    if (GetForegroundWindow() == window) { return true; }
-    explain(window, sent);
-    return false;
-}
-
 static bool win32Activate(const char *title) {
-    HWND window = titled(title);
-    return window && toFront(window);
+    selected = titled(title);
+    return selected != NULL;
 }
 
 /* The modal the program has open: its topmost window, other than the
@@ -424,89 +386,32 @@ static bool traced(void) {
     return wanted && strcmp(wanted, "1") == 0;
 }
 
-/* BTRC_CONFORMANCE_TRACE=1: what a press to a modal is about to meet. */
-static void describe(const char *what, HWND window) {
-    wchar_t name[64] = L"";
-    wchar_t title[64] = L"";
-    DWORD process = 0;
-    if (window) {
-        GetClassNameW(window, name, 64);
-        GetWindowTextW(window, title, 64);
-        GetWindowThreadProcessId(window, &process);
-    }
-    fprintf(stderr, " %s %p [%ls] '%ls'%s%s%s;", what, (void *)window, name, title,
-        window && process == GetCurrentProcessId() ? " ours" : "",
-        window && !IsWindowVisible(window) ? " hidden" : "", window && !IsWindowEnabled(window) ? " disabled" : "");
-}
-
 static bool win32Key(int key) {
-    if (traced() && (key == CONFORMANCE_KEY_RETURN || key == CONFORMANCE_KEY_ESCAPE || key == CONFORMANCE_KEY_SELECT_ALL)) {
-        GUITHREADINFO thread = { .cbSize = sizeof thread };
-        if (GetGUIThreadInfo(0, &thread)) {
-            DWORD process = 0;
-            wchar_t focusClass[64] = L"";
-            if (thread.hwndFocus) {
-                GetWindowThreadProcessId(thread.hwndFocus, &process);
-                GetClassNameW(thread.hwndFocus, focusClass, 64);
-            }
-            fprintf(stderr, "probe: key %d;", key);
-            describe("foreground", thread.hwndActive);
-            fprintf(stderr, " focus %p [%ls] process %lu", (void *)thread.hwndFocus, focusClass, (unsigned long)process);
-            if (process == GetCurrentProcessId() && _wcsicmp(focusClass, L"Edit") == 0) {
-                fprintf(stderr, " length %d", GetWindowTextLengthW(thread.hwndFocus));
-            }
-            fputc('\n', stderr);
-        }
-    }
     switch (key) {
-    case CONFORMANCE_KEY_RETURN: return tap(VK_RETURN, false);
-    case CONFORMANCE_KEY_ESCAPE: return tap(VK_ESCAPE, false);
-    case CONFORMANCE_KEY_TAB: return tap(VK_TAB, false);
-    case CONFORMANCE_KEY_LEFT: return tap(VK_LEFT, false);
-    case CONFORMANCE_KEY_RIGHT: return tap(VK_RIGHT, false);
-    case CONFORMANCE_KEY_UP: return tap(VK_UP, false);
-    case CONFORMANCE_KEY_DOWN: return tap(VK_DOWN, false);
-    case CONFORMANCE_KEY_BACKSPACE: return tap(VK_BACK, false);
-    case CONFORMANCE_KEY_SELECT_ALL: return tap('A', true);
+    case CONFORMANCE_KEY_RETURN: return tap(VK_RETURN);
+    case CONFORMANCE_KEY_ESCAPE: return tap(VK_ESCAPE);
+    case CONFORMANCE_KEY_TAB: return tap(VK_TAB);
+    case CONFORMANCE_KEY_LEFT: return tap(VK_LEFT);
+    case CONFORMANCE_KEY_RIGHT: return tap(VK_RIGHT);
+    case CONFORMANCE_KEY_UP: return tap(VK_UP);
+    case CONFORMANCE_KEY_DOWN: return tap(VK_DOWN);
+    case CONFORMANCE_KEY_BACKSPACE: return tap(VK_BACK);
+    case CONFORMANCE_KEY_SELECT_ALL: {
+        HWND target = keyboardTarget();
+        if (!target) { return false; }
+        if (hasClass(target, L"Edit")) { return PostMessageW(target, EM_SETSEL, 0, -1); }
+        /* Ctrl+A's translated character, with no change to the keyboard state. */
+        return PostMessageW(target, WM_CHAR, 1, 1);
+    }
     default: return false;
     }
 }
 
-/* A modal a program opens while it is not the foreground program does not
- * get the keyboard: bring it to the front as a person's click would. */
 static bool win32Front(void) {
     HWND modal = NULL;
     EnumWindows(owning, (LPARAM)&modal);
-    if (traced()) {
-        HWND front = GetForegroundWindow();
-        GUITHREADINFO threads = { .cbSize = sizeof threads };
-        fprintf(stderr, "probe:");
-        describe("modal", modal);
-        describe("foreground", front);
-        if (front && GetGUIThreadInfo(GetWindowThreadProcessId(front, NULL), &threads)) {
-            describe("focus", threads.hwndFocus);
-            fprintf(stderr, "%s", threads.flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE) ? " in a menu;" : "");
-        }
-        fprintf(stderr, "\n");
-    }
-    return modal && toFront(modal);
-}
-
-/* The top-level window at a screen position, when another program's. */
-static bool win32Covered(double x, double y, char *name, int size) {
-    POINT point = { (LONG)x, (LONG)y };
-    HWND under = WindowFromPoint(point);
-    HWND top = under ? GetAncestor(under, GA_ROOT) : NULL;
-    DWORD process = 0;
-    if (!top) { return false; }
-    GetWindowThreadProcessId(top, &process);
-    if (process == GetCurrentProcessId()) { return false; }
-    wchar_t kind[64] = L"";
-    wchar_t title[64] = L"";
-    GetClassNameW(top, kind, 64);
-    GetWindowTextW(top, title, 64);
-    snprintf(name, (size_t)size, "[%ls] '%ls' process %lu", kind, title, (unsigned long)process);
-    return true;
+    selected = modal;
+    return selected != NULL;
 }
 
 static bool win32Close(const char *title) {
@@ -534,7 +439,7 @@ static bool win32FillsScreen(void) { return false; }
 static const RealInput win32Input = {
     .move = win32Move, .button = win32Button, .wheel = win32Wheel, .key = win32Key, .text = win32Text,
     .activate = win32Activate, .close = win32Close, .origin = win32Origin, .extent = win32Extent,
-    .fillsScreen = win32FillsScreen, .front = win32Front, .covered = win32Covered,
+    .fillsScreen = win32FillsScreen, .front = win32Front, .moveInWindow = win32MoveInWindow,
 };
 
 /* Input needs a desktop to arrive on: a session without one has none. */

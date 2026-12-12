@@ -1,13 +1,12 @@
 #ifndef BTRC_CONFORMANCE_REAL_INPUT_H
 #define BTRC_CONFORMANCE_REAL_INPUT_H
-/* Input sent the way a person's devices send it: through the display server,
- * to whatever window is under the pointer or has the keyboard. Positions are
- * the screen's, in pixels from its top left. One backend serves a process:
+/* Positions are screen pixels from the top left unless stated otherwise.
+ * One backend serves a process:
  * XTest on an X display, a wlroots compositor's virtual pointer and keyboard
- * on Wayland, SendInput on Windows, the system's input injection on Android.
+ * on Wayland, window messages and UI Automation on Windows, and the system's
+ * input injection on Android.
  *
- * This moves the session's one pointer. It is only ever opened in a private
- * headless session or on a dedicated test host, never a person's desktop. */
+ * Only open on a dedicated test host or in a private headless session. */
 #include <stdbool.h>
 
 typedef struct RealInput RealInput;
@@ -22,7 +21,7 @@ struct RealInput {
     /* Each character of UTF-8 text as its own key press. `typed` is called
      * after every step whose effect must reach the window before the next. */
     bool (*text)(const char *text, void (*typed)(void));
-    /* Bring the titled window to the front and give it the keyboard. */
+    /* Select the titled window for input. */
     bool (*activate)(const char *title);
     /* The window manager's close request. */
     bool (*close)(const char *title);
@@ -46,6 +45,11 @@ struct RealInput {
     /* Whether a window of another program is at a screen position, with
      * what it is in `name`. Unset where the session cannot tell. */
     bool (*covered)(double x, double y, char *name, int size);
+#ifdef _WIN32
+    /* Windows can address the selected window directly. Takes
+     * logical content points and leaves the system pointer alone. */
+    bool (*moveInWindow)(double x, double y);
+#endif
 };
 
 /* NULL when the display offers no way to send input. Each exists only where

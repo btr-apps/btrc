@@ -60,7 +60,9 @@ typedef struct {
 	HRESULT (STDMETHODCALLTYPE* PostWebMessageAsJson)(ICoreWebView2*, LPCWSTR);
 	BtrcWebUnusedMethod slot33[1];
 	HRESULT (STDMETHODCALLTYPE* add_WebMessageReceived)(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventHandler*, EventRegistrationToken*);
-	BtrcWebUnusedMethod slot35[9];
+	BtrcWebUnusedMethod slot35[2];
+	HRESULT (STDMETHODCALLTYPE* get_BrowserProcessId)(ICoreWebView2*, UINT32*);
+	BtrcWebUnusedMethod slot38[6];
 	HRESULT (STDMETHODCALLTYPE* add_NewWindowRequested)(ICoreWebView2*, ICoreWebView2NewWindowRequestedEventHandler*, EventRegistrationToken*);
 	BtrcWebUnusedMethod slot45[10];
 	HRESULT (STDMETHODCALLTYPE* add_WebResourceRequested)(ICoreWebView2*, ICoreWebView2WebResourceRequestedEventHandler*, EventRegistrationToken*);
