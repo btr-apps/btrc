@@ -173,9 +173,9 @@ interface IValidationRecords {
 	bool reusable(Node declaration);
 	/* Generic instance scans, recorded per template: `section` names the
 	 * instance and whether validation's facts existed when it was scanned. */
-	Vector<ValidationFact>? recordedInstance(Node template, string section);
+	@blocking(io) Vector<ValidationFact>? recordedInstance(Node template, string section);
 	bool journalsInstance(Node template);
-	bool finishInstance(Node template, string section, ValidationJournal journal);
+	@blocking(io) bool finishInstance(Node template, string section, ValidationJournal journal);
 	/* Fast paths accepting a worker's already-encoded journal + foreign file list. */
 	bool finishEncoded(int phase, Node declaration, string encoded, Vector<string> foreignFiles);
 	bool finishInstanceEncoded(Node template, string section, string encoded, Vector<string> foreignFiles);
@@ -204,8 +204,8 @@ interface IParallelCheckTask {
 
 /* Optional host worker runner for parallelizing semantic body validation. */
 interface IParallelBodyRunner {
-	Vector<ParallelBodyOutcome> run(Node program, Vector<int> declIndices, Vector<int> memberStarts, Vector<int> memberEnds, Vector<int> weights, IParallelBodyTask task);
-	bool runChecks(int count, IParallelCheckTask task);
+	@blocking(spawn) Vector<ParallelBodyOutcome> run(Node program, Vector<int> declIndices, Vector<int> memberStarts, Vector<int> memberEnds, Vector<int> weights, IParallelBodyTask task);
+	@blocking(spawn) bool runChecks(int count, IParallelCheckTask task);
 }
 
 /* Where one brace element of a record initializer lands (C11 6.7.9p17).

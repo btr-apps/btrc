@@ -342,7 +342,7 @@ interface IEncodedImageDecoder {
 	/// @param encoded the encoded bytes, borrowed for the call
 	/// @param limits the largest input and image to accept
 	/// @returns the image, or a result whose status says why there is none
-	EncodedImageDecodeResult decode(Bytes encoded, EncodedImageDecodeLimits limits);
+	@blocking(compute) EncodedImageDecodeResult decode(Bytes encoded, EncodedImageDecodeLimits limits);
 }
 
 /// A platform codec behind `EncodedImageDispatch`: it decodes a request the

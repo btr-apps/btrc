@@ -70,7 +70,7 @@ interface IBtrccArtifactCache {
 /// metadata are JSON objects; failures throw their message.
 interface IBtrccPackageArchive {
 	/// Publishes one package archive generation and returns its authenticated manifest.
-	JSONValue publish(string outDir, string packageName, string packageRoot, Map<string, string> sourceEntries, string header, string implementation, string linkPlanJson, JSONValue metadata, string target);
+	@blocking(io) JSONValue publish(string outDir, string packageName, string packageRoot, Map<string, string> sourceEntries, string header, string implementation, string linkPlanJson, JSONValue metadata, string target);
 	/// Loads and authenticates the package archive in `archiveDir` for `target`.
 	@blocking(io) JSONValue load(string archiveDir, string target);
 }
@@ -83,7 +83,7 @@ interface IBtrccStdlibArchive {
 	/// Returns the public header filename generated for a stdlib archive.
 	string headerName();
 	/// Publishes one stdlib archive generation and returns its authenticated manifest.
-	JSONValue publish(string outDir, string stdlibSource, string header, string implementation, JSONValue metadata, string target);
+	@blocking(io) JSONValue publish(string outDir, string stdlibSource, string header, string implementation, JSONValue metadata, string target);
 	/// Loads and authenticates the stdlib archive in `stdlibDir` for `stdlibSource` and `target`.
 	@blocking(io) JSONValue load(string stdlibDir, string stdlibSource, string target);
 }

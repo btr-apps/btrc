@@ -235,6 +235,7 @@ class InlineWorkerPool implements IWorkerPool {
 	/// as `WORKER_REPLY_RAISED`, as a forked worker's would be.
 	///
 	/// @returns false when the pool is not idle
+	@blocking(spawn)
 	public bool send(int worker, string request) {
 		if (!self.idle(worker)) { return false; }
 		self.busy = true;

@@ -1378,7 +1378,7 @@ interface IAudioDeviceProvider {
 	///
 	/// @returns the snapshot, or a failure; `AUDIO_DEVICE_WRONG_STATE` after
 	/// `close`
-	AudioDeviceInventoryResult inventory();
+	@blocking(io) AudioDeviceInventoryResult inventory();
 	/// Opens a session for a request, ready to start.
 	///
 	/// The provider takes a fresh inventory, checks the request against it and
@@ -1391,7 +1391,7 @@ interface IAudioDeviceProvider {
 	/// a null argument or a closed provider; `AUDIO_DEVICE_BUSY` while another
 	/// session is open; any status `DuplexAudioOpenRequest.validate` reports; or
 	/// the failure of setting the devices up
-	DuplexAudioSessionOpenResult openDuplex(DuplexAudioOpenRequest request, RealtimeAudioProgram program);
+	@blocking(io) DuplexAudioSessionOpenResult openDuplex(DuplexAudioOpenRequest request, RealtimeAudioProgram program);
 	/// Closes the provider.
 	///
 	/// @returns `AUDIO_DEVICE_OK`; `AUDIO_DEVICE_BUSY` while a session is open;

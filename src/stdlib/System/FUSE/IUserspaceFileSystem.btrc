@@ -355,7 +355,7 @@ interface IUserspaceMount {
 	/// Takes one request and calls the file system with it.
 	///
 	/// @returns false once the mount is gone
-	bool step();
+	@blocking(io) bool step();
 
 	/// Whether the mount is still in place.
 	///
