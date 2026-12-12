@@ -31,7 +31,10 @@ def test_generated_python_catalog_exactly_matches_the_shared_manifest() -> None:
     for row, helper in zip(RUNTIME_HELPER_ROWS, expected, strict=True):
         assert row.category == helper.category
         assert row.name == helper.name
-        assert row.c_source == helper.source
+        # The catalog holds the threaded variant, and the batch variant only
+        # where the two differ (codegen.runtime.RuntimeVariant).
+        assert row.c_source == helper.threaded_source
+        assert row.batch_c_source == (None if helper.batch_source == helper.threaded_source else helper.batch_source)
         assert row.depends_on == helper.dependencies
         assert row.required_headers == helper.headers
         assert row.provided_types == helper.provided_types
