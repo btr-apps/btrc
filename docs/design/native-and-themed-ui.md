@@ -731,3 +731,64 @@ to `ShimViews.h` and the hooks, and `ToolkitDispatch.c` adds three runs: a
 module's composite families serve calls, a table from before them lacks
 only them, and a module publishes drawn content through the program's
 store, which calls the module's hooks with the elements it kept.
+
+**The BTRC interfaces.** Programs reach the families through six
+interfaces in `src/stdlib/UI/Native`, made by `GUI` (and `IApplication`)
+factories, and two members of `IWindow`:
+
+| Interface | Factory | What a program does with it |
+| --- | --- | --- |
+| `IToolbar` | `GUI.createToolbar(window)` | buttons, toggles, menus, a search field, spaces and separators by string id; `contentInset()`; `onItemPressed`, `onToggleChanged`, `onSearchChanged` |
+| `ISplitLayout` | `GUI.createSplitLayout(window, panes)` | 2 or 3 panes, each an `IContainer`; widths, collapsing, a sidebar's items; `onResized`, `onCollapsed`, `onItemSelected` |
+| `ITableView` (an `IView`) | `GUI.createTableView(outline)` | columns, a row count and an `ITableViewDataSource` asked for the rows on screen; outline rows, selection, sorting; six events |
+| `IPopoverView` | `GUI.createPopoverView()` | an `IContainer` of content shown next to a view (`showFrom`) or a rectangle of a window (`showAt`); `onDismissed` |
+| `IContentDialog` | `GUI.createContentDialog(window, title)` | an `IContainer` of content over the window with up to three buttons; `onDismissed` names the button |
+| `ITabView` (an `IView`) | `GUI.createTabView(style)` | tabs by string id, each `insertTab` an `IContainer` page; `onSelected`, `onCloseRequested`, `onMoved`, `onAddRequested` |
+| `IWindow` | | `setBackdrop(WindowBackdrop)` and `backdropLimitation()` |
+
+Each composite has `isAvailable()` and `limitation()`. Where the provider
+or the toolkit lacks a family, the factory returns that family's
+unavailable view (`Unavailable/Views.btrc`): `isAvailable()` is false,
+`limitation()` says which provider or toolkit lacks which family (as "the
+wayland toolkit lacks the toolbar view family"), queries answer zero,
+false or empty, and every other member throws the limitation. An
+unavailable table or tab view keeps its frame, visibility and labels as
+any view does, takes no input, and containers refuse it. The AppKit and
+DOM providers return these for every family for now, and set only the
+plain backdrop, which `setBackdrop(WINDOW_BACKDROP_NONE)` always is.
+
+Events reach handlers the way control events do: the provider notes each
+one while it pumps the toolkit's queue and delivers them later in the same
+turn, after the windows have settled, through `CompositeEventSource`
+(`CompositeEvents.btrc`). Registrations are `ICallbackRegistration`s an
+owner's `CallbackScope` tracks; a setter raises no event.
+
+**How the shim provider places views in hosts.** A host is a native
+surface a composite hands out: a split view's pane, a dialog's or
+popover's content, a tab's page. `ShimHostPane` (`Shim/ShimViews.btrc`)
+is the `IContainer` over one host. It holds views like any container and
+places them with a placement pass of its own, at the host's size
+(`btrcShimHostWidth`, `btrcShimHostHeight`): `btrcShimHostBeginPlacement`,
+then `btrcShimHostPlace` for each control in painting order and
+`btrcShimHostPlaceHole` where drawn content shows through, then
+`btrcShimHostEndPlacement`. These passes follow the window's own pass in
+`ShimWindow.place`: first the pages of the tab views the window's pass
+placed (a tab view's pages are its node's children, deferred through
+`ShimPlacer.deferHost`), then the panes of the toolbar, split layout,
+dialog and shown popover the window holds (`IShimWindowPart`). A pane's
+views share the window's view host, so they follow its eligibility, focus
+and pointer routing; the window finds a view in a pane by id, with the
+pane's origin as its own. `HOST_RESIZED` resizes the pane it names
+(`control` the owner's id, `data1` the pane or tab) and the next pass
+places it again. Closing a window closes its composites first, each
+releasing its panes' views before destroying the native control that owns
+the hosts.
+
+`tests/native/gui/conformance/Composites.btrc` holds each family to its
+contract (`composite.toolbar`, `composite.split`, `composite.table`,
+`composite.popover`, `composite.dialog`, `composite.tabs`,
+`window.backdrop`): where the family is there, a case builds it, places a
+view in its host, drives it with the probe and checks the event and the
+accessible label; where it is not, the case checks the limitation and
+that members refuse. `tests/corpus/stdlib/CompositeViews.btrc` compiles
+every interface and runs the unavailable path without a display.
