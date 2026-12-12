@@ -221,9 +221,9 @@ The function is defined in C as `vk_icdNegotiateLoaderICDInterfaceVersion`
 with the signature written in btrc. The compiler refuses an export that C
 could not call as written:
 
-- The symbol is one string literal holding a C identifier. It cannot start
-  with `__` or `_` and a capital letter, name a C library function, or name
-  another top-level declaration or export.
+- The symbol is one string literal, not a concatenation, holding a C
+  identifier. It cannot start with `__` or `_` and a capital letter, name a
+  C library function, or name another top-level declaration or export.
 - The function has a body, is not `main`, and is `@noThrow`, since an error
   has no way across the C ABI. Catch errors inside and return a status.
 - Parameters have no defaults, and every parameter and the result have a C
