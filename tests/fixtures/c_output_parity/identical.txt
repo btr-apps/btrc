@@ -709,6 +709,7 @@ gpu/GpuScalarIntParam.btrc
 gpu/GpuSharedHelper.btrc
 gpu/GpuSharedMemoryBarrier.btrc
 gpu/GpuShiftOps.btrc
+gpu/GpuSignedDivision.btrc
 gpu/GpuSingleParam.btrc
 gpu/GpuSquare.btrc
 gpu/GpuStageChainBuffer.btrc
