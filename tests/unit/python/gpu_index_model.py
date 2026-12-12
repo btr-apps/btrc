@@ -300,9 +300,13 @@ def sigmoid(x: float) -> float:
     return quotient(e, f32(1.0 + e))
 
 
+GELU_SCALE = f32(0.7978845608028654)
+GELU_CUBIC = f32(0.044715)
+
+
 def gelu_inner(x: float) -> float:
-    cubic = f32(f32(f32(0.044715 * x) * x) * x)
-    return f32(f32(0.7978845608028654) * f32(x + cubic))
+    cubic = f32(f32(f32(GELU_CUBIC * x) * x) * x)
+    return f32(GELU_SCALE * f32(x + cubic))
 
 
 def elementwise(rule: Callable[[float], float], inputs: int) -> Callable[[Launch], dict[int, Results]]:
@@ -327,16 +331,16 @@ def silu_derivative(x: float) -> float:
 
 
 def gelu(x: float) -> float:
-    return f32(f32(f32(0.5 * x)) * f32(1.0 + f32(math.tanh(gelu_inner(x)))))
+    """x sigmoid(2u), as Library.ML.KernelMath writes 0.5 x (1 + tanh(u))."""
+    return f32(x * sigmoid(f32(2.0 * gelu_inner(x))))
 
 
 def gelu_derivative(x: float) -> float:
-    t = f32(math.tanh(gelu_inner(x)))
-    cubic = f32(3.0 * f32(0.044715))
-    inner = f32(f32(0.7978845608028654) * f32(1.0 + f32(f32(cubic * x) * x)))
-    left = f32(0.5 * f32(1.0 + t))
-    right = f32(f32(f32(f32(0.5 * x) * f32(1.0 - f32(t * t)))) * inner)
-    return f32(left + right)
+    """s + 2 x s (1 - s) u' with s = sigmoid(2u)."""
+    s = sigmoid(f32(2.0 * gelu_inner(x)))
+    inner = f32(GELU_SCALE * f32(1.0 + f32(f32(f32(f32(3.0 * GELU_CUBIC) * x) * x))))
+    right = f32(f32(f32(f32(f32(2.0 * x) * s) * f32(1.0 - s))) * inner)
+    return f32(s + right)
 
 
 def cross_entropy_forward(launch: Launch) -> dict[int, Results]:
