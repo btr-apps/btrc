@@ -115,12 +115,15 @@ class GalleryThumbnailSource implements IThumbnailSource {
 
 /// The gallery owns the window, gestures and viewer. Its grid delegates
 /// layout, streaming and the base draw here, all in physical pixels.
-class GalleryThumbnailContent implements IImageGridContent {
+class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBinding {
 	private ThumbnailGridOptions _options;
 	private ThumbnailGrid? _grid = null;
 	private IImageGridSource? _source = null;
 	private Map<int, int> _positions = {};
 	private Array<int> _order;
+	private ImageVisibleOrder? _prepared = null;
+	private Array<unsigned short> _catalogAspects;
+	private int _nextAspect = 0;
 	private Vector<ImageGridTileRect> _rects = [];
 	private bool _busy = false;
 
@@ -130,6 +133,7 @@ class GalleryThumbnailContent implements IImageGridContent {
 	public GalleryThumbnailContent(ThumbnailGridOptions options) {
 		self._options = options;
 		self._order = Array(0);
+		self._catalogAspects = Array(0);
 	}
 
 	/// Creates the pools on the gallery's GPU device.
@@ -137,6 +141,7 @@ class GalleryThumbnailContent implements IImageGridContent {
 		var grid = ThumbnailGrid(device, format, GalleryThumbnailSource(source), self._options);
 		self._grid = grid;
 		self._source = source;
+		self._catalogAspects = Array(source.itemCount());
 		self._rects.reserve(grid.visibleCapacity);
 		for (int i = 0; i < grid.visibleCapacity; i++) { self._rects.push(ImageGridTileRect(-1, 0.0f, 0.0f, 0.0f, 0.0f)); }
 	}
@@ -155,18 +160,57 @@ class GalleryThumbnailContent implements IImageGridContent {
 			indices[i] = item;
 			aspects[i] = GridLayout.encodeAspect(source.itemAspectRatio(item));
 		}
+		self._prepared = null;
 		self._positions = positions;
 		self._order = indices;
 		grid.setSourceOrder(indices, aspects);
 		self._busy = true;
 	}
 
+	/// Installs an already validated order. All decoders still receive the
+	/// source index captured when their job was submitted.
+	public void setPreparedOrder(ImageVisibleOrder order) {
+		var grid = self._grid;
+		var source = self._source;
+		if (grid == null || source == null) { return; }
+		if (!order.complete || order.catalogCount != source.itemCount()) { throw "Gallery order does not match the catalog"; }
+		if (self._catalogAspects.length != order.catalogCount) { self._catalogAspects = Array(order.catalogCount); }
+		self._prepared = order;
+		self._nextAspect = 0;
+		grid.setCatalogOrder(order.items(), self._catalogAspects);
+		self._busy = true;
+	}
+
+	private int positionOf(int item) {
+		var prepared = self._prepared;
+		return prepared != null ? prepared.positionOf(item) : self._positions.getOrDefault(item, -1);
+	}
+
+	/* Fetch missing measurements on the owner in bounded slices. Keep
+	 * distant jumps independent of the exact prefix. Visible tiles still
+	 * refresh their measurements as higher-resolution images arrive. */
+	private int measure(ThumbnailGrid grid, IImageGridSource source, int first, int budget) {
+		var prepared = self._prepared;
+		if (prepared == null) { return first; }
+		var order = prepared.items();
+		int pos = first;
+		for (int i = 0; i < budget && pos < order.length; i++) {
+			if (!grid.layout.hasAspect(pos)) { grid.layout.setAspect(pos, source.itemAspectRatio(order.get(pos))); }
+			pos++;
+		}
+		return pos;
+	}
+
 	/// Evicts only the changed source index if it is in the current order.
 	public void invalidateItem(int itemIndex) {
 		var grid = self._grid;
 		var source = self._source;
-		int pos = self._positions.getOrDefault(itemIndex, -1);
-		if (grid == null || source == null || pos < 0) { return; }
+		int pos = self.positionOf(itemIndex);
+		if (grid == null || source == null) { return; }
+		if (pos < 0) {
+			if (itemIndex >= 0 && itemIndex < self._catalogAspects.length) { self._catalogAspects[itemIndex] = (unsigned short)0; }
+			return;
+		}
 		grid.invalidateItem(pos);
 		grid.layout.setAspect(pos, source.itemAspectRatio(itemIndex));
 		self._busy = true;
@@ -177,8 +221,23 @@ class GalleryThumbnailContent implements IImageGridContent {
 		layout.setArrangement(owner.layout == IMAGE_GRID_FIXED ? GRID_UNIFORM : (owner.layout == IMAGE_GRID_JUSTIFIED ? GRID_JUSTIFIED : GRID_MASONRY));
 		layout.cellAspect = owner.cellAspect > 0.1f ? 1.0f / owner.cellAspect : 1.0f;
 		layout.configure(width, owner.targetTileSize, owner.gap);
+		var source = self._source;
+		if (pos >= 0 && source != null && owner.layout != IMAGE_GRID_FIXED) { self.measure(grid, source, pos > 256 ? pos - 256 : 0, 512); }
 		grid.placeViewport(width, height, owner.scrollY, pos);
 		owner.scrollY = (float)grid.offset;
+	}
+
+	/// Keeps a surviving tile centered at its old screen coordinate.
+	public void anchorPreparedItem(ImageGrid grid, int itemIndex, float centerY, float width, float height) {
+		var tiles = self._grid;
+		int pos = self.positionOf(itemIndex);
+		if (tiles == null || pos < 0 || width <= 1.0f || height <= 1.0f) { return; }
+		self.place(tiles, grid, width, height, pos);
+		var layout = tiles.layout;
+		float y = layout.itemY(pos) + layout.itemHeight(pos) * 0.5f - centerY;
+		float maximum = layout.contentHeight - height;
+		if (y > maximum) { y = maximum; }
+		grid.scrollY = y > 0.0f ? y : 0.0f;
 	}
 
 	/// Returns the current scroll limit, including provisional estimates.
@@ -193,7 +252,7 @@ class GalleryThumbnailContent implements IImageGridContent {
 	/// Finds a source item even when it lies outside the current viewport.
 	public ImageGridTileRect? screenRect(ImageGrid grid, int itemIndex, float width, float height) {
 		var tiles = self._grid;
-		int pos = self._positions.getOrDefault(itemIndex, -1);
+		int pos = self.positionOf(itemIndex);
 		if (tiles == null || pos < 0) { return null; }
 		self.place(tiles, grid, width, height, pos);
 		var layout = tiles.layout;
@@ -207,6 +266,13 @@ class GalleryThumbnailContent implements IImageGridContent {
 		var rects = grid.lastVisibleRects;
 		rects.clear();
 		if (tiles == null || source == null || width <= 1.0f || height <= 1.0f) { return 0; }
+		var prepared = self._prepared;
+		if (prepared != null && grid.layout != IMAGE_GRID_FIXED) {
+			int budget = self._options.layoutItemsPerFrame;
+			if (budget < 1) { budget = 1; }
+			if (budget > 1024) { budget = 1024; }
+			self._nextAspect = self.measure(tiles, source, self._nextAspect, budget);
+		}
 		self.place(tiles, grid, width, height, -1);
 		tiles.shape = grid.shape;
 		tiles.cornerRadius = grid.cornerRadiusPx;
@@ -216,7 +282,7 @@ class GalleryThumbnailContent implements IImageGridContent {
 		rects.reserve(tiles.visibleCapacity);
 		for (int i = 0; i < tiles.visibleCount; i++) {
 			var tile = tiles.instanceAt(i);
-			int item = self._order[tile.position];
+			int item = prepared == null ? self._order[tile.position] : prepared.items().get(tile.position);
 			var rect = self._rects.get(i);
 			rect.itemIndex = item;
 			rect.x = tile.rect.x;
@@ -268,6 +334,7 @@ class GalleryThumbnailContent implements IImageGridContent {
 		if (grid != null) { grid.close(); }
 		self._grid = null;
 		self._source = null;
+		self._prepared = null;
 		self._rects.clear();
 	}
 }
@@ -313,7 +380,8 @@ class ThumbnailGridView implements IWindowDisplayFrameHandler, IViewPointerHandl
 	/// @param options pool and scheduler settings, or null for the defaults
 	class void attachToGallery(ImageGallery gallery, ThumbnailGridOptions? options = null) {
 		var settings = options ?? ThumbnailGridOptions();
-		gallery.setGridContent(GalleryThumbnailContent(settings));
+		var content = GalleryThumbnailContent(settings);
+		gallery.setGridContent(content, content);
 	}
 
 	/// Hosts a grid in `view`, which `window` shows, and starts receiving

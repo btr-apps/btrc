@@ -310,6 +310,7 @@ class ThumbnailGrid {
 	private Array<double> _residentSince;
 	/* Work and leases use positions. Only the source reads catalog indices. */
 	private Array<int>? _sourceOrder = null;
+	private Vector<int>? _catalogOrder = null;
 	private int _jobCapacity;
 	private Array<int> _freeJobs;
 	private Array<int> _jobTask;
@@ -755,7 +756,7 @@ class ThumbnailGrid {
 	/* An append can follow a truncation before the next frame. Retire
 	 * writers now, even if the final visible range will be unchanged. */
 	private void resizeSource(int count) {
-		if (self._sourceOrder != null) { self.useSourceOrder(null); }
+		if (self._sourceOrder != null || self._catalogOrder != null) { self.useSourceOrder(null); }
 		else if (count < self.length) {
 			for (int job = 0; job < self._jobCapacity; job++) {
 				if (self._jobTask[job] >= 0 && self._jobItem[job] >= count) { self.retireJob(job); }
@@ -801,9 +802,23 @@ class ThumbnailGrid {
 		self._layout.setAspects(aspects);
 	}
 
+	/// Adopts an already indexed gallery order. The gallery owns selection
+	/// by source index. The ring, layout and in-flight leases use positions.
+	///
+	/// @param order immutable, validated source indices
+	/// @param aspects mutable table indexed by source, shared between orders
+	public void setCatalogOrder(Vector<int> order, Array<unsigned short> aspects) {
+		if (order.length > aspects.length) { throw "ThumbnailGrid order exceeds its catalog"; }
+		self.useSourceOrder(null);
+		self._catalogOrder = order;
+		self.resizeSelection(aspects.length);
+		self._layout.setCatalogOrder(order, aspects);
+	}
+
 	private void useSourceOrder(Array<int>? order) {
 		self.invalidate();
 		self._sourceOrder = order;
+		self._catalogOrder = null;
 		self.clearSelection();
 		self._hovered = -1;
 		self._anchor = -1;
@@ -1092,7 +1107,7 @@ class ThumbnailGrid {
 	/// Deselects every item.
 	@alloc(none)
 	public void clearSelection() {
-		self._selection.fill(0);
+		if (self._selectedCount > 0) { self._selection.fill(0); }
 		self._selectedCount = 0;
 		self._selectionRevision++;
 	}
@@ -1405,6 +1420,9 @@ class ThumbnailGrid {
 	@alloc(none)
 	private bool submitJob(int item, int mask, TaskPriority priority, double score) {
 		if (self._freeJobCount == 0) { return false; }
+		/* Validate the mapping before taking a job or leasing any slot. */
+		var order = self._sourceOrder;
+		int source = self._catalogOrder != null ? self._layout.catalogItem(item) : (order == null ? item : order[item]);
 		self._freeJobCount--;
 		int job = self._freeJobs[self._freeJobCount];
 		self._loader.jobMask[job] = mask;
@@ -1420,8 +1438,7 @@ class ThumbnailGrid {
 				return true;
 			}
 		}
-		var order = self._sourceOrder;
-		self._loader.jobSource[job] = order == null ? item : order[item];
+		self._loader.jobSource[job] = source;
 		self._loader.setWanted(job, true);
 		self._jobItem[job] = item;
 		self._jobTask[job] = self._scheduler.submit(self._client, priority, score, (long long)item, job);

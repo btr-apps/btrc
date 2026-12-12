@@ -37,6 +37,7 @@
 //! ```
 
 import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
 
 /// How a grid arranges its items.
 enum GridArrangement {
@@ -54,6 +55,8 @@ class GridLayout {
 	private GridArrangement _arrangement;
 	private int _count = 0;
 	private Array<unsigned short> _aspects;
+	private Vector<int>? _catalogOrder = null;
+	private Array<unsigned short> _catalogAspects;
 	private Array<float> _x;
 	private Array<float> _y;
 	private Array<float> _w;
@@ -100,6 +103,7 @@ class GridLayout {
 	public GridLayout(GridArrangement arrangement = GRID_UNIFORM) {
 		self._arrangement = arrangement;
 		self._aspects = Array(0);
+		self._catalogAspects = Array(0);
 		self._x = Array(0);
 		self._y = Array(0);
 		self._w = Array(0);
@@ -232,12 +236,47 @@ class GridLayout {
 		return grown;
 	}
 
+	/// Borrows an immutable display order and a mutable source-indexed
+	/// aspect table. Sorting discards placements but keeps the measurements.
+	/// Reserve for the whole catalog once, including filtered items.
+	///
+	/// @param order validated source indices less than aspects.length
+	/// @param aspects one encoded aspect per source item
+	public void setCatalogOrder(Vector<int> order, Array<unsigned short> aspects) {
+		if (order.length > aspects.length) { throw "GridLayout order exceeds its catalog"; }
+		self._count = 0;
+		self._rows = 0;
+		self.reserve(aspects.length);
+		self._catalogOrder = order;
+		self._catalogAspects = aspects;
+		self._count = order.length;
+		self._placed = 0;
+		self._resumeAt = -1;
+		self._dirty = 0;
+		self._tallest = 0.0f;
+		self._contentHeight = 0.0f;
+		self.clearBand();
+	}
+
+	private void releaseCatalog() {
+		if (self._catalogOrder == null) { return; }
+		self._catalogOrder = null;
+		self._catalogAspects = Array(0);
+		self._count = 0;
+		self._rows = 0;
+		self._placed = 0;
+		self._resumeAt = -1;
+		self._dirty = 0;
+		self.clearBand();
+	}
+
 	/// Sets the item count. New items have unknown aspects; removed items'
 	/// space is given back.
 	///
 	/// @param count the item count, 0 or more
 	public void setCount(int count) {
 		if (count < 0) { throw f"GridLayout count must not be negative, not {count}"; }
+		self.releaseCatalog();
 		self.reserve(count);
 		for (int index = self._count; index < count; index++) { self._aspects[index] = (unsigned short)0; }
 		int from = count < self._count ? count : self._count;
@@ -255,6 +294,7 @@ class GridLayout {
 	public void setAspects(Array<unsigned short> aspects, int count = -1) {
 		int used = count < 0 ? aspects.length : count;
 		if (used > aspects.length) { throw f"GridLayout.setAspects: {used} aspects asked for, {aspects.length} given"; }
+		self.releaseCatalog();
 		self.reserve(used);
 		if (used > 0) { self._aspects.copyFrom(0, aspects, 0, used); }
 		self._count = used;
@@ -275,13 +315,31 @@ class GridLayout {
 	/// @param encoded the aspect `encodeAspect` made
 	public void setEncodedAspect(int index, unsigned short encoded) {
 		if (index < 0 || index >= self._count) { throw f"GridLayout item {index} is outside 0 to {self._count - 1}"; }
-		if (self._aspects[index] == encoded) { return; }
-		self._aspects[index] = encoded;
+		if (self.encodedAt(index) == encoded) { return; }
+		var order = self._catalogOrder;
+		if (order == null) { self._aspects[index] = encoded; }
+		else { self._catalogAspects[self.catalogItem(index)] = encoded; }
 		/* Keep the old anchor coordinates until updateAround can use them
 		 * to position the replacement band. */
 		if (index >= self._bandFirst && index < self._bandEnd) { self._bandDirty = true; }
 		if (self._arrangement != GRID_UNIFORM) { self.markDirty(index); }
 	}
+
+	/// Reads the same validated catalog ID for layout and worker dispatch.
+	///
+	/// @param index position in the active catalog order
+	/// @returns the source ID for this position
+	/// @throws if the order is missing or either index is out of bounds
+	@alloc(none)
+	public int catalogItem(int index) {
+		var order = self._catalogOrder;
+		int item = order == null ? -1 : order.getOrDefault(index, -1);
+		if (index >= self._count || item < 0 || item >= self._catalogAspects.length) { throw "GridLayout catalog index out of bounds"; }
+		return item;
+	}
+
+	@alloc(none)
+	private unsigned short encodedAt(int index) { return self._catalogOrder == null ? self._aspects[index] : self._catalogAspects[self.catalogItem(index)]; }
 
 	/// The aspect an item is laid out with: its own, or `defaultAspect`.
 	///
@@ -289,7 +347,7 @@ class GridLayout {
 	/// @returns the width over the height
 	@alloc(none)
 	public float aspect(int index) {
-		unsigned short encoded = self._aspects[index];
+		unsigned short encoded = self.encodedAt(index);
 		return encoded == (unsigned short)0 ? self.defaultAspect : (float)encoded / 4096.0f;
 	}
 
@@ -298,7 +356,7 @@ class GridLayout {
 	/// @param index the item
 	/// @returns false while it lays out with the default
 	@alloc(none)
-	public bool hasAspect(int index) { return self._aspects[index] != (unsigned short)0; }
+	public bool hasAspect(int index) { return self.encodedAt(index) != (unsigned short)0; }
 
 	private void markDirty(int index) { if (index < self._dirty) { self._dirty = index; } }
 
@@ -601,7 +659,7 @@ class GridLayout {
 			float lowest = bottoms[shortest];
 			/* The shortest column is below `bottom`, so every later item is too. */
 			if (item > through && lowest > bottom && item >= enough) { break; }
-			unsigned short encoded = self._aspects[item];
+			unsigned short encoded = self.encodedAt(item);
 			float aspect = encoded == (unsigned short)0 ? self.defaultAspect : (float)encoded / 4096.0f;
 			float height = columnWidth / aspect;
 			self._x[item] = gap + (float)shortest * step;

@@ -299,6 +299,103 @@ int stripFrames() {
 	return failures;
 }
 
+int boundedOrderReads() {
+	int failures = 0;
+	Vector<int> empty = [];
+	Vector<int> order = [1, 0];
+	Array<unsigned short> aspects = Array(2);
+	var layout = GridLayout();
+	layout.setCatalogOrder(order, aspects);
+	AllocationProbe.arm();
+	bool good = empty.getOrDefault(0, 17) == 17 && empty.getOrDefault(-1, 21) == 21;
+	for (int i = 0; i < 1000; i++) {
+		if (order.getOrDefault(-1, -4) != -4 || order.getOrDefault(2, -5) != -5 || order.getOrDefault(2147483647, -6) != -6) { good = false; }
+		if (order.getOrDefault(0, -1) != 1 || order.getOrDefault(1, -1) != 0 || layout.catalogItem(0) != 1 || layout.catalogItem(1) != 0) { good = false; }
+	}
+	AllocationProbe.disarm();
+	long calls = AllocationProbe.threadCalls();
+	failures += check(good && order.length == 2 && empty.length == 0 && (!AllocationProbe.available() || calls == 0L), f"checked catalog reads allocated {calls} times");
+	int errors = 0;
+	try { order.get(-1); } catch (string reason) {
+		if (reason == "Vector index out of bounds: -1 (length=2)") { errors++; }
+	}
+	try { order.get(2); } catch (string reason) {
+		if (reason == "Vector index out of bounds: 2 (length=2)") { errors++; }
+	}
+	try { layout.catalogItem(-1); } catch (string reason) { errors++; }
+	try { layout.catalogItem(2); } catch (string reason) { errors++; }
+	Vector<int> malformed = [-1, 2];
+	layout.setCatalogOrder(malformed, aspects);
+	try { layout.aspect(0); } catch (string reason) { errors++; }
+	try { layout.aspect(1); } catch (string reason) { errors++; }
+	failures += check(errors == 6, "throwing vector reads retain their diagnostics and invalid catalog entries never reach a slot");
+	return failures;
+}
+
+int preparedOrders() {
+	int failures = 0;
+	Vector<int> reverse = [];
+	reverse.reserve(100000);
+	for (int item = 99999; item >= 0; item--) { reverse.push(item); }
+	var producer = ImageVisibleOrder(100000, reverse);
+	var current = ImageVisibleOrder(100000);
+	current.append(7);
+	current.append(4);
+	failures += check(!producer.indexNext(257) && producer.indexedCount == 257, "indexing honors the chunk budget");
+	failures += check(!current.exchange(producer, 100000) && current.positionOf(7) == 0 && current.positionOf(4) == 1, "unfinished order leaves the current inverse intact");
+	Vector<int> pair = [4, 7];
+	Vector<int> empty = [];
+	Array<unsigned short> aspects = Array(100000);
+	aspects[4] = GridLayout.encodeAspect(2.0f);
+	aspects[7] = GridLayout.encodeAspect(0.5f);
+	var layout = GridLayout(GRID_MASONRY);
+	layout.setCatalogOrder(current.items(), aspects);
+	layout.configure(800.0f, 100.0f, 4.0f);
+	layout.update();
+	bool good = layout.itemHeight(0) > layout.itemHeight(1);
+	AllocationProbe.arm();
+	while (!producer.complete) {
+		int before = producer.indexedCount;
+		producer.indexNext(257);
+		if (producer.indexedCount <= before || producer.indexedCount > before + 257) { good = false; break; }
+	}
+	if (current.exchange(producer, 99999) || current.positionOf(7) != 0 || !current.exchange(producer, 100000)) { good = false; }
+	if (producer.complete || current.exchange(producer, 100000) || current.positionOf(4) != 99995 || current.positionOf(99999) != 0) { good = false; }
+	layout.setCatalogOrder(current.items(), aspects);
+	if (layout.placedCount != 0 || layout.length != 100000 || !layout.hasAspect(99995) || layout.aspect(99995) != 2.0f) { good = false; }
+	int work = layout.updateAround(99995, 1000.0f, 0);
+	if (work <= 0 || work >= 16384 || layout.firstPlaced <= 0) { good = false; }
+	layout.setAspect(99995, 3.0f);
+	producer.reset(100000, pair);
+	if (!producer.indexNext(2) || !current.exchange(producer, 100000) || current.positionOf(4) != 0 || current.positionOf(7) != 1) { good = false; }
+	layout.setCatalogOrder(current.items(), aspects);
+	layout.setArrangement(GRID_JUSTIFIED);
+	layout.update();
+	if (layout.aspect(0) != 3.0f || layout.aspect(1) != 0.5f || layout.itemWidth(0) <= layout.itemWidth(1)) { good = false; }
+	producer.reset(100000, pair);
+	if (!producer.indexNext(2) || producer.positionOf(99999) != -1 || producer.positionOf(99998) != -1) { good = false; }
+	producer.reset(100000, empty);
+	if (!current.exchange(producer, 100000) || current.positionOf(4) != -1 || current.positionOf(-1) != -1 || current.positionOf(100000) != -1) { good = false; }
+	layout.setCatalogOrder(current.items(), aspects);
+	if (layout.length != 0 || layout.endPlaced != 0 || layout.contentHeight != 0.0f) { good = false; }
+	AllocationProbe.disarm();
+	long calls = AllocationProbe.threadCalls();
+	failures += check(good && (!AllocationProbe.available() || calls == 0L), f"bounded order replacement and inverse reuse allocated {calls} times");
+	layout.setCount(2);
+	failures += check(!layout.hasAspect(0) && !layout.hasAspect(1), "positional layout released the catalog mapping");
+	int rejected = 0;
+	Vector<int> invalid = [4, 4];
+	producer.reset(100000, invalid);
+	try { producer.indexNext(2); } catch (string error) { rejected++; }
+	failures += check(!producer.complete && !current.exchange(producer, 100000), "duplicate remains unpublished");
+	producer.reset(100000);
+	try { producer.append(100000); } catch (string error) { rejected++; }
+	try { producer.append(-1); } catch (string error) { rejected++; }
+	try { producer.indexNext(0); } catch (string error) { rejected++; }
+	failures += check(rejected == 4 && producer.indexedCount == 0, "invalid IDs and budgets rejected before indexing");
+	return failures;
+}
+
 int layers() {
 	int failures = 0;
 	failures += check(ImagePreviewCache.pageEdgeFor(0, 4096) == 0, "exact textures use no pages");
@@ -398,6 +495,8 @@ int layers() {
 	scheduler.close();
 	failures += deadlines();
 	failures += stripFrames();
+	failures += boundedOrderReads();
+	failures += preparedOrders();
 	failures += deepLayout(GRID_JUSTIFIED);
 	failures += deepLayout(GRID_MASONRY);
 
@@ -803,6 +902,7 @@ class GalleryPhotos implements IImageGridSource {
 	public Atomic<bool> started;
 	public Atomic<bool> resume;
 	public float resolved = 0.0f;
+	public int measurements = 0;
 
 	public GalleryPhotos() {
 		self.started.init(false);
@@ -811,7 +911,10 @@ class GalleryPhotos implements IImageGridSource {
 
 	public int itemCount() { return 100000; }
 
-	public float itemAspectRatio(int index) { return index == 4 && self.resolved == 0.0f ? 1.0f : 2.0f; }
+	public float itemAspectRatio(int index) {
+		self.measurements++;
+		return index == 4 && self.resolved == 0.0f ? 1.0f : 2.0f;
+	}
 
 	public bool itemHasKnownAspectRatio(int index) { return index != 4 || self.resolved > 0.0f; }
 
@@ -1060,7 +1163,13 @@ int viewerNavigation(GPUDevice device) {
 	var previews = ImagePreviewCache(device, 4, 64);
 	var stream = ImageTileStreamer(source, micro, thumbs, previews, 1, 4);
 	Map<int, int> positions = {};
-	for (int pos = 0; pos < 100000; pos++) { positions.put((pos + 73000) % 100000, pos); }
+	Map<int, int> unused = {};
+	var mapped = ImageVisibleOrder(100000);
+	for (int pos = 0; pos < 100000; pos++) {
+		int sourceIndex = (pos + 73000) % 100000;
+		positions.put(sourceIndex, pos);
+		mapped.append(sourceIndex);
+	}
 
 	/* Even independent callers cannot extend the four paged request stacks. */
 	AllocationProbe.arm();
@@ -1085,7 +1194,8 @@ int viewerNavigation(GPUDevice device) {
 	for (int pos = 0; pos < 100000; pos++) {
 		int item = (pos + 73000) % 100000;
 		previews.setActiveItem(item);
-		stream.retainViewerWindow(positions, 100000, pos, -1, -1);
+		if (pos % 2 == 0) { stream.retainViewerWindow(positions, 100000, pos, -1, -1); }
+		else { stream.retainViewerWindow(unused, 100000, pos, -1, -1, mapped); }
 		stream.requestActivePreview(item, 64);
 		stream.requestThumbnail(item, true);
 		if (stream.pendingCount() > peak) { peak = stream.pendingCount(); }
@@ -1097,9 +1207,9 @@ int viewerNavigation(GPUDevice device) {
 	stream.requestThumbnail(73001, true);
 	stream.requestPreview(5, 64);
 	stream.requestThumbnail(5, true);
-	stream.retainViewerWindow(positions, 100000, 99999, 27005, 27006);
+	stream.retainViewerWindow(unused, 100000, 99999, 27005, 27006, mapped);
 	failures += check(stream.pendingCount() == 11, "keep wrapped neighbors and a distant strip tile without its preview");
-	stream.retainViewerWindow(positions, 100000, 27013, -1, -1);
+	stream.retainViewerWindow(unused, 100000, 27013, -1, -1, mapped);
 	previews.setActiveItem(13);
 	stream.requestActivePreview(13, 32);
 	failures += check(stream.pendingCount() == 3 && stream.pumpDispatch() == 1, "revisit a retired page before draining its original ticket");
@@ -1344,10 +1454,9 @@ int galleryContent(GPUDevice device) {
 	for (int tick = 0; tick < 1000 && !source.started.load(MemoryOrder.ACQUIRE); tick++) { Timer.sleepMillis(1); }
 	failures += check(source.started.load(MemoryOrder.ACQUIRE), "gallery started decoding source 7");
 	order = [4, 99999];
-	positions = {};
-	positions.put(4, 0);
-	positions.put(99999, 1);
-	content.setOrder(order, positions);
+	var published = ImageVisibleOrder(100000, order);
+	published.indexNext(2);
+	content.setPreparedOrder(published);
 	grid.renderGridOffscreen(target, source, order, micro, thumbs);
 	source.resume.store(true, MemoryOrder.RELEASE);
 	for (int tick = 0; tick < 2000 && content.needsFrame(); tick++) { grid.renderGridOffscreen(target, source, order, micro, thumbs); }
@@ -1378,9 +1487,29 @@ int galleryContent(GPUDevice device) {
 	content.invalidateItem(4);
 	grid.renderGridOffscreen(target, source, order, micro, thumbs);
 	failures += check(content.visibleResident() == 1, "one-item invalidation retains its neighbor");
+	var replacement = ImageVisibleOrder(100000);
+	for (int i = 99999; i >= 0; i--) { replacement.append(i); }
+	order = replacement.items();
+	grid.selectedItemIndex = 4;
+	source.measurements = 0;
+	AllocationProbe.arm();
+	bool installed = published.exchange(replacement, source.itemCount());
+	content.setPreparedOrder(published);
+	content.anchorPreparedItem(grid, 4, 36.0f, 140.0f, 68.0f);
+	AllocationProbe.disarm();
+	long swapCalls = AllocationProbe.threadCalls();
+	failures += check(installed && source.measurements == 0 && (!AllocationProbe.available() || swapCalls == 0L), f"100k replacement read {source.measurements} aspects and allocated {swapCalls} times");
+	grid.renderGridOffscreen(target, source, order, micro, thumbs);
+	failures += check(grid.selectedItemIndex == 4 && grid.hitTest(104.0f, 36.0f) == 4 && grid.scrollY > 1000000.0f, "surviving source stays under the anchor after reversal");
+	grid.layout = IMAGE_GRID_MASONRY;
+	source.measurements = 0;
+	content.anchorPreparedItem(grid, 4, 36.0f, 140.0f, 68.0f);
+	grid.renderGridOffscreen(target, source, order, micro, thumbs);
+	failures += check(source.measurements > 0 && source.measurements < 2048, "a deep masonry anchor measures only the band and a bounded prefix");
 	order = [];
-	positions = {};
-	content.setOrder(order, positions);
+	replacement.reset(100000, order);
+	failures += check(published.exchange(replacement, source.itemCount()), "empty order can replace a full catalog");
+	content.setPreparedOrder(published);
 	for (int tick = 0; tick < 2000 && content.needsFrame(); tick++) { grid.renderGridOffscreen(target, source, order, micro, thumbs); }
 	failures += check(!content.needsFrame() && grid.lastVisibleRects.length == 0 && grid.hitTest(36.0f, 36.0f) == -1 && content.visibleResident() == 0, "empty search clears hits and residency");
 	grid.close();

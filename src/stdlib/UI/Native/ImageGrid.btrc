@@ -392,6 +392,14 @@ struct ImagePreviewVaryings {
 	return Float4(texel.rgb * params.exposure, params.alpha);
 }
 
+/// Optional live order binding for an attached gallery renderer.
+interface IImageGridOrderBinding {
+	/// Borrows the current order until the next replacement.
+	void setPreparedOrder(ImageVisibleOrder order);
+	/// Keeps the center of a surviving tile at its previous screen height.
+	void anchorPreparedItem(ImageGrid grid, int itemIndex, float centerY, float width, float height);
+}
+
 /// A replacement for the gallery's grid layout and tile storage. The
 /// gallery retains the pager, gesture handlers and presentation surface.
 interface IImageGridContent {

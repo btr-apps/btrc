@@ -51,6 +51,133 @@ interface IImageGridSource {
 	void onAspectRatioResolved(int index, float aspectRatio);
 }
 
+/// A display order prepared privately before installing it in a gallery.
+/// Append unique source indices or index an existing vector in chunks.
+/// Keep that vector immutable until a later installation replaces it.
+/// Once the owner has a completed order, changing views exchanges storage
+/// without copying the vector or traversing the catalog.
+class ImageVisibleOrder {
+	private Vector<int> _items = [];
+	private Array<int> _positions;
+	private int _count = 0;
+	private int _indexed = 0;
+	private int _expected = 0;
+	private bool _building = false;
+
+	/// @param catalogCount number of source items, including filtered items
+	/// @param forward existing display order to borrow, or null to append
+	/// @throws for a negative count or a list larger than the catalog
+	public ImageVisibleOrder(int catalogCount, Vector<int>? forward = null) {
+		self._positions = Array(0);
+		self.reset(catalogCount, forward);
+	}
+
+	/// Starts another order. A reverse entry is valid only if the current
+	/// forward prefix points back to it, so no clearing pass is needed.
+	///
+	/// @param catalogCount current source size
+	/// @param forward immutable vector to index, or null to append
+	/// @throws for an invalid source or vector size
+	public void reset(int catalogCount, Vector<int>? forward = null) {
+		if (catalogCount < 0 || (forward != null && forward.length > catalogCount)) { throw "Invalid image order size"; }
+		if (self._positions.length < catalogCount) { self._positions = Array(catalogCount); }
+		self._count = catalogCount;
+		self._indexed = 0;
+		self._building = forward == null;
+		self._expected = forward == null ? 0 : forward.length;
+		if (forward != null) { self._items = forward; }
+		else {
+			self._items = [];
+			self._items.reserve(catalogCount);
+		}
+	}
+
+	/// Size of the catalog against which this order was built.
+	public int catalogCount { get { return self._count; } }
+
+	/// Number of validated positions.
+	public int indexedCount { get { return self._indexed; } }
+
+	/// Whether the entire visible list has a matching inverse.
+	public bool complete { get { return self._indexed == self._expected && self._expected == self._items.length; } }
+
+	/// Borrows the forward vector. Keep it immutable through publication.
+	///
+	/// @returns the current display order
+	public Vector<int> items() { return self._items; }
+
+	/// @param item source index
+	/// @returns its position in the indexed prefix, or -1 when absent
+	@alloc(none)
+	public int positionOf(int item) {
+		if (item < 0 || item >= self._count) { return -1; }
+		int pos = self._positions[item] - 1;
+		return pos >= 0 && pos < self._indexed && self._items.getOrDefault(pos, -1) == item ? pos : -1;
+	}
+
+	private void validate(int item) {
+		if (item < 0 || item >= self._count) { throw f"Image order index {item} is outside the catalog"; }
+		if (self.positionOf(item) >= 0) { throw f"Image order repeats source index {item}"; }
+	}
+
+	/// Adds one source index while building a new vector.
+	///
+	/// @param item source index
+	/// @throws if borrowing a vector or the item is invalid or repeated
+	public void append(int item) {
+		if (!self._building || !self.complete) { throw "Cannot append to a borrowed image order"; }
+		self.validate(item);
+		self._items.push(item);
+		self._indexed++;
+		self._expected = self._indexed;
+		self._positions[item] = self._indexed;
+	}
+
+	/// Validates and indexes at most the requested number of entries.
+	///
+	/// @param maxItems positive work budget
+	/// @returns true when the order can be published
+	/// @throws for invalid budgets, indices or duplicate items
+	public bool indexNext(int maxItems) {
+		if (maxItems <= 0) { throw "Image order indexing needs a positive budget"; }
+		if (self._expected != self._items.length) { throw "Reset the image order before indexing a changed vector"; }
+		for (int i = 0; i < maxItems && self._indexed < self._items.length; i++) {
+			int item = self._items.get(self._indexed);
+			self.validate(item);
+			self._indexed++;
+			self._positions[item] = self._indexed;
+		}
+		return self.complete;
+	}
+
+	/// Installs a complete order and gives the previous storage back to
+	/// the producer. Call reset before reusing the producer.
+	///
+	/// @param replacement completed producer
+	/// @param catalogCount expected catalog size at publication
+	/// @returns false without changing either order if the input is stale
+	public bool exchange(ImageVisibleOrder replacement, int catalogCount) {
+		if (replacement == self || !replacement.complete || replacement._count != catalogCount) { return false; }
+		var items = self._items;
+		var positions = self._positions;
+		int count = self._count;
+		int indexed = self._indexed;
+		self._items = replacement._items;
+		self._positions = replacement._positions;
+		self._count = replacement._count;
+		self._indexed = replacement._indexed;
+		self._expected = replacement._expected;
+		self._building = false;
+		replacement._items = items;
+		replacement._positions = positions;
+		replacement._count = count;
+		replacement._indexed = indexed;
+		replacement._expected = -1;
+		replacement._building = false;
+		return true;
+	}
+}
+
 /// Texture-array layer and pixel origin assigned to an atlas slot.
 class ImageAtlasSlotCoords {
 	/// Texture-array layer containing this atlas slot.
@@ -1070,17 +1197,19 @@ class ImageTileStreamer {
 		return distance <= 2 || count - distance <= 2;
 	}
 
-	private void trimRequests(Vector<ImageTileRequest> queue, Map<int, int> positions, int count) {
+	private void trimRequests(Vector<ImageTileRequest> queue, Map<int, int> positions, int count, ImageVisibleOrder? prepared) {
 		for (int i = queue.length - 1; i >= 0; i--) {
 			var req = queue[i];
-			if (!self.viewerNeeds(positions.getOrDefault(req.itemIndex, -1), count, req.lane)) { self.discardQueued(queue, i); }
+			int position = prepared != null ? prepared.positionOf(req.itemIndex) : positions.getOrDefault(req.itemIndex, -1);
+			if (!self.viewerNeeds(position, count, req.lane)) { self.discardQueued(queue, i); }
 		}
 	}
 
-	private void trimUploads(Vector<ImageTileWork> ready, Map<int, int> positions, int count) {
+	private void trimUploads(Vector<ImageTileWork> ready, Map<int, int> positions, int count, ImageVisibleOrder? prepared) {
 		for (int i = ready.length - 1; i >= 0; i--) {
 			var work = ready[i];
-			if (self.viewerNeeds(positions.getOrDefault(work.itemIndex, -1), count, work.lane)) { continue; }
+			int position = prepared != null ? prepared.positionOf(work.itemIndex) : positions.getOrDefault(work.itemIndex, -1);
+			if (self.viewerNeeds(position, count, work.lane)) { continue; }
 			self.releaseWork(work);
 			ready.remove(i);
 			self.totalDroppedStale++;
@@ -1096,20 +1225,23 @@ class ImageTileStreamer {
 	/// @param center active position in display order
 	/// @param first first visible filmstrip position, or -1 when hidden
 	/// @param end position after the visible filmstrip, or -1 when hidden
-	public void retainViewerWindow(Map<int, int> positions, int count, int center, int first, int end) {
+	/// @param prepared optional published order to use instead of positions
+	public void retainViewerWindow(Map<int, int> positions, int count, int center, int first, int end, ImageVisibleOrder? prepared = null) {
 		if (self._closed || center < 0 || center >= count) { return; }
 		if (self._viewerPosition == center && self._stripFirst == first && self._stripEnd == end) { return; }
 		self._viewerPosition = center;
 		self._stripFirst = first;
 		self._stripEnd = end;
-		self.trimRequests(self._lane0, positions, count);
-		self.trimRequests(self._lane1, positions, count);
-		self.trimRequests(self._lane2, positions, count);
-		self.trimRequests(self._lane3, positions, count);
-		self.trimUploads(self._readyPreviewUploads, positions, count);
-		self.trimUploads(self._readyTileUploads, positions, count);
+		self.trimRequests(self._lane0, positions, count, prepared);
+		self.trimRequests(self._lane1, positions, count, prepared);
+		self.trimRequests(self._lane2, positions, count, prepared);
+		self.trimRequests(self._lane3, positions, count, prepared);
+		self.trimUploads(self._readyPreviewUploads, positions, count, prepared);
+		self.trimUploads(self._readyTileUploads, positions, count, prepared);
 		for work in self._handler.jobs {
-			if (work.task < 0 || self.viewerNeeds(positions.getOrDefault(work.itemIndex, -1), count, work.lane)) { continue; }
+			if (work.task < 0) { continue; }
+			int position = prepared != null ? prepared.positionOf(work.itemIndex) : positions.getOrDefault(work.itemIndex, -1);
+			if (self.viewerNeeds(position, count, work.lane)) { continue; }
 			self.retireWork(work);
 		}
 	}

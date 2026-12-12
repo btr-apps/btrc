@@ -210,6 +210,10 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	private ImageGridOptions _options;
 	private Vector<int> _visibleOrder = [];
 	private Map<int, int> _itemToVisiblePos = {};
+	private ImageVisibleOrder _published = ImageVisibleOrder(0);
+	private ImageVisibleOrder _immediate = ImageVisibleOrder(0);
+	private ImageVisibleOrder? _indexedOrder = null;
+	private IImageGridOrderBinding? _orderBinding = null;
 	private IImageGalleryKeyHandler? _customKeyHandler = null;
 	private IImageGallerySetupHook? _setupHook = null;
 	private IImageGallerySelectionHandler? _selectionHandler = null;
@@ -321,10 +325,10 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._clock.start();
 
 		int count = source.itemCount();
-		for (int i = 0; i < count; i++) {
-			self._visibleOrder.push(i);
-		}
-		self.rebuildVisiblePosIndex();
+		self._published.reset(count);
+		for (int i = 0; i < count; i++) { self._published.append(i); }
+		self._indexedOrder = self._published;
+		self._visibleOrder = self._published.items();
 
 		try {
 			view.onPointer(ImageGalleryPointerAdapter(self), scope);
@@ -351,9 +355,11 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	/// gallery owns the renderer, all input handlers and the display link.
 	///
 	/// @param content the renderer to attach when the device is ready
-	public void setGridContent(IImageGridContent content) {
+	/// @param binding prepared order support for the same renderer
+	public void setGridContent(IImageGridContent content, IImageGridOrderBinding? binding = null) {
 		if (self._closed || self._grid != null || self._content != null) { throw "Install grid content once before the first gallery frame"; }
 		self._content = content;
+		self._orderBinding = binding;
 	}
 
 	/// Returns the atlas used for low-resolution placeholder images.
@@ -573,36 +579,117 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		}
 	}
 
-	/// Replaces the visible source-index ordering used for layout and navigation.
+	/// Copies a mutable list immediately. For long lists use
+	/// setPreparedVisibleOrder to spread indexing over bounded steps.
 	public void setVisibleOrder(Vector<int> order) {
-		/* Keep pager navigation and inverse lookup on the same snapshot
-		 * even when the caller reuses its search results vector. */
+		if (self._closed) { return; }
+		var copy = order.copy();
+		if (self._orderBinding != null) {
+			self._immediate.reset(self._source.itemCount(), copy);
+			if (copy.length > 0) { self._immediate.indexNext(copy.length); }
+			self.setPreparedVisibleOrder(self._immediate);
+			return;
+		}
+		self._indexedOrder = null;
+		self._visibleOrder = copy;
+		self.rebuildVisiblePosIndex();
+		self.publishOrder();
+	}
+
+	/// Installs a completed sort or filter without scanning its items.
+	/// The caller keeps the installed vector immutable until replacement.
+	/// Reject stale search generations before calling this method.
+	///
+	/// @param order the producer, which receives the previous storage on success
+	/// @returns false without changing the view if closed, unsupported,
+	/// incomplete or prepared against a different catalog size
+	public bool setPreparedVisibleOrder(ImageVisibleOrder order) {
+		if (self._closed || self._orderBinding == null || !self._published.exchange(order, self._source.itemCount())) { return false; }
+		self._indexedOrder = self._published;
+		self._visibleOrder = self._published.items();
+		self.publishOrder();
+		return true;
+	}
+
+	private void bindOrder(IImageGridContent content) {
+		var binding = self._orderBinding;
+		var indexed = self._indexedOrder;
+		if (indexed != null && binding != null) { binding.setPreparedOrder(indexed); }
+		else { content.setOrder(self._visibleOrder, self._itemToVisiblePos); }
+	}
+
+	private void publishOrder() {
+		var order = self._visibleOrder;
 		var streamer = self._streamer;
 		if (streamer != null) { streamer.resetQueues(); }
-		self._visibleOrder = order.copy();
-		self.rebuildVisiblePosIndex();
 		self._scrubber.setItemCount(order.length);
 		var grid = self._grid;
+		var binding = self._orderBinding;
+		int anchorItem = -1;
+		float anchorY = 0.0f;
 		if (grid != null) {
+			if (binding != null) {
+				/* Use the selected tile when visible. Otherwise keep a surviving
+				 * tile near the center of the old viewport in place. */
+				float best = 3.0e38f;
+				for rect in grid.lastVisibleRects {
+					if (self.visiblePositionOf(rect.itemIndex) < 0) { continue; }
+					float y = rect.y + rect.height * 0.5f;
+					float distance = Math.fabs(y - self._lastVh * 0.5f);
+					bool selected = rect.itemIndex == grid.selectedItemIndex;
+					if (!selected && distance >= best) { continue; }
+					anchorItem = rect.itemIndex;
+					anchorY = y;
+					best = distance;
+					if (selected) { break; }
+				}
+			}
 			grid.invalidateLayout();
 			grid.lastVisibleRects.clear();
 			grid.hoveredItemIndex = -1;
-			if (!self._itemToVisiblePos.has(grid.selectedItemIndex)) { grid.selectedItemIndex = -1; }
+			if (self.visiblePositionOf(grid.selectedItemIndex) < 0) { grid.selectedItemIndex = -1; }
 			var content = self._content;
-			if (content != null) { content.setOrder(self._visibleOrder, self._itemToVisiblePos); }
+			if (content != null) { self.bindOrder(content); }
+			if (binding != null) {
+				if (anchorItem >= 0) { binding.anchorPreparedItem(grid, anchorItem, anchorY, self._lastVw, self._lastVh); }
+				else { grid.scrollY = 0.0f; }
+				self._savedGridOpenItem = -1;
+				self._savedGridScrollY = -1.0f;
+				self._restoreGridScrollPending = false;
+			}
 		}
 		self._pendingHoverItem = -1;
 		self._lastGridClickItem = -1;
 		self._wheelScrollActive = false;
+		if (binding != null) {
+			self._gridTouch.cancelMomentum();
+			if (self.visiblePositionOf(self.activeItemIndex) < 0) { self.activeItemIndex = -1; }
+		}
 		if (self.mode == GALLERY_MODE_VIEWER) {
-			if (!self._itemToVisiblePos.has(self.activeItemIndex)) {
+			if (self.visiblePositionOf(self.activeItemIndex) < 0) {
 				self._savedGridOpenItem = -1;
 				self.closeViewer();
 			} else {
 				int pos = self.visiblePositionOf(self.activeItemIndex);
+				if (binding != null && self._pager.page != 0.0 && !self._pager.closing) {
+					/* A pending page delta addressed a neighbor in the old
+					 * order. Retain the active image's zoom and pan. */
+					double zoom = self._pager.zoom;
+					double x = self._pager.x;
+					double y = self._pager.y;
+					self._pager.resetToFitted();
+					self._pager.zoom = zoom;
+					self._pager.x = x;
+					self._pager.y = y;
+				}
 				self._pager.setItemCount(order.length);
 				self._pager.index = pos;
+				bool pinned = binding != null && self._scrubber.isPinnedOpen();
 				self._scrubber.reset(order.length, pos);
+				if (pinned) {
+					self._scrubber.expandPinned();
+					self._scrubber.syncActivePosition(pos, (double)self._lastVw, (double)self._lastVh, self._lastScale, true);
+				}
 				if (self._content != null && streamer != null) { self.requestViewerTiles(streamer, self.activeItemIndex); }
 			}
 		}
@@ -802,7 +889,10 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	///
 	/// @param itemIndex the source index
 	/// @returns the zero-based position, or -1 when filtered out
-	public int visiblePositionOf(int itemIndex) { return self._itemToVisiblePos.getOrDefault(itemIndex, -1); }
+	public int visiblePositionOf(int itemIndex) {
+		var indexed = self._indexedOrder;
+		return indexed != null ? indexed.positionOf(itemIndex) : self._itemToVisiblePos.getOrDefault(itemIndex, -1);
+	}
 
 	@ui(allowBlocking)
 	private void initializeGPU(GPUSurfaceRenderer surface) {
@@ -854,9 +944,13 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._thumbnailAtlas = thumbs;
 		self._previewCache = previews;
 		self._grid = grid;
+		if (self._orderBinding == null && self._indexedOrder != null) {
+			self.rebuildVisiblePosIndex();
+			self._indexedOrder = null;
+		}
 		if (content != null) {
 			grid.attachContent(content, self._source);
-			content.setOrder(self._visibleOrder, self._itemToVisiblePos);
+			self.bindOrder(content);
 		}
 
 		if (self._setupHook != null) {
@@ -899,7 +993,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		int count = self._scrubber.frameTileCount;
 		int first = count == 0 ? -1 : self._scrubber.frameTile(0).visiblePos;
 		int end = count == 0 ? -1 : self._scrubber.frameTile(count - 1).visiblePos + 1;
-		streamer.retainViewerWindow(self._itemToVisiblePos, self._visibleOrder.length, self.visiblePositionOf(itemIndex), first, end);
+		streamer.retainViewerWindow(self._itemToVisiblePos, self._visibleOrder.length, self.visiblePositionOf(itemIndex), first, end, self._indexedOrder);
 	}
 
 	private void requestViewerTiles(ImageTileStreamer streamer, int itemIndex) {
@@ -994,7 +1088,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 
 	/// Opens the single-image viewer at a source item index.
 	public void openViewer(int itemIndex) {
-		if (!self._itemToVisiblePos.has(itemIndex)) { return; }
+		if (self.visiblePositionOf(itemIndex) < 0) { return; }
 		Timer t = Timer();
 		t.start();
 		self._lastGridClickItem = -1;
@@ -1862,6 +1956,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 			if (self._streamer != null) { self._streamer.close(); self._streamer = null; }
 			if (self._grid != null) { self._grid.close(); self._grid = null; }
 			self._content = null;
+			self._orderBinding = null;
 			if (self._previewCache != null) { self._previewCache.close(); self._previewCache = null; }
 			if (self._thumbnailAtlas != null) { self._thumbnailAtlas.close(); self._thumbnailAtlas = null; }
 			if (self._microAtlas != null) { self._microAtlas.close(); self._microAtlas = null; }

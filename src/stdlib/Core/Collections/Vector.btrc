@@ -132,6 +132,18 @@ class Vector<T> implements Iterable {
 		return self.data[i];
 	}
 
+	/// Reads an element without changing the vector or formatting an error.
+	///
+	/// @param i a zero-based index
+	/// @param fallback value for negative indices and indices at or past the end
+	/// @returns the element at `i`, or `fallback` when out of bounds
+	/// @see get
+	@alloc(none)
+	public T getOrDefault(int i, T fallback) {
+		if (i < 0 || i >= self.len) { return fallback; }
+		return self.data[i];
+	}
+
 	/// Replaces the element at an index; `values[i] = x` calls this method.
 	///
 	/// The vector keeps a reference to the new element and drops its
