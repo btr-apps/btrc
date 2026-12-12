@@ -64,7 +64,9 @@ class AstCanonicalRenderer:
         if is_dataclass(value) and not isinstance(value, type):
             if type(value).__module__ != generated_ast.__name__:
                 raise TypeError(f"unsupported canonical AST value: {type(value).__name__}")
-            template = template or bool(getattr(value, "generic_params", None))
+            # Another module can instantiate a generic or weave an aspect hook.
+            aspect = isinstance(value, generated_ast.ClassDecl) and value.is_aspect
+            template = template or aspect or bool(getattr(value, "generic_params", None))
             node_fields = [item for item in fields(value) if self._renders(value, item.name)]
             if not node_fields:
                 return f"({type(value).__name__})"
