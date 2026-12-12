@@ -1,0 +1,469 @@
+//! A `ThumbnailGrid` hosted in a native window's GPU view: display frames,
+//! pointer, wheel, trackpad, pinch and keyboard input, platform
+//! accessibility for the visible items, and the grid's commands.
+//!
+//! The view makes the grid at the first display frame the GPU view is ready
+//! for, from the view's own device and format, so `grid` is null until
+//! then; `setCount` and `setAspects` hold their values until it exists.
+//! Each display frame advances the grid, draws it into the view's frame and
+//! presents it, and the display link stops while nothing moves, loads or
+//! changes. Input wakes it.
+//!
+//! In uncapped mode (`BTRC_UI_UNCAPPED=1`, or `setUncapped(true)`), the
+//! window delivers frames as fast as the view presents them, the view
+//! presents immediately, and frames keep coming at rest: what a frame-rate
+//! measurement needs. Every frame records its input, update, record,
+//! submit, GPU and present-wait times through
+//! `UITelemetry.recordFramePhases`, so `UITelemetry.framePhaseReport()` and
+//! `UITelemetry.framesPerSecond()` describe the run.
+//!
+//! Input follows the platform: a click selects, Command or Control toggles,
+//! Shift extends; a double click or Space opens the viewer and Escape
+//! closes it; the arrow keys move the keyboard focus, and Shift with them
+//! extends the selection. Wheel and trackpad scrolling use the grid's
+//! scroll physics, and a pinch zooms around the pinch point.
+//!
+//! Assistive technology sees a list with one item per visible cell, with
+//! its label, frame, selection and focus. A press selects an item and focus
+//! scrolls to it. The description is rebuilt when the visible range,
+//! selection or focus changes, at most ten times a second while the grid
+//! moves, so a fling allocates nothing on most frames.
+//!
+//! @example
+//! ```btrc no-run
+//! import Library.UI.Collections.ThumbnailGridView;
+//! import Library.UI.Native;
+//!
+//! GUI.initialize();
+//! var window = GUI.createWindow("Library", 1280.0, 800.0);
+//! var view = GUI.createGPUView();
+//! window.attachRoot(view);
+//! var grid = ThumbnailGridView(window, view, photos);
+//! grid.setCount(photos.count);
+//! window.show();
+//! GUI.run();
+//! ```
+
+import Library.Core.Collections.Array;
+import Library.Core.Commands;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.UI.Collections.ThumbnailGrid;
+import Library.UI.Collections.ThumbnailGridCommands;
+import Library.UI.Collections.ThumbnailSource;
+import Library.UI.Native;
+import Library.UI.Native.AccessibilityBridge;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.App;
+import Library.UI.Native.IGPUView;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.UITelemetry;
+
+/// Names items for assistive technology.
+interface IThumbnailLabels {
+	/// The spoken name of an item, such as its file name.
+	///
+	/// @param item the item
+	/// @returns the label
+	string thumbnailLabel(int item);
+}
+
+/// A thumbnail grid that fills a GPU view in a native window.
+class ThumbnailGridView implements IWindowDisplayFrameHandler, IViewPointerHandler, IViewScrollHandler, IViewMagnifyHandler, IWindowKeyHandler, IAccessibleActions, IThumbnailGridHost {
+	private IWindow _window;
+	private IGPUView _view;
+	private IThumbnailSource _source;
+	private ThumbnailGridOptions _options;
+	private IThumbnailLabels? _labels;
+	private ThumbnailGrid? _grid = null;
+	private AccessibilityBridge? _bridge = null;
+	private AccessibilityTree _tree = AccessibilityTree();
+	private int _count = 0;
+	private Array<unsigned short>? _aspects = null;
+	private bool _closed = false;
+	private bool _linkActive = false;
+	private bool _uncapped = false;
+	private bool _dirty = true;
+	private bool _moving = false;
+	private int _pixelWidth = 0;
+	private int _pixelHeight = 0;
+	private double _scale = 0.0;
+	private long long _inputNanoseconds = 0LL;
+	private long long _describedAt = 0LL;
+	private int _describedFirst = -1;
+	private int _describedEnd = -1;
+	private int _describedSelection = -1;
+	private int _describedFocus = -2;
+	private int _describedViewer = -2;
+
+	/// The colour behind the cells, straight-alpha sRGB.
+	public Float4 background = Float4(0.06f, 0.06f, 0.07f, 1.0f);
+	/// Frames presented.
+	public long long frames = 0LL;
+
+	/// Hosts a grid in `view`, which `window` shows, and starts receiving
+	/// its display frames and input. The registrations belong to the
+	/// window's callback scope.
+	///
+	/// @param window the window
+	/// @param view the GPU view the grid fills
+	/// @param source draws items on worker threads
+	/// @param options the grid's options; the defaults when null
+	/// @param labels names items for assistive technology; "Photo N" when null
+	public ThumbnailGridView(IWindow window, IGPUView view, IThumbnailSource source, ThumbnailGridOptions? options = null, IThumbnailLabels? labels = null) {
+		self._window = window;
+		self._view = view;
+		self._source = source;
+		self._options = options ?? ThumbnailGridOptions();
+		self._labels = labels;
+		self._uncapped = UITelemetry.uncappedFromEnvironment();
+		var scope = window.scope();
+		window.onDisplayFrame(self, scope);
+		window.onKey(self, scope);
+		view.onPointer(self, scope);
+		view.onScroll(self, scope);
+		view.onMagnify(self, scope);
+		self._bridge = AccessibilityBridge.attach(view, self);
+		self.applyPacing();
+		self.wake();
+	}
+
+	/// The grid, or null before the first display frame.
+	public ThumbnailGrid? grid { get { return self._grid; } }
+
+	/// The grid, for commands.
+	///
+	/// @returns the grid, or null before the first display frame
+	public ThumbnailGrid? thumbnailGrid() { return self._grid; }
+
+	/// Registers the grid's commands with `commands`; see
+	/// `ThumbnailGridCommands`.
+	///
+	/// @param commands the application's dispatcher
+	/// @param prefix the name prefix
+	public void registerCommands(Commands commands, string prefix = "grid") { ThumbnailGridCommands.install(commands, self, prefix); }
+
+	/// Sets the item count, now or when the grid is made.
+	///
+	/// @param count the number of items
+	public void setCount(int count) {
+		self._count = count;
+		var grid = self._grid;
+		if (grid != null) { grid.setCount(count); }
+		self.invalidate();
+	}
+
+	/// Sets the items' encoded aspect ratios (see `GridLayout.encodeAspect`),
+	/// now or when the grid is made.
+	///
+	/// @param aspects one per item
+	public void setAspects(Array<unsigned short> aspects) {
+		self._aspects = aspects;
+		var grid = self._grid;
+		if (grid != null) { grid.setAspects(aspects); }
+		self.invalidate();
+	}
+
+	/// Whether frames come as fast as the view presents them.
+	public bool isUncapped { get { return self._uncapped; } }
+
+	/// Switches between display-paced frames with vsync presents and
+	/// uncapped frames with immediate presents.
+	///
+	/// @param uncapped whether to run uncapped
+	public void setUncapped(bool uncapped) {
+		self._uncapped = uncapped;
+		self.applyPacing();
+		self.wake();
+	}
+
+	/// Asks for a frame.
+	public void invalidate() {
+		self._dirty = true;
+		self.wake();
+	}
+
+	/// Stops drawing, closes the grid and removes the accessibility
+	/// elements. The window's scope ends the registrations.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		var bridge = self._bridge;
+		if (bridge != null) { bridge.close(); }
+		self._bridge = null;
+		var grid = self._grid;
+		if (grid != null) { grid.close(); }
+		self._grid = null;
+	}
+
+	/* ---- frames ---- */
+
+	/// Advances the grid, draws it and presents the frame.
+	///
+	/// @param event the display frame
+	public void displayFrame(DisplayFrameEvent event) {
+		if (self._closed) { return; }
+		if (!self._window.isOpen()) {
+			self.close();
+			return;
+		}
+		bool ready = self._view.poll();
+		if (!self._view.error().isEmpty()) { throw self._view.error(); }
+		if (!ready) { return; }
+		var grid = self._grid ?? self.makeGrid();
+		self.syncSize(grid);
+		long long updateStart = MonotonicClock.nanoseconds();
+		bool more = grid.update();
+		long long updated = MonotonicClock.nanoseconds() - updateStart;
+		if (!more && !self._dirty && !self._moving && !self._uncapped) {
+			self.describe(grid, true);
+			self.sleep();
+			return;
+		}
+		var availability = self._view.beginFrame((double)self.background.x, (double)self.background.y, (double)self.background.z, (double)self.background.w);
+		if (availability != GPU_SURFACE_FRAME_READY) {
+			if (availability == GPU_SURFACE_FRAME_UNAVAILABLE) { throw self._view.error(); }
+			if (availability == GPU_SURFACE_FRAME_EMPTY) { self.sleep(); }
+			return;
+		}
+		var target = self._view.frameRenderer();
+		long long recordStart = MonotonicClock.nanoseconds();
+		grid.draw(target.pass());
+		long long recorded = MonotonicClock.nanoseconds() - recordStart;
+		if (!target.present()) { throw target.error(); }
+		self.frames++;
+		self._dirty = false;
+		self._moving = more;
+		long long input = self._inputNanoseconds;
+		self._inputNanoseconds = 0LL;
+		UITelemetry.recordFramePhases(input, updated, 0LL, recorded, target.submitNanoseconds(), target.gpuNanoseconds(), target.presentWaitNanoseconds());
+		self.describe(grid, !more);
+	}
+
+	private ThumbnailGrid makeGrid() {
+		var target = self._view.frameRenderer();
+		var grid = ThumbnailGrid(target.device(), target.format(), self._source, self._options);
+		self._grid = grid;
+		grid.setCount(self._count);
+		var aspects = self._aspects;
+		if (aspects != null) { grid.setAspects(aspects); }
+		return grid;
+	}
+
+	private void syncSize(ThumbnailGrid grid) {
+		int width = self._view.pixelWidth();
+		int height = self._view.pixelHeight();
+		double scale = self._view.backingScale();
+		if (scale <= 0.0) { scale = 1.0; }
+		if (width == self._pixelWidth && height == self._pixelHeight && scale == self._scale) { return; }
+		self._pixelWidth = width;
+		self._pixelHeight = height;
+		self._scale = scale;
+		grid.resize((double)width / scale, (double)height / scale, scale);
+		self._dirty = true;
+	}
+
+	private void applyPacing() {
+		if (self._closed || !self._window.isOpen()) { return; }
+		self._window.setDisplayFramePacing(self._uncapped ? DISPLAY_FRAME_PACING_UNCAPPED : DISPLAY_FRAME_PACING_DISPLAY);
+		self._view.setPresentMode(self._uncapped ? GPU_PRESENT_IMMEDIATE : GPU_PRESENT_VSYNC);
+	}
+
+	private void wake() {
+		if (self._closed || self._linkActive || !self._window.isOpen()) { return; }
+		self._linkActive = true;
+		self._window.setDisplayFrameActive(true);
+	}
+
+	private void sleep() {
+		if (!self._linkActive) { return; }
+		self._linkActive = false;
+		if (self._window.isOpen()) { self._window.setDisplayFrameActive(false); }
+	}
+
+	/* ---- accessibility ---- */
+
+	/* Rebuilds the description when what it says changed: at once at rest,
+	 * at most every 100 ms while the grid moves. */
+	private void describe(ThumbnailGrid grid, bool atRest) {
+		var bridge = self._bridge;
+		if (bridge == null) { return; }
+		int first = grid.visibleFirst;
+		int end = grid.visibleEnd;
+		if (first == self._describedFirst && end == self._describedEnd && grid.selectionRevision == self._describedSelection && grid.keyboardFocus == self._describedFocus && grid.viewerItem == self._describedViewer) { return; }
+		long long now = MonotonicClock.nanoseconds();
+		if (!atRest && now - self._describedAt < 100000000LL) { return; }
+		self._describedAt = now;
+		self._describedFirst = first;
+		self._describedEnd = end;
+		self._describedSelection = grid.selectionRevision;
+		self._describedFocus = grid.keyboardFocus;
+		self._describedViewer = grid.viewerItem;
+		var tree = self._tree;
+		var layout = grid.layout;
+		double width = self._scale > 0.0 ? (double)self._pixelWidth / self._scale : 0.0;
+		double height = self._scale > 0.0 ? (double)self._pixelHeight / self._scale : 0.0;
+		tree.begin();
+		var list = tree.add(0LL, ACCESSIBLE_LIST, "Photos");
+		list.frame(0.0, 0.0, width, height);
+		list.value = f"{grid.length} items, {grid.selectedCount} selected";
+		double offset = grid.offset;
+		for (int item = first; item < end; item++) {
+			var labels = self._labels;
+			string label = labels == null ? f"Photo {item + 1}" : labels.thumbnailLabel(item);
+			var node = tree.add((long long)item + 1LL, ACCESSIBLE_LIST_ITEM, label, 0LL);
+			node.frame((double)layout.itemX(item), (double)layout.itemY(item) - offset, (double)layout.itemWidth(item), (double)layout.itemHeight(item));
+			node.selected = grid.isSelected(item);
+			node.focused = item == grid.keyboardFocus;
+		}
+		tree.end();
+		bridge.update(tree);
+	}
+
+	/// Performs an assistive action on an item: press selects it, focus
+	/// moves the keyboard focus to it, cancel closes the viewer.
+	///
+	/// @param key the item plus one, or 0 for the list
+	/// @param action what to do
+	/// @returns true when the item did it
+	public bool accessibleAction(long long key, AccessibleAction action) {
+		var grid = self._grid;
+		if (grid == null) { return false; }
+		int item = (int)(key - 1LL);
+		if (action == ACCESSIBLE_ACTION_CANCEL) {
+			if (grid.viewerItem < 0) { return false; }
+			grid.showViewer(-1);
+		} else if (item < 0 || item >= grid.length) {
+			return false;
+		} else if (action == ACCESSIBLE_ACTION_PRESS) {
+			grid.click(item, false, false);
+		} else if (action == ACCESSIBLE_ACTION_FOCUS) {
+			grid.keyboardFocus = item;
+			grid.scrollToItem(item, false);
+		} else {
+			return false;
+		}
+		self.invalidate();
+		return true;
+	}
+
+	/* ---- input ---- */
+
+	/// Hovers, selects and opens items.
+	///
+	/// @param event the event, in view points
+	/// @returns whether the grid used it
+	public bool pointer(AppPointerEvent event) {
+		var grid = self._grid;
+		if (grid == null || self._closed) { return false; }
+		long long started = MonotonicClock.nanoseconds();
+		bool handled = true;
+		if (event.action == APP_POINTER_EXITED || event.action == APP_POINTER_CANCELLED) {
+			grid.hovered = -1;
+		} else if (event.action == APP_POINTER_MOVED || event.action == APP_POINTER_ENTERED) {
+			grid.hovered = grid.viewerItem >= 0 ? -1 : grid.itemAt(event.logicalX, event.logicalY);
+		} else if (event.action == APP_POINTER_PRESSED && event.button == APP_POINTER_BUTTON_PRIMARY) {
+			if (grid.viewerItem >= 0) {
+				if (event.clickCount >= 2) { grid.showViewer(-1); }
+			} else {
+				int item = grid.itemAt(event.logicalX, event.logicalY);
+				if (event.clickCount >= 2 && item >= 0) {
+					grid.showViewer(item);
+				} else {
+					grid.click(item, event.modifiers.command || event.modifiers.control, event.modifiers.shift);
+				}
+			}
+		} else {
+			handled = false;
+		}
+		if (handled) { self.invalidate(); }
+		self._inputNanoseconds += MonotonicClock.nanoseconds() - started;
+		return handled;
+	}
+
+	/// Scrolls with the platform's wheel and trackpad physics.
+	///
+	/// @param event the event
+	/// @returns whether the grid scrolled
+	public bool scroll(AppScrollEvent event) {
+		var grid = self._grid;
+		if (grid == null || self._closed || grid.viewerItem >= 0) { return false; }
+		long long started = MonotonicClock.nanoseconds();
+		bool handled = grid.scrollEvent(event);
+		self.invalidate();
+		self._inputNanoseconds += MonotonicClock.nanoseconds() - started;
+		return handled;
+	}
+
+	/// Zooms the cells around the pinch point.
+	///
+	/// @param event the event
+	/// @returns whether the grid zoomed
+	public bool magnify(AppMagnifyEvent event) {
+		var grid = self._grid;
+		if (grid == null || self._closed || grid.viewerItem >= 0) { return false; }
+		long long started = MonotonicClock.nanoseconds();
+		bool handled = grid.magnify(event);
+		self.invalidate();
+		self._inputNanoseconds += MonotonicClock.nanoseconds() - started;
+		return handled;
+	}
+
+	/// Moves the keyboard focus, selects, and opens or closes the viewer.
+	///
+	/// @param event the event
+	/// @returns whether the grid used it
+	public bool key(AppKeyboardEvent event) {
+		var grid = self._grid;
+		if (grid == null || self._closed || event.textEditing || event.action != APP_KEY_PRESSED || grid.length == 0) { return false; }
+		var modifiers = event.modifiers;
+		bool primary = modifiers.command || modifiers.control;
+		if (grid.viewerItem >= 0) {
+			if (event.key == APP_KEY_ESCAPE || event.key == APP_KEY_SPACE) {
+				grid.showViewer(-1);
+			} else if (event.key == APP_KEY_LEFT || event.key == APP_KEY_UP) {
+				grid.pageViewer(-1);
+			} else if (event.key == APP_KEY_RIGHT || event.key == APP_KEY_DOWN) {
+				grid.pageViewer(1);
+			} else {
+				return false;
+			}
+			self.invalidate();
+			return true;
+		}
+		int focus = grid.keyboardFocus;
+		if (event.key == APP_KEY_A && primary) {
+			grid.selectRange(0, grid.length - 1);
+		} else if (event.key == APP_KEY_ESCAPE) {
+			if (grid.selectedCount == 0) { return false; }
+			grid.clearSelection();
+		} else if (event.key == APP_KEY_SPACE || event.key == APP_KEY_ENTER) {
+			if (focus < 0) { return false; }
+			grid.showViewer(focus);
+		} else if (event.key == APP_KEY_LEFT || event.key == APP_KEY_RIGHT || event.key == APP_KEY_UP || event.key == APP_KEY_DOWN) {
+			int next = focus < 0 ? grid.visibleFirst : self.neighbour(grid, focus, event.key);
+			if (next < 0 || next >= grid.length) { return true; }
+			grid.click(next, false, modifiers.shift);
+			grid.scrollToItem(next, true);
+		} else {
+			return false;
+		}
+		self.invalidate();
+		return true;
+	}
+
+	/* The item beside `item` in a direction: the next or previous item
+	 * across, and the item under the middle of its edge up or down. */
+	private int neighbour(ThumbnailGrid grid, int item, AppKeyCode key) {
+		if (key == APP_KEY_LEFT) { return item - 1; }
+		if (key == APP_KEY_RIGHT) { return item + 1; }
+		var layout = grid.layout;
+		double x = (double)layout.itemX(item) + (double)layout.itemWidth(item) * 0.5;
+		double gap = (double)layout.gap + 1.0;
+		double y = key == APP_KEY_UP ? (double)layout.itemY(item) - gap : (double)layout.itemY(item) + (double)layout.itemHeight(item) + gap;
+		int found = grid.itemAt(x, y - grid.offset);
+		if (found >= 0) { return found; }
+		int across = layout.columns > 0 ? layout.columns : 1;
+		return key == APP_KEY_UP ? item - across : item + across;
+	}
+}

@@ -5,6 +5,8 @@ name = "btrc_stdlib_ui_collections"
 exports = [
 	"GridLayout",
 	"ThumbnailGrid",
+	"ThumbnailGridCommands",
+	"ThumbnailGridView",
 	"ThumbnailSource",
 ]
 

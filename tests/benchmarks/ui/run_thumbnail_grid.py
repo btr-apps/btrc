@@ -46,8 +46,11 @@ def build(compiler: str, directory: Path) -> Path:
     generated = directory / "bench.c"
     plan = directory / "bench.json"
     executable = directory / "bench"
+    # A fresh checkout has no bin/btrcpy until `make build`; the module is the same compiler.
+    wrapper = REPO / "bin" / compiler
+    command = [str(wrapper)] if compiler == "btrcc" or wrapper.exists() else [sys.executable, "-m", "src.compiler.python.main"]
     subprocess.run(
-        [str(REPO / "bin" / compiler), str(PROGRAM), "-o", str(generated), "--emit-link-plan", str(plan)],
+        [*command, str(PROGRAM), "-o", str(generated), "--emit-link-plan", str(plan)],
         check=True,
         cwd=REPO,
         capture_output=True,
