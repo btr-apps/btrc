@@ -1,0 +1,139 @@
+//! Build waveform tiles from successive decoded blocks on an ingest worker.
+//! Each of seven levels keeps one 8 KiB tile. A sink can append completed
+//! tiles to a sidecar, and a viewport requests only the tiles it covers.
+
+import Library.Core.Collections.Array;
+
+/// Receives completed tiles on the ingest worker. The data are borrowed
+/// until the method returns. Each bucket stores min L, max L, min R, max R
+/// as signed 16-bit samples with full scale 32767.
+interface IPeakTileSink {
+	/// Writes `buckets` (1 to 1024) starting at `offset` shorts in `data`.
+	void writePeakTile(int level, long long tile, Array<short> data, int offset, int buckets);
+}
+
+/// Half-open bucket and tile ranges for one source and zoom level.
+struct PeakWindow {
+	int level;
+	long long firstBucket;
+	long long endBucket;
+	long long firstTile;
+	long long endTile;
+};
+
+/// A one-pass stereo peak reducer with fixed storage. Give each active
+/// ingest its own reducer. A mono input supplies a null right channel.
+class PeakPyramid {
+	private IPeakTileSink _sink;
+	private Array<short> _values;
+	private Array<int> _filled;
+	private Array<long long> _tiles;
+	private int _partial = 0;
+	private float _lowL;
+	private float _highL;
+	private float _lowR;
+	private float _highR;
+	private bool _finished = false;
+
+	/// Allocates one reusable tile per level for the entire source.
+	public PeakPyramid(IPeakTileSink sink) {
+		self._sink = sink;
+		self._values = Array(7 * 4096);
+		self._filled = Array(7);
+		self._tiles = Array(7);
+	}
+
+	/// Width of a bucket in source frames, or zero outside levels 0 to 6.
+	class int framesPerBucket(int level) { return level < 0 || level > 6 ? 0 : 16 << (level * 2); }
+
+	/// Chooses the coarsest bucket no wider than one pixel and returns the
+	/// minimal range covering [first, end). Empty intervals request nothing.
+	class struct PeakWindow window(long long first, long long end, double framesPerPixel) {
+		struct PeakWindow result = {0};
+		if (first < 0LL || end <= first || !(framesPerPixel > 0.0)) { return result; }
+		while (result.level < 6 && (double)PeakPyramid.framesPerBucket(result.level + 1) <= framesPerPixel) { result.level++; }
+		long long width = (long long)PeakPyramid.framesPerBucket(result.level);
+		result.firstBucket = first / width;
+		result.endBucket = (end - 1LL) / width + 1LL;
+		result.firstTile = result.firstBucket / 1024LL;
+		result.endTile = (result.endBucket - 1LL) / 1024LL + 1LL;
+		return result;
+	}
+
+	private short quantize(float sample) {
+		if (sample >= 1.0f) { return (short)32767; }
+		if (sample <= -1.0f) { return (short)-32767; }
+		float scaled = sample * 32767.0f;
+		return (short)(scaled < 0.0f ? scaled - 0.5f : scaled + 0.5f);
+	}
+
+	private void publish(int level, int count) {
+		self._sink.writePeakTile(level, self._tiles[level], self._values, level * 4096, count);
+		self._tiles[level] = self._tiles[level] + 1LL;
+		self._filled[level] = 0;
+	}
+
+	/* Fold four completed children into their parent before exposing the
+	 * completed tile to its sink. At EOF flush even a single child. */
+	private void fold(int level, bool ending) {
+		for (int current = level; current < 7; current++) {
+			int count = self._filled[current];
+			if (count == 0) { return; }
+			int tail = count % 4;
+			bool reduce = current < 6 && (ending ? tail != 0 : tail == 0);
+			if (reduce) {
+				int begin = current * 4096 + (count - (tail == 0 ? 4 : tail)) * 4;
+				int end = current * 4096 + count * 4;
+				int destination = (current + 1) * 4096 + self._filled[current + 1] * 4;
+				for (int component = 0; component < 4; component++) {
+					short value = self._values[begin + component];
+					for (int item = begin + 4; item < end; item += 4) {
+						short candidate = self._values[item + component];
+						if ((component & 1) == 0 ? candidate < value : candidate > value) { value = candidate; }
+					}
+					self._values[destination + component] = value;
+				}
+				self._filled[current + 1] = self._filled[current + 1] + 1;
+			}
+			if (count == 1024 || ending) { self.publish(current, count); }
+			if (!reduce) { return; }
+			ending = false;
+		}
+	}
+
+	private void bucket() {
+		int index = self._filled[0] * 4;
+		self._values[index] = self.quantize(self._lowL);
+		self._values[index + 1] = self.quantize(self._highL);
+		self._values[index + 2] = self.quantize(self._lowR);
+		self._values[index + 3] = self.quantize(self._highR);
+		self._filled[0] = self._filled[0] + 1;
+		self._partial = 0;
+		self.fold(0, false);
+	}
+
+	/// Appends planar samples. Blocks may start or end inside a bucket.
+	public void push(const float* left, const float* right, int frames) {
+		if (self._finished || frames < 0 || (left == null && frames != 0)) { throw "Invalid waveform input"; }
+		for (int i = 0; i < frames; i++) {
+			float l = left[i];
+			float r = right == null ? l : right[i];
+			if (l != l) { l = 0.0f; }
+			if (r != r) { r = 0.0f; }
+			if (self._partial == 0 || l < self._lowL) { self._lowL = l; }
+			if (self._partial == 0 || l > self._highL) { self._highL = l; }
+			if (self._partial == 0 || r < self._lowR) { self._lowR = r; }
+			if (self._partial == 0 || r > self._highR) { self._highR = r; }
+			self._partial++;
+			if (self._partial == 16) { self.bucket(); }
+		}
+	}
+
+	/// Flushes the final partial bucket and tiles. Repeated calls do nothing.
+	public void finish() {
+		if (self._finished) { return; }
+		self._finished = true;
+		if (self._partial > 0) { self.bucket(); }
+		for (int level = 0; level < 7; level++) { self.fold(level, true); }
+	}
+}

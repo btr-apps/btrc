@@ -1,0 +1,60 @@
+//! Upload the same packed min/max buckets the ingest worker writes. Each
+//! bucket occupies two RGBA8 texels, one per channel. The four bytes of
+//! each channel are the little-endian min followed by the little-endian max.
+
+import Library.Core.Collections.Array;
+import Library.Core.Memory.SlotPool;
+import Library.GPU.GPUTilePool;
+
+/// One worker's reusable upload destination. Allocate a separate instance
+/// for each worker. The slot owner commits a finished upload on its thread.
+class PeakTileUpload {
+	private GPUTilePool _pool;
+	private GPUTileScratch _scratch;
+	private GPUTileTarget _target;
+	private int _extent = 0;
+
+	/// Uses an existing upload ring and texture pool with tile edge 64 or more.
+	public PeakTileUpload(GPUTilePool pool) {
+		if (pool.tileSize < 64) { throw "Waveform uploads require 64 texels per row"; }
+		self._pool = pool;
+		self._scratch = GPUTileScratch(pool.tileSize);
+		self._target = GPUTileTarget();
+	}
+
+	/// Packs at most 1024 stereo buckets in 64-texel rows. An incomplete
+	/// row is zero padded. Call on the worker before returning the tile.
+	public void stage(Array<short> data, int offset, int buckets) {
+		if (self._target.isOpen || buckets < 1 || buckets > 1024 || offset < 0 || offset > data.length - buckets * 4) { throw "Invalid waveform upload"; }
+		int height = (buckets + 31) / 32;
+		unsigned char* bytes = self._scratch.driverBytes();
+		for (int row = 0; row < height; row++) {
+			unsigned char* line = bytes + (size_t)row * (size_t)self._pool.tileSize * (size_t)4;
+			for (int i = 0; i < 128; i++) {
+				int index = row * 128 + i;
+				uint value = index < buckets * 4 ? (uint)(unsigned short)data[offset + index] : 0u;
+				line[i * 2] = (unsigned char)(value & 255u);
+				line[i * 2 + 1] = (unsigned char)(value >> 8);
+			}
+		}
+		self._extent = GPUTilePool.extent(64, height);
+		self._target.openScratch(self._scratch, self._pool);
+		self._target.stageInRing(self._pool, self._extent);
+	}
+
+	/// Records the copy and publishes its extent only for a current lease.
+	/// Serialize this call with other operations on the pool's slots.
+	public bool commit(SlotLease lease) {
+		if (!self._target.isOpen) { return false; }
+		if (!self._pool.slots.isCurrent(lease)) {
+			self._target.cancel();
+			return false;
+		}
+		self._pool.commit(self._target, lease.slot, self._extent);
+		self._pool.setExtent(lease.slot, self._extent);
+		return self._pool.slots.commit(lease);
+	}
+
+	/// Returns an abandoned upload span to the ring.
+	public void cancel() { self._target.cancel(); }
+}

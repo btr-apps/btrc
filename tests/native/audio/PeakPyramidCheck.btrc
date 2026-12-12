@@ -1,0 +1,47 @@
+import Library.Core.Collections.Array;
+import Library.Media.DSP.PeakPyramid;
+
+class PeakCheck implements IPeakTileSink {
+	public Array<int> counts;
+	public int errors = 0;
+
+	public PeakCheck() { self.counts = Array(7); }
+
+	public void writePeakTile(int level, long long tile, Array<short> data, int offset, int buckets) {
+		if (tile * 1024LL != (long long)self.counts[level] || buckets < 1 || buckets > 1024) { self.errors++; }
+		for (int i = 0; i < buckets; i++) {
+			int index = offset + i * 4;
+			bool tail = level <= 5 && self.counts[level] + i == 16384 / PeakPyramid.framesPerBucket(level);
+			if (tail) {
+				if (data[index] != 8192 || data[index + 1] != 8192 || data[index + 2] != 8192 || data[index + 3] != 8192) { self.errors++; }
+			} else if (data[index] != -32767 || data[index + 1] != 32767 || data[index + 2] != -16384 || data[index + 3] != 16384) { self.errors++; }
+		}
+		self.counts[level] = self.counts[level] + buckets;
+	}
+}
+
+int main() {
+	var sink = PeakCheck();
+	var pyramid = PeakPyramid(sink);
+	const float left[16] = {-1.5f, 1.5f};
+	const float right[16] = {-0.5f, 0.5f};
+	for (int i = 0; i < 1024; i++) {
+		pyramid.push(left, right, 3);
+		pyramid.push(left + 3, right + 3, 13);
+	}
+	if (sink.counts[0] != 1024) { return 1; }
+	const float last[1] = {0.25f};
+	pyramid.push(last, null, 1);
+	pyramid.finish();
+	pyramid.finish();
+	if (sink.errors != 0) { return 2; }
+	for (int level = 0; level < 7; level++) {
+		if (sink.counts[level] != 1 + 16384 / PeakPyramid.framesPerBucket(level)) { return 3; }
+	}
+	var range = PeakPyramid.window(4294967295LL, 4294967297LL, 64.0);
+	if (range.level != 1 || range.firstTile != 65535LL || range.endTile != 65537LL) { return 4; }
+	var high = PeakPyramid.window(9223372036854775806LL, 9223372036854775807LL, 1000000.0);
+	if (high.level != 6 || high.endBucket != 140737488355328LL || high.endTile != 137438953472LL) { return 5; }
+	print("PASS");
+	return 0;
+}

@@ -1,0 +1,33 @@
+import Library.Core.Collections.Array;
+import Library.Core.Memory.SlotPool;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUTexture;
+import Library.GPU.GPUTilePool;
+import Library.Media.DSP.PeakTileUpload;
+
+int main() {
+	var device = GPUDevice.open();
+	var pool = GPUTilePool(device, 64, 1, SLOT_PLACE_RING, 64, true);
+	var upload = PeakTileUpload(pool);
+	Array<short> tile = Array(4096);
+	tile[0] = (short)-32767;
+	tile[1] = (short)32767;
+	tile[2] = (short)-1;
+	tile[3] = (short)256;
+	var stale = pool.slots.lease(4294967296LL, 0);
+	upload.stage(tile, 0, 1024);
+	var current = pool.slots.lease(4294967297LL, 1);
+	if (upload.commit(stale)) { return 1; }
+	upload.stage(tile, 0, 1);
+	if (!upload.commit(current) || pool.extentOf(0) != GPUTilePool.extent(64, 1)) { return 2; }
+	GPUCommandBatch.begin(device).submitAndWait();
+	var bytes = pool.texture().readbackBytes();
+	if (bytes[0] != 1 || bytes[1] != 128 || bytes[2] != 255 || bytes[3] != 127) { return 3; }
+	if (bytes[4] != 255 || bytes[5] != 255 || bytes[6] != 0 || bytes[7] != 1) { return 4; }
+	for (int i = 8; i < 256; i++) { if (bytes[i] != 0) { return 5; } }
+	pool.close();
+	device.close();
+	print("PASS");
+	return 0;
+}
