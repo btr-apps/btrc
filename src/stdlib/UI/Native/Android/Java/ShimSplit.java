@@ -309,6 +309,7 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
             if (side(INSPECTOR)) {
                 place(INSPECTOR, x, y, height);
             }
+            reportPanes();
         }
         for (int pane = 0; pane < count; pane++) {
             int now = side(pane) && collapsed[pane] ? 0 : laid[pane];
@@ -316,6 +317,19 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
                 reported[pane] = now;
                 ShimViews.push(ShimViews.SPLIT_RESIZED, control, pane, 0, Shim.points(now), 0, 0, null);
             }
+        }
+    }
+
+    /* The scrim covers the content while a side pane is sliding or open.
+     * A moving pane takes its own drag until it settles. */
+    private void reportPanes() {
+        for (int pane = 0; pane < count; pane++) {
+            FrameLayout frame = panes[pane];
+            boolean exposed = frame.getVisibility() == VISIBLE && hosts[pane].getVisibility() == VISIBLE;
+            if (overlay) {
+                exposed &= side(pane) ? shown[pane] == 1.0f : scrim.getVisibility() != VISIBLE;
+            }
+            hosts[pane].reportFrame(frame.getLeft(), frame.getTop(), exposed);
         }
     }
 
@@ -349,6 +363,7 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
         }
         scrim.setAlpha(most);
         scrim.setVisibility(most > 0.0f ? View.VISIBLE : View.GONE);
+        reportPanes();
     }
 
     @Override

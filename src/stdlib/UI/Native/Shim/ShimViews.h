@@ -26,7 +26,12 @@
  * are hosts; a control placed in a host leaves the window or host it was
  * placed in before. BTRC_SHIM_EVENT_HOST_RESIZED reports a new size: its
  * `control` is the id of the view the host belongs to, data1 the pane or
- * tab (0 for a popover or a dialog), x and y the width and height. */
+ * tab (0 for a popover or a dialog), x and y the width and height.
+ * A toolkit that routes the window's pointer through hosts also reports
+ * moves and visibility changes here. For split panes and tab pages,
+ * data2 is 1 when the host takes input, -1 when hidden or covered, and
+ * wheelX and wheelY carry its origin relative to the window (split) or
+ * tab view (page). A size-only event has data2 zero. */
 void btrcShimHostBeginPlacement(BtrcShimControl* host);
 void btrcShimHostPlace(BtrcShimControl* host, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
 void btrcShimHostPlaceHole(BtrcShimControl* host, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);

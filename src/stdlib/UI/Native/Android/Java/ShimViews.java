@@ -15,6 +15,7 @@ import android.os.Build;
 import android.text.TextUtils;
 import android.util.SparseArray;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.SubMenu;
@@ -23,6 +24,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.Checkable;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.SearchView;
 import android.widget.TextView;
@@ -77,6 +79,9 @@ final class ShimViews {
 
     /** The window a control is in, through the hosts it is placed in. UI thread. */
     static Shim.Window windowOf(Shim.Control control) {
+        if (control.window != null) {
+            return control.window;
+        }
         if (control.composite instanceof Composite) {
             Shim.Window window = ((Composite) control.composite).window();
             if (window != null) {
@@ -180,6 +185,8 @@ final class ShimViews {
         final int pane;
         final ArrayList<Slot> placedSlots = new ArrayList<>();
         final ArrayList<Rect> holes = new ArrayList<>();
+        private int lastX, lastY, lastWidth = -1, lastHeight;
+        private boolean lastExposed;
 
         Host(Context context, Shim.Control owner, int pane) {
             super(context);
@@ -225,7 +232,26 @@ final class ShimViews {
         @Override
         protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
             super.onSizeChanged(width, height, oldWidth, oldHeight);
-            push(HOST_RESIZED, owner, pane, 0, Shim.points(width), Shim.points(height), 0, null);
+            if (owner.kind != TABS && owner.kind != SPLIT) {
+                push(HOST_RESIZED, owner, pane, 0, Shim.points(width), Shim.points(height), 0, null);
+            }
+        }
+
+        /* A split or tab knows when a pane moved or was covered, even if
+         * Android never calls onSizeChanged. Report only changed frames. */
+        void reportFrame(int x, int y, boolean exposed) {
+            int width = getWidth();
+            int height = getHeight();
+            if (x == lastX && y == lastY && width == lastWidth && height == lastHeight && exposed == lastExposed) {
+                return;
+            }
+            lastX = x;
+            lastY = y;
+            lastWidth = width;
+            lastHeight = height;
+            lastExposed = exposed;
+            Shim.push(HOST_RESIZED, Shim.windowIdOf(owner), owner.id, (float) Shim.points(width), (float) Shim.points(height),
+                    (float) Shim.points(x), (float) Shim.points(y), 0, 0, 0, 0, 0, pane, exposed ? 1 : -1, 0, 0.0, null);
         }
     }
 
@@ -338,7 +364,8 @@ final class ShimViews {
     static final class Bar implements Composite {
         final Shim.Control control;
         final Shim.Window window;
-        final Toolbar toolbar;
+        final LinearLayout strip;
+        Toolbar toolbar;
         final SparseArray<MenuItem> items = new SparseArray<>();
         final SparseArray<Integer> kinds = new SparseArray<>();
         final SparseArray<ToggleItem> toggles = new SparseArray<>();
@@ -351,11 +378,11 @@ final class ShimViews {
         Bar(Shim.Control control, Shim.Window window) {
             this.control = control;
             this.window = window;
-            toolbar = new Toolbar(Shim.themed());
-            toolbar.setTitle(window.title);
-            toolbar.setBackgroundColor(surface());
-            toolbar.getMenu().setGroupDividerEnabled(true);
-            toolbar.setOnApplyWindowInsetsListener((view, insets) -> {
+            strip = new LinearLayout(Shim.themed());
+            strip.setGravity(Gravity.CENTER_VERTICAL);
+            strip.setBackgroundColor(surface());
+            toolbar = addToolbar();
+            strip.setOnApplyWindowInsetsListener((view, insets) -> {
                 int top;
                 int left;
                 int right;
@@ -372,8 +399,7 @@ final class ShimViews {
                 view.setPadding(left, top, right, 0);
                 return insets;
             });
-            toolbar.setOnMenuItemClickListener(this::clicked);
-            toolbar.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            strip.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
                 if (bottom - top != height) {
                     height = bottom - top;
                     ShimSplit split = splits.get(window.id);
@@ -387,8 +413,17 @@ final class ShimViews {
             control.view = new View(Shim.activity());
             control.composite = this;
             FrameLayout.LayoutParams where = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
-            window.addView(toolbar, where);
-            toolbar.requestApplyInsets();
+            window.addView(strip, where);
+            strip.requestApplyInsets();
+        }
+
+        private Toolbar addToolbar() {
+            Toolbar bar = new Toolbar(strip.getContext());
+            bar.setTitle(window.title);
+            bar.getMenu().setGroupDividerEnabled(true);
+            bar.setOnMenuItemClickListener(this::clicked);
+            strip.addView(bar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+            return bar;
         }
 
         @Override
@@ -398,7 +433,7 @@ final class ShimViews {
 
         @Override
         public void destroy() {
-            window.removeView(toolbar);
+            window.removeView(strip);
             if (bars.get(window.id) == this) {
                 bars.remove(window.id);
                 ShimSplit split = splits.get(window.id);
@@ -442,7 +477,15 @@ final class ShimViews {
             Menu menu = toolbar.getMenu();
             switch (kind) {
                 case ITEM_SPACE:
-                    /* The framework bar puts its actions at its end; a space has nothing to separate. */
+                    /* A Toolbar aligns its actions to the end. Let the leading
+                     * group wrap its actions and put the title and remaining
+                     * actions in the space left over. Both keep native menus. */
+                    if (flag && menu.size() != 0 && strip.getChildCount() == 1) {
+                        toolbar.setTitle(null);
+                        toolbar.setContentInsetsRelative(0, 0);
+                        toolbar.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                        toolbar = addToolbar();
+                    }
                     return;
                 case ITEM_SEPARATOR:
                     group++;
@@ -551,11 +594,11 @@ final class ShimViews {
 
         /** The points from the window's top to the bar's bottom. */
         double inset() {
-            int measured = toolbar.getHeight();
+            int measured = strip.getHeight();
             if (measured == 0) {
                 int width = window.getWidth() > 0 ? window.getWidth() : Shim.activity().frame().getWidth();
-                toolbar.measure(View.MeasureSpec.makeMeasureSpec(Math.max(width, 1), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-                measured = toolbar.getMeasuredHeight();
+                strip.measure(View.MeasureSpec.makeMeasureSpec(Math.max(width, 1), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                measured = strip.getMeasuredHeight();
             }
             return Shim.points(measured);
         }
@@ -808,7 +851,19 @@ final class ShimViews {
             this.control = control;
             Context context = Shim.themed();
             host = new Host(context, control, 0);
-            frame = new FrameLayout(context);
+            frame = new FrameLayout(context) {
+                @Override
+                public boolean dispatchKeyEvent(KeyEvent event) {
+                    if (event.getKeyCode() != KeyEvent.KEYCODE_ESCAPE) {
+                        return super.dispatchKeyEvent(event);
+                    }
+                    if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                        popup.dismiss();
+                    }
+                    return true;
+                }
+            };
+            frame.setFocusableInTouchMode(true);
             frame.addView(host, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             GradientDrawable background = new GradientDrawable();
             background.setColor(color(android.R.attr.colorBackgroundFloating, surface()));
@@ -1003,6 +1058,29 @@ final class ShimViews {
             frame.addView(host, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Shim.pixels(200)));
             dialog.setView(frame);
             dialog.setCanceledOnTouchOutside(true);
+            dialog.setOnKeyListener((shown, code, event) -> {
+                if (code == KeyEvent.KEYCODE_ESCAPE) {
+                    if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                        shown.cancel();
+                    }
+                    return true;
+                }
+                if ((code != KeyEvent.KEYCODE_ENTER && code != KeyEvent.KEYCODE_NUMPAD_ENTER) || !event.hasNoModifiers()) {
+                    return false;
+                }
+                View focused = dialog.getCurrentFocus();
+                if (focused instanceof android.widget.Button || (focused instanceof android.widget.EditText
+                        && (((android.widget.EditText) focused).getInputType() & android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0)) {
+                    return false;
+                }
+                if (defaultButton < 0 || defaultButton >= labels.length || labels[defaultButton] == null) {
+                    return false;
+                }
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                    dialog.getButton(which(defaultButton)).performClick();
+                }
+                return true;
+            });
             dialog.setOnCancelListener(cancelled -> finish(CLOSE));
             dialog.setOnDismissListener(dismissed -> {
                 if (!closing) {

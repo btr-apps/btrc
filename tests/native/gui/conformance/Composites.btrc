@@ -119,7 +119,12 @@ class CompositeSplit implements IConformanceCase {
 		var panel = GUI.createPanel(green);
 		split.pane(0).attach(panel);
 		panel.arrange(10.0, 10.0, 60.0, 40.0);
+		/* Keep both panes visible even on a phone. A default 320-point
+		 * content pane can leave no room for the sidebar. */
 		split.setPaneWidths(0, 100.0, 160.0, 240.0);
+		split.setPaneWidths(1, 160.0, 240.0, 800.0);
+		var captureRoot = GUI.createContainer();
+		window.attachRoot(captureRoot);
 		window.show();
 		Unavailable.presentable(window, turns);
 		Expect.isTrue(split.paneWidth(0) > 0.0, "a shown pane has a width");
@@ -128,6 +133,10 @@ class CompositeSplit implements IConformanceCase {
 		panel.onPointer(pointers, scope);
 		var found = Picture(window).find(green);
 		if (found == null) { throw "the pane's view is not in the picture"; }
+		/* Picture needs a window root. A split must take input on its own. */
+		window.detachRoot();
+		captureRoot.close();
+		turns.settle();
 		Probe(window).click(found.x + 10.0, found.y + 10.0);
 		turns.settle();
 		Expect.isTrue(pointers.presses() == 1, "a view in a pane hears a press over it");
@@ -342,13 +351,27 @@ class CompositeTabs implements IConformanceCase {
 		turns.settle();
 		Expect.intEq((long long)log.events.length, 0LL, "a setter raises no event");
 		var pointers = PointerLog();
+		var hidden = PointerLog();
+		first.onPointer(hidden, scope);
 		second.onPointer(pointers, scope);
 		var found = Picture(window).find(blue);
 		if (found == null) { throw "the selected page's view is not in the picture"; }
 		Probe(window).click(found.x + 10.0, found.y + 10.0);
 		turns.settle();
 		Expect.isTrue(pointers.presses() == 1, "a view in a page hears a press over it");
+		Expect.isTrue(hidden.presses() == 0, "the hidden page hears no press");
+		for event in pointers.events {
+			if (event.action == APP_POINTER_PRESSED) {
+				Expect.isTrue(Frame.close(event.logicalX, 10.0, 1.0) && Frame.close(event.logicalY, 10.0, 1.0), "the page reports the press in the panel's own points");
+			}
+		}
+		tabs.selectTab("one");
+		turns.settle();
+		Probe(window).click(found.x + 10.0, found.y + 10.0);
+		turns.settle();
+		Expect.isTrue(hidden.presses() == 1 && pointers.presses() == 1, "the visible page alone hears a press after changing tabs");
 		tabs.removeTab("one");
+		Expect.isTrue(tabs.selectedTab() == "two", "removing the selected page selects its neighbour");
 		Expect.isTrue(first.isOpen(), "removing a tab detaches its views and leaves them open");
 		Expect.isTrue(first.close() == CALLBACK_CANCELLATION_COMPLETE);
 		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);

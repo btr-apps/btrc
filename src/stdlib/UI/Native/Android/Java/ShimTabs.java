@@ -92,6 +92,18 @@ final class ShimTabs extends LinearLayout implements ShimViews.Composite {
     }
 
     @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        for (Tab tab : tabs) {
+            reportPage(tab);
+        }
+    }
+
+    private void reportPage(Tab tab) {
+        tab.host.reportFrame(pages.getLeft() + tab.host.getLeft(), pages.getTop() + tab.host.getTop(), tab == selected);
+    }
+
+    @Override
     public void destroy() {
         for (Tab tab : tabs) {
             Shim.forget(tab.host.control.handle);
@@ -159,6 +171,9 @@ final class ShimTabs extends LinearLayout implements ShimViews.Composite {
         for (Tab each : tabs) {
             each.view.setSelected(each == tab);
             each.host.setVisibility(each == tab ? VISIBLE : INVISIBLE);
+            if (isLaidOut() && (each == previous || each == tab)) {
+                reportPage(each);
+            }
         }
         strip.slide(previous, tab);
         scroller.post(() -> {
