@@ -18,6 +18,10 @@ plan and runs it into an offscreen 3840x2160 target at scale 2 over 300,
 
 Usage: python3 tests/benchmarks/ui/run_thumbnail_grid.py [--compiler btrcpy|btrcc]
        [--sizes 300,10000,100000] [--frames 1500] [--paced] [--json PATH]
+       [--build-only PATH | --executable PATH]
+
+--build-only links the benchmark and exits, so a shared build lock is held
+only while it links; --executable then runs that build.
 
 Exits 1 when update() allocates in a steady-state frame.
 """
@@ -96,12 +100,18 @@ def main() -> int:
     parser.add_argument("--frames", type=int, default=1500)
     parser.add_argument("--paced", action="store_true", help="pace frames at 120 Hz instead of uncapped")
     parser.add_argument("--json", type=Path)
+    parser.add_argument("--executable", type=Path, help="run this benchmark build instead of building one")
+    parser.add_argument("--build-only", type=Path, help="build the benchmark to this path and exit")
     arguments = parser.parse_args()
     sizes = [int(size) for size in arguments.sizes.split(",")]
     pacing = ["paced"] if arguments.paced else []
     results: dict[str, list[dict[str, str]]] = {}
+    if arguments.build_only:
+        arguments.build_only.parent.mkdir(parents=True, exist_ok=True)
+        build(arguments.compiler, arguments.build_only.parent).replace(arguments.build_only)
+        return 0
     with tempfile.TemporaryDirectory(prefix="thumbnail-grid-") as scratch:
-        executable = build(arguments.compiler, Path(scratch))
+        executable = arguments.executable or build(arguments.compiler, Path(scratch))
         for scenario in ("fling", "pinch"):
             results[scenario] = []
             for size in sizes:

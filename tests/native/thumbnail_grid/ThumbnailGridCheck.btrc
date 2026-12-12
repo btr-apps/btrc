@@ -4,7 +4,8 @@
  * TaskScheduler totals and cancellation, and GridLayout ordering, window
  * search, anchoring, incremental reflow and hit testing for each
  * arrangement. With one: a tile written through the upload ring reads back
- * from its slot, a grid frame shows each cell's picture and the selection
+ * from its slot, a JPEG decodes at a reduced size into a ring span, a
+ * grid frame shows each cell's picture and the selection
  * outline, and a flinging grid's update allocates nothing. Exits 77 after
  * the CPU checks when no GPU device opens. */
 
@@ -17,6 +18,7 @@ import Library.GPU.GPURenderPass;
 import Library.GPU.GPUTexture;
 import Library.GPU.GPUTilePool;
 import Library.Media.Image;
+import Library.Media.Image.JPEG;
 import Library.System.Concurrency.TaskScheduler;
 import Library.UI.Collections.GridLayout;
 import Library.UI.Collections.ThumbnailGrid;
@@ -155,6 +157,25 @@ int tiles(GPUDevice device) {
 	int row = (lease.slot % pool.tilesPerLayer) / pool.tilesPerRow;
 	var inside = page.pixel(column * 64 + 20, row * 64 + 20);
 	failures += check(near(inside.red, 200) && near(inside.green, 40) && near(inside.blue, 30), f"tile texel {inside.red},{inside.green},{inside.blue}");
+	/* A JPEG decoded at a reduced size straight into a ring span. */
+	var photo = Image(256, 128);
+	for (int y = 0; y < 128; y++) {
+		for (int x = 0; x < 256; x++) { photo.setRGBA(x, y, 180, 60, 90); }
+	}
+	SlotLease photoLease = pool.slots.lease(6, 0);
+	var photoTarget = GPUTileTarget();
+	photoTarget.openSpan(pool);
+	var tile = ThumbnailTile();
+	tile.bind(photoTarget, 0);
+	tile.writeJPEG(JPEG.encode(photo, 95));
+	failures += check(GPUTilePool.extentWidth(tile.extent) == 64 && GPUTilePool.extentHeight(tile.extent) == 32, f"jpeg tile extent {tile.extent}");
+	pool.commit(photoTarget, photoLease.slot, tile.extent);
+	GPUCommandBatch.begin(device).submitAndWait();
+	Image photoPage = pool.texture().readbackImage(30000, 0);
+	int photoColumn = photoLease.slot % pool.tilesPerRow;
+	int photoRow = (photoLease.slot % pool.tilesPerLayer) / pool.tilesPerRow;
+	var photoTexel = photoPage.pixel(photoColumn * 64 + 30, photoRow * 64 + 15);
+	failures += check(near(photoTexel.red, 180) && near(photoTexel.green, 60) && near(photoTexel.blue, 90), f"jpeg texel {photoTexel.red},{photoTexel.green},{photoTexel.blue}");
 	var cancelled = GPUTileTarget();
 	cancelled.openSpan(pool);
 	cancelled.cancel();

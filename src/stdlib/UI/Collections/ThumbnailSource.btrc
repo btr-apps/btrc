@@ -21,6 +21,7 @@
 //! ```
 
 import Library.GPU.GPUTilePool;
+import Library.Media.Image.JPEG;
 import Library.Media.Image.Pixels;
 
 /// Draws items for a `ThumbnailGrid`. Called on worker threads, several at
@@ -80,6 +81,19 @@ class ThumbnailTile {
 	///
 	/// @param image the pixels, RGBA
 	public void writeImage(Image image) { self._extent = self.bound().writeImage(image); }
+
+	/// Decodes a JPEG into the tile upright: at the smallest of half,
+	/// quarter or eighth size that still covers the tile, straight from the
+	/// DCT coefficients, then scaled to fit. Big tiles of the viewer's stages
+	/// decode on the shared thread pool.
+	///
+	/// @param encoded the file's bytes
+	/// @throws the decoder's message when the bytes are not a JPEG it reads
+	public void writeJPEG(Bytes encoded) {
+		var header = JPEGHeader.inspect(encoded);
+		Image decoded = JPEG.decodeScaled(encoded, self.edge, 64000000, null, null, self.edge >= 1024);
+		self.writeImage(header.orientation > 1 ? decoded.oriented(header.orientation) : decoded);
+	}
 
 	/// Fills a `width` by `height` picture with one opaque color.
 	///
