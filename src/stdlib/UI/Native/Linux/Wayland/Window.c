@@ -1150,8 +1150,8 @@ void btrcWaylandDamageAdd(BtrcWaylandDamage *damage, int left, int top, int righ
     if (left >= right || top >= bottom) { return; }
     BtrcWaylandPixelRect rect = {left, top, right, bottom};
     /* Two rectangles become one when that adds no area. Otherwise they stay
-     * apart, cut so as not to overlap: a thin strip along an edge is not
-     * grown into the box around both. */
+     * apart, cut so as not to overlap where a cut leaves one rectangle: a
+     * thin strip along an edge is not grown into the box around both. */
     for (int i = 0; i < damage->count;) {
         BtrcWaylandPixelRect old = damage->rects[i];
         if (!touches(old, rect)) { i++; continue; }
@@ -1173,14 +1173,9 @@ void btrcWaylandDamageAdd(BtrcWaylandDamage *damage, int left, int top, int righ
         if (!overlap) { i++; continue; }
         if (trim(&rect, old)) { i = 0; continue; }
         if (trim(&old, rect)) { damage->rects[i++] = old; continue; }
-        /* Crossing at a corner or through the middle: what lies outside
-         * `old`, in bands. */
-        BtrcWaylandPixelRect rest = rect;
-        if (rest.top < old.top) { btrcWaylandDamageAdd(damage, rest.left, rest.top, rest.right, old.top); rest.top = old.top; }
-        if (rest.bottom > old.bottom) { btrcWaylandDamageAdd(damage, rest.left, old.bottom, rest.right, rest.bottom); rest.bottom = old.bottom; }
-        if (rest.left < old.left) { btrcWaylandDamageAdd(damage, rest.left, rest.top, old.left, rest.bottom); }
-        if (rest.right > old.right) { btrcWaylandDamageAdd(damage, old.right, rest.top, rest.right, rest.bottom); }
-        return;
+        rect = both;
+        damage->rects[i] = damage->rects[--damage->count];
+        i = 0;
     }
     if (damage->count < BTRC_WAYLAND_DAMAGE_RECTS) {
         damage->rects[damage->count++] = rect;
