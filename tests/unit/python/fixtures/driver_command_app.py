@@ -193,6 +193,18 @@ def handle(request: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     if method == "redo":
         return {"ok": True, **DOC.redo("DRIVER")}, False
     if method == "history":
+        if MODE == "project-history":
+            return {
+                "ok": True,
+                "delegated": True,
+                "steps": [],
+                "redo": [],
+                "position": DOC.position,
+                "savedPosition": DOC.saved_position if DOC.position == DOC.saved_position else None,
+                "dirty": DOC.position != DOC.saved_position,
+                "canUndo": bool(DOC.undo_stack),
+                "canRedo": bool(DOC.redo_stack),
+            }, False
         steps = [{"position": i + 1, "title": t, "source": "DRIVER"} for i, (_b, _a, t) in enumerate(DOC.undo_stack)]
         return {
             "ok": True,

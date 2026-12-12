@@ -67,8 +67,10 @@ class CommandChannel {
 	public JSONValue? answer(string method, JSONValue params) {
 		if (!CommandChannel.handles(method)) { return null; }
 		if (method == "commands") { return self.listing(); }
-		if (method == "undo") { return CommandChannel.outcome(self.commands.undo(COMMAND_SOURCE_DRIVER)); }
-		if (method == "redo") { return CommandChannel.outcome(self.commands.redo(COMMAND_SOURCE_DRIVER)); }
+		if (method == "undo" || method == "redo") {
+			long long expected = params.isObject() && params.has("expectRevision") && params.get("expectRevision").isNumber() ? (long long)params.get("expectRevision").asFloat() : -1LL;
+			return CommandChannel.outcome(self.commands.invoke(method == "undo" ? "history.undo" : "history.redo", null, COMMAND_SOURCE_DRIVER, expected));
+		}
 		if (method == "history") { return self.history(); }
 		if (method == "digest") {
 			var reply = JSONValue.makeObject();
@@ -79,7 +81,7 @@ class CommandChannel {
 		if (method == "revision") {
 			var reply = JSONValue.makeObject();
 			reply.set("revision", JSONValue.makeIntegral((double)self.commands.revision));
-			reply.set("position", JSONValue.makeIntegral((double)self.commands.history.position));
+			reply.set("position", JSONValue.makeIntegral((double)self.commands.position));
 			return reply;
 		}
 		if (method == "journal") {
@@ -164,13 +166,18 @@ class CommandChannel {
 	}
 
 	private JSONValue history() {
-		var history = self.commands.history.toJSON();
+		var history = self.commands.historyState();
 		var reply = JSONValue.makeObject();
 		reply.set("steps", history.get("undo"));
 		reply.set("redo", history.get("redo"));
 		reply.set("position", history.get("position"));
 		reply.set("savedPosition", history.get("savedPosition"));
 		reply.set("dirty", history.get("dirty"));
+		if (self.commands.delegatesHistory) {
+			reply.set("delegated", history.get("delegated"));
+			reply.set("canUndo", history.get("canUndo"));
+			reply.set("canRedo", history.get("canRedo"));
+		}
 		return reply;
 	}
 }

@@ -241,7 +241,14 @@ Step types:
 
 A `label` on any step saves the digest and revision after it; `start` is the
 state before the first step. `history = N` requires the step to add exactly N
-history steps, so a drag must add one. With `undo_check`, after an action
+history steps, so a drag must add one. The built-in history counts the
+retained undo steps. A project that owns its history replies with
+`delegated: true`, empty step lists and its undo depth in `position`. For
+that project, an action's `history = N` checks the change in depth.
+`assert = "history"` with `count = N` checks the entire current depth,
+including edits made before the driver connected.
+
+With `undo_check`, after an action
 step that changed the digest, `undo` must restore the digest from before the
 step and `redo` the one after it. Undo-check entries are left out of the
 journal comparison.

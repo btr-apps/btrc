@@ -1,6 +1,7 @@
 import Library.Core.Collections.Vector;
 import Library.Core.Commands.Arguments;
 import Library.Core.Commands.Command;
+import Library.Core.Commands.CommandChannel;
 import Library.Core.Commands.CommandJournal;
 import Library.Core.Commands;
 import Library.Core.Commands.UndoHistory;
@@ -444,6 +445,104 @@ void observersComeAndGo() {
 	Expect.isTrue(always.heard == 2 && commands.observerCount == before, "forgotten observers hear nothing more");
 }
 
+/* The project has a step before the dispatcher opens. The dispatcher must
+ * never need to infer the project position from its own revision. */
+class ProjectHistory implements IDocument, IHistoryAuthority, ICommand {
+	public int depth = 1;
+	public int future = 0;
+	public int digests = 0;
+	public int undos = 0;
+	public bool refuse = false;
+	public bool stale = false;
+	public bool fail = false;
+
+	public string digest() { self.digests++; return f"step {self.depth}"; }
+
+	public bool dirty() { return self.depth != 1; }
+
+	public long long position() { return (long long)self.depth; }
+
+	public bool canUndo() {
+		if (self.stale) { throw "catalog changed"; }
+		return self.depth > 0;
+	}
+
+	public bool canRedo() { return self.future > 0; }
+
+	public bool undo() {
+		self.undos++;
+		if (self.fail) { throw "session closed"; }
+		if (self.refuse) { return false; }
+		self.depth--;
+		self.future++;
+		return true;
+	}
+
+	public bool redo() {
+		self.depth++;
+		self.future--;
+		return true;
+	}
+
+	public CommandAvailability availability(CommandArguments? args) { return CommandAvailability.enabled(); }
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		self.depth++;
+		self.future = 0;
+		return CommandResult.done();
+	}
+}
+
+void projectHistory() {
+	var project = ProjectHistory();
+	var commands = Commands(project, project);
+	commands.registry.add(CommandSpec.edit("project.add", "Add"), project);
+	var channel = CommandChannel(commands);
+	Expect.isTrue(commands.registry.state("history.undo").enabled && !commands.registry.state("history.redo").enabled);
+	Expect.isTrue(commands.redo().kind == OUTCOME_REJECTED && project.future == 0);
+	var edit = commands.invoke("project.add");
+	Expect.isTrue(edit.ok() && edit.position == 2LL && edit.revision == 1LL && commands.isDirty);
+	Expect.isTrue(commands.history.undoCount == 0 && project.digests == 0);
+	var history = commands.invoke("history.list").result;
+	Expect.isTrue(history.get("position").asInt() == 2 && history.get("canUndo").asBool() && history.get("dirty").asBool());
+	var stale = channel.answer("undo", args("{\"expectRevision\":0}"));
+	Expect.isTrue(stale != null && stale.get("outcome").asString() == "stale" && project.undos == 0);
+	project.stale = true;
+	var state = commands.registry.state("history.undo");
+	Expect.isTrue(!state.enabled && state.reason == "catalog changed");
+	Expect.isTrue(commands.invoke("history.undo").kind == OUTCOME_FAILED && project.undos == 0);
+	project.stale = false;
+	project.refuse = true;
+	var refused = commands.undo();
+	Expect.isTrue(refused.kind == OUTCOME_REJECTED && refused.position == 2LL && refused.revision == 1LL);
+	Expect.isTrue(project.depth == 2 && project.future == 0 && commands.isDirty && commands.canUndo && !commands.canRedo);
+	var afterRefusal = channel.answer("history", JSONValue.makeObject());
+	Expect.isTrue(afterRefusal != null && afterRefusal.get("delegated").asBool() && afterRefusal.get("position").asInt() == 2);
+	project.refuse = false;
+	project.fail = true;
+	var failed = commands.undo();
+	Expect.isTrue(failed.kind == OUTCOME_FAILED && failed.reason == "session closed" && failed.revision == 1LL);
+	project.fail = false;
+	var undo = commands.invoke("history.undo", null, COMMAND_SOURCE_MCP);
+	Expect.isTrue(undo.ok() && undo.position == 1LL && undo.revision == 2LL && !commands.isDirty);
+	var status = channel.answer("history", JSONValue.makeObject());
+	Expect.isTrue(status != null && status.get("canRedo").asBool() && status.get("position").asInt() == 1);
+	var redo = channel.answer("redo", JSONValue.makeObject());
+	Expect.isTrue(redo != null && redo.get("outcome").asString() == "done" && project.depth == 2);
+	var revision = channel.answer("revision", JSONValue.makeObject());
+	Expect.isTrue(revision != null && revision.get("position").asInt() == 2 && revision.get("revision").asInt() == 3);
+	Expect.isTrue(commands.transaction("atomic", PasteThree()).kind == OUTCOME_REJECTED);
+	Expect.isTrue(commands.begin("project.add") == null && project.digests == 0);
+	Expect.isTrue(commands.invoke("document.digest").result.get("digest").asString() == "step 2" && project.digests == 1);
+	commands.strict = true;
+	commands.resetDigest();
+	project.depth++;
+	bool outside = false;
+	try { commands.undo(); }
+	catch (string message) { outside = message.contains("outside a command"); }
+	Expect.isTrue(outside && project.depth == 3 && commands.revision == 3LL);
+}
+
 int main() {
 	undoRestoresExactly();
 	repeatsCoalesce();
@@ -454,6 +553,7 @@ int main() {
 	queriesAndOutsideChanges();
 	limitsAndJournal();
 	observersComeAndGo();
+	projectHistory();
 	printf("PASS: commands\n");
 	return 0;
 }

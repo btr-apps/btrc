@@ -125,8 +125,8 @@ def _write_journey(tmp_path: Path, text: str = JOURNEY) -> Path:
     return path
 
 
-def _run(tmp_path: Path, transport: str, mode: str = "good") -> dict[str, Any]:
-    journey = load_journey(_write_journey(tmp_path))
+def _run(tmp_path: Path, transport: str, mode: str = "good", text: str = JOURNEY) -> dict[str, Any]:
+    journey = load_journey(_write_journey(tmp_path, text))
     journey["env"] = {"FAKE_APP_MODE": mode}
     return run_journey(
         journey,
@@ -307,6 +307,16 @@ def test_cuj_runner_matches_command_and_input_journals(tmp_path: Path, transport
     add_step = report["passes"]["input"]["steps"][0]
     assert add_step["via"] == "input" and add_step["history_added"] == 1
     assert add_step["digest_before"] != add_step["digest_after"]
+
+
+def test_cuj_delegated_history_counts_depth_and_each_action_delta(tmp_path: Path) -> None:
+    text = JOURNEY.replace('name = "clear"', 'name = "clear"\nhistory = 1')
+    report = _run(tmp_path, "tcp", "project-history", text)
+    assert report["failures"] == []
+    for run in report["passes"].values():
+        steps = run["steps"]
+        assert [step["history_added"] for step in steps if "history_added" in step] == [1, 1]
+        assert steps[-1]["history"]["count"] == 2
 
 
 @pytest.mark.parametrize(
