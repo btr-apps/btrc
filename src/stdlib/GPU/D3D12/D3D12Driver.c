@@ -140,16 +140,6 @@ typedef struct BdxZombie {
     uint64_t value;
 } BdxZombie;
 
-/* Shared by a submitted batch and its fence so execution telemetry fires
- * once, whichever side sees completion first. Only while telemetry is on. */
-typedef struct BdxExecRecord {
-    atomic_uint refs;
-    atomic_bool recorded;
-    uint64_t submitNs;
-    uint32_t querySlot;        /* the batch's timestamps; BDX_QUERY_SLOTS when none */
-    uint64_t queryGeneration;
-} BdxExecRecord;
-
 /* The mipmap pipeline of one render-target format and texture dimension. */
 typedef struct BdxMipState {
     DXGI_FORMAT format;
@@ -223,6 +213,7 @@ struct BtrcGpuDevice {
     ID3D12Resource* timestampReadback;
     const uint64_t* timestampValues;
     double timestampPeriod; /* nanoseconds per tick */
+    uint64_t lastStampEnd; /* previous batch on this queue, in retirement order */
     uint32_t queryFree[BDX_QUERY_SLOTS];
     uint32_t queryFreeCount;
     atomic_uint_fast64_t queryGeneration[BDX_QUERY_SLOTS];
@@ -333,7 +324,12 @@ struct BtrcGpuPipeline {
 struct BtrcGpuFence {
     BtrcGpuDevice* device;
     uint64_t value;
-    BdxExecRecord* execRecord;
+    atomic_uint refs; /* shared by the caller and the submitted batch */
+    atomic_bool reportExecution; /* the first observer emits the sample */
+    atomic_uint_fast64_t gpuNs; /* survives reuse of the timestamp slot */
+    uint32_t previousSlot; /* pending predecessor, if any */
+    uint64_t previousGeneration;
+    atomic_uint_fast64_t previousEnd; /* published when the predecessor retires */
     struct BtrcGpuFence* nextFree;
     uint32_t querySlot; /* BDX_QUERY_SLOTS when the batch has no timestamps */
     uint64_t queryGeneration;
@@ -382,36 +378,16 @@ static uint64_t bdx_now_ns(void) {
     return (ticks / rate) * 1000000000ull + ((ticks % rate) * 1000000000ull) / rate;
 }
 
-static BdxExecRecord* bdx_exec_record_create(uint64_t submitNs, uint32_t querySlot, uint64_t queryGeneration) {
-    BdxExecRecord* record = calloc(1u, sizeof *record);
-    if (record == NULL) { return NULL; }
-    atomic_init(&record->refs, 2u);
-    atomic_init(&record->recorded, false);
-    record->submitNs = submitNs;
-    record->querySlot = querySlot;
-    record->queryGeneration = queryGeneration;
-    return record;
-}
+static void bdx_fence_give(BtrcGpuFence* fence);
+static bool bdx_finished_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds);
 
-static bool bdx_slot_gpu_ns(BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* nanoseconds);
-
-/* Reports a finished submission's execution time once: its GPU time from
- * the timestamps when the batch has them, else the wall time since submit. */
-static void bdx_exec_record_complete(BtrcGpuDevice* device, BdxExecRecord* record, bool hadError) {
-    if (record == NULL) { return; }
-    if (!atomic_exchange_explicit(&record->recorded, true, memory_order_acq_rel)) {
-        uint64_t elapsedNs = 0ull;
-        if (hadError || !bdx_slot_gpu_ns(device, record->querySlot, record->queryGeneration, &elapsedNs)) {
-            uint64_t nowNs = bdx_now_ns();
-            elapsedNs = nowNs >= record->submitNs ? nowNs - record->submitNs : 0ull;
-        }
-        btrcGpuTelemetryEmitExecution(elapsedNs, hadError);
-    }
-}
-
-static void bdx_exec_record_release(BdxExecRecord* record) {
-    if (record == NULL) { return; }
-    if (atomic_fetch_sub_explicit(&record->refs, 1u, memory_order_acq_rel) == 1u) { free(record); }
+/* Waiting on a fence and retiring its batch can race. The pooled fence
+ * carries the sample until both release it. Only one reports completion. */
+static void bdx_report_execution(BtrcGpuFence* fence, bool hadError) {
+    if (!atomic_exchange_explicit(&fence->reportExecution, false, memory_order_acq_rel)) { return; }
+    uint64_t ns = BTRC_GPU_EXECUTION_UNAVAILABLE;
+    if (!hadError) { (void)bdx_finished_gpu_time(fence, &ns); }
+    btrcGpuTelemetryEmitExecution(ns, hadError);
 }
 
 static void bdx_memory_add(BtrcGpuDevice* device, uint64_t bytes) {

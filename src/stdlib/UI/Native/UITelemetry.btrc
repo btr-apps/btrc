@@ -251,8 +251,10 @@ class UITelemetry {
 		root.set("running", JSONValue.makeBool(false));
 		root.set("pid", JSONValue.makeInt(1));
 		root.set("uptime_ms", JSONValue.makeFloat(0.0));
-		root.set("display_refresh_hz", JSONValue.makeFloat(60.0));
-		root.set("vsync_budget_ms", JSONValue.makeFloat(16.6667));
+		root.set("display_refresh_reported", JSONValue.makeBool(false));
+		root.set("display_refresh_hz", JSONValue.makeFloat(120.0));
+		root.set("vsync_budget_ms", JSONValue.makeFloat(1000.0 / 120.0));
+		root.set("hitches_8ms", JSONValue.makeInt(0));
 		root.set("hitches_16ms", JSONValue.makeInt(0));
 		root.set("hitches_33ms", JSONValue.makeInt(0));
 		root.set("hitches_100ms", JSONValue.makeInt(0));
@@ -268,6 +270,7 @@ class UITelemetry {
 		root.set("fps_1pct_low", JSONValue.makeFloat(0.0));
 		root.set("fps_0_1pct_low", JSONValue.makeFloat(0.0));
 		root.set("dropped_vsyncs", JSONValue.makeInt(0));
+		root.set("gpu_exec_samples", JSONValue.makeInt(0));
 		root.set("gpu_exec_p95_ms", JSONValue.makeFloat(0.0));
 		root.set("gpu_exec_max_ms", JSONValue.makeFloat(0.0));
 		root.set("next_drawable_wait_p95_ms", JSONValue.makeFloat(0.0));
@@ -448,14 +451,16 @@ class UITelemetry {
 
 	/// Returns the live display refresh rate in Hertz used for dynamic vsync budgeting.
 	///
-	/// @returns display refresh rate in Hertz
+	/// @returns display refresh rate in Hertz, or the 120 Hz budget if
+	/// the provider has no rate. A snapshot distinguishes the fallback
+	/// with `display_refresh_reported`.
 	class double displayRefreshHz() {
 		var bridge = UITelemetryBridgeSlot.current();
 		if (bridge != null) { return bridge.displayRefreshHz(); }
 #if defined(__APPLE__) && TARGET_OS_OSX
 		return btrcTelemetryDisplayRefreshHz();
 #elif defined(__EMSCRIPTEN__)
-		return 60.0;
+		return 120.0;
 #else
 		return btrcShimTelemetryDisplayRefreshHz();
 #endif
@@ -689,6 +694,7 @@ class UITelemetry {
 		}
 		var line = StringBuilder();
 		line.append(f"frames={UITelemetry._phaseFrames} fps={UITelemetry.framesPerSecond()} cpu_ns={cpu} gpu_ns={UITelemetry.framePhaseMeanNanoseconds(UI_PHASE_GPU)}");
+		line.append(f" gpu_samples={UITelemetry.gatherPhase(UI_PHASE_GPU)}");
 		for (int phase = 0; phase < UI_FRAME_PHASES; phase++) {
 			long long mean = UITelemetry.framePhaseMeanNanoseconds((UIFramePhase)phase);
 			long long p99 = UITelemetry.framePhasePercentileNanoseconds((UIFramePhase)phase, 0.99);

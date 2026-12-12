@@ -31,10 +31,14 @@
 extern "C" {
 #endif
 
+/* A completion can carry an error without an execution sample. Zero is
+ * a valid hardware measurement when two batches overlap completely. */
+#define BTRC_GPU_EXECUTION_UNAVAILABLE UINT64_MAX
+
 typedef struct BtrcGpuTelemetryHooks {
     void (*record_acquire)(uint64_t wait_ns, bool retried);
     void (*record_present)(uint64_t present_timestamp_ns, uint64_t interval_ns);
-    void (*record_execution)(uint64_t gpu_exec_ns, bool had_error);
+    void (*record_execution)(uint64_t gpu_exec_ns, bool had_error); /* GPU time or BTRC_GPU_EXECUTION_UNAVAILABLE */
     void (*record_error)(int32_t error_code);
     void (*record_memory)(uint64_t allocated_bytes);
 } BtrcGpuTelemetryHooks;

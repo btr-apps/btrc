@@ -176,7 +176,7 @@ struct BtrcGpuBatch {
     BdxCommands* recorded;
     BtrcGpuBatch* next;
     uint64_t value;
-    BdxExecRecord* execRecord;
+    BtrcGpuFence* submission; /* retains this batch's timing until retirement */
     bool inPass;
 };
 
@@ -1449,7 +1449,7 @@ static void bdx_batch_release(BtrcGpuBatch* batch) {
     batch->arenaCurrent = batch->arena;
     batch->next = NULL;
     batch->value = 0;
-    batch->execRecord = NULL;
+    batch->submission = NULL;
     batch->inPass = false;
     if (device->freeBatchCount >= BDX_RECORD_POOL) {
         bdx_batch_free(batch);
@@ -1500,12 +1500,15 @@ static BtrcGpuFence* bdx_fence_take(BtrcGpuDevice* device) {
     memset(fence, 0, sizeof *fence);
     fence->device = device;
     fence->querySlot = BDX_QUERY_SLOTS;
+    atomic_init(&fence->refs, 1u);
+    atomic_init(&fence->reportExecution, false);
+    atomic_init(&fence->gpuNs, BTRC_GPU_EXECUTION_UNAVAILABLE);
     return fence;
 }
 
 /* Returns a fence record to the pool. Any thread. */
 static void bdx_fence_give(BtrcGpuFence* fence) {
-    if (fence == NULL) { return; }
+    if (fence == NULL || atomic_fetch_sub_explicit(&fence->refs, 1u, memory_order_acq_rel) != 1u) { return; }
     BtrcGpuDevice* device = fence->device;
     bdx_fence_lock(device);
     bool kept = device->freeFenceCount < BDX_RECORD_POOL;
@@ -1516,6 +1519,41 @@ static void bdx_fence_give(BtrcGpuFence* fence) {
     }
     bdx_fence_unlock(device);
     if (!kept) { free(fence); }
+}
+
+/* Read completed queries only. A generation change means a later batch
+ * reused this slot. Its former owner already cached the timing on the fence. */
+static bool bdx_read_stamps(BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* begin, uint64_t* end) {
+    if (slot >= BDX_QUERY_SLOTS || atomic_load(&device->lost)) { return false; }
+    if (atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) != generation) { return false; }
+    *begin = device->timestampValues[2u * slot];
+    *end = device->timestampValues[2u * slot + 1u];
+    if (*end < *begin) { return false; }
+    return atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) == generation;
+}
+
+/* Consecutive batches can overlap. Charge those ticks to the predecessor,
+ * even when a fence reader gets here before the device thread retires it. */
+static uint64_t bdx_elapsed(BtrcGpuDevice* device, uint64_t begin, uint64_t end, uint64_t previous) {
+    if (end >= begin && previous > begin && previous <= end) { begin = previous; }
+    uint64_t ticks = (end - begin);
+    return (uint64_t)((double)ticks * device->timestampPeriod);
+}
+
+/* Batches retire in submission order. Save the duration and tell the next
+ * batch where the overlap ends before allowing either query to be reused. */
+static void bdx_save_timestamps(BtrcGpuBatch* batch) {
+    BtrcGpuFence* fence = batch->submission;
+    BtrcGpuDevice* device = batch->device;
+    uint64_t begin, end;
+    if (fence != NULL && bdx_read_stamps(device, fence->querySlot, fence->queryGeneration, &begin, &end)) {
+        uint64_t ns = bdx_elapsed(device, begin, end, device->lastStampEnd);
+        atomic_store_explicit(&fence->gpuNs, ns, memory_order_release);
+        device->lastStampEnd = end;
+        if (batch->next != NULL && batch->next->submission != NULL) {
+            atomic_store_explicit(&batch->next->submission->previousEnd, end, memory_order_release);
+        }
+    }
 }
 
 /* Unlinks a submitted batch whose work completed and releases it. */
@@ -1531,9 +1569,10 @@ static void bdx_batch_retire(BtrcGpuBatch* batch) {
         *link = batch->next;
         if (device->pendingTail == batch) { device->pendingTail = previous; }
     }
-    if (batch->execRecord != NULL) {
-        bdx_exec_record_complete(device, batch->execRecord, atomic_load(&device->lost));
-        bdx_exec_record_release(batch->execRecord);
+    if (batch->submission != NULL) {
+        bdx_save_timestamps(batch);
+        bdx_report_execution(batch->submission, atomic_load(&device->lost));
+        bdx_fence_give(batch->submission);
     }
     bdx_batch_release(batch);
 }
@@ -1671,7 +1710,6 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         return NULL;
     }
     bool telemetry = btrcGpuTelemetryIsActive();
-    uint64_t submitNs = telemetry ? bdx_now_ns() : 0u;
     ID3D12CommandList* lists[1] = {(ID3D12CommandList*)(void*)encoder.list};
     ID3D12CommandQueue_ExecuteCommandLists(device->queue, 1, lists);
     for (uint32_t index = 0; index < batch->commandCount; index++) {
@@ -1683,6 +1721,10 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
     /* Without a signal the list may still run: the batch then stays pending
      * until the device closes. */
     batch->value = signaled ? value : UINT64_MAX;
+    BtrcGpuFence* previousFence = device->pendingTail != NULL ? device->pendingTail->submission : NULL;
+    fence->previousSlot = previousFence != NULL ? previousFence->querySlot : BDX_QUERY_SLOTS;
+    fence->previousGeneration = previousFence != NULL ? previousFence->queryGeneration : 0u;
+    atomic_init(&fence->previousEnd, device->lastStampEnd);
     if (device->pendingTail != NULL) {
         device->pendingTail->next = batch;
     } else {
@@ -1690,15 +1732,15 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
     }
     device->pendingTail = batch;
     if (!signaled) {
+        if (telemetry) { btrcGpuTelemetryEmitExecution(BTRC_GPU_EXECUTION_UNAVAILABLE, true); }
         bdx_fence_give(fence);
         return NULL;
     }
     atomic_store(&device->submitted, value);
     uint64_t queryGeneration = slot < BDX_QUERY_SLOTS ? (uint64_t)atomic_load(&device->queryGeneration[slot]) : 0u;
-    if (telemetry) {
-        batch->execRecord = bdx_exec_record_create(submitNs, slot, queryGeneration);
-        fence->execRecord = batch->execRecord;
-    }
+    atomic_store_explicit(&fence->refs, 2u, memory_order_relaxed);
+    atomic_store_explicit(&fence->reportExecution, telemetry, memory_order_relaxed);
+    batch->submission = fence;
     fence->value = value;
     fence->querySlot = slot;
     fence->queryGeneration = queryGeneration;
@@ -1712,43 +1754,50 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
 static BtrcGpuFenceState bdx_fence_state(BtrcGpuFence* fence) {
     uint64_t completed = 0;
     if (!bdx_completed(fence->device, &completed)) {
-        bdx_exec_record_complete(fence->device, fence->execRecord, true);
+        bdx_report_execution(fence, true);
         return BTRC_GPU_FENCE_FAILED;
     }
     if (completed < fence->value) { return BTRC_GPU_FENCE_PENDING; }
-    bdx_exec_record_complete(fence->device, fence->execRecord, false);
+    bdx_report_execution(fence, false);
     return BTRC_GPU_FENCE_SIGNALED;
 }
 
 static BtrcGpuFenceState bdx_fence_wait(BtrcGpuFence* fence, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
     BtrcGpuFenceState state = bdx_wait_value(fence->device, fence->value, timeoutNanoseconds, error);
-    if (state != BTRC_GPU_FENCE_PENDING) { bdx_exec_record_complete(fence->device, fence->execRecord, state == BTRC_GPU_FENCE_FAILED); }
+    if (state != BTRC_GPU_FENCE_PENDING) { bdx_report_execution(fence, state == BTRC_GPU_FENCE_FAILED); }
     return state;
 }
 
 static void bdx_fence_destroy(BtrcGpuFence* fence) {
     if (fence == NULL) { return; }
-    bdx_exec_record_release(fence->execRecord);
     bdx_fence_give(fence);
 }
 
-/* The GPU time of the finished submission whose timestamps are in `slot`,
- * while the slot still holds them (`generation`). Never blocks. */
-static bool bdx_slot_gpu_ns(BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* nanoseconds) {
-    if (slot >= BDX_QUERY_SLOTS) { return false; }
-    if ((uint64_t)atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) != generation) { return false; }
-    uint64_t start = device->timestampValues[2u * slot];
-    uint64_t end = device->timestampValues[2u * slot + 1u];
-    if ((uint64_t)atomic_load_explicit(&device->queryGeneration[slot], memory_order_acquire) != generation) { return false; }
-    *nanoseconds = end >= start ? (uint64_t)((double)(end - start) * device->timestampPeriod) : 0u;
+/* A user can observe completion before or after the batch retires. The first
+ * reader saves the duration. If a query was recycled during the read, the
+ * retiring batch already stored the result on this fence. */
+static bool bdx_finished_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds) {
+    uint_fast64_t ns = atomic_load_explicit(&fence->gpuNs, memory_order_acquire);
+    if (ns == BTRC_GPU_EXECUTION_UNAVAILABLE) {
+        uint64_t begin, end;
+        if (bdx_read_stamps(fence->device, fence->querySlot, fence->queryGeneration, &begin, &end)) {
+            uint64_t unused, previous;
+            if (!bdx_read_stamps(fence->device, fence->previousSlot, fence->previousGeneration, &unused, &previous)) {
+                previous = atomic_load_explicit(&fence->previousEnd, memory_order_acquire);
+            }
+            uint64_t measured = bdx_elapsed(fence->device, begin, end, previous);
+            if (atomic_compare_exchange_strong(&fence->gpuNs, &ns, measured)) { ns = measured; }
+        } else {
+            ns = atomic_load_explicit(&fence->gpuNs, memory_order_acquire);
+        }
+    }
+    if (ns == BTRC_GPU_EXECUTION_UNAVAILABLE) { return false; }
+    *nanoseconds = (uint64_t)ns;
     return true;
 }
 
-/* The GPU time of a finished submission from its timestamps. Never blocks:
- * false while the work runs, without timestamps, or once a later batch took
- * the slot. Any thread. */
 static bool bdx_fence_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds) {
     uint64_t completed = 0;
     if (!bdx_completed(fence->device, &completed) || completed < fence->value) { return false; }
-    return bdx_slot_gpu_ns(fence->device, fence->querySlot, fence->queryGeneration, nanoseconds);
+    return bdx_finished_gpu_time(fence, nanoseconds);
 }

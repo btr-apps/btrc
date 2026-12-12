@@ -1,11 +1,13 @@
-/* The frame path in a real window: a UISurface draws one scene uncapped
- * (window pacing UNCAPPED, present mode IMMEDIATE) for a few seconds, then
- * prints UITelemetry's frame phase report as
+/* A real window draws one scene either uncapped or at display refresh.
+ * The program reports both CPU phases and native presentation counters.
  * FRAME_WINDOW|scene|frames=... fps=... cpu_ns=... gpu_ns=... input=... ...
  *
- * Usage: FrameWindow <scene> <seconds>, whole seconds, scene one of empty, text, sprites,
+ * Usage: FrameWindow <scene> <seconds> [paced], scene one of empty, text, sprites,
  * image, the scenes of FramePath.btrc at the window's size. Run with
  * BTRC_GUI_BACKGROUND=1. */
+import Library.Core.Data.JSON;
+import Library.Core.Text.Strings;
+import Library.GPU.GPUSurfaceRenderer;
 import Library.Interop.Callback;
 import Library.Media.Image;
 import Library.UI.Layout;
@@ -47,7 +49,11 @@ class Scene implements IUISurfaceContent {
 		var surface = self.surface;
 		var renderer = surface != null ? surface.renderer() : null;
 		if (renderer == null) { return; }
-		if (self._image < 0) { self._image = renderer.addImage(self.name == "sprites" ? Image(32, 32) : Image(2560, 1600)); }
+		if (self._image < 0) {
+			var pixels = self.name == "sprites" ? Image(32, 32) : Image(2560, 1600);
+			pixels.fill(RGBA(64, 139, 217, 255));
+			self._image = renderer.addImage(pixels);
+		}
 		if (self.name == "image") {
 			commands.image(BoundingBoxes.of(0.0f, 0.0f, WIDTH, HEIGHT), self._image, white);
 			return;
@@ -60,13 +66,15 @@ class Scene implements IUISurfaceContent {
 
 class Finish implements IApplicationWork {
 	public UISurface surface;
+	public IGPUView view;
 	public string scene;
 	public double seconds;
 	private Timer _clock = Timer();
 	private bool _measuring = false;
 
-	public Finish(UISurface surface, string scene, double seconds) {
+	public Finish(UISurface surface, IGPUView view, string scene, double seconds) {
 		self.surface = surface;
+		self.view = view;
 		self.scene = scene;
 		self.seconds = seconds;
 		self._clock.start();
@@ -76,11 +84,26 @@ class Finish implements IApplicationWork {
 		/* One second warms the atlas and the pools; then the report counts
 		 * only the measured frames. */
 		if (!self._measuring && self._clock.elapsed() > 1.0f) {
+			var mode = self.view.effectivePresentMode();
+			if (self.surface.isUncapped && mode != GPU_PRESENT_IMMEDIATE && mode != GPU_PRESENT_MAILBOX) {
+				print("FRAME_UNAVAILABLE|the drawable did not accept IMMEDIATE or MAILBOX");
+				self.surface.close();
+				GUI.requestQuit();
+				return;
+			}
+			UITelemetry.reset();
 			UITelemetry.resetFramePhases();
 			self._measuring = true;
 			self._clock.start();
 		} else if (self._measuring && (double)self._clock.elapsed() >= self.seconds) {
-			print(f"FRAME_WINDOW|{self.scene}|{UITelemetry.framePhaseReport()}");
+			float elapsed = self._clock.elapsed();
+			var renderer = self.surface.renderer();
+			int instances = renderer == null ? -1 : renderer.instanceCount;
+			int draws = renderer == null ? -1 : renderer.drawCalls;
+			var mode = self.view.effectivePresentMode();
+			string present = mode == GPU_PRESENT_VSYNC ? "vsync" : mode == GPU_PRESENT_IMMEDIATE ? "immediate" : mode == GPU_PRESENT_MAILBOX ? "mailbox" : "unknown";
+			print(f"FRAME_WINDOW|{self.scene}|{UITelemetry.framePhaseReport()} present={present} elapsed={elapsed} draws={draws} instances={instances}");
+			print(f"FRAME_SNAPSHOT|{UITelemetry.snapshotJson()}");
 			self.surface.close();
 			GUI.requestQuit();
 			return;
@@ -90,10 +113,21 @@ class Finish implements IApplicationWork {
 }
 
 int main(Vector<string> args) {
-	if (args.length != 2) { throw "usage: FrameWindow <empty|text|sprites|image> <seconds>"; }
-	string? path = UIFontSet.systemFontPath();
-	if (path == null) { return 77; }
+	if (args.length < 2 || args.length > 3) { throw "usage: FrameWindow <empty|text|sprites|image> <seconds> [paced]"; }
+	bool paced = args.length == 3 && args.get(2) == "paced";
+	var path = UIFontSet.systemFontPath() ?? "tests/native/gui/fixtures/shaping-fixture.ttf";
 	GUI.initialize();
+	if (!UITelemetry.start()) { throw "Frame timing unavailable"; }
+	if (paced) {
+		double hz = UITelemetry.displayRefreshHz();
+		var snapshot = JSONValue.parse(UITelemetry.snapshotJson());
+		if (snapshot.isError() || !snapshot.get("display_refresh_reported").asBool() || hz < 119.5 || hz > 120.5) {
+			print("FRAME_UNAVAILABLE|paced measurement requires a verified 120 Hz display");
+			UITelemetry.stop();
+			GUI.close();
+			return 77;
+		}
+	}
 	var window = GUI.createWindow("FrameWindow", (double)WIDTH, (double)HEIGHT);
 	var root = GUI.createContainer();
 	var view = GUI.createGPUView(false);
@@ -105,10 +139,12 @@ int main(Vector<string> args) {
 	scene.surface = surface;
 	surface.attach(window, view);
 	surface.arrange(0.0, 0.0, (double)WIDTH, (double)HEIGHT);
-	surface.setUncapped(true);
+	surface.setUncapped(!paced);
+	surface.animate(paced);
 	window.show();
-	GUI.postAfter(0.1, Finish(surface, args.get(0), (double)Strings.toInt(args.get(1))));
+	GUI.postAfter(0.1, Finish(surface, view, args.get(0), (double)Strings.toInt(args.get(1))));
 	GUI.run();
+	UITelemetry.stop();
 	GUI.close();
 	return 0;
 }

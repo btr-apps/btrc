@@ -246,12 +246,21 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView {
 
 	public void setPresentMode(GPUPresentMode mode) {
 		self.requireOpen();
+		if (mode == GPU_PRESENT_UNKNOWN) { throw "Select VSYNC, IMMEDIATE or MAILBOX"; }
 		self._presentMode = mode;
 		var host = self.node().host;
 		if (host != null) { host.presentMode = mode; }
 	}
 
 	public GPUPresentMode presentMode() { return self._presentMode; }
+
+	public GPUPresentMode effectivePresentMode() {
+		var host = self.node().host;
+		if (host == null) { return GPU_PRESENT_UNKNOWN; }
+		var presenter = host.presenter;
+		if (presenter == null || !presenter.isOpen()) { return GPU_PRESENT_UNKNOWN; }
+		return presenter.effectivePresentMode();
+	}
 
 	public void configure(GPUViewConfiguration configuration) {
 		self.requireOpen();

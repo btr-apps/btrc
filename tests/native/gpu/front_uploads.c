@@ -132,6 +132,37 @@ static void test_page_reuse(BtrcGpuDevice* device) {
     printf("PASS page reuse\n");
 }
 
+/* One 4 MiB page can serve a fresh 2 MiB upload while the GPU finishes
+ * its previous tail. A following upload must not run into that tail. */
+static void test_page_wrap(void) {
+    BtrcGpuDevice* device = front_open_device();
+    const uint64_t half = 2u * 1024u * 1024u;
+    BtrcGpuBuffer* target = front_new_buffer(device, half, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_DEVICE);
+    BtrcGpuUploadSpan span;
+    ACCEPTED(btrc_gpu_upload_reserve(device, half, 16u, &span, &error_) != NULL);
+    BtrcGpuBuffer* page = span.buffer;
+    ACCEPTED(btrc_gpu_upload_commit_buffer(device, &span, target, 0u, &error_));
+    ACCEPTED(btrc_gpu_upload_flush(device, &error_));
+
+    btrc_gpu_fake_set_fence_mode(1u);
+    ACCEPTED(btrc_gpu_upload_reserve(device, half, 16u, &span, &error_) != NULL);
+    CHECK(span.buffer == page && span.offset == half);
+    ACCEPTED(btrc_gpu_upload_commit_buffer(device, &span, target, 0u, &error_));
+    ACCEPTED(btrc_gpu_upload_flush(device, &error_));
+    ACCEPTED(btrc_gpu_upload_reserve(device, half - 16u, 16u, &span, &error_) != NULL);
+    CHECK(span.buffer == page && span.offset == 0u);
+    ACCEPTED(btrc_gpu_upload_commit_buffer(device, &span, target, 0u, &error_));
+    ACCEPTED(btrc_gpu_upload_reserve(device, 32u, 16u, &span, &error_) != NULL);
+    CHECK(span.buffer != page);
+    ACCEPTED(btrc_gpu_upload_commit_buffer(device, &span, target, 0u, &error_));
+    ACCEPTED(btrc_gpu_upload_flush(device, &error_));
+    btrc_gpu_fake_release_fences();
+    btrc_gpu_fake_set_fence_mode(0u);
+    btrc_gpu_buffer_destroy(target);
+    btrc_gpu_device_close(device);
+    printf("PASS page wrap\n");
+}
+
 /* Recorded copies that were never submitted are dropped with the device. */
 static void test_close_with_pending_copies(void) {
     BtrcGpuDevice* device = front_open_device();
@@ -154,6 +185,7 @@ int main(void) {
     test_texture_uploads(device);
     test_page_reuse(device);
     btrc_gpu_device_close(device);
+    test_page_wrap();
     btrc_gpu_fake_reset();
     test_close_with_pending_copies();
     return front_finish("front_uploads");

@@ -25,7 +25,7 @@ void frame(GPUSurfaceRenderer surface, UIGPURenderer renderer, UIRenderCommandBu
 	}
 	commands.image(BoundingBoxes.of(120.0f, 4.0f, 32.0f, 32.0f), image, white);
 	texture.uploadImage(pixels);
-	while (surface.beginFrame(0.0, 0.0, 0.0, 1.0) != GPU_SURFACE_FRAME_READY) {}
+	if (surface.beginFrame(0.0, 0.0, 0.0, 1.0) != GPU_SURFACE_FRAME_READY) { throw surface.error(); }
 	renderer.render(commands, surface, 1.0f);
 	if (!surface.present()) { throw surface.error(); }
 }
@@ -35,15 +35,12 @@ int main() {
 		print("SKIP: requires a GPU device");
 		return 77;
 	}
-	if (UIFontSet.systemFontPath() == null) {
-		print("SKIP: requires a system interface font");
-		return 77;
-	}
+	var font = UIFontSet.systemFontPath() ?? "tests/native/gui/fixtures/shaping-fixture.ttf";
 	var device = GPUDevice.open();
 	var target = GPUTexture2D.create(device, 256, 128, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_SAMPLED, false);
 	var surface = GPUSurfaceRenderer.offscreen(device, target);
 	surface.setPresentMode(GPU_PRESENT_IMMEDIATE);
-	var renderer = UIGPURenderer(device, GPU_FORMAT_RGBA8_UNORM, UIFontSet());
+	var renderer = UIGPURenderer(device, GPU_FORMAT_RGBA8_UNORM, UIFontSet(font));
 	var commands = UIRenderCommandBuffer(256);
 	var pixels = Image(64, 64);
 	pixels.fill(RGBA(200, 100, 50, 255));
@@ -51,16 +48,19 @@ int main() {
 	int image = renderer.addImage(Image(16, 16));
 	for (int index = 0; index < WARM_FRAMES; index++) { frame(surface, renderer, commands, texture, pixels, image); }
 	device.waitIdle();
+	long warmRing = device.uploadRingBytes();
+	long warmCopies = device.uploadCopies();
 	long long before = QAProcessMetrics.rssBytes();
 	for (int index = 0; index < STEADY_FRAMES; index++) { frame(surface, renderer, commands, texture, pixels, image); }
 	device.waitIdle();
 	long long after = QAProcessMetrics.rssBytes();
-	long long growth = after - before;
 	print(f"frames: {STEADY_FRAMES}");
-	print(f"rss measured: {before > 0LL}");
-	print(f"rss growth under 2 MiB: {growth < 2097152LL}");
-	if (growth >= 2097152LL) { print(f"rss growth bytes: {growth}"); }
-	print(f"ring pages flat: {device.uploadRingBytes() <= 8388608L}");
+	print(f"rss before: {before}");
+	print(f"rss after: {after}");
+	print(f"rss growth bytes: {after - before}");
+	print(f"warm ring bytes: {warmRing}");
+	print(f"ring bytes: {device.uploadRingBytes()}");
+	print(f"uploads: {device.uploadCopies() - warmCopies}");
 	renderer.close();
 	texture.close();
 	surface.close();

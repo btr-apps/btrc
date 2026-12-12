@@ -45,10 +45,12 @@ int main() {
 	var device = GPUDevice.openForSurface(source);
 	var renderer = GPUSurfaceRenderer.forSurface(device, source);
 	renderer.resize(64, 32);
+	if (renderer.effectivePresentMode() != GPU_PRESENT_UNKNOWN) { throw "A new surface already reported a display mode"; }
 
 	/* Never configured: the surface is asked for no color space at all. */
 	if (renderer.beginFrame(0.0, 0.0, 0.0) != GPU_SURFACE_FRAME_READY) { throw renderer.error(); }
 	var initial = renderer.configuration();
+	if (renderer.effectivePresentMode() != GPU_PRESENT_VSYNC) { throw "The first frame was not display paced"; }
 	print(f"unconfigured: {ViewConfigurationProgram.name(initial.colorSpace)} {ViewConfigurationProgram.format(renderer.format())} depth={initial.depthFormat == GPU_DEPTH_NONE ? "none" : "some"} samples={initial.sampleCount}");
 	if (!renderer.present()) { throw renderer.error(); }
 	print(f"capability queries before configure: {fakeGpuCallCount("surface_capabilities")}");
@@ -56,8 +58,13 @@ int main() {
 	uint p3 = ViewConfigurationProgram.bit(GPU_COLOR_SPACE_DISPLAY_P3);
 	uint rec2020 = ViewConfigurationProgram.bit(GPU_COLOR_SPACE_REC2020);
 	uint extended = ViewConfigurationProgram.bit(GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16);
+	renderer.setPresentMode(GPU_PRESENT_IMMEDIATE);
+	if (renderer.effectivePresentMode() != GPU_PRESENT_VSYNC) { throw "The request replaced the acquired mode"; }
 	ViewConfigurationProgram.probe(renderer, "srgb on srgb", 0u, GPU_COLOR_SPACE_SRGB);
+	if (renderer.presentMode() != GPU_PRESENT_IMMEDIATE || renderer.effectivePresentMode() != GPU_PRESENT_MAILBOX) { throw "The surface did not report its MAILBOX fallback"; }
+	renderer.setPresentMode(GPU_PRESENT_VSYNC);
 	ViewConfigurationProgram.probe(renderer, "p3 on p3", p3, GPU_COLOR_SPACE_DISPLAY_P3);
+	if (renderer.effectivePresentMode() != GPU_PRESENT_VSYNC) { throw "The surface did not restore display pacing"; }
 	ViewConfigurationProgram.probe(renderer, "p3 on srgb", 0u, GPU_COLOR_SPACE_DISPLAY_P3);
 	ViewConfigurationProgram.probe(renderer, "rec2020 on rec2020", p3 | rec2020, GPU_COLOR_SPACE_REC2020);
 	ViewConfigurationProgram.probe(renderer, "rec2020 on p3", p3, GPU_COLOR_SPACE_REC2020);

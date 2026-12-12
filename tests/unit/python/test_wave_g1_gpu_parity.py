@@ -335,6 +335,24 @@ static VkPresentModeKHR g_last_swapchain_present_mode = VK_PRESENT_MODE_IMMEDIAT
 
 static VkResult VKAPI_CALL mock_device_wait_idle(VkDevice d) { (void)d; return VK_SUCCESS; }
 
+static uint64_t mock_stamps[2];
+static void VKAPI_CALL mock_reset_queries(VkCommandBuffer cmd, VkQueryPool pool, uint32_t first, uint32_t count) {
+    (void)cmd; (void)pool;
+    assert(first == 0u && count == 2u);
+}
+static void VKAPI_CALL mock_write_timestamp(VkCommandBuffer cmd, VkPipelineStageFlagBits stage, VkQueryPool pool, uint32_t q) {
+    (void)cmd; (void)stage; (void)pool;
+    assert(q < 2u);
+}
+static VkResult VKAPI_CALL mock_read_queries(VkDevice d, VkQueryPool pool, uint32_t first, uint32_t count,
+                                             size_t size, void* data, VkDeviceSize stride, VkQueryResultFlags flags) {
+    (void)d; (void)pool;
+    assert(first == 0u && count == 2u && size == sizeof mock_stamps && stride == sizeof(uint64_t));
+    assert(flags == VK_QUERY_RESULT_64_BIT);
+    memcpy(data, mock_stamps, sizeof mock_stamps);
+    return VK_SUCCESS;
+}
+
 static VkResult VKAPI_CALL mock_get_caps(VkPhysicalDevice p, VkSurfaceKHR s, VkSurfaceCapabilitiesKHR* caps) {
     (void)p; (void)s;
     memset(caps, 0, sizeof *caps);
@@ -552,6 +570,7 @@ static uint64_t g_tel_present_ts[8];
 static uint64_t g_tel_present_interval[8];
 static uint32_t g_tel_exec_count = 0u;
 static uint32_t g_tel_exec_errors = 0u;
+static uint64_t g_last_exec_ns = 0u;
 static uint32_t g_tel_error_count = 0u;
 static int32_t g_tel_last_error = 0;
 static uint32_t g_tel_memory_count = 0u;
@@ -573,7 +592,7 @@ static void tel_present(uint64_t present_ns, uint64_t interval_ns) {
 }
 
 static void tel_exec(uint64_t exec_ns, bool had_error) {
-    (void)exec_ns;
+    g_last_exec_ns = exec_ns;
     g_tel_exec_count++;
     if (had_error) { g_tel_exec_errors++; }
 }
@@ -709,6 +728,7 @@ int main(void) {
     g_next_present_result = VK_SUCCESS;
     for (int f = 0; f < 2; f++) {
         assert(bvk_surface_acquire(surface, &frame, &err));
+        assert(frame.presentMode == BTRC_GPU_PRESENT_VSYNC);
         assert(g_last_acquire_timeout == 0ull);
         assert(g_tel_last_retried == false);
         BtrcGpuBatch* batch = bvk_batch_begin(&device, &err);
@@ -728,6 +748,7 @@ int main(void) {
     assert(g_tel_present_interval[1] == g_tel_present_ts[1] - g_tel_present_ts[0]);
     assert(g_tel_exec_count == 2u);
     assert(g_tel_exec_errors == 0u);
+    assert(g_last_exec_ns == BTRC_GPU_EXECUTION_UNAVAILABLE);
 
     /* 6. In-flight semaphore backpressure: when all 3 acquire semaphores are in flight, 4th acquire retries without calling AcquireNextImageKHR. */
     g_auto_complete_timeline = false;
@@ -756,6 +777,37 @@ int main(void) {
     }
     bvk_collect(&device);
     assert(g_tel_exec_count == 5u);
+    assert(g_last_exec_ns == BTRC_GPU_EXECUTION_UNAVAILABLE);
+
+    /* Read a retired fence after a later batch took the only query slot. */
+    device.vk.CmdResetQueryPool = mock_reset_queries;
+    device.vk.CmdWriteTimestamp = mock_write_timestamp;
+    device.vk.GetQueryPoolResults = mock_read_queries;
+    device.timestampMask = UINT64_MAX;
+    device.timestampPeriod = 2.0;
+    device.queryFreeCount = 1u;
+    device.queryFree[0] = 0u;
+    atomic_init(&device.queryGeneration[0], 0u);
+    mock_stamps[0] = 100u;
+    mock_stamps[1] = 172u;
+    BtrcGpuFence* old = bvk_batch_submit(bvk_batch_begin(&device, &err), &err);
+    assert(old != NULL);
+    bvk_collect(&device);
+    assert(g_tel_exec_count == 6u && g_last_exec_ns == 144u);
+    mock_stamps[0] = 160u;
+    mock_stamps[1] = 172u;
+    BtrcGpuFence* next = bvk_batch_submit(bvk_batch_begin(&device, &err), &err);
+    assert(next != NULL && next != old);
+    bvk_collect(&device);
+    assert(g_tel_exec_count == 7u && g_last_exec_ns == 0u);
+    uint64_t ns;
+    assert(bvk_fence_gpu_time(old, &ns) && ns == 144u);
+    assert(bvk_fence_gpu_time(next, &ns) && ns == 0u);
+    assert(bvk_fence_state(old) == BTRC_GPU_FENCE_SIGNALED);
+    assert(g_tel_exec_count == 7u);
+    bvk_fence_destroy(old);
+    bvk_fence_destroy(next);
+    device.queryFreeCount = 0u;
 
     /* 7. VK_SUBOPTIMAL_KHR marks swapchain outdated; next acquire triggers clean reconfigure without semaphore leaks. */
     g_next_acquire_result = VK_SUBOPTIMAL_KHR;

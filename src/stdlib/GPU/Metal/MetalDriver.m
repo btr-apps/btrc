@@ -123,9 +123,8 @@ struct BtrcGpuFence {
 	void* completion;                 /* held block: the command buffer's completed handler */
 	BtrcGpuDevice* device;            /* of the submission in flight */
 	BtrcGpuSurface* presentedSurface; /* retained while the submission runs, or NULL */
-	uint64_t submitNs;
 	uint64_t serial;                  /* of the submitted batch */
-	atomic_uint_least64_t gpuNs;      /* GPU time of the finished batch; 0 when unknown */
+	atomic_uint_least64_t gpuNs;      /* GPU time or BTRC_GPU_EXECUTION_UNAVAILABLE */
 	struct BtrcGpuFence* nextFree;
 };
 
@@ -1302,10 +1301,9 @@ static void btrcMetalBatchDiscard(BtrcGpuBatch* batch) {
 static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> completed) {
 	BtrcGpuDevice* device = fence->device;
 	BtrcGpuSurface* presentedSurface = fence->presentedSurface;
-	uint64_t submitNs = fence->submitNs;
 	uint64_t serial = fence->serial;
 	bool hadError = completed.status != MTLCommandBufferStatusCompleted;
-	uint64_t gpuNs = 0ull;
+	uint64_t gpuNs = BTRC_GPU_EXECUTION_UNAVAILABLE;
 	if (@available(macOS 10.15, iOS 10.3, *)) {
 		/* The GPU runs consecutive command buffers of a queue overlapped
 		 * (one's vertex work beside the last one's pixels), so a buffer's
@@ -1318,7 +1316,7 @@ static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> com
 		double begin = start > device->lastGpuEnd ? start : device->lastGpuEnd;
 		if (end > device->lastGpuEnd) { device->lastGpuEnd = end; }
 		pthread_mutex_unlock(&device->lock);
-		if (end >= begin && start > 0.0) { gpuNs = (uint64_t)((end - begin) * 1e9); }
+		if (!hadError && end >= begin && start > 0.0) { gpuNs = (uint64_t)((end - begin) * 1e9); }
 	}
 	/* Prefer the portable C11 bridge when registered so active dual
 	 * bridges (C11 + legacy ObjC BtrcTelemetryMetalBridge) never double-count. */
@@ -1327,15 +1325,10 @@ static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> com
 	if (c11Tel != NULL || legacyTel != NULL) {
 		uint64_t allocBytes = (uint64_t)[BTRC_METAL(id<MTLDevice>, device->device) currentAllocatedSize];
 		if (c11Tel != NULL) {
-			uint64_t execNs = gpuNs;
-			if (execNs == 0ull && submitNs != 0ull) {
-				uint64_t nowNs = btrcMetalNow();
-				execNs = nowNs >= submitNs ? (nowNs - submitNs) : 0ull;
-			}
-			btrcGpuTelemetryEmitExecution(execNs, hadError);
+			btrcGpuTelemetryEmitExecution(gpuNs, hadError);
 			btrcGpuTelemetryEmitMemory(allocBytes);
 		} else {
-			legacyTel->recordGpuExec((double)gpuNs / 1e6, hadError ? 1 : 0);
+			legacyTel->recordGpuExec(gpuNs == BTRC_GPU_EXECUTION_UNAVAILABLE ? -1.0 : (double)gpuNs / 1e6, hadError ? 1 : 0);
 			legacyTel->recordAllocatedBytes(allocBytes);
 		}
 	}
@@ -1405,7 +1398,7 @@ static BtrcGpuFence* btrcMetalFenceTake(void) {
 	atomic_init(&fence->references, 2);
 	fence->state = BTRC_GPU_FENCE_PENDING;
 	memset(&fence->error, 0, sizeof fence->error);
-	atomic_store_explicit(&fence->gpuNs, 0ull, memory_order_relaxed);
+	atomic_store_explicit(&fence->gpuNs, BTRC_GPU_EXECUTION_UNAVAILABLE, memory_order_relaxed);
 	fence->nextFree = NULL;
 	return fence;
 }
@@ -1451,7 +1444,6 @@ static BtrcGpuFence* btrcMetalBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* err
 		}
 		fence->device = device;
 		fence->presentedSurface = presentedSurface;
-		fence->submitNs = (btrcGpuTelemetryIsActive() || btrcMetalActiveTelemetry() != NULL) ? btrcMetalNow() : 0ull;
 		fence->serial = batch->serial;
 		[commands addCompletedHandler:BTRC_METAL(MTLCommandBufferHandler, fence->completion)];
 		[commands commit];
@@ -1875,7 +1867,7 @@ static bool btrcMetalFenceGpuTime(BtrcGpuFence* fence, uint64_t* nanoseconds) {
 	bool known = fence->state == BTRC_GPU_FENCE_SIGNALED;
 	uint64_t gpuNs = atomic_load_explicit(&fence->gpuNs, memory_order_relaxed);
 	pthread_mutex_unlock(&fence->lock);
-	if (!known || gpuNs == 0ull) { return false; }
+	if (!known || gpuNs == BTRC_GPU_EXECUTION_UNAVAILABLE) { return false; }
 	*nanoseconds = gpuNs;
 	return true;
 }
@@ -2106,6 +2098,12 @@ static bool btrcMetalSurfaceConfigure(BtrcGpuSurface* surface, const BtrcGpuSurf
 		[CATransaction commit];
 		surface->configuration = *configuration;
 		surface->configuration.format = format;
+#if TARGET_OS_OSX
+		if (layer.displaySyncEnabled) { surface->configuration.presentMode = BTRC_GPU_PRESENT_VSYNC; }
+#else
+		/* Mobile layers have no switch to disable display synchronization. */
+		surface->configuration.presentMode = BTRC_GPU_PRESENT_VSYNC;
+#endif
 		surface->configured = true;
 		return true;
 	}
@@ -2187,6 +2185,7 @@ static bool btrcMetalSurfaceAcquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame
 		frame->height = (uint32_t)drawable.texture.height;
 		frame->format = surface->configuration.format;
 		frame->colorSpace = surface->configuration.colorSpace;
+		frame->presentMode = (uint8_t)surface->configuration.presentMode;
 		frame->extendedRange = frame->format == BTRC_GPU_FORMAT_RGBA16_FLOAT &&
 			(surface->configuration.extendedRange || frame->colorSpace == BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16);
 		return true;

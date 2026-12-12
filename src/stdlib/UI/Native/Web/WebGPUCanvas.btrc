@@ -403,16 +403,23 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
 		return 1.0;
 	}
 
+	/// Records the requested presentation mode.
+	public void setPresentMode(GPUPresentMode mode) {
+		if (mode == GPU_PRESENT_UNKNOWN) { throw "Select VSYNC, IMMEDIATE or MAILBOX"; }
+		self._presentMode = mode;
+	}
+
+	/// Returns the requested presentation mode.
+	public GPUPresentMode presentMode() { return self._presentMode; }
+
+	/// The browser composites every canvas at the display refresh.
+	public GPUPresentMode effectivePresentMode() { return GPU_PRESENT_VSYNC; }
+
 	/// Sets the depth attachment, the sample count (1 or 4) and the canvas
 	/// color space of the frames that follow. Before the view is ready the
 	/// values are kept for its first frame. Afterwards they apply now when no
 	/// frame is open, and from the next beginFrame otherwise. Pipelines made
 	/// for the old state must be made again.
-	/* The browser composites a canvas at its refresh: the mode is recorded. */
-	public void setPresentMode(GPUPresentMode mode) { self._presentMode = mode; }
-
-	public GPUPresentMode presentMode() { return self._presentMode; }
-
 	public void configure(GPUViewConfiguration configuration) {
 		self.requireOpen();
 		if (configuration.sampleCount != 1 && configuration.sampleCount != 4) { throw f"A GPU view takes 1 or 4 samples, not {configuration.sampleCount}"; }

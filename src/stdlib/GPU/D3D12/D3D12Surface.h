@@ -298,6 +298,10 @@ static bool bdx_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
     surface->colorSpace = configuration->colorSpace;
     surface->extended = extended;
     surface->presentMode = configuration->presentMode;
+    /* Present(0, 0) replaces older queued frames when tearing is unavailable. */
+    if (surface->presentMode == BTRC_GPU_PRESENT_IMMEDIATE && (surface->flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) == 0) {
+        surface->presentMode = BTRC_GPU_PRESENT_MAILBOX;
+    }
     if (!bdx_surface_wrap(surface, error)) {
         bdx_surface_release_buffers(surface);
         return false;
@@ -343,6 +347,7 @@ static bool bdx_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
     frame->height = surface->height;
     frame->format = surface->format;
     frame->extendedRange = surface->extended;
+    frame->presentMode = (uint8_t)surface->presentMode;
     frame->colorSpace = surface->colorSpace;
     return true;
 }

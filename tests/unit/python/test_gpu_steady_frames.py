@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import pytest
 
-from tests.unit.python.gpu_library_fixtures import FRONTENDS, GpuLibraryProgram
+from tests.unit.python.gpu_library_fixtures import FRONTENDS, ROOT, GpuLibraryProgram
 
 
 @pytest.mark.parametrize("frontend", FRONTENDS)
-def test_steady_frames_keep_resident_memory_flat(frontend: str, tmp_path, request) -> None:
+def test_steady_frames_keep_resident_memory_flat(frontend: str, tmp_path, request, monkeypatch) -> None:
     """1,000 frames on Vulkan, Metal or Direct3D 12 leak nothing, such as a command buffer per batch."""
+    monkeypatch.chdir(ROOT)  # Resolve the checked-in font on hosts without a system font.
     output = GpuLibraryProgram.create("RealSteadyFrames", tmp_path, fake=False).run(frontend, request)
-    assert output.splitlines() == [
-        "frames: 1000",
-        "rss measured: true",
-        "rss growth under 2 MiB: true",
-        "ring pages flat: true",
-        "PASS: steady frames",
-    ]
+    print(output, end="")
+    values = GpuLibraryProgram.values(output)
+    assert values["PASS"] == "steady frames"
+    assert values["frames"] == values["uploads"] == "1000"
+    assert 0 < int(values["warm ring bytes"]) == int(values["ring bytes"]) <= 4 * 1024 * 1024
+    assert min(int(values["rss before"]), int(values["rss after"])) > 0
+    assert int(values["rss growth bytes"]) < 2 * 1024 * 1024, output
