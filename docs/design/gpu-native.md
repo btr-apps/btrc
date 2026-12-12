@@ -1213,7 +1213,7 @@ of time is reported distinctly and cancels nothing:
 | --- | --- | --- |
 | `btrc_gpu_fence_wait` | returns `BTRC_GPU_FENCE_PENDING`, error untouched | returns `BTRC_GPU_FENCE_FAILED`, error filled |
 | `btrc_gpu_device_wait_idle` | returns false with `BTRC_GPU_TIMEOUT` | returns false with another status |
-| `btrc_gpu_surface_acquire` | returns false with `BTRC_GPU_TIMEOUT` (at most one second) | `SURFACE_OUTDATED`, `SURFACE_LOST`, `DEVICE_LOST` |
+| `btrc_gpu_surface_acquire` | never waits: returns false with `BTRC_GPU_SURFACE_RETRY` when no image is free (section 5.8) | `SURFACE_OUTDATED`, `SURFACE_LOST`, `DEVICE_LOST` |
 
 No backend may implement a wait by polling a fixed number of times. Metal uses
 a completion handler and a condition variable with a deadline; Vulkan uses
@@ -1240,8 +1240,38 @@ the swapchain.
 | Wayland | `WAYLAND` | `wl_display*`, `wl_surface*` | `Linux/Wayland/Surface.c` | Vulkan: `VK_KHR_wayland_surface` |
 | Android | `ANDROID_WINDOW` | `ANativeWindow*`, NULL | `Android/AndroidSurface.c` | Vulkan: `VK_KHR_android_surface` |
 | Win32 | `WIN32` | `HINSTANCE`, `HWND` | `Windows/Win32Surface.c` | Direct3D 12: a flip-model swap chain (`CreateSwapChainForHwnd`); Vulkan: `VK_KHR_win32_surface` |
-| DirectComposition, WinUI `SwapChainPanel` | `COMPOSITION` | `BtrcGpuCompositionTarget*`, NULL | the Windows toolkits | Direct3D 12: `CreateSwapChainForComposition`, handed to the target's `attach` callback after every (re)creation and NULL on destroy |
+| DirectComposition, WinUI `SwapChainPanel` | `COMPOSITION` | `BtrcGpuCompositionTarget*`, the host `HWND` or NULL | the Windows toolkits | Direct3D 12: `CreateSwapChainForComposition`, handed to the target's `attach` callback after every (re)creation and NULL on destroy; Vulkan: `VK_KHR_win32_surface` on the host `HWND` |
 | Web | `WEB_CANVAS` | `const char*` CSS selector of a `<canvas>`, NULL | `GPU/Web/WebCanvasSurface.c` (`WebCanvasSurface.source`) | WebGPU: the canvas's `webgpu` context, configured with the device |
+
+**One Windows source, two paths.** A Windows toolkit that hosts GPU content
+in a DirectComposition visual hands out one `COMPOSITION` source with `first`
+its `BtrcGpuCompositionTarget` and `second` the `HWND` that hosts the visual.
+It never needs a second source for the same window. The backend picks the
+path:
+
+- Direct3D 12 always takes composition: a flip-model swapchain from
+  `CreateSwapChainForComposition`, given to `attach`, so DWM composes the
+  frames with the toolkit's visuals and the toolkit repaints nothing. The
+  `HWND` only names the display for HDR capabilities. A `WIN32` source still
+  gets `CreateSwapChainForHwnd`.
+- Vulkan has no composition swapchain. It creates `VK_KHR_win32_surface` on
+  the `HWND` (its `HINSTANCE` read with `GWLP_HINSTANCE`) and never calls
+  `attach`. A `COMPOSITION` source without an `HWND` is refused with
+  `BTRC_GPU_UNSUPPORTED`.
+
+The toolkit leaves the GPU visual empty until `attach` gives it content, and
+makes its DirectComposition target topmost, so on the Vulkan path the
+window's own frames show through the empty visual. A device opened with the
+source as `compatibleSurface` checks the path its backend will take.
+
+Uncapped and tearing work on both paths (section 5.8). Direct3D 12 asks for
+`DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` on composition swapchains as on `HWND`
+ones, whenever the factory reports tearing; where the system refuses the flag
+for a composition swapchain, it is made without it and `IMMEDIATE` presents
+as `MAILBOX` (`Present(0, 0)`: DWM shows the newest frame, nothing waits).
+Either way the frame-latency waitable object keeps `surface_acquire`
+non-blocking. DWM promotes a full-window composition swapchain to independent
+flip when it can, which is where tearing then takes effect.
 
 The handles are borrowed: the window system object must outlive the
 `BtrcGpuSurface`. The shim's C interface in `Shim/ShimSurface.h` becomes one
@@ -1285,7 +1315,123 @@ value to the view's renderer on every platform; the Shim views render
 offscreen and the window's painter converts each view into the widest space
 its views use.
 
-### 5.8 Checked on the acceptance Mac
+### 5.8 The frame path
+
+The goal is that any btrc app runs at the display's refresh with no dropped
+frame, and uncapped at 500 frames per second or more, without allocating per
+frame or per draw.
+
+**Present modes (ABI 5).** `BtrcGpuSurfaceConfiguration.presentMode` is
+`VSYNC` (one image per refresh, in order), `IMMEDIATE` (shown at once, tearing
+allowed) or `MAILBOX` (the newest finished image replaces a queued one at the
+next refresh: no tearing, no wait). A backend without the mode asked for uses
+the other unsynced mode, then `VSYNC`; configure never fails over the present
+mode.
+
+| Backend | `VSYNC` | `IMMEDIATE` | `MAILBOX` |
+| --- | --- | --- | --- |
+| Metal | `displaySyncEnabled = YES` | `displaySyncEnabled = NO` | `displaySyncEnabled = NO` |
+| Vulkan | `FIFO` | `IMMEDIATE`, else `MAILBOX` | `MAILBOX`, else `IMMEDIATE` |
+| Direct3D 12 | `Present(1, 0)` | `Present(0, ALLOW_TEARING)` when the factory allows tearing | `Present(0, 0)` |
+| WebGPU | the browser shows the newest frame at its refresh in every mode | | |
+
+Metal's layer keeps `maximumDrawableCount = 3`; Vulkan asks for one image
+more than the surface minimum; Direct3D 12 sets a frame latency of 2 on a
+waitable swap chain.
+
+**Nothing waits but the frame-latency limit.** `surface_acquire` never blocks:
+with no image free it returns `BTRC_GPU_SURFACE_RETRY` and the caller tries on
+its next turn (Vulkan acquires with a zero timeout, Metal checks its drawable
+count first, Direct3D 12 polls the waitable object with a zero timeout).
+`GPUSurfaceRenderer` keeps `GPU_FRAMES_IN_FLIGHT` (3) fences in a ring. Before
+frame N it looks at frame N - 3's fence: under `VSYNC` a pending fence makes
+`beginFrame` report RETRY; unsynced, the renderer waits for that fence, which
+is the one CPU wait on the frame path, inside `BlockingGuard.enterAllowed`.
+
+**GPU timestamps (ABI 5).** The optional `fence_gpu_time` member reports a
+finished batch's GPU execution time from GPU timestamps, never blocking:
+Metal reads `GPUStartTime` and `GPUEndTime` of the command buffer, Vulkan
+writes `vkCmdWriteTimestamp` at the top and bottom of the batch into a query
+pool of 256 slots, Direct3D 12 ends timestamp queries around the list and
+resolves them into a mapped readback buffer. A slot carries a generation, so a
+fence read after its slot was reused reports nothing rather than another
+batch's time. `GPUFence.gpuNanoseconds()` and
+`GPUSurfaceRenderer.gpuNanoseconds()` expose it; the renderer also reports
+`presentWaitNanoseconds()` (frame-latency wait plus acquire) and
+`submitNanoseconds()`.
+
+**No allocation per frame.** Batch and fence records come from free lists in
+the front and in every backend. Metal reuses one render pass descriptor per
+batch record and one completion block per fence record. Vulkan keeps a
+retired batch record with its arrays and a bump arena, pairs each command pool
+with its command buffer, keeps the encoder's scratch arrays on the device,
+caches framebuffers per render pass and attachment set (destroyed with the
+texture they attach), and resets descriptor pools for reuse. Direct3D 12 keeps
+batch records with an arena for bindings and passes, and saved texture states
+in device scratch. `GPUSurfaceRenderer` reuses its command batch, render pass,
+render targets, borrowed frame texture and fence ring. A surface's acquired
+frames cycle through eight front wrappers.
+
+**Uncapped rendering.** `IWindow.setDisplayFramePacing(DISPLAY_FRAME_PACING_UNCAPPED)`
+delivers a display frame on every turn of the event loop instead of on display
+link ticks, and `IGPUView.setPresentMode` selects the view's present mode.
+`UISurface.setUncapped(true)` (or `BTRC_UI_UNCAPPED=1`) sets both, with
+`GPU_PRESENT_IMMEDIATE`, and draws every frame. Each frame the surface records
+its phases with `UITelemetry.recordFramePhases`: input, update, layout, record,
+submit, GPU and present wait, in nanoseconds; `UITelemetry.framePhaseReport()`
+prints the frame rate with each phase's mean and 99th percentile.
+
+### 5.9 The upload ring
+
+Every texture upload and every host write to a `DEVICE` buffer goes through
+one upload ring per device, kept by the front (`btrc_gpu.c`):
+
+```c
+typedef struct BtrcGpuUploadSpan {
+    void* bytes;           /* host-visible, write-only, `size` bytes */
+    BtrcGpuBuffer* buffer; /* the ring page holding them */
+    uint64_t offset;       /* of `bytes` in `buffer` */
+    uint64_t size;
+} BtrcGpuUploadSpan;
+
+void* btrc_gpu_upload_reserve(BtrcGpuDevice* device, uint64_t size, uint64_t alignment, BtrcGpuUploadSpan* span, BtrcGpuError* error);
+void* btrc_gpu_upload_reserve_texture(BtrcGpuDevice* device, const BtrcGpuTextureRegion* destination, BtrcGpuUploadSpan* span, BtrcGpuTexelLayout* layout, BtrcGpuError* error);
+bool btrc_gpu_upload_commit_buffer(BtrcGpuDevice* device, const BtrcGpuUploadSpan* span, BtrcGpuBuffer* destination, uint64_t destinationOffset, BtrcGpuError* error);
+bool btrc_gpu_upload_commit_texture(BtrcGpuDevice* device, const BtrcGpuUploadSpan* span, const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* destination, BtrcGpuError* error);
+bool btrc_gpu_upload_texture(BtrcGpuDevice* device, const BtrcGpuTextureRegion* destination, const void* rows, uint64_t sourceBytesPerRow, uint64_t sourceBytesPerImage, BtrcGpuError* error);
+bool btrc_gpu_upload_flush(BtrcGpuDevice* device, BtrcGpuError* error);
+void btrc_gpu_upload_statistics(BtrcGpuDevice* device, BtrcGpuUploadStatistics* statistics);
+```
+
+- **Pages.** The ring is a list of persistently mapped `UPLOAD` buffers of
+  4 MiB (larger for one bigger upload). `reserve` sub-allocates the current
+  page front to back; a full page is parked and filled again from its start
+  once the flush that last copied out of it has finished. Pages are made only
+  while the ring grows to its working size and are never freed before the
+  device closes, so a steady upload load allocates nothing.
+- **Batched copies.** `commit_*` records the copy into one upload batch per
+  device. The front submits that batch just before the device's next
+  `btrc_gpu_batch_submit`, in the same queue, so the batch sees the data; one
+  flush carries every upload since the last one. `btrc_gpu_upload_flush`
+  submits it at once. No staging buffer and no submit per upload.
+- **Reclaim.** Each flush keeps its fence. Before reserving, the ring polls
+  the oldest flushes' fences without waiting and retires the finished ones.
+  Nothing on this path waits for the GPU.
+- **Texture layout.** `reserve_texture` lays out rows 256 bytes apart (where
+  the texel size divides 256) in images on 512-byte boundaries, which every
+  backend copies directly, Direct3D 12 included. Write row r of slice s at
+  `s * rowsPerImage * bytesPerRow + r * bytesPerRow`.
+- **Threads.** Every call is safe from any thread; one lock guards the ring.
+  Commit a span before the device's next batch submits, or its bytes are not
+  copied.
+
+In `Library.GPU`, `GPUTexture2D`, `GPUTexture2DArray` and the other texture
+upload methods write into the ring (swizzling BGRA and converting halves on
+the way in), `GPUBuffer.write`, `writeBytes` and `clearZero` write `DEVICE`
+buffers through it, and `GPUDevice` adds `flushUploads()`, `uploadRingBytes()`,
+`uploadFlushes()` and `uploadCopies()`.
+
+### 5.10 Checked on the acceptance Mac
 
 These were run while this interface was written (Apple M1 Max, macOS 27):
 
