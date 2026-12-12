@@ -167,7 +167,14 @@ its witness, toward an object with an outside reference. The runtime keeps
 witnesses from pointing back at the object they witness, so building a tree
 whose nodes point back to their owners costs one short walk per release and
 no collection. [ARC runtime invariants](../design/arc-runtime.md#witness-choice)
-gives the rules.
+gives the rules. The snapshot uses the same chains: it does not traverse
+past an object whose witness chain reaches an outside reference, so garbage
+that points into a large live model does not walk the model.
+
+A display frame bracketed by `CycleCollector.frameBegin()` and `frameEnd()`
+never collects; a collection that falls due waits until the outermost frame
+ends, and `UISurface` ends its frame after the present.
+[Display frames](../design/arc-runtime.md#display-frames) has the details.
 
 A constructor that throws loses its own reference to the partial object, and
 the error propagates. Whatever the partial object reached is reclaimed unless
