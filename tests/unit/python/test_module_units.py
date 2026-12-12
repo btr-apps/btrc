@@ -5889,18 +5889,20 @@ _SUMMARY_KINDS = (
     "group-summary-input-v1",
     "group-borrow-input-v1",
 )
+_PARSED_KINDS = ("parsed-imports-input-v1", "parsed-imports-file-v1")
 
 
 def _summary_records(cache):
     return {
         record: kind
         for record in cache.glob("modules-v1/*/record.txt")
-        if (kind := record.read_text().split("\n", 3)[-1]) in _SUMMARY_KINDS
+        if (kind := record.read_text().split("\n", 3)[-1]) in _SUMMARY_KINDS + _PARSED_KINDS
     }
 
 
 @pytest.mark.parametrize("when", ["lowering", "receipt", "write-failure"])
-def test_cancelling_summary_discards_pending_indexes(tmp_path, monkeypatch, when):
+@pytest.mark.parametrize("with_import", [False, True])
+def test_cancelling_summary_discards_pending_indexes(tmp_path, monkeypatch, when, with_import):
     """A failed compile or publication must not make any new input record reusable."""
     root = tmp_path.resolve()
     cache = root / "cache"
@@ -5908,6 +5910,9 @@ def test_cancelling_summary_discards_pending_indexes(tmp_path, monkeypatch, when
     monkeypatch.delenv("BTRC_CHECK_SUMMARIES", raising=False)
     entry = root / "Main.btrc"
     entry.write_text("int peek(int* p) { return p[0]; }\nint main() { return 0; }\n")
+    if with_import:
+        (root / "Extra.btrc").write_text("int extra() { return 1; }\n")
+        entry.write_text("import ./Extra.btrc;\n" + entry.read_text())
     options = CompilerOptions(
         units_prefix=str(root / "out"),
         summaries_dir=str(root / "summaries"),
@@ -5920,7 +5925,7 @@ def test_cancelling_summary_discards_pending_indexes(tmp_path, monkeypatch, when
         return Compiler(cache=CompilerCache()).compile(entry.read_text(), str(entry), options)
 
     def interrupt(*args, **kwargs):
-        assert len(kwargs["interfaces"].pending_indexes) == 1
+        assert len(kwargs["interfaces"].pending_indexes) == (2 if with_import else 1)
         raise KeyboardInterrupt
 
     store = CompilerCache.store_module_unit
@@ -5947,7 +5952,7 @@ def test_cancelling_summary_discards_pending_indexes(tmp_path, monkeypatch, when
     assert set(_summary_records(cache).values()) == expected
     result = build()
     assert result.successful and not result.cache_hit
-    assert set(_summary_records(cache).values()) == set(_SUMMARY_KINDS)
+    assert set(_summary_records(cache).values()) == set(_SUMMARY_KINDS + (_PARSED_KINDS if with_import else ()))
     assert build().cache_hit
 
 
@@ -6032,6 +6037,7 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
         counts=None,
         proofs=None,
         borrows=None,
+        parsed=None,
         failure=False,
     ):
         directory = root / label
@@ -6070,6 +6076,10 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
             assert "borrow-proofs:" not in result.stderr, result.stderr
         if borrows is not None:
             assert f"borrow-proofs:{borrows}" in result.stderr, result.stderr
+        if parsed:
+            assert f"parsed-imports-reused:{parsed}" in result.stderr, result.stderr
+        elif parsed == 0:
+            assert "parsed-imports-reused:" not in result.stderr, result.stderr
         if check and frontend == "python":
             assert "summary-check: gaps:" in result.stderr
         files = {p.name: p.read_bytes() for p in directory.glob("*.bts")}
@@ -6208,6 +6218,53 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
     assert build("inferred-clean", use_cache=False) == waited
     assert build("inferred-warm", hit=True) == waited
 
+    # Parse only the root after a caller edit. The imported function's body
+    # must still be present for analysis and C emission.
+    extra = root / "Extra.btrc"
+    entry = root / "Main.btrc"
+    extra.write_text("int extra() { return 17; }\n")
+    entry.write_text("import ./Extra.btrc;\nint main() { return extra() - 1; }\n")
+    before = set(records("parsed-imports-file-v1"))
+    first_import = build("import-seed", parsed=0)
+    (saved_import,) = set(records("parsed-imports-file-v1")) - before
+    entry.write_text(entry.read_text().replace("- 1", "- 2"))
+    after_edit = build("import-reuse", parsed=1)
+    assert after_edit[0] != first_import[0]
+    assert build("import-clean", use_cache=False, parsed=0) == after_edit
+    assert build("import-verify", check=True, parsed=0) == after_edit
+    original = saved_import.read_bytes()
+    saved_import.write_bytes(b"damaged")
+    entry.write_text(entry.read_text().replace("- 2", "- 3"))
+    repaired = build("import-repair", parsed=0)
+    assert saved_import.read_bytes() == original
+    assert build("import-repair-clean", use_cache=False, parsed=0) == repaired
+    entry.write_text(entry.read_text().replace("- 3", "- unknownValue"))
+    build("import-failure", failure=True)
+    entry.write_text(entry.read_text().replace("- unknownValue", "- 4"))
+    build("import-after-failure", parsed=1)
+    prior_inputs = set(records("parsed-imports-input-v1"))
+    prior_digest = hashlib.sha256(base64.b64decode(original, validate=True)).hexdigest()
+    prior = next(path for path in prior_inputs if path.read_text().startswith(prior_digest))
+    extra.write_text("int extra() { return 18; }\n")
+    changed = build("import-changed", parsed=0)
+    assert build("import-changed-clean", use_cache=False) == changed
+    # Swapping two valid input records with a repaired outer checksum must
+    # never restore the old function body into a new generation.
+    (current,) = set(records("parsed-imports-input-v1")) - prior_inputs
+    valid = current.read_bytes()
+    current.write_bytes(prior.read_bytes())
+    record = current.with_name("record.txt")
+    old_hash, new_hash = hashlib.sha256(valid).hexdigest(), hashlib.sha256(current.read_bytes()).hexdigest()
+    assert old_hash in record.read_text()
+    record.write_text(record.read_text().replace(old_hash, new_hash))
+    entry.write_text(entry.read_text().replace("- 4", "- 5"))
+    rebound = build("import-rebound", parsed=0)
+    assert current.read_bytes() == valid
+    assert build("import-rebound-clean", use_cache=False) == rebound
+    entry.write_text(entry.read_text().replace("int main()", "/// Entry point.\nint main()"))
+    documented = build("import-documented", parsed=0)
+    assert build("import-documented-clean", use_cache=False) == documented
+
     def borrows(result):
         return {
             row.label: row.borrow_only
@@ -6290,7 +6347,7 @@ def test_summary_generation_interchange_after_import_grows(tmp_path, immutable_b
             output,
             1,
         )
-        artifacts = {kind: [] for kind in _SUMMARY_KINDS}
+        artifacts = {kind: [] for kind in _SUMMARY_KINDS + _PARSED_KINDS}
         for record in (output / "cache").glob("modules-v1/*/record.txt"):
             kind = record.read_text().split("\n", 3)[-1]
             if kind in artifacts:

@@ -1,0 +1,128 @@
+/* Parsed free-function imports preceding the root file of a strict summary
+ * build. The complete lexer and all visibility and analysis passes still run. */
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Text.StringBuilder;
+import Library.Core.Text.Strings;
+
+import ../frontend/Models.btrc;
+import ../frontend/Timing.btrc;
+import ../generated/ast/Codec.btrc;
+import ../generated/ast/Node.btrc;
+import ../parser/Parser.btrc;
+import ../syntax/AstBinary.btrc;
+import ../syntax/InterfaceFile.btrc;
+import ../syntax/Tokens.btrc;
+import ./Models.btrc;
+import ./ModuleUnits.btrc;
+
+class ParsedImports {
+	private string key = "";
+	private Bytes? pending = null;
+
+	/// Hold a possible import prefix until the generation is complete.
+	public ParsedImports() {}
+
+	private class string inputKind() { return "parsed-imports-input-v1"; }
+
+	private class string fileKind() { return "parsed-imports-file-v1"; }
+
+	private class int maxFile() { return 1048576; }
+
+	private int boundary(Parser parser, FeResolvedSource resolved) {
+		int end = resolved.userLines.length;
+		while (end > 0 && resolved.userLines.get(end - 1).sourceFile == resolved.rootSourcePath) { end--; }
+		if (end <= 0 || end >= resolved.userLines.length || end > 4096) { return 0; }
+		int index = 0;
+		Vector<Token> tokens = parser.tokens;
+		while (index <= 4096 && index < tokens.length && tokens.get(index).line <= end) { index++; }
+		if (index <= 0 || index > 4096 || index >= tokens.length - 1 || tokens.get(index - 1).type != "RBRACE") { return 0; }
+		/* A previous complete parse must have reached this exact cut
+		 * immediately after a function's closing brace. */
+		StringBuilder digest = StringBuilder();
+		int size = 0;
+		for (int i = 0; i < end; i++) {
+			FeLine line = resolved.userLines.get(i);
+			size += line.sourceFile.length + line.text.length;
+			if (size > 262144) { return 0; }
+			ModuleUnitCompiler.appendKeyField(digest, line.sourceFile);
+			ModuleUnitCompiler.appendKeyField(digest, Strings.fromInt(line.lineNumber));
+			ModuleUnitCompiler.appendKeyField(digest, line.text);
+		}
+		self.key = ModuleUnitInterfaces.cacheKey(ParsedImports.inputKind(), resolved.rootSourcePath, BtrccFastDigest.digest(digest.toString()));
+		return index;
+	}
+
+	private class bool supported(Node program) {
+		Vector<Node> items = program.declarations();
+		if (program.kind != NK_PROGRAM || items.length == 0 || program.docComments().length != 0 || items.get(items.length - 1).kind != NK_FUNCTION_DECL) { return false; }
+		for item in items {
+			if (item.kind == NK_IMPORT_DECL || item.kind == NK_TYPEDEF_DECL) { continue; }
+			if (item.kind != NK_FUNCTION_DECL || item.bodyNode == null || item.gpu != null || !item.dspMode.isEmpty() || item.decorators().length > 0) { return false; }
+		}
+		return true;
+	}
+
+	private Node? load(IBtrccArtifactCache store) {
+		string digest = ModuleUnitInterfaces.cachedInput(store, self.key, ParsedImports.inputKind());
+		if (digest.isEmpty()) { return null; }
+		Bytes data = ModuleUnitInterfaces.loadBinary(store, ParsedImports.fileKind(), self.key, digest, ParsedImports.maxFile());
+		var sections = InterfaceFile.sections(data, "BTRP", 1, 4);
+		if (sections.get(0) != Bytes.fromString(self.key)) { return null; }
+		Bytes table = sections.get(1);
+		Bytes nodes = sections.get(2);
+		Bytes positions = sections.get(3);
+		AstBinaryReader reader = AstBinaryReader(table, 0, table.length, nodes, 0, nodes.length, positions, 0, positions.length, true);
+		Node? prefix = AstBinaryCodec.decode(reader);
+		if (!reader.atEnd(true) || prefix == null || !ParsedImports.supported(prefix)) { return null; }
+		return prefix;
+	}
+
+	/// Reuse a verified top-level prefix before stamping files and checking visibility.
+	public Node parse(Parser parser, FeResolvedSource resolved, IBtrccArtifactCache store) {
+		int index = self.boundary(parser, resolved);
+		if (index == 0) { return parser.parseProgram(); }
+		Node? saved = null;
+		try { saved = self.load(store); }
+		catch (string error) { saved = null; }
+		if (saved != null) {
+			Vector<Node> declarations = saved.declarationsMut();
+			BtrccPhaseTimer.mark(f"parsed-imports-reused:{declarations.length}");
+			parser.pos = index;
+			Node tail = parser.parseProgram();
+			for item in tail.declarations() { declarations.push(item); }
+			tail.declarationsStorage = declarations;
+			return tail;
+		}
+		/* Generic argument parsing can insert synthetic tokens. Use the
+		 * original token itself to mark the end of the imported declarations. */
+		parser.importBoundary = parser.tokens.get(index);
+		Node program = parser.parseProgram();
+		if (!parser.failed && parser.importCount > 0) {
+			Node prefix = Node();
+			prefix.kind = NK_PROGRAM;
+			Vector<Node> items = prefix.declarationsMut();
+			for (int i = 0; i < parser.importCount; i++) { items.push(program.declarations().get(i)); }
+			if (ParsedImports.supported(prefix)) {
+				try {
+					AstBinaryWriter writer = AstBinaryWriter();
+					AstBinaryCodec.encode(writer, prefix);
+					Vector<Bytes> sections = [Bytes.fromString(self.key), writer.stringTable(), writer.nodes, writer.positions];
+					Bytes data = InterfaceFile.container("BTRP", 1, sections);
+					if (data.length <= ParsedImports.maxFile()) { self.pending = data; }
+				} catch (string error) { self.pending = null; }
+			}
+		}
+		return program;
+	}
+
+	/// Publish only after the generation receipt has been verified.
+	public void publish(IBtrccArtifactCache store, int remaining) {
+		Bytes? data = self.pending;
+		if (data == null || data.length > remaining) { return; }
+		string digest = ModuleUnitInterfaces.storeBinary(store, ParsedImports.fileKind(), self.key, data);
+		string binding = ModuleUnitInterfaces.inputReceipt(self.key, digest);
+		store.storeModuleUnit(self.key, BtrccModuleUnitPayload(ParsedImports.inputKind(), binding));
+	}
+}

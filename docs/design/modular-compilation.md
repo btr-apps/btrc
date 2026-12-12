@@ -669,6 +669,28 @@ is limited to 16,384 groups and 64 MiB of decoded files per generation.
 `--no-cache` bypasses reuse. `BTRC_CHECK_SUMMARIES=1` forces analysis for the
 checking pass.
 
+On a generation miss, a strict summary build can reuse the declarations
+before the root file's final run of lines. The lexer still reads the full
+source. A complete parse must have seen the first root token at a top-level
+boundary immediately after a function's closing brace. Only prefixes of
+free functions with bodies, imports and typedefs qualify. GPU, DSP and
+decorated functions are excluded. Native declarations, documentation
+comments or a separate stdlib source also disable this path.
+
+The `parsed-imports-input-v1` key binds the root path and the exact path,
+line number and resolved text of each preceding line. A `BTRP` v1 file
+contains its input key, string table, AST with bodies and positions. The
+reader checks the input receipt, file digest, section bounds and digests
+before restoring the declarations. The prefix is limited to 4,096 lines,
+4,096 tokens and 256 KiB of UTF-8 paths and text. The file limit is 1 MiB.
+Only a verified generation can publish a new input receipt.
+
+On a hit the parser resumes at the first root token. Both frontends report
+`parsed-imports-reused` with the number of declarations they restored.
+The compiler stamps source locations again and checks visibility and
+semantics on the combined program. An unsupported or damaged entry falls
+back to parsing the full token stream.
+
 After an edit, a summary build can reuse an unchanged group's BTRI file.
 The `group-interface-input-v1` key combines the target and import settings,
 the group's resolved source digest, and the position-free headers and

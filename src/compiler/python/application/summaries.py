@@ -17,6 +17,7 @@ from ..syntax.ast.generated import ClassDecl, FunctionDecl, ImportDecl, MethodDe
 from ..syntax.ast.interface_file import InterfaceFile, InterfaceIndex
 from ..syntax.ast.summary_file import CallableSummary, SummaryFile
 from .modules import ModuleUnitCompiler, ModuleUnitStore, ProgramInterface
+from .parsed_imports import ParsedImports
 
 
 class GroupSummaries:
@@ -229,6 +230,7 @@ class GroupSummaries:
         files: dict[str, bytes],
         interfaces: ProgramInterface,
         input_path: str | None,
+        parsed_imports: ParsedImports | None = None,
     ) -> None:
         """Each group binds the name, summary and interface hashes of the files just written."""
         remaining = interfaces.remaining - sum(map(len, files.values()))
@@ -257,6 +259,8 @@ class GroupSummaries:
         if store.load_module_unit(identity, input_path) != ("summary-generation-v1", receipt):
             return
         interfaces.publish_inputs(store, input_path)
+        if parsed_imports is not None:
+            parsed_imports.publish(remaining)
         for group, key in self.pending.items():
             binding = ProgramInterface.input_receipt(key, self.digests[group])
             store.store_module_unit(key, self.SUMMARY_INPUT, binding, input_path)

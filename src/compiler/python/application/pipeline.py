@@ -50,6 +50,7 @@ from ..parser.parser import ParseError, Parser
 from ..runtime.catalog import RuntimeHelperCatalog
 from ..syntax.ast.generated import Program
 from .modules import ModuleUnitCompiler, ModuleUnitStore, ProgramInterface, StdlibArchivePartition
+from .parsed_imports import ParsedImports
 from .results import (
     CompilerActionResult,
     CompilerDiagnostic,
@@ -899,6 +900,7 @@ class CompilationPipeline:
         filename: str,
         options: CompilerOptions,
         profile: dict[str, float] | None = None,
+        parsed_imports: ParsedImports | None = None,
     ) -> FrontendParseResult:
         return self.frontend.parse(
             source,
@@ -909,6 +911,7 @@ class CompilationPipeline:
             debug=options.debug,
             parse=options.parses_program,
             profile=profile,
+            parse_imports=parsed_imports.parse if parsed_imports is not None else None,
         )
 
     def analyze(
@@ -1165,8 +1168,20 @@ class CompilationPipeline:
             debug=options.debug,
             parse=options.parses_program,
         )
+        parsed_imports = None
+        if (
+            summary_identity
+            and module_store is not None
+            and source.strict_imports
+            and not source.stdlib_source
+            and not source.native_declarations
+        ):
+            parsed_imports = ParsedImports(source, module_store, input_path)
         try:
-            parsed = self.parse(source, filename, options, profile)
+            parsed = self.parse(source, filename, options, profile, parsed_imports)
+            if parsed_imports is not None and parsed_imports.reused and profile is not None:
+                profile["parse"] -= parsed_imports.reuse_seconds
+                profile[f"parsed-imports-reused:{parsed_imports.reused}"] = parsed_imports.reuse_seconds
         except (
             LexerError,
             ParseError,
@@ -1317,7 +1332,9 @@ class CompilationPipeline:
                     label = f"group-summaries-encoded:{encoded},reused:{reused},borrow-proofs:{summaries.replayed}"
                     self._timed(profile, label, start)
                 if summary_identity and module_store is not None:
-                    summaries.publish(module_store, summary_identity, groups, summary_files, interfaces, input_path)
+                    summaries.publish(
+                        module_store, summary_identity, groups, summary_files, interfaces, input_path, parsed_imports
+                    )
             return self._result(
                 source,
                 options,

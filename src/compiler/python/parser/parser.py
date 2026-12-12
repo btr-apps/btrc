@@ -289,6 +289,8 @@ class Parser:
         # A parse without it yields a program with no documentation.
         self.tokens = tokens
         self.pos = 0
+        self.import_boundary: Token | None = None
+        self.import_count = 0
         self._doc_comments = tuple(doc_comments)
         self._doc_cursor = 0
         self._group_arrows: dict[int, bool] = {}
@@ -302,6 +304,8 @@ class Parser:
     def parse(self):
         decls = []
         while not self._at_end():
+            if self.import_boundary is not None and self._peek() is self.import_boundary:
+                self.import_count = len(decls)
             try:
                 doc = self._doc_before()
                 items = self._parse_top_level_items()

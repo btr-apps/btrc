@@ -17,6 +17,7 @@ import ../ir/Stage.btrc;
 import ./Models.btrc;
 import ./ModuleUnits.btrc;
 import ./GroupSummaries.btrc;
+import ./ParsedImports.btrc;
 import ../frontend/SourceIo.btrc;
 import ../frontend/Timing.btrc;
 import ../analyzer/Reachability.btrc;
@@ -1091,6 +1092,7 @@ class CompilerPipeline {
 		 * owner maps them back to their own files. */
 		FeDiagnosticSources.configure(resolved, sourcePath);
 		Node program;
+		ParsedImports? parsedImports = null;
 		/* The AST retains its strings; parser inputs can leave scope before
 		 * analysis and lowering retain their larger graphs. */
 		{
@@ -1103,7 +1105,14 @@ class CompilerPipeline {
 
 			Parser parser = Parser(tokens, self.grammar);
 			parser.documentWith(lexer.docComments());
-			program = parser.parseProgram();
+			IBtrccArtifactCache? parseStore = self.moduleUnitStore;
+			if (!summaryIdentity.isEmpty() && parseStore != null && resolved.strictImports && resolved.stdlibSource.isEmpty() && resolved.nativeDeclarations.length == 0 && lexer.docComments().length == 0) {
+				ParsedImports imports = ParsedImports();
+				program = imports.parse(parser, resolved, parseStore);
+				parsedImports = imports;
+			} else {
+				program = parser.parseProgram();
+			}
 			BtrccPhaseTimer.mark("parse");
 			if (parser.failed) {
 				return self.failure(self.positionedDiagnostic(parser.diagnostic));
@@ -1286,7 +1295,7 @@ class CompilerPipeline {
 			if (summaries != null) {
 				moduleResult.summaryFiles = summaries.files(program, analyzed, resolved, interfaces, summaryIdentity.isEmpty() ? null : store);
 				if (!summaryIdentity.isEmpty() && store != null && interfaces != null) {
-					summaries.publish(store, summaryIdentity, resolved, moduleResult.summaryFiles, interfaces);
+					summaries.publish(store, summaryIdentity, resolved, moduleResult.summaryFiles, interfaces, parsedImports);
 				}
 			}
 			BtrccPhaseTimer.print();

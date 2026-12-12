@@ -23,6 +23,7 @@ import ../syntax/InterfaceFile.btrc;
 import ../syntax/SummaryFile.btrc;
 import ./Models.btrc;
 import ./ModuleUnits.btrc;
+import ./ParsedImports.btrc;
 
 class GroupSummaries {
 	private Map<string, string> digests = {};
@@ -107,7 +108,7 @@ class GroupSummaries {
 	}
 
 	/// Each group binds the name, summary and interface hashes of the files just written.
-	public void publish(IBtrccArtifactCache store, string identity, FeResolvedSource resolved, Map<string, Bytes> files, ModuleUnitInterfaces interfaces) {
+	public void publish(IBtrccArtifactCache store, string identity, FeResolvedSource resolved, Map<string, Bytes> files, ModuleUnitInterfaces interfaces, ParsedImports? parsedImports = null) {
 		if (files.length > ModuleUnitInterfaces.maxSnapshotGroups()) { return; }
 		int remaining = interfaces.remaining;
 		for name in files.keys() {
@@ -140,6 +141,7 @@ class GroupSummaries {
 		var saved = store.loadModuleUnit(identity);
 		if (saved == null || saved.record != "summary-generation-v1" || saved.text != receipt) { return; }
 		interfaces.publishInputs(store);
+		if (parsedImports != null) { parsedImports.publish(store, remaining); }
 		for group in self.pending.keys() {
 			string key = self.pending.get(group);
 			string binding = ModuleUnitInterfaces.inputReceipt(key, self.digests.get(group));
