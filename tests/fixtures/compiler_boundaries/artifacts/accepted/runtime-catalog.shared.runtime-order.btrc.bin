@@ -1,3 +1,5 @@
+__btrc_allocation_state
+__btrc_allocation_count
 __btrc_strdup
 __btrc_safe_realloc
 __btrc_safe_calloc

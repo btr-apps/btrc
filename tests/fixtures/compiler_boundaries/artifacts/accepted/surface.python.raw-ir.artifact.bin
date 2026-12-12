@@ -148,18 +148,36 @@
       {
         "$type": "IRHelperDecl",
         "category": "alloc",
-        "name": "__btrc_safe_realloc",
-        "c_source": "static inline void* __btrc_safe_realloc(void* ptr, size_t size) {\n    if (size == 0) { free(ptr); return NULL; }\n    void* result = realloc(ptr, size);\n    if (!result) { fprintf(stderr, \"btrc: out of memory (realloc %zu bytes)\\n\", size); exit(1); }\n    return result;\n}",
+        "name": "__btrc_allocation_state",
+        "c_source": "/* Heap blocks the allocator helpers below have handed out since the program\n * started: objects, closures, collection storage, string copies and the\n * string registry's own tables. One relaxed atomic add per allocation keeps\n * it cheap enough to stay on; it only ever grows. */\nstatic _Atomic unsigned long long __btrc_allocations;",
         "depends_on": [],
-        "required_headers": []
+        "required_headers": [
+          "stdatomic.h"
+        ]
+      },
+      {
+        "$type": "IRHelperDecl",
+        "category": "alloc",
+        "name": "__btrc_safe_realloc",
+        "c_source": "static inline void* __btrc_safe_realloc(void* ptr, size_t size) {\n    if (size == 0) { free(ptr); return NULL; }\n    void* result = realloc(ptr, size);\n    if (!result) { fprintf(stderr, \"btrc: out of memory (realloc %zu bytes)\\n\", size); exit(1); }\n    atomic_fetch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);\n    return result;\n}",
+        "depends_on": [
+          "__btrc_allocation_state"
+        ],
+        "required_headers": [
+          "stdatomic.h"
+        ]
       },
       {
         "$type": "IRHelperDecl",
         "category": "alloc",
         "name": "__btrc_safe_calloc",
-        "c_source": "static inline void* __btrc_safe_calloc(size_t count, size_t size) {\n    if (size != 0 && count > SIZE_MAX / size) { fprintf(stderr, \"btrc: calloc size overflow\\n\"); exit(1); }\n    void* result = calloc(count, size);\n    if (!result && count != 0 && size != 0) { fprintf(stderr, \"btrc: out of memory (calloc %zu bytes)\\n\", count * size); exit(1); }\n    return result;\n}",
-        "depends_on": [],
-        "required_headers": []
+        "c_source": "static inline void* __btrc_safe_calloc(size_t count, size_t size) {\n    if (size != 0 && count > SIZE_MAX / size) { fprintf(stderr, \"btrc: calloc size overflow\\n\"); exit(1); }\n    void* result = calloc(count, size);\n    if (!result && count != 0 && size != 0) { fprintf(stderr, \"btrc: out of memory (calloc %zu bytes)\\n\", count * size); exit(1); }\n    atomic_fetch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);\n    return result;\n}",
+        "depends_on": [
+          "__btrc_allocation_state"
+        ],
+        "required_headers": [
+          "stdatomic.h"
+        ]
       },
       {
         "$type": "IRHelperDecl",
@@ -181,7 +199,7 @@
         "$type": "IRHelperDecl",
         "category": "cycles",
         "name": "__btrc_arc_callback_types",
-        "c_source": "/* Type-erased ARC metadata shared by ownership paths. */\n#ifdef BTRC_SINGLE_THREADED\ntypedef int __btrc_arc_count;\n#define __BTRC_ARC_AT(T) T\n#define __BTRC_AL(p, mo) (*(p))\n#define __BTRC_AS(p, v, mo) ((void)(*(p) = (v)))\n#else\ntypedef _Atomic int __btrc_arc_count;\n#define __BTRC_ARC_AT(T) _Atomic(T)\n#define __BTRC_AL(p, mo) atomic_load_explicit((p), (mo))\n#define __BTRC_AS(p, v, mo) atomic_store_explicit((p), (v), (mo))\n#endif\ntypedef struct __btrc_arc_type __btrc_arc_type;\ntypedef struct __btrc_arc_incoming __btrc_arc_incoming;\ntypedef enum {\n    __BTRC_ARC_LIVE = 1,\n    __BTRC_ARC_QUEUED = 2,\n    __BTRC_ARC_DESTROYING = 3\n} __btrc_arc_state;\ntypedef struct __btrc_arc_header {\n    __btrc_arc_count rc;\n    __btrc_arc_count edge_rc;\n    /* One current incoming-edge owner, or self as a full-snapshot sentinel. */\n    __BTRC_ARC_AT(void*) live_witness;\n    const __btrc_arc_type* type;\n    __btrc_arc_incoming* incoming;\n    void* deferred_next;\n    unsigned char suppress_hook;\n    __BTRC_ARC_AT(unsigned char) in_suspects;\n    /* Bit 15: per-object edge spinlock; bits 0..14: active witness-walk pins. */\n    __BTRC_ARC_AT(unsigned short) pin_lock;\n    __BTRC_ARC_AT(int) state;\n    __BTRC_ARC_AT(unsigned char) witness_root;\n    __BTRC_ARC_AT(unsigned long long) live_epoch;\n} __btrc_arc_header;\nstruct __btrc_arc_incoming {\n    void* owner;\n    __btrc_arc_incoming* next;\n};\ntypedef void (*__btrc_destroy_fn)(void*);\ntypedef void* (*__btrc_arc_slot_access_fn)(\n    volatile void*, void*, void*, int);\ntypedef void (*__btrc_field_visit_fn)(\n    volatile void*, __btrc_arc_slot_access_fn,\n    const __btrc_arc_type*, void*);\ntypedef void (*__btrc_visit_fn)(\n    void*, __btrc_field_visit_fn, void*);\ntypedef void (*__btrc_hook_fn)(void*);\ntypedef int (*__btrc_hook_guard_fn)(\n    __btrc_hook_fn, void*, char*, size_t);\ntypedef void (*__btrc_raise_fn)(const char*);\ntypedef struct {\n    const char* name;\n    const void* methods;\n} __btrc_interface_entry;\nstruct __btrc_arc_type {\n    __btrc_visit_fn visit;\n    __btrc_destroy_fn destroy;\n    __btrc_hook_fn hook;\n    __btrc_hook_guard_fn guard;\n    __btrc_raise_fn raise;\n    const __btrc_interface_entry* interfaces;\n    size_t interface_count;\n};",
+        "c_source": "/* Type-erased ARC metadata shared by ownership paths. Macro parameters use\n * reserved names: this helper is always emitted, and the reference compiler\n * reads its text for the type names it keeps alive. */\n#ifdef BTRC_SINGLE_THREADED\ntypedef int __btrc_arc_count;\n#define __BTRC_ARC_AT(__btrc_t) __btrc_t\n#define __BTRC_AL(__btrc_p, __btrc_mo) (*(__btrc_p))\n#define __BTRC_AS(__btrc_p, __btrc_v, __btrc_mo) ((void)(*(__btrc_p) = (__btrc_v)))\n#else\ntypedef _Atomic int __btrc_arc_count;\n#define __BTRC_ARC_AT(__btrc_t) _Atomic(__btrc_t)\n#define __BTRC_AL(__btrc_p, __btrc_mo) atomic_load_explicit((__btrc_p), (__btrc_mo))\n#define __BTRC_AS(__btrc_p, __btrc_v, __btrc_mo) atomic_store_explicit((__btrc_p), (__btrc_v), (__btrc_mo))\n#endif\ntypedef struct __btrc_arc_type __btrc_arc_type;\ntypedef struct __btrc_arc_incoming __btrc_arc_incoming;\ntypedef enum {\n    __BTRC_ARC_LIVE = 1,\n    __BTRC_ARC_QUEUED = 2,\n    __BTRC_ARC_DESTROYING = 3\n} __btrc_arc_state;\ntypedef struct __btrc_arc_header {\n    __btrc_arc_count rc;\n    __btrc_arc_count edge_rc;\n    /* One current incoming-edge owner, or self as a full-snapshot sentinel. */\n    __BTRC_ARC_AT(void*) live_witness;\n    const __btrc_arc_type* type;\n    __btrc_arc_incoming* incoming;\n    void* deferred_next;\n    unsigned char suppress_hook;\n    __BTRC_ARC_AT(unsigned char) in_suspects;\n    /* Bit 15: per-object edge spinlock; bits 0..14: active witness-walk pins. */\n    __BTRC_ARC_AT(unsigned short) pin_lock;\n    __BTRC_ARC_AT(int) state;\n    __BTRC_ARC_AT(unsigned char) witness_root;\n    __BTRC_ARC_AT(unsigned long long) live_epoch;\n} __btrc_arc_header;\nstruct __btrc_arc_incoming {\n    void* owner;\n    __btrc_arc_incoming* next;\n};\ntypedef void (*__btrc_destroy_fn)(void*);\ntypedef void* (*__btrc_arc_slot_access_fn)(\n    volatile void*, void*, void*, int);\ntypedef void (*__btrc_field_visit_fn)(\n    volatile void*, __btrc_arc_slot_access_fn,\n    const __btrc_arc_type*, void*);\ntypedef void (*__btrc_visit_fn)(\n    void*, __btrc_field_visit_fn, void*);\ntypedef void (*__btrc_hook_fn)(void*);\ntypedef int (*__btrc_hook_guard_fn)(\n    __btrc_hook_fn, void*, char*, size_t);\ntypedef void (*__btrc_raise_fn)(const char*);\ntypedef struct {\n    const char* name;\n    const void* methods;\n} __btrc_interface_entry;\nstruct __btrc_arc_type {\n    __btrc_visit_fn visit;\n    __btrc_destroy_fn destroy;\n    __btrc_hook_fn hook;\n    __btrc_hook_guard_fn guard;\n    __btrc_raise_fn raise;\n    const __btrc_interface_entry* interfaces;\n    size_t interface_count;\n};",
         "depends_on": [],
         "required_headers": [
           "stdatomic.h"

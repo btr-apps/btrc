@@ -1,0 +1,1 @@
+{"asset":"core.c","btrc_order":1,"category":"alloc","dependencies":["__btrc_allocation_state"],"headers":["stdatomic.h"],"name":"__btrc_allocation_count","provided_objects":[],"provided_types":[],"python_order":1,"realtime_effect":"safe","source_sha256":"622de751a5128276da9f969f4678aa6d0db1e617859d760fce739a3f82a2c3ab","source_size":142,"source_visible":true}
