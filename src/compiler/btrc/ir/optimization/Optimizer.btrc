@@ -830,7 +830,7 @@ class IROptimizer {
 			functionNames.push(fn.name);
 			knownFunctions.put(fn.name, true);
 			functionByName.put(fn.name, functionIndex);
-			if (fn.name == "main" || fn.name == "btrc_main" || (self.moduleUnit && !fn.isStatic && !self.droppedInvalid.has(fn.name) && !self.unneededInstances.has(fn.name))) {
+			if (fn.name == "main" || fn.name == "btrc_main" || fn.cExport || (self.moduleUnit && !fn.isStatic && !self.droppedInvalid.has(fn.name) && !self.unneededInstances.has(fn.name))) {
 				liveFunctions.put(fn.name, true);
 				functionWorklist.push(fn.name);
 			}

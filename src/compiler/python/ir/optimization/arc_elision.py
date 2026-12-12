@@ -3157,7 +3157,8 @@ class ArcElisionPass:
         ):
             return False
         for fn in self._module.function_defs:
-            if fn.role in ("foreign_entry", "native_adapter"):
+            # A foreign thread may call an @export function.
+            if fn.role in ("foreign_entry", "native_adapter") or fn.c_export:
                 return False
         for g in self._module.global_decls:
             if g.is_extern:
