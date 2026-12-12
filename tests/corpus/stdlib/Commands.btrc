@@ -498,16 +498,42 @@ class ProjectHistory implements IDocument, IHistoryAuthority, ICommand {
 	}
 }
 
-class ProjectPreview implements IPreviewCommand {
+class ProjectPreview implements INumberPreviewCommand {
 	private ProjectHistory _project;
 	public double live = 1.0;
 	public double committed = 1.0;
 	public double atCommit = -1.0;
 	public int restores = 0;
+	public int preparations = 0;
+	public int turns = 0;
+	public int mode = 0;
+	public CommandArguments? seed = null;
+	public Commands? reenter = null;
 
 	public ProjectPreview(ProjectHistory project) { self._project = project; }
 
-	public CommandAvailability availability(CommandArguments? args) { return CommandAvailability.enabled(); }
+	public CommandAvailability availability(CommandArguments? args) {
+		if (args != null && self.mode == 5) { return CommandAvailability.disabled("track unavailable"); }
+		return CommandAvailability.enabled();
+	}
+
+	public bool prepareNumber(CommandArguments seed, string field, CommandContext context) {
+		self.preparations++;
+		self.seed = seed;
+		if (self.mode == 2) { throw "preparation failed"; }
+		return self.mode != 1 && field == "weight" && context.source == COMMAND_SOURCE_GESTURE && context.grouped;
+	}
+
+	public bool previewNumber(double value) {
+		self.live = value;
+		self.turns++;
+		if (self.mode == 4) { throw "preview failed"; }
+		var other = self.reenter;
+		if (other != null) {
+			return other.begin("note.weight") == null && !other.undo().ok() && !other.invoke("project.add").ok();
+		}
+		return self.mode != 3;
+	}
 
 	public void preview(CommandArguments args, CommandContext context) { self.live = args.number("weight"); }
 
@@ -554,6 +580,86 @@ void previewPromotion() {
 	normal.update(args("{\"weight\": 6}"));
 	Expect.isTrue(normal.commit(args("{\"weight\": 7}")).ok());
 	Expect.isTrue(preview.atCommit == 5.0 && preview.live == 7.0 && preview.restores == 5, "default commit restores first");
+}
+
+void numberPreviews() {
+	var project = ProjectHistory();
+	var commands = Commands(project, project);
+	var handler = ProjectPreview(project);
+	var spec = CommandSpec.edit("note.weight", "Set Weight");
+	spec.argument(ArgumentSpec.identifier("id", "note"));
+	spec.argument(ArgumentSpec.number("weight").atLeast(0.0).atMost(10.0));
+	spec.argument(ArgumentSpec.integer("bus").optional(JSONValue.makeInt(2)));
+	commands.registry.addNumberPreview(spec, handler);
+	commands.registry.add(CommandSpec.edit("project.add", "Add"), project);
+	var journal = CommandJournal(commands);
+	var seed = args("{\"id\":\"a\",\"weight\":1}");
+	var drag = session(commands);
+	Expect.isTrue(drag.prepareNumber(seed, "weight") && drag.numberPrepared);
+	seed.set("id", JSONValue.makeString("b"));
+	var frozen = handler.seed;
+	Expect.isTrue(frozen != null && frozen.text("id") == "a" && frozen.integer("bus") == 2LL);
+	Expect.isTrue(drag.updateNumber(0.0) && drag.updateNumber(10.0) && drag.updateNumber(3.25));
+	Expect.isTrue(handler.preparations == 1 && handler.turns == 3 && handler.live == 3.25);
+	Expect.isTrue(commands.revision == 0LL && project.depth == 1 && journal.next == 0);
+	var finalArgs = args("{\"weight\":4,\"bus\":2,\"id\":\"a\"}");
+	Expect.isTrue(drag.commit(finalArgs, true).ok());
+	Expect.isTrue(handler.atCommit == 3.25 && handler.live == 4.0 && handler.restores == 0);
+	Expect.isTrue(commands.revision == 1LL && project.depth == 2 && journal.next == 1);
+	Expect.isFalse(drag.updateNumber(2.0));
+	Expect.isTrue(!drag.open && !drag.numberError.isEmpty() && handler.live == 4.0);
+
+	for attempt in range(5) {
+		var wrong = session(commands);
+		handler.mode = attempt == 4 ? 5 : 0;
+		if (attempt == 0) { Expect.isFalse(wrong.prepareNumber(finalArgs, "id")); }
+		if (attempt == 1) { Expect.isFalse(wrong.prepareNumber(finalArgs, "missing")); }
+		if (attempt == 2) { Expect.isFalse(wrong.prepareNumber(args("{\"weight\":1}"), "weight")); }
+		if (attempt == 3) { Expect.isFalse(wrong.prepareNumber(args("{\"weight\":12,\"id\":\"a\"}"), "weight")); }
+		if (attempt == 4) { Expect.isFalse(wrong.prepareNumber(finalArgs, "weight")); }
+		Expect.isTrue(!wrong.open && !wrong.numberError.isEmpty() && handler.preparations == 1 && handler.restores == 0);
+	}
+
+	for attempt in range(16) {
+		handler.mode = attempt < 4 ? attempt + 1 : 0;
+		var retry = session(commands);
+		bool ready = retry.prepareNumber(finalArgs, "weight");
+		Expect.isTrue(ready == (attempt >= 2));
+		if (attempt == 1) { Expect.strEq(retry.numberError, "preparation failed"); }
+		if (attempt == 2 || attempt == 3) { Expect.isFalse(retry.updateNumber(8.0)); }
+		if (attempt == 3) { Expect.strEq(retry.numberError, "preview failed"); }
+		if (attempt == 4) { Expect.isFalse(retry.updateNumber((double)NAN)); }
+		if (attempt == 5) { Expect.isFalse(retry.updateNumber((double)INFINITY)); }
+		if (attempt == 6) { Expect.isFalse(retry.updateNumber(-0.1)); }
+		if (attempt == 7) { Expect.isFalse(retry.updateNumber(10.1)); }
+		if (attempt >= 8) { Expect.isTrue(retry.updateNumber(7.0)); }
+		if (attempt == 8) { Expect.isFalse(retry.commit(seed, true).ok()); }
+		if (attempt == 9) { Expect.isFalse(retry.commit(args("{\"weight\":8,\"bus\":1,\"id\":\"a\"}"), true).ok()); }
+		if (attempt == 10) { handler.mode = 5; Expect.isFalse(retry.commit(finalArgs, true).ok()); }
+		if (attempt == 11) { Expect.isFalse(retry.update(finalArgs).ok()); }
+		if (attempt == 12) { Expect.isFalse(retry.prepareNumber(finalArgs, "weight")); }
+		if (attempt == 13) { project.refuse = true; Expect.isFalse(retry.commit(finalArgs, true).ok()); project.refuse = false; }
+		if (attempt == 14) { project.fail = true; Expect.isFalse(retry.commit(finalArgs, true).ok()); project.fail = false; }
+		if (attempt == 15) { retry.cancel(); }
+		Expect.isTrue(!retry.open && !retry.commit(finalArgs, true).ok());
+		retry.cancel();
+		Expect.isTrue(handler.restores == attempt + 1 && handler.live == 4.0);
+		Expect.isTrue(commands.revision == 1LL && project.depth == 2);
+	}
+	handler.reenter = commands;
+	var first = session(commands);
+	Expect.isTrue(first.prepareNumber(finalArgs, "weight") && first.updateNumber(6.0));
+	handler.reenter = null;
+	var next = session(commands);
+	Expect.isTrue(!first.open && handler.live == 4.0 && !first.updateNumber(6.0));
+	Expect.isTrue(next.prepareNumber(finalArgs, "weight") && next.updateNumber(7.0));
+	Expect.isTrue(commands.undo().ok() && project.depth == 2 && handler.live == 4.0 && !next.open);
+	Expect.isTrue(commands.undo().ok() && project.depth == 1 && commands.redo().ok() && project.depth == 2);
+	var external = session(commands);
+	Expect.isTrue(external.prepareNumber(finalArgs, "weight") && external.updateNumber(9.0));
+	Expect.isTrue(commands.invoke("project.add").ok() && !external.open && handler.live == 4.0);
+	Expect.isTrue(commands.invoke("note.weight", finalArgs, COMMAND_SOURCE_SCRIPT).ok());
+	Expect.isTrue(project.depth == 4 && commands.history.undoCount == 0);
 }
 
 void projectHistory() {
@@ -783,6 +889,7 @@ void preparedHistory() {
 }
 
 int main() {
+	numberPreviews();
 	preparedHistory();
 	undoRestoresExactly();
 	repeatsCoalesce();

@@ -73,6 +73,7 @@ import Library.Core.Commands.Command;
 import Library.Core.Commands.CommandRegistry;
 import Library.Core.Commands.UndoHistory;
 import Library.Core.Data.JSON;
+import Library.Core.Math;
 
 /// The document a dispatcher guards, when it can describe its own state.
 interface IDocument {
@@ -263,6 +264,11 @@ class CommandSession {
 	private HistoryStep? _step = null;
 	private bool _previewed = false;
 	private ISnapshot? _before = null;
+	private ArgumentSpec? _numberField = null;
+	private string _fixedArguments = "";
+	private long long _numberRevision = 0LL;
+	private string _numberError = "";
+	private bool _updatingNumber = false;
 	/// Whether the session is still open.
 	public bool open = true;
 
@@ -284,12 +290,121 @@ class CommandSession {
 		get { return self._entry.spec.name; }
 	}
 
+	/// Whether this session owns a prepared numeric preview.
+	public bool numberPrepared {
+		get { return self.open && self._numberField != null; }
+	}
+
+	/// Whether the handler is resolving or updating a numeric preview.
+	public bool numberDispatching {
+		get { return self._updatingNumber; }
+	}
+
+	/// Why the last numeric preparation or update failed.
+	public string numberError {
+		get { return self._numberError; }
+	}
+
+	private bool refuseNumber(string reason) {
+		if (self._numberError.isEmpty()) { self._numberError = reason.isEmpty() ? "the preview was refused" : reason; }
+		try { self.cancel(); }
+		catch (string error) { self._numberError = f"{self._numberError}. {error}"; }
+		return false;
+	}
+
+	/* Complete arguments arrive in declaration order. Keep the encoded
+	 * identity separate from mutable JSON held by the caller or handler. */
+	private string fixedArguments(CommandArguments values, string field) {
+		var given = values.json();
+		var fixed = JSONValue.makeObject();
+		for key in given.keys() {
+			if (key != field) { fixed.set(key, given.get(key)); }
+		}
+		return fixed.stringify();
+	}
+
+	private bool acceptsNumber(ArgumentSpec field, double value) { return Math.isFinite(value) && (!field.hasMinimum || value >= field.minimum) && (!field.hasMaximum || value <= field.maximum); }
+
+	/// Prepares an edit whose gesture changes just one number. Call once
+	/// before any update. All other arguments, including defaults, must
+	/// match on release. A refusal closes the session.
+	///
+	/// @param seed the initial arguments, including the number
+	/// @param field the declared number to vary
+	/// @returns true when ready, false with the reason in `numberError`
+	public bool prepareNumber(JSONValue seed, string field) {
+		if (!self.open || !self._commands.ownsSession(self)) { return self.refuseNumber("the session has ended"); }
+		if (self._previewed || self._step != null || self._updatingNumber) { return self.refuseNumber("the session already started"); }
+		var handler = self._entry.numberPreview;
+		if (handler == null) { return self.refuseNumber("the edit has no numeric preview"); }
+		var spec = self._entry.spec;
+		var declared = spec.argumentNamed(field);
+		if (declared == null || declared.type != ARGUMENT_NUMBER) { return self.refuseNumber("the preview field must be a number"); }
+		if (seed == null || !seed.isObject() || !seed.has(field)) { return self.refuseNumber("the preview needs an initial value"); }
+		string? problem = spec.validate(seed);
+		if (problem != null) { return self.refuseNumber(problem); }
+		var bounds = ArgumentSpec.number(field);
+		bounds.hasMinimum = declared.hasMinimum;
+		bounds.minimum = declared.minimum;
+		bounds.hasMaximum = declared.hasMaximum;
+		bounds.maximum = declared.maximum;
+		if ((bounds.hasMinimum && !Math.isFinite(bounds.minimum)) || (bounds.hasMaximum && !Math.isFinite(bounds.maximum))) {
+			return self.refuseNumber("the preview bounds must be finite");
+		}
+		self._updatingNumber = true;
+		try {
+			var detached = JSONValue.parse(spec.complete(seed).encoded());
+			if (!detached.isObject()) { return self.refuseNumber("the preview arguments could not be copied"); }
+			var values = CommandArguments(detached);
+			string fixed = self.fixedArguments(values, field);
+			var state = self._entry.availability(values);
+			if (!state.isEnabled()) { return self.refuseNumber(state.reason); }
+			if (!self.open) { return self.refuseNumber("the session has ended"); }
+			self._fixedArguments = fixed;
+			self._numberRevision = self._commands.revision;
+			self._numberField = bounds;
+			self._previewed = true;
+			if (!handler.prepareNumber(values, field, CommandContext(self._source, true))) {
+				return self.refuseNumber("the preview could not start");
+			}
+			if (!self.open) { return self.refuseNumber("the session has ended"); }
+			return true;
+		} catch (string error) { return self.refuseNumber(error); }
+		finally { self._updatingNumber = false; }
+	}
+
+	/// Sends one finite number to the prepared handler. The success path
+	/// checks scalar bounds and calls the handler once. It creates no JSON,
+	/// context, outcome, observer event or history entry.
+	///
+	/// @param value the new preview value
+	/// @returns true on success, false after cancellation with `numberError`
+	public bool updateNumber(double value) {
+		var field = self._numberField;
+		var handler = self._entry.numberPreview;
+		if (!self.open || field == null || handler == null) { return self.refuseNumber("no numeric preview is active"); }
+		if (self._updatingNumber) { return self.refuseNumber("the preview is already updating"); }
+		if (self._commands.revision != self._numberRevision) { return self.refuseNumber("the document changed during the preview"); }
+		if (!self.acceptsNumber(field, value)) { return self.refuseNumber("the preview value is outside its range"); }
+		self._updatingNumber = true;
+		try {
+			if (!handler.previewNumber(value)) { return self.refuseNumber("the preview could not be applied"); }
+			if (!self.open) { return self.refuseNumber("the session has ended"); }
+			return true;
+		} catch (string error) { return self.refuseNumber(error); }
+		finally { self._updatingNumber = false; }
+	}
+
 	/// Shows the interaction at `args`.
 	///
 	/// @param args the arguments so far
 	/// @returns done, or why the update was rejected
 	public CommandOutcome update(JSONValue? args) {
 		if (!self.open) { return CommandOutcome.rejected("the session has ended"); }
+		if (self.numberPrepared || self._updatingNumber) {
+			self.refuseNumber("a prepared preview requires updateNumber");
+			return CommandOutcome.rejected(self._numberError);
+		}
 		var spec = self._entry.spec;
 		string? problem = spec.validate(args);
 		if (problem != null) { return CommandOutcome.rejected(problem); }
@@ -347,6 +462,10 @@ class CommandSession {
 	/// @returns the outcome; a rejection cancels the session
 	public CommandOutcome commit(JSONValue? args, bool promotePreview = false) {
 		if (!self.open) { return CommandOutcome.rejected("the session has ended"); }
+		if (self._updatingNumber) {
+			self.refuseNumber("the preview is already updating");
+			return CommandOutcome.rejected(self._numberError);
+		}
 		var spec = self._entry.spec;
 		string? problem = spec.validate(args);
 		if (problem != null) {
@@ -364,7 +483,24 @@ class CommandSession {
 		}
 		var outcome = CommandOutcome.failed("");
 		try {
-			outcome = self.perform(spec.complete(args));
+			var values = spec.complete(args);
+			var field = self._numberField;
+			if (field != null) {
+				if (self._commands.revision != self._numberRevision || self.fixedArguments(values, field.name) != self._fixedArguments) {
+					self.refuseNumber("the preview target changed");
+					return CommandOutcome.rejected(self._numberError);
+				}
+				if (args == null || !args.has(field.name) || !self.acceptsNumber(field, values.number(field.name))) {
+					self.refuseNumber("the preview needs a final value in range");
+					return CommandOutcome.rejected(self._numberError);
+				}
+				var state = self._entry.availability(values);
+				if (!state.isEnabled() || !self.open) {
+					self.refuseNumber(state.reason);
+					return CommandOutcome.rejected(self._numberError);
+				}
+			}
+			outcome = self.perform(values);
 		} catch (string error) {
 			self.cancel();
 			return self._commands.report(spec.name, args, self._source, CommandOutcome.failed(error));
@@ -607,6 +743,16 @@ class Commands {
 		if (self._session == session) { self._session = null; }
 	}
 
+	/// Whether `session` is the current interaction on this dispatcher.
+	///
+	/// @returns true for the session most recently begun and still open
+	public bool ownsSession(CommandSession session) { return session != null && self._session == session && session.open; }
+
+	private bool dispatchingNumber() {
+		var active = self._session;
+		return active != null && active.numberDispatching;
+	}
+
 	private string confirmationToken(string name, string args) {
 		self._confirmationCount++;
 		unsigned long long hash = 14695981039346656037ULL;
@@ -630,6 +776,7 @@ class Commands {
 		var entry = self.registry.entry(name);
 		if (entry == null) { return self.report(name, args, source, CommandOutcome.rejected(f"no command named {name}")); }
 		var spec = entry.spec;
+		if (spec.kind != COMMAND_QUERY && self.dispatchingNumber()) { return CommandOutcome.rejected("the preview is already updating"); }
 		if (self._dispatchingHistory && spec.kind != COMMAND_QUERY) { return self.busyHistory(); }
 		if (self._pendingHistory != null && (spec.kind == COMMAND_EDIT || spec.kind == COMMAND_DESTRUCTIVE)) {
 			return self.report(name, args, source, self.busyHistory());
@@ -681,6 +828,8 @@ class Commands {
 			}
 		}
 
+		var active = self._session;
+		if (active != null && active.numberPrepared && (spec.kind == COMMAND_EDIT || spec.kind == COMMAND_DESTRUCTIVE)) { active.cancel(); }
 		return self.run(entry, values, args, source);
 	}
 
@@ -768,7 +917,7 @@ class Commands {
 	/// unavailable, or lacks a preview handler under a project authority.
 	/// Only a preview can be cancelled without editing the project's stacks.
 	public CommandSession? begin(string name, CommandSource source = COMMAND_SOURCE_GESTURE) {
-		if (self._dispatchingHistory || self._pendingHistory != null) { return null; }
+		if (self._dispatchingHistory || self._pendingHistory != null || self.dispatchingNumber()) { return null; }
 		var entry = self.registry.entry(name);
 		if (entry == null || entry.spec.kind != COMMAND_EDIT || !entry.availability(null).isEnabled()) { return null; }
 		if (self._authority != null && entry.preview == null) { return null; }
@@ -966,6 +1115,7 @@ class Commands {
 	}
 
 	private CommandOutcome replay(bool redo, CommandSource source) {
+		if (self.dispatchingNumber()) { return CommandOutcome.rejected("the preview is already updating"); }
 		if (self._dispatchingHistory || self._pendingHistory != null) { return self.busyHistory(); }
 		var open = self._session;
 		if (open != null) {

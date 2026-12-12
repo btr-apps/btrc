@@ -16,6 +16,8 @@ class CommandEntry {
 	public ICommand? command = null;
 	/// The handler's preview side, when it previews.
 	public IPreviewCommand? preview = null;
+	/// The same handler for a prepared numeric gesture, when registered.
+	public INumberPreviewCommand? numberPreview = null;
 	/// The reader of a query, or null.
 	public IQuery? query = null;
 	/// The checked state of a toggle, or null.
@@ -155,6 +157,19 @@ class CommandRegistry {
 	public CommandEntry addPreview(CommandSpec spec, IPreviewCommand handler) {
 		var entry = self.add(spec, handler);
 		entry.preview = handler;
+		return entry;
+	}
+
+	/// Adds an edit with ordinary and prepared numeric previews.
+	///
+	/// @param spec the edit and its arguments
+	/// @param handler the same handler for invocation, preview and release
+	/// @returns the entry
+	/// @throws when the spec is not an edit or registration fails
+	public CommandEntry addNumberPreview(CommandSpec spec, INumberPreviewCommand handler) {
+		if (spec.kind != COMMAND_EDIT) { throw "a numeric preview requires an edit"; }
+		var entry = self.addPreview(spec, handler);
+		entry.numberPreview = handler;
 		return entry;
 	}
 
