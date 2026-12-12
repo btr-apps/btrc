@@ -227,6 +227,7 @@ int main(int argc, char** argv) {
 	btrcShimTableReloadRows(table, 0, ROWS);
 	EXPECT(await(BTRC_SHIM_EVENT_TABLE_VISIBLE, -1, -1, 3000, NULL), "a reload requesting the visible rows");
 	EXPECT(visibleAsks > asksBefore && cellsSet > cellsBefore && cellsSet - cellsBefore < 1000, "a bounded reload after the fling");
+	EXPECT(step(14), "selection enumeration and accessibility without rebinding the cells");
 	btrcShimTableSetSelection(table, 1, 2, false);
 	btrcShimTableSetRowCount(table, 2);
 	btrcShimTableSetRowCount(table, 3);

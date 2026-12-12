@@ -57,6 +57,8 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
     private int rowCount;
     private Cells[] ring = new Cells[0];
     private final BitSet selection = new BitSet();
+    private int nextSelectedIndex;
+    private int nextSelectedRow;
     private boolean picking;
     private int sortColumn = -1;
     private boolean ascending = true;
@@ -177,7 +179,7 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
                     if (focused >= 0 && !(selection.cardinality() == 1 && selection.get(focused))) {
                         selection.clear();
                         selection.set(focused);
-                        rebindVisible();
+                        refreshSelection();
                         ShimViews.push(ShimViews.TABLE_SELECTION, control, 0, 0, 0, 0, 0, null);
                     }
                 });
@@ -437,6 +439,8 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
         rowCount = Math.max(0, rows);
         if (selection.length() > rowCount) {
             selection.clear(rowCount, selection.length());
+            nextSelectedIndex = 0;
+            picking &= !selection.isEmpty();
         }
         if (editRow >= rowCount) {
             endEdit(false);
@@ -553,7 +557,7 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
             selection.set(first, first + Math.min(count, rowCount - first));
         }
         picking &= !selection.isEmpty();
-        rebindVisible();
+        refreshSelection();
     }
 
     int selectedCount() {
@@ -561,11 +565,23 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
     }
 
     int selected(int index) {
-        int row = selection.nextSetBit(0);
-        for (int step = 0; step < index && row >= 0; step++) {
-            row = selection.nextSetBit(row + 1);
+        if (index < 0) {
+            return -1;
         }
-        return row;
+        // selectedRows() walks forward. A mutation or an earlier index starts a new scan.
+        if (nextSelectedIndex == 0 || index < nextSelectedIndex) {
+            nextSelectedRow = 0;
+            nextSelectedIndex = 0;
+        }
+        while (nextSelectedIndex <= index) {
+            int row = selection.nextSetBit(nextSelectedRow);
+            if (row < 0) {
+                return -1;
+            }
+            nextSelectedRow = row + 1;
+            nextSelectedIndex++;
+        }
+        return nextSelectedRow - 1;
     }
 
     void scrollToRow(int row) {
@@ -585,12 +601,20 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
         }
     }
 
-    private void rebindVisible() {
+    private void refreshSelection() {
+        nextSelectedIndex = 0;
         for (int child = 0; child < list.getChildCount(); child++) {
             View view = list.getChildAt(child);
             if (view instanceof RowView) {
-                bind((RowView) view, ((RowView) view).row);
+                showSelection((RowView) view);
             }
+        }
+    }
+
+    private void showSelection(RowView view) {
+        boolean chosen = view.row >= 0 && selection.get(view.row);
+        if (view.isActivated() != chosen) {
+            view.setActivated(chosen);
         }
     }
 
@@ -612,7 +636,7 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
         if (picking) {
             selection.flip(row);
             picking = !selection.isEmpty();
-            rebindVisible();
+            refreshSelection();
             ShimViews.push(ShimViews.TABLE_SELECTION, control, 0, 0, 0, 0, 0, null);
             return;
         }
@@ -625,7 +649,7 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
         if (!only) {
             selection.clear();
             selection.set(row);
-            rebindVisible();
+            refreshSelection();
             ShimViews.push(ShimViews.TABLE_SELECTION, control, 0, 0, 0, 0, 0, null);
         }
         ShimViews.push(ShimViews.TABLE_ACTIVATED, control, row, 0, 0, 0, 0, null);
@@ -636,7 +660,7 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
         picking = true;
         selection.flip(row);
         picking = !selection.isEmpty();
-        rebindVisible();
+        refreshSelection();
         ShimViews.push(ShimViews.TABLE_SELECTION, control, 0, 0, 0, 0, 0, null);
         list.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
         return true;
@@ -782,10 +806,7 @@ final class ShimTable extends FrameLayout implements ShimViews.Composite {
         if (outline) {
             view.setOutline(cells == null ? 0 : cells.depth, cells != null && cells.expandable, cells != null && cells.expanded);
         }
-        boolean chosen = selection.get(row);
-        if (view.isActivated() != chosen) {
-            view.setActivated(chosen);
-        }
+        showSelection(view);
     }
 
     /**
