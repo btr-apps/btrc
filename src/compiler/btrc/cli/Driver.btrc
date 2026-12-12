@@ -741,7 +741,7 @@ class BtrccPublicationTarget {
 /// Callback interface verifying that a caller still owns durable publication authority.
 interface IBtrccPublicationGuard {
 	/// Asserts that durable publication authority is still held, throwing if lost.
-	void validatePublicationAuthority();
+	@blocking(io) void validatePublicationAuthority();
 }
 
 /// Transactionally stages, journals, recovers, and publishes regular output files.
@@ -1431,7 +1431,7 @@ interface IBtrccUnreadOutputs {
 	/// Whether requested output `index` was left unread (its contents are "").
 	bool unread(int index);
 	/// The text of requested output `index`, checked against its digest, or null.
-	string? text(int index);
+	@blocking(io) string? text(int index);
 }
 
 /* A publication's reused module units whose text the compile left in the

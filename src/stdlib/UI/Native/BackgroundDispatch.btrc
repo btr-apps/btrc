@@ -427,7 +427,7 @@ BackgroundJobCompletionKind guiBackgroundWorkerAction(BackgroundJobWork rawWork,
 /// Internal shutdown hook so `GUI.close()` tears down any active background dispatcher without forcing unused concurrency code into minimal targets.
 interface IGUIBackgroundShutdown {
 	/// Shuts down the active background dispatcher and joins its worker threads.
-	void shutdown();
+	@blocking(threadWait) void shutdown();
 }
 
 /// Package-private slot holding the active application's lazy background dispatcher.

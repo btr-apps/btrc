@@ -41,7 +41,7 @@ interface IWorkerRequestHandler {
 	///
 	/// @returns the reply; a string the handler throws instead reaches the
 	/// owner as `WORKER_REPLY_RAISED`
-	string handle(string request);
+	@blocking(io) string handle(string request);
 }
 
 /// What `IWorkerPool.awaitReply` returned.
@@ -135,7 +135,7 @@ interface IWorkerPool {
 	///
 	/// @returns false when the worker is busy or the pool has failed or
 	/// closed; also when the request cannot be written, which fails the pool
-	bool send(int worker, string request);
+	@blocking(spawn) bool send(int worker, string request);
 	/// Checks without waiting whether any outstanding request has a reply ready.
 	///
 	/// Safe to call from `@ui` callbacks. Returns `WORKER_REPLY_TIMEOUT` when
@@ -152,15 +152,15 @@ interface IWorkerPool {
 	/// @returns `READY` or `RAISED` with the reply; `EMPTY` when no request
 	/// is outstanding; `FAILED` once any worker has failed or the pool is
 	/// closed; `TIMEOUT` when the time passes first
-	WorkerReply awaitReply(int timeoutMilliseconds = -1);
+	@blocking(threadWait) WorkerReply awaitReply(int timeoutMilliseconds = -1);
 	/// Lets every worker finish and reaps it.
 	///
 	/// @returns false when a request was still outstanding, in which case
 	/// every worker is terminated instead, or when a worker exited
 	/// abnormally
-	bool close();
+	@blocking(threadWait) bool close();
 	/// Kills every worker and reaps it. Calling it again does nothing.
-	void terminate();
+	@blocking(spawn) void terminate();
 	/// What a worker used, once `close` or `terminate` has reaped it.
 	///
 	/// @returns the usage; null before then, for a worker that is the owner
@@ -178,7 +178,7 @@ interface IWorkerPoolFactory {
 	/// @param handler the code every worker runs
 	/// @returns the started pool; null when the host cannot start one, so
 	/// the owner can do the work itself
-	IWorkerPool? open(int workers, IWorkerRequestHandler handler);
+	@blocking(spawn) IWorkerPool? open(int workers, IWorkerRequestHandler handler);
 	/// How many workers suit this host when the owner has no preference.
 	///
 	/// @returns at least 1

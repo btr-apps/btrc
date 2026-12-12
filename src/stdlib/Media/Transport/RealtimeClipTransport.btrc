@@ -1183,7 +1183,7 @@ interface IRealtimeClipTransport {
 	/// barrier.
 	///
 	/// @returns `REALTIME_CLIP_TRANSPORT_OK` once no render can touch clip state
-	RealtimeClipTransportStatus suspend();
+	@blocking(threadWait) RealtimeClipTransportStatus suspend();
 	/// Frees the callback state after `suspend`.
 	///
 	/// @returns `REALTIME_CLIP_TRANSPORT_OK` once closed

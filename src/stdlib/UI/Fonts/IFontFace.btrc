@@ -124,5 +124,5 @@ interface IFontFace {
 	/// @param codepoint Unicode scalar value to load
 	/// @param render true to include coverage pixels, false to request measurement only
 	/// @returns an owned glyph snapshot, or null if the face cannot load the character
-	FontGlyph? glyph(int codepoint, bool render);
+	@blocking(compute) FontGlyph? glyph(int codepoint, bool render);
 }

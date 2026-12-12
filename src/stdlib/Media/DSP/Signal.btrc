@@ -22,7 +22,7 @@ interface ISignalGPUBuffer {
 	int slotId();
 
 	/// Reads `count` float32 samples from GPU memory into host `destination`.
-	void readInto(Array<float> destination, int count);
+	@blocking(gpuWait) void readInto(Array<float> destination, int count);
 
 	/// Releases the backing GPU buffer allocation. Idempotent.
 	void close();

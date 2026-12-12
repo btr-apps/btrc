@@ -174,7 +174,7 @@ interface IFilePickerHandler {
 /// Presents a file or directory chooser through the selected native provider.
 interface IFilePicker {
 	/// Presents the request and returns the selected paths, or null when the user cancels.
-	Vector<string>? chooseFile(FilePickerRequest request);
+	@blocking(io) Vector<string>? chooseFile(FilePickerRequest request);
 	/// Presents the request without blocking the event loop and delivers the result to the handler under the callback scope.
 	ICallbackRegistration chooseFileAsync(FilePickerRequest request, IFilePickerHandler handler, CallbackScope owner);
 }

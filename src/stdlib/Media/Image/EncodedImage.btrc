@@ -389,5 +389,5 @@ interface IEncodedImageFormatDecoder {
 	/// codec holds the image's dimensions to them
 	/// @returns the image, `ENCODED_IMAGE_DECODE_UNSUPPORTED` for a format the
 	/// codec does not read, or another failure status
-	EncodedImageDecodeResult decodeFormat(EncodedImageFormat format, Bytes encoded, EncodedImageDecodeLimits limits);
+	@blocking(compute) EncodedImageDecodeResult decodeFormat(EncodedImageFormat format, Bytes encoded, EncodedImageDecodeLimits limits);
 }

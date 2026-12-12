@@ -1024,7 +1024,7 @@ interface IAudioSessionBackend {
 	/// still completed; `AUDIO_DEVICE_BUSY` when it did not complete before the
 	/// backend's deadline; `AUDIO_DEVICE_INDETERMINATE` when the backend cannot
 	/// tell
-	AudioDeviceStatus drain();
+	@blocking(threadWait) AudioDeviceStatus drain();
 	/// Releases the native stream.
 	///
 	/// @returns `AUDIO_DEVICE_OK` when nothing native is left; any other status
@@ -1690,13 +1690,13 @@ interface IAudioDevicePlatform {
 	///
 	/// @returns a snapshot, or a failure; the generation must change whenever
 	/// anything selectable does
-	AudioDeviceInventoryResult inventory();
+	@blocking(io) AudioDeviceInventoryResult inventory();
 	/// Sets up the native stream for a request that has passed validation.
 	///
 	/// @param inventory the snapshot the request was checked against
 	/// @returns a prepared setup, or a failed one that carries any native
 	/// resources it created
-	AudioSessionSetup prepare(DuplexAudioOpenRequest request, RealtimeAudioProgram program, AudioDeviceInventory inventory);
+	@blocking(io) AudioSessionSetup prepare(DuplexAudioOpenRequest request, RealtimeAudioProgram program, AudioDeviceInventory inventory);
 }
 
 /* The provider every platform shares: one control thread, one published

@@ -53,15 +53,15 @@ class BtrccModuleUnitPayload {
 /// Cache boundary for whole-program compilation outputs and verified module units.
 interface IBtrccArtifactCache {
 	/// Loads a cached compilation result for `identity`, or returns null on miss.
-	BtrccCompilationResult? load(string identity);
+	@blocking(io) BtrccCompilationResult? load(string identity);
 	/// Stores a compilation result under `identity`.
-	void store(string identity, BtrccCompilationResult result);
+	@blocking(io) void store(string identity, BtrccCompilationResult result);
 	/// Loads a verified module-unit payload for `identity`, or returns null on miss.
-	BtrccModuleUnitPayload? loadModuleUnit(string identity);
+	@blocking(io) BtrccModuleUnitPayload? loadModuleUnit(string identity);
 	/// Loads a module-unit payload for `identity` without its C text, or returns null on miss.
-	BtrccModuleUnitPayload? loadModuleUnitRecord(string identity);
+	@blocking(io) BtrccModuleUnitPayload? loadModuleUnitRecord(string identity);
 	/// Stores a module-unit payload under `identity`.
-	void storeModuleUnit(string identity, BtrccModuleUnitPayload payload);
+	@blocking(io) void storeModuleUnit(string identity, BtrccModuleUnitPayload payload);
 }
 
 /// Persistence boundary for publishing and authenticating precompiled package archives.
@@ -72,7 +72,7 @@ interface IBtrccPackageArchive {
 	/// Publishes one package archive generation and returns its authenticated manifest.
 	JSONValue publish(string outDir, string packageName, string packageRoot, Map<string, string> sourceEntries, string header, string implementation, string linkPlanJson, JSONValue metadata, string target);
 	/// Loads and authenticates the package archive in `archiveDir` for `target`.
-	JSONValue load(string archiveDir, string target);
+	@blocking(io) JSONValue load(string archiveDir, string target);
 }
 
 /// Persistence boundary for publishing and authenticating precompiled stdlib archives.
@@ -85,7 +85,7 @@ interface IBtrccStdlibArchive {
 	/// Publishes one stdlib archive generation and returns its authenticated manifest.
 	JSONValue publish(string outDir, string stdlibSource, string header, string implementation, JSONValue metadata, string target);
 	/// Loads and authenticates the stdlib archive in `stdlibDir` for `stdlibSource` and `target`.
-	JSONValue load(string stdlibDir, string stdlibSource, string target);
+	@blocking(io) JSONValue load(string stdlibDir, string stdlibSource, string target);
 }
 
 /// Captures a resolved `--build-stdlib` request between resolution and publication.

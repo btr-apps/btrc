@@ -41,7 +41,7 @@ interface INativeWorkerBody {
 	///
 	/// @returns 0 on success; any other value, or an exception that escapes,
 	/// marks the worker failed
-	int workLoop();
+	@blocking(io) int workLoop();
 }
 
 /// The outcome of `NativeWorker.start`.
