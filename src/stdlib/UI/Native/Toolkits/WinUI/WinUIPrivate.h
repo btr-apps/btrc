@@ -37,6 +37,9 @@ void btrcXamlIslandClose(BtrcXamlIsland* island);
  * chain a SwapChainPanel shows, in an island in the content window
  * (WinUISurface.c). False when the panel cannot be made. */
 bool btrcXamlWindowSurfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* source);
+/* Finish pending layout in the window's visible control islands for a
+ * synchronous capture, including a capture made directly after show. */
+HRESULT btrcXamlLayoutForCapture(HWND window);
 /* The window's controls over a capture of its drawn content, taken from
  * the window as the system composes it (WinUICapture.c): XAML islands do
  * not answer WM_PRINT. False with the reason (btrcShimError) when the

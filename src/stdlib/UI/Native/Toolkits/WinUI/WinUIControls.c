@@ -55,6 +55,24 @@ static BtrcXamlControl* xamlOf(BtrcShimControl* control) {
 	return btrcWinControlExtension(control);
 }
 
+/* The first capture may precede XAML's first layout turn. Visit visible
+ * islands, including those inside hosts, without pumping application input. */
+static BOOL CALLBACK layoutIsland(HWND handle, LPARAM context) {
+	if (GetWindowThreadProcessId(handle, NULL) != GetCurrentThreadId() || !IsWindowVisible(handle)) { return TRUE; }
+	BtrcShimControl* control = GetPropW(handle, L"BtrcShimControl");
+	BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == NULL) { return TRUE; }
+	HRESULT* result = (HRESULT*)context;
+	*result = xaml->island.source != NULL ? btrcRtCall(xaml->element, BTRC_RT_M_UIElement_UpdateLayout) : E_UNEXPECTED;
+	return SUCCEEDED(*result);
+}
+
+HRESULT btrcXamlLayoutForCapture(HWND window) {
+	HRESULT result = S_OK;
+	EnumChildWindows(window, layoutIsland, (LPARAM)&result);
+	return result;
+}
+
 static void push(BtrcXamlControl* xaml, unsigned int type, int data, double value, const char* text) {
 	if (xaml->quiet == 0) { btrcWinControlPushEvent(xaml->control, type, data, value, text); }
 }

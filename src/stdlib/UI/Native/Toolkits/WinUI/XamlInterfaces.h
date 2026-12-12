@@ -122,6 +122,7 @@
 	M(UIElement, put_IsHitTestVisible) \
 	M(UIElement, put_Opacity) \
 	M(UIElement, Measure) \
+	M(UIElement, UpdateLayout) \
 	M(UIElement, get_DesiredSize) \
 	M(UIElement, Focus) \
 	M(UIElement, add_GotFocus) \
