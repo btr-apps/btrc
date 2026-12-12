@@ -12,7 +12,7 @@ from tests.unit.btrc.selfhost_snippet_harness import compile_source, strict_buil
 
 @pytest.mark.parametrize(
     "typedef_name",
-    ["int_fast16_t", "size_t", "intmax_t", "pid_t"],
+    ["int_fast16_t", "size_t", "time_t", "uintptr_t"],
 )
 def test_abi_dependent_integer_typedef_mixes_require_explicit_cast(
     semantic_btrcc: Path,
@@ -24,6 +24,30 @@ def test_abi_dependent_integer_typedef_mixes_require_explicit_cast(
     assert result.returncode == 1
     assert "mixes ABI-dependent integer type" in result.stderr
     assert "cast explicitly" in result.stderr
+
+
+def test_signed_abi_typedef_takes_a_narrow_signed_operand(semantic_btrcc: Path, tmp_path: Path) -> None:
+    source = """
+        int main() {
+            ssize_t value = (ssize_t)5;
+            short small = 2;
+            ssize_t sum = value + 1;
+            ssize_t wider = small * value;
+            intmax_t large = (intmax_t)7;
+            pid_t process = (pid_t)3;
+            return value <= 0 || sum != 6 || wider != 10 || large - 7 != 0 || process + 1 != 4 ? 1 : 0;
+        }
+    """
+    result, generated = compile_source(semantic_btrcc, tmp_path, source)
+    assert result.returncode == 0, result.stderr
+    strict_build_and_run(generated, tmp_path / "signed-abi-numeric")
+
+
+def test_signed_abi_typedef_with_a_wider_operand_still_needs_a_cast(semantic_btrcc: Path, tmp_path: Path) -> None:
+    source = "int main() { ssize_t value = 1; long wide = 2; return value + wide == 3 ? 0 : 1; }"
+    result, _ = compile_source(semantic_btrcc, tmp_path, source)
+    assert result.returncode == 1
+    assert "mixes ABI-dependent integer type" in result.stderr
 
 
 def test_same_abi_typedef_and_explicit_cast_compile_strictly(semantic_btrcc: Path, tmp_path: Path) -> None:

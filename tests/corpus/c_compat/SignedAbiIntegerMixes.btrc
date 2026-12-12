@@ -1,0 +1,31 @@
+/* A signed ABI-selected integer typedef (ssize_t, ptrdiff_t, pid_t, ...)
+ * meets an int literal or a narrower signed value without a cast. C converts
+ * the narrow operand to the typedef and keeps its value on every ABI, so the
+ * mix has the typedef's type. A wider or unsigned operand still needs a cast:
+ * its conversion depends on the ABI. */
+import Library.Testing.Expect;
+
+#include <stddef.h>
+#include <unistd.h>
+
+ssize_t measured(int count) { return (ssize_t)count * 2; }
+
+int main() {
+	ssize_t wrote = measured(3);
+	Expect.isTrue(wrote > 0);
+	Expect.isTrue(wrote != 5);
+	ssize_t next = wrote + 1;
+	Expect.isTrue(next == 7);
+	short step = 2;
+	ssize_t scaled = step * wrote;
+	Expect.isTrue(scaled == 12);
+	int values[4] = {1, 2, 3, 4};
+	ptrdiff_t span = &values[3] - &values[0];
+	Expect.isTrue(span == 3);
+	pid_t process = getpid();
+	Expect.isTrue(process > 0);
+	long wide = (long)wrote + 10L;
+	Expect.isTrue(wide == 16L);
+	print("PASS: test_signed_abi_integer_mixes");
+	return 0;
+}

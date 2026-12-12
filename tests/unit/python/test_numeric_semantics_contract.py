@@ -140,7 +140,7 @@ def test_float_suffix_and_sizeof_control_inferred_c_types():
 
 @pytest.mark.parametrize(
     "typedef_name",
-    ("int_fast16_t", "size_t", "intmax_t", "intptr_t", "tcflag_t"),
+    ("int_fast16_t", "size_t", "uintptr_t", "time_t", "tcflag_t"),
 )
 def test_abi_dependent_integer_typedef_mixes_require_explicit_cast(
     typedef_name: str,
@@ -148,6 +148,29 @@ def test_abi_dependent_integer_typedef_mixes_require_explicit_cast(
     errors = _errors(f"int main() {{ {typedef_name} value = 1; return value + 1; }}")
     assert "mixes ABI-dependent integer type" in errors
     assert "cast explicitly" in errors
+
+
+@pytest.mark.parametrize("typedef_name", ("ssize_t", "ptrdiff_t", "intptr_t", "intmax_t", "off_t", "pid_t"))
+def test_signed_abi_typedef_takes_a_narrow_signed_operand(typedef_name: str):
+    """A signed int or narrower widens to a signed ABI typedef with its value
+    kept on every ABI, so the mix needs no cast and has the typedef's type."""
+    analyzed = _analyze(f"""
+        int main() {{
+            {typedef_name} value = ({typedef_name})5;
+            short small = 2;
+            {typedef_name} sum = value + 1;
+            {typedef_name} wider = small * value;
+            return value <= 0 || sum != 6 || wider != 10 ? 1 : 0;
+        }}
+    """)
+    assert analyzed.errors == []
+
+
+def test_signed_abi_typedef_with_a_wider_or_unsigned_operand_still_needs_a_cast():
+    errors = _errors("int main() { ssize_t value = 1; long wide = 2; return value + wide == 3 ? 0 : 1; }")
+    assert "mixes ABI-dependent integer type" in errors
+    errors = _errors("int main() { ssize_t value = 1; unsigned int count = 2; return value < count ? 0 : 1; }")
+    assert "mixes ABI-dependent integer type" in errors
 
 
 @pytest.mark.parametrize(

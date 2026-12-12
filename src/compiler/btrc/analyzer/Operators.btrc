@@ -35,6 +35,20 @@ class NumericSemantics {
 
 	class bool isAbiDependentTypedef(string base) { return NumericSemantics.isStandardTypedef(base) && !NumericSemantics.isPortableWidthTypedef(base); }
 
+	/* Signed ABI-selected typedefs at least as wide as int on every ABI.
+	 * Against a signed int or narrower, C converts the narrow operand to the
+	 * typedef and keeps its value, so the mix has one result everywhere: the
+	 * typedef. The reference compiler's TypeSystem.signed_abi_widening. */
+	class bool isSignedAbiTypedef(string base) { return base == "ssize_t" || base == "ptrdiff_t" || base == "intptr_t" || base == "intmax_t" || base == "int_fast32_t" || base == "int_fast64_t" || base == "off_t" || base == "pid_t" || base == "blkcnt_t" || base == "blksize_t" || base == "suseconds_t"; }
+
+	class bool isNarrowSignedBase(string base) { return base == "signed char" || base == "short" || base == "short int" || base == "signed short" || base == "signed short int" || base == "int" || base == "signed" || base == "signed int" || base == "int8_t" || base == "int16_t" || base == "int32_t" || base == "int_least8_t" || base == "int_least16_t" || base == "int_least32_t"; }
+
+	class string signedAbiWidening(Node left, Node right) {
+		if (NumericSemantics.isSignedAbiTypedef(left.base) && NumericSemantics.isNarrowSignedBase(right.base)) { return left.base; }
+		if (NumericSemantics.isSignedAbiTypedef(right.base) && NumericSemantics.isNarrowSignedBase(left.base)) { return right.base; }
+		return "";
+	}
+
 	/* A floating operand determines the result domain without consulting the
      * integer ABI.  Same-typedef operations preserve that typedef.  Every other
      * mix involving an ABI-selected integer typedef needs an explicit cast. */
@@ -42,6 +56,7 @@ class NumericSemantics {
 		if (left == null || right == null) { return true; }
 		if (NumericSemantics.isFloating(left) || NumericSemantics.isFloating(right)) { return true; }
 		if (left.base == right.base) { return true; }
+		if (NumericSemantics.signedAbiWidening(left, right) != "") { return true; }
 		return !NumericSemantics.isAbiDependentTypedef(left.base) && !NumericSemantics.isAbiDependentTypedef(right.base);
 	}
 
@@ -98,6 +113,8 @@ class NumericSemantics {
 		if (left.base == right.base && NumericSemantics.isStandardTypedef(left.base)) {
 			return SemanticTypeSystem.primitive(left.base);
 		}
+		string widened = NumericSemantics.signedAbiWidening(left, right);
+		if (widened != "") { return SemanticTypeSystem.primitive(widened); }
 		int rank = NumericSemantics.integralRank(left.base, analyzed);
 		int rightRank = NumericSemantics.integralRank(right.base, analyzed);
 		if (rank < 0 || rightRank < 0) { return null; }

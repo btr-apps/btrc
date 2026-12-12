@@ -1168,6 +1168,42 @@ _PORTABLE_WIDTH_TYPEDEFS = frozenset(
     }
 )
 _ABI_DEPENDENT_INTEGER_TYPEDEFS = _STANDARD_INTEGER_TYPEDEFS - _PORTABLE_WIDTH_TYPEDEFS
+# Signed ABI-selected typedefs at least as wide as int on every ABI. Against a
+# signed int or narrower, C converts the narrow operand to the typedef and
+# keeps its value, so the mix has one result everywhere: the typedef.
+_SIGNED_ABI_INTEGER_TYPEDEFS = frozenset(
+    {
+        "ssize_t",
+        "ptrdiff_t",
+        "intptr_t",
+        "intmax_t",
+        "int_fast32_t",
+        "int_fast64_t",
+        "off_t",
+        "pid_t",
+        "blkcnt_t",
+        "blksize_t",
+        "suseconds_t",
+    }
+)
+_NARROW_SIGNED_INTEGERS = frozenset(
+    {
+        "signed char",
+        "short",
+        "short int",
+        "signed short",
+        "signed short int",
+        "int",
+        "signed",
+        "signed int",
+        "int8_t",
+        "int16_t",
+        "int32_t",
+        "int_least8_t",
+        "int_least16_t",
+        "int_least32_t",
+    }
+)
 _UNSIGNED_TYPEDEFS = frozenset(
     (
         "uint8_t",
@@ -4274,7 +4310,18 @@ class TypeSystem:
             return True
         if left.base == right.base:
             return True
+        if TypeSystem.signed_abi_widening(left, right):
+            return True
         return not (left.base in _ABI_DEPENDENT_INTEGER_TYPEDEFS or right.base in _ABI_DEPENDENT_INTEGER_TYPEDEFS)
+
+    @staticmethod
+    def signed_abi_widening(left: TypeExpr, right: TypeExpr) -> str:
+        """The signed ABI typedef a signed int or narrower operand widens to, or ""."""
+        if left.base in _SIGNED_ABI_INTEGER_TYPEDEFS and right.base in _NARROW_SIGNED_INTEGERS:
+            return left.base
+        if right.base in _SIGNED_ABI_INTEGER_TYPEDEFS and left.base in _NARROW_SIGNED_INTEGERS:
+            return right.base
+        return ""
 
     @staticmethod
     def numeric_result_type(
@@ -4292,6 +4339,9 @@ class TypeSystem:
             return None
         if left.base == right.base and left.base in _STANDARD_INTEGER_TYPEDEFS:
             return TypeExpr(base=left.base)
+        widened = TypeSystem.signed_abi_widening(left, right)
+        if widened:
+            return TypeExpr(base=widened)
         left_rank, left_unsigned = TypeSystem._integral_kind(left.base, enum_names)
         right_rank, right_unsigned = TypeSystem._integral_kind(right.base, enum_names)
         rank = max(left_rank, right_rank)
