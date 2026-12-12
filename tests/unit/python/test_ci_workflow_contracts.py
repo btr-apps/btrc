@@ -812,21 +812,16 @@ def test_a_pr_tier_corpus_row_reaches_pytest_through_pytest_addopts() -> None:
         suite = next(
             step for step in _parsed(workflow)["jobs"]["tests"]["steps"] if "matrix.target" in step.get("run", "")
         )
-        options = (
-            "${{ matrix.shard == 'unit' && format('--dist=loadgroup "
-            "--failure-report=build/failure-report-unit.jsonl {0}', matrix.pytest_addopts) "
-            "|| matrix.pytest_addopts }}"
-        )
-        expected = {"PYTEST_ADDOPTS": options}
-        if workflow == "macos.yml":
-            expected["UNIT_PARTITION"] = "${{ matrix.unit_partition }}"
-            expected["PYTEST_ADDOPTS"] = options.replace("matrix.shard == 'unit'", "matrix.unit_partition")
-        expected["UNIT_GUI_DELEGATED"] = "${{ matrix.unit_gui_delegated }}"
+        expected = {
+            "PYTEST_ADDOPTS": UNIT_ADDOPTS,
+            "UNIT_PARTITION": "${{ matrix.unit_partition }}",
+            "UNIT_GUI_DELEGATED": "${{ matrix.unit_gui_delegated }}",
+        }
         assert suite["env"] == expected, workflow
     linux = next(step for step in _parsed("ci.yml")["jobs"]["tests"]["steps"] if "matrix.target" in step.get("run", ""))
     # ThreadSanitizer's tests need personality(), which the default seccomp profile refuses.
     assert (
-        '-v "$PWD:/workspace" -e PYTEST_ADDOPTS -e UNIT_GUI_DELEGATED '
+        '-v "$PWD:/workspace" -e PYTEST_ADDOPTS -e UNIT_GUI_DELEGATED -e UNIT_PARTITION '
         "--security-opt seccomp=unconfined btrc-devcontainer:latest"
     ) in linux["run"]
 
@@ -1289,7 +1284,7 @@ def test_a_compiler_pull_request_runs_the_full_main_matrix(tmp_path: Path) -> No
     assert tier == "main"
     for workflow in CORE_WORKFLOWS:
         assert _plan(tmp_path, workflow, tier) == TIERS.plan(workflow, "main"), workflow
-    assert len(TIERS.plan("ci.yml", "main")["matrix"]["tests"]["include"]) == 7
+    assert len(TIERS.plan("ci.yml", "main")["matrix"]["tests"]["include"]) == 9
 
 
 def test_a_plain_pull_request_plans_from_its_changed_paths(tmp_path: Path) -> None:
@@ -1299,7 +1294,7 @@ def test_a_plain_pull_request_plans_from_its_changed_paths(tmp_path: Path) -> No
     plan = _plan(tmp_path, "ci.yml", tier)
     assert plan["jobs"] == ["static", "tests"]
     rows = {row["shard"]: row for row in plan["matrix"]["tests"]["include"]}
-    assert list(rows) == ["unit", "corpus-python", "corpus-btrc"]
+    assert list(rows) == ["unit", "unit-2", "unit-3", "corpus-python", "corpus-btrc"]
     assert rows["corpus-btrc"]["pytest_addopts"] == '-k "python-strings/ or btrc-strings/"'
     assert _plan(tmp_path, "macos.yml", tier)["jobs"] == []
     assert _plan(tmp_path, "windows.yml", tier)["jobs"] == []
@@ -1352,7 +1347,8 @@ def test_a_lane_pull_request_runs_the_jobs_its_paths_select(
     ci = _plan(tmp_path, "ci.yml", tier)
     assert ci["jobs"] == linux
     shards = [row["shard"] for row in ci["matrix"]["tests"]["include"]]
-    assert shards == ([name for name, _ in _tier_shards("ci.yml", "main")] if "bench" in linux else ["unit"])
+    full_matrix = [name for name, _ in _tier_shards("ci.yml", "main")]
+    assert shards == (full_matrix if "bench" in linux else ["unit", "unit-2", "unit-3"])
     assert _plan(tmp_path, "macos.yml", tier)["jobs"] == macos
     expected_windows = ["win32-native-build", "win32-native"] if files == (HTTP_SOURCE,) else []
     assert _plan(tmp_path, "windows.yml", tier)["jobs"] == expected_windows
@@ -1390,6 +1386,8 @@ def test_linux_test_shards_partition_the_suite_across_parallel_jobs() -> None:
     shards = _tier_shards("ci.yml", "main")
     assert [shard for shard, _ in shards] == [
         "unit",
+        "unit-2",
+        "unit-3",
         "btrc",
         "corpus-python",
         "corpus-btrc",
@@ -1561,8 +1559,6 @@ def test_macos_test_shards_run_the_native_suite_with_clang() -> None:
             assert target == f"{linux[shard]} BTRC_CC=clang"
         elif shard.startswith("c11-"):
             assert target == f"test-c11-one C11_CC=clang C11_OPT={shard.rsplit('-', 1)[1]}", shard
-        elif shard.startswith("unit-"):
-            assert target == linux["unit"]
         else:
             assert target == linux[shard], shard
     # The unit shard is where tests/unit/debug runs, so it alone needs lldb.
@@ -1602,9 +1598,8 @@ def test_unit_shards_preserve_partial_failures_before_final_reports() -> None:
     for workflow in ("ci", "macos"):
         steps = _parsed(f"{workflow}.yml")["jobs"]["tests"]["steps"]
         upload = next(step for step in steps if step.get("name") == "Retain partial unit failures")
-        condition = "matrix.unit_partition" if workflow == "macos" else "matrix.shard == 'unit'"
-        shard = "${{ matrix.shard }}" if workflow == "macos" else "unit"
-        assert upload["if"] == f"always() && {condition}"
+        shard = "${{ matrix.shard }}"
+        assert upload["if"] == "always() && matrix.unit_partition"
         assert upload["uses"] == UPLOAD_ARTIFACT
         assert upload["with"] == {
             "name": f"failure-report-{workflow}-tests-{shard}",
@@ -3110,7 +3105,7 @@ NOT_LOCAL = {
 }
 RUNNER_PLATFORMS = {"ubuntu-latest": "linux-x86_64", "macos-15": "macos-arm64"}
 UNIT_ADDOPTS = (
-    "${{ matrix.shard == 'unit' && format('--dist=loadgroup --failure-report=build/failure-report-unit.jsonl {0}', "
+    "${{ matrix.unit_partition && format('--dist=loadgroup --failure-report=build/failure-report-unit.jsonl {0}', "
     "matrix.pytest_addopts) || matrix.pytest_addopts }}"
 )
 
@@ -3151,7 +3146,7 @@ def test_each_local_job_is_its_workflow_jobs_unconditional_steps() -> None:
         expected = {"BTRC_TEST_RUNNER": "macos"} if entry.platform == "macos-arm64" else {}
         for step in steps:
             for name, value in step.get("env", {}).items():
-                if value in (UNIT_ADDOPTS, UNIT_ADDOPTS.replace("matrix.shard == 'unit'", "matrix.unit_partition")):
+                if value == UNIT_ADDOPTS:
                     addopts = "--dist=loadgroup --failure-report=build/failure-report-unit.jsonl "
                     expected[name] = addopts if row["target"] == "test-shard-unit" else ""
                 elif match := re.fullmatch(r"\$\{\{ matrix\.([a-z_]+) \}\}", value):
@@ -3169,6 +3164,7 @@ def test_each_local_job_is_its_workflow_jobs_unconditional_steps() -> None:
     by_name = {entry.name: entry for entry in entries}
     assert dict(by_name["CI / tests (unit)"].environment) == {
         "UNIT_GUI_DELEGATED": "1",
+        "UNIT_PARTITION": "1-of-3",
         "PYTEST_ADDOPTS": "--dist=loadgroup --failure-report=build/failure-report-unit.jsonl ",
     }
     # In a fresh local clone nothing was downloaded, so the restore builds the image itself.
@@ -3314,7 +3310,7 @@ def test_the_owners_pass_for_one_cell_drops_that_cell_alone(tmp_path: Path) -> N
     assert [row["shard"] for row in plan["matrix"]["tests"]["include"]] == [
         row["shard"] for row in full["matrix"]["tests"]["include"] if row["shard"] != "unit"
     ]
-    assert "skip-report-ci-tests-unit" not in plan["reports"]["tests"] and len(plan["reports"]["tests"]) == 7
+    assert "skip-report-ci-tests-unit" not in plan["reports"]["tests"] and len(plan["reports"]["tests"]) == 9
     assert {name: plan[name] for name in ("tier", "jobs")} == {name: full[name] for name in ("tier", "jobs")}
     assert f"Passed locally, not run here: `{LOCAL_UNIT}`" in (tmp_path / "summary").read_text(encoding="utf-8")
     # The four required macOS E40 cells, minus the one with a local pass; Linux's pass drops nothing there.

@@ -334,9 +334,25 @@ variant = "sanitized"
 tiers = ["main", "extended", "release", "native-gui"]
 selected_tiers = { lane = "lane-linux-gui", pr = "lane-linux-gui" }
 
+# As on macOS, partition by module so every fixture stays on one runner.
 [[shards]]
 job = "ci.yml/tests"
 shard = "unit"
+unit_partition = "1-of-3"
+target = "test-shard-unit"
+tiers = ["pr", "lane", "main", "extended", "release"]
+
+[[shards]]
+job = "ci.yml/tests"
+shard = "unit-2"
+unit_partition = "2-of-3"
+target = "test-shard-unit"
+tiers = ["pr", "lane", "main", "extended", "release"]
+
+[[shards]]
+job = "ci.yml/tests"
+shard = "unit-3"
+unit_partition = "3-of-3"
 target = "test-shard-unit"
 tiers = ["pr", "lane", "main", "extended", "release"]
 

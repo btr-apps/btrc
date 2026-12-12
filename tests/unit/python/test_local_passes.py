@@ -223,14 +223,19 @@ def test_the_tier_model_names_a_local_jobs_platform():
 
 def test_local_jobs_are_named_as_github_shows_them_and_run_through_the_clone():
     entries = LOCAL.entries()
-    assert len(entries) == len({entry.context for entry in entries}) == 25
+    assert len(entries) == len({entry.context for entry in entries}) == 27
     by_name = {entry.name: entry for entry in entries}
     # A job without a matrix is one local job, named as the job is.
     check = by_name["CI / vm-test"]
     assert check.row is None and check.context == "local/linux-x86_64/CI / vm-test"
     unit = by_name["CI / tests (unit)"]
     assert unit.context == UNIT and unit.context.startswith(CONTEXT_PREFIX)
-    assert unit.row == {"shard": "unit", "target": "test-shard-unit", "unit_gui_delegated": "1"}
+    assert unit.row == {
+        "shard": "unit",
+        "target": "test-shard-unit",
+        "unit_gui_delegated": "1",
+        "unit_partition": "1-of-3",
+    }
     # A row only the extended and release tiers run has no local job: no push runs it.
     assert "macOS / tests (c11-clang-O0)" in by_name and "macOS / tests (c11-clang-O1)" not in by_name
     # The same job name on two platforms is two jobs, told apart by the workflow.

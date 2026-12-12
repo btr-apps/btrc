@@ -52,7 +52,15 @@ def _minimal(**overrides: object) -> dict:
         "schema": "btrc.ci-tiers/1",
         "tiers": {"pr": "a pull request", "main": "main", "hardware": "devices"},
         "jobs": [{"workflow": "ci.yml", "job": "tests", "key": "shard", "reports": ["skip-report"]}],
-        "shards": [{"job": "ci.yml/tests", "shard": "unit", "target": "test-shard-unit", "tiers": ["pr", "main"]}],
+        "shards": [
+            {
+                "job": "ci.yml/tests",
+                "shard": "unit",
+                "target": "test-shard-unit",
+                "unit_partition": "1-of-1",
+                "tiers": ["pr", "main"],
+            }
+        ],
     }
     data.update(overrides)
     return data
@@ -179,6 +187,8 @@ def test_the_main_tier_is_the_full_matrix_and_extended_and_release_contain_it() 
     ]
     assert list(_rows(ci, "tests")) == [
         "unit",
+        "unit-2",
+        "unit-3",
         "btrc",
         "corpus-python",
         "corpus-btrc",
@@ -267,11 +277,12 @@ def test_a_pull_request_runs_the_unit_shard_and_the_corpus_its_paths_select() ->
     manifest = _manifest()
     tools_only = manifest.plan("ci.yml", "pr", ["tests/harness/toolchains.py"])
     assert tools_only["jobs"] == ["static", "tests"]
-    assert list(_rows(tools_only, "tests")) == ["unit"]
+    units = ["unit", "unit-2", "unit-3"]
+    assert list(_rows(tools_only, "tests")) == units
 
     corpus = manifest.plan("ci.yml", "pr", ["tests/corpus/strings/expected/Foo.stdout", "tests/corpus/memory/Arc.btrc"])
     rows = _rows(corpus, "tests")
-    assert list(rows) == ["unit", "corpus-python", "corpus-btrc"]
+    assert list(rows) == [*units, "corpus-python", "corpus-btrc"]
     expected = '-k "python-memory/ or btrc-memory/ or python-strings/ or btrc-strings/"'
     assert rows["corpus-python"] == {
         "shard": "corpus-python",
@@ -281,12 +292,14 @@ def test_a_pull_request_runs_the_unit_shard_and_the_corpus_its_paths_select() ->
     assert rows["corpus-btrc"]["pytest_addopts"] == expected
     assert corpus["reports"]["tests"] == [
         "skip-report-ci-tests-unit",
+        "skip-report-ci-tests-unit-2",
+        "skip-report-ci-tests-unit-3",
         "skip-report-ci-tests-corpus-python",
         "skip-report-ci-tests-corpus-btrc",
     ]
 
     stdlib = _rows(manifest.plan("ci.yml", "pr", ["src/stdlib/UI/Native/Linux/LinuxSharedFrameView.btrc"]), "tests")
-    assert list(stdlib) == ["unit", "btrc", "corpus-python", "corpus-btrc"]
+    assert list(stdlib) == [*units, "btrc", "corpus-python", "corpus-btrc"]
     assert (
         stdlib["corpus-python"]["pytest_addopts"]
         == '-k "python-imports/ or btrc-imports/ or python-stdlib/ or btrc-stdlib/"'
@@ -296,7 +309,7 @@ def test_a_pull_request_runs_the_unit_shard_and_the_corpus_its_paths_select() ->
     whole = _rows(manifest.plan("ci.yml", "pr", ["tests/harness/runner.py"]), "tests")
     assert "pytest_addopts" not in whole["corpus-python"]
     # A non-corpus test directory selects nothing.
-    assert list(_rows(manifest.plan("ci.yml", "pr", ["tests/unit/python/test_x.py"]), "tests")) == ["unit"]
+    assert list(_rows(manifest.plan("ci.yml", "pr", ["tests/unit/python/test_x.py"]), "tests")) == units
     # Packaging and benchmark changes bring the jobs that exercise them.
     assert manifest.plan("ci.yml", "pr", ["src/devex/lsp/server.py"])["jobs"] == ["static", "release", "tests"]
     assert manifest.plan("ci.yml", "pr", ["tests/benchmarks/suite.py"])["jobs"] == ["static", "tests", "bench"]
@@ -473,7 +486,7 @@ def test_a_lane_runs_the_heavy_jobs_only_when_its_paths_select_them(
     assert ci["jobs"] == linux
     rows = list(_rows(ci, "tests"))
     heavy = "bench" in linux
-    assert rows == (list(_rows(manifest.plan("ci.yml", "main"), "tests")) if heavy else ["unit"])
+    assert rows == (list(_rows(manifest.plan("ci.yml", "main"), "tests")) if heavy else ["unit", "unit-2", "unit-3"])
     assert list(_rows(ci, "linux-gui")) == ([f"wayland-{index}" for index in range(6)] if "linux-gui" in linux else [])
     plan = manifest.plan("macos.yml", "lane", changed)
     assert plan["jobs"] == macos
@@ -526,8 +539,8 @@ def test_expected_reports_name_every_artifact_a_tier_leaves() -> None:
     ]
     assert "boundary-report-ci-tests-bootstrap" in expected["ci.yml/tests"]
     assert "boundary-report-macos-tests-bootstrap" in expected["macos.yml/tests"]
-    # Five shards and four C11 rows, each row's artifact holding its two cells' reports.
-    assert len([name for name in expected["ci.yml/tests"] if name.startswith("skip-report-")]) == 9
+    # Seven non-C11 rows per workflow. Extended Linux and macOS each add four C11 rows.
+    assert len([name for name in expected["ci.yml/tests"] if name.startswith("skip-report-")]) == 11
     assert len([name for name in expected["macos.yml/tests"] if name.startswith("skip-report-")]) == 11
     assert expected["ci.yml/gpu-vulkan"] == ["skip-report-ci-gpu-vulkan", "junit-ci-gpu-vulkan"]
     for workflow, lane in (("ci", "gpu-spirv"), ("macos", "gpu-metal")):
@@ -546,28 +559,29 @@ def test_the_tiers_command_prints_one_line_of_json(tmp_path: Path, capsys: pytes
     assert code == 0 and out.count("\n") == 1
     assert json.loads(out) == _manifest().plan("ci.yml", "pr", ["tests/corpus/strings/Foo.btrc"])
     assert tiers_main([]) == 0
-    assert "ci.yml main: 10 job(s), 18 matrix row(s)" in capsys.readouterr().out
+    assert "ci.yml main: 10 job(s), 20 matrix row(s)" in capsys.readouterr().out
     assert tiers_main(["--workflow", "ci.yml"]) == 2
     assert tiers_main(["--workflow", "ci.yml", "--tier", "nightly"]) == 2
 
 
 @pytest.mark.parametrize("damage", ["missing", "duplicate", "wrong-count"])
-def test_macos_unit_partitions_must_cover_the_suite(damage):
+@pytest.mark.parametrize("workflow", ["ci.yml", "macos.yml"])
+def test_unit_partitions_must_cover_the_suite(damage, workflow):
     manifest = _manifest()
-    tests = _rows(manifest.plan("macos.yml", "main"), "tests")
+    tests = _rows(manifest.plan(workflow, "main"), "tests")
     units = [row for row in tests.values() if row["target"] == "test-shard-unit"]
     assert [row["unit_partition"] for row in units] == ["1-of-3", "2-of-3", "3-of-3"]
     assert all(row["unit_gui_delegated"] == "1" for row in units)
     broken = []
     for shard in manifest.shards:
-        if shard.job == "macos.yml/tests" and shard.row.get("unit_partition") == "2-of-3":
+        if shard.job == f"{workflow}/tests" and shard.row.get("unit_partition") == "2-of-3":
             if damage == "missing":
                 continue
             part = "1-of-3" if damage == "duplicate" else "2-of-4"
             shard = replace(shard, row={**shard.row, "unit_partition": part})
         broken.append(shard)
-    with pytest.raises(TierManifestError, match="macOS unit partitions"):
-        replace(manifest, shards=tuple(broken)).plan("macos.yml", "main")
+    with pytest.raises(TierManifestError, match="unit partitions"):
+        replace(manifest, shards=tuple(broken)).plan(workflow, "main")
 
 
 @pytest.mark.parametrize(
@@ -589,7 +603,9 @@ def test_macos_unit_partitions_must_cover_the_suite(damage):
 def test_unit_gui_delegation_follows_required_platform_coverage(workflow, tier, changed, delegated):
     manifest = _manifest()
     plan = manifest.plan(workflow, tier, changed)
-    assert _rows(plan, "tests")["unit"].get("unit_gui_delegated") == delegated
+    units = [row for row in _rows(plan, "tests").values() if row["target"] == "test-shard-unit"]
+    assert [row["unit_partition"] for row in units] == ["1-of-3", "2-of-3", "3-of-3"]
+    assert all(row["unit_gui_delegated"] == delegated for row in units)
     # Planning must not modify manifest rows or leak a decision into the next plan.
     assert all("unit_gui_delegated" not in shard.row for shard in manifest.shards)
     assert _rows(manifest.plan("ci.yml", "pr", ["README.md"]), "tests")["unit"].get("unit_gui_delegated", "0") == "0"

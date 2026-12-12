@@ -468,10 +468,10 @@ class TierManifest:
             delegated = self._required_gui_coverage(workflow, plan)
             tests = plan["matrix"].get("tests", {}).get("include", [])
             units = [row for row in tests if row["target"] == "test-shard-unit"]
-            if workflow == "macos.yml" and units:
+            if units:
                 expected = {f"{index + 1}-of-{len(units)}" for index in range(len(units))}
                 if {row.get("unit_partition") for row in units} != expected:
-                    raise TierManifestError("macOS unit partitions must cover the full suite exactly once")
+                    raise TierManifestError(f"{workflow} unit partitions must cover the full suite exactly once")
             for row in units:
                 row["unit_gui_delegated"] = "1" if delegated else "0"
         return plan

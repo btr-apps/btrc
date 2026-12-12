@@ -382,15 +382,16 @@ jobs:
       # randomisation and then switches it off for itself with personality().
       # The container's default seccomp profile refuses that call, and the
       # sanitizer's tests would skip or fail on such a runner.
-      - run: podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS -e UNIT_GUI_DELEGATED --security-opt seccomp=unconfined btrc-devcontainer:latest .github/ci/virtual-display.sh make NIX= PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 ${{ matrix.target }}
+      - run: podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS -e UNIT_GUI_DELEGATED -e UNIT_PARTITION --security-opt seccomp=unconfined btrc-devcontainer:latest .github/ci/virtual-display.sh make NIX= PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 ${{ matrix.target }}
         env:
           UNIT_GUI_DELEGATED: ${{ matrix.unit_gui_delegated }}
-          PYTEST_ADDOPTS: ${{ matrix.shard == 'unit' && format('--dist=loadgroup --failure-report=build/failure-report-unit.jsonl {0}', matrix.pytest_addopts) || matrix.pytest_addopts }}
+          UNIT_PARTITION: ${{ matrix.unit_partition }}
+          PYTEST_ADDOPTS: ${{ matrix.unit_partition && format('--dist=loadgroup --failure-report=build/failure-report-unit.jsonl {0}', matrix.pytest_addopts) || matrix.pytest_addopts }}
       - name: Retain partial unit failures
-        if: always() && matrix.shard == 'unit'
+        if: always() && matrix.unit_partition
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: failure-report-ci-tests-unit
+          name: failure-report-ci-tests-${{ matrix.shard }}
           path: |
             build/failure-report-unit.jsonl
             build/failure-report-unit.progress.json
