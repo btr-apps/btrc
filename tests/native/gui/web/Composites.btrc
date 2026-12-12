@@ -4,7 +4,7 @@
  * popover and Remove a content dialog.
  *
  * tests/unit/python/test_ui_web_composites.py builds this for web-wasm32
- * through the reference compiler and the link plan and drives it in
+ * through both compilers and the link plan and drives it in
  * headless Chrome with DevTools input. The program prints a line for each
  * event its handlers get, prints "ready" once the window shows, and when
  * the toolbar's Finish button is pressed prints the rows the table's data
@@ -120,6 +120,7 @@ class Composites implements IToolbarHandler, ISplitLayoutHandler, ITableViewHand
 		note.arrange(8.0, 8.0, 200.0, 24.0);
 		self.tabs.onSelected(self, self.scope);
 		self.tabs.onCloseRequested(self, self.scope);
+		self.tabs.onMoved(self, self.scope);
 		self.tabs.onAddRequested(self, self.scope);
 		content.attach(self.tabs);
 		self.tabs.arrange(0.0, 0.0, 600.0, 120.0);
@@ -196,6 +197,8 @@ class Composites implements IToolbarHandler, ISplitLayoutHandler, ITableViewHand
 		} else if (event.kind == TAB_VIEW_CLOSE_REQUESTED) {
 			self.tabs.removeTab(event.tabId);
 			print(f"tabs closed {event.tabId}, now {self.tabs.tabIds().join(",")} with {self.tabs.selectedTab() ?? ""} selected");
+		} else if (event.kind == TAB_VIEW_MOVED) {
+			print(f"tabs moved {event.tabId} to {event.index}, now {self.tabs.tabIds().join(",")}");
 		} else if (event.kind == TAB_VIEW_ADD_REQUESTED) {
 			self.tabs.insertTab(self.tabs.tabIds().length, "drafts", "Drafts", "", true);
 			self.tabs.selectTab("drafts");

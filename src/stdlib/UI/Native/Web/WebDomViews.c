@@ -841,7 +841,10 @@ EM_JS(void, btrcJsPopoverCreate, (int popover), {
 	el.setAttribute("role", "dialog");
 	el.style.position = "fixed";
 	el.addEventListener("toggle", function(ev) {
-		if (ev.newState === "closed") Module._btrcWebDomPopoverClosedFromPage(popover);
+		/* A queued close can arrive after a new popover has reused this id. */
+		if (ev.newState === "closed" && w.nodes[popover] === el && !el.matches(":popover-open")) {
+			Module._btrcWebDomPopoverClosedFromPage(popover);
+		}
 	});
 	if (w.views.observer) w.views.observer.observe(el);
 })
@@ -984,17 +987,29 @@ EM_JS(void, btrcJsTabsCreate, (int tabs, int style, const char* addSvg), {
 		ev.preventDefault();
 	});
 	if (style === 0) {
-		list.addEventListener("dragover", function(ev) { ev.preventDefault(); });
+		var dragged = null;
+		list.addEventListener("dragstart", function(ev) {
+			dragged = ev.target.closest("[role=tab]");
+			if (!dragged) return;
+			ev.dataTransfer.effectAllowed = "move";
+			ev.dataTransfer.setData("text/x-btrc-tab", dragged.dataset.tab);
+		});
+		list.addEventListener("dragend", function() { dragged = null; });
+		list.addEventListener("dragover", function(ev) { if (dragged) ev.preventDefault(); });
 		list.addEventListener("drop", function(ev) {
+			if (!dragged || dragged.parentNode !== list) return;
 			ev.preventDefault();
-			var id = Number(ev.dataTransfer.getData("text/x-btrc-tab"));
-			var all = Array.prototype.slice.call(list.querySelectorAll("[role=tab]"));
-			var index = all.length - 1;
+			var all = list.querySelectorAll("[role=tab]");
+			var rtl = getComputedStyle(list).direction === "rtl";
+			var index = 0;
 			for (var i = 0; i < all.length; i++) {
+				if (all[i] === dragged) continue;
 				var r = all[i].getBoundingClientRect();
-				if (ev.clientX < r.left + r.width / 2) { index = i; break; }
+				if (rtl ? ev.clientX > r.left + r.width / 2 : ev.clientX < r.left + r.width / 2) break;
+				index++;
 			}
-			Module._btrcWebDomTabsMoved(tabs, id, index);
+			Module._btrcWebDomTabsMoved(tabs, Number(dragged.dataset.tab), index);
+			dragged = null;
 		});
 	}
 })
@@ -1031,10 +1046,7 @@ EM_JS(void, btrcJsTabsInsert, (int tabs, int index, int tab, int host, const cha
 		x.addEventListener("click", function(ev) { ev.stopPropagation(); Module._btrcWebDomTabsCloseAsked(tabs, tab); });
 		b.appendChild(x);
 	}
-	if (draggable) {
-		b.draggable = true;
-		b.addEventListener("dragstart", function(ev) { ev.dataTransfer.setData("text/x-btrc-tab", String(tab)); });
-	}
+	b.draggable = !!draggable;
 	b.addEventListener("click", function() { Module._btrcWebDomTabsChose(tabs, tab); });
 	var all = list.querySelectorAll("[role=tab]");
 	list.insertBefore(b, index < all.length ? all[index] : list.querySelector(".btrc-tab-add"));
@@ -1056,16 +1068,26 @@ EM_JS(void, btrcJsTabsRemove, (int tabs, int tab), {
 	if (b) b.remove();
 })
 
+EM_JS(void, btrcJsTabsMove, (int tabs, int tab, int before), {
+	var el = window.__btrcWebDom.nodes[tabs];
+	var list = el.querySelector(".btrc-tablist");
+	var b = list.querySelector("#btrc-tab-" + tabs + "-" + tab);
+	var next = list.querySelector(before < 0 ? ".btrc-tab-add" : "#btrc-tab-" + tabs + "-" + before);
+	var focus = b.contains(document.activeElement) ? document.activeElement : null;
+	list.insertBefore(b, next);
+	if (focus) focus.focus({preventScroll: true});
+})
+
 EM_JS(void, btrcJsTabsSelect, (int tabs, int tab, int host), {
 	var w = window.__btrcWebDom;
 	var el = w.nodes[tabs];
 	if (!el) return;
-	el.querySelectorAll("[role=tab]").forEach(function(b) {
+	el.querySelectorAll(":scope > .btrc-tablist > [role=tab]").forEach(function(b) {
 		var on = Number(b.dataset.tab) === tab;
 		b.setAttribute("aria-selected", on ? "true" : "false");
 		b.tabIndex = on ? 0 : -1;
 	});
-	el.querySelectorAll("[role=tabpanel]").forEach(function(p) {
+	el.querySelectorAll(":scope > .btrc-page > [role=tabpanel]").forEach(function(p) {
 		var on = p === w.nodes[host];
 		p.inert = !on;
 		p.style.visibility = on ? "" : "hidden";
@@ -1144,6 +1166,7 @@ static void btrcJsTabsInsert(int tabs, int index, int tab, int host, const char*
 	(void)tabs; (void)index; (void)tab; (void)host; (void)label; (void)svg; (void)closeSvg; (void)closable; (void)draggable;
 }
 static void btrcJsTabsRemove(int tabs, int tab) { (void)tabs; (void)tab; }
+static void btrcJsTabsMove(int tabs, int tab, int before) { (void)tabs; (void)tab; (void)before; }
 static void btrcJsTabsSelect(int tabs, int tab, int host) { (void)tabs; (void)tab; (void)host; }
 static void btrcJsTabsLabel(int tabs, int tab, const char* label) { (void)tabs; (void)tab; (void)label; }
 static void btrcJsTabsAddButton(int tabs, int shown) { (void)tabs; (void)shown; }
@@ -1959,7 +1982,8 @@ void btrcWebDomPopoverSetSize(int popover, double width, double height) {
 bool btrcWebDomPopoverShow(int popover, int anchor, int window, double x, double y, double width, double height, int edge) {
 	View* view = viewOf(popover, KIND_POPOVER);
 	if (view == NULL || (anchor <= 0 && window <= 0)) { return false; }
-	if (window > 0 && view->window != window) {
+	/* A previous window may have closed and its element id been reused. */
+	if (window > 0 && (!view->shown || view->window != window)) {
 		btrcWebDomElementAppendChild(window, popover);
 		view->window = window;
 	}
@@ -2136,7 +2160,20 @@ BTRC_WEB_KEEPALIVE void btrcWebDomTabsCloseAsked(int tabs, int tab) {
 
 BTRC_WEB_KEEPALIVE void btrcWebDomTabsMoved(int tabs, int tab, int index) {
 	View* view = viewOf(tabs, KIND_TABS);
-	if (view != NULL && view->style == 0 && tabOf(view, tab) != NULL) { push(view, BTRC_WEB_DOM_VIEW_TAB_MOVED, tab, index, 0.0, 0.0, 0, NULL); }
+	if (view == NULL || view->style != 0 || index < 0 || index >= view->tabCount) { return; }
+	Tab* found = tabOf(view, tab);
+	if (found == NULL) { return; }
+	int at = (int)(found - view->tabs);
+	if (at == index) { return; }
+	Tab moved = *found;
+	if (at < index) {
+		memmove(found, found + 1, (size_t)(index - at) * sizeof *found);
+	} else {
+		memmove(&view->tabs[index + 1], &view->tabs[index], (size_t)(at - index) * sizeof *found);
+	}
+	view->tabs[index] = moved;
+	btrcJsTabsMove(tabs, tab, index + 1 < view->tabCount ? view->tabs[index + 1].id : -1);
+	push(view, BTRC_WEB_DOM_VIEW_TAB_MOVED, tab, index, 0.0, 0.0, 0, NULL);
 }
 
 BTRC_WEB_KEEPALIVE void btrcWebDomTabsAddAsked(int tabs) {

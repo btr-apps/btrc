@@ -1,6 +1,6 @@
 """The DOM provider's composite views from BTRC, in headless Chrome: tests/native/gui/web/Composites.btrc.
 
-The program is built for web-wasm32 through the reference compiler and the
+The program is built for web-wasm32 through both compilers and the
 link plan (tests/harness/webgpu_browser.py). It makes a window with a
 toolbar, a split layout with a navigation sidebar, a tab view, a table of
 100,000 rows, a popover and a content dialog, and prints a line for each
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -205,6 +206,20 @@ def drive(tools: DevTools, url: str) -> None:
     tools.wait_for(
         "document.querySelector(\"[role=tab][data-tab='2']\").getAttribute('aria-selected') === 'true'"
     )
+    # Drag Photos before Notes. The strip, selected page and program must agree.
+    tools.evaluate(
+        """(() => {
+            const list = document.querySelector('[role=tablist]');
+            const photos = list.querySelector('[data-tab="2"]');
+            const dataTransfer = new DataTransfer();
+            photos.dispatchEvent(new DragEvent('dragstart', {bubbles: true, dataTransfer}));
+            list.dispatchEvent(new DragEvent('drop', {clientX: list.getBoundingClientRect().left, dataTransfer}));
+        })()"""
+    )
+    page.wait("tabs moved photos to 0, now photos,notes")
+    assert tools.evaluate(
+        """document.querySelector('[role=tablist] > [role=tab]').getAttribute('aria-selected') === 'true'"""
+    )
     page.click("[role=tab][data-tab='1'] .btrc-tab-close")
     page.wait("tabs closed notes")
     tools.wait_for("!document.querySelector(\"[role=tab][data-tab='1']\")")
@@ -241,10 +256,36 @@ def drive(tools: DevTools, url: str) -> None:
     page.wait("closed")
 
 
-def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path) -> None:
+def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, compiler, request) -> None:
     toolchain = WebToolchain.require()
     program = WebProgram(toolchain, tmp_path / "composites", timeout=240.0)
     generated, plan = program.compile(PROGRAM.read_text(encoding="utf-8"), "composites")
+    if compiler == "btrc":
+        reference = generated
+        generated = program.directory / "selfhost.c"
+        plan = program.directory / "selfhost.plan.json"
+        command = [
+            str(request.getfixturevalue("immutable_btrcc")),
+            "--no-cache",
+            "--target",
+            "web-wasm32",
+            "--emit-link-plan",
+            str(plan),
+            "-o",
+            str(generated),
+            str(reference.with_suffix(".btrc")),
+        ]
+        compiled = subprocess.run(
+            command,
+            cwd=REPO,
+            env={**program.environment(), "BTRC_HOME": str(REPO / "src")},
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+        assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+        assert generated.read_bytes() == reference.read_bytes(), "btrcc and btrcpy emitted different C"
     program.link(generated, plan, "composites")
 
     report = program.run(devtools=drive)
@@ -272,6 +313,7 @@ def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path) -> N
         "table toggled 1 done true",
         "table sort name true",
         "tabs selected photos",
+        "tabs moved photos to 0, now photos,notes",
         "tabs closed notes, now photos with photos selected",
         "tabs added drafts, now photos,drafts",
         "popover shown true",

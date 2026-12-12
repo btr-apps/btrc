@@ -184,6 +184,12 @@ int main(void) {
 	CHECK(expect(BTRC_WEB_DOM_VIEW_POPOVER_CLOSED, &seen) && seen.data1 == 1);
 	CHECK(btrcWebDomPopoverShow(popover, 0, window, 10, 10, 20, 20, 3));
 	btrcWebDomPopoverClose(popover);
+	/* A window can lose its children before its id is reused. */
+	btrcWebDomElementRemoveChild(window, popover);
+	int children = btrcWebDomElementChildCount(window);
+	CHECK(btrcWebDomPopoverShow(popover, 0, window, 10, 10, 20, 20, 3));
+	CHECK(btrcWebDomElementChildCount(window) == children + 1);
+	btrcWebDomPopoverClose(popover);
 	btrcWebDomPopoverDismissed(popover);
 	while ((seen = take()).type != 0) { CHECK(seen.type != BTRC_WEB_DOM_VIEW_POPOVER_CLOSED); }
 	CHECK(!btrcWebDomPopoverShow(popover, 0, 0, 0, 0, 0, 0, 0));
@@ -214,6 +220,12 @@ int main(void) {
 	CHECK(take().type == 0);
 	btrcWebDomTabsCloseAsked(tabs, 1);
 	CHECK(expect(BTRC_WEB_DOM_VIEW_TAB_CLOSE_REQUESTED, &seen) && seen.data1 == 1);
+	CHECK(btrcWebDomTabsInsert(tabs, 2, 3, "Drafts", NULL, true) > 0);
+	btrcWebDomTabsMoved(tabs, 2, 1);
+	btrcWebDomTabsMoved(tabs, 2, -1);
+	btrcWebDomTabsMoved(tabs, 2, 3);
+	btrcWebDomTabsMoved(tabs, 4, 0);
+	CHECK(take().type == 0);
 	btrcWebDomTabsMoved(tabs, 2, 0);
 	CHECK(expect(BTRC_WEB_DOM_VIEW_TAB_MOVED, &seen) && seen.data1 == 2 && seen.data2 == 0);
 	btrcWebDomTabsAddAsked(tabs);
@@ -222,12 +234,17 @@ int main(void) {
 	btrcWebDomTabsAddAsked(tabs);
 	CHECK(expect(BTRC_WEB_DOM_VIEW_TAB_ADD_REQUESTED, NULL));
 	btrcWebDomTabsRemove(tabs, 2);
+	/* Notes follows Photos in the new order. Selecting it again is silent. */
 	btrcWebDomTabsChose(tabs, 1);
 	CHECK(take().type == 0);
+	btrcWebDomTabsMoved(tabs, 1, 1);
+	CHECK(expect(BTRC_WEB_DOM_VIEW_TAB_MOVED, &seen) && seen.data1 == 1 && seen.data2 == 1);
 	btrcWebDomHostResized(first, 300.0, 200.0);
 	CHECK(expect(BTRC_WEB_DOM_VIEW_HOST_RESIZED, &seen) && seen.target == tabs && seen.data1 == 1);
 	int pages = btrcWebDomTabsCreate(1);
 	btrcWebDomTabsInsert(pages, 0, 5, "General", NULL, true);
+	btrcWebDomTabsInsert(pages, 1, 6, "Settings", NULL, true);
+	btrcWebDomTabsMoved(pages, 5, 1);
 	btrcWebDomTabsCloseAsked(pages, 5);
 	CHECK(take().type == 0);
 
