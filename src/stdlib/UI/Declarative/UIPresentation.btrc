@@ -8,6 +8,11 @@
 //! application (`[app] presentation`, or `UIPresentations.setApp`), and
 //! native when none does.
 //!
+//! Themed prefabs draw with `UIPresentations.fonts()`. The fonts load on a
+//! background task, which `useFonts` starts at startup (or the first themed
+//! prefab, when nothing did); until they arrive that set is pending and
+//! themed prefabs draw their placeholder state.
+//!
 //! @example
 //!     import Library.UI.Declarative.UIPresentation;
 //!
@@ -19,6 +24,8 @@
 //!     }
 
 import Library.Core.Data.TOML;
+import Library.UI.Native;
+import Library.UI.Native.BackgroundDispatch;
 import Library.UI.Render.UIFontSet;
 import Library.UI.Render.UISurface;
 
@@ -37,6 +44,10 @@ enum UIPresentation {
 class UIPresentations {
 	private class UIPresentation _app = UI_PRESENTATION_NATIVE;
 	private class UIFontSet? _fonts = null;
+	private class string _fontPath = "";
+	private class string _fontError = "";
+	private class bool _loading = false;
+	private class IUIFontsObserver? _observer = null;
 
 	/// A setting from its name.
 	///
@@ -95,31 +106,162 @@ class UIPresentations {
 		return UIPresentations._app;
 	}
 
-	/// The fonts themed prefabs draw with: the ones `useFonts` gave, or the
-	/// system interface font, loaded on first use. That first load reads and
-	/// unpacks the font on the UI thread when the first themed prefab mounts;
-	/// call `useFonts` at startup to load it before then.
+	/// The fonts themed prefabs draw with. This never reads a font: until
+	/// the fonts arrive it is a pending set (`UIFontSet.pending`), the one
+	/// every themed surface holds, which `useFonts` or the background load
+	/// fills in place.
 	///
 	/// @returns the font set
-	/// @throws when none was given and the system's cannot be found
-	class @ui(blocking) UIFontSet fonts() {
+	class UIFontSet fonts() {
 		var fonts = UIPresentations._fonts;
 		if (fonts != null) { return fonts; }
-		var made = UIFontSet();
+		var made = UIFontSet.pending();
 		UIPresentations._fonts = made;
 		return made;
 	}
 
-	/// A surface for themed content, drawing with `fonts()`. The first one
-	/// loads the font on the UI thread unless `useFonts` gave it already.
+	/// Whether the fonts have arrived. Until then themed prefabs draw their
+	/// placeholder state.
+	///
+	/// @returns true once `fonts()` has its fonts
+	class bool fontsReady() { return !UIPresentations.fonts().isPending; }
+
+	/// Why the fonts could not be loaded.
+	///
+	/// @returns the reason, or "" while they load or once they arrived
+	class string fontError() { return UIPresentations._fontError; }
+
+	// The UI checker follows the surface's branch that loads the system
+	// font when given none; this always gives it `fonts()`, which reads
+	// nothing.
+	/// A surface for themed content, drawing with `fonts()`. It reads no
+	/// font; the first one starts loading the fonts on a background task
+	/// when nothing has.
 	///
 	/// @param content what the surface draws
 	/// @returns the surface
-	/// @throws when no fonts were given and the system's cannot be found
-	class @ui(blocking) UISurface surface(IUISurfaceContent content) { return UISurface(content, UIPresentations.fonts()); }
+	@ui(allowBlocking)
+	class UISurface surface(IUISurfaceContent content) {
+		var fonts = UIPresentations.fonts();
+		UIPresentations.startLoading(true);
+		return UISurface(content, fonts);
+	}
 
-	/// Sets the fonts themed prefabs draw with.
+	/// Sets the fonts themed prefabs draw with. Given a set, it is used at
+	/// once. Given none, the font file `path`, or the system interface font
+	/// when `path` is "", loads on a background task: call it at startup,
+	/// after `GUI.initialize()` if the program makes the application itself,
+	/// and themed prefabs mounted before the fonts arrive draw their
+	/// placeholder state and redraw when they do. Without the call the first
+	/// themed prefab starts the same load.
 	///
-	/// @param fonts the font set
-	class void useFonts(UIFontSet fonts) { UIPresentations._fonts = fonts; }
+	/// @param fonts the font set, or null to load one
+	/// @param path the font file to load when `fonts` is null; "" for the
+	/// system's
+	class void useFonts(UIFontSet? fonts = null, string path = "") {
+		if (fonts != null) {
+			UIPresentations.arrive(fonts);
+			return;
+		}
+		UIPresentations._fontPath = path;
+		UIPresentations.startLoading(false);
+	}
+
+	/// Hears when the fonts arrive or fail; themed hosts register one
+	/// observer for all of them.
+	///
+	/// @param observer the observer, replacing any earlier one
+	class void observeFonts(IUIFontsObserver? observer) { UIPresentations._observer = observer; }
+
+	/* Starts the background load unless one runs or the fonts are here.
+	 * Before the application exists it waits for the first themed surface;
+	 * where background work cannot run (a browser has one thread), that
+	 * surface loads the fonts itself. */
+	private class void startLoading(bool mounting) {
+		if (UIPresentations._loading || UIPresentations.fontsReady() || !UIPresentations._fontError.isEmpty()) { return; }
+		var load = UIFontLoad(UIPresentations._fontPath);
+		try {
+			GUI.dispatchBackground(load, load);
+			UIPresentations._loading = true;
+		} catch (string error) {
+			if (mounting) { UIPresentations.loadNow(load); }
+		}
+	}
+
+	/* Where no background work runs, a browser's one thread, the first
+	 * themed surface reads and unpacks the fonts itself. */
+	@ui(allowBlocking)
+	private class void loadNow(UIFontLoad load) {
+		load.run();
+		load.onComplete();
+	}
+
+	/// Gives the fonts a background load made to every themed surface.
+	///
+	/// @param fonts the loaded set
+	class void arrive(UIFontSet fonts) {
+		UIPresentations._loading = false;
+		var current = UIPresentations._fonts;
+		if (current != null && current.isPending) {
+			current.adopt(fonts);
+		} else {
+			UIPresentations._fonts = fonts;
+		}
+		var observer = UIPresentations._observer;
+		if (observer != null) { observer.fontsArrived(); }
+	}
+
+	/// Records why the background load failed.
+	///
+	/// @param error the reason
+	class void fail(string error) {
+		UIPresentations._loading = false;
+		UIPresentations._fontError = error;
+		var observer = UIPresentations._observer;
+		if (observer != null) { observer.fontsArrived(); }
+	}
+}
+
+/// Hears that the fonts themed prefabs draw with have arrived, or that
+/// they could not be loaded (`UIPresentations.fontError`).
+interface IUIFontsObserver {
+	/// Called on the UI thread when the load ends either way.
+	@ui void fontsArrived();
+}
+
+/// Loads a font set on a background task and hands it to
+/// `UIPresentations` on the UI thread.
+class UIFontLoad implements IBackgroundWork, IBackgroundCompletion {
+	private string _path;
+	private UIFontSet? _loaded = null;
+	private string _error = "";
+
+	/// A load of one font file.
+	///
+	/// @param path the file, or "" for the system interface font
+	public UIFontLoad(string path) { self._path = path; }
+
+	/// Reads and unpacks the font, on a worker thread.
+	public void run() {
+		try {
+			self._loaded = UIFontSet(self._path);
+		} catch (string error) {
+			self._error = error;
+		}
+	}
+
+	/// Hands the fonts over, on the UI thread.
+	public void onComplete() {
+		var loaded = self._loaded;
+		if (loaded != null) {
+			UIPresentations.arrive(loaded);
+		} else {
+			UIPresentations.fail(self._error.isEmpty() ? "UIPresentations: the font load produced no fonts" : self._error);
+		}
+	}
+
+	/// Records the failure, on the UI thread.
+	///
+	/// @param error the reason
+	public void onError(string error) { UIPresentations.fail(error); }
 }

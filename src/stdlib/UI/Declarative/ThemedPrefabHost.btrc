@@ -7,6 +7,18 @@
 //! themed is measured and drawn in place, and any other content mounts as
 //! native views the surface places at the slot's element.
 //!
+//! Keyboard focus belongs to one element of one host at a time
+//! (`ThemedFocus`): a press gives it to the control under the pointer, keys
+//! go only to the host that holds it, and the control draws the theme's
+//! focus ring (`control.focus`) while it does. A key a native text editor
+//! owns takes focus away from the themed controls, since that editor has
+//! the keyboard now.
+//!
+//! Until the fonts arrive (`UIPresentations.useFonts` loads them on a
+//! background task) the host lays its prefab out with estimated text
+//! measures and draws the placeholder state, a plain control-coloured
+//! shape, and it lays out and draws again when they do.
+//!
 //! `UIPrefabNode` creates the host when a use resolves to themed; tests
 //! drive a host through `pointer`, `key` and `accessibleAction` in process.
 //!
@@ -74,10 +86,67 @@ class ThemedPrefabSlotView {
 	}
 }
 
+/// Which themed control has keyboard focus: one element, the prefab's own
+/// or a themed use in its slots, of one `ThemedPrefabHost`. Themed controls
+/// ask `holds` while they record, and draw the focus ring when it answers
+/// true.
+class ThemedFocus {
+	private class ThemedPrefabHost? _host = null;
+
+	/// The host whose control has keyboard focus.
+	///
+	/// @returns the host, or null when no themed control has it
+	class ThemedPrefabHost? host() { return ThemedFocus._host; }
+
+	/// Whether the element `id` of the surface laid out in `layout` has
+	/// keyboard focus.
+	///
+	/// @param layout the arena the control records from
+	/// @param id the control's element
+	/// @returns true when the control should draw its focus ring
+	class bool holds(UILayoutArena layout, UIId id) {
+		var host = ThemedFocus._host;
+		return host != null && host.surface.layout() == layout && UIIds.same(host.focusedElement(), id);
+	}
+
+	/// Gives keyboard focus to a host's focused element, or with null to no
+	/// themed control, redrawing the host that loses it.
+	///
+	/// @param host the host taking focus, or null
+	class void move(ThemedPrefabHost? host) {
+		var previous = ThemedFocus._host;
+		ThemedFocus._host = host;
+		if (previous != null && previous != host) { previous.focusLost(); }
+	}
+
+	/// Takes keyboard focus away from the themed controls, as when the
+	/// program moves it to a native control.
+	class void clear() { ThemedFocus.move(null); }
+}
+
+/// Hands the arrival of the fonts to every mounted host.
+class ThemedFontsArrival implements IUIFontsObserver {
+	private class bool _installed = false;
+
+	/// The observer.
+	public ThemedFontsArrival() {}
+
+	/// Registers the one observer, once, when the first host is made.
+	class void install() {
+		if (ThemedFontsArrival._installed) { return; }
+		ThemedFontsArrival._installed = true;
+		UIPresentations.observeFonts(ThemedFontsArrival());
+	}
+
+	/// Lays out and redraws every mounted host with the fonts.
+	public void fontsArrived() {
+		for host in ThemedPrefabHost.mounted() { host.fontsArrived(); }
+	}
+}
+
 /// Hosts one themed prefab, and the themed prefab uses in its slots, on a
 /// GPU view.
 class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlotPlacer, IAccessibleActions, ITextInputClient, IWindowKeyHandler, ICommandObserver, IUIInWindow, IUIDisposable {
-	private class ThemedPrefabHost? _keyboard = null;
 	private class Vector<ThemedPrefabHost>? _live = null;
 	/// The prefab's name.
 	public string name;
@@ -100,7 +169,8 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 	private AccessibilityTree _tree = AccessibilityTree();
 	private AccessibilityBridge? _access = null;
 	private TextInputBridge? _text = null;
-	private IThemedPrefab? _focus = null;
+	private UIId _focusId;
+	private bool _measuredPending = false;
 	private bool _observing = false;
 	private bool _closed = false;
 
@@ -118,6 +188,8 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 		self._tokens = context.themeTokens();
 		self.name = name;
 		self._id = UIIds.of(name);
+		self._focusId = UIIds.none();
+		ThemedFontsArrival.install();
 		self.surface = UIPresentations.surface(self);
 		self.surface.setInput(self);
 		bindings.placer = self;
@@ -150,6 +222,7 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 		var window = self._context.window();
 		var view = self._view;
 		if (self._closed || window == null || view == null) { return; }
+		if (self._measuredPending && UIPresentations.fontsReady()) { self.measure(window.contentWidth(), window.contentHeight()); }
 		self.surface.attach(window, view);
 		self.surface.arrange(0.0, 0.0, self.width, self.height);
 		self._access = AccessibilityBridge.attach(view, self);
@@ -181,11 +254,13 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 		return hosts;
 	}
 
-	/// Measures the prefab within an area, setting `width` and `height`.
+	/// Measures the prefab within an area, setting `width` and `height`;
+	/// before the fonts arrive, with estimated text measures.
 	///
 	/// @param maxWidth the widest the prefab may be
 	/// @param maxHeight the tallest it may be
 	public void measure(double maxWidth, double maxHeight) {
+		self._measuredPending = !UIPresentations.fontsReady();
 		var layout = UILayoutArena(256, UIPresentations.fonts());
 		layout.beginFrame((float)maxWidth, (float)maxHeight);
 		self.build(layout);
@@ -205,11 +280,19 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 	}
 
 	/// Records the prefab's commands, then those of the themed uses in its
-	/// slots, and updates what assistive technology sees.
+	/// slots, and updates what assistive technology sees. Before the fonts
+	/// arrive it records the placeholder state instead: the prefab's box in
+	/// the control colour, with no text.
 	///
 	/// @param layout the solved arena
 	/// @param commands the frame's command buffer
 	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) {
+		if (!UIPresentations.fontsReady()) {
+			var fill = self._tokens.color("control.background").toFloat4();
+			commands.rectangle(layout.boxOf(self._id), Float4(fill.x, fill.y, fill.z, fill.w * 0.6f), (float)self._tokens.number("radius.medium"), 0);
+			self.describe(layout);
+			return;
+		}
 		self.prefab.emitCommands(layout, commands, self._tokens);
 		for part in self._parts { part.prefab.emitCommands(layout, commands, self._tokens); }
 		self.describe(layout);
@@ -274,19 +357,29 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 		return view;
 	}
 
-	/* The renderer whose element holds `target`: the innermost part, or
-	 * the prefab itself. */
-	private IThemedPrefab owner(UIId target) {
+	/* The element of the renderer that holds `target`: the innermost
+	 * part's, or the prefab's own. */
+	private UIId ownerOf(UIId target) {
 		var layout = self.surface.layout();
 		int element = layout.find(target);
 		if (element >= 0) {
 			for (int index = self._parts.length - 1; index >= 0; index--) {
 				var part = self._parts.get(index);
 				int container = layout.find(part.id);
-				if (container >= 0 && layout.isWithin(element, container)) { return part.prefab; }
+				if (container >= 0 && layout.isWithin(element, container)) { return part.id; }
 			}
 		}
-		return self.prefab;
+		return self._id;
+	}
+
+	/* The renderer at one of the host's elements in the last build: parts
+	 * are made anew each build, so focus is kept by element. */
+	private IThemedPrefab? rendererOf(UIId id) {
+		if (UIIds.same(id, self._id)) { return self.prefab; }
+		for part in self._parts {
+			if (UIIds.same(part.id, id)) { return part.prefab; }
+		}
+		return null;
 	}
 
 	/// Routes a pointer event to the renderer whose element is under it;
@@ -296,9 +389,13 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 	/// @param event the event, in surface points
 	/// @returns whether the renderer handled it
 	public bool pointer(UIId target, AppPointerEvent event) {
-		var owner = self.owner(target);
-		if (event.action == APP_POINTER_PRESSED) { self.focus(owner); }
+		UIId id = self.ownerOf(target);
+		IThemedPrefab? owner = self.rendererOf(id);
+		if (owner == null) { return false; }
+		bool pressed = event.action == APP_POINTER_PRESSED;
+		if (pressed) { self.focusElement(id); }
 		bool handled = owner.pointer(target, event);
+		if (pressed) { self.followText(); }
 		if (handled) { self.surface.invalidate(); }
 		return handled;
 	}
@@ -310,13 +407,19 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 	/// @returns false
 	public bool scroll(UIId target, AppScrollEvent event) { return false; }
 
-	private void focus(IThemedPrefab owner) {
-		self._focus = owner;
-		ThemedPrefabHost._keyboard = self;
+	private void focusElement(UIId id) {
+		self._focusId = id;
+		ThemedFocus.move(self);
+		self.surface.invalidate();
+	}
+
+	/* Points the platform's input method at the focused renderer when it
+	 * edits text, and away when it does not. */
+	private void followText() {
 		var text = self._text;
 		if (text == null) { return; }
-		IThemedTextInput? input = owner.textInput();
-		if (input != null && input.focused()) {
+		IThemedTextInput? input = self.focusedText();
+		if (input != null) {
 			text.activate();
 			BoundingBox caret = input.caret(self.surface.layout());
 			text.setCaret((double)caret.x, (double)caret.y, (double)caret.width, (double)caret.height);
@@ -325,14 +428,45 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 		}
 	}
 
-	/// Routes a key to the renderer that has focus, while this host was the
-	/// last themed host pressed.
+	/* The focused renderer's text editing, while it edits text. */
+	private IThemedTextInput? focusedText() {
+		if (!self.hasFocus()) { return null; }
+		IThemedPrefab? focused = self.rendererOf(self._focusId);
+		if (focused == null) { return null; }
+		IThemedTextInput? input = focused.textInput();
+		return input != null && input.focused() ? input : null;
+	}
+
+	/// Whether one of this host's controls has keyboard focus.
+	///
+	/// @returns true while it does
+	public bool hasFocus() { return !self._closed && ThemedFocus.host() == self && !UIIds.isNone(self._focusId); }
+
+	/// The element whose control has focus when the host has it.
+	///
+	/// @returns the element, or none
+	public UIId focusedElement() { return self._focusId; }
+
+	/// The prefab's own element, whose box is the whole surface.
+	///
+	/// @returns its id, from the prefab's name
+	public UIId element() { return self._id; }
+
+	/// Routes a key to the control that has keyboard focus, when it is one of
+	/// this host's. A key a native text editor owns (`textEditing`) while
+	/// the focused control edits no text means that editor has the keyboard:
+	/// the themed controls lose focus and the key is left to it.
 	///
 	/// @param event the event
-	/// @returns whether the renderer handled it
+	/// @returns whether the control handled it
 	public bool key(AppKeyboardEvent event) {
-		var focused = self._focus;
-		if (self._closed || focused == null || ThemedPrefabHost._keyboard != self) { return false; }
+		if (!self.hasFocus()) { return false; }
+		IThemedPrefab? focused = self.rendererOf(self._focusId);
+		if (focused == null) { return false; }
+		if (event.textEditing && self.focusedText() == null) {
+			ThemedFocus.clear();
+			return false;
+		}
 		bool handled = focused.key(event);
 		if (handled) { self.surface.invalidate(); }
 		return handled;
@@ -341,7 +475,29 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 	/// Gives a renderer keyboard focus, as a press on it would.
 	///
 	/// @param target an element of the renderer
-	public void focusAt(UIId target) { self.focus(self.owner(target)); }
+	public void focusAt(UIId target) {
+		self.focusElement(self.ownerOf(target));
+		self.followText();
+	}
+
+	/// Called when another host or a native control took keyboard focus:
+	/// stops the input method here and redraws without the focus ring.
+	public void focusLost() {
+		if (self._closed) { return; }
+		var text = self._text;
+		if (text != null && text.isActive) { text.deactivate(); }
+		self.surface.invalidate();
+	}
+
+	/// Called when the fonts arrive: measures the prefab again with real
+	/// text measures and redraws it.
+	public void fontsArrived() {
+		var window = self._context.window();
+		if (self._closed || window == null) { return; }
+		self.surface.layout().textCache().clear();
+		self.measure(window.contentWidth(), window.contentHeight());
+		self.surface.arrange(0.0, 0.0, self.width, self.height);
+	}
 
 	/// Performs an assistive action on whichever renderer owns the element.
 	///
@@ -358,7 +514,7 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 	}
 
 	private IThemedTextInput? textClient() {
-		var focused = self._focus;
+		IThemedPrefab? focused = self.rendererOf(self._focusId);
 		if (focused == null) { return null; }
 		return focused.textInput();
 	}
@@ -416,7 +572,7 @@ class ThemedPrefabHost implements IUISurfaceContent, IUISurfaceInput, IPrefabSlo
 	public void dispose() {
 		if (self._closed) { return; }
 		self._closed = true;
-		if (ThemedPrefabHost._keyboard == self) { ThemedPrefabHost._keyboard = null; }
+		if (ThemedFocus.host() == self) { ThemedFocus.move(null); }
 		var live = ThemedPrefabHost.live();
 		for (int index = 0; index < live.length; index++) {
 			if (live.get(index) == self) {

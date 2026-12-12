@@ -167,6 +167,7 @@ class ThemedSlider implements IThemedPrefab {
 		commands.rectangle(thumb, ThemedPaint.color(tokens, self._dragging ? "control.pressed" : "surface.elevated"), knob / 2.0f, 2);
 		commands.border(thumb, ThemedPaint.color(tokens, "control.border"), 1.0f, knob / 2.0f, 2);
 		ThemedPaint.text(commands, layout, UIIds.child(self._id, "title"), tokens, "text.primary");
+		ThemedPaint.focusRing(commands, layout, self._id, thumb, tokens);
 	}
 
 	/// A slider with its value and range.

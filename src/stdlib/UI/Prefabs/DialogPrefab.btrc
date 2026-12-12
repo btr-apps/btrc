@@ -153,6 +153,7 @@ class ThemedDialog implements IThemedPrefab {
 				if (name == "confirm") { ink = "text.on_primary"; }
 			}
 			ThemedPaint.text(commands, layout, UIIds.child(button, "title"), tokens, ink);
+			if (name == "confirm") { ThemedPaint.focusRing(commands, layout, self._id, area, tokens); }
 		}
 	}
 
