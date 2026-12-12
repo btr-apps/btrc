@@ -670,7 +670,7 @@ int main(void) {
     surface->device = &device;
     surface->surface = (VkSurfaceKHR)(uintptr_t)4u;
 
-    BtrcGpuSurfaceConfiguration cfg = {320u, 240u, BTRC_GPU_FORMAT_BGRA8_UNORM, BTRC_GPU_PRESENT_VSYNC, false, false, BTRC_GPU_COLOR_SPACE_DEFAULT};
+    BtrcGpuSurfaceConfiguration cfg = {320u, 240u, BTRC_GPU_FORMAT_BGRA8_UNORM, BTRC_GPU_PRESENT_VSYNC, false, false, false, BTRC_GPU_COLOR_SPACE_DEFAULT};
     BtrcGpuError err;
     memset(&err, 0, sizeof err);
     assert(bvk_surface_configure(surface, &cfg, &err));
@@ -830,10 +830,11 @@ int main(void) {
     bvk_surface_destroy(surface);
     assert(g_live_swapchains == 0);
     assert(g_live_semaphores == 0);
-    for (uint32_t i = 0; i < device.freeCommandPoolCount; i++) {
-        device.vk.DestroyCommandPool(device.device, device.freeCommandPools[i], NULL);
+    for (uint32_t i = 0; i < device.freeCommandSetCount; i++) {
+        device.vk.DestroyCommandPool(device.device, device.freeCommandSets[i].pool, NULL);
     }
-    free(device.freeCommandPools);
+    free(device.freeCommandSets);
+    bvk_records_free(&device);
     assert(g_live_command_pools == 0);
 
     btrcGpuTelemetryClear();

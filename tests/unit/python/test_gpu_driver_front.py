@@ -63,6 +63,7 @@ def test_front_programs_are_discovered() -> None:
         "front_dispatch",
         "front_render",
         "front_selection",
+        "front_uploads",
         "front_validation",
         "front_waits",
     ]

@@ -2559,15 +2559,14 @@ void* btrc_gpu_upload_reserve_texture(BtrcGpuDevice* handle, const BtrcGpuTextur
 
 bool btrc_gpu_upload_texture(BtrcGpuDevice* handle, const BtrcGpuTextureRegion* destination, const void* rows, uint64_t sourceBytesPerRow, uint64_t sourceBytesPerImage, BtrcGpuError* error) {
     if (rows == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a texture upload needs its rows"); }
+    uint64_t rowBytes = destination != NULL && destination->texture != NULL ? btrc_gpu_format_texel_size(front_texture(destination->texture)->descriptor.format) * destination->width : 0u;
+    if (destination != NULL && (sourceBytesPerRow < rowBytes || (destination->depth > 1u && sourceBytesPerImage < sourceBytesPerRow * destination->height))) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "texture upload rows of %llu bytes do not hold %u texels", (unsigned long long)sourceBytesPerRow, (unsigned)destination->width);
+    }
     BtrcGpuUploadSpan span;
     BtrcGpuTexelLayout layout;
     unsigned char* bytes = (unsigned char*)btrc_gpu_upload_reserve_texture(handle, destination, &span, &layout, error);
     if (bytes == NULL) { return false; }
-    uint64_t rowBytes = btrc_gpu_format_texel_size(front_texture(destination->texture)->descriptor.format) * destination->width;
-    if (sourceBytesPerRow < rowBytes || (destination->depth > 1u && sourceBytesPerImage < sourceBytesPerRow * destination->height)) {
-        /* The reserved bytes are simply never copied. */
-        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "texture upload rows of %llu bytes do not hold %u texels", (unsigned long long)sourceBytesPerRow, (unsigned)destination->width);
-    }
     const unsigned char* source = (const unsigned char*)rows;
     uint64_t image = (uint64_t)layout.bytesPerRow * layout.rowsPerImage;
     for (uint32_t slice = 0u; slice < destination->depth; slice++) {
