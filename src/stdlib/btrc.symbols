@@ -1,4 +1,4 @@
-btrc-symbols 1 9cf92e17-6104894-422
+btrc-symbols 1 c70db8a7-6128654-423
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -1422,6 +1422,7 @@ IUIAppDriverHost	UI/Native/UIAppDriver.btrc
 IUIAppDriverMethods	UI/Native/UIAppDriver.btrc
 IUICustomDraw	UI/Render/UIGPURenderer.btrc
 IUIDisposable	UI/Declarative/UIBindings.btrc
+IUIFontsObserver	UI/Declarative/UIPresentation.btrc
 IUIInWindow	UI/Declarative/UIBindings.btrc
 IUINode	UI/Declarative/UINode.btrc
 IUIPrefab	UI/Declarative/UIPrefab.btrc
@@ -2064,6 +2065,7 @@ RGBA	Media/Image/Pixels.btrc
 RSA	Crypto/Primitives/RSA.btrc
 Random	Core/Math/Random.btrc
 RawMosaic	Media/Image/RawMosaic.btrc
+ReactiveFrame	Core/Reactive/StateCell.btrc
 ReactiveScope	Core/Reactive/StateCell.btrc
 RealtimeAudioFormat	Media/Audio/RealtimeAudio.btrc
 RealtimeAudioInputSamples	Media/Audio/RealtimeAudio.btrc
@@ -2131,6 +2133,7 @@ ResponsiveViewportProfile	Testing/ResponsiveMatrix.btrc
 RopeSettings	ML/Kernels.btrc
 RotateGesture	UI/Native/TouchGestures.btrc
 RotateGestureRecognizer	UI/Native/TouchGestures.btrc
+RuntimeCounters	Core/Memory/RuntimeCounters.btrc
 SAFETENSORS_DATA_ALIGNMENT	ML/SafetensorsHeader.btrc
 SAFETENSORS_MAXIMUM_HEADER_BYTES	ML/SafetensorsHeader.btrc
 SCRIPT_ARRAY	Scripting/ScriptValue.btrc
@@ -2656,6 +2659,8 @@ ThemeSurfaces	UI/Theme/ThemeDefinition.btrc
 ThemeTokens	UI/Theme/ThemeTokens.btrc
 ThemedButton	UI/Prefabs/ButtonPrefab.btrc
 ThemedDialog	UI/Prefabs/DialogPrefab.btrc
+ThemedFocus	UI/Declarative/ThemedPrefabHost.btrc
+ThemedFontsArrival	UI/Declarative/ThemedPrefabHost.btrc
 ThemedInspector	UI/Prefabs/InspectorPrefab.btrc
 ThemedKeys	UI/Prefabs/PrefabSupport.btrc
 ThemedList	UI/Prefabs/ListPrefab.btrc
@@ -2723,6 +2728,7 @@ UIEventBatch	UI/Canvas/Render.btrc
 UIEventKind	UI/Canvas/Element.btrc
 UIFlowBar	UI/Declarative/AdaptivePresets.btrc
 UIFlowBarItem	UI/Declarative/AdaptivePresets.btrc
+UIFontLoad	UI/Declarative/UIPresentation.btrc
 UIFontSet	UI/Render/UIFontSet.btrc
 UIForEach	UI/Declarative/UINode.btrc
 UIForEachReconciler	UI/Declarative/UINode.btrc
