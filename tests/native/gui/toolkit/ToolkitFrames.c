@@ -1,7 +1,8 @@
 /* Frame pacing and the cost of a real toolkit module's display link, in a
  * private headless session. Run as `ToolkitFrames <toolkit>
  * paced|uncapped|<rate> [seconds]` with BTRC_UI_TOOLKIT_PATH naming where
- * the module is.
+ * the module is. The conformance suite also runs `ToolkitFrames <toolkit>
+ * visibility full.ppm partial.ppm restored.ppm` on its private display.
  *
  * The window's GPU surface (Shim/ShimSurface.h) is given frames here as a
  * GPU driver's swapchain would give them, in shared-memory buffers made
@@ -29,10 +30,12 @@
 #include <dirent.h>
 #include <math.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -284,10 +287,121 @@ static void* produce(void* data) {
 	return NULL;
 }
 
+/* Only the visibility test links a query against the selected toolkit.
+ * The pacing benchmark still builds without it. */
+extern int toolkitFrameTarget(BtrcShimWindow* window, int x, int y) __attribute__((weak));
+
+/* The compositor sees the actual GPU child under the toolkit window. A
+ * driver capture alone could just see the offscreen renderer's picture. */
+typedef struct Scene {
+	BtrcShimWindow* window;
+	BtrcShimControl* background;
+	BtrcShimControl* button;
+	BtrcShimControl* marker;
+	BtrcShimControl* inset;
+} Scene;
+
+static void placeScene(Scene* scene, int clipWidth) {
+	BtrcShimWindow* window = scene->window;
+	btrcShimWindowBeginPlacement(window);
+	btrcShimWindowPlace(window, scene->background, 0, 0, 800, 600, 0, 0, 800, 600);
+	btrcShimWindowPlace(window, scene->button, 280, 260, 240, 52, 0, 0, 800, 600);
+	if (clipWidth > 0) { btrcShimWindowPlaceHole(window, 0, 0, 800, 600, 0, 0, clipWidth, 600); }
+	/* The two controls above the hole change order when the hole goes. */
+	if (clipWidth == 0) { btrcShimWindowPlace(window, scene->inset, 170, 185, 60, 56, 0, 0, 800, 600); }
+	btrcShimWindowPlace(window, scene->marker, 150, 165, 100, 96, 0, 0, 800, 600);
+	if (clipWidth > 0) { btrcShimWindowPlace(window, scene->inset, 170, 185, 60, 56, 0, 0, 800, 600); }
+	btrcShimWindowEndPlacement(window);
+}
+
+static void pump(int milliseconds) {
+	unsigned long long until = btrcShimTicksNS() + (unsigned long long)milliseconds * 1000000ull;
+	BtrcShimEvent event;
+	while (btrcShimTicksNS() < until) { btrcShimWaitEvent(&event, 10); }
+}
+
+static bool present(void) {
+	int before = presentedCount;
+	if (!commit()) { return false; }
+	unsigned long long until = btrcShimTicksNS() + 3000000000ull;
+	while (presentedCount == before && btrcShimTicksNS() < until) {
+		pump(10);
+		if (wl_display_roundtrip_queue(display, queue) < 0) { return false; }
+	}
+	if (presentedCount != before + 1) {
+		fprintf(stderr, "FAIL: no presentation feedback for frame %d\n", before + 1);
+		return false;
+	}
+	return true;
+}
+
+static bool capture(Scene* scene, char* path) {
+	/* Only the middle of this test's centred 800 by 600 window on its
+	 * own 1280 by 1024 headless output. */
+	BtrcShimWindow* window = scene->window;
+	if (btrcShimAutomationWindows() != 1 || btrcShimWindowIsHidden(window) || btrcShimWindowIsMinimized(window) ||
+		btrcShimWindowWidth(window) < 720 || btrcShimWindowHeight(window) < 500) { return false; }
+	pid_t pid;
+	char* arguments[] = {"timeout", "5", "grim", "-g", "320,336 640x352", "-t", "ppm", path, NULL};
+	if (posix_spawnp(&pid, "timeout", NULL, NULL, arguments, environ) != 0) { return false; }
+	int status = 0;
+	return waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool buttonTarget(Scene* scene, int x, bool exposed) {
+	int target = toolkitFrameTarget(scene->window, x, 286);
+	if (target == (exposed ? 1 : 0)) { return true; }
+	fprintf(stderr, "FAIL: hit test x=%d exposed=%d target=%d\n", x, exposed, target);
+	return false;
+}
+
+static bool visibility(Scene* scene, char** paths) {
+	measuring = 1;
+	btrcShimFillSet(scene->background, 166, 53, 170, 255, 0);
+	btrcShimFillSet(scene->marker, 242, 206, 37, 255, 0);
+	btrcShimFillSet(scene->inset, 42, 155, 170, 255, 0);
+	placeScene(scene, 800);
+	if (!present()) { return false; }
+	pump(500);
+	/* WAYLAND_DEBUG shows every parent and child commit between markers. */
+	fprintf(stderr, "BTRC_IDLE_BEGIN\n");
+	pump(400);
+	fprintf(stderr, "BTRC_LAYOUT_BEGIN\n");
+	for (int turn = 0; turn < 16; turn++) {
+		placeScene(scene, 800);
+		pump(25);
+	}
+	fprintf(stderr, "BTRC_LAYOUT_END\n");
+	if (!capture(scene, paths[0]) || !buttonTarget(scene, 340, false)) { return false; }
+	if (!btrcShimWindowHide(scene->window)) { return false; }
+	pump(100);
+	if (!btrcShimWindowShow(scene->window)) { return false; }
+	pump(300);
+	placeScene(scene, 400);
+	if (!present()) { return false; }
+	pump(200);
+	if (!capture(scene, paths[1]) || !buttonTarget(scene, 340, false) || !buttonTarget(scene, 460, true)) { return false; }
+	placeScene(scene, 0);
+	pump(200);
+	return capture(scene, paths[2]) && buttonTarget(scene, 340, true);
+}
+
 int main(int argc, char** argv) {
 	if (argc < 3) {
-		fprintf(stderr, "usage: ToolkitFrames <toolkit> paced|uncapped|<rate> [seconds]\n");
+		fprintf(stderr, "usage: ToolkitFrames <toolkit> paced|uncapped|<rate> [seconds] | visibility full.ppm partial.ppm restored.ppm\n");
 		return 2;
+	}
+	bool checkVisibility = strcmp(argv[2], "visibility") == 0;
+	if (checkVisibility) {
+		const char* session = getenv("BTRC_UI_PRIVATE_SESSION");
+		const char* socket = getenv("WAYLAND_DISPLAY");
+		const char* runtime = getenv("XDG_RUNTIME_DIR");
+		if (argc != 6 || toolkitFrameTarget == NULL || session == NULL || strcmp(session, "1") != 0 ||
+			socket == NULL || strcmp(socket, "wayland-0") != 0 || getenv("WAYLAND_SOCKET") != NULL || getenv("DISPLAY") != NULL ||
+			runtime == NULL || strstr(runtime, "/btrc-headless.") == NULL) {
+			fprintf(stderr, "visibility requires three output paths and the private headless Wayland session\n");
+			return 2;
+		}
 	}
 	uncapped = strcmp(argv[2], "paced") != 0;
 	double rate = atof(argv[2]);
@@ -324,6 +438,16 @@ int main(int argc, char** argv) {
 	if (!makeBuffers(width, height)) {
 		fprintf(stderr, "FAIL: buffers are made\n");
 		return 1;
+	}
+	if (checkVisibility) {
+		Scene scene = {window, btrcShimFillCreate(1), btrcShimButtonCreate(2, "Activate"), btrcShimFillCreate(3), btrcShimFillCreate(4)};
+		bool passed = scene.background && scene.button && scene.marker && scene.inset && visibility(&scene, argv + 3);
+		btrcShimControlDestroy(scene.inset);
+		btrcShimControlDestroy(scene.marker);
+		btrcShimControlDestroy(scene.button);
+		btrcShimControlDestroy(scene.background);
+		btrcShimWindowDestroy(window);
+		return passed ? 0 : 1;
 	}
 	pthread_t producer;
 	pthread_create(&producer, NULL, produce, NULL);

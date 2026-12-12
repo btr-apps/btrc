@@ -15,9 +15,8 @@ G_DECLARE_FINAL_TYPE(BtrcGtkCanvas, btrc_gtk_canvas, BTRC_GTK, CANVAS, GtkWidget
 #define BTRC_GTK_TYPE_SLOT (btrc_gtk_slot_get_type())
 G_DECLARE_FINAL_TYPE(BtrcGtkSlot, btrc_gtk_slot, BTRC_GTK, SLOT, GtkWidget)
 
-/* A canvas's children are its slots, besides a base (btrcGtkCanvasSetBase)
- * and the popovers GTK keeps with their parent: a context menu's, and a
- * popover view shown at a rectangle of the window. */
+/* A canvas has slots, the pointer targets for its holes, a possible base
+ * (btrcGtkCanvasSetBase) and the popovers GTK keeps with their parent. */
 
 /* A slot: one control, clipped. The slot is allocated the visible part of
  * the control's frame; the control keeps its whole frame behind it. */
@@ -101,6 +100,7 @@ void btrcGtkSlotSetChild(GtkWidget* widget, GtkWidget* control) {
 typedef struct BtrcGtkHole {
 	GdkRectangle area;
 	int below;
+	GtkWidget* target;
 } BtrcGtkHole;
 
 struct _BtrcGtkCanvas {
@@ -109,6 +109,8 @@ struct _BtrcGtkCanvas {
 	GtkWidget* placedLast;
 	int placedCount;
 	GArray* holes;
+	guint placedHoles;
+	bool layoutChanged;
 	/* A picture of BTRC's drawn content: its software frames, and its GPU
 	 * frames where they cannot be shown on a surface below the window (X11). */
 	GdkTexture* picture;
@@ -143,12 +145,25 @@ static void btrcGtkCanvasAllocateSlots(GtkWidget* widget) {
 		gtk_widget_measure(canvas->base, GTK_ORIENTATION_HORIZONTAL, -1, NULL, NULL, NULL, NULL);
 		gtk_widget_size_allocate(canvas->base, &whole, -1);
 	}
+	for (guint index = 0; index < canvas->holes->len; index++) {
+		BtrcGtkHole* hole = &g_array_index(canvas->holes, BtrcGtkHole, index);
+		gtk_widget_measure(hole->target, GTK_ORIENTATION_HORIZONTAL, -1, NULL, NULL, NULL, NULL);
+		gtk_widget_size_allocate(hole->target, &hole->area, -1);
+	}
+	int slotIndex = 0;
 	for (GtkWidget* child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child)) {
 		if (GTK_IS_POPOVER(child)) { gtk_popover_present(GTK_POPOVER(child)); }
 		if (!BTRC_GTK_IS_SLOT(child)) { continue; }
 		BtrcGtkSlot* slot = BTRC_GTK_SLOT(child);
 		GdkRectangle visible;
 		bool shown = slot->placed && gdk_rectangle_intersect(&slot->frame, &slot->clip, &visible);
+		/* A fully covered control should not take keyboard focus either. */
+		for (guint index = 0; shown && index < canvas->holes->len; index++) {
+			const BtrcGtkHole* hole = &g_array_index(canvas->holes, BtrcGtkHole, index);
+			GdkRectangle overlap;
+			if (hole->below > slotIndex && gdk_rectangle_intersect(&hole->area, &visible, &overlap) && gdk_rectangle_equal(&overlap, &visible)) { shown = false; }
+		}
+		slotIndex++;
 		gtk_widget_set_child_visible(child, shown);
 		if (!shown) { continue; }
 		gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, NULL, NULL, NULL, NULL);
@@ -292,7 +307,8 @@ void btrcGtkCanvasBegin(GtkWidget* canvas) {
 	BtrcGtkCanvas* self = BTRC_GTK_CANVAS(canvas);
 	self->placedLast = self->base;
 	self->placedCount = 0;
-	g_array_set_size(self->holes, 0);
+	self->placedHoles = 0;
+	self->layoutChanged = false;
 	for (GtkWidget* child = gtk_widget_get_first_child(canvas); child != NULL; child = gtk_widget_get_next_sibling(child)) {
 		if (BTRC_GTK_IS_SLOT(child)) { BTRC_GTK_SLOT(child)->placed = false; }
 	}
@@ -316,8 +332,10 @@ void btrcGtkCanvasPlace(GtkWidget* canvas, GtkWidget* slotWidget, double x, doub
 	if (parent != canvas) {
 		if (parent != NULL) { gtk_widget_unparent(slotWidget); }
 		gtk_widget_insert_after(slotWidget, canvas, self->placedLast);
+		self->layoutChanged = true;
 	} else if (gtk_widget_get_prev_sibling(slotWidget) != self->placedLast) {
 		gtk_widget_insert_after(slotWidget, canvas, self->placedLast);
+		self->layoutChanged = true;
 	}
 	self->placedLast = slotWidget;
 	self->placedCount++;
@@ -327,6 +345,7 @@ void btrcGtkCanvasPlace(GtkWidget* canvas, GtkWidget* slotWidget, double x, doub
 	if (!gdk_rectangle_equal(&frame, &slot->frame) || !gdk_rectangle_equal(&clip, &slot->clip)) {
 		slot->frame = frame;
 		slot->clip = clip;
+		self->layoutChanged = true;
 		gtk_widget_queue_allocate(slotWidget);
 	}
 }
@@ -339,19 +358,48 @@ void btrcGtkCanvasPlaceHole(GtkWidget* canvas, double x, double y, double width,
 	BtrcGtkHole hole;
 	if (!gdk_rectangle_intersect(&frame, &clip, &hole.area)) { return; }
 	hole.below = self->placedCount;
-	g_array_append_val(self->holes, hole);
+	/* A new frame on the GPU surface need not redraw the GTK window.
+	 * Keep each hole until its area or its place in the stack changes. */
+	guint index = self->placedHoles++;
+	/* A snapshot mask clips pixels only. An empty box at the same depth
+	 * lets the canvas receive clicks here instead of a covered control.
+	 * Later controls still sit above it. */
+	hole.target = index < self->holes->len ? g_array_index(self->holes, BtrcGtkHole, index).target : gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	if (gtk_widget_get_parent(hole.target) != canvas || gtk_widget_get_prev_sibling(hole.target) != self->placedLast) {
+		gtk_widget_insert_after(hole.target, canvas, self->placedLast);
+		self->layoutChanged = true;
+	}
+	self->placedLast = hole.target;
+	if (index < self->holes->len) {
+		BtrcGtkHole* previous = &g_array_index(self->holes, BtrcGtkHole, index);
+		if (previous->below == hole.below && gdk_rectangle_equal(&previous->area, &hole.area)) { return; }
+		*previous = hole;
+	} else { g_array_append_val(self->holes, hole); }
+	self->layoutChanged = true;
 	gtk_widget_queue_draw(canvas);
 }
 
 /* What the placement did not name leaves the canvas. */
 void btrcGtkCanvasEnd(GtkWidget* canvas) {
+	BtrcGtkCanvas* self = BTRC_GTK_CANVAS(canvas);
+	if (self->placedHoles < self->holes->len) {
+		for (guint index = self->placedHoles; index < self->holes->len; index++) {
+			gtk_widget_unparent(g_array_index(self->holes, BtrcGtkHole, index).target);
+		}
+		g_array_set_size(self->holes, self->placedHoles);
+		self->layoutChanged = true;
+		gtk_widget_queue_draw(canvas);
+	}
 	GtkWidget* child = gtk_widget_get_first_child(canvas);
 	while (child != NULL) {
 		GtkWidget* next = gtk_widget_get_next_sibling(child);
-		if (BTRC_GTK_IS_SLOT(child) && !BTRC_GTK_SLOT(child)->placed) { gtk_widget_unparent(child); }
+		if (BTRC_GTK_IS_SLOT(child) && !BTRC_GTK_SLOT(child)->placed) {
+			gtk_widget_unparent(child);
+			self->layoutChanged = true;
+		}
 		child = next;
 	}
-	gtk_widget_queue_allocate(canvas);
+	if (self->layoutChanged) { gtk_widget_queue_allocate(canvas); }
 }
 
 bool btrcGtkSlotPlaced(GtkWidget* slot) { return BTRC_GTK_IS_SLOT(slot) && BTRC_GTK_SLOT(slot)->placed; }

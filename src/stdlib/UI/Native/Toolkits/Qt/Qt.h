@@ -134,6 +134,7 @@ struct BtrcQtPlacement {
 	QList<QWidget*> placing;
 	QList<QPair<int, QRect>> holes;
 	QList<QPointer<QWidget>> placed;
+	bool restack = false;
 };
 
 /* Controls.cpp: a placement into `container`, whose controls report

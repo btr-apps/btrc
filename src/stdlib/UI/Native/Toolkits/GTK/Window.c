@@ -229,6 +229,7 @@ static void onUnmap(GtkWidget* content, gpointer data) {
 	BtrcShimWindow* window = data;
 	(void)content;
 	window->mapped = false;
+	btrcGtkPlaceSurface(window);
 	btrcGtkPushWindow(window, BTRC_SHIM_EVENT_WINDOW_HIDDEN);
 }
 
