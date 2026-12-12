@@ -40,6 +40,8 @@ void btrcShimTelemetryRecordInputEvent(uint64_t count);
 void btrcShimTelemetryUpdateDisplayRefresh(double hz);
 BtrcShimTelemetryBuffer* btrcShimTelemetrySnapshotJson(void);
 bool btrcShimTelemetryWriteSnapshot(const char* path);
+/* Writes `text`, a snapshot with sections added, to `path`. */
+bool btrcShimTelemetryWriteText(const char* path, const char* text);
 const char* btrcShimTelemetryBufferText(const BtrcShimTelemetryBuffer* buffer);
 void btrcShimTelemetryBufferRelease(BtrcShimTelemetryBuffer* buffer);
 

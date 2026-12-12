@@ -1303,6 +1303,16 @@ BtrcTelemetryBuffer* btrcTelemetrySnapshotJson(void) {
 	return btrcJsonIntoBuffer(&j);
 }
 
+static bool btrcTelemetryWriteBytes(const char* path, const char* data, size_t length) {
+	FILE* fp = fopen(path, "wb");
+	if (fp == NULL) {
+		return false;
+	}
+	size_t written = fwrite(data, 1u, length, fp);
+	int rc = fclose(fp);
+	return (written == length) && (rc == 0);
+}
+
 bool btrcTelemetryWriteSnapshot(const char* path) {
 	if (path == NULL || path[0] == '\0') {
 		return false;
@@ -1312,16 +1322,16 @@ bool btrcTelemetryWriteSnapshot(const char* path) {
 		btrcTelemetryBufferRelease(snap);
 		return false;
 	}
-	FILE* fp = fopen(path, "wb");
-	if (fp == NULL) {
-		btrcTelemetryBufferRelease(snap);
-		return false;
-	}
-	size_t written = fwrite(snap->data, 1u, snap->length, fp);
-	int rc = fclose(fp);
-	bool ok = (written == snap->length) && (rc == 0);
+	bool ok = btrcTelemetryWriteBytes(path, snap->data, snap->length);
 	btrcTelemetryBufferRelease(snap);
 	return ok;
+}
+
+bool btrcTelemetryWriteText(const char* path, const char* text) {
+	if (path == NULL || path[0] == '\0' || text == NULL) {
+		return false;
+	}
+	return btrcTelemetryWriteBytes(path, text, strlen(text));
 }
 
 double btrcTelemetryMaxHitchMs(void) {
