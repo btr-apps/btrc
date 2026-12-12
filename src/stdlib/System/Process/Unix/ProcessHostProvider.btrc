@@ -1146,31 +1146,23 @@ class ProcessHostProvider {
 
 	class int waitPipe(NativePipeState state, long long deadline = 0LL) {
 		int status = 0;
-		if (state.process <= 0) { return 0; }
-		if (deadline <= 0LL) {
-			while (true) {
-				pid_t waited = waitpid((pid_t)state.process, &status, 0);
-				if (waited == (pid_t)state.process) {
-					state.process = -1;
-					return ProcessHostProvider.exitCode(status);
-				}
-				if (waited < (pid_t)0 && errno != EINTR) {
-					throw "Cannot wait for child";
-				}
-			}
-		}
-		while (state.process > 0 && MonotonicClock.before(deadline)) {
-			pid_t waited = waitpid((pid_t)state.process, &status, WNOHANG);
+		int flags = deadline <= 0LL ? 0 : (int)WNOHANG;
+		while (state.process > 0) {
+			pid_t waited = waitpid((pid_t)state.process, &status, flags);
 			if (waited == (pid_t)state.process) {
 				state.process = -1;
 				return ProcessHostProvider.exitCode(status);
 			}
-			if (waited < (pid_t)0 && errno != EINTR) {
+			if (waited < (pid_t)0) {
+				if (errno == EINTR) { continue; }
 				throw "Cannot wait for child";
 			}
-			Timer.sleepMillis(10);
+			/* An expired deadline still allows one nonblocking wait. */
+			long long remaining = MonotonicClock.remaining(deadline);
+			if (remaining == 0LL) { throw "Child did not exit before deadline"; }
+			Timer.sleepMillis(remaining < 10LL ? (int)remaining : 10);
 		}
-		throw "Child did not exit before deadline";
+		return 0;
 	}
 
 	/* Reaps the pipe child if it exits before the deadline; false when it is still running. */
