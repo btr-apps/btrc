@@ -183,6 +183,8 @@ def test_a_constant_integer_numerator_is_hidden_from_metal(emitted):
     hidden = re.findall(r"= simd_broadcast_first\(__v\d+\) ([/%]) __v\d+;", coverage)
     assert hidden == ["/", "%"]
     assert re.search(r"const int __v\d+ = __v\d+ % __v\d+;", coverage)
+    pixel = emitted["render.splitTargets"]
+    assert re.search(r"= simd_broadcast_first\(__v\d+\) / __v\d+;", pixel)
 
 
 def test_literals_are_spelled_for_metal(emitted):

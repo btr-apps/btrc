@@ -684,13 +684,11 @@ class GpuMslEmitter {
 	/* Whether a 32-bit integer division's constant numerator must be hidden
 	 * from Metal's compiler. Metal on Apple silicon miscompiles a constant
 	 * divided by a guarded run-time divisor next to other divisions by it:
-	 * 0xffffffffu / 5u gave 858993471 (tests/corpus/gpu/GpuSignedDivision.btrc).
-	 * simd_broadcast_first returns the same constant in every thread, but the
-	 * compiler cannot fold through it. Compute-family functions only, where
-	 * SIMD-group functions are always available. */
+	 * 0xffffffffu / 5u gave 858993471 (tests/corpus/gpu/GpuSignedDivision.btrc),
+	 * in compute, vertex and fragment functions alike. simd_broadcast_first
+	 * returns the same constant in every thread, but the compiler cannot fold
+	 * through it, and it needs no uniform word, which render entries lack. */
 	private bool hidesNumerator(IRGpuInstruction instruction, IRGpuType type) {
-		int stage = self.entry.stage;
-		if (stage != IRGPU_STAGE_COMPUTE && stage != IRGPU_STAGE_POINTWISE && stage != IRGPU_STAGE_ELEMENT) { return false; }
 		if (type.kind != IRGPU_TYPE_SCALAR && type.kind != IRGPU_TYPE_VECTOR) { return false; }
 		if (type.scalar != IRGPU_SCALAR_INT && type.scalar != IRGPU_SCALAR_UINT) { return false; }
 		int numerator = instruction.operands.get(0);

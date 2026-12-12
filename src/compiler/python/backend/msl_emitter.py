@@ -966,13 +966,11 @@ class MslEmitter:
 
         Metal on Apple silicon miscompiles a constant divided by a guarded
         run-time divisor next to other divisions by it: ``0xffffffffu / 5u``
-        gave 858993471 (tests/corpus/gpu/GpuSignedDivision.btrc).
-        ``simd_broadcast_first`` returns the same constant in every thread, but
-        the compiler cannot fold through it. Compute-family functions only,
-        where SIMD-group functions are always available.
+        gave 858993471 (tests/corpus/gpu/GpuSignedDivision.btrc), in compute,
+        vertex and fragment functions alike. ``simd_broadcast_first`` returns
+        the same constant in every thread, but the compiler cannot fold
+        through it, and it needs no uniform word, which render entries lack.
         """
-        if self._entry.stage not in (IRGpuStage.COMPUTE, IRGpuStage.POINTWISE, IRGpuStage.ELEMENT):
-            return False
         if type is None or (type.kind is not IRGpuTypeKind.SCALAR and type.kind is not IRGpuTypeKind.VECTOR):
             return False
         if type.scalar is not IRGpuScalar.INT and type.scalar is not IRGpuScalar.UINT:
