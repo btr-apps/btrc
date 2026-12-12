@@ -53,13 +53,15 @@ def build(compiler: str, directory: Path) -> Path:
     # A fresh checkout has no bin/btrcpy until `make build`; the module is the same compiler.
     wrapper = REPO / "bin" / compiler
     command = [str(wrapper)] if compiler == "btrcc" or wrapper.exists() else [sys.executable, "-m", "src.compiler.python.main"]
-    subprocess.run(
+    transpiled = subprocess.run(
         [*command, str(PROGRAM), "-o", str(generated), "--emit-link-plan", str(plan)],
-        check=True,
         cwd=REPO,
         capture_output=True,
         text=True,
+        check=False,
     )
+    if transpiled.returncode != 0:
+        raise SystemExit(f"{compiler} failed on {PROGRAM}:\n{transpiled.stdout}{transpiled.stderr}")
     cc = "/usr/bin/clang" if sys.platform == "darwin" else os.environ.get("CC", "cc")
     NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable, cc=cc)
     return executable
