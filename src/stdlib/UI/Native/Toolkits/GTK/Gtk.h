@@ -64,6 +64,11 @@ struct BtrcShimWindow {
 	bool fullScreenAsked;
 	bool keyboardGrab;
 	bool keyboardGrabAsked;
+	/* Pointer lock, and on Wayland the keyboard grab too (WaylandModes.h). */
+	struct BtrcWaylandModes* modes;
+	/* The cursor the program set, shown again when the pointer is let go. */
+	GdkCursor* heldCursor;
+	bool pointerHidden;
 	/* A picture cursor, kept while it is shown. */
 	GdkTexture* cursorPicture;
 	double cursorScale;

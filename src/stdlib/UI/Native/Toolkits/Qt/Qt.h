@@ -21,6 +21,7 @@
 #include <QtCore/QList>
 #include <QtCore/QPointer>
 #include <QtCore/QRect>
+#include <QtGui/QCursor>
 #include <QtGui/QImage>
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QWidget>
@@ -69,6 +70,11 @@ struct BtrcShimWindow {
 	wl_surface* child = nullptr;
 	wl_subsurface* subsurface = nullptr;
 	wl_proxy* viewport = nullptr;
+	/* Pointer lock and keyboard grab on Wayland (../WaylandModes.h), and
+	 * the program's cursor while the held pointer is hidden. */
+	struct BtrcWaylandModes* modes = nullptr;
+	QCursor heldCursor;
+	bool pointerHidden = false;
 };
 
 /* Window.cpp: the event queue and the windows. A push may come from any
@@ -147,6 +153,9 @@ protected:
 bool btrcQtEnsureSurface(BtrcShimWindow* window);
 void btrcQtPlaceSurface(BtrcShimWindow* window);
 void btrcQtDestroySurface(BtrcShimWindow* window);
+/* Pointer lock and keyboard grab, when Qt runs on Wayland. */
+void btrcQtModesCreate(BtrcShimWindow* window);
+void btrcQtModesRequest(BtrcShimWindow* window, int mode, bool on);
 
 /* Menus.cpp. */
 void btrcQtAttachMenuBar(BtrcShimWindow* window);

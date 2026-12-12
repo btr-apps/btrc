@@ -606,11 +606,21 @@ void btrcShimButtonSetTransparent(BtrcShimControl* button, bool transparent) {
 }
 
 /* The primary button is the default one, which Qt's styles draw with the
- * accent; a subtle one is flat. Qt has no destructive button. */
+ * accent; a subtle one is flat. Qt's styles have no destructive button, so
+ * a destructive one keeps the style's drawing and takes the negative text
+ * colour KDE's colour schemes give such actions (Breeze's NegativeText),
+ * through the palette rather than a style sheet. */
 void btrcShimButtonSetRole(BtrcShimControl* button, int role) {
 	auto* widget = static_cast<QPushButton*>(button->widget);
 	widget->setDefault(role == 1);
-	if (role == 3) { widget->setFlat(true); }
+	widget->setFlat(role == 3);
+	/* A palette with no colour set takes the window's again. */
+	QPalette palette;
+	if (role == 2) {
+		const QColor negative(0xda, 0x44, 0x53);
+		for (QPalette::ColorGroup group : {QPalette::Active, QPalette::Inactive}) { palette.setColor(group, QPalette::ButtonText, negative); }
+	}
+	widget->setPalette(palette);
 }
 
 /* Text. */

@@ -7,6 +7,9 @@
  * input, so the pointer reaches Qt. A window Qt hides loses its surface,
  * and the subsurface follows the new one when it shows again.
  *
+ * Pointer lock and the keyboard grab ask the compositor on the same
+ * connection (../WaylandModes.h).
+ *
  * wp_viewporter and zxdg_exporter_v2 are not in wayland-client: their
  * interfaces are written out here from viewporter.xml and
  * xdg-foreign-unstable-v2.xml, requests and events in opcode order. */
@@ -14,6 +17,11 @@
 #include <QtGui/QGuiApplication>
 #include <QtGui/QWindow>
 #include <wayland-client.h>
+/* The modes' own code, compiled here so that it stays inside the module;
+ * the system's headers come first, so their functions keep their visibility. */
+#pragma GCC visibility push(hidden)
+#include "../WaylandModes.c"
+#pragma GCC visibility pop
 
 namespace {
 
@@ -128,7 +136,52 @@ void unlink(BtrcShimWindow* window) {
 	parents.remove(window);
 }
 
+void modeChanged(void* owner, int mode, bool on, int reason) {
+	BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED;
+	event.window = static_cast<BtrcShimWindow*>(owner)->id;
+	event.data1 = mode;
+	event.data2 = reason;
+	event.down = on ? 1 : 0;
+	btrcQtPush(event);
+}
+
+void heldPointerMoved(void* owner, double dx, double dy) {
+	BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_POINTER_MOTION_RELATIVE;
+	event.window = static_cast<BtrcShimWindow*>(owner)->id;
+	event.x = (float)dx;
+	event.y = (float)dy;
+	event.modifiers = btrcShimModState();
+	event.timestampNs = btrcShimTicksNS();
+	btrcQtPush(event);
+}
+
+bool windowActive(void* owner) { return static_cast<BtrcShimWindow*>(owner)->focused; }
+
+/* The held pointer is hidden; the program's cursor waits for its release. */
+void hidePointer(void* owner, bool hidden) {
+	auto* window = static_cast<BtrcShimWindow*>(owner);
+	if (hidden == window->pointerHidden) { return; }
+	if (hidden) { window->heldCursor = window->content->cursor(); }
+	window->pointerHidden = hidden;
+	window->content->setCursor(hidden ? QCursor(Qt::BlankCursor) : window->heldCursor);
+}
+
 } // namespace
+
+void btrcQtModesCreate(BtrcShimWindow* window) {
+	BtrcWaylandModeHost host = {window, modeChanged, heldPointerMoved, windowActive, hidePointer};
+	window->modes = btrcWaylandModesNew(displayOfQt(), host);
+}
+
+/* Qt's own seat: the one its pointer and keyboard come from. */
+void btrcQtModesRequest(BtrcShimWindow* window, int mode, bool on) {
+	auto* wayland = qApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+	wl_pointer* pointer = wayland == nullptr ? nullptr : wayland->pointer();
+	wl_seat* seat = wayland == nullptr ? nullptr : wayland->seat();
+	btrcWaylandModesRequest(window->modes, mode, on, window->mapped ? surfaceOf(window) : nullptr, pointer, seat);
+}
 
 /* Keep the GPU surface under the content. Its place applies with the
  * window's next commit, which the update brings. */

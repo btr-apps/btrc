@@ -57,15 +57,20 @@ class ConformancePrograms:
 
     def program(self, request, frontend, sanitized):
         """The suite's program for this compiler and mode, built by one worker only."""
-        directory = self.shared / f"{frontend}-{'sanitized' if sanitized else 'plain'}"
+        mode = "sanitized" if sanitized else "plain"
+        directory = self.shared / f"{frontend}-{mode}"
         directory.mkdir(parents=True, exist_ok=True)
         result = directory / "result"
+        # Objects outlive the run, so the toolkit modules and the runtime are
+        # compiled again only when what they read changes.
+        objects = request.config.cache.mkdir(f"native-ui-conformance-objects-{mode}")
         with open(directory / "lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not result.exists():
-                result.write_text(
-                    str(build_provider_program(SUITE / "Main.btrc", directory, frontend, sanitized, request))
+                program = build_provider_program(
+                    SUITE / "Main.btrc", directory, frontend, sanitized, request, object_cache=objects
                 )
+                result.write_text(str(program))
         return Path(result.read_text())
 
     def run(self, request, frontend, sanitized, argument, **extra_environment):

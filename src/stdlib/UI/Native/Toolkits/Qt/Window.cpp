@@ -4,6 +4,7 @@
  * each turn, so its own dispatch runs between Qt's event handlers and never
  * inside one. */
 #include "Qt.h"
+#include "../WaylandModes.h"
 #include "../../Shim/ShimInjectUtil.h"
 #include <QtCore/QAbstractEventDispatcher>
 #include <QtCore/QCoreApplication>
@@ -356,6 +357,8 @@ void BtrcQtCanvas::moveEvent(QMoveEvent* event) {
 
 void BtrcQtCanvas::mouseMoveEvent(QMouseEvent* event) {
 	modifiers = btrcQtModifiers(event->modifiers());
+	/* A held pointer moves only as relative motion. */
+	if (btrcWaylandModesActive(owner->modes, BTRC_SHIM_WINDOW_MODE_POINTER_LOCK)) { return; }
 	pushPointer(owner, BTRC_SHIM_EVENT_MOUSE_MOTION, event->position(), 0, 0, 0);
 }
 
@@ -490,6 +493,7 @@ void BtrcQtWindow::changeEvent(QEvent* event) {
 		if (active != owner->focused) {
 			owner->focused = active;
 			btrcQtPushWindow(owner, active ? BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED : BTRC_SHIM_EVENT_WINDOW_FOCUS_LOST);
+			if (!active) { btrcWaylandModesFocusLost(owner->modes); }
 		}
 	} else if (event->type() == QEvent::WindowStateChange) {
 		bool minimized = (windowState() & Qt::WindowMinimized) != 0;
@@ -523,6 +527,7 @@ void BtrcQtWindow::hideEvent(QHideEvent* event) {
 	if (owner->focused) {
 		owner->focused = false;
 		btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_FOCUS_LOST);
+		btrcWaylandModesFocusLost(owner->modes);
 	}
 	btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_HIDDEN);
 }
@@ -590,6 +595,7 @@ BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height) {
 	btrcShimWindowSetSize(window, width, height);
 	window->width = width;
 	window->height = height;
+	btrcQtModesCreate(window);
 	return window;
 }
 
@@ -601,6 +607,7 @@ void btrcShimWindowDestroy(BtrcShimWindow* window) {
 	btrcShimWindowBeginPlacement(window);
 	btrcShimWindowEndPlacement(window);
 	btrcQtDestroySurface(window);
+	btrcWaylandModesFree(window->modes);
 	delete window->window;
 	delete window;
 }
@@ -708,7 +715,13 @@ static Qt::CursorShape cursorShape(int cursor) {
 	}
 }
 
-void btrcShimWindowSetCursor(BtrcShimWindow* window, int cursor) { window->content->setCursor(cursorShape(cursor)); }
+/* The program's cursor, unless the pointer is held: then it waits. */
+static void showCursor(BtrcShimWindow* window, const QCursor& cursor) {
+	if (window->pointerHidden) { window->heldCursor = cursor; }
+	else { window->content->setCursor(cursor); }
+}
+
+void btrcShimWindowSetCursor(BtrcShimWindow* window, int cursor) { showCursor(window, QCursor(cursorShape(cursor))); }
 
 /* A picture cursor is drawn at its size in points: its pixmap carries the
  * image's pixels per point, and its hot spot is in points. */
@@ -721,15 +734,15 @@ bool btrcShimWindowSetPixelCursor(BtrcShimWindow* window, const unsigned char* r
 	double points = scale > 0.0 ? scale : 1.0;
 	QPixmap pixmap = QPixmap::fromImage(btrcQtImage(rgba, width, height));
 	pixmap.setDevicePixelRatio(points);
-	window->content->setCursor(QCursor(pixmap, (int)(hotX / points), (int)(hotY / points)));
+	showCursor(window, QCursor(pixmap, (int)(hotX / points), (int)(hotY / points)));
 	return true;
 }
 
 /* Qt Widgets offers neither a pointer lock nor the Wayland keyboard
- * shortcuts inhibitor to its applications. */
+ * shortcuts inhibitor to its applications: on Wayland the window asks the
+ * compositor itself, on Qt's connection (Wayland.cpp). */
 bool btrcShimWindowSupportsMode(BtrcShimWindow* window, int mode) {
-	(void)window;
-	return mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN;
+	return mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN || btrcWaylandModesSupports(window->modes, mode);
 }
 
 void btrcShimWindowRequestMode(BtrcShimWindow* window, int mode, bool on) {
@@ -738,12 +751,17 @@ void btrcShimWindowRequestMode(BtrcShimWindow* window, int mode, bool on) {
 		window->fullScreenAsked = true;
 		if (on) { window->window->setWindowState(window->window->windowState() | Qt::WindowFullScreen); }
 		else { window->window->setWindowState(window->window->windowState() & ~Qt::WindowFullScreen); }
+	} else if (btrcWaylandModesSupports(window->modes, mode)) {
+		btrcQtModesRequest(window, mode, on);
 	} else if (on) {
 		pushMode(window, mode, false, BTRC_SHIM_WINDOW_MODE_REFUSED);
 	}
 }
 
-bool btrcShimWindowModeActive(BtrcShimWindow* window, int mode) { return mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN && window->fullScreen; }
+bool btrcShimWindowModeActive(BtrcShimWindow* window, int mode) {
+	if (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) { return window->fullScreen; }
+	return btrcWaylandModesActive(window->modes, mode);
+}
 
 /* Qt lays out and paints a window at its next update, whatever is batched. */
 void btrcShimWindowBeginBatchUpdates(BtrcShimWindow* window) { (void)window; }

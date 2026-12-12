@@ -8,6 +8,12 @@
 //! the directory whose size is nearest first. Only SVG files are read,
 //! symbolic ones (`<name>-symbolic.svg`) before plain ones, since an icon is
 //! drawn in one colour; a full-colour icon draws as its silhouette.
+//!
+//! The theme's index files and icons are small local files, read on the
+//! UI thread when an icon is first drawn at a size: `VectorIcon` keeps the
+//! mask and this provider keeps the theme chain and each path it found, so
+//! later frames read nothing. `@ui(blocking)` marks the three entry points
+//! that may read them.
 
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
@@ -60,7 +66,7 @@ class PlatformSymbols {
 	/// The symbol set icons come from.
 	///
 	/// @returns a short name for reports, naming the theme
-	class string source() {
+	class @ui(blocking) string source() {
 		PlatformSymbols.chain();
 		return f"freedesktop icon theme {PlatformSymbols._themeName}";
 	}
@@ -72,7 +78,7 @@ class PlatformSymbols {
 	/// @returns a white mask whose alpha is the coverage, or null when the
 	/// theme has no SVG icon under any of the symbol's names, or the file
 	/// is not SVG this reader understands
-	class Image? render(IconSymbol symbol, int pixels) {
+	class @ui(blocking) Image? render(IconSymbol symbol, int pixels) {
 		string path = PlatformSymbols.find(symbol, pixels);
 		if (path.isEmpty()) { return null; }
 		try {
@@ -88,7 +94,7 @@ class PlatformSymbols {
 	/// @param symbol the logical icon
 	/// @param pixels the size wanted
 	/// @returns the path, or an empty string when the theme has none
-	class string find(IconSymbol symbol, int pixels) {
+	class @ui(blocking) string find(IconSymbol symbol, int pixels) {
 		string key = f"{symbol.name}@{pixels}";
 		var paths = PlatformSymbols._paths;
 		if (paths == null) {

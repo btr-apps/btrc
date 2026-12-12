@@ -6,10 +6,10 @@
 //!     import Library.System.Process.ChildProcess;
 //!     import Library.System.Process.Command;
 //!
-//!     Command echo = Command("/bin/echo").arg("two words").flag("-x", "it's");
-//!     if (echo.render() != "/bin/echo 'two words' -x 'it'\\''s'") { return 1; }
+//!     Command echo = Command("/bin/sh").flag("-c", "echo \"$0\" \"$1\"").arg("two words").arg("it's");
+//!     if (echo.render() != "/bin/sh -c 'echo \"$0\" \"$1\"' 'two words' 'it'\\''s'") { return 1; }
 //!     ExecResult result = ChildProcess.run(echo.command, echo.arguments);
-//!     if (result.stdout() != "two words -x it's\n") { return 1; }
+//!     if (result.stdout() != "two words it's\n") { return 1; }
 
 import Library.Core.Bytes;
 import Library.Core.Collections.Vector;

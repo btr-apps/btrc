@@ -69,9 +69,14 @@ def build_provider_program(
     request,
     faults: Path | None = None,
     data_root: Path | None = None,
+    object_cache: Path | None = None,
 ) -> Path:
     """Compile through the chosen frontend and link; `faults` names an SDK fixture
-    (Faults.h forced into the generated unit, Faults.c linked in) that replaces the real library."""
+    (Faults.h forced into the generated unit, Faults.c linked in) that replaces the real library.
+    `object_cache` keeps objects between builds; the sanitizer flags this adds
+    are not in its keys, so each mode needs its own directory, and a faults
+    build cannot use one."""
+    assert faults is None or object_cache is None, "a faults build changes commands the cache cannot see"
     generated = tmp_path / "Program.c"
     plan = tmp_path / "Program.json"
     transpile_provider_program(source, generated, plan, frontend, request, data_root)
@@ -111,7 +116,9 @@ def build_provider_program(
             command.extend(sanitizers)
         return subprocess.run(command, **kwargs)
 
-    NativePlanBuilder(runner=run).build(plan_path=plan, generated_c=generated, output=executable, cc="cc", cxx="c++")
+    NativePlanBuilder(runner=run).build(
+        plan_path=plan, generated_c=generated, output=executable, cc="cc", cxx="c++", object_cache=object_cache
+    )
     return executable
 
 

@@ -151,7 +151,7 @@ def test_a_program_selects_each_toolkit_once(request, tmp_path):
         assert result.returncode != 0 and "each toolkit module once" in result.stderr, (frontend, result.stderr)
 
 
-def build(source: Path, target: str, request, tmp_path: Path):
+def build(source: Path, target: str, request, tmp_path: Path, **options):
     result, plan = compile_plan(source, "reference", target, request)
     assert result.returncode == 0, result.stderr
     output = tmp_path / ("program.exe" if target.startswith("windows") else "program")
@@ -161,7 +161,7 @@ def build(source: Path, target: str, request, tmp_path: Path):
         output=output,
         frontend=tuple(frontend_command("reference", request)),
         optimization=0,
-        jobs=1,
+        **{"jobs": 1, **options},
     )
     return output, report
 
@@ -173,6 +173,23 @@ def test_the_plan_builder_links_a_loadable_module_beside_the_executable(request,
     assert report.toolkits == ["libbtrc-toolkit-fake.so"] and module.is_file()
     assert ctypes.CDLL(str(module)).fakeToolkitVersion() == 7
     assert subprocess.run([str(output)], timeout=C_COMPILE_TIMEOUT).returncode == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux: a toolkit module is built for a Linux target")
+def test_the_object_cache_keeps_a_module_objects_until_a_source_changes(request, tmp_path):
+    source = package(tmp_path / "package", FAKE)
+    options = {"object_cache": tmp_path / "objects", "jobs": 2}
+    _, first = build(source, "linux-x86_64", request, tmp_path, **options)
+    assert [unit.cache_status == "hit" for unit in first.toolkit_units] == [False, False]
+    output, again = build(source, "linux-x86_64", request, tmp_path, **options)
+    assert [unit.cache_status == "hit" for unit in again.toolkit_units] == [True, True]
+    assert ctypes.CDLL(str(output.parent / "libbtrc-toolkit-fake.so")).fakeToolkitVersion() == 7
+    fake = source.parent / "Toolkits/Fake.c"
+    fake.write_text(fake.read_text().replace("return 7;", "return 8;"))
+    (tmp_path / "changed").mkdir()
+    output, changed = build(source, "linux-x86_64", request, tmp_path / "changed", **options)
+    assert [unit.cache_status == "hit" for unit in changed.toolkit_units] == [True, False]
+    assert ctypes.CDLL(str(output.parent / "libbtrc-toolkit-fake.so")).fakeToolkitVersion() == 8
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux: a toolkit module is built for a Linux target")

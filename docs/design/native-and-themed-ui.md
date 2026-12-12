@@ -384,8 +384,12 @@ first file it finds: a file that fails to load or to pass the table checks
 is reported, not skipped. The package manifest declares a module with a
 `[[native.toolkits]]` entry (name, OS, sources, `pkg-config` packages or
 libraries, language `c` or `c++`), and the link plan builds it next to the
-executable. Modules that use C++ (Qt, WinUI) keep C++ inside the module and
-export only the C entry.
+executable. A module's objects go through the program's object cache
+(`--object-cache`, which `btrc build` passes), keyed like the program's own
+units on the preprocessed source, the command and the compiler, so a build
+compiles a module again only when something it reads changes and otherwise
+only links it. Modules that use C++ (Qt, WinUI) keep C++ inside the module
+and export only the C entry.
 
 Linux's own BTRC services that speak to Wayland directly (AT-SPI for drawn
 content, the Unicode text input, the alert and `LinuxSharedFrameView`) run
@@ -613,13 +617,15 @@ Both modules live in `src/stdlib/UI/Native/Toolkits/` and are declared
 by `[[native.toolkits]]` entries in `src/stdlib/UI/Native/btrc.toml`, so
 the link plan builds `libbtrc-toolkit-gtk.so` and `libbtrc-toolkit-qt.so`
 beside every Linux program whose host has the packages (`gtk4`,
-`libadwaita-1` and `wayland-client` for GTK; `Qt6Widgets` and
-`wayland-client` for Qt, plus `qtwayland` at run time). The development
+`libadwaita-1` and `wayland-client` for GTK; `Qt6Widgets`,
+`Qt6OpenGLWidgets`, `egl` and `wayland-client` for Qt, plus `qtwayland` at
+run time). The development
 shell `nix develop .#embedded-web` has all of them. Each module exports
 only `btrcShimToolkitEntry`; the shared drawing list (`Canvas2DList.c`)
 and the dma-buf receiver (`Linux/DmaBufReceiver.c`) are compiled into each
 module with hidden visibility, and both files build as C11 and as C++20
-for that reason.
+for that reason. So does `Toolkits/WaylandModes.c`, which both modules use
+for pointer lock and the keyboard grab.
 
 `gtk` is C11 against GTK 4 and libadwaita. A window is an `AdwWindow`
 with an `AdwHeaderBar` over an `AdwToastOverlay` holding the content, a
@@ -634,8 +640,9 @@ for one.
 
 | Shim area | `gtk` | `qt` |
 | --- | --- | --- |
-| Windows | `AdwWindow`, header bar, sheets as modal transient windows, full screen | `QMainWindow`, sheets as window-modal dialogs, full screen (other modes refused) |
-| Buttons, labels, fields | `GtkButton`, `GtkLabel`, `GtkEntry` with its input method context | `QPushButton`, `QLabel`, `QLineEdit` with its input method support |
+| Windows | `AdwWindow`, header bar, sheets as modal transient windows, full screen | `QMainWindow`, sheets as window-modal dialogs, full screen |
+| Pointer lock, keyboard grab | on Wayland, `zwp_pointer_constraints_v1` with relative motion and `zwp_keyboard_shortcuts_inhibit_manager_v1` on GTK's connection; on X11, GDK's keyboard grab | the same protocols on Qt's connection; neither on X11 |
+| Buttons, labels, fields | `GtkButton` (roles as `suggested-action`, `destructive-action` and `flat`), `GtkLabel`, `GtkEntry` with its input method context | `QPushButton` (primary is the default button, subtle is flat, destructive takes Breeze's negative text colour through the palette), `QLabel`, `QLineEdit` with its input method support |
 | Slider, select, levels | `GtkScale`, a `GtkMenuButton` with a list popover (BTRC chooses what it shows), `GtkLevelBar`, `AdwSpinner` | `QSlider`, `QComboBox`, `QProgressBar` (a busy bar is the spinner) |
 | Scroll bars | `GtkScrollbar`; drawn views get the toolkit's kinetic scroll deltas | `QScrollBar`; drawn views get Qt's pixel deltas |
 | Menus | `GMenu` models in a primary `GtkMenuButton` and `GtkPopoverMenu`, shortcuts through a `GtkShortcutController` | `QMenuBar` and `QMenu`, shortcuts as `QKeySequence` |
@@ -643,7 +650,7 @@ for one.
 | File and folder choosers | BTRC's portal pickers, parented through the `portal` family; `GtkFileDialog` for the shim's own dialog calls | BTRC's portal pickers, parented through the `portal` family; `QFileDialog` for the shim's own dialog calls |
 | GPU views | a Wayland subsurface below the toplevel (`Surface.c`) | a Wayland subsurface below the toplevel (`Wayland.cpp`), Qt on its Wayland platform only |
 | `canvas` | cairo | `QPainter` |
-| `sharedFrame` | dma-bufs shown as `GdkDmabufTexture`s in a `GtkGraphicsOffload`, zero copy | linear 32-bit dma-bufs mapped and copied into a `QImage` |
+| `sharedFrame` | dma-bufs shown as `GdkDmabufTexture`s in a `GtkGraphicsOffload`, zero copy | where Qt draws with OpenGL on EGL and EGL imports dma-bufs, a `QOpenGLWidget` samples each frame as an `EGLImage` texture, zero copy; otherwise, and for a frame EGL declines, linear 32-bit frames are mapped and copied into a `QImage` |
 | `external` (web view) | adopts WebKitGTK's own `WebKitWebView` | WebKitGTK renders offscreen and paints; Qt forwards input |
 | `portal` | `gdk_wayland_toplevel_export_handle`, or the X11 window id | `zxdg_exporter_v2` on Qt's connection, or the X11 window id |
 | Accessibility | GTK's AT-SPI bridge | Qt's AT-SPI bridge |
@@ -657,6 +664,10 @@ publish their own widgets through their AT-SPI bridges, and drawn views
 wait for the module to answer through the program's element store (8.7). Qt has no
 web engine of its own that is not a large new dependency (QtWebEngine
 brings Chromium), so the Qt module shows WebKitGTK through `external`.
+Qt has no destructive button style of its own: the module gives such a
+button Breeze's negative text colour through the button's palette, which
+every widget style honours, where a style sheet would replace the native
+style's drawing.
 
 Under `BTRC_UI_TOOLKIT=gtk` and `BTRC_UI_TOOLKIT=qt` in the headless Wayland
 session, each module passes 181 of the driver's 185 tests (every case through
@@ -671,6 +682,30 @@ select opens its list on a click rather than on the press, as GTK's does,
 since Qt closes a list opened by a press when a held button comes up
 outside it. And a control keeps the keyboard, as far as BTRC hears, while
 its own popup has it.
+
+The suite builds its programs with an object cache per sanitizer mode, so
+a module's sources compile once per mode rather than once per program.
+One case (`toolkit.report` under `gtk`, plain) took 169 seconds before,
+199 seconds while filling the cache and 118 seconds after; a module's
+sources now also compile in parallel, up to the build's job count.
+
+The session script (`.github/ci/headless-session.sh`) keeps its
+compositor socket and buses in a private directory under
+`$XDG_RUNTIME_DIR` when that is the user's own, mode 700, so a sweep of
+`/tmp` cannot take the socket from a running suite; the command still
+gets the caller's `TMPDIR`.
+
+Pointer lock and the keyboard grab are not in the suite, whose headless
+seat has neither a keyboard nor protocol support in every compositor. They
+were checked by hand in private headless sessions: under labwc (pointer
+constraints and relative pointer, no shortcuts inhibitor) both modules
+lock, report `MODE_CHANGED` on with `REQUESTED`, deliver the relative
+motion and none of the absolute, and unlock; under sway both grab the
+keyboard. The zero-copy shared frame was checked under a labwc on the
+NVIDIA GPU's GLES renderer, with a producer that renders into a tiled
+buffer (NVIDIA's block-linear modifier) a copy cannot read: the
+`QOpenGLWidget` imported and showed every frame, and with
+`BTRC_QT_SHARED_FRAME=copy` the copy path declined them as expected.
 
 ### 8.7 Composite view families
 
