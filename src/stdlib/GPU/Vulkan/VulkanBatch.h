@@ -193,7 +193,10 @@ static void bvk_batch_free(BtrcGpuBatch* batch) {
 }
 
 /* The GPU time between a retired batch's two timestamps, kept in its slot
- * for the fence; the slot goes back to the free list. */
+ * for the fence; the slot goes back to the free list. Batches retire in
+ * submission order, and a batch's time starts at the previous batch's end
+ * when the two overlapped on the GPU, so the times add up to how long the
+ * GPU was busy. */
 static void bvk_batch_read_timestamps(BtrcGpuBatch* batch) {
     BtrcGpuDevice* device = batch->device;
     uint32_t slot = batch->querySlot;
@@ -203,7 +206,14 @@ static void bvk_batch_read_timestamps(BtrcGpuBatch* batch) {
         uint64_t stamps[2] = {0, 0};
         VkResult result = device->vk.GetQueryPoolResults(device->device, device->timestamps, 2u * slot, 2u, sizeof stamps, stamps, sizeof stamps[0], VK_QUERY_RESULT_64_BIT);
         if (result == VK_SUCCESS) {
-            uint64_t ticks = ((stamps[1] & device->timestampMask) - (stamps[0] & device->timestampMask)) & device->timestampMask;
+            uint64_t mask = device->timestampMask;
+            uint64_t begin = stamps[0] & mask;
+            uint64_t end = stamps[1] & mask;
+            uint64_t last = device->lastStampEnd;
+            /* Only when the counter has not wrapped between the stamps. */
+            if (end >= begin && last > begin && last <= end) { begin = last; }
+            device->lastStampEnd = end;
+            uint64_t ticks = (end - begin) & mask;
             atomic_store_explicit(&device->queryNs[slot], (uint_fast64_t)((double)ticks * device->timestampPeriod), memory_order_release);
         }
     }

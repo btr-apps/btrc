@@ -269,6 +269,9 @@ struct BtrcGpuDevice {
     uint32_t queryFreeCount;
     atomic_uint_fast64_t queryGeneration[BVK_QUERY_SLOTS];
     atomic_uint_fast64_t queryNs[BVK_QUERY_SLOTS];
+    /* The end timestamp of the last retired batch, masked: a batch's time
+     * starts no earlier, so overlapping batches count the overlap once. */
+    uint64_t lastStampEnd;
     /* Submitted batches whose work has not been seen to complete, oldest first. */
     BtrcGpuBatch* pendingHead;
     BtrcGpuBatch* pendingTail;
