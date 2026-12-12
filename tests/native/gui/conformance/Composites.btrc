@@ -1,0 +1,378 @@
+import Library.UI.Native;
+import Library.UI.Native.IContentDialog;
+import Library.UI.Native.IPopoverView;
+import Library.UI.Native.ISplitLayout;
+import Library.UI.Native.ITableView;
+import Library.UI.Native.ITabView;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+import Library.Interop.Callback;
+import Library.Media.Image;
+import Library.Testing;
+
+import ./Picture.btrc;
+import ./Probe.btrc;
+import ./Suite.btrc;
+import ./Views.btrc;
+
+/* What every unavailable composite view says: it is not there, and which
+ * provider or toolkit lacks which family. */
+class Unavailable {
+	class void expect(bool available, string limitation, string family) {
+		Expect.isFalse(available);
+		Expect.isTrue(limitation.contains(family), f"the limitation names the {family} family: {limitation}");
+		Expect.isTrue(limitation.contains("provider") || limitation.contains("toolkit"), f"the limitation names a provider or toolkit: {limitation}");
+	}
+
+	/* A mutator of an unavailable view throws its limitation. */
+	class void refuses(string thrown, string limitation, string what) { Expect.strEq(thrown, limitation, f"{what} throws the limitation"); }
+
+	/* Waits until a shown window is on screen, as view.interaction does. */
+	class void presentable(IWindow window, Turns turns) {
+		long long shownAt = MonotonicClock.milliseconds();
+		while (!window.state().presentable && MonotonicClock.milliseconds() - shownAt < 10000LL) { turns.turn(); }
+		turns.settle();
+	}
+}
+
+class ToolbarLog implements IToolbarHandler {
+	public Vector<ToolbarEvent> events = [];
+
+	public void toolbarEvent(ToolbarEvent event) { self.events.push(event); }
+}
+
+/* A toolbar shows its items above the content and reports a press with the
+ * item's id; where the toolkit has none, it says so and takes nothing. */
+class CompositeToolbar implements IConformanceCase {
+	public string name() { return "composite.toolbar"; }
+
+	public void run(Turns turns) {
+		var window = GUI.createWindow("conformance composite.toolbar", 400.0, 240.0);
+		var toolbar = GUI.createToolbar(window);
+		if (!toolbar.isAvailable()) {
+			Unavailable.expect(toolbar.isAvailable(), toolbar.limitation(), "toolbar");
+			string thrown = "";
+			try { toolbar.addButton("go", "Go", "", "Go"); } catch (string error) { thrown = error; }
+			Unavailable.refuses(thrown, toolbar.limitation(), "addButton");
+			Expect.isFalse(toolbar.hasItem("go"), "an unavailable toolbar has no items");
+			Expect.isTrue(toolbar.contentInset() == 0.0, "an unavailable toolbar covers nothing");
+			Expect.isTrue(toolbar.close() == CALLBACK_CANCELLATION_COMPLETE);
+			window.close();
+			turns.settle();
+			return;
+		}
+		Expect.strEq(toolbar.limitation(), "", "an available toolbar has no limitation");
+		toolbar.addButton("go", "Go", "", "Go");
+		toolbar.addSpace(true);
+		toolbar.addToggle("pin", "Pin", "", false);
+		Expect.isTrue(toolbar.hasItem("go") && toolbar.hasItem("pin") && !toolbar.hasItem("stop"));
+		var log = ToolbarLog();
+		var scope = CallbackScope();
+		toolbar.onItemPressed(log, scope);
+		toolbar.onToggleChanged(log, scope);
+		toolbar.setItemChecked("pin", true);
+		window.show();
+		Unavailable.presentable(window, turns);
+		Expect.intEq((long long)log.events.length, 0LL, "a setter raises no event");
+		double inset = toolbar.contentInset();
+		Expect.isTrue(inset >= 0.0, "the toolbar covers no negative height");
+		/* A toolbar in the content's top band takes a press there: the first
+		 * item is the leading one. One in the title bar is outside the
+		 * content points the probe reaches. */
+		if (inset > 0.0) {
+			Probe(window).click(24.0, inset / 2.0);
+			turns.settle();
+			bool pressed = false;
+			for event in log.events { if (event.kind == TOOLBAR_ITEM_PRESSED && event.itemId == "go") { pressed = true; } }
+			Expect.isTrue(pressed, "a press names the item pressed");
+		}
+		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isTrue(toolbar.close() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isFalse(toolbar.isOpen());
+		window.close();
+		turns.settle();
+	}
+}
+
+/* A split layout's panes hold views like any container, which hear the
+ * pointer in their own points. */
+class CompositeSplit implements IConformanceCase {
+	public string name() { return "composite.split"; }
+
+	public void run(Turns turns) {
+		var window = GUI.createWindow("conformance composite.split", 480.0, 240.0);
+		var split = GUI.createSplitLayout(window, 2);
+		if (!split.isAvailable()) {
+			Unavailable.expect(split.isAvailable(), split.limitation(), "split");
+			Expect.intEq((long long)split.paneCount(), 2LL, "an unavailable split layout keeps its pane count");
+			string thrown = "";
+			try { split.pane(0); } catch (string error) { thrown = error; }
+			Unavailable.refuses(thrown, split.limitation(), "pane");
+			Expect.isTrue(split.selectedItem() == null && split.paneWidth(0) == 0.0);
+			Expect.isTrue(split.close() == CALLBACK_CANCELLATION_COMPLETE);
+			window.close();
+			turns.settle();
+			return;
+		}
+		var green = RGBA(30, 160, 60);
+		var panel = GUI.createPanel(green);
+		split.pane(0).attach(panel);
+		panel.arrange(10.0, 10.0, 60.0, 40.0);
+		split.setPaneWidths(0, 100.0, 160.0, 240.0);
+		window.show();
+		Unavailable.presentable(window, turns);
+		Expect.isTrue(split.paneWidth(0) > 0.0, "a shown pane has a width");
+		var pointers = PointerLog();
+		var scope = CallbackScope();
+		panel.onPointer(pointers, scope);
+		var found = Picture(window).find(green);
+		if (found == null) { throw "the pane's view is not in the picture"; }
+		Probe(window).click(found.x + 10.0, found.y + 10.0);
+		turns.settle();
+		Expect.isTrue(pointers.presses() == 1, "a view in a pane hears a press over it");
+		panel.setAccessibilityLabel("Sidebar swatch");
+		Expect.strEq(panel.accessibilityLabel(), "Sidebar swatch");
+		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+		window.close();
+		turns.settle();
+		Expect.isFalse(split.isOpen() || panel.isOpen(), "closing the window closes its split layout and the panes' views");
+	}
+}
+
+class TableRows implements ITableViewDataSource {
+	public TableCell cellAt(int row, string columnId) { return TableCell(f"{columnId} {row}"); }
+}
+
+class TableLog implements ITableViewHandler {
+	public Vector<TableViewEvent> events = [];
+
+	public void tableViewEvent(TableViewEvent event) { self.events.push(event); }
+}
+
+/* A table asks for the rows it shows and reports a person's selection. */
+class CompositeTable implements IConformanceCase {
+	public string name() { return "composite.table"; }
+
+	public void run(Turns turns) {
+		var table = GUI.createTableView();
+		if (!table.isAvailable()) {
+			Unavailable.expect(table.isAvailable(), table.limitation(), "table");
+			string thrown = "";
+			try { table.setRowCount(3); } catch (string error) { thrown = error; }
+			Unavailable.refuses(thrown, table.limitation(), "setRowCount");
+			Expect.isTrue(table.rowCount() == 0 && table.selectedRows().isEmpty() && !table.isOutline());
+			var root = GUI.createContainer();
+			bool refused = false;
+			try { root.attach(table); } catch (string error) { refused = true; }
+			Expect.isTrue(refused, "a container refuses an unavailable table");
+			table.setAccessibilityLabel("Files");
+			Expect.strEq(table.accessibilityLabel(), "Files", "an unavailable table keeps its label");
+			Expect.isTrue(table.close() == CALLBACK_CANCELLATION_COMPLETE && root.close() == CALLBACK_CANCELLATION_COMPLETE);
+			return;
+		}
+		var window = GUI.createWindow("conformance composite.table", 360.0, 240.0);
+		table.addColumn("name", "Name", 160.0, (int)TABLE_COLUMN_RESIZABLE);
+		table.setDataSource(TableRows());
+		table.setRowCount(5);
+		table.setAccessibilityLabel("Files");
+		Expect.strEq(table.accessibilityLabel(), "Files");
+		Stage.hold(window, table, 300.0, 200.0);
+		var log = TableLog();
+		var scope = CallbackScope();
+		table.onSelectionChanged(log, scope);
+		table.setSelection([1, 2]);
+		Expect.isTrue(table.selectedRows().length == 2, "setSelection selects the rows named");
+		window.show();
+		Unavailable.presentable(window, turns);
+		Expect.intEq((long long)log.events.length, 0LL, "a setter raises no event");
+		Probe(window).click(60.0, 150.0);
+		turns.settle();
+		Expect.isTrue(log.events.length >= 1, "a person's click changes the selection");
+		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+		window.close();
+		turns.settle();
+		Expect.isFalse(table.isOpen(), "closing the window closes its table");
+	}
+}
+
+class PopoverLog implements IPopoverViewHandler {
+	public Vector<PopoverEvent> events = [];
+
+	public void popoverDismissed(PopoverEvent event) { self.events.push(event); }
+}
+
+/* A popover shows its content next to a rectangle and reports a person's
+ * Escape as a dismissal by the person. */
+class CompositePopover implements IConformanceCase {
+	public string name() { return "composite.popover"; }
+
+	public void run(Turns turns) {
+		var window = GUI.createWindow("conformance composite.popover", 400.0, 300.0);
+		var popover = GUI.createPopoverView();
+		if (!popover.isAvailable()) {
+			Unavailable.expect(popover.isAvailable(), popover.limitation(), "popover");
+			string thrown = "";
+			try { popover.showAt(window, 10.0, 10.0, 20.0, 20.0, POPOVER_VIEW_EDGE_BOTTOM); } catch (string error) { thrown = error; }
+			Unavailable.refuses(thrown, popover.limitation(), "showAt");
+			Expect.isFalse(popover.isShown());
+			Expect.isTrue(popover.close() == CALLBACK_CANCELLATION_COMPLETE);
+			window.close();
+			turns.settle();
+			return;
+		}
+		var orange = RGBA(220, 120, 20);
+		var panel = GUI.createPanel(orange);
+		popover.content().attach(panel);
+		panel.arrange(0.0, 0.0, 120.0, 80.0);
+		popover.setContentSize(120.0, 80.0);
+		var log = PopoverLog();
+		var scope = CallbackScope();
+		popover.onDismissed(log, scope);
+		window.show();
+		Unavailable.presentable(window, turns);
+		Expect.isTrue(popover.showAt(window, 150.0, 40.0, 20.0, 20.0, POPOVER_VIEW_EDGE_BOTTOM), "the popover shows");
+		turns.settle();
+		Expect.isTrue(popover.isShown());
+		Probe(window).key(PROBE_KEY_ESCAPE);
+		turns.settle();
+		Expect.isTrue(log.events.length == 1 && log.events.get(0).byPerson, "Escape is a person's dismissal");
+		Expect.isFalse(popover.isShown());
+		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isTrue(popover.close() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isFalse(panel.isOpen(), "closing the popover closes its content");
+		window.close();
+		turns.settle();
+	}
+}
+
+class DialogLog implements IContentDialogHandler {
+	public Vector<ContentDialogEvent> events = [];
+
+	public void contentDialogDismissed(ContentDialogEvent event) { self.events.push(event); }
+}
+
+/* A content dialog shows its content and buttons over its window, and
+ * Return chooses the default button. */
+class CompositeDialog implements IConformanceCase {
+	public string name() { return "composite.dialog"; }
+
+	public void run(Turns turns) {
+		var window = GUI.createWindow("conformance composite.dialog", 400.0, 300.0);
+		var dialog = GUI.createContentDialog(window, "Rename");
+		Expect.strEq(dialog.title(), "Rename", "the dialog keeps its title");
+		if (!dialog.isAvailable()) {
+			Unavailable.expect(dialog.isAvailable(), dialog.limitation(), "dialog");
+			string thrown = "";
+			try { dialog.show(); } catch (string error) { thrown = error; }
+			Unavailable.refuses(thrown, dialog.limitation(), "show");
+			Expect.isFalse(dialog.isShown());
+			Expect.isTrue(dialog.close() == CALLBACK_CANCELLATION_COMPLETE);
+			window.close();
+			turns.settle();
+			return;
+		}
+		dialog.setButtons("Rename", "", "Cancel", CONTENT_DIALOG_PRIMARY);
+		var field = GUI.createTextField("name");
+		dialog.content().attach(field);
+		field.arrange(0.0, 0.0, 200.0, 28.0);
+		field.setAccessibilityLabel("New name");
+		Expect.strEq(field.accessibilityLabel(), "New name");
+		var log = DialogLog();
+		var scope = CallbackScope();
+		dialog.onDismissed(log, scope);
+		window.show();
+		Unavailable.presentable(window, turns);
+		Expect.isTrue(dialog.show(), "the dialog shows");
+		turns.settle();
+		Expect.isTrue(dialog.isShown());
+		Probe(window).key(PROBE_KEY_RETURN);
+		turns.settle();
+		Expect.isTrue(log.events.length == 1 && log.events.get(0).button == CONTENT_DIALOG_PRIMARY, "Return chooses the default button");
+		Expect.isFalse(dialog.isShown());
+		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+		window.close();
+		turns.settle();
+		Expect.isFalse(dialog.isOpen() || field.isOpen(), "closing the window closes its dialog and the dialog's content");
+	}
+}
+
+class TabLog implements ITabViewHandler {
+	public Vector<TabViewEvent> events = [];
+
+	public void tabViewEvent(TabViewEvent event) { self.events.push(event); }
+}
+
+/* A tab view shows the selected tab's page, whose views hear the pointer. */
+class CompositeTabs implements IConformanceCase {
+	public string name() { return "composite.tabs"; }
+
+	public void run(Turns turns) {
+		var tabs = GUI.createTabView(TAB_VIEW_PAGES);
+		if (!tabs.isAvailable()) {
+			Unavailable.expect(tabs.isAvailable(), tabs.limitation(), "tabs");
+			string thrown = "";
+			try { tabs.insertTab(0, "one", "One", "", false); } catch (string error) { thrown = error; }
+			Unavailable.refuses(thrown, tabs.limitation(), "insertTab");
+			Expect.isTrue(tabs.tabIds().isEmpty() && tabs.selectedTab() == null);
+			Expect.isTrue(tabs.close() == CALLBACK_CANCELLATION_COMPLETE);
+			return;
+		}
+		var window = GUI.createWindow("conformance composite.tabs", 400.0, 300.0);
+		var red = RGBA(200, 30, 30);
+		var blue = RGBA(30, 30, 200);
+		var first = GUI.createPanel(red);
+		var second = GUI.createPanel(blue);
+		tabs.insertTab(0, "one", "One", "", false).attach(first);
+		tabs.insertTab(1, "two", "Two", "", false).attach(second);
+		first.arrange(10.0, 10.0, 80.0, 60.0);
+		second.arrange(10.0, 10.0, 80.0, 60.0);
+		Expect.isTrue(tabs.tabIds().length == 2 && tabs.selectedTab() == "one");
+		tabs.setAccessibilityLabel("Pages");
+		Expect.strEq(tabs.accessibilityLabel(), "Pages");
+		Stage.hold(window, tabs, 360.0, 260.0);
+		var log = TabLog();
+		var scope = CallbackScope();
+		tabs.onSelected(log, scope);
+		window.show();
+		Unavailable.presentable(window, turns);
+		var shown = Picture(window);
+		Expect.isTrue(shown.find(red) != null && shown.find(blue) == null, "the selected tab's page is shown");
+		tabs.selectTab("two");
+		turns.settle();
+		Expect.intEq((long long)log.events.length, 0LL, "a setter raises no event");
+		var pointers = PointerLog();
+		second.onPointer(pointers, scope);
+		var found = Picture(window).find(blue);
+		if (found == null) { throw "the selected page's view is not in the picture"; }
+		Probe(window).click(found.x + 10.0, found.y + 10.0);
+		turns.settle();
+		Expect.isTrue(pointers.presses() == 1, "a view in a page hears a press over it");
+		tabs.removeTab("one");
+		Expect.isTrue(first.isOpen(), "removing a tab detaches its views and leaves them open");
+		Expect.isTrue(first.close() == CALLBACK_CANCELLATION_COMPLETE);
+		Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+		window.close();
+		turns.settle();
+		Expect.isFalse(tabs.isOpen() || second.isOpen(), "closing the window closes its tab view and the pages' views");
+	}
+}
+
+/* The plain background is always there; another backdrop is set or its
+ * limitation says why not. */
+class WindowBackdropCase implements IConformanceCase {
+	public string name() { return "window.backdrop"; }
+
+	public void run(Turns turns) {
+		var window = GUI.createWindow("conformance window.backdrop", 320.0, 200.0);
+		window.show();
+		turns.settle();
+		Expect.isTrue(window.setBackdrop(WINDOW_BACKDROP_NONE), "the plain background always succeeds");
+		bool based = window.setBackdrop(WINDOW_BACKDROP_BASE);
+		Expect.isTrue(based || !window.backdropLimitation().isEmpty(), "a refused backdrop has a limitation");
+		turns.settle();
+		Expect.isTrue(window.setBackdrop(WINDOW_BACKDROP_NONE));
+		window.close();
+		turns.settle();
+	}
+}
