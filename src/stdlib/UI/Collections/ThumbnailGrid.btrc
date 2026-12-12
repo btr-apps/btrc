@@ -733,14 +733,13 @@ class ThumbnailGrid {
 	/* ---- content ---- */
 
 	/// Sets the item count. New items lay out with the default aspect until
-	/// theirs is set. Tiles of removed items are dropped as their slots are
-	/// reused.
+	/// theirs is set. Removed items lose their leases before a later append
+	/// can reuse their positions.
 	///
 	/// @param count the item count
 	public void setCount(int count) {
 		if (count < 0) { throw "ThumbnailGrid count must not be negative"; }
-		if (self._sourceOrder != null) { self.useSourceOrder(null); }
-		self.resizeSelection(count);
+		self.resizeSource(count);
 		self._layout.setCount(count);
 	}
 
@@ -749,9 +748,43 @@ class ThumbnailGrid {
 	///
 	/// @param aspects one encoded aspect per item
 	public void setAspects(Array<unsigned short> aspects) {
-		if (self._sourceOrder != null) { self.useSourceOrder(null); }
-		self.resizeSelection(aspects.length);
+		self.resizeSource(aspects.length);
 		self._layout.setAspects(aspects);
+	}
+
+	/* An append can follow a truncation before the next frame. Retire
+	 * writers now, even if the final visible range will be unchanged. */
+	private void resizeSource(int count) {
+		if (self._sourceOrder != null) { self.useSourceOrder(null); }
+		else if (count < self.length) {
+			for (int job = 0; job < self._jobCapacity; job++) {
+				if (self._jobTask[job] >= 0 && self._jobItem[job] >= count) { self.retireJob(job); }
+			}
+			self.dropSuffix(self._slots0, count);
+			self.dropSuffix(self._slots1, count);
+			self.dropSuffix(self._slots2, count);
+			self.dropSuffix(self._slots3, count);
+			self.dropSuffix(self._slots4, count);
+			self.dropSuffix(self._slots5, count);
+			if (self._visibleEnd > count) {
+				self._instanceCount = 0;
+				self._visibleFirst = 0;
+				self._visibleEnd = 0;
+				self._visibleResident.fill(0);
+			}
+		}
+		self.resizeSelection(count);
+	}
+
+	/* Each stage is a ring. A suffix visits at most one lap of it. */
+	@alloc(none)
+	private void dropSuffix(SlotPool slots, int first) {
+		int removed = self.length - first;
+		int slot = slots.ringSlot((long long)first);
+		for (int i = 0; i < removed && i < slots.capacity; i++) {
+			if (slots.itemAt(slot) >= (long long)first) { slots.evict(slot); }
+			slot = slot + 1 == slots.capacity ? 0 : slot + 1;
+		}
 	}
 
 	/// Replaces the list with a filtered or sorted view. Each position in

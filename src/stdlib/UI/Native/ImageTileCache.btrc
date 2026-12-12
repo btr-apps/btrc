@@ -817,6 +817,9 @@ class ImageTileStreamer {
 	private int _direction = 0;
 	private int _ahead = 0;
 	private int _priorityOwner = -1;
+	private int _viewerPosition = -1;
+	private int _stripFirst = -1;
+	private int _stripEnd = -1;
 	private Map<int, int>? _positions = null;
 	private bool _closed = true;
 	private bool _joinPending = false;
@@ -858,7 +861,7 @@ class ImageTileStreamer {
 		self._microAtlas = microAtlas;
 		self._thumbnailAtlas = thumbnailAtlas;
 		self._previewCache = previewCache;
-		/* Generation 1 is reserved for non-cancellable active viewer previews and micro backfill. */
+		/* Previews and micro backfill use tickets independently of scroll generations. */
 		self._scrollGeneration = 2ULL;
 		self._viewportCenterIndex = 0;
 		self._maxInFlight = maxInFlight < 4 ? 4 : maxInFlight;
@@ -873,7 +876,7 @@ class ImageTileStreamer {
 		self._previewLimit = previewCache.pageEdge > 0 && previewCache.capacity < count ? previewCache.capacity : count;
 		/* Recycle request descriptors after dispatch or cancellation. Allow
 		 * larger windows to grow once and retain their high-water capacity. */
-		int reserve = count * 4 + 128;
+		int reserve = count * (previewCache.pageEdge > 0 ? 6 : 4) + 128;
 		self._spareRequests.reserve(reserve);
 		for (int i = 0; i < reserve; i++) {
 			self._spareRequests.push(ImageTileRequest(-1, 0, 0, 0ULL));
@@ -1047,8 +1050,68 @@ class ImageTileStreamer {
 
 	private void retireWork(ImageTileWork work) {
 		long long key = ImageTileStreamer.requestKey(work.itemIndex, work.lane);
-		if (self._inFlightKeys.getOrDefault(key, 0LL) == work.ticket) { self._inFlightKeys.remove(key); }
+		if (self._inFlightKeys.getOrDefault(key, 0LL) != work.ticket) { return; }
+		self._inFlightKeys.remove(key);
 		if (work.task >= 0) { self._scheduler.cancelTask(work.task); }
+	}
+
+	private void discardQueued(Vector<ImageTileRequest> queue, int index) {
+		var req = queue[index];
+		self._queuedKeys.remove(ImageTileStreamer.requestKey(req.itemIndex, req.lane));
+		self._spareRequests.push(req);
+		queue.remove(index);
+		self.totalDroppedStale++;
+	}
+
+	private bool viewerNeeds(int position, int count, int lane) {
+		if (position < 0 || position >= count) { return false; }
+		if (lane != 0 && position >= self._stripFirst && position < self._stripEnd) { return true; }
+		int distance = position > self._viewerPosition ? position - self._viewerPosition : self._viewerPosition - position;
+		return distance <= 2 || count - distance <= 2;
+	}
+
+	private void trimRequests(Vector<ImageTileRequest> queue, Map<int, int> positions, int count) {
+		for (int i = queue.length - 1; i >= 0; i--) {
+			var req = queue[i];
+			if (!self.viewerNeeds(positions.getOrDefault(req.itemIndex, -1), count, req.lane)) { self.discardQueued(queue, i); }
+		}
+	}
+
+	private void trimUploads(Vector<ImageTileWork> ready, Map<int, int> positions, int count) {
+		for (int i = ready.length - 1; i >= 0; i--) {
+			var work = ready[i];
+			if (self.viewerNeeds(positions.getOrDefault(work.itemIndex, -1), count, work.lane)) { continue; }
+			self.releaseWork(work);
+			ready.remove(i);
+			self.totalDroppedStale++;
+		}
+	}
+
+	/// Retains the active page, its two neighbors on each side and visible
+	/// filmstrip tiles. A decode that already started keeps its slot until
+	/// completion. Its ticket cannot publish after retirement.
+	///
+	/// @param positions inverse display order, stable until resetQueues
+	/// @param count number of items in display order
+	/// @param center active position in display order
+	/// @param first first visible filmstrip position, or -1 when hidden
+	/// @param end position after the visible filmstrip, or -1 when hidden
+	public void retainViewerWindow(Map<int, int> positions, int count, int center, int first, int end) {
+		if (self._closed || center < 0 || center >= count) { return; }
+		if (self._viewerPosition == center && self._stripFirst == first && self._stripEnd == end) { return; }
+		self._viewerPosition = center;
+		self._stripFirst = first;
+		self._stripEnd = end;
+		self.trimRequests(self._lane0, positions, count);
+		self.trimRequests(self._lane1, positions, count);
+		self.trimRequests(self._lane2, positions, count);
+		self.trimRequests(self._lane3, positions, count);
+		self.trimUploads(self._readyPreviewUploads, positions, count);
+		self.trimUploads(self._readyTileUploads, positions, count);
+		for work in self._handler.jobs {
+			if (work.task < 0 || self.viewerNeeds(positions.getOrDefault(work.itemIndex, -1), count, work.lane)) { continue; }
+			self.retireWork(work);
+		}
 	}
 
 	/// Retires obsolete viewport requests and starts a new scroll generation.
@@ -1116,17 +1179,15 @@ class ImageTileStreamer {
 		}
 	}
 
+	/* The attached viewer and the strip share a fixed request pool. Keep
+	 * the active photo and the newest work when input outruns dispatch. */
+	private void makeRoom(Vector<ImageTileRequest> queue, int limit) {
+		if (self._previewCache.pageEdge == 0 || queue.length < limit) { return; }
+		self.discardQueued(queue, queue[0].itemIndex == self._previewCache.activeItem() ? 1 : 0);
+	}
+
 	private void queuePreview(int itemIndex, int maxEdge, long long key) {
-		/* Keep the active request and the newest speculative requests.
-		 * A long hover sweep must not grow the request table. */
-		if (self._previewCache.pageEdge > 0 && self._lane0.length == self._maxInFlight + 4) {
-			int drop = self._lane0[0].itemIndex == self._previewCache.activeItem() ? 1 : 0;
-			var oldest = self._lane0[drop];
-			self._lane0.remove(drop);
-			self._queuedKeys.remove(ImageTileStreamer.requestKey(oldest.itemIndex, 0));
-			self._spareRequests.push(oldest);
-			self.totalDroppedStale++;
-		}
+		self.makeRoom(self._lane0, self._maxInFlight + 4);
 		self._queuedKeys.put(key, true);
 		self._lane0.push(self.newRequest(itemIndex, 0, maxEdge, 1ULL));
 	}
@@ -1183,6 +1244,8 @@ class ImageTileStreamer {
 		int lane = isVisible ? 1 : 2;
 		long long key = ImageTileStreamer.requestKey(itemIndex, lane);
 		if (self._inFlightKeys.has(key) || self._queuedKeys.has(key)) { return; }
+		if (isVisible) { self.makeRoom(self._lane1, (self._maxInFlight + 4) * 2); }
+		else { self.makeRoom(self._lane2, (self._maxInFlight + 4) * 3); }
 		self._queuedKeys.put(key, true);
 		var req = self.newRequest(itemIndex, lane, self._thumbnailAtlas.cellSize, self._scrollGeneration);
 		if (isVisible) { self._lane1.push(req); }
@@ -1192,9 +1255,10 @@ class ImageTileStreamer {
 	/// Queues the lowest-resolution tile for a grid item.
 	public void requestMicro(int itemIndex) {
 		if (self._closed || itemIndex < 0 || itemIndex >= self._source.itemCount()) { return; }
-		if (self._microAtlas.hasSlot(itemIndex)) { return; }
+		if (itemIndex >= self._microAtlas.totalSlots || self._microAtlas.hasSlot(itemIndex)) { return; }
 		long long key = ImageTileStreamer.requestKey(itemIndex, 3);
 		if (self._inFlightKeys.has(key) || self._queuedKeys.has(key)) { return; }
+		self.makeRoom(self._lane3, 128);
 		self._queuedKeys.put(key, true);
 		self._lane3.push(self.newRequest(itemIndex, 3, self._microAtlas.cellSize, 1ULL));
 	}
@@ -1466,6 +1530,7 @@ class ImageTileStreamer {
 	/// Clears pending requests and resets the streamer's scheduling state.
 	public void resetQueues() {
 		if (self._closed) { return; }
+		self._viewerPosition = -1;
 		self._scrollGeneration++;
 		self._first = -1;
 		self._end = -1;

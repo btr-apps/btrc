@@ -31,6 +31,8 @@ import Library.UI.Collections.GridLayout;
 import Library.UI.Collections.ThumbnailGrid;
 import Library.UI.Collections.ThumbnailGridView;
 import Library.UI.Collections.ThumbnailSource;
+import Library.UI.Native.App;
+import Library.UI.Native.FilmstripScrubber;
 import Library.UI.Native.ImageGrid;
 import Library.UI.Native.ImageTileCache;
 
@@ -233,6 +235,70 @@ int deepLayout(GridArrangement arrangement) {
 	return failures;
 }
 
+bool stripHits(FilmstripScrubber strip, int position) {
+	for (int i = 0; i < strip.frameTileCount; i++) {
+		var tile = strip.frameTile(i);
+		if (tile.visiblePos != position) { continue; }
+		return tile.isActive && strip.hitTestPosition((double)(tile.x + tile.width * 0.5f), (double)(tile.y + tile.height * 0.5f)) == position;
+	}
+	return false;
+}
+
+int stripFrames() {
+	int failures = 0;
+	var modifiers = AppKeyModifiers(false, false, false, false);
+	var down = AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, 10000.0, 600.0, modifiers, 1);
+	var drag = AppPointerEvent(APP_POINTER_DRAGGED, APP_POINTER_BUTTON_PRIMARY, 9930.0, 600.0, modifiers, 1);
+	var up = AppPointerEvent(APP_POINTER_RELEASED, APP_POINTER_BUTTON_PRIMARY, 9930.0, 600.0, modifiers, 1);
+	var strip = FilmstripScrubber(true);
+	for (int pass = 0; pass < 4; pass++) {
+		int count = pass == 3 ? 100000 : 255 + pass;
+		strip.reset(count, 0);
+		strip.expandPinned();
+		strip.openProgress = 1.0;
+		var bar = strip.currentBarRect(20000.0, 640.0, 1.0);
+		float oldX = bar.x;
+		strip.prepareFrame(20000.0, 640.0, 1.0);
+		var snapshot = strip.visibleTiles;
+		int initial = snapshot.length;
+		if (initial < 1) { failures += check(false, "the initial filmstrip is empty"); continue; }
+		float firstX = snapshot[0].x;
+		bool good = initial <= 256 && (count > 256 || initial == count);
+		AllocationProbe.arm();
+		for (int frame = 0; frame < 120; frame++) {
+			double now = (double)frame * 1000.0 / 120.0;
+			strip.syncActivePosition(0, 20000.0, 640.0, 1.0, true);
+			strip.tick(now, 20000.0, 640.0, 1.0);
+			strip.prepareFrame(20000.0, 640.0, 1.0);
+			if (!stripHits(strip, 0)) { good = false; }
+			strip.onPointer(down, 10000.0, 600.0, 20000.0, 640.0, 1.0, now);
+			strip.onPointer(drag, 9930.0, 600.0, 20000.0, 640.0, 1.0, now + 2.0);
+			strip.prepareFrame(20000.0, 640.0, 1.0);
+			if (!strip.isDragging() || strip.frameTileCount > 256 || strip.scrollX != (count > 256 ? 70.0 : 0.0)) { good = false; }
+			var released = strip.onPointer(up, 9930.0, 600.0, 20000.0, 640.0, 1.0, now + 4.0);
+			if (released.tag != ScrubberEvent.Consumed || strip.isDragging() || strip.activePos != 0) { good = false; }
+			strip.syncActivePosition(count - 1, 20000.0, 640.0, 1.0, true);
+			strip.prepareFrame(20000.0, 640.0, 1.0);
+			if (strip.frameTileCount > 256 || !stripHits(strip, count - 1)) { good = false; }
+			strip.openProgress = 0.0;
+			strip.prepareFrame(800.0, 640.0, 1.0);
+			if (strip.frameTileCount != 0 || strip.hitTestPosition(10000.0, 600.0) >= 0) { good = false; }
+			strip.openProgress = 1.0;
+		}
+		AllocationProbe.disarm();
+		long calls = AllocationProbe.threadCalls();
+		failures += check(good && (!AllocationProbe.available() || calls == 0L), f"filmstrip geometry and drag at {count} items, {calls} allocations");
+		failures += check(bar.x == oldX && snapshot.length == initial && snapshot[0].x == firstX && snapshot[0].visiblePos == 0 && snapshot[0].isActive, "retained public rectangles and slots remain unchanged");
+	}
+	var standalone = FilmstripScrubber();
+	standalone.reset(257, 0);
+	standalone.openProgress = 1.0;
+	var wide = standalone.layoutVisibleTiles(20000.0, 640.0, 1.0);
+	var narrow = standalone.layoutVisibleTiles(800.0, 640.0, 1.0);
+	failures += check(wide.length == 257 && narrow.length < 20, "standalone layouts keep independent snapshots without the gallery limit");
+	return failures;
+}
+
 int layers() {
 	int failures = 0;
 	failures += check(ImagePreviewCache.pageEdgeFor(0, 4096) == 0, "exact textures use no pages");
@@ -331,6 +397,7 @@ int layers() {
 	}
 	scheduler.close();
 	failures += deadlines();
+	failures += stripFrames();
 	failures += deepLayout(GRID_JUSTIFIED);
 	failures += deepLayout(GRID_MASONRY);
 
@@ -437,6 +504,62 @@ int tiles(GPUDevice device) {
 	cancelled.cancel();
 	failures += check(!cancelled.isOpen, "cancelled span closes");
 	pool.close();
+	return failures;
+}
+
+class ThrowOnce implements IThumbnailSource {
+	public ThumbnailTile? failedTile = null;
+
+	public ThrowOnce() {}
+
+	public bool drawThumbnail(int item, ThumbnailTile tile) {
+		tile.fill(tile.edge, tile.edge, 220, 64, 80);
+		if (self.failedTile == null) {
+			self.failedTile = tile;
+			throw "test source failed after filling the upload span";
+		}
+		return true;
+	}
+}
+
+int failedDraw(GPUDevice device) {
+	var options = ThumbnailGridOptions();
+	options.workers = 1;
+	options.tierCapacities.fill(1);
+	options.focusCapacity = 1;
+	options.focusSize = 128;
+	options.coarseOnlySpeed = 0.0;
+	var source = ThrowOnce();
+	var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, source, options);
+	grid.setCount(1);
+	grid.resize(128.0, 128.0, 1.0);
+	grid.driver.clock.setTime(0.0);
+	grid.update();
+	/* Only the grid is registered on this scheduler. Collect its worker
+	 * completion without updating the grid or dispatching a retry. */
+	var scheduler = grid.scheduler;
+	for (int tick = 0; tick < 1000 && scheduler.outstanding(0) > 0; tick++) {
+		scheduler.waitForCompletion(1);
+		scheduler.pump();
+	}
+	bool closed = false;
+	if (scheduler.outstanding(0) == 0 && scheduler.dispatched == 1LL) {
+		var tile = source.failedTile;
+		if (tile != null && tile.extent > 0) {
+			try { tile.record(); } catch (string reason) {
+				closed = reason == "GPUTileTarget.record needs an open target and an extent inside it";
+			}
+		}
+	}
+	int failures = check(closed, "failed source released its span before a retry or shutdown");
+	for (int tick = 1; tick <= 1000 && grid.residentStage(0) < 0; tick++) {
+		grid.driver.clock.setTime((double)tick / 120.0);
+		grid.update();
+		if (grid.residentStage(0) < 0) { scheduler.waitForCompletion(1); }
+	}
+	device.flushUploads();
+	failures += check(grid.residentStage(0) == 0 && scheduler.dispatched == 2LL, "retry reuses the slot after a failed draw");
+	grid.close();
 	return failures;
 }
 
@@ -607,6 +730,75 @@ int residency(GPUDevice device) {
 	return failures;
 }
 
+class ReusedPosition implements IThumbnailSource {
+	public Atomic<bool> started;
+	public Atomic<bool> resume;
+	public int calls = 0;
+
+	public ReusedPosition() {
+		self.started.init(false);
+		self.resume.init(false);
+	}
+
+	public bool drawThumbnail(int item, ThumbnailTile tile) {
+		if (item == 1) {
+			self.calls++;
+			if (self.calls == 2) {
+				self.started.store(true, MemoryOrder.RELEASE);
+				for (int tick = 0; tick < 2000 && !self.resume.load(MemoryOrder.ACQUIRE); tick++) { Timer.sleepMillis(1); }
+			}
+		}
+		int height = item == 1 && self.calls == 3 ? tile.edge / 2 : tile.edge;
+		tile.fill(tile.edge, height, 150, 80, 40);
+		return true;
+	}
+}
+
+int truncatedSource(GPUDevice device) {
+	var options = ThumbnailGridOptions();
+	options.target = 64.0f;
+	options.workers = 1;
+	options.tierCapacities.fill(2);
+	options.focusCapacity = 1;
+	options.focusSize = 128;
+	options.coarseOnlySpeed = 0.0;
+	var source = ReusedPosition();
+	var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, source, options);
+	grid.setCount(2);
+	grid.resize(160.0, 100.0, 1.0);
+	int frame = 0;
+	for (int tick = 0; tick < 1000 && grid.visibleResident(0) < 2; tick++) {
+		grid.driver.clock.setTime((double)frame / 120.0);
+		frame++;
+		grid.update();
+		if (grid.pendingCount > 0) { grid.scheduler.waitForCompletion(1); }
+	}
+	int failures = check(grid.visibleResident(0) == 2 && grid.residentAspect(1) == 1.0f, "the first two items are resident");
+	grid.setCount(1);
+	grid.setCount(2);
+	failures += check(grid.residentStage(0) == 0 && grid.residentStage(1) == -1, "a reused index cannot inherit removed pixels");
+	grid.driver.clock.setTime((double)frame / 120.0);
+	frame++;
+	grid.update();
+	for (int tick = 0; tick < 1000 && !source.started.load(MemoryOrder.ACQUIRE); tick++) { Timer.sleepMillis(1); }
+	failures += check(source.started.load(MemoryOrder.ACQUIRE), "the second occupant is decoding");
+	Array<unsigned short> one = Array(1);
+	Array<unsigned short> two = Array(2);
+	grid.setAspects(one);
+	grid.setAspects(two);
+	source.resume.store(true, MemoryOrder.RELEASE);
+	for (int tick = 0; tick < 1000 && (grid.pendingCount > 0 || grid.residentStage(1) < 0); tick++) {
+		grid.driver.clock.setTime((double)frame / 120.0);
+		frame++;
+		grid.update();
+		if (grid.pendingCount > 0) { grid.scheduler.waitForCompletion(1); }
+	}
+	device.flushUploads();
+	failures += check(grid.pendingCount == 0 && source.calls == 3 && grid.residentAspect(1) == 2.0f && grid.droppedResults > 0LL, "retire the old writer and keep only the third occupant");
+	grid.close();
+	return failures;
+}
+
 class GalleryPhotos implements IImageGridSource {
 	public Atomic<bool> started;
 	public Atomic<bool> resume;
@@ -691,17 +883,19 @@ int movingWindow(GPUDevice device) {
 /* A single worker records its calls. The test reads them only after
  * collecting the last completion. */
 class OrderedPhotos implements IImageGridSource {
+	private int _count;
 	public Atomic<bool> started;
 	public Atomic<bool> resume;
 	public Vector<int> called = [];
 
-	public OrderedPhotos() {
+	public OrderedPhotos(int count = 16) {
+		self._count = count;
 		self.started.init(false);
 		self.resume.init(false);
 		self.called.reserve(16);
 	}
 
-	public int itemCount() { return 16; }
+	public int itemCount() { return self._count; }
 
 	public float itemAspectRatio(int index) { return 2.0f; }
 
@@ -851,6 +1045,71 @@ int publishedPreviews(GPUDevice device) {
 	failures += check(previews.has(5) && stream.pendingUploadCount() == 1, "hold derived cells for the next frame");
 	stream.supersedePreview(5);
 	failures += check(stream.pendingCount() == 0 && !micro.hasSlot(5) && thumbs.lookupSlot(5) < 0, "drop only unpublished derivatives");
+	stream.close();
+	previews.close();
+	thumbs.close();
+	micro.close();
+	return failures;
+}
+
+int viewerNavigation(GPUDevice device) {
+	int failures = 0;
+	var source = OrderedPhotos(100000);
+	var micro = ImageMicroAtlas(device, 256, 256, 16);
+	var thumbs = ImageThumbnailAtlas(device, 1, 128, 64);
+	var previews = ImagePreviewCache(device, 4, 64);
+	var stream = ImageTileStreamer(source, micro, thumbs, previews, 1, 4);
+	Map<int, int> positions = {};
+	for (int pos = 0; pos < 100000; pos++) { positions.put((pos + 73000) % 100000, pos); }
+
+	/* Even independent callers cannot extend the four paged request stacks. */
+	AllocationProbe.arm();
+	for (int item = 0; item < 100000; item++) {
+		stream.requestPreview(item, 64);
+		stream.requestThumbnail(item, item % 2 == 0);
+		stream.requestMicro(item);
+	}
+	AllocationProbe.disarm();
+	long calls = AllocationProbe.threadCalls();
+	failures += check(stream.pendingCount() == 8 + 16 + 24 + 128 && (!AllocationProbe.available() || calls == 0L), f"fixed queues held {stream.pendingCount()} requests with {calls} allocations");
+	stream.resetQueues();
+
+	previews.setActiveItem(13);
+	stream.requestPreview(12, 64);
+	stream.requestActivePreview(13, 64);
+	failures += check(stream.pumpDispatch() == 2, "start the old selection and queue a neighbor");
+	for (int tick = 0; tick < 1000 && !source.started.load(MemoryOrder.ACQUIRE); tick++) { Timer.sleepMillis(1); }
+	failures += check(source.started.load(MemoryOrder.ACQUIRE), "the earlier page is decoding");
+	int peak = 0;
+	AllocationProbe.arm();
+	for (int pos = 0; pos < 100000; pos++) {
+		int item = (pos + 73000) % 100000;
+		previews.setActiveItem(item);
+		stream.retainViewerWindow(positions, 100000, pos, -1, -1);
+		stream.requestActivePreview(item, 64);
+		stream.requestThumbnail(item, true);
+		if (stream.pendingCount() > peak) { peak = stream.pendingCount(); }
+	}
+	AllocationProbe.disarm();
+	calls = AllocationProbe.threadCalls();
+	failures += check(peak == 8 && (!AllocationProbe.available() || calls == 0L), f"100k selections peaked at {peak} requests with {calls} allocations");
+	stream.requestPreview(73000, 64);
+	stream.requestThumbnail(73001, true);
+	stream.requestPreview(5, 64);
+	stream.requestThumbnail(5, true);
+	stream.retainViewerWindow(positions, 100000, 99999, 27005, 27006);
+	failures += check(stream.pendingCount() == 11, "keep wrapped neighbors and a distant strip tile without its preview");
+	stream.retainViewerWindow(positions, 100000, 27013, -1, -1);
+	previews.setActiveItem(13);
+	stream.requestActivePreview(13, 32);
+	failures += check(stream.pendingCount() == 3 && stream.pumpDispatch() == 1, "revisit a retired page before draining its original ticket");
+	source.resume.store(true, MemoryOrder.RELEASE);
+	failures += check(collectPreviews(stream) && previews.contentSize(13).width == 32 && stream.pendingCount() == 0, "publish only the replacement");
+	if (stream.outstanding() == 0) { failures += check(source.called.length == 2 && source.called[0] == 13 && source.called[1] == 13, "cancel the stale neighbor before decode"); }
+	stream.requestPreview(12, 64);
+	failures += check(stream.pumpDispatch() == 1 && collectPreviews(stream) && stream.pendingUploadCount() == 1, "hold the new neighbor for upload");
+	stream.retainViewerWindow(positions, 100000, 0, -1, -1);
+	failures += check(stream.pendingCount() == 0 && !previews.has(12) && !micro.hasSlot(12) && thumbs.lookupSlot(12) < 0, "a jump releases the deferred preview and its derived cells");
 	stream.close();
 	previews.close();
 	thumbs.close();
@@ -1206,12 +1465,15 @@ int main() {
 	}
 	if (device == null) { return 77; }
 	int gpu = tiles(device);
+	gpu += failedDraw(device);
 	gpu += frames(device);
 	gpu += residency(device);
 	gpu += movingWindow(device);
+	gpu += truncatedSource(device);
 	gpu += streamOrder(device);
 	gpu += editedThumbnails(device);
 	gpu += publishedPreviews(device);
+	gpu += viewerNavigation(device);
 	gpu += previewQueue(device);
 	gpu += galleryContent(device);
 	gpu += assets(device);

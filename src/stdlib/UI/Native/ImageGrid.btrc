@@ -434,7 +434,7 @@ class ImageGrid {
 	/* The backdrop and glass pill sample no photo; a draw still binds one. */
 	private GPUTexture2D _backdropTexture;
 	private int _maxVisibleInstances;
-	private int _maxScrubberInstances = 256;
+	private int _maxScrubberInstances = SCRUBBER_FRAME_SLOTS;
 	private Array<ImageGridTile> _staging;
 	private Array<ImageGridTile> _viewerStaging;
 	private Array<ImageGridTile> _scrubberStaging;
@@ -1218,9 +1218,9 @@ class ImageGrid {
 
 	/// Render the auto-hiding Dock-style bottom filmstrip scrubber (frosted pill/bar + one-draw thumbnails).
 	public void renderScrubberToSurface(GPUSurfaceRenderer surface, IImageGridSource source, Vector<int> visibleOrder, FilmstripScrubber scrubber, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas, float viewportW, float viewportH, double scale) {
-		if (!scrubber.enabled || visibleOrder.length <= 1 || viewportW <= 1.0f || viewportH <= 1.0f) { return; }
 		double s = scale > 0.5 ? scale : 1.0;
-		var bar = scrubber.currentBarRect((double)viewportW, (double)viewportH, s);
+		var bar = scrubber.prepareFrame((double)viewportW, (double)viewportH, s);
+		if (!scrubber.enabled || visibleOrder.length <= 1 || viewportW <= 1.0f || viewportH <= 1.0f) { return; }
 		if (bar.width < 2.0f || bar.height < 2.0f) { return; }
 		self.drawInto(surface.format());
 
@@ -1237,14 +1237,13 @@ class ImageGrid {
 		pill.tint = Float3(tintR, tintG, tintG + 0.015f);
 		surface.pass().draw(self._previewPipeline, 6, 1, pill, self._backdropTexture);
 
-		var slots = scrubber.layoutVisibleTiles((double)viewportW, (double)viewportH, s);
-		int count = slots.length;
+		int count = scrubber.frameTileCount;
 		if (count <= 0) { return; }
 		if (count > self._maxScrubberInstances) { count = self._maxScrubberInstances; }
 
 		var tiles = self._scrubberStaging;
 		for (int i = 0; i < count; i++) {
-			var slot = slots.get(i);
+			var slot = scrubber.frameTile(i);
 			int itemIdx = visibleOrder.get(slot.visiblePos);
 			var tile = ImageGrid.tile(slot.x, slot.y, slot.width, slot.height, ImageGrid.microSlotOf(microAtlas, itemIdx), thumbnailAtlas.lookupSlot(itemIdx), source.itemAspectRatio(itemIdx));
 			tile.selected = slot.isActive ? 1 : 0;

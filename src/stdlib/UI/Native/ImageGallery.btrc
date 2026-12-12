@@ -316,7 +316,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._gridTouch.allowRotate = false;
 		self._gridTouch.allowPanMomentum = true;
 		self._gridTouch.allowScaleMomentum = false;
-		self._scrubber = FilmstripScrubber();
+		self._scrubber = FilmstripScrubber(true);
 		self._clock = Timer();
 		self._clock.start();
 
@@ -603,6 +603,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 				self._pager.setItemCount(order.length);
 				self._pager.index = pos;
 				self._scrubber.reset(order.length, pos);
+				if (self._content != null && streamer != null) { self.requestViewerTiles(streamer, self.activeItemIndex); }
 			}
 		}
 		self.markInteractive(200.0);
@@ -894,6 +895,20 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		return 1.5;
 	}
 
+	private void retainViewerTiles(ImageTileStreamer streamer, int itemIndex) {
+		int count = self._scrubber.frameTileCount;
+		int first = count == 0 ? -1 : self._scrubber.frameTile(0).visiblePos;
+		int end = count == 0 ? -1 : self._scrubber.frameTile(count - 1).visiblePos + 1;
+		streamer.retainViewerWindow(self._itemToVisiblePos, self._visibleOrder.length, self.visiblePositionOf(itemIndex), first, end);
+	}
+
+	private void requestViewerTiles(ImageTileStreamer streamer, int itemIndex) {
+		if (self._content != null) { self.retainViewerTiles(streamer, itemIndex); }
+		self.prefetchViewerNeighbors(itemIndex);
+		if (self._content != null) { streamer.requestThumbnail(itemIndex, true); }
+		streamer.requestActivePreview(itemIndex, self._options.previewMaxEdge);
+	}
+
 	private void prefetchViewerNeighbors(int itemIndex) {
 		var streamer = self._streamer;
 		if (streamer == null || self._visibleOrder.length <= 1) { return; }
@@ -932,11 +947,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		}
 		if (self._previewCache != null) { self._previewCache.setActiveItem(itemIndex); }
 		var streamer = self._streamer;
-		if (streamer != null) {
-			self.prefetchViewerNeighbors(itemIndex);
-			if (self._content != null) { streamer.requestThumbnail(itemIndex, true); }
-			streamer.requestActivePreview(itemIndex, self._options.previewMaxEdge);
-		}
+		if (streamer != null) { self.requestViewerTiles(streamer, itemIndex); }
 		int vPos = self.visiblePositionOf(itemIndex);
 		self._scrubber.setItemCount(self._visibleOrder.length);
 		self._scrubber.syncActivePosition(vPos, (double)self._lastVw, (double)self._lastVh, self._lastScale, syncScrubberImmediate);
@@ -1054,6 +1065,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._pager.resetToFitted();
 		self._scrubber.collapseNow();
 		if (self._previewCache != null) { self._previewCache.setActiveItem(-1); }
+		if (self._content != null && self._streamer != null) { self._streamer.resetQueues(); }
 		bool sameItem = self.activeItemIndex == self._savedGridOpenItem && self._savedGridScrollY >= 0.0f;
 		self._restoreGridScrollPending = sameItem;
 		var g = self._grid;
@@ -1751,9 +1763,10 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 								}
 								if (!self._pager.closing) {
 									g.renderScrubberToSurface(surface, self._source, self._visibleOrder, self._scrubber, micro, thumbs, vw, vh, self._lastScale);
-									if (activeStreamer != null && self._scrubber.visibleTiles.length > 0) {
-										for (int si = 0; si < self._scrubber.visibleTiles.length; si++) {
-											int sPos = self._scrubber.visibleTiles.get(si).visiblePos;
+									if (content != null && activeStreamer != null) { self.retainViewerTiles(activeStreamer, self.activeItemIndex); }
+									if (activeStreamer != null && self._scrubber.frameTileCount > 0) {
+										for (int si = 0; si < self._scrubber.frameTileCount; si++) {
+											int sPos = self._scrubber.frameTile(si).visiblePos;
 											if (sPos >= 0 && sPos < self._visibleOrder.length) {
 												int sItem = self._visibleOrder.get(sPos);
 												if (thumbs.lookupSlot(sItem) < 0) {

@@ -141,11 +141,19 @@ class ThumbnailLoader implements ITaskHandler {
 	/// @param worker the worker
 	/// @returns a `ThumbnailJobResult`
 	public int runTask(long long subject, int argument, int worker) {
-		int job = argument;
-		int mask = self.jobMask[job];
 		int first = worker * self._stages;
-		/* A source that threw last time left its targets open. */
-		for (int stage = 0; stage < self._stages; stage++) { self._targets[first + stage].cancel(); }
+		try {
+			return self.drawJob(argument, worker, first);
+		} finally {
+			/* A failed draw or stage can leave several spans open. Return
+			 * them before the scheduler reports completion, even if this
+			 * worker never receives another job. Commit consumes its span. */
+			for (int stage = 0; stage < self._stages; stage++) { self._targets[first + stage].cancel(); }
+		}
+	}
+
+	private int drawJob(int job, int worker, int first) {
+		int mask = self.jobMask[job];
 		if (!self.wanted(job)) { return (int)THUMBNAIL_JOB_DROPPED; }
 		int finest = self._stages - 1;
 		while (finest >= 0 && (mask & (1 << finest)) == 0) { finest--; }
@@ -161,14 +169,8 @@ class ThumbnailLoader implements ITaskHandler {
 		var tile = self._tiles[worker];
 		tile.bind(fine, finest);
 		tile.worker = worker;
-		if (!self._source.drawThumbnail(self.jobSource[job], tile) || tile.extent == 0) {
-			fine.cancel();
-			return (int)THUMBNAIL_JOB_EMPTY;
-		}
-		if (!self.wanted(job)) {
-			fine.cancel();
-			return (int)THUMBNAIL_JOB_DROPPED;
-		}
+		if (!self._source.drawThumbnail(self.jobSource[job], tile) || tile.extent == 0) { return (int)THUMBNAIL_JOB_EMPTY; }
+		if (!self.wanted(job)) { return (int)THUMBNAIL_JOB_DROPPED; }
 		int fineExtent = tile.extent;
 		self.jobExtent[job * self._stages + finest] = fineExtent;
 		for (int stage = finest - 1; stage >= 0; stage--) {
@@ -178,10 +180,7 @@ class ThumbnailLoader implements ITaskHandler {
 			self.jobExtent[job * self._stages + stage] = target.writeScaled(fine, fineExtent);
 		}
 		fine.stageInRing(finePool, fineExtent);
-		if (!self.wanted(job)) {
-			for (int stage = 0; stage < self._stages; stage++) { self._targets[first + stage].cancel(); }
-			return (int)THUMBNAIL_JOB_DROPPED;
-		}
+		if (!self.wanted(job)) { return (int)THUMBNAIL_JOB_DROPPED; }
 		for (int stage = 0; stage < self._stages; stage++) {
 			if ((mask & (1 << stage)) == 0) { continue; }
 			int at = job * self._stages + stage;
