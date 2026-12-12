@@ -81,6 +81,10 @@ void verifySaveAndCancel() {
 	var request = window.requestClose(WINDOW_CLOSE_PROGRAM_REQUEST); Expect.isTrue(request != null && handler.calls == 0);
 	var again = window.requestClose(WINDOW_CLOSE_PROGRAM_REQUEST); Expect.isTrue(again == request);
 	drain(context); Expect.isTrue(handler.calls == 1 && handler.transaction == request);
+	var cause = (IWindowCloseCause?)handler.current();
+	Expect.isTrue(cause != null && cause.reason() == WINDOW_CLOSE_PROGRAM_REQUEST && !WindowCloseRequests.isApplicationQuit(handler.current()));
+	Expect.isTrue(window.requestClose(WINDOW_CLOSE_APPLICATION_QUIT) == request);
+	Expect.isTrue(window.requestClose(WINDOW_CLOSE_NATIVE_REQUEST) == request && WindowCloseRequests.isApplicationQuit(handler.current()));
 	var transaction = requiredTransaction(request); var saving = transaction.decide(WINDOW_CLOSE_DECISION_SAVE, 3LL); Expect.isTrue(saving.tag == WindowCloseResult.Applied && saving.data.Applied.state == WINDOW_CLOSE_SAVING && saving.data.Applied.attempt > 0LL);
 	var updated = transaction.decide(WINDOW_CLOSE_DECISION_SAVE, 4LL); Expect.isTrue(updated.tag == WindowCloseResult.Applied && updated.data.Applied.attempt == saving.data.Applied.attempt);
 	Expect.isTrue(transaction.completeSave(saving.data.Applied.attempt, 3LL, true, "").tag == WindowCloseResult.StaleRevision && window.isOpen());
@@ -103,6 +107,8 @@ void verifyNativeAndEnteredClose() {
 	first.nativeWindow().performClose(null); first.nativeWindow().performClose(null);
 	Expect.isTrue(first.isOpen() && handler.calls == 0); first.dispatchPendingEvents(); Expect.isTrue(handler.calls == 0); drain(context);
 	Expect.isTrue(handler.calls == 1 && handler.modalRejected && handler.transaction != null && second.isOpen());
+	var cause = (IWindowCloseCause?)handler.current();
+	Expect.isTrue(cause != null && cause.reason() == WINDOW_CLOSE_NATIVE_REQUEST);
 	handler.current().decide(WINDOW_CLOSE_DECISION_CANCEL, 1LL); Expect.isTrue(first.isOpen() && second.isOpen());
 	content.verifyUnchanged(); content.continueInput(); drain(context); content.verifyDelivered(); content.finish();
 	// The new request resolves from its entered callback. Native teardown must
@@ -175,7 +181,9 @@ void verifyQuitCapturedCancellation() {
 	var context = MacOSViewContext(WindowWake()); var first = MacOSWindow("captured first", 100.0, 100.0, null, context); var second = MacOSWindow("captured second", 100.0, 100.0, null, context);
 	Vector<MacOSWindow> windows = [first, second]; var scope = CallbackScope(); var a = WindowDecision(); var b = WindowDecision(); first.onCloseRequested(a, scope); second.onCloseRequested(b, scope);
 	var request = first.requestClose(WINDOW_CLOSE_PROGRAM_REQUEST); drain(context); var pending = requiredTransaction(request); var saving = pending.decide(WINDOW_CLOSE_DECISION_SAVE, 1LL);
+	Expect.isTrue(!WindowCloseRequests.isApplicationQuit(pending));
 	var group = MacOSWindowQuitCoordinator(windows, context);
+	Expect.isTrue(WindowCloseRequests.isApplicationQuit(pending));
 	Expect.isTrue(pending.completeSave(saving.data.Applied.attempt, 1LL, true, "").tag == WindowCloseResult.Applied && first.isOpen());
 	// This transaction did not exist when the group captured its members.
 	var newer = requiredTransaction(second.requestClose(WINDOW_CLOSE_PROGRAM_REQUEST)); newer.decide(WINDOW_CLOSE_DECISION_CANCEL, 2LL);
