@@ -2,6 +2,7 @@
 #include "../../../../../../src/stdlib/UI/Native/Shim/ShimBuiltinNames.h"
 #include "Windows/Win32ShimPrivate.h"
 #include "Shim/Menu.h"
+#include "Shim/ShimViews.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -144,6 +145,37 @@ static void controlMovement(BtrcShimWindow *window) {
     btrcShimControlDestroy(fill);
 }
 
+/* A GPU hole follows a nested tab view when that view moves out of the
+ * surrounding page, even if the page's own frame did not change. */
+static void moveNestedView(BtrcShimWindow *window) {
+    BtrcShimControl *outer = btrcShimTabsCreate(31, BTRC_SHIM_TABS_PAGES);
+    BtrcShimControl *inner = btrcShimTabsCreate(32, BTRC_SHIM_TABS_PAGES);
+    assert(outer && inner);
+    BtrcShimControl *page = btrcShimTabsInsert(outer, 0, 1, "Outer", "", false);
+    BtrcShimControl *nested = btrcShimTabsInsert(inner, 0, 2, "Inner", "", false);
+    assert(page && nested);
+    btrcShimWindowBeginPlacement(window);
+    btrcShimWindowPlace(window, outer, 0, 0, 300, 220, 0, 0, 300, 220);
+    btrcShimWindowEndPlacement(window);
+    btrcShimHostBeginPlacement(page);
+    btrcShimHostPlace(page, inner, 8, 8, 180, 140, 0, 0, 300, 180);
+    btrcShimHostEndPlacement(page);
+    btrcShimHostBeginPlacement(nested);
+    btrcShimHostPlaceHole(nested, 16, 12, 64, 48, 0, 0, 180, 90);
+    btrcShimHostEndPlacement(nested);
+    HRGN region = CreateRectRgn(0, 0, 0, 0);
+    assert(region && GetWindowRgn(btrcWinControlHandle(outer), region) == COMPLEXREGION);
+    btrcShimWindowBeginPlacement(window);
+    btrcShimWindowPlace(window, outer, 0, 0, 300, 220, 0, 0, 300, 220);
+    btrcShimWindowPlace(window, inner, 8, 8, 180, 140, 0, 0, 300, 180);
+    btrcShimWindowEndPlacement(window);
+    assert(GetWindowRgn(btrcWinControlHandle(outer), region) == SIMPLEREGION);
+    assert(GetWindowRgn(btrcWinControlHandle(inner), region) == COMPLEXREGION);
+    DeleteObject(region);
+    btrcShimControlDestroy(inner);
+    btrcShimControlDestroy(outer);
+}
+
 int main(void) {
     assert(btrcShimInit());
     BtrcShimMenu *tree = btrcShimMenuCreate(41, true);
@@ -173,6 +205,7 @@ int main(void) {
     assert(!GetMenu(window->handle));
 
     controlMovement(window);
+    moveNestedView(window);
     POINTER_FLAGS down = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
     POINTER_FLAGS move = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
     frame(window, 1, down, BTRC_SHIM_TOUCH_BEGAN, true);
