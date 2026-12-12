@@ -97,6 +97,7 @@ class LibTarget {
 	/// `-1` inherit from `[defaults].module_units`, `0` false, `1` true.
 	public int moduleUnitsOverride;
 
+	/// Creates the `[lib.<name>]` target built from `entry`, shared or static.
 	public LibTarget(string name, string entry, bool shared) {
 		self.name = name;
 		self.entry = entry;
