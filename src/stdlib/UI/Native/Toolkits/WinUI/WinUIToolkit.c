@@ -6,8 +6,9 @@
  * the input method for drawn content are the Win32 toolkit's. Its controls are WinUI 3 elements, each in
  * a XAML island of its own (WinUIControls.c). The probe starts the Windows
  * Runtime, checks the metadata reader on Windows.Foundation, bootstraps the
- * Windows App Runtime and resolves every interface the toolkit calls; any
- * failure names its cause, and automatic selection goes on to win32. */
+ * Windows App Runtime, resolves every interface the toolkit calls and
+ * starts XAML; any failure names its cause, and automatic selection goes on
+ * to win32. */
 #include "../../Shim/ShimBuiltinNames.h"
 #include "../../Shim/ShimToolkit.h"
 #include "WinUIPrivate.h"
@@ -16,16 +17,28 @@
 
 static char failure[512];
 
+/* The probe takes the path the start takes, so it cannot pass and the start
+ * then fail: it bootstraps the runtime and starts XAML on this thread (the
+ * dispatcher queue, the application, the XAML manager and the control
+ * styles). The program chooses the toolkit and starts it on one thread
+ * (ShimToolkits.choose, then btrcShimInit), and the start reuses what the
+ * probe made. */
 static bool probe(char* reason, unsigned int reasonSize) {
 	if (!btrcRtStart(reason, reasonSize) || !btrcRtSelfTest(reason, reasonSize) || !btrcXamlBootstrap(reason, reasonSize)) { return false; }
 	if (!btrcRtResolve("", reason, reasonSize)) {
 		btrcXamlBootstrapShutdown();
 		return false;
 	}
-	return true;
+	/* XAML makes windows of its own, so the awareness Win32's start sets
+	 * comes first. */
+	if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) && !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+		(void)snprintf(reason, reasonSize, "the process already chose a DPI awareness other than per-monitor v2");
+		return false;
+	}
+	return btrcXamlStart(reason, reasonSize);
 }
 
-/* Win32's start, then XAML's on the same thread. */
+/* Win32's start on the thread XAML started on. */
 static bool start(void) {
 	if (!btrcShimInit()) { return false; }
 	if (!btrcXamlStart(failure, sizeof failure)) {

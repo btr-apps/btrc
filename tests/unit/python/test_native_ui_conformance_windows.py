@@ -123,12 +123,31 @@ def test_windows_conformance_case(name, frontend, target, sanitized):
     assert result.returncode == 0 and f"CASE {name} PASS" in result.stdout, report
 
 
+def toolkit_report(executable, environment, choice=""):
+    """Runs toolkit.report with BTRC_UI_TOOLKIT set to `choice` ("" for none):
+    the exit code, the output, and the TOOLKIT line's name and reason."""
+    run = {key: value for key, value in environment.items() if key != "BTRC_UI_TOOLKIT"}
+    if choice:
+        run["BTRC_UI_TOOLKIT"] = choice
+    result = shell.run_shell([str(executable), "toolkit.report"], run, 180)
+    output = result.stdout + result.stderr
+    line = re.search(r"^TOOLKIT (\w+): (.*)$", result.stdout, flags=re.M)
+    return result.returncode, output, (line.group(1), line.group(2).strip()) if line else None
+
+
+def windows_report_environment():
+    environment = {key: value for key, value in os.environ.items() if key != "BTRC_UI_TOOLKIT"}
+    environment.update({"BTRC_UI_PRIVATE_SESSION": "1", "BTRC_CONFORMANCE_TRACE": "1"})
+    return environment
+
+
 @pytest.mark.parametrize("target", sorted(shell.TARGETS))
 @pytest.mark.parametrize("frontend", sorted(shell.FRONTENDS))
 def test_windows_winui_starts_or_says_why(frontend, target):
-    """BTRC_UI_TOOLKIT=winui starts WinUI or refuses with the probe's reason;
-    with no choice made, a machine without the Windows App Runtime runs on
-    win32."""
+    """BTRC_UI_TOOLKIT=winui starts WinUI or refuses with the probe's reason,
+    and with no choice made the program starts on what that says: WinUI when
+    it starts, win32 with WinUI's reason when it does not. The probe takes
+    the start's path, so the two never disagree."""
     if sys.platform != "win32":
         pytest.skip("requires Windows: windows.yml's win32-native job runs the executables the build tests publish")
     directory = published(target)
@@ -136,18 +155,41 @@ def test_windows_winui_starts_or_says_why(frontend, target):
         pytest.skip("BTRC_WIN32_EVIDENCE_DIR names no published Windows conformance executables")
     executable = directory.resolve() / suite_name(frontend, target, False)
     assert (executable.parent / "btrc-toolkit-winui.dll").is_file()
-    environment = {key: value for key, value in os.environ.items() if key != "BTRC_UI_TOOLKIT"}
-    environment.update({"BTRC_UI_PRIVATE_SESSION": "1", "BTRC_CONFORMANCE_TRACE": "1"})
-    automatic = shell.run_shell([str(executable), "toolkit.report"], environment, 180)
-    assert automatic.returncode == 0 and "CASE toolkit.report PASS" in automatic.stdout, (
-        automatic.stdout + automatic.stderr
-    )
-    forced = shell.run_shell([str(executable), "toolkit.report"], {**environment, "BTRC_UI_TOOLKIT": "winui"}, 180)
-    output = forced.stdout + forced.stderr
-    if forced.returncode != 0:
-        assert "BTRC_UI_TOOLKIT=winui: winui cannot start here: " in output, output
+    environment = windows_report_environment()
+    code, output, chosen = toolkit_report(executable, environment)
+    assert code == 0 and "CASE toolkit.report PASS" in output and chosen is not None, output
+    forced_code, forced, forced_chosen = toolkit_report(executable, environment, "winui")
+    if forced_code != 0:
+        assert "BTRC_UI_TOOLKIT=winui: winui cannot start here: " in forced, forced
+        assert chosen[0] == "win32" and "(winui: winui cannot start here: " in chosen[1], output
     else:
-        assert "CASE toolkit.report PASS" in output, output
+        assert "CASE toolkit.report PASS" in forced and forced_chosen == ("winui", "BTRC_UI_TOOLKIT=winui"), forced
+        assert chosen[0] == "winui", output
+
+
+@pytest.mark.parametrize("target", sorted(shell.TARGETS))
+@pytest.mark.parametrize("frontend", sorted(shell.FRONTENDS))
+def test_windows_winui_falls_back_when_xaml_cannot_start(tmp_path, frontend, target):
+    """A program whose resources.pri is broken cannot give XAML the WinUI
+    control styles: WinUI's probe fails at XAML's start, so with no choice
+    made the program starts on win32 with that reason, and
+    BTRC_UI_TOOLKIT=winui refuses with it."""
+    if sys.platform != "win32":
+        pytest.skip("requires Windows: windows.yml's win32-native job runs the executables the build tests publish")
+    directory = published(target)
+    if directory is None:
+        pytest.skip("BTRC_WIN32_EVIDENCE_DIR names no published Windows conformance executables")
+    name = suite_name(frontend, target, False)
+    for file in (name, "btrc-toolkit-winui.dll"):
+        shutil.copy2(directory.resolve() / file, tmp_path / file)
+    (tmp_path / "resources.pri").write_bytes(b"Z" * 4096)
+    environment = windows_report_environment()
+    code, output, chosen = toolkit_report(tmp_path / name, environment)
+    assert code == 0 and "CASE toolkit.report PASS" in output, output
+    assert chosen is not None and chosen[0] == "win32", output
+    assert chosen[1].startswith("automatic: fallback (winui: winui cannot start here: "), output
+    forced_code, forced, _ = toolkit_report(tmp_path / name, environment, "winui")
+    assert forced_code != 0 and "BTRC_UI_TOOLKIT=winui: winui cannot start here: " in forced, forced
 
 
 @pytest.mark.parametrize("target", sorted(shell.TARGETS))

@@ -41,8 +41,10 @@ bool btrcRtStart(char* reason, size_t size);
 
 /* Checks the whole calling path on interfaces every Windows has: resolves
  * Windows.Foundation's property value interfaces from the system's
- * metadata, boxes a string through the resolved slot and reads it back.
- * False with the reason when the metadata reader or the call path is wrong. */
+ * metadata, boxes a string through the resolved slot and reads it back,
+ * and derives EventHandler<Object>'s identifier from its signature. False
+ * with the reason when the metadata reader, the call path or the derivation
+ * is wrong. */
 bool btrcRtSelfTest(char* reason, size_t size);
 
 /* Resolves every interface and method XamlInterfaces.h names whose
@@ -141,6 +143,12 @@ typedef void (*BtrcRtInvoke)(void* context, void* sender, void* args);
 void* btrcRtDelegate(const IID* type, BtrcRtInvoke invoke, void* context);
 /* Windows.Foundation.EventHandler<Object>. */
 extern const IID btrcRtObjectEventHandler;
+/* Windows.Foundation.TypedEventHandler<Object, T> for the runtime class
+ * `argsClass` (its full name), whose default interface is `argsInterface`
+ * (a resolved interface of XamlInterfaces.h): the version 5 UUID of its
+ * signature, as the Windows Runtime derives a parameterized type's
+ * identifier. False when that interface is not resolved. */
+bool btrcRtTypedObjectHandler(const char* argsClass, int argsInterface, IID* type);
 /* A delegate boxed as an Object, for a parameter of that type such as
  * UIElement.AddHandler's: an IReference<T>, whose identifier is
  * `reference`, of a delegate of type T. Its Value is `delegate`. Retained

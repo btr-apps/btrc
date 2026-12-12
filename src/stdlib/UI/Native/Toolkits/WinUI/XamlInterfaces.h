@@ -26,6 +26,10 @@
 	I(DesktopSiteBridge, "Microsoft.UI.Content.IDesktopSiteBridge") \
 	I(ApplicationFactory, "Microsoft.UI.Xaml.IApplicationFactory") \
 	I(Application, "Microsoft.UI.Xaml.IApplication") \
+	I(Application2, "Microsoft.UI.Xaml.IApplication2") \
+	I(ResourceManagerRequestedEventArgs, "Microsoft.UI.Xaml.IResourceManagerRequestedEventArgs") \
+	I(ResourceManagerFactory, "Microsoft.Windows.ApplicationModel.Resources.IResourceManagerFactory") \
+	I(ResourceManager, "Microsoft.Windows.ApplicationModel.Resources.IResourceManager") \
 	I(XamlMetadataProvider, "Microsoft.UI.Xaml.Markup.IXamlMetadataProvider") \
 	I(ResourceDictionary, "Microsoft.UI.Xaml.IResourceDictionary") \
 	I(UIElement, "Microsoft.UI.Xaml.IUIElement") \
@@ -98,6 +102,9 @@
 	M(DesktopSiteBridge, Show) \
 	M(ApplicationFactory, CreateInstance) \
 	M(Application, get_Resources) \
+	M(Application2, add_ResourceManagerRequested) \
+	M(ResourceManagerRequestedEventArgs, put_CustomResourceManager) \
+	M(ResourceManagerFactory, CreateInstance) \
 	M(XamlMetadataProvider, GetXamlType) \
 	M(XamlMetadataProvider, GetXamlTypeByFullName) \
 	M(XamlMetadataProvider, GetXmlnsDefinitions) \

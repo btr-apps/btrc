@@ -424,8 +424,10 @@ its `probe`. The order:
      the other, then `wayland`.
    - Windows: `winui`, then `win32`. The `winui` module's `probe` succeeds
      only on Windows 10 1809 or later with a Windows App Runtime from 1.4
-     that the module can add to the process (section 8.6) and whose
-     metadata has every interface the module calls.
+     that the module can add to the process (section 8.6), whose metadata
+     has every interface the module calls, and on which XAML starts with
+     the WinUI control styles. The probe starts XAML itself, so `winui`
+     cannot pass the probe and then fail to start.
 
 Each toolkit is tried once. `GUI.toolkit()` returns the chosen name and
 `GUI.toolkitReason()` says why, followed by the toolkits that could not
@@ -604,7 +606,7 @@ The seam adds what the suite cannot see from the facade:
 | `tests/native/gui/toolkit/ToolkitDispatch.c` (run by the same test) | against a fake linked-in toolkit and modules built from `ToolkitModule.c`: calls before a choice reach the linked-in toolkit, bad names and bad modules (missing, unset member, other ABI, refusing probe, no table, short family, wrong name) are refused with their reason, a module is loaded, chosen once and serves every call, `btrcShimInit` keeps a choice or takes the linked-in toolkit, and absent optional families answer null, false or empty |
 | `tests/corpus/stdlib/ToolkitChoice.btrc` | the selection rule of 8.2 for every platform |
 | conformance case `toolkit.report` | the running toolkit is one of the platform's, honours `BTRC_UI_TOOLKIT`, has a reason, and refuses a preference once the application exists |
-| `test_shim_toolkit.py`, `test_windows_winui_starts_or_says_why` | the `winui` module compiles every Windows source of the linked-in toolkit but its table, plus its own; on Windows, `BTRC_UI_TOOLKIT=winui` starts WinUI or refuses with the probe's reason, and automatic selection starts either way |
+| `test_shim_toolkit.py`, `test_windows_winui_starts_or_says_why`, `test_windows_winui_falls_back_when_xaml_cannot_start` | the `winui` module compiles every Windows source of the linked-in toolkit but its table, plus its own; on Windows, `BTRC_UI_TOOLKIT=winui` starts WinUI or refuses with the probe's reason, and automatic selection starts WinUI exactly when that starts and otherwise win32 with WinUI's reason; with a broken `resources.pri` beside the program, XAML cannot start, automatic selection runs on win32 and `BTRC_UI_TOOLKIT=winui` refuses |
 
 Each toolkit agent adds its module's own probe and the cases its new
 families need (toolbar, split, table, popover and the rest of 8.3), owns
@@ -748,14 +750,37 @@ The module imports only system libraries. Its probe
    the metadata's `GuidAttribute` and each method's vtable slot from the
    order of its methods (an `OverloadAttribute` gives an overload's ABI
    name), from `RoGetMetaDataFile` or the `.winmd` files beside
-   `Microsoft.UI.Xaml.dll`.
+   `Microsoft.UI.Xaml.dll`;
+5. starts XAML on the thread, the one that will start the toolkit: a
+   dispatcher queue, an `Application` composed with an outer object whose
+   `IXamlMetadataProvider` forwards to the WinUI controls' provider, the
+   XAML manager, and `XamlControlsResources` merged into the application's
+   resources.
 
 A failed step is the reason `GUI.toolkitReason()` reports, and automatic
-selection goes on to `win32`. Initialization then makes a dispatcher queue
-on the thread, an `Application` composed with an outer object whose
-`IXamlMetadataProvider` forwards to the WinUI controls' provider, the XAML
-manager, and merges `XamlControlsResources` into the application's
-resources. Islands take their parent's `WindowId` from
+selection goes on to `win32`; `BTRC_UI_TOOLKIT=winui` fails with it. A
+failure in step 5 closes what XAML made and leaves the runtime in the
+package graph, since its libraries are loaded. Initialization then starts
+Win32's window system on the same thread and keeps what the probe made.
+
+`XamlControlsResources` loads the control styles from
+`ms-appx:///Microsoft.UI.Xaml/Themes/themeresources.xaml`, which XAML
+looks up in the process's resource index. In an unpackaged process that
+index is the program's own `resources.pri` or `<program>.pri`, which a
+WinUI program's build merges the runtime's resources into; the runtime's
+place in the package graph does not make its index the program's. A btrc
+program has none, and on a clean machine with the runtime installer's 1.8
+(8000.921.1539.0) the styles then cannot be made (earlier runs on the
+Store's servicing build, 8000.994.2142.0, made them). So when the program has
+no index of its own, the module answers `Application.ResourceManagerRequested`
+with an MRT Core `ResourceManager` over the runtime's `resources.pri`
+beside `Microsoft.UI.Xaml.dll`. The handler's type,
+`TypedEventHandler<Object, ResourceManagerRequestedEventArgs>`, is
+parameterized; its identifier is derived from its signature and the
+argument's interface identifier in the metadata, as Windows derives it.
+A program that ships its own index keeps it.
+
+Islands take their parent's `WindowId` from
 `Windowing_GetWindowIdFromWindow` in the runtime's
 `Microsoft.Internal.FrameworkUdk.dll`, as the SDK's `Microsoft.UI.Interop.h`
 does; the runtime has no Windows Runtime class for it.
