@@ -2081,6 +2081,8 @@ EM_JS(void, btrcJsElementSetAccessibilityLabel, (int elementId, const char* labe
 	if (!el) {
 		return;
 	}
+	/* Composite wrappers handle geometry. Name the semantic control within. */
+	el = el.btrcLabelTarget || el;
 	var label = UTF8ToString(labelPtr);
 	if (label.length > 0) {
 		el.setAttribute("aria-label", label);

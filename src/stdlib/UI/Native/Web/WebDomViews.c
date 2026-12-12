@@ -279,7 +279,7 @@ EM_JS(void, btrcJsDataStyles, (void), {
 		".btrc-grid th{height:36px;font-weight:600;text-align:start;}" +
 		".btrc-grid th button{all:unset;display:flex;align-items:center;gap:4px;cursor:default;}" +
 		".btrc-grid tbody tr[aria-selected=true]{background:color-mix(in srgb,var(--btrc-accent,#0a84ff) 20%,transparent);}" +
-		".btrc-grid:focus-visible tbody tr.btrc-anchor{outline:2px solid var(--btrc-accent,#0a84ff);outline-offset:-2px;}" +
+		".btrc-grid table:focus-visible tbody tr.btrc-anchor{outline:2px solid var(--btrc-accent,#0a84ff);outline-offset:-2px;}" +
 		".btrc-grid .btrc-expander{all:unset;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;transition:transform 0.15s;}" +
 		".btrc-grid tr[aria-expanded=true] .btrc-expander{transform:rotate(90deg);}" +
 		".btrc-tabs{display:flex;flex-direction:column;}" +
@@ -609,8 +609,11 @@ EM_JS(void, btrcJsTableBuild, (int table, int outline), {
 	var v = w.views;
 	var el = w.nodes[table];
 	el.classList.add("btrc-grid");
-	el.tabIndex = 0;
+	el.tabIndex = -1;
 	var t = document.createElement("table");
+	t.tabIndex = 0;
+	el.btrcLabelTarget = t;
+	el.addEventListener("focus", function() { t.focus({preventScroll: true}); });
 	t.setAttribute("role", outline ? "treegrid" : "grid");
 	t.setAttribute("aria-multiselectable", "true");
 	var head = document.createElement("thead");
@@ -679,7 +682,7 @@ EM_JS(void, btrcJsTableActions, (int table), {
 				if (e.key === "Enter" || e.key === "Escape") {
 					e.preventDefault();
 					finish(e.key === "Enter");
-					el.focus({preventScroll: true});
+					s.table.focus({preventScroll: true});
 				}
 				e.stopPropagation();
 			});
@@ -733,6 +736,7 @@ EM_JS(void, btrcJsTableCells, (int table, const char* chevron), {
 		var b = tr.btrc;
 		if (b.row !== row) {
 			b.row = row;
+			tr.id = "btrc-table-" + table + "-row-" + row;
 			tr.style.transform = "translateY(" + row * s.rowHeight + "px)";
 			tr.setAttribute("aria-rowindex", String(row + 2));
 		}
@@ -779,7 +783,7 @@ EM_JS(void, btrcJsTableCells, (int table, const char* chevron), {
 				}
 			}
 		}
-		tr.classList.toggle("btrc-anchor", Module._btrcWebDomTableAnchor(table) === row);
+		tr.classList.toggle("btrc-anchor", s.anchor === row);
 	};
 })
 
@@ -808,9 +812,18 @@ EM_JS(void, btrcJsTableFrames, (int table), {
 		s.lastTop = top;
 		var start = Math.max(0, Math.min(first - 4, s.rows - size));
 		if (s.editor && (s.editor.row < start || s.editor.row >= start + size)) s.editor.finish(true);
+		s.anchor = Module._btrcWebDomTableAnchor(table);
 		for (var r = start; r < start + size; r++) {
 			var tr2 = s.pool[r % size];
 			if (s.dirty || tr2.btrc.row !== r) s.bind(tr2, r);
+		}
+		/* A recycled row must stop being the active descendant when it
+		 * no longer represents the keyboard anchor. */
+		var active = s.anchor >= start && s.anchor < start + size ? s.pool[s.anchor % size].id : "";
+		if (active !== s.active) {
+			s.active = active;
+			if (active) s.table.setAttribute("aria-activedescendant", active);
+			else s.table.removeAttribute("aria-activedescendant");
 		}
 		s.dirty = false;
 		if (first !== s.first || direction === 0) {
@@ -1048,6 +1061,7 @@ EM_JS(void, btrcJsTabsCreate, (int tabs, int style, const char* addSvg), {
 	var list = document.createElement("div");
 	list.className = "btrc-tablist";
 	list.setAttribute("role", "tablist");
+	el.btrcLabelTarget = list;
 	var add = document.createElement("button");
 	add.type = "button";
 	add.className = "btrc-tab-add";

@@ -145,6 +145,8 @@ def drive(tools: DevTools, url: str) -> None:
     more = tree.named("button", "More")
     assert len(more) == 1 and prop(more[0], "hasPopup") == "menu"
     assert len(tree.named("navigation", "Sidebar")) == 1
+    assert len(tree.named("grid", "Rows")) == 1
+    assert len(tree.named("tablist", "Documents")) == 1
     notes = tree.named("tab", "Notes")
     assert len(notes) == 1 and prop(notes[0], "selected") is True
     assert len(tree.named("button", "Close Photos")) == 1
@@ -185,6 +187,14 @@ def drive(tools: DevTools, url: str) -> None:
     # The table: select, activate, check, sort.
     page.click(".btrc-grid tbody tr[aria-rowindex='4'] td[data-col='0']")
     page.wait("table selection 2")
+    tools.wait_for(
+        """(() => {
+            const grid = document.querySelector('[role=grid]');
+            const row = document.getElementById(grid.getAttribute('aria-activedescendant'));
+            return row && grid.contains(row) && row.getAttribute('aria-selected') === 'true'
+                && row.getAttribute('aria-rowindex') === '4';
+        })()"""
+    )
     page.click(".btrc-grid tbody tr[aria-rowindex='3'] input[type=checkbox]")
     page.wait("table toggled 1 done true")
     tools.evaluate("window.firstCell = document.querySelector('.btrc-grid tbody td'); void 0")
@@ -210,6 +220,7 @@ def drive(tools: DevTools, url: str) -> None:
         f"document.querySelector('.btrc-grid').scrollTop = {FAR_ROW * ROW_HEIGHT}"
     )
     page.wait("table edited 2 name Renamed")
+    tools.wait_for("!document.querySelector('[role=grid]').hasAttribute('aria-activedescendant')")
     assert tools.evaluate("""!document.querySelector('.btrc-grid tbody input[type="text"]')""")
     tools.wait_for(
         "(() => { const g = document.querySelector('.btrc-grid'); const first = Math.floor(g.scrollTop / 32);"

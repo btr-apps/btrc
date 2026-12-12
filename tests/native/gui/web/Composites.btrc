@@ -112,6 +112,7 @@ class Composites implements IToolbarHandler, ISplitLayoutHandler, ITableViewHand
 		self.layout.onCollapsed(self, self.scope);
 
 		var content = self.layout.pane(1);
+		self.tabs.setAccessibilityLabel("Documents");
 		var notes = self.tabs.insertTab(0, "notes", "Notes", "", true);
 		self.tabs.insertTab(1, "photos", "Photos", "", true);
 		self.tabs.setAddButton(true);
