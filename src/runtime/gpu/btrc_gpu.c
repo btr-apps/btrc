@@ -129,6 +129,18 @@ typedef struct FrontUploadFlush {
     BtrcGpuFence* fence;
 } FrontUploadFlush;
 
+/* A committed copy, recorded into the upload batch at the next flush. */
+typedef struct FrontUploadCopy {
+    BtrcGpuBuffer* source;          /* the ring page */
+    BtrcGpuTexture* texture;        /* the destination texture, or NULL */
+    BtrcGpuBuffer* buffer;          /* the destination buffer, or NULL */
+    uint64_t sourceOffset;          /* a buffer copy's offset in the page */
+    uint64_t bufferOffset;
+    uint64_t size;
+    BtrcGpuTexelLayout layout;      /* a texture copy's rows in the page */
+    BtrcGpuTextureRegion region;
+} FrontUploadCopy;
+
 /* Pages hold this much unless one upload needs more. */
 #define FRONT_UPLOAD_PAGE (4u * 1024u * 1024u)
 
@@ -150,7 +162,12 @@ typedef struct FrontDevice {
     atomic_flag uploadLock;
     FrontUploadPage* uploadCurrent; /* the page being filled */
     FrontUploadPage* uploadPages;   /* every other page, oldest use first */
-    BtrcGpuBatch* uploadBatch;      /* copies recorded since the last flush */
+    /* Copies committed since the last flush. Only a flush records them:
+     * a commit may come from any thread, and a backend batch is recorded
+     * by the thread that submits it. */
+    FrontUploadCopy* uploadCopies;
+    uint32_t uploadCopyCount;
+    uint32_t uploadCopyCapacity;
     uint64_t uploadNextFlush;       /* the number the next flush gets */
     uint64_t uploadCompleted;       /* every flush up to this one finished */
     FrontUploadFlush* uploadFlushes; /* in flight, oldest first */
@@ -683,6 +700,7 @@ BtrcGpuDevice* btrc_gpu_device_open(const BtrcGpuDeviceDescriptor* descriptor, B
 }
 
 static void front_upload_close(FrontDevice* device);
+static void front_upload_forget(FrontDevice* device, const BtrcGpuBuffer* buffer, const BtrcGpuTexture* texture);
 
 void btrc_gpu_device_close(BtrcGpuDevice* handle) {
     FrontDevice* device = front_device(handle);
@@ -1023,11 +1041,19 @@ BtrcGpuBuffer* btrc_gpu_buffer_wrap_host(BtrcGpuDevice* handle, const BtrcGpuBuf
     return front_wrap_buffer(device, backend, &forwarded, error);
 }
 
-void btrc_gpu_buffer_destroy(BtrcGpuBuffer* handle) {
+/* Destroys a buffer no committed copy names: the ring's own pages. */
+static void front_buffer_release(BtrcGpuBuffer* handle) {
     FrontBuffer* buffer = front_buffer(handle);
     if (buffer == NULL) { return; }
     buffer->device->driver->buffer_destroy(buffer->backend);
     free(buffer);
+}
+
+void btrc_gpu_buffer_destroy(BtrcGpuBuffer* handle) {
+    FrontBuffer* buffer = front_buffer(handle);
+    if (buffer == NULL) { return; }
+    front_upload_forget(buffer->device, handle, NULL);
+    front_buffer_release(handle);
 }
 
 uint64_t btrc_gpu_buffer_size(BtrcGpuBuffer* handle) { return handle != NULL ? front_buffer(handle)->size : 0u; }
@@ -1405,6 +1431,7 @@ void btrc_gpu_texture_destroy(BtrcGpuTexture* handle) {
     FrontTexture* texture = front_texture(handle);
     /* A surface frame belongs to its surface. */
     if (texture == NULL || texture->borrowed) { return; }
+    front_upload_forget(texture->device, NULL, handle);
     texture->device->driver->texture_destroy(texture->backend);
     free(texture);
 }
@@ -2425,7 +2452,7 @@ static FrontUploadPage* front_upload_page(FrontDevice* device, uint64_t size, Bt
     page->bytes = page->buffer != NULL ? (unsigned char*)btrc_gpu_buffer_contents(page->buffer) : NULL;
     if (page->bytes == NULL) {
         if (page->buffer != NULL) {
-            btrc_gpu_buffer_destroy(page->buffer);
+            front_buffer_release(page->buffer);
             front_fail(error, BTRC_GPU_INTERNAL, "the upload ring's page has no host address");
         }
         free(page);
@@ -2492,10 +2519,34 @@ void* btrc_gpu_upload_reserve(BtrcGpuDevice* handle, uint64_t size, uint64_t ali
     return span->bytes;
 }
 
-/* The upload batch, begun on first use. Called with the lock held. */
-static BtrcGpuBatch* front_upload_batch(FrontDevice* device, BtrcGpuError* error) {
-    if (device->uploadBatch == NULL) { device->uploadBatch = btrc_gpu_batch_begin((BtrcGpuDevice*)(void*)device, error); }
-    return device->uploadBatch;
+/* Room for one more committed copy. Called with the lock held. */
+static FrontUploadCopy* front_upload_copy(FrontDevice* device, BtrcGpuError* error) {
+    if (device->uploadCopyCount == device->uploadCopyCapacity) {
+        uint32_t capacity = device->uploadCopyCapacity == 0u ? 64u : device->uploadCopyCapacity * 2u;
+        FrontUploadCopy* grown = (FrontUploadCopy*)realloc(device->uploadCopies, capacity * sizeof *grown);
+        if (grown == NULL) {
+            front_out_of_memory(error);
+            return NULL;
+        }
+        device->uploadCopies = grown;
+        device->uploadCopyCapacity = capacity;
+    }
+    FrontUploadCopy* copy = &device->uploadCopies[device->uploadCopyCount++];
+    memset(copy, 0, sizeof *copy);
+    return copy;
+}
+
+/* Forgets the committed copies into a buffer or texture being destroyed. */
+static void front_upload_forget(FrontDevice* device, const BtrcGpuBuffer* buffer, const BtrcGpuTexture* texture) {
+    front_upload_lock(device);
+    uint32_t kept = 0u;
+    for (uint32_t index = 0u; index < device->uploadCopyCount; index++) {
+        FrontUploadCopy* copy = &device->uploadCopies[index];
+        if ((buffer != NULL && copy->buffer == buffer) || (texture != NULL && copy->texture == texture)) { continue; }
+        device->uploadCopies[kept++] = *copy;
+    }
+    device->uploadCopyCount = kept;
+    front_upload_unlock(device);
 }
 
 /* Checks a span against the ring, closes it and marks its page as the
@@ -2514,28 +2565,37 @@ static bool front_upload_span(FrontDevice* device, const BtrcGpuUploadSpan* span
 bool btrc_gpu_upload_commit_buffer(BtrcGpuDevice* handle, const BtrcGpuUploadSpan* span, BtrcGpuBuffer* destination, uint64_t destinationOffset, BtrcGpuError* error) {
     FrontDevice* device = front_device(handle);
     if (device == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "committing an upload needs the device"); }
+    if (destination == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "committing a buffer upload needs the destination"); }
     front_upload_lock(device);
-    BtrcGpuBatch* batch = front_upload_span(device, span, error) ? front_upload_batch(device, error) : NULL;
-    bool recorded = batch != NULL && btrc_gpu_batch_copy_buffer(batch, span->buffer, span->offset, destination, destinationOffset, span->size, error);
-    if (recorded) { device->uploadStatistics.copies++; }
+    FrontUploadCopy* copy = front_upload_span(device, span, error) ? front_upload_copy(device, error) : NULL;
+    if (copy != NULL) {
+        copy->source = span->buffer;
+        copy->sourceOffset = span->offset;
+        copy->buffer = destination;
+        copy->bufferOffset = destinationOffset;
+        copy->size = span->size;
+        device->uploadStatistics.copies++;
+    }
     front_upload_unlock(device);
-    return recorded;
+    return copy != NULL;
 }
 
 bool btrc_gpu_upload_commit_texture(BtrcGpuDevice* handle, const BtrcGpuUploadSpan* span, const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* destination, BtrcGpuError* error) {
     FrontDevice* device = front_device(handle);
     if (device == NULL || layout == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "committing a texture upload needs the device and a layout"); }
+    if (destination == NULL || destination->texture == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "committing a texture upload needs the destination"); }
     front_upload_lock(device);
-    BtrcGpuBatch* batch = front_upload_span(device, span, error) ? front_upload_batch(device, error) : NULL;
-    bool recorded = false;
-    if (batch != NULL) {
-        BtrcGpuTexelLayout placed = *layout;
-        placed.offset += span->offset;
-        recorded = btrc_gpu_batch_copy_buffer_to_texture(batch, span->buffer, &placed, destination, error);
+    FrontUploadCopy* copy = front_upload_span(device, span, error) ? front_upload_copy(device, error) : NULL;
+    if (copy != NULL) {
+        copy->source = span->buffer;
+        copy->texture = destination->texture;
+        copy->layout = *layout;
+        copy->layout.offset += span->offset;
+        copy->region = *destination;
+        device->uploadStatistics.copies++;
     }
-    if (recorded) { device->uploadStatistics.copies++; }
     front_upload_unlock(device);
-    return recorded;
+    return copy != NULL;
 }
 
 void* btrc_gpu_upload_reserve_texture(BtrcGpuDevice* handle, const BtrcGpuTextureRegion* destination, BtrcGpuUploadSpan* span, BtrcGpuTexelLayout* layout, BtrcGpuError* error) {
@@ -2597,22 +2657,39 @@ bool btrc_gpu_upload_flush(BtrcGpuDevice* handle, BtrcGpuError* error) {
     FrontDevice* device = front_device(handle);
     if (device == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "flushing uploads needs the device"); }
     front_upload_lock(device);
-    BtrcGpuBatch* batch = device->uploadBatch;
-    if (batch == NULL) {
+    if (device->uploadCopyCount == 0u) {
         front_upload_unlock(device);
         return true;
     }
-    device->uploadBatch = NULL;
     if (device->uploadFlushCount == device->uploadFlushCapacity) {
         uint32_t capacity = device->uploadFlushCapacity == 0u ? 16u : device->uploadFlushCapacity * 2u;
         FrontUploadFlush* grown = (FrontUploadFlush*)realloc(device->uploadFlushes, capacity * sizeof *grown);
         if (grown == NULL) {
-            btrc_gpu_batch_discard(batch);
             front_upload_unlock(device);
             return front_out_of_memory(error);
         }
         device->uploadFlushes = grown;
         device->uploadFlushCapacity = capacity;
+    }
+    /* The flushing thread records every committed copy: committing threads
+     * never touch a backend batch. A copy that fails to record drops the
+     * flush; its pages come free once a later flush finishes. */
+    uint32_t count = device->uploadCopyCount;
+    device->uploadCopyCount = 0u;
+    BtrcGpuBatch* batch = btrc_gpu_batch_begin(handle, error);
+    bool recorded = batch != NULL;
+    for (uint32_t index = 0u; recorded && index < count; index++) {
+        const FrontUploadCopy* copy = &device->uploadCopies[index];
+        if (copy->texture != NULL) {
+            recorded = btrc_gpu_batch_copy_buffer_to_texture(batch, copy->source, &copy->layout, &copy->region, error);
+        } else {
+            recorded = btrc_gpu_batch_copy_buffer(batch, copy->source, copy->sourceOffset, copy->buffer, copy->bufferOffset, copy->size, error);
+        }
+    }
+    if (!recorded) {
+        if (batch != NULL) { btrc_gpu_batch_discard(batch); }
+        front_upload_unlock(device);
+        return false;
     }
     BtrcGpuFence* fence = front_batch_submit(batch, error);
     /* A batch that failed to submit never runs: its pages are free at once. */
@@ -2635,13 +2712,13 @@ void btrc_gpu_upload_statistics(BtrcGpuDevice* handle, BtrcGpuUploadStatistics* 
     front_upload_unlock(device);
 }
 
-/* Drops unsubmitted copies and frees the pages. The backend's device_close
+/* Drops unflushed copies and frees the pages. The backend's device_close
  * waits for the GPU, and a destroyed buffer lives until its copies ran. */
 static void front_upload_close(FrontDevice* device) {
-    if (device->uploadBatch != NULL) {
-        btrc_gpu_batch_discard(device->uploadBatch);
-        device->uploadBatch = NULL;
-    }
+    free(device->uploadCopies);
+    device->uploadCopies = NULL;
+    device->uploadCopyCount = 0u;
+    device->uploadCopyCapacity = 0u;
     for (uint32_t index = 0u; index < device->uploadFlushCount; index++) { btrc_gpu_fence_destroy(device->uploadFlushes[index].fence); }
     free(device->uploadFlushes);
     device->uploadFlushes = NULL;
@@ -2651,7 +2728,7 @@ static void front_upload_close(FrontDevice* device) {
     while (device->uploadPages != NULL) {
         FrontUploadPage* page = device->uploadPages;
         device->uploadPages = page->next;
-        btrc_gpu_buffer_destroy(page->buffer);
+        front_buffer_release(page->buffer);
         free(page);
     }
 }

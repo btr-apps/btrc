@@ -1428,7 +1428,12 @@ void btrc_gpu_upload_statistics(BtrcGpuDevice* device, BtrcGpuUploadStatistics* 
   can therefore decode straight into a span while the frame thread keeps
   submitting, and drop it if the work went stale.
 - **Threads.** Every call is safe from any thread; one lock guards the ring.
-  A committed copy goes out with the device's next batch submit.
+  A commit only queues its copy: the thread that flushes records the queued
+  copies into the upload batch and submits it, so a committing thread never
+  touches a backend batch (the Vulkan backend records a device's batches on
+  one thread at a time). A committed copy goes out with the device's next
+  batch submit. Destroying a buffer or texture drops the queued copies into
+  it.
 
 In `Library.GPU`, `GPUTexture2D`, `GPUTexture2DArray` and the other texture
 upload methods write into the ring (swizzling BGRA and converting halves on
