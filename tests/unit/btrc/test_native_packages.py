@@ -705,6 +705,44 @@ def test_windows_binding_target_is_a_row_triple_or_alias(
         assert selfhost_plan.read_bytes() == reference_plan.read_bytes()
 
 
+def test_frameworks_requested_by_independent_modules_link_once(semantic_btrcc: Path, tmp_path: Path) -> None:
+    """Each capture module can be built alone or with the other one."""
+    declaration = '\n[[native.frameworks]]\nname = "AVFoundation"\nos = ["macos"]\n'
+    modules = ("DisplayMetrics", "FramePatternProbe")
+    _manifest(tmp_path, "capture", native="".join(declaration + f'modules = ["{name}"]\n' for name in modules))
+    for name in modules:
+        (tmp_path / f"src/{name}.btrc").write_text("// Capture module.\n")
+    source = tmp_path / "src/Main.btrc"
+    generated = tmp_path / "reference.c"
+    reference_plan = tmp_path / "reference.json"
+    selfhost_plan = tmp_path / "selfhost.json"
+    for imports in ((), modules[:1], modules[1:], modules):
+        source.write_text("".join(f"import ./{name}.btrc;\n" for name in imports) + "int main() { return 0; }\n")
+        reference = _reference(source, generated, reference_plan, target="macos-arm64")
+        selfhost = _selfhost(semantic_btrcc, source, selfhost_plan, target="macos-arm64")
+        assert reference.returncode == 0, reference.stderr
+        assert selfhost.returncode == 0, selfhost.stderr
+        assert selfhost.stdout == generated.read_text()
+        assert selfhost_plan.read_bytes() == reference_plan.read_bytes()
+        expected = [{"name": "AVFoundation", "package": "capture"}] if imports else []
+        assert json.loads(reference_plan.read_text())["frameworks"] == expected
+
+
+@pytest.mark.parametrize("scope", ["", 'modules = ["A"]\n', 'modules = ["A", "B"]\n'])
+def test_frameworks_reject_duplicate_or_overlapping_scopes(semantic_btrcc: Path, tmp_path: Path, scope: str) -> None:
+    declaration = '\n[[native.frameworks]]\nname = "AVFoundation"\nos = ["macos"]\n'
+    _manifest(tmp_path, "capture", native=declaration + 'modules = ["A"]\n' + declaration + scope)
+    for name in ("A", "B"):
+        (tmp_path / f"src/{name}.btrc").write_text("// Capture module.\n")
+    source = tmp_path / "src/Main.btrc"
+    source.write_text("int main() { return 0; }\n")
+    reference = _reference(source, tmp_path / "reference.c", target="macos-arm64")
+    selfhost = _selfhost(semantic_btrcc, source, target="macos-arm64")
+    assert reference.returncode != 0 and selfhost.returncode != 0
+    assert "duplicates an earlier native declaration" in reference.stderr
+    assert "duplicates a native declaration" in selfhost.stderr
+
+
 def test_disjoint_native_predicates_with_same_name_are_reference_exact(
     semantic_btrcc: Path,
     tmp_path: Path,
