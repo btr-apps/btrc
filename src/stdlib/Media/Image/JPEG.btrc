@@ -8,8 +8,14 @@
 //! all seven predictors and point transforms. Colour is converted without an
 //! ICC profile. Invalid data and unsupported coding processes throw.
 //!
+//! `JPEG.decodeScaled` makes half, quarter and eighth sizes from the DCT
+//! coefficients, each pixel the mean of the pixels a full decode would give.
+//! With `threaded`, both decoders split restart intervals, inverse transforms
+//! and colour conversion across the shared thread pool, with the same pixels.
+//!
 //! `JPEG.encode` writes a baseline JFIF file in full-resolution (4:4:4) YCbCr
-//! with the example tables of ITU-T T.81 Annex K, scaled by quality.
+//! with the example tables of ITU-T T.81 Annex K, scaled by quality, and
+//! restart markers when asked.
 //! `JPEGHeader.inspect` reads the dimensions, EXIF orientation and ICC profile
 //! without decoding pixels, and `JPEGPhoto` decodes once to make several
 //! upright thumbnails. `JPEG.decodeLossless16` and `JPEG.encodeLossless16`
@@ -166,6 +172,9 @@ class JPEG {
 	/// @param maxPixels the most pixels to accept
 	/// @param pool optional owner-thread `BufferPool` for reusing temporary quantization buffers
 	/// @param scratch optional owner-thread `Arena` for reusing coefficient and sample planes
+	/// @param threaded decode restart intervals, inverse transforms and colour
+	/// conversion on the shared thread pool (`Library.System.Concurrency.Parallel`);
+	/// the pixels are the same either way
 	/// @returns a new image whose every pixel has alpha 255
 	/// @throws "JPEG exceeds pixel limit" when the frame has more than `maxPixels`
 	/// pixels or more than an `Image` holds
@@ -181,14 +190,29 @@ class JPEG {
 	/// JPEG coding process" or "Missing JPEG end marker", when the data is
 	/// malformed, truncated or in a coding process this reader lacks
 	@blocking(compute)
-	class Image decode(Bytes bytes, int maxPixels = 64000000, BufferPool? pool = null, Arena? scratch = null) { return JPEGReader(bytes, maxPixels, pool, scratch).decode(); }
+	class Image decode(Bytes bytes, int maxPixels = 64000000, BufferPool? pool = null, Arena? scratch = null, bool threaded = false) {
+		var reader = JPEGReader(bytes, maxPixels, pool, scratch);
+		reader.threaded = threaded;
+		return reader.decode();
+	}
 
-	/// Decodes at full, quarter or eighth resolution, keeping the long edge at least maxEdge when possible.
+	/// Decodes at full, half, quarter or eighth resolution, keeping the long
+	/// edge at least maxEdge when possible. The reduced sizes come from the
+	/// DCT coefficients directly: each output pixel is the mean of the 2x2,
+	/// 4x4 or 8x8 pixels a full decode would give, without making them.
 	///
+	/// @param maxEdge the smallest long edge wanted; 0 or less for full size
+	/// @param maxPixels the most pixels to accept
 	/// @param pool optional owner-thread `BufferPool` for reusing temporary quantization buffers
 	/// @param scratch optional owner-thread `Arena` for reusing coefficient and sample planes
+	/// @param threaded decode on the shared thread pool, as `decode` does
+	/// @returns the image
 	@blocking(compute)
-	class Image decodeScaled(Bytes bytes, int maxEdge, int maxPixels = 64000000, BufferPool? pool = null, Arena? scratch = null) { return JPEGReader(bytes, maxPixels, pool, scratch).decodeScaled(maxEdge); }
+	class Image decodeScaled(Bytes bytes, int maxEdge, int maxPixels = 64000000, BufferPool? pool = null, Arena? scratch = null, bool threaded = false) {
+		var reader = JPEGReader(bytes, maxPixels, pool, scratch);
+		reader.threaded = threaded;
+		return reader.decodeScaled(maxEdge);
+	}
 
 	/// Decodes sequential, progressive or arithmetic 8-bit JPEG entropy streams into quantized zig-zag DCT blocks, without the CPU inverse transform or color conversion.
 	/// A JPEG decoded to quantized DCT blocks, one `JPEGDctComponent` per color component.
@@ -260,13 +284,21 @@ class JPEG {
 	/// or EXIF data is written.
 	///
 	/// @param quality from 1 (smallest file) to 100 (best image)
+	/// @param restartInterval MCUs between restart markers, which let a decoder
+	/// work on the intervals in parallel; 0 writes none
 	/// @returns the file's bytes
 	/// @throws "JPEG quality must be between 1 and 100" when `quality` is out of
 	/// range
 	/// @throws "Invalid JPEG image dimensions" when `image` is null or empty or a
 	/// side is above 65,535
+	/// @throws "JPEG restart interval must be between 0 and 65,535" when
+	/// `restartInterval` is out of range
 	@blocking(compute)
-	class Bytes encode(Image image, int quality = 82) { return JPEGWriter(quality).encode(image); }
+	class Bytes encode(Image image, int quality = 82, int restartInterval = 0) {
+		var writer = JPEGWriter(quality);
+		writer.restartInterval = restartInterval;
+		return writer.encode(image);
+	}
 }
 
 /// A JPEG's display dimensions, EXIF orientation and ICC profile, read without
