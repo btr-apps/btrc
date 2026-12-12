@@ -211,15 +211,20 @@ class ProviderSources:
     libraries: tuple[str, ...]
     frameworks: tuple[str, ...]
 
-    @classmethod
+    @staticmethod
     @functools.cache
-    def of(cls, target: str | None, *modules: str) -> ProviderSources:
+    def plan(target: str | None, *modules: str) -> NativeLinkPlan:
         """Select modules by path under src/stdlib. A target of None selects the host."""
         stdlib = Path(__file__).resolve().parents[2] / "src/stdlib"
         row = PackageTarget.parse(target)
         paths = [str(stdlib / module) for module in modules or ("UI/Native/Shim/Shim.btrc",)]
-        plan = NativeLinkPlan(row, (), ()).with_stdlib(str(stdlib), paths)
-        selected = [declaration for declaration in plan.declarations if declaration.selected_for(row)]
+        return NativeLinkPlan.empty(row).with_stdlib(str(stdlib), paths)
+
+    @classmethod
+    @functools.cache
+    def of(cls, target: str | None, *modules: str) -> ProviderSources:
+        plan = cls.plan(target, *modules)
+        selected = [declaration for declaration in plan.declarations if declaration.selected_for(plan.target)]
         return cls(
             tuple(
                 Path(d.value)

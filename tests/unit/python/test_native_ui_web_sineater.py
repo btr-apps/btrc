@@ -16,13 +16,13 @@ import pytest
 from src.compiler.python.abi.hosted import TargetRepository
 from src.compiler.python.application.compiler import Compiler, CompilerOptions
 from src.compiler.python.frontend import sources as frontend_sources
-from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder, TargetToolchain
 from tests.harness.native import ProviderSources
 from tests.harness.toolchains import RUN_TIMEOUT, TOOL_TIMEOUT
 
 REPO = Path(__file__).resolve().parents[3]
 WEB_DIR = REPO / "src/stdlib/UI/Native/Web"
+WEB_APPLICATION = "UI/Native/Web/WebApplication.btrc"
 
 
 def _canonical_json(payload: dict) -> str:
@@ -86,38 +86,16 @@ def test_native_plan_wires_asyncify_for_web_dom_and_skips_side_modules(
         "-sASYNCIFY_STACK_SIZE=262144",
     ]
 
-    pkg_root = tmp_path / "ui_pkg"
-    pkg_root.mkdir()
-    webdom_unit = pkg_root / "WebDom.c"
-    webdom_unit.write_text("int btrc_web_dom_stub(void) { return 1; }\n", encoding="utf-8")
-    gpu_pkg = tmp_path / "gpu_pkg"
-    gpu_pkg.mkdir()
-    gpu_unit = gpu_pkg / "WebGPU.c"
-    gpu_unit.write_text("int btrc_gpu_stub(void) { return 1; }\n", encoding="utf-8")
     primary_c = tmp_path / "main.c"
     primary_c.write_text("int main(void) { return 0; }\n", encoding="utf-8")
-
-    # Web UI plan linking WebDom.c gets -sASYNCIFY automatically.
-    ui_plan = NativeLinkPlan.empty(PackageTarget.parse("web-wasm32")).as_dict()
-    ui_plan["packages"] = [{"dependencies": {}, "name": "btrc_stdlib_ui_native", "root": str(pkg_root)}]
-    ui_plan["units"] = [
-        {"language": "c", "package": "btrc_stdlib_ui_native", "path": str(webdom_unit), "standard": "c11"}
-    ]
+    ui_plan = ProviderSources.plan("web-wasm32", WEB_APPLICATION)
     ui_plan_path = tmp_path / "ui_plan.json"
-    ui_plan_path.write_text(_canonical_json(ui_plan), encoding="utf-8")
+    ui_plan_path.write_text(_canonical_json(ui_plan.as_dict()), encoding="utf-8")
 
-    # Combined Web UI + GPU plan gets -sASYNCIFY once and never the removed -sUSE_WEBGPU=1.
-    combo_plan = NativeLinkPlan.empty(PackageTarget.parse("web-wasm32")).as_dict()
-    combo_plan["packages"] = [
-        {"dependencies": {}, "name": "btrc_stdlib_gpu", "root": str(gpu_pkg)},
-        {"dependencies": {}, "name": "btrc_stdlib_ui_native", "root": str(pkg_root)},
-    ]
-    combo_plan["units"] = [
-        {"language": "c", "package": "btrc_stdlib_gpu", "path": str(gpu_unit), "standard": "c11"},
-        {"language": "c", "package": "btrc_stdlib_ui_native", "path": str(webdom_unit), "standard": "c11"},
-    ]
+    # The combined plan must enable Asyncify only once.
+    combo_plan = ProviderSources.plan("web-wasm32", WEB_APPLICATION, "GPU/Driver.btrc")
     combo_plan_path = tmp_path / "combo_plan.json"
-    combo_plan_path.write_text(_canonical_json(combo_plan), encoding="utf-8")
+    combo_plan_path.write_text(_canonical_json(combo_plan.as_dict()), encoding="utf-8")
 
     with monkeypatch.context() as scoped:
         for env_key in ("EMSDK", "EM_CONFIG"):
@@ -174,7 +152,7 @@ def test_web_dom_c11_emscripten_branch_and_js_helpers_verify_strictly(tmp_path: 
             "-I",
             str(WEB_DIR),
             "-c",
-            *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources,
+            *ProviderSources.of("web-wasm32", WEB_APPLICATION).sources,
             "-o",
             str(tmp_path / "WebDom.em.o"),
         ],
@@ -662,7 +640,7 @@ int main(void) {
             "-pedantic-errors",
             "-I",
             str(WEB_DIR),
-            *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources,
+            *ProviderSources.of("web-wasm32", WEB_APPLICATION).sources,
             str(driver_c),
             "-o",
             str(binary),
@@ -750,13 +728,10 @@ int main() { return webActive() == 1 ? 0 : 1; }
 
     c_path = tmp_path / "web_app.c"
     c_path.write_text(result.c_source, encoding="utf-8")
-    plan_dict = NativeLinkPlan.empty(PackageTarget.parse("web-wasm32")).as_dict()
-    plan_dict["packages"] = [{"dependencies": {}, "name": "btrc_stdlib_ui_native", "root": str(ui_root)}]
-    plan_dict["units"] = [
-        {"language": "c", "package": "btrc_stdlib_ui_native", "path": str(WEB_DIR / "WebDom.c"), "standard": "c11"}
-    ]
+    assert result.native_plan is not None
+    plan = result.native_plan.with_stdlib(str(REPO / "src/stdlib"), [str(REPO / "src/stdlib" / WEB_APPLICATION)])
     plan_path = tmp_path / "web_app.plan.json"
-    plan_path.write_text(_canonical_json(plan_dict), encoding="utf-8")
+    plan_path.write_text(_canonical_json(plan.as_dict()), encoding="utf-8")
 
     bin_dir = tmp_path / "embin"
     log_path = tmp_path / "emcc.log"
