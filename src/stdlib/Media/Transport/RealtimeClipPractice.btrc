@@ -6,17 +6,75 @@
 //! (monitoring), and every input frame of one channel captured with the
 //! practice frame it was heard at. The transport applies a configuration at
 //! its next block; the callback then publishes one telemetry snapshot per
-//! block, and one captured sample per input frame while the clip plays, into
-//! bounded queues, which
-//! the control thread drains with `pollPracticeTelemetry` and
-//! `pollPracticeInput`.
+//! block and the captured input as blocks of mono samples. A single consumer
+//! drains the input with `readPracticeInput` or `pollPracticeInput`.
 //!
 //! Practice frames count at the configuration's `transportRate()`, while clip
 //! positions count clip frames at the transport format's sample rate; the
-//! transport converts between the two. Every value here is immutable and
-//! belongs to the control thread.
+//! transport converts between the two.
 
+import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.RealtimeClock;
+
+/// One contiguous run of captured input within a device callback. A loop
+/// wrap splits the callback so every sample has the same clock mapping.
+struct PracticeInputBlockHeader {
+	/// Hardware input frame of the first sample.
+	long long deviceFrame;
+	/// Practice frame of the first sample, adjusted for known latency.
+	long long transportFrame;
+	/// Clock mapping in use when the samples were captured.
+	long long mappingGeneration;
+	/// First sample in the destination buffer.
+	uint offset;
+	/// Number of mono samples in this run.
+	uint frames;
+};
+
+/// Borrowed destination for a realtime reader. Keep the owner alive until
+/// the reader has finished using the view and the captured samples.
+struct PracticeInputBlocksView {
+	struct PracticeInputBlockHeader* headers;
+	float* samples;
+	uint headerCapacity;
+	uint sampleCapacity;
+};
+
+/// Reusable storage for practice input. Allocate once before reading, then
+/// process the headers and samples before the next read overwrites them.
+class PracticeInputBlocks {
+	private OwnedBuffer<struct PracticeInputBlockHeader> _headers;
+	private OwnedBuffer<float> _samples;
+	private uint _headerCapacity;
+	private uint _sampleCapacity;
+
+	/// Allocates room for up to `headerCapacity` runs and `sampleCapacity`
+	/// mono samples. Allow at least one maximum device block of samples.
+	public PracticeInputBlocks(uint headerCapacity, uint sampleCapacity) {
+		if (headerCapacity == 0u || headerCapacity > 2147483647u || sampleCapacity == 0u) { throw "invalid practice input capacity"; }
+		self._headers = new OwnedBuffer<struct PracticeInputBlockHeader>((size_t)headerCapacity);
+		self._samples = new OwnedBuffer<float>((size_t)sampleCapacity);
+		if (!self._headers.opened() || !self._samples.opened()) { throw "practice input allocation failed"; }
+		self._headerCapacity = headerCapacity;
+		self._sampleCapacity = sampleCapacity;
+	}
+
+	/// Borrows the storage for `RealtimeClipTransport.readPracticeBlocks`.
+	public struct PracticeInputBlocksView view() {
+		struct PracticeInputBlocksView result = {self._headers.borrow(), self._samples.borrow(), self._headerCapacity, self._sampleCapacity};
+		return result;
+	}
+
+	/// Returns header `index` from the last read. Use only indices below the
+	/// number of blocks the read returned.
+	public struct PracticeInputBlockHeader header(int index) { return self._headers.get((size_t)index); }
+
+	/// Borrows the samples named by a header, or null for an invalid range.
+	public const float* samples(struct PracticeInputBlockHeader header) {
+		if (header.frames == 0u || header.offset >= self._sampleCapacity || header.frames > self._sampleCapacity - header.offset) { return null; }
+		return self._samples.borrow() + header.offset;
+	}
+}
 
 /// Practice settings: the practice timeline's rate, the beat grid, count-in,
 /// metronome, input monitoring and input latency.

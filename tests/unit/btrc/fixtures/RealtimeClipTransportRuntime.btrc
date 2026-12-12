@@ -114,6 +114,51 @@ void proveCaptureAndPracticeClock() {
 	assert(transport.close() == REALTIME_CLIP_TRANSPORT_OK);
 }
 
+@realtime static int drainPractice(struct RealtimeClipTransportRenderer renderer, struct PracticeInputBlocksView blocks) { return RealtimeClipTransport.readPracticeBlocks(renderer, blocks); }
+
+void provePracticeInputBlocks() {
+	RealtimeAudioFormat format = RealtimeAudioFormat(8000, 1);
+	RealtimeClipTransportLimits limits = RealtimeClipTransportLimits(4, 1, 16, 16, 1, 6, 8);
+	RealtimeClipTransport transport = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, limits)).transport();
+	RealtimeClipPracticeConfiguration practice = RealtimeClipPracticeConfiguration(RealtimeFrameRate(6000), 2LL, 0, false, 0, 1, false, 0, 0, true, 1LL);
+	assert(transport.configurePractice(practice) == REALTIME_CLIP_TRANSPORT_OK);
+	RealtimeClipToken token = transport.stage(RealtimeClip.open(format, 32LL).clip()).token();
+	assert(transport.activate(token) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.play(token) == REALTIME_CLIP_TRANSPORT_OK);
+	RealtimeAudioProgram program = transport.realtimeProgram();
+	const float input[4] = {0.5f, -0.5f, 0.25f, 1.25f};
+	float output[4];
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 4, 20ULL, 1000ULL, 1ULL, 0u);
+	PracticeInputBlocks small = PracticeInputBlocks(1u, 3u);
+	assert(transport.readPracticeInput(small) == 0);
+	/* Two slots remain. The second callback must drop all four samples. */
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 4, 24ULL, 1004ULL, 1ULL, 0u);
+	assert(transport.pollPracticeTelemetry().telemetry().capturedInputFrames() == 4ULL);
+	assert(transport.pollPracticeTelemetry().telemetry().droppedInputFrames() == 4ULL);
+	assert(transport.pollPracticeInput().sample().deviceFrame() == 20LL);
+	assert(transport.pollPracticeInput().sample().sample() == -0.5f);
+	/* The new mapping must leave the old fractional timestamp intact. */
+	assert(transport.seek(token, 0LL) == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.setLoop(token, RealtimePlaybackLoop.active(0LL, 2LL)) == REALTIME_CLIP_TRANSPORT_OK);
+	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 4, 28ULL, 1008ULL, 1ULL, 0u);
+	assert(transport.pollPracticeInput().sample().transportFrame() == 0LL);
+	assert(transport.readPracticeInput(small) == 1);
+	struct PracticeInputBlockHeader last = small.header(0);
+	assert(last.deviceFrame == 23LL && last.frames == 1u && last.transportFrame == 1LL);
+	assert(small.samples(last)[0] == 1.0f);
+	PracticeInputBlocks blocks = PracticeInputBlocks(2u, 4u);
+	assert(drainPractice(transport.renderer(), blocks.view()) == 2);
+	struct PracticeInputBlockHeader first = blocks.header(0);
+	struct PracticeInputBlockHeader second = blocks.header(1);
+	assert(first.deviceFrame == 28LL && first.offset == 0u && first.frames == 2u);
+	assert(second.deviceFrame == 30LL && second.offset == 2u && second.frames == 2u);
+	assert(first.mappingGeneration != last.mappingGeneration && second.mappingGeneration != first.mappingGeneration);
+	assert(blocks.samples(first)[0] == 0.5f && blocks.samples(second)[0] == 0.25f && blocks.samples(second)[1] == 1.0f);
+	assert(transport.readPracticeInput(blocks) == 0);
+	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
+	assert(transport.readPracticeInput(blocks) == 0);
+}
+
 void proveCompletionPolicy(RealtimeClipCompletionPolicy policy) {
 	RealtimeAudioFormat format = RealtimeAudioFormat(1000, 1);
 	RealtimeClipTransportLimits limits = RealtimeClipTransportLimits(16, 1, 16, 16, 1, 64, 8);
@@ -382,6 +427,7 @@ int main() {
 	provePausedLoopEditing();
 	proveFractionalLoopBoundaries();
 	proveCaptureAndPracticeClock();
+	provePracticeInputBlocks();
 	proveCompletionPolicy(REALTIME_CLIP_RETIRE_AT_END);
 	proveCompletionPolicy(REALTIME_CLIP_RETAIN_AT_END);
 	print("PASS RealtimeClipTransportRuntime");

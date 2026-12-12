@@ -15,7 +15,9 @@ import Library.Interop.Callback;
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.SPSC;
+import Library.Media.Transport.RealtimeClipPractice;
 import Library.Media.Transport.RealtimeClipPracticeRuntime;
+import Library.Media.Transport.RealtimeClipStream;
 import Library.Media.Transport.RealtimeClipTransport;
 
 enum BtrcRealtimeClipTransportAtomicIndex {
@@ -78,6 +80,7 @@ struct BtrcRealtimeClipTransportCommand {
 	BtrcRealtimeClipTransportCommandKind kind;
 	unsigned long long token;
 	float* samples;
+	struct RealtimeClipStreamView* stream;
 	long long frames;
 	long long frame;
 	double speed;
@@ -121,6 +124,7 @@ struct BtrcRealtimeClipTransportControlSlot {
 	unsigned long long token;
 	struct OwnedBufferStorage* samplesOwner;
 	float* samples;
+	struct RealtimeClipStreamView stream;
 	long long frames;
 };
 
@@ -135,6 +139,9 @@ struct BtrcRealtimeClipTransportContext {
 	Atomic<uint>* atomics;
 	unsigned long long activeToken;
 	float* activeSamples;
+	struct RealtimeClipStreamView* activeStream;
+	bool streamMiss;
+	bool streamStarved;
 	long long activeFrames;
 	RealtimeClipPlaybackState playbackState;
 	long double position;
@@ -205,6 +212,7 @@ static void btrcRealtimeClipTransportControlSlotClose(struct BtrcRealtimeClipTra
 	slot->state = 0;
 	slot->token = 0ULL;
 	slot->samples = null;
+	slot->stream.context = null;
 	slot->frames = 0LL;
 }
 
@@ -318,6 +326,7 @@ static void btrcRealtimeClipTransportCommandInitialize(struct BtrcRealtimeClipTr
 	command->kind = kind;
 	command->token = token;
 	command->samples = null;
+	command->stream = null;
 	command->frames = 0LL;
 	command->frame = 0LL;
 	command->speed = 1.0;
@@ -462,7 +471,7 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 }
 
 @realtime static bool btrcRealtimeClipWsolaCanUse(struct BtrcRealtimeClipTransportContext* context) {
-	if (context == null || context->speed == 1.0 || context->activeSamples == null || context->wsolaWindow == null || context->wsolaOutput == null || context->wsolaTail == null || context->wsolaRef == null || context->wsolaSearch == null) { return false; }
+	if (context == null || context->speed == 1.0 || (context->activeSamples == null && context->activeStream == null) || context->wsolaWindow == null || context->wsolaOutput == null || context->wsolaTail == null || context->wsolaRef == null || context->wsolaSearch == null) { return false; }
 	long long span = context->loopEnabled != 0 ? (context->loopEnd - context->loopStart) : context->activeFrames;
 	return span >= (long long)context->wsolaWindowSize;
 }
@@ -483,6 +492,8 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 	} else if (index < 0LL || index >= context->activeFrames) {
 		return 0.0f;
 	}
+	struct RealtimeClipStreamView* stream = context->activeStream;
+	if (stream != null) { return stream->sample(stream->context, index, channel, &context->streamMiss); }
 	float* source = context->activeSamples + (long long)channel * context->activeFrames;
 	return source[index];
 }
@@ -668,12 +679,20 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 	context->wsolaOutIndex = 0;
 }
 
+@realtime static void btrcRealtimeClipTransportStreamStatus(struct BtrcRealtimeClipTransportContext* context) {
+	if (context->activeStream == null) { return; }
+	if (context->streamMiss && !context->streamStarved) { btrcRealtimeClipTransportEventPush(context, REALTIME_CLIP_STARVED, context->activeToken); }
+	context->streamStarved = context->streamMiss;
+}
+
 @realtime static void btrcRealtimeClipTransportRetireActive(struct BtrcRealtimeClipTransportContext* context, RealtimeClipEventKind eventKind) {
 	if (context->activeToken == 0ULL) { return; }
+	btrcRealtimeClipTransportStreamStatus(context);
 	unsigned long long token = context->activeToken;
 	float* samples = context->activeSamples;
 	context->activeToken = 0ULL;
 	context->activeSamples = null;
+	context->activeStream = null;
 	context->activeFrames = 0LL;
 	context->playbackState = REALTIME_CLIP_STAGED;
 	context->position = (long double)0.0;
@@ -715,6 +734,9 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 		if (context->activeToken != 0ULL && context->activeToken != command->token) { btrcRealtimeClipTransportRetireActive(context, REALTIME_CLIP_REPLACED); }
 		context->activeToken = command->token;
 		context->activeSamples = command->samples;
+		context->activeStream = command->stream;
+		context->streamMiss = false;
+		context->streamStarved = false;
 		context->activeFrames = command->frames;
 		context->playbackState = REALTIME_CLIP_PAUSED;
 		context->position = (long double)0.0;
@@ -732,7 +754,7 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 	if (command->kind == BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_CANCEL) {
 		if (context->activeToken == command->token) {
 			btrcRealtimeClipTransportRetireActive(context, REALTIME_CLIP_CANCELLED);
-		} else if (command->samples != null) {
+		} else if (command->samples != null || command->stream != null) {
 			btrcRealtimeClipTransportEventPush(context, REALTIME_CLIP_CANCELLED, command->token);
 			btrcRealtimeClipTransportRetirementPush(context, command->token, command->samples);
 		}
@@ -887,6 +909,11 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 		clock->mappingGeneration = context->mappingGeneration;
 	}
 
+	if (context->activeStream != null) {
+		struct RealtimeClipStreamView* stream = context->activeStream;
+		context->streamMiss = false;
+		stream->beginBlock(stream->context, (long long)context->position, context->playbackState == REALTIME_CLIP_PLAYING ? context->speed : 0.0);
+	}
 	int produced = 0;
 	if (!suspended && context->activeToken != 0ULL && context->playbackState == REALTIME_CLIP_PLAYING) {
 		for (int outputFrame = 0; outputFrame < frames; outputFrame++) {
@@ -925,8 +952,15 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 					if (second >= context->activeFrames) { second = context->activeFrames - 1LL; }
 					long double fraction = context->position - (long double)first;
 					for (int channel = 0; channel < channels; channel++) {
-						float* source = context->activeSamples + (long long)channel * context->activeFrames;
-						long double sample = (long double)source[first] + ((long double)source[second] - (long double)source[first]) * fraction;
+						long double sample;
+						struct RealtimeClipStreamView* stream = context->activeStream;
+						if (stream != null) {
+							sample = (long double)stream->sample(stream->context, first, channel, &context->streamMiss);
+							if (fraction != 0.0) { sample += ((long double)stream->sample(stream->context, second, channel, &context->streamMiss) - sample) * fraction; }
+						} else {
+							float* source = context->activeSamples + (long long)channel * context->activeFrames;
+							sample = (long double)source[first] + ((long double)source[second] - (long double)source[first]) * fraction;
+						}
 						size_t outputIndex = (size_t)outputFrame * (size_t)channels + (size_t)channel;
 						outputs.trySet(outputIndex, (float)(sample * (long double)context->volumePermille * (long double)0.001));
 					}
@@ -941,6 +975,7 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 			}
 		}
 	}
+	btrcRealtimeClipTransportStreamStatus(context);
 	btrcRealtimeAdd(&context->renderedFrames, (unsigned long long)produced);
 	btrcRealtimeAdd(&context->silentFrames, (unsigned long long)(frames - produced));
 	unsigned long long endDeviceFrame = btrcRealtimeClipTransportOffsetFrame(blockDeviceFrame, frames);
@@ -1054,21 +1089,42 @@ static void btrcRealtimeClipTransportOwnerClose(void** opaque) {
 	btrcRealtimeClipTransportOwnerDispose(owner);
 }
 
+static bool btrcRealtimeClipTransportOwnerHasStream(void* opaque, unsigned long long token) {
+	struct BtrcRealtimeClipTransportOwner* owner = (struct BtrcRealtimeClipTransportOwner*)opaque;
+	btrcRealtimeClipTransportOwnerDrainRetirements(owner);
+	return btrcRealtimeClipTransportOwnerSlot(owner, token) != null;
+}
+
+static struct BtrcRealtimeClipTransportControlSlot* btrcRealtimeClipTransportOwnerFreeSlot(struct BtrcRealtimeClipTransportOwner* owner) {
+	if (owner == null || owner->nextToken == 0ULL) { return null; }
+	btrcRealtimeClipTransportOwnerDrainRetirements(owner);
+	for (int index = 0; index < owner->maximumControlSlots; index++) {
+		if (owner->controlSlots[index].state == (int)BTRC_REALTIME_CLIP_TRANSPORT_CONTROL_FREE) {
+			return &owner->controlSlots[index];
+		}
+	}
+	return null;
+}
+
+static struct RealtimeClipStreamView* btrcRealtimeClipTransportOwnerStageStream(void* opaque, unsigned long long* outputToken) {
+	struct BtrcRealtimeClipTransportOwner* owner = (struct BtrcRealtimeClipTransportOwner*)opaque;
+	struct BtrcRealtimeClipTransportControlSlot* slot = btrcRealtimeClipTransportOwnerFreeSlot(owner);
+	if (slot == null || outputToken == null) { return null; }
+	slot->token = owner->nextToken;
+	owner->nextToken = slot->token == ULLONG_MAX ? 0ULL : slot->token + 1ULL;
+	slot->state = (int)BTRC_REALTIME_CLIP_TRANSPORT_CONTROL_STAGED;
+	*outputToken = slot->token;
+	return &slot->stream;
+}
+
 static RealtimeClipTransportStatus btrcRealtimeClipTransportOwnerStageBegin(void* opaque, long long frames, unsigned long long* outputToken, float** outputSamples) {
 	if (outputToken == null || outputSamples == null) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
 	*outputToken = 0ULL;
 	*outputSamples = null;
 	struct BtrcRealtimeClipTransportOwner* owner = (struct BtrcRealtimeClipTransportOwner*)opaque;
 	if (owner == null || owner->context == null || frames <= 0LL) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
-	btrcRealtimeClipTransportOwnerDrainRetirements(owner);
-	struct BtrcRealtimeClipTransportControlSlot* available = null;
-	for (int index = 0; index < owner->maximumControlSlots; index++) {
-		if (owner->controlSlots[index].state == (int)BTRC_REALTIME_CLIP_TRANSPORT_CONTROL_FREE) {
-			available = &owner->controlSlots[index];
-			break;
-		}
-	}
-	if (available == null || owner->nextToken == 0ULL) { return REALTIME_CLIP_TRANSPORT_CAPACITY_EXHAUSTED; }
+	struct BtrcRealtimeClipTransportControlSlot* available = btrcRealtimeClipTransportOwnerFreeSlot(owner);
+	if (available == null) { return REALTIME_CLIP_TRANSPORT_CAPACITY_EXHAUSTED; }
 	unsigned long long unsignedFrames = (unsigned long long)frames;
 	unsigned long long channels = (unsigned long long)owner->context->channels;
 	if (unsignedFrames > (unsigned long long)SIZE_MAX / channels) { return REALTIME_CLIP_TRANSPORT_LIMIT_EXCEEDED; }
@@ -1113,6 +1169,10 @@ static RealtimeClipTransportStatus btrcRealtimeClipTransportOwnerActivate(void* 
 	struct BtrcRealtimeClipTransportCommand command;
 	btrcRealtimeClipTransportCommandInitialize(&command, BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_ACTIVATE, token);
 	command.samples = slot->samples;
+	if (slot->stream.context != null) {
+		command.stream = &slot->stream;
+		slot->frames = slot->stream.frames;
+	}
 	command.frames = slot->frames;
 	RealtimeClipTransportStatus status = btrcRealtimeClipTransportOwnerPush(owner, command);
 	if (status == REALTIME_CLIP_TRANSPORT_OK) { slot->state = (int)BTRC_REALTIME_CLIP_TRANSPORT_CONTROL_HANDED; }
@@ -1126,7 +1186,10 @@ static RealtimeClipTransportStatus btrcRealtimeClipTransportOwnerCancel(void* op
 	if (slot == null) { return REALTIME_CLIP_TRANSPORT_NOT_FOUND; }
 	struct BtrcRealtimeClipTransportCommand command;
 	btrcRealtimeClipTransportCommandInitialize(&command, BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_CANCEL, token);
-	if (slot->state == (int)BTRC_REALTIME_CLIP_TRANSPORT_CONTROL_STAGED) { command.samples = slot->samples; }
+	if (slot->state == (int)BTRC_REALTIME_CLIP_TRANSPORT_CONTROL_STAGED) {
+		command.samples = slot->samples;
+		if (slot->stream.context != null) { command.stream = &slot->stream; }
+	}
 	RealtimeClipTransportStatus status = btrcRealtimeClipTransportOwnerPush(owner, command);
 	if (status == REALTIME_CLIP_TRANSPORT_OK && slot->state == (int)BTRC_REALTIME_CLIP_TRANSPORT_CONTROL_STAGED) { slot->state = (int)BTRC_REALTIME_CLIP_TRANSPORT_CONTROL_HANDED; }
 	return status;
@@ -1212,6 +1275,11 @@ static bool btrcRealtimeClipTransportOwnerReadTelemetry(void* opaque, struct Btr
 	*outputDroppedRetirements = (unsigned long long)owner->context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_DROPPED_RETIREMENTS].load(MemoryOrder.ACQUIRE);
 	*outputRejectedCommands = owner->rejectedCommands;
 	return true;
+}
+
+@realtime static int btrcRealtimeClipTransportReadPracticeBlocks(void* opaque, struct PracticeInputBlocksView blocks) {
+	struct BtrcRealtimeClipTransportContext* context = (struct BtrcRealtimeClipTransportContext*)opaque;
+	return context == null ? 0 : btrcRealtimeClipPracticeRead(&context->practice, blocks);
 }
 
 static bool btrcRealtimeClipTransportOwnerPollPracticeInput(void* opaque, struct BtrcRealtimeClipPracticeInputValue* output) {

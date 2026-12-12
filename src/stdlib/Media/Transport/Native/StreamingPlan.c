@@ -1,0 +1,345 @@
+/* The control thread reduces all groups to one set of source-block leases.
+ * TaskScheduler owns the queue, deadlines, cancellation and worker threads. */
+#include "StreamState.h"
+
+#include <limits.h>
+#include <math.h>
+#include <stdlib.h>
+
+static int grow(void **items, int *capacity, int count, size_t size) {
+    if (count < *capacity) { return 1; }
+    if (*capacity > INT_MAX / 2) { return 0; }
+    int next = *capacity ? *capacity * 2 : 16;
+    if ((size_t)next > SIZE_MAX / size) { return 0; }
+    void *larger = realloc(*items, (size_t)next * size);
+    if (!larger) { return 0; }
+    *items = larger;
+    *capacity = next;
+    return 1;
+}
+
+int btrcStreamWindow(BtrcStreamGroupRef group, double ahead, double behind) {
+    if (!group || group->closed || !isfinite(ahead) || !isfinite(behind) || ahead < 0 || behind < 0) { return 0; }
+    group->ahead = ahead;
+    group->behind = behind;
+    return 1;
+}
+
+void btrcStreamBeginSpans(BtrcStreamGroupRef group) {
+    if (!group) { return; }
+    group->pendingCount = 0;
+    group->failed = 0;
+}
+
+int btrcStreamAddSpan(BtrcStreamGroupRef group, BtrcStreamSourceRef source, long long songStart,
+                      long long offset, long long frames, double ratio) {
+    if (!group || group->closed || group->failed) { return 0; }
+    void *pending = group->pending;
+    if (!source || source->cache != group->cache || !source->references || songStart < 0 || frames <= 0 ||
+        frames > LLONG_MAX - songStart || offset < 0 || offset >= source->frames || !isfinite(ratio) || ratio <= 0 ||
+        !grow(&pending, &group->pendingCapacity, group->pendingCount, sizeof(StreamSpan))) {
+        group->failed = 1;
+        return 0;
+    }
+    group->pending = pending;
+    group->pending[group->pendingCount++] = (StreamSpan){source, songStart, songStart + frames, 0, offset, ratio};
+    return 1;
+}
+
+static int byStart(const void *left, const void *right) {
+    const StreamSpan *a = left;
+    const StreamSpan *b = right;
+    if (a->start != b->start) { return a->start < b->start ? -1 : 1; }
+    return (a->end > b->end) - (a->end < b->end);
+}
+
+int btrcStreamCommitSpans(BtrcStreamGroupRef group) {
+    if (!group || group->closed || group->failed) { return 0; }
+    if (group->pendingCount > 1) { qsort(group->pending, (size_t)group->pendingCount, sizeof(StreamSpan), byStart); }
+    long long furthest = 0;
+    for (int i = 0; i < group->pendingCount; i++) {
+        StreamSpan *span = &group->pending[i];
+        if (span->end > furthest) { furthest = span->end; }
+        span->furthestEnd = furthest;
+    }
+    StreamSpan *old = group->spans;
+    int capacity = group->capacity;
+    group->spans = group->pending;
+    group->count = group->pendingCount;
+    group->capacity = group->pendingCapacity;
+    group->pending = old;
+    group->pendingCapacity = capacity;
+    group->pendingCount = 0;
+    return 1;
+}
+
+int btrcStreamPin(BtrcStreamGroupRef group, long long from, long long to) {
+    if (!group || group->closed || from < 0 || to < from) { return 0; }
+    group->loopStart = from;
+    group->loopEnd = to;
+    return 1;
+}
+
+int btrcStreamCue(BtrcStreamGroupRef group, long long songFrame) {
+    if (!group || group->closed || songFrame < 0 || songFrame == LLONG_MAX) { return 0; }
+    void *cues = group->cues;
+    if (!grow(&cues, &group->cueCapacity, group->cueCount, sizeof(long long))) { return 0; }
+    group->cues = cues;
+    group->cues[group->cueCount++] = songFrame;
+    return 1;
+}
+
+static int firstOverlap(BtrcStreamGroupRef group, long long from) {
+    int lo = 0, hi = group->count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (group->spans[mid].furthestEnd <= from) { lo = mid + 1; }
+        else { hi = mid; }
+    }
+    return lo;
+}
+
+static long long frameAt(const StreamSpan *span, long long frame) {
+    long long local = frame - span->start;
+    if (span->ratio == 1.0) {
+        /* Keep the final frame of a block exact above 2^53. Rounding up
+         * would schedule the following block or skip a source at EOF. */
+        if (local >= span->source->frames - span->offset) { return span->source->frames; }
+        return span->offset + local;
+    }
+    double offset = (double)local * span->ratio;
+    if (offset >= (double)(span->source->frames - span->offset)) { return span->source->frames; }
+    return span->offset + (long long)offset;
+}
+
+int btrcStreamPrefetch(BtrcStreamGroupRef group, long long from, long long to) {
+    if (!group || group->closed || from < 0 || to < from) { return -1; }
+    group->prefetchStart = from;
+    group->prefetchEnd = to;
+    if (to == from) { return 1; }
+    for (int i = firstOverlap(group, from); i < group->count; i++) {
+        StreamSpan *span = &group->spans[i];
+        if (span->start >= to) { break; }
+        if (span->end <= from) { continue; }
+        long long first = frameAt(span, span->start > from ? span->start : from);
+        if (first >= span->source->frames) { continue; }
+        long long last = frameAt(span, (span->end < to ? span->end : to) - 1);
+        if (last == span->source->frames) { last--; }
+        for (long long index = first / group->cache->frames; index <= last / group->cache->frames; index++) {
+            int slot = btrcStreamLookup(span->source, index);
+            if (slot < 0 || group->cache->slots[slot].loading) { return 0; }
+        }
+    }
+    return 1;
+}
+
+static long long distanceTo(const StreamSpan *span, BtrcStreamGroupRef group, long long index) {
+    long long first = index * group->cache->frames;
+    double at = (double)(first - span->offset) / span->ratio;
+    if (group->speed < 0) { at += (double)group->cache->frames / span->ratio; }
+    long long length = span->end - span->start;
+    long long offset = !(at > 0) ? 0 : (at >= (double)length ? length : (long long)at);
+    long long distance = span->start + offset - group->position;
+    return group->speed < 0 ? -distance : distance;
+}
+
+typedef struct StreamPass {
+    int limit;
+    int pins;
+    int full;
+    int mark;
+} StreamPass;
+
+/* Distance behind the playhead is less urgent than the read-ahead horizon.
+ * Deadlines here are offsets in nanoseconds from the same planning pass. */
+static long long deadline(BtrcStreamGroupRef group, long long distance) {
+    if (distance <= 0) { return distance == 0 ? 0 : LLONG_MAX / 2; }
+    if (group->speed == 0) { return LLONG_MAX / 2; }
+    double ns = (double)distance * 1e9 / (fabs(group->speed) * group->rate);
+    return ns < (double)(LLONG_MAX / 2) ? (long long)ns : LLONG_MAX / 2;
+}
+
+static int want(StreamPass *pass, BtrcStreamGroupRef group, BtrcStreamSourceRef source,
+                long long index, long long due, int pin) {
+    BtrcStreamCacheRef cache = group->cache;
+    int slot = btrcStreamLookup(source, index);
+    if (pass->mark) {
+        if (slot >= 0) { cache->slots[slot].window = cache->pass; }
+        if (pin == 1) { pass->pins--; }
+        return 1;
+    }
+    if (slot < 0) {
+        if (pass->full || cache->jobCount >= pass->limit) { return 0; }
+        slot = btrcStreamReserve(group, source, index);
+        if (slot < 0) { pass->full = 1; return 0; }
+    }
+    StreamBlock *block = &cache->slots[slot];
+    if (block->wanted != cache->pass || due < block->deadline) { block->deadline = due; }
+    if (block->wanted != cache->pass) { btrcStreamTouch(cache, slot); }
+    block->wanted = cache->pass;
+    if (pin && block->pinned != cache->pass) {
+        block->pinned = cache->pass;
+        if (pin == 1) { pass->pins--; }
+    }
+    return 1;
+}
+
+/* A pass intersects the requested interval with each matching span. An
+ * enormous file or a loop longer than the cache cannot grow the work list. */
+static void visit(StreamPass *pass, BtrcStreamGroupRef group, long long from, long long to, int pin) {
+    if (to <= from) { return; }
+    int frames = group->cache->frames;
+    for (int i = firstOverlap(group, from); i < group->count; i++) {
+        const StreamSpan *span = &group->spans[i];
+        if (span->start >= to) { break; }
+        if (span->end <= from) { continue; }
+        long long a = span->start > from ? span->start : from;
+        long long b = span->end < to ? span->end : to;
+        long long first = frameAt(span, a);
+        if (first >= span->source->frames) { continue; }
+        long long last = frameAt(span, b - 1);
+        if (last == span->source->frames) { last--; }
+        long long lo = first / frames, hi = last / frames;
+        int reverse = group->speed < 0;
+        long long index = reverse ? hi : lo;
+        int visited = 0;
+        for (;;) {
+            if (pass->mark && visited++ >= group->cache->budget) { break; }
+            long long due = from == group->position && to - from == 1 ? 0 : deadline(group, distanceTo(span, group, index));
+            if (!want(pass, group, span->source, index, due, pin)) { break; }
+            if (index == (reverse ? lo : hi)) { break; }
+            index += reverse ? -1 : 1;
+        }
+    }
+}
+
+static void seekStarts(StreamPass *pass, BtrcStreamGroupRef group) {
+    int lo = 0, hi = group->count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (group->spans[mid].start < group->position) { lo = mid + 1; }
+        else { hi = mid; }
+    }
+    int before = lo - 1, after = lo;
+    while (pass->pins > 0 && (before >= 0 || after < group->count)) {
+        int left = after == group->count || (before >= 0 &&
+            group->position - group->spans[before].start <= group->spans[after].start - group->position);
+        StreamSpan *span = &group->spans[left ? before-- : after++];
+        if (!want(pass, group, span->source, span->offset / group->cache->frames, LLONG_MAX / 3, 1)) { break; }
+    }
+}
+
+static long long extent(double frames) {
+    if (!(frames > 0)) { return 0; }
+    return frames >= (double)LLONG_MAX ? LLONG_MAX : (long long)frames;
+}
+
+static void snapshot(BtrcStreamGroupRef group) {
+    unsigned publication = atomic_load_explicit(&group->publication, memory_order_acquire);
+    if (publication & 1u) { return; }
+    long long position = atomic_load_explicit(&group->playhead, memory_order_acquire);
+    double speed = atomic_load_explicit(&group->velocity, memory_order_acquire);
+    if (publication != atomic_load_explicit(&group->publication, memory_order_acquire)) { return; }
+    if (position == LLONG_MAX) { position--; }
+    group->position = position;
+    group->speed = speed;
+    long long ahead = extent(group->ahead * group->rate * fabs(speed));
+    long long behind = extent(group->behind * group->rate);
+    long long before = speed < 0 ? ahead : behind;
+    long long after = speed < 0 ? behind : ahead;
+    if (!after) { after = 1; }
+    group->start = before > position ? 0 : position - before;
+    group->end = after > LLONG_MAX - position ? LLONG_MAX : position + after;
+}
+
+static void measure(BtrcStreamGroupRef group) {
+    BtrcStreamCacheRef cache = group->cache;
+    uint64_t tag = ++cache->counted;
+    int resident = 0, pinned = 0;
+    long long lead = group->speed < 0 ? group->position - group->start : group->end - group->position;
+    for (int i = firstOverlap(group, group->start); i < group->count; i++) {
+        StreamSpan *span = &group->spans[i];
+        if (span->start >= group->end) { break; }
+        if (span->end <= group->start) { continue; }
+        long long first = frameAt(span, span->start > group->start ? span->start : group->start);
+        if (first >= span->source->frames) { continue; }
+        long long last = frameAt(span, (span->end < group->end ? span->end : group->end) - 1);
+        if (last == span->source->frames) { last--; }
+        long long lo = first / cache->frames, hi = last / cache->frames;
+        int active = group->position >= span->start && group->position < span->end;
+        long long at = active ? frameAt(span, group->position) / cache->frames : -1;
+        int reverse = group->speed < 0;
+        long long index = reverse ? hi : lo;
+        for (;;) {
+            int slot = btrcStreamLookup(span->source, index);
+            if (slot >= 0 && !cache->slots[slot].loading) {
+                StreamBlock *block = &cache->slots[slot];
+                if (block->counted != tag) {
+                    block->counted = tag;
+                    resident++;
+                    if (block->pinned == cache->pass) { pinned++; }
+                }
+            } else {
+                long long distance = index == at ? 0 : distanceTo(span, group, index);
+                if (distance >= 0 && distance < lead) { lead = distance; }
+                if (distance >= 0) { break; }
+                /* Skip an arbitrarily long, missing tail behind the playhead. */
+                if (!active) { break; }
+                if ((!reverse && index < at) || (reverse && index > at)) { index = at; continue; }
+                break;
+            }
+            if (index == (reverse ? lo : hi)) { break; }
+            index += reverse ? -1 : 1;
+        }
+    }
+    atomic_store_explicit(&group->metrics[BTRC_STREAM_RESIDENT], resident, memory_order_relaxed);
+    atomic_store_explicit(&group->metrics[BTRC_STREAM_PINNED], pinned, memory_order_relaxed);
+    atomic_store_explicit(&group->metrics[BTRC_STREAM_LEAD], lead, memory_order_relaxed);
+}
+
+int btrcStreamPlan(BtrcStreamCacheRef cache, int limit) {
+    if (!cache || limit < 0) { return 0; }
+    btrcStreamCollect(cache);
+    cache->jobCount = 0;
+    cache->pass++;
+    int pins = (int)(cache->budget * cache->share);
+    StreamPass mark = {0, pins, 0, 1};
+    StreamPass pass = {limit < STREAM_MAX_TASKS ? limit : STREAM_MAX_TASKS, pins, 0, 0};
+    /* Protect existing window blocks before reserving new ones. Otherwise
+     * moving a single cue can evict a neighbor, then that neighbor's next
+     * block, and so on through the entire ring. */
+    for (BtrcStreamGroupRef g = cache->groups; g; g = g->next) {
+        if (g->closed) { continue; }
+        snapshot(g);
+        visit(&mark, g, g->start, g->end, 0);
+        visit(&mark, g, g->prefetchStart, g->prefetchEnd, 2);
+        visit(&mark, g, g->loopStart, g->loopEnd, 2);
+        for (int i = 0; i < g->cueCount; i++) { visit(&mark, g, g->cues[i], g->cues[i] + 1, 2); }
+        seekStarts(&mark, g);
+    }
+    for (BtrcStreamGroupRef g = cache->groups; g; g = g->next) {
+        if (g->closed) { continue; }
+        visit(&pass, g, g->position, g->position + 1, 0);
+    }
+    for (BtrcStreamGroupRef g = cache->groups; g; g = g->next) {
+        if (g->closed) { continue; }
+        visit(&pass, g, g->prefetchStart, g->prefetchEnd, 2);
+        visit(&pass, g, g->loopStart, g->loopEnd, 2);
+        for (int i = 0; i < g->cueCount; i++) { visit(&pass, g, g->cues[i], g->cues[i] + 1, 2); }
+        seekStarts(&pass, g);
+    }
+    for (int scale = 4; scale >= 1; scale /= 4) {
+        for (BtrcStreamGroupRef g = cache->groups; g; g = g->next) {
+            if (g->closed) { continue; }
+            if (g->speed < 0) { visit(&pass, g, g->position - (g->position - g->start) / scale, g->position + 1, 0); }
+            else { visit(&pass, g, g->position, g->position + (g->end - g->position) / scale, 0); }
+        }
+    }
+    for (BtrcStreamGroupRef g = cache->groups; g; g = g->next) {
+        if (g->closed) { continue; }
+        if (g->speed < 0) { visit(&pass, g, g->position + 1, g->end, 0); }
+        else { visit(&pass, g, g->start, g->position, 0); }
+        measure(g);
+    }
+    return cache->jobCount;
+}

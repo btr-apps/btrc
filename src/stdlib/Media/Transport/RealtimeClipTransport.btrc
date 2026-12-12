@@ -68,10 +68,12 @@
 //!     if (counters.renderedFrames() != 6ULL || counters.silentFrames() != 2ULL || counters.stagedClips() != 0) { return 1; }
 //!     if (transport.suspend() != REALTIME_CLIP_TRANSPORT_OK || transport.close() != REALTIME_CLIP_TRANSPORT_OK) { return 1; }
 
+import Library.Core.Collections.Vector;
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.RealtimeClock;
 import Library.Media.Transport.RealtimeClipPractice;
+import Library.Media.Transport.RealtimeClipStream;
 import Library.Media.Transport.RealtimeClipTransportRuntime;
 
 /// The outcome of a transport call.
@@ -122,8 +124,23 @@ enum RealtimeClipEventKind {
 	REALTIME_CLIP_CANCELLED,
 	/// The clip played to its end; it is retired unless the transport keeps
 	/// finished clips.
-	REALTIME_CLIP_COMPLETED
+	REALTIME_CLIP_COMPLETED,
+	/// A stream ran out of resident samples. Sent once per underrun.
+	REALTIME_CLIP_STARVED
 };
+
+/// A clip that supplies blocks on demand. Only the control thread calls
+/// these methods. The audio thread uses the borrowed view exclusively.
+interface IRealtimeClipStream {
+	/// Lends one stream to the transport. A stream has one clock at a time.
+	bool attach(RealtimeAudioFormat format, unsigned long long token, struct RealtimeClipStreamView* output);
+	/// Returns the active token, or zero while detached.
+	unsigned long long stagedToken();
+	/// Reserves the source frames covered by a queued loop.
+	void reserveLoop(RealtimePlaybackLoop loop);
+	/// Returns the loan after callback retirement or transport shutdown.
+	void detach();
+}
 
 /// The fixed capacities a transport allocates when it opens.
 ///
@@ -157,7 +174,7 @@ class RealtimeClipTransportLimits {
 	/// thread to free them, from `maximumStagedClips` to 65536; a clip whose
 	/// retirement is dropped keeps its slot until `close`
 	/// @param captureCapacity captured input frames that can wait for
-	/// `pollPracticeInput`, from `maximumBlockFrames` to 16777216
+	/// `readPracticeInput` or `pollPracticeInput`, from `maximumBlockFrames` to 16777216
 	/// @param telemetryCapacity practice snapshots that can wait for
 	/// `pollPracticeTelemetry`, 1 to 65536
 	/// @throws "invalid realtime clip transport limits" when a value is out of
@@ -198,7 +215,7 @@ class RealtimeClipTransportLimits {
 	/// @returns at least `maximumStagedClips()`
 	public int retirementCapacity() { return self._retirementCapacity; }
 
-	/// How many captured input frames can wait for `pollPracticeInput`.
+	/// How many captured input frames can wait for the consumer.
 	///
 	/// @returns at least `maximumBlockFrames()`
 	public int captureCapacity() { return self._captureCapacity; }
@@ -1400,6 +1417,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	private RealtimeClipTransportLifecycle _lifecycle;
 	private void* _owner;
 	private bool _suspendRequested;
+	private Vector<IRealtimeClipStream> _streams = [];
 
 	private RealtimeClipTransport(RealtimeClipTransportConfiguration configuration, void* owner) {
 		self._configuration = configuration;
@@ -1578,6 +1596,40 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		return RealtimeClipStageResult.Staged(RealtimeClipToken(token));
 	}
 
+	/// Stages a streaming clip without copying the whole song. The transport
+	/// retains the clip until retirement. Use its token just like a staged
+	/// in-memory clip.
+	public RealtimeClipStageResult stageStreaming(IRealtimeClipStream clip) {
+		if (!self.acceptsCommands()) { return RealtimeClipStageResult.Failed(REALTIME_CLIP_TRANSPORT_WRONG_STATE); }
+		if (clip == null) { return RealtimeClipStageResult.Failed(REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT); }
+		self.collectStreams();
+		unsigned long long token = 0ULL;
+		struct RealtimeClipStreamView* view = btrcRealtimeClipTransportOwnerStageStream(self._owner, &token);
+		if (view == null) { return RealtimeClipStageResult.Failed(REALTIME_CLIP_TRANSPORT_CAPACITY_EXHAUSTED); }
+		if (!clip.attach(self.format(), token, view)) {
+			btrcRealtimeClipTransportOwnerStageAbort(self._owner, token);
+			return RealtimeClipStageResult.Failed(REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT);
+		}
+		if (view->context == null || view->frames <= 0LL || view->frames > 9223372036854743039LL) {
+			clip.detach();
+			btrcRealtimeClipTransportOwnerStageAbort(self._owner, token);
+			return RealtimeClipStageResult.Failed(REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT);
+		}
+		self._streams.push(clip);
+		return RealtimeClipStageResult.Staged(RealtimeClipToken(token));
+	}
+
+	private void collectStreams() {
+		for (int i = self._streams.length - 1; i >= 0; i--) {
+			var stream = self._streams.get(i);
+			if (btrcRealtimeClipTransportOwnerHasStream(self._owner, stream.stagedToken())) { continue; }
+			stream.detach();
+			int last = self._streams.length - 1;
+			if (i < last) { self._streams.set(i, self._streams.get(last)); }
+			self._streams.pop();
+		}
+	}
+
 	/// Queues making a staged clip the current one.
 	///
 	/// At the next block the clip becomes current, paused at frame 0 with speed 1,
@@ -1676,7 +1728,14 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	/// past the clip
 	public RealtimeClipTransportStatus setLoop(RealtimeClipToken token, RealtimePlaybackLoop loop) {
 		if (loop == null) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
-		return self.control(token, BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_LOOP, 0LL, 1.0, 1000, loop);
+		var status = self.control(token, BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_LOOP, 0LL, 1.0, 1000, loop);
+		if (status == REALTIME_CLIP_TRANSPORT_OK) {
+			for (int i = 0; i < self._streams.length; i++) {
+				var stream = self._streams.get(i);
+				if (stream.stagedToken() == token.value()) { stream.reserveLoop(loop); }
+			}
+		}
+		return status;
 	}
 
 	/// Takes the oldest unread event.
@@ -1691,6 +1750,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		RealtimeClipEventKind kind = REALTIME_CLIP_ACTIVATED;
 		unsigned long long token = 0ULL;
 		int available = btrcRealtimeClipTransportOwnerPollEvent(self._owner, &kind, &token);
+		self.collectStreams();
 		if (available < 0) { return RealtimeClipEventPoll.failed(REALTIME_CLIP_TRANSPORT_FAILED); }
 		if (available == 0) { return RealtimeClipEventPoll.empty(); }
 		return RealtimeClipEventPoll.event(RealtimeClipEvent(kind, RealtimeClipToken(token)));
@@ -1744,7 +1804,28 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		return RealtimeClipPracticeTelemetryPoll.available(value);
 	}
 
-	/// Takes the oldest unread captured input frame.
+	/// Copies whole practice input blocks into reusable storage. A block
+	/// that does not fit stays queued. After a scalar poll the remaining
+	/// samples of that block form the next block. Use one consumer only.
+	///
+	/// @param blocks the destination
+	/// @returns the number of headers filled, or zero after `close`
+	public int readPracticeInput(PracticeInputBlocks blocks) {
+		if (self._lifecycle == REALTIME_CLIP_TRANSPORT_CLOSED || blocks == null) { return 0; }
+		return btrcRealtimeClipTransportReadPracticeBlocks(btrcRealtimeClipTransportOwnerContext(self._owner), blocks.view());
+	}
+
+	/// Reads practice input on a realtime consumer thread. Borrow both
+	/// views in advance. Stop this reader before closing the transport.
+	///
+	/// @param renderer the handle from `renderer()`
+	/// @param blocks storage borrowed from `PracticeInputBlocks.view()`
+	/// @returns the number of complete blocks copied
+	@realtime
+	class int readPracticeBlocks(struct RealtimeClipTransportRenderer renderer, struct PracticeInputBlocksView blocks) { return btrcRealtimeClipTransportReadPracticeBlocks(renderer.context, blocks); }
+
+	/// Takes the oldest unread captured input frame. This shares the same
+	/// consumer cursor as `readPracticeInput`.
 	///
 	/// @returns the sample; an empty poll when nothing new was captured; an
 	/// unavailable poll after `close`
@@ -1790,6 +1871,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		void* owner = self._owner;
 		self._owner = null;
 		btrcRealtimeClipTransportOwnerClose(&owner);
+		self.collectStreams();
 		self._lifecycle = REALTIME_CLIP_TRANSPORT_CLOSED;
 		return REALTIME_CLIP_TRANSPORT_OK;
 	}

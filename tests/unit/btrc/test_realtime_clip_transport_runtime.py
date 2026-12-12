@@ -87,7 +87,13 @@ def test_runtime_is_product_neutral_and_keeps_callback_mechanics_private() -> No
     assert "struct BtrcRealtimeClipTransportContext" in private_runtime
     assert "BTRSmith" not in public_api + private_runtime
     exports = tomllib.loads(MANIFEST.read_text())["package"]["exports"]
-    assert exports == ["RealtimeClipPractice", "RealtimeClipTransport"]
+    assert exports == [
+        "RealtimeClipPractice",
+        "RealtimeClipStream",
+        "RealtimeClipTransport",
+        "StreamingCache",
+        "StreamingClip",
+    ]
 
 
 @pytest.mark.parametrize("module", ["RealtimeClipTransportRuntime", "RealtimeClipPracticeRuntime"])
@@ -124,6 +130,7 @@ def test_real_runtime_runs_from_both_frontends_with_strict_compilers(semantic_bt
     selfhost = _selfhost(semantic_btrcc, generated["selfhost"])
     assert reference.returncode == 0, reference.stderr
     assert selfhost.returncode == 0, selfhost.stderr
+    assert generated["reference"].read_bytes() == generated["selfhost"].read_bytes()
 
     for frontend, source in generated.items():
         emitted = source.read_text()
