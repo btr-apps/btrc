@@ -14,7 +14,7 @@ class ExportSymbols {
 			if (decorator.name != "export" || decorator.args().length != 1) { continue; }
 			Node literal = decorator.args().get(0);
 			if (literal.kind == NK_STRING_LITERAL && ExportSymbols.quotedIdentifier(literal.valueString)) {
-				return literal.valueString.substring(1, literal.valueString.length - 1);
+				return literal.valueString.substring(1, literal.valueString.length - 2);
 			}
 		}
 		return "";

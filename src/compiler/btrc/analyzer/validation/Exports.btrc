@@ -71,7 +71,7 @@ class ExportValidator {
 		if (!ExportSymbols.quotedIdentifier(quoted)) {
 			TypeValidator.fail(f"@export symbol {quoted} is not a plain C identifier", decorator);
 		}
-		string symbol = quoted.substring(1, quoted.length - 1);
+		string symbol = quoted.substring(1, quoted.length - 2);
 		if (symbol.startsWith("__") || (symbol[0] == '_' && symbol.length > 1 && symbol[1] >= 'A' && symbol[1] <= 'Z')) {
 			TypeValidator.fail(f"@export symbol '{symbol}' is reserved for the C implementation", decorator);
 		}
