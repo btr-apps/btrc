@@ -1,5 +1,7 @@
 #include <assert.h>
 
+import Library.Core.Collections.Vector;
+
 int escapeTrackersAlive = 0;
 int escapePanelHookCalls = 0;
 int escapePresses = 0;
