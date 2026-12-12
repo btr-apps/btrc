@@ -189,11 +189,14 @@ void btrcGtkControlPushEvent(BtrcShimControl* control, BtrcShimEvent* event, con
 /* The record moves to the new widget, which lives as long as it now. */
 void btrcGtkControlReplaceWidget(BtrcShimControl* control, GtkWidget* widget) {
 	GtkWidget* old = control->widget;
-	g_object_ref(old);
+	/* A part holds its own reference. A placed control borrows its
+	 * widget from the slot and must keep it alive through the swap. */
+	if (control->slot == NULL) { g_object_ref_sink(widget); }
+	else { g_object_ref(old); }
 	g_object_steal_data(G_OBJECT(old), "btrc-control-record");
 	control->widget = widget;
 	g_object_set_data_full(G_OBJECT(widget), "btrc-control-record", control, freeRecord);
-	btrcGtkSlotSetChild(control->slot, widget);
+	if (control->slot != NULL) { btrcGtkSlotSetChild(control->slot, widget); }
 	g_object_unref(old);
 }
 

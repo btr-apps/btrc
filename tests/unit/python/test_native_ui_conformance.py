@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -26,6 +27,7 @@ from tests.unit.python.linux_provider_fixtures import (
     provider_environment,
     require_linux_reader,
 )
+from tests.unit.python.test_dbus_runtime import private_bus
 
 REPO = Path(__file__).resolve().parents[3]
 SUITE = REPO / "tests/native/gui/conformance"
@@ -185,7 +187,7 @@ def test_linux_toolkit_composite_views(programs, request, tmp_path, toolkit):
     program."""
     result = run_toolkit_program(programs, request, tmp_path, toolkit, "ToolkitViews")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PASS") == 9, result.stdout
+    assert result.stdout.count("PASS") == 10, result.stdout
 
 
 @pytest.mark.linux_gui
@@ -204,8 +206,23 @@ def test_linux_toolkit_touchpad_gestures(programs, request, tmp_path, toolkit):
 @pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "sanitized"])
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])
 @pytest.mark.parametrize("name", [name for name in NAMES if name not in NEEDS or NEEDS[name] in HAS])
-def test_linux_conformance_case(programs, request, name, frontend, sanitized):
-    result = programs.run(request, frontend, sanitized, name)
+def test_linux_conformance_case(programs, request, name, frontend, sanitized, tmp_path):
+    if sys.platform == "linux" and name == "picker.directory" and os.environ.get("BTRC_UI_PRIVATE_SESSION") == "1":
+        # ModalProbe expects a missing chooser here. A private session bus can
+        # still start the host's portal from its service directories. Give
+        # this case a real bus without service discovery. test_linux_portal_picker
+        # exercises the other path with a desktop portal peer.
+        config = tmp_path / "no-portal.conf"
+        runtime = quote(os.environ["XDG_RUNTIME_DIR"])
+        config.write_text(
+            f"<busconfig><type>session</type><listen>unix:tmpdir={runtime}</listen><auth>EXTERNAL</auth>"
+            '<policy context="default"><allow own="*"/><allow send_destination="*"/>'
+            '<allow receive_sender="*"/></policy></busconfig>'
+        )
+        with private_bus(config) as address:
+            result = programs.run(request, frontend, sanitized, name, DBUS_SESSION_BUS_ADDRESS=address)
+    else:
+        result = programs.run(request, frontend, sanitized, name)
     toolkit = f", {TOOLKIT}" if TOOLKIT else ""
     report = f"{name} on linux-{SESSION} ({frontend}, {'sanitized' if sanitized else 'plain'}{toolkit})\n"
     report += result.stdout + result.stderr

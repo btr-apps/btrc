@@ -11,6 +11,7 @@
 #include <string.h>
 #include "FakeToolkit.h"
 #include "Shim/ShimSelection.h"
+#include "Shim/ShimSurface.h"
 #include "../conformance/probes/ConformanceProbe.h"
 #include "../conformance/probes/shim/ShimProbe.h"
 
@@ -118,6 +119,60 @@ static void placeWhole(BtrcShimWindow* window, BtrcShimControl* control) {
 	btrcShimWindowBeginPlacement(window);
 	btrcShimWindowPlace(window, control, 0.0, 0.0, btrcShimWindowWidth(window), btrcShimWindowHeight(window), 0.0, 0.0, 1.0e6, 1.0e6);
 	btrcShimWindowEndPlacement(window);
+}
+
+/* A software capture draws the label over black. Compare the text between
+ * themes without depending on either toolkit's exact palette. */
+static int labelBrightness(BtrcShimWindow* window, bool dark) {
+	btrcShimWindowSetDarkAppearance(window, dark);
+	pump(300);
+	int width = 0;
+	int height = 0;
+	unsigned char* pixels = btrcShimCaptureWindowRgba(btrcShimWindowId(window), &width, &height);
+	expect(pixels != NULL && width > 0 && height > 0, "a software window captures its native controls");
+	if (pixels == NULL) { return -1; }
+	int brightest = 0;
+	int trailing = 0;
+	for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
+			const unsigned char* pixel = pixels + ((size_t)y * (size_t)width + (size_t)x) * 4u;
+			int light = pixel[0] + pixel[1] + pixel[2];
+			if (light > brightest) { brightest = light; }
+			if (x >= width / 2 && light > trailing) { trailing = light; }
+		}
+	}
+	btrcShimFreePixels(pixels);
+	/* The gap in the label extends past the window. Only the ellipsis
+	 * can put ink in the trailing half. */
+	if (dark && strcmp(btrcShimToolkitName(), "gtk") == 0) { expect(trailing > 0, "a long GTK label ends in an ellipsis"); }
+	return brightest;
+}
+
+static void appearanceAndCapture(void) {
+	BtrcShimWindow* window = openWindow("Views appearance");
+	char text[300];
+	snprintf(text, sizeof text, "Title%256s", "end");
+	BtrcShimControl* label = btrcShimLabelCreate(70u, text);
+	btrcShimControlSetFont(label, 20.0, true);
+	placeWhole(window, label);
+	int light = labelBrightness(window, false);
+	int dark = labelBrightness(window, true);
+	expect(dark > light, "an existing label switches to lighter text in dark mode");
+	btrcShimWindowInheritAppearance(window);
+
+	/* Once the renderer owns the surface, the driver needs an offscreen
+	 * render. A controls-only image would hide the GPU content. */
+	BtrcGpuSurfaceSource surface;
+	expect(btrcShimWindowSurfaceSource(window, &surface) && surface.kind == BTRC_GPU_SURFACE_WAYLAND, "a Wayland GPU surface is available");
+	int width = -1;
+	int height = -1;
+	unsigned char* pixels = btrcShimCaptureWindowRgba(btrcShimWindowId(window), &width, &height);
+	expect(pixels == NULL && width == 0 && height == 0, "capturing a GPU window defers to the renderer");
+	if (pixels != NULL) { btrcShimFreePixels(pixels); }
+	btrcShimControlDestroy(label);
+	btrcShimWindowDestroy(window);
+	pump(100);
+	puts("PASS: native labels follow the theme and captures defer to the GPU renderer");
 }
 
 static void toolbarAndSplit(void) {
@@ -289,8 +344,9 @@ static void tabsPopoverDialog(void) {
 	BtrcShimControl* dialog = btrcShimDialogCreate(window, 60u, "Rename");
 	expect(dialog != NULL && btrcShimDialogContent(dialog) != NULL, "a dialog is made with a content host");
 	btrcShimDialogSetButtons(dialog, "Rename", NULL, "Cancel", BTRC_SHIM_DIALOG_PRIMARY);
+	BtrcShimControl* host = btrcShimDialogContent(dialog);
 	BtrcShimControl* inside = btrcShimButtonCreate(301u, "Inside");
-	placeIn(btrcShimDialogContent(dialog), inside, 0.0, 0.0, 200.0, 32.0);
+	placeIn(host, inside, 0.0, 0.0, 200.0, 34.0);
 	forget();
 	expect(btrcShimDialogShow(dialog), "a dialog shows");
 	const BtrcShimEvent* content = awaitSize(60u, 0, 3000);
@@ -299,11 +355,25 @@ static void tabsPopoverDialog(void) {
 	expect(none(BTRC_SHIM_EVENT_DIALOG_CLOSED, 60u), "closing a dialog reports nothing");
 	expect(btrcShimDialogShow(dialog), "a dialog shows again");
 	pump(400);
+	expect(btrcShimDialogContent(dialog) == host && btrcShimHostWidth(host) > 0.0, "reopening keeps the same content host");
 	forget();
 	expect(shimProbeKey(windowId, title, CONFORMANCE_KEY_ESCAPE) == 1, "the probe presses Escape");
 	const BtrcShimEvent* closed = await(BTRC_SHIM_EVENT_DIALOG_CLOSED, 60u, -1, 3000);
 	expect(closed != NULL && closed->data1 == BTRC_SHIM_DIALOG_CLOSE, "Escape closes a dialog with its close button");
+	forget();
+	expect(none(BTRC_SHIM_EVENT_DIALOG_CLOSED, 60u), "Escape closes the dialog only once");
 	btrcShimControlDestroy(inside);
+
+	/* Reopen without yielding to the previous close animation. Its events
+	 * must not answer the new dialog or change the default response. */
+	btrcShimDialogSetButtons(dialog, "Rename", "Copy", "Cancel", BTRC_SHIM_DIALOG_SECONDARY);
+	expect(btrcShimDialogShow(dialog), "the dialog shows with a new default");
+	btrcShimDialogClose(dialog);
+	expect(btrcShimDialogShow(dialog), "a dialog reopens immediately after a programmatic close");
+	expect(none(BTRC_SHIM_EVENT_DIALOG_CLOSED, 60u), "a previous close cannot answer the reopened dialog");
+	expect(shimProbeKey(windowId, title, CONFORMANCE_KEY_RETURN) == 1, "the probe presses Return");
+	closed = await(BTRC_SHIM_EVENT_DIALOG_CLOSED, 60u, -1, 3000);
+	expect(closed != NULL && closed->window == windowId && closed->data1 == BTRC_SHIM_DIALOG_SECONDARY, "Return chooses the reopened dialog's default button");
 	btrcShimControlDestroy(dialog);
 	pump(100);
 	puts("PASS: a dialog hosts content and reports its button");
@@ -329,5 +399,6 @@ int main(int argc, char** argv) {
 	toolbarAndSplit();
 	table();
 	tabsPopoverDialog();
+	appearanceAndCapture();
 	return failures == 0 ? 0 : 1;
 }
