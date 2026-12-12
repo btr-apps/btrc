@@ -286,12 +286,19 @@ def test_wayland_preview_shared_frame_view(tmp_path, request, frontend, case):
                     (folder / "alpha").touch()
                     wait_file(folder / "blended", app)
                     observe_shared_pixels(mixed=True, red=128)
+                    assert send(producer, lines, address, 320, "2") == "sent"
+                    (folder / "damage").touch()
+                    wait_file(folder / "damaged", app)
+                    observe_shared_pixels(mixed=True, red=128, damaged=True)
+                    (folder / "check-damage").touch()
+                    wait_file(folder / "checked-damage", app)
                 (folder / "finish").touch()
                 assert app.wait(timeout=5) == 0, app.stderr.read()
 
 
-def observe_shared_pixels(mixed=False, red=255):
+def observe_shared_pixels(mixed=False, red=255, damaged=False):
     deadline = time.monotonic() + 5
+    upper_patch = lower_patch = 0
     while time.monotonic() < deadline:
         ppm = subprocess.check_output(["grim", "-t", "ppm", "-"], timeout=5)
         header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", ppm)
@@ -300,6 +307,7 @@ def observe_shared_pixels(mixed=False, red=255):
         pixels = memoryview(ppm)[header.end() :]
         assert len(pixels) == width * height * 3
         reds = blues = greens = red_y = blue_y = 0
+        upper_patch = lower_patch = 0
         for i, (r, g, b) in enumerate(struct.iter_unpack("BBB", pixels)):
             if (r, g, b) == (red, 0, 0):
                 reds += 1
@@ -309,12 +317,18 @@ def observe_shared_pixels(mixed=False, red=255):
                 blue_y += i // width
             elif (r, g, b) == (0, 255, 0):
                 greens += 1
-        if red_y * blues < blue_y * reds:
+            elif damaged and (r, g, b) == (51, 204, 102):
+                upper_patch += 1
+            elif damaged and (r, g, b) == (209, 58, 185):
+                lower_patch += 1
+        if red_y * blues < blue_y * reds and (not damaged or min(upper_patch, lower_patch) >= 110):
             if mixed and reds >= 24000 and greens >= 18500 and blues >= 12500:
                 return
             if not mixed and min(reds, blues) >= 80000:
                 return
         time.sleep(0.05)
+    if damaged:
+        pytest.fail(f"shared-frame changed rectangle pixel counts were {upper_patch} and {lower_patch}")
     pytest.fail("shared-frame pixels did not show the producer's red upper and blue lower halves")
 
 

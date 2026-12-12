@@ -78,6 +78,20 @@ class SharedFrameCaptureWork implements IApplicationWork {
 				self.checkPixel(alpha, 200, 112, 0, 255, 0);
 				self.signal("blended");
 				self.step = 3;
+			} else if (self.step == 3 && FileSystem.isFile(PathTools.join(self.folder, "damage"))) {
+				if (!self.frame.presentPending()) { throw "Cannot accept the changed rectangles"; }
+				/* Let the compositor observer check the displayed pixels before capture. */
+				self.signal("damaged");
+				self.step = 4;
+			} else if (self.step == 4 && FileSystem.isFile(PathTools.join(self.folder, "check-damage"))) {
+				var changed = GUI.capture(self.root, layers);
+				self.checkPixel(changed, 48, 48, 51, 204, 102);
+				self.checkPixel(changed, 48, 128, 209, 58, 185);
+				self.checkPixel(changed, 32, 48, 128, 0, 0);
+				self.checkPixel(changed, 32, 128, 0, 0, 255);
+				self.checkPixel(changed, 200, 112, 0, 255, 0);
+				self.signal("checked-damage");
+				self.step = 5;
 			} else if (self.step >= 2 && FileSystem.isFile(PathTools.join(self.folder, "finish"))) {
 				self.status = 0;
 				Console.log("PASS hidden, visible and overlapping shared-frame captures");
