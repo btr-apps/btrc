@@ -1937,10 +1937,10 @@ bool btrcWaylandScenePresent(BtrcShimWindow *window) {
         }
     }
     if (dark != window->frameDark || !window->native->pixels) { window->damageAll = true; }
-    /* Composed over another background than the last present's. */
+    /* A background shown where none was, or none where one was: the rows a
+     * shown background changes damage themselves (btrcShimWindowShowPicture). */
     enum SceneBackground background = backgroundKind(window, width, height);
-    if ((int)background != window->paintedBackground ||
-        (background == BACKGROUND_COLOR && memcmp(window->backgroundColor, window->paintedColor, 4) != 0)) { window->damageAll = true; }
+    if ((background == BACKGROUND_NONE) != (window->paintedBackground == BACKGROUND_NONE)) { window->damageAll = true; }
     damageInteraction(window);
     BtrcWaylandDamage damage = {.count = 0};
     if (window->damageAll) {
