@@ -2181,7 +2181,22 @@ class GenericSpecializer implements IParallelBodyTask {
 	/* Walk a top-level declaration for generic instances (param/return/field types
      * and statement bodies). */
 	private void collectGenericsDecl(Node d, Analyzed a) {
-		if (!a.declarationReached(d)) { return; }
+		if (!a.declarationReached(d)) {
+			/* Field initializers are checked even in a pruned stdlib class. A
+			 * collection literal takes its type from the field, including when
+			 * empty. Record that demand before assigning specializations to shards. */
+			if (d.kind == NK_CLASS_DECL) {
+				Map<string, bool> unresolved = SemanticTypeSystem.genericParameterSet(d.genericParams());
+				for field in d.members() {
+					if (field.kind != NK_FIELD_DECL || field.initializer == null) { continue; }
+					int kind = field.initializer.kind;
+					if (kind == NK_LIST_LITERAL || kind == NK_MAP_LITERAL || kind == NK_BRACE_INITIALIZER) {
+						self.registerGenericInstanceWithUnresolved(field.type, a, unresolved);
+					}
+				}
+			}
+			return;
+		}
 		if (d.kind == NK_TYPEDEF_DECL) {
 			Map<string, bool> none = {};
 			self.registerGenericInstanceWithUnresolved(d.original, a, none);

@@ -1202,10 +1202,7 @@ class SharedDeclarations:
         # This declaration inventory spans every group. Its derived runtime
         # headers do not belong to each unit: the optimizer rematerializes them
         # from that unit's surviving declarations and bodies after the merge.
-        generated = {id(declaration) for declaration in module.take_generated_runtime_preprocessor()}
-        self._preprocessor = [
-            declaration for declaration in module.preprocessor_decls if id(declaration) not in generated
-        ]
+        self._preprocessor = self._source_directives(module)
         self._native_header_names: dict[str, set[str]] = {}
         self._entries: list[tuple[str, object]] = []
         for field_name in self._FIELDS:
@@ -1400,8 +1397,16 @@ class SharedDeclarations:
             self._entry_digests[index] = digest
         return digest
 
+    @staticmethod
+    def _source_directives(module: IRModule) -> list[IRInclude | IRMacroDef | IRMacroUndef]:
+        generated = {id(declaration) for declaration in module.take_generated_runtime_preprocessor()}
+        return [declaration for declaration in module.preprocessor_decls if id(declaration) not in generated]
+
     def merge_into(self, unit: IRModule) -> tuple[str, ...]:
         """Add the shared declarations `unit` needs that it does not provide."""
+        # Provisional runtime headers must not mask a shared include of the
+        # same name. The optimizer adds live runtime headers after the merge.
+        unit.preprocessor_decls = self._source_directives(unit)
         provided: dict[str, set[str]] = {}
         roots: set[str] = set()
         for field_name in self._FIELDS:
