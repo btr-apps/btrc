@@ -1,4 +1,4 @@
-btrc-symbols 1 2fddd9b4-6075401-409
+btrc-symbols 1 2c1b4307-6094800-410
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -499,6 +499,14 @@ COLOR_SCHEME_DARK	UI/Theme/SystemAppearance.btrc
 COLOR_SCHEME_LIGHT	UI/Theme/SystemAppearance.btrc
 COLOR_SPACE_DISPLAY_P3	UI/Theme/Color.btrc
 COLOR_SPACE_SRGB	UI/Theme/Color.btrc
+COLUMN_F32	System/FileSystem/ColumnTable.btrc
+COLUMN_F64	System/FileSystem/ColumnTable.btrc
+COLUMN_I32	System/FileSystem/ColumnTable.btrc
+COLUMN_I64	System/FileSystem/ColumnTable.btrc
+COLUMN_STRING	System/FileSystem/ColumnTable.btrc
+COLUMN_U16	System/FileSystem/ColumnTable.btrc
+COLUMN_U32	System/FileSystem/ColumnTable.btrc
+COLUMN_U8	System/FileSystem/ColumnTable.btrc
 COMApartment	Interop/COM/COMApartment.btrc
 COMMAND_ACTION	Core/Commands/Command.btrc
 COMMAND_DESTRUCTIVE	Core/Commands/Command.btrc
@@ -597,6 +605,9 @@ Collective	GPU/Collective.btrc
 Color	UI/Theme/Color.btrc
 ColorScheme	UI/Theme/SystemAppearance.btrc
 ColorSpace	UI/Theme/Color.btrc
+ColumnKind	System/FileSystem/ColumnTable.btrc
+ColumnTable	System/FileSystem/ColumnTable.btrc
+ColumnTableSchema	System/FileSystem/ColumnTable.btrc
 Command	System/Process/Command.btrc
 CommandAction	UI/Interaction/CommandBindings.btrc
 CommandArguments	Core/Commands/Arguments.btrc

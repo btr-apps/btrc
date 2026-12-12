@@ -1,6 +1,7 @@
 //! File-system access: paths, whole-file reads and writes, buffered streams,
 //! exact handles pinned to the object they opened, tree snapshots,
-//! application directories, memory-mapped files and directory watching.
+//! application directories, memory-mapped files, mapped column tables and
+//! directory watching.
 //!
 //! `FileSystem` (`import Library.System.FileSystem;`) is the facade: path
 //! operations that answer 0 or -1, true or false, or "", and the constructors
@@ -10,7 +11,8 @@
 //! `FileSystemError` (from `FileSystemTypes`) instead of throwing. `FileTree`
 //! walks a tree into a cache revision, `ApplicationDirectories` names the
 //! per-user state, cache and configuration roots, `MappedFile` reads a file
-//! through memory, and `FileWatcher` reports changes under a directory.
+//! through memory, `ColumnTable` keeps typed per-row columns in a mapped
+//! file, and `FileWatcher` reports changes under a directory.
 //!
 //! `IO` and `FileSystemHandles` have one provider for the Unix platforms and
 //! one for Windows, chosen by the compilation target. On Windows, creating a
