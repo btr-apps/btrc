@@ -11,7 +11,7 @@ import pytest
 
 from tests.harness.toolchains import HOST_C_COMPILERS
 from tests.unit.btrc.diagnostic_harness import diagnostic_identity
-from tests.unit.btrc.dual_frontend_harness import REPO
+from tests.unit.btrc.dual_frontend_harness import REPO, strict_c11_matrix
 
 
 def _compile_pair(
@@ -473,3 +473,40 @@ def test_array_span_refusals_are_exactly_equal(
     reference_identity = diagnostic_identity(reference.stderr)
     assert diagnostic in reference_identity[0]
     assert diagnostic_identity(selfhost.stderr) == reference_identity
+
+
+@pytest.mark.parametrize("misses", [1, 3, 4])
+def test_bank_switch_rechecks_a_reopened_bank(semantic_btrcc: Path, tmp_path: Path, misses: int) -> None:
+    """A delayed reader remembers bank 0 while the writer publishes 1 and starts reopening 0."""
+    if not HOST_C_COMPILERS:
+        pytest.skip("needs a C compiler")
+    source = (REPO / "src/stdlib/Media/Realtime/BankSwitch.btrc").read_text(encoding="utf-8")
+    # Supply only the remembered selector. The real pin, recheck, rollback and retry run unmodified.
+    selection = "int bank = (int)(banks->cells[BANK_SWITCH_PUBLISHED].load(MemoryOrder.ACQUIRE) & 1u);"
+    assert source.count(selection) == 1
+    source = source.replace(selection, selection + f"\n\t\t\tif (attempt < {misses}) {{ bank = 0; }}")
+    source += """
+int main() {
+    struct BankSwitchStorage* raw = null;
+    if (!BankSwitches.tryOpen(&raw)) { return 1; }
+    BankSwitches.publish(raw, 0);
+    BankSwitches.publish(raw, 1);
+    // The first step of publish(raw, 0), paused before updating BANK_SWITCH_PUBLISHED.
+    raw->cells[BANK_SWITCH_BANK_ZERO].fetchOr(1u, MemoryOrder.ACQ_REL);
+    int bank = BankSwitches.enter(raw);
+    uint reopened = raw->cells[BANK_SWITCH_BANK_ZERO].load(MemoryOrder.ACQUIRE);
+    uint selected = raw->cells[BANK_SWITCH_BANK_ONE].load(MemoryOrder.ACQUIRE);
+    if (bank >= 0) { BankSwitches.leave(raw, bank); }
+    BankSwitches.close(&raw);
+    if (bank != EXPECTED_BANK) { return 2; }
+    if (reopened != 1u) { return 3; }
+    if (selected != (bank == 1 ? 3u : 1u)) { return 4; }
+    return 0;
+}
+""".replace("EXPECTED_BANK", "1" if misses < 4 else "-1")
+    reference, reference_c, selfhost, selfhost_c = _compile_pair(semantic_btrcc, tmp_path, source, stdlib=True)
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost.returncode == 0, selfhost.stderr
+    assert reference_c.read_bytes() == selfhost_c.read_bytes()
+    strict_c11_matrix(("reference", reference_c), tmp_path)
+    strict_c11_matrix(("selfhost", selfhost_c), tmp_path)

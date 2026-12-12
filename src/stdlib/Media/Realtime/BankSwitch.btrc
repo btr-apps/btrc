@@ -157,7 +157,12 @@ class BankSwitches {
 			int bank = (int)(banks->cells[BANK_SWITCH_PUBLISHED].load(MemoryOrder.ACQUIRE) & 1u);
 			uint state = banks->cells[(int)BANK_SWITCH_BANK_ZERO + bank].load(MemoryOrder.ACQUIRE);
 			if ((state & 1u) == 0u) { continue; }
-			if (banks->cells[(int)BANK_SWITCH_BANK_ZERO + bank].compareExchangeStrong(&state, state + 2u, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) { return bank; }
+			if (!banks->cells[(int)BANK_SWITCH_BANK_ZERO + bank].compareExchangeStrong(&state, state + 2u, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) { continue; }
+			/* The writer can replace this bank and reopen it for the next
+			 * generation while the reader is paused. That opening precedes
+			 * publication. Check the selector again while holding the pin. */
+			if ((banks->cells[BANK_SWITCH_PUBLISHED].load(MemoryOrder.ACQUIRE) & 1u) == (uint)bank) { return bank; }
+			BankSwitches.leave(banks, bank);
 		}
 		return -1;
 	}
