@@ -71,6 +71,7 @@ class SemanticAnalyzer {
 	private bool errorUnmarkedBlocking = false;
 	private bool collectBlockingEffects = false;
 	private bool summarize = false;
+	private Map<string, Vector<int>>? summaryBorrows = null;
 	private Map<string, bool> exportedPackageFiles = {};
 	private Map<string, string> externalBlockingEffects = {};
 	private Map<string, string> dspOnlyRoots = {};
@@ -156,7 +157,10 @@ class SemanticAnalyzer {
 			verifiability.validate();
 		}
 		validator.validateCompletedGeneratedSymbols();
-		if (self.summarize) { validator.summarizeBorrows(); }
+		if (self.summarize) {
+			int reused = validator.summarizeBorrows(self.summaryBorrows);
+			if (BtrccPhaseTimer.enabled && self.summaryBorrows != null) { BtrccPhaseTimer.note(f"borrow-proofs:{reused}"); }
+		}
 		BtrccPhaseTimer.mark("a-realtime");
 		/* Entry points and the functions they reach, typed under the GPU
 		 * rules after ordinary analysis, which skips entry bodies; then the
@@ -199,8 +203,9 @@ class SemanticAnalyzer {
 
 	/* Also compute every callable's facts for its group's summary file
 	 * (modular compilation, stage M1); implies collecting blocking effects. */
-	public void configureSummaries(bool summarize) {
+	public void configureSummaries(bool summarize, Map<string, Vector<int>>? summaryBorrows = null) {
 		self.summarize = summarize;
+		self.summaryBorrows = summaryBorrows;
 		if (summarize) { self.collectBlockingEffects = true; }
 	}
 

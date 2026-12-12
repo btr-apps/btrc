@@ -1164,7 +1164,7 @@ class CompilerPipeline {
 		IBtrccArtifactCache? store = self.moduleUnitStore;
 		ModuleUnitInterfaces? interfaces = null;
 		if (moduleUnitsActive && resolved.strictImports) {
-			interfaces = ModuleUnitInterfaces(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label());
+			interfaces = ModuleUnitInterfaces(program, sourceDeclarations, resolved, options, store, input.nativeIdentity, packages.linkPlan.target.label(), !summaryIdentity.isEmpty());
 		}
 		/* A summary miss needs fresh proof tables for every reachable body. */
 		if (moduleUnitsActive && options.useCache && store != null && resolved.strictImports && options.summariesDir.isEmpty()) {
@@ -1183,7 +1183,15 @@ class CompilerPipeline {
 			archiveBlockingEffects = PackageArchiveAdapter(self.packageArchive, runtimeHelpers).loadBlockingEffects(options.packageArchives, packages.linkPlan.target.label());
 		}
 		analyzer.configureBlockingAnalysis(options.warnUnmarkedBlocking, options.errorUnmarkedBlocking, packages.exportedModuleFiles(), packageBuild != null, archiveBlockingEffects);
-		analyzer.configureSummaries(!options.summariesDir.isEmpty());
+		GroupSummaries? summaries = null;
+		Map<string, Vector<int>>? hints = null;
+		if (!options.summariesDir.isEmpty()) {
+			summaries = GroupSummaries();
+			if (!summaryIdentity.isEmpty() && interfaces != null && store != null) {
+				hints = summaries.prepareBorrows(program, resolved, interfaces, store);
+			}
+		}
+		analyzer.configureSummaries(!options.summariesDir.isEmpty(), hints);
 		analyzer.configureDspAnalysis(packages.dspOnlyRootMap(), resolved.stdlibLineCount, resolved.userLines);
 		analyzer.configureWarnNullable(options.warnNullable);
 		Analyzed analyzed = analyzer.analyze(program, self.hostedAbi);
@@ -1266,7 +1274,6 @@ class CompilerPipeline {
 			keep resolved;
 			keep analyzer;
 			keep analyzed;
-			BtrccPhaseTimer.print();
 			BtrccCompilationResult moduleResult = BtrccCompilationResult(true, build.primary, self.renderedWarnings(analyzed, resolved, sourcePath), packages.linkPlan.canonicalJson());
 			moduleResult.units = build.units;
 			moduleResult.unitKeys = build.unitKeys;
@@ -1276,12 +1283,13 @@ class CompilerPipeline {
 			moduleResult.inputPaths = input.inputPaths;
 			moduleResult.moduleUnitsLowered = build.lowered;
 			moduleResult.moduleUnitsReused = build.reused;
-			if (!options.summariesDir.isEmpty()) {
-				moduleResult.summaryFiles = GroupSummaries.files(program, analyzed, resolved);
+			if (summaries != null) {
+				moduleResult.summaryFiles = summaries.files(program, analyzed, resolved, interfaces, summaryIdentity.isEmpty() ? null : store);
 				if (!summaryIdentity.isEmpty() && store != null && interfaces != null) {
-					GroupSummaries.publish(store, summaryIdentity, resolved, moduleResult.summaryFiles, interfaces);
+					summaries.publish(store, summaryIdentity, resolved, moduleResult.summaryFiles, interfaces);
 				}
 			}
+			BtrccPhaseTimer.print();
 			return moduleResult;
 		}
 

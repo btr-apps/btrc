@@ -3645,9 +3645,10 @@ class ModuleUnitInterfaces {
 	public Map<string, string> scopedDigests = {};
 	public Map<string, string> groupHeaders = {};
 	public Map<string, string> interfaceHashes = {};
+	private Map<string, Bytes> pendingIndexes = {};
+	private Map<string, string> pendingInputs = {};
+	public Map<string, string> summaryInputs = {};
 	public int remaining = 0;
-	private bool captureFiles = false;
-	private GroupLineNumbers? numbers = null;
 	public Map<string, Map<string, bool>> reachedGroups = {};
 	private Map<string, string> groupDigests = {};
 	private Map<string, string> nativeOwnerOfDecl = {};
@@ -3659,20 +3660,20 @@ class ModuleUnitInterfaces {
 	private IBtrccArtifactCache? store;
 
 	/// Builds declaration-to-group maps and interface digests for `program`.
-	public ModuleUnitInterfaces(Node program, Vector<Node> sourceDeclarations, FeResolvedSource resolved, BtrccOptions options, IBtrccArtifactCache? store, string nativeIdentity, string target) {
+	public ModuleUnitInterfaces(Node program, Vector<Node> sourceDeclarations, FeResolvedSource resolved, BtrccOptions options, IBtrccArtifactCache? store, string nativeIdentity, string target, bool requestFiles = false) {
 		self.store = options.useCache ? store : null;
-		self.captureFiles = !options.summariesDir.isEmpty() && options.useCache;
-		if (self.captureFiles) { self.numbers = GroupLineNumbers(); }
 		self.remaining = ModuleUnitInterfaces.maxSnapshotBytes();
 		FeSourcePathPolicy paths = FeSourcePathPolicy();
 		FeCompilationGroups groups = resolved.dependencies.compilationGroups(paths.identity(resolved.rootSourcePath));
+		bool summaryBuild = !options.summariesDir.isEmpty();
+		bool captureFiles = requestFiles && options.useCache && summaryBuild && groups.names().length < ModuleUnitInterfaces.maxSnapshotGroups();
 		Map<string, StringBuilder> digests = {};
 		string prevFile = "";
 		string prevGroup = "";
 		string prevPathField = "";
 		StringBuilder? prevBuf = null;
 		var lines = resolved.userLines;
-		var numbers = self.numbers;
+		GroupLineNumbers? numbers = captureFiles ? GroupLineNumbers() : null;
 		string ownerGroup = "";
 		for (int index = 0; index < lines.length; index++) {
 			var line = lines.get(index);
@@ -3742,8 +3743,8 @@ class ModuleUnitInterfaces {
 		for group in self.sourceDigests.keys() {
 			if (group.startsWith("group:")) { self.groupSourceDigests.put(group.substring(6, group.length - 6), self.sourceDigests.get(group)); }
 		}
-		self.digest = self.programInterface(program, nativeIdentity);
-		self.numbers = null;
+		Map<string, Vector<Node>> renderedDeclarations = {};
+		self.digest = self.programInterface(program, nativeIdentity, renderedDeclarations, summaryBuild, captureFiles);
 		Map<string, string> stdlibSelected = {};
 		for name in self.groupDigests.keys() {
 			if (!name.startsWith("group:")) { stdlibSelected.put(name, self.groupDigests.get(name)); }
@@ -3779,6 +3780,16 @@ class ModuleUnitInterfaces {
 				if (self.groupNativeDigests.has(owner)) { selectedNatives.put(owner, self.groupNativeDigests.get(owner)); }
 			}
 			self.scopedDigests.put(group, ModuleUnitInterfaces.compose(selected, ModuleUnitInterfaces.composeNatives(selectedNatives, self.unownedNativesDigest), self.othersDigest));
+		}
+		if (store != null && numbers != null) {
+			for group in renderedDeclarations.keys() {
+				string scope = group.startsWith("group:") ? self.scopedDigests.get(group.substring(6, group.length - 6)) : self.stdlibScopedDigest;
+				string inputs = self.sourceDigests.get(group) + scope;
+				string key = ModuleUnitInterfaces.cacheKey(ModuleUnitInterfaces.indexInput() + ":" + self.contextValue, group, inputs);
+				if (group.startsWith("group:")) { self.summaryInputs.put(group.substring(6, group.length - 6), key); }
+				self.captureIndex(store, group, key, renderedDeclarations.get(group), numbers);
+			}
+			if (BtrccPhaseTimer.enabled) { BtrccPhaseTimer.note(f"group-interfaces-encoded:{self.pendingIndexes.length},reused:{self.interfaceHashes.length}"); }
 		}
 		if (BtrccPhaseTimer.enabled) { BtrccPhaseTimer.note(ModuleUnitInterfaces.closureSizes(self.reachedGroups, groups, resolved.dependencies.sourceIdentities())); }
 	}
@@ -3929,18 +3940,73 @@ class ModuleUnitInterfaces {
 		return BtrccFastDigest.digest(digest.toString());
 	}
 
-	private string programInterface(Node program, string nativeIdentity) {
+	private class string indexInput() { return "group-interface-input-v1"; }
+
+	/// Bind a group file to this input, even if another valid cache entry is substituted.
+	class string inputReceipt(string key, string digest) { return digest + BtrccFastDigest.digest(key + digest); }
+
+	/// Read a verified input binding or return an empty digest on a miss.
+	class string cachedInput(IBtrccArtifactCache store, string key, string kind) {
+		var receipt = store.loadModuleUnit(key);
+		if (receipt == null || receipt.record != kind || receipt.text.length != 128) { return ""; }
+		string digest = receipt.text.substring(0, 64);
+		return receipt.text == ModuleUnitInterfaces.inputReceipt(key, digest) ? digest : "";
+	}
+
+	/* Only the interface is reusable here. Analysis still computes fresh body facts. */
+	private void captureIndex(IBtrccArtifactCache store, string group, string key, Vector<Node> declarations, GroupLineNumbers numbers) {
+		if (self.remaining < 0) { return; }
+		try {
+			string digest = ModuleUnitInterfaces.cachedInput(store, key, ModuleUnitInterfaces.indexInput());
+			if (!digest.isEmpty()) {
+				Bytes data = ModuleUnitInterfaces.loadBinary(store, "group-interface-file-v1", group, digest, self.remaining);
+				InterfaceIndex(data);
+				self.remaining -= data.length;
+				self.interfaceHashes.put(group, digest);
+				return;
+			}
+		} catch (string error) {
+			/* A damaged index is a miss. */
+		}
+		try {
+			Bytes data = InterfaceFile.write(declarations, ModuleUnitInterfaceSummary(), numbers);
+			self.remaining -= data.length;
+			if (self.remaining >= 0) {
+				self.pendingIndexes.put(group, data);
+				self.pendingInputs.put(group, key);
+			}
+		} catch (string error) {
+			/* An unresolved position cannot be represented by a group-relative line. */
+			self.remaining = -1;
+		}
+	}
+
+	/// Write the immutable files before the generation that refers to them.
+	public void storeIndexes(IBtrccArtifactCache store) {
+		for group in self.pendingIndexes.keys() {
+			string digest = ModuleUnitInterfaces.storeBinary(store, "group-interface-file-v1", group, self.pendingIndexes.get(group));
+			self.interfaceHashes.put(group, digest);
+		}
+	}
+
+	/// Publish input records only after the generation receipt is verified.
+	public void publishInputs(IBtrccArtifactCache store) {
+		for group in self.pendingInputs.keys() {
+			string key = self.pendingInputs.get(group);
+			string digest = self.interfaceHashes.get(group);
+			store.storeModuleUnit(key, BtrccModuleUnitPayload(ModuleUnitInterfaces.indexInput(), ModuleUnitInterfaces.inputReceipt(key, digest)));
+		}
+	}
+
+	private string programInterface(Node program, string nativeIdentity, Map<string, Vector<Node>> renderedDeclarations, bool summaryBuild, bool captureFiles) {
 		IBtrccArtifactCache? store = self.store;
 		string context = self.contextValue;
 		Map<string, string> sources = self.sourceDigests;
 		var renderer = AstCanonicalRenderer.interfaceRenderer(ModuleUnitInterfaceSummary());
 		Map<string, StringBuilder> rendered = {};
 		Map<string, StringBuilder> renderedDigests = {};
-		Map<string, Vector<Node>> renderedDeclarations = {};
 		Map<string, string> cached = {};
-		/* Validation headers omit positions. A summary generation needs the
-		 * current parse's positions even if the header would match. */
-		if (store != null && !self.captureFiles) {
+		if (store != null) {
 			for group in sources.keys() {
 				var payload = store.loadModuleUnit(ModuleUnitInterfaces.cacheKey(context, group, sources.get(group)));
 				if (payload != null && payload.record == "validation-interface-v3") {
@@ -3993,16 +4059,19 @@ class ModuleUnitInterfaces {
 				} else {
 					unownedNatives.append(BtrccFastDigest.digest(renderer.render(declaration)));
 				}
-			} else if (!cached.has(group)) {
+			} else if (captureFiles || !cached.has(group)) {
+				if (!renderedDeclarations.has(group)) {
+					Vector<Node> members = [];
+					renderedDeclarations.put(group, members);
+				}
+				renderedDeclarations.get(group).push(declaration);
+				if (cached.has(group)) { continue; }
 				if (!rendered.has(group)) {
 					var header = StringBuilder();
 					header.append(ModuleUnitInterfaces.headerPrefix());
 					rendered.put(group, header);
 					renderedDigests.put(group, StringBuilder());
-					Vector<Node> members = [];
-					renderedDeclarations.put(group, members);
 				}
-				renderedDeclarations.get(group).push(declaration);
 				string text = renderer.render(declaration);
 				rendered.get(group).append(Strings.fromInt(text.length) + ":" + text);
 				renderedDigests.get(group).append(BtrccFastDigest.digest(text));
@@ -4013,22 +4082,7 @@ class ModuleUnitInterfaces {
 			string digest = BtrccFastDigest.digest(renderedDigests.get(group).toString());
 			cached.put(group, digest);
 			self.groupHeaders.put(group, header);
-			if (store != null) {
-				if (self.captureFiles) {
-					try {
-						Bytes file = InterfaceFile.write(renderedDeclarations.get(group), ModuleUnitInterfaceSummary(), self.numbers);
-						if (file.length > self.remaining || self.interfaceHashes.length >= ModuleUnitInterfaces.maxSnapshotGroups()) {
-							self.remaining = -1;
-						} else {
-							self.remaining -= file.length;
-							self.interfaceHashes.put(group, ModuleUnitInterfaces.storeBinary(store, "group-interface-file-v1", group, file));
-						}
-					} catch (string error) {
-						/* A declaration without a resolved source position cannot be reused. */
-						self.remaining = -1;
-					}
-					continue;
-				}
+			if (store != null && !summaryBuild) {
 				store.storeModuleUnit(ModuleUnitInterfaces.cacheKey(context, group, sources.get(group)), BtrccModuleUnitPayload("validation-interface-v3", header));
 				Bytes file = InterfaceFile.write(renderedDeclarations.get(group), ModuleUnitInterfaceSummary());
 				store.storeModuleUnit(ModuleUnitInterfaces.cacheKey(context, "bti:" + group, sources.get(group)), BtrccModuleUnitPayload("interface-file-v1", Base64.encode(file)));

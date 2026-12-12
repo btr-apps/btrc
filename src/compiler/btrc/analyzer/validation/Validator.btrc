@@ -485,25 +485,35 @@ class SemanticValidator implements IParallelBodyTask {
 	 * parameters proven borrow-only, into `borrowOnlyParameters` for the
 	 * groups' summary files. Proves every such parameter whether or not a
 	 * call asks; the proofs only fill the borrow cache. */
-	public void summarizeBorrows() {
+	public int summarizeBorrows(Map<string, Vector<int>>? hints = null) {
+		int reused = 0;
 		for declaration in self.program.declarations() {
 			if (declaration.kind == NK_FUNCTION_DECL) {
-				self.summarizeCallableBorrows(declaration);
+				string key = AstIdentity.key(declaration);
+				Vector<int>? prior = hints != null && hints.has(key) ? hints.get(key) : null;
+				reused += self.summarizeCallableBorrows(declaration, prior);
 			} else if (declaration.kind == NK_CLASS_DECL && !declaration.isAspect && !SemanticValidator.generic(declaration)) {
 				for member in declaration.members() {
 					if (member.kind == NK_METHOD_DECL) { self.summarizeCallableBorrows(member); }
 				}
 			}
 		}
+		return reused;
 	}
 
-	private void summarizeCallableBorrows(Node callable) {
-		if (callable.bodyNode == null || !self.state.analyzed.bodyReached(callable.bodyNode) || SemanticValidator.generic(callable)) { return; }
+	private int summarizeCallableBorrows(Node callable, Vector<int>? prior = null) {
+		if (callable.bodyNode == null || !self.state.analyzed.bodyReached(callable.bodyNode) || SemanticValidator.generic(callable)) { return 0; }
+		int reused = 0;
 		Vector<int> proven = [];
 		for (int index = 0; index < callable.params().length; index++) {
-			if (self.borrows.opaqueRawCarrierType(callable.params().get(index).type) && self.borrows.rawParameterBorrowOnly(callable, index)) { proven.push(index); }
+			if (!self.borrows.opaqueRawCarrierType(callable.params().get(index).type)) { continue; }
+			/* Only summary output reads the hint. Actual arguments and recursive
+			 * calls always consult the independent current proof cache. */
+			if (prior != null && prior.contains(index)) { proven.push(index); reused++; }
+			else if (self.borrows.rawParameterBorrowOnly(callable, index)) { proven.push(index); }
 		}
 		if (proven.length > 0) { self.state.analyzed.borrowOnlyParameters.put(AstIdentity.key(callable), proven); }
+		return reused;
 	}
 
 	private class bool generic(Node declaration) { return declaration.genericParams().length > 0 || declaration.genericValueParams.length > 0; }

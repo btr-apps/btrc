@@ -38,7 +38,7 @@ from ..ir.verifier import IRVerifier
 from ..runtime.catalog import RuntimeHelperCatalog
 from ..syntax.ast.codec import AstCanonicalRenderer
 from ..syntax.ast.generated import ClassDecl, FunctionDecl, MethodDecl, VarDeclStmt
-from ..syntax.ast.interface_file import InterfaceFile
+from ..syntax.ast.interface_file import InterfaceFile, InterfaceIndex
 from .results import CompilerOptions
 
 # The unit that defines every runtime helper of a module-unit program; a
@@ -830,6 +830,7 @@ class ProgramInterface:
     HEADER = "btrc-module-interface-v1\n"
     MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
     MAX_SNAPSHOT_GROUPS = 16384
+    INDEX_INPUT = "group-interface-input-v1"
 
     def header(self, declarations: Iterable[object]) -> str:
         renderer = AstCanonicalRenderer.interface_renderer(self.callable_body)
@@ -959,6 +960,62 @@ class ProgramInterface:
             raise ValueError("noncanonical group file")
         return data
 
+    @staticmethod
+    def input_receipt(key: str, digest: str) -> str:
+        """Bind a group file to this input, even if another valid cache entry is substituted."""
+        return digest + hashlib.sha256((key + digest).encode("ascii")).hexdigest()
+
+    @classmethod
+    def cached_input(cls, store: ModuleUnitStore, key: str, kind: str, input_path: str | None) -> str | None:
+        receipt = store.load_module_unit(key, input_path)
+        if receipt is None or receipt[0] != kind or len(receipt[1]) != 128:
+            return None
+        digest = receipt[1][:64]
+        return digest if receipt[1] == cls.input_receipt(key, digest) else None
+
+    def _capture_index(
+        self,
+        store: ModuleUnitStore,
+        input_path: str | None,
+        group: str,
+        key: str,
+        declarations: list[object],
+        numbers: GroupLineNumbers,
+    ) -> None:
+        """Only the interface is reusable here. Analysis still computes fresh body facts."""
+        if self.remaining < 0:
+            return
+        try:
+            digest = self.cached_input(store, key, self.INDEX_INPUT, input_path)
+            if digest is not None:
+                data = self.load_binary(store, "group-interface-file-v1", group, digest, self.remaining, input_path)
+                InterfaceIndex(data)
+                self.remaining -= len(data)
+                self.interface_hashes[group] = digest
+                return
+        except ValueError, OSError:
+            pass
+        try:
+            data = InterfaceFile.write(declarations, self.callable_body, line_map=numbers.relative)
+        except ValueError:
+            # An unresolved position cannot be represented by a group-relative line.
+            self.remaining = -1
+            return
+        self.remaining -= len(data)
+        if self.remaining >= 0:
+            self.pending_indexes[group] = key, data
+
+    def store_indexes(self, store: ModuleUnitStore, input_path: str | None) -> None:
+        """Write the immutable files before the generation that refers to them."""
+        for group, (_key, data) in self.pending_indexes.items():
+            self.interface_hashes[group] = self.store_binary(store, "group-interface-file-v1", group, data, input_path)
+
+    def publish_inputs(self, store: ModuleUnitStore, input_path: str | None) -> None:
+        """Publish input records only after the generation receipt is verified."""
+        for group, (key, _data) in self.pending_indexes.items():
+            digest = self.interface_hashes[group]
+            store.store_module_unit(key, self.INDEX_INPUT, self.input_receipt(key, digest), input_path)
+
     def capture(
         self,
         declarations: Iterable[object],
@@ -968,6 +1025,7 @@ class ProgramInterface:
         inline_stdlib_declarations: Iterable[object] = (),
         store: ModuleUnitStore | None = None,
         input_path: str | None = None,
+        capture_files: bool = False,
     ) -> str:
         """Snapshot pre-analysis interfaces, reusing only source-matched groups."""
         store = store if options.use_cache and store is not None else DisabledModuleUnitStore()
@@ -981,16 +1039,18 @@ class ProgramInterface:
         context = self.context(options, source.native_plan.target.label)
         keys = {group: self.cache_key(context, group, digest) for group, digest in sources.items()}
         self.interface_hashes: dict[str, str] = {}
+        self.pending_indexes: dict[str, tuple[str, bytes]] = {}
+        self.summary_inputs: dict[str, tuple[str, frozenset[str]]] = {}
         self.remaining = self.MAX_SNAPSHOT_BYTES
-        capture_files = options.summaries_dir is not None and options.use_cache
-        numbers = GroupLineNumbers(source, groups) if capture_files else None
+        capture_files = (
+            capture_files
+            and options.use_cache
+            and options.summaries_dir is not None
+            and len(groups.names()) < self.MAX_SNAPSHOT_GROUPS
+        )
         cached = {}
         headers = {}
         for group, key in keys.items():
-            # The validation header excludes positions. A summary generation
-            # needs this parse's positions even if that header would match.
-            if capture_files:
-                continue
             payload = store.load_module_unit(key, input_path)
             if payload is not None and payload[0] == "validation-interface-v3":
                 digest = self.header_digest(payload[1])
@@ -1044,28 +1104,17 @@ class ProgramInterface:
             group = "<stdlib>" if id(declaration) in inline_ids else "group:" + group if group else ""
             if group not in sources:
                 others.append(declaration)
-            elif group not in cached:
+            elif capture_files or group not in cached:
                 buckets.setdefault(group, []).append(declaration)
         for group, items in buckets.items():
+            if group in cached:
+                continue
             header = self.header(items)
             digest = self.header_digest(header)
             assert digest is not None
             cached[group] = digest
             headers[group] = header
-            if numbers is not None:
-                try:
-                    interface = InterfaceFile.write(items, self.callable_body, line_map=numbers.relative)
-                except ValueError:
-                    # A declaration without a resolved source position cannot be reused.
-                    self.remaining = -1
-                    continue
-                if len(interface) > self.remaining or len(self.interface_hashes) >= self.MAX_SNAPSHOT_GROUPS:
-                    self.remaining = -1
-                    continue
-                self.remaining -= len(interface)
-                self.interface_hashes[group] = self.store_binary(
-                    store, "group-interface-file-v1", group, interface, input_path
-                )
+            if options.summaries_dir is not None:
                 continue
             store.store_module_unit(keys[group], "validation-interface-v3", header, input_path)
             interface = InterfaceFile.write(items, self.callable_body)
@@ -1086,6 +1135,16 @@ class ProgramInterface:
         self.group_natives = group_natives
         self.unowned_natives_digest = self.digest(unowned_natives)
         self.others_digest = self.digest(others)
+        if capture_files:
+            numbers = GroupLineNumbers(source, groups)
+            closures = self.dependencies(source, groups)
+            for group, items in buckets.items():
+                deps = closures[group[6:]] if group.startswith("group:") else frozenset()
+                inputs = sources[group] + self.scoped_digest(deps)
+                key = self.cache_key(self.INDEX_INPUT + ":" + context, group, inputs)
+                if group.startswith("group:"):
+                    self.summary_inputs[group[6:]] = key, deps
+                self._capture_index(store, input_path, group, key, items, numbers)
         return self.compose(
             cached, self.compose_natives(group_natives, self.unowned_natives_digest), self.others_digest
         )

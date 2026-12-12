@@ -157,6 +157,7 @@ class SemanticAnalyzer:
         warn_nullable: bool = False,
         summarize: bool = False,
         summary_group_of=None,
+        summary_borrow=None,
     ) -> AnalyzedProgram:
         """Register declarations, analyze bodies, and freeze the result.
 
@@ -222,7 +223,11 @@ class SemanticAnalyzer:
         self.ownership.validate_generic_type_facts()
         self.generated_symbols.validate_program_symbols(program)
         self.ownership.settle_raw_borrow_obligations()
-        borrow_only = self.ownership.summary_borrow_only(program, state.unreached_stdlib_bodies) if summarize else {}
+        borrow_only = (
+            self.ownership.summary_borrow_only(program, state.unreached_stdlib_bodies, summary_borrow)
+            if summarize
+            else {}
+        )
         realtime_witnesses = self.realtime.summary_witnesses() if summarize else {}
         summary_check: list[str] = []
         if summarize and summary_group_of is not None:

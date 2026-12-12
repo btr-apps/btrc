@@ -10,6 +10,7 @@ import Library.Core.Bytes.Bytes;
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.Core.Text.StringBuilder;
+import Library.Core.Text.Strings;
 
 import ../analyzer/Declarations.btrc;
 import ../analyzer/Models.btrc;
@@ -24,7 +25,78 @@ import ./Models.btrc;
 import ./ModuleUnits.btrc;
 
 class GroupSummaries {
+	private Map<string, string> digests = {};
+	private Map<string, string> pending = {};
+	private Map<string, bool> reused = {};
+	private Map<string, string> borrowKeys = {};
+
+	/// Keep the keys and file digests for one generation.
+	public GroupSummaries() {}
+
 	private class int rowBytes() { return 3 * 64; }
+
+	private class string summaryInput() { return "group-summary-input-v1"; }
+
+	private class string borrowInput() { return "group-borrow-input-v1"; }
+
+	/// Only closed sets of source functions and typedefs can reuse a raw parameter proof.
+	public Map<string, Vector<int>> prepareBorrows(Node program, FeResolvedSource resolved, ModuleUnitInterfaces interfaces, IBtrccArtifactCache store) {
+		Map<string, Vector<int>> hints = {};
+		if (resolved.nativeDeclarations.length > 0 || interfaces.remaining < 0) { return hints; }
+		FeSourcePathPolicy paths = FeSourcePathPolicy();
+		FeCompilationGroups groups = resolved.dependencies.compilationGroups(paths.identity(resolved.rootSourcePath));
+		Map<string, string> groupOfFile = {};
+		Map<string, Map<string, Node>> candidates = {};
+		for declaration in program.declarations() {
+			if (declaration.kind == NK_IMPORT_DECL || declaration.kind == NK_TYPEDEF_DECL) { continue; }
+			if (declaration.kind != NK_FUNCTION_DECL || declaration.bodyNode == null || declaration.gpu != null || !declaration.dspMode.isEmpty() || declaration.decorators().length > 0) { return hints; }
+			string group = GroupSummaries.groupOf(declaration, resolved, groups, paths, groupOfFile);
+			if (!interfaces.summaryInputs.has(group)) { return hints; }
+			for param in declaration.params() {
+				if (param.type.pointerDepth <= 0) { continue; }
+				if (!candidates.has(group)) { candidates.put(group, {}); }
+				candidates.get(group).put(declaration.name, declaration);
+				break;
+			}
+		}
+		int remaining = interfaces.remaining;
+		for group in candidates.keys() {
+			Vector<string> dependencies = interfaces.reachedGroups.get(group).keys();
+			dependencies.sort();
+			/* Include every imported body, even when its public header did
+			 * not change. The program header covers aliases in other groups. */
+			StringBuilder digest = StringBuilder();
+			digest.append(interfaces.digest);
+			bool complete = true;
+			bool available = true;
+			for name in dependencies {
+				if (!interfaces.summaryInputs.has(name)) { complete = false; break; }
+				ModuleUnitCompiler.appendKeyField(digest, interfaces.summaryInputs.get(name));
+				if (!interfaces.interfaceHashes.has("group:" + name)) { available = false; }
+			}
+			if (!complete) { continue; }
+			string key = ModuleUnitInterfaces.cacheKey(GroupSummaries.borrowInput(), group, BtrccFastDigest.digest(digest.toString()));
+			self.borrowKeys.put(group, key);
+			if (!available) { continue; }
+			try {
+				string prior = ModuleUnitInterfaces.cachedInput(store, key, GroupSummaries.borrowInput());
+				if (prior.isEmpty()) { continue; }
+				Bytes data = ModuleUnitInterfaces.loadBinary(store, "summary-file-v5", "group:" + group, prior, remaining);
+				remaining -= data.length;
+				Map<string, Node> functions = candidates.get(group);
+				for row in SummaryFile.read(data) {
+					if (!functions.has(row.label) || row.borrowOnly.length == 0) { continue; }
+					Node callable = functions.get(row.label);
+					bool valid = true;
+					for index in row.borrowOnly {
+						if (index >= callable.params().length || callable.params().get(index).type.pointerDepth <= 0) { valid = false; break; }
+					}
+					if (valid) { hints.put(AstIdentity.key(callable), row.borrowOnly); }
+				}
+			} catch (string error) { continue; }
+		}
+		return hints;
+	}
 
 	private class Vector<string> names(FeResolvedSource resolved) {
 		FeCompilationGroups groups = resolved.dependencies.compilationGroups(FeSourcePathPolicy().identity(resolved.rootSourcePath));
@@ -34,8 +106,8 @@ class GroupSummaries {
 		return order;
 	}
 
-	/// Publish the receipt last. Each group binds the name, summary and interface hashes.
-	class void publish(IBtrccArtifactCache store, string identity, FeResolvedSource resolved, Map<string, Bytes> files, ModuleUnitInterfaces interfaces) {
+	/// Each group binds the name, summary and interface hashes of the files just written.
+	public void publish(IBtrccArtifactCache store, string identity, FeResolvedSource resolved, Map<string, Bytes> files, ModuleUnitInterfaces interfaces) {
 		if (files.length > ModuleUnitInterfaces.maxSnapshotGroups()) { return; }
 		int remaining = interfaces.remaining;
 		for name in files.keys() {
@@ -43,11 +115,13 @@ class GroupSummaries {
 			if (length > remaining) { return; }
 			remaining -= length;
 		}
+		interfaces.storeIndexes(store);
 		StringBuilder rows = StringBuilder();
 		for group in GroupSummaries.names(resolved) {
 			string name = GroupSummaries.fileName(group);
 			string owner = group.isEmpty() ? "<stdlib>" : "group:" + group;
-			string summary = ModuleUnitInterfaces.storeBinary(store, "summary-file-v5", owner, files.get(name));
+			string summary = self.digests.get(group);
+			if (!self.reused.has(group)) { ModuleUnitInterfaces.storeBinary(store, "summary-file-v5", owner, files.get(name)); }
 			rows.append(BtrccFastDigest.digest(name));
 			rows.append(summary);
 			if (interfaces.interfaceHashes.has(owner)) {
@@ -61,7 +135,24 @@ class GroupSummaries {
 				rows.append(ModuleUnitInterfaces.storeBinary(store, "group-interface-file-v1", owner, empty));
 			}
 		}
-		store.storeModuleUnit(identity, BtrccModuleUnitPayload("summary-generation-v1", rows.toString()));
+		string receipt = rows.toString();
+		store.storeModuleUnit(identity, BtrccModuleUnitPayload("summary-generation-v1", receipt));
+		var saved = store.loadModuleUnit(identity);
+		if (saved == null || saved.record != "summary-generation-v1" || saved.text != receipt) { return; }
+		interfaces.publishInputs(store);
+		for group in self.pending.keys() {
+			string key = self.pending.get(group);
+			string binding = ModuleUnitInterfaces.inputReceipt(key, self.digests.get(group));
+			store.storeModuleUnit(key, BtrccModuleUnitPayload(GroupSummaries.summaryInput(), binding));
+		}
+		for group in self.borrowKeys.keys() {
+			string key = self.borrowKeys.get(group);
+			string binding = ModuleUnitInterfaces.inputReceipt(key, self.digests.get(group));
+			var prior = store.loadModuleUnit(key);
+			if (prior == null || prior.record != GroupSummaries.borrowInput() || prior.text != binding) {
+				store.storeModuleUnit(key, BtrccModuleUnitPayload(GroupSummaries.borrowInput(), binding));
+			}
+		}
 	}
 
 	/// A missing or corrupt group invalidates the whole generation.
@@ -96,8 +187,59 @@ class GroupSummaries {
 	/// The file name of `group`'s summary; the program group's is "program.bts".
 	class string fileName(string group) { return group.isEmpty() ? "program.bts" : ModuleUnitCompiler.unitName(group) + ".bts"; }
 
+	/* Combine the group's exact interface inputs with the facts its imports export. */
+	private string inputKey(string group, ModuleUnitInterfaces interfaces, Map<string, bool> labels) {
+		if (!interfaces.summaryInputs.has(group)) { return ""; }
+		StringBuilder digest = StringBuilder();
+		Vector<string> dependencies = interfaces.reachedGroups.get(group).keys();
+		ModuleUnitCompiler.appendKeyField(digest, Strings.fromInt(dependencies.length));
+		dependencies.push("");
+		dependencies.sort();
+		for name in dependencies {
+			if (name == group) { continue; }
+			if (!self.digests.has(name)) { return ""; }
+			ModuleUnitCompiler.appendKeyField(digest, name);
+			ModuleUnitCompiler.appendKeyField(digest, self.digests.get(name));
+		}
+		/* Pruning can change the set of reached bodies without changing the source. */
+		Vector<string> names = labels.keys();
+		names.sort();
+		ModuleUnitCompiler.appendKeyField(digest, Strings.fromInt(names.length));
+		for label in names { ModuleUnitCompiler.appendKeyField(digest, label); }
+		string inputs = interfaces.summaryInputs.get(group) + BtrccFastDigest.digest(digest.toString());
+		return ModuleUnitInterfaces.cacheKey(GroupSummaries.summaryInput(), group, inputs);
+	}
+
+	private class bool sameFacts(CallableSummary row, CallableSummary fresh) {
+		if (row.blocking != fresh.blocking || row.diverges != fresh.diverges || row.realtimeCategory != fresh.realtimeCategory || row.realtimeOperation != fresh.realtimeOperation) { return false; }
+		if (row.realtimePath.length != fresh.realtimePath.length || row.consumed.length != fresh.consumed.length || row.borrowOnly.length != fresh.borrowOnly.length) { return false; }
+		for (int i = 0; i < row.realtimePath.length; i++) { if (row.realtimePath.get(i) != fresh.realtimePath.get(i)) { return false; } }
+		for (int i = 0; i < row.consumed.length; i++) { if (row.consumed.get(i) != fresh.consumed.get(i)) { return false; } }
+		for (int i = 0; i < row.borrowOnly.length; i++) { if (row.borrowOnly.get(i) != fresh.borrowOnly.get(i)) { return false; } }
+		return true;
+	}
+
+	/* Require equality with every fresh fact while analysis still runs program-wide. */
+	private Bytes? reuse(IBtrccArtifactCache store, string group, string key, Vector<CallableSummary> entries, int remaining) {
+		try {
+			string digest = ModuleUnitInterfaces.cachedInput(store, key, GroupSummaries.summaryInput());
+			if (digest.isEmpty()) { return null; }
+			Bytes data = ModuleUnitInterfaces.loadBinary(store, "summary-file-v5", "group:" + group, digest, remaining);
+			Vector<CallableSummary> rows = SummaryFile.read(data);
+			if (rows.length != entries.length) { return null; }
+			Map<string, CallableSummary> fresh = {};
+			for entry in entries { fresh.put(entry.label, entry); }
+			for row in rows {
+				if (!fresh.has(row.label) || !GroupSummaries.sameFacts(row, fresh.get(row.label))) { return null; }
+			}
+			self.reused.put(group, true);
+			self.digests.put(group, digest);
+			return data;
+		} catch (string error) { return null; }
+	}
+
 	/// File name to bytes: one file per group of `resolved`, the program group included.
-	class Map<string, Bytes> files(Node program, Analyzed analyzed, FeResolvedSource resolved) {
+	public Map<string, Bytes> files(Node program, Analyzed analyzed, FeResolvedSource resolved, ModuleUnitInterfaces? interfaces, IBtrccArtifactCache? store) {
 		FeSourcePathPolicy paths = FeSourcePathPolicy();
 		FeCompilationGroups groups = resolved.dependencies.compilationGroups(paths.identity(resolved.rootSourcePath));
 		Vector<string> order = [""];
@@ -134,7 +276,27 @@ class GroupSummaries {
 			}
 		}
 		Map<string, Bytes> files = {};
-		for name in order { files.put(GroupSummaries.fileName(name), SummaryFile.write(byGroup.get(name))); }
+		int remaining = store != null && interfaces != null ? interfaces.remaining : -1;
+		for group in order {
+			Bytes? data = null;
+			if (store != null && interfaces != null && remaining >= 0) {
+				string key = self.inputKey(group, interfaces, seen.get(group));
+				if (!key.isEmpty()) {
+					data = self.reuse(store, group, key, byGroup.get(group), remaining);
+					if (data == null) { self.pending.put(group, key); }
+				}
+			}
+			if (data == null) {
+				data = SummaryFile.write(byGroup.get(group));
+				if (remaining >= data.length) { self.digests.put(group, BtrccFastDigest.digestBytes(data)); }
+			}
+			if (remaining >= 0) { remaining -= data.length; }
+			files.put(GroupSummaries.fileName(group), data);
+		}
+		if (BtrccPhaseTimer.enabled && store != null) {
+			int encoded = order.length - 1 - self.reused.length;
+			BtrccPhaseTimer.note(f"group-summaries-encoded:{encoded},reused:{self.reused.length}");
+		}
 		return files;
 	}
 

@@ -2564,7 +2564,8 @@ def test_native_plan_rebuilds_only_the_edited_unit(compiler: str, tmp_path, requ
     assert stdout.startswith("catalog skip: empty shape")
 
 
-def test_cancelling_the_owner_leaves_no_workers(tmp_path, immutable_btrcc):
+@pytest.mark.parametrize("summaries", [False, True])
+def test_cancelling_the_owner_leaves_no_workers(tmp_path, immutable_btrcc, summaries):
     """Terminating a compile mid-lowering ends its workers and publishes nothing.
 
     Workers see the end of their request pipe once the owner is gone, or fail
@@ -2589,6 +2590,7 @@ def test_cancelling_the_owner_leaves_no_workers(tmp_path, immutable_btrcc):
             "--emit-units",
             str(output / "program"),
             "--module-units",
+            *(["--emit-summaries", str(output / "summaries")] if summaries else []),
             "--jobs",
             "2",
         ],
@@ -2640,6 +2642,8 @@ def test_cancelling_the_owner_leaves_no_workers(tmp_path, immutable_btrcc):
             owner.kill()
             owner.wait()
     assert not list(output.glob("program*.c"))
+    assert not list((output / "summaries").glob("*.bts"))
+    assert not _summary_records(output / "cache")
 
 
 # Corpus programs that once failed only as module units: an enum whose members
@@ -6491,6 +6495,109 @@ int main() {
     )
 
 
+_SUMMARY_KINDS = (
+    "summary-generation-v1",
+    "summary-file-v5",
+    "group-interface-file-v1",
+    "group-interface-input-v1",
+    "group-summary-input-v1",
+    "group-borrow-input-v1",
+)
+
+
+def _summary_records(cache):
+    return {
+        record: kind
+        for record in cache.glob("modules-v1/*/record.txt")
+        if (kind := record.read_text().split("\n", 3)[-1]) in _SUMMARY_KINDS
+    }
+
+
+@pytest.mark.parametrize("when", ["lowering", "receipt", "write-failure"])
+def test_cancelling_summary_discards_pending_indexes(tmp_path, monkeypatch, when):
+    """A failed compile or publication must not make any new input record reusable."""
+    root = tmp_path.resolve()
+    cache = root / "cache"
+    monkeypatch.setenv("BTRC_CACHE_DIR", str(cache))
+    monkeypatch.delenv("BTRC_CHECK_SUMMARIES", raising=False)
+    entry = root / "Main.btrc"
+    entry.write_text("int peek(int* p) { return p[0]; }\nint main() { return 0; }\n")
+    options = CompilerOptions(
+        units_prefix=str(root / "out"),
+        summaries_dir=str(root / "summaries"),
+        module_units=True,
+        include_stdlib=False,
+        module_jobs=1,
+    )
+
+    def build():
+        return Compiler(cache=CompilerCache()).compile(entry.read_text(), str(entry), options)
+
+    def interrupt(*args, **kwargs):
+        assert len(kwargs["interfaces"].pending_indexes) == 1
+        raise KeyboardInterrupt
+
+    store = CompilerCache.store_module_unit
+
+    def interrupt_receipt(self, identity, record, *args, **kwargs):
+        if record != "summary-generation-v1":
+            return store(self, identity, record, *args, **kwargs)
+        if when == "receipt":
+            raise KeyboardInterrupt
+        # A best-effort store can return normally after an I/O error.
+        return None
+
+    with monkeypatch.context() as patch:
+        if when == "lowering":
+            patch.setattr(ModuleUnitCompiler, "compile", interrupt)
+        else:
+            patch.setattr(CompilerCache, "store_module_unit", interrupt_receipt)
+        if when == "write-failure":
+            assert build().successful
+        else:
+            with pytest.raises(KeyboardInterrupt):
+                build()
+    expected = set() if when == "lowering" else {"summary-file-v5", "group-interface-file-v1"}
+    assert set(_summary_records(cache).values()) == expected
+    result = build()
+    assert result.successful and not result.cache_hit
+    assert set(_summary_records(cache).values()) == set(_SUMMARY_KINDS)
+    assert build().cache_hit
+
+
+def test_summary_generation_rejects_stale_facts_even_under_a_valid_input_key(tmp_path, monkeypatch):
+    from src.compiler.python.application.modules import ProgramInterface
+    from src.compiler.python.application.summaries import GroupSummaries
+    from src.compiler.python.syntax.ast.summary_file import CallableSummary, SummaryFile
+
+    monkeypatch.setenv("BTRC_CACHE_DIR", str(tmp_path / "cache"))
+    cache = CompilerCache()
+    group = "Worker"
+    key = hashlib.sha256(b"worker input").hexdigest()
+    old = CallableSummary("work")
+    data = SummaryFile.write([old])
+    digest = ProgramInterface.store_binary(cache, "summary-file-v5", "group:" + group, data, None)
+    cache.store_module_unit(key, GroupSummaries.SUMMARY_INPUT, ProgramInterface.input_receipt(key, digest))
+    summaries = GroupSummaries()
+    for change in (
+        {"label": "another"},
+        {"blocking": "thread_wait"},
+        {"realtime_category": "ARC"},
+        {"realtime_operation": "managed field"},
+        {"realtime_path": ("Helper",)},
+        {"diverges": True},
+        {"consumed": (0,)},
+        {"borrow_only": (1,)},
+    ):
+        fresh = replace(old, **change)
+        assert summaries._reuse(cache, group, key, {fresh.label: fresh}, len(data), None) is None
+    assert summaries._reuse(cache, group, key, {}, len(data), None) is None
+    assert summaries._reuse(cache, group, key, {"work": old}, len(data) - 1, None) is None
+    assert not summaries.reused and not summaries.digests
+    assert summaries._reuse(cache, group, key, {"work": old}, len(data), None) == data
+    assert summaries.reused == {group} and summaries.digests[group] == digest
+
+
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])
 def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, frontend):
     """A generation hit needs its exact interface and summary files, even after another build."""
@@ -6522,7 +6629,25 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
     for key in ("BTRC_CHECK_SUMMARIES", "BTRC_VERIFY_VALIDATION_RECORDS"):
         environment.pop(key, None)
 
-    def build(label, *, hit=False, summaries=True, use_cache=True, check=False):
+    def snapshot():
+        return {
+            path: (path.stat().st_mtime_ns, path.read_bytes())
+            for record in _summary_records(cache)
+            for path in (record, record.with_name("unit.c"))
+        }
+
+    def build(
+        label,
+        *,
+        hit=False,
+        summaries=True,
+        use_cache=True,
+        check=False,
+        counts=None,
+        proofs=None,
+        borrows=None,
+        failure=False,
+    ):
         directory = root / label
         args = [*command, "--no-stdlib", "Main.btrc", "-o", "out.c"]
         args += ["--emit-units", "out", "--module-units", "--jobs", "1"]
@@ -6530,6 +6655,8 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
             args += ["--emit-summaries", str(directory)]
         if not use_cache:
             args.append("--no-cache")
+        readonly = not use_cache or check or failure or hit
+        before = snapshot() if readonly else None
         result = subprocess.run(
             args,
             cwd=root,
@@ -6538,8 +6665,25 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
             text=True,
             timeout=120,
         )
+        if readonly:
+            assert snapshot() == before
+        if failure:
+            assert result.returncode != 0 and "unknownValue" in result.stderr, result.stderr
+            assert not list(directory.glob("*.bts"))
+            return None
         assert result.returncode == 0, result.stderr
         assert ("artifact-hit=" in result.stderr) == hit, result.stderr
+        if counts is not None:
+            encoded, reused = counts
+            assert f"group-interfaces-encoded:{encoded},reused:{reused}" in result.stderr, result.stderr
+            encoded, reused = proofs or counts
+            assert f"group-summaries-encoded:{encoded},reused:{reused}" in result.stderr, result.stderr
+        elif readonly or not summaries:
+            assert "group-interfaces-encoded:" not in result.stderr, result.stderr
+            assert "group-summaries-encoded:" not in result.stderr, result.stderr
+            assert "borrow-proofs:" not in result.stderr, result.stderr
+        if borrows is not None:
+            assert f"borrow-proofs:{borrows}" in result.stderr, result.stderr
         if check and frontend == "python":
             assert "summary-check: gaps:" in result.stderr
         files = {p.name: p.read_bytes() for p in directory.glob("*.bts")}
@@ -6554,7 +6698,8 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
         ]
 
     ordinary, _ = build("ordinary", summaries=False)
-    cold = build("cold")
+    assert not _summary_records(cache)
+    cold = build("cold", counts=(2, 0))
     assert cold[0] == ordinary
     assert build("warm", hit=True) == cold
     assert build("checked", check=True) == cold
@@ -6587,27 +6732,159 @@ def test_summary_generation_checks_every_group_before_reuse(tmp_path, request, f
 
     keys = {kind: set(records(kind)) for kind in ("summary-file-v5", "group-interface-file-v1")}
     worker.write_text("@blocking(io) int work() { return 8; }\n")
-    body = build("body")
+    body = build("body", counts=(1, 1))
     assert body[0] != cold[0] and body[1] == cold[1]
     assert all(set(records(kind)) == paths for kind, paths in keys.items())
     assert build("body-clean", use_cache=False) == body
+    # Replace the unchanged consumer's input receipt with the other group's
+    # well-formed receipt, including a repaired outer payload checksum.
+    tag = next(tag for name, tag, _ in CONSTRUCTORS if name == "FunctionDecl")
+
+    def declares_main(path):
+        data = base64.b64decode(path.read_bytes(), validate=True)
+        return InterfaceIndex(data).lookup(tag, "main") is not None
+
+    main_file = next(path for path in records("group-interface-file-v1") if declares_main(path))
+    main_hash = hashlib.sha256(base64.b64decode(main_file.read_bytes(), validate=True)).hexdigest()
+    inputs = records("group-interface-input-v1")
+    assert len(inputs) == 3
+    consumer = next(path for path in inputs if path.read_text().startswith(main_hash))
+    original = consumer.read_bytes()
+    wrong = next(path.read_bytes() for path in inputs if path != consumer)
+    consumer.write_bytes(wrong)
+    record = consumer.with_name("record.txt")
+    old_hash, new_hash = hashlib.sha256(original).hexdigest(), hashlib.sha256(wrong).hexdigest()
+    assert old_hash in record.read_text()
+    record.write_text(record.read_text().replace(old_hash, new_hash))
+    worker.write_text("@blocking(io) int work() { return 9; }\n")
+    repaired = build("swapped", counts=(2, 0), proofs=(1, 1))
+    assert consumer.read_bytes() == original
+    assert build("swapped-clean", use_cache=False) == repaired
     # A new declaration ahead of Main changes its merged line number. The
     # unchanged consumer still has just one content-addressed interface.
     worker.write_text("int other() { return 2; }\n@blocking(io) int work() { return 8; }\n")
-    build("insert")
-    tag = next(tag for name, tag, _ in CONSTRUCTORS if name == "FunctionDecl")
-    main_files = {
-        path
-        for path in records("group-interface-file-v1")
-        if InterfaceIndex(base64.b64decode(path.read_bytes(), validate=True)).lookup(tag, "main") is not None
-    }
+    build("insert", counts=(2, 0))
+    main_files = {path for path in records("group-interface-file-v1") if declares_main(path)}
     assert len(main_files) == 1 and main_files <= keys["group-interface-file-v1"]
     worker.write_text("@blocking(threadWait) int work() { return 8; }\n")
-    changed = build("edit")
+    changed = build("edit", counts=(2, 0))
     assert category(cold) == "blocking_io"
     assert category(changed) == "thread_wait"
     assert build("edit-clean", use_cache=False) == changed
     assert build("edit-warm", hit=True) == changed
+    # A failed analysis publishes neither the edited producer nor its
+    # consumer. The previous success stays available for an exact rollback.
+    worker.write_text("@blocking(io) int work() { return unknownValue; }\n")
+    build("invalid", failure=True)
+    worker.write_text("@blocking(threadWait) int work() { return 8; }\n")
+    assert build("rollback", hit=True) == changed
+
+    # A transitive interface change invalidates Main and Middle. Side is
+    # outside the closure and still reuses its own index.
+    (root / "Main.btrc").write_text(
+        "import ./Middle.btrc;\nimport ./Side.btrc;\nint main() { return run() + side(); }\n"
+    )
+    (root / "Middle.btrc").write_text("import ./Worker.btrc;\nint run() { return work(); }\n")
+    (root / "Side.btrc").write_text("int side() { return 1; }\n")
+    build("expanded", counts=(3, 1))
+    worker.write_text("@blocking(io) int work() { return 10; }\n")
+    transitive = build("transitive", counts=(3, 1))
+    assert category(transitive) == "blocking_io"
+    assert build("transitive-clean", use_cache=False) == transitive
+    worker.write_text("@blocking(io) int work() { return 11; }\n")
+    leaf = build("leaf", counts=(1, 3))
+    assert leaf[1] == transitive[1] and leaf[0] != transitive[0]
+    assert build("leaf-clean", use_cache=False) == leaf
+    side_digest = next(
+        hashlib.sha256(data).hexdigest()
+        for data in leaf[1].values()
+        if any(row.label == "side" for row in SummaryFile.read(data))
+    )
+    side_input = next(path for path in records("group-summary-input-v1") if path.read_text().startswith(side_digest))
+    saved = side_input.read_bytes()
+    side_input.write_bytes(b"damaged")
+    worker.write_text("@blocking(io) int work() { return 12; }\n")
+    rebuilt = build("missing-side", counts=(1, 3), proofs=(2, 2))
+    assert side_input.read_bytes() == saved
+    assert build("missing-side-clean", use_cache=False) == rebuilt
+
+    # The same position-free header can hide a different inferred effect.
+    # Reuse the dependents' interfaces while recomputing their summaries.
+    helpers = "@blocking(io) int disk() { return 7; }\n@blocking(threadWait) int joinWorker() { return 7; }\n"
+    worker.write_text(helpers + "int work() { return disk(); }\n")
+    disk = build("inferred-io", counts=(3, 1))
+    assert category(disk) == "blocking_io"
+    indexes = set(records("group-interface-file-v1"))
+    worker.write_text(helpers + "int work() { return joinWorker(); }\n")
+    waited = build("inferred-wait", counts=(1, 3), proofs=(3, 1))
+    assert set(records("group-interface-file-v1")) == indexes
+    assert category(waited) == "thread_wait"
+    assert build("inferred-clean", use_cache=False) == waited
+    assert build("inferred-warm", hit=True) == waited
+
+    def borrows(result):
+        return {
+            row.label: row.borrow_only
+            for data in result[1].values()
+            for row in SummaryFile.read(data)
+            if row.label in {"readValue", "forward"}
+        }
+
+    # A caller-only edit leaves both proofs intact. The proof keys include
+    # all imported bodies and typedefs, even for identical public signatures.
+    types = root / "Types.btrc"
+    types.write_text("typedef int Scalar;\nint readValue(Scalar* data) { return (int)data[0]; }\n")
+    worker.write_text(
+        "import ./Types.btrc;\nint forward(Scalar* data) { return readValue(data); }\n"
+        "int inspect() { Scalar value = 7; return forward(&value); }\n"
+    )
+
+    def caller(offset):
+        (root / "Main.btrc").write_text(f"import ./Worker.btrc;\nint main() {{ return inspect() - {offset}; }}\n")
+
+    caller(1)
+    initial = build("pointer", borrows=0)
+    assert borrows(initial) == {"readValue": (0,), "forward": (0,)}
+    caller(2)
+    replay = build("pointer-edit", borrows=2)
+    assert replay[1] == initial[1] and replay[0] != initial[0]
+    assert build("pointer-clean", use_cache=False) == replay
+    assert build("pointer-check", check=True) == replay
+    inputs = records("group-borrow-input-v1")
+    assert len(inputs) == 2
+    first, second = inputs
+    original = first.read_bytes()
+    wrong = second.read_bytes()
+    first.write_bytes(wrong)
+    record = first.with_name("record.txt")
+    old_hash, new_hash = hashlib.sha256(original).hexdigest(), hashlib.sha256(wrong).hexdigest()
+    assert old_hash in record.read_text()
+    record.write_text(record.read_text().replace(old_hash, new_hash))
+    caller(3)
+    repaired = build("pointer-damaged", borrows=1)
+    assert first.read_bytes() == original
+    assert build("pointer-repaired-clean", use_cache=False) == repaired
+    types.write_text(types.read_text().replace("typedef int", "typedef long"))
+    wide = build("pointer-wide", borrows=0)
+    assert borrows(wide) == borrows(initial)
+    assert build("pointer-wide-clean", use_cache=False) == wide
+    caller(4)
+    build("pointer-wide-edit", borrows=2)
+    for offset in (6, 7):
+        caller(offset)
+        main = root / "Main.btrc"
+        main.write_text(main.read_text() + "class Marker { public int value; }\n")
+        guarded = build(f"pointer-class-{offset}", borrows=0)
+        assert borrows(guarded) == borrows(initial)
+    caller(4)
+    types.write_text(
+        "typedef long Scalar;\nint readValue(Scalar* data) { Scalar* retained = data; return (int)retained[0]; }\n"
+    )
+    escaped = build("pointer-alias", borrows=0)
+    assert borrows(escaped) == {"readValue": (), "forward": ()}
+    assert build("pointer-alias-clean", use_cache=False) == escaped
+    caller(5)
+    assert borrows(build("pointer-unproven", borrows=0)) == borrows(escaped)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="self-hosted artifact cache requires POSIX private directories")
@@ -6627,8 +6904,7 @@ def test_summary_generation_interchange_after_import_grows(tmp_path, immutable_b
             output,
             1,
         )
-        kinds = ("summary-generation-v1", "summary-file-v5", "group-interface-file-v1")
-        artifacts = {kind: [] for kind in kinds}
+        artifacts = {kind: [] for kind in _SUMMARY_KINDS}
         for record in (output / "cache").glob("modules-v1/*/record.txt"):
             kind = record.read_text().split("\n", 3)[-1]
             if kind in artifacts:
@@ -6641,6 +6917,6 @@ def test_summary_generation_interchange_after_import_grows(tmp_path, immutable_b
         )
 
     for insertion in ("", "int other() { return 2; }\n"):
-        counter.write_text(insertion + "int count() { return 7; }\n")
+        counter.write_text(insertion + "int peek(int* p) { return p[0]; }\nint count() { return 7; }\n")
         reference = build("python", [sys.executable, "-m", "src.compiler.python.main"])
         assert build("btrcc", [str(immutable_btrcc)]) == reference

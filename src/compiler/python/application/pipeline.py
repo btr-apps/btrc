@@ -928,6 +928,7 @@ class CompilationPipeline:
         warn_nullable: bool = False,
         summarize: bool = False,
         summary_group_of=None,
+        summary_borrow=None,
     ):
         """Analyze for ``target``'s data model, the host's when unset."""
         start = time.perf_counter()
@@ -944,6 +945,7 @@ class CompilationPipeline:
             warn_nullable=warn_nullable,
             summarize=summarize,
             summary_group_of=summary_group_of,
+            summary_borrow=summary_borrow,
         )
         self._timed(profile, "analyze", start)
         return analyzed
@@ -1200,8 +1202,10 @@ class CompilationPipeline:
         )
         interface_digest = None
         interfaces = ProgramInterface()
+        summaries = GroupSummaries() if options.summaries_dir is not None else None
         try:
             if module_units_active and source.strict_imports:
+                start = time.perf_counter() if profile is not None else 0.0
                 interface_digest = interfaces.capture(
                     program.declarations,
                     source,
@@ -1209,7 +1213,13 @@ class CompilationPipeline:
                     inline_stdlib_declarations=parsed.inline_stdlib_declarations,
                     store=module_store,
                     input_path=input_path,
+                    capture_files=bool(summary_identity),
                 )
+                if summary_identity and summaries is not None and module_store is not None:
+                    summaries.prepare_borrows(program, source, interfaces, interface_digest, module_store, input_path)
+                if profile is not None and summary_identity:
+                    encoded, reused = len(interfaces.pending_indexes), len(interfaces.interface_hashes)
+                    self._timed(profile, f"group-interfaces-encoded:{encoded},reused:{reused}", start)
             archive_blocking_effects = (
                 self.package_archive.load_blocking_effects(options.package_archives, source.native_plan.target.label)
                 if options.package_archives
@@ -1228,6 +1238,7 @@ class CompilationPipeline:
                 external_blocking_effects=archive_blocking_effects,
                 warn_nullable=options.warn_nullable,
                 summarize=options.summaries_dir is not None,
+                summary_borrow=summaries.replay_borrow if summaries is not None and summaries.borrow_hints else None,
                 # A verification tool for modular compilation (stage M1): each
                 # group's facts composed from its bodies and the others'
                 # summaries, checked against whole-program analysis.
@@ -1294,13 +1305,19 @@ class CompilationPipeline:
             except (CodegenError, IncludeResolutionError, StdlibArchiveError, RecursionError) as error:
                 return self._result(source, options, profile, failure=self.failure_for(error), **common)
             summary_files = {}
-            if options.summaries_dir is not None:
+            if summaries is not None:
                 groups = source.graph.compilation_groups(source.root_source_path)
-                summary_files = GroupSummaries.files(analyzed, groups)
+                start = time.perf_counter() if profile is not None else 0.0
+                summary_files = summaries.files(
+                    analyzed, groups, interfaces, module_store if summary_identity else None, input_path
+                )
+                if profile is not None and summary_identity:
+                    reused = len(summaries.reused)
+                    encoded = len(groups.names()) - reused
+                    label = f"group-summaries-encoded:{encoded},reused:{reused},borrow-proofs:{summaries.replayed}"
+                    self._timed(profile, label, start)
                 if summary_identity and module_store is not None:
-                    GroupSummaries.publish(
-                        module_store, summary_identity, groups, summary_files, interfaces, input_path
-                    )
+                    summaries.publish(module_store, summary_identity, groups, summary_files, interfaces, input_path)
             return self._result(
                 source,
                 options,

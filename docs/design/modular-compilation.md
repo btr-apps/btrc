@@ -669,10 +669,53 @@ is limited to 16,384 groups and 64 MiB of decoded files per generation.
 `--no-cache` bypasses reuse. `BTRC_CHECK_SUMMARIES=1` forces analysis for the
 checking pass.
 
-An edit still enters whole-program analysis. The compiler can reuse C units
-whose existing lowering keys match. Skipping analysis for unchanged groups
-requires the per-group records in section 7 and dependencies' position-free
-interface and summary hashes.
+After an edit, a summary build can reuse an unchanged group's BTRI file.
+The `group-interface-input-v1` key combines the target and import settings,
+the group's resolved source digest, and the position-free headers and
+native declarations in its import closure. A body edit usually needs one
+new encoding. A signature edit also invalidates indexes in groups that
+import the changed group, including transitive imports.
+
+Each record stores the BTRI digest followed by the SHA-256 of the key
+and digest together. The reader verifies this binding and checks the
+referenced file against its digest and remaining byte budget. After
+successful lowering the owner stores the files, writes the generation
+receipt and verifies that the store accepted it. Only then does it publish
+input records. An interruption can leave unreferenced files. Python's
+`--profile` and btrcc's `BTRC_TIMING=1` report how many nonempty indexes
+were encoded and reused on a generation miss.
+
+The compiler then checks BTRS files in dependency order. A
+`group-summary-input-v1` record binds the interface input key, the program
+summary hash, every imported group's name and summary hash in sorted order,
+and the labels of reached callables. An edit that changes an inferred
+effect can invalidate a consumer's BTRS even when its BTRI is reusable.
+If the edited group still exports the same facts, its consumers can reuse
+their summary files. The program group is always encoded first and
+excluded from the `group-summaries-encoded` and reuse counts.
+
+An edit still enters whole-program analysis. The compiler checks every
+cached row against the current labels, blocking category, realtime witness,
+divergence and ownership proofs. A mismatch forces a fresh encoding.
+The existing lowering key still controls C reuse.
+
+One part of summary analysis can now reuse previous answers. In a strict
+program made up of free functions with bodies and typedefs, the compiler
+can reuse a positive borrow-only proof for a pointer parameter. The
+program must have no native declarations, classes, decorators, DSP or GPU
+functions. A `group-borrow-input-v1` key includes the whole program's
+position-free header digest and the exact source inputs of every group in
+the import closure. Even a callee body edit that keeps the same signature
+invalidates that proof. A typedef change also changes the program digest.
+
+The reader requires a verified BTRI for every group in that closure and
+reads the named function's BTRS row under a separate bound of 64 MiB.
+Only reached functions with matching pointer positions and current raw
+carrier types can use those facts. Unknown and negative answers go through
+the regular solver. The `borrow-proofs` counter reports how many positive
+summary answers the compiler actually used. Validation of call arguments
+and recursive borrow components never consults these records. Skipping
+other analysis needs the remaining per-group records in section 7.
 
 ## 14. Decisions for the owner
 
