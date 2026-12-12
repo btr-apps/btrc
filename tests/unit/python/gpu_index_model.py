@@ -32,11 +32,7 @@ INT_MIN = -(1 << 31)
 
 
 def mix(seed: int, slot: int, index: int) -> int:
-    value = (
-        (seed * 2654435761 & MASK)
-        ^ ((slot + 1) * 40503 & MASK)
-        ^ ((index + 7) * 2246822519 & MASK)
-    )
+    value = (seed * 2654435761 & MASK) ^ ((slot + 1) * 40503 & MASK) ^ ((index + 7) * 2246822519 & MASK)
     value ^= value >> 15
     value = value * 2246822519 & MASK
     return value ^ (value >> 13)
@@ -120,15 +116,11 @@ def reduce_sum(launch: Launch) -> dict[int, Results]:
     for index in range(launch.count):
         outer_index = divide(index, inner)
         inner_index = remainder(index, inner)
-        base = wrap(
-            input_offset + wrap(wrap(outer_index * axis_length) * inner) + inner_index
-        )
+        base = wrap(input_offset + wrap(wrap(outer_index * axis_length) * inner) + inner_index)
         total = 0.0
         compensation = 0.0
         for position in range(max(axis_length, 0)):
-            corrected = f32(
-                read(source, wrap(base + wrap(position * inner))) - compensation
-            )
+            corrected = f32(read(source, wrap(base + wrap(position * inner))) - compensation)
             following = f32(total + corrected)
             compensation = f32(f32(following - total) - corrected)
             total = following
@@ -159,20 +151,10 @@ def rope_apply(launch: Launch) -> dict[int, Results]:
     for pair in range(launch.count):
         row = divide(pair, half)
         i = remainder(pair, half)
-        exponent = f32(
-            -f32(f32(float(2 * i)) / f32(float(width))) if width != 0 else math.nan
-        )
-        logarithm = (
-            math.log(base) if base > 0 else (-math.inf if base == 0 else math.nan)
-        )
-        frequency = (
-            f32(math.exp(exponent * logarithm))
-            if not math.isnan(exponent * logarithm)
-            else math.nan
-        )
-        angle = f32(
-            float(wrap(remainder(row, positions) + position_offset)) * frequency
-        )
+        exponent = f32(-f32(f32(float(2 * i)) / f32(float(width))) if width != 0 else math.nan)
+        logarithm = math.log(base) if base > 0 else (-math.inf if base == 0 else math.nan)
+        frequency = f32(math.exp(exponent * logarithm)) if not math.isnan(exponent * logarithm) else math.nan
+        angle = f32(float(wrap(remainder(row, positions) + position_offset)) * frequency)
         c = math.cos(angle) if math.isfinite(angle) else math.nan
         s = f32((math.sin(angle) if math.isfinite(angle) else math.nan) * direction)
         index = wrap(wrap(row * width) + 2 * i)
@@ -186,9 +168,7 @@ def rope_apply(launch: Launch) -> dict[int, Results]:
 def broadcast_binary(launch: Launch) -> dict[int, Results]:
     fields = launch.uniforms
     rank, operation = fields[0], fields[1]
-    shape, result_strides, left_strides, right_strides = (
-        fields[2 + 6 * k : 8 + 6 * k] for k in range(4)
-    )
+    shape, result_strides, left_strides, right_strides = (fields[2 + 6 * k : 8 + 6 * k] for k in range(4))
     result_offset, left_offset, right_offset = fields[26:29]
     left = launch.buffers[1]
     right = launch.buffers[2]
@@ -200,13 +180,9 @@ def broadcast_binary(launch: Launch) -> dict[int, Results]:
             extent = read(shape, axis)
             coordinate = remainder(remaining, extent)
             remaining = divide(remaining, extent)
-            result_index = wrap(
-                result_index + wrap(coordinate * read(result_strides, axis))
-            )
+            result_index = wrap(result_index + wrap(coordinate * read(result_strides, axis)))
             left_index = wrap(left_index + wrap(coordinate * read(left_strides, axis)))
-            right_index = wrap(
-                right_index + wrap(coordinate * read(right_strides, axis))
-            )
+            right_index = wrap(right_index + wrap(coordinate * read(right_strides, axis)))
         a = read(left, left_index)
         b = read(right, right_index)
         if operation == 1:
@@ -214,13 +190,7 @@ def broadcast_binary(launch: Launch) -> dict[int, Results]:
         elif operation == 2:
             value = a * b
         elif operation == 3:
-            value = (
-                a / b
-                if b != 0
-                else math.copysign(math.inf, a) * math.copysign(1.0, b)
-                if a != 0
-                else math.nan
-            )
+            value = a / b if b != 0 else math.copysign(math.inf, a) * math.copysign(1.0, b) if a != 0 else math.nan
         elif operation == 4:
             value = max(a, b)
         elif operation == 5:
@@ -244,12 +214,7 @@ def kahan(values: list[float]) -> float:
 
 def quotient(a: float, b: float) -> float:
     """a / b correctly rounded to f32, with IEEE results for zero and non-finite operands."""
-    if (
-        math.isnan(a)
-        or math.isnan(b)
-        or (a == 0 and b == 0)
-        or (math.isinf(a) and math.isinf(b))
-    ):
+    if math.isnan(a) or math.isnan(b) or (a == 0 and b == 0) or (math.isinf(a) and math.isinf(b)):
         return math.nan
     if b == 0:
         return math.copysign(math.inf, a) * math.copysign(1.0, b)
@@ -266,9 +231,7 @@ def rms_norm_forward(launch: Launch) -> dict[int, Results]:
     result, inverse = Results(launch.buffers[3]), Results(launch.buffers[4])
     for row in range(launch.count):
         base = wrap(row * row_length)
-        squares = kahan(
-            [f32(read(source, wrap(base + j)) ** 2) for j in range(max(row_length, 0))]
-        )
+        squares = kahan([f32(read(source, wrap(base + j)) ** 2) for j in range(max(row_length, 0))])
         r = quotient(1.0, root(f32(quotient(squares, float(row_length)) + epsilon)))
         for j in range(max(row_length, 0)):
             result.store(
@@ -290,12 +253,7 @@ def layer_norm_forward(launch: Launch) -> dict[int, Results]:
             kahan([read(source, wrap(base + j)) for j in range(max(row_length, 0))]),
             width,
         )
-        squares = kahan(
-            [
-                f32(f32(read(source, wrap(base + j)) - mean) ** 2)
-                for j in range(max(row_length, 0))
-            ]
-        )
+        squares = kahan([f32(f32(read(source, wrap(base + j)) - mean) ** 2) for j in range(max(row_length, 0))])
         r = quotient(1.0, root(f32(quotient(squares, width) + epsilon)))
         for j in range(max(row_length, 0)):
             centered = f32(read(source, wrap(base + j)) - mean)
@@ -323,12 +281,7 @@ def adam_step(launch: Launch) -> dict[int, Results]:
         new_first.store(i, m)
         new_second.store(i, v)
         w = read(weights, i)
-        update = f32(
-            quotient(
-                quotient(m, correction1), f32(root(quotient(v, correction2)) + epsilon)
-            )
-            + f32(decay * w)
-        )
+        update = f32(quotient(quotient(m, correction1), f32(root(quotient(v, correction2)) + epsilon)) + f32(decay * w))
         new_weights.store(i, f32(w - f32(rate * update)))
     return {2: new_weights, 3: new_first, 4: new_second}
 
@@ -352,9 +305,7 @@ def gelu_inner(x: float) -> float:
     return f32(f32(0.7978845608028654) * f32(x + cubic))
 
 
-def elementwise(
-    rule: Callable[[float], float], inputs: int
-) -> Callable[[Launch], dict[int, Results]]:
+def elementwise(rule: Callable[[float], float], inputs: int) -> Callable[[Launch], dict[int, Results]]:
     """A kernel that writes rule(input[i]), times upstream[i] when it has two inputs."""
 
     def model(launch: Launch) -> dict[int, Results]:
@@ -397,20 +348,14 @@ def cross_entropy_forward(launch: Launch) -> dict[int, Results]:
         largest = read(logits, base)
         for j in range(1, max(row_length, 0)):
             largest = max(largest, read(logits, wrap(base + j)))
-        terms = [
-            exponential(f32(read(logits, wrap(base + j)) - largest))
-            for j in range(max(row_length, 0))
-        ]
+        terms = [exponential(f32(read(logits, wrap(base + j)) - largest)) for j in range(max(row_length, 0))]
         total = kahan(terms)
         for j, term in enumerate(terms):
             probabilities.store(wrap(base + j), quotient(term, total))
         logarithm = f32(math.log(total)) if total > 0 else -math.inf
         loss.store(
             row,
-            f32(
-                f32(largest + logarithm)
-                - read(logits, wrap(base + int(read(targets, row))))
-            ),
+            f32(f32(largest + logarithm) - read(logits, wrap(base + int(read(targets, row))))),
         )
     return {3: loss, 4: probabilities}
 
@@ -447,16 +392,12 @@ class RunnerTable:
         )
 
     def leaves(self, name: str) -> list[tuple[int, str, int]]:
-        body = re.search(
-            r"static const RunnerLeaf " + name + r"\[\] = \{(.*?)\};", self.text, re.S
-        )
+        body = re.search(r"static const RunnerLeaf " + name + r"\[\] = \{(.*?)\};", self.text, re.S)
         if body is None:
             raise ValueError(f"no leaves named {name}")
         return [
             (int(offset), kind, int(count))
-            for offset, kind, count in re.findall(
-                r"\{(\d+)u, (\w+), (\d+)u\}", body.group(1)
-            )
+            for offset, kind, count in re.findall(r"\{(\d+)u, (\w+), (\d+)u\}", body.group(1))
         ]
 
     def launch(self, position: int) -> Launch:
@@ -478,9 +419,7 @@ class RunnerTable:
             raise ValueError(f"no bindings named {bindings}")
         buffers: dict[int, list[float | int]] = {}
         outputs: set[int] = set()
-        for row in re.findall(
-            r"\{(\d+)u, (\d+)u, (true|false), (\d+)u, (\d+)u, (\w+), ", body.group(1)
-        ):
+        for row in re.findall(r"\{(\d+)u, (\d+)u, (true|false), (\d+)u, (\d+)u, (\w+), ", body.group(1)):
             slot, _, output, _, count, leaves = (
                 int(row[0]),
                 row[1],
@@ -492,9 +431,7 @@ class RunnerTable:
             if leaves == "NULL":
                 continue
             ((_, kind, _),) = self.leaves(leaves)
-            buffers[slot] = [
-                scalar(kind, mix(seed, slot, element * 64)) for element in range(count)
-            ]
+            buffers[slot] = [scalar(kind, mix(seed, slot, element * 64)) for element in range(count)]
             if output:
                 outputs.add(slot)
         return Launch(int(x) * int(y) * int(z), values, buffers, outputs)
@@ -520,9 +457,7 @@ def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]]) -> list[str]
         expected = model(table.launch(position))
         for slot, results in expected.items():
             raw = outputs[name][slot]
-            actual = [
-                struct.unpack_from("<f", raw, 4 * k)[0] for k in range(len(raw) // 4)
-            ]
+            actual = [struct.unpack_from("<f", raw, 4 * k)[0] for k in range(len(raw) // 4)]
             checked = wrong = worst = 0
             first = ""
             for index, value in enumerate(results.values):
@@ -533,17 +468,9 @@ def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]]) -> list[str]
                 same = (math.isnan(got) and math.isnan(value)) or (
                     not math.isnan(got)
                     and not math.isnan(value)
-                    and (
-                        ulps(got, float(value)) <= tolerance
-                        or abs(got - float(value)) <= absolute
-                    )
+                    and (ulps(got, float(value)) <= tolerance or abs(got - float(value)) <= absolute)
                 )
-                if (
-                    not math.isnan(got)
-                    and not math.isnan(value)
-                    and not math.isinf(got)
-                    and not math.isinf(value)
-                ):
+                if not math.isnan(got) and not math.isnan(value) and not math.isinf(got) and not math.isinf(value):
                     worst = max(worst, ulps(got, float(value)))
                 if tolerance < 0:
                     continue
@@ -551,9 +478,7 @@ def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]]) -> list[str]
                     wrong += 1
                     first = first or f"; first [{index}] got {got!r}, model {value!r}"
             if tolerance < 0:
-                lines.append(
-                    f"ULP  {name} slot {slot}: {checked} values, at most {worst} ULP from correctly rounded"
-                )
+                lines.append(f"ULP  {name} slot {slot}: {checked} values, at most {worst} ULP from correctly rounded")
             else:
                 lines.append(
                     f"{'OK  ' if wrong == 0 else 'DIFF'} {name} slot {slot}: {checked - wrong}/{checked} match{first}"
@@ -571,9 +496,7 @@ def main(argv: list[str]) -> int:
         print(f"== {path}")
         lines = check(
             table,
-            KernelRunner.parse(
-                Path(path).read_text(encoding="utf-8", errors="replace")
-            ),
+            KernelRunner.parse(Path(path).read_text(encoding="utf-8", errors="replace")),
         )
         for line in lines:
             print(line)
