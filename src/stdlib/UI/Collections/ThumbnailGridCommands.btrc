@@ -103,9 +103,7 @@ enum ThumbnailGridCommandKind {
 	/// Scroll an item into view.
 	THUMBNAIL_COMMAND_SCROLL_TO,
 	/// Zoom the cells.
-	THUMBNAIL_COMMAND_ZOOM,
-	/// Report the selection.
-	THUMBNAIL_COMMAND_SELECTION
+	THUMBNAIL_COMMAND_ZOOM
 };
 
 /// Runs one grid command.
@@ -153,11 +151,6 @@ class ThumbnailGridCommand implements ICommand {
 			grid.zoomBy(factor, -1.0, -1.0);
 			return CommandResult.done();
 		}
-		if (kind == THUMBNAIL_COMMAND_SELECTION) {
-			var result = JSONValue.makeArray();
-			for item in grid.selectedItems() { result.push(JSONValue.makeInt(item)); }
-			return CommandResult.done(null, result);
-		}
 		var before = grid.selectedItems();
 		if (kind == THUMBNAIL_COMMAND_SELECT) {
 			string mode = args.has("mode") ? args.text("mode") : "replace";
@@ -187,6 +180,28 @@ class ThumbnailGridCommand implements ICommand {
 			grid.clearSelection();
 		}
 		return CommandResult.done(ThumbnailSelectionEdit(self._host, before, grid.selectedItems()));
+	}
+}
+
+/// Answers the selection query.
+class ThumbnailSelectionQuery implements IQuery {
+	private IThumbnailGridHost _host;
+
+	/// A query on the host's grid.
+	///
+	/// @param host the grid's host
+	public ThumbnailSelectionQuery(IThumbnailGridHost host) { self._host = host; }
+
+	/// The selected items in order, or an empty list before the grid exists.
+	///
+	/// @param args none
+	/// @returns a JSON array of item indexes
+	public JSONValue read(CommandArguments args) {
+		var result = JSONValue.makeArray();
+		var grid = self._host.thumbnailGrid();
+		if (grid == null) { return result; }
+		for item in grid.selectedItems() { result.push(JSONValue.makeInt(item)); }
+		return result;
 	}
 }
 
@@ -226,6 +241,6 @@ class ThumbnailGridCommands {
 		registry.add(zoom, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_ZOOM));
 		var selection = CommandSpec.query(f"{prefix}.selection", "Selection");
 		selection.summary = "Returns the selected items in order.";
-		registry.add(selection, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_SELECTION));
+		registry.addQuery(selection, ThumbnailSelectionQuery(host));
 	}
 }

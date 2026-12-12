@@ -66,10 +66,12 @@ static inline int btrcSyncCondWait(BtrcSyncCond *cond, BtrcSyncMutex *mutex) {
 }
 
 /* Waits at most `milliseconds`; returns 0 when signalled, ETIMEDOUT when the
- * time ran out. The condition uses the default (realtime) clock. */
+ * time ran out. The condition uses the default (realtime) clock, which C11's
+ * timespec_get reads without the POSIX feature macros strict C11 hides
+ * clock_gettime behind. */
 static inline int btrcSyncCondWaitMillis(BtrcSyncCond *cond, BtrcSyncMutex *mutex, int milliseconds) {
 	struct timespec deadline;
-	if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) { return -1; }
+	if (timespec_get(&deadline, TIME_UTC) != TIME_UTC) { return -1; }
 	long long nanoseconds = (long long)deadline.tv_nsec + (long long)(milliseconds < 0 ? 0 : milliseconds) * 1000000LL;
 	deadline.tv_sec += (time_t)(nanoseconds / 1000000000LL);
 	deadline.tv_nsec = (long)(nanoseconds % 1000000000LL);
