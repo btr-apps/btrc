@@ -6,6 +6,7 @@ exports = [
 	"AdaptiveLayout",
 	"AdaptivePresets",
 	"Declarative",
+	"PrefabBatch",
 	"PrefabCollection",
 	"PrefabColumns",
 	"PrefabCompiler",

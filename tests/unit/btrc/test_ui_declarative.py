@@ -33,6 +33,7 @@ MODULES = (
     "PrefabDefinition",
     "PrefabTemplate",
     "PrefabCollection",
+    "PrefabBatch",
     "PrefabCompiler",
     "TOMLPrefab",
 )
