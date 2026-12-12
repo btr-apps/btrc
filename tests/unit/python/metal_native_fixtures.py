@@ -15,12 +15,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.harness.native import ProviderSources
 from tests.unit.python.msl_module_fixtures import MetalPayloadHeader, MslFixtures
 from tests.unit.python.native_import_fixtures import apple_environment
 
 ROOT = Path(__file__).resolve().parents[3]
 CASES = ROOT / "tests/native/gpu/metal"
-DRIVER = ROOT / "src/stdlib/GPU/Metal/MetalDriver.m"
 DRIVER_HEADERS = ROOT / "src/runtime/gpu"
 
 # The skip reasons of docs/design/gpu-native.md, section 9.7.
@@ -29,9 +29,6 @@ REQUIRES_METAL_COMPILER = "requires Xcode's metal compiler (xcrun metal)"
 
 CLANG = "/usr/bin/clang"
 STRICT = ("-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror")
-# What section 6.1 lists for the backend, and CoreGraphics for the colour
-# space of an extended-range surface.
-FRAMEWORKS = ("Metal", "QuartzCore", "Foundation", "MetalPerformanceShaders", "CoreGraphics")
 NO_DEVICE = 77
 TIMEOUT = 120
 
@@ -41,6 +38,7 @@ class MetalNativeBuild:
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
+        self.provider = ProviderSources.of(None, "GPU/Driver.btrc")
         self.driver_object = directory / "MetalDriver.o"
         self._programs: dict[str, Path] = {}
 
@@ -65,7 +63,7 @@ class MetalNativeBuild:
             f"-I{DRIVER_HEADERS}",
             "-O2",
             "-c",
-            str(DRIVER),
+            *map(str, self.provider.in_directory(ROOT / "src/stdlib/GPU/Metal")),
             "-o",
             str(target),
         ]
@@ -97,8 +95,7 @@ class MetalNativeBuild:
             f"-I{self.directory}",
         ]
         command.extend([str(CASES / f"{name}.m"), str(self.driver_object)])
-        for framework in FRAMEWORKS:
-            command.extend(["-framework", framework])
+        command.extend(self.provider.framework_flags())
         command.extend(["-o", str(executable)])
         built = self.run_tool(command)
         assert built.returncode == 0, built.stderr
