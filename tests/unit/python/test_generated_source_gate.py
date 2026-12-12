@@ -31,6 +31,7 @@ CODEGEN_IMPORT_GRAPH = {
     "__init__": frozenset(),
     "asdl": frozenset(),
     "ast": frozenset({"__init__", "asdl"}),
+    "ast_binary": frozenset({"__init__", "asdl", "ast"}),
     "builtins": frozenset({"__init__", "hosted_abi", "vocabulary"}),
     "gpu": frozenset({"__init__", "manifest_fields"}),
     "hosted_abi": frozenset({"__init__", "manifest_fields", "runtime"}),
@@ -40,6 +41,7 @@ CODEGEN_IMPORT_GRAPH = {
         {
             "__init__",
             "ast",
+            "ast_binary",
             "builtins",
             "gpu",
             "hosted_abi",
