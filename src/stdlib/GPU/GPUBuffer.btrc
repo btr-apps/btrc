@@ -99,10 +99,11 @@ class GPUBufferRanges {
 	}
 }
 
-/// One host transfer into or out of a byte range of a driver buffer. It hands
-/// out the host address to copy through and hides where that address comes
-/// from: the buffer's own contents for SHARED, UPLOAD and READBACK storage, a
-/// staging buffer and a GPU copy for DEVICE storage.
+/// One host read out of a byte range of a driver buffer. It hands out the
+/// host address to copy from and hides where that address comes from: the
+/// buffer's own contents for SHARED, UPLOAD and READBACK storage, a readback
+/// staging buffer and a GPU copy for DEVICE storage. Writes need no transfer:
+/// they land in the buffer's memory or in the device's upload ring.
 class GPUBufferTransfer {
 	private GPUDevice _device;
 	private BtrcGpuBuffer* _buffer = null;
@@ -110,7 +111,6 @@ class GPUBufferTransfer {
 	private void* _bytes = null;
 	private unsigned long long _offset = 0ULL;
 	private unsigned long long _byteCount = 0ULL;
-	private bool _notify = false;
 
 	private GPUBufferTransfer(GPUDevice device, BtrcGpuBuffer* buffer, unsigned long long offset, unsigned long long byteCount) {
 		self._device = device;
@@ -135,20 +135,6 @@ class GPUBufferTransfer {
 		unsigned char* contents = (unsigned char*)btrc_gpu_buffer_contents(buffer);
 		if (contents == null) { throw "GPU buffer has no host address"; }
 		return (void*)(contents + (size_t)offset);
-	}
-
-	/// The destination of a host write of `byteCount` bytes at `offset`.
-	class GPUBufferTransfer write(GPUDevice device, BtrcGpuBuffer* buffer, GPUBufferStorage storage, unsigned long long offset, unsigned long long byteCount) {
-		if (storage == GPU_BUFFER_READBACK) { throw "A GPU readback buffer is written only by GPU copies"; }
-		var transfer = GPUBufferTransfer(device, buffer, offset, byteCount);
-		if (storage == GPU_BUFFER_DEVICE) {
-			transfer._staging = transfer.createStaging((uint32_t)BTRC_GPU_STORAGE_UPLOAD);
-			transfer._bytes = transfer.hostRange(transfer._staging, 0ULL);
-		} else {
-			transfer._bytes = transfer.hostRange(buffer, offset);
-			transfer._notify = true;
-		}
-		return transfer;
 	}
 
 	/// The source of a host read. Blocks until the bytes are current: until
@@ -182,22 +168,6 @@ class GPUBufferTransfer {
 
 	/// The host address of the range: `byteCount` bytes.
 	public void* bytes() { return self._bytes; }
-
-	/// Completes a write: tells the backend the host changed the range, or
-	/// submits the copy out of the staging buffer.
-	public void commit() {
-		if (self._notify) {
-			btrc_gpu_buffer_did_modify(self._buffer, self._offset, self._byteCount);
-			return;
-		}
-		if (self._staging == null) { return; }
-		try {
-			btrc_gpu_buffer_did_modify(self._staging, 0ULL, self._byteCount);
-			GPUDriver.submitDetached(self.recordCopy(self._staging, 0ULL, self._buffer, self._offset));
-		} finally {
-			self.close();
-		}
-	}
 
 	/// Releases the staging buffer and any outstanding transfer resources.
 	public void close() {
@@ -270,10 +240,39 @@ class GPUBuffer<T> implements IGPUBuffer {
 		int resolved = GPUBufferRanges.resolve("write", source.length, sourceIndex, count);
 		GPUBufferRanges.requireRoom("write", self._length, destinationIndex, resolved);
 		if (resolved == 0) { return; }
-		var transfer = GPUBufferTransfer.write(self._device, self._buffer, self._storage, self.elementBytes(destinationIndex), self.elementBytes(resolved));
-		T* elements = (T*)transfer.bytes();
+		unsigned long long offset = self.elementBytes(destinationIndex);
+		unsigned long long byteCount = self.elementBytes(resolved);
+		BtrcGpuUploadSpan span;
+		T* elements = (T*)self.startWrite(offset, byteCount, &span);
 		for (int index = 0; index < resolved; index++) { elements[index] = source.iterGet(sourceIndex + index); }
-		transfer.commit();
+		self.finishWrite(offset, byteCount, &span);
+	}
+
+	/* Where a host write of `byteCount` bytes at `offset` lands: the buffer's
+	 * own memory, or for DEVICE storage a span of the device's upload ring
+	 * whose copy runs ahead of the device's next batch. */
+	private unsigned char* startWrite(unsigned long long offset, unsigned long long byteCount, BtrcGpuUploadSpan* span) {
+		if (self._storage == GPU_BUFFER_READBACK) { throw "A GPU readback buffer is written only by GPU copies"; }
+		if (self._storage == GPU_BUFFER_DEVICE) {
+			BtrcGpuError error = GPUDriver.noError();
+			unsigned char* staged = (unsigned char*)btrc_gpu_upload_reserve(self._device.driverDevice(), byteCount, 16ULL, span, &error);
+			if (staged == null) { throw GPUDriver.describe(error); }
+			return staged;
+		}
+		unsigned char* contents = (unsigned char*)btrc_gpu_buffer_contents(self._buffer);
+		if (contents == null) { throw "GPU buffer has no host address"; }
+		return contents + (size_t)offset;
+	}
+
+	/* Completes startWrite: tells the backend the host changed the range, or
+	 * records the copy out of the ring. */
+	private void finishWrite(unsigned long long offset, unsigned long long byteCount, BtrcGpuUploadSpan* span) {
+		if (self._storage != GPU_BUFFER_DEVICE) {
+			btrc_gpu_buffer_did_modify(self._buffer, offset, byteCount);
+			return;
+		}
+		BtrcGpuError error = GPUDriver.noError();
+		if (!btrc_gpu_upload_commit_buffer(self._device.driverDevice(), span, self._buffer, offset, &error)) { throw GPUDriver.describe(error); }
 	}
 
 	/// Copies bytes of `source` to a byte offset of the buffer. A negative
@@ -283,9 +282,10 @@ class GPUBuffer<T> implements IGPUBuffer {
 		unsigned long long resolved = GPUBufferRanges.resolveBytes("writeBytes", (unsigned long long)source.length, sourceByteOffset, byteCount);
 		GPUBufferRanges.requireByteRoom("writeBytes", self.byteCount(), destinationByteOffset, resolved);
 		if (resolved == 0ULL) { return; }
-		var transfer = GPUBufferTransfer.write(self._device, self._buffer, self._storage, (unsigned long long)destinationByteOffset, resolved);
-		memcpy(transfer.bytes(), source.rawPointer() + (size_t)sourceByteOffset, (size_t)resolved);
-		transfer.commit();
+		BtrcGpuUploadSpan span;
+		unsigned char* bytes = self.startWrite((unsigned long long)destinationByteOffset, resolved, &span);
+		memcpy(bytes, source.rawPointer() + (size_t)sourceByteOffset, (size_t)resolved);
+		self.finishWrite((unsigned long long)destinationByteOffset, resolved, &span);
 	}
 
 	/// Copies `count` elements, from `sourceIndex`, into `destination` at
@@ -328,9 +328,10 @@ class GPUBuffer<T> implements IGPUBuffer {
 	/// Sets all allocated bytes to zero.
 	public void clearZero() {
 		self.requireOpen();
-		var transfer = GPUBufferTransfer.write(self._device, self._buffer, self._storage, 0ULL, self.byteCount());
-		memset(transfer.bytes(), 0, (size_t)self.byteCount());
-		transfer.commit();
+		BtrcGpuUploadSpan span;
+		unsigned char* bytes = self.startWrite(0ULL, self.byteCount(), &span);
+		memset(bytes, 0, (size_t)self.byteCount());
+		self.finishWrite(0ULL, self.byteCount(), &span);
 	}
 
 	private T* hostElements() {

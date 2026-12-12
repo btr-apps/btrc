@@ -32,12 +32,50 @@ class GPUFence {
 	private int _holders = 0;
 	private bool _closeRequested = false;
 
-	/// For GPUCommandBatch: takes ownership of the driver fence.
+	/// For GPUCommandBatch: takes ownership of the driver fence. A null fence
+	/// makes a vacant fence, as GPUFence.vacant does.
 	public GPUFence(GPUDevice device, BtrcGpuFence* fence) {
-		if (fence == null) { throw "GPU fence requires submitted work"; }
-		device.driverRetain();
 		self._device = device;
+		if (fence == null) {
+			self._final = GPU_FENCE_SIGNALED;
+			self._closeRequested = true;
+			return;
+		}
+		device.driverRetain();
 		self._fence = fence;
+	}
+
+	/// A fence that watches nothing yet: signaled and closed, ready for
+	/// GPUCommandBatch.submitInto. Objects that submit every frame keep a few
+	/// of these and reuse them.
+	class GPUFence vacant(GPUDevice device) { return GPUFence(device, null); }
+
+	/// Whether the fence was closed and nothing else holds it, so
+	/// GPUCommandBatch.submitInto may hand it new work.
+	public bool isVacant() { return self._closeRequested && self._holders == 0 && self._fence == null; }
+
+	/// For GPUCommandBatch.submitInto: watches `fence`, the driver fence of
+	/// new work, in this vacant object.
+	public void driverAdopt(BtrcGpuFence* fence) {
+		if (fence == null) { throw "GPU fence requires submitted work"; }
+		if (!self.isVacant()) { throw "GPU fence still watches earlier work"; }
+		self._device.driverRetain();
+		self._fence = fence;
+		self._final = GPU_FENCE_PENDING;
+		if (!self._error.isEmpty()) { self._error = ""; }
+		self._closeRequested = false;
+	}
+
+	/// The nanoseconds the GPU spent executing the batch, measured with GPU
+	/// timestamps, once the fence has signaled. Never blocks.
+	///
+	/// @returns the time, or -1 while pending, after a failure, once closed,
+	/// or on a backend or device without GPU timestamps
+	public long long gpuNanoseconds() {
+		if (self._fence == null || self.state() != GPU_FENCE_SIGNALED) { return -1LL; }
+		unsigned long long nanoseconds = 0ULL;
+		if (!btrc_gpu_fence_gpu_time(self._fence, &nanoseconds)) { return -1LL; }
+		return (long long)nanoseconds;
 	}
 
 	private GPUFenceState settle(BtrcGpuFenceState state, BtrcGpuError error) {

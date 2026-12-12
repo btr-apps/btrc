@@ -707,6 +707,8 @@ class ReentrantCloseWindow implements IWindow {
 	}
 	public void setDisplayFrameActive(bool active) {}
 	public bool isDisplayFrameActive() { return false; }
+	public void setDisplayFramePacing(DisplayFramePacing pacing) {}
+	public DisplayFramePacing displayFramePacing() { return DISPLAY_FRAME_PACING_DISPLAY; }
 	public CallbackCancellation close() { return self._inner.close(); }
 	public CallbackCancellation pollClose() { return self._inner.pollClose(); }
 

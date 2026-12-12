@@ -82,6 +82,7 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
 	private GPUDevice? _device = null;
 	private GPUTexture2D? _target = null;
 	private GPUSurfaceRenderer? _renderer = null;
+	private GPUPresentMode _presentMode = GPU_PRESENT_VSYNC;
 	private Vector<GPURenderPipeline> _pipelines = [];
 	private GPUViewConfiguration _configuration = GPUViewConfiguration();
 	private bool _configurationPending = false;
@@ -407,6 +408,11 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
 	/// values are kept for its first frame. Afterwards they apply now when no
 	/// frame is open, and from the next beginFrame otherwise. Pipelines made
 	/// for the old state must be made again.
+	/* The browser composites a canvas at its refresh: the mode is recorded. */
+	public void setPresentMode(GPUPresentMode mode) { self._presentMode = mode; }
+
+	public GPUPresentMode presentMode() { return self._presentMode; }
+
 	public void configure(GPUViewConfiguration configuration) {
 		self.requireOpen();
 		if (configuration.sampleCount != 1 && configuration.sampleCount != 4) { throw f"A GPU view takes 1 or 4 samples, not {configuration.sampleCount}"; }

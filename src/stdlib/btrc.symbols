@@ -1,4 +1,4 @@
-btrc-symbols 1 7aeb72a2-6016983-406
+btrc-symbols 1 d79de15a-6043256-406
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -687,6 +687,8 @@ DDSEncodedImageHeader	Media/Image/DDSEncodedImageDecoder.btrc
 DIRECTORY_STEP_DONE	System/FileSystem/FileSystemHandles.btrc
 DIRECTORY_STEP_ENTRY	System/FileSystem/FileSystemHandles.btrc
 DIRECTORY_STEP_ERR	System/FileSystem/FileSystemHandles.btrc
+DISPLAY_FRAME_PACING_DISPLAY	UI/Native/IWindow.btrc
+DISPLAY_FRAME_PACING_UNCAPPED	UI/Native/IWindow.btrc
 DROP_COPY	UI/Interaction/DragAndDrop.btrc
 DROP_LINK	UI/Interaction/DragAndDrop.btrc
 DROP_MOVE	UI/Interaction/DragAndDrop.btrc
@@ -743,6 +745,7 @@ DirectoryStepKind	System/FileSystem/FileSystemHandles.btrc
 DirectoryStream	System/FileSystem/FileSystem.btrc
 Dismissed	UI/Native/MediaPagerInteraction.btrc
 DisplayFrameEvent	UI/Native/IWindow.btrc
+DisplayFramePacing	UI/Native/IWindow.btrc
 DragAndDrop	UI/Interaction/DragAndDrop.btrc
 DragData	UI/Interaction/DragAndDrop.btrc
 DragSource	UI/Interaction/DragAndDrop.btrc
@@ -1033,6 +1036,7 @@ GPUFrameStream	UI/Native/GPUFrameStream.btrc
 GPUIndexFormat	GPU/GPURenderPass.btrc
 GPULoadAction	GPU/GPURenderPass.btrc
 GPUMappedBuffer	GPU/GPUBuffer.btrc
+GPUPresentMode	GPU/GPUSurfaceRenderer.btrc
 GPUReadback	GPU/GPUReadback.btrc
 GPUReadbackState	GPU/GPUReadback.btrc
 GPURenderPass	GPU/GPURenderPass.btrc
@@ -1135,12 +1139,16 @@ GPU_FORMAT_RGBA16_FLOAT	GPU/GPUTexture.btrc
 GPU_FORMAT_RGBA32_FLOAT	GPU/GPUTexture.btrc
 GPU_FORMAT_RGBA8_UNORM	GPU/GPUTexture.btrc
 GPU_FORMAT_RGBA8_UNORM_SRGB	GPU/GPUTexture.btrc
+GPU_FRAMES_IN_FLIGHT	GPU/GPUSurfaceRenderer.btrc
 GPU_FRAME_STREAM_DEPTH	UI/Native/GPUFrameStream.btrc
 GPU_INDEX_UINT16	GPU/GPURenderPass.btrc
 GPU_INDEX_UINT32	GPU/GPURenderPass.btrc
 GPU_LOAD_CLEAR	GPU/GPURenderPass.btrc
 GPU_LOAD_DISCARD	GPU/GPURenderPass.btrc
 GPU_LOAD_KEEP	GPU/GPURenderPass.btrc
+GPU_PRESENT_IMMEDIATE	GPU/GPUSurfaceRenderer.btrc
+GPU_PRESENT_MAILBOX	GPU/GPUSurfaceRenderer.btrc
+GPU_PRESENT_VSYNC	GPU/GPUSurfaceRenderer.btrc
 GPU_READBACK_CLOSED	GPU/GPUReadback.btrc
 GPU_READBACK_CLOSING	GPU/GPUReadback.btrc
 GPU_READBACK_ENCODED	GPU/GPUReadback.btrc
@@ -2723,6 +2731,7 @@ UIForEachSlot	UI/Declarative/UINode.btrc
 UIFormField	UI/Declarative/AdaptivePresets.btrc
 UIFormSection	UI/Declarative/AdaptivePresets.btrc
 UIFrame	UI/Canvas/Render.btrc
+UIFramePhase	UI/Native/UITelemetry.btrc
 UIFrameStatus	UI/Canvas/Render.btrc
 UIGPUCanvas	UI/Declarative/UINode.btrc
 UIGPUObjects	UI/Render/UIGPURenderer.btrc
@@ -2895,6 +2904,8 @@ UI_FRAME_INVALID_STYLE	UI/Canvas/Render.btrc
 UI_FRAME_INVALID_TREE	UI/Canvas/Render.btrc
 UI_FRAME_INVALID_VIEWPORT	UI/Canvas/Render.btrc
 UI_FRAME_LIMIT_EXCEEDED	UI/Canvas/Render.btrc
+UI_FRAME_PHASES	UI/Native/UITelemetry.btrc
+UI_FRAME_PHASE_FRAMES	UI/Native/UITelemetry.btrc
 UI_FRAME_READY	UI/Canvas/Render.btrc
 UI_GRID	UI/Canvas/Element.btrc
 UI_HOVER_ENTERED	UI/Canvas/Element.btrc
@@ -2902,6 +2913,13 @@ UI_HOVER_LEFT	UI/Canvas/Element.btrc
 UI_IMAGE	UI/Canvas/Element.btrc
 UI_NAVIGATE_BACK	UI/Canvas/Element.btrc
 UI_NAVIGATE_FORWARD	UI/Canvas/Element.btrc
+UI_PHASE_GPU	UI/Native/UITelemetry.btrc
+UI_PHASE_INPUT	UI/Native/UITelemetry.btrc
+UI_PHASE_LAYOUT	UI/Native/UITelemetry.btrc
+UI_PHASE_PRESENT_WAIT	UI/Native/UITelemetry.btrc
+UI_PHASE_RECORD	UI/Native/UITelemetry.btrc
+UI_PHASE_SUBMIT	UI/Native/UITelemetry.btrc
+UI_PHASE_UPDATE	UI/Native/UITelemetry.btrc
 UI_RANGE_ADJUSTED	UI/Canvas/Element.btrc
 UI_RANGE_ADJUST_LARGE_DECREMENT	UI/Canvas/Element.btrc
 UI_RANGE_ADJUST_LARGE_INCREMENT	UI/Canvas/Element.btrc
