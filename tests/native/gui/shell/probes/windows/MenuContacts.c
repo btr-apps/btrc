@@ -1,309 +1,69 @@
-/* Calls the linked-in toolkit directly: this test links its sources without the dispatcher. */
+/* Call the linked-in Win32 toolkit directly. */
 #include "../../../../../../src/stdlib/UI/Native/Shim/ShimBuiltinNames.h"
 #include "Windows/Win32ShimPrivate.h"
 #include "Shim/Menu.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-typedef HANDLE (WINAPI *CreateSynthFn)(POINTER_INPUT_TYPE, ULONG, POINTER_FEEDBACK_MODE);
-typedef BOOL (WINAPI *InjectSynthFn)(HANDLE, const POINTER_TYPE_INFO *, UINT32);
-typedef void (WINAPI *DestroySynthFn)(HANDLE);
+/* Supply two contacts at the boundary where Win32 reads a pointer frame.
+ * The toolkit does the coordinate conversion, deduplication and queuing.
+ * No desktop pointer or physical touch device is involved. */
+static POINTER_TOUCH_INFO contacts[2];
+static unsigned queries, reads;
 
-typedef struct TouchInjector {
-    CreateSynthFn createSynth;
-    InjectSynthFn injectSynth;
-    DestroySynthFn destroySynth;
-    HANDLE synth;
-    bool useSynth;
-    bool legacyReady;
-} TouchInjector;
-
-static void injectorInit(TouchInjector *inj) {
-    memset(inj, 0, sizeof *inj);
-    HMODULE user = GetModuleHandleW(L"user32.dll");
-    if (user) {
-        FARPROC c = GetProcAddress(user, "CreateSyntheticPointerDevice");
-        FARPROC i = GetProcAddress(user, "InjectSyntheticPointerInput");
-        FARPROC d = GetProcAddress(user, "DestroySyntheticPointerDevice");
-        if (c && i && d) {
-            memcpy(&inj->createSynth, &c, sizeof inj->createSynth);
-            memcpy(&inj->injectSynth, &i, sizeof inj->injectSynth);
-            memcpy(&inj->destroySynth, &d, sizeof inj->destroySynth);
-        }
+static BOOL WINAPI readContacts(UINT32 id, UINT32 *count, POINTER_TOUCH_INFO *out) {
+    assert(id == contacts[0].pointerInfo.pointerId);
+    if (out == NULL) {
+        queries++;
+        *count = 2;
+        return TRUE;
     }
-    if (inj->createSynth) {
-        inj->synth = inj->createSynth(PT_TOUCH, 4, POINTER_FEEDBACK_NONE);
-        if (inj->synth) {
-            inj->useSynth = true;
-            return;
-        }
-    }
-    assert(InitializeTouchInjection(4, TOUCH_FEEDBACK_NONE));
-    inj->legacyReady = true;
+    assert(*count == 2);
+    reads++;
+    memcpy(out, contacts, sizeof contacts);
+    return TRUE;
 }
 
-static bool injectorSwitchToLegacy(TouchInjector *inj) {
-    if (!inj->useSynth) return false;
-    if (inj->synth && inj->destroySynth) {
-        inj->destroySynth(inj->synth);
-        inj->synth = NULL;
-    }
-    inj->useSynth = false;
-    if (!inj->legacyReady) {
-        if (!InitializeTouchInjection(4, TOUCH_FEEDBACK_NONE)) return false;
-        inj->legacyReady = true;
-    }
-    return true;
-}
-
-static void injectorClose(TouchInjector *inj) {
-    if (inj->synth && inj->destroySynth) {
-        inj->destroySynth(inj->synth);
-        inj->synth = NULL;
-    }
-}
-
-static void buildContacts(POINTER_TOUCH_INFO contacts[2], POINTER_FLAGS flags, POINT origin, bool withArea) {
-    memset(contacts, 0, 2 * sizeof contacts[0]);
-    for (unsigned i = 0; i < 2; i++) {
-        contacts[i].pointerInfo.pointerType = PT_TOUCH;
-        contacts[i].pointerInfo.pointerId = i;
-        contacts[i].pointerInfo.pointerFlags = flags;
-        contacts[i].pointerInfo.ptPixelLocation = (POINT){origin.x + 40 + (LONG)i * 40, origin.y + 40};
-        contacts[i].touchFlags = TOUCH_FLAG_NONE;
-        if (withArea) {
-            contacts[i].touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_PRESSURE;
-            POINT p = contacts[i].pointerInfo.ptPixelLocation;
-            contacts[i].rcContact = (RECT){p.x - 2, p.y - 2, p.x + 2, p.y + 2};
-            contacts[i].pressure = 512;
-        } else {
-            contacts[i].touchMask = TOUCH_MASK_NONE;
-        }
-    }
-}
-
-static bool tryInject(TouchInjector *inj, POINTER_FLAGS flags, POINT origin, bool withArea, DWORD *outErr) {
-    POINTER_TOUCH_INFO contacts[2];
-    buildContacts(contacts, flags, origin, withArea);
-    POINTER_TYPE_INFO items[2];
-    if (inj->useSynth) {
-        memset(items, 0, sizeof items);
-        for (unsigned i = 0; i < 2; i++) {
-            items[i].type = PT_TOUCH;
-            items[i].touchInfo = contacts[i];
-        }
-    }
-    DWORD err = 0;
-    for (int attempt = 0; attempt < 25; attempt++) {
-        BOOL ok = inj->useSynth ? inj->injectSynth(inj->synth, items, 2) : InjectTouchInput(2, contacts);
-        if (ok) return true;
-        err = GetLastError();
-        if (err != ERROR_NOT_READY && err != ERROR_DEVICE_NOT_CONNECTED && err != ERROR_TIMEOUT) break;
-        Sleep(25);
-    }
-    if (outErr) *outErr = err;
-    return false;
-}
-
-static bool isCoreWindow(HWND w) {
-    if (!w) return false;
-    wchar_t cls[64] = L"";
-    return GetClassNameW(w, cls, 64) > 0 && wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0;
-}
-
-static void describeWindow(const char *tag, HWND w) {
-    wchar_t cls[64] = L"";
-    wchar_t exe[MAX_PATH] = L"";
-    const wchar_t *base = L"";
-    DWORD pid = 0;
-    RECT rc = {0, 0, 0, 0};
-    if (w) {
-        GetClassNameW(w, cls, 64);
-        GetWindowThreadProcessId(w, &pid);
-        GetWindowRect(w, &rc);
-        if (pid) {
-            HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-            if (proc) {
-                DWORD len = MAX_PATH;
-                if (QueryFullProcessImageNameW(proc, 0, exe, &len)) {
-                    const wchar_t *slash = wcsrchr(exe, L'\\');
-                    base = slash ? slash + 1 : exe;
-                }
-                CloseHandle(proc);
-            }
-        }
-    }
-    fprintf(stderr, " %s=%p[%ls exe=%ls pid=%lu rect=(%ld,%ld,%ld,%ld)]", tag, (void *)w, cls, base, (unsigned long)pid,
-        (long)rc.left, (long)rc.top, (long)rc.right, (long)rc.bottom);
-}
-
-static void failInject(TouchInjector *inj, POINTER_FLAGS flags, POINT origin, const char *label, DWORD err, ULONGLONG elapsedMs) {
-    DWORD session = 0;
-    ProcessIdToSessionId(GetCurrentProcessId(), &session);
-    HDESK input = OpenInputDesktop(0, FALSE, GENERIC_READ);
-    wchar_t desktop[64] = L"(none)";
-    DWORD needed = 0;
-    if (input) {
-        GetUserObjectInformationW(input, UOI_NAME, desktop, sizeof desktop, &needed);
-        CloseDesktop(input);
-    }
-    fprintf(stderr, "Inject(%s, mode=%s, flags=0x%lx) failed: err=%lu elapsed=%llums origin=(%ld,%ld) screen=(%d,%d) session=%lu desktop=%ls\n",
-        label, inj->useSynth ? "synth" : "legacy", (unsigned long)flags, (unsigned long)err, (unsigned long long)elapsedMs,
-        (long)origin.x, (long)origin.y, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), (unsigned long)session, desktop);
-    fflush(stderr);
-    assert(false && "touch injection failed");
-}
-
-static void inject(TouchInjector *inj, POINTER_FLAGS flags, POINT origin, const char *label, bool withArea, ULONGLONG startTick) {
-    DWORD err = 0;
-    if (tryInject(inj, flags, origin, withArea, &err)) return;
-    failInject(inj, flags, origin, label, err, GetTickCount64() - startTick);
-}
-
-static void tapKey(WORD vk) {
-    INPUT inputs[2];
-    memset(inputs, 0, sizeof inputs);
-    inputs[0].type = INPUT_KEYBOARD;
-    inputs[0].ki.wVk = vk;
-    inputs[1].type = INPUT_KEYBOARD;
-    inputs[1].ki.wVk = vk;
-    inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(2, inputs, sizeof inputs[0]);
-}
-
-static bool isWindowExposedAndFront(HWND window, HWND *outUnderRoot) {
+static void frame(BtrcShimWindow *window, UINT32 number, POINTER_FLAGS flags, unsigned phase, bool accepted) {
     POINT origin = {0, 0};
-    HWND root = NULL;
-    if (ClientToScreen(window, &origin)) {
-        HWND under = WindowFromPoint((POINT){origin.x + 40, origin.y + 40});
-        root = under ? GetAncestor(under, GA_ROOT) : NULL;
+    assert(ClientToScreen(window->handle, &origin));
+    LONG offset = number == 1 ? 0 : 8;
+    for (unsigned i = 0; i < 2; i++) {
+        POINTER_INFO *p = &contacts[i].pointerInfo;
+        p->pointerType = PT_TOUCH;
+        p->pointerId = 17 + i;
+        p->frameId = number;
+        p->hwndTarget = window->handle;
+        p->pointerFlags = flags;
+        p->ptPixelLocation = (POINT){origin.x + 40 + (LONG)i * 40 + offset, origin.y + 40};
+        p->dwTime = GetTickCount();
     }
-    if (outUnderRoot) *outUnderRoot = root;
-    return root == window && GetForegroundWindow() == window;
+    queries = reads = 0;
+    /* Windows sends a notification for each pointer in the same frame. */
+    btrcWinReadTouchFrame(window, &contacts[0].pointerInfo, readContacts);
+    btrcWinReadTouchFrame(window, &contacts[1].pointerInfo, readContacts);
+    assert(queries == 1 && reads == 1);
+    double scale = btrcWinScale(window->handle);
+    unsigned seen = 0;
+    BtrcShimEvent event;
+    while (btrcShimPollEvent(&event)) {
+        if (event.type != BTRC_SHIM_EVENT_TOUCH) continue;
+        assert(accepted && seen < 2);
+        assert(event.window == window->id && event.touchKind == BTRC_SHIM_TOUCH_DIRECT);
+        assert(event.touchId == 17 + seen && event.touchPhase == phase);
+        assert(event.touchRemaining == 1 - seen);
+        assert(event.touchWidth == window->width && event.touchHeight == window->height);
+        assert(fabs(event.x * scale - (40.0 + seen * 40.0 + offset)) < 0.001);
+        assert(fabs(event.y * scale - 40.0) < 0.001);
+        seen++;
+    }
+    assert(seen == (accepted ? 2u : 0u));
 }
 
-static void pumpSettle(void) {
-    BtrcShimEvent ev;
-    for (int settle = 0; settle < 5; settle++) {
-        while (btrcShimPollEvent(&ev)) {}
-        Sleep(20);
-    }
-}
-
-static void bringToFront(HWND window) {
-    int screenW = GetSystemMetrics(SM_CXSCREEN);
-    int screenH = GetSystemMetrics(SM_CYSCREEN);
-    int left = screenW > 400 ? (screenW - 340) / 2 : 40;
-    int top = screenH > 320 ? (screenH - 280) / 2 : 40;
-    SetWindowPos(window, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
-    BringWindowToTop(window);
-    SetForegroundWindow(window);
-    UpdateWindow(window);
-    pumpSettle();
-    HWND underRoot = NULL;
-    if (isWindowExposedAndFront(window, &underRoot)) return;
-    /* A Windows 11 CoreWindow shell overlay (sign-in panel, Start, Search) sits
-     * above HWND_TOPMOST. Dismiss it without sending VK_MENU so DefWindowProcW
-     * never enters modal SC_KEYMENU state on our own window. */
-    for (int attempt = 0; attempt < 4; attempt++) {
-        HWND front = GetForegroundWindow();
-        if (underRoot && underRoot != window && isCoreWindow(underRoot)) {
-            PostMessageW(underRoot, WM_CLOSE, 0, 0);
-        }
-        if (front && front != window && front != underRoot && isCoreWindow(front)) {
-            PostMessageW(front, WM_CLOSE, 0, 0);
-        }
-        if (GetForegroundWindow() != window) {
-            tapKey(VK_ESCAPE);
-            Sleep(120);
-        }
-        front = GetForegroundWindow();
-        if (front != window) {
-            DWORD other = front ? GetWindowThreadProcessId(front, NULL) : 0;
-            DWORD self = GetCurrentThreadId();
-            bool joined = other != 0 && other != self && AttachThreadInput(self, other, TRUE);
-            SetWindowPos(window, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
-            BringWindowToTop(window);
-            SetForegroundWindow(window);
-            if (joined) AttachThreadInput(self, other, FALSE);
-        } else {
-            SetWindowPos(window, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
-            BringWindowToTop(window);
-        }
-        UpdateWindow(window);
-        pumpSettle();
-        if (isWindowExposedAndFront(window, &underRoot)) return;
-        Sleep(100);
-    }
-}
-
-typedef struct TouchCounts {
-    unsigned began;
-    unsigned ended;
-    unsigned anyTouch;
-    unsigned otherEvents;
-} TouchCounts;
-
-static void drainTouchEvents(TouchCounts *counts, ULONGLONG durationMs) {
-    ULONGLONG deadline = GetTickCount64() + durationMs;
-    while (GetTickCount64() < deadline && !(counts->began >= 2 && counts->ended >= 2)) {
-        BtrcShimEvent event;
-        if (btrcShimWaitEvent(&event, 10)) {
-            if (event.type == BTRC_SHIM_EVENT_TOUCH) {
-                counts->anyTouch++;
-                assert(event.touchKind == BTRC_SHIM_TOUCH_DIRECT);
-                assert(event.x > 0 && event.y > 0 && event.touchWidth > 0 && event.touchHeight > 0);
-                assert(event.touchRemaining <= 1);
-                if (event.touchPhase == BTRC_SHIM_TOUCH_BEGAN) {
-                    counts->began++;
-                } else if (event.touchPhase == BTRC_SHIM_TOUCH_ENDED) {
-                    counts->ended++;
-                }
-            } else {
-                counts->otherEvents++;
-            }
-        }
-    }
-}
-
-/* Windows 11 touch gesture arbitration can buffer a stationary multi-contact
- * DOWN frame until the gesture updates or completes with UP, then delivers both
- * WM_POINTERDOWN and WM_POINTERUP in sequence. Inject the full DOWN -> UPDATE
- * -> UP sequence while draining events, then wait for both BEGAN and ENDED. */
-static TouchCounts runTwoContactGesture(TouchInjector *inj, POINT origin) {
-    TouchCounts counts = {0, 0, 0, 0};
-    ULONGLONG startTick = GetTickCount64();
-    inject(inj, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT, origin, "down", true, startTick);
-    drainTouchEvents(&counts, 40);
-    inject(inj, POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT, origin, "update", true, startTick);
-    drainTouchEvents(&counts, 40);
-    DWORD upErr = 0;
-    if (!tryInject(inj, POINTER_FLAG_UP, origin, false, &upErr)) {
-        if (!tryInject(inj, POINTER_FLAG_UP | POINTER_FLAG_INRANGE, origin, false, &upErr)) {
-            failInject(inj, POINTER_FLAG_UP, origin, "up", upErr, GetTickCount64() - startTick);
-        }
-        drainTouchEvents(&counts, 20);
-        inject(inj, POINTER_FLAG_UPDATE, origin, "hover-end", false, startTick);
-    }
-    drainTouchEvents(&counts, 3000);
-    return counts;
-}
-
-static void logTouchFailure(TouchInjector *inj, HWND window, TouchCounts counts, POINT origin) {
-    POINT target = {origin.x + 40, origin.y + 40};
-    HWND under = WindowFromPoint(target);
-    HWND root = under ? GetAncestor(under, GA_ROOT) : NULL;
-    fprintf(stderr, "touches(mode=%s) failed: began=%u ended=%u anyTouch=%u otherEvents=%u origin=(%ld,%ld) target=(%ld,%ld) screen=(%d,%d) dpi=%u selfPid=%lu",
-        inj->useSynth ? "synth" : "legacy", counts.began, counts.ended, counts.anyTouch, counts.otherEvents,
-        (long)origin.x, (long)origin.y, (long)target.x, (long)target.y,
-        GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), (unsigned)GetDpiForWindow(window), (unsigned long)GetCurrentProcessId());
-    describeWindow("win", window);
-    describeWindow("fg", GetForegroundWindow());
-    describeWindow("under", under);
-    describeWindow("underRoot", root);
-    fputc('\n', stderr);
-    fflush(stderr);
+static bool rejectSecond(const BtrcShimEvent *event) {
+    return event->type != BTRC_SHIM_EVENT_TOUCH || event->touchId != 18;
 }
 
 int main(void) {
@@ -317,7 +77,7 @@ int main(void) {
     assert(btrcShimMenuPresent(tree, NULL, 0, 0));
     BtrcShimWindow *window = btrcShimWindowCreate("Menu and contacts", 320, 240);
     assert(window);
-    btrcShimWindowShow(window);
+    assert(!IsWindowVisible(window->handle));
     HMENU root = GetMenu(window->handle), file = GetSubMenu(root, 0);
     assert(root && file && GetMenuItemCount(file) == 3);
     assert(GetMenuState(file, 0, MF_BYPOSITION) & MF_CHECKED);
@@ -333,28 +93,19 @@ int main(void) {
     assert(chosen);
     btrcShimMenuDestroy(tree);
     assert(!GetMenu(window->handle));
-    bringToFront(window->handle);
-    TouchInjector inj;
-    injectorInit(&inj);
-    pumpSettle();
-    POINT origin = {0, 0};
-    assert(ClientToScreen(window->handle, &origin));
-    TouchCounts counts = runTwoContactGesture(&inj, origin);
-    if (counts.began != 2 || counts.ended != 2) {
-        logTouchFailure(&inj, window->handle, counts, origin);
-        if (injectorSwitchToLegacy(&inj)) {
-            bringToFront(window->handle);
-            pumpSettle();
-            origin = (POINT){0, 0};
-            assert(ClientToScreen(window->handle, &origin));
-            counts = runTwoContactGesture(&inj, origin);
-            if (counts.began != 2 || counts.ended != 2) {
-                logTouchFailure(&inj, window->handle, counts, origin);
-            }
-        }
-    }
-    assert(counts.began == 2 && counts.ended == 2);
-    injectorClose(&inj);
+
+    POINTER_FLAGS down = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+    POINTER_FLAGS move = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+    frame(window, 1, down, BTRC_SHIM_TOUCH_BEGAN, true);
+    frame(window, 2, move, BTRC_SHIM_TOUCH_MOVED, true);
+    /* Filtering the second contact must also withhold the first. */
+    btrcWinQueueFilter(rejectSecond);
+    frame(window, 3, move, BTRC_SHIM_TOUCH_MOVED, false);
+    btrcWinQueueFilter(NULL);
+    frame(window, 4, POINTER_FLAG_UP, BTRC_SHIM_TOUCH_ENDED, true);
+    frame(window, 5, down, BTRC_SHIM_TOUCH_BEGAN, true);
+    frame(window, 6, POINTER_FLAG_CANCELED | POINTER_FLAG_UP, BTRC_SHIM_TOUCH_CANCELLED, true);
+    assert(!IsWindowVisible(window->handle));
     btrcShimWindowDestroy(window);
     puts("PASS Windows menus and two contacts");
     return 0;

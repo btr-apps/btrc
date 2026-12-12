@@ -221,6 +221,10 @@ void btrcWinTouchInit(void);
 void btrcWinTouchAttach(BtrcShimWindow *window);
 void btrcWinTouchReset(BtrcShimWindow *window);
 void btrcWinObserveTouch(BtrcShimWindow *window, UINT message, WPARAM w, LPARAM l);
+/* A pointer notification identifies a frame. Its reader is the touch
+ * screen or precision touchpad function with the same two-call ABI. */
+typedef BOOL (WINAPI *BtrcWinGetTouchFrame)(UINT32, UINT32 *, POINTER_TOUCH_INFO *);
+void btrcWinReadTouchFrame(BtrcShimWindow *window, const POINTER_INFO *info, BtrcWinGetTouchFrame readFrame);
 BtrcShimWindow *btrcWinFirstWindow(void);
 bool btrcWinMenuAttach(HWND window);
 void btrcWinMenuDetach(HWND window);

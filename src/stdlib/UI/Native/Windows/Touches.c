@@ -38,9 +38,8 @@ typedef struct BtrcWinPad {
 } BtrcWinPad;
 
 typedef BOOL (WINAPI *RegisterPad)(HWND, BOOL);
-typedef BOOL (WINAPI *PadFrame)(UINT32, UINT32 *, POINTER_TOUCH_INFO *);
 static RegisterPad registerPad;
-static PadFrame padFrame;
+static BtrcWinGetTouchFrame padFrame;
 static bool rawRegistered;
 static unsigned nextDevice = 1;
 
@@ -232,27 +231,31 @@ void btrcWinTouchReset(BtrcShimWindow *window) {
 
 static void pointerFrame(BtrcShimWindow *window, UINT32 id) {
     POINTER_INFO info;
-    if (!GetPointerInfo(id,&info) || (info.pointerType != PT_TOUCH && info.pointerType != PT_TOUCHPAD)) return;
-    bool pad = info.pointerType == PT_TOUCHPAD;
+    if (!GetPointerInfo(id,&info)) return;
+    btrcWinReadTouchFrame(window, &info, info.pointerType == PT_TOUCHPAD ? padFrame : GetPointerFrameTouchInfo);
+}
+
+void btrcWinReadTouchFrame(BtrcShimWindow *window, const POINTER_INFO *info, BtrcWinGetTouchFrame readFrame) {
+    if (!readFrame || (info->pointerType != PT_TOUCH && info->pointerType != PT_TOUCHPAD)) return;
+    bool pad = info->pointerType == PT_TOUCHPAD;
     if (pad && !window->pointerPadActive) {
         for (BtrcWinPad *device = window->pads; device; device = device->next) if (device->delivered) return;
     }
-    if (window->lastPointerDevice == info.sourceDevice && window->lastPointerFrame == info.frameId) return;
+    if (window->lastPointerDevice == info->sourceDevice && window->lastPointerFrame == info->frameId) return;
     UINT32 count = 0;
-    BOOL ok = pad ? padFrame && padFrame(id,&count,NULL) : GetPointerFrameTouchInfo(id,&count,NULL);
-    if (!ok || !count) return;
+    if (!readFrame(info->pointerId,&count,NULL) || !count) return;
     POINTER_TOUCH_INFO *contacts = calloc(count,sizeof *contacts);
     if (!contacts) return;
     UINT32 capacity = count;
-    ok = pad ? padFrame(id,&count,contacts) : GetPointerFrameTouchInfo(id,&count,contacts);
+    BOOL ok = readFrame(info->pointerId,&count,contacts);
     RECT device = {0}, display;
-    if (!ok || count > capacity || (pad && (!GetPointerDeviceRects(info.sourceDevice,&device,&display) || device.right <= device.left || device.bottom <= device.top))) {
+    if (!ok || count > capacity || (pad && (!GetPointerDeviceRects(info->sourceDevice,&device,&display) || device.right <= device.left || device.bottom <= device.top))) {
         free(contacts); return;
     }
     BtrcShimEvent *events = calloc(count, sizeof *events);
     if (!events) { free(contacts); return; }
     ULONGLONG now = GetTickCount64();
-    window->lastPointerDevice = info.sourceDevice; window->lastPointerFrame = info.frameId;
+    window->lastPointerDevice = info->sourceDevice; window->lastPointerFrame = info->frameId;
     unsigned active = 0;
     double scale = btrcWinScale(window->handle);
     for (UINT32 i = 0; i < count; i++) {

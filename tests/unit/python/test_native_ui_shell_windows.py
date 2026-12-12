@@ -469,6 +469,18 @@ AUTOMATION_IDENTIFIERS = {
 }
 
 
+def test_windows_menu_contacts_stays_in_process():
+    source = (PROBE / "MenuContacts.c").read_text(encoding="utf-8")
+    forbidden = (
+        "SendInput", "CreateSyntheticPointerDevice", "InjectSyntheticPointerInput", "InitializeTouchInjection",
+        "InjectTouchInput", "AttachThreadInput", "SetForegroundWindow", "BringWindowToTop", "SetCursorPos",
+        "keybd_event", "mouse_event", "HWND_TOPMOST", "WM_CLOSE",
+    )
+    assert not any(name in source for name in forbidden)
+    assert "btrcWinReadTouchFrame" in source
+    assert "btrcWinPushTouchFrame" not in source
+
+
 def test_windows_probe_automation_identifiers():
     """The Windows conformance probe names UI Automation's class and patterns as the cross-toolchain's header does."""
     toolchain = (zig_libc() / "include/any-windows-any/uiautomationclient.h").read_text(encoding="utf-8")
@@ -875,7 +887,10 @@ def test_windows_native_shell_runs(tmp_path, monkeypatch, frontend, target, sani
         pytest.skip("BTRC_WIN32_EVIDENCE_DIR names no published Windows shell executables")
     directory = (Path(evidence) / f"native-shell-{target}").resolve()
     if frontend == "python" and not sanitized:
-        result = subprocess.run([directory / "menu-contacts.exe"], capture_output=True, text=True, timeout=30)
+        result = subprocess.run(
+            [directory / "menu-contacts.exe"], capture_output=True, text=True, timeout=30,
+            env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
+        )
         assert result.returncode == 0 and "PASS Windows menus and two contacts" in result.stdout, result.stderr
     executable = directory / shell_name(frontend, target, sanitized)
     assert executable.is_file(), sorted(path.name for path in directory.iterdir()) if directory.is_dir() else directory
