@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import time
 import zipfile
+from contextlib import suppress
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -238,12 +239,13 @@ class GUIAppRunner:
         """A shell script run as the app, in its data directory."""
         return self.adb("shell", "-T", shlex.join(["run-as", self.package, "sh", "-c", script]), **options)
 
-    def install(self, apk):
+    def install(self, apk, *, passive=False):
         # A device made for tests shows no "isn't responding" dialog over the
         # program: on a slow host a freshly booted system raises them for its
         # own apps, and the system refuses input aimed at a window under one.
-        self.adb("shell", "settings", "put", "global", "hide_error_dialogs", "1", check=False)
-        self.settle(180, 3.0)
+        if not passive:
+            self.adb("shell", "settings", "put", "global", "hide_error_dialogs", "1", check=False)
+        self.settle(180, 3.0, passive=passive)
         self.adb("uninstall", self.package, check=False)
         self.adb("install", "-r", str(apk), timeout=180)
         self.within("mkdir -p files")
@@ -294,13 +296,13 @@ class GUIAppRunner:
         if found and found[1] != self.package and "launcher" not in found[1]:
             self.adb("shell", "am", "force-stop", found[1], check=False)
 
-    def settle(self, timeout, held):
+    def settle(self, timeout, held, *, passive=False):
         """Wait until the launcher's own window has held the focus for `held` seconds.
 
         A device that has just booted is still putting its own windows up,
         and a system dialog may be over the launcher: Home is what a person
-        presses to get past them. Whether it settled; a run goes on either
-        way, and a failure says what was in front."""
+        presses to get past them. Passive runs only observe the focus.
+        The app starts either way and a failure says what was in front."""
         deadline, since = time.monotonic() + timeout, None
         while time.monotonic() < deadline:
             focus = re.search(r"mCurrentFocus=Window\{[^}]*\}", self.front())
@@ -310,26 +312,27 @@ class GUIAppRunner:
                     return True
             else:
                 since = None
-                self.adb("shell", "input", "keyevent", "KEYCODE_HOME", check=False)
+                if not passive:
+                    self.adb("shell", "input", "keyevent", "KEYCODE_HOME", check=False)
             time.sleep(0.5)
         return False
 
-    def run(self, arguments=(), environment=None, timeout=180):
+    def run(self, arguments=(), environment=None, timeout=180, *, passive=False):
         """(exit status or None, stdout, stderr): None when the program crashed or ran out of time."""
         values = [f"{key}={value}" for key, value in (environment or {}).items()] + ["--", *arguments]
         if any("," in value for value in values):
             raise ValueError("an argument or environment value contains a comma")
         self.adb("shell", "am", "force-stop", self.package)
-        self.clear_foreground()
-        settled = self.settle(30, 0.0)
-        self.adb("logcat", "-c", check=False)
+        if not passive:
+            self.clear_foreground()
+        settled = self.settle(30, 0.0, passive=passive)
+        if not passive:
+            self.adb("logcat", "-c", check=False)
         self.within("rm -f files/exit.txt files/stdout.txt files/stderr.txt")
         joined = shlex.quote(",".join(values))
         instrument_proc = None
         if self.instrumentation:
-            # Running `am instrument -w` attaches a UiAutomationConnection so
-            # Instrumentation.getUiAutomation() is available for cancelling
-            # cross-app system pickers such as DocumentsUI.
+            # The instrumentation hosts the app until its exit file is ready.
             instrument_proc = subprocess.Popen(
                 [
                     str(self.adb_path),
@@ -375,8 +378,13 @@ class GUIAppRunner:
                     stderr += f"no exit status after {timeout} seconds\n"
                     history = self.adb("shell", "dumpsys", "activity", "exit-info", self.package, check=False)
                     stderr += history.stdout.decode(errors="replace")
+            if passive and status == 0 and instrument_proc is not None:
+                # The native main writes exit.txt just before the activity finishes.
+                with suppress(subprocess.TimeoutExpired):
+                    instrument_proc.wait(timeout=10)
             self.adb("shell", "am", "force-stop", self.package)
-            self.clear_foreground()
+            if not passive:
+                self.clear_foreground()
             return status, stdout, stderr
         finally:
             if instrument_proc is not None:

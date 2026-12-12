@@ -28,9 +28,11 @@ class ShimGPUSurface {
 
 	public bool isOpen() { return self._window != null; }
 
+	public int generation() { return btrcAndroidSurfaceGeneration(self.window()); }
+
 	/* The driver's description of the window's content surface: GPUDevice.openForSurface
 	 * and GPUSurfaceRenderer.forSurface make their driver surface from it. Each
-	 * call names the same window system objects. */
+	 * generation borrows its own window system objects. */
 	public BtrcGpuSurfaceSource source() {
 		BtrcGpuSurfaceSource source = {0u};
 		if (!btrcShimWindowSurfaceSource(self.window(), &source)) { throw "The native window has no surface for drawn content"; }

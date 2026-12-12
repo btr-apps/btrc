@@ -15,7 +15,9 @@ directory that receives each compiler's APK and every case's output.
 """
 
 import os
+import secrets
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -29,7 +31,7 @@ import pytest
 
 from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.harness.native import NativeBindingPackage
-from tests.targets.android.gui import GUIAppBuilder, GUIAppRunner
+from tests.targets.android.gui import ACTIVITY, SHIM_JAVA, GUIAppBuilder, GUIAppRunner
 from tests.unit.python import test_native_ui_shell_windows as shell
 from tests.unit.python.native_ui_shell_fixtures import transpile
 from tests.unit.python.test_native_jni_android import AndroidBuildTools, android_device  # noqa: F401
@@ -46,6 +48,18 @@ PROBE_JAVA = SUITE / "probes/android/java"
 RUNNER = "dev.btrc.probe.Runner"
 FRONTENDS = sorted(shell.FRONTENDS)
 BUILT = {}
+
+
+class ConformanceBuilder(GUIAppBuilder):
+    def dex(self, sources, work):
+        # Only the test APK allows PickerActivity to observe the real activity's request and result.
+        staged = shutil.copytree(SHIM_JAVA, work / "test-shim")
+        activity = staged / "ShimActivity.java"
+        text = activity.read_text(encoding="utf-8")
+        declaration = "public final class ShimActivity extends Activity"
+        assert text.count(declaration) == 1
+        activity.write_text(text.replace(declaration, declaration.replace("final ", "")), encoding="utf-8")
+        return super().dex([staged if src == SHIM_JAVA else src for src in sources], work)
 
 
 def suite_app(frontend, device, request, tmp_path_factory):
@@ -93,7 +107,7 @@ def build_suite_app(frontend, device, request, tmp_path_factory):
     work = tmp_path_factory.mktemp(f"android-conformance-{frontend}")
     library = build_gui_library(SUITE / "Main.btrc", frontend, request, tools, work)
     package = f"dev.btrc.testhost.conformance.{shell.FRONTENDS[frontend]}"
-    apk = GUIAppBuilder(device.sdk, abi=abi).package(
+    apk = ConformanceBuilder(device.sdk, abi=abi).package(
         program=library,
         libraries=[],
         package=package,
@@ -108,7 +122,7 @@ def build_suite_app(frontend, device, request, tmp_path_factory):
         Path(evidence).mkdir(parents=True, exist_ok=True)
         (Path(evidence) / apk.name).write_bytes(apk.read_bytes())
     runner = GUIAppRunner(device.sdk, device.serial, package, instrumentation=RUNNER)
-    runner.install(apk)
+    runner.install(apk, passive=request.node.callspec.params["name"] == "picker.directory")
     web = runner.put(SUITE / "web", "web")
     request.session.addfinalizer(runner.uninstall)
     return runner, web
@@ -120,10 +134,36 @@ def test_android_conformance_case(name, frontend, android_device, request, tmp_p
     if sys.platform != "linux":
         pytest.skip("requires an Android SDK and device: the app is built with the Linux NDK")
     runner, web = suite_app(frontend, android_device, request, tmp_path_factory)
-    # The probe sends real input: the emulator is a session made for tests.
-    status, stdout, stderr = runner.run([name], {"BTRC_UI_PRIVATE_SESSION": "1", "BTRC_CONFORMANCE_WEB": web}, 180)
+    # The directory case cancels the activity's own request without sending input.
+    picker = name == "picker.directory"
+    environment = {"BTRC_UI_PRIVATE_SESSION": "1", "BTRC_CONFORMANCE_WEB": web}
+    if picker:
+        environment["BTRC_PICKER_RUN"] = secrets.token_hex(16)
+    status, stdout, stderr = runner.run([name], environment, 180, passive=picker)
     passed = status == 0 and f"CASE {name} PASS" in stdout
-    report = f"{name} on Android API {android_device.property('ro.build.version.sdk')} ({frontend})\n{stdout}{stderr}"
+    api = android_device.property("ro.build.version.sdk")
+    report = f"{name} on Android API {api} ({frontend})\n{stdout}{stderr}"
+    if picker:
+        lines = android_device.logcat().splitlines()
+        marker = f"{runner.package} picker {environment['BTRC_PICKER_RUN']} "
+        steps = [(i, line.partition(marker)[2]) for i, line in enumerate(lines) if marker in line]
+        states = [state for _, state in steps]
+        report += f"\nPicker events {states}\n"
+        surface = f"{runner.package} surface {environment['BTRC_PICKER_RUN']} "
+        report += "".join(f"{line}\n" for line in lines if surface in line)
+        lifecycle = ["light", "requested", "covered", "cancelled", "resumed"]
+        if states not in [lifecycle + [change, "dark", "closed"] for change in ("retained", "replaced")]:
+            passed = False
+            report += "Expected cancelled folder picker, resume and a new frame on the same window before close\n"
+    if picker and steps:
+        # Even a passing case must never try to use an abandoned queue.
+        owner = f"SurfaceView[{runner.package}/{ACTIVITY}]"
+        errors = ("query: BufferQueue has been abandoned", "dequeueBuffer: BufferQueue has been abandoned")
+        current = lines[steps[0][0] :]
+        lost = [line for line in current if owner in line and any(error in line for error in errors)]
+        if lost:
+            passed = False
+            report += f"\n{len(lost)} accesses to a lost picker surface, first failure\n{lost[0]}\n"
     if not passed:
         report += f"\nexit status: {status}\n"
     evidence = os.environ.get("BTRC_ANDROID_UI_EVIDENCE")

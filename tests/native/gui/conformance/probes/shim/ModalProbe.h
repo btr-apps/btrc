@@ -13,4 +13,13 @@ int modalProbeAnswer(int key, int milliseconds);
 void modalProbeDone(void);
 /* 1 where the platform has a folder chooser that names a path. */
 int modalProbeHasFolderChooser(void);
+
+/* Android presents through a queue which can be replaced while covered.
+ * 0 asks whether the probe runs, 1 checks the light frame before the chooser,
+ * 2 the dark frame after dismissal. */
+#ifdef __ANDROID__
+int modalProbeFrame(int phase);
+#else
+static inline int modalProbeFrame(int phase) { (void)phase; return 0; }
+#endif
 #endif

@@ -53,6 +53,19 @@ class WindowAlert implements IConformanceCase {
 class DirectoryChoice implements IConformanceCase {
 	public string name() { return "picker.directory"; }
 
+	/* Let the application paint until Android sees the requested new frame
+	 * in the actual queue. An offscreen capture cannot prove presentation. */
+	private void frame(IWindow window, Turns turns, int phase) {
+		if (modalProbeFrame(0) == 0) { return; }
+		window.setDarkAppearance(phase == 2);
+		long long started = MonotonicClock.milliseconds();
+		while (modalProbeFrame(phase) != 1) {
+			Expect.isTrue(MonotonicClock.milliseconds() - started < 10000LL, f"the picker surface did not present frame {phase}");
+			turns.turn();
+			Timer.sleepMillis(5);
+		}
+	}
+
 	public void run(Turns turns) {
 		var window = GUI.createWindow("conformance picker.directory", 360.0, 200.0);
 		window.attachRoot(GUI.createPanel(Palette.blue()));
@@ -70,9 +83,11 @@ class DirectoryChoice implements IConformanceCase {
 			 * listing long before anyone dismisses it. */
 			var folder = TestDir("btrc-conformance-");
 			string? chosen = "sentinel";
+			self.frame(window, turns, 1);
 			Answer.escape();
 			try { chosen = GUI.chooseDirectory(DirectoryPickerRequest("Choose a folder", folder.path)); } finally { Answer.done(); }
 			Expect.isTrue(chosen == null, "a chooser a person dismisses returns null");
+			self.frame(window, turns, 2);
 		}
 		Expect.isTrue(window.isOpen(), "the window is still open after its chooser");
 		window.close();

@@ -29,7 +29,7 @@ module = "Modals.ShimCases"
 header = "probes/shim/ModalProbe.h"
 language = "c"
 standard = "c11"
-symbols = ["modalProbeAnswer", "modalProbeDone", "modalProbeHasFolderChooser"]
+symbols = ["modalProbeAnswer", "modalProbeDone", "modalProbeHasFolderChooser", "modalProbeFrame"]
 os = ["linux", "windows", "android", "macos", "ios"]
 
 [[native.sources]]

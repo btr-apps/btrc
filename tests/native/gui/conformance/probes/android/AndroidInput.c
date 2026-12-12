@@ -3,6 +3,7 @@
  * the system lets a program reach. The probe's positions are in points, as
  * a window's are; the system's are in pixels. */
 #include "../shim/RealInput.h"
+#include "../shim/ModalProbe.h"
 #include "../ConformanceProbe.h"
 
 #include <jni.h>
@@ -161,4 +162,15 @@ const RealInput *realInputAndroid(void) {
     if (refused(env) || android.density <= 0.0) { return NULL; }
     android.input = (*env)->NewGlobalRef(env, found);
     return &androidInput;
+}
+
+int modalProbeFrame(int phase) {
+    if (phase == 0) { return 1; }
+    if (!realInputAndroid()) { return 0; }
+    JNIEnv *env = btrcAndroidEnv();
+    static jmethodID frame;
+    if (!frame) { frame = (*env)->GetStaticMethodID(env, android.input, "pickerFrame", "(I)Z"); }
+    if (refused(env) || !frame) { return 0; }
+    jboolean ready = (*env)->CallStaticBooleanMethod(env, android.input, frame, (jint)phase);
+    return !refused(env) && ready ? 1 : 0;
 }

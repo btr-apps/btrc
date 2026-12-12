@@ -234,6 +234,7 @@ public final class Shim {
         String title;
         final View content;
         volatile Surface surface;
+        int surfaceGeneration;
         final CountDownLatch surfaceReady = new CountDownLatch(1);
         final ArrayList<Slot> placedSlots = new ArrayList<>();
         boolean inside;
@@ -281,6 +282,7 @@ public final class Shim {
                     @Override
                     public void onSurfaceTextureAvailable(SurfaceTexture frames, int width, int height) {
                         surface = new Surface(frames);
+                        surfaceGeneration++;
                         surfaceReady.countDown();
                         pushWindow(Window.this, WINDOW_PIXEL_SIZE_CHANGED);
                         pushWindow(Window.this, WINDOW_EXPOSED);
@@ -296,6 +298,7 @@ public final class Shim {
                     public boolean onSurfaceTextureDestroyed(SurfaceTexture frames) {
                         Surface gone = surface;
                         surface = null;
+                        wakeLoop();
                         if (gone != null) {
                             gone.release();
                         }
@@ -309,11 +312,17 @@ public final class Shim {
                 content = texture;
             } else {
                 SurfaceView view = new SurfaceView(context);
+                /* Prefer retaining the surface when hidden. Losing the activity's
+                 * root surface can still replace it while this view stays attached. */
+                if (Build.VERSION.SDK_INT >= 34) {
+                    view.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
+                }
                 view.getHolder().setFormat(PixelFormat.RGBA_8888);
                 view.getHolder().addCallback(new SurfaceHolder.Callback() {
                     @Override
                     public void surfaceCreated(SurfaceHolder holder) {
                         surface = holder.getSurface();
+                        surfaceGeneration++;
                         surfaceReady.countDown();
                     }
 
@@ -327,6 +336,7 @@ public final class Shim {
                     @Override
                     public void surfaceDestroyed(SurfaceHolder holder) {
                         surface = null;
+                        wakeLoop();
                     }
                 });
                 content = view;
@@ -989,6 +999,15 @@ public final class Shim {
 
     static float windowDensity() {
         return density;
+    }
+
+    /** A recreated queue can have the same view, holder, size and Java Surface. */
+    static int windowSurfaceGeneration(int id) {
+        return onUi(() -> {
+            Window window = windows.get(id);
+            if (window == null || window.surface == null || !window.surface.isValid()) { return 0; }
+            return window.surfaceGeneration;
+        });
     }
 
     /** The surface drawn content is presented on, once the system has made it; null if it has not. */

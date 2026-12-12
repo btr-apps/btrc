@@ -188,6 +188,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	private ShimContext _context;
 	private ShimViewHost _host;
 	private ShimGPUSurface? _surface = null;
+	private int _surfaceGeneration = 1;
 	private GPUDevice? _device = null;
 	private GPUTexture2D? _captureTarget = null;
 	private GPUSurfaceRenderer? _captureRenderer = null;
@@ -589,6 +590,14 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		return self.pollDevice() || self._software;
 	}
 
+	private void releasePresenter() {
+		var painter = self._painter;
+		if (painter != null) { painter.close(); self._painter = null; }
+		var renderer = self._renderer;
+		self._host.forgetPresenter();
+		if (renderer != null) { renderer.close(); self._renderer = null; }
+	}
+
 	/* Open the device and the window's renderer; true once frames can render. */
 	public bool pollDevice() {
 		if (self._closing || self._closed) { return false; }
@@ -596,6 +605,18 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		var device = self._device;
 		var surface = self._surface;
 		if (device == null || surface == null) { return false; }
+		/* Android can destroy the queue under a covered window. Reconfiguring
+		 * the old swapchain cannot change its native surface. Keep the device
+		 * and its child textures, and wait for a new queue without presenting. */
+		int generation = surface.generation();
+		if (generation != self._surfaceGeneration) {
+			self.releasePresenter();
+			self._surfaceGeneration = generation;
+			self._spaceConfigured = false;
+			self._frameFailures = 0;
+			self._host.invalidation.mark();
+		}
+		if (generation == 0) { return false; }
 		if (self._renderer != null) { return true; }
 		var state = device.poll();
 		if (state == GPU_DEVICE_FAILED) { throw "GPU device unavailable for the native window: " + device.error(); }
@@ -636,7 +657,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 
 	/* Hidden windows present nothing, so they never keep the loop awake. */
 	public bool needsFrame() {
-		if (self._suspended || !self.isVisible() || btrcShimWindowIsMinimized(self._window)) { return false; }
+		if (self._surfaceGeneration == 0 || self._suspended || !self.isVisible() || btrcShimWindowIsMinimized(self._window)) { return false; }
 		unsigned long long revision = self._host.invalidation.revision();
 		/* Without a painter yet, a frame is only the placing of the controls. */
 		if (self._painter == null) { return revision != self._placedRevision; }
@@ -645,7 +666,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 
 	/* When a painted view or pending touch long-press asked to be woken; zero for none. */
 	public unsigned long long wakeAt() {
-		if (self._suspended || !self.isVisible() || btrcShimWindowIsMinimized(self._window)) { return 0ULL; }
+		if (self._surfaceGeneration == 0 || self._suspended || !self.isVisible() || btrcShimWindowIsMinimized(self._window)) { return 0ULL; }
 		unsigned long long wake = self._wakeAt;
 		if (self._contextDispatcher.hasPendingLongPress()) {
 			double deadlineSec = self._contextDispatcher.nextLongPressDeadlineSeconds();
@@ -711,6 +732,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		/* Until the GPU device is ready there is nothing to draw, and the
 		 * native controls are placed all the same. */
 		if (presenter == null || painter == null || surface == null || device == null) { self.place(null); return null; }
+		if (!capture && surface.generation() != self._surfaceGeneration) { return null; }
 		surface.refreshBackingSize();
 		double scale = surface.backingScale();
 		self._host.scale = scale;
@@ -1874,11 +1896,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 				if (result == CALLBACK_CANCELLATION_COMPLETE) { self._root = null; }
 			}
 			if (result != CALLBACK_CANCELLATION_COMPLETE) { return result; }
-			var painter = self._painter;
-			if (painter != null) { painter.close(); self._painter = null; }
-			var renderer = self._renderer;
-			self._host.forgetPresenter();
-			if (renderer != null) { renderer.close(); self._renderer = null; }
+			self.releasePresenter();
 			self.releaseCapture();
 			var device = self._device;
 			if (device != null) {

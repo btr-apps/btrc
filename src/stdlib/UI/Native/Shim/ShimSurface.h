@@ -12,4 +12,12 @@
  * no native surface yet. The handles are borrowed: the window must outlive
  * every driver surface made from them. UI thread. */
 bool btrcShimWindowSurfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* source);
+
+/* Android can replace a queue while its view stays attached. Zero while
+ * unavailable. Other providers keep their existing per-window surface. */
+#ifdef __ANDROID__
+int btrcAndroidSurfaceGeneration(BtrcShimWindow* window);
+#else
+static inline int btrcAndroidSurfaceGeneration(BtrcShimWindow* window) { (void)window; return 1; }
+#endif
 #endif
