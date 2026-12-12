@@ -47,6 +47,23 @@ class CEmitter {
 	/* A module-unit program guards each native include so a precompiled
 	 * prelude that already included it leaves the unit's copy out. */
 	private bool includeOnce = false;
+	/* The C11 and POSIX headers, plus sys/file.h and sys/ioctl.h, each between
+	 * spaces. None of them reaches windows.h, with MinGW-w64 or through the
+	 * windows-posix overlay. The reference emitter keeps the same list. */
+	private string portableHeaders = " assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h "
+		+ "iso646.h limits.h locale.h math.h setjmp.h signal.h stdalign.h "
+		+ "stdarg.h stdatomic.h stdbool.h stddef.h stdint.h stdio.h stdlib.h "
+		+ "stdnoreturn.h string.h tgmath.h threads.h time.h uchar.h wchar.h "
+		+ "wctype.h aio.h arpa/inet.h cpio.h dirent.h dlfcn.h fcntl.h fmtmsg.h "
+		+ "fnmatch.h ftw.h glob.h grp.h iconv.h langinfo.h libgen.h monetary.h "
+		+ "mqueue.h ndbm.h net/if.h netdb.h netinet/in.h netinet/tcp.h "
+		+ "nl_types.h poll.h pthread.h pwd.h regex.h sched.h search.h "
+		+ "semaphore.h spawn.h strings.h stropts.h sys/file.h sys/ioctl.h "
+		+ "sys/ipc.h sys/mman.h sys/msg.h sys/resource.h sys/select.h sys/sem.h "
+		+ "sys/shm.h sys/socket.h sys/stat.h sys/statvfs.h sys/time.h "
+		+ "sys/times.h sys/types.h sys/uio.h sys/un.h sys/utsname.h sys/wait.h "
+		+ "syslog.h tar.h termios.h trace.h ulimit.h unistd.h utime.h utmpx.h "
+		+ "wordexp.h ";
 	/* --debug: every content line inside a function body is preceded by a
 	 * #line directive naming its .btrc origin, or the generated file itself
 	 * once a marker-less stretch begins (the line number is patched in last). */
@@ -493,10 +510,13 @@ class CEmitter {
 
 	private Vector<string> buildPreprocessorLines(IRModule m) {
 		Vector<string> out = [];
+		bool windowsReachable = false;
 		int i = 0;
 		while (i < m.preprocessorDecls.length) {
 			IRPreprocessorDecl declaration = m.preprocessorDecls.get(i);
 			if (declaration.kind == IR_PREPROCESSOR_INCLUDE) {
+				windowsReachable = windowsReachable || !declaration.isSystem
+					|| !self.portableHeaders.contains(" " + declaration.header + " ");
 				if (declaration.isSystem) {
 					out.push("#include <" + declaration.header + ">");
 				} else if (self.includeOnce) {
@@ -535,12 +555,15 @@ class CEmitter {
 			}
 			i = i + 1;
 		}
-		if (out.length > 0) {
+		if (windowsReachable) {
 			/* windows.h defines these ordinary names as macros (minwindef.h),
 			 * so a btrc function, parameter or local named `near` would vanish
-			 * from the C. Nothing is included after the prologue, so
-			 * undefining them there is safe; FAR and NEAR, which MSVC defines
-			 * as far and near, become empty. */
+			 * from the C. A unit whose includes are all C11 and POSIX headers
+			 * (portableHeaders) never reaches windows.h, so it leaves the block
+			 * out; a native header or any other system header gets it. Nothing
+			 * is included after the prologue, so undefining the names there is
+			 * safe; FAR and NEAR, which MSVC defines as far and near, become
+			 * empty. */
 			out.push("#ifdef _WIN32");
 			out.push("#undef near");
 			out.push("#undef far");
@@ -555,8 +578,8 @@ class CEmitter {
 			out.push("#define NEAR");
 			out.push("#endif");
 			out.push("#endif");
-			out.push("");
 		}
+		if (out.length > 0) { out.push(""); }
 		return out;
 	}
 

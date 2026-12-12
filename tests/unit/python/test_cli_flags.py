@@ -290,6 +290,19 @@ def test_dce_prunes_unused_stdlib_structs(tmp_path, monkeypatch):
     assert "regex_t" not in c
 
 
+# --- the windows.h name #undefs: only where windows.h can be reached ---
+
+
+@pytest.mark.parametrize(
+    ("include", "expected"),
+    (("", False), ("#include <sys/types.h>\n", False), ("#include <winsock2.h>\n", True)),
+    ids=("none", "posix", "windows"),
+)
+def test_windows_name_undefs_follow_the_includes(tmp_path, monkeypatch, include, expected):
+    c, _ = compile_btrc(tmp_path, monkeypatch, include + PURE)
+    assert ("#undef near" in c) is expected
+
+
 # --- the debug build is real: it compiles and runs ---
 
 
