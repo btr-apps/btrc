@@ -1,0 +1,253 @@
+/* Library.UI.Collections.ThumbnailGrid and the layer under it.
+ *
+ * Without a GPU: SlotPool placement and eviction, RingWindow motion,
+ * TaskScheduler totals and cancellation, and GridLayout ordering, window
+ * search, anchoring, incremental reflow and hit testing for each
+ * arrangement. With one: a tile written through the upload ring reads back
+ * from its slot, a grid frame shows each cell's picture and the selection
+ * outline, and a flinging grid's update allocates nothing. Exits 77 after
+ * the CPU checks when no GPU device opens. */
+
+import Library.Core.Collections.Array;
+import Library.Core.Memory.RingWindow;
+import Library.Core.Memory.SlotPool;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPURenderPass;
+import Library.GPU.GPUTexture;
+import Library.GPU.GPUTilePool;
+import Library.Media.Image;
+import Library.System.Concurrency.TaskScheduler;
+import Library.UI.Collections.GridLayout;
+import Library.UI.Collections.ThumbnailGrid;
+import Library.UI.Collections.ThumbnailSource;
+import ./AllocationProbe.btrc;
+
+class Squares implements ITaskHandler {
+	public Squares() {}
+	public int runTask(long long subject, int argument, int worker) { return (int)subject * (int)subject + argument; }
+}
+
+/* Each item a flat colour, so a cell's centre reads back exactly. */
+class FlatColors implements IThumbnailSource {
+	public FlatColors() {}
+	public bool drawThumbnail(int item, ThumbnailTile tile) {
+		tile.fill(tile.edge, tile.edge, FlatColors.red(item), 90, 200 - (item % 4) * 40);
+		return true;
+	}
+	class int red(int item) { return 40 + (item % 5) * 40; }
+}
+
+int check(bool ok, string what) {
+	if (!ok) { print(f"FAIL {what}"); return 1; }
+	return 0;
+}
+
+bool near(int value, int expected) { return value >= expected - 6 && value <= expected + 6; }
+
+int layers() {
+	int failures = 0;
+	var ring = SlotPool(4, SLOT_PLACE_RING);
+	SlotLease a = ring.lease(10, 0);
+	SlotLease b = ring.lease(14, 0);
+	failures += check(a.slot == 2 && !ring.commit(a) && ring.commit(b) && ring.find(14, 0) == 2, "ring");
+	var keyed = SlotPool(3, SLOT_PLACE_KEYED);
+	for (int item = 0; item < 3; item++) { keyed.commit(keyed.acquire((long long)item * 7, 1)); }
+	failures += check(keyed.find(7, 1) >= 0 && keyed.find(7, 0) == -1 && keyed.residentCount == 3, "keyed find");
+	keyed.pin(0, 8);
+	SlotLease d = keyed.acquire(100, 1);
+	failures += check(d.slot >= 0 && keyed.itemAt(d.slot) == 100 && keyed.find(14, 1) == -1 && keyed.find(0, 1) >= 0, "keyed clock respects pin");
+	keyed.commit(d);
+	for (int round = 0; round < 1000; round++) {
+		SlotLease lease = keyed.acquire((long long)(round % 50) + 200, round % 3);
+		if (lease.slot >= 0) { keyed.commit(lease); }
+		keyed.pin(0, 0);
+	}
+	int found = 0;
+	for (int slot = 0; slot < 3; slot++) {
+		if (keyed.stateAt(slot) == SLOT_RESIDENT && keyed.find(keyed.itemAt(slot), keyed.stageAt(slot)) == slot) { found++; }
+	}
+	failures += check(found == 3, "keyed index consistent after churn");
+	var window = RingWindow(16);
+	window.move(0, 10, 0.0);
+	window.move(3, 13, 120.0);
+	failures += check(window.enteredHigh == 10 && window.enteredHighEnd == 13 && window.leftLow == 0 && window.leftLowEnd == 3 && window.direction == 1, "window move");
+	window.move(100, 140, -5.0);
+	failures += check(window.first == 100 && window.end == 116 && window.direction == 1, "window clip");
+
+	var scheduler = TaskScheduler(3, 1, 64);
+	int client = scheduler.addClient(Squares());
+	for (int value = 0; value < 50; value++) { scheduler.submit(client, value % 2 == 0 ? TASK_VISIBLE : TASK_PREFETCH, (double)value, (long long)value, 1, value % 5 == 0 ? TASK_IO : TASK_CPU); }
+	int total = 0;
+	int done = 0;
+	while (done < 50) {
+		scheduler.pump();
+		TaskCompletion finished = scheduler.poll(client);
+		if (finished.task < 0) { scheduler.waitForCompletion(5); continue; }
+		total += finished.result;
+		done++;
+	}
+	failures += check(total == 40475, f"scheduler total {total}");
+	for (int value = 0; value < 30; value++) { scheduler.submit(client, TASK_NEAR, 0.0, (long long)value, 0); }
+	scheduler.cancel(client);
+	int ran = 0;
+	done = 0;
+	while (done < 30) {
+		scheduler.pump();
+		TaskCompletion finished = scheduler.poll(client);
+		if (finished.task < 0) { scheduler.waitForCompletion(5); continue; }
+		if (finished.ran) { ran++; }
+		done++;
+	}
+	failures += check(ran == 0 && scheduler.freeTasks == 64, f"cancel ran {ran} free {scheduler.freeTasks}");
+	scheduler.close();
+
+	for (int mode = 0; mode < 3; mode++) {
+		var layout = GridLayout(mode == 0 ? GRID_UNIFORM : (mode == 1 ? GRID_JUSTIFIED : GRID_MASONRY));
+		layout.setCount(5000);
+		for (int index = 0; index < 5000; index++) {
+			if (index % 3 != 0) { layout.setAspect(index, 0.5f + (float)(index % 7) * 0.25f); }
+		}
+		layout.configure(1200.0f, 180.0f, 4.0f);
+		layout.update();
+		/* Tops never decrease, every item fits the width, and the window search agrees with a scan. */
+		bool ordered = true;
+		for (int index = 1; index < 5000; index++) {
+			if (layout.itemY(index) < layout.itemY(index - 1) - 0.01f) { ordered = false; }
+			if (layout.itemX(index) + layout.itemWidth(index) > 1200.5f) { ordered = false; }
+		}
+		failures += check(ordered, f"layout {mode} ordered");
+		for (int probe = 0; probe < 50; probe++) {
+			float top = (float)probe * layout.contentHeight / 50.0f;
+			int first = layout.firstVisible(top);
+			int scan = 0;
+			while (scan < 5000 && layout.itemY(scan) + layout.itemHeight(scan) <= top) { scan++; }
+			/* first is the first item reaching below top: nothing before it reaches below, unless masonry interleaves. */
+			bool good = first <= scan && (first == 5000 || layout.itemY(first) + layout.itemHeight(first) > top || mode == 2);
+			if (!good) { failures += check(false, f"firstVisible {mode} {probe} {first} {scan}"); break; }
+		}
+		int anchor = layout.firstVisible(layout.contentHeight / 2.0f);
+		float anchorY = layout.itemY(anchor);
+		for (int index = anchor + 3; index < 5000; index += 3) { layout.setAspect(index, 1.0f); }
+		layout.update();
+		failures += check(layout.itemY(anchor) == anchorY, f"layout {mode} anchor stable");
+		failures += check(mode == 0 || layout.lastPassItems < 5000, f"layout {mode} incremental {layout.lastPassItems}");
+		int hit = layout.itemAt(layout.itemX(77) + 2.0f, layout.itemY(77) + 2.0f);
+		failures += check(hit == 77, f"layout {mode} hit {hit}");
+	}
+	return failures;
+}
+
+int tiles(GPUDevice device) {
+	int failures = 0;
+	var pool = GPUTilePool(device, 64, 32, SLOT_PLACE_RING, 4096, true);
+	SlotLease lease = pool.slots.lease(5, 0);
+	var target = GPUTileTarget();
+	target.openSpan(pool);
+	int extent = target.fill(64, 48, 200, 40, 30, 255);
+	pool.commit(target, lease.slot, extent);
+	GPUCommandBatch.begin(device).submitAndWait();
+	pool.setExtent(lease.slot, extent);
+	failures += check(pool.slots.commit(lease) && pool.slots.find(5, 0) == lease.slot, "tile slot resident");
+	failures += check(pool.extentOf(lease.slot) == extent && GPUTilePool.extentWidth(extent) == 64 && GPUTilePool.extentHeight(extent) == 48, "tile extent");
+	Image page = pool.texture().readbackImage(30000, 0);
+	int column = lease.slot % pool.tilesPerRow;
+	int row = (lease.slot % pool.tilesPerLayer) / pool.tilesPerRow;
+	var inside = page.pixel(column * 64 + 20, row * 64 + 20);
+	failures += check(near(inside.red, 200) && near(inside.green, 40) && near(inside.blue, 30), f"tile texel {inside.red},{inside.green},{inside.blue}");
+	var cancelled = GPUTileTarget();
+	cancelled.openSpan(pool);
+	cancelled.cancel();
+	failures += check(!cancelled.isOpen, "cancelled span closes");
+	pool.close();
+	return failures;
+}
+
+int frames(GPUDevice device) {
+	int failures = 0;
+	var target = GPUTexture2D.create(device, 640, 400, GPU_FORMAT_BGRA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET + GPU_TEXTURE_USE_COPY_SOURCE);
+	var grid = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, FlatColors());
+	grid.setCount(300);
+	grid.resize(640.0, 400.0, 1.0);
+	double now = 0.0;
+	bool settled = false;
+	for (int frame = 0; frame < 4000 && !settled; frame++) {
+		grid.driver.clock.setTime(now);
+		grid.update();
+		var batch = GPUCommandBatch.begin(device);
+		var pass = batch.beginRenderPass(GPURenderTargets().color(target, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0));
+		grid.draw(pass);
+		pass.end();
+		batch.submitAndWait();
+		settled = grid.visibleCount > 0 && grid.visibleResident(grid.displayStage) >= grid.visibleCount;
+		now += 1.0 / 120.0;
+	}
+	failures += check(settled, f"grid settles: {grid.visibleResident(grid.displayStage)} of {grid.visibleCount}");
+	grid.setSelected(1, true);
+	grid.driver.clock.setTime(now);
+	grid.update();
+	var batch = GPUCommandBatch.begin(device);
+	var pass = batch.beginRenderPass(GPURenderTargets().color(target, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0));
+	grid.draw(pass);
+	pass.end();
+	batch.submitAndWait();
+	Image shown = target.readbackImage();
+	var layout = grid.layout;
+	for (int item = 0; item < 3; item++) {
+		int x = (int)(layout.itemX(item) + layout.itemWidth(item) * 0.5f);
+		int y = (int)(layout.itemY(item) + layout.itemHeight(item) * 0.5f);
+		var centre = shown.pixel(x, y);
+		failures += check(near(centre.red, FlatColors.red(item)) && near(centre.green, 90) && near(centre.blue, 200 - (item % 4) * 40), f"cell {item} centre {centre.red},{centre.green},{centre.blue}");
+	}
+	var edge = shown.pixel((int)(layout.itemX(1) + 1.0f), (int)(layout.itemY(1) + layout.itemHeight(1) * 0.5f));
+	failures += check(edge.blue > 200 && edge.red < 60, f"selection outline {edge.red},{edge.green},{edge.blue}");
+	grid.close();
+
+	/* A fling over 10,000 items: update allocates nothing once warm. */
+	var big = ThumbnailGrid(device, GPU_FORMAT_BGRA8_UNORM, FlatColors());
+	big.setCount(10000);
+	big.resize(640.0, 400.0, 1.0);
+	now = 0.0;
+	long calls = 0L;
+	for (int frame = 0; frame < 360; frame++) {
+		var physics = big.scroll.vertical;
+		if (!physics.isAnimating) { physics.fling(physics.offset > physics.maximum * 0.5 ? -9000.0 : 9000.0, now); }
+		big.driver.clock.setTime(now);
+		if (frame >= 120) { AllocationProbe.arm(); }
+		big.update();
+		if (frame >= 120) {
+			AllocationProbe.disarm();
+			calls += AllocationProbe.threadCalls();
+		}
+		var flingBatch = GPUCommandBatch.begin(device);
+		var flingPass = flingBatch.beginRenderPass(GPURenderTargets().color(target, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0));
+		big.draw(flingPass);
+		flingPass.end();
+		flingBatch.submitAndWait();
+		now += 1.0 / 120.0;
+	}
+	if (AllocationProbe.available()) {
+		failures += check(calls == 0L, f"update allocated {calls} times in 240 frames");
+		print(f"update allocations in 240 flinging frames: {calls}");
+	} else {
+		print("update allocations: not counted on this system");
+	}
+	big.close();
+	return failures;
+}
+
+int main() {
+	int failures = layers();
+	print(failures == 0 ? "PASS: slot pools, ring window, scheduler and layouts" : f"{failures} layer failures");
+	GPUDevice? device = null;
+	try { device = GPUDevice.open(); } catch (string reason) {
+		print(f"SKIP: no GPU device ({reason})");
+		return failures == 0 ? 77 : 1;
+	}
+	if (device == null) { return 77; }
+	int gpu = tiles(device);
+	gpu += frames(device);
+	print(gpu == 0 ? "PASS: ring uploads, grid pixels and an allocation-free update" : f"{gpu} GPU failures");
+	device.close();
+	return failures + gpu == 0 ? 0 : 1;
+}
