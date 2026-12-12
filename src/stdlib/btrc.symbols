@@ -1,4 +1,4 @@
-btrc-symbols 1 23d4bb3f-6016729-406
+btrc-symbols 1 8d61651a-6047562-409
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -701,6 +701,11 @@ DSP_AGG_WEIGHTED_SUM	Media/DSP/Signal.btrc
 DSP_BACKEND_AUTO	Media/DSP/Signal.btrc
 DSP_BACKEND_CPU	Media/DSP/Signal.btrc
 DSP_BACKEND_GPU	Media/DSP/Signal.btrc
+DSP_INSTRUCTION_SET_AVX2	Media/DSP/RealFft.btrc
+DSP_INSTRUCTION_SET_NEON	Media/DSP/RealFft.btrc
+DSP_INSTRUCTION_SET_SCALAR	Media/DSP/RealFft.btrc
+DSP_INSTRUCTION_SET_SSE2	Media/DSP/RealFft.btrc
+DSP_INSTRUCTION_SET_WASM_SIMD	Media/DSP/RealFft.btrc
 DSP_OSC_SAW	Media/DSP/Signal.btrc
 DSP_OSC_SINE	Media/DSP/Signal.btrc
 DSP_OSC_SQUARE	Media/DSP/Signal.btrc
@@ -758,6 +763,7 @@ DspCpuModDelayArgs	Media/DSP/Signal.btrc
 DspCpuReverbArgs	Media/DSP/Signal.btrc
 DspCpuReverbRing	Media/DSP/Signal.btrc
 DspDynamicsParams	Media/DSP/Signal.btrc
+DspInstructionSet	Media/DSP/RealFft.btrc
 DspLoudnessMetrics	Media/DSP/Signal.btrc
 DspMixSlot	Media/DSP/Signal.btrc
 DspModDelayParams	Media/DSP/Signal.btrc
@@ -1888,6 +1894,8 @@ PAGER_AXIS_HORIZONTAL	UI/Native/MediaPagerInteraction.btrc
 PAGER_AXIS_NONE	UI/Native/MediaPagerInteraction.btrc
 PAGER_AXIS_VERTICAL	UI/Native/MediaPagerInteraction.btrc
 PBKDF2	Crypto/Primitives/HKDF.btrc
+PITCH_MPM	Media/DSP/PitchDetector.btrc
+PITCH_YIN	Media/DSP/PitchDetector.btrc
 PLURAL_CARDINAL	Core/Text/Plurals.btrc
 PLURAL_FEW	Core/Text/Plurals.btrc
 PLURAL_MANY	Core/Text/Plurals.btrc
@@ -1946,6 +1954,12 @@ PathTools	System/FileSystem/FileSystem.btrc
 PinchGesture	UI/Native/TouchGestures.btrc
 PinchGestureRecognizer	UI/Native/TouchGestures.btrc
 PipeProcess	System/Process/PipeProcess.btrc
+PitchDetector	Media/DSP/PitchDetector.btrc
+PitchDetectorOptions	Media/DSP/PitchDetector.btrc
+PitchDetectorView	Media/DSP/PitchDetector.btrc
+PitchDetectors	Media/DSP/PitchDetector.btrc
+PitchEstimate	Media/DSP/PitchDetector.btrc
+PitchMethod	Media/DSP/PitchDetector.btrc
 Platform	System/Platform/Platform.btrc
 PlatformAudioDeviceProvider	Media/Audio/AudioDevice.btrc
 PlatformLocale	System/Platform/Locale.btrc
@@ -2069,6 +2083,9 @@ RSA	Crypto/Primitives/RSA.btrc
 Random	Core/Math/Random.btrc
 RawMosaic	Media/Image/RawMosaic.btrc
 ReactiveScope	Core/Reactive/StateCell.btrc
+RealFft	Media/DSP/RealFft.btrc
+RealFftView	Media/DSP/RealFft.btrc
+RealFfts	Media/DSP/RealFft.btrc
 RealtimeAudioFormat	Media/Audio/RealtimeAudio.btrc
 RealtimeAudioInputSamples	Media/Audio/RealtimeAudio.btrc
 RealtimeAudioOutputSamples	Media/Audio/RealtimeAudio.btrc
@@ -2667,6 +2684,10 @@ ThemeMode	UI/Theme/ThemeTokens.btrc
 ThemeSurfaces	UI/Theme/ThemeDefinition.btrc
 ThemeTokens	UI/Theme/ThemeTokens.btrc
 ThreadId	System/Concurrency/ThreadId.btrc
+TimeStretchOptions	Media/DSP/TimeStretcher.btrc
+TimeStretcher	Media/DSP/TimeStretcher.btrc
+TimeStretcherView	Media/DSP/TimeStretcher.btrc
+TimeStretchers	Media/DSP/TimeStretcher.btrc
 Timer	Core/Time/Timer.btrc
 TooLarge	Net/IPC/LocalApplicationChannel.btrc
 TouchCluster	UI/Native/TouchGestures.btrc

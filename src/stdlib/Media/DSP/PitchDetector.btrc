@@ -1,0 +1,251 @@
+//! Monophonic pitch detection by YIN or MPM in O(n log n), with no allocation
+//! after construction.
+//!
+//! `PitchDetector` takes its settings from `PitchDetectorOptions` and
+//! allocates everything a detection needs when it is made. `detect` is
+//! `@realtime`: it touches only the detector and the caller's samples.
+//!
+//! Both methods take their correlations from a real FFT of the zero-padded
+//! window instead of the direct O(window * lag) sum. YIN's difference
+//! function is the window's energy plus a sliding energy, minus twice the
+//! cross-correlation of the window's first part with the whole; MPM's
+//! normalized square difference is twice the autocorrelation over the
+//! matching sums of squares. The chosen lag is refined by parabolic
+//! interpolation.
+//!
+//! A realtime callback cannot hold a managed object, so it takes the
+//! detector's plain-data `view()` and calls `PitchDetectors.detect`.
+//!
+//! @example A4 from a sine
+//!     import Library.Media.DSP.PitchDetector;
+//!
+//!     PitchDetectorOptions options = PitchDetectorOptions(48000, 2048);
+//!     options.method = PITCH_YIN;
+//!     PitchDetector detector = PitchDetector(options);
+//!     float samples[2048];
+//!     for (int index = 0; index < 2048; index++) { samples[index] = 0.5f * sinf(2.0f * 3.14159265f * 440.0f * (float)index / 48000.0f); }
+//!     PitchEstimate estimate = detector.detect(samples, 2048);
+//!     if (!estimate.voiced || estimate.midiNote != 69 || fabsf(estimate.cents) > 1.0f) { return 1; }
+
+import Library.Media.DSP.RealFft;
+
+/// How a `PitchDetector` finds the period.
+enum PitchMethod {
+	/// McLeod's normalized square difference (MPM): the first key maximum
+	/// within `mpmCutoff` of the highest. Robust on instruments and voice.
+	PITCH_MPM = 0,
+	/// De Cheveigné and Kawahara's YIN: the first dip of the cumulative mean
+	/// normalized difference under `yinThreshold`.
+	PITCH_YIN = 1
+};
+
+/// One detection's result. Plain data, returned by value.
+struct PitchEstimate {
+	/// The fundamental frequency, in hertz. It describes the best candidate
+	/// even when `voiced` is false, and is 0 when there was none (silence, or
+	/// too few samples).
+	float hz;
+	/// The nearest MIDI note to `hz` (69 is A4 at 440 Hz), or 0 with `hz`.
+	int midiNote;
+	/// How far `hz` is from `midiNote`, in cents, from -50 to 50.
+	float cents;
+	/// How periodic the window is, from 0 (noise) to 1 (a pure tone): MPM's
+	/// peak value, or 1 minus YIN's normalized difference at the period.
+	float clarity;
+	/// The window's RMS level.
+	float level;
+	/// Whether the window holds a pitch: the method found one, `clarity` is at
+	/// least `minimumClarity`, and `level` at least `minimumLevel`.
+	bool voiced;
+};
+
+/// What a `PitchDetector` listens for. Set the fields, then make the
+/// detector; changing them later does not affect it.
+///
+/// @example
+///     import Library.Media.DSP.PitchDetector;
+///
+///     PitchDetectorOptions options = PitchDetectorOptions(44100, 4096);
+///     options.minimumHz = 30.0f;
+///     options.maximumHz = 400.0f;
+///     if (PitchDetector.minimumWindow(44100, 30.0f) > options.window) { return 1; }
+class PitchDetectorOptions {
+	/// Samples per second.
+	public int sampleRate;
+	/// The most samples one detection analyzes.
+	public int window;
+	/// The lowest pitch to look for, in hertz; 60 by default. The window must
+	/// hold two of its periods: see `PitchDetector.minimumWindow`.
+	public float minimumHz;
+	/// The highest pitch to look for, in hertz; 1400 by default.
+	public float maximumHz;
+	/// The method; `PITCH_MPM` by default.
+	public PitchMethod method;
+	/// YIN's absolute threshold on the normalized difference, above 0 and at
+	/// most 1; 0.15 by default. Lower is stricter.
+	public float yinThreshold;
+	/// MPM's cutoff: the share of the highest key maximum the chosen one must
+	/// reach, above 0 and at most 1; 0.93 by default. Lower favours shorter
+	/// periods (higher octaves).
+	public float mpmCutoff;
+	/// The least clarity, from 0 to 1, a voiced estimate has; 0.5 by default.
+	public float minimumClarity;
+	/// The least RMS level a voiced estimate has; quieter windows are not
+	/// analyzed. 0.001 (-60 dBFS) by default.
+	public float minimumLevel;
+
+	/// Options with the defaults above.
+	///
+	/// @param sampleRate samples per second
+	/// @param window the most samples one detection analyzes
+	public PitchDetectorOptions(int sampleRate, int window) {
+		self.sampleRate = sampleRate;
+		self.window = window;
+		self.minimumHz = 60.0f;
+		self.maximumHz = 1400.0f;
+		self.method = PITCH_MPM;
+		self.yinThreshold = 0.15f;
+		self.mpmCutoff = 0.93f;
+		self.minimumClarity = 0.5f;
+		self.minimumLevel = 0.001f;
+	}
+}
+
+/// A detector as realtime code holds it: plain data, copied by value.
+///
+/// Take it with `PitchDetector.view` and pass it to `PitchDetectors`. It
+/// stays valid until the detector is closed.
+struct PitchDetectorView {
+	/// The native detector; opaque, and null for a closed detector.
+	void* storage;
+};
+
+/// Finds the pitch of a window of mono samples.
+///
+/// One detector serves one thread at a time.
+///
+/// @example Telling a tone from silence
+///     import Library.Media.DSP.PitchDetector;
+///
+///     PitchDetector detector = PitchDetector(PitchDetectorOptions(48000, 2048));
+///     float samples[2048];
+///     for (int index = 0; index < 2048; index++) { samples[index] = 0.0f; }
+///     if (detector.detect(samples, 2048).voiced) { return 1; }
+///     for (int index = 0; index < 2048; index++) { samples[index] = sinf(2.0f * 3.14159265f * 110.0f * (float)index / 48000.0f); }
+///     PitchEstimate estimate = detector.detect(samples, 2048);
+///     if (!estimate.voiced || fabsf(estimate.hz - 110.0f) > 0.1f) { return 1; }
+class PitchDetector {
+	private BtrcPitchDetector _detector;
+	private PitchMethod _method;
+
+	/// Checks the options and allocates everything a detection needs.
+	///
+	/// @param options the settings; they are copied
+	/// @throws "PitchDetector: ..." naming the option that is out of range,
+	/// or when memory runs out
+	public PitchDetector(PitchDetectorOptions options) {
+		if (options == null) { throw "PitchDetector: options are null"; }
+		if (options.sampleRate <= 0 || options.sampleRate > 1000000) { throw f"PitchDetector: sample rate {options.sampleRate} is out of range"; }
+		if (!(options.minimumHz > 0.0f) || !(options.maximumHz > options.minimumHz) || !isfinite(options.maximumHz)) {
+			throw f"PitchDetector: the range {options.minimumHz} to {options.maximumHz} Hz is empty or not positive";
+		}
+		if (!(options.yinThreshold > 0.0f && options.yinThreshold <= 1.0f)) { throw f"PitchDetector: yinThreshold {options.yinThreshold} is not above 0 and at most 1"; }
+		if (!(options.mpmCutoff > 0.0f && options.mpmCutoff <= 1.0f)) { throw f"PitchDetector: mpmCutoff {options.mpmCutoff} is not above 0 and at most 1"; }
+		if (!(options.minimumClarity >= 0.0f && options.minimumClarity <= 1.0f)) { throw f"PitchDetector: minimumClarity {options.minimumClarity} is not from 0 to 1"; }
+		if (!(options.minimumLevel >= 0.0f) || !isfinite(options.minimumLevel)) { throw f"PitchDetector: minimumLevel {options.minimumLevel} is negative"; }
+		if (btrcPitchMaximumLag(options.sampleRate, options.minimumHz) <= btrcPitchMinimumLag(options.sampleRate, options.maximumHz)) {
+			throw f"PitchDetector: {options.maximumHz} Hz is too close to {options.minimumHz} Hz at {options.sampleRate} samples per second";
+		}
+		int needed = PitchDetector.minimumWindow(options.sampleRate, options.minimumHz);
+		if (options.window < needed || options.window > BTRC_PITCH_MAX_WINDOW) {
+			throw f"PitchDetector: a {options.window}-sample window cannot hold two periods of {options.minimumHz} Hz; it needs {needed} to {BTRC_PITCH_MAX_WINDOW}";
+		}
+		self._detector = btrcPitchDetectorOpen(options.sampleRate, options.window, options.minimumHz, options.maximumHz, (int)options.method, options.yinThreshold, options.mpmCutoff, options.minimumClarity, options.minimumLevel, BTRC_DSP_ISA_BEST);
+		if (self._detector == null) { throw "PitchDetector: out of memory"; }
+		self._method = options.method;
+	}
+
+	/// The shortest window that holds two periods of `minimumHz`.
+	///
+	/// @param sampleRate samples per second
+	/// @param minimumHz the lowest pitch to look for
+	/// @returns the window, in samples, or 0 when an argument is not positive
+	class int minimumWindow(int sampleRate, float minimumHz) { return btrcPitchMinimumWindow(sampleRate, minimumHz); }
+
+	/// The most samples one detection analyzes, or 0 after `close`.
+	public int window() { return btrcPitchDetectorWindow(self._detector); }
+
+	/// The method the detector uses.
+	public PitchMethod method() { return self._method; }
+
+	/// The instruction set the FFT and spectrum loops run on.
+	public DspInstructionSet instructionSet() { return (DspInstructionSet)btrcPitchDetectorIsa(self._detector); }
+
+	/// Finds the pitch of the first `window()` samples, or of all of them
+	/// when there are fewer.
+	///
+	/// No allocation, lock or I/O. A window too short for two periods of
+	/// `minimumHz` searches only the periods that fit. After `close` it
+	/// returns an empty, unvoiced estimate.
+	///
+	/// @param samples mono samples
+	/// @param count how many samples `samples` holds
+	/// @returns the estimate
+	@realtime
+	public PitchEstimate detect(const float* samples, int count) {
+		struct PitchDetectorView view = {(void*)self._detector};
+		return PitchDetectors.detect(view, samples, count);
+	}
+
+	/// The detector as realtime code holds it.
+	///
+	/// @returns a view that stays valid until `close`
+	public struct PitchDetectorView view() {
+		struct PitchDetectorView view = {(void*)self._detector};
+		return view;
+	}
+
+	/// Frees the detector; later detections are empty and unvoiced.
+	///
+	/// Call it only after every thread has stopped using the detector and
+	/// its view.
+	public void close() {
+		BtrcPitchDetector detector = self._detector;
+		self._detector = null;
+		btrcPitchDetectorClose(detector);
+	}
+
+	public void __del__() { self.close(); }
+}
+
+/// The call a realtime thread makes on a detector's view.
+///
+/// @example From a realtime function
+///     import Library.Media.DSP.PitchDetector;
+///
+///     @realtime bool hearsNote(struct PitchDetectorView detector, const float* block, int frames, int note) {
+///     	PitchEstimate estimate = PitchDetectors.detect(detector, block, frames);
+///     	return estimate.voiced && estimate.midiNote == note;
+///     }
+///
+///     int main() {
+///     	PitchDetector detector = PitchDetector(PitchDetectorOptions(48000, 2048));
+///     	float block[2048];
+///     	for (int index = 0; index < 2048; index++) { block[index] = sinf(2.0f * 3.14159265f * 220.0f * (float)index / 48000.0f); }
+///     	return hearsNote(detector.view(), block, 2048, 57) ? 0 : 1;
+///     }
+class PitchDetectors {
+	/// `PitchDetector.detect` through a view.
+	///
+	/// @param detector the detector's view
+	/// @param samples mono samples
+	/// @param count how many samples `samples` holds
+	/// @returns the estimate
+	@realtime
+	class PitchEstimate detect(struct PitchDetectorView detector, const float* samples, int count) {
+		float fields[6];
+		btrcPitchDetect((BtrcPitchDetector)detector.storage, samples, count, fields);
+		PitchEstimate estimate = {fields[BTRC_PITCH_HZ], (int)fields[BTRC_PITCH_MIDI_NOTE], fields[BTRC_PITCH_CENTS], fields[BTRC_PITCH_CLARITY], fields[BTRC_PITCH_LEVEL], fields[BTRC_PITCH_VOICED] != 0.0f};
+		return estimate;
+	}
+}
