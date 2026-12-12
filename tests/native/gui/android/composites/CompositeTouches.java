@@ -25,6 +25,10 @@ public final class CompositeTouches {
     private static volatile int frames;
     private static volatile int janky;
     private static volatile long worstNanos;
+    /* The app's own share of each frame (input, animation, layout and recording the drawing), against 120 Hz's 8.33 ms. */
+    private static volatile long worstUiNanos;
+    private static volatile long uiNanos;
+    private static volatile int uiOver120;
     private static HandlerThread metricsThread;
     private static android.view.Window.OnFrameMetricsAvailableListener listener;
     private static volatile String summary = "";
@@ -247,11 +251,23 @@ public final class CompositeTouches {
                 if (total > worstNanos) {
                     worstNanos = total;
                 }
+                long ui = metrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION) + metrics.getMetric(FrameMetrics.ANIMATION_DURATION)
+                    + metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION) + metrics.getMetric(FrameMetrics.DRAW_DURATION);
+                uiNanos += ui;
+                if (ui > 8_333_333L) {
+                    uiOver120++;
+                }
+                if (ui > worstUiNanos) {
+                    worstUiNanos = ui;
+                }
             };
         }
         frames = 0;
         janky = 0;
         worstNanos = 0;
+        worstUiNanos = 0;
+        uiNanos = 0;
+        uiOver120 = 0;
         table.binds = 0;
         window.addOnFrameMetricsAvailableListener(listener, new Handler(metricsThread.getLooper()));
         int[] at = new int[2];
@@ -297,6 +313,7 @@ public final class CompositeTouches {
 
     /** The REPORT line, for the program's own output. */
     public static String report() {
-        return "frames=" + frames + " janky=" + janky + " worstMs=" + (worstNanos / 1.0e6) + " refreshHz=" + Shim.onUi(CompositeTouches::refreshRate) + " " + summary;
+        return "frames=" + frames + " janky=" + janky + " worstMs=" + (worstNanos / 1.0e6)
+            + " uiMeanMs=" + (frames == 0 ? 0.0 : uiNanos / 1.0e6 / frames) + " uiWorstMs=" + (worstUiNanos / 1.0e6) + " uiOver120=" + uiOver120 + " refreshHz=" + Shim.onUi(CompositeTouches::refreshRate) + " " + summary;
     }
 }

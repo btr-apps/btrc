@@ -646,10 +646,11 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
 
         private TextView entry(Context context) {
             TextView view = new TextView(context);
+            // Single line first: setSingleLine sets a one-line minimum that would replace the 56 dp one.
+            view.setSingleLine(true);
             view.setMinHeight(Shim.pixels(56));
             view.setGravity(Gravity.CENTER_VERTICAL);
             view.setTextSize(14);
-            view.setSingleLine(true);
             view.setCompoundDrawablePadding(Shim.pixels(12));
             view.setTextColor(ShimViews.textColor());
             int accent = ShimViews.color(android.R.attr.colorControlActivated, 0xFF6750A4);
