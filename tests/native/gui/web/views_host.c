@@ -59,6 +59,19 @@ int main(void) {
 	CHECK(btrcWebDomInit());
 	/* Present and acquire timings are independent of the GPU execution ring. */
 	CHECK(btrcWebTelemetryStart());
+	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"display_refresh_reported\":false,") != NULL);
+	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"vsync_budget_ms\":8.3333,") != NULL);
+	btrcWebTelemetryRecordRafFrame(1000000, 12.0, 0);
+	CHECK(btrcWebTelemetryDisplayRefreshHz() == 120.0);
+	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"display_refresh_reported\":false,") != NULL);
+	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"hitches_8ms\":1,\"hitches_16ms\":0,") != NULL);
+	btrcWebTelemetryReset();
+	btrcWebTelemetryRecordRafFrame(1000000, 8.32, 240000);
+	CHECK(btrcWebTelemetryDisplayRefreshHz() == 240.0);
+	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"display_refresh_reported\":true,") != NULL);
+	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"hitches_8ms\":0,") != NULL);
+	btrcWebTelemetryRecordRafFrame(9333333, 1000.0 / 120.0, 240000);
+	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"hitches_8ms\":1,") != NULL);
 	btrcWebTelemetryRecordGpuAcquire(1000, false);
 	btrcWebTelemetryRecordGpuPresent(1.0);
 	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"gpu_exec_samples\":0,") != NULL);
@@ -71,10 +84,12 @@ int main(void) {
 	CHECK(strstr(snapshot, "\"gpu_exec_samples\":2048,") != NULL);
 	CHECK(strstr(snapshot, "\"gpu_exec_max_ms\":0.5000,") != NULL);
 	btrcWebTelemetryReset();
+	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"hitches_8ms\":0,") != NULL);
 	CHECK(strstr(btrcWebTelemetrySnapshotJson(), "\"gpu_exec_samples\":0,") != NULL);
 	btrcWebTelemetryStop();
 	int window = btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_WINDOW, "Views");
 	CHECK(window > 0);
+	CHECK(btrcWebDomWindowRefreshRateMillihertz(window) == 0);
 	Seen seen;
 
 	/* Toolbar. */

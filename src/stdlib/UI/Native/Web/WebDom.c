@@ -694,8 +694,8 @@ BTRC_WEB_KEEPALIVE void btrcWebDomDisplayFrameFromJs(
 	uint64_t tsNs = timestampMs > 0.0 ? (uint64_t)(timestampMs * 1000000.0) : btrcWebDomMonotonicNowNs();
 	uint64_t targetNs = targetTimestampMs > timestampMs
 		? (uint64_t)(targetTimestampMs * 1000000.0)
-		: (tsNs + 16666667ULL);
-	int mhz = refreshRateMillihertz > 0 ? refreshRateMillihertz : 60000;
+		: (tsNs + 8333333ULL);
+	int mhz = refreshRateMillihertz > 0 ? refreshRateMillihertz : 0;
 	double scale = displayScale > 0.0 ? displayScale : btrcWebDomDevicePixelRatio();
 	node->refreshRateMillihertz = mhz;
 	node->displayFrameSequence++;
@@ -1412,7 +1412,7 @@ EM_JS(void, btrcJsInstallDisplayLink, (void), {
 			return;
 		}
 		if (cur && cur.active) return;
-		var state = { active: true, rafId: 0, prevMs: 0, emaDtMs: 16.666667 };
+		var state = { active: true, rafId: 0, prevMs: 0, emaDtMs: 1000.0 / 120.0 };
 		w.displayLinks[windowId] = state;
 		function step(nowMs) {
 			if (!state.active) return;
@@ -1423,11 +1423,12 @@ EM_JS(void, btrcJsInstallDisplayLink, (void), {
 				}
 			}
 			state.prevMs = nowMs;
-			var mhz = Math.max(10000, Math.min(500000, Math.round((1000.0 / state.emaDtMs) * 1000.0)));
+			/* rAF intervals predict the next callback. They cannot establish
+			 * the display refresh rate when the browser skips a callback. */
 			var targetMs = nowMs + state.emaDtMs;
 			var dpr = window.devicePixelRatio || 1.0;
 			if (typeof Module !== "undefined" && Module._btrcWebDomDisplayFrameFromJs) {
-				Module._btrcWebDomDisplayFrameFromJs(windowId, nowMs, targetMs, mhz, dpr);
+				Module._btrcWebDomDisplayFrameFromJs(windowId, nowMs, targetMs, 0, dpr);
 			}
 			if (state.active && typeof window.requestAnimationFrame === "function") {
 				state.rafId = window.requestAnimationFrame(step);
@@ -4478,7 +4479,7 @@ int btrcWebDomElementCreate(int kind, const char* text) {
 	node->scrollBarAutoHide = true;
 	node->fontSize = 14.0;
 	node->selectedIndex = -1;
-	node->refreshRateMillihertz = 60000;
+	node->refreshRateMillihertz = 0;
 	node->gridColumn = -1;
 	node->gridRow = -1;
 	btrcWebDomCopyString(node->text, sizeof(node->text), text);
@@ -4617,7 +4618,7 @@ int btrcWebDomWindowRefreshRateMillihertz(int windowId) {
 	if (node != NULL && node->refreshRateMillihertz > 0) {
 		return node->refreshRateMillihertz;
 	}
-	return 60000;
+	return 0;
 }
 
 void btrcWebDomWindowBeginBatchUpdates(int windowId) {
@@ -4672,7 +4673,7 @@ bool btrcWebDomPushDisplayFrame(
 	record->kind = BTRC_WEB_DOM_EVENT_DISPLAY_FRAME;
 	record->targetId = windowId;
 	record->value = displayScale > 0.0 ? displayScale : btrcWebDomDevicePixelRatio();
-	record->intData = refreshRateMillihertz > 0 ? refreshRateMillihertz : 60000;
+	record->intData = refreshRateMillihertz > 0 ? refreshRateMillihertz : 0;
 	record->timestampNs = timestampNs;
 	record->targetTimestampNs = targetTimestampNs;
 	record->sequence = sequence;
@@ -6660,6 +6661,7 @@ typedef struct BtrcWebTelemetryState {
 	uint64_t lastRafNs;
 	double displayRefreshHz;
 
+	uint64_t hitches8Ms;
 	uint64_t hitches16Ms;
 	uint64_t hitches33Ms;
 	uint64_t hitches100Ms;
@@ -6692,15 +6694,7 @@ typedef struct BtrcWebTelemetryState {
 	char* snapshotBuf;
 } BtrcWebTelemetryState;
 
-static BtrcWebTelemetryState gWebTel = {
-	false, 0ULL, 0ULL, 60.0,
-	0ULL, 0ULL, 0ULL, 0ULL, 0.0,
-	{{0.0, 0.0, {0}}}, 0u, 0u,
-	{0.0}, 0u, 0u, 0.0, 0ULL, 0ULL,
-	{0.0}, 0u, 0u, 0ULL,
-	{0.0}, 0u, 0u, 0ULL, 0ULL,
-	0ULL, 0ULL, NULL
-};
+static BtrcWebTelemetryState gWebTel;
 
 static int btrcWebTelCmpDouble(const void* a, const void* b) {
 	double da = *(const double*)a;
@@ -6771,6 +6765,9 @@ static void btrcWebTelRecordHitch(double delayMs, const char* label) {
 	if (delayMs > gWebTel.maxHitchMs) {
 		gWebTel.maxHitchMs = delayMs;
 	}
+	if (delayMs >= 1000.0 / 120.0) {
+		gWebTel.hitches8Ms++;
+	}
 	if (delayMs >= 16.67) {
 		gWebTel.hitches16Ms++;
 	}
@@ -6800,9 +6797,6 @@ bool btrcWebTelemetryStart(void) {
 	if (!gWebTel.running) {
 		gWebTel.startNs = btrcWebDomMonotonicNowNs();
 		gWebTel.lastRafNs = 0ULL;
-		if (gWebTel.displayRefreshHz <= 0.0) {
-			gWebTel.displayRefreshHz = 60.0;
-		}
 		gWebTel.running = true;
 	}
 	return true;
@@ -6819,6 +6813,7 @@ bool btrcWebTelemetryIsRunning(void) {
 void btrcWebTelemetryReset(void) {
 	gWebTel.startNs = btrcWebDomMonotonicNowNs();
 	gWebTel.lastRafNs = 0ULL;
+	gWebTel.hitches8Ms = 0ULL;
 	gWebTel.hitches16Ms = 0ULL;
 	gWebTel.hitches33Ms = 0ULL;
 	gWebTel.hitches100Ms = 0ULL;
@@ -6839,9 +6834,6 @@ void btrcWebTelemetryReset(void) {
 	gWebTel.nextDrawableWaitMaxNs = 0ULL;
 	gWebTel.drawableRetries = 0ULL;
 	gWebTel.inputEventsReceived = 0ULL;
-	if (gWebTel.displayRefreshHz <= 0.0) {
-		gWebTel.displayRefreshHz = 60.0;
-	}
 }
 
 void btrcWebTelemetryRecordInputEvent(uint64_t count) {
@@ -6872,11 +6864,7 @@ void btrcWebTelemetryRecordRafFrame(uint64_t timestampNs, double intervalMs, int
 	}
 	gWebTel.lastRafNs = tsNs;
 	if (deltaMs > 0.0 && deltaMs < 60000.0) {
-		if (refreshRateMillihertz <= 0 && deltaMs >= 4.0 && deltaMs <= 34.0) {
-			double measuredHz = 1000.0 / deltaMs;
-			gWebTel.displayRefreshHz = gWebTel.displayRefreshHz * 0.85 + measuredHz * 0.15;
-		}
-		double hz = gWebTel.displayRefreshHz > 0.0 ? gWebTel.displayRefreshHz : 60.0;
+		double hz = btrcWebTelemetryDisplayRefreshHz();
 		double budgetMs = 1000.0 / hz;
 		if (deltaMs > budgetMs + 1.0) {
 			btrcWebTelRecordHitch(deltaMs, "requestAnimationFrame");
@@ -6920,7 +6908,7 @@ void btrcWebTelemetryRecordGpuPresent(double presentedTimeSec) {
 			if (gWebTel.presentCount < BTRC_WEB_TEL_RING_CAP) {
 				gWebTel.presentCount++;
 			}
-			double hz = gWebTel.displayRefreshHz > 0.0 ? gWebTel.displayRefreshHz : 60.0;
+			double hz = btrcWebTelemetryDisplayRefreshHz();
 			double vsyncBudgetMs = (1000.0 / hz) + 1.0;
 			if (intervalMs > vsyncBudgetMs) {
 				gWebTel.droppedVsyncs++;
@@ -6984,7 +6972,7 @@ uint64_t btrcWebTelemetryHitches500Ms(void) { return gWebTel.hitches500Ms; }
 uint64_t btrcWebTelemetryFrameCount(void) { return gWebTel.frameCount; }
 uint64_t btrcWebTelemetryGpuErrorCount(void) { return gWebTel.gpuErrorCount; }
 uint64_t btrcWebTelemetryInputEventsReceived(void) { return gWebTel.inputEventsReceived; }
-double btrcWebTelemetryDisplayRefreshHz(void) { return gWebTel.displayRefreshHz > 0.0 ? gWebTel.displayRefreshHz : 60.0; }
+double btrcWebTelemetryDisplayRefreshHz(void) { return gWebTel.displayRefreshHz > 0.0 ? gWebTel.displayRefreshHz : 120.0; }
 
 const char* btrcWebTelemetrySnapshotJson(void) {
 	double presentCopy[BTRC_WEB_TEL_RING_CAP];
@@ -7048,7 +7036,8 @@ const char* btrcWebTelemetrySnapshotJson(void) {
 	btrcWebJsonAppendFmt(
 		&j,
 		"{\"running\":%s,\"pid\":1,\"uptime_ms\":%.4f,\"display_refresh_hz\":%.4f,\"vsync_budget_ms\":%.4f,"
-		"\"hitches_16ms\":%llu,\"hitches_33ms\":%llu,\"hitches_100ms\":%llu,\"hitches_500ms\":%llu,\"max_hitch_ms\":%.4f,"
+		"\"display_refresh_reported\":%s,\"hitches_8ms\":%llu,\"hitches_16ms\":%llu,\"hitches_33ms\":%llu,"
+		"\"hitches_100ms\":%llu,\"hitches_500ms\":%llu,\"max_hitch_ms\":%.4f,"
 		"\"frame_count\":%llu,\"frames_presented\":%llu,\"present_p50_ms\":%.4f,\"present_p95_ms\":%.4f,"
 		"\"present_p99_ms\":%.4f,\"present_max_ms\":%.4f,\"fps_avg\":%.4f,\"fps_1pct_low\":%.4f,\"fps_0_1pct_low\":%.4f,"
 		"\"dropped_vsyncs\":%llu,\"gpu_exec_samples\":%zu,\"gpu_exec_p95_ms\":%.4f,\"gpu_exec_max_ms\":%.4f,"
@@ -7060,6 +7049,8 @@ const char* btrcWebTelemetrySnapshotJson(void) {
 		uptimeMs,
 		displayHz,
 		vsyncBudgetMs,
+		gWebTel.displayRefreshHz > 0.0 ? "true" : "false",
+		(unsigned long long)gWebTel.hitches8Ms,
 		(unsigned long long)gWebTel.hitches16Ms,
 		(unsigned long long)gWebTel.hitches33Ms,
 		(unsigned long long)gWebTel.hitches100Ms,
