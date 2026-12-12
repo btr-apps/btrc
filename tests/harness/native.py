@@ -227,7 +227,7 @@ class ProviderSources:
 
     @classmethod
     @functools.cache
-    def fixture(cls, directory: Path, target: str, *modules: str) -> ProviderSources:
+    def fixture(cls, directory: Path, target: str | None, *modules: str) -> ProviderSources:
         """Resolve a probe package with the compiler's manifest and module rules."""
         package = PackageUniverse().resolve_manifest(str(directory / "btrc.toml"), target=target)
         paths = [str(directory / module) for module in modules]

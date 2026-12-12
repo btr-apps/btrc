@@ -289,7 +289,7 @@ def test_webgpu_refused_shader_and_lost_device_in_a_browser(tmp_path: Path) -> N
         f"-I{REPO / 'src/runtime/gpu'}",
         "-D_GNU_SOURCE=1",
         str(PROGRAMS / "webgpu_failure_probe.c"),
-        str(DRIVER),
+        *map(str, ProviderSources.of("web-wasm32", "GPU/Driver.btrc").in_directory(GPU / "Web")),
         "-sASYNCIFY",
         "-sASYNCIFY_STACK_SIZE=262144",
         "-sALLOW_MEMORY_GROWTH=1",

@@ -1,0 +1,11 @@
+manifest-version = 1
+
+[package]
+name = "recordingDriver"
+exports = ["Recording"]
+
+[[native.sources]]
+path = "fake_driver.c"
+language = "c"
+standard = "c11"
+modules = ["Recording"]

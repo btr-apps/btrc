@@ -1,4 +1,4 @@
-/* The controls of the recording fake driver (../fake_driver.h) as a btrc
+/* The controls of the recording fake driver (../recording/fake_driver.h) as a btrc
  * binding: plain scalars only. A test package compiles FakeGPU.c beside it. */
 #ifndef BTRC_GPU_FAKE_GPU_BINDING_H
 #define BTRC_GPU_FAKE_GPU_BINDING_H
