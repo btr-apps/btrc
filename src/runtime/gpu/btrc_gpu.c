@@ -116,6 +116,10 @@ typedef struct FrontUploadPage {
     uint64_t size;
     uint64_t used;
     uint64_t lastFlush;
+    /* Spans reserved and not yet committed or cancelled. A page holding
+     * one is never filled again, so a writer may take as long as it needs,
+     * across any number of flushes. */
+    uint32_t open;
     struct FrontUploadPage* next;
 } FrontUploadPage;
 
@@ -2403,7 +2407,7 @@ static void front_upload_reclaim(FrontDevice* device) {
 static FrontUploadPage* front_upload_page(FrontDevice* device, uint64_t size, BtrcGpuError* error) {
     for (FrontUploadPage** link = &device->uploadPages; *link != NULL; link = &(*link)->next) {
         FrontUploadPage* page = *link;
-        if (page->size >= size && page->lastFlush <= device->uploadCompleted) {
+        if (page->size >= size && page->open == 0u && page->lastFlush <= device->uploadCompleted) {
             *link = page->next;
             page->next = NULL;
             page->used = 0u;
@@ -2475,6 +2479,7 @@ void* btrc_gpu_upload_reserve(BtrcGpuDevice* handle, uint64_t size, uint64_t ali
         at = 0u;
     }
     page->used = at + size;
+    page->open++;
     /* Until a flush takes the copies out of it, the page is the pending
      * flush's. */
     page->lastFlush = device->uploadNextFlush;
@@ -2493,13 +2498,14 @@ static BtrcGpuBatch* front_upload_batch(FrontDevice* device, BtrcGpuError* error
     return device->uploadBatch;
 }
 
-/* Checks a span against the ring and marks its page as the pending flush's.
- * Called with the lock held. */
+/* Checks a span against the ring, closes it and marks its page as the
+ * pending flush's. Called with the lock held. */
 static bool front_upload_span(FrontDevice* device, const BtrcGpuUploadSpan* span, BtrcGpuError* error) {
     FrontUploadPage* page = span != NULL ? front_upload_find(device, span->buffer) : NULL;
     if (page == NULL || span->offset > page->size || page->size - span->offset < span->size) {
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the upload span is not one this device's upload ring reserved");
     }
+    if (page->open > 0u) { page->open--; }
     page->lastFlush = device->uploadNextFlush;
     btrc_gpu_buffer_did_modify(span->buffer, span->offset, span->size);
     return true;
@@ -2565,7 +2571,7 @@ bool btrc_gpu_upload_texture(BtrcGpuDevice* handle, const BtrcGpuTextureRegion* 
     if (bytes == NULL) { return false; }
     uint64_t rowBytes = btrc_gpu_format_texel_size(front_texture(destination->texture)->descriptor.format) * destination->width;
     if (sourceBytesPerRow < rowBytes || (destination->depth > 1u && sourceBytesPerImage < sourceBytesPerRow * destination->height)) {
-        /* The reserved bytes are simply never copied. */
+        btrc_gpu_upload_cancel(handle, &span);
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "texture upload rows of %llu bytes do not hold %u texels", (unsigned long long)sourceBytesPerRow, (unsigned)destination->width);
     }
     const unsigned char* source = (const unsigned char*)rows;
@@ -2576,6 +2582,15 @@ bool btrc_gpu_upload_texture(BtrcGpuDevice* handle, const BtrcGpuTextureRegion* 
         }
     }
     return btrc_gpu_upload_commit_texture(handle, &span, &layout, destination, error);
+}
+
+void btrc_gpu_upload_cancel(BtrcGpuDevice* handle, const BtrcGpuUploadSpan* span) {
+    FrontDevice* device = front_device(handle);
+    if (device == NULL || span == NULL) { return; }
+    front_upload_lock(device);
+    FrontUploadPage* page = front_upload_find(device, span->buffer);
+    if (page != NULL && page->open > 0u) { page->open--; }
+    front_upload_unlock(device);
 }
 
 bool btrc_gpu_upload_flush(BtrcGpuDevice* handle, BtrcGpuError* error) {

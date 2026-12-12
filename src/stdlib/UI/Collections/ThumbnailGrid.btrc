@@ -29,10 +29,14 @@
 //! binary search finds the visible items, and one instance per visible item
 //! goes into a mapped buffer for one instanced draw.
 //!
+//! **Uploads.** Workers write tiles straight into the device's upload ring
+//! and commit their copies themselves (see `ThumbnailLoader`); the ring's
+//! batch goes to the GPU just before the frame's own batch, so a tile is
+//! drawn in the frame that learns it is done. The frame thread copies no
+//! pixels and records no copies.
+//!
 //! A frame runs `update` (physics, windows, completed work, new work,
-//! instances), then `draw` inside the render pass, then `recordUploads`
-//! after it, outside the pass, in the same batch. Tiles uploaded in one
-//! frame are drawn from the next.
+//! instances), then `draw` inside the render pass.
 //!
 //! @example A headless grid over 100,000 items
 //! ```btrc no-run
@@ -62,7 +66,6 @@ import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Core.Memory.SlotPool;
 import Library.GPU.GPUBuffer;
-import Library.GPU.GPUCommandBatch;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPURenderPass;
 import Library.GPU.GPURenderPipeline;
@@ -204,8 +207,9 @@ class ThumbnailGridOptions {
 	public int focusSize = 2048;
 	/// How many viewer tiles: the focused item and its neighbours.
 	public int focusCapacity = 5;
-	/// Staging tiles per stage: how many results can wait for upload.
-	public int stagingPerStage = 32;
+	/// Jobs that can be in flight at once: bounds the work queued ahead of
+	/// motion.
+	public int jobsInFlight = 64;
 	/// The scroll feel; the platform's by default.
 	public ScrollFeel feel = ScrollPhysics.platformFeel();
 	/// Whether scrolling may pass the ends and spring back. Off gives hard
@@ -222,8 +226,6 @@ class ThumbnailGridOptions {
 	/// when a resize or pinch lays everything out again; the rest follow in
 	/// later frames.
 	public int layoutItemsPerFrame = 16384;
-	/// The most tile bytes uploaded in one frame.
-	public long long uploadBytesPerFrame = 24LL * 1024LL * 1024LL;
 	/// How long a finer stage takes to fade in, in seconds; 0 switches at once.
 	public double crossfadeSeconds = 0.12;
 	/// Computation workers of the grid's own scheduler; 0 picks the core
@@ -285,35 +287,11 @@ class ThumbnailGrid {
 	/* Per-slot facts, at `_stageSlotBase[stage] + slot`: when the tile
 	 * became resident, for the crossfade. */
 	private Array<double> _residentSince;
-	/* Staging tiles: a free stack per stage at `stage * staging`. */
-	private int _stagingPerStage;
-	private Array<int> _freeStaging;
-	private Array<int> _freeStagingCount;
-	/* Staging tiles waiting for the frames that copied them to finish. */
-	private Array<int> _retireStage;
-	private Array<int> _retireStaging;
-	private Array<long long> _retireFrame;
-	private int _retireHead = 0;
-	private int _retireCount = 0;
 	/* Jobs: a free stack, and each job's item. */
 	private int _jobCapacity;
 	private Array<int> _freeJobs;
 	private int _freeJobCount;
 	private Array<int> _jobItem;
-	private Array<unsigned int> _jobGeneration;
-	/* Results to copy this frame, then to commit next frame. */
-	private Array<int> _uploadStage;
-	private Array<int> _uploadStaging;
-	private Array<int> _uploadSlot;
-	private Array<long long> _uploadItem;
-	private Array<unsigned int> _uploadGeneration;
-	private Array<int> _uploadExtent;
-	private int _uploadCount = 0;
-	private Array<int> _commitStage;
-	private Array<int> _commitSlot;
-	private Array<long long> _commitItem;
-	private Array<unsigned int> _commitGeneration;
-	private int _commitCount = 0;
 	/* Instances, and one mapped buffer per frame in flight. */
 	private Array<ThumbnailInstance> _instances;
 	private GPUBuffer<ThumbnailInstance> _buffer0;
@@ -352,14 +330,12 @@ class ThumbnailGrid {
 	private Array<int> _stageFirst;
 	private Array<int> _stageEnd;
 	private Array<int> _visibleResident;
-	private long long _uploadBytes = 0LL;
 	private long long _uploadedTiles = 0LL;
 	private long long _droppedResults = 0LL;
 	private bool _closed = false;
 	private double _coarseOnlySpeed;
 	private double _fineSpeed;
 	private double _prefetch;
-	private long long _uploadBudget;
 	private double _crossfade;
 	private double _lastResident = -1000.0;
 	private GPUTexture2DArray _texture0;
@@ -396,10 +372,8 @@ class ThumbnailGrid {
 		self._fineSpeed = settings.fineSpeed;
 		self._prefetch = settings.prefetchViewports;
 		self._layoutBudget = settings.layoutItemsPerFrame > 0 ? settings.layoutItemsPerFrame : 1;
-		self._uploadBudget = settings.uploadBytesPerFrame;
 		self._crossfade = settings.crossfadeSeconds;
 		self._focusRadius = (settings.focusCapacity - 1) / 2;
-		self._stagingPerStage = settings.stagingPerStage < 4 ? 4 : settings.stagingPerStage;
 		self._stageSize = Array(THUMBNAIL_STAGES);
 		self._stageCapacity = Array(THUMBNAIL_STAGES);
 		for (int tier = 0; tier < 5; tier++) {
@@ -408,15 +382,12 @@ class ThumbnailGrid {
 		}
 		self._stageSize[THUMBNAIL_FOCUS_STAGE] = settings.focusSize;
 		self._stageCapacity[THUMBNAIL_FOCUS_STAGE] = settings.focusCapacity < 1 ? 1 : settings.focusCapacity;
-		int staging = self._stagingPerStage;
-		self._pool0 = GPUTilePool(device, self._stageSize[0], self._stageCapacity[0], staging);
-		self._pool1 = GPUTilePool(device, self._stageSize[1], self._stageCapacity[1], staging);
-		self._pool2 = GPUTilePool(device, self._stageSize[2], self._stageCapacity[2], staging);
-		self._pool3 = GPUTilePool(device, self._stageSize[3], self._stageCapacity[3], staging);
-		self._pool4 = GPUTilePool(device, self._stageSize[4], self._stageCapacity[4], staging);
-		/* The viewer's tiles are large and few: staging for each plus one. */
-		int focusStaging = self._stageCapacity[5] + 1 < staging ? self._stageCapacity[5] + 1 : staging;
-		self._pool5 = GPUTilePool(device, self._stageSize[5], self._stageCapacity[5], focusStaging);
+		self._pool0 = GPUTilePool(device, self._stageSize[0], self._stageCapacity[0]);
+		self._pool1 = GPUTilePool(device, self._stageSize[1], self._stageCapacity[1]);
+		self._pool2 = GPUTilePool(device, self._stageSize[2], self._stageCapacity[2]);
+		self._pool3 = GPUTilePool(device, self._stageSize[3], self._stageCapacity[3]);
+		self._pool4 = GPUTilePool(device, self._stageSize[4], self._stageCapacity[4]);
+		self._pool5 = GPUTilePool(device, self._stageSize[5], self._stageCapacity[5]);
 		self._slots0 = self._pool0.slots;
 		self._slots1 = self._pool1.slots;
 		self._slots2 = self._pool2.slots;
@@ -447,37 +418,16 @@ class ThumbnailGrid {
 		}
 		self._stageSlotBase[THUMBNAIL_STAGES] = base;
 		self._residentSince = Array(base);
-		self._freeStaging = Array(THUMBNAIL_STAGES * staging);
-		self._freeStagingCount = Array(THUMBNAIL_STAGES);
-		for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
-			int tiles = stage == THUMBNAIL_FOCUS_STAGE ? focusStaging : staging;
-			for (int tile = 0; tile < tiles; tile++) { self._freeStaging[stage * staging + tile] = tiles - 1 - tile; }
-			self._freeStagingCount[stage] = tiles;
-		}
-		int retire = THUMBNAIL_STAGES * staging;
-		self._retireStage = Array(retire);
-		self._retireStaging = Array(retire);
-		self._retireFrame = Array(retire);
-		self._uploadStage = Array(retire);
-		self._uploadStaging = Array(retire);
-		self._uploadSlot = Array(retire);
-		self._uploadItem = Array(retire);
-		self._uploadGeneration = Array(retire);
-		self._uploadExtent = Array(retire);
-		self._commitStage = Array(retire);
-		self._commitSlot = Array(retire);
-		self._commitItem = Array(retire);
-		self._commitGeneration = Array(retire);
 		var ownScheduler = scheduler == null;
 		self._ownsScheduler = ownScheduler;
 		self._scheduler = scheduler ?? TaskScheduler(settings.workers, 0, 1024, 2);
-		self._jobCapacity = staging;
-		self._freeJobs = Array(staging);
-		for (int job = 0; job < staging; job++) { self._freeJobs[job] = staging - 1 - job; }
-		self._freeJobCount = staging;
-		self._jobItem = Array(staging);
-		self._jobGeneration = Array(staging * THUMBNAIL_STAGES);
-		self._loader = ThumbnailLoader(source, pools, staging, self._scheduler.workerCount);
+		int jobs = settings.jobsInFlight < 4 ? 4 : settings.jobsInFlight;
+		self._jobCapacity = jobs;
+		self._freeJobs = Array(jobs);
+		for (int job = 0; job < jobs; job++) { self._freeJobs[job] = jobs - 1 - job; }
+		self._freeJobCount = jobs;
+		self._jobItem = Array(jobs);
+		self._loader = ThumbnailLoader(source, pools, jobs, self._scheduler.workerCount);
 		self._client = self._scheduler.addClient(self._loader);
 		self._pipeline = GPURenderPipeline.create(device, thumbnailGridVertex, thumbnailGridPixel, GPURenderState().colorTarget(format, GPU_BLEND_NONE).cull(GPU_CULL_NONE));
 		int instanceCapacity = 16384;
@@ -597,26 +547,15 @@ class ThumbnailGrid {
 	}
 
 	@alloc(none)
-	private void stageClearExtent(int stage, int slot) {
+	private void stageSetExtent(int stage, int slot, int extent) {
 		switch (stage) {
-			case 0: self._pool0.clearExtent(slot); return;
-			case 1: self._pool1.clearExtent(slot); return;
-			case 2: self._pool2.clearExtent(slot); return;
-			case 3: self._pool3.clearExtent(slot); return;
-			case 4: self._pool4.clearExtent(slot); return;
+			case 0: self._pool0.setExtent(slot, extent); return;
+			case 1: self._pool1.setExtent(slot, extent); return;
+			case 2: self._pool2.setExtent(slot, extent); return;
+			case 3: self._pool3.setExtent(slot, extent); return;
+			case 4: self._pool4.setExtent(slot, extent); return;
 		}
-		self._pool5.clearExtent(slot);
-	}
-
-	private void stageUpload(int stage, GPUCommandBatch batch, int staging, SlotLease lease, int extent) {
-		switch (stage) {
-			case 0: self._pool0.upload(batch, staging, lease, extent); return;
-			case 1: self._pool1.upload(batch, staging, lease, extent); return;
-			case 2: self._pool2.upload(batch, staging, lease, extent); return;
-			case 3: self._pool3.upload(batch, staging, lease, extent); return;
-			case 4: self._pool4.upload(batch, staging, lease, extent); return;
-		}
-		self._pool5.upload(batch, staging, lease, extent);
+		self._pool5.setExtent(slot, extent);
 	}
 
 	/* ---- public state ---- */
@@ -654,7 +593,11 @@ class ThumbnailGrid {
 		get { return (long long)(self._pool0.byteCount + self._pool1.byteCount + self._pool2.byteCount + self._pool3.byteCount + self._pool4.byteCount + self._pool5.byteCount); }
 	}
 
-	/// Tiles copied to the GPU so far.
+	/// Host bytes the workers hold for tiles they derive coarser tiers from:
+	/// one tile of the largest size each worker has needed.
+	public long long scratchBytes { get { return self._loader.scratchBytes; } }
+
+	/// Tiles that became resident so far.
 	public long long uploadedTiles { get { return self._uploadedTiles; } }
 
 	/// Results dropped because their item scrolled away or their slot was
@@ -693,7 +636,7 @@ class ThumbnailGrid {
 	/// Whether anything is still moving or loading, so another frame is
 	/// wanted.
 	public bool isBusy {
-		get { return self._scroll.isAnimating || self._scheduler.outstanding(self._client) > 0 || self._uploadCount > 0 || self._commitCount > 0 || self.isFading(); }
+		get { return self._scroll.isAnimating || self._scheduler.outstanding(self._client) > 0 || self.isFading(); }
 	}
 
 	@alloc(none)
@@ -743,7 +686,6 @@ class ThumbnailGrid {
 		self._slots3.clear();
 		self._slots4.clear();
 		self._slots5.clear();
-		self._commitCount = 0;
 	}
 
 	/// Sets the viewport.
@@ -995,8 +937,6 @@ class ThumbnailGrid {
 		self._scroll.update();
 		if (self._zoomFactor != 1.0) { self.applyZoom(); }
 		if (self._layout.needsUpdate) { self.continueLayout(-1); }
-		self.commitUploaded();
-		self.retireStaging();
 		self.measureMotion();
 		self.placeWindows();
 		self.collectFinished();
@@ -1080,61 +1020,9 @@ class ThumbnailGrid {
 		self._loader.keepEnd.store(self._keepEnd, MemoryOrder.RELEASE);
 	}
 
-	/* Leases claimed when work was submitted become resident once the batch
-	 * that copied their tiles is ordered before this frame's draws. */
-	@alloc(none)
-	private void commitUploaded() {
-		for (int index = 0; index < self._commitCount; index++) {
-			int stage = self._commitStage[index];
-			int slot = self._commitSlot[index];
-			if (self.stageCommit(stage, self.leaseOf(slot, self._commitItem[index], self._commitGeneration[index]))) {
-				self._residentSince[self._stageSlotBase[stage] + slot] = self._now;
-				self._lastResident = self._now;
-			}
-		}
-		self._commitCount = 0;
-	}
-
-	/* Staging tiles return to their stack once the frames that copied them
-	 * are past every frame in flight. */
-	@alloc(none)
-	private void retireStaging() {
-		while (self._retireCount > 0) {
-			int index = self._retireHead;
-			if (self._frame - self._retireFrame[index] <= 4LL) { break; }
-			int stage = self._retireStage[index];
-			self.pushStaging(stage, self._retireStaging[index]);
-			self._retireHead = (index + 1) % self._retireStage.length;
-			self._retireCount--;
-		}
-	}
-
-	@alloc(none)
-	private void pushStaging(int stage, int staging) {
-		int count = self._freeStagingCount[stage];
-		self._freeStaging[stage * self._stagingPerStage + count] = staging;
-		self._freeStagingCount[stage] = count + 1;
-	}
-
-	@alloc(none)
-	private int popStaging(int stage) {
-		int count = self._freeStagingCount[stage] - 1;
-		self._freeStagingCount[stage] = count;
-		return self._freeStaging[stage * self._stagingPerStage + count];
-	}
-
-	@alloc(none)
-	private void retireLater(int stage, int staging) {
-		int capacity = self._retireStage.length;
-		int index = (self._retireHead + self._retireCount) % capacity;
-		self._retireStage[index] = stage;
-		self._retireStaging[index] = staging;
-		self._retireFrame[index] = self._frame;
-		self._retireCount++;
-	}
-
-	/* Finished jobs: each stage's result is queued for upload when its
-	 * lease is still current, and dropped otherwise. */
+	/* Finished jobs: each stage's tile is already on its way to the GPU when
+	 * its lease is still current, so it becomes resident now; a stale
+	 * result was given back to the ring by the worker. */
 	@alloc(none)
 	private void collectFinished() {
 		while (true) {
@@ -1144,31 +1032,24 @@ class ThumbnailGrid {
 			int item = (int)finished.subject;
 			int mask = self._loader.jobMask[job];
 			bool drawn = finished.ran && finished.result == (int)THUMBNAIL_JOB_DRAWN;
+			bool empty = finished.ran && finished.result == (int)THUMBNAIL_JOB_EMPTY;
 			for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
 				if ((mask & (1 << stage)) == 0) { continue; }
-				int staging = self._loader.jobStaging[job * THUMBNAIL_STAGES + stage];
-				SlotLease lease = self.leaseOf(self.ringSlot(stage, item), (long long)item, self._jobGeneration[job * THUMBNAIL_STAGES + stage]);
-				if (finished.ran && finished.result == (int)THUMBNAIL_JOB_EMPTY && self.stageCurrent(stage, lease)) {
+				int at = job * THUMBNAIL_STAGES + stage;
+				SlotLease lease = self.leaseOf(self._loader.jobSlot[at], (long long)item, self._loader.jobGeneration[at]);
+				if ((drawn || empty) && self.stageCurrent(stage, lease)) {
 					/* No picture: resident with nothing in it, so the walk
 					 * stops asking and the cell keeps its placeholder. */
-					self.stageClearExtent(stage, lease.slot);
-					self.stageCommit(stage, lease);
-					self.pushStaging(stage, staging);
-				} else if (drawn && self.stageCurrent(stage, lease)) {
-					int index = self._uploadCount;
-					self._uploadStage[index] = stage;
-					self._uploadStaging[index] = staging;
-					self._uploadSlot[index] = lease.slot;
-					self._uploadItem[index] = lease.item;
-					self._uploadGeneration[index] = lease.generation;
-					self._uploadExtent[index] = self._loader.jobExtent[job * THUMBNAIL_STAGES + stage];
-					self._uploadCount = index + 1;
+					self.stageSetExtent(stage, lease.slot, empty ? 0 : self._loader.jobExtent[at]);
+					if (self.stageCommit(stage, lease)) {
+						self._residentSince[self._stageSlotBase[stage] + lease.slot] = self._now;
+						self._lastResident = self._now;
+						if (drawn) { self._uploadedTiles++; }
+					}
 				} else {
-					/* A dropped job frees its slot for the next walk; a
-					 * staging tile nobody copied returns at once. */
-					if (!drawn) { self.stageCancel(stage, lease); }
+					/* A dropped job frees its slot for the next walk. */
+					if (!drawn && !empty) { self.stageCancel(stage, lease); }
 					self._droppedResults++;
-					self.pushStaging(stage, staging);
 				}
 			}
 			self._freeJobs[self._freeJobCount] = job;
@@ -1177,29 +1058,29 @@ class ThumbnailGrid {
 	}
 
 	/* Submits one job for `item` covering the stages in `mask`, leasing their
-	 * ring slots now. Returns false when staging or jobs ran out. */
+	 * ring slots now and handing the job their claims. Returns false when
+	 * the job table or the scheduler is full. */
 	@alloc(none)
 	private bool submitJob(int item, int mask, TaskPriority priority, double score) {
 		if (self._freeJobCount == 0) { return false; }
-		for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
-			if ((mask & (1 << stage)) != 0 && self._freeStagingCount[stage] == 0) { return false; }
-		}
 		self._freeJobCount--;
 		int job = self._freeJobs[self._freeJobCount];
 		self._loader.jobMask[job] = mask;
 		for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
 			if ((mask & (1 << stage)) == 0) { continue; }
 			SlotLease lease = self.stageLease(stage, item);
-			self._jobGeneration[job * THUMBNAIL_STAGES + stage] = lease.generation;
-			self._loader.jobStaging[job * THUMBNAIL_STAGES + stage] = self.popStaging(stage);
-			self._loader.jobExtent[job * THUMBNAIL_STAGES + stage] = 0;
+			int at = job * THUMBNAIL_STAGES + stage;
+			self._loader.jobSlot[at] = lease.slot;
+			self._loader.jobGeneration[at] = lease.generation;
+			self._loader.jobExtent[at] = 0;
+			self._loader.claim(stage, lease.slot, lease.generation);
 		}
 		self._jobItem[job] = item;
 		if (self._scheduler.submit(self._client, priority, score, (long long)item, job) < 0) {
 			for (int stage = 0; stage < THUMBNAIL_STAGES; stage++) {
 				if ((mask & (1 << stage)) == 0) { continue; }
-				self.stageCancel(stage, self.leaseOf(self.ringSlot(stage, item), (long long)item, self._jobGeneration[job * THUMBNAIL_STAGES + stage]));
-				self.pushStaging(stage, self._loader.jobStaging[job * THUMBNAIL_STAGES + stage]);
+				int at = job * THUMBNAIL_STAGES + stage;
+				self.stageCancel(stage, self.leaseOf(self._loader.jobSlot[at], (long long)item, self._loader.jobGeneration[at]));
 			}
 			self._freeJobs[self._freeJobCount] = job;
 			self._freeJobCount++;
@@ -1435,55 +1316,6 @@ class ThumbnailGrid {
 			self._buffer2.write(self._instances, 0, 0, count);
 			pass.draw(self._pipeline, 6, count, params, self._buffer2, self._texture0, self._texture1, self._texture2, self._texture3, self._texture4, self._texture5);
 		}
-	}
-
-	/// Records this frame's tile copies, outside any render pass, after
-	/// `draw` in the same batch. They become drawable next frame.
-	///
-	/// @param batch the frame's batch
-	/// @returns how many tiles were copied
-	public int recordUploads(GPUCommandBatch batch) {
-		long long budget = self._uploadBudget;
-		long long spent = 0LL;
-		int copied = 0;
-		int kept = 0;
-		for (int index = 0; index < self._uploadCount; index++) {
-			int stage = self._uploadStage[index];
-			int staging = self._uploadStaging[index];
-			int extent = self._uploadExtent[index];
-			long long bytes = (long long)GPUTilePool.extentWidth(extent) * (long long)GPUTilePool.extentHeight(extent) * 4LL;
-			SlotLease lease = self.leaseOf(self._uploadSlot[index], self._uploadItem[index], self._uploadGeneration[index]);
-			if (!self.stageCurrent(stage, lease)) {
-				self.pushStaging(stage, staging);
-				self._droppedResults++;
-				continue;
-			}
-			if (copied > 0 && spent + bytes > budget) {
-				/* Over the frame's budget: wait for the next frame. */
-				self._uploadStage[kept] = stage;
-				self._uploadStaging[kept] = staging;
-				self._uploadSlot[kept] = lease.slot;
-				self._uploadItem[kept] = lease.item;
-				self._uploadGeneration[kept] = lease.generation;
-				self._uploadExtent[kept] = extent;
-				kept++;
-				continue;
-			}
-			self.stageUpload(stage, batch, staging, lease, extent);
-			spent += bytes;
-			copied++;
-			self.retireLater(stage, staging);
-			int commit = self._commitCount;
-			self._commitStage[commit] = stage;
-			self._commitSlot[commit] = lease.slot;
-			self._commitItem[commit] = lease.item;
-			self._commitGeneration[commit] = lease.generation;
-			self._commitCount = commit + 1;
-		}
-		self._uploadCount = kept;
-		self._uploadBytes += spent;
-		self._uploadedTiles += (long long)copied;
-		return copied;
 	}
 
 	/// Stops the workers and releases the pools, buffers and pipeline.

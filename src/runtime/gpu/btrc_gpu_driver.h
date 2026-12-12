@@ -1038,8 +1038,10 @@ typedef struct BtrcGpuUploadStatistics {
 } BtrcGpuUploadStatistics;
 
 /* Reserves `size` bytes on an `alignment` boundary (a power of two, at least
- * 16) and returns their address, or NULL with `error` filled. Commit the
- * span before the device's next batch submits, or its bytes are not copied. */
+ * 16) and returns their address, or NULL with `error` filled. The span stays
+ * the caller's, across any number of flushes, until it is committed (its
+ * copy goes out with the next flush) or cancelled; its page is not filled
+ * again before then. */
 void* btrc_gpu_upload_reserve(BtrcGpuDevice* device, uint64_t size, uint64_t alignment, BtrcGpuUploadSpan* span, BtrcGpuError* error);
 /* Records the copy of the whole span to `destination` at `destinationOffset`. */
 bool btrc_gpu_upload_commit_buffer(BtrcGpuDevice* device, const BtrcGpuUploadSpan* span, BtrcGpuBuffer* destination, uint64_t destinationOffset, BtrcGpuError* error);
@@ -1055,6 +1057,9 @@ void* btrc_gpu_upload_reserve_texture(BtrcGpuDevice* device, const BtrcGpuTextur
 /* Copies rows of texels into the ring, in that layout, and records their
  * copy into the region. */
 bool btrc_gpu_upload_texture(BtrcGpuDevice* device, const BtrcGpuTextureRegion* destination, const void* rows, uint64_t sourceBytesPerRow, uint64_t sourceBytesPerImage, BtrcGpuError* error);
+/* Gives back a reserved span whose bytes are not wanted: a decode that went
+ * stale while it wrote them. */
+void btrc_gpu_upload_cancel(BtrcGpuDevice* device, const BtrcGpuUploadSpan* span);
 /* Submits the copies recorded since the last flush now. */
 bool btrc_gpu_upload_flush(BtrcGpuDevice* device, BtrcGpuError* error);
 void btrc_gpu_upload_statistics(BtrcGpuDevice* device, BtrcGpuUploadStatistics* statistics);

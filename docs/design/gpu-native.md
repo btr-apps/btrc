@@ -1399,6 +1399,7 @@ void* btrc_gpu_upload_reserve_texture(BtrcGpuDevice* device, const BtrcGpuTextur
 bool btrc_gpu_upload_commit_buffer(BtrcGpuDevice* device, const BtrcGpuUploadSpan* span, BtrcGpuBuffer* destination, uint64_t destinationOffset, BtrcGpuError* error);
 bool btrc_gpu_upload_commit_texture(BtrcGpuDevice* device, const BtrcGpuUploadSpan* span, const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* destination, BtrcGpuError* error);
 bool btrc_gpu_upload_texture(BtrcGpuDevice* device, const BtrcGpuTextureRegion* destination, const void* rows, uint64_t sourceBytesPerRow, uint64_t sourceBytesPerImage, BtrcGpuError* error);
+void btrc_gpu_upload_cancel(BtrcGpuDevice* device, const BtrcGpuUploadSpan* span);
 bool btrc_gpu_upload_flush(BtrcGpuDevice* device, BtrcGpuError* error);
 void btrc_gpu_upload_statistics(BtrcGpuDevice* device, BtrcGpuUploadStatistics* statistics);
 ```
@@ -1421,9 +1422,13 @@ void btrc_gpu_upload_statistics(BtrcGpuDevice* device, BtrcGpuUploadStatistics* 
   the texel size divides 256) in images on 512-byte boundaries, which every
   backend copies directly, Direct3D 12 included. Write row r of slice s at
   `s * rowsPerImage * bytesPerRow + r * bytesPerRow`.
+- **Open spans.** A reserved span belongs to its writer until it is
+  committed or given back with `btrc_gpu_upload_cancel`, across any number
+  of flushes: a page that holds an open span is not filled again. A worker
+  can therefore decode straight into a span while the frame thread keeps
+  submitting, and drop it if the work went stale.
 - **Threads.** Every call is safe from any thread; one lock guards the ring.
-  Commit a span before the device's next batch submits, or its bytes are not
-  copied.
+  A committed copy goes out with the device's next batch submit.
 
 In `Library.GPU`, `GPUTexture2D`, `GPUTexture2DArray` and the other texture
 upload methods write into the ring (swizzling BGRA and converting halves on

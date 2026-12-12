@@ -153,14 +153,14 @@ class Bench {
 		var pass = batch.beginRenderPass(GPURenderTargets().color(self.target, GPU_LOAD_CLEAR, 0.05, 0.05, 0.06, 1.0));
 		self.grid.draw(pass);
 		pass.end();
-		self.grid.recordUploads(batch);
 		var fence = batch.submit();
 		long long submitted = MonotonicClock.nanoseconds();
 		self.inFlight.push(fence);
 		if (self.inFlight.length >= 3) {
 			var oldest = self.inFlight[0];
 			oldest.wait();
-			if (measure) { self.gpu.add((double)oldest.gpuNanoseconds() / 1000000.0); }
+			long long gpuTime = oldest.gpuNanoseconds();
+			if (measure && gpuTime >= 0LL) { self.gpu.add((double)gpuTime / 1000000.0); }
 			self.inFlight.remove(0);
 		}
 		if (measure) {
@@ -241,7 +241,7 @@ class Bench {
 		double cells = self.cells > 0LL ? (double)self.cells : 1.0;
 		line.append(f"|placeholder_pct={fixed(100.0 * (double)self.placeholderCells / cells, 2)}|coarse_pct={fixed(100.0 * (double)self.coarseCells / cells, 2)}|display_pct={fixed(100.0 * (double)self.fineCells / cells, 2)}");
 		line.append(f"|coarse_latency_p50={fixed(self.coarseLatency.percentile(0.5), 2)}|coarse_latency_p95={fixed(self.coarseLatency.percentile(0.95), 2)}|display_latency_p50={fixed(self.fineLatency.percentile(0.5), 2)}|display_latency_p95={fixed(self.fineLatency.percentile(0.95), 2)}");
-		line.append(f"|visible={self.grid.visibleCount}|display_stage={self.grid.displayStage}|tile_mb={fixed((double)self.grid.tileBytes / 1048576.0, 1)}|rss_mb={fixed(QAProcessMetrics.rssMb(), 1)}|uploaded={self.grid.uploadedTiles}|dropped={self.grid.droppedResults}");
+		line.append(f"|visible={self.grid.visibleCount}|display_stage={self.grid.displayStage}|tile_mb={fixed((double)self.grid.tileBytes / 1048576.0, 1)}|scratch_mb={fixed((double)self.grid.scratchBytes / 1048576.0, 1)}|ring_mb={fixed((double)self.device.uploadRingBytes() / 1048576.0, 1)}|rss_mb={fixed(QAProcessMetrics.rssMb(), 1)}|uploaded={self.grid.uploadedTiles}|dropped={self.grid.droppedResults}");
 		print(line.toString());
 	}
 
@@ -342,13 +342,8 @@ int main(Vector<string> args) {
 			AllocationProbe.disarm();
 			long drawCalls = AllocationProbe.threadCalls();
 			pass.end();
-			AllocationProbe.arm();
-			bench.grid.recordUploads(batch);
-			AllocationProbe.disarm();
-			long uploadCalls = AllocationProbe.threadCalls();
 			batch.submitAndWait();
-			updateCalls += 0L * drawCalls;
-			if (count == 0) { print(f"{bench.prefix()}|first_draw_allocs={drawCalls}|first_upload_allocs={uploadCalls}"); }
+			if (count == 0) { print(f"{bench.prefix()}|first_draw_allocs={drawCalls}"); }
 			bench.simulated += 1.0 / 120.0;
 		}
 		/* Whole frames, recording thread only. */
