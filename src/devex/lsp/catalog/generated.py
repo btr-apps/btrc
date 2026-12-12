@@ -1909,7 +1909,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     )),
     ("SystemTextFaces", (
         BuiltinMemberSpec("capacity", "int", "method", (), "capacity"),
-        BuiltinMemberSpec("open", "SystemTextFont", "method", (("string", "path"), ("double", "logicalSize"), ("double", "scale"), ("bool", "desktop"),), "open"),
+        BuiltinMemberSpec("open", "SystemTextFont", "method", (("string", "path"), ("double", "logicalSize"), ("double", "scale"), ("bool", "desktop"), ("bool", "bold"),), "open"),
         BuiltinMemberSpec("clear", "void", "method", (), "clear"),
     )),
     ("SystemTextABI", (

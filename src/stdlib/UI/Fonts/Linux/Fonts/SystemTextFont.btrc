@@ -95,6 +95,10 @@ class SystemTextFace {
 	private HintedTrueTypeFace? outlines = null;
 	private CFFMeasuredFace? postscript = null;
 	private ColorGlyphFace? colors = null;
+	/* Drawn CFF glyphs and color images by glyph ID. A shared font draws each
+	 * glyph once; TrueType outlines keep their own (HintedTrueTypeFace). */
+	private Map<int, FontGlyph> drawn = {};
+	private Map<int, ColorGlyphImage> images = {};
 
 	/// Opens face `faceIndex` of an SFNT at `ppem` pixels per em: color
 	/// bitmaps when `color` is set, else TrueType or CFF outlines. A variable
@@ -127,7 +131,13 @@ class SystemTextFace {
 			var faces = self.outlines;
 			if (faces != null) { return faces.glyphByIndex(glyph, true); }
 			var cff = self.postscript;
-			if (cff != null) { return cff.glyphByIndex(glyph, true); }
+			if (cff != null) {
+				if (self.drawn.has(glyph)) { return self.drawn.get(glyph); }
+				var ink = cff.glyphByIndex(glyph, true);
+				if (self.drawn.length >= 4096) { self.drawn.clear(); }
+				self.drawn.put(glyph, ink);
+				return ink;
+			}
 		} catch (string error) { return null; }
 		return null;
 	}
@@ -136,8 +146,15 @@ class SystemTextFace {
 	public ColorGlyphImage? color(int glyph) {
 		var faces = self.colors;
 		if (faces == null) { return null; }
-		try { return faces.image(glyph); }
-		catch (string error) { return null; }
+		if (self.images.has(glyph)) { return self.images.get(glyph); }
+		try {
+			var image = faces.image(glyph);
+			if (image != null) {
+				if (self.images.length >= 1024) { self.images.clear(); }
+				self.images.put(glyph, image);
+			}
+			return image;
+		} catch (string error) { return null; }
 	}
 }
 
