@@ -228,6 +228,17 @@ def test_linux_toolkit_composite_views(programs, request, tmp_path, toolkit):
 
 @pytest.mark.linux_gui
 @pytest.mark.parametrize("toolkit", ["gtk", "qt"])
+def test_linux_toolkit_local_views(programs, request, tmp_path, toolkit):
+    """Exercise viewports, appearance and the GPU capture fallback without driving the seat."""
+    if os.environ.get("BTRC_UI_PRIVATE_SESSION") != "1" or SESSION != "wayland":
+        pytest.skip("the local views need the private Wayland session")
+    result = run_toolkit_program(programs, request, tmp_path, toolkit, "ToolkitViews", "local")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("PASS") == 3, result.stdout
+
+
+@pytest.mark.linux_gui
+@pytest.mark.parametrize("toolkit", ["gtk", "qt"])
 def test_linux_toolkit_touchpad_gestures(programs, request, tmp_path, toolkit):
     """Touchpad scrolling with its phases and momentum, pinches and swipes
     (and holds, which Qt does not report), given to each toolkit module as

@@ -5,7 +5,8 @@
  * comes from the conformance suite's probe (probes/shim/ShimProbe.c): real
  * pointer and keyboard input through the compositor, which only a private
  * session (.github/ci/headless-session.sh) allows. Each family prints
- * one PASS line; a failure says what on stderr. */
+ * one PASS line; a failure says what on stderr. The optional "local" mode
+ * runs the table, outline, appearance and capture checks without input. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -257,7 +258,7 @@ static bool awaitTableRow(unsigned int control, int row) {
 	return false;
 }
 
-static void table(void) {
+static void table(bool local) {
 	const char* title = "Views table";
 	BtrcShimWindow* window = openWindow(title);
 	unsigned int windowId = btrcShimWindowId(window);
@@ -281,12 +282,14 @@ static void table(void) {
 	expect(btrcShimTableSelectedCount(rows) == 3 && btrcShimTableSelected(rows, 0) == 2 && btrcShimTableSelected(rows, 2) == 4 && btrcShimTableSelected(rows, 3) == -1, "a selection is set and read");
 	btrcShimTableSetSort(rows, 0, false);
 	expect(none(BTRC_SHIM_EVENT_TABLE_SELECTION, 30u) && none(BTRC_SHIM_EVENT_TABLE_SORT, 30u), "setting the selection and the sort reports nothing");
-	click(windowId, title, 60.0, 120.0);
-	expect(await(BTRC_SHIM_EVENT_TABLE_SELECTION, 30u, -1, 3000) != NULL, "a click on a row selects it");
-	forget();
-	click(windowId, title, 60.0, 12.0);
-	const BtrcShimEvent* sort = await(BTRC_SHIM_EVENT_TABLE_SORT, 30u, -1, 3000);
-	expect(sort != NULL && sort->data1 == 0, "a click on the sortable column's header asks to sort");
+	if (!local) {
+		click(windowId, title, 60.0, 120.0);
+		expect(await(BTRC_SHIM_EVENT_TABLE_SELECTION, 30u, -1, 3000) != NULL, "a click on a row selects it");
+		forget();
+		click(windowId, title, 60.0, 12.0);
+		const BtrcShimEvent* sort = await(BTRC_SHIM_EVENT_TABLE_SORT, 30u, -1, 3000);
+		expect(sort != NULL && sort->data1 == 0, "a click on the sortable column's header asks to sort");
+	}
 	forget();
 	btrcShimTableReloadRows(rows, 1, 1);
 	btrcShimTableReloadRows(rows, 5, 1);
@@ -416,8 +419,9 @@ static void tabsPopoverDialog(void) {
 }
 
 int main(int argc, char** argv) {
-	if (argc != 2) {
-		fprintf(stderr, "usage: ToolkitViews <toolkit>\n");
+	bool local = argc == 3 && strcmp(argv[2], "local") == 0;
+	if (argc != 2 && !local) {
+		fprintf(stderr, "usage: ToolkitViews <toolkit> [local]\n");
 		return 2;
 	}
 	if (!btrcShimToolkitUse(argv[1]) || !btrcShimInit()) {
@@ -426,9 +430,9 @@ int main(int argc, char** argv) {
 	}
 	static const char* const families[] = {"host", "toolbar", "split", "table", "popover", "dialog", "tabs", "backdrop"};
 	for (size_t index = 0; index < sizeof families / sizeof families[0]; index++) { expect(btrcShimToolkitHas(families[index]), families[index]); }
-	toolbarAndSplit();
-	table();
-	tabsPopoverDialog();
+	if (!local) { toolbarAndSplit(); }
+	table(local);
+	if (!local) { tabsPopoverDialog(); }
 	appearanceAndCapture();
 	return failures == 0 ? 0 : 1;
 }
