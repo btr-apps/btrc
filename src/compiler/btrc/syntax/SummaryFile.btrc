@@ -1,0 +1,48 @@
+/* The summary file of one import group (docs/design/modular-compilation.md,
+ * section 5): for every callable with an analyzed body the group declares,
+ * what a caller in another group may know without reading that body. btrcpy
+ * writes the same bytes (syntax/ast/summary_file.py).
+ *
+ * Layout: InterfaceFile.container with magic "BTRS", version 1 and two
+ * sections: 1 strings (as AstBinaryWriter writes its table), 2 callables. The
+ * callables section is a varint count and per callable, ordered by label
+ * bytes: the label's string index and the string index of the canonical
+ * blocking category its body is inferred to reach ("" for none). */
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Vector;
+
+import ./AstBinary.btrc;
+import ./InterfaceFile.btrc;
+
+/// What a caller in another group may know of one callable without reading its body.
+class CallableSummary {
+	public string label;
+	/// The canonical blocking category its body is inferred to reach; "" for none.
+	public string blocking;
+
+	public CallableSummary(string label, string blocking) {
+		self.label = label;
+		self.blocking = blocking;
+	}
+}
+
+class SummaryFile {
+	class int version() { return 1; }
+
+	/// The summary file of `callables`, in label order whatever order they come in.
+	class Bytes write(Vector<CallableSummary> callables) {
+		Vector<CallableSummary> ordered = [];
+		for summary in callables { ordered.push(summary); }
+		ordered.sortBy((CallableSummary left, CallableSummary right) => strcmp(left.label, right.label) < 0);
+		AstBinaryWriter writer = AstBinaryWriter();
+		Bytes body = Bytes();
+		AstBinaryWriter.appendVarint(body, (unsigned long long)ordered.length);
+		for summary in ordered {
+			AstBinaryWriter.appendVarint(body, (unsigned long long)writer.stringIndex(summary.label));
+			AstBinaryWriter.appendVarint(body, (unsigned long long)writer.stringIndex(summary.blocking));
+		}
+		Vector<Bytes> sections = [writer.stringTable(), body];
+		return InterfaceFile.container("BTRS", SummaryFile.version(), sections);
+	}
+}

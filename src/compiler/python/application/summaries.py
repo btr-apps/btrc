@@ -1,0 +1,53 @@
+"""Per-group summaries of an analyzed program (modular compilation, stage M1).
+
+docs/design/modular-compilation.md, section 5. Each group's file holds, for
+every callable with an analyzed body the group declares, the facts a caller
+in another group may use without reading that body. Stage M1 computes them
+from whole-program analysis and writes them on request; nothing reads them
+yet. btrcc writes the same bytes (pipeline/GroupSummaries.btrc).
+"""
+
+from __future__ import annotations
+
+from ..frontend.sources import CompilationGroups
+from ..syntax.ast.generated import ClassDecl, FunctionDecl, MethodDecl
+from ..syntax.ast.summary_file import CallableSummary, SummaryFile
+from .modules import ModuleUnitCompiler
+
+
+class GroupSummaries:
+    """Collect and write the summary file of every group."""
+
+    PROGRAM_FILE = "program.bts"
+
+    @staticmethod
+    def file_name(group: str) -> str:
+        return (
+            GroupSummaries.PROGRAM_FILE
+            if group == CompilationGroups.PROGRAM
+            else f"{ModuleUnitCompiler.unit_name(group)}.bts"
+        )
+
+    @classmethod
+    def files(cls, analyzed, groups: CompilationGroups) -> dict[str, bytes]:
+        """File name to bytes, one file per group, the program group included."""
+        by_group: dict[str, dict[str, CallableSummary]] = {
+            name: {} for name in (CompilationGroups.PROGRAM, *groups.names())
+        }
+        unreached = analyzed.unreached_stdlib_bodies
+        blocking = analyzed.inferred_blocking_effects
+
+        def add(group: str, label: str, body: object) -> None:
+            if body is None or id(body) in unreached:
+                return
+            by_group.setdefault(group, {}).setdefault(label, CallableSummary(label, blocking.get(label, "")))
+
+        for declaration in analyzed.program.declarations:
+            group = groups.group_of(getattr(declaration, "source_file", None))
+            if isinstance(declaration, FunctionDecl):
+                add(group, declaration.name, declaration.body)
+            elif isinstance(declaration, ClassDecl) and not declaration.is_aspect:
+                for member in declaration.members:
+                    if isinstance(member, MethodDecl):
+                        add(group, f"{declaration.name}.{member.name}", member.body)
+        return {cls.file_name(group): SummaryFile.write(entries.values()) for group, entries in by_group.items()}

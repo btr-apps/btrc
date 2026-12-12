@@ -1,0 +1,75 @@
+/* Per-group summaries of an analyzed program (modular compilation, stage M1;
+ * docs/design/modular-compilation.md, section 5). Each group's file holds,
+ * for every callable with an analyzed body the group declares, the facts a
+ * caller in another group may use without reading that body. Stage M1
+ * computes them from whole-program analysis and writes them on request;
+ * nothing reads them yet. btrcpy writes the same bytes
+ * (application/summaries.py). */
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+
+import ../analyzer/Models.btrc;
+import ../frontend/Models.btrc;
+import ../frontend/SourceIo.btrc;
+import ../generated/ast/Node.btrc;
+import ../syntax/SummaryFile.btrc;
+import ./ModuleUnits.btrc;
+
+class GroupSummaries {
+	/// The file name of `group`'s summary; the program group's is "program.bts".
+	class string fileName(string group) { return group.isEmpty() ? "program.bts" : ModuleUnitCompiler.unitName(group) + ".bts"; }
+
+	/// File name to bytes: one file per group of `resolved`, the program group included.
+	class Map<string, Bytes> files(Node program, Analyzed analyzed, FeResolvedSource resolved) {
+		FeSourcePathPolicy paths = FeSourcePathPolicy();
+		FeCompilationGroups groups = resolved.dependencies.compilationGroups(paths.identity(resolved.rootSourcePath));
+		Vector<string> order = [""];
+		Map<string, Vector<CallableSummary>> byGroup = {};
+		Map<string, Map<string, bool>> seen = {};
+		for name in groups.names() { order.push(name); }
+		for name in order {
+			Vector<CallableSummary> entries = [];
+			byGroup.put(name, entries);
+			Map<string, bool> labels = {};
+			seen.put(name, labels);
+		}
+		Map<string, string> groupOfFile = {};
+		for declaration in program.declarations() {
+			string group = GroupSummaries.groupOf(declaration, resolved, groups, paths, groupOfFile);
+			if (!byGroup.has(group)) { continue; }
+			if (declaration.kind == NK_FUNCTION_DECL) {
+				GroupSummaries.add(analyzed, byGroup.get(group), seen.get(group), declaration.name, declaration.bodyNode);
+			} else if (declaration.kind == NK_CLASS_DECL && !declaration.isAspect) {
+				for member in declaration.members() {
+					if (member.kind == NK_METHOD_DECL) {
+						GroupSummaries.add(analyzed, byGroup.get(group), seen.get(group), declaration.name + "." + member.name, member.bodyNode);
+					}
+				}
+			}
+		}
+		Map<string, Bytes> files = {};
+		for name in order { files.put(GroupSummaries.fileName(name), SummaryFile.write(byGroup.get(name))); }
+		return files;
+	}
+
+	private class void add(Analyzed analyzed, Vector<CallableSummary> entries, Map<string, bool> labels, string label, Node? body) {
+		if (body == null || !analyzed.bodyReached(body) || labels.has(label)) { return; }
+		labels.put(label, true);
+		string blocking = analyzed.inferredBlockingEffects.has(label) ? analyzed.inferredBlockingEffects.get(label) : "";
+		entries.push(CallableSummary(label, blocking));
+	}
+
+	/* The group whose file declares `declaration`; "" (the program group) for
+	 * the inline stdlib and anything outside a group, as the reference
+	 * compiler's CompilationGroups.group_of answers. */
+	private class string groupOf(Node declaration, FeResolvedSource resolved, FeCompilationGroups groups, FeSourcePathPolicy paths, Map<string, string> groupOfFile) {
+		if (resolved.stdlibLineCount > 0 && declaration.line >= 1 && declaration.line <= resolved.stdlibLineCount) { return ""; }
+		int userLine = declaration.line - resolved.stdlibLineCount;
+		if (userLine < 1 || userLine > resolved.userLines.length) { return ""; }
+		string file = resolved.userLines.get(userLine - 1).sourceFile;
+		if (!groupOfFile.has(file)) { groupOfFile.put(file, groups.groupOfIdentity(paths.identity(file))); }
+		return groupOfFile.get(file);
+	}
+}

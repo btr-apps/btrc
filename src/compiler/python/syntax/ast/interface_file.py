@@ -46,8 +46,18 @@ class InterfaceFile:
             for value in (kind, writer.string_index(name), ordinal, node_offset, node_length, position_offset):
                 _varint(names, value)
         sections = (writer.string_table(), bytes(names), bytes(writer.nodes), bytes(writer.positions))
-        out = bytearray(b"BTRI")
-        _varint(out, VERSION)
+        return InterfaceFile.container(b"BTRI", VERSION, sections)
+
+    @staticmethod
+    def container(magic: bytes, version: int, sections: Iterable[bytes]) -> bytes:
+        """``magic``, the version, a section table and the sections, numbered from 1.
+
+        The table holds per section its number, its offset from the end of the
+        table, its length and its SHA-256 as 64 hex digits.
+        """
+        sections = tuple(sections)
+        out = bytearray(magic)
+        _varint(out, version)
         _varint(out, len(sections))
         offset = 0
         for index, section in enumerate(sections, start=1):
@@ -59,3 +69,40 @@ class InterfaceFile:
         for section in sections:
             out.extend(section)
         return bytes(out)
+
+    @staticmethod
+    def sections(data: bytes, magic: bytes) -> tuple[int, tuple[bytes, ...]]:
+        """The version and sections of a container ``container`` wrote; ValueError when malformed."""
+        if data[: len(magic)] != magic:
+            raise ValueError("container: wrong magic")
+        at = [len(magic)]
+
+        def varint() -> int:
+            value, shift = 0, 0
+            while True:
+                if at[0] >= len(data):
+                    raise ValueError("container: truncated")
+                byte = data[at[0]]
+                at[0] += 1
+                value |= (byte & 0x7F) << shift
+                if byte < 0x80:
+                    return value
+                shift += 7
+
+        version = varint()
+        rows = []
+        for expected in range(1, varint() + 1):
+            index, offset, length = varint(), varint(), varint()
+            digest = bytes(data[at[0] : at[0] + 64]).decode("ascii")
+            at[0] += 64
+            if index != expected:
+                raise ValueError("container: sections out of order")
+            rows.append((offset, length, digest))
+        base = at[0]
+        result = []
+        for offset, length, digest in rows:
+            section = bytes(data[base + offset : base + offset + length])
+            if len(section) != length or hashlib.sha256(section).hexdigest() != digest:
+                raise ValueError("container: section digest mismatch")
+            result.append(section)
+        return version, tuple(result)

@@ -77,9 +77,14 @@ class InterfaceFile {
 			AstBinaryWriter.appendVarint(names, (unsigned long long)entry.positionOffset);
 		}
 		Vector<Bytes> sections = [writer.stringTable(), names, writer.nodes, writer.positions];
+		return InterfaceFile.container("BTRI", InterfaceFile.version(), sections);
+	}
+
+	/// `magic`, `version`, a section table and the sections, numbered from 1; each table row holds the section's number, its offset from the end of the table, its length and its SHA-256 as 64 hex digits.
+	class Bytes container(string magic, int version, Vector<Bytes> sections) {
 		Bytes out = Bytes();
-		out.appendRaw("BTRI", 4);
-		AstBinaryWriter.appendVarint(out, (unsigned long long)InterfaceFile.version());
+		out.appendRaw(magic, magic.length);
+		AstBinaryWriter.appendVarint(out, (unsigned long long)version);
 		AstBinaryWriter.appendVarint(out, (unsigned long long)sections.length);
 		int offset = 0;
 		for (int index = 0; index < sections.length; index++) {

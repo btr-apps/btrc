@@ -59,6 +59,7 @@ from .results import (
     CompilerResult,
     FrontendResult,
 )
+from .summaries import GroupSummaries
 
 
 class StdlibArchivePort(Protocol):
@@ -1220,6 +1221,7 @@ class CompilationPipeline:
                 dsp_only_roots=source.dsp_only_roots,
                 external_blocking_effects=archive_blocking_effects,
                 warn_nullable=options.warn_nullable,
+                collect_blocking_effects=options.summaries_dir is not None,
             )
         except RecursionError as error:
             return self._result(
@@ -1286,6 +1288,11 @@ class CompilationPipeline:
                 module_units_lowered=build.lowered,
                 module_units_reused=build.reused,
                 worker_profiles=build.worker_profiles,
+                summary_files=(
+                    GroupSummaries.files(analyzed, source.graph.compilation_groups(source.root_source_path))
+                    if options.summaries_dir is not None
+                    else {}
+                ),
                 **common,
             )
 

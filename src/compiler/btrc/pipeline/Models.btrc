@@ -1,5 +1,6 @@
 //! Cross-stage application models and persistence boundaries for the compiler pipeline.
 
+import Library.Core.Bytes.Bytes;
 import Library.Core.Data.JSON;
 
 import ../frontend/Models.btrc;
@@ -157,6 +158,9 @@ class BtrccOptions {
 	public bool moduleUnits = false;
 	/* --jobs: module-unit worker processes; 0 picks the host's suggestion, at most two. */
 	public int moduleJobs = 0;
+	/* --emit-summaries DIR: with module units, write each group's summary
+	 * file (modular compilation, stage M1) into DIR; empty for none. */
+	public string summariesDir = "";
 	/* -o: write the generated C here instead of stdout; --debug: #line directives. */
 	public string outputPath = "";
 	public bool debug = false;
@@ -222,6 +226,8 @@ class BtrccCompilationResult {
 	/* Module units: groups lowered by this compile and those reused unchanged. */
 	public Vector<string> moduleUnitsLowered = [];
 	public Vector<string> moduleUnitsReused = [];
+	/* --emit-summaries: each group's summary file, by file name. */
+	public Map<string, Bytes> summaryFiles = {};
 	/* Successful source reads plus declared native/package inputs. */
 	public Vector<string> inputPaths = [];
 

@@ -16,6 +16,7 @@ import ../ir/gpu/Shaders.btrc;
 import ../ir/Stage.btrc;
 import ./Models.btrc;
 import ./ModuleUnits.btrc;
+import ./GroupSummaries.btrc;
 import ../frontend/SourceIo.btrc;
 import ../frontend/Timing.btrc;
 import ../analyzer/Reachability.btrc;
@@ -1180,7 +1181,7 @@ class CompilerPipeline {
 		if (options.packageArchives.length > 0) {
 			archiveBlockingEffects = PackageArchiveAdapter(self.packageArchive, runtimeHelpers).loadBlockingEffects(options.packageArchives, packages.linkPlan.target.label());
 		}
-		analyzer.configureBlockingAnalysis(options.warnUnmarkedBlocking, options.errorUnmarkedBlocking, packages.exportedModuleFiles(), packageBuild != null, archiveBlockingEffects);
+		analyzer.configureBlockingAnalysis(options.warnUnmarkedBlocking, options.errorUnmarkedBlocking, packages.exportedModuleFiles(), packageBuild != null || !options.summariesDir.isEmpty(), archiveBlockingEffects);
 		analyzer.configureDspAnalysis(packages.dspOnlyRootMap(), resolved.stdlibLineCount, resolved.userLines);
 		analyzer.configureWarnNullable(options.warnNullable);
 		Analyzed analyzed = analyzer.analyze(program, self.hostedAbi);
@@ -1273,6 +1274,7 @@ class CompilerPipeline {
 			moduleResult.inputPaths = input.inputPaths;
 			moduleResult.moduleUnitsLowered = build.lowered;
 			moduleResult.moduleUnitsReused = build.reused;
+			if (!options.summariesDir.isEmpty()) { moduleResult.summaryFiles = GroupSummaries.files(program, analyzed, resolved); }
 			return moduleResult;
 		}
 
