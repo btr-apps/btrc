@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from .binary import AstBinaryWriter, _varint
 from .interface_file import InterfaceFile
 
-VERSION = 2
+VERSION = 3
 MAGIC = b"BTRS"
 
 
@@ -29,6 +29,8 @@ class CallableSummary:
     realtime_category: str = ""
     realtime_operation: str = ""
     realtime_path: tuple[str, ...] = ()
+    # No call to it returns: every path through its body throws or calls such a callable.
+    diverges: bool = False
 
 
 class SummaryFile:
@@ -48,6 +50,7 @@ class SummaryFile:
             _varint(body, len(summary.realtime_path))
             for label in summary.realtime_path:
                 _varint(body, writer.string_index(label))
+            _varint(body, 1 if summary.diverges else 0)
         return InterfaceFile.container(MAGIC, VERSION, (writer.string_table(), bytes(body)))
 
     @staticmethod
@@ -78,5 +81,5 @@ class SummaryFile:
         for _ in range(varint(body)):
             label, blocking, category, operation = (strings[varint(body)] for _ in range(4))
             path = tuple(strings[varint(body)] for _ in range(varint(body)))
-            result.append(CallableSummary(label, blocking, category, operation, path))
+            result.append(CallableSummary(label, blocking, category, operation, path, varint(body) == 1))
         return tuple(result)

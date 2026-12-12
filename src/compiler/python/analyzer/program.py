@@ -600,6 +600,8 @@ class AnalyzedProgram:
     # With summaries: per unsafe function and method label, its first realtime
     # witness (category, operation, call path labels).
     realtime_witnesses: dict[str, tuple[str, str, tuple[str, ...]]] = field(default_factory=dict)
+    # ``id`` of each function and method no call to which returns.
+    nonreturning_callable_ids: frozenset[int] = frozenset()
     typedef_table: dict[str, TypeExpr] = field(default_factory=dict)
     struct_table: dict[str, StructDecl] = field(default_factory=dict)
     node_types: dict[int, TypeExpr] = field(default_factory=dict)

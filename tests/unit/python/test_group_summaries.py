@@ -31,6 +31,8 @@ class Disk {
 }
 
 void nap() { Timer.sleepMillis(1); }
+
+void fail(string message) { throw message; }
 """,
     "Uses.btrc": """
 import ./Disk.btrc;
@@ -42,6 +44,7 @@ int twice(int value) { return Disk.next(Disk.next(value)); }
 class Napper {
     public Napper() {}
     public void rest() { nap(); }
+    public void stop() { fail("stopped"); }
 }
 """,
     "Main.btrc": """
@@ -68,7 +71,7 @@ def _run(compiler: str, request, tmp_path: Path, *flags: str) -> subprocess.Comp
     for name, text in SOURCES.items():
         (source / name).write_text(text)
     output = tmp_path / compiler / "out"
-    output.mkdir(exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
     return subprocess.run(
         [*_command(compiler, request), "Main.btrc", "-o", str(output / "p.c"), *flags],
         cwd=source,
@@ -130,11 +133,16 @@ def test_reference_summaries_hold_each_callables_facts(tmp_path, request):
     assert callables["Disk.load"].realtime_category == "ARC"
     assert callables["Napper.rest"].realtime_path == ("nap", "Timer.sleepMillis")
     assert callables["Napper.rest"].realtime_operation == callables["nap"].realtime_operation
+    # Divergence: a throw on every path, or a call to a callable that diverges.
+    assert callables["fail"].diverges
+    assert callables["Napper.stop"].diverges
+    assert not callables["nap"].diverges
+    assert not callables["main"].diverges
     by_file = {name: {summary.label for summary in SummaryFile.read(data)} for name, data in files.items()}
     disk = next(name for name, labels in by_file.items() if "Disk.load" in labels)
-    assert by_file[disk] == {"Disk.load", "Disk.next", "nap"}
+    assert by_file[disk] == {"Disk.load", "Disk.next", "nap", "fail"}
     uses = next(name for name, labels in by_file.items() if "loadTwice" in labels)
-    assert by_file[uses] == {"loadTwice", "twice", "Napper.Napper", "Napper.rest"}
+    assert by_file[uses] == {"loadTwice", "twice", "Napper.Napper", "Napper.rest", "Napper.stop"}
 
 
 @pytest.mark.usefixtures("immutable_btrcc")

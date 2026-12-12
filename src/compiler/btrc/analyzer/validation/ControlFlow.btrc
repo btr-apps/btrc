@@ -2294,6 +2294,9 @@ class NullableFlow {
 		self.diverging = self.nonreturning;
 	}
 
+	/// Whether no call to `callable`, a function or method with a body, returns.
+	public bool neverReturns(Node callable) { return self.nonreturning.has(callable); }
+
 	/* The least fixed point of the bodies that diverge, reading `diverging` as it grows. */
 	private Map<Node, bool> solveDivergence(bool potential) {
 		Map<Node, bool> previous = self.diverging;

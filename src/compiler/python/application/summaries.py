@@ -37,21 +37,23 @@ class GroupSummaries:
         unreached = analyzed.unreached_stdlib_bodies
         blocking = analyzed.inferred_blocking_effects
         realtime = analyzed.realtime_witnesses
+        nonreturning = analyzed.nonreturning_callable_ids
 
-        def add(group: str, label: str, body: object) -> None:
-            if body is None or id(body) in unreached:
+        def add(group: str, label: str, callable_: FunctionDecl | MethodDecl) -> None:
+            if callable_.body is None or id(callable_.body) in unreached:
                 return
             category, operation, path = realtime.get(label, ("", "", ()))
-            by_group.setdefault(group, {}).setdefault(
-                label, CallableSummary(label, blocking.get(label, ""), category, operation, path)
+            summary = CallableSummary(
+                label, blocking.get(label, ""), category, operation, path, id(callable_) in nonreturning
             )
+            by_group.setdefault(group, {}).setdefault(label, summary)
 
         for declaration in analyzed.program.declarations:
             group = groups.group_of(getattr(declaration, "source_file", None))
             if isinstance(declaration, FunctionDecl):
-                add(group, declaration.name, declaration.body)
+                add(group, declaration.name, declaration)
             elif isinstance(declaration, ClassDecl) and not declaration.is_aspect:
                 for member in declaration.members:
                     if isinstance(member, MethodDecl):
-                        add(group, f"{declaration.name}.{member.name}", member.body)
+                        add(group, f"{declaration.name}.{member.name}", member)
         return {cls.file_name(group): SummaryFile.write(entries.values()) for group, entries in by_group.items()}

@@ -586,6 +586,8 @@ class Analyzed {
 	/* With summaries: per unsafe function and method label, its first realtime
 	 * witness as its category, its operation, then the call path's labels. */
 	public Map<string, Vector<string>> realtimeWitnesses = {};
+	/* Identity keys of the functions and methods no call to which returns. */
+	public Map<string, bool> nonreturningCallables = {};
 	/* User-declared custom annotations (`annotation @name;`). */
 	public Map<string, Node> annotationTable = {};
 	/* Compile-time `@aspect` classes keyed by class name. */

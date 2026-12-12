@@ -275,6 +275,7 @@ class SemanticAnalyzer:
             realtime_bounded_loop_ids=set(state.realtime_bounded_loop_ids),
             inferred_blocking_effects=inferred_blocking_effects,
             realtime_witnesses=self.realtime.summary_witnesses() if summarize else {},
+            nonreturning_callable_ids=self.flow.nonreturning_callable_ids(),
             typedef_table=self.index.typedef_table,
             struct_table=self.index.struct_table,
             node_types=state.node_types,

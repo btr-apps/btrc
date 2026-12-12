@@ -3,6 +3,7 @@
 import ../../frontend/Timing.btrc;
 import ../../generated/ast/Node.btrc;
 import ../../parser/SourceMacros.btrc;
+import ../../syntax/Identity.btrc;
 import ../Declarations.btrc;
 import ../Expressions.btrc;
 import ../GPU.btrc;
@@ -114,6 +115,15 @@ class SemanticValidator implements IParallelBodyTask {
 		}
 
 		self.controlFlow.flow.computeNonreturning(self.program);
+		for declaration in self.program.declarations() {
+			if (declaration.kind == NK_FUNCTION_DECL && self.controlFlow.flow.neverReturns(declaration)) {
+				self.state.analyzed.nonreturningCallables.put(AstIdentity.key(declaration), true);
+			} else if (declaration.kind == NK_CLASS_DECL) {
+				for member in declaration.members() {
+					if (self.controlFlow.flow.neverReturns(member)) { self.state.analyzed.nonreturningCallables.put(AstIdentity.key(member), true); }
+				}
+			}
+		}
 		BtrccPhaseTimer.mark("v-program");
 		Map<string, Node> globals = self.declarations.globalTypes(self.state.analyzed);
 		/* Field and global array bounds before any body, so every body sees

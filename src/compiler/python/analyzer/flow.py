@@ -442,6 +442,10 @@ class ControlFlowAnalyzer:
         self._nonreturning_callables = self._solve_divergence(potential=False)
         self._diverging = self._nonreturning_callables
 
+    def nonreturning_callable_ids(self) -> frozenset[int]:
+        """``id`` of each function and method with a body no call to which returns."""
+        return frozenset(self._nonreturning_callables)
+
     def _solve_divergence(self, *, potential: bool) -> set[int]:
         """The least fixed point of the bodies that diverge, reading ``_diverging`` as it grows."""
         previous = (self._diverging, self._potential, self._noreturn_walk)
