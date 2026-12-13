@@ -105,7 +105,7 @@ class ShimSplitLayout implements ISplitLayout, IShimComposite, IShimWindowPart, 
 		unsigned int type = event->type;
 		int pane = event->data1;
 		bool known = pane >= 0 && pane < self._panes.length;
-		if (type == (unsigned int)BTRC_SHIM_EVENT_HOST_RESIZED) { if (known) { self._panes.get(pane).resize((double)event->x, (double)event->y); } }
+		if (type == (unsigned int)BTRC_SHIM_EVENT_HOST_RESIZED) { if (known) { self._panes.get(pane).hostFrame(event); } }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_SPLIT_RESIZED) { if (known) { self._resized.note(SplitLayoutEvent(SPLIT_LAYOUT_RESIZED, pane, (double)event->x, false, "")); } }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_SPLIT_COLLAPSED) { if (known) { self._collapsed.note(SplitLayoutEvent(SPLIT_LAYOUT_COLLAPSED, pane, 0.0, event->data2 != 0, "")); } }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_SPLIT_ITEM) {

@@ -102,9 +102,12 @@ class ShimTabView extends ShimNodeView implements ITabView, IShimComposite {
 		self.node().detachChild(page.pane);
 		page.pane.close();
 		page.pane.forgetHost();
-		self._pages.remove(self.indexOf(tabId));
+		int at = self.indexOf(tabId);
+		self._pages.remove(at);
 		btrcShimTabsRemove(control, page.number);
-		if (self._selected != null && self._selected == tabId) { self._selected = null; }
+		if (self._selected != null && self._selected == tabId) {
+			self._selected = self._pages.isEmpty() ? null : self._pages.get(at < self._pages.length ? at : self._pages.length - 1).id;
+		}
 	}
 
 	public void selectTab(string tabId) { var control = self.control(); var page = self.page(tabId); btrcShimTabsSelect(control, page.number); self._selected = tabId; }
@@ -137,7 +140,7 @@ class ShimTabView extends ShimNodeView implements ITabView, IShimComposite {
 		if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_ADD_REQUESTED) { self._addRequests.note(TabViewEvent(TAB_VIEW_ADD_REQUESTED, "", -1)); return; }
 		var page = self.numbered(event->data1);
 		if (page == null) { return; }
-		if (type == (unsigned int)BTRC_SHIM_EVENT_HOST_RESIZED) { page.pane.resize((double)event->x, (double)event->y); }
+		if (type == (unsigned int)BTRC_SHIM_EVENT_HOST_RESIZED) { page.pane.hostFrame(event); }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_SELECTED) { self._selected = page.id; self._chosen.note(TabViewEvent(TAB_VIEW_SELECTED, page.id, -1)); }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED) { self._closeRequests.note(TabViewEvent(TAB_VIEW_CLOSE_REQUESTED, page.id, -1)); }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_MOVED) {

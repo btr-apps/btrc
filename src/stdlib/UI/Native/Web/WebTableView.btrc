@@ -225,9 +225,11 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 	/// Answers the rows asked for first, so the rows a person sees are filled before handlers run.
 	public int deliverEvents() {
 		int answered = 0;
-		var requests = self._requests;
-		self._requests = [];
-		for request in requests { answered += self.answer(request.first, request.count); }
+		if (!self._requests.isEmpty()) {
+			var requests = self._requests;
+			self._requests = [];
+			for request in requests { answered += self.answer(request.first, request.count); }
+		}
 		int delivered = self._selection.deliver() + self._activated.deliver() + self._sorted.deliver();
 		return answered + delivered + self._expanded.deliver() + self._edited.deliver() + self._toggled.deliver();
 	}

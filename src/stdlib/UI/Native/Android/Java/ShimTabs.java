@@ -92,6 +92,18 @@ final class ShimTabs extends LinearLayout implements ShimViews.Composite {
     }
 
     @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        for (Tab tab : tabs) {
+            reportPage(tab);
+        }
+    }
+
+    private void reportPage(Tab tab) {
+        tab.host.reportFrame(pages.getLeft() + tab.host.getLeft(), pages.getTop() + tab.host.getTop(), tab == selected);
+    }
+
+    @Override
     public void destroy() {
         for (Tab tab : tabs) {
             Shim.forget(tab.host.control.handle);
@@ -159,6 +171,9 @@ final class ShimTabs extends LinearLayout implements ShimViews.Composite {
         for (Tab each : tabs) {
             each.view.setSelected(each == tab);
             each.host.setVisibility(each == tab ? VISIBLE : INVISIBLE);
+            if (isLaidOut() && (each == previous || each == tab)) {
+                reportPage(each);
+            }
         }
         strip.slide(previous, tab);
         scroller.post(() -> {
@@ -348,6 +363,8 @@ final class ShimTabs extends LinearLayout implements ShimViews.Composite {
             label.setTextSize(14);
             label.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
             label.setText(text);
+            // The clickable tab owns the name and selection. Keep the close button separate.
+            label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(label);
             close = new ImageButton(context);
             close.setImageDrawable(ShimViews.symbol("close", 18.0));
@@ -392,6 +409,7 @@ final class ShimTabs extends LinearLayout implements ShimViews.Composite {
         public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
             super.onInitializeAccessibilityNodeInfo(info);
             info.setClassName("android.app.ActionBar$Tab");
+            info.setText(label.getText());
             info.setSelected(isSelected());
             info.setCollectionItemInfo(AccessibilityNodeInfo.CollectionItemInfo.obtain(0, 1, tabs.indexOf(tab), 1, false, isSelected()));
         }

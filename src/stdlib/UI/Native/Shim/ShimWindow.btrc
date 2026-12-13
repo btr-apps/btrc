@@ -983,11 +983,10 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			var found = self.locateIn(root, root.node().x, root.node().y, id);
 			if (found != null) { return found; }
 		}
-		/* A view in a composite's pane: its origin is in the pane, which the
-		 * window does not place. */
+		/* A separate pane's origin follows the frame the toolkit reported. */
 		for part in self._parts {
 			for pane in part.hostPanes() {
-				var found = self.locateIn(pane, 0.0, 0.0, id);
+				var found = self.locateIn(pane, pane.node().x, pane.node().y, id);
 				if (found != null) { return found; }
 			}
 		}
@@ -1005,10 +1004,25 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		return null;
 	}
 
-	/* The visible views under a window point, root first. The walk fills
-	 * lasting scratch vectors; the path it finds is the same object as the
-	 * last one whenever it holds the same views at the same origins, so a
-	 * pointer moving within a view allocates nothing. Callers only read it. */
+	/* A split lives below the window's own controls. Each visible pane
+	 * can be the root of an input path, even in a window without a root. */
+	private IShimView? hitRoot(double x, double y) {
+		var root = self._root;
+		if (root != null) {
+			var node = root.node();
+			if (node.effectiveEligible() && x >= node.x && y >= node.y && x < node.x + node.width && y < node.y + node.height) { return root; }
+		}
+		for part in self._parts {
+			for pane in part.hostPanes() {
+				var node = pane.node();
+				if (node.separateHost || !node.effectiveEligible()) { continue; }
+				if (x >= node.x && y >= node.y && x < node.x + node.width && y < node.y + node.height) { return pane; }
+			}
+		}
+		return null;
+	}
+
+	/* The visible views under a window point, root first. */
 	private Vector<ShimHit> hitPath(double x, double y) {
 		self._hitViews.clear();
 		self._hitOrigins.clear();
@@ -1021,16 +1035,9 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		}
 		if (same) { return last; }
 		Vector<ShimHit> path = [];
-		for (int index = 0; index < self._hitViews.length; index++) { path.push(ShimHit(self._hitViews.get(index), self._hitOrigins.get(index * 2), self._hitOrigins.get(index * 2 + 1))); }
-		self._lastPath = path;
-		return path;
-	}
-
-	private void walkHits(double x, double y) {
-		var root = self._root;
-		if (root == null) { return; }
+		var root = self.hitRoot(x, y);
+		if (root == null) { return path; }
 		var node = root.node();
-		if (!node.effectiveEligible() || x < node.x || y < node.y || x >= node.x + node.width || y >= node.y + node.height) { return; }
 		IShimView current = root;
 		double originX = node.x;
 		double originY = node.y;

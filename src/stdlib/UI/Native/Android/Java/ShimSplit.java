@@ -52,6 +52,9 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
     private final double[] preferred = {280.0, 0.0, 300.0};
     private final double[] maximum = {400.0, 1.0e9, 420.0};
     private final boolean[] collapsed = new boolean[3];
+    /* A narrow pass can precede the caller's width setters. Restore only
+     * panes folded by layout, never ones the user or program collapsed. */
+    private final boolean[] folded = new boolean[3];
     /* How far out a side pane is, 0 hidden to 1 shown, while it is an overlay. */
     private final float[] shown = {1.0f, 1.0f, 1.0f};
     private final ValueAnimator[] animators = new ValueAnimator[3];
@@ -62,6 +65,7 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
     private final int[] reported = {-1, -1, -1};
     private boolean overlay;
     private boolean decided;
+    private boolean quietLayout;
     private int top;
     private ListView navigation;
     private Navigation adapter;
@@ -142,6 +146,7 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
         if (side(pane)) {
             chosen[pane] = 0;
         }
+        quietLayout = true;
         requestLayout();
     }
 
@@ -158,10 +163,15 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
 
     /** Collapses or expands a side pane; `person` says whether a person did, which is reported. */
     void setCollapsed(int pane, boolean wanted, boolean person) {
-        if (!side(pane) || collapsed[pane] == wanted) {
+        if (!side(pane)) {
+            return;
+        }
+        folded[pane] = false;
+        if (collapsed[pane] == wanted) {
             return;
         }
         collapsed[pane] = wanted;
+        quietLayout = !person;
         if (overlay) {
             animate(pane, wanted ? 0.0f : 1.0f);
         } else {
@@ -240,7 +250,10 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
             if (!side(pane)) {
                 continue;
             }
-            int limit = overlay ? width - Shim.pixels(56) : width - Shim.pixels(minimum[CONTENT]);
+            int limit = overlay ? width - Shim.pixels(56) : width - sides - Shim.pixels(minimum[CONTENT]);
+            if (!overlay && pane == SIDEBAR && side(INSPECTOR) && !collapsed[INSPECTOR]) {
+                limit -= Shim.pixels(minimum[INSPECTOR]);
+            }
             laid[pane] = sideWidth(pane, Math.max(0, limit));
             if (!overlay && !collapsed[pane]) {
                 sides += laid[pane];
@@ -270,8 +283,15 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
             }
             if (narrow && !collapsed[pane]) {
                 collapsed[pane] = true;
-                if (!first) {
+                folded[pane] = true;
+                if (!first && !quietLayout) {
                     ShimViews.push(ShimViews.SPLIT_COLLAPSED, control, pane, 1, 0, 0, 0, null);
+                }
+            } else if (!narrow && folded[pane]) {
+                folded[pane] = false;
+                collapsed[pane] = false;
+                if (!quietLayout) {
+                    ShimViews.push(ShimViews.SPLIT_COLLAPSED, control, pane, 0, 0, 0, 0, null);
                 }
             }
             shown[pane] = collapsed[pane] ? 0.0f : 1.0f;
@@ -309,13 +329,30 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
             if (side(INSPECTOR)) {
                 place(INSPECTOR, x, y, height);
             }
+            reportPanes();
         }
         for (int pane = 0; pane < count; pane++) {
             int now = side(pane) && collapsed[pane] ? 0 : laid[pane];
             if (now != reported[pane]) {
                 reported[pane] = now;
-                ShimViews.push(ShimViews.SPLIT_RESIZED, control, pane, 0, Shim.points(now), 0, 0, null);
+                if (!quietLayout) {
+                    ShimViews.push(ShimViews.SPLIT_RESIZED, control, pane, 0, Shim.points(now), 0, 0, null);
+                }
             }
+        }
+        quietLayout = false;
+    }
+
+    /* The scrim covers the content while a side pane is sliding or open.
+     * A moving pane takes its own drag until it settles. */
+    private void reportPanes() {
+        for (int pane = 0; pane < count; pane++) {
+            FrameLayout frame = panes[pane];
+            boolean exposed = frame.getVisibility() == VISIBLE && hosts[pane].getVisibility() == VISIBLE;
+            if (overlay) {
+                exposed &= side(pane) ? shown[pane] == 1.0f : scrim.getVisibility() != VISIBLE;
+            }
+            hosts[pane].reportFrame(frame.getLeft(), frame.getTop(), exposed);
         }
     }
 
@@ -349,6 +386,7 @@ final class ShimSplit extends ViewGroup implements ShimViews.Composite {
         }
         scrim.setAlpha(most);
         scrim.setVisibility(most > 0.0f ? View.VISIBLE : View.GONE);
+        reportPanes();
     }
 
     @Override

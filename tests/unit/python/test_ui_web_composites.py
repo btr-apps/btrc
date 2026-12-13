@@ -1,6 +1,6 @@
 """The DOM provider's composite views from BTRC, in headless Chrome: tests/native/gui/web/Composites.btrc.
 
-The program is built for web-wasm32 through the reference compiler and the
+The program is built for web-wasm32 through both compilers and the
 link plan (tests/harness/webgpu_browser.py). It makes a window with a
 toolbar, a split layout with a navigation sidebar, a tab view, a table of
 100,000 rows, a popover and a content dialog, and prints a line for each
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -91,6 +92,13 @@ class Page:
             *self.center(f"document.querySelector({json.dumps(selector)})"), count=count
         )
 
+    def key(self, name: str, code: int) -> None:
+        for kind in ("keyDown", "keyUp"):
+            self.tools.send(
+                "Input.dispatchKeyEvent",
+                {"type": kind, "key": name, "code": name, "windowsVirtualKeyCode": code},
+            )
+
     def click_button(self, text: str) -> None:
         """Clicks the button whose text is `text`, as the views' buttons and the sidebar's entries are."""
         element = (
@@ -137,6 +145,8 @@ def drive(tools: DevTools, url: str) -> None:
     more = tree.named("button", "More")
     assert len(more) == 1 and prop(more[0], "hasPopup") == "menu"
     assert len(tree.named("navigation", "Sidebar")) == 1
+    assert len(tree.named("grid", "Rows")) == 1
+    assert len(tree.named("tablist", "Documents")) == 1
     notes = tree.named("tab", "Notes")
     assert len(notes) == 1 and prop(notes[0], "selected") is True
     assert len(tree.named("button", "Close Photos")) == 1
@@ -177,20 +187,41 @@ def drive(tools: DevTools, url: str) -> None:
     # The table: select, activate, check, sort.
     page.click(".btrc-grid tbody tr[aria-rowindex='4'] td[data-col='0']")
     page.wait("table selection 2")
-    page.click(".btrc-grid tbody tr[aria-rowindex='4'] td[data-col='0']", count=2)
-    page.wait("table activated 2")
+    tools.wait_for(
+        """(() => {
+            const grid = document.querySelector('[role=grid]');
+            const row = document.getElementById(grid.getAttribute('aria-activedescendant'));
+            return row && grid.contains(row) && row.getAttribute('aria-selected') === 'true'
+                && row.getAttribute('aria-rowindex') === '4';
+        })()"""
+    )
     page.click(".btrc-grid tbody tr[aria-rowindex='3'] input[type=checkbox]")
     page.wait("table toggled 1 done true")
+    tools.evaluate("window.firstCell = document.querySelector('.btrc-grid tbody td'); void 0")
     page.click(".btrc-grid th button")
     page.wait("table sort name true")
     tools.wait_for(
         "document.querySelector('[role=columnheader]').getAttribute('aria-sort') === 'ascending'"
     )
+    # The accessible header keeps focus. Return sorts again, without activating the selected row.
+    assert tools.evaluate("document.activeElement === document.querySelector('.btrc-grid th button')")
+    page.key("Enter", 13)
+    page.wait("table sort name false")
+    tools.wait_for("document.querySelector('[role=columnheader]').getAttribute('aria-sort') === 'descending'")
+    assert tools.evaluate("window.firstCell === document.querySelector('.btrc-grid tbody td')")
+    assert tools.evaluate("document.activeElement === document.querySelector('.btrc-grid th button')")
 
-    # A jump far down: the rows on screen fill from the data source's answer.
+    # The editor belongs to row 2 even when its DOM row is recycled on a far jump.
+    page.click(".btrc-grid tbody tr[aria-rowindex='4'] td[data-col='0']", count=2)
+    page.wait("table activated 2")
+    tools.wait_for("""document.activeElement.matches('.btrc-grid tbody input[type="text"]')""")
+    tools.send("Input.insertText", {"text": "Renamed"})
     tools.evaluate(
         f"document.querySelector('.btrc-grid').scrollTop = {FAR_ROW * ROW_HEIGHT}"
     )
+    page.wait("table edited 2 name Renamed")
+    tools.wait_for("!document.querySelector('[role=grid]').hasAttribute('aria-activedescendant')")
+    assert tools.evaluate("""!document.querySelector('.btrc-grid tbody input[type="text"]')""")
     tools.wait_for(
         "(() => { const g = document.querySelector('.btrc-grid'); const first = Math.floor(g.scrollTop / 32);"
         " const tr = document.querySelector('.btrc-grid tbody tr[aria-rowindex=\"' + (first + 2) + '\"]');"
@@ -204,6 +235,20 @@ def drive(tools: DevTools, url: str) -> None:
     page.wait("tabs selected photos")
     tools.wait_for(
         "document.querySelector(\"[role=tab][data-tab='2']\").getAttribute('aria-selected') === 'true'"
+    )
+    # Drag Photos before Notes. The strip, selected page and program must agree.
+    tools.evaluate(
+        """(() => {
+            const list = document.querySelector('[role=tablist]');
+            const photos = list.querySelector('[data-tab="2"]');
+            const dataTransfer = new DataTransfer();
+            photos.dispatchEvent(new DragEvent('dragstart', {bubbles: true, dataTransfer}));
+            list.dispatchEvent(new DragEvent('drop', {clientX: list.getBoundingClientRect().left, dataTransfer}));
+        })()"""
+    )
+    page.wait("tabs moved photos to 0, now photos,notes")
+    assert tools.evaluate(
+        """document.querySelector('[role=tablist] > [role=tab]').getAttribute('aria-selected') === 'true'"""
     )
     page.click("[role=tab][data-tab='1'] .btrc-tab-close")
     page.wait("tabs closed notes")
@@ -241,10 +286,37 @@ def drive(tools: DevTools, url: str) -> None:
     page.wait("closed")
 
 
-def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path) -> None:
+def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, compiler, request, monkeypatch) -> None:
+    monkeypatch.setenv("BTRC_HOME", str(REPO / "src"))
     toolchain = WebToolchain.require()
     program = WebProgram(toolchain, tmp_path / "composites", timeout=240.0)
     generated, plan = program.compile(PROGRAM.read_text(encoding="utf-8"), "composites")
+    if compiler == "btrc":
+        reference = generated
+        generated = program.directory / "selfhost.c"
+        plan = program.directory / "selfhost.plan.json"
+        command = [
+            str(request.getfixturevalue("immutable_btrcc")),
+            "--no-cache",
+            "--target",
+            "web-wasm32",
+            "--emit-link-plan",
+            str(plan),
+            "-o",
+            str(generated),
+            str(reference.with_suffix(".btrc")),
+        ]
+        compiled = subprocess.run(
+            command,
+            cwd=REPO,
+            env=program.environment(),
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+        assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+        assert generated.read_bytes() == reference.read_bytes(), "btrcc and btrcpy emitted different C"
     program.link(generated, plan, "composites")
 
     report = program.run(devtools=drive)
@@ -268,10 +340,14 @@ def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path) -> N
         "toolbar searched find abc",
         "menu chose 90",
         "split selected recent now recent",
+        "table selection 2",
         "table activated 2",
+        "table edited 2 name Renamed",
         "table toggled 1 done true",
         "table sort name true",
+        "table sort name false",
         "tabs selected photos",
+        "tabs moved photos to 0, now photos,notes",
         "tabs closed notes, now photos with photos selected",
         "tabs added drafts, now photos,drafts",
         "popover shown true",
@@ -281,7 +357,7 @@ def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path) -> N
         "toolbar pressed finish",
     ):
         assert output.count(line) == 1, (line, output)
-    assert "table selection 2" in output, output
+    assert [line for line in output if line.startswith("table selection ")] == ["table selection 2"]
     # Setters raise nothing: selecting a sidebar item, a sort, a tab and sizing panes from the program printed no event.
     assert not any(
         line.startswith("split selected library")

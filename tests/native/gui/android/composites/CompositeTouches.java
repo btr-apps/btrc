@@ -9,6 +9,7 @@ import android.view.FrameMetrics;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ActionMenuView;
 import android.widget.ListView;
 import android.widget.Toolbar;
@@ -230,9 +231,53 @@ public final class CompositeTouches {
                 return fling(table);
             case 13:
                 return bound(table);
+            case 14:
+                return selection(table);
             default:
                 return "no step " + step;
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean selected(View row) {
+        AccessibilityNodeInfo info = row.createAccessibilityNodeInfo();
+        try {
+            return info.isSelected();
+        } finally {
+            info.recycle();
+        }
+    }
+
+    private static String selection(ShimTable table) {
+        int binds = table.binds;
+        ShimTable.RowView first = (ShimTable.RowView) table.list.getChildAt(0);
+        if (first == null) {
+            return "the table has no visible row";
+        }
+        table.setSelection(first.row, 1, false);
+        if (!selected(first) || table.selected(0) != first.row) {
+            return "the selected row is not exposed to accessibility";
+        }
+        table.setSelection(0, 0, false);
+        if (selected(first) || table.selected(0) != -1) {
+            return "a cleared selection still exposes a selected row";
+        }
+        int count = 4096;
+        int start = table.list.getCount() - count;
+        table.setSelection(start, count, false);
+        for (int index = 0; index < count; index++) {
+            if (table.selected(index) != start + index) {
+                return "incorrect selected row at " + index;
+            }
+        }
+        if (table.selected(count) != -1 || table.selected(17) != start + 17 || table.selected(3) != start + 3) {
+            return "out-of-order selection lookup failed";
+        }
+        table.setSelection(0, 1, true);
+        if (table.selected(4) != start + 3 || table.selectedCount() != count + 1) {
+            return "selection lookup reused an index after inserting a row";
+        }
+        return table.binds == binds ? null : "a selection change rebound table data";
     }
 
     /* A fast swipe up the table, with the frames it draws counted. */

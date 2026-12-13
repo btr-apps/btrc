@@ -221,6 +221,18 @@ int main(int argc, char** argv) {
 	printf("REPORT fling %s asks=%d cells=%d\n", text == NULL ? "?" : text, visibleAsks, cellsSet);
 	if (text != NULL) { (*env)->ReleaseStringUTFChars(env, report, text); }
 
+	/* A full reload refreshes just the rows near the final viewport. */
+	asksBefore = visibleAsks;
+	int cellsBefore = cellsSet;
+	btrcShimTableReloadRows(table, 0, ROWS);
+	EXPECT(await(BTRC_SHIM_EVENT_TABLE_VISIBLE, -1, -1, 3000, NULL), "a reload requesting the visible rows");
+	EXPECT(visibleAsks > asksBefore && cellsSet > cellsBefore && cellsSet - cellsBefore < 1000, "a bounded reload after the fling");
+	EXPECT(step(14), "selection enumeration and accessibility without rebinding the cells");
+	btrcShimTableSetSelection(table, 1, 2, false);
+	btrcShimTableSetRowCount(table, 2);
+	btrcShimTableSetRowCount(table, 3);
+	EXPECT(btrcShimTableSelectedCount(table) == 1 && btrcShimTableSelected(table, 0) == 1, "a removed row stays unselected when its index returns");
+
 	btrcShimControlDestroy(dialog);
 	btrcShimControlDestroy(popover);
 	btrcShimControlDestroy(tabs);

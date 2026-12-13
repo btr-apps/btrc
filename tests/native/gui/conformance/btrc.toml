@@ -7,6 +7,15 @@ exports = ["Main"]
 [dependencies]
 embedded = { path = "../../../../src/stdlib/UI/Native/WebView" }
 
+[[native.bindings]]
+module = "Composites"
+header = "probes/android/CompositeProbe.h"
+language = "c"
+standard = "c11"
+symbols = ["androidCompositeAction"]
+read-only-borrows = ["androidCompositeAction.title", "androidCompositeAction.action"]
+os = ["android"]
+
 # The font cases need FreeType, which not every platform's SDK has.
 [[package.providers]]
 module = "Main"

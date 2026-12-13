@@ -5,8 +5,8 @@
  * do nothing and a test reports in the page's place.
  *
  * A table keeps its cells in a ring of row slots, a power of two at least
- * four times the rows on screen, the slot of row r at r mod the ring: memory
- * is the same for ten rows or ten million. The page keeps a fixed pool of
+ * four times the rows on screen, the slot of row r at r mod the ring. Cell
+ * storage stays bounded and selection uses one bit per row. The page keeps a fixed pool of
  * <tr>s, the row r in the pool's slot r mod its size, and rebinds a <tr>
  * only when its row or that row's cells changed, once a frame. */
 #include "WebDomViews.h"
@@ -122,6 +122,7 @@ typedef struct View {
 	double laid[3];
 	double reported[3];
 	bool collapsed[3];
+	bool folded[3];
 	bool overlay;
 	bool decided;
 	double width;
@@ -137,6 +138,12 @@ typedef struct View {
 	int ringSize;
 	unsigned char* selection;
 	int selectionBytes;
+	int selectedCount;
+	int firstSelectedByte;
+	int lastSelectedByte;
+	/* selectedRows() reads ascending indices. Resume after the last answer. */
+	int nextSelectedIndex;
+	int nextSelectedRow;
 	int anchor;
 	int sortColumn;
 	bool ascending;
@@ -233,12 +240,10 @@ static Host* hostOf(int element) {
 
 #ifdef __EMSCRIPTEN__
 
-/* The views' styles and helpers, once a page. */
-EM_JS(void, btrcJsViewsInstall, (void), {
-	if (typeof document === "undefined" || !window.__btrcWebDom || window.__btrcWebDom.views) return;
-	var w = window.__btrcWebDom;
-	var st = document.createElement("style");
-	st.textContent =
+/* Each EM_JS body becomes one C string. Keep the style groups and table
+ * helpers separately below C11's guaranteed 4095-character limit. */
+EM_JS(void, btrcJsNavigationStyles, (void), {
+	window.__btrcWebDom.views.style(
 		".btrc-toolbar{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;gap:2px;padding:4px 8px;min-height:48px;box-sizing:border-box;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);border-bottom:1px solid var(--btrc-border,#d2d2d7);font:13px system-ui,sans-serif;z-index:2;}" +
 		".btrc-toolbar button{min-width:40px;min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;}" +
 		".btrc-toolbar button:hover{background:color-mix(in srgb,currentColor 10%,transparent);}" +
@@ -259,7 +264,11 @@ EM_JS(void, btrcJsViewsInstall, (void), {
 		".btrc-nav{position:absolute;inset:0;overflow:auto;padding:8px;font:14px system-ui,sans-serif;color:var(--btrc-fg,#1d1d1f);}" +
 		".btrc-nav ul{list-style:none;margin:0;padding:0;}.btrc-nav summary{padding:8px 12px;font-weight:600;opacity:0.7;cursor:default;}" +
 		".btrc-nav button{width:100%;min-height:40px;display:flex;align-items:center;gap:12px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:inherit;font:inherit;text-align:start;}" +
-		".btrc-nav button[aria-current=page]{background:color-mix(in srgb,var(--btrc-accent,#0a84ff) 22%,transparent);font-weight:600;}" +
+		".btrc-nav button[aria-current=page]{background:color-mix(in srgb,var(--btrc-accent,#0a84ff) 22%,transparent);font-weight:600;}");
+})
+
+EM_JS(void, btrcJsDataStyles, (void), {
+	window.__btrcWebDom.views.style(
 		".btrc-grid{position:absolute;inset:0;overflow:auto;contain:strict;font:14px system-ui,sans-serif;color:var(--btrc-fg,#1d1d1f);background:var(--btrc-surface,#fff);outline:none;}" +
 		".btrc-grid table{border-collapse:collapse;table-layout:fixed;display:block;}" +
 		".btrc-grid thead{display:block;position:sticky;top:0;z-index:1;background:var(--btrc-surface,#fff);border-bottom:1px solid var(--btrc-border,#d2d2d7);}" +
@@ -270,7 +279,7 @@ EM_JS(void, btrcJsViewsInstall, (void), {
 		".btrc-grid th{height:36px;font-weight:600;text-align:start;}" +
 		".btrc-grid th button{all:unset;display:flex;align-items:center;gap:4px;cursor:default;}" +
 		".btrc-grid tbody tr[aria-selected=true]{background:color-mix(in srgb,var(--btrc-accent,#0a84ff) 20%,transparent);}" +
-		".btrc-grid:focus-visible tbody tr.btrc-anchor{outline:2px solid var(--btrc-accent,#0a84ff);outline-offset:-2px;}" +
+		".btrc-grid table:focus-visible tbody tr.btrc-anchor{outline:2px solid var(--btrc-accent,#0a84ff);outline-offset:-2px;}" +
 		".btrc-grid .btrc-expander{all:unset;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;transition:transform 0.15s;}" +
 		".btrc-grid tr[aria-expanded=true] .btrc-expander{transform:rotate(90deg);}" +
 		".btrc-tabs{display:flex;flex-direction:column;}" +
@@ -281,7 +290,11 @@ EM_JS(void, btrcJsViewsInstall, (void), {
 		".btrc-tablist .btrc-tab-close,.btrc-tablist .btrc-tab-add{all:unset;min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;}" +
 		".btrc-tablist .btrc-tab-close:hover,.btrc-tablist .btrc-tab-add:hover{background:color-mix(in srgb,currentColor 10%,transparent);}" +
 		".btrc-tabs .btrc-page{position:relative;flex:1;}" +
-		".btrc-tabs .btrc-page[inert]{visibility:hidden;}" +
+		".btrc-tabs .btrc-page[inert]{visibility:hidden;}");
+})
+
+EM_JS(void, btrcJsDialogStyles, (void), {
+	window.__btrcWebDom.views.style(
 		"[popover].btrc-popover{position:fixed;inset:auto;margin:0;padding:0;border:1px solid var(--btrc-border,#d2d2d7);border-radius:12px;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);box-shadow:0 12px 32px rgba(0,0,0,0.24);overflow:hidden;}" +
 		"dialog.btrc-dialog{padding:0;border:0;border-radius:16px;min-width:320px;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);box-shadow:0 24px 48px rgba(0,0,0,0.3);font:14px system-ui,sans-serif;}" +
 		"dialog.btrc-dialog::backdrop{background:rgba(0,0,0,0.4);}" +
@@ -289,9 +302,18 @@ EM_JS(void, btrcJsViewsInstall, (void), {
 		"dialog.btrc-dialog .btrc-dialog-content{position:relative;width:448px;max-width:calc(100vw - 48px);height:200px;}" +
 		"dialog.btrc-dialog footer{display:flex;justify-content:flex-end;gap:8px;padding:12px 24px 20px;}" +
 		"dialog.btrc-dialog footer button{min-height:40px;min-width:72px;padding:0 16px;border-radius:999px;border:1px solid var(--btrc-border,#d2d2d7);background:transparent;color:inherit;font:inherit;}" +
-		"dialog.btrc-dialog footer button.btrc-default{background:var(--btrc-accent,#0a84ff);border-color:transparent;color:#fff;}";
-	(document.head || document.documentElement).appendChild(st);
+		"dialog.btrc-dialog footer button.btrc-default{background:var(--btrc-accent,#0a84ff);border-color:transparent;color:#fff;}");
+})
+
+EM_JS(int, btrcJsViewHelpers, (void), {
+	if (typeof document === "undefined" || !window.__btrcWebDom || window.__btrcWebDom.views) return 0;
+	var w = window.__btrcWebDom;
 	var v = {
+		style: function(css) {
+			var st = document.createElement("style");
+			st.textContent = css;
+			(document.head || document.documentElement).appendChild(st);
+		},
 		tables: Object.create(null),
 		observer: typeof ResizeObserver === "undefined" ? null : new ResizeObserver(function(entries) {
 			for (var i = 0; i < entries.length; i++) {
@@ -314,7 +336,15 @@ EM_JS(void, btrcJsViewsInstall, (void), {
 		scratch: function(text) { w.writeScratch(text, false); }
 	};
 	w.views = v;
+	return 1;
 })
+
+static void btrcJsViewsInstall(void) {
+	if (!btrcJsViewHelpers()) { return; }
+	btrcJsNavigationStyles();
+	btrcJsDataStyles();
+	btrcJsDialogStyles();
+}
 
 EM_JS(double, btrcJsElementSize, (int element, int which), {
 	var w = window.__btrcWebDom;
@@ -574,13 +604,16 @@ EM_JS(void, btrcJsSplitNav, (int split, int host, const char* json, int selected
 })
 
 /* Table: a <table role="grid"> in a scroller; the <tbody> is as tall as every row, and a pool of <tr>s is placed by transform. */
-EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
+EM_JS(void, btrcJsTableBuild, (int table, int outline), {
 	var w = window.__btrcWebDom;
 	var v = w.views;
 	var el = w.nodes[table];
 	el.classList.add("btrc-grid");
-	el.tabIndex = 0;
+	el.tabIndex = -1;
 	var t = document.createElement("table");
+	t.tabIndex = 0;
+	el.btrcLabelTarget = t;
+	el.addEventListener("focus", function() { t.focus({preventScroll: true}); });
 	t.setAttribute("role", outline ? "treegrid" : "grid");
 	t.setAttribute("aria-multiselectable", "true");
 	var head = document.createElement("thead");
@@ -601,6 +634,12 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 		s.rowHeight = coarse ? 48 : 32;
 	};
 	s.measure();
+})
+
+EM_JS(void, btrcJsTableActions, (int table), {
+	var v = window.__btrcWebDom.views;
+	var s = v.tables[table];
+	var el = s.el;
 	s.slot = function() {
 		var tr = document.createElement("tr");
 		tr.setAttribute("role", "row");
@@ -612,13 +651,17 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 			var col = td ? Number(td.dataset.col) : 0;
 			if (ev.target.closest(".btrc-expander")) { Module._btrcWebDomTableExpandAsked(table, tr.btrc.row); return; }
 			if (ev.target.tagName === "INPUT" && ev.target.type === "checkbox") { Module._btrcWebDomTableToggled(table, tr.btrc.row, s.columns[col].id); return; }
+			if (ev.target.tagName === "INPUT") return;
 			var mods = (ev.shiftKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.metaKey ? 8 : 0);
 			Module._btrcWebDomTableClicked(table, tr.btrc.row, s.columns[col] ? s.columns[col].id : 0, mods, ev.detail >= 2 ? 2 : 1);
 		});
 		tr.addEventListener("dblclick", function(ev) {
 			var td = ev.target.closest("td");
 			var col = td ? Number(td.dataset.col) : 0;
-			if (!s.columns[col] || !(s.columns[col].flags & 4)) return;
+			if (!td || ev.target.tagName === "INPUT" || !s.columns[col] || !(s.columns[col].flags & 4)) return;
+			if (s.editor) s.editor.finish(true);
+			var row = tr.btrc.row;
+			var column = s.columns[col].id;
 			var input = document.createElement("input");
 			input.type = "text";
 			input.value = td.querySelector(".btrc-cell-text").textContent;
@@ -626,22 +669,35 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 			input.style.cssText = "position:absolute;inset:2px;font:inherit;";
 			td.style.position = "relative";
 			td.appendChild(input);
+			/* The row element can be recycled while the editor still has focus. */
+			var editor = { row: row, finish: finish };
+			function finish(keep) {
+				if (s.editor !== editor) return;
+				s.editor = null;
+				if (keep && v.tables[table] === s && row < s.rows) { v.scratch(input.value); Module._btrcWebDomTableEditedFromPage(table, row, column); }
+				input.remove();
+			}
+			s.editor = editor;
+			input.addEventListener("keydown", function(e) {
+				if (e.key === "Enter" || e.key === "Escape") {
+					e.preventDefault();
+					finish(e.key === "Enter");
+					s.table.focus({preventScroll: true});
+				}
+				e.stopPropagation();
+			});
+			input.addEventListener("blur", function() { finish(true); });
 			input.focus();
 			input.select();
-			var done = false;
-			function finish(keep) {
-				if (done) return;
-				done = true;
-				if (keep) { v.scratch(input.value); Module._btrcWebDomTableEditedFromPage(table, tr.btrc.row, s.columns[col].id); }
-				input.remove();
-				el.focus();
-			}
-			input.addEventListener("keydown", function(e) { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); e.stopPropagation(); });
-			input.addEventListener("blur", function() { finish(true); });
 		});
 		s.body.appendChild(tr);
 		return tr;
 	};
+})
+
+EM_JS(void, btrcJsTableCells, (int table, const char* chevron), {
+	var v = window.__btrcWebDom.views;
+	var s = v.tables[table];
 	s.cells = function(tr) {
 		tr.textContent = "";
 		tr.btrc = { row: -1, texts: [], symbols: [], checks: [], selected: null, outline: -1 };
@@ -680,6 +736,7 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 		var b = tr.btrc;
 		if (b.row !== row) {
 			b.row = row;
+			tr.id = "btrc-table-" + table + "-row-" + row;
 			tr.style.transform = "translateY(" + row * s.rowHeight + "px)";
 			tr.setAttribute("aria-rowindex", String(row + 2));
 		}
@@ -726,15 +783,24 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 				}
 			}
 		}
-		tr.classList.toggle("btrc-anchor", Module._btrcWebDomTableAnchor(table) === row);
+		tr.classList.toggle("btrc-anchor", s.anchor === row);
 	};
+})
+
+EM_JS(void, btrcJsTableFrames, (int table), {
+	var w = window.__btrcWebDom;
+	var v = w.views;
+	var s = v.tables[table];
+	var el = s.el;
 	/* Once a frame: the pool sized to the view, every <tr> on the row its slot holds now. */
 	s.frame = function() {
 		s.scheduled = false;
+		if (v.tables[table] !== s) return;
 		var height = el.clientHeight - (s.headRow.parentNode.offsetHeight || 0);
 		var visible = Math.max(1, Math.ceil(height / s.rowHeight) + 1);
 		var size = Math.min(s.rows, visible + 8);
 		if (s.pool.length !== size) {
+			if (s.editor) s.editor.finish(true);
 			while (s.pool.length < size) { var tr = s.slot(); s.cells(tr); s.pool.push(tr); }
 			while (s.pool.length > size) s.pool.pop().remove();
 			s.dirty = true;
@@ -744,12 +810,21 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 		if (first < 0) first = 0;
 		var direction = top > s.lastTop ? 1 : top < s.lastTop ? -1 : 0;
 		s.lastTop = top;
-		var start = Math.max(0, first - 4);
-		for (var r = start; r < start + size && r < s.rows; r++) {
+		var start = Math.max(0, Math.min(first - 4, s.rows - size));
+		if (s.editor && (s.editor.row < start || s.editor.row >= start + size)) s.editor.finish(true);
+		s.anchor = Module._btrcWebDomTableAnchor(table);
+		for (var r = start; r < start + size; r++) {
 			var tr2 = s.pool[r % size];
 			if (s.dirty || tr2.btrc.row !== r) s.bind(tr2, r);
 		}
-		for (var k = 0; k < s.pool.length; k++) s.pool[k].hidden = s.pool[k].btrc.row < 0 || s.pool[k].btrc.row >= s.rows;
+		/* A recycled row must stop being the active descendant when it
+		 * no longer represents the keyboard anchor. */
+		var active = s.anchor >= start && s.anchor < start + size ? s.pool[s.anchor % size].id : "";
+		if (active !== s.active) {
+			s.active = active;
+			if (active) s.table.setAttribute("aria-activedescendant", active);
+			else s.table.removeAttribute("aria-activedescendant");
+		}
 		s.dirty = false;
 		if (first !== s.first || direction === 0) {
 			s.first = first;
@@ -758,10 +833,12 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 	};
 	s.schedule = function(dirty) {
 		if (dirty) s.dirty = true;
-		if (!s.scheduled) { s.scheduled = true; requestAnimationFrame(s.frame); }
+		if (!s.scheduled && v.tables[table] === s) { s.scheduled = true; s.request = requestAnimationFrame(s.frame); }
 	};
 	el.addEventListener("scroll", function() { s.schedule(false); }, { passive: true });
 	el.addEventListener("keydown", function(ev) {
+		/* Enter and Space activate the focused control, not the selected row. */
+		if ((ev.key === "Enter" || ev.key === " ") && ev.target.closest("button,input")) return;
 		var k = w.keyCodeFromEvent(ev);
 		var mods = (ev.shiftKey ? 1 : 0) | (ev.ctrlKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.metaKey ? 8 : 0);
 		var reveal = Module._btrcWebDomTableKey(table, k, mods);
@@ -778,15 +855,23 @@ EM_JS(void, btrcJsTableCreate, (int table, int outline, const char* chevron), {
 		s.schedule(true);
 	};
 	if (v.observer) {
-		var ro = new ResizeObserver(function() { s.schedule(true); });
-		ro.observe(el);
+		s.observer = new ResizeObserver(function() { s.schedule(true); });
+		s.observer.observe(el);
 	}
 })
+
+static void btrcJsTableCreate(int table, int outline, const char* chevron) {
+	btrcJsTableBuild(table, outline);
+	btrcJsTableActions(table);
+	btrcJsTableCells(table, chevron);
+	btrcJsTableFrames(table);
+}
 
 EM_JS(void, btrcJsTableColumns, (int table, const char* json), {
 	var w = window.__btrcWebDom;
 	var s = w.views.tables[table];
 	if (!s) return;
+	if (s.editor) s.editor.finish(true);
 	s.columns = JSON.parse(UTF8ToString(json));
 	s.headRow.textContent = "";
 	var total = 0;
@@ -813,10 +898,24 @@ EM_JS(void, btrcJsTableColumns, (int table, const char* json), {
 	s.schedule(true);
 })
 
+/* A sort indicator changes no cells. Keep the focused header and row pool. */
+EM_JS(void, btrcJsTableSort, (int table, int column, int ascending), {
+	var s = window.__btrcWebDom.views.tables[table];
+	if (!s) return;
+	s.columns.forEach(function(c, index) {
+		if (!(c.flags & 2)) return;
+		var order = c.id !== column ? "none" : ascending ? "ascending" : "descending";
+		if (c.sort === order) return;
+		c.sort = order;
+		s.headRow.children[index].setAttribute("aria-sort", order);
+	});
+})
+
 EM_JS(void, btrcJsTableRows, (int table, int rows), {
 	var s = window.__btrcWebDom.views.tables[table];
 	if (!s) return;
 	s.rows = rows;
+	if (s.editor && s.editor.row >= rows) s.editor.finish(false);
 	s.table.setAttribute("aria-rowcount", String(rows + 1));
 	s.body.style.height = rows * s.rowHeight + "px";
 	s.schedule(true);
@@ -841,7 +940,10 @@ EM_JS(void, btrcJsPopoverCreate, (int popover), {
 	el.setAttribute("role", "dialog");
 	el.style.position = "fixed";
 	el.addEventListener("toggle", function(ev) {
-		if (ev.newState === "closed") Module._btrcWebDomPopoverClosedFromPage(popover);
+		/* A queued close can arrive after a new popover has reused this id. */
+		if (ev.newState === "closed" && w.nodes[popover] === el && !el.matches(":popover-open")) {
+			Module._btrcWebDomPopoverClosedFromPage(popover);
+		}
 	});
 	if (w.views.observer) w.views.observer.observe(el);
 })
@@ -959,6 +1061,7 @@ EM_JS(void, btrcJsTabsCreate, (int tabs, int style, const char* addSvg), {
 	var list = document.createElement("div");
 	list.className = "btrc-tablist";
 	list.setAttribute("role", "tablist");
+	el.btrcLabelTarget = list;
 	var add = document.createElement("button");
 	add.type = "button";
 	add.className = "btrc-tab-add";
@@ -984,17 +1087,29 @@ EM_JS(void, btrcJsTabsCreate, (int tabs, int style, const char* addSvg), {
 		ev.preventDefault();
 	});
 	if (style === 0) {
-		list.addEventListener("dragover", function(ev) { ev.preventDefault(); });
+		var dragged = null;
+		list.addEventListener("dragstart", function(ev) {
+			dragged = ev.target.closest("[role=tab]");
+			if (!dragged) return;
+			ev.dataTransfer.effectAllowed = "move";
+			ev.dataTransfer.setData("text/x-btrc-tab", dragged.dataset.tab);
+		});
+		list.addEventListener("dragend", function() { dragged = null; });
+		list.addEventListener("dragover", function(ev) { if (dragged) ev.preventDefault(); });
 		list.addEventListener("drop", function(ev) {
+			if (!dragged || dragged.parentNode !== list) return;
 			ev.preventDefault();
-			var id = Number(ev.dataTransfer.getData("text/x-btrc-tab"));
-			var all = Array.prototype.slice.call(list.querySelectorAll("[role=tab]"));
-			var index = all.length - 1;
+			var all = list.querySelectorAll("[role=tab]");
+			var rtl = getComputedStyle(list).direction === "rtl";
+			var index = 0;
 			for (var i = 0; i < all.length; i++) {
+				if (all[i] === dragged) continue;
 				var r = all[i].getBoundingClientRect();
-				if (ev.clientX < r.left + r.width / 2) { index = i; break; }
+				if (rtl ? ev.clientX > r.left + r.width / 2 : ev.clientX < r.left + r.width / 2) break;
+				index++;
 			}
-			Module._btrcWebDomTabsMoved(tabs, id, index);
+			Module._btrcWebDomTabsMoved(tabs, Number(dragged.dataset.tab), index);
+			dragged = null;
 		});
 	}
 })
@@ -1031,10 +1146,7 @@ EM_JS(void, btrcJsTabsInsert, (int tabs, int index, int tab, int host, const cha
 		x.addEventListener("click", function(ev) { ev.stopPropagation(); Module._btrcWebDomTabsCloseAsked(tabs, tab); });
 		b.appendChild(x);
 	}
-	if (draggable) {
-		b.draggable = true;
-		b.addEventListener("dragstart", function(ev) { ev.dataTransfer.setData("text/x-btrc-tab", String(tab)); });
-	}
+	b.draggable = !!draggable;
 	b.addEventListener("click", function() { Module._btrcWebDomTabsChose(tabs, tab); });
 	var all = list.querySelectorAll("[role=tab]");
 	list.insertBefore(b, index < all.length ? all[index] : list.querySelector(".btrc-tab-add"));
@@ -1056,16 +1168,26 @@ EM_JS(void, btrcJsTabsRemove, (int tabs, int tab), {
 	if (b) b.remove();
 })
 
+EM_JS(void, btrcJsTabsMove, (int tabs, int tab, int before), {
+	var el = window.__btrcWebDom.nodes[tabs];
+	var list = el.querySelector(".btrc-tablist");
+	var b = list.querySelector("#btrc-tab-" + tabs + "-" + tab);
+	var next = list.querySelector(before < 0 ? ".btrc-tab-add" : "#btrc-tab-" + tabs + "-" + before);
+	var focus = b.contains(document.activeElement) ? document.activeElement : null;
+	list.insertBefore(b, next);
+	if (focus) focus.focus({preventScroll: true});
+})
+
 EM_JS(void, btrcJsTabsSelect, (int tabs, int tab, int host), {
 	var w = window.__btrcWebDom;
 	var el = w.nodes[tabs];
 	if (!el) return;
-	el.querySelectorAll("[role=tab]").forEach(function(b) {
+	el.querySelectorAll(":scope > .btrc-tablist > [role=tab]").forEach(function(b) {
 		var on = Number(b.dataset.tab) === tab;
 		b.setAttribute("aria-selected", on ? "true" : "false");
 		b.tabIndex = on ? 0 : -1;
 	});
-	el.querySelectorAll("[role=tabpanel]").forEach(function(p) {
+	el.querySelectorAll(":scope > .btrc-page > [role=tabpanel]").forEach(function(p) {
 		var on = p === w.nodes[host];
 		p.inert = !on;
 		p.style.visibility = on ? "" : "hidden";
@@ -1096,6 +1218,12 @@ EM_JS(void, btrcJsViewForget, (int view), {
 	if (el && w.views.observer) w.views.observer.unobserve(el);
 	if (el && el.tagName === "DIALOG" && el.open) el.close();
 	if (el && el.matches && el.hasAttribute("popover") && el.matches(":popover-open")) el.hidePopover();
+	var table = w.views.tables[view];
+	if (table) {
+		if (table.editor) table.editor.finish(false);
+		if (table.scheduled) cancelAnimationFrame(table.request);
+		if (table.observer) table.observer.disconnect();
+	}
 	delete w.views.tables[view];
 })
 
@@ -1124,6 +1252,7 @@ static void btrcJsSplitApply(int split, int overlay, int h0, int h1, int h2, dou
 static void btrcJsSplitNav(int split, int host, const char* json, int selected) { (void)split; (void)host; (void)json; (void)selected; }
 static void btrcJsTableCreate(int table, int outline, const char* chevron) { (void)table; (void)outline; (void)chevron; }
 static void btrcJsTableColumns(int table, const char* json) { (void)table; (void)json; }
+static void btrcJsTableSort(int table, int column, int ascending) { (void)table; (void)column; (void)ascending; }
 static void btrcJsTableRows(int table, int rows) { (void)table; (void)rows; }
 static void btrcJsTableInvalidate(int table) { (void)table; }
 static void btrcJsTableReveal(int table, int row) { (void)table; (void)row; }
@@ -1144,6 +1273,7 @@ static void btrcJsTabsInsert(int tabs, int index, int tab, int host, const char*
 	(void)tabs; (void)index; (void)tab; (void)host; (void)label; (void)svg; (void)closeSvg; (void)closable; (void)draggable;
 }
 static void btrcJsTabsRemove(int tabs, int tab) { (void)tabs; (void)tab; }
+static void btrcJsTabsMove(int tabs, int tab, int before) { (void)tabs; (void)tab; (void)before; }
 static void btrcJsTabsSelect(int tabs, int tab, int host) { (void)tabs; (void)tab; (void)host; }
 static void btrcJsTabsLabel(int tabs, int tab, const char* label) { (void)tabs; (void)tab; (void)label; }
 static void btrcJsTabsAddButton(int tabs, int shown) { (void)tabs; (void)shown; }
@@ -1318,14 +1448,20 @@ static void splitLayout(View* view, bool quiet) {
 		for (int pane = 0; pane < view->panes; pane++) {
 			if (side(view, pane) && narrow && !view->collapsed[pane]) {
 				view->collapsed[pane] = true;
-				if (!first) { push(view, BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, pane, 1, 0.0, 0.0, 0, NULL); }
+				view->folded[pane] = true;
+				if (!first && !quiet) { push(view, BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, pane, 1, 0.0, 0.0, 0, NULL); }
+			} else if (!narrow && view->folded[pane]) {
+				view->folded[pane] = false;
+				view->collapsed[pane] = false;
+				if (!quiet) { push(view, BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, pane, 0, 0.0, 0.0, 0, NULL); }
 			}
 		}
 	}
 	double sides = 0.0;
 	for (int pane = 0; pane < view->panes; pane++) {
 		if (!side(view, pane)) { continue; }
-		double limit = view->overlay ? view->width - 56.0 : view->width - view->minimum[1];
+		double limit = view->overlay ? view->width - 56.0 : view->width - sides - view->minimum[1];
+		if (!view->overlay && pane == 0 && view->panes == 3 && !view->collapsed[2]) { limit -= view->minimum[2]; }
 		double wanted = view->chosen[pane] > 0.0 ? view->chosen[pane] : view->preferred[pane] > 0.0 ? view->preferred[pane] : view->minimum[pane];
 		view->laid[pane] = clampWidth(view, pane, wanted, limit < 0.0 ? 0.0 : limit);
 		if (!view->overlay && !view->collapsed[pane]) { sides += view->laid[pane]; }
@@ -1397,7 +1533,9 @@ void btrcWebDomSplitSetWidths(int split, int pane, double minimum, double prefer
 }
 
 static void splitCollapse(View* view, int pane, bool collapsed, bool person) {
-	if (!side(view, pane) || view->collapsed[pane] == collapsed) { return; }
+	if (!side(view, pane)) { return; }
+	view->folded[pane] = false;
+	if (view->collapsed[pane] == collapsed) { return; }
 	view->collapsed[pane] = collapsed;
 	if (person) { push(view, BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, pane, collapsed ? 1 : 0, 0.0, 0.0, 0, NULL); }
 	splitLayout(view, !person);
@@ -1650,27 +1788,72 @@ void btrcWebDomTableAddColumn(int table, int column, const char* title, double w
 	tableColumns(view);
 }
 
-static void selectionResize(View* view) {
-	int bytes = (view->rowCount + 7) / 8;
-	if (bytes == view->selectionBytes) { return; }
-	unsigned char* selection = realloc(view->selection, bytes == 0 ? 1u : (size_t)bytes);
-	if (selection == NULL) { return; }
-	if (bytes > view->selectionBytes) { memset(selection + view->selectionBytes, 0, (size_t)(bytes - view->selectionBytes)); }
-	if (view->rowCount % 8 != 0 && bytes > 0) { selection[bytes - 1] &= (unsigned char)((1u << (view->rowCount % 8)) - 1u); }
-	view->selection = selection;
-	view->selectionBytes = bytes;
+static void trimSelection(View* view) {
+	view->nextSelectedIndex = 0;
+	if (view->selectedCount == 0) { return; }
+	while (view->selection[view->firstSelectedByte] == 0u) { view->firstSelectedByte++; }
+	while (view->selection[view->lastSelectedByte] == 0u) { view->lastSelectedByte--; }
 }
 
-static bool selected(const View* view, int row) { return row >= 0 && row < view->rowCount && view->selection != NULL && (view->selection[row / 8] >> (row % 8) & 1u) != 0u; }
+static void selectionResize(View* view) {
+	int tail = view->rowCount % 8;
+	int bytes = view->rowCount / 8 + (tail != 0);
+	/* Shrinking can remove selected rows even within the same byte. */
+	if (view->selectedCount != 0 && view->lastSelectedByte >= view->rowCount / 8) {
+		int boundary = view->rowCount / 8;
+		for (int byte = view->lastSelectedByte; byte >= boundary && byte >= view->firstSelectedByte; byte--) {
+			unsigned int keep = byte == boundary ? (1u << tail) - 1u : 0u;
+			unsigned int removed = view->selection[byte] & ~keep;
+			for (; removed != 0u; removed &= removed - 1u) { view->selectedCount--; }
+			view->selection[byte] &= (unsigned char)keep;
+		}
+		trimSelection(view);
+	}
+	if (bytes != view->selectionBytes) {
+		unsigned char* selection = realloc(view->selection, bytes == 0 ? 1u : (size_t)bytes);
+		if (selection != NULL) { view->selection = selection; }
+		if (bytes > view->selectionBytes) {
+			if (selection == NULL) { return; }
+			memset(selection + view->selectionBytes, 0, (size_t)(bytes - view->selectionBytes));
+		}
+		view->selectionBytes = bytes;
+	}
+}
 
-static void selectRow(View* view, int row, bool on) {
-	if (row < 0 || row >= view->rowCount || view->selection == NULL) { return; }
-	if (on) { view->selection[row / 8] |= (unsigned char)(1u << (row % 8)); }
-	else { view->selection[row / 8] &= (unsigned char)~(1u << (row % 8)); }
+static bool selected(const View* view, int row) { return row >= 0 && row < view->rowCount && row / 8 < view->selectionBytes && (view->selection[row / 8] >> (row % 8) & 1u) != 0u; }
+
+static bool selectRow(View* view, int row, bool on) {
+	int byte = row / 8;
+	if (row < 0 || row >= view->rowCount || byte >= view->selectionBytes || selected(view, row) == on) { return false; }
+	view->selection[byte] ^= (unsigned char)(1u << (row % 8));
+	view->nextSelectedIndex = 0;
+	if (on) {
+		if (view->selectedCount == 0 || byte < view->firstSelectedByte) { view->firstSelectedByte = byte; }
+		if (view->selectedCount == 0 || byte > view->lastSelectedByte) { view->lastSelectedByte = byte; }
+		view->selectedCount++;
+	} else {
+		view->selectedCount--;
+		trimSelection(view);
+	}
+	return true;
 }
 
 static void selectNone(View* view) {
-	if (view->selection != NULL) { memset(view->selection, 0, (size_t)view->selectionBytes); }
+	if (view->selectedCount == 0) { return; }
+	memset(view->selection + view->firstSelectedByte, 0, (size_t)(view->lastSelectedByte - view->firstSelectedByte + 1));
+	view->nextSelectedIndex = 0;
+	view->selectedCount = 0;
+}
+
+static bool selectRange(View* view, int low, int high) {
+	if (view->selectedCount == high - low + 1) {
+		int at = low;
+		while (at <= high && selected(view, at)) { at++; }
+		if (at > high) { return false; }
+	}
+	selectNone(view);
+	for (int at = low; at <= high; at++) { selectRow(view, at, true); }
+	return true;
 }
 
 void btrcWebDomTableSetRowCount(int table, int rows) {
@@ -1706,10 +1889,20 @@ void btrcWebDomTableSetCell(int table, int row, int column, const char* text, co
 
 void btrcWebDomTableReloadRows(int table, int first, int count) {
 	View* view = viewOf(table, KIND_TABLE);
-	if (view == NULL) { return; }
-	for (int row = first < 0 ? 0 : first; row < first + count && row < view->rowCount; row++) {
-		RowSlot* slot = slotOf(view, row);
-		if (slot != NULL) { slot->stale = true; }
+	if (view == NULL || count <= 0) { return; }
+	/* A data source change can invalidate millions of rows. Visit at most
+	 * the slots that could still hold one of those rows. */
+	long long end = (long long)first + count;
+	if (count >= view->ringSize) {
+		for (int index = 0; index < view->ringSize; index++) {
+			RowSlot* slot = &view->ring[index];
+			if (slot->row >= 0 && slot->row >= first && slot->row < end) { slot->stale = true; }
+		}
+	} else {
+		for (int row = first < 0 ? 0 : first; row < end && row < view->rowCount; row++) {
+			RowSlot* slot = slotOf(view, row);
+			if (slot != NULL) { slot->stale = true; }
+		}
 	}
 	view->askedFirst = -1;
 	btrcWebDomTableShown(table, view->shownFirst, view->shownCount, 0);
@@ -1728,28 +1921,37 @@ void btrcWebDomTableSetOutline(int table, int row, int depth, bool expandable, b
 void btrcWebDomTableSetSelection(int table, int first, int count, bool extend) {
 	View* view = viewOf(table, KIND_TABLE);
 	if (view == NULL) { return; }
-	if (!extend) { selectNone(view); }
-	for (int row = first < 0 ? 0 : first; row < first + count && row < view->rowCount; row++) { selectRow(view, row, true); }
+	if (!extend) { selectNone(view); view->anchor = -1; }
+	for (int row = first < 0 ? 0 : first; row < (long long)first + count && row < view->rowCount; row++) { selectRow(view, row, true); }
 	if (count > 0 && first >= 0 && first < view->rowCount) { view->anchor = first; }
 	btrcJsTableInvalidate(table);
 }
 
 int btrcWebDomTableSelectedCount(int table) {
 	View* view = viewOf(table, KIND_TABLE);
-	int count = 0;
-	for (int index = 0; view != NULL && index < view->selectionBytes; index++) {
-		for (unsigned int bits = view->selection[index]; bits != 0u; bits &= bits - 1u) { count++; }
-	}
-	return count;
+	return view == NULL ? 0 : view->selectedCount;
 }
 
 int btrcWebDomTableSelected(int table, int index) {
 	View* view = viewOf(table, KIND_TABLE);
-	if (view == NULL || index < 0) { return -1; }
-	for (int byte = 0; byte < view->selectionBytes; byte++) {
+	if (view == NULL || index < 0 || index >= view->selectedCount) { return -1; }
+	int first = view->firstSelectedByte * 8;
+	if (view->nextSelectedIndex != 0 && index >= view->nextSelectedIndex) {
+		first = view->nextSelectedRow;
+		index -= view->nextSelectedIndex;
+	} else {
+		view->nextSelectedIndex = 0;
+	}
+	for (int byte = first / 8; byte <= view->lastSelectedByte; byte++) {
 		if (view->selection[byte] == 0u) { continue; }
-		for (int bit = 0; bit < 8; bit++) {
-			if ((view->selection[byte] >> bit & 1u) != 0u && index-- == 0) { return byte * 8 + bit; }
+		for (int bit = byte == first / 8 ? first % 8 : 0; bit < 8; bit++) {
+			if ((view->selection[byte] >> bit & 1u) == 0u) { continue; }
+			view->nextSelectedIndex++;
+			if (index-- == 0) {
+				int row = byte * 8 + bit;
+				view->nextSelectedRow = row + 1;
+				return row;
+			}
 		}
 	}
 	return -1;
@@ -1762,10 +1964,10 @@ void btrcWebDomTableScrollToRow(int table, int row) {
 
 void btrcWebDomTableSetSort(int table, int column, bool ascending) {
 	View* view = viewOf(table, KIND_TABLE);
-	if (view == NULL) { return; }
+	if (view == NULL || (column == view->sortColumn && ascending == view->ascending)) { return; }
 	view->sortColumn = column;
 	view->ascending = ascending;
-	tableColumns(view);
+	btrcJsTableSort(table, column, ascending);
 }
 
 /* Asks BTRC for the rows on screen and a screenful ahead, when one of them is missing or stale. */
@@ -1796,21 +1998,21 @@ BTRC_WEB_KEEPALIVE void btrcWebDomTableClicked(int table, int row, int column, i
 	View* view = viewOf(table, KIND_TABLE);
 	if (view == NULL || row < 0 || row >= view->rowCount) { return; }
 	(void)column;
+	bool changed;
+	int previousAnchor = view->anchor;
 	if ((modifiers & MOD_SHIFT) != 0 && view->anchor >= 0) {
-		selectNone(view);
 		int low = view->anchor < row ? view->anchor : row;
 		int high = view->anchor < row ? row : view->anchor;
-		for (int at = low; at <= high; at++) { selectRow(view, at, true); }
+		changed = selectRange(view, low, high);
 	} else if ((modifiers & (MOD_CTRL | MOD_META)) != 0) {
-		selectRow(view, row, !selected(view, row));
+		changed = selectRow(view, row, !selected(view, row));
 		view->anchor = row;
 	} else {
-		selectNone(view);
-		selectRow(view, row, true);
+		changed = selectRange(view, row, row);
 		view->anchor = row;
 	}
-	btrcJsTableInvalidate(table);
-	push(view, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, NULL);
+	if (changed || previousAnchor != view->anchor) { btrcJsTableInvalidate(table); }
+	if (changed) { push(view, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, NULL); }
 	if (clicks >= 2) { push(view, BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED, row, 0, 0.0, 0.0, 0, NULL); }
 }
 
@@ -1827,7 +2029,7 @@ BTRC_WEB_KEEPALIVE int btrcWebDomTableKey(int table, int key, int modifiers) {
 		case KEY_HOME: next = 0; break;
 		case KEY_END: next = view->rowCount - 1; break;
 		case KEY_PAGE_UP: next = at - page; break;
-		case KEY_PAGE_DOWN: next = at + page; break;
+		case KEY_PAGE_DOWN: next = page >= view->rowCount - at ? view->rowCount - 1 : at + page; break;
 		case KEY_RETURN:
 			if (view->anchor >= 0) { push(view, BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED, view->anchor, 0, 0.0, 0.0, 0, NULL); }
 			return -1;
@@ -1844,21 +2046,18 @@ BTRC_WEB_KEEPALIVE int btrcWebDomTableKey(int table, int key, int modifiers) {
 	}
 	if (next < 0) { next = 0; }
 	if (next >= view->rowCount) { next = view->rowCount - 1; }
-	if ((modifiers & MOD_SHIFT) != 0 && view->anchor >= 0) {
-		selectRow(view, next, true);
-	} else {
-		selectNone(view);
-		selectRow(view, next, true);
-	}
+	bool extend = (modifiers & MOD_SHIFT) != 0 && view->anchor >= 0;
+	bool changed = extend ? selectRow(view, next, true) : selectRange(view, next, next);
+	if (changed || view->anchor != next) { btrcJsTableInvalidate(table); }
 	view->anchor = next;
-	btrcJsTableInvalidate(table);
-	push(view, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, NULL);
+	if (changed) { push(view, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, NULL); }
 	return next;
 }
 
 BTRC_WEB_KEEPALIVE void btrcWebDomTableToggled(int table, int row, int column) {
 	View* view = viewOf(table, KIND_TABLE);
-	int index = view == NULL ? -1 : columnIndex(view, column);
+	if (view == NULL || row < 0 || row >= view->rowCount) { return; }
+	int index = columnIndex(view, column);
 	if (index < 0 || (view->columns[index].flags & TABLE_CHECK_BOX) == 0u) { return; }
 	RowSlot* slot = slotOf(view, row);
 	bool now = !(slot != NULL && index < slot->cellCount && slot->cells[index].checked);
@@ -1869,7 +2068,8 @@ BTRC_WEB_KEEPALIVE void btrcWebDomTableToggled(int table, int row, int column) {
 
 void btrcWebDomTableEdited(int table, int row, int column, const char* text) {
 	View* view = viewOf(table, KIND_TABLE);
-	int index = view == NULL ? -1 : columnIndex(view, column);
+	if (view == NULL || row < 0 || row >= view->rowCount) { return; }
+	int index = columnIndex(view, column);
 	if (index < 0 || (view->columns[index].flags & TABLE_EDITABLE) == 0u) { return; }
 	push(view, BTRC_WEB_DOM_VIEW_TABLE_EDITED, row, column, 0.0, 0.0, 0, text);
 }
@@ -1959,7 +2159,8 @@ void btrcWebDomPopoverSetSize(int popover, double width, double height) {
 bool btrcWebDomPopoverShow(int popover, int anchor, int window, double x, double y, double width, double height, int edge) {
 	View* view = viewOf(popover, KIND_POPOVER);
 	if (view == NULL || (anchor <= 0 && window <= 0)) { return false; }
-	if (window > 0 && view->window != window) {
+	/* A previous window may have closed and its element id been reused. */
+	if (window > 0 && (!view->shown || view->window != window)) {
 		btrcWebDomElementAppendChild(window, popover);
 		view->window = window;
 	}
@@ -2136,7 +2337,20 @@ BTRC_WEB_KEEPALIVE void btrcWebDomTabsCloseAsked(int tabs, int tab) {
 
 BTRC_WEB_KEEPALIVE void btrcWebDomTabsMoved(int tabs, int tab, int index) {
 	View* view = viewOf(tabs, KIND_TABS);
-	if (view != NULL && view->style == 0 && tabOf(view, tab) != NULL) { push(view, BTRC_WEB_DOM_VIEW_TAB_MOVED, tab, index, 0.0, 0.0, 0, NULL); }
+	if (view == NULL || view->style != 0 || index < 0 || index >= view->tabCount) { return; }
+	Tab* found = tabOf(view, tab);
+	if (found == NULL) { return; }
+	int at = (int)(found - view->tabs);
+	if (at == index) { return; }
+	Tab moved = *found;
+	if (at < index) {
+		memmove(found, found + 1, (size_t)(index - at) * sizeof *found);
+	} else {
+		memmove(&view->tabs[index + 1], &view->tabs[index], (size_t)(at - index) * sizeof *found);
+	}
+	view->tabs[index] = moved;
+	btrcJsTabsMove(tabs, tab, index + 1 < view->tabCount ? view->tabs[index + 1].id : -1);
+	push(view, BTRC_WEB_DOM_VIEW_TAB_MOVED, tab, index, 0.0, 0.0, 0, NULL);
 }
 
 BTRC_WEB_KEEPALIVE void btrcWebDomTabsAddAsked(int tabs) {
