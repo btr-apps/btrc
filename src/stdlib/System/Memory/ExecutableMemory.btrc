@@ -1,0 +1,253 @@
+//! Portable W^X (`write-xor-execute`) virtual memory arena for JIT compilers
+//! and dynamic binary translators.
+//!
+//! `ExecutableMemory` allocates page-aligned executable code storage backed by:
+//! - macOS: `mmap(..., MAP_JIT)` with `pthread_jit_write_protect_np` and `sys_icache_invalidate`
+//! - Linux and Android: `mmap` + `mprotect` (`PROT_READ|PROT_WRITE` <-> `PROT_READ|PROT_EXEC`)
+//!   and `__builtin___clear_cache`
+//! - Windows: `VirtualAlloc` + `VirtualProtect` (`PAGE_READWRITE` <-> `PAGE_EXECUTE_READ`)
+//!   and `FlushInstructionCache`
+//! - iOS and Web: cleanly reports `ExecutableMemory.isSupported() == false`
+//!
+//! Single-instruction writes (`writeU32`, `patchU32`, `writeU64`, `writeBytes`)
+//! automatically bracket W^X transitions and instruction-cache invalidation.
+//! For emitting multi-instruction blocks with one W^X toggle and one icache
+//! flush, wrap writes in `beginWrite()` and `endWrite()`.
+
+import Library.Core.Bytes;
+
+/// Page-aligned W^X executable code region with automatic RAII release.
+class ExecutableMemory {
+	private BtrcExecMem? _handle;
+	private bool _open;
+
+	private ExecutableMemory(BtrcExecMem handle) {
+		self._handle = handle;
+		self._open = true;
+	}
+
+	/// Whether this host platform allows allocating W^X executable JIT memory.
+	///
+	/// @returns true on macOS, Linux, Android, and Windows; false on iOS and Web
+	class bool isSupported() { return btrcExecMemSupported() != 0; }
+
+	/// Host virtual memory page size in bytes.
+	///
+	/// @returns page size (typically 4096 or 16384)
+	class long long pageSize() { return (long long)btrcExecMemPageSize(); }
+
+	/// Allocates a page-aligned W^X executable code arena of at least `minimumBytes`.
+	///
+	/// The region begins in execute-ready (non-writable) state.
+	///
+	/// @param minimumBytes requested minimum capacity in bytes (`> 0`)
+	/// @returns an open executable code region
+	/// @throws when `minimumBytes <= 0`, the platform forbids JIT allocation, or OS mapping fails
+	class ExecutableMemory allocate(long long minimumBytes) {
+		if (minimumBytes <= 0LL) { throw f"ExecutableMemory.allocate: minimumBytes must be > 0, got {minimumBytes}"; }
+		if (btrcExecMemSupported() == 0) { throw "ExecutableMemory.allocate: W^X JIT memory is unsupported on this platform"; }
+		var raw = btrcExecMemAlloc((size_t)minimumBytes);
+		if (raw == null) { throw f"ExecutableMemory.allocate: failed to map {minimumBytes} bytes of executable memory"; }
+		return ExecutableMemory(raw);
+	}
+
+	/// Whether this region is still mapped and usable.
+	public bool isOpen() { return self._open; }
+
+	/// Whether this region is currently inside a `beginWrite()`/`endWrite()` batch.
+	public bool isWritable() {
+		if (!self._open) { return false; }
+		return btrcExecMemIsWritable(self._handle) != 0;
+	}
+
+	/// Actual page-aligned byte capacity of this region, or 0 after `close()`.
+	public long long capacity() {
+		if (!self._open) { return 0LL; }
+		return (long long)btrcExecMemCapacity(self._handle);
+	}
+
+	/// Base virtual address of this executable mapping, or 0 after `close()`.
+	///
+	/// Used by JIT emitters for PC-relative offsets and direct block chaining.
+	public unsigned long long baseAddress() {
+		if (!self._open) { return 0ULL; }
+		return (unsigned long long)btrcExecMemBaseAddress(self._handle);
+	}
+
+	/// Virtual address of `offset` bytes from `baseAddress()`.
+	///
+	/// @param offset byte offset within `[0, capacity())`
+	/// @returns `baseAddress() + (unsigned long long)offset`
+	/// @throws when closed or `offset` is out of range
+	public unsigned long long addressAt(long long offset) {
+		if (!self._open) { throw "ExecutableMemory: region is closed"; }
+		long long cap = self.capacity();
+		if (offset < 0LL || offset >= cap) { throw f"ExecutableMemory.addressAt: offset {offset} out of range [0, {cap})"; }
+		return self.baseAddress() + (unsigned long long)offset;
+	}
+
+	/// Transitions this region to writable (non-executable) mode for batched code emission.
+	///
+	/// Calls may be nested; the outermost `endWrite()` flushes the tracked dirty
+	/// instruction range and restores execute permission.
+	///
+	/// @throws when closed or the OS W^X transition fails
+	public void beginWrite() {
+		if (!self._open) { throw "ExecutableMemory.beginWrite: region is closed"; }
+		if (btrcExecMemBeginWrite(self._handle) == 0) { throw "ExecutableMemory.beginWrite: failed to enter writable W^X state"; }
+	}
+
+	/// Finishes a write batch, invalidating the instruction cache and restoring execute permission.
+	///
+	/// When `flushLength <= 0`, invalidates the exact dirty span written since `beginWrite()`.
+	///
+	/// @param flushOffset explicit flush start offset when `flushLength > 0`
+	/// @param flushLength explicit flush length in bytes, or `<= 0` for tracked dirty range
+	/// @throws when closed, not writable, or the OS W^X/icache transition fails
+	public void endWrite(long long flushOffset = 0LL, long long flushLength = 0LL) {
+		if (!self._open) { throw "ExecutableMemory.endWrite: region is closed"; }
+		size_t fOff = flushOffset > 0LL ? (size_t)flushOffset : (size_t)0;
+		size_t fLen = flushLength > 0LL ? (size_t)flushLength : (size_t)0;
+		if (btrcExecMemEndWrite(self._handle, fOff, fLen) == 0) { throw "ExecutableMemory.endWrite: failed to restore executable W^X state"; }
+	}
+
+	/// Writes a little-endian 32-bit instruction word at `offset`.
+	///
+	/// Automatically brackets W^X toggle and icache flush when called outside `beginWrite()`.
+	///
+	/// @param offset byte offset (`0 <= offset <= capacity() - 4`)
+	/// @param word 32-bit instruction or data word
+	/// @throws when closed, out of bounds, or write fails
+	public void writeU32(long long offset, uint word) {
+		if (!self._open) { throw "ExecutableMemory.writeU32: region is closed"; }
+		if (offset < 0LL || btrcExecMemWriteU32(self._handle, (size_t)offset, word) == 0) {
+			throw f"ExecutableMemory.writeU32: write failed at offset {offset}";
+		}
+	}
+
+	/// Hot-patches a 32-bit instruction word (such as an ARM64 direct branch slot
+	/// for block chaining), bracketing W^X toggle and 4-byte icache invalidation.
+	///
+	/// @param offset byte offset (`0 <= offset <= capacity() - 4`)
+	/// @param word replacement 32-bit instruction word
+	/// @throws when closed, out of bounds, or patch fails
+	public void patchU32(long long offset, uint word) { self.writeU32(offset, word); }
+
+	/// Writes a little-endian 64-bit word (literal pool constant or pointer) at `offset`.
+	///
+	/// @param offset byte offset (`0 <= offset <= capacity() - 8`)
+	/// @param word 64-bit word
+	/// @throws when closed, out of bounds, or write fails
+	public void writeU64(long long offset, unsigned long long word) {
+		if (!self._open) { throw "ExecutableMemory.writeU64: region is closed"; }
+		if (offset < 0LL || btrcExecMemWriteU64(self._handle, (size_t)offset, word) == 0) {
+			throw f"ExecutableMemory.writeU64: write failed at offset {offset}";
+		}
+	}
+
+	/// Writes `data` bytes starting at `offset` (ideal for variable-length x86-64 code).
+	///
+	/// @param offset byte offset within `[0, capacity() - data.length]`
+	/// @param data machine code bytes to write
+	/// @throws when closed, out of bounds, or write fails
+	public void writeBytes(long long offset, Bytes data) {
+		if (!self._open) { throw "ExecutableMemory.writeBytes: region is closed"; }
+		if (data == null) { throw "ExecutableMemory.writeBytes: data is null"; }
+		if (data.length == 0) { return; }
+		if (offset < 0LL || btrcExecMemWriteBytes(self._handle, (size_t)offset, (const unsigned char*)data.rawPointer(), (size_t)data.length) == 0) {
+			throw f"ExecutableMemory.writeBytes: write of {data.length} bytes failed at offset {offset}";
+		}
+	}
+
+	/// Writes a borrowed byte span starting at `offset` with zero intermediate copies.
+	///
+	/// @param offset byte offset within `[0, capacity() - data.length]`
+	/// @param data borrowed machine code bytes
+	/// @throws when closed, invalid, out of bounds, or write fails
+	public void writeSpan(long long offset, Span<const unsigned char> data) {
+		if (!self._open) { throw "ExecutableMemory.writeSpan: region is closed"; }
+		if (data.length == (size_t)0) { return; }
+		if (!data.isValid() || offset < 0LL || btrcExecMemWriteBytes(self._handle, (size_t)offset, data.data, data.length) == 0) {
+			throw f"ExecutableMemory.writeSpan: write failed at offset {offset}";
+		}
+	}
+
+	/// Reads a little-endian 32-bit instruction word at `offset`.
+	///
+	/// @param offset byte offset (`0 <= offset <= capacity() - 4`)
+	/// @returns the 32-bit word stored at `offset`
+	/// @throws when closed or out of bounds
+	public uint readU32(long long offset) {
+		if (!self._open) { throw "ExecutableMemory.readU32: region is closed"; }
+		unsigned int word = 0u;
+		if (offset < 0LL || btrcExecMemReadU32(self._handle, (size_t)offset, &word) == 0) {
+			throw f"ExecutableMemory.readU32: read failed at offset {offset}";
+		}
+		return (uint)word;
+	}
+
+	/// Explicitly invalidates the host instruction cache for `[offset, offset + length)`.
+	///
+	/// @param offset byte offset
+	/// @param length byte length (`> 0`)
+	/// @throws when closed or out of bounds
+	public void flushInstructionCache(long long offset, long long length) {
+		if (!self._open) { throw "ExecutableMemory.flushInstructionCache: region is closed"; }
+		if (offset < 0LL || length <= 0LL || btrcExecMemFlush(self._handle, (size_t)offset, (size_t)length) == 0) {
+			throw f"ExecutableMemory.flushInstructionCache: flush failed for [{offset}, +{length})";
+		}
+	}
+
+	private void requireExecutableEntry(long long entryOffset) {
+		if (!self._open) { throw "ExecutableMemory: region is closed"; }
+		if (btrcExecMemIsWritable(self._handle) != 0) { throw "ExecutableMemory: cannot execute while writable (call endWrite() first)"; }
+		long long cap = (long long)btrcExecMemCapacity(self._handle);
+		if (entryOffset < 0LL || entryOffset >= cap) {
+			throw f"ExecutableMemory: entryOffset {entryOffset} out of range [0, {cap})";
+		}
+	}
+
+	/// Invokes generated machine code at `entryOffset` with signature `uint64_t(void)`.
+	public unsigned long long call0(long long entryOffset) {
+		self.requireExecutableEntry(entryOffset);
+		return (unsigned long long)btrcExecMemCall0(self._handle, (size_t)entryOffset);
+	}
+
+	/// Invokes generated machine code at `entryOffset` with signature `uint64_t(uint64_t)`.
+	public unsigned long long call1(long long entryOffset, unsigned long long arg0) {
+		self.requireExecutableEntry(entryOffset);
+		return (unsigned long long)btrcExecMemCall1(self._handle, (size_t)entryOffset, arg0);
+	}
+
+	/// Invokes generated machine code at `entryOffset` with signature `uint64_t(uint64_t, uint64_t)`.
+	public unsigned long long call2(long long entryOffset, unsigned long long arg0, unsigned long long arg1) {
+		self.requireExecutableEntry(entryOffset);
+		return (unsigned long long)btrcExecMemCall2(self._handle, (size_t)entryOffset, arg0, arg1);
+	}
+
+	/// Invokes generated machine code at `entryOffset` with two 64-bit integer/pointer arguments
+	/// (convenience alias for `call2`, with optional second argument defaulting to 0).
+	public unsigned long long callWithU64(long long entryOffset, unsigned long long arg0, unsigned long long arg1 = 0ULL) { return self.call2(entryOffset, arg0, arg1); }
+
+	/// Invokes generated machine code at `entryOffset` with signature `uint64_t(uint64_t, uint64_t, uint64_t)`.
+	public unsigned long long call3(long long entryOffset, unsigned long long arg0, unsigned long long arg1, unsigned long long arg2) {
+		self.requireExecutableEntry(entryOffset);
+		return (unsigned long long)btrcExecMemCall3(self._handle, (size_t)entryOffset, arg0, arg1, arg2);
+	}
+
+	/// Invokes generated machine code at `entryOffset` with signature `uint64_t(uint64_t, uint64_t, uint64_t, uint64_t)`.
+	public unsigned long long call4(long long entryOffset, unsigned long long arg0, unsigned long long arg1, unsigned long long arg2, unsigned long long arg3) {
+		self.requireExecutableEntry(entryOffset);
+		return (unsigned long long)btrcExecMemCall4(self._handle, (size_t)entryOffset, arg0, arg1, arg2, arg3);
+	}
+
+	/// Releases the underlying OS executable mapping immediately. Idempotent.
+	public void close() {
+		if (!self._open) { return; }
+		self._open = false;
+		self._handle = null;
+	}
+
+	/// Releases the OS mapping automatically if not already closed.
+	public void __del__() { self.close(); }
+}

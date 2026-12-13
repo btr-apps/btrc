@@ -1,0 +1,67 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_system_memory"
+exports = ["ExecutableMemory"]
+
+[dependencies]
+Core = { path = "../../Core" }
+
+[[native.bindings]]
+module = "ExecutableMemory"
+header = "ExecutableMemoryNative.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"BtrcExecMem",
+	"btrcExecMemSupported",
+	"btrcExecMemPageSize",
+	"btrcExecMemAlloc",
+	"btrcExecMemFree",
+	"btrcExecMemCapacity",
+	"btrcExecMemBaseAddress",
+	"btrcExecMemIsWritable",
+	"btrcExecMemBeginWrite",
+	"btrcExecMemEndWrite",
+	"btrcExecMemWriteU32",
+	"btrcExecMemWriteU64",
+	"btrcExecMemWriteBytes",
+	"btrcExecMemReadU32",
+	"btrcExecMemFlush",
+	"btrcExecMemCall0",
+	"btrcExecMemCall1",
+	"btrcExecMemCall2",
+	"btrcExecMemCall3",
+	"btrcExecMemCall4"
+]
+owned-results = ["btrcExecMemAlloc"]
+borrowed-parameters = [
+	"btrcExecMemCapacity.mem",
+	"btrcExecMemBaseAddress.mem",
+	"btrcExecMemIsWritable.mem",
+	"btrcExecMemBeginWrite.mem",
+	"btrcExecMemEndWrite.mem",
+	"btrcExecMemWriteU32.mem",
+	"btrcExecMemWriteU64.mem",
+	"btrcExecMemWriteBytes.mem",
+	"btrcExecMemReadU32.mem",
+	"btrcExecMemFlush.mem",
+	"btrcExecMemCall0.mem",
+	"btrcExecMemCall1.mem",
+	"btrcExecMemCall2.mem",
+	"btrcExecMemCall3.mem",
+	"btrcExecMemCall4.mem"
+]
+read-only-borrows = ["btrcExecMemWriteBytes.data"]
+os = ["android", "ios", "linux", "macos", "web", "windows"]
+
+[native.bindings.resources.BtrcExecMem]
+ownership = "unique"
+release = "btrcExecMemFree"
+
+[[native.sources]]
+path = "ExecutableMemoryNative.c"
+language = "c"
+standard = "c11"
+modules = ["ExecutableMemory"]
+os = ["android", "ios", "linux", "macos", "web", "windows"]

@@ -1,0 +1,9 @@
+//! Low-level OS virtual memory primitives for native code generation and W^X
+//! executable code caches.
+//!
+//! `ExecutableMemory` allocates page-aligned write-xor-execute (`W^X`) regions
+//! using `MAP_JIT` and `pthread_jit_write_protect_np` + `sys_icache_invalidate`
+//! on macOS, `mmap`/`mprotect` + `__builtin___clear_cache` on Linux and
+//! Android, and `VirtualAlloc`/`VirtualProtect` + `FlushInstructionCache` on
+//! Windows, with typed invocation trampolines and automatic dirty-range
+//! instruction-cache invalidation.
