@@ -24,3 +24,8 @@
 //!
 //! `import Library.Media.Image;` brings in `Pixels`, `EncodedImage` and
 //! `DDSEncodedImageDecoder`; every other module is imported by name.
+//!
+//! For `--no-stdlib` C11 callers that cannot link the BTRC runtime (preload
+//! renderers, Vulkan layers, foreign host engines), `ImageDecode.h` exposes a
+//! runtime-free RGBA8 PNG and JPEG decoder with optional Apple ImageIO and
+//! Windows WIC fast paths.
