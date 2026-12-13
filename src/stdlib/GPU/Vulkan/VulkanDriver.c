@@ -717,11 +717,23 @@ static bool bvk_create_window_surface(const BtrcGpuSurfaceSource* source, VkSurf
     VkResult result = VK_ERROR_EXTENSION_NOT_PRESENT;
 #if defined(_WIN32)
     /* A composition source that names its host window is presented to that
-     * window: Vulkan has no composition swapchain. */
+     * window: Vulkan has no composition swapchain. Look up GetWindowLongPtrW
+     * from an already-loaded user32.dll so VulkanDriver.c stays kernel32-only. */
     HWND window = (HWND)source->second;
     bool windowed = source->kind == BTRC_GPU_SURFACE_WIN32 || (source->kind == BTRC_GPU_SURFACE_COMPOSITION && window != NULL);
     if (windowed && bvk.CreateWin32SurfaceKHR != NULL) {
-        HINSTANCE instance = source->kind == BTRC_GPU_SURFACE_WIN32 ? (HINSTANCE)source->first : (HINSTANCE)GetWindowLongPtrW(window, GWLP_HINSTANCE);
+        HINSTANCE instance = source->kind == BTRC_GPU_SURFACE_WIN32 ? (HINSTANCE)source->first : NULL;
+        if (instance == NULL) {
+            HMODULE user32 = GetModuleHandleW(L"user32.dll");
+            FARPROC proc = user32 != NULL ? GetProcAddress(user32, "GetWindowLongPtrW") : NULL;
+            if (proc != NULL) {
+                typedef LONG_PTR (WINAPI *BvkGetWindowLongPtrW)(HWND, int);
+                BvkGetWindowLongPtrW getLongPtr = NULL;
+                memcpy(&getLongPtr, &proc, sizeof getLongPtr);
+                instance = (HINSTANCE)getLongPtr(window, GWLP_HINSTANCE);
+            }
+            if (instance == NULL) { instance = GetModuleHandleW(NULL); }
+        }
         VkWin32SurfaceCreateInfoKHR create = {
             .sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
             .hinstance = instance,
