@@ -403,6 +403,7 @@
             "src/runtime/gpu/"
             "src/stdlib/GPU/"
           ];
+          files = [ "src/stdlib/Media/Image/ImageDecode.h" ];
           excludedPrefixes = [ ];
         };
         # Exactly the import closure of src/runtime/link_plan/native_plan.py,
@@ -589,6 +590,8 @@
               "$out/lib/pkgconfig" \
               "$licenseRoot/third-party/vulkan-headers"
             install -m 0644 src/runtime/gpu/btrc_gpu_driver.h "$out/include/"
+            install -m 0644 src/stdlib/GPU/AssetResidency.h "$out/include/"
+            install -m 0644 src/stdlib/Media/Image/ImageDecode.h "$out/include/"
             install -m 0644 libbtrc_gpu.a "$out/lib/"
             install -m 0644 ${./LICENSE} "$licenseRoot/LICENSE"
             install -m 0644 src/stdlib/GPU/Vulkan/khronos/KHRONOS-LICENSE.txt \

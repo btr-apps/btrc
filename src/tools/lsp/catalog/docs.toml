@@ -2588,6 +2588,11 @@ doc = "One turn: waits up to `waitMillis` for a report, and lists when one came 
 
 [[members]]
 type = "AudioDeviceWatchLoop"
+name = "stepImmediate"
+doc = "One non-sleeping turn for single-threaded hosts: checks for a pending report without sleeping and lists when one arrived or a timer is due."
+
+[[members]]
+type = "AudioDeviceWatchLoop"
 name = "stop"
 doc = "Asks the thread to finish its turn and stop. Any thread."
 
@@ -4030,6 +4035,26 @@ doc = "The two's-complement bits of an `int`."
 type = "BitPattern32"
 name = "signedInteger"
 doc = "The `int` whose two's-complement bits are `bits`."
+
+[[members]]
+type = "BitPattern64"
+name = "floatingPoint"
+doc = "The IEEE 754 double-precision `double` whose bits are `bits`."
+
+[[members]]
+type = "BitPattern64"
+name = "fromFloatingPoint"
+doc = "The IEEE 754 bits of a `double`."
+
+[[members]]
+type = "BitPattern64"
+name = "fromSignedInteger"
+doc = "The two's-complement bits of a `long long`."
+
+[[members]]
+type = "BitPattern64"
+name = "signedInteger"
+doc = "The `long long` whose two's-complement bits are `bits`."
 
 [[members]]
 type = "BitReader"
@@ -5524,7 +5549,17 @@ doc = "Computes a multi-level `L0..L(levels-1)` waveform peak and RMS mipmap pyr
 [[members]]
 type = "CPUDSP"
 name = "computeYinCmndf"
-doc = "Computes YIN Cumulative Mean Normalized Difference Function (`d'(tau)`) across `minLag..maxLag`."
+doc = "Computes YIN Cumulative Mean Normalized Difference Function (`d'(tau)`) across `minLag..maxLag` using O(N log N) double-precision FFT cross-correlation with cached scratch buffers."
+
+[[members]]
+type = "CPUDSP"
+name = "computeYinCmndfInto"
+doc = "Computes YIN CMNDF (`d'(tau)`) across `minLag..maxLag` into caller-provided `outCmndf` using a caller-owned `YinCmndfScratch` with zero per-call heap allocations once warmed up."
+
+[[members]]
+type = "CPUDSP"
+name = "computeYinCmndfSpanInto"
+doc = "Computes YIN CMNDF (`d'(tau)`) across `minLag..maxLag` from a borrowed mono `Span<const float>` into `Span<float>` using a caller-owned `YinCmndfScratch` with zero heap allocations once warmed up."
 
 [[members]]
 type = "CPUDSP"
@@ -7708,6 +7743,11 @@ doc = "Every spec, in registration order."
 
 [[members]]
 type = "CommandRegistry"
+name = "clear"
+doc = "Removes all registered commands, queries, and identifier domains."
+
+[[members]]
+type = "CommandRegistry"
 name = "entry"
 doc = "The entry named `name`, or null."
 
@@ -8075,6 +8115,11 @@ doc = "Whether the active history can undo a step."
 type = "Commands"
 name = "changed"
 doc = "Records that the document changed through this dispatcher. Handlers never call this."
+
+[[members]]
+type = "Commands"
+name = "close"
+doc = "Releases all registered command handlers, observers, history, and document references so owners can tear down app-level command graphs deterministically on the owning thread. Idempotent."
 
 [[members]]
 type = "Commands"
@@ -12415,6 +12460,126 @@ doc = "The captured stdout with surrounding whitespace removed, for a command th
 type = "ExecResult"
 name = "wasTimedOut"
 doc = "Whether the run's timeout killed the child."
+
+[[members]]
+type = "ExecutableMemory"
+name = "addressAt"
+doc = "Virtual address of `offset` bytes from `baseAddress()`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "allocate"
+doc = "Allocates a page-aligned W^X executable code arena of at least `minimumBytes`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "baseAddress"
+doc = "Base virtual address of this executable mapping, or 0 after `close()`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "beginWrite"
+doc = "Transitions this region to writable (non-executable) mode for batched code emission."
+
+[[members]]
+type = "ExecutableMemory"
+name = "call0"
+doc = "Invokes generated machine code at `entryOffset` with signature `uint64_t(void)`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "call1"
+doc = "Invokes generated machine code at `entryOffset` with signature `uint64_t(uint64_t)`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "call2"
+doc = "Invokes generated machine code at `entryOffset` with signature `uint64_t(uint64_t, uint64_t)`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "call3"
+doc = "Invokes generated machine code at `entryOffset` with signature `uint64_t(uint64_t, uint64_t, uint64_t)`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "call4"
+doc = "Invokes generated machine code at `entryOffset` with signature `uint64_t(uint64_t, uint64_t, uint64_t, uint64_t)`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "callWithU64"
+doc = "Invokes generated machine code at `entryOffset` with two 64-bit integer/pointer arguments (convenience alias for `call2`, with optional second argument defaulting to 0)."
+
+[[members]]
+type = "ExecutableMemory"
+name = "capacity"
+doc = "Actual page-aligned byte capacity of this region, or 0 after `close()`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "close"
+doc = "Releases the underlying OS executable mapping immediately. Idempotent."
+
+[[members]]
+type = "ExecutableMemory"
+name = "endWrite"
+doc = "Finishes a write batch, invalidating the instruction cache and restoring execute permission."
+
+[[members]]
+type = "ExecutableMemory"
+name = "flushInstructionCache"
+doc = "Explicitly invalidates the host instruction cache for `[offset, offset + length)`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "isOpen"
+doc = "Whether this region is still mapped and usable."
+
+[[members]]
+type = "ExecutableMemory"
+name = "isSupported"
+doc = "Whether this host platform allows allocating W^X executable JIT memory."
+
+[[members]]
+type = "ExecutableMemory"
+name = "isWritable"
+doc = "Whether this region is currently inside a `beginWrite()`/`endWrite()` batch."
+
+[[members]]
+type = "ExecutableMemory"
+name = "pageSize"
+doc = "Host virtual memory page size in bytes."
+
+[[members]]
+type = "ExecutableMemory"
+name = "patchU32"
+doc = "Hot-patches a 32-bit instruction word (such as an ARM64 direct branch slot for block chaining), bracketing W^X toggle and 4-byte icache invalidation."
+
+[[members]]
+type = "ExecutableMemory"
+name = "readU32"
+doc = "Reads a little-endian 32-bit instruction word at `offset`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "writeBytes"
+doc = "Writes `data` bytes starting at `offset` (ideal for variable-length x86-64 code)."
+
+[[members]]
+type = "ExecutableMemory"
+name = "writeSpan"
+doc = "Writes a borrowed byte span starting at `offset` with zero intermediate copies."
+
+[[members]]
+type = "ExecutableMemory"
+name = "writeU32"
+doc = "Writes a little-endian 32-bit instruction word at `offset`."
+
+[[members]]
+type = "ExecutableMemory"
+name = "writeU64"
+doc = "Writes a little-endian 64-bit word (literal pool constant or pointer) at `offset`."
 
 [[members]]
 type = "ExecutionGraph"
@@ -19427,6 +19592,51 @@ name = "toJSON"
 doc = "Serializes this issue as JSON."
 
 [[members]]
+type = "GoalsButtonRecycledRows"
+name = "bind"
+doc = "Updates the reused native button title and bound row index in-place."
+
+[[members]]
+type = "GoalsButtonRecycledRows"
+name = "count"
+doc = "Total logical row count in `itemsCell`."
+
+[[members]]
+type = "GoalsButtonRecycledRows"
+name = "create"
+doc = "Allocates one reusable subtle button slot once per visible row."
+
+[[members]]
+type = "GoalsButtonRecycledRows"
+name = "disposeSlots"
+doc = "Cancels action callbacks for every recycled button slot."
+
+[[members]]
+type = "GoalsButtonRecycledRows"
+name = "height"
+doc = "Fixed row height in logical points."
+
+[[members]]
+type = "GoalsButtonRecycledRows"
+name = "key"
+doc = "Stable logical row key."
+
+[[members]]
+type = "GoalsButtonRecycledRows"
+name = "kind"
+doc = "Single homogeneous row kind (`0`)."
+
+[[members]]
+type = "GoalsButtonRecycledRows"
+name = "slotCount"
+doc = "Number of recycled native button slots currently allocated for the visible viewport."
+
+[[members]]
+type = "GoalsButtonRecycledRows"
+name = "unbind"
+doc = "Clears the bound row index when a slot scrolls out of view."
+
+[[members]]
 type = "GoalsCellText"
 name = "get"
 doc = "Returns the current string in the bound cell."
@@ -19802,6 +20012,46 @@ name = "themed"
 doc = "Returns the themed GPU-drawn renderer for `GoalsDrawerPrefab`."
 
 [[members]]
+type = "GoalsEventRecycledRows"
+name = "bind"
+doc = "Updates the reused native label text in-place."
+
+[[members]]
+type = "GoalsEventRecycledRows"
+name = "count"
+doc = "Total trace line count."
+
+[[members]]
+type = "GoalsEventRecycledRows"
+name = "create"
+doc = "Allocates one reusable monospaced label slot once per visible row."
+
+[[members]]
+type = "GoalsEventRecycledRows"
+name = "disposeSlots"
+doc = "Clears tracked slot references on unmount."
+
+[[members]]
+type = "GoalsEventRecycledRows"
+name = "height"
+doc = "Fixed row height in logical points."
+
+[[members]]
+type = "GoalsEventRecycledRows"
+name = "key"
+doc = "Stable logical row key."
+
+[[members]]
+type = "GoalsEventRecycledRows"
+name = "kind"
+doc = "Single homogeneous row kind (`0`)."
+
+[[members]]
+type = "GoalsEventRecycledRows"
+name = "unbind"
+doc = "Releases row binding when a slot leaves the visible window."
+
+[[members]]
 type = "GoalsEventRowBuilder"
 name = "build"
 doc = "Builds a monospaced label for trace line `item` at `index`."
@@ -19855,6 +20105,56 @@ doc = "Always enabled."
 type = "GoalsPlayCommand"
 name = "perform"
 doc = "Starts paced playback (`paceMs > 0`) or executes immediate playback (`paceMs == 0`)."
+
+[[members]]
+type = "GoalsRecycledButtonSlot"
+name = "boundIndex"
+doc = "Currently bound logical row index, or `-1` when unbound."
+
+[[members]]
+type = "GoalsRecycledButtonSlot"
+name = "boundTitle"
+doc = "Currently displayed button title to skip redundant native updates."
+
+[[members]]
+type = "GoalsRecycledButtonSlot"
+name = "button"
+doc = "Native subtle button reused across logical rows."
+
+[[members]]
+type = "GoalsRecycledButtonSlot"
+name = "invoke"
+doc = "Dispatches row selection for the currently bound index on `@ui`."
+
+[[members]]
+type = "GoalsRecycledEventSlot"
+name = "boundText"
+doc = "Currently displayed trace text to skip redundant native updates."
+
+[[members]]
+type = "GoalsRecycledEventSlot"
+name = "label"
+doc = "Native monospaced label reused across trace event lines."
+
+[[members]]
+type = "GoalsRecycledListBinding"
+name = "dispose"
+doc = "Unsubscribes and closes the native `RecycledViewList` and slot scopes."
+
+[[members]]
+type = "GoalsRecycledListBinding"
+name = "onStateChanged"
+doc = "Reloads visible recycled slots when the backing labels vector changes."
+
+[[members]]
+type = "GoalsRecycledListNode"
+name = "id"
+doc = "Assigns a lookup ID retrievable from `MountedWindow.viewById`."
+
+[[members]]
+type = "GoalsRecycledListNode"
+name = "mount"
+doc = "Mounts one `RecycledViewList` sized via deferred arrange so only visible rows are instantiated."
 
 [[members]]
 type = "GoalsRunCommand"
@@ -34067,6 +34367,16 @@ name = "stagedClips"
 doc = "Clips the transport holds, staged or current, that are not yet freed."
 
 [[members]]
+type = "RealtimeClipTransportTelemetry"
+name = "wsolaIncrementalHits"
+doc = "WSOLA hops whose best-lag search finished incrementally before the hop boundary so synthesis performed zero lag evaluations on that callback."
+
+[[members]]
+type = "RealtimeClipTransportTelemetry"
+name = "wsolaMaxLagsPerCallback"
+doc = "Peak WSOLA lag evaluations executed within any single audio callback."
+
+[[members]]
 type = "RealtimeClipTransportTelemetryResult"
 name = "Available"
 doc = "A successful result."
@@ -43702,6 +44012,11 @@ name = "commandEvent"
 doc = "Forwards `event` to the active `SessionRecorder`, checking a single boolean when off."
 
 [[members]]
+type = "TelemetryCommandsRef"
+name = "target"
+doc = "Weak reference to the attached command dispatcher."
+
+[[members]]
 type = "TelemetryEvent"
 name = "detailJson"
 doc = "Structured JSON object payload."
@@ -48833,6 +49148,11 @@ doc = "Mounts either a `RecycledViewList` (when virtualized or over 64 vertical 
 
 [[members]]
 type = "UIForEach"
+name = "size"
+doc = "Sets an explicit logical size on the mounted list container."
+
+[[members]]
+type = "UIForEach"
 name = "virtualized"
 doc = "Enables recycled viewport virtualization with fixed `rowHeight` in logical points."
 
@@ -49154,7 +49474,7 @@ doc = "Assigns a lookup ID retrievable from `MountedWindow.viewById`."
 [[members]]
 type = "UIGPUCanvas"
 name = "mount"
-doc = "Mounts one native `IGPUView` and connects configured continuous gesture and context-action handlers."
+doc = "Mounts one native `IGPUView` and schedules configured continuous gesture and context-action subscriptions once attached to its window."
 
 [[members]]
 type = "UIGPUCanvas"
@@ -49170,6 +49490,11 @@ doc = "Attaches a continuous N-finger pan/zoom/rotate handler driven by `Continu
 type = "UIGPUCanvas"
 name = "size"
 doc = "Sets an explicit logical size."
+
+[[members]]
+type = "UIGPUCanvasInputBinding"
+name = "inWindow"
+doc = "Subscribes configured input handlers once `view` is attached to its native window."
 
 [[members]]
 type = "UIGPUObjects"
@@ -61285,6 +61610,41 @@ doc = "Writes the public key of a secret scalar: the scalar times the base point
 type = "X25519"
 name = "publicKeyBytes"
 doc = "The public key of a secret scalar."
+
+[[members]]
+type = "YinCmndfScratch"
+name = "allocationCount"
+doc = "Number of times this workspace allocated or grew its FFT and buffers."
+
+[[members]]
+type = "YinCmndfScratch"
+name = "capacityFrames"
+doc = "Maximum combined `windowFrames + maxLag` currently accommodated without reallocation."
+
+[[members]]
+type = "YinCmndfScratch"
+name = "close"
+doc = "Releases the preallocated tables and work buffers and resets capacity to 0."
+
+[[members]]
+type = "YinCmndfScratch"
+name = "computeSignalInto"
+doc = "Computes YIN CMNDF (`d'(tau)`) across `minLag..maxLag` from a `SignalBuffer` track into `outCmndf` using O(N log N) double-precision FFT correlation."
+
+[[members]]
+type = "YinCmndfScratch"
+name = "computeSpanInto"
+doc = "Computes YIN CMNDF (`d'(tau)`) across `minLag..maxLag` from borrowed mono samples into a caller-owned `Span<float>` with zero heap allocations once this workspace is sized for `windowFrames + maxLag`."
+
+[[members]]
+type = "YinCmndfScratch"
+name = "ensureCapacity"
+doc = "Ensures the workspace holds at least `windowFrames + maxLag` samples."
+
+[[members]]
+type = "YinCmndfScratch"
+name = "fftSize"
+doc = "Active power-of-two real FFT size, or 0 before initialization or after `close()`."
 
 [[members]]
 type = "ZlibReader"

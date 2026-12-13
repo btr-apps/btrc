@@ -13,7 +13,8 @@ class RecycledRowPointerSpy implements IViewPointerHandler {
 
 	public RecycledRowPointerSpy() {}
 
-	@ui public bool pointer(AppPointerEvent event) {
+	@ui
+	public bool pointer(AppPointerEvent event) {
 		(void)event;
 		self.calls++;
 		return true;
@@ -25,7 +26,8 @@ class RecycledRowContextSpy implements IViewContextActionHandler {
 
 	public RecycledRowContextSpy() {}
 
-	@ui public bool contextAction(AppContextActionEvent event) {
+	@ui
+	public bool contextAction(AppContextActionEvent event) {
 		(void)event;
 		self.calls++;
 		return true;
@@ -131,7 +133,8 @@ class RecycledInputPump implements IApplicationWork {
 
 	public RecycledInputPump(RecycledViewList list) { self._list = list; }
 
-	@ui public void run() {
+	@ui
+	public void run() {
 		try {
 			self._list.scrollToRow(16);
 			self._list.update();

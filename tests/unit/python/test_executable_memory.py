@@ -38,12 +38,11 @@ int main() {
 	unsigned long long base = mem.baseAddress();
 	if (base == 0ULL || mem.addressAt(64LL) != base + 64ULL) { return 5; }
 
-	/* Emit two ARM64 blocks in one batched W^X write window:
-	 *   offset 0:  add x0, x0, x1; ret          (0x8B010000, 0xD65F03C0)
-	 *   offset 16: add x0, x0, x1; add x0, x0, x2; add x0, x0, x3; ret
-	 *   offset 64: movz x0, #7; ret             (0xD28000E0, 0xD65F03C0)
-	 *   offset 96: movz x0, #99; ret            (0xD2800C60, 0xD65F03C0)
-	 */
+	// Emit two ARM64 blocks in one batched W^X write window:
+	//   offset 0:  add x0, x0, x1; ret          (0x8B010000, 0xD65F03C0)
+	//   offset 16: add x0, x0, x1; add x0, x0, x2; add x0, x0, x3; ret
+	//   offset 64: movz x0, #7; ret             (0xD28000E0, 0xD65F03C0)
+	//   offset 96: movz x0, #99; ret            (0xD2800C60, 0xD65F03C0)
 	mem.beginWrite();
 	if (!mem.isWritable()) { return 6; }
 	mem.writeU32(0LL, 0x8B010000u);
@@ -103,11 +102,10 @@ int main() {
 	var mem = ExecutableMemory.allocate(4096LL);
 	if (!mem.isOpen() || mem.baseAddress() == 0ULL) { return 2; }
 
-	/* SysV x86-64 ABI: arg0=rdi, arg1=rsi, ret=rax.
-	 *   offset 0:  lea rax, [rdi + rsi]; ret  -> 48 8D 04 37 C3
-	 *   offset 16: mov eax, 7; ret            -> B8 07 00 00 00 C3
-	 *   offset 32: mov eax, 99; ret           -> B8 63 00 00 00 C3
-	 */
+	// SysV x86-64 ABI: arg0=rdi, arg1=rsi, ret=rax.
+	//   offset 0:  lea rax, [rdi + rsi]; ret  -> 48 8D 04 37 C3
+	//   offset 16: mov eax, 7; ret            -> B8 07 00 00 00 C3
+	//   offset 32: mov eax, 99; ret           -> B8 63 00 00 00 C3
 	var addFn = Bytes.fromHex("488d0437c3");
 	var ret7 = Bytes.fromHex("b807000000c3");
 	var ret99 = Bytes.fromHex("b863000000c3");

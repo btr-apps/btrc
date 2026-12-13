@@ -134,9 +134,7 @@ def _build_fixtures(out_dir: Path) -> None:
     (out_dir / "rgba8_filters.rgba").write_bytes(bytes(rgba_flat))
 
     # 2. Stored (uncompressed) deflate block PNG
-    (out_dir / "rgba8_stored.png").write_bytes(
-        _make_png(w, h, 8, 6, _filter_rows(rgba_rows, 4, [0]), compress_level=0)
-    )
+    (out_dir / "rgba8_stored.png").write_bytes(_make_png(w, h, 8, 6, _filter_rows(rgba_rows, 4, [0]), compress_level=0))
 
     # 3. Adam7 interlaced RGBA8 (13x11 odd size)
     iw, ih = 13, 11
@@ -201,7 +199,9 @@ def _build_fixtures(out_dir: Path) -> None:
             rgb16_exp += bytes([r16 >> 8, g16 >> 8, b16 >> 8, a])
         rgb16_rows.append(bytes(row))
     (out_dir / "rgb16_trns.png").write_bytes(
-        _make_png(rw, rh, 16, 2, _filter_rows(rgb16_rows, 6, [1, 4, 3]), trns=struct.pack(">HHH", 0x1234, 0x5678, 0x9ABC))
+        _make_png(
+            rw, rh, 16, 2, _filter_rows(rgb16_rows, 6, [1, 4, 3]), trns=struct.pack(">HHH", 0x1234, 0x5678, 0x9ABC)
+        )
     )
     (out_dir / "rgb16_trns.rgba").write_bytes(bytes(rgb16_exp))
 
@@ -496,7 +496,9 @@ def test_image_decode_c_abi_portable(sanitize: bool, tmp_path: Path) -> None:
     if sanitize:
         env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=1"
         env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
-    run = subprocess.run([str(exe), str(tmp_path), str(SCENE0_PNG), str(SCENE1_PNG)], capture_output=True, text=True, env=env, timeout=60)
+    run = subprocess.run(
+        [str(exe), str(tmp_path), str(SCENE0_PNG), str(SCENE1_PNG)], capture_output=True, text=True, env=env, timeout=60
+    )
     assert run.returncode == 0, f"exit={run.returncode} stdout={run.stdout!r} stderr={run.stderr!r}"
     assert "PASS ImageDecodeCAbi (appleNative=0)" in run.stdout
 
@@ -541,7 +543,19 @@ def test_image_decode_c_abi_apple_imageio_fast_path(tmp_path: Path) -> None:
         f"-I{IMAGE_DECODE_DIR}",
     ]
     build = subprocess.run(
-        [cc, *flags, str(src), "-framework", "ImageIO", "-framework", "CoreGraphics", "-framework", "CoreFoundation", "-o", str(exe)],
+        [
+            cc,
+            *flags,
+            str(src),
+            "-framework",
+            "ImageIO",
+            "-framework",
+            "CoreGraphics",
+            "-framework",
+            "CoreFoundation",
+            "-o",
+            str(exe),
+        ],
         capture_output=True,
         text=True,
         env=_clean_env(),
@@ -550,7 +564,9 @@ def test_image_decode_c_abi_apple_imageio_fast_path(tmp_path: Path) -> None:
     env = _clean_env()
     env["ASAN_OPTIONS"] = "detect_leaks=0:halt_on_error=1"
     env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
-    run = subprocess.run([str(exe), str(tmp_path), str(SCENE0_PNG), str(SCENE1_PNG)], capture_output=True, text=True, env=env, timeout=60)
+    run = subprocess.run(
+        [str(exe), str(tmp_path), str(SCENE0_PNG), str(SCENE1_PNG)], capture_output=True, text=True, env=env, timeout=60
+    )
     assert run.returncode == 0, f"exit={run.returncode} stdout={run.stdout!r} stderr={run.stderr!r}"
     assert "PASS ImageDecodeCAbi (appleNative=1)" in run.stdout
 

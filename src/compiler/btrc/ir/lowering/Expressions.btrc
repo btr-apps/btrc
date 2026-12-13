@@ -1758,7 +1758,8 @@ class ExpressionLowerer {
 
 	public Node? resolvedExpressionType(Node? expression, Map<string, Node> varTypes) { return self.operandPlanner.expressionType(expression, self.context.ownershipEnvironment(varTypes)); }
 
-	@noreturn public void typedOperatorFail(string message) {
+	@noreturn
+	public void typedOperatorFail(string message) {
 		int line = self.context.diagnosticLine;
 		if (line > 0) {
 			string file = self.context.sourceFileForLine(line);

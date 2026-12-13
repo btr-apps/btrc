@@ -14,7 +14,8 @@ class CanvasTransformSpy implements IContinuousTransformHandler {
 
 	public CanvasTransformSpy() {}
 
-	@ui public void transform(ContinuousTransformFrame frame) {
+	@ui
+	public void transform(ContinuousTransformFrame frame) {
 		(void)frame;
 		self.calls++;
 	}
@@ -25,7 +26,8 @@ class CanvasContextSpy implements IViewContextActionHandler {
 
 	public CanvasContextSpy() {}
 
-	@ui public bool contextAction(AppContextActionEvent event) {
+	@ui
+	public bool contextAction(AppContextActionEvent event) {
 		(void)event;
 		self.calls++;
 		return true;

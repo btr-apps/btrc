@@ -684,6 +684,12 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("fromSignedInteger", "uint", "method", (("int", "value"),), "The two's-complement bits of an `int`."),
         BuiltinMemberSpec("fromFloatingPoint", "uint", "method", (("float", "value"),), "The IEEE 754 bits of a `float`."),
     )),
+    ("BitPattern64", (
+        BuiltinMemberSpec("signedInteger", "long long", "method", (("unsigned long long", "bits"),), "The `long long` whose two's-complement bits are `bits`."),
+        BuiltinMemberSpec("floatingPoint", "double", "method", (("unsigned long long", "bits"),), "The IEEE 754 double-precision `double` whose bits are `bits`."),
+        BuiltinMemberSpec("fromSignedInteger", "unsigned long long", "method", (("long long", "value"),), "The two's-complement bits of a `long long`."),
+        BuiltinMemberSpec("fromFloatingPoint", "unsigned long long", "method", (("double", "value"),), "The IEEE 754 bits of a `double`."),
+    )),
     ("Bits", (
         BuiltinMemberSpec("countLeadingZeros", "int", "method", (("unsigned long long", "value"),), "The number of zero bits above the highest set bit of a 64-bit value."),
         BuiltinMemberSpec("countTrailingZeros", "int", "method", (("unsigned long long", "value"),), "The number of zero bits below the lowest set bit of a 64-bit value."),
