@@ -253,6 +253,7 @@ struct BtrcGpuDevice {
     bool drmModifiers;      /* VK_EXT_image_drm_format_modifier is enabled */
     bool pushDescriptors;   /* VK_KHR_push_descriptor is active with >= 16 slots */
     bool isVulkan12;        /* instance and physical device run Vulkan 1.2+ */
+    bool preserveFloat32;   /* shaderSignedZeroInfNanPreserveFloat32 is active */
     bool hasTimeline;       /* timeline semaphores (1.2 core or KHR) are active */
     bool closing;           /* true inside bvk_device_close: do not pool syncs */
     uint64_t nextObjectId;  /* monotonic id for objects and staging chunks */
@@ -1031,6 +1032,7 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     bool isVulkan12 = !forceV11 && bvk.apiVersion >= VK_API_VERSION_1_2 && baseProperties.apiVersion >= VK_API_VERSION_1_2;
     device->isVulkan12 = isVulkan12;
     bool hasTimelineExt = !isVulkan12 && !forceV11 && bvk_has_extension(extensions, extensionCount, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+    bool hasFloatControlsExt = !isVulkan12 && bvk_has_extension(extensions, extensionCount, VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME);
 #if defined(__linux__) && !defined(__ANDROID__)
     /* DMA-BUF export needs VK_KHR_external_memory_fd + VK_EXT_external_memory_dma_buf;
      * import and explicit modifier selection also use VK_EXT_image_drm_format_modifier
@@ -1073,7 +1075,8 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         VkPhysicalDeviceVulkan11Features offered11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &offered12};
         offered.pNext = &offered11;
         bvk.GetPhysicalDeviceFeatures2(physical, &offered);
-        VkPhysicalDeviceVulkan11Properties properties11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES};
+        VkPhysicalDeviceVulkan12Properties properties12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
+        VkPhysicalDeviceVulkan11Properties properties11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES, .pNext = &properties12};
         properties.pNext = &properties11;
         bvk.GetPhysicalDeviceProperties2(physical, &properties);
         hasStorage16 = offered11.storageBuffer16BitAccess == VK_TRUE;
@@ -1081,6 +1084,7 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         hasFloat16 = offered12.shaderFloat16 == VK_TRUE;
         hasInt8 = offered12.shaderInt8 == VK_TRUE;
         hasTimelineFeature = offered12.timelineSemaphore == VK_TRUE;
+        device->preserveFloat32 = properties12.shaderSignedZeroInfNanPreserveFloat32 == VK_TRUE;
         maxAllocationSize = properties11.maxMemoryAllocationSize;
     } else {
         VkPhysicalDeviceTimelineSemaphoreFeaturesKHR offeredTimeline = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR};
@@ -1090,12 +1094,20 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         };
         offered.pNext = &offered16;
         bvk.GetPhysicalDeviceFeatures2(physical, &offered);
-        VkPhysicalDeviceMaintenance3Properties maint3 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+        VkPhysicalDeviceFloatControlsPropertiesKHR floatControls = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_KHR};
+        VkPhysicalDeviceMaintenance3Properties maint3 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES,
+            .pNext = hasFloatControlsExt ? &floatControls : NULL,
+        };
         properties.pNext = &maint3;
         bvk.GetPhysicalDeviceProperties2(physical, &properties);
         hasStorage16 = offered16.storageBuffer16BitAccess == VK_TRUE;
         hasTimelineFeature = hasTimelineExt && offeredTimeline.timelineSemaphore == VK_TRUE;
         if (hasTimelineFeature) { enabled[enabledCount++] = VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME; }
+        if (hasFloatControlsExt && floatControls.shaderSignedZeroInfNanPreserveFloat32 == VK_TRUE) {
+            enabled[enabledCount++] = VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME;
+            device->preserveFloat32 = true;
+        }
         maxAllocationSize = maint3.maxMemoryAllocationSize;
     }
     bvk.GetPhysicalDeviceMemoryProperties(physical, &device->memory);
@@ -2413,12 +2425,94 @@ static uint32_t* bvk_downgrade_spirv_1_3(const uint32_t* words, size_t wordCount
     return copy;
 }
 
+/* Adds OpCapability SignedZeroInfNanPreserve and per-entry-point
+ * OpExecutionMode SignedZeroInfNanPreserve 32 when the device supports
+ * shaderSignedZeroInfNanPreserveFloat32 so Vulkan drivers (e.g. Mesa NIR /
+ * lavapipe) preserve IEEE-754 signed zeros, infinities, and NaNs on f32 ops
+ * such as x + (-x) and x * 0.0f. */
+static uint32_t* bvk_preserve_float32(const uint32_t* words, size_t wordCount, size_t* outWordCount) {
+    if (wordCount < 5 || words[0] != 0x07230203u) { return NULL; }
+    static const char extName[] = "SPV_KHR_float_controls";
+    uint32_t extWords[6] = {0};
+    memcpy(extWords, extName, sizeof extName);
+    bool hasFloat32 = false;
+    bool hasExt = false;
+    size_t entryCount = 0;
+    for (size_t i = 5; i < wordCount;) {
+        uint32_t op = words[i] & 0xffffu;
+        uint32_t wc = words[i] >> 16;
+        if (wc == 0 || i + wc > wordCount) { return NULL; }
+        if (op == 17u && wc == 2u && words[i + 1] == 4466u) { return NULL; }
+        if (op == 10u && wc == 7u && memcmp(&words[i + 1], extWords, sizeof extWords) == 0) { hasExt = true; }
+        if (op == 15u && wc >= 3u) { entryCount++; }
+        if (op == 22u && wc >= 3u && words[i + 2] == 32u) { hasFloat32 = true; }
+        i += wc;
+    }
+    if (!hasFloat32 || entryCount == 0) { return NULL; }
+    bool needExt = words[1] < 0x00010400u && !hasExt;
+    size_t extra = 2u + (needExt ? 7u : 0u) + entryCount * 4u;
+    uint32_t* copy = malloc((wordCount + extra) * sizeof *copy);
+    uint32_t* entries = malloc(entryCount * sizeof *entries);
+    if (copy == NULL || entries == NULL) {
+        free(copy);
+        free(entries);
+        return NULL;
+    }
+    memcpy(copy, words, 5u * sizeof *copy);
+    size_t out = 5;
+    copy[out++] = (2u << 16) | 17u; /* OpCapability SignedZeroInfNanPreserve */
+    copy[out++] = 4466u;
+    bool emittedExt = !needExt;
+    bool emittedModes = false;
+    size_t seenEntries = 0;
+    for (size_t i = 5; i < wordCount;) {
+        uint32_t op = words[i] & 0xffffu;
+        uint32_t wc = words[i] >> 16;
+        if (!emittedExt && op != 17u) {
+            copy[out++] = (7u << 16) | 10u; /* OpExtension "SPV_KHR_float_controls" */
+            memcpy(copy + out, extWords, sizeof extWords);
+            out += 6u;
+            emittedExt = true;
+        }
+        if (!emittedModes && op != 17u && op != 10u && op != 11u && op != 14u && op != 15u) {
+            for (size_t e = 0; e < seenEntries; e++) {
+                copy[out++] = (4u << 16) | 16u; /* OpExecutionMode %entry SignedZeroInfNanPreserve 32 */
+                copy[out++] = entries[e];
+                copy[out++] = 4461u;
+                copy[out++] = 32u;
+            }
+            emittedModes = true;
+        }
+        if (op == 15u && wc >= 3u && seenEntries < entryCount) { entries[seenEntries++] = words[i + 2]; }
+        memcpy(copy + out, words + i, wc * sizeof *copy);
+        out += wc;
+        i += wc;
+    }
+    if (!emittedExt) {
+        copy[out++] = (7u << 16) | 10u;
+        memcpy(copy + out, extWords, sizeof extWords);
+        out += 6u;
+    }
+    if (!emittedModes) {
+        for (size_t e = 0; e < seenEntries; e++) {
+            copy[out++] = (4u << 16) | 16u;
+            copy[out++] = entries[e];
+            copy[out++] = 4461u;
+            copy[out++] = 32u;
+        }
+    }
+    free(entries);
+    *outWordCount = out;
+    return copy;
+}
+
 /* The shader module of a descriptor's SPIR-V payload. */
 static bool bvk_shader_module(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, VkShaderModule* module, const char** entry, BtrcGpuError* error) {
     for (uint32_t index = 0; index < shader->payloadCount; index++) {
         const BtrcGpuShaderPayload* payload = &shader->payloads[index];
         if (payload->format != BTRC_GPU_PAYLOAD_SPIRV) { continue; }
         uint32_t* downgraded = NULL;
+        uint32_t* preserved = NULL;
         size_t codeSize = (size_t)payload->size;
         const uint32_t* codeWords = payload->data;
         if (!device->isVulkan12 && (codeSize & 3u) == 0u) {
@@ -2429,12 +2523,21 @@ static bool bvk_shader_module(BtrcGpuDevice* device, const BtrcGpuShaderDescript
                 codeSize = downgradedWords * sizeof(uint32_t);
             }
         }
+        if (device->preserveFloat32 && (codeSize & 3u) == 0u) {
+            size_t preservedWords = 0;
+            preserved = bvk_preserve_float32(codeWords, codeSize / sizeof(uint32_t), &preservedWords);
+            if (preserved != NULL) {
+                codeWords = preserved;
+                codeSize = preservedWords * sizeof(uint32_t);
+            }
+        }
         VkShaderModuleCreateInfo create = {
             .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
             .codeSize = codeSize,
             .pCode = codeWords,
         };
         VkResult result = device->vk.CreateShaderModule(device->device, &create, NULL, module);
+        free(preserved);
         free(downgraded);
         if (result != VK_SUCCESS) {
             if (result == VK_ERROR_DEVICE_LOST) { atomic_store(&device->lost, true); }
