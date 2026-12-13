@@ -46,12 +46,32 @@ unsigned char* btrcWicDecodeRGBA8(const unsigned char* encoded, size_t len, int 
 				*originalW = (int)w;
 				*originalH = (int)h;
 				IWICBitmapSource* source = (IWICBitmapSource*)frame;
-				UINT edge = w > h ? w : h;
-				if (maxEdge > 0 && (UINT)maxEdge < edge) {
-					w = (UINT)((unsigned long long)w * (UINT)maxEdge / edge);
-					h = (UINT)((unsigned long long)h * (UINT)maxEdge / edge);
-					if (!w) w = 1;
-					if (!h) h = 1;
+				UINT targetW = w;
+				UINT targetH = h;
+				int scale = 0;
+				if (destination && destW > 0 && destH > 0) {
+					unsigned long long dstPx = (unsigned long long)destW * (unsigned long long)destH;
+					if (destW > maxW || destH > maxH || dstPx > maxPixels || dstPx > 268435200ULL) {
+						if (outStatus) *outStatus = 2;
+						hr = E_FAIL;
+					} else if ((UINT)destW != w || (UINT)destH != h) {
+						targetW = (UINT)destW;
+						targetH = (UINT)destH;
+						scale = 1;
+					}
+				} else {
+					UINT edge = w > h ? w : h;
+					if (maxEdge > 0 && (UINT)maxEdge < edge) {
+						targetW = (UINT)((unsigned long long)w * (UINT)maxEdge / edge);
+						targetH = (UINT)((unsigned long long)h * (UINT)maxEdge / edge);
+						if (!targetW) targetW = 1;
+						if (!targetH) targetH = 1;
+						scale = 1;
+					}
+				}
+				if (SUCCEEDED(hr) && scale) {
+					w = targetW;
+					h = targetH;
 					hr = IWICImagingFactory_CreateBitmapScaler(factory, &scaler);
 					if (SUCCEEDED(hr) && scaler) {
 						hr = IWICBitmapScaler_Initialize(scaler, source, w, h, WICBitmapInterpolationModeFant);

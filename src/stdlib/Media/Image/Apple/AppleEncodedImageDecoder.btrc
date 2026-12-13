@@ -6,6 +6,7 @@
 
 import Library.Media.Image.EncodedImage;
 import Library.Media.Image.EncodedImageDispatch;
+import Library.Media.Image.JPEG;
 import Library.Media.Image.Pixels;
 import Library.Media.Image.PortableEncodedImageDecoder;
 
@@ -21,7 +22,50 @@ class AppleEncodedImageDecoder implements IEncodedImageDecoder, IEncodedImageFor
 		if (format == ENCODED_IMAGE_FORMAT_DDS) { return target.finish(self.decode(encoded, limits)); }
 		string type = AppleEncodedImageDecoder.contentType(format);
 		if (type == "") { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_UNSUPPORTED, encoded.length); }
+		if (format == ENCODED_IMAGE_FORMAT_JPEG && target.preferEmbedded) {
+			var previewResult = self.tryDecodeEmbedded(encoded, type, limits, target);
+			if (previewResult != null) { return previewResult; }
+		}
 		return target.finish(ImageIODecodeSession.run(encoded, type, limits, target));
+	}
+
+	private EncodedImageDecodeResult? tryDecodeEmbedded(Bytes encoded, string type, EncodedImageDecodeLimits limits, ImageDecodeTarget target) {
+		int sw = 0;
+		int sh = 0;
+		Bytes? preview = null;
+		try {
+			var header = JPEGHeader.inspect(encoded);
+			sw = header.width;
+			sh = header.height;
+			if (!Image.validDimensions(sw, sh) || !limits.allowsDimensions(sw, sh)) {
+				return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED, encoded.length);
+			}
+			var dst = target.destination;
+			int needW = dst != null ? dst.width : target.fitted(sw, sh);
+			int needH = dst != null ? dst.height : target.fitted(sh, sw);
+			int needEdge = needW > needH ? needW : needH;
+			if (needEdge > 512) { return null; }
+			preview = header.embeddedThumbnail(encoded);
+			if (preview == null) { return null; }
+			var small = JPEGHeader.inspect(preview);
+			if (small.orientation != header.orientation) { return null; }
+			int pw = small.width;
+			int ph = small.height;
+			long long delta = (long long)pw * sh - (long long)ph * sw;
+			if (delta < 0LL) { delta = -delta; }
+			if (pw < needW || ph < needH || pw > sw || ph > sh || delta > (long long)(sw > sh ? sw : sh)) { return null; }
+		} catch (string ignored) {
+			return null;
+		}
+		if (preview == null) { return null; }
+		var previewTarget = ImageDecodeTarget(target.maxEdge, target.destination, false);
+		var decoded = ImageIODecodeSession.run(preview, type, limits, previewTarget);
+		if (!decoded.succeeded()) { return null; }
+		target.originalWidth = sw;
+		target.originalHeight = sh;
+		var finished = target.finish(decoded);
+		if (!finished.succeeded()) { return null; }
+		return EncodedImageSignature.decoded(finished.image(), encoded.length);
 	}
 
 	public EncodedImageDecodeResult decodeFormat(EncodedImageFormat format, Bytes encoded, EncodedImageDecodeLimits limits) {
@@ -81,13 +125,8 @@ class ImageIODecodeSession {
 		var data = CFDataCreateMutable(kCFAllocatorDefault, (CFIndex)self._encoded.length);
 		if (data == null) { return self.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY); }
 		self._data = data;
-		uint8_t chunk[4096];
-		int totalBytes = self._encoded.length;
-		for (int offset = 0; offset < totalBytes; offset += 4096) {
-			int count = totalBytes - offset;
-			if (count > 4096) { count = 4096; }
-			for (int i = 0; i < count; i++) { chunk[i] = (uint8_t)self._encoded.get(offset + i); }
-			CFDataAppendBytes(data, (const UInt8*)&chunk[0], (CFIndex)count);
+		if (self._encoded.length > 0) {
+			CFDataAppendBytes(data, (const UInt8*)self._encoded.rawPointer(), (CFIndex)self._encoded.length);
 		}
 		var options = CFDictionaryCreateMutable(kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 		if (options == null) { return self.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY); }
@@ -105,10 +144,20 @@ class ImageIODecodeSession {
 		if (width <= 0 || height <= 0) { return self.rejected(ENCODED_IMAGE_DECODE_CORRUPT); }
 		if (!Image.validDimensions(width, height) || !limits.allowsDimensions((int)width, (int)height)) { return self.rejected(ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED); }
 		int edge = 0;
+		Image? destination = null;
 		if (target != null) {
 			target.originalWidth = (int)width;
 			target.originalHeight = (int)height;
-			edge = target.maxEdge;
+			destination = target.destination;
+			if (destination != null) {
+				long long longSide = width > height ? width : height;
+				long long edgeForW = ((long long)destination.width * longSide + width - 1LL) / width;
+				long long edgeForH = ((long long)destination.height * longSide + height - 1LL) / height;
+				long long need = edgeForW > edgeForH ? edgeForW : edgeForH;
+				edge = need < longSide ? (int)need : 0;
+			} else {
+				edge = target.maxEdge;
+			}
 		}
 		bool reduce = edge > 0 && (width > edge || height > edge);
 		var image = reduce ? btrcImageSourceCreateThumbnail(source, edge) : CGImageSourceCreateImageAtIndex(source, 0, options);
@@ -120,14 +169,16 @@ class ImageIODecodeSession {
 			if (width < 1 || width > edge || height < 1 || height > edge || !limits.allowsDimensions((int)width, (int)height)) { return self.rejected(ENCODED_IMAGE_DECODE_FAILED); }
 		}
 		if (CGImageGetWidth(image) != (size_t)width || CGImageGetHeight(image) != (size_t)height) { return self.rejected(ENCODED_IMAGE_DECODE_CORRUPT); }
-		var pixels = target == null ? Image.tryCreate((int)width, (int)height) : target.storage((int)width, (int)height);
+		long long outWidth = destination != null ? (long long)destination.width : width;
+		long long outHeight = destination != null ? (long long)destination.height : height;
+		var pixels = destination != null ? destination : (target == null ? Image.tryCreate((int)outWidth, (int)outHeight) : target.storage((int)outWidth, (int)outHeight));
 		if (pixels == null) { return self.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY); }
 		self._pixels = pixels;
 		var colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
 		if (colorSpace == null) { return self.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY); }
 		self._colorSpace = colorSpace;
-		if (!self.draw(image, colorSpace, pixels, width, height)) { return self.rejected(ENCODED_IMAGE_DECODE_FAILED); }
-		if (!pixels.tryCopyPremultipliedRgba(pixels.data, (unsigned long long)width * (unsigned long long)height * 4ULL)) { return self.rejected(ENCODED_IMAGE_DECODE_FAILED); }
+		if (!self.draw(image, colorSpace, pixels, outWidth, outHeight)) { return self.rejected(ENCODED_IMAGE_DECODE_FAILED); }
+		if (!pixels.tryCopyPremultipliedRgba(pixels.data, (unsigned long long)outWidth * (unsigned long long)outHeight * 4ULL)) { return self.rejected(ENCODED_IMAGE_DECODE_FAILED); }
 		return EncodedImageSignature.decoded(pixels, self._encoded.length);
 	}
 

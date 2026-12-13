@@ -1674,8 +1674,9 @@ class Image {
 			memcpy(result.data, self.data, (size_t)targetWidth * (size_t)targetHeight * (size_t)4);
 			return true;
 		}
-		if (prefilter && targetWidth <= self.width && targetHeight <= self.height) {
-			self.reduceInto(result);
+		if (prefilter && (targetWidth < self.width || targetHeight < self.height)) {
+			if (targetWidth <= self.width && targetHeight <= self.height) { self.reduceInto(result); }
+			else { self.reduceMixedInto(result); }
 			return true;
 		}
 		unsigned char* srcData = self.data;
@@ -1773,8 +1774,259 @@ class Image {
 		}
 	}
 
-	/// The whole image scaled bilinearly into a square tile, keeping its aspect
-	/// ratio, for an atlas cell.
+	/* Shrink one axis with exact integer subpixel area weighting and enlarge
+	 * the other axis linearly, keeping alpha weighting and zero scratch. */
+	private void reduceMixedInto(Image result) {
+		int sw = self.width;
+		int sh = self.height;
+		int dw = result.width;
+		int dh = result.height;
+		unsigned char* srcData = self.data;
+		unsigned char* dstData = result.data;
+		if (dw < sw) {
+			double scaleY = (double)sh / (double)dh;
+			long long area = (long long)sw * 256LL;
+			for (int y = 0; y < dh; y++) {
+				double fy = ((double)y + 0.5) * scaleY - 0.5;
+				if (fy < 0.0) { fy = 0.0; }
+				int y0 = (int)fy;
+				int y1 = y0 + 1;
+				if (y0 >= sh) { y0 = sh - 1; }
+				if (y1 >= sh) { y1 = sh - 1; }
+				double wy = fy - (double)y0;
+				if (wy < 0.0) { wy = 0.0; }
+				if (wy > 1.0) { wy = 1.0; }
+				long long wy1 = (long long)(wy * 256.0 + 0.5);
+				long long wy0 = 256LL - wy1;
+				int row0 = y0 * sw * 4;
+				int row1 = y1 * sw * 4;
+				for (int x = 0; x < dw; x++) {
+					long long left = (long long)x * (long long)sw;
+					long long right = left + sw;
+					int firstX = (int)(left / dw);
+					int endX = (int)((right + dw - 1) / dw);
+					long long red = 0LL;
+					long long green = 0LL;
+					long long blue = 0LL;
+					long long alpha = 0LL;
+					for (int sx = firstX; sx < endX; sx++) {
+						long long x0 = (long long)sx * dw;
+						long long x1 = x0 + dw;
+						long long wx = (x1 < right ? x1 : right) - (x0 > left ? x0 : left);
+						int i0 = row0 + sx * 4;
+						int i1 = row1 + sx * 4;
+						long long w0 = wx * wy0 * (long long)srcData[i0 + 3];
+						long long w1 = wx * wy1 * (long long)srcData[i1 + 3];
+						alpha += w0 + w1;
+						red += w0 * (long long)srcData[i0] + w1 * (long long)srcData[i1];
+						green += w0 * (long long)srcData[i0 + 1] + w1 * (long long)srcData[i1 + 1];
+						blue += w0 * (long long)srcData[i0 + 2] + w1 * (long long)srcData[i1 + 2];
+					}
+					int at = (y * dw + x) * 4;
+					dstData[at] = (unsigned char)(alpha > 0LL ? (red + alpha / 2LL) / alpha : 0LL);
+					dstData[at + 1] = (unsigned char)(alpha > 0LL ? (green + alpha / 2LL) / alpha : 0LL);
+					dstData[at + 2] = (unsigned char)(alpha > 0LL ? (blue + alpha / 2LL) / alpha : 0LL);
+					dstData[at + 3] = (unsigned char)((alpha + area / 2LL) / area);
+				}
+			}
+			return;
+		}
+		double scaleX = (double)sw / (double)dw;
+		long long area = (long long)sh * 256LL;
+		for (int y = 0; y < dh; y++) {
+			long long top = (long long)y * (long long)sh;
+			long long bottom = top + sh;
+			int firstY = (int)(top / dh);
+			int endY = (int)((bottom + dh - 1) / dh);
+			for (int x = 0; x < dw; x++) {
+				double fx = ((double)x + 0.5) * scaleX - 0.5;
+				if (fx < 0.0) { fx = 0.0; }
+				int x0 = (int)fx;
+				int x1 = x0 + 1;
+				if (x0 >= sw) { x0 = sw - 1; }
+				if (x1 >= sw) { x1 = sw - 1; }
+				double wx = fx - (double)x0;
+				if (wx < 0.0) { wx = 0.0; }
+				if (wx > 1.0) { wx = 1.0; }
+				long long wx1 = (long long)(wx * 256.0 + 0.5);
+				long long wx0 = 256LL - wx1;
+				long long red = 0LL;
+				long long green = 0LL;
+				long long blue = 0LL;
+				long long alpha = 0LL;
+				for (int sy = firstY; sy < endY; sy++) {
+					long long y0 = (long long)sy * dh;
+					long long y1 = y0 + dh;
+					long long wy = (y1 < bottom ? y1 : bottom) - (y0 > top ? y0 : top);
+					int i0 = (sy * sw + x0) * 4;
+					int i1 = (sy * sw + x1) * 4;
+					long long w0 = wy * wx0 * (long long)srcData[i0 + 3];
+					long long w1 = wy * wx1 * (long long)srcData[i1 + 3];
+					alpha += w0 + w1;
+					red += w0 * (long long)srcData[i0] + w1 * (long long)srcData[i1];
+					green += w0 * (long long)srcData[i0 + 1] + w1 * (long long)srcData[i1 + 1];
+					blue += w0 * (long long)srcData[i0 + 2] + w1 * (long long)srcData[i1 + 2];
+				}
+				int at = (y * dw + x) * 4;
+				dstData[at] = (unsigned char)(alpha > 0LL ? (red + alpha / 2LL) / alpha : 0LL);
+				dstData[at + 1] = (unsigned char)(alpha > 0LL ? (green + alpha / 2LL) / alpha : 0LL);
+				dstData[at + 2] = (unsigned char)(alpha > 0LL ? (blue + alpha / 2LL) / alpha : 0LL);
+				dstData[at + 3] = (unsigned char)((alpha + area / 2LL) / area);
+			}
+		}
+	}
+
+	/// Writes the image into an existing tile raster, keeping its aspect ratio
+	/// in the top-left corner and repeating the last column and row to the edge
+	/// so atlas sampling sees no seam. Uses alpha-weighted area prefiltering
+	/// when reducing and allocates no temporary raster.
+	///
+	/// @param result caller-owned destination raster
+	/// @param prefilter false for plain bilinear sampling
+	/// @returns false if either image is empty or `self == result`
+	public bool fitAspectInto(Image result, bool prefilter = true) {
+		if (self.isEmpty() || result == null || result.isEmpty() || self == result) { return false; }
+		int sw = self.width;
+		int sh = self.height;
+		int dstW = result.width;
+		int dstH = result.height;
+		int fitW = dstW;
+		int fitH = dstH;
+		if ((long long)sw * (long long)dstH >= (long long)sh * (long long)dstW) {
+			fitH = (int)((double)dstW * (double)sh / (double)sw + 0.5);
+			if (fitH < 1) { fitH = 1; }
+			if (fitH > dstH) { fitH = dstH; }
+		} else {
+			fitW = (int)((double)dstH * (double)sw / (double)sh + 0.5);
+			if (fitW < 1) { fitW = 1; }
+			if (fitW > dstW) { fitW = dstW; }
+		}
+		unsigned char* srcData = self.data;
+		unsigned char* dstData = result.data;
+		result.markDirty(0, 0, dstW, dstH);
+		if (prefilter && fitW <= sw && fitH <= sh) {
+			long long area = (long long)sw * (long long)sh;
+			for (int y = 0; y < fitH; y++) {
+				long long top = (long long)y * (long long)sh;
+				long long bottom = top + sh;
+				int firstY = (int)(top / fitH);
+				int endY = (int)((bottom + fitH - 1) / fitH);
+				int dstRow = y * dstW * 4;
+				for (int x = 0; x < fitW; x++) {
+					long long left = (long long)x * (long long)sw;
+					long long right = left + sw;
+					int firstX = (int)(left / fitW);
+					int endX = (int)((right + fitW - 1) / fitW);
+					long long red = 0LL;
+					long long green = 0LL;
+					long long blue = 0LL;
+					long long alpha = 0LL;
+					for (int sy = firstY; sy < endY; sy++) {
+						long long y0 = (long long)sy * fitH;
+						long long y1 = y0 + fitH;
+						long long wy = (y1 < bottom ? y1 : bottom) - (y0 > top ? y0 : top);
+						for (int sx = firstX; sx < endX; sx++) {
+							long long x0 = (long long)sx * fitW;
+							long long x1 = x0 + fitW;
+							long long wx = (x1 < right ? x1 : right) - (x0 > left ? x0 : left);
+							int index = (sy * sw + sx) * 4;
+							long long weight = wx * wy * (long long)srcData[index + 3];
+							alpha += weight;
+							red += weight * (long long)srcData[index];
+							green += weight * (long long)srcData[index + 1];
+							blue += weight * (long long)srcData[index + 2];
+						}
+					}
+					int at = dstRow + x * 4;
+					dstData[at] = (unsigned char)(alpha > 0LL ? (red + alpha / 2LL) / alpha : 0LL);
+					dstData[at + 1] = (unsigned char)(alpha > 0LL ? (green + alpha / 2LL) / alpha : 0LL);
+					dstData[at + 2] = (unsigned char)(alpha > 0LL ? (blue + alpha / 2LL) / alpha : 0LL);
+					dstData[at + 3] = (unsigned char)((alpha + area / 2LL) / area);
+				}
+				if (fitW < dstW) {
+					int edgeOff = dstRow + (fitW - 1) * 4;
+					unsigned char er = dstData[edgeOff];
+					unsigned char eg = dstData[edgeOff + 1];
+					unsigned char eb = dstData[edgeOff + 2];
+					unsigned char ea = dstData[edgeOff + 3];
+					for (int x = fitW; x < dstW; x++) {
+						int at = dstRow + x * 4;
+						dstData[at] = er;
+						dstData[at + 1] = eg;
+						dstData[at + 2] = eb;
+						dstData[at + 3] = ea;
+					}
+				}
+			}
+		} else {
+			double scaleX = (double)sw / (double)fitW;
+			double scaleY = (double)sh / (double)fitH;
+			for (int y = 0; y < fitH; y++) {
+				double fy = ((double)y + 0.5) * scaleY - 0.5;
+				if (fy < 0.0) { fy = 0.0; }
+				int y0 = (int)fy;
+				int y1 = y0 + 1;
+				if (y0 >= sh) { y0 = sh - 1; }
+				if (y1 >= sh) { y1 = sh - 1; }
+				double wy = fy - (double)y0;
+				if (wy < 0.0) { wy = 0.0; }
+				if (wy > 1.0) { wy = 1.0; }
+				int row0 = y0 * sw * 4;
+				int row1 = y1 * sw * 4;
+				int dstRow = y * dstW * 4;
+				for (int x = 0; x < fitW; x++) {
+					double fx = ((double)x + 0.5) * scaleX - 0.5;
+					if (fx < 0.0) { fx = 0.0; }
+					int x0 = (int)fx;
+					int x1 = x0 + 1;
+					if (x0 >= sw) { x0 = sw - 1; }
+					if (x1 >= sw) { x1 = sw - 1; }
+					double wx = fx - (double)x0;
+					if (wx < 0.0) { wx = 0.0; }
+					if (wx > 1.0) { wx = 1.0; }
+					int o00 = row0 + x0 * 4;
+					int o10 = row0 + x1 * 4;
+					int o01 = row1 + x0 * 4;
+					int o11 = row1 + x1 * 4;
+					double w00 = (1.0 - wx) * (1.0 - wy);
+					double w10 = wx * (1.0 - wy);
+					double w01 = (1.0 - wx) * wy;
+					double w11 = wx * wy;
+					int dstOff = dstRow + x * 4;
+					dstData[dstOff] = (unsigned char)((double)srcData[o00] * w00 + (double)srcData[o10] * w10 + (double)srcData[o01] * w01 + (double)srcData[o11] * w11 + 0.5);
+					dstData[dstOff + 1] = (unsigned char)((double)srcData[o00 + 1] * w00 + (double)srcData[o10 + 1] * w10 + (double)srcData[o01 + 1] * w01 + (double)srcData[o11 + 1] * w11 + 0.5);
+					dstData[dstOff + 2] = (unsigned char)((double)srcData[o00 + 2] * w00 + (double)srcData[o10 + 2] * w10 + (double)srcData[o01 + 2] * w01 + (double)srcData[o11 + 2] * w11 + 0.5);
+					dstData[dstOff + 3] = (unsigned char)((double)srcData[o00 + 3] * w00 + (double)srcData[o10 + 3] * w10 + (double)srcData[o01 + 3] * w01 + (double)srcData[o11 + 3] * w11 + 0.5);
+				}
+				if (fitW < dstW) {
+					int edgeOff = dstRow + (fitW - 1) * 4;
+					unsigned char er = dstData[edgeOff];
+					unsigned char eg = dstData[edgeOff + 1];
+					unsigned char eb = dstData[edgeOff + 2];
+					unsigned char ea = dstData[edgeOff + 3];
+					for (int x = fitW; x < dstW; x++) {
+						int at = dstRow + x * 4;
+						dstData[at] = er;
+						dstData[at + 1] = eg;
+						dstData[at + 2] = eb;
+						dstData[at + 3] = ea;
+					}
+				}
+			}
+		}
+		if (fitH < dstH) {
+			size_t rowBytes = (size_t)dstW * (size_t)4;
+			const unsigned char* lastRow = dstData + (size_t)(fitH - 1) * rowBytes;
+			for (int y = fitH; y < dstH; y++) {
+				memcpy(dstData + (size_t)y * rowBytes, lastRow, rowBytes);
+			}
+		}
+		return true;
+	}
+
+	/// The whole image scaled into a square tile, keeping its aspect
+	/// ratio, for an atlas cell, using alpha-weighted area prefiltering when
+	/// reducing.
 	///
 	/// The scaled image sits in the tile's top-left corner. The rest of the tile
 	/// repeats its last column and row, so sampling across the cell's edge finds
@@ -1788,63 +2040,7 @@ class Image {
 	public Image fitAspect(int tileSize) {
 		if (self.isEmpty() || tileSize <= 0) { return Image.empty(); }
 		Image result = Image(tileSize, tileSize);
-		unsigned char* srcData = self.data;
-		unsigned char* dstData = result.data;
-		int sw = self.width;
-		int sh = self.height;
-		int fitW = tileSize;
-		int fitH = tileSize;
-		if (sw >= sh) {
-			fitH = (int)((double)tileSize * (double)sh / (double)sw + 0.5);
-			if (fitH < 1) { fitH = 1; }
-			if (fitH > tileSize) { fitH = tileSize; }
-		} else {
-			fitW = (int)((double)tileSize * (double)sw / (double)sh + 0.5);
-			if (fitW < 1) { fitW = 1; }
-			if (fitW > tileSize) { fitW = tileSize; }
-		}
-		double scaleX = (double)sw / (double)fitW;
-		double scaleY = (double)sh / (double)fitH;
-		for (int y = 0; y < tileSize; y++) {
-			int cy = y < fitH ? y : (fitH - 1);
-			double fy = ((double)cy + 0.5) * scaleY - 0.5;
-			if (fy < 0.0) { fy = 0.0; }
-			int y0 = (int)fy;
-			int y1 = y0 + 1;
-			if (y0 >= sh) { y0 = sh - 1; }
-			if (y1 >= sh) { y1 = sh - 1; }
-			double wy = fy - (double)y0;
-			if (wy < 0.0) { wy = 0.0; }
-			if (wy > 1.0) { wy = 1.0; }
-			int row0 = y0 * sw * 4;
-			int row1 = y1 * sw * 4;
-			int dstRow = y * tileSize * 4;
-			for (int x = 0; x < tileSize; x++) {
-				int cx = x < fitW ? x : (fitW - 1);
-				double fx = ((double)cx + 0.5) * scaleX - 0.5;
-				if (fx < 0.0) { fx = 0.0; }
-				int x0 = (int)fx;
-				int x1 = x0 + 1;
-				if (x0 >= sw) { x0 = sw - 1; }
-				if (x1 >= sw) { x1 = sw - 1; }
-				double wx = fx - (double)x0;
-				if (wx < 0.0) { wx = 0.0; }
-				if (wx > 1.0) { wx = 1.0; }
-				int o00 = row0 + x0 * 4;
-				int o10 = row0 + x1 * 4;
-				int o01 = row1 + x0 * 4;
-				int o11 = row1 + x1 * 4;
-				double w00 = (1.0 - wx) * (1.0 - wy);
-				double w10 = wx * (1.0 - wy);
-				double w01 = (1.0 - wx) * wy;
-				double w11 = wx * wy;
-				int dstOff = dstRow + x * 4;
-				dstData[dstOff] = (unsigned char)((double)srcData[o00] * w00 + (double)srcData[o10] * w10 + (double)srcData[o01] * w01 + (double)srcData[o11] * w11 + 0.5);
-				dstData[dstOff + 1] = (unsigned char)((double)srcData[o00 + 1] * w00 + (double)srcData[o10 + 1] * w10 + (double)srcData[o01 + 1] * w01 + (double)srcData[o11 + 1] * w11 + 0.5);
-				dstData[dstOff + 2] = (unsigned char)((double)srcData[o00 + 2] * w00 + (double)srcData[o10 + 2] * w10 + (double)srcData[o01 + 2] * w01 + (double)srcData[o11 + 2] * w11 + 0.5);
-				dstData[dstOff + 3] = (unsigned char)((double)srcData[o00 + 3] * w00 + (double)srcData[o10 + 3] * w10 + (double)srcData[o01 + 3] * w01 + (double)srcData[o11 + 3] * w11 + 0.5);
-			}
-		}
+		self.fitAspectInto(result, true);
 		return result;
 	}
 

@@ -120,6 +120,10 @@ class ImageDecodeRequest {
 	public bool cancelled = false;
 	/// Scheduler number until collection, then -1.
 	public int task = -1;
+	/// Queue slot until collection, then -1.
+	public int queueSlot = -1;
+	/// Caller-chosen identifier passed to `ITaskRanker.rankTask` during `rescore`.
+	public long long subject = 0LL;
 	/// Queue generation at submission.
 	public int generation = 0;
 
@@ -130,12 +134,14 @@ class ImageDecodeRequest {
 	/// @param maxEdge longest edge, or zero to keep the original size
 	/// @param destination optional raster whose dimensions override maxEdge
 	/// @param preferEmbedded allow a matching JPEG preview where supported
-	public ImageDecodeRequest(Bytes encoded, EncodedImageDecodeLimits limits, int maxEdge = 0, Image? destination = null, bool preferEmbedded = false) {
+	/// @param subject caller identifier delivered to `rescore` rankers
+	public ImageDecodeRequest(Bytes encoded, EncodedImageDecodeLimits limits, int maxEdge = 0, Image? destination = null, bool preferEmbedded = false, long long subject = 0LL) {
 		self.encoded = encoded;
 		self.limits = limits;
 		self.maxEdge = maxEdge;
 		self.destination = destination;
 		self.preferEmbedded = preferEmbedded;
+		self.subject = subject;
 	}
 }
 
@@ -154,6 +160,7 @@ class ImageDecodeHandler implements ITaskHandler {
 	/// Runs the request in slot `argument` on a worker.
 	///
 	/// @returns zero on completion
+	@blocking(io)
 	public int runTask(long long subject, int argument, int worker) {
 		var request = self.requests[argument];
 		if (request == null) { return -1; }
@@ -169,6 +176,7 @@ class ImageDecodeHandler implements ITaskHandler {
 /// never wait on an owner-side decode. Call `close` during teardown.
 class ImageDecodeQueue {
 	private TaskScheduler _scheduler;
+	private bool _ownsScheduler = true;
 	private ImageDecodeHandler _handler;
 	private int _client;
 	private Array<int> _free;
@@ -176,20 +184,42 @@ class ImageDecodeQueue {
 	private bool _closed = true;
 	private bool _joinPending = false;
 
-	/// Starts the worker pool.
+	/// Starts a worker pool or attaches as a client of an existing `TaskScheduler`.
 	///
-	/// @param workers number of CPU workers
+	/// Pass `TaskScheduler.shared()` (or the application's scheduler) so image
+	/// decoding shares one prioritized worker pool with grids, asset residency
+	/// and audio streaming.
+	///
+	/// @param workers number of CPU workers when `scheduler` is null
 	/// @param capacity maximum live requests, including uncollected results
-	/// @throws when capacity is invalid or workers cannot be started
-	public ImageDecodeQueue(int workers = 2, int capacity = 64) {
+	/// @param scheduler optional shared scheduler; closing this queue detaches
+	/// its client without closing a borrowed scheduler
+	/// @throws when capacity is invalid, `scheduler` is closed or workers cannot be started
+	public ImageDecodeQueue(int workers = 2, int capacity = 64, TaskScheduler? scheduler = null) {
 		if (capacity < 1) { throw "ImageDecodeQueue capacity must be positive"; }
+		if (scheduler != null && scheduler.isClosed) { throw "ImageDecodeQueue scheduler is closed"; }
 		self._handler = ImageDecodeHandler(capacity);
 		self._free = Array(capacity);
 		for (int i = 0; i < capacity; i++) { self._free[i] = capacity - i - 1; }
 		self._available = capacity;
-		self._scheduler = TaskScheduler(workers, 0, capacity, 1);
+		if (scheduler != null) {
+			self._scheduler = scheduler;
+			self._ownsScheduler = false;
+		} else {
+			self._scheduler = TaskScheduler(workers, 0, capacity, 1);
+			self._ownsScheduler = true;
+		}
 		self._client = self._scheduler.addClient(self._handler);
 		self._closed = false;
+	}
+
+	/// The scheduler backing this queue.
+	public TaskScheduler scheduler { get { return self._scheduler; } }
+
+	private bool ownsPending(ImageDecodeRequest? request) {
+		if (self._closed || request == null || request.task < 0) { return false; }
+		int slot = request.queueSlot;
+		return slot >= 0 && slot < self._handler.requests.length && self._handler.requests[slot] == request;
 	}
 
 	/// Enqueues without waiting. An accepted request keeps its slot until
@@ -208,15 +238,42 @@ class ImageDecodeQueue {
 			}
 		}
 		int slot = self._free[self._available - 1];
-		int task = self._scheduler.submit(self._client, priority, score, (long long)slot, slot);
+		int task = self._scheduler.submit(self._client, priority, score, request.subject, slot);
 		if (task < 0) { return false; }
 		self._available--;
 		request.cancelled = false;
 		request.result = null;
 		request.task = task;
+		request.queueSlot = slot;
 		request.generation = self._scheduler.taskGeneration(task);
 		self._handler.requests[slot] = request;
 		return true;
+	}
+
+	/// Moves a pending request's score inside its priority class.
+	///
+	/// @returns false when the request is no longer pending
+	public bool setScore(ImageDecodeRequest request, double score) { return self.ownsPending(request) && self._scheduler.setScore(request.task, score); }
+
+	/// Moves a pending request to a new priority class and score.
+	///
+	/// @returns false when the request is no longer pending
+	public bool reprioritize(ImageDecodeRequest request, TaskPriority priority, double score) { return self.ownsPending(request) && self._scheduler.reprioritize(request.task, priority, score); }
+
+	/// Cancels one pending request. It is still returned by `poll` with
+	/// `cancelled == true` so its destination can be reclaimed.
+	///
+	/// @returns false when the request is already running or finished
+	public bool cancel(ImageDecodeRequest request) { return self.ownsPending(request) && self._scheduler.cancelTask(request.task); }
+
+	/// Re-ranks or drops every pending request using `ranker`.
+	///
+	/// @returns how many pending requests were kept
+	public int rescore(ITaskRanker ranker) { return self._closed || ranker == null ? 0 : self._scheduler.rescore(self._client, ranker); }
+
+	/// Holds `TASK_IDLE` decode work back while the user interacts.
+	public void setInteracting(bool interacting) {
+		if (!self._closed) { self._scheduler.setInteracting(interacting); }
 	}
 
 	/// Collects worker completions and dispatches the most urgent pending work.
@@ -239,6 +296,7 @@ class ImageDecodeQueue {
 		self._available++;
 		if (request == null) { throw "Image decode completion lost its slot"; }
 		request.task = -1;
+		request.queueSlot = -1;
 		request.cancelled = !done.ran || request.generation != self._scheduler.generation(self._client);
 		if (request.cancelled) { request.result = null; }
 		else if (request.result == null) { request.result = EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_FAILED, request.encoded == null ? 0 : request.encoded.length); }
@@ -258,18 +316,21 @@ class ImageDecodeQueue {
 		if (!self._closed) { self._scheduler.waitForCompletion(milliseconds); }
 	}
 
-	/// Joins workers and releases all outstanding requests as cancelled.
-	/// On join failure the queue keeps the requests and destinations
-	/// until a later close succeeds. No new requests are accepted.
+	/// Joins workers (or detaches from a shared scheduler) and releases all
+	/// outstanding requests as cancelled. On join failure the queue keeps the
+	/// requests and destinations until a later close succeeds. No new requests
+	/// are accepted.
 	public void close() {
 		if (self._closed && !self._joinPending) { return; }
 		self._closed = true;
 		self._joinPending = true;
-		self._scheduler.close();
+		if (self._ownsScheduler) { self._scheduler.close(); }
+		else { self._scheduler.removeClient(self._client); }
 		self._joinPending = false;
 		for request in self._handler.requests {
 			if (request != null) {
 				request.task = -1;
+				request.queueSlot = -1;
 				request.cancelled = true;
 				request.result = null;
 			}

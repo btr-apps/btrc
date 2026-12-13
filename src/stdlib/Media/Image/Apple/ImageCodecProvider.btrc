@@ -11,29 +11,18 @@ class ImageCodecProvider {
 		int total = encoded.length;
 		var buf = btrcAppleBufferAlloc((size_t)total);
 		if (buf == null) { throw "Apple ImageIO failed to allocate input buffer"; }
-		unsigned char chunk[4096];
-		for (int offset = 0; offset < total; offset += 4096) {
-			int count = total - offset;
-			if (count > 4096) { count = 4096; }
-			for (int i = 0; i < count; i++) { chunk[i] = (unsigned char)encoded.get(offset + i); }
-			if (btrcAppleBufferWriteRange(buf, (size_t)offset, chunk, (size_t)count) == 0) {
-				throw "Apple ImageIO failed to populate input buffer";
-			}
+		if (total > 0 && btrcAppleBufferWriteRange(buf, (size_t)0, (const unsigned char*)encoded.rawPointer(), (size_t)total) == 0) {
+			throw "Apple ImageIO failed to populate input buffer";
 		}
 		return buf;
 	}
 
 	class Bytes copyBufferToBytes(BtrcAppleBuffer buf) {
 		int len = (int)btrcAppleBufferLength(buf);
-		Bytes out = Bytes();
-		char chunk[4096];
-		for (int offset = 0; offset < len; offset += 4096) {
-			int count = len - offset;
-			if (count > 4096) { count = 4096; }
-			if (btrcAppleBufferReadRange(buf, (size_t)offset, (unsigned char*)chunk, (size_t)count) == 0) {
-				throw "Apple ImageIO failed to copy encoded bytes";
-			}
-			out.appendRaw(chunk, count);
+		if (len <= 0) { return Bytes(); }
+		Bytes out = Bytes.zeros(len);
+		if (btrcAppleBufferCopy(buf, (unsigned char*)out.rawPointer(), (size_t)len) == 0) {
+			throw "Apple ImageIO failed to copy encoded bytes";
 		}
 		return out;
 	}

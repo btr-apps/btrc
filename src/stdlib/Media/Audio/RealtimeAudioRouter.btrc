@@ -338,6 +338,10 @@ struct BtrcRealtimeAudioRouterContext {
 /// Internal: applies the fade gain to a block the selected program wrote.
 @realtime static void btrcRealtimeAudioRouterApplyGain(struct BtrcRealtimeAudioRouterContext* context, struct AudioBlockView block, Span<float> outputs) {
 	float gain = context->gain;
+	if (context->transitionDirection == BTRC_REALTIME_AUDIO_ROUTER_STEADY) {
+		if (gain == 1.0f) { return; }
+		if (gain == 0.0f) { RealtimeAudioSamples.silence(outputs); return; }
+	}
 	float step = context->gainStep;
 	int frameCount = block.frameCount;
 	int channelCount = block.outputChannelCount;

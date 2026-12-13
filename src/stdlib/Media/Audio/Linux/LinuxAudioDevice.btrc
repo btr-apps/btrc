@@ -599,12 +599,18 @@ class AlsaStream implements IAudioSessionBackend, INativeWorkerBody {
 		size_t selectedInputSamples = (size_t)frames * (size_t)inputCount;
 		size_t selectedOutputSamples = (size_t)frames * (size_t)outputCount;
 		size_t physicalOutputSamples = (size_t)frames * (size_t)state->physicalOutputCount;
-		if (inputCount > 0) { RealtimeAudioSamples.gather(Span((const float*)state->physicalInput, (size_t)frames * (size_t)state->physicalInputCount), state->physicalInputCount, Span((const int*)state->inputChannels, (size_t)inputCount), Span(state->selectedInput, selectedInputSamples), frames); }
-		RealtimeAudioSamples.silence(Span(state->selectedOutput, selectedOutputSamples));
+		if (inputCount > 0) {
+			if (btrcAudioCopyFrames(state->physicalInput, (size_t)frames * (size_t)state->physicalInputCount, state->selectedInput, selectedInputSamples, state->physicalInputCount, state->inputChannels, inputCount, frames, 1) != frames) {
+				btrcAudioClear(state->selectedInput, selectedInputSamples * sizeof(float));
+			}
+		}
+		btrcAudioClear(state->selectedOutput, selectedOutputSamples * sizeof(float));
 		struct AudioBlockView block = {inputCount, outputCount, frames, state->inputFrame, state->outputFrame, state->epoch, host, flags};
 		state->process(state->processContext, block, Span(inputCount > 0 ? (const float*)state->selectedInput : (const float*)null, selectedInputSamples), Span(state->selectedOutput, selectedOutputSamples));
-		RealtimeAudioSamples.silence(Span(state->physicalOutput, physicalOutputSamples));
-		RealtimeAudioSamples.scatter(Span((const float*)state->selectedOutput, selectedOutputSamples), Span((const int*)state->outputChannels, (size_t)outputCount), Span(state->physicalOutput, physicalOutputSamples), state->physicalOutputCount, frames);
+		btrcAudioClear(state->physicalOutput, physicalOutputSamples * sizeof(float));
+		if (btrcAudioCopyFrames(state->selectedOutput, selectedOutputSamples, state->physicalOutput, physicalOutputSamples, state->physicalOutputCount, state->outputChannels, outputCount, frames, 0) != frames) {
+			btrcAudioClear(state->physicalOutput, physicalOutputSamples * sizeof(float));
+		}
 	}
 
 	/* 1 when the PCM can transfer a period, 0 when a stop was requested first,
@@ -647,11 +653,11 @@ class AlsaStream implements IAudioSessionBackend, INativeWorkerBody {
 			 * unchanged, and starting either would fail with -EBADFD. */
 			int restarted = LinuxAudioPcm.startIfPrepared(&state->capture);
 			if (restarted < 0) { return restarted; }
-			RealtimeAudioSamples.silence(Span(state->physicalInput, physicalSamples));
+			btrcAudioClear(state->physicalInput, physicalSamples * sizeof(float));
 			*flags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY;
 		} else if ((int)read < frames) {
 			size_t kept = (size_t)read * (size_t)state->physicalInputCount;
-			RealtimeAudioSamples.silence(Span(state->physicalInput + kept, physicalSamples - kept));
+			btrcAudioClear(state->physicalInput + kept, (physicalSamples - kept) * sizeof(float));
 			*flags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY;
 		}
 		if (LinuxAudioPcm.takeDiscontinuity(&state->capture)) { *flags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY; }
@@ -663,7 +669,7 @@ class AlsaStream implements IAudioSessionBackend, INativeWorkerBody {
 		int frames = state->blockFrames;
 		size_t physicalOutputSamples = (size_t)frames * (size_t)state->physicalOutputCount;
 		uint flags = 0u;
-		RealtimeAudioSamples.silence(Span(state->physicalOutput, physicalOutputSamples));
+		btrcAudioClear(state->physicalOutput, physicalOutputSamples * sizeof(float));
 		for (int prefill = 0; prefill < 2; prefill++) {
 			int written = AlsaStream.writePeriod(state, &flags);
 			if (written <= 0) { return written; }
@@ -680,7 +686,7 @@ class AlsaStream implements IAudioSessionBackend, INativeWorkerBody {
 			}
 			unsigned long long host = btrcAlsaHostNanoseconds();
 			if (state->admission->load(MemoryOrder.ACQUIRE) != 0u) { AlsaStream.process(state, frames, host, flags); }
-			else { RealtimeAudioSamples.silence(Span(state->physicalOutput, physicalOutputSamples)); }
+			else { btrcAudioClear(state->physicalOutput, physicalOutputSamples * sizeof(float)); }
 			flags = 0u;
 			state->inputFrame += (unsigned long long)frames;
 			state->outputFrame += (unsigned long long)frames;
@@ -691,6 +697,7 @@ class AlsaStream implements IAudioSessionBackend, INativeWorkerBody {
 	}
 
 	/* The worker: period reads and writes drive the clock. */
+	@blocking(io)
 	public int workLoop() {
 		var render = self._render.borrow();
 		btrcAlsaRealtimePriority();
@@ -830,6 +837,7 @@ class AlsaPlatform implements IAudioDevicePlatform {
 
 	public AudioDeviceInventoryResult inventory() { return self._inventory.refresh(self._stream != null ? self._stream.heldDeviceNames() : []); }
 
+	@blocking(io)
 	public AudioSessionSetup prepare(DuplexAudioOpenRequest request, RealtimeAudioProgram program, AudioDeviceInventory inventory) {
 		var output = self._inventory.find(request.outputDeviceId());
 		var input = request.hasInput() ? self._inventory.find(request.inputDeviceId()) : null;

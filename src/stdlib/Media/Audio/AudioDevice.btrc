@@ -1024,11 +1024,11 @@ interface IAudioSessionBackend {
 	///
 	/// @returns `AUDIO_DEVICE_OK`, or the failure; a failed start leaves the
 	/// stream unstarted
-	AudioDeviceStatus start();
+	@blocking(threadWait) AudioDeviceStatus start();
 	/// Stops admitting new callbacks; it may return while one is still running.
 	///
 	/// @returns `AUDIO_DEVICE_OK`, or the failure
-	AudioDeviceStatus suspend();
+	@blocking(threadWait) AudioDeviceStatus suspend();
 	/// Waits for the callbacks already admitted to finish.
 	///
 	/// @returns `AUDIO_DEVICE_OK`; the fault that stopped the stream early
@@ -1042,7 +1042,7 @@ interface IAudioSessionBackend {
 	///
 	/// @returns `AUDIO_DEVICE_OK` when nothing native is left; any other status
 	/// means the backend still owns its resources and the call may be repeated
-	AudioDeviceStatus close();
+	@blocking(threadWait) AudioDeviceStatus close();
 	/// Identifies the current run of the stream.
 	///
 	/// @returns a nonzero value after a successful `start`; the providers use the
@@ -1342,7 +1342,7 @@ interface IAudioDeviceChanges {
 	///
 	/// @param timeoutMillis the longest wait; 0 checks without waiting
 	/// @returns true when at least one report arrived since the last call
-	bool awaitChange(int timeoutMillis);
+	@blocking(threadWait) bool awaitChange(int timeoutMillis);
 	/// Stops listening. Called once, after a `watchChanges` that returned true
 	/// or false.
 	void unwatchChanges();
@@ -1406,7 +1406,7 @@ interface IAudioDeviceWatchSource extends IAudioDeviceChanges {
 	/// Reads a snapshot, as the provider's own `inventory` does.
 	///
 	/// @returns the snapshot, or a failure
-	AudioDeviceInventoryResult inventory();
+	@blocking(io) AudioDeviceInventoryResult inventory();
 }
 
 /// A watch source over a provider that is safe to list from any thread.
@@ -1549,7 +1549,7 @@ interface IAudioDeviceProvider {
 	///
 	/// @returns the snapshot, or a failure; `AUDIO_DEVICE_WRONG_STATE` after
 	/// `close`
-	AudioDeviceInventoryResult inventory();
+	@blocking(io) AudioDeviceInventoryResult inventory();
 	/// The view of this provider that an `AudioDeviceWatcher` lists through
 	/// from its own thread.
 	///
@@ -1576,7 +1576,7 @@ interface IAudioDeviceProvider {
 	///
 	/// @returns `AUDIO_DEVICE_OK`; `AUDIO_DEVICE_BUSY` while a session is open;
 	/// otherwise the failure of releasing a failed setup, which may be retried
-	AudioDeviceStatus close();
+	@blocking(threadWait) AudioDeviceStatus close();
 }
 
 /// The outcome of opening a provider: the provider, or a status and message.
@@ -2001,6 +2001,7 @@ class PlatformAudioDeviceProvider implements IAudioDeviceProvider {
 	///
 	/// @returns the snapshot, or the platform's failure; `AUDIO_DEVICE_WRONG_STATE`
 	/// after `close`
+	@blocking(io)
 	public AudioDeviceInventoryResult inventory() {
 		if (!self.isOpen()) { return AudioDeviceInventoryResult.Failed(AUDIO_DEVICE_WRONG_STATE, audioDeviceStatusMessage(AUDIO_DEVICE_WRONG_STATE)); }
 		self._platformLock.lock();
@@ -2031,6 +2032,7 @@ class PlatformAudioDeviceProvider implements IAudioDeviceProvider {
 	/// `prepare`
 	/// @throws "prepared audio setup has no backend" when a platform reports a
 	/// prepared setup without a backend
+	@blocking(io)
 	public DuplexAudioSessionOpenResult openDuplex(DuplexAudioOpenRequest request, RealtimeAudioProgram program) {
 		if (!self.isOpen() || request == null || program == null) { return DuplexAudioSessionOpenResult.Failed(AUDIO_DEVICE_INVALID_ARGUMENT, audioDeviceStatusMessage(AUDIO_DEVICE_INVALID_ARGUMENT)); }
 		if (self._lease.active) { return DuplexAudioSessionOpenResult.Failed(AUDIO_DEVICE_BUSY, audioDeviceStatusMessage(AUDIO_DEVICE_BUSY)); }

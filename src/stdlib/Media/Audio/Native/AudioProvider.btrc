@@ -51,15 +51,23 @@ class NativeAudioReceiver implements INativeAudioRender {
 		int ins = self._ins;
 		int outs = self._outs;
 		int frames = period->frames;
-		var input = Span(self._inputData, (size_t)(ins * frames));
-		var output = Span(self._outputData, (size_t)(outs * frames));
-		if (ins > 0 && period->input != null) {
-			RealtimeAudioSamples.gather(Span(period->input, (size_t)(frames * period->inputChannels)), period->inputChannels, Span((const int*)self._inputMapData, (size_t)ins), input, frames);
-		} else { RealtimeAudioSamples.silence(input); }
-		RealtimeAudioSamples.silence(output);
+		if (frames <= 0 || frames > self._frames) { return 0; }
+		size_t selectedInputSamples = (size_t)frames * (size_t)ins;
+		size_t selectedOutputSamples = (size_t)frames * (size_t)outs;
+		if (ins > 0) {
+			if (period->input == null || period->inputChannels <= 0 || btrcAudioCopyFrames(period->input, (size_t)frames * (size_t)period->inputChannels, self._inputData, selectedInputSamples, period->inputChannels, self._inputMapData, ins, frames, 1) != frames) {
+				btrcAudioClear(self._inputData, selectedInputSamples * sizeof(float));
+			}
+		}
+		btrcAudioClear(self._outputData, selectedOutputSamples * sizeof(float));
 		struct AudioBlockView block = {ins, outs, frames, ins > 0 ? period->inputFrame : 0ULL, period->outputFrame, invocation.epoch(), period->hostNanoseconds, period->flags};
-		self._process(self._context, block, Span((const float*)self._inputData, (size_t)(frames * ins)), output);
-		RealtimeAudioSamples.scatter(Span((const float*)self._outputData, (size_t)(frames * outs)), Span((const int*)self._outputMapData, (size_t)outs), Span(period->output, (size_t)(frames * period->outputChannels)), period->outputChannels, frames);
+		self._process(self._context, block, Span(ins > 0 ? (const float*)self._inputData : (const float*)null, selectedInputSamples), Span(self._outputData, selectedOutputSamples));
+		if (period->output != null && period->outputChannels > 0) {
+			size_t physicalOutputSamples = (size_t)frames * (size_t)period->outputChannels;
+			if (btrcAudioCopyFrames(self._outputData, selectedOutputSamples, period->output, physicalOutputSamples, period->outputChannels, self._outputMapData, outs, frames, 0) != frames) {
+				btrcAudioClear(period->output, physicalOutputSamples * sizeof(float));
+			}
+		}
 		return 0;
 	}
 }

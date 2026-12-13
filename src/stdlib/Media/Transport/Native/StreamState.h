@@ -105,8 +105,9 @@ struct BtrcStreamGroup {
     int capacity;
     int pendingCapacity;
     int failed;
-    long long loopStart;
-    long long loopEnd;
+    _Atomic unsigned loopPublication;
+    _Atomic long long loopStart;
+    _Atomic long long loopEnd;
     long long prefetchStart;
     long long prefetchEnd;
     long long *cues;
@@ -124,6 +125,8 @@ struct BtrcStreamGroup {
     double speed;
     long long start;
     long long end;
+    long long pinnedStart;
+    long long pinnedEnd;
     int loading;
 };
 

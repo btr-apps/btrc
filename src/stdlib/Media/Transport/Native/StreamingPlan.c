@@ -74,9 +74,11 @@ int btrcStreamCommitSpans(BtrcStreamGroupRef group) {
 }
 
 int btrcStreamPin(BtrcStreamGroupRef group, long long from, long long to) {
-    if (!group || group->closed || from < 0 || to < from) { return 0; }
-    group->loopStart = from;
-    group->loopEnd = to;
+    if (!group || atomic_load_explicit(&group->closed, memory_order_acquire) || from < 0 || to < from) { return 0; }
+    atomic_fetch_add_explicit(&group->loopPublication, 1, memory_order_relaxed);
+    atomic_store_explicit(&group->loopStart, from, memory_order_release);
+    atomic_store_explicit(&group->loopEnd, to, memory_order_release);
+    atomic_fetch_add_explicit(&group->loopPublication, 1, memory_order_release);
     return 1;
 }
 
@@ -235,6 +237,15 @@ static long long extent(double frames) {
 }
 
 static void snapshot(BtrcStreamGroupRef group) {
+    unsigned loopPublication = atomic_load_explicit(&group->loopPublication, memory_order_acquire);
+    if (!(loopPublication & 1u)) {
+        long long pinnedStart = atomic_load_explicit(&group->loopStart, memory_order_acquire);
+        long long pinnedEnd = atomic_load_explicit(&group->loopEnd, memory_order_acquire);
+        if (loopPublication == atomic_load_explicit(&group->loopPublication, memory_order_acquire)) {
+            group->pinnedStart = pinnedStart;
+            group->pinnedEnd = pinnedEnd;
+        }
+    }
     unsigned publication = atomic_load_explicit(&group->publication, memory_order_acquire);
     if (publication & 1u) { return; }
     long long position = atomic_load_explicit(&group->playhead, memory_order_acquire);
@@ -313,7 +324,7 @@ int btrcStreamPlan(BtrcStreamCacheRef cache, int limit) {
         snapshot(g);
         visit(&mark, g, g->start, g->end, 0);
         visit(&mark, g, g->prefetchStart, g->prefetchEnd, 2);
-        visit(&mark, g, g->loopStart, g->loopEnd, 2);
+        visit(&mark, g, g->pinnedStart, g->pinnedEnd, 2);
         for (int i = 0; i < g->cueCount; i++) { visit(&mark, g, g->cues[i], g->cues[i] + 1, 2); }
         seekStarts(&mark, g);
     }
@@ -324,7 +335,7 @@ int btrcStreamPlan(BtrcStreamCacheRef cache, int limit) {
     for (BtrcStreamGroupRef g = cache->groups; g; g = g->next) {
         if (g->closed) { continue; }
         visit(&pass, g, g->prefetchStart, g->prefetchEnd, 2);
-        visit(&pass, g, g->loopStart, g->loopEnd, 2);
+        visit(&pass, g, g->pinnedStart, g->pinnedEnd, 2);
         for (int i = 0; i < g->cueCount; i++) { visit(&pass, g, g->cues[i], g->cues[i] + 1, 2); }
         seekStarts(&pass, g);
     }

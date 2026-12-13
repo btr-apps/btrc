@@ -241,6 +241,7 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	/// Runs on the watcher's thread until `stop`.
 	///
 	/// @returns 0
+	@blocking(io)
 	public int workLoop() {
 		self.begin();
 		while (!self._stopping.load(MemoryOrder.ACQUIRE)) { self.step(50); }

@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct AImageDecoder AImageDecoder;
 typedef struct AImageDecoderHeaderInfo AImageDecoderHeaderInfo;
@@ -65,10 +66,9 @@ unsigned char* btrcAndroidDecodeRGBA8(const unsigned char* encoded, size_t len, 
 				} else {
 					result = output ? output : (unsigned char*)malloc((size_t)w * (size_t)h * 4u);
 					if (result) {
+						size_t rowBytes = (size_t)w * 4u;
 						for (int32_t y = 0; y < h; y++) {
-							for (size_t x = 0; x < (size_t)w * 4u; x++) {
-								result[(size_t)y * (size_t)w * 4u + x] = buf[(size_t)y * stride + x];
-							}
+							memcpy(result + (size_t)y * rowBytes, buf + (size_t)y * stride, rowBytes);
 						}
 					}
 					if (buf != destination) free(buf);

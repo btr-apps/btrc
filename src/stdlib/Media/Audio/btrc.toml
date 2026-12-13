@@ -79,6 +79,15 @@ symbols = [
 os = ["linux"]
 
 [[native.bindings]]
+module = "Linux.LinuxAudioDevice"
+header = "Native/AudioBlocks.h"
+language = "c"
+standard = "c11"
+symbols = ["btrcAudioClear", "btrcAudioCopyFrames"]
+realtime-safe = ["btrcAudioClear", "btrcAudioCopyFrames"]
+os = ["linux"]
+
+[[native.bindings]]
 module = "MacOS.MacOSAudioDevice"
 header = "Native/AudioBlocks.h"
 language = "c"
@@ -86,6 +95,15 @@ standard = "c11"
 symbols = ["btrcAudioClear", "btrcAudioCopyFrames"]
 realtime-safe = ["btrcAudioClear", "btrcAudioCopyFrames"]
 os = ["macos"]
+
+[[native.bindings]]
+module = "Native.AudioProvider"
+header = "Native/AudioBlocks.h"
+language = "c"
+standard = "c11"
+symbols = ["btrcAudioClear", "btrcAudioCopyFrames"]
+realtime-safe = ["btrcAudioClear", "btrcAudioCopyFrames"]
+os = ["ios", "windows", "android"]
 
 [[native.bindings]]
 module = "MacOS.MacOSAudioDevice"

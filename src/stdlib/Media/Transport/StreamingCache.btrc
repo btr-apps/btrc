@@ -23,7 +23,7 @@ interface IAudioBlockDecoder {
 	long long frameCount();
 	/// Decodes a range into two channels. Mono sources write the same value
 	/// to both. Returns the number written, or -1 for a decode error.
-	int decode(long long firstFrame, int frames, float* left, float* right);
+	@blocking(io) int decode(long long firstFrame, int frames, float* left, float* right);
 	/// A directly readable region, or null for a compressed source.
 	PcmFileRegion? pcmRegion();
 }
@@ -38,8 +38,11 @@ class StreamingCacheOptions {
 	public int blockFrames = 8192;
 	/// Maximum fraction reserved for the first block of each span.
 	public double seekStartShare = 0.25;
-	/// Workers on the scheduler's I/O lane.
+	/// Workers on the scheduler's I/O lane when creating a private scheduler.
 	public int decodeWorkers = 2;
+	/// Shared prioritized scheduler to submit decode work on, or null to start
+	/// a dedicated scheduler. Must be constructed with `shared = true`.
+	public TaskScheduler? scheduler = null;
 
 	/// Starts with a 512 MiB pool and two workers.
 	public StreamingCacheOptions() {}
@@ -153,20 +156,31 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 	public MutexLock gate;
 	private Vector<StreamingDecoderSlot> _decoders = [];
 	private TaskScheduler _scheduler;
+	private bool _ownsScheduler = true;
 	private NativeWorker _coordinator;
 	private Atomic<bool> _stop;
 	private int _client;
 
-	/// Starts a planning thread and the scheduler's decoder workers.
-	public StreamingCoordinator(BtrcStreamCacheRef cache, int workers) {
+	/// The scheduler carrying this cache's I/O decode tasks.
+	public TaskScheduler scheduler { get { return self._scheduler; } }
+
+	/// Starts a planning thread and attaches to `scheduler`, or creates one.
+	public StreamingCoordinator(BtrcStreamCacheRef cache, int workers, TaskScheduler? scheduler = null) {
 		self.cache = cache;
 		self.gate = MutexLock();
 		self._stop.init(false);
 		self._coordinator = NativeWorker();
-		self._scheduler = TaskScheduler(1, workers, 8192, 2, true);
+		if (scheduler != null) {
+			self._scheduler = scheduler;
+			self._ownsScheduler = false;
+		} else {
+			self._scheduler = TaskScheduler(1, workers, 8192, 2, true);
+			self._ownsScheduler = true;
+		}
 		self._client = self._scheduler.addClient(self);
 		if (self._coordinator.start(self) != NATIVE_WORKER_STARTED) {
-			self._scheduler.close();
+			if (self._ownsScheduler) { self._scheduler.close(); }
+			else { self._scheduler.removeClient(self._client); }
 			throw "Cannot start audio stream planning";
 		}
 	}
@@ -176,7 +190,8 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 		if (self.cache == null) { return; }
 		self._stop.store(true, MemoryOrder.RELEASE);
 		if (!self._coordinator.join()) { throw "Cannot join audio stream planner"; }
-		self._scheduler.close();
+		if (self._ownsScheduler) { self._scheduler.close(); }
+		else { self._scheduler.removeClient(self._client); }
 		self._decoders.clear();
 		btrcStreamClose(self.cache);
 		self.cache = null;
@@ -202,6 +217,7 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 	}
 
 	/// Decodes one reserved block on an I/O worker.
+	@blocking(io)
 	public int runTask(long long subject, int argument, int worker) {
 		self.gate.lock();
 		var slot = self._decoders.get((int)subject);
@@ -246,6 +262,7 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 	}
 
 	/// Collects completions and schedules missing blocks until shutdown.
+	@blocking(io)
 	public int workLoop() {
 		long long next = 0LL;
 		while (!self._stop.load(MemoryOrder.ACQUIRE)) {
@@ -526,13 +543,10 @@ class StreamingGroup {
 		try { return btrcStreamCue(self.native(), frame) != 0; } finally { self._owner.gate.unlock(); }
 	}
 
-	/// Protects a loop from eviction.
-	public bool pin(long long start, long long end) {
-		self._owner.gate.lock();
-		try { return btrcStreamPin(self.native(), start, end) != 0; } finally { self._owner.gate.unlock(); }
-	}
+	/// Protects a loop from eviction without blocking on the planner.
+	public bool pin(long long start, long long end) { return btrcStreamPin(self.native(), start, end) != 0; }
 
-	/// Releases the loop reservation.
+	/// Releases the loop reservation without blocking on the planner.
 	public void unpin() { self.pin(0LL, 0LL); }
 
 	/// Waits on a control thread for all spans in a timeline interval.
@@ -627,13 +641,22 @@ class StreamingCache {
 
 	private StreamingCache(StreamingCoordinator owner) { self._owner = owner; }
 
-	/// Allocates the initial sample pool and starts the scheduler.
+	/// The scheduler executing this cache's decode tasks.
+	public TaskScheduler scheduler { get { return self._owner.scheduler; } }
+
+	/// Allocates the initial sample pool and attaches to the scheduler.
 	class StreamingCacheOpenResult open(StreamingCacheOptions options) {
-		if (options.decodeWorkers < 1 || options.decodeWorkers > 64) { return StreamingCacheOpenResult(null, "Streaming needs between 1 and 64 decode workers"); }
+		var sharedScheduler = options.scheduler;
+		if (sharedScheduler != null) {
+			if (!sharedScheduler.isShared) { return StreamingCacheOpenResult(null, "Streaming requires a shared TaskScheduler"); }
+			if (sharedScheduler.isClosed) { return StreamingCacheOpenResult(null, "Streaming scheduler is closed"); }
+		} else if (options.decodeWorkers < 1 || options.decodeWorkers > 64) {
+			return StreamingCacheOpenResult(null, "Streaming needs between 1 and 64 decode workers");
+		}
 		var cache = btrcStreamOpen(options.budgetBytes, options.maximumBudgetBytes, options.blockFrames, options.seekStartShare);
 		if (cache == null) { return StreamingCacheOpenResult(null, "Cannot reserve the audio streaming pool"); }
 		try {
-			var owner = StreamingCoordinator(cache, options.decodeWorkers);
+			var owner = StreamingCoordinator(cache, options.decodeWorkers, sharedScheduler);
 			return StreamingCacheOpenResult(StreamingCache(owner), "");
 		} catch (string error) {
 			btrcStreamClose(cache);
@@ -641,13 +664,15 @@ class StreamingCache {
 		}
 	}
 
-	/// Returns the process-wide default cache, starting its workers on first use.
+	/// Returns the process-wide default cache, sharing `TaskScheduler.shared()`.
 	class StreamingCache shared() {
 		while (!btrcStreamingTryEnterShared()) { Timer.sleepMillis(1); }
 		try {
 			var existing = StreamingCache.instance;
 			if (existing != null && existing._owner.cache != null) { return existing; }
-			var opened = StreamingCache.open(StreamingCacheOptions()).cache();
+			var options = StreamingCacheOptions();
+			options.scheduler = TaskScheduler.shared();
+			var opened = StreamingCache.open(options).cache();
 			StreamingCache.instance = opened;
 			return opened;
 		} finally {

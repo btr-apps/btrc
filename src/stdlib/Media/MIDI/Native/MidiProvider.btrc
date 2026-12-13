@@ -138,6 +138,7 @@ class NativeMidiWatchLoop implements INativeWorkerBody {
 		self._writing = self._published.exchange(self._writing | 4, MemoryOrder.ACQ_REL) & 3;
 	}
 
+	@blocking(io)
 	public int workLoop() {
 		int interval = btrcMidiBackend() == BTRC_MIDI_BACKEND_WINMM ? 100 : 20;
 		try {

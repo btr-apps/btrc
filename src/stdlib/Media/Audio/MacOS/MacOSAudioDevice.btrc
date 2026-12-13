@@ -1099,6 +1099,7 @@ class CoreAudioPlatform implements IAudioDevicePlatform {
 
 	public AudioDeviceInventoryResult inventory() { return self._inventory.refresh(); }
 
+	@blocking(io)
 	public AudioSessionSetup prepare(DuplexAudioOpenRequest request, RealtimeAudioProgram program, AudioDeviceInventory inventory) {
 		var output = self._inventory.find(request.outputDeviceId());
 		var input = request.hasInput() ? self._inventory.find(request.inputDeviceId()) : null;

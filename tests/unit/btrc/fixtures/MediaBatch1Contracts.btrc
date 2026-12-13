@@ -1,0 +1,310 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Media.Audio.RealtimeAudio;
+import Library.Media.Audio.RealtimeAudioRouter;
+import Library.Media.Image.EncodedImage;
+import Library.Media.Image.JPEG;
+import Library.Media.Image.Pixels;
+import Library.Media.Image.SystemImageDecoder;
+import Library.Media.Transport.RealtimeClipTransport;
+import Library.Media.Transport.StreamingCache;
+import Library.Media.Transport.StreamingClip;
+import Library.System.Concurrency.TaskScheduler;
+import Library.Testing.Expect;
+
+/* Wraps `preview` as an EXIF APP1 IFD1 thumbnail inside `original`. */
+Bytes withExifThumbnail(Bytes original, Bytes preview) {
+	Bytes bytes = Bytes();
+	bytes.appendU16BE(0xffd8);
+	bytes.appendU16BE(0xffe1);
+	bytes.appendU16BE(2 + 6 + 44 + preview.length);
+	bytes.appendU32BE(0x45786966u);
+	bytes.appendU16BE(0);
+	bytes.appendU16BE(0x4949);
+	bytes.appendU16LE(42);
+	bytes.appendU32LE(8u);
+	bytes.appendU16LE(0);
+	bytes.appendU32LE(14u);
+	bytes.appendU16LE(2);
+	bytes.appendU16LE(0x201);
+	bytes.appendU16LE(4);
+	bytes.appendU32LE(1u);
+	bytes.appendU32LE(44u);
+	bytes.appendU16LE(0x202);
+	bytes.appendU16LE(4);
+	bytes.appendU32LE(1u);
+	bytes.appendU32LE((unsigned int)preview.length);
+	bytes.appendU32LE(0u);
+	bytes.appendBytes(preview);
+	bytes.appendBytes(original.slice(2, original.length));
+	return bytes;
+}
+
+class DropEvenRanker implements ITaskRanker {
+	public int calls = 0;
+
+	public DropEvenRanker() {}
+
+	public TaskRank rankTask(int task, long long subject, int argument, TaskRank current) {
+		self.calls++;
+		if ((subject & 1LL) == 0LL) {
+			current.drop = true;
+		} else {
+			current.priority = TASK_INTERACTIVE;
+			current.score = (double)(100LL - subject);
+		}
+		return current;
+	}
+}
+
+@realtime void constantTone(void* context, struct AudioBlockView block, Span<const float> inputs, Span<float> outputs) {
+	float value = context != null ? *(float*)context : 0.25f;
+	size_t count = outputs.length;
+	for (size_t i = 0u; i < count; i++) { outputs.trySet(i, value); }
+}
+
+void checkMixedAxisResizeAndFitAspectInto() {
+	/* 16x2 alternating columns (black/white) -> 2x4 (shrink X 8x, enlarge Y 2x).
+	 * Without horizontal prefiltering, 2x2 bilinear aliases to 0 or 255. */
+	Image hStripes = Image(16, 2);
+	for (int y = 0; y < 2; y++) {
+		for (int x = 0; x < 16; x++) {
+			unsigned char v = (x & 1) == 0 ? (unsigned char)0 : (unsigned char)255;
+			hStripes.setRGBA(x, y, v, v, v, 255);
+		}
+	}
+	Image hOut = Image(2, 4);
+	hOut.trackDirty(true);
+	Expect.isTrue(hStripes.resizeInto(hOut, true), "hStripes.resizeInto");
+	Expect.isTrue(hOut.dirtyWidth() == 2 && hOut.dirtyHeight() == 4, "hOut.dirty");
+	for (int y = 0; y < 4; y++) {
+		for (int x = 0; x < 2; x++) {
+			RGBA p = hOut.pixel(x, y);
+			Expect.isTrue(p.red >= 120 && p.red <= 135 && p.alpha == 255, f"hOut({x},{y})=({p.red},{p.alpha})");
+		}
+	}
+
+	/* 2x16 alternating rows (black/white) -> 4x2 (enlarge X 2x, shrink Y 8x). */
+	Image vStripes = Image(2, 16);
+	for (int y = 0; y < 16; y++) {
+		unsigned char v = (y & 1) == 0 ? (unsigned char)0 : (unsigned char)255;
+		for (int x = 0; x < 2; x++) { vStripes.setRGBA(x, y, v, v, v, 255); }
+	}
+	Image vOut = Image(4, 2);
+	Expect.isTrue(vStripes.resizeInto(vOut, true), "vStripes.resizeInto");
+	for (int y = 0; y < 2; y++) {
+		for (int x = 0; x < 4; x++) {
+			RGBA p = vOut.pixel(x, y);
+			Expect.isTrue(p.red >= 120 && p.red <= 135 && p.alpha == 255, f"vOut({x},{y})=({p.red},{p.alpha})");
+		}
+	}
+
+	/* Alpha-weighted mixed-axis shrink: transparent blue must not tint opaque red. */
+	Image alphaSrc = Image(4, 1);
+	alphaSrc.fill(RGBA(0, 0, 255, 0));
+	alphaSrc.setRGBA(0, 0, 255, 0, 0, 255);
+	Image alphaOut = Image(1, 2);
+	Expect.isTrue(alphaSrc.resizeInto(alphaOut, true), "alphaSrc.resizeInto");
+	for (int y = 0; y < 2; y++) {
+		RGBA p = alphaOut.pixel(0, y);
+		Expect.isTrue(p.red == 255 && p.green == 0 && p.blue == 0 && p.alpha == 64, f"alphaOut({y})=({p.red},{p.green},{p.blue},{p.alpha})");
+	}
+
+	/* fitAspectInto: 16x8 image (top half red, bottom half green) -> 4x4 dst
+	 * fits 4x2 in rows 0..1 and clamps row 1 (green) into rows 2..3 with no allocation. */
+	Image wide = Image(16, 8);
+	for (int y = 0; y < 8; y++) {
+		for (int x = 0; x < 16; x++) {
+			if (y < 4) { wide.setRGBA(x, y, 220, 20, 20, 255); }
+			else { wide.setRGBA(x, y, 20, 220, 20, 255); }
+		}
+	}
+	Image square = Image(4, 4);
+	square.trackDirty(true);
+	Expect.isTrue(wide.fitAspectInto(square, true), "wide.fitAspectInto");
+	Expect.isTrue(square.dirtyWidth() == 4 && square.dirtyHeight() == 4, "square.dirty");
+	for (int x = 0; x < 4; x++) {
+		RGBA top = square.pixel(x, 0);
+		RGBA bot = square.pixel(x, 1);
+		RGBA clamped = square.pixel(x, 3);
+		Expect.isTrue(top.red > 200 && top.green < 40 && top.alpha == 255, "fitAspect top");
+		Expect.isTrue(bot.green > 200 && bot.red < 40 && bot.alpha == 255, "fitAspect bot");
+		Expect.isTrue(clamped == bot, "fitAspect clamp");
+	}
+	Image allocated = wide.fitAspect(4);
+	Expect.isTrue(allocated.diff(square).exact(), "fitAspect == fitAspectInto");
+}
+
+void checkEmbeddedAndDirectDecode() {
+	Image fullImg = Image(64, 64);
+	fullImg.fill(RGBA(20, 210, 30, 255));
+	Bytes fullJpeg = JPEG.encode(fullImg);
+
+	Image thumbImg = Image(16, 16);
+	thumbImg.fill(RGBA(20, 30, 220, 255));
+	Bytes thumbJpeg = JPEG.encode(thumbImg);
+	Bytes combined = withExifThumbnail(fullJpeg, thumbJpeg);
+
+	var decoder = SystemImageDecoder();
+	var limits = EncodedImageDecodeLimits(1048576, 1024, 1024, 1048576);
+
+	/* preferEmbedded=true selects the embedded blue thumbnail. */
+	var embeddedRes = decoder.decodeScaled(combined, limits, 16, true);
+	Expect.isTrue(embeddedRes.succeeded(), "embeddedRes.succeeded");
+	RGBA ep = embeddedRes.image().pixel(8, 8);
+	Expect.isTrue(ep.blue > 180 && ep.green < 80, f"embedded pixel=({ep.red},{ep.green},{ep.blue})");
+
+	/* preferEmbedded=false decodes the full green image reduced to <=16. */
+	var fullRes = decoder.decodeScaled(combined, limits, 16, false);
+	Expect.isTrue(fullRes.succeeded() && fullRes.image().width <= 16 && fullRes.image().height <= 16, "fullRes.succeeded");
+	RGBA fp = fullRes.image().pixel(8, 8);
+	Expect.isTrue(fp.green > 170 && fp.blue < 80, f"full pixel=({fp.red},{fp.green},{fp.blue})");
+
+	/* Direct decodeInto into a non-square destination buffer. */
+	Image rect = Image(24, 12);
+	var rectRes = decoder.decodeInto(fullJpeg, limits, rect, false);
+	Expect.isTrue(rectRes.succeeded() && rectRes.image() == rect, "rectRes.succeeded");
+	RGBA rp = rect.pixel(12, 6);
+	Expect.isTrue(rp.green > 170 && rp.blue < 80, f"rect pixel=({rp.red},{rp.green},{rp.blue})");
+}
+
+void checkSharedSchedulerDecodeAndStreaming() {
+	TaskScheduler shared = TaskScheduler.shared();
+	Expect.isTrue(shared.isShared && !shared.isClosed, "shared state");
+	Expect.isTrue(TaskScheduler.shared() == shared, "shared singleton");
+
+	/* StreamingCache.shared() uses TaskScheduler.shared(). */
+	StreamingCache sharedCache = StreamingCache.shared();
+	Expect.isTrue(sharedCache.scheduler == shared, "sharedCache.scheduler");
+
+	/* ImageDecodeQueue borrowing TaskScheduler.shared() with rescore, cancel, and interacting. */
+	Image imgA = Image(32, 32);
+	imgA.fill(RGBA(200, 40, 40, 255));
+	Bytes jpgA = JPEG.encode(imgA);
+	var limits = EncodedImageDecodeLimits(1048576, 1024, 1024, 1048576);
+
+	var queue = ImageDecodeQueue(2, 16, shared);
+	Expect.isTrue(queue.scheduler == shared, "queue.scheduler");
+	queue.setInteracting(true);
+	shared.setClassLimit(TASK_VISIBLE, 2);
+
+	/* Submit requests while paused before pump; test setScore, reprioritize, cancel, rescore. */
+	var r0 = ImageDecodeRequest(jpgA, limits, 16, null, false, 2LL);
+	var r1 = ImageDecodeRequest(jpgA, limits, 16, null, false, 3LL);
+	var r2 = ImageDecodeRequest(jpgA, limits, 16, null, false, 5LL);
+	Expect.isTrue(queue.submit(r0, TASK_IDLE, 10.0), "submit r0");
+	Expect.isTrue(queue.submit(r1, TASK_NEAR, 5.0), "submit r1");
+	Expect.isTrue(queue.submit(r2, TASK_VISIBLE, 1.0), "submit r2");
+	Expect.isTrue(queue.setScore(r1, 0.5), "setScore r1");
+	Expect.isTrue(queue.reprioritize(r1, TASK_VISIBLE, 0.25), "reprioritize r1");
+	Expect.isTrue(queue.cancel(r2), "cancel r2");
+
+	var ranker = DropEvenRanker();
+	int rescored = queue.rescore(ranker);
+	Expect.isTrue(rescored >= 1 && ranker.calls >= 1, f"rescore={rescored} calls={ranker.calls}");
+
+	queue.setInteracting(false);
+	int collected = 0;
+	int succeeded = 0;
+	int cancelled = 0;
+	for (int spin = 0; spin < 400 && collected < 3; spin++) {
+		queue.pump();
+		while (true) {
+			var done = queue.poll();
+			if (done == null) { break; }
+			collected++;
+			if (done.result != null && done.result.succeeded()) { succeeded++; }
+			else { cancelled++; }
+		}
+		if (collected < 3) { shared.waitForCompletion(5); }
+	}
+	Expect.isTrue(collected == 3 && succeeded == 1 && cancelled == 2, f"collected={collected} succ={succeeded} canc={cancelled}");
+	Expect.isTrue(r1.result != null && r1.result.succeeded(), "r1.succeeded");
+	Expect.isTrue(shared.dispatched >= 1LL && shared.cancelled >= 2LL, f"disp={shared.dispatched} canc={shared.cancelled}");
+
+	/* Closing borrowed queue detaches only its client; shared scheduler stays open. */
+	queue.close();
+	Expect.isTrue(!shared.isClosed, "shared open after queue.close");
+
+	/* StreamingCache with borrowed scheduler + lock-free pin/unpin via setLoop. */
+	var opts = StreamingCacheOptions();
+	opts.budgetBytes = 262144LL;
+	opts.maximumBudgetBytes = 524288LL;
+	opts.blockFrames = 32;
+	opts.scheduler = shared;
+	var opened = StreamingCache.open(opts);
+	Expect.isTrue(opened.succeeded(), "StreamingCache.open");
+	var cache = opened.cache();
+	Expect.isTrue(cache.scheduler == shared, "cache.scheduler");
+
+	var pcm = PcmFileRegion("take.bin", 4LL, PCM_INT8, 3, 24000, 64LL);
+	var source = cache.pcmSource(pcm.channelPair(2, 0));
+	Vector<StreamingSource> stems = [source];
+	var clip = StreamingClip.open(cache, stems).clip();
+	Expect.isTrue(clip.prefetch(0LL, 64LL, 3000), "clip.prefetch");
+
+	var format = RealtimeAudioFormat(24000, 2);
+	var tLimits = RealtimeClipTransportLimits(16, 1, 16, 16, 1, 64, 8);
+	var transport = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, tLimits, REALTIME_CLIP_RETAIN_AT_END)).transport();
+	var token = transport.stageStreaming(clip).token();
+	transport.activate(token);
+	Expect.isTrue(transport.setLoop(token, RealtimePlaybackLoop.active(4LL, 20LL)) == REALTIME_CLIP_TRANSPORT_OK, "setLoop active");
+	transport.play(token);
+	const float* emptyIn = null;
+	float outBuf[32];
+	struct AudioBlockView block = {0, 2, 16, 0ULL, 0ULL, 1ULL, 0ULL, 0u};
+	Expect.isTrue(RealtimeClipTransport.render(transport.renderer(), block, Span(emptyIn, (size_t)0), Span(outBuf)), "transport.render");
+	Expect.isTrue(outBuf[0] == 0.5f && outBuf[1] == -1.0f, f"outBuf=({outBuf[0]},{outBuf[1]})");
+	Expect.isTrue(transport.setLoop(token, RealtimePlaybackLoop.disabled()) == REALTIME_CLIP_TRANSPORT_OK, "setLoop disabled");
+	transport.suspend();
+	transport.close();
+	source.close();
+	cache.close();
+	/* Borrowed shared scheduler MUST still be open after closing cache! */
+	Expect.isTrue(!shared.isClosed, "shared open after cache.close");
+}
+
+void checkRouterSteadyStateFastPath() {
+	RealtimeAudioRouter router = new RealtimeAudioRouter(2, 2);
+	RealtimeAudioProgram providerProgram = router.providerProgram();
+	RealtimeAudioProcess process = providerProgram.invokePointer();
+	float tone = 0.375f;
+	var program = RealtimeAudioProgram(constantTone, &tone);
+	var attached = router.attach(program);
+	Expect.isTrue(attached.succeeded(), "router.attach");
+	var handle = attached.attachment();
+	var activated = router.activate(handle);
+	Expect.isTrue(activated.succeeded(), "router.activate");
+
+	const float* emptyIn = null;
+	float output[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+	struct AudioBlockView block = {0, 2, 2, 0ULL, 0ULL, 1ULL, 0ULL, 0u};
+
+	/* First block fades in over 2 frames (0.0 -> 0.5). */
+	process(providerProgram.context(), block, Span(emptyIn, (size_t)0), Span(output));
+	Expect.isTrue(output[0] == 0.0f && output[2] == 0.375f * 0.5f, f"fadeIn=({output[0]},{output[2]})");
+	/* Second block is steady-state unity gain (gain == 1.0f fast path). */
+	block.outputDeviceFrame = 2ULL;
+	process(providerProgram.context(), block, Span(emptyIn, (size_t)0), Span(output));
+	for (int i = 0; i < 4; i++) { Expect.isTrue(output[i] == 0.375f, f"steady[{i}]={output[i]}"); }
+
+	/* Deactivate fades out to silence. */
+	Expect.isTrue(router.deactivate(activated.activation()) == REALTIME_AUDIO_ROUTE_OK, "router.deactivate");
+	block.outputDeviceFrame = 4ULL;
+	process(providerProgram.context(), block, Span(emptyIn, (size_t)0), Span(output));
+	Expect.isTrue(output[0] == 0.375f && output[2] == 0.375f * 0.5f, f"fadeOut=({output[0]},{output[2]})");
+	block.outputDeviceFrame = 6ULL;
+	process(providerProgram.context(), block, Span(emptyIn, (size_t)0), Span(output));
+	for (int i = 0; i < 4; i++) { Expect.isTrue(output[i] == 0.0f, f"silent[{i}]={output[i]}"); }
+	Expect.isTrue(router.detach(handle) == REALTIME_AUDIO_ROUTE_OK, "router.detach");
+	Expect.isTrue(router.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK, "router.close");
+}
+
+int main() {
+	checkMixedAxisResizeAndFitAspectInto();
+	checkEmbeddedAndDirectDecode();
+	checkSharedSchedulerDecodeAndStreaming();
+	checkRouterSteadyStateFastPath();
+	print("PASS MediaBatch1Contracts");
+	return 0;
+}

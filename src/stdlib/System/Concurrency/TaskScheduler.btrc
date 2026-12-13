@@ -72,12 +72,15 @@ import Library.System.Concurrency.WakeSignal;
 interface ITaskHandler {
 	/// Runs one task on a worker thread.
 	///
+	/// A call to `runTask` blocks as `@blocking(io)`; an implementation that
+	/// blocks in another category declares `@blocking(io)` itself.
+	///
 	/// @param subject the task's subject, as submitted
 	/// @param argument its argument
 	/// @param worker the worker running it, 0 to `workerCount - 1`, for
 	/// per-worker scratch space
 	/// @returns a result code handed back in the completion
-	int runTask(long long subject, int argument, int worker);
+	@blocking(io) int runTask(long long subject, int argument, int worker);
 }
 
 /// Priority classes, most urgent first.
@@ -183,8 +186,16 @@ class TaskWorker implements INativeWorkerBody {
 	}
 }
 
+static Atomic<int> btrcTaskSchedulerSharedGuard;
+
+static bool btrcTaskSchedulerTryEnterShared() {
+	int expected = 0;
+	return btrcTaskSchedulerSharedGuard.compareExchangeStrong(&expected, 1, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
+}
+
 /// A priority scheduler over bounded worker lanes.
 class TaskScheduler {
+	private class TaskScheduler? _sharedInstance = null;
 	private int _capacity;
 	private int _depth;
 	private int _workerCount;
@@ -347,6 +358,37 @@ class TaskScheduler {
 		}
 	}
 
+	/// Process-wide shared scheduler for photo grids, image decoding, audio
+	/// streaming and GPU asset residency. Callers register with `addClient`
+	/// and retire with `removeClient` rather than closing the shared instance.
+	///
+	/// @returns the shared `TaskScheduler` (`shared == true`), started on first use
+	class TaskScheduler shared() {
+		while (!btrcTaskSchedulerTryEnterShared()) { btrcSyncThreadYield(); }
+		try {
+			var existing = TaskScheduler._sharedInstance;
+			if (existing != null && !existing.isClosed) { return existing; }
+			var created = TaskScheduler(0, 2, 8192, 2, true);
+			TaskScheduler._sharedInstance = created;
+			return created;
+		} finally {
+			btrcTaskSchedulerSharedGuard.store(0, MemoryOrder.RELEASE);
+		}
+	}
+
+	/// Whether calls synchronize across threads.
+	public bool isShared { get { return self._shared; } }
+
+	/// Whether `close` has begun.
+	public bool isClosed {
+		get {
+			self.enter();
+			bool closed = self._closed;
+			self.leave();
+			return closed;
+		}
+	}
+
 	/// Workers across both lanes.
 	public int workerCount { get { return self._workerCount; } }
 
@@ -354,13 +396,34 @@ class TaskScheduler {
 	public int cpuWorkerCount { get { return self._cpuWorkers; } }
 
 	/// Tasks handed to workers so far.
-	public long long dispatched { get { return self._dispatched; } }
+	public long long dispatched {
+		get {
+			self.enter();
+			long long count = self._dispatched;
+			self.leave();
+			return count;
+		}
+	}
 
 	/// Tasks completed without running because they were cancelled.
-	public long long cancelled { get { return self._cancelled; } }
+	public long long cancelled {
+		get {
+			self.enter();
+			long long count = self._cancelled;
+			self.leave();
+			return count;
+		}
+	}
 
 	/// Task numbers free for `submit`.
-	public int freeTasks { get { return self._freeCount; } }
+	public int freeTasks {
+		get {
+			self.enter();
+			int count = self._freeCount;
+			self.leave();
+			return count;
+		}
+	}
 
 	/// Adds a client and its handler.
 	///
@@ -421,7 +484,11 @@ class TaskScheduler {
 	///
 	/// @param priority the class
 	/// @param limit the most in flight, 0 or more
-	public void setClassLimit(TaskPriority priority, int limit) { self._classLimit[(int)priority] = limit < 0 ? 0 : limit; }
+	public void setClassLimit(TaskPriority priority, int limit) {
+		self.enter();
+		self._classLimit[(int)priority] = limit < 0 ? 0 : limit;
+		self.leave();
+	}
 
 	/// Holds idle-class work back while the user interacts.
 	///
@@ -448,7 +515,12 @@ class TaskScheduler {
 	/// @param client the client
 	/// @returns the count
 	@alloc(none)
-	public int outstanding(int client) { return self._clientPending[client]; }
+	public int outstanding(int client) {
+		self.enter();
+		int count = client >= 0 && client < self._maxClients ? self._clientPending[client] : 0;
+		self.leave();
+		return count;
+	}
 
 	@alloc(none)
 	private int submitHeld(int client, TaskPriority priority, double score, long long subject, int argument, TaskLane lane) {
@@ -529,21 +601,36 @@ class TaskScheduler {
 	/// @param task the task
 	/// @returns the generation, compared with `generation(client)`
 	@alloc(none)
-	public int taskGeneration(int task) { return self._generation[task]; }
+	public int taskGeneration(int task) {
+		self.enter();
+		int gen = task >= 0 && task < self._capacity ? self._generation[task] : -1;
+		self.leave();
+		return gen;
+	}
 
 	/// A task's score.
 	///
 	/// @param task the task
 	/// @returns the score it was submitted or last moved with
 	@alloc(none)
-	public double taskScore(int task) { return self._score[task]; }
+	public double taskScore(int task) {
+		self.enter();
+		double score = task >= 0 && task < self._capacity ? self._score[task] : 0.0;
+		self.leave();
+		return score;
+	}
 
 	/// Whether a task is still waiting for a worker.
 	///
 	/// @param task the task
 	/// @returns true while `setScore`, `reprioritize` and `cancelTask` apply
 	@alloc(none)
-	public bool isPending(int task) { return !self._closed && task >= 0 && task < self._capacity && self._state[task] == (int)TASK_SLOT_PENDING; }
+	public bool isPending(int task) {
+		self.enter();
+		bool pending = !self._closed && task >= 0 && task < self._capacity && self._state[task] == (int)TASK_SLOT_PENDING;
+		self.leave();
+		return pending;
+	}
 
 	/// Queues a task.
 	///
@@ -835,6 +922,7 @@ class TaskScheduler {
 			int end = lane == 0 ? self._cpuWorkers : self._workerCount;
 			if (first == end) { continue; }
 			int room = (end - first) * self._depth - self._laneRunning[lane];
+			int laneSent = 0;
 			for (int priority = 0; priority < 5 && room > 0; priority++) {
 				if (priority == (int)TASK_IDLE && interacting) { break; }
 				int heap = lane * 5 + priority;
@@ -862,10 +950,11 @@ class TaskScheduler {
 					self._classRunning[priority]++;
 					self._dispatched++;
 					room--;
+					laneSent++;
 					sent++;
 				}
 			}
-			if (sent > 0) {
+			if (laneSent > 0) {
 				if (lane == 0) { self._cpuSignal.notify(); } else { self._ioSignal.notify(); }
 			}
 		}

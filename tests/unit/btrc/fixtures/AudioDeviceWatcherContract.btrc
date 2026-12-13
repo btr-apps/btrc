@@ -39,6 +39,7 @@ class Bench implements IAudioDevicePlatform {
 
 	public string name() { return "bench"; }
 
+	@blocking(io)
 	public AudioDeviceInventoryResult inventory() {
 		int slow = self.slowMillis.load(MemoryOrder.ACQUIRE);
 		if (slow > 0) { Timer.sleepMillis(slow); }
