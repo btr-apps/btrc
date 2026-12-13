@@ -3,6 +3,12 @@
 //! A collection accepts shared layouts with a fixed row height. Solve
 //! once per cell width, then scroll by changing the window.
 //!
+//! Supports frame-boundary hot-reload (swapping style/constant edits in place
+//! without draining slots, or draining and rebinding on structural changes
+//! while preserving scroll offset, focus key, and selection key), lazy
+//! `native = "focus"` and `native = "hover"` control materialization, and
+//! O(visible) virtual accessibility emission via `describeVisible`.
+//!
 //! @example
 //!     import Library.UI.Declarative;
 //!
@@ -18,10 +24,16 @@ import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.UI.Declarative.PrefabColumns;
+import Library.UI.Declarative.PrefabCompiler;
+import Library.UI.Declarative.PrefabDefinition;
 import Library.UI.Declarative.PrefabTemplate;
 import Library.UI.Declarative.PrefabWindow;
+import Library.UI.Declarative.UIBindings;
 import Library.UI.Declarative.UIPrefab;
+import Library.UI.Declarative.UIPrefabRegistry;
+import Library.UI.Layout;
 import Library.UI.Layout.BoundingBox;
+import Library.UI.Native.AccessibilityTree;
 import Library.UI.Render.PrefabPainter;
 import Library.UI.Render.UIRenderCommand;
 
@@ -53,6 +65,24 @@ interface IPrefabSlots extends IPrefabPlacement {
 	void change(int slot, int node, int input, double value);
 }
 
+/// Materializes and dematerializes `native = "focus"` or `native = "hover"` controls on demand.
+interface IPrefabMaterializer {
+	/// Materializes the native control for `node` in resident `slot` for row `key` at `box`.
+	///
+	/// @param slot physical slot
+	/// @param node control node in the compiled template
+	/// @param index logical source index
+	/// @param key stable row key
+	/// @param box control box in viewport coordinates
+	void materialize(int slot, int node, int index, long long key, BoundingBox box);
+	/// Dematerializes the native control for `node` in `slot` when focus/hover leaves or the row retires.
+	///
+	/// @param slot physical slot
+	/// @param node control node in the compiled template
+	/// @param key stable row key previously materialized
+	void dematerialize(int slot, int node, long long key);
+}
+
 /// One column's cached values and its compiled destinations.
 class PrefabColumnBinding {
 	/// Values indexed by physical slot.
@@ -62,6 +92,7 @@ class PrefabColumnBinding {
 	private long long _generation = 0LL;
 	private Vector<int> _nodes = [];
 	private Vector<int> _inputs = [];
+	private Vector<int> _nodeNatives = [];
 	private Vector<PrefabRecords> _records = [];
 	private Vector<int> _offsets = [];
 	private Vector<int> _widths = [];
@@ -77,11 +108,13 @@ class PrefabColumnBinding {
 		self._initialized = new Array<bool>(capacity);
 		for (int node = 0; node < template.nodeCount; node++) {
 			if (template.nodeKind.get(node) != (int)PREFAB_NODE_CONTROL) { continue; }
+			int nativeMode = template.nodeNative.get(node);
 			int first = template.nodeFirstInput.get(node);
 			for (int input = first; input < first + template.nodeInputCount.get(node); input++) {
 				if (template.inputProp.get(input) == prop) {
 					self._nodes.push(node);
 					self._inputs.push(input);
+					self._nodeNatives.push(nativeMode);
 				}
 			}
 		}
@@ -113,9 +146,27 @@ class PrefabColumnBinding {
 		if (self._nodes.length > 0) { self._initialized[slot] = false; }
 	}
 
-	private void write(int slot, double value, IPrefabSlots? slots) {
+	/// Replays the cached scalar value for `slot` to a newly materialized control `node`.
+	///
+	/// @param slot physical slot
+	/// @param node control node index
+	/// @param slots native host receiving the prop values
+	public void replayNode(int slot, int node, IPrefabSlots slots) {
+		if (!self._initialized[slot]) { return; }
+		double value = self.values[slot];
+		for (int i = 0; i < self._nodes.length; i++) {
+			if (self._nodes.get(i) == node) { slots.change(slot, node, self._inputs.get(i), value); }
+		}
+	}
+
+	private void write(int slot, double value, IPrefabSlots? slots, bool focused, bool hovered) {
 		if (slots != null) {
-			for (int i = 0; i < self._nodes.length; i++) { slots.change(slot, self._nodes.get(i), self._inputs.get(i), value); }
+			for (int i = 0; i < self._nodes.length; i++) {
+				int mode = self._nodeNatives.get(i);
+				if (mode == (int)PART_NATIVE_FOCUS && !focused) { continue; }
+				if (mode == (int)PART_NATIVE_HOVER && !hovered) { continue; }
+				slots.change(slot, self._nodes.get(i), self._inputs.get(i), value);
+			}
 		}
 		for (int i = 0; i < self._records.length; i++) {
 			int offset = self._offsets.get(i);
@@ -139,8 +190,11 @@ class PrefabColumnBinding {
 	/// @param ranges reusable scratch ranges
 	/// @param damage output changed row indices
 	/// @param slots optional native host
+	/// @param keys resident row keys by slot
+	/// @param focusedKey currently focused row key, or -1
+	/// @param hoveredKey currently hovered row key, or -1
 	/// @returns number of changed values
-	public int update(PrefabWindow window, ChangeRanges moved, ChangeRanges ranges, ChangeRanges damage, IPrefabSlots? slots) {
+	public int update(PrefabWindow window, ChangeRanges moved, ChangeRanges ranges, ChangeRanges damage, IPrefabSlots? slots, Array<long long> keys, long long focusedKey, long long hoveredKey) {
 		var column = self._column;
 		if (column == null) { throw "Missing prefab column"; }
 		ranges.clear();
@@ -156,7 +210,10 @@ class PrefabColumnBinding {
 				int slot = index % self.values.length;
 				double value = column.sample(index);
 				if (self._initialized[slot] && self.values[slot] == value) { continue; }
-				self.write(slot, value, slots);
+				long long rowKey = keys[slot];
+				bool focused = focusedKey >= 0LL && rowKey == focusedKey;
+				bool hovered = hoveredKey >= 0LL && rowKey == hoveredKey;
+				self.write(slot, value, slots, focused, hovered);
 				self.values[slot] = value;
 				self._initialized[slot] = true;
 				changes++;
@@ -171,7 +228,7 @@ class PrefabColumnBinding {
 /// Fixed-height rows, a grid of equal cells, or horizontal strips.
 /// A slot keeps its cached values when it changes identity. A native setter
 /// therefore runs only when its input changes, even during a long jump.
-class PrefabCollection {
+class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	/// Template shared by every slot.
 	public PrefabTemplate template;
 	/// Visible and resident bounds after the last update.
@@ -186,9 +243,27 @@ class PrefabCollection {
 	public int changes = 0;
 	/// Slots placed or reassigned in the last update.
 	public int placements = 0;
+	/// In-place style/constant hot-reloads completed without draining the slot pool.
+	public int styleReloads = 0;
+	/// Structural hot-reloads that drained and rebuilt the slot pool while preserving scroll, focus and selection.
+	public int structuralReloads = 0;
+	/// Stable key of the currently focused row, or -1 when unfocused. Preserved across hot-reloads.
+	public long long focusedRowKey = -1LL;
+	/// Stable key of the currently hovered row, or -1 when unhovered. Preserved across hot-reloads.
+	public long long hoveredRowKey = -1LL;
+	/// Stable key of the currently selected row, or -1 when unselected. Preserved across hot-reloads.
+	public long long selectedRowKey = -1LL;
+	/// Total lazy `native = "focus"`/`"hover"` control materializations performed.
+	public int materializations = 0;
+	/// Total lazy `native = "focus"`/`"hover"` control dematerializations performed.
+	public int dematerializations = 0;
+	/// Number of currently materialized lazy `native = "focus"`/`"hover"` controls.
+	public int activeMaterializedCount = 0;
+
 	private IPrefabSource _source;
 	private IPrefabSlots? _slots;
 	private IPrefabPlacement? _placement = null;
+	private IPrefabMaterializer? _materializer = null;
 	private IPrefabOffsets? _offsets;
 	private Array<double> _starts;
 	private double _stripWidth = 0.0;
@@ -205,11 +280,21 @@ class PrefabCollection {
 	private long long _generation = 0LL;
 	private Array<long long> _keys;
 	private Vector<PrefabColumnBinding> _bindings = [];
+	private Vector<string> _boundPropNames = [];
+	private Vector<IPrefabColumn> _boundColumns = [];
 	private ChangeRanges _moved = ChangeRanges();
 	private ChangeRanges _replay = ChangeRanges();
 	private ChangeRanges _ranges = ChangeRanges();
 	private PrefabWindow _next = PrefabWindow();
 	private bool _started = false;
+	private int _registryListener = 0;
+	private PrefabTemplate? _pendingTemplate = null;
+	private Vector<int> _lazyNodes = [];
+	private Vector<int> _lazyModes = [];
+	private Vector<int> _matSlot = [];
+	private Vector<long long> _matKey = [];
+	private Vector<bool> _matActive = [];
+	private bool _materializationDirty = false;
 
 	/// Allocates the ring and fills constant draw fields once.
 	///
@@ -235,9 +320,13 @@ class PrefabCollection {
 		if (offsets == null && trailingSpace != 0.0) { throw "Trailing space needs a row offset source"; }
 		self._margin = margin;
 		self._keys = new Array<long long>(capacity);
+		self.buildRecordsAndBindings(template, capacity);
+		self.rebuildLazyNodeTable(template);
+	}
+
+	private void fillConstants(PrefabTemplate template, int capacity) {
 		for (int op = 0; op < template.opCount; op++) {
-			var records = PrefabRecords(template.opRecord.get(op), capacity);
-			self.records.push(records);
+			var records = self.records.get(op);
 			int first = template.opFeedFirst.get(op);
 			for (int feed = first; feed < first + template.opFeedCount.get(op); feed++) {
 				if (template.feedProp.get(feed) >= 0) { continue; }
@@ -250,9 +339,39 @@ class PrefabCollection {
 				}
 			}
 		}
+	}
+
+	private void buildRecordsAndBindings(PrefabTemplate template, int capacity) {
+		self.records = [];
+		for (int op = 0; op < template.opCount; op++) {
+			self.records.push(PrefabRecords(template.opRecord.get(op), capacity));
+		}
+		self.fillConstants(template, capacity);
+		self._bindings = [];
 		for (int prop = 0; prop < template.definition.schema.props.length; prop++) {
 			self._bindings.push(PrefabColumnBinding(template, prop, self.records, capacity));
 		}
+	}
+
+	private void rebuildLazyNodeTable(PrefabTemplate template) {
+		self._lazyNodes = [];
+		self._lazyModes = [];
+		self._matSlot = [];
+		self._matKey = [];
+		self._matActive = [];
+		self.activeMaterializedCount = 0;
+		for (int node = 0; node < template.nodeCount; node++) {
+			if (template.nodeKind.get(node) != (int)PREFAB_NODE_CONTROL) { continue; }
+			int mode = template.nodeNative.get(node);
+			if (mode == (int)PART_NATIVE_FOCUS || mode == (int)PART_NATIVE_HOVER) {
+				self._lazyNodes.push(node);
+				self._lazyModes.push(mode);
+				self._matSlot.push(-1);
+				self._matKey.push(-1LL);
+				self._matActive.push(false);
+			}
+		}
+		self._materializationDirty = self._lazyNodes.length > 0;
 	}
 
 	/// Number of allocated slots.
@@ -269,6 +388,216 @@ class PrefabCollection {
 		if (self._started || self._slots != null) { throw "Configure one placement host before showing the collection"; }
 		self._placement = host;
 		return self;
+	}
+
+	/// Registers a materializer notified when `native = "focus"` or `native = "hover"` controls enter or leave focus/hover.
+	///
+	/// @param materializer callback receiving lazy materialize and dematerialize transitions
+	/// @returns this collection
+	public PrefabCollection materializeWith(IPrefabMaterializer materializer) {
+		self._materializer = materializer;
+		self._materializationDirty = self._lazyNodes.length > 0;
+		return self;
+	}
+
+	/// Subscribes this collection to `UIPrefabRegistry` so redefining its template (or any inlined dependency)
+	/// queues a frame-boundary hot-reload automatically. Call `dispose()` when the collection is torn down.
+	///
+	/// @returns this collection
+	public PrefabCollection followRegistry() {
+		if (self._registryListener == 0) {
+			self._registryListener = UIPrefabRegistry.listen(self);
+		}
+		return self;
+	}
+
+	/// Receives a registry notification and queues the updated compiled template for the next frame boundary.
+	///
+	/// @param name changed prefab name
+	public void prefabChanged(string name) {
+		if (name != self.template.definition.name()) { return; }
+		if (PrefabDefinitions.find(name) == null) { return; }
+		PrefabTemplate compiled = PrefabDefinitions.template(name);
+		if (compiled.sharedLayout() && compiled.definition.rowHeight > 0.0) {
+			self._pendingTemplate = compiled;
+		}
+	}
+
+	/// Queues `next` for frame-boundary hot-reload on the next `syncTemplate()` or `update()` call.
+	///
+	/// @param next replacement compiled template with a shared layout and positive row height
+	/// @throws when `next` does not support `PrefabCollection`
+	public void reloadTemplate(PrefabTemplate next) {
+		if (!next.sharedLayout() || next.definition.rowHeight <= 0.0) { throw "PrefabCollection hot-reload needs a shared layout and a positive row height"; }
+		self._pendingTemplate = next;
+	}
+
+	/// Applies any pending template hot-reload at the frame boundary.
+	///
+	/// When `structureHash()` is unchanged (style/constant edit), swaps the template in place, refreshes
+	/// constant draw fields and shared geometry, and preserves every active slot, scroll offset, focus key,
+	/// and selection key. When `structureHash()` changed, drains the slot pool, rebuilds records and column
+	/// bindings, and preserves scroll offset, focus key, and selection key.
+	///
+	/// @returns true when a pending reload was applied
+	public bool syncTemplate() {
+		PrefabTemplate? pending = self._pendingTemplate;
+		if (pending == null) { return false; }
+		self._pendingTemplate = null;
+		if (pending.hash == self.template.hash && pending.key == self.template.key) { return false; }
+		int capacity = self.capacity;
+		if (pending.structureHash() == self.template.structureHash()) {
+			self.template = pending;
+			self.fillConstants(pending, capacity);
+			self.geometry = pending.geometry();
+			if (self._started) {
+				if (self._stripWidth > 0.0) { self.geometry.requestedHeight = (float)self._height; }
+				self.template.layout(self.geometry, self._width);
+			}
+			self.damage.invalidate();
+			self.styleReloads++;
+			return true;
+		}
+		self.dematerializeAll();
+		var placement = self._placement;
+		if (placement != null) {
+			for (int index = self.window.first; index < self.window.end; index++) {
+				placement.hide(index % capacity);
+			}
+		}
+		for (int slot = 0; slot < capacity; slot++) {
+			self._keys[slot] = -1LL;
+			self._starts[slot] = -1.0;
+		}
+		self.template = pending;
+		self.geometry = pending.geometry();
+		self.buildRecordsAndBindings(pending, capacity);
+		for (int i = 0; i < self._boundPropNames.length; i++) {
+			int prop = pending.propIndex(self._boundPropNames.get(i));
+			if (prop >= 0) { self._bindings.get(prop).bind(self._boundColumns.get(i)); }
+		}
+		self.rebuildLazyNodeTable(pending);
+		self._moved.invalidate();
+		self._replay.invalidate();
+		self.damage.invalidate();
+		if (self._started) {
+			if (self._stripWidth > 0.0) { self.geometry.requestedHeight = (float)self._height; }
+			self.template.layout(self.geometry, self._width);
+		}
+		self.structuralReloads++;
+		return true;
+	}
+
+	/// Sets the focused row key (`-1` clears focus) and reconciles `native = "focus"` controls.
+	///
+	/// @param key stable row key, or -1
+	public void setFocusedRow(long long key) {
+		if (self.focusedRowKey == key) { return; }
+		self.focusedRowKey = key;
+		self._materializationDirty = true;
+		if (self._started) { self.reconcileMaterialized(); }
+	}
+
+	/// Sets the hovered row key (`-1` clears hover) and reconciles `native = "hover"` controls.
+	///
+	/// @param key stable row key, or -1
+	public void setHoveredRow(long long key) {
+		if (self.hoveredRowKey == key) { return; }
+		self.hoveredRowKey = key;
+		self._materializationDirty = true;
+		if (self._started) { self.reconcileMaterialized(); }
+	}
+
+	/// Sets the selected row key (`-1` clears selection), preserved across hot-reloads and exposed in accessibility.
+	///
+	/// @param key stable row key, or -1
+	public void setSelectedRow(long long key) {
+		self.selectedRowKey = key;
+	}
+
+	/// Reports whether control `node` in row `index` is currently materialized as a native control.
+	///
+	/// @param index logical row index
+	/// @param node control node index in the compiled template
+	/// @returns true when the row is resident and the node's native mode is active
+	public bool isNodeMaterialized(int index, int node) {
+		if (index < self.window.first || index >= self.window.end) { return false; }
+		if (node < 0 || node >= self.template.nodeCount) { return false; }
+		if (self.template.nodeKind.get(node) != (int)PREFAB_NODE_CONTROL) { return false; }
+		int mode = self.template.nodeNative.get(node);
+		if (mode == (int)PART_NATIVE_ALWAYS) { return true; }
+		long long rowKey = self._keys[index % self._keys.length];
+		if (mode == (int)PART_NATIVE_FOCUS) { return self.focusedRowKey >= 0LL && rowKey == self.focusedRowKey; }
+		if (mode == (int)PART_NATIVE_HOVER) { return self.hoveredRowKey >= 0LL && rowKey == self.hoveredRowKey; }
+		return false;
+	}
+
+	private int findResidentByKey(long long targetKey) {
+		if (targetKey < 0LL) { return -1; }
+		int cap = self._keys.length;
+		for (int index = self.window.first; index < self.window.end; index++) {
+			if (self._keys[index % cap] == targetKey) { return index; }
+		}
+		return -1;
+	}
+
+	private void dematerializeAll() {
+		var materializer = self._materializer;
+		for (int i = 0; i < self._lazyNodes.length; i++) {
+			if (!self._matActive.get(i)) { continue; }
+			if (materializer != null) {
+				materializer.dematerialize(self._matSlot.get(i), self._lazyNodes.get(i), self._matKey.get(i));
+			}
+			self._matActive.set(i, false);
+			self._matSlot.set(i, -1);
+			self._matKey.set(i, -1LL);
+			self.dematerializations++;
+			self.activeMaterializedCount--;
+		}
+	}
+
+	private void reconcileMaterialized() {
+		self._materializationDirty = false;
+		if (self._lazyNodes.length == 0) { return; }
+		int focusedIndex = self.findResidentByKey(self.focusedRowKey);
+		int hoveredIndex = self.findResidentByKey(self.hoveredRowKey);
+		var materializer = self._materializer;
+		var slots = self._slots;
+		int cap = self._keys.length;
+		for (int i = 0; i < self._lazyNodes.length; i++) {
+			int node = self._lazyNodes.get(i);
+			int mode = self._lazyModes.get(i);
+			int targetIndex = mode == (int)PART_NATIVE_FOCUS ? focusedIndex : hoveredIndex;
+			long long targetKey = targetIndex >= 0 ? self._keys[targetIndex % cap] : -1LL;
+			int targetSlot = targetIndex >= 0 ? targetIndex % cap : -1;
+			bool wasActive = self._matActive.get(i);
+			if (wasActive && self._matKey.get(i) == targetKey && self._matSlot.get(i) == targetSlot) { continue; }
+			if (wasActive) {
+				if (materializer != null) {
+					materializer.dematerialize(self._matSlot.get(i), node, self._matKey.get(i));
+				}
+				self._matActive.set(i, false);
+				self._matSlot.set(i, -1);
+				self._matKey.set(i, -1LL);
+				self.dematerializations++;
+				self.activeMaterializedCount--;
+			}
+			if (targetIndex >= 0) {
+				if (materializer != null) {
+					materializer.materialize(targetSlot, node, targetIndex, targetKey, self.box(targetIndex, node));
+				}
+				if (slots != null) {
+					for (int p = 0; p < self._bindings.length; p++) {
+						self._bindings.get(p).replayNode(targetSlot, node, slots);
+					}
+				}
+				self._matActive.set(i, true);
+				self._matSlot.set(i, targetSlot);
+				self._matKey.set(i, targetKey);
+				self.materializations++;
+				self.activeMaterializedCount++;
+			}
+		}
 	}
 
 	/// Uses one horizontal row. Each strip takes the viewport height.
@@ -326,6 +655,8 @@ class PrefabCollection {
 		if (kind == COLUMN_TEXT) { matches = PrefabPropTypes.isText(type) && type != PROP_COLOR; }
 		if (!matches) { throw f"Column type does not match prefab prop {name}"; }
 		self._bindings.get(prop).bind(column);
+		self._boundPropNames.push(name);
+		self._boundColumns.push(column);
 		return self;
 	}
 
@@ -390,6 +721,7 @@ class PrefabCollection {
 	/// @returns whether the viewport needs repainting
 	/// @throws if a prop is unbound or the viewport exceeds the ring
 	public bool update(double width, double height, double offset, int columns = 1, double pitch = -1.0) {
+		bool reloaded = self.syncTemplate();
 		if (width <= 0.0 || !Math.isFinite(width)) { throw "Invalid prefab viewport width"; }
 		bool horizontal = self._stripWidth > 0.0;
 		var offsets = self._offsets;
@@ -407,18 +739,19 @@ class PrefabCollection {
 			self._next.select(self._source.count(), columns, pitch, offset, height, self._margin);
 		}
 		if (self._next.end - self._next.first > self._keys.length) { throw "Prefab viewport and margins exceed the reserved slots"; }
-		if (!self._started) {
+		if (!self._started || reloaded) {
 			for (int prop = 0; prop < self._bindings.length; prop++) {
 				if (!self._bindings.get(prop).bound()) { throw f"Missing column for {self.template.definition.schema.props.get(prop).name}"; }
 			}
 		}
-		self.damage.clear();
-		self._moved.clear();
+		bool structuralReload = reloaded && self._moved.all;
+		if (!reloaded) { self.damage.clear(); }
+		if (!structuralReload) { self._moved.clear(); }
 		self.placements = 0;
 		self.changes = 0;
 		long long generation = self._source.structure(self._generation, self._moved);
 		double cellWidth = horizontal ? self._stripWidth : width / (double)columns;
-		bool resized = cellWidth != self._width || columns != self._columns || pitch != self._pitch || (horizontal && height != self._height);
+		bool resized = reloaded || cellWidth != self._width || columns != self._columns || pitch != self._pitch || (horizontal && height != self._height);
 		if (resized || width != self._viewportWidth || height != self._height || self._next.offset != self.window.offset || self._next.end != self.window.end || self._next.first != self.window.first) { self.damage.invalidate(); }
 		self.retire(self.window.first, Math.min(self.window.end, self._next.first));
 		self.retire(Math.max(self.window.first, self._next.end), self.window.end);
@@ -449,11 +782,74 @@ class PrefabCollection {
 		for (int i = 0; i < self._replay.length && !self._moved.all; i++) { self._moved.add(self._replay.first(i), self._replay.end(i)); }
 		self._replay.clear();
 		for (int prop = 0; prop < self._bindings.length; prop++) {
-			self.changes += self._bindings.get(prop).update(self.window, self._moved, self._ranges, self.damage, self._slots);
+			self.changes += self._bindings.get(prop).update(self.window, self._moved, self._ranges, self.damage, self._slots, self._keys, self.focusedRowKey, self.hoveredRowKey);
+		}
+		if (self._lazyNodes.length > 0 && (self.placements > 0 || self._materializationDirty || reloaded)) {
+			self.reconcileMaterialized();
 		}
 		self._generation = generation;
 		self._started = true;
 		return self.damage.all || self.damage.length > 0;
+	}
+
+	private string resolveAccessText(int index, int input) {
+		if (input < 0 || input >= self.template.inputProp.length) { return ""; }
+		int prop = self.template.inputProp.get(input);
+		if (prop < 0) { return self.template.inputValue.get(input).text; }
+		var type = self.template.definition.schema.props.get(prop).type;
+		double raw = self.value(index, prop);
+		if (PrefabPropTypes.isText(type) && type != PROP_COLOR) {
+			return self.template.texts.text(TextRefs.of((int)raw));
+		}
+		if (type == PROP_BOOL) { return raw != 0.0 ? "true" : "false"; }
+		if (type == PROP_INT) { return f"{(int)raw}"; }
+		return f"{raw}";
+	}
+
+	/// Emits virtual accessibility nodes into `tree` ONLY for currently visible rows
+	/// (`window.visibleFirst .. window.visibleEnd`), reading the compiled template's
+	/// accessibility program in O(visible) time with zero off-screen work.
+	///
+	/// @param tree accessibility tree currently open between `begin()` and `end()`
+	/// @param parentKey parent container key in `tree`, or -1 for top-level
+	/// @returns number of accessible nodes emitted
+	public int describeVisible(AccessibilityTree tree, long long parentKey = -1LL) {
+		if (!self._started) { return 0; }
+		int emitted = 0;
+		var template = self.template;
+		int entries = template.accessNode.length;
+		for (int index = self.window.visibleFirst; index < self.window.visibleEnd; index++) {
+			long long rowKey = self.key(index);
+			bool isFocused = self.focusedRowKey >= 0LL && rowKey == self.focusedRowKey;
+			bool isSelected = self.selectedRowKey >= 0LL && rowKey == self.selectedRowKey;
+			for (int entry = 0; entry < entries; entry++) {
+				int node = template.accessNode.get(entry);
+				BoundingBox box = self.box(index, node);
+				int labelInput = template.accessLabel.get(entry);
+				int valueInput = template.accessValue.get(entry);
+				string label = self.resolveAccessText(index, labelInput);
+				long long key = rowKey * 1024LL + (long long)entry + 1LL;
+				AccessibleRole role = (AccessibleRole)template.accessRole.get(entry);
+				var item = tree.add(key, role, label, parentKey);
+				item.frame((double)box.x, (double)box.y, (double)box.width, (double)box.height);
+				item.focused = isFocused;
+				item.selected = isSelected;
+				if (valueInput >= 0) {
+					int prop = template.inputProp.get(valueInput);
+					if (prop >= 0 && template.definition.schema.props.get(prop).type == PROP_BOOL) {
+						item.checked = self.value(index, prop) != 0.0;
+					} else if (role == ACCESSIBLE_SLIDER || role == ACCESSIBLE_PROGRESS) {
+						item.numeric = true;
+						item.current = prop >= 0 ? self.value(index, prop) : template.inputValue.get(valueInput).number;
+						item.value = self.resolveAccessText(index, valueInput);
+					} else {
+						item.value = self.resolveAccessText(index, valueInput);
+					}
+				}
+				emitted++;
+			}
+		}
+		return emitted;
 	}
 
 	/// Translates a cell's precomputed box into viewport coordinates.
@@ -470,5 +866,14 @@ class PrefabCollection {
 			box.y += start;
 		}
 		return box;
+	}
+
+	/// Unsubscribes from `UIPrefabRegistry` and dematerializes any active lazy controls.
+	public void dispose() {
+		if (self._registryListener > 0) {
+			UIPrefabRegistry.forget(self._registryListener);
+			self._registryListener = 0;
+		}
+		self.dematerializeAll();
 	}
 }

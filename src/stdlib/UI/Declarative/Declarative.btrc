@@ -23,6 +23,7 @@ import Library.UI.Declarative.PrefabCollection;
 import Library.UI.Declarative.PrefabColumns;
 import Library.UI.Declarative.PrefabCompiler;
 import Library.UI.Declarative.PrefabDefinition;
+import Library.UI.Declarative.PrefabHotReload;
 import Library.UI.Declarative.PrefabTemplate;
 import Library.UI.Declarative.PrefabWindow;
 import Library.UI.Declarative.TOMLPrefab;

@@ -1,0 +1,216 @@
+//! Corpus test verifying `.prefab.toml` live hot-reload (`PrefabWatcher`),
+//! dependent template recompilation, error-tolerant editing, `PrefabCollection`
+//! frame-boundary hot-reload (in-place style swap vs structural pool drain
+//! preserving scroll/focus/selection), `native = "focus"`/`"hover"` lazy
+//! materialization, and O(visible) `describeVisible` virtual accessibility.
+
+import Library.Core.Collections.Vector;
+import Library.System.FileSystem;
+import Library.Testing.Expect;
+import Library.UI.Declarative;
+import Library.UI.Declarative.PrefabCollection;
+import Library.UI.Declarative.PrefabColumns;
+import Library.UI.Declarative.PrefabCompiler;
+import Library.UI.Declarative.PrefabDefinition;
+import Library.UI.Declarative.PrefabHotReload;
+import Library.UI.Declarative.PrefabTemplate;
+import Library.UI.Declarative.PrefabWindow;
+import Library.UI.Declarative.TOMLPrefab;
+import Library.UI.Declarative.UIPrefabRegistry;
+import Library.UI.Layout;
+import Library.UI.Layout.BoundingBox;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Prefabs;
+
+class RecordingSlots implements IPrefabSlots {
+	public int places = 0;
+	public int hides = 0;
+	public int changes = 0;
+	public int lastChangeSlot = -1;
+	public int lastChangeNode = -1;
+	public double lastChangeValue = 0.0;
+
+	public void place(int slot, int index, long long key, double x, double y, PrefabGeometry geometry) {
+		(void)slot; (void)index; (void)key; (void)x; (void)y; (void)geometry;
+		self.places++;
+	}
+
+	public void hide(int slot) {
+		(void)slot;
+		self.hides++;
+	}
+
+	public void change(int slot, int node, int input, double value) {
+		(void)input;
+		self.changes++;
+		self.lastChangeSlot = slot;
+		self.lastChangeNode = node;
+		self.lastChangeValue = value;
+	}
+}
+
+class RecordingMaterializer implements IPrefabMaterializer {
+	public Vector<string> events = [];
+
+	public void materialize(int slot, int node, int index, long long key, BoundingBox box) {
+		(void)slot; (void)index; (void)box;
+		self.events.push(f"mat:{node}:{key}");
+	}
+
+	public void dematerialize(int slot, int node, long long key) {
+		(void)slot;
+		self.events.push(f"demat:{node}:{key}");
+	}
+}
+
+string badgeToml(string colorHex, double width) {
+	return f"[prefab]\nname = \"LiveSwatch\"\n\n[body]\ndraw = \"swatch\"\ncolor = \"{colorHex}\"\nwidth = {width}\n";
+}
+
+string trackRowToml(bool extraBadge) {
+	string extra = extraBadge ? "\t{ draw = \"rect\", color = \"#334455ff\", radius = 2.0, width = 12.0 },\n" : "";
+	return "[prefab]\nname = \"LiveTrackRow\"\nheight = 32.0\n\n"
+		+ "[props.title]\ntype = \"string\"\ndefault = \"\"\n\n"
+		+ "[props.level]\ntype = \"level\"\ndefault = 0.0\n\n"
+		+ "[props.armed]\ntype = \"bool\"\ndefault = false\n\n"
+		+ "[body]\npreset = \"row\"\ngap = 6.0\nitems = [\n"
+		+ "\t{ preset = \"LiveSwatch\" },\n"
+		+ extra
+		+ "\t{ draw = \"text\", text = \"{title}\", grow = 1.0, truncate = \"end\" },\n"
+		+ "\t{ draw = \"meter\", value = \"{level}\", width = 64.0 },\n"
+		+ "\t{ preset = \"switch\", bind = \"armed\", native = \"focus\" },\n"
+		+ "\t{ preset = \"button\", title = \"Solo\", native = \"hover\" },\n"
+		+ "]\n";
+}
+
+int findControlNode(PrefabTemplate template, int mode) {
+	for (int n = 0; n < template.nodeCount; n++) {
+		if (template.nodeKind.get(n) == (int)PREFAB_NODE_CONTROL && template.nodeNative.get(n) == mode) {
+			return n;
+		}
+	}
+	return -1;
+}
+
+@blocking(io)
+int main() {
+	PrefabLibrary.addAll();
+	string dir = FileSystem.tempDir("btrc-prefab-hot-");
+	Expect.isTrue(!dir.isEmpty(), "temp dir created");
+	var watcher = PrefabWatcher();
+	try {
+		string swatchPath = PathTools.join(dir, "LiveSwatch.prefab.toml");
+		string rowPath = PathTools.join(dir, "LiveTrackRow.prefab.toml");
+		Expect.isTrue(FileSystem.writeText(swatchPath, badgeToml("#ff5500ff", 6.0)), "wrote LiveSwatch");
+		Expect.isTrue(FileSystem.writeText(rowPath, trackRowToml(false)), "wrote LiveTrackRow");
+
+		Expect.isTrue(watcher.watch(swatchPath) == "LiveSwatch", "watched LiveSwatch");
+		Expect.isTrue(watcher.watch(rowPath) == "LiveTrackRow", "watched LiveTrackRow");
+		Expect.isTrue(watcher.watchedCount() == 2, "two files watched");
+		Expect.isTrue(watcher.poll() == 0, "clean initial poll does zero reloads");
+
+		PrefabTemplate initial = PrefabDefinitions.template("LiveTrackRow");
+		int focusNode = findControlNode(initial, (int)PART_NATIVE_FOCUS);
+		int hoverNode = findControlNode(initial, (int)PART_NATIVE_HOVER);
+		Expect.isTrue(focusNode >= 0 && hoverNode >= 0, "compiled template retains focus and hover native modes");
+
+		int count = 10000;
+		var titles = DenseTextColumn(count);
+		var levels = DenseDoubleColumn(count);
+		var armed = DenseBoolColumn(count);
+		for (int i = 0; i < 40; i++) {
+			titles.set(i, initial.texts.intern(f"Track {i}"));
+			levels.set(i, (double)i * 0.02);
+			armed.set(i, (i % 2) == 0);
+		}
+
+		var slots = RecordingSlots();
+		var materializer = RecordingMaterializer();
+		var collection = PrefabCollection(initial, IndexedRows(count), 32, 1, slots)
+			.materializeWith(materializer)
+			.followRegistry()
+			.bind("title", titles)
+			.bind("level", levels)
+			.bind("armed", armed);
+
+		// Scroll to row 20 (offset 640 = 20 * 32) with viewport showing 10 rows (height 320)
+		Expect.isTrue(collection.update(480.0, 320.0, 640.0), "initial update");
+		Expect.isTrue(collection.window.visibleFirst == 20 && collection.window.visibleEnd == 30, "visible rows 20..30");
+		Expect.isTrue(collection.activeMaterializedCount == 0 && materializer.events.length == 0, "zero lazy controls materialized when unfocused/unhovered");
+		Expect.isTrue(!collection.isNodeMaterialized(22, focusNode) && !collection.isNodeMaterialized(22, hoverNode), "focus/hover not materialized initially");
+
+		// 1. Lazy focus & hover materialization + input replay
+		int changesBeforeFocus = slots.changes;
+		collection.setFocusedRow(22LL);
+		collection.setSelectedRow(24LL);
+		Expect.isTrue(collection.activeMaterializedCount == 1 && collection.materializations == 1, "focus row 22 materialized");
+		Expect.isTrue(collection.isNodeMaterialized(22, focusNode) && !collection.isNodeMaterialized(23, focusNode), "only row 22 focus node materialized");
+		Expect.isTrue(slots.changes > changesBeforeFocus && slots.lastChangeNode == focusNode && slots.lastChangeValue == 1.0, "replayed armed=true to newly materialized focus switch");
+
+		collection.setHoveredRow(23LL);
+		Expect.isTrue(collection.activeMaterializedCount == 2 && collection.materializations == 2, "hover row 23 materialized");
+		Expect.isTrue(collection.isNodeMaterialized(23, hoverNode) && !collection.isNodeMaterialized(22, hoverNode), "only row 23 hover node materialized");
+
+		// Moving focus dematerializes old row and materializes new row
+		collection.setFocusedRow(25LL);
+		Expect.isTrue(collection.dematerializations == 1 && collection.materializations == 3 && collection.activeMaterializedCount == 2, "focus transfer dematerialized row 22 and materialized row 25");
+		Expect.isTrue(!collection.isNodeMaterialized(22, focusNode) && collection.isNodeMaterialized(25, focusNode), "focus moved cleanly");
+		print("PASS: native = focus/hover lazy materialization and prop replay");
+
+		// 2. O(visible) virtual accessibility
+		var tree = AccessibilityTree();
+		tree.begin();
+		int emitted = collection.describeVisible(tree);
+		tree.end();
+		int visibleRows = collection.window.visibleEnd - collection.window.visibleFirst;
+		Expect.isTrue(visibleRows == 10 && emitted == visibleRows * initial.accessNode.length, "describeVisible emits O(visible) nodes only");
+		var focusedSwitch = tree.find(25LL * 1024LL + 2LL + 1LL);
+		Expect.isTrue(focusedSwitch != null && focusedSwitch.focused && focusedSwitch.role == ACCESSIBLE_SWITCH && !focusedSwitch.checked, "visible row 25 switch has focused=true and checked=false");
+		var selectedText = tree.find(24LL * 1024LL + 1LL);
+		Expect.isTrue(selectedText != null && selectedText.selected && selectedText.label == "Track 24", "visible row 24 has selected=true and label Track 24");
+		Expect.isTrue(tree.find(0LL * 1024LL + 1LL) == null, "off-screen row 0 omitted from virtual accessibility tree");
+		print("PASS: PrefabCollection.describeVisible emits O(visible) accessibility tree");
+
+		// 3. Style-only edit on dependent inner file (LiveSwatch) -> in-place reload (0 slot hides!)
+		int hidesBeforeStyle = slots.hides;
+		Expect.isTrue(FileSystem.writeText(swatchPath, badgeToml("#00cc88ff", 10.0)), "updated LiveSwatch style");
+		Expect.isTrue(watcher.poll() == 1 && watcher.reloads == 1 && watcher.lastError.isEmpty(), "watcher reloaded LiveSwatch and cascaded LiveTrackRow");
+		Expect.isTrue(collection.update(480.0, 320.0, 640.0), "frame boundary applied in-place style reload");
+		Expect.isTrue(collection.styleReloads == 1 && collection.structuralReloads == 0, "style reload happened in place");
+		Expect.isTrue(slots.hides == hidesBeforeStyle, "zero slot pool drain on style reload");
+		Expect.isTrue(collection.window.offset == 640.0 && collection.focusedRowKey == 25LL && collection.selectedRowKey == 24LL, "scroll, focus and selection survived style reload");
+		Expect.isTrue(collection.geometry.box(1).width == 10.0f, "updated inner swatch width propagated to outer collection geometry");
+		print("PASS: live .prefab.toml inner edit cascades in-place style hot-reload");
+
+		// 4. Malformed edit mid-save preserves last valid template and reports error
+		Expect.isTrue(FileSystem.writeText(rowPath, "[prefab]\nname = \"LiveTrackRow\"\n[body\nbroken = "), "wrote malformed TOML");
+		Expect.isTrue(watcher.poll() == 0 && watcher.failedReloads == 1 && !watcher.lastError.isEmpty() && watcher.errorPath == rowPath, "malformed TOML captured without throwing");
+		Expect.isTrue(collection.styleReloads == 1 && collection.structuralReloads == 0, "collection kept last valid template");
+		print("PASS: malformed .prefab.toml preserves last valid template and records error");
+
+		// 5. Structural edit recovers from error, drains slot pool, rebinds columns, preserves state
+		int hidesBeforeStruct = slots.hides;
+		Expect.isTrue(FileSystem.writeText(rowPath, trackRowToml(true)), "wrote structural edit adding rect part");
+		Expect.isTrue(watcher.poll() == 1 && watcher.reloads == 2 && watcher.lastError.isEmpty(), "recovered cleanly from broken edit");
+		Expect.isTrue(collection.update(480.0, 320.0, 640.0), "frame boundary applied structural reload");
+		Expect.isTrue(collection.structuralReloads == 1 && slots.hides > hidesBeforeStruct, "structural reload drained slot pool and rebuilt");
+		Expect.isTrue(collection.window.offset == 640.0 && collection.focusedRowKey == 25LL && collection.selectedRowKey == 24LL, "scroll, focus and selection survived structural reload");
+		Expect.isTrue(collection.activeMaterializedCount == 2, "lazy focus/hover controls re-materialized for preserved keys");
+		print("PASS: structural .prefab.toml hot-reload drains pool, rebinds columns and preserves state");
+
+		// 6. Scrolling far away dematerializes off-window lazy controls
+		Expect.isTrue(collection.update(480.0, 320.0, 32000.0), "scrolled to row 1000");
+		Expect.isTrue(collection.activeMaterializedCount == 0, "off-window focus/hover controls dematerialized");
+		print("PASS: scrolling away dematerializes off-window focus/hover controls");
+
+		collection.dispose();
+		watcher.dispose();
+	} finally {
+		watcher.dispose();
+		(void)FileSystem.removeRecursive(dir);
+		PrefabDefinitions.remove("LiveTrackRow");
+		PrefabDefinitions.remove("LiveSwatch");
+		PrefabLibrary.removeAll();
+	}
+	return 0;
+}

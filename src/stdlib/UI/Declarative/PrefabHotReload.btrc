@@ -1,0 +1,192 @@
+//! Live `.prefab.toml` hot-reload watcher: monitors individual prefab files
+//! or entire directories, recompiles changed definitions and their transitive
+//! dependents through `PrefabDefinitions.define`, and preserves the previous
+//! valid template whenever an edit is temporarily malformed mid-save.
+//!
+//! @example Watch a `.prefab.toml` file for live edits
+//! ```btrc no-run
+//! import Library.UI.Declarative.PrefabHotReload;
+//!
+//! var watcher = PrefabWatcher();
+//! watcher.watch("ui/TrackRow.prefab.toml");
+//! int updated = watcher.poll();
+//! watcher.dispose();
+//! ```
+
+import Library.Core.Collections.Vector;
+import Library.System.FileSystem;
+import Library.System.FileSystem.FileWatcher;
+import Library.UI.Declarative.PrefabCompiler;
+import Library.UI.Declarative.PrefabDefinition;
+import Library.UI.Declarative.TOMLPrefab;
+import Library.UI.Declarative.UIBindings;
+
+/* One tracked `.prefab.toml` source entry inside a `PrefabWatcher`. */
+class WatchedPrefabFile {
+	public string path;
+	public string prefabName = "";
+	public string lastText = "";
+	public long long lastMtime = 0LL;
+	public long long lastSize = -1LL;
+
+	public WatchedPrefabFile(string path) { self.path = path; }
+}
+
+/// Watches `.prefab.toml` files and directories for live editing hot-reload.
+///
+/// Recompiles modified files via `TOMLPrefab.parse` -> `PrefabDefinitions.define`,
+/// automatically cascading recompilation to dependent prefabs and notifying
+/// `UIPrefabRegistry` listeners (`UIPrefabNode` and `PrefabCollection`).
+/// Parse or compile errors during an edit never discard the last valid template:
+/// they are captured in `lastError` / `errorPath` and cleared on the next valid save.
+class PrefabWatcher implements IUIDisposable {
+	private Vector<WatchedPrefabFile> _files = [];
+	private Vector<string> _directories = [];
+	private Vector<FileWatcher> _watchers = [];
+	/// Number of successful hot-reloads applied since creation.
+	public int reloads = 0;
+	/// Number of failed reload attempts where the previous valid template was preserved.
+	public int failedReloads = 0;
+	/// Diagnostic from the most recent failed reload, or empty when the last reload succeeded.
+	public string lastError = "";
+	/// File path associated with `lastError`, or empty when clean.
+	public string errorPath = "";
+
+	/// Creates an empty `.prefab.toml` hot-reload watcher.
+	public PrefabWatcher() {}
+
+	private int indexOfPath(string path) {
+		for (int i = 0; i < self._files.length; i++) {
+			if (self._files.get(i).path == path) { return i; }
+		}
+		return -1;
+	}
+
+	/// Loads, parses, compiles and defines a `.prefab.toml` file, then tracks it for future edits.
+	///
+	/// @param path filesystem path to a `.prefab.toml` file
+	/// @returns the compiled prefab name
+	/// @throws when the initial file cannot be read, parsed, or compiled
+	@blocking(io)
+	public string watch(string path) {
+		int existing = self.indexOfPath(path);
+		string text = FileSystem.readText(path);
+		var status = FileSystem.stat(path);
+		var parsed = TOMLPrefab.parse(text, path);
+		var definition = parsed.definition();
+		(void)PrefabDefinitions.define(definition);
+		WatchedPrefabFile entry = existing >= 0 ? self._files.get(existing) : WatchedPrefabFile(path);
+		entry.prefabName = definition.name();
+		entry.lastText = text;
+		entry.lastMtime = status.mtimeSeconds;
+		entry.lastSize = status.size;
+		if (existing < 0) { self._files.push(entry); }
+		return entry.prefabName;
+	}
+
+	/// Scans `directory` for `*.prefab.toml` files, defines each one, and attaches an OS
+	/// `FileWatcher` (FSEvents/inotify/ReadDirectoryChangesW) when supported on this platform.
+	///
+	/// @param directory directory containing `.prefab.toml` files
+	/// @param latencyMs coalescing latency hint for the OS watcher
+	/// @returns number of `.prefab.toml` files loaded
+	@blocking(io)
+	public int watchDirectory(string directory, int latencyMs = 50) {
+		if (!self._directories.contains(directory)) {
+			self._directories.push(directory);
+			if (FileWatcher.supported()) {
+				self._watchers.push(FileWatcher.open(directory, latencyMs));
+			}
+		}
+		int loaded = 0;
+		Vector<string> names = FileSystem.listDir(directory);
+		for name in names {
+			if (!name.endsWith(".prefab.toml")) { continue; }
+			string full = PathTools.join(directory, name);
+			if (self.indexOfPath(full) < 0) {
+				(void)self.watch(full);
+				loaded++;
+			}
+		}
+		return loaded;
+	}
+
+	/// Number of `.prefab.toml` files currently watched.
+	///
+	/// @returns watched file count
+	public int watchedCount() { return self._files.length; }
+
+	@blocking(io)
+	private bool reloadEntry(WatchedPrefabFile entry) {
+		if (!FileSystem.exists(entry.path)) { return false; }
+		string text = FileSystem.readText(entry.path);
+		if (text == entry.lastText) { return false; }
+		var status = FileSystem.stat(entry.path);
+		try {
+			var parsed = TOMLPrefab.parse(text, entry.path);
+			var definition = parsed.definition();
+			(void)PrefabDefinitions.define(definition);
+			entry.prefabName = definition.name();
+			entry.lastText = text;
+			entry.lastMtime = status.mtimeSeconds;
+			entry.lastSize = status.size;
+			self.reloads++;
+			if (self.errorPath == entry.path) {
+				self.lastError = "";
+				self.errorPath = "";
+			}
+			return true;
+		} catch (string message) {
+			entry.lastText = text;
+			entry.lastMtime = status.mtimeSeconds;
+			entry.lastSize = status.size;
+			self.failedReloads++;
+			self.lastError = message;
+			self.errorPath = entry.path;
+			return false;
+		}
+	}
+
+	/// Polls watched directories and files, recompiling any changed `.prefab.toml` definitions.
+	///
+	/// Invalid edits are recorded in `lastError` and `failedReloads` without throwing and
+	/// without discarding the previously valid template.
+	///
+	/// @param timeoutMs non-blocking by default (`0`); maximum wait for OS watcher events
+	/// @returns number of `.prefab.toml` files successfully reloaded on this poll
+	@blocking(io)
+	public int poll(int timeoutMs = 0) {
+		for watcher in self._watchers {
+			if (watcher.isOpen()) { (void)watcher.poll(timeoutMs); }
+		}
+		int reloaded = 0;
+		for directory in self._directories {
+			Vector<string> names = FileSystem.listDir(directory);
+			for name in names {
+				if (!name.endsWith(".prefab.toml")) { continue; }
+				string full = PathTools.join(directory, name);
+				if (self.indexOfPath(full) < 0) {
+					var added = WatchedPrefabFile(full);
+					self._files.push(added);
+				}
+			}
+		}
+		for (int i = 0; i < self._files.length; i++) {
+			if (self.reloadEntry(self._files.get(i))) { reloaded++; }
+		}
+		return reloaded;
+	}
+
+	/// Closes all OS directory watchers and stops tracking watched files.
+	public void close() {
+		for watcher in self._watchers {
+			if (watcher.isOpen()) { watcher.close(); }
+		}
+		self._watchers = [];
+		self._directories = [];
+		self._files = [];
+	}
+
+	/// Releases all underlying OS file watches.
+	public void dispose() { self.close(); }
+}

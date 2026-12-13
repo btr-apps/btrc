@@ -1,0 +1,6 @@
+PASS: native = focus/hover lazy materialization and prop replay
+PASS: PrefabCollection.describeVisible emits O(visible) accessibility tree
+PASS: live .prefab.toml inner edit cascades in-place style hot-reload
+PASS: malformed .prefab.toml preserves last valid template and records error
+PASS: structural .prefab.toml hot-reload drains pool, rebinds columns and preserves state
+PASS: scrolling away dematerializes off-window focus/hover controls

@@ -325,7 +325,7 @@ class TOMLPrefab implements IUIPrefab {
 
 	private class string bindType(string preset) {
 		if (preset == "slider") { return "number"; }
-		if (preset == "toggle") { return "bool"; }
+		if (preset == "toggle" || preset == "switch") { return "bool"; }
 		if (preset == "select" || preset == "segmented") { return "int"; }
 		if (preset == "text_field") { return "string"; }
 		return "";
@@ -760,6 +760,8 @@ class TOMLParts {
 			part = TOMLParts.stock(table, "Button", ["title", "role", "symbol"], ["title", "role", "symbol"]);
 		} else if (preset == "toggle") {
 			part = TOMLParts.stock(table, "Toggle", ["label", "title", "bind", "value"], ["title", "title", "value", "value"]);
+		} else if (preset == "switch") {
+			part = TOMLParts.stock(table, "Switch", ["label", "title", "bind", "value"], ["title", "title", "value", "value"]);
 		} else if (preset == "slider") {
 			part = TOMLParts.stock(table, "Slider", ["label", "title", "bind", "value", "min", "max", "step"], ["title", "title", "value", "value", "minimum", "maximum", "step"]);
 		} else if (PrefabSchema.validPrefabName(preset)) {

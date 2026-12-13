@@ -12,6 +12,7 @@ exports = [
 	"PrefabColumns",
 	"PrefabCompiler",
 	"PrefabDefinition",
+	"PrefabHotReload",
 	"PrefabTemplate",
 	"PrefabWindow",
 	"ThemedPrefabHost",

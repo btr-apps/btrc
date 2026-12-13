@@ -484,6 +484,59 @@ class PrefabTemplate implements IUIPrefab {
 	/// @returns true for a shared layout
 	public bool sharedLayout() { return self.shared; }
 
+	private class uint64_t mixHash(uint64_t hash, uint64_t value) {
+		return (hash ^ value) * 1099511628211ULL;
+	}
+
+	private class uint64_t mixText(uint64_t hash, string value) {
+		uint64_t out = PrefabTemplate.mixHash(hash, (uint64_t)value.length);
+		for (int i = 0; i < value.length; i++) {
+			out = PrefabTemplate.mixHash(out, (uint64_t)((int)value[i] & 0xFF));
+		}
+		return out;
+	}
+
+	/// Structural hash of the node table, draw op record layouts, native modes,
+	/// and prop schema, excluding pure style constants (colours, gaps, padding,
+	/// radii, fixed dimensions). Two templates with the same `structureHash()`
+	/// can be hot-reloaded in place on a `PrefabCollection` without draining its
+	/// slot pool.
+	///
+	/// @returns FNV-1a 64-bit structural fingerprint
+	public uint64_t structureHash() {
+		uint64_t hash = 14695981039346656037ULL;
+		hash = PrefabTemplate.mixHash(hash, (uint64_t)self.nodeCount);
+		for (int node = 0; node < self.nodeCount; node++) {
+			hash = PrefabTemplate.mixHash(hash, (uint64_t)self.nodeKind.get(node));
+			hash = PrefabTemplate.mixHash(hash, (uint64_t)(self.nodeParent.get(node) + 2));
+			hash = PrefabTemplate.mixHash(hash, (uint64_t)(self.nodeControl.get(node) + 2));
+			hash = PrefabTemplate.mixHash(hash, (uint64_t)self.nodeNative.get(node));
+			hash = PrefabTemplate.mixHash(hash, (uint64_t)(self.nodeOp.get(node) + 2));
+			hash = PrefabTemplate.mixHash(hash, (uint64_t)(self.nodeWhen.get(node) + 2));
+		}
+		hash = PrefabTemplate.mixHash(hash, (uint64_t)self.opCount);
+		for (int op = 0; op < self.opCount; op++) {
+			hash = PrefabTemplate.mixHash(hash, (uint64_t)(self.opKind.get(op) + 2));
+			hash = PrefabTemplate.mixHash(hash, (uint64_t)self.opRecord.get(op).stride);
+			int feedFirst = self.opFeedFirst.get(op);
+			int feedCount = self.opFeedCount.get(op);
+			hash = PrefabTemplate.mixHash(hash, (uint64_t)feedCount);
+			for (int f = feedFirst; f < feedFirst + feedCount; f++) {
+				hash = PrefabTemplate.mixHash(hash, (uint64_t)self.feedOffset.get(f));
+				hash = PrefabTemplate.mixHash(hash, (uint64_t)self.feedWidth.get(f));
+				hash = PrefabTemplate.mixHash(hash, (uint64_t)(self.feedProp.get(f) + 2));
+			}
+		}
+		var props = self.definition.schema.props;
+		hash = PrefabTemplate.mixHash(hash, (uint64_t)props.length);
+		for (int p = 0; p < props.length; p++) {
+			var spec = props.get(p);
+			hash = PrefabTemplate.mixHash(hash, (uint64_t)spec.type);
+			hash = PrefabTemplate.mixText(hash, spec.name);
+		}
+		return hash;
+	}
+
 	/// The nodes of a kind and name, in node order, for tools and tests.
 	///
 	/// @param name a control kind, draw kind, painter or slot name
