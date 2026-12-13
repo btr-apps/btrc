@@ -370,17 +370,21 @@ class TelemetrySettingsRow implements IUIPrefab {
 
 	/// Builds a ready-to-embed declarative native Settings row backed by `controller`.
 	///
+	/// Stacks the switch header, privacy subtitle, compact action row, and status line
+	/// vertically so the control fits cleanly inside compact popovers (260-320 pt wide)
+	/// as well as full settings panes.
+	///
 	/// @param controller state controller bound to the app's telemetry bridge
-	/// @returns declarative `IUINode` suitable for any Settings `UI.column`
+	/// @returns declarative `IUINode` suitable for any Settings `UI.column` or popover
 	class IUINode node(TelemetrySettingsController controller) {
-		var headerRow = UI.row([
-			UI.switchControl(controller.title, controller.enabled, false, TelemetrySwitchAction(controller)).id("telemetry.switch"),
+		var switchNode = UI.switchControl(controller.title, controller.enabled, false, TelemetrySwitchAction(controller)).id("telemetry.switch");
+		var subtitleNode = UI.text(controller.subtitle).secondary().font(12.0).wrap();
+		var actionRow = UI.row([
 			UI.button("Open Folder", TelemetryOpenFolderAction(controller)).subtle().id("telemetry.open_folder"),
 			UI.button("Clear Data", TelemetryClearDataAction(controller)).destructive().enabled(UITemplateBoolCellProvider(controller.busy, true)).id("telemetry.clear_data"),
-		], 10.0, 0.0);
-		var subtitleNode = UI.text(controller.subtitle).secondary().font(12.0).wrap();
+		], 8.0, 0.0);
 		var statusNode = UI.label(TelemetryCellText(controller.statusText)).secondary().font(11.0, false, true).wrap().id("telemetry.status");
-		return UI.column([headerRow, subtitleNode, statusNode], 6.0, 10.0);
+		return UI.column([switchNode, subtitleNode, actionRow, statusNode], 6.0, 8.0);
 	}
 
 	/// Declares the `TelemetrySettingsRow` prefab schema (`title`, `subtitle`,
@@ -421,14 +425,14 @@ class TelemetrySettingsRow implements IUIPrefab {
 		}
 		IUIAction toggleAction = toggleCmd.isEmpty() ? (IUIAction)TelemetrySwitchAction(controller) : (IUIAction)PrefabCommandAction(props, "toggle_command", bindings);
 		IUIAction clearAction = clearCmd.isEmpty() ? (IUIAction)TelemetryClearDataAction(controller) : (IUIAction)PrefabCommandAction(props, "clear_command", bindings);
-		var headerRow = UI.row([
-			UI.switchControl(controller.title, controller.enabled, false, toggleAction).id("telemetry.switch"),
+		var switchNode = UI.switchControl(controller.title, controller.enabled, false, toggleAction).id("telemetry.switch");
+		var subtitleNode = UI.text(controller.subtitle).secondary().font(12.0).wrap();
+		var actionRow = UI.row([
 			UI.button("Open Folder", TelemetryOpenFolderAction(controller)).subtle().id("telemetry.open_folder"),
 			UI.button("Clear Data", clearAction).destructive().enabled(UITemplateBoolCellProvider(controller.busy, true)).id("telemetry.clear_data"),
-		], 10.0, 0.0);
-		var subtitleNode = UI.text(controller.subtitle).secondary().font(12.0).wrap();
+		], 8.0, 0.0);
 		var statusNode = UI.label(TelemetryCellText(controller.statusText)).secondary().font(11.0, false, true).wrap().id("telemetry.status");
-		return UI.column([headerRow, subtitleNode, statusNode], 6.0, 10.0).mount(context);
+		return UI.column([switchNode, subtitleNode, actionRow, statusNode], 6.0, 8.0).mount(context);
 	}
 
 	/// Returns the themed GPU-drawn renderer for `TelemetrySettingsRow`.
@@ -487,15 +491,17 @@ class ThemedTelemetrySettingsRow implements IThemedPrefab {
 		string dbPath = self._props.text("database_path");
 		if (dbPath.isEmpty()) { dbPath = Telemetry.status().databasePath; }
 		string status = self.isOn() ? f"Recording · {dbPath}" : f"Off (local only) · {dbPath}";
-		layout.open(id, UILayoutStyle.column().withPadding(12.0f).withGap(6.0f).withWidth(UISizing.fit(360.0f)));
-		layout.open(UIIds.child(id, "top"), UILayoutStyle.row().withGap(10.0f).withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
+		layout.open(id, UILayoutStyle.column().withPadding(10.0f).withGap(6.0f).withWidth(UISizing.grow()).withClip(true, false));
+		layout.open(UIIds.child(id, "top"), UILayoutStyle.row().withGap(8.0f).withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
 		layout.leaf(UIIds.child(id, "switch"), UILayoutStyle.row().withSize(UISizing.fixed(40.0f), UISizing.fixed(22.0f)));
 		layout.text(UIIds.child(id, "title"), self._props.text("title"), ThemedPaint.body(14.0f));
+		layout.close();
+		layout.text(UIIds.child(id, "subtitle"), self._props.text("subtitle"), UITextStyle(12.0f).withWrap(UI_TEXT_WRAP_WORDS));
+		layout.open(UIIds.child(id, "actions"), UILayoutStyle.row().withGap(8.0f).withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
 		layout.leaf(UIIds.child(id, "open"), UILayoutStyle.row().withSize(UISizing.fixed(92.0f), UISizing.fixed(26.0f)));
 		layout.leaf(UIIds.child(id, "clear"), UILayoutStyle.row().withSize(UISizing.fixed(84.0f), UISizing.fixed(26.0f)));
 		layout.close();
-		layout.text(UIIds.child(id, "subtitle"), self._props.text("subtitle"), ThemedPaint.body(12.0f));
-		layout.text(UIIds.child(id, "status"), status, ThemedPaint.body(11.0f));
+		layout.text(UIIds.child(id, "status"), status, UITextStyle(11.0f).withWrap(UI_TEXT_WRAP_WORDS));
 		layout.close();
 	}
 

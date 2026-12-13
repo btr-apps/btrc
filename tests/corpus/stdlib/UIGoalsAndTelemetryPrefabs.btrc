@@ -11,7 +11,9 @@ import Library.System.Telemetry.SessionStore;
 import Library.Testing.Goals.GoalManifest;
 import Library.Testing.Goals.GoalPlayer;
 import Library.Testing.Goals.GoalSandbox;
+import Library.UI.Declarative.UI;
 import Library.UI.Declarative.UIPrefab;
+import Library.UI.Declarative.UIWindow;
 import Library.UI.Layout;
 import Library.UI.Native.AccessibilityTree;
 import Library.UI.Prefabs.GoalsDrawer;
@@ -85,8 +87,7 @@ class NoteStatusQuery implements IQuery {
 }
 
 /* Compile-time R4 verification: every UI callback path is strictly @ui-safe. */
-@ui
-void verifyUiSafeSurface(UITelemetryBridge bridge, TelemetrySettingsController settings, GoalsDrawerController drawer) {
+@ui void verifyUiSafeSurface(UITelemetryBridge bridge, TelemetrySettingsController settings, GoalsDrawerController drawer) {
 	bridge.recordScreen("compile_check");
 	bridge.recordModal("compile_modal", true);
 	bridge.recordError("compile_err", "check");
@@ -100,6 +101,14 @@ void verifyUiSafeSurface(UITelemetryBridge bridge, TelemetrySettingsController s
 	drawer.togglePause();
 	drawer.markGoalFromInput();
 	drawer.flagGapFromInput();
+}
+
+/* Compile-time R4 verification: opening and closing secondary GoalsDrawer windows is @ui-safe. */
+@ui void verifyUiSafeSecondaryWindow(GoalsDrawerController drawer, TelemetrySettingsController settings) {
+	var secondary = GoalsDrawer.openWindow(drawer, settings, 720.0, 520.0);
+	secondary.closeWindow();
+	var plain = UI.mountSecondary(GoalsDrawer.window(drawer, settings), false);
+	plain.closeWindow();
 }
 
 int main() {
@@ -319,9 +328,14 @@ int main() {
 		var themedSettings = ThemedTelemetrySettingsRow(settingsProps, bindings);
 		var layout = UILayoutArena(256);
 		var rootId = UIIds.of("settings_root");
-		layout.beginFrame(800.0f, 600.0f);
+		layout.beginFrame(280.0f, 400.0f);
 		themedSettings.measure(layout, rootId);
 		layout.endFrame();
+		BoundingBox settingsBox = layout.boxOf(rootId);
+		if (settingsBox.width > 280.0f) {
+			print(f"compact settings overflow: width={settingsBox.width}\n");
+			return 26;
+		}
 		var cmdBuf = UIRenderCommandBuffer(256);
 		var tokens = UIThemeTokens.studioDark().semantic;
 		themedSettings.emitCommands(layout, cmdBuf, tokens);
@@ -361,7 +375,52 @@ int main() {
 			return 29;
 		}
 		verifyUiSafeSurface(bridge, settings, drawer);
+		if (false) {
+			verifyUiSafeSecondaryWindow(drawer, settings);
+		}
 		print("themed_prefabs_ok");
+
+		/* 7. Shared GoalPlayer (e.g. from GoalsMCP.attachApp) and non-default journey variant. */
+		var jVariant = JourneySpec("j.variant", "Custom Variant Journey");
+		jVariant.variants = ["live_tunnel", "default"];
+		jVariant.actions.push("note.status");
+		jVariant.steps.push(GoalStepSpec("note.status", "{}", 0, true, "", "", "Verify status"));
+		manifest.upsertJourney(jVariant);
+		var sharedPlayer = GoalPlayer(manifest, commands, goalsStore);
+		var sharedDrawer = GoalsDrawerController(manifest, commands, manifestPath, fixtureRoot, goalsStore, bridge, sharedPlayer);
+		if (sharedDrawer.player() != sharedPlayer) {
+			print("shared player mismatch\n");
+			return 30;
+		}
+		if (!sharedDrawer.playJourneyInSandbox("j.variant", null, false)) {
+			print("variant playback start failed\n");
+			return 31;
+		}
+		if (!sharedDrawer.sandboxBannerText.peek().contains("[live_tunnel]")) {
+			print(f"expected first configured variant live_tunnel, got: {sharedDrawer.sandboxBannerText.peek()}\n");
+			return 32;
+		}
+		sharedDrawer.tickPlayback(MonotonicClock.milliseconds() + 1000LL);
+		if (sharedDrawer.isPlaying.peek() || !sharedDrawer.playbackStatusText.peek().contains("PASSED")) {
+			print(f"variant playback did not finish cleanly: {sharedDrawer.playbackStatusText.peek()}\n");
+			return 33;
+		}
+		/* External playback started directly on sharedPlayer (as GoalsMCP does) immediately activates banner via IGoalPlayLifecycle and ticks cleanly via sharedDrawer. */
+		if (!sharedPlayer.startInSandbox("j.variant", null, GoalPlayOptions("mcp_variant", 0, SESSION_KIND_PLAYBACK), false)) {
+			print("external sharedPlayer start failed\n");
+			return 34;
+		}
+		if (!sharedDrawer.isPlaying.peek() || !sharedDrawer.sandboxBannerVisible.peek() || !sharedDrawer.sandboxBannerText.peek().contains("[mcp_variant]")) {
+			print(f"sharedPlayer lifecycle onPlaybackStarted mismatch: {sharedDrawer.sandboxBannerText.peek()}\n");
+			return 35;
+		}
+		sharedDrawer.tickPlayback(MonotonicClock.milliseconds() + 1000LL);
+		if (sharedPlayer.state() != GOAL_PLAY_COMPLETED || !sharedDrawer.playbackStatusText.peek().contains("PASSED")) {
+			print("external sharedPlayer tick via drawer failed\n");
+			return 36;
+		}
+		sharedDrawer.close();
+		print("shared_player_and_variant_ok");
 
 		drawer.close();
 		bridge.close();

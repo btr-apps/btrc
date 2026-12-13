@@ -107,10 +107,8 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	private int _batchDepth = 0;
 	private IWindowCloseRequestHandler? _closeHandler = null;
 	private WebCallbackRegistration? _closeRegistration = null;
-	private IWindowStateHandler? _stateHandler = null;
-	private WebCallbackRegistration? _stateRegistration = null;
-	private IWindowScreenHandler? _screenHandler = null;
-	private WebCallbackRegistration? _screenRegistration = null;
+	private Vector<WebWindowStateEntry> _stateEntries = [];
+	private Vector<WebWindowScreenEntry> _screenEntries = [];
 	private IWindowKeyHandler? _keyHandler = null;
 	private WebCallbackRegistration? _keyRegistration = null;
 	private WindowModeEvents _modes = WindowModeEvents();
@@ -139,17 +137,24 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 
 	private void publishState(bool screenUpdated = false) {
 		self._stateRevision++;
-		var snapshot = self.state();
-		var stateHandler = self._stateHandler;
-		var stateReg = self._stateRegistration;
-		if (stateHandler != null && stateReg != null && stateReg.isOpen()) {
-			stateHandler.stateChanged(snapshot);
+		for (int i = self._stateEntries.length - 1; i >= 0; i--) {
+			if (!self._stateEntries.get(i).registration.isOpen()) { self._stateEntries.remove(i); }
+		}
+		Vector<WebWindowStateEntry> activeState = [];
+		for (int i = 0; i < self._stateEntries.length; i++) { activeState.push(self._stateEntries.get(i)); }
+		for (int i = 0; i < activeState.length; i++) {
+			var entry = activeState.get(i);
+			if (entry.registration.isOpen()) { entry.handler.stateChanged(self.state()); }
 		}
 		if (screenUpdated) {
-			var screenHandler = self._screenHandler;
-			var screenReg = self._screenRegistration;
-			if (screenHandler != null && screenReg != null && screenReg.isOpen()) {
-				screenHandler.screenChanged(snapshot);
+			for (int i = self._screenEntries.length - 1; i >= 0; i--) {
+				if (!self._screenEntries.get(i).registration.isOpen()) { self._screenEntries.remove(i); }
+			}
+			Vector<WebWindowScreenEntry> activeScreen = [];
+			for (int i = 0; i < self._screenEntries.length; i++) { activeScreen.push(self._screenEntries.get(i)); }
+			for (int i = 0; i < activeScreen.length; i++) {
+				var entry = activeScreen.get(i);
+				if (entry.registration.isOpen()) { entry.handler.screenChanged(self.state()); }
 			}
 		}
 	}
@@ -410,20 +415,24 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	/// Registers a scoped receiver for window state changes.
 	public ICallbackRegistration onStateChanged(IWindowStateHandler handler, CallbackScope owner) {
 		self.requireOpen();
-		if (handler == null) { throw "Window state handler is missing"; }
+		if (handler == null || owner == null) { throw "Window state handler and owner are required"; }
+		for (int i = self._stateEntries.length - 1; i >= 0; i--) {
+			if (!self._stateEntries.get(i).registration.isOpen()) { self._stateEntries.remove(i); }
+		}
 		var registration = WebCallbackRegistration(owner);
-		self._stateHandler = handler;
-		self._stateRegistration = registration;
+		self._stateEntries.push(WebWindowStateEntry(handler, registration));
 		return registration;
 	}
 
 	/// Registers a scoped receiver for display scale or viewport changes.
 	public ICallbackRegistration onScreenChanged(IWindowScreenHandler handler, CallbackScope owner) {
 		self.requireOpen();
-		if (handler == null) { throw "Window screen handler is missing"; }
+		if (handler == null || owner == null) { throw "Window screen handler and owner are required"; }
+		for (int i = self._screenEntries.length - 1; i >= 0; i--) {
+			if (!self._screenEntries.get(i).registration.isOpen()) { self._screenEntries.remove(i); }
+		}
 		var registration = WebCallbackRegistration(owner);
-		self._screenHandler = handler;
-		self._screenRegistration = registration;
+		self._screenEntries.push(WebWindowScreenEntry(handler, registration));
 		return registration;
 	}
 
@@ -616,17 +625,13 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	public bool isFocused() { return self._open && self._focused; }
 
 	/// Displays a browser `window.alert` dialog.
-	@ui(allowBlocking)
-	@blocking(threadWait)
-	public void showAlert(string title, string message) {
+	@ui(allowBlocking) @blocking(threadWait) public void showAlert(string title, string message) {
 		self.requireOpen();
 		btrcWebDomAlert(title == null ? "" : title, message == null ? "" : message);
 	}
 
 	/// Displays a modal HTML `<dialog>` confirmation with all supplied buttons and returns the exact chosen 0-based index, or -1 if dismissed.
-	@ui(allowBlocking)
-	@blocking(threadWait)
-	public int confirm(string title, string message, Vector<string> buttons) {
+	@ui(allowBlocking) @blocking(threadWait) public int confirm(string title, string message, Vector<string> buttons) {
 		self.requireOpen();
 		if (buttons == null || buttons.isEmpty()) { throw "Confirm dialog requires at least one button"; }
 		string packed = "";
@@ -639,9 +644,7 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	}
 
 	/// Displays a modal HTML `<dialog>` text prompt and returns the entered text on confirm, or null on cancel.
-	@ui(allowBlocking)
-	@blocking(threadWait)
-	public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
+	@ui(allowBlocking) @blocking(threadWait) public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
 		self.requireOpen();
 		char* raw = btrcWebDomPrompt(title == null ? "" : title, message == null ? "" : message, defaultValue == null ? "" : defaultValue, placeholder == null ? "" : placeholder, confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel, cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel);
 		if (raw == null) { return null; }
@@ -705,12 +708,16 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		self._displayFrameRegistrations.clear();
 		self._pendingClose = null;
 		if (self._closeRegistration != null) { self._closeRegistration.cancel(); }
-		if (self._stateRegistration != null) { self._stateRegistration.cancel(); }
-		if (self._screenRegistration != null) { self._screenRegistration.cancel(); }
+		for (int index = self._stateEntries.length - 1; index >= 0; index--) {
+			self._stateEntries.get(index).registration.cancel();
+		}
+		self._stateEntries.clear();
+		for (int index = self._screenEntries.length - 1; index >= 0; index--) {
+			self._screenEntries.get(index).registration.cancel();
+		}
+		self._screenEntries.clear();
 		if (self._keyRegistration != null) { self._keyRegistration.cancel(); }
 		self._closeHandler = null;
-		self._stateHandler = null;
-		self._screenHandler = null;
 		self._keyHandler = null;
 		var owned = self._ownedScope;
 		self._ownedScope = null;
@@ -730,4 +737,32 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 
 	/// Reports teardown completion for this window.
 	public CallbackCancellation pollClose() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
+}
+
+/// Pairs a browser window state handler with its cancellation registration.
+class WebWindowStateEntry {
+	/// Handler receiving window state snapshots.
+	public IWindowStateHandler handler;
+	/// Registration tracking whether `handler` remains subscribed.
+	public WebCallbackRegistration registration;
+
+	/// Creates a state observer entry.
+	public WebWindowStateEntry(IWindowStateHandler handler, WebCallbackRegistration registration) {
+		self.handler = handler;
+		self.registration = registration;
+	}
+}
+
+/// Pairs a browser window screen handler with its cancellation registration.
+class WebWindowScreenEntry {
+	/// Handler receiving display or scale change snapshots.
+	public IWindowScreenHandler handler;
+	/// Registration tracking whether `handler` remains subscribed.
+	public WebCallbackRegistration registration;
+
+	/// Creates a screen observer entry.
+	public WebWindowScreenEntry(IWindowScreenHandler handler, WebCallbackRegistration registration) {
+		self.handler = handler;
+		self.registration = registration;
+	}
 }

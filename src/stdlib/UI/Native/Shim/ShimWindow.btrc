@@ -53,8 +53,7 @@ class ShimWindowKeys implements ICallbackRegistration {
 
 	class bool unregister(ShimWindowKeys keys) { keys._open = false; keys._handler = null; return true; }
 
-	@Watchdog("IWindowKeyHandler.key")
-	private bool invokeKey(CallbackContext<ShimWindowKeys, ShimWindowKeys> context, IWindowKeyHandler handler, AppKeyboardEvent event) {
+	@Watchdog("IWindowKeyHandler.key") private bool invokeKey(CallbackContext<ShimWindowKeys, ShimWindowKeys> context, IWindowKeyHandler handler, AppKeyboardEvent event) {
 		bool consumed = false;
 		try { consumed = handler.key(event); }
 		finally { context.leave(); context.pollCompletion(); }
@@ -242,8 +241,8 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	private bool _focusObserved = false;
 	private ApplicationActivity _activity = APPLICATION_ACTIVITY_UNKNOWN;
 	private WindowState? _state;
-	private ControlEventChannel<IWindowStateHandler, WindowState>? _stateChannel;
-	private ControlEventChannel<IWindowScreenHandler, WindowState>? _screenChannel;
+	private Vector<ControlEventChannel<IWindowStateHandler, WindowState>> _stateChannels = [];
+	private Vector<ControlEventChannel<IWindowScreenHandler, WindowState>> _screenChannels = [];
 	private CursorImage? _pixelCursor = null;
 	private bool _callbacksClosing = false;
 	private bool _focused = false;
@@ -397,31 +396,51 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		if (old != null && old.width == next.width && old.height == next.height && old.backingScale == next.backingScale && old.refreshRateMillihertz == next.refreshRateMillihertz && old.displayId == next.displayId && old.requestedVisible == next.requestedVisible && old.nativeVisible == next.nativeVisible && old.minimized == next.minimized && old.windowActive == next.windowActive && old.applicationActivity == next.applicationActivity && old.exposure == next.exposure && old.notExposedReason == next.notExposedReason && old.presentable == next.presentable && old.liveResizing == next.liveResizing && old.safeAreaTop == next.safeAreaTop && old.safeAreaBottom == next.safeAreaBottom && old.safeAreaLeft == next.safeAreaLeft && old.safeAreaRight == next.safeAreaRight && old.inputModality == next.inputModality) { return; }
 		if (old != null && old.stateRevision == 9223372036854775807LL) { throw "Window state revisions exhausted"; }
 		next.stateRevision = old == null ? 1LL : old.stateRevision + 1LL; self._state = next;
-		var channel = self._stateChannel;
-		if (channel != null && channel.isOpen() && !channel.publish(next, 1LL, 0LL, 1LL)) { throw "Window state semantic source is unavailable"; }
+		for (int i = self._stateChannels.length - 1; i >= 0; i--) {
+			var ch = self._stateChannels.get(i);
+			if (!ch.isOpen() && ch.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) { self._stateChannels.remove(i); }
+		}
+		for (int i = 0; i < self._stateChannels.length; i++) {
+			var ch = self._stateChannels.get(i);
+			if (ch.isOpen() && !ch.publish(ShimWindow.copyState(next), 1LL, 0LL, 1LL)) { throw "Window state semantic source is unavailable"; }
+		}
 		bool screenChanged = old != null && (old.backingScale != next.backingScale || old.refreshRateMillihertz != next.refreshRateMillihertz || old.displayId != next.displayId);
-		var screenChannel = self._screenChannel;
-		if (screenChanged && screenChannel != null && screenChannel.isOpen() && !screenChannel.publish(next, 1LL, 0LL, 1LL)) { throw "Window screen semantic source is unavailable"; }
+		if (screenChanged) {
+			for (int i = self._screenChannels.length - 1; i >= 0; i--) {
+				var sch = self._screenChannels.get(i);
+				if (!sch.isOpen() && sch.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) { self._screenChannels.remove(i); }
+			}
+			for (int i = 0; i < self._screenChannels.length; i++) {
+				var sch = self._screenChannels.get(i);
+				if (sch.isOpen() && !sch.publish(ShimWindow.copyState(next), 1LL, 0LL, 1LL)) { throw "Window screen semantic source is unavailable"; }
+			}
+		}
 	}
 
 	public WindowState state() { self.refreshWindowState(); var state = self._state; if (state == null) { throw "Window state unavailable"; } return ShimWindow.copyState(state); }
 
 	public ICallbackRegistration onScreenChanged(IWindowScreenHandler receiver, CallbackScope owner) {
+		if (receiver == null || owner == null) { throw "Window screen handler and owner are required"; }
 		self.requireOpen(); self._context.requireSemanticRegistration();
-		if (self._screenChannel != null && self._screenChannel.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Cancel the existing window screen handler first"; }
+		for (int i = self._screenChannels.length - 1; i >= 0; i--) {
+			if (self._screenChannels.get(i).pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) { self._screenChannels.remove(i); }
+		}
 		self.refreshWindowState();
 		var channel = new ControlEventChannel<IWindowScreenHandler, WindowState>(self._host.events, self, receiver, ShimWindow.deliverScreen, owner, self._context.eventRole(CONTROL_CAPTURE_OBSERVER));
 		try { self._callbacks.track(channel); } catch (string error) { channel.cancel(); throw error; }
-		self._screenChannel = channel; return channel;
+		self._screenChannels.push(channel); return channel;
 	}
 
 	public ICallbackRegistration onStateChanged(IWindowStateHandler receiver, CallbackScope owner) {
+		if (receiver == null || owner == null) { throw "Window state handler and owner are required"; }
 		self.requireOpen(); self._context.requireSemanticRegistration();
-		if (self._stateChannel != null && self._stateChannel.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Cancel the existing window state handler first"; }
+		for (int i = self._stateChannels.length - 1; i >= 0; i--) {
+			if (self._stateChannels.get(i).pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) { self._stateChannels.remove(i); }
+		}
 		self.refreshWindowState();
 		var channel = new ControlEventChannel<IWindowStateHandler, WindowState>(self._host.events, self, receiver, ShimWindow.deliverState, owner, self._context.eventRole(CONTROL_CAPTURE_OBSERVER));
 		try { self._callbacks.track(channel); } catch (string error) { channel.cancel(); throw error; }
-		self._stateChannel = channel; return channel;
+		self._stateChannels.push(channel); return channel;
 	}
 
 	public ICallbackRegistration onCloseRequested(IWindowCloseRequestHandler handler, CallbackScope owner) {
@@ -889,8 +908,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		 * asked to be woken: only drawn content changed, so the recorded
 		 * draws are replayed and no view is visited. */
 		bool woken = self._wakeAt != 0ULL && btrcShimTicksNS() >= self._wakeAt;
-		bool replay = !offscreen && !woken && self._painterRecorded && self._host.invalidation.placementRevision() == self._passRevision &&
-			self._recordedWidth == surface.pixelWidth() && self._recordedHeight == surface.pixelHeight() && self._recordedScale == scale;
+		bool replay = !offscreen && !woken && self._painterRecorded && self._host.invalidation.placementRevision() == self._passRevision && self._recordedWidth == surface.pixelWidth() && self._recordedHeight == surface.pixelHeight() && self._recordedScale == scale;
 		self._paintedRevision = self._host.invalidation.revision();
 		if (!offscreen && self._spaceConfigured) {
 			/* Acquiring the frame may have configured the swapchain again, on
@@ -1928,18 +1946,12 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 
 	public bool isFocused() { return self.isOpen() && self._focused; }
 
-	@AllowUIBlocking
-	@ui(allowBlocking)
-	@blocking(threadWait)
-	public void showAlert(string title, string message) {
+	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public void showAlert(string title, string message) {
 		self.requireOpen(); self._context.requireNoCloseDecision();
 		ShimFeatures.showAlert(self._window, title, message);
 	}
 
-	@AllowUIBlocking
-	@ui(allowBlocking)
-	@blocking(threadWait)
-	public int confirm(string title, string message, Vector<string> buttons) {
+	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public int confirm(string title, string message, Vector<string> buttons) {
 		self.requireOpen(); self._context.requireNoCloseDecision();
 		int count = buttons == null ? 0 : buttons.length;
 		if (count <= 0) { return btrcShimWindowConfirm(self._window, title, message, "OK", 1); }
@@ -1951,10 +1963,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		return btrcShimWindowConfirm(self._window, title, message, packed, count);
 	}
 
-	@AllowUIBlocking
-	@ui(allowBlocking)
-	@blocking(threadWait)
-	public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
+	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
 		self.requireOpen(); self._context.requireNoCloseDecision();
 		char* raw = btrcShimWindowPrompt(self._window, title == null ? "" : title, message == null ? "" : message, defaultValue == null ? "" : defaultValue, placeholder == null ? "" : placeholder, confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel, cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel);
 		if (raw == null) { return null; }
@@ -2020,9 +2029,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 
 	/// Whether an uncapped frame is due: pacing is uncapped and frames are
 	/// active with a handler. The application loop then delivers one a turn.
-	public bool uncappedFrameDue() {
-		return self._displayFramePacing == DISPLAY_FRAME_PACING_UNCAPPED && self.isOpen() && self._displayFrameActive && self.hasOpenDisplayFrameHandlers();
-	}
+	public bool uncappedFrameDue() { return self._displayFramePacing == DISPLAY_FRAME_PACING_UNCAPPED && self.isOpen() && self._displayFrameActive && self.hasOpenDisplayFrameHandlers(); }
 
 	/// Delivers one uncapped frame, stamped now.
 	public void deliverUncappedFrame() {
@@ -2203,6 +2210,8 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			else { callbacks = self._callbacks.pollCompletion(); }
 			if (callbacks != CALLBACK_CANCELLATION_COMPLETE) { return callbacks; }
 			self._keys.clear();
+			self._stateChannels.clear();
+			self._screenChannels.clear();
 			self._displayFrameHandlers.clear();
 			/* Composite views go before the root, while the native window is there. */
 			for part in self._parts.copy() {

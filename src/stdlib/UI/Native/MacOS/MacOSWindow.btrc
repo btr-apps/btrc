@@ -202,8 +202,7 @@ class MacOSWindowKeys implements IAppKitEventMonitor {
 		return result;
 	}
 
-	@Watchdog("IWindowKeyHandler.key")
-	private bool invokeKeyHandler(AppKeyboardEvent event) { return self._handler.key(event); }
+	@Watchdog("IWindowKeyHandler.key") private bool invokeKeyHandler(AppKeyboardEvent event) { return self._handler.key(event); }
 
 	private NSEvent? dispatchNative(NSEvent native) {
 		var physical = native.keyCode();
@@ -267,11 +266,8 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	private bool _requestedVisible = false;
 	private WindowState _state = WindowState();
 	private bool _stateInitialized = false;
-	private bool _statePending = false;
-	private ControlEventChannel<IWindowStateHandler, WindowState>? _stateChannel;
-	private MacOSWindowStateRegistration? _stateRegistration;
-	private ControlEventChannel<IWindowScreenHandler, WindowState>? _screenChannel;
-	private bool _screenPending = false;
+	private Vector<MacOSWindowStateEntry> _stateEntries = [];
+	private Vector<MacOSWindowScreenEntry> _screenEntries = [];
 	private MacOSNativeSettlementRegistration? _stateSettlement;
 	private ControlEventChannel<MacOSWindowCloseReceiver, IWindowCloseTransaction>? _closeChannel;
 	private MacOSWindowCloseRegistration? _closeRegistration;
@@ -414,28 +410,96 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		current.safeAreaTop = 0.0; current.safeAreaBottom = 0.0; current.safeAreaLeft = 0.0; current.safeAreaRight = 0.0;
 		current.inputModality = INPUT_MODALITY_POINTER;
 		current.stateRevision = self._stateInitialized ? current.stateRevision + 1LL : 1LL;
-		self._stateInitialized = true; self._statePending = true; if (screenChanged) { self._screenPending = true; } self.publishState();
+		self._stateInitialized = true;
+		for (int i = 0; i < self._stateEntries.length; i++) {
+			var entry = self._stateEntries.get(i);
+			if (entry.registration.isOpen() && entry.channel.isOpen()) { entry.pending = true; }
+			else { entry.pending = false; }
+		}
+		if (screenChanged) {
+			for (int i = 0; i < self._screenEntries.length; i++) {
+				var entry = self._screenEntries.get(i);
+				if (entry.channel.isOpen()) { entry.pending = true; }
+				else { entry.pending = false; }
+			}
+		}
+		self.publishState();
+	}
+
+	private bool hasPendingStateOrScreen() {
+		for (int i = 0; i < self._stateEntries.length; i++) {
+			if (self._stateEntries.get(i).pending) { return true; }
+		}
+		for (int i = 0; i < self._screenEntries.length; i++) {
+			if (self._screenEntries.get(i).pending) { return true; }
+		}
+		return false;
 	}
 
 	private void publishState() {
-		var channel = self._stateChannel; var state = self._state;
-		if (!self._statePending || state == null) { return; }
-		if (channel == null || !channel.isOpen() || !self.isOpen()) { self._statePending = false; return; }
-		var context = self.semanticContext(); context.checkNativeFailure(); var queue = self._semantic;
-		if (queue == null || !queue.canCapture(0)) { throw "Window state semantic source is unavailable"; }
-		if (channel.publish(MacOSWindow.copyState(state), 1LL, 0LL, 1LL)) { self._statePending = false; }
-		else { if (self._stateSettlement == null) { throw "Window state settlement is unavailable"; } self._stateSettlement.request(); }
+		var state = self._state;
+		if (state == null) { return; }
+		bool open = self.isOpen();
+		bool anyPending = false;
+		for (int i = self._stateEntries.length - 1; i >= 0; i--) {
+			var entry = self._stateEntries.get(i);
+			if (!open || !entry.registration.isOpen() || !entry.channel.isOpen()) {
+				entry.pending = false;
+				if (entry.registration.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) {
+					self._stateEntries.remove(i);
+				}
+			} else if (entry.pending) {
+				anyPending = true;
+			}
+		}
+		if (anyPending) {
+			var context = self.semanticContext(); context.checkNativeFailure(); var queue = self._semantic;
+			if (queue == null || !queue.canCapture(0)) { throw "Window state semantic source is unavailable"; }
+			bool needSettlement = false;
+			for (int i = 0; i < self._stateEntries.length; i++) {
+				var entry = self._stateEntries.get(i);
+				if (!entry.pending || !entry.registration.isOpen() || !entry.channel.isOpen()) { entry.pending = false; continue; }
+				if (entry.channel.publish(MacOSWindow.copyState(state), 1LL, 0LL, 1LL)) { entry.pending = false; }
+				else { needSettlement = true; }
+			}
+			if (needSettlement) {
+				if (self._stateSettlement == null) { throw "Window state settlement is unavailable"; }
+				self._stateSettlement.request();
+			}
+		}
 		self.publishScreen();
 	}
 
 	private void publishScreen() {
-		var channel = self._screenChannel; var state = self._state;
-		if (!self._screenPending || state == null) { return; }
-		if (channel == null || !channel.isOpen() || !self.isOpen()) { self._screenPending = false; return; }
+		var state = self._state;
+		if (state == null) { return; }
+		bool open = self.isOpen();
+		bool anyPending = false;
+		for (int i = self._screenEntries.length - 1; i >= 0; i--) {
+			var entry = self._screenEntries.get(i);
+			if (!open || !entry.channel.isOpen()) {
+				entry.pending = false;
+				if (entry.channel.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) {
+					self._screenEntries.remove(i);
+				}
+			} else if (entry.pending) {
+				anyPending = true;
+			}
+		}
+		if (!anyPending) { return; }
 		var context = self.semanticContext(); context.checkNativeFailure(); var queue = self._semantic;
 		if (queue == null || !queue.canCapture(0)) { throw "Window screen semantic source is unavailable"; }
-		if (channel.publish(MacOSWindow.copyState(state), 1LL, 0LL, 1LL)) { self._screenPending = false; }
-		else { if (self._stateSettlement == null) { throw "Window state settlement is unavailable"; } self._stateSettlement.request(); }
+		bool needSettlement = false;
+		for (int i = 0; i < self._screenEntries.length; i++) {
+			var entry = self._screenEntries.get(i);
+			if (!entry.pending || !entry.channel.isOpen()) { entry.pending = false; continue; }
+			if (entry.channel.publish(MacOSWindow.copyState(state), 1LL, 0LL, 1LL)) { entry.pending = false; }
+			else { needSettlement = true; }
+		}
+		if (needSettlement) {
+			if (self._stateSettlement == null) { throw "Window state settlement is unavailable"; }
+			self._stateSettlement.request();
+		}
 	}
 
 	public void settleNative() { self.publishState(); self.publishScreen(); }
@@ -449,14 +513,20 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	}
 
 	public ICallbackRegistration onScreenChanged(IWindowScreenHandler receiver, CallbackScope owner) {
+		if (receiver == null || owner == null) { throw "Window screen handler and owner are required"; }
 		self.nativeWindow(); var context = self.semanticContext(); context.requireSemanticRegistration();
 		var queue = self.semanticQueue();
-		if (self._screenChannel != null && self._screenChannel.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Cancel the existing window screen handler first"; }
-		self.refreshWindowState(); self._screenPending = false;
+		for (int i = self._screenEntries.length - 1; i >= 0; i--) {
+			if (self._screenEntries.get(i).channel.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) {
+				self._screenEntries.remove(i);
+			}
+		}
+		self.refreshWindowState();
 		if (self._stateSettlement == null) { self._stateSettlement = context.registerNativeSettlement(self, self._callbacks); }
 		var channel = new ControlEventChannel<IWindowScreenHandler, WindowState>(queue, self, receiver, MacOSWindow.deliverScreen, owner, queue.captureEnabled() ? CONTROL_CAPTURE_OBSERVER : CONTROL_CAPTURE_LEGACY);
 		try {
-			self._callbacks.track(channel); self._screenChannel = channel;
+			self._callbacks.track(channel);
+			self._screenEntries.push(MacOSWindowScreenEntry(channel));
 		} catch (string error) { channel.cancel(); throw error; }
 		return channel;
 	}
@@ -465,31 +535,51 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		if (receiver == null || owner == null) { throw "Window state handler and owner are required"; }
 		self.nativeWindow(); var context = self.semanticContext(); context.requireSemanticRegistration();
 		var queue = self.semanticQueue();
-		var previous = self._stateRegistration;
-		if (previous != null && previous.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Cancel the existing window state handler first"; }
-		if (self._stateChannel != null && self._stateChannel.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Cancel the existing window state handler first"; }
-		self.refreshWindowState(); self._statePending = false;
+		for (int i = self._stateEntries.length - 1; i >= 0; i--) {
+			if (self._stateEntries.get(i).registration.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE) {
+				self._stateEntries.remove(i);
+			}
+		}
+		self.refreshWindowState();
 		if (self._stateSettlement == null) { self._stateSettlement = context.registerNativeSettlement(self, self._callbacks); }
 		var channel = new ControlEventChannel<IWindowStateHandler, WindowState>(queue, self, receiver, MacOSWindow.deliverState, self._callbacks, queue.captureEnabled() ? CONTROL_CAPTURE_OBSERVER : CONTROL_CAPTURE_LEGACY);
 		var registration = MacOSWindowStateRegistration(self, channel);
 		try {
 			owner.track(registration); self._callbacks.track(registration);
 		} catch (string error) { registration.cancel(); throw error; }
-		self._stateChannel = channel; self._stateRegistration = registration; self._events.setResizeTarget(self);
+		self._stateEntries.push(MacOSWindowStateEntry(channel, registration));
+		self._events.setResizeTarget(self);
 		return registration;
 	}
 
 	public void stateHandlerCancelled(MacOSWindowStateRegistration registration) {
 		self.requireMainThread();
-		if (self._stateRegistration != registration) { return; }
-		self._events.clearResizeTarget();
+		bool anyOpen = false;
+		for (int i = self._stateEntries.length - 1; i >= 0; i--) {
+			var entry = self._stateEntries.get(i);
+			if (entry.registration == registration) {
+				entry.pending = false;
+				self._stateEntries.remove(i);
+			} else if (entry.registration.isOpen() && entry.channel.isOpen()) {
+				anyOpen = true;
+			}
+		}
+		if (!anyOpen) {
+			self._events.clearResizeTarget();
+		}
 	}
 
 	public bool handleNativeResize() {
 		self.requireMainThread();
 		if (!self.isOpen() || self._mutating || self._events.closeRequested || self._transaction != null) { return false; }
-		var context = self._viewContext; var queue = self._semantic; var channel = self._stateChannel;
-		if (context == null || queue == null || channel == null || !channel.isOpen()) { return false; }
+		var context = self._viewContext; var queue = self._semantic;
+		if (context == null || queue == null) { return false; }
+		bool hasOpen = false;
+		for (int i = 0; i < self._stateEntries.length; i++) {
+			var entry = self._stateEntries.get(i);
+			if (entry.registration.isOpen() && entry.channel.isOpen()) { hasOpen = true; break; }
+		}
+		if (!hasOpen) { return false; }
 		if (context.nativeFailed() || context.dispatching() || context.turnActive() || context.treeMutationActive() || context.quitRequested() || context.nativeQuitPending() || context.activationActive()) { return false; }
 		if (!queue.canCapture(0)) { return false; }
 		CATransaction.begin();
@@ -497,7 +587,15 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		bool delivered = false;
 		try {
 			self.refreshViewState();
-			delivered = context.dispatchRegistration(queue, channel.identity());
+			Vector<long long> ids = [];
+			for (int i = 0; i < self._stateEntries.length; i++) {
+				var entry = self._stateEntries.get(i);
+				if (entry.registration.isOpen() && entry.channel.isOpen()) { ids.push(entry.channel.identity()); }
+			}
+			for (int i = 0; i < ids.length; i++) {
+				if (!self.isOpen()) { break; }
+				if (context.dispatchRegistration(queue, ids.get(i))) { delivered = true; }
+			}
 			if (delivered && self.isOpen()) {
 				var window = self._window;
 				if (window != null) {
@@ -636,7 +734,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 				else if (screenWindow != null && self._displayFrameActive) { screenWindow.btrcRefreshDisplayFrameScreen(); }
 			}
 			if (self._events.closeRequested) { self._events.closeRequested = false; if (self._window != null && !self._closing) { self.requestClose(WINDOW_CLOSE_NATIVE_REQUEST); } }
-			if (self._events.stateDirty || self._statePending || self._screenPending) { self.refreshViewState(); }
+			if (self._events.stateDirty || self.hasPendingStateOrScreen()) { self.refreshViewState(); }
 			self.dispatchModes();
 			self.dispatchDisplayFrame();
 		}
@@ -758,13 +856,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		} else if (self._displayLink != null) {
 			if (!btrcDisplayLinkTake(self._displayLink)) { return; }
 			if (!self._displayFrameActive) { return; }
-			event.reuse(
-				btrcDisplayLinkTimestampNs(self._displayLink),
-				btrcDisplayLinkTargetTimestampNs(self._displayLink),
-				btrcDisplayLinkRefreshRateMillihertz(self._displayLink),
-				btrcDisplayLinkDisplayScale(self._displayLink),
-				btrcDisplayLinkSequence(self._displayLink)
-			);
+			event.reuse(btrcDisplayLinkTimestampNs(self._displayLink), btrcDisplayLinkTargetTimestampNs(self._displayLink), btrcDisplayLinkRefreshRateMillihertz(self._displayLink), btrcDisplayLinkDisplayScale(self._displayLink), btrcDisplayLinkSequence(self._displayLink));
 		} else {
 			if (!window.btrcTakeDisplayFrame()) { return; }
 			if (!self._displayFrameActive) { return; }
@@ -1056,10 +1148,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 
 	public string backdropLimitation() { return "the AppKit provider has no window backdrops"; }
 
-	@AllowUIBlocking
-	@ui(allowBlocking)
-	@blocking(threadWait)
-	public void showAlert(string title, string message) {
+	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public void showAlert(string title, string message) {
 		self.nativeWindow();
 		if (self._viewContext != null) { self._viewContext.requireModalAllowed(); }
 		var alert = NSAlert.new();
@@ -1070,10 +1159,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		alert.runModal();
 	}
 
-	@AllowUIBlocking
-	@ui(allowBlocking)
-	@blocking(threadWait)
-	public int confirm(string title, string message, Vector<string> buttons) {
+	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public int confirm(string title, string message, Vector<string> buttons) {
 		self.nativeWindow();
 		if (self._viewContext != null) { self._viewContext.requireModalAllowed(); }
 		var alert = NSAlert.new();
@@ -1094,10 +1180,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		return chosen >= 0 && chosen < count ? chosen : -1;
 	}
 
-	@AllowUIBlocking
-	@ui(allowBlocking)
-	@blocking(threadWait)
-	public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
+	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
 		var window = self.nativeWindow();
 		if (self._viewContext != null) { self._viewContext.requireModalAllowed(); }
 		NSString? entered = window.btrcPromptTitle(AppKitText.nativeValue(title), AppKitText.nativeValue(message), AppKitText.nativeValue(defaultValue == null ? "" : defaultValue), AppKitText.nativeValue(placeholder == null ? "" : placeholder), AppKitText.nativeValue(confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel), AppKitText.nativeValue(cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel));
@@ -1190,6 +1273,8 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 				if (result == CALLBACK_CANCELLATION_COMPLETE) { self._root = null; }
 			}
 			if (result == CALLBACK_CANCELLATION_COMPLETE) {
+				self._stateEntries.clear();
+				self._screenEntries.clear();
 				self._displayFrameHandlers.clear();
 				if (self._displayLink != null) {
 					btrcDisplayLinkDetach(self._displayLink);
@@ -1300,6 +1385,33 @@ class MacOSWindowCloseTransaction implements IWindowCloseTransaction, IWindowClo
 		if (savedRevision < self._revision) { self._state = WINDOW_CLOSE_AWAITING_DECISION; self._attempt = 0LL; return WindowCloseResult.StaleRevision(self._state, self._attempt); }
 		return self.authorize(owner);
 	}
+}
+
+/// Tracks one active window state observer registration and its pending delivery bit.
+class MacOSWindowStateEntry {
+	/// Semantic delivery channel for this observer.
+	public ControlEventChannel<IWindowStateHandler, WindowState> channel;
+	/// Registration handle tracked by caller and window scopes.
+	public MacOSWindowStateRegistration registration;
+	/// Whether an updated `WindowState` snapshot is awaiting publish to `channel`.
+	public bool pending = false;
+
+	/// Creates a state observer entry starting with no pending snapshot.
+	public MacOSWindowStateEntry(ControlEventChannel<IWindowStateHandler, WindowState> channel, MacOSWindowStateRegistration registration) {
+		self.channel = channel;
+		self.registration = registration;
+	}
+}
+
+/// Tracks one active window screen observer channel and its pending delivery bit.
+class MacOSWindowScreenEntry {
+	/// Semantic delivery channel for this screen observer.
+	public ControlEventChannel<IWindowScreenHandler, WindowState> channel;
+	/// Whether an updated display snapshot is awaiting publish to `channel`.
+	public bool pending = false;
+
+	/// Creates a screen observer entry starting with no pending snapshot.
+	public MacOSWindowScreenEntry(ControlEventChannel<IWindowScreenHandler, WindowState> channel) { self.channel = channel; }
 }
 
 class MacOSWindowStateRegistration implements ICallbackRegistration {

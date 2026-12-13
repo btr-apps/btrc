@@ -2,6 +2,7 @@ import Library.Core.Commands.Arguments;
 import Library.Core.Commands.Command;
 import Library.Core.Commands;
 import Library.Core.Data.JSON;
+import Library.Interop.Callback;
 import Library.System.FileSystem;
 import Library.System.Telemetry;
 import Library.Testing.Expect;
@@ -9,6 +10,7 @@ import Library.Testing.Goals.GoalManifest;
 import Library.UI.Declarative.UI;
 import Library.UI.Declarative.UIWindow;
 import Library.UI.Native;
+import Library.UI.Native.IApplication;
 import Library.UI.Prefabs.GoalsDrawer;
 import Library.UI.Prefabs.TelemetryAttach;
 import Library.UI.Prefabs.TelemetrySettingsRow;
@@ -28,6 +30,109 @@ class PingCommand implements ICommand {
 		(void)context;
 		self.runs++;
 		return CommandResult.done(null, JSONValue.makeBool(true));
+	}
+}
+
+class AppStateObserver implements IWindowStateHandler, IWindowScreenHandler, IWindowDisplayFrameHandler {
+	public int stateCalls = 0;
+	public double lastWidth = 0.0;
+	public double lastHeight = 0.0;
+	public int screenCalls = 0;
+	public int frameCalls = 0;
+
+	public AppStateObserver() {}
+
+	@ui public void stateChanged(WindowState state) {
+		self.stateCalls++;
+		self.lastWidth = state.width;
+		self.lastHeight = state.height;
+	}
+
+	@ui public void screenChanged(WindowState state) {
+		(void)state;
+		self.screenCalls++;
+	}
+
+	@ui public void displayFrame(DisplayFrameEvent event) {
+		(void)event;
+		self.frameCalls++;
+	}
+}
+
+class LiveMountState {
+	public bool verifiedMultiObserver = false;
+	public bool verifiedCancelIsolation = false;
+	public bool verifiedSecondaryWindow = false;
+	public string failure = "";
+
+	public LiveMountState() {}
+}
+
+class LiveMountStep implements IApplicationWork {
+	private int _phase;
+	private MountedWindow _primary;
+	private GoalsDrawerController _drawer;
+	private TelemetrySettingsController _settings;
+	private AppStateObserver _appObs;
+	private AppStateObserver _secondObs;
+	private CallbackScope _appScope;
+	private LiveMountState _state;
+
+	public LiveMountStep(int phase, MountedWindow primary, GoalsDrawerController drawer, TelemetrySettingsController settings, AppStateObserver appObs, AppStateObserver secondObs, CallbackScope appScope, LiveMountState state) {
+		self._phase = phase;
+		self._primary = primary;
+		self._drawer = drawer;
+		self._settings = settings;
+		self._appObs = appObs;
+		self._secondObs = secondObs;
+		self._appScope = appScope;
+		self._state = state;
+	}
+
+	@ui private void verifySecondaryWindowUiSafe() {
+		var secondary = GoalsDrawer.openWindow(self._drawer, self._settings, 680.0, 480.0);
+		if (!secondary.window().isOpen() || secondary.viewById("goals.play") == null) {
+			self._state.failure = "secondary drawer window failed to mount";
+			secondary.closeWindow();
+			return;
+		}
+		secondary.closeWindow();
+		if (!secondary.isClosed() || secondary.window().isOpen() || !self._primary.window().isOpen()) {
+			self._state.failure = "secondary closeWindow did not leave primary window open";
+			return;
+		}
+		self._state.verifiedSecondaryWindow = true;
+	}
+
+	@ui public void run() {
+		try {
+			if (self._phase == 0) {
+				self._primary.window().setContentSize(820.0, 600.0);
+				GUI.post(LiveMountStep(1, self._primary, self._drawer, self._settings, self._appObs, self._secondObs, self._appScope, self._state));
+			} else if (self._phase == 1) {
+				if (self._appObs.stateCalls < 1 || self._secondObs.stateCalls < 1 || self._appObs.lastWidth != 820.0 || self._secondObs.lastWidth != 820.0) {
+					self._state.failure = f"both observers should receive resize (app={self._appObs.stateCalls}/{self._appObs.lastWidth}, second={self._secondObs.stateCalls}/{self._secondObs.lastWidth})";
+					GUI.requestQuit();
+					return;
+				}
+				self._state.verifiedMultiObserver = true;
+				self._appScope.cancel();
+				self._primary.window().setContentSize(860.0, 620.0);
+				GUI.post(LiveMountStep(2, self._primary, self._drawer, self._settings, self._appObs, self._secondObs, self._appScope, self._state));
+			} else {
+				if (self._appObs.lastWidth != 820.0 || self._secondObs.lastWidth != 860.0) {
+					self._state.failure = f"cancel isolation failed (app={self._appObs.lastWidth}, second={self._secondObs.lastWidth})";
+					GUI.requestQuit();
+					return;
+				}
+				self._state.verifiedCancelIsolation = true;
+				self.verifySecondaryWindowUiSafe();
+				GUI.requestQuit();
+			}
+		} catch (string error) {
+			self._state.failure = error;
+			GUI.requestQuit();
+		}
 	}
 }
 
@@ -61,26 +166,47 @@ int main() {
 
 		var spec = GoalsDrawer.window(drawer, settings, 760.0, 560.0);
 		var mounted = UI.mount(spec, false);
+		var appScope = CallbackScope();
+		var secondScope = CallbackScope();
+		var appObs = AppStateObserver();
+		var secondObs = AppStateObserver();
+		var state = LiveMountState();
+		var liveBridge = TelemetryAttach.attach("btrlive", commands, mounted.window(), "1.0.0", dbPath);
 		try {
+			/* App already owns onStateChanged + onScreenChanged + onDisplayFrame BEFORE telemetry & GoalsDrawer attach. */
+			mounted.window().onStateChanged(appObs, appScope);
+			mounted.window().onScreenChanged(appObs, appScope);
+			mounted.window().onDisplayFrame(appObs, appScope);
+
+			/* Enabling telemetry + attaching GoalsDrawer + adding a second app observer MUST NOT collide or throw. */
+			liveBridge.setEnabled(true);
 			drawer.attachWindow(mounted.window());
-			var liveBridge = TelemetryAttach.attach("btrlive", commands, mounted.window(), "1.0.0", dbPath);
-			try {
-				Expect.isTrue(mounted.viewById("telemetry.switch") != null, "native telemetry switch mounted");
-				Expect.isTrue(mounted.viewById("telemetry.open_folder") != null, "open folder button mounted");
-				Expect.isTrue(mounted.viewById("telemetry.clear_data") != null, "clear data button mounted");
-				Expect.isTrue(mounted.viewById("goals.tabs") != null, "goals/sessions segmented control mounted");
-				Expect.isTrue(mounted.viewById("goals.play") != null, "play button mounted");
-				Expect.isTrue(mounted.viewById("goals.save_manifest") != null, "save goals.toml button mounted");
-				Expect.isTrue(mounted.viewById("goals.mark_goal") != null, "mark goal button mounted");
-				Expect.isTrue(mounted.viewById("goals.flag_gap") != null, "flag gap button mounted");
-				Expect.isTrue(mounted.viewById("goals.tree") != null, "goals tree mounted");
-				Expect.isTrue(!liveBridge.isEnabled(), "telemetry defaults off on live window");
-			} finally {
-				liveBridge.close();
-			}
+			mounted.window().onStateChanged(secondObs, secondScope);
+			mounted.window().onScreenChanged(secondObs, secondScope);
+
+			Expect.isTrue(mounted.viewById("telemetry.switch") != null, "native telemetry switch mounted");
+			Expect.isTrue(mounted.viewById("telemetry.open_folder") != null, "open folder button mounted");
+			Expect.isTrue(mounted.viewById("telemetry.clear_data") != null, "clear data button mounted");
+			Expect.isTrue(mounted.viewById("goals.tabs") != null, "goals/sessions segmented control mounted");
+			Expect.isTrue(mounted.viewById("goals.play") != null, "play button mounted");
+			Expect.isTrue(mounted.viewById("goals.save_manifest") != null, "save goals.toml button mounted");
+			Expect.isTrue(mounted.viewById("goals.mark_goal") != null, "mark goal button mounted");
+			Expect.isTrue(mounted.viewById("goals.flag_gap") != null, "flag gap button mounted");
+			Expect.isTrue(mounted.viewById("goals.tree") != null, "goals tree mounted");
+			Expect.isTrue(liveBridge.isEnabled(), "telemetry enabled without window handler collision");
+
+			GUI.post(LiveMountStep(0, mounted, drawer, settings, appObs, secondObs, appScope, state));
+			GUI.run();
+			Expect.isTrue(state.failure.isEmpty(), f"live mount failure: {state.failure}");
+			Expect.isTrue(state.verifiedMultiObserver, "multi-observer window state fan-out verified");
+			Expect.isTrue(state.verifiedCancelIsolation, "cancelled observer stops without disturbing peers");
+			Expect.isTrue(state.verifiedSecondaryWindow, "secondary GoalsDrawer.openWindow + closeWindow @ui-safe verified");
 		} finally {
+			appScope.cancel();
+			secondScope.cancel();
+			liveBridge.close();
 			drawer.close();
-			mounted.close();
+			mounted.disposeBindings();
 			bridge.close();
 		}
 		print("PASS: GoalsDrawerLiveMount");

@@ -18,7 +18,7 @@ class MacOSLabel implements ILabel, IMacOSView {
 	private bool _monospacedDigits = false;
 	private bool _secondary = false;
 	private bool _hasCustomColor = false;
-	private int _customColorPacked = 0;
+	private unsigned int _customColorPacked = 0U;
 	private TextAlignment _alignment = TEXT_ALIGN_LEADING;
 	private bool _alignmentApplied = false;
 	private bool _wrappingApplied = false;
@@ -171,7 +171,7 @@ class MacOSLabel implements ILabel, IMacOSView {
 			label.setTextColor(self._secondary ? NSColor.secondaryLabelColor() : NSColor.labelColor());
 			return;
 		}
-		int packed = ((color.red & 255) << 24) | ((color.green & 255) << 16) | ((color.blue & 255) << 8) | (color.alpha & 255);
+		unsigned int packed = ((unsigned int)(color.red & 255) << 24U) | ((unsigned int)(color.green & 255) << 16U) | ((unsigned int)(color.blue & 255) << 8U) | (unsigned int)(color.alpha & 255);
 		if (self._hasCustomColor && packed == self._customColorPacked) { return; }
 		self._hasCustomColor = true;
 		self._customColorPacked = packed;

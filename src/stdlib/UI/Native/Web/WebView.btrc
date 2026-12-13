@@ -1451,7 +1451,7 @@ class WebLabel extends WebDomView implements ILabel {
 	private bool _monospacedDigits = false;
 	private bool _monospacedApplied = false;
 	private bool _hasTextColor = false;
-	private int _textColorPacked = 0;
+	private unsigned int _textColorPacked = 0U;
 	private TextAlignment _alignment = TEXT_ALIGN_LEADING;
 	private bool _alignmentApplied = false;
 
@@ -1530,7 +1530,7 @@ class WebLabel extends WebDomView implements ILabel {
 			return;
 		}
 		var resolved = (RGBA)color;
-		int packed = ((resolved.red & 255) << 24) | ((resolved.green & 255) << 16) | ((resolved.blue & 255) << 8) | (resolved.alpha & 255);
+		unsigned int packed = ((unsigned int)(resolved.red & 255) << 24U) | ((unsigned int)(resolved.green & 255) << 16U) | ((unsigned int)(resolved.blue & 255) << 8U) | (unsigned int)(resolved.alpha & 255);
 		if (self._hasTextColor && packed == self._textColorPacked) { return; }
 		self._hasTextColor = true;
 		self._textColorPacked = packed;

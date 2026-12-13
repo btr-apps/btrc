@@ -182,6 +182,17 @@ class UI {
 	/// @returns the child mount
 	class MountedWindow mountSheet(UIWindowSpec spec) { return UI.mountWindow(spec, false, false, false); }
 
+	/// Mounts a secondary declarative window inside an already-running `GUI` application.
+	///
+	/// Unlike `UI.mount()`, this never initializes or shuts down `GUI`, making it safe to
+	/// call directly from `@ui` menu, button, and `Core.Commands` handlers. Close the
+	/// returned handle with `MountedWindow.closeWindow()`.
+	///
+	/// @param spec secondary window definition
+	/// @param showWindow whether to present the window immediately on mount
+	/// @returns the mounted secondary window handle
+	class MountedWindow mountSecondary(UIWindowSpec spec, bool showWindow = true) { return UI.mountWindow(spec, showWindow, false, false); }
+
 	/// Mounts a declarative window once onto native controls without entering `GUI.run()`.
 	///
 	/// Initializes `GUI` automatically when no application is active yet and

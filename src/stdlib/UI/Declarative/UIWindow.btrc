@@ -416,6 +416,12 @@ class MountedWindow {
 		}
 	}
 
+	/// Disposes reactive bindings and closes this native window without shutting down `GUI`.
+	///
+	/// Safe to call directly from `@ui` menu, button, and `Core.Commands` handlers for
+	/// secondary or sheet windows.
+	public void closeWindow() { self.closeNative(); }
+
 	/// Disposes all reactive bindings, closes the native window and closes `GUI` if owned by this mount.
 	public void close() {
 		if (self._closed) { return; }

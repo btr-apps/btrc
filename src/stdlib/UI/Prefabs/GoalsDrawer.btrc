@@ -218,15 +218,17 @@ class GoalsSandboxOpenWork implements IBackgroundWork, IBackgroundCompletion {
 	private string _app;
 	private string _journeyId;
 	private string _fixturePath;
+	private string _variant;
 	private GoalSandbox? _sandbox = null;
 	private string _error = "";
 
-	/// Creates a sandbox setup task for `journeyId` and `fixturePath`.
-	public GoalsSandboxOpenWork(GoalsDrawerController controller, string app, string journeyId, string fixturePath) {
+	/// Creates a sandbox setup task for `journeyId`, `fixturePath`, and optional `variant`.
+	public GoalsSandboxOpenWork(GoalsDrawerController controller, string app, string journeyId, string fixturePath, string variant = "") {
 		self._controller = controller;
 		self._app = app;
 		self._journeyId = journeyId;
 		self._fixturePath = fixturePath;
+		self._variant = variant;
 	}
 
 	/// Copies the seed fixture into a private `GoalSandbox` on a worker thread.
@@ -239,10 +241,24 @@ class GoalsSandboxOpenWork implements IBackgroundWork, IBackgroundCompletion {
 	}
 
 	/// Hands the opened sandbox back to `controller` on `@ui`.
-	public void onComplete() { self._controller.onSandboxReady(self._journeyId, self._sandbox, self._error); }
+	public void onComplete() { self._controller.onSandboxReady(self._journeyId, self._sandbox, self._error, self._variant); }
 
 	/// Reports sandbox creation failure to `controller` on `@ui`.
-	public void onError(string error) { self._controller.onSandboxReady(self._journeyId, null, error); }
+	public void onError(string error) { self._controller.onSandboxReady(self._journeyId, null, error, self._variant); }
+}
+
+/// Lifecycle bridge forwarding `GoalPlayer.observeLifecycle` start events into `GoalsDrawerController`.
+class GoalsDrawerLifecycleAdapter implements IGoalPlayLifecycle {
+	private GoalsDrawerController _controller;
+
+	/// Creates a lifecycle adapter bound to `controller`.
+	public GoalsDrawerLifecycleAdapter(GoalsDrawerController controller) { self._controller = controller; }
+
+	/// Forwards playback start (including MCP-initiated runs on a shared player) to `controller`.
+	public void onPlaybackStarted(string journeyId, string variant, GoalSandbox? sandbox) { self._controller.onPlaybackStarted(journeyId, variant, sandbox); }
+
+	/// Completion is handled once by `GoalsDrawerController.onPlaybackFinished` via `IGoalPlayObserver`.
+	public void onPlaybackFinished(GoalPlayResult result) { (void)result; }
 }
 
 /// UI action dispatching named toolbar buttons on `GoalsDrawer`.
@@ -432,6 +448,8 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 	public StateCell<string> feedbackText;
 	/// True while `GoalPlayer` is running or paused.
 	public StateCell<bool> isPlaying;
+	/// Optional scenario variant override; empty uses the journey's first configured variant.
+	public StateCell<string> selectedVariant;
 	private GoalManifest _manifest;
 	private Commands _commands;
 	private string _manifestPath;
@@ -439,6 +457,8 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 	private SessionStore? _store;
 	private UITelemetryBridge? _bridge;
 	private GoalPlayer _player;
+	private bool _ownsPlayer = true;
+	private GoalsDrawerLifecycleAdapter? _lifecycle = null;
 	private GoalReport _lastReport;
 	private Vector<GoalsTreeRow> _rows = [];
 	private Vector<CheckResultRecord> _cachedChecks = [];
@@ -458,7 +478,8 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 	/// @param fixtureRoot optional base directory resolving relative fixture paths
 	/// @param store optional open `SessionStore` (when null, reads `bridge.databasePath()` or default path off-thread)
 	/// @param bridge optional attached `UITelemetryBridge`
-	public GoalsDrawerController(GoalManifest manifest, Commands commands, string manifestPath = "", string fixtureRoot = "", SessionStore? store = null, UITelemetryBridge? bridge = null) {
+	/// @param player optional shared `GoalPlayer` (for example from `GoalsMCP.attachApp`) so MCP and drawer playback share one player
+	public GoalsDrawerController(GoalManifest manifest, Commands commands, string manifestPath = "", string fixtureRoot = "", SessionStore? store = null, UITelemetryBridge? bridge = null, GoalPlayer? player = null) {
 		self._manifest = manifest;
 		self._commands = commands;
 		self._manifestPath = manifestPath;
@@ -472,8 +493,12 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 		} else {
 			self._databasePath = Telemetry.status().databasePath;
 		}
-		self._player = GoalPlayer(manifest, commands, store);
+		self._ownsPlayer = player == null;
+		self._player = player != null ? player : GoalPlayer(manifest, commands, store);
 		self._player.observe(self);
+		var lifecycle = GoalsDrawerLifecycleAdapter(self);
+		self._lifecycle = lifecycle;
+		self._player.observeLifecycle(lifecycle);
 		self._lastReport = GoalReport(manifest.app);
 		self._rows = [];
 		self._cachedChecks = [];
@@ -496,7 +521,9 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 		self.paceMs = new StateCell<int>(350);
 		self.speedLabel = new StateCell<string>("Speed: 350ms");
 		self.feedbackText = new StateCell<string>("");
-		self.isPlaying = new StateCell<bool>(false);
+		self.isPlaying = new StateCell<bool>(self._player.state() == GOAL_PLAY_RUNNING || self._player.state() == GOAL_PLAY_PAUSED);
+		self.selectedVariant = new StateCell<string>("");
+		self._playingActive = self._player.state() == GOAL_PLAY_RUNNING;
 
 		self.rebuildTree(null);
 	}
@@ -626,7 +653,32 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 		var row = self._rows.get(index);
 		self.editTitle.set(row.title);
 		self.editFixture.set(row.fixture);
+		if (!row.journeyId.isEmpty()) {
+			JourneySpec? j = self._manifest.findJourney(row.journeyId);
+			string curVar = self.selectedVariant.peek();
+			if (j != null && !curVar.isEmpty()) {
+				bool matched = false;
+				for v in j.variants {
+					if (v == curVar) { matched = true; break; }
+				}
+				if (!matched) { self.selectedVariant.set(""); }
+			}
+		}
 		self.refreshRowLabels();
+	}
+
+	/// Sets an explicit playback scenario variant override (pass `""` to use each journey's first configured variant).
+	///
+	/// @param variant scenario variant name, or `""` for journey default
+	public void setVariant(string variant) { self.selectedVariant.set(variant); }
+
+	private string resolveVariant(string journeyId, string requestedVariant) {
+		if (!requestedVariant.isEmpty()) { return requestedVariant; }
+		string selected = self.selectedVariant.peek();
+		if (!selected.isEmpty()) { return selected; }
+		JourneySpec? journey = self._manifest.findJourney(journeyId);
+		if (journey != null) { return journey.defaultVariant(); }
+		return "default";
 	}
 
 	/// Applies the inline `editTitle` and `editFixture` fields onto the selected manifest node.
@@ -737,22 +789,24 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 	/// Starts non-destructive live playback of `journeyId` at `paceMs` on `@ui`.
 	///
 	/// @param journeyId journey identifier in `goals.toml`
-	@ui public void playJourney(string journeyId) {
+	/// @param variant optional scenario variant override; empty uses `selectedVariant` or the journey's first configured variant
+	@ui public void playJourney(string journeyId, string variant = "") {
 		JourneySpec? journey = self._manifest.findJourney(journeyId);
 		if (journey == null) {
 			self.feedbackText.set(f"Unknown journey '{journeyId}'");
 			return;
 		}
+		string resolvedVariant = self.resolveVariant(journeyId, variant);
 		string fixturePath = self.resolveFixturePath(journey.fixture);
 		self.sandboxBannerVisible.set(true);
-		self.sandboxBannerText.set(f"SANDBOX PLAYBACK ({journeyId}) — isolated copy, user files untouched");
+		self.sandboxBannerText.set(f"SANDBOX PLAYBACK ({journeyId} [{resolvedVariant}]) — isolated copy, user files untouched");
 		if (!fixturePath.isEmpty()) {
 			self.playbackStatusText.set(f"Preparing isolated sandbox for {journeyId}...");
-			var work = GoalsSandboxOpenWork(self, self._manifest.app, journeyId, fixturePath);
+			var work = GoalsSandboxOpenWork(self, self._manifest.app, journeyId, fixturePath, resolvedVariant);
 			GUI.dispatchBackground(work, work, self._windowScope);
 			return;
 		}
-		self.startPlayerInSandbox(journeyId, null, false);
+		self.startPlayerInSandbox(journeyId, null, false, resolvedVariant);
 	}
 
 	/// Internal completion callback starting `GoalPlayer` once `GoalSandbox.open` finishes off `@ui`.
@@ -760,7 +814,8 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 	/// @param journeyId target journey identifier
 	/// @param sandbox opened isolated sandbox, or null on failure
 	/// @param error optional error message
-	@ui public void onSandboxReady(string journeyId, GoalSandbox? sandbox, string error) {
+	/// @param variant optional scenario variant override
+	@ui public void onSandboxReady(string journeyId, GoalSandbox? sandbox, string error, string variant = "") {
 		if (!error.isEmpty() || sandbox == null) {
 			self.sandboxBannerVisible.set(false);
 			self.isPlaying.set(false);
@@ -769,11 +824,12 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 			self.feedbackText.set(f"Sandbox error: {error}");
 			return;
 		}
-		self.startPlayerInSandbox(journeyId, sandbox, true);
+		self.startPlayerInSandbox(journeyId, sandbox, true, variant);
 	}
 
-	private bool startPlayerInSandbox(string journeyId, GoalSandbox? sandbox, bool ownsSandbox) {
-		var opts = GoalPlayOptions("default", self.paceMs.peek(), SESSION_KIND_PLAYBACK);
+	private bool startPlayerInSandbox(string journeyId, GoalSandbox? sandbox, bool ownsSandbox, string variant = "") {
+		string resolvedVariant = self.resolveVariant(journeyId, variant);
+		var opts = GoalPlayOptions(resolvedVariant, self.paceMs.peek(), SESSION_KIND_PLAYBACK);
 		opts.fixtureRoot = self._fixtureRoot;
 		bool started = self._player.startInSandbox(journeyId, sandbox, opts, ownsSandbox);
 		if (!started) {
@@ -787,8 +843,8 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 		self.isPlaying.set(true);
 		self.sandboxBannerVisible.set(true);
 		string sbNote = sandbox != null ? f" · sandbox: {sandbox.workspacePath()}" : " · in-memory";
-		self.sandboxBannerText.set(f"SANDBOX PLAYBACK ({journeyId}) — user files untouched{sbNote}");
-		self.playbackStatusText.set(f"Playing {journeyId} (0/{self._player.totalSteps()} steps, {self.paceMs.peek()}ms/step)");
+		self.sandboxBannerText.set(f"SANDBOX PLAYBACK ({journeyId} [{resolvedVariant}]) — user files untouched{sbNote}");
+		self.playbackStatusText.set(f"Playing {journeyId} [{resolvedVariant}] (0/{self._player.totalSteps()} steps, {self.paceMs.peek()}ms/step)");
 		return true;
 	}
 
@@ -797,8 +853,9 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 	/// @param journeyId journey identifier
 	/// @param sandbox optional pre-opened `GoalSandbox`
 	/// @param ownsSandbox whether stopping/finishing playback closes `sandbox`
+	/// @param variant optional scenario variant override; empty uses `selectedVariant` or the journey's first configured variant
 	/// @returns true when playback started cleanly
-	public bool playJourneyInSandbox(string journeyId, GoalSandbox? sandbox = null, bool ownsSandbox = true) { return self.startPlayerInSandbox(journeyId, sandbox, ownsSandbox); }
+	public bool playJourneyInSandbox(string journeyId, GoalSandbox? sandbox = null, bool ownsSandbox = true, string variant = "") { return self.startPlayerInSandbox(journeyId, sandbox, ownsSandbox, variant); }
 
 	/// Toggles between paused and running playback states.
 	@ui public void togglePause() {
@@ -861,7 +918,8 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 	/// @param nowMs current monotonic time in milliseconds
 	/// @returns true when a step executed
 	public bool tickPlayback(long long nowMs) {
-		if (!self._playingActive) { return false; }
+		if (!self._playingActive && self._player.state() != GOAL_PLAY_RUNNING) { return false; }
+		self._playingActive = true;
 		return self._player.tick(nowMs);
 	}
 
@@ -876,14 +934,32 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 		}
 	}
 
-	/// Drives watchable paced playback on display ticks; single-bool zero-alloc exit when idle.
+	/// Drives watchable paced playback on display ticks; single-check zero-alloc exit when idle.
 	@ui public void displayFrame(DisplayFrameEvent event) {
-		if (!self._playingActive) { return; }
+		if (!self._playingActive && self._player.state() != GOAL_PLAY_RUNNING) { return; }
+		self._playingActive = true;
 		self.tickPlayback(MonotonicClock.milliseconds());
+	}
+
+	/// Receives playback-start notifications from `GoalPlayer` (including MCP-initiated runs on a shared player).
+	///
+	/// @param journeyId active journey identifier
+	/// @param variant active scenario variant
+	/// @param sandbox isolated playback sandbox, or null for in-memory playback
+	public void onPlaybackStarted(string journeyId, string variant, GoalSandbox? sandbox) {
+		self._playingActive = true;
+		self.isPlaying.set(true);
+		self.sandboxBannerVisible.set(true);
+		string sbNote = sandbox != null ? f" · sandbox: {sandbox.workspacePath()}" : " · in-memory";
+		self.sandboxBannerText.set(f"SANDBOX PLAYBACK ({journeyId} [{variant}]) — user files untouched{sbNote}");
+		self.playbackStatusText.set(f"Playing {journeyId} [{variant}] (0/{self._player.totalSteps()} steps, {self.paceMs.peek()}ms/step)");
 	}
 
 	/// Receives step-start notifications from `GoalPlayer` to highlight the active row.
 	public void onStepStarted(GoalStepEvent event) {
+		self._playingActive = true;
+		self.isPlaying.set(true);
+		self.sandboxBannerVisible.set(true);
 		self._activeActionId = event.action;
 		self.playbackStatusText.set(f"Running {event.journeyId} [{event.stepIndex + 1}/{event.totalSteps}]: {event.label}");
 		self.refreshRowLabels();
@@ -1069,13 +1145,17 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 		self.feedbackText.set(f"Session {sessionId}: {events.length} events");
 	}
 
-	/// Stops active playback and cancels display-frame subscriptions. Idempotent.
+	/// Stops owned playback and detaches observer, lifecycle, and display-frame subscriptions. Idempotent.
 	public void close() {
 		if (self._disposed) { return; }
 		self._disposed = true;
 		self._windowScope.cancel();
 		self._playingActive = false;
-		self._player.stop();
+		self._player.forget(self);
+		var life = self._lifecycle;
+		self._lifecycle = null;
+		if (life != null) { self._player.forgetLifecycle(life); }
+		if (self._ownsPlayer) { self._player.stop(); }
 	}
 
 	/// Disposes subscriptions and active playback on declarative unmount.
@@ -1144,6 +1224,27 @@ class GoalsDrawer {
 	/// @param height initial window height in logical points
 	/// @returns configured `UIWindowSpec`
 	class UIWindowSpec window(GoalsDrawerController controller, TelemetrySettingsController? settings = null, double width = 760.0, double height = 580.0) { return UI.window(f"Goals & Telemetry — {controller.manifest().app}", width, height).minSize(560.0, 420.0).body(GoalsDrawer.view(controller, settings)); }
+
+	/// Mounts and presents a standalone `Debug -> Goals & Telemetry` secondary window
+	/// inside an already-running `GUI` application, attaching `controller`'s display-frame
+	/// ticker to the opened window.
+	///
+	/// Safe to call directly from `@ui` menu, button, and `Core.Commands` handlers. Close
+	/// the returned window with `MountedWindow.closeWindow()`.
+	///
+	/// @param controller goals & telemetry drawer state controller
+	/// @param settings optional `TelemetrySettingsController`
+	/// @param width initial window width in logical points
+	/// @param height initial window height in logical points
+	/// @param onClose optional callback invoked when the user closes the drawer window
+	/// @returns mounted secondary drawer window handle
+	class MountedWindow openWindow(GoalsDrawerController controller, TelemetrySettingsController? settings = null, double width = 760.0, double height = 580.0, IUIAction? onClose = null) {
+		var spec = GoalsDrawer.window(controller, settings, width, height);
+		if (onClose != null) { spec.onClose(onClose); }
+		var mounted = UI.mountSecondary(spec, true);
+		controller.attachWindow(mounted.window());
+		return mounted;
+	}
 }
 
 /// Declarative `IUIPrefab` wrapper for `GoalsDrawer` supporting native and themed rendering.

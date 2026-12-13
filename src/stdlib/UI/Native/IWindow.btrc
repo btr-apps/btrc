@@ -200,9 +200,9 @@ interface IWindow {
 	ICallbackRegistration onCloseRequested(IWindowCloseRequestHandler handler, CallbackScope owner);
 	/// Returns the current window state snapshot.
 	WindowState state();
-	/// Registers a scoped receiver for subsequent window state snapshots.
+	/// Registers a scoped receiver for subsequent window state snapshots. Multiple concurrent observers are supported and each receives updates independently until cancelled.
 	ICallbackRegistration onStateChanged(IWindowStateHandler handler, CallbackScope owner);
-	/// Subscribes to display changes affecting this window (screen move, backing scale, or refresh rate).
+	/// Subscribes to display changes affecting this window (screen move, backing scale, or refresh rate). Multiple concurrent observers are supported and each receives updates independently until cancelled.
 	ICallbackRegistration onScreenChanged(IWindowScreenHandler handler, CallbackScope owner);
 	/// Reports whether this window system has the mode at all. A mode it lacks cannot be turned on: the setter throws.
 	///
@@ -475,8 +475,7 @@ class WindowPresentationTracker {
 	/// Registers a pending presentation request for `sequence` without allocating.
 	///
 	/// @param sequence display-link sequence number
-	@alloc(none)
-	public void request(unsigned long long sequence) {
+	@alloc(none) public void request(unsigned long long sequence) {
 		self._ring.request(sequence);
 		self._requestedThisFrame = true;
 		self._requestedSequence = sequence;
@@ -486,24 +485,17 @@ class WindowPresentationTracker {
 	///
 	/// @param sequence display-link sequence number
 	/// @returns current receipt value
-	@alloc(none)
-	public GPUPresentation lookup(unsigned long long sequence) {
-		return self._ring.lookup(sequence);
-	}
+	@alloc(none) public GPUPresentation lookup(unsigned long long sequence) { return self._ring.lookup(sequence); }
 
 	/// Advances the surface reconfiguration generation counter.
-	@alloc(none)
-	public void bumpGeneration() {
-		self._generation++;
-	}
+	@alloc(none) public void bumpGeneration() { self._generation++; }
 
 	/// Resolves any pending request committed during the previous display tick once
 	/// the subsequent OS display-link tick arrives, without allocating.
 	///
 	/// @param timestampNs current display-link timestamp in nanoseconds
 	/// @param surfaceGeneration optional swapchain generation (0 uses internal generation)
-	@alloc(none)
-	public void beginDisplayFrame(unsigned long long timestampNs, unsigned long long surfaceGeneration = 0ULL) {
+	@alloc(none) public void beginDisplayFrame(unsigned long long timestampNs, unsigned long long surfaceGeneration = 0ULL) {
 		if (self._pendingCommit) {
 			long long presentedNs = (long long)timestampNs;
 			if (presentedNs < self._pendingSubmittedNs) { presentedNs = self._pendingSubmittedNs; }
@@ -561,8 +553,7 @@ class WindowPresentationTracker {
 	/// @param targetTimestampNs predicted presentation target timestamp from the display event
 	/// @param refreshMillihertz active display refresh rate in millihertz
 	/// @param outputId active display output identifier
-	@alloc(none)
-	public void endDisplayFrame(long long submittedNs, unsigned long long targetTimestampNs, int refreshMillihertz, unsigned long long outputId) {
+	@alloc(none) public void endDisplayFrame(long long submittedNs, unsigned long long targetTimestampNs, int refreshMillihertz, unsigned long long outputId) {
 		if (!self._requestedThisFrame) { return; }
 		self._pendingCommit = true;
 		self._pendingSequence = self._requestedSequence;
