@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.harness.native import ProviderSources
+
 REPO = Path(__file__).resolve().parents[3]
 SHIM = REPO / "src/stdlib/UI/Native/Shim"
 
@@ -87,6 +89,7 @@ def _build(tmp_path: Path, name: str) -> Path:
     harness = tmp_path / "harness.c"
     harness.write_text(HARNESS, encoding="utf-8")
     exe = tmp_path / name
+    sources = ProviderSources.of("linux-x86_64", "UI/Native/UITelemetry.btrc").sources
     result = subprocess.run(
         [
             _host_clang(),
@@ -99,7 +102,7 @@ def _build(tmp_path: Path, name: str) -> Path:
             "-fno-omit-frame-pointer",
             "-I",
             str(SHIM),
-            str(SHIM / "ShimTelemetry.c"),
+            *(str(source) for source in sources),
             str(harness),
             "-lm",
             "-lpthread",

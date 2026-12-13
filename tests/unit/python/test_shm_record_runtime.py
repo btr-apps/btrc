@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from src.runtime.link_plan.native_plan import NativePlanReader
+from tests.harness.native import ProviderSources
 from tests.unit.python.test_native_shm_ring import _compile, _plain_environment
 from tests.unit.python.test_network_runtime import _transpile
 
@@ -73,8 +74,19 @@ def _build_raw(tmp_path: Path, name: str, sanitizer: str) -> Path:
     executable = tmp_path / name
     driver = "/usr/bin/clang" if sys.platform == "darwin" else "clang"
     command = [
-        driver, "-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror", "-O1", "-g", "-pthread",
-        f"-fsanitize={sanitizer}", str(FIXTURE / "RecordRingThreads.c"), "-o", str(executable),
+        driver,
+        "-std=c11",
+        "-pedantic-errors",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O1",
+        "-g",
+        "-pthread",
+        f"-fsanitize={sanitizer}",
+        str(FIXTURE / "RecordRingThreads.c"),
+        "-o",
+        str(executable),
     ]
     built = subprocess.run(command, capture_output=True, text=True, timeout=COMPILE_TIMEOUT, env=_plain_environment())
     assert built.returncode == 0, built.stderr
@@ -107,12 +119,32 @@ def test_raw_ring_steps_over_a_dead_producers_claim(tmp_path: Path) -> None:
     assert ran.stderr == ""
 
 
-@pytest.mark.parametrize("source", ["ShmRing.c", "ShmRecordRing.c", "ShmSnapshot.c", "Windows/ShmRegion.c"])
-def test_record_ring_windows_backend_is_strict_c11(source: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "source",
+    ProviderSources.of(
+        "windows-x86_64",
+        "System/IPC/ShmRingBuffer.btrc",
+        "System/IPC/ShmRecordRing.btrc",
+        "System/IPC/ShmSnapshot.btrc",
+    ).sources,
+    ids=lambda path: path.name,
+)
+def test_record_ring_windows_backend_is_strict_c11(source: Path, tmp_path: Path) -> None:
     """The ring, record ring, snapshot and Windows region compile warning-free for x86_64 Windows."""
     command = [
-        "zig", "cc", "-target", "x86_64-windows-gnu", "-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror",
-        "-c", str(PACKAGE / source), "-o", str(tmp_path / "unit.o"),
+        "zig",
+        "cc",
+        "-target",
+        "x86_64-windows-gnu",
+        "-std=c11",
+        "-pedantic-errors",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-c",
+        str(source),
+        "-o",
+        str(tmp_path / "unit.o"),
     ]
     built = subprocess.run(command, capture_output=True, text=True, timeout=COMPILE_TIMEOUT)
     assert built.returncode == 0, built.stderr

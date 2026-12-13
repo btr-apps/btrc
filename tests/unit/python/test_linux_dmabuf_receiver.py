@@ -16,10 +16,15 @@ from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux DMA-BUF socket")
-def test_discard_malformed_dma_bufs_without_leaking_fds(tmp_path):
+def descriptors():
+    """This process's open descriptors, the render node a receiver opens for syncobjs included."""
+    return os.listdir("/proc/self/fd")
+
+
+def load_receiver(tmp_path):
     root = Path(__file__).resolve().parents[3]
-    source = root / "src/stdlib/UI/Native/Linux/DmaBufReceiver.c"
+    linux_dir = root / "src/stdlib/UI/Native/Linux"
+    sources = ProviderSources.of("linux-x86_64", "UI/Native/Shim/Shim.btrc").in_directory(linux_dir)
     fence = root / "tests/native/gui/linux/DmaBufFence.c"
     so = tmp_path / "receiver.so"
     subprocess.run(
@@ -32,8 +37,8 @@ def test_discard_malformed_dma_bufs_without_leaking_fds(tmp_path):
             "-Werror",
             "-fPIC",
             "-shared",
-            f"-I{source.parent}",
-            source,
+            f"-I{linux_dir}",
+            *sources,
             fence,
             "-Wl,--wrap=ioctl",
             "-o",
@@ -55,6 +60,7 @@ def test_discard_malformed_dma_bufs_without_leaking_fds(tmp_path):
     receiver.btrcDmaBufRelease.restype = None
     receiver.frameSize.restype = ctypes.c_size_t
     receiver.enableTestFence.restype = None
+    return receiver
 
 
 # A header for a 16 by 16 XRGB8888 image in one linear plane.
@@ -74,7 +80,11 @@ def test_discard_malformed_dma_bufs_without_leaking_fds(tmp_path):
     assert endpoint
     try:
         address = receiver.btrcDmaBufAddress(endpoint)
-        header = struct.pack("<4sIIIQII8I", b"BTF1", 16, 16, 0x34325258, 0, 1, 0, 64, *([0] * 7))
+        header = HEADER
+        second = b"BTF2" + header[4:]
+        third = b"BTF3" + header[4:]
+        synced = second + extension(sync=1, acquire=1)
+        released = third + extension(sync=2, release=2)
         frame = ctypes.create_string_buffer(receiver.frameSize())
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender, (tmp_path / "regular").open("w+b") as file:
             file.truncate(4096)
@@ -108,9 +118,8 @@ def test_discard_malformed_dma_bufs_without_leaking_fds(tmp_path):
             ]:
                 rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [file.fileno()] * count))] if count else []
                 sender.sendmsg([payload], rights, 0, address)
-                frame = ctypes.create_string_buffer(256)
                 assert not receiver.btrcDmaBufReceive(endpoint, frame)
-                assert len(os.listdir("/proc/self/fd")) == initial
+                assert len(descriptors()) == initial
 
             receiver.enableTestFence()
             rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [file.fileno()]))]

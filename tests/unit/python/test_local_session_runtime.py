@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from src.runtime.link_plan.native_plan import NativePlanReader
+from tests.harness.native import ProviderSources
 from tests.unit.python.test_native_shm_ring import _compile, _plain_environment
 from tests.unit.python.test_network_runtime import _transpile
 
@@ -70,6 +71,7 @@ def test_session_core_from_threads_under_thread_sanitizer(tmp_path: Path) -> Non
     """Four sending threads and a calling thread on one end, a serving thread on the other."""
     executable = tmp_path / "session-threads"
     driver = "/usr/bin/clang" if sys.platform == "darwin" else "clang"
+    sources = ProviderSources.of(None, "Net/IPC/LocalSession.btrc").sources
     command = [
         driver,
         "-std=c11",
@@ -81,8 +83,7 @@ def test_session_core_from_threads_under_thread_sanitizer(tmp_path: Path) -> Non
         "-g",
         "-pthread",
         "-fsanitize=thread",
-        str(PACKAGE / "Session.c"),
-        str(PACKAGE / "Unix" / "SessionPlatform.c"),
+        *(str(source) for source in sources),
         str(FIXTURE / "SessionThreads.c"),
         "-o",
         str(executable),
@@ -97,12 +98,27 @@ def test_session_core_from_threads_under_thread_sanitizer(tmp_path: Path) -> Non
     assert ran.stderr == ""
 
 
-@pytest.mark.parametrize("source", ["Session.c", "Windows/SessionPlatform.c"])
-def test_session_windows_backend_is_strict_c11(source: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "source",
+    ProviderSources.of("windows-x86_64", "Net/IPC/LocalSession.btrc").sources,
+    ids=lambda path: path.name,
+)
+def test_session_windows_backend_is_strict_c11(source: Path, tmp_path: Path) -> None:
     """The Windows backend and the core compile warning-free for x86_64 Windows."""
     command = [
-        "zig", "cc", "-target", "x86_64-windows-gnu", "-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror",
-        "-c", str(PACKAGE / source), "-o", str(tmp_path / "unit.o"),
+        "zig",
+        "cc",
+        "-target",
+        "x86_64-windows-gnu",
+        "-std=c11",
+        "-pedantic-errors",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-c",
+        str(source),
+        "-o",
+        str(tmp_path / "unit.o"),
     ]
     built = subprocess.run(command, capture_output=True, text=True, timeout=COMPILE_TIMEOUT)
     assert built.returncode == 0, built.stderr

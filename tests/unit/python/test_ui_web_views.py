@@ -20,12 +20,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.harness.native import ProviderSources
 from tests.harness.webgpu_browser import WebToolchain, run_script
 
 REPO = Path(__file__).resolve().parents[3]
 NATIVE = REPO / "src/stdlib/UI/Native"
 WEB = NATIVE / "Web"
-SOURCES = [WEB / "WebDomViews.c", WEB / "WebDom.c", NATIVE / "SymbolDrawings.c"]
+SOURCES = ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources
 STRICT = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic-errors"]
 # EM_JS bodies are string literals longer than C99's 4095 characters, so emcc
 # builds without -pedantic-errors, as the other web tests do.
@@ -33,16 +34,41 @@ WEB_STRICT = ["-std=c11", "-Wall", "-Wextra", "-Werror"]
 
 
 def test_web_views_keep_their_state_and_report_without_a_browser(tmp_path):
-    cc = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+    cc = (
+        "/usr/bin/clang"
+        if sys.platform == "darwin" and Path("/usr/bin/clang").is_file()
+        else (shutil.which("cc") or shutil.which("clang") or shutil.which("gcc"))
+    )
     if cc is None:
         pytest.skip("needs a C compiler")
     sanitizers = [] if sys.platform == "win32" else ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g"]
     program = tmp_path / "views_host"
+    compile_env = (
+        {
+            key: value
+            for key, value in os.environ.items()
+            if key not in {"DEVELOPER_DIR", "SDKROOT", "NIX_CFLAGS_COMPILE", "NIX_LDFLAGS", "MACOSX_DEPLOYMENT_TARGET"}
+        }
+        if sys.platform == "darwin"
+        else None
+    )
     built = subprocess.run(
-        [cc, *STRICT, *sanitizers, f"-I{WEB}", f"-I{NATIVE}", REPO / "tests/native/gui/web/views_host.c", *SOURCES, "-lm", "-o", program],
+        [
+            cc,
+            *STRICT,
+            *sanitizers,
+            f"-I{WEB}",
+            f"-I{NATIVE}",
+            REPO / "tests/native/gui/web/views_host.c",
+            *SOURCES,
+            "-lm",
+            "-o",
+            program,
+        ],
         capture_output=True,
         text=True,
         timeout=300,
+        env=compile_env,
         check=False,
     )
     assert built.returncode == 0, built.stderr
@@ -102,7 +128,9 @@ def test_web_views_are_semantic_html_a_person_can_use(tmp_path):
         devtools.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
         devtools.send("Accessibility.enable")
         devtools.wait_for("window.btrcReady === true")
-        devtools.wait_for("document.querySelector('.btrc-grid tbody tr[aria-rowindex=\"2\"] .btrc-cell-text')?.textContent === 'Row 0'")
+        devtools.wait_for(
+            "document.querySelector('.btrc-grid tbody tr[aria-rowindex=\"2\"] .btrc-cell-text')?.textContent === 'Row 0'"
+        )
 
         tree = Tree(devtools)
         assert len(tree.named("toolbar", "Views")) == 1, tree.roles()
@@ -146,11 +174,15 @@ def test_web_views_are_semantic_html_a_person_can_use(tmp_path):
 
         def key(name, code):
             for kind in ("keyDown", "keyUp"):
-                devtools.send("Input.dispatchKeyEvent", {"type": kind, "key": name, "code": name, "windowsVirtualKeyCode": code})
+                devtools.send(
+                    "Input.dispatchKeyEvent", {"type": kind, "key": name, "code": name, "windowsVirtualKeyCode": code}
+                )
 
         click(".btrc-toolbar [data-btrc-item='1']")
         click(".btrc-toolbar [data-btrc-item='2']")
-        devtools.wait_for("document.querySelector(\".btrc-toolbar [data-btrc-item='2']\").getAttribute('aria-pressed') === 'true'")
+        devtools.wait_for(
+            "document.querySelector(\".btrc-toolbar [data-btrc-item='2']\").getAttribute('aria-pressed') === 'true'"
+        )
         click(".btrc-grid tbody tr[aria-rowindex='5'] td[data-col='0']")
         click(".btrc-grid tbody tr[aria-rowindex='4'] td[data-col='0']", count=2)
         click(".btrc-grid tbody tr[aria-rowindex='3'] input[type=checkbox]")
@@ -158,15 +190,22 @@ def test_web_views_are_semantic_html_a_person_can_use(tmp_path):
         devtools.wait_for("document.querySelector('[role=columnheader]').getAttribute('aria-sort') === 'ascending'")
         devtools.send("Runtime.evaluate", {"expression": "document.querySelector('.btrc-grid').focus()"})
         key("ArrowDown", 40)
-        devtools.wait_for("document.querySelector('.btrc-grid tbody tr[aria-rowindex=\"5\"]').getAttribute('aria-selected') === 'true'")
+        devtools.wait_for(
+            "document.querySelector('.btrc-grid tbody tr[aria-rowindex=\"5\"]').getAttribute('aria-selected') === 'true'"
+        )
 
         # A scroll far down: the pool rebinds by index, and the rows on screen fill from BTRC's answer.
-        frames = devtools.send("Runtime.evaluate", {"awaitPromise": True, "returnByValue": True, "expression":
-            "new Promise(done => { const g = document.querySelector('.btrc-grid'); const times = []; let last = 0;"
-            " function step(t) { if (last) times.push(t - last); last = t;"
-            "   if (times.length < 90) { g.scrollTop += 900; requestAnimationFrame(step); } else done(JSON.stringify(times)); }"
-            " requestAnimationFrame(step); })"
-        })["result"]["value"]
+        frames = devtools.send(
+            "Runtime.evaluate",
+            {
+                "awaitPromise": True,
+                "returnByValue": True,
+                "expression": "new Promise(done => { const g = document.querySelector('.btrc-grid'); const times = []; let last = 0;"
+                " function step(t) { if (last) times.push(t - last); last = t;"
+                "   if (times.length < 90) { g.scrollTop += 900; requestAnimationFrame(step); } else done(JSON.stringify(times)); }"
+                " requestAnimationFrame(step); })",
+            },
+        )["result"]["value"]
         top = devtools.wait_for(
             "(() => { const g = document.querySelector('.btrc-grid'); const first = Math.floor(g.scrollTop / 32);"
             " const tr = document.querySelector('.btrc-grid tbody tr[aria-rowindex=\"' + (first + 2) + '\"]');"
@@ -180,7 +219,9 @@ def test_web_views_are_semantic_html_a_person_can_use(tmp_path):
         seen["frames"] = frames
 
         click("[role=tab][data-tab='2']")
-        devtools.wait_for("document.querySelector(\"[role=tab][data-tab='2']\").getAttribute('aria-selected') === 'true'")
+        devtools.wait_for(
+            "document.querySelector(\"[role=tab][data-tab='2']\").getAttribute('aria-selected') === 'true'"
+        )
         click("[role=tab][data-tab='1'] .btrc-tab-close")
         devtools.wait_for("!document.querySelector(\"[role=tab][data-tab='1']\")")
         click(".btrc-tab-add")
@@ -188,7 +229,9 @@ def test_web_views_are_semantic_html_a_person_can_use(tmp_path):
         devtools.evaluate("window.btrcShowPopover = true")
         devtools.wait_for("document.querySelector('.btrc-popover').matches(':popover-open')")
         for kind in ("mousePressed", "mouseReleased"):
-            devtools.send("Input.dispatchMouseEvent", {"type": kind, "x": 5, "y": 400, "button": "left", "clickCount": 1})
+            devtools.send(
+                "Input.dispatchMouseEvent", {"type": kind, "x": 5, "y": 400, "button": "left", "clickCount": 1}
+            )
         devtools.wait_for("!document.querySelector('.btrc-popover').matches(':popover-open')")
 
         devtools.evaluate("window.btrcShowDialog = true")

@@ -49,8 +49,28 @@ FAMILIES = {
 }
 # ShimViews.h's families, each the functions of one view; the backdrop's
 # are the rest.
-VIEWS = {"HOST": "Host", "TOOLBAR": "Toolbar", "SPLIT": "Split", "TABLE": "Table", "POPOVER": "Popover", "DIALOG": "Dialog", "TABS": "Tabs"}
-OPTIONAL = ("CANVAS", "MATERIAL", "SHARED_FRAME", "ACCESSIBILITY", "EXTERNAL", "PORTAL", *VIEWS, "BACKDROP", "ACCESSIBILITY_HOOKS", "WEB", "COLOR")
+VIEWS = {
+    "HOST": "Host",
+    "TOOLBAR": "Toolbar",
+    "SPLIT": "Split",
+    "TABLE": "Table",
+    "POPOVER": "Popover",
+    "DIALOG": "Dialog",
+    "TABS": "Tabs",
+}
+OPTIONAL = (
+    "CANVAS",
+    "MATERIAL",
+    "SHARED_FRAME",
+    "ACCESSIBILITY",
+    "EXTERNAL",
+    "PORTAL",
+    *VIEWS,
+    "BACKDROP",
+    "ACCESSIBILITY_HOOKS",
+    "WEB",
+    "COLOR",
+)
 # Shim/Menu.c builds menus the same way for every toolkit.
 GENERIC = {"btrcShimMenuCreate", "btrcShimMenuAdd", "btrcShimMenuDestroy"}
 # The hooks the element store calls in the toolkit that publishes for it.
@@ -204,9 +224,12 @@ def test_winui_module_is_the_win32_window_system_with_xaml_controls():
     own = {str(path.relative_to(NATIVE)) for path in (NATIVE / "Toolkits/WinUI").glob("*.c")}
     assert set(winui["sources"]) == win32 | own | {"Canvas2DList.c", "Windows/Win32Web.c"}
     assert "shlwapi" in winui["libraries"]
-    for source in ("Windows/Win32Web.c", "Shim/ShimWebDispatch.c"):
-        (entry,) = [row for row in native["sources"] if row["path"] == source]
-        assert entry["modules"] == ["Shim.ShimWeb"] and entry["os"] == ["windows"]
+    assert [(row["modules"], row["os"]) for row in native["sources"] if row["path"] == "Windows/Win32Web.c"] == [
+        (["Shim.ShimWeb"], ["windows"])
+    ]
+    assert [(row["modules"], row["os"]) for row in native["sources"] if row["path"] == "Shim/ShimWebDispatch.c"] == [
+        (["Shim.ShimWeb"], ["windows"])
+    ]
     for path in sorted(own - {"Toolkits/WinUI/WinRT.c"}):
         includes = re.findall(r'^#include [<"]([^>"]+)[>"]', (NATIVE / path).read_text(encoding="utf-8"), flags=re.M)
         assert includes and includes[0].endswith("Shim/ShimBuiltinNames.h"), path
@@ -267,13 +290,25 @@ def dispatcher(tmp_path_factory):
         )
     program = directory / "ToolkitDispatch"
     libraries = ["-ldl"] if sys.platform.startswith("linux") else []
-    # Exercise the portable dispatcher and store from the Linux plan. The
-    # fixture supplies the platform toolkit, including on macOS.
-    dispatcher = ProviderSources.of(
-        "linux-x86_64", "UI/Native/Shim/ShimToolkits.btrc", "UI/Native/Shim/ShimAccessibility.btrc"
-    ).sources
+    # Exercise the portable dispatchers and accessibility store from the native plan.
+    # The fixture supplies the platform toolkit, including on macOS.
+    dispatcher_sources = ProviderSources.of(
+        "windows-x86_64",
+        "UI/Native/Shim/ShimToolkits.btrc",
+        "UI/Native/Shim/ShimWeb.btrc",
+        "UI/Native/Shim/ShimAccessibility.btrc",
+    ).in_directory(SHIM)
     subprocess.run(
-        [*compiler, *flags, FIXTURES / "ToolkitDispatch.c", SHIM / "ShimDispatch.c", SHIM / "ShimWebDispatch.c", *store, "-o", program, *libraries],
+        [
+            *compiler,
+            *flags,
+            "-DBTRC_SHIM_DISPATCHED=1",
+            FIXTURES / "ToolkitDispatch.c",
+            *dispatcher_sources,
+            "-o",
+            program,
+            *libraries,
+        ],
         check=True,
         timeout=C_COMPILE_TIMEOUT,
     )

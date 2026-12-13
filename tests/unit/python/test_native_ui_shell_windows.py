@@ -472,9 +472,19 @@ AUTOMATION_IDENTIFIERS = {
 def test_windows_menu_contacts_stays_in_process():
     source = (PROBE / "MenuContacts.c").read_text(encoding="utf-8")
     forbidden = (
-        "SendInput", "CreateSyntheticPointerDevice", "InjectSyntheticPointerInput", "InitializeTouchInjection",
-        "InjectTouchInput", "AttachThreadInput", "SetForegroundWindow", "BringWindowToTop", "SetCursorPos",
-        "keybd_event", "mouse_event", "HWND_TOPMOST", "WM_CLOSE",
+        "SendInput",
+        "CreateSyntheticPointerDevice",
+        "InjectSyntheticPointerInput",
+        "InitializeTouchInjection",
+        "InjectTouchInput",
+        "AttachThreadInput",
+        "SetForegroundWindow",
+        "BringWindowToTop",
+        "SetCursorPos",
+        "keybd_event",
+        "mouse_event",
+        "HWND_TOPMOST",
+        "WM_CLOSE",
     )
     assert not any(name in source for name in forbidden)
     assert "btrcWinReadTouchFrame" in source
@@ -710,23 +720,9 @@ def test_windows_native_shell_builds(tmp_path, request, monkeypatch, frontend, t
                 "-I",
                 provider,
                 PROBE / "MenuContacts.c",
-                provider / "Shim/Menu.c",
-                provider / "Windows/Menus.c",
-                provider / "Windows/Touches.c",
-                provider / "Windows/Win32Shim.c",
-                provider / "Windows/Win32Controls.c",
-                provider / "Windows/Win32Look.c",
-                provider / "Windows/Win32Paint.c",
-                "-lhid",
-                "-luser32",
-                "-lgdi32",
-                "-lcomctl32",
-                "-lole32",
-                "-lshell32",
-                "-ldwmapi",
-                "-luuid",
+                *linked.sources,
+                *(f"-l{library}" for library in linked.libraries),
                 "-luxtheme",
-                "-ld2d1",
                 "-o",
                 probe,
             ],
@@ -883,7 +879,10 @@ def test_windows_native_shell_runs(tmp_path, monkeypatch, frontend, target, sani
     directory = (Path(evidence) / f"native-shell-{target}").resolve()
     if frontend == "python" and not sanitized:
         result = subprocess.run(
-            [directory / "menu-contacts.exe"], capture_output=True, text=True, timeout=30,
+            [directory / "menu-contacts.exe"],
+            capture_output=True,
+            text=True,
+            timeout=30,
             env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
         )
         assert result.returncode == 0 and "PASS Windows menus and two contacts" in result.stdout, result.stderr

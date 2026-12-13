@@ -17,12 +17,12 @@ from pathlib import Path
 import pytest
 
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanReader
+from tests.harness.native import ProviderSources
 from tests.unit.python.test_network_runtime import _transpile
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "tests" / "native" / "dsp"
 NATIVE = ROOT / "src" / "stdlib" / "Media" / "DSP" / "Native"
-SOURCES = ["DspSimd.c", "RealFft.c", "PitchDetector.c", "TimeStretcher.c"]
 RUN_TIMEOUT = 240
 COMPILE_TIMEOUT = 240
 # Nix's developer variables select a toolchain that does not match Apple's
@@ -45,6 +45,12 @@ def _plain_environment() -> dict[str, str]:
 def _build_c(executable: Path, program: str, driver: str, *flags: str) -> None:
     if driver == "clang" and sys.platform == "darwin":
         driver = "/usr/bin/clang"
+    sources = ProviderSources.of(
+        None,
+        "Media/DSP/RealFft.btrc",
+        "Media/DSP/PitchDetector.btrc",
+        "Media/DSP/TimeStretcher.btrc",
+    ).sources
     command = [
         driver,
         "-std=c11",
@@ -54,7 +60,7 @@ def _build_c(executable: Path, program: str, driver: str, *flags: str) -> None:
         "-Werror",
         *flags,
         f"-I{NATIVE}",
-        *(str(NATIVE / source) for source in SOURCES),
+        *(str(source) for source in sources),
         str(FIXTURE / program),
         "-o",
         str(executable),
@@ -93,7 +99,7 @@ def test_conformance_program_is_the_same_c_and_plan_on_both_frontends(
         for unit in NativePlanReader().read(plan).units
         if unit.package == "btrc_stdlib_media_dsp"
     }
-    assert sources == set(SOURCES)
+    assert sources == {"DspSimd.c", "RealFft.c", "PitchDetector.c", "TimeStretcher.c"}
     if compiler == "btrc":
         reference = tmp_path / "dsp-reference.c"
         reference_plan = _transpile("python", FIXTURE / "DspConformance.btrc", reference, request)

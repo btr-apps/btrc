@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 import pytest
 
-from tests.harness.native import BinaryImports, DependencyAudit
+from tests.harness.native import BinaryImports, DependencyAudit, ProviderSources
 from tests.harness.skips import linux_display_error
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TOOL_TIMEOUT
 from tests.unit.python.linux_provider_fixtures import (
@@ -155,14 +155,11 @@ def run_toolkit_program(programs, request, tmp_path, toolkit, name, *arguments, 
         check=True,
     ).stdout.split()
     program = tmp_path / name
-    sources = [
-        REPO / f"tests/native/gui/toolkit/{name}.c",
-        native / "Shim/ShimDispatch.c",
-        native / "Shim/ShimAccessibility.c",
-        probes / "shim/ShimProbe.c",
-        probes / "linux/WaylandInput.c",
-        *sorted((probes / "linux/wayland").glob("*-protocol.c")),
-    ]
+    shim_sources = ProviderSources.of(
+        "linux-x86_64", "UI/Native/Shim/ShimToolkits.btrc", "UI/Native/Shim/ShimAccessibility.btrc"
+    ).sources
+    probe_sources = ProviderSources.fixture(SUITE, "linux-x86_64", "ShellInput.btrc", "WaylandInput.btrc").sources
+    sources = [REPO / f"tests/native/gui/toolkit/{name}.c", *shim_sources, *probe_sources]
     # FakeToolkit.h defines every family, and the linked-in table here uses few.
     flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-variable"]
     flags += ["-D_GNU_SOURCE", "-DBTRC_SHIM_DISPATCHED=1"]
