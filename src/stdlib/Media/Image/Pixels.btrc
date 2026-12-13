@@ -14,6 +14,7 @@
 //! `ImageLoad` and do not throw. Decode untrusted files through an
 //! `IEncodedImageDecoder` from `Library.Media.Image.EncodedImage` instead.
 
+import Library.Core.Bytes;
 import Library.Core.Math;
 import Library.System.FileSystem.IO;
 
@@ -1726,20 +1727,65 @@ class Image {
 		return true;
 	}
 
-	/* Measure overlap in integer subpixels. A destination pixel covers
-	 * exactly sw * sh units. Even the largest valid image times 255 squared
-	 * fits in a signed 64-bit sum. */
-	private void reduceInto(Image result) {
-		int sw = self.width;
-		int sh = self.height;
-		int dw = result.width;
-		int dh = result.height;
+	/* Exact alpha-weighted integer area downscale writing into a strided RGBA8
+	 * buffer with zero allocations. Uses an integer-factor box fast path when
+	 * `sw % dw == 0 && sh % dh == 0` (exact power-of-two / LOD pyramid tiers). */
+	private class void reduceRawRGBA8Strided(const unsigned char* srcData, int sw, int sh, unsigned char* dstData, int dw, int dh, int dstStrideBytes) {
+		if (sw == dw && sh == dh) {
+			size_t rowBytes = (size_t)dw * (size_t)4;
+			if (dstStrideBytes == dw * 4) {
+				memcpy(dstData, srcData, rowBytes * (size_t)dh);
+			} else {
+				for (int y = 0; y < dh; y++) {
+					memcpy(dstData + (size_t)y * (size_t)dstStrideBytes, srcData + (size_t)y * rowBytes, rowBytes);
+				}
+			}
+			return;
+		}
+		if (sw % dw == 0 && sh % dh == 0) {
+			int fx = sw / dw;
+			int fy = sh / dh;
+			long long blockCount = (long long)fx * (long long)fy;
+			long long halfBlock = blockCount / 2LL;
+			for (int y = 0; y < dh; y++) {
+				int sy0 = y * fy;
+				int sy1 = sy0 + fy;
+				int dstRow = y * dstStrideBytes;
+				for (int x = 0; x < dw; x++) {
+					int sx0 = x * fx;
+					int sx1 = sx0 + fx;
+					long long red = 0LL;
+					long long green = 0LL;
+					long long blue = 0LL;
+					long long alpha = 0LL;
+					for (int sy = sy0; sy < sy1; sy++) {
+						int rowBase = sy * sw * 4;
+						for (int sx = sx0; sx < sx1; sx++) {
+							int idx = rowBase + sx * 4;
+							long long w = (long long)srcData[idx + 3];
+							alpha += w;
+							red += w * (long long)srcData[idx];
+							green += w * (long long)srcData[idx + 1];
+							blue += w * (long long)srcData[idx + 2];
+						}
+					}
+					int at = dstRow + x * 4;
+					dstData[at] = (unsigned char)(alpha > 0LL ? (red + alpha / 2LL) / alpha : 0LL);
+					dstData[at + 1] = (unsigned char)(alpha > 0LL ? (green + alpha / 2LL) / alpha : 0LL);
+					dstData[at + 2] = (unsigned char)(alpha > 0LL ? (blue + alpha / 2LL) / alpha : 0LL);
+					dstData[at + 3] = (unsigned char)((alpha + halfBlock) / blockCount);
+				}
+			}
+			return;
+		}
 		long long area = (long long)sw * (long long)sh;
+		long long halfArea = area / 2LL;
 		for (int y = 0; y < dh; y++) {
 			long long top = (long long)y * (long long)sh;
 			long long bottom = top + sh;
 			int firstY = (int)(top / dh);
 			int endY = (int)((bottom + dh - 1) / dh);
+			int dstRow = y * dstStrideBytes;
 			for (int x = 0; x < dw; x++) {
 				long long left = (long long)x * (long long)sw;
 				long long right = left + sw;
@@ -1753,26 +1799,375 @@ class Image {
 					long long y0 = (long long)sy * dh;
 					long long y1 = y0 + dh;
 					long long wy = (y1 < bottom ? y1 : bottom) - (y0 > top ? y0 : top);
+					int rowBase = sy * sw * 4;
 					for (int sx = firstX; sx < endX; sx++) {
 						long long x0 = (long long)sx * dw;
 						long long x1 = x0 + dw;
 						long long wx = (x1 < right ? x1 : right) - (x0 > left ? x0 : left);
-						int index = (sy * sw + sx) * 4;
-						long long weight = wx * wy * (long long)self.data[index + 3];
+						int index = rowBase + sx * 4;
+						long long weight = wx * wy * (long long)srcData[index + 3];
 						alpha += weight;
-						red += weight * (long long)self.data[index];
-						green += weight * (long long)self.data[index + 1];
-						blue += weight * (long long)self.data[index + 2];
+						red += weight * (long long)srcData[index];
+						green += weight * (long long)srcData[index + 1];
+						blue += weight * (long long)srcData[index + 2];
 					}
 				}
-				int at = (y * dw + x) * 4;
-				result.data[at] = (unsigned char)(alpha > 0LL ? (red + alpha / 2LL) / alpha : 0LL);
-				result.data[at + 1] = (unsigned char)(alpha > 0LL ? (green + alpha / 2LL) / alpha : 0LL);
-				result.data[at + 2] = (unsigned char)(alpha > 0LL ? (blue + alpha / 2LL) / alpha : 0LL);
-				result.data[at + 3] = (unsigned char)((alpha + area / 2LL) / area);
+				int at = dstRow + x * 4;
+				dstData[at] = (unsigned char)(alpha > 0LL ? (red + alpha / 2LL) / alpha : 0LL);
+				dstData[at + 1] = (unsigned char)(alpha > 0LL ? (green + alpha / 2LL) / alpha : 0LL);
+				dstData[at + 2] = (unsigned char)(alpha > 0LL ? (blue + alpha / 2LL) / alpha : 0LL);
+				dstData[at + 3] = (unsigned char)((alpha + halfArea) / area);
 			}
 		}
 	}
+
+	/* Bilinear resample into a strided RGBA8 buffer for non-reduction cases. */
+	private class void bilinearRawRGBA8Strided(const unsigned char* srcData, int sw, int sh, unsigned char* dstData, int dw, int dh, int dstStrideBytes) {
+		double scaleX = (double)sw / (double)dw;
+		double scaleY = (double)sh / (double)dh;
+		for (int y = 0; y < dh; y++) {
+			double fy = ((double)y + 0.5) * scaleY - 0.5;
+			if (fy < 0.0) { fy = 0.0; }
+			int y0 = (int)fy;
+			int y1 = y0 + 1;
+			if (y0 >= sh) { y0 = sh - 1; }
+			if (y1 >= sh) { y1 = sh - 1; }
+			double wy = fy - (double)y0;
+			if (wy < 0.0) { wy = 0.0; }
+			if (wy > 1.0) { wy = 1.0; }
+			int row0 = y0 * sw * 4;
+			int row1 = y1 * sw * 4;
+			int dstRow = y * dstStrideBytes;
+			for (int x = 0; x < dw; x++) {
+				double fx = ((double)x + 0.5) * scaleX - 0.5;
+				if (fx < 0.0) { fx = 0.0; }
+				int x0 = (int)fx;
+				int x1 = x0 + 1;
+				if (x0 >= sw) { x0 = sw - 1; }
+				if (x1 >= sw) { x1 = sw - 1; }
+				double wx = fx - (double)x0;
+				if (wx < 0.0) { wx = 0.0; }
+				if (wx > 1.0) { wx = 1.0; }
+				int o00 = row0 + x0 * 4;
+				int o10 = row0 + x1 * 4;
+				int o01 = row1 + x0 * 4;
+				int o11 = row1 + x1 * 4;
+				double w00 = (1.0 - wx) * (1.0 - wy);
+				double w10 = wx * (1.0 - wy);
+				double w01 = (1.0 - wx) * wy;
+				double w11 = wx * wy;
+				int dstOff = dstRow + x * 4;
+				dstData[dstOff] = (unsigned char)((double)srcData[o00] * w00 + (double)srcData[o10] * w10 + (double)srcData[o01] * w01 + (double)srcData[o11] * w11 + 0.5);
+				dstData[dstOff + 1] = (unsigned char)((double)srcData[o00 + 1] * w00 + (double)srcData[o10 + 1] * w10 + (double)srcData[o01 + 1] * w01 + (double)srcData[o11 + 1] * w11 + 0.5);
+				dstData[dstOff + 2] = (unsigned char)((double)srcData[o00 + 2] * w00 + (double)srcData[o10 + 2] * w10 + (double)srcData[o01 + 2] * w01 + (double)srcData[o11 + 2] * w11 + 0.5);
+				dstData[dstOff + 3] = (unsigned char)((double)srcData[o00 + 3] * w00 + (double)srcData[o10 + 3] * w10 + (double)srcData[o01 + 3] * w01 + (double)srcData[o11 + 3] * w11 + 0.5);
+			}
+		}
+	}
+
+	/// Downscales or resamples tightly packed RGBA8 pixels from `source` directly
+	/// into a caller-preallocated `destination` buffer with zero heap allocations.
+	///
+	/// Designed for generating multiple LOD/mip tiers (for example 256px and 32px
+	/// thumbnail tiles) from a single decode directly into staging or atlas memory.
+	/// Non-overlapping slices within the same `Bytes` buffer are allowed so an
+	/// entire mip chain can be generated in place inside one staging buffer.
+	///
+	/// Uses an exact integer alpha-weighted box fast path when `srcWidth % dstWidth == 0`
+	/// and `srcHeight % dstHeight == 0`, exact integer subpixel area prefiltering
+	/// for arbitrary reductions, and bilinear sampling when enlarging.
+	///
+	/// @param source source RGBA8 byte buffer (`>= srcOffset + srcWidth * srcHeight * 4`)
+	/// @param srcWidth source width in pixels
+	/// @param srcHeight source height in pixels
+	/// @param destination preallocated destination RGBA8 buffer (`>= dstOffset + dstWidth * dstHeight * 4`)
+	/// @param dstWidth destination width in pixels
+	/// @param dstHeight destination height in pixels
+	/// @param srcOffset starting byte offset inside `source` (default 0)
+	/// @param dstOffset starting byte offset inside `destination` (default 0)
+	/// @returns true when pixels were written; false on invalid dimensions, out-of-bounds
+	/// slices, or overlapping ranges in the same buffer
+	class bool downscaleRGBA8Into(Bytes source, int srcWidth, int srcHeight, Bytes destination, int dstWidth, int dstHeight, int srcOffset = 0, int dstOffset = 0) {
+		if (source == null || destination == null || srcOffset < 0 || dstOffset < 0) { return false; }
+		if (!Image.validDimensions((long long)srcWidth, (long long)srcHeight) || !Image.validDimensions((long long)dstWidth, (long long)dstHeight)) { return false; }
+		long long srcBytes = (long long)srcWidth * (long long)srcHeight * 4LL;
+		long long dstBytes = (long long)dstWidth * (long long)dstHeight * 4LL;
+		if ((long long)srcOffset + srcBytes > (long long)source.length || (long long)dstOffset + dstBytes > (long long)destination.length) { return false; }
+		if ((void*)source == (void*)destination && (long long)srcOffset < (long long)dstOffset + dstBytes && (long long)dstOffset < (long long)srcOffset + srcBytes) { return false; }
+		const unsigned char* srcPtr = (const unsigned char*)source.rawPointer() + srcOffset;
+		unsigned char* dstPtr = (unsigned char*)destination.rawPointer() + dstOffset;
+		if (dstWidth <= srcWidth && dstHeight <= srcHeight) {
+			Image.reduceRawRGBA8Strided(srcPtr, srcWidth, srcHeight, dstPtr, dstWidth, dstHeight, dstWidth * 4);
+		} else {
+			Image.bilinearRawRGBA8Strided(srcPtr, srcWidth, srcHeight, dstPtr, dstWidth, dstHeight, dstWidth * 4);
+		}
+		return true;
+	}
+
+	/// Downscales tightly packed RGBA8 pixels from `Span<const unsigned char>` into
+	/// a caller-owned `Span<unsigned char>` with zero heap allocations and no raw
+	/// pointers at call sites.
+	///
+	/// Uses the exact alpha-weighted box fast path for integer downscale factors,
+	/// exact integer subpixel area prefiltering for arbitrary reductions, and
+	/// bilinear sampling when enlarging.
+	///
+	/// @param source borrowed source RGBA8 pixels (`>= srcWidth * srcHeight * 4`)
+	/// @param srcWidth source width in pixels
+	/// @param srcHeight source height in pixels
+	/// @param destination borrowed destination RGBA8 buffer (`>= dstWidth * dstHeight * 4`)
+	/// @param dstWidth destination width in pixels
+	/// @param dstHeight destination height in pixels
+	/// @returns true when pixels were written; false on invalid dimensions or undersized spans
+	class bool downscaleRGBA8SpanInto(Span<const unsigned char> source, int srcWidth, int srcHeight, Span<unsigned char> destination, int dstWidth, int dstHeight) {
+		if (!source.isValid() || !destination.isValid()) { return false; }
+		if (!Image.validDimensions((long long)srcWidth, (long long)srcHeight) || !Image.validDimensions((long long)dstWidth, (long long)dstHeight)) { return false; }
+		size_t srcBytes = (size_t)srcWidth * (size_t)srcHeight * (size_t)4;
+		size_t dstBytes = (size_t)dstWidth * (size_t)dstHeight * (size_t)4;
+		if (source.length < srcBytes || destination.length < dstBytes) { return false; }
+		if (srcWidth == dstWidth && srcHeight == dstHeight) {
+			for (size_t i = (size_t)0; i < dstBytes; i++) {
+				unsigned char b = (unsigned char)0;
+				source.tryGet(i, &b);
+				destination.trySet(i, b);
+			}
+			return true;
+		}
+		if (dstWidth <= srcWidth && dstHeight <= srcHeight && srcWidth % dstWidth == 0 && srcHeight % dstHeight == 0) {
+			int fx = srcWidth / dstWidth;
+			int fy = srcHeight / dstHeight;
+			long long blockCount = (long long)fx * (long long)fy;
+			long long halfBlock = blockCount / 2LL;
+			for (int y = 0; y < dstHeight; y++) {
+				int sy0 = y * fy;
+				int sy1 = sy0 + fy;
+				size_t dstRow = (size_t)y * (size_t)dstWidth * (size_t)4;
+				for (int x = 0; x < dstWidth; x++) {
+					int sx0 = x * fx;
+					int sx1 = sx0 + fx;
+					long long red = 0LL;
+					long long green = 0LL;
+					long long blue = 0LL;
+					long long alpha = 0LL;
+					for (int sy = sy0; sy < sy1; sy++) {
+						size_t rowBase = (size_t)sy * (size_t)srcWidth * (size_t)4;
+						for (int sx = sx0; sx < sx1; sx++) {
+							size_t idx = rowBase + (size_t)sx * (size_t)4;
+							unsigned char sr = (unsigned char)0;
+							unsigned char sg = (unsigned char)0;
+							unsigned char sb = (unsigned char)0;
+							unsigned char sa = (unsigned char)0;
+							source.tryGet(idx, &sr);
+							source.tryGet(idx + (size_t)1, &sg);
+							source.tryGet(idx + (size_t)2, &sb);
+							source.tryGet(idx + (size_t)3, &sa);
+							long long w = (long long)sa;
+							alpha += w;
+							red += w * (long long)sr;
+							green += w * (long long)sg;
+							blue += w * (long long)sb;
+						}
+					}
+					size_t at = dstRow + (size_t)x * (size_t)4;
+					destination.trySet(at, (unsigned char)(alpha > 0LL ? (red + alpha / 2LL) / alpha : 0LL));
+					destination.trySet(at + (size_t)1, (unsigned char)(alpha > 0LL ? (green + alpha / 2LL) / alpha : 0LL));
+					destination.trySet(at + (size_t)2, (unsigned char)(alpha > 0LL ? (blue + alpha / 2LL) / alpha : 0LL));
+					destination.trySet(at + (size_t)3, (unsigned char)((alpha + halfBlock) / blockCount));
+				}
+			}
+			return true;
+		}
+		if (dstWidth <= srcWidth && dstHeight <= srcHeight) {
+			long long area = (long long)srcWidth * (long long)srcHeight;
+			long long halfArea = area / 2LL;
+			for (int y = 0; y < dstHeight; y++) {
+				long long top = (long long)y * (long long)srcHeight;
+				long long bottom = top + srcHeight;
+				int firstY = (int)(top / dstHeight);
+				int endY = (int)((bottom + dstHeight - 1) / dstHeight);
+				size_t dstRow = (size_t)y * (size_t)dstWidth * (size_t)4;
+				for (int x = 0; x < dstWidth; x++) {
+					long long left = (long long)x * (long long)srcWidth;
+					long long right = left + srcWidth;
+					int firstX = (int)(left / dstWidth);
+					int endX = (int)((right + dstWidth - 1) / dstWidth);
+					long long red = 0LL;
+					long long green = 0LL;
+					long long blue = 0LL;
+					long long alpha = 0LL;
+					for (int sy = firstY; sy < endY; sy++) {
+						long long y0 = (long long)sy * dstHeight;
+						long long y1 = y0 + dstHeight;
+						long long wy = (y1 < bottom ? y1 : bottom) - (y0 > top ? y0 : top);
+						size_t rowBase = (size_t)sy * (size_t)srcWidth * (size_t)4;
+						for (int sx = firstX; sx < endX; sx++) {
+							long long x0 = (long long)sx * dstWidth;
+							long long x1 = x0 + dstWidth;
+							long long wx = (x1 < right ? x1 : right) - (x0 > left ? x0 : left);
+							size_t idx = rowBase + (size_t)sx * (size_t)4;
+							unsigned char sr = (unsigned char)0;
+							unsigned char sg = (unsigned char)0;
+							unsigned char sb = (unsigned char)0;
+							unsigned char sa = (unsigned char)0;
+							source.tryGet(idx, &sr);
+							source.tryGet(idx + (size_t)1, &sg);
+							source.tryGet(idx + (size_t)2, &sb);
+							source.tryGet(idx + (size_t)3, &sa);
+							long long weight = wx * wy * (long long)sa;
+							alpha += weight;
+							red += weight * (long long)sr;
+							green += weight * (long long)sg;
+							blue += weight * (long long)sb;
+						}
+					}
+					size_t at = dstRow + (size_t)x * (size_t)4;
+					destination.trySet(at, (unsigned char)(alpha > 0LL ? (red + alpha / 2LL) / alpha : 0LL));
+					destination.trySet(at + (size_t)1, (unsigned char)(alpha > 0LL ? (green + alpha / 2LL) / alpha : 0LL));
+					destination.trySet(at + (size_t)2, (unsigned char)(alpha > 0LL ? (blue + alpha / 2LL) / alpha : 0LL));
+					destination.trySet(at + (size_t)3, (unsigned char)((alpha + halfArea) / area));
+				}
+			}
+			return true;
+		}
+		double scaleX = (double)srcWidth / (double)dstWidth;
+		double scaleY = (double)srcHeight / (double)dstHeight;
+		for (int y = 0; y < dstHeight; y++) {
+			double fy = ((double)y + 0.5) * scaleY - 0.5;
+			if (fy < 0.0) { fy = 0.0; }
+			int y0 = (int)fy;
+			int y1 = y0 + 1;
+			if (y0 >= srcHeight) { y0 = srcHeight - 1; }
+			if (y1 >= srcHeight) { y1 = srcHeight - 1; }
+			double wy = fy - (double)y0;
+			if (wy < 0.0) { wy = 0.0; }
+			if (wy > 1.0) { wy = 1.0; }
+			size_t row0 = (size_t)y0 * (size_t)srcWidth * (size_t)4;
+			size_t row1 = (size_t)y1 * (size_t)srcWidth * (size_t)4;
+			size_t dstRow = (size_t)y * (size_t)dstWidth * (size_t)4;
+			for (int x = 0; x < dstWidth; x++) {
+				double fx = ((double)x + 0.5) * scaleX - 0.5;
+				if (fx < 0.0) { fx = 0.0; }
+				int x0 = (int)fx;
+				int x1 = x0 + 1;
+				if (x0 >= srcWidth) { x0 = srcWidth - 1; }
+				if (x1 >= srcWidth) { x1 = srcWidth - 1; }
+				double wx = fx - (double)x0;
+				if (wx < 0.0) { wx = 0.0; }
+				if (wx > 1.0) { wx = 1.0; }
+				double w00 = (1.0 - wx) * (1.0 - wy);
+				double w10 = wx * (1.0 - wy);
+				double w01 = (1.0 - wx) * wy;
+				double w11 = wx * wy;
+				size_t o00 = row0 + (size_t)x0 * (size_t)4;
+				size_t o10 = row0 + (size_t)x1 * (size_t)4;
+				size_t o01 = row1 + (size_t)x0 * (size_t)4;
+				size_t o11 = row1 + (size_t)x1 * (size_t)4;
+				size_t dstOff = dstRow + (size_t)x * (size_t)4;
+				for (size_t c = (size_t)0; c < (size_t)4; c++) {
+					unsigned char p00 = (unsigned char)0;
+					unsigned char p10 = (unsigned char)0;
+					unsigned char p01 = (unsigned char)0;
+					unsigned char p11 = (unsigned char)0;
+					source.tryGet(o00 + c, &p00);
+					source.tryGet(o10 + c, &p10);
+					source.tryGet(o01 + c, &p01);
+					source.tryGet(o11 + c, &p11);
+					destination.trySet(dstOff + c, (unsigned char)((double)p00 * w00 + (double)p10 * w10 + (double)p01 * w01 + (double)p11 * w11 + 0.5));
+				}
+			}
+		}
+		return true;
+	}
+
+	/// Writes this image downscaled (or resampled) directly into a caller-owned
+	/// preallocated `Bytes` staging buffer at `dstOffset` with zero allocations.
+	///
+	/// @param destination preallocated destination buffer (`>= dstOffset + dstWidth * dstHeight * 4`)
+	/// @param dstWidth destination width in pixels
+	/// @param dstHeight destination height in pixels
+	/// @param dstOffset starting byte offset inside `destination` (default 0)
+	/// @returns true when pixels were written; false if this image is empty,
+	/// dimensions are invalid, or `destination` is too small
+	public bool downscaleIntoBytes(Bytes destination, int dstWidth, int dstHeight, int dstOffset = 0) {
+		if (self.isEmpty() || destination == null || dstOffset < 0) { return false; }
+		if (!Image.validDimensions((long long)dstWidth, (long long)dstHeight)) { return false; }
+		long long dstBytes = (long long)dstWidth * (long long)dstHeight * 4LL;
+		if ((long long)dstOffset + dstBytes > (long long)destination.length) { return false; }
+		unsigned char* dstPtr = (unsigned char*)destination.rawPointer() + dstOffset;
+		if (dstWidth <= self.width && dstHeight <= self.height) {
+			Image.reduceRawRGBA8Strided(self.data, self.width, self.height, dstPtr, dstWidth, dstHeight, dstWidth * 4);
+		} else {
+			Image.bilinearRawRGBA8Strided(self.data, self.width, self.height, dstPtr, dstWidth, dstHeight, dstWidth * 4);
+		}
+		return true;
+	}
+
+	/// Writes this image aspect-preserved into the top-left of a `tileWidth` x
+	/// `tileHeight` atlas cell inside caller-owned preallocated `Bytes destination`
+	/// at `dstOffset`, clamping the last column and row to the cell edge so atlas
+	/// sampling sees no seam, with zero intermediate `Image` allocations.
+	///
+	/// @param destination preallocated destination buffer (`>= dstOffset + tileWidth * tileHeight * 4`)
+	/// @param tileWidth atlas cell width in pixels
+	/// @param tileHeight atlas cell height in pixels
+	/// @param dstOffset starting byte offset inside `destination` (default 0)
+	/// @returns true when pixels were written; false if empty or undersized
+	public bool fitAspectIntoBytes(Bytes destination, int tileWidth, int tileHeight, int dstOffset = 0) {
+		if (self.isEmpty() || destination == null || dstOffset < 0) { return false; }
+		if (!Image.validDimensions((long long)tileWidth, (long long)tileHeight)) { return false; }
+		long long dstBytes = (long long)tileWidth * (long long)tileHeight * 4LL;
+		if ((long long)dstOffset + dstBytes > (long long)destination.length) { return false; }
+		int sw = self.width;
+		int sh = self.height;
+		int fitW = tileWidth;
+		int fitH = tileHeight;
+		if ((long long)sw * (long long)tileHeight >= (long long)sh * (long long)tileWidth) {
+			fitH = (int)((double)tileWidth * (double)sh / (double)sw + 0.5);
+			if (fitH < 1) { fitH = 1; }
+			if (fitH > tileHeight) { fitH = tileHeight; }
+		} else {
+			fitW = (int)((double)tileHeight * (double)sw / (double)sh + 0.5);
+			if (fitW < 1) { fitW = 1; }
+			if (fitW > tileWidth) { fitW = tileWidth; }
+		}
+		unsigned char* dstData = (unsigned char*)destination.rawPointer() + dstOffset;
+		int dstStride = tileWidth * 4;
+		if (fitW <= sw && fitH <= sh) {
+			Image.reduceRawRGBA8Strided(self.data, sw, sh, dstData, fitW, fitH, dstStride);
+		} else {
+			Image.bilinearRawRGBA8Strided(self.data, sw, sh, dstData, fitW, fitH, dstStride);
+		}
+		if (fitW < tileWidth) {
+			for (int y = 0; y < fitH; y++) {
+				int dstRow = y * dstStride;
+				int edgeOff = dstRow + (fitW - 1) * 4;
+				unsigned char er = dstData[edgeOff];
+				unsigned char eg = dstData[edgeOff + 1];
+				unsigned char eb = dstData[edgeOff + 2];
+				unsigned char ea = dstData[edgeOff + 3];
+				for (int x = fitW; x < tileWidth; x++) {
+					int at = dstRow + x * 4;
+					dstData[at] = er;
+					dstData[at + 1] = eg;
+					dstData[at + 2] = eb;
+					dstData[at + 3] = ea;
+				}
+			}
+		}
+		if (fitH < tileHeight) {
+			size_t rowBytes = (size_t)dstStride;
+			const unsigned char* lastRow = dstData + (size_t)(fitH - 1) * rowBytes;
+			for (int y = fitH; y < tileHeight; y++) {
+				memcpy(dstData + (size_t)y * rowBytes, lastRow, rowBytes);
+			}
+		}
+		return true;
+	}
+
+	/* Measure overlap in integer subpixels. A destination pixel covers
+	 * exactly sw * sh units. Even the largest valid image times 255 squared
+	 * fits in a signed 64-bit sum. */
+	private void reduceInto(Image result) { Image.reduceRawRGBA8Strided(self.data, self.width, self.height, result.data, result.width, result.height, result.width * 4); }
 
 	/* Shrink one axis with exact integer subpixel area weighting and enlarge
 	 * the other axis linearly, keeping alpha weighting and zero scratch. */

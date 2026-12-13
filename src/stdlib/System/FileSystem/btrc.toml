@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_system_filesystem"
-exports = ["ApplicationDirectories", "ChangeJournal", "ColumnTable", "FileSystem", "FileSystemHandles", "FileSystemTypes", "FileTree", "FileWatcher", "IO", "LogStore", "MappedFile"]
+exports = ["ApplicationDirectories", "ChangeJournal", "ColumnTable", "DirectoryEnumerator", "FileSystem", "FileSystemHandles", "FileSystemTypes", "FileTree", "FileWatcher", "IO", "LogStore", "MappedFile"]
 
 [dependencies]
 Concurrency = { path = "../Concurrency" }
@@ -311,3 +311,51 @@ language = "c"
 standard = "c11"
 modules = ["Android.AppDirectoriesProvider"]
 os = ["android"]
+
+# Streaming, cancellable directory enumerator (DirectoryEnumeratorNative.h).
+[[native.bindings]]
+module = "DirectoryEnumerator"
+header = "DirectoryEnumeratorNative.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"BtrcDirEnumerator",
+	"btrcDirEnumOpen", "btrcDirEnumClose",
+	"btrcDirEnumIsOpen", "btrcDirEnumIsDone", "btrcDirEnumNext",
+	"btrcDirEnumEntryKind", "btrcDirEnumEntryDepth", "btrcDirEnumEntryHasMetadata",
+	"btrcDirEnumEntrySize", "btrcDirEnumEntryMtime",
+	"btrcDirEnumEntryPathLength", "btrcDirEnumEntryCopyPath",
+	"btrcDirEnumEntryNameLength", "btrcDirEnumEntryCopyName",
+	"btrcDirEnumVisitedCount", "btrcDirEnumSkippedDirs", "btrcDirEnumStatCalls",
+	"btrcDirEnumLastErrorLength", "btrcDirEnumCopyLastError"
+]
+owned-results = ["btrcDirEnumOpen"]
+borrowed-parameters = [
+	"btrcDirEnumIsOpen.enumerator", "btrcDirEnumIsDone.enumerator", "btrcDirEnumNext.enumerator",
+	"btrcDirEnumEntryKind.enumerator", "btrcDirEnumEntryDepth.enumerator", "btrcDirEnumEntryHasMetadata.enumerator",
+	"btrcDirEnumEntrySize.enumerator", "btrcDirEnumEntryMtime.enumerator",
+	"btrcDirEnumEntryPathLength.enumerator", "btrcDirEnumEntryCopyPath.enumerator",
+	"btrcDirEnumEntryNameLength.enumerator", "btrcDirEnumEntryCopyName.enumerator",
+	"btrcDirEnumVisitedCount.enumerator", "btrcDirEnumSkippedDirs.enumerator", "btrcDirEnumStatCalls.enumerator",
+	"btrcDirEnumLastErrorLength.enumerator", "btrcDirEnumCopyLastError.enumerator"
+]
+read-only-borrows = ["btrcDirEnumOpen.rootPath"]
+os = ["android", "ios", "linux", "macos", "web", "windows"]
+
+[native.bindings.resources.BtrcDirEnumerator]
+ownership = "unique"
+release = "btrcDirEnumClose"
+
+[[native.sources]]
+path = "Unix/DirectoryEnumerator.c"
+language = "c"
+standard = "c11"
+modules = ["DirectoryEnumerator"]
+os = ["android", "ios", "linux", "macos", "web"]
+
+[[native.sources]]
+path = "Windows/DirectoryEnumerator.c"
+language = "c"
+standard = "c11"
+modules = ["DirectoryEnumerator"]
+os = ["windows"]

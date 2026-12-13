@@ -1,0 +1,282 @@
+//! Streaming, cancellable, cross-platform directory enumeration.
+//!
+//! `DirectoryEnumerator` walks a single directory or an entire tree without
+//! materializing a full path list up front and without redundant `stat`/`lstat`
+//! system calls:
+//!
+//! - On Unix (macOS, iOS, Linux, Android, and Web's in-memory filesystem),
+//!   entries are streamed via `opendir`/`readdir` using `d_type` directly. When
+//!   `includeMetadata` is false, regular files, subdirectories, and symbolic
+//!   links make zero `stat`/`lstat` calls; only `DT_UNKNOWN` entries fall back
+//!   to `fstatat(..., AT_SYMLINK_NOFOLLOW)`.
+//! - On Windows, entries are streamed via `FindFirstFileExW` with
+//!   `FindExInfoBasic` and `FIND_FIRST_EX_LARGE_FETCH`, which returns file
+//!   attributes, 64-bit byte size, and modification time in the directory read
+//!   itself with zero extra `stat` calls.
+//! - Symbolic link directories and Windows reparse points are reported as
+//!   `DIR_ENTRY_SYMLINK` and are never descended, preventing symlink cycles.
+//! - Unreadable subdirectories are counted in `skippedDirectoryCount()` instead
+//!   of aborting the walk.
+//!
+//! Callers pull entries into a reused `EnumeratedEntry` via `next(out)` or into
+//! a reused batch `Vector<EnumeratedEntry>` via `nextBatch(out, maxEntries)`.
+//! `cancel()` is lock-free and safe to call from `@ui` or any other thread.
+//!
+//! @example Streaming a directory tree in fixed batches
+//!     import Library.Core.Collections.Vector;
+//!     import Library.System.FileSystem.DirectoryEnumerator;
+//!
+//!     DirectoryEnumerator walker = DirectoryEnumerator.open("/tmp/photos");
+//!     Vector<EnumeratedEntry> batch = [];
+//!     while (walker.nextBatch(batch, 64) > 0) {
+//!         for (int i = 0; i < batch.length; i++) {
+//!             EnumeratedEntry entry = batch.get(i);
+//!             if (entry.isFile()) { /* ingest entry.path */ }
+//!         }
+//!     }
+//!     walker.close();
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+
+/// The filesystem object kind reported for one enumerated directory entry.
+enum EnumeratedEntryKind {
+	/// The filesystem did not report a known kind.
+	ENUM_ENTRY_UNKNOWN = 0,
+	/// A regular file.
+	ENUM_ENTRY_FILE = 1,
+	/// A directory.
+	ENUM_ENTRY_DIRECTORY = 2,
+	/// A symbolic link (or Windows reparse point).
+	ENUM_ENTRY_SYMLINK = 3,
+	/// Another special filesystem entry (FIFO, socket, or device node).
+	ENUM_ENTRY_OTHER = 4
+};
+
+/// One entry produced by `DirectoryEnumerator.next` or `nextBatch`.
+///
+/// Instances are mutable so callers can reuse the same `EnumeratedEntry` or
+/// batch vector across an entire scan without allocating a new entry object per
+/// file.
+class EnumeratedEntry {
+	/// Full path to the entry, rooted at the path passed to `DirectoryEnumerator.open`.
+	public string path = "";
+	/// Entry basename within its parent directory.
+	public string name = "";
+	/// Kind of filesystem entry (`ENUM_ENTRY_FILE`, `ENUM_ENTRY_DIRECTORY`, etc.).
+	public EnumeratedEntryKind kind = ENUM_ENTRY_UNKNOWN;
+	/// Nesting depth relative to the root directory (0 for direct children of root).
+	public int depth = 0;
+	/// True when `size` and `mtimeSeconds` were populated during enumeration.
+	/// Always true on Windows and whenever `includeMetadata` is true on Unix.
+	public bool hasMetadata = false;
+	/// File size in bytes when `hasMetadata` is true and `isFile()` is true; 0 otherwise.
+	public long long size = 0LL;
+	/// Last modification time in Unix epoch seconds when `hasMetadata` is true; 0 otherwise.
+	public long long mtimeSeconds = 0LL;
+
+	/// Creates an empty reusable entry.
+	public EnumeratedEntry() {}
+
+	/// True when this entry is a regular file.
+	public bool isFile() { return self.kind == ENUM_ENTRY_FILE; }
+
+	/// True when this entry is a directory.
+	public bool isDirectory() { return self.kind == ENUM_ENTRY_DIRECTORY; }
+
+	/// True when this entry is a symbolic link or Windows reparse point.
+	public bool isSymlink() { return self.kind == ENUM_ENTRY_SYMLINK; }
+}
+
+/// Streaming, cancellable directory enumerator with zero-stat Unix `d_type`
+/// fast path and Windows `FindFirstFileExW(FindExInfoBasic)` large-fetch scan.
+class DirectoryEnumerator {
+	private BtrcDirEnumerator? _handle;
+	private Atomic<int> _cancelled;
+	private Bytes _scratch;
+	private string _lastError = "";
+	private int _visitedCount = 0;
+	private int _skippedDirectoryCount = 0;
+	private int _statCallCount = 0;
+
+	private DirectoryEnumerator(BtrcDirEnumerator? handle, string initialError) {
+		self._handle = handle;
+		self._cancelled.init(0);
+		self._scratch = Bytes();
+		self._lastError = initialError;
+		if (handle != null) {
+			self.syncDiagnostics(handle);
+		}
+	}
+
+	/// Opens a streaming enumerator rooted at `rootPath`.
+	///
+	/// Check `isOpen()` (or `lastError()`) if opening `rootPath` might fail.
+	///
+	/// @param rootPath directory path to enumerate
+	/// @param recursive true to walk subdirectories depth-first (never follows symlink dirs)
+	/// @param includeMetadata true to fetch size and mtime for every entry on Unix
+	/// @param maxDepth maximum descent depth (-1 unlimited, 0 direct children only)
+	/// @param skipHidden true to skip dot-prefixed entries (and hidden attributes on Windows)
+	/// @returns a `DirectoryEnumerator` (empty and closed if `rootPath` could not be opened)
+	@blocking(io)
+	class DirectoryEnumerator open(string rootPath, bool recursive = true, bool includeMetadata = false, int maxDepth = -1, bool skipHidden = false) {
+		BlockingGuard.check("DirectoryEnumerator.open");
+		string target = rootPath == null ? "" : rootPath;
+		if (target.isEmpty()) {
+			return DirectoryEnumerator(null, "root path is empty");
+		}
+		var handle = btrcDirEnumOpen(target, recursive ? 1 : 0, includeMetadata ? 1 : 0, maxDepth, skipHidden ? 1 : 0);
+		if (handle == null) {
+			return DirectoryEnumerator(null, "failed to allocate directory enumerator");
+		}
+		return DirectoryEnumerator(handle, "");
+	}
+
+	private void syncDiagnostics(BtrcDirEnumerator handle) {
+		self._visitedCount = btrcDirEnumVisitedCount(handle);
+		self._skippedDirectoryCount = btrcDirEnumSkippedDirs(handle);
+		self._statCallCount = btrcDirEnumStatCalls(handle);
+		int errLen = btrcDirEnumLastErrorLength(handle);
+		if (errLen > 0) {
+			self._scratch.resize(errLen);
+			if (btrcDirEnumCopyLastError(handle, self._scratch.rawPointer(), errLen) == errLen) {
+				self._lastError = self._scratch.toString();
+			}
+		}
+	}
+
+	private EnumeratedEntryKind decodeKind(int raw) {
+		if (raw == 1) { return ENUM_ENTRY_FILE; }
+		if (raw == 2) { return ENUM_ENTRY_DIRECTORY; }
+		if (raw == 3) { return ENUM_ENTRY_SYMLINK; }
+		if (raw == 4) { return ENUM_ENTRY_OTHER; }
+		return ENUM_ENTRY_UNKNOWN;
+	}
+
+	/// True while the enumerator has an active native stream and has not finished
+	/// or been cancelled.
+	public bool isOpen() {
+		if (self._cancelled.load(MemoryOrder.ACQUIRE) != 0) { return false; }
+		var handle = self._handle;
+		if (handle == null) { return false; }
+		return btrcDirEnumIsOpen(handle) != 0;
+	}
+
+	/// True when enumeration has finished, been cancelled, or been closed.
+	public bool isDone() {
+		if (self._cancelled.load(MemoryOrder.ACQUIRE) != 0) { return true; }
+		var handle = self._handle;
+		if (handle == null) { return true; }
+		return btrcDirEnumIsDone(handle) != 0;
+	}
+
+	/// True after `cancel()` has been called.
+	public bool isCancelled() { return self._cancelled.load(MemoryOrder.ACQUIRE) != 0; }
+
+	/// Signals enumeration to stop on the next `next()` or `nextBatch()` call.
+	///
+	/// Lock-free and safe to call from `@ui` or another thread while a worker is
+	/// enumerating.
+	public void cancel() { self._cancelled.store(1, MemoryOrder.RELEASE); }
+
+	/// Advances to the next entry and fills `out` in place.
+	///
+	/// @param out caller-owned `EnumeratedEntry` overwritten with the next entry
+	/// @returns true if an entry was written to `out`; false when finished,
+	/// cancelled, closed, or `out` is null
+	@blocking(io)
+	public bool next(EnumeratedEntry out) {
+		BlockingGuard.check("DirectoryEnumerator.next");
+		if (out == null) { return false; }
+		if (self._cancelled.load(MemoryOrder.ACQUIRE) != 0) {
+			self.close();
+			return false;
+		}
+		var handle = self._handle;
+		if (handle == null) { return false; }
+		int has = btrcDirEnumNext(handle);
+		self.syncDiagnostics(handle);
+		if (has == 0) {
+			self.close();
+			return false;
+		}
+		int pathLen = btrcDirEnumEntryPathLength(handle);
+		if (pathLen > 0) {
+			self._scratch.resize(pathLen);
+			btrcDirEnumEntryCopyPath(handle, self._scratch.rawPointer(), pathLen);
+			out.path = self._scratch.toString();
+		} else {
+			out.path = "";
+		}
+		int nameLen = btrcDirEnumEntryNameLength(handle);
+		if (nameLen > 0) {
+			self._scratch.resize(nameLen);
+			btrcDirEnumEntryCopyName(handle, self._scratch.rawPointer(), nameLen);
+			out.name = self._scratch.toString();
+		} else {
+			out.name = "";
+		}
+		out.kind = self.decodeKind(btrcDirEnumEntryKind(handle));
+		out.depth = btrcDirEnumEntryDepth(handle);
+		out.hasMetadata = btrcDirEnumEntryHasMetadata(handle) != 0;
+		out.size = btrcDirEnumEntrySize(handle);
+		out.mtimeSeconds = btrcDirEnumEntryMtime(handle);
+		return true;
+	}
+
+	/// Pulls up to `maxEntries` entries into `out`, reusing existing
+	/// `EnumeratedEntry` objects already in `out` so steady-state batches allocate
+	/// zero `EnumeratedEntry` instances.
+	///
+	/// On return, `out.length` equals the returned count (`0..maxEntries`).
+	///
+	/// @param out caller-owned batch vector reused across calls
+	/// @param maxEntries maximum entries to read in this batch
+	/// @returns number of entries written to `out` (0 when done or cancelled)
+	@blocking(io)
+	public int nextBatch(Vector<EnumeratedEntry> out, int maxEntries) {
+		BlockingGuard.check("DirectoryEnumerator.nextBatch");
+		if (out == null || maxEntries <= 0) { return 0; }
+		int count = 0;
+		while (count < maxEntries) {
+			if (self._cancelled.load(MemoryOrder.ACQUIRE) != 0) {
+				self.close();
+				break;
+			}
+			EnumeratedEntry slot = count < out.length ? out.get(count) : EnumeratedEntry();
+			if (!self.next(slot)) { break; }
+			if (count >= out.length) {
+				out.push(slot);
+			}
+			count++;
+		}
+		while (out.length > count) {
+			out.pop();
+		}
+		return count;
+	}
+
+	/// Total entries yielded so far.
+	public int visitedCount() { return self._visitedCount; }
+
+	/// Number of unreadable or skipped subdirectories encountered during recursion.
+	public int skippedDirectoryCount() { return self._skippedDirectoryCount; }
+
+	/// Number of `stat`/`fstatat` syscalls performed (0 on fast Unix `d_type`
+	/// scans without `includeMetadata`, and always 0 on Windows).
+	public int statCallCount() { return self._statCallCount; }
+
+	/// Last OS error message encountered when opening root or a subdirectory, or "".
+	public string lastError() { return self._lastError; }
+
+	/// Releases all open OS directory handles immediately. Safe to call repeatedly.
+	public void close() {
+		var handle = self._handle;
+		if (handle != null) {
+			self.syncDiagnostics(handle);
+			self._handle = null;
+		}
+	}
+}
