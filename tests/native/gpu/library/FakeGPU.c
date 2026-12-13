@@ -2,6 +2,13 @@
  * fake (../recording) and the two driver headers it
  * includes side by side, so every include resolves beside it. The driver
  * front itself comes from Library.GPU. */
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+
 #include "btrc_gpu_driver.h"
 #include "btrc_gpu_backend_access.h"
 #include "fake_driver.c"
