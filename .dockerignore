@@ -17,6 +17,8 @@
 !src/tools/__init__.py
 !src/tools/build/
 !src/tools/build/**
+!src/tools/goals/
+!src/tools/goals/**
 !src/tools/formatter/
 !src/tools/formatter/**
 !src/tools/lsp/

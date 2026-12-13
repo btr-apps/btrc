@@ -1,0 +1,641 @@
+//! Reactive dashboard state, universal undo/redo `Core.Commands` registration,
+//! `GoalsMCP` wiring, and off-UI-thread background workers for `btrc-goals`.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Arguments;
+import Library.Core.Commands.Command;
+import Library.Core.Commands.UndoHistory;
+import Library.Core.Commands;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.StateCell;
+import Library.Core.Text.Strings;
+import Library.System.Concurrency.TaskScheduler;
+import Library.System.FileSystem;
+import Library.System.Platform;
+import Library.System.Process;
+import Library.System.Telemetry.SessionStore;
+import Library.Testing.Goals.GoalGraph;
+import Library.Testing.Goals.GoalManifest;
+import Library.Testing.Goals.GoalPlayer;
+import Library.Testing.Goals.GoalsMCP;
+
+import ./GoalsDiscovery.btrc;
+
+/// Lossless undo/redo edit over one repository's canonical `GoalManifest` TOML.
+class ManifestSnapshotEdit implements IEdit {
+	private GoalsDashboardState _state;
+	private int _repoIdx;
+	private string _beforeToml;
+	private string _afterToml;
+
+	/// Builds a reversible manifest edit for `repoIdx`.
+	public ManifestSnapshotEdit(GoalsDashboardState state, int repoIdx, string beforeToml, string afterToml) {
+		self._state = state;
+		self._repoIdx = repoIdx;
+		self._beforeToml = beforeToml;
+		self._afterToml = afterToml;
+	}
+
+	/// Restores the manifest snapshot from before this edit.
+	public void undo() { self._state.applyManifestSnapshot(self._repoIdx, self._beforeToml); }
+
+	/// Re-applies the manifest snapshot from after this edit.
+	public void redo() { self._state.applyManifestSnapshot(self._repoIdx, self._afterToml); }
+
+	/// Approximate memory footprint for `UndoHistory` budgeting.
+	public long long sizeBytes() { return (long long)(self._beforeToml.length + self._afterToml.length + 64); }
+
+	/// Discrete edits do not coalesce.
+	public bool merge(IEdit later) { return false; }
+}
+
+/// Off-UI-thread worker executing disk saves and `btrc-build goals` subprocesses.
+class DashboardAsyncWorker implements ITaskHandler {
+	private Vector<string> _savePaths = [];
+	private Vector<string> _savePayloads = [];
+	private Vector<string> _cmdRepoDirs = [];
+	private Vector<string> _cmdManifests = [];
+	private Vector<string> _cmdNodeIds = [];
+	private Vector<bool> _cmdIsPlay = [];
+	private string _dbPath;
+
+	/// Creates an async I/O worker bound to `dbPath`.
+	public DashboardAsyncWorker(string dbPath) {
+		self._dbPath = dbPath;
+		self._savePaths = [];
+		self._savePayloads = [];
+		self._cmdRepoDirs = [];
+		self._cmdManifests = [];
+		self._cmdNodeIds = [];
+		self._cmdIsPlay = [];
+	}
+
+	/// Enqueues an atomic `goals.toml` write on `TaskScheduler.shared()`.
+	public long long queueSave(string path, string toml) {
+		int idx = self._savePaths.length;
+		self._savePaths.push(path);
+		self._savePayloads.push(toml);
+		return (long long)idx;
+	}
+
+	/// Enqueues a background `btrc-build goals run|play` subprocess.
+	public long long queueGoalsProcess(string repoDir, string manifestPath, string nodeId, bool isPlay) {
+		int idx = self._cmdRepoDirs.length;
+		self._cmdRepoDirs.push(repoDir);
+		self._cmdManifests.push(manifestPath);
+		self._cmdNodeIds.push(nodeId);
+		self._cmdIsPlay.push(isPlay);
+		return (long long)idx;
+	}
+
+	/// Executes queued save (`argument == 1`) or `btrc-build goals` run/play (`argument == 2`) off-UI.
+	@blocking(io, gpuWait, threadWait, compute, spawn)
+	public int runTask(long long subject, int argument, int worker) {
+		int idx = (int)subject;
+		if (argument == 1) {
+			if (idx < 0 || idx >= self._savePaths.length) { return 1; }
+			return FileSystem.writeAtomic(self._savePaths.get(idx), self._savePayloads.get(idx), 0o644) ? 0 : 1;
+		}
+		if (argument == 2) {
+			if (idx < 0 || idx >= self._cmdRepoDirs.length) { return 1; }
+			string repoDir = self._cmdRepoDirs.get(idx);
+			string manifestPath = self._cmdManifests.get(idx);
+			string nodeId = self._cmdNodeIds.get(idx);
+			bool isPlay = self._cmdIsPlay.get(idx);
+			string buildBin = Process.findExecutable("btrc-build") ?? "btrc-build";
+			Vector<string> args = ["goals", isPlay ? "play" : "run"];
+			if (!nodeId.isEmpty()) { args.push(nodeId); }
+			args.push("--manifest");
+			args.push(manifestPath);
+			if (!self._dbPath.isEmpty()) {
+				args.push("--db");
+				args.push(self._dbPath);
+			}
+			if (isPlay) { args.push("--live"); }
+			try {
+				ExecResult res = Process.run(buildBin, args, cwd=repoDir);
+				return res.code;
+			} catch (string ignored) {
+				return 127;
+			}
+		}
+		return 0;
+	}
+}
+
+/// Command handler dispatching dashboard UI and MCP actions onto `GoalsDashboardState`.
+class DashboardCommand implements ICommand {
+	private GoalsDashboardState _state;
+	private string _op;
+
+	/// Creates a command handler for operation `op`.
+	public DashboardCommand(GoalsDashboardState state, string op) {
+		self._state = state;
+		self._op = op;
+	}
+
+	/// Always enabled.
+	public CommandAvailability availability(CommandArguments? args) { return CommandAvailability.enabled(); }
+
+	/// Executes the command non-blockingly on `GoalsDashboardState`.
+	public CommandResult perform(CommandArguments args, CommandContext context) { return self._state.executeCommand(self._op, args); }
+}
+
+/// Central reactive state and command hub for the `btrc-goals` dashboard.
+class GoalsDashboardState {
+	/// Workspace or multi-repo root directory.
+	public string rootDir;
+	/// Local SQLite telemetry store path.
+	public string dbPath;
+	/// Discovered repositories.
+	public Vector<GoalRepoEntry> repos = [];
+	/// Flattened visible rows in the left Goals tree.
+	public Vector<TreeNodeItem> treeRows = [];
+	/// 5-check cells for the currently selected node.
+	public Vector<CheckCell> activeCells = [];
+	/// Recent telemetry sessions loaded from `SessionStore`.
+	public Vector<SessionRecord> sessions = [];
+	/// Inspected trace for the currently selected session.
+	public SessionTraceSummary? activeTrace = null;
+	/// Application command dispatcher with universal undo/redo and `GoalsMCP`.
+	public Commands commands;
+	/// Active tab index (`0` = Goals, `1` = Sessions).
+	public StateCell<int> activeTabCell = StateCell(0);
+	/// Active filter index (`0` = All, `1` = Gaps, `2` = Failing).
+	public StateCell<int> filterIndexCell = StateCell(0);
+	/// Live search query text.
+	public StateCell<string> searchQueryCell = StateCell("");
+	/// Labels backing the virtualized left tree list.
+	public StateCell<Vector<string>> treeLabelsCell;
+	/// Currently selected row index in `treeRows`.
+	public StateCell<int> selectedTreeIndexCell = StateCell(0);
+	/// Summary header above the 5-check matrix.
+	public StateCell<string> matrixHeaderCell = StateCell("Select a repo, goal, journey, or action");
+	/// Labels backing the virtualized 5-check matrix rows.
+	public StateCell<Vector<string>> matrixLabelsCell;
+	/// Currently selected cell index in `activeCells`.
+	public StateCell<int> selectedCellIndexCell = StateCell(0);
+	/// Selected cell receipt detail summary.
+	public StateCell<string> cellReceiptDetailCell = StateCell("Click a check cell to inspect receipt metrics and artifacts.");
+	/// Editable inspector field: node ID (read-only display).
+	public StateCell<string> inspectorIdCell = StateCell("");
+	/// Editable inspector field: node title.
+	public StateCell<string> inspectorTitleCell = StateCell("");
+	/// Editable inspector field: description.
+	public StateCell<string> inspectorDescCell = StateCell("");
+	/// Editable inspector field: variants / fixture / command detail.
+	public StateCell<string> inspectorExtraCell = StateCell("");
+	/// Editable inspector field: budget frame_ms.
+	public StateCell<string> budgetFrameCell = StateCell("16.67");
+	/// Editable inspector field: budget memory_mb.
+	public StateCell<string> budgetMemoryCell = StateCell("512.0");
+	/// Labels backing the virtualized Sessions list.
+	public StateCell<Vector<string>> sessionLabelsCell;
+	/// Currently selected session index in `sessions`.
+	public StateCell<int> selectedSessionIndexCell = StateCell(0);
+	/// Labels backing the chronological event timeline.
+	public StateCell<Vector<string>> timelineLabelsCell;
+	/// Summary and gap diff text for the selected session.
+	public StateCell<string> sessionDiffCell = StateCell("Select a session to inspect events and diff against goals.toml.");
+	/// Bottom status line text.
+	public StateCell<string> statusLineCell = StateCell("Ready");
+	private DashboardAsyncWorker _worker;
+	private int _workerClient = -1;
+	private SessionStore? _mcpStore = null;
+	private GoalPlayer? _mcpPlayer = null;
+	private Map<string, SessionTraceSummary> _traceCache = {};
+	private int _addCounter = 1;
+
+	/// Builds dashboard state for `rootDir` and `dbPath`.
+	public GoalsDashboardState(string rootDir, string dbPath) {
+		self.rootDir = PathTools.absolute(rootDir);
+		self.dbPath = dbPath.isEmpty() ? SessionStore.defaultPath() : dbPath;
+		Vector<string> emptyTree = [];
+		Vector<string> emptyMatrix = [];
+		Vector<string> emptySessions = [];
+		Vector<string> emptyTimeline = [];
+		self.treeLabelsCell = StateCell(emptyTree);
+		self.matrixLabelsCell = StateCell(emptyMatrix);
+		self.sessionLabelsCell = StateCell(emptySessions);
+		self.timelineLabelsCell = StateCell(emptyTimeline);
+		self.commands = Commands();
+		self._worker = DashboardAsyncWorker(self.dbPath);
+		self._workerClient = TaskScheduler.shared().addClient(self._worker);
+		self.registerDashboardCommands();
+	}
+
+	private void registerDashboardCommands() {
+		var r = self.commands.registry;
+		r.add(CommandSpec.view("dashboard.tab", "Switch Dashboard Tab").argument(ArgumentSpec.integer("index").atLeast(0LL)), DashboardCommand(self, "tab"));
+		r.add(CommandSpec.view("dashboard.filter", "Filter Goals Tree").argument(ArgumentSpec.integer("index").atLeast(0LL)), DashboardCommand(self, "filter"));
+		r.add(CommandSpec.view("dashboard.search", "Search Goals Tree").argument(ArgumentSpec.text("query")), DashboardCommand(self, "search"));
+		r.add(CommandSpec.view("dashboard.select-node", "Select Goal Tree Node").argument(ArgumentSpec.integer("index").atLeast(0LL)), DashboardCommand(self, "select-node"));
+		r.add(CommandSpec.view("dashboard.select-cell", "Inspect 5-Check Cell").argument(ArgumentSpec.integer("index").atLeast(0LL)), DashboardCommand(self, "select-cell"));
+		r.add(CommandSpec.edit("dashboard.edit-node", "Edit Selected Node").argument(ArgumentSpec.text("title").optional()).argument(ArgumentSpec.text("description").optional()).argument(ArgumentSpec.text("extra").optional()).argument(ArgumentSpec.text("frameMs").optional()).argument(ArgumentSpec.text("memoryMb").optional()), DashboardCommand(self, "edit-node"));
+		r.add(CommandSpec.edit("dashboard.add-node", "Add Goal, Journey, or Action").argument(ArgumentSpec.text("kind")).argument(ArgumentSpec.text("id").optional()).argument(ArgumentSpec.text("title").optional()), DashboardCommand(self, "add-node"));
+		r.add(CommandSpec.action("dashboard.save", "Save Canonical goals.toml"), DashboardCommand(self, "save"));
+		r.add(CommandSpec.action("dashboard.run", "Run Goal Verification"), DashboardCommand(self, "run"));
+		r.add(CommandSpec.action("dashboard.play", "Play Goal Live"), DashboardCommand(self, "play"));
+		r.add(CommandSpec.view("dashboard.select-session", "Select Telemetry Session").argument(ArgumentSpec.integer("index").atLeast(0LL)), DashboardCommand(self, "select-session"));
+	}
+
+	/// Loads repositories and telemetry sessions synchronously (startup / CLI / `--headless-verify`).
+	public void loadInitial() {
+		self.repos = GoalsDiscovery.discover(self.rootDir, self.dbPath);
+		self.sessions = GoalsDiscovery.loadSessions(self.dbPath, "", 200);
+		self._traceCache = {};
+		int preloadLimit = self.sessions.length < 50 ? self.sessions.length : 50;
+		for (int i = 0; i < preloadLimit; i++) {
+			SessionRecord s = self.sessions.get(i);
+			GoalManifest? matching = self.findManifestForApp(s.app);
+			SessionTraceSummary? trace = GoalsDiscovery.inspectSession(self.dbPath, s.id, matching);
+			if (trace != null) { self._traceCache.put(s.id, trace); }
+		}
+		self.attachPrimaryRepoMCP();
+		self.rebuildTreeRows();
+		self.rebuildSessionList();
+		if (!self.treeRows.isEmpty()) { self.selectTreeRow(0); }
+		if (!self.sessions.isEmpty()) { self.applySessionSelection(0); }
+		self.updateStatus(f"Loaded {self.repos.length} repo(s), {self.sessions.length} session(s) from {self.rootDir}");
+	}
+
+	private GoalManifest? findManifestForApp(string app) {
+		for repo in self.repos {
+			if (repo.manifest.app == app) { return repo.manifest; }
+		}
+		return null;
+	}
+
+	private void attachPrimaryRepoMCP() {
+		if (self.repos.isEmpty()) { return; }
+		if (self._mcpPlayer != null) { return; }
+		GoalRepoEntry primary = self.repos.get(0);
+		if (FileSystem.isFile(self.dbPath)) {
+			self._mcpStore = SessionStore.openReadOnly(self.dbPath);
+		} else {
+			self._mcpStore = SessionStore.inMemory();
+		}
+		var store = self._mcpStore;
+		if (store != null) {
+			var player = GoalPlayer(primary.manifest, self.commands, store);
+			self._mcpPlayer = player;
+			GoalsMCP.attach(self.commands, primary.manifest, player, store, primary.repoPath);
+		}
+	}
+
+	/// Returns the active filter mode string (`"all"`, `"gaps"`, or `"failing"`).
+	public string filterMode() {
+		int idx = self.filterIndexCell.peek();
+		if (idx == 1) { return "gaps"; }
+		if (idx == 2) { return "failing"; }
+		return "all";
+	}
+
+	/// Returns the currently selected `TreeNodeItem`, or null when empty.
+	public TreeNodeItem? selectedTreeItem() {
+		int idx = self.selectedTreeIndexCell.peek();
+		if (idx < 0 || idx >= self.treeRows.length) { return null; }
+		return self.treeRows.get(idx);
+	}
+
+	/// Returns the active `GoalRepoEntry`, or null when no repo is discovered.
+	public GoalRepoEntry? activeRepo() {
+		TreeNodeItem? item = self.selectedTreeItem();
+		if (item != null && item.repoIdx >= 0 && item.repoIdx < self.repos.length) { return self.repos.get(item.repoIdx); }
+		return self.repos.isEmpty() ? null : self.repos.get(0);
+	}
+
+	private int activeRepoIndex() {
+		TreeNodeItem? item = self.selectedTreeItem();
+		if (item != null && item.repoIdx >= 0 && item.repoIdx < self.repos.length) { return item.repoIdx; }
+		return self.repos.isEmpty() ? -1 : 0;
+	}
+
+	/// Rebuilds the flattened virtual tree labels after any filter, search, or edit change.
+	public void rebuildTreeRows() {
+		self.treeRows = GoalsDiscovery.buildTreeRows(self.repos, self.filterMode(), self.searchQueryCell.peek());
+		Vector<string> labels = [];
+		for row in self.treeRows { labels.push(row.displayLabel); }
+		self.treeLabelsCell.set(labels);
+		int cur = self.selectedTreeIndexCell.peek();
+		if (cur >= self.treeRows.length) { self.selectedTreeIndexCell.set(self.treeRows.isEmpty() ? -1 : 0); }
+	}
+
+	/// Updates the center 5-check matrix and right inspector for tree row `index`.
+	public void selectTreeRow(int index) {
+		if (index < 0 || index >= self.treeRows.length) { return; }
+		self.selectedTreeIndexCell.set(index);
+		TreeNodeItem item = self.treeRows.get(index);
+		GoalRepoEntry repo = self.repos.get(item.repoIdx);
+		self.activeCells = GoalsDiscovery.cellsForNode(repo, item);
+		string pct = GoalsDiscovery.formatPercent(item.passRatio);
+		self.matrixHeaderCell.set(f"{item.kind.toUpper()} {item.nodeId} ({item.title}) — {pct} ({item.passCount}P / {item.failCount}F / {item.gapCount}G)");
+
+		Vector<string> cellLabels = [];
+		for cell in self.activeCells {
+			string status = CheckStatuses.name(cell.status).toUpper();
+			string kind = CheckKinds.name(cell.checkKind);
+			string artTag = cell.artifactPath.isEmpty() ? "" : f" [artifact: {cell.artifactPath}]";
+			cellLabels.push(f"[{status}] {cell.nodeId} ({cell.variant}) | {kind} — {cell.summary}{artTag}");
+		}
+		self.matrixLabelsCell.set(cellLabels);
+		self.selectedCellIndexCell.set(cellLabels.isEmpty() ? -1 : 0);
+		if (!self.activeCells.isEmpty()) {
+			self.showCellReceipt(0);
+		} else {
+			self.cellReceiptDetailCell.set("No check cells for this node.");
+		}
+		self.populateInspector(repo, item);
+	}
+
+	private void showCellReceipt(int cellIdx) {
+		if (cellIdx < 0 || cellIdx >= self.activeCells.length) { return; }
+		self.selectedCellIndexCell.set(cellIdx);
+		CheckCell c = self.activeCells.get(cellIdx);
+		string status = CheckStatuses.name(c.status).toUpper();
+		string kind = CheckKinds.name(c.checkKind);
+		string art = c.artifactPath.isEmpty() ? "(none)" : c.artifactPath;
+		self.cellReceiptDetailCell.set(f"{c.nodeId} [{c.variant}] {kind} = {status}\nSummary: {c.summary}\nMetrics: {c.metricsJson}\nArtifact: {art}");
+	}
+
+	private void populateInspector(GoalRepoEntry repo, TreeNodeItem item) {
+		self.inspectorIdCell.set(f"{item.kind}: {item.nodeId}");
+		self.budgetFrameCell.set(f"{repo.manifest.budget.frameMs}");
+		self.budgetMemoryCell.set(f"{repo.manifest.budget.memoryMb}");
+		if (item.kind == "goal") {
+			GoalSpec? g = repo.manifest.findGoal(item.nodeId);
+			if (g != null) {
+				self.inspectorTitleCell.set(g.title);
+				self.inspectorDescCell.set(g.description);
+				self.inspectorExtraCell.set(g.journeys.join(", "));
+			}
+		} else if (item.kind == "journey") {
+			JourneySpec? j = repo.manifest.findJourney(item.nodeId);
+			if (j != null) {
+				self.inspectorTitleCell.set(j.title);
+				self.inspectorDescCell.set(j.description);
+				self.inspectorExtraCell.set(j.variants.join(", "));
+			}
+		} else if (item.kind == "action") {
+			ActionSpec? a = repo.manifest.findAction(item.nodeId);
+			if (a != null) {
+				self.inspectorTitleCell.set(a.title);
+				self.inspectorDescCell.set(a.command);
+				self.inspectorExtraCell.set(a.variants.join(", "));
+			}
+		} else {
+			self.inspectorTitleCell.set(repo.manifest.app);
+			self.inspectorDescCell.set(repo.manifest.scale.target);
+			self.inspectorExtraCell.set(repo.manifest.version);
+		}
+	}
+
+	/// Restores a canonical TOML snapshot for `repoIdx` (used by `ManifestSnapshotEdit` undo/redo).
+	public void applyManifestSnapshot(int repoIdx, string toml) {
+		if (repoIdx < 0 || repoIdx >= self.repos.length) { return; }
+		GoalRepoEntry repo = self.repos.get(repoIdx);
+		repo.manifest = GoalManifest.parse(toml, repo.manifestPath);
+		repo.dirty = true;
+		repo.report = GoalGraph(repo.manifest).evaluate([], null);
+		self.rebuildTreeRows();
+		int cur = self.selectedTreeIndexCell.peek();
+		if (cur >= 0 && cur < self.treeRows.length) { self.selectTreeRow(cur); }
+	}
+
+	private class Vector<string> splitCsv(string raw) {
+		Vector<string> out = [];
+		for part in Strings.split(raw, ",") {
+			string t = part.trim();
+			if (!t.isEmpty()) { out.push(t); }
+		}
+		return out;
+	}
+
+	private class double parsePositiveDouble(string raw, double fallback) {
+		string t = raw.trim();
+		if (t.isEmpty()) { return fallback; }
+		JSONValue parsed = JSONValue.parse(t);
+		if (parsed.isNumber()) {
+			double v = parsed.asFloat();
+			if (v > 0.0) { return v; }
+		}
+		return fallback;
+	}
+
+	private CommandResult performEditNode(CommandArguments args) {
+		int rIdx = self.activeRepoIndex();
+		if (rIdx < 0) { return CommandResult.refuse("no repo loaded"); }
+		GoalRepoEntry repo = self.repos.get(rIdx);
+		TreeNodeItem? item = self.selectedTreeItem();
+		if (item == null) { return CommandResult.refuse("no node selected"); }
+
+		string beforeToml = repo.manifest.toTOML();
+		string nextTitle = args.has("title") ? args.text("title").trim() : self.inspectorTitleCell.peek().trim();
+		string nextDesc = args.has("description") ? args.text("description").trim() : self.inspectorDescCell.peek().trim();
+		string nextExtra = args.has("extra") ? args.text("extra").trim() : self.inspectorExtraCell.peek().trim();
+		string nextFrame = args.has("frameMs") ? args.text("frameMs") : self.budgetFrameCell.peek();
+		string nextMem = args.has("memoryMb") ? args.text("memoryMb") : self.budgetMemoryCell.peek();
+
+		repo.manifest.budget.frameMs = GoalsDashboardState.parsePositiveDouble(nextFrame, repo.manifest.budget.frameMs);
+		repo.manifest.budget.memoryMb = GoalsDashboardState.parsePositiveDouble(nextMem, repo.manifest.budget.memoryMb);
+
+		if (item.kind == "goal") {
+			GoalSpec? g = repo.manifest.findGoal(item.nodeId);
+			if (g != null) {
+				if (!nextTitle.isEmpty()) { g.title = nextTitle; }
+				g.description = nextDesc;
+				if (!nextExtra.isEmpty()) { g.journeys = GoalsDashboardState.splitCsv(nextExtra); }
+			}
+		} else if (item.kind == "journey") {
+			JourneySpec? j = repo.manifest.findJourney(item.nodeId);
+			if (j != null) {
+				if (!nextTitle.isEmpty()) { j.title = nextTitle; }
+				j.description = nextDesc;
+				Vector<string> vars = GoalsDashboardState.splitCsv(nextExtra);
+				if (!vars.isEmpty()) { j.variants = vars; }
+			}
+		} else if (item.kind == "action") {
+			ActionSpec? a = repo.manifest.findAction(item.nodeId);
+			if (a != null) {
+				if (!nextTitle.isEmpty()) { a.title = nextTitle; }
+				if (!nextDesc.isEmpty()) { a.command = nextDesc; }
+				Vector<string> vars = GoalsDashboardState.splitCsv(nextExtra);
+				if (!vars.isEmpty()) { a.variants = vars; }
+			}
+		} else {
+			if (!nextDesc.isEmpty()) { repo.manifest.scale.target = nextDesc; }
+			if (!nextExtra.isEmpty()) { repo.manifest.version = nextExtra; }
+		}
+
+		string afterToml = repo.manifest.toTOML();
+		repo.dirty = true;
+		self.rebuildTreeRows();
+		self.selectTreeRow(self.selectedTreeIndexCell.peek());
+		self.updateStatus(f"Updated {item.kind} '{item.nodeId}' (unsaved — click Save to write goals.toml)");
+		var res = JSONValue.makeObject();
+		res.set("nodeId", JSONValue.makeString(item.nodeId));
+		res.set("dirty", JSONValue.makeBool(true));
+		return CommandResult.done(ManifestSnapshotEdit(self, rIdx, beforeToml, afterToml), res);
+	}
+
+	private CommandResult performAddNode(CommandArguments args) {
+		int rIdx = self.activeRepoIndex();
+		if (rIdx < 0) { return CommandResult.refuse("no repo loaded"); }
+		GoalRepoEntry repo = self.repos.get(rIdx);
+		string kind = args.text("kind").trim().toLower();
+		int seq = self._addCounter;
+		self._addCounter++;
+		string beforeToml = repo.manifest.toTOML();
+		string newId = "";
+
+		if (kind == "goal") {
+			newId = args.has("id") ? args.text("id") : f"goal-{seq}";
+			string title = args.has("title") ? args.text("title") : f"New Goal {seq}";
+			repo.manifest.upsertGoal(GoalSpec(newId, title));
+		} else if (kind == "journey") {
+			newId = args.has("id") ? args.text("id") : f"journey-{seq}";
+			string title = args.has("title") ? args.text("title") : f"New Journey {seq}";
+			repo.manifest.upsertJourney(JourneySpec(newId, title));
+			if (!repo.manifest.goals.isEmpty()) { repo.manifest.goals.get(0).journeys.push(newId); }
+		} else if (kind == "action") {
+			newId = args.has("id") ? args.text("id") : f"action.{seq}";
+			string title = args.has("title") ? args.text("title") : f"New Action {seq}";
+			repo.manifest.upsertAction(ActionSpec(newId, title, newId));
+			if (!repo.manifest.journeys.isEmpty()) { repo.manifest.journeys.get(0).actions.push(newId); }
+		} else {
+			return CommandResult.refuse(f"unknown add kind '{kind}'");
+		}
+
+		string afterToml = repo.manifest.toTOML();
+		repo.dirty = true;
+		repo.report = GoalGraph(repo.manifest).evaluate([], null);
+		self.rebuildTreeRows();
+		self.updateStatus(f"Added {kind} '{newId}' (undoable)");
+		var res = JSONValue.makeObject();
+		res.set("kind", JSONValue.makeString(kind));
+		res.set("id", JSONValue.makeString(newId));
+		return CommandResult.done(ManifestSnapshotEdit(self, rIdx, beforeToml, afterToml), res);
+	}
+
+	private void rebuildSessionList() {
+		Vector<string> labels = [];
+		for s in self.sessions {
+			string goalTag = s.userGoal.isEmpty() ? "" : f" — {s.userGoal}";
+			labels.push(f"[{SessionKinds.name(s.kind).toUpper()}] {s.app} ({s.id}){goalTag}");
+		}
+		self.sessionLabelsCell.set(labels);
+	}
+
+	/// Updates the Sessions timeline and gap diff from the preloaded trace cache (non-blocking for `@ui`).
+	public void applySessionSelection(int index) {
+		if (index < 0 || index >= self.sessions.length) { return; }
+		self.selectedSessionIndexCell.set(index);
+		SessionRecord s = self.sessions.get(index);
+		GoalManifest? matching = self.findManifestForApp(s.app);
+		SessionTraceSummary? trace = self._traceCache.has(s.id) ? self._traceCache.get(s.id) : null;
+		self.activeTrace = trace;
+		if (trace == null) {
+			self.timelineLabelsCell.set([]);
+			self.sessionDiffCell.set(f"Session {s.id} ({s.app}, {SessionKinds.name(s.kind)}) — no cached events.");
+			return;
+		}
+		double frameBudget = matching != null ? matching.budget.frameMs : 16.67;
+		Vector<string> lines = [];
+		for ev in trace.events {
+			long long relMs = s.startedMs > 0LL && ev.tsMs >= s.startedMs ? ev.tsMs - s.startedMs : 0LL;
+			string kind = TelemetryEventKinds.name(ev.kind).toUpper();
+			string flag = (ev.kind == TELEMETRY_EVENT_ERROR || !ev.ok) ? " [ERROR]" : (GoalsDiscovery.isHitchMetric(ev, frameBudget) ? " [HITCH]" : "");
+			lines.push(f"#{ev.seq} +{relMs}ms [{kind}]{flag} {ev.name} ({ev.source})");
+		}
+		self.timelineLabelsCell.set(lines);
+		string unmapped = trace.unmappedActions.isEmpty() ? "none" : trace.unmappedActions.join(", ");
+		string unexercised = trace.unexercisedActions.isEmpty() ? "none" : trace.unexercisedActions.join(", ");
+		self.sessionDiffCell.set(f"Session {s.id} ({s.app}, {SessionKinds.name(s.kind)}, {s.displayHz} Hz)\nEvents: {trace.events.length} | Errors: {trace.errorCount} | Hitches: {trace.hitchCount}\nMatched actions: {trace.matchedActions.length}\nUnmapped user actions: {unmapped}\nUnexercised declared actions: {unexercised}");
+		self.updateStatus(f"Inspecting session {s.id} ({trace.events.length} events, {trace.errorCount} errors, {trace.hitchCount} hitches)");
+	}
+
+	/// Synchronously writes canonical `goals.toml` for the active repo (for CLI/tests).
+	@blocking(io)
+	public bool saveActiveRepoSync() {
+		GoalRepoEntry? repo = self.activeRepo();
+		if (repo == null) { return false; }
+		bool ok = repo.manifest.save(repo.manifestPath);
+		if (ok) {
+			repo.dirty = false;
+			self.rebuildTreeRows();
+			self.updateStatus(f"Saved canonical {repo.manifestPath}");
+		}
+		return ok;
+	}
+
+	/// Central command dispatcher invoked by both native UI controls and MCP.
+	public CommandResult executeCommand(string op, CommandArguments args) {
+		if (op == "tab") {
+			int idx = (int)args.integer("index");
+			self.activeTabCell.set(idx == 1 ? 1 : 0);
+			return CommandResult.done();
+		}
+		if (op == "filter") {
+			int idx = (int)args.integer("index");
+			self.filterIndexCell.set(idx < 0 || idx > 2 ? 0 : idx);
+			self.rebuildTreeRows();
+			if (!self.treeRows.isEmpty()) { self.selectTreeRow(0); }
+			return CommandResult.done();
+		}
+		if (op == "search") {
+			self.searchQueryCell.set(args.text("query"));
+			self.rebuildTreeRows();
+			if (!self.treeRows.isEmpty()) { self.selectTreeRow(0); }
+			return CommandResult.done();
+		}
+		if (op == "select-node") {
+			self.selectTreeRow((int)args.integer("index"));
+			return CommandResult.done();
+		}
+		if (op == "select-cell") {
+			self.showCellReceipt((int)args.integer("index"));
+			return CommandResult.done();
+		}
+		if (op == "edit-node") { return self.performEditNode(args); }
+		if (op == "add-node") { return self.performAddNode(args); }
+		if (op == "save") {
+			GoalRepoEntry? repo = self.activeRepo();
+			if (repo == null) { return CommandResult.refuse("no repo loaded"); }
+			long long job = self._worker.queueSave(repo.manifestPath, repo.manifest.toTOML());
+			TaskScheduler.shared().submit(self._workerClient, TASK_INTERACTIVE, 0.0, job, 1, TASK_IO);
+			repo.dirty = false;
+			self.rebuildTreeRows();
+			self.updateStatus(f"Scheduled atomic save to {repo.manifestPath}");
+			return CommandResult.done();
+		}
+		if (op == "run" || op == "play") {
+			GoalRepoEntry? repo = self.activeRepo();
+			if (repo == null) { return CommandResult.refuse("no repo loaded"); }
+			TreeNodeItem? item = self.selectedTreeItem();
+			string nodeId = item != null && item.kind != "repo" ? item.nodeId : "";
+			bool isPlay = op == "play";
+			if (isPlay && nodeId.isEmpty() && !repo.manifest.journeys.isEmpty()) {
+				nodeId = repo.manifest.journeys.get(0).id;
+			}
+			long long job = self._worker.queueGoalsProcess(repo.repoPath, repo.manifestPath, nodeId, isPlay);
+			TaskScheduler.shared().submit(self._workerClient, TASK_INTERACTIVE, 0.0, job, 2, TASK_IO);
+			self.updateStatus(isPlay ? f"Scheduled live playback for '{nodeId}'" : f"Scheduled goals run for '{(nodeId.isEmpty() ? repo.manifest.app : nodeId)}'");
+			return CommandResult.done();
+		}
+		if (op == "select-session") {
+			self.applySessionSelection((int)args.integer("index"));
+			return CommandResult.done();
+		}
+		return CommandResult.refuse(f"unknown dashboard op '{op}'");
+	}
+
+	private void updateStatus(string text) { self.statusLineCell.set(text); }
+
+	/// Releases owned `SessionStore` cleanly.
+	public void close() {
+		var store = self._mcpStore;
+		self._mcpStore = null;
+		if (store != null) { store.close(); }
+	}
+}

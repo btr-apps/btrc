@@ -1,0 +1,239 @@
+//! Native desktop UI composition for `btrc-goals` built from stdlib
+//! `UIWorkspaceShell`, `UIFlowBar`, `UIInspectorForm`, `UI.virtualForEach`,
+//! and `Library.UI.Prefabs`.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Command;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.StateCell;
+import Library.UI.Declarative.AdaptiveLayout;
+import Library.UI.Declarative.AdaptivePresets;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Declarative.UINode;
+import Library.UI.Declarative.UIWindow;
+import Library.UI.Declarative;
+import Library.UI.Native.ViewportMetrics;
+import Library.UI.Prefabs.PrefabLibrary;
+
+import ./GoalsDashboardState.btrc;
+
+/// Dispatches a command with optional static JSON payload on `@ui` button activation.
+class DashboardButtonAction implements IUIAction {
+	private GoalsDashboardState _state;
+	private string _command;
+	private string _argsJson;
+
+	/// Binds button activation to `command` with `argsJson`.
+	public DashboardButtonAction(GoalsDashboardState state, string command, string argsJson = "{}") {
+		self._state = state;
+		self._command = command;
+		self._argsJson = argsJson;
+	}
+
+	/// Invokes the command non-blockingly on `@ui`.
+	@ui
+	public void invoke() { self._state.commands.invoke(self._command, JSONValue.parse(self._argsJson), COMMAND_SOURCE_BUTTON); }
+}
+
+/// Dispatches an integer selection index onto a `Core.Commands` view command.
+class DashboardIndexAction implements IIntHandler {
+	private GoalsDashboardState _state;
+	private string _command;
+
+	/// Binds segment selection to `command`.
+	public DashboardIndexAction(GoalsDashboardState state, string command) {
+		self._state = state;
+		self._command = command;
+	}
+
+	/// Invokes `command` with `{"index": value}` on `@ui`.
+	@ui
+	public void accept(int value) {
+		var args = JSONValue.makeObject();
+		args.set("index", JSONValue.makeInt(value));
+		self._state.commands.invoke(self._command, args, COMMAND_SOURCE_BUTTON);
+	}
+}
+
+/// Dispatches live search query text onto `dashboard.search`.
+class DashboardSearchHandler implements IStringHandler {
+	private GoalsDashboardState _state;
+
+	/// Binds search text edits to `state`.
+	public DashboardSearchHandler(GoalsDashboardState state) { self._state = state; }
+
+	/// Invokes `dashboard.search` non-blockingly on `@ui`.
+	@ui
+	public void accept(string value) {
+		var args = JSONValue.makeObject();
+		args.set("query", JSONValue.makeString(value));
+		self._state.commands.invoke("dashboard.search", args, COMMAND_SOURCE_INSPECTOR);
+	}
+}
+
+/// Reactive boolean provider checking whether `activeTabCell` equals `expectedTab`.
+class DashboardTabPredicate implements IBoolProvider {
+	private GoalsDashboardState _state;
+	private int _expectedTab;
+
+	/// Matches tab index `expectedTab` (`0` = Goals, `1` = Sessions).
+	public DashboardTabPredicate(GoalsDashboardState state, int expectedTab) {
+		self._state = state;
+		self._expectedTab = expectedTab;
+	}
+
+	/// Evaluates whether the expected tab is currently active.
+	public bool get() { return self._state.activeTabCell.get() == self._expectedTab; }
+}
+
+/// Reactive string provider reading a `StateCell<string>`.
+class DashboardCellText implements IStringProvider {
+	private StateCell<string> _cell;
+
+	/// Wraps `cell` as an `IStringProvider`.
+	public DashboardCellText(StateCell<string> cell) { self._cell = cell; }
+
+	/// Reads the current reactive text.
+	public string get() { return self._cell.get(); }
+}
+
+/// Virtualized clickable row builder invoking a selection command with `{"index": row}`.
+class DashboardListRowBuilder implements IUIStringItemBuilder {
+	private GoalsDashboardState _state;
+	private string _command;
+
+	/// Builds clickable rows dispatching `command` with `{"index": index}`.
+	public DashboardListRowBuilder(GoalsDashboardState state, string command) {
+		self._state = state;
+		self._command = command;
+	}
+
+	/// Creates one lightweight native borderless button row.
+	public IUINode build(string item, int index) { return UI.button(item, DashboardButtonAction(self._state, self._command, f"{{\"index\": {index}}}")); }
+}
+
+/// Composes the `btrc-goals` native studio workspace window and headless layout audit.
+class GoalsDashboardUI {
+	private GoalsDashboardState _state;
+	private bool _dark;
+
+	/// Creates a dashboard UI controller over `state`.
+	public GoalsDashboardUI(GoalsDashboardState state, bool dark = true) {
+		self._state = state;
+		self._dark = dark;
+		PrefabLibrary.addAll();
+	}
+
+	private UIFlowBar buildTopBar() {
+		var bar = UI.flowBar().id("goals_top_bar");
+		var tabSeg = UI.segmented(["Goals", "Sessions"], self._state.activeTabCell).onChange(DashboardIndexAction(self._state, "dashboard.tab"));
+		var filterSeg = UI.segmented(["All", "Gaps", "Failing"], self._state.filterIndexCell).onChange(DashboardIndexAction(self._state, "dashboard.filter"));
+		var search = UI.textField(self._state.searchQueryCell, "Search goals, journeys, actions...").onChange(DashboardSearchHandler(self._state));
+
+		bar.item(UIFlowBarItem("tabs", "segmented", "Goals", 1, 150.0, true, tabSeg));
+		bar.item(UIFlowBarItem("filter", "segmented", "All", 1, 180.0, true, filterSeg));
+		bar.item(UIFlowBarItem("search", "text_field", "Search", 2, 180.0, true, search));
+		bar.item(UIFlowBarItem("undo", "button", "Undo", 2, 68.0, true, UI.button("Undo", DashboardButtonAction(self._state, "history.undo"))));
+		bar.item(UIFlowBarItem("redo", "button", "Redo", 3, 68.0, true, UI.button("Redo", DashboardButtonAction(self._state, "history.redo"))));
+		bar.item(UIFlowBarItem("run", "button", "Run", 2, 68.0, true, UI.button("Run", DashboardButtonAction(self._state, "dashboard.run"))));
+		bar.item(UIFlowBarItem("play", "button", "Play", 2, 68.0, true, UI.button("Play", DashboardButtonAction(self._state, "dashboard.play"))));
+		bar.item(UIFlowBarItem("save", "button", "Save", 1, 72.0, true, UI.button("Save", DashboardButtonAction(self._state, "dashboard.save")).primary()));
+		return bar;
+	}
+
+	private IUINode buildLeadingDrawer() {
+		var addRow = UI.row([
+			UI.button("+ Goal", DashboardButtonAction(self._state, "dashboard.add-node", "{\"kind\": \"goal\"}")),
+			UI.button("+ Journey", DashboardButtonAction(self._state, "dashboard.add-node", "{\"kind\": \"journey\"}")),
+			UI.button("+ Action", DashboardButtonAction(self._state, "dashboard.add-node", "{\"kind\": \"action\"}")),
+		], gap=6.0);
+		var goalsTree = UI.column([
+			addRow,
+			UI.virtualForEach(self._state.treeLabelsCell, DashboardListRowBuilder(self._state, "dashboard.select-node"), 28.0),
+		], gap=8.0, pad=8.0);
+		var sessionList = UI.column([
+			UI.text("Local Telemetry Sessions").font(13.0, true),
+			UI.virtualForEach(self._state.sessionLabelsCell, DashboardListRowBuilder(self._state, "dashboard.select-session"), 28.0),
+		], gap=8.0, pad=8.0);
+		return UI.column([
+			UI.when(DashboardTabPredicate(self._state, 0), goalsTree),
+			UI.when(DashboardTabPredicate(self._state, 1), sessionList),
+		], gap=4.0);
+	}
+
+	private IUINode buildPrimaryCanvas() {
+		var goalsMatrix = UI.column([
+			UI.label(DashboardCellText(self._state.matrixHeaderCell)).font(15.0, true),
+			UI.text("5-Check Matrix: truth | parity | undo | craft | budget").font(12.0),
+			UI.virtualForEach(self._state.matrixLabelsCell, DashboardListRowBuilder(self._state, "dashboard.select-cell"), 30.0),
+		], gap=8.0, pad=12.0);
+		var sessionTimeline = UI.column([
+			UI.text("Chronological Session Trace (Errors & Hitches Highlighted)").font(15.0, true),
+			UI.virtualForEach(self._state.timelineLabelsCell, DashboardListRowBuilder(self._state, "dashboard.select-session"), 26.0),
+		], gap=8.0, pad=12.0);
+		return UI.column([
+			UI.when(DashboardTabPredicate(self._state, 0), goalsMatrix),
+			UI.when(DashboardTabPredicate(self._state, 1), sessionTimeline),
+		], gap=4.0);
+	}
+
+	private IUINode buildTrailingInspector() {
+		var nodeSec = UIFormSection("Node Properties").field(UIFormField("node_id", "label", "Selected", "", UI.label(DashboardCellText(self._state.inspectorIdCell)))).field(UIFormField("node_title", "text_field", "Title", "", UI.textField(self._state.inspectorTitleCell, "Title"))).field(UIFormField("node_desc", "text_field", "Description", "", UI.textField(self._state.inspectorDescCell, "Description or command"))).field(UIFormField("node_extra", "text_field", "Variants / Journeys", "", UI.textField(self._state.inspectorExtraCell, "Comma-separated list")));
+		var budgetSec = UIFormSection("Budgets").field(UIFormField("budget_frame", "text_field", "Frame ms", "", UI.textField(self._state.budgetFrameCell, "16.67"))).field(UIFormField("budget_memory", "text_field", "Memory MB", "", UI.textField(self._state.budgetMemoryCell, "512.0")));
+		var actionSec = UIFormSection("Actions").field(UIFormField("apply_edit", "button", "Apply Edit", "", UI.button("Apply Edit", DashboardButtonAction(self._state, "dashboard.edit-node")))).field(UIFormField("save_toml", "button", "Save goals.toml", "", UI.button("Save goals.toml", DashboardButtonAction(self._state, "dashboard.save")).primary())).field(UIFormField("play_live", "button", "Play Live", "", UI.button("Play Live", DashboardButtonAction(self._state, "dashboard.play"))));
+		var receiptSec = UIFormSection("Check Receipt").field(UIFormField("receipt_info", "label", "Details", "", UI.label(DashboardCellText(self._state.cellReceiptDetailCell))));
+
+		var goalsInspector = UI.inspectorForm("Goal Inspector").section(nodeSec).section(budgetSec).section(actionSec).section(receiptSec);
+		var sessionInspector = UI.column([
+			UI.text("Session Trace & Goals Diff").font(15.0, true),
+			UI.label(DashboardCellText(self._state.sessionDiffCell)),
+		], gap=10.0, pad=12.0);
+		return UI.column([
+			UI.when(DashboardTabPredicate(self._state, 0), goalsInspector),
+			UI.when(DashboardTabPredicate(self._state, 1), sessionInspector),
+		], gap=4.0);
+	}
+
+	/// Builds the 5-slot responsive `UIWorkspaceShell`.
+	public UIWorkspaceShell buildShell() {
+		var bottomStatus = UI.row([UI.label(DashboardCellText(self._state.statusLineCell)).font(12.0)], gap=8.0, pad=6.0);
+		return UI.workspaceShell().id("goals_workspace_shell").topBarFlow(self.buildTopBar()).leadingDrawer(self.buildLeadingDrawer(), "Goals & Sessions", true).primaryCanvas(self.buildPrimaryCanvas()).trailingInspector(self.buildTrailingInspector(), "Inspector", true).bottomDock(bottomStatus, "Status", null, true);
+	}
+
+	/// Builds the declarative desktop window specification for `UI.run(...)`.
+	public UIWindowSpec buildWindow() {
+		var spec = UI.window("BTRC Goals & Telemetry", 1360.0, 860.0).minSize(880.0, 560.0).body(self.buildShell());
+		return self._dark ? spec.dark() : spec.light();
+	}
+
+	/// Audits the responsive `UIWorkspaceShell` layout across desktop, regular, and compact viewports.
+	public JSONValue verifyLayout() {
+		var shell = self.buildShell();
+		Vector<ViewportMetrics> viewports = [
+			ViewportMetrics(1440.0, 900.0, 2.0, INPUT_MODALITY_POINTER),
+			ViewportMetrics(1024.0, 768.0, 2.0, INPUT_MODALITY_POINTER),
+			ViewportMetrics(640.0, 800.0, 2.0, INPUT_MODALITY_POINTER),
+		];
+		Vector<string> names = ["desktop_1440x900", "regular_1024x768", "compact_640x800"];
+		bool allPassed = true;
+		var results = JSONValue.makeArray();
+		for (int i = 0; i < viewports.length; i++) {
+			AdaptiveLayoutSnapshot snap = shell.solve(viewports.get(i));
+			AdaptiveLayoutAuditResult audit = snap.audit();
+			if (!audit.passed) { allPassed = false; }
+			var item = JSONValue.makeObject();
+			item.set("viewport", JSONValue.makeString(names.get(i)));
+			item.set("passed", JSONValue.makeBool(audit.passed));
+			item.set("overlaps", JSONValue.makeInt(audit.overlapCount));
+			item.set("outOfBounds", JSONValue.makeInt(audit.outOfBoundsCount));
+			item.set("hitTargetViolations", JSONValue.makeInt(audit.hitTargetViolationCount));
+			item.set("truncations", JSONValue.makeInt(audit.truncationViolationCount));
+			item.set("canvasShareOk", JSONValue.makeBool(audit.canvasShareOk));
+			results.push(item);
+		}
+		var out = JSONValue.makeObject();
+		out.set("passed", JSONValue.makeBool(allPassed));
+		out.set("viewports", results);
+		return out;
+	}
+}

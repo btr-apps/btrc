@@ -592,7 +592,7 @@ def test_flake_exports_no_alias_outputs_or_unused_ports():
 
     assert "btrcpy = self.apps" not in flake
     assert (
-        "inherit btrcpy btrcc btrc-format btrc-format-shell btrc-lsp btrcdoc btrc-build btrc-build-shell btrc-ui-preview;"
+        "inherit btrcpy btrcc btrc-format btrc-format-shell btrc-lsp btrcdoc btrc-build btrc-build-shell btrc-ui-preview btrc-goals;"
         in flake
     )
     assert "btrc-vscode-extension = btrc-vscode;" in flake
@@ -624,6 +624,8 @@ def test_devcontainer_stages_the_packaged_formatter_and_build_tool_sources():
     assert "!src/tools/formatter/**" in admitted
     assert "COPY --chown=${uid}:${uid} src/tools/build/ /tmp/flake/src/tools/build/" in containerfile
     assert "!src/tools/build/**" in admitted
+    assert "COPY --chown=${uid}:${uid} src/tools/goals/ /tmp/flake/src/tools/goals/" in containerfile
+    assert "!src/tools/goals/**" in admitted
 
 
 def test_btrcc_c_rebuilds_for_every_input_category():

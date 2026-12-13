@@ -1,0 +1,1 @@
+{"manifest-hash":"733e9db67c38ec9e9924680445b140d56cdd1408e6d06d351d578c4c4a9641f4","packages":[{"dependencies":{},"manifest-hash":"30d554cbdba32daf85e06648932582e03b0d3159dfe13cc876b44b15eaf0e4b8","name":"btrc_goals","source":{"path":"."}}],"root":"btrc_goals","schema":3}

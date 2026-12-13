@@ -198,6 +198,10 @@
           type = "app";
           program = "${self.packages.${system}.btrc-ui-preview}/bin/btrc-ui-preview";
         };
+        btrc-goals = {
+          type = "app";
+          program = "${self.packages.${system}.btrc-goals}/bin/btrc-goals";
+        };
         btrc-native-plan = {
           type = "app";
           program = "${self.packages.${system}.btrc-native-plan}/bin/btrc-native-plan";
@@ -225,6 +229,7 @@
             self.packages.${system}.btrc-gpu
             self.packages.${system}.btrc-format-shell
             self.packages.${system}.btrc-build-shell
+            self.packages.${system}.btrc-goals
             self.packages.${system}.btrc-lsp
           ];
           # The Khronos validation layer the Vulkan driver tests enable
@@ -815,12 +820,48 @@
             runHook postInstall
           '';
         };
+        goalsToolSource = sourceSubset {
+          prefixes = [
+            "src/tools/goals/"
+            "src/language/"
+            "src/runtime/core/"
+            "src/runtime/gpu/"
+            "src/runtime/windows-win32/"
+            "src/stdlib/"
+          ];
+          excludedPrefixes = [ ];
+        };
+        btrc-goals = pkgs.stdenv.mkDerivation {
+          pname = "btrc-goals";
+          version = "0";
+          src = goalsToolSource;
+          strictDeps = true;
+          nativeBuildInputs = [ btrcpy nativePlan ];
+          buildPhase = ''
+            runHook preBuild
+            export BTRC_STATE_DIR="$TMPDIR/btrc-state"
+            export BTRC_CACHE_DIR="$TMPDIR/btrc-cache"
+            mkdir -p -m 0700 "$BTRC_STATE_DIR" "$BTRC_CACHE_DIR"
+            btrcpy --strict-imports --no-cache --emit-link-plan btrc-goals.plan.json \
+              src/tools/goals/Main.btrc -o btrc-goals.c
+            btrc-native-plan --plan btrc-goals.plan.json --generated-c btrc-goals.c --output btrc-goals
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            install -D -m 0755 btrc-goals "$out/bin/btrc-goals"
+            for tk in libbtrc-toolkit-*.so; do
+              [ -f "$tk" ] && install -D -m 0755 "$tk" "$out/bin/$tk"
+            done
+            runHook postInstall
+          '';
+        };
         btrc-build = pkgs.runCommand "btrc-build" {
           nativeBuildInputs = [ pkgs.makeWrapper ];
         } ''
           mkdir -p "$out/bin"
           makeWrapper ${btrc-build-shell}/bin/btrc-build "$out/bin/btrc-build" \
-            --prefix PATH : ${lib.makeBinPath [ btrcc btrcpy nativePlan btrc-format ]}
+            --prefix PATH : ${lib.makeBinPath [ btrcc btrcpy nativePlan btrc-format btrc-goals ]}
         '';
         uiPreviewSource = sourceSubset {
           prefixes = [
@@ -856,7 +897,7 @@
         };
         btrc = pkgs.symlinkJoin {
           name = "btrc-tools";
-          paths = [ btrcpy btrcc btrc-format btrcdoc btrc-build btrc-ui-preview nativePlan ];
+          paths = [ btrcpy btrcc btrc-format btrcdoc btrc-build btrc-ui-preview btrc-goals nativePlan ];
         };
         devcontainerFiles = name: generated: pkgs.linkFarm name
           (lib.mapAttrsToList (name: content: {
@@ -902,7 +943,7 @@
           };
         };
       in {
-        inherit btrcpy btrcc btrc-format btrc-format-shell btrc-lsp btrcdoc btrc-build btrc-build-shell btrc-ui-preview;
+        inherit btrcpy btrcc btrc-format btrc-format-shell btrc-lsp btrcdoc btrc-build btrc-build-shell btrc-ui-preview btrc-goals;
         btrc-gpu = btrcGpu;
         btrc-native-plan = nativePlan;
         btrc-native-header = nativeHeaderReader;

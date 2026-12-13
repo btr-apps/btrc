@@ -1,0 +1,9 @@
+manifest-version = 1
+
+[package]
+name = "btrc_goals"
+exports = [
+	"GoalsDiscovery",
+	"GoalsDashboardState",
+	"GoalsDashboardUI",
+]

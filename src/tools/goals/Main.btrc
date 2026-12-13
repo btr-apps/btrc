@@ -1,0 +1,158 @@
+//! The `btrc-goals` native BTRC dashboard application for multi-repo goal
+//! coverage tracking, editable `goals.toml` authoring, and local session
+//! telemetry trace inspection.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Command;
+import Library.Core.Data.JSON;
+import Library.System.CLI;
+import Library.System.FileSystem;
+import Library.System.Platform;
+import Library.System.Terminal.Console;
+import Library.Testing.Goals.GoalManifest;
+import Library.UI.Declarative;
+
+import ./GoalsDashboardState.btrc;
+import ./GoalsDashboardUI.btrc;
+import ./GoalsDiscovery.btrc;
+
+/// CLI entry point and headless verification runner for `btrc-goals`.
+class BtrcGoalsApp {
+	private CLISpec spec;
+
+	public BtrcGoalsApp() {
+		self.spec = CLISpec("btrc-goals", "Native BTRC Goals & Local Telemetry Dashboard");
+		self.spec.option("--db", "PATH", "Path to local telemetry SQLite database");
+		self.spec.flag("--headless-verify", "Run automated discovery, undo/redo edit round-trip, MCP, session trace, and responsive layout verification without opening a blocking window");
+		self.spec.flag("--save-roundtrip", "During --headless-verify, verify atomic canonical save round-trip onto disk (use on temp fixtures only)");
+		self.spec.flag("--json", "Emit JSON output during --headless-verify");
+		self.spec.flag("--light", "Launch in light native appearance instead of dark");
+		self.spec.positional("dir", "Workspace directory or multi-repo root (default: current directory)", false);
+	}
+
+	private int runHeadlessVerify(GoalsDashboardState state, GoalsDashboardUI ui, bool saveRoundTrip, bool emitJson) {
+		var layout = ui.verifyLayout();
+		bool layoutOk = layout.get("passed").asBool();
+
+		// Exercise filter + search + undo/redo edit + add + MCP commands non-destructively.
+		bool editRoundTripOk = true;
+		bool undoRedoOk = true;
+		bool mcpOk = true;
+		bool saveDiskOk = true;
+
+		if (!state.repos.isEmpty()) {
+			GoalRepoEntry firstRepo = state.repos.get(0);
+			string originalToml = firstRepo.manifest.toTOML();
+
+			// Filter -> Gaps -> All round-trip.
+			var fArgs = JSONValue.makeObject();
+			fArgs.set("index", JSONValue.makeInt(1));
+			state.commands.invoke("dashboard.filter", fArgs, COMMAND_SOURCE_SCRIPT);
+			fArgs.set("index", JSONValue.makeInt(0));
+			state.commands.invoke("dashboard.filter", fArgs, COMMAND_SOURCE_SCRIPT);
+
+			// Add goal -> undo -> redo -> undo restores original TOML identically.
+			var addArgs = JSONValue.makeObject();
+			addArgs.set("kind", JSONValue.makeString("goal"));
+			addArgs.set("id", JSONValue.makeString("verify-temp-goal"));
+			addArgs.set("title", JSONValue.makeString("Temp Verify Goal"));
+			var addOutcome = state.commands.invoke("dashboard.add-node", addArgs, COMMAND_SOURCE_SCRIPT);
+			bool added = addOutcome.kind == OUTCOME_DONE && firstRepo.manifest.findGoal("verify-temp-goal") != null;
+			string editedToml = firstRepo.manifest.toTOML();
+			GoalManifest reparsed = GoalManifest.parse(editedToml, "<verify>");
+			editRoundTripOk = added && reparsed.toTOML() == editedToml && reparsed.findGoal("verify-temp-goal") != null;
+
+			if (saveRoundTrip) {
+				saveDiskOk = state.saveActiveRepoSync() && FileSystem.readText(firstRepo.manifestPath) == editedToml;
+			}
+
+			var undoOut = state.commands.invoke("history.undo", null, COMMAND_SOURCE_SCRIPT);
+			bool undone = undoOut.kind == OUTCOME_DONE && firstRepo.manifest.findGoal("verify-temp-goal") == null && firstRepo.manifest.toTOML() == originalToml;
+			var redoOut = state.commands.invoke("history.redo", null, COMMAND_SOURCE_SCRIPT);
+			bool redone = redoOut.kind == OUTCOME_DONE && firstRepo.manifest.findGoal("verify-temp-goal") != null;
+			state.commands.invoke("history.undo", null, COMMAND_SOURCE_SCRIPT);
+			undoRedoOk = undone && redone && firstRepo.manifest.toTOML() == originalToml;
+			if (saveRoundTrip) {
+				saveDiskOk = saveDiskOk && state.saveActiveRepoSync() && FileSystem.readText(firstRepo.manifestPath) == originalToml;
+			}
+
+			// Verify attached GoalsMCP queries execute cleanly.
+			var treeOut = state.commands.invoke("goals.tree", null, COMMAND_SOURCE_MCP);
+			var gapsOut = state.commands.invoke("goals.gaps", null, COMMAND_SOURCE_MCP);
+			var sessOut = state.commands.invoke("telemetry.sessions", null, COMMAND_SOURCE_MCP);
+			mcpOk = treeOut.kind == OUTCOME_DONE && gapsOut.kind == OUTCOME_DONE && sessOut.kind == OUTCOME_DONE;
+		}
+
+		// Verify Sessions tab switch & trace summary.
+		var tabArgs = JSONValue.makeObject();
+		tabArgs.set("index", JSONValue.makeInt(1));
+		state.commands.invoke("dashboard.tab", tabArgs, COMMAND_SOURCE_SCRIPT);
+		bool sessionTabOk = state.activeTabCell.peek() == 1;
+
+		bool allOk = layoutOk && editRoundTripOk && undoRedoOk && mcpOk && saveDiskOk && sessionTabOk;
+		if (emitJson) {
+			var out = JSONValue.makeObject();
+			out.set("ok", JSONValue.makeBool(allOk));
+			out.set("rootDir", JSONValue.makeString(state.rootDir));
+			out.set("dbPath", JSONValue.makeString(state.dbPath));
+			out.set("repoCount", JSONValue.makeInt(state.repos.length));
+			out.set("treeRowCount", JSONValue.makeInt(state.treeRows.length));
+			out.set("sessionCount", JSONValue.makeInt(state.sessions.length));
+			out.set("editRoundTripOk", JSONValue.makeBool(editRoundTripOk));
+			out.set("undoRedoOk", JSONValue.makeBool(undoRedoOk));
+			out.set("saveDiskOk", JSONValue.makeBool(saveDiskOk));
+			out.set("mcpOk", JSONValue.makeBool(mcpOk));
+			out.set("sessionTabOk", JSONValue.makeBool(sessionTabOk));
+			out.set("layout", layout);
+			var repoNames = JSONValue.makeArray();
+			for r in state.repos { repoNames.push(JSONValue.makeString(r.repoName)); }
+			out.set("repos", repoNames);
+			SessionTraceSummary? trace = state.activeTrace;
+			if (trace != null) {
+				var tObj = JSONValue.makeObject();
+				tObj.set("sessionId", JSONValue.makeString(trace.session.id));
+				tObj.set("eventCount", JSONValue.makeInt(trace.events.length));
+				tObj.set("errorCount", JSONValue.makeInt(trace.errorCount));
+				tObj.set("hitchCount", JSONValue.makeInt(trace.hitchCount));
+				out.set("activeTrace", tObj);
+			}
+			Console.log(out.stringify());
+		} else {
+			Console.log(f"btrc-goals verify: {(allOk ? "PASS" : "FAIL")} (repos={state.repos.length}, rows={state.treeRows.length}, sessions={state.sessions.length}, layout={layoutOk}, undo={undoRedoOk}, mcp={mcpOk})");
+		}
+		return allOk ? 0 : 1;
+	}
+
+	public int run(Vector<string> arguments) {
+		CLIParsed parsed = self.spec.parseArgs(CLIArgs.from(arguments));
+		if (parsed.helpRequested) {
+			Console.log(parsed.help);
+			return 0;
+		}
+		if (!parsed.ok()) {
+			Console.error(f"btrc-goals: {parsed.errorMessage()}");
+			return 2;
+		}
+		string dir = parsed.positional(0).trim();
+		if (dir.isEmpty()) { dir = Platform.currentDirectory(); }
+		string dbPath = parsed.option("db").trim();
+
+		GoalsDashboardState state = GoalsDashboardState(dir, dbPath);
+		try {
+			state.loadInitial();
+			GoalsDashboardUI ui = GoalsDashboardUI(state, !parsed.flag("light"));
+			if (parsed.flag("headless-verify")) {
+				return self.runHeadlessVerify(state, ui, parsed.flag("save-roundtrip"), parsed.flag("json"));
+			}
+			UI.run(ui.buildWindow());
+			return 0;
+		} catch (string error) {
+			Console.error(f"btrc-goals: {error}");
+			return 1;
+		} finally {
+			state.close();
+		}
+	}
+}
+
+int main(Vector<string> arguments) { return BtrcGoalsApp().run(arguments); }

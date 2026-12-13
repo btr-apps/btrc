@@ -1,0 +1,397 @@
+//! Single-repo and multi-repo `goals.toml` discovery, 5-check matrix
+//! projection, and `SessionStore` trace + gap-diff loading for `btrc-goals`.
+
+import Library.Core.Collections.Set;
+import Library.Core.Collections.Vector;
+import Library.Core.Data.JSON;
+import Library.Core.Text.Strings;
+import Library.System.FileSystem;
+import Library.System.Telemetry.SessionStore;
+import Library.Testing.Goals.GoalGraph;
+import Library.Testing.Goals.GoalManifest;
+
+/// One discovered repository carrying a `goals.toml` manifest and live rollup.
+class GoalRepoEntry {
+	/// Display name (relative org/repo or app name).
+	public string repoName;
+	/// Absolute repository root directory.
+	public string repoPath;
+	/// Absolute path to `goals.toml`.
+	public string manifestPath;
+	/// Parsed mutable `GoalManifest`.
+	public GoalManifest manifest;
+	/// Latest evaluated 5-check coverage report.
+	public GoalReport report;
+	/// True when unsaved edits exist in `manifest`.
+	public bool dirty = false;
+
+	/// Builds a discovered repository entry.
+	public GoalRepoEntry(string repoName, string repoPath, string manifestPath, GoalManifest manifest, GoalReport report) {
+		self.repoName = repoName;
+		self.repoPath = repoPath;
+		self.manifestPath = manifestPath;
+		self.manifest = manifest;
+		self.report = report;
+		self.dirty = false;
+	}
+}
+
+/// One flattened row in the left `Repo -> Goal -> Journey -> Action` tree.
+class TreeNodeItem {
+	/// Index into `GoalsDashboardState.repos`.
+	public int repoIdx;
+	/// `"repo"`, `"goal"`, `"journey"`, or `"action"`.
+	public string kind;
+	/// Identifier of the node (`app` for repo, else goal/journey/action ID).
+	public string nodeId;
+	/// Human-readable title.
+	public string title;
+	/// Indentation depth (`0` = repo, `1` = goal, `2` = journey, `3` = action).
+	public int depth;
+	/// Rolled-up passing cells.
+	public int passCount;
+	/// Rolled-up failing cells.
+	public int failCount;
+	/// Rolled-up uncovered gap cells.
+	public int gapCount;
+	/// Rolled-up pass ratio in `[0.0, 1.0]`.
+	public double passRatio;
+	/// Formatted label rendered in the virtualized tree list.
+	public string displayLabel;
+
+	/// Builds a tree row descriptor.
+	public TreeNodeItem(int repoIdx, string kind, string nodeId, string title, int depth, CoverageSummary summary, bool dirty = false) {
+		self.repoIdx = repoIdx;
+		self.kind = kind;
+		self.nodeId = nodeId;
+		self.title = title;
+		self.depth = depth;
+		self.passCount = summary.passCount;
+		self.failCount = summary.failCount;
+		self.gapCount = summary.gapCount;
+		self.passRatio = summary.passRatio();
+		string indent = depth == 0 ? "" : (depth == 1 ? "  " : (depth == 2 ? "    " : "      "));
+		string prefix = kind == "repo" ? "REPO" : (kind == "goal" ? "G" : (kind == "journey" ? "J" : "A"));
+		string pct = GoalsDiscovery.formatPercent(self.passRatio);
+		string badge = self.failCount > 0 ? f"[{pct} {self.failCount}F]" : (self.gapCount > 0 ? f"[{pct} {self.gapCount}G]" : f"[{pct}]");
+		string dirtyMark = dirty && kind == "repo" ? " *" : "";
+		self.displayLabel = f"{indent}{prefix} {title} {badge}{dirtyMark}";
+	}
+}
+
+/// Chronological trace and `goals.toml` gap diff for one selected telemetry session.
+class SessionTraceSummary {
+	/// Session metadata record.
+	public SessionRecord session;
+	/// Ordered events (`seq ASC`).
+	public Vector<TelemetryEvent> events = [];
+	/// Recorded check results inside this session.
+	public Vector<CheckResultRecord> checks = [];
+	/// Count of error events (`kind == error` or `!ok`).
+	public int errorCount = 0;
+	/// Count of frame-budget hitch or dropout metrics.
+	public int hitchCount = 0;
+	/// Observed actions declared in `goals.toml`.
+	public Vector<string> matchedActions = [];
+	/// Observed actions missing from `goals.toml`.
+	public Vector<string> unmappedActions = [];
+	/// Declared actions not observed in this session.
+	public Vector<string> unexercisedActions = [];
+
+	/// Builds a trace summary for `session`.
+	public SessionTraceSummary(SessionRecord session) {
+		self.session = session;
+		self.events = [];
+		self.checks = [];
+		self.matchedActions = [];
+		self.unmappedActions = [];
+		self.unexercisedActions = [];
+	}
+}
+
+/// Discovers single or multi-repo `goals.toml` trees and queries `SessionStore`.
+class GoalsDiscovery {
+	/// Formats a ratio in `[0.0, 1.0]` as a whole-percent badge (`100%`, `73%`).
+	class string formatPercent(double ratio) {
+		double clamped = ratio < 0.0 ? 0.0 : (ratio > 1.0 ? 1.0 : ratio);
+		int pct = (int)(clamped * 100.0 + 0.5);
+		return f"{pct}%";
+	}
+
+	private class bool isSkippedDir(string name) { return name.isEmpty() || name.startsWith(".") || name == "build" || name == "node_modules" || name == "target" || name == "result" || name == "dist" || name == "vendor"; }
+
+	private class bool isBuiltInCommand(string name) { return name.startsWith("history.") || name == "commands.state" || name == "document.digest" || name.startsWith("goals.") || name.startsWith("telemetry."); }
+
+	/// Loads JSON receipt check records from `<repoPath>/build/goals/*.json`.
+	class Vector<CheckResultRecord> loadReceiptChecks(string repoPath) {
+		Vector<CheckResultRecord> out = [];
+		string receiptDir = PathTools.join(PathTools.join(repoPath, "build"), "goals");
+		if (!FileSystem.isDir(receiptDir)) { return out; }
+		Vector<string> entries = FileSystem.listDir(receiptDir);
+		entries.sort();
+		for name in entries {
+			if (!name.endsWith(".json")) { continue; }
+			string fullPath = PathTools.join(receiptDir, name);
+			if (!FileSystem.isFile(fullPath)) { continue; }
+			try {
+				JSONValue doc = JSONValue.parse(FileSystem.readText(fullPath));
+				if (!doc.isObject() || !doc.has("checks") || !doc.get("checks").isArray()) { continue; }
+				JSONValue checks = doc.get("checks");
+				for (int i = 0; i < checks.length; i++) {
+					JSONValue item = checks.at(i);
+					if (!item.isObject() || !item.has("nodeId") || !item.get("nodeId").isString()) { continue; }
+					string sid = item.has("sessionId") && item.get("sessionId").isString() ? item.get("sessionId").asString() : "";
+					string nodeId = item.get("nodeId").asString();
+					string variant = item.has("variant") && item.get("variant").isString() ? item.get("variant").asString() : "default";
+					string kindName = item.has("checkKind") && item.get("checkKind").isString() ? item.get("checkKind").asString() : "truth";
+					string statusName = item.has("status") && item.get("status").isString() ? item.get("status").asString() : "gap";
+					string summary = item.has("summary") && item.get("summary").isString() ? item.get("summary").asString() : "";
+					string artifactPath = item.has("artifactPath") && item.get("artifactPath").isString() ? item.get("artifactPath").asString() : "";
+					string metricsJson = "{}";
+					if (item.has("metrics") && item.get("metrics").isObject()) {
+						metricsJson = item.get("metrics").stringify();
+					} else if (item.has("metricsJson") && item.get("metricsJson").isString()) {
+						metricsJson = item.get("metricsJson").asString();
+					}
+					out.push(CheckResultRecord(sid, nodeId, variant, CheckKinds.parse(kindName), CheckStatuses.parse(statusName), summary, metricsJson, artifactPath));
+				}
+			} catch (string ignored) {}
+		}
+		return out;
+	}
+
+	/// Loads merged check results for `app` from local receipts and `dbPath`.
+	class Vector<CheckResultRecord> loadChecks(string app, string repoPath, string dbPath) {
+		Vector<CheckResultRecord> merged = GoalsDiscovery.loadReceiptChecks(repoPath);
+		if (!dbPath.isEmpty() && FileSystem.isFile(dbPath)) {
+			SessionStore store = SessionStore.openReadOnly(dbPath);
+			try {
+				for rec in store.query().latestChecks(app) {
+					merged.push(rec);
+				}
+			} finally {
+				store.close();
+			}
+		}
+		return merged;
+	}
+
+	private class void tryAddRepo(Vector<GoalRepoEntry> out, string label, string repoDir, string dbPath) {
+		string manifestPath = PathTools.join(repoDir, "goals.toml");
+		if (!FileSystem.isFile(manifestPath)) { return; }
+		try {
+			GoalManifest manifest = GoalManifest.load(manifestPath);
+			Vector<CheckResultRecord> checks = GoalsDiscovery.loadChecks(manifest.app, repoDir, dbPath);
+			GoalReport report = GoalGraph(manifest).evaluate(checks, null);
+			string repoName = label.isEmpty() ? manifest.app : label;
+			out.push(GoalRepoEntry(repoName, repoDir, manifestPath, manifest, report));
+		} catch (string ignored) {}
+	}
+
+	/// Discovers a single `goals.toml` or all `*/goals.toml` and `*/*/goals.toml` under `rootDir`.
+	class Vector<GoalRepoEntry> discover(string rootDir, string dbPath) {
+		Vector<GoalRepoEntry> out = [];
+		string absRoot = PathTools.absolute(rootDir);
+		if (FileSystem.isFile(absRoot) && PathTools.basename(absRoot) == "goals.toml") {
+			string dir = PathTools.dirname(absRoot);
+			GoalsDiscovery.tryAddRepo(out, PathTools.basename(dir), dir, dbPath);
+			return out;
+		}
+		if (!FileSystem.isDir(absRoot)) { return out; }
+
+		// Direct single-repo workspace.
+		if (FileSystem.isFile(PathTools.join(absRoot, "goals.toml"))) {
+			GoalsDiscovery.tryAddRepo(out, PathTools.basename(absRoot), absRoot, dbPath);
+			return out;
+		}
+
+		// Multi-repo root: inspect depth 1 (org/repo or direct repos) and depth 2 (org/repo).
+		Vector<string> level1 = FileSystem.listDir(absRoot);
+		level1.sort();
+		for name1 in level1 {
+			if (GoalsDiscovery.isSkippedDir(name1)) { continue; }
+			string dir1 = PathTools.join(absRoot, name1);
+			if (!FileSystem.isDir(dir1)) { continue; }
+			if (FileSystem.isFile(PathTools.join(dir1, "goals.toml"))) {
+				GoalsDiscovery.tryAddRepo(out, name1, dir1, dbPath);
+				continue;
+			}
+			Vector<string> level2 = FileSystem.listDir(dir1);
+			level2.sort();
+			for name2 in level2 {
+				if (GoalsDiscovery.isSkippedDir(name2)) { continue; }
+				string dir2 = PathTools.join(dir1, name2);
+				if (!FileSystem.isDir(dir2)) { continue; }
+				if (FileSystem.isFile(PathTools.join(dir2, "goals.toml"))) {
+					GoalsDiscovery.tryAddRepo(out, f"{name1}/{name2}", dir2, dbPath);
+				}
+			}
+		}
+		return out;
+	}
+
+	/// Re-evaluates `repo.report` from `repo.manifest` and latest checks in `dbPath`.
+	class void reevaluateRepo(GoalRepoEntry repo, string dbPath) {
+		Vector<CheckResultRecord> checks = GoalsDiscovery.loadChecks(repo.manifest.app, repo.repoPath, dbPath);
+		repo.report = GoalGraph(repo.manifest).evaluate(checks, null);
+	}
+
+	private class bool matchesFilter(CoverageSummary summary, string filterMode) {
+		if (filterMode == "failing") { return summary.failCount > 0; }
+		if (filterMode == "gaps") { return summary.failCount > 0 || summary.gapCount > 0; }
+		return true;
+	}
+
+	private class bool matchesQuery(string needle, string id, string title) {
+		if (needle.isEmpty()) { return true; }
+		return id.toLower().contains(needle) || title.toLower().contains(needle);
+	}
+
+	/// Builds the filtered flattened tree rows across all discovered repos.
+	class Vector<TreeNodeItem> buildTreeRows(Vector<GoalRepoEntry> repos, string filterMode, string searchQuery) {
+		Vector<TreeNodeItem> rows = [];
+		string needle = searchQuery.trim().toLower();
+		for (int rIdx = 0; rIdx < repos.length; rIdx++) {
+			GoalRepoEntry repo = repos.get(rIdx);
+			if (!GoalsDiscovery.matchesFilter(repo.report.overall, filterMode) && needle.isEmpty()) { continue; }
+			bool repoMatchesQuery = GoalsDiscovery.matchesQuery(needle, repo.manifest.app, repo.repoName);
+			Vector<TreeNodeItem> repoChildren = [];
+
+			for goal in repo.report.goals {
+				if (!GoalsDiscovery.matchesFilter(goal.summary, filterMode)) { continue; }
+				bool goalMatched = repoMatchesQuery || GoalsDiscovery.matchesQuery(needle, goal.nodeId, goal.title);
+				Vector<TreeNodeItem> goalChildren = [];
+
+				for journey in goal.children {
+					if (!GoalsDiscovery.matchesFilter(journey.summary, filterMode)) { continue; }
+					bool journeyMatched = goalMatched || GoalsDiscovery.matchesQuery(needle, journey.nodeId, journey.title);
+					Vector<TreeNodeItem> journeyChildren = [];
+
+					for action in journey.children {
+						if (!GoalsDiscovery.matchesFilter(action.summary, filterMode)) { continue; }
+						if (journeyMatched || GoalsDiscovery.matchesQuery(needle, action.nodeId, action.title)) {
+							journeyChildren.push(TreeNodeItem(rIdx, "action", action.nodeId, action.title, 3, action.summary));
+						}
+					}
+					if (journeyMatched || !journeyChildren.isEmpty()) {
+						goalChildren.push(TreeNodeItem(rIdx, "journey", journey.nodeId, journey.title, 2, journey.summary));
+						for child in journeyChildren { goalChildren.push(child); }
+					}
+				}
+				if (goalMatched || !goalChildren.isEmpty()) {
+					repoChildren.push(TreeNodeItem(rIdx, "goal", goal.nodeId, goal.title, 1, goal.summary));
+					for child in goalChildren { repoChildren.push(child); }
+				}
+			}
+
+			if (repoMatchesQuery || !repoChildren.isEmpty()) {
+				rows.push(TreeNodeItem(rIdx, "repo", repo.manifest.app, repo.repoName, 0, repo.report.overall, repo.dirty));
+				for child in repoChildren { rows.push(child); }
+			}
+		}
+		return rows;
+	}
+
+	private class void appendRollupCells(NodeRollup node, Vector<CheckCell> out) {
+		for cell in node.checks { out.push(cell); }
+		for child in node.children { GoalsDiscovery.appendRollupCells(child, out); }
+	}
+
+	/// Collects all 5-check cells relevant to the selected `TreeNodeItem`.
+	class Vector<CheckCell> cellsForNode(GoalRepoEntry repo, TreeNodeItem item) {
+		Vector<CheckCell> out = [];
+		if (item.kind == "repo") {
+			for goal in repo.report.goals { GoalsDiscovery.appendRollupCells(goal, out); }
+			for orphan in repo.report.orphanJourneys { GoalsDiscovery.appendRollupCells(orphan, out); }
+			return out;
+		}
+		for goal in repo.report.goals {
+			if (item.kind == "goal" && goal.nodeId == item.nodeId) {
+				GoalsDiscovery.appendRollupCells(goal, out);
+				return out;
+			}
+			for journey in goal.children {
+				if (item.kind == "journey" && journey.nodeId == item.nodeId) {
+					GoalsDiscovery.appendRollupCells(journey, out);
+					return out;
+				}
+				for action in journey.children {
+					if (item.kind == "action" && action.nodeId == item.nodeId) {
+						GoalsDiscovery.appendRollupCells(action, out);
+						return out;
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	/// Loads recent sessions from `dbPath`.
+	class Vector<SessionRecord> loadSessions(string dbPath, string appFilter = "", int limit = 100) {
+		if (dbPath.isEmpty() || !FileSystem.isFile(dbPath)) { return []; }
+		SessionStore store = SessionStore.openReadOnly(dbPath);
+		try {
+			return store.query().recentSessions(appFilter, "", limit);
+		} finally {
+			store.close();
+		}
+	}
+
+	/// Checks whether `ev` is a frame-hitch or audio-dropout metric against `frameBudgetMs`.
+	class bool isHitchMetric(TelemetryEvent ev, double frameBudgetMs) {
+		if (ev.kind != TELEMETRY_EVENT_METRIC) { return false; }
+		string lower = ev.name.toLower();
+		if (lower.contains("hitch") || lower.contains("dropout")) { return true; }
+		if (lower.contains("frame_ms") || lower.contains("frame.ms") || lower.contains("frame_time_ms")) {
+			JSONValue detail = JSONValue.parse(ev.detailJson);
+			if (detail.isObject() && detail.has("value") && detail.get("value").isNumber()) {
+				return detail.get("value").asFloat() > frameBudgetMs;
+			}
+		}
+		return false;
+	}
+
+	/// Loads full chronological trace and `goals.toml` gap diff for `sessionId`.
+	class SessionTraceSummary? inspectSession(string dbPath, string sessionId, GoalManifest? manifest) {
+		if (dbPath.isEmpty() || !FileSystem.isFile(dbPath) || sessionId.isEmpty()) { return null; }
+		SessionStore store = SessionStore.openReadOnly(dbPath);
+		try {
+			SessionQuery q = store.query();
+			SessionRecord? rec = q.session(sessionId);
+			if (rec == null) { return null; }
+			var summary = SessionTraceSummary(rec);
+			summary.events = q.sessionEvents(rec.id, 1000, 0);
+			summary.checks = q.sessionChecks(rec.id);
+
+			double frameBudgetMs = manifest != null ? manifest.budget.frameMs : 16.67;
+			Set<string> observed = Set();
+			Vector<string> observedOrder = [];
+			for ev in summary.events {
+				if (ev.kind == TELEMETRY_EVENT_ERROR || !ev.ok) { summary.errorCount++; }
+				if (GoalsDiscovery.isHitchMetric(ev, frameBudgetMs)) { summary.hitchCount++; }
+				if (ev.kind == TELEMETRY_EVENT_ACTION && !observed.contains(ev.name)) {
+					observed.add(ev.name);
+					observedOrder.push(ev.name);
+				}
+			}
+
+			if (manifest != null) {
+				Set<string> declared = Set();
+				for a in manifest.actions {
+					declared.add(a.id);
+					declared.add(a.command);
+				}
+				for name in observedOrder {
+					if (declared.contains(name)) { summary.matchedActions.push(name); }
+					else if (!GoalsDiscovery.isBuiltInCommand(name)) { summary.unmappedActions.push(name); }
+				}
+				for a in manifest.actions {
+					if (!observed.contains(a.id) && !observed.contains(a.command)) { summary.unexercisedActions.push(a.id); }
+				}
+			}
+			return summary;
+		} finally {
+			store.close();
+		}
+	}
+}
