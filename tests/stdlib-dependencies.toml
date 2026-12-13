@@ -19,7 +19,8 @@ schema = 1
 [supplied.common]
 headers = [
 	"algorithm", "atomic",
-	"assert.h", "ctype.h", "errno.h", "float.h", "inttypes.h", "limits.h", "locale.h", "math.h",
+	"arm_neon.h", "assert.h", "cpuid.h", "ctype.h", "emmintrin.h", "errno.h", "float.h", "immintrin.h",
+	"inttypes.h", "limits.h", "locale.h", "math.h",
 	"setjmp.h", "signal.h", "stdalign.h", "stdarg.h", "stdatomic.h", "stdbool.h", "stddef.h",
 	"stdint.h", "stdio.h", "stdlib.h", "stdnoreturn.h", "string.h", "time.h", "wchar.h", "wctype.h",
 ]
@@ -31,7 +32,7 @@ headers = [
 [supplied.linux]
 libraries = ["c", "m", "pthread", "dl", "rt", "util", "resolv"]
 headers = [
-	"arpa/*", "dirent.h", "dlfcn.h", "endian.h", "fcntl.h", "fnmatch.h", "glob.h", "grp.h", "linux/*", "net/*",
+	"arpa/*", "dirent.h", "dlfcn.h", "elf.h", "endian.h", "fcntl.h", "fnmatch.h", "glob.h", "grp.h", "link.h", "linux/*", "net/*",
 	"netdb.h", "netinet/*", "poll.h", "pthread.h", "pty.h", "pwd.h", "regex.h", "sched.h",
 	"semaphore.h", "sound/*", "spawn.h", "strings.h", "sys/*", "termios.h", "unistd.h", "utime.h",
 ]
@@ -67,7 +68,7 @@ headers = [
 	"IOSurface/IOSurface.h", "IOSurface/IOSurfaceRef.h", "FSKit/*", "IOUSBHost/*", "bsm/libbsm.h", "crt_externs.h", "servers/bootstrap.h", "uuid/uuid.h",
 	"TargetConditionals.h", "dispatch/dispatch.h", "os/workgroup.h",
 	"AppKit/*", "AudioToolbox/*", "AVFoundation/*", "Carbon/*", "CFNetwork/*", "CommonCrypto/*",
-	"CoreAudio/*", "CoreBluetooth/*", "CoreFoundation/*", "CoreGraphics/*", "CoreHaptics/*", "CoreMIDI/*",
+	"CoreAudio/*", "CoreBluetooth/*", "CoreFoundation/*", "CoreGraphics/*", "CoreHaptics/*", "CoreMedia/*", "CoreMIDI/*",
 	"CoreServices/*", "CoreText/*", "CoreVideo/*", "Foundation/*", "GameController/*", "ImageIO/*",
 	"IOBluetooth/*", "IOKit/*", "Metal/*",
 	"MetalPerformanceShaders/*", "Network/*",
@@ -98,7 +99,7 @@ frameworks = [
 headers = [
 	"TargetConditionals.h", "crt_externs.h", "dispatch/dispatch.h", "os/workgroup.h",
 	"AudioToolbox/*", "AVFAudio/*", "AVFoundation/*", "CFNetwork/*", "CommonCrypto/*", "CoreAudio/*",
-	"CoreBluetooth/*", "CoreFoundation/*", "CoreGraphics/*", "CoreHaptics/*", "CoreMIDI/*", "CoreText/*",
+	"CoreBluetooth/*", "CoreFoundation/*", "CoreGraphics/*", "CoreHaptics/*", "CoreMedia/*", "CoreMIDI/*", "CoreText/*",
 	"CoreVideo/*", "Foundation/*", "GameController/*", "ImageIO/*",
 	"CoreImage/CoreImage.h", "IOSurface/IOSurfaceObjC.h", "IOSurface/IOSurfaceRef.h",
 	"Metal/*", "MetalPerformanceShaders/*", "Network/*", "QuartzCore/*", "Security/*", "UIKit/*", "UniformTypeIdentifiers/*", "Vision/*", "WebKit/*",
@@ -130,7 +131,7 @@ headers = [
 	"aclapi.h", "afunix.h", "audioclient.h", "avrt.h", "bluetoothapis.h", "functiondiscoverykeys_devpkey.h",
 	"hidpi.h", "hidsdi.h", "imm.h", "initguid.h", "ks.h", "ksmedia.h", "mmdeviceapi.h", "projectedfslib.h",
 	"sddl.h", "setupapi.h", "uiautomation.h", "wincodec.h", "winusb.h", "ws2bth.h",
-	"appmodel.h", "bcrypt.h", "commctrl.h", "commdlg.h", "cor.h", "d3d11_1.h", "d3d12.h", "direct.h", "dwmapi.h", "dxgi1_2.h", "dxgi1_3.h", "dxgi1_6.h", "io.h", "objbase.h", "objidl.h", "ole2.h",
+	"appmodel.h", "bcrypt.h", "commctrl.h", "commdlg.h", "cor.h", "d3d11_1.h", "d3d12.h", "direct.h", "dwmapi.h", "dxgi1_2.h", "dxgi1_3.h", "dxgi1_6.h", "intrin.h", "io.h", "objbase.h", "objidl.h", "ole2.h",
 	"oleauto.h", "process.h", "shellapi.h", "shlobj.h", "shlwapi.h", "shobjidl.h", "tlhelp32.h",
 	"uxtheme.h", "inspectable.h", "oleacc.h", "winbase.h", "wincrypt.h", "windef.h", "windows.h", "windowsx.h", "winhttp.h",
 	"winioctl.h", "winnls.h", "winsock2.h", "winternl.h", "ws2tcpip.h", "xinput.h",
@@ -155,7 +156,7 @@ binaries = [
 [supplied.web]
 libraries = ["c", "m", "pthread", "dl"]
 headers = [
-	"emscripten.h", "emscripten/*",
+	"emscripten.h", "emscripten/*", "wasm_simd128.h",
 	"arpa/*", "dirent.h", "dlfcn.h", "fcntl.h", "fnmatch.h", "glob.h", "grp.h",
 	"net/*", "netdb.h", "netinet/*", "poll.h", "pthread.h", "pwd.h", "regex.h",
 	"sched.h", "semaphore.h", "strings.h", "sys/*", "termios.h", "unistd.h", "utime.h",
@@ -182,6 +183,22 @@ dependency = "libwayland-client"
 os = "linux"
 source = "UI/Native/Linux/Wayland/GPUConnection.c"
 name = "libwayland-client.so.0"
+
+# A captured window draws a shared GPU frame the Vulkan import refuses (an
+# NVIDIA compressed layout, YUV, 10-bit RGB) through the GPU driver's EGL and
+# GLES, loaded through their vendor-neutral loaders only when such a frame is
+# captured. A machine without them reports the frame as not capturable.
+[[feature-loads]]
+dependency = "libEGL"
+os = "linux"
+source = "UI/Native/Linux/Wayland/SharedFrameGles.c"
+name = "libEGL.so.1"
+
+[[feature-loads]]
+dependency = "libGLESv2"
+os = "linux"
+source = "UI/Native/Linux/Wayland/SharedFrameGles.c"
+name = "libGLESv2.so.2"
 
 # The winui toolkit module loads the Windows App Runtime's bootstrapper when
 # it is probed, from beside the program or from the runtime's installed
