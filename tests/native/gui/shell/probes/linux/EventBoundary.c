@@ -1,4 +1,5 @@
 #include "EventBoundary.h"
+#include "UI/Native/Linux/Wayland/Window.h"
 #include "UI/Native/Shim/Shim.h"
 #include "../../../linux/VulkanPresent.h"
 #include <stdlib.h>
@@ -21,13 +22,15 @@ static int rejected;
 static bool armed;
 
 /* Observe successful native presentation without changing the result: a
- * frame presented on the surface, or handed to GTK as a picture. */
+ * frame presented on the Vulkan surface, or painted onto the mapped Wayland
+ * software surface. */
 static void observedPresent(VkSurfaceKHR surface) { (void)surface; frames++; }
 
-void __real_btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *pixels, int pixelWidth, int pixelHeight);
-void __wrap_btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *pixels, int pixelWidth, int pixelHeight) {
-    __real_btrcShimWindowShowPicture(window, pixels, pixelWidth, pixelHeight);
-    frames++;
+bool __real_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t stride, const BtrcWaylandDamage *damage);
+bool __wrap_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t stride, const BtrcWaylandDamage *damage) {
+    bool ok = __real_btrcWaylandWindowPaintDamage(window, pixels, width, height, stride, damage);
+    if (ok && btrcWaylandWindowMapped(window)) { frames++; }
+    return ok;
 }
 
 int eventBoundaryFrames(void) { return frames; }

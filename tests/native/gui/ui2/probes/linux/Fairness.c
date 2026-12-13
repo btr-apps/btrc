@@ -1,4 +1,5 @@
 #include "Fairness.h"
+#include "UI/Native/Linux/Wayland/Window.h"
 #include "UI/Native/Shim/Shim.h"
 #include "../../../linux/VulkanPresent.h"
 #include <assert.h>
@@ -164,10 +165,11 @@ static void presented(const void *presenter) {
     }
 }
 static void observedPresent(VkSurfaceKHR surface) { presented((const void *)(uintptr_t)surface); }
-void __real_btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *pixels, int pixelWidth, int pixelHeight);
-void __wrap_btrcShimWindowShowPicture(BtrcShimWindow *window, const unsigned char *pixels, int pixelWidth, int pixelHeight) {
-    __real_btrcShimWindowShowPicture(window, pixels, pixelWidth, pixelHeight);
-    presented(window);
+bool __real_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t stride, const BtrcWaylandDamage *damage);
+bool __wrap_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t stride, const BtrcWaylandDamage *damage) {
+    bool ok = __real_btrcWaylandWindowPaintDamage(window, pixels, width, height, stride, damage);
+    if (ok && btrcWaylandWindowMapped(window)) { presented(window); }
+    return ok;
 }
 static void observed(const BtrcShimEvent *event, int result) {
     latestInput = result && event != NULL && event->type == BTRC_SHIM_EVENT_KEY_DOWN &&
