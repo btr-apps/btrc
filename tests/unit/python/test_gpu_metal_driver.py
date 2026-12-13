@@ -19,6 +19,7 @@ COMPUTE_CASES = (
     "wrap_host",
     "mapped_file",
     "textures",
+    "storage_mips",
     "shared_memory",
     "indirect_dispatch",
     "atomic_histogram",

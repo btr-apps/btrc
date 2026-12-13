@@ -778,6 +778,78 @@ static void caseRejected(void) {
 	harnessDriver->pipeline_destroy(everything);
 }
 
+/* Multi-mip storage images: write mip 0 via compute storage, generate the
+ * rest of the mip chain, and verify both mip 0 and the 1x1 tail. */
+static void caseStorageMips(void) {
+	enum { SIDE = 8, LEVELS = 4, TEXELS = SIDE * SIDE };
+	uint64_t bytes = TEXELS * 4u;
+	BtrcGpuTexture* source = harnessTexture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, SIDE, SIDE, 1u, 1u, 1u,
+		BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_COPY_DESTINATION);
+	BtrcGpuTexture* overlay = harnessTexture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, SIDE, SIDE, 1u, 1u, 1u,
+		BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_COPY_DESTINATION);
+	BtrcGpuTexture* target = harnessTexture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, SIDE, SIDE, 1u, LEVELS, 1u,
+		BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_STORAGE | BTRC_GPU_TEXTURE_COPY_SOURCE | BTRC_GPU_TEXTURE_COPY_DESTINATION);
+	BtrcGpuBuffer* upload = harnessBuffer(2u * bytes, BTRC_GPU_STORAGE_UPLOAD, BTRC_GPU_BUFFER_COPY_SOURCE);
+	BtrcGpuBuffer* mip0Readback = harnessBuffer(bytes, BTRC_GPU_STORAGE_READBACK, BTRC_GPU_BUFFER_COPY_DESTINATION);
+	BtrcGpuBuffer* tailReadback = harnessBuffer(4u, BTRC_GPU_STORAGE_READBACK, BTRC_GPU_BUFFER_COPY_DESTINATION);
+	unsigned char* texels = harnessDriver->buffer_contents(upload);
+	for (uint32_t y = 0u; y < SIDE; y++) {
+		for (uint32_t x = 0u; x < SIDE; x++) {
+			uint32_t off = (y * SIDE + x) * 4u;
+			texels[off] = x < SIDE / 2u ? 55u : 215u;
+			texels[off + 1u] = x < SIDE / 2u ? 155u : 35u;
+			texels[off + 2u] = 55u;
+			texels[off + 3u] = 255u;
+			texels[bytes + off] = 0u;
+			texels[bytes + off + 1u] = 0u;
+			texels[bytes + off + 2u] = 0u;
+			texels[bytes + off + 3u] = 255u;
+		}
+	}
+	BtrcGpuTextureRegion whole = {.mipLevel = 0u, .width = SIDE, .height = SIDE, .depth = 1u};
+	BtrcGpuTextureRegion sourceRegion = whole;
+	sourceRegion.texture = source;
+	BtrcGpuTextureRegion overlayRegion = whole;
+	overlayRegion.texture = overlay;
+	BtrcGpuTextureRegion targetRegion = whole;
+	targetRegion.texture = target;
+	BtrcGpuTextureRegion tailRegion = {.texture = target, .mipLevel = LEVELS - 1u, .width = 1u, .height = 1u, .depth = 1u};
+	BtrcGpuTexelLayout first = {.offset = 0u, .bytesPerRow = SIDE * 4u, .rowsPerImage = SIDE};
+	BtrcGpuTexelLayout second = {.offset = bytes, .bytesPerRow = SIDE * 4u, .rowsPerImage = SIDE};
+	BtrcGpuTexelLayout tailLayout = {.offset = 0u, .bytesPerRow = 4u, .rowsPerImage = 1u};
+	BtrcGpuPipeline* pipeline = harnessComputePipeline(&invert__gpu);
+	unsigned char uniforms[invert__gpu__uniformSize] = {0};
+	float gain = 1.0f;
+	memcpy(uniforms + invert__gpu__offset_gain, &gain, sizeof gain);
+	BtrcGpuBoundResource resources[] = {
+		{.slot = 1u, .stage = COMPUTE, .texture = source},
+		{.slot = 2u, .stage = COMPUTE, .texture = target},
+		{.slot = 3u, .stage = COMPUTE, .texture = overlay},
+	};
+	BtrcGpuBatch* batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_copy_buffer_to_texture(batch, upload, &first, &sourceRegion, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_copy_buffer_to_texture(batch, upload, &second, &overlayRegion, &harnessError), "%s", harnessError.message);
+	harnessDispatch(batch, pipeline, &invert__gpu, uniforms, resources, 3u, SIDE, SIDE, 1u);
+	HARNESS_CHECK(harnessDriver->batch_generate_mipmaps(batch, target, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_copy_texture_to_buffer(batch, &targetRegion, mip0Readback, &first, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_copy_texture_to_buffer(batch, &tailRegion, tailReadback, &tailLayout, &harnessError), "%s", harnessError.message);
+	harnessFinish(batch);
+	const unsigned char* mip0 = harnessDriver->buffer_contents(mip0Readback);
+	HARNESS_CHECK(abs((int)mip0[0] - 200) <= 1 && abs((int)mip0[1] - 100) <= 1 && abs((int)mip0[2] - 200) <= 1 && mip0[3] == 255u,
+		"mip 0 left texel (%u, %u, %u, %u)", mip0[0], mip0[1], mip0[2], mip0[3]);
+	const unsigned char* tail = harnessDriver->buffer_contents(tailReadback);
+	/* Inverted left is (200, 100, 200), right is (40, 220, 200); average is (120, 160, 200, 255). */
+	HARNESS_CHECK(abs((int)tail[0] - 120) <= 2 && abs((int)tail[1] - 160) <= 2 && abs((int)tail[2] - 200) <= 2 && tail[3] == 255u,
+		"1x1 tail texel (%u, %u, %u, %u)", tail[0], tail[1], tail[2], tail[3]);
+	harnessDriver->pipeline_destroy(pipeline);
+	harnessDriver->buffer_destroy(upload);
+	harnessDriver->buffer_destroy(mip0Readback);
+	harnessDriver->buffer_destroy(tailReadback);
+	harnessDriver->texture_destroy(source);
+	harnessDriver->texture_destroy(overlay);
+	harnessDriver->texture_destroy(target);
+}
+
 int main(int argc, char** argv) {
 	static const HarnessCase cases[] = {
 		{"limits", caseLimits},
@@ -786,6 +858,7 @@ int main(int argc, char** argv) {
 		{"wrap_host", caseWrapHost},
 		{"mapped_file", caseMappedFile},
 		{"textures", caseTextures},
+		{"storage_mips", caseStorageMips},
 		{"shared_memory", caseShared},
 		{"indirect_dispatch", caseIndirect},
 		{"atomic_histogram", caseHistogram},

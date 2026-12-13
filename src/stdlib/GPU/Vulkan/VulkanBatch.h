@@ -1111,7 +1111,7 @@ static void bvk_use_bindings(BvkEncoder* encoder, const BvkBindings* bindings) {
                 bvk_use_image(encoder, texture, 0, texture->mips, 0, texture->layers, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, stages, VK_ACCESS_SHADER_READ_BIT);
             } else if (binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE && resource->texture != NULL) {
                 BtrcGpuTexture* texture = resource->texture;
-                bvk_use_image(encoder, texture, 0, texture->mips, 0, texture->layers, VK_IMAGE_LAYOUT_GENERAL, stages, access);
+                bvk_use_image(encoder, texture, 0, 1, 0, texture->layers, VK_IMAGE_LAYOUT_GENERAL, stages, access);
             }
         }
     }
@@ -1372,8 +1372,10 @@ static bool bvk_bind(BvkEncoder* encoder, const BvkBindings* bindings, BtrcGpuEr
                     sampler = resource->sampler != NULL ? resource->sampler->sampler : device->defaultSampler;
                     samplerId = resource->sampler != NULL ? resource->sampler->object.id : 0u;
                 }
-                VkImageLayout layout = binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                images[count] = (VkDescriptorImageInfo){sampler, resource->texture->view, layout};
+                bool storage = binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE;
+                VkImageLayout layout = storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                VkImageView imageView = (storage && resource->texture->storageView != VK_NULL_HANDLE) ? resource->texture->storageView : resource->texture->view;
+                images[count] = (VkDescriptorImageInfo){sampler, imageView, layout};
                 write.pImageInfo = &images[count];
                 key.primary = resource->texture->object.id;
                 key.secondary = samplerId;

@@ -362,7 +362,8 @@ struct BtrcGpuTexture {
     VkImageAspectFlags aspect;
     uint32_t layers; /* array layers; 1 for a 3D texture */
     uint32_t mips;
-    VkImageView view; /* every mip and layer, for sampling and storage */
+    VkImageView view;        /* every mip and layer, for sampling */
+    VkImageView storageView; /* mip 0 of every layer, for storage when mips > 1 */
     BvkView* views;   /* one mip of one layer or slice, for attachments */
     uint32_t viewCount;
     uint32_t viewCapacity;
@@ -1622,6 +1623,7 @@ static void bvk_texture_free(BtrcGpuTexture* texture) {
         for (uint32_t index = 0; index < texture->viewCount; index++) { bvk_framebuffers_forget(device, texture->views[index].view); }
     }
     for (uint32_t index = 0; index < texture->viewCount; index++) { device->vk.DestroyImageView(device->device, texture->views[index].view, NULL); }
+    if (texture->storageView != VK_NULL_HANDLE) { device->vk.DestroyImageView(device->device, texture->storageView, NULL); }
     if (texture->view != VK_NULL_HANDLE) { device->vk.DestroyImageView(device->device, texture->view, NULL); }
     /* A swapchain owns its images. */
     if (texture->surface == NULL) {
@@ -1659,7 +1661,13 @@ static bool bvk_texture_finish(BtrcGpuTexture* texture, BtrcGpuError* error) {
         .format = texture->format,
         .subresourceRange = {aspect, 0, texture->mips, 0, texture->layers},
     };
-    return bvk_check(device, device->vk.CreateImageView(device->device, &view, NULL, &texture->view), "vkCreateImageView", error);
+    if (!bvk_check(device, device->vk.CreateImageView(device->device, &view, NULL, &texture->view), "vkCreateImageView", error)) { return false; }
+    if (texture->mips > 1u && (texture->descriptor.usage & BTRC_GPU_TEXTURE_STORAGE) != 0u) {
+        VkImageViewCreateInfo storage = view;
+        storage.subresourceRange.levelCount = 1u;
+        if (!bvk_check(device, device->vk.CreateImageView(device->device, &storage, NULL, &texture->storageView), "vkCreateImageView", error)) { return false; }
+    }
+    return true;
 }
 
 static BtrcGpuTexture* bvk_texture_create(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuError* error) {

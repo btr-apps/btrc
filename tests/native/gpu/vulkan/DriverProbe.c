@@ -1954,6 +1954,77 @@ static void case_shared_dmabuf(void) {
 #endif
 }
 
+/* Multi-mip storage images: Vulkan requires levelCount == 1 on STORAGE_IMAGE
+ * views even when the texture has a full mip chain. Write mip 0 through
+ * storage, generate mipmaps, then sample the whole chain into a second
+ * multi-mip storage texture and verify both mip 0 and the 1x1 tail. */
+static void case_storage_mips(void) {
+    enum { SIDE = 8, LEVELS = 4, BYTES = SIDE * SIDE * 4 };
+    uint8_t pattern[BYTES];
+    for (uint32_t y = 0; y < SIDE; y++) {
+        for (uint32_t x = 0; x < SIDE; x++) {
+            uint8_t* p = &pattern[(y * SIDE + x) * 4u];
+            if (x < SIDE / 2u) {
+                p[0] = 200u; p[1] = 100u; p[2] = 50u; p[3] = 255u;
+            } else {
+                p[0] = 40u; p[1] = 220u; p[2] = 10u; p[3] = 255u;
+            }
+        }
+    }
+    uint32_t usage = BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_STORAGE | BTRC_GPU_TEXTURE_COPY_SOURCE | BTRC_GPU_TEXTURE_COPY_DESTINATION;
+    BtrcGpuTexture* source = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, SIDE, SIDE, 1u, 1u, 1u, usage);
+    BtrcGpuTexture* target = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, SIDE, SIDE, 1u, LEVELS, 1u, usage);
+    BtrcGpuTexture* second = make_texture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_RGBA8_UNORM, SIDE, SIDE, 1u, LEVELS, 1u, usage);
+    BtrcGpuTexture* arrayTex = make_texture(BTRC_GPU_TEXTURE_2D_ARRAY, BTRC_GPU_FORMAT_RGBA8_UNORM, 4u, 4u, 2u, 3u, 1u, BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_STORAGE);
+    BtrcGpuTexture* volumeTex = make_texture(BTRC_GPU_TEXTURE_3D, BTRC_GPU_FORMAT_RGBA8_UNORM, 4u, 4u, 4u, 3u, 1u, BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_STORAGE);
+    BtrcGpuPipeline* pipeline = compute_pipeline(&invert__gpu);
+    upload_texels(source, pattern, SIDE, SIDE, 4u);
+
+    BtrcGpuBatch* batch = begin();
+    Call firstCall;
+    call_init(&firstCall, &invert__gpu);
+    set_float(&firstCall, STRUCT_invert_GpuUniforms_strength, 1.0f);
+    bind_texture(&firstCall, 1, source, NULL);
+    bind_texture(&firstCall, 2, target, NULL);
+    dispatch(batch, pipeline, &firstCall, SIDE, SIDE, 1u);
+
+    BtrcGpuError error = {0};
+    succeeded(vk->batch_generate_mipmaps(batch, target, &error), &error, "batch_generate_mipmaps on storage texture");
+
+    Call secondCall;
+    call_init(&secondCall, &invert__gpu);
+    set_float(&secondCall, STRUCT_invert_GpuUniforms_strength, 1.0f);
+    bind_texture(&secondCall, 1, target, NULL);
+    bind_texture(&secondCall, 2, second, NULL);
+    dispatch(batch, pipeline, &secondCall, SIDE, SIDE, 1u);
+
+    BtrcGpuBuffer* targetMip0 = record_texel_readback(batch, target, SIDE, SIDE, 4u);
+    BtrcGpuBuffer* targetTail = make_buffer(4u, BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_READBACK);
+    BtrcGpuTexelLayout tailLayout = {0u, 4u, 1u};
+    BtrcGpuTextureRegion tailRegion = {.texture = target, .mipLevel = LEVELS - 1u, .width = 1u, .height = 1u, .depth = 1u};
+    succeeded(vk->batch_copy_texture_to_buffer(batch, &tailRegion, targetTail, &tailLayout, &error), &error, "readback tail mip");
+    BtrcGpuBuffer* secondMip0 = record_texel_readback(batch, second, SIDE, SIDE, 4u);
+    submit_and_wait(batch);
+
+    check_inverted(vk->buffer_contents(targetMip0), pattern, BYTES, false, "multi-mip storage write");
+    check_inverted(vk->buffer_contents(secondMip0), pattern, BYTES, true, "multi-mip sampled -> storage round-trip");
+    const uint8_t* tail = vk->buffer_contents(targetTail);
+    /* Inverted left is (55, 155, 205, 0), inverted right is (215, 35, 245, 0); average is (135, 95, 225, 0). */
+    if (!(abs((int)tail[0] - 135) <= 2 && abs((int)tail[1] - 95) <= 2 && abs((int)tail[2] - 225) <= 2 && tail[3] == 0u)) {
+        fail("1x1 mip tail expected ~(135,95,225,0), got (%u,%u,%u,%u)", tail[0], tail[1], tail[2], tail[3]);
+    }
+
+    vk->buffer_destroy(targetMip0);
+    vk->buffer_destroy(targetTail);
+    vk->buffer_destroy(secondMip0);
+    vk->texture_destroy(arrayTex);
+    vk->texture_destroy(volumeTex);
+    vk->texture_destroy(source);
+    vk->texture_destroy(target);
+    vk->texture_destroy(second);
+    vk->pipeline_destroy(pipeline);
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char** argv) {
@@ -2006,6 +2077,8 @@ int main(int argc, char** argv) {
         case_general_blend_and_depth_only();
     } else if (strcmp(current, "shared_dmabuf") == 0) {
         case_shared_dmabuf();
+    } else if (strcmp(current, "storage_mips") == 0) {
+        case_storage_mips();
     } else if (strcmp(current, "validation_control") == 0) {
         case_validation_control();
     } else {
