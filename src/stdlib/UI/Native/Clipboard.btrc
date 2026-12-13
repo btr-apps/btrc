@@ -60,19 +60,24 @@ class Clipboard {
 	}
 }
 
+/// Platform-backed `IClipboardOffers` adapter querying the native clipboard revision and formats.
 class SystemClipboardOffers implements IClipboardOffers {
+	/// Creates a system clipboard offers adapter.
 	public SystemClipboardOffers() {}
 
+	/// Returns the current native clipboard revision, or a negative value when unavailable.
 	public long long revision() {
 		GUI.clipboard();
 		return btrcClipboardRevision();
 	}
 
+	/// Returns the bitwise union of currently offered `ClipboardFormat` values.
 	public int formats() {
 		GUI.clipboard();
 		return btrcClipboardFormats();
 	}
 
+	/// Requests a lazy transfer handle for `format` at `revision` capped to `maximumBytes`.
 	public IClipboardTransfer? request(long long revision, ClipboardFormat format, int maximumBytes) {
 		GUI.clipboard();
 		BtrcClipboardRead* handle = btrcClipboardRequest(revision, (int)format, maximumBytes);
@@ -81,17 +86,19 @@ class SystemClipboardOffers implements IClipboardOffers {
 	}
 }
 
+/// Single-use native clipboard transfer reading up to a configured byte cap off the UI thread.
 class SystemClipboardRead implements IClipboardTransfer {
 	private BtrcClipboardRead* _handle;
 	private int _maximum;
 
+	/// Wraps a native clipboard transfer handle bounded by `maximum` bytes.
 	public SystemClipboardRead(BtrcClipboardRead* handle, int maximum) {
 		self._handle = handle;
 		self._maximum = maximum;
 	}
 
-	@blocking(threadWait)
-	public Bytes? read() {
+	/// Reads the transferred clipboard payload bytes, blocking off the UI thread as needed.
+	@blocking(threadWait) public Bytes? read() {
 		if (self._handle == NULL) { return null; }
 		BlockingGuard.check("Clipboard.read");
 		try {
@@ -104,6 +111,7 @@ class SystemClipboardRead implements IClipboardTransfer {
 		} finally { self.close(); }
 	}
 
+	/// Releases the underlying native clipboard read handle.
 	public void close() {
 		if (self._handle == NULL) { return; }
 		btrcClipboardRelease(self._handle);
@@ -113,12 +121,15 @@ class SystemClipboardRead implements IClipboardTransfer {
 	public void __del__() { self.close(); }
 }
 
+/// Periodic UI-executor subscription polling clipboard revision changes without reading payloads.
 class ClipboardSubscription implements IApplicationWork, ICallbackRegistration {
 	private ClipboardChanges _changes;
 	private ICallbackRegistration? _turn = null;
 
+	/// Creates a clipboard change subscription driving `changes`.
 	public ClipboardSubscription(ClipboardChanges changes) { self._changes = changes; }
 
+	/// Schedules the next quarter-second revision poll on the GUI executor.
 	public void arm() {
 		if (!self.isOpen() || self._turn != null) { return; }
 		try { self._turn = GUI.postAfter(0.25, self); }
@@ -128,6 +139,7 @@ class ClipboardSubscription implements IApplicationWork, ICallbackRegistration {
 		}
 	}
 
+	/// Samples the clipboard revision on the GUI executor and re-arms polling.
 	public void run() {
 		self._turn = null;
 		if (!self.isOpen()) { return; }
@@ -139,8 +151,10 @@ class ClipboardSubscription implements IApplicationWork, ICallbackRegistration {
 		self.arm();
 	}
 
+	/// Reports whether this clipboard subscription is still active.
 	public bool isOpen() { return self._changes.isOpen(); }
 
+	/// Cancels future revision polls and releases the subscriber handler.
 	public CallbackCancellation cancel() {
 		self._changes.cancel();
 		ICallbackRegistration? turn = self._turn;
@@ -148,6 +162,7 @@ class ClipboardSubscription implements IApplicationWork, ICallbackRegistration {
 		return self.pollCompletion();
 	}
 
+	/// Reports cancellation completion state for this subscription.
 	public CallbackCancellation pollCompletion() {
 		if (self.isOpen()) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
 		ICallbackRegistration? turn = self._turn;

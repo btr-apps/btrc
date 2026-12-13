@@ -272,9 +272,9 @@ class MacOSRecycledTable implements IRecycledListBackend {
 	public CallbackCancellation close() {
 		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
 		self._closed = true;
-		self._table.close();
 		self._requests.owner = null;
 		self._scope.cancel();
+		self._table.close();
 		self._slots.unbindAll();
 		for (int cell = 1; cell < self._cellSlots.length; cell++) {
 			int slot = self._cellSlots.get(cell);
@@ -284,6 +284,7 @@ class MacOSRecycledTable implements IRecycledListBackend {
 			finally { self._layout.cell = null; }
 		}
 		var state = self._slots.closeViews();
+		if (self._container.isAttached()) { return state; }
 		var closed = self._container.close();
 		return closed != CALLBACK_CANCELLATION_COMPLETE ? closed : state;
 	}

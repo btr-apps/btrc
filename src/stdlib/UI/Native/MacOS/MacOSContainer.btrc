@@ -32,6 +32,7 @@ class MacOSContainerChild {
 	public bool failed = false;
 	public bool pinned = false;
 	public unsigned long autoresizingMask = 0UL;
+	public NSView? hostParent = null;
 
 	public MacOSContainerChild(IView view, bool translatesAutoresizing) { self.view = view; self.translatesAutoresizing = translatesAutoresizing; }
 }
@@ -130,6 +131,8 @@ class MacOSContainer implements IContainer, IMacOSView {
 	}
 
 	public bool isOpen() { self.requireMainThread(); return self._view != null && !self._closing; }
+
+	public bool isAttached() { return self._attached; }
 
 	public int childCount() { self.requireMainThread(); return self._children.length; }
 
@@ -297,6 +300,24 @@ class MacOSContainer implements IContainer, IMacOSView {
 	}
 
 	private Vector<MacOSContainerChild> actualChildren(NSView parent, Vector<MacOSContainerJournal> saved) {
+		bool multiHost = false;
+		for value in saved {
+			if (value.entry.hostParent != null && value.entry.hostParent != parent) {
+				multiHost = true;
+				break;
+			}
+		}
+		if (multiHost) {
+			Vector<MacOSContainerChild> actual = [];
+			for value in saved {
+				var expected = value.entry.hostParent != null ? value.entry.hostParent : parent;
+				var actualParent = value.native.superview();
+				if (actualParent == null) { continue; }
+				if (actualParent != expected) { throw "Native child belongs to an unknown parent"; }
+				actual.push(value.entry);
+			}
+			return actual;
+		}
 		Vector<MacOSContainerChild> actual = []; var order = parent.subviews();
 		for (unsigned long position = 0UL; position < order.count(); position++) {
 			var item = order.objectAtIndex(position);
@@ -324,9 +345,10 @@ class MacOSContainer implements IContainer, IMacOSView {
 			for edit in steps {
 				var entry = edit.saved.entry; int index = self.entryIndex(actual, entry.view);
 				if (edit.kind == CONTAINER_EDIT_INSERT) {
+					entry.hostParent = parent;
 					actual.insert(edit.index, entry); edit.saved.attempted = true; self.projection(entry.view).attachTo(parent);
 					self.positionChild(entry, parent, actual, edit.index, edit.placement); MacOSContainer.pinTop(entry, edit.saved.native, parent);
-				} else if (edit.kind == CONTAINER_EDIT_DETACH) { edit.saved.attempted = true; if (edit.saved.native.window() != null) { detachedFromWindow = true; } self.detachPhysical(entry, parent); actual.remove(index); }
+				} else if (edit.kind == CONTAINER_EDIT_DETACH) { edit.saved.attempted = true; if (edit.saved.native.window() != null) { detachedFromWindow = true; } self.detachPhysical(entry, entry.hostParent != null ? entry.hostParent : parent); actual.remove(index); }
 				else if (index != edit.index) { edit.saved.attempted = true; actual.remove(index); actual.insert(edit.index, entry); self.positionChild(entry, parent, actual, edit.index, edit.placement); }
 				step++;
 			}
@@ -434,14 +456,19 @@ class MacOSContainer implements IContainer, IMacOSView {
 		try {
 			try {
 				saved.attempted = true;
+				entry.hostParent = childParent;
+				int expectedInParent = 1;
+				for existing in self._children {
+					if (existing.hostParent == childParent) { expectedInParent++; }
+				}
 				native.attachTo(childParent);
 				if (self._layout != null) { self._layout.placeChild(view, index, placement); }
 				MacOSContainer.pinTop(entry, view, childParent);
 				var order = childParent.subviews();
-				if (view.superview() != childParent || order.count() != (unsigned long)(index + 1)) {
+				if (view.superview() != childParent || order.count() != (unsigned long)expectedInParent) {
 					throw "Native container membership differs from the requested batch";
 				}
-				id lastItem = order.objectAtIndex((unsigned long)index);
+				id lastItem = order.objectAtIndex((unsigned long)(expectedInParent - 1));
 				id nativeId = view;
 				if (lastItem != nativeId) {
 					throw "Native container order differs from the requested batch";
@@ -515,7 +542,7 @@ class MacOSContainer implements IContainer, IMacOSView {
 	}
 
 	private void detachChild(MacOSContainerChild entry, NSView parent) {
-		var childParent = self._layout == null ? parent : self._layout.childParent();
+		var childParent = entry.hostParent != null ? entry.hostParent : (self._layout == null ? parent : self._layout.childParent());
 		var native = self.projection(entry.view);
 		var child = native.nativeView();
 		if (self._layout != null) { self._layout.forgetChild(child); }
@@ -643,7 +670,7 @@ class MacOSContainer implements IContainer, IMacOSView {
 					CallbackCancellation state = CALLBACK_CANCELLATION_PENDING;
 					if (!child.closing) {
 						var native = self.projection(child.view); var actualParent = native.nativeView().superview();
-						var childParent = self._layout == null ? view : self._layout.childParent();
+						var childParent = child.hostParent != null ? child.hostParent : (self._layout == null ? view : self._layout.childParent());
 						if (actualParent != null && actualParent != childParent) { throw "Cannot close a child with unresolved native ownership"; }
 						if (actualParent == childParent) { self.detachChild(child, view); }
 						else if (self._state.hasChild(native.stateNode())) { self._state.removeChild(native.stateNode()); }

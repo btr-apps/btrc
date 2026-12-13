@@ -9,6 +9,7 @@ exports = [
 	"InspectorPrefab",
 	"LabelPrefab",
 	"ListPrefab",
+	"LogViewerPrefab",
 	"PrefabLibrary",
 	"Prefabs",
 	"PrefabSupport",

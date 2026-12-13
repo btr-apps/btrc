@@ -63,8 +63,7 @@ class RecycledScrollObserver implements IScrollControlEventHandler {
 	public RecycledRing? ring = null;
 
 	/// Updates the ring for the new offset.
-	@ui
-	public void scrollEvent(ScrollControlEvent event) {
+	@ui public void scrollEvent(ScrollControlEvent event) {
 		var ring = self.ring;
 		if (ring != null) { ring.update(); }
 	}
@@ -135,7 +134,12 @@ class ScrollViewViewport implements IRecycledViewport {
 	public CallbackCancellation close() {
 		self._observer.ring = null;
 		self._scope.cancel();
-		return self._scroll.close();
+		try {
+			return self._scroll.close();
+		} catch (string error) {
+			if (error == "Detach the view from its container before closing it") { return CALLBACK_CANCELLATION_COMPLETE; }
+			throw error;
+		}
 	}
 }
 

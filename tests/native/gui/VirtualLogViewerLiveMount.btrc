@@ -1,0 +1,38 @@
+import Library.Core.Bytes;
+import Library.Core.Text.StringBuilder;
+import Library.System.FileSystem.LogStore;
+import Library.Testing.Expect;
+import Library.UI.Declarative.UI;
+import Library.UI.Declarative.UIWindow;
+import Library.UI.Prefabs.LogViewerPrefab;
+
+int main() {
+	var sb = StringBuilder();
+	for (int i = 0; i < 50000; i++) {
+		sb.append("\x1b[32m[BOOT]\x1b[0m virtio-serial ready\n");
+	}
+	var store = LineIndexedLogStore(0, 131072);
+	var controller = VirtualLogController(store, 18.0, 4);
+	controller.appendBytes(Bytes.fromString(sb.toString()));
+	Expect.isTrue(controller.lineCount() == 50000, "50k lines indexed before mount");
+
+	var spec = VirtualLogView.window(controller, "Serial Console", 860.0, 560.0);
+	var mounted = UI.mount(spec, false);
+	try {
+		Expect.isTrue(mounted.viewById("log.list") != null, "RecycledViewList mounted");
+		Expect.isTrue(mounted.viewById("log.search") != null, "search field mounted");
+		Expect.isTrue(mounted.viewById("log.follow_tail") != null, "follow tail switch mounted");
+		Expect.isTrue(mounted.viewById("log.bottom") != null, "bottom button mounted");
+		Expect.isTrue(mounted.viewById("log.clear") != null, "clear button mounted");
+		Expect.isTrue(mounted.viewById("log.stats") != null, "stats label mounted");
+
+		/* Stream a new ANSI error line while live-mounted. */
+		controller.appendText("\x1b[31m[ERR]\x1b[0m link dropped\n");
+		Expect.isTrue(controller.lineCount() == 50001, "live append updated line count");
+		Expect.isTrue(controller.slotCount() <= 64, "slots remain strictly O(visible)");
+	} finally {
+		mounted.close();
+	}
+	print("PASS: VirtualLogViewerLiveMount");
+	return 0;
+}

@@ -1,8 +1,15 @@
+import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.MacOS.MacOSApplication;
 import Library.UI.Native.MacOS.MacOSRecycledTable;
 import Library.UI.Native.RecycledSlots;
 
 /* Every list on macOS is a view-based NSTableView. */
 class RecycledListProvider {
-	class IRecycledListBackend? platformBackend(IRecycledRows rows) { return MacOSRecycledTable(rows); }
+	class IRecycledListBackend? platformBackend(IRecycledRows rows) {
+		var table = MacOSRecycledTable(rows);
+		var application = (IMacOSApplication?)GUIApplicationSlot.active;
+		if (application != null) { application.adopt(table.root()); }
+		return table;
+	}
 }

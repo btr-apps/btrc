@@ -21,14 +21,20 @@ import Library.UI.Declarative.PrefabDefinition;
 import Library.UI.Declarative.TOMLPrefab;
 import Library.UI.Declarative.UIBindings;
 
-/* One tracked `.prefab.toml` source entry inside a `PrefabWatcher`. */
+/// One tracked `.prefab.toml` source entry inside a `PrefabWatcher`.
 class WatchedPrefabFile {
+	/// Filesystem path to the watched `.prefab.toml` file.
 	public string path;
+	/// Most recently compiled prefab definition name.
 	public string prefabName = "";
+	/// Last observed file contents used to skip redundant recompiles.
 	public string lastText = "";
+	/// Last observed modification timestamp in Unix epoch seconds.
 	public long long lastMtime = 0LL;
+	/// Last observed file size in bytes.
 	public long long lastSize = -1LL;
 
+	/// Creates a watched prefab entry for `path`.
 	public WatchedPrefabFile(string path) { self.path = path; }
 }
 

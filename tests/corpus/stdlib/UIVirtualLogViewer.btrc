@@ -1,0 +1,168 @@
+import Library.Core.Bytes;
+import Library.Core.Text.StringBuilder;
+import Library.Media.Image.Pixels;
+import Library.System.FileSystem.LogStore;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Layout;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.App;
+import Library.UI.Prefabs.LogViewerPrefab;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Theme.ThemeTokens;
+
+@ui void verifyLogUiSafe(VirtualLogController log) {
+	log.syncFollowTailFromSwitch();
+	log.runSearchFromInput();
+	log.nextMatch();
+	log.prevMatch();
+	log.jumpToBottom();
+}
+
+int main() {
+	/* 1. Build a 100,000-line ANSI log chunk in one contiguous buffer (zero per-line strings). */
+	var sb = StringBuilder();
+	for (int i = 0; i < 100000; i++) {
+		if (i == 75000) {
+			sb.append("\x1b[1;32m[OK]\x1b[0m \x1b[38;5;196mNEEDLE_75000\x1b[0m \x1b[38;2;12;34;56mrgb\x1b[0m\n");
+		} else if (i == 75050) {
+			sb.append("\x1b[33m[WARN]\x1b[0m NEEDLE_75000 second match\n");
+		} else if ((i % 100) == 0) {
+			sb.append("\x1b[36m[INFO]\x1b[0m serial heartbeat line\n");
+		} else {
+			sb.append("kernel log payload line\n");
+		}
+	}
+	var store = LineIndexedLogStore(0, 262144);
+	var log = VirtualLogController(store, 18.0, 4);
+	log.appendBytes(Bytes.fromString(sb.toString()));
+	/* Stream a partial interactive prompt without trailing newline, then complete it. */
+	log.appendText("root@vm:~# ");
+	if (log.lineCount() != 100001) {
+		print(f"lineCount mismatch: {log.lineCount()}");
+		return 1;
+	}
+	log.appendText("uname -a\n");
+	if (log.lineCount() != 100001) {
+		print(f"partial-line completion mismatch: {log.lineCount()}");
+		return 2;
+	}
+	print("ingest_100k_ok");
+
+	/* 2. Verify O(visible) slots and ring-indexed 1-row incremental parsing. */
+	log.syncViewport(0.0, 360.0);
+	int slotCount = log.slotCount();
+	long long parsedAtTop = log.parsedRowCount();
+	if (slotCount <= 0 || slotCount > 40) {
+		print(f"slotCount not O(visible): {slotCount}");
+		return 3;
+	}
+	if (parsedAtTop > 120LL) {
+		print(f"off-screen rows were parsed: {parsedAtTop}");
+		return 4;
+	}
+	/* Steady-state sync at identical scrollY MUST parse 0 rows. */
+	int reparsedSame = log.syncViewport(0.0, 360.0);
+	if (reparsedSame != 0) {
+		print(f"expected 0 reparses on steady frame, got {reparsedSame}");
+		return 5;
+	}
+	/* Scrolling down by 1 row (18 pt) must parse ONLY the 1 newly entering row. */
+	int reparsedOne = log.syncViewport(18.0 * 6.0, 360.0);
+	int reparsedStep = log.syncViewport(18.0 * 7.0, 360.0);
+	if (reparsedStep != 1) {
+		print(f"expected 1 parsed row on 1-row scroll, got {reparsedStep} (prev={reparsedOne})");
+		return 6;
+	}
+	print("ring_virtualization_ok");
+
+	/* 3. Verify follow-tail auto-scroll, auto-pause on upward scroll, and jumpToBottom. */
+	log.jumpToBottom();
+	if (!log.followTail.peek()) {
+		print("jumpToBottom should enable followTail");
+		return 7;
+	}
+	double bottomY = log.scrollY();
+	log.appendText("\x1b[32m[LIVE]\x1b[0m appended tail line\n");
+	if (log.lineCount() != 100002 || log.scrollY() <= bottomY) {
+		print("followTail did not advance scrollY");
+		return 8;
+	}
+	/* Scrolling up disables followTail. */
+	log.syncViewport(log.scrollY() - 360.0, 360.0);
+	if (log.followTail.peek()) {
+		print("scrolling up should pause followTail");
+		return 9;
+	}
+	print("follow_tail_ok");
+
+	/* 4. Zero-alloc substring search + ANSI 16/256/RGB span decoding at row 75,000. */
+	int found = log.search("NEEDLE_75000", true);
+	if (found != 2 || log.activeMatchRow() != 75000) {
+		print(f"search mismatch: found={found} active={log.activeMatchRow()}");
+		return 10;
+	}
+	VirtualLogSlot? needleSlot = log.slotForRow(75000);
+	if (needleSlot == null || needleSlot.plainText != "[OK] NEEDLE_75000 rgb") {
+		print("needle slot text mismatch");
+		return 11;
+	}
+	if (needleSlot.spans.length < 5) {
+		print(f"expected >= 5 ANSI spans, got {needleSlot.spans.length}");
+		return 12;
+	}
+	AnsiSpan s0 = needleSlot.spans.get(0);
+	AnsiSpan s2 = needleSlot.spans.get(2);
+	AnsiSpan s4 = needleSlot.spans.get(4);
+	RGBA? rgb0 = AnsiPalette.resolveRGBA(s0.fgKind, s0.fg);
+	RGBA? rgb2 = AnsiPalette.resolveRGBA(s2.fgKind, s2.fg);
+	RGBA? rgb4 = AnsiPalette.resolveRGBA(s4.fgKind, s4.fg);
+	if (rgb0 == null || !s0.bold || rgb2 == null || rgb2.red != 255 || rgb4 == null || rgb4.red != 12 || rgb4.green != 34 || rgb4.blue != 56) {
+		print("ANSI palette color decode mismatch");
+		return 13;
+	}
+	if (log.nextMatch() != 75050 || log.prevMatch() != 75000) {
+		print("match navigation mismatch");
+		return 14;
+	}
+	print("search_and_ansi_ok");
+
+	/* 5. ThemedLogViewer O(visible) GPU draw commands, keyboard scroll, and accessibility. */
+	var prefab = LogViewerPrefab();
+	var props = PrefabProps(prefab.schema());
+	props.setText("title", "Serial Console");
+	var themed = ThemedLogViewer(props, PrefabBindings(), log);
+	var layout = UILayoutArena(128);
+	var rootId = UIIds.of("log_root");
+	layout.beginFrame(800.0f, 360.0f);
+	themed.measure(layout, rootId);
+	layout.endFrame();
+	var cmds = UIRenderCommandBuffer(512);
+	var tokens = UIThemeTokens.studioDark().semantic;
+	themed.emitCommands(layout, cmds, tokens);
+	var a11y = AccessibilityTree();
+	a11y.begin();
+	themed.describe(a11y, layout);
+	a11y.end();
+	/* Commands are strictly O(visible), far smaller than 100,000 lines! */
+	if (cmds.length <= 5 || cmds.length > 260 || a11y.length < 1) {
+		print(f"themed log viewer command/a11y mismatch: cmds={cmds.length} a11y={a11y.length}");
+		return 15;
+	}
+	var mods = AppKeyModifiers(false, false, false, false);
+	if (!themed.key(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_HOME, mods)) || log.scrollY() != 0.0) {
+		print("APP_KEY_HOME scroll failed");
+		return 16;
+	}
+	if (!themed.key(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_END, mods)) || !log.followTail.peek()) {
+		print("APP_KEY_END scroll failed");
+		return 17;
+	}
+	verifyLogUiSafe(log);
+	log.clear();
+	if (log.lineCount() != 0) {
+		print("clear failed");
+		return 18;
+	}
+	print("themed_and_clear_ok");
+	return 0;
+}

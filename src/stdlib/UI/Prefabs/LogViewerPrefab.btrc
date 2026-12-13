@@ -1,0 +1,994 @@
+//! Virtualized, ANSI-aware log viewer (`VirtualLogController`, `VirtualLogView`,
+//! `LogViewerPrefab`, `ThemedLogViewer`) backed by `LineIndexedLogStore` and
+//! zero-copy `AnsiSpanParser`.
+//!
+//! Designed for serial consoles (`btrvm`), build logs (`btrci`), and session
+//! traces (`btrc-goals`) at arbitrary line counts:
+//! - Ingest appends raw UTF-8/ANSI bytes into `LineIndexedLogStore` with zero
+//!   per-line `string` allocations.
+//! - Only the visible viewport plus a small overscan margin exists as recycled
+//!   `VirtualLogSlot` instances (strictly `O(visible)` memory and work whether
+//!   the log holds 100 or 1,000,000 lines).
+//! - Modular ring slot assignment (`row % slotCapacity`) means scrolling by one
+//!   row parses ONLY the one newly entering row via `AnsiSpanParser.parseStoreLine`
+//!   while already-visible slots remain cached with zero parsing and zero
+//!   allocations.
+//! - Native mounting uses `RecycledViewList` (`NSTableView` on macOS,
+//!   `UICollectionView` on iOS, first-party recycled ring elsewhere) so native
+//!   controls stay `O(visible)`.
+//!
+//! @example Embed a virtualized ANSI serial/log viewer
+//! ```btrc no-run
+//! import Library.System.FileSystem.LogStore;
+//! import Library.UI.Declarative;
+//! import Library.UI.Prefabs.LogViewerPrefab;
+//!
+//! var store = LineIndexedLogStore(16777216);
+//! var log = VirtualLogController(store);
+//! log.appendText("\x1b[32m[OK]\x1b[0m Kernel booted\n");
+//! var spec = VirtualLogView.window(log, "Serial Console");
+//! ```
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Reactive.StateCell;
+import Library.Core.Text.StringBuilder;
+import Library.Media.Image.Pixels;
+import Library.System.FileSystem.LogStore;
+import Library.UI.Declarative.UI;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Declarative.UINode;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Declarative.UIWindow;
+import Library.UI.Interaction.AccessibleElements;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.RecycledViewList;
+import Library.UI.Prefabs.PrefabSupport;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Theme.ThemeTokens;
+
+/// Reactive string provider reading a `StateCell<string>` for log toolbar readouts.
+class LogCellText implements IStringProvider {
+	private StateCell<string> _cell;
+
+	/// Creates a text provider reading `cell`.
+	public LogCellText(StateCell<string> cell) { self._cell = cell; }
+
+	/// Returns the current text stored in the bound cell.
+	public string get() { return self._cell.get(); }
+}
+
+/// UI action dispatching toolbar commands on `VirtualLogController`.
+class LogToolbarAction implements IUIAction {
+	private VirtualLogController _controller;
+	private int _op;
+
+	/// Creates a toolbar action running operation `op` on `controller`.
+	public LogToolbarAction(VirtualLogController controller, int op) {
+		self._controller = controller;
+		self._op = op;
+	}
+
+	/// Runs the bound log toolbar command on `@ui`.
+	@ui public void invoke() {
+		if (self._op == 0) { self._controller.syncFollowTailFromSwitch(); }
+		else if (self._op == 1) { self._controller.runSearchFromInput(); }
+		else if (self._op == 2) { self._controller.prevMatch(); }
+		else if (self._op == 3) { self._controller.nextMatch(); }
+		else if (self._op == 4) { self._controller.jumpToBottom(); }
+		else if (self._op == 5) { self._controller.clear(); }
+	}
+}
+
+/// Search commit handler running substring search when Enter is pressed in the toolbar field.
+class LogSearchCommitHandler implements IStringHandler {
+	private VirtualLogController _controller;
+
+	/// Creates a search commit handler bound to `controller`.
+	public LogSearchCommitHandler(VirtualLogController controller) { self._controller = controller; }
+
+	/// Executes case-insensitive search for `value` on `@ui`.
+	@ui public void accept(string value) { self._controller.search(value, false); }
+}
+
+/// Resolves ANSI SGR 16-color, 256-color xterm, and 24-bit RGB values into
+/// display `RGBA` and linear-friendly `Float4` colors.
+class AnsiPalette {
+	private class RGBA standard16(int idx) {
+		if (idx == 0) { return RGBA(36, 40, 48, 255); }
+		if (idx == 1) { return RGBA(224, 92, 92, 255); }
+		if (idx == 2) { return RGBA(98, 204, 122, 255); }
+		if (idx == 3) { return RGBA(230, 192, 92, 255); }
+		if (idx == 4) { return RGBA(104, 168, 242, 255); }
+		if (idx == 5) { return RGBA(198, 124, 232, 255); }
+		if (idx == 6) { return RGBA(88, 206, 214, 255); }
+		if (idx == 7) { return RGBA(214, 218, 226, 255); }
+		if (idx == 8) { return RGBA(116, 124, 138, 255); }
+		if (idx == 9) { return RGBA(255, 118, 118, 255); }
+		if (idx == 10) { return RGBA(126, 232, 148, 255); }
+		if (idx == 11) { return RGBA(255, 220, 120, 255); }
+		if (idx == 12) { return RGBA(136, 194, 255, 255); }
+		if (idx == 13) { return RGBA(226, 152, 255, 255); }
+		if (idx == 14) { return RGBA(120, 236, 244, 255); }
+		return RGBA(248, 250, 252, 255);
+	}
+
+	private class int cubeLevel(int step) {
+		if (step <= 0) { return 0; }
+		return 55 + step * 40;
+	}
+
+	/// Resolves an `AnsiColorKind` and encoded integer value to an `RGBA` color,
+	/// returning null for `ANSI_COLOR_DEFAULT`.
+	///
+	/// @param kind integer cast of `AnsiColorKind`
+	/// @param value standard index (`0..15`), xterm index (`0..255`), or packed RGB `0xRRGGBB`
+	/// @returns resolved `RGBA`, or null when default color should be used
+	class RGBA? resolveRGBA(int kind, int value) {
+		if (kind == (int)ANSI_COLOR_DEFAULT || value < 0) { return null; }
+		if (kind == (int)ANSI_COLOR_STANDARD) {
+			return AnsiPalette.standard16(Math.clamp(value, 0, 15));
+		}
+		if (kind == (int)ANSI_COLOR_INDEXED) {
+			int idx = Math.clamp(value, 0, 255);
+			if (idx < 16) { return AnsiPalette.standard16(idx); }
+			if (idx < 232) {
+				int c = idx - 16;
+				int r = AnsiPalette.cubeLevel(c / 36);
+				int g = AnsiPalette.cubeLevel((c / 6) % 6);
+				int b = AnsiPalette.cubeLevel(c % 6);
+				return RGBA(r, g, b, 255);
+			}
+			int gray = 8 + (idx - 232) * 10;
+			return RGBA(gray, gray, gray, 255);
+		}
+		if (kind == (int)ANSI_COLOR_RGB) {
+			int r = (value >> 16) & 255;
+			int g = (value >> 8) & 255;
+			int b = value & 255;
+			return RGBA(r, g, b, 255);
+		}
+		return null;
+	}
+
+	/// Resolves an ANSI color to a normalized `Float4`, falling back to `fallback`.
+	///
+	/// @param kind integer cast of `AnsiColorKind`
+	/// @param value encoded color value
+	/// @param fallback color returned when `kind` is `ANSI_COLOR_DEFAULT`
+	/// @returns normalized `[0, 1]` RGBA `Float4`
+	class Float4 resolveFloat4(int kind, int value, Float4 fallback) {
+		RGBA? c = AnsiPalette.resolveRGBA(kind, value);
+		if (c == null) { return fallback; }
+		return Float4((float)c.red / 255.0f, (float)c.green / 255.0f, (float)c.blue / 255.0f, (float)c.alpha / 255.0f);
+	}
+}
+
+/// One recycled visible-row slot holding parsed `AnsiSpan` runs and plain text
+/// for a single currently visible row of a `LineIndexedLogStore`.
+class VirtualLogSlot {
+	/// Currently bound 0-based retained row index, or `-1` when unbound.
+	public int rowIndex = -1;
+	/// Monotonic logical line number (`store.firstLineIndex() + rowIndex`).
+	public long long logicalLine = -1LL;
+	/// Byte offset inside `store.rawBuffer()` when last bound.
+	public int byteStart = -1;
+	/// Byte length inside `store.rawBuffer()` when last bound.
+	public int byteLength = -1;
+	/// Reused destination vector of zero-copy `AnsiSpan` runs for this row.
+	public Vector<AnsiSpan> spans = [];
+	/// Visible text with ANSI escape sequences stripped (allocated only when bound).
+	public string plainText = "";
+	/// Primary foreground color kind from the first styled span on this row.
+	public int primaryFgKind = (int)ANSI_COLOR_DEFAULT;
+	/// Primary foreground color value from the first styled span on this row.
+	public int primaryFg = -1;
+	/// Whether the first non-empty span on this row is bold.
+	public bool primaryBold = false;
+	/// Whether the first non-empty span on this row is dim.
+	public bool primaryDim = false;
+	private Bytes _lineScratch = Bytes();
+
+	/// Creates an unbound recycled log slot with pre-reserved span storage.
+	public VirtualLogSlot() {
+		self.spans = [];
+		self.spans.reserve(8);
+		self._lineScratch = Bytes();
+		self._lineScratch.reserve(256);
+	}
+
+	/// Clears the slot back to an unbound state while preserving buffer capacity.
+	public void reset() {
+		self.rowIndex = -1;
+		self.logicalLine = -1LL;
+		self.byteStart = -1;
+		self.byteLength = -1;
+		self.spans.clear();
+		self.plainText = "";
+		self.primaryFgKind = (int)ANSI_COLOR_DEFAULT;
+		self.primaryFg = -1;
+		self.primaryBold = false;
+		self.primaryDim = false;
+	}
+
+	/// Binds this slot to `row` in `store`, parsing ANSI spans ONLY when the
+	/// row identity or byte extent changed since the previous bind.
+	///
+	/// @param store backing `LineIndexedLogStore`
+	/// @param row 0-based retained row index
+	/// @returns true when the slot re-parsed `row`, false on steady-state cache hit
+	public bool bind(LineIndexedLogStore store, int row) {
+		if (row < 0 || row >= store.lineCount()) {
+			bool wasBound = self.rowIndex >= 0;
+			self.reset();
+			return wasBound;
+		}
+		int start = store.lineByteStart(row);
+		int len = store.lineByteLength(row);
+		long long logical = store.firstLineIndex() + (long long)row;
+		if (self.rowIndex == row && self.logicalLine == logical && self.byteStart == start && self.byteLength == len) {
+			return false;
+		}
+		self.rowIndex = row;
+		self.logicalLine = logical;
+		self.byteStart = start;
+		self.byteLength = len;
+		AnsiSpanParser.parseStoreLine(store, row, self.spans);
+		self.primaryFgKind = (int)ANSI_COLOR_DEFAULT;
+		self.primaryFg = -1;
+		self.primaryBold = false;
+		self.primaryDim = false;
+		if (len <= 0 || self.spans.isEmpty()) {
+			self.plainText = "";
+			return true;
+		}
+		Bytes raw = store.rawBuffer();
+		self._lineScratch.clear();
+		for i in range(self.spans.length) {
+			AnsiSpan sp = self.spans.get(i);
+			if (sp.length <= 0) { continue; }
+			if (self.primaryFgKind == (int)ANSI_COLOR_DEFAULT && sp.fgKind != (int)ANSI_COLOR_DEFAULT) {
+				self.primaryFgKind = sp.fgKind;
+				self.primaryFg = sp.fg;
+				self.primaryBold = sp.bold;
+				self.primaryDim = sp.dim;
+			} else if (i == 0) {
+				self.primaryBold = sp.bold;
+				self.primaryDim = sp.dim;
+			}
+			self._lineScratch.appendSlice(raw, start + sp.start, sp.length);
+		}
+		self.plainText = self._lineScratch.length > 0 ? self._lineScratch.toStringLossy() : "";
+		return true;
+	}
+
+	/// Extracts the UTF-8 substring for span `spanIndex` using `store.rawBuffer()`.
+	///
+	/// @param store backing log store
+	/// @param spanIndex index into `self.spans`
+	/// @returns visible text slice for that span
+	public string spanText(LineIndexedLogStore store, int spanIndex) {
+		if (spanIndex < 0 || spanIndex >= self.spans.length || self.byteStart < 0) { return ""; }
+		AnsiSpan sp = self.spans.get(spanIndex);
+		if (sp.length <= 0) { return ""; }
+		int absStart = self.byteStart + sp.start;
+		Bytes raw = store.rawBuffer();
+		if (absStart < 0 || absStart + sp.length > raw.length) { return ""; }
+		return raw.slice(absStart, absStart + sp.length).toStringLossy();
+	}
+}
+
+/// Virtualized log state controller managing recycled visible-row slots,
+/// follow-tail streaming, and zero-alloc substring search over a `LineIndexedLogStore`.
+class VirtualLogController {
+	/// Reactive follow-tail flag (true sticks viewport to the latest line on append).
+	public StateCell<bool> followTail;
+	/// Reactive search query bound to the toolbar search field.
+	public StateCell<string> searchQuery;
+	/// Reactive search match status text (for example `"1 / 12 matches"`).
+	public StateCell<string> matchStatusText;
+	/// Reactive line-count and byte-size summary readout.
+	public StateCell<string> statsText;
+	private LineIndexedLogStore _store;
+	private double _rowHeight = 18.0;
+	private int _overscan = 4;
+	private bool _showLineNumbers = true;
+	private double _scrollY = 0.0;
+	private double _viewportHeight = 360.0;
+	private int _firstRow = 0;
+	private int _endRow = 0;
+	private Vector<VirtualLogSlot> _slots = [];
+	private Vector<int> _matches = [];
+	private int _currentMatchIdx = -1;
+	private long long _parsedRows = 0LL;
+	private RecycledViewList? _nativeList = null;
+
+	/// Creates a controller wrapping `store` (or a fresh bounded 16 MiB store when null).
+	///
+	/// @param store optional backing `LineIndexedLogStore`
+	/// @param rowHeight fixed logical line height in points (default 18.0)
+	/// @param overscan extra rows kept above and below the viewport (default 4)
+	public VirtualLogController(LineIndexedLogStore? store = null, double rowHeight = 18.0, int overscan = 4) {
+		self._store = store != null ? store : LineIndexedLogStore(16777216, 4096);
+		self._rowHeight = rowHeight > 10.0 ? rowHeight : 10.0;
+		self._overscan = overscan >= 0 ? overscan : 0;
+		self.followTail = new StateCell<bool>(true);
+		self.searchQuery = new StateCell<string>("");
+		self.matchStatusText = new StateCell<string>("");
+		self.statsText = new StateCell<string>("");
+		self._slots = [];
+		self._matches = [];
+		self.refreshStatsText();
+	}
+
+	/// Underlying append-only `LineIndexedLogStore`.
+	public LineIndexedLogStore store() { return self._store; }
+
+	/// Current retained line count in O(1).
+	public int lineCount() { return self._store.lineCount(); }
+
+	/// Current retained raw byte count in O(1).
+	public int totalBytes() { return self._store.totalBytes(); }
+
+	/// Fixed logical height of each row in points.
+	public double rowHeight() { return self._rowHeight; }
+
+	/// Whether line-number prefixes are shown.
+	public bool showLineNumbers() { return self._showLineNumbers; }
+
+	/// Toggles display of 1-based logical line numbers.
+	public void setShowLineNumbers(bool show) {
+		self._showLineNumbers = show;
+		var list = self._nativeList;
+		if (list != null) { list.reload(true); }
+	}
+
+	/// Current vertical scroll offset in logical points.
+	public double scrollY() { return self._scrollY; }
+
+	/// Total virtual content height in logical points (`lineCount() * rowHeight()`).
+	public double contentHeight() { return (double)self._store.lineCount() * self._rowHeight; }
+
+	/// First visible row index (inclusive) after the last `syncViewport`.
+	public int firstVisibleRow() { return self._firstRow; }
+
+	/// End visible row index (exclusive) after the last `syncViewport`.
+	public int endVisibleRow() { return self._endRow; }
+
+	/// Number of recycled visible-row slots currently allocated (`O(visible)`).
+	public int slotCount() { return self._slots.length; }
+
+	/// Cumulative count of rows whose ANSI spans were actually parsed (proves off-screen rows are skipped).
+	public long long parsedRowCount() { return self._parsedRows; }
+
+	/// Current substring search match row indices.
+	public Vector<int> matches() { return self._matches; }
+
+	/// Active match row index, or `-1` when no search match is focused.
+	public int activeMatchRow() {
+		if (self._currentMatchIdx < 0 || self._currentMatchIdx >= self._matches.length) { return -1; }
+		return self._matches.get(self._currentMatchIdx);
+	}
+
+	/// Attaches or detaches a mounted native `RecycledViewList` so live appends
+	/// and match jumps synchronize the native viewport automatically.
+	///
+	/// @param list mounted `RecycledViewList`, or null on unmount
+	public void attachNativeList(RecycledViewList? list) {
+		self._nativeList = list;
+		if (list != null && self.followTail.peek() && self._store.lineCount() > 0) {
+			list.scrollToRow(self._store.lineCount() - 1, RECYCLED_ROW_END);
+		}
+	}
+
+	/// Returns the bound recycled slot for `row`, or null if `row` is outside the active window.
+	///
+	/// @param row 0-based retained row index
+	/// @returns the recycled `VirtualLogSlot`, or null if not currently resident
+	public VirtualLogSlot? slotForRow(int row) {
+		if (row < self._firstRow || row >= self._endRow || self._slots.isEmpty()) { return null; }
+		int cap = self._slots.length;
+		var slot = self._slots.get(row % cap);
+		return slot.rowIndex == row ? slot : null;
+	}
+
+	private void refreshStatsText() {
+		int lines = self._store.lineCount();
+		int bytes = self._store.totalBytes();
+		string sizeText = bytes < 1024 ? f"{bytes} B" : (bytes < 1048576 ? f"{(bytes + 512) / 1024} KB" : f"{bytes / 1048576} MB");
+		self.statsText.set(f"{lines} lines · {sizeText}");
+	}
+
+	private double maxScrollYFor(double viewportHeight) {
+		double total = self.contentHeight();
+		double maxY = total - viewportHeight;
+		return maxY > 0.0 ? maxY : 0.0;
+	}
+
+	/// Updates the visible window `[firstRow, endRow)` for `(scrollY, viewportHeight)`
+	/// in O(visible) time, using modular ring slot assignment so scrolling by 1 row
+	/// parses ONLY the 1 newly entering row.
+	///
+	/// @param scrollY vertical scroll offset in logical points
+	/// @param viewportHeight visible viewport height in logical points
+	/// @returns number of slots that re-parsed during this sync
+	public int syncViewport(double scrollY, double viewportHeight) {
+		double vh = viewportHeight > self._rowHeight ? viewportHeight : self._rowHeight;
+		self._viewportHeight = vh;
+		double maxY = self.maxScrollYFor(vh);
+		double clampedY = Math.clampDouble(scrollY, 0.0, maxY);
+		bool wasAtBottom = self._scrollY >= maxY - self._rowHeight * 0.5;
+		bool nowAtBottom = clampedY >= maxY - self._rowHeight * 0.5;
+		if (clampedY < self._scrollY - 1.0 && !nowAtBottom && self.followTail.peek()) {
+			self.followTail.set(false);
+		} else if (!wasAtBottom && nowAtBottom && !self.followTail.peek()) {
+			self.followTail.set(true);
+		}
+		self._scrollY = clampedY;
+
+		int total = self._store.lineCount();
+		if (total <= 0) {
+			self._firstRow = 0;
+			self._endRow = 0;
+			for i in range(self._slots.length) { self._slots.get(i).reset(); }
+			return 0;
+		}
+		int first = (int)(clampedY / self._rowHeight) - self._overscan;
+		if (first < 0) { first = 0; }
+		int visibleRows = (int)Math.ceilDouble(vh / self._rowHeight) + 1;
+		int end = first + visibleRows + self._overscan * 2;
+		if (end > total) { end = total; }
+		if (first > end) { first = end; }
+		self._firstRow = first;
+		self._endRow = end;
+
+		int needed = end - first;
+		while (self._slots.length < needed) {
+			self._slots.push(VirtualLogSlot());
+		}
+		int cap = self._slots.length;
+		if (cap <= 0) { return 0; }
+		int parsedNow = 0;
+		for (int row = first; row < end; row++) {
+			var slot = self._slots.get(row % cap);
+			if (slot.bind(self._store, row)) {
+				parsedNow++;
+				self._parsedRows++;
+			}
+		}
+		return parsedNow;
+	}
+
+	/// Appends raw UTF-8/ANSI bytes to the backing store with zero per-line string
+	/// allocation, advancing the tail automatically when `followTail` is active.
+	///
+	/// @param chunk raw log bytes (partial lines remain open seamlessly)
+	public void appendBytes(Bytes chunk) {
+		if (chunk.length <= 0) { return; }
+		long long firstBefore = self._store.firstLineIndex();
+		int countBefore = self._store.lineCount();
+		self._store.appendBytes(chunk);
+		long long firstAfter = self._store.firstLineIndex();
+		int countAfter = self._store.lineCount();
+		self.refreshStatsText();
+
+		double targetY = self.followTail.peek() ? self.maxScrollYFor(self._viewportHeight) : self._scrollY;
+		self.syncViewport(targetY, self._viewportHeight);
+
+		var list = self._nativeList;
+		if (list != null) {
+			if (firstAfter != firstBefore) {
+				list.reload(true);
+			} else if (countAfter > countBefore) {
+				if (countBefore > 0) { list.reloadRows(countBefore - 1, 1); }
+				list.insertRows(countBefore, countAfter - countBefore);
+			} else if (countAfter > 0) {
+				list.reloadRows(countAfter - 1, 1);
+			}
+			if (self.followTail.peek() && countAfter > 0) {
+				list.scrollToRow(countAfter - 1, RECYCLED_ROW_END);
+			}
+		}
+	}
+
+	/// Appends UTF-8/ANSI text to the backing store.
+	///
+	/// @param text text chunk to append
+	public void appendText(string text) {
+		if (text.isEmpty()) { return; }
+		self.appendBytes(Bytes.fromString(text));
+	}
+
+	/// Enables or disables follow-tail mode, jumping to the latest line when enabled.
+	///
+	/// @param enabled desired follow-tail state
+	public void setFollowTail(bool enabled) {
+		if (self.followTail.peek() != enabled) { self.followTail.set(enabled); }
+		if (enabled) { self.jumpToBottom(); }
+	}
+
+	/// Synchronizes follow-tail after the bound native switch flips `self.followTail`.
+	@ui public void syncFollowTailFromSwitch() {
+		if (self.followTail.peek()) { self.jumpToBottom(); }
+	}
+
+	/// Jumps the viewport immediately to the latest line and re-enables `followTail`.
+	public void jumpToBottom() {
+		if (!self.followTail.peek()) { self.followTail.set(true); }
+		double maxY = self.maxScrollYFor(self._viewportHeight);
+		self._scrollY = maxY;
+		self.syncViewport(maxY, self._viewportHeight);
+		var list = self._nativeList;
+		int count = self._store.lineCount();
+		if (list != null && count > 0) {
+			list.scrollToRow(count - 1, RECYCLED_ROW_END);
+		}
+	}
+
+	/// Scrolls the viewport to center `row` and disables `followTail` so the target stays visible.
+	///
+	/// @param row 0-based retained row index
+	public void jumpToLine(int row) {
+		int count = self._store.lineCount();
+		if (count <= 0) { return; }
+		int clamped = Math.clamp(row, 0, count - 1);
+		if (self.followTail.peek()) { self.followTail.set(false); }
+		double targetY = (double)clamped * self._rowHeight - self._viewportHeight * 0.4;
+		self.syncViewport(targetY, self._viewportHeight);
+		var list = self._nativeList;
+		if (list != null) {
+			list.scrollToRow(clamped, RECYCLED_ROW_CENTER);
+		}
+	}
+
+	/// Searches all retained lines directly inside `LineIndexedLogStore`'s byte buffer
+	/// without allocating per-line strings, jumping to the first matching row.
+	///
+	/// @param needle substring to find (empty clears match highlights)
+	/// @param caseSensitive whether ASCII case must match
+	/// @param maxMatches maximum match indices to collect (default 5000)
+	/// @returns number of matching rows found
+	public int search(string needle, bool caseSensitive = false, int maxMatches = 5000) {
+		if (self.searchQuery.peek() != needle) { self.searchQuery.set(needle); }
+		self._matches.clear();
+		self._currentMatchIdx = -1;
+		if (needle.isEmpty()) {
+			self.matchStatusText.set("");
+			return 0;
+		}
+		int found = self._store.searchSubstring(needle, self._matches, caseSensitive, maxMatches, 0);
+		if (found <= 0) {
+			self.matchStatusText.set("0 matches");
+			return 0;
+		}
+		self._currentMatchIdx = 0;
+		self.matchStatusText.set(f"1 / {found} matches");
+		self.jumpToLine(self._matches.get(0));
+		return found;
+	}
+
+	/// Runs `search` using the current `searchQuery` text cell. `@ui`-safe.
+	@ui public void runSearchFromInput() { self.search(self.searchQuery.peek(), false); }
+
+	/// Advances to the next search match (wrapping around) and scrolls it into view.
+	///
+	/// @returns the newly focused match row index, or `-1` if no matches exist
+	public int nextMatch() {
+		if (self._matches.isEmpty()) { return -1; }
+		self._currentMatchIdx = (self._currentMatchIdx + 1) % self._matches.length;
+		int row = self._matches.get(self._currentMatchIdx);
+		self.matchStatusText.set(f"{self._currentMatchIdx + 1} / {self._matches.length} matches");
+		self.jumpToLine(row);
+		return row;
+	}
+
+	/// Moves to the previous search match (wrapping around) and scrolls it into view.
+	///
+	/// @returns the newly focused match row index, or `-1` if no matches exist
+	public int prevMatch() {
+		if (self._matches.isEmpty()) { return -1; }
+		self._currentMatchIdx = (self._currentMatchIdx - 1 + self._matches.length) % self._matches.length;
+		int row = self._matches.get(self._currentMatchIdx);
+		self.matchStatusText.set(f"{self._currentMatchIdx + 1} / {self._matches.length} matches");
+		self.jumpToLine(row);
+		return row;
+	}
+
+	/// Clears all retained lines, search matches, and recycled slots.
+	public void clear() {
+		self._store.clear();
+		self._matches.clear();
+		self._currentMatchIdx = -1;
+		self.matchStatusText.set("");
+		self._scrollY = 0.0;
+		self._firstRow = 0;
+		self._endRow = 0;
+		for i in range(self._slots.length) { self._slots.get(i).reset(); }
+		self.refreshStatsText();
+		var list = self._nativeList;
+		if (list != null) { list.reload(true); }
+	}
+}
+
+/// Recycled native `ILabel` row adapter backed directly by `VirtualLogController` and `LineIndexedLogStore`.
+class VirtualLogRecycledRows implements IRecycledRows {
+	private VirtualLogController _controller;
+	private VirtualLogSlot _bindScratch = VirtualLogSlot();
+
+	/// Creates recycled rows reading from `controller`.
+	public VirtualLogRecycledRows(VirtualLogController controller) { self._controller = controller; }
+
+	/// Returns total retained lines in O(1).
+	public int count() { return self._controller.lineCount(); }
+
+	/// Returns the single uniform log-row pool kind (`0`).
+	public int kind(int index) {
+		(void)index;
+		return 0;
+	}
+
+	/// Returns the fixed logical row height in points.
+	public double height(int index) {
+		(void)index;
+		return self._controller.rowHeight();
+	}
+
+	/// Returns the stable monotonic logical line index for row `index`.
+	public long long key(int index) { return self._controller.store().firstLineIndex() + (long long)index; }
+
+	/// Creates one monospaced native `ILabel` slot reused across visible rows.
+	public IView create(int kind) {
+		(void)kind;
+		ILabel label = GUI.createLabel("");
+		label.setFont(12.0, false);
+		label.setMonospacedDigits(true);
+		label.setWrapping(false);
+		return label;
+	}
+
+	/// Parses ANSI spans only for visible row `index` and updates the recycled native `ILabel`.
+	@ui public void bind(IView slot, int kind, int index) {
+		(void)kind;
+		ILabel? label = (ILabel?)slot;
+		if (label == null || !label.isOpen()) { return; }
+		var store = self._controller.store();
+		self._bindScratch.bind(store, index);
+		string lineText = self._bindScratch.plainText;
+		if (self._controller.showLineNumbers()) {
+			long long lineNo = self._bindScratch.logicalLine + 1LL;
+			label.setText(f"{lineNo}  {lineText}");
+		} else {
+			label.setText(lineText);
+		}
+		label.setFont(12.0, self._bindScratch.primaryBold);
+		RGBA? fg = AnsiPalette.resolveRGBA(self._bindScratch.primaryFgKind, self._bindScratch.primaryFg);
+		if (fg != null) {
+			label.setTextColor(fg);
+		} else if (self._bindScratch.primaryDim) {
+			label.setTextColor(null);
+			label.setSecondary(true);
+		} else {
+			label.setTextColor(null);
+			label.setSecondary(false);
+		}
+	}
+
+	/// Unbinds a recycled slot when a row leaves the visible window.
+	@ui public void unbind(IView slot, int kind, int index) {
+		(void)slot;
+		(void)kind;
+		(void)index;
+	}
+}
+
+/// Disposal bridge detaching and closing a mounted `RecycledViewList` when its host unmounts.
+class VirtualLogListCleanup implements IUIDisposable {
+	private VirtualLogController _controller;
+	private RecycledViewList _list;
+
+	/// Creates a cleanup handle pairing `controller` with `list`.
+	public VirtualLogListCleanup(VirtualLogController controller, RecycledViewList list) {
+		self._controller = controller;
+		self._list = list;
+	}
+
+	/// Detaches `controller` from `list` and closes the underlying recycled list.
+	public void dispose() {
+		self._controller.attachNativeList(null);
+		self._list.close();
+	}
+}
+
+/// Declarative node mounting a platform-native `RecycledViewList` over a `VirtualLogController`.
+///
+/// Only `O(visible)` native `ILabel` controls exist regardless of how many
+/// lines are stored in `LineIndexedLogStore`.
+class VirtualLogNativeNode implements IUINode {
+	private VirtualLogController _controller;
+	private double _width;
+	private double _height;
+	private UINodeStyle _style = UINodeStyle();
+
+	/// Creates a declarative virtualized log list node.
+	///
+	/// @param controller state controller wrapping `LineIndexedLogStore`
+	/// @param width initial logical width in points
+	/// @param height initial logical height in points
+	public VirtualLogNativeNode(VirtualLogController controller, double width = 760.0, double height = 420.0) {
+		self._controller = controller;
+		self._width = width;
+		self._height = height;
+		if (width > 0.0 && height > 0.0) {
+			self._style.setSize(width, height);
+		}
+	}
+
+	/// Assigns a lookup ID retrievable from `MountedWindow.viewById`.
+	public VirtualLogNativeNode id(string value) { self._style.setId(value); return self; }
+
+	/// Mounts the recycled native list and tracks cleanup inside `context`.
+	public IView mount(UIMountContext context) {
+		var rows = VirtualLogRecycledRows(self._controller);
+		var list = RecycledViewList(rows);
+		self._controller.attachNativeList(list);
+		context.track(VirtualLogListCleanup(self._controller, list));
+		context.stats().recordNativeControl();
+		return self._style.apply(list.root(), context);
+	}
+}
+
+/// Factory building embeddable native virtualized log viewers and standalone windows.
+class VirtualLogView {
+	/// Builds the virtualized `RecycledViewList` log area without toolbar chrome.
+	///
+	/// @param controller log state controller
+	/// @param width initial logical width in points
+	/// @param height initial logical height in points
+	/// @returns declarative `VirtualLogNativeNode`
+	class VirtualLogNativeNode list(VirtualLogController controller, double width = 760.0, double height = 420.0) { return VirtualLogNativeNode(controller, width, height).id("log.list"); }
+
+	/// Builds a full embeddable declarative log viewer with search bar, Prev/Next
+	/// match navigation, Follow Tail native switch, Jump to Bottom, Clear, live
+	/// stats readout, and virtualized `RecycledViewList`.
+	///
+	/// @param controller log state controller
+	/// @param width initial logical width in points
+	/// @param height initial logical height in points
+	/// @returns embeddable declarative `IUINode`
+	class IUINode node(VirtualLogController controller, double width = 760.0, double height = 460.0) {
+		var toolbar = UI.row([
+			UI.textField(controller.searchQuery, "Search logs...").onCommit(LogSearchCommitHandler(controller)).id("log.search"),
+			UI.button("Find", LogToolbarAction(controller, 1)).subtle().id("log.find"),
+			UI.button("Prev", LogToolbarAction(controller, 2)).subtle().id("log.prev_match"),
+			UI.button("Next", LogToolbarAction(controller, 3)).subtle().id("log.next_match"),
+			UI.label(LogCellText(controller.matchStatusText)).secondary().font(11.0, false, true).id("log.match_status"),
+			UI.switchControl("Follow Tail", controller.followTail, true, LogToolbarAction(controller, 0)).id("log.follow_tail"),
+			UI.button("Bottom", LogToolbarAction(controller, 4)).subtle().id("log.bottom"),
+			UI.button("Clear", LogToolbarAction(controller, 5)).destructive().id("log.clear"),
+		], 8.0, 0.0);
+		var statusBar = UI.label(LogCellText(controller.statsText)).secondary().font(11.0, false, true).id("log.stats");
+		double listH = height > 96.0 ? height - 72.0 : 120.0;
+		var listNode = VirtualLogView.list(controller, width, listH);
+		return UI.column([toolbar, listNode, statusBar], 8.0, 10.0).id("log.viewer");
+	}
+
+	/// Builds a standalone virtualized log viewer `UIWindowSpec`.
+	///
+	/// @param controller log state controller
+	/// @param title window title
+	/// @param width initial logical window width
+	/// @param height initial logical window height
+	/// @returns configured `UIWindowSpec`
+	class UIWindowSpec window(VirtualLogController controller, string title = "Log Viewer", double width = 860.0, double height = 560.0) { return UI.window(title, width, height).minSize(520.0, 320.0).body(VirtualLogView.node(controller, width - 24.0, height - 24.0)); }
+}
+
+/// Declarative `IUIPrefab` wrapper exposing the virtualized ANSI log viewer for
+/// both native mounting and themed GPU-drawn rendering.
+class LogViewerPrefab implements IUIPrefab {
+	/// Creates a `LogViewerPrefab`.
+	public LogViewerPrefab() {}
+
+	/// Declares the `LogViewerPrefab` schema (`title`, `follow_tail`, `row_height`,
+	/// `show_line_numbers`, `clear_command`).
+	///
+	/// @returns the schema
+	public PrefabSchema schema() {
+		var schema = PrefabSchema("LogViewer");
+		schema.summary = "Virtualized ANSI log viewer with recycled O(visible) slots, follow-tail streaming, and substring search.";
+		schema.prop(PrefabPropSpec.text("title", "Console Output").describe("Optional accessible viewer label."));
+		schema.prop(PrefabPropSpec.flag("follow_tail", true).describe("Whether viewport sticks to the latest line on append."));
+		schema.prop(PrefabPropSpec.number("row_height", 18.0).describe("Fixed logical line height in points."));
+		schema.prop(PrefabPropSpec.flag("show_line_numbers", true).describe("Whether 1-based line numbers are displayed."));
+		schema.prop(PrefabPropSpec.command("clear_command", "").describe("Optional Core.Commands command invoked by Clear."));
+		return schema;
+	}
+
+	/// Mounts a native virtualized log viewer initialized from `props`.
+	///
+	/// @param props prefab properties
+	/// @param bindings optional command bindings
+	/// @param context mount lifetime context
+	/// @returns mounted native view
+	public IView mount(PrefabProps props, PrefabBindings bindings, UIMountContext context) {
+		(void)bindings;
+		double rowH = props.number("row_height");
+		var controller = VirtualLogController(null, rowH > 10.0 ? rowH : 18.0, 4);
+		controller.setFollowTail(props.flag("follow_tail"));
+		controller.setShowLineNumbers(props.flag("show_line_numbers"));
+		return VirtualLogView.node(controller).mount(context);
+	}
+
+	/// Returns the themed GPU-drawn renderer for `LogViewerPrefab`.
+	///
+	/// @param props prefab properties
+	/// @param bindings optional command bindings
+	/// @returns themed renderer
+	public IThemedPrefab? themed(PrefabProps props, PrefabBindings bindings) { return ThemedLogViewer(props, bindings, null); }
+
+	/// Audits configured command names against the app's command registry.
+	///
+	/// @param props prefab properties
+	/// @param audit findings sink
+	public void audit(PrefabProps props, PrefabAudit audit) { audit.command("LogViewer", props.text("clear_command")); }
+}
+
+/// Themed GPU-drawn virtualized ANSI log viewer rendering ONLY recycled visible
+/// slots directly into `UIRenderCommandBuffer` with per-span ANSI colors,
+/// line-number gutter, search highlight, keyboard navigation, and accessibility.
+class ThemedLogViewer implements IThemedPrefab {
+	private PrefabProps _props;
+	private PrefabBindings _bindings;
+	private VirtualLogController _controller;
+	private UIId _id = UIIds.none();
+	private double _lastViewportH = 360.0;
+
+	/// Creates a themed log viewer optionally bound to an existing `VirtualLogController`.
+	///
+	/// @param props prefab properties
+	/// @param bindings command bindings
+	/// @param controller optional shared `VirtualLogController` (creates an empty one when null)
+	public ThemedLogViewer(PrefabProps props, PrefabBindings bindings, VirtualLogController? controller = null) {
+		self._props = props;
+		self._bindings = bindings;
+		if (controller != null) {
+			self._controller = controller;
+		} else {
+			double rh = props.number("row_height");
+			self._controller = VirtualLogController(null, rh > 10.0 ? rh : 18.0, 4);
+			self._controller.setFollowTail(props.flag("follow_tail"));
+			self._controller.setShowLineNumbers(props.flag("show_line_numbers"));
+		}
+	}
+
+	/// The underlying `VirtualLogController`.
+	public VirtualLogController controller() { return self._controller; }
+
+	/// Measures the log viewport box and syncs ONLY the visible recycled slots.
+	public void measure(UILayoutArena layout, UIId id) {
+		self._id = id;
+		layout.leaf(id, UILayoutStyle.column().withSize(UISizing.grow(320.0f), UISizing.grow(180.0f)));
+	}
+
+	/// Emits the background surface, gutter, active-match highlight, and ONLY
+	/// the visible recycled rows' ANSI-colored spans into `commands`.
+	public void emitCommands(UILayoutArena layout, UIRenderCommandBuffer commands, ThemeTokens tokens) {
+		BoundingBox box = layout.boxOf(self._id);
+		if (box.width <= 1.0f || box.height <= 1.0f) { return; }
+		self._lastViewportH = (double)box.height;
+		self._controller.syncViewport(self._controller.scrollY(), self._lastViewportH);
+
+		float radius = ThemedPaint.radius(tokens, "radius.medium");
+		commands.rectangle(box, ThemedPaint.color(tokens, "surface.elevated"), radius, 0);
+		commands.border(box, ThemedPaint.color(tokens, "separator"), 1.0f, radius, 0);
+		commands.clipBegin(box, radius, 1);
+
+		bool showNumbers = self._controller.showLineNumbers();
+		float gutterW = showNumbers ? 56.0f : 8.0f;
+		float fontSize = 12.0f;
+		float charAdvance = 7.2f;
+		float rowH = (float)self._controller.rowHeight();
+		float scrollY = (float)self._controller.scrollY();
+		Float4 defaultFg = ThemedPaint.color(tokens, "text.primary");
+		Float4 mutedFg = ThemedPaint.color(tokens, "text.secondary");
+		Float4 accentBg = ThemedPaint.color(tokens, "accent.primary");
+		Float4 matchTint = Float4(accentBg.x, accentBg.y, accentBg.z, 0.22f);
+
+		int first = self._controller.firstVisibleRow();
+		int end = self._controller.endVisibleRow();
+		int activeMatch = self._controller.activeMatchRow();
+		var store = self._controller.store();
+
+		for (int row = first; row < end; row++) {
+			float rowY = box.y + (float)row * rowH - scrollY;
+			if (rowY + rowH < box.y || rowY > box.y + box.height) { continue; }
+			VirtualLogSlot? slot = self._controller.slotForRow(row);
+			if (slot == null) { continue; }
+
+			if (row == activeMatch) {
+				commands.rectangle(BoundingBoxes.of(box.x + 1.0f, rowY, box.width - 2.0f, rowH), matchTint, 2.0f, 1);
+			}
+			if (showNumbers) {
+				string ln = f"{slot.logicalLine + 1LL}";
+				commands.text(BoundingBoxes.of(box.x + 6.0f, rowY + 2.0f, gutterW - 10.0f, rowH), ln, 0, ln.length, 0, fontSize, mutedFg, 2);
+			}
+
+			float cursorX = box.x + gutterW;
+			for s in range(slot.spans.length) {
+				AnsiSpan sp = slot.spans.get(s);
+				if (sp.length <= 0) { continue; }
+				string run = slot.spanText(store, s);
+				float runW = (float)run.length * charAdvance;
+				Float4 fg = AnsiPalette.resolveFloat4(sp.fgKind, sp.fg, sp.dim ? mutedFg : defaultFg);
+				if (sp.bgKind != (int)ANSI_COLOR_DEFAULT) {
+					Float4 bg = AnsiPalette.resolveFloat4(sp.bgKind, sp.bg, Float4(0.0f, 0.0f, 0.0f, 0.0f));
+					commands.rectangle(BoundingBoxes.of(cursorX, rowY, runW, rowH), bg, 0.0f, 1);
+				}
+				commands.text(BoundingBoxes.of(cursorX, rowY + 2.0f, runW + 4.0f, rowH), run, 0, run.length, 0, fontSize, fg, 2);
+				cursorX += runW;
+				if (cursorX > box.x + box.width) { break; }
+			}
+		}
+		commands.clipEnd(3);
+		ThemedPaint.focusRing(commands, layout, self._id, box, tokens);
+	}
+
+	/// Publishes an accessible log list summary and visible row count.
+	public void describe(AccessibilityTree tree, UILayoutArena layout) {
+		string title = self._props.text("title");
+		string summary = f"{title} ({self._controller.lineCount()} lines)";
+		AccessibleElements.add(tree, layout, self._id, ACCESSIBLE_LIST, summary);
+	}
+
+	/// Pointer clicks focus the log viewer.
+	public bool pointer(UIId target, AppPointerEvent event) {
+		(void)event;
+		return UIIds.same(target, self._id);
+	}
+
+	/// Handles keyboard scrolling (`Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End`).
+	public bool key(AppKeyboardEvent event) {
+		if (event.action != APP_KEY_PRESSED) { return false; }
+		double rh = self._controller.rowHeight();
+		if (event.key == APP_KEY_UP) {
+			self._controller.syncViewport(self._controller.scrollY() - rh, self._lastViewportH);
+			return true;
+		}
+		if (event.key == APP_KEY_DOWN) {
+			self._controller.syncViewport(self._controller.scrollY() + rh, self._lastViewportH);
+			return true;
+		}
+		if (event.key == APP_KEY_PAGE_UP) {
+			self._controller.syncViewport(self._controller.scrollY() - self._lastViewportH * 0.85, self._lastViewportH);
+			return true;
+		}
+		if (event.key == APP_KEY_PAGE_DOWN) {
+			self._controller.syncViewport(self._controller.scrollY() + self._lastViewportH * 0.85, self._lastViewportH);
+			return true;
+		}
+		if (event.key == APP_KEY_HOME) {
+			self._controller.jumpToLine(0);
+			return true;
+		}
+		if (event.key == APP_KEY_END) {
+			self._controller.jumpToBottom();
+			return true;
+		}
+		return false;
+	}
+
+	/// No direct text editing on the read-only log output area.
+	public IThemedTextInput? textInput() { return null; }
+
+	/// Assistive press jumps to the bottom of the log stream.
+	public bool perform(long long key, AccessibleAction action) {
+		if (action == ACCESSIBLE_ACTION_PRESS && key == AccessibleElements.keyOf(self._id)) {
+			self._controller.jumpToBottom();
+			return true;
+		}
+		return false;
+	}
+}

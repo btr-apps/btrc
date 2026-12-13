@@ -3,7 +3,9 @@
 import Library.Core.Collections.Array;
 import Library.UI.Fonts.IFontFace;
 
+/// Number of direct-mapped glyph cache slots per `Font` face.
 const int FONT_GLYPH_CACHE_SLOTS = 256;
+/// Bitmask indexing into the direct-mapped glyph cache (`FONT_GLYPH_CACHE_SLOTS - 1`).
 const int FONT_GLYPH_CACHE_MASK = 255;
 
 /// A scalable raster font owns a face, never a process-global activation.

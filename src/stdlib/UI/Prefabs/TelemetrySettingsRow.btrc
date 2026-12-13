@@ -37,16 +37,18 @@ import Library.UI.Prefabs.TelemetryAttach;
 import Library.UI.Render.UIRenderCommandBuffer;
 import Library.UI.Theme.ThemeTokens;
 
-/* Reactive string provider reading a StateCell<string> for declarative labels. */
+/// Reactive string provider reading a `StateCell<string>` for declarative telemetry labels.
 class TelemetryCellText implements IStringProvider {
 	private StateCell<string> _cell;
 
+	/// Creates a text provider reading `cell`.
 	public TelemetryCellText(StateCell<string> cell) { self._cell = cell; }
 
+	/// Returns the current string stored in the bound cell.
 	public string get() { return self._cell.get(); }
 }
 
-/* Worker task reading the local SQLite database size off the UI thread. */
+/// Background worker reading the local SQLite database size off the UI thread.
 class TelemetryStatsWork implements IBackgroundWork, IBackgroundCompletion {
 	private TelemetrySettingsController _controller;
 	private string _dbPath;
@@ -54,11 +56,13 @@ class TelemetryStatsWork implements IBackgroundWork, IBackgroundCompletion {
 	private bool _exists = false;
 	private string _error = "";
 
+	/// Creates a background size-check task for `dbPath` reporting back to `controller`.
 	public TelemetryStatsWork(TelemetrySettingsController controller, string dbPath) {
 		self._controller = controller;
 		self._dbPath = dbPath;
 	}
 
+	/// Reads the SQLite main file and WAL byte sizes on a worker thread.
 	public void run() {
 		try {
 			var info = FileSystem.stat(self._dbPath);
@@ -76,23 +80,27 @@ class TelemetryStatsWork implements IBackgroundWork, IBackgroundCompletion {
 		}
 	}
 
+	/// Publishes the measured database size back onto the UI thread.
 	public void onComplete() { self._controller.applyStatsResult(self._exists, self._bytes, self._error); }
 
+	/// Reports a background stat error onto the UI thread.
 	public void onError(string error) { self._controller.applyStatsResult(false, 0LL, error); }
 }
 
-/* Worker task clearing all local telemetry rows from SQLite off the UI thread. */
+/// Background worker clearing all local telemetry rows from SQLite off the UI thread.
 class TelemetryClearWork implements IBackgroundWork, IBackgroundCompletion {
 	private TelemetrySettingsController _controller;
 	private string _dbPath;
 	private long long _bytesAfter = 0LL;
 	private string _error = "";
 
+	/// Creates a background clear task for `dbPath` reporting back to `controller`.
 	public TelemetryClearWork(TelemetrySettingsController controller, string dbPath) {
 		self._controller = controller;
 		self._dbPath = dbPath;
 	}
 
+	/// Deletes recorded telemetry sessions and vacuums the local database on a worker thread.
 	public void run() {
 		try {
 			self._bytesAfter = TelemetrySettingsController.clearDatabaseFile(self._dbPath);
@@ -101,39 +109,44 @@ class TelemetryClearWork implements IBackgroundWork, IBackgroundCompletion {
 		}
 	}
 
+	/// Publishes the post-clear database size onto the UI thread.
 	public void onComplete() { self._controller.applyClearResult(self._bytesAfter, self._error); }
 
+	/// Reports a background clear failure onto the UI thread.
 	public void onError(string error) { self._controller.applyClearResult(0LL, error); }
 }
 
-/* @ui action flipping telemetry enabled state from the native switch. */
+/// UI action synchronizing telemetry enabled state when the native switch toggles.
 class TelemetrySwitchAction implements IUIAction {
 	private TelemetrySettingsController _controller;
 
+	/// Creates a switch toggle action bound to `controller`.
 	public TelemetrySwitchAction(TelemetrySettingsController controller) { self._controller = controller; }
 
-	@ui
-	public void invoke() { self._controller.syncFromSwitch(); }
+	/// Synchronizes `Telemetry` with the switch cell on `@ui`.
+	@ui public void invoke() { self._controller.syncFromSwitch(); }
 }
 
-/* @ui action handling the Open Folder button. */
+/// UI action handling the `"Open Folder"` button on `TelemetrySettingsRow`.
 class TelemetryOpenFolderAction implements IUIAction {
 	private TelemetrySettingsController _controller;
 
+	/// Creates an open-folder action bound to `controller`.
 	public TelemetryOpenFolderAction(TelemetrySettingsController controller) { self._controller = controller; }
 
-	@ui
-	public void invoke() { self._controller.openFolder(); }
+	/// Invokes `controller.openFolder()` on `@ui`.
+	@ui public void invoke() { self._controller.openFolder(); }
 }
 
-/* @ui action handling the Clear Data button asynchronously off @ui. */
+/// UI action handling the `"Clear Data"` button asynchronously off `@ui`.
 class TelemetryClearDataAction implements IUIAction {
 	private TelemetrySettingsController _controller;
 
+	/// Creates a clear-data action bound to `controller`.
 	public TelemetryClearDataAction(TelemetrySettingsController controller) { self._controller = controller; }
 
-	@ui
-	public void invoke() { self._controller.clearDataAsync(); }
+	/// Dispatches asynchronous database clearing on `@ui`.
+	@ui public void invoke() { self._controller.clearDataAsync(); }
 }
 
 /// Reactive state controller behind `TelemetrySettingsRow`.
@@ -203,8 +216,7 @@ class TelemetrySettingsController {
 	///
 	/// @param dbPath path to the local SQLite telemetry database
 	/// @returns remaining database size in bytes after clearing and checkpointing
-	@blocking(io)
-	class long long clearDatabaseFile(string dbPath) {
+	@blocking(io) class long long clearDatabaseFile(string dbPath) {
 		if (dbPath.isEmpty() || !FileSystem.exists(dbPath)) { return 0LL; }
 		var store = SessionStore.open(dbPath);
 		try {
@@ -261,8 +273,7 @@ class TelemetrySettingsController {
 	}
 
 	/// Synchronizes telemetry state after the bound `UISwitch` flips `self.enabled`.
-	@ui
-	public void syncFromSwitch() {
+	@ui public void syncFromSwitch() {
 		bool wanted = self.enabled.peek();
 		self._lastFeedback = "";
 		var bridge = self._bridge;
@@ -272,8 +283,7 @@ class TelemetrySettingsController {
 	}
 
 	/// Synchronously refreshes `sizeBytes` from disk (for headless tests or startup).
-	@blocking(io)
-	public long long refreshStats() {
+	@blocking(io) public long long refreshStats() {
 		long long total = 0LL;
 		var info = FileSystem.stat(self._databasePath);
 		if (info.exists() && info.size > 0LL) { total += info.size; }
@@ -285,8 +295,7 @@ class TelemetrySettingsController {
 	}
 
 	/// Dispatches a background file-size check off `@ui` and updates the status line when finished.
-	@ui
-	public void refreshStatsAsync() {
+	@ui public void refreshStatsAsync() {
 		var work = TelemetryStatsWork(self, self._databasePath);
 		GUI.dispatchBackground(work, work);
 	}
@@ -296,8 +305,7 @@ class TelemetrySettingsController {
 	/// @param exists whether the database file exists on disk
 	/// @param bytes total file plus WAL bytes
 	/// @param error optional error text
-	@ui
-	public void applyStatsResult(bool exists, long long bytes, string error) {
+	@ui public void applyStatsResult(bool exists, long long bytes, string error) {
 		if (!error.isEmpty()) {
 			self._lastFeedback = f"Stats error: {error}";
 		} else {
@@ -309,8 +317,7 @@ class TelemetrySettingsController {
 	/// Synchronously clears all local telemetry sessions from SQLite (for headless tests).
 	///
 	/// @returns database size in bytes after clearing
-	@blocking(io)
-	public long long clearData() {
+	@blocking(io) public long long clearData() {
 		bool wasOn = self.enabled.peek();
 		if (wasOn) { self.setEnabled(false); }
 		Telemetry.waitForPendingAsync();
@@ -322,8 +329,7 @@ class TelemetrySettingsController {
 	}
 
 	/// Clears all local telemetry sessions off the UI thread via `GUI.dispatchBackground`.
-	@ui
-	public void clearDataAsync() {
+	@ui public void clearDataAsync() {
 		if (self.busy.peek()) { return; }
 		if (self.enabled.peek()) { self.setEnabled(false); }
 		self.busy.set(true);
@@ -337,8 +343,7 @@ class TelemetrySettingsController {
 	///
 	/// @param bytesAfter database size in bytes after vacuum/checkpoint
 	/// @param error optional failure message
-	@ui
-	public void applyClearResult(long long bytesAfter, string error) {
+	@ui public void applyClearResult(long long bytesAfter, string error) {
 		self.busy.set(false);
 		self.sizeBytes.set(bytesAfter);
 		self._lastFeedback = error.isEmpty() ? "Cleared local telemetry data" : f"Clear failed: {error}";
@@ -346,8 +351,7 @@ class TelemetrySettingsController {
 	}
 
 	/// Invokes the configured folder-reveal handler or surfaces the folder path in status text.
-	@ui
-	public void openFolder() {
+	@ui public void openFolder() {
 		var handler = self._openFolderHandler;
 		if (handler != null) {
 			handler.invoke();
