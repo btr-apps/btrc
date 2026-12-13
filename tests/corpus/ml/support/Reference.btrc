@@ -744,6 +744,13 @@ class RefParameter {
 
 /* Comparisons the ML tests share. */
 class RefCompare {
+	/* fmax discards a NaN when the other argument is a number. Keep failed
+	 * comparisons visible even when later elements match exactly. */
+	class double includeError(double worst, double difference, double allowance) {
+		if (!Math.isFinite(difference) || !Math.isFinite(allowance) || allowance <= 0.0) { return Math.INFDouble(); }
+		return Math.maxDouble(worst, Math.absDouble(difference) / allowance);
+	}
+
 	/* The largest |got - want| / (tolerance * (|want| + floor)), so a value
 	 * at most 1 passes. */
 	class double worstError(Array<float> got, RefTensor want, double tolerance, double floor) {
@@ -751,8 +758,7 @@ class RefCompare {
 		double worst = 0.0;
 		for (int index = 0; index < got.length; index++) {
 			double expected = want.values[index];
-			double error = Math.absDouble((double)got[index] - expected) / (tolerance * (Math.absDouble(expected) + floor));
-			worst = Math.maxDouble(worst, error);
+			worst = RefCompare.includeError(worst, (double)got[index] - expected, tolerance * (Math.absDouble(expected) + floor));
 		}
 		return worst;
 	}
@@ -760,10 +766,10 @@ class RefCompare {
 	/* The same against the size of the terms instead of the result, for sums
 	 * that cancel: |got - want| <= tolerance * scale + floor. */
 	class double worstErrorAgainst(Array<float> got, RefTensor want, RefTensor magnitude, double tolerance, double floor) {
+		if (got.length != want.count() || got.length != magnitude.count()) { throw f"compare: {got.length} values against {want.count()} with {magnitude.count()} scales"; }
 		double worst = 0.0;
 		for (int index = 0; index < got.length; index++) {
-			double error = Math.absDouble((double)got[index] - want.values[index]) / (tolerance * magnitude.values[index] + floor);
-			worst = Math.maxDouble(worst, error);
+			worst = RefCompare.includeError(worst, (double)got[index] - want.values[index], tolerance * magnitude.values[index] + floor);
 		}
 		return worst;
 	}

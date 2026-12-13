@@ -125,8 +125,8 @@ class FiniteDifferences {
 				point.values[element] = saved;
 				double numeric = ((double)above - (double)below) / (2.0 * (double)step);
 				double exact = (double)analytic[element];
-				double error = Math.absDouble(exact - numeric) / (2.0e-2 * (Math.absDouble(exact) + Math.absDouble(numeric)) + 1.0e-3);
-				worst = Math.maxDouble(worst, error);
+				double allowance = 2.0e-2 * (Math.absDouble(exact) + Math.absDouble(numeric)) + 1.0e-3;
+				worst = RefCompare.includeError(worst, exact - numeric, allowance);
 			}
 		}
 		tape.close();

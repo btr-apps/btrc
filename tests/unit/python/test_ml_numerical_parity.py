@@ -11,11 +11,34 @@ its reason from 9.7.
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
-from tests.unit.python.ml_program_fixtures import BACKENDS, build_program, expect_passed, run_program
+from tests.unit.python.ml_program_fixtures import (
+    BACKENDS,
+    build_program,
+    expect_passed,
+    host_configuration,
+    run_program,
+)
 
 PROGRAMS = ("ParityGemm", "ParityAttention", "ParityRows")
+
+
+@pytest.mark.parametrize(
+    "platform,targets", [("win32", "dxbc,spirv,ptx"), ("linux", "spirv,ptx"), ("darwin", "msl,spirv")]
+)
+def test_host_embeds_payloads_for_its_backend_cases(platform, targets):
+    embedded, backends = host_configuration(platform)
+    assert embedded == targets
+    assert ("d3d12" in backends) == (platform == "win32")
+
+
+def test_partial_run_cannot_skip():
+    ran = subprocess.CompletedProcess(["ParityRows"], 77, "PASS: first row\nSKIP: requires a GPU device\n", "")
+    with pytest.raises(AssertionError, match="first row"):
+        expect_passed(ran, "vulkan")
 
 
 @pytest.fixture(scope="module")

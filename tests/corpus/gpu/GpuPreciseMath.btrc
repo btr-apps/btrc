@@ -21,11 +21,16 @@ float ratio(float a, float b) { return a / b; }
 	outputBits[2 * i + 1] = floatBitsToUint(pair.y);
 }
 
-@gpu(compute, math = precise) void logarithm(ElementIndex element, ReadBuffer<uint> inputBits, ReadWriteBuffer<uint> outputBits) {
+// Use the same raw inputs for log and tanh, including NaNs and subnormals.
+@gpu(compute, math = precise) void logarithm(ElementIndex element, ReadBuffer<uint> inputBits, ReadWriteBuffer<uint> outputBits, ReadWriteBuffer<uint> tangentBits) {
 	int i = 2 * element.index;
-	Float2 pair = log(Float2(uintBitsToFloat(inputBits[i]), uintBitsToFloat(inputBits[i + 1])));
+	Float2 inputs = Float2(uintBitsToFloat(inputBits[i]), uintBitsToFloat(inputBits[i + 1]));
+	Float2 pair = log(inputs);
 	outputBits[i] = floatBitsToUint(pair.x);
 	outputBits[i + 1] = floatBitsToUint(pair.y);
+	Float2 tangents = tanh(inputs);
+	tangentBits[i] = floatBitsToUint(tangents.x);
+	tangentBits[i + 1] = floatBitsToUint(tangents.y);
 }
 
 struct SpecialValues {
@@ -114,12 +119,25 @@ int main() {
 			logInputs.push(head | (state >> 9));
 		}
 	}
+	// Both signs, either side of the tanh polynomial boundary and an
+	// exactly spaced sweep through the interval where tanh rounds to one.
+	Vector<uint> boundaries = [1u, 0x007FFFFFu, 0x397FFFFFu, 0x39800000u, 0x39800001u, 0x3F1FFFFFu, 0x3F200000u, 0x3F200001u, 0x411FFFFFu, 0x41200000u, 0x41200001u];
+	for raw in boundaries {
+		logInputs.push(raw);
+		logInputs.push(raw | 0x80000000u);
+	}
+	for (int i = 0; i <= 2560; i++) {
+		uint raw = Float.toBits((float)i * 0.00390625f);
+		logInputs.push(raw);
+		logInputs.push(raw | 0x80000000u);
+	}
 	var arguments = new GPUBuffer<uint>(device, logInputs.length);
 	for (int i = 0; i < logInputs.length; i++) { arguments.set(i, logInputs.get(i)); }
 	var logarithms = new GPUBuffer<uint>(device, logInputs.length);
+	var tangents = new GPUBuffer<uint>(device, logInputs.length);
 	var batch = GPUCommandBatch.begin(device);
 	batch.dispatch(exponential, steps, exponentials);
-	batch.dispatch(logarithm, logInputs.length / 2, arguments, logarithms);
+	batch.dispatch(logarithm, logInputs.length / 2, arguments, logarithms, tangents);
 	batch.dispatch(precise, count, numerators, denominators, results);
 	batch.dispatch(preciseSpecial, cases.length, inputs, copied, special);
 	batch.submitAndWait();
@@ -140,6 +158,7 @@ int main() {
 	var values = special.toArray();
 	const uint quiet = 0x7FC00000u;
 	var logs = logarithms.toArray();
+	var hyperbolic = tangents.toArray();
 	for (int i = 0; i < logInputs.length; i++) {
 		uint raw = logInputs.get(i);
 		uint expected = quiet;
@@ -154,6 +173,23 @@ int main() {
 		uint distance = got > expected ? got - expected : expected - got;
 		if (distance > tolerance) {
 			if (wrong < 10) { print(f"log input {raw}: got {got}, expected {expected}"); }
+			wrong++;
+		}
+		uint magnitude = raw & 0x7FFFFFFFu;
+		uint sign = raw & 0x80000000u;
+		tolerance = 0u;
+		if (magnitude > 0x7F800000u) { expected = quiet; }
+		else if (magnitude >= 0x41200000u) { expected = sign | 0x3F800000u; }
+		else if (magnitude <= 0x39800000u) { expected = raw; }
+		else {
+			double power = Math.expDouble(2.0 * (double)Float.fromBits(magnitude));
+			expected = sign | Float.toBits((float)((power - 1.0) / (power + 1.0)));
+			tolerance = 2u;
+		}
+		got = hyperbolic.get(i);
+		distance = got > expected ? got - expected : expected - got;
+		if (distance > tolerance) {
+			if (wrong < 10) { print(f"tanh input {raw}: got {got}, expected {expected}"); }
 			wrong++;
 		}
 	}

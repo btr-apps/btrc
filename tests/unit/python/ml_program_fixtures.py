@@ -23,22 +23,25 @@ SKIPPED = 77
 BUILD_TIMEOUT_SECONDS = 900
 RUN_TIMEOUT_SECONDS = 600
 
-# Backends a parity case runs on, with the skip reason when the backend has no device.
-BACKENDS = {
-    "metal": "requires a Metal device",
-    "vulkan": "requires a Vulkan loader and device",
-    "cuda": "requires an NVIDIA GPU with libcuda",
-}
+
+def host_configuration(platform: str) -> tuple[str, dict[str, str]]:
+    """The shader targets to embed and the backend cases to collect on this host."""
+    backends = {
+        "metal": "requires a Metal device",
+        "vulkan": "requires a Vulkan loader and device",
+        "cuda": "requires an NVIDIA GPU with libcuda",
+    }
+    if platform == "win32":
+        backends["d3d12"] = "requires a Direct3D 12 device"
+        return "dxbc,spirv,ptx", backends
+    if platform == "darwin":
+        return "msl,spirv", backends
+    if platform.startswith("linux"):
+        return "spirv,ptx", backends
+    return "auto", backends
 
 
-def _host_gpu_targets() -> str:
-    """Shader payload targets the multi-backend ML binary embeds on this host."""
-
-    if sys.platform == "darwin":
-        return "msl,spirv"
-    if sys.platform.startswith("linux") or sys.platform == "win32":
-        return "spirv,ptx"
-    return "auto"
+HOST_GPU_TARGETS, BACKENDS = host_configuration(sys.platform)
 
 
 def build_program(name: str, directory: Path) -> Path:
@@ -56,7 +59,7 @@ def build_program(name: str, directory: Path) -> Path:
             str(CORPUS / f"{name}.btrc"),
             "--no-cache",
             "--gpu-target",
-            _host_gpu_targets(),
+            HOST_GPU_TARGETS,
             "-o",
             str(artifact.primary),
             "--emit-link-plan",
@@ -93,6 +96,7 @@ def expect_passed(ran: subprocess.CompletedProcess, backend: str | None) -> None
     """Skip with the backend's reason when it had no device; otherwise require every check to pass."""
 
     if ran.returncode == SKIPPED:
+        assert ran.stdout.splitlines() == ["SKIP: requires a GPU device"], ran.stdout + ran.stderr
         pytest.skip(BACKENDS[backend] if backend is not None else "requires a GPU device")
     assert ran.returncode == 0, ran.stdout + ran.stderr
     lines = ran.stdout.splitlines()

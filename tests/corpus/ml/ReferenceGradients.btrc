@@ -127,8 +127,8 @@ class GradientCase {
 				tensor.values[index] = saved;
 				double numeric = (above - below) / (2.0 * step);
 				double exact = analytic[input].values[index];
-				double error = Math.absDouble(exact - numeric) / (1.0e-6 * (Math.absDouble(exact) + Math.absDouble(numeric)) + 1.0e-8);
-				worst = Math.maxDouble(worst, error);
+				double allowance = 1.0e-6 * (Math.absDouble(exact) + Math.absDouble(numeric)) + 1.0e-8;
+				worst = RefCompare.includeError(worst, exact - numeric, allowance);
 			}
 		}
 		return worst;

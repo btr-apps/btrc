@@ -25,6 +25,7 @@ import pytest
 from src.compiler.python.backend.dxbc_emitter import DxbcEmitter
 from src.compiler.python.gpu.catalog import GpuEmissionError
 from src.compiler.python.ir.nodes import IRGpuAccess, IRGpuEntry, IRGpuModule, IRGpuStage
+from tests.harness.dxbc import DxbcValidator
 from tests.harness.runner import language_test_files
 from tests.unit.btrc.test_wgsl_emitter_parity import GpuModuleText
 from tests.unit.python.gpu_spirv_fixtures import (
@@ -179,9 +180,9 @@ class DxbcPayloads:
         return {f"{stem}.{match.group(1)}": " ".join(match.group(2).split()) for match in cls.PATTERN.finditer(text)}
 
 
-def corpus_dxbc(compiler: list[str], source: Path, output: Path) -> dict[str, str] | str:
+def corpus_dxbc(compiler: list[str], source: Path, output: Path, *, target: str = "dxbc") -> dict[str, str] | str:
     """The DXBC payloads one compiler embeds for one program, or the reason the dxbc target refuses it."""
-    command = [*compiler, str(source), "--no-cache", "--gpu-target", "dxbc", "-o", str(output)]
+    command = [*compiler, str(source), "--no-cache", "--gpu-target", target, "-o", str(output)]
     result = subprocess.run(command, cwd=REPO, capture_output=True, text=True, timeout=300)
     if result.returncode != 0:
         failure = DxbcPayloads.FAILURE.search(result.stderr)
@@ -204,3 +205,31 @@ def test_both_compilers_embed_the_same_dxbc_for_the_gpu_corpus(immutable_btrcc, 
         if isinstance(expected, dict):
             compared += len(expected)
     assert compared, "the GPU corpus embeds no DXBC payload"
+
+
+@pytest.mark.parametrize(
+    "relative,entries",
+    [
+        ("gpu/GpuPreciseMath.btrc", ("precise", "preciseSpecial", "exponential", "logarithm")),
+        ("ml/ParityRows.btrc", ("softmaxForward", "crossEntropyForward")),
+        ("ml/GradientOperations.btrc", ("ropeApply",)),
+    ],
+)
+def test_mixed_target_embeds_precise_compute_shaders(relative, entries, immutable_btrcc, tmp_path):
+    """A mixed target can omit unsupported payloads. These entries must have DXBC on both compilers."""
+    source = REPO / "tests/corpus" / relative
+    reference = [sys.executable, "-m", "src.compiler.python.main"]
+    expected = corpus_dxbc(reference, source, tmp_path / "python.c", target="dxbc,spirv,ptx")
+    actual = corpus_dxbc([str(immutable_btrcc)], source, tmp_path / "selfhost.c", target="dxbc,spirv,ptx")
+    assert isinstance(expected, dict), expected
+    assert isinstance(actual, dict), actual
+    for entry in entries:
+        key = f"{source.stem}.{entry}__gpu"
+        assert key in expected and key in actual, key
+        assert actual[key] == expected[key], key
+        words = re.findall(r"0x([0-9a-f]+)u", expected[key])
+        blob = b"".join(int(word, 16).to_bytes(4, "little") for word in words)
+        program = DxbcValidator.validate(blob)
+        assert program.program_type == 5, key  # D3D11_SB_COMPUTE_SHADER
+        operations = {DxbcValidator.OPCODES[instruction.opcode][0] for instruction in program.instructions}
+        assert operations.isdisjoint({"exp", "log", "sincos"}), key

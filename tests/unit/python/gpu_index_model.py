@@ -1,4 +1,4 @@
-"""Check four ML kernels' runner outputs against a CPU model of the spec's integer rules.
+"""Check ML kernel outputs against an independent CPU model.
 
 ``reduceSum``, ``embeddingForward``, ``ropeApply`` and ``broadcastBinary``
 (src/stdlib/ML/Kernels.btrc) derive buffer indices with signed ``/`` and
@@ -13,11 +13,13 @@ read outside a buffer is zero and a write outside is dropped.
 
 Each output file is a runner's stdout on one backend. A result element two
 invocations write is left out of the check: which write lands is not defined.
+RMSNorm, LayerNorm and Adam compare all output bits, including signed zeros
+and the canonical quiet NaN required at a precise buffer store.
 
---trace-precise also compares SiLU, GELU and cross-entropy against a replay
-of the compiler's f32 exponential. Both calculations use the host logarithm.
-The replay is diagnostic only. The independent model and its tolerances
-still decide the exit status.
+SiLU, GELU, softmax and cross-entropy must meet the float ML tolerance
+against the host model. Activations and probabilities must also match the
+rounded exponential replay bit for bit. The loss uses the independent
+host logarithm. --trace-precise prints details without changing any gate.
 """
 
 from __future__ import annotations
@@ -335,6 +337,10 @@ def silu_derivative(x: float, exp: Callable[[float], float] = exponential) -> fl
     return f32(s * f32(1.0 + f32(x * f32(1.0 - s))))
 
 
+def silu(x: float, exp: Callable[[float], float] = exponential) -> float:
+    return f32(x * sigmoid(x, exp))
+
+
 def gelu(x: float, exp: Callable[[float], float] = exponential) -> float:
     """x sigmoid(2u), as Library.ML.KernelMath writes 0.5 x (1 + tanh(u))."""
     return f32(x * sigmoid(f32(2.0 * gelu_inner(x)), exp))
@@ -348,10 +354,9 @@ def gelu_derivative(x: float, exp: Callable[[float], float] = exponential) -> fl
     return f32(s + right)
 
 
-def cross_entropy_forward(launch: Launch, exp: Callable[[float], float] = exponential) -> dict[int, Results]:
+def _softmax_rows(launch: Launch, exp: Callable[[float], float], probabilities: Results):
     row_length, _, _ = launch.uniforms
-    logits, targets = launch.buffers[1], launch.buffers[2]
-    loss, probabilities = Results(launch.buffers[3]), Results(launch.buffers[4])
+    logits = launch.buffers[1]
     for row in range(launch.count):
         base = wrap(row * row_length)
         largest = read(logits, base)
@@ -361,15 +366,30 @@ def cross_entropy_forward(launch: Launch, exp: Callable[[float], float] = expone
         total = kahan(terms)
         for j, term in enumerate(terms):
             probabilities.store(wrap(base + j), quotient(term, total))
+        yield row, base, largest, total
+
+
+def softmax_forward(launch: Launch, exp: Callable[[float], float] = exponential) -> dict[int, Results]:
+    probabilities = Results(launch.buffers[2])
+    for _ in _softmax_rows(launch, exp, probabilities):
+        pass
+    return {2: probabilities}
+
+
+def cross_entropy_forward(launch: Launch, exp: Callable[[float], float] = exponential) -> dict[int, Results]:
+    logits, targets = launch.buffers[1], launch.buffers[2]
+    loss, probabilities = Results(launch.buffers[3]), Results(launch.buffers[4])
+    for row, base, largest, total in _softmax_rows(launch, exp, probabilities):
         logarithm = f32(math.log(total)) if total > 0 else -math.inf
-        loss.store(
-            row,
-            f32(f32(largest + logarithm) - read(logits, wrap(base + int(read(targets, row))))),
-        )
+        selected = read(logits, wrap(base + int(read(targets, row))))
+        loss.store(row, f32(f32(largest - selected) + logarithm))
     return {3: loss, 4: probabilities}
 
 
-MODELS: dict[str, tuple[Callable[[Launch], dict[int, Results]], int, float]] = {
+EXACT_F32 = {"rmsNormForward", "layerNormForward", "adamStep"}
+
+
+MODELS: dict[str, tuple[Callable[[Launch], dict[int, Results]], int | None, float]] = {
     # The model, and how far a floating-point result may be from it: ULP, or
     # an absolute bound for ropeApply, whose sin and cos of angles up to a few
     # hundred radians differ between GPUs by more than any ULP count says.
@@ -377,15 +397,17 @@ MODELS: dict[str, tuple[Callable[[Launch], dict[int, Results]], int, float]] = {
     "embeddingForward": (embedding_forward, 0, 0.0),
     "ropeApply": (rope_apply, 0, 1e-3),
     "broadcastBinary": (broadcast_binary, 0, 0.0),
-    # Correctly rounded f32 arithmetic, to tell which backend's division and
-    # square root drift; these report a ULP distance instead of failing.
-    "rmsNormForward": (rms_norm_forward, -1, 0.0),
-    "layerNormForward": (layer_norm_forward, -1, 0.0),
-    "adamStep": (adam_step, -1, 0.0),
-    "siluBackward": (elementwise(silu_derivative, 2), -1, 0.0),
-    "geluForward": (elementwise(gelu, 1), -1, 0.0),
-    "geluBackward": (elementwise(gelu_derivative, 2), -1, 0.0),
-    "crossEntropyForward": (cross_entropy_forward, -1, 0.0),
+    "rmsNormForward": (rms_norm_forward, 0, 0.0),
+    "layerNormForward": (layer_norm_forward, 0, 0.0),
+    "adamStep": (adam_step, 0, 0.0),
+    # A one-ulp difference in exp can become many ulps after cancellation.
+    # None selects the same relative bound and absolute floor as MLChecks.
+    "siluForward": (elementwise(silu, 1), None, 1e-6),
+    "siluBackward": (elementwise(silu_derivative, 2), None, 1e-6),
+    "geluForward": (elementwise(gelu, 1), None, 1e-6),
+    "geluBackward": (elementwise(gelu_derivative, 2), None, 1e-6),
+    "softmaxForward": (softmax_forward, None, 1e-6),
+    "crossEntropyForward": (cross_entropy_forward, None, 1e-6),
 }
 
 
@@ -471,9 +493,11 @@ def replay_exp(x: float) -> float:
 
 
 REPLAYS = {
+    "siluForward": elementwise(lambda x: silu(x, replay_exp), 1),
     "siluBackward": elementwise(lambda x: silu_derivative(x, replay_exp), 2),
     "geluForward": elementwise(lambda x: gelu(x, replay_exp), 1),
     "geluBackward": elementwise(lambda x: gelu_derivative(x, replay_exp), 2),
+    "softmaxForward": lambda launch: softmax_forward(launch, replay_exp),
     "crossEntropyForward": lambda launch: cross_entropy_forward(launch, replay_exp),
 }
 
@@ -494,8 +518,7 @@ def _loss_detail(launch: Launch, row: int, actual: float) -> str:
     reference = kahan([exponential(value) for value in shifted])
     replay = kahan([replay_exp(value) for value in shifted])
     # The maximum contributes exactly 1, so log is nonnegative. The GPU
-    # rounds the addition before subtracting the target, which can magnify
-    # a small difference. Several log values can map to the same loss.
+    # subtracts the target first. Several log values can map to the same loss.
     logarithm = f32(math.log(replay))
     bits = struct.unpack("<I", struct.pack("<f", logarithm))[0]
     matches = []
@@ -503,7 +526,7 @@ def _loss_detail(launch: Launch, row: int, actual: float) -> str:
         if bits + offset < 0:
             continue
         candidate = struct.unpack("<f", struct.pack("<I", bits + offset))[0]
-        if f32(f32(largest + candidate) - selected) == actual:
+        if f32(f32(largest - selected) + candidate) == actual:
             matches.append(offset)
     double = (largest - selected) + math.log(math.fsum(math.exp(value - largest) for value in values))
     return (
@@ -538,6 +561,10 @@ def _trace_slot(
     return lines
 
 
+def _word(value: float) -> int:
+    return 0x7FC00000 if math.isnan(value) else struct.unpack("<I", struct.pack("<f", value))[0]
+
+
 def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]], *, trace_precise: bool = False) -> list[str]:
     """Compare results against the independent model, optionally tracing the exponential."""
     lines = []
@@ -549,9 +576,16 @@ def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]], *, trace_pre
         model, tolerance, absolute = MODELS[base]
         launch = table.launch(position)
         expected = model(launch)
-        replay = REPLAYS[base](launch) if trace_precise and base in REPLAYS else {}
+        replay = REPLAYS[base](launch) if base in REPLAYS else {}
         for slot, results in expected.items():
+            if slot not in outputs[name]:
+                lines.append(f"DIFF {name} slot {slot}: missing output")
+                continue
             raw = outputs[name][slot]
+            size = 4 * len(results.values)
+            if len(raw) != size:
+                lines.append(f"DIFF {name} slot {slot}: got {len(raw)} bytes, expected {size}")
+                continue
             actual = [struct.unpack_from("<f", raw, 4 * k)[0] for k in range(len(raw) // 4)]
             checked = wrong = worst = 0
             first = ""
@@ -559,7 +593,31 @@ def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]], *, trace_pre
                 if value is None:
                     continue
                 checked += 1
+                if base in EXACT_F32:
+                    word = struct.unpack_from("<I", raw, 4 * index)[0]
+                    want = _word(value)
+                    if word != want:
+                        wrong += 1
+                        first = first or f"; first [{index}] got 0x{word:08x}, model 0x{want:08x}"
+                    continue
                 got = actual[index]
+                if tolerance is None:
+                    if math.isfinite(got) and math.isfinite(value):
+                        worst = max(worst, ulps(got, float(value)))
+                        close = abs(got - value) <= 1e-5 * abs(value) + absolute
+                    else:
+                        close = struct.unpack_from("<I", raw, 4 * index)[0] == _word(value)
+                    if not close:
+                        wrong += 1
+                        first = first or f"; first [{index}] got {got!r}, host {value!r}"
+                    elif base != "crossEntropyForward" or slot != 3:
+                        # The loss also uses log, which the exp replay does not model.
+                        word = struct.unpack_from("<I", raw, 4 * index)[0]
+                        want = _word(replay[slot].values[index])
+                        if word != want:
+                            wrong += 1
+                            first = first or f"; first [{index}] got 0x{word:08x}, replay 0x{want:08x}"
+                    continue
                 same = (math.isnan(got) and math.isnan(value)) or (
                     not math.isnan(got)
                     and not math.isnan(value)
@@ -567,19 +625,14 @@ def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]], *, trace_pre
                 )
                 if not math.isnan(got) and not math.isnan(value) and not math.isinf(got) and not math.isinf(value):
                     worst = max(worst, ulps(got, float(value)))
-                if tolerance < 0:
-                    continue
                 if not same:
                     wrong += 1
                     first = first or f"; first [{index}] got {got!r}, model {value!r}"
-            if tolerance < 0:
-                lines.append(f"ULP  {name} slot {slot}: {checked} values, at most {worst} ULP from correctly rounded")
-                if slot in replay:
+            lines.append(f"{'OK  ' if wrong == 0 else 'DIFF'} {name} slot {slot}: {checked - wrong}/{checked} match{first}")
+            if tolerance is None:
+                lines.append(f"ULP  {name} slot {slot}: {checked} values, at most {worst} ULP from the host model")
+                if trace_precise:
                     lines.extend(_trace_slot(name, slot, launch, actual, results, replay[slot]))
-            else:
-                lines.append(
-                    f"{'OK  ' if wrong == 0 else 'DIFF'} {name} slot {slot}: {checked - wrong}/{checked} match{first}"
-                )
     return lines
 
 

@@ -689,7 +689,7 @@ class GpuFunctionBuilder {
 		}
 		if (op == "builtin") {
 			Vector<int> operands = self.values(node);
-			if (self.precise && GpuFunctionBuilder.isSingle(node.type) && (node.text == "sqrt" || node.text == "exp" || node.text == "log")) { return self.perComponent(node.type, operands, node.text, line); }
+			if (self.precise && GpuFunctionBuilder.isSingle(node.type) && (node.text == "sqrt" || node.text == "exp" || node.text == "log" || node.text == "tanh" || node.text == "sin" || node.text == "cos")) { return self.perComponent(node.type, operands, node.text, line); }
 			return self.emit(IRGPU_OP_BUILTIN, node.type, operands, -1, node.text, line);
 		}
 		if (op == "context") { return self.context(node); }
@@ -892,6 +892,8 @@ class GpuFunctionBuilder {
 		if (op == "div") { return self.correctlyRoundedQuotient(operands.get(0), operands.get(1), line); }
 		if (op == "exp") { return self.preciseExponential(operands.get(0), line); }
 		if (op == "log") { return self.preciseLogarithm(operands.get(0), line); }
+		if (op == "tanh") { return self.preciseTanh(operands.get(0), line); }
+		if (op == "sin" || op == "cos") { return self.preciseTrig(operands.get(0), op == "cos", line); }
 		return self.correctlyRoundedRoot(operands.get(0), line);
 	}
 
@@ -1045,6 +1047,255 @@ class GpuFunctionBuilder {
 		int negativeInfinity = self.integer(wordType, 0xFF800000LL);
 		result = self.emitLine(IRGPU_OP_SELECT, wordType, [isZero, negativeInfinity, result], line);
 		return self.emitLine(IRGPU_OP_BITCAST, single, [result], line);
+	}
+
+	/* Use an odd series near zero and the precise exponential away from it. */
+	private int preciseTanh(int x, int line) {
+		GpuType wordType = GpuType.uintType();
+		GpuType single = GpuType.floatType();
+		GpuType truthType = GpuType.boolType();
+		int bits = self.emitLine(IRGPU_OP_BITCAST, wordType, [x], line);
+		int mask = self.integer(wordType, 0x7FFFFFFFLL);
+		int magnitude = self.emitLine(IRGPU_OP_BIT_AND, wordType, [bits, mask], line);
+		int signMask = self.integer(wordType, 0x80000000LL);
+		int sign = self.emitLine(IRGPU_OP_BIT_AND, wordType, [bits, signMask], line);
+		/* tanh(10) already rounds to 1. Bound both sides of the select. */
+		int limit = self.integer(wordType, 0x41200000LL);
+		int large = self.emitLine(IRGPU_OP_GT, truthType, [magnitude, limit], line);
+		int bounded = self.emitLine(IRGPU_OP_SELECT, wordType, [large, limit, magnitude], line);
+		int a = self.emitLine(IRGPU_OP_BITCAST, single, [bounded], line);
+		/* tanh'(a) = 1 - tanh(a)^2 determines the odd coefficients. At
+		 * a = 5/8 the first omitted term has magnitude below 8e-10. */
+		int square = self.emitLine(IRGPU_OP_MUL, single, [a, a], line);
+		int polynomial = self.realConstant(18888466084.0 / 194896477400625.0);
+		Vector<double> coefficients = [
+			443861162.0 / 1856156927625.0,
+			6404582.0 / 10854718875.0,
+			929569.0 / 638512875.0,
+			21844.0 / 6081075.0,
+			1382.0 / 155925.0,
+			62.0 / 2835.0,
+			17.0 / 315.0,
+			2.0 / 15.0,
+			1.0 / 3.0,
+		];
+		for coefficient in coefficients {
+			int product = self.emitLine(IRGPU_OP_MUL, single, [polynomial, square], line);
+			int term = self.realConstant(coefficient);
+			polynomial = self.emitLine(IRGPU_OP_SUB, single, [term, product], line);
+		}
+		int cube = self.emitLine(IRGPU_OP_MUL, single, [a, square], line);
+		int remainder = self.emitLine(IRGPU_OP_MUL, single, [cube, polynomial], line);
+		int series = self.emitLine(IRGPU_OP_SUB, single, [a, remainder], line);
+		/* The series avoids cancellation in 1 - 2e/(1+e) near zero. */
+		int minusTwo = self.realConstant(-2.0);
+		int negative = self.emitLine(IRGPU_OP_MUL, single, [a, minusTwo], line);
+		int e = self.preciseExponential(negative, line);
+		int one = self.realConstant(1.0);
+		int numerator = self.emitLine(IRGPU_OP_ADD, single, [e, e], line);
+		int denominator = self.emitLine(IRGPU_OP_ADD, single, [one, e], line);
+		int correction = self.correctlyRoundedQuotient(numerator, denominator, line);
+		int tail = self.emitLine(IRGPU_OP_SUB, single, [one, correction], line);
+		int boundary = self.integer(wordType, 0x3F200000LL);
+		int small = self.emitLine(IRGPU_OP_LE, truthType, [magnitude, boundary], line);
+		int value = self.emitLine(IRGPU_OP_SELECT, single, [small, series, tail], line);
+		int wordValue = self.emitLine(IRGPU_OP_BITCAST, wordType, [value], line);
+		int signedBits = self.emitLine(IRGPU_OP_BIT_OR, wordType, [wordValue, sign], line);
+		int threshold = self.integer(wordType, 0x39800000LL);
+		int tiny = self.emitLine(IRGPU_OP_LE, truthType, [magnitude, threshold], line);
+		int result = self.emitLine(IRGPU_OP_SELECT, wordType, [tiny, bits, signedBits], line);
+		int infinity = self.integer(wordType, 0x7F800000LL);
+		int nan = self.emitLine(IRGPU_OP_GT, truthType, [magnitude, infinity], line);
+		int quiet = self.integer(wordType, 0x7FC00000LL);
+		int canonical = self.emitLine(IRGPU_OP_SELECT, wordType, [nan, quiet, result], line);
+		return self.emitLine(IRGPU_OP_BITCAST, single, [canonical], line);
+	}
+
+	/* Upper word of an unsigned 32-by-32 product using 16-bit halves. */
+	private int multiplyHigh(int a, int b, int line) {
+		GpuType wordType = GpuType.uintType();
+		int mask = self.integer(wordType, 0xFFFFLL);
+		int shift = self.integer(wordType, 16LL);
+		int a0 = self.emitLine(IRGPU_OP_BIT_AND, wordType, [a, mask], line);
+		int a1 = self.emitLine(IRGPU_OP_SHR, wordType, [a, shift], line);
+		int b0 = self.emitLine(IRGPU_OP_BIT_AND, wordType, [b, mask], line);
+		int b1 = self.emitLine(IRGPU_OP_SHR, wordType, [b, shift], line);
+		int product = self.emitLine(IRGPU_OP_MUL, wordType, [a0, b0], line);
+		int carry = self.emitLine(IRGPU_OP_SHR, wordType, [product, shift], line);
+		int cross1 = self.emitLine(IRGPU_OP_MUL, wordType, [a1, b0], line);
+		int first = self.emitLine(IRGPU_OP_ADD, wordType, [cross1, carry], line);
+		int cross2 = self.emitLine(IRGPU_OP_MUL, wordType, [a0, b1], line);
+		int tail = self.emitLine(IRGPU_OP_BIT_AND, wordType, [first, mask], line);
+		int second = self.emitLine(IRGPU_OP_ADD, wordType, [cross2, tail], line);
+		int top = self.emitLine(IRGPU_OP_MUL, wordType, [a1, b1], line);
+		int firstHigh = self.emitLine(IRGPU_OP_SHR, wordType, [first, shift], line);
+		int high = self.emitLine(IRGPU_OP_ADD, wordType, [top, firstHigh], line);
+		int secondHigh = self.emitLine(IRGPU_OP_SHR, wordType, [second, shift], line);
+		return self.emitLine(IRGPU_OP_ADD, wordType, [high, secondHigh], line);
+	}
+
+	/* Two quadrant bits and 62 fraction bits of |x| * 2/pi. */
+	private Vector<int> trigFraction(int magnitude, int line) {
+		GpuType wordType = GpuType.uintType();
+		GpuType truthType = GpuType.boolType();
+		/* |x| = M * 2^(E-150). Multiply M by the low 96 bits of
+		 * floor((2/pi) * 2^(E-56)) and drop 32 bits from the product. */
+		int position = self.integer(wordType, 23LL);
+		int field = self.emitLine(IRGPU_OP_SHR, wordType, [magnitude, position], line);
+		int offset = self.integer(wordType, 56LL);
+		int end = self.emitLine(IRGPU_OP_SUB, wordType, [field, offset], line);
+		int five = self.integer(wordType, 5LL);
+		int index = self.emitLine(IRGPU_OP_SHR, wordType, [end, five], line);
+		int mask = self.integer(wordType, 31LL);
+		int shift = self.emitLine(IRGPU_OP_BIT_AND, wordType, [end, mask], line);
+		int right = self.emitLine(IRGPU_OP_SUB, wordType, [mask, shift], line);
+		int one = self.integer(wordType, 1LL);
+		int zero = self.integer(wordType, 0LL);
+		/* Leading zero word and the first seven fractional words of 2/pi. */
+		Vector<long long> digits = [0LL, 0xA2F9836ELL, 0x4E441529LL, 0xFC2757D1LL, 0xF534DDC0LL, 0xDB629599LL, 0x3C439041LL, 0xFE5163ABLL];
+		Vector<int> words = [];
+		for digit in digits { words.push(self.integer(wordType, digit)); }
+		Vector<int> choices = [];
+		for (int limit = 3; limit < 7; limit++) {
+			int bound = self.integer(wordType, (long long)limit);
+			choices.push(self.emitLine(IRGPU_OP_GE, truthType, [index, bound], line));
+		}
+		Vector<int> window = [];
+		for (int i = 0; i < 4; i++) {
+			int part = words.get(i);
+			for (int j = 0; j < 4; j++) {
+				part = self.emitLine(IRGPU_OP_SELECT, wordType, [choices.get(j), words.get(i + j + 1), part], line);
+			}
+			window.push(part);
+		}
+		Vector<int> chunks = [];
+		for (int i = 0; i < 3; i++) {
+			int head = self.emitLine(IRGPU_OP_SHL, wordType, [window.get(i), shift], line);
+			/* Split the complementary shift to avoid shifting by 32. */
+			int partial = self.emitLine(IRGPU_OP_SHR, wordType, [window.get(i + 1), right], line);
+			int tail = self.emitLine(IRGPU_OP_SHR, wordType, [partial, one], line);
+			chunks.push(self.emitLine(IRGPU_OP_BIT_OR, wordType, [head, tail], line));
+		}
+		int fractionMask = self.integer(wordType, 0x7FFFFFLL);
+		int fraction = self.emitLine(IRGPU_OP_BIT_AND, wordType, [magnitude, fractionMask], line);
+		int hidden = self.integer(wordType, 0x800000LL);
+		int m = self.emitLine(IRGPU_OP_BIT_OR, wordType, [fraction, hidden], line);
+		int carry = self.multiplyHigh(m, chunks.get(2), line);
+		int middle = self.emitLine(IRGPU_OP_MUL, wordType, [m, chunks.get(1)], line);
+		int low = self.emitLine(IRGPU_OP_ADD, wordType, [middle, carry], line);
+		int overflow = self.emitLine(IRGPU_OP_LT, truthType, [low, middle], line);
+		int top = self.emitLine(IRGPU_OP_MUL, wordType, [m, chunks.get(0)], line);
+		int upper = self.multiplyHigh(m, chunks.get(1), line);
+		int high = self.emitLine(IRGPU_OP_ADD, wordType, [top, upper], line);
+		int increment = self.emitLine(IRGPU_OP_SELECT, wordType, [overflow, one, zero], line);
+		high = self.emitLine(IRGPU_OP_ADD, wordType, [high, increment], line);
+		return [high, low];
+	}
+
+	/* Reduce in fixed point, then evaluate sin or cos on the nearest quadrant. */
+	private int preciseTrig(int x, bool cosine, int line) {
+		GpuType wordType = GpuType.uintType();
+		GpuType single = GpuType.floatType();
+		GpuType truthType = GpuType.boolType();
+		int bits = self.emitLine(IRGPU_OP_BITCAST, wordType, [x], line);
+		int mask = self.integer(wordType, 0x7FFFFFFFLL);
+		int magnitude = self.emitLine(IRGPU_OP_BIT_AND, wordType, [bits, mask], line);
+		Vector<int> parts = self.trigFraction(magnitude, line);
+		int high = parts.get(0);
+		int low = parts.get(1);
+		int zero = self.integer(wordType, 0LL);
+		int one = self.integer(wordType, 1LL);
+		int quarterTurn = self.integer(wordType, 0x40000000LL);
+		int halfway = self.integer(wordType, 0x20000000LL);
+		int tailMask = self.integer(wordType, 0x3FFFFFFFLL);
+		int quarterPi = self.integer(wordType, 0x3F490FDBLL);
+		int small = self.emitLine(IRGPU_OP_LT, truthType, [magnitude, quarterPi], line);
+		int tail = self.emitLine(IRGPU_OP_BIT_AND, wordType, [high, tailMask], line);
+		int up = self.emitLine(IRGPU_OP_GE, truthType, [tail, halfway], line);
+		int negLow = self.emitLine(IRGPU_OP_SUB, wordType, [zero, low], line);
+		int hasLow = self.emitLine(IRGPU_OP_NE, truthType, [low, zero], line);
+		int borrow = self.emitLine(IRGPU_OP_SELECT, wordType, [hasLow, one, zero], line);
+		int difference = self.emitLine(IRGPU_OP_SUB, wordType, [quarterTurn, tail], line);
+		int negHigh = self.emitLine(IRGPU_OP_SUB, wordType, [difference, borrow], line);
+		int upper = self.emitLine(IRGPU_OP_SELECT, wordType, [up, negHigh, tail], line);
+		int lower = self.emitLine(IRGPU_OP_SELECT, wordType, [up, negLow, low], line);
+		/* The high product uses at most ten bits times twelve bits and is exact. */
+		int split = self.integer(wordType, 20LL);
+		int lowerMask = self.integer(wordType, 0xFFFFFLL);
+		int whole = self.emitLine(IRGPU_OP_SHR, wordType, [upper, split], line);
+		int fraction = self.emitLine(IRGPU_OP_BIT_AND, wordType, [upper, lowerMask], line);
+		int wholeFloat = self.emitLine(IRGPU_OP_CONVERT, single, [whole], line);
+		int fractionFloat = self.emitLine(IRGPU_OP_CONVERT, single, [fraction], line);
+		int lowerFloat = self.emitLine(IRGPU_OP_CONVERT, single, [lower], line);
+		int scale10 = self.realConstant(0.0009765625);
+		int scale30 = self.realConstant(9.313225746154785e-10);
+		int scale62 = self.realConstant(2.168404344971009e-19);
+		int head = self.emitLine(IRGPU_OP_MUL, single, [wholeFloat, scale10], line);
+		int middle = self.emitLine(IRGPU_OP_MUL, single, [fractionFloat, scale30], line);
+		int bottom = self.emitLine(IRGPU_OP_MUL, single, [lowerFloat, scale62], line);
+		int rest = self.emitLine(IRGPU_OP_ADD, single, [middle, bottom], line);
+		int halfPi = self.realConstant(1.5707963267948966);
+		int piHigh = self.realConstant(1.57080078125);
+		int piError = self.realConstant(4.454455103380769e-6);
+		int leading = self.emitLine(IRGPU_OP_MUL, single, [head, piHigh], line);
+		int product = self.emitLine(IRGPU_OP_MUL, single, [rest, halfPi], line);
+		int error = self.emitLine(IRGPU_OP_MUL, single, [head, piError], line);
+		int correction = self.emitLine(IRGPU_OP_SUB, single, [product, error], line);
+		int angle = self.emitLine(IRGPU_OP_ADD, single, [leading, correction], line);
+		int original = self.emitLine(IRGPU_OP_BITCAST, single, [magnitude], line);
+		int reduced = self.emitLine(IRGPU_OP_SELECT, single, [small, original, angle], line);
+		/* cos(x) is sin(x) one quadrant later. Fold the sign back in by bits. */
+		int position = self.integer(wordType, 30LL);
+		int quadrant = self.emitLine(IRGPU_OP_SHR, wordType, [high, position], line);
+		int increment = self.emitLine(IRGPU_OP_SELECT, wordType, [up, one, zero], line);
+		int nearest = self.emitLine(IRGPU_OP_ADD, wordType, [quadrant, increment], line);
+		int phase = self.emitLine(IRGPU_OP_SELECT, wordType, [small, zero, nearest], line);
+		if (cosine) { phase = self.emitLine(IRGPU_OP_ADD, wordType, [phase, one], line); }
+		int odd = self.emitLine(IRGPU_OP_BIT_AND, wordType, [phase, one], line);
+		int useCosine = self.emitLine(IRGPU_OP_NE, truthType, [odd, zero], line);
+		int reflection = self.emitLine(IRGPU_OP_SELECT, wordType, [small, zero, increment], line);
+		int flip = self.emitLine(IRGPU_OP_SELECT, wordType, [useCosine, zero, reflection], line);
+		int phaseSign = self.emitLine(IRGPU_OP_SHR, wordType, [phase, one], line);
+		int sign = self.emitLine(IRGPU_OP_BIT_XOR, wordType, [phaseSign, flip], line);
+		int last = self.integer(wordType, 31LL);
+		int signBit = self.emitLine(IRGPU_OP_SHL, wordType, [sign, last], line);
+		if (!cosine) {
+			int signMask = self.integer(wordType, 0x80000000LL);
+			int inputSign = self.emitLine(IRGPU_OP_BIT_AND, wordType, [bits, signMask], line);
+			signBit = self.emitLine(IRGPU_OP_BIT_XOR, wordType, [signBit, inputSign], line);
+		}
+		/* One Horner evaluation, with coefficients for cos(r) or sin(r)/r. */
+		int square = self.emitLine(IRGPU_OP_MUL, single, [reduced, reduced], line);
+		int cosStart = self.realConstant(1.0 / 479001600.0);
+		int sinStart = self.realConstant(1.0 / 6227020800.0);
+		int polynomial = self.emitLine(IRGPU_OP_SELECT, single, [useCosine, cosStart, sinStart], line);
+		Vector<int> divisors = [3628800, 40320, 720, 24, 2];
+		int factor = 11;
+		for divisor in divisors {
+			int cosTerm = self.realConstant(1.0 / (double)divisor);
+			int sinTerm = self.realConstant(1.0 / (double)(divisor * factor));
+			int coefficient = self.emitLine(IRGPU_OP_SELECT, single, [useCosine, cosTerm, sinTerm], line);
+			int previous = self.emitLine(IRGPU_OP_MUL, single, [polynomial, square], line);
+			polynomial = self.emitLine(IRGPU_OP_SUB, single, [coefficient, previous], line);
+			factor = factor - 2;
+		}
+		int unity = self.realConstant(1.0);
+		int base = self.emitLine(IRGPU_OP_SELECT, single, [useCosine, unity, reduced], line);
+		int power = self.emitLine(IRGPU_OP_MUL, single, [base, square], line);
+		int remainder = self.emitLine(IRGPU_OP_MUL, single, [power, polynomial], line);
+		int value = self.emitLine(IRGPU_OP_SUB, single, [base, remainder], line);
+		int wordValue = self.emitLine(IRGPU_OP_BITCAST, wordType, [value], line);
+		int result = self.emitLine(IRGPU_OP_BIT_XOR, wordType, [wordValue, signBit], line);
+		if (!cosine) {
+			int threshold = self.integer(wordType, 0x39800000LL);
+			int tiny = self.emitLine(IRGPU_OP_LE, truthType, [magnitude, threshold], line);
+			result = self.emitLine(IRGPU_OP_SELECT, wordType, [tiny, bits, result], line);
+		}
+		int infinity = self.integer(wordType, 0x7F800000LL);
+		int invalid = self.emitLine(IRGPU_OP_GE, truthType, [magnitude, infinity], line);
+		int quiet = self.integer(wordType, 0x7FC00000LL);
+		int canonical = self.emitLine(IRGPU_OP_SELECT, wordType, [invalid, quiet, result], line);
+		return self.emitLine(IRGPU_OP_BITCAST, single, [canonical], line);
 	}
 
 	/* `a / b` in f32, correctly rounded. With A and B the 24-bit

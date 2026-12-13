@@ -657,6 +657,11 @@ class GpuFunctionBuilder:
                     return self.per_component(node.type, operands, self.precise_exponential, line)
                 if node.text == "log":
                     return self.per_component(node.type, operands, self.precise_logarithm, line)
+                if node.text == "tanh":
+                    return self.per_component(node.type, operands, self.precise_tanh, line)
+                if node.text in ("sin", "cos"):
+                    cosine = node.text == "cos"
+                    return self.per_component(node.type, operands, lambda x, at: self.precise_trig(x, cosine, at), line)
             return self.emit(IRGpuOp.BUILTIN, node.type, operands, text=node.text, line=line)
         if op == "context":
             return self.context(node)
@@ -941,6 +946,226 @@ class GpuFunctionBuilder:
         zero = op(IRGpuOp.EQ, boolean, magnitude, self.integer(word, 0))
         result = op(IRGpuOp.SELECT, word, zero, self.integer(word, 0xFF800000), result)
         return op(IRGpuOp.BITCAST, single, result)
+
+    def precise_tanh(self, x: int, line: int) -> int:
+        """Use an odd series near zero and the precise exponential away from it."""
+        word, single, boolean = GpuType.UINT, GpuType.FLOAT, GpuType.BOOL
+
+        def op(code: IRGpuOp, gpu_type: GpuType, *operands: int) -> int:
+            return self.emit(code, gpu_type, list(operands), line=line)
+
+        def real(value: float) -> int:
+            return self.constant(single, GpuLiterals.float_text(value))
+
+        bits = op(IRGpuOp.BITCAST, word, x)
+        magnitude = op(IRGpuOp.BIT_AND, word, bits, self.integer(word, 0x7FFFFFFF))
+        sign = op(IRGpuOp.BIT_AND, word, bits, self.integer(word, 0x80000000))
+        # tanh(10) already rounds to 1. Bound both sides of the select.
+        limit = self.integer(word, 0x41200000)
+        large = op(IRGpuOp.GT, boolean, magnitude, limit)
+        bounded = op(IRGpuOp.SELECT, word, large, limit, magnitude)
+        a = op(IRGpuOp.BITCAST, single, bounded)
+        # tanh'(a) = 1 - tanh(a)^2 determines the odd coefficients. At
+        # a = 5/8 the first omitted term has magnitude below 8e-10.
+        square = op(IRGpuOp.MUL, single, a, a)
+        polynomial = real(18888466084.0 / 194896477400625.0)
+        for coefficient in (
+            443861162.0 / 1856156927625.0,
+            6404582.0 / 10854718875.0,
+            929569.0 / 638512875.0,
+            21844.0 / 6081075.0,
+            1382.0 / 155925.0,
+            62.0 / 2835.0,
+            17.0 / 315.0,
+            2.0 / 15.0,
+            1.0 / 3.0,
+        ):
+            product = op(IRGpuOp.MUL, single, polynomial, square)
+            polynomial = op(IRGpuOp.SUB, single, real(coefficient), product)
+        cube = op(IRGpuOp.MUL, single, a, square)
+        series = op(IRGpuOp.SUB, single, a, op(IRGpuOp.MUL, single, cube, polynomial))
+        # The series avoids cancellation in 1 - 2e/(1+e) near zero.
+        negative = op(IRGpuOp.MUL, single, a, real(-2.0))
+        e = self.precise_exponential(negative, line)
+        one = real(1.0)
+        numerator = op(IRGpuOp.ADD, single, e, e)
+        denominator = op(IRGpuOp.ADD, single, one, e)
+        correction = self.correctly_rounded_quotient(numerator, denominator, line)
+        tail = op(IRGpuOp.SUB, single, one, correction)
+        small = op(IRGpuOp.LE, boolean, magnitude, self.integer(word, 0x3F200000))
+        value = op(IRGpuOp.SELECT, single, small, series, tail)
+        unsigned = op(IRGpuOp.BITCAST, word, value)
+        signed = op(IRGpuOp.BIT_OR, word, unsigned, sign)
+        tiny = op(IRGpuOp.LE, boolean, magnitude, self.integer(word, 0x39800000))
+        result = op(IRGpuOp.SELECT, word, tiny, bits, signed)
+        nan = op(IRGpuOp.GT, boolean, magnitude, self.integer(word, 0x7F800000))
+        canonical = op(IRGpuOp.SELECT, word, nan, self.integer(word, 0x7FC00000), result)
+        return op(IRGpuOp.BITCAST, single, canonical)
+
+    def multiply_high(self, a: int, b: int, line: int) -> int:
+        """Upper word of an unsigned 32-by-32 product using 16-bit halves."""
+        word = GpuType.UINT
+
+        def op(code: IRGpuOp, left: int, right: int) -> int:
+            return self.emit(code, word, [left, right], line=line)
+
+        mask = self.integer(word, 0xFFFF)
+        shift = self.integer(word, 16)
+        a0 = op(IRGpuOp.BIT_AND, a, mask)
+        a1 = op(IRGpuOp.SHR, a, shift)
+        b0 = op(IRGpuOp.BIT_AND, b, mask)
+        b1 = op(IRGpuOp.SHR, b, shift)
+        carry = op(IRGpuOp.SHR, op(IRGpuOp.MUL, a0, b0), shift)
+        first = op(IRGpuOp.ADD, op(IRGpuOp.MUL, a1, b0), carry)
+        second = op(IRGpuOp.ADD, op(IRGpuOp.MUL, a0, b1), op(IRGpuOp.BIT_AND, first, mask))
+        high = op(IRGpuOp.ADD, op(IRGpuOp.MUL, a1, b1), op(IRGpuOp.SHR, first, shift))
+        return op(IRGpuOp.ADD, high, op(IRGpuOp.SHR, second, shift))
+
+    def trig_fraction(self, magnitude: int, line: int) -> tuple[int, int]:
+        """Two quadrant bits and 62 fraction bits of |x| * 2/pi."""
+        word, boolean = GpuType.UINT, GpuType.BOOL
+
+        def op(code: IRGpuOp, gpu_type: GpuType, *operands: int) -> int:
+            return self.emit(code, gpu_type, list(operands), line=line)
+
+        # |x| = M * 2^(E-150). Multiply M by the low 96 bits of
+        # floor((2/pi) * 2^(E-56)) and drop 32 bits from the product.
+        # This leaves 62 fraction bits even at the largest f32 exponent.
+        field = op(IRGpuOp.SHR, word, magnitude, self.integer(word, 23))
+        end = op(IRGpuOp.SUB, word, field, self.integer(word, 56))
+        index = op(IRGpuOp.SHR, word, end, self.integer(word, 5))
+        mask = self.integer(word, 31)
+        shift = op(IRGpuOp.BIT_AND, word, end, mask)
+        right = op(IRGpuOp.SUB, word, mask, shift)
+        one = self.integer(word, 1)
+        zero = self.integer(word, 0)
+        # Leading zero word and the first seven fractional words of 2/pi.
+        digits = [0, 0xA2F9836E, 0x4E441529, 0xFC2757D1, 0xF534DDC0, 0xDB629599, 0x3C439041, 0xFE5163AB]
+        words = [self.integer(word, digit) for digit in digits]
+        choices = [op(IRGpuOp.GE, boolean, index, self.integer(word, limit)) for limit in range(3, 7)]
+        window = []
+        for i in range(4):
+            part = words[i]
+            for j, choice in enumerate(choices):
+                part = op(IRGpuOp.SELECT, word, choice, words[i + j + 1], part)
+            window.append(part)
+        chunks = []
+        for i in range(3):
+            head = op(IRGpuOp.SHL, word, window[i], shift)
+            # Split the complementary shift to avoid shifting by 32.
+            tail = op(IRGpuOp.SHR, word, op(IRGpuOp.SHR, word, window[i + 1], right), one)
+            chunks.append(op(IRGpuOp.BIT_OR, word, head, tail))
+        fraction = op(IRGpuOp.BIT_AND, word, magnitude, self.integer(word, 0x7FFFFF))
+        m = op(IRGpuOp.BIT_OR, word, fraction, self.integer(word, 0x800000))
+        carry = self.multiply_high(m, chunks[2], line)
+        middle = op(IRGpuOp.MUL, word, m, chunks[1])
+        low = op(IRGpuOp.ADD, word, middle, carry)
+        overflow = op(IRGpuOp.LT, boolean, low, middle)
+        top = op(IRGpuOp.MUL, word, m, chunks[0])
+        high = op(IRGpuOp.ADD, word, top, self.multiply_high(m, chunks[1], line))
+        high = op(IRGpuOp.ADD, word, high, op(IRGpuOp.SELECT, word, overflow, one, zero))
+        return high, low
+
+    def precise_trig(self, x: int, cosine: bool, line: int) -> int:
+        """Reduce in fixed point, then evaluate sin or cos on the nearest quadrant."""
+        word, single, boolean = GpuType.UINT, GpuType.FLOAT, GpuType.BOOL
+
+        def op(code: IRGpuOp, gpu_type: GpuType, *operands: int) -> int:
+            return self.emit(code, gpu_type, list(operands), line=line)
+
+        def real(value: float) -> int:
+            return self.constant(single, GpuLiterals.float_text(value))
+
+        bits = op(IRGpuOp.BITCAST, word, x)
+        mask = self.integer(word, 0x7FFFFFFF)
+        magnitude = op(IRGpuOp.BIT_AND, word, bits, mask)
+        high, low = self.trig_fraction(magnitude, line)
+        zero = self.integer(word, 0)
+        one = self.integer(word, 1)
+        quarter_turn = self.integer(word, 0x40000000)
+        halfway = self.integer(word, 0x20000000)
+        tail_mask = self.integer(word, 0x3FFFFFFF)
+        quarter_pi = self.integer(word, 0x3F490FDB)
+        small = op(IRGpuOp.LT, boolean, magnitude, quarter_pi)
+        tail = op(IRGpuOp.BIT_AND, word, high, tail_mask)
+        up = op(IRGpuOp.GE, boolean, tail, halfway)
+        neg_low = op(IRGpuOp.SUB, word, zero, low)
+        has_low = op(IRGpuOp.NE, boolean, low, zero)
+        borrow = op(IRGpuOp.SELECT, word, has_low, one, zero)
+        difference = op(IRGpuOp.SUB, word, quarter_turn, tail)
+        neg_high = op(IRGpuOp.SUB, word, difference, borrow)
+        upper = op(IRGpuOp.SELECT, word, up, neg_high, tail)
+        lower = op(IRGpuOp.SELECT, word, up, neg_low, low)
+        # The high product uses at most ten bits times twelve bits and is exact.
+        split = self.integer(word, 20)
+        lower_mask = self.integer(word, 0xFFFFF)
+        whole = op(IRGpuOp.SHR, word, upper, split)
+        fraction = op(IRGpuOp.BIT_AND, word, upper, lower_mask)
+        whole_float = op(IRGpuOp.CONVERT, single, whole)
+        fraction_float = op(IRGpuOp.CONVERT, single, fraction)
+        lower_float = op(IRGpuOp.CONVERT, single, lower)
+        scale10 = real(0.0009765625)
+        scale30 = real(9.313225746154785e-10)
+        scale62 = real(2.168404344971009e-19)
+        head = op(IRGpuOp.MUL, single, whole_float, scale10)
+        middle = op(IRGpuOp.MUL, single, fraction_float, scale30)
+        bottom = op(IRGpuOp.MUL, single, lower_float, scale62)
+        rest = op(IRGpuOp.ADD, single, middle, bottom)
+        half_pi = real(1.5707963267948966)
+        pi_high = real(1.57080078125)
+        pi_error = real(4.454455103380769e-6)
+        leading = op(IRGpuOp.MUL, single, head, pi_high)
+        product = op(IRGpuOp.MUL, single, rest, half_pi)
+        error = op(IRGpuOp.MUL, single, head, pi_error)
+        correction = op(IRGpuOp.SUB, single, product, error)
+        angle = op(IRGpuOp.ADD, single, leading, correction)
+        original = op(IRGpuOp.BITCAST, single, magnitude)
+        reduced = op(IRGpuOp.SELECT, single, small, original, angle)
+        # cos(x) is sin(x) one quadrant later. Fold the sign back in by bits.
+        position = self.integer(word, 30)
+        quadrant = op(IRGpuOp.SHR, word, high, position)
+        increment = op(IRGpuOp.SELECT, word, up, one, zero)
+        nearest = op(IRGpuOp.ADD, word, quadrant, increment)
+        phase = op(IRGpuOp.SELECT, word, small, zero, nearest)
+        if cosine:
+            phase = op(IRGpuOp.ADD, word, phase, one)
+        odd = op(IRGpuOp.BIT_AND, word, phase, one)
+        use_cosine = op(IRGpuOp.NE, boolean, odd, zero)
+        reflection = op(IRGpuOp.SELECT, word, small, zero, increment)
+        flip = op(IRGpuOp.SELECT, word, use_cosine, zero, reflection)
+        phase_sign = op(IRGpuOp.SHR, word, phase, one)
+        sign = op(IRGpuOp.BIT_XOR, word, phase_sign, flip)
+        last = self.integer(word, 31)
+        sign_bit = op(IRGpuOp.SHL, word, sign, last)
+        if not cosine:
+            input_sign = op(IRGpuOp.BIT_AND, word, bits, self.integer(word, 0x80000000))
+            sign_bit = op(IRGpuOp.BIT_XOR, word, sign_bit, input_sign)
+        # One Horner evaluation, with coefficients for cos(r) or sin(r)/r.
+        square = op(IRGpuOp.MUL, single, reduced, reduced)
+        polynomial = op(IRGpuOp.SELECT, single, use_cosine, real(1.0 / 479001600.0), real(1.0 / 6227020800.0))
+        for divisor, factor in ((3628800, 11), (40320, 9), (720, 7), (24, 5), (2, 3)):
+            cos_term = real(1.0 / divisor)
+            # (2k+1)! = (2k)! times (2k+1).
+            sin_term = real(1.0 / (divisor * factor))
+            coefficient = op(IRGpuOp.SELECT, single, use_cosine, cos_term, sin_term)
+            previous = op(IRGpuOp.MUL, single, polynomial, square)
+            polynomial = op(IRGpuOp.SUB, single, coefficient, previous)
+        unity = real(1.0)
+        base = op(IRGpuOp.SELECT, single, use_cosine, unity, reduced)
+        power = op(IRGpuOp.MUL, single, base, square)
+        remainder = op(IRGpuOp.MUL, single, power, polynomial)
+        value = op(IRGpuOp.SUB, single, base, remainder)
+        word_value = op(IRGpuOp.BITCAST, word, value)
+        result = op(IRGpuOp.BIT_XOR, word, word_value, sign_bit)
+        if not cosine:
+            # Preserve subnormals and the sign of zero, even if arithmetic flushes them.
+            tiny = op(IRGpuOp.LE, boolean, magnitude, self.integer(word, 0x39800000))
+            result = op(IRGpuOp.SELECT, word, tiny, bits, result)
+        infinity = self.integer(word, 0x7F800000)
+        invalid = op(IRGpuOp.GE, boolean, magnitude, infinity)
+        quiet = self.integer(word, 0x7FC00000)
+        canonical = op(IRGpuOp.SELECT, word, invalid, quiet, result)
+        return op(IRGpuOp.BITCAST, single, canonical)
 
     def correctly_rounded_quotient(self, a: int, b: int, line: int) -> int:
         """``a / b`` in f32, correctly rounded.

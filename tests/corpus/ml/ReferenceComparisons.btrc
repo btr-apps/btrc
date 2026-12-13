@@ -1,0 +1,37 @@
+/* Check the comparison rules without a GPU. A matching final element must
+ * never hide a NaN earlier in the output. */
+
+import Library.Core.Collections.Array;
+import Library.Core.Math;
+import Library.Core.Math.Float;
+import Library.Testing;
+
+import ./support/Reference.btrc
+
+int main() {
+	RefTensor want = RefTensor([3]);
+	RefTensor magnitude = RefTensor([3]);
+	Array<float> got = want.toFloats();
+	got[1] = 0.25f;
+	Expect.isTrue(RefCompare.worstError(got, want, 0.5, 0.5) == 1.0, "relative tolerance boundary");
+	Expect.isTrue(RefCompare.worstErrorAgainst(got, want, magnitude, 0.5, 0.25) == 1.0, "absolute tolerance boundary");
+	got[1] = Float.fromBits(0x7FC00001u);
+	Expect.isTrue(RefCompare.worstError(got, want, 0.5, 0.5) > 1.0, "NaN in the result");
+	Expect.isTrue(RefCompare.worstErrorAgainst(got, want, magnitude, 0.5, 0.25) > 1.0, "NaN in a scaled comparison");
+	got[1] = 0.0f;
+	want.values[1] = Math.INFDouble();
+	Expect.isTrue(RefCompare.worstError(got, want, 0.5, 0.5) > 1.0, "infinite reference");
+	want.values[1] = 0.0;
+	magnitude.values[1] = Math.INFDouble();
+	Expect.isTrue(RefCompare.worstErrorAgainst(got, want, magnitude, 0.5, 0.25) > 1.0, "infinite scale");
+	bool refused = false;
+	try {
+		RefCompare.worstErrorAgainst(got, want, RefTensor([4]), 0.5, 0.25);
+	} catch (string error) {
+		refused = true;
+		Expect.contains(error, "4 scales", "the error gives the scale count");
+	}
+	Expect.isTrue(refused, "an extra scale is refused");
+	print("PASS: ML comparisons reject nonfinite values and mismatched lengths");
+	return 0;
+}

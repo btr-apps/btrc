@@ -14,3 +14,7 @@ PASS: attention 2x16x16x16 causal (BFloat16 storage) forward
 PASS: attention 2x16x16x16 causal (BFloat16 storage) query gradient
 PASS: attention 2x16x16x16 causal (BFloat16 storage) key gradient
 PASS: attention 2x16x16x16 causal (BFloat16 storage) value gradient
+PASS: attention shifted scores forward
+PASS: attention shifted scores value gradient
+PASS: attention shifted scores key gradient
+PASS: attention shifted scores query gradient

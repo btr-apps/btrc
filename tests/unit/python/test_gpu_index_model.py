@@ -72,6 +72,51 @@ static const RunnerKernel runner_kernels[] = {
 """
 
 
+@pytest.mark.parametrize(
+    "kernel,launch,expected,slot",
+    [
+        (
+            "rmsNormForward",
+            model.Launch(1, [1, 1, 1.0], {1: [-0.0], 2: [1.0], 3: [0.0], 4: [0.0]}, {3, 4}),
+            {3: [0x80000000], 4: [0x3F800000]},
+            3,
+        ),
+        (
+            "rmsNormForward",
+            model.Launch(1, [1, 1, -2.0], {1: [1.0], 2: [1.0], 3: [0.0], 4: [0.0]}, {3, 4}),
+            {3: [0x7FC00000], 4: [0x7FC00000]},
+            4,
+        ),
+        (
+            "layerNormForward",
+            model.Launch(1, [1, 1, 1.0], {1: [1.0], 2: [1.0], 3: [0.0], 4: [0.0], 5: [0.0, 0.0]}, {4, 5}),
+            {4: [0], 5: [0x3F800000, 0x3F800000]},
+            5,
+        ),
+        (
+            "adamStep",
+            model.Launch(1, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0], {1: [1.0], 2: [1.0], 3: [0.0], 4: [0.0]}, {2, 3, 4}),
+            {2: [0], 3: [0x3F800000], 4: [0x3F800000]},
+            3,
+        ),
+    ],
+)
+def test_precise_kernels_reject_a_single_wrong_bit(monkeypatch, kernel, launch, expected, slot):
+    name = f"p1_{kernel}__gpu"
+    table = model.RunnerTable(HEADER.replace("p1_geluForward__gpu", name))
+    monkeypatch.setattr(table, "launch", lambda _: launch)
+    buffers = {key: struct.pack(f"<{len(words)}I", *words) for key, words in expected.items()}
+    good = model.check(table, {name: buffers})
+    assert len(good) == len(expected) and all(line.startswith("OK  ") for line in good)
+    word = expected[slot][0]
+    changed = word ^ (0x80000000 if word == 0x80000000 else 1)
+    buffers[slot] = struct.pack("<I", changed) + buffers[slot][4:]
+    bad = model.check(table, {name: buffers}, trace_precise=True)
+    assert any(line.startswith(f"DIFF {name} slot {slot}") and f"0x{changed:08x}" in line for line in bad)
+    buffers[slot] = buffers[slot][:-1]
+    assert any("bytes, expected" in line for line in model.check(table, {name: buffers}))
+
+
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
 def test_runner_trace_preserves_the_independent_report_and_checks_seeds(tmp_path: Path, capsys, encoding: str):
     header, log = tmp_path / "RunnerKernels.h", tmp_path / "run.txt"

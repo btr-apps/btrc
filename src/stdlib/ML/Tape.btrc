@@ -541,7 +541,9 @@ class Tape {
 		if (causal && settings.keys < settings.queries) { throw "Tape.attention: causal attention needs at least as many keys as queries"; }
 		if (!TensorShape.equal(k.shape(), v.shape())) { throw "Tape.attention: keys and values differ in shape"; }
 		Tensor result = TapeKernels.zeros(self._device, q.shape());
-		Tensor statistics = TapeKernels.zeros(self._device, [2 * settings.heads * settings.queries]);
+		int rows = KernelSettings.index((long)settings.heads * (long)settings.queries, "Tape.attention");
+		int count = KernelSettings.index(3L * (long)rows, "Tape.attention statistics");
+		Tensor statistics = TapeKernels.zeros(self._device, [count]);
 		self.batch().dispatchGroups(attentionForward, KernelSettings.groups(settings.queries, ML_ATTENTION_TILE), settings.heads, 1, settings, q.buffer(), k.buffer(), v.buffer(), result.buffer(), statistics.buffer());
 		TapeNode node = self.node(TAPE_ATTENTION, [query, key, value]);
 		node.flag = causal;
@@ -729,8 +731,8 @@ class Tape {
 		return self.checkpointRule(node, g, gradients);
 	}
 
-	/* D = rowsum(upstream * output) goes into the second half of the saved
-	 * statistics; dK and dV gather in fixed point. */
+	/* D = rowsum(upstream * output) goes into the second plane of the saved
+	 * statistics. The log-sum-exp parts stay in planes one and three. */
 	private Vector<Tensor> attentionRule(TapeNode node, Tensor g) {
 		GPUCommandBatch batch = self.batch();
 		Tensor q = self.floatOf(node.inputs[0]);
