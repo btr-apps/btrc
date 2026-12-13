@@ -1,0 +1,77 @@
+//! Pure-BTRC OCR preprocessing and two-pass `tesseract` reader for
+//! `Framebuffer.waitForText` (#313).
+//!
+//! Raw RGB captures work well for dark-on-light frames, while dark-mode native
+//! windows (`#1E1E1E` background) with saturated accent buttons (destructive
+//! red `#D6362E`, primary blue `#0A84FF`) defeat Tesseract's global Otsu
+//! binarization. When the raw pass misses the expected text, `FramebufferOcr`
+//! synthesizes a 2x upscaled inverted min-channel grayscale image
+//! (`255 - min(R, G, B)`) where light text on any dark or saturated button
+//! becomes crisp dark ink on a bright background.
+
+import Library.Media.Image.Pixels;
+import Library.System.FileSystem;
+import Library.System.Process;
+
+import ./Check.btrc;
+
+/// Two-pass framebuffer OCR helper supporting both light-mode and dark/accent UI.
+class FramebufferOcr {
+	/// Builds a 2x upscaled `255 - min(R, G, B)` grayscale image for dark/accent OCR.
+	///
+	/// White or light-gray text has high `min(R, G, B)` (~255 -> 0 ink), whereas
+	/// dark surfaces (`#1E1E1E`, `#3A3A3E`) and saturated accent fills (`#D6362E`,
+	/// `#0A84FF`, `#3E2E14`) have low `min(R, G, B)` (~10..58 -> 197..245 paper).
+	///
+	/// @param source captured RGBA framebuffer
+	/// @returns 2x upscaled inverted min-channel grayscale `Image`
+	class Image prepareDarkText(Image source) {
+		if (source.isEmpty()) { return Image.empty(); }
+		int w = source.width;
+		int h = source.height;
+		var inverted = Image(w, h);
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				RGBA px = source.pixel(x, y);
+				int m = px.red < px.green ? px.red : px.green;
+				if (px.blue < m) { m = px.blue; }
+				int v = 255 - m;
+				inverted.setRGBA(x, y, v, v, v, 255);
+			}
+		}
+		return inverted.scaled(w * 2, h * 2);
+	}
+
+	/// Temporary PPM path used for the fallback inverted-min-channel OCR pass.
+	class string darkPassPath(string path) { return f"{path}.ocr-dark.ppm"; }
+
+	/// Runs `ocrBin` on the raw captured PPM at `path`, falling back to a 2x
+	/// inverted-min-channel pass when `expected` is not matched in the raw pass.
+	///
+	/// @param frame captured framebuffer image already saved at `path`
+	/// @param path path to the raw RGB PPM capture
+	/// @param expected substring to search for
+	/// @param ocrBin OCR executable name or path (default `"tesseract"`)
+	/// @returns matching OCR stdout, or combined diagnostic text when neither pass matched
+	class string readText(Image frame, string path, string expected, string ocrBin = "tesseract") {
+		string observed = Check.exited(ChildProcess.run(ocrBin, [path, "stdout"], timeoutMilliseconds=10000)).stdout();
+		if (observed.contains(expected)) { return observed; }
+		if (frame.isEmpty()) { return observed; }
+
+		Image prepared = FramebufferOcr.prepareDarkText(frame);
+		if (prepared.isEmpty()) { return observed; }
+
+		string darkPath = FramebufferOcr.darkPassPath(path);
+		Check.that(ImageIO.savePpm(prepared, darkPath), "save dark-mode OCR framebuffer");
+		string darkObserved = "";
+		try {
+			darkObserved = Check.exited(ChildProcess.run(ocrBin, [darkPath, "stdout"], timeoutMilliseconds=10000)).stdout();
+		} finally {
+			FileSystem.removeFile(darkPath);
+		}
+		if (darkObserved.contains(expected)) { return darkObserved; }
+		if (observed.trim().isEmpty()) { return darkObserved; }
+		if (darkObserved.trim().isEmpty()) { return observed; }
+		return f"{observed}\n--- dark-ocr ---\n{darkObserved}";
+	}
+}

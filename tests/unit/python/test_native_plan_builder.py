@@ -3029,3 +3029,95 @@ int main() {
 
     ran = subprocess.run([str(output)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
     assert ran.returncode == 0, ran.stderr
+
+
+def test_darwin_sqlite_flags_supply_nix_sqlite_only_when_sdk_omits_it(tmp_path):
+    """Regression test for btr-apps/btrc#309: Nix apple-sdk omits sqlite3.h/libsqlite3."""
+    from src.runtime.link_plan.native_plan import TargetToolchain
+
+    sqlite_inc = tmp_path / "sqlite-dev" / "include"
+    sqlite_inc.mkdir(parents=True)
+    (sqlite_inc / "sqlite3.h").write_text("/* stub */\n", encoding="utf-8")
+    sqlite_lib = tmp_path / "sqlite-out" / "lib"
+    sqlite_lib.mkdir(parents=True)
+
+    nix_sdk = tmp_path / "nix-apple-sdk"
+    nix_sdk.mkdir()
+    xcode_sdk = tmp_path / "xcode-sdk"
+    (xcode_sdk / "usr" / "include").mkdir(parents=True)
+    (xcode_sdk / "usr" / "include" / "sqlite3.h").write_text("/* xcode */\n", encoding="utf-8")
+
+    base_env = {
+        "BTRC_DARWIN_SQLITE_INCLUDE": str(sqlite_inc),
+        "BTRC_DARWIN_SQLITE_LIB": str(sqlite_lib),
+    }
+
+    # 1. Nix clang driver on macOS always needs Nix sqlite when sqlite3 is linked.
+    c_flags, l_flags = TargetToolchain.darwin_sqlite_flags(
+        "macos", ("sqlite3",), "/nix/store/fake-clang-wrapper/bin/cc", base_env
+    )
+    assert c_flags == ["-isystem", str(sqlite_inc)]
+    assert l_flags == ["-L", str(sqlite_lib)]
+
+    # 2. Apple clang with a Nix SDKROOT missing sqlite3.h also receives Nix sqlite.
+    c_flags, l_flags = TargetToolchain.darwin_sqlite_flags(
+        "macos", ("sqlite3",), "/usr/bin/clang", {**base_env, "SDKROOT": str(nix_sdk)}
+    )
+    assert c_flags == ["-isystem", str(sqlite_inc)]
+    assert l_flags == ["-L", str(sqlite_lib)]
+
+    # 3. Apple clang without SDKROOT (e.g. ASan / system build) uses Apple's SDK untouched.
+    assert TargetToolchain.darwin_sqlite_flags("macos", ("sqlite3",), "/usr/bin/clang", base_env) == ([], [])
+
+    # 4. Apple clang with an Xcode SDKROOT that provides sqlite3.h stays untouched.
+    assert TargetToolchain.darwin_sqlite_flags(
+        "macos", ("sqlite3",), "/usr/bin/clang", {**base_env, "SDKROOT": str(xcode_sdk)}
+    ) == ([], [])
+
+    # 5. Non-macOS targets or plans without sqlite3 never receive these flags.
+    assert TargetToolchain.darwin_sqlite_flags("linux", ("sqlite3",), "/nix/store/fake-gcc/bin/cc", base_env) == (
+        [],
+        [],
+    )
+    assert TargetToolchain.darwin_sqlite_flags(
+        "ios", ("sqlite3",), "/usr/bin/clang", {**base_env, "SDKROOT": str(nix_sdk)}
+    ) == ([], [])
+    assert TargetToolchain.darwin_sqlite_flags("macos", ("z",), "/nix/store/fake-clang-wrapper/bin/cc", base_env) == (
+        [],
+        [],
+    )
+
+
+def test_driver_version_probe_runs_in_scratch_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression test for btr-apps/btrc#308: zig cc --version never drops a.o in repo cwd."""
+    from src.runtime.link_plan.native_plan import TargetToolchain, _ObjectCache, _PreludeAccelerator
+
+    caller_cwd = tmp_path / "repo-root"
+    caller_cwd.mkdir()
+    monkeypatch.chdir(caller_cwd)
+
+    observed_cwds: list[Path] = []
+
+    def zig_like_runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        cwd = Path(str(kwargs["cwd"])) if kwargs.get("cwd") else Path.cwd()
+        observed_cwds.append(cwd)
+        # Mimic zig 0.16.0 dropping a 0-byte a.o in cwd when --version runs.
+        (cwd / "a.o").write_bytes(b"")
+        return subprocess.CompletedProcess(command, 0, stdout="clang version 21.1.8\n", stderr="")
+
+    row = TargetRepository.host()
+    toolchain = TargetToolchain(row, cc="clang", cxx="clang++", runner=zig_like_runner)
+    assert toolchain._is_gnu_gcc("clang") is False
+
+    pch = _PreludeAccelerator(zig_like_runner, tmp_path / "pch")
+    assert pch._clang("clang") is True
+
+    cache = _ObjectCache(tmp_path / "obj-cache", zig_like_runner, target=row.label)
+    rc, stdout = cache._driver_version(("zig", "cc"))
+    assert rc == 0 and "clang" in stdout
+
+    assert len(observed_cwds) == 3
+    for probe_cwd in observed_cwds:
+        assert probe_cwd != caller_cwd
+        assert not probe_cwd.exists()
+    assert not (caller_cwd / "a.o").exists()

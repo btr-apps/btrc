@@ -307,7 +307,7 @@
         # without realizing pytest, LSP, GPU or editor development packages.
         macos-release = pkgs.mkShell ({
           inherit (defaultShell) hardeningDisable;
-          packages = (with pkgs; [ python314 clang zig gnumake git ]) ++ [
+          packages = (with pkgs; [ python314 clang zig gnumake git sqlite ]) ++ [
             (darwinGcc pkgs)
             self.packages.${system}.btrc-build-shell
           ];
@@ -685,6 +685,10 @@
           runtimeInputs = [ pkgs.python314 pkgs.stdenv.cc pkgs.pkg-config ];
           text = ''
             export PYTHONPATH="${nativePlanSource}"
+            ${lib.optionalString isDarwin ''
+              export BTRC_DARWIN_SQLITE_INCLUDE="''${BTRC_DARWIN_SQLITE_INCLUDE:-${pkgs.sqlite.dev}/include}"
+              export BTRC_DARWIN_SQLITE_LIB="''${BTRC_DARWIN_SQLITE_LIB:-${pkgs.sqlite.out}/lib}"
+            ''}
             exec ${pkgs.python314}/bin/python3 -P -m src.runtime.link_plan.native_plan "$@"
           '';
         };
@@ -804,6 +808,7 @@
           src = buildToolSource;
           strictDeps = true;
           nativeBuildInputs = [ btrcpy nativePlan ];
+          buildInputs = lib.optionals isDarwin [ pkgs.sqlite ];
           buildPhase = ''
             runHook preBuild
             export BTRC_STATE_DIR="$TMPDIR/btrc-state"
@@ -837,6 +842,7 @@
           src = goalsToolSource;
           strictDeps = true;
           nativeBuildInputs = [ btrcpy nativePlan ];
+          buildInputs = lib.optionals isDarwin [ pkgs.sqlite ];
           buildPhase = ''
             runHook preBuild
             export BTRC_STATE_DIR="$TMPDIR/btrc-state"
@@ -879,6 +885,7 @@
           src = uiPreviewSource;
           strictDeps = true;
           nativeBuildInputs = [ btrcpy nativePlan ];
+          buildInputs = lib.optionals isDarwin [ pkgs.sqlite ];
           buildPhase = ''
             runHook preBuild
             export BTRC_STATE_DIR="$TMPDIR/btrc-state"
