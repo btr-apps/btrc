@@ -401,6 +401,17 @@ _Static_assert(sizeof(__btrc_arc_header) == 64, "btrc ARC header must remain 64 
 #define __BTRC_ARC_SLOT_LOCK_STRIPES 512
 #define __BTRC_ARC_OBJ_LOCK_BIT ((unsigned short)0x8000u)
 #define __BTRC_ARC_PIN_MASK ((unsigned short)0x7FFFu)
+#if defined(__GNUC__) || defined(__clang__)
+#define __BTRC_ARC_BIAS_UNUSED __attribute__((unused))
+#define __BTRC_ARC_BIAS_COLD __attribute__((cold, noinline, unused))
+#define __BTRC_ARC_LIKELY(x) __builtin_expect(!!(x), 1)
+#define __BTRC_ARC_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define __BTRC_ARC_BIAS_UNUSED
+#define __BTRC_ARC_BIAS_COLD
+#define __BTRC_ARC_LIKELY(x) (x)
+#define __BTRC_ARC_UNLIKELY(x) (x)
+#endif
 
 #ifdef BTRC_SINGLE_THREADED
 typedef struct __btrc_arc_shared_locks {
@@ -678,17 +689,6 @@ static inline int __btrc_arc_any_topology_active(void) {
     for (int __btrc_i = (count) - 1; __btrc_i >= 0; __btrc_i--) \
         __btrc_arc_obj_unlock((objs)[__btrc_i]); \
 } while (0)
-#if defined(__GNUC__) || defined(__clang__)
-#define __BTRC_ARC_BIAS_UNUSED __attribute__((unused))
-#define __BTRC_ARC_BIAS_COLD __attribute__((cold, noinline, unused))
-#define __BTRC_ARC_LIKELY(x) __builtin_expect(!!(x), 1)
-#define __BTRC_ARC_UNLIKELY(x) __builtin_expect(!!(x), 0)
-#else
-#define __BTRC_ARC_BIAS_UNUSED
-#define __BTRC_ARC_BIAS_COLD
-#define __BTRC_ARC_LIKELY(x) (x)
-#define __BTRC_ARC_UNLIKELY(x) (x)
-#endif
 #ifdef __BTRC_ARC_BIASED
 static inline __BTRC_ARC_BIAS_UNUSED __btrc_arc_bias_ctx* __btrc_arc_bias_ctx_for_tid(unsigned int tid) {
     if (tid == 0u || tid >= __BTRC_ARC_BIAS_MAX_TIDS) return NULL;
@@ -2175,14 +2175,14 @@ static void __btrc_forget_suspect(void* obj) {
 #define __btrc_arc_lock_raw_trylock() (1)
 #define __btrc_arc_obj_trylock(object) ((void)(object), 1)
 #else
-static inline int __btrc_arc_lock_raw_trylock(void) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_lock_raw_trylock(void) {
     if (atomic_load_explicit(&__btrc_arc_lock_word, memory_order_relaxed))
         return 0;
     return !atomic_exchange_explicit(
         &__btrc_arc_lock_word, 1, memory_order_acquire);
 }
 
-static inline int __btrc_arc_obj_trylock(void* object) {
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_obj_trylock(void* object) {
     _Atomic unsigned short* pl = &__btrc_arc_header_of(object)->pin_lock;
     if (atomic_load_explicit(pl, memory_order_relaxed) & __BTRC_ARC_OBJ_LOCK_BIT)
         return 0;
@@ -2196,7 +2196,7 @@ static inline int __btrc_arc_obj_trylock(void* object) {
  * next owner along the path, so later witness walks from any of them reach
  * the root without another search. Runs inside an exclusive snapshot, or
  * single-threaded, so no edge lock is needed. */
-static void __btrc_reverse_repair_witnesses(void) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_reverse_repair_witnesses(void) {
     int live = __btrc_reverse_live;
     if (live < 0) return;
     for (int owner = live; __btrc_reverse_from[owner] >= 0;
@@ -2211,7 +2211,7 @@ static void __btrc_reverse_repair_witnesses(void) {
 /* Liveness walks remember the first objects they pass, so a witness that
  * leads back onto the walk is replaced instead of ending it. */
 #define __BTRC_ARC_WALK_SEEN 32
-static inline int __btrc_arc_walk_seen(
+static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_walk_seen(
         void* object, void* const* seen, int seen_count) {
     for (int i = 0; i < seen_count; i++)
         if (seen[i] == object) return 1;
@@ -2225,7 +2225,7 @@ static inline int __btrc_arc_walk_seen(
  * it the witness, so the next walk through `cur` goes straight on. NULL when
  * no owner leads off the walk. The caller holds `cur`'s edge lock, which
  * keeps every current owner alive. */
-static void* __btrc_arc_walk_next(
+static __BTRC_ARC_BIAS_UNUSED void* __btrc_arc_walk_next(
         void* cur, void* const* seen, int seen_count) {
     __btrc_arc_header* header = __btrc_arc_header_of(cur);
     void* witness = __BTRC_AL(&header->live_witness, memory_order_acquire);
@@ -2255,7 +2255,7 @@ static void* __btrc_arc_walk_next(
     return choice;
 }
 
-static void __btrc_arc_maybe_suspect_pinned(
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_maybe_suspect_pinned(
         void* object, const __btrc_arc_type* type, size_t stripe) {
     /* A temporary root can hide a path during an earlier slice. If the
      * root disappears, coalescing its suspicion with a suspended seed
@@ -2537,7 +2537,7 @@ static void __btrc_arc_maybe_suspect_pinned(
 #endif
 }
 
-static inline void __btrc_arc_release_leaf_obj(void* object, int edge) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_release_leaf_obj(void* object, int edge) {
     if (!object) return;
     __btrc_arc_validate_unlocked(object);
     __btrc_arc_header* header = __btrc_arc_header_of(object);
@@ -5359,7 +5359,7 @@ static __BTRC_CYCLE_COLD int __btrc_collect_cycles_once(long long start, long lo
 /* btrc-runtime-helper:end __btrc_collect_cycles_once */
 /* btrc-runtime-helper:begin __btrc_arc_drain */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
-static inline void __btrc_arc_drain_deferred(int force_cycles) {
+static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_deferred(int force_cycles) {
     (void)force_cycles;
     (void)__btrc_collect_cycles_once();
     __btrc_tls_record* tls = &__btrc_tls;
@@ -5533,7 +5533,7 @@ static void __btrc_arc_drain_internal(int force_cycles, int budget_us) {
     }
 
 }
-static void __btrc_arc_drain_deferred(int force_cycles) {
+static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_deferred(int force_cycles) {
     __btrc_arc_drain_internal(force_cycles, 0);
 }
 #endif

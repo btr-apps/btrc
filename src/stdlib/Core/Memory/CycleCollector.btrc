@@ -10,13 +10,15 @@
 //! @example
 //!     import Library.Core.Memory.CycleCollector;
 //!
+//!     int frames = 0;
 //!     CycleCollector.frameBegin();
 //!     try {
-//!         buildAndRecordTheFrame();
+//!         frames += 1;
 //!     } finally {
 //!         CycleCollector.frameEnd();
 //!     }
 //!     int waiting = CycleCollector.collect();
+//!     if (frames != 1 || waiting < 0) { return 1; }
 
 /// Schedules cycle collection around display frames.
 class CycleCollector {
