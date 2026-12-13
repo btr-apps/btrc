@@ -1444,8 +1444,7 @@ class UIForEachRecycledRows implements IRecycledRows {
 	}
 
 	/// Binds recycled slot `slot` to logical item `index`.
-	@ui
-	public void bind(IView slot, int kind, int index) {
+	@ui public void bind(IView slot, int kind, int index) {
 		var entry = self.slotFor(slot);
 		if (entry == null) { return; }
 		Vector<string> items = self._itemsCell.peek();
@@ -1471,8 +1470,7 @@ class UIForEachRecycledRows implements IRecycledRows {
 	}
 
 	/// Releases the currently bound item in recycled slot `slot`.
-	@ui
-	public void unbind(IView slot, int kind, int index) {
+	@ui public void unbind(IView slot, int kind, int index) {
 		var entry = self.slotFor(slot);
 		if (entry != null) { self.clearSlot(entry); }
 	}
