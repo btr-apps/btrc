@@ -1805,11 +1805,46 @@ class SpirvEmitter:
         result = 0
         if type.kind == IRGpuTypeKind.MATRIX:
             result = self._columnwise(opcode, type, left, right)
+        elif opcode in (self._OP_S_DIV, self._OP_S_REM):
+            result = self._signed_divide(opcode, type, left, right)
         else:
             result = self._typed(opcode, self._plain_type(type), [left, right])
             if self._is_float(type.scalar):
                 self._exact(result)
         self._define(instruction, result, type, 0)
+
+    def _signed_divide(self, opcode: int, type: IRGpuType, left: int, right: int) -> int:
+        """Truncating signed division or remainder on magnitudes, the signs applied after.
+
+        NVIDIA's Vulkan driver computes ``OpSRem`` with a negative operand as
+        the unsigned remainder of the bit patterns (``-1 % 1872873764`` gave
+        549219767; tests/corpus/gpu/GpuSignedDivision.btrc), so neither
+        ``OpSRem`` nor ``OpSDiv`` is emitted. Stage 4 has already made the
+        divisor nonzero.
+        """
+        unsigned = self._with_scalar(type, IRGpuScalar.UINT64 if self._width(type.scalar) == 64 else IRGpuScalar.UINT)
+        unsigned_id = self._plain_type(unsigned)
+        logical = self._bool_vector_type(type.rows) if type.kind == IRGpuTypeKind.VECTOR else self._bool_type()
+        zero = self._constant_splat(type, 0)
+        left_negative = self._typed(self._OP_S_LESS_THAN, logical, [left, zero])
+        right_negative = self._typed(self._OP_S_LESS_THAN, logical, [right, zero])
+        left_bits = self._typed(self._OP_BITCAST, unsigned_id, [left])
+        right_bits = self._typed(self._OP_BITCAST, unsigned_id, [right])
+        left_magnitude = self._negated_where(left_negative, unsigned_id, left_bits)
+        right_magnitude = self._negated_where(right_negative, unsigned_id, right_bits)
+        if opcode == self._OP_S_REM:
+            remainder = self._typed(self._OP_U_MOD, unsigned_id, [left_magnitude, right_magnitude])
+            signed = self._negated_where(left_negative, unsigned_id, remainder)
+        else:
+            quotient = self._typed(self._OP_U_DIV, unsigned_id, [left_magnitude, right_magnitude])
+            flip = self._typed(self._OP_LOGICAL_NOT_EQUAL, logical, [left_negative, right_negative])
+            signed = self._negated_where(flip, unsigned_id, quotient)
+        return self._typed(self._OP_BITCAST, self._plain_type(type), [signed])
+
+    def _negated_where(self, condition: int, type_id: int, value: int) -> int:
+        """``-value`` where ``condition`` holds, else ``value``."""
+        negated = self._typed(self._OP_S_NEGATE, type_id, [value])
+        return self._typed(self._OP_SELECT, type_id, [condition, negated, value])
 
     def _comparison_opcode(self, op: IRGpuOp, scalar: IRGpuScalar | None) -> int:
         if self._is_bool(scalar):

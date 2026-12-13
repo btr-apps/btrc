@@ -83,6 +83,7 @@ class GpuFunctionBuilder {
 	private GpuFunctionInfo info;
 	private GpuEntryInfo? entry;
 	private bool unchecked;
+	private bool precise;
 	private IRGpuFunction built;
 	private Map<string, bool> taken;
 	private Map<int, GpuType> valueTypes = {};
@@ -93,11 +94,12 @@ class GpuFunctionBuilder {
 	private Vector<int> current = [];
 	private int temporaries = 0;
 
-	public GpuFunctionBuilder(GpuModuleBuilder module, GpuFunctionInfo info, GpuEntryInfo? entry, Map<string, bool> taken) {
+	public GpuFunctionBuilder(GpuModuleBuilder module, GpuFunctionInfo info, GpuEntryInfo? entry, Map<string, bool> taken, bool precise) {
 		self.module = module;
 		self.info = info;
 		self.entry = entry;
 		self.unchecked = module.unchecked;
+		self.precise = precise;
 		self.built = IRGpuFunction(info.name, module.irType(info.returnType));
 		self.taken = {};
 		for name in taken.keys() { self.taken.put(name, true); }
@@ -686,6 +688,7 @@ class GpuFunctionBuilder {
 		}
 		if (op == "builtin") {
 			Vector<int> operands = self.values(node);
+			if (node.text == "sqrt" && self.precise && GpuFunctionBuilder.isSingle(node.type)) { return self.perComponent(node.type, operands, false, line); }
 			return self.emit(IRGPU_OP_BUILTIN, node.type, operands, -1, node.text, line);
 		}
 		if (op == "context") { return self.context(node); }
@@ -744,6 +747,7 @@ class GpuFunctionBuilder {
 		int right = self.value(node.child(1));
 		string op = node.text;
 		if ((op == "div" || op == "rem") && node.type.isInteger()) { return self.integerDivide(op, left, right, node); }
+		if (op == "div" && self.precise && GpuFunctionBuilder.isSingle(node.type)) { return self.perComponent(node.type, [left, right], true, node.line); }
 		if (op == "shl" || op == "shr") {
 			long long bits = (node.type.scalar == "i64" || node.type.scalar == "u64") ? 64LL : 32LL;
 			GpuIntegerConstant count = GpuFunctionBuilder.constantOperand(node.child(1));
@@ -803,6 +807,216 @@ class GpuFunctionBuilder {
 		int result = self.emitLine(GpuFunctionBuilder.binaryOpcode(op), scalar, [left, safe], line);
 		if (op == "div") { result = self.emitOp(IRGPU_OP_SELECT, scalar, [byZero, zero, result]); }
 		return result;
+	}
+
+	/* ---- precise math ----
+	 *
+	 * In a `math = precise` entry f32 `/` and `sqrt` are correctly rounded on
+	 * every backend, whatever the error of the native instruction (2.5 ulp on
+	 * Vulkan, WebGPU and D3D). Each takes the native result's significand as
+	 * an estimate and fixes it with exact 32-bit integer arithmetic: one
+	 * Newton step from the integer residual, then a final rounding step.
+	 * Only the low 32 bits of each residual are needed, because the residual
+	 * itself is small, so wrapping integer products suffice and no backend
+	 * needs 64-bit integers or a fused multiply-add. Operands that are zero,
+	 * subnormal, infinite or NaN, and quotients below the normal range, keep
+	 * the native result. The Python lowering emits the same instructions. */
+
+	class bool isSingle(GpuType gpuType) { return (gpuType.isVector() ? gpuType.component() : gpuType) == GpuType.floatType(); }
+
+	/* The quotient (or root) of each component of a vector, or of a scalar. */
+	private int perComponent(GpuType gpuType, Vector<int> operands, bool quotient, int line) {
+		if (!gpuType.isVector()) { return self.preciseScalar(operands, quotient, line); }
+		Vector<int> parts = [];
+		for (int component = 0; component < gpuType.rows; component++) {
+			Vector<int> pieces = [];
+			for operand in operands { pieces.push(self.emit(IRGPU_OP_EXTRACT, GpuType.floatType(), [operand], component, "", 0)); }
+			parts.push(self.preciseScalar(pieces, quotient, line));
+		}
+		return self.emitLine(IRGPU_OP_CONSTRUCT, gpuType, parts, line);
+	}
+
+	private int preciseScalar(Vector<int> operands, bool quotient, int line) {
+		if (quotient) { return self.correctlyRoundedQuotient(operands.get(0), operands.get(1), line); }
+		return self.correctlyRoundedRoot(operands.get(0), line);
+	}
+
+	/* `a / b` in f32, correctly rounded. With A and B the 24-bit
+	 * significands, the quotient's significand is Q = round(A * 2^s / B),
+	 * s = 24 when A < B and 23 otherwise, so Q is in [2^23, 2^24]. The native
+	 * quotient of the operands' significands, both scaled into [1, 2), gives
+	 * an estimate Q0; R = A * 2^s - Q0 * B is exact in 32 bits, Q0 + R / B is
+	 * one Newton step, and Q is right when |2R| < B. A tie is impossible: it
+	 * would need a 25-bit odd factor of a 24-bit significand. */
+	private int correctlyRoundedQuotient(int a, int b, int line) {
+		GpuType wordType = GpuType.uintType();
+		GpuType signedType = GpuType.intType();
+		GpuType realType = GpuType.floatType();
+		GpuType truthType = GpuType.boolType();
+		int native = self.emitLine(IRGPU_OP_DIV, realType, [a, b], line);
+		int aBits = self.emitLine(IRGPU_OP_BITCAST, wordType, [a], line);
+		int bBits = self.emitLine(IRGPU_OP_BITCAST, wordType, [b], line);
+		int mantissa = self.integer(wordType, 0x7FFFFFLL);
+		int aFraction = self.emitLine(IRGPU_OP_BIT_AND, wordType, [aBits, mantissa], line);
+		int bFraction = self.emitLine(IRGPU_OP_BIT_AND, wordType, [bBits, mantissa], line);
+		int position = self.integer(wordType, 23LL);
+		int fieldMask = self.integer(wordType, 0xFFLL);
+		int aShifted = self.emitLine(IRGPU_OP_SHR, wordType, [aBits, position], line);
+		int aExponent = self.emitLine(IRGPU_OP_BIT_AND, wordType, [aShifted, fieldMask], line);
+		int bShifted = self.emitLine(IRGPU_OP_SHR, wordType, [bBits, position], line);
+		int bExponent = self.emitLine(IRGPU_OP_BIT_AND, wordType, [bShifted, fieldMask], line);
+		int one = self.integer(wordType, 1LL);
+		int normalFields = self.integer(wordType, 254LL);
+		int aBiased = self.emitLine(IRGPU_OP_SUB, wordType, [aExponent, one], line);
+		int aNormal = self.emitLine(IRGPU_OP_LT, truthType, [aBiased, normalFields], line);
+		int bBiased = self.emitLine(IRGPU_OP_SUB, wordType, [bExponent, one], line);
+		int bNormal = self.emitLine(IRGPU_OP_LT, truthType, [bBiased, normalFields], line);
+		int normal = self.emitLine(IRGPU_OP_LOGICAL_AND, truthType, [aNormal, bNormal], line);
+		int hidden = self.integer(wordType, 0x800000LL);
+		int aSignificand = self.emitLine(IRGPU_OP_BIT_OR, wordType, [aFraction, hidden], line);
+		int bSignificand = self.emitLine(IRGPU_OP_BIT_OR, wordType, [bFraction, hidden], line);
+		int unit = self.integer(wordType, 0x3F800000LL);
+		int aUnitBits = self.emitLine(IRGPU_OP_BIT_OR, wordType, [aFraction, unit], line);
+		int aUnit = self.emitLine(IRGPU_OP_BITCAST, realType, [aUnitBits], line);
+		int bUnitBits = self.emitLine(IRGPU_OP_BIT_OR, wordType, [bFraction, unit], line);
+		int bUnit = self.emitLine(IRGPU_OP_BITCAST, realType, [bUnitBits], line);
+		int below = self.emitLine(IRGPU_OP_LT, truthType, [aSignificand, bSignificand], line);
+		int wide = self.integer(wordType, 24LL);
+		int shift = self.emitLine(IRGPU_OP_SELECT, wordType, [below, wide, position], line);
+		int estimate = self.emitLine(IRGPU_OP_DIV, realType, [aUnit, bUnit], line);
+		int wideScale = self.constant(realType, GpuLiterals.floatText(16777216.0));
+		int narrowScale = self.constant(realType, GpuLiterals.floatText(8388608.0));
+		int scale = self.emitLine(IRGPU_OP_SELECT, realType, [below, wideScale, narrowScale], line);
+		int scaled = self.emitLine(IRGPU_OP_MUL, realType, [estimate, scale], line);
+		int guess = self.emitLine(IRGPU_OP_CONVERT, wordType, [scaled], line);
+		int numerator = self.emitLine(IRGPU_OP_SHL, wordType, [aSignificand, shift], line);
+		int product = self.emitLine(IRGPU_OP_MUL, wordType, [guess, bSignificand], line);
+		int residual = self.emitLine(IRGPU_OP_SUB, wordType, [numerator, product], line);
+		int divisor = self.emitLine(IRGPU_OP_CONVERT, realType, [bSignificand], line);
+		int signedResidual = self.emitLine(IRGPU_OP_BITCAST, signedType, [residual], line);
+		int residualValue = self.emitLine(IRGPU_OP_CONVERT, realType, [signedResidual], line);
+		int ratio = self.emitLine(IRGPU_OP_DIV, realType, [residualValue, divisor], line);
+		int step = self.emitLine(IRGPU_OP_CONVERT, signedType, [ratio], line);
+		int stepBits = self.emitLine(IRGPU_OP_BITCAST, wordType, [step], line);
+		int stepped = self.emitLine(IRGPU_OP_ADD, wordType, [guess, stepBits], line);
+		int taken = self.emitLine(IRGPU_OP_MUL, wordType, [stepBits, bSignificand], line);
+		int remainder = self.emitLine(IRGPU_OP_SUB, wordType, [residual, taken], line);
+		int doubled = self.emitLine(IRGPU_OP_ADD, wordType, [remainder, remainder], line);
+		int twice = self.emitLine(IRGPU_OP_BITCAST, signedType, [doubled], line);
+		int bound = self.emitLine(IRGPU_OP_BITCAST, signedType, [bSignificand], line);
+		int up = self.emitLine(IRGPU_OP_GT, truthType, [twice, bound], line);
+		int negativeBound = self.emitLine(IRGPU_OP_NEG, signedType, [bound], line);
+		int down = self.emitLine(IRGPU_OP_LT, truthType, [twice, negativeBound], line);
+		int minusOne = self.integer(wordType, 0xFFFFFFFFLL);
+		int zero = self.integer(wordType, 0LL);
+		int lower = self.emitLine(IRGPU_OP_SELECT, wordType, [down, minusOne, zero], line);
+		int nudge = self.emitLine(IRGPU_OP_SELECT, wordType, [up, one, lower], line);
+		int quotientBits = self.emitLine(IRGPU_OP_ADD, wordType, [stepped, nudge], line);
+		int quotientValue = self.emitLine(IRGPU_OP_CONVERT, realType, [quotientBits], line);
+		int magnitude = self.emitLine(IRGPU_OP_BITCAST, wordType, [quotientValue], line);
+		int exponentGap = self.emitLine(IRGPU_OP_SUB, wordType, [aExponent, bExponent], line);
+		int offset = self.emitLine(IRGPU_OP_SUB, wordType, [exponentGap, shift], line);
+		int ownField = self.emitLine(IRGPU_OP_SHR, wordType, [magnitude, position], line);
+		int signedOwnField = self.emitLine(IRGPU_OP_BITCAST, signedType, [ownField], line);
+		int signedOffset = self.emitLine(IRGPU_OP_BITCAST, signedType, [offset], line);
+		int field = self.emitLine(IRGPU_OP_ADD, signedType, [signedOwnField, signedOffset], line);
+		int signs = self.emitLine(IRGPU_OP_BIT_XOR, wordType, [aBits, bBits], line);
+		int signMask = self.integer(wordType, 0x80000000LL);
+		int sign = self.emitLine(IRGPU_OP_BIT_AND, wordType, [signs, signMask], line);
+		int exponentStep = self.emitLine(IRGPU_OP_SHL, wordType, [offset, position], line);
+		int scaledBits = self.emitLine(IRGPU_OP_ADD, wordType, [magnitude, exponentStep], line);
+		int roundedBits = self.emitLine(IRGPU_OP_BIT_OR, wordType, [scaledBits, sign], line);
+		int rounded = self.emitLine(IRGPU_OP_BITCAST, realType, [roundedBits], line);
+		int infinityField = self.integer(wordType, 0x7F800000LL);
+		int infinityBits = self.emitLine(IRGPU_OP_BIT_OR, wordType, [sign, infinityField], line);
+		int infinity = self.emitLine(IRGPU_OP_BITCAST, realType, [infinityBits], line);
+		int largest = self.integer(signedType, 254LL);
+		int smallest = self.integer(signedType, 1LL);
+		int aboveSmallest = self.emitLine(IRGPU_OP_GE, truthType, [field, smallest], line);
+		int belowLargest = self.emitLine(IRGPU_OP_LE, truthType, [field, largest], line);
+		int inRange = self.emitLine(IRGPU_OP_LOGICAL_AND, truthType, [aboveSmallest, belowLargest], line);
+		int aboveLargest = self.emitLine(IRGPU_OP_GT, truthType, [field, largest], line);
+		int overflows = self.emitLine(IRGPU_OP_LOGICAL_AND, truthType, [normal, aboveLargest], line);
+		int fallback = self.emitLine(IRGPU_OP_SELECT, realType, [overflows, infinity, native], line);
+		int exact = self.emitLine(IRGPU_OP_LOGICAL_AND, truthType, [normal, inRange], line);
+		return self.emitLine(IRGPU_OP_SELECT, realType, [exact, rounded, fallback], line);
+	}
+
+	/* `sqrt(x)` in f32, correctly rounded. A positive normal x is
+	 * m * 2^(2k + j) with j in {0, 1} chosen so the exponent's remainder is
+	 * even; with A its 24-bit significand, N = A * 2^(23 + j) and the root's
+	 * significand S = round(sqrt(N)) is in [2^23, 2^24]. The native root of
+	 * m * 2^j gives an estimate S0; D = N - S0^2 is exact in 32 bits,
+	 * S0 + D / 2S0 is one Newton step, and S is right when -S < D <= S. */
+	private int correctlyRoundedRoot(int x, int line) {
+		GpuType wordType = GpuType.uintType();
+		GpuType signedType = GpuType.intType();
+		GpuType realType = GpuType.floatType();
+		GpuType truthType = GpuType.boolType();
+		int native = self.emit(IRGPU_OP_BUILTIN, realType, [x], -1, "sqrt", line);
+		int bits = self.emitLine(IRGPU_OP_BITCAST, wordType, [x], line);
+		int lowest = self.integer(wordType, 0x800000LL);
+		int biased = self.emitLine(IRGPU_OP_SUB, wordType, [bits, lowest], line);
+		int span = self.integer(wordType, 0x7F000000LL);
+		int normal = self.emitLine(IRGPU_OP_LT, truthType, [biased, span], line);
+		int position = self.integer(wordType, 23LL);
+		int shifted = self.emitLine(IRGPU_OP_SHR, wordType, [bits, position], line);
+		int fieldMask = self.integer(wordType, 0xFFLL);
+		int exponent = self.emitLine(IRGPU_OP_BIT_AND, wordType, [shifted, fieldMask], line);
+		int one = self.integer(wordType, 1LL);
+		int parity = self.emitLine(IRGPU_OP_BIT_AND, wordType, [exponent, one], line);
+		int odd = self.emitLine(IRGPU_OP_BIT_XOR, wordType, [parity, one], line);
+		int mantissa = self.integer(wordType, 0x7FFFFFLL);
+		int fraction = self.emitLine(IRGPU_OP_BIT_AND, wordType, [bits, mantissa], line);
+		int bias = self.integer(wordType, 127LL);
+		int reducedExponent = self.emitLine(IRGPU_OP_ADD, wordType, [odd, bias], line);
+		int reducedField = self.emitLine(IRGPU_OP_SHL, wordType, [reducedExponent, position], line);
+		int reducedBits = self.emitLine(IRGPU_OP_BIT_OR, wordType, [fraction, reducedField], line);
+		int reduced = self.emitLine(IRGPU_OP_BITCAST, realType, [reducedBits], line);
+		int hidden = self.integer(wordType, 0x800000LL);
+		int significand = self.emitLine(IRGPU_OP_BIT_OR, wordType, [fraction, hidden], line);
+		int targetShift = self.emitLine(IRGPU_OP_ADD, wordType, [odd, position], line);
+		int target = self.emitLine(IRGPU_OP_SHL, wordType, [significand, targetShift], line);
+		int estimate = self.emit(IRGPU_OP_BUILTIN, realType, [reduced], -1, "sqrt", line);
+		int scale = self.constant(realType, GpuLiterals.floatText(8388608.0));
+		int scaled = self.emitLine(IRGPU_OP_MUL, realType, [estimate, scale], line);
+		int guess = self.emitLine(IRGPU_OP_CONVERT, wordType, [scaled], line);
+		int square = self.emitLine(IRGPU_OP_MUL, wordType, [guess, guess], line);
+		int residual = self.emitLine(IRGPU_OP_SUB, wordType, [target, square], line);
+		int doubledGuess = self.emitLine(IRGPU_OP_ADD, wordType, [guess, guess], line);
+		int slope = self.emitLine(IRGPU_OP_CONVERT, realType, [doubledGuess], line);
+		int signedResidual = self.emitLine(IRGPU_OP_BITCAST, signedType, [residual], line);
+		int residualValue = self.emitLine(IRGPU_OP_CONVERT, realType, [signedResidual], line);
+		int ratio = self.emitLine(IRGPU_OP_DIV, realType, [residualValue, slope], line);
+		int step = self.emitLine(IRGPU_OP_CONVERT, signedType, [ratio], line);
+		int stepBits = self.emitLine(IRGPU_OP_BITCAST, wordType, [step], line);
+		int stepped = self.emitLine(IRGPU_OP_ADD, wordType, [guess, stepBits], line);
+		int steppedSquare = self.emitLine(IRGPU_OP_MUL, wordType, [stepped, stepped], line);
+		int remainderBits = self.emitLine(IRGPU_OP_SUB, wordType, [target, steppedSquare], line);
+		int remainder = self.emitLine(IRGPU_OP_BITCAST, signedType, [remainderBits], line);
+		int bound = self.emitLine(IRGPU_OP_BITCAST, signedType, [stepped], line);
+		int up = self.emitLine(IRGPU_OP_GT, truthType, [remainder, bound], line);
+		int negativeBound = self.emitLine(IRGPU_OP_NEG, signedType, [bound], line);
+		int down = self.emitLine(IRGPU_OP_LE, truthType, [remainder, negativeBound], line);
+		int minusOne = self.integer(wordType, 0xFFFFFFFFLL);
+		int zero = self.integer(wordType, 0LL);
+		int lower = self.emitLine(IRGPU_OP_SELECT, wordType, [down, minusOne, zero], line);
+		int nudge = self.emitLine(IRGPU_OP_SELECT, wordType, [up, one, lower], line);
+		int root = self.emitLine(IRGPU_OP_ADD, wordType, [stepped, nudge], line);
+		int rootValue = self.emitLine(IRGPU_OP_CONVERT, realType, [root], line);
+		int magnitude = self.emitLine(IRGPU_OP_BITCAST, wordType, [rootValue], line);
+		/* The result's exponent is (e - j - 127) / 2 for the input's field e;
+		 * e - j is odd, so ((e - j + 1) >> 1) - 64 is exact, and the root's
+		 * own field already holds 127 + 23. */
+		int evenField = self.emitLine(IRGPU_OP_SUB, wordType, [exponent, odd], line);
+		int roundedUp = self.emitLine(IRGPU_OP_ADD, wordType, [evenField, one], line);
+		int halved = self.emitLine(IRGPU_OP_SHR, wordType, [roundedUp, one], line);
+		int offsetBase = self.integer(wordType, 87LL);
+		int offset = self.emitLine(IRGPU_OP_SUB, wordType, [halved, offsetBase], line);
+		int exponentStep = self.emitLine(IRGPU_OP_SHL, wordType, [offset, position], line);
+		int roundedBits = self.emitLine(IRGPU_OP_ADD, wordType, [magnitude, exponentStep], line);
+		int rounded = self.emitLine(IRGPU_OP_BITCAST, realType, [roundedBits], line);
+		return self.emitLine(IRGPU_OP_SELECT, realType, [normal, rounded, native], line);
 	}
 
 	class bool effectOp(string op) { return op == "assign" || op == "compound" || op == "incdec" || op == "call" || op == "atomic" || op == "discard" || op == "barrier"; }
@@ -1034,6 +1248,9 @@ class GpuModuleBuilder {
 	private Map<string, int> structIndex = {};
 	private Map<string, GpuStructInfo> structInfos = {};
 	private Map<string, IRGpuType> types = {};
+	/* Helpers a `math = precise` entry reaches; they are lowered precise for
+	 * every entry that shares them. */
+	private Map<string, bool> preciseHelpers = {};
 
 	public GpuModuleBuilder(GpuProgram program, bool unchecked, Map<int, int> sourceLines) {
 		self.program = program;
@@ -1061,6 +1278,11 @@ class GpuModuleBuilder {
 		names.put(GpuModuleBuilder.uniformsName(), true);
 		for name in self.structInfos.keys() { names.put(name, true); }
 		for info in self.program.functions.values() { names.put(info.name, true); }
+		for entry in entries {
+			if (entry.precise) {
+				for key in entry.helpers { self.preciseHelpers.put(key, true); }
+			}
+		}
 		for entry in entries {
 			for key in entry.helpers {
 				if (!self.functionIndex.has(key)) { self.addFunction(self.program.functions.get(key), null, names); }
@@ -1139,7 +1361,9 @@ class GpuModuleBuilder {
 	/* ---- functions and entries ---- */
 
 	private int addFunction(GpuFunctionInfo info, GpuEntryInfo? entry, Map<string, bool> taken) {
-		IRGpuFunction built = GpuFunctionBuilder(self, info, entry, taken).build();
+		bool precise = self.preciseHelpers.has(info.key);
+		if (entry != null) { precise = entry.precise; }
+		IRGpuFunction built = GpuFunctionBuilder(self, info, entry, taken, precise).build();
 		self.functionIndex.put(info.key, self.module.functions.length);
 		self.module.functions.push(built);
 		return self.functionIndex.get(info.key);

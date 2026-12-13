@@ -356,6 +356,8 @@ class MslEmitter:
         # Per function: the text and the type of each value and reference.
         self._names: list[str] = []
         self._types: list[IRGpuType | None] = []
+        # Per function: whether each value is a CONST.
+        self._constants: list[bool] = []
         # Open regions, innermost last: "if", "loop", "switch" or "case".
         self._regions: list[str] = []
         self._previous: IRGpuOp | None = None
@@ -594,6 +596,7 @@ class MslEmitter:
         self._is_entry = is_entry
         self._names = [""] * (function.value_count + 1)
         self._types = [None] * (function.value_count + 1)
+        self._constants = [False] * (function.value_count + 1)
         self._regions = []
         self._previous = None
         if is_entry:
@@ -949,12 +952,30 @@ class MslEmitter:
             self._define(instruction, self._type_name(type) + "(" + text + ")")
         elif op is IRGpuOp.REM and self._is_float(type):
             self._define(instruction, "fmod(" + left + ", " + right + ")")
+        elif (op is IRGpuOp.DIV or op is IRGpuOp.REM) and self._hides_numerator(instruction, type):
+            self._define(instruction, "simd_broadcast_first(" + left + ") " + symbol + " " + right)
         elif op is IRGpuOp.EQ and type is not None and type.kind is IRGpuTypeKind.VECTOR:
             self._define(instruction, "all(" + left + " == " + right + ")")
         elif op is IRGpuOp.NE and type is not None and type.kind is IRGpuTypeKind.VECTOR:
             self._define(instruction, "any(" + left + " != " + right + ")")
         else:
             self._define(instruction, left + " " + symbol + " " + right)
+
+    def _hides_numerator(self, instruction: IRGpuInstruction, type: IRGpuType | None) -> bool:
+        """Whether a 32-bit integer division's constant numerator must be hidden from Metal's compiler.
+
+        Metal on Apple silicon miscompiles a constant divided by a guarded
+        run-time divisor next to other divisions by it: ``0xffffffffu / 5u``
+        gave 858993471 (tests/corpus/gpu/GpuSignedDivision.btrc), in compute,
+        vertex and fragment functions alike. ``simd_broadcast_first`` returns
+        the same constant in every thread, but the compiler cannot fold
+        through it, and it needs no uniform word, which render entries lack.
+        """
+        if type is None or (type.kind is not IRGpuTypeKind.SCALAR and type.kind is not IRGpuTypeKind.VECTOR):
+            return False
+        if type.scalar is not IRGpuScalar.INT and type.scalar is not IRGpuScalar.UINT:
+            return False
+        return self._constants[instruction.operands[0]]
 
     def _convert(self, instruction: IRGpuInstruction) -> None:
         operand = self._value(instruction.operands[0])
@@ -1195,6 +1216,7 @@ class MslEmitter:
         op = instruction.op
         if op is IRGpuOp.CONST:
             self._define(instruction, self._literal(instruction))
+            self._constants[instruction.result] = True
         elif op is IRGpuOp.SPECIALIZATION:
             self._bind(instruction.result, f"__btrc_spec_{instruction.index}", instruction.type)
         elif op is IRGpuOp.PARAM:

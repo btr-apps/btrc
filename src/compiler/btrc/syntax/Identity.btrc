@@ -640,6 +640,7 @@ class AstCanonicalRenderer {
 			string out = "(GpuStage";
 			out = out + "\n" + self.spaces(2 * (d + 1)) + "kind=" + self.canonStr(node.kind_);
 			out = out + "\n" + self.spaces(2 * (d + 1)) + "workgroup=" + self.canonNodeList(node.workgroup(), d + 1);
+			out = out + "\n" + self.spaces(2 * (d + 1)) + "math=" + self.canonStr(node.math);
 			if (self.positions) { out = out + "\n" + self.spaces(2 * (d + 1)) + "line=" + self.canonInt(node.line); }
 			if (self.positions) { out = out + "\n" + self.spaces(2 * (d + 1)) + "col=" + self.canonInt(node.col); }
 			return out + ")";

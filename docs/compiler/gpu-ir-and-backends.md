@@ -9,7 +9,8 @@ connect the shader to its CPU call sites.
 
 `grammar.ebnf` and `ast.asdl` carry the four entry annotations (`@gpu(compute)`,
 with an optional `workgroup = [...]`, `@gpu(vertex)`, `@gpu(pixel)` and
-`@gpu(stage)`), the field annotations `@position`, `@flat` and `@vertex_input`, and
+`@gpu(stage)`, each with an optional `math = precise` or `math = fast`; precise
+math is in [the GPU design](../design/gpu-native.md) section 2.8), the field annotations `@position`, `@flat` and `@vertex_input`, and
 the built-in value, resource and context types. A struct may be named without
 the `struct` keyword, and C's `struct Foo` spelling still parses.
 

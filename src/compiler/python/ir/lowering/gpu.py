@@ -149,12 +149,18 @@ class GpuFunctionBuilder:
     }
 
     def __init__(
-        self, module: GpuModuleBuilder, info: GpuFunctionInfo, entry: GpuEntryInfo | None, taken: set[str]
+        self,
+        module: GpuModuleBuilder,
+        info: GpuFunctionInfo,
+        entry: GpuEntryInfo | None,
+        taken: set[str],
+        precise: bool = False,
     ) -> None:
         self.module = module
         self.info = info
         self.entry = entry
         self.unchecked = module.unchecked
+        self.precise = precise
         self.function = IRGpuFunction(name=info.name, return_type=module.ir_type(info.return_type))
         self.taken = set(taken)
         self.value_types: dict[int, GpuType] = {}
@@ -642,6 +648,8 @@ class GpuFunctionBuilder:
             return self.emit(IRGpuOp.CALL, node.type, operands, index=callee, line=line)
         if op == "builtin":
             operands = [self.value(child) for child in node.children]
+            if node.text == "sqrt" and self.precise and self.is_single(node.type):
+                return self.per_component(node.type, operands, self.correctly_rounded_root, line)
             return self.emit(IRGpuOp.BUILTIN, node.type, operands, text=node.text, line=line)
         if op == "context":
             return self.context(node)
@@ -693,6 +701,8 @@ class GpuFunctionBuilder:
         op = node.text
         if op in ("div", "rem") and node.type.is_integer:
             return self.integer_divide(op, left, right, node)
+        if op == "div" and self.precise and self.is_single(node.type):
+            return self.per_component(node.type, [left, right], self.correctly_rounded_quotient, node.line)
         if op in ("shl", "shr"):
             bits = 64 if node.type.scalar in ("i64", "u64") else 32
             count = self.constant_operand(node.children[1])
@@ -745,6 +755,183 @@ class GpuFunctionBuilder:
         if op == "div":
             result = self.emit(IRGpuOp.SELECT, scalar, [by_zero, zero, result])
         return result
+
+    # ---- precise math --------------------------------------------------
+    #
+    # In a `math = precise` entry f32 `/` and `sqrt` are correctly rounded on
+    # every backend, whatever the error of the native instruction (2.5 ulp on
+    # Vulkan, WebGPU and D3D). Each takes the native result's significand as
+    # an estimate and fixes it with exact 32-bit integer arithmetic: one
+    # Newton step from the integer residual, then a final rounding step.
+    # Only the low 32 bits of each residual are needed, because the residual
+    # itself is small, so wrapping integer products suffice and no backend
+    # needs 64-bit integers or a fused multiply-add. Operands that are zero,
+    # subnormal, infinite or NaN, and quotients below the normal range, keep
+    # the native result.
+
+    @staticmethod
+    def is_single(gpu_type: GpuType) -> bool:
+        return (gpu_type.component if gpu_type.is_vector else gpu_type) == GpuType.FLOAT
+
+    def per_component(self, gpu_type: GpuType, operands: list[int], scalar, line: int) -> int:
+        """Apply a scalar lowering to each component of a vector, or to a scalar."""
+        if not gpu_type.is_vector:
+            return scalar(*operands, line)
+        parts = []
+        for component in range(gpu_type.rows):
+            pieces = [self.emit(IRGpuOp.EXTRACT, GpuType.FLOAT, [operand], index=component) for operand in operands]
+            parts.append(scalar(*pieces, line))
+        return self.emit(IRGpuOp.CONSTRUCT, gpu_type, parts, line=line)
+
+    def correctly_rounded_quotient(self, a: int, b: int, line: int) -> int:
+        """``a / b`` in f32, correctly rounded.
+
+        With A and B the 24-bit significands, the quotient's significand is
+        Q = round(A * 2^s / B), s = 24 when A < B and 23 otherwise, so Q is in
+        [2^23, 2^24]. The native quotient of the operands' significands, both
+        scaled into [1, 2), gives an estimate Q0; R = A * 2^s - Q0 * B is
+        exact in 32 bits, Q0 + R / B is one Newton step, and Q is right when
+        |2R| < B. A tie is impossible: it would need a 25-bit odd factor of a
+        24-bit significand.
+        """
+        uint, sint, single, boolean = GpuType.UINT, GpuType.INT, GpuType.FLOAT, GpuType.BOOL
+
+        def op(code: IRGpuOp, gpu_type: GpuType, *operands: int) -> int:
+            return self.emit(code, gpu_type, list(operands), line=line)
+
+        native = op(IRGpuOp.DIV, single, a, b)
+        a_bits = op(IRGpuOp.BITCAST, uint, a)
+        b_bits = op(IRGpuOp.BITCAST, uint, b)
+        mantissa = self.integer(uint, 0x7FFFFF)
+        a_fraction = op(IRGpuOp.BIT_AND, uint, a_bits, mantissa)
+        b_fraction = op(IRGpuOp.BIT_AND, uint, b_bits, mantissa)
+        position = self.integer(uint, 23)
+        field_mask = self.integer(uint, 0xFF)
+        a_exponent = op(IRGpuOp.BIT_AND, uint, op(IRGpuOp.SHR, uint, a_bits, position), field_mask)
+        b_exponent = op(IRGpuOp.BIT_AND, uint, op(IRGpuOp.SHR, uint, b_bits, position), field_mask)
+        one = self.integer(uint, 1)
+        normal_fields = self.integer(uint, 254)
+        a_normal = op(IRGpuOp.LT, boolean, op(IRGpuOp.SUB, uint, a_exponent, one), normal_fields)
+        b_normal = op(IRGpuOp.LT, boolean, op(IRGpuOp.SUB, uint, b_exponent, one), normal_fields)
+        normal = op(IRGpuOp.LOGICAL_AND, boolean, a_normal, b_normal)
+        hidden = self.integer(uint, 0x800000)
+        a_significand = op(IRGpuOp.BIT_OR, uint, a_fraction, hidden)
+        b_significand = op(IRGpuOp.BIT_OR, uint, b_fraction, hidden)
+        unit = self.integer(uint, 0x3F800000)
+        a_unit = op(IRGpuOp.BITCAST, single, op(IRGpuOp.BIT_OR, uint, a_fraction, unit))
+        b_unit = op(IRGpuOp.BITCAST, single, op(IRGpuOp.BIT_OR, uint, b_fraction, unit))
+        below = op(IRGpuOp.LT, boolean, a_significand, b_significand)
+        shift = op(IRGpuOp.SELECT, uint, below, self.integer(uint, 24), position)
+        estimate = op(IRGpuOp.DIV, single, a_unit, b_unit)
+        scale = op(
+            IRGpuOp.SELECT,
+            single,
+            below,
+            self.constant(single, GpuLiterals.float_text(2.0**24)),
+            self.constant(single, GpuLiterals.float_text(2.0**23)),
+        )
+        guess = op(IRGpuOp.CONVERT, uint, op(IRGpuOp.MUL, single, estimate, scale))
+        numerator = op(IRGpuOp.SHL, uint, a_significand, shift)
+        residual = op(IRGpuOp.SUB, uint, numerator, op(IRGpuOp.MUL, uint, guess, b_significand))
+        divisor = op(IRGpuOp.CONVERT, single, b_significand)
+        step = op(
+            IRGpuOp.CONVERT,
+            sint,
+            op(IRGpuOp.DIV, single, op(IRGpuOp.CONVERT, single, op(IRGpuOp.BITCAST, sint, residual)), divisor),
+        )
+        step_bits = op(IRGpuOp.BITCAST, uint, step)
+        stepped = op(IRGpuOp.ADD, uint, guess, step_bits)
+        remainder = op(IRGpuOp.SUB, uint, residual, op(IRGpuOp.MUL, uint, step_bits, b_significand))
+        twice = op(IRGpuOp.BITCAST, sint, op(IRGpuOp.ADD, uint, remainder, remainder))
+        bound = op(IRGpuOp.BITCAST, sint, b_significand)
+        up = op(IRGpuOp.GT, boolean, twice, bound)
+        down = op(IRGpuOp.LT, boolean, twice, op(IRGpuOp.NEG, sint, bound))
+        lower = op(IRGpuOp.SELECT, uint, down, self.integer(uint, 0xFFFFFFFF), self.integer(uint, 0))
+        nudge = op(IRGpuOp.SELECT, uint, up, one, lower)
+        quotient = op(IRGpuOp.ADD, uint, stepped, nudge)
+        magnitude = op(IRGpuOp.BITCAST, uint, op(IRGpuOp.CONVERT, single, quotient))
+        offset = op(IRGpuOp.SUB, uint, op(IRGpuOp.SUB, uint, a_exponent, b_exponent), shift)
+        field = op(
+            IRGpuOp.ADD,
+            sint,
+            op(IRGpuOp.BITCAST, sint, op(IRGpuOp.SHR, uint, magnitude, position)),
+            op(IRGpuOp.BITCAST, sint, offset),
+        )
+        sign = op(IRGpuOp.BIT_AND, uint, op(IRGpuOp.BIT_XOR, uint, a_bits, b_bits), self.integer(uint, 0x80000000))
+        scaled = op(IRGpuOp.ADD, uint, magnitude, op(IRGpuOp.SHL, uint, offset, position))
+        rounded = op(IRGpuOp.BITCAST, single, op(IRGpuOp.BIT_OR, uint, scaled, sign))
+        infinity = op(IRGpuOp.BITCAST, single, op(IRGpuOp.BIT_OR, uint, sign, self.integer(uint, 0x7F800000)))
+        largest = self.integer(sint, 254)
+        in_range = op(
+            IRGpuOp.LOGICAL_AND,
+            boolean,
+            op(IRGpuOp.GE, boolean, field, self.integer(sint, 1)),
+            op(IRGpuOp.LE, boolean, field, largest),
+        )
+        overflows = op(IRGpuOp.LOGICAL_AND, boolean, normal, op(IRGpuOp.GT, boolean, field, largest))
+        fallback = op(IRGpuOp.SELECT, single, overflows, infinity, native)
+        return op(IRGpuOp.SELECT, single, op(IRGpuOp.LOGICAL_AND, boolean, normal, in_range), rounded, fallback)
+
+    def correctly_rounded_root(self, x: int, line: int) -> int:
+        """``sqrt(x)`` in f32, correctly rounded.
+
+        A positive normal x is m * 2^(2k + j) with j in {0, 1} chosen so the
+        exponent's remainder is even; with A its 24-bit significand,
+        N = A * 2^(23 + j) and the root's significand S = round(sqrt(N)) is in
+        [2^23, 2^24]. The native root of m * 2^j gives an estimate S0;
+        D = N - S0^2 is exact in 32 bits, S0 + D / 2S0 is one Newton step, and
+        S is right when -S < D <= S.
+        """
+        uint, sint, single, boolean = GpuType.UINT, GpuType.INT, GpuType.FLOAT, GpuType.BOOL
+
+        def op(code: IRGpuOp, gpu_type: GpuType, *operands: int) -> int:
+            return self.emit(code, gpu_type, list(operands), line=line)
+
+        native = self.emit(IRGpuOp.BUILTIN, single, [x], text="sqrt", line=line)
+        bits = op(IRGpuOp.BITCAST, uint, x)
+        normal = op(
+            IRGpuOp.LT,
+            boolean,
+            op(IRGpuOp.SUB, uint, bits, self.integer(uint, 0x800000)),
+            self.integer(uint, 0x7F000000),
+        )
+        position = self.integer(uint, 23)
+        exponent = op(IRGpuOp.BIT_AND, uint, op(IRGpuOp.SHR, uint, bits, position), self.integer(uint, 0xFF))
+        one = self.integer(uint, 1)
+        odd = op(IRGpuOp.BIT_XOR, uint, op(IRGpuOp.BIT_AND, uint, exponent, one), one)
+        fraction = op(IRGpuOp.BIT_AND, uint, bits, self.integer(uint, 0x7FFFFF))
+        reduced_field = op(IRGpuOp.SHL, uint, op(IRGpuOp.ADD, uint, odd, self.integer(uint, 127)), position)
+        reduced = op(IRGpuOp.BITCAST, single, op(IRGpuOp.BIT_OR, uint, fraction, reduced_field))
+        significand = op(IRGpuOp.BIT_OR, uint, fraction, self.integer(uint, 0x800000))
+        target = op(IRGpuOp.SHL, uint, significand, op(IRGpuOp.ADD, uint, odd, position))
+        estimate = self.emit(IRGpuOp.BUILTIN, single, [reduced], text="sqrt", line=line)
+        guess = op(
+            IRGpuOp.CONVERT,
+            uint,
+            op(IRGpuOp.MUL, single, estimate, self.constant(single, GpuLiterals.float_text(2.0**23))),
+        )
+        residual = op(IRGpuOp.SUB, uint, target, op(IRGpuOp.MUL, uint, guess, guess))
+        slope = op(IRGpuOp.CONVERT, single, op(IRGpuOp.ADD, uint, guess, guess))
+        step = op(
+            IRGpuOp.CONVERT,
+            sint,
+            op(IRGpuOp.DIV, single, op(IRGpuOp.CONVERT, single, op(IRGpuOp.BITCAST, sint, residual)), slope),
+        )
+        stepped = op(IRGpuOp.ADD, uint, guess, op(IRGpuOp.BITCAST, uint, step))
+        remainder = op(IRGpuOp.BITCAST, sint, op(IRGpuOp.SUB, uint, target, op(IRGpuOp.MUL, uint, stepped, stepped)))
+        bound = op(IRGpuOp.BITCAST, sint, stepped)
+        up = op(IRGpuOp.GT, boolean, remainder, bound)
+        down = op(IRGpuOp.LE, boolean, remainder, op(IRGpuOp.NEG, sint, bound))
+        lower = op(IRGpuOp.SELECT, uint, down, self.integer(uint, 0xFFFFFFFF), self.integer(uint, 0))
+        root = op(IRGpuOp.ADD, uint, stepped, op(IRGpuOp.SELECT, uint, up, one, lower))
+        magnitude = op(IRGpuOp.BITCAST, uint, op(IRGpuOp.CONVERT, single, root))
+        # The result's exponent is (e - j - 127) / 2 for the input's field e;
+        # e - j is odd, so ((e - j + 1) >> 1) - 64 is exact, and the root's
+        # own field already holds 127 + 23.
+        halved = op(IRGpuOp.SHR, uint, op(IRGpuOp.ADD, uint, op(IRGpuOp.SUB, uint, exponent, odd), one), one)
+        offset = op(IRGpuOp.SUB, uint, halved, self.integer(uint, 87))
+        rounded = op(IRGpuOp.BITCAST, single, op(IRGpuOp.ADD, uint, magnitude, op(IRGpuOp.SHL, uint, offset, position)))
+        return op(IRGpuOp.SELECT, single, normal, rounded, native)
 
     def has_effects(self, node: GpuNode) -> bool:
         """Whether evaluating a node writes something, calls, or runs a guarded access."""
@@ -957,6 +1144,9 @@ class GpuModuleBuilder:
         self._struct_index: dict[str, int] = {}
         self._struct_infos: dict[str, GpuStructInfo] = {info.name: info for info in program.structs.values()}
         self._types: dict[GpuType, IRGpuType] = {}
+        # Helpers a `math = precise` entry reaches; they are lowered precise
+        # for every entry that shares them.
+        self._precise_helpers: set[str] = set()
 
     def _owns_entry(self, entry: GpuEntryInfo) -> bool:
         if self._groups is None or self._owned_group is None:
@@ -976,6 +1166,9 @@ class GpuModuleBuilder:
         names = {self.UNIFORMS}
         names.update(self._struct_infos)
         names.update(function.name for function in self.program.functions.values())
+        for entry in entries:
+            if entry.precise:
+                self._precise_helpers.update(entry.helpers)
         for entry in entries:
             for key in entry.helpers:
                 if key not in self.function_index:
@@ -1053,7 +1246,8 @@ class GpuModuleBuilder:
     # ---- functions and entries -----------------------------------------
 
     def _add_function(self, info: GpuFunctionInfo, entry: GpuEntryInfo | None, taken: set[str]) -> int:
-        function = GpuFunctionBuilder(self, info, entry, taken).build()
+        precise = entry.precise if entry is not None else info.key in self._precise_helpers
+        function = GpuFunctionBuilder(self, info, entry, taken, precise).build()
         self.function_index[info.key] = len(self.module.functions)
         self.module.functions.append(function)
         return self.function_index[info.key]

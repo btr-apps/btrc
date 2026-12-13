@@ -74,7 +74,8 @@ module Btrc {
 
     -- kind is "compute", "vertex", "pixel" or "stage". workgroup holds the one
     -- to three extents of `@gpu(compute, workgroup = [...])`, empty otherwise.
-    gpu_stage = GpuStage(string kind, expr* workgroup)
+    -- math is "precise" or "fast" from a `math = ...` clause, "" without one.
+    gpu_stage = GpuStage(string kind, expr* workgroup, string math)
                 attributes(int line, int col)
 
     -- Import specifiers (resolved to files by the front-end after parsing).

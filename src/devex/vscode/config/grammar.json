@@ -531,7 +531,23 @@
           }
         },
         {
+          "match": "\\b(precise|fast)\\b(?=\\s*(?:\\)|,))",
+          "captures": {
+            "1": {
+              "name": "keyword.other.contextual.btrc"
+            }
+          }
+        },
+        {
           "match": "\\b(get|set)\\b(?=\\s*(?:;|\\{))",
+          "captures": {
+            "1": {
+              "name": "keyword.other.contextual.btrc"
+            }
+          }
+        },
+        {
+          "match": "\\b(workgroup|math)\\b(?=\\s*(?:=))",
           "captures": {
             "1": {
               "name": "keyword.other.contextual.btrc"
@@ -542,17 +558,6 @@
           "match": "\\b(operator)\\b(?=\\s*(?:\\*|\\+|\\-|\\/))",
           "captures": {
             "1": {
-              "name": "keyword.other.contextual.btrc"
-            }
-          }
-        },
-        {
-          "match": "(,)\\s*\\b(workgroup)\\b(?=\\s*(?:=))",
-          "captures": {
-            "1": {
-              "name": "punctuation.separator.comma.btrc"
-            },
-            "2": {
               "name": "keyword.other.contextual.btrc"
             }
           }

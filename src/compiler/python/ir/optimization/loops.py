@@ -142,7 +142,6 @@ class PureScalarCalls:
     @staticmethod
     def contains(name: str) -> bool:
         """A libm function or scalar GPU builtin helper."""
-
         return name in _PURE_MATH or (name.startswith("__btrc_gpu_") and name.endswith(("_float", "_int", "_uint")))
 
 

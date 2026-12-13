@@ -109,3 +109,39 @@ def test_closed_entry_and_complete_layout():
                 IRGpuEntry(resources=[IRGpuResource(element=IRGpuType(IRGpuTypeKind.SCALAR, IRGpuScalar.FLOAT16))])
             ],
         )
+
+
+def test_precise_math_expands_float_division_and_sqrt_only_where_asked():
+    """`math = precise` replaces each f32 `/` and `sqrt` with the correctly rounded sequence; fast keeps one op."""
+    source = (
+        "float halve(float x) { return x / 2.0f; }\n"
+        "@gpu(compute, math = precise) void exact(ElementIndex e, ReadWriteBuffer<float> v) {"
+        " v[e.index] = sqrt(v[e.index]) / halve(v[e.index]); }\n"
+        "@gpu(compute, math = fast) void quick(ElementIndex e, ReadWriteBuffer<float> v) {"
+        " v[e.index] = sqrt(v[e.index]) / 3.0f; }\n"
+        "@gpu(compute) void plain(ElementIndex e, ReadWriteBuffer<int> v) { v[e.index] = v[e.index] / 3; }\n"
+        "int main() { return 0; }\n"
+    )
+    result = Compiler().compile(
+        source, "precise.btrc", CompilerOptions(output=CompilerOutput.GPU_IR, dce=False, use_cache=False)
+    )
+    assert result.successful, result.diagnostics
+    named: dict[str, list[str]] = {}
+    current: list[str] = []
+    for line in result.gpu_ir_dump_lines():
+        if line.startswith("function "):
+            current = named.setdefault(line.split()[2].split("(")[0], [])
+        elif not line.startswith("  "):
+            current = []
+        current.append(line)
+
+    def count(function: str, needle: str) -> int:
+        return sum(needle in line for line in named[function])
+
+    # A precise quotient divides natively three times (the fallback, the
+    # significands' estimate and the Newton step); a precise root takes two
+    # native roots and one division.
+    assert (count("exact", "= div f32 "), count("exact", '"sqrt"')) == (4, 2)
+    assert count("halve", "= div f32 ") == 3
+    assert (count("quick", "= div f32 "), count("quick", '"sqrt"')) == (1, 1)
+    assert count("plain", "= div ") == 1

@@ -74,18 +74,22 @@ float mlSiluDerivative(float x) {
 	return s * (1.0f + x * (1.0f - s));
 }
 
-/// GELU in its tanh form: 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))).
+/// GELU in its tanh form, 0.5 x (1 + tanh(u)) with
+/// u = sqrt(2/pi) (x + 0.044715 x^3), computed as x sigmoid(2u): the two are
+/// equal, and 1 + tanh(u) loses every digit to cancellation where tanh(u)
+/// is near -1, which mlSigmoid does not.
 float mlGelu(float x) {
 	float inner = ML_GELU_SCALE * (x + ML_GELU_CUBIC * x * x * x);
-	return 0.5f * x * (1.0f + tanh(inner));
+	return x * mlSigmoid(2.0f * inner);
 }
 
-/// d/dx of mlGelu.
+/// d/dx of mlGelu: 0.5 (1 + tanh(u)) + 0.5 x (1 - tanh(u)^2) u', written
+/// with s = sigmoid(2u) as s + 2 x s (1 - s) u', free of the cancellation.
 float mlGeluDerivative(float x) {
 	float inner = ML_GELU_SCALE * (x + ML_GELU_CUBIC * x * x * x);
-	float t = tanh(inner);
+	float s = mlSigmoid(2.0f * inner);
 	float innerDerivative = ML_GELU_SCALE * (1.0f + 3.0f * ML_GELU_CUBIC * x * x);
-	return 0.5f * (1.0f + t) + 0.5f * x * (1.0f - t * t) * innerDerivative;
+	return s + 2.0f * x * s * (1.0f - s) * innerDerivative;
 }
 
 /// The rotary frequency of pair `pair` of a `width`-wide vector:

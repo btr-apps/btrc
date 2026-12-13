@@ -265,6 +265,9 @@ class GpuEntryInfo {
 	public int workgroupX;
 	public int workgroupY;
 	public int workgroupZ;
+	/* `math = precise`: f32 division and sqrt are correctly rounded on every
+	 * backend (docs/design/gpu-native.md, "Precise math"). */
+	public bool precise;
 	public Vector<GpuParameter> params;
 	public string interfaceStruct;
 	public GpuType outputType;
@@ -289,6 +292,7 @@ class GpuEntryInfo {
 		self.workgroupX = 1;
 		self.workgroupY = 1;
 		self.workgroupZ = 1;
+		self.precise = false;
 		self.params = [];
 		self.interfaceStruct = "";
 		self.outputType = GpuType.voidType();
@@ -1142,6 +1146,7 @@ class GpuAnalyzer {
 		string name = declaration.name;
 		string cFunction = owner.isEmpty() ? name : owner + "_" + name;
 		GpuEntryInfo entry = GpuEntryInfo(name, GpuAnalyzer.callableKey(owner, name), stage, declaration, cFunction);
+		entry.precise = declaration.gpu.math == "precise";
 		bool isMethod = declaration.kind == NK_METHOD_DECL;
 		bool defaultsOrKeep = false;
 		for parameter in declaration.params() {

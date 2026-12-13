@@ -1966,12 +1966,49 @@ class GpuSpirvEmitter {
 		unsigned int result = 0u;
 		if (type.kind == IRGPU_TYPE_MATRIX) {
 			result = self.columnwise(opcode, type, left, right);
+		} else if (opcode == SPIRV_OP_S_DIV || opcode == SPIRV_OP_S_REM) {
+			result = self.signedDivide(opcode, type, left, right);
 		} else {
 			unsigned int typeId = self.plainType(type);
 			result = self.typed(opcode, typeId, [left, right]);
 			if (self.isFloat(type.scalar)) { self.exact(result); }
 		}
 		self.define(instruction, result, type, 0);
+	}
+
+	/* Truncating signed division or remainder on magnitudes, the signs
+	 * applied after. NVIDIA's Vulkan driver computes OpSRem with a negative
+	 * operand as the unsigned remainder of the bit patterns (-1 % 1872873764
+	 * gave 549219767; tests/corpus/gpu/GpuSignedDivision.btrc), so neither
+	 * OpSRem nor OpSDiv is emitted. Stage 4 has already made the divisor
+	 * nonzero. */
+	private unsigned int signedDivide(int opcode, IRGpuType type, unsigned int left, unsigned int right) {
+		IRGpuType unsignedType = self.withScalar(type, self.width(type.scalar) == 64 ? IRGPU_SCALAR_UINT64 : IRGPU_SCALAR_UINT);
+		unsigned int unsignedId = self.plainType(unsignedType);
+		unsigned int logical = type.kind == IRGPU_TYPE_VECTOR ? self.boolVectorType(type.rows) : self.boolType();
+		unsigned int zero = self.constantSplat(type, 0u);
+		unsigned int leftNegative = self.typed(SPIRV_OP_S_LESS_THAN, logical, [left, zero]);
+		unsigned int rightNegative = self.typed(SPIRV_OP_S_LESS_THAN, logical, [right, zero]);
+		unsigned int leftBits = self.typed(SPIRV_OP_BITCAST, unsignedId, [left]);
+		unsigned int rightBits = self.typed(SPIRV_OP_BITCAST, unsignedId, [right]);
+		unsigned int leftMagnitude = self.negatedWhere(leftNegative, unsignedId, leftBits);
+		unsigned int rightMagnitude = self.negatedWhere(rightNegative, unsignedId, rightBits);
+		unsigned int signedBits = 0u;
+		if (opcode == SPIRV_OP_S_REM) {
+			unsigned int remainder = self.typed(SPIRV_OP_U_MOD, unsignedId, [leftMagnitude, rightMagnitude]);
+			signedBits = self.negatedWhere(leftNegative, unsignedId, remainder);
+		} else {
+			unsigned int quotient = self.typed(SPIRV_OP_U_DIV, unsignedId, [leftMagnitude, rightMagnitude]);
+			unsigned int flip = self.typed(SPIRV_OP_LOGICAL_NOT_EQUAL, logical, [leftNegative, rightNegative]);
+			signedBits = self.negatedWhere(flip, unsignedId, quotient);
+		}
+		return self.typed(SPIRV_OP_BITCAST, self.plainType(type), [signedBits]);
+	}
+
+	/* -value where condition holds, else value. */
+	private unsigned int negatedWhere(unsigned int condition, unsigned int typeId, unsigned int value) {
+		unsigned int negated = self.typed(SPIRV_OP_S_NEGATE, typeId, [value]);
+		return self.typed(SPIRV_OP_SELECT, typeId, [condition, negated, value]);
 	}
 
 	private int comparisonOpcode(int op, int scalar) {

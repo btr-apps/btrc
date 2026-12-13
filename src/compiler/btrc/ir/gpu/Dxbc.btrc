@@ -194,7 +194,10 @@ enum DxbcFloatBits {
 	DXBC_FLOAT_TAN_3PI_8 = 0x401A827A,
 	DXBC_FLOAT_TAN_PI_8 = 0x3ED413CD,
 	DXBC_FLOAT_TANH_SPLIT = 0x3F200000,
-	DXBC_FLOAT_TWO_LOG2E = 0x4038AA3B,
+	/* ln 2 in two parts for exp's range reduction (Cephes expf): the high
+	 * part has 9 significant bits, so n * LN2_HIGH is exact for |n| <= 150. */
+	DXBC_FLOAT_LN2_HIGH = 0x3F318000,
+	DXBC_FLOAT_EXP_LIMIT = 0x43160000,
 };
 
 /* One operand of one DXBC instruction, before it is encoded. `components`
@@ -2380,8 +2383,7 @@ class GpuDxbcEmitter {
 			self.alu(DXBC_OP_MUL, target, width, [self.whole(target), self.whole(magnitude)], true);
 			self.releaseRegisters([magnitude]);
 		} else if (name == "exp") {
-			self.alu(DXBC_OP_MUL, target, width, [self.source(arguments.get(0), 0, width), self.bits((unsigned int)DXBC_FLOAT_LOG2E, width)], true);
-			self.alu(DXBC_OP_EXP, target, width, [self.whole(target)]);
+			self.exponential(target, width, self.source(arguments.get(0), 0, width));
 		} else if (name == "log") {
 			self.alu(DXBC_OP_LOG, target, width, [self.source(arguments.get(0), 0, width)]);
 			self.alu(DXBC_OP_MUL, target, width, [self.whole(target), self.bits((unsigned int)DXBC_FLOAT_LN2, width)], true);
@@ -2546,6 +2548,37 @@ class GpuDxbcEmitter {
 	}
 
 	/* Cephes sinhf, coshf and tanhf: exponentials, and odd polynomials near zero. */
+	/* e^x as 2^(r log2 e) 2^h 2^(n - h), with n = round(x log2 e),
+	 * h = floor(n / 2) and r = x - n ln 2 reduced in two parts (Cody and
+	 * Waite). exp of x log2 e loses |x log2 e| ULP to the rounding of the
+	 * product; the reduced r keeps that under a quarter ULP. n is clamped to
+	 * +-150, which keeps both powers of two normal and sends infinite x to 0
+	 * and infinity. `value` is read before `target` is written. */
+	private void exponential(int target, int width, DxbcOperand value) {
+		int whole = self.scratch();
+		int part = self.scratch();
+		self.alu(DXBC_OP_MUL, whole, width, [value, self.bits((unsigned int)DXBC_FLOAT_LOG2E, width)], true);
+		self.alu(DXBC_OP_ROUND_NE, whole, width, [self.whole(whole)]);
+		self.alu(DXBC_OP_MAX, whole, width, [self.whole(whole), self.bits((unsigned int)DXBC_FLOAT_EXP_LIMIT | 0x80000000u, width)]);
+		self.alu(DXBC_OP_MIN, whole, width, [self.whole(whole), self.bits((unsigned int)DXBC_FLOAT_EXP_LIMIT, width)]);
+		self.alu(DXBC_OP_MUL, part, width, [self.whole(whole), self.bits((unsigned int)DXBC_FLOAT_LN2_HIGH, width)], true);
+		self.alu(DXBC_OP_ADD, target, width, [value, self.negated(self.whole(part))], true);
+		self.alu(DXBC_OP_MUL, part, width, [self.whole(whole), self.bits(0xB95E8083u, width)], true);
+		self.alu(DXBC_OP_ADD, target, width, [self.whole(target), self.negated(self.whole(part))], true);
+		self.alu(DXBC_OP_MUL, target, width, [self.whole(target), self.bits((unsigned int)DXBC_FLOAT_LOG2E, width)], true);
+		self.alu(DXBC_OP_EXP, target, width, [self.whole(target)]);
+		/* 2^h and 2^(n - h) from their exponent fields. */
+		self.alu(DXBC_OP_FTOI, whole, width, [self.whole(whole)]);
+		self.alu(DXBC_OP_ISHR, part, width, [self.whole(whole), self.bits(1u, width)]);
+		self.alu(DXBC_OP_IADD, whole, width, [self.whole(whole), self.negated(self.whole(part), false)]);
+		for power in [part, whole] {
+			self.alu(DXBC_OP_IADD, power, width, [self.whole(power), self.bits(127u, width)]);
+			self.alu(DXBC_OP_ISHL, power, width, [self.whole(power), self.bits(23u, width)]);
+			self.alu(DXBC_OP_MUL, target, width, [self.whole(target), self.whole(power)], true);
+		}
+		self.releaseRegisters([whole, part]);
+	}
+
 	private void hyperbolic(string name, int target, int width, DxbcOperand value) {
 		int magnitude = self.scratch();
 		int exponential = self.scratch();
@@ -2555,8 +2588,8 @@ class GpuDxbcEmitter {
 		unsigned int split = (unsigned int)DXBC_FLOAT_ONE;
 		if (name == "tanh") {
 			/* 1 - 2 / (e^(2|x|) + 1) */
-			self.alu(DXBC_OP_MUL, exponential, width, [self.whole(magnitude), self.bits((unsigned int)DXBC_FLOAT_TWO_LOG2E, width)], true);
-			self.alu(DXBC_OP_EXP, exponential, width, [self.whole(exponential)]);
+			self.alu(DXBC_OP_ADD, exponential, width, [self.whole(magnitude), self.whole(magnitude)], true);
+			self.exponential(exponential, width, self.whole(exponential));
 			self.alu(DXBC_OP_ADD, exponential, width, [self.whole(exponential), self.bits((unsigned int)DXBC_FLOAT_ONE, width)], true);
 			self.alu(DXBC_OP_DIV, exponential, width, [self.bits((unsigned int)DXBC_FLOAT_TWO, width), self.whole(exponential)], true);
 			self.alu(DXBC_OP_ADD, exponential, width, [self.bits((unsigned int)DXBC_FLOAT_ONE, width), self.negated(self.whole(exponential))], true);
@@ -2565,8 +2598,7 @@ class GpuDxbcEmitter {
 			split = (unsigned int)DXBC_FLOAT_TANH_SPLIT;
 		} else {
 			/* e^|x| / 2 -+ e^-|x| / 2 */
-			self.alu(DXBC_OP_MUL, exponential, width, [self.whole(magnitude), self.bits((unsigned int)DXBC_FLOAT_LOG2E, width)], true);
-			self.alu(DXBC_OP_EXP, exponential, width, [self.whole(exponential)]);
+			self.exponential(exponential, width, self.whole(magnitude));
 			self.alu(DXBC_OP_DIV, other, width, [self.bits((unsigned int)DXBC_FLOAT_HALF, width), self.whole(exponential)], true);
 			self.alu(DXBC_OP_MUL, exponential, width, [self.whole(exponential), self.bits((unsigned int)DXBC_FLOAT_HALF, width)], true);
 			if (name == "cosh") {

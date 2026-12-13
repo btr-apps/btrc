@@ -422,11 +422,13 @@ static IDXGIOutput* bdx_surface_output(BtrcGpuSurface* surface) {
 }
 
 /* DEFAULT and SRGB always; extended linear when the display runs HDR, and
- * BT.2020 when the swapchain also says it presents that space. */
+ * BT.2020 when the swapchain also says it presents that space. Never
+ * transparent: a window's flip-model swapchain only presents opaque frames
+ * (premultiplied alpha needs a composition swapchain). */
 static bool bdx_surface_capabilities(BtrcGpuSurface* surface, BtrcGpuSurfaceCapabilities* capabilities, BtrcGpuError* error) {
     (void)error;
     capabilities->colorSpaces = (1u << BTRC_GPU_COLOR_SPACE_DEFAULT) | (1u << BTRC_GPU_COLOR_SPACE_SRGB);
-    capabilities->transparent = 0; /* an HWND swapchain is opaque */
+    capabilities->transparent = 0u;
     IDXGIOutput* output = bdx_surface_output(surface);
     if (output == NULL) { return true; }
     IDXGIOutput6* output6 = NULL;

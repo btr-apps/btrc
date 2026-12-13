@@ -290,15 +290,16 @@
 
   gpu_annotation = "@gpu" "(" gpu_stage ")" ;
 
-  gpu_stage   = "compute" [ "," "workgroup" "=" "[" expr { "," expr } "]" ]
-              | "vertex"
-              | "pixel"
-              | "stage"
-                (* compute, vertex, pixel, stage, workgroup and instance are
-                   contextual words: IDENT tokens with these spellings, read
-                   as stage words only here. They are not keywords.
+  gpu_stage   = ( "compute" | "vertex" | "pixel" | "stage" ) { "," gpu_clause }
+                (* compute, vertex, pixel, stage, workgroup, math, precise,
+                   fast and instance are contextual words: IDENT tokens with
+                   these spellings, read as stage words only here. They are
+                   not keywords. Each clause appears at most once.
                    "workgroup" is only allowed for the "compute" stage, with
                    one to three extents, each an integer constant expression. *) ;
+
+  gpu_clause  = "workgroup" "=" "[" expr { "," expr } "]"
+              | "math" "=" ( "precise" | "fast" ) ;
 
   ui_annotation = "@ui" [ "(" ( "allowBlocking" | "blocking" ) ")" ]
                 | "@blocking" "(" IDENT ")"

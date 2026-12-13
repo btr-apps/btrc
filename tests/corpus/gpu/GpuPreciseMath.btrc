@@ -1,0 +1,80 @@
+// BTRC_TEST_REQUIRES: gpu
+// In a `math = precise` entry float division and square root are correctly
+// rounded on every backend, in the entry, in a helper it calls and per
+// component of a vector, so the GPU's bits equal the CPU's. The operands span
+// the normal range with every quotient normal; native division and square
+// root on Vulkan, WebGPU and D3D are allowed 2.5 ulp and miss some of these.
+import Library.Core.Math;
+import Library.Core.Math.Float;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUBuffer;
+
+float ratio(float a, float b) { return a / b; }
+
+@gpu(compute, math = precise) void precise(ElementIndex element, ReadBuffer<uint> numerators, ReadBuffer<uint> denominators, ReadWriteBuffer<uint> results) {
+	int i = element.index;
+	float a = uintBitsToFloat(numerators[i]);
+	float b = uintBitsToFloat(denominators[i]);
+	Float2 pair = Float2(a, b) / Float2(b, a);
+	results[4 * i] = floatBitsToUint(a / b);
+	results[4 * i + 1] = floatBitsToUint(sqrt(abs(a)));
+	results[4 * i + 2] = floatBitsToUint(ratio(b, a));
+	results[4 * i + 3] = floatBitsToUint(pair.x);
+}
+
+/* A float with a random significand and sign and a biased exponent in [64, 190]. */
+uint operand(uint seed) {
+	uint exponent = 64u + seed % 127u;
+	uint fraction = (seed * 2654435761u) >> 9;
+	return ((seed & 1u) << 31) | (exponent << 23) | fraction;
+}
+
+int main() {
+	if (!GPUDevice.isAvailable()) {
+		print("SKIP: requires a GPU device");
+		return 77;
+	}
+	var device = GPUDevice.open();
+	Vector<uint> as = [0x3F800000u, 0x40C00000u, 0x3F800000u, 0x4B7FFFFFu, 0x3F7FFFFFu, 0x5E800000u, 0x3FFFFFFFu];
+	Vector<uint> bs = [0x40400000u, 0x40400000u, 0x3F7FFFFFu, 0x3F800001u, 0x3F800001u, 0x20800000u, 0x3FFFFFFEu];
+	uint state = 12345u;
+	for (int i = 0; i < 4096; i++) {
+		state = state * 1664525u + 1013904223u;
+		as.push(operand(state));
+		state = state * 1664525u + 1013904223u;
+		bs.push(operand(state));
+	}
+	int count = as.length;
+	var numerators = new GPUBuffer<uint>(device, count);
+	var denominators = new GPUBuffer<uint>(device, count);
+	for (int i = 0; i < count; i++) {
+		numerators.set(i, as.get(i));
+		denominators.set(i, bs.get(i));
+	}
+	var results = new GPUBuffer<uint>(device, 4 * count);
+	var batch = GPUCommandBatch.begin(device);
+	batch.dispatch(precise, count, numerators, denominators, results);
+	batch.submitAndWait();
+	var actual = results.toArray();
+	int wrong = 0;
+	for (int i = 0; i < count; i++) {
+		float a = Float.fromBits(as.get(i));
+		float b = Float.fromBits(bs.get(i));
+		Vector<uint> expected = [
+			Float.toBits(a / b),
+			Float.toBits(Math.sqrt(a < 0.0f ? -a : a)),
+			Float.toBits(b / a),
+			Float.toBits(a / b),
+		];
+		for (int k = 0; k < 4; k++) {
+			if (actual.get(4 * i + k) != expected.get(k)) {
+				if (wrong < 10) { print(f"case {i} ({as.get(i)}, {bs.get(i)}) result {k}: got {actual.get(4 * i + k)}, expected {expected.get(k)}"); }
+				wrong++;
+			}
+		}
+	}
+	if (wrong == 0) { print("PASS: GpuPreciseMath"); }
+	else { print(f"{wrong} wrong"); }
+	return wrong == 0 ? 0 : 1;
+}

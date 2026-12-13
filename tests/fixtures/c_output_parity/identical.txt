@@ -710,6 +710,7 @@ gpu/GpuNestedIf.btrc
 gpu/GpuNestedLoops.btrc
 gpu/GpuNullableRenderPipeline.btrc
 gpu/GpuOffscreenTriangle.btrc
+gpu/GpuPreciseMath.btrc
 gpu/GpuReadWriteBuffers.btrc
 gpu/GpuRenderTargets.btrc
 gpu/GpuRoundClampNot.btrc
@@ -720,6 +721,7 @@ gpu/GpuScalarIntParam.btrc
 gpu/GpuSharedHelper.btrc
 gpu/GpuSharedMemoryBarrier.btrc
 gpu/GpuShiftOps.btrc
+gpu/GpuSignedDivision.btrc
 gpu/GpuSingleParam.btrc
 gpu/GpuSquare.btrc
 gpu/GpuStageChainBuffer.btrc

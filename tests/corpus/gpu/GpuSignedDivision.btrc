@@ -1,0 +1,84 @@
+// BTRC_TEST_REQUIRES: gpu
+// Signed division and remainder truncate toward zero on every backend, a
+// constant numerator divides like a variable one, and a store to a local array
+// at an index converted from a bool lands on that element. Drivers have
+// miscompiled each: NVIDIA's OpSRem and OpSDiv with negative operands, Metal's
+// constant-over-variable division and NVIDIA's bool-indexed local stores.
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUBuffer;
+
+@gpu(compute) void divide(ElementIndex element, ReadBuffer<int> dividends, ReadBuffer<int> divisors, ReadWriteBuffer<int> results) {
+	int i = element.index;
+	int a = dividends[i];
+	int b = divisors[i];
+	int slots[2];
+	slots[0] = 0;
+	slots[1] = 0;
+	slots[(int)(a < 0)] = 1;
+	results[6 * i] = a / b;
+	results[6 * i + 1] = a % b;
+	results[6 * i + 2] = -7 / b;
+	results[6 * i + 3] = (int)(0xffffffffu / (uint)b);
+	results[6 * i + 4] = (int)(0xffffffffu % (uint)b);
+	results[6 * i + 5] = slots[0] * 10 + slots[1];
+}
+
+/* The GPU's rules on the CPU: a zero divisor gives 0 and INT_MIN / -1 gives INT_MIN. */
+int quotient(int a, int b) {
+	if (b == 0) { return 0; }
+	if (b == -1) { return a == -2147483647 - 1 ? a : -a; }
+	return a / b;
+}
+
+int remainder(int a, int b) {
+	if (b == 0 || b == -1) { return 0; }
+	return a % b;
+}
+
+uint unsignedQuotient(uint a, uint b) { return b == 0u ? 0u : a / b; }
+
+uint unsignedRemainder(uint a, uint b) { return b == 0u ? 0u : a % b; }
+
+int main() {
+	if (!GPUDevice.isAvailable()) {
+		print("SKIP: requires a GPU device");
+		return 77;
+	}
+	var device = GPUDevice.open();
+	Vector<int> as = [-1, 5, 6, -6, -6, 17, -17, -17, -2147483647 - 1, -2147483647 - 1, 7, -7, 2147483647, -100, 100, 0, -1, 1, -5, 12];
+	Vector<int> bs = [1872873764, -5, -5, 5, -5, -16, 16, -16, -1, 3, 0, 0, -2, 7, -7, -3, -1, -2147483647 - 1, 2, 5];
+	int count = as.length;
+	var dividends = new GPUBuffer<int>(device, count);
+	var divisors = new GPUBuffer<int>(device, count);
+	for (int i = 0; i < count; i++) {
+		dividends.set(i, as.get(i));
+		divisors.set(i, bs.get(i));
+	}
+	var results = new GPUBuffer<int>(device, 6 * count);
+	var batch = GPUCommandBatch.begin(device);
+	batch.dispatch(divide, count, dividends, divisors, results);
+	batch.submitAndWait();
+	var actual = results.toArray();
+	int wrong = 0;
+	for (int i = 0; i < count; i++) {
+		int a = as.get(i);
+		int b = bs.get(i);
+		Vector<int> expected = [
+			quotient(a, b),
+			remainder(a, b),
+			quotient(-7, b),
+			(int)unsignedQuotient(0xffffffffu, (uint)b),
+			(int)unsignedRemainder(0xffffffffu, (uint)b),
+			a < 0 ? 1 : 10,
+		];
+		for (int k = 0; k < 6; k++) {
+			if (actual.get(6 * i + k) != expected.get(k)) {
+				print(f"case {i} ({a}, {b}) result {k}: got {actual.get(6 * i + k)}, expected {expected.get(k)}");
+				wrong++;
+			}
+		}
+	}
+	if (wrong == 0) { print("PASS: GpuSignedDivision"); }
+	return wrong == 0 ? 0 : 1;
+}

@@ -50,10 +50,12 @@ fragment __StageOut btrc_splitTargets(
     const uint __v11 = uint(__v10);
     const float __v12 = __v9.y;
     const uint __v13 = uint(__v12);
-    const int __v14 = __v1.tint;
-    const uint __v15 = uint(__v14);
-    const uint __v16 = 9u;
-    const uint4 __v17 = uint4(__v11, __v13, __v15, __v16);
-    const Targets __v18 = Targets{__v8, __v17};
-    return __StageOut{__v18.color, __v18.ids};
+    const uint __v14 = 4294967295u;
+    const int __v15 = __v1.tint;
+    const uint __v16 = uint(__v15);
+    const uint __v17 = simd_broadcast_first(__v14) / __v16;
+    const uint __v18 = 9u;
+    const uint4 __v19 = uint4(__v11, __v13, __v17, __v18);
+    const Targets __v20 = Targets{__v8, __v19};
+    return __StageOut{__v20.color, __v20.ids};
 }

@@ -148,8 +148,11 @@ The emitter formats and decides nothing (`gpu-native.md`, section 4).
   the sign; float remainder is `x - y * trunc(x / y)`. `gt` and `le` swap the
   operands of `lt` and `ge`; vector equality reduces with `and` or `or`.
   Matrix products and `dot` sum the products in index order, like PTX.
-- **Built-ins.** Native instructions where SM 5.0 has them; `exp`, `log` and
-  `pow` through `exp`/`log` base 2; `sin`, `cos`, `tan` through `sincos`;
+- **Built-ins.** Native instructions where SM 5.0 has them; `exp` (and the
+  exponentials inside `sinh`, `cosh`, `tanh`) reduces x by n ln 2 in two
+  parts, n = round(x log2 e), and scales `exp` of the remainder by 2^n built
+  from exponent fields, since `exp(x * log2 e)` loses |x log2 e| ULP to the
+  product's rounding; `log` and `pow` through `log`/`exp` base 2; `sin`, `cos`, `tan` through `sincos`;
   `atan`, `atan2`, `asin`, `acos`, `sinh`, `tanh` from the Cephes
   single-precision polynomials; `round` rounds halves away from zero.
 - **Control flow.** `if`, `loop`, `switch` map to the regions of the same

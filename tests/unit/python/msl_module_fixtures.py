@@ -1032,7 +1032,12 @@ class MslFixtures:
             t.U32X4,
             split.op(IRGpuOp.CONVERT, t.U32, split.extract(t.F32, pixel, 0)),
             split.op(IRGpuOp.CONVERT, t.U32, split.extract(t.F32, pixel, 1)),
-            split.op(IRGpuOp.CONVERT, t.U32, split.extract(t.I32, input_corner, 2)),
+            split.op(
+                IRGpuOp.DIV,
+                t.U32,
+                split.uint(4294967295),
+                split.op(IRGpuOp.CONVERT, t.U32, split.extract(t.I32, input_corner, 2)),
+            ),
             split.uint(9),
         )
         split.ret(split.op(IRGpuOp.CONSTRUCT, t.struct("Targets"), shaded, ids))
@@ -1206,6 +1211,8 @@ class MslFixtures:
         f.op(IRGpuOp.DIV, t.F32, scalar, f.float("0x1p+1"))
         f.op(IRGpuOp.REM, t.F32, scalar, f.float("0x1.8p+1"))
         f.op(IRGpuOp.REM, t.I32, signed, f.int(3))
+        f.op(IRGpuOp.DIV, t.U32, f.uint(4294967295), element)
+        f.op(IRGpuOp.REM, t.I32, f.int(-7), signed)
         f.op(IRGpuOp.BIT_OR, t.U32, element, f.uint(1))
         f.op(IRGpuOp.BIT_XOR, t.U32, element, f.uint(1))
         f.op(IRGpuOp.SHL, t.U32, element, f.uint(3))
