@@ -81,9 +81,7 @@ class PracticeInputBlocks {
 	public struct PracticeInputBlockHeader header(int index) { return self._headers.get((size_t)index); }
 
 	/// Whether `header` names a valid non-empty sample range inside this buffer.
-	public bool hasSamples(struct PracticeInputBlockHeader header) {
-		return header.frames > 0u && header.offset < self._sampleCapacity && header.frames <= self._sampleCapacity - header.offset;
-	}
+	public bool hasSamples(struct PracticeInputBlockHeader header) { return header.frames > 0u && header.offset < self._sampleCapacity && header.frames <= self._sampleCapacity - header.offset; }
 
 	/// Returns sample `index` within the run named by `header`.
 	///

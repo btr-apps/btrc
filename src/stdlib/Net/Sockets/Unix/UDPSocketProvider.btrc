@@ -25,9 +25,7 @@ class UDPSocketProvider {
 		return btrcUnixSocketLocalPort(descriptor);
 	}
 
-	class bool setBroadcast(int descriptor, bool enabled) {
-		return descriptor >= 0 && btrcUnixUdpSocketSetBroadcast(descriptor, enabled ? 1 : 0) == 0;
-	}
+	class bool setBroadcast(int descriptor, bool enabled) { return descriptor >= 0 && btrcUnixUdpSocketSetBroadcast(descriptor, enabled ? 1 : 0) == 0; }
 
 	class int sendTo(int descriptor, char* data, int length, long long addressHostOrder, int port, long long deadline) {
 		if (descriptor < 0 || length < 0 || port < 0 || port > 65535) { return -1; }
