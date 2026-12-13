@@ -57,6 +57,19 @@ class CommandChannel {
 	/// @returns true for the nine command-channel methods
 	class bool handles(string method) { return method == "commands" || method == "command" || method == "query" || method == "undo" || method == "redo" || method == "history" || method == "digest" || method == "revision" || method == "journal"; }
 
+	private class string parseExpectRevision(JSONValue params, long long* revisionOut) {
+		*revisionOut = -1LL;
+		if (!params.isObject() || !params.has("expectRevision")) { return ""; }
+		var raw = params.get("expectRevision");
+		if (raw.isNull()) { return ""; }
+		if (!raw.isNumber()) { return "expectRevision must be a non-negative integer"; }
+		double value = raw.asFloat();
+		long long integer = (long long)value;
+		if (value < 0.0 || (double)integer != value) { return "expectRevision must be a non-negative integer"; }
+		*revisionOut = integer;
+		return "";
+	}
+
 	/// The reply fields for one request, to set beside `ok`. A JSON object
 	/// with an `error` string means the request itself was wrong, and the
 	/// driver answers `ok: false` with it.
@@ -68,7 +81,9 @@ class CommandChannel {
 		if (!CommandChannel.handles(method)) { return null; }
 		if (method == "commands") { return self.listing(); }
 		if (method == "undo" || method == "redo") {
-			long long expected = params.isObject() && params.has("expectRevision") && params.get("expectRevision").isNumber() ? (long long)params.get("expectRevision").asFloat() : -1LL;
+			long long expected = -1LL;
+			string revError = CommandChannel.parseExpectRevision(params, &expected);
+			if (!revError.isEmpty()) { return CommandChannel.error(revError); }
 			return CommandChannel.outcome(self.commands.invoke(method == "undo" ? "history.undo" : "history.redo", null, COMMAND_SOURCE_DRIVER, expected));
 		}
 		if (method == "history") { return self.history(); }
@@ -104,7 +119,9 @@ class CommandChannel {
 			reply.set("revision", JSONValue.makeIntegral((double)read.revision));
 			return reply;
 		}
-		long long expect = params.has("expectRevision") && params.get("expectRevision").isNumber() ? (long long)params.get("expectRevision").asFloat() : -1LL;
+		long long expect = -1LL;
+		string expectError = CommandChannel.parseExpectRevision(params, &expect);
+		if (!expectError.isEmpty()) { return CommandChannel.error(expectError); }
 		string confirm = params.has("confirm") && params.get("confirm").isString() ? params.get("confirm").asString() : "";
 		return CommandChannel.outcome(self.commands.invoke(name, args, COMMAND_SOURCE_DRIVER, expect, confirm));
 	}

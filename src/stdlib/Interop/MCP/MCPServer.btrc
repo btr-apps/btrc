@@ -34,6 +34,8 @@ class MCPServer {
 	public string version;
 	/// Guidance for agents, as `initialize` reports it, or "".
 	public string instructions = "";
+	/// Whether `initialize` advertises `capabilities.tools.listChanged`.
+	public bool listChanged = false;
 	/// The protocol version agreed in `initialize`, or "" before it.
 	public string protocolVersion = "";
 
@@ -92,7 +94,7 @@ class MCPServer {
 		string requested = params.isObject() && params.has("protocolVersion") && params.get("protocolVersion").isString() ? params.get("protocolVersion").asString() : "";
 		self.protocolVersion = versions.contains(requested) ? requested : versions.get(0);
 		var tools = JSONValue.makeObject();
-		tools.set("listChanged", JSONValue.makeBool(false));
+		tools.set("listChanged", JSONValue.makeBool(self.listChanged));
 		var capabilities = JSONValue.makeObject();
 		capabilities.set("tools", tools);
 		var info = JSONValue.makeObject();
@@ -120,8 +122,11 @@ class MCPServer {
 		for key in given.keys() {
 			var value = given.get(key);
 			if (spec.kind != COMMAND_QUERY && key == MCPTools.expectRevisionArgument()) {
-				if (!value.isNumber()) { return JSONRPC.error(id, JSONRPC_INVALID_PARAMS, "expectRevision must be an integer"); }
-				expectRevision = (long long)value.asFloat();
+				if (!value.isNumber()) { return JSONRPC.error(id, JSONRPC_INVALID_PARAMS, "expectRevision must be a non-negative integer"); }
+				double rawRevision = value.asFloat();
+				long long parsedRevision = (long long)rawRevision;
+				if (rawRevision < 0.0 || (double)parsedRevision != rawRevision) { return JSONRPC.error(id, JSONRPC_INVALID_PARAMS, "expectRevision must be a non-negative integer"); }
+				expectRevision = parsedRevision;
 			} else if (spec.kind == COMMAND_DESTRUCTIVE && key == MCPTools.confirmationArgument()) {
 				if (!value.isString()) { return JSONRPC.error(id, JSONRPC_INVALID_PARAMS, "confirmation must be a string"); }
 				confirmation = value.asString();

@@ -422,6 +422,19 @@ class LocalSession {
 		return LOCAL_SESSION_OK;
 	}
 
+	/// Takes the next already-arrived message without waiting. Safe to call
+	/// from `@ui` contexts.
+	///
+	/// @param into the message to fill
+	/// @returns `LOCAL_SESSION_OK` with `into` filled; `LOCAL_SESSION_TIMED_OUT`
+	/// when no complete message is ready, `LOCAL_SESSION_CLOSED` once every
+	/// message before the close was delivered, or `LOCAL_SESSION_FAILED`
+	/// @throws "LocalSession.tryReceive: the session is closed" after `close`
+	public LocalSessionStatus tryReceive(LocalSessionMessage into) {
+		var session = self.open("tryReceive");
+		return self.take(session, btrcIpcSessionReceive(session, 0), into);
+	}
+
 	/// Waits for the next message.
 	///
 	/// @param into the message to fill
@@ -691,7 +704,7 @@ class LocalSessionServer {
 	 * when only part of a frame arrived. */
 	private LocalSessionEventKind serve(int index, LocalSessionEvent event) {
 		var session = self._sessions.get(index);
-		var status = session.receive(event.message, 0);
+		var status = session.tryReceive(event.message);
 		if (status == LOCAL_SESSION_OK) { return self.report(event, LOCAL_SESSION_MESSAGE, session); }
 		if (status == LOCAL_SESSION_TIMED_OUT) { return LOCAL_SESSION_IDLE; }
 		self.drop(index);
@@ -709,6 +722,66 @@ class LocalSessionServer {
 		return self.report(event, LOCAL_SESSION_CONNECTED, session);
 	}
 
+	private LocalSessionEventKind stepWait(BtrcIpcListener listener, BtrcIpcWaitSet waits, LocalSessionEvent event, int waitMilliseconds, bool* nothingReady) {
+		*nothingReady = false;
+		int descriptors[63];
+		int owners[63];
+		int count = self._sessions.length;
+		int sources = count < self._maximumSessions ? count + 1 : count;
+		int entries = 0;
+		int buffered = -1;
+		unsigned long long writable = 0ULL;
+		/* Rotate the listener with the clients. At capacity a queued
+		 * connection must not keep the listener permanently readable.
+		 * A buffered frame is ready in user space. Poll through that source
+		 * to honor write notifications and the wake pipe first. */
+		for (int step = 0; step < sources; step++) {
+			int index = (self._turn + step) % sources;
+			if (index == count) {
+				descriptors[entries] = btrcIpcListenerDescriptor(listener);
+			} else {
+				var session = self._sessions.get(index);
+				if ((self._writable & (1ULL << index)) != 0ULL) { writable = writable | (1ULL << entries); }
+				if (session.hasBuffered()) { buffered = index; }
+				descriptors[entries] = session.descriptor();
+			}
+			owners[entries] = index;
+			entries++;
+			if (buffered >= 0) { break; }
+		}
+		int ready = btrcIpcWaitSetReady(waits, descriptors, entries, writable, buffered >= 0 ? 0 : waitMilliseconds);
+		if (ready == -2) { return self.report(event, LOCAL_SESSION_WOKEN, null); }
+		if (ready >= 64) {
+			int index = owners[ready - 64];
+			self._turn = index + 1;
+			self._writable = self._writable & ~(1ULL << index);
+			return self.report(event, LOCAL_SESSION_WRITABLE, self._sessions.get(index));
+		}
+		int selected = ready >= 0 ? owners[ready] : buffered;
+		if (selected < 0) {
+			*nothingReady = true;
+			return self.report(event, LOCAL_SESSION_IDLE, null);
+		}
+		self._turn = selected + 1;
+		if (selected == count) { return self.admit(listener, event); }
+		return self.serve(selected, event);
+	}
+
+	/// Checks once without blocking for the next connection, message, writable
+	/// slot, or disconnection. Safe to call from `@ui` event loops.
+	///
+	/// @param event the event to fill
+	/// @returns the event's kind, also stored in `event.kind`
+	public LocalSessionEventKind poll(LocalSessionEvent event) {
+		BtrcIpcListener? listener = self._listener;
+		BtrcIpcWaitSet? waits = self._waits;
+		if (listener == null || waits == null) { return self.report(event, LOCAL_SESSION_SERVER_CLOSED, null); }
+		bool nothingReady = false;
+		var kind = self.stepWait(listener, waits, event, 0, &nothingReady);
+		if (kind == LOCAL_SESSION_IDLE) { return self.report(event, LOCAL_SESSION_IDLE, null); }
+		return kind;
+	}
+
 	/// Waits for the next thing that happens: a connection, a message on any
 	/// session, or a disconnection. Sessions take turns, so a busy one does
 	/// not starve the others.
@@ -724,51 +797,11 @@ class LocalSessionServer {
 		if (listener == null || waits == null) { return self.report(event, LOCAL_SESSION_SERVER_CLOSED, null); }
 		if (timeoutMilliseconds != 0) { BlockingGuard.check("LocalSessionServer.next"); }
 		long long deadline = MonotonicClock.deadlineAfter(timeoutMilliseconds > 0 ? (long long)timeoutMilliseconds : 0LL);
-		int descriptors[63];
-		int owners[63];
 		while (true) {
-			int count = self._sessions.length;
-			int sources = count < self._maximumSessions ? count + 1 : count;
-			int entries = 0;
-			int buffered = -1;
-			unsigned long long writable = 0ULL;
-			/* Rotate the listener with the clients. At capacity a queued
-			 * connection must not keep the listener permanently readable.
-			 * A buffered frame is ready in user space. Poll through that source
-			 * to honor write notifications and the wake pipe first. */
-			for (int step = 0; step < sources; step++) {
-				int index = (self._turn + step) % sources;
-				if (index == count) {
-					descriptors[entries] = btrcIpcListenerDescriptor(listener);
-				} else {
-					var session = self._sessions.get(index);
-					if ((self._writable & (1ULL << index)) != 0ULL) { writable = writable | (1ULL << entries); }
-					if (session.hasBuffered()) { buffered = index; }
-					descriptors[entries] = session.descriptor();
-				}
-				owners[entries] = index;
-				entries++;
-				if (buffered >= 0) { break; }
-			}
 			int wait = timeoutMilliseconds < 0 ? -1 : (int)MonotonicClock.remaining(deadline);
-			int ready = btrcIpcWaitSetReady(waits, descriptors, entries, writable, buffered >= 0 ? 0 : wait);
-			if (ready == -2) { return self.report(event, LOCAL_SESSION_WOKEN, null); }
-			if (ready >= 64) {
-				int index = owners[ready - 64];
-				self._turn = index + 1;
-				self._writable = self._writable & ~(1ULL << index);
-				return self.report(event, LOCAL_SESSION_WRITABLE, self._sessions.get(index));
-			}
-			int selected = ready >= 0 ? owners[ready] : buffered;
-			if (selected < 0) { return self.report(event, LOCAL_SESSION_IDLE, null); }
-			self._turn = selected + 1;
-			var kind = LOCAL_SESSION_IDLE;
-			if (selected == count) {
-				kind = self.admit(listener, event);
-			} else {
-				kind = self.serve(selected, event);
-			}
-			if (kind != LOCAL_SESSION_IDLE) { return kind; }
+			bool nothingReady = false;
+			var kind = self.stepWait(listener, waits, event, wait, &nothingReady);
+			if (kind != LOCAL_SESSION_IDLE || nothingReady) { return kind; }
 			if (timeoutMilliseconds >= 0 && !MonotonicClock.before(deadline)) { return self.report(event, LOCAL_SESSION_IDLE, null); }
 		}
 		return self.report(event, LOCAL_SESSION_IDLE, null);

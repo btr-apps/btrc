@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_interop_mcp"
-exports = ["ChannelTransport", "JSONRPC", "MCPServer", "MCPTools", "StdioTransport"]
+exports = ["ChannelTransport", "JSONRPC", "MCPServer", "MCPTools", "SessionTransport", "StdioTransport"]
 
 [dependencies]
 core = { path = "../../Core" }

@@ -1,0 +1,201 @@
+//! MCP over the persistent duplex `LocalSession` socket (`Library.Net.IPC.LocalSession`),
+//! working across macOS, Linux, Windows, iOS and Android without reconnecting per call.
+//!
+//! Each `LocalSession` request carries one JSON-RPC 2.0 request as UTF-8 and receives the
+//! JSON-RPC reply on the same persistent connection. JSON-RPC notifications travel as
+//! `LOCAL_SESSION_NOTICE` frames in either direction, allowing the server to push
+//! `notifications/tools/list_changed` when registered commands change.
+//!
+//! Poll `MCPSessionServer.poll()` from the application's UI or document-owner loop, or
+//! block cleanly on `serveOnce` in a dedicated headless loop.
+
+import Library.Core.Bytes;
+import Library.Core.Data.JSON;
+import Library.Interop.MCP.JSONRPC;
+import Library.Interop.MCP.MCPServer;
+import Library.Net.IPC.LocalSession;
+
+/// Message type for JSON-RPC requests and notifications over `LocalSession`.
+const int MCP_SESSION_MESSAGE_JSONRPC = 1;
+
+/// Message type for JSON-RPC replies over `LocalSession`.
+const int MCP_SESSION_MESSAGE_REPLY = 2;
+
+/// Serves an `MCPServer` over persistent duplex `LocalSession` connections.
+class MCPSessionServer {
+	/// The MCP server requests go to.
+	public MCPServer server;
+	private LocalSessionServer _sessions;
+	private LocalSessionEvent _event;
+
+	private MCPSessionServer(MCPServer server, LocalSessionServer sessions) {
+		self.server = server;
+		self._sessions = sessions;
+		self._event = LocalSessionEvent();
+	}
+
+	/// Listens at `path` for same-user persistent MCP client sessions.
+	///
+	/// @param server the MCP server
+	/// @param path the endpoint's absolute socket path
+	/// @param maximumMessageBytes maximum JSON-RPC payload size (default 4 MiB)
+	/// @param maximumSessions maximum simultaneous clients (1 to 62)
+	/// @returns the open server, or null when listening failed
+	class MCPSessionServer? open(MCPServer server, string path, int maximumMessageBytes = 4194304, int maximumSessions = 32) {
+		try {
+			var limits = LocalSessionLimits(maximumMessageBytes, 0, 5000);
+			var listener = LocalSessionServer.listen(path, limits, maximumSessions);
+			return MCPSessionServer(server, listener);
+		} catch (string error) {
+			return null;
+		}
+	}
+
+	/// The listening socket descriptor, for integrating into an external run loop.
+	///
+	/// @returns the descriptor
+	public int descriptor() { return self._sessions.descriptor(); }
+
+	/// The number of currently connected client sessions.
+	///
+	/// @returns active session count
+	public int sessionCount() { return self._sessions.sessions().length; }
+
+	/// Wakes a thread blocked inside `serveOnce`, safe from any thread.
+	public void wake() { self._sessions.wake(); }
+
+	private bool handleEvent(LocalSessionEventKind kind) {
+		if (kind != LOCAL_SESSION_MESSAGE) { return false; }
+		LocalSession? session = self._event.session;
+		if (session == null) { return false; }
+		string reply = self.server.handleText(self._event.message.payload.toStringLossy());
+		if (self._event.message.kind == LOCAL_SESSION_REQUEST) {
+			session.reply(self._event.message, MCP_SESSION_MESSAGE_REPLY, Bytes.fromString(reply));
+		}
+		return true;
+	}
+
+	/// Drains pending connection/disconnect events without blocking and handles
+	/// at most one JSON-RPC message. Safe to call from `@ui` event loops.
+	///
+	/// @returns true when a JSON-RPC message was handled
+	public bool poll() {
+		for (int step = 0; step < 64; step++) {
+			var kind = self._sessions.poll(self._event);
+			if (kind == LOCAL_SESSION_IDLE || kind == LOCAL_SESSION_SERVER_CLOSED) { return false; }
+			if (kind == LOCAL_SESSION_MESSAGE) { return self.handleEvent(kind); }
+		}
+		return false;
+	}
+
+	/// Waits up to `timeoutMilliseconds` for the next event and handles one
+	/// JSON-RPC message if one arrives. Zero CPU usage while idle.
+	///
+	/// @param timeoutMilliseconds maximum wait in milliseconds, or negative to wait indefinitely
+	/// @returns true when a JSON-RPC message was handled
+	@blocking(threadWait)
+	public bool serveOnce(int timeoutMilliseconds = -1) {
+		var kind = self._sessions.next(self._event, timeoutMilliseconds);
+		return self.handleEvent(kind);
+	}
+
+	/// Pushes `notifications/tools/list_changed` to every connected client session.
+	///
+	/// @returns how many clients received the notification
+	public int notifyToolsChanged() {
+		Bytes payload = Bytes.fromString(JSONRPC.notification("notifications/tools/list_changed").stringify());
+		return self._sessions.broadcast(MCP_SESSION_MESSAGE_JSONRPC, payload);
+	}
+
+	/// Closes every client session and removes the listening socket.
+	public void close() { self._sessions.close(); }
+
+	public void __del__() { self.close(); }
+}
+
+/// Persistent duplex client end of an `MCPSessionServer`.
+class MCPSessionClient {
+	private LocalSession _session;
+	private LocalSessionMessage _reply;
+	private LocalSessionMessage _notice;
+
+	private MCPSessionClient(LocalSession session) {
+		self._session = session;
+		self._reply = LocalSessionMessage();
+		self._notice = LocalSessionMessage();
+	}
+
+	/// Connects to an `MCPSessionServer` at `path`.
+	///
+	/// @param path the server's socket path
+	/// @param timeoutMilliseconds connection timeout in milliseconds
+	/// @param maximumMessageBytes maximum JSON-RPC payload size (default 4 MiB)
+	/// @returns the connected client, or null when no server answered or connecting failed
+	@blocking(threadWait)
+	class MCPSessionClient? connect(string path, int timeoutMilliseconds = 5000, int maximumMessageBytes = 4194304) {
+		try {
+			var limits = LocalSessionLimits(maximumMessageBytes, 0, timeoutMilliseconds);
+			LocalSession? session = LocalSession.connect(path, limits, timeoutMilliseconds);
+			if (session == null) { return null; }
+			return MCPSessionClient(session);
+		} catch (string error) {
+			return null;
+		}
+	}
+
+	/// Whether the underlying persistent session is still open.
+	///
+	/// @returns false after `close`
+	public bool isOpen() { return self._session.isOpen(); }
+
+	/// Sends one JSON-RPC message on this persistent session and waits for its
+	/// reply (for requests) or returns JSON null (for notifications).
+	///
+	/// @param message a JSON-RPC 2.0 request or notification
+	/// @param timeoutMilliseconds total send-and-reply deadline
+	/// @returns the parsed JSON-RPC reply, JSON null for a notification, or a JSON-RPC error object on transport failure
+	@blocking(threadWait)
+	public JSONValue call(JSONValue message, int timeoutMilliseconds = 10000) {
+		Bytes payload = Bytes.fromString(message.stringify());
+		if (JSONRPC.isNotification(message)) {
+			var notified = self._session.notify(MCP_SESSION_MESSAGE_JSONRPC, payload);
+			if (notified != LOCAL_SESSION_OK) { return JSONRPC.error(JSONValue.makeNull(), JSONRPC_INTERNAL_ERROR, "the session notification failed"); }
+			return JSONValue.makeNull();
+		}
+		var status = self._session.call(MCP_SESSION_MESSAGE_JSONRPC, payload, self._reply, timeoutMilliseconds);
+		if (status != LOCAL_SESSION_OK) { return JSONRPC.error(JSONValue.makeNull(), JSONRPC_INTERNAL_ERROR, f"the session request failed ({(int)status})"); }
+		string text = self._reply.payload.toStringLossy();
+		if (text.isEmpty()) { return JSONValue.makeNull(); }
+		var parsed = JSONValue.parse(text);
+		if (parsed.isError()) { return JSONRPC.error(JSONValue.makeNull(), JSONRPC_PARSE_ERROR, "the reply is not JSON"); }
+		return parsed;
+	}
+
+	/// Polls once without blocking for a server-pushed notification (such as
+	/// `notifications/tools/list_changed`). Safe to call from `@ui` contexts.
+	///
+	/// @returns the parsed JSON-RPC notification, or null when none arrived
+	public JSONValue? pollNotification() {
+		var status = self._session.tryReceive(self._notice);
+		if (status != LOCAL_SESSION_OK) { return null; }
+		var parsed = JSONValue.parse(self._notice.payload.toStringLossy());
+		return parsed.isError() ? null : parsed;
+	}
+
+	/// Receives the next server-pushed notification (such as `notifications/tools/list_changed`).
+	///
+	/// @param timeoutMilliseconds how long to wait; 0 polls without blocking
+	/// @returns the parsed JSON-RPC notification, or null when none arrived
+	@blocking(threadWait)
+	public JSONValue? nextNotification(int timeoutMilliseconds = 0) {
+		var status = self._session.receive(self._notice, timeoutMilliseconds);
+		if (status != LOCAL_SESSION_OK) { return null; }
+		var parsed = JSONValue.parse(self._notice.payload.toStringLossy());
+		return parsed.isError() ? null : parsed;
+	}
+
+	/// Closes the persistent session.
+	public void close() { self._session.close(); }
+
+	public void __del__() { self.close(); }
+}
