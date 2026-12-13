@@ -1,12 +1,14 @@
 /* The worker pool on Linux and Android: pthreads, futex waits, and realtime
  * scheduling.
  *
- * Linux: a worker asks for SCHED_FIFO at priority 70, the priority the stdlib's
- * ALSA device thread uses, which works when RLIMIT_RTPRIO allows it. Workers
- * it refused are promoted through RealtimeKit when the system runs it, at the
- * highest priority the service allows. SCHED_FIFO has no period, so the
- * pool's period only bounds how long idle workers spin. Linux has no audio
- * workgroup: the workgroup calls report none.
+ * Linux: a worker asks for SCHED_FIFO at priority 75 (above the stdlib's ALSA
+ * device thread at 70 so fan-out DSP render workers are not preempted by or
+ * tied below the audio callback thread), clamping to RLIMIT_RTPRIO when the
+ * limit permits realtime scheduling below 75. Workers it refused are promoted
+ * through RealtimeKit when the system runs it, at the highest priority the
+ * service allows. SCHED_FIFO has no period, so the pool's period only bounds
+ * how long idle workers spin. Linux has no audio workgroup: the workgroup
+ * calls report none.
  *
  * Android: an app may not use SCHED_FIFO (AAudio gives its own callback thread
  * realtime scheduling), so a worker takes the urgent-audio nice level, -19.
@@ -52,7 +54,7 @@
 #include "../Linux/RealtimeKit.h"
 #endif
 
-#define WORKER_PRIORITY 70
+#define WORKER_PRIORITY 75
 #define ANDROID_URGENT_AUDIO (-19)
 /* A worker that has run this long without blocking blocks for NAP_NANOSECONDS,
  * far inside any RLIMIT_RTTIME a system sets (RealtimeKit's default is 200 ms). */
@@ -159,13 +161,33 @@ static void guardCpuLimit(void) {
 }
 #endif
 
-int btrcRealtimePlatformPromoteCurrent(long long periodNanoseconds) {
-    (void)periodNanoseconds;
+static int promoteThreadFifo(void) {
+    int minimum = sched_get_priority_min(SCHED_FIFO);
+    int maximum = sched_get_priority_max(SCHED_FIFO);
+    if (minimum < 0 || maximum < minimum) { return 0; }
+    int desired = WORKER_PRIORITY;
+    if (desired > maximum) { desired = maximum; }
+    if (desired < minimum) { desired = minimum; }
     struct sched_param parameters;
     memset(&parameters, 0, sizeof parameters);
-    int maximum = sched_get_priority_max(SCHED_FIFO);
-    parameters.sched_priority = maximum > WORKER_PRIORITY ? WORKER_PRIORITY : maximum;
+    parameters.sched_priority = desired;
     if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &parameters) == 0) { return 1; }
+#if defined(RLIMIT_RTPRIO)
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_RTPRIO, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur > (rlim_t)0) {
+        int allowed = limit.rlim_cur < (rlim_t)desired ? (int)limit.rlim_cur : desired;
+        if (allowed >= minimum && allowed < desired) {
+            parameters.sched_priority = allowed;
+            if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &parameters) == 0) { return 1; }
+        }
+    }
+#endif
+    return 0;
+}
+
+int btrcRealtimePlatformPromoteCurrent(long long periodNanoseconds) {
+    (void)periodNanoseconds;
+    if (promoteThreadFifo()) { return 1; }
 #if defined(__ANDROID__)
     return setpriority(PRIO_PROCESS, (id_t)currentThreadId(), ANDROID_URGENT_AUDIO) == 0 ? 1 : 0;
 #else
@@ -258,11 +280,7 @@ int btrcRealtimePlatformWorkerBegin(BtrcRealtimePlatform *platform, int index) {
     snprintf(name, sizeof name, "btrc-rt-%d", index);
     pthread_setname_np(pthread_self(), name);
     platform->threadIds[index - 1] = currentThreadId();
-    struct sched_param parameters;
-    memset(&parameters, 0, sizeof parameters);
-    int maximum = sched_get_priority_max(SCHED_FIFO);
-    parameters.sched_priority = maximum > WORKER_PRIORITY ? WORKER_PRIORITY : maximum;
-    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &parameters) == 0) { return 1; }
+    if (promoteThreadFifo()) { return 1; }
 #if defined(__ANDROID__)
     return setpriority(PRIO_PROCESS, (id_t)platform->threadIds[index - 1], ANDROID_URGENT_AUDIO) == 0 ? 1 : 0;
 #else
