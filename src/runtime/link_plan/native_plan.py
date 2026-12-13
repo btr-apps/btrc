@@ -1133,7 +1133,31 @@ class TargetToolchain:
     # Variables Nix's Darwin shell sets that redirect Apple Clang ASan links
     # toward Nix's compiler-rt-libc (which deadlocks before main() on macOS 27).
     _DARWIN_ASAN_STRIP_VARIABLES = frozenset({"DEVELOPER_DIR", "SDKROOT", "NIX_LDFLAGS", "LIBRARY_PATH"})
+    # Nixpkgs cc-wrapper hardening modes that append `-D_FORTIFY_SOURCE=2|3`
+    # AFTER user arguments, causing glibc <features.h> to emit a `#warning`
+    # under `-O0` that fails strict `-Werror` compiles.
+    _NIX_FORTIFY_HARDENING_FLAGS = frozenset({"fortify", "fortify3"})
     _UNRESOLVED: ClassVar[object] = object()
+
+    @staticmethod
+    def optimization_flags(level: int) -> tuple[str, ...]:
+        """Compiler flags for an optimization level.
+
+        Passing ``-U_FORTIFY_SOURCE`` at ``-O0`` neutralizes distro toolchains
+        or compiler wrappers that predefine ``_FORTIFY_SOURCE`` before user
+        arguments, preventing glibc's ``<features.h>`` warning under ``-Werror``.
+        """
+        return ("-O0", "-U_FORTIFY_SOURCE") if level == 0 else (f"-O{level}",)
+
+    @classmethod
+    def _uses_unoptimized_compile(cls, command: Sequence[str]) -> bool:
+        unoptimized = False
+        for argument in command[1:]:
+            if argument == "-O0":
+                unoptimized = True
+            elif argument.startswith("-O"):
+                unoptimized = False
+        return unoptimized
 
     @classmethod
     def _is_apple_clang_driver(cls, driver: str) -> bool:
@@ -1167,6 +1191,46 @@ class TargetToolchain:
             return None
         source = os.environ if environment is None else environment
         return {key: value for key, value in source.items() if key not in cls._DARWIN_ASAN_STRIP_VARIABLES}
+
+    @classmethod
+    def compile_environment(
+        cls,
+        command: Sequence[str],
+        environment: Mapping[str, str] | None = None,
+        *,
+        platform: str | None = None,
+    ) -> dict[str, str] | None:
+        """Sanitized subprocess environment for a native compile command, or None when unchanged.
+
+        Combines Darwin Apple Clang ASan cleanup with stripping Nixpkgs'
+        ``fortify`` / ``fortify3`` hardening flags on ``-O0`` compiles so
+        ``cc-wrapper`` does not append ``-D_FORTIFY_SOURCE=2|3`` after user
+        arguments and trip glibc's ``<features.h>`` ``#warning`` under ``-Werror``.
+        """
+        result = cls.darwin_asan_environment(command, environment, platform=platform)
+        if not command or not cls._uses_unoptimized_compile(command):
+            return result
+        source: Mapping[str, str] = os.environ if environment is None else environment
+        base = source if result is None else result
+        updates: dict[str, str] = {}
+        for key, value in base.items():
+            if key.startswith("NIX_HARDENING_ENABLE"):
+                tokens = value.split()
+                filtered = [token for token in tokens if token not in cls._NIX_FORTIFY_HARDENING_FLAGS]
+                if len(filtered) != len(tokens):
+                    updates[key] = " ".join(filtered)
+            elif key.startswith("NIX_CFLAGS_COMPILE"):
+                tokens = value.split()
+                filtered = [
+                    token for token in tokens if not token.startswith(("-D_FORTIFY_SOURCE", "-Wp,-D_FORTIFY_SOURCE"))
+                ]
+                if len(filtered) != len(tokens):
+                    updates[key] = " ".join(filtered)
+        if not updates:
+            return result
+        sanitized = dict(base)
+        sanitized.update(updates)
+        return sanitized
 
     def __init__(
         self,
@@ -1816,7 +1880,7 @@ class _PreludeAccelerator:
             source.write_text(pch_text, encoding="utf-8")
             pch_command = [command[0], "-x", "c-header", *arguments, str(source), "-o", str(temp_header)]
             run_kwargs: dict[str, object] = {"capture_output": True, "text": True, "check": False, "shell": False}
-            env = TargetToolchain.darwin_asan_environment(pch_command)
+            env = TargetToolchain.compile_environment(pch_command)
             if env is not None:
                 run_kwargs["env"] = env
             built = self._runner(pch_command, **run_kwargs)
@@ -1834,7 +1898,7 @@ class _PreludeAccelerator:
         source.write_text(pch_text, encoding="utf-8")
         pch_command = [command[0], "-x", "c-header", *arguments, str(source), "-o", str(header)]
         run_kwargs = {"capture_output": True, "text": True, "check": False, "shell": False}
-        env = TargetToolchain.darwin_asan_environment(pch_command)
+        env = TargetToolchain.compile_environment(pch_command)
         if env is not None:
             run_kwargs["env"] = env
         built = self._runner(pch_command, **run_kwargs)
@@ -2807,7 +2871,7 @@ class NativePlanBuilder:
                                 *includes,
                                 *defines,
                                 *package_compile,
-                                f"-O{generated_level}",
+                                *TargetToolchain.optimization_flags(generated_level),
                                 *compile_flags,
                                 "-c",
                                 str(source),
@@ -2834,7 +2898,7 @@ class NativePlanBuilder:
                                 *toolchain.arguments,
                                 *pic_flags,
                                 *strict,
-                                f"-O{runtime_level}",
+                                *TargetToolchain.optimization_flags(runtime_level),
                                 *compile_flags,
                                 "-c",
                                 str(source),
@@ -2880,7 +2944,7 @@ class NativePlanBuilder:
                                 *includes,
                                 *defines,
                                 *package_compile,
-                                f"-O{native_level}",
+                                *TargetToolchain.optimization_flags(native_level),
                                 *native_compile_flags,
                                 "-c",
                                 str(source_path),
@@ -2916,7 +2980,7 @@ class NativePlanBuilder:
                                 *includes,
                                 *defines,
                                 *package_compile,
-                                f"-O{stdlib_level}",
+                                *TargetToolchain.optimization_flags(stdlib_level),
                                 *compile_flags,
                                 "-c",
                                 str(stdlib_c_source),
@@ -3188,7 +3252,13 @@ class NativePlanBuilder:
                         temporary,
                         output.parent,
                         toolchain,
-                        [*strict, *includes, *defines, f"-O{optimization}", *native_compile_flags],
+                        [
+                            *strict,
+                            *includes,
+                            *defines,
+                            *TargetToolchain.optimization_flags(optimization),
+                            *native_compile_flags,
+                        ],
                         link_flags,
                         pkg_config,
                         cache,
@@ -3853,7 +3923,7 @@ class NativePlanBuilder:
             # Every compile command ends with `-c <source> -o <object>`.
             accelerated = [*command[:-4], *prelude, *command[-4:]]
             run_kwargs: dict[str, object] = {"capture_output": True, "text": True, "check": False, "shell": False}
-            env = TargetToolchain.darwin_asan_environment(accelerated)
+            env = TargetToolchain.compile_environment(accelerated)
             if env is not None:
                 run_kwargs["env"] = env
             completed = self._runner(accelerated, **run_kwargs)
@@ -3864,7 +3934,7 @@ class NativePlanBuilder:
 
     def _run(self, command: list[str]) -> None:
         run_kwargs: dict[str, object] = {"capture_output": True, "text": True, "check": False, "shell": False}
-        env = TargetToolchain.darwin_asan_environment(command)
+        env = TargetToolchain.compile_environment(command)
         if env is not None:
             run_kwargs["env"] = env
         completed = self._runner(command, **run_kwargs)
@@ -5781,7 +5851,7 @@ class _ObjectCache:
                     "-o",
                     str(preprocessed),
                 ]
-                scan_env = TargetToolchain.darwin_asan_environment(scan_command)
+                scan_env = TargetToolchain.compile_environment(scan_command)
                 scan_kwargs: dict[str, object] = {"capture_output": True, "text": True, "check": False, "shell": False}
                 if scan_env is not None:
                     scan_kwargs["env"] = scan_env

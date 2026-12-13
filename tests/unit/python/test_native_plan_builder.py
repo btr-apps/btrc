@@ -1001,9 +1001,9 @@ def test_builder_compiles_only_plan_units_and_runs(tmp_path: Path, optimization:
     compiles = [command for command in commands if "-c" in command]
     assert len(compiles) == 1 + len(json.loads(plan.read_text())["units"])
     for command in compiles:
-        assert [flag for flag in command if flag.startswith("-O")] == [
-            f"-O{2 if optimization is None else optimization}"
-        ]
+        expected_level = 2 if optimization is None else optimization
+        assert [flag for flag in command if flag.startswith("-O")] == [f"-O{expected_level}"]
+        assert ("-U_FORTIFY_SOURCE" in command) == (expected_level == 0)
         assert "-Werror" in command
 
     completed = subprocess.run([str(output)], capture_output=True, check=True, text=True, timeout=RUN_TIMEOUT)
@@ -2664,6 +2664,50 @@ def test_darwin_asan_environment_sanitizes_apple_clang_and_leaves_others_untouch
         )
         is None
     )
+
+
+def test_compile_environment_strips_nix_fortify_only_for_unoptimized_compiles():
+    from src.runtime.link_plan.native_plan import TargetToolchain
+
+    nix_env = {
+        "PATH": "/nix/store/fake-gcc/bin:/usr/bin",
+        "NIX_HARDENING_ENABLE": "fortify stackprotector pic format",
+        "NIX_HARDENING_ENABLE_x86_64_unknown_linux_gnu": "fortify3 stackprotector pic",
+        "NIX_CFLAGS_COMPILE": "-isystem /nix/store/inc -D_FORTIFY_SOURCE=2 -Wp,-D_FORTIFY_SOURCE=3",
+        "NIX_CFLAGS_COMPILE_x86_64_unknown_linux_gnu": "-D_FORTIFY_SOURCE=2 -I/nix/store/hdr",
+    }
+
+    unoptimized = TargetToolchain.compile_environment(
+        ["/nix/store/fake-gcc/bin/gcc", "-Werror", "-O0", "-U_FORTIFY_SOURCE", "-c", "main.c", "-o", "main.o"],
+        nix_env,
+        platform="linux",
+    )
+    assert unoptimized is not None
+    assert unoptimized["NIX_HARDENING_ENABLE"] == "stackprotector pic format"
+    assert unoptimized["NIX_HARDENING_ENABLE_x86_64_unknown_linux_gnu"] == "stackprotector pic"
+    assert unoptimized["NIX_CFLAGS_COMPILE"] == "-isystem /nix/store/inc"
+    assert unoptimized["NIX_CFLAGS_COMPILE_x86_64_unknown_linux_gnu"] == "-I/nix/store/hdr"
+
+    # Optimized compiles (and an explicit -O1 overriding -O0) keep Nix hardening intact.
+    assert (
+        TargetToolchain.compile_environment(
+            ["/nix/store/fake-gcc/bin/gcc", "-Werror", "-O1", "-c", "main.c", "-o", "main.o"],
+            nix_env,
+            platform="linux",
+        )
+        is None
+    )
+    assert (
+        TargetToolchain.compile_environment(
+            ["/nix/store/fake-gcc/bin/gcc", "-Werror", "-O0", "-O2", "-c", "main.c", "-o", "main.o"],
+            nix_env,
+            platform="linux",
+        )
+        is None
+    )
+    assert TargetToolchain.optimization_flags(0) == ("-O0", "-U_FORTIFY_SOURCE")
+    assert TargetToolchain.optimization_flags(1) == ("-O1",)
+    assert TargetToolchain.optimization_flags(2) == ("-O2",)
 
 
 def test_native_plan_builder_sanitizes_env_for_darwin_apple_clang_asan(tmp_path, monkeypatch):
