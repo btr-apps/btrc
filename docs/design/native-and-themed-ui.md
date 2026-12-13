@@ -860,8 +860,10 @@ unavailable view (`Unavailable/Views.btrc`): `isAvailable()` is false,
 wayland toolkit lacks the toolbar view family"), queries answer zero,
 false or empty, and every other member throws the limitation. An
 unavailable table or tab view keeps its frame, visibility and labels as
-any view does, takes no input, and containers refuse it. The AppKit and
-DOM providers return these for every family for now, and set only the
+any view does, takes no input, and containers refuse it. The AppKit
+provider returns these for every family for now. The DOM provider builds
+every family (section 8.8) and returns an unavailable view only when the
+page cannot make one, as when its 256 views are in use. Both set only the
 plain backdrop, which `setBackdrop(WINDOW_BACKDROP_NONE)` always is.
 
 Events reach handlers the way control events do: the provider notes each
@@ -941,7 +943,21 @@ page draws it with semantic HTML and ARIA:
 | `tabs` | `role="tablist"`, `role="tab"` and `role="tabpanel"`, arrow keys, Delete to close, drag to reorder |
 | `backdrop` | none: a page cannot show what is behind the browser, so only `NONE` succeeds |
 
+The provider's classes are in `Web/` beside the C: `WebComposites.btrc`
+holds `WebHostPane`, the `IContainer` over a host element, and the event
+the application routes by its target; `WebToolbar`, `WebSplitLayout`,
+`WebTableView`, `WebPopoverView`, `WebContentDialog` and `WebTabView`
+each have a file. The page lays a host out, so a pane needs no placement
+pass: views are placed in it with `btrcWebDomElementSetRect` as in a
+window. `WebApplication` routes `BTRC_WEB_DOM_EVENT_VIEW` to the
+composite whose element is the target, delivers what it noted after the
+queue is drained, and closes the toolbars, split layouts, popovers and
+dialogs before the windows. A table asks its data source for exactly the
+rows of `TABLE_VISIBLE`, which already reach a screen ahead.
+
 `test_ui_web_views.py` runs the C on the host with sanitizers, then builds
 `tests/native/gui/web/views_probe.c` with emcc and drives it in headless
 Chrome, reading Chrome's accessibility tree and acting through DevTools
-input.
+input. `test_ui_web_composites.py` does the same for
+`tests/native/gui/web/Composites.btrc`, a BTRC program with every family,
+built through the reference compiler and the link plan.

@@ -1,0 +1,265 @@
+/* The DOM provider's composite views from BTRC: a window with a toolbar, a
+ * split layout whose sidebar is a navigation list, and in its content pane
+ * a tab view, a table of 100,000 rows and two buttons, Details showing a
+ * popover and Remove a content dialog.
+ *
+ * tests/unit/python/test_ui_web_composites.py builds this for web-wasm32
+ * through the reference compiler and the link plan and drives it in
+ * headless Chrome with DevTools input. The program prints a line for each
+ * event its handlers get, prints "ready" once the window shows, and when
+ * the toolbar's Finish button is pressed prints the rows the table's data
+ * source was asked for, closes the window and quits. The harness appends
+ * the main that calls webMain. */
+import Library.Interop.Callback;
+import Library.UI.Native;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IButton;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IContentDialog;
+import Library.UI.Native.IPopoverView;
+import Library.UI.Native.ISplitLayout;
+import Library.UI.Native.ITableView;
+import Library.UI.Native.ITabView;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.Menu;
+
+/* The table's rows, which records every row it is asked for. */
+class Rows implements ITableViewDataSource {
+	public Vector<int> asked = [];
+	public Vector<int> done = [];
+
+	public TableCell cellAt(int row, string columnId) {
+		if (columnId == "done") { return TableCell("", "", self.done.contains(row)); }
+		self.asked.push(row);
+		return TableCell(f"Row {row}");
+	}
+
+	/* The rows asked for as runs of neighbours, as "0-40 49990-50060". */
+	public string runs() {
+		var rows = self.asked.sorted();
+		Vector<string> parts = [];
+		int index = 0;
+		while (index < rows.length) {
+			int first = rows.get(index);
+			int last = first;
+			while (index < rows.length && rows.get(index) <= last + 1) {
+				last = rows.get(index);
+				index++;
+			}
+			parts.push(f"{first}-{last}");
+		}
+		return parts.join(" ");
+	}
+
+	/* How many different rows were asked for. */
+	public int distinct() {
+		var rows = self.asked.sorted();
+		int count = 0;
+		for (int index = 0; index < rows.length; index++) {
+			if (index == 0 || rows.get(index) != rows.get(index - 1)) { count++; }
+		}
+		return count;
+	}
+}
+
+/* The window and its composite views, and every handler. */
+class Composites implements IToolbarHandler, ISplitLayoutHandler, ITableViewHandler, ITabViewHandler, IPopoverViewHandler, IContentDialogHandler, IMenuHandler {
+	public IWindow window;
+	public IToolbar toolbar;
+	public ISplitLayout layout;
+	public ITabView tabs;
+	public ITableView table;
+	public IPopoverView popover;
+	public IContentDialog dialog;
+	public IButton details;
+	public IButton remove;
+	public Rows rows = Rows();
+	public CallbackScope scope = CallbackScope();
+	public bool finished = false;
+
+	public Composites() {
+		self.window = GUI.createWindow("Composites", 1000.0, 700.0);
+		self.toolbar = GUI.createToolbar(self.window);
+		self.layout = GUI.createSplitLayout(self.window, 2);
+		self.tabs = GUI.createTabView(TAB_VIEW_DOCUMENTS);
+		self.table = GUI.createTableView(false);
+		self.popover = GUI.createPopoverView();
+		self.dialog = GUI.createContentDialog(self.window, "Delete the row?");
+		self.details = GUI.createButton("Details");
+		self.remove = GUI.createButton("Remove");
+	}
+
+	public void build() {
+		print(f"available toolbar {self.toolbar.isAvailable()} split {self.layout.isAvailable()} tabs {self.tabs.isAvailable()} table {self.table.isAvailable()} popover {self.popover.isAvailable()} dialog {self.dialog.isAvailable()}");
+		self.toolbar.addButton("add", "Add", "plus", "Add a row");
+		self.toolbar.addToggle("sidebar", "Sidebar", "", false);
+		self.toolbar.addSeparator();
+		self.toolbar.addSpace(true);
+		self.toolbar.addSearch("find", "Search rows");
+		self.toolbar.addMenu("more", "More", "", Menu("More").add(90, "Export"), self, self.scope);
+		self.toolbar.addButton("finish", "Finish", "", "End the run");
+		self.toolbar.onItemPressed(self, self.scope);
+		self.toolbar.onToggleChanged(self, self.scope);
+		self.toolbar.onSearchChanged(self, self.scope);
+
+		self.layout.addItem("places", "", "Places", "");
+		self.layout.addItem("library", "places", "Library", "folder");
+		self.layout.addItem("recent", "places", "Recent", "");
+		self.layout.selectItem("library");
+		self.layout.setPaneWidths(0, 160.0, 200.0, 320.0);
+		self.layout.onItemSelected(self, self.scope);
+		self.layout.onCollapsed(self, self.scope);
+
+		var content = self.layout.pane(1);
+		var notes = self.tabs.insertTab(0, "notes", "Notes", "", true);
+		self.tabs.insertTab(1, "photos", "Photos", "", true);
+		self.tabs.setAddButton(true);
+		var note = GUI.createLabel("Notes go here");
+		notes.attach(note);
+		note.arrange(8.0, 8.0, 200.0, 24.0);
+		self.tabs.onSelected(self, self.scope);
+		self.tabs.onCloseRequested(self, self.scope);
+		self.tabs.onAddRequested(self, self.scope);
+		content.attach(self.tabs);
+		self.tabs.arrange(0.0, 0.0, 600.0, 120.0);
+
+		content.attach(self.details);
+		self.details.arrange(620.0, 10.0, 120.0, 32.0);
+		self.details.onAction(ShowPopover(self), self.scope);
+		content.attach(self.remove);
+		self.remove.arrange(620.0, 50.0, 120.0, 32.0);
+		self.remove.onAction(ShowDialog(self), self.scope);
+
+		self.table.addColumn("name", "Name", 300.0, (int)TABLE_COLUMN_SORTABLE | (int)TABLE_COLUMN_RESIZABLE);
+		self.table.addColumn("done", "Done", 80.0, (int)TABLE_COLUMN_CHECK_BOX);
+		self.table.setDataSource(self.rows);
+		self.table.setRowCount(100000);
+		self.table.setAccessibilityLabel("Rows");
+		self.table.onSelectionChanged(self, self.scope);
+		self.table.onActivated(self, self.scope);
+		self.table.onSort(self, self.scope);
+		self.table.onToggled(self, self.scope);
+		content.attach(self.table);
+		self.table.arrange(0.0, 140.0, 600.0, 400.0);
+
+		self.popover.setContentSize(220.0, 80.0);
+		var info = GUI.createLabel("Row details");
+		self.popover.content().attach(info);
+		info.arrange(12.0, 12.0, 180.0, 24.0);
+		self.popover.onDismissed(self, self.scope);
+
+		self.dialog.setButtons("Delete", "", "Cancel", CONTENT_DIALOG_PRIMARY);
+		var warning = GUI.createLabel("This cannot be undone.");
+		self.dialog.content().attach(warning);
+		warning.arrange(0.0, 0.0, 300.0, 24.0);
+		self.dialog.onDismissed(self, self.scope);
+	}
+
+	public void toolbarEvent(ToolbarEvent event) {
+		if (event.kind == TOOLBAR_ITEM_PRESSED) {
+			print(f"toolbar pressed {event.itemId}");
+			if (event.itemId == "finish") { GUI.postAfter(0.0, Finish(self)); }
+		} else if (event.kind == TOOLBAR_TOGGLE_CHANGED) {
+			print(f"toolbar toggled {event.itemId} {event.checked}");
+		} else {
+			print(f"toolbar searched {event.itemId} {event.text}");
+		}
+	}
+
+	public void menuItemChosen(int id) { print(f"menu chose {id}"); }
+
+	public void splitLayoutEvent(SplitLayoutEvent event) {
+		if (event.kind == SPLIT_LAYOUT_ITEM_SELECTED) { print(f"split selected {event.itemId} now {self.layout.selectedItem() ?? ""}"); }
+		else if (event.kind == SPLIT_LAYOUT_COLLAPSED) { print(f"split collapsed {event.pane} {event.collapsed}"); }
+	}
+
+	public void tableViewEvent(TableViewEvent event) {
+		if (event.kind == TABLE_VIEW_SELECTION_CHANGED) {
+			Vector<string> selected = [];
+			for row in self.table.selectedRows() { selected.push(f"{row}"); }
+			print(f"table selection {selected.join(",")}");
+		} else if (event.kind == TABLE_VIEW_ACTIVATED) {
+			print(f"table activated {event.row}");
+		} else if (event.kind == TABLE_VIEW_SORT) {
+			print(f"table sort {event.columnId} {event.ascending}");
+			self.table.setSort(event.columnId, event.ascending);
+		} else if (event.kind == TABLE_VIEW_TOGGLED) {
+			print(f"table toggled {event.row} {event.columnId} {event.checked}");
+			if (event.checked && !self.rows.done.contains(event.row)) { self.rows.done.push(event.row); }
+		}
+	}
+
+	public void tabViewEvent(TabViewEvent event) {
+		if (event.kind == TAB_VIEW_SELECTED) {
+			print(f"tabs selected {event.tabId}");
+		} else if (event.kind == TAB_VIEW_CLOSE_REQUESTED) {
+			self.tabs.removeTab(event.tabId);
+			print(f"tabs closed {event.tabId}, now {self.tabs.tabIds().join(",")} with {self.tabs.selectedTab() ?? ""} selected");
+		} else if (event.kind == TAB_VIEW_ADD_REQUESTED) {
+			self.tabs.insertTab(self.tabs.tabIds().length, "drafts", "Drafts", "", true);
+			self.tabs.selectTab("drafts");
+			print(f"tabs added drafts, now {self.tabs.tabIds().join(",")}");
+		}
+	}
+
+	public void popoverDismissed(PopoverEvent event) { print(f"popover dismissed by person {event.byPerson}, shown {self.popover.isShown()}"); }
+
+	public void contentDialogDismissed(ContentDialogEvent event) {
+		string button = "close";
+		if (event.button == CONTENT_DIALOG_PRIMARY) { button = "primary"; }
+		if (event.button == CONTENT_DIALOG_SECONDARY) { button = "secondary"; }
+		print(f"dialog dismissed {button}, shown {self.dialog.isShown()}");
+	}
+}
+
+/* The Details button shows the popover below itself. */
+class ShowPopover implements IButtonAction {
+	public Composites views;
+
+	public ShowPopover(Composites views) { self.views = views; }
+
+	public void invoke() { print(f"popover shown {self.views.popover.showFrom(self.views.details, POPOVER_VIEW_EDGE_BOTTOM)}"); }
+}
+
+/* The Remove button shows the dialog. */
+class ShowDialog implements IButtonAction {
+	public Composites views;
+
+	public ShowDialog(Composites views) { self.views = views; }
+
+	public void invoke() { print(f"dialog shown {self.views.dialog.show()}"); }
+}
+
+/* Prints what the table was asked for, then closes the window, which closes its composite views first, and quits. */
+class Finish implements IApplicationWork {
+	public Composites views;
+
+	public Finish(Composites views) { self.views = views; }
+
+	public void run() {
+		var views = self.views;
+		print(f"table asked {views.rows.distinct()} rows of {views.table.rowCount()}: {views.rows.runs()}");
+		views.window.close();
+		print(f"closed toolbar {!views.toolbar.isOpen()} split {!views.layout.isOpen()} dialog {!views.dialog.isOpen()} table {!views.table.isOpen()} tabs {!views.tabs.isOpen()} popover shown {views.popover.isShown()}");
+		views.popover.close();
+		views.scope.cancel();
+		views.finished = true;
+		GUI.requestQuit();
+	}
+}
+
+int webMain() {
+	GUI.initialize();
+	var views = Composites();
+	views.build();
+	views.window.show();
+	print("ready");
+	GUI.run();
+	GUI.close();
+	if (!views.finished) {
+		print("FAIL: the run loop ended before Finish");
+		return 1;
+	}
+	return 0;
+}

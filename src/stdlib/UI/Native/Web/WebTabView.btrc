@@ -1,0 +1,206 @@
+//! A browser tab view (`WebDomViews.h`): a `role="tablist"` over `role="tabpanel"` pages, each page a host for views.
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.CompositeEvents;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.ITabView;
+import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebView;
+
+/// One tab: the caller's id, the number `WebDomViews.h` knows it by and its page's host.
+class WebTabPage {
+	/// The caller's id of the tab.
+	public string id;
+	/// The tab's number for `WebDomViews.h`.
+	public int number;
+	/// The host of the tab's page.
+	public WebHostPane pane;
+
+	/// Creates the tab `id` numbered `number` with its page.
+	public WebTabPage(string id, int number, WebHostPane pane) {
+		self.id = id;
+		self.number = number;
+		self.pane = pane;
+	}
+}
+
+/// A tab view placed like any other view. Its pages belong to it: a
+/// container finds their views through it, and closing it closes them.
+class WebTabView extends WebDomView implements ITabView, IWebComposite {
+	private Vector<WebTabPage> _pages;
+	private int _nextNumber;
+	private string? _selected;
+	private CompositeEventSource<ITabViewHandler, TabViewEvent> _chosen;
+	private CompositeEventSource<ITabViewHandler, TabViewEvent> _closeRequests;
+	private CompositeEventSource<ITabViewHandler, TabViewEvent> _moved;
+	private CompositeEventSource<ITabViewHandler, TabViewEvent> _addRequests;
+
+	/// A tab view, or null when the page made none.
+	class WebTabView? create(TabViewStyle style) {
+		int view = btrcWebDomTabsCreate(style == TAB_VIEW_PAGES ? 1 : 0);
+		if (view <= 0) { return null; }
+		return WebTabView(view);
+	}
+
+	/// Wraps the tab view element `view`, which `WebDomViews.c` owns.
+	public WebTabView(int view) {
+		self.adoptBorrowedElement(view);
+		self._pages = [];
+		self._nextNumber = 1;
+		self._selected = null;
+		self._chosen = new CompositeEventSource<ITabViewHandler, TabViewEvent>(WebTabView.deliver);
+		self._closeRequests = new CompositeEventSource<ITabViewHandler, TabViewEvent>(WebTabView.deliver);
+		self._moved = new CompositeEventSource<ITabViewHandler, TabViewEvent>(WebTabView.deliver);
+		self._addRequests = new CompositeEventSource<ITabViewHandler, TabViewEvent>(WebTabView.deliver);
+	}
+
+	/// Hands one event to one handler.
+	class void deliver(ITabViewHandler handler, TabViewEvent event) { handler.tabViewEvent(event); }
+
+	private int view() {
+		self.requireOpen();
+		return self.elementId();
+	}
+
+	private int indexOf(string tabId) {
+		for (int index = 0; index < self._pages.length; index++) { if (self._pages.get(index).id == tabId) { return index; } }
+		return -1;
+	}
+
+	private WebTabPage page(string tabId) {
+		int index = tabId == null ? -1 : self.indexOf(tabId);
+		if (index < 0) { throw f"The tab view has no tab \"{tabId}\""; }
+		return self._pages.get(index);
+	}
+
+	private WebTabPage? numbered(int number) {
+		for page in self._pages { if (page.number == number) { return page; } }
+		return null;
+	}
+
+	/// A browser tab view is native.
+	public bool isAvailable() { return true; }
+
+	/// Empty: the tab view is available.
+	public string limitation() { return ""; }
+
+	/// Inserts a tab at `index` and returns its page's host; the first tab is selected.
+	public IContainer insertTab(int index, string tabId, string label, string symbol, bool closable) {
+		var view = self.view();
+		if (tabId == null || tabId.isEmpty()) { throw "A tab needs an id"; }
+		if (self.indexOf(tabId) >= 0) { throw f"The tab view already has a tab \"{tabId}\""; }
+		if (index < 0 || index > self._pages.length) { throw "The tab index is out of range"; }
+		if (self._nextNumber == 2147483647) { throw "Tab numbers are exhausted"; }
+		int number = self._nextNumber++;
+		var pane = WebHostPane(btrcWebDomTabsInsert(view, index, number, label, symbol, closable));
+		self._pages.insert(index, WebTabPage(tabId, number, pane));
+		if (self._selected == null) { self._selected = tabId; }
+		return pane;
+	}
+
+	/// Removes a tab; the views of its page are detached and stay open. A removed selected tab passes the selection to its neighbour, as the page does.
+	public void removeTab(string tabId) {
+		var view = self.view();
+		var page = self.page(tabId);
+		int at = self.indexOf(tabId);
+		page.pane.detachAll();
+		page.pane.closePane();
+		self._pages.remove(at);
+		btrcWebDomTabsRemove(view, page.number);
+		var selected = self._selected;
+		if (selected != null && selected == tabId) {
+			self._selected = self._pages.isEmpty() ? null : self._pages.get(at < self._pages.length ? at : self._pages.length - 1).id;
+		}
+	}
+
+	/// Selects a tab without raising an event.
+	public void selectTab(string tabId) {
+		var view = self.view();
+		var page = self.page(tabId);
+		btrcWebDomTabsSelect(view, page.number);
+		self._selected = tabId;
+	}
+
+	/// The id of the selected tab, or null.
+	public string? selectedTab() { return self._selected; }
+
+	/// Replaces a tab's label.
+	public void setTabLabel(string tabId, string label) {
+		var view = self.view();
+		btrcWebDomTabsSetLabel(view, self.page(tabId).number, label);
+	}
+
+	/// Shows or hides the button that asks for a new tab.
+	public void setAddButton(bool shown) { btrcWebDomTabsSetAddButton(self.view(), shown); }
+
+	/// The tabs' ids in display order.
+	public Vector<string> tabIds() {
+		Vector<string> ids = [];
+		for page in self._pages { ids.push(page.id); }
+		return ids;
+	}
+
+	/// Registers a scoped handler for tabs a person selects.
+	public ICallbackRegistration onSelected(ITabViewHandler handler, CallbackScope owner) { self.view(); return self._chosen.add(handler, owner); }
+
+	/// Registers a scoped handler for tabs a person asks to close.
+	public ICallbackRegistration onCloseRequested(ITabViewHandler handler, CallbackScope owner) { self.view(); return self._closeRequests.add(handler, owner); }
+
+	/// Registers a scoped handler for tabs a person moves.
+	public ICallbackRegistration onMoved(ITabViewHandler handler, CallbackScope owner) { self.view(); return self._moved.add(handler, owner); }
+
+	/// Registers a scoped handler for presses of the add button.
+	public ICallbackRegistration onAddRequested(ITabViewHandler handler, CallbackScope owner) { self.view(); return self._addRequests.add(handler, owner); }
+
+	/// The tab view's element.
+	public int compositeElement() { return self.elementId(); }
+
+	/// Notes a selection, a close request, a move or an add request.
+	public void compositeEvent(WebViewEvent event) {
+		if (!self.isOpen()) { return; }
+		if (event.kind == BTRC_WEB_DOM_VIEW_TAB_ADD_REQUESTED) {
+			self._addRequests.note(TabViewEvent(TAB_VIEW_ADD_REQUESTED, "", -1));
+			return;
+		}
+		var page = self.numbered(event.first);
+		if (page == null) { return; }
+		if (event.kind == BTRC_WEB_DOM_VIEW_TAB_SELECTED) {
+			self._selected = page.id;
+			self._chosen.note(TabViewEvent(TAB_VIEW_SELECTED, page.id, -1));
+		} else if (event.kind == BTRC_WEB_DOM_VIEW_TAB_CLOSE_REQUESTED) {
+			self._closeRequests.note(TabViewEvent(TAB_VIEW_CLOSE_REQUESTED, page.id, -1));
+		} else if (event.kind == BTRC_WEB_DOM_VIEW_TAB_MOVED) {
+			int destination = event.second;
+			if (destination < 0 || destination >= self._pages.length) { return; }
+			self._pages.remove(self.indexOf(page.id));
+			self._pages.insert(destination, page);
+			self._moved.note(TabViewEvent(TAB_VIEW_MOVED, page.id, destination));
+		}
+	}
+
+	/// Hands the noted events to their handlers.
+	public int deliverEvents() { return self._chosen.deliver() + self._closeRequests.deliver() + self._moved.deliver() + self._addRequests.deliver(); }
+
+	/// Reports whether the tab view, or a view on one of its pages, owns the element.
+	public bool containsElement(int targetId) {
+		if (!self.isOpen()) { return false; }
+		if (self.elementId() == targetId) { return true; }
+		for page in self._pages { if (page.pane.containsElement(targetId)) { return true; } }
+		return false;
+	}
+
+	/// Closes the pages and their views first; the tab view, which owns their hosts, goes last.
+	public void closeSubtree() {
+		if (!self.isOpen()) { return; }
+		int view = self.elementId();
+		self._chosen.close();
+		self._closeRequests.close();
+		self._moved.close();
+		self._addRequests.close();
+		for page in self._pages { page.pane.closePane(); }
+		self._pages.clear();
+		self.closeOwnElement();
+		btrcWebDomViewDestroy(view);
+	}
+}

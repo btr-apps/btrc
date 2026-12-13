@@ -1,0 +1,152 @@
+//! A browser content dialog (`WebDomViews.h`): a `<dialog>` shown modal over its window, hosting views above its buttons.
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.CompositeEvents;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IContentDialog;
+import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebWindow;
+
+/// A content dialog over a window. The window holds it as a part from the start, so it finds the views of its content and closes the dialog before closing.
+class WebContentDialog implements IContentDialog, IWebComposite, IWebWindowPart, IWebClosable {
+	private int _view;
+	private WebWindow _window;
+	private string _title;
+	private WebHostPane? _content = null;
+	private bool _shown = false;
+	private CompositeEventSource<IContentDialogHandler, ContentDialogEvent> _dismissed;
+
+	/// A dialog over `window`, or null when the page made none.
+	class WebContentDialog? create(WebWindow window, string title) {
+		if (title == null) { throw "A content dialog needs a title"; }
+		int view = btrcWebDomDialogCreate(window.elementId(), title);
+		if (view <= 0) { return null; }
+		var dialog = WebContentDialog(view, window, title);
+		try { dialog._content = WebHostPane(btrcWebDomDialogContent(view)); }
+		catch (string error) {
+			dialog.close();
+			throw error;
+		}
+		window.addPart(dialog);
+		return dialog;
+	}
+
+	/// Wraps the dialog element `view` over `window`.
+	public WebContentDialog(int view, WebWindow window, string title) {
+		self._view = view;
+		self._window = window;
+		self._title = title;
+		self._dismissed = new CompositeEventSource<IContentDialogHandler, ContentDialogEvent>(WebContentDialog.deliver);
+	}
+
+	/// Hands one event to one handler.
+	class void deliver(IContentDialogHandler handler, ContentDialogEvent event) { handler.contentDialogDismissed(event); }
+
+	private int view() {
+		if (self._view <= 0) { throw "The content dialog is closed"; }
+		return self._view;
+	}
+
+	/// A browser content dialog is native.
+	public bool isAvailable() { return true; }
+
+	/// Empty: the dialog is available.
+	public string limitation() { return ""; }
+
+	/// The dialog's title.
+	public string title() { return self._title; }
+
+	/// Sets the buttons' labels, an empty label omitting that button, and the one Return presses.
+	public void setButtons(string primary, string secondary, string close, ContentDialogButton defaultButton) {
+		var view = self.view();
+		string? first = primary == null || primary.isEmpty() ? null : primary;
+		string? second = secondary == null || secondary.isEmpty() ? null : secondary;
+		string? last = close == null || close.isEmpty() ? null : close;
+		btrcWebDomDialogSetButtons(view, first, second, last, (int)defaultButton);
+	}
+
+	/// The host of the dialog's views.
+	public IContainer content() {
+		self.view();
+		var content = self._content;
+		if (content == null) { throw "The content dialog has no content host"; }
+		return content;
+	}
+
+	/// Shows the dialog modal over its window and returns at once. False when it cannot show.
+	public bool show() {
+		var view = self.view();
+		if (self._shown) { return true; }
+		if (!btrcWebDomDialogShow(view)) { return false; }
+		self._shown = true;
+		return true;
+	}
+
+	/// Whether the dialog shows now.
+	public bool isShown() { return self._shown && self._view > 0; }
+
+	/// Closes the dialog as its close button would; the page raises nothing, so its handlers hear `CONTENT_DIALOG_CLOSE` here.
+	public void dismiss() {
+		var view = self.view();
+		if (!self._shown) { return; }
+		btrcWebDomDialogClose(view);
+		self.hidden(CONTENT_DIALOG_CLOSE);
+	}
+
+	private void hidden(ContentDialogButton button) {
+		self._shown = false;
+		self._dismissed.note(ContentDialogEvent(button));
+	}
+
+	/// Registers a scoped handler for the dialog closing.
+	public ICallbackRegistration onDismissed(IContentDialogHandler handler, CallbackScope owner) { self.view(); return self._dismissed.add(handler, owner); }
+
+	/// The dialog's element.
+	public int compositeElement() { return self._view; }
+
+	/// Notes the button that closed the dialog.
+	public void compositeEvent(WebViewEvent event) {
+		if (self._view <= 0 || event.kind != BTRC_WEB_DOM_VIEW_DIALOG_CLOSED || !self._shown) { return; }
+		var button = CONTENT_DIALOG_CLOSE;
+		if (event.first == (int)CONTENT_DIALOG_PRIMARY) { button = CONTENT_DIALOG_PRIMARY; }
+		else if (event.first == (int)CONTENT_DIALOG_SECONDARY) { button = CONTENT_DIALOG_SECONDARY; }
+		self.hidden(button);
+	}
+
+	/// Hands the noted events to their handlers.
+	public int deliverEvents() { return self._dismissed.deliver(); }
+
+	/// The content, whose views belong to the window.
+	public Vector<WebHostPane> hostPanes() {
+		var content = self._content;
+		if (content == null || self._view <= 0) { return []; }
+		return [content];
+	}
+
+	/// The dialog closes with its window.
+	public CallbackCancellation windowClosing() { return self.close(); }
+
+	/// Reports whether the dialog has not been closed.
+	public bool isOpen() { return self._view > 0; }
+
+	/// Hides and removes the dialog, closes its views and ends its registrations; the program's close raises no event.
+	public CallbackCancellation close() {
+		int view = self._view;
+		if (view <= 0) { return CALLBACK_CANCELLATION_COMPLETE; }
+		if (self._shown) {
+			btrcWebDomDialogClose(view);
+			self._shown = false;
+		}
+		self._view = 0;
+		self._dismissed.close();
+		var content = self._content;
+		if (content != null) { content.closePane(); }
+		btrcWebDomViewDestroy(view);
+		self._window.removePart(self);
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	/// Returns how far closing has got.
+	public CallbackCancellation pollClose() { return self._view <= 0 ? CALLBACK_CANCELLATION_COMPLETE : CALLBACK_CANCELLATION_NOT_REQUESTED; }
+}

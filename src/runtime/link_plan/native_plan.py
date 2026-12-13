@@ -2671,6 +2671,9 @@ class NativePlanBuilder:
                 # Emscripten's EM_JS expands to whole declarations and its documented
                 # form ends with a semicolon, which is then an empty declaration.
                 strict.append("-Wno-extra-semi")
+                # An EM_JS body is one string literal, and Web/WebDomViews.c has
+                # bodies longer than the 4095 characters C99 promises.
+                strict.append("-Wno-overlength-strings")
             if debug_info:
                 strict.append("-g")
             # Objects are keyed by the row's label and, when the plan read

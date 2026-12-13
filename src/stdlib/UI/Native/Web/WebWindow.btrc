@@ -12,6 +12,7 @@ import Library.UI.Native.IWindow;
 import Library.UI.Native.ViewportMetrics;
 import Library.UI.Native.RetiringScopeQueue;
 import Library.UI.Native.WindowModes;
+import Library.UI.Native.Web.WebComposites;
 import Library.UI.Native.Web.WebView;
 
 /// Pending close decision transaction for a `WebWindow`.
@@ -110,6 +111,7 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	private IWindowKeyHandler? _keyHandler = null;
 	private WebCallbackRegistration? _keyRegistration = null;
 	private WindowModeEvents _modes = WindowModeEvents();
+	private Vector<IWebWindowPart> _parts = [];
 
 	/// Creates a browser viewport root container and sets `document.title`.
 	public WebWindow(string title, double width, double height, IScopeRetirer? scopeRetirer = null) {
@@ -455,6 +457,29 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		}
 	}
 
+	/// Holds a composite view (a toolbar, split layout, dialog or shown popover) until it lets go with `removePart`; the window lets go of its parts before it closes.
+	public void addPart(IWebWindowPart part) {
+		self.requireOpen();
+		if (!self._parts.contains(part)) { self._parts.push(part); }
+	}
+
+	/// Lets go of a composite view the window held.
+	public void removePart(IWebWindowPart part) {
+		int index = self._parts.indexOf(part);
+		if (index >= 0) { self._parts.remove(index); }
+	}
+
+	/// Reports whether the element is one of the window's views: under its root or in a host of a composite view it holds.
+	public bool ownsElement(int elementId) {
+		if (!self.isOpen() || elementId <= 0) { return false; }
+		var root = self._root;
+		if (root != null && root.containsElement(elementId)) { return true; }
+		for part in self._parts {
+			if (WebHostPanes.contain(part.hostPanes(), elementId)) { return true; }
+		}
+		return false;
+	}
+
 	/// Returns the attached root view, or null when none is installed.
 	public IView? root() { return self._root; }
 
@@ -639,9 +664,12 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		return registration;
 	}
 
-	/// Closes the window, its attached view subtree and its DOM root element.
+	/// Closes the window's composite views, then the window, its attached view subtree and its DOM root element.
 	public CallbackCancellation close() {
 		if (!self._open) { return CALLBACK_CANCELLATION_COMPLETE; }
+		/* Composite views go first, while the window's element is there. */
+		for part in self._parts.copy() { part.windowClosing(); }
+		self._parts.clear();
 		if (self._isSheet && self._elementId > 0) {
 			self._isSheet = false;
 			btrcWebDomWindowDismissSheet(self._elementId);

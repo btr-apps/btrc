@@ -1,0 +1,168 @@
+//! The browser's composite views: the events `WebDomViews.h` raises, the hosts BTRC places views in, and what windows and the application know of a composite view.
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.Unavailable.Views;
+import Library.UI.Native.Web.WebView;
+
+/// Names the DOM provider when a composite view cannot be made.
+class WebComposites {
+	/// Why the DOM provider made no view of `family`.
+	class string limitation(string family) { return UnavailableViews.limitation("the DOM provider", family); }
+}
+
+/// One `BTRC_WEB_DOM_EVENT_VIEW` event, read off the queue while the application drains it.
+class WebViewEvent {
+	/// The element of the view the event is about.
+	public int target;
+	/// What happened: a `BTRC_WEB_DOM_VIEW_*` number.
+	public int kind;
+	/// The event's first number (`data1` of `ShimViews.h`): an item, pane, row, button or tab.
+	public int first;
+	/// The event's second number (`data2`): a count, a column, an index or a flag.
+	public int second;
+	/// The event's x, or a width.
+	public double x;
+	/// The event's y, or a height.
+	public double y;
+	/// The event's `down` flag, as a check box's new state.
+	public bool down;
+	/// The event's text, or empty.
+	public string text;
+
+	/// Creates an event about the view `target`.
+	public WebViewEvent(int target, int kind, int first, int second, double x, double y, bool down, string text) {
+		self.target = target;
+		self.kind = kind;
+		self.first = first;
+		self.second = second;
+		self.x = x;
+		self.y = y;
+		self.down = down;
+		self.text = text == null ? "" : text;
+	}
+}
+
+/// A composite view the application routes events to by its element. It
+/// notes events while the application drains the page's queue and hands
+/// them to its handlers in a later phase of the same turn.
+interface IWebComposite {
+	/// The view's element, which its events name as their target.
+	int compositeElement();
+	/// Whether the view still takes events.
+	bool isOpen();
+	/// Notes one event about the view.
+	void compositeEvent(WebViewEvent event);
+	/// Hands what was noted to the handlers and returns how many events it handled.
+	int deliverEvents();
+}
+
+/// A composite view that is not a view (a toolbar, split layout, popover or dialog), which the application closes when it closes.
+interface IWebClosable {
+	/// Whether the composite view has not been closed.
+	bool isOpen();
+	/// Closes the composite view.
+	CallbackCancellation close();
+	/// How far closing has got.
+	CallbackCancellation pollClose();
+}
+
+/// A composite view a window holds (a toolbar, a split layout, a shown
+/// popover or a dialog). The window finds views in its panes, and lets go
+/// of each part before it closes: a toolbar, split layout or dialog closes
+/// with it, a popover hides. A part leaves the window with `removePart`.
+interface IWebWindowPart {
+	/// The hosts of the part whose views belong to the window now.
+	Vector<WebHostPane> hostPanes();
+	/// The window is closing.
+	CallbackCancellation windowClosing();
+}
+
+/// A host of a composite view (`WebDomViews.h`): a split pane, a popover,
+/// a dialog's content or a tab's page. It is a container over the host's
+/// element, whose frame the page lays out, in which views are arranged in
+/// points from its top-left as in a window. The composite view owns the
+/// element and destroys it; until then the pane is claimed, so no container
+/// can attach it and no alias can close it.
+class WebHostPane extends WebContainer {
+	/// Adopts the host element `host`, claimed by its composite view.
+	public WebHostPane(int host) {
+		if (host <= 0) { throw "A composite view handed out no host"; }
+		self.adoptBorrowedElement(host);
+		self.setAttached(true);
+	}
+
+	/// The host's width as the page lays it out.
+	public double fittingWidth() { self.requireOpen(); return btrcWebDomHostWidth(self.elementId()); }
+
+	/// The host's height as the page lays it out.
+	public double fittingHeight() { self.requireOpen(); return btrcWebDomHostHeight(self.elementId()); }
+
+	/// Refuses a frame: a host's frame follows the page's layout of its composite view.
+	public void arrange(double x, double y, double width, double height) {
+		self.requireOpen();
+		if (x == 0.0 && y == 0.0 && width == self.fittingWidth() && height == self.fittingHeight()) { return; }
+		throw "A host's frame follows its composite view";
+	}
+
+	/// Detaches every view of the host; they stay open and are the caller's.
+	public void detachAll() {
+		while (self.isOpen() && self.childCount() > 0) { self.detach(self.childAt(self.childCount() - 1)); }
+	}
+
+	/// Closes the host's views and lets go of its element, its composite view having released it.
+	public CallbackCancellation closePane() {
+		if (!self.isOpen()) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self.setAttached(false);
+		self.closeSubtree();
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+}
+
+/// The panes of a composite view, closed together.
+class WebHostPanes {
+	/// Closes every pane and its views.
+	class void close(Vector<WebHostPane> panes) {
+		for pane in panes { pane.closePane(); }
+	}
+
+	/// Whether a pane holds the element `target` or a view that does.
+	class bool contain(Vector<WebHostPane> panes, int target) {
+		for pane in panes { if (pane.containsElement(target)) { return true; } }
+		return false;
+	}
+}
+
+/// The caller's string ids of a composite view's items, numbered from 1 for `WebDomViews.h`.
+class WebItemIds {
+	private Vector<string> _ids = [];
+
+	/// Throws unless `id` can be added: not empty and not added before.
+	public void check(string id) {
+		if (id == null || id.isEmpty()) { throw "A composite view item needs an id"; }
+		if (self._ids.contains(id)) { throw f"A composite view already has an item \"{id}\""; }
+	}
+
+	/// Numbers a new id.
+	public int add(string id) {
+		self.check(id);
+		self._ids.push(id);
+		return self._ids.length;
+	}
+
+	/// The number of an added id.
+	public int number(string id) {
+		int index = id == null ? -1 : self._ids.indexOf(id);
+		if (index < 0) { throw f"A composite view has no item \"{id}\""; }
+		return index + 1;
+	}
+
+	/// Whether `id` was added.
+	public bool has(string id) { return id != null && self._ids.contains(id); }
+
+	/// How many ids are numbered: the last number.
+	public int numbered() { return self._ids.length; }
+
+	/// The id numbered `number`, or empty.
+	public string id(int number) { return number < 1 || number > self._ids.length ? "" : self._ids.get(number - 1); }
+}

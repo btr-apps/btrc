@@ -1,0 +1,189 @@
+//! A browser popover (`WebDomViews.h`): an element with the `popover` attribute, in the top layer, dismissed lightly, hosting views.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Native.CompositeEvents;
+import Library.UI.Native.IContainer;
+import Library.UI.Native.IPopoverView;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebView;
+import Library.UI.Native.Web.WebWindow;
+
+/// Finds the application's window behind a window handle or an element.
+interface IWebWindowFinder {
+	/// The application's window `window` is, or null when it belongs to another application.
+	WebWindow? webWindowOf(IWindow window);
+	/// The open window whose views include the element, or null.
+	WebWindow? windowOwning(int elementId);
+}
+
+/// A popover; the popover element is its own host. While it shows, the
+/// window it shows over holds it as a part, so the window finds the views
+/// of its content and hides it before closing.
+class WebPopoverView implements IPopoverView, IWebComposite, IWebWindowPart, IWebClosable {
+	private int _view;
+	private IWebWindowFinder _windows;
+	private WebHostPane? _content = null;
+	private WebWindow? _window = null;
+	private CompositeEventSource<IPopoverViewHandler, PopoverEvent> _dismissed;
+
+	/// A popover, or null when the page made none.
+	class WebPopoverView? create(IWebWindowFinder windows) {
+		int view = btrcWebDomPopoverCreate();
+		if (view <= 0) { return null; }
+		var popover = WebPopoverView(view, windows);
+		try { popover._content = WebHostPane(view); }
+		catch (string error) {
+			popover.close();
+			throw error;
+		}
+		return popover;
+	}
+
+	/// Wraps the popover element `view`.
+	public WebPopoverView(int view, IWebWindowFinder windows) {
+		self._view = view;
+		self._windows = windows;
+		self._dismissed = new CompositeEventSource<IPopoverViewHandler, PopoverEvent>(WebPopoverView.deliver);
+	}
+
+	/// Hands one event to one handler.
+	class void deliver(IPopoverViewHandler handler, PopoverEvent event) { handler.popoverDismissed(event); }
+
+	private int view() {
+		if (self._view <= 0) { throw "The popover is closed"; }
+		return self._view;
+	}
+
+	/// A browser popover is native.
+	public bool isAvailable() { return true; }
+
+	/// Empty: the popover is available.
+	public string limitation() { return ""; }
+
+	/// The host of the popover's views.
+	public IContainer content() {
+		self.view();
+		var content = self._content;
+		if (content == null) { throw "The popover has no content host"; }
+		return content;
+	}
+
+	/// Asks for the panel's content size in CSS pixels.
+	public void setContentSize(double width, double height) {
+		var view = self.view();
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width <= 0.0 || height <= 0.0) { throw "Invalid popover content size"; }
+		btrcWebDomPopoverSetSize(view, width, height);
+	}
+
+	/// Shows the popover next to `anchor`, a view of a shown window. False when it cannot show.
+	public bool showFrom(IView anchor, PopoverViewEdge edge) {
+		self.view();
+		if (anchor == null) { throw "A popover needs an anchor"; }
+		var element = (IWebDomView?)anchor;
+		if (element == null) { throw "The anchor belongs to another GUI provider"; }
+		if (!element.isOpen()) { return false; }
+		var window = self._windows.windowOwning(element.elementId());
+		if (window == null) { return false; }
+		return self.showIn(window, element.elementId(), 0.0, 0.0, 0.0, 0.0, edge);
+	}
+
+	/// Shows the popover next to a rectangle of `window`'s content, in CSS pixels. False when it cannot show.
+	public bool showAt(IWindow window, double x, double y, double width, double height, PopoverViewEdge edge) {
+		self.view();
+		var native = self._windows.webWindowOf(window);
+		if (native == null) { throw "The window belongs to another application"; }
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || width < 0.0 || height < 0.0) { throw "Invalid popover anchor rectangle"; }
+		return self.showIn(native, 0, x, y, width, height, edge);
+	}
+
+	private bool showIn(WebWindow window, int anchor, double x, double y, double width, double height, PopoverViewEdge edge) {
+		var view = self.view();
+		if (!window.isOpen() || !window.isVisible()) { return false; }
+		var shown = self._window;
+		if (shown != null && shown != window) { self.dismiss(); }
+		if (!btrcWebDomPopoverShow(view, anchor, window.elementId(), x, y, width, height, (int)edge)) { return false; }
+		if (self._window == null) {
+			self._window = window;
+			window.addPart(self);
+		}
+		return true;
+	}
+
+	/// Whether the popover shows now.
+	public bool isShown() { return self._window != null && self._view > 0; }
+
+	/// Hides the popover; the page raises nothing, so its handlers hear it here with `byPerson` false.
+	public void dismiss() {
+		var view = self.view();
+		if (self._window == null) { return; }
+		btrcWebDomPopoverClose(view);
+		self.hidden(false);
+	}
+
+	private void hidden(bool byPerson) {
+		var window = self._window;
+		if (window == null) { return; }
+		self._window = null;
+		window.removePart(self);
+		self._dismissed.note(PopoverEvent(byPerson));
+	}
+
+	/// Registers a scoped handler for the popover going away.
+	public ICallbackRegistration onDismissed(IPopoverViewHandler handler, CallbackScope owner) { self.view(); return self._dismissed.add(handler, owner); }
+
+	/// The popover's element.
+	public int compositeElement() { return self._view; }
+
+	/// Notes the popover going away when a person dismissed it.
+	public void compositeEvent(WebViewEvent event) {
+		if (self._view <= 0) { return; }
+		if (event.kind == BTRC_WEB_DOM_VIEW_POPOVER_CLOSED) { self.hidden(event.first != 0); }
+	}
+
+	/// Hands the noted events to their handlers.
+	public int deliverEvents() { return self._dismissed.deliver(); }
+
+	/// The content, while the popover shows over a window.
+	public Vector<WebHostPane> hostPanes() {
+		var content = self._content;
+		if (content == null || self._window == null || self._view <= 0) { return []; }
+		return [content];
+	}
+
+	/// The window goes away: the popover hides and can show elsewhere.
+	public CallbackCancellation windowClosing() {
+		if (self._view > 0 && self._window != null) {
+			btrcWebDomPopoverClose(self._view);
+			self.hidden(false);
+		}
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	/// Reports whether the popover has not been closed.
+	public bool isOpen() { return self._view > 0; }
+
+	/// Hides and removes the popover, closes its views and ends its registrations; the program's close raises no event.
+	public CallbackCancellation close() {
+		int view = self._view;
+		if (view <= 0) { return CALLBACK_CANCELLATION_COMPLETE; }
+		var window = self._window;
+		if (window != null) {
+			btrcWebDomPopoverClose(view);
+			self._window = null;
+			window.removePart(self);
+		}
+		self._view = 0;
+		self._dismissed.close();
+		var content = self._content;
+		if (content != null) { content.closePane(); }
+		btrcWebDomViewDestroy(view);
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	/// Returns how far closing has got.
+	public CallbackCancellation pollClose() { return self._view <= 0 ? CALLBACK_CANCELLATION_COMPLETE : CALLBACK_CANCELLATION_NOT_REQUESTED; }
+}
