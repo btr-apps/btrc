@@ -1,0 +1,278 @@
+/* When a constructor throws after populating managed fields, __btrc_arc_abandon
+ * suppresses the failed root's __del__ and detaches the root's own slots, but
+ * must preserve non-root dependent resource graphs so each dependent's __del__
+ * sees live non-null fields before normal ARC teardown releases them. */
+import Library.Testing.Expect;
+
+int gAppDels = 0;
+int gStoreDels = 0;
+int gDbCloses = 0;
+int gDbDels = 0;
+int gCycleDels = 0;
+
+class InnerDb {
+	public int id;
+	public bool closed;
+
+	public InnerDb(int id) {
+		self.id = id;
+		self.closed = false;
+	}
+
+	public void close() {
+		if (!self.closed) {
+			self.closed = true;
+			gDbCloses += 1;
+		}
+	}
+
+	public void __del__() {
+		gDbDels += 1;
+	}
+}
+
+class Store {
+	public InnerDb _db;
+
+	public Store(InnerDb db) {
+		self._db = db;
+	}
+
+	public void __del__() {
+		gStoreDels += 1;
+		self._db.close();
+	}
+}
+
+class Sink {
+	private Store _store;
+
+	public Sink(Store store) {
+		self._store = store;
+	}
+
+	public void __del__() {
+		self._store._db.close();
+	}
+}
+
+class ThrowingChain {
+	private Sink _sink;
+
+	public ThrowingChain() {
+		self._sink = Sink(Store(InnerDb(1)));
+		throw "chain-boom";
+	}
+
+	public void __del__() {
+		gAppDels += 1;
+	}
+}
+
+class ThrowingDiamond {
+	private Store _a;
+	private Store _b;
+	private InnerDb _direct;
+
+	public ThrowingDiamond() {
+		InnerDb shared = InnerDb(2);
+		self._a = Store(shared);
+		self._b = Store(shared);
+		self._direct = shared;
+		throw "diamond-boom";
+	}
+
+	public void __del__() {
+		gAppDels += 1;
+	}
+}
+
+class CycleNode {
+	public CycleNode? peer;
+	private Store? _store;
+	private InnerDb? _liveRef;
+
+	public CycleNode(Store? store, InnerDb? liveRef) {
+		self.peer = null;
+		self._store = store;
+		self._liveRef = liveRef;
+	}
+
+	public void __del__() {
+		gCycleDels += 1;
+		if (self._store != null) {
+			self._store._db.close();
+		}
+		if (self._liveRef != null) {
+			Expect.isTrue(self._liveRef.id == 99);
+		}
+	}
+}
+
+class ThrowingWithCycle {
+	private CycleNode _entry;
+
+	public ThrowingWithCycle(InnerDb externalLive) {
+		CycleNode a = CycleNode(Store(InnerDb(3)), externalLive);
+		CycleNode b = CycleNode(null, externalLive);
+		a.peer = b;
+		b.peer = a;
+		self._entry = a;
+		throw "cycle-boom";
+	}
+
+	public void __del__() {
+		gAppDels += 1;
+	}
+}
+
+class RootBackChild {
+	public ThrowingRootCycle? parent;
+	private Store _store;
+
+	public RootBackChild(ThrowingRootCycle parent, Store store) {
+		self.parent = parent;
+		self._store = store;
+	}
+
+	public void __del__() {
+		self._store._db.close();
+	}
+}
+
+class ThrowingRootCycle {
+	private RootBackChild? _child;
+
+	public ThrowingRootCycle() {
+		self._child = RootBackChild(self, Store(InnerDb(4)));
+		throw "root-cycle-boom";
+	}
+
+	public void __del__() {
+		gAppDels += 1;
+	}
+}
+
+class BaseWithStore {
+	private Store _store;
+
+	public BaseWithStore() {
+		self._store = Store(InnerDb(5));
+	}
+
+	public void __del__() {
+		gAppDels += 1;
+	}
+}
+
+class SubThrows extends BaseWithStore {
+	public SubThrows() {
+		super();
+		throw "sub-boom";
+	}
+}
+
+class Holder {
+	public ThrowingEscaped? ref;
+
+	public Holder() {
+		self.ref = null;
+	}
+}
+
+class ThrowingEscaped {
+	private Store _store;
+
+	public ThrowingEscaped(Holder h) {
+		self._store = Store(InnerDb(6));
+		h.ref = self;
+		throw "escaped-boom";
+	}
+
+	public void __del__() {
+		gAppDels += 1;
+	}
+}
+
+int main() {
+	string caught1 = "";
+	try {
+		ThrowingChain x = ThrowingChain();
+	} catch (string err) {
+		caught1 = err;
+	}
+	Expect.isTrue(caught1 == "chain-boom");
+	Expect.isTrue(gAppDels == 0);
+	Expect.isTrue(gStoreDels == 1);
+	Expect.isTrue(gDbCloses == 1);
+	Expect.isTrue(gDbDels == 1);
+
+	string caught2 = "";
+	try {
+		ThrowingDiamond x = ThrowingDiamond();
+	} catch (string err) {
+		caught2 = err;
+	}
+	Expect.isTrue(caught2 == "diamond-boom");
+	Expect.isTrue(gAppDels == 0);
+	Expect.isTrue(gStoreDels == 3);
+	Expect.isTrue(gDbCloses == 2);
+	Expect.isTrue(gDbDels == 2);
+
+	InnerDb live = InnerDb(99);
+	string caught3 = "";
+	try {
+		ThrowingWithCycle x = ThrowingWithCycle(live);
+	} catch (string err) {
+		caught3 = err;
+	}
+	Expect.isTrue(caught3 == "cycle-boom");
+	Expect.isTrue(gAppDels == 0);
+	Expect.isTrue(gCycleDels == 2);
+	Expect.isTrue(gStoreDels == 4);
+	Expect.isTrue(gDbCloses == 3);
+	Expect.isTrue(gDbDels == 3);
+	Expect.isTrue(!live.closed);
+
+	string caught4 = "";
+	try {
+		ThrowingRootCycle x = ThrowingRootCycle();
+	} catch (string err) {
+		caught4 = err;
+	}
+	Expect.isTrue(caught4 == "root-cycle-boom");
+	Expect.isTrue(gAppDels == 0);
+	Expect.isTrue(gStoreDels == 5);
+	Expect.isTrue(gDbCloses == 4);
+	Expect.isTrue(gDbDels == 4);
+
+	string caught5 = "";
+	try {
+		SubThrows x = SubThrows();
+	} catch (string err) {
+		caught5 = err;
+	}
+	Expect.isTrue(caught5 == "sub-boom");
+	Expect.isTrue(gAppDels == 0);
+	Expect.isTrue(gStoreDels == 6);
+	Expect.isTrue(gDbCloses == 5);
+	Expect.isTrue(gDbDels == 5);
+
+	Holder h = Holder();
+	string caught6 = "";
+	try {
+		ThrowingEscaped x = ThrowingEscaped(h);
+	} catch (string err) {
+		caught6 = err;
+	}
+	Expect.isTrue(caught6 == "escaped-boom");
+	Expect.isTrue(gStoreDels == 6);
+	h.ref = null;
+	Expect.isTrue(gAppDels == 0);
+	Expect.isTrue(gStoreDels == 7);
+	Expect.isTrue(gDbCloses == 6);
+	Expect.isTrue(gDbDels == 6);
+
+	print("PASS: test_abandon_preserve_dependents");
+	return 0;
+}

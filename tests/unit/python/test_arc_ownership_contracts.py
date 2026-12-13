@@ -554,6 +554,158 @@ RETURN_PROJECTION_SOURCE = r"""
 """
 
 
+ABANDON_PRESERVE_DEPENDENTS_SOURCE = r"""
+    int appDestructors = 0;
+    int storeDestructors = 0;
+    int dbCloses = 0;
+    int dbDestructors = 0;
+    int cycleDestructors = 0;
+
+    void expectTrue(bool condition, string message) {
+        if (!condition) {
+            throw message;
+        }
+    }
+
+    class InnerDb {
+        public int id;
+        public bool closed;
+        public InnerDb(int id) {
+            self.id = id;
+            self.closed = false;
+        }
+        public void close() {
+            if (!self.closed) {
+                self.closed = true;
+                dbCloses++;
+            }
+        }
+        public void __del__() { dbDestructors++; }
+    }
+
+    class Store {
+        public InnerDb db;
+        public Store(InnerDb db) { self.db = db; }
+        public void __del__() {
+            storeDestructors++;
+            self.db.close();
+        }
+    }
+
+    class Sink {
+        private Store store;
+        public Sink(Store store) { self.store = store; }
+        public void __del__() { self.store.db.close(); }
+    }
+
+    class ThrowingChain {
+        private Sink sink;
+        public ThrowingChain() {
+            self.sink = new Sink(new Store(new InnerDb(1)));
+            throw "chain-boom";
+        }
+        public void __del__() { appDestructors++; }
+    }
+
+    class ThrowingDiamond {
+        private Store left;
+        private Store right;
+        private InnerDb direct;
+        public ThrowingDiamond() {
+            InnerDb shared = new InnerDb(2);
+            self.left = new Store(shared);
+            self.right = new Store(shared);
+            self.direct = shared;
+            throw "diamond-boom";
+        }
+        public void __del__() { appDestructors++; }
+    }
+
+    class CycleNode {
+        public CycleNode? peer;
+        private Store? store;
+        private InnerDb? liveRef;
+        public CycleNode(Store? store, InnerDb? liveRef) {
+            self.peer = null;
+            self.store = store;
+            self.liveRef = liveRef;
+        }
+        public void __del__() {
+            cycleDestructors++;
+            if (self.store != null) { self.store.db.close(); }
+            if (self.liveRef != null) {
+                expectTrue(self.liveRef.id == 99, "live ref id");
+            }
+        }
+    }
+
+    class ThrowingWithCycle {
+        private CycleNode entry;
+        public ThrowingWithCycle(InnerDb externalLive) {
+            CycleNode a = new CycleNode(new Store(new InnerDb(3)), externalLive);
+            CycleNode b = new CycleNode(null, externalLive);
+            a.peer = b;
+            b.peer = a;
+            self.entry = a;
+            throw "cycle-boom";
+        }
+        public void __del__() { appDestructors++; }
+    }
+
+    class RootBackChild {
+        public ThrowingRootCycle? parent;
+        private Store store;
+        public RootBackChild(ThrowingRootCycle parent, Store store) {
+            self.parent = parent;
+            self.store = store;
+        }
+        public void __del__() { self.store.db.close(); }
+    }
+
+    class ThrowingRootCycle {
+        private RootBackChild? child;
+        public ThrowingRootCycle() {
+            self.child = new RootBackChild(self, new Store(new InnerDb(4)));
+            throw "root-cycle-boom";
+        }
+        public void __del__() { appDestructors++; }
+    }
+
+    int main() {
+        string caught1 = "";
+        try { ThrowingChain a = new ThrowingChain(); }
+        catch (string err) { caught1 = err; }
+        expectTrue(caught1 == "chain-boom", "chain catch");
+        expectTrue(appDestructors == 0 && storeDestructors == 1
+                && dbCloses == 1 && dbDestructors == 1, "chain counts");
+
+        string caught2 = "";
+        try { ThrowingDiamond b = new ThrowingDiamond(); }
+        catch (string err) { caught2 = err; }
+        expectTrue(caught2 == "diamond-boom", "diamond catch");
+        expectTrue(appDestructors == 0 && storeDestructors == 3
+                && dbCloses == 2 && dbDestructors == 2, "diamond counts");
+
+        InnerDb live = new InnerDb(99);
+        string caught3 = "";
+        try { ThrowingWithCycle c = new ThrowingWithCycle(live); }
+        catch (string err) { caught3 = err; }
+        expectTrue(caught3 == "cycle-boom", "cycle catch");
+        expectTrue(appDestructors == 0 && cycleDestructors == 2
+                && storeDestructors == 4 && dbCloses == 3
+                && dbDestructors == 3 && !live.closed, "cycle counts");
+
+        string caught4 = "";
+        try { ThrowingRootCycle d = new ThrowingRootCycle(); }
+        catch (string err) { caught4 = err; }
+        expectTrue(caught4 == "root-cycle-boom", "root cycle catch");
+        expectTrue(appDestructors == 0 && storeDestructors == 5
+                && dbCloses == 4 && dbDestructors == 4, "root cycle counts");
+        return 0;
+    }
+"""
+
+
 @requires_host_c_compiler
 @pytest.mark.parametrize("c_compiler", HOST_C_COMPILERS, ids=lambda path: Path(path).name)
 def test_arc_ownership_is_balanced_at_runtime(tmp_path: Path, c_compiler: str):
@@ -825,6 +977,7 @@ def test_rich_enum_payload_rejects_owned_calls_and_conversions(source: str):
     [
         ("call-guards", OWNERSHIP_SOURCE),
         ("returns-projections", RETURN_PROJECTION_SOURCE),
+        ("abandon-preserve-dependents", ABANDON_PRESERVE_DEPENDENTS_SOURCE),
     ],
 )
 def test_managed_ownership_is_asan_clean(

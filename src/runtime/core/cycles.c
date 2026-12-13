@@ -1436,9 +1436,10 @@ static int __btrc_arc_incoming_teardown_pending(
         void* owner = edge->owner;
         if (!owner || owner == object) return 0;
         __btrc_arc_validate_unlocked(owner);
-        if (__BTRC_AL(
-                &__btrc_arc_header_of(owner)->state, memory_order_acquire)
-                != __BTRC_ARC_DESTROYING)
+        int owner_state = __BTRC_AL(
+                &__btrc_arc_header_of(owner)->state, memory_order_acquire);
+        if (owner_state != __BTRC_ARC_DESTROYING
+                && owner_state != __BTRC_ARC_QUEUED)
             return 0;
     }
     return 1;
@@ -4597,17 +4598,76 @@ static void __btrc_abandon_mark_live(
     }
 }
 
+/* Mirror __btrc_cycle_preserve_dependents for failed construction graphs.
+ * Dead roots have suppress_hook = 1 and detach all of their own fields,
+ * including edges into live or peeled objects. Dead non-root objects that
+ * cannot reach any dead root or dead cycle stay attached to their own fields
+ * (live = 2) so their __del__() hooks observe live non-null resources before
+ * normal ARC teardown releases those dependents. */
+static void __btrc_abandon_preserve_dependents(
+        __btrc_cycle_context* context) {
+    for (int i = 0; i < context->vertex_count; i++) {
+        context->vertices[i].internal = 0;
+        context->vertices[i].first_edge = -1;
+    }
+    for (int i = 0; i < context->edge_count; i++) {
+        __btrc_cycle_edge* edge = &context->edges[i];
+        __btrc_cycle_vertex* source = &context->vertices[edge->source];
+        __btrc_cycle_vertex* target = &context->vertices[edge->target];
+        if (source->live || target->live) continue;
+        source->internal++;
+        edge->next = target->first_edge;
+        target->first_edge = i;
+    }
+    int tail = 0;
+    for (int i = 0; i < context->vertex_count; i++) {
+        __btrc_cycle_vertex* vertex = &context->vertices[i];
+        if (!vertex->live && !vertex->root && !vertex->internal)
+            context->queue[tail++] = i;
+    }
+    for (int head = 0; head < tail; head++) {
+        __btrc_cycle_vertex* vertex =
+            &context->vertices[context->queue[head]];
+        vertex->live = 2;
+        for (int i = vertex->first_edge; i >= 0; i = context->edges[i].next) {
+            int source = context->edges[i].source;
+            if (--context->vertices[source].internal == 0
+                    && !context->vertices[source].root)
+                context->queue[tail++] = source;
+        }
+    }
+}
+
 static void __btrc_abandon_reclaim(
         __btrc_cycle_context* context
 #ifdef __BTRC_ARC_BIASED
         , __btrc_arc_bias_ctx** exited_buf, int* exited_count, int exited_cap
 #endif
         ) {
+    int invalidated = 0;
+    for (int i = 0; i < context->vertex_count; i++) {
+        __btrc_cycle_vertex* vertex = &context->vertices[i];
+        if (vertex->live == 1) continue;
+        __btrc_arc_header* header =
+            __btrc_arc_header_of(vertex->object);
+        if (__BTRC_AL(&header->live_witness, memory_order_acquire) != NULL) {
+            __BTRC_AS(&header->live_witness, NULL, memory_order_release);
+            invalidated = 1;
+        }
+        if (__BTRC_AL(&header->witness_root, memory_order_acquire) != 0) {
+            __BTRC_AS(&header->witness_root, 0, memory_order_release);
+            invalidated = 1;
+        }
+    }
+    if (invalidated) __btrc_arc_bump_epoch();
     for (int i = 0; i < context->edge_count; i++) {
         __btrc_cycle_edge* edge = &context->edges[i];
-        if (context->vertices[edge->source].live) continue;
-        void* source = context->vertices[edge->source].object;
-        void* target = context->vertices[edge->target].object;
+        __btrc_cycle_vertex* src_vertex = &context->vertices[edge->source];
+        __btrc_cycle_vertex* tgt_vertex = &context->vertices[edge->target];
+        if (src_vertex->live || (!src_vertex->root && tgt_vertex->live))
+            continue;
+        void* source = src_vertex->object;
+        void* target = tgt_vertex->object;
         if (edge->access(edge->slot_storage,
                 target, NULL, 1) != target)
             __btrc_cycle_fail("managed graph changed during construction abandon");
@@ -4675,19 +4735,28 @@ static void __btrc_abandon_reclaim(
         __btrc_cycle_vertex* vertex = &context->vertices[i];
         __btrc_arc_header* header =
             __btrc_arc_header_of(vertex->object);
-        if (vertex->live) {
+        if (vertex->live == 1) {
             __btrc_arc_validate(vertex->object);
             continue;
         }
-        if (__BTRC_AL(&header->rc, memory_order_acquire) != 0
-                || __BTRC_AL(&header->edge_rc, memory_order_acquire) != 0
-                || header->incoming != NULL)
+        int rem_rc = __BTRC_AL(&header->rc, memory_order_acquire);
+        int rem_erc = __BTRC_AL(&header->edge_rc, memory_order_acquire);
+        if (vertex->live == 2 && rem_rc > 0) {
+            __btrc_arc_validate(vertex->object);
+            continue;
+        }
+        if (rem_rc != 0 || rem_erc != 0 || header->incoming != NULL)
             __btrc_abandon_fail("partial construction retained a reference");
         __btrc_forget_suspect(vertex->object);
     }
     for (int i = 0; i < context->vertex_count; i++) {
         __btrc_cycle_vertex* vertex = &context->vertices[i];
-        if (vertex->live) continue;
+        if (vertex->live == 1) continue;
+        if (vertex->live == 2
+                && __BTRC_AL(
+                    &__btrc_arc_header_of(vertex->object)->rc,
+                    memory_order_acquire) != 0)
+            continue;
         if (vertex->root)
             __btrc_arc_header_of(vertex->object)->suppress_hook = 1;
         __btrc_arc_enqueue_locked(vertex->object);
@@ -4708,6 +4777,7 @@ static void __btrc_arc_abandon_many(
     __btrc_cycle_reset_context(context);
     __btrc_abandon_snapshot(context, roots, root_count);
     __btrc_abandon_mark_live(context);
+    __btrc_abandon_preserve_dependents(context);
     __btrc_arc_lock_raw();
 #ifdef __BTRC_ARC_BIASED
     __btrc_abandon_reclaim(context, exited_buf, &exited_count, 64);
