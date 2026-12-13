@@ -59,6 +59,10 @@ extern "C" {
  * descriptor or a driver table with another value. */
 #define BTRC_GPU_DRIVER_ABI 5u
 #define BTRC_GPU_MAX_FUSED_STAGES 16u
+/* Shared cross-process / external-display texture creation and ownership
+ * transfer API (BtrcGpuSharedTexture, btrc_gpu_texture_create_shared,
+ * btrc_gpu_batch_texture_share). */
+#define BTRC_GPU_SHARED_TEXTURE_API 1u
 
 /* Limits the compiler enforces and backends may rely on. */
 #define BTRC_GPU_MAX_BINDING_SLOTS 16u
@@ -135,7 +139,8 @@ typedef enum BtrcGpuFeature {
     BTRC_GPU_FEATURE_HOST_NO_COPY = 1u << 7,      /* wrap_host shares the bytes */
     BTRC_GPU_FEATURE_UNIFIED_MEMORY = 1u << 8,    /* SHARED buffers are zero-copy */
     BTRC_GPU_FEATURE_BLAS = 1u << 9,              /* vendor GEMM is available */
-    BTRC_GPU_FEATURE_INDIRECT = 1u << 10          /* indirect draws and dispatches */
+    BTRC_GPU_FEATURE_INDIRECT = 1u << 10,         /* indirect draws and dispatches */
+    BTRC_GPU_FEATURE_SHARED_TEXTURE = 1u << 11    /* externally shareable textures (IOSurface / DMA-BUF) */
 } BtrcGpuFeature;
 
 typedef enum BtrcGpuStage {
@@ -693,6 +698,20 @@ typedef struct BtrcGpuDmaBufDescriptor {
     const char* label;
 } BtrcGpuDmaBufDescriptor;
 
+/* Exported platform handle of a shared 2D texture created with
+ * `btrc_gpu_texture_create_shared`. Handles are borrowed from the
+ * `BtrcGpuTexture*` and stay valid until `btrc_gpu_texture_destroy`;
+ * external consumers that outlive the texture add their own reference
+ * (for example CFRetain on an Apple IOSurfaceRef). */
+typedef struct BtrcGpuSharedTexture {
+    void* ioSurface;   /* Apple IOSurfaceRef, or NULL when not Metal/Apple */
+    int32_t dmabufFd;  /* Linux DMA-BUF file descriptor, or -1 when unused */
+    uint32_t fourcc;   /* OSType (Apple) or DRM_FORMAT_* pixel format code */
+    uint32_t stride;   /* bytes per row for plane 0 */
+    uint32_t offset;   /* byte offset to plane 0 */
+    uint64_t modifier; /* format modifier (0 = linear / default) */
+} BtrcGpuSharedTexture;
+
 typedef struct BtrcGpuStencilFace {
     uint32_t compare;     /* BtrcGpuCompare */
     uint32_t fail;        /* BtrcGpuStencilOperation */
@@ -987,6 +1006,19 @@ typedef struct BtrcGpuDriver {
      * window system that only `rects[0..rectCount)` changed since the previous
      * presented frame. */
     bool (*batch_present_damaged)(BtrcGpuBatch* batch, BtrcGpuSurface* surface, const BtrcGpuDamageRect* rects, uint32_t rectCount, BtrcGpuError* error);
+
+    /* Optional (ABI v5, BTRC_GPU_SHARED_TEXTURE_API >= 1): NULL means the
+     * backend creates no externally shared textures. Allocates a 2D texture
+     * backed by an OS-shareable surface (IOSurface on Metal) and fills
+     * `shared` with its borrowed handle. */
+    BtrcGpuTexture* (*texture_create_shared)(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuSharedTexture* shared, BtrcGpuError* error);
+
+    /* Optional (ABI v5, BTRC_GPU_SHARED_TEXTURE_API >= 1): records an
+     * external-ownership boundary on a texture created by
+     * `texture_create_shared`. `release == true` prepares the texture for an
+     * external consumer upon batch completion; `release == false` acquires it
+     * back before GPU writes. NULL means no extra command is needed. */
+    bool (*batch_texture_share)(BtrcGpuBatch* batch, BtrcGpuTexture* texture, bool release, BtrcGpuError* error);
 } BtrcGpuDriver;
 
 /* Each backend's one exported symbol. A build links exactly the tables its
@@ -1040,6 +1072,11 @@ void btrc_gpu_texture_describe(BtrcGpuTexture* texture, BtrcGpuTextureDescriptor
  * texture, the caller makes sure the producer has finished writing it, for
  * example by polling a plane's descriptor for reading. */
 BtrcGpuTexture* btrc_gpu_texture_import_dmabuf(BtrcGpuDevice* device, const BtrcGpuDmaBufDescriptor* descriptor, BtrcGpuError* error);
+/* Creates a 2D texture backed by an OS-shareable surface (an IOSurface on
+ * Apple platforms) and fills `shared` with its borrowed handle. Fails with
+ * BTRC_GPU_UNSUPPORTED when the device lacks BTRC_GPU_FEATURE_SHARED_TEXTURE
+ * or cannot share the requested format. */
+BtrcGpuTexture* btrc_gpu_texture_create_shared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuSharedTexture* shared, BtrcGpuError* error);
 BtrcGpuSampler* btrc_gpu_sampler_create(BtrcGpuDevice* device, const BtrcGpuSamplerDescriptor* descriptor, BtrcGpuError* error);
 void btrc_gpu_sampler_destroy(BtrcGpuSampler* sampler);
 /* Bytes per texel of a format; zero for UNDEFINED. Any thread. */
@@ -1065,6 +1102,11 @@ bool btrc_gpu_batch_copy_texture(BtrcGpuBatch* batch, const BtrcGpuTextureRegion
 bool btrc_gpu_batch_copy_buffer_to_texture(BtrcGpuBatch* batch, BtrcGpuBuffer* source, const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* destination, BtrcGpuError* error);
 bool btrc_gpu_batch_copy_texture_to_buffer(BtrcGpuBatch* batch, const BtrcGpuTextureRegion* source, BtrcGpuBuffer* destination, const BtrcGpuTexelLayout* layout, BtrcGpuError* error);
 bool btrc_gpu_batch_generate_mipmaps(BtrcGpuBatch* batch, BtrcGpuTexture* texture, BtrcGpuError* error);
+/* Records an external-ownership boundary for a texture created with
+ * `btrc_gpu_texture_create_shared`. Pass `release = true` after writing to
+ * hand the texture off to an external consumer once the batch finishes, and
+ * `release = false` before writing to it again once the consumer is done. */
+bool btrc_gpu_batch_texture_share(BtrcGpuBatch* batch, BtrcGpuTexture* texture, bool release, BtrcGpuError* error);
 
 bool btrc_gpu_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error);
 void btrc_gpu_batch_render_end(BtrcGpuBatch* batch);

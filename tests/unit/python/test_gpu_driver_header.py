@@ -42,7 +42,7 @@ LIBRARY_ENUMS = {
     "GPUCullMode": ("GPU_CULL_", "BtrcGpuCullMode", "BTRC_GPU_CULL_", ()),
     "GPUFenceState": ("GPU_FENCE_", "BtrcGpuFenceState", "BTRC_GPU_FENCE_", ()),
     "GPUBackend": ("GPU_BACKEND_", "BtrcGpuBackend", "BTRC_GPU_BACKEND_", ("AUTO",)),
-    "GPUFeature": ("GPU_FEATURE_", "BtrcGpuFeature", "BTRC_GPU_FEATURE_", ()),
+    "GPUFeature": ("GPU_FEATURE_", "BtrcGpuFeature", "BTRC_GPU_FEATURE_", ("SHARED_TEXTURE",)),
 }
 # Library.GPU usage constant -> the driver bit it must equal.
 LIBRARY_USAGE_BITS = {
@@ -225,6 +225,7 @@ def test_btrc_ir_enums_carry_the_driver_numbers() -> None:
 def test_driver_enums_never_repeat_a_value() -> None:
     for name, values in _driver_enums().items():
         assert len(set(values.values())) == len(values), name
+    assert _driver_enums()["BtrcGpuFeature"]["BTRC_GPU_FEATURE_SHARED_TEXTURE"] == 1 << 11
 
 
 @pytest.mark.parametrize("library_enum", sorted(LIBRARY_ENUMS))

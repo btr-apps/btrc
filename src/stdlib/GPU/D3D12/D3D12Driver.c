@@ -1840,6 +1840,8 @@ static const BtrcGpuDriver bdx_driver = {
     /* DMA-BUF import is Linux-only. */
     .texture_import_dmabuf = NULL,
     .batch_present_damaged = bdx_batch_present_damaged,
+    .texture_create_shared = NULL,
+    .batch_texture_share = NULL,
 };
 
 /* The Direct3D 12 backend's driver table (docs/design/gpu-d3d12.md). */

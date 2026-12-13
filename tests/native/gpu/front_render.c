@@ -651,6 +651,117 @@ static void test_dmabuf_import(void) {
     printf("PASS dmabuf import\n");
 }
 
+static uint32_t shared_create_calls;
+static uint32_t shared_share_calls;
+static bool shared_last_release;
+static int shared_surface_sentinel;
+
+static BtrcGpuTexture* stub_shared_create(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuSharedTexture* shared, BtrcGpuError* error) {
+    BtrcGpuTexture* created = btrc_gpu_fake_driver()->texture_create(device, descriptor, error);
+    if (created == NULL) { return NULL; }
+    shared_create_calls++;
+    shared->ioSurface = &shared_surface_sentinel;
+    shared->dmabufFd = -1;
+    shared->fourcc = 0x42475241u;
+    shared->stride = ((descriptor->width * 4u) + 63u) & ~63u;
+    shared->offset = 0u;
+    shared->modifier = 0u;
+    return created;
+}
+
+static bool stub_batch_texture_share(BtrcGpuBatch* batch, BtrcGpuTexture* texture, bool release, BtrcGpuError* error) {
+    (void)batch;
+    (void)texture;
+    (void)error;
+    shared_share_calls++;
+    shared_last_release = release;
+    return true;
+}
+
+static void test_shared_texture(void) {
+    BtrcGpuError error = {0};
+    BtrcGpuSharedTexture handle = {0};
+    BtrcGpuTextureDescriptor valid = front_texture_descriptor(
+        BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_BGRA8_UNORM, 48u, 24u, 1u,
+        BTRC_GPU_TEXTURE_COPY_DESTINATION | BTRC_GPU_TEXTURE_RENDER_TARGET);
+
+    /* Without backend support (fake_driver lacks SHARED_TEXTURE and hook). */
+    btrc_gpu_fake_install();
+    BtrcGpuDevice* plainDevice = front_open_device();
+    handle.ioSurface = &shared_surface_sentinel;
+    handle.dmabufFd = 7;
+    REJECTED(btrc_gpu_texture_create_shared(NULL, &valid, &handle, &error_) != NULL, "shared handle");
+    CHECK(handle.ioSurface == NULL && handle.dmabufFd == -1);
+    REJECTED(btrc_gpu_texture_create_shared(plainDevice, NULL, &handle, &error_) != NULL, "shared handle");
+    REJECTED(btrc_gpu_texture_create_shared(plainDevice, &valid, NULL, &error_) != NULL, "shared handle");
+    REJECTED_AS(BTRC_GPU_UNSUPPORTED, btrc_gpu_texture_create_shared(plainDevice, &valid, &handle, &error_) != NULL, "no shared textures");
+    btrc_gpu_device_close(plainDevice);
+
+    /* With backend support: exercise every front validation check and share barrier. */
+    BtrcGpuDriver sharedDriver = *btrc_gpu_fake_driver();
+    sharedDriver.texture_create_shared = stub_shared_create;
+    sharedDriver.batch_texture_share = stub_batch_texture_share;
+    const BtrcGpuDriver* tables[1] = {&sharedDriver};
+    btrc_gpu_fake_reset();
+    btrc_gpu_fake_set_features(BTRC_GPU_FEATURE_RENDER | BTRC_GPU_FEATURE_SHARED_TEXTURE);
+    btrc_gpu_override_backends(tables, 1u);
+    BtrcGpuDevice* device = front_open_device();
+
+    BtrcGpuTextureDescriptor bad = valid;
+    bad.dimension = BTRC_GPU_TEXTURE_3D;
+    REJECTED(btrc_gpu_texture_create_shared(device, &bad, &handle, &error_) != NULL, "2D texture with one layer");
+    bad = valid;
+    bad.depthOrLayers = 2u;
+    REJECTED(btrc_gpu_texture_create_shared(device, &bad, &handle, &error_) != NULL, "2D texture with one layer");
+    bad = valid;
+    bad.mipLevels = 2u;
+    REJECTED(btrc_gpu_texture_create_shared(device, &bad, &handle, &error_) != NULL, "one mip level");
+    bad = valid;
+    bad.sampleCount = 4u;
+    REJECTED(btrc_gpu_texture_create_shared(device, &bad, &handle, &error_) != NULL, "one sample");
+    bad = valid;
+    bad.format = BTRC_GPU_FORMAT_DEPTH32_FLOAT;
+    REJECTED(btrc_gpu_texture_create_shared(device, &bad, &handle, &error_) != NULL, "color texture format");
+    bad = valid;
+    bad.width = 0u;
+    REJECTED(btrc_gpu_texture_create_shared(device, &bad, &handle, &error_) != NULL, "each edge must be between 1");
+    bad = valid;
+    bad.usage = 0u;
+    REJECTED(btrc_gpu_texture_create_shared(device, &bad, &handle, &error_) != NULL, "existing usage");
+
+    shared_create_calls = 0u;
+    shared_share_calls = 0u;
+    BtrcGpuTexture* sharedTex = btrc_gpu_texture_create_shared(device, &valid, &handle, &error);
+    CHECK(sharedTex != NULL && shared_create_calls == 1u);
+    CHECK(handle.ioSurface == &shared_surface_sentinel && handle.dmabufFd == -1 && handle.stride == 192u);
+    BtrcGpuTextureDescriptor described = {0};
+    btrc_gpu_texture_describe(sharedTex, &described);
+    CHECK(described.format == BTRC_GPU_FORMAT_BGRA8_UNORM && described.width == 48u && described.height == 24u);
+
+    BtrcGpuTexture* regularTex = front_new_texture(device, BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_BGRA8_UNORM, 48u, 24u, 1u, BTRC_GPU_TEXTURE_COPY_SOURCE | BTRC_GPU_TEXTURE_RENDER_TARGET);
+    BtrcGpuBatch* batch = front_new_batch(device);
+    REJECTED(btrc_gpu_batch_texture_share(NULL, sharedTex, true, &error_), "GPU batch");
+    REJECTED(btrc_gpu_batch_texture_share(batch, NULL, true, &error_), "needs a texture");
+    REJECTED(btrc_gpu_batch_texture_share(batch, regularTex, true, &error_), "btrc_gpu_texture_create_shared");
+
+    BtrcGpuRenderPassDescriptor pass = pass_on(regularTex, NULL);
+    ACCEPTED(btrc_gpu_batch_render_begin(batch, &pass, &error_));
+    REJECTED(btrc_gpu_batch_texture_share(batch, sharedTex, true, &error_), "inside a render pass");
+    btrc_gpu_batch_render_end(batch);
+
+    CHECK(btrc_gpu_batch_texture_share(batch, sharedTex, false, &error));
+    CHECK(shared_share_calls == 1u && !shared_last_release);
+    CHECK(btrc_gpu_batch_texture_share(batch, sharedTex, true, &error));
+    CHECK(shared_share_calls == 2u && shared_last_release);
+    CHECK(front_run_batch(batch));
+
+    btrc_gpu_texture_destroy(regularTex);
+    btrc_gpu_texture_destroy(sharedTex);
+    btrc_gpu_device_close(device);
+    btrc_gpu_fake_install();
+    printf("PASS shared texture\n");
+}
+
 /* A compute-only device has no pipelines, passes or surfaces to offer. */
 static void test_without_render(void) {
     int window = 0;
@@ -691,6 +802,7 @@ int main(void) {
     test_damaged_present(device);
     btrc_gpu_device_close(device);
     test_dmabuf_import();
+    test_shared_texture();
     test_without_render();
     return front_finish("front_render");
 }

@@ -2444,6 +2444,8 @@ static const BtrcGpuDriver cudaDriver = {
     /* Compute only: no images to import. */
     .texture_import_dmabuf = NULL,
     .batch_present_damaged = NULL,
+    .texture_create_shared = NULL,
+    .batch_texture_share = NULL,
 };
 
 

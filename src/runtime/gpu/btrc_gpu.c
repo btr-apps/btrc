@@ -80,7 +80,7 @@
 /* ------------------------------------------------------------------ */
 
 #define FRONT_MAX_RESOURCES (2u * BTRC_GPU_MAX_BINDING_SLOTS)
-#define FRONT_FEATURE_MASK ((uint32_t)((BTRC_GPU_FEATURE_INDIRECT << 1) - 1u))
+#define FRONT_FEATURE_MASK ((uint32_t)((BTRC_GPU_FEATURE_SHARED_TEXTURE << 1) - 1u))
 #define FRONT_BUFFER_USAGE_MASK ((uint32_t)((BTRC_GPU_BUFFER_COPY_DESTINATION << 1) - 1u))
 #define FRONT_TEXTURE_USAGE_MASK ((uint32_t)((BTRC_GPU_TEXTURE_COPY_DESTINATION << 1) - 1u))
 
@@ -200,6 +200,7 @@ typedef struct FrontTexture {
     BtrcGpuTextureDescriptor descriptor;
     bool borrowed; /* a surface frame: the surface owns it */
     bool retired;  /* a surface frame that was presented or discarded */
+    bool shared;   /* created with btrc_gpu_texture_create_shared */
 } FrontTexture;
 
 typedef struct FrontSampler {
@@ -511,6 +512,7 @@ static const char* front_feature_name(uint32_t feature) {
     case BTRC_GPU_FEATURE_UNIFIED_MEMORY: return "UNIFIED_MEMORY";
     case BTRC_GPU_FEATURE_BLAS: return "BLAS";
     case BTRC_GPU_FEATURE_INDIRECT: return "INDIRECT";
+    case BTRC_GPU_FEATURE_SHARED_TEXTURE: return "SHARED_TEXTURE";
     default: return "an unknown feature";
     }
 }
@@ -1663,6 +1665,68 @@ BtrcGpuTexture* btrc_gpu_texture_import_dmabuf(BtrcGpuDevice* handle, const Btrc
     return (BtrcGpuTexture*)(void*)texture;
 }
 
+BtrcGpuTexture* btrc_gpu_texture_create_shared(BtrcGpuDevice* handle, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuSharedTexture* shared, BtrcGpuError* error) {
+    FrontDevice* device = front_device(handle);
+    FrontTexture* texture;
+    BtrcGpuTexture* backend;
+    const char* label;
+    uint32_t limit;
+    if (shared != NULL) {
+        memset(shared, 0, sizeof *shared);
+        shared->dmabufFd = -1;
+    }
+    if (device == NULL || descriptor == NULL || shared == NULL) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "creating a shared GPU texture needs a device, a descriptor and a shared handle");
+        return NULL;
+    }
+    label = front_text(descriptor->label, "");
+    if ((device->info.features & BTRC_GPU_FEATURE_SHARED_TEXTURE) == 0u || device->driver->texture_create_shared == NULL) {
+        front_fail(error, BTRC_GPU_UNSUPPORTED, "the %s GPU backend creates no shared textures", front_text(device->driver->name, "unnamed"));
+        return NULL;
+    }
+    if (descriptor->dimension != BTRC_GPU_TEXTURE_2D || descriptor->depthOrLayers != 1u) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shared GPU texture '%.60s' must be a 2D texture with one layer", label);
+        return NULL;
+    }
+    if (descriptor->mipLevels != 1u || descriptor->sampleCount != 1u) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shared GPU texture '%.60s' must have one mip level and one sample", label);
+        return NULL;
+    }
+    if (!front_format_valid(descriptor->format) || front_format_is_depth(descriptor->format)) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shared GPU texture '%.60s' needs a color texture format", label);
+        return NULL;
+    }
+    limit = device->info.maxTextureDimension2D;
+    if (descriptor->width == 0u || descriptor->height == 0u || (limit != 0u && (descriptor->width > limit || descriptor->height > limit))) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shared GPU texture '%.60s' is %u x %u texels; each edge must be between 1 and %u", label, (unsigned)descriptor->width, (unsigned)descriptor->height, (unsigned)limit);
+        return NULL;
+    }
+    if (descriptor->usage == 0u || (descriptor->usage & ~FRONT_TEXTURE_USAGE_MASK) != 0u) {
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shared GPU texture '%.60s' has usage 0x%x; at least one existing usage is required", label, (unsigned)descriptor->usage);
+        return NULL;
+    }
+    backend = device->driver->texture_create_shared(device->backend, descriptor, shared, error);
+    if (backend == NULL) {
+        memset(shared, 0, sizeof *shared);
+        shared->dmabufFd = -1;
+        return NULL;
+    }
+    texture = (FrontTexture*)calloc(1u, sizeof *texture);
+    if (texture == NULL) {
+        device->driver->texture_destroy(backend);
+        memset(shared, 0, sizeof *shared);
+        shared->dmabufFd = -1;
+        front_out_of_memory(error);
+        return NULL;
+    }
+    texture->device = device;
+    texture->backend = backend;
+    texture->descriptor = *descriptor;
+    texture->descriptor.label = NULL;
+    texture->shared = true;
+    return (BtrcGpuTexture*)(void*)texture;
+}
+
 BtrcGpuTexture* btrc_gpu_backend_texture(BtrcGpuTexture* handle, uint32_t backend) {
     FrontTexture* texture = front_texture(handle);
     return texture != NULL && !texture->retired && texture->device->driver->backend == backend ? texture->backend : NULL;
@@ -2352,6 +2416,21 @@ bool btrc_gpu_batch_generate_mipmaps(BtrcGpuBatch* handle, BtrcGpuTexture* textu
     }
     if (texture->descriptor.mipLevels == 1u) { return true; }
     return batch->device->driver->batch_generate_mipmaps(batch->backend, texture->backend, error);
+}
+
+bool btrc_gpu_batch_texture_share(BtrcGpuBatch* handle, BtrcGpuTexture* textureHandle, bool release, BtrcGpuError* error) {
+    FrontBatch* batch = front_batch(handle);
+    FrontTexture* texture = front_texture(textureHandle);
+    if (!front_check_outside_pass(batch, "a shared texture transition", error)) { return false; }
+    if (texture == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a shared texture transition needs a texture"); }
+    if (texture->device != batch->device || texture->retired) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the texture of a shared transition belongs to another GPU device or is retired");
+    }
+    if (!texture->shared) {
+        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a shared texture transition requires a texture created with btrc_gpu_texture_create_shared");
+    }
+    if (batch->device->driver->batch_texture_share == NULL) { return true; }
+    return batch->device->driver->batch_texture_share(batch->backend, texture->backend, release, error);
 }
 
 /* ---- Render passes ------------------------------------------------- */

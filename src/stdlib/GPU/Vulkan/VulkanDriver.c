@@ -2765,6 +2765,8 @@ static const BtrcGpuDriver bvk_driver = {
     .texture_import_dmabuf = NULL,
 #endif
     .batch_present_damaged = bvk_batch_present_damaged,
+    .texture_create_shared = NULL,
+    .batch_texture_share = NULL,
 };
 
 

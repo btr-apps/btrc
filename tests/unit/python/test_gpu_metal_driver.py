@@ -43,6 +43,7 @@ RENDER_CASES = (
     "mipmaps",
     "texture_copies",
     "surface",
+    "shared_texture",
 )
 
 

@@ -1043,6 +1043,8 @@ static const BtrcGpuDriver fake_driver = {
     fake_fence_gpu_time,
     NULL,
     fake_batch_present_damaged,
+    NULL,
+    NULL,
 };
 
 static const BtrcGpuDriver* const fake_backends[] = {&fake_driver};

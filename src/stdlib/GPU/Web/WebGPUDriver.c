@@ -2020,6 +2020,8 @@ static const BtrcGpuDriver wg_driver = {
     /* DMA-BUF import is Linux-only. */
     .texture_import_dmabuf = NULL,
     .batch_present_damaged = NULL,
+    .texture_create_shared = NULL,
+    .batch_texture_share = NULL,
 };
 
 const BtrcGpuDriver* btrc_gpu_webgpu_driver(void) { return &wg_driver; }

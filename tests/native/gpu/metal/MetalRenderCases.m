@@ -6,6 +6,7 @@
  * per-instance offset, so instance 0 at (-0.5, 0) and instance 1 at (0.5, 0)
  * fill the left and right halves of a target. */
 #import <Foundation/Foundation.h>
+#import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -720,6 +721,102 @@ static void caseSurface(void) {
 	harnessDriver->surface_destroy(surface);
 }
 
+/* Zero-copy IOSurface-backed shared texture: create, copy a rendered frame
+ * into it across release/acquire barriers, and verify the exact BGRA pixels
+ * directly from IOSurface memory with no CPU readback copy. */
+static void caseSharedTexture(void) {
+	BtrcGpuDeviceInfo info = {0};
+	harnessDriver->device_info(harnessDevice, &info);
+	HARNESS_CHECK((info.features & BTRC_GPU_FEATURE_SHARED_TEXTURE) != 0u, "Metal must advertise BTRC_GPU_FEATURE_SHARED_TEXTURE");
+	HARNESS_CHECK(harnessDriver->texture_create_shared != NULL && harnessDriver->batch_texture_share != NULL,
+		"Metal must populate texture_create_shared and batch_texture_share");
+
+	enum { SHARED_W = 48, SHARED_H = 24 };
+	BtrcGpuTextureDescriptor desc = {
+		.dimension = BTRC_GPU_TEXTURE_2D,
+		.format = BTRC_GPU_FORMAT_BGRA8_UNORM,
+		.width = SHARED_W,
+		.height = SHARED_H,
+		.depthOrLayers = 1u,
+		.mipLevels = 1u,
+		.sampleCount = 1u,
+		.usage = BTRC_GPU_TEXTURE_COPY_DESTINATION | BTRC_GPU_TEXTURE_RENDER_TARGET,
+		.label = "shared-scanout",
+	};
+	BtrcGpuSharedTexture shared = {0};
+	BtrcGpuTexture* sharedTex = harnessDriver->texture_create_shared(harnessDevice, &desc, &shared, &harnessError);
+	HARNESS_CHECK(sharedTex != NULL, "%s", harnessError.message);
+	HARNESS_CHECK(shared.ioSurface != NULL, "shared.ioSurface must be non-NULL");
+	HARNESS_CHECK(shared.dmabufFd == -1, "shared.dmabufFd must be -1 on Metal");
+	HARNESS_CHECK(shared.fourcc == 0x42475241u, "expected 'BGRA' fourcc, got 0x%x", shared.fourcc);
+	HARNESS_CHECK(shared.stride >= SHARED_W * 4u, "shared.stride %u too small", shared.stride);
+
+	/* Frame 1: clear a private BGRA render target to orange, copy to shared
+	 * texture, release for external consumer, and inspect IOSurface directly. */
+	BtrcGpuTexture* source = harnessTexture(BTRC_GPU_TEXTURE_2D, BTRC_GPU_FORMAT_BGRA8_UNORM, SHARED_W, SHARED_H, 1u, 1u, 1u,
+		BTRC_GPU_TEXTURE_RENDER_TARGET | BTRC_GPU_TEXTURE_COPY_SOURCE);
+	BtrcGpuTextureRegion srcRegion = {.texture = source, .width = SHARED_W, .height = SHARED_H, .depth = 1u};
+	BtrcGpuTextureRegion dstRegion = {.texture = sharedTex, .width = SHARED_W, .height = SHARED_H, .depth = 1u};
+
+	BtrcGpuRenderPassDescriptor pass1 = clearPass(source, 1.0f, 0.5f, 0.0f, 1.0f);
+	BtrcGpuBatch* batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_render_begin(batch, &pass1, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_render_end(batch);
+	HARNESS_CHECK(harnessDriver->batch_copy_texture(batch, &srcRegion, &dstRegion, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_texture_share(batch, sharedTex, true, &harnessError), "%s", harnessError.message);
+	harnessFinish(batch);
+
+	IOSurfaceRef surface = (IOSurfaceRef)shared.ioSurface;
+	HARNESS_CHECK(IOSurfaceGetWidth(surface) == SHARED_W && IOSurfaceGetHeight(surface) == SHARED_H, "IOSurface dimensions");
+	HARNESS_CHECK(IOSurfaceGetBytesPerRow(surface) == (size_t)shared.stride, "IOSurface bytesPerRow");
+	HARNESS_CHECK(IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) == kIOReturnSuccess, "IOSurfaceLock frame 1");
+	const unsigned char* base = (const unsigned char*)IOSurfaceGetBaseAddress(surface);
+	HARNESS_CHECK(base != NULL, "IOSurface base address");
+	const unsigned char* p1 = base + 5u * shared.stride + 10u * 4u;
+	HARNESS_CHECK(p1[0] == 0u && abs((int)p1[1] - 128) <= 1 && p1[2] == 255u && p1[3] == 255u,
+		"frame 1 IOSurface BGRA pixel is %u %u %u %u", p1[0], p1[1], p1[2], p1[3]);
+	HARNESS_CHECK(IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL) == kIOReturnSuccess, "IOSurfaceUnlock frame 1");
+
+	/* Frame 2: acquire back, copy teal into the same shared IOSurface, release again. */
+	BtrcGpuRenderPassDescriptor pass2 = clearPass(source, 0.0f, 1.0f, 0.25f, 1.0f);
+	batch = harnessBatch();
+	HARNESS_CHECK(harnessDriver->batch_texture_share(batch, sharedTex, false, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_render_begin(batch, &pass2, &harnessError), "%s", harnessError.message);
+	harnessDriver->batch_render_end(batch);
+	HARNESS_CHECK(harnessDriver->batch_copy_texture(batch, &srcRegion, &dstRegion, &harnessError), "%s", harnessError.message);
+	HARNESS_CHECK(harnessDriver->batch_texture_share(batch, sharedTex, true, &harnessError), "%s", harnessError.message);
+	harnessFinish(batch);
+
+	HARNESS_CHECK(IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) == kIOReturnSuccess, "IOSurfaceLock frame 2");
+	base = (const unsigned char*)IOSurfaceGetBaseAddress(surface);
+	const unsigned char* p2 = base + 5u * shared.stride + 10u * 4u;
+	HARNESS_CHECK(abs((int)p2[0] - 64) <= 1 && p2[1] == 255u && p2[2] == 0u && p2[3] == 255u,
+		"frame 2 IOSurface BGRA pixel is %u %u %u %u", p2[0], p2[1], p2[2], p2[3]);
+	HARNESS_CHECK(IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL) == kIOReturnSuccess, "IOSurfaceUnlock frame 2");
+
+	/* RGBA16_FLOAT HDR shared surface works; unsupported R8_UNORM fails cleanly. */
+	BtrcGpuTextureDescriptor hdrDesc = desc;
+	hdrDesc.format = BTRC_GPU_FORMAT_RGBA16_FLOAT;
+	hdrDesc.width = 16u;
+	hdrDesc.height = 16u;
+	BtrcGpuSharedTexture hdrShared = {0};
+	BtrcGpuTexture* hdrTex = harnessDriver->texture_create_shared(harnessDevice, &hdrDesc, &hdrShared, &harnessError);
+	HARNESS_CHECK(hdrTex != NULL && hdrShared.ioSurface != NULL && hdrShared.fourcc == 0x52476841u && hdrShared.stride >= 16u * 8u,
+		"HDR RGBA16_FLOAT shared texture failed: %s", harnessError.message);
+	harnessDriver->texture_destroy(hdrTex);
+
+	BtrcGpuTextureDescriptor unsupportedDesc = desc;
+	unsupportedDesc.format = BTRC_GPU_FORMAT_R8_UNORM;
+	BtrcGpuSharedTexture badShared = {0};
+	BtrcGpuError badError = {0};
+	HARNESS_CHECK(harnessDriver->texture_create_shared(harnessDevice, &unsupportedDesc, &badShared, &badError) == NULL
+		&& badError.status == BTRC_GPU_UNSUPPORTED,
+		"R8_UNORM shared texture must report BTRC_GPU_UNSUPPORTED");
+
+	harnessDriver->texture_destroy(source);
+	harnessDriver->texture_destroy(sharedTex);
+}
+
 int main(int argc, char** argv) {
 	static const HarnessCase cases[] = {
 		{"instanced_draw", caseInstanced},
@@ -732,6 +829,7 @@ int main(int argc, char** argv) {
 		{"mipmaps", caseMipmaps},
 		{"texture_copies", caseTextureCopies},
 		{"surface", caseSurface},
+		{"shared_texture", caseSharedTexture},
 	};
 	@autoreleasepool {
 		return harnessMain(argc, argv, cases, sizeof cases / sizeof cases[0]);

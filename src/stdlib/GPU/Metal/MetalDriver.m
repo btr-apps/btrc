@@ -35,6 +35,7 @@
 #else
 #import <UIKit/UIKit.h>
 #endif
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -84,7 +85,8 @@ struct BtrcGpuBuffer {
 };
 
 struct BtrcGpuTexture {
-	void* texture; /* id<MTLTexture> */
+	void* texture;   /* id<MTLTexture> */
+	void* ioSurface; /* held IOSurfaceRef for shared textures, or NULL */
 	uint32_t format;
 };
 
@@ -349,6 +351,53 @@ static const BtrcMetalTelemetryHooks* btrcMetalActiveTelemetry(void) {
 
 static atomic_uint_least64_t gBtrcMetalLastPresentedNs = 0u;
 
+/* IOSurface symbols are resolved at runtime from the process image (Metal and
+ * QuartzCore already link IOSurface.framework) so callers that link Metal
+ * without -framework IOSurface still get zero-copy shared scanout surfaces. */
+typedef void* (*BtrcMetalIOSurfaceCreateFn)(CFDictionaryRef properties);
+typedef size_t (*BtrcMetalIOSurfaceGetBytesPerRowFn)(void* surface);
+
+static pthread_once_t gBtrcMetalIOSurfaceOnce = PTHREAD_ONCE_INIT;
+static BtrcMetalIOSurfaceCreateFn gBtrcMetalIOSurfaceCreate = NULL;
+static BtrcMetalIOSurfaceGetBytesPerRowFn gBtrcMetalIOSurfaceGetBytesPerRow = NULL;
+
+static void btrcMetalLoadIOSurface(void) {
+	void* createSym = dlsym(RTLD_DEFAULT, "IOSurfaceCreate");
+	void* strideSym = dlsym(RTLD_DEFAULT, "IOSurfaceGetBytesPerRow");
+	if (createSym != NULL) {
+		memcpy(&gBtrcMetalIOSurfaceCreate, &createSym, sizeof gBtrcMetalIOSurfaceCreate);
+	}
+	if (strideSym != NULL) {
+		memcpy(&gBtrcMetalIOSurfaceGetBytesPerRow, &strideSym, sizeof gBtrcMetalIOSurfaceGetBytesPerRow);
+	}
+}
+
+static bool btrcMetalHasIOSurface(void) {
+	pthread_once(&gBtrcMetalIOSurfaceOnce, btrcMetalLoadIOSurface);
+	return gBtrcMetalIOSurfaceCreate != NULL;
+}
+
+static bool btrcMetalSharedFormat(uint32_t format, uint32_t* pixelFormat, uint32_t* bytesPerElement) {
+	switch (format) {
+	case BTRC_GPU_FORMAT_BGRA8_UNORM:
+	case BTRC_GPU_FORMAT_BGRA8_UNORM_SRGB:
+		*pixelFormat = 0x42475241u; /* 'BGRA' (kCVPixelFormatType_32BGRA) */
+		*bytesPerElement = 4u;
+		return true;
+	case BTRC_GPU_FORMAT_RGBA8_UNORM:
+	case BTRC_GPU_FORMAT_RGBA8_UNORM_SRGB:
+		*pixelFormat = 0x52474241u; /* 'RGBA' (kCVPixelFormatType_32RGBA) */
+		*bytesPerElement = 4u;
+		return true;
+	case BTRC_GPU_FORMAT_RGBA16_FLOAT:
+		*pixelFormat = 0x52476841u; /* 'RGhA' (kCVPixelFormatType_64RGBAHalf) */
+		*bytesPerElement = 8u;
+		return true;
+	default:
+		return false;
+	}
+}
+
 /* Waits on a condition whose mutex the caller holds, until it is signalled
  * or `deadline` (monotonic nanoseconds) passes. UINT64_MAX never expires.
  * Returns false once the deadline has passed. */
@@ -571,6 +620,7 @@ static void btrcMetalDescribeDevice(id<MTLDevice> device, BtrcGpuDeviceInfo* inf
 	if (@available(macOS 14.0, iOS 17.0, *)) { features |= BTRC_GPU_FEATURE_BFLOAT16; }
 	if (device.hasUnifiedMemory) { features |= BTRC_GPU_FEATURE_UNIFIED_MEMORY; }
 	if (MPSSupportsMTLDevice(device)) { features |= BTRC_GPU_FEATURE_BLAS; }
+	if (btrcMetalHasIOSurface()) { features |= BTRC_GPU_FEATURE_SHARED_TEXTURE; }
 	info->features = features;
 	snprintf(info->name, sizeof info->name, "%s", device.name.UTF8String);
 	info->maxBufferSize = (uint64_t)device.maxBufferLength;
@@ -824,6 +874,88 @@ static BtrcGpuTexture* btrcMetalTextureCreate(BtrcGpuDevice* device, const BtrcG
 	}
 }
 
+static BtrcGpuTexture* btrcMetalTextureCreateShared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor,
+	BtrcGpuSharedTexture* shared, BtrcGpuError* error) {
+	@autoreleasepool {
+		if (!btrcMetalHasIOSurface()) {
+			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: IOSurfaceCreate is unavailable in this process");
+			return NULL;
+		}
+		uint32_t pixelFormat = 0u;
+		uint32_t bytesPerElement = 0u;
+		MTLPixelFormat mtlFormat = btrcMetalPixelFormat(descriptor->format);
+		if (mtlFormat == MTLPixelFormatInvalid || !btrcMetalSharedFormat(descriptor->format, &pixelFormat, &bytesPerElement)) {
+			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: shared IOSurface textures do not support format %u", descriptor->format);
+			return NULL;
+		}
+		uint64_t rawRow = (uint64_t)descriptor->width * (uint64_t)bytesPerElement;
+		uint64_t alignedRow = (rawRow + 63ull) & ~63ull;
+		if (alignedRow == 0ull || alignedRow > UINT32_MAX || (uint64_t)descriptor->height > UINT64_MAX / alignedRow) {
+			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: shared IOSurface %ux%u overflows allocation size", descriptor->width, descriptor->height);
+			return NULL;
+		}
+		uint64_t allocSize = alignedRow * (uint64_t)descriptor->height;
+		if (allocSize > (uint64_t)SIZE_MAX) {
+			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: shared IOSurface %ux%u exceeds address space", descriptor->width, descriptor->height);
+			return NULL;
+		}
+		NSDictionary* properties = @{
+			@"IOSurfaceWidth": @(descriptor->width),
+			@"IOSurfaceHeight": @(descriptor->height),
+			@"IOSurfaceBytesPerElement": @(bytesPerElement),
+			@"IOSurfaceBytesPerRow": @(alignedRow),
+			@"IOSurfaceAllocSize": @(allocSize),
+			@"IOSurfacePixelFormat": @(pixelFormat),
+		};
+		void* surface = gBtrcMetalIOSurfaceCreate((__bridge CFDictionaryRef)properties);
+		if (surface == NULL) {
+			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate an IOSurface of %ux%u", descriptor->width, descriptor->height);
+			return NULL;
+		}
+		MTLTextureDescriptor* texture = [[MTLTextureDescriptor alloc] init];
+		texture.textureType = MTLTextureType2D;
+		texture.pixelFormat = mtlFormat;
+		texture.width = descriptor->width;
+		texture.height = descriptor->height;
+		texture.mipmapLevelCount = 1u;
+		MTLTextureUsage usage = MTLTextureUsageShaderRead;
+		if ((descriptor->usage & BTRC_GPU_TEXTURE_STORAGE) != 0u) { usage |= MTLTextureUsageShaderWrite; }
+		if ((descriptor->usage & BTRC_GPU_TEXTURE_RENDER_TARGET) != 0u) { usage |= MTLTextureUsageRenderTarget; }
+		texture.usage = usage;
+		/* IOSurface-backed Metal textures require shared storage mode so GPU,
+		 * host and external compositors share one zero-copy allocation. */
+		texture.storageMode = MTLStorageModeShared;
+		id<MTLTexture> created = [BTRC_METAL(id<MTLDevice>, device->device) newTextureWithDescriptor:texture
+			iosurface:(IOSurfaceRef)surface plane:0];
+		BtrcGpuTexture* record = created == nil ? NULL : calloc(1, sizeof *record);
+		if (record == NULL) {
+			CFRelease((CFTypeRef)surface);
+			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot wrap a %ux%u IOSurface of format %u",
+				descriptor->width, descriptor->height, descriptor->format);
+		} else {
+			if (descriptor->label != NULL) { created.label = [NSString stringWithUTF8String:descriptor->label]; }
+			record->texture = btrcMetalHold(created);
+			record->ioSurface = surface;
+			record->format = descriptor->format;
+			size_t actualStride = gBtrcMetalIOSurfaceGetBytesPerRow != NULL
+				? gBtrcMetalIOSurfaceGetBytesPerRow(surface)
+				: (size_t)alignedRow;
+			shared->ioSurface = surface;
+			shared->dmabufFd = -1;
+			shared->fourcc = pixelFormat;
+			shared->stride = (uint32_t)actualStride;
+			shared->offset = 0u;
+			shared->modifier = 0u;
+		}
+		BTRC_METAL_DROP(created);
+		BTRC_METAL_DROP(texture);
+		if (record != NULL && btrcGpuTelemetryIsActive()) {
+			btrcGpuTelemetryEmitMemory((uint64_t)[BTRC_METAL(id<MTLDevice>, device->device) currentAllocatedSize]);
+		}
+		return record;
+	}
+}
+
 static void btrcMetalTextureDestroy(BtrcGpuTexture* texture) {
 	if (texture == NULL) { return; }
 	void* deviceRef = NULL;
@@ -831,6 +963,7 @@ static void btrcMetalTextureDestroy(BtrcGpuTexture* texture) {
 		deviceRef = btrcMetalHold(BTRC_METAL(id<MTLTexture>, texture->texture).device);
 	}
 	btrcMetalRetire(texture->texture, 0u);
+	btrcMetalRetire(texture->ioSurface, 0u);
 	free(texture);
 	if (deviceRef != NULL) {
 		btrcGpuTelemetryEmitMemory((uint64_t)[BTRC_METAL(id<MTLDevice>, deviceRef) currentAllocatedSize]);
@@ -1695,6 +1828,17 @@ static bool btrcMetalBatchGenerateMipmaps(BtrcGpuBatch* batch, BtrcGpuTexture* t
 		[btrcMetalBlitEncoder(batch) generateMipmapsForTexture:BTRC_METAL(id<MTLTexture>, texture->texture)];
 		return true;
 	}
+}
+
+static bool btrcMetalBatchTextureShare(BtrcGpuBatch* batch, BtrcGpuTexture* texture, bool release, BtrcGpuError* error) {
+	/* Ending any active encoder orders prior writes before command-buffer
+	 * completion. IOSurface-backed textures use MTLStorageModeShared and are
+	 * coherent across Metal and external display consumers at batch completion. */
+	(void)texture;
+	(void)release;
+	(void)error;
+	btrcMetalEndEncoders(batch);
+	return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2602,6 +2746,8 @@ const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
 		/* DMA-BUF import is Linux-only. */
 		.texture_import_dmabuf = NULL,
 		.batch_present_damaged = NULL,
+		.texture_create_shared = btrcMetalTextureCreateShared,
+		.batch_texture_share = btrcMetalBatchTextureShare,
 	};
 	return &driver;
 }

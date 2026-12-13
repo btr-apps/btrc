@@ -53,6 +53,11 @@ name = "MetalPerformanceShaders"
 modules = ["Driver"]
 os = ["macos", "ios"]
 
+[[native.frameworks]]
+name = "IOSurface"
+modules = ["Driver"]
+os = ["macos", "ios"]
+
 [[native.sources]]
 path = "Vulkan/VulkanDriver.c"
 language = "c"
