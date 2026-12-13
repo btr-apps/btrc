@@ -1,0 +1,30 @@
+//! Optional input-transparency overlay capability for native GPU views.
+//!
+//! A GPU view that implements `IGPUViewOverlay` can float above native controls
+//! or scroll views (for example, instanced stereo meters or rotary dials) while
+//! letting pointer, scroll, and touch hit-testing pass directly through to the
+//! native views underneath.
+//!
+//! @example Make a GPU view overlay input-transparent
+//! ```btrc no-run
+//! import Library.UI.Native;
+//! import Library.UI.Native.GPUViewOverlay;
+//!
+//! var view = GUI.createGPUView(false);
+//! var overlay = (IGPUViewOverlay?)view;
+//! if (overlay != null) {
+//! 	overlay.makeInputTransparent();
+//! 	if (!overlay.isInputTransparent()) { return 1; }
+//! }
+//! ```
+
+/// Capability interface for GPU views that can become input-transparent overlays.
+interface IGPUViewOverlay {
+	/// Configures this GPU view so pointer, scroll, and touch hit-testing passes
+	/// through to sibling or ancestor views beneath it.
+	void makeInputTransparent();
+	/// Reports whether hit-testing currently passes through this GPU view.
+	///
+	/// @returns true after `makeInputTransparent()` has taken effect
+	bool isInputTransparent();
+}

@@ -1,0 +1,113 @@
+import Library.GPU.GPUPresentation;
+import Library.Interop.Callback;
+import Library.Testing.Expect;
+import Library.Testing.QA;
+import Library.UI.Native;
+import Library.UI.Native.GPUViewOverlay;
+import Library.UI.Native.IWindow;
+
+class PresentationProbe implements IWindowDisplayFrameHandler, IApplicationWork {
+	public IWindow window;
+	public int ticks = 0;
+	public int displayed = 0;
+	public unsigned long long firstSeq = 0ULL;
+	public bool done = false;
+
+	public PresentationProbe(IWindow window) { self.window = window; }
+
+	public @ui void displayFrame(DisplayFrameEvent event) {
+		if (self.done) { return; }
+		self.ticks++;
+		if (self.ticks == 1) {
+			self.firstSeq = event.sequence;
+			self.window.requestPresentation(event.sequence);
+			var pending = self.window.presentation(event.sequence);
+			Expect.isTrue(pending.status == GPU_PRESENTATION_PENDING, "first request must start pending");
+			return;
+		}
+		var receipt = self.window.presentation(self.firstSeq);
+		if (receipt.status == GPU_PRESENTATION_DISPLAYED) {
+			Expect.isTrue(receipt.displaySequence == self.firstSeq, "sequence mismatch");
+			Expect.isTrue(receipt.source != GPU_PRESENTATION_SOURCE_NONE, "missing presentation source");
+			Expect.isTrue(receipt.surfaceId != 0ULL, "missing surfaceId");
+			Expect.isTrue(receipt.generation != 0ULL, "missing generation");
+			Expect.isTrue(receipt.frameNumber != 0ULL, "missing frameNumber");
+			Expect.isTrue(receipt.nativeId != 0ULL, "missing nativeId");
+			Expect.isTrue(receipt.outputId != 0ULL, "missing outputId");
+			Expect.isTrue(receipt.submittedNs > 0LL && receipt.presentedNs >= receipt.submittedNs, "invalid timestamps");
+			self.displayed++;
+			self.done = true;
+			self.window.setDisplayFrameActive(false);
+			GUI.requestQuit();
+		} else if (self.ticks >= 8) {
+			self.done = true;
+			self.window.setDisplayFrameActive(false);
+			GUI.requestQuit();
+		}
+	}
+
+	public @ui void run() {
+		if (!self.done) {
+			self.done = true;
+			self.window.setDisplayFrameActive(false);
+			GUI.requestQuit();
+		}
+	}
+}
+
+int main() {
+	GUI.initialize(32);
+	var window = GUI.createWindow("OverlayAndPresentation", 240.0, 160.0);
+	var container = GUI.createContainer();
+	var button = GUI.createButton("Underneath");
+	var gpuView = GUI.createGPUView(false);
+	container.attach(button);
+	container.attach(gpuView);
+	window.attachRoot(container);
+	button.arrange(0.0, 0.0, 120.0, 32.0);
+	gpuView.arrange(0.0, 0.0, 240.0, 160.0);
+
+	// 1. IGPUViewOverlay contract: default false, true after makeInputTransparent().
+	var overlay = (IGPUViewOverlay?)gpuView;
+	Expect.isTrue(overlay != null, "native GPUView must implement IGPUViewOverlay");
+	if (overlay != null) {
+		Expect.isFalse(overlay.isInputTransparent(), "GPUView must not start input-transparent");
+		overlay.makeInputTransparent();
+		Expect.isTrue(overlay.isInputTransparent(), "GPUView must report input-transparent after makeInputTransparent()");
+	}
+
+	// 1b. QAProcessMetrics.allocations() contract: disabled by default, live counters when enabled.
+	var allocOff = QAProcessMetrics.allocations();
+	Expect.isTrue(allocOff.calls < 0LL && allocOff.bytes < 0LL, "allocations must be disabled by default");
+	QAProcessMetrics.setAllocationCounting(true);
+	var allocOn = QAProcessMetrics.allocations();
+	Expect.isTrue(allocOn.calls >= 0LL && allocOn.programCalls >= 0LL && allocOn.bytes >= 0LL, "enabled allocations must report non-negative counters");
+	QAProcessMetrics.setAllocationCounting(false);
+
+	// 2. Presentation ring semantics before display frames run.
+	var unrequested = window.presentation(999ULL);
+	Expect.isTrue(unrequested.status == GPU_PRESENTATION_UNAVAILABLE, "unrequested sequence must be unavailable");
+	window.requestPresentation(10ULL);
+	var pending = window.presentation(10ULL);
+	Expect.isTrue(pending.status == GPU_PRESENTATION_PENDING, "requested sequence must be pending");
+	for (unsigned long long seq = 11ULL; seq <= 80ULL; seq++) {
+		window.requestPresentation(seq);
+	}
+	var expired = window.presentation(10ULL);
+	Expect.isTrue(expired.status == GPU_PRESENTATION_EXPIRED, "evicted sequence must report expired");
+
+	// 3. Live display-frame presentation receipt resolution (uncapped so headless/background completes fast).
+	var probe = PresentationProbe(window);
+	var scope = window.scope();
+	var reg = window.onDisplayFrame(probe, scope);
+	window.setDisplayFramePacing(DISPLAY_FRAME_PACING_UNCAPPED);
+	window.show();
+	window.setDisplayFrameActive(true);
+	var timeout = GUI.postAfter(2.0, probe);
+	GUI.run();
+	(void)timeout;
+	(void)reg;
+	Expect.isTrue(probe.displayed == 1, f"expected 1 displayed presentation receipt, got {probe.displayed} after {probe.ticks} ticks");
+	print("GPUOverlayAndPresentationLive OK");
+	return 0;
+}

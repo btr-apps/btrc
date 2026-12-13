@@ -1,6 +1,7 @@
 import Library.Interop.Callback;
 import Library.Core.Math;
 import Library.Media.Image;
+import Library.UI.Native.GPUViewOverlay;
 import Library.UI.Native.IGPUView;
 import Library.UI.Native.IView;
 import Library.UI.Native.Shim;
@@ -36,7 +37,7 @@ interface IShimGPUView extends IGPUView {
 	void showThrough();
 }
 
-class ShimGPUView extends ShimNodeView implements IShimGPUView {
+class ShimGPUView extends ShimNodeView implements IShimGPUView, IGPUViewOverlay {
 	private BtrcShimChildSurface* _childSurface = null;
 	private BtrcShimWindow* _childWindow = null;
 	private bool _childPlaced = false;
@@ -78,6 +79,19 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView {
 
 	/// Reports whether this GPU view presents directly through its own native child surface.
 	public bool hasDirectSurface() { return self._childSurface != null; }
+
+	/// Configures this GPU view so pointer, scroll, and touch hit-testing passes
+	/// straight through to sibling or ancestor views underneath.
+	public void makeInputTransparent() {
+		self.requireOpen();
+		self.node().inputTransparent = true;
+	}
+
+	/// Reports whether hit-testing currently passes through this GPU view.
+	public bool isInputTransparent() {
+		self.requireOpen();
+		return self.node().inputTransparent;
+	}
 
 	/* Composite this view's frames with premultiplied alpha from now on, so
 	 * a material placed before it shows where they are transparent. */

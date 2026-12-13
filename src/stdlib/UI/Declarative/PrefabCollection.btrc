@@ -852,6 +852,29 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 		return emitted;
 	}
 
+	/// Reports whether this collection lays out strips along the horizontal axis.
+	///
+	/// @returns true after `horizontal(...)` was configured
+	public bool isHorizontal() { return self._stripWidth > 0.0; }
+
+	/// Translates a cell's precomputed box into document coordinates (before
+	/// subtracting the viewport scroll offset), so resident GPU programs keep
+	/// stable slot geometry while scrolling.
+	///
+	/// @param index resident row
+	/// @param node template node
+	/// @returns box in document logical points
+	public BoundingBox documentBox(int index, int node) {
+		BoundingBox box = self.geometry.box(node);
+		float start = (float)self._starts[self.slot(index)];
+		if (self._stripWidth > 0.0) { box.x += start; }
+		else {
+			box.x += (float)((double)(index % self._columns) * self._width);
+			box.y += start;
+		}
+		return box;
+	}
+
 	/// Translates a cell's precomputed box into viewport coordinates.
 	///
 	/// @param index resident row

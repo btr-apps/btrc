@@ -16,7 +16,11 @@
 //!     records.set(1, layout.offset("value"), 0.5f);
 //!     if (layout.stride != 5 || layout.offset("color") != 1 || records.get(1, 0) != 0.5f || records.box(1).y != 10.0f) { return 1; }
 
+import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
+import Library.GPU.GPUBuffer;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUSurfaceRenderer;
 import Library.UI.Layout.BoundingBox;
 import Library.UI.Render.UIRenderCommandBuffer;
 
@@ -81,6 +85,8 @@ class PrefabRecords {
 	public PrefabRecordLayout layout;
 	/// How many instances the arrays hold.
 	public int capacity;
+	/// Monotonic edit counter incremented whenever `set` writes a changed float.
+	public long long revision = 0LL;
 	private Vector<float> _values = [];
 	private Vector<float> _boxes = [];
 
@@ -107,7 +113,12 @@ class PrefabRecords {
 	/// @param instance from 0 below `capacity`
 	/// @param offset the float within the record
 	/// @param value the value
-	public void set(int instance, int offset, float value) { self._values.set(instance * self.layout.stride + offset, value); }
+	public void set(int instance, int offset, float value) {
+		int index = instance * self.layout.stride + offset;
+		if (self._values.get(index) == value) { return; }
+		self._values.set(index, value);
+		self.revision++;
+	}
 
 	/// An instance's box.
 	///
@@ -147,4 +158,323 @@ interface IPrefabPainter {
 	/// @param count how many
 	/// @param z the draw order
 	void paint(UIRenderCommandBuffer commands, PrefabRecords records, int first, int count, int z);
+}
+
+/// Resident GPU rendering program attached to one draw operation of a `PrefabBatch`.
+///
+/// Implementations retain device-resident slot buffers, upload only changed slot
+/// boxes or field ranges per frame with zero heap allocation, and encode instanced
+/// draws directly into the open `GPUSurfaceRenderer` pass.
+interface IPrefabGPUProgram {
+	/// Program name used for diagnostics.
+	///
+	/// @returns program name
+	string name();
+	/// Expected per-slot float record layout.
+	///
+	/// @returns record layout
+	PrefabRecordLayout record();
+	/// Maximum number of resident physical slots backed by this program's GPU buffers.
+	///
+	/// @returns slot capacity
+	int capacity();
+	/// Clears committed frame tracking so the next draw replays every visible slot.
+	void resetTracking();
+	/// Checks whether the current visible window, document boxes, or slot records
+	/// differ from the last acknowledged presentation.
+	///
+	/// @param records per-slot record values owned by the collection
+	/// @param visibleFirst first visible logical index
+	/// @param visibleEnd exclusive end of visible logical indices
+	/// @param scrollX horizontal viewport scroll offset in logical points
+	/// @param scrollY vertical viewport scroll offset in logical points
+	/// @param boxes staged document-space slot boxes (`x, y, width, height`, negative width when hidden)
+	/// @returns true when the target needs a redraw
+	bool needsDraw(PrefabRecords records, int visibleFirst, int visibleEnd, float scrollX, float scrollY, Array<Float4> boxes);
+	/// Uploads dirty slot geometry and fields, then records the instanced draw into `target`.
+	///
+	/// @param target surface renderer with an open render pass
+	/// @param scale backing pixels per logical point
+	/// @param records per-slot record values owned by the collection
+	/// @param visibleFirst first visible logical index
+	/// @param visibleEnd exclusive end of visible logical indices
+	/// @param scrollX horizontal viewport scroll offset in logical points
+	/// @param scrollY vertical viewport scroll offset in logical points
+	/// @param boxes staged document-space slot boxes (`x, y, width, height`, negative width when hidden)
+	void draw(GPUSurfaceRenderer target, float scale, PrefabRecords records, int visibleFirst, int visibleEnd, float scrollX, float scrollY, Array<Float4> boxes);
+	/// Acknowledges or rejects the most recent draw once presentation succeeds or is discarded.
+	///
+	/// @param submitted true when the frame was submitted, false when discarded or retried
+	void presented(bool submitted);
+	/// Releases GPU buffers and pipelines owned by this program.
+	void close();
+}
+
+/// Shared zero-allocation resident GPU slot buffer manager for `IPrefabGPUProgram`
+/// implementations. Tracks committed vs staged slot boxes and record floats, uploads
+/// only contiguous dirty ranges into device-resident `GPUBuffer` storage, and rolls
+/// back cleanly when a frame is discarded before submission.
+class PrefabGPUSlotStore {
+	/// Number of physical ring slots backed on the GPU.
+	public int capacity;
+	/// Number of floats stored per slot record.
+	public int stride;
+	/// Device-resident float buffer storing `capacity * stride` record floats.
+	public GPUBuffer<float> fieldBuffer;
+	/// Device-resident box buffer storing `capacity` document-space `Float4(x, y, width, height)` boxes.
+	public GPUBuffer<Float4> boxBuffer;
+	/// Record field bytes uploaded during the last `sync`.
+	public long long fieldBytes = 0LL;
+	/// Slot geometry bytes uploaded during the last `sync`.
+	public long long geometryBytes = 0LL;
+	/// Total bytes uploaded (`geometryBytes + fieldBytes`) during the last `sync`.
+	public long long uploadedBytes = 0LL;
+	/// Total uploaded bytes acknowledged by the last `presented(true)`, or 0 on discard.
+	public long long submittedBytes = 0LL;
+	/// Number of coalesced GPU upload ranges issued during the last `sync`.
+	public int uploadRanges = 0;
+	/// Number of individual record floats uploaded during the last `sync`.
+	public int uploadedFields = 0;
+	/// Number of distinct physical slots with record fields uploaded during the last `sync`.
+	public int uploadedRecords = 0;
+
+	private Array<float> _committedFields;
+	private Array<float> _stagedFields;
+	private Array<Float4> _committedBoxes;
+	private Array<Float4> _stagedBoxes;
+	private Array<unsigned char> _committedBoxValid;
+	private Array<unsigned char> _committedFieldValid;
+	private Array<unsigned char> _stagedSlotVisible;
+	private Array<unsigned char> _stagedSlotShown;
+	private Array<unsigned char> _slotTouched;
+	private bool _hasPresented = false;
+	private int _committedFirst = 0;
+	private int _committedEnd = 0;
+	private float _committedScrollX = 0.0f;
+	private float _committedScrollY = 0.0f;
+	private long long _committedRecordsRevision = -1LL;
+	private bool _hasPendingDraw = false;
+	private int _pendingFirst = 0;
+	private int _pendingEnd = 0;
+	private float _pendingScrollX = 0.0f;
+	private float _pendingScrollY = 0.0f;
+	private long long _pendingRecordsRevision = -1LL;
+	private bool _closed = false;
+
+	/// Allocates resident GPU buffers and preallocated CPU shadow tables for `capacity` slots.
+	///
+	/// @param device ready GPU device
+	/// @param capacity physical slot count (at least 1)
+	/// @param stride floats per slot record (at least 1)
+	public PrefabGPUSlotStore(GPUDevice device, int capacity, int stride) {
+		if (capacity < 1 || stride < 1) { throw "PrefabGPUSlotStore requires positive capacity and stride"; }
+		self.capacity = capacity;
+		self.stride = stride;
+		self.fieldBuffer = new GPUBuffer<float>(device, capacity * stride, GPU_BUFFER_DEVICE, GPU_BUFFER_USE_STORAGE);
+		self.boxBuffer = new GPUBuffer<Float4>(device, capacity, GPU_BUFFER_DEVICE, GPU_BUFFER_USE_STORAGE);
+		self._committedFields = new Array<float>(capacity * stride);
+		self._stagedFields = new Array<float>(capacity * stride);
+		self._committedBoxes = new Array<Float4>(capacity);
+		self._stagedBoxes = new Array<Float4>(capacity);
+		self._committedBoxValid = new Array<unsigned char>(capacity);
+		self._committedFieldValid = new Array<unsigned char>(capacity);
+		self._stagedSlotVisible = new Array<unsigned char>(capacity);
+		self._stagedSlotShown = new Array<unsigned char>(capacity);
+		self._slotTouched = new Array<unsigned char>(capacity);
+	}
+
+	private class bool sameBox(Float4 a, Float4 b) {
+		return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+	}
+
+	/// Reports whether the GPU buffers are still open.
+	///
+	/// @returns false after `close()`
+	public bool isOpen() { return !self._closed; }
+
+	/// Resets committed slot tracking without reallocating buffers so the next frame replays all visible slots.
+	public void resetTracking() {
+		self._hasPresented = false;
+		self._hasPendingDraw = false;
+		self._committedFirst = 0;
+		self._committedEnd = 0;
+		self._committedScrollX = 0.0f;
+		self._committedScrollY = 0.0f;
+		self._committedRecordsRevision = -1LL;
+		for (int s = 0; s < self.capacity; s++) {
+			self._committedBoxValid[s] = (unsigned char)0;
+			self._committedFieldValid[s] = (unsigned char)0;
+		}
+		self.fieldBytes = 0LL;
+		self.geometryBytes = 0LL;
+		self.uploadedBytes = 0LL;
+		self.submittedBytes = 0LL;
+		self.uploadRanges = 0;
+		self.uploadedFields = 0;
+		self.uploadedRecords = 0;
+	}
+
+	/// Checks whether any visible slot's viewport, box, visibility, or record float
+	/// differs from the last acknowledged presentation.
+	///
+	/// @param records per-slot record table
+	/// @param visibleFirst first visible logical index
+	/// @param visibleEnd exclusive end of visible logical indices
+	/// @param scrollX horizontal scroll offset in logical points
+	/// @param scrollY vertical scroll offset in logical points
+	/// @param boxes staged document-space boxes by physical slot
+	/// @returns true when a redraw is required
+	public bool needsDraw(PrefabRecords records, int visibleFirst, int visibleEnd, float scrollX, float scrollY, Array<Float4> boxes) {
+		if (self._closed) { return false; }
+		if (!self._hasPresented) { return true; }
+		if (visibleFirst != self._committedFirst || visibleEnd != self._committedEnd || scrollX != self._committedScrollX || scrollY != self._committedScrollY) {
+			return true;
+		}
+		bool checkFields = records.revision != self._committedRecordsRevision;
+		for (int index = visibleFirst; index < visibleEnd; index++) {
+			int slot = index % self.capacity;
+			Float4 box = boxes[slot];
+			if (self._committedBoxValid[slot] == (unsigned char)0 || !PrefabGPUSlotStore.sameBox(self._committedBoxes[slot], box)) {
+				return true;
+			}
+			if (box.z > 0.0f && box.w > 0.0f) {
+				if (self._committedFieldValid[slot] == (unsigned char)0) { return true; }
+				if (checkFields) {
+					int base = slot * self.stride;
+					for (int f = 0; f < self.stride; f++) {
+						if (records.get(slot, f) != self._committedFields[base + f]) { return true; }
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	/// Diffs visible slots against the last acknowledged state and uploads only
+	/// contiguous dirty box and field spans into the device-resident buffers.
+	///
+	/// @param records per-slot record table
+	/// @param visibleFirst first visible logical index
+	/// @param visibleEnd exclusive end of visible logical indices
+	/// @param scrollX horizontal scroll offset in logical points
+	/// @param scrollY vertical scroll offset in logical points
+	/// @param boxes staged document-space boxes by physical slot
+	public void sync(PrefabRecords records, int visibleFirst, int visibleEnd, float scrollX, float scrollY, Array<Float4> boxes) {
+		if (self._closed) { throw "PrefabGPUSlotStore is closed"; }
+		self.fieldBytes = 0LL;
+		self.geometryBytes = 0LL;
+		self.uploadedBytes = 0LL;
+		self.submittedBytes = 0LL;
+		self.uploadRanges = 0;
+		self.uploadedFields = 0;
+		self.uploadedRecords = 0;
+		for (int s = 0; s < self.capacity; s++) {
+			self._stagedSlotVisible[s] = (unsigned char)0;
+			self._stagedSlotShown[s] = (unsigned char)0;
+			self._slotTouched[s] = (unsigned char)0;
+		}
+		for (int index = visibleFirst; index < visibleEnd; index++) {
+			int slot = index % self.capacity;
+			self._stagedSlotVisible[slot] = (unsigned char)1;
+			Float4 box = boxes[slot];
+			self._stagedBoxes[slot] = box;
+			if (box.z > 0.0f && box.w > 0.0f) {
+				self._stagedSlotShown[slot] = (unsigned char)1;
+				int base = slot * self.stride;
+				for (int f = 0; f < self.stride; f++) {
+					self._stagedFields[base + f] = records.get(slot, f);
+				}
+			}
+		}
+		int slot = 0;
+		while (slot < self.capacity) {
+			bool dirty = self._stagedSlotVisible[slot] != (unsigned char)0 && (self._committedBoxValid[slot] == (unsigned char)0 || !PrefabGPUSlotStore.sameBox(self._committedBoxes[slot], self._stagedBoxes[slot]));
+			if (!dirty) { slot++; continue; }
+			int runStart = slot;
+			slot++;
+			while (slot < self.capacity) {
+				bool nextDirty = self._stagedSlotVisible[slot] != (unsigned char)0 && (self._committedBoxValid[slot] == (unsigned char)0 || !PrefabGPUSlotStore.sameBox(self._committedBoxes[slot], self._stagedBoxes[slot]));
+				if (!nextDirty) { break; }
+				slot++;
+			}
+			int count = slot - runStart;
+			self.boxBuffer.write(self._stagedBoxes, runStart, runStart, count);
+			self.geometryBytes += (long long)count * 16LL;
+			self.uploadRanges++;
+		}
+		int totalFloats = self.capacity * self.stride;
+		int elem = 0;
+		while (elem < totalFloats) {
+			int s = elem / self.stride;
+			bool dirty = self._stagedSlotShown[s] != (unsigned char)0 && (self._committedFieldValid[s] == (unsigned char)0 || self._committedFields[elem] != self._stagedFields[elem]);
+			if (!dirty) { elem++; continue; }
+			int runStart = elem;
+			elem++;
+			while (elem < totalFloats) {
+				int ns = elem / self.stride;
+				bool nextDirty = self._stagedSlotShown[ns] != (unsigned char)0 && (self._committedFieldValid[ns] == (unsigned char)0 || self._committedFields[elem] != self._stagedFields[elem]);
+				if (!nextDirty) { break; }
+				elem++;
+			}
+			int count = elem - runStart;
+			self.fieldBuffer.write(self._stagedFields, runStart, runStart, count);
+			self.fieldBytes += (long long)count * 4LL;
+			self.uploadedFields += count;
+			self.uploadRanges++;
+			for (int k = runStart; k < elem; k++) {
+				int ks = k / self.stride;
+				if (self._slotTouched[ks] == (unsigned char)0) {
+					self._slotTouched[ks] = (unsigned char)1;
+					self.uploadedRecords++;
+				}
+			}
+		}
+		self.uploadedBytes = self.geometryBytes + self.fieldBytes;
+		self._hasPendingDraw = true;
+		self._pendingFirst = visibleFirst;
+		self._pendingEnd = visibleEnd;
+		self._pendingScrollX = scrollX;
+		self._pendingScrollY = scrollY;
+		self._pendingRecordsRevision = records.revision;
+	}
+
+	/// Acknowledges or discards the staged diff from the last `sync`.
+	///
+	/// @param submitted true when the frame was submitted, false when discarded
+	public void presented(bool submitted) {
+		if (!submitted || !self._hasPendingDraw) {
+			self._hasPendingDraw = false;
+			self.submittedBytes = 0LL;
+			return;
+		}
+		for (int s = 0; s < self.capacity; s++) {
+			if (self._stagedSlotVisible[s] != (unsigned char)0) {
+				self._committedBoxes[s] = self._stagedBoxes[s];
+				self._committedBoxValid[s] = (unsigned char)1;
+			}
+			if (self._stagedSlotShown[s] != (unsigned char)0) {
+				int base = s * self.stride;
+				for (int f = 0; f < self.stride; f++) {
+					self._committedFields[base + f] = self._stagedFields[base + f];
+				}
+				self._committedFieldValid[s] = (unsigned char)1;
+			}
+		}
+		self._hasPresented = true;
+		self._committedFirst = self._pendingFirst;
+		self._committedEnd = self._pendingEnd;
+		self._committedScrollX = self._pendingScrollX;
+		self._committedScrollY = self._pendingScrollY;
+		self._committedRecordsRevision = self._pendingRecordsRevision;
+		self._hasPendingDraw = false;
+		self.submittedBytes = self.uploadedBytes;
+	}
+
+	/// Closes the resident device buffers. Idempotent.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		self.fieldBuffer.close();
+		self.boxBuffer.close();
+	}
 }

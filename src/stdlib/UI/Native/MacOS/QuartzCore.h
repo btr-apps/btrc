@@ -1,6 +1,12 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 
+@interface BtrcMetalHostView : NSView
++ (instancetype)newHostView;
+- (void)setBtrcInputTransparent:(BOOL)transparent;
+- (BOOL)btrcInputTransparent;
+@end
+
 @interface CAMetalLayer (BtrcEDR)
 - (void)btrcSetExtendedSRGB:(BOOL)enabled;
 /* Layer-hosting geometry: drawn centred, never stretched, while a resize

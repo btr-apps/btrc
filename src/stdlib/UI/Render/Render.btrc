@@ -17,4 +17,6 @@ import Library.UI.Render.UIGlyphAtlas;
 import Library.UI.Render.UIRenderCommand;
 import Library.UI.Render.UIRenderCommandBuffer;
 import Library.UI.Render.UIRenderShaders;
+import Library.UI.Render.UIRotaryProgram;
+import Library.UI.Render.UIStereoMeterProgram;
 import Library.UI.Render.UISurface;

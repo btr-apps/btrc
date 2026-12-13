@@ -1,0 +1,384 @@
+//! Resident instanced stereo peak-meter GPU program for `PrefabBatch`.
+//!
+//! Keeps one device-resident `PrefabGPUSlotStore` indexed by physical ring slot
+//! (`left`, `right` linear levels plus document-space row boxes). Scrolling updates
+//! only the per-draw scroll uniform with zero buffer uploads; changing one meter
+//! channel uploads only the changed 4-byte float range.
+//!
+//! @example Attach a stereo meter program to a prefab batch
+//! ```btrc no-run
+//! import Library.GPU.GPUDevice;
+//! import Library.GPU.GPUTexture;
+//! import Library.UI.Render.UIStereoMeterProgram;
+//!
+//! var device = GPUDevice.openHeadless();
+//! var program = UIStereoMeterProgram(device, GPU_FORMAT_RGBA8_UNORM, 32);
+//! program.close();
+//! device.close();
+//! ```
+
+import Library.Core.Collections.Array;
+import Library.GPU.GPUBuffer;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPURenderPass;
+import Library.GPU.GPURenderPipeline;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.UI.Native.IGPUView;
+import Library.UI.Native.ShapeDistance;
+import Library.UI.Render.PrefabPainter;
+
+/// Per-draw uniform parameters shared by every visible stereo meter instance.
+struct UIStereoMeterFrame {
+	/// Target render-pass dimensions in backing pixels.
+	Float2 viewport;
+	/// Viewport scroll offset in logical points (`x`, `y`).
+	Float2 scroll;
+	/// Backing pixels per logical point.
+	float scale;
+	/// Physical ring slot of `visibleFirst` (`visibleFirst % capacity`).
+	int firstSlot;
+	/// Total physical slot capacity of the resident buffers.
+	int capacity;
+	/// Unused alignment padding.
+	int reserved;
+};
+
+/// Vertex-to-pixel interpolants for one stereo meter row quad.
+struct UIStereoMeterVaryings {
+	/// Clip-space vertex position.
+	@position Float4 position;
+	/// Fragment position in target backing pixels.
+	Float2 pixel;
+	/// Physical slot index into the resident box and field buffers.
+	@flat int slot;
+};
+
+/// Expands one quad vertex index (0..5) into unit corners (0..1, 0..1).
+///
+/// @param vertex vertex index from 0 to 5
+/// @returns unit corner coordinate
+Float2 uiStereoMeterCorner(int vertex) {
+	float x = vertex == 1 || vertex == 2 || vertex == 4 ? 1.0f : 0.0f;
+	float y = vertex == 2 || vertex == 4 || vertex == 5 ? 1.0f : 0.0f;
+	return Float2(x, y);
+}
+
+/// Converts a linear audio peak level into the meter's normalized dB scale
+/// (`[-54 dB, 0 dB]` -> `[0, 1]`), matching double-precision threshold boundaries.
+///
+/// @param linear peak amplitude in `[0, 1]`
+/// @returns normalized level in `[0, 1]`
+float uiStereoMeterNorm(float linear) {
+	if (linear <= 0.0005f) { return 0.0f; }
+	// 20 / (54 * log2(10)) = 0.11149257828...
+	float norm = 1.0f + log2(linear) * 0.111492578f;
+	return clamp(norm, 0.0f, 1.0f);
+}
+
+/// Evaluates whether a stereo pair exceeds the `-52.92 dB` (`norm > 0.02`) floor
+/// using the exact float32 linear threshold derived in double precision.
+///
+/// @param linear linear peak amplitude
+/// @returns true when above the silence cutoff
+bool uiStereoMeterActive(float linear) {
+	return linear > 0.002259435597807169f;
+}
+
+/// Chooses the stereo meter bar colour from exact double-derived float32
+/// thresholds (`norm >= 0.96` red, `norm >= 0.80` amber, otherwise green).
+///
+/// @param linear linear peak amplitude
+/// @returns straight-alpha RGBA colour
+Float4 uiStereoMeterColor(float linear) {
+	if (linear >= 0.7798301577568054f) {
+		return Float4(232.0f / 255.0f, 62.0f / 255.0f, 62.0f / 255.0f, 1.0f);
+	}
+	if (linear >= 0.28840315341949463f) {
+		return Float4(236.0f / 255.0f, 186.0f / 255.0f, 46.0f / 255.0f, 1.0f);
+	}
+	return Float4(56.0f / 255.0f, 208.0f / 255.0f, 108.0f / 255.0f, 1.0f);
+}
+
+/// Places one row's stereo meter quad covering both channels plus a 1 px AA margin.
+@gpu(vertex) UIStereoMeterVaryings uiStereoMeterVertex(VertexContext context, UIStereoMeterFrame frame, ReadBuffer<Float4> boxes, ReadBuffer<float> fields) {
+	int slot = (frame.firstSlot + context.instanceIndex) % frame.capacity;
+	Float4 box = boxes[slot];
+	float leftLinear = fields[slot * 2];
+	float rightLinear = fields[slot * 2 + 1];
+	UIStereoMeterVaryings out;
+	out.slot = slot;
+	if (box.z <= 0.0f || box.w <= 0.0f || (!uiStereoMeterActive(leftLinear) && !uiStereoMeterActive(rightLinear))) {
+		out.position = Float4(0.0f, 0.0f, 0.0f, 1.0f);
+		out.pixel = Float2(0.0f, 0.0f);
+		return out;
+	}
+	float rowY = box.y - frame.scroll.y;
+	float top = rowY + 7.0f;
+	float innerHeight = max(48.0f, box.w - 12.0f) - 4.0f;
+	float s = frame.scale;
+	Float2 rectOrigin = Float2(1.5f * s - 1.0f, top * s - 1.0f);
+	Float2 rectSize = Float2(6.0f * s + 2.0f, innerHeight * s + 2.0f);
+	Float2 corner = uiStereoMeterCorner(context.vertexIndex);
+	Float2 pixel = rectOrigin + corner * rectSize;
+	out.position = Float4(pixel.x / frame.viewport.x * 2.0f - 1.0f, 1.0f - pixel.y / frame.viewport.y * 2.0f, 0.0f, 1.0f);
+	out.pixel = pixel;
+	return out;
+}
+
+/// Evaluates exact top-left clipped SDF coverage for one bar or cap rectangle,
+/// matching `UIGPURenderer` rasterization of `UI_DRAW_FILL` quads.
+///
+/// @param pixel fragment pixel centre
+/// @param rect rectangle in backing pixels (`x, y, width, height`)
+/// @returns coverage in `[0, 1]`
+float uiStereoMeterRectCoverage(Float2 pixel, Float4 rect) {
+	if (pixel.x < rect.x || pixel.x >= rect.x + rect.z || pixel.y < rect.y || pixel.y >= rect.y + rect.w) {
+		return 0.0f;
+	}
+	return shapeCoverage(shapeRoundedBoxDistance(pixel, rect, Float4(0.0f, 0.0f, 0.0f, 0.0f)));
+}
+
+/// Shades the left/right vertical peak bars and caps for one stereo meter row,
+/// compositing them analytically in the same straight-alpha order as `UIGPURenderer`.
+@gpu(pixel) Float4 uiStereoMeterPixel(UIStereoMeterVaryings varyings, UIStereoMeterFrame frame, ReadBuffer<Float4> boxes, ReadBuffer<float> fields) {
+	int slot = varyings.slot;
+	Float4 box = boxes[slot];
+	float leftLinear = fields[slot * 2];
+	float rightLinear = fields[slot * 2 + 1];
+	if (box.z <= 0.0f || box.w <= 0.0f || (!uiStereoMeterActive(leftLinear) && !uiStereoMeterActive(rightLinear))) {
+		return Float4(0.0f, 0.0f, 0.0f, 0.0f);
+	}
+	float nL = uiStereoMeterNorm(leftLinear);
+	float nR = uiStereoMeterNorm(rightLinear);
+	float rowY = box.y - frame.scroll.y;
+	float top = rowY + 7.0f;
+	float innerHeight = max(48.0f, box.w - 12.0f) - 4.0f;
+	float hL = max(2.0f, nL * innerHeight);
+	float hR = max(2.0f, nR * innerHeight);
+	float bottom = top + innerHeight;
+	float s = frame.scale;
+	Float2 pixel = varyings.pixel;
+
+	Float4 leftBarRect = Float4(1.5f * s, (bottom - hL) * s, 2.5f * s, hL * s);
+	Float4 rightBarRect = Float4(5.0f * s, (bottom - hR) * s, 2.5f * s, hR * s);
+	Float4 leftCapRect = Float4(1.5f * s, max(top, bottom - hL - 1.5f) * s, 2.5f * s, 1.5f * s);
+	Float4 rightCapRect = Float4(5.0f * s, max(top, bottom - hR - 1.5f) * s, 2.5f * s, 1.5f * s);
+
+	Float4 cL = uiStereoMeterColor(leftLinear);
+	Float4 cR = uiStereoMeterColor(rightLinear);
+	Float4 cap = Float4(238.0f / 255.0f, 250.0f / 255.0f, 242.0f / 255.0f, 1.0f);
+
+	float aLB = uiStereoMeterRectCoverage(pixel, leftBarRect);
+	float aRB = uiStereoMeterRectCoverage(pixel, rightBarRect);
+	float aLC = uiStereoMeterRectCoverage(pixel, leftCapRect);
+	float aRC = uiStereoMeterRectCoverage(pixel, rightCapRect);
+
+	Float3 rgb = Float3(0.0f, 0.0f, 0.0f);
+	float alpha = 0.0f;
+	if (aLB > 0.0f) {
+		rgb = cL.xyz * aLB + rgb * (1.0f - aLB);
+		alpha = aLB + alpha * (1.0f - aLB);
+	}
+	if (aRB > 0.0f) {
+		rgb = cR.xyz * aRB + rgb * (1.0f - aRB);
+		alpha = aRB + alpha * (1.0f - aRB);
+	}
+	if (aLC > 0.0f) {
+		rgb = cap.xyz * aLC + rgb * (1.0f - aLC);
+		alpha = aLC + alpha * (1.0f - aLC);
+	}
+	if (aRC > 0.0f) {
+		rgb = cap.xyz * aRC + rgb * (1.0f - aRC);
+		alpha = aRC + alpha * (1.0f - aRC);
+	}
+	if (alpha <= 0.0f) { return Float4(0.0f, 0.0f, 0.0f, 0.0f); }
+	return Float4(rgb.x / alpha, rgb.y / alpha, rgb.z / alpha, alpha);
+}
+
+/// GPU-resident objects owned by `UIStereoMeterProgram`, released cleanly on `close()`.
+class UIStereoMeterGPUObjects {
+	/// Instanced stereo meter pipeline.
+	public GPURenderPipeline<uiStereoMeterVertex, uiStereoMeterPixel> pipeline;
+	/// Resident device buffers and dirty-range uploader for meter slots.
+	public PrefabGPUSlotStore store;
+
+	/// Holds the pipeline and slot store of one `UIStereoMeterProgram`.
+	///
+	/// @param pipeline stereo meter render pipeline
+	/// @param store resident GPU slot store
+	public UIStereoMeterGPUObjects(GPURenderPipeline<uiStereoMeterVertex, uiStereoMeterPixel> pipeline, PrefabGPUSlotStore store) {
+		self.pipeline = pipeline;
+		self.store = store;
+	}
+
+	/// Closes the pipeline and resident slot buffers.
+	public void close() {
+		self.store.close();
+		self.pipeline.close();
+	}
+}
+
+/// Resident instanced stereo peak-meter `IPrefabGPUProgram` for `PrefabBatch`.
+///
+/// Expects a 2-float record layout (`left`, `right`) and issues one instanced draw
+/// per frame across the visible ring slice while uploading only dirty slot ranges.
+class UIStereoMeterProgram implements IPrefabGPUProgram {
+	private UIStereoMeterGPUObjects? _gpu = null;
+	private PrefabRecordLayout _record;
+	private int _capacity;
+	private bool _closed = false;
+	/// Visible instances encoded in the last `draw`.
+	public int instanceCount = 0;
+	/// Draw calls issued in the last `draw` (0 when empty, 1 when visible rows exist).
+	public int drawCalls = 0;
+	/// Peak-level bytes uploaded during the last `draw`.
+	public long long peakBytes = 0LL;
+	/// Slot geometry bytes uploaded during the last `draw`.
+	public long long geometryBytes = 0LL;
+	/// Total bytes (`peakBytes + geometryBytes`) uploaded during the last `draw`.
+	public long long uploadedBytes = 0LL;
+	/// Uploaded bytes acknowledged by the last `presented(true)`, or 0 on discard.
+	public long long submittedBytes = 0LL;
+	/// Number of coalesced GPU upload ranges issued during the last `draw`.
+	public int uploadRanges = 0;
+	/// Number of individual float fields uploaded during the last `draw`.
+	public int uploadedFields = 0;
+	/// Number of distinct physical slots whose peak fields were uploaded during the last `draw`.
+	public int uploadedRecords = 0;
+
+	/// Creates an instanced stereo meter GPU program for `capacity` physical slots.
+	///
+	/// @param device ready GPU device
+	/// @param format render target pixel format
+	/// @param capacity physical ring slot capacity (at least 1)
+	/// @param view optional GPU view owning pipeline lifetime
+	public UIStereoMeterProgram(GPUDevice device, GPUTextureFormat format, int capacity, IGPUView? view = null) {
+		if (device.state() != GPU_DEVICE_READY) { throw "UIStereoMeterProgram requires a ready device"; }
+		if (capacity < 1) { throw "UIStereoMeterProgram requires a positive capacity"; }
+		self._capacity = capacity;
+		self._record = PrefabRecordLayout().field("left", 1).field("right", 1);
+		var state = GPURenderState().colorTarget(format, GPU_BLEND_ALPHA).topology(GPU_TOPOLOGY_TRIANGLE_LIST).cull(GPU_CULL_NONE);
+		var pipeline = view == null ? GPURenderPipeline.create(device, uiStereoMeterVertex, uiStereoMeterPixel, state) : view.createPipeline(uiStereoMeterVertex, uiStereoMeterPixel, state);
+		var store = PrefabGPUSlotStore(device, capacity, self._record.stride);
+		self._gpu = UIStereoMeterGPUObjects(pipeline, store);
+	}
+
+	private UIStereoMeterGPUObjects gpu() {
+		var gpu = self._gpu;
+		if (gpu == null || self._closed) { throw "UIStereoMeterProgram is closed"; }
+		return gpu;
+	}
+
+	/// Program name for diagnostics.
+	///
+	/// @returns `"UIStereoMeter"`
+	public string name() { return "UIStereoMeter"; }
+
+	/// Expected per-slot record layout (`left`, `right`).
+	///
+	/// @returns the 2-float record layout
+	public PrefabRecordLayout record() { return self._record; }
+
+	/// Physical ring capacity backed on the GPU.
+	///
+	/// @returns slot count
+	public int capacity() { return self._capacity; }
+
+	/// Reports whether the program still holds open GPU resources.
+	///
+	/// @returns false after `close()`
+	public bool isOpen() { return !self._closed; }
+
+	/// Resets committed tracking so the next draw replays every visible slot.
+	public void resetTracking() {
+		if (self._closed) { return; }
+		var gpu = self._gpu;
+		if (gpu != null) { gpu.store.resetTracking(); }
+		self.instanceCount = 0;
+		self.drawCalls = 0;
+		self.peakBytes = 0LL;
+		self.geometryBytes = 0LL;
+		self.uploadedBytes = 0LL;
+		self.submittedBytes = 0LL;
+		self.uploadRanges = 0;
+		self.uploadedFields = 0;
+		self.uploadedRecords = 0;
+	}
+
+	/// Checks whether visible rows, scroll offset, boxes, or peak levels changed
+	/// since the last acknowledged presentation.
+	///
+	/// @param records per-slot peak records
+	/// @param visibleFirst first visible row index
+	/// @param visibleEnd exclusive end of visible row indices
+	/// @param scrollX horizontal scroll offset in logical points
+	/// @param scrollY vertical scroll offset in logical points
+	/// @param boxes staged document-space row boxes
+	/// @returns true when the meter overlay must be redrawn
+	public bool needsDraw(PrefabRecords records, int visibleFirst, int visibleEnd, float scrollX, float scrollY, Array<Float4> boxes) {
+		if (self._closed) { return false; }
+		var gpu = self._gpu;
+		return gpu != null && gpu.store.needsDraw(records, visibleFirst, visibleEnd, scrollX, scrollY, boxes);
+	}
+
+	/// Uploads dirty slot ranges and encodes one instanced stereo meter draw into `target`.
+	///
+	/// @param target open GPU surface renderer
+	/// @param scale backing pixels per logical point
+	/// @param records per-slot peak records
+	/// @param visibleFirst first visible row index
+	/// @param visibleEnd exclusive end of visible row indices
+	/// @param scrollX horizontal scroll offset in logical points
+	/// @param scrollY vertical scroll offset in logical points
+	/// @param boxes staged document-space row boxes
+	public void draw(GPUSurfaceRenderer target, float scale, PrefabRecords records, int visibleFirst, int visibleEnd, float scrollX, float scrollY, Array<Float4> boxes) {
+		var gpu = self.gpu();
+		var store = gpu.store;
+		store.sync(records, visibleFirst, visibleEnd, scrollX, scrollY, boxes);
+		self.peakBytes = store.fieldBytes;
+		self.geometryBytes = store.geometryBytes;
+		self.uploadedBytes = store.uploadedBytes;
+		self.submittedBytes = 0LL;
+		self.uploadRanges = store.uploadRanges;
+		self.uploadedFields = store.uploadedFields;
+		self.uploadedRecords = store.uploadedRecords;
+		int count = visibleEnd - visibleFirst;
+		if (count <= 0) {
+			self.instanceCount = 0;
+			self.drawCalls = 0;
+			return;
+		}
+		UIStereoMeterFrame frame;
+		frame.viewport = Float2((float)target.width(), (float)target.height());
+		frame.scroll = Float2(scrollX, scrollY);
+		frame.scale = scale > 0.0f ? scale : 1.0f;
+		frame.firstSlot = visibleFirst % self._capacity;
+		frame.capacity = self._capacity;
+		frame.reserved = 0;
+		var pass = target.pass();
+		pass.draw(gpu.pipeline, 6, count, frame, store.boxBuffer, store.fieldBuffer);
+		self.instanceCount = count;
+		self.drawCalls = 1;
+	}
+
+	/// Acknowledges or rejects the last draw's staged uploads.
+	///
+	/// @param submitted true when the frame submitted, false when discarded
+	public void presented(bool submitted) {
+		if (self._closed) { return; }
+		var gpu = self._gpu;
+		if (gpu == null) { return; }
+		gpu.store.presented(submitted);
+		self.submittedBytes = gpu.store.submittedBytes;
+	}
+
+	/// Releases the pipeline and device buffers. Idempotent.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		var gpu = self._gpu;
+		self._gpu = null;
+		if (gpu != null) { gpu.close(); }
+	}
+}

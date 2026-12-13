@@ -1,0 +1,255 @@
+// BTRC_TEST_REQUIRES: gpu
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Time.Timer;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUPresentation;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.Media.Image.Pixels;
+import Library.Testing.Expect;
+import Library.Testing.QA;
+import Library.UI.Declarative;
+import Library.UI.Native.GPUViewOverlay;
+import Library.UI.Render.PrefabPainter;
+import Library.UI.Render.UIRotaryProgram;
+import Library.UI.Render.UIStereoMeterProgram;
+
+void beginFrameOrThrow(GPUSurfaceRenderer target) {
+	long long start = MonotonicClock.nanoseconds();
+	while (MonotonicClock.nanoseconds() - start < 2000000000LL) {
+		var state = target.beginFrame(0.0, 0.0, 0.0, 0.0);
+		if (state == GPU_SURFACE_FRAME_READY) { return; }
+		if (state != GPU_SURFACE_FRAME_RETRY) { throw "Render target unavailable"; }
+	}
+	throw "Timed out waiting for offscreen render target";
+}
+
+void testStereoMeterProgram(GPUDevice device) {
+	int capacity = 6;
+	var def = PrefabDefinition("MeterRow").height(66.0)
+		.prop("left", PROP_LEVEL)
+		.prop("right", PROP_LEVEL)
+		.body(Parts.row("2", [
+			Parts.spacer(),
+			Parts.program("DawStereoMeter", PrefabRecordLayout().field("left", 1).field("right", 1))
+				.bind("left", "left").bind("right", "right")
+				.width(9.0).height(66.0),
+		]));
+	var template = PrefabCompiler.compile(def);
+	var levels = new Array<float>(capacity * 2);
+	var leftCol = SharedFloatColumn(levels, 2, 0);
+	var rightCol = SharedFloatColumn(levels, 2, 1);
+	var rows = PrefabCollection(template, IndexedRows(10000), capacity, 1)
+		.bind("left", leftCol)
+		.bind("right", rightCol);
+	var batch = PrefabBatch(rows);
+
+	var tex = GPUTexture2D.create(device, 18, 362, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_COPY_SOURCE | GPU_TEXTURE_USE_SAMPLED, false);
+	var target = GPUSurfaceRenderer.offscreen(device, tex);
+	var program = UIStereoMeterProgram(device, GPU_FORMAT_RGBA8_UNORM, capacity);
+
+	levels[0] = 0.0f;
+	levels[1] = 1.0f;
+	levels[2] = 0.28840312361717224f;
+	levels[3] = 0.28840315341949463f;
+	levels[4] = 0.7798300981521606f;
+	levels[5] = 0.7798301577568054f;
+	leftCol.window(levels, 1, 3);
+	rightCol.window(levels, 1, 3);
+	rows.update(240.0, 181.0, 66.0);
+	batch.attachProgram(0, program);
+	Expect.isTrue(batch.needsDraw(), "meter needsDraw after attach");
+	try {
+		beginFrameOrThrow(target);
+		batch.draw(target, 2.0f);
+		Expect.isTrue(batch.presented(target.present()), "meter presented 1");
+		Expect.isTrue(!batch.needsDraw(), "meter settled 1");
+		Expect.intEq(program.drawCalls, 1, "meter drawCalls 1");
+		Expect.intEq(program.instanceCount, rows.window.visibleEnd - rows.window.visibleFirst, "meter instanceCount 1");
+
+		// Unchanged update must not invalidate the surface.
+		rows.update(240.0, 181.0, 66.0);
+		Expect.isTrue(!batch.needsDraw(), "meter unchanged needsDraw");
+
+		// Wrap around the ring and scroll without rewriting resident GPU records.
+		leftCol.window(levels, 5, 3);
+		rightCol.window(levels, 5, 3);
+		rows.update(240.0, 181.0, 5.0 * 66.0 + 9.25);
+		Expect.intEq(rows.slot(5), 5, "meter slot 5");
+		Expect.intEq(rows.slot(6), 0, "meter slot 6");
+		beginFrameOrThrow(target);
+		batch.draw(target, 2.0f);
+		Expect.isTrue(batch.presented(target.present()), "meter presented wrap");
+
+		rows.update(240.0, 181.0, 5.0 * 66.0 + 11.25);
+		Expect.isTrue(batch.needsDraw(), "meter scroll needsDraw");
+		beginFrameOrThrow(target);
+		batch.draw(target, 2.0f);
+		Expect.isTrue(batch.presented(target.present()), "meter presented scroll");
+		Expect.isTrue(program.uploadedBytes == 0LL, f"meter scroll uploadedBytes={program.uploadedBytes}");
+		Expect.intEq(program.uploadRanges, 0, "meter scroll uploadRanges");
+
+		// Discard and retry must preserve pending 4-byte single-channel upload.
+		levels[0] = 0.15f;
+		rows.update(240.0, 181.0, 5.0 * 66.0 + 11.25);
+		beginFrameOrThrow(target);
+		batch.draw(target, 2.0f);
+		target.discardFrame();
+		Expect.isTrue(!batch.presented(false), "meter presented(false)");
+		Expect.isTrue(batch.needsDraw(), "meter needsDraw after discard");
+		Expect.isTrue(program.submittedBytes == 0LL, "meter submittedBytes after discard");
+
+		beginFrameOrThrow(target);
+		batch.draw(target, 2.0f);
+		Expect.isTrue(batch.presented(target.present()), "meter presented retry");
+		Expect.isTrue(program.geometryBytes == 0LL, f"meter retry geometryBytes={program.geometryBytes}");
+		Expect.isTrue(program.peakBytes == 4LL, f"meter retry peakBytes={program.peakBytes}");
+		Expect.isTrue(program.submittedBytes == 4LL, f"meter retry submittedBytes={program.submittedBytes}");
+		Expect.intEq(program.uploadedFields, 1, "meter retry uploadedFields");
+		Expect.intEq(program.uploadedRecords, 1, "meter retry uploadedRecords");
+		Expect.intEq(program.uploadRanges, 1, "meter retry uploadRanges");
+
+		// Verify real rendered pixels (red right bar at row 5, clipped top, non-zero alpha).
+		var img = tex.readbackImage();
+		Expect.isTrue(!img.isEmpty(), "meter readback non-empty");
+		var sample = img.pixel(12, 82);
+		Expect.isTrue(sample.alpha > 200, f"meter sample alpha={sample.alpha}");
+		Expect.isTrue(sample.red > 200, f"meter sample rgb={sample.red},{sample.green},{sample.blue}");
+	} finally {
+		batch.detachProgram(0);
+		program.close();
+		target.close();
+		tex.close();
+	}
+}
+
+void testRotaryProgram(GPUDevice device) {
+	int capacity = 6;
+	var def = PrefabDefinition("RotaryStrip").height(120.0)
+		.prop("pan", PROP_LEVEL)
+		.prop("accent", PROP_COLOR)
+		.prop("background", PROP_COLOR)
+		.prop("send0", PROP_LEVEL)
+		.prop("top0", PROP_NUMBER)
+		.prop("visible0", PROP_BOOL);
+	var pan = Parts.rotary().bind("value", "pan").bind("accent", "accent").bind("background", "background");
+	pan.setNumber("left", 14.0).setNumber("top", 128.0).setNumber("diameter", 22.0);
+	pan.setNumber("clipTop", 128.0).setNumber("clipBottom", 150.0);
+	var send = Parts.rotary().bind("value", "send0").bind("top", "top0");
+	send.set("accent", "#60D6D2FF").set("background", "#224852FF");
+	send.setNumber("left", 69.0).setNumber("diameter", 13.0);
+	send.setNumber("clipTop", 72.0).setNumber("clipBottom", 108.0);
+	var template = PrefabCompiler.compile(def.body(Parts.overlay([pan, Parts.when("visible0", send)])));
+
+	var panCol = DenseDoubleColumn(64);
+	var accentCol = DenseIntColumn(64);
+	var bgCol = DenseIntColumn(64);
+	var sendCol = DenseDoubleColumn(64);
+	var topCol = DenseDoubleColumn(64);
+	var visCol = DenseBoolColumn(64);
+	panCol.set(0, 0.215);
+	accentCol.set(0, (int)0xE2624EFF);
+	bgCol.set(0, 0x1C1D22FF);
+	sendCol.set(0, 0.37);
+	topCol.set(0, 74.0);
+	visCol.set(0, true);
+
+	var rows = PrefabCollection(template, IndexedRows(64), capacity, 1)
+		.horizontal(88.0, 91.0, 2.0, 2.0)
+		.bind("pan", panCol)
+		.bind("accent", accentCol)
+		.bind("background", bgCol)
+		.bind("send0", sendCol)
+		.bind("top0", topCol)
+		.bind("visible0", visCol);
+	var batch = PrefabBatch(rows);
+
+	var tex = GPUTexture2D.create(device, 176, 320, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_COPY_SOURCE | GPU_TEXTURE_USE_SAMPLED, false);
+	var target = GPUSurfaceRenderer.offscreen(device, tex);
+	var panProg = UIRotaryProgram(device, target.format(), capacity);
+	var sendProg = UIRotaryProgram(device, target.format(), capacity);
+	try {
+		batch.attachProgram(0, panProg);
+		batch.attachProgram(1, sendProg);
+		rows.update(88.0, 160.0, 2.0);
+		Expect.isTrue(batch.needsDraw(), "rotary needsDraw 1");
+		beginFrameOrThrow(target);
+		batch.draw(target, 2.0f);
+		Expect.isTrue(batch.presented(target.present()), "rotary presented 1");
+		Expect.isTrue(!batch.needsDraw(), "rotary settled 1");
+
+		// Editing only send0 must upload exactly 4 bytes to sendProg and 0 bytes to panProg.
+		sendCol.set(0, 0.75);
+		rows.update(88.0, 160.0, 2.0);
+		Expect.isTrue(batch.needsDraw(), "rotary needsDraw 2");
+		beginFrameOrThrow(target);
+		batch.draw(target, 2.0f);
+		Expect.isTrue(batch.presented(target.present()), "rotary presented 2");
+		Expect.isTrue(panProg.submittedBytes == 0LL, f"rotary panProg submittedBytes={panProg.submittedBytes}");
+		Expect.isTrue(sendProg.submittedBytes == 4LL, f"rotary sendProg submittedBytes={sendProg.submittedBytes}");
+
+		var img = tex.readbackImage();
+		// Pan dial corner at (14*2, 128*2) = (28, 256) must be opaque bg (28, 29, 34, 255).
+		var corner = img.pixel(28, 256);
+		Expect.intEq(corner.alpha, 255, "rotary corner alpha");
+		Expect.isTrue(Math.abs(corner.red - 28) <= 2, f"rotary corner red={corner.red}");
+		Expect.isTrue(Math.abs(corner.green - 29) <= 2, f"rotary corner green={corner.green}");
+		Expect.isTrue(Math.abs(corner.blue - 34) <= 2, f"rotary corner blue={corner.blue}");
+
+		// Hiding send0 clears its pixels cleanly.
+		visCol.set(0, false);
+		rows.update(88.0, 160.0, 2.0);
+		beginFrameOrThrow(target);
+		batch.draw(target, 2.0f);
+		Expect.isTrue(batch.presented(target.present()), "rotary presented hidden");
+		var hiddenImg = tex.readbackImage();
+		var hiddenPx = hiddenImg.pixel(69 * 2 + 4, 74 * 2 + 4);
+		Expect.intEq(hiddenPx.alpha, 0, "rotary hidden alpha");
+	} finally {
+		batch.detachProgram(0);
+		batch.detachProgram(1);
+		panProg.close();
+		sendProg.close();
+		target.close();
+		tex.close();
+	}
+}
+
+void testQAAllocations() {
+	QAProcessMetrics.setAllocationCounting(false);
+	var off = QAProcessMetrics.allocations();
+	Expect.isTrue(off.calls == -1LL, "qa off calls");
+	Expect.isTrue(off.bytes == -1LL, "qa off bytes");
+	Expect.isTrue(off.programCalls == -1LL, "qa off programCalls");
+	Expect.isTrue(off.systemCalls == -1LL, "qa off systemCalls");
+
+	QAProcessMetrics.setAllocationCounting(true);
+	var before = QAProcessMetrics.allocations();
+	var scratch = new Array<int>(128);
+	scratch[0] = 42;
+	var after = QAProcessMetrics.allocations();
+	Expect.isTrue(before.calls >= 0LL, "qa before calls");
+	Expect.isTrue(after.calls > before.calls, "qa after calls");
+	Expect.isTrue(after.bytes > before.bytes, "qa after bytes");
+	Expect.isTrue(after.programCalls > before.programCalls, "qa after programCalls");
+	var steady = QAProcessMetrics.allocations();
+	Expect.isTrue(steady.calls == after.calls, "qa steady calls");
+	Expect.isTrue(steady.bytes == after.bytes, "qa steady bytes");
+	QAProcessMetrics.setAllocationCounting(false);
+}
+
+int main() {
+	testQAAllocations();
+	if (!GPUDevice.isAvailable()) { return 77; }
+	var device = GPUDevice.openHeadless();
+	try {
+		testStereoMeterProgram(device);
+		testRotaryProgram(device);
+	} finally {
+		device.close();
+	}
+	print("UIPrefabGPUPrograms OK");
+	return 0;
+}

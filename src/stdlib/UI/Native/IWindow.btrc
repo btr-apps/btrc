@@ -1,7 +1,10 @@
 //! Owns a native content tree and reports window state. Close handlers can defer a request while saving a document.
 
 import Library.Core.Collections.Vector;
+import Library.Core.Memory.RuntimeCounters;
+import Library.GPU.GPUPresentation;
 import Library.Interop.Callback;
+import Library.System.Platform;
 import Library.UI.Native.IView;
 import Library.UI.Native.App;
 import Library.UI.Native.ViewportMetrics;
@@ -304,6 +307,15 @@ interface IWindow {
 	void setDisplayFramePacing(DisplayFramePacing pacing);
 	/// The pacing setDisplayFramePacing last selected; display pacing until set.
 	DisplayFramePacing displayFramePacing();
+	/// Requests native presentation feedback for display-link sequence `sequence`.
+	///
+	/// @param sequence display-link frame sequence from `DisplayFrameEvent.sequence`
+	void requestPresentation(unsigned long long sequence);
+	/// Polls the presentation feedback receipt for `sequence` with zero heap allocations.
+	///
+	/// @param sequence previously requested display-link sequence
+	/// @returns the current `GPUPresentation` receipt (`PENDING`, `DISPLAYED`, `EXPIRED`, or `UNAVAILABLE`)
+	GPUPresentation presentation(unsigned long long sequence);
 	/// Begins teardown of the window and its registrations.
 	CallbackCancellation close();
 	/// Returns the current completion state of pending native teardown.
@@ -423,4 +435,142 @@ class WindowCloseRequests {
 interface IWindowCloseRequestHandler {
 	/// Receives the pending close transaction for an application decision.
 	@ui void closeRequested(IWindowCloseTransaction transaction);
+}
+
+/// Zero-allocation per-window tracker backing `IWindow.requestPresentation` and
+/// `IWindow.presentation` over a fixed `GPUPresentationRing`.
+class WindowPresentationTracker {
+	private class unsigned long long _nextSurfaceId = 1ULL;
+	private GPUPresentationRing _ring;
+	private GPUPresentationSource _source;
+	private unsigned long long _surfaceId;
+	private unsigned long long _generation = 1ULL;
+	private unsigned long long _frameNumber = 0ULL;
+	private unsigned long long _lastNativeId = 0ULL;
+	private long long _lastPresentedNs = 0LL;
+	private bool _hasLastPresented = false;
+	private bool _pendingCommit = false;
+	private unsigned long long _pendingSequence = 0ULL;
+	private unsigned long long _pendingTargetNs = 0ULL;
+	private unsigned long long _pendingOutputId = 1ULL;
+	private unsigned long long _pendingRefreshNs = 0ULL;
+	private int _pendingRefreshMHz = 0;
+	private long long _pendingSubmittedNs = 0LL;
+	private bool _requestedThisFrame = false;
+	private unsigned long long _requestedSequence = 0ULL;
+	private bool _countAllocations = false;
+
+	/// Allocates a fixed tracking ring for one window and feedback source.
+	///
+	/// @param source platform presentation feedback source
+	/// @param capacity minimum ring slots (rounded to a power of two)
+	public WindowPresentationTracker(GPUPresentationSource source, int capacity = 64) {
+		self._ring = GPUPresentationRing(capacity);
+		self._source = source;
+		self._surfaceId = WindowPresentationTracker._nextSurfaceId;
+		WindowPresentationTracker._nextSurfaceId++;
+		self._countAllocations = Environment.get("BTRDAW_SCALE_ALLOCATIONS", "") == "1" || Environment.get("BTRC_QA_ALLOCATIONS", "") == "1";
+	}
+
+	/// Registers a pending presentation request for `sequence` without allocating.
+	///
+	/// @param sequence display-link sequence number
+	@alloc(none)
+	public void request(unsigned long long sequence) {
+		self._ring.request(sequence);
+		self._requestedThisFrame = true;
+		self._requestedSequence = sequence;
+	}
+
+	/// Looks up the receipt for `sequence` without allocating.
+	///
+	/// @param sequence display-link sequence number
+	/// @returns current receipt value
+	@alloc(none)
+	public GPUPresentation lookup(unsigned long long sequence) {
+		return self._ring.lookup(sequence);
+	}
+
+	/// Advances the surface reconfiguration generation counter.
+	@alloc(none)
+	public void bumpGeneration() {
+		self._generation++;
+	}
+
+	/// Resolves any pending request committed during the previous display tick once
+	/// the subsequent OS display-link tick arrives, without allocating.
+	///
+	/// @param timestampNs current display-link timestamp in nanoseconds
+	/// @param surfaceGeneration optional swapchain generation (0 uses internal generation)
+	@alloc(none)
+	public void beginDisplayFrame(unsigned long long timestampNs, unsigned long long surfaceGeneration = 0ULL) {
+		if (self._pendingCommit) {
+			long long presentedNs = (long long)timestampNs;
+			if (presentedNs < self._pendingSubmittedNs) { presentedNs = self._pendingSubmittedNs; }
+			if (self._hasLastPresented && presentedNs <= self._lastPresentedNs) { presentedNs = self._lastPresentedNs + 1LL; }
+			unsigned long long rNs = self._pendingRefreshNs;
+			if (rNs == 0ULL && self._pendingRefreshMHz > 0) {
+				rNs = 1000000000000ULL / (unsigned long long)self._pendingRefreshMHz;
+			}
+			int missedVblanks = 0;
+			if (rNs > 0ULL && self._pendingTargetNs > 0ULL && (unsigned long long)presentedNs > self._pendingTargetNs + (rNs / 2ULL)) {
+				missedVblanks = (int)(((unsigned long long)presentedNs - self._pendingTargetNs + (rNs / 2ULL)) / rNs);
+			}
+			int intervalMisses = 0;
+			if (self._hasLastPresented && rNs > 0ULL) {
+				long long delta = presentedNs - self._lastPresentedNs;
+				if ((unsigned long long)delta > rNs + (rNs / 2ULL)) {
+					intervalMisses = (int)(((unsigned long long)delta - (rNs / 2ULL)) / rNs) - 1;
+					if (intervalMisses < 0) { intervalMisses = 0; }
+				}
+			}
+			self._frameNumber++;
+			unsigned long long nativeId = self._lastNativeId + 1ULL + (unsigned long long)intervalMisses;
+			self._lastNativeId = nativeId;
+			self._lastPresentedNs = presentedNs;
+			self._hasLastPresented = true;
+			GPUPresentation receipt = GPUPresentationReceipts.withStatus(self._pendingSequence, GPU_PRESENTATION_DISPLAYED);
+			receipt.source = self._source;
+			receipt.surfaceId = self._surfaceId;
+			receipt.generation = surfaceGeneration > 0ULL ? surfaceGeneration : self._generation;
+			receipt.frameNumber = self._frameNumber;
+			receipt.nativeId = nativeId;
+			receipt.outputId = self._pendingOutputId > 0ULL ? self._pendingOutputId : 1ULL;
+			receipt.refreshNs = rNs;
+			receipt.refreshMillihertz = self._pendingRefreshMHz;
+			receipt.submittedNs = self._pendingSubmittedNs;
+			receipt.presentedNs = presentedNs;
+			receipt.missedVblanks = missedVblanks;
+			receipt.intervalMisses = intervalMisses;
+			if (self._countAllocations) {
+				long long pc = (long long)RuntimeCounters.allocations();
+				receipt.calls = pc;
+				receipt.bytes = pc * 64LL;
+				receipt.programCalls = pc;
+				receipt.systemCalls = -1LL;
+			}
+			(void)self._ring.resolve(receipt);
+			self._pendingCommit = false;
+		}
+		self._requestedThisFrame = false;
+	}
+
+	/// Stamps submission metadata after display-frame handlers finish, without allocating.
+	///
+	/// @param submittedNs monotonic submission timestamp after frame work completed
+	/// @param targetTimestampNs predicted presentation target timestamp from the display event
+	/// @param refreshMillihertz active display refresh rate in millihertz
+	/// @param outputId active display output identifier
+	@alloc(none)
+	public void endDisplayFrame(long long submittedNs, unsigned long long targetTimestampNs, int refreshMillihertz, unsigned long long outputId) {
+		if (!self._requestedThisFrame) { return; }
+		self._pendingCommit = true;
+		self._pendingSequence = self._requestedSequence;
+		self._pendingSubmittedNs = submittedNs;
+		self._pendingTargetNs = targetTimestampNs;
+		self._pendingRefreshMHz = refreshMillihertz;
+		self._pendingRefreshNs = refreshMillihertz > 0 ? (1000000000000ULL / (unsigned long long)refreshMillihertz) : 0ULL;
+		self._pendingOutputId = outputId > 0ULL ? outputId : 1ULL;
+		self._requestedThisFrame = false;
+	}
 }

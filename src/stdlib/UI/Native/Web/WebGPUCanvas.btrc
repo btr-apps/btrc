@@ -15,6 +15,7 @@ import Library.GPU.Web.WebCanvasSurface;
 import Library.Interop.Callback;
 import Library.Media.Image;
 import Library.UI.Native.DriverBridge;
+import Library.UI.Native.GPUViewOverlay;
 import Library.UI.Native.IGPUView;
 import Library.UI.Native.Web.WebView;
 
@@ -79,7 +80,7 @@ interface IWebGPUCanvas extends IGPUView {
 /// The provider's host build, which the test suite runs against an in-memory
 /// DOM, has no canvas to present on: there the view renders into an
 /// offscreen texture on the host's device.
-class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
+class WebGPUCanvas extends WebDomView implements IWebGPUCanvas, IGPUViewOverlay {
 	private GPUDevice? _device = null;
 	private GPUTexture2D? _target = null;
 	private GPUSurfaceRenderer? _renderer = null;
@@ -95,6 +96,7 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
 	private bool _preferHDR = false;
 	private bool _webGPUReady = false;
 	private bool _showsThrough = false;
+	private bool _inputTransparent = false;
 	private string _error = "";
 
 	/// Creates a `<canvas>` element sized for WebGPU or 2D canvas rendering.
@@ -184,6 +186,20 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas {
 		self._showsThrough = true;
 		var renderer = self._renderer;
 		if (renderer != null && renderer.isOpen()) { self.applyConfiguration(renderer); }
+	}
+
+	/// Configures the `<canvas>` with `pointer-events: none` so input passes
+	/// straight through to sibling or ancestor elements underneath.
+	public void makeInputTransparent() {
+		self.requireOpen();
+		self._inputTransparent = true;
+		btrcWebDomElementSetInputTransparent(self.elementId(), true);
+	}
+
+	/// Reports whether input hit-testing currently passes through this canvas.
+	public bool isInputTransparent() {
+		self.requireOpen();
+		return self._inputTransparent && btrcWebDomElementIsInputTransparent(self.elementId());
 	}
 
 	/* Whether frames reach the canvas through a WebGPU surface. Otherwise

@@ -3,6 +3,8 @@
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Core.Text.Strings;
+import Library.Core.Time.Timer;
+import Library.GPU.GPUPresentation;
 import Library.Interop.Callback;
 import Library.Media.Image;
 import Library.UI.Native.App;
@@ -100,6 +102,7 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	private bool _displayFrameActive = false;
 	private DisplayFramePacing _displayFramePacing = DISPLAY_FRAME_PACING_DISPLAY;
 	private Vector<DisplayFrameRegistration> _displayFrameRegistrations = [];
+	private WindowPresentationTracker _presentations = WindowPresentationTracker(GPU_PRESENTATION_SOURCE_WEB);
 	private bool _liveResizing = false;
 	private int _batchDepth = 0;
 	private IWindowCloseRequestHandler? _closeHandler = null;
@@ -288,6 +291,7 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	/// Delivers a display-frame tick to all live display-frame handlers on this window.
 	public void handleDisplayFrame(DisplayFrameEvent event) {
 		if (!self._open || !self._displayFrameActive) { return; }
+		self._presentations.beginDisplayFrame(event.timestampNs);
 		Vector<DisplayFrameRegistration> snapshot = [];
 		for reg in self._displayFrameRegistrations {
 			if (reg.isOpen()) { snapshot.push(reg); }
@@ -296,6 +300,8 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 			if (!self._open || !self._displayFrameActive) { break; }
 			reg.invoke(event);
 		}
+		long long submittedNs = MonotonicClock.nanoseconds();
+		self._presentations.endDisplayFrame(submittedNs, event.targetTimestampNs, event.refreshRateMillihertz, 1ULL);
 		self.displayFrameHandlersChanged();
 	}
 
@@ -335,6 +341,18 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	public void setDisplayFramePacing(DisplayFramePacing pacing) { self._displayFramePacing = pacing; }
 
 	public DisplayFramePacing displayFramePacing() { return self._displayFramePacing; }
+
+	/// Requests browser presentation feedback for display-frame `sequence`.
+	public void requestPresentation(unsigned long long sequence) {
+		if (!self._open) { return; }
+		self._presentations.request(sequence);
+	}
+
+	/// Returns the presentation feedback receipt for `sequence` without allocating.
+	public GPUPresentation presentation(unsigned long long sequence) {
+		if (!self._open) { return GPUPresentationReceipts.unavailable(sequence); }
+		return self._presentations.lookup(sequence);
+	}
 
 	/// Starts or returns an active close transaction for this window.
 	public IWindowCloseTransaction? requestClose(WindowCloseReason reason) {

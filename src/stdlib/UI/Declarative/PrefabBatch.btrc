@@ -14,7 +14,9 @@
 //!     batch.emit(commands);
 //!     if (commands.length != 40) { return 1; }
 
+import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
+import Library.GPU.GPUSurfaceRenderer;
 import Library.UI.Declarative.PrefabCollection;
 import Library.UI.Declarative.PrefabDefinition;
 import Library.UI.Layout;
@@ -40,6 +42,8 @@ class PrefabDrawRun {
 	private int _source;
 	private PrefabRecords _records;
 	private IPrefabPainter? _painter;
+	private IPrefabGPUProgram? _program = null;
+	private Array<Float4> _programBoxes;
 	private PrefabRecords? _packed = null;
 	private Vector<int> _conditions = [];
 	private Float4 _badgeText = UIColors.clear();
@@ -54,6 +58,7 @@ class PrefabDrawRun {
 		self._kind = template.opKind.get(op);
 		self._records = rows.records.get(op);
 		self._painter = template.opPainter.get(op);
+		self._programBoxes = new Array<Float4>(rows.capacity);
 		var fields = self._records.layout;
 		if (self._painter != null) { self._packed = PrefabRecords(fields, rows.capacity); }
 		for (int node = self._node; node >= 0; node = template.nodeParent.get(node)) {
@@ -112,12 +117,100 @@ class PrefabDrawRun {
 		}
 	}
 
+	private class bool compatibleLayout(PrefabRecordLayout expected, PrefabRecordLayout actual) {
+		if (expected.stride != actual.stride || expected.names.length != actual.names.length) { return false; }
+		for (int i = 0; i < expected.names.length; i++) {
+			if (expected.names.get(i) != actual.names.get(i) || expected.widths.get(i) != actual.widths.get(i) || expected.offsets.get(i) != actual.offsets.get(i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Attaches a resident GPU rendering program to this run and resets its slot
+	/// tracking so current slot values are replayed on the next draw.
+	///
+	/// @param rows owning collection
+	/// @param program resident GPU program matching this op's record layout
+	public void attachProgram(PrefabCollection rows, IPrefabGPUProgram program) {
+		if (program.capacity() < rows.capacity) { throw f"Prefab GPU program {program.name()} capacity {program.capacity()} is smaller than collection capacity {rows.capacity}"; }
+		if (!PrefabDrawRun.compatibleLayout(self._records.layout, program.record())) {
+			throw f"Prefab GPU program {program.name()} record layout does not match draw op";
+		}
+		program.resetTracking();
+		self._program = program;
+	}
+
+	/// Detaches any resident GPU program currently bound to this run.
+	public void detachProgram() {
+		var existing = self._program;
+		self._program = null;
+		if (existing != null) { existing.resetTracking(); }
+	}
+
+	/// Reports whether this run has an attached resident GPU program.
+	///
+	/// @returns true when a GPU program is attached
+	public bool hasProgram() { return self._program != null; }
+
+	private void fillProgramBoxes(PrefabCollection rows) {
+		if (rows.window.visibleEnd <= rows.window.visibleFirst || rows.geometry.sizeClass < 0) { return; }
+		bool visibleInClass = rows.template.visible(rows.geometry.sizeClass, self._node);
+		for (int index = rows.window.visibleFirst; index < rows.window.visibleEnd; index++) {
+			int slot = index % rows.capacity;
+			if (visibleInClass && self.shown(rows, index)) {
+				BoundingBox box = rows.documentBox(index, self._node);
+				self._programBoxes[slot] = Float4(box.x, box.y, box.width, box.height);
+			} else {
+				self._programBoxes[slot] = Float4(0.0f, 0.0f, -1.0f, -1.0f);
+			}
+		}
+	}
+
+	/// Checks whether the attached GPU program needs a redraw for the current window.
+	///
+	/// @param rows owning collection
+	/// @returns true when a program is attached and has unacknowledged changes
+	public bool needsProgramDraw(PrefabCollection rows) {
+		var program = self._program;
+		if (program == null) { return false; }
+		self.fillProgramBoxes(rows);
+		bool horizontal = rows.isHorizontal();
+		float scrollX = horizontal ? (float)rows.window.offset : 0.0f;
+		float scrollY = horizontal ? 0.0f : (float)rows.window.offset;
+		return program.needsDraw(self._records, rows.window.visibleFirst, rows.window.visibleEnd, scrollX, scrollY, self._programBoxes);
+	}
+
+	/// Uploads dirty slots and encodes the attached GPU program's instanced draw.
+	///
+	/// @param rows owning collection
+	/// @param target open GPU surface renderer
+	/// @param scale backing pixels per logical point
+	public void drawProgram(PrefabCollection rows, GPUSurfaceRenderer target, float scale) {
+		var program = self._program;
+		if (program == null) { return; }
+		self.fillProgramBoxes(rows);
+		bool horizontal = rows.isHorizontal();
+		float scrollX = horizontal ? (float)rows.window.offset : 0.0f;
+		float scrollY = horizontal ? 0.0f : (float)rows.window.offset;
+		program.draw(target, scale, self._records, rows.window.visibleFirst, rows.window.visibleEnd, scrollX, scrollY, self._programBoxes);
+	}
+
+	/// Forwards presentation acknowledgement or discard to the attached GPU program.
+	///
+	/// @param submitted true when the frame was submitted, false when discarded
+	public void presented(bool submitted) {
+		var program = self._program;
+		if (program != null) { program.presented(submitted); }
+	}
+
 	/// Emits visible instances in document order. A custom painter sees
 	/// one contiguous run even when the ring wraps or a condition hides rows.
 	///
 	/// @param rows collection owning the records
 	/// @param commands shared surface command buffer
 	public void emit(PrefabCollection rows, UIRenderCommandBuffer commands) {
+		if (self._kind == -2 || self._program != null) { return; }
 		if (!rows.template.visible(rows.geometry.sizeClass, self._node)) { return; }
 		var painter = self._painter;
 		var packed = self._packed;
@@ -165,6 +258,59 @@ class PrefabBatch implements IUISurfaceContent {
 	/// @param layout solved viewport
 	/// @param commands surface command buffer
 	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) { self.emit(commands); }
+
+	/// Attaches a resident GPU program to draw operation `op`. On attachment the
+	/// program's tracking resets so the next draw replays all currently resident slots.
+	///
+	/// @param op zero-based draw operation index in the compiled template
+	/// @param program resident GPU program matching the op's record layout
+	/// @throws when `op` is out of range or `program` is incompatible
+	public void attachProgram(int op, IPrefabGPUProgram program) {
+		if (op < 0 || op >= self._runs.length) { throw f"PrefabBatch op {op} is out of range (0..{self._runs.length})"; }
+		self._runs.get(op).attachProgram(self._rows, program);
+	}
+
+	/// Detaches the resident GPU program currently bound to draw operation `op`.
+	///
+	/// @param op zero-based draw operation index in the compiled template
+	public void detachProgram(int op) {
+		if (op < 0 || op >= self._runs.length) { return; }
+		self._runs.get(op).detachProgram();
+	}
+
+	/// Reports whether any attached resident GPU program has unacknowledged changes
+	/// (scroll, viewport bounds, visibility, geometry, or record fields) requiring a draw.
+	///
+	/// @returns true when `draw(target, scale)` should run
+	public bool needsDraw() {
+		for (int op = 0; op < self._runs.length; op++) {
+			if (self._runs.get(op).needsProgramDraw(self._rows)) { return true; }
+		}
+		return false;
+	}
+
+	/// Uploads dirty slot ranges and encodes one instanced draw per attached GPU program
+	/// into `target`'s currently open render pass.
+	///
+	/// @param target surface renderer with an open frame
+	/// @param scale backing pixels per logical point
+	public void draw(GPUSurfaceRenderer target, float scale) {
+		for (int op = 0; op < self._runs.length; op++) {
+			self._runs.get(op).drawProgram(self._rows, target, scale);
+		}
+	}
+
+	/// Acknowledges or discards the most recent `draw` across every attached GPU program.
+	/// Passing `false` retains dirty slot state so a retried frame re-uploads and redraws.
+	///
+	/// @param submitted true when `target.present()` or readback submission succeeded
+	/// @returns `submitted`
+	public bool presented(bool submitted) {
+		for (int op = 0; op < self._runs.length; op++) {
+			self._runs.get(op).presented(submitted);
+		}
+		return submitted;
+	}
 
 	/// Appends the batch to an existing host's command buffer.
 	///

@@ -30,6 +30,7 @@ exports = [
 
 [dependencies]
 core = { path = "../../Core" }
+gpu = { path = "../../GPU" }
 interop_callback = { path = "../../Interop/Callback" }
 media_image = { path = "../../Media/Image" }
 system_filesystem = { path = "../../System/FileSystem" }

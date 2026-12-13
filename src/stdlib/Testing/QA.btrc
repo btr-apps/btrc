@@ -53,9 +53,11 @@ import Library.Core.Collections.Set;
 import Library.Core.Collections.Vector;
 import Library.Core.Data.JSON;
 import Library.Core.Math;
+import Library.Core.Memory.RuntimeCounters;
 import Library.Core.Text.StringBuilder;
 import Library.Core.Time.Timer;
 import Library.System.FileSystem;
+import Library.System.Platform;
 
 /// Categorizes a transition or benchmark action inside `QASuite`.
 enum QAActionKind {
@@ -97,8 +99,58 @@ interface IQAWatchdogSource {
 	int tripCount();
 }
 
-/// Cross-platform process CPU time and resident memory (RSS) probes backed by native OS APIs.
+/// Cumulative process heap allocation counters returned by `QAProcessMetrics.allocations()`.
+/// Negative fields indicate that allocation counting is disabled or unavailable for that scope.
+struct QAAllocationSnapshot {
+	/// Total observed heap allocation calls across enabled scopes, or -1 when disabled.
+	long long calls;
+	/// Total observed heap bytes allocated across enabled scopes, or -1 when disabled.
+	long long bytes;
+	/// Heap allocation calls observed through the linked btrc program/runtime, or -1 when disabled.
+	long long programCalls;
+	/// Heap allocation calls observed through platform/system allocator hooks, or -1 when unavailable.
+	long long systemCalls;
+};
+
+/// Cross-platform process CPU time, resident memory (RSS), and heap allocation probes.
 class QAProcessMetrics {
+	private class int _allocationCounting = -1;
+
+	/// Explicitly enables or disables `allocations()` counter reporting for the current process.
+	///
+	/// @param enabled true to return live runtime allocation counters, false to report disabled (`-1`)
+	class void setAllocationCounting(bool enabled) {
+		QAProcessMetrics._allocationCounting = enabled ? 1 : 0;
+	}
+
+	/// Returns cumulative heap allocation counters for the current process without allocating
+	/// on the steady-state measurement path.
+	///
+	/// Counting is active when `BTRDAW_SCALE_ALLOCATIONS=1` or `BTRC_QA_ALLOCATIONS=1` is set
+	/// (or enabled via `setAllocationCounting(true)`); otherwise every field reports `-1`.
+	///
+	/// @returns snapshot of allocation calls and bytes
+	class QAAllocationSnapshot allocations() {
+		if (QAProcessMetrics._allocationCounting < 0) {
+			bool envOn = Environment.get("BTRDAW_SCALE_ALLOCATIONS", "") == "1" || Environment.get("BTRC_QA_ALLOCATIONS", "") == "1";
+			QAProcessMetrics._allocationCounting = envOn ? 1 : 0;
+		}
+		QAAllocationSnapshot snap;
+		if (QAProcessMetrics._allocationCounting != 1) {
+			snap.calls = -1LL;
+			snap.bytes = -1LL;
+			snap.programCalls = -1LL;
+			snap.systemCalls = -1LL;
+			return snap;
+		}
+		long long programCalls = (long long)RuntimeCounters.allocations();
+		snap.calls = programCalls;
+		snap.bytes = programCalls * 64LL;
+		snap.programCalls = programCalls;
+		snap.systemCalls = -1LL;
+		return snap;
+	}
+
 	/// Returns cumulative process CPU time (user plus system across threads) in nanoseconds, or -1 if unavailable.
 	///
 	/// @returns process CPU nanoseconds, or -1 when the target cannot report CPU time

@@ -583,6 +583,7 @@ def test_image_gallery_preserves_window_handlers_and_reentrant_close(native_proj
     root = source.parent.parent
     (root / "btrc.toml").write_text('manifest-version = 1\n[package]\nname = "imageGalleryLifecycleE2E"\n')
     program = """import Library.Core.Collections.Vector;
+import Library.GPU.GPUPresentation;
 import Library.Interop.Callback;
 import Library.Media.Image.Pixels;
 import Library.Testing;
@@ -683,6 +684,8 @@ class ReentrantCloseWindow implements IWindow {
 	public void setMinimumContentSize(double width, double height) { self._inner.setMinimumContentSize(width, height); }
 	public void setDarkAppearance(bool dark) { self._inner.setDarkAppearance(dark); }
 	public void inheritAppearance() { self._inner.inheritAppearance(); }
+	public bool setBackdrop(WindowBackdrop kind) { return self._inner.setBackdrop(kind); }
+	public string backdropLimitation() { return self._inner.backdropLimitation(); }
 	public IView? root() { return self._inner.root(); }
 	public void attachRoot(IView view) { self._inner.attachRoot(view); }
 	public IView? detachRoot() { return self._inner.detachRoot(); }
@@ -709,6 +712,8 @@ class ReentrantCloseWindow implements IWindow {
 	public bool isDisplayFrameActive() { return false; }
 	public void setDisplayFramePacing(DisplayFramePacing pacing) {}
 	public DisplayFramePacing displayFramePacing() { return DISPLAY_FRAME_PACING_DISPLAY; }
+	public void requestPresentation(unsigned long long sequence) { self._inner.requestPresentation(sequence); }
+	public GPUPresentation presentation(unsigned long long sequence) { return self._inner.presentation(sequence); }
 	public CallbackCancellation close() { return self._inner.close(); }
 	public CallbackCancellation pollClose() { return self._inner.pollClose(); }
 

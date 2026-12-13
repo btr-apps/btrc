@@ -516,7 +516,7 @@ class PrefabTemplate implements IUIPrefab {
 		}
 		hash = PrefabTemplate.mixHash(hash, (uint64_t)self.opCount);
 		for (int op = 0; op < self.opCount; op++) {
-			hash = PrefabTemplate.mixHash(hash, (uint64_t)(self.opKind.get(op) + 2));
+			hash = PrefabTemplate.mixHash(hash, (uint64_t)(self.opKind.get(op) + 4));
 			hash = PrefabTemplate.mixHash(hash, (uint64_t)self.opRecord.get(op).stride);
 			int feedFirst = self.opFeedFirst.get(op);
 			int feedCount = self.opFeedCount.get(op);

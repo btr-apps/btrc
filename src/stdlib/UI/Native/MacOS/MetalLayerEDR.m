@@ -1,5 +1,27 @@
 #import "QuartzCore.h"
 
+@implementation BtrcMetalHostView {
+	BOOL _btrcInputTransparent;
+}
+
++ (instancetype)newHostView {
+	return [[self alloc] initWithFrame:NSZeroRect];
+}
+
+- (void)setBtrcInputTransparent:(BOOL)transparent {
+	_btrcInputTransparent = transparent ? YES : NO;
+}
+
+- (BOOL)btrcInputTransparent {
+	return _btrcInputTransparent;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+	if (_btrcInputTransparent) { return nil; }
+	return [super hitTest:point];
+}
+@end
+
 @implementation CAMetalLayer (BtrcEDR)
 - (void)btrcSetExtendedSRGB:(BOOL)enabled {
 	self.wantsExtendedDynamicRangeContent = enabled;

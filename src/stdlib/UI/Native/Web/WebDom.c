@@ -73,6 +73,7 @@ typedef struct BtrcWebDomNode {
 	bool secondary;
 	bool bordered;
 	bool transparent;
+	bool inputTransparent;
 	bool capture;
 	bool webgpuReady;
 	bool canvas2dFallback;
@@ -2176,6 +2177,16 @@ EM_JS(void, btrcJsElementSetTransparent, (int elementId, int transparent), {
 	var el = window.__btrcWebDom.nodes[elementId];
 	if (el) {
 		el.style.background = transparent ? "transparent" : "";
+	}
+});
+
+EM_JS(void, btrcJsElementSetInputTransparent, (int elementId, int transparent), {
+	if (typeof window === "undefined" || !window.__btrcWebDom) {
+		return;
+	}
+	var el = window.__btrcWebDom.nodes[elementId];
+	if (el) {
+		el.style.pointerEvents = transparent ? "none" : "";
 	}
 });
 
@@ -5102,6 +5113,21 @@ void btrcWebDomElementSetTransparent(int elementId, bool transparent) {
 		btrcJsElementSetTransparent(elementId, transparent ? 1 : 0);
 #endif
 	}
+}
+
+void btrcWebDomElementSetInputTransparent(int elementId, bool transparent) {
+	BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node != NULL) {
+		node->inputTransparent = transparent;
+#ifdef __EMSCRIPTEN__
+		btrcJsElementSetInputTransparent(elementId, transparent ? 1 : 0);
+#endif
+	}
+}
+
+bool btrcWebDomElementIsInputTransparent(int elementId) {
+	BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != NULL && node->inputTransparent;
 }
 
 void btrcWebDomElementSetProgressColor(int elementId, bool custom, int red, int green, int blue, int alpha) {

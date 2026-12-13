@@ -3,6 +3,7 @@ import Library.Interop.Callback;
 import Library.Core.Math;
 import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
+import Library.System.Platform;
 import Library.UI.Native.App;
 import Library.UI.Native.ContextInteraction;
 import Library.UI.Native.ViewportMetrics;
@@ -27,6 +28,7 @@ import Library.UI.Native.Shim.ShimPainter;
 import Library.UI.Native.Shim.ShimViews;
 import Library.UI.Native.Shim.ShimToolkits;
 import Library.GPU.GPUDevice;
+import Library.GPU.GPUPresentation;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.GPU.GPUTexture;
 import Library.GPU.GPUReadback;
@@ -309,6 +311,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	/* Reused by every frame, so delivering one allocates nothing. */
 	private DisplayFrameEvent _displayFrameEvent = DisplayFrameEvent(0ULL, 0ULL, 0, 1.0, 0ULL);
 	private Vector<DisplayFrameRegistration> _displayFrameSnapshot = [];
+	private WindowPresentationTracker _presentations;
 	private bool _liveResizing = false;
 	private int _batchDepth = 0;
 	private unsigned long long _pointerTimestampNs = 0ULL;
@@ -317,12 +320,20 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	private int _longPressViewId = 0;
 	private bool _longPressConsumedCurrentTouch = false;
 
+	private class GPUPresentationSource platformPresentationSource() {
+		if (Platform.isWindows()) { return GPU_PRESENTATION_SOURCE_DXGI; }
+		if (Platform.isAndroid()) { return GPU_PRESENTATION_SOURCE_ANDROID; }
+		if (Platform.isIOS() || Platform.isMacOS()) { return GPU_PRESENTATION_SOURCE_METAL; }
+		return GPU_PRESENTATION_SOURCE_WAYLAND;
+	}
+
 	public ShimWindow(ShimContext context, string title, double width, double height, IScopeRetirer? scopeRetirer = null) {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width <= 0.0 || height <= 0.0) { throw "Invalid window content size"; }
 		if (title == null) { throw "Native window title is missing"; }
 		self._context = context;
 		self._scopeRetirer = scopeRetirer;
 		self._title = title;
+		self._presentations = WindowPresentationTracker(ShimWindow.platformPresentationSource());
 		self._window = btrcShimWindowCreate(title, (int)Math.ceilDouble(width), (int)Math.ceilDouble(height));
 		if (self._window == null) { throw "Cannot create native window: " + Strings.copy((char*)btrcShimError()); }
 		self._id = btrcShimWindowId(self._window);
@@ -1057,7 +1068,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		var root = self._root;
 		if (root != null) {
 			var node = root.node();
-			if (node.effectiveEligible() && x >= node.x && y >= node.y && x < node.x + node.width && y < node.y + node.height) { return root; }
+			if (node.effectiveEligible() && !node.inputTransparent && x >= node.x && y >= node.y && x < node.x + node.width && y < node.y + node.height) { return root; }
 		}
 		for part in self._parts {
 			for pane in part.hostPanes() {
@@ -1109,7 +1120,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			for (int index = currentNode.children.length - 1; index >= 0; index--) {
 				var child = currentNode.children.get(index);
 				var childNode = child.node();
-				if (!childNode.effectiveEligible() || childNode.separateHost) { continue; }
+				if (!childNode.effectiveEligible() || childNode.separateHost || childNode.inputTransparent) { continue; }
 				double childX = originX + currentNode.contentOffsetX + childNode.x;
 				double childY = originY + currentNode.contentOffsetY + childNode.y;
 				if (x >= childX && y >= childY && x < childX + childNode.width && y < childY + childNode.height) { next = child; nextX = childX; nextY = childY; break; }
@@ -2015,6 +2026,9 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		double scale = displayScale > 0.0 ? displayScale : self._host.scale;
 		var event = self._displayFrameEvent;
 		event.reuse(timestampNs, targetTimestampNs, refreshRateMillihertz, scale, seq);
+		var presenter = self._host.presenter;
+		unsigned long long gen = (presenter != null && presenter.isOpen()) ? presenter.surfaceGeneration() : 0ULL;
+		self._presentations.beginDisplayFrame(timestampNs, gen);
 		var snapshot = self._displayFrameSnapshot;
 		snapshot.clear();
 		for (int i = self._displayFrameHandlers.length - 1; i >= 0; i--) {
@@ -2030,8 +2044,24 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			var reg = snapshot.get(i);
 			if (reg.isOpen()) { reg.invoke(event); }
 		}
+		long long submittedNs = (long long)btrcShimTicksNS();
+		var stateSnap = self._state;
+		unsigned long long outId = (stateSnap != null && stateSnap.displayId > 0LL) ? (unsigned long long)stateSnap.displayId : 1ULL;
+		self._presentations.endDisplayFrame(submittedNs, targetTimestampNs, refreshRateMillihertz, outId);
 		snapshot.clear();
 		self.syncDisplayFrameLink();
+	}
+
+	public void requestPresentation(unsigned long long sequence) {
+		self._context.requireUI();
+		if (!self.isOpen()) { return; }
+		self._presentations.request(sequence);
+	}
+
+	public GPUPresentation presentation(unsigned long long sequence) {
+		self._context.requireUI();
+		if (!self.isOpen()) { return GPUPresentationReceipts.unavailable(sequence); }
+		return self._presentations.lookup(sequence);
 	}
 
 	public bool supportsMode(WindowMode mode) { self.requireOpen(); return btrcShimWindowSupportsMode(self._window, (int)mode); }

@@ -58,7 +58,9 @@ enum PartKind {
 	/// Content the use supplies.
 	PART_SLOT = 5,
 	/// A part shown while a bool prop is true.
-	PART_WHEN = 6
+	PART_WHEN = 6,
+	/// A part rendered directly by an attached `IPrefabGPUProgram`.
+	PART_PROGRAM = 7
 };
 
 /// How a layout part arranges its parts.
@@ -327,6 +329,8 @@ class Part {
 	public IUIPrefab? renderer = null;
 	/// A painter part's painter.
 	public IPrefabPainter? painter = null;
+	/// A GPU program part's record layout.
+	public PrefabRecordLayout? programRecord = null;
 	/// A layout's parts, or the one part a `when` shows.
 	public Vector<Part> children = [];
 	/// The fields given, in order.
@@ -579,6 +583,15 @@ class Part {
 		if (renderer != null) { out.append(f" control={NativeFits.name(self.control)}/{renderer.schema().name}"); }
 		var painter = self.painter;
 		if (painter != null) { out.append(f" painter={painter.name()}"); }
+		var programRecord = self.programRecord;
+		if (programRecord != null) {
+			out.append(f" program={self.name}[");
+			for (int index = 0; index < programRecord.names.length; index++) {
+				if (index > 0) { out.append(","); }
+				out.append(f"{programRecord.names.get(index)}:{programRecord.widths.get(index)}");
+			}
+			out.append("]");
+		}
 		out.append(f" grow={self.grows} w={self.fixedWidth} h={self.fixedHeight} cut={cut} native={nativeMode} class={self.firstSizeClass}");
 		if (!self.commandName.isEmpty()) { out.append(f" command={self.commandName}({self.commandArgs.join(",")})"); }
 		for (int index = 0; index < self.fields.length; index++) { out.append(f" {self.fields.get(index)}={self.values.get(index).describe()}"); }
@@ -693,6 +706,35 @@ class Parts {
 		return part;
 	}
 
+	/// A GPU-program part whose per-slot float record layout is declared up front
+	/// and rendered by an `IPrefabGPUProgram` attached to `PrefabBatch`.
+	///
+	/// @param name the program name
+	/// @param layout the per-slot record layout
+	/// @returns the part
+	class Part program(string name, PrefabRecordLayout layout) {
+		var part = Part(PART_PROGRAM);
+		part.name = name;
+		part.programRecord = layout;
+		return part;
+	}
+
+	/// A rotary dial drawn by an attached `UIRotaryProgram`, declaring `value`,
+	/// `accent`, `background`, `left`, `top`, `diameter`, `clipTop` and `clipBottom`.
+	///
+	/// @returns the rotary program part
+	class Part rotary() {
+		return Parts.program("UIRotary", PrefabRecordLayout()
+			.field("value", 1)
+			.field("accent", 4)
+			.field("background", 4)
+			.field("left", 1)
+			.field("top", 1)
+			.field("diameter", 1)
+			.field("clipTop", 1)
+			.field("clipBottom", 1));
+	}
+
 	/// Another prefab, stdlib or app, by name; it is inlined when the
 	/// template compiles.
 	///
@@ -742,6 +784,7 @@ class Parts {
 		if (part.kind == PART_CONTROL) { return f"control {part.name}"; }
 		if (part.kind == PART_DRAW) { return f"draw {part.name}"; }
 		if (part.kind == PART_PAINTER) { return f"paint {part.name}"; }
+		if (part.kind == PART_PROGRAM) { return f"program {part.name}"; }
 		if (part.kind == PART_USE) { return f"use {part.name}"; }
 		if (part.kind == PART_SLOT) { return f"slot {part.name}"; }
 		return f"when {part.name}";
@@ -953,9 +996,10 @@ class PrefabDefinition {
 		for arg in part.commandArgs {
 			if (self.schema.find(arg) == null) { throw f"{where}: the command takes {arg}, which is not a prop of {self.name()}"; }
 		}
-		if (part.kind == PART_DRAW || part.kind == PART_PAINTER) {
+		if (part.kind == PART_DRAW || part.kind == PART_PAINTER || part.kind == PART_PROGRAM) {
 			var painter = part.painter;
-			PrefabRecordLayout record = painter != null ? painter.record() : PrefabDraws.record(PrefabDraws.kind(part.name));
+			var programRecord = part.programRecord;
+			PrefabRecordLayout record = programRecord != null ? programRecord : (painter != null ? painter.record() : PrefabDraws.record(PrefabDraws.kind(part.name)));
 			for field in part.fields {
 				if (record.offset(field) < 0) { throw f"{where}: a {part.name} has no field {field}; it has {record.names.join(", ")}"; }
 			}

@@ -268,6 +268,8 @@ void btrcWebDomElementSetSecondary(int elementId, bool secondary);
 void btrcWebDomElementSetBordered(int elementId, bool bordered);
 bool btrcWebDomElementIsBordered(int elementId);
 void btrcWebDomElementSetTransparent(int elementId, bool transparent);
+void btrcWebDomElementSetInputTransparent(int elementId, bool transparent);
+bool btrcWebDomElementIsInputTransparent(int elementId);
 void btrcWebDomElementSetProgressColor(int elementId, bool custom, int red, int green, int blue, int alpha);
 bool btrcWebDomElementHasProgressColor(int elementId);
 void btrcWebDomElementSetSliderAccentColor(int elementId, bool custom, int red, int green, int blue, int alpha);

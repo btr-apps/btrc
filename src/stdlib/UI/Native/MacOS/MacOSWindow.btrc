@@ -11,6 +11,7 @@ import Library.UI.Native.RetiringScopeQueue;
 import Library.UI.Native.UITelemetry;
 import Library.UI.Native.UIWatchdog;
 import Library.Core.Time.Timer;
+import Library.GPU.GPUPresentation;
 import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.AppKitEvents;
 import Library.UI.Native.MacOS.MacOSView;
@@ -290,6 +291,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	private DisplayFrameEvent _displayFrameEvent = DisplayFrameEvent(0ULL, 0ULL, 0, 1.0, 0ULL);
 	private Vector<DisplayFrameRegistration> _displayFrameSnapshot = [];
 	private unsigned long long _uncappedSequence = 0ULL;
+	private WindowPresentationTracker _presentations = WindowPresentationTracker(GPU_PRESENTATION_SOURCE_METAL);
 	private int _batchDepth = 0;
 	private WindowModeEvents _modes = WindowModeEvents();
 
@@ -781,6 +783,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		long long phasesBefore = UITelemetry.framePhaseFrames();
 		long long inputNs = self._events.inputNs;
 		self._events.inputNs = 0LL;
+		self._presentations.beginDisplayFrame(event.timestampNs);
 		long long frameStart = MonotonicClock.nanoseconds();
 		for (int i = snapshot.length - 1; i >= 0; i--) {
 			if (!self.isOpen() || !self._displayFrameActive) { break; }
@@ -788,6 +791,8 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 			if (reg.isOpen()) { reg.invoke(event); }
 		}
 		long long frameEnd = MonotonicClock.nanoseconds();
+		unsigned long long outId = self._state.displayId > 0LL ? (unsigned long long)self._state.displayId : 1ULL;
+		self._presentations.endDisplayFrame(frameEnd, event.targetTimestampNs, event.refreshRateMillihertz, outId);
 		if (UITelemetry.framePhaseFrames() == phasesBefore && snapshot.length > 0) {
 			long long updateNs = frameEnd > frameStart ? frameEnd - frameStart : 0LL;
 			UITelemetry.recordFramePhases(inputNs, updateNs, -1LL, -1LL, -1LL, -1LL, -1LL);
@@ -1011,6 +1016,18 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	}
 
 	public DisplayFramePacing displayFramePacing() { return self._displayFramePacing; }
+
+	public void requestPresentation(unsigned long long sequence) {
+		self.requireMainThread();
+		if (!self.isOpen()) { return; }
+		self._presentations.request(sequence);
+	}
+
+	public GPUPresentation presentation(unsigned long long sequence) {
+		self.requireMainThread();
+		if (!self.isOpen()) { return GPUPresentationReceipts.unavailable(sequence); }
+		return self._presentations.lookup(sequence);
+	}
 
 	public void setMinimumContentSize(double width, double height) {
 		self.requireSize(width, height);

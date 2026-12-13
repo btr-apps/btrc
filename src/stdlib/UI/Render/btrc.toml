@@ -11,6 +11,8 @@ exports = [
 	"UIRenderCommand",
 	"UIRenderCommandBuffer",
 	"UIRenderShaders",
+	"UIRotaryProgram",
+	"UIStereoMeterProgram",
 	"UISurface",
 ]
 

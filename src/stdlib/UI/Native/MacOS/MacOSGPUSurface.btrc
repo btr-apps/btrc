@@ -9,23 +9,29 @@ import Library.UI.Native.MacOS.MetalSurface;
  * driver surface before closing this owner. All operations and final release
  * belong to the UI thread. */
 class MacOSGPUSurface {
+	private BtrcMetalHostView? _host;
 	private NSView? _view;
 	private CAMetalLayer? _layer;
 	private int _pixelWidth;
 	private int _pixelHeight;
 	private double _backingScale;
+	private bool _inputTransparent;
 
 	public MacOSGPUSurface() {
+		self._host = null;
 		self._view = null;
 		self._layer = null;
 		self._pixelWidth = 0;
 		self._pixelHeight = 0;
 		self._backingScale = 1.0;
+		self._inputTransparent = false;
 		self.requireMainThread();
 		try {
-			var view = NSView.new();
+			var host = BtrcMetalHostView.newHostView();
 			var layer = CAMetalLayer.layer();
-			if (view == null || layer == null) { throw "Cannot create native GPU view"; }
+			if (host == null || layer == null) { throw "Cannot create native GPU view"; }
+			NSView view = host;
+			self._host = host;
 			self._view = view;
 			self._layer = layer;
 			/* Layer hosting: assign the layer before setWantsLayer(true), so AppKit
@@ -47,6 +53,21 @@ class MacOSGPUSurface {
 		self.requireMainThread();
 		if (self._view == null) { throw "GPU surface is closed"; }
 		return self._view;
+	}
+
+	public void setInputTransparent(bool transparent) {
+		self.requireMainThread();
+		var host = self._host;
+		if (host == null) { throw "GPU surface is closed"; }
+		self._inputTransparent = transparent;
+		host.setBtrcInputTransparent(transparent);
+	}
+
+	public bool isInputTransparent() {
+		self.requireMainThread();
+		var host = self._host;
+		if (host == null) { throw "GPU surface is closed"; }
+		return self._inputTransparent && host.btrcInputTransparent();
 	}
 
 	/* The driver's description of the layer: GPUDevice.openForSurface and
@@ -117,9 +138,11 @@ class MacOSGPUSurface {
 		if (view != null) { view.setLayer(null); view.removeFromSuperview(); }
 		self._layer = null;
 		self._view = null;
+		self._host = null;
 		self._pixelWidth = 0;
 		self._pixelHeight = 0;
 		self._backingScale = 1.0;
+		self._inputTransparent = false;
 	}
 
 	public void __del__() { self.close(); }

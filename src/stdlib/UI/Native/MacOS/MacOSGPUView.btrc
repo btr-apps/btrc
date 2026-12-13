@@ -7,6 +7,7 @@ import Library.GPU.GPUDevice;
 import Library.GPU.GPURenderPipeline;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.GPU.GPUReadback;
+import Library.UI.Native.GPUViewOverlay;
 import Library.UI.Native.IGPUView;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSGPUSurface;
@@ -43,7 +44,7 @@ class RequireGPUViewOpen {
  * is configured the Metal driver owns the layer's color space and extended
  * range, and setExtendedDynamicRange only records its preference. */
 @RequireGPUViewOpen(self._work, self._closing, self._closed)
-class MacOSGPUView implements IMacOSGPUView, IMacOSView {
+class MacOSGPUView implements IMacOSGPUView, IMacOSView, IGPUViewOverlay {
 	private MacOSGPUSurface _target = MacOSGPUSurface();
 	private MacOSView _view;
 	private GPUDevice? _device;
@@ -82,6 +83,10 @@ class MacOSGPUView implements IMacOSGPUView, IMacOSView {
 	public void attachTo(NSView parent) { self._view.attachTo(parent); }
 
 	public void detachFrom(NSView parent) { self._view.detachFrom(parent); }
+
+	public void makeInputTransparent() { self._target.setInputTransparent(true); }
+
+	public bool isInputTransparent() { return self._target.isInputTransparent(); }
 
 	@skip(RequireGPUViewOpen)
 	public bool isOpen() { self.requireExecutor(); return !self._closing && !self._closed; }

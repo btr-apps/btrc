@@ -1,0 +1,491 @@
+//! Resident instanced analytical-SDF rotary dial GPU program for `PrefabBatch`.
+//!
+//! Renders mixer pan and send rotary knobs on the GPU directly from a device-resident
+//! `PrefabGPUSlotStore` (`value`, `accent`, `background`, `left`, `top`, `diameter`,
+//! `clipTop`, `clipBottom` — 14 floats per slot). Matches the analytical circle/arc/line
+//! SDF and sub-18pt bilinear downsampling used by native dial bitmaps at 1x and 2x scale
+//! while uploading only the exact changed float ranges per frame.
+//!
+//! @example Attach a rotary dial program to a prefab batch
+//! ```btrc no-run
+//! import Library.GPU.GPUDevice;
+//! import Library.GPU.GPUTexture;
+//! import Library.UI.Render.UIRotaryProgram;
+//!
+//! var device = GPUDevice.openHeadless();
+//! var program = UIRotaryProgram(device, GPU_FORMAT_RGBA8_UNORM, 16);
+//! program.close();
+//! device.close();
+//! ```
+
+import Library.Core.Collections.Array;
+import Library.GPU.GPUBuffer;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPURenderPass;
+import Library.GPU.GPURenderPipeline;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.UI.Native.IGPUView;
+import Library.UI.Render.PrefabPainter;
+
+/// Per-draw uniform parameters shared by every visible rotary dial instance.
+struct UIRotaryFrame {
+	/// Target render-pass dimensions in backing pixels.
+	Float2 viewport;
+	/// Viewport scroll offset in logical points (`x`, `y`).
+	Float2 scroll;
+	/// Backing pixels per logical point.
+	float scale;
+	/// Physical ring slot of `visibleFirst` (`visibleFirst % capacity`).
+	int firstSlot;
+	/// Total physical slot capacity of the resident buffers.
+	int capacity;
+	/// Unused alignment padding.
+	int reserved;
+};
+
+/// Vertex-to-pixel interpolants for one rotary dial quad.
+struct UIRotaryVaryings {
+	/// Clip-space vertex position.
+	@position Float4 position;
+	/// Fragment position in target backing pixels.
+	Float2 pixel;
+	/// Physical slot index into the resident box and field buffers.
+	@flat int slot;
+};
+
+/// Expands one quad vertex index (0..5) into unit corners (0..1, 0..1).
+///
+/// @param vertex vertex index from 0 to 5
+/// @returns unit corner coordinate
+Float2 uiRotaryCorner(int vertex) {
+	float x = vertex == 1 || vertex == 2 || vertex == 4 ? 1.0f : 0.0f;
+	float y = vertex == 2 || vertex == 4 || vertex == 5 ? 1.0f : 0.0f;
+	return Float2(x, y);
+}
+
+/// Blends one straight-alpha layer over an opaque RGB accumulator.
+///
+/// @param dst current opaque RGB colour
+/// @param src layer RGB colour
+/// @param alpha effective layer opacity in `[0, 1]`
+/// @returns blended opaque RGB colour
+Float3 uiRotaryBlend(Float3 dst, Float3 src, float alpha) {
+	float a = clamp(alpha, 0.0f, 1.0f);
+	return src * a + dst * (1.0f - a);
+}
+
+/// Evaluates anti-aliased signed-distance coverage matching `Image.sdfAlpha`.
+///
+/// @param sdf signed distance in pixels (negative inside)
+/// @param baseAlpha layer base alpha in `[0, 1]`
+/// @returns effective alpha in `[0, 1]`
+float uiRotarySdfAlpha(float sdf, float baseAlpha) {
+	float cov = clamp(0.5f - sdf, 0.0f, 1.0f);
+	return baseAlpha * cov;
+}
+
+/// Evaluates the signed distance from `(px, py)` to a circular arc with round endcaps,
+/// matching `Image.strokeArc`.
+///
+/// @param px sample x coordinate in source pixels
+/// @param py sample y coordinate in source pixels
+/// @param cx arc centre x
+/// @param cy arc centre y
+/// @param radius arc centreline radius
+/// @param startAngle starting angle in radians
+/// @param endAngle ending angle in radians (greater than `startAngle`)
+/// @param strokeWidth arc thickness in pixels
+/// @returns signed distance in pixels
+float uiRotaryArcSdf(float px, float py, float cx, float cy, float radius, float startAngle, float endAngle, float strokeWidth) {
+	float absSweep = endAngle - startAngle;
+	float halfSweep = absSweep * 0.5f;
+	float midAngle = startAngle + halfSweep;
+	float cosM = cos(midAngle);
+	float sinM = sin(midAngle);
+	float scX = cos(halfSweep);
+	float scY = sin(halfSweep);
+	float dx = px - cx;
+	float dy = py - cy;
+	float lx = dx * cosM + dy * sinM;
+	float ly = abs(-dx * sinM + dy * cosM);
+	float dist = 0.0f;
+	if (scX * ly < scY * lx) {
+		dist = abs(length(Float2(dx, dy)) - radius);
+	} else {
+		dist = length(Float2(lx - radius * scX, ly - radius * scY));
+	}
+	return dist - strokeWidth * 0.5f;
+}
+
+/// Evaluates the signed distance from `(px, py)` to a round-capped line segment,
+/// matching `Image.drawLine`.
+///
+/// @param px sample x coordinate
+/// @param py sample y coordinate
+/// @param x0 segment start x
+/// @param y0 segment start y
+/// @param x1 segment end x
+/// @param y1 segment end y
+/// @param strokeWidth segment thickness in pixels
+/// @returns signed distance in pixels
+float uiRotaryLineSdf(float px, float py, float x0, float y0, float x1, float y1, float strokeWidth) {
+	Float2 ab = Float2(x1 - x0, y1 - y0);
+	Float2 ap = Float2(px - x0, py - y0);
+	float denom = dot(ab, ab);
+	float t = denom > 0.0f ? clamp(dot(ap, ab) / denom, 0.0f, 1.0f) : 0.0f;
+	Float2 diff = ap - ab * t;
+	return length(diff) - strokeWidth * 0.5f;
+}
+
+/// Evaluates the full layered rotary dial RGB colour at source pixel centre `(px, py)`
+/// inside a square `s x s` dial canvas, matching `DawRenderPrimitives.renderRotaryKnob`.
+///
+/// @param px pixel centre x in `[0.5, s - 0.5]`
+/// @param py pixel centre y in `[0.5, s - 0.5]`
+/// @param sidePx source bitmap edge length `s` in pixels
+/// @param normalized clamped value in `[0, 1]`
+/// @param accent active arc RGB colour
+/// @param bg opaque background RGB colour
+/// @returns opaque RGB colour at `(px, py)`
+Float3 uiRotaryEvalSample(float px, float py, float sidePx, float normalized, Float3 accent, Float3 bg) {
+	float center = sidePx * 0.5f;
+	float r = max(9.0f, center - 6.2f);
+	float clamped = clamp(normalized, 0.0f, 1.0f);
+	float startRad = 2.35619449f;
+	float sweepRad = 4.71238898f;
+	float arcR = r + 3.4f;
+	float arcThick = r >= 22.0f ? 4.0f : 2.9f;
+
+	Float3 rgb = bg;
+	// 1. Background track arc
+	float trackSdf = uiRotaryArcSdf(px, py, center, center, arcR, startRad, startRad + sweepRad, arcThick);
+	rgb = uiRotaryBlend(rgb, Float3(52.0f / 255.0f, 56.0f / 255.0f, 66.0f / 255.0f), uiRotarySdfAlpha(trackSdf, 1.0f));
+	// 2. Active value arc
+	if (clamped > 0.005f) {
+		float activeSdf = uiRotaryArcSdf(px, py, center, center, arcR, startRad, startRad + clamped * sweepRad, arcThick);
+		rgb = uiRotaryBlend(rgb, accent, uiRotarySdfAlpha(activeSdf, 1.0f));
+	}
+	// 3. Drop shadow
+	float shadowDist = length(Float2(px - center, py - (center + 1.0f))) - (r + 0.6f);
+	rgb = uiRotaryBlend(rgb, Float3(10.0f / 255.0f, 11.0f / 255.0f, 14.0f / 255.0f), uiRotarySdfAlpha(shadowDist, 150.0f / 255.0f));
+	// 4. Concentric knob body circles
+	float distCenter = length(Float2(px - center, py - center));
+	rgb = uiRotaryBlend(rgb, Float3(18.0f / 255.0f, 20.0f / 255.0f, 24.0f / 255.0f), uiRotarySdfAlpha(distCenter - r, 1.0f));
+	rgb = uiRotaryBlend(rgb, Float3(78.0f / 255.0f, 82.0f / 255.0f, 94.0f / 255.0f), uiRotarySdfAlpha(distCenter - (r - 1.2f), 1.0f));
+	rgb = uiRotaryBlend(rgb, Float3(40.0f / 255.0f, 43.0f / 255.0f, 50.0f / 255.0f), uiRotarySdfAlpha(distCenter - (r - 2.5f), 1.0f));
+	rgb = uiRotaryBlend(rgb, Float3(49.0f / 255.0f, 52.0f / 255.0f, 60.0f / 255.0f), uiRotarySdfAlpha(distCenter - max(2.0f, r - 4.4f), 1.0f));
+	// 5. Top specular highlight arc
+	float hiSdf = uiRotaryArcSdf(px, py, center, center, r - 2.2f, 3.65f, 5.75f, 1.3f);
+	rgb = uiRotaryBlend(rgb, Float3(1.0f, 1.0f, 1.0f), uiRotarySdfAlpha(hiSdf, 42.0f / 255.0f));
+	// 6. Indicator needle
+	float needleAng = startRad + clamped * sweepRad;
+	float cosN = cos(needleAng);
+	float sinN = sin(needleAng);
+	float nx0 = center + cosN * (r * 0.22f);
+	float ny0 = center + sinN * (r * 0.22f);
+	float nx1 = center + cosN * (r - 2.6f);
+	float ny1 = center + sinN * (r - 2.6f);
+	float needleSdf = uiRotaryLineSdf(px, py, nx0, ny0, nx1, ny1, r >= 22.0f ? 3.2f : 2.3f);
+	rgb = uiRotaryBlend(rgb, Float3(242.0f / 255.0f, 246.0f / 255.0f, 252.0f / 255.0f), uiRotarySdfAlpha(needleSdf, 1.0f));
+	// 7. Center cap dot
+	float dotR = r >= 22.0f ? 2.4f : 1.6f;
+	rgb = uiRotaryBlend(rgb, Float3(32.0f / 255.0f, 35.0f / 255.0f, 42.0f / 255.0f), uiRotarySdfAlpha(distCenter - dotR, 1.0f));
+	return rgb;
+}
+
+/// Places one visible rotary dial quad clipped to `[clipTop, clipBottom)` in backing pixels.
+@gpu(vertex) UIRotaryVaryings uiRotaryVertex(VertexContext context, UIRotaryFrame frame, ReadBuffer<Float4> boxes, ReadBuffer<float> fields) {
+	int slot = (frame.firstSlot + context.instanceIndex) % frame.capacity;
+	Float4 box = boxes[slot];
+	int base = slot * 14;
+	float left = fields[base + 9];
+	float top = fields[base + 10];
+	float diameter = fields[base + 11];
+	float clipTop = fields[base + 12];
+	float clipBottom = fields[base + 13];
+	UIRotaryVaryings out;
+	out.slot = slot;
+	if (box.z <= 0.0f || box.w <= 0.0f || diameter <= 0.0f) {
+		out.position = Float4(0.0f, 0.0f, 0.0f, 1.0f);
+		out.pixel = Float2(0.0f, 0.0f);
+		return out;
+	}
+	float s = frame.scale;
+	float stripX = box.x - frame.scroll.x;
+	float stripY = box.y - frame.scroll.y;
+	float sidePx = floor(diameter * s + 0.5f);
+	float x0 = floor((stripX + left) * s + 0.5f);
+	float x1 = x0 + sidePx;
+	float topPx = (stripY + top) * s;
+	float yStart = ceil(topPx - 0.5f);
+	float yEnd = yStart + sidePx;
+	if (clipBottom > clipTop) {
+		float cTop = floor((stripY + clipTop) * s + 0.5f);
+		float cBot = floor((stripY + clipBottom) * s + 0.5f);
+		yStart = max(yStart, cTop);
+		yEnd = min(yEnd, cBot);
+	}
+	if (x1 <= x0 || yEnd <= yStart) {
+		out.position = Float4(0.0f, 0.0f, 0.0f, 1.0f);
+		out.pixel = Float2(0.0f, 0.0f);
+		return out;
+	}
+	Float2 corner = uiRotaryCorner(context.vertexIndex);
+	Float2 pixel = Float2(x0 + corner.x * (x1 - x0), yStart + corner.y * (yEnd - yStart));
+	out.position = Float4(pixel.x / frame.viewport.x * 2.0f - 1.0f, 1.0f - pixel.y / frame.viewport.y * 2.0f, 0.0f, 1.0f);
+	out.pixel = pixel;
+	return out;
+}
+
+/// Shades one rotary dial pixel, evaluating 1:1 when `diameter >= 18` or exact 2x2
+/// bilinear downsampling from an `18 * scale` analytical canvas when `diameter < 18`.
+@gpu(pixel) Float4 uiRotaryPixel(UIRotaryVaryings varyings, UIRotaryFrame frame, ReadBuffer<Float4> boxes, ReadBuffer<float> fields) {
+	int slot = varyings.slot;
+	Float4 box = boxes[slot];
+	if (box.z <= 0.0f || box.w <= 0.0f) { return Float4(0.0f, 0.0f, 0.0f, 0.0f); }
+	int base = slot * 14;
+	float value = fields[base];
+	Float3 accent = Float3(fields[base + 1], fields[base + 2], fields[base + 3]);
+	Float3 bg = Float3(fields[base + 5], fields[base + 6], fields[base + 7]);
+	float left = fields[base + 9];
+	float top = fields[base + 10];
+	float diameter = fields[base + 11];
+	float clipTop = fields[base + 12];
+	float clipBottom = fields[base + 13];
+	if (diameter <= 0.0f) { return Float4(0.0f, 0.0f, 0.0f, 0.0f); }
+
+	float s = frame.scale;
+	float stripX = box.x - frame.scroll.x;
+	float stripY = box.y - frame.scroll.y;
+	float sidePx = floor(diameter * s + 0.5f);
+	float x0 = floor((stripX + left) * s + 0.5f);
+	float topPx = (stripY + top) * s;
+	float yStart = ceil(topPx - 0.5f);
+	float px = floor(varyings.pixel.x);
+	float py = floor(varyings.pixel.y);
+	if (px < x0 || px >= x0 + sidePx || py < yStart || py >= yStart + sidePx) {
+		return Float4(0.0f, 0.0f, 0.0f, 0.0f);
+	}
+	if (clipBottom > clipTop) {
+		float cTop = floor((stripY + clipTop) * s + 0.5f);
+		float cBot = floor((stripY + clipBottom) * s + 0.5f);
+		if (py < cTop || py >= cBot) { return Float4(0.0f, 0.0f, 0.0f, 0.0f); }
+	}
+
+	float logical = diameter < 18.0f ? 18.0f : diameter;
+	float origSide = floor(logical * s + 0.5f);
+	if (diameter >= 18.0f && abs(topPx - yStart) < 0.001f) {
+		Float3 rgb = uiRotaryEvalSample((px - x0) + 0.5f, (py - yStart) + 0.5f, origSide, value, accent, bg);
+		return Float4(rgb.x, rgb.y, rgb.z, 1.0f);
+	}
+	float maxCoord = origSide - 1.0f;
+	float u = clamp(((px - x0) + 0.5f) * origSide / sidePx - 0.5f, 0.0f, maxCoord);
+	float v = clamp((py + 0.5f - topPx) * origSide / sidePx - 0.5f, 0.0f, maxCoord);
+	float u0 = floor(u);
+	float v0 = floor(v);
+	float u1 = min(maxCoord, u0 + 1.0f);
+	float v1 = min(maxCoord, v0 + 1.0f);
+	float fx = u - u0;
+	float fy = v - v0;
+	Float3 a = uiRotaryEvalSample(u0 + 0.5f, v0 + 0.5f, origSide, value, accent, bg);
+	Float3 b = uiRotaryEvalSample(u1 + 0.5f, v0 + 0.5f, origSide, value, accent, bg);
+	Float3 c = uiRotaryEvalSample(u0 + 0.5f, v1 + 0.5f, origSide, value, accent, bg);
+	Float3 d = uiRotaryEvalSample(u1 + 0.5f, v1 + 0.5f, origSide, value, accent, bg);
+	Float3 upper = mix(a, b, fx);
+	Float3 lower = mix(c, d, fx);
+	Float3 rgb = mix(upper, lower, fy);
+	return Float4(rgb.x, rgb.y, rgb.z, 1.0f);
+}
+
+/// GPU-resident objects owned by `UIRotaryProgram`, released cleanly on `close()`.
+class UIRotaryGPUObjects {
+	/// Instanced rotary dial pipeline.
+	public GPURenderPipeline<uiRotaryVertex, uiRotaryPixel> pipeline;
+	/// Resident device buffers and dirty-range uploader for rotary slots.
+	public PrefabGPUSlotStore store;
+
+	/// Holds the pipeline and slot store of one `UIRotaryProgram`.
+	///
+	/// @param pipeline rotary dial render pipeline
+	/// @param store resident GPU slot store
+	public UIRotaryGPUObjects(GPURenderPipeline<uiRotaryVertex, uiRotaryPixel> pipeline, PrefabGPUSlotStore store) {
+		self.pipeline = pipeline;
+		self.store = store;
+	}
+
+	/// Closes the pipeline and resident slot buffers.
+	public void close() {
+		self.store.close();
+		self.pipeline.close();
+	}
+}
+
+/// Resident instanced rotary dial `IPrefabGPUProgram` for `PrefabBatch`.
+///
+/// Matches the 14-float record layout created by `Parts.rotary()` (`value`, `accent`,
+/// `background`, `left`, `top`, `diameter`, `clipTop`, `clipBottom`) and uploads only
+/// changed fields in coalesced GPU buffer ranges per frame.
+class UIRotaryProgram implements IPrefabGPUProgram {
+	private UIRotaryGPUObjects? _gpu = null;
+	private PrefabRecordLayout _record;
+	private int _capacity;
+	private bool _closed = false;
+	/// Visible instances encoded in the last `draw`.
+	public int instanceCount = 0;
+	/// Draw calls issued in the last `draw` (0 when empty, 1 when visible strips exist).
+	public int drawCalls = 0;
+	/// Slot geometry bytes uploaded during the last `draw`.
+	public long long geometryBytes = 0LL;
+	/// Total bytes (`geometryBytes + fieldBytes`) uploaded during the last `draw`.
+	public long long uploadedBytes = 0LL;
+	/// Uploaded bytes acknowledged by the last `presented(true)`, or 0 on discard.
+	public long long submittedBytes = 0LL;
+	/// Number of coalesced GPU upload ranges issued during the last `draw`.
+	public int uploadRanges = 0;
+	/// Number of individual record floats uploaded during the last `draw`.
+	public int uploadedFields = 0;
+	/// Number of distinct physical slots whose record fields were uploaded during the last `draw`.
+	public int uploadedRecords = 0;
+
+	/// Creates an instanced rotary dial GPU program for `capacity` physical slots.
+	///
+	/// @param device ready GPU device
+	/// @param format render target pixel format
+	/// @param capacity physical ring slot capacity (at least 1)
+	/// @param view optional GPU view owning pipeline lifetime
+	public UIRotaryProgram(GPUDevice device, GPUTextureFormat format, int capacity, IGPUView? view = null) {
+		if (device.state() != GPU_DEVICE_READY) { throw "UIRotaryProgram requires a ready device"; }
+		if (capacity < 1) { throw "UIRotaryProgram requires a positive capacity"; }
+		self._capacity = capacity;
+		self._record = PrefabRecordLayout()
+			.field("value", 1)
+			.field("accent", 4)
+			.field("background", 4)
+			.field("left", 1)
+			.field("top", 1)
+			.field("diameter", 1)
+			.field("clipTop", 1)
+			.field("clipBottom", 1);
+		var state = GPURenderState().colorTarget(format, GPU_BLEND_ALPHA).topology(GPU_TOPOLOGY_TRIANGLE_LIST).cull(GPU_CULL_NONE);
+		var pipeline = view == null ? GPURenderPipeline.create(device, uiRotaryVertex, uiRotaryPixel, state) : view.createPipeline(uiRotaryVertex, uiRotaryPixel, state);
+		var store = PrefabGPUSlotStore(device, capacity, self._record.stride);
+		self._gpu = UIRotaryGPUObjects(pipeline, store);
+	}
+
+	private UIRotaryGPUObjects gpu() {
+		var gpu = self._gpu;
+		if (gpu == null || self._closed) { throw "UIRotaryProgram is closed"; }
+		return gpu;
+	}
+
+	/// Program name for diagnostics.
+	///
+	/// @returns `"UIRotary"`
+	public string name() { return "UIRotary"; }
+
+	/// Expected 14-float rotary record layout matching `Parts.rotary()`.
+	///
+	/// @returns the rotary record layout
+	public PrefabRecordLayout record() { return self._record; }
+
+	/// Physical ring capacity backed on the GPU.
+	///
+	/// @returns slot count
+	public int capacity() { return self._capacity; }
+
+	/// Reports whether the program still holds open GPU resources.
+	///
+	/// @returns false after `close()`
+	public bool isOpen() { return !self._closed; }
+
+	/// Resets committed tracking so the next draw replays every visible slot.
+	public void resetTracking() {
+		if (self._closed) { return; }
+		var gpu = self._gpu;
+		if (gpu != null) { gpu.store.resetTracking(); }
+		self.instanceCount = 0;
+		self.drawCalls = 0;
+		self.geometryBytes = 0LL;
+		self.uploadedBytes = 0LL;
+		self.submittedBytes = 0LL;
+		self.uploadRanges = 0;
+		self.uploadedFields = 0;
+		self.uploadedRecords = 0;
+	}
+
+	/// Checks whether visible strips, scroll offset, visibility, boxes, or rotary
+	/// fields changed since the last acknowledged presentation.
+	///
+	/// @param records per-slot rotary records
+	/// @param visibleFirst first visible strip index
+	/// @param visibleEnd exclusive end of visible strip indices
+	/// @param scrollX horizontal scroll offset in logical points
+	/// @param scrollY vertical scroll offset in logical points
+	/// @param boxes staged document-space strip boxes
+	/// @returns true when the rotary overlay must be redrawn
+	public bool needsDraw(PrefabRecords records, int visibleFirst, int visibleEnd, float scrollX, float scrollY, Array<Float4> boxes) {
+		if (self._closed) { return false; }
+		var gpu = self._gpu;
+		return gpu != null && gpu.store.needsDraw(records, visibleFirst, visibleEnd, scrollX, scrollY, boxes);
+	}
+
+	/// Uploads dirty slot ranges and encodes one instanced rotary dial draw into `target`.
+	///
+	/// @param target open GPU surface renderer
+	/// @param scale backing pixels per logical point
+	/// @param records per-slot rotary records
+	/// @param visibleFirst first visible strip index
+	/// @param visibleEnd exclusive end of visible strip indices
+	/// @param scrollX horizontal scroll offset in logical points
+	/// @param scrollY vertical scroll offset in logical points
+	/// @param boxes staged document-space strip boxes
+	public void draw(GPUSurfaceRenderer target, float scale, PrefabRecords records, int visibleFirst, int visibleEnd, float scrollX, float scrollY, Array<Float4> boxes) {
+		var gpu = self.gpu();
+		var store = gpu.store;
+		store.sync(records, visibleFirst, visibleEnd, scrollX, scrollY, boxes);
+		self.geometryBytes = store.geometryBytes;
+		self.uploadedBytes = store.uploadedBytes;
+		self.submittedBytes = 0LL;
+		self.uploadRanges = store.uploadRanges;
+		self.uploadedFields = store.uploadedFields;
+		self.uploadedRecords = store.uploadedRecords;
+		int count = visibleEnd - visibleFirst;
+		if (count <= 0) {
+			self.instanceCount = 0;
+			self.drawCalls = 0;
+			return;
+		}
+		UIRotaryFrame frame;
+		frame.viewport = Float2((float)target.width(), (float)target.height());
+		frame.scroll = Float2(scrollX, scrollY);
+		frame.scale = scale > 0.0f ? scale : 1.0f;
+		frame.firstSlot = visibleFirst % self._capacity;
+		frame.capacity = self._capacity;
+		frame.reserved = 0;
+		var pass = target.pass();
+		pass.draw(gpu.pipeline, 6, count, frame, store.boxBuffer, store.fieldBuffer);
+		self.instanceCount = count;
+		self.drawCalls = 1;
+	}
+
+	/// Acknowledges or rejects the last draw's staged uploads.
+	///
+	/// @param submitted true when the frame submitted, false when discarded
+	public void presented(bool submitted) {
+		if (self._closed) { return; }
+		var gpu = self._gpu;
+		if (gpu == null) { return; }
+		gpu.store.presented(submitted);
+		self.submittedBytes = gpu.store.submittedBytes;
+	}
+
+	/// Releases the pipeline and device buffers. Idempotent.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		var gpu = self._gpu;
+		self._gpu = null;
+		if (gpu != null) { gpu.close(); }
+	}
+}

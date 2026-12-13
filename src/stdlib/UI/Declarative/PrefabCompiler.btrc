@@ -319,7 +319,7 @@ class PrefabCompilation {
 		int node = template.nodeKind.length;
 		PrefabNodeKind kind = PREFAB_NODE_LAYOUT;
 		if (part.kind == PART_CONTROL) { kind = PREFAB_NODE_CONTROL; }
-		else if (part.kind == PART_DRAW || part.kind == PART_PAINTER) { kind = PREFAB_NODE_DRAW; }
+		else if (part.kind == PART_DRAW || part.kind == PART_PAINTER || part.kind == PART_PROGRAM) { kind = PREFAB_NODE_DRAW; }
 		else if (part.kind == PART_SLOT) { kind = PREFAB_NODE_SLOT; }
 		double grow = part.grows;
 		double width = part.fixedWidth;
@@ -489,8 +489,9 @@ class PrefabCompilation {
 	private void emitDraw(Part part, PrefabScopeFrame frame, int node, string where) {
 		var template = self.template;
 		var painter = part.painter;
-		int kind = painter != null ? -1 : (int)PrefabDraws.kind(part.name);
-		PrefabRecordLayout record = painter != null ? painter.record() : PrefabDraws.record(PrefabDraws.kind(part.name));
+		var programRecord = part.programRecord;
+		int kind = part.kind == PART_PROGRAM ? -2 : (painter != null ? -1 : (int)PrefabDraws.kind(part.name));
+		PrefabRecordLayout record = programRecord != null ? programRecord : (painter != null ? painter.record() : PrefabDraws.record(PrefabDraws.kind(part.name)));
 		int op = template.opNode.length;
 		template.opNode.push(node);
 		template.opKind.push(kind);
