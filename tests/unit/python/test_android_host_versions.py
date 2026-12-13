@@ -242,6 +242,15 @@ def test_gradle_wrapper_is_the_pinned_official_artifact():
     assert "distributionSha256Sum=bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01" in properties
 
 
+def test_android_gradle_prefers_gcs_maven_central_mirror_before_fallback():
+    settings = (ANDROID / "app/settings.gradle.kts").read_text()
+    mirror = 'url = uri("https://maven-central.storage-download.googleapis.com/maven2/")'
+    plugin_block, dep_block = settings.split("dependencyResolutionManagement", 1)
+    for block in (plugin_block, dep_block):
+        assert mirror in block and "mavenCentral()" in block
+        assert block.index(mirror) < block.index("mavenCentral()")
+
+
 @pytest.mark.parametrize(
     "row",
     [

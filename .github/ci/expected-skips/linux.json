@@ -11,7 +11,8 @@
       ],
       "nodes": [
         "*::test_macos_bundle_relinks_signs_verifies_and_launches",
-        "*::test_macos_bundle_rejects_a_plist_that_disagrees_with_the_manifest"
+        "*::test_macos_bundle_rejects_a_plist_that_disagrees_with_the_manifest",
+        "*::test_macos_bundle_fills_bundle_executable_placeholder_when_executable_is_unset"
       ],
       "reason": "^macOS bundles are signed with codesign on a macOS host$",
       "category": "platform",
@@ -468,7 +469,9 @@
       "nodes": [
         "*::test_windows_native_shell_runs*",
         "*::test_windows_conformance_case*",
+        "*::test_windows_forced_toolkit*",
         "*::test_windows_winui_starts_or_says_why*",
+        "*::test_windows_winui_falls_back_when_xaml_cannot_start*",
         "*::test_windows_shared_frame_case*"
       ],
       "reason": "^requires Windows: windows\\.yml's win32-native job runs the executables the build tests publish$",

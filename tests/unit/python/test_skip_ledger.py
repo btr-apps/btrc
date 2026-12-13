@@ -475,6 +475,7 @@ def test_bundle_coverage_is_specific_to_the_host_tool_and_case(runner):
     for case in (
         "test_macos_bundle_relinks_signs_verifies_and_launches",
         "test_macos_bundle_rejects_a_plist_that_disagrees_with_the_manifest",
+        "test_macos_bundle_fills_bundle_executable_placeholder_when_executable_is_unset",
     ):
         rule = manifest.classify(prefix + case, signing)
         if runner.startswith("linux"):
@@ -516,6 +517,15 @@ def test_hosted_linux_windows_exceptions_do_not_admit_other_cases_or_reasons():
             is None
         )
         assert manifest.classify("tests/targets/windows/test_executor.py::test_executor", reason) is None
+    win_reason = "requires Windows: windows.yml's win32-native job runs the executables the build tests publish"
+    for runner in ("linux-hosted", "linux-devcontainer", "linux", "macos-hosted", "macos"):
+        runner_manifest = ExpectedSkipManifest.load(MANIFEST_ROOT / f"{runner}.json")
+        for node in (
+            "tests/unit/python/test_native_ui_conformance_windows.py::test_windows_forced_toolkit[python-windows-x64-plain-win32]",
+            "tests/unit/python/test_native_ui_conformance_windows.py::test_windows_winui_falls_back_when_xaml_cannot_start[python-windows-x64]",
+        ):
+            rule = runner_manifest.classify(node, win_reason)
+            assert rule is not None and rule.covered_by == ("windows",), (runner, node)
 
 
 def test_the_hosted_macos_manifest_expects_only_platform_and_hardware_skips():
