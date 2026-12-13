@@ -480,33 +480,46 @@ class BuildRunner {
 			return 1;
 		}
 		if (opts.verbose) { Console.log(self.style.dim(f"+ {runCmd.render()}")); }
-		ExecResult res = Process.run(runCmd.executable, runCmd.args, cwd=runCmd.cwd, environment=runCmd.envStrings(), unsetEnvironment=runCmd.unsetEnv, stdout=COMMAND_OUTPUT_STREAM, stderr=COMMAND_OUTPUT_STREAM, stdinMode=CHILD_STDIN_INHERIT);
+		ExecResult res = Process.run(runCmd.executable, runCmd.args, cwd=runCmd.cwd, environment=runCmd.envStrings(), unsetEnvironment=runCmd.unsetEnv, stdout=COMMAND_OUTPUT_STREAM, stderr=COMMAND_OUTPUT_STREAM, foreground=!Platform.isWindows(), stdinMode=CHILD_STDIN_INHERIT);
 		return res.code;
 	}
 
-	/// `btrc-build task <task_name>`
-	public int cmdTask(string taskName, bool dryRun, bool verbose) {
-		TaskConfig? task = self.manifest.findTask(taskName);
-		if (task == null) {
-			Console.error(f"btrc-build: unknown task '{taskName}' (run 'btrc-build list' to inspect declared tasks)");
-			return 1;
+	/// `btrc-build task <task_name>... [-- <args>...]`
+	public int cmdTask(Vector<string> taskNames, Vector<string> extraArgs, bool dryRun, bool verbose) {
+		if (extraArgs.length > 0 && taskNames.length != 1) {
+			Console.error("btrc-build: extra arguments after '--' require a single task name");
+			return 2;
 		}
-		ProcessCommand cmd = self.planner.planTask(task);
-		if (dryRun) {
-			Console.log(self.style.cyan(f"[dry-run] task {task.name}: {cmd.render()}"));
-			return 0;
+		Vector<TaskConfig> ordered = self.planner.resolveTaskOrder(taskNames);
+		string targetForExtra = extraArgs.length > 0 ? taskNames.get(0) : "";
+		if (!targetForExtra.isEmpty()) {
+			TaskConfig? targetTask = self.manifest.findTask(targetForExtra);
+			if (targetTask != null && targetTask.cmd.isEmpty()) {
+				Console.error(f"btrc-build: task '{targetTask.name}' has no command to receive extra arguments");
+				return 2;
+			}
 		}
-		if (verbose) { Console.log(self.style.dim(f"+ {cmd.render()}")); }
-		Timer timer = Timer();
-		timer.start();
-		ExecResult res = Process.run(cmd.executable, cmd.args, cwd=cmd.cwd, environment=cmd.envStrings(), unsetEnvironment=cmd.unsetEnv, stdout=COMMAND_OUTPUT_STREAM, stderr=COMMAND_OUTPUT_STREAM, stdinMode=CHILD_STDIN_INHERIT);
-		timer.stop();
-		string dur = OutputStyle.formatSeconds(timer.elapsed());
-		if (!res.ok()) {
-			Console.error(self.style.red(f"Task '{task.name}' FAILED (exit {res.code}) in {dur}"));
-			return res.code;
+		Vector<string> emptyArgs = [];
+		for task in ordered {
+			if (task.cmd.isEmpty()) { continue; }
+			Vector<string> taskArgs = task.name == targetForExtra ? extraArgs : emptyArgs;
+			ProcessCommand cmd = self.planner.planTask(task, taskArgs);
+			if (dryRun) {
+				Console.log(self.style.cyan(f"[dry-run] task {task.name}: {cmd.render()}"));
+				continue;
+			}
+			if (verbose) { Console.log(self.style.dim(f"+ {cmd.render()}")); }
+			Timer timer = Timer();
+			timer.start();
+			ExecResult res = Process.run(cmd.executable, cmd.args, cwd=cmd.cwd, environment=cmd.envStrings(), unsetEnvironment=cmd.unsetEnv, stdout=COMMAND_OUTPUT_STREAM, stderr=COMMAND_OUTPUT_STREAM, foreground=!Platform.isWindows(), stdinMode=CHILD_STDIN_INHERIT);
+			timer.stop();
+			string dur = OutputStyle.formatSeconds(timer.elapsed());
+			if (!res.ok()) {
+				Console.error(self.style.red(f"Task '{task.name}' FAILED (exit {res.code}) in {dur}"));
+				return res.code;
+			}
+			Console.log(self.style.green(f"Task '{task.name}' completed in {dur}"));
 		}
-		Console.log(self.style.green(f"Task '{task.name}' completed in {dur}"));
 		return 0;
 	}
 
@@ -634,7 +647,8 @@ class BuildRunner {
 			Console.log("  (none)");
 		} else {
 			for task in self.manifest.tasks {
-				string desc = task.description.isEmpty() ? task.cmd.join(" ") : task.description;
+				string fallback = task.cmd.isEmpty() ? f"depends_on: {task.dependsOn.join(", ")}" : task.cmd.join(" ");
+				string desc = task.description.isEmpty() ? fallback : task.description;
 				Console.log(f"  {task.name}  ->  {desc}");
 			}
 		}

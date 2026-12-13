@@ -213,7 +213,7 @@ class Toolchain {
 			tc.formatter = ToolInvocation(envFormat);
 		} else {
 			string foundFmt = Toolchain.findTool("btrc-format", exeDir, compilerDir);
-			// A checkout's own build of the compiled formatter (`make build/format/bin/btrc-format`).
+			// A checkout's own build of the compiled formatter (`build/format/bin/btrc-format`).
 			string builtFmt = btrcRoot.isEmpty() ? "" : PathTools.join(btrcRoot, "build/format/bin/btrc-format");
 			if (!foundFmt.isEmpty()) {
 				tc.formatter = ToolInvocation(foundFmt);
@@ -823,14 +823,44 @@ class BuildPlanner {
 	}
 
 	/// Builds a `ProcessCommand` for executing a `[task.<name>]`.
-	public ProcessCommand planTask(TaskConfig task) {
+	public ProcessCommand planTask(TaskConfig task, Vector<string> extraArgs) {
 		string cwd = task.cwd.isEmpty() ? self.layout.rootDir : PathTools.join(self.layout.rootDir, task.cwd);
 		ProcessCommand cmd = ProcessCommand(f"task {task.name}", task.cmd.get(0), cwd);
 		for (int i = 1; i < task.cmd.length; i++) {
 			cmd.args.push(task.cmd.get(i));
 		}
+		for arg in extraArgs {
+			cmd.args.push(arg);
+		}
 		for entry in task.env { cmd.setEnv(entry.key, entry.value); }
 		return cmd;
+	}
+
+	/// Resolves one or more requested task names and their transitive `depends_on`
+	/// prerequisites into deduplicated topological execution order.
+	public Vector<TaskConfig> resolveTaskOrder(Vector<string> requested) {
+		Vector<TaskConfig> ordered = [];
+		Map<string, bool> visited = {};
+		for name in requested {
+			TaskConfig? task = self.manifest.findTask(name);
+			if (task == null) {
+				throw f"unknown task '{name}' (run 'btrc-build list' to inspect declared tasks)";
+			}
+			self.appendTaskOrder(task, visited, ordered);
+		}
+		return ordered;
+	}
+
+	private void appendTaskOrder(TaskConfig task, Map<string, bool> visited, Vector<TaskConfig> ordered) {
+		if (visited.has(task.name)) { return; }
+		visited.put(task.name, true);
+		for depName in task.dependsOn {
+			TaskConfig? dep = self.manifest.findTask(depName);
+			if (dep != null) {
+				self.appendTaskOrder(dep, visited, ordered);
+			}
+		}
+		ordered.push(task);
 	}
 
 	/// Selects requested `[bin.*]` targets (or all binaries when `requested` is

@@ -129,7 +129,7 @@ jobs:
       - name: Build the self-hosted compiler
         id: btrcc
         if: ${{ !cancelled() && steps.reader.outcome == 'success' }}
-        run: nix develop --command make NIX= btrcc
+        run: nix develop --command btrc-build task btrcc
       # A program that fails to build is a failed result the run reports too,
       # so only a runner error (exit 2) fails this step.
       - name: Cross-build every applicable corpus program for the simulator through both compilers

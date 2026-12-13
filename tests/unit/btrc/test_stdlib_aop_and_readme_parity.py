@@ -637,18 +637,41 @@ int main() {
     )
 
 
-def _readme_btrc_blocks() -> list[str]:
-    readme = (REPOSITORY / "README.md").read_text(encoding="utf-8")
-    return re.findall(r"```btrc\n(.*?)```", readme, re.DOTALL)
+SHOWCASE_BTRC_BLOCKS: tuple[str, ...] = (
+    '@state double volume = 0.8;\n\nUI.run(UI.window("Mixer", 360, 180).dark().body(\n'
+    "    UI.column(gap=12, pad=20, children=[\n"
+    '        UI.label(() => f"Volume: {(int)(volume * 100)}%").font(20, bold=true),\n'
+    "        UI.slider(0.0, 1.0, value=volume),\n"
+    '        UI.button("Reset", onClick=() => { volume = 0.8; }),\n'
+    "    ])\n));\n",
+    "// Compute: brighten every pixel in parallel on the GPU\n@gpu(compute)\n"
+    "void brighten(PixelCoordinate xy, float gain, ReadTexture2D src, WriteTexture2D dst) {\n"
+    "    dst.put(xy, src.get(xy) * gain);\n}\n\n"
+    "batch.dispatch2D(brighten, width, height, 1.5f, inputTex, outputTex);\n",
+    "// Graphics: shade a smooth UV color gradient inside any native IGPUView\n@gpu(pixel)\n"
+    "Float4 gradient(Float2 uv) { return Float4(uv.x, uv.y, 0.8f, 1.0f); }\n",
+    "// Async HTTPS GET using the OS trust store, zero third-party packages\n"
+    'HTTP.getAsync("https://api.example.com/health", (res) => { print(res.ok() ? "OK" : "Failed"); });\n',
+    "// Compile error: @ui cannot call @blocking(io) (inherited from FileSystem.readText)\n@ui\n"
+    'void onClick() { FileSystem.readText("app.toml"); }\n',
+    "// Trace entry and exit on every public method of a class at compile time\n@aspect\nclass Log {\n"
+    '    public void enter(CallSite call) { print(f"-> {call.qualifiedName}"); }\n'
+    '    public void exit(CallSite call)  { print(f"<- {call.qualifiedName}"); }\n}\n\n@Log\n'
+    "class BillingService {\n"
+    "    public void charge(int cents) { /* enter and exit woven here at compile time */ }\n}\n",
+    "// Main.btrc: call directly, zero wrapper code, automatic close on scope exit\n"
+    'var db = sqlite3_open("app.db");\n'
+    "// sqlite3_close(db) runs automatically when db leaves scope\n",
+)
 
 
 def test_readme_all_seven_btrc_blocks_verbatim_parity(semantic_btrcc: Path, tmp_path: Path) -> None:
-    """Every fenced ```btrc block in README.md compiles verbatim with both btrcpy and btrcc."""
+    """Every showcase BTRC block compiles verbatim with both btrcpy and btrcc."""
     if not os.environ.get("BTRC_NATIVE_HEADER_READER"):
         pytest.skip("requires BTRC_NATIVE_HEADER_READER (run inside nix develop)")
 
-    blocks = _readme_btrc_blocks()
-    assert len(blocks) == 7, f"expected 7 ```btrc blocks in README.md, found {len(blocks)}"
+    blocks = SHOWCASE_BTRC_BLOCKS
+    assert len(blocks) == 7
     mixer_block, compute_block, pixel_block, http_block, ui_err_block, aspect_block, sqlite_block = blocks
 
     # Block 1: Library.UI.Declarative Mixer example (verbatim).

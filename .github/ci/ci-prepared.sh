@@ -2,16 +2,16 @@
 # What one CI run builds once and every Linux job of that run then takes: the
 # devcontainer image and the suite's self-hosted compilers.
 #
-#   .github/ci/ci-prepared.sh save <directory>      # the prepare job, after `make devcontainer` and `make btrcc-test`
-#   .github/ci/ci-prepared.sh restore <directory>   # every other Linux job, where it used to run `make devcontainer`
+#   .github/ci/ci-prepared.sh save <directory>      # the prepare job, after `btrc-build task devcontainer` and `btrc-build task btrcc-test`
+#   .github/ci/ci-prepared.sh restore <directory>   # every other Linux job, where it used to run `btrc-build task devcontainer`
 #
 # save writes two archives into <directory>, which the job uploads:
 #
 #   devcontainer.tar.gz   `podman save` of the image
 #   test-btrcc.tar.gz     the compiler and driver binaries under build/test-btrcc
 #
-# restore loads the image when its archive is there and builds it with `make
-# devcontainer` when it is not, which is what a local job in a fresh clone
+# restore loads the image when its archive is there and builds it with
+# `btrc-build task devcontainer` when it is not, which is what a local job in a fresh clone
 # does (.github/ci/btrci-job.sh; that script keeps compilers between clones
 # itself). It then unpacks the compilers into build/test-btrcc. A compiler is
 # used only when its key matches the tree and the toolchain that would build
@@ -41,7 +41,11 @@ case "$action" in
     if [[ -f "$directory/devcontainer.tar.gz" ]]; then
       gzip -dc "$directory/devcontainer.tar.gz" | podman load
     else
-      make devcontainer
+      if command -v btrc-build >/dev/null 2>&1; then
+        btrc-build task devcontainer
+      else
+        nix develop --command btrc-build task devcontainer
+      fi
     fi
     if [[ -f "$directory/test-btrcc.tar.gz" ]]; then
       mkdir -p build

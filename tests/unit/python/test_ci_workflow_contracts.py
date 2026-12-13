@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -102,18 +103,47 @@ def _steps(job: str) -> list[str]:
     return ["\n".join(lines[start:end]) for start, end in zip(starts, ends, strict=True)]
 
 
-def _make_rules() -> str:
-    """Every rule make reads: the root Makefile, then the CI fragment its last line includes."""
-
-    root = (REPO / "Makefile").read_text(encoding="utf-8")
-    assert root.rstrip().endswith("\ninclude .github/ci/ci.mk")
-    return root + (REPO / ".github/ci/ci.mk").read_text(encoding="utf-8")
+def _manifest_tasks() -> dict[str, dict]:
+    """Every `[task.<name>]` table declared in root btrc.toml."""
+    return tomllib.loads((REPO / "btrc.toml").read_text(encoding="utf-8"))["task"]
 
 
-def _makefile_recipe(makefile: str, rule: str) -> str:
-    match = re.search(rf"(?ms)^{re.escape(rule)}:.*?(?=^\S|\Z)", makefile)
-    assert match is not None, f"Makefile has no {rule!r} rule"
-    return match.group()
+def _task_dry_run(*args: str) -> str:
+    """Print every planned command for a btrc.toml task via .github/ci/tasks.py."""
+    environment = os.environ.copy()
+    for name in (
+        "PYTEST_WORKERS",
+        "UNIT_GUI_DELEGATED",
+        "UNIT_PARTITION",
+        "GUI_SESSION",
+        "GUI_PARTITION",
+        "GUI_PARTITIONS",
+        "GUI_PYTEST_WORKERS",
+        "E40_FRONTEND",
+        "E40_VARIANT",
+        "E40_SESSION",
+        "C11_CC",
+        "C11_OPT",
+        "C11_SET",
+        "TEST_BTRCC",
+    ):
+        environment.pop(name, None)
+    task_args: list[str] = []
+    for arg in args:
+        if "=" in arg and not arg.startswith("-"):
+            key, value = arg.split("=", 1)
+            environment[key] = value
+        else:
+            task_args.append(arg)
+    return subprocess.run(
+        [sys.executable, ".github/ci/tasks.py", "--dry-run", "--with-deps", *task_args],
+        cwd=REPO,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
 
 
 def _assert_archive_upload(job: str, archive: str) -> None:
@@ -551,9 +581,9 @@ def _job_names(workflow: dict[str, object]) -> list[str]:
     return list(jobs)
 
 
-# A job runs the suite when a step calls pytest or a make target that does:
+# A job runs the suite when a step calls pytest or a btrc-build task that does:
 # test, test-<anything> (the shards, test-c11-one, test-native-gui) or linux-ci.
-RUNS_PYTEST = re.compile(r"\bpytest\b|\bmake\b.*\s(?:test(?:-[a-z0-9-]+)?|linux-ci)(?:\s|$)")
+RUNS_PYTEST = re.compile(r'\bpytest\b|\bbtrc-build\s+task\b.*(?:\s|")(?:test(?:-[a-z0-9-]+)?|linux-ci)(?:\s|"|$)')
 TIERS = TierManifest.load(TIER_MANIFEST)
 PLAN = "fromJSON(needs.scope.outputs.plan)"
 
@@ -595,7 +625,9 @@ def _job_commands(job: dict[str, object], workflow: str | None = None, name: str
     scripts = [_code(str(step.get("run", ""))) for step in job.get("steps", [])]
     rows = _matrix_rows(job.get("strategy", {}).get("matrix"), workflow, name) or [{}]
     return [
-        re.sub(r"\$\{\{ matrix\.([a-z_]+) \}\}", lambda use, row=row: str(row.get(use.group(1), use.group(0))), script)
+        re.sub(
+            r"\$\{\{ matrix\.([a-z0-9_]+) \}\}", lambda use, row=row: str(row.get(use.group(1), use.group(0))), script
+        )
         for script in scripts
         for row in rows
     ]
@@ -816,13 +848,17 @@ def test_a_pr_tier_corpus_row_reaches_pytest_through_pytest_addopts() -> None:
             "PYTEST_ADDOPTS": UNIT_ADDOPTS,
             "UNIT_PARTITION": "${{ matrix.unit_partition }}",
             "UNIT_GUI_DELEGATED": "${{ matrix.unit_gui_delegated }}",
+            "C11_CC": "${{ matrix.c11_cc }}",
+            "C11_OPT": "${{ matrix.c11_opt }}",
+            "C11_SET": "${{ matrix.c11_set }}",
+            **({"BTRC_CC": "${{ matrix.btrc_cc }}"} if workflow == "macos.yml" else {}),
         }
         assert suite["env"] == expected, workflow
     linux = next(step for step in _parsed("ci.yml")["jobs"]["tests"]["steps"] if "matrix.target" in step.get("run", ""))
     # ThreadSanitizer's tests need personality(), which the default seccomp profile refuses.
     assert (
         '-v "$PWD:/workspace" -e PYTEST_ADDOPTS -e UNIT_GUI_DELEGATED -e UNIT_PARTITION '
-        "--security-opt seccomp=unconfined btrc-devcontainer:latest"
+        "-e C11_CC -e C11_OPT -e C11_SET --security-opt seccomp=unconfined btrc-devcontainer:latest"
     ) in linux["run"]
 
 
@@ -841,9 +877,9 @@ def test_bootstrap_shards_keep_their_boundary_report_for_the_bundle() -> None:
         ]
         assert [shard.row["shard"] for shard in bootstrap] == ["bootstrap"], workflow
     # test-shard-bootstrap is what writes it.
-    makefile = _make_rules()
-    assert "test-boundaries" in _makefile_recipe(makefile, "test-shard-bootstrap")
-    assert "--report build/boundary-report.json" in _makefile_recipe(makefile, "test-boundaries")
+    tasks = _manifest_tasks()
+    assert "test-boundaries" in tasks["test-shard-bootstrap"]["depends_on"]
+    assert "--report build/boundary-report.json" in _task_dry_run("test-boundaries")
 
 
 def test_release_runs_every_tiered_workflow_at_one_tier() -> None:
@@ -910,8 +946,8 @@ def test_scope_full_paths_cover_the_compilers_and_their_stdlib_closure() -> None
         ".github/workflows/macos.yml",
         ".github/workflows/release.yml",
         ".github/ci/tiers.toml",
-        ".github/ci/ci.mk",
-        "Makefile",
+        ".github/ci/tasks.py",
+        "btrc.toml",
         "flake.lock",
     ):
         assert full.search(path), path
@@ -937,16 +973,16 @@ def test_scope_counts_every_markdown_file_a_test_or_tool_reads_as_code() -> None
     tracked = set(_tracked_files())
     read = {
         name
-        for root in ("tests", "src/compiler/codegen", "src/runtime/link_plan")
+        for root in ("tests", "src/compiler/codegen", "src/runtime/link_plan", ".github/ci")
         for path in (REPO / root).rglob("*.py")
         # This module's own cases name Markdown files the scope ignores.
         if path != Path(__file__).resolve()
         for name in literal.findall(path.read_text(encoding="utf-8"))
         if name in tracked
     }
-    assert {"AGENTS.md", "docs/design/compiler-structure.md", "docs/design/stdlib-dependencies.md"} <= read
+    assert {".github/ci/toolchain-matrix.md"} <= read
     assert sorted(name for name in read if not test_read.search(name)) == []
-    for name in ("AGENTS.md", GUI_README, "docs/design/compiler-structure.md"):
+    for name in ("AGENTS.md", GUI_README, ".github/ci/toolchain-matrix.md"):
         assert test_read.search(name), name
     for name in (
         "docs/notes.md",
@@ -1076,7 +1112,7 @@ def test_every_branch_of_the_scope_path_regexes_matches_a_tracked_file(variable:
     patterns = {workflow: _scope_step(workflow)["env"][variable] for workflow in (*CORE_WORKFLOWS, "host-android.yml")}
     assert len(set(patterns.values())) == 1, f"{variable} differs between the scope jobs: {patterns}"
     branches = _regex_branches(patterns["ci.yml"])
-    assert len(branches) > 5, branches
+    assert len(branches) >= (4 if variable == "TEST_READ_MARKDOWN" else 6), branches
     compiled = [(branch, re.compile(branch)) for branch in branches]
     stale = [branch for branch, regex in compiled if not any(regex.search(path) for path in _tracked_files())]
     assert not stale, f"{variable} branches that match no tracked file: {stale}"
@@ -1284,7 +1320,7 @@ def test_a_compiler_pull_request_runs_the_full_main_matrix(tmp_path: Path) -> No
     assert tier == "main"
     for workflow in CORE_WORKFLOWS:
         assert _plan(tmp_path, workflow, tier) == TIERS.plan(workflow, "main"), workflow
-    assert len(TIERS.plan("ci.yml", "main")["matrix"]["tests"]["include"]) == 9
+    assert len(TIERS.plan("ci.yml", "main")["matrix"]["tests"]["include"]) == 10
 
 
 def test_a_plain_pull_request_plans_from_its_changed_paths(tmp_path: Path) -> None:
@@ -1310,7 +1346,7 @@ LANE_GUI_LINUX = [*LANE_HEAVY_LINUX, "linux-gui", "linux-gui-coverage", "linux-e
     [
         # A docs/unit packet: scope, the static gates, release and the unit shard only.
         (
-            ("docs/design/platform-parity.md",),
+            ("AGENTS.md",),
             LANE_LIGHT_LINUX,
             [],
         ),
@@ -1355,7 +1391,7 @@ def test_a_lane_pull_request_runs_the_jobs_its_paths_select(
 
 
 def test_a_lane_pull_request_too_large_to_list_fails_safe_to_the_main_tier(tmp_path: Path) -> None:
-    files = ("docs/design/platform-parity.md",)
+    files = (".github/ci/toolchain-matrix.md",)
     tier = _classify(tmp_path, "pull_request", "codex/cx-uia-03", files, changed_files=3001)
     assert tier == "main"
     for workflow in CORE_WORKFLOWS:
@@ -1366,7 +1402,7 @@ def test_linux_x64_ci_runs_and_uploads_the_archived_bundle() -> None:
     job = _job(_workflow("ci.yml"), "release")
 
     assert 'test "$(uname -m)" = x86_64' in job
-    assert "make NIX= btrcc-linux-x64" in job
+    assert "btrc-build task btrcc-linux-x64" in job
     assert "btrcc-dist" not in job
     assert "mktemp -d" in job
     assert "tests/corpus/strings/expected/BracesInCodeGen.stdout" in job
@@ -1380,10 +1416,11 @@ def test_linux_x64_ci_runs_and_uploads_the_archived_bundle() -> None:
 
 def test_linux_test_shards_partition_the_suite_across_parallel_jobs() -> None:
     job = _job(_workflow("ci.yml"), "tests")
-    makefile = _make_rules()
+    tasks = _manifest_tasks()
 
     assert "fail-fast: false" in job
-    shards = _tier_shards("ci.yml", "main")
+    main_rows = TIERS.plan("ci.yml", "main")["matrix"]["tests"]["include"]
+    shards = [(row["shard"], row["target"]) for row in main_rows]
     assert [shard for shard, _ in shards] == [
         "unit",
         "unit-2",
@@ -1397,30 +1434,34 @@ def test_linux_test_shards_partition_the_suite_across_parallel_jobs() -> None:
         "c11-gcc-16",
     ]
     for _, target in shards:
-        rule = target.split()[0]
-        assert f"\n{rule}:" in makefile, target
+        assert target in tasks, target
     # One row per C compiler: its -O0 and -O2 cells run in sequence and share their generated C.
-    assert [target for shard, target in shards if shard.startswith("c11-")] == [
-        f"test-c11-compiler C11_CC={cc}" for cc in ("gcc", "clang", "gcc-16")
+    assert [(row["target"], row.get("c11_cc")) for row in main_rows if row["shard"].startswith("c11-")] == [
+        ("test-c11-compiler", cc) for cc in ("gcc", "clang", "gcc-16")
     ]
     # -O1 and -O3 are nightly: the extended tier adds them, and a release runs every row.
     nightly = [f"c11-{cc}-nightly" for cc in ("gcc", "clang", "gcc-16")]
+    main_names = {row["shard"] for row in main_rows}
     for tier in ("extended", "release"):
-        added = [row for row in _tier_shards("ci.yml", tier) if row not in shards]
-        assert added == [
-            (f"c11-{cc}-nightly", f"test-c11-compiler C11_CC={cc} C11_SET=nightly") for cc in ("gcc", "clang", "gcc-16")
+        added = [
+            (row["shard"], row["target"], row.get("c11_cc"), row.get("c11_set"))
+            for row in TIERS.plan("ci.yml", tier)["matrix"]["tests"]["include"]
+            if row["shard"] not in main_names
         ]
-    # Every shard restores the run's image and compiler and runs one make
-    # target with the budgets the container needs: a helper driver is still
+        assert added == [(f"c11-{cc}-nightly", "test-c11-compiler", cc, "nightly") for cc in ("gcc", "clang", "gcc-16")]
+    # Every shard restores the run's image and compiler and runs one btrc-build
+    # task with the budgets the container needs: a helper driver is still
     # built against a cold cache, and the corpus's heaviest program does not
     # finish inside the default run budget at -O0.
-    assert ".github/ci/ci-prepared.sh restore build/ci-prepared" in job and "make devcontainer" not in job
+    assert ".github/ci/ci-prepared.sh restore build/ci-prepared" in job and "btrc-build task devcontainer" not in job
     assert job.count('podman run --rm --init -v "$PWD:/workspace"') == 1
-    assert ("PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 ${{ matrix.target }}") in job
+    assert (
+        'PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 btrc-build task "${{ matrix.target }}"'
+    ) in job
     # The runner is headless: every shard runs under the virtual display and
-    # software Vulkan, as `make linux-ci` does, so the GUI and adapter tests run.
-    assert "btrc-devcontainer:latest .github/ci/virtual-display.sh make NIX=" in _code(job)
-    assert ".github/ci/virtual-display.sh make NIX=" in (REPO / ".github/ci/linux-ci.sh").read_text(encoding="utf-8")
+    # software Vulkan, as `btrc-build task linux-ci` does, so the GUI and adapter tests run.
+    assert "btrc-devcontainer:latest .github/ci/virtual-display.sh env " in _code(job)
+    assert ".github/ci/virtual-display.sh env " in (REPO / ".github/ci/linux-ci.sh").read_text(encoding="utf-8")
     # Every tier's rows are rows of this list; only the nightly C11 rows are added to it.
     for tier in TIERS.scheduled_tiers():
         assert {name for name, _ in _tier_shards("ci.yml", tier)} <= {*(name for name, _ in shards), *nightly}, tier
@@ -1439,10 +1480,10 @@ def test_one_job_builds_the_image_and_the_compiler_for_every_linux_job_of_the_ru
     # The runner's user makes the artifact's directory before the container's user creates the rest of
     # build/: the first hosted run failed at `save` with "mkdir: Permission denied".
     assert commands == [
-        "make devcontainer",
+        "nix develop --command btrc-build task devcontainer",
         "mkdir -p build/ci-prepared",
         "chmod -R a+w .",
-        'podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest make NIX= btrcc-test',
+        'podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest btrc-build task btrcc-test',
         ".github/ci/ci-prepared.sh save build/ci-prepared",
     ]
     upload = prepare["steps"][-1]
@@ -1464,17 +1505,17 @@ def test_one_job_builds_the_image_and_the_compiler_for_every_linux_job_of_the_ru
             assert download["uses"].startswith("actions/download-artifact@"), name
             assert download["with"] == {"name": "ci-prepared", "path": "build/ci-prepared"}, name
             assert runs[2:4] == [".github/ci/ci-prepared.sh restore build/ci-prepared", "chmod -R a+w ."], name
-            assert "make devcontainer" not in runs and not any(
+            assert "nix develop --command btrc-build task devcontainer" not in runs and not any(
                 "nix-action@" in step.get("uses", "") for step in job["steps"]
             )
             restored.add(name)
-        elif "make devcontainer" in runs:
+        elif "nix develop --command btrc-build task devcontainer" in runs:
             # The release job and the two diagnostics build their own: they run alone or on a dispatch.
             assert name in {"prepare", "release", "bench-diagnostic", "unit-diagnostic"}, name
     assert restored == set(PREPARED_JOBS)
     script = (REPO / ".github/ci/ci-prepared.sh").read_text(encoding="utf-8")
     assert os.access(REPO / ".github/ci/ci-prepared.sh", os.X_OK)
-    assert "make devcontainer" in script and "podman load" in script and "podman save" in script
+    assert "btrc-build task devcontainer" in script and "podman load" in script and "podman save" in script
 
 
 def _tier_shards(workflow: str, tier: str) -> list[tuple[str, str]]:
@@ -1489,7 +1530,7 @@ def test_linux_arm64_ci_runs_and_uploads_the_archived_bundle() -> None:
 
     assert "runs-on: ubuntu-24.04-arm" in job
     assert 'test "$(uname -m)" = aarch64' in job
-    assert "make NIX= btrcc-linux-arm64" in job
+    assert "btrc-build task btrcc-linux-arm64" in job
     _assert_linux_archive_smoke(job, "linux-arm64")
 
 
@@ -1511,7 +1552,7 @@ def test_macos_ci_matrix_runs_and_uploads_both_archived_bundles() -> None:
     assert job.count('test "$(uname -m)" = arm64') >= 2
     assert 'lipo -archs "$compiler" | grep -qw "${{ env.BUNDLE_MACHINE }}"' in job
     assert "arch -x86_64" in job
-    assert 'make NIX= "btrcc-${{ matrix.target }}"' in job
+    assert 'btrc-build task "btrcc-${{ matrix.target }}"' in job
     assert "btrcc_bundle" not in job
     assert "dist/btrcc-${{ matrix.target }}.tar.gz" in job
     assert "tar -xzf" in job
@@ -1527,7 +1568,7 @@ def test_macos_ci_matrix_runs_and_uploads_both_archived_bundles() -> None:
 def test_macos_test_shards_run_the_native_suite_with_clang() -> None:
     job = _job(_workflow("macos.yml"), "tests")
     linux = dict(_tier_shards("ci.yml", "main"))
-    makefile = _make_rules()
+    tasks = _manifest_tasks()
 
     assert "runs-on: macos-15" in job
     assert "fail-fast: false" in job
@@ -1545,25 +1586,23 @@ def test_macos_test_shards_run_the_native_suite_with_clang() -> None:
     ]
     # The extended tier adds clang's other two levels; it never adds gcc,
     # whose Objective-C support the native cases need.
-    extended = _tier_shards("macos.yml", "extended")
+    extended_rows = TIERS.plan("macos.yml", "extended")["matrix"]["tests"]["include"]
+    extended = [(row["shard"], row["target"]) for row in extended_rows]
     assert [shard for shard, _ in extended if shard not in dict(shards)] == ["c11-clang-O1", "c11-clang-O3"]
-    shards = extended
-    # The shards reuse Linux CI's Makefile targets. The bootstrap row differs:
-    # test_bootstrap.py compiles with `cc`, which is GCC in the dev shell, not
-    # through default_c_compiler(), so the macOS row names clang. The C11 rows
-    # differ too: macOS keeps one row per cell, where a Linux row is one C
-    # compiler's cells in sequence.
-    targets = dict(shards)
-    for shard, target in targets.items():
-        assert f"\n{target.split()[0]}:" in makefile, target
+    # The shards reuse Linux CI's btrc.toml tasks. The bootstrap row passes
+    # BTRC_CC=clang; the C11 rows keep one row per cell with c11_cc and c11_opt.
+    for row in extended_rows:
+        shard, target = row["shard"], row["target"]
+        assert target in tasks, target
         if shard == "bootstrap":
-            assert target == f"{linux[shard]} BTRC_CC=clang"
+            assert target == linux[shard] and row.get("btrc_cc") == "clang"
         elif shard.startswith("c11-"):
-            assert target == f"test-c11-one C11_CC=clang C11_OPT={shard.rsplit('-', 1)[1]}", shard
+            assert target == "test-c11-one"
+            assert row.get("c11_cc") == "clang" and row.get("c11_opt") == shard.rsplit("-", 1)[1], shard
         else:
             assert target == linux[shard], shard
     # The unit shard is where tests/unit/debug runs, so it alone needs lldb.
-    unit = _makefile_recipe(makefile, "test-shard-unit")
+    unit = _task_dry_run("test-shard-unit")
     assert "tests/ " in unit and "--ignore=tests/unit/debug" not in unit
 
     reader = _step_containing(job, "nix build .#btrc-native-header")
@@ -1578,16 +1617,21 @@ def test_macos_test_shards_run_the_native_suite_with_clang() -> None:
     assert _code(debugger).rstrip().endswith('/usr/sbin/DevToolsSecurity -status | grep -q "currently enabled"')
     default_shell = _step_containing(job, "if pkg-config --exists btrc-jni")
     assert "if: matrix.shard == 'unit'" in default_shell and "without_jdk and reference" in default_shell
-    suite = _step_containing(job, "make NIX=")
+    suite = _step_containing(job, "btrc-build task")
     assert _code(suite).strip() == (
         "- run: |\n"
         "          shell=.\n"
         '          if [ -n "$UNIT_PARTITION" ]; then shell=.#jni; fi\n'
-        '          nix develop "$shell" --command make NIX= PYTEST_WORKERS=3 '
-        "BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 ${{ matrix.target }}\n"
+        '          if [ -z "${BTRC_CC:-}" ]; then unset BTRC_CC; fi\n'
+        '          nix develop "$shell" --command env PYTEST_WORKERS=3 '
+        'BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 btrc-build task "${{ matrix.target }}"\n'
         "        env:\n"
         "          UNIT_GUI_DELEGATED: ${{ matrix.unit_gui_delegated }}\n"
         "          UNIT_PARTITION: ${{ matrix.unit_partition }}\n"
+        "          C11_CC: ${{ matrix.c11_cc }}\n"
+        "          C11_OPT: ${{ matrix.c11_opt }}\n"
+        "          C11_SET: ${{ matrix.c11_set }}\n"
+        "          BTRC_CC: ${{ matrix.btrc_cc }}\n"
         "          PYTEST_ADDOPTS: ${{ matrix.unit_partition && "
         "format('--dist=loadgroup --failure-report=build/failure-report-unit.jsonl {0}', "
         "matrix.pytest_addopts) || matrix.pytest_addopts }}"
@@ -1664,13 +1708,16 @@ def test_windows_ci_runs_and_uploads_the_extracted_zip() -> None:
 
 def test_linux_bench_job_guards_every_performance_indicator() -> None:
     job = _job(_workflow("ci.yml"), "bench")
-    makefile = _make_rules()
+    tasks = _manifest_tasks()
 
     # One container run measures compile time, startup, emitted-C size, cc
     # time and generated-code speed, and fails on a regression against the
     # tracked baseline; the raw numbers are kept as an artifact either way.
-    assert "\nbench-check:" in makefile and "\nbench-baseline:" in makefile
-    assert 'podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest make NIX= bench-check' in job
+    assert "bench-check" in tasks and "bench-baseline" in tasks
+    assert (
+        'podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest '
+        'env BENCH_ARGS="--repeat 3 --strict --timings relative" btrc-build task bench-check'
+    ) in job
     assert "if: always()" in job
     assert "name: bench-results" in job and "build/bench/results.json" in job
 
@@ -1743,11 +1790,11 @@ def test_a_focused_dispatch_runs_only_the_native_gui_jobs() -> None:
         assert TIERS.plan(workflow, "native-gui")["jobs"] == expected, workflow
 
     linux = _job(_workflow("ci.yml"), "native-gui")
-    assert _code(linux).count("make NIX=") == 1
+    assert _code(linux).count("btrc-build task") == 1
     assert (
         'podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS=--junitxml=build/junit/native-gui.xml '
-        "btrc-devcontainer:latest .github/ci/virtual-display.sh make NIX= PYTEST_WORKERS=4 "
-        "BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 test-native-gui"
+        "btrc-devcontainer:latest .github/ci/virtual-display.sh env PYTEST_WORKERS=4 "
+        "BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 btrc-build task test-native-gui"
     ) in linux
     assert ".github/ci/ci-prepared.sh restore build/ci-prepared" in linux
 
@@ -1758,8 +1805,8 @@ def test_a_focused_dispatch_runs_only_the_native_gui_jobs() -> None:
     suite = next(index for index, step in enumerate(steps) if "test-shard-gui-macos" in step.get("run", ""))
     assert reader in steps[:suite], "the reader builds before the suite"
     assert steps[suite] == {
-        "run": "nix develop --command make NIX= PYTEST_WORKERS=3 BTRC_TEST_TRANSPILE_TIMEOUT=600 "
-        "BTRC_TEST_RUN_TIMEOUT=60 GUI_PARTITION=${{ matrix.index }} GUI_PARTITIONS=${{ matrix.count }} test-shard-gui-macos",
+        "run": "nix develop --command env PYTEST_WORKERS=3 BTRC_TEST_TRANSPILE_TIMEOUT=600 "
+        "BTRC_TEST_RUN_TIMEOUT=60 GUI_PARTITION=${{ matrix.index }} GUI_PARTITIONS=${{ matrix.count }} btrc-build task test-shard-gui-macos",
         "env": {
             "PYTEST_ADDOPTS": "--dist=loadgroup "
             "--progress-report=build/progress-report-native-gui.jsonl "
@@ -1921,7 +1968,7 @@ def test_the_ios_corpus_runs_in_the_simulator_job_through_both_compilers() -> No
     names = list(steps)
     # The toolchain is recorded before the compiler builds and the corpus runs.
     assert names.index("Record the Xcode and simulator inventory") < names.index("Build the self-hosted compiler")
-    assert steps["Build the self-hosted compiler"]["run"] == "nix develop --command make NIX= btrcc"
+    assert steps["Build the self-hosted compiler"]["run"] == "nix develop --command btrc-build task btrcc"
     build = " ".join(
         steps["Cross-build every applicable corpus program for the simulator through both compilers"]["run"]
         .replace("\\\n", " ")
@@ -1982,7 +2029,7 @@ def test_the_windows_corpus_lane_builds_on_linux_and_runs_each_row_natively() ->
     build, run = jobs["target-corpus-build"], jobs["target-corpus"]
     assert build["runs-on"] == "ubuntu-latest"
     commands = _code("\n".join(step.get("run", "") for step in build["steps"]))
-    assert "nix develop --command make NIX= btrcc" in commands
+    assert "nix develop --command btrc-build task btrcc" in commands
     assert build["strategy"] == {"fail-fast": "false", "matrix": _plan_matrix("target-corpus-build")}
     compile_step = next(step for step in build["steps"] if "--compile-only" in step.get("run", ""))
     assert compile_step["env"] == {"LABEL": "${{ matrix.label }}"}
@@ -2087,7 +2134,7 @@ def test_the_android_corpus_lane_builds_on_linux_and_runs_on_a_kvm_emulator() ->
     for job, label in ((build, "android-x86_64"), (compile_only, "android-aarch64")):
         assert job["runs-on"] == "ubuntu-latest", label
         commands = _code("\n".join(step.get("run", "") for step in job["steps"]))
-        assert "nix develop --command make NIX= btrcc" in commands, label
+        assert "nix develop --command btrc-build task btrcc" in commands, label
         assert '"$sdkmanager" --install "ndk;$ndk"' in commands, label
         assert 'echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$ndk" >> "$GITHUB_ENV"' in commands, label
         assert f"python3 -m tests.harness.runner --target {label} --frontend both" in commands, label
@@ -2329,9 +2376,9 @@ def test_the_linux_gui_shard_runs_each_session_and_keeps_its_evidence() -> None:
     commands = _job_commands(job, "ci.yml", "linux-gui")
     for row in rows:
         assert (
-            'podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS btrc-devcontainer:latest make NIX= PYTEST_WORKERS=4 '
+            'podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS btrc-devcontainer:latest env PYTEST_WORKERS=4 '
             f"BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 GUI_SESSION={row['session']} "
-            f"GUI_PARTITION={row['index']} GUI_PARTITIONS=6 test-shard-gui"
+            f"GUI_PARTITION={row['index']} GUI_PARTITIONS=6 btrc-build task test-shard-gui"
         ) in commands
     steps = job["steps"]
     evidence, junit, skips = steps[-3:]
@@ -2342,22 +2389,18 @@ def test_the_linux_gui_shard_runs_each_session_and_keeps_its_evidence() -> None:
     assert junit["with"]["name"] == "junit-ci-linux-gui-${{ matrix.cell }}"
     assert junit["with"]["path"] == "build/linux-gui/${{ matrix.cell }}/junit.xml"
     # Each protocol runs its focused suite and AT-SPI dump in one headless session.
-    makefile = _make_rules()
-    recipe = _makefile_recipe(makefile, "test-shard-gui")
-    assert ".github/ci/headless-session.sh --$(GUI_SESSION) --" in recipe
+    recipe = _task_dry_run("test-shard-gui", "GUI_SESSION=wayland", "GUI_PARTITION=0", "GUI_PARTITIONS=6")
+    assert ".github/ci/headless-session.sh --wayland --" in recipe
     assert (
         "python3 -m tests.harness.gui status-notifier-watcher -- python3 -m tests.harness.gui session-evidence"
         in recipe
     )
-    assert "tests.harness.gui session-evidence --output $(GUI_SHARD_DIR)" in recipe
+    assert "tests.harness.gui session-evidence --output build/linux-gui/wayland-0" in recipe
     assert "python3 -m tests.harness.gui run" in recipe
-    assert "--selectors $(GUI_SHARD_TESTS) -- $(PYTEST_ARGS)" in recipe
-    assert "--index $(GUI_PARTITION) --count $(GUI_PARTITIONS)" in recipe
+    assert "--selectors " in recipe and "tests/unit/python/test_native_linux_providers.py" in recipe
+    assert "--index 0 --count 6" in recipe
     assert "BTRC_TEST_RUNNER=linux-devcontainer" in recipe
-    assert "$(SKIP_GATE) build/skip-report-gui-$(GUI_CELL).json" in recipe
-    # Both sessions run the same list: nothing in it is bound to one protocol.
-    assert "GUI_SHARD_TESTS := $(NATIVE_GUI_TESTS)" in makefile.splitlines()
-    assert "test_native_linux_providers.py" in makefile
+    assert "skip-gate build/skip-report-gui-wayland-0.json" in recipe
 
 
 @pytest.mark.parametrize("job_name", ["tests", "native-gui"])
@@ -2379,7 +2422,7 @@ def test_macos_reader_is_rooted_and_observed_through_job_failure(job_name: str) 
     upload = _step_containing(job, "path: build/native-reader/")
     assert "if: always()" in upload and UPLOAD_ARTIFACT in upload
     assert "matrix.shard" in upload if job_name == "tests" else "native-reader-macos-native-gui" in upload
-    assert job.index("--phase pre") < job.index("make NIX=") < job.index("--phase post")
+    assert job.index("--phase pre") < job.index("btrc-build task") < job.index("--phase post")
     assert "nix-store --delete" not in job and "--gc" not in job
 
 
@@ -2486,9 +2529,9 @@ def test_linux_e40_has_serial_cells_and_complete_artifacts() -> None:
     executions = [command for command in commands if "test-e40-linux" in command]
     assert len(executions) == len(rows)
     expected_commands = {
-        'podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest make NIX= '
+        'podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest env '
         "BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUNNER=linux-devcontainer "
-        f"E40_SESSION={row['session']} E40_FRONTEND={row['frontend']} E40_VARIANT={row['variant']} test-e40-linux"
+        f"E40_SESSION={row['session']} E40_FRONTEND={row['frontend']} E40_VARIANT={row['variant']} btrc-build task test-e40-linux"
         for row in rows
     }
     assert set(executions) == expected_commands
@@ -2503,25 +2546,24 @@ def test_linux_e40_has_serial_cells_and_complete_artifacts() -> None:
 
 
 def test_e40_moves_from_parallel_stages_to_explicit_serial_full_test_stage() -> None:
-    makefile = _make_rules()
     for target in ("test-suite", "test-unit", "test-shard-unit", "test-native-gui", "test-shard-gui"):
-        body = makefile.split(f"\n{target}:", 1)[1].split("\n\n", 1)[0]
-        assert '-m "not e40_qualification"' in body, target
-    # The gate's parallel stages hold no E40 run; the bursts are its last line, in a make of their own.
-    assert "TEST_STAGES := test-suite test-boundaries bootstrap\n" in makefile
-    full = makefile.split("\ntest:", 1)[1].split("\n\n", 1)[0]
-    assert full.rstrip().splitlines()[-1].startswith("\t$(MAKE) $(STAGE_FLAGS) test-e40 ")
-    serial = makefile.split("\ntest-e40:", 1)[1].split("\n\n", 1)[0]
-    assert '-m "e40_qualification and not nightly"' in serial and "$(PYTEST_SERIAL_ARGS) -n 0" in serial
-    nightly = makefile.split("\ntest-nightly:", 1)[1].split("\n\n", 1)[0]
-    assert '-m "e40_qualification and nightly"' in nightly and "$(PYTEST_SERIAL_ARGS) -n 0" in nightly
+        body = _task_dry_run(target)
+        assert "-m 'not e40_qualification'" in body, target
+    # The gate's parallel stages hold no E40 run; the bursts are its last stage.
+    full = _task_dry_run("test")
+    assert "e40_qualification and not nightly" in full
+    serial = _task_dry_run("test-e40")
+    assert "-m 'e40_qualification and not nightly'" in serial and " -n 0" in serial
+    nightly = _task_dry_run("test-nightly")
+    assert "-m 'e40_qualification and nightly'" in nightly and " -n 0" in nightly
     assert "BTRC_UI2_HOSTED_E40" not in nightly and "CI=true" not in nightly
     assert "BTRC_UI2_HOSTED_E40" not in serial and "CI=true" not in serial
-    linux = makefile.split("\ntest-e40-linux:", 1)[1].split("\n\n", 1)[0]
-    assert "$(E40_BTRCC_BUILD)" in linux
-    assert "E40_BTRCC_BUILD = $(if $(filter selfhost,$(E40_FRONTEND)),$(TEST_BTRCC_BUILD))" in makefile
+    linux = _task_dry_run("test-e40-linux", "E40_FRONTEND=selfhost")
+    assert "BTRC_TEST_BTRCC=" in linux
     assert "python3 -m tests.harness.gui e40" in linux
-    assert "test_native_ui_*.py tests/unit/python/test_native_ui2_*.py" in makefile
+    tasks_src = (REPO / ".github/ci/tasks.py").read_text(encoding="utf-8")
+    assert '"tests/unit/python/test_native_ui_*.py"' in tasks_src
+    assert '"tests/unit/python/test_native_ui2_*.py"' in tasks_src
 
 
 def test_macos_e40_runs_four_required_hosted_cells_with_retained_evidence() -> None:
@@ -2546,8 +2588,8 @@ def test_macos_e40_runs_four_required_hosted_cells_with_retained_evidence() -> N
     executions = [command for command in _job_commands(job, "macos.yml", "macos-e40") if "test-e40-macos" in command]
     assert len(executions) == 4
     assert set(executions) == {
-        "nix develop --command make NIX= BTRC_TEST_TRANSPILE_TIMEOUT=600 "
-        f"E40_FRONTEND={row['frontend']} E40_VARIANT={row['variant']} test-e40-macos"
+        "nix develop --command env BTRC_TEST_TRANSPILE_TIMEOUT=600 "
+        f"E40_FRONTEND={row['frontend']} E40_VARIANT={row['variant']} btrc-build task test-e40-macos"
         for row in rows
     }
     execution = next(step for step in job["steps"] if "test-e40-macos" in step.get("run", ""))
@@ -2580,10 +2622,10 @@ def test_e40_hosted_admission_is_confined_to_its_dedicated_workflow_step() -> No
         "github.event_name == 'workflow_dispatch' && inputs.focus == 'e40-diagnostic'"
     )
     assert steps["macos-e40-diagnostic"]["name"] == "Observe exactly two existing native tracking cases"
-    recipe = _makefile_recipe(_make_rules(), "test-e40-macos")
+    recipe = _task_dry_run("test-e40-macos", "E40_FRONTEND=selfhost")
     assert "BTRC_UI2_HOSTED_E40" not in recipe and "CI=true" not in recipe
-    assert "$(E40_BTRCC_BUILD)" in recipe
-    assert "env $(E40_BTRCC) python3 -m tests.harness.gui e40 --provider macos" in recipe
+    assert "BTRC_TEST_BTRCC=" in recipe
+    assert "python3 -m tests.harness.gui e40 --provider macos" in recipe
 
 
 def test_bench_diagnostic_is_manual_only_and_preserves_the_ordinary_guard() -> None:
@@ -2698,8 +2740,8 @@ def test_unit_diagnostic_preserves_the_complete_shard_and_runner_limits() -> Non
     assert (
         'podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS -e PYTEST_DEBUG_TEMPROOT '
         "--security-opt seccomp=unconfined "
-        "btrc-devcontainer:latest .github/ci/virtual-display.sh make NIX= PYTEST_WORKERS=4 "
-        "BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 test-shard-unit "
+        "btrc-devcontainer:latest .github/ci/virtual-display.sh env PYTEST_WORKERS=4 "
+        "BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 btrc-build task test-shard-unit "
         "2>&1 | tee build/unit-diagnostic/console.log"
     ) in run["run"]
     assert "-k " not in run["run"] and "--ignore" not in run["run"]
@@ -2718,14 +2760,14 @@ def test_unit_diagnostic_preserves_the_complete_shard_and_runner_limits() -> Non
         "build/unit-diagnostic/**/*.log",
     } <= paths
     assert upload["with"]["if-no-files-found"] == "error"
-    recipe = _makefile_recipe(_make_rules(), "test-shard-unit")
-    assert "$(PYTEST) tests/" in recipe
+    recipe = _task_dry_run("test-shard-unit")
+    assert "python3 -m pytest -c src/compiler/python/pyproject.toml --rootdir=. tests/" in recipe
     assert (
         "--ignore=tests/unit/btrc --ignore=tests/harness/runner.py --ignore=tests/targets --skip-report=build/skip-report-unit.json"
         in recipe
     )
-    assert '-m "not e40_qualification"' in recipe
-    assert "$(SKIP_GATE) build/skip-report-unit.json" in recipe
+    assert "-m 'not e40_qualification'" in recipe
+    assert "skip-gate build/skip-report-unit.json" in recipe
 
 
 def test_linux_gui_union_is_required_for_wayland() -> None:
@@ -2810,68 +2852,28 @@ def test_collection_release_diagnostic_is_manual_and_separate_from_benchmark_bud
 
 
 @pytest.mark.parametrize("delegated", [False, True])
-def test_unit_make_recipe_reuses_the_compiler_and_preserves_gui_coverage(tmp_path, delegated):
-    capture = tmp_path / "capture.py"
-    output = tmp_path / "unit.json"
-    capture.write_text(
-        "import json, os, sys\n"
-        "from pathlib import Path\n"
-        f"Path({str(output)!r}).write_text(json.dumps({{'argv': sys.argv[1:], "
-        "'compiler': os.environ.get('BTRC_TEST_BTRCC')}))\n"
-    )
-    selector_makefile = tmp_path / "selectors.mk"
-    selector_makefile.write_text("print-gui-selectors:\n\t@echo $(GUI_SHARD_TESTS)\n")
+def test_unit_task_reuses_the_compiler_and_preserves_gui_coverage(tmp_path, delegated):
+    import tasks as workspace_tasks
+
     compiler = tmp_path / "shard-compiler"
-    command = [
-        "make",
-        "--no-print-directory",
-        "-s",
-        "-f",
-        str(REPO / "Makefile"),
-        "-f",
-        str(selector_makefile),
-        # Exercise the actual unit recipe with a recording pytest executable.
-        # These prerequisites build native products; this check only tests routing.
-        "-o",
-        "generated-check",
-        "-o",
-        "gpu",
-        "-o",
-        "btrcc",
-        "-o",
-        "btrcc-test",
-        "NIX=",
-        f"PYTEST={shlex.quote(sys.executable)} {shlex.quote(str(capture))}",
-        "PYTEST_ARGS=",
-        "SKIP_GATE=true",
-        f"TEST_BTRCC={compiler}",
-        "GUI_SESSION=wayland",
-        "test-shard-unit",
-        "print-gui-selectors",
-    ]
-    if delegated:
-        command.append("UNIT_GUI_DELEGATED=1")
-    environment = dict(os.environ)
-    for name in ("UNIT_GUI_DELEGATED", "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES"):
-        environment.pop(name, None)
-    result = subprocess.run(command, cwd=REPO, env=environment, text=True, capture_output=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr
-    invocation = json.loads(output.read_text())
-    assert invocation["compiler"] == str(compiler)
-    arguments = invocation["argv"]
-    assert arguments[0] == "tests/"
+    extra = ["UNIT_GUI_DELEGATED=1"] if delegated else []
+    dry = _task_dry_run("test-shard-unit", f"TEST_BTRCC={compiler}", *extra)
+    pytest_line = next(line for line in dry.splitlines() if "python3 -m pytest " in line)
+    tokens = shlex.split(pytest_line)
+    assert f"BTRC_TEST_BTRCC={compiler}" in tokens
+    arguments = tokens[tokens.index("pytest") + 1 :]
+    assert "tests/" in arguments
     assert arguments[arguments.index("-m") + 1] == "not e40_qualification"
     assert "--skip-report=build/skip-report-unit.json" in arguments
     excluded = {argument.removeprefix("--ignore=") for argument in arguments if argument.startswith("--ignore=")}
-    dedicated = set(result.stdout.split())
+    dedicated = set(workspace_tasks.native_gui_tests(REPO))
     gui_files = {selector for selector in dedicated if "::" not in selector}
     assert gui_files and all((REPO / path).is_file() for path in gui_files)
     assert excluded == {"tests/unit/btrc", "tests/harness/runner.py", "tests/targets"} | (
         gui_files if delegated else set()
     )
     assert "tests/unit/python/test_native_linux_providers.py" in dedicated
-    recipe = _makefile_recipe(_make_rules(), "test-shard-unit")
-    assert "$(TEST_BTRCC_BUILD)" in recipe.splitlines()[0].split("##")[0].split()
+    assert "test-btrcc" in _manifest_tasks()["test-shard-unit"]["depends_on"]
 
 
 def test_only_planned_platform_unit_jobs_receive_gui_delegation():
@@ -2911,14 +2913,13 @@ def test_macos_gui_cells_require_complete_coverage_and_retain_exact_evidence() -
     assert verify["if"] == "always()"
     assert '--session macos --count 4 --revision "$GITHUB_SHA"' in verify["run"]
     assert coverage["steps"][-1]["if"] == "always()"
-    makefile = _make_rules()
-    recipe = _makefile_recipe(makefile, "test-shard-gui-macos")
-    assert "--selectors $(NATIVE_GUI_TESTS)" in recipe
-    assert '-- $(PYTEST_ARGS) -n $(PYTEST_WORKERS) -m "not e40_qualification"' in recipe
-    assert "--session macos --index $(GUI_PARTITION) --count $(GUI_PARTITIONS)" in recipe
-    assert "$(SKIP_GATE) build/skip-report-native-gui-macos-$(GUI_PARTITION).json" in recipe
-    standalone = _makefile_recipe(makefile, "test-native-gui")
-    assert "$(PYTEST) $(NATIVE_GUI_TESTS)" in standalone and "tests.harness.gui run" not in standalone
+    recipe = _task_dry_run("test-shard-gui-macos", "GUI_PARTITION=0", "GUI_PARTITIONS=4", "PYTEST_WORKERS=3")
+    assert "--selectors " in recipe and "tests/unit/python/test_native_gui_appkit.py" in recipe
+    assert "-n 3 -m 'not e40_qualification'" in recipe
+    assert "--session macos --index 0 --count 4" in recipe
+    assert "skip-gate build/skip-report-native-gui-macos-0.json" in recipe
+    standalone = _task_dry_run("test-native-gui")
+    assert "python3 -m pytest " in standalone and "tests.harness.gui run" not in standalone
 
 
 def test_linux_gui_retains_controller_journals_when_the_job_is_cancelled() -> None:
@@ -2964,7 +2965,7 @@ def test_every_planned_job_gates_and_only_evidence_steps_may_fail_quietly() -> N
             r"podman run --rm -v \S+ btrc-devcontainer:latest chmod -R a\+rX build/\S+(?: build/\S+)*", step["run"]
         ), key
         steps = _parsed(key[0])["jobs"][key[1]]["steps"]
-        assert any("make NIX=" in str(earlier.get("run", "")) for earlier in steps[: steps.index(step)]), key
+        assert any("btrc-build task" in str(earlier.get("run", "")) for earlier in steps[: steps.index(step)]), key
     # The manifest has no report-only row either, and refuses one (test_qualification_bundle.py).
     assert all("report_only" not in shard.row for shard in TIERS.shards)
     assert "report_only" not in (REPO / ".github/ci/tiers.toml").read_text(encoding="utf-8")
@@ -3150,7 +3151,7 @@ def test_each_local_job_is_its_workflow_jobs_unconditional_steps() -> None:
                 if value == UNIT_ADDOPTS:
                     addopts = "--dist=loadgroup --failure-report=build/failure-report-unit.jsonl "
                     expected[name] = addopts if row["target"] == "test-shard-unit" else ""
-                elif match := re.fullmatch(r"\$\{\{ matrix\.([a-z_]+) \}\}", value):
+                elif match := re.fullmatch(r"\$\{\{ matrix\.([a-z0-9_]+) \}\}", value):
                     expected[name] = row.get(match.group(1), "")
                 else:
                     assert "${{" not in value, (entry.name, name)
@@ -3166,6 +3167,9 @@ def test_each_local_job_is_its_workflow_jobs_unconditional_steps() -> None:
     assert dict(by_name["CI / tests (unit)"].environment) == {
         "UNIT_GUI_DELEGATED": "1",
         "UNIT_PARTITION": "1-of-3",
+        "C11_CC": "",
+        "C11_OPT": "",
+        "C11_SET": "",
         "PYTEST_ADDOPTS": "--dist=loadgroup --failure-report=build/failure-report-unit.jsonl ",
     }
     # In a fresh local clone nothing was downloaded, so the restore builds the image itself.
@@ -3176,8 +3180,8 @@ def test_each_local_job_is_its_workflow_jobs_unconditional_steps() -> None:
     e40 = by_name["macOS / macos-e40 (macos-selfhost-sanitized)"]
     assert dict(e40.environment) == {"BTRC_TEST_RUNNER": "macos", "CI": "true", "BTRC_UI2_HOSTED_E40": "1"}
     assert e40.steps[-1] == (
-        "nix develop --command make NIX= BTRC_TEST_TRANSPILE_TIMEOUT=600 "
-        "E40_FRONTEND=selfhost E40_VARIANT=sanitized test-e40-macos"
+        "nix develop --command env BTRC_TEST_TRANSPILE_TIMEOUT=600 "
+        "E40_FRONTEND=selfhost E40_VARIANT=sanitized btrc-build task test-e40-macos"
     )
     script = (REPO / ".github/ci/btrci-job.sh").read_text(encoding="utf-8")
     assert os.access(REPO / ".github/ci/btrci-job.sh", os.X_OK)
@@ -3311,7 +3315,7 @@ def test_the_owners_pass_for_one_cell_drops_that_cell_alone(tmp_path: Path) -> N
     assert [row["shard"] for row in plan["matrix"]["tests"]["include"]] == [
         row["shard"] for row in full["matrix"]["tests"]["include"] if row["shard"] != "unit"
     ]
-    assert "skip-report-ci-tests-unit" not in plan["reports"]["tests"] and len(plan["reports"]["tests"]) == 9
+    assert "skip-report-ci-tests-unit" not in plan["reports"]["tests"] and len(plan["reports"]["tests"]) == 10
     assert {name: plan[name] for name in ("tier", "jobs")} == {name: full[name] for name in ("tier", "jobs")}
     assert f"Passed locally, not run here: `{LOCAL_UNIT}`" in (tmp_path / "summary").read_text(encoding="utf-8")
     # The four required macOS E40 cells, minus the one with a local pass; Linux's pass drops nothing there.

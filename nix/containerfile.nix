@@ -41,6 +41,7 @@ in
     COPY --chown=${uid}:${uid} src/tools/vscode/package.json /tmp/flake/src/tools/vscode/package.json
     COPY --chown=${uid}:${uid} LICENSE /tmp/flake/LICENSE
     COPY --chown=${uid}:${uid} src/tools/__init__.py /tmp/flake/src/tools/__init__.py
+    COPY --chown=${uid}:${uid} src/tools/build/ /tmp/flake/src/tools/build/
     COPY --chown=${uid}:${uid} src/tools/formatter/ /tmp/flake/src/tools/formatter/
     COPY --chown=${uid}:${uid} tests/fixtures/native-package/ /tmp/flake/tests/fixtures/native-package/
     USER ${uid}:${uid}

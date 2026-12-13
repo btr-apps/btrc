@@ -2,9 +2,7 @@
 
 The self-hosted compiler's tree is pinned by
 ``tests/unit/btrc/test_compiler_structure_contract.py``; this module pins the
-Python side the same way, reading the normative tree from
-``docs/design/compiler-structure.md`` so the document cannot drift from the
-files on disk.
+Python side the same way.
 """
 
 from __future__ import annotations
@@ -14,10 +12,141 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 PYTHON_COMPILER = REPO / "src/compiler/python"
-EXPECTED_FILE_COUNT = 124
-INVENTORY_DOCUMENTS = {
-    "docs/design/compiler-structure.md": "The Python compiler contains exactly 124 production `.py` files:",
-}
+EXPECTED_FILES = frozenset(
+    {
+        "src/compiler/python/__init__.py",
+        "src/compiler/python/abi/__init__.py",
+        "src/compiler/python/abi/declarations.py",
+        "src/compiler/python/abi/freestanding.py",
+        "src/compiler/python/abi/generated.py",
+        "src/compiler/python/abi/hosted.py",
+        "src/compiler/python/abi/native_generated.py",
+        "src/compiler/python/analyzer/__init__.py",
+        "src/compiler/python/analyzer/aggregates.py",
+        "src/compiler/python/analyzer/analyzer.py",
+        "src/compiler/python/analyzer/calls.py",
+        "src/compiler/python/analyzer/declarations.py",
+        "src/compiler/python/analyzer/dsp.py",
+        "src/compiler/python/analyzer/exports.py",
+        "src/compiler/python/analyzer/expressions.py",
+        "src/compiler/python/analyzer/flow.py",
+        "src/compiler/python/analyzer/generated_symbols.py",
+        "src/compiler/python/analyzer/generics.py",
+        "src/compiler/python/analyzer/gpu.py",
+        "src/compiler/python/analyzer/macros.py",
+        "src/compiler/python/analyzer/ownership.py",
+        "src/compiler/python/analyzer/program.py",
+        "src/compiler/python/analyzer/reachability.py",
+        "src/compiler/python/analyzer/realtime.py",
+        "src/compiler/python/analyzer/statements.py",
+        "src/compiler/python/analyzer/storage.py",
+        "src/compiler/python/analyzer/types.py",
+        "src/compiler/python/analyzer/value_generics.py",
+        "src/compiler/python/application/__init__.py",
+        "src/compiler/python/application/compiler.py",
+        "src/compiler/python/application/modules.py",
+        "src/compiler/python/application/parsed_imports.py",
+        "src/compiler/python/application/pipeline.py",
+        "src/compiler/python/application/results.py",
+        "src/compiler/python/application/summaries.py",
+        "src/compiler/python/artifacts/__init__.py",
+        "src/compiler/python/artifacts/archive.py",
+        "src/compiler/python/artifacts/cache.py",
+        "src/compiler/python/artifacts/package_archive.py",
+        "src/compiler/python/artifacts/publication.py",
+        "src/compiler/python/artifacts/selfhost.py",
+        "src/compiler/python/artifacts/stdlib.py",
+        "src/compiler/python/backend/__init__.py",
+        "src/compiler/python/backend/c_emitter.py",
+        "src/compiler/python/backend/dxbc_emitter.py",
+        "src/compiler/python/backend/gpu_cpu_c_emitter.py",
+        "src/compiler/python/backend/gpu_shaders.py",
+        "src/compiler/python/backend/msl_emitter.py",
+        "src/compiler/python/backend/ptx_emitter.py",
+        "src/compiler/python/backend/runtime_state.py",
+        "src/compiler/python/backend/spirv_emitter.py",
+        "src/compiler/python/backend/wgsl_emitter.py",
+        "src/compiler/python/cli/__init__.py",
+        "src/compiler/python/cli/bundle.py",
+        "src/compiler/python/cli/compiler.py",
+        "src/compiler/python/frontend/__init__.py",
+        "src/compiler/python/frontend/imports.py",
+        "src/compiler/python/frontend/native/__init__.py",
+        "src/compiler/python/frontend/native/c.py",
+        "src/compiler/python/frontend/native/callbacks.py",
+        "src/compiler/python/frontend/native/com.py",
+        "src/compiler/python/frontend/native/cpp.py",
+        "src/compiler/python/frontend/native/java.py",
+        "src/compiler/python/frontend/native/models.py",
+        "src/compiler/python/frontend/native/objc.py",
+        "src/compiler/python/frontend/native/state.py",
+        "src/compiler/python/frontend/native/types.py",
+        "src/compiler/python/frontend/native_imports.py",
+        "src/compiler/python/frontend/packages.py",
+        "src/compiler/python/frontend/sources.py",
+        "src/compiler/python/frontend/stage.py",
+        "src/compiler/python/frontend/symbol_index.py",
+        "src/compiler/python/gpu/__init__.py",
+        "src/compiler/python/gpu/catalog.py",
+        "src/compiler/python/gpu/generated.py",
+        "src/compiler/python/ir/__init__.py",
+        "src/compiler/python/ir/lowering/__init__.py",
+        "src/compiler/python/ir/lowering/calls.py",
+        "src/compiler/python/ir/lowering/classes.py",
+        "src/compiler/python/ir/lowering/collections.py",
+        "src/compiler/python/ir/lowering/concurrency.py",
+        "src/compiler/python/ir/lowering/control_flow.py",
+        "src/compiler/python/ir/lowering/declarations.py",
+        "src/compiler/python/ir/lowering/exceptions.py",
+        "src/compiler/python/ir/lowering/expressions.py",
+        "src/compiler/python/ir/lowering/functions.py",
+        "src/compiler/python/ir/lowering/generics.py",
+        "src/compiler/python/ir/lowering/gpu.py",
+        "src/compiler/python/ir/lowering/iteration.py",
+        "src/compiler/python/ir/lowering/lowerer.py",
+        "src/compiler/python/ir/lowering/native/__init__.py",
+        "src/compiler/python/ir/lowering/native/boundary.py",
+        "src/compiler/python/ir/lowering/native/c.py",
+        "src/compiler/python/ir/lowering/native/com.py",
+        "src/compiler/python/ir/lowering/native/cpp.py",
+        "src/compiler/python/ir/lowering/native/java.py",
+        "src/compiler/python/ir/lowering/native/objc.py",
+        "src/compiler/python/ir/lowering/ownership.py",
+        "src/compiler/python/ir/lowering/session.py",
+        "src/compiler/python/ir/lowering/statements.py",
+        "src/compiler/python/ir/lowering/storage.py",
+        "src/compiler/python/ir/lowering/translation_unit.py",
+        "src/compiler/python/ir/lowering/types.py",
+        "src/compiler/python/ir/nodes.py",
+        "src/compiler/python/ir/optimization/__init__.py",
+        "src/compiler/python/ir/optimization/arc_elision.py",
+        "src/compiler/python/ir/optimization/exceptions/__init__.py",
+        "src/compiler/python/ir/optimization/exceptions/effects.py",
+        "src/compiler/python/ir/optimization/exceptions/guards.py",
+        "src/compiler/python/ir/optimization/loops.py",
+        "src/compiler/python/ir/optimization/optimizer.py",
+        "src/compiler/python/ir/verifier.py",
+        "src/compiler/python/lexer/__init__.py",
+        "src/compiler/python/lexer/lexer.py",
+        "src/compiler/python/main.py",
+        "src/compiler/python/parser/__init__.py",
+        "src/compiler/python/parser/parser.py",
+        "src/compiler/python/runtime/__init__.py",
+        "src/compiler/python/runtime/catalog.py",
+        "src/compiler/python/runtime/generated.py",
+        "src/compiler/python/syntax/__init__.py",
+        "src/compiler/python/syntax/ast/__init__.py",
+        "src/compiler/python/syntax/ast/binary.py",
+        "src/compiler/python/syntax/ast/binary_schema.py",
+        "src/compiler/python/syntax/ast/codec.py",
+        "src/compiler/python/syntax/ast/generated.py",
+        "src/compiler/python/syntax/ast/interface_file.py",
+        "src/compiler/python/syntax/ast/summary_file.py",
+        "src/compiler/python/syntax/grammar.py",
+        "src/compiler/python/syntax/operators.py",
+        "src/compiler/python/syntax/tokens.py",
+    }
+)
 # Thin process and package entry points are the only module-level functions.
 MODULE_LEVEL_FUNCTIONS = {
     "__init__.py": {"__getattr__"},
@@ -31,32 +160,8 @@ def _actual_files() -> set[str]:
     }
 
 
-def _documented_files(document: str, marker: str) -> set[str]:
-    text = (REPO / document).read_text(encoding="utf-8")
-    start = text.index("```text", text.index(marker)) + len("```text")
-    block = text[start : text.index("```", start)]
-    files: set[str] = set()
-    stack: list[tuple[int, str]] = []
-    for line in block.splitlines():
-        if not line.strip():
-            continue
-        indent = len(line) - len(line.lstrip())
-        name = line.split()[0]
-        while stack and stack[-1][0] >= indent:
-            stack.pop()
-        if name.endswith("/"):
-            stack.append((indent, name.rstrip("/")))
-            continue
-        files.add("/".join([*(part for _, part in stack), name]))
-    return files
-
-
 def test_python_compiler_tree_is_the_exact_documented_inventory() -> None:
-    actual = _actual_files()
-
-    assert len(actual) == EXPECTED_FILE_COUNT
-    for document, marker in INVENTORY_DOCUMENTS.items():
-        assert _documented_files(document, marker) == actual, document
+    assert _actual_files() == EXPECTED_FILES
 
 
 def test_production_module_behavior_is_class_owned() -> None:

@@ -311,8 +311,8 @@ jobs:
           FOCUS: ${{ inputs.focus }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.head_ref }}
-          FULL_PATHS: '^(src/(compiler|language|runtime)/|src/stdlib/(Core|Crypto/Hash|Interop/Callback|System/(CLI|Concurrency|FileSystem|Platform|Process|Terminal))/|src/stdlib/Media/Realtime/(OwnedBuffer|SPSC)\.btrc$|\.github/workflows/(ci|macos|windows|release)\.yml$|\.github/ci/tiers\.toml$|flake\.(nix|lock)$|nix/|tests/(conftest\.py|harness/skips\.py|benchmarks/budget_bench\.py)$)'
-          TEST_READ_MARKDOWN: '^AGENTS\.md$|(^|/)README\.md$|^docs/design/(native-ui-parity|platform-parity|native-ui-api-inventory|compiler-structure|platform-toolchain-matrix|platform-adaptations|stdlib-dependencies)\.md$'
+          FULL_PATHS: '^(src/(compiler|language|runtime)/|src/stdlib/(Core|Crypto/Hash|Interop/Callback|System/(CLI|Concurrency|FileSystem|Platform|Process|Terminal))/|src/stdlib/Media/Realtime/(OwnedBuffer|SPSC)\.btrc$|\.github/workflows/(ci|macos|windows|release)\.yml$|\.github/ci/(tiers\.toml|tasks\.py)$|btrc\.toml$|flake\.(nix|lock)$|nix/|tests/(conftest\.py|harness/skips\.py|benchmarks/budget_bench\.py)$)'
+          TEST_READ_MARKDOWN: '^AGENTS\.md$|(^|/)README\.md$|^\.github/ci/toolchain-matrix\.md$'
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
@@ -447,7 +447,7 @@ jobs:
           "$sdkmanager" --install "ndk;$ndk" > build/android-sdkmanager.log
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$ndk" >> "$GITHUB_ENV"
       - name: Build the self-hosted compiler
-        run: nix develop --command make NIX= btrcc
+        run: nix develop --command btrc-build task btrcc
       # A program that fails to build is a failed result the emulator run
       # reports too, so only a runner error (exit 2) fails this step.
       - name: Cross-build every applicable corpus program for android-x86_64 through both compilers
@@ -514,7 +514,7 @@ jobs:
           "$sdkmanager" --install "ndk;$ndk" > build/android-sdkmanager.log
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/$ndk" >> "$GITHUB_ENV"
       - name: Build the self-hosted compiler
-        run: nix develop --command make NIX= btrcc
+        run: nix develop --command btrc-build task btrcc
       - name: Cross-build every applicable corpus program for android-aarch64 through both compilers
         run: |
           set -uo pipefail

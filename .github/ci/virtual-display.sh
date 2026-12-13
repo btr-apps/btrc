@@ -2,7 +2,7 @@
 # Run a command with a display and a GPU adapter where the host has neither,
 # as GitHub's Linux runners do not:
 #
-#   .github/ci/virtual-display.sh make NIX= test-shard-unit
+#   .github/ci/virtual-display.sh btrc-build task test-shard-unit
 #
 # The dev shell names Mesa's software Vulkan driver (lavapipe), the Vulkan
 # loader that Library.GPU opens, and Mesa’s EGL for the headless compositor.

@@ -63,10 +63,11 @@ class BtrcBuildCLI {
 		runCmd.positional("bin_name", "Declared binary target name", true);
 		runCmd.allowExtraPositionals();
 
-		CLISpec taskCmd = CLISpec("task", "Execute a declared [task.*] command");
-		taskCmd.flag("--dry-run", "Print task command without executing it");
-		taskCmd.flag("--verbose", "Print task command before executing it", "-v");
-		taskCmd.positional("task_name", "Declared task name", true);
+		CLISpec taskCmd = CLISpec("task", "Execute one or more declared [task.*] commands");
+		taskCmd.flag("--dry-run", "Print task command(s) without executing them");
+		taskCmd.flag("--verbose", "Print task command(s) before executing them", "-v");
+		taskCmd.positional("task_name", "Declared task name(s)", true);
+		taskCmd.allowExtraPositionals();
 
 		CLISpec cleanCmd = CLISpec("clean", "Remove build artifacts under [workspace].build_dir");
 		cleanCmd.flag("--all", "Also remove .btrc-cache directories across workspace members");
@@ -144,6 +145,31 @@ class BtrcBuildCLI {
 		return value;
 	}
 
+	/// Counts trailing arguments passed after a literal `--` separator in a `task` invocation.
+	class int countTaskExtraArgs(Vector<string> rawArgs) {
+		bool inTask = false;
+		int i = 0;
+		while (i < rawArgs.length) {
+			string tok = rawArgs.get(i);
+			if (!inTask) {
+				if (tok == "--manifest" || tok == "-m" || tok == "--dir" || tok == "-C") {
+					i = i + 2;
+					continue;
+				}
+				if (tok.startsWith("-")) {
+					i++;
+					continue;
+				}
+				if (tok == "task") { inTask = true; }
+				i++;
+				continue;
+			}
+			if (tok == "--") { return rawArgs.length - i - 1; }
+			i++;
+		}
+		return 0;
+	}
+
 	private WorkspaceManifest loadManifest(CLIParsed rootParsed) {
 		string explicitManifest = rootParsed.option("manifest");
 		string dir = rootParsed.option("dir");
@@ -192,7 +218,15 @@ class BtrcBuildCLI {
 				return runner.cmdClean(sub.flag("all"), sub.flag("dry-run"), sub.flag("verbose"));
 			}
 			if (parsed.command == "task") {
-				return runner.cmdTask(sub.positional(0), sub.flag("dry-run"), sub.flag("verbose"));
+				int extraCount = BtrcBuildCLI.countTaskExtraArgs(cliArgs.values);
+				int splitAt = sub.positionals.length - extraCount;
+				if (splitAt <= 0) {
+					Console.error("btrc-build: missing required argument: task_name");
+					return 2;
+				}
+				Vector<string> taskNames = sub.positionals.slice(0, splitAt);
+				Vector<string> extraArgs = extraCount > 0 ? sub.positionals.slice(splitAt, sub.positionals.length) : [];
+				return runner.cmdTask(taskNames, extraArgs, sub.flag("dry-run"), sub.flag("verbose"));
 			}
 			if (parsed.command == "check") {
 				return runner.cmdCheck(sub.flag("format"), sub.flag("pure"), sub.flag("layers"), sub.flag("class-loc"), sub.flag("strict-warnings"), sub.flag("dry-run"), sub.flag("verbose"));

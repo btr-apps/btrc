@@ -3,7 +3,7 @@
 # from, which is how the native Linux runner is qualified
 # (.github/ci/expected-skips/linux.json):
 #
-#   .github/ci/headless-gate.sh nix develop --command make NIX= test
+#   .github/ci/headless-gate.sh nix develop --command btrc-build task test
 #
 # The command gets a fresh environment instead of the caller's:
 #

@@ -10,7 +10,6 @@ import pytest
 
 from tests.harness.native import (
     POLICY,
-    REPORT,
     RUNTIME,
     STDLIB,
     BinaryImports,
@@ -32,10 +31,6 @@ def _copy(tmp_path: Path) -> tuple[Path, Path]:
 
 def test_the_tree_has_no_unlisted_third_party_requirement() -> None:
     assert DependencyAudit().check() == []
-
-
-def test_the_audit_document_is_current() -> None:
-    assert REPORT.read_text() == DependencyAudit().report(), "run `python -m tests.harness.native report --write`"
 
 
 def test_stdlib_has_no_general_third_party_exceptions() -> None:

@@ -68,32 +68,38 @@ def test_python_wheel_and_sdist_carry_the_declared_mit_license(tmp_path: Path) -
 
 
 def test_production_test_targets_require_gpu_and_cover_both_compilers() -> None:
-    makefile = (REPO / "Makefile").read_text(encoding="utf-8")
-    # The cell `make test-c11` runs once per configuration is CI's target, in the fragment the Makefile includes.
-    ci_makefile = (REPO / ".github/ci/ci.mk").read_text(encoding="utf-8")
+    manifest = tomllib.loads((REPO / "btrc.toml").read_text(encoding="utf-8"))
+    tasks = manifest["task"]
     ci = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    test_rule = next(line for line in makefile.splitlines() if line.startswith("test:"))
-    c11_rule = next(line for line in makefile.splitlines() if line.startswith("test-c11:"))
-    c11_recipe = makefile.split("\ntest-c11:", 1)[1].split("\n\n", 1)[0]
-    c11_cell = ci_makefile.split("\ntest-c11-one:", 1)[1].split("\n\n", 1)[0]
 
-    assert "gpu" in test_rule
-    assert "gpu" in c11_rule and "$(TEST_BTRCC_BUILD)" in c11_rule
-    assert 'SHARD_BTRCC := env BTRC_TEST_BTRCC="$(abspath $(TEST_BTRCC))"' in ci_makefile
-    assert "test-c11-one C11_CC=$$cc C11_OPT=$$opt" in c11_recipe and "$(SHARD_BTRCC)" in c11_cell
-    assert "--compilers=python,btrc" in c11_cell
+    assert "gpu" in tasks["test"]["depends_on"]
+    assert "gpu" in tasks["test-c11"]["depends_on"] and "test-btrcc" in tasks["test-c11"]["depends_on"]
+    c11_dry = subprocess.run(
+        [sys.executable, ".github/ci/tasks.py", "--dry-run", "--with-deps", "test-c11-one"],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+    assert "BTRC_TEST_BTRCC=" in c11_dry
+    assert "--compilers=python,btrc" in c11_dry
     test_command = next(
         line for line in ci.splitlines() if line.lstrip().startswith("- run:") and "${{ matrix.target }}" in line
     )
     assert {
-        "make",
-        "NIX=",
+        "btrc-build",
+        "task",
         "PYTEST_WORKERS=4",
         "BTRC_TEST_TRANSPILE_TIMEOUT=600",
         "BTRC_TEST_RUN_TIMEOUT=60",
     } <= set(test_command.split())
     # .github/ci/tiers.toml lists the shards the tests job runs; the main tier runs these.
-    tiers = (REPO / ".github/ci/tiers.toml").read_text(encoding="utf-8")
-    for shard in ("test-shard-corpus-btrc", "test-shard-bootstrap", "test-c11-one C11_CC=clang C11_OPT=O3"):
-        assert f'target = "{shard}"' in tiers
+    tiers = tomllib.loads((REPO / ".github/ci/tiers.toml").read_text(encoding="utf-8"))
+    targets = {row.get("target") for row in tiers["shards"]}
+    assert {"test-shard-corpus-btrc", "test-shard-bootstrap", "test-c11-one"} <= targets
+    assert any(
+        row.get("target") == "test-c11-one" and row.get("c11_cc") == "clang" and row.get("c11_opt") == "O3"
+        for row in tiers["shards"]
+    )
     assert ".#checks.x86_64-linux.gpu-runtime-package" in ci

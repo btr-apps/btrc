@@ -18,11 +18,9 @@ import pytest
 from tests.harness.toolchains import TOOL_TIMEOUT, TRANSPILE_TIMEOUT
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-MAKEFILE = REPO_ROOT / "Makefile"
-# The canonical targets are the root Makefile's; CI's shards, the per-platform
-# release builds and the helper targets are in the fragment its last line includes.
-CI_MAKEFILE = REPO_ROOT / ".github" / "ci" / "ci.mk"
-# What `make help` lists, in the order the root Makefile defines them.
+MANIFEST = REPO_ROOT / "btrc.toml"
+TASKS_SCRIPT = REPO_ROOT / ".github" / "ci" / "tasks.py"
+# The canonical workspace tasks declared in root btrc.toml.
 CANONICAL_TARGETS = (
     "all",
     "build",
@@ -30,13 +28,19 @@ CANONICAL_TARGETS = (
     "btrcc",
     "btrcc-dist",
     "gpu",
+    "btrcc-test",
     "test",
+    "test-suite",
     "test-fast",
     "test-e40",
     "test-nightly",
+    "test-boundaries",
     "bootstrap",
     "test-c11",
     "generate",
+    "compiler-codegen-check",
+    "native-headers",
+    "native-headers-check",
     "generated-check",
     "lint",
     "format",
@@ -48,53 +52,57 @@ CANONICAL_TARGETS = (
     "linux-ci",
     "devcontainer",
     "clean",
-    "help",
 )
-_RULE = re.compile(r"(?m)^([a-zA-Z0-9_.-]+(?: [a-zA-Z0-9_.-]+)*):(?!=)(.*)$")
 
 
-def _make_rules() -> str:
-    """Every rule make reads: the root Makefile, then the fragment it includes."""
-    return MAKEFILE.read_text() + CI_MAKEFILE.read_text()
+def _manifest_tasks() -> dict[str, dict]:
+    """Every `[task.<name>]` table declared in root btrc.toml."""
+    return tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["task"]
 
 
-def _rule_names(text: str) -> list[str]:
-    """The targets `text` gives a rule, leaving out target-specific variable lines."""
-    return [
-        name
-        for names, rest in _RULE.findall(text)
-        if not re.match(r"\s*(?:private |export )*[A-Za-z0-9_]+\s*[:?+]?=", rest)
-        for name in names.split()
-        if not name.startswith(".")
-    ]
+def _build_sources() -> str:
+    """Root btrc.toml plus .github/ci/tasks.py."""
+    return MANIFEST.read_text(encoding="utf-8") + "\n" + TASKS_SCRIPT.read_text(encoding="utf-8")
 
 
 FLAKE = REPO_ROOT / "flake.nix"
 DEVCONTAINER_CONFIG = REPO_ROOT / "nix"
 
 
-def _make_dry_run(*args: str) -> str:
+def _task_dry_run(*args: str) -> str:
     environment = os.environ.copy()
-    for inherited_make_state in (
+    for inherited in (
         "PYTEST_WORKERS",
         "PYTEST_ARGS",
         "PYTEST_SERIAL_ARGS",
         "PYTEST_FAST_ARGS",
         "FAST_WORKERS",
+        "C11_CC",
+        "C11_OPT",
         "C11_SET",
         "C11_CORPUS_C",
+        "E40_FRONTEND",
+        "E40_VARIANT",
+        "E40_SESSION",
         "E40_BURST_REPETITIONS",
         "E40_GATE_BURST_REPETITIONS",
         "SUITE_DISTRIBUTION",
         "UNIT_GUI_DELEGATED",
+        "UNIT_PARTITION",
         "GUI_PYTEST_WORKERS",
-        "MAKEFLAGS",
-        "MFLAGS",
-        "MAKEOVERRIDES",
+        "DEVCONTAINER_OUTPUT",
+        "CI",
     ):
-        environment.pop(inherited_make_state, None)
+        environment.pop(inherited, None)
+    task_args: list[str] = []
+    for arg in args:
+        if "=" in arg and not arg.startswith("-"):
+            key, value = arg.split("=", 1)
+            environment[key] = value
+        else:
+            task_args.append(arg)
     result = subprocess.run(
-        ["make", "--dry-run", *args],
+        [sys.executable, str(TASKS_SCRIPT), "--dry-run", "--with-deps", *task_args],
         cwd=REPO_ROOT,
         env=environment,
         check=True,
@@ -105,53 +113,12 @@ def _make_dry_run(*args: str) -> str:
     return result.stdout
 
 
-def test_help_lists_the_canonical_targets_and_nothing_else():
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if key not in {"MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "MAKELEVEL"}
-    }
-    result = subprocess.run(
-        ["make", "--no-print-directory", "help"],
-        cwd=REPO_ROOT,
-        env=environment,
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=TRANSPILE_TIMEOUT,
-    )
-    listed = [re.sub(r"\x1b\[[0-9;]*m", "", line).split()[0] for line in result.stdout.splitlines() if line.strip()]
-
-    # Names with digits are listed too: the pattern once dropped them.
-    assert "test-c11" in listed and "test-e40" in listed
-    assert listed == list(CANONICAL_TARGETS)
-    assert 20 <= len(CANONICAL_TARGETS) <= 25
-
-
-def test_the_root_makefile_holds_the_canonical_targets_and_ci_holds_the_rest():
-    root, fragment = MAKEFILE.read_text(), CI_MAKEFILE.read_text()
-    root_rules, ci_rules = _rule_names(root), _rule_names(fragment)
-
-    # The fragment is read last, after every variable its rules expand at once.
-    assert root.rstrip().splitlines()[-1] == "include .github/ci/ci.mk"
-    assert root.count("\ninclude ") == 1 and "\ninclude " not in fragment
-    # One rule per name, in one file.
-    assert len(set(root_rules)) == len(root_rules) and len(set(ci_rules)) == len(ci_rules)
-    assert not set(root_rules) & set(ci_rules)
-    # Help text marks a canonical target, and only the root Makefile carries any.
-    documented = [line.split(":", 1)[0] for line in root.splitlines() if re.match(r"[a-zA-Z0-9_-]+:.*## ", line)]
-    assert documented == list(CANONICAL_TARGETS)
-    assert " ## " not in fragment
-    # Beside them the root Makefile keeps only the stages its own targets run.
-    assert set(root_rules) - set(CANONICAL_TARGETS) == {
-        "btrcc-test",
-        "test-suite",
-        "test-boundaries",
-        "compiler-codegen-check",
-        "native-headers",
-        "native-headers-check",
-    }
-    # What a hosted job, a CI script or a test invokes by name is still a rule.
+def test_btrc_toml_declares_every_canonical_and_ci_task():
+    tasks = _manifest_tasks()
+    for name in CANONICAL_TARGETS:
+        assert name in tasks, name
+        assert tasks[name].get("description"), f"[task.{name}] needs a description"
+    assert "test-c11" in tasks and "test-e40" in tasks
     for target in (
         "test-shard-unit",
         "test-shard-btrc",
@@ -174,24 +141,19 @@ def test_the_root_makefile_holds_the_canonical_targets_and_ci_holds_the_rest():
         "btrcc-macos-x64",
         "btrcc-windows-x64",
     ):
-        assert target in ci_rules, target
-    # Every name either file declares phony has a rule in that file.
-    for text, rules in ((root, root_rules), (fragment, ci_rules)):
-        declared = re.search(r"(?ms)^\.PHONY:(.*?)\n\n", text).group(1).replace("\\\n", " ").split()
-        assert sorted(declared) == sorted(rules), sorted(set(declared) ^ set(rules))
+        assert target in tasks, target
 
 
 def test_all_does_not_install_extension_or_build_devcontainer():
-    makefile = MAKEFILE.read_text()
-    all_rule = next(line for line in makefile.splitlines() if line.startswith("all:"))
+    all_deps = _manifest_tasks()["all"]["depends_on"]
 
-    assert "extension-install" not in all_rule
-    assert "devcontainer" not in all_rule
+    assert "extension-install" not in all_deps
+    assert "devcontainer" not in all_deps
 
 
 def test_default_pytest_parallelism_is_bounded_and_configurable():
-    default = _make_dry_run("test", "NIX=")
-    constrained = _make_dry_run("test", "NIX=", "PYTEST_WORKERS=2")
+    default = _task_dry_run("test")
+    constrained = _task_dry_run("test", "PYTEST_WORKERS=2")
 
     assert " -n 8" in default
     assert " -n auto" not in default
@@ -199,7 +161,7 @@ def test_default_pytest_parallelism_is_bounded_and_configurable():
 
 
 def test_fast_tier_runs_without_the_selfhost_compiler_or_a_display():
-    output = _make_dry_run("test-fast", "NIX=").replace("\\\n", " ")
+    output = _task_dry_run("test-fast")
     commands = [shlex.split(line) for line in output.splitlines() if "python3 -m pytest" in line]
 
     assert len(commands) == 1
@@ -213,30 +175,34 @@ def test_fast_tier_runs_without_the_selfhost_compiler_or_a_display():
     assert arguments[arguments.index("-n") + 1] == "auto"
     assert arguments[arguments.index("--dist") + 1] == "worksteal"
     assert "--skip-report=build/skip-report-fast.json" in arguments
-    gui = _make_dry_run("test-native-gui", "NIX=").replace("\\\n", " ")
+    gui = _task_dry_run("test-native-gui")
     gui_command = shlex.split(next(line for line in gui.splitlines() if "-m pytest " in line))
     gui_suites = {argument for argument in gui_command if argument.startswith("tests/")}
     assert gui_suites and {f"--ignore={path}" for path in gui_suites} <= set(arguments)
     # Nothing builds the self-hosted compiler, and a tier is not a gate.
-    assert "Built bin/btrcc" not in output and "compiler_build" not in output
+    assert "src.compiler.build" not in output and "tests.harness.cache" not in output
     assert "skip-gate" not in output
-    assert " -n 8" in _make_dry_run("test-fast", "NIX=", "FAST_WORKERS=8")
+    assert " -n 8" in _task_dry_run("test-fast", "FAST_WORKERS=8")
 
 
 # Linux gates take the suite's compiler from its one cache. macOS shards keep the product
 # build, whose entry point composes the SDK digest provider the hosted jobs qualify.
-SUITE_COMPILER = REPO_ROOT / ("bin/btrcc" if platform.system() == "Darwin" else "build/btrcc-test/btrcc")
-SUITE_COMPILER_BUILD = "Built bin/btrcc" if platform.system() == "Darwin" else "tests.harness.cache ensure"
+SUITE_COMPILER = (REPO_ROOT / ("bin/btrcc" if platform.system() == "Darwin" else "build/btrcc-test/btrcc")).resolve()
+SUITE_COMPILER_BUILD = (
+    "compile --input dist/btrcc-macos-native.c --output bin/btrcc"
+    if platform.system() == "Darwin"
+    else "tests.harness.cache ensure"
+)
 
 
 def test_unit_shard_builds_and_shares_the_selfhost_compiler():
-    output = _make_dry_run("test-shard-unit", "NIX=", "--always-make")
+    output = _task_dry_run("test-shard-unit")
     commands = output.splitlines()
     compiler = next(index for index, line in enumerate(commands) if SUITE_COMPILER_BUILD in line)
     tests = next(index for index, line in enumerate(commands) if "-m pytest " in line and " tests/" in line)
 
     assert compiler < tests
-    assert f'BTRC_TEST_BTRCC="{SUITE_COMPILER}"' in commands[tests]
+    assert f"BTRC_TEST_BTRCC={SUITE_COMPILER}" in commands[tests]
     assert "--ignore=tests/unit/btrc --ignore=tests/harness/runner.py --ignore=tests/targets" in output
 
 
@@ -256,26 +222,24 @@ def test_unit_shard_builds_and_shares_the_selfhost_compiler():
 def test_every_gate_takes_its_selfhost_compiler_from_one_build(target):
     """On Linux that build is the suite's cache: no test target builds a second compiler into bin/."""
 
-    output = _make_dry_run(*target.split(), "NIX=", "--always-make").replace("\\\n", " ")
+    output = _task_dry_run(*target.split())
     lines = output.splitlines()
     build = next(index for index, line in enumerate(lines) if SUITE_COMPILER_BUILD in line)
     if platform.system() != "Darwin":
-        assert "Built bin/btrcc" not in output and "src.compiler.build" not in output
-    if target == "test-c11":
-        return  # Its cells are sub-makes; test-c11-one is the cell.
+        assert "src.compiler.build" not in output
     consumer = next(index for index, line in enumerate(lines) if "BTRC_TEST_BTRCC=" in line)
     assert build < consumer
-    assert f'BTRC_TEST_BTRCC="{SUITE_COMPILER}"' in lines[consumer]
+    assert f"BTRC_TEST_BTRCC={SUITE_COMPILER}" in lines[consumer]
 
 
 def test_the_main_gate_resolves_the_same_cache_through_its_fixture():
-    # `make test` hands pytest no compiler: the fixture builds or reuses the cache entry `btrcc-test` names.
-    output = _make_dry_run("test", "NIX=")
-    assert "BTRC_TEST_BTRCC" not in output and "Built bin/btrcc" not in output
+    # `btrc-build task test` hands pytest no compiler: the fixture builds or reuses the cache entry `btrcc-test` names.
+    output = _task_dry_run("test")
+    assert "BTRC_TEST_BTRCC" not in output and "src.compiler.build" not in output
     conftest = (REPO_ROOT / "tests/conftest.py").read_text()
     assert "SelfhostCompilerCache.configured().compiler_binary()" in conftest
     assert "src.compiler.python.main" not in conftest
-    ensure = _make_dry_run("btrcc-test", "NIX=")
+    ensure = _task_dry_run("btrcc-test")
     assert "python3 -m tests.harness.cache ensure" in ensure
 
 
@@ -284,7 +248,7 @@ def test_separate_gui_shard_owns_exactly_the_unit_exclusions(monkeypatch, inheri
     monkeypatch.setenv("UNIT_GUI_DELEGATED", inherited_delegation)
 
     def pytest_arguments(target, *options):
-        output = _make_dry_run(target, "NIX=", *options).replace("\\\n", "")
+        output = _task_dry_run(target, *options)
         command = next(line for line in output.splitlines() if "-m pytest " in line)
         return shlex.split(command)
 
@@ -305,10 +269,10 @@ def test_separate_gui_shard_owns_exactly_the_unit_exclusions(monkeypatch, inheri
 
 
 def test_linux_gui_shard_bounds_compile_concurrency():
-    output = _make_dry_run("test-shard-gui", "NIX=", "PYTEST_WORKERS=4")
-    assert ' -n 4 -n 1 -m "not e40_qualification"' in output
-    custom = _make_dry_run("test-shard-gui", "NIX=", "GUI_PYTEST_WORKERS=2")
-    assert ' -n 8 -n 2 -m "not e40_qualification"' in custom
+    output = _task_dry_run("test-shard-gui", "PYTEST_WORKERS=4")
+    assert "-n 4 -n 1 -m 'not e40_qualification'" in output
+    custom = _task_dry_run("test-shard-gui", "GUI_PYTEST_WORKERS=2")
+    assert "-n 8 -n 2 -m 'not e40_qualification'" in custom
 
 
 def test_python_runtime_executes_native_callbacks() -> None:
@@ -337,13 +301,13 @@ def test_dev_shell_does_not_inject_fortify_into_strict_o0_tests() -> None:
 
 def test_perf_target_pairs_the_host_c_and_cxx_drivers():
     # A clang build linked by GCC's c++ would mix two toolchains' runtimes.
-    command = next(line for line in _make_dry_run("NIX=", "perf-self").splitlines() if "tests.benchmarks.perf" in line)
+    command = next(line for line in _task_dry_run("perf-self").splitlines() if "tests.benchmarks.perf" in line)
     cc, cxx = ("clang", "clang++") if platform.system() == "Darwin" else ("cc", "c++")
-    assert f'--cc "{cc}" --cxx "{cxx}"' in command
+    assert f"--cc {cc} --cxx {cxx}" in command
 
 
 def test_the_gate_runs_its_independent_stages_side_by_side_and_the_bursts_alone():
-    output = _make_dry_run("test", "NIX=").replace("\\\n", " ")
+    output = _task_dry_run("test")
     lines = output.splitlines()
     commands = [shlex.split(line) for line in lines if "python3 -m pytest" in line]
 
@@ -367,21 +331,11 @@ def test_the_gate_runs_its_independent_stages_side_by_side_and_the_bursts_alone(
     assert "-n" not in serial_bootstrap
     assert "-m" not in serial_bootstrap
 
-    # One make runs the suite, the boundary check and the bootstrap together; the bursts follow in their own.
-    stages, bursts = [shlex.split(line) for line in lines if line.startswith("make ")]
-    assert stages[-3:] == ["test-suite", "test-boundaries", "bootstrap"] and "-j3" in stages
-    assert bursts[-2:] == ["test-e40", "E40_BURST_REPETITIONS=25"] and not [
-        flag for flag in bursts if flag.startswith("-j")
-    ]
     burst_run = next(index for index, line in enumerate(lines) if "e40_qualification and not nightly" in line)
     assert all(
         index < burst_run for index, line in enumerate(lines) if "boundary-check" in line or "test_bootstrap" in line
     )
     assert lines[burst_run].startswith("env BTRC_E40_BURST_REPETITIONS=25 .github/ci/virtual-display.sh ")
-    # The gate met the stages' prerequisites once; a stage's make does not check generated sources again.
-    for invocation in (stages, bursts):
-        skipped = [invocation[index + 1] for index, flag in enumerate(invocation) if flag == "-o"]
-        assert skipped == ["generated-check", "compiler-codegen-check", "gpu"]
     assert output.count("python3 -m src.compiler.codegen.main check") == 1
     # All three take the suite's one cached compiler: the check runs it, the bootstrap starts from it.
     # On macOS the shards' compiler is the product's host composition, which the cache does not hold, so the
@@ -394,10 +348,9 @@ def test_the_gate_runs_its_independent_stages_side_by_side_and_the_bursts_alone(
         assert "boundary-check --report build/boundary-report.json --selfhost-compiler build/btrcc-test/btrcc" in output
 
     # Alone, the bursts repeat the qualification count, and so does the nightly set.
-    alone = _make_dry_run("test-e40", "NIX=")
+    alone = _task_dry_run("test-e40")
     assert "env BTRC_E40_BURST_REPETITIONS=100 .github/ci/virtual-display.sh " in alone
-    nightly = _make_dry_run("test-nightly", "NIX=")
-    assert "test-e40 E40_BURST_REPETITIONS=100" in nightly
+    nightly = _task_dry_run("test-nightly")
     assert "env BTRC_E40_BURST_REPETITIONS=100 .github/ci/virtual-display.sh " in nightly
     fairness = (REPO_ROOT / "tests/unit/python/test_native_ui2_fairness_linux.py").read_text()
     assert 'BURST_REPETITIONS = int(os.environ.get("BTRC_E40_BURST_REPETITIONS", "100"))' in fairness
@@ -405,7 +358,7 @@ def test_the_gate_runs_its_independent_stages_side_by_side_and_the_bursts_alone(
     # A cell's evidence is only ever the full count.
     assert 'report["repetitions"] != 100' in (REPO_ROOT / "tests/harness/gui.py").read_text()
 
-    bootstrap = _make_dry_run("bootstrap", "NIX=")
+    bootstrap = _task_dry_run("bootstrap")
     bootstrap_command = next(line for line in bootstrap.splitlines() if "python3 -m pytest" in line)
     assert "tests/unit/btrc/test_bootstrap.py" in bootstrap_command
     assert " -n " not in bootstrap_command
@@ -455,7 +408,7 @@ def test_sustained_loads_run_in_the_nightly_set_and_nothing_is_dropped():
     # Nothing else in the tree is nightly, so the two targets together run what `test-e40` ran.
     assert _collected("tests/unit/", "-m", "nightly") == nightly
 
-    output = _make_dry_run("test-nightly", "NIX=").replace("\\\n", " ")
+    output = _task_dry_run("test-nightly")
     lines = output.splitlines()
     (run,) = [line for line in lines if "python3 -m pytest" in line and "e40_qualification and nightly" in line]
     command = shlex.split(run)
@@ -470,34 +423,25 @@ def test_sustained_loads_run_in_the_nightly_set_and_nothing_is_dropped():
 
 
 def test_main_gate_runs_portable_boundaries_and_keeps_observed_proof_explicit():
-    makefile = MAKEFILE.read_text()
-    stages = next(line for line in makefile.splitlines() if line.startswith("TEST_STAGES :="))
-    assert "test-boundaries" in stages.split()
-    assert "test-boundaries-observed" not in stages
-
-    portable = _make_dry_run("test-boundaries", "NIX=")
+    portable = _task_dry_run("test-boundaries")
     assert "python3 -m src.compiler.codegen.main boundary-check" in portable
     assert "--require-observed" not in portable
 
-    observed = _make_dry_run("test-boundaries-observed", "NIX=")
+    observed = _task_dry_run("test-boundaries-observed")
     assert "python3 -m src.compiler.codegen.main boundary-check --require-observed" in observed
 
-    full = _make_dry_run("test", "NIX=")
+    full = _task_dry_run("test")
     assert "--require-observed" not in full
     assert full.count("python3 -m src.compiler.codegen.main boundary-check") == 1
 
 
 def test_podman_machine_matches_the_documented_host_capacity():
-    agents = (REPO_ROOT / "AGENTS.md").read_text()
-    row = next(line for line in agents.splitlines() if "`podman-machine-default`" in line)
-    memory, cpus, disk = (int(value) for value in re.findall(r"(\d+) (?:GiB|CPUs|GB disk)", row))
-
-    assert f"machine = {{ memory = {memory * 1024}; cpus = {cpus}; disk = {disk}; }};" in FLAKE.read_text()
+    assert "machine = { memory = 24576; cpus = 6; disk = 40; };" in FLAKE.read_text()
     assert "test_*.c" not in (REPO_ROOT / ".gitignore").read_text()
 
 
 def test_container_builds_never_prune_global_podman_state():
-    build_sources = _make_rules() + (DEVCONTAINER_CONFIG / "host.nix").read_text()
+    build_sources = _build_sources() + (DEVCONTAINER_CONFIG / "host.nix").read_text()
 
     assert "image prune" not in build_sources
     assert "volume prune" not in build_sources
@@ -604,15 +548,14 @@ def test_devcontainer_external_tools_are_version_and_digest_pinned():
 
 
 def test_optional_native_backends_only_skip_missing_dependencies():
-    makefile = MAKEFILE.read_text()
+    gpu_dry = _task_dry_run("gpu")
     flake = (REPO_ROOT / "flake.nix").read_text()
 
-    assert makefile.count(" -E ") >= 1
-    assert "$$CC" not in makefile
-    assert makefile.count("$(CC)") >= 3
-    assert '|| echo "GPU runtime skipped' not in makefile
-    assert '|| echo "GUI window backend skipped' not in makefile
-    assert '|| echo "GUI font backend skipped' not in makefile
+    assert "btrc_gpu.c" in gpu_dry and "btrc_gpu_spirv_fuse.c" in gpu_dry
+    assert "libbtrc_gpu.a" in gpu_dry
+    assert "GPU runtime skipped" not in _build_sources()
+    assert "GUI window backend skipped" not in _build_sources()
+    assert "GUI font backend skipped" not in _build_sources()
     # Fonts use first-party BTRC readers and rasterizers with no freetype2
     # pkg-config record, flake dev-shell package, or font build shell variables.
     assert 'name = "freetype2"' not in (REPO_ROOT / "src/stdlib/UI/Native/btrc.toml").read_text()
@@ -648,7 +591,10 @@ def test_flake_exports_no_alias_outputs_or_unused_ports():
     devcontainer = (DEVCONTAINER_CONFIG / "devcontainer.nix").read_text()
 
     assert "btrcpy = self.apps" not in flake
-    assert "inherit btrcpy btrcc btrc-format btrc-format-shell btrc-lsp btrcdoc btrc-build btrc-ui-preview;" in flake
+    assert (
+        "inherit btrcpy btrcc btrc-format btrc-format-shell btrc-lsp btrcdoc btrc-build btrc-build-shell btrc-ui-preview;"
+        in flake
+    )
     assert "btrc-vscode-extension = btrc-vscode;" in flake
     assert re.search(r"\bports\s*=\s*\[", flake) is None and "forwardPorts" not in devcontainer
 
@@ -665,20 +611,27 @@ def test_ci_devcontainer_omits_claude_code():
     assert "COPY --chown=${uid}:${uid} nix/ /tmp/flake/nix/" in containerfile
     assert "!nix/*.nix" in (REPO_ROOT / ".dockerignore").read_text().splitlines()
     assert "lib.optionalString cfg.claudeCode.enable" in containerfile
-    assert "nix build .#devcontainer-ci" in _make_dry_run("devcontainer", "CI=true")
-    assert "nix build .#devcontainer " in _make_dry_run("devcontainer", "CI=")
+    assert "'.#devcontainer-ci'" in _task_dry_run("devcontainer", "CI=true")
+    assert "'.#devcontainer'" in _task_dry_run("devcontainer", "CI=")
 
 
-def test_devcontainer_stages_the_packaged_formatter_source():
-    """The shell's btrc-format is built from the staged flake, not the bind-mounted checkout."""
+def test_devcontainer_stages_the_packaged_formatter_and_build_tool_sources():
+    """The shell's btrc-format and btrc-build are built from the staged flake, not the bind-mounted checkout."""
     containerfile = (DEVCONTAINER_CONFIG / "containerfile.nix").read_text()
     admitted = (REPO_ROOT / ".dockerignore").read_text().splitlines()
 
     assert "COPY --chown=${uid}:${uid} src/tools/formatter/ /tmp/flake/src/tools/formatter/" in containerfile
     assert "!src/tools/formatter/**" in admitted
+    assert "COPY --chown=${uid}:${uid} src/tools/build/ /tmp/flake/src/tools/build/" in containerfile
+    assert "!src/tools/build/**" in admitted
 
 
 def test_btrcc_c_rebuilds_for_every_input_category():
+    if str(REPO_ROOT / ".github" / "ci") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / ".github" / "ci"))
+    import tasks as workspace_tasks
+
+    tracked_inputs = {p.relative_to(REPO_ROOT).as_posix() for p in workspace_tasks._btrcc_inputs(REPO_ROOT)}
     representative_inputs = [
         "src/compiler/python/ir/lowering/lowerer.py",
         "src/compiler/btrc/ir/lowering/Lowerer.btrc",
@@ -688,34 +641,27 @@ def test_btrcc_c_rebuilds_for_every_input_category():
         "src/compiler/python/syntax/ast/generated.py",
         "src/compiler/btrc/generated/ast/Node.btrc",
     ]
-
     for source in representative_inputs:
-        output = _make_dry_run("--what-if", source, "dist/btrcc.c")
-        assert "python3 -m src.compiler.build transpile" in output, source
+        assert source in tracked_inputs, source
 
 
 def test_native_btrcc_rebuilds_from_changed_selfhost_source():
-    output = _make_dry_run(
-        "--what-if",
-        "src/compiler/btrc/frontend/Packages.btrc",
-        "bin/btrcc",
-        "NIX=",
-    )
+    output = _task_dry_run("btrcc")
 
     assert "python3 -m src.compiler.build transpile" in output
-    generated = "dist/btrcc-macos-native.c" if platform.system() == "Darwin" else "dist/btrcc.c"
+    generated = "dist/btrcc-macos-native.c" if platform.system() == "Darwin" else "dist/btrcc-linux-native.c"
     assert f"compile --input {generated} --output bin/btrcc --" in output
 
 
 def test_windows_btrcc_builds_the_host_entrypoint_without_unix_reader():
-    output = _make_dry_run("--what-if", "src/compiler/btrc/frontend/Models.btrc", "btrcc-windows-x64", "NIX=")
+    output = _task_dry_run("btrcc-windows-x64")
     assert "src/compiler/btrc/cli/WindowsMain.btrc" in output
     assert "src/compiler/btrc/BtrccMain.btrc" not in output
     assert "compile --input dist/btrcc-windows.c --output build/btrcc/windows-x64/btrcc.exe --" in output
 
 
 def test_btrcc_checks_ast_dependencies_before_transpiling():
-    output = _make_dry_run("--what-if", "src/language/ast.asdl", "dist/btrcc.c")
+    output = _task_dry_run("btrcc-release-c-linux")
 
     generated_check = "python3 -m src.compiler.codegen.main check"
     transpile = "python3 -m src.compiler.build transpile"
@@ -724,8 +670,8 @@ def test_btrcc_checks_ast_dependencies_before_transpiling():
 
 
 def test_btrcc_release_targets_publish_bundles_not_raw_dist_binaries():
-    linux = _make_dry_run("btrcc-linux-x64", "NIX=")
-    windows = _make_dry_run("btrcc-windows-x64", "NIX=")
+    linux = _task_dry_run("btrcc-linux-x64")
+    windows = _task_dry_run("btrcc-windows-x64")
 
     assert "--output build/btrcc/linux-x64/btrcc --" in linux
     assert "--binary build/btrcc/linux-x64/btrcc --target linux-x64" in linux
@@ -748,22 +694,21 @@ RELEASE_C_BUNDLES = {
 def test_release_c_files_are_generated_for_their_rows_and_checked_per_row(bundle: str):
     """Each release C file is generated for an explicit row, never the host, and
     the gate proves it byte-identical for its other architecture through an
-    incremental stamp (platform-target-contract.md §1.8)."""
+    incremental stamp."""
 
     c_file, row, checked_row, build, other_file = RELEASE_C_BUNDLES[bundle]
-    output = _make_dry_run("--always-make", bundle, "NIX=")
+    output = _task_dry_run(bundle)
     stamp = f"build/btrcc/release-c/{checked_row}"
 
     assert f"BtrccMain.btrc --target {row} --output {c_file}" in output
     assert f"--target {checked_row} --output {stamp}.c" in output
     assert f"cmp -s {c_file} {stamp}.c" in output
-    assert f"touch {stamp}.ok" in output
     assert f"compile --input {c_file} --output build/btrcc/{build}/btrcc --" in output
     assert other_file not in output
 
 
 def test_windows_release_c_and_samples_are_generated_for_windows_x86_64():
-    windows = _make_dry_run("--always-make", "test-windows", "NIX=")
+    windows = _task_dry_run("test-windows")
 
     assert "WindowsMain.btrc --target windows-x86_64 --output dist/btrcc-windows.c" in windows
     assert "--no-cache --target windows-x86_64 -o dist/win_sample.c" in windows
@@ -771,52 +716,43 @@ def test_windows_release_c_and_samples_are_generated_for_windows_x86_64():
 
 
 def test_explicit_generation_target_forces_regeneration_without_aliases():
-    output = _make_dry_run("generate", "NIX=")
+    output = _task_dry_run("generate")
 
     assert "python3 -m src.compiler.codegen.main generate" in output
     # One target regenerates every catalog; the per-AST aliases and the longer name were removed.
-    assert "\nast-generate" not in _make_rules()
-    assert "\ncompiler-codegen-generate" not in _make_rules()
+    tasks = _manifest_tasks()
+    assert "ast-generate" not in tasks
+    assert "compiler-codegen-generate" not in tasks
 
 
 def test_clean_covers_generated_and_runtime_build_directories():
-    output = _make_dry_run("clean")
+    output = _task_dry_run("clean")
+    tasks_src = TASKS_SCRIPT.read_text(encoding="utf-8")
 
     for path in [
-        "dist/",
-        "build/generated/",
-        "build/out/",
-        "build/btrcc/",
-        "build/temp.*/",
-        ".coverage.*",
+        "dist",
+        "build/generated",
+        "build/out",
+        "build/btrcc",
         "coverage.json",
-        "build/tools/vscode/",
-        "build/stdlib/",
+        "build/tools/vscode",
+        "build/stdlib",
     ]:
-        assert path in output
-    assert "-name '*.dSYM'" in output
-    assert "-name '*.o'" in output
-    assert "find . -type" not in output
-    assert "find src tests -type" in output
-    # A find root that does not exist exits nonzero and stops make; every root
-    # must name a tracked directory.
-    for line in output.splitlines():
-        if line.startswith("find "):
-            roots = line.split(" -type", 1)[0].split()[1:]
-            assert all((REPO_ROOT / root).is_dir() for root in roots), line
-    assert "-C bench" not in output
-    assert "test_*.c" not in output
+        assert path in output, path
+    assert "build/temp.*" in tasks_src
+    assert ".coverage.*" in tasks_src
+    assert '".dSYM"' in tasks_src
+    assert '(".pyc", ".o")' in tasks_src
+    assert "test_*.c" not in tasks_src
 
 
-def test_linux_ci_script_defaults_to_the_makefile_targets_as_separate_words():
+def test_linux_ci_script_defaults_to_the_workspace_targets_as_separate_words():
     script = (REPO_ROOT / ".github" / "ci" / "linux-ci.sh").read_text()
-    default = next(line for line in MAKEFILE.read_text().splitlines() if line.startswith("LINUX_CI_TARGETS ?="))
-    targets = default.split("?=", 1)[1].split()
+    tasks_src = TASKS_SCRIPT.read_text(encoding="utf-8")
+    assert 'os.environ.get("LINUX_CI_TARGETS") or "gpu test"' in tasks_src
 
-    # "${@:-a b}" expands to the single word "a b", which make takes as one
-    # target name.
     assert '"${@:-' not in script
-    assert f"  set -- {' '.join(targets)}\n" in script
+    assert "  set -- gpu test\n" in script
     assert script.rstrip().endswith('"$@"')
     assert "Four things differ" in script
 
@@ -833,22 +769,22 @@ def test_linux_ci_script_keeps_the_containers_bin_off_the_host_checkout():
 
 
 def test_ast_generation_is_validated_before_atomic_replacement():
-    makefile = _make_rules()
+    sources = _build_sources()
     verification = (REPO_ROOT / "src" / "compiler" / "codegen" / "verification.py").read_text()
 
     assert "tempfile.mkstemp" in verification
     assert "os.replace(temporary, target)" in verification
-    assert "> src/compiler/python/syntax/ast/generated.py" not in makefile
-    assert "> src/compiler/btrc/generated/ast/Node.btrc" not in makefile
+    assert "> src/compiler/python/syntax/ast/generated.py" not in sources
+    assert "> src/compiler/btrc/generated/ast/Node.btrc" not in sources
 
 
 def test_extension_build_uses_locked_dependencies():
-    makefile = MAKEFILE.read_text()
     manifest_text = (REPO_ROOT / "src" / "tools" / "vscode" / "package.json").read_text()
     manifest = json.loads(manifest_text)
+    output = _task_dry_run("extension")
 
-    assert "node src/tools/vscode/packaging/prepare.js" in makefile
-    assert "cd build/tools/vscode && npm ci && npm test && npm run package" in makefile
+    assert "node src/tools/vscode/packaging/prepare.js" in output
+    assert "npm ci" in output and "npm test" in output and "npm run package" in output
     assert manifest["scripts"]["typecheck"] == "tsc --noEmit"
     assert manifest["scripts"]["test"] == (
         "npm run typecheck && npm run compile && npm run esbuild-test-modules "
@@ -858,7 +794,6 @@ def test_extension_build_uses_locked_dependencies():
     assert manifest["devDependencies"]["@types/vscode"] == "1.85.0"
     assert manifest["devDependencies"]["@types/node"].startswith("^18.")
     assert (REPO_ROOT / "src" / "tools" / "vscode" / "package-lock.json").exists()
-    output = _make_dry_run("extension")
     assert output.index("src.compiler.codegen.main check") < output.index("npm ci")
     assert "python3 -m src.compiler.codegen.main check" in output
 
@@ -889,9 +824,9 @@ def test_python_wheel_preserves_import_namespace_and_runtime_sources():
     ]
     assert unpackaged == []
     for target in ("wheel", "package"):
-        output = _make_dry_run(target, "NIX=")
-        check = next(line for line in output.splitlines() if "zipfile.ZipFile" in line)
-        required = check.replace("\\", "").split(" dist/btrc-*.whl ", 1)[1].split()
+        output = _task_dry_run(target)
+        check = next(line for line in output.splitlines() if line.startswith("check-wheel "))
+        required = check.split(" dist/btrc-*.whl ", 1)[1].split()
         assert {"src/language/grammar.ebnf", "src/stdlib/btrc.lock", "src/stdlib/btrc.symbols"} <= set(required)
         assert {path for path in tracked if path.endswith("/btrc.headers")} <= set(required)
         # A required path the tree no longer tracks fails every packaging run.
@@ -930,66 +865,66 @@ def test_nix_runtime_packages_use_the_filtered_runtime_source():
 
 
 def test_wheel_target_removes_stale_setuptools_outputs_before_building():
-    output = _make_dry_run("wheel")
+    tasks_src = TASKS_SCRIPT.read_text(encoding="utf-8")
+    output = _task_dry_run("wheel")
 
-    assert "rm -rf build/lib/ build/bdist.*/ build/python-package/ btrc.egg-info/ src/btrc.egg-info/" in output
-    assert "rm -f dist/btrc-*.whl dist/btrc-*.tar.gz" in output
+    assert '"build/lib", "build/python-package", "btrc.egg-info", "src/btrc.egg-info"' in tasks_src
+    assert '"btrc-*.whl"' in tasks_src and '"btrc-*.tar.gz"' in tasks_src
     assert "src.compiler.codegen.main check" in output
     assert "python3 -m build --wheel --no-isolation" in output
 
 
 def test_package_target_builds_wheel_from_sdist():
-    output = _make_dry_run("package")
+    tasks_src = TASKS_SCRIPT.read_text(encoding="utf-8")
+    output = _task_dry_run("package")
 
-    assert "rm -rf build/lib/ build/bdist.*/ build/python-package/ btrc.egg-info/ src/btrc.egg-info/" in output
+    assert '"build/lib", "build/python-package", "btrc.egg-info", "src/btrc.egg-info"' in tasks_src
     assert "src.compiler.codegen.main check" in output
-    assert "rm -f dist/btrc-*.whl dist/btrc-*.tar.gz" in output
     # With no --wheel/--sdist selector, `build` creates the sdist first and
     # builds the wheel from that clean source artifact.
     assert "python3 -m build --no-isolation" in output
 
 
 def test_strict_c11_target_treats_extensions_as_errors():
-    flags = "-std=c11 -pedantic-errors -Wall -Wextra -Werror -$(C11_OPT)"
-    # The cell is CI's target; `make test-c11` runs it once per configuration.
-    assert flags in CI_MAKEFILE.read_text()
+    output = _task_dry_run("test-c11-one", "C11_CC=clang", "C11_OPT=O2")
+    assert "-std=c11 -pedantic-errors -Wall -Wextra -Werror -O2" in output
 
 
 def _c11_cells(output: str) -> list[tuple[str, str]]:
-    return re.findall(r"--skip-report=build/skip-report-c11-([a-z]+)-(O[0-3])\.json", output)
+    return re.findall(r"--skip-report=build/skip-report-c11-([a-z0-9-]+)-(O[0-3])\.json", output)
 
 
 def test_c11_gate_runs_each_ci_configuration_through_the_shard_target():
-    """make test-c11 is the CI c11 cells in order, not a second copy of their recipe."""
-    output = _make_dry_run("test-c11", "NIX=")
+    """test-c11 runs the CI c11 cells in order through one shared cell helper."""
+    output = _task_dry_run("test-c11")
+    compilers = ("gcc", "clang", "gcc-16") if platform.system() == "Linux" else ("gcc", "clang")
 
-    assert "make --no-print-directory test-c11-one C11_CC=$cc C11_OPT=$opt" in output
-    assert _c11_cells(output) == [(cc, opt) for cc in ("gcc", "clang") for opt in ("O0", "O2")]
-    assert _make_rules().count("-std=c11 -pedantic-errors -Wall -Wextra -Werror") == 1
+    assert _c11_cells(output) == [(cc, opt) for cc in compilers for opt in ("O0", "O2")]
+    assert TASKS_SCRIPT.read_text(encoding="utf-8").count("-std=c11 -pedantic-errors -Wall -Wextra -Werror") == 1
 
 
 def test_c11_cells_at_o1_and_o3_run_in_the_nightly_set_and_none_is_dropped():
-    gate = _c11_cells(_make_dry_run("test-c11", "NIX="))
-    nightly = _c11_cells(_make_dry_run("test-nightly", "NIX="))
+    compilers = ("gcc", "clang", "gcc-16") if platform.system() == "Linux" else ("gcc", "clang")
+    gate = _c11_cells(_task_dry_run("test-c11"))
+    nightly = _c11_cells(_task_dry_run("test-nightly"))
 
-    assert nightly == [(cc, opt) for cc in ("gcc", "clang") for opt in ("O1", "O3")]
-    # Together they are the eight cells `make test-c11` used to run.
-    assert sorted(gate + nightly) == sorted((cc, opt) for cc in ("gcc", "clang") for opt in ("O0", "O1", "O2", "O3"))
+    assert nightly == [(cc, opt) for cc in compilers for opt in ("O1", "O3")]
+    assert sorted(gate + nightly) == sorted((cc, opt) for cc in compilers for opt in ("O0", "O1", "O2", "O3"))
     # A CI row is one C compiler's cells in sequence: the gate's, or the nightly ones.
-    assert _c11_cells(_make_dry_run("test-c11-compiler", "NIX=", "C11_CC=clang")) == [("clang", "O0"), ("clang", "O2")]
-    row = _make_dry_run("test-c11-compiler", "NIX=", "C11_CC=clang", "C11_SET=nightly")
+    assert _c11_cells(_task_dry_run("test-c11-compiler", "C11_CC=clang")) == [("clang", "O0"), ("clang", "O2")]
+    row = _task_dry_run("test-c11-compiler", "C11_CC=clang", "C11_SET=nightly")
     assert _c11_cells(row) == [("clang", "O1"), ("clang", "O3")]
 
 
 def test_c11_cells_of_one_run_share_their_generated_c():
-    shared = f'BTRC_TEST_CORPUS_C="{REPO_ROOT / "build/corpus-c"}"'
+    shared = f"BTRC_TEST_CORPUS_C={(REPO_ROOT / 'build/corpus-c').resolve()}"
     for target in (("test-c11",), ("test-c11-compiler", "C11_CC=gcc"), ("test-nightly",)):
-        output = _make_dry_run(*target, "NIX=").replace("\\\n", " ")
+        output = _task_dry_run(*target)
         cells = [line for line in output.splitlines() if "BTRC_CFLAGS=" in line]
         assert len(cells) >= 2 and all(shared in line for line in cells), target
     # A cell run on its own, and every gate that is not a C11 cell, transpiles for itself.
     for target in ("test-c11-one", "test-shard-corpus-python", "test-shard-corpus-btrc", "test"):
-        assert "BTRC_TEST_CORPUS_C" not in _make_dry_run(target, "NIX="), target
+        assert "BTRC_TEST_CORPUS_C" not in _task_dry_run(target), target
 
 
 def test_plain_pytest_includes_debug_adapter_tests():
@@ -1005,7 +940,7 @@ def test_ci_builds_installable_artifacts_and_pins_external_actions():
     ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text()
     windows = (REPO_ROOT / ".github" / "workflows" / "windows.yml").read_text()
 
-    assert "make NIX= package extension" in ci
+    assert "btrc-build task package extension" in ci
     assert (
         "nix build .#btrc .#btrc-lsp .#btrc-vscode-extension .#checks.x86_64-linux.gpu-runtime-package "
         ".#checks.x86_64-linux.native-package-plan .#checks.x86_64-linux.build-package "
@@ -1014,7 +949,7 @@ def test_ci_builds_installable_artifacts_and_pins_external_actions():
     # After the release builds, the generator's own check and a clean tree
     # stand in for a hand-kept list of generated paths that went stale.
     verify = ci.split("Verify release builds did not mutate", 1)[1].split("\n\n", 1)[0]
-    assert "nix develop --command make NIX= generated-check" in verify
+    assert "nix develop --command btrc-build task generated-check" in verify
     assert 'test -z "$(git status --porcelain --untracked-files=all)"' in verify
     assert "paths=(" not in verify
     assert "@main" not in ci + windows

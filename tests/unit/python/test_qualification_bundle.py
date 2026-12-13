@@ -542,8 +542,8 @@ def test_expected_reports_name_every_artifact_a_tier_leaves() -> None:
     ]
     assert "boundary-report-ci-tests-bootstrap" in expected["ci.yml/tests"]
     assert "boundary-report-macos-tests-bootstrap" in expected["macos.yml/tests"]
-    # Seven non-C11 rows per workflow. Extended Linux and macOS each add four C11 rows.
-    assert len([name for name in expected["ci.yml/tests"] if name.startswith("skip-report-")]) == 11
+    # Seven non-C11 rows per workflow. Extended Linux adds six C11 rows (gcc, clang, gcc-16 x gate/nightly); macOS adds four.
+    assert len([name for name in expected["ci.yml/tests"] if name.startswith("skip-report-")]) == 13
     assert len([name for name in expected["macos.yml/tests"] if name.startswith("skip-report-")]) == 11
     assert expected["ci.yml/gpu-vulkan"] == ["skip-report-ci-gpu-vulkan", "junit-ci-gpu-vulkan"]
     for workflow, lane in (("ci", "gpu-spirv"), ("macos", "gpu-metal")):
@@ -562,7 +562,7 @@ def test_the_tiers_command_prints_one_line_of_json(tmp_path: Path, capsys: pytes
     assert code == 0 and out.count("\n") == 1
     assert json.loads(out) == _manifest().plan("ci.yml", "pr", ["tests/corpus/strings/Foo.btrc"])
     assert tiers_main([]) == 0
-    assert "ci.yml main: 10 job(s), 20 matrix row(s)" in capsys.readouterr().out
+    assert "ci.yml main: 10 job(s), 21 matrix row(s)" in capsys.readouterr().out
     assert tiers_main(["--workflow", "ci.yml"]) == 2
     assert tiers_main(["--workflow", "ci.yml", "--tier", "nightly"]) == 2
 

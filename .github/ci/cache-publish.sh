@@ -59,5 +59,5 @@ for attr in $list; do
   nix copy --to "file://$dir?compression=zstd" $out
 done
 
-printf '\ncache-publish.sh: %s holds %s paths. Serve it (make cache-serve) and on every other machine:\n' "$dir" "$(ls "$dir" | grep -c '\.narinfo$' || true)" >&2
+printf '\ncache-publish.sh: %s holds %s paths. Serve it (btrc-build task cache-serve) and on every other machine:\n' "$dir" "$(ls "$dir" | grep -c '\.narinfo$' || true)" >&2
 printf '  nix.settings.extra-substituters = [ "http://%s.local:8080" ];\n  nix.settings.extra-trusted-public-keys = [ "%s" ];\n' "$(hostname)" "$public" >&2

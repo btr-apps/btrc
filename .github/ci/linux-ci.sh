@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run a make target the way the Linux CI job runs it: inside the devcontainer
-# image, with NIX= so make uses the container's own toolchain.
+# Run a btrc-build task the way the Linux CI job runs it: inside the
+# devcontainer image, using the container's own toolchain.
 #
 #   .github/ci/linux-ci.sh                  # the CI test job
 #   .github/ci/linux-ci.sh lint format-check
@@ -20,7 +20,7 @@
 #     at its own path.
 #   * That directory is private on purpose. build/stdlib holds host objects,
 #     and a Linux build must not link against them.
-#   * bin/ is container-private too. `make btrcc` writes bin/btrcc, and the
+#   * bin/ is container-private too. `btrc-build task btrcc` writes bin/btrcc, and the
 #     stand-in rehearsal below builds it in the container; through the bind
 #     mount that Linux ELF would replace the host's own bin/btrcc (a Mach-O
 #     on the Mac). The private bin/ persists between runs, so a btrcc built
@@ -50,15 +50,14 @@ private="${BTRC_LINUX_BUILD:-${XDG_CACHE_HOME:-$HOME/.cache}/btrc/linux-ci}"
 image="${BTRC_LINUX_IMAGE:-btrc-devcontainer:latest}"
 cd "$repo"
 
-# With no arguments, run the Makefile's LINUX_CI_TARGETS default: the CI test
-# job. Each target is its own argument; make would read one quoted string as a
-# single target name.
+# With no arguments, run the default LINUX_CI_TARGETS: the CI test
+# job. Each task is its own argument.
 if (($# == 0)); then
   set -- gpu test
 fi
 
 if ! podman image exists "$image"; then
-  echo "$image is missing; run: make devcontainer" >&2
+  echo "$image is missing; run: nix develop --command btrc-build task devcontainer" >&2
   exit 1
 fi
 
@@ -90,7 +89,7 @@ workers="${PYTEST_WORKERS:-$(podman info --format '{{.Host.CPUs}}' 2>/dev/null |
 # kernel's is too high for its shadow; the default seccomp profile refuses that.
 exec podman run --rm --init --security-opt seccomp=unconfined "${mounts[@]}" \
   -e PYTHONPYCACHEPREFIX=/tmp/btrc-pycache -e "BTRC_VIRTUAL_DISPLAY=${BTRC_VIRTUAL_DISPLAY:-x11}" "$image" \
-  .github/ci/virtual-display.sh make NIX= "PYTEST_WORKERS=$workers" \
+  .github/ci/virtual-display.sh env "PYTEST_WORKERS=$workers" \
   "BTRC_TEST_TRANSPILE_TIMEOUT=${BTRC_TEST_TRANSPILE_TIMEOUT:-1800}" \
   "BTRC_TEST_RUN_TIMEOUT=${BTRC_TEST_RUN_TIMEOUT:-60}" \
-  "$@"
+  btrc-build task "$@"

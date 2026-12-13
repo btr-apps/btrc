@@ -390,20 +390,22 @@ selected_tiers = { lane = "lane-linux" }
 reports = ["boundary-report"]
 
 # Strict C11: one row per C compiler, whose cells run in sequence and share
-# their generated C (Makefile `test-c11-compiler`). Every push compiles the
+# their generated C (`btrc.toml` `test-c11-compiler`). Every push compiles the
 # corpus at -O0 and -O2; -O1 and -O3 are nightly (the extended tier), as
 # macOS's have been.
 [[shards]]
 job = "ci.yml/tests"
 shard = "c11-gcc"
-target = "test-c11-compiler C11_CC=gcc"
+target = "test-c11-compiler"
+c11_cc = "gcc"
 tiers = ["main", "extended", "release"]
 selected_tiers = { lane = "lane-linux" }
 
 [[shards]]
 job = "ci.yml/tests"
 shard = "c11-clang"
-target = "test-c11-compiler C11_CC=clang"
+target = "test-c11-compiler"
+c11_cc = "clang"
 tiers = ["main", "extended", "release"]
 selected_tiers = { lane = "lane-linux" }
 
@@ -412,26 +414,33 @@ selected_tiers = { lane = "lane-linux" }
 [[shards]]
 job = "ci.yml/tests"
 shard = "c11-gcc-16"
-target = "test-c11-compiler C11_CC=gcc-16"
+target = "test-c11-compiler"
+c11_cc = "gcc-16"
 tiers = ["main", "extended", "release"]
 selected_tiers = { lane = "lane-linux" }
 
 [[shards]]
 job = "ci.yml/tests"
 shard = "c11-gcc-nightly"
-target = "test-c11-compiler C11_CC=gcc C11_SET=nightly"
+target = "test-c11-compiler"
+c11_cc = "gcc"
+c11_set = "nightly"
 tiers = ["extended", "release"]
 
 [[shards]]
 job = "ci.yml/tests"
 shard = "c11-clang-nightly"
-target = "test-c11-compiler C11_CC=clang C11_SET=nightly"
+target = "test-c11-compiler"
+c11_cc = "clang"
+c11_set = "nightly"
 tiers = ["extended", "release"]
 
 [[shards]]
 job = "ci.yml/tests"
 shard = "c11-gcc-16-nightly"
-target = "test-c11-compiler C11_CC=gcc-16 C11_SET=nightly"
+target = "test-c11-compiler"
+c11_cc = "gcc-16"
+c11_set = "nightly"
 tiers = ["extended", "release"]
 
 # The GPU backend lanes (plan Slice 4C). A lane runs the test files its `tests`
@@ -629,32 +638,41 @@ tiers = ["main", "extended", "release"]
 [[shards]]
 job = "macos.yml/tests"
 shard = "bootstrap"
-target = "test-shard-bootstrap BTRC_CC=clang"
+target = "test-shard-bootstrap"
+btrc_cc = "clang"
 tiers = ["main", "extended", "release"]
 reports = ["boundary-report"]
 
 [[shards]]
 job = "macos.yml/tests"
 shard = "c11-clang-O0"
-target = "test-c11-one C11_CC=clang C11_OPT=O0"
+target = "test-c11-one"
+c11_cc = "clang"
+c11_opt = "O0"
 tiers = ["main", "extended", "release"]
 
 [[shards]]
 job = "macos.yml/tests"
 shard = "c11-clang-O1"
-target = "test-c11-one C11_CC=clang C11_OPT=O1"
+target = "test-c11-one"
+c11_cc = "clang"
+c11_opt = "O1"
 tiers = ["extended", "release"]
 
 [[shards]]
 job = "macos.yml/tests"
 shard = "c11-clang-O2"
-target = "test-c11-one C11_CC=clang C11_OPT=O2"
+target = "test-c11-one"
+c11_cc = "clang"
+c11_opt = "O2"
 tiers = ["main", "extended", "release"]
 
 [[shards]]
 job = "macos.yml/tests"
 shard = "c11-clang-O3"
-target = "test-c11-one C11_CC=clang C11_OPT=O3"
+target = "test-c11-one"
+c11_cc = "clang"
+c11_opt = "O3"
 tiers = ["extended", "release"]
 # The Metal lane: the GPU backend tests on the hosted runner's Metal device,
 # selected and scheduled as ci.yml's gpu-spirv and gpu-vulkan are.

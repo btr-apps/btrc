@@ -1,5 +1,5 @@
-# What CI and `make cache` build, and where the cache lives. Adding a system or an
-# attribute here is the whole change: the Makefile and the cache workflow read this file.
+# What CI and `btrc-build task cache` build, and where the cache lives. Adding a system or an
+# attribute here is the whole change: btrc.toml and the cache workflow read this file.
 #
 # This repository is the compiler, so its cache is the one that matters most: every
 # consumer (btrguitar, btremu, and the NixOS configuration through them) needs btrcpy,

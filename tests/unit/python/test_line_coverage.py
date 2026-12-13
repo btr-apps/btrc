@@ -1,8 +1,8 @@
-"""Line coverage: the corpus runner's recorder and the report `make coverage` writes.
+"""Line coverage: the corpus runner's recorder and the report `btrc-build task coverage` writes.
 
 The job itself needs gcc's gcov and most of an hour; these check its
 arithmetic and its wiring with stand-ins: a gcov that prints a prepared
-document, records written by hand, and the Makefile's dry run.
+document, records written by hand, and the task runner's dry run.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -268,18 +269,16 @@ def test_the_report_counts_code_no_test_reaches_and_groups_by_package(tmp_path: 
 
 
 def test_one_command_runs_the_whole_job_and_writes_one_report() -> None:
-    environment = {
-        key: value for key, value in os.environ.items() if key not in {"MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES"}
-    }
+    environment = {**os.environ, "PYTEST_WORKERS": "8"}
     output = subprocess.run(
-        ["make", "--dry-run", "coverage", "NIX=", "PYTEST_WORKERS=8"],
+        [sys.executable, ".github/ci/tasks.py", "--dry-run", "--with-deps", "coverage"],
         cwd=REPO,
         env=environment,
         check=True,
         capture_output=True,
         text=True,
         timeout=TRANSPILE_TIMEOUT,
-    ).stdout.replace("\\\n", " ")
+    ).stdout
     steps = [
         line.strip() for line in output.splitlines() if "tests.harness.runner coverage" in line or "-m pytest" in line
     ]

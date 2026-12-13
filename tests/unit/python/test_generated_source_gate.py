@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast as python_ast
-import os
 import stat
 import subprocess
 import sys
@@ -102,14 +101,9 @@ def _snapshot() -> dict[Path, tuple[bytes, int, int]]:
 
 
 def _dry_run(target: str) -> str:
-    # Under `make test` this runs inside a stage whose make skips the prerequisites the gate already met.
-    environment = {
-        key: value for key, value in os.environ.items() if key not in {"MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES"}
-    }
     result = subprocess.run(
-        ["make", "--dry-run", target, "NIX="],
+        [sys.executable, ".github/ci/tasks.py", "--dry-run", "--with-deps", target],
         cwd=REPO,
-        env=environment,
         check=True,
         capture_output=True,
         text=True,
@@ -214,10 +208,10 @@ def test_ci_checks_drift_before_packaging_and_after_release_builds() -> None:
     ci = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     windows = (REPO / ".github/workflows/windows.yml").read_text(encoding="utf-8")
 
-    assert ci.index("make NIX= generated-check") < ci.index("nix build .#btrc")
+    assert ci.index("btrc-build task generated-check") < ci.index("nix build .#btrc")
     # In the release job: once before its builds, and once after them beside a
     # clean-tree check. (The static job runs its own for the docs and pr tiers.)
     release = ci.split("\n  release:\n", 1)[1].split("\n  tests:\n", 1)[0]
-    assert release.count("make NIX= generated-check") == 2
+    assert release.count("btrc-build task generated-check") == 2
     assert 'test -z "$(git status --porcelain --untracked-files=all)"' in ci
     assert "python -m src.compiler.codegen.main check" in windows

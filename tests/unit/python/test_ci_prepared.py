@@ -21,7 +21,7 @@ def _tool(directory: Path, name: str, body: str) -> None:
 
 @pytest.fixture
 def runner(tmp_path):
-    """A checkout holding the script, and a podman and a make that record what they are asked."""
+    """A checkout holding the script, and a podman and btrc-build that record what they are asked."""
 
     tools = tmp_path / "bin"
     tools.mkdir()
@@ -32,7 +32,7 @@ def runner(tmp_path):
         f'echo "podman $*" >> "{log}"\n'
         'case "$1" in save) printf "image %s" "$2" ;; load) cat > "$(dirname "$0")/loaded" ;; esac\n',
     )
-    _tool(tools, "make", f'echo "make $*" >> "{log}"\n')
+    _tool(tools, "btrc-build", f'echo "btrc-build $*" >> "{log}"\n')
 
     def run(checkout: Path, *arguments: str) -> subprocess.CompletedProcess:
         script = checkout / ".github" / "ci" / "ci-prepared.sh"
@@ -40,7 +40,7 @@ def runner(tmp_path):
         shutil.copy(REPO / ".github" / "ci" / "ci-prepared.sh", script)
         environment = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
         environment.pop("BTRC_LINUX_IMAGE", None)
-        # The devcontainer has every bash source its dev shell first, which puts the real make before the stand-in.
+        # The devcontainer has every bash source its dev shell first, which puts the real btrc-build before the stand-in.
         environment.pop("BASH_ENV", None)
         return subprocess.run(
             ["bash", str(script), *arguments], cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=60
@@ -86,7 +86,7 @@ def test_a_job_with_nothing_prepared_builds_the_image_itself(tmp_path, runner):
     # A local job in a fresh clone: no archive was downloaded.
     restored = run(tmp_path / "clone", "restore", str(tmp_path / "prepared"))
     assert restored.returncode == 0, restored.stderr
-    assert log.read_text().splitlines() == ["make devcontainer"]
+    assert log.read_text().splitlines() == ["btrc-build task devcontainer"]
     assert not (tmp_path / "clone" / "build").exists()
 
 

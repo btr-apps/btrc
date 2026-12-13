@@ -15,7 +15,7 @@
         fi
       '';
       # GCC 16 by its versioned name beside the default gcc, for the strict
-      # C11 corpus row `make test-c11-compiler C11_CC=gcc-16`.
+      # C11 corpus row `env C11_CC=gcc-16 btrc-build task test-c11-compiler`.
       namedGcc16 = pkgs: pkgs.runCommand "gcc-16-named-${pkgs.gcc16.version}" { } ''
         mkdir -p "$out/bin"
         ln -s "${pkgs.gcc16}/bin/gcc" "$out/bin/gcc-16"
@@ -224,6 +224,7 @@
             pkgs.pkg-config
             self.packages.${system}.btrc-gpu
             self.packages.${system}.btrc-format-shell
+            self.packages.${system}.btrc-build-shell
             self.packages.${system}.btrc-lsp
           ];
           # The Khronos validation layer the Vulkan driver tests enable
@@ -301,7 +302,10 @@
         # without realizing pytest, LSP, GPU or editor development packages.
         macos-release = pkgs.mkShell ({
           inherit (defaultShell) hardeningDisable;
-          packages = (with pkgs; [ python314 clang zig gnumake git ]) ++ [ (darwinGcc pkgs) ];
+          packages = (with pkgs; [ python314 clang zig gnumake git ]) ++ [
+            (darwinGcc pkgs)
+            self.packages.${system}.btrc-build-shell
+          ];
         } // nativeEnvironment);
       } // lib.optionalAttrs (system != "aarch64-linux") {
         # The default shell plus the Android SDK, NDK r29 and JDK 17
@@ -649,7 +653,7 @@
         # The dev shell's btrc-format. The packaged formatter is compiled from the stdlib and the compiler's
         # front end, so a shell that carried it would spend a minute rebuilding it before the first command
         # after an edit to either. This runs the checkout's own build of it (build/format/bin/btrc-format,
-        # which `make format` and `make format-check` keep current) while that is newer than the formatter
+        # which `btrc-build task format` and `format-check` keep current) while that is newer than the formatter
         # and the compiler modules it reads sources with, and the Python reference otherwise. Both print the
         # same bytes for sources that parse (tests/unit/formatter/test_compiled_parity.py).
         btrc-format-shell = pkgs.writeShellApplication {
@@ -665,7 +669,7 @@
               if [ -z "$stale" ]; then
                 exec "$built" "$@"
               fi
-              echo "btrc-format: $built is older than $stale; using the Python reference (make format-check rebuilds it)" >&2
+              echo "btrc-format: $built is older than $stale; using the Python reference (btrc-build task format-check rebuilds it)" >&2
             fi
             export PYTHONPATH="${formatterSource}''${PYTHONPATH:+:$PYTHONPATH}"
             exec ${pkgs.python314}/bin/python3 -m src.tools.formatter "$@"
@@ -786,12 +790,15 @@
           ];
           excludedPrefixes = [ ];
         };
-        btrc-build = pkgs.stdenv.mkDerivation {
+        # Unwrapped btrc-build binary for dev shells: compiles src/tools/build
+        # without pulling btrcc or btrc-format into devShell closures or the
+        # devcontainer image build.
+        btrc-build-shell = pkgs.stdenv.mkDerivation {
           pname = "btrc-build";
           version = "0";
           src = buildToolSource;
           strictDeps = true;
-          nativeBuildInputs = [ btrcpy nativePlan pkgs.makeWrapper ];
+          nativeBuildInputs = [ btrcpy nativePlan ];
           buildPhase = ''
             runHook preBuild
             export BTRC_STATE_DIR="$TMPDIR/btrc-state"
@@ -805,11 +812,16 @@
           installPhase = ''
             runHook preInstall
             install -D -m 0755 btrc-build "$out/bin/btrc-build"
-            wrapProgram "$out/bin/btrc-build" \
-              --prefix PATH : ${lib.makeBinPath [ btrcc btrcpy nativePlan btrc-format ]}
             runHook postInstall
           '';
         };
+        btrc-build = pkgs.runCommand "btrc-build" {
+          nativeBuildInputs = [ pkgs.makeWrapper ];
+        } ''
+          mkdir -p "$out/bin"
+          makeWrapper ${btrc-build-shell}/bin/btrc-build "$out/bin/btrc-build" \
+            --prefix PATH : ${lib.makeBinPath [ btrcc btrcpy nativePlan btrc-format ]}
+        '';
         uiPreviewSource = sourceSubset {
           prefixes = [
             "src/tools/ui_preview/"
@@ -890,7 +902,7 @@
           };
         };
       in {
-        inherit btrcpy btrcc btrc-format btrc-format-shell btrc-lsp btrcdoc btrc-build btrc-ui-preview;
+        inherit btrcpy btrcc btrc-format btrc-format-shell btrc-lsp btrcdoc btrc-build btrc-build-shell btrc-ui-preview;
         btrc-gpu = btrcGpu;
         btrc-native-plan = nativePlan;
         btrc-native-header = nativeHeaderReader;

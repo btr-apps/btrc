@@ -1,0 +1,356 @@
+manifest-version = 1
+
+[package]
+name = "btrc"
+
+[workspace]
+build_dir = "build"
+
+# ─── Canonical workspace tasks ───────────────────────────────────────────────
+
+[task.all]
+description = "Build and verify everything"
+depends_on = ["generated-check", "build", "gpu", "test", "lint", "extension"]
+
+[task.build]
+description = "Create bin/btrcpy wrapper script"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "build"]
+
+[task.package]
+description = "Build the Python sdist and wheel -> dist/"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "package"]
+
+[task.btrcc]
+description = "Build the self-hosted compiler for this machine -> bin/btrcc"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "btrcc"]
+
+[task.btrcc-dist]
+description = "Build all relocatable btrcc distributions -> dist/"
+depends_on = ["btrcc-macos-arm64", "btrcc-macos-x64", "btrcc-linux-x64", "btrcc-linux-arm64", "btrcc-windows-x64"]
+cmd = ["python3", ".github/ci/tasks.py", "btrcc-dist-list"]
+
+[task.gpu]
+description = "Build the GPU driver front and the platform's backends into libbtrc_gpu.a"
+cmd = ["python3", ".github/ci/tasks.py", "gpu"]
+
+[task.btrcc-test]
+description = "Ensure the suite's cached self-hosted compiler -> build/btrcc-test/btrcc"
+depends_on = ["generated-check"]
+cmd = ["python3", "-m", "tests.harness.cache", "ensure"]
+
+[task.test]
+description = "Run everything: unit + LSP + debugger + language corpus on BOTH compilers"
+depends_on = ["generated-check", "gpu"]
+cmd = ["python3", ".github/ci/tasks.py", "test"]
+
+[task.test-suite]
+description = "Run the parallel unit, LSP, debugger, and language corpus test suite"
+depends_on = ["generated-check", "gpu"]
+cmd = ["python3", ".github/ci/tasks.py", "test-suite"]
+
+[task.test-fast]
+description = "Fast tier: in-process tests, LSP, formatter and one reference-compiler corpus pass"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "test-fast"]
+
+[task.test-e40]
+description = "E40 qualifying bursts: one serial process, 100 repetitions a case"
+depends_on = ["generated-check", "gpu"]
+cmd = ["python3", ".github/ci/tasks.py", "test-e40"]
+
+[task.test-nightly]
+description = "The nightly set: the 600-second Linux E40 loads, and strict C11 at -O1 and -O3"
+depends_on = ["generated-check", "gpu"]
+cmd = ["python3", ".github/ci/tasks.py", "test-nightly"]
+
+[task.test-boundaries]
+description = "Verify compiler, runtime, and stdlib boundary contracts"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "test-boundaries"]
+
+[task.bootstrap]
+description = "Prove the self-hosted compiler reproduces itself bit-for-bit (fixed point)"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "bootstrap"]
+
+[task.test-c11]
+description = "Strict C11: both compilers with gcc + clang at -O0 and -O2 (-O1 and -O3 are nightly)"
+depends_on = ["generated-check", "gpu", "test-btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "test-c11"]
+
+[task.generate]
+description = "Regenerate compiler and tool data from the shared specs"
+cmd = ["python3", "-m", "src.compiler.codegen.main", "generate"]
+
+[task.compiler-codegen-check]
+description = "Verify generated compiler and tool sources match the shared specs"
+cmd = ["python3", "-m", "src.compiler.codegen.main", "check"]
+
+[task.native-headers]
+description = "Rewrite stdlib native header descriptions using the pinned target sysroots"
+cmd = ["python3", "-m", "src.compiler.codegen.main", "native-headers"]
+
+[task.native-headers-check]
+description = "Verify stdlib native header descriptions match the pinned target sysroots"
+cmd = ["python3", "-m", "src.compiler.codegen.main", "native-headers-check"]
+
+[task.generated-check]
+description = "Check every committed generated source without modifying it"
+depends_on = ["compiler-codegen-check", "native-headers-check"]
+
+[task.lint]
+description = "Run generated-policy checks, the stdlib dependency rule and ruff linter"
+depends_on = ["generated-check", "stdlib-dependencies"]
+cmd = ["ruff", "check", "--config", "src/compiler/python/pyproject.toml", "src/", "tests/", ".github/ci/"]
+
+[task.format]
+description = "Format Python and BTRC sources"
+depends_on = ["format-btrc"]
+cmd = ["ruff", "format", "--config", "src/compiler/python/pyproject.toml", "src/", "tests/", ".github/ci/"]
+
+[task.format-check]
+description = "Check Python and BTRC formatting (CI)"
+depends_on = ["format-btrc-check"]
+cmd = ["ruff", "format", "--check", "--config", "src/compiler/python/pyproject.toml", "src/", "tests/", ".github/ci/"]
+
+[task.bench]
+description = "Measure compile time, startup, emitted-C size, cc time and generated-code speed"
+depends_on = ["generated-check", "btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "bench"]
+
+[task.docs]
+description = "Check every stdlib package and build both wikis -> build/docs/"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "docs"]
+
+[task.lsp-catalog]
+description = "Refresh the LSP catalog's documentation from the stdlib's /// comments"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "lsp-catalog"]
+
+[task.extension]
+description = "Package VSCode extension (.vsix)"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "extension"]
+
+[task.linux-ci]
+description = "Run LINUX_CI_TARGETS in the devcontainer, the way Linux CI does"
+cmd = ["python3", ".github/ci/tasks.py", "linux-ci"]
+
+[task.devcontainer]
+description = "Generate .devcontainer/ and build image (CI=true builds devcontainer-ci without Claude Code)"
+cmd = ["python3", ".github/ci/tasks.py", "devcontainer"]
+
+[task.clean]
+description = "Remove all build artifacts"
+cmd = ["python3", ".github/ci/tasks.py", "clean"]
+
+# ─── CI shards, release bundles, and helper tasks ────────────────────────────
+
+[task.test-btrcc]
+description = "Ensure the host shard self-hosted compiler (bin/btrcc on macOS, cached btrcc-test on Linux)"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "test-btrcc"]
+
+[task.wheel]
+description = "Build only the Python wheel -> dist/"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "wheel"]
+
+[task.btrcc-release-c-linux]
+description = "Transpile dist/btrcc.c and verify byte identity across Linux architectures"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "btrcc-release-c-linux"]
+
+[task.btrcc-release-c-macos]
+description = "Transpile dist/btrcc-macos.c and verify byte identity across macOS architectures"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "btrcc-release-c-macos"]
+
+[task.btrcc-release-c]
+description = "Generate and verify portable Linux and macOS release C files"
+depends_on = ["btrcc-release-c-linux", "btrcc-release-c-macos"]
+
+[task.btrcc-macos-arm64]
+description = "Cross-compile and bundle relocatable btrcc for macOS arm64"
+depends_on = ["btrcc-release-c-macos"]
+cmd = ["python3", ".github/ci/tasks.py", "btrcc-bundle", "macos-arm64"]
+
+[task.btrcc-macos-x64]
+description = "Cross-compile and bundle relocatable btrcc for macOS x64"
+depends_on = ["btrcc-release-c-macos"]
+cmd = ["python3", ".github/ci/tasks.py", "btrcc-bundle", "macos-x64"]
+
+[task.btrcc-linux-x64]
+description = "Cross-compile and bundle relocatable btrcc for Linux x64"
+depends_on = ["btrcc-release-c-linux"]
+cmd = ["python3", ".github/ci/tasks.py", "btrcc-bundle", "linux-x64"]
+
+[task.btrcc-linux-arm64]
+description = "Cross-compile and bundle relocatable btrcc for Linux arm64"
+depends_on = ["btrcc-release-c-linux"]
+cmd = ["python3", ".github/ci/tasks.py", "btrcc-bundle", "linux-arm64"]
+
+[task.btrcc-windows-x64]
+description = "Cross-compile and bundle relocatable btrcc for Windows x64"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "btrcc-bundle", "windows-x64"]
+
+[task.test-windows]
+description = "Cross-compile sample Windows executables and run them under Wine when available"
+depends_on = ["btrcc-windows-x64"]
+cmd = ["python3", ".github/ci/tasks.py", "test-windows"]
+
+[task.test-unit]
+description = "Run Python, LSP, and formatter unit tests"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "test-unit"]
+
+[task.test-btrc-selfhost]
+description = "Run corpus and self-hosted compiler unit tests using btrcc"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "test-btrc-selfhost"]
+
+[task.test-boundaries-observed]
+description = "Verify boundary contracts with observed platform evidence required"
+depends_on = ["generated-check"]
+cmd = ["python3", "-m", "src.compiler.codegen.main", "boundary-check", "--require-observed"]
+
+[task.coverage]
+description = "Measure line coverage of the standard library and both compilers"
+depends_on = ["generated-check", "gpu"]
+cmd = ["python3", ".github/ci/tasks.py", "coverage"]
+
+[task.test-generate-goldens]
+description = "Regenerate expected golden outputs for the language corpus"
+depends_on = ["generated-check"]
+cmd = ["python3", "-m", "tests.harness.runner", "generate-expected"]
+
+[task.stdlib-dependencies]
+description = "Verify the standard library third-party dependency policy"
+cmd = ["python3", "-m", "tests.harness.native", "check"]
+
+[task.format-btrc]
+description = "Format all BTRC sources with the compiled btrc-format"
+cmd = ["python3", ".github/ci/tasks.py", "format-btrc"]
+
+[task.format-btrc-check]
+description = "Check BTRC source formatting with the compiled btrc-format"
+cmd = ["python3", ".github/ci/tasks.py", "format-btrc-check"]
+
+[task.test-e40-linux]
+description = "Run one Linux E40 qualification cell under a headless display"
+depends_on = ["generated-check", "gpu"]
+cmd = ["python3", ".github/ci/tasks.py", "test-e40-linux"]
+
+[task.test-e40-macos]
+description = "Run one macOS E40 qualification cell"
+depends_on = ["generated-check", "gpu"]
+cmd = ["python3", ".github/ci/tasks.py", "test-e40-macos"]
+
+[task.test-shard-unit]
+description = "CI shard: unit, LSP, formatter, and debugger suites"
+depends_on = ["generated-check", "gpu", "test-btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "test-shard-unit"]
+
+[task.test-native-gui]
+description = "CI focused gate: native GUI suites under a virtual display"
+depends_on = ["generated-check", "test-btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "test-native-gui"]
+
+[task.test-shard-gui-macos]
+description = "CI shard: macOS native GUI partition"
+depends_on = ["generated-check", "test-btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "test-shard-gui-macos"]
+
+[task.test-shard-gui]
+description = "CI shard: Linux headless Wayland/X11 GUI and audio partition"
+depends_on = ["generated-check", "gpu", "test-btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "test-shard-gui"]
+
+[task.test-shard-btrc]
+description = "CI shard: self-hosted compiler unit tests"
+depends_on = ["generated-check", "gpu", "test-btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "test-shard-btrc"]
+
+[task.test-shard-corpus-python]
+description = "CI shard: language corpus on the reference Python compiler"
+depends_on = ["generated-check", "gpu"]
+cmd = ["python3", ".github/ci/tasks.py", "test-shard-corpus-python"]
+
+[task.test-shard-corpus-btrc]
+description = "CI shard: language corpus on the self-hosted btrcc compiler"
+depends_on = ["generated-check", "gpu", "test-btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "test-shard-corpus-btrc"]
+
+[task.test-shard-bootstrap]
+description = "CI shard: boundary contracts and bit-for-bit bootstrap fixed point"
+depends_on = ["generated-check", "test-boundaries", "gpu", "bootstrap"]
+
+[task.test-c11-compiler]
+description = "CI shard: strict C11 corpus cells for one C11_CC compiler sharing generated C"
+depends_on = ["generated-check", "gpu", "test-btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "test-c11-compiler"]
+
+[task.test-c11-one]
+description = "CI shard: single strict C11 corpus cell (C11_CC x C11_OPT)"
+depends_on = ["generated-check", "gpu", "test-btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "test-c11-one"]
+
+[task.skip-gate]
+description = "Validate skip reports against the runner's expected-skips manifest"
+cmd = ["python3", ".github/ci/tasks.py", "skip-gate"]
+
+[task.bench-check]
+description = "Run benchmark regression checks and self-tests"
+depends_on = ["generated-check", "btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "bench-check"]
+
+[task.bench-baseline]
+description = "Record a fresh benchmark baseline"
+depends_on = ["generated-check", "btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "bench-baseline"]
+
+[task.bench-regression]
+description = "Compare benchmark baseline and current results (or run self-test)"
+cmd = ["python3", ".github/ci/tasks.py", "bench-regression"]
+
+[task.perf-budget]
+description = "Run workspace compile-budget benchmarks"
+depends_on = ["btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "perf-budget"]
+
+[task.perf-self]
+description = "Profile cold build and native link of BtrccMain.btrc"
+depends_on = ["btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "perf-self"]
+
+[task.proofs-cbmc]
+description = "Run C11 smoke checks for CBMC proof harnesses"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "proofs-cbmc"]
+
+[task.proofs-concurrency]
+description = "Run GenMC concurrency proof harnesses"
+cmd = ["python3", ".github/ci/tasks.py", "proofs-concurrency"]
+
+[task.proofs-z3]
+description = "Run Z3 contract verifier and optimizer validator self-tests"
+depends_on = ["generated-check"]
+cmd = ["python3", ".github/ci/tasks.py", "proofs-z3"]
+
+[task.proofs-fuzz]
+description = "Run differential fuzzer comparing btrcpy and btrcc"
+depends_on = ["generated-check", "test-btrcc"]
+cmd = ["python3", ".github/ci/tasks.py", "proofs-fuzz"]
+
+[task.cache]
+description = "Publish Nix binary cache closures"
+cmd = ["sh", ".github/ci/cache-publish.sh"]
+
+[task.cache-serve]
+description = "Serve the local Nix binary cache over HTTP"
+cmd = ["python3", ".github/ci/tasks.py", "cache-serve"]

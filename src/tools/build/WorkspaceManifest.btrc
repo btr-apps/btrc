@@ -209,6 +209,7 @@ class TaskConfig {
 	public Vector<string> cmd;
 	public string cwd;
 	public Vector<KeyValueEntry> env;
+	public Vector<string> dependsOn;
 
 	public TaskConfig(string name, Vector<string> cmd) {
 		self.name = name;
@@ -216,6 +217,7 @@ class TaskConfig {
 		self.cmd = cmd;
 		self.cwd = "";
 		self.env = [];
+		self.dependsOn = [];
 	}
 }
 
@@ -421,6 +423,40 @@ class WorkspaceManifest {
 			if (candidate == t) { return; }
 		}
 		throw f"{location}: unsupported target '{t}' (expected 'host' or a valid OS-ARCH[-ENV] triple such as 'macos-arm64' or 'linux-x86_64')";
+	}
+
+	/// Validates that every `[task.*].depends_on` target exists and forms no cycle.
+	class void validateTaskDependencies(WorkspaceManifest manifest) {
+		for task in manifest.tasks {
+			for dep in task.dependsOn {
+				if (manifest.findTask(dep) == null) {
+					throw f"{manifest.manifestPath}: [task.{task.name}].depends_on references unknown task '{dep}'";
+				}
+			}
+		}
+		Map<string, int> state = {};
+		for task in manifest.tasks {
+			if (!state.has(task.name)) {
+				WorkspaceManifest.checkTaskCycle(manifest, task, state);
+			}
+		}
+	}
+
+	class void checkTaskCycle(WorkspaceManifest manifest, TaskConfig task, Map<string, int> state) {
+		state.put(task.name, 1);
+		for depName in task.dependsOn {
+			int depState = state.has(depName) ? state.get(depName) : 0;
+			if (depState == 1) {
+				throw f"{manifest.manifestPath}: [task.{task.name}].depends_on contains a dependency cycle involving '{depName}'";
+			}
+			if (depState == 0) {
+				TaskConfig? dep = manifest.findTask(depName);
+				if (dep != null) {
+					WorkspaceManifest.checkTaskCycle(manifest, dep, state);
+				}
+			}
+		}
+		state.put(task.name, 2);
 	}
 
 	class WorkspaceManifest fromTable(TOMLTable root, string manifestPath, string rootDir) {
@@ -686,8 +722,25 @@ class WorkspaceManifest {
 				"cmd",
 				"cwd",
 				"env",
+				"depends_on",
 			], sectionLabel);
-			Vector<string> cmd = ManifestToml.requireNonEmptyStringArray(tk, "cmd", sectionLabel);
+			Vector<string> cmd = ManifestToml.optionalStringArray(tk, "cmd");
+			TOMLValue? cmdVal = tk.entry("cmd");
+			if (cmdVal != null && cmd.isEmpty()) {
+				throw f"{cmdVal.location()}: 'cmd' must not be empty";
+			}
+			Vector<string> dependsOn = ManifestToml.optionalStringArray(tk, "depends_on");
+			if (cmd.isEmpty() && dependsOn.isEmpty()) {
+				throw f"{tk.source}:{tk.line}: {sectionLabel} must declare a non-empty 'cmd' or 'depends_on'";
+			}
+			if (!cmd.isEmpty() && cmd.get(0).trim().isEmpty()) {
+				throw f"{tk.source}:{tk.line}: {sectionLabel}.cmd executable must not be empty";
+			}
+			for dep in dependsOn {
+				if (dep.trim().isEmpty()) {
+					throw f"{tk.source}:{tk.line}: {sectionLabel}.depends_on entries must not be empty";
+				}
+			}
 			TaskConfig task = TaskConfig(named.name, cmd);
 			task.description = ManifestToml.optionalString(tk, "description", "");
 			task.cwd = ManifestToml.optionalString(tk, "cwd", "").trim();
@@ -695,8 +748,10 @@ class WorkspaceManifest {
 				WorkspaceManifest.validateSafeRelativePath(task.cwd, f"{tk.source}:{tk.line}", f"{sectionLabel}.cwd");
 			}
 			task.env = ManifestToml.optionalStringTable(tk, "env");
+			task.dependsOn = dependsOn;
 			manifest.tasks.push(task);
 		}
+		WorkspaceManifest.validateTaskDependencies(manifest);
 
 		// Optional [bundle] application packaging.
 		TOMLTable? bundleTable = ManifestToml.optionalTable(root, "bundle");

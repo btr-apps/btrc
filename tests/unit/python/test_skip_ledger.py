@@ -1481,11 +1481,12 @@ def test_a_session_leaves_each_test_time_beside_its_skip_report(tmp_path, worker
     assert elsewhere.is_file()
 
 
-def test_the_makefile_asks_every_session_for_its_slowest_tests():
-    makefile = (REPO / "Makefile").read_text()
-    assert "PYTEST_DURATIONS ?= --durations=25 --durations-min=1.0" in makefile
-    for arguments in ("PYTEST_ARGS", "PYTEST_SERIAL_ARGS"):
-        assert re.search(rf"^{arguments} \?= .*\$\(PYTEST_DURATIONS\)", makefile, re.MULTILINE), arguments
+def test_the_workspace_tasks_ask_every_session_for_its_slowest_tests():
+    tasks_src = (REPO / ".github/ci/tasks.py").read_text()
+    assert 'PYTEST_DURATIONS = ("--durations=25", "--durations-min=1.0")' in tasks_src
+    for fn in ("_pytest_args", "_pytest_serial_args"):
+        body = tasks_src.split(f"def {fn}(", 1)[1].split("\n\n", 1)[0]
+        assert "*PYTEST_DURATIONS" in body, fn
 
 
 def test_hosted_linux_collector_and_gate_require_every_selected_case(tmp_path):
@@ -1718,25 +1719,24 @@ def test_capability_probes_record_their_verdicts(monkeypatch):
     assert capabilities.CapabilityGateLog.drain() == []
 
 
-# --- the Makefile -----------------------------------------------------------
+# --- btrc.toml tasks --------------------------------------------------------
 
 
 def _dry_run(*args: str) -> list[str]:
     environment = {
         key: value
         for key, value in os.environ.items()
-        if key
-        not in {
-            "PYTEST_WORKERS",
-            "PYTEST_ARGS",
-            "PYTEST_SERIAL_ARGS",
-            "MAKEFLAGS",
-            "MFLAGS",
-            "MAKEOVERRIDES",
-        }
+        if key not in {"PYTEST_WORKERS", "PYTEST_ARGS", "PYTEST_SERIAL_ARGS"}
     }
+    task_args: list[str] = []
+    for arg in args:
+        if "=" in arg:
+            k, v = arg.split("=", 1)
+            environment[k] = v
+        else:
+            task_args.append(arg)
     output = subprocess.run(
-        ["make", "--dry-run", *args],
+        [sys.executable, ".github/ci/tasks.py", "--dry-run", "--with-deps", *task_args],
         cwd=REPO,
         env=environment,
         check=True,
@@ -1744,7 +1744,7 @@ def _dry_run(*args: str) -> list[str]:
         text=True,
         timeout=TRANSPILE_TIMEOUT,
     ).stdout
-    return [line.strip() for line in output.replace("\\\n", " ").splitlines()]
+    return [line.strip() for line in output.splitlines()]
 
 
 @pytest.mark.parametrize(
@@ -1760,7 +1760,7 @@ def _dry_run(*args: str) -> list[str]:
     ],
 )
 def test_every_gate_writes_its_own_skip_report_and_gates_it(target):
-    lines = _dry_run(*target, "NIX=")
+    lines = _dry_run(*target)
     sessions = [line for line in lines if "python3 -m pytest" in line]
     reports = [re.search(r"--skip-report=(\S+?\.json)", line).group(1) for line in sessions]
     gated = [re.search(r"skip-gate (\S+\.json)", line).group(1) for line in lines if "skip-gate" in line]
@@ -1771,22 +1771,19 @@ def test_every_gate_writes_its_own_skip_report_and_gates_it(target):
 
 
 def test_the_boundary_gate_writes_its_report_for_the_ledger():
-    lines = _dry_run("test-boundaries", "NIX=")
+    lines = _dry_run("test-boundaries")
     assert any("boundary-check --report build/boundary-report.json" in line for line in lines)
 
 
 def test_the_c11_matrix_gates_each_configuration():
-    makefile = (REPO / "Makefile").read_text()
-    # The cell is CI's target, in the fragment the Makefile includes.
-    ci_makefile = (REPO / ".github/ci/ci.mk").read_text()
-    recipe = makefile.split("\ntest-c11:", 1)[1].split("\n\n", 1)[0]
-    one = ci_makefile.split("\ntest-c11-one:", 1)[1].split("\n\n", 1)[0]
+    lines = _dry_run("test-c11")
+    sessions = [line for line in lines if "python3 -m pytest" in line]
+    reports = [re.search(r"--skip-report=(\S+?\.json)", line).group(1) for line in sessions]
+    gated = [re.search(r"skip-gate (\S+\.json)", line).group(1) for line in lines if "skip-gate" in line]
 
-    # The local matrix runs each CI configuration's own target, which gates
-    # the report it writes.
-    assert "$(MAKE) --no-print-directory test-c11-one C11_CC=$$cc C11_OPT=$$opt || exit 1" in recipe
-    assert "--skip-report=build/skip-report-c11-$(C11_CC)-$(C11_OPT).json" in one
-    assert "$(SKIP_GATE) build/skip-report-c11-$(C11_CC)-$(C11_OPT).json" in one
+    assert len(sessions) >= 4
+    assert all(report.startswith("build/skip-report-c11-") for report in reports)
+    assert gated == reports
 
 
 def test_every_windows_pytest_step_writes_its_own_skip_report_and_gates_it():

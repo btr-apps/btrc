@@ -322,7 +322,7 @@ class TierManifest:
         reader = _Reader(entry, where, set(entry))
         row = {name: value for name, value in entry.items() if name not in _RESERVED_ROW_FIELDS}
         for name, value in row.items():
-            if not re.fullmatch(r"[a-z_]+", name) or not isinstance(value, str) or not _ROW_VALUE.match(value):
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", name) or not isinstance(value, str) or not _ROW_VALUE.match(value):
                 raise TierManifestError(f"{where}.{name}: a row field is a snake_case name with a plain text value")
         return TierShard(
             job=reader.text("job"),

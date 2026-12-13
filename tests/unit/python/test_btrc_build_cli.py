@@ -958,3 +958,155 @@ pure_roots = ["src"]
         ok = _run_cli(btrc_build_bin, ["check"], cwd=disabled_ws)
         assert ok.returncode == 0, f"Zero thresholds should disable class LOC rule:\n{ok.stdout}\n{ok.stderr}"
         assert "REVIEW:" not in ok.stdout
+
+
+class TestTaskComposition:
+    def test_task_depends_on_deduplicates_and_multi_task_runs_in_order(
+        self, btrc_build_bin: Path, tmp_path: Path
+    ) -> None:
+        ws = tmp_path / "task-dag"
+        _write_text(
+            ws / "btrc.toml",
+            """manifest-version = 1
+
+[task.prep]
+description = "Shared setup"
+cmd = ["python3", "-c", "print('prep')"]
+
+[task.left]
+depends_on = ["prep"]
+cmd = ["python3", "-c", "print('left')"]
+
+[task.right]
+depends_on = ["prep"]
+cmd = ["python3", "-c", "print('right')"]
+
+[task.all]
+description = "Composite task with no direct cmd"
+depends_on = ["left", "right"]
+
+[task.echo]
+cmd = ["python3", "-c", "import sys; print(' '.join(sys.argv[1:]))"]
+""",
+        )
+
+        # Dry-run of composite task expands transitive depends_on once in order.
+        dry = _run_cli(btrc_build_bin, ["task", "--dry-run", "all"], cwd=ws)
+        assert dry.returncode == 0, dry.stderr
+        dry_lines = [line for line in dry.stdout.splitlines() if "[dry-run] task " in line]
+        assert [line.split(":")[0] for line in dry_lines] == [
+            "[dry-run] task prep",
+            "[dry-run] task left",
+            "[dry-run] task right",
+        ]
+
+        # Running multiple tasks shares visited prerequisites across the invocation.
+        run = _run_cli(btrc_build_bin, ["task", "left", "right"], cwd=ws)
+        assert run.returncode == 0, f"{run.stdout}\n{run.stderr}"
+        lines = [line.strip() for line in run.stdout.splitlines() if line.strip() in {"prep", "left", "right"}]
+        assert lines == ["prep", "left", "right"]
+
+        # Extra arguments after '--' forward verbatim to a single task's command.
+        extra = _run_cli(btrc_build_bin, ["task", "echo", "--", "--flag", "value"], cwd=ws)
+        assert extra.returncode == 0, f"{extra.stdout}\n{extra.stderr}"
+        assert "--flag value" in extra.stdout
+
+        # Passing extra arguments with multiple task names or a composite task is rejected.
+        bad_multi = _run_cli(btrc_build_bin, ["task", "left", "right", "--", "arg"], cwd=ws)
+        assert bad_multi.returncode == 2
+        assert "single task name" in bad_multi.stderr
+
+        bad_comp = _run_cli(btrc_build_bin, ["task", "all", "--", "arg"], cwd=ws)
+        assert bad_comp.returncode == 2
+        assert "has no command" in bad_comp.stderr
+
+        # Listing includes composite tasks cleanly.
+        listing = _run_cli(btrc_build_bin, ["list"], cwd=ws)
+        assert listing.returncode == 0, listing.stderr
+        assert "all  ->  Composite task with no direct cmd" in listing.stdout
+
+    def test_task_validation_rejects_unknown_dependency_and_cycle(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        ws_unknown = tmp_path / "task-unknown-dep"
+        _write_text(
+            ws_unknown / "btrc.toml",
+            """manifest-version = 1
+
+[task.build]
+depends_on = ["missing"]
+""",
+        )
+        res = _run_cli(btrc_build_bin, ["list"], cwd=ws_unknown)
+        assert res.returncode != 0
+        assert "references unknown task 'missing'" in res.stderr
+
+        ws_cycle = tmp_path / "task-cycle"
+        _write_text(
+            ws_cycle / "btrc.toml",
+            """manifest-version = 1
+
+[task.a]
+depends_on = ["b"]
+
+[task.b]
+depends_on = ["a"]
+""",
+        )
+        res_cycle = _run_cli(btrc_build_bin, ["list"], cwd=ws_cycle)
+        assert res_cycle.returncode != 0
+        assert "dependency cycle" in res_cycle.stderr
+
+    def test_task_on_controlling_pty_does_not_hang_on_sigttin(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        """Regression test for btr-apps/btrc#273: task child adopts the foreground pgrp on a TTY."""
+        if sys.platform == "win32":
+            pytest.skip("POSIX PTY test")
+        import pty
+        import select
+        import time
+
+        ws = tmp_path / "task-pty"
+        _write_text(
+            ws / "btrc.toml",
+            """manifest-version = 1
+
+[task.tty-probe]
+cmd = ["python3", "-c", "import sys, termios; attrs = termios.tcgetattr(0); termios.tcsetattr(0, termios.TCSANOW, attrs); line = sys.stdin.readline().strip(); print('tty-' + line, flush=True)"]
+""",
+        )
+        master_fd, slave_fd = pty.openpty()
+        try:
+            proc = subprocess.Popen(
+                [str(btrc_build_bin), "task", "tty-probe"],
+                cwd=ws,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                start_new_session=True,
+                close_fds=True,
+            )
+            os.close(slave_fd)
+            slave_fd = -1
+            os.write(master_fd, b"ok\n")
+            output = bytearray()
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([master_fd], [], [], 0.1)
+                if ready:
+                    try:
+                        chunk = os.read(master_fd, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                if proc.poll() is not None and not ready:
+                    break
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+                pytest.fail(f"btrc-build task hung on controlling TTY (btr-apps/btrc#273); output={output!r}")
+            assert proc.returncode == 0, output.decode("utf-8", errors="replace")
+            assert "tty-ok" in output.decode("utf-8", errors="replace")
+        finally:
+            if slave_fd >= 0:
+                os.close(slave_fd)
+            os.close(master_fd)

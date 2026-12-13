@@ -104,8 +104,8 @@ jobs:
           FOCUS: ${{ inputs.focus }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.head_ref }}
-          FULL_PATHS: '^(src/(compiler|language|runtime)/|src/stdlib/(Core|Crypto/Hash|Interop/Callback|System/(CLI|Concurrency|FileSystem|Platform|Process|Terminal))/|src/stdlib/Media/Realtime/(OwnedBuffer|SPSC)\.btrc$|\.github/workflows/(ci|macos|windows|release)\.yml$|\.github/ci/tiers\.toml$|flake\.(nix|lock)$|nix/|tests/(conftest\.py|harness/skips\.py|benchmarks/budget_bench\.py)$)'
-          TEST_READ_MARKDOWN: '^AGENTS\.md$|(^|/)README\.md$|^docs/design/(native-ui-parity|platform-parity|native-ui-api-inventory|compiler-structure|platform-toolchain-matrix|platform-adaptations|stdlib-dependencies)\.md$'
+          FULL_PATHS: '^(src/(compiler|language|runtime)/|src/stdlib/(Core|Crypto/Hash|Interop/Callback|System/(CLI|Concurrency|FileSystem|Platform|Process|Terminal))/|src/stdlib/Media/Realtime/(OwnedBuffer|SPSC)\.btrc$|\.github/workflows/(ci|macos|windows|release)\.yml$|\.github/ci/(tiers\.toml|tasks\.py)$|btrc\.toml$|flake\.(nix|lock)$|nix/|tests/(conftest\.py|harness/skips\.py|benchmarks/budget_bench\.py)$)'
+          TEST_READ_MARKDOWN: '^AGENTS\.md$|(^|/)README\.md$|^\.github/ci/toolchain-matrix\.md$'
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
@@ -237,7 +237,7 @@ jobs:
         run: |
           test "$(uname -s)" = Darwin
           test "$(uname -m)" = arm64
-          nix develop .#macos-release --command make NIX= "btrcc-${{ matrix.target }}"
+          nix develop .#macos-release --command btrc-build task "btrcc-${{ matrix.target }}"
 
       - name: Run the relocated archive and its strictly compiled output
         run: |
@@ -283,7 +283,7 @@ jobs:
           retention-days: 14
 
   # The suite on native macOS, sharded like Linux CI's `tests` job through the
-  # same Makefile targets, with two of its eight strict-C11 configurations (all
+  # same btrc.toml tasks, with two of its eight strict-C11 configurations (all
   # four clang ones in the extended tier; .github/ci/tiers.toml lists the rows).
   # Linux skips about 3,000 cases that only macOS can run (native imports, the
   # Objective-C emitter, CoreAudio, ImageIO, debug artifacts, link reuse);
@@ -364,10 +364,15 @@ jobs:
       - run: |
           shell=.
           if [ -n "$UNIT_PARTITION" ]; then shell=.#jni; fi
-          nix develop "$shell" --command make NIX= PYTEST_WORKERS=3 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 ${{ matrix.target }}
+          if [ -z "${BTRC_CC:-}" ]; then unset BTRC_CC; fi
+          nix develop "$shell" --command env PYTEST_WORKERS=3 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 btrc-build task "${{ matrix.target }}"
         env:
           UNIT_GUI_DELEGATED: ${{ matrix.unit_gui_delegated }}
           UNIT_PARTITION: ${{ matrix.unit_partition }}
+          C11_CC: ${{ matrix.c11_cc }}
+          C11_OPT: ${{ matrix.c11_opt }}
+          C11_SET: ${{ matrix.c11_set }}
+          BTRC_CC: ${{ matrix.btrc_cc }}
           PYTEST_ADDOPTS: ${{ matrix.unit_partition && format('--dist=loadgroup --failure-report=build/failure-report-unit.jsonl {0}', matrix.pytest_addopts) || matrix.pytest_addopts }}
 
       - name: Recheck native reader prerequisites
@@ -504,7 +509,7 @@ jobs:
         run: |
           /usr/bin/python3 -B .github/ci/toolchain.py --reader-root "$RUNNER_TEMP/btrc-native-header-root" --evidence build/native-reader --phase pre
 
-      - run: nix develop --command make NIX= PYTEST_WORKERS=3 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 GUI_PARTITION=${{ matrix.index }} GUI_PARTITIONS=${{ matrix.count }} test-shard-gui-macos
+      - run: nix develop --command env PYTEST_WORKERS=3 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 GUI_PARTITION=${{ matrix.index }} GUI_PARTITIONS=${{ matrix.count }} btrc-build task test-shard-gui-macos
         env:
           # One AppKit worker avoids starvation between valid successive lease holders.
           PYTEST_ADDOPTS: --dist=loadgroup --progress-report=build/progress-report-native-gui.jsonl --failure-report=build/failure-report-native-gui.jsonl
@@ -640,7 +645,7 @@ jobs:
         run: |
           /usr/bin/python3 -B .github/ci/toolchain.py --reader-root "$RUNNER_TEMP/btrc-native-header-root" --evidence build/native-reader --phase pre
 
-      - run: nix develop --command make NIX= BTRC_TEST_TRANSPILE_TIMEOUT=600 E40_FRONTEND=${{ matrix.frontend }} E40_VARIANT=${{ matrix.variant }} test-e40-macos
+      - run: nix develop --command env BTRC_TEST_TRANSPILE_TIMEOUT=600 E40_FRONTEND=${{ matrix.frontend }} E40_VARIANT=${{ matrix.variant }} btrc-build task test-e40-macos
         env:
           CI: 'true'
           BTRC_UI2_HOSTED_E40: '1'
@@ -838,7 +843,7 @@ jobs:
           BTRC_UI2_E40_ARTIFACTS: build/e40-diagnostic/native
           BTRC_TEST_TRANSPILE_TIMEOUT: '600'
         run: |
-          nix develop --command make NIX= generated-check gpu btrcc
+          nix develop --command btrc-build task generated-check gpu btrcc
           mkdir -p build/e40-diagnostic
           export BTRC_TEST_BTRCC="$PWD/bin/btrcc"
           python3 - <<'PYCODE'
@@ -849,7 +854,7 @@ jobs:
           receipt = {"revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                      "binary": str(compiler), "binary_sha256": hashlib.sha256(compiler.read_bytes()).hexdigest(),
                      "generated_compiler_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-                     "build": "nix develop --command make NIX= generated-check gpu btrcc"}
+                     "build": "nix develop --command btrc-build task generated-check gpu btrcc"}
           Path("build/e40-diagnostic/compiler.json").write_text(json.dumps(receipt, indent=2))
           PYCODE
           case "$BTRC_UI2_E40_TRIAL" in

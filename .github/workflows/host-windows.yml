@@ -56,7 +56,7 @@ jobs:
         # The receipt binds the binary just built to this checkout, so record it
         # before anything else can touch bin/.
         run: |
-          nix develop --command make NIX= btrcc
+          nix develop --command btrc-build task btrcc
           nix develop --command python3 -m tests.targets.windows.bundle --record-compiler-provenance bin/btrcc.provenance.json
       - name: Cross-build the x64 and ARM64 bundles
         run: |

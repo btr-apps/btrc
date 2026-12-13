@@ -87,8 +87,8 @@ jobs:
           FOCUS: ${{ inputs.focus }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.head_ref }}
-          FULL_PATHS: '^(src/(compiler|language|runtime)/|src/stdlib/(Core|Crypto/Hash|Interop/Callback|System/(CLI|Concurrency|FileSystem|Platform|Process|Terminal))/|src/stdlib/Media/Realtime/(OwnedBuffer|SPSC)\.btrc$|\.github/workflows/(ci|macos|windows|release)\.yml$|\.github/ci/tiers\.toml$|flake\.(nix|lock)$|nix/|tests/(conftest\.py|harness/skips\.py|benchmarks/budget_bench\.py)$)'
-          TEST_READ_MARKDOWN: '^AGENTS\.md$|(^|/)README\.md$|^docs/design/(native-ui-parity|platform-parity|native-ui-api-inventory|compiler-structure|platform-toolchain-matrix|platform-adaptations|stdlib-dependencies)\.md$'
+          FULL_PATHS: '^(src/(compiler|language|runtime)/|src/stdlib/(Core|Crypto/Hash|Interop/Callback|System/(CLI|Concurrency|FileSystem|Platform|Process|Terminal))/|src/stdlib/Media/Realtime/(OwnedBuffer|SPSC)\.btrc$|\.github/workflows/(ci|macos|windows|release)\.yml$|\.github/ci/(tiers\.toml|tasks\.py)$|btrc\.toml$|flake\.(nix|lock)$|nix/|tests/(conftest\.py|harness/skips\.py|benchmarks/budget_bench\.py)$)'
+          TEST_READ_MARKDOWN: '^AGENTS\.md$|(^|/)README\.md$|^\.github/ci/toolchain-matrix\.md$'
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
@@ -201,7 +201,7 @@ jobs:
         if: vars.BTRC_CACHE_URL == ''
         with:
           use-flakehub: false
-      - run: nix develop --command make NIX= generated-check lint format-check
+      - run: nix develop --command btrc-build task generated-check lint format-check
       - run: nix develop --command python3 -m pytest -c src/compiler/python/pyproject.toml --rootdir=. -q -rs tests/unit/btrc/test_naming_convention_contract.py --skip-report=build/skip-report-static.json
       - name: Retain the skip report
         if: always()
@@ -230,13 +230,13 @@ jobs:
           use-flakehub: false
 
       - run: nix flake check --no-build
-      - run: nix develop --command make NIX= generated-check
+      - run: nix develop --command btrc-build task generated-check
       - run: nix build .#btrc .#btrc-lsp .#btrc-vscode-extension .#checks.x86_64-linux.gpu-runtime-package .#checks.x86_64-linux.native-package-plan .#checks.x86_64-linux.build-package .#checks.x86_64-linux.formatter-starts --no-link
-      - run: make devcontainer
+      - run: nix develop --command btrc-build task devcontainer
       - run: chmod -R a+w .
-      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest make NIX= lint format-check
-      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest make NIX= package extension
-      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest make NIX= btrcc-linux-x64
+      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest btrc-build task lint format-check
+      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest btrc-build task package extension
+      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest btrc-build task btrcc-linux-x64
       - name: Run the relocatable Linux x64 compiler bundle
         run: |
           set -euo pipefail
@@ -273,7 +273,7 @@ jobs:
       # needs no list here; a clean tree rules out any other tracked mutation.
       - name: Verify release builds did not mutate tracked or generated sources
         run: |
-          nix develop --command make NIX= generated-check
+          nix develop --command btrc-build task generated-check
           git status --porcelain --untracked-files=all
           test -z "$(git status --porcelain --untracked-files=all)"
 
@@ -311,7 +311,7 @@ jobs:
   # devcontainer image and the suite's self-hosted compiler for itself, about
   # a third of this workflow's minutes. This job builds both once and
   # .github/ci/ci-prepared.sh saves them in one artifact; the jobs that need them
-  # restore it where they used to run `make devcontainer`, and `make
+  # restore it instead of rebuilding the devcontainer, and `btrc-build task
   # btrcc-test` there finds the compiler in its cache by fingerprint
   # (tests/harness/cache.py), so an artifact from another tree could
   # only cost a rebuild. It runs whenever one of those jobs does.
@@ -331,13 +331,13 @@ jobs:
         if: vars.BTRC_CACHE_URL == ''
         with:
           use-flakehub: false
-      - run: make devcontainer
+      - run: nix develop --command btrc-build task devcontainer
       # The artifact's directory is made here, by the runner's user: the
       # container's user creates the rest of build/, and the runner's cannot
       # add a directory to one that is not its own.
       - run: mkdir -p build/ci-prepared
       - run: chmod -R a+w .
-      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest make NIX= btrcc-test
+      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest btrc-build task btrcc-test
       - run: .github/ci/ci-prepared.sh save build/ci-prepared
       # The archives are compressed already; three days cover a rerun of a failed job.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -382,10 +382,13 @@ jobs:
       # randomisation and then switches it off for itself with personality().
       # The container's default seccomp profile refuses that call, and the
       # sanitizer's tests would skip or fail on such a runner.
-      - run: podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS -e UNIT_GUI_DELEGATED -e UNIT_PARTITION --security-opt seccomp=unconfined btrc-devcontainer:latest .github/ci/virtual-display.sh make NIX= PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 ${{ matrix.target }}
+      - run: podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS -e UNIT_GUI_DELEGATED -e UNIT_PARTITION -e C11_CC -e C11_OPT -e C11_SET --security-opt seccomp=unconfined btrc-devcontainer:latest .github/ci/virtual-display.sh env PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 btrc-build task "${{ matrix.target }}"
         env:
           UNIT_GUI_DELEGATED: ${{ matrix.unit_gui_delegated }}
           UNIT_PARTITION: ${{ matrix.unit_partition }}
+          C11_CC: ${{ matrix.c11_cc }}
+          C11_OPT: ${{ matrix.c11_opt }}
+          C11_SET: ${{ matrix.c11_set }}
           PYTEST_ADDOPTS: ${{ matrix.unit_partition && format('--dist=loadgroup --failure-report=build/failure-report-unit.jsonl {0}', matrix.pytest_addopts) || matrix.pytest_addopts }}
       - name: Retain partial unit failures
         if: always() && matrix.unit_partition
@@ -476,7 +479,7 @@ jobs:
         if: vars.BTRC_CACHE_URL == ''
         with:
           use-flakehub: false
-      - run: make devcontainer
+      - run: nix develop --command btrc-build task devcontainer
       - name: Retain image identity and measure the two pinned trees
         env:
           CANDIDATE: ${{ github.sha }}
@@ -510,7 +513,7 @@ jobs:
         if: vars.BTRC_CACHE_URL == ''
         with:
           use-flakehub: false
-      - run: make devcontainer
+      - run: nix develop --command btrc-build task devcontainer
       - name: Run the original unit shard with immediate failure details
         env:
           PYTEST_ADDOPTS: --maxfail=1 --tb=short -vv --junitxml=build/unit-diagnostic/junit.xml
@@ -520,7 +523,7 @@ jobs:
           mkdir -p build/unit-diagnostic/pytest
           chmod -R a+w .
           git rev-parse HEAD > build/unit-diagnostic/revision.txt
-          podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS -e PYTEST_DEBUG_TEMPROOT --security-opt seccomp=unconfined btrc-devcontainer:latest .github/ci/virtual-display.sh make NIX= PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 test-shard-unit 2>&1 | tee build/unit-diagnostic/console.log
+          podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS -e PYTEST_DEBUG_TEMPROOT --security-opt seccomp=unconfined btrc-devcontainer:latest .github/ci/virtual-display.sh env PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 btrc-build task test-shard-unit 2>&1 | tee build/unit-diagnostic/console.log
       - name: Open diagnostic artifacts to the runner
         if: always()
         run: podman run --rm -v "$PWD:/workspace" btrc-devcontainer:latest chmod -R a+rX build/unit-diagnostic
@@ -574,7 +577,7 @@ jobs:
       # one tree), but a slow one is slow at everything: timings are divided
       # by the run's machine factor and then gate, with sizes, lines, parity
       # and peaks. Three samples per timing keep the job short.
-      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest make NIX= bench-check BENCH_ARGS="--repeat 3 --strict --timings relative"
+      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest env BENCH_ARGS="--repeat 3 --strict --timings relative" btrc-build task bench-check
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -601,7 +604,7 @@ jobs:
       - name: Build and run the native Linux arm64 release archive
         run: |
           test "$(uname -m)" = aarch64
-          nix develop --command make NIX= btrcc-linux-arm64
+          nix develop --command btrc-build task btrcc-linux-arm64
           # The quoted script is expanded by the nested Bash, not this shell.
           # shellcheck disable=SC2016
           nix develop --command bash -euo pipefail -c '
@@ -654,7 +657,7 @@ jobs:
           path: build/ci-prepared
       - run: .github/ci/ci-prepared.sh restore build/ci-prepared
       - run: chmod -R a+w .
-      - run: podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS=--junitxml=build/junit/native-gui.xml btrc-devcontainer:latest .github/ci/virtual-display.sh make NIX= PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 test-native-gui
+      - run: podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS=--junitxml=build/junit/native-gui.xml btrc-devcontainer:latest .github/ci/virtual-display.sh env PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 btrc-build task test-native-gui
       - name: Retain the JUnit results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -696,7 +699,7 @@ jobs:
           path: build/ci-prepared
       - run: .github/ci/ci-prepared.sh restore build/ci-prepared
       - run: chmod -R a+w .
-      - run: podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS btrc-devcontainer:latest make NIX= PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 GUI_SESSION=${{ matrix.session }} GUI_PARTITION=${{ matrix.index }} GUI_PARTITIONS=${{ matrix.count }} test-shard-gui
+      - run: podman run --rm --init -v "$PWD:/workspace" -e PYTEST_ADDOPTS btrc-devcontainer:latest env PYTEST_WORKERS=4 BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUN_TIMEOUT=60 GUI_SESSION=${{ matrix.session }} GUI_PARTITION=${{ matrix.index }} GUI_PARTITIONS=${{ matrix.count }} btrc-build task test-shard-gui
         env:
           PYTEST_ADDOPTS: --progress-report=build/linux-gui/${{ matrix.cell }}/progress.jsonl --failure-report=build/linux-gui/${{ matrix.cell }}/failures.jsonl
       # pytest makes its working directories private (0700) as the container's
@@ -804,7 +807,7 @@ jobs:
           path: build/ci-prepared
       - run: .github/ci/ci-prepared.sh restore build/ci-prepared
       - run: chmod -R a+w .
-      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest make NIX= BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUNNER=linux-devcontainer E40_SESSION=${{ matrix.session }} E40_FRONTEND=${{ matrix.frontend }} E40_VARIANT=${{ matrix.variant }} test-e40-linux
+      - run: podman run --rm --init -v "$PWD:/workspace" btrc-devcontainer:latest env BTRC_TEST_TRANSPILE_TIMEOUT=600 BTRC_TEST_RUNNER=linux-devcontainer E40_SESSION=${{ matrix.session }} E40_FRONTEND=${{ matrix.frontend }} E40_VARIANT=${{ matrix.variant }} btrc-build task test-e40-linux
       - name: Open qualification evidence to the runner
         if: always()
         run: podman run --rm -v "$PWD:/workspace" btrc-devcontainer:latest chmod -R a+rX build/e40

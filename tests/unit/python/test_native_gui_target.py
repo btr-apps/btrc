@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import ast
 import fnmatch
-import re
+import importlib.util
+import tomllib
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -18,27 +19,21 @@ REPO = Path(__file__).resolve().parents[3]
 FIXTURE_ROOTS = ("tests/native/gui", "tests/native/tray")
 
 
-def _selected_modules(makefile: str, available: set[str]) -> set[str]:
-    """Expand the deliberately small Make expression used by NATIVE_GUI_TESTS."""
-    logical = makefile.replace("\\\n", " ")
-    match = re.search(r"^NATIVE_GUI_TESTS\s*:?=\s*(.+)$", logical, re.MULTILINE)
-    assert match, "NATIVE_GUI_TESTS assignment is missing"
-    expression = match[1]
-    expression = re.sub(
-        r"\$\(addprefix\s+([^,()]+),([^()]+)\)",
-        lambda item: " ".join(item[1].strip() + word for word in item[2].split()),
-        expression,
-    )
-    expression = re.sub(
-        r"\$\(wildcard\s+([^()]+)\)",
-        lambda item: " ".join(
-            sorted(path for path in available if any(fnmatch.fnmatchcase(path, glob) for glob in item[1].split()))
-        ),
-        expression,
-    )
-    expression = re.sub(r"\$\(sort\s+([^()]*)\)", lambda item: " ".join(sorted(set(item[1].split()))), expression)
-    assert "$" not in expression, f"Unrecognized NATIVE_GUI_TESTS expression: {expression}"
-    selected = set(expression.split())
+def _load_tasks_module():
+    path = REPO / ".github/ci/tasks.py"
+    spec = importlib.util.spec_from_file_location("btrc_ci_tasks", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _selected_modules(static_tests: tuple[str, ...], globs: tuple[str, ...], available: set[str]) -> set[str]:
+    """Expand the static module list and globs used by `test-native-gui`."""
+    selected = set(static_tests)
+    for pattern in globs:
+        assert "*" in pattern and not pattern.startswith("/"), f"Unrecognized NATIVE_GUI_TESTS pattern: {pattern}"
+        selected.update(path for path in available if fnmatch.fnmatchcase(path, pattern))
     assert selected <= available, f"Selected GUI drivers do not exist: {sorted(selected - available)}"
     return selected
 
@@ -82,18 +77,43 @@ def _covered(fixture: str, patterns: set[str]) -> bool:
     return False
 
 
+def _imported_helpers(source: str) -> set[str]:
+    """Return local non-test helper modules under tests/unit/python imported by a driver."""
+    tree = ast.parse(source)
+    helpers: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            if node.module.startswith("tests.unit.python."):
+                name = node.module.removeprefix("tests.unit.python.").split(".", 1)[0]
+                if not name.startswith("test_"):
+                    helpers.add(f"tests/unit/python/{name}.py")
+            elif node.module == "tests.unit.python":
+                for alias in node.names:
+                    if not alias.name.startswith("test_"):
+                        helpers.add(f"tests/unit/python/{alias.name}.py")
+    return helpers
+
+
 def _uncovered(fixtures: set[str], drivers: dict[str, str], selected: set[str]) -> set[str]:
     patterns = set().union(*(_driver_patterns(drivers[module]) for module in selected))
     return {fixture for fixture in fixtures if not _covered(fixture, patterns)}
 
 
 def test_native_gui_target_drives_every_fixture() -> None:
+    tasks = _load_tasks_module()
+    manifest = tomllib.loads((REPO / "btrc.toml").read_text(encoding="utf-8"))
+    assert ".github/ci/tasks.py" in manifest["task"]["test-native-gui"]["cmd"]
     available = {path.relative_to(REPO).as_posix() for path in (REPO / "tests/unit/python").glob("test_*.py")}
-    selected = _selected_modules((REPO / "Makefile").read_text(), available)
+    selected = _selected_modules(tasks._STATIC_NATIVE_GUI_TESTS, tasks._NATIVE_GUI_GLOBS, available)
     fixtures = {path.relative_to(REPO).as_posix() for root in FIXTURE_ROOTS for path in (REPO / root).rglob("*.btrc")}
     drivers = {module: (REPO / module).read_text() for module in selected}
+    helpers = {
+        helper for source in drivers.values() for helper in _imported_helpers(source) if (REPO / helper).is_file()
+    }
+    for helper in helpers:
+        drivers[helper] = (REPO / helper).read_text()
     assert fixtures, "GUI/tray fixture roots are empty"
-    assert not (missing := _uncovered(fixtures, drivers, selected)), (
+    assert not (missing := _uncovered(fixtures, drivers, selected | helpers)), (
         f"Fixtures missing from focused GUI gate: {sorted(missing)}"
     )
 
@@ -104,11 +124,11 @@ def test_target_expands_literals_and_the_future_ui_glob() -> None:
         "tests/unit/python/test_native_ui_new.py",
         "tests/unit/python/test_other.py",
     }
-    makefile = (
-        "NATIVE_GUI_TESTS := $(addprefix tests/unit/python/,test_native_gui.py) \\\n"
-        " $(sort $(wildcard tests/unit/python/test_native_ui_*.py))\n"
-    )
-    assert _selected_modules(makefile, available) == available - {"tests/unit/python/test_other.py"}
+    assert _selected_modules(
+        ("tests/unit/python/test_native_gui.py",),
+        ("tests/unit/python/test_native_ui_*.py",),
+        available,
+    ) == available - {"tests/unit/python/test_other.py"}
 
 
 def test_unselected_driver_does_not_hide_a_missing_fixture() -> None:
@@ -161,6 +181,6 @@ def test_generic_anchors_do_not_claim_fixture_coverage(source: str) -> None:
     assert not _covered("tests/native/tray/NewTray.btrc", patterns)
 
 
-def test_unknown_make_syntax_fails_loudly() -> None:
+def test_unknown_glob_syntax_fails_loudly() -> None:
     with pytest.raises(AssertionError, match="Unrecognized"):
-        _selected_modules("NATIVE_GUI_TESTS := $(shell discover-tests)\n", set())
+        _selected_modules((), ("/abs/path/*.py",), set())

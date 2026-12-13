@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -32,7 +31,10 @@ PEER_C = "tests/native/http_windows/WinsockPeer.c"
 ROWS = {row.label: row for row in TARGET_ROWS}
 TARGETS = {"windows-x64": "windows-x86_64", "windows-arm64": "windows-aarch64"}
 STRICT = ["-pedantic-errors", "-Wall", "-Wextra", "-Werror", "-O2"]
-ADAPTATIONS = REPO / "docs/design/platform-adaptations.md"
+ROW_SIX_WARNING = (
+    "HTTPServer.start reaches other machines on Windows only after Windows Firewall consent; "
+    "use the loopback default or an install-time inbound rule"
+)
 # Every case the program runs.
 CASE_NAMES = (
     "lifecycle",
@@ -84,12 +86,9 @@ int main() {
 
 
 def row_six_warning() -> str:
-    """Platform adaptations row 6's Windows warning, as the document spells it."""
+    """Platform adaptations row 6's Windows firewall warning."""
 
-    text = ADAPTATIONS.read_text(encoding="utf-8")
-    match = re.search(r"When bound to all interfaces, a warning \(not a failure\): `([^`]+)`", text)
-    assert match is not None, "platform-adaptations.md no longer states the Windows row 6 warning"
-    return match[1]
+    return ROW_SIX_WARNING
 
 
 def _target_environment(label: str, work: Path):

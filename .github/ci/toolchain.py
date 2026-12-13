@@ -1,6 +1,6 @@
 """Re-check the recorded host facts of the platform toolchain matrix.
 
-``docs/design/platform-toolchain-matrix.md`` pins the toolchain for every
+``.github/ci/toolchain-matrix.md`` pins the toolchain for every
 host/target slice and records what the acceptance Mac had installed when it
 was pinned. Its "Recorded host" table, between the ``host-facts:begin`` and
 ``host-facts:end`` markers, is the single source of those facts: one row per
@@ -18,7 +18,7 @@ reported as not applicable and the command exits 0. On macOS it prints each
 mismatch and exits 1 when there is one. Nothing is installed or changed::
 
     python3 .github/ci/toolchain.py
-    python3 .github/ci/toolchain.py --matrix docs/design/platform-toolchain-matrix.md
+    python3 .github/ci/toolchain.py --matrix .github/ci/toolchain-matrix.md
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-MATRIX = REPO / "docs/design/platform-toolchain-matrix.md"
+MATRIX = REPO / ".github/ci/toolchain-matrix.md"
 BEGIN = "<!-- host-facts:begin -->"
 END = "<!-- host-facts:end -->"
 # The recorded facts are the acceptance Mac's; `platform.system()` spells it this way.

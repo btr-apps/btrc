@@ -252,12 +252,19 @@ def test_extension_packaging_removes_staging_symlink_without_touching_target(tmp
         sentinel.chmod(0o644)
 
 
-def test_make_extension_exports_the_nix_python_to_packaging():
-    makefile = (REPO_ROOT / "Makefile").read_text()
-    recipe = makefile.split("\nextension:", 1)[1].split("\nlinux-ci:", 1)[0]
-
-    assert "$(NIX) bash -c" in recipe
-    assert 'BTRC_PACKAGING_PYTHON="$$(command -v python3)"' in recipe
+def test_extension_task_exports_the_nix_python_to_packaging():
+    manifest = (REPO_ROOT / "btrc.toml").read_text()
+    assert "[task.extension]" in manifest
+    result = subprocess.run(
+        [sys.executable, ".github/ci/tasks.py", "--dry-run", "--with-deps", "extension"],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert "BTRC_PACKAGING_PYTHON=" in result.stdout
+    assert "node src/tools/vscode/packaging/prepare.js" in result.stdout
 
 
 def test_extension_package_keeps_bundled_server_payload():
