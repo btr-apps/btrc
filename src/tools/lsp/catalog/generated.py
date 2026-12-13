@@ -1395,6 +1395,8 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("channelCount", "uint", "method", (("struct AudioRingStorage*", "ring"),), "Samples per frame."),
         BuiltinMemberSpec("write", "uint", "method", (("struct AudioRingStorage*", "ring"), ("float*", "interleaved"), ("uint", "frameCount"),), "Copies interleaved frames into the ring, from the writer thread."),
         BuiltinMemberSpec("read", "uint", "method", (("struct AudioRingStorage*", "ring"), ("float*", "interleaved"), ("uint", "maximumFrames"),), "Copies the oldest frames out of the ring, from the reader thread."),
+        BuiltinMemberSpec("writeSpan", "uint", "method", (("struct AudioRingStorage*", "ring"), ("Span<float>", "interleaved"), ("uint", "frameCount"),), "Copies interleaved frames from a `Span<const float>` into the ring without requiring raw pointers at call sites. Never blocks, locks, or allocates (supports up to 512 channels per frame)."),
+        BuiltinMemberSpec("readSpan", "uint", "method", (("struct AudioRingStorage*", "ring"), ("Span<float>", "interleaved"), ("uint", "maximumFrames"),), "Copies the oldest frames out of the ring into a `Span<float>` without requiring raw pointers at call sites. Never blocks, locks, or allocates (supports up to 512 channels per frame)."),
         BuiltinMemberSpec("readableFrames", "uint", "method", (("struct AudioRingStorage*", "ring"),), "The number of frames waiting to be read."),
         BuiltinMemberSpec("writableFrames", "uint", "method", (("struct AudioRingStorage*", "ring"),), "The number of frames that fit before the ring is full."),
         BuiltinMemberSpec("close", "void", "method", (("struct AudioRingStorage**", "owner"),), "Frees a ring and sets the caller's token to null."),
@@ -1932,8 +1934,8 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("name", "string", "method", (("GoalPlayState", "state"),), "Canonical name for `state`."),
     )),
     ("GoalsMCP", (
-        BuiltinMemberSpec("attach", "void", "method", (("Commands", "commands"), ("GoalManifest", "manifest"), ("GoalPlayer", "player"), ("SessionStore", "store"), ("string", "fixtureRoot"),), "Registers `goals.list`, `goals.tree`, `goals.coverage`, `goals.gaps`, `goals.play`, `goals.run`, `goals.stop`, `telemetry.status`, `telemetry.toggle`, `telemetry.sessions`, `telemetry.inspect`, and `telemetry.export` on `commands.registry`."),
-        BuiltinMemberSpec("attachApp", "GoalPlayer", "method", (("Commands", "commands"), ("GoalManifest", "manifest"), ("SessionStore", "store"), ("string", "fixtureRoot"), ("int", "displayHz"),), "Single-line app integration: attaches `Telemetry.attach(...)`, creates a `GoalPlayer`, and registers all 12 `goals.*` and `telemetry.*` MCP tools on `commands` so any `MCPServer` or `MCPSessionServer` exposes them automatically."),
+        BuiltinMemberSpec("attach", "void", "method", (("Commands", "commands"), ("GoalManifest", "manifest"), ("GoalPlayer", "player"), ("SessionStore?", "store"), ("string", "fixtureRoot"), ("string", "databasePath"),), "Registers `goals.list`, `goals.tree`, `goals.coverage`, `goals.gaps`, `goals.play`, `goals.run`, `goals.stop`, `telemetry.status`, `telemetry.toggle`, `telemetry.sessions`, `telemetry.inspect`, and `telemetry.export` on `commands.registry`."),
+        BuiltinMemberSpec("attachApp", "GoalPlayer", "method", (("Commands", "commands"), ("GoalManifest", "manifest"), ("SessionStore?", "store"), ("string", "fixtureRoot"), ("int", "displayHz"), ("string", "databasePath"),), "Single-line app integration: attaches `Telemetry.attach(...)`, creates a `GoalPlayer`, and registers all 12 `goals.*` and `telemetry.*` MCP tools on `commands` so any `MCPServer` or `MCPSessionServer` exposes them automatically."),
     )),
     ("QAProcessMetrics", (
         BuiltinMemberSpec("setAllocationCounting", "void", "method", (("bool", "enabled"),), "Explicitly enables or disables `allocations()` counter reporting for the current process."),
@@ -2111,6 +2113,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("stageHud", "UIStageHud", "method", (("IUINode?", "stage"),), "Creates a full-bleed 3D / Video / VM stage canvas with safe-area floating HUD controls."),
         BuiltinMemberSpec("inspectorForm", "UIInspectorForm", "method", (("string", "title"),), "Creates a responsive inspector/settings form (2-column desktop, 1-column 44 pt touch)."),
         BuiltinMemberSpec("mountSheet", "MountedWindow", "method", (("UIWindowSpec", "spec"),), "Mounts an initially hidden sheet inside the parent's running application. A sheet neither starts nor shuts down the application."),
+        BuiltinMemberSpec("mountSecondary", "MountedWindow", "method", (("UIWindowSpec", "spec"), ("bool", "showWindow"),), "Mounts a secondary declarative window inside an already-running `GUI` application."),
         BuiltinMemberSpec("mount", "MountedWindow", "method", (("UIWindowSpec", "spec"), ("bool", "showWindow"),), "Mounts a declarative window once onto native controls without entering `GUI.run()`."),
         BuiltinMemberSpec("run", "void", "method", (("UIWindowSpec", "spec"),), "Initializes `GUI`, mounts `spec` once, shows the window, runs the native event loop and cleans up on exit."),
     )),
@@ -2498,6 +2501,16 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("GoalsDrawer", (
         BuiltinMemberSpec("view", "IUINode", "method", (("GoalsDrawerController", "controller"), ("TelemetrySettingsController?", "settings"),), "Builds the embeddable declarative native drawer backed by `controller` and optional `settings`."),
         BuiltinMemberSpec("window", "UIWindowSpec", "method", (("GoalsDrawerController", "controller"), ("TelemetrySettingsController?", "settings"), ("double", "width"), ("double", "height"),), "Builds a standalone `Debug -> Goals & Telemetry` `UIWindowSpec`."),
+        BuiltinMemberSpec("openWindow", "MountedWindow", "method", (("GoalsDrawerController", "controller"), ("TelemetrySettingsController?", "settings"), ("double", "width"), ("double", "height"), ("IUIAction?", "onClose"),), "Mounts and presents a standalone `Debug -> Goals & Telemetry` secondary window inside an already-running `GUI` application, attaching `controller`'s display-frame ticker to the opened window."),
+    )),
+    ("AnsiPalette", (
+        BuiltinMemberSpec("resolveRGBA", "RGBA?", "method", (("int", "kind"), ("int", "value"),), "Resolves an `AnsiColorKind` and encoded integer value to an `RGBA` color, returning null for `ANSI_COLOR_DEFAULT`."),
+        BuiltinMemberSpec("resolveFloat4", "Float4", "method", (("int", "kind"), ("int", "value"), ("Float4", "fallback"),), "Resolves an ANSI color to a normalized `Float4`, falling back to `fallback`."),
+    )),
+    ("VirtualLogView", (
+        BuiltinMemberSpec("list", "VirtualLogNativeNode", "method", (("VirtualLogController", "controller"), ("double", "width"), ("double", "height"),), "Builds the virtualized `RecycledViewList` log area without toolbar chrome."),
+        BuiltinMemberSpec("node", "IUINode", "method", (("VirtualLogController", "controller"), ("double", "width"), ("double", "height"),), "Builds a full embeddable declarative log viewer with search bar, Prev/Next match navigation, Follow Tail native switch, Jump to Bottom, Clear, live stats readout, and virtualized `RecycledViewList`."),
+        BuiltinMemberSpec("window", "UIWindowSpec", "method", (("VirtualLogController", "controller"), ("string", "title"), ("double", "width"), ("double", "height"),), "Builds a standalone virtualized log viewer `UIWindowSpec`."),
     )),
     ("PrefabLibrary", (
         BuiltinMemberSpec("definitions", "Vector<PrefabDefinition>", "method", (), "The built-in prefabs that are definitions: `Button`, `Toggle`, `Switch`, `Slider` and `Label`, each one control part over its renderer."),

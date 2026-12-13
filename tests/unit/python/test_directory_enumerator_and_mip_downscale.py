@@ -52,8 +52,8 @@ int testDirectoryEnumerator() {
 	if (!FileSystem.writeText(fHiddenInner, "hidden-inner")) { return 18; }
 	if (FileSystem.symlink(root, fLoop) != 0) { return 19; }
 
-	/* 1. Fast recursive scan: zero stat/lstat syscalls on d_type filesystems,
-	 *    and symlink-to-root is reported as DIR_ENTRY_SYMLINK without looping. */
+	// 1. Fast recursive scan: zero stat/lstat syscalls on d_type filesystems,
+	//    and symlink-to-root is reported as DIR_ENTRY_SYMLINK without looping.
 	DirectoryEnumerator fast = DirectoryEnumerator.open(root, true, false, -1, false);
 	if (!fast.isOpen()) { FileSystem.removeRecursive(root); return 20; }
 	EnumeratedEntry entry = EnumeratedEntry();

@@ -525,4 +525,3 @@ int main(void) {{
     ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=TOOL_TIMEOUT)
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout.strip() == "PASS: gtk setSize avoids mapped probe"
-

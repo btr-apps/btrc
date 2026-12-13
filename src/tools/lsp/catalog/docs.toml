@@ -433,6 +433,11 @@ doc = "Registered `Core.Commands` command name."
 
 [[members]]
 type = "ActionSpec"
+name = "defaultVariant"
+doc = "First declared scenario variant for this action, or `\"default\"` when empty."
+
+[[members]]
+type = "ActionSpec"
 name = "fixture"
 doc = "Optional seed fixture name or relative path for isolated playback."
 
@@ -1245,6 +1250,16 @@ doc = "Enters an intentional blocking scope before the target callable runs."
 type = "AllowUIBlocking"
 name = "exit"
 doc = "Leaves the intentional blocking scope when the target callable exits or throws."
+
+[[members]]
+type = "AnsiPalette"
+name = "resolveFloat4"
+doc = "Resolves an ANSI color to a normalized `Float4`, falling back to `fallback`."
+
+[[members]]
+type = "AnsiPalette"
+name = "resolveRGBA"
+doc = "Resolves an `AnsiColorKind` and encoded integer value to an `RGBA` color, returning null for `ANSI_COLOR_DEFAULT`."
 
 [[members]]
 type = "AnsiSpanParser"
@@ -2538,6 +2553,11 @@ doc = "Starts the reports and lists for the first time."
 
 [[members]]
 type = "AudioDeviceWatchLoop"
+name = "defaultId"
+doc = "Returns the device identifier, or `\"\"` when `device` is null."
+
+[[members]]
+type = "AudioDeviceWatchLoop"
 name = "failures"
 doc = "How many listings have failed."
 
@@ -2718,6 +2738,11 @@ doc = "Copies the oldest frames out of the ring, from the reader thread."
 
 [[members]]
 type = "AudioRing"
+name = "readSpan"
+doc = "Copies the oldest frames out of the ring into a `Span<float>` without requiring raw pointers at call sites."
+
+[[members]]
+type = "AudioRing"
 name = "readableFrames"
 doc = "The number of frames waiting to be read."
 
@@ -2737,6 +2762,11 @@ name = "write"
 doc = "Copies interleaved frames into the ring, from the writer thread."
 
 [[members]]
+type = "AudioRing"
+name = "writeSpan"
+doc = "Copies interleaved frames from a `Span<const float>` into the ring without requiring raw pointers at call sites."
+
+[[members]]
 type = "AudioRings"
 name = "channelCount"
 doc = "Samples per frame."
@@ -2750,6 +2780,11 @@ doc = "Frees a ring and sets the caller's token to null."
 type = "AudioRings"
 name = "read"
 doc = "Copies the oldest frames out of the ring, from the reader thread."
+
+[[members]]
+type = "AudioRings"
+name = "readSpan"
+doc = "Copies the oldest frames out of the ring into a `Span<float>` without requiring raw pointers at call sites. Never blocks, locks, or allocates (supports up to 512 channels per frame)."
 
 [[members]]
 type = "AudioRings"
@@ -2770,6 +2805,11 @@ doc = "The number of frames that fit before the ring is full."
 type = "AudioRings"
 name = "write"
 doc = "Copies interleaved frames into the ring, from the writer thread."
+
+[[members]]
+type = "AudioRings"
+name = "writeSpan"
+doc = "Copies interleaved frames from a `Span<const float>` into the ring without requiring raw pointers at call sites. Never blocks, locks, or allocates (supports up to 512 channels per frame)."
 
 [[members]]
 type = "AudioSampleRateRange"
@@ -6717,6 +6757,31 @@ name = "request"
 doc = "Begins a lazy request on the UI thread. Check `isCurrent` after the worker reads the result and before forwarding its bytes."
 
 [[members]]
+type = "ClipboardSubscription"
+name = "arm"
+doc = "Schedules the next quarter-second revision poll on the GUI executor."
+
+[[members]]
+type = "ClipboardSubscription"
+name = "cancel"
+doc = "Cancels future revision polls and releases the subscriber handler."
+
+[[members]]
+type = "ClipboardSubscription"
+name = "isOpen"
+doc = "Reports whether this clipboard subscription is still active."
+
+[[members]]
+type = "ClipboardSubscription"
+name = "pollCompletion"
+doc = "Reports cancellation completion state for this subscription."
+
+[[members]]
+type = "ClipboardSubscription"
+name = "run"
+doc = "Samples the clipboard revision on the GUI executor and re-arms polling."
+
+[[members]]
 type = "Collective"
 name = "allReduceSum"
 doc = "Every device's buffer becomes the element-wise sum of all the buffers. `buffers[i]` belongs to device `i` and holds at least `elementCount` elements of `type`."
@@ -10357,6 +10422,66 @@ name = "snapshot"
 doc = "What the name held when it was listed."
 
 [[members]]
+type = "DirectoryEnumerator"
+name = "cancel"
+doc = "Signals enumeration to stop on the next `next()` or `nextBatch()` call."
+
+[[members]]
+type = "DirectoryEnumerator"
+name = "close"
+doc = "Releases all open OS directory handles immediately. Safe to call repeatedly."
+
+[[members]]
+type = "DirectoryEnumerator"
+name = "isCancelled"
+doc = "True after `cancel()` has been called."
+
+[[members]]
+type = "DirectoryEnumerator"
+name = "isDone"
+doc = "True when enumeration has finished, been cancelled, or been closed."
+
+[[members]]
+type = "DirectoryEnumerator"
+name = "isOpen"
+doc = "True while the enumerator has an active native stream and has not finished or been cancelled."
+
+[[members]]
+type = "DirectoryEnumerator"
+name = "lastError"
+doc = "Last OS error message encountered when opening root or a subdirectory, or \"\"."
+
+[[members]]
+type = "DirectoryEnumerator"
+name = "next"
+doc = "Advances to the next entry and fills `out` in place."
+
+[[members]]
+type = "DirectoryEnumerator"
+name = "nextBatch"
+doc = "Pulls up to `maxEntries` entries into `out`, reusing existing `EnumeratedEntry` objects already in `out` so steady-state batches allocate zero `EnumeratedEntry` instances."
+
+[[members]]
+type = "DirectoryEnumerator"
+name = "open"
+doc = "Opens a streaming enumerator rooted at `rootPath`."
+
+[[members]]
+type = "DirectoryEnumerator"
+name = "skippedDirectoryCount"
+doc = "Number of unreadable or skipped subdirectories encountered during recursion."
+
+[[members]]
+type = "DirectoryEnumerator"
+name = "statCallCount"
+doc = "Number of `stat`/`fstatat` syscalls performed (0 on fast Unix `d_type` scans without `includeMetadata`, and always 0 on Windows)."
+
+[[members]]
+type = "DirectoryEnumerator"
+name = "visitedCount"
+doc = "Total entries yielded so far."
+
+[[members]]
 type = "DirectoryHandle"
 name = "adoptNativeState"
 doc = "Wraps a directory a provider opened, and counts it as open."
@@ -12010,6 +12135,56 @@ doc = "A failed result, holding no image."
 type = "EncodedImageSignature"
 name = "sniff"
 doc = "Recognizes a format by the bytes it starts with."
+
+[[members]]
+type = "EnumeratedEntry"
+name = "depth"
+doc = "Nesting depth relative to the root directory (0 for direct children of root)."
+
+[[members]]
+type = "EnumeratedEntry"
+name = "hasMetadata"
+doc = "True when `size` and `mtimeSeconds` were populated during enumeration. Always true on Windows and whenever `includeMetadata` is true on Unix."
+
+[[members]]
+type = "EnumeratedEntry"
+name = "isDirectory"
+doc = "True when this entry is a directory."
+
+[[members]]
+type = "EnumeratedEntry"
+name = "isFile"
+doc = "True when this entry is a regular file."
+
+[[members]]
+type = "EnumeratedEntry"
+name = "isSymlink"
+doc = "True when this entry is a symbolic link or Windows reparse point."
+
+[[members]]
+type = "EnumeratedEntry"
+name = "kind"
+doc = "Kind of filesystem entry (`ENUM_ENTRY_FILE`, `ENUM_ENTRY_DIRECTORY`, etc.)."
+
+[[members]]
+type = "EnumeratedEntry"
+name = "mtimeSeconds"
+doc = "Last modification time in Unix epoch seconds when `hasMetadata` is true; 0 otherwise."
+
+[[members]]
+type = "EnumeratedEntry"
+name = "name"
+doc = "Entry basename within its parent directory."
+
+[[members]]
+type = "EnumeratedEntry"
+name = "path"
+doc = "Full path to the entry, rooted at the path passed to `DirectoryEnumerator.open`."
+
+[[members]]
+type = "EnumeratedEntry"
+name = "size"
+doc = "File size in bytes when `hasMetadata` is true and `isFile()` is true; 0 otherwise."
 
 [[members]]
 type = "Environment"
@@ -18803,8 +18978,18 @@ doc = "Removes a previously added observer."
 
 [[members]]
 type = "GoalPlayer"
+name = "forgetLifecycle"
+doc = "Removes a previously added lifecycle listener."
+
+[[members]]
+type = "GoalPlayer"
 name = "observe"
 doc = "Adds a playback observer for live UI highlights or logging."
+
+[[members]]
+type = "GoalPlayer"
+name = "observeLifecycle"
+doc = "Adds a lifecycle listener notified before step 0 (`onPlaybackStarted`) and before sandbox cleanup (`onPlaybackFinished`)."
 
 [[members]]
 type = "GoalPlayer"
@@ -18830,6 +19015,11 @@ doc = "Registers a programmatic playbook for a journey ID."
 type = "GoalPlayer"
 name = "resume"
 doc = "Resumes paused playback."
+
+[[members]]
+type = "GoalPlayer"
+name = "setStore"
+doc = "Updates the optional `SessionStore` used to record future playback/eval sessions."
 
 [[members]]
 type = "GoalPlayer"
@@ -18934,7 +19124,12 @@ doc = "The underlying `GoalPlayer` (for registering programmatic `IGoalPlaybook`
 [[members]]
 type = "GoalRunner"
 name = "runAll"
-doc = "Runs every journey and variant in `manifest`, writes an optional JSON receipt, and returns the evaluated `GoalReport`."
+doc = "Runs every journey and variant in `manifest`, writes an optional canonical JSON receipt (`{ app, report, checks }`), and returns the evaluated `GoalReport`."
+
+[[members]]
+type = "GoalRunner"
+name = "writeReceipt"
+doc = "Atomically writes a canonical goal evaluation receipt containing the evaluated `report` and top-level `checks` array consumed by `btrc-build goals check` and `btrc-build goals report`."
 
 [[members]]
 type = "GoalSandbox"
@@ -19232,9 +19427,19 @@ name = "toJSON"
 doc = "Serializes this issue as JSON."
 
 [[members]]
+type = "GoalsCellText"
+name = "get"
+doc = "Returns the current string in the bound cell."
+
+[[members]]
 type = "GoalsCoverageQuery"
 name = "read"
 doc = "Returns overall pass/fail/gap ratios and per-goal / per-journey summaries."
+
+[[members]]
+type = "GoalsDrawer"
+name = "openWindow"
+doc = "Mounts and presents a standalone `Debug -> Goals & Telemetry` secondary window inside an already-running `GUI` application, attaching `controller`'s display-frame ticker to the opened window."
 
 [[members]]
 type = "GoalsDrawer"
@@ -19245,6 +19450,11 @@ doc = "Builds the embeddable declarative native drawer backed by `controller` an
 type = "GoalsDrawer"
 name = "window"
 doc = "Builds a standalone `Debug -> Goals & Telemetry` `UIWindowSpec`."
+
+[[members]]
+type = "GoalsDrawerButtonAction"
+name = "invoke"
+doc = "Executes the configured toolbar operation on `@ui`."
 
 [[members]]
 type = "GoalsDrawerController"
@@ -19279,7 +19489,7 @@ doc = "Attaches this controller's display-frame ticker to `window` for live watc
 [[members]]
 type = "GoalsDrawerController"
 name = "close"
-doc = "Stops active playback and cancels display-frame subscriptions. Idempotent."
+doc = "Stops owned playback and detaches observer, lifecycle, and display-frame subscriptions. Idempotent."
 
 [[members]]
 type = "GoalsDrawerController"
@@ -19294,7 +19504,7 @@ doc = "Configured local SQLite database path used for session inspection."
 [[members]]
 type = "GoalsDrawerController"
 name = "displayFrame"
-doc = "Drives watchable paced playback on display ticks; single-bool zero-alloc exit when idle."
+doc = "Drives watchable paced playback on display ticks; single-check zero-alloc exit when idle."
 
 [[members]]
 type = "GoalsDrawerController"
@@ -19375,6 +19585,11 @@ doc = "Text input for `\"Mark Goal\"` and `\"Flag Gap\"` annotations."
 type = "GoalsDrawerController"
 name = "onPlaybackFinished"
 doc = "Receives terminal playback completion notifications from `GoalPlayer` and updates check badges."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "onPlaybackStarted"
+doc = "Receives playback-start notifications from `GoalPlayer` (including MCP-initiated runs on a shared player)."
 
 [[members]]
 type = "GoalsDrawerController"
@@ -19498,6 +19713,11 @@ doc = "Currently selected session index in `sessions()`, or `-1`."
 
 [[members]]
 type = "GoalsDrawerController"
+name = "selectedVariant"
+doc = "Optional scenario variant override; empty uses the journey's first configured variant."
+
+[[members]]
+type = "GoalsDrawerController"
 name = "sessionRowLabels"
 doc = "Reactive recent session labels."
 
@@ -19515,6 +19735,11 @@ doc = "Overrides the local SQLite database path read by `refreshFromStore` and `
 type = "GoalsDrawerController"
 name = "setPaceMs"
 doc = "Sets the watchable step delay in milliseconds."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "setVariant"
+doc = "Sets an explicit playback scenario variant override (pass `\"\"` to use each journey's first configured variant)."
 
 [[members]]
 type = "GoalsDrawerController"
@@ -19547,6 +19772,16 @@ name = "togglePause"
 doc = "Toggles between paused and running playback states."
 
 [[members]]
+type = "GoalsDrawerLifecycleAdapter"
+name = "onPlaybackFinished"
+doc = "Completion is handled once by `GoalsDrawerController.onPlaybackFinished` via `IGoalPlayObserver`."
+
+[[members]]
+type = "GoalsDrawerLifecycleAdapter"
+name = "onPlaybackStarted"
+doc = "Forwards playback start (including MCP-initiated runs on a shared player) to `controller`."
+
+[[members]]
 type = "GoalsDrawerPrefab"
 name = "audit"
 doc = "Audits configured command names against the app's command registry."
@@ -19567,9 +19802,19 @@ name = "themed"
 doc = "Returns the themed GPU-drawn renderer for `GoalsDrawerPrefab`."
 
 [[members]]
+type = "GoalsEventRowBuilder"
+name = "build"
+doc = "Builds a monospaced label for trace line `item` at `index`."
+
+[[members]]
 type = "GoalsGapsQuery"
 name = "read"
 doc = "Evaluates and returns all failing or uncovered checks and validation issues."
+
+[[members]]
+type = "GoalsIntEqualsProvider"
+name = "get"
+doc = "Returns true when the bound cell equals the expected integer value."
 
 [[members]]
 type = "GoalsListQuery"
@@ -19585,6 +19830,21 @@ doc = "Registers `goals.list`, `goals.tree`, `goals.coverage`, `goals.gaps`, `go
 type = "GoalsMCP"
 name = "attachApp"
 doc = "Single-line app integration: attaches `Telemetry.attach(...)`, creates a `GoalPlayer`, and registers all 12 `goals.*` and `telemetry.*` MCP tools on `commands` so any `MCPServer` or `MCPSessionServer` exposes them automatically."
+
+[[members]]
+type = "GoalsManifestSaveWork"
+name = "onComplete"
+doc = "Delivers the save outcome back onto `@ui`."
+
+[[members]]
+type = "GoalsManifestSaveWork"
+name = "onError"
+doc = "Reports a save failure back onto `@ui`."
+
+[[members]]
+type = "GoalsManifestSaveWork"
+name = "run"
+doc = "Writes canonical TOML atomically on a worker thread."
 
 [[members]]
 type = "GoalsPlayCommand"
@@ -19607,6 +19867,51 @@ name = "perform"
 doc = "Runs one journey (when `journey` is provided) or all journeys in `goals.toml`, returning individual run results and refreshed coverage counts."
 
 [[members]]
+type = "GoalsSandboxOpenWork"
+name = "onComplete"
+doc = "Hands the opened sandbox back to `controller` on `@ui`."
+
+[[members]]
+type = "GoalsSandboxOpenWork"
+name = "onError"
+doc = "Reports sandbox creation failure to `controller` on `@ui`."
+
+[[members]]
+type = "GoalsSandboxOpenWork"
+name = "run"
+doc = "Copies the seed fixture into a private `GoalSandbox` on a worker thread."
+
+[[members]]
+type = "GoalsSelectSessionRowAction"
+name = "invoke"
+doc = "Selects the session row and loads its event trace off `@ui`."
+
+[[members]]
+type = "GoalsSelectTreeRowAction"
+name = "invoke"
+doc = "Selects the target row in `controller` on `@ui`."
+
+[[members]]
+type = "GoalsSessionEventsWork"
+name = "onComplete"
+doc = "Publishes the loaded event trace onto `@ui`."
+
+[[members]]
+type = "GoalsSessionEventsWork"
+name = "onError"
+doc = "Reports a session-trace read failure onto `@ui`."
+
+[[members]]
+type = "GoalsSessionEventsWork"
+name = "run"
+doc = "Reads ordered session events from SQLite on a worker thread."
+
+[[members]]
+type = "GoalsSessionRowBuilder"
+name = "build"
+doc = "Builds a clickable session button for `item` at `index`."
+
+[[members]]
 type = "GoalsStopCommand"
 name = "availability"
 doc = "Always enabled."
@@ -19615,6 +19920,46 @@ doc = "Always enabled."
 type = "GoalsStopCommand"
 name = "perform"
 doc = "Stops active goal playback and returns its terminal status."
+
+[[members]]
+type = "GoalsStoreAccess"
+name = "exportSessions"
+doc = "Builds the `telemetry.export` JSON bundle."
+
+[[members]]
+type = "GoalsStoreAccess"
+name = "inspectSession"
+doc = "Builds the `telemetry.inspect` JSON payload for `sessionId`."
+
+[[members]]
+type = "GoalsStoreAccess"
+name = "latestChecks"
+doc = "Loads the latest check results for `app` from the explicit store or lazy read-only DB."
+
+[[members]]
+type = "GoalsStoreAccess"
+name = "recentSessions"
+doc = "Lists recent sessions from the explicit store or lazy read-only DB."
+
+[[members]]
+type = "GoalsStoreAccess"
+name = "resolvePath"
+doc = "Resolves the database path used for lazy read-only queries."
+
+[[members]]
+type = "GoalsStoreRefreshWork"
+name = "onComplete"
+doc = "Publishes loaded check and session snapshots onto `@ui`."
+
+[[members]]
+type = "GoalsStoreRefreshWork"
+name = "onError"
+doc = "Reports a SQLite refresh error onto `@ui`."
+
+[[members]]
+type = "GoalsStoreRefreshWork"
+name = "run"
+doc = "Queries latest checks and recent sessions on a worker thread."
 
 [[members]]
 type = "GoalsTreeQuery"
@@ -19685,6 +20030,11 @@ doc = "Whether one-click sandbox playback is available from this row."
 type = "GoalsTreeRow"
 name = "title"
 doc = "Human-readable display title."
+
+[[members]]
+type = "GoalsTreeRowBuilder"
+name = "build"
+doc = "Builds a clickable row button for `item` at `index`."
 
 [[members]]
 type = "GraphCLI"
@@ -21238,6 +21588,21 @@ doc = "The width of the box around every recorded change."
 
 [[members]]
 type = "Image"
+name = "downscaleIntoBytes"
+doc = "Writes this image downscaled (or resampled) directly into a caller-owned preallocated `Bytes` staging buffer at `dstOffset` with zero allocations."
+
+[[members]]
+type = "Image"
+name = "downscaleRGBA8Into"
+doc = "Downscales or resamples tightly packed RGBA8 pixels from `source` directly into a caller-preallocated `destination` buffer with zero heap allocations."
+
+[[members]]
+type = "Image"
+name = "downscaleRGBA8SpanInto"
+doc = "Downscales tightly packed RGBA8 pixels from `Span<const unsigned char>` into a caller-owned `Span<unsigned char>` with zero heap allocations and no raw pointers at call sites."
+
+[[members]]
+type = "Image"
 name = "drawLine"
 doc = "Draws an anti-aliased line segment with round endcaps using an analytical capsule signed-distance field, clipped to the image."
 
@@ -21285,6 +21650,11 @@ doc = "The whole image scaled into a square tile, keeping its aspect ratio, for 
 type = "Image"
 name = "fitAspectInto"
 doc = "Writes the image into an existing tile raster, keeping its aspect ratio in the top-left corner and repeating the last column and row to the edge so atlas sampling sees no seam. Uses alpha-weighted area prefiltering when reducing and allocates no temporary raster."
+
+[[members]]
+type = "Image"
+name = "fitAspectIntoBytes"
+doc = "Writes this image aspect-preserved into the top-left of a `tileWidth` x `tileHeight` atlas cell inside caller-owned preallocated `Bytes destination` at `dstOffset`, clamping the last column and row to the cell edge so atlas sampling sees no seam, with zero intermediate `Image` allocations."
 
 [[members]]
 type = "Image"
@@ -22258,6 +22628,11 @@ doc = "How source images fit in their tile bounds."
 
 [[members]]
 type = "ImageGrid"
+name = "fullLayoutRebuildCount"
+doc = "Number of full document-layout passes performed so far."
+
+[[members]]
+type = "ImageGrid"
 name = "gap"
 doc = "Spacing between neighboring grid tiles."
 
@@ -22275,6 +22650,21 @@ doc = "Returns the item under a point in the last prepared visible layout."
 type = "ImageGrid"
 name = "hoveredItemIndex"
 doc = "Source index of the image under the pointer."
+
+[[members]]
+type = "ImageGrid"
+name = "incrementalLayoutRebuildCount"
+doc = "Number of incremental row-level layout passes performed so far."
+
+[[members]]
+type = "ImageGrid"
+name = "invalidateItemAspect"
+doc = "Marks a single source item's aspect ratio dirty so layout avoids a full rebuild in fixed mode or skips rows above the item in justified mode."
+
+[[members]]
+type = "ImageGrid"
+name = "invalidateItemAspects"
+doc = "Marks a batch of source item indices whose aspect ratios resolved during decode."
 
 [[members]]
 type = "ImageGrid"
@@ -23075,6 +23465,11 @@ doc = "Cumulative number of requests submitted to workers."
 type = "ImageTileStreamer"
 name = "totalUploaded"
 doc = "Cumulative number of successful uploads."
+
+[[members]]
+type = "ImageTileStreamer"
+name = "updatedAspectItems"
+doc = "Preallocated list of item indices whose aspect ratio resolved during the last `drainUploads` call."
 
 [[members]]
 type = "ImageTileStreamer"
@@ -23925,6 +24320,11 @@ doc = "Runs each command; a failure rolls the transaction back."
 type = "JourneySpec"
 name = "actions"
 doc = "Ordered action IDs exercised by this journey."
+
+[[members]]
+type = "JourneySpec"
+name = "defaultVariant"
+doc = "First declared scenario variant for this journey, or `\"default\"` when empty."
 
 [[members]]
 type = "JourneySpec"
@@ -25400,6 +25800,41 @@ doc = "The sessions the server holds now."
 type = "LocalSessionServer"
 name = "wake"
 doc = "Wakes a thread waiting in `next`, which returns `LOCAL_SESSION_WOKEN`; from any thread. A wake with no thread waiting ends the next wait at once."
+
+[[members]]
+type = "LogCellText"
+name = "get"
+doc = "Returns the current text stored in the bound cell."
+
+[[members]]
+type = "LogSearchCommitHandler"
+name = "accept"
+doc = "Executes case-insensitive search for `value` on `@ui`."
+
+[[members]]
+type = "LogToolbarAction"
+name = "invoke"
+doc = "Runs the bound log toolbar command on `@ui`."
+
+[[members]]
+type = "LogViewerPrefab"
+name = "audit"
+doc = "Audits configured command names against the app's command registry."
+
+[[members]]
+type = "LogViewerPrefab"
+name = "mount"
+doc = "Mounts a native virtualized log viewer initialized from `props`."
+
+[[members]]
+type = "LogViewerPrefab"
+name = "schema"
+doc = "Declares the `LogViewerPrefab` schema (`title`, `follow_tail`, `row_height`, `show_line_numbers`, `clear_command`)."
+
+[[members]]
+type = "LogViewerPrefab"
+name = "themed"
+doc = "Returns the themed GPU-drawn renderer for `LogViewerPrefab`."
 
 [[members]]
 type = "MCPChannelClient"
@@ -27400,6 +27835,11 @@ doc = "Mounted native buttons in mount order."
 type = "MountedWindow"
 name = "close"
 doc = "Disposes all reactive bindings, closes the native window and closes `GUI` if owned by this mount."
+
+[[members]]
+type = "MountedWindow"
+name = "closeWindow"
+doc = "Disposes reactive bindings and closes this native window without shutting down `GUI`."
 
 [[members]]
 type = "MountedWindow"
@@ -38513,8 +38953,18 @@ doc = "Takes the next record into a buffer the caller keeps, without waiting."
 
 [[members]]
 type = "ShmRecordRing"
+name = "tryReadIntoSpan"
+doc = "Takes the next fixed-size record directly into a caller-provided `Span<unsigned char>` without allocating a `Bytes` on the hot path."
+
+[[members]]
+type = "ShmRecordRing"
 name = "tryWrite"
 doc = "Writes one record if the ring has room, without waiting."
+
+[[members]]
+type = "ShmRecordRing"
+name = "tryWriteSpan"
+doc = "Writes one fixed-size record directly from a `Span<const unsigned char>` without allocating a temporary `Bytes` on the hot path."
 
 [[members]]
 type = "ShmRingBuffer"
@@ -38555,6 +39005,11 @@ doc = "The file descriptor of the ring's memory, to hand to another process over
 type = "ShmRingBuffer"
 name = "isOpen"
 doc = "Whether the endpoint is attached."
+
+[[members]]
+type = "ShmRingBuffer"
+name = "lastMessageLength"
+doc = "Byte length of the most recently read or oversized message on this consumer."
 
 [[members]]
 type = "ShmRingBuffer"
@@ -38599,7 +39054,7 @@ doc = "Takes the next message, waiting for one when the ring is empty."
 [[members]]
 type = "ShmRingBuffer"
 name = "readInto"
-doc = "Takes the next message into a buffer the caller keeps, waiting for one when the ring is empty. As `read`, without allocating once `into` has grown to the longest message."
+doc = "Takes the next message into a buffer the caller keeps, waiting for one when the ring is empty. As `read`, without allocating once `into` has grown to the longest message and without zeroing unused capacity."
 
 [[members]]
 type = "ShmRingBuffer"
@@ -38619,12 +39074,22 @@ doc = "Takes the next message if one is ready, without waiting."
 [[members]]
 type = "ShmRingBuffer"
 name = "tryReadInto"
-doc = "Takes the next message into a buffer the caller keeps, without waiting and without allocating once the buffer has grown to the longest message: the bytes are copied straight from the shared memory."
+doc = "Takes the next message into a buffer the caller keeps, without waiting, without allocating once `into` has grown to the longest message, and without zeroing unused capacity on every poll."
+
+[[members]]
+type = "ShmRingBuffer"
+name = "tryReadIntoSpan"
+doc = "Takes the next message directly into a caller-provided `Span<unsigned char>` without allocating a `Bytes` on the hot path."
 
 [[members]]
 type = "ShmRingBuffer"
 name = "tryWrite"
 doc = "Writes one message if the ring has room for it, without waiting."
+
+[[members]]
+type = "ShmRingBuffer"
+name = "tryWriteSpan"
+doc = "Writes one message directly from a `Span<const unsigned char>` without allocating a temporary `Bytes` on the hot path."
 
 [[members]]
 type = "ShmRingBuffer"
@@ -40293,6 +40758,11 @@ doc = "Joins the workers and frees the cache. Stop all audio callbacks first."
 
 [[members]]
 type = "StreamingCache"
+name = "instance"
+doc = "Cached process-wide shared `StreamingCache` singleton populated by `StreamingCache.shared()`."
+
+[[members]]
+type = "StreamingCache"
 name = "open"
 doc = "Allocates the initial sample pool and attaches to the scheduler."
 
@@ -41025,6 +41495,31 @@ doc = "Whether the system shows light or dark appearance."
 type = "SystemAppearance"
 name = "toString"
 doc = "A short description for logs, such as `dark accent #0a84ff high-contrast`."
+
+[[members]]
+type = "SystemClipboardOffers"
+name = "formats"
+doc = "Returns the bitwise union of currently offered `ClipboardFormat` values."
+
+[[members]]
+type = "SystemClipboardOffers"
+name = "request"
+doc = "Requests a lazy transfer handle for `format` at `revision` capped to `maximumBytes`."
+
+[[members]]
+type = "SystemClipboardOffers"
+name = "revision"
+doc = "Returns the current native clipboard revision, or a negative value when unavailable."
+
+[[members]]
+type = "SystemClipboardRead"
+name = "close"
+doc = "Releases the underlying native clipboard read handle."
+
+[[members]]
+type = "SystemClipboardRead"
+name = "read"
+doc = "Reads the transferred clipboard payload bytes, blocking off the UI thread as needed."
 
 [[members]]
 type = "SystemImageDecoder"
@@ -43037,6 +43532,31 @@ name = "version"
 doc = "Optional application version string."
 
 [[members]]
+type = "TelemetryCellText"
+name = "get"
+doc = "Returns the current string stored in the bound cell."
+
+[[members]]
+type = "TelemetryClearDataAction"
+name = "invoke"
+doc = "Dispatches asynchronous database clearing on `@ui`."
+
+[[members]]
+type = "TelemetryClearWork"
+name = "onComplete"
+doc = "Publishes the post-clear database size onto the UI thread."
+
+[[members]]
+type = "TelemetryClearWork"
+name = "onError"
+doc = "Reports a background clear failure onto the UI thread."
+
+[[members]]
+type = "TelemetryClearWork"
+name = "run"
+doc = "Deletes recorded telemetry sessions and vacuums the local database on a worker thread."
+
+[[members]]
 type = "TelemetryCommandBridge"
 name = "commandEvent"
 doc = "Forwards `event` to the active `SessionRecorder`, checking a single boolean when off."
@@ -43110,6 +43630,11 @@ doc = "Exports one session (when `session` is given) or recent sessions with the
 type = "TelemetryInspectQuery"
 name = "read"
 doc = "Returns session metadata, ordered events, and check results for one session ID."
+
+[[members]]
+type = "TelemetryOpenFolderAction"
+name = "invoke"
+doc = "Invokes `controller.openFolder()` on `@ui`."
 
 [[members]]
 type = "TelemetrySessionsQuery"
@@ -43257,6 +43782,21 @@ name = "themed"
 doc = "Returns the themed GPU-drawn renderer for `TelemetrySettingsRow`."
 
 [[members]]
+type = "TelemetryStatsWork"
+name = "onComplete"
+doc = "Publishes the measured database size back onto the UI thread."
+
+[[members]]
+type = "TelemetryStatsWork"
+name = "onError"
+doc = "Reports a background stat error onto the UI thread."
+
+[[members]]
+type = "TelemetryStatsWork"
+name = "run"
+doc = "Reads the SQLite main file and WAL byte sizes on a worker thread."
+
+[[members]]
 type = "TelemetryStatus"
 name = "active"
 doc = "Whether an active recording session is currently open."
@@ -43300,6 +43840,11 @@ doc = "Serializes this status snapshot to JSON."
 type = "TelemetryStatusQuery"
 name = "read"
 doc = "Returns live in-memory local telemetry status without touching SQLite."
+
+[[members]]
+type = "TelemetrySwitchAction"
+name = "invoke"
+doc = "Synchronizes `Telemetry` with the switch cell on `@ui`."
 
 [[members]]
 type = "TelemetryToggleCommand"
@@ -44705,6 +45250,46 @@ doc = "Scrolls a long themed list vertically to `offset` logical points."
 type = "ThemedList"
 name = "textInput"
 doc = "A list edits no text."
+
+[[members]]
+type = "ThemedLogViewer"
+name = "controller"
+doc = "The underlying `VirtualLogController`."
+
+[[members]]
+type = "ThemedLogViewer"
+name = "describe"
+doc = "Publishes an accessible log list summary and visible row count."
+
+[[members]]
+type = "ThemedLogViewer"
+name = "emitCommands"
+doc = "Emits the background surface, gutter, active-match highlight, and ONLY the visible recycled rows' ANSI-colored spans into `commands`."
+
+[[members]]
+type = "ThemedLogViewer"
+name = "key"
+doc = "Handles keyboard scrolling (`Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End`)."
+
+[[members]]
+type = "ThemedLogViewer"
+name = "measure"
+doc = "Measures the log viewport box and syncs ONLY the visible recycled slots."
+
+[[members]]
+type = "ThemedLogViewer"
+name = "perform"
+doc = "Assistive press jumps to the bottom of the log stream."
+
+[[members]]
+type = "ThemedLogViewer"
+name = "pointer"
+doc = "Pointer clicks focus the log viewer."
+
+[[members]]
+type = "ThemedLogViewer"
+name = "textInput"
+doc = "No direct text editing on the read-only log output area."
 
 [[members]]
 type = "ThemedPaint"
@@ -46880,6 +47465,11 @@ doc = "Creates a label driven by a reactive `IStringProvider` lambda or static `
 type = "UI"
 name = "mount"
 doc = "Mounts a declarative window once onto native controls without entering `GUI.run()`."
+
+[[members]]
+type = "UI"
+name = "mountSecondary"
+doc = "Mounts a secondary declarative window inside an already-running `GUI` application."
 
 [[members]]
 type = "UI"
@@ -52303,6 +52893,11 @@ doc = "Configures the corner floating HUD badge/cluster anchored inside bottom-r
 
 [[members]]
 type = "UIStageHud"
+name = "hasExplicitTheme"
+doc = "Reports whether explicit theme tokens were applied via `theme(...)`."
+
+[[members]]
+type = "UIStageHud"
 name = "hudInset"
 doc = "Sets the safe-area margin around floating HUD surfaces."
 
@@ -52335,6 +52930,11 @@ doc = "Sets the full-bleed primary stage node (`UIGPUCanvas` or `ISharedFrameVie
 type = "UIStageHud"
 name = "stageMinShare"
 doc = "Sets the minimum viewport share guaranteed for the stage canvas (`0.85` .. `1.0`)."
+
+[[members]]
+type = "UIStageHud"
+name = "theme"
+doc = "Sets explicit theme tokens for this stage HUD. When unset, an empty stage inherits the native OS window appearance rather than forcing `studioDark()`."
 
 [[members]]
 type = "UIStageHud"
@@ -59302,6 +59902,166 @@ name = "visibleWindow"
 doc = "Returns the sliding visible + overscan line window with direction, velocity and generation."
 
 [[members]]
+type = "VirtualLogController"
+name = "activeMatchRow"
+doc = "Active match row index, or `-1` when no search match is focused."
+
+[[members]]
+type = "VirtualLogController"
+name = "appendBytes"
+doc = "Appends raw UTF-8/ANSI bytes to the backing store with zero per-line string allocation, advancing the tail automatically when `followTail` is active."
+
+[[members]]
+type = "VirtualLogController"
+name = "appendText"
+doc = "Appends UTF-8/ANSI text to the backing store."
+
+[[members]]
+type = "VirtualLogController"
+name = "attachNativeList"
+doc = "Attaches or detaches a mounted native `RecycledViewList` so live appends and match jumps synchronize the native viewport automatically."
+
+[[members]]
+type = "VirtualLogController"
+name = "clear"
+doc = "Clears all retained lines, search matches, and recycled slots."
+
+[[members]]
+type = "VirtualLogController"
+name = "contentHeight"
+doc = "Total virtual content height in logical points (`lineCount() * rowHeight()`)."
+
+[[members]]
+type = "VirtualLogController"
+name = "endVisibleRow"
+doc = "End visible row index (exclusive) after the last `syncViewport`."
+
+[[members]]
+type = "VirtualLogController"
+name = "firstVisibleRow"
+doc = "First visible row index (inclusive) after the last `syncViewport`."
+
+[[members]]
+type = "VirtualLogController"
+name = "followTail"
+doc = "Reactive follow-tail flag (true sticks viewport to the latest line on append)."
+
+[[members]]
+type = "VirtualLogController"
+name = "jumpToBottom"
+doc = "Jumps the viewport immediately to the latest line and re-enables `followTail`."
+
+[[members]]
+type = "VirtualLogController"
+name = "jumpToLine"
+doc = "Scrolls the viewport to center `row` and disables `followTail` so the target stays visible."
+
+[[members]]
+type = "VirtualLogController"
+name = "lineCount"
+doc = "Current retained line count in O(1)."
+
+[[members]]
+type = "VirtualLogController"
+name = "matchStatusText"
+doc = "Reactive search match status text (for example `\"1 / 12 matches\"`)."
+
+[[members]]
+type = "VirtualLogController"
+name = "matches"
+doc = "Current substring search match row indices."
+
+[[members]]
+type = "VirtualLogController"
+name = "nextMatch"
+doc = "Advances to the next search match (wrapping around) and scrolls it into view."
+
+[[members]]
+type = "VirtualLogController"
+name = "parsedRowCount"
+doc = "Cumulative count of rows whose ANSI spans were actually parsed (proves off-screen rows are skipped)."
+
+[[members]]
+type = "VirtualLogController"
+name = "prevMatch"
+doc = "Moves to the previous search match (wrapping around) and scrolls it into view."
+
+[[members]]
+type = "VirtualLogController"
+name = "rowHeight"
+doc = "Fixed logical height of each row in points."
+
+[[members]]
+type = "VirtualLogController"
+name = "runSearchFromInput"
+doc = "Runs `search` using the current `searchQuery` text cell. `@ui`-safe."
+
+[[members]]
+type = "VirtualLogController"
+name = "scrollY"
+doc = "Current vertical scroll offset in logical points."
+
+[[members]]
+type = "VirtualLogController"
+name = "search"
+doc = "Searches all retained lines directly inside `LineIndexedLogStore`'s byte buffer without allocating per-line strings, jumping to the first matching row."
+
+[[members]]
+type = "VirtualLogController"
+name = "searchQuery"
+doc = "Reactive search query bound to the toolbar search field."
+
+[[members]]
+type = "VirtualLogController"
+name = "setFollowTail"
+doc = "Enables or disables follow-tail mode, jumping to the latest line when enabled."
+
+[[members]]
+type = "VirtualLogController"
+name = "setShowLineNumbers"
+doc = "Toggles display of 1-based logical line numbers."
+
+[[members]]
+type = "VirtualLogController"
+name = "showLineNumbers"
+doc = "Whether line-number prefixes are shown."
+
+[[members]]
+type = "VirtualLogController"
+name = "slotCount"
+doc = "Number of recycled visible-row slots currently allocated (`O(visible)`)."
+
+[[members]]
+type = "VirtualLogController"
+name = "slotForRow"
+doc = "Returns the bound recycled slot for `row`, or null if `row` is outside the active window."
+
+[[members]]
+type = "VirtualLogController"
+name = "statsText"
+doc = "Reactive line-count and byte-size summary readout."
+
+[[members]]
+type = "VirtualLogController"
+name = "store"
+doc = "Underlying append-only `LineIndexedLogStore`."
+
+[[members]]
+type = "VirtualLogController"
+name = "syncFollowTailFromSwitch"
+doc = "Synchronizes follow-tail after the bound native switch flips `self.followTail`."
+
+[[members]]
+type = "VirtualLogController"
+name = "syncViewport"
+doc = "Updates the visible window `[firstRow, endRow)` for `(scrollY, viewportHeight)` in O(visible) time, using modular ring slot assignment so scrolling by 1 row parses ONLY the 1 newly entering row."
+
+[[members]]
+type = "VirtualLogController"
+name = "totalBytes"
+doc = "Current retained raw byte count in O(1)."
+
+[[members]]
 type = "VirtualLogEntry"
 name = "level"
 doc = "Caller-defined severity level (for example `0 = info`, `1 = warn`, `2 = error`)."
@@ -59315,6 +60075,136 @@ doc = "Monotonic sequence number assigned on append (used as stable element key)
 type = "VirtualLogEntry"
 name = "text"
 doc = "Line text."
+
+[[members]]
+type = "VirtualLogListCleanup"
+name = "dispose"
+doc = "Detaches `controller` from `list` and closes the underlying recycled list."
+
+[[members]]
+type = "VirtualLogNativeNode"
+name = "id"
+doc = "Assigns a lookup ID retrievable from `MountedWindow.viewById`."
+
+[[members]]
+type = "VirtualLogNativeNode"
+name = "mount"
+doc = "Mounts the recycled native list and tracks cleanup inside `context`."
+
+[[members]]
+type = "VirtualLogRecycledRows"
+name = "bind"
+doc = "Parses ANSI spans only for visible row `index` and updates the recycled native `ILabel`."
+
+[[members]]
+type = "VirtualLogRecycledRows"
+name = "count"
+doc = "Returns total retained lines in O(1)."
+
+[[members]]
+type = "VirtualLogRecycledRows"
+name = "create"
+doc = "Creates one monospaced native `ILabel` slot reused across visible rows."
+
+[[members]]
+type = "VirtualLogRecycledRows"
+name = "height"
+doc = "Returns the fixed logical row height in points."
+
+[[members]]
+type = "VirtualLogRecycledRows"
+name = "key"
+doc = "Returns the stable monotonic logical line index for row `index`."
+
+[[members]]
+type = "VirtualLogRecycledRows"
+name = "kind"
+doc = "Returns the single uniform log-row pool kind (`0`)."
+
+[[members]]
+type = "VirtualLogRecycledRows"
+name = "unbind"
+doc = "Unbinds a recycled slot when a row leaves the visible window."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "bind"
+doc = "Binds this slot to `row` in `store`, parsing ANSI spans ONLY when the row identity or byte extent changed since the previous bind."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "byteLength"
+doc = "Byte length inside `store.rawBuffer()` when last bound."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "byteStart"
+doc = "Byte offset inside `store.rawBuffer()` when last bound."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "logicalLine"
+doc = "Monotonic logical line number (`store.firstLineIndex() + rowIndex`)."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "plainText"
+doc = "Visible text with ANSI escape sequences stripped (allocated only when bound)."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "primaryBold"
+doc = "Whether the first non-empty span on this row is bold."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "primaryDim"
+doc = "Whether the first non-empty span on this row is dim."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "primaryFg"
+doc = "Primary foreground color value from the first styled span on this row."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "primaryFgKind"
+doc = "Primary foreground color kind from the first styled span on this row."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "reset"
+doc = "Clears the slot back to an unbound state while preserving buffer capacity."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "rowIndex"
+doc = "Currently bound 0-based retained row index, or `-1` when unbound."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "spanText"
+doc = "Extracts the UTF-8 substring for span `spanIndex` using `store.rawBuffer()`."
+
+[[members]]
+type = "VirtualLogSlot"
+name = "spans"
+doc = "Reused destination vector of zero-copy `AnsiSpan` runs for this row."
+
+[[members]]
+type = "VirtualLogView"
+name = "list"
+doc = "Builds the virtualized `RecycledViewList` log area without toolbar chrome."
+
+[[members]]
+type = "VirtualLogView"
+name = "node"
+doc = "Builds a full embeddable declarative log viewer with search bar, Prev/Next match navigation, Follow Tail native switch, Jump to Bottom, Clear, live stats readout, and virtualized `RecycledViewList`."
+
+[[members]]
+type = "VirtualLogView"
+name = "window"
+doc = "Builds a standalone virtualized log viewer `UIWindowSpec`."
 
 [[members]]
 type = "VirtualTable"
@@ -59920,6 +60810,31 @@ doc = "How many threads are parked now."
 type = "Watchdog"
 name = "around"
 doc = "Runs the target callable inside a timed `UIWatchdog` scope without masking thrown exceptions."
+
+[[members]]
+type = "WatchedPrefabFile"
+name = "lastMtime"
+doc = "Last observed modification timestamp in Unix epoch seconds."
+
+[[members]]
+type = "WatchedPrefabFile"
+name = "lastSize"
+doc = "Last observed file size in bytes."
+
+[[members]]
+type = "WatchedPrefabFile"
+name = "lastText"
+doc = "Last observed file contents used to skip redundant recompiles."
+
+[[members]]
+type = "WatchedPrefabFile"
+name = "path"
+doc = "Filesystem path to the watched `.prefab.toml` file."
+
+[[members]]
+type = "WatchedPrefabFile"
+name = "prefabName"
+doc = "Most recently compiled prefab definition name."
 
 [[members]]
 type = "WebBundle"

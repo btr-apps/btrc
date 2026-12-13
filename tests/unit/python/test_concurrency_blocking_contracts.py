@@ -341,5 +341,3 @@ int main() {
     NativePlanBuilder().build(plan_path=plan, generated_c=out_c, output=binary, cc=_cc())
     ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
     assert ran.returncode == 0, ran.stdout + ran.stderr
-
-
