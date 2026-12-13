@@ -1,0 +1,639 @@
+//! `btrc-build goals` subcommand: validate `goals.toml`, render 5-check
+//! coverage reports, run goal verification suites, trigger deterministic
+//! sandbox playback, and launch the `btrc-goals` dashboard.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Set;
+import Library.Core.Collections.Vector;
+import Library.Core.Data.JSON;
+import Library.Core.Text.StringBuilder;
+import Library.Core.Text.Strings;
+import Library.System.CLI;
+import Library.System.FileSystem;
+import Library.System.Platform;
+import Library.System.Process;
+import Library.System.Telemetry.SessionStore;
+import Library.System.Terminal.Console;
+import Library.Testing.Goals.GoalGraph;
+import Library.Testing.Goals.GoalManifest;
+
+import ./BuildPlanner.btrc;
+import ./BuildRunner.btrc;
+import ./TomlParser.btrc;
+import ./WorkspaceManifest.btrc;
+
+/// Shared helpers for `btrc-build goals` and `btrc-build telemetry`.
+class GoalsSupport {
+	/// Resolves the telemetry SQLite path from an explicit `--db` flag or default.
+	class string resolveDbPath(string explicitDb) {
+		string trimmed = explicitDb.trim();
+		if (trimmed.isEmpty()) { return SessionStore.defaultPath(); }
+		if (trimmed == ":memory:") { return trimmed; }
+		return PathTools.absolute(trimmed);
+	}
+
+	/// Resolves `goals.toml` from `--manifest` or by walking upward from `dirOption`/cwd.
+	class string findGoalsManifest(string explicitPath, string dirOption) {
+		string found = GoalsSupport.tryFindGoalsManifest(explicitPath, dirOption);
+		if (found.isEmpty()) { throw "no goals.toml found (pass --manifest PATH)"; }
+		return found;
+	}
+
+	/// Resolves `goals.toml` if present; throws only when an explicit `--manifest` is missing.
+	class string tryFindGoalsManifest(string explicitPath, string dirOption) {
+		string trimmed = explicitPath.trim();
+		if (!trimmed.isEmpty()) {
+			string candidate = trimmed;
+			if (!dirOption.isEmpty() && !PathTools.isAbsolute(candidate)) {
+				candidate = PathTools.join(dirOption, candidate);
+			}
+			string abs = PathTools.absolute(candidate);
+			if (!FileSystem.isFile(abs)) { throw f"goals manifest not found: {abs}"; }
+			return abs;
+		}
+		string cur = PathTools.absolute(dirOption.isEmpty() ? Platform.currentDirectory() : dirOption);
+		while (!cur.isEmpty()) {
+			string candidate = PathTools.join(cur, "goals.toml");
+			if (FileSystem.isFile(candidate)) { return candidate; }
+			string parent = PathTools.dirname(cur);
+			if (parent.isEmpty() || parent == cur) { break; }
+			cur = parent;
+		}
+		return "";
+	}
+
+	/// Formats a ratio in `[0.0, 1.0]` as a one-decimal percentage string (e.g. `"83.3%"`).
+	class string formatPercent(double ratio) {
+		double clamped = ratio < 0.0 ? 0.0 : (ratio > 1.0 ? 1.0 : ratio);
+		long long tenths = (long long)(clamped * 1000.0 + 0.5);
+		return f"{tenths / 10LL}.{tenths % 10LL}%";
+	}
+
+	/// Parses a positive integer option with bounds validation.
+	class int parsePositiveInt(string raw, string flagName, int maxVal = 1000000) {
+		string trimmed = raw.trim();
+		if (trimmed.isEmpty()) { throw f"--{flagName} requires a positive integer"; }
+		long long val = 0LL;
+		for (int i = 0; i < trimmed.length; i++) {
+			char c = trimmed[i];
+			if (!Strings.isDigit(c)) { throw f"--{flagName} must be a positive integer, found '{trimmed}'"; }
+			val = val * 10LL + (long long)(c - '0');
+			if (val > (long long)maxVal) { throw f"--{flagName} must be <= {maxVal}, found '{trimmed}'"; }
+		}
+		if (val < 1LL) { throw f"--{flagName} must be at least 1, found '{trimmed}'"; }
+		return (int)val;
+	}
+
+	/// Parses a positive 64-bit integer option.
+	class long long parsePositiveLong(string raw, string flagName) {
+		string trimmed = raw.trim();
+		if (trimmed.isEmpty()) { throw f"--{flagName} requires a positive integer"; }
+		long long val = 0LL;
+		for (int i = 0; i < trimmed.length; i++) {
+			char c = trimmed[i];
+			if (!Strings.isDigit(c) || i > 17) { throw f"--{flagName} must be a positive integer, found '{trimmed}'"; }
+			val = val * 10LL + (long long)(c - '0');
+		}
+		if (val < 1LL) { throw f"--{flagName} must be at least 1, found '{trimmed}'"; }
+		return val;
+	}
+
+	/// Parses a non-negative integer option.
+	class int parseNonNegativeInt(string raw, string flagName, int maxVal = 1000000) {
+		string trimmed = raw.trim();
+		if (trimmed.isEmpty()) { throw f"--{flagName} requires a non-negative integer"; }
+		long long val = 0LL;
+		for (int i = 0; i < trimmed.length; i++) {
+			char c = trimmed[i];
+			if (!Strings.isDigit(c)) { throw f"--{flagName} must be a non-negative integer, found '{trimmed}'"; }
+			val = val * 10LL + (long long)(c - '0');
+			if (val > (long long)maxVal) { throw f"--{flagName} must be <= {maxVal}, found '{trimmed}'"; }
+		}
+		return (int)val;
+	}
+
+	/// Loads JSON receipt check records from `<manifestDir>/build/goals/*.json` if present.
+	class Vector<CheckResultRecord> loadReceiptChecks(string manifestPath) {
+		Vector<CheckResultRecord> out = [];
+		string receiptDir = PathTools.join(PathTools.join(PathTools.dirname(manifestPath), "build"), "goals");
+		if (!FileSystem.isDir(receiptDir)) { return out; }
+		Vector<string> entries = FileSystem.listDir(receiptDir);
+		entries.sort();
+		for name in entries {
+			if (!name.endsWith(".json")) { continue; }
+			string fullPath = PathTools.join(receiptDir, name);
+			if (!FileSystem.isFile(fullPath)) { continue; }
+			try {
+				JSONValue doc = JSONValue.parse(FileSystem.readText(fullPath));
+				if (!doc.isObject() || !doc.has("checks") || !doc.get("checks").isArray()) { continue; }
+				JSONValue checks = doc.get("checks");
+				for (int i = 0; i < checks.length; i++) {
+					JSONValue item = checks.at(i);
+					if (!item.isObject() || !item.has("nodeId") || !item.get("nodeId").isString()) { continue; }
+					string sid = item.has("sessionId") && item.get("sessionId").isString() ? item.get("sessionId").asString() : "";
+					string nodeId = item.get("nodeId").asString();
+					string variant = item.has("variant") && item.get("variant").isString() ? item.get("variant").asString() : "default";
+					string kindName = item.has("checkKind") && item.get("checkKind").isString() ? item.get("checkKind").asString() : "truth";
+					string statusName = item.has("status") && item.get("status").isString() ? item.get("status").asString() : "gap";
+					string summary = item.has("summary") && item.get("summary").isString() ? item.get("summary").asString() : "";
+					string artifactPath = item.has("artifactPath") && item.get("artifactPath").isString() ? item.get("artifactPath").asString() : "";
+					string metricsJson = "{}";
+					if (item.has("metrics") && item.get("metrics").isObject()) {
+						metricsJson = item.get("metrics").stringify();
+					} else if (item.has("metricsJson") && item.get("metricsJson").isString()) {
+						metricsJson = item.get("metricsJson").asString();
+					}
+					out.push(CheckResultRecord(sid, nodeId, variant, CheckKinds.parse(kindName), CheckStatuses.parse(statusName), summary, metricsJson, artifactPath));
+				}
+			} catch (string ignored) {}
+		}
+		return out;
+	}
+
+	/// Loads merged check results from local receipts and `SessionStore` (DB wins on collisions).
+	class Vector<CheckResultRecord> loadChecksForManifest(GoalManifest manifest, string manifestPath, string dbPath) {
+		Vector<CheckResultRecord> merged = GoalsSupport.loadReceiptChecks(manifestPath);
+		if (!dbPath.isEmpty() && FileSystem.isFile(dbPath)) {
+			SessionStore store = SessionStore.openReadOnly(dbPath);
+			try {
+				for rec in store.query().latestChecks(manifest.app) {
+					merged.push(rec);
+				}
+			} finally {
+				store.close();
+			}
+		}
+		return merged;
+	}
+
+	/// Loads command names from a JSON array file or newline-separated text file.
+	class Vector<string> loadCommandList(string filePath) {
+		string abs = PathTools.absolute(filePath);
+		if (!FileSystem.isFile(abs)) { throw f"command list file not found: {abs}"; }
+		string raw = FileSystem.readText(abs).trim();
+		Vector<string> out = [];
+		if (raw.isEmpty()) { return out; }
+		if (raw.startsWith("[")) {
+			JSONValue parsed = JSONValue.parse(raw);
+			if (!parsed.isArray()) { throw f"invalid JSON array in commands file: {abs}"; }
+			for (int i = 0; i < parsed.length; i++) {
+				if (parsed.at(i).isString()) {
+					string val = parsed.at(i).asString().trim();
+					if (!val.isEmpty()) { out.push(val); }
+				}
+			}
+			return out;
+		}
+		for line in Strings.split(raw, "\n") {
+			string trimmed = line.trim();
+			if (!trimmed.isEmpty() && !trimmed.startsWith("#")) { out.push(trimmed); }
+		}
+		return out;
+	}
+
+	/// Formats a compact 5-check cell strip (`T:P P:P U:P C:G B:G`) for one variant.
+	class string formatCheckStrip(Vector<CheckCell> checks, string variant, OutputStyle style) {
+		Vector<string> labels = ["T", "P", "U", "C", "B"];
+		Vector<CheckKind> kinds = CheckKinds.all();
+		Vector<string> parts = [];
+		for (int i = 0; i < kinds.length; i++) {
+			CheckKind kind = kinds.get(i);
+			CheckStatus status = CHECK_STATUS_GAP;
+			for c in checks {
+				if (c.variant == variant && c.checkKind == kind) {
+					status = c.status;
+					break;
+				}
+			}
+			string code = status == CHECK_STATUS_PASS ? "P" : (status == CHECK_STATUS_FAIL ? "F" : "G");
+			string cellText = f"{labels.get(i)}:{code}";
+			if (status == CHECK_STATUS_PASS) { parts.push(style.green(cellText)); }
+			else if (status == CHECK_STATUS_FAIL) { parts.push(style.red(cellText)); }
+			else { parts.push(style.yellow(cellText)); }
+		}
+		return f"[{parts.join(" ")}]";
+	}
+
+	/// Collects distinct variant names appearing in `checks` in declaration order.
+	class Vector<string> cellVariants(Vector<CheckCell> checks) {
+		Vector<string> out = [];
+		Set<string> seen = Set();
+		for c in checks {
+			if (!seen.contains(c.variant)) {
+				seen.add(c.variant);
+				out.push(c.variant);
+			}
+		}
+		return out;
+	}
+
+	/// Builds enriched JSON representation for a `GoalReport`.
+	class JSONValue reportToJSON(GoalReport report, string manifestPath, string dbPath) {
+		JSONValue obj = report.toJSON();
+		obj.set("manifestPath", JSONValue.makeString(manifestPath));
+		obj.set("dbPath", JSONValue.makeString(dbPath));
+		obj.set("passPercent", JSONValue.makeFloat(report.overall.passRatio() * 100.0));
+		obj.set("coveredPercent", JSONValue.makeFloat(report.overall.coveredRatio() * 100.0));
+		return obj;
+	}
+
+	/// Prints a detailed 5-check matrix report for `report`.
+	class void printReportText(GoalReport report, string manifestPath, OutputStyle style) {
+		Console.log(style.bold(f"Goals Report: {report.app}"));
+		Console.log(f"  manifest: {manifestPath}");
+		string passPct = GoalsSupport.formatPercent(report.overall.passRatio());
+		string covPct = GoalsSupport.formatPercent(report.overall.coveredRatio());
+		string summaryLine = f"  overall:  {report.overall.passCount}P / {report.overall.failCount}F / {report.overall.gapCount}G (total {report.overall.totalCount()}, pass {passPct}, covered {covPct})";
+		Console.log(report.overall.failCount > 0 ? style.red(summaryLine) : (report.overall.isGreen() ? style.green(summaryLine) : style.yellow(summaryLine)));
+
+		for goal in report.goals {
+			string gPct = GoalsSupport.formatPercent(goal.summary.passRatio());
+			Console.log(style.bold(f"Goal {goal.nodeId} ({goal.title})  {gPct}  [{goal.summary.passCount}P/{goal.summary.failCount}F/{goal.summary.gapCount}G]"));
+			for journey in goal.children {
+				GoalsSupport.printJourneyRollup(journey, "  ", style);
+			}
+		}
+		if (!report.orphanJourneys.isEmpty()) {
+			Console.log(style.yellow(f"Orphan Journeys ({report.orphanJourneys.length}):"));
+			for journey in report.orphanJourneys {
+				GoalsSupport.printJourneyRollup(journey, "  ", style);
+			}
+		}
+		if (!report.validationIssues.isEmpty()) {
+			Console.log(style.red(f"Validation issues ({report.validationIssues.length}):"));
+			for issue in report.validationIssues {
+				Console.log(f"  [{issue.severity}] {issue.code} ({issue.nodeId}): {issue.message}");
+			}
+		}
+	}
+
+	private class void printJourneyRollup(NodeRollup journey, string indent, OutputStyle style) {
+		string jPct = GoalsSupport.formatPercent(journey.summary.passRatio());
+		Vector<string> jVars = GoalsSupport.cellVariants(journey.checks);
+		string firstStrip = jVars.isEmpty() ? "" : f" {GoalsSupport.formatCheckStrip(journey.checks, jVars.get(0), style)}";
+		Console.log(f"{indent}Journey {journey.nodeId} ({journey.title}) {jPct}{firstStrip}");
+		for (int i = 1; i < jVars.length; i++) {
+			string v = jVars.get(i);
+			Console.log(f"{indent}  variant={v} {GoalsSupport.formatCheckStrip(journey.checks, v, style)}");
+		}
+		for action in journey.children {
+			Vector<string> aVars = GoalsSupport.cellVariants(action.checks);
+			for v in aVars {
+				string vLabel = v == "default" ? "" : f" [{v}]";
+				Console.log(f"{indent}  Action {action.nodeId}{vLabel} {GoalsSupport.formatCheckStrip(action.checks, v, style)}");
+			}
+		}
+	}
+
+	/// Checks whether `name` is a built-in command excluded from app action mapping.
+	class bool isBuiltInCommand(string name) { return name.startsWith("history.") || name == "commands.state" || name == "document.digest" || name.startsWith("goals.") || name.startsWith("telemetry."); }
+}
+
+/// Implements `btrc-build goals [check|report|run|play|ui]`.
+class GoalsCommand {
+	private OutputStyle style;
+
+	public GoalsCommand() { self.style = OutputStyle(); }
+
+	/// Builds the `CLISpec` for the `goals` subcommand tree.
+	class CLISpec buildSpec() {
+		CLISpec goalsCmd = CLISpec("goals", "Validate goals.toml, inspect 5-check coverage, run goal suites, play journeys, or launch btrc-goals");
+		CLISpec checkCmd = CLISpec("check", "Validate goals.toml schema, command/action coverage, orphan actions, and check receipts");
+		checkCmd.option("--manifest", "PATH", "Path to goals.toml (default: discover upward)", "-m");
+		checkCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		checkCmd.option("--commands", "FILE", "Optional file listing registered Core.Commands names (JSON array or newline-separated)");
+		checkCmd.flag("--strict", "Exit non-zero if any check cell is GAP (in addition to validation errors and FAIL cells)");
+		checkCmd.flag("--json", "Emit JSON output");
+		CLISpec reportCmd = CLISpec("report", "Print per-Goal, Journey, and Action 5-check rollup and coverage percentages");
+		reportCmd.option("--manifest", "PATH", "Path to goals.toml (default: discover upward)", "-m");
+		reportCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		reportCmd.flag("--json", "Emit JSON output");
+		CLISpec runCmd = CLISpec("run", "Run declared test suites or [task.goals-run] for all goals or a specific Goal/Journey/Action ID");
+		runCmd.option("--manifest", "PATH", "Path to goals.toml (default: discover upward)", "-m");
+		runCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		runCmd.option("--target", "TRIPLE", "Compilation target triple");
+		runCmd.option("--jobs", "N", "Maximum parallel test jobs", "-j");
+		runCmd.flag("--dry-run", "Print planned execution commands without running them");
+		runCmd.flag("--verbose", "Print commands and passing test output", "-v");
+		runCmd.positional("id", "Optional Goal, Journey, or Action ID to run", false);
+		CLISpec playCmd = CLISpec("play", "Invoke deterministic non-destructive sandbox playback for a Goal, Journey, or Action");
+		playCmd.option("--manifest", "PATH", "Path to goals.toml (default: discover upward)", "-m");
+		playCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		playCmd.option("--variant", "NAME", "Scenario variant to play (default: default)", "", "default");
+		playCmd.flag("--live", "Run visible paced live playback instead of background CI playback");
+		playCmd.option("--pace-ms", "MS", "Delay between playback steps in milliseconds (default: 0 headless, 350 with --live)");
+		playCmd.flag("--dry-run", "Print planned sandbox playback details and command without executing");
+		playCmd.flag("--verbose", "Print commands as they execute", "-v");
+		playCmd.positional("id", "Goal, Journey, or Action ID to play", true);
+		CLISpec uiCmd = CLISpec("ui", "Launch the standalone btrc-goals native dashboard");
+		uiCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		uiCmd.flag("--dry-run", "Print the btrc-goals launch command without executing it");
+		uiCmd.flag("--verbose", "Print launch command before executing", "-v");
+		uiCmd.positional("dir", "Workspace or multi-repo root directory (default: current directory)", false);
+		goalsCmd.subcommand(checkCmd);
+		goalsCmd.subcommand(reportCmd);
+		goalsCmd.subcommand(runCmd);
+		goalsCmd.subcommand(playCmd);
+		goalsCmd.subcommand(uiCmd);
+		return goalsCmd;
+	}
+
+	/// Dispatches a parsed `btrc-build goals ...` invocation.
+	public int dispatch(CLIParsed rootParsed, CLIParsed goalsParsed) {
+		CLIParsed? action = goalsParsed.subcommand;
+		if (action == null) {
+			Console.error("btrc-build goals: expected a subcommand: check, report, run, play, or ui\nRun 'btrc-build goals --help' for usage.");
+			return 2;
+		}
+		if (goalsParsed.command == "check") { return self.cmdCheck(rootParsed, action); }
+		if (goalsParsed.command == "report") { return self.cmdReport(rootParsed, action); }
+		if (goalsParsed.command == "run") { return self.cmdRun(rootParsed, action); }
+		if (goalsParsed.command == "play") { return self.cmdPlay(rootParsed, action); }
+		if (goalsParsed.command == "ui") { return self.cmdUi(rootParsed, action); }
+		Console.error(f"btrc-build goals: unknown subcommand '{goalsParsed.command}'");
+		return 2;
+	}
+
+	private WorkspaceManifest? tryLoadWorkspace(CLIParsed rootParsed, string fallbackDir) {
+		string explicitWs = rootParsed.option("manifest");
+		string dir = rootParsed.option("dir");
+		if (!explicitWs.isEmpty()) {
+			return WorkspaceManifest.load(explicitWs, dir);
+		}
+		string startDir = !dir.isEmpty() ? dir : fallbackDir;
+		if (startDir.isEmpty()) { startDir = Platform.currentDirectory(); }
+		try {
+			string found = WorkspaceManifest.findManifest(startDir);
+			return WorkspaceManifest.load(found);
+		} catch (string ignored) {
+			return null;
+		}
+	}
+
+	private int cmdCheck(CLIParsed rootParsed, CLIParsed sub) {
+		string manifestPath = GoalsSupport.findGoalsManifest(sub.option("manifest"), rootParsed.option("dir"));
+		string dbPath = GoalsSupport.resolveDbPath(sub.option("db"));
+		GoalManifest manifest = GoalManifest.load(manifestPath);
+		Vector<CheckResultRecord> checks = GoalsSupport.loadChecksForManifest(manifest, manifestPath, dbPath);
+		GoalGraph graph = GoalGraph(manifest);
+		GoalReport report = graph.evaluate(checks, null);
+		string commandsFile = sub.option("commands");
+		if (!commandsFile.isEmpty()) {
+			Vector<string> commandNames = GoalsSupport.loadCommandList(commandsFile);
+			report.validationIssues = graph.validateCommandNames(commandNames, true);
+		}
+
+		int errorCount = 0;
+		for issue in report.validationIssues {
+			if (issue.severity == "error") { errorCount++; }
+		}
+		bool strict = sub.flag("strict");
+		bool ok = errorCount == 0 && report.overall.failCount == 0 && (!strict || report.overall.gapCount == 0);
+
+		if (sub.flag("json")) {
+			JSONValue out = GoalsSupport.reportToJSON(report, manifestPath, dbPath);
+			out.set("ok", JSONValue.makeBool(ok));
+			out.set("strict", JSONValue.makeBool(strict));
+			Console.log(out.stringify());
+			return ok ? 0 : 1;
+		}
+
+		if (errorCount > 0) {
+			Console.error(self.style.red(f"Goals check FAILED: {errorCount} validation error(s) in {manifestPath}"));
+			for issue in report.validationIssues {
+				Console.error(f"  [{issue.severity}] {issue.code} ({issue.nodeId}): {issue.message}");
+			}
+		}
+		if (report.overall.failCount > 0) {
+			Console.error(self.style.red(f"Goals check FAILED: {report.overall.failCount} failing check cell(s)"));
+			for cell in report.unresolved {
+				if (cell.status == CHECK_STATUS_FAIL) {
+					Console.error(f"  FAIL {cell.nodeId} [{cell.variant}] {CheckKinds.name(cell.checkKind)}: {cell.summary}");
+				}
+			}
+		}
+		if (strict && report.overall.gapCount > 0) {
+			Console.error(self.style.yellow(f"Goals check FAILED (--strict): {report.overall.gapCount} uncovered gap cell(s)"));
+		}
+		if (ok) {
+			string passPct = GoalsSupport.formatPercent(report.overall.passRatio());
+			Console.log(self.style.green(f"Goals check PASSED ({manifest.app}): {report.overall.passCount}P/{report.overall.failCount}F/{report.overall.gapCount}G ({passPct} pass)"));
+			for issue in report.validationIssues {
+				if (issue.severity != "error") {
+					Console.log(self.style.yellow(f"  [{issue.severity}] {issue.code} ({issue.nodeId}): {issue.message}"));
+				}
+			}
+		}
+		return ok ? 0 : 1;
+	}
+
+	private int cmdReport(CLIParsed rootParsed, CLIParsed sub) {
+		string manifestPath = GoalsSupport.findGoalsManifest(sub.option("manifest"), rootParsed.option("dir"));
+		string dbPath = GoalsSupport.resolveDbPath(sub.option("db"));
+		GoalManifest manifest = GoalManifest.load(manifestPath);
+		Vector<CheckResultRecord> checks = GoalsSupport.loadChecksForManifest(manifest, manifestPath, dbPath);
+		GoalReport report = GoalGraph(manifest).evaluate(checks, null);
+		if (sub.flag("json")) {
+			Console.log(GoalsSupport.reportToJSON(report, manifestPath, dbPath).stringify());
+			return 0;
+		}
+		GoalsSupport.printReportText(report, manifestPath, self.style);
+		return 0;
+	}
+
+	private int cmdRun(CLIParsed rootParsed, CLIParsed sub) {
+		string manifestPath = GoalsSupport.findGoalsManifest(sub.option("manifest"), rootParsed.option("dir"));
+		string explicitDb = sub.option("db").trim();
+		string dbPath = GoalsSupport.resolveDbPath(explicitDb);
+		GoalManifest manifest = GoalManifest.load(manifestPath);
+		string targetId = sub.positional(0).trim();
+		if (!targetId.isEmpty() && manifest.findGoal(targetId) == null && manifest.findJourney(targetId) == null && manifest.findAction(targetId) == null) {
+			Console.error(self.style.red(f"btrc-build goals run: unknown goal, journey, or action '{targetId}' in {manifestPath}"));
+			return 1;
+		}
+
+		WorkspaceManifest? ws = self.tryLoadWorkspace(rootParsed, PathTools.dirname(manifestPath));
+		if (ws == null) {
+			Console.error("btrc-build goals run: no workspace btrc.toml found to execute goal suites");
+			return 1;
+		}
+		Toolchain toolchain = Toolchain.discover();
+		BuildPlanner planner = BuildPlanner(ws, toolchain);
+		bool dryRun = sub.flag("dry-run");
+		bool verbose = sub.flag("verbose");
+
+		Vector<KeyValueEntry> envVars = [KeyValueEntry("BTRC_TELEMETRY", "1"), KeyValueEntry("BTRC_GOALS_MANIFEST", manifestPath)];
+		if (!explicitDb.isEmpty()) { envVars.push(KeyValueEntry("BTRC_TELEMETRY_DB", dbPath)); }
+		if (!targetId.isEmpty()) { envVars.push(KeyValueEntry("BTRC_GOAL_ID", targetId)); }
+
+		int exitCode = 0;
+		TaskConfig? goalsTask = ws.findTask("goals-run");
+		if (goalsTask != null && !goalsTask.cmd.isEmpty()) {
+			Vector<string> extraArgs = targetId.isEmpty() ? [] : [targetId];
+			ProcessCommand cmd = planner.planTask(goalsTask, extraArgs);
+			for kv in envVars { cmd.setEnv(kv.key, kv.value); }
+			if (dryRun) {
+				Console.log(self.style.cyan(f"[dry-run] goals run ({manifest.app}): {cmd.render()}"));
+				return 0;
+			}
+			if (verbose) { Console.log(self.style.dim(f"+ {cmd.render()}")); }
+			ExecResult res = Process.run(cmd.executable, cmd.args, cwd=cmd.cwd, environment=cmd.envStrings(), unsetEnvironment=cmd.unsetEnv, stdout=COMMAND_OUTPUT_STREAM, stderr=COMMAND_OUTPUT_STREAM, foreground=!Platform.isWindows(), stdinMode=CHILD_STDIN_INHERIT);
+			exitCode = res.code;
+		} else {
+			if (ws.tests.isEmpty()) {
+				Console.error(f"btrc-build goals run: declare [task.goals-run] or [tests.*] in {ws.manifestPath}");
+				return 1;
+			}
+			BuildOptions opts = BuildOptions();
+			opts.target = sub.option("target");
+			opts.jobs = sub.has("jobs") ? GoalsSupport.parsePositiveInt(sub.option("jobs"), "jobs", 64) : 0;
+			opts.dryRun = dryRun;
+			opts.verbose = verbose;
+			opts.extraEnv = envVars;
+			Vector<string> suiteNames = [];
+			if (ws.findTestSuite("goals") != null) { suiteNames.push("goals"); }
+			BuildRunner runner = BuildRunner(ws, toolchain);
+			exitCode = runner.cmdTest(suiteNames, "", opts);
+		}
+
+		if (!dryRun) {
+			Vector<CheckResultRecord> checks = GoalsSupport.loadChecksForManifest(manifest, manifestPath, dbPath);
+			GoalReport updated = GoalGraph(manifest).evaluate(checks, null);
+			Console.log("");
+			GoalsSupport.printReportText(updated, manifestPath, self.style);
+		}
+		return exitCode;
+	}
+
+	private int cmdPlay(CLIParsed rootParsed, CLIParsed sub) {
+		string manifestPath = GoalsSupport.findGoalsManifest(sub.option("manifest"), rootParsed.option("dir"));
+		string explicitDb = sub.option("db").trim();
+		string dbPath = GoalsSupport.resolveDbPath(explicitDb);
+		GoalManifest manifest = GoalManifest.load(manifestPath);
+		string targetId = sub.positional(0).trim();
+		GoalSpec? goal = manifest.findGoal(targetId);
+		JourneySpec? journey = manifest.findJourney(targetId);
+		ActionSpec? action = manifest.findAction(targetId);
+		if (goal == null && journey == null && action == null) {
+			Console.error(self.style.red(f"btrc-build goals play: unknown goal, journey, or action '{targetId}' in {manifestPath}"));
+			return 1;
+		}
+
+		string variant = sub.option("variant", "default").trim();
+		if (variant.isEmpty()) { variant = "default"; }
+		bool live = sub.flag("live");
+		int paceMs = live ? 350 : 0;
+		if (sub.has("pace-ms")) { paceMs = GoalsSupport.parseNonNegativeInt(sub.option("pace-ms"), "pace-ms", 60000); }
+		bool dryRun = sub.flag("dry-run");
+		bool verbose = sub.flag("verbose");
+
+		Vector<KeyValueEntry> envVars = [
+			KeyValueEntry("BTRC_TELEMETRY", "1"),
+			KeyValueEntry("BTRC_GOALS_MANIFEST", manifestPath),
+			KeyValueEntry("BTRC_GOAL_PLAY", targetId),
+			KeyValueEntry("BTRC_GOAL_VARIANT", variant),
+			KeyValueEntry("BTRC_GOAL_PACE_MS", f"{paceMs}"),
+			KeyValueEntry("BTRC_GOAL_LIVE", live ? "1" : "0"),
+		];
+		if (!live) { envVars.push(KeyValueEntry("BTRC_GUI_BACKGROUND", "1")); }
+		if (!explicitDb.isEmpty()) { envVars.push(KeyValueEntry("BTRC_TELEMETRY_DB", dbPath)); }
+
+		string kindLabel = goal != null ? "goal" : (journey != null ? "journey" : "action");
+		string fixtureInfo = journey != null && !journey.fixture.isEmpty() ? f" fixture={journey.fixture}" : (action != null && !action.fixture.isEmpty() ? f" fixture={action.fixture}" : "");
+		int stepCount = 0;
+		if (journey != null) { stepCount = journey.steps.isEmpty() ? journey.actions.length : journey.steps.length; }
+		else if (action != null) { stepCount = action.steps.isEmpty() ? 1 : action.steps.length; }
+		else if (goal != null) { stepCount = goal.journeys.length; }
+
+		WorkspaceManifest? ws = self.tryLoadWorkspace(rootParsed, PathTools.dirname(manifestPath));
+		if (ws == null) {
+			if (dryRun) {
+				Console.log(self.style.cyan(f"[dry-run] goals play {kindLabel} '{targetId}' variant={variant} mode={(live ? "live" : "headless")} pace_ms={paceMs} steps={stepCount}{fixtureInfo}"));
+				return 0;
+			}
+			Console.error("btrc-build goals play: no workspace btrc.toml found with [task.goals-play] or [bin.*]");
+			return 1;
+		}
+
+		Toolchain toolchain = Toolchain.discover();
+		BuildPlanner planner = BuildPlanner(ws, toolchain);
+		Vector<string> playArgs = ["--play-goal", targetId, "--variant", variant, "--pace-ms", f"{paceMs}"];
+		if (live) { playArgs.push("--live"); }
+
+		TaskConfig? playTask = ws.findTask("goals-play");
+		if (playTask != null && !playTask.cmd.isEmpty()) {
+			ProcessCommand cmd = planner.planTask(playTask, playArgs);
+			for kv in envVars { cmd.setEnv(kv.key, kv.value); }
+			if (dryRun) {
+				Console.log(self.style.cyan(f"[dry-run] goals play {kindLabel} '{targetId}' variant={variant} mode={(live ? "live" : "headless")} pace_ms={paceMs} steps={stepCount}{fixtureInfo}"));
+				Console.log(self.style.cyan(f"[dry-run] command: {cmd.render()}"));
+				return 0;
+			}
+			if (verbose) { Console.log(self.style.dim(f"+ {cmd.render()}")); }
+			ExecResult res = Process.run(cmd.executable, cmd.args, cwd=cmd.cwd, environment=cmd.envStrings(), unsetEnvironment=cmd.unsetEnv, stdout=COMMAND_OUTPUT_STREAM, stderr=COMMAND_OUTPUT_STREAM, foreground=!Platform.isWindows(), stdinMode=CHILD_STDIN_INHERIT);
+			return res.code;
+		}
+
+		BinTarget? bin = ws.findBin(manifest.app);
+		if (bin == null && !ws.bins.isEmpty()) { bin = ws.bins.get(0); }
+		if (bin == null) {
+			if (dryRun) {
+				Console.log(self.style.cyan(f"[dry-run] goals play {kindLabel} '{targetId}' variant={variant} mode={(live ? "live" : "headless")} pace_ms={paceMs} steps={stepCount}{fixtureInfo}"));
+				return 0;
+			}
+			Console.error(f"btrc-build goals play: declare [task.goals-play] or [bin.{manifest.app}] in {ws.manifestPath}");
+			return 1;
+		}
+		BuildOptions opts = BuildOptions();
+		opts.dryRun = dryRun;
+		opts.verbose = verbose;
+		opts.extraEnv = envVars;
+		if (dryRun) {
+			Console.log(self.style.cyan(f"[dry-run] goals play {kindLabel} '{targetId}' variant={variant} mode={(live ? "live" : "headless")} pace_ms={paceMs} steps={stepCount}{fixtureInfo}"));
+		}
+		BuildRunner runner = BuildRunner(ws, toolchain);
+		return runner.cmdRun(bin.name, playArgs, opts, false);
+	}
+
+	private int cmdUi(CLIParsed rootParsed, CLIParsed sub) {
+		string targetDir = sub.positional(0).trim();
+		if (targetDir.isEmpty()) { targetDir = rootParsed.option("dir").trim(); }
+		if (targetDir.isEmpty()) { targetDir = Platform.currentDirectory(); }
+		targetDir = PathTools.absolute(targetDir);
+
+		string explicitDb = sub.option("db").trim();
+		string exe = Environment.get("BTRC_GOALS_BIN", "").trim();
+		if (exe.isEmpty()) {
+			exe = Toolchain.findTool("btrc-goals", Toolchain.selfDirectory(), "");
+		}
+		if (exe.isEmpty()) {
+			WorkspaceManifest? ws = self.tryLoadWorkspace(rootParsed, targetDir);
+			if (ws != null) {
+				string localBin = PathTools.join(PathTools.join(PathTools.join(ws.rootDir, ws.workspace.buildDir), "bin"), "btrc-goals");
+				if (FileSystem.isFile(localBin)) { exe = localBin; }
+			}
+		}
+
+		bool dryRun = sub.flag("dry-run");
+		bool verbose = sub.flag("verbose");
+		string launchExe = exe.isEmpty() ? "btrc-goals" : exe;
+		ProcessCommand cmd = ProcessCommand("goals ui", launchExe, targetDir);
+		cmd.args.push(targetDir);
+		if (!explicitDb.isEmpty()) {
+			cmd.args.push("--db");
+			cmd.args.push(GoalsSupport.resolveDbPath(explicitDb));
+		}
+
+		if (dryRun) {
+			Console.log(self.style.cyan(f"[dry-run] launch btrc-goals: {cmd.render()}"));
+			return 0;
+		}
+		if (exe.isEmpty()) {
+			Console.error("btrc-build goals ui: 'btrc-goals' binary not found on PATH (build with 'nix build .#btrc-goals' or set BTRC_GOALS_BIN)");
+			return 1;
+		}
+		if (verbose) { Console.log(self.style.dim(f"+ {cmd.render()}")); }
+		ExecResult res = Process.run(cmd.executable, cmd.args, cwd=cmd.cwd, environment=cmd.envStrings(), unsetEnvironment=cmd.unsetEnv, stdout=COMMAND_OUTPUT_STREAM, stderr=COMMAND_OUTPUT_STREAM, foreground=!Platform.isWindows(), stdinMode=CHILD_STDIN_INHERIT);
+		return res.code;
+	}
+}

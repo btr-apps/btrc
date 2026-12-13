@@ -1851,6 +1851,38 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("quote", "string", "method", (("string", "raw"),), "Quotes a word so a POSIX shell reads it back as exactly one word."),
         BuiltinMemberSpec("redact", "string", "method", (("string", "text"), ("string", "sensitive"),), "Replaces a secret in a command line with \"***\", including the forms shell quoting gives it."),
     )),
+    ("SessionKinds", (
+        BuiltinMemberSpec("name", "string", "method", (("SessionKind", "kind"),), "Canonical wire/database name for `kind`."),
+        BuiltinMemberSpec("parse", "SessionKind", "method", (("string", "text"),), "Parses a canonical session kind name."),
+    )),
+    ("TelemetryEventKinds", (
+        BuiltinMemberSpec("name", "string", "method", (("TelemetryEventKind", "kind"),), "Canonical wire/database name for `kind`."),
+        BuiltinMemberSpec("parse", "TelemetryEventKind", "method", (("string", "text"),), "Parses a canonical event kind name."),
+    )),
+    ("CheckKinds", (
+        BuiltinMemberSpec("name", "string", "method", (("CheckKind", "kind"),), "Canonical wire/database name for `kind`."),
+        BuiltinMemberSpec("parse", "CheckKind", "method", (("string", "text"),), "Parses a canonical check kind name."),
+        BuiltinMemberSpec("all", "Vector<CheckKind>", "method", (), "All five check kinds in canonical matrix order."),
+    )),
+    ("CheckStatuses", (
+        BuiltinMemberSpec("name", "string", "method", (("CheckStatus", "status"),), "Canonical wire/database name for `status`."),
+        BuiltinMemberSpec("parse", "CheckStatus", "method", (("string", "text"),), "Parses a canonical check status name."),
+    )),
+    ("Telemetry", (
+        BuiltinMemberSpec("refreshFromEnvironment", "void", "method", (), "Re-reads the `BTRC_TELEMETRY` environment variable."),
+        BuiltinMemberSpec("setEnabled", "void", "method", (("bool", "enabled"),), "Enables or disables process-wide user telemetry."),
+        BuiltinMemberSpec("isEnabled", "bool", "method", (), "Whether user telemetry is currently enabled."),
+        BuiltinMemberSpec("active", "SessionRecorder?", "method", (), "The active process-wide session recorder, or null if none is started."),
+        BuiltinMemberSpec("startSession", "SessionRecorder", "method", (("SessionOptions", "options"), ("ISessionSink?", "sink"),), "Starts a new session recorder."),
+        BuiltinMemberSpec("stopSession", "void", "method", (), "Flushes and closes the active process-wide session, if any."),
+        BuiltinMemberSpec("recordAction", "void", "method", (("string", "name"), ("string", "source"), ("long long", "durationUs"), ("bool", "ok"), ("string", "detailJson"),), "Records an action on the active session. Zero overhead when off."),
+        BuiltinMemberSpec("recordNav", "void", "method", (("string", "viewName"), ("string", "source"), ("long long", "durationUs"), ("string", "detailJson"),), "Records a navigation event on the active session. Zero overhead when off."),
+        BuiltinMemberSpec("recordError", "void", "method", (("string", "name"), ("string", "message"), ("string", "source"), ("string", "detailJson"),), "Records an error on the active session. Zero overhead when off."),
+        BuiltinMemberSpec("recordMetric", "void", "method", (("string", "name"), ("double", "value"), ("string", "unit"), ("string", "detailJson"),), "Records a numeric metric on the active session. Zero overhead when off."),
+        BuiltinMemberSpec("markGoal", "void", "method", (("string", "goal"),), "Marks the active user goal. Zero overhead when off."),
+        BuiltinMemberSpec("recordCheck", "void", "method", (("string", "nodeId"), ("string", "variant"), ("CheckKind", "checkKind"), ("CheckStatus", "status"), ("string", "summary"), ("string", "metricsJson"), ("string", "artifactPath"),), "Records a goal check result on the active session."),
+        BuiltinMemberSpec("attachCommands", "void", "method", (("Commands", "commands"),), "Attaches the active session recorder to `commands` when active and enabled."),
+    )),
     ("Console", (
         BuiltinMemberSpec("log", "void", "method", (("string", "msg"),), "Writes a message and a newline to standard output."),
         BuiltinMemberSpec("error", "void", "method", (("string", "msg"),), "Writes a message and a newline to standard error."),
@@ -1875,6 +1907,12 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("prompt", "string", "method", (("string", "label"),), "Shows a label on standard error and reads one line from standard input without echoing it."),
         BuiltinMemberSpec("signalReadDescriptor", "int", "method", (), "The read end of the Unix prompt's signal self-pipe."),
         BuiltinMemberSpec("signalWriteDescriptor", "int", "method", (), "The write end of the Unix prompt's signal self-pipe."),
+    )),
+    ("GoalPlayStates", (
+        BuiltinMemberSpec("name", "string", "method", (("GoalPlayState", "state"),), "Canonical name for `state`."),
+    )),
+    ("GoalsMCP", (
+        BuiltinMemberSpec("attach", "void", "method", (("Commands", "commands"), ("GoalManifest", "manifest"), ("GoalPlayer", "player"), ("SessionStore", "store"), ("string", "fixtureRoot"),), "Registers `goals.tree`, `goals.gaps`, `goals.play`, `goals.stop`, `telemetry.sessions`, and `telemetry.inspect` on `commands.registry`."),
     )),
     ("QAProcessMetrics", (
         BuiltinMemberSpec("setAllocationCounting", "void", "method", (("bool", "enabled"),), "Explicitly enables or disables `allocations()` counter reporting for the current process."),

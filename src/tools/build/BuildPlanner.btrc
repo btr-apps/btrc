@@ -335,6 +335,8 @@ class BuildOptions {
 	public bool bundle;
 	/// Builds every binary with `--module-units`, whatever the manifest says (`watch` sets it).
 	public bool forceModuleUnits;
+	/// Additional environment variables forwarded to executed test and binary processes.
+	public Vector<KeyValueEntry> extraEnv;
 
 	public BuildOptions() {
 		self.releaseMode = false;
@@ -346,6 +348,7 @@ class BuildOptions {
 		self.verbose = false;
 		self.bundle = false;
 		self.forceModuleUnits = false;
+		self.extraEnv = [];
 	}
 }
 

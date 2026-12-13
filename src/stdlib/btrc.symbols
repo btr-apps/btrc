@@ -1,4 +1,4 @@
-btrc-symbols 1 813f5b4e-7640308-491
+btrc-symbols 1 a0139df2-7789162-501
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -213,6 +213,7 @@ AccessibleRole	UI/Native/AccessibilityTree.btrc
 ActionMailbox	UI/Native/ActionMailbox.btrc
 ActionMailboxBudget	UI/Native/ActionMailbox.btrc
 ActionMailboxReservation	UI/Native/ActionMailbox.btrc
+ActionSpec	Testing/Goals/GoalManifest.btrc
 ActiveTheme	UI/Theme/ActiveTheme.btrc
 AdamSettings	ML/Kernels.btrc
 AdamW	ML/Optimizers.btrc
@@ -507,6 +508,14 @@ CANVAS2D_STROKE_ROUNDED_RECT	UI/Native/Canvas2D.btrc
 CANVAS2D_STROKE_WIDTH	UI/Native/Canvas2D.btrc
 CANVAS2D_TRANSFORM	UI/Native/Canvas2D.btrc
 CFA_XTRANS_6X6	Media/Image/RawMosaic.btrc
+CHECK_BUDGET	System/Telemetry/SessionStore.btrc
+CHECK_CRAFT	System/Telemetry/SessionStore.btrc
+CHECK_PARITY	System/Telemetry/SessionStore.btrc
+CHECK_STATUS_FAIL	System/Telemetry/SessionStore.btrc
+CHECK_STATUS_GAP	System/Telemetry/SessionStore.btrc
+CHECK_STATUS_PASS	System/Telemetry/SessionStore.btrc
+CHECK_TRUTH	System/Telemetry/SessionStore.btrc
+CHECK_UNDO	System/Telemetry/SessionStore.btrc
 CHILD_STDIN_INHERIT	System/Process/Command.btrc
 CHILD_STDIN_NULL	System/Process/Command.btrc
 CLIArgs	System/CLI/CLI.btrc
@@ -628,6 +637,12 @@ ChaCha20	Crypto/Primitives/ChaCha20.btrc
 ChaCha20Poly1305	Crypto/Primitives/ChaCha20.btrc
 ChangeRanges	UI/Declarative/PrefabColumns.btrc
 CharacterProperties	Core/Text/CharacterProperties.btrc
+CheckCell	Testing/Goals/GoalGraph.btrc
+CheckKind	System/Telemetry/SessionStore.btrc
+CheckKinds	System/Telemetry/SessionStore.btrc
+CheckResultRecord	System/Telemetry/SessionStore.btrc
+CheckStatus	System/Telemetry/SessionStore.btrc
+CheckStatuses	System/Telemetry/SessionStore.btrc
 ChildDescriptorMapping	System/Process/Command.btrc
 ChildProcess	System/Process/ChildProcess.btrc
 ChildProcessCapture	System/Process/ChildProcess.btrc
@@ -708,6 +723,7 @@ ControlEventContext	UI/Native/ControlEvents.btrc
 ControlMetrics	UI/Native/ViewportMetrics.btrc
 ControlOrigin	UI/Native/ControlEvents.btrc
 ControlPhase	UI/Native/ControlEvents.btrc
+CoverageSummary	Testing/Goals/GoalGraph.btrc
 CursorImage	UI/Native/IView.btrc
 CycleCollector	Core/Memory/CycleCollector.btrc
 DBUS_MESSAGE_TYPE_ERROR	Interop/DBus/DBusMessage.btrc
@@ -1088,6 +1104,12 @@ GGUF_VALUE_UINT16	ML/GGUFHeader.btrc
 GGUF_VALUE_UINT32	ML/GGUFHeader.btrc
 GGUF_VALUE_UINT64	ML/GGUFHeader.btrc
 GGUF_VALUE_UINT8	ML/GGUFHeader.btrc
+GOAL_PLAY_COMPLETED	Testing/Goals/GoalPlayer.btrc
+GOAL_PLAY_FAILED	Testing/Goals/GoalPlayer.btrc
+GOAL_PLAY_IDLE	Testing/Goals/GoalPlayer.btrc
+GOAL_PLAY_PAUSED	Testing/Goals/GoalPlayer.btrc
+GOAL_PLAY_RUNNING	Testing/Goals/GoalPlayer.btrc
+GOAL_PLAY_STOPPED	Testing/Goals/GoalPlayer.btrc
 GPUAddressMode	GPU/GPUSampler.btrc
 GPUAssetPool	GPU/GPUAssetPool.btrc
 GPUBackend	GPU/GPUDevice.btrc
@@ -1319,6 +1341,29 @@ GestureEvent	UI/Interaction/GestureArbiter.btrc
 GestureKind	UI/Interaction/GestureArbiter.btrc
 GesturePhase	UI/Interaction/GestureArbiter.btrc
 Glob	Core/Text/Glob.btrc
+GoalBudget	Testing/Goals/GoalManifest.btrc
+GoalGraph	Testing/Goals/GoalGraph.btrc
+GoalManifest	Testing/Goals/GoalManifest.btrc
+GoalPlayOptions	Testing/Goals/GoalPlayer.btrc
+GoalPlayResult	Testing/Goals/GoalPlayer.btrc
+GoalPlayState	Testing/Goals/GoalPlayer.btrc
+GoalPlayStates	Testing/Goals/GoalPlayer.btrc
+GoalPlayer	Testing/Goals/GoalPlayer.btrc
+GoalReport	Testing/Goals/GoalGraph.btrc
+GoalRunner	Testing/Goals/GoalRunner.btrc
+GoalSandbox	Testing/Goals/GoalSandbox.btrc
+GoalSandboxCleaner	Testing/Goals/GoalSandbox.btrc
+GoalScale	Testing/Goals/GoalManifest.btrc
+GoalSession	Testing/Goals/GoalRunner.btrc
+GoalSpec	Testing/Goals/GoalManifest.btrc
+GoalStepEvent	Testing/Goals/GoalPlayer.btrc
+GoalStepSpec	Testing/Goals/GoalManifest.btrc
+GoalValidationIssue	Testing/Goals/GoalGraph.btrc
+GoalsGapsQuery	Testing/Goals/GoalsMCP.btrc
+GoalsMCP	Testing/Goals/GoalsMCP.btrc
+GoalsPlayCommand	Testing/Goals/GoalsMCP.btrc
+GoalsStopCommand	Testing/Goals/GoalsMCP.btrc
+GoalsTreeQuery	Testing/Goals/GoalsMCP.btrc
 GracefulStop	System/Process/ChildProcess.btrc
 GraphCLI	System/Graph/Graph.btrc
 GraphNode	System/Graph/Graph.btrc
@@ -1464,6 +1509,8 @@ IGalleryCovers	UI/Declarative/GalleryCards.btrc
 IGalleryTitles	UI/Declarative/GalleryCards.btrc
 IGamepadListener	Hardware/Gamepad/GamepadTypes.btrc
 IGestureHandler	UI/Interaction/GestureArbiter.btrc
+IGoalPlayObserver	Testing/Goals/GoalPlayer.btrc
+IGoalPlaybook	Testing/Goals/GoalPlayer.btrc
 IGrid	UI/Native/IGrid.btrc
 IHIDDevice	Hardware/HID/HIDDevice.btrc
 IHTTPByteStream	Net/HTTP/HTTPExchange.btrc
@@ -1590,6 +1637,7 @@ IScrollVisibility	UI/Scroll/IScrollItems.btrc
 ISearchFieldHandler	UI/Native/SearchField.btrc
 ISelect	UI/Native/ISelect.btrc
 ISelectionControlEventHandler	UI/Native/ISelect.btrc
+ISessionSink	System/Telemetry/SessionStore.btrc
 ISharedFrameHandler	UI/Native/ISharedFrameView.btrc
 ISharedFrameView	UI/Native/ISharedFrameView.btrc
 ISignalGPUBuffer	Media/DSP/Signal.btrc
@@ -1787,6 +1835,7 @@ JSON_STRING	Core/Data/JSON.btrc
 JavaVirtualMachine	Interop/Java/JavaVirtualMachine.btrc
 JoiningType	Core/Text/CharacterProperties.btrc
 JournalTransaction	Core/Commands/CommandJournal.btrc
+JourneySpec	Testing/Goals/GoalManifest.btrc
 KEYBOARD_GROUP_GRID	UI/Interaction/FocusScope.btrc
 KEYBOARD_GROUP_HORIZONTAL	UI/Interaction/FocusScope.btrc
 KEYBOARD_GROUP_VERTICAL	UI/Interaction/FocusScope.btrc
@@ -2091,6 +2140,7 @@ NativeWorker	System/Concurrency/NativeWorker.btrc
 NativeWorkerContext	System/Concurrency/NativeWorker.btrc
 NativeWorkerJoinState	System/Concurrency/NativeWorker.btrc
 NativeWorkerStartKind	System/Concurrency/NativeWorker.btrc
+NodeRollup	Testing/Goals/GoalGraph.btrc
 None	UI/Native/MediaPagerInteraction.btrc
 NormSettings	ML/Kernels.btrc
 NotPending	UI/Native/IWindow.btrc
@@ -2602,6 +2652,10 @@ SELECT_AVAILABILITY_EMPTY	UI/Native/ControlEvents.btrc
 SELECT_AVAILABILITY_ERROR	UI/Native/ControlEvents.btrc
 SELECT_AVAILABILITY_LOADING	UI/Native/ControlEvents.btrc
 SELECT_AVAILABILITY_READY	UI/Native/ControlEvents.btrc
+SESSION_KIND_CI	System/Telemetry/SessionStore.btrc
+SESSION_KIND_EVAL	System/Telemetry/SessionStore.btrc
+SESSION_KIND_PLAYBACK	System/Telemetry/SessionStore.btrc
+SESSION_KIND_USER	System/Telemetry/SessionStore.btrc
 SGD	ML/Optimizers.btrc
 SHA256	Crypto/Hash/SHA256.btrc
 SHA256Buffers	Crypto/Hash/SHA256.btrc
@@ -2702,6 +2756,7 @@ SQLiteDatabase	Data/SQLite/SQLiteDatabase.btrc
 SQLiteLocking	Data/SQLite/SQLiteDatabase.btrc
 SQLiteRow	Data/SQLite/SQLiteRow.btrc
 SQLiteRows	Data/SQLite/SQLiteRow.btrc
+SQLiteSessionSink	System/Telemetry/SessionStore.btrc
 SQLiteStatement	Data/SQLite/SQLiteDatabase.btrc
 SQLiteTransaction	Data/SQLite/SQLiteDatabase.btrc
 SQLiteType	Data/SQLite/SQLiteRow.btrc
@@ -2812,6 +2867,13 @@ SelectOption	UI/Native/ControlEvents.btrc
 SelectTypography	UI/Native/ISelect.btrc
 SelectedPosition	UI/Native/FilmstripScrubber.btrc
 SelectionControlEvent	UI/Native/ControlEvents.btrc
+SessionKind	System/Telemetry/SessionStore.btrc
+SessionKinds	System/Telemetry/SessionStore.btrc
+SessionOptions	System/Telemetry/SessionRecorder.btrc
+SessionQuery	System/Telemetry/SessionStore.btrc
+SessionRecord	System/Telemetry/SessionStore.btrc
+SessionRecorder	System/Telemetry/SessionRecorder.btrc
+SessionStore	System/Telemetry/SessionStore.btrc
 Set	Core/Collections/Set.btrc
 SharedFloatColumn	UI/Declarative/PrefabColumns.btrc
 SharedFrameEndpoint	UI/Native/ISharedFrameView.btrc
@@ -2987,6 +3049,11 @@ TCPStreamRead	Net/Sockets/TCPStream.btrc
 TCP_STREAM_READ_CLOSED	Net/Sockets/TCPStream.btrc
 TCP_STREAM_READ_FAILED	Net/Sockets/TCPStream.btrc
 TCP_STREAM_READ_TIMED_OUT	Net/Sockets/TCPStream.btrc
+TELEMETRY_EVENT_ACTION	System/Telemetry/SessionStore.btrc
+TELEMETRY_EVENT_ERROR	System/Telemetry/SessionStore.btrc
+TELEMETRY_EVENT_MARKER	System/Telemetry/SessionStore.btrc
+TELEMETRY_EVENT_METRIC	System/Telemetry/SessionStore.btrc
+TELEMETRY_EVENT_NAV	System/Telemetry/SessionStore.btrc
 TENSOR_BFLOAT16	ML/Tensor.btrc
 TENSOR_BLOCK_WEIGHTS	ML/Tensor.btrc
 TENSOR_FLOAT	ML/Tensor.btrc
@@ -3172,6 +3239,12 @@ TaskRank	System/Concurrency/TaskScheduler.btrc
 TaskScheduler	System/Concurrency/TaskScheduler.btrc
 TaskSlotState	System/Concurrency/TaskScheduler.btrc
 TaskWorker	System/Concurrency/TaskScheduler.btrc
+Telemetry	System/Telemetry/Telemetry.btrc
+TelemetryEvent	System/Telemetry/SessionStore.btrc
+TelemetryEventKind	System/Telemetry/SessionStore.btrc
+TelemetryEventKinds	System/Telemetry/SessionStore.btrc
+TelemetryInspectQuery	Testing/Goals/GoalsMCP.btrc
+TelemetrySessionsQuery	Testing/Goals/GoalsMCP.btrc
 TemporaryDirectory	System/FileSystem/FileSystemHandles.btrc
 TemporaryDirectoryOpen	System/FileSystem/FileSystemHandles.btrc
 Tensor	ML/Tensor.btrc
@@ -3940,6 +4013,9 @@ btrcStreamingSample	Media/Transport/StreamingClip.btrc
 btrcStreamingTryEnterShared	Media/Transport/StreamingCache.btrc
 btrcTaskSchedulerSharedGuard	System/Concurrency/TaskScheduler.btrc
 btrcTaskSchedulerTryEnterShared	System/Concurrency/TaskScheduler.btrc
+btrcTelemetryEnabled	System/Telemetry/Telemetry.btrc
+btrcTelemetryInitialized	System/Telemetry/Telemetry.btrc
+btrcTelemetrySessionCounter	System/Telemetry/SessionRecorder.btrc
 btrcUiWatchdogAllowBlockingDepth	UI/Native/UIWatchdog.btrc
 btrcUiWatchdogBlockingViolationCount	UI/Native/UIWatchdog.btrc
 btrcUiWatchdogDispatchDepth	UI/Native/UIWatchdog.btrc

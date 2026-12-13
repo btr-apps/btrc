@@ -1345,3 +1345,442 @@ finally:
         refreshed_lock = json.loads(lock_path.read_text(encoding="utf-8"))
         refreshed_app_hash = next(p["manifest-hash"] for p in refreshed_lock["packages"] if p["name"] == "app")
         assert refreshed_app_hash == new_expected_hash
+
+
+def _seed_telemetry_db(db_path: Path) -> None:
+    """Create a realistic SessionStore SQLite WAL database matching Library.System.Telemetry schema."""
+    import sqlite3
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            PRAGMA journal_mode=WAL;
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                app TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                version TEXT NOT NULL,
+                commit_sha TEXT NOT NULL,
+                machine TEXT NOT NULL,
+                display_hz INTEGER NOT NULL,
+                started_ms INTEGER NOT NULL,
+                ended_ms INTEGER NOT NULL,
+                user_goal TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS events (
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                ts_ms INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                source TEXT NOT NULL,
+                duration_us INTEGER NOT NULL,
+                ok INTEGER NOT NULL,
+                detail_json TEXT NOT NULL,
+                PRIMARY KEY(session_id, seq),
+                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS check_results (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                node_id TEXT NOT NULL,
+                variant TEXT NOT NULL,
+                check_kind TEXT NOT NULL,
+                status TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                metrics_json TEXT NOT NULL,
+                artifact_path TEXT NOT NULL,
+                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+            """
+        )
+        conn.executemany(
+            "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            [
+                (
+                    "sess-eval-1",
+                    "demoapp",
+                    "eval",
+                    "0.1.0",
+                    "abc123",
+                    "mac-studio",
+                    120,
+                    1000,
+                    1500,
+                    "journey:rate-flow",
+                ),
+                ("sess-user-1", "demoapp", "user", "0.1.0", "abc123", "mac-studio", 120, 2000, 2900, "cull library"),
+                ("sess-other-1", "otherapp", "ci", "0.2.0", "def456", "linux-ci", 60, 3000, 3400, ""),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            [
+                ("sess-eval-1", 1, 1010, "action", "photo.rate", "SCRIPT", 120, 1, '{"stars":5}'),
+                ("sess-eval-1", 2, 1100, "metric", "frame_ms", "INTERNAL", 0, 1, '{"value":6.2}'),
+                ("sess-user-1", 1, 2050, "nav", "library.grid", "UI", 50, 1, "{}"),
+                ("sess-user-1", 2, 2120, "action", "photo.rate", "MENU", 180, 1, '{"stars":4}'),
+                ("sess-user-1", 3, 2240, "action", "photo.export", "MENU", 900, 1, "{}"),
+                ("sess-user-1", 4, 2360, "action", "photo.secret_shortcut", "KEY", 40, 1, "{}"),
+                ("sess-user-1", 5, 2480, "metric", "frame_ms", "INTERNAL", 0, 1, '{"value":24.5}'),
+                ("sess-user-1", 6, 2600, "error", "export.disk_full", "INTERNAL", 0, 0, '{"code":"ENOSPC"}'),
+                ("sess-user-1", 7, 2700, "marker", "goal.done", "UI", 0, 1, "{}"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO check_results(session_id, node_id, variant, check_kind, status, summary, metrics_json, artifact_path) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
+            [
+                ("sess-eval-1", "rate-flow", "default", "truth", "pass", "rating persisted", '{"steps":2}', ""),
+                ("sess-eval-1", "rate-flow", "default", "parity", "pass", "menu == mcp", "{}", ""),
+                ("sess-eval-1", "rate-flow", "default", "undo", "pass", "undo/redo ok", "{}", ""),
+                ("sess-eval-1", "rate-flow", "default", "craft", "pass", "diff ok", "{}", "artifacts/rate.png"),
+                ("sess-eval-1", "rate-flow", "default", "budget", "pass", "6.2ms <= 8.33ms", '{"frame_ms":6.2}', ""),
+                ("sess-eval-1", "photo.rate", "default", "truth", "pass", "ok", "{}", ""),
+                ("sess-eval-1", "photo.rate", "default", "parity", "pass", "ok", "{}", ""),
+                ("sess-eval-1", "photo.rate", "default", "undo", "pass", "ok", "{}", ""),
+                ("sess-eval-1", "photo.rate", "default", "craft", "pass", "ok", "{}", ""),
+                ("sess-eval-1", "photo.rate", "default", "budget", "pass", "ok", "{}", ""),
+                ("sess-eval-1", "photo.export", "default", "truth", "fail", "missing ICC profile", "{}", ""),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+DEMO_GOALS_TOML = """schema = 1
+app = "demoapp"
+version = "0.1.0"
+
+[scale]
+target = "50000 photos"
+items = 50000
+
+[budget]
+frame_ms = 8.33
+first_frame_ms = 100.0
+memory_mb = 512.0
+zero_alloc_frame = true
+
+[[goal]]
+id = "cull-and-export"
+title = "Cull and Export Library"
+priority = "p0"
+journeys = ["rate-flow"]
+
+[[journey]]
+id = "rate-flow"
+title = "Rate and Export"
+fixture = "fixtures/sample"
+actions = ["photo.rate", "photo.export"]
+variants = ["default"]
+
+[[journey.steps]]
+action = "photo.rate"
+args = '{"stars": 5}'
+
+[[action]]
+id = "photo.rate"
+title = "Rate Photo"
+command = "photo.rate"
+kind = "edit"
+undoable = true
+
+[[action]]
+id = "photo.export"
+title = "Export Photo"
+command = "photo.export"
+kind = "action"
+undoable = false
+"""
+
+
+class TestGoalsAndTelemetryCLI:
+    """End-to-end tests for `btrc-build goals` and `btrc-build telemetry` (#301)."""
+
+    def test_goals_check_and_report_with_db_and_receipts(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        import json
+
+        ws = tmp_path / "demoapp"
+        goals_path = ws / "goals.toml"
+        db_path = tmp_path / "telemetry.db"
+        _write_text(goals_path, DEMO_GOALS_TOML)
+        _seed_telemetry_db(db_path)
+
+        # Help and missing-subcommand behavior.
+        help_goals = _run_cli(btrc_build_bin, ["goals", "--help"], cwd=tmp_path)
+        assert help_goals.returncode == 0
+        assert "check" in help_goals.stdout and "report" in help_goals.stdout and "play" in help_goals.stdout
+        missing_sub = _run_cli(btrc_build_bin, ["goals"], cwd=tmp_path)
+        assert missing_sub.returncode == 2
+
+        # Report works without a workspace btrc.toml and reflects seeded checks.
+        rep_json = _run_cli(
+            btrc_build_bin,
+            ["goals", "report", "--manifest", str(goals_path), "--db", str(db_path), "--json"],
+            cwd=tmp_path,
+        )
+        assert rep_json.returncode == 0, rep_json.stderr
+        data = json.loads(rep_json.stdout)
+        assert data["app"] == "demoapp"
+        assert data["overall"]["pass"] == 11  # 5 journey + 5 photo.rate + 1 undo-exempt photo.export
+        assert data["overall"]["fail"] == 1
+        assert data["overall"]["gap"] == 3
+        assert data["passPercent"] > 70.0
+
+        rep_txt = _run_cli(
+            btrc_build_bin,
+            ["goals", "report", "--manifest", str(goals_path), "--db", str(db_path)],
+            cwd=tmp_path,
+        )
+        assert rep_txt.returncode == 0
+        assert "Goal cull-and-export" in rep_txt.stdout
+        assert "Journey rate-flow" in rep_txt.stdout
+        assert "T:F" in rep_txt.stdout
+
+        # goals check fails because photo.export truth check is FAIL.
+        chk_fail = _run_cli(
+            btrc_build_bin,
+            ["goals", "check", "--manifest", str(goals_path), "--db", str(db_path), "--json"],
+            cwd=tmp_path,
+        )
+        assert chk_fail.returncode == 1
+        assert json.loads(chk_fail.stdout)["ok"] is False
+
+        # Receipt fallback works when DB has no rows yet, and --strict flags GAPs.
+        receipt_path = ws / "build" / "goals" / "eval.json"
+        _write_text(
+            receipt_path,
+            json.dumps(
+                {
+                    "checks": [
+                        {
+                            "nodeId": "photo.export",
+                            "variant": "default",
+                            "checkKind": "truth",
+                            "status": "pass",
+                            "summary": "receipt passed",
+                        }
+                    ]
+                }
+            ),
+        )
+        empty_db = tmp_path / "empty.db"
+        chk_ok = _run_cli(
+            btrc_build_bin,
+            ["goals", "check", "--manifest", str(goals_path), "--db", str(empty_db)],
+            cwd=tmp_path,
+        )
+        assert chk_ok.returncode == 0, chk_ok.stderr
+        assert "Goals check PASSED" in chk_ok.stdout
+        assert not empty_db.exists()  # read-only check never creates a stray DB file
+
+        chk_strict = _run_cli(
+            btrc_build_bin,
+            ["goals", "check", "--manifest", str(goals_path), "--db", str(empty_db), "--strict"],
+            cwd=tmp_path,
+        )
+        assert chk_strict.returncode == 1
+
+        # Command coverage validation catches unmapped registered commands.
+        cmds_file = tmp_path / "commands.json"
+        _write_text(cmds_file, json.dumps(["photo.rate", "photo.export", "photo.unmapped"]))
+        chk_cmds = _run_cli(
+            btrc_build_bin,
+            ["goals", "check", "--manifest", str(goals_path), "--db", str(empty_db), "--commands", str(cmds_file)],
+            cwd=tmp_path,
+        )
+        assert chk_cmds.returncode == 1
+        assert "UNMAPPED_COMMAND" in chk_cmds.stderr
+
+        # Orphan action validation fails goals check.
+        orphan_goals = tmp_path / "orphan.toml"
+        _write_text(
+            orphan_goals,
+            DEMO_GOALS_TOML + '\n[[action]]\nid = "photo.orphan"\ntitle = "Orphan"\ncommand = "photo.orphan"\n',
+        )
+        chk_orphan = _run_cli(
+            btrc_build_bin,
+            ["goals", "check", "--manifest", str(orphan_goals), "--db", str(empty_db)],
+            cwd=tmp_path,
+        )
+        assert chk_orphan.returncode == 1
+        assert "UNREFERENCED_ACTION" in chk_orphan.stderr
+
+    def test_goals_run_play_and_ui(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        ws = tmp_path / "ws"
+        goals_path = ws / "goals.toml"
+        db_path = tmp_path / "telemetry.db"
+        _write_text(goals_path, DEMO_GOALS_TOML)
+        _write_text(
+            ws / "btrc.toml",
+            f"""manifest-version = 1
+
+[workspace]
+build_dir = "build"
+
+[task.goals-run]
+cmd = ["{sys.executable}", "-c", "import os, sys; print('RUN', os.environ.get('BTRC_TELEMETRY'), os.environ.get('BTRC_GOAL_ID'), sys.argv[1:])"]
+
+[task.goals-play]
+cmd = ["{sys.executable}", "-c", "import os, sys; print('PLAY', os.environ.get('BTRC_GOAL_PLAY'), os.environ.get('BTRC_GOAL_VARIANT'), os.environ.get('BTRC_GOAL_PACE_MS'), os.environ.get('BTRC_GUI_BACKGROUND', ''), sys.argv[1:])"]
+""",
+        )
+
+        # Unknown ID rejected cleanly.
+        bad_run = _run_cli(btrc_build_bin, ["goals", "run", "does-not-exist", "--manifest", str(goals_path)], cwd=ws)
+        assert bad_run.returncode == 1
+
+        # goals run executes [task.goals-run] with telemetry env vars.
+        run_res = _run_cli(
+            btrc_build_bin,
+            ["goals", "run", "rate-flow", "--manifest", str(goals_path), "--db", str(db_path)],
+            cwd=ws,
+        )
+        assert run_res.returncode == 0, f"{run_res.stdout}\n{run_res.stderr}"
+        assert "RUN 1 rate-flow ['rate-flow']" in run_res.stdout
+        assert "Goals Report: demoapp" in run_res.stdout
+
+        # goals play --dry-run distinguishes headless vs --live --pace-ms.
+        play_bg = _run_cli(
+            btrc_build_bin,
+            ["goals", "play", "rate-flow", "--variant", "default", "--dry-run", "--manifest", str(goals_path)],
+            cwd=ws,
+        )
+        assert play_bg.returncode == 0, play_bg.stderr
+        assert "mode=headless pace_ms=0" in play_bg.stdout
+        assert "BTRC_GUI_BACKGROUND=1" in play_bg.stdout
+
+        play_live = _run_cli(
+            btrc_build_bin,
+            ["goals", "play", "rate-flow", "--live", "--pace-ms", "250", "--dry-run", "--manifest", str(goals_path)],
+            cwd=ws,
+        )
+        assert play_live.returncode == 0, play_live.stderr
+        assert "mode=live pace_ms=250" in play_live.stdout
+        assert "BTRC_GUI_BACKGROUND=1" not in play_live.stdout
+
+        # Live execution of [task.goals-play].
+        play_exec = _run_cli(
+            btrc_build_bin,
+            ["goals", "play", "rate-flow", "--variant", "default", "--manifest", str(goals_path), "--db", str(db_path)],
+            cwd=ws,
+        )
+        assert play_exec.returncode == 0, play_exec.stderr
+        assert "PLAY rate-flow default 0 1" in play_exec.stdout
+
+        # goals ui --dry-run and real launch via BTRC_GOALS_BIN.
+        ui_dry = _run_cli(btrc_build_bin, ["goals", "ui", str(ws), "--db", str(db_path), "--dry-run"], cwd=tmp_path)
+        assert ui_dry.returncode == 0
+        assert "[dry-run] launch btrc-goals:" in ui_dry.stdout
+        if os.name == "posix":
+            fake_ui = tmp_path / "fake-btrc-goals"
+            _write_text(fake_ui, f"#!{sys.executable}\nimport sys; print('UI_ARGS', sys.argv[1:])\n")
+            fake_ui.chmod(0o755)
+            ui_run = _run_cli(
+                btrc_build_bin,
+                ["goals", "ui", str(ws), "--db", str(db_path)],
+                cwd=tmp_path,
+                extra_env={"BTRC_GOALS_BIN": str(fake_ui)},
+            )
+            assert ui_run.returncode == 0, ui_run.stderr
+            assert "UI_ARGS" in ui_run.stdout and str(ws.resolve()) in ui_run.stdout
+
+    def test_telemetry_sessions_inspect_gaps_and_prune(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        import json
+
+        ws = tmp_path / "demoapp"
+        goals_path = ws / "goals.toml"
+        db_path = tmp_path / "telemetry.db"
+        _write_text(goals_path, DEMO_GOALS_TOML)
+        _seed_telemetry_db(db_path)
+
+        # telemetry sessions filters by app & kind.
+        sess_res = _run_cli(
+            btrc_build_bin,
+            [
+                "telemetry",
+                "sessions",
+                "--app",
+                "demoapp",
+                "--kind",
+                "user",
+                "--limit",
+                "5",
+                "--db",
+                str(db_path),
+                "--json",
+            ],
+            cwd=tmp_path,
+        )
+        assert sess_res.returncode == 0, sess_res.stderr
+        sess_data = json.loads(sess_res.stdout)
+        assert sess_data["count"] == 1
+        assert sess_data["sessions"][0]["id"] == "sess-user-1"
+
+        # telemetry inspect --last dumps chronological trace + hitch/error counts + goalsDiff.
+        insp_res = _run_cli(
+            btrc_build_bin,
+            [
+                "telemetry",
+                "inspect",
+                "--app",
+                "demoapp",
+                "--last",
+                "--manifest",
+                str(goals_path),
+                "--db",
+                str(db_path),
+                "--json",
+            ],
+            cwd=tmp_path,
+        )
+        assert insp_res.returncode == 0, insp_res.stderr
+        insp = json.loads(insp_res.stdout)
+        assert insp["session"]["id"] == "sess-user-1"
+        assert insp["eventCount"] == 7
+        assert insp["errorCount"] == 1
+        assert insp["hitchCount"] == 1
+        assert set(insp["goalsDiff"]["matchedActions"]) == {"photo.rate", "photo.export"}
+        assert insp["goalsDiff"]["unmappedActions"] == ["photo.secret_shortcut"]
+
+        insp_txt = _run_cli(
+            btrc_build_bin,
+            ["telemetry", "inspect", "--session", "sess-eval-1", "--manifest", str(goals_path), "--db", str(db_path)],
+            cwd=tmp_path,
+        )
+        assert insp_txt.returncode == 0
+        assert "Session sess-eval-1" in insp_txt.stdout
+        assert "photo.rate" in insp_txt.stdout
+        assert "unexercised actions: 1 (photo.export)" in insp_txt.stdout
+
+        # telemetry gaps reports 5-check gaps + user actions missing eval + undeclared user actions.
+        gaps_res = _run_cli(
+            btrc_build_bin,
+            ["telemetry", "gaps", "--manifest", str(goals_path), "--db", str(db_path), "--json"],
+            cwd=tmp_path,
+        )
+        assert gaps_res.returncode == 0, gaps_res.stderr
+        gaps = json.loads(gaps_res.stdout)
+        assert len(gaps["checkGaps"]) == 4  # 1 fail + 3 gaps
+        assert gaps["userNotInEval"] == ["photo.export", "photo.secret_shortcut"]
+        assert gaps["userNotInManifest"] == ["photo.secret_shortcut"]
+
+        # telemetry prune shrinks older sessions when cap is below current DB size, keeping newest.
+        prune_res = _run_cli(
+            btrc_build_bin,
+            ["telemetry", "prune", "--max-bytes", "1024", "--db", str(db_path), "--json"],
+            cwd=tmp_path,
+        )
+        assert prune_res.returncode == 0, prune_res.stderr
+        prune_data = json.loads(prune_res.stdout)
+        assert prune_data["prunedSessions"] == 2
+        after = json.loads(
+            _run_cli(btrc_build_bin, ["telemetry", "sessions", "--db", str(db_path), "--json"], cwd=tmp_path).stdout
+        )
+        assert after["count"] == 1
+        assert after["sessions"][0]["id"] == "sess-other-1"

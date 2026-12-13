@@ -427,6 +427,51 @@ name = "retire"
 doc = "Once consumed, the ring owns the charge. Native tracking cleanup may retire its token again without releasing the queued click's storage."
 
 [[members]]
+type = "ActionSpec"
+name = "command"
+doc = "Registered `Core.Commands` command name."
+
+[[members]]
+type = "ActionSpec"
+name = "fixture"
+doc = "Optional seed fixture name or relative path for isolated playback."
+
+[[members]]
+type = "ActionSpec"
+name = "id"
+doc = "Unique action identifier (typically equal to the `Core.Commands` name)."
+
+[[members]]
+type = "ActionSpec"
+name = "kind"
+doc = "Command kind (`\"edit\"`, `\"view\"`, `\"action\"`, `\"destructive\"`, or `\"query\"`)."
+
+[[members]]
+type = "ActionSpec"
+name = "steps"
+doc = "Optional declarative playback steps for standalone action playback."
+
+[[members]]
+type = "ActionSpec"
+name = "title"
+doc = "Human-readable title."
+
+[[members]]
+type = "ActionSpec"
+name = "toJSON"
+doc = "Serializes this action specification to JSON."
+
+[[members]]
+type = "ActionSpec"
+name = "undoable"
+doc = "Whether this action participates in universal undo/redo verification."
+
+[[members]]
+type = "ActionSpec"
+name = "variants"
+doc = "Scenario variants to evaluate (defaults to `[\"default\"]`)."
+
+[[members]]
 type = "ActiveTheme"
 name = "appearanceChanged"
 doc = "Takes a new system reading. In `THEME_MODE_SYSTEM` it may switch the variant; the accent, high contrast and reduced transparency apply in every mode, as far as the definition uses them."
@@ -6192,6 +6237,116 @@ name = "script"
 doc = "The script of a code point as an index: 0 is Common, 1 is Inherited and 2 is Unknown."
 
 [[members]]
+type = "CheckCell"
+name = "artifactPath"
+doc = "Optional local artifact path."
+
+[[members]]
+type = "CheckCell"
+name = "checkKind"
+doc = "Which of the 5 checks this cell represents."
+
+[[members]]
+type = "CheckCell"
+name = "metricsJson"
+doc = "Measured metrics JSON object string."
+
+[[members]]
+type = "CheckCell"
+name = "nodeId"
+doc = "Goal, journey, or action identifier."
+
+[[members]]
+type = "CheckCell"
+name = "status"
+doc = "Current evaluated status (`PASS`, `FAIL`, or `GAP`)."
+
+[[members]]
+type = "CheckCell"
+name = "summary"
+doc = "Short explanation of the result or gap."
+
+[[members]]
+type = "CheckCell"
+name = "toJSON"
+doc = "Serializes this cell to JSON."
+
+[[members]]
+type = "CheckCell"
+name = "variant"
+doc = "Variant name (e.g., `\"default\"` or `\"50k\"`)."
+
+[[members]]
+type = "CheckKinds"
+name = "all"
+doc = "All five check kinds in canonical matrix order."
+
+[[members]]
+type = "CheckKinds"
+name = "name"
+doc = "Canonical wire/database name for `kind`."
+
+[[members]]
+type = "CheckKinds"
+name = "parse"
+doc = "Parses a canonical check kind name."
+
+[[members]]
+type = "CheckResultRecord"
+name = "artifactPath"
+doc = "Optional path to a local screenshot, filmstrip, or log artifact."
+
+[[members]]
+type = "CheckResultRecord"
+name = "checkKind"
+doc = "Which of the five checks was evaluated."
+
+[[members]]
+type = "CheckResultRecord"
+name = "metricsJson"
+doc = "Structured JSON object of measured metrics."
+
+[[members]]
+type = "CheckResultRecord"
+name = "nodeId"
+doc = "Goal, journey, or action node identifier."
+
+[[members]]
+type = "CheckResultRecord"
+name = "sessionId"
+doc = "Owning session identifier."
+
+[[members]]
+type = "CheckResultRecord"
+name = "status"
+doc = "Whether the check passed, failed, or remains a gap."
+
+[[members]]
+type = "CheckResultRecord"
+name = "summary"
+doc = "Human-readable one-line summary of the outcome."
+
+[[members]]
+type = "CheckResultRecord"
+name = "toJSON"
+doc = "Serializes this check result as a JSON object."
+
+[[members]]
+type = "CheckResultRecord"
+name = "variant"
+doc = "Scenario variant name (such as `\"default\"` or `\"50k\"`)."
+
+[[members]]
+type = "CheckStatuses"
+name = "name"
+doc = "Canonical wire/database name for `status`."
+
+[[members]]
+type = "CheckStatuses"
+name = "parse"
+doc = "Parses a canonical check status name."
+
+[[members]]
 type = "ChildDescriptorMapping"
 name = "childDescriptor"
 doc = "The number the child sees it as: 3 or more, and below the process's descriptor limit minus one."
@@ -8585,6 +8740,56 @@ doc = "Minimum interactive hit-target size in logical points for the current com
 type = "ControlMetrics"
 name = "minimumHitTargetForPlatform"
 doc = "Minimum interactive hit-target size in logical points for the named platform (`\"macOS\"`, `\"Linux\"`, `\"Windows\"`, `\"iOS\"`, `\"Android\"`, or `\"Web\"`)."
+
+[[members]]
+type = "CoverageSummary"
+name = "addStatus"
+doc = "Adds one status into the counts."
+
+[[members]]
+type = "CoverageSummary"
+name = "coveredRatio"
+doc = "Fraction of check cells with either pass or fail evidence in `[0.0, 1.0]`."
+
+[[members]]
+type = "CoverageSummary"
+name = "failCount"
+doc = "Number of failing check cells."
+
+[[members]]
+type = "CoverageSummary"
+name = "gapCount"
+doc = "Number of uncovered (gap) check cells."
+
+[[members]]
+type = "CoverageSummary"
+name = "isGreen"
+doc = "True when there are zero failures and zero gaps."
+
+[[members]]
+type = "CoverageSummary"
+name = "merge"
+doc = "Accumulates another summary's counts into this summary."
+
+[[members]]
+type = "CoverageSummary"
+name = "passCount"
+doc = "Number of passing check cells."
+
+[[members]]
+type = "CoverageSummary"
+name = "passRatio"
+doc = "Fraction of check cells passing in `[0.0, 1.0]`."
+
+[[members]]
+type = "CoverageSummary"
+name = "toJSON"
+doc = "Serializes this summary to JSON."
+
+[[members]]
+type = "CoverageSummary"
+name = "totalCount"
+doc = "Total check cells counted."
 
 [[members]]
 type = "CursorImage"
@@ -18117,6 +18322,731 @@ name = "matches"
 doc = "Whether `text` matches `pattern` from start to end."
 
 [[members]]
+type = "GoalBudget"
+name = "audioDeadlineMs"
+doc = "Maximum realtime audio callback deadline in milliseconds (0 if no audio)."
+
+[[members]]
+type = "GoalBudget"
+name = "firstFrameMs"
+doc = "Maximum time to first usable frame in milliseconds."
+
+[[members]]
+type = "GoalBudget"
+name = "frameMs"
+doc = "Maximum allowed per-frame time in milliseconds (e.g. `8.33` for 120 Hz)."
+
+[[members]]
+type = "GoalBudget"
+name = "memoryMb"
+doc = "Maximum resident memory budget in megabytes."
+
+[[members]]
+type = "GoalBudget"
+name = "toJSON"
+doc = "Serializes this budget specification to JSON."
+
+[[members]]
+type = "GoalBudget"
+name = "zeroAllocFrame"
+doc = "Whether the steady-state frame loop requires zero heap allocations."
+
+[[members]]
+type = "GoalGraph"
+name = "evaluate"
+doc = "Evaluates the full 5-check matrix across all goals, journeys, and actions."
+
+[[members]]
+type = "GoalGraph"
+name = "manifest"
+doc = "The underlying `GoalManifest`."
+
+[[members]]
+type = "GoalGraph"
+name = "validate"
+doc = "Validates manifest structure and, when `commands` is non-null, verifies 100% command-to-action mapping against `commands.registry`."
+
+[[members]]
+type = "GoalGraph"
+name = "validateCommandNames"
+doc = "Validates manifest integrity and command-to-action mapping against `commandNames`."
+
+[[members]]
+type = "GoalManifest"
+name = "actions"
+doc = "Command-backed actions."
+
+[[members]]
+type = "GoalManifest"
+name = "app"
+doc = "Application identifier (e.g., `\"btrphoto\"`)."
+
+[[members]]
+type = "GoalManifest"
+name = "budget"
+doc = "Frame, memory, and audio budgets."
+
+[[members]]
+type = "GoalManifest"
+name = "findAction"
+doc = "Finds an action by identifier or command name, or null when missing."
+
+[[members]]
+type = "GoalManifest"
+name = "findGoal"
+doc = "Finds a goal by identifier, or null when missing."
+
+[[members]]
+type = "GoalManifest"
+name = "findJourney"
+doc = "Finds a journey by identifier, or null when missing."
+
+[[members]]
+type = "GoalManifest"
+name = "goals"
+doc = "Top-level goals."
+
+[[members]]
+type = "GoalManifest"
+name = "journeys"
+doc = "End-to-end journeys."
+
+[[members]]
+type = "GoalManifest"
+name = "load"
+doc = "Loads and parses a `goals.toml` file from disk."
+
+[[members]]
+type = "GoalManifest"
+name = "parse"
+doc = "Parses schema-1 `goals.toml` text into a `GoalManifest`."
+
+[[members]]
+type = "GoalManifest"
+name = "save"
+doc = "Atomically writes canonical TOML to `path`."
+
+[[members]]
+type = "GoalManifest"
+name = "scale"
+doc = "Target scale specification."
+
+[[members]]
+type = "GoalManifest"
+name = "schema"
+doc = "Manifest schema version (must be 1)."
+
+[[members]]
+type = "GoalManifest"
+name = "toJSON"
+doc = "Serializes this manifest to a JSON object."
+
+[[members]]
+type = "GoalManifest"
+name = "toTOML"
+doc = "Renders this manifest into canonical deterministic schema-1 TOML."
+
+[[members]]
+type = "GoalManifest"
+name = "upsertAction"
+doc = "Inserts or replaces an action by `action.id`."
+
+[[members]]
+type = "GoalManifest"
+name = "upsertGoal"
+doc = "Inserts or replaces a goal by `goal.id`."
+
+[[members]]
+type = "GoalManifest"
+name = "upsertJourney"
+doc = "Inserts or replaces a journey by `journey.id`."
+
+[[members]]
+type = "GoalManifest"
+name = "version"
+doc = "Application version string."
+
+[[members]]
+type = "GoalPlayOptions"
+name = "fixtureRoot"
+doc = "Optional base directory used to resolve relative `fixture` paths in `goals.toml`."
+
+[[members]]
+type = "GoalPlayOptions"
+name = "paceMs"
+doc = "Delay between steps in milliseconds (`0` = full-speed CI/eval; `> 0` = watchable UI playback)."
+
+[[members]]
+type = "GoalPlayOptions"
+name = "recordUndoCheck"
+doc = "Whether to automatically verify undo/redo round-trip for `COMMAND_EDIT` steps."
+
+[[members]]
+type = "GoalPlayOptions"
+name = "sessionKind"
+doc = "Session kind written into `SessionStore` (`SESSION_KIND_PLAYBACK` or `SESSION_KIND_EVAL`)."
+
+[[members]]
+type = "GoalPlayOptions"
+name = "stopOnFailure"
+doc = "Whether to halt immediately on the first failed step."
+
+[[members]]
+type = "GoalPlayOptions"
+name = "variant"
+doc = "Scenario variant to execute."
+
+[[members]]
+type = "GoalPlayResult"
+name = "checks"
+doc = "Check results recorded during this run."
+
+[[members]]
+type = "GoalPlayResult"
+name = "durationMs"
+doc = "Total playback duration in milliseconds."
+
+[[members]]
+type = "GoalPlayResult"
+name = "error"
+doc = "First failure explanation, or `\"\"`."
+
+[[members]]
+type = "GoalPlayResult"
+name = "journeyId"
+doc = "Journey identifier."
+
+[[members]]
+type = "GoalPlayResult"
+name = "sessionId"
+doc = "Recorded telemetry session identifier, or `\"\"` when no store was attached."
+
+[[members]]
+type = "GoalPlayResult"
+name = "state"
+doc = "Terminal playback state."
+
+[[members]]
+type = "GoalPlayResult"
+name = "stepsFailed"
+doc = "Number of steps that failed."
+
+[[members]]
+type = "GoalPlayResult"
+name = "stepsPassed"
+doc = "Number of steps that passed."
+
+[[members]]
+type = "GoalPlayResult"
+name = "stepsRun"
+doc = "Number of steps executed."
+
+[[members]]
+type = "GoalPlayResult"
+name = "succeeded"
+doc = "True when playback completed with zero failed steps."
+
+[[members]]
+type = "GoalPlayResult"
+name = "toJSON"
+doc = "Serializes this result to JSON."
+
+[[members]]
+type = "GoalPlayResult"
+name = "variant"
+doc = "Variant name."
+
+[[members]]
+type = "GoalPlayStates"
+name = "name"
+doc = "Canonical name for `state`."
+
+[[members]]
+type = "GoalPlayer"
+name = "activeSandbox"
+doc = "Active isolated sandbox for the current run, or null when running in-memory."
+
+[[members]]
+type = "GoalPlayer"
+name = "currentJourney"
+doc = "Active journey identifier, or `\"\"` when idle."
+
+[[members]]
+type = "GoalPlayer"
+name = "currentStepIndex"
+doc = "Zero-based index of the next step to execute."
+
+[[members]]
+type = "GoalPlayer"
+name = "forget"
+doc = "Removes a previously added observer."
+
+[[members]]
+type = "GoalPlayer"
+name = "observe"
+doc = "Adds a playback observer for live UI highlights or logging."
+
+[[members]]
+type = "GoalPlayer"
+name = "pause"
+doc = "Pauses paced playback between steps."
+
+[[members]]
+type = "GoalPlayer"
+name = "playAll"
+doc = "Plays an entire journey (or registered `IGoalPlaybook`) to completion inside a private `GoalSandbox` and cleans up synchronously before returning."
+
+[[members]]
+type = "GoalPlayer"
+name = "playImmediate"
+doc = "Runs all declarative steps of `journeyId` immediately at full speed without blocking on disk I/O or sleeping. Non-blocking and MCP-safe."
+
+[[members]]
+type = "GoalPlayer"
+name = "registerPlaybook"
+doc = "Registers a programmatic playbook for a journey ID."
+
+[[members]]
+type = "GoalPlayer"
+name = "resume"
+doc = "Resumes paused playback."
+
+[[members]]
+type = "GoalPlayer"
+name = "start"
+doc = "Starts step-by-step playback of `journeyId` inside a fresh `GoalSandbox`, copying any configured seed fixture into the sandbox."
+
+[[members]]
+type = "GoalPlayer"
+name = "startDeclared"
+doc = "Starts step-by-step declarative playback of `journeyId` without blocking on filesystem sandbox creation. Safe for UI and MCP command handlers."
+
+[[members]]
+type = "GoalPlayer"
+name = "startEmpty"
+doc = "Starts step-by-step playback of `journeyId` inside a fresh empty `GoalSandbox`."
+
+[[members]]
+type = "GoalPlayer"
+name = "startInSandbox"
+doc = "Starts step-by-step playback of `journeyId` inside a caller-provided `sandbox` (or in-memory when `sandbox` is null)."
+
+[[members]]
+type = "GoalPlayer"
+name = "state"
+doc = "Current playback state."
+
+[[members]]
+type = "GoalPlayer"
+name = "step"
+doc = "Executes the next single step of the active journey."
+
+[[members]]
+type = "GoalPlayer"
+name = "stop"
+doc = "Stops active playback immediately, flushes telemetry, and destroys the sandbox."
+
+[[members]]
+type = "GoalPlayer"
+name = "tick"
+doc = "Advances watchable live playback by at most one step when `paceMs` has elapsed."
+
+[[members]]
+type = "GoalPlayer"
+name = "totalSteps"
+doc = "Total steps in the active journey."
+
+[[members]]
+type = "GoalReport"
+name = "app"
+doc = "Application identifier."
+
+[[members]]
+type = "GoalReport"
+name = "formatText"
+doc = "Renders a compact human-readable report suitable for CLI output."
+
+[[members]]
+type = "GoalReport"
+name = "gaps"
+doc = "Returns all `GAP` and `FAIL` check cells."
+
+[[members]]
+type = "GoalReport"
+name = "goals"
+doc = "Top-level goal rollups."
+
+[[members]]
+type = "GoalReport"
+name = "isGreen"
+doc = "Whether validation has zero errors and all check cells pass."
+
+[[members]]
+type = "GoalReport"
+name = "orphanJourneys"
+doc = "Standalone journeys not attached to any goal."
+
+[[members]]
+type = "GoalReport"
+name = "overall"
+doc = "Overall pass/fail/gap counts across all unique check cells."
+
+[[members]]
+type = "GoalReport"
+name = "toJSON"
+doc = "Serializes this report to JSON."
+
+[[members]]
+type = "GoalReport"
+name = "unresolved"
+doc = "All cells whose status is `FAIL` or `GAP`."
+
+[[members]]
+type = "GoalReport"
+name = "validationIssues"
+doc = "Structural and command-coverage validation findings."
+
+[[members]]
+type = "GoalRunner"
+name = "player"
+doc = "The underlying `GoalPlayer` (for registering programmatic `IGoalPlaybook`s)."
+
+[[members]]
+type = "GoalRunner"
+name = "runAll"
+doc = "Runs every journey and variant in `manifest`, writes an optional JSON receipt, and returns the evaluated `GoalReport`."
+
+[[members]]
+type = "GoalSandbox"
+name = "artifactsPath"
+doc = "Isolated directory for captured screenshots, filmstrips, or receipts."
+
+[[members]]
+type = "GoalSandbox"
+name = "close"
+doc = "Removes the sandbox directory and all files inside it synchronously. Idempotent."
+
+[[members]]
+type = "GoalSandbox"
+name = "closeAsync"
+doc = "Schedules removal of the sandbox directory on `TaskScheduler.shared()`'s I/O lane without blocking the calling UI or MCP thread. Idempotent."
+
+[[members]]
+type = "GoalSandbox"
+name = "drainAsyncCleanups"
+doc = "Waits for any sandboxes scheduled via `closeAsync()` to finish deletion."
+
+[[members]]
+type = "GoalSandbox"
+name = "fixtureSource"
+doc = "Original read-only fixture path passed to `open`, or `\"\"`."
+
+[[members]]
+type = "GoalSandbox"
+name = "isOpen"
+doc = "Whether the sandbox directory is still live on disk."
+
+[[members]]
+type = "GoalSandbox"
+name = "open"
+doc = "Creates a private isolated sandbox and copies any read-only seed fixture into it."
+
+[[members]]
+type = "GoalSandbox"
+name = "openEmpty"
+doc = "Creates an empty private isolated sandbox directory without copying fixtures."
+
+[[members]]
+type = "GoalSandbox"
+name = "path"
+doc = "Root path of the private sandbox directory."
+
+[[members]]
+type = "GoalSandbox"
+name = "statePath"
+doc = "Isolated directory for scratch config/state/database files."
+
+[[members]]
+type = "GoalSandbox"
+name = "workspacePath"
+doc = "Isolated writable copy of the seed fixture (or empty workspace)."
+
+[[members]]
+type = "GoalSandboxCleaner"
+name = "drain"
+doc = "Waits for all in-flight and queued sandbox cleanups to finish."
+
+[[members]]
+type = "GoalSandboxCleaner"
+name = "enqueue"
+doc = "Queues `dir` for asynchronous recursive deletion on the I/O lane."
+
+[[members]]
+type = "GoalSandboxCleaner"
+name = "runTask"
+doc = "Drains queued temporary directories and closes them on the background I/O thread."
+
+[[members]]
+type = "GoalScale"
+name = "items"
+doc = "Primary item-count workload input for benchmarks and stress journeys."
+
+[[members]]
+type = "GoalScale"
+name = "target"
+doc = "Human-readable target workload description (e.g., `\"50000 photos\"`)."
+
+[[members]]
+type = "GoalScale"
+name = "toJSON"
+doc = "Serializes this scale specification to JSON."
+
+[[members]]
+type = "GoalSession"
+name = "failTruth"
+doc = "Records a failing domain-truth check."
+
+[[members]]
+type = "GoalSession"
+name = "finish"
+doc = "Flushes and closes the underlying telemetry session. Idempotent."
+
+[[members]]
+type = "GoalSession"
+name = "open"
+doc = "Opens a new `kind=\"eval\"` session writing into `store` (or a default local store if null)."
+
+[[members]]
+type = "GoalSession"
+name = "passBudget"
+doc = "Records a passing performance budget check."
+
+[[members]]
+type = "GoalSession"
+name = "passCraft"
+doc = "Records a passing UI/UX craft check."
+
+[[members]]
+type = "GoalSession"
+name = "passParity"
+doc = "Records a passing parity check."
+
+[[members]]
+type = "GoalSession"
+name = "passTruth"
+doc = "Records a passing domain-truth check."
+
+[[members]]
+type = "GoalSession"
+name = "passUndo"
+doc = "Records a passing undo/redo check."
+
+[[members]]
+type = "GoalSession"
+name = "recordCheck"
+doc = "Records any check outcome (`truth`, `parity`, `undo`, `craft`, or `budget`)."
+
+[[members]]
+type = "GoalSession"
+name = "recorder"
+doc = "Underlying `SessionRecorder`."
+
+[[members]]
+type = "GoalSession"
+name = "report"
+doc = "Evaluates the recorded checks against the manifest into a `GoalReport`."
+
+[[members]]
+type = "GoalSession"
+name = "sessionId"
+doc = "Unique telemetry session ID."
+
+[[members]]
+type = "GoalSession"
+name = "writeReceipt"
+doc = "Atomically writes a JSON receipt file containing session metadata, checks, and rollup."
+
+[[members]]
+type = "GoalSpec"
+name = "description"
+doc = "Description of the user outcome."
+
+[[members]]
+type = "GoalSpec"
+name = "id"
+doc = "Unique goal identifier."
+
+[[members]]
+type = "GoalSpec"
+name = "journeys"
+doc = "Journey IDs that fulfill this goal."
+
+[[members]]
+type = "GoalSpec"
+name = "priority"
+doc = "Priority tier (`\"p0\"`, `\"p1\"`, or `\"p2\"`)."
+
+[[members]]
+type = "GoalSpec"
+name = "title"
+doc = "Human-readable title."
+
+[[members]]
+type = "GoalSpec"
+name = "toJSON"
+doc = "Serializes this goal specification to JSON."
+
+[[members]]
+type = "GoalStepEvent"
+name = "action"
+doc = "Action or command name invoked by this step."
+
+[[members]]
+type = "GoalStepEvent"
+name = "durationUs"
+doc = "Step execution duration in microseconds."
+
+[[members]]
+type = "GoalStepEvent"
+name = "journeyId"
+doc = "Journey identifier being played."
+
+[[members]]
+type = "GoalStepEvent"
+name = "label"
+doc = "Display label for UI highlights."
+
+[[members]]
+type = "GoalStepEvent"
+name = "message"
+doc = "Failure message or summary."
+
+[[members]]
+type = "GoalStepEvent"
+name = "ok"
+doc = "Whether the step succeeded (meaningful in `onStepFinished`)."
+
+[[members]]
+type = "GoalStepEvent"
+name = "stepIndex"
+doc = "Zero-based index of the step."
+
+[[members]]
+type = "GoalStepEvent"
+name = "toJSON"
+doc = "Serializes this step event to JSON."
+
+[[members]]
+type = "GoalStepEvent"
+name = "totalSteps"
+doc = "Total number of steps in this playback run."
+
+[[members]]
+type = "GoalStepEvent"
+name = "variant"
+doc = "Scenario variant being played."
+
+[[members]]
+type = "GoalStepSpec"
+name = "action"
+doc = "Action ID or `Core.Commands` command name to invoke."
+
+[[members]]
+type = "GoalStepSpec"
+name = "argsJson"
+doc = "JSON object string of arguments passed to the command."
+
+[[members]]
+type = "GoalStepSpec"
+name = "expectKey"
+doc = "Optional key in the command JSON result to assert on."
+
+[[members]]
+type = "GoalStepSpec"
+name = "expectOk"
+doc = "Whether the command invocation is expected to succeed."
+
+[[members]]
+type = "GoalStepSpec"
+name = "expectValue"
+doc = "Expected stringified value for `expectKey` when `expectKey` is non-empty."
+
+[[members]]
+type = "GoalStepSpec"
+name = "label"
+doc = "Optional human-readable label displayed during watched UI playback."
+
+[[members]]
+type = "GoalStepSpec"
+name = "toJSON"
+doc = "Serializes this step to JSON."
+
+[[members]]
+type = "GoalStepSpec"
+name = "waitMs"
+doc = "Optional post-step wait in milliseconds during playback."
+
+[[members]]
+type = "GoalValidationIssue"
+name = "code"
+doc = "Machine-readable diagnostic code (e.g. `\"UNMAPPED_COMMAND\"`, `\"UNREFERENCED_ACTION\"`)."
+
+[[members]]
+type = "GoalValidationIssue"
+name = "message"
+doc = "Human-readable explanation."
+
+[[members]]
+type = "GoalValidationIssue"
+name = "nodeId"
+doc = "Affected goal, journey, action, or command identifier."
+
+[[members]]
+type = "GoalValidationIssue"
+name = "severity"
+doc = "`\"error\"` or `\"warning\"`."
+
+[[members]]
+type = "GoalValidationIssue"
+name = "toJSON"
+doc = "Serializes this issue as JSON."
+
+[[members]]
+type = "GoalsGapsQuery"
+name = "read"
+doc = "Evaluates and returns all failing or uncovered checks and validation issues."
+
+[[members]]
+type = "GoalsMCP"
+name = "attach"
+doc = "Registers `goals.tree`, `goals.gaps`, `goals.play`, `goals.stop`, `telemetry.sessions`, and `telemetry.inspect` on `commands.registry`."
+
+[[members]]
+type = "GoalsPlayCommand"
+name = "availability"
+doc = "Always enabled."
+
+[[members]]
+type = "GoalsPlayCommand"
+name = "perform"
+doc = "Starts paced playback (`paceMs > 0`) or executes immediate playback (`paceMs == 0`)."
+
+[[members]]
+type = "GoalsStopCommand"
+name = "availability"
+doc = "Always enabled."
+
+[[members]]
+type = "GoalsStopCommand"
+name = "perform"
+doc = "Stops active goal playback and returns its terminal status."
+
+[[members]]
+type = "GoalsTreeQuery"
+name = "read"
+doc = "Evaluates and returns the full goal coverage tree as JSON."
+
+[[members]]
 type = "GraphCLI"
 name = "args"
 doc = "The `--arg key=value` pairs of a command line."
@@ -22352,6 +23282,46 @@ name = "run"
 doc = "Runs each command; a failure rolls the transaction back."
 
 [[members]]
+type = "JourneySpec"
+name = "actions"
+doc = "Ordered action IDs exercised by this journey."
+
+[[members]]
+type = "JourneySpec"
+name = "description"
+doc = "Narrative description of the workflow."
+
+[[members]]
+type = "JourneySpec"
+name = "fixture"
+doc = "Optional read-only seed fixture path copied into a `GoalSandbox`."
+
+[[members]]
+type = "JourneySpec"
+name = "id"
+doc = "Unique journey identifier."
+
+[[members]]
+type = "JourneySpec"
+name = "steps"
+doc = "Declarative playback steps for deterministic execution."
+
+[[members]]
+type = "JourneySpec"
+name = "title"
+doc = "Human-readable title."
+
+[[members]]
+type = "JourneySpec"
+name = "toJSON"
+doc = "Serializes this journey specification to JSON."
+
+[[members]]
+type = "JourneySpec"
+name = "variants"
+doc = "Scenario variants to evaluate (defaults to `[\"default\"]`)."
+
+[[members]]
 type = "KeyChord"
 name = "equals"
 doc = "Compares the stored components for equality."
@@ -25945,6 +26915,41 @@ doc = "Starts a thread that runs `body.workLoop()`."
 type = "NativeWorker"
 name = "workerFailed"
 doc = "Whether the body failed."
+
+[[members]]
+type = "NodeRollup"
+name = "checks"
+doc = "Direct 5-check cells attached to this node."
+
+[[members]]
+type = "NodeRollup"
+name = "children"
+doc = "Child rollups (Journeys under a Goal, Actions under a Journey)."
+
+[[members]]
+type = "NodeRollup"
+name = "nodeId"
+doc = "Node identifier."
+
+[[members]]
+type = "NodeRollup"
+name = "nodeKind"
+doc = "`\"goal\"`, `\"journey\"`, or `\"action\"`."
+
+[[members]]
+type = "NodeRollup"
+name = "summary"
+doc = "Rolled-up pass/fail/gap counts across this node and its children."
+
+[[members]]
+type = "NodeRollup"
+name = "title"
+doc = "Human-readable title."
+
+[[members]]
+type = "NodeRollup"
+name = "toJSON"
+doc = "Serializes this rollup tree node to JSON."
 
 [[members]]
 type = "ObjectPool"
@@ -33512,6 +34517,41 @@ name = "length"
 doc = "The number of rows."
 
 [[members]]
+type = "SQLiteSessionSink"
+name = "close"
+doc = "Closes the backing `SessionStore` when owned by this sink."
+
+[[members]]
+type = "SQLiteSessionSink"
+name = "finishSession"
+doc = "Marks `sessionId` finished and prunes the store to `maxBytes` when configured."
+
+[[members]]
+type = "SQLiteSessionSink"
+name = "open"
+doc = "Opens and owns a local `SessionStore` at `path`."
+
+[[members]]
+type = "SQLiteSessionSink"
+name = "store"
+doc = "The underlying `SessionStore`."
+
+[[members]]
+type = "SQLiteSessionSink"
+name = "writeChecks"
+doc = "Appends `checks` in one immediate transaction."
+
+[[members]]
+type = "SQLiteSessionSink"
+name = "writeEvents"
+doc = "Appends `events` in one immediate transaction and periodically prunes to `maxBytes`."
+
+[[members]]
+type = "SQLiteSessionSink"
+name = "writeSession"
+doc = "Persists a new session metadata row into the backing `SessionStore`."
+
+[[members]]
 type = "SQLiteStatement"
 name = "adopt"
 doc = "Wraps a statement the database just compiled. `SQLiteDatabase.prepare` is the way to get a statement."
@@ -36115,6 +37155,331 @@ doc = "Current phase of the input or control interaction."
 type = "SelectionControlEvent"
 name = "previousKey"
 doc = "Option selected before this interaction."
+
+[[members]]
+type = "SessionKinds"
+name = "name"
+doc = "Canonical wire/database name for `kind`."
+
+[[members]]
+type = "SessionKinds"
+name = "parse"
+doc = "Parses a canonical session kind name."
+
+[[members]]
+type = "SessionOptions"
+name = "app"
+doc = "Application name (such as `\"btrphoto\"`)."
+
+[[members]]
+type = "SessionOptions"
+name = "batchSize"
+doc = "Number of queued events that triggers an async flush batch."
+
+[[members]]
+type = "SessionOptions"
+name = "commitSha"
+doc = "Git commit SHA, or `\"\"`."
+
+[[members]]
+type = "SessionOptions"
+name = "databasePath"
+doc = "Local database path, or `\"\"` for `SessionStore.defaultPath()`."
+
+[[members]]
+type = "SessionOptions"
+name = "displayHz"
+doc = "Active display refresh rate in Hertz."
+
+[[members]]
+type = "SessionOptions"
+name = "kind"
+doc = "Session kind (`user`, `eval`, `ci`, or `playback`)."
+
+[[members]]
+type = "SessionOptions"
+name = "machine"
+doc = "Local host description; defaults to `Platform.hostname()` when empty."
+
+[[members]]
+type = "SessionOptions"
+name = "maxBytes"
+doc = "Soft database size cap in bytes (default 64 MiB)."
+
+[[members]]
+type = "SessionOptions"
+name = "queueCapacity"
+doc = "Bounded queue capacity for pending events."
+
+[[members]]
+type = "SessionOptions"
+name = "useAsyncScheduler"
+doc = "Whether to flush batches asynchronously on `TaskScheduler.shared()`."
+
+[[members]]
+type = "SessionOptions"
+name = "userGoal"
+doc = "Optional user goal text."
+
+[[members]]
+type = "SessionOptions"
+name = "version"
+doc = "Application version string."
+
+[[members]]
+type = "SessionQuery"
+name = "latestChecks"
+doc = "Returns the most recent check result per `(node_id, variant, check_kind)`."
+
+[[members]]
+type = "SessionQuery"
+name = "pruneToBytes"
+doc = "Prunes oldest sessions until the store fits within `maxBytes`."
+
+[[members]]
+type = "SessionQuery"
+name = "recentSessions"
+doc = "Returns recent sessions ordered newest-first."
+
+[[members]]
+type = "SessionQuery"
+name = "session"
+doc = "Looks up a single session by identifier."
+
+[[members]]
+type = "SessionQuery"
+name = "sessionChecks"
+doc = "Returns all check results recorded inside one session."
+
+[[members]]
+type = "SessionQuery"
+name = "sessionEvents"
+doc = "Returns ordered events for one session."
+
+[[members]]
+type = "SessionRecord"
+name = "app"
+doc = "Application name (such as `\"btrphoto\"` or `\"btrdaw\"`)."
+
+[[members]]
+type = "SessionRecord"
+name = "commitSha"
+doc = "Git commit SHA built into the binary, or \"\"."
+
+[[members]]
+type = "SessionRecord"
+name = "displayHz"
+doc = "Display refresh rate in Hertz at session start."
+
+[[members]]
+type = "SessionRecord"
+name = "endedMs"
+doc = "Session end time in Unix epoch milliseconds, or 0 while active."
+
+[[members]]
+type = "SessionRecord"
+name = "id"
+doc = "Unique session identifier."
+
+[[members]]
+type = "SessionRecord"
+name = "kind"
+doc = "Session kind (`user`, `eval`, `ci`, or `playback`)."
+
+[[members]]
+type = "SessionRecord"
+name = "machine"
+doc = "Local host description (such as hostname or OS summary)."
+
+[[members]]
+type = "SessionRecord"
+name = "startedMs"
+doc = "Session start time in Unix epoch milliseconds."
+
+[[members]]
+type = "SessionRecord"
+name = "toJSON"
+doc = "Serializes this session record as a JSON object."
+
+[[members]]
+type = "SessionRecord"
+name = "userGoal"
+doc = "Optional goal marker attached to this session."
+
+[[members]]
+type = "SessionRecord"
+name = "version"
+doc = "Application version string."
+
+[[members]]
+type = "SessionRecorder"
+name = "attachCommands"
+doc = "Attaches this recorder as an observer on `commands`."
+
+[[members]]
+type = "SessionRecorder"
+name = "close"
+doc = "Flushes all pending records, finishes the session row, detaches from `TaskScheduler.shared()`, and closes owned sinks. Idempotent."
+
+[[members]]
+type = "SessionRecorder"
+name = "commandEvent"
+doc = "Receives events automatically when attached to a `Commands` dispatcher."
+
+[[members]]
+type = "SessionRecorder"
+name = "detachCommands"
+doc = "Detaches this recorder from `commands`."
+
+[[members]]
+type = "SessionRecorder"
+name = "disabled"
+doc = "Creates a disabled recorder whose recording methods do nothing."
+
+[[members]]
+type = "SessionRecorder"
+name = "droppedEvents"
+doc = "How many events were dropped because the bounded queue filled before flush."
+
+[[members]]
+type = "SessionRecorder"
+name = "flush"
+doc = "Waits for any in-flight async flush and writes all queued events and checks."
+
+[[members]]
+type = "SessionRecorder"
+name = "isEnabled"
+doc = "Whether this recorder is actively capturing events."
+
+[[members]]
+type = "SessionRecorder"
+name = "markGoal"
+doc = "Marks the active user goal for this session and logs a marker event."
+
+[[members]]
+type = "SessionRecorder"
+name = "open"
+doc = "Opens an active recorder writing into `sink`, or a local `SQLiteSessionSink` when `sink` is null."
+
+[[members]]
+type = "SessionRecorder"
+name = "recordAction"
+doc = "Records a command or user action. Non-blocking and `@ui`-safe."
+
+[[members]]
+type = "SessionRecorder"
+name = "recordCheck"
+doc = "Records one goal/journey/action check result. Non-blocking and `@ui`-safe."
+
+[[members]]
+type = "SessionRecorder"
+name = "recordError"
+doc = "Records an error surfaced to the user or runtime. Non-blocking and `@ui`-safe."
+
+[[members]]
+type = "SessionRecorder"
+name = "recordMetric"
+doc = "Records a numeric telemetry metric (frame time, memory, audio headroom, etc.)."
+
+[[members]]
+type = "SessionRecorder"
+name = "recordNav"
+doc = "Records a navigation or view-state transition. Non-blocking and `@ui`-safe."
+
+[[members]]
+type = "SessionRecorder"
+name = "runTask"
+doc = "Executes one batched flush on the shared scheduler's I/O lane."
+
+[[members]]
+type = "SessionRecorder"
+name = "session"
+doc = "The session metadata record."
+
+[[members]]
+type = "SessionRecorder"
+name = "sessionId"
+doc = "The session identifier, or `\"\"` when disabled."
+
+[[members]]
+type = "SessionStore"
+name = "appendChecks"
+doc = "Appends a batch of check results inside one immediate transaction."
+
+[[members]]
+type = "SessionStore"
+name = "appendEvents"
+doc = "Appends a batch of events inside one immediate transaction."
+
+[[members]]
+type = "SessionStore"
+name = "close"
+doc = "Closes the underlying SQLite database. Idempotent."
+
+[[members]]
+type = "SessionStore"
+name = "database"
+doc = "The underlying SQLite database handle for `SessionQuery`."
+
+[[members]]
+type = "SessionStore"
+name = "databaseSizeBytes"
+doc = "Approximate active database size in bytes (used pages plus WAL on disk)."
+
+[[members]]
+type = "SessionStore"
+name = "defaultPath"
+doc = "Resolves the default local telemetry database path."
+
+[[members]]
+type = "SessionStore"
+name = "endSession"
+doc = "Marks a session finished with its end timestamp and optional goal marker."
+
+[[members]]
+type = "SessionStore"
+name = "inMemory"
+doc = "Opens a private in-memory `SessionStore` for isolated tests."
+
+[[members]]
+type = "SessionStore"
+name = "insertSession"
+doc = "Inserts or replaces a session metadata row."
+
+[[members]]
+type = "SessionStore"
+name = "isOpen"
+doc = "Whether the store connection is still open."
+
+[[members]]
+type = "SessionStore"
+name = "maxBytes"
+doc = "The configured byte cap for ring pruning."
+
+[[members]]
+type = "SessionStore"
+name = "open"
+doc = "Opens or creates a local WAL-mode `SessionStore` at `path`."
+
+[[members]]
+type = "SessionStore"
+name = "openReadOnly"
+doc = "Opens an existing `SessionStore` read-only."
+
+[[members]]
+type = "SessionStore"
+name = "path"
+doc = "The database file path, or `\":memory:\"`."
+
+[[members]]
+type = "SessionStore"
+name = "pruneToBytes"
+doc = "Deletes oldest sessions until the store fits within `maxBytes`, keeping the newest session intact when possible."
+
+[[members]]
+type = "SessionStore"
+name = "query"
+doc = "Creates a read/query helper bound to this store."
 
 [[members]]
 type = "Set"
@@ -40775,6 +42140,141 @@ doc = "The scheduler, until it closes."
 type = "TaskWorker"
 name = "workLoop"
 doc = "Runs tasks from this worker's inbox until the scheduler stops."
+
+[[members]]
+type = "Telemetry"
+name = "active"
+doc = "The active process-wide session recorder, or null if none is started."
+
+[[members]]
+type = "Telemetry"
+name = "attachCommands"
+doc = "Attaches the active session recorder to `commands` when active and enabled."
+
+[[members]]
+type = "Telemetry"
+name = "isEnabled"
+doc = "Whether user telemetry is currently enabled."
+
+[[members]]
+type = "Telemetry"
+name = "markGoal"
+doc = "Marks the active user goal. Zero overhead when off."
+
+[[members]]
+type = "Telemetry"
+name = "recordAction"
+doc = "Records an action on the active session. Zero overhead when off."
+
+[[members]]
+type = "Telemetry"
+name = "recordCheck"
+doc = "Records a goal check result on the active session."
+
+[[members]]
+type = "Telemetry"
+name = "recordError"
+doc = "Records an error on the active session. Zero overhead when off."
+
+[[members]]
+type = "Telemetry"
+name = "recordMetric"
+doc = "Records a numeric metric on the active session. Zero overhead when off."
+
+[[members]]
+type = "Telemetry"
+name = "recordNav"
+doc = "Records a navigation event on the active session. Zero overhead when off."
+
+[[members]]
+type = "Telemetry"
+name = "refreshFromEnvironment"
+doc = "Re-reads the `BTRC_TELEMETRY` environment variable."
+
+[[members]]
+type = "Telemetry"
+name = "setEnabled"
+doc = "Enables or disables process-wide user telemetry."
+
+[[members]]
+type = "Telemetry"
+name = "startSession"
+doc = "Starts a new session recorder."
+
+[[members]]
+type = "Telemetry"
+name = "stopSession"
+doc = "Flushes and closes the active process-wide session, if any."
+
+[[members]]
+type = "TelemetryEvent"
+name = "detailJson"
+doc = "Structured JSON object payload."
+
+[[members]]
+type = "TelemetryEvent"
+name = "durationUs"
+doc = "Operation duration in microseconds, or 0 if instantaneous."
+
+[[members]]
+type = "TelemetryEvent"
+name = "kind"
+doc = "Event category (`action`, `nav`, `error`, `metric`, or `marker`)."
+
+[[members]]
+type = "TelemetryEvent"
+name = "name"
+doc = "Event or command name."
+
+[[members]]
+type = "TelemetryEvent"
+name = "ok"
+doc = "Whether the operation succeeded."
+
+[[members]]
+type = "TelemetryEvent"
+name = "seq"
+doc = "1-based monotonic sequence number within the session."
+
+[[members]]
+type = "TelemetryEvent"
+name = "sessionId"
+doc = "Owning session identifier."
+
+[[members]]
+type = "TelemetryEvent"
+name = "source"
+doc = "Source tag (such as `\"MENU\"`, `\"MCP\"`, `\"SCRIPT\"`, or `\"INTERNAL\"`)."
+
+[[members]]
+type = "TelemetryEvent"
+name = "toJSON"
+doc = "Serializes this event as a JSON object."
+
+[[members]]
+type = "TelemetryEvent"
+name = "tsMs"
+doc = "Event timestamp in Unix epoch milliseconds."
+
+[[members]]
+type = "TelemetryEventKinds"
+name = "name"
+doc = "Canonical wire/database name for `kind`."
+
+[[members]]
+type = "TelemetryEventKinds"
+name = "parse"
+doc = "Parses a canonical event kind name."
+
+[[members]]
+type = "TelemetryInspectQuery"
+name = "read"
+doc = "Returns session metadata, ordered events, and check results for one session ID."
+
+[[members]]
+type = "TelemetrySessionsQuery"
+name = "read"
+doc = "Lists recent local telemetry sessions matching optional `app`, `kind`, and `limit` filters."
 
 [[members]]
 type = "TemporaryDirectory"

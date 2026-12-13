@@ -297,6 +297,7 @@ class BuildRunner {
 				}
 				string binPath = builtBinPaths.getOrDefault(suite.runBin, PathTools.join(self.planner.layout.binDir, suite.runBin));
 				ProcessCommand runCmd = self.planner.planTestExecution(suite, suite.runBin, binPath);
+				for envEntry in opts.extraEnv { runCmd.setEnv(envEntry.key, envEntry.value); }
 				runnerRuns.push(TestRunPlan(suite.name, suite.runBin, "", null, runCmd));
 				continue;
 			}
@@ -329,6 +330,7 @@ class BuildRunner {
 				CompileTargetPlan cp = self.planner.planGlobTestBinary(suite, rel, opts, testInner, label);
 				testCompilePlans.push(cp);
 				ProcessCommand runCmd = self.planner.planTestExecution(suite, label, cp.outputBin);
+				for envEntry in opts.extraEnv { runCmd.setEnv(envEntry.key, envEntry.value); }
 				globRuns.push(TestRunPlan(suite.name, label, rel, cp, runCmd));
 			}
 		}
@@ -475,6 +477,7 @@ class BuildRunner {
 			}
 		}
 		ProcessCommand runCmd = self.planner.planRunBinary(bin, plan.outputBin, extraArgs);
+		for envEntry in opts.extraEnv { runCmd.setEnv(envEntry.key, envEntry.value); }
 		if (opts.dryRun) {
 			Console.log(self.style.cyan(f"[dry-run] run {bin.name}: {runCmd.render()}"));
 			return 0;

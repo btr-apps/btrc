@@ -9,6 +9,8 @@ import Library.System.Terminal.Console;
 import ./BuildPlanner.btrc;
 import ./BuildRunner.btrc;
 import ./FlakeUpdate.btrc;
+import ./GoalsCommand.btrc;
+import ./TelemetryCommand.btrc;
 import ./WatchSession.btrc;
 import ./WorkspaceManifest.btrc;
 
@@ -115,6 +117,8 @@ class BtrcBuildCLI {
 		self.spec.subcommand(bundleCmd);
 		self.spec.subcommand(watchCmd);
 		self.spec.subcommand(updateCmd);
+		self.spec.subcommand(GoalsCommand.buildSpec());
+		self.spec.subcommand(TelemetryCommand.buildSpec());
 	}
 
 	class int parseJobsFlag(CLIParsed command) {
@@ -192,7 +196,7 @@ class BtrcBuildCLI {
 			return 0;
 		}
 		if (!parsed.ok() || sub == null) {
-			Console.error(parsed.ok() ? "btrc-build: expected a command: build, test, check, run, task, clean, list, bundle, watch, or update\nRun 'btrc-build --help' for usage." : f"btrc-build: {parsed.errorMessage()}");
+			Console.error(parsed.ok() ? "btrc-build: expected a command: build, test, check, run, task, clean, list, bundle, watch, update, goals, or telemetry\nRun 'btrc-build --help' for usage." : f"btrc-build: {parsed.errorMessage()}");
 			return 2;
 		}
 		if (!sub.ok()) {
@@ -201,6 +205,12 @@ class BtrcBuildCLI {
 		}
 
 		try {
+			if (parsed.command == "goals") {
+				return GoalsCommand().dispatch(parsed, sub);
+			}
+			if (parsed.command == "telemetry") {
+				return TelemetryCommand().dispatch(parsed, sub);
+			}
 			if (parsed.command == "update") {
 				Vector<string> workspaces = sub.values("workspace");
 				if (workspaces.isEmpty()) {
