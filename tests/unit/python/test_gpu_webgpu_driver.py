@@ -148,11 +148,7 @@ def test_webgpu_driver_fills_the_whole_table_but_the_optional_members() -> None:
     initializer = initializer[: initializer.index("\n};")]
     assigned = dict(re.findall(r"\.(\w+) = (\w+)", initializer))
     assert members - set(assigned) == set()
-    assert {name for name, value in assigned.items() if value == "NULL"} == {
-        "blas_gemm",
-        "fused_pipeline_create",
-        "texture_import_dmabuf",
-    }
+    assert {name for name, value in assigned.items() if value == "NULL"} == {"blas_gemm", "fused_pipeline_create", "fence_gpu_time"}
     # The browser API is bound here, not through Emscripten's WebGPU header or a port.
     included = set(re.findall(r'^#include [<"]([^>"]+)[>"]', source, re.MULTILINE))
     assert "../../../runtime/gpu/btrc_gpu_driver.h" in included and "emscripten.h" in included

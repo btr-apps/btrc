@@ -35,7 +35,8 @@
     X(batch_set_stencil_reference) X(batch_set_vertex_buffer) X(batch_set_index_buffer) \
     X(batch_draw) X(batch_draw_indexed) X(batch_draw_indirect) X(batch_present) \
     X(fence_state) X(fence_wait) X(fence_destroy) \
-    X(surface_create) X(surface_configure) X(surface_acquire) X(surface_discard) X(surface_destroy) X(surface_capabilities) X(blas_gemm)
+    X(surface_create) X(surface_configure) X(surface_acquire) X(surface_discard) X(surface_destroy) X(surface_capabilities) X(blas_gemm) \
+    X(fence_gpu_time)
 
 typedef enum FakeMember {
 #define X(name) FAKE_##name,
@@ -848,6 +849,18 @@ static BtrcGpuFenceState fake_fence_state(BtrcGpuFence* fence) {
     return state;
 }
 
+/* A signaled fence reports one microsecond of GPU time. */
+static bool fake_fence_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds) {
+    BtrcGpuFenceState state;
+    fake_note(FAKE_fence_gpu_time, "%s", "");
+    pthread_mutex_lock(&fake_lock);
+    state = fake_fence_state_locked((FakeFence*)(void*)fence);
+    pthread_mutex_unlock(&fake_lock);
+    if (state != BTRC_GPU_FENCE_SIGNALED) { return false; }
+    *nanoseconds = 1000u;
+    return true;
+}
+
 static BtrcGpuFenceState fake_fence_wait(BtrcGpuFence* handle, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
     FakeFence* fence = (FakeFence*)(void*)handle;
     BtrcGpuFenceState state;
@@ -1005,7 +1018,7 @@ static const BtrcGpuDriver fake_driver = {
     fake_blas_gemm,
     NULL,
     fake_surface_capabilities,
-    NULL,
+    fake_fence_gpu_time,
 };
 
 static const BtrcGpuDriver* const fake_backends[] = {&fake_driver};

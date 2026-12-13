@@ -334,6 +334,24 @@ class GPUBuffer<T> implements IGPUBuffer {
 		self.finishWrite(0ULL, self.byteCount(), &span);
 	}
 
+	/// For renderers that write elements in place: the host address of a
+	/// SHARED or UPLOAD buffer's elements. Write only elements no submitted
+	/// draw still reads, then call `driverDidModify`.
+	public T* driverHostElements() {
+		self.requireOpen();
+		if (self._storage != GPU_BUFFER_SHARED && self._storage != GPU_BUFFER_UPLOAD) { throw "GPU buffer elements are written in place only in SHARED or UPLOAD storage"; }
+		return self.hostElements();
+	}
+
+	/// For renderers that write elements in place: tells the backend the
+	/// host wrote elements `first` to `first + count - 1`.
+	public void driverDidModify(int first, int count) {
+		self.requireOpen();
+		if (first < 0 || count < 0 || first + count > self._length) { throw f"GPU buffer range {first}+{count} is outside its {self._length} elements"; }
+		if (count == 0) { return; }
+		btrc_gpu_buffer_did_modify(self._buffer, (unsigned long long)first * (unsigned long long)sizeof(T), (unsigned long long)count * (unsigned long long)sizeof(T));
+	}
+
 	private T* hostElements() {
 		if (self._storage == GPU_BUFFER_DEVICE) { throw "GPU buffer elements are reachable only in SHARED, UPLOAD or READBACK storage"; }
 		T* elements = (T*)btrc_gpu_buffer_contents(self._buffer);

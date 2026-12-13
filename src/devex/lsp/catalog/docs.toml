@@ -9383,6 +9383,11 @@ doc = "Active display refresh rate in millihertz (for example 60000, 120000, 144
 
 [[members]]
 type = "DisplayFrameEvent"
+name = "reuse"
+doc = "Sets every field, for a window that reuses this event for its next frame."
+
+[[members]]
+type = "DisplayFrameEvent"
 name = "sequence"
 doc = "Monotonically increasing display-frame sequence number for this window."
 
@@ -13453,6 +13458,16 @@ doc = "Borrows the native buffer handle while the resource is open."
 
 [[members]]
 type = "GPUBuffer"
+name = "driverDidModify"
+doc = "For renderers that write elements in place: tells the backend the host wrote elements `first` to `first + count - 1`."
+
+[[members]]
+type = "GPUBuffer"
+name = "driverHostElements"
+doc = "For renderers that write elements in place: the host address of a SHARED or UPLOAD buffer's elements. Write only elements no submitted draw still reads, then call `driverDidModify`."
+
+[[members]]
+type = "GPUBuffer"
 name = "elementCount"
 doc = "Returns the number of addressable elements in this buffer."
 
@@ -13543,18 +13558,8 @@ doc = "Releases the staging buffer and any outstanding transfer resources."
 
 [[members]]
 type = "GPUBufferTransfer"
-name = "commit"
-doc = "Completes a write: tells the backend the host changed the range, or submits the copy out of the staging buffer."
-
-[[members]]
-type = "GPUBufferTransfer"
 name = "read"
 doc = "The source of a host read. Blocks until the bytes are current: until the device is idle for host-addressable storage, or until a copy out of DEVICE storage has completed."
-
-[[members]]
-type = "GPUBufferTransfer"
-name = "write"
-doc = "The destination of a host write of `byteCount` bytes at `offset`."
 
 [[members]]
 type = "GPUCommandBatch"
@@ -13638,6 +13643,16 @@ doc = "Reports whether the batch has already been submitted."
 
 [[members]]
 type = "GPUCommandBatch"
+name = "reopenRenderPass"
+doc = "Begins the pass in a pass object this batch ended before, instead of making a new one: GPUSurfaceRenderer records every frame this way."
+
+[[members]]
+type = "GPUCommandBatch"
+name = "restart"
+doc = "Starts recording again in this object once its last batch was submitted or closed: a renderer records every frame into one object."
+
+[[members]]
+type = "GPUCommandBatch"
 name = "submit"
 doc = "Hands the batch to the GPU. The batch is consumed either way; a discarded result fence is legal."
 
@@ -13645,6 +13660,11 @@ doc = "Hands the batch to the GPU. The batch is consumed either way; a discarded
 type = "GPUCommandBatch"
 name = "submitAndWait"
 doc = "Submits and blocks until the work finished. Throws \"GPU work did not finish within <n> ms\" when the time runs out (the work continues) and \"GPU work failed: <message>\" when it failed."
+
+[[members]]
+type = "GPUCommandBatch"
+name = "submitInto"
+doc = "Submits like submit(), handing the completion to `fence`, a fence object whose last fence was closed (GPUFence.isVacant), instead of making a new one."
 
 [[members]]
 type = "GPUDSP"
@@ -13848,6 +13868,11 @@ doc = "Why the device is GPU_DEVICE_FAILED; empty otherwise."
 
 [[members]]
 type = "GPUDevice"
+name = "flushUploads"
+doc = "Submits the copies waiting in the device's upload ring now. Texture uploads and writes to DEVICE buffers go into the ring and their copies run just before the device's next batch, so a flush is needed only when no batch follows soon. Never waits for the GPU."
+
+[[members]]
+type = "GPUDevice"
 name = "headless"
 doc = "Kept: the same as open(). Its result is READY, so a poll() loop written for the asynchronous device exits on its first turn."
 
@@ -13943,6 +13968,21 @@ doc = "Device memory in bytes; zero when the backend cannot tell."
 
 [[members]]
 type = "GPUDevice"
+name = "uploadCopies"
+doc = "Copies the upload ring has recorded since the device opened."
+
+[[members]]
+type = "GPUDevice"
+name = "uploadFlushes"
+doc = "Upload batches the ring has submitted: at most one per batch the device submits, however many uploads it carried."
+
+[[members]]
+type = "GPUDevice"
+name = "uploadRingBytes"
+doc = "Bytes of upload ring pages the device has made. Pages are kept and filled again once the GPU has copied out of them, so a steady upload load holds this constant."
+
+[[members]]
+type = "GPUDevice"
 name = "waitIdle"
 doc = "Blocks until every submitted batch has completed."
 
@@ -13950,6 +13990,11 @@ doc = "Blocks until every submitted batch has completed."
 type = "GPUFence"
 name = "close"
 doc = "Releases the fence. The work it stands for is not cancelled. A fence closed before its work finished keeps reporting GPU_FENCE_PENDING: read the state first when the outcome matters. Idempotent."
+
+[[members]]
+type = "GPUFence"
+name = "driverAdopt"
+doc = "For GPUCommandBatch.submitInto: watches `fence`, the driver fence of new work, in this vacant object."
 
 [[members]]
 type = "GPUFence"
@@ -13973,8 +14018,23 @@ doc = "The driver's message once the fence has failed; empty otherwise."
 
 [[members]]
 type = "GPUFence"
+name = "gpuNanoseconds"
+doc = "The nanoseconds the GPU spent executing the batch, measured with GPU timestamps, once the fence has signaled. Never blocks."
+
+[[members]]
+type = "GPUFence"
+name = "isVacant"
+doc = "Whether the fence was closed and nothing else holds it, so GPUCommandBatch.submitInto may hand it new work."
+
+[[members]]
+type = "GPUFence"
 name = "state"
 doc = "Never blocks."
+
+[[members]]
+type = "GPUFence"
+name = "vacant"
+doc = "A fence that watches nothing yet: signaled and closed, ready for GPUCommandBatch.submitInto. Objects that submit every frame keep a few of these and reuse them."
 
 [[members]]
 type = "GPUFence"
@@ -13985,6 +14045,26 @@ doc = "Blocks for at most the limit. GPU_FENCE_PENDING means the time ran out."
 type = "GPUFrameStream"
 name = "close"
 doc = "Closes every buffer. Later uploads throw."
+
+[[members]]
+type = "GPUFrameStream"
+name = "driverCommit"
+doc = "Completes `driverReserve`: the frame wrote `count` elements."
+
+[[members]]
+type = "GPUFrameStream"
+name = "driverCommitUnchanged"
+doc = "For renderers that keep a frame's elements: the next buffer as it is, holding what an earlier frame wrote to it."
+
+[[members]]
+type = "GPUFrameStream"
+name = "driverReserve"
+doc = "For renderers that write a frame's elements in place, with no copy: grows the buffer no earlier frame still reads to hold `count` elements and returns its host address. Write at most `count` elements, then call `driverCommit`."
+
+[[members]]
+type = "GPUFrameStream"
+name = "driverSlot"
+doc = "For renderers that keep a frame's elements: the buffer the next `driverReserve` or `driverCommitUnchanged` hands out, from 0 to GPU_FRAME_STREAM_DEPTH - 1. Each buffer keeps what was written to it until it is written again."
 
 [[members]]
 type = "GPUFrameStream"
@@ -14158,6 +14238,11 @@ doc = "For GPUCommandBatch: begins the pass in its driver batch."
 
 [[members]]
 type = "GPURenderPass"
+name = "driverReopen"
+doc = "For GPUCommandBatch: begins a new pass in this ended pass object, so a batch recorded every frame reuses one pass object."
+
+[[members]]
+type = "GPURenderPass"
 name = "end"
 doc = "Ends the pass. Idempotent; the batch's submit ends an open pass."
 
@@ -14270,6 +14355,11 @@ doc = "The depth and stencil values are dropped when the pass ends instead of st
 type = "GPURenderTargets"
 name = "driverDescriptor"
 doc = "Returns the current attachment or pipeline description by value for a native driver call."
+
+[[members]]
+type = "GPURenderTargets"
+name = "reset"
+doc = "Empties the targets so the object describes another pass. The texture lists keep their storage, so a renderer that resets one set of targets every frame allocates nothing for them."
 
 [[members]]
 type = "GPURenderTargets"
@@ -14629,7 +14719,7 @@ doc = "Drops the active frame without submitting anything."
 [[members]]
 type = "GPUSurfaceRenderer"
 name = "driverPresent"
-doc = "For GPUReadback: presents the frame and returns the fence of its batch, or null with error() set."
+doc = "For GPUReadback: presents the frame and returns the fence of its batch, or null with error() set. The fence stays the renderer's: a caller that keeps watching it calls driverRetain and driverRelease around its use."
 
 [[members]]
 type = "GPUSurfaceRenderer"
@@ -14668,6 +14758,16 @@ doc = "Borrowed; valid until present or discardFrame."
 
 [[members]]
 type = "GPUSurfaceRenderer"
+name = "gpuFramesMeasured"
+doc = "Frames whose GPU time has been read: the count gpuNanoseconds advanced."
+
+[[members]]
+type = "GPUSurfaceRenderer"
+name = "gpuNanoseconds"
+doc = "GPU execution time of the latest frame known to have finished, from GPU timestamps: up to GPU_FRAMES_IN_FLIGHT frames behind the one being recorded. Never blocks."
+
+[[members]]
+type = "GPUSurfaceRenderer"
 name = "height"
 doc = "Returns the vertical extent in pixels."
 
@@ -14699,7 +14799,17 @@ doc = "The frame's open render pass."
 [[members]]
 type = "GPUSurfaceRenderer"
 name = "present"
-doc = "Submits the frame once and presents it. False with error() set when the frame could not be submitted."
+doc = "Submits the frame once and presents it. False with error() set when the frame could not be submitted. Never waits for the GPU: the next beginFrame does, at the frame-latency limit."
+
+[[members]]
+type = "GPUSurfaceRenderer"
+name = "presentMode"
+doc = "The present mode setPresentMode last selected."
+
+[[members]]
+type = "GPUSurfaceRenderer"
+name = "presentWaitNanoseconds"
+doc = "Nanoseconds the last beginFrame spent at the frame-latency limit and acquiring the frame: the time the frame waited for the GPU and the display."
 
 [[members]]
 type = "GPUSurfaceRenderer"
@@ -14723,8 +14833,18 @@ doc = "Changes the drawable size in pixels. The next frame uses the updated exte
 
 [[members]]
 type = "GPUSurfaceRenderer"
+name = "setPresentMode"
+doc = "Selects how the frames that follow reach the display. Call it between frames; the surface is configured anew. A surface that lacks the mode uses the nearest one it has (IMMEDIATE and MAILBOX stand in for each other, then VSYNC), and an offscreen renderer records the choice only."
+
+[[members]]
+type = "GPUSurfaceRenderer"
 name = "setTransparent"
 doc = "Presents the frames that follow with premultiplied alpha, or opaque again. Call it between frames; the surface is configured anew."
+
+[[members]]
+type = "GPUSurfaceRenderer"
+name = "submitNanoseconds"
+doc = "Nanoseconds the last present spent submitting the frame's batch and scheduling its presentation."
 
 [[members]]
 type = "GPUSurfaceRenderer"
@@ -14760,6 +14880,11 @@ doc = "Returns the GPU device that owns this resource."
 type = "GPUTexture2D"
 name = "driverBorrow"
 doc = "For GPUSurfaceRenderer: a surface frame or another texture the caller owns. Closing it releases nothing."
+
+[[members]]
+type = "GPUTexture2D"
+name = "driverRebind"
+doc = "For GPUSurfaceRenderer: points this closed borrowed texture at `texture`, the next surface frame, instead of making a new object."
 
 [[members]]
 type = "GPUTexture2D"
@@ -15193,6 +15318,11 @@ doc = "Reads an 8-bit color slice into a host image, accounting for the stored c
 
 [[members]]
 type = "GPUTextureStorage"
+name = "rebindBorrowed"
+doc = "For GPUTexture2D.driverRebind: borrows `texture` in this closed borrowed storage."
+
+[[members]]
+type = "GPUTextureStorage"
 name = "requireOpen"
 doc = "Throws if the native texture has been released."
 
@@ -15214,22 +15344,22 @@ doc = "Calculates the byte count for one tightly packed texture slice."
 [[members]]
 type = "GPUTextureStorage"
 name = "uploadArrayBytes"
-doc = "uploadBytes and uploadRegionBytes: Array bytes, rows `bytesPerRow` apart."
+doc = "uploadBytes and uploadRegionBytes: Array bytes, rows `bytesPerRow` apart, gathered straight into the device's upload ring."
 
 [[members]]
 type = "GPUTextureStorage"
 name = "uploadFloatSlices"
-doc = "Floats, `components` per texel, into whole slices of a float texture; half formats are converted with round-to-nearest-even."
+doc = "Floats, `components` per texel, into whole slices of a float texture; half formats are converted with round-to-nearest-even on the way into the upload ring."
 
 [[members]]
 type = "GPUTextureStorage"
 name = "uploadImageRows"
-doc = "An RGBA Image into a region of an eight-bit color texture."
+doc = "An RGBA Image into a region of an eight-bit color texture; a BGRA texture's channels are swapped on the way into the upload ring."
 
 [[members]]
 type = "GPUTextureStorage"
 name = "uploadRows"
-doc = "Copies `height` rows of `rowBytes` bytes, `sourceBytesPerRow` apart, per slice into the region, one block per row. `source` covers (slices - 1) * sourceBytesPerSlice plus the rows of one slice."
+doc = "Copies `height` rows of `rowBytes` bytes, `sourceBytesPerRow` apart, per slice into the region. `source` covers (slices - 1) * sourceBytesPerSlice plus the rows of one slice. The rows go into the device's upload ring, and the copy runs ahead of the device's next batch: nothing is created or submitted per upload."
 
 [[members]]
 type = "GPUTextureStorage"
@@ -25514,7 +25644,7 @@ doc = "Sets the minimum sustained frames per second required by `benchmarkLoop` 
 [[members]]
 type = "QABudget"
 name = "minSustainedFpsValue"
-doc = "Minimum achievable sustained frames per second required for `benchmarkLoop`."
+doc = "Minimum achievable sustained frames per second required for `benchmarkLoop`. Negative, the default, means `paceHertz` when set and 120 otherwise, the lowest refresh rate the frame path targets."
 
 [[members]]
 type = "QABudget"
@@ -38393,6 +38523,11 @@ doc = "Converts the commands to instances, uploads them, and draws them in the t
 
 [[members]]
 type = "UIGPURenderer"
+name = "retainedFrames"
+doc = "How many `render` calls drew instances kept from an earlier frame, converting no command."
+
+[[members]]
+type = "UIGPURenderer"
 name = "setCustomDrawer"
 doc = "Sets who draws `UI_COMMAND_CUSTOM` commands."
 
@@ -39494,7 +39629,7 @@ doc = "Maximum allowed wall-clock duration for any `MONKEY_ACTION_VIEW_SWITCH` s
 [[members]]
 type = "UIMonkeyBudget"
 name = "minSustainedFps"
-doc = "Minimum achievable sustained frames per second required by `benchmarkPlayback`."
+doc = "Minimum achievable sustained frames per second required by `benchmarkPlayback`. Negative, the default, means the display's refresh rate (`UITelemetry.displayRefreshHz()`) when playback is checked."
 
 [[members]]
 type = "UIMonkeyContext"
@@ -40603,6 +40738,16 @@ doc = "Hands the box to the renderer's custom drawer, with a key that says what 
 
 [[members]]
 type = "UIRenderCommandBuffer"
+name = "driverCommand"
+doc = "For renderers: the command at `index`, in place, valid until the next `reset` or `add`."
+
+[[members]]
+type = "UIRenderCommandBuffer"
+name = "driverTextOf"
+doc = "For renderers: a text command's bytes, in place."
+
+[[members]]
+type = "UIRenderCommandBuffer"
 name = "dropped"
 doc = "Commands left out of the last frame because the buffer was full; the next `reset` grows the buffer to fit them."
 
@@ -40643,6 +40788,11 @@ doc = "Empties the buffer for a new frame, growing it first if the last frame re
 
 [[members]]
 type = "UIRenderCommandBuffer"
+name = "revision"
+doc = "Counts every change to the commands: it differs between two frames whenever what they hold may differ, so a renderer can keep what it made from an unchanged buffer."
+
+[[members]]
+type = "UIRenderCommandBuffer"
 name = "shadow"
 doc = "A soft shadow of a rounded rectangle."
 
@@ -40660,6 +40810,11 @@ doc = "Sorts the commands by z, keeping recording order among equal z: a stable 
 type = "UIRenderCommandBuffer"
 name = "text"
 doc = "One line of text, its top-left at the box's corner. The buffer copies the line's bytes."
+
+[[members]]
+type = "UIRenderCommandBuffer"
+name = "textBytes"
+doc = "Bytes of text the buffer holds, terminators included: no frame's text commands draw more glyphs than this."
 
 [[members]]
 type = "UIRenderCommandBuffer"
@@ -42148,8 +42303,28 @@ doc = "Whether the next display frame builds and draws."
 
 [[members]]
 type = "UISurface"
+name = "isUncapped"
+doc = "Whether the surface renders uncapped."
+
+[[members]]
+type = "UISurface"
 name = "lastFrameMillis"
 doc = "Milliseconds of CPU work in the last frame: build, solve, record, placement and the renderer's upload and draw encoding."
+
+[[members]]
+type = "UISurface"
+name = "lastLayoutNanoseconds"
+doc = "Nanoseconds the last update spent solving the layout."
+
+[[members]]
+type = "UISurface"
+name = "lastRecordNanoseconds"
+doc = "Nanoseconds the last frame spent recording commands, placing native views and encoding the draws."
+
+[[members]]
+type = "UISurface"
+name = "lastUpdateNanoseconds"
+doc = "Nanoseconds the last update spent building the element tree."
 
 [[members]]
 type = "UISurface"
@@ -42210,6 +42385,11 @@ doc = "Sets the colour the surface clears to before drawing."
 type = "UISurface"
 name = "setInput"
 doc = "Sets who receives input that lands on drawn elements."
+
+[[members]]
+type = "UISurface"
+name = "setUncapped"
+doc = "Draws on every turn of the event loop and presents without waiting for the display, or returns to drawing on display frames when something changed. Uncapped, the surface draws every frame whether or not anything changed: the mode is for benchmarks and frame-rate measurement. `BTRC_UI_UNCAPPED=1` turns it on for every surface."
 
 [[members]]
 type = "UISurface"
@@ -42778,6 +42958,26 @@ doc = "Returns the total number of Metal frames presented since start or reset."
 
 [[members]]
 type = "UITelemetry"
+name = "framePhaseFrames"
+doc = "Frames recorded since the last resetFramePhases, ring or not."
+
+[[members]]
+type = "UITelemetry"
+name = "framePhaseMeanNanoseconds"
+doc = "The mean of a phase over the frames the ring holds."
+
+[[members]]
+type = "UITelemetry"
+name = "framePhasePercentileNanoseconds"
+doc = "A percentile of a phase over the frames the ring holds. Sorts in a buffer made with the ring, so it allocates nothing."
+
+[[members]]
+type = "UITelemetry"
+name = "framePhaseReport"
+doc = "One line naming the frame rate and each phase's mean and 99th percentile, for benchmark logs: `fps=... cpu_ns=... gpu_ns=... input=mean/p99 update=... ...`. cpu_ns is the mean of input, update, layout, record and submit."
+
+[[members]]
+type = "UITelemetry"
 name = "frameWorkCount"
 doc = "How many frames the ring holds: the frames recorded, at most 2,048."
 
@@ -42790,6 +42990,11 @@ doc = "How many recorded frames took longer than one display period."
 type = "UITelemetry"
 name = "frameWorkPercentile"
 doc = "A percentile of the recorded frame work."
+
+[[members]]
+type = "UITelemetry"
+name = "framesPerSecond"
+doc = "Frames per second across the recorded frames: from the first frame's end to the last one's."
 
 [[members]]
 type = "UITelemetry"
@@ -42843,6 +43048,11 @@ doc = "Returns the process physical memory footprint in megabytes (`phys_footpri
 
 [[members]]
 type = "UITelemetry"
+name = "recordFramePhases"
+doc = "Records the phases of one drawn frame, in nanoseconds. A negative value (a GPU time not measured yet) is kept as unknown and left out of that phase's statistics. Allocates nothing after the first call."
+
+[[members]]
+type = "UITelemetry"
 name = "recordFrameWork"
 doc = "Records the CPU work of one drawn UI frame (build, solve, record and draw encoding), kept in a ring of the last 2,048 frames."
 
@@ -42863,6 +43073,11 @@ doc = "Resets all hitch buckets, stack samples, frame pacing rings, and input co
 
 [[members]]
 type = "UITelemetry"
+name = "resetFramePhases"
+doc = "Forgets the recorded frame phases."
+
+[[members]]
+type = "UITelemetry"
 name = "resetFrameWork"
 doc = "Forgets the recorded frame work."
 
@@ -42880,6 +43095,11 @@ doc = "Starts the background 5 ms hitch watchdog and Metal telemetry hooks."
 type = "UITelemetry"
 name = "stop"
 doc = "Stops the background hitch watchdog and releases its resources cleanly."
+
+[[members]]
+type = "UITelemetry"
+name = "uncappedFromEnvironment"
+doc = "Whether `BTRC_UI_UNCAPPED` asks surfaces to render uncapped: as fast as the GPU allows, presenting without waiting for the display."
 
 [[members]]
 type = "UITelemetry"

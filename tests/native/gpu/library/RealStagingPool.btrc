@@ -15,7 +15,8 @@ int main() {
 		print("requires a GPU device");
 		return 77;
 	}
-	/* A compute-only backend cannot create the textures exercised below. */
+	/* Textures need a graphics backend: openForCompute picks CUDA where the
+	 * machine has it. */
 	var device = GPUDevice.open();
 	var pool = GPUStagingPool(device, 4096ULL, 2, 32768ULL);
 

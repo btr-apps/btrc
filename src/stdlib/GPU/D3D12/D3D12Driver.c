@@ -146,6 +146,8 @@ typedef struct BdxExecRecord {
     atomic_uint refs;
     atomic_bool recorded;
     uint64_t submitNs;
+    uint32_t querySlot;        /* the batch's timestamps; BDX_QUERY_SLOTS when none */
+    uint64_t queryGeneration;
 } BdxExecRecord;
 
 /* The mipmap pipeline of one render-target format and texture dimension. */
@@ -380,20 +382,30 @@ static uint64_t bdx_now_ns(void) {
     return (ticks / rate) * 1000000000ull + ((ticks % rate) * 1000000000ull) / rate;
 }
 
-static BdxExecRecord* bdx_exec_record_create(uint64_t submitNs) {
+static BdxExecRecord* bdx_exec_record_create(uint64_t submitNs, uint32_t querySlot, uint64_t queryGeneration) {
     BdxExecRecord* record = calloc(1u, sizeof *record);
     if (record == NULL) { return NULL; }
     atomic_init(&record->refs, 2u);
     atomic_init(&record->recorded, false);
     record->submitNs = submitNs;
+    record->querySlot = querySlot;
+    record->queryGeneration = queryGeneration;
     return record;
 }
 
-static void bdx_exec_record_complete(BdxExecRecord* record, bool hadError) {
+static bool bdx_slot_gpu_ns(BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* nanoseconds);
+
+/* Reports a finished submission's execution time once: its GPU time from
+ * the timestamps when the batch has them, else the wall time since submit. */
+static void bdx_exec_record_complete(BtrcGpuDevice* device, BdxExecRecord* record, bool hadError) {
     if (record == NULL) { return; }
     if (!atomic_exchange_explicit(&record->recorded, true, memory_order_acq_rel)) {
-        uint64_t nowNs = bdx_now_ns();
-        btrcGpuTelemetryEmitExecution(nowNs >= record->submitNs ? nowNs - record->submitNs : 0ull, hadError);
+        uint64_t elapsedNs = 0ull;
+        if (hadError || !bdx_slot_gpu_ns(device, record->querySlot, record->queryGeneration, &elapsedNs)) {
+            uint64_t nowNs = bdx_now_ns();
+            elapsedNs = nowNs >= record->submitNs ? nowNs - record->submitNs : 0ull;
+        }
+        btrcGpuTelemetryEmitExecution(elapsedNs, hadError);
     }
 }
 

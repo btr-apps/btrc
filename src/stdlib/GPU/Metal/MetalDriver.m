@@ -8,8 +8,12 @@
  * Memory. The unit compiles with and without ARC. A record holds each
  * Objective-C object as a retained `void*` (btrcMetalHold, btrcMetalUnhold),
  * and a `new...` or `alloc` result is dropped with BTRC_METAL_DROP once held.
- * A command buffer retains every resource it uses, so destroying an object
- * that submitted work still needs only drops this file's reference.
+ * Command buffers hold unretained references (commandBufferWithUnretained-
+ * References), so a frame costs Metal no retain of each resource it binds.
+ * Instead this file keeps an object alive while work may use it: destroying
+ * a buffer, texture, sampler or pipeline, and dropping an object a batch
+ * made for itself, retires the object (btrcMetalRetire) until every batch
+ * begun before then has finished.
  *
  * Shader conventions the MSL emitter and this file share (section 4.4): a
  * binding slot is the index in the buffer, texture or sampler argument table
@@ -70,6 +74,7 @@ struct BtrcGpuDevice {
 	pthread_mutex_t lock;
 	pthread_cond_t idle;
 	uint64_t pending; /* batches submitted and not yet completed */
+	double lastGpuEnd; /* GPUEndTime of the last completed command buffer */
 };
 
 struct BtrcGpuBuffer {
@@ -119,6 +124,7 @@ struct BtrcGpuFence {
 	BtrcGpuDevice* device;            /* of the submission in flight */
 	BtrcGpuSurface* presentedSurface; /* retained while the submission runs, or NULL */
 	uint64_t submitNs;
+	uint64_t serial;                  /* of the submitted batch */
 	atomic_uint_least64_t gpuNs;      /* GPU time of the finished batch; 0 when unknown */
 	struct BtrcGpuFence* nextFree;
 };
@@ -139,6 +145,7 @@ struct BtrcGpuSurface {
 
 struct BtrcGpuBatch {
 	BtrcGpuDevice* device;
+	uint64_t serial; /* this batch's place in gBtrcMetalBegun */
 	void* commands; /* id<MTLCommandBuffer> */
 	void* compute;  /* the open id<MTLComputeCommandEncoder>, or NULL */
 	void* blit;     /* the open id<MTLBlitCommandEncoder>, or NULL */
@@ -173,6 +180,106 @@ static void* btrcMetalHold(id object) {
 
 static void btrcMetalUnhold(void* object) {
 	if (object != NULL) { CFRelease((CFTypeRef)object); }
+}
+
+/* Retirement. Every batch takes the next serial when it begins and stays in
+ * the open list until it is discarded or its command buffer completes. A
+ * retired object waits with a serial: the last one begun when it was
+ * retired, or its own batch's. Once no open batch has a serial at or below
+ * that, nothing can use the object and its hold is dropped. Process-wide,
+ * so records need not know their device; the lists grow and never shrink,
+ * so steady frames allocate nothing here. */
+typedef struct BtrcMetalRetired {
+	void* object;
+	uint64_t serial;
+} BtrcMetalRetired;
+
+static pthread_mutex_t gBtrcMetalRetireLock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t gBtrcMetalBegun = 0u;
+static uint64_t* gBtrcMetalOpen = NULL;
+static uint32_t gBtrcMetalOpenCount = 0u;
+static uint32_t gBtrcMetalOpenCapacity = 0u;
+static BtrcMetalRetired* gBtrcMetalRetired = NULL;
+static uint32_t gBtrcMetalRetiredCount = 0u;
+static uint32_t gBtrcMetalRetiredCapacity = 0u;
+
+static bool btrcMetalGrow(void** items, uint32_t* capacity, size_t size) {
+	uint32_t grown = *capacity == 0u ? 64u : *capacity * 2u;
+	void* larger = realloc(*items, (size_t)grown * size);
+	if (larger == NULL) { return false; }
+	*items = larger;
+	*capacity = grown;
+	return true;
+}
+
+/* Under gBtrcMetalRetireLock: drops every retired object no open batch can
+ * still use. */
+static void btrcMetalCollectLocked(void) {
+	uint64_t frontier = gBtrcMetalBegun + 1u;
+	for (uint32_t index = 0; index < gBtrcMetalOpenCount; index++) {
+		if (gBtrcMetalOpen[index] < frontier) { frontier = gBtrcMetalOpen[index]; }
+	}
+	uint32_t kept = 0u;
+	for (uint32_t index = 0; index < gBtrcMetalRetiredCount; index++) {
+		if (gBtrcMetalRetired[index].serial < frontier) {
+			btrcMetalUnhold(gBtrcMetalRetired[index].object);
+		} else {
+			gBtrcMetalRetired[kept++] = gBtrcMetalRetired[index];
+		}
+	}
+	gBtrcMetalRetiredCount = kept;
+}
+
+/* A serial for a batch that is beginning, or 0 when the open list cannot
+ * grow. */
+static uint64_t btrcMetalOpenBatch(void) {
+	pthread_mutex_lock(&gBtrcMetalRetireLock);
+	uint64_t serial = 0u;
+	if (gBtrcMetalOpenCount < gBtrcMetalOpenCapacity
+		|| btrcMetalGrow((void**)&gBtrcMetalOpen, &gBtrcMetalOpenCapacity, sizeof *gBtrcMetalOpen)) {
+		serial = ++gBtrcMetalBegun;
+		gBtrcMetalOpen[gBtrcMetalOpenCount++] = serial;
+	}
+	pthread_mutex_unlock(&gBtrcMetalRetireLock);
+	return serial;
+}
+
+/* The batch with `serial` will use nothing more: it was discarded or its
+ * command buffer completed. */
+static void btrcMetalCloseBatch(uint64_t serial) {
+	if (serial == 0u) { return; }
+	pthread_mutex_lock(&gBtrcMetalRetireLock);
+	for (uint32_t index = 0; index < gBtrcMetalOpenCount; index++) {
+		if (gBtrcMetalOpen[index] == serial) {
+			gBtrcMetalOpen[index] = gBtrcMetalOpen[--gBtrcMetalOpenCount];
+			break;
+		}
+	}
+	btrcMetalCollectLocked();
+	pthread_mutex_unlock(&gBtrcMetalRetireLock);
+}
+
+/* Drops `object` (a hold) once no batch begun by now, or by the batch with
+ * `serial` when it is not 0, can use it. */
+static void btrcMetalRetire(void* object, uint64_t serial) {
+	if (object == NULL) { return; }
+	pthread_mutex_lock(&gBtrcMetalRetireLock);
+	if (gBtrcMetalOpenCount == 0u) {
+		pthread_mutex_unlock(&gBtrcMetalRetireLock);
+		btrcMetalUnhold(object);
+		return;
+	}
+	if (gBtrcMetalRetiredCount == gBtrcMetalRetiredCapacity
+		&& !btrcMetalGrow((void**)&gBtrcMetalRetired, &gBtrcMetalRetiredCapacity, sizeof *gBtrcMetalRetired)) {
+		/* Out of memory: keep the object rather than free it under a batch
+		 * that may use it, or wait on a batch this thread has yet to submit. */
+		pthread_mutex_unlock(&gBtrcMetalRetireLock);
+		return;
+	}
+	gBtrcMetalRetired[gBtrcMetalRetiredCount].object = object;
+	gBtrcMetalRetired[gBtrcMetalRetiredCount].serial = serial != 0u ? serial : gBtrcMetalBegun;
+	gBtrcMetalRetiredCount++;
+	pthread_mutex_unlock(&gBtrcMetalRetireLock);
 }
 
 __attribute__((format(printf, 3, 4)))
@@ -637,7 +744,7 @@ static void btrcMetalBufferDestroy(BtrcGpuBuffer* buffer) {
 	if (btrcGpuTelemetryIsActive() && buffer->buffer != NULL) {
 		deviceRef = btrcMetalHold(BTRC_METAL(id<MTLBuffer>, buffer->buffer).device);
 	}
-	btrcMetalUnhold(buffer->buffer);
+	btrcMetalRetire(buffer->buffer, 0u);
 	free(buffer);
 	if (deviceRef != NULL) {
 		btrcGpuTelemetryEmitMemory((uint64_t)[BTRC_METAL(id<MTLDevice>, deviceRef) currentAllocatedSize]);
@@ -710,7 +817,7 @@ static void btrcMetalTextureDestroy(BtrcGpuTexture* texture) {
 	if (btrcGpuTelemetryIsActive() && texture->texture != NULL) {
 		deviceRef = btrcMetalHold(BTRC_METAL(id<MTLTexture>, texture->texture).device);
 	}
-	btrcMetalUnhold(texture->texture);
+	btrcMetalRetire(texture->texture, 0u);
 	free(texture);
 	if (deviceRef != NULL) {
 		btrcGpuTelemetryEmitMemory((uint64_t)[BTRC_METAL(id<MTLDevice>, deviceRef) currentAllocatedSize]);
@@ -743,7 +850,7 @@ static BtrcGpuSampler* btrcMetalSamplerCreate(BtrcGpuDevice* device, const BtrcG
 
 static void btrcMetalSamplerDestroy(BtrcGpuSampler* sampler) {
 	if (sampler == NULL) { return; }
-	btrcMetalUnhold(sampler->sampler);
+	btrcMetalRetire(sampler->sampler, 0u);
 	free(sampler);
 }
 
@@ -1073,8 +1180,8 @@ static BtrcMetalOwnedShader* btrcMetalOwnedShaderClone(const BtrcGpuShaderDescri
 static void btrcMetalPipelineDestroy(BtrcGpuPipeline* pipeline) {
 	if (pipeline == NULL) { return; }
 	btrcMetalOwnedShaderFree(pipeline->ownedShader);
-	btrcMetalUnhold(pipeline->depthStencil);
-	btrcMetalUnhold(pipeline->state);
+	btrcMetalRetire(pipeline->depthStencil, 0u);
+	btrcMetalRetire(pipeline->state, 0u);
 	free(pipeline);
 }
 
@@ -1135,16 +1242,21 @@ static BtrcGpuBatch* btrcMetalBatchTake(void) {
 	return batch;
 }
 
+static void btrcMetalBatchFree(BtrcGpuBatch* batch);
+
 static BtrcGpuBatch* btrcMetalBatchBegin(BtrcGpuDevice* device, BtrcGpuError* error) {
 	@autoreleasepool {
-		id<MTLCommandBuffer> commands = [BTRC_METAL(id<MTLCommandQueue>, device->queue) commandBuffer];
+		id<MTLCommandBuffer> commands = [BTRC_METAL(id<MTLCommandQueue>, device->queue) commandBufferWithUnretainedReferences];
 		BtrcGpuBatch* batch = commands == nil ? NULL : btrcMetalBatchTake();
-		if (batch == NULL) {
+		uint64_t serial = batch == NULL ? 0u : btrcMetalOpenBatch();
+		if (serial == 0u) {
+			if (batch != NULL) { btrcMetalBatchFree(batch); }
 			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot create a command buffer");
 			return NULL;
 		}
 		atomic_fetch_add(&device->references, 1);
 		batch->device = device;
+		batch->serial = serial;
 		batch->commands = btrcMetalHold(commands);
 		return batch;
 	}
@@ -1160,8 +1272,9 @@ static void btrcMetalBatchFree(BtrcGpuBatch* batch) {
 	}
 	btrcMetalUnhold(batch->commands);
 	batch->commands = NULL;
-	btrcMetalDeviceRelease(batch->device);
+	if (batch->device != NULL) { btrcMetalDeviceRelease(batch->device); }
 	batch->device = NULL;
+	batch->serial = 0u;
 	pthread_mutex_lock(&gBtrcMetalPoolLock);
 	if (gBtrcMetalFreeBatchCount < BTRC_METAL_POOL_LIMIT) {
 		batch->nextFree = gBtrcMetalFreeBatches;
@@ -1178,8 +1291,10 @@ static void btrcMetalBatchFree(BtrcGpuBatch* batch) {
 static void btrcMetalBatchDiscard(BtrcGpuBatch* batch) {
 	if (batch == NULL) { return; }
 	@autoreleasepool {
+		uint64_t serial = batch->serial;
 		btrcMetalEndEncoders(batch);
 		btrcMetalBatchFree(batch);
+		btrcMetalCloseBatch(serial);
 	}
 }
 
@@ -1188,12 +1303,22 @@ static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> com
 	BtrcGpuDevice* device = fence->device;
 	BtrcGpuSurface* presentedSurface = fence->presentedSurface;
 	uint64_t submitNs = fence->submitNs;
+	uint64_t serial = fence->serial;
 	bool hadError = completed.status != MTLCommandBufferStatusCompleted;
 	uint64_t gpuNs = 0ull;
 	if (@available(macOS 10.15, iOS 10.3, *)) {
+		/* The GPU runs consecutive command buffers of a queue overlapped
+		 * (one's vertex work beside the last one's pixels), so a buffer's
+		 * own start-to-end span counts the overlap twice. Its time is the
+		 * span after the previous buffer's end: the times then add up to
+		 * how long the GPU was busy. */
 		double start = (double)completed.GPUStartTime;
 		double end = (double)completed.GPUEndTime;
-		if (end >= start && start > 0.0) { gpuNs = (uint64_t)((end - start) * 1e9); }
+		pthread_mutex_lock(&device->lock);
+		double begin = start > device->lastGpuEnd ? start : device->lastGpuEnd;
+		if (end > device->lastGpuEnd) { device->lastGpuEnd = end; }
+		pthread_mutex_unlock(&device->lock);
+		if (end >= begin && start > 0.0) { gpuNs = (uint64_t)((end - begin) * 1e9); }
 	}
 	/* Prefer the portable C11 bridge when registered so active dual
 	 * bridges (C11 + legacy ObjC BtrcTelemetryMetalBridge) never double-count. */
@@ -1241,6 +1366,7 @@ static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> com
 		atomic_fetch_sub(&presentedSurface->inFlight, 1);
 		btrcMetalSurfaceRelease(presentedSurface);
 	}
+	btrcMetalCloseBatch(serial);
 	pthread_mutex_lock(&device->lock);
 	device->pending--;
 	pthread_cond_broadcast(&device->idle);
@@ -1290,7 +1416,9 @@ static BtrcGpuFence* btrcMetalBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* err
 		BtrcGpuFence* fence = btrcMetalFenceTake();
 		if (fence == NULL) {
 			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a fence");
+			uint64_t serial = batch->serial;
 			btrcMetalBatchFree(batch);
+			btrcMetalCloseBatch(serial);
 			return NULL;
 		}
 		BtrcGpuDevice* device = batch->device;
@@ -1319,11 +1447,12 @@ static BtrcGpuFence* btrcMetalBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* err
 				}
 			}
 #endif
-			btrcMetalUnhold(presentedDrawableRaw);
+			btrcMetalRetire(presentedDrawableRaw, batch->serial);
 		}
 		fence->device = device;
 		fence->presentedSurface = presentedSurface;
 		fence->submitNs = (btrcGpuTelemetryIsActive() || btrcMetalActiveTelemetry() != NULL) ? btrcMetalNow() : 0ull;
+		fence->serial = batch->serial;
 		[commands addCompletedHandler:BTRC_METAL(MTLCommandBufferHandler, fence->completion)];
 		[commands commit];
 		btrcMetalBatchFree(batch);
@@ -1350,6 +1479,7 @@ static void btrcMetalSetBytes(BtrcGpuBatch* batch, int target, const void* bytes
 		id<MTLBuffer> block = [BTRC_METAL(id<MTLDevice>, batch->device->device) newBufferWithBytes:bytes length:size
 			options:MTLResourceStorageModeShared];
 		btrcMetalSetBuffer(batch, target, block, 0u, index);
+		btrcMetalRetire(btrcMetalHold(block), batch->serial);
 		BTRC_METAL_DROP(block);
 	} else if (target == BTRC_METAL_COMPUTE) {
 		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->compute) setBytes:bytes length:size atIndex:index];
@@ -2125,6 +2255,9 @@ static bool btrcMetalBatchPresent(BtrcGpuBatch* batch, BtrcGpuSurface* surface, 
 			atomic_fetch_add(&surface->inFlight, 1);
 			batch->presentedSurface = surface;
 			batch->presentedDrawable = btrcMetalHold(drawable);
+		} else {
+			/* A second present in one batch: keep its drawable for the batch. */
+			btrcMetalRetire(btrcMetalHold(drawable), batch->serial);
 		}
 		btrcMetalSurfaceDiscard(surface);
 		return true;
@@ -2193,6 +2326,7 @@ static bool btrcMetalBlasGemm(BtrcGpuBatch* batch, const BtrcGpuBlasGemm* gemm, 
 			BTRC_METAL_DROP(right);
 			BTRC_METAL_DROP(left);
 		}
+		btrcMetalRetire(btrcMetalHold(kernel), batch->serial);
 		BTRC_METAL_DROP(kernel);
 		return encoded;
 	}

@@ -656,9 +656,9 @@ class GPUSurfaceRenderer {
 	 * free, so frame N waits for frame N - GPU_FRAMES_IN_FLIGHT. A display
 	 * paced renderer only polls, and answers RETRY while the GPU is behind;
 	 * an unsynced one waits here, which is what bounds its frame rate by the
-	 * GPU. A finished frame's GPU time is read on the way. The wait is
-	 * deliberate and bounded, so the UI-thread check lets it through. */
-	@ui(blocking)
+	 * GPU. A finished frame's GPU time is read on the way. This is the one
+	 * wait the frame path allows, on the UI thread too. */
+	@ui(allowBlocking)
 	private bool awaitFrameSlot() {
 		while (self._inFlight.length < GPU_FRAMES_IN_FLIGHT) { self._inFlight.push(GPUFence.vacant(self._device)); }
 		var fence = self._inFlight[self._inFlightCursor];
