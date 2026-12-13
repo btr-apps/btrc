@@ -1021,7 +1021,7 @@ class FeManifestBlock {
 			if (parts.length == 5 && parts.get(3) == "operations" && self.identifier(parts.get(4)) && binding.symbols.contains(parts.get(1)) && self.identifier(parts.get(2))) { continue; }
 			if (parts.length != 4 || !binding.symbols.contains(parts.get(1)) || !self.identifier(parts.get(2))) { FePackageFailure.fail("callbacks must name selected function.parameter pairs"); }
 			string field = parts.get(3);
-			if (field != "context" && field != "context-index" && field != "interface" && field != "lifetime" && field != "failure" && field != "executor" && field != "unregister" && field != "activation-failure" && field != "cancellation" && field != "methods" && field != "method-names" && field != "super-admission" && field != "slot-getter" && field != "action-setter" && field != "action-getter" && field != "action-parameter" && field != "owned-arguments" && field != "field" && field != "name" && field != "record" && field != "size" && field != "owner" && field != "invocation" && field != "scope" && field != "registration-status" && field != "unregister-status" && field != "captured-handles" && field != "terminal" && field != "superclass" && field != "overrides") { FePackageFailure.fail(f"unexpected callback field '{field}'"); }
+			if (field != "context" && field != "context-index" && field != "interface" && field != "lifetime" && field != "failure" && field != "executor" && field != "unregister" && field != "activation-failure" && field != "cancellation" && field != "methods" && field != "method-names" && field != "super-admission" && field != "slot-getter" && field != "action-setter" && field != "action-getter" && field != "action-parameter" && field != "owned-arguments" && field != "field" && field != "name" && field != "record" && field != "size" && field != "owner" && field != "invocation" && field != "scope" && field != "registration-status" && field != "unregister-status" && field != "captured-handles" && field != "terminal" && field != "superclass" && field != "overrides" && field != "blocking") { FePackageFailure.fail(f"unexpected callback field '{field}'"); }
 			self.rememberInventoryName("callbackNames", parts.get(1) + "." + parts.get(2));
 		}
 		if (!self.hasInventory("callbackNames")) { return; }
@@ -1112,6 +1112,7 @@ class FeManifestBlock {
 			var callback = FeNativeCallbackBinding(name, contexts, contextIndices, interfaceName, lifetime, unregister, activationFailure);
 			callback.realtime = realtime;
 			callback.executor = executor;
+			callback.blocking = self.callbackBlocking(prefix);
 			if (self.fields.has(prefix + "field")) {
 				callback.field = self.requiredText(prefix + "field");
 				if (!self.identifier(callback.field) || binding.language != "c" || (lifetime != "one-shot" && realtime == null)) { FePackageFailure.fail("callback field requires a C one-shot callback and a field identifier"); }
@@ -1358,6 +1359,32 @@ class FeManifestBlock {
 		}
 	}
 
+	private class string mapBlockingCategory(string value) {
+		if (value == "io" || value == "blocking_io") { return "blocking_io"; }
+		if (value == "gpuWait" || value == "gpu_wait") { return "gpu_wait"; }
+		if (value == "threadWait" || value == "thread_wait") { return "thread_wait"; }
+		if (value == "compute" || value == "heavy_compute") { return "heavy_compute"; }
+		if (value == "spawn" || value == "process_spawn") { return "process_spawn"; }
+		return "";
+	}
+
+	private string callbackBlocking(string prefix) {
+		string key = prefix + "blocking";
+		if (!self.fields.has(key)) { return ""; }
+		Vector<string> items = [];
+		if (self.fields.getOrDefault(key, "").trim().startsWith("[")) { items = self.stringArray(key); }
+		else { items.push(self.requiredText(key)); }
+		if (items.length == 0) { FePackageFailure.fail("callback blocking requires one or more of: io, gpuWait, threadWait, compute, spawn"); }
+		Vector<string> categories = [];
+		for item in items {
+			string mapped = FeManifestBlock.mapBlockingCategory(item);
+			if (mapped.isEmpty()) { FePackageFailure.fail("callback blocking requires one or more of: io, gpuWait, threadWait, compute, spawn"); }
+			if (categories.contains(mapped)) { FePackageFailure.fail("callback blocking contains a duplicate category"); }
+			categories.push(mapped);
+		}
+		return Strings.join(categories, ",");
+	}
+
 	private FeNativeRealtimeCallbackBinding? realtimeCallback(FeNativeBinding binding, string prefix, string lifetime, string interfaceName) {
 		Vector<string> names = ["name", "record", "size", "owner", "invocation"];
 		if (self.requiredText(prefix + "executor") != "realtime") {
@@ -1366,7 +1393,7 @@ class FeManifestBlock {
 			return null;
 		}
 		if (binding.language != "c" || lifetime != "stored" || !self.fields.has(prefix + "field") || self.requiredText(prefix + "activation-failure") != "abort") { FePackageFailure.fail("realtime requires a stored C callback record, owner, invocation and operations"); }
-		for field in ["methods", "slot-getter", "action-setter", "action-getter", "action-parameter", "owned-arguments"] { if (self.fields.has(prefix + field)) { FePackageFailure.fail("realtime callback cannot combine other callback projections"); } }
+		for field in ["methods", "slot-getter", "action-setter", "action-getter", "action-parameter", "owned-arguments", "blocking"] { if (self.fields.has(prefix + field)) { FePackageFailure.fail("realtime callback cannot combine other callback projections"); } }
 		for name in names { if (!self.identifier(self.requiredText(prefix + name))) { FePackageFailure.fail("realtime callback fields require identifiers"); } }
 		var result = FeNativeRealtimeCallbackBinding(self.requiredText(prefix + "name"), self.requiredText(prefix + "record"), self.requiredText(prefix + "size"), self.requiredText(prefix + "owner"), self.requiredText(prefix + "invocation"));
 		if (!binding.symbols.contains(result.record) || binding.symbols.contains(result.name) || binding.symbols.contains(result.invocation) || result.name == result.invocation || result.name == interfaceName || result.invocation == interfaceName || result.size == result.owner) { FePackageFailure.fail("realtime callback names or selected record conflict"); }

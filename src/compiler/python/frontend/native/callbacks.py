@@ -310,6 +310,7 @@ class NativeCallbackImporter:
                         parameter for index, parameter in enumerate(projected) if index not in callback_context_indices
                     )
                 ],
+                ui_effect=binding.blocking,
             )
             self._types.add(
                 binding.interface,
@@ -322,6 +323,7 @@ class NativeCallbackImporter:
                         for position, parameter in enumerate(signature.parameters)
                         if position not in callback_context_indices
                     ),
+                    binding.blocking,
                 ),
             )
             projections.append(
@@ -506,9 +508,10 @@ class NativeCallbackImporter:
         self._types.add(
             binding.interface,
             ast.InterfaceDecl(
-                name=binding.interface, methods=[ast.MethodSig(name="invoke", return_type=result, params=[])]
+                name=binding.interface,
+                methods=[ast.MethodSig(name="invoke", return_type=result, params=[], ui_effect=binding.blocking)],
             ),
-            ("action-interface",),
+            ("action-interface", binding.blocking),
         )
         invocation = NativeCallbackProjection(
             binding.interface, index, -1, 0, (ast.TypeExpr(base="void", pointer_depth=1),), result, native_return="void"
@@ -591,9 +594,10 @@ class NativeCallbackImporter:
         self._types.add(
             binding.interface,
             ast.InterfaceDecl(
-                name=binding.interface, methods=[ast.MethodSig(name="invoke", return_type=result, params=[])]
+                name=binding.interface,
+                methods=[ast.MethodSig(name="invoke", return_type=result, params=[], ui_effect=binding.blocking)],
             ),
-            ("action-interface",),
+            ("action-interface", binding.blocking),
         )
         invocation = NativeCallbackProjection(
             binding.interface, index, -1, 0, (ast.TypeExpr(base="void", pointer_depth=1),), result, native_return="void"
@@ -718,6 +722,7 @@ class NativeCallbackImporter:
                     params=[
                         ast.Param(type=value, name=f"argument{position}") for position, value in enumerate(parameters)
                     ],
+                    ui_effect=binding.blocking,
                 )
             )
             identities.append((method.name, name, self._types.type_identity(method.signature)))
@@ -738,7 +743,7 @@ class NativeCallbackImporter:
         self._types.add(
             binding.interface,
             ast.InterfaceDecl(name=binding.interface, methods=signatures),
-            ("delegate-interface", tuple(identities)),
+            ("delegate-interface", binding.blocking, tuple(identities)),
         )
         return tuple(methods)
 

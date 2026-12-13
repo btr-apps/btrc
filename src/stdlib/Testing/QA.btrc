@@ -76,19 +76,19 @@ enum QAActionKind {
 /// Single-abstract-method action callback executed by `QASuite` transitions and benchmarks.
 interface IQAAction {
 	/// Executes the action body.
-	void run();
+	@blocking(io, gpuWait, threadWait, compute, spawn) void run();
 }
 
 /// Single-abstract-method predicate verifying that the system under test is in a declared state.
 interface IQAStateCheck {
 	/// Returns true when the application's live state matches this graph node.
-	bool matches();
+	@blocking(io, gpuWait, threadWait, compute, spawn) bool matches();
 }
 
 /// Single-abstract-method invariant checked after every transition, journey step, and monkey step.
 interface IQAInvariantCheck {
 	/// Returns true when the invariant holds.
-	bool holds();
+	@blocking(io, gpuWait, threadWait, compute, spawn) bool holds();
 }
 
 /// Optional counter callback supplying external watchdog trip totals (such as `UIWatchdog`).
@@ -723,8 +723,7 @@ class QAReport {
 	///
 	/// @param path destination file path for the JSON report
 	/// @throws when `path` is empty or the file cannot be written
-	@ui(allowBlocking)
-	public void writeJson(string path) {
+	@ui(allowBlocking) public void writeJson(string path) {
 		if (path == null || path.isEmpty()) { throw "QAReport.writeJson requires a non-empty path"; }
 		BlockingGuard.enterAllowed();
 		bool ok = false;
@@ -1396,8 +1395,7 @@ class QASuite {
 		}
 	}
 
-	@ui(allowBlocking)
-	private void runIdleChecks(QAReport report) {
+	@ui(allowBlocking) private void runIdleChecks(QAReport report) {
 		for spec in self._idleChecks {
 			long long cpuBefore = QAProcessMetrics.cpuNanos();
 			long long wallBefore = MonotonicClock.nanoseconds();

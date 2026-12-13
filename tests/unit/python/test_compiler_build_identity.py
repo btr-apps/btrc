@@ -427,3 +427,26 @@ def test_bundle_checks_receipt_against_copied_binary(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="does not match its build receipt"):
         SelfhostBundleBuilder().build(binary=binary, target="linux-x64", output_dir=tmp_path / "dist", source_root=root)
     assert not (tmp_path / "dist/btrcc-linux-x64").exists()
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "src/compiler/btrc/BtrccMain.btrc",
+        "src/compiler/btrc/cli/LinuxMain.btrc",
+        "src/compiler/btrc/cli/MacOSMain.btrc",
+        "src/compiler/btrc/cli/WindowsMain.btrc",
+    ],
+)
+def test_compiler_build_identity_supports_all_platform_entries(tmp_path, entry):
+    root = tmp_path / "source tree"
+    inventory = _tree(root)
+    binary = tmp_path / "bin/btrcc"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_bytes(b"binary")
+    fields = {**_fields(root, inventory, binary), "entry": entry}
+    parsed = CompilerBuildIdentity.parse_receipt(CompilerBuildIdentity.receipt_text(fields), binary=True)
+    assert parsed["entry"] == entry
+    generated = tmp_path / f"{Path(entry).stem}.c"
+    SelfhostCompilerBuild(_transpile).transpile(root, entry, "linux-x86_64", generated)
+    assert generated.exists()

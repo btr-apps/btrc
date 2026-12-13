@@ -452,6 +452,7 @@ class ObjcNativeImporter:
                             for index, value in enumerate(parameters)
                             if before_arguments
                         ],
+                        ui_effect=binding.blocking,
                     ),
                     ast.MethodSig(
                         name=after,
@@ -460,6 +461,7 @@ class ObjcNativeImporter:
                             ast.Param(type=ast.TypeExpr(base="bool"), name="invokedSuper"),
                             ast.Param(type=ast.TypeExpr(base="bool"), name="nativeFailed"),
                         ],
+                        ui_effect=binding.blocking,
                     ),
                 ]
             )
@@ -493,6 +495,6 @@ class ObjcNativeImporter:
         self._types.add(
             binding.interface,
             ast.InterfaceDecl(name=binding.interface, methods=signatures),
-            ("super-admission-interface", tuple(identities)),
+            ("super-admission-interface", binding.blocking, tuple(identities)),
         )
         return tuple(projections)

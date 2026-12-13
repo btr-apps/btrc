@@ -302,12 +302,13 @@
               | "math" "=" ( "precise" | "fast" ) ;
 
   ui_annotation = "@ui" [ "(" ( "allowBlocking" | "blocking" ) ")" ]
-                | "@blocking" "(" IDENT ")"
+                | "@blocking" "(" IDENT { "," IDENT } ")"
                   (* "@ui" marks a non-blocking UI-thread entry point or helper;
                      "@ui(allowBlocking)" (legacy "@ui(blocking)") waives UI enforcement
                      at that boundary, and may combine with "@blocking(threadWait)".
-                     "@blocking(category)" accepts io, gpuWait, threadWait, compute, spawn
-                     or legacy blocking_io, gpu_wait, thread_wait, heavy_compute, process_spawn. *) ;
+                     "@blocking(category, ...)" accepts one or more distinct categories
+                     from io, gpuWait, threadWait, compute, spawn or legacy
+                     blocking_io, gpu_wait, thread_wait, heavy_compute, process_spawn. *) ;
 
   effect_annotation = "@noThrow"
                     | "@nothrow"
@@ -393,14 +394,14 @@
                         marks the returned value as keep-retained. *) ;
 
   signature_annotation = "@ui"
-                       | "@blocking" "(" IDENT ")"
+                       | "@blocking" "(" IDENT { "," IDENT } ")"
                        | "@noThrow" | "@nothrow"
                        | "@noalloc"
                        | "@alloc" "(" ( "none" | "arena" ) ")"
                        | decorator
                          (* A call through the interface has exactly these effects.
                             Every implementation blocks only in the declared
-                            category and repeats "@noThrow", "@noalloc" and
+                            categories and repeats "@noThrow", "@noalloc" and
                             "@alloc(arena)"; a sub-interface that redeclares the
                             method repeats them too. Any other annotation is refused:
                             "'@x' is not allowed on interface method signatures". *) ;

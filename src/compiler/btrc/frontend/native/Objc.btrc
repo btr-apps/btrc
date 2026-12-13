@@ -310,7 +310,7 @@ class ObjcNativeImporter {
 		if (classMethods.length > 0) { self.state.fail("super-admission requires instance overrides"); }
 		projection.scopedSuper = true;
 		Node projectedInterface = self.types.node(NK_INTERFACE_DECL); projectedInterface.name = binding.interfaceName;
-		string identity = "super-admission-interface";
+		string identity = "super-admission-interface:" + binding.blocking;
 		for method in methods {
 			if (method.selector == "btrcUnregister" || method.selector.startsWith("btrcConfigure:")) { self.state.fail(f"super-admission override collides with a generated private selector: {method.name}"); }
 			NativeNode nativeResult = method.signature.returnType;
@@ -336,6 +336,7 @@ class ObjcNativeImporter {
 			callback.nativeReturn = self.types.blockTypeSpelling(method.signature.returnType);
 			Node signature = self.types.node(NK_METHOD_SIG); signature.name = before;
 			signature.returnType = self.types.node(NK_TYPE_EXPR); signature.returnType.base = "bool";
+			signature.uiEffect = binding.blocking;
 			for position in range(method.signature.parameters.length) {
 				NativeNode parameter = method.signature.parameters.get(position);
 				Node value = self.types.objectiveCType(parameter, true);
@@ -347,6 +348,7 @@ class ObjcNativeImporter {
 			callback.parameters.push(context); projectedInterface.methodsMut().push(signature);
 			Node finish = self.types.node(NK_METHOD_SIG); finish.name = after;
 			finish.returnType = self.types.node(NK_TYPE_EXPR); finish.returnType.base = "void";
+			finish.uiEffect = binding.blocking;
 			for name in ["invokedSuper", "nativeFailed"] {
 				Node argument = self.types.node(NK_PARAM); argument.name = name;
 				argument.type = self.types.node(NK_TYPE_EXPR); argument.type.base = "bool";

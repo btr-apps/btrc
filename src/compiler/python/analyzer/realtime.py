@@ -1115,6 +1115,18 @@ class RealtimeAnalyzer:
         if not callable_.settled:
             callable_.events.append(RealtimeEdge(target, node.line, node.col))
 
+    def _declared_effects(self, callable_: RealtimeCallable, ui_effect: str, operation: str, node) -> None:
+        if callable_.settled:
+            return
+        categories = DeclaredEffects.blocking_categories(ui_effect)
+        if not categories:
+            return
+        callable_.settled = True
+        line = getattr(node, "line", 0)
+        col = getattr(node, "col", 0)
+        for category in categories:
+            callable_.events.append(RealtimeEffect(category, operation, line, col, callable_.source_file))
+
     def _effect(self, callable_: RealtimeCallable, category: str, operation: str, node) -> None:
         # After a callable's first effect nothing it does changes a verdict:
         # it is unsafe, and a witness search returns at that effect before any
@@ -1426,9 +1438,13 @@ class UiEffectAnalyzer:
                     continue
                 if not summarize and isinstance(callable_.declaration, ast.PropertyDecl):
                     continue
-                witness = self._first_witness(key, unsafe, frozenset())
-                if witness is not None:
-                    inferred[callable_.label] = witness.effect.category
+                explicit = getattr(callable_.declaration, "ui_effect", "")
+                if explicit:
+                    inferred[callable_.label] = explicit
+                    continue
+                categories = self._reached_categories(key, unsafe)
+                if categories:
+                    inferred[callable_.label] = ",".join(categories)
         return inferred
 
     def _base_declarations(self, callable_: RealtimeCallable) -> list[tuple[str, object]]:
@@ -1462,12 +1478,12 @@ class UiEffectAnalyzer:
         return bases
 
     def _check_override_blocking(self, unsafe: set[str]) -> None:
-        """An override blocks only in a category each of its base declarations covers (R4).
+        """An override blocks only in categories each of its base declarations covers (R4).
 
         A base covers the categories it declares; a base class method with a
-        body also covers the category its own body is inferred to block in.
+        body also covers the categories its own body is inferred to block in.
         The hint names the first base, in declaration order, that does not
-        cover the override's category.
+        cover one of the override's categories.
         """
         for key, callable_ in self.callables.items():
             if key not in unsafe or key in self._ui_roots:
@@ -1475,19 +1491,20 @@ class UiEffectAnalyzer:
             bases = self._base_declarations(callable_)
             if not bases:
                 continue
-            witness = self._first_witness(key, unsafe, frozenset())
-            if witness is None:
+            categories = self._reached_categories(key, unsafe)
+            if not categories:
                 continue
-            category = witness.effect.category
             for label, base in bases:
                 # A @ui base already forbids every category to its overrides.
                 if getattr(base, "is_ui", False) or getattr(base, "ui_blocking", False):
                     continue
-                if category in self._covered_categories(label, base, unsafe):
+                covered = self._covered_categories(label, base, unsafe)
+                missing = next((category for category in categories if category not in covered), "")
+                if not missing:
                     continue
                 with self.session.source(callable_.source_file):
                     self.session.error(
-                        DeclaredEffects.declare(DeclaredEffects.blocking(category), label, callable_.label),
+                        DeclaredEffects.declare(DeclaredEffects.blocking(missing), label, callable_.label),
                         callable_.declaration.line,
                         callable_.declaration.col,
                     )
@@ -1495,21 +1512,41 @@ class UiEffectAnalyzer:
 
     def _covered_categories(self, label: str, base, unsafe: set[str]) -> set[str]:
         """The blocking categories a base declaration lets its overrides block in."""
-        covered = {getattr(base, "ui_effect", "")} - {""}
+        covered = set(DeclaredEffects.blocking_categories(getattr(base, "ui_effect", "")))
         if not isinstance(base, ast.MethodDecl) or getattr(base, "is_abstract", False):
             return covered
         # The base's own body is part of its group, which this one depends on.
         base_key = self._declaration_keys.get(id(base))
         if base_key is not None:
             if base_key in unsafe:
-                witness = self._first_witness(base_key, unsafe, frozenset())
-                if witness is not None:
-                    covered.add(witness.effect.category)
+                covered.update(self._reached_categories(base_key, unsafe))
         else:
             inferred = self._external_blocking_effects.get(label, "")
-            if inferred:
-                covered.add(inferred)
+            covered.update(DeclaredEffects.blocking_categories(inferred))
         return covered
+
+    def _reached_categories(self, key: str, unsafe: set[str]) -> list[str]:
+        """All blocking categories reachable from ``key``, in deterministic DFS order."""
+        categories: list[str] = []
+        seen: set[str] = set()
+        visiting: set[str] = set()
+
+        def visit(current: str) -> None:
+            if current in visiting or current not in self.callables:
+                return
+            visiting.add(current)
+            callable_ = self.callables[current]
+            for event in callable_.events:
+                if isinstance(event, RealtimeEffect):
+                    if event.category not in seen:
+                        seen.add(event.category)
+                        categories.append(event.category)
+                elif event.target in unsafe and event.target not in visiting:
+                    visit(event.target)
+            visiting.remove(current)
+
+        visit(key)
+        return categories
 
     def _callable_custom_tags(self, callable_: RealtimeCallable, class_decorators: dict[str, set[str]]) -> set[str]:
         decl = callable_.declaration
@@ -1529,9 +1566,9 @@ class UiEffectAnalyzer:
             tags.add("nothrow")
         if getattr(decl, "is_noalloc", False):
             tags.add("noalloc")
-        if getattr(decl, "ui_effect", ""):
+        for category in DeclaredEffects.blocking_categories(getattr(decl, "ui_effect", "")):
             tags.add("blocking")
-            tags.add(f"blocking:{decl.ui_effect}")
+            tags.add(f"blocking:{category}")
         return tags
 
     def _match_forbidden_effect(
@@ -1892,13 +1929,13 @@ class UiEffectAnalyzer:
         declaration = callable_.declaration
         explicit_effect = getattr(declaration, "ui_effect", "")
         if explicit_effect:
-            self._effect(callable_, explicit_effect, f"{callable_.label}()", declaration)
+            self._declared_effects(callable_, explicit_effect, f"{callable_.label}()", declaration)
             return
         if getattr(declaration, "ui_blocking", False):
             return
         declared_effect = self._external_blocking_effects.get(callable_.label, "")
         if declared_effect:
-            self._effect(callable_, declared_effect, f"{callable_.label}()", declaration)
+            self._declared_effects(callable_, declared_effect, f"{callable_.label}()", declaration)
             return
         if callable_.body is None:
             return
@@ -1988,7 +2025,7 @@ class UiEffectAnalyzer:
                     return
                 seeded_effect = getattr(declaration, "ui_effect", "") or self._external_blocking_effects.get(name, "")
                 if seeded_effect:
-                    self._effect(callable_, seeded_effect, f"{name}()", call)
+                    self._declared_effects(callable_, seeded_effect, f"{name}()", call)
                     return
                 self._external_call(callable_, name, call)
                 return
@@ -2042,7 +2079,7 @@ class UiEffectAnalyzer:
                 if self._custom_effects:
                     self._edge(callable_, self._interface_callable(label, signature), call)
                 if signature.ui_effect:
-                    self._effect(callable_, signature.ui_effect, f"{label}()", call)
+                    self._declared_effects(callable_, signature.ui_effect, f"{label}()", call)
                 return
             if receiver.base in self.index.class_table:
                 info = self.index.class_table[receiver.base]
@@ -2065,14 +2102,14 @@ class UiEffectAnalyzer:
         explicit_effect = getattr(declaration, "ui_effect", "")
         if explicit_effect:
             label = f"{owner}.{declaration.name}" if owner else declaration.name
-            self._effect(callable_, explicit_effect, f"{label}()", call)
+            self._declared_effects(callable_, explicit_effect, f"{label}()", call)
             return
         if getattr(declaration, "ui_blocking", False):
             return
         label = f"{owner}.{declaration.name}" if owner else declaration.name
         seeded_effect = self._external_blocking_effects.get(label, "")
         if seeded_effect:
-            self._effect(callable_, seeded_effect, f"{label}()", call)
+            self._declared_effects(callable_, seeded_effect, f"{label}()", call)
 
     def _property_event(self, callable_: RealtimeCallable, access: ast.FieldAccessExpr, kind: str) -> None:
         owner = None
@@ -2114,6 +2151,18 @@ class UiEffectAnalyzer:
     def _edge(self, callable_: RealtimeCallable, target: str, node) -> None:
         if not callable_.settled:
             callable_.events.append(RealtimeEdge(target, node.line, node.col))
+
+    def _declared_effects(self, callable_: RealtimeCallable, ui_effect: str, operation: str, node) -> None:
+        if callable_.settled:
+            return
+        categories = DeclaredEffects.blocking_categories(ui_effect)
+        if not categories:
+            return
+        callable_.settled = True
+        line = getattr(node, "line", 0)
+        col = getattr(node, "col", 0)
+        for category in categories:
+            callable_.events.append(RealtimeEffect(category, operation, line, col, callable_.source_file))
 
     def _effect(self, callable_: RealtimeCallable, category: str, operation: str, node) -> None:
         if callable_.settled:

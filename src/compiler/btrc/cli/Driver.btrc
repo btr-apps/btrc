@@ -2140,7 +2140,7 @@ class BtrccCompilerIdentity {
 			fields.put(names.get(index), row.get(1));
 		}
 		string entry = fields.get("entry");
-		if (entry != "src/compiler/btrc/BtrccMain.btrc" && entry != "src/compiler/btrc/cli/MacOSMain.btrc" && entry != "src/compiler/btrc/cli/WindowsMain.btrc") { return fallback; }
+		if (entry != "src/compiler/btrc/BtrccMain.btrc" && entry != "src/compiler/btrc/cli/LinuxMain.btrc" && entry != "src/compiler/btrc/cli/MacOSMain.btrc" && entry != "src/compiler/btrc/cli/WindowsMain.btrc") { return fallback; }
 		Vector<string> target = Strings.split(fields.get("target"), "-");
 		if (target.length < 2) { return fallback; }
 		for part in target {

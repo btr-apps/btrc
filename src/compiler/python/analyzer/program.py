@@ -243,9 +243,19 @@ class DeclaredEffects:
         }
     )
 
+    @staticmethod
+    def blocking_categories(ui_effect: str) -> tuple[str, ...]:
+        if not ui_effect:
+            return ()
+        return tuple(part for part in ui_effect.split(",") if part)
+
     @classmethod
     def blocking(cls, category: str) -> str:
-        return f"@blocking({cls._SPELLINGS.get(category, category)})"
+        categories = cls.blocking_categories(category)
+        if not categories:
+            return f"@blocking({cls._SPELLINGS.get(category, category)})"
+        spelled = ", ".join(cls._SPELLINGS.get(item, item) for item in categories)
+        return f"@blocking({spelled})"
 
     @classmethod
     def declare(cls, annotation: str, base: str, implementation: str) -> str:

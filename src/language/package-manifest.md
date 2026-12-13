@@ -398,6 +398,16 @@ Objective-C callbacks; this does not support storing or copying a block beyond
 the call. The binding author must establish synchronous lifetime from the API's
 documented contract; absence of `noescape` is not proof of either lifetime.
 
+Any non-realtime `[native.bindings.callbacks."..."]` entry may also declare an
+optional `blocking` field naming one blocking category string (for example
+`blocking = "io"`) or a non-empty list of distinct categories (for example
+`blocking = ["io", "spawn"]`) drawn from `io`, `gpuWait`, `threadWait`,
+`compute`, `spawn` (or legacy `blocking_io`, `gpu_wait`, `thread_wait`,
+`heavy_compute`, `process_spawn`). The compiler attaches `@blocking(...)` with
+those categories to every synthesized method signature of the callback interface
+so implementations may block in the declared categories. Realtime callbacks
+(`executor = "realtime"`) cannot declare `blocking`.
+
 ### Stored C registrations
 
 A C SDK may keep a callback and its context until a matching unregister call

@@ -1707,12 +1707,20 @@ class Parser:
                     raise self._error("Duplicate @blocking annotation")
                 self._advance()
                 self._expect(TokenKind.LPAREN, "'(' after @blocking")
-                cat = self._peek()
-                if cat.type not in (TokenKind.IDENT, TokenKind.SPAWN) or cat.value not in BLOCKING_CATEGORIES:
-                    raise ParseError(BLOCKING_CATEGORY_ERROR, cat.line, cat.col)
-                self._advance()
+                categories: list[str] = []
+                while True:
+                    cat = self._peek()
+                    if cat.type not in (TokenKind.IDENT, TokenKind.SPAWN) or cat.value not in BLOCKING_CATEGORIES:
+                        raise ParseError(BLOCKING_CATEGORY_ERROR, cat.line, cat.col)
+                    mapped = BLOCKING_CATEGORIES[cat.value]
+                    if mapped in categories:
+                        raise ParseError(f"Duplicate '@blocking' category '{cat.value}'", cat.line, cat.col)
+                    categories.append(mapped)
+                    self._advance()
+                    if not self._match(TokenKind.COMMA):
+                        break
                 self._expect(TokenKind.RPAREN, "')' after @blocking category")
-                bundle.ui_effect = BLOCKING_CATEGORIES[cat.value]
+                bundle.ui_effect = ",".join(categories)
                 self._validate_ui_blocking_combo(bundle)
             elif kind == TokenKind.AT_NOTHROW:
                 self._advance()

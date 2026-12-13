@@ -743,6 +743,7 @@ class CompilerBuildIdentity:
     RESOURCES = ("language/grammar.ebnf", "stdlib/btrc.toml", "stdlib/btrc.lock", "stdlib/btrc.symbols")
     ENTRIES = (
         "src/compiler/btrc/BtrccMain.btrc",
+        "src/compiler/btrc/cli/LinuxMain.btrc",
         "src/compiler/btrc/cli/MacOSMain.btrc",
         "src/compiler/btrc/cli/WindowsMain.btrc",
     )

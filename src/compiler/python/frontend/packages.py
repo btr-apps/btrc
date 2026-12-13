@@ -561,6 +561,7 @@ class NativeCallbackBinding:
     overrides: tuple[str, ...] = ()
     method_names: tuple[tuple[str, str], ...] = ()
     super_admission: tuple[tuple[str, str, str, bool | None, str], ...] = ()
+    blocking: str = ""
 
 
 @dataclass(frozen=True)
@@ -2096,6 +2097,7 @@ class PackageManifestValidator:
                         "terminal",
                         "superclass",
                         "overrides",
+                        "blocking",
                     }
                 ),
                 location,
@@ -2370,6 +2372,7 @@ class PackageManifestValidator:
                     if symbol not in methods and symbol not in overrides:
                         raise ValueError(f"{location}.method-names must name selected callback methods or overrides")
                     self._identifier(name, f"{location}.method-names")
+            blocking = self._callback_blocking(value, location)
             callbacks.append(
                 NativeCallbackBinding(
                     parameter,
@@ -2407,9 +2410,48 @@ class PackageManifestValidator:
                         )
                         for symbol, hooks in sorted(admission.items())
                     ),
+                    blocking,
                 )
             )
         return tuple(callbacks)
+
+    _CALLBACK_BLOCKING_CATEGORIES = MappingProxyType(
+        {
+            "blocking_io": "blocking_io",
+            "gpu_wait": "gpu_wait",
+            "thread_wait": "thread_wait",
+            "heavy_compute": "heavy_compute",
+            "process_spawn": "process_spawn",
+            "io": "blocking_io",
+            "gpuWait": "gpu_wait",
+            "threadWait": "thread_wait",
+            "compute": "heavy_compute",
+            "spawn": "process_spawn",
+        }
+    )
+
+    @classmethod
+    def _callback_blocking(cls, value: Mapping[str, object], location: str) -> str:
+        if "blocking" not in value:
+            return ""
+        raw = value["blocking"]
+        if isinstance(raw, str):
+            items = [raw]
+        elif isinstance(raw, list) and raw and all(isinstance(item, str) for item in raw):
+            items = raw
+        else:
+            raise ValueError(f"{location}.blocking requires one or more of: io, gpuWait, threadWait, compute, spawn")
+        categories: list[str] = []
+        for item in items:
+            mapped = cls._CALLBACK_BLOCKING_CATEGORIES.get(item, "")
+            if not mapped:
+                raise ValueError(
+                    f"{location}.blocking requires one or more of: io, gpuWait, threadWait, compute, spawn"
+                )
+            if mapped in categories:
+                raise ValueError(f"{location}.blocking contains a duplicate category")
+            categories.append(mapped)
+        return ",".join(categories)
 
     def _realtime_callback_binding(self, value, symbols, location, language, lifetime):
         fields = {"name", "record", "size", "owner", "invocation", "operations"}
@@ -2432,6 +2474,7 @@ class PackageManifestValidator:
                     "action-getter",
                     "action-parameter",
                     "owned-arguments",
+                    "blocking",
                 )
             )
         ):

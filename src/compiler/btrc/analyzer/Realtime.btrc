@@ -1800,10 +1800,13 @@ class UiEffectAnalyzer {
 				if (unsafe.has(key)) {
 					RealtimeCallable callable = self.callables.get(key);
 					if (summarize || callable.declaration.kind != NK_PROPERTY_DECL) {
-						Map<string, bool> visiting = {};
-						RealtimeWitness? witness = self.firstWitness(key, unsafe, visiting);
-						if (witness != null) {
-							self.analyzed.inferredBlockingEffects.put(callable.label, witness.category);
+						if (!callable.declaration.uiEffect.isEmpty()) {
+							self.analyzed.inferredBlockingEffects.put(callable.label, callable.declaration.uiEffect);
+						} else {
+							Vector<string> categories = self.reachedCategories(key, unsafe);
+							if (categories.length > 0) {
+								self.analyzed.inferredBlockingEffects.put(callable.label, Strings.join(categories, ","));
+							}
 						}
 					}
 				}
@@ -2012,13 +2015,13 @@ class UiEffectAnalyzer {
 		Node declaration = callable.declaration;
 		string explicitEffect = declaration.uiEffect;
 		if (!explicitEffect.isEmpty()) {
-			self.effect(callable, explicitEffect, callable.label + "()", declaration);
+			self.declaredEffects(callable, explicitEffect, callable.label + "()", declaration);
 			return;
 		}
 		if (declaration.uiBlocking) { return; }
 		string declaredEffect = self.externalBlockingEffects.has(callable.label) ? self.externalBlockingEffects.get(callable.label) : "";
 		if (!declaredEffect.isEmpty()) {
-			self.effect(callable, declaredEffect, callable.label + "()", declaration);
+			self.declaredEffects(callable, declaredEffect, callable.label + "()", declaration);
 			return;
 		}
 		if (callable.body == null) { return; }
@@ -2200,6 +2203,11 @@ class UiEffectAnalyzer {
 					self.edge(callable, self.declarationKeys.get(dkey), call);
 					return;
 				}
+				string seededEffect = !decl.uiEffect.isEmpty() ? decl.uiEffect : (self.externalBlockingEffects.has(name) ? self.externalBlockingEffects.get(name) : "");
+				if (!seededEffect.isEmpty()) {
+					self.declaredEffects(callable, seededEffect, name + "()", call);
+					return;
+				}
 				self.externalCall(name, call, callable);
 				return;
 			}
@@ -2253,7 +2261,7 @@ class UiEffectAnalyzer {
 					self.edge(callable, self.interfaceCallable(label, signature), call);
 				}
 				if (!signature.uiEffect.isEmpty()) {
-					self.effect(callable, signature.uiEffect, label + "()", call);
+					self.declaredEffects(callable, signature.uiEffect, label + "()", call);
 				}
 				return;
 			}
@@ -2323,35 +2331,66 @@ class UiEffectAnalyzer {
 			Vector<Node> bases = [];
 			self.baseDeclarations(callable, labels, bases);
 			if (bases.length == 0) { continue; }
-			Map<string, bool> visiting = {};
-			RealtimeWitness? witness = self.firstWitness(key, unsafe, visiting);
-			if (witness == null) { continue; }
+			Vector<string> categories = self.reachedCategories(key, unsafe);
+			if (categories.length == 0) { continue; }
 			int b = 0;
 			while (b < bases.length) {
 				Node base = bases.get(b);
 				/* A @ui base already forbids every category to its overrides. */
-				if (!base.isUi && !base.uiBlocking && !self.coversCategory(labels.get(b), base, witness.category, unsafe)) {
-					FeDiagnosticSources.fail(DeclaredEffects.declare(DeclaredEffects.blocking(witness.category), labels.get(b), callable.label), callable.declaration.line, callable.declaration.col);
+				if (!base.isUi && !base.uiBlocking) {
+					string missing = "";
+					for category in categories {
+						if (!self.coversCategory(labels.get(b), base, category, unsafe)) {
+							missing = category;
+							break;
+						}
+					}
+					if (!missing.isEmpty()) {
+						FeDiagnosticSources.fail(DeclaredEffects.declare(DeclaredEffects.blocking(missing), labels.get(b), callable.label), callable.declaration.line, callable.declaration.col);
+					}
 				}
 				b = b + 1;
 			}
 		}
 	}
 
+	private Vector<string> reachedCategories(string key, Map<string, bool> unsafe) {
+		Vector<string> categories = [];
+		Map<string, bool> seen = {};
+		Map<string, bool> visiting = {};
+		self.collectReachedCategories(key, unsafe, visiting, seen, categories);
+		return categories;
+	}
+
+	private void collectReachedCategories(string key, Map<string, bool> unsafe, Map<string, bool> visiting, Map<string, bool> seen, Vector<string> categories) {
+		if (visiting.has(key) || !self.callables.has(key)) { return; }
+		visiting.put(key, true);
+		RealtimeCallable callable = self.callables.get(key);
+		for event in callable.events {
+			if (event.isEffect) {
+				if (!seen.has(event.category)) {
+					seen.put(event.category, true);
+					categories.push(event.category);
+				}
+			} else if (unsafe.has(event.target) && !visiting.has(event.target)) {
+				self.collectReachedCategories(event.target, unsafe, visiting, seen, categories);
+			}
+		}
+		visiting.remove(key);
+	}
+
 	/* Whether a base declaration lets its overrides block in `category`. */
 	private bool coversCategory(string label, Node base, string category, Map<string, bool> unsafe) {
-		if (base.uiEffect == category) { return true; }
+		if (DeclaredEffects.blockingContains(base.uiEffect, category)) { return true; }
 		if (base.kind != NK_METHOD_DECL || base.isAbstract) { return false; }
 		/* The base's own body is part of its group, which this one depends on. */
 		string baseKey = AstIdentity.key(base);
 		if (self.declarationKeys.has(baseKey)) {
 			string callableKey = self.declarationKeys.get(baseKey);
 			if (!unsafe.has(callableKey)) { return false; }
-			Map<string, bool> visiting = {};
-			RealtimeWitness? witness = self.firstWitness(callableKey, unsafe, visiting);
-			return witness != null && witness.category == category;
+			return self.reachedCategories(callableKey, unsafe).contains(category);
 		}
-		return self.externalBlockingEffects.has(label) && self.externalBlockingEffects.get(label) == category;
+		return self.externalBlockingEffects.has(label) && DeclaredEffects.blockingContains(self.externalBlockingEffects.get(label), category);
 	}
 
 	private void sourceCall(Node declaration, Node call, RealtimeCallable callable, string owner = "") {
@@ -2363,14 +2402,14 @@ class UiEffectAnalyzer {
 		string explicitEffect = declaration.uiEffect;
 		if (!explicitEffect.isEmpty()) {
 			string label = owner.isEmpty() ? declaration.name : owner + "." + declaration.name;
-			self.effect(callable, explicitEffect, label + "()", call);
+			self.declaredEffects(callable, explicitEffect, label + "()", call);
 			return;
 		}
 		if (declaration.uiBlocking) { return; }
 		string label = owner.isEmpty() ? declaration.name : owner + "." + declaration.name;
 		string seededEffect = self.externalBlockingEffects.has(label) ? self.externalBlockingEffects.get(label) : "";
 		if (!seededEffect.isEmpty()) {
-			self.effect(callable, seededEffect, label + "()", call);
+			self.declaredEffects(callable, seededEffect, label + "()", call);
 		}
 	}
 
@@ -2429,6 +2468,22 @@ class UiEffectAnalyzer {
 		event.line = site.line;
 		event.col = site.col;
 		callable.events.push(event);
+	}
+
+	private void declaredEffects(RealtimeCallable callable, string uiEffect, string operation, Node site) {
+		if (callable.settled) { return; }
+		Vector<string> categories = DeclaredEffects.blockingCategories(uiEffect);
+		if (categories.length == 0) { return; }
+		callable.settled = true;
+		for category in categories {
+			RealtimeEvent event = RealtimeEvent();
+			event.isEffect = true;
+			event.category = category;
+			event.operation = operation;
+			event.line = site.line;
+			event.col = site.col;
+			callable.events.push(event);
+		}
 	}
 
 	private void effect(RealtimeCallable callable, string category, string operation, Node site) {
@@ -2606,9 +2661,9 @@ class UiEffectAnalyzer {
 		if (decl.isRealtime) { tags.put("realtime", true); }
 		if (decl.isNothrow) { tags.put("noThrow", true); tags.put("nothrow", true); }
 		if (decl.isNoalloc) { tags.put("noalloc", true); }
-		if (!decl.uiEffect.isEmpty()) {
+		for category in DeclaredEffects.blockingCategories(decl.uiEffect) {
 			tags.put("blocking", true);
-			tags.put("blocking:" + decl.uiEffect, true);
+			tags.put("blocking:" + category, true);
 		}
 		return tags;
 	}

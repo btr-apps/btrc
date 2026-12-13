@@ -559,14 +559,22 @@ class Parser {
 				if (!bundle.uiEffect.isEmpty()) { self.failAt("Duplicate @blocking annotation", tok); }
 				self.advance();
 				self.expect("LPAREN");
-				Token cat = self.peek();
-				string mapped = (cat.type == "IDENT" || cat.type == "SPAWN") ? Parser.mapBlockingCategory(cat.value) : "";
-				if (mapped.isEmpty()) {
-					self.failAt("'@blocking' requires one of: blocking_io, gpu_wait, thread_wait, heavy_compute, process_spawn", cat);
+				Vector<string> categories = [];
+				while (true) {
+					Token cat = self.peek();
+					string mapped = (cat.type == "IDENT" || cat.type == "SPAWN") ? Parser.mapBlockingCategory(cat.value) : "";
+					if (mapped.isEmpty()) {
+						self.failAt("'@blocking' requires one of: blocking_io, gpu_wait, thread_wait, heavy_compute, process_spawn", cat);
+					}
+					if (categories.contains(mapped)) {
+						self.failAt(f"Duplicate '@blocking' category '{cat.value}'", cat);
+					}
+					categories.push(mapped);
+					self.advance();
+					if (!self.matchTok("COMMA")) { break; }
 				}
-				self.advance();
 				self.expect("RPAREN");
-				bundle.uiEffect = mapped;
+				bundle.uiEffect = Strings.join(categories, ",");
 				self.validateUiBlockingCombo(bundle);
 			} else if (tt == "AT_NOTHROW") {
 				self.advance();

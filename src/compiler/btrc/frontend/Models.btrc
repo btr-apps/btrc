@@ -517,6 +517,7 @@ class FeNativeCallbackBinding {
 	public string slotGetter = "";
 	public string actionSetter = "";
 	public string actionGetter = "";
+	public string blocking = "";
 	public string parameter;
 	public Vector<string> contexts;
 	public Vector<int> contextIndices;

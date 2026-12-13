@@ -1257,14 +1257,38 @@ class Analyzed {
 /* The effect annotations a base or interface method declares for every
  * override: a dispatched call sees only the declaration it resolves. */
 class DeclaredEffects {
+	class Vector<string> blockingCategories(string uiEffect) {
+		Vector<string> categories = [];
+		if (uiEffect.isEmpty()) { return categories; }
+		for part in Strings.split(uiEffect, ",") {
+			if (!part.isEmpty()) { categories.push(part); }
+		}
+		return categories;
+	}
+
+	class bool blockingContains(string uiEffect, string category) {
+		if (uiEffect.isEmpty() || category.isEmpty()) { return false; }
+		for part in DeclaredEffects.blockingCategories(uiEffect) {
+			if (part == category) { return true; }
+		}
+		return false;
+	}
+
+	class string blockingSpelling(string category) {
+		if (category == "blocking_io") { return "io"; }
+		if (category == "gpu_wait") { return "gpuWait"; }
+		if (category == "thread_wait") { return "threadWait"; }
+		if (category == "heavy_compute") { return "compute"; }
+		if (category == "process_spawn") { return "spawn"; }
+		return category;
+	}
+
 	class string blocking(string category) {
-		string spelled = category;
-		if (category == "blocking_io") { spelled = "io"; }
-		else if (category == "gpu_wait") { spelled = "gpuWait"; }
-		else if (category == "thread_wait") { spelled = "threadWait"; }
-		else if (category == "heavy_compute") { spelled = "compute"; }
-		else if (category == "process_spawn") { spelled = "spawn"; }
-		return f"@blocking({spelled})";
+		Vector<string> categories = DeclaredEffects.blockingCategories(category);
+		if (categories.length == 0) { return f"@blocking({DeclaredEffects.blockingSpelling(category)})"; }
+		Vector<string> spelled = [];
+		for item in categories { spelled.push(DeclaredEffects.blockingSpelling(item)); }
+		return "@blocking(" + Strings.join(spelled, ", ") + ")";
 	}
 
 	class string declare(string annotation, string base, string implementation) { return f"declare `{annotation}` on `{base}`, which `{implementation}` requires"; }
