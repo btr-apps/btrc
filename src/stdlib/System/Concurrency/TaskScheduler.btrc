@@ -72,15 +72,16 @@ import Library.System.Concurrency.WakeSignal;
 interface ITaskHandler {
 	/// Runs one task on a worker thread.
 	///
-	/// A call to `runTask` blocks as `@blocking(io)`; an implementation that
-	/// blocks in another category declares `@blocking(io)` itself.
+	/// Tasks execute off the UI thread on the scheduler's worker pools, so
+	/// implementations may perform file/network I/O, GPU waits, thread waits,
+	/// heavy compute, or subprocess spawning.
 	///
 	/// @param subject the task's subject, as submitted
 	/// @param argument its argument
 	/// @param worker the worker running it, 0 to `workerCount - 1`, for
 	/// per-worker scratch space
 	/// @returns a result code handed back in the completion
-	@blocking(io) int runTask(long long subject, int argument, int worker);
+	@blocking(io, gpuWait, threadWait, compute, spawn) int runTask(long long subject, int argument, int worker);
 }
 
 /// Priority classes, most urgent first.
@@ -1000,6 +1001,7 @@ class TaskScheduler {
 	///
 	/// @param worker the worker's number
 	/// @param lane its lane
+	@blocking(io, gpuWait, threadWait, compute, spawn)
 	public void serve(int worker, int lane) {
 		var signal = lane == (int)TASK_CPU ? self._cpuSignal : self._ioSignal;
 		struct SPSCQueueStorage* inbox = self._inboxes[worker];

@@ -176,3 +176,67 @@ int main() {
     rejected = _compile_btrc(ui_bad, ui_out)
     assert rejected.returncode != 0
     assert "heavy_compute" in rejected.stderr or "compute" in rejected.stderr, rejected.stderr
+
+
+def test_task_handler_allows_multi_category_blocking(tmp_path: Path) -> None:
+    """btrc#305: ITaskHandler.runTask allows io, gpuWait, threadWait, compute, and spawn on worker threads."""
+    source = tmp_path / "TaskHandlerMultiBlockingCheck.btrc"
+    source.write_text(
+        """
+import Library.Core.Bytes;
+import Library.Core.Time.Timer;
+import Library.Media.Image;
+import Library.Media.Image.JPEG;
+import Library.System.Concurrency.TaskScheduler;
+import Library.System.FileSystem;
+import Library.System.Process;
+
+class MultiBlockingTaskHandler implements ITaskHandler {
+    public MultiBlockingTaskHandler() {}
+
+    public int runTask(long long subject, int argument, int worker) {
+        bool exists = FileSystem.exists("/nonexistent-btrc-305-probe");
+        Timer.sleepMillis(1);
+        var proc = Process.run("true", []);
+        int decodeResult = 0;
+        try {
+            Image img = JPEG.decode(Bytes(), 64);
+            decodeResult = img.width;
+        } catch (string ignored) {
+            decodeResult = 1;
+        }
+        return (!exists && proc.code == 0 && decodeResult == 1) ? 42 : -1;
+    }
+}
+
+int main() {
+    var scheduler = TaskScheduler(1, 1, 16, 1, false);
+    int client = scheduler.addClient(MultiBlockingTaskHandler());
+    int task = scheduler.submit(client, TASK_VISIBLE, 0.0, 1LL, 0, TASK_IO);
+    if (task < 0) { scheduler.close(); return 1; }
+    scheduler.pump();
+    int got = -99;
+    for i in range(500) {
+        scheduler.pump();
+        var done = scheduler.poll(client);
+        if (done.task >= 0) {
+            got = done.result;
+            break;
+        }
+        scheduler.waitForCompletion(5);
+    }
+    scheduler.close();
+    return got == 42 ? 0 : 2;
+}
+""",
+        encoding="utf-8",
+    )
+    out_c = tmp_path / "TaskHandlerMultiBlockingCheck.c"
+    plan = tmp_path / "TaskHandlerMultiBlockingCheck.json"
+    binary = tmp_path / "TaskHandlerMultiBlockingCheck"
+    compiled = _compile_btrc(source, out_c, plan)
+    assert compiled.returncode == 0, compiled.stderr
+    NativePlanBuilder().build(plan_path=plan, generated_c=out_c, output=binary, cc=_cc())
+    ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+

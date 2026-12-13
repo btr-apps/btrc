@@ -793,9 +793,9 @@ interface IBackgroundJobFinalizer {
 	/// Called once when the worker leaves its loop, even if it ran no jobs.
 	/// A thrown error marks the worker failed.
 	///
-	/// A call to `finalizeWorker` blocks as `@blocking(io)`; an implementation
-	/// that blocks in another category declares `@blocking(io)` itself.
-	@blocking(io) void finalizeWorker();
+	/// Runs on the dedicated worker thread off the UI thread, so cleanup may
+	/// block on I/O, GPU teardown, thread joins, compute, or helper processes.
+	@blocking(io, gpuWait, threadWait, compute, spawn) void finalizeWorker();
 }
 
 /// The registration returned by `BackgroundJobExecutor.subscribeCompletionReady`
