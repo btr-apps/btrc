@@ -49,9 +49,19 @@ REFUSALS = [
         id="escape",
     ),
     pytest.param(
-        '@export("__entry") ' + SIGNATURE,
-        ("@export symbol '__entry' is reserved for the C implementation", 1, 1),
-        id="reserved-double-underscore",
+        '@export("__btrc_entry") ' + SIGNATURE,
+        ("@export symbol '__btrc_entry' is reserved for the btrc runtime", 1, 1),
+        id="reserved-runtime-double-underscore",
+    ),
+    pytest.param(
+        '@export("__BTRC_ENTRY") ' + SIGNATURE,
+        ("@export symbol '__BTRC_ENTRY' is reserved for the btrc runtime", 1, 1),
+        id="reserved-runtime-upper",
+    ),
+    pytest.param(
+        '@export("btrc_entry") ' + SIGNATURE,
+        ("@export symbol 'btrc_entry' is reserved for the btrc runtime", 1, 1),
+        id="reserved-runtime-prefix",
     ),
     pytest.param(
         '@export("_Entry") ' + SIGNATURE,
@@ -168,6 +178,19 @@ ACCEPTED = [
         "}\n",
         {"lookup"},
         id="nullable-pointers-and-callbacks",
+    ),
+    pytest.param(
+        "#include <stdint.h>\n"
+        '@export("__egl_Main") @noThrow int eglMain(uint32_t apiVersion, const void* imports, void* vendor, void* exports) {\n'
+        "    if (imports == null || vendor == null || exports == null) { return 0; }\n"
+        "    return apiVersion > 0 ? 1 : 0;\n"
+        "}\n"
+        '@export("__glx_Main") @noThrow int glxMain(uint32_t apiVersion, const void* imports, void* vendor, void* exports) {\n'
+        "    if (imports == null || vendor == null || exports == null) { return 0; }\n"
+        "    return apiVersion > 0 ? 1 : 0;\n"
+        "}\n",
+        {"__egl_Main", "__glx_Main"},
+        id="double-underscore-plugin-abi-symbols",
     ),
 ]
 

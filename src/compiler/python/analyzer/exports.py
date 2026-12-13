@@ -122,7 +122,12 @@ class ExportAnalyzer:
             )
             return ""
         symbol = match.group(1)
-        if symbol.startswith("__") or (symbol[0] == "_" and symbol[1:2].isupper()):
+        if symbol.startswith(("__btrc_", "__BTRC_", "btrc_")):
+            self.session.error(
+                f"@export symbol '{symbol}' is reserved for the btrc runtime", decorator.line, decorator.col
+            )
+            return ""
+        if symbol[0] == "_" and symbol[1:2].isupper():
             self.session.error(
                 f"@export symbol '{symbol}' is reserved for the C implementation", decorator.line, decorator.col
             )
