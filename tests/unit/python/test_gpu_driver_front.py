@@ -1,6 +1,6 @@
 """The GPU driver front, driven through a recording driver (docs/design/gpu-native.md, sections 5 and 9.2).
 
-Each ``tests/native/gpu/front_*.c`` program links ``src/runtime/gpu/btrc_gpu.c``
+Each ``tests/native/gpu/front_*.c`` program links the planned GPU front
 with ``fake_driver.c`` and no real backend, so none of this needs a GPU. The
 programs assert the rules themselves and print one PASS line per section; this
 module builds them as strict C11 and runs them.
@@ -24,6 +24,9 @@ ROOT = Path(__file__).resolve().parents[3]
 GPU = ROOT / "src" / "runtime" / "gpu"
 NATIVE = ROOT / "tests" / "native" / "gpu"
 STDLIB_GPU = ROOT / "src" / "stdlib" / "GPU"
+RECORDING = NATIVE / "recording"
+FAKE = ProviderSources.fixture(RECORDING, None, "Recording.btrc").sources
+FRONT = ProviderSources.of(None, "GPU/Driver.btrc").in_directory(STDLIB_GPU)
 STRICT = ["-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror"]
 PROGRAMS = sorted(path.stem for path in NATIVE.glob("front_*.c"))
 COMPILERS = [name for name in ("clang", "gcc") if shutil.which(name)] or ["cc"]
@@ -49,6 +52,7 @@ def _build(compiler: str, sources: list[Path], output: Path) -> None:
         "-DBTRC_GPU_NO_PLATFORM_BACKENDS",
         f"-I{GPU}",
         f"-I{NATIVE}",
+        f"-I{RECORDING}",
         *map(str, sources),
         "-pthread",
         "-o",
@@ -75,7 +79,7 @@ def test_front_program(program: str, tmp_path: Path) -> None:
     executable = tmp_path / program
     _build(
         os.environ.get("CC", "cc"),
-        [NATIVE / f"{program}.c", NATIVE / "fake_driver.c", GPU / "btrc_gpu.c"],
+        [NATIVE / f"{program}.c", *FAKE, *FRONT],
         executable,
     )
     # front_copies writes the file it maps; the others ignore the argument.
@@ -96,11 +100,8 @@ def test_front_program(program: str, tmp_path: Path) -> None:
 @pytest.mark.parametrize("compiler", COMPILERS)
 @pytest.mark.parametrize(
     "path",
-    [
-        GPU / "btrc_gpu.c",
-        NATIVE / "fake_driver.c",
-        *(unit for unit in ProviderSources.of("linux-x86_64", "GPU/Driver.btrc").sources if unit.parent == STDLIB_GPU),
-    ],
+    # Compile the included implementation alone too, to catch header ordering dependencies.
+    [GPU / "btrc_gpu.c", *FAKE, *FRONT],
     ids=lambda path: path.name,
 )
 def test_front_and_fake_compile_as_strict_c11(compiler: str, path: Path, tmp_path: Path) -> None:

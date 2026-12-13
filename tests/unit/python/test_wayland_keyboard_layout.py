@@ -7,8 +7,16 @@ import sys
 
 import pytest
 
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TOOL_TIMEOUT
-from tests.unit.python.test_first_party_wayland_window import NATIVE, PROBE, PROVIDER, SESSION, wayland_session_env
+from tests.unit.python.test_first_party_wayland_window import (
+    NATIVE,
+    PROVIDER,
+    SESSION,
+    TARGET,
+    wayland_input_sources,
+    wayland_session_env,
+)
 from tests.unit.python.test_wayland_public_preview import empty_root_command
 from tests.unit.python.test_wayland_public_text_field import edit_app  # noqa: F401
 
@@ -29,7 +37,7 @@ def layout_tools(tmp_path_factory):
             "-pedantic-errors",
             f"-I{PROVIDER}",
             NATIVE / "WaylandLayoutOracle.c",
-            PROVIDER / "Keymap.c",
+            *ProviderSources.of(TARGET, "UI/Native/Linux/Wayland/Keymap.btrc").sources,
             *shlex.split(package.stdout),
             "-o",
             oracle,
@@ -45,8 +53,7 @@ def layout_tools(tmp_path_factory):
         [
             *common,
             NATIVE / "WaylandLayoutDriver.c",
-            PROBE / "WaylandInput.c",
-            *sorted((PROBE / "wayland").glob("*-protocol.c")),
+            *wayland_input_sources(),
             *flags,
             "-o",
             driver,

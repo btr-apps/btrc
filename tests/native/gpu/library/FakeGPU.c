@@ -1,5 +1,5 @@
 /* The fake driver behind FakeGPU.h. A test package holds this file, the
- * fake (../fake_driver.c, ../fake_driver.h) and the two driver headers it
+ * fake (../recording) and the two driver headers it
  * includes side by side, so every include resolves beside it. The driver
  * front itself comes from Library.GPU. */
 #include "btrc_gpu_driver.h"

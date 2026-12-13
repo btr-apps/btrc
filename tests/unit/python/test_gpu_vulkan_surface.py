@@ -19,13 +19,12 @@ from pathlib import Path
 import pytest
 
 from tests.harness.gpu import (
-    DRIVER,
     DRIVER_HEADER_DIRECTORY,
     NO_VULKAN,
     PROBE_TIMEOUT,
-    SPIRV_FUSE,
     STRICT_C11,
     VulkanRuntime,
+    vulkan_probe_sources,
 )
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TOOL_TIMEOUT, configured_c_compiler
 
@@ -57,8 +56,8 @@ def presentation(tmp_path_factory: pytest.TempPathFactory) -> Path:
             *STRICT_C11,
             f"-I{DRIVER_HEADER_DIRECTORY}",
             str(PROBE),
-            str(DRIVER),
-            str(SPIRV_FUSE),
+            "-DBTRC_GPU_NO_PLATFORM_BACKENDS",
+            *map(str, vulkan_probe_sources()),
             *flags.stdout.split(),
             "-ldl",
             "-lpthread",

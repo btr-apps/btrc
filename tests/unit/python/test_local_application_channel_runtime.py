@@ -9,6 +9,7 @@ import pytest
 
 from src.compiler.python.frontend.packages import PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanReader
+from tests.harness.native import ProviderSources
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "tests" / "native" / "local_application_channel"
@@ -236,6 +237,8 @@ def test_connected_peer_identity(tmp_path):
     exe = tmp_path / ("peer.exe" if windows else "peer")
     args = [compiler, "-std=c11", "-D_GNU_SOURCE", str(FIXTURE / "PeerCredentials.c")]
     if windows:
-        args.extend([str(ROOT / "src/stdlib/Net/IPC/Windows/PeerCredentials.c"), "-ladvapi32"])
+        provider = ProviderSources.of(None, "Net/IPC/Windows/LocalPeerCredentialsProvider.btrc")
+        args.extend(map(str, provider.sources))
+        args.extend(f"-l{name}" for name in provider.libraries)
     subprocess.run([*args, "-o", str(exe)], check=True, timeout=COMPILE_TIMEOUT)
     subprocess.run([str(exe)], check=True, timeout=RUN_TIMEOUT)

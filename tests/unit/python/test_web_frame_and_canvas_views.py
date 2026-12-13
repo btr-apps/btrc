@@ -25,6 +25,7 @@ import pytest
 from src.compiler.python.application.compiler import Compiler, CompilerOptions
 from src.compiler.python.frontend import sources as frontend_sources
 from src.runtime.link_plan.native_plan import NativePlanBuilder
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import RUN_TIMEOUT, TOOL_TIMEOUT
 from tests.unit.python.dom_host_fixtures import keep_host_services
 
@@ -32,6 +33,7 @@ REPO = Path(__file__).resolve().parents[3]
 NATIVE = REPO / "src/stdlib/UI/Native"
 PROGRAMS = REPO / "tests/native/web_views"
 STRICT = ["-std=c11", "-Wall", "-Wextra", "-Werror"]
+VIEWS = ("UI/Native/Web/WebSharedFrameView.btrc", "UI/Native/Web/WebCanvas2DView.btrc")
 
 FRAME_HOOKS = """
 /// Test hooks over the host build of WebDomFrame.c.
@@ -201,7 +203,8 @@ def test_web_canvas2d_view_hands_the_page_a_checked_drawing(tmp_path: Path, monk
 
 
 def test_web_frame_and_canvas_sources_compile_strictly(tmp_path: Path) -> None:
-    sources = [NATIVE / "Web/WebDomFrame.c", NATIVE / "Web/WebDomCanvas2D.c", NATIVE / "Canvas2DList.c"]
+    sources = ProviderSources.of("web-wasm32", *VIEWS).sources
+    assert sources
     for source in sources:
         subprocess.run(
             [_host_cc(), *STRICT, "-pedantic", "-c", str(source), "-o", str(tmp_path / (source.stem + ".o"))],
@@ -232,10 +235,7 @@ def test_web_frame_and_canvas_page_code_runs_under_node(tmp_path: Path) -> None:
             "-I",
             str(NATIVE / "Web"),
             str(PROGRAMS / "PageDriver.c"),
-            str(NATIVE / "Web/WebDom.c"),
-            str(NATIVE / "Web/WebDomFrame.c"),
-            str(NATIVE / "Web/WebDomCanvas2D.c"),
-            str(NATIVE / "Canvas2DList.c"),
+            *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc", *VIEWS).sources,
             "--pre-js",
             str(PROGRAMS / "FakePage.js"),
             "-sENVIRONMENT=node",

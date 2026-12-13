@@ -19,11 +19,12 @@ import pytest
 
 from src.compiler.python.frontend.packages import PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import RUN_TIMEOUT, TRANSPILE_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[3]
 LIBRARY = ROOT / "tests" / "native" / "gpu" / "library"
-FAKE = ROOT / "tests" / "native" / "gpu"
+FAKE = ROOT / "tests" / "native" / "gpu" / "recording"
 GPU_RUNTIME = ROOT / "src" / "runtime" / "gpu"
 SKIP_STATUS = 77
 NO_DEVICE = "requires a GPU device"
@@ -74,7 +75,7 @@ class GpuLibraryProgram:
             for path in (
                 LIBRARY / "FakeGPU.c",
                 LIBRARY / "FakeGPU.h",
-                FAKE / "fake_driver.c",
+                *ProviderSources.fixture(FAKE, None, "Recording.btrc").sources,
                 FAKE / "fake_driver.h",
                 GPU_RUNTIME / "btrc_gpu_driver.h",
                 GPU_RUNTIME / "btrc_gpu_backend_access.h",

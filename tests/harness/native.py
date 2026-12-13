@@ -27,7 +27,7 @@ from pathlib import Path
 from src.compiler.python.abi.generated import TARGET_ROWS
 from src.compiler.python.artifacts.cache import CompilerOutputPublication
 from src.compiler.python.cli.compiler import CompilerFileIO
-from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget
+from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget, PackageUniverse
 from src.compiler.python.frontend.sources import (
     ConditionalEnvironment,
     PreprocessorConditionalError,
@@ -199,34 +199,62 @@ TRIPLES = {
 
 @dataclass(frozen=True)
 class ProviderSources:
-    """What the stdlib's link plan links for one module on one target.
+    """The native units and libraries the compiler selects for a set of modules.
 
     A probe that links a provider's C files without a BTRC program takes the
     files and libraries from here, never from a list of its own, so a call
     that one provider file adds to another reaches every probe.
-    ``test_compiler_structure`` rejects a test that names a provider's C file.
+    ``test_provider_source_lists`` checks for hand-written provider lists.
     """
 
     sources: tuple[Path, ...]
     libraries: tuple[str, ...]
+    frameworks: tuple[str, ...]
+
+    @staticmethod
+    @functools.cache
+    def plan(target: str | None, *modules: str) -> NativeLinkPlan:
+        """Select modules by path under src/stdlib. A target of None selects the host."""
+        stdlib = Path(__file__).resolve().parents[2] / "src/stdlib"
+        row = PackageTarget.parse(target)
+        paths = [str(stdlib / module) for module in modules or ("UI/Native/Shim/Shim.btrc",)]
+        return NativeLinkPlan.empty(row).with_stdlib(str(stdlib), paths)
 
     @classmethod
     @functools.cache
-    def of(cls, target: str, module: str = "UI/Native/Shim/Shim.btrc") -> ProviderSources:
-        """The C sources and libraries `module`, a path under src/stdlib, links on `target`."""
-        stdlib = Path(__file__).resolve().parents[2] / "src/stdlib"
-        row = PackageTarget.parse(target)
-        plan = NativeLinkPlan(row, (), ()).with_stdlib(str(stdlib), [str(stdlib / module)])
-        selected = [declaration for declaration in plan.declarations if declaration.selected_for(row)]
+    def of(cls, target: str | None, *modules: str) -> ProviderSources:
+        return cls._selected(cls.plan(target, *modules))
+
+    @classmethod
+    @functools.cache
+    def fixture(cls, directory: Path, target: str | None, *modules: str) -> ProviderSources:
+        """Resolve a probe package with the compiler's manifest and module rules."""
+        package = PackageUniverse().resolve_manifest(str(directory / "btrc.toml"), target=target)
+        paths = [str(directory / module) for module in modules]
+        return cls._selected(package.native_plan.for_sources(paths))
+
+    @classmethod
+    def _selected(cls, plan: NativeLinkPlan) -> ProviderSources:
+        selected = [declaration for declaration in plan.declarations if declaration.selected_for(plan.target)]
         return cls(
-            tuple(Path(d.value) for d in selected if d.kind == "source" and str(d.value).endswith(".c")),
+            tuple(
+                Path(d.value)
+                for d in selected
+                if d.kind == "source" and Path(d.value).suffix in {".c", ".m", ".mm", ".cpp"}
+            ),
             tuple(str(d.value) for d in selected if d.kind == "library"),
+            tuple(str(d.value) for d in selected if d.kind == "framework"),
         )
 
-    def without(self, *paths: Path) -> tuple[Path, ...]:
-        """The sources but `paths`, which the caller links on its own."""
-        excluded = {path.resolve() for path in paths}
-        return tuple(source for source in self.sources if source.resolve() not in excluded)
+    def in_directory(self, directory: Path) -> tuple[Path, ...]:
+        """Select one layer when a probe supplies the rest of the toolkit."""
+        units = tuple(source for source in self.sources if source.parent == directory)
+        if not units:
+            raise ValueError(f"no provider sources in {directory}")
+        return units
+
+    def framework_flags(self) -> list[str]:
+        return [flag for name in dict.fromkeys(self.frameworks) for flag in ("-framework", name)]
 
 
 def plan_target(target: str) -> dict[str, str]:

@@ -22,8 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from src.runtime.link_plan.native_plan import NativePlanBuilder
-from tests.harness.native import NativeBindingPackage
+from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanReader
+from tests.harness.native import NativeBindingPackage, ProviderSources
 from tests.harness.runner import TargetEnvironment, TargetRows
 from tests.unit.python.native_ui_shell_fixtures import transpile
 
@@ -81,8 +81,7 @@ def test_midi_core_and_web_provider_on_the_host(tmp_path: Path, sanitized: bool)
             "-I",
             str(PACKAGE / "Web"),
             str(FIXTURE / "WebMidiHarness.c"),
-            str(PACKAGE / "Native/MidiCore.c"),
-            str(PACKAGE / "Web/WebMidi.c"),
+            *ProviderSources.of("web-wasm32", "Media/MIDI/Native/MidiProvider.btrc").sources,
             "-o",
             str(executable),
         ],
@@ -406,7 +405,7 @@ def _core_midi_program(tmp_path: Path, frontend: str, request: pytest.FixtureReq
     if not sanitizer:
         NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable)
         return executable
-    # A sanitizer needs Apple's Clang and its own SDK, so this build names the plan's units itself.
+    # Use the plan's sources with Apple's sanitizer runtime and SDK.
     built = subprocess.run(
         [
             "/usr/bin/clang",
@@ -414,10 +413,7 @@ def _core_midi_program(tmp_path: Path, frontend: str, request: pytest.FixtureReq
             "-std=c11",
             str(generated),
             *STRICT,
-            str(PACKAGE / "Native/MidiCore.c"),
-            "-x",
-            "objective-c",
-            str(PACKAGE / "Apple/CoreMidi.m"),
+            *(unit.path for unit in NativePlanReader().read(plan).units),
             *(argument for name in ("CoreMIDI", "CoreFoundation", "Foundation") for argument in ("-framework", name)),
             "-o",
             str(executable),
@@ -536,15 +532,14 @@ def _alsa_program(tmp_path: Path, frontend: str, request: pytest.FixtureRequest,
     if not sanitizer:
         NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=executable)
         return executable
-    # The plan builder adds no sanitizer, so this build names the plan's units itself.
+    # Keep the transpiler's source selection when adding the sanitizer.
     built = subprocess.run(
         [
             _host_cc(),
             *(THREAD_SANITIZE if sanitizer == "thread" else SANITIZE),
             *STRICT,
             str(generated),
-            str(PACKAGE / "Native/MidiCore.c"),
-            str(PACKAGE / "Linux/AlsaSequencer.c"),
+            *(unit.path for unit in NativePlanReader().read(plan).units),
             "-lpthread",
             "-lm",
             "-ldl",

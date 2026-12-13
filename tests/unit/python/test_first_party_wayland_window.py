@@ -31,37 +31,14 @@ from tests.unit.python.test_headless_session import ROOT, SESSION, _require_sess
 
 NATIVE = ROOT / "tests/native/gui/linux"
 PROVIDER = ROOT / "src/stdlib/UI/Native/Linux/Wayland"
-PROBE = NATIVE.parent / "conformance/probes/linux"
-CLIENT_SOURCES = tuple(
-    PROVIDER / f"{name}.c"
-    for name in ("Wire", "Window", "Input", "TouchInput", "Keymap", "GPUConnection", "Cursor", "TextInput", "Clipboard")
-)
+TARGET = f"linux-{platform.machine()}"
+CLIENT_SOURCES = ProviderSources.of(TARGET, "UI/Native/Linux/Wayland/Client.btrc").sources
+LINKED = ProviderSources.of(TARGET, "UI/Native/Shim/Shim.btrc", "UI/Fonts/SystemTextBridge.btrc")
+PLATFORM_LIBRARIES = tuple(f"-l{library}" for library in LINKED.libraries)
 
-PLATFORM_SOURCES = tuple(
-    PROVIDER / f"{name}.c"
-    for name in (
-        "Platform",
-        "Scene",
-        "Slider",
-        "Button",
-        "ControlText",
-        "Tooltip",
-        "Alert",
-        "Label",
-        "Select",
-        "Menus",
-        "TextLines",
-        "EditBuffer",
-        "TextField",
-        "AccessibleField",
-        "DrawnAccessibility",
-    )
-) + (
-    ROOT / "src/stdlib/UI/Native/Shim/ShimAccessibility.c",
-    ROOT / "src/stdlib/Core/Text/Unicode/LineBreak.c",
-    ROOT / "src/stdlib/Core/Text/Unicode/Grapheme.c",
-)
-SYSTEM_TEXT = ROOT / "src/stdlib/UI/Fonts/Linux/Fonts/SystemText.c"
+
+def wayland_input_sources() -> tuple[Path, ...]:
+    return ProviderSources.fixture(NATIVE.parent / "conformance", TARGET, "WaylandInput.btrc").sources
 
 
 def wayland_client_libdir() -> str | None:
@@ -191,8 +168,7 @@ def input_device(client):
         [
             *shlex.split(os.environ.get("CC", "cc")),
             NATIVE / "WaylandWindowInput.c",
-            PROBE / "WaylandInput.c",
-            *sorted((PROBE / "wayland").glob("*-protocol.c")),
+            *wayland_input_sources(),
             *shlex.split(flags),
             "-o",
             probe,
@@ -475,9 +451,7 @@ def shim_program(fixture, directory, link_flags=()):
             "-pthread",
             f"-I{PROVIDER}",
             NATIVE / f"{fixture}.c",
-            *CLIENT_SOURCES,
-            *PLATFORM_SOURCES,
-            SYSTEM_TEXT,
+            *LINKED.sources,
             *link_flags,
             *PLATFORM_LIBRARIES,
             "-lm",
@@ -982,9 +956,7 @@ def test_public_gpu_renderer_attaches_to_an_existing_software_window(frontend, i
     native = []
     for unit in (
         NATIVE / "WaylandGPUPresentation.c",
-        *CLIENT_SOURCES,
-        *PLATFORM_SOURCES,
-        SYSTEM_TEXT,
+        *LINKED.sources,
     ):
         obj = tmp_path / (unit.stem + ".o")
         subprocess.run(

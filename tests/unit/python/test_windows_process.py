@@ -264,6 +264,7 @@ def test_daemon_file_seam_emits_sdk_free_declarations_and_links(frontend, label,
 
 def build_harness(label: str, executable: Path) -> None:
     toolchain = TargetToolchain(ROWS[label])
+    rows = RuntimeObjects.selected([HARNESS.read_text(encoding="utf-8")])
     completed = subprocess.run(
         [
             *toolchain.drivers["cc"],
@@ -273,10 +274,11 @@ def build_harness(label: str, executable: Path) -> None:
             "-I",
             str(RUNTIME),
             str(HARNESS),
-            str(RUNTIME / "windows_os.c"),
+            *map(str, RuntimeObjects.sources(rows)),
             "-o",
             str(executable),
             "-lshell32",
+            *RuntimeObjects.library_flags(rows, "windows"),
         ],
         capture_output=True,
         text=True,

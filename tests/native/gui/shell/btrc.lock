@@ -1,0 +1,1 @@
+{"manifest-hash":"c161d03c2b60dcc57b29ad65d2e4ba8d62a9a5091c6b2f164941bdda8a177368","packages":[{"dependencies":{},"manifest-hash":"87e0197757b38a40feb3125940eee4472425f27b2950c318da0e9f97feec1aef","name":"guiShell","source":{"path":"."}}],"root":"guiShell","schema":3}

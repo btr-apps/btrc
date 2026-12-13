@@ -1,0 +1,1 @@
+/* Native text editing and history. The caller supplies grapheme boundaries. */

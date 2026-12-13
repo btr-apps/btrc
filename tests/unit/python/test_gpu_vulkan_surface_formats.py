@@ -14,7 +14,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from tests.harness.gpu import DRIVER, DRIVER_HEADER_DIRECTORY, PROBE_TIMEOUT, PROBES, STRICT_C11
+from tests.harness.gpu import DRIVER_HEADER_DIRECTORY, PROBE_TIMEOUT, PROBES, STRICT_C11, VULKAN
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, configured_c_compiler
 
 
@@ -24,7 +24,7 @@ def test_swapchain_color_space_selection(tmp_path: Path) -> None:
         [
             *configured_c_compiler(),
             *STRICT_C11,
-            f"-I{DRIVER.parent}",
+            f"-I{VULKAN}",
             f"-I{DRIVER_HEADER_DIRECTORY}",
             str(PROBES / "SurfaceFormats.c"),
             "-o",

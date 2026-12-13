@@ -50,6 +50,7 @@ def test_non_windows_object_has_no_metadata_or_bcrypt_link_dependency(tmp_path):
     if sys.platform == "win32":
         pytest.skip("the unsupported branch belongs to non-Windows hosts")
     executable = tmp_path / "image-probe"
+    rows = RuntimeObjects.selected([HARNESS.read_text(encoding="utf-8")])
     run_build(
         [
             *configured_c_compiler(),
@@ -57,7 +58,7 @@ def test_non_windows_object_has_no_metadata_or_bcrypt_link_dependency(tmp_path):
             "-I",
             str(RUNTIME),
             str(HARNESS),
-            str(RUNTIME / "windows_daemon_image.c"),
+            *map(str, RuntimeObjects.sources(rows)),
             "-o",
             str(executable),
         ]
@@ -76,16 +77,13 @@ def bundle(request, tmp_path_factory):
     leaf.write_text("int main(void) { return 0; }\n")
     image = root / "consumer.exe.btrc-supervisor.exe"
     run_build([*driver, str(leaf), "-o", str(image)])
-    native_object = root / "image.o"
-    harness_object = root / "harness.o"
-    process_object = root / "windows_os.o"
-    for source, output in [
-        (RUNTIME / "windows_daemon_image.c", native_object),
-        (RUNTIME / "windows_os.c", process_object),
-        (HARNESS, harness_object),
-    ]:
+    rows = RuntimeObjects.selected([HARNESS.read_text(encoding="utf-8")])
+    objects = []
+    for source in (HARNESS, *RuntimeObjects.sources(rows)):
+        output = root / f"{source.stem}.o"
         run_build([*driver, "-c", str(source), "-o", str(output)])
-    link = [*driver, str(harness_object), str(native_object), str(process_object), "-lbcrypt", "-ladvapi32"]
+        objects.append(str(output))
+    link = [*driver, *objects, *RuntimeObjects.library_flags(rows, "windows")]
     missing = run_build([*link, "-o", str(root / "missing.exe")], success=False)
     assert "__btrc_windows_daemon_metadata" in missing.stderr
     for name, abi, protocol, basename in [

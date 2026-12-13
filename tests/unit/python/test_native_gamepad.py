@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanError, TargetToolchain
+from tests.harness.native import ProviderSources
 from tests.harness.runner import TargetEnvironment, TargetRows
 from tests.unit.python.native_import_fixtures import apple_environment, apple_native_target
 from tests.unit.python.test_network_runtime import _transpile
@@ -31,15 +32,15 @@ FIXTURES = ROOT / "tests" / "fixtures" / "gamepad"
 RUN_TIMEOUT = 60
 COMPILE_TIMEOUT = 240
 BACKENDS = {"linux": "evdev", "darwin": "GameController"}
-# The unit each target's link plan must carry, and one it must not.
+# Each target must select its own implementation.
 PROVIDER_UNITS = {
-    "linux-x86_64": ("Linux/Evdev.c", "Native/Slots.c"),
-    "linux-aarch64": ("Linux/Evdev.c", "Native/Slots.c"),
-    "windows-x86_64": ("Windows/XInput.c", "Linux/Evdev.c"),
-    "windows-aarch64": ("Windows/XInput.c", "Linux/Evdev.c"),
-    "android-aarch64": ("Android/Gamepads.c", "Linux/Evdev.c"),
-    "ios-aarch64": ("Apple/GameController.m", "Linux/Evdev.c"),
-    "macos-x86_64": ("Apple/GameController.m", "Linux/Evdev.c"),
+    "linux-x86_64": "Linux/Evdev.c",
+    "linux-aarch64": "Linux/Evdev.c",
+    "windows-x86_64": "Windows/XInput.c",
+    "windows-aarch64": "Windows/XInput.c",
+    "android-aarch64": "Android/Gamepads.c",
+    "ios-aarch64": "Apple/GameController.m",
+    "macos-x86_64": "Apple/GameController.m",
 }
 
 
@@ -168,7 +169,8 @@ def test_each_target_selects_and_links_its_own_provider(target, compiler, tmp_pa
             command, cwd=ROOT, env=environment, capture_output=True, text=True, timeout=COMPILE_TIMEOUT
         )
         assert transpiled.returncode == 0, transpiled.stderr
-        selected, foreign = PROVIDER_UNITS[target]
+        selected = PROVIDER_UNITS[target]
+        foreign = "Native/Slots.c" if row.operating_system == "linux" else "Linux/Evdev.c"
         assert f"Hardware/Gamepad/{selected}" in plan.read_text()
         assert f"Hardware/Gamepad/{foreign}" not in plan.read_text()
         suffix = ".exe" if row.operating_system == "windows" else ""
@@ -191,9 +193,9 @@ def test_the_web_unit_reads_a_stand_in_gamepad_api_under_node(tmp_path):
 
     strict = ["-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror", "-O2", "-c"]
     objects = []
-    for unit in ("Web/WebGamepad.c", "Native/Slots.c"):
-        objects.append(tmp_path / (Path(unit).stem + ".o"))
-        run([emcc, *strict, PACKAGE / unit, "-o", objects[-1]])
+    for unit in ProviderSources.of(row.label, "Hardware/Gamepad/Native/GamepadProvider.btrc").sources:
+        objects.append(tmp_path / (unit.stem + ".o"))
+        run([emcc, *strict, unit, "-o", objects[-1]])
     harness = tmp_path / "harness.js"
     run(
         [emcc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", f"-I{PACKAGE}"]

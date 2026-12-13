@@ -3,6 +3,7 @@
 import subprocess
 from pathlib import Path
 
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT
 from tests.unit.python.asan_toolchain import asan_environment, find_asan_compiler
 
@@ -25,8 +26,7 @@ def test_canvas_rasterizer_draws_the_scene_under_sanitizers(tmp_path):
             "-fsanitize=address,undefined",
             "-fno-sanitize-recover=all",
             REPO / "tests/native/canvas2d/RasterTest.c",
-            NATIVE / "Canvas2DRaster.c",
-            NATIVE / "Canvas2DList.c",
+            *ProviderSources.of("linux-x86_64", "UI/Native/Shim/ShimCanvas2DView.btrc").in_directory(NATIVE),
             "-lm",
             "-o",
             program,

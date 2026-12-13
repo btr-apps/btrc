@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.harness.toolchains import RUN_TIMEOUT, ZIG_CROSS_COMPILE_TIMEOUT
+from tests.native.win_compat.build import build as build_compat
 
 ROOT = Path(__file__).resolve().parents[3]
 WIN = ROOT / "src" / "runtime" / "windows-posix"
@@ -109,31 +110,7 @@ def test_windows_compat_header_is_safe_across_translation_units(
         header.write_text("#include <stdlib.h>\nchar *__cdecl mkdtemp(char *template_path);\n")
         declarations = ["-include", str(header)]
     executable = tmp_path / "win-compat.exe"
-    subprocess.run(
-        [
-            zig,
-            "cc",
-            "-target",
-            "x86_64-windows-gnu",
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-pedantic",
-            "-I",
-            str(WIN),
-            *declarations,
-            "-include",
-            str(WIN / "btrc_win_compat.h"),
-            str(NATIVE_TESTS / "win_compat_main.c"),
-            str(NATIVE_TESTS / "win_compat_helper.c"),
-            str(NATIVE_TESTS / "win_compat_windows_header.c"),
-            "-o",
-            str(executable),
-        ],
-        check=True,
-        timeout=ZIG_CROSS_COMPILE_TIMEOUT,
-    )
+    build_compat(zig, executable, declarations)
     _run_windows_binary(executable)
 
 

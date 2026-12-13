@@ -24,6 +24,7 @@ import pytest
 from src.compiler.python.application.compiler import Compiler, CompilerOptions
 from src.compiler.python.frontend import sources as frontend_sources
 from src.runtime.link_plan.native_plan import NativePlanBuilder
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import RUN_TIMEOUT
 from tests.unit.python.dom_host_fixtures import keep_host_services
 
@@ -190,7 +191,7 @@ int main(void) {
         "-I",
         str(REPO / "src/stdlib/UI/Native/Web"),
         str(harness),
-        str(REPO / "src/stdlib/UI/Native/Web/WebDom.c"),
+        *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources,
         "-lm",
         "-o",
         str(exe),
@@ -248,8 +249,9 @@ int main(void) {
         "-I",
         str(REPO / "src/stdlib/Media/Audio/Web"),
         str(harness),
-        str(REPO / "src/stdlib/System/Platform/Web/WebPlatform.c"),
-        str(REPO / "src/stdlib/Media/Audio/Web/WebAudio.c"),
+        *ProviderSources.of(
+            "web-wasm32", "System/Platform/Web/PlatformProvider.btrc", "Media/Audio/Web/AudioProvider.btrc"
+        ).sources,
         "-o",
         str(exe),
     ]

@@ -31,6 +31,7 @@ from src.runtime.link_plan.native_plan import (
     NativePlanReader,
     TargetToolchain,
 )
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import RUN_TIMEOUT, TOOL_TIMEOUT
 from tests.unit.python.dom_host_fixtures import keep_host_services
 
@@ -319,15 +320,9 @@ def test_emscripten_toolchain_mocked_build_and_webgpu_flag(tmp_path: Path, monke
         assert "-sSIDE_MODULE=1" in shared_report.link_command
 
         # GPU-linked plan automatically adds -sASYNCIFY and never the removed -sUSE_WEBGPU=1.
-        gpu_pkg = tmp_path / "gpu_pkg"
-        gpu_pkg.mkdir()
-        gpu_unit = gpu_pkg / "WebGPUCanvas.c"
-        gpu_unit.write_text("int btrc_webgpu_stub(void) { return 1; }\n", encoding="utf-8")
-        gpu_plan = NativeLinkPlan.empty(PackageTarget.parse("wasm32-web")).as_dict()
-        gpu_plan["packages"] = [{"dependencies": {}, "name": "btrc_stdlib_gpu", "root": str(gpu_pkg)}]
-        gpu_plan["units"] = [{"language": "c", "package": "btrc_stdlib_gpu", "path": str(gpu_unit), "standard": "c11"}]
+        gpu_plan = ProviderSources.plan("web-wasm32", "GPU/Driver.btrc")
         gpu_plan_path = tmp_path / "gpu_plan.json"
-        gpu_plan_path.write_text(_canonical_json(gpu_plan), encoding="utf-8")
+        gpu_plan_path.write_text(_canonical_json(gpu_plan.as_dict()), encoding="utf-8")
 
         gpu_out = tmp_path / "out/gpu_app.js"
         gpu_report = builder.build(plan_path=gpu_plan_path, generated_c=primary_c, output=gpu_out)
@@ -531,8 +526,9 @@ int main(void) {
             "-pedantic-errors",
             "-I",
             str(WEB_DIR),
-            str(WEB_DIR / "WebDom.c"),
+            *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources,
             str(driver_c),
+            "-lm",
             "-o",
             str(binary),
         ],

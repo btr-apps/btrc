@@ -1,0 +1,1 @@
+/* Verify that the POSIX shim works across three Windows translation units. */

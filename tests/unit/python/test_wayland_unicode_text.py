@@ -1,8 +1,6 @@
 """Labels and a text field with symbols, emoji, CJK, Arabic, combining marks and a missing glyph, checked pixel by pixel on a headless compositor."""
 
-import json
 import os
-import platform
 import re
 import shutil
 import subprocess
@@ -12,22 +10,15 @@ from xml.sax.saxutils import escape
 
 import pytest
 
-from src.runtime.link_plan.native_plan import NativePlanBuilder
-from tests.harness.native import DependencyAudit
-from tests.harness.toolchains import C_COMPILE_TIMEOUT
-from tests.unit.python.linux_provider_fixtures import require_linux_reader, transpile_provider_program
 from tests.unit.python.synthetic_fonts import color_font, outline_font
 from tests.unit.python.test_first_party_wayland_window import (
-    NATIVE,
-    PROVIDER,
-    ROOT,
     SESSION,
     client,  # noqa: F401
     input_device,  # noqa: F401
     native_wayland_root,  # noqa: F401
     wayland_session_env,
 )
-from tests.unit.python.test_wayland_button_titles import compare
+from tests.unit.python.test_wayland_button_titles import build_layout_probe, compare
 
 
 def _dejavu() -> Path | None:
@@ -42,53 +33,10 @@ def _dejavu() -> Path | None:
 
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])
 def test_unicode_text_on_the_compositor(frontend, native_wayland_root, input_device, tmp_path, request):  # noqa: F811
-    require_linux_reader()
     dejavu = _dejavu()
     if dejavu is None:
         pytest.skip("needs DejaVu Sans from the dev shell's BTRC_FONTS_CONFIG")
-    generated, plan, program = (tmp_path / name for name in ("unicode.c", "unicode.json", "unicode"))
-    transpile_provider_program(
-        NATIVE / "WaylandUnicodeText.btrc", generated, plan, frontend, request, native_wayland_root
-    )
-    native = json.loads(plan.read_text())
-    assert not native["pkg-config"]
-    linked = {unit["path"] for unit in native["units"]}
-    sources = [PROVIDER / name for name in ("ControlText.c", "TextLines.c", "Label.c", "TextField.c", "EditBuffer.c")]
-    if not any(path.endswith("/UnicodeBridge.c") for path in linked):
-        sources.append(ROOT / "src/stdlib/Core/Text/Unicode/LineBreak.c")
-    objects = []
-    for source in [
-        NATIVE / "WaylandUnicodeText.c",
-        *(s for s in sources if not any(path.endswith("/" + s.name) for path in linked)),
-    ]:
-        obj = tmp_path / (source.stem + ".o")
-        subprocess.run(
-            [
-                "cc",
-                "-std=c11",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-pedantic-errors",
-                f"-I{PROVIDER}",
-                "-c",
-                source,
-                "-o",
-                obj,
-            ],
-            check=True,
-            timeout=C_COMPILE_TIMEOUT,
-        )
-        objects.append(str(obj))
-    NativePlanBuilder().build(
-        plan_path=plan,
-        generated_c=generated,
-        output=program,
-        optimization=0,
-        compile_flags=["-ffunction-sections", "-fdata-sections"],
-        link_flags=[*objects, "-Wl,--gc-sections", "-lm"],
-    )
-    assert not DependencyAudit().binary_problems(program, f"linux-{platform.machine()}")
+    program = build_layout_probe("WaylandUnicodeText", tmp_path, frontend, request, native_wayland_root)
     fonts = tmp_path / "fonts"
     fonts.mkdir()
     shutil.copyfile(dejavu, fonts / "DejaVuSans.ttf")

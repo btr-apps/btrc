@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from src.runtime.link_plan.hosted_platform import HostedPlatformError, HostedPlatformExtractor
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT
 from tests.unit.python.windows_evidence_fixtures import (
     WINDOWS_TARGETS,
@@ -269,9 +270,8 @@ def test_overlays_build_beside_windows_h(order, target, tmp_path):
 
 @pytest.mark.parametrize("target", sorted(WINDOWS_TARGETS))
 def test_two_units_link_their_own_engines(target, tmp_path):
-    executable = build_c_fixture(
-        [FIXTURES / "OverlayUnitMain.c", FIXTURES / "OverlayUnitHelper.c"], target, tmp_path / "units.exe"
-    )
+    probe = ProviderSources.fixture(FIXTURES, WINDOWS_TARGETS[target], "OverlayUnits.btrc")
+    executable = build_c_fixture(list(probe.sources), target, tmp_path / "units.exe")
     publish(executable, f"posix-overlay-units-{target}", b"posix-overlay units regex=1 span=1-4 fnmatch=1 glob=1\n")
 
 

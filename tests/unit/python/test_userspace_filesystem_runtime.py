@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.harness.native import ProviderSources
 from tests.unit.python.test_network_runtime import _compile, _transpile
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -78,7 +79,8 @@ def test_a_mount_without_privilege_is_refused_with_a_reason(
 def test_native_queue_keeps_deferred_replies_and_cancels_on_close(tmp_path):
     if sys.platform == "win32":
         pytest.skip("the POSIX queue harness uses poll and pthreads")
-    host = ROOT / "src/stdlib/System/FUSE/Native/Host.c"
+    # This portable POSIX queue test supplies the platform backend itself.
+    provider = ProviderSources.of("macos-aarch64", "System/FUSE/Native/UserspaceProvider.btrc")
     executable = tmp_path / "request-queue"
     subprocess.run(
         [
@@ -89,7 +91,7 @@ def test_native_queue_keeps_deferred_replies_and_cancels_on_close(tmp_path):
             "-Werror",
             "-pedantic-errors",
             "-pthread",
-            host,
+            *provider.in_directory(ROOT / "src/stdlib/System/FUSE/Native"),
             FIXTURE / "RequestQueue.c",
             "-o",
             executable,

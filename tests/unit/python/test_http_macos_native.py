@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from src.compiler.python.frontend.packages import PackageTarget
-from tests.harness.native import DependencyAudit, NativeCorpusBuild
+from tests.harness.native import DependencyAudit, NativeCorpusBuild, ProviderSources
 from tests.native.http.socks_peer import SocksPeer
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -839,6 +839,7 @@ def test_macos_native_https_trust_get_body_and_proxies_without_curl(compiler, re
 def test_macos_slow_trust_fixture_builds_and_passes(tmp_path):
     cc = os.environ.get("BTRC_NATIVE_PROVIDER_CC") or "clang"
     exe = tmp_path / "slow-trust"
+    provider = ProviderSources.of(None, "Net/HTTP/Apple/HTTPURLSession.btrc")
     subprocess.run(
         [
             cc,
@@ -850,14 +851,10 @@ def test_macos_slow_trust_fixture_builds_and_passes(tmp_path):
             "-Wextra",
             "-Werror",
             f"-I{ROOT / 'src/stdlib/Net/HTTP/Apple'}",
-            str(ROOT / "src/stdlib/Net/HTTP/Apple/URLSessionTransport.m"),
+            # SlowTrust supplies btrcURLSessionReadAnchors to simulate a stalled mount.
+            *(str(source) for source in provider.sources if source.name != "URLSessionTrust.m"),
             str(ROOT / "tests/native/http/SlowTrust.m"),
-            "-framework",
-            "Foundation",
-            "-framework",
-            "CFNetwork",
-            "-framework",
-            "Security",
+            *provider.framework_flags(),
             "-o",
             str(exe),
         ],

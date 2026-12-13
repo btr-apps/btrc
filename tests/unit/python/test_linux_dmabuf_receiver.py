@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT
 
 
@@ -21,10 +22,11 @@ def descriptors():
 
 
 def load_receiver(tmp_path):
-    source = Path(__file__).resolve().parents[3] / "src/stdlib/UI/Native/Linux/DmaBufReceiver.c"
+    linux = Path(__file__).resolve().parents[3] / "src/stdlib/UI/Native/Linux"
+    sources = ProviderSources.of(None).in_directory(linux)
     so = tmp_path / "receiver.so"
     subprocess.run(
-        ["cc", "-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared", source, "-o", so],
+        ["cc", "-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared", *sources, "-o", so],
         check=True,
         timeout=C_COMPILE_TIMEOUT,
     )

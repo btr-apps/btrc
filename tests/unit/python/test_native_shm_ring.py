@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanReader
+from tests.harness.native import ProviderSources
 from tests.unit.python.test_network_runtime import _transpile
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -109,8 +110,7 @@ def test_ring_core_from_threads_under_thread_sanitizer(tmp_path: Path) -> None:
         "-g",
         "-pthread",
         "-fsanitize=thread",
-        str(PACKAGE / "ShmRing.c"),
-        str(PACKAGE / "Unix" / "ShmRegion.c"),
+        *ProviderSources.of(None, "System/IPC/ShmRingBuffer.btrc").sources,
         str(FIXTURE / "ShmRingThreads.c"),
         "-o",
         str(executable),

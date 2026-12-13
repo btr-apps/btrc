@@ -186,56 +186,56 @@ os = ["linux", "windows", "android", "ios"]
 path = "Linux/Wayland/Wire.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Linux.Wayland.Client"]
 os = ["linux"]
 
 [[native.sources]]
 path = "Linux/Wayland/Window.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Linux.Wayland.Client"]
 os = ["linux"]
 
 [[native.sources]]
 path = "Linux/Wayland/Input.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Linux.Wayland.Client"]
 os = ["linux"]
 
 [[native.sources]]
 path = "Linux/Wayland/TouchInput.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Linux.Wayland.Client"]
 os = ["linux"]
 
 [[native.sources]]
 path = "Linux/Wayland/Keymap.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Linux.Wayland.Client", "Linux.Wayland.Keymap"]
 os = ["linux"]
 
 [[native.sources]]
 path = "Linux/Wayland/GPUConnection.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Linux.Wayland.Client"]
 os = ["linux"]
 
 [[native.sources]]
 path = "Linux/Wayland/Cursor.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Linux.Wayland.Client"]
 os = ["linux"]
 
 [[native.sources]]
 path = "Linux/Wayland/TextInput.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Linux.Wayland.Client"]
 os = ["linux"]
 
 [[native.sources]]
@@ -249,7 +249,7 @@ os = ["linux"]
 path = "Linux/Wayland/Clipboard.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Linux.Wayland.Client"]
 os = ["linux"]
 
 [[native.sources]]
@@ -354,7 +354,7 @@ os = ["linux"]
 path = "Linux/Wayland/EditBuffer.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Linux.Wayland.EditBufferBridge"]
 os = ["linux"]
 
 [[native.sources]]
@@ -1874,7 +1874,7 @@ os = ["linux", "windows", "android", "ios"]
 path = "Shim/ShimDispatch.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Shim.ShimToolkits"]
 os = ["linux", "windows"]
 
 [[native.sources]]
@@ -2418,7 +2418,7 @@ os = ["linux", "windows", "android", "ios"]
 path = "Shim/ShimAccessibility.c"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+modules = ["Shim.Shim", "Shim.ShimAccessibility"]
 os = ["linux", "windows", "android", "ios"]
 
 [[native.bindings]]

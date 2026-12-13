@@ -8,19 +8,19 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, HOST_C_COMPILERS
 from tests.unit.python.gpu_cuda_fixtures import BACKEND as CUDA_BACKEND
-from tests.unit.python.gpu_cuda_fixtures import StandInLibraries
+from tests.unit.python.gpu_cuda_fixtures import StandInLibraries, cuda_sources
 from tests.unit.python.native_import_fixtures import apple_environment
 
 ROOT = Path(__file__).resolve().parents[3]
 GPU_RUNTIME = ROOT / "src" / "runtime" / "gpu"
 STDLIB_GPU = ROOT / "src" / "stdlib" / "GPU"
 VULKAN_DIR = STDLIB_GPU / "Vulkan"
-VULKAN_DRIVER = VULKAN_DIR / "VulkanDriver.c"
+DRIVER = "GPU/Driver.btrc"
 VULKAN_SURFACE = VULKAN_DIR / "VulkanSurface.h"
 CUDA_DRIVER = CUDA_BACKEND / "CudaDriver.c"
-D3D12_DRIVER = ROOT / "src/stdlib/GPU/D3D12/D3D12Driver.c"
 CUDA_API = CUDA_BACKEND / "CudaApi.h"
 METAL_DRIVER = STDLIB_GPU / "Metal" / "MetalDriver.m"
 STRICT_C11 = ("-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror")
@@ -1076,7 +1076,7 @@ int main(void) {
             f"-I{GPU_RUNTIME}",
             f"-I{CUDA_BACKEND}",
             str(probe_c),
-            str(CUDA_DRIVER),
+            *cuda_sources(collective=False),
             "-o",
             str(exe),
             *libs,
@@ -1268,72 +1268,25 @@ int main(void) {
     )
 
     asan_flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g", "-O1"]
-    metal_obj = tmp_path / "MetalDriver.o"
-    gpu_obj = tmp_path / "btrc_gpu.o"
-    fuse_obj = tmp_path / "btrc_gpu_spirv_fuse.o"
     exe = tmp_path / "metal_dual_bridge"
-
-    for cmd in [
-        [
-            "/usr/bin/clang",
-            "-x",
-            "objective-c",
-            *STRICT_C11,
-            *asan_flags,
-            f"-I{GPU_RUNTIME}",
-            "-c",
-            str(METAL_DRIVER),
-            "-o",
-            str(metal_obj),
-        ],
+    plan = ProviderSources.of(None, DRIVER)
+    built = _run_cc(
         [
             "/usr/bin/clang",
             *STRICT_C11,
             *asan_flags,
             f"-I{GPU_RUNTIME}",
             f"-I{ROOT / 'src/runtime/core'}",
-            "-c",
-            str(GPU_RUNTIME / "btrc_gpu.c"),
-            "-o",
-            str(gpu_obj),
-        ],
-        [
-            "/usr/bin/clang",
-            *STRICT_C11,
-            *asan_flags,
-            f"-I{GPU_RUNTIME}",
-            "-c",
-            str(GPU_RUNTIME / "btrc_gpu_spirv_fuse.c"),
-            "-o",
-            str(fuse_obj),
-        ],
-        [
-            "/usr/bin/clang",
-            *STRICT_C11,
-            *asan_flags,
-            f"-I{GPU_RUNTIME}",
             str(probe_m),
-            str(metal_obj),
-            str(gpu_obj),
-            str(fuse_obj),
-            "-framework",
-            "Foundation",
-            "-framework",
-            "CoreGraphics",
-            "-framework",
-            "Metal",
-            "-framework",
-            "MetalPerformanceShaders",
-            "-framework",
-            "QuartzCore",
+            *map(str, plan.sources),
+            *plan.framework_flags(),
             "-lm",
             "-pthread",
             "-o",
             str(exe),
-        ],
-    ]:
-        built = _run_cc(cmd)
-        assert built.returncode == 0, built.stderr
+        ]
+    )
+    assert built.returncode == 0, built.stderr
 
     run = subprocess.run(
         [str(exe)],
@@ -1380,7 +1333,9 @@ bool tu_b_active(void) {
 
     # 1. Host compiler (macOS arm64 or Linux host): Vulkan, CUDA, multi-TU bridge.
     host_cc = HOST_C_COMPILERS[0]
-    for name, src in [("vk_host.o", VULKAN_DRIVER), ("cu_host.o", CUDA_DRIVER)]:
+    portable = ProviderSources.of("linux-x86_64", DRIVER)
+    for src in (*portable.in_directory(VULKAN_DIR), *portable.in_directory(CUDA_BACKEND)):
+        name = f"{src.stem}_host.o"
         res = _run_cc([host_cc, *STRICT_C11, f"-I{GPU_RUNTIME}", "-c", str(src), "-o", str(tmp_path / name)])
         assert res.returncode == 0, f"{src.name} ({host_cc}): {res.stderr}"
 
@@ -1408,21 +1363,11 @@ bool tu_b_active(void) {
     assert zig is not None, "zig must be available in the dev shell for Linux and Windows cross-compile verification"
 
     for target, label in [("x86_64-linux-gnu", "linux"), ("x86_64-windows-gnu", "windows")]:
-        vk_obj = tmp_path / f"vk_{label}.o"
-        cu_obj = tmp_path / f"cu_{label}.o"
-        gpu_obj = tmp_path / f"gpu_{label}.o"
-        fuse_obj = tmp_path / f"fuse_{label}.o"
-        d3d_obj = tmp_path / f"d3d12_{label}.o"
-        sources = [
-            (VULKAN_DRIVER, vk_obj),
-            (CUDA_DRIVER, cu_obj),
-            (GPU_RUNTIME / "btrc_gpu.c", gpu_obj),
-            (GPU_RUNTIME / "btrc_gpu_spirv_fuse.c", fuse_obj),
-        ]
-        # Windows lists Direct3D 12 first in its backend table.
-        if label == "windows":
-            sources.append((D3D12_DRIVER, d3d_obj))
-        for src, out in sources:
+        plan = ProviderSources.of(f"{label}-x86_64", DRIVER)
+        objects = []
+        for src in plan.sources:
+            out = tmp_path / f"{src.stem}_{label}.o"
+            objects.append(str(out))
             res = _run_cc(
                 [
                     zig,
@@ -1440,8 +1385,8 @@ bool tu_b_active(void) {
             )
             assert res.returncode == 0, f"{src.name} ({target}): {res.stderr}"
 
-        # Link btrc_gpu + spirv_fuse + Vulkan + CUDA + separate telemetry registrar TU to verify
-        # weak/selectany symbol coalescing across multi-TU link plans on ELF and PE/COFF.
+        # The package drivers and two separate telemetry units must share one
+        # weak/selectany registry on ELF and PE/COFF.
         linked = _run_cc(
             [
                 zig,
@@ -1452,12 +1397,10 @@ bool tu_b_active(void) {
                 f"-I{GPU_RUNTIME}",
                 str(tu_a),
                 str(tu_b),
-                str(gpu_obj),
-                str(fuse_obj),
-                str(vk_obj),
-                str(cu_obj),
-                *([str(d3d_obj)] if label == "windows" else []),
-                *(["-pthread", "-ldl", "-lm"] if label == "linux" else ["-lm"]),
+                *objects,
+                *(f"-l{name}" for name in plan.libraries),
+                *(["-pthread"] if label == "linux" else []),
+                "-lm",
                 "-o",
                 str(tmp_path / (f"multitu_{label}.exe" if label == "windows" else f"multitu_{label}")),
             ]

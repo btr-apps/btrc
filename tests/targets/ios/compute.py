@@ -12,13 +12,13 @@ import sys
 from pathlib import Path
 
 from src.compiler.python.frontend.packages import PackageTarget
+from tests.harness.native import ProviderSources
 from tests.targets.ios.simhost import AppleEnvironment
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNTIME = ROOT / "src/runtime/gpu"
-SOURCES = (RUNTIME / "btrc_gpu.c", ROOT / "src/stdlib/GPU/Metal/MetalDriver.m")
 TARGET = "ios-aarch64-simulator"
-FRAMEWORKS = ("Metal", "MetalPerformanceShaders", "QuartzCore", "CoreGraphics", "Foundation")
+GPU = ProviderSources.of(TARGET, "GPU/Driver.btrc")
 STRICT = ("-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O2")
 
 
@@ -46,7 +46,7 @@ class ComputeRuntimeBuild:
         sysroot = self.xcrun("--show-sdk-path")
         self.output.mkdir(parents=True, exist_ok=True)
         objects = []
-        for source in SOURCES:
+        for source in GPU.sources:
             compiled = self.output / f"{source.stem}.o"
             self.xcrun(
                 "clang",
@@ -68,10 +68,9 @@ class ComputeRuntimeBuild:
 
     def flags(self) -> tuple[list[str], list[str]]:
         """(compile flags, link flags) of a dispatching program on the row."""
-        frameworks = [argument for name in FRAMEWORKS for argument in ("-framework", name)]
         return (
             [f"-I{RUNTIME}"],
-            [f"-L{self.output}", "-lbtrc_gpu", *frameworks],
+            [f"-L{self.output}", "-lbtrc_gpu", *GPU.framework_flags()],
         )
 
 

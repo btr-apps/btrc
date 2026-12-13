@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TOOL_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -164,17 +165,12 @@ def test_dispatcher_defines_every_optional_function():
 
 
 def test_manifest_builds_the_dispatcher_where_a_platform_has_several_toolkits():
-    manifest = (NATIVE / "btrc.toml").read_text(encoding="utf-8")
-    for path, systems in (
-        ("Shim/ShimDispatch.c", '["linux", "windows"]'),
-        ("Linux/Wayland/Toolkit.c", '["linux"]'),
-        ("Windows/Win32Toolkit.c", '["windows"]'),
-        ("Shim/ShimSingleToolkit.c", '["android", "ios"]'),
-        ("Shim/ShimViewsAbsent.c", '["ios"]'),
-        ("Android/AndroidViews.c", '["android"]'),
-    ):
-        entry = re.search(rf'path = "{re.escape(path)}"\n(?:[^\[\n][^\n]*\n)*?os = (\[[^\]]*\])', manifest)
-        assert entry and entry.group(1) == systems, path
+    native = tomllib.loads((NATIVE / "btrc.toml").read_text(encoding="utf-8"))["native"]
+    platforms = {entry["path"]: entry.get("os") for entry in native["sources"]}
+    assert platforms["Shim/ShimDispatch.c"] == ["linux", "windows"]
+    assert platforms["Linux/Wayland/Toolkit.c"] == ["linux"]
+    assert platforms["Windows/Win32Toolkit.c"] == ["windows"]
+    assert platforms["Shim/ShimSingleToolkit.c"] == ["android", "ios"]
 
 
 def test_winui_module_is_the_win32_window_system_with_xaml_controls():
@@ -248,10 +244,22 @@ def dispatcher(tmp_path_factory):
         )
     program = directory / "ToolkitDispatch"
     libraries = ["-ldl"] if sys.platform.startswith("linux") else []
-    # With the element store as a linked-in toolkit builds it, for the module that publishes through it.
-    store = ["-DBTRC_SHIM_DISPATCHED=1", SHIM / "ShimAccessibility.c"]
+    # Exercise the portable dispatcher and store from the Linux plan. The
+    # fixture supplies the platform toolkit, including on macOS.
+    dispatcher = ProviderSources.of(
+        "linux-x86_64", "UI/Native/Shim/ShimToolkits.btrc", "UI/Native/Shim/ShimAccessibility.btrc"
+    ).sources
     subprocess.run(
-        [*compiler, *flags, FIXTURES / "ToolkitDispatch.c", SHIM / "ShimDispatch.c", *store, "-o", program, *libraries],
+        [
+            *compiler,
+            *flags,
+            "-DBTRC_SHIM_DISPATCHED=1",
+            FIXTURES / "ToolkitDispatch.c",
+            *dispatcher,
+            "-o",
+            program,
+            *libraries,
+        ],
         check=True,
         timeout=C_COMPILE_TIMEOUT,
     )

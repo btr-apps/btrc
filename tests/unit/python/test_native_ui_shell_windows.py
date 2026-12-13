@@ -564,7 +564,7 @@ def build_shell(tmp_path, frontend, target, request, monkeypatch, sanitized):
     libraries = [record["name"] for record in json.loads(plan.read_text())["libraries"]]
     assert {"user32", "gdi32", "comctl32"} <= set(libraries), libraries
     flags = UBSAN if sanitized else []
-    units = [PROBE / "ShellProbe.c", SHELL / "ShellState.c"]
+    units = ProviderSources.fixture(SHELL, TARGETS[target][0], "NativeShell.btrc").sources
     objects = compile_probe_units(target, tmp_path, units, [REPO / "src/runtime/gpu"], flags)
     trace_flags = (
         ["-include", str(PROBE / "MessageTrace.h")]
@@ -580,17 +580,10 @@ def build_observer(tmp_path, frontend, target, sanitized):
     flags = UBSAN if sanitized else []
     directory = tmp_path / "observer"
     directory.mkdir()
-    gpu = REPO / "src/stdlib/GPU"
     objects = compile_probe_units(
         target,
         directory,
-        [
-            PROBE / "Observer.c",
-            gpu / "DriverFront.c",
-            gpu / "D3D12/D3D12Driver.c",
-            gpu / "Vulkan/VulkanDriver.c",
-            gpu / "Cuda/CudaDriver.c",
-        ],
+        [PROBE / "Observer.c", *ProviderSources.of(TARGETS[target][0], "GPU/Driver.btrc").sources],
         [REPO / "src/runtime/gpu"],
         flags,
     )

@@ -1,0 +1,1 @@
+{"manifest-hash":"561395cdb183af33cc2fe7102bac230ab494fbf72413b7194d9eaa361024b065","packages":[{"dependencies":{},"manifest-hash":"32df64e330eb16085d2a0f8d0744ece8c05939e826dc0e2b863f8e57f69db29f","name":"posixOverlayUnits","source":{"path":"."}}],"root":"posixOverlayUnits","schema":3}

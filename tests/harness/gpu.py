@@ -43,11 +43,13 @@ from src.compiler.python.ir.nodes import (
     IRGpuType,
     IRGpuTypeKind,
 )
+from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, configured_c_compiler
 
 REPO = Path(__file__).resolve().parents[2]
-DRIVER = REPO / "src" / "stdlib" / "GPU" / "Vulkan" / "VulkanDriver.c"
-SPIRV_FUSE = REPO / "src" / "runtime" / "gpu" / "btrc_gpu_spirv_fuse.c"
+GPU = REPO / "src/stdlib/GPU"
+VULKAN = GPU / "Vulkan"
+DRIVER_MODULE = "GPU/Driver.btrc"
 DRIVER_HEADER_DIRECTORY = REPO / "src" / "runtime" / "gpu"
 PROBES = REPO / "tests" / "native" / "gpu" / "vulkan"
 STRICT_C11 = ("-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror")
@@ -344,6 +346,12 @@ class ProbeResult:
         return [line[len(prefix) :].strip() for line in self.stdout.splitlines() if line.startswith(prefix)]
 
 
+def vulkan_probe_sources() -> tuple[Path, ...]:
+    """The Vulkan backend and its shared driver code, also for probes on non-Linux hosts."""
+    plan = ProviderSources.of("linux-x86_64", DRIVER_MODULE)
+    return (*plan.in_directory(VULKAN), *plan.in_directory(GPU))
+
+
 @dataclass(frozen=True)
 class VulkanProbe:
     """One probe program built with the Vulkan driver."""
@@ -361,8 +369,8 @@ class VulkanProbe:
             f"-I{directory}",
             f"-I{DRIVER_HEADER_DIRECTORY}",
             str(source),
-            str(DRIVER),
-            str(SPIRV_FUSE),
+            "-DBTRC_GPU_NO_PLATFORM_BACKENDS",
+            *map(str, vulkan_probe_sources()),
             "-o",
             str(binary),
             "-lm",
@@ -391,7 +399,6 @@ class VulkanProbe:
         return ProbeResult(ran.returncode, ran.stdout, ran.stderr)
 
 
-METAL_DRIVER = REPO / "src" / "stdlib" / "GPU" / "Metal" / "MetalDriver.m"
 RUNNER = PROBES / "KernelRunner.c"
 RUN_TIMEOUT = 300
 UNAVAILABLE = 3
@@ -893,14 +900,19 @@ class KernelRunner:
     @classmethod
     def available(cls) -> bool:
         """Whether this tree and host can build a runner with both backends."""
-        return platform.system() == "Darwin" and METAL_DRIVER.is_file()
+        return platform.system() == "Darwin" and any(
+            path.parent == GPU / "Metal" and path.is_file() for path in ProviderSources.of(None, DRIVER_MODULE).sources
+        )
 
     @classmethod
     def build(cls, header: RunnerHeader, directory: Path) -> KernelRunner:
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "RunnerKernels.h").write_text(header.text())
         objects = []
-        for source, language in ((RUNNER, "c"), (DRIVER, "c"), (SPIRV_FUSE, "c"), (METAL_DRIVER, "objective-c")):
+        metal = ProviderSources.of(None, DRIVER_MODULE)
+        vulkan = ProviderSources.of("linux-x86_64", DRIVER_MODULE).in_directory(VULKAN)
+        for source in (RUNNER, *metal.sources, *vulkan):
+            language = "objective-c" if source.suffix == ".m" else "c"
             output = directory / f"{source.stem}.o"
             # The Objective-C flags of src/runtime/link_plan/native_plan.py.
             flags = [*STRICT_C11] if language == "c" else ["-x", "objective-c", "-fobjc-arc", "-fblocks", "-Wall"]
@@ -923,18 +935,7 @@ class KernelRunner:
             assert compiled.returncode == 0, compiled.stderr
             objects.append(str(output))
         binary = directory / "KernelRunner"
-        frameworks = [
-            "-framework",
-            "Metal",
-            "-framework",
-            "MetalPerformanceShaders",
-            "-framework",
-            "Foundation",
-            "-framework",
-            "QuartzCore",
-            "-framework",
-            "CoreGraphics",
-        ]
+        frameworks = metal.framework_flags()
         linked = subprocess.run(
             [*configured_c_compiler(), *objects, "-o", str(binary), *frameworks, "-lobjc"],
             capture_output=True,

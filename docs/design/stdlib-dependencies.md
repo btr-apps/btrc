@@ -112,6 +112,7 @@ DoS bounds are hardened per independent security review (docs/design/linux-tls-s
 | libEGL | `UI/Native/Linux/LinuxSharedFrameView` | linux | loads `libEGL.so.1` |
 | libGLESv2 | `UI/Native/Linux/LinuxSharedFrameView` | linux | loads `libGLESv2.so.2` |
 | libcuda | `GPU/Driver` | linux, windows | loads `libcuda.so.1`; loads `libcuda.so`; loads `nvcuda.dll` |
+| libwayland-client | `UI/Native/Linux/Wayland/Client` | linux | loads `libwayland-client.so.0` |
 | libwayland-client | `UI/Native/Shim/Shim` | linux | loads `libwayland-client.so.0` |
 | nccl | `GPU/Cuda/CollectiveBinding` | linux | loads `libnccl.so.2` |
 | the Windows App Runtime | `UI/Native/Toolkits/winui` | windows | loads `Microsoft.Internal.FrameworkUdk.dll`; loads `Microsoft.WindowsAppRuntime.Bootstrap.dll` |

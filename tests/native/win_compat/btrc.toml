@@ -1,0 +1,26 @@
+manifest-version = 1
+
+[package]
+name = "windowsCompatibility"
+exports = ["WinCompat"]
+
+[[native.sources]]
+path = "win_compat_main.c"
+language = "c"
+standard = "c11"
+modules = ["WinCompat"]
+os = ["windows"]
+
+[[native.sources]]
+path = "win_compat_helper.c"
+language = "c"
+standard = "c11"
+modules = ["WinCompat"]
+os = ["windows"]
+
+[[native.sources]]
+path = "win_compat_windows_header.c"
+language = "c"
+standard = "c11"
+modules = ["WinCompat"]
+os = ["windows"]
