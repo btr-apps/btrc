@@ -596,6 +596,20 @@ static void case_surface(void) {
         check(frame.width == 64 && frame.height == 48 && frame.format == BTRC_GPU_FORMAT_BGRA8_UNORM && frame.texture != NULL, "the frame's size and format");
         present_frame(surface, &frame, (float)round / 8.0f, round == 0);
     }
+    /* Damaged present exercises IDXGISwapChain3::Present1 dirty rects (or clean fallback). */
+    succeeded(dx->surface_acquire(surface, &frame, &error), &error, "surface_acquire (damaged)");
+    {
+        BtrcGpuRenderPassDescriptor pass;
+        memset(&pass, 0, sizeof pass);
+        pass.colorCount = 1;
+        pass.colors[0] = (BtrcGpuColorAttachment){.texture = frame.texture, .load = BTRC_GPU_LOAD_CLEAR, .store = BTRC_GPU_STORE_KEEP, .clear = {0.25f, 0.5f, 0.75f, 1.0f}};
+        BtrcGpuBatch* batch = begin();
+        succeeded(dx->batch_render_begin(batch, &pass, &error), &error, "batch_render_begin (damaged)");
+        dx->batch_render_end(batch);
+        BtrcGpuDamageRect dirty[2] = {{4u, 6u, 24u, 18u}, {48u, 32u, 32u, 32u}};
+        succeeded(dx->batch_present_damaged(batch, surface, dirty, 2u, &error), &error, "batch_present_damaged");
+        submit_and_wait(batch);
+    }
     /* A discarded frame is acquired again without waiting. */
     succeeded(dx->surface_acquire(surface, &frame, &error), &error, "surface_acquire before discard");
     BtrcGpuTexture* held = frame.texture;

@@ -132,6 +132,8 @@ typedef struct BdxCommand {
         struct {
             BtrcGpuSurface* surface;
             BtrcGpuTexture* texture;
+            uint32_t damageCount;
+            BtrcGpuDamageRect damage[BTRC_GPU_MAX_DAMAGE_RECTS];
         } present;
         struct {
             BtrcGpuTexture* texture;
@@ -180,7 +182,7 @@ struct BtrcGpuBatch {
     bool inPass;
 };
 
-static void bdx_surface_presented(BtrcGpuSurface* surface);
+static void bdx_surface_presented(BtrcGpuSurface* surface, const BtrcGpuDamageRect* rects, uint32_t rectCount);
 
 /* ------------------------------------------------------------------ */
 /* Recording                                                           */
@@ -1713,7 +1715,9 @@ static BtrcGpuFence* bdx_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
     ID3D12CommandList* lists[1] = {(ID3D12CommandList*)(void*)encoder.list};
     ID3D12CommandQueue_ExecuteCommandLists(device->queue, 1, lists);
     for (uint32_t index = 0; index < batch->commandCount; index++) {
-        if (batch->commands[index].op == BDX_OP_PRESENT) { bdx_surface_presented(batch->commands[index].u.present.surface); }
+        if (batch->commands[index].op == BDX_OP_PRESENT) {
+            bdx_surface_presented(batch->commands[index].u.present.surface, batch->commands[index].u.present.damage, batch->commands[index].u.present.damageCount);
+        }
     }
     uint64_t value = (uint64_t)atomic_load(&device->submitted) + 1u;
     result = ID3D12CommandQueue_Signal(device->queue, device->fence, value);

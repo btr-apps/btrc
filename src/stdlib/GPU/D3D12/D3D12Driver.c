@@ -1839,7 +1839,7 @@ static const BtrcGpuDriver bdx_driver = {
     .fence_gpu_time = bdx_fence_gpu_time,
     /* DMA-BUF import is Linux-only. */
     .texture_import_dmabuf = NULL,
-    .batch_present_damaged = NULL,
+    .batch_present_damaged = bdx_batch_present_damaged,
 };
 
 /* The Direct3D 12 backend's driver table (docs/design/gpu-d3d12.md). */

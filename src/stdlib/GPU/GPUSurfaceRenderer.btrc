@@ -436,7 +436,7 @@ class GPUSurfaceRenderer {
 	public GPURenderState renderState(GPUBlend blend = GPU_BLEND_ALPHA) {
 		self.requireOpen();
 		var state = GPURenderState().colorTarget(self._format, blend).samples(self._sampleCount);
-		if (self._depthFormat != GPU_DEPTH_NONE) { state.depth(self.configuration().depthTextureFormat()); }
+		if (self._depthFormat != GPU_DEPTH_NONE) { state.depth(GPUViewConfiguration.textureFormatForDepth(self._depthFormat)); }
 		return state;
 	}
 

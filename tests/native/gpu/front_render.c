@@ -566,6 +566,91 @@ static void test_damaged_present(BtrcGpuDevice* device) {
     printf("PASS damaged present\n");
 }
 
+static uint32_t last_dmabuf_format;
+static uint32_t dmabuf_import_calls;
+
+static BtrcGpuTexture* stub_dmabuf_import(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* texture, const BtrcGpuDmaBufDescriptor* image, BtrcGpuError* error) {
+    (void)image;
+    dmabuf_import_calls++;
+    last_dmabuf_format = texture->format;
+    return btrc_gpu_fake_driver()->texture_create(device, texture, error);
+}
+
+static void test_dmabuf_import(void) {
+    BtrcGpuError error = {0};
+    BtrcGpuDmaBufDescriptor valid = {0};
+    valid.width = 64u;
+    valid.height = 32u;
+    valid.fourcc = 0x34325258u; /* XRGB8888 -> BGRA8_UNORM */
+    valid.planeCount = 1u;
+    valid.usage = BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_COPY_SOURCE;
+    valid.planes[0].fd = 3;
+    valid.planes[0].stride = 256u;
+    valid.label = "dmabuf-test";
+
+    /* Without backend support (fake_driver has texture_import_dmabuf == NULL). */
+    btrc_gpu_fake_install();
+    BtrcGpuDevice* plainDevice = front_open_device();
+    REJECTED(btrc_gpu_texture_import_dmabuf(NULL, &valid, &error_) != NULL, "needs a device");
+    REJECTED(btrc_gpu_texture_import_dmabuf(plainDevice, NULL, &error_) != NULL, "needs a device");
+    REJECTED_AS(BTRC_GPU_UNSUPPORTED, btrc_gpu_texture_import_dmabuf(plainDevice, &valid, &error_) != NULL, "imports no DMA-BUF");
+    btrc_gpu_device_close(plainDevice);
+
+    /* With backend support: exercise every front validation check and fourcc mapping. */
+    BtrcGpuDriver dmabufDriver = *btrc_gpu_fake_driver();
+    dmabufDriver.texture_import_dmabuf = stub_dmabuf_import;
+    const BtrcGpuDriver* tables[1] = {&dmabufDriver};
+    btrc_gpu_fake_reset();
+    btrc_gpu_override_backends(tables, 1u);
+    BtrcGpuDevice* device = front_open_device();
+
+    BtrcGpuDmaBufDescriptor bad = valid;
+    bad.fourcc = 0x11223344u;
+    REJECTED_AS(BTRC_GPU_UNSUPPORTED, btrc_gpu_texture_import_dmabuf(device, &bad, &error_) != NULL, "DRM format");
+
+    bad = valid;
+    bad.width = 0u;
+    REJECTED(btrc_gpu_texture_import_dmabuf(device, &bad, &error_) != NULL, "each edge must be between 1");
+
+    bad = valid;
+    bad.usage = BTRC_GPU_TEXTURE_RENDER_TARGET;
+    REJECTED(btrc_gpu_texture_import_dmabuf(device, &bad, &error_) != NULL, "sampled or copied from");
+
+    bad = valid;
+    bad.planeCount = 0u;
+    REJECTED(btrc_gpu_texture_import_dmabuf(device, &bad, &error_) != NULL, "1 to 4 are allowed");
+
+    bad = valid;
+    bad.planeCount = 5u;
+    REJECTED(btrc_gpu_texture_import_dmabuf(device, &bad, &error_) != NULL, "1 to 4 are allowed");
+
+    bad = valid;
+    bad.planes[0].fd = -1;
+    REJECTED(btrc_gpu_texture_import_dmabuf(device, &bad, &error_) != NULL, "needs a descriptor and a row stride");
+
+    bad = valid;
+    bad.planes[0].stride = 0u;
+    REJECTED(btrc_gpu_texture_import_dmabuf(device, &bad, &error_) != NULL, "needs a descriptor and a row stride");
+
+    dmabuf_import_calls = 0u;
+    last_dmabuf_format = 0u;
+    BtrcGpuTexture* bgra = btrc_gpu_texture_import_dmabuf(device, &valid, &error);
+    CHECK(bgra != NULL && dmabuf_import_calls == 1u && last_dmabuf_format == BTRC_GPU_FORMAT_BGRA8_UNORM);
+    BtrcGpuTextureDescriptor described = {0};
+    btrc_gpu_texture_describe(bgra, &described);
+    CHECK(described.format == BTRC_GPU_FORMAT_BGRA8_UNORM && described.width == 64u && described.height == 32u);
+    btrc_gpu_texture_destroy(bgra);
+
+    valid.fourcc = 0x34324241u; /* ABGR8888 -> RGBA8_UNORM */
+    BtrcGpuTexture* rgba = btrc_gpu_texture_import_dmabuf(device, &valid, &error);
+    CHECK(rgba != NULL && dmabuf_import_calls == 2u && last_dmabuf_format == BTRC_GPU_FORMAT_RGBA8_UNORM);
+    btrc_gpu_texture_destroy(rgba);
+
+    btrc_gpu_device_close(device);
+    btrc_gpu_fake_install();
+    printf("PASS dmabuf import\n");
+}
+
 /* A compute-only device has no pipelines, passes or surfaces to offer. */
 static void test_without_render(void) {
     int window = 0;
@@ -605,6 +690,7 @@ int main(void) {
     btrc_gpu_fake_reset();
     test_damaged_present(device);
     btrc_gpu_device_close(device);
+    test_dmabuf_import();
     test_without_render();
     return front_finish("front_render");
 }

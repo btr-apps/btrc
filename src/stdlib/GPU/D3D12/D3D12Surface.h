@@ -52,8 +52,10 @@ struct BtrcGpuSurface {
     bool extended;
     uint32_t presentMode;
     uint32_t current;
-    bool holding;  /* a frame is acquired and not yet presented */
-    bool outdated; /* configure again before the next acquire */
+    bool holding;               /* a frame is acquired and not yet presented */
+    bool outdated;              /* configure again before the next acquire */
+    bool hasPresented;          /* at least one full frame presented since configure/resize */
+    bool dirtyRectsUnsupported; /* swapchain rejected Present1 dirty rects */
     uint64_t lastPresentNs;
 };
 
@@ -278,6 +280,8 @@ static bool bdx_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
     bdx_surface_idle(surface);
     bdx_surface_release_buffers(surface);
     surface->outdated = true;
+    surface->hasPresented = false;
+    surface->dirtyRectsUnsupported = false;
     surface->width = configuration->width;
     surface->height = configuration->height;
     DXGI_FORMAT bufferFormat = bdx_swapchain_format(format);
@@ -359,7 +363,7 @@ static bool bdx_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
 /* The acquired frame stays acquired: its latency slot was already taken. */
 static void bdx_surface_discard(BtrcGpuSurface* surface) { (void)surface; }
 
-static bool bdx_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, BtrcGpuError* error) {
+static bool bdx_batch_present_damaged(BtrcGpuBatch* batch, BtrcGpuSurface* surface, const BtrcGpuDamageRect* rects, uint32_t rectCount, BtrcGpuError* error) {
     if (!surface->holding || surface->buffers[surface->current] == NULL) {
         bdx_fail(error, BTRC_GPU_SURFACE_OUTDATED, "Direct3D 12: the surface holds no acquired frame to present");
         return false;
@@ -370,16 +374,62 @@ static bool bdx_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, Btrc
     if (command == NULL) { return false; }
     command->u.present.surface = surface;
     command->u.present.texture = texture;
+    uint32_t count = rectCount > BTRC_GPU_MAX_DAMAGE_RECTS ? BTRC_GPU_MAX_DAMAGE_RECTS : rectCount;
+    command->u.present.damageCount = rects != NULL ? count : 0u;
+    if (command->u.present.damageCount > 0u) {
+        memcpy(command->u.present.damage, rects, command->u.present.damageCount * sizeof *rects);
+    }
     return true;
 }
 
+static bool bdx_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, BtrcGpuError* error) {
+    return bdx_batch_present_damaged(batch, surface, NULL, 0u, error);
+}
+
 /* Presents the acquired frame; called by batch_submit right after the
- * command list that drew it. */
-static void bdx_surface_presented(BtrcGpuSurface* surface) {
+ * command list that drew it. Uses IDXGISwapChain3::Present1 with clamped
+ * dirty rectangles when supported after the first full present. */
+static void bdx_surface_presented(BtrcGpuSurface* surface, const BtrcGpuDamageRect* rects, uint32_t rectCount) {
     if (surface->swapChain == NULL) { return; }
     bool unsynced = surface->presentMode != BTRC_GPU_PRESENT_VSYNC;
     bool tearing = surface->presentMode == BTRC_GPU_PRESENT_IMMEDIATE && (surface->flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
-    HRESULT result = IDXGISwapChain3_Present(surface->swapChain, unsynced ? 0u : 1u, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u);
+    UINT syncInterval = unsynced ? 0u : 1u;
+    UINT flags = tearing ? DXGI_PRESENT_ALLOW_TEARING : 0u;
+    RECT dirty[BTRC_GPU_MAX_DAMAGE_RECTS];
+    UINT dirtyCount = 0u;
+    if (rects != NULL && rectCount > 0u && surface->hasPresented && !tearing && !surface->dirtyRectsUnsupported) {
+        for (uint32_t index = 0u; index < rectCount && index < BTRC_GPU_MAX_DAMAGE_RECTS; index++) {
+            uint32_t x = rects[index].x;
+            uint32_t y = rects[index].y;
+            uint32_t w = rects[index].width;
+            uint32_t h = rects[index].height;
+            if (w == 0u || h == 0u || x >= surface->width || y >= surface->height) { continue; }
+            if (w > surface->width - x) { w = surface->width - x; }
+            if (h > surface->height - y) { h = surface->height - y; }
+            dirty[dirtyCount++] = (RECT){
+                .left = (LONG)x,
+                .top = (LONG)y,
+                .right = (LONG)(x + w),
+                .bottom = (LONG)(y + h),
+            };
+        }
+    }
+    HRESULT result;
+    if (dirtyCount > 0u) {
+        DXGI_PRESENT_PARAMETERS params = {
+            .DirtyRectsCount = dirtyCount,
+            .pDirtyRects = dirty,
+            .pScrollRect = NULL,
+            .pScrollOffset = NULL,
+        };
+        result = IDXGISwapChain3_Present1(surface->swapChain, syncInterval, 0u, &params);
+        if (result == DXGI_ERROR_INVALID_CALL) {
+            surface->dirtyRectsUnsupported = true;
+            result = IDXGISwapChain3_Present(surface->swapChain, syncInterval, flags);
+        }
+    } else {
+        result = IDXGISwapChain3_Present(surface->swapChain, syncInterval, flags);
+    }
     surface->holding = false;
     if (bdx_removed(result)) {
         atomic_store(&surface->device->lost, true);
@@ -391,6 +441,7 @@ static void bdx_surface_presented(BtrcGpuSurface* surface) {
         btrcGpuTelemetryEmitError((int32_t)BTRC_GPU_SURFACE_OUTDATED);
         return;
     }
+    surface->hasPresented = true;
     if (btrcGpuTelemetryIsActive()) {
         uint64_t now = bdx_now_ns();
         uint64_t interval = surface->lastPresentNs != 0u && now >= surface->lastPresentNs ? now - surface->lastPresentNs : 0u;
