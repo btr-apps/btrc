@@ -109,13 +109,27 @@ class Baseline:
         ) and name.endswith("_ms")
 
     @classmethod
+    def _comparison_kind(cls, name: str, baseline: dict[str, float] | None) -> str:
+        """Only timings eligible for comparison can affect the machine factor."""
+
+        kind = cls.metric_kind(name)
+        if kind == "ms" and cls.app_scale_timing(name):
+            compile_ms = float((baseline or {}).get(f"btrcc.compile.{AppScaleFixture.NAME}_ms", 0))
+            if not 0 < compile_ms <= AppScaleFixture.QUALIFY_MS:
+                return "info"
+        return kind
+
+    @classmethod
     def machine_factor(cls, current: dict[str, float], baseline: dict[str, float] | None) -> float:
-        """How much slower this run's machine is than the baseline's: the median timing ratio."""
+        """Estimate the machine slowdown from the median of comparable timing ratios."""
 
         ratios = sorted(
             float(value) / float(baseline[name])
             for name, value in current.items()
-            if baseline and cls.metric_kind(name) == "ms" and float(baseline.get(name) or 0) > 0 and float(value) > 0
+            if baseline
+            and cls._comparison_kind(name, baseline) == "ms"
+            and float(baseline.get(name) or 0) > 0
+            and float(value) > 0
         )
         if not ratios:
             return 1.0
@@ -172,16 +186,9 @@ class Baseline:
 
         findings: list[Finding] = []
         factor = cls.machine_factor(current, baseline) if relative_timings else 1.0
-        qualified = (
-            0.0
-            < float((baseline or {}).get(f"btrcc.compile.{AppScaleFixture.NAME}_ms", 0))
-            <= AppScaleFixture.QUALIFY_MS
-        )
         for name in sorted(current):
             value = float(current[name])
-            kind = cls.metric_kind(name)
-            if kind == "ms" and cls.app_scale_timing(name) and not qualified:
-                kind = "info"
+            kind = cls._comparison_kind(name, baseline)
             reference = None if baseline is None else baseline.get(name)
             if reference is None:
                 findings.append(Finding(name, None, value, "new"))

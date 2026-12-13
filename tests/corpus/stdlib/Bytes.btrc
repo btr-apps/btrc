@@ -127,6 +127,21 @@ int main() {
 	w.append(255);
 	Expect.intEq(w.length, 5);
 
+	/* A miss in one record must not find a byte in the next record. */
+	Expect.intEq(w.findByte(0), 1);
+	Expect.intEq(w.findByte(0, 2), 3);
+	Expect.intEq(w.findByte(0, 2, 3), -1);
+	Expect.intEq(w.findByte(0, 2, 4), 3);
+	Expect.intEq(w.findByte(0, 3, 4), 3);
+	Expect.intEq(w.findByte(1, -5, 1), 0);
+	Expect.intEq(w.findByte(-1, 4, 99), 4);
+	Expect.intEq(w.findByte(256, 0, 2), 1);
+	Expect.intEq(w.findByte(0, 1, 1), -1);
+	Expect.intEq(w.findByte(0, 3, 1), -1);
+	Expect.intEq(w.findByte(1, 0, -1), -1);
+	Expect.intEq(w.findByte(255, 5, 99), -1);
+	Expect.intEq(Bytes().findByte(0, 0, 1), -1);
+
 	File fw = File(path, "wb");
 	Expect.isTrue(fw.ok());
 	Expect.isTrue(fw.writeBytes(w));

@@ -690,13 +690,18 @@ class Bytes {
 
 	/// The offset of the first byte equal to `value`, searching from `start`.
 	///
-	/// @param value the byte to find; only its low 8 bits are compared
-	/// @param start where the search begins; a negative start searches from 0
-	/// @returns the offset, or -1 when no byte at or after `start` matches
-	public int findByte(int value, int start = 0) {
+	/// The search stops before `endExclusive`. Omitting that bound searches
+	/// to the end of the buffer.
+	///
+	/// @param value the byte to find, using only its low 8 bits
+	/// @param start the first offset to search, clamped to at least 0
+	/// @param endExclusive the first offset to exclude, capped at the buffer length
+	/// @returns the offset in this buffer, or -1 for an empty range or no match
+	public int findByte(int value, int start = 0, int endExclusive = 2147483647) {
 		if (start < 0) { start = 0; }
-		if (start >= self.len) { return -1; }
-		char* hit = (char*)memchr(self.data + start, value & 255, (size_t)(self.len - start));
+		if (endExclusive > self.len) { endExclusive = self.len; }
+		if (start >= endExclusive) { return -1; }
+		char* hit = (char*)memchr(self.data + start, value & 255, (size_t)(endExclusive - start));
 		if (hit == NULL) { return -1; }
 		return (int)(hit - self.data);
 	}
