@@ -459,9 +459,11 @@ class StdlibArchiveAdapter:
             if self.function_definition_prototype(unit) is not None:
                 lines = unit.split("\n")
                 for index, line in enumerate(lines):
-                    if line.startswith("static inline "):
+                    if line.startswith(("static inline ", "static __BTRC_ARC_BIAS_COLD ")):
                         break
                     signature = line.split("{", 1)[0]
+                    if "noinline" in signature:
+                        break
                     if line.startswith("static ") and "(" in signature and "=" not in signature:
                         lines[index] = "static inline " + line[len("static ") :]
                         break
@@ -472,7 +474,7 @@ class StdlibArchiveAdapter:
     def derive_shared_declarations(self, source: str) -> str:
         output = []
         for unit in self.split_toplevel_units(source):
-            if unit.lstrip().startswith(("typedef", "#")):
+            if unit.lstrip().startswith(("typedef", "#", "_Static_assert")):
                 output.append(unit)
                 continue
             prototype = self.function_definition_prototype(unit)
@@ -499,7 +501,7 @@ class StdlibArchiveAdapter:
     def derive_archive_api_declarations(self, source: str, public_name: str) -> str:
         output = []
         for unit in self.split_toplevel_units(source):
-            if unit.lstrip().startswith(("typedef", "#")):
+            if unit.lstrip().startswith(("typedef", "#", "_Static_assert")):
                 output.append(unit)
             elif self._defines_function(unit, public_name):
                 prototype = self.function_definition_prototype(unit)

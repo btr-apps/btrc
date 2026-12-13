@@ -167,7 +167,7 @@ class StdlibArchiveAdapter {
 
 	private bool typeOrDirective(string unit) {
 		string head = unit.lstrip();
-		return head.startsWith("typedef") || head.startsWith("#");
+		return head.startsWith("typedef") || head.startsWith("#") || head.startsWith("_Static_assert");
 	}
 
 	private bool definesFunction(string unit, string name) {
@@ -189,9 +189,10 @@ class StdlibArchiveAdapter {
 			Vector<string> lines = Strings.split(unit, "\n");
 			for (int index = 0; index < lines.length; index++) {
 				string line = lines.get(index);
-				if (line.startsWith("static inline ")) { break; }
+				if (line.startsWith("static inline ") || line.startsWith("static __BTRC_ARC_BIAS_COLD ")) { break; }
 				int brace = line.find("{", 0);
 				string signature = brace < 0 ? line : line.substring(0, brace);
+				if (signature.contains("noinline")) { break; }
 				if (line.startsWith("static ") && signature.contains("(") && !signature.contains("=")) {
 					lines.set(index, "static inline " + line.substring(7, line.length - 7));
 					break;

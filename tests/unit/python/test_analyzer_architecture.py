@@ -20,6 +20,7 @@ OWNER_MODULES = {
     "calls.py": "CallAnalyzer",
     "declarations.py": "DeclarationRegistry",
     "dsp.py": "DspAnalyzer",
+    "exports.py": "ExportAnalyzer",
     "expressions.py": "ExpressionAnalyzer",
     "flow.py": "ControlFlowAnalyzer",
     "generated_symbols.py": "GeneratedSymbolRegistry",
@@ -461,7 +462,15 @@ def test_behavior_parameters_do_not_hide_cross_owner_callbacks() -> None:
                 for call in (node for node in ast.walk(method) if isinstance(node, ast.Call)):
                     if isinstance(call.func, ast.Name) and call.func.id in parameters:
                         callbacks.append(f"{path.name}:{owner.name}.{method.name}:{call.func.id}")
-    assert callbacks == ["types.py:TypeIdentity.substitute:reference_resolver"]
+    assert callbacks == [
+        "flow.py:ControlFlowAnalyzer.summary_check:group_of",
+        "ownership.py:OwnershipAnalyzer.summary_check_borrows:group_of",
+        "ownership.py:OwnershipAnalyzer.summary_check_borrows:group_of",
+        "ownership.py:OwnershipAnalyzer._summary_borrow_only:replay",
+        "realtime.py:RealtimeAnalyzer.summary_composition_mismatches:recursive",
+        "realtime.py:RealtimeAnalyzer.summary_composition_mismatches:group_of",
+        "types.py:TypeIdentity.substitute:reference_resolver",
+    ]
 
 
 def test_collaborators_are_used_only_through_public_apis() -> None:

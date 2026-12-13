@@ -49,6 +49,13 @@ _HARNESS_TEMPLATE = r"""
 
 /* BTRC_RUNTIME_HELPERS */
 
+#ifdef __BTRC_ARC_BIASED
+_Static_assert(
+    _Alignof(__btrc_arc_bias_ctx) <= _Alignof(max_align_t),
+    "__btrc_arc_bias_ctx is calloc-allocated and must not be over-aligned"
+);
+#endif
+
 typedef struct Barrier {
     pthread_mutex_t mutex;
     pthread_cond_t cond;

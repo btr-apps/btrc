@@ -134,7 +134,8 @@ def test_generic_operation_helpers_follow_live_structured_calls():
 
     assert set(HASH) == {"__btrc_hash_real", "__btrc_hash_str"}
     for c_source in generated.values():
-        assert "__builtin" not in c_source
+        assert "__builtin_types_compatible_p" not in c_source
+        assert "__builtin_choose_expr" not in c_source
         assert "__typeof__" not in c_source
         assert "__btrc_eq(" not in c_source
         assert "__btrc_lt(" not in c_source

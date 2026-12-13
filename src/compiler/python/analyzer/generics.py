@@ -1542,9 +1542,20 @@ class GenericAnalyzer:
             cls is None and key not in self.index.interface_table and (key in _UNREGISTERED_GENERIC_INSTANCE_BASES)
         )
         unresolved = any(self.types.type_references_names(argument, active) for argument in args)
-        instances = self.session.generic_instances.setdefault(key, []) if registered or runtime else []
+        in_generic_class = bool(self.session.current_class is not None and self.session.current_class.generic_params)
+        instances = (
+            self.session.generic_instances.setdefault(key, [])
+            if (registered or runtime) and not in_generic_class
+            else []
+        )
         normalized = tuple(self._normalize_type_key(argument) for argument in args)
-        if registered and (not unresolved) and (cls is not None) and (len(args) == len(cls.generic_params)):
+        if (
+            registered
+            and (not unresolved)
+            and (not in_generic_class)
+            and (cls is not None)
+            and (len(args) == len(cls.generic_params))
+        ):
             if any(
                 tuple(self._normalize_type_key(argument) for argument in existing) == normalized
                 for existing in instances
@@ -1562,6 +1573,8 @@ class GenericAnalyzer:
         if cls is not None and len(args) != len(cls.generic_params):
             return
         self.session.generic_resolved_type_facts.append((type_expr, type_expr.line, type_expr.col))
+        if in_generic_class:
+            return
         if not any(
             tuple(self._normalize_type_key(argument) for argument in existing) == normalized for existing in instances
         ):

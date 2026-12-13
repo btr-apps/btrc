@@ -12,6 +12,7 @@ import src.compiler.python.artifacts.stdlib as archive
 from src.compiler.python.application.compiler import Compiler
 from src.compiler.python.application.pipeline import CompilationPipeline
 from src.compiler.python.artifacts.package_archive import PackageArtifactRepository
+from src.compiler.python.backend.runtime_state import RuntimeUnitState
 from src.compiler.python.cli.compiler import CompilerCommand
 from src.compiler.python.ir.nodes import IRHelperDecl, IRModule
 from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
@@ -180,12 +181,7 @@ def test_all_cross_tu_runtime_storage_has_one_explicit_owner_group():
     for helpers in runtime_families:
         for name, helper in helpers.items():
             for unit in SHARED.split_toplevel_units(helper.c_source):
-                declaration = unit.lstrip()
-                if declaration.startswith("typedef"):
-                    continue
-                if SHARED.function_definition_prototype(unit) is not None:
-                    continue
-                if declaration.startswith("static ") and not declaration.startswith("static const "):
+                if RuntimeUnitState.is_mutable_state(unit):
                     mutable_helpers.add(name)
 
     assert mutable_helpers <= SHARED.HELPER_NAMES
@@ -193,13 +189,24 @@ def test_all_cross_tu_runtime_storage_has_one_explicit_owner_group():
     assert {
         name
         for name, helper in arc_family.items()
-        if any(
-            unit.lstrip().startswith("static ")
-            and not unit.lstrip().startswith("static const ")
-            and SHARED.function_definition_prototype(unit) is None
-            for unit in SHARED.split_toplevel_units(helper.c_source)
-        )
+        if any(RuntimeUnitState.is_mutable_state(unit) for unit in SHARED.split_toplevel_units(helper.c_source))
     } == SHARED.HELPER_GROUPS["arc_runtime"]
+
+
+def test_archive_header_preserves_static_assert_and_noinline_cold_helpers():
+    source = (
+        "#if defined(UINTPTR_MAX) && UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL\n"
+        '_Static_assert(sizeof(__btrc_arc_header) == 64, "btrc ARC header must remain 64 bytes");\n'
+        "#endif\n"
+        "static int counter = 0;\n"
+    )
+    derived = SHARED.derive_shared_declarations(source)
+    assert '_Static_assert(sizeof(__btrc_arc_header) == 64, "btrc ARC header must remain 64 bytes");' in derived
+    assert "extern _Static_assert" not in derived
+    assert "extern int counter;" in derived
+
+    cold = "static __BTRC_ARC_BIAS_COLD int slow_path(int x) { return x + 1; }\n"
+    assert SHARED.inline_toplevel_functions(cold) == cold.strip()
 
 
 @pytest.mark.parametrize(

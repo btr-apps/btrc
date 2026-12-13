@@ -489,9 +489,14 @@ typedef struct __btrc_arc_bias_node {
 } __btrc_arc_bias_node;
 
 typedef struct __btrc_arc_bias_ctx {
-    _Alignas(128) _Atomic(__btrc_arc_bias_node*) merge_head;
+    /* Allocated with calloc (max_align_t alignment), so pad rather than
+     * over-aligning with _Alignas(128) to keep UBSan clean while still
+     * isolating merge_head from adjacent heap allocations on 64/128B lines. */
+    char pad_before[128];
+    _Atomic(__btrc_arc_bias_node*) merge_head;
     _Atomic int exited;
     unsigned int tid;
+    char pad_after[128];
 } __btrc_arc_bias_ctx;
 
 typedef _Atomic(__btrc_arc_bias_ctx*) __btrc_arc_bias_ctx_slot;
