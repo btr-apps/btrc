@@ -28,8 +28,11 @@ interface IParallelWork {
 	/// chunk of indices starts, and `forRange` throws the first error on the
 	/// calling thread.
 	///
+	/// A call to `run` blocks as `@blocking(compute)`; an implementation that
+	/// blocks in another category declares `@blocking(compute)` itself.
+	///
 	/// @param index the index, 0 to the call's count - 1
-	void run(int index);
+	@blocking(compute) void run(int index);
 }
 
 /// How many cores one `Parallel` call may occupy, the calling thread included.

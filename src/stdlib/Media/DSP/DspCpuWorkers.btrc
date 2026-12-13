@@ -13,7 +13,7 @@ import Library.System.Concurrency.ParallelWork;
 #if defined(BTRC_PLATFORM_WEB)
 /// Minimal inline parallel-work contract on single-threaded Web targets.
 interface IParallelWork {
-	void run(int index);
+	@blocking(compute) void run(int index);
 }
 #endif
 

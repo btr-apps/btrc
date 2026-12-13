@@ -104,6 +104,7 @@ class Parallel {
 	/// 	return error == "index 7 is invalid" ? 0 : 1;
 	/// }
 	/// ```
+	@blocking(compute)
 	class void forRange(int count, ParallelBudget budget, IParallelWork worker) {
 		if (budget == null || worker == null) { throw "Parallel.forRange requires a budget and a worker"; }
 		if (count <= 0) { return; }

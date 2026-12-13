@@ -94,6 +94,8 @@ enum BackgroundQueueInitState {
 enum BackgroundJobsOpenKind {
 	/// The executor is running.
 	BACKGROUND_JOBS_OPENED = 0,
+	/// A required argument, such as a single-worker finalizer, is missing.
+	BACKGROUND_JOBS_OPEN_INVALID = 1,
 	/// Memory ran out.
 	BACKGROUND_JOBS_OPEN_OOM = 2,
 	/// A thread, mutex or condition variable could not be created.
@@ -134,6 +136,12 @@ class BackgroundJobsOpen {
 	///
 	/// @returns the result
 	class BackgroundJobsOpen Opened(BackgroundJobExecutor executor) { return BackgroundJobsOpen(BACKGROUND_JOBS_OPENED, executor, ""); }
+
+	/// A result for an invalid open request, such as a missing single-worker
+	/// finalizer.
+	///
+	/// @returns the result
+	class BackgroundJobsOpen Invalid(string error) { return BackgroundJobsOpen(BACKGROUND_JOBS_OPEN_INVALID, null, error); }
 
 	/// A result for an executor that ran out of memory while opening.
 	///
@@ -784,7 +792,10 @@ interface IBackgroundJobCompletionHandler {
 interface IBackgroundJobFinalizer {
 	/// Called once when the worker leaves its loop, even if it ran no jobs.
 	/// A thrown error marks the worker failed.
-	void finalizeWorker();
+	///
+	/// A call to `finalizeWorker` blocks as `@blocking(io)`; an implementation
+	/// that blocks in another category declares `@blocking(io)` itself.
+	@blocking(io) void finalizeWorker();
 }
 
 /// The registration returned by `BackgroundJobExecutor.subscribeCompletionReady`

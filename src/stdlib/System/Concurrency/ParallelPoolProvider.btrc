@@ -233,6 +233,7 @@ class ParallelPool implements INativeWorkerBody {
 
 	/* Internal: a pool worker's loop, entered once per worker thread by
 	 * NativeWorker. */
+	@blocking(io)
 	public int workLoop() {
 		while (true) {
 			if (btrcSyncMutexLock(self._mutex) != 0) { return 1; }
