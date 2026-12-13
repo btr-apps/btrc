@@ -519,6 +519,27 @@ infinity. Positive infinity keeps its bits. Negative inputs and NaNs give
 reference rounded to f32 with a limit of one ulp. Fast entries keep the
 native logarithm.
 
+Precise `sin` and `cos` reduce each f32 component to a distance from the
+nearest multiple of π/2. For magnitudes of π/4 and above, Stage 4 uses the
+exponent to choose a 96-bit window of 2/π and multiplies by the input
+significand using 32-bit integer arithmetic. This keeps the quadrant and
+62 fractional bits even for large angles. The reduced angle is at most
+π/4. The quadrant selects the degree-13 sine or degree-12 cosine
+polynomial and the sign. Sine preserves signed zero and subnormal inputs.
+Both functions return `0x7FC00000` for infinities and NaNs. The
+`PreciseAngles` test checks both signs in every binary32 exponent range
+against a double-precision reference rounded to f32, with a two-ulp limit
+for finite angles and exact checks for tiny inputs and special values.
+Fast entries use the native functions.
+
+Precise `tanh` uses the odd Taylor series through degree 21 for magnitudes
+up to 5/8. Above that point it evaluates `1 - 2e/(1+e)` with
+`e = exp(-2|x|)` using precise exponential and division. Magnitudes of
+10 or more round to one. The input supplies the sign, including negative
+zero. NaNs give `0x7FC00000`. The corpus checks a two-ulp limit against
+the double-precision formula and checks tiny inputs, saturation and NaNs
+exactly. Fast entries keep the native function.
+
 ### 2.9 GPU compilation of a function body
 
 The **GPU call graph** of an entry is the entry plus every function reachable
@@ -1118,7 +1139,7 @@ differ between backends.
 | Format-less `WriteTexture2D` | rejected | native | image format `Unknown`; capability `StorageImageWriteWithoutFormat` | no payload | typed UAV declared with the sample type; D supplies the view format |
 | Floating-point contraction and fast math (must be off, so `a * b + c` is two rounded operations everywhere and only `fma` fuses) | native: WGSL does not contract | D compiles the library with fast math disabled (`MTLCompileOptions.mathMode = MTLMathModeSafe`, or `fastMathEnabled = NO` before macOS 15); `--gpu-metallib` passes `-fno-fast-math` | E decorates every floating-point arithmetic result `NoContraction` | E never emits `fma` for separate multiply and add | E sets the `precise` mask on every float `add`, `mul`, `div` |
 | Integer `/` and `%` (2.9 has already made the divisor nonzero) | native | native, except that E passes a 32-bit constant numerator through `simd_broadcast_first`: Metal on Apple silicon miscompiled `0xffffffffu / b` beside other divisions by `b` in compute, vertex and fragment functions (858993471 for b = 5; `tests/corpus/gpu/GpuSignedDivision.btrc`). A uniform zero would also do, but render entries have none | signed: E divides magnitudes with `OpUDiv`/`OpUMod`, the sign applied with `OpSelect`; never `OpSDiv` or `OpSRem`, which NVIDIA's Vulkan driver gets wrong for negative operands (`-1 % 1872873764` gave 549219767; `tests/corpus/gpu/GpuSignedDivision.btrc`) | native | E: magnitudes with `udiv`, the sign fixed after |
-| Float `/`, `sqrt`, `exp` and `log` in a `math = precise` entry (2.8) | none: Stage 4 has already expanded them | none | none | none | none |
+| Float `/`, `sqrt`, `exp`, `log`, `sin`, `cos` and `tanh` in a `math = precise` entry (2.8) | Stage 4 expands them | Same | Same | Same | Same |
 | Language version | WGSL as accepted by `naga` 29 | MSL 3.0; 3.1 when the entry needs `BFLOAT16` | SPIR-V 1.5 for Vulkan 1.2 | PTX ISA 7.0, 64-bit addresses, target `sm_60` | DXBC shader model 5.0 (docs/design/gpu-d3d12.md) |
 
 The `bf16` conversions and the reserved-word list are data in `gpu.toml`, so

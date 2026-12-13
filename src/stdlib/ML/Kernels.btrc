@@ -330,10 +330,10 @@ struct EmbeddingSettings {
 /// Query, key and value are contiguous [heads, length, width] (batch and
 /// head axes folded into `heads`), width at most 128. With `causal` set,
 /// query i sees key j when j <= i + (keys - queries). `scale` is usually
-/// 1 / sqrt(width). rowStatistics holds, per (head, query), the log-sum-exp
-/// of the scaled scores in its first heads * queries elements, which the
-/// forward kernel writes, and in the next heads * queries the row sums of
-/// upstream * result, which the caller writes before the backward kernel.
+/// 1 / sqrt(width). Each plane of rowStatistics holds heads * queries
+/// elements. Forward writes log-sum-exp into the first plane and its
+/// rounding residual into the optional third plane. Before backward the
+/// caller writes the row sums of upstream * result into the second plane.
 struct AttentionSettings {
 	int heads;
 	int queries;
@@ -411,7 +411,21 @@ const int ML_ATTENTION_MAXIMUM_WIDTH = 128;
 			int dimension = c * 16 + lane;
 			if (dimension < settings.width) { result[queryBase + dimension] = output[c] / runningSum; }
 		}
-		if (lane == 0) { rowStatistics[head * settings.queries + queryIndex] = runningMax + log(runningSum); }
+		if (lane == 0) {
+			int rows = settings.heads * settings.queries;
+			int index = head * settings.queries + queryIndex;
+			float logarithm = log(runningSum);
+			float rounded = runningMax + logarithm;
+			rowStatistics[index] = rounded;
+			if (rows <= rowStatistics.length / 3) {
+				// FastTwoSum recovers the low part even when a large common
+				// offset rounds away the entire logarithm.
+				bool larger = abs(runningMax) >= abs(logarithm);
+				float major = larger ? runningMax : logarithm;
+				float minor = larger ? logarithm : runningMax;
+				rowStatistics[2 * rows + index] = minor - (rounded - major);
+			}
+		}
 	}
 }
 
@@ -431,10 +445,13 @@ const int ML_ATTENTION_MAXIMUM_WIDTH = 128;
 	int shift = settings.keys - settings.queries;
 	int rows = settings.heads * settings.queries;
 	float logSumExp = 0.0f;
+	float residual = 0.0f;
 	float delta = 0.0f;
 	if (active) {
-		logSumExp = rowStatistics[head * settings.queries + queryIndex];
-		delta = rowStatistics[rows + head * settings.queries + queryIndex];
+		int index = head * settings.queries + queryIndex;
+		logSumExp = rowStatistics[index];
+		delta = rowStatistics[rows + index];
+		if (rows <= rowStatistics.length / 3) { residual = rowStatistics[2 * rows + index]; }
 	}
 	float queryAccumulator[8];
 	for (int c = 0; c < 8; c++) { queryAccumulator[c] = 0.0f; }
@@ -471,7 +488,7 @@ const int ML_ATTENTION_MAXIMUM_WIDTH = 128;
 		int keyIndex = keyStart + lane;
 		bool visible = active && keyIndex < settings.keys && (settings.causal == 0 || keyIndex <= queryIndex + shift);
 		float p = 0.0f;
-		if (visible) { p = exp(score * settings.scale - logSumExp); }
+		if (visible) { p = exp((score * settings.scale - logSumExp) - residual); }
 		float ds = p * (dp - delta);
 		int ownedKey = keyStart + row;
 

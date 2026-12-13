@@ -167,7 +167,7 @@ def test_precise_nan_stores_only_canonicalize_buffer_floats():
 
 
 @pytest.mark.parametrize("mode", ["precise", "fast"])
-@pytest.mark.parametrize("builtin", ["exp", "log"])
+@pytest.mark.parametrize("builtin", ["exp", "log", "sin", "cos", "tanh"])
 def test_precise_math_replaces_the_native_builtin(mode, builtin):
     source = (
         f"Float2 apply(Float2 x) {{ return {builtin}(x); }}\n"
@@ -181,5 +181,7 @@ def test_precise_math_replaces_the_native_builtin(mode, builtin):
     assert result.successful, result.diagnostics
     dump = "\n".join(result.gpu_ir_dump_lines())
     assert dump.count(f'"{builtin}"') == (0 if mode == "precise" else 1)
-    assert dump.count('"floor"') == (2 if mode == "precise" and builtin == "exp" else 0)
+    assert dump.count('"floor"') == (2 if mode == "precise" and builtin in ("exp", "tanh") else 0)
+    assert dump.count(f"{0x3F200000}u") == (2 if mode == "precise" and builtin == "tanh" else 0)
     assert dump.count(f"{0x2AAAAB}u") == (2 if mode == "precise" and builtin == "log" else 0)
+    assert dump.count(f"{0xA2F9836E}u") == (2 if mode == "precise" and builtin in ("sin", "cos") else 0)

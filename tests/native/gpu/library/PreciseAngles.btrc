@@ -1,0 +1,65 @@
+// The same rotation used by rotary embeddings, with inputs spanning every
+// finite binary32 exponent. Keep the output as words to preserve signed zero.
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUBuffer;
+
+@gpu(compute, math = precise) void rotation(ElementIndex element, ReadBuffer<uint> inputs, ReadWriteBuffer<uint> results) {
+	int i = 2 * element.index;
+	Float2 pair = Float2(uintBitsToFloat(inputs[i]), uintBitsToFloat(inputs[i + 1]));
+	Float2 s = sin(pair);
+	Float2 c = cos(pair);
+	results[2 * i] = floatBitsToUint(s.x);
+	results[2 * i + 1] = floatBitsToUint(c.x);
+	results[2 * i + 2] = floatBitsToUint(s.y);
+	results[2 * i + 3] = floatBitsToUint(c.y);
+}
+
+string angleBackend(GPUBackend backend) {
+	if (backend == GPU_BACKEND_METAL) { return "metal"; }
+	if (backend == GPU_BACKEND_VULKAN) { return "vulkan"; }
+	if (backend == GPU_BACKEND_CUDA) { return "cuda"; }
+	if (backend == GPU_BACKEND_D3D12) { return "d3d12"; }
+	if (backend == GPU_BACKEND_WEBGPU) { return "webgpu"; }
+	throw "Unexpected GPU backend";
+}
+
+int main() {
+	if (!GPUDevice.isAvailable()) {
+		print("SKIP: requires a GPU device");
+		return 77;
+	}
+	var device = GPUDevice.open();
+	print(f"Backend {angleBackend(device.backend())}");
+	print(f"Adapter {device.name()}");
+	// Zeros, subnormals, infinities, NaNs and neighbors of pi/4, pi/2 and pi.
+	Vector<uint> cases = [0u, 1u, 0x007FFFFFu, 0x39800000u, 0x7F800000u, 0x7F800001u, 0x7FC00001u, 0x3F490FDAu, 0x3F490FDBu, 0x3F490FDCu, 0x3FC90FDAu, 0x3FC90FDBu, 0x3FC90FDCu, 0x40490FDAu, 0x40490FDBu, 0x40490FDCu];
+	uint state = 12345u;
+	for (uint field = 0u; field < 255u; field++) {
+		uint head = field << 23;
+		cases.push(head);
+		cases.push(head | 0x7FFFFFu);
+		for (int i = 0; i < 6; i++) {
+			state = state * 1664525u + 1013904223u;
+			cases.push(head | (state >> 9));
+		}
+	}
+	var inputs = new GPUBuffer<uint>(device, 2 * cases.length);
+	for (int i = 0; i < cases.length; i++) {
+		inputs.set(2 * i, cases.get(i));
+		inputs.set(2 * i + 1, cases.get(i) | 0x80000000u);
+	}
+	var results = new GPUBuffer<uint>(device, 4 * cases.length);
+	var batch = GPUCommandBatch.begin(device);
+	batch.dispatch(rotation, cases.length, inputs, results);
+	batch.submitAndWait();
+	var words = results.toArray();
+	for (int i = 0; i < cases.length; i++) {
+		print(f"PAIR {cases.get(i)} {words.get(4 * i)} {words.get(4 * i + 1)} {words.get(4 * i + 2)} {words.get(4 * i + 3)}");
+	}
+	batch.close();
+	results.close();
+	inputs.close();
+	device.close();
+	return 0;
+}

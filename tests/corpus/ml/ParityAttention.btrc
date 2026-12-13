@@ -22,6 +22,28 @@ class AttentionComputation implements IParityComputation {
 }
 
 class AttentionCases {
+	// Both keys have the same score for each head. Their probabilities
+	// stay at 1/2 even when the scores are +2^24 and -2^24.
+	class void shifted(GPUDevice device) {
+		RefTensor query = RefTensor([1, 2, 1, 1]);
+		query.values[0] = 1.0;
+		query.values[1] = -1.0;
+		RefTensor key = RefTensor([1, 2, 2, 1]);
+		for (int i = 0; i < key.count(); i++) { key.values[i] = 16777216.0; }
+		RefTensor value = RefTensor([1, 2, 2, 1]);
+		value.values[1] = 2.0;
+		value.values[3] = 4.0;
+		RefTensor upstream = RefTensor([1, 2, 1, 1]);
+		upstream.values[0] = 1.0;
+		upstream.values[1] = 0.5;
+		Vector<Tensor> got = TapeParity.run(device, TENSOR_FLOAT, AttentionComputation(false), [query, key, value], upstream);
+		Vector<RefTensor> want = Reference.attentionBackward(query, key, value, false, upstream);
+		MLChecks.close("attention shifted scores forward", got[0], Reference.attention(query, key, value, false), MLCHECKS_FLOAT);
+		MLChecks.close("attention shifted scores value gradient", got[3], want[2], MLCHECKS_FLOAT);
+		MLChecks.close("attention shifted scores key gradient", got[2], want[1], MLCHECKS_FLOAT);
+		MLChecks.close("attention shifted scores query gradient", got[1], want[0], MLCHECKS_FLOAT);
+	}
+
 	class void run(GPUDevice device, RefRandom random, TensorType computeType, int heads, int queries, int keys, int width, bool causal) {
 		Vector<RefTensor> values = [random.tensor([1, heads, queries, width], -1.0, 1.0), random.tensor([1, heads, keys, width], -1.0, 1.0), random.tensor([1, heads, keys, width], -1.0, 1.0)];
 		if (computeType == TENSOR_BFLOAT16) {
@@ -51,5 +73,6 @@ int main() {
 	AttentionCases.run(device, random, TENSOR_FLOAT, 3, 17, 17, 64, false);
 	AttentionCases.run(device, random, TENSOR_FLOAT, 1, 4, 37, 32, true);
 	AttentionCases.run(device, random, TENSOR_BFLOAT16, 2, 16, 16, 16, true);
+	AttentionCases.shifted(device);
 	return 0;
 }
