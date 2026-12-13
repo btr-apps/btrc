@@ -309,25 +309,18 @@ class SlotPool {
 		return self.claim(self.ringSlot(item), item, stage);
 	}
 
-	/// Claims a slot for loading `item` at `stage`: a free slot, else the
-	/// first one the clock hand finds that is resident, untouched since the
-	/// hand last passed and outside the pinned range. Keyed pools only. An
-	/// item already loading or resident is claimed again in place.
-	///
-	/// @param item the item
-	/// @param stage its stage
-	/// @returns the lease; its slot is -1 when every slot is loading, pinned
-	/// or recently used
-	/// @throws on a ring pool
 	@alloc(none)
-	public SlotLease acquire(long long item, int stage) {
-		if (self._placement != SLOT_PLACE_KEYED) { throw "SlotPool.acquire places by key; a ring pool uses lease"; }
+	private SlotLease acquireMasked(long long item, int stage, Array<unsigned char>? excluded) {
 		int existing = self.locate(item, stage);
-		if (existing >= 0) { return self.claim(existing, item, stage); }
+		if (existing >= 0) {
+			if (excluded != null && excluded[existing] != (unsigned char)0) { return self.noLease(item, stage); }
+			return self.claim(existing, item, stage);
+		}
 		/* Two sweeps: the first clears reference bits, the second takes one. */
 		for (int step = 0; step < self._capacity * 2; step++) {
 			int slot = self._hand;
 			self._hand = self._hand + 1 == self._capacity ? 0 : self._hand + 1;
+			if (excluded != null && excluded[slot] != (unsigned char)0) { continue; }
 			int state = self._state[slot];
 			if (state == (int)SLOT_FREE) { return self.claim(slot, item, stage); }
 			if (state == (int)SLOT_LOADING) { continue; }
@@ -342,6 +335,39 @@ class SlotPool {
 		return self.noLease(item, stage);
 	}
 
+	/// Claims a slot for loading `item` at `stage`: a free slot, else the
+	/// first one the clock hand finds that is resident, untouched since the
+	/// hand last passed and outside the pinned range. Keyed pools only. An
+	/// item already loading or resident is claimed again in place.
+	///
+	/// @param item the item
+	/// @param stage its stage
+	/// @returns the lease; its slot is -1 when every slot is loading, pinned
+	/// or recently used
+	/// @throws on a ring pool
+	@alloc(none)
+	public SlotLease acquire(long long item, int stage) {
+		if (self._placement != SLOT_PLACE_KEYED) { throw "SlotPool.acquire places by key; a ring pool uses lease"; }
+		return self.acquireMasked(item, stage, null);
+	}
+
+	/// Claims a slot for loading `item` at `stage`, skipping any slot whose
+	/// entry in `excluded` is nonzero (even if free or already holding
+	/// `(item, stage)`). Keyed pools only.
+	///
+	/// @param item the item
+	/// @param stage its stage
+	/// @param excluded per-slot byte mask with length at least `capacity`
+	/// @returns the lease; its slot is -1 when every non-excluded slot is
+	/// loading, pinned or recently used
+	/// @throws on a ring pool or when `excluded` is shorter than `capacity`
+	@alloc(none)
+	public SlotLease acquireExcept(long long item, int stage, Array<unsigned char> excluded) {
+		if (self._placement != SLOT_PLACE_KEYED) { throw "SlotPool.acquireExcept places by key; a ring pool uses lease"; }
+		if (excluded == null || excluded.length < self._capacity) { throw "SlotPool.acquireExcept exclusion mask is shorter than pool capacity"; }
+		return self.acquireMasked(item, stage, excluded);
+	}
+
 	/// Whether a lease still owns its slot.
 	///
 	/// @param lease a lease from `lease` or `acquire`
@@ -349,7 +375,7 @@ class SlotPool {
 	@alloc(none)
 	public bool isCurrent(SlotLease lease) {
 		if (lease.slot < 0 || lease.slot >= self._capacity) { return false; }
-		return self._generation[lease.slot] == lease.generation && self._item[lease.slot] == lease.item && self._state[lease.slot] != (int)SLOT_FREE;
+		return self._generation[lease.slot] == lease.generation && self._item[lease.slot] == lease.item && self._stage[lease.slot] == lease.stage && self._state[lease.slot] != (int)SLOT_FREE;
 	}
 
 	/// Marks a leased slot resident once its payload is complete.
