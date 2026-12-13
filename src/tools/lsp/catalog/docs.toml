@@ -15062,6 +15062,56 @@ name = "storage"
 doc = "Returns the memory placement used by this buffer."
 
 [[members]]
+type = "GPUPresentationReceipts"
+name = "isTerminal"
+doc = "Reports whether `receipt` has reached a terminal state (not pending)."
+
+[[members]]
+type = "GPUPresentationReceipts"
+name = "pending"
+doc = "Builds a pending presentation receipt awaiting native feedback for `displaySequence`."
+
+[[members]]
+type = "GPUPresentationReceipts"
+name = "unavailable"
+doc = "Builds an unavailable presentation receipt for `displaySequence`."
+
+[[members]]
+type = "GPUPresentationReceipts"
+name = "withStatus"
+doc = "Builds a receipt with the requested status and all unknown fields initialized to their sentinel values (`0ULL` for unsigned IDs/periods, `-1` for signed counters)."
+
+[[members]]
+type = "GPUPresentationRing"
+name = "capacity"
+doc = "Power-of-two number of slots retained by this ring."
+
+[[members]]
+type = "GPUPresentationRing"
+name = "lookup"
+doc = "Returns the receipt recorded for `displaySequence`."
+
+[[members]]
+type = "GPUPresentationRing"
+name = "request"
+doc = "Registers a pending presentation request for `displaySequence`."
+
+[[members]]
+type = "GPUPresentationRing"
+name = "reset"
+doc = "Clears every slot without releasing or reallocating backing storage."
+
+[[members]]
+type = "GPUPresentationRing"
+name = "resolve"
+doc = "Stores a completed receipt if `receipt.displaySequence` is still live in the ring."
+
+[[members]]
+type = "GPUPresentationRing"
+name = "resolveStatus"
+doc = "Transitions a live sequence to `status` (for example discarded, coalesced or expired)."
+
+[[members]]
 type = "GPUReadback"
 name = "cancel"
 doc = "Closes the readback and reports the cancellation result."
@@ -15758,6 +15808,11 @@ doc = "Whether frames are presented with premultiplied alpha."
 
 [[members]]
 type = "GPUSurfaceRenderer"
+name = "lastSubmittedAtNanoseconds"
+doc = "Monotonic timestamp in nanoseconds when the most recent frame batch was submitted, or 0 before the first submission."
+
+[[members]]
+type = "GPUSurfaceRenderer"
 name = "offscreen"
 doc = "Frames render into `target`, a texture created with GPU_TEXTURE_USE_RENDER_TARGET; present submits without a swapchain. The frame has the target's size; make a new target to resize."
 
@@ -15825,6 +15880,11 @@ doc = "Whether the surface can present `colorSpace` on the display it is on now.
 type = "GPUSurfaceRenderer"
 name = "supportsTransparency"
 doc = "Whether the window system can composite this surface's frames with premultiplied alpha, so what lies beneath the surface shows where a frame is transparent. An offscreen target always keeps its alpha."
+
+[[members]]
+type = "GPUSurfaceRenderer"
+name = "surfaceGeneration"
+doc = "Swapchain configuration generation incremented each time the surface is configured or recreated, or 0 for an unconfigured or offscreen renderer."
 
 [[members]]
 type = "GPUSurfaceRenderer"
@@ -26844,7 +26904,12 @@ doc = "First audio byte in the file, without decoding a sample."
 [[members]]
 type = "PcmFileRegion"
 name = "decode"
-doc = "Reads the requested pair with a positioned file read."
+doc = "Reads the requested pair into stereo spans with a positioned file read."
+
+[[members]]
+type = "PcmFileRegion"
+name = "decodeRaw"
+doc = "Reads the requested pair directly into caller pointers with a positioned file read."
 
 [[members]]
 type = "PcmFileRegion"
@@ -27668,13 +27733,28 @@ doc = "Whether a byte is PPM whitespace: a space, tab, line feed, vertical tab, 
 
 [[members]]
 type = "PracticeInputBlocks"
+name = "copySamples"
+doc = "Copies up to `destination.length` samples from the run named by `header`."
+
+[[members]]
+type = "PracticeInputBlocks"
+name = "hasSamples"
+doc = "Whether `header` names a valid non-empty sample range inside this buffer."
+
+[[members]]
+type = "PracticeInputBlocks"
 name = "header"
 doc = "Returns header `index` from the last read. Use only indices below the number of blocks the read returned."
 
 [[members]]
 type = "PracticeInputBlocks"
+name = "sampleAt"
+doc = "Returns sample `index` within the run named by `header`."
+
+[[members]]
+type = "PracticeInputBlocks"
 name = "samples"
-doc = "Borrows the samples named by a header, or null for an invalid range."
+doc = "Borrows the samples named by a header for native callers, or null for an invalid range. Pure BTRC code should use `hasSamples`, `sampleAt`, or `copySamples`."
 
 [[members]]
 type = "PracticeInputBlocks"
@@ -38123,6 +38203,11 @@ doc = "Serializes access to this decoder without holding the planner lock."
 
 [[members]]
 type = "StreamingDecoderSlot"
+name = "decodeInto"
+doc = "Serializes access to this decoder into borrowed channel spans."
+
+[[members]]
+type = "StreamingDecoderSlot"
 name = "decoder"
 doc = "Decoder retained while the lease is in use."
 
@@ -38238,6 +38323,11 @@ doc = "For offline rendering. Decodes the missing suffix on the caller."
 
 [[members]]
 type = "StreamingReader"
+name = "readBlockingInto"
+doc = "For offline rendering from pure BTRC. Copies the resident prefix and decodes any missing suffix into stereo spans on the caller."
+
+[[members]]
+type = "StreamingReader"
 name = "view"
 doc = "A borrowed handle for StreamingReaders.read."
 
@@ -38248,8 +38338,18 @@ doc = "Returns the whole source frame and its interpolation fraction."
 
 [[members]]
 type = "StreamingReaders"
+name = "locatePosition"
+doc = "Returns the whole source frame and its interpolation fraction without raw pointers."
+
+[[members]]
+type = "StreamingReaders"
 name = "read"
 doc = "Copies the resident prefix into stereo buffers and clears the rest."
+
+[[members]]
+type = "StreamingReaders"
+name = "readInto"
+doc = "Copies the resident prefix into stereo spans and clears the rest."
 
 [[members]]
 type = "StreamingReaders"
@@ -38265,6 +38365,11 @@ doc = "Releases this registration. Close its readers first."
 type = "StreamingSource"
 name = "decode"
 doc = "Runs a serialized decode off the audio thread."
+
+[[members]]
+type = "StreamingSource"
+name = "decodeInto"
+doc = "Runs a serialized decode off the audio thread into stereo spans."
 
 [[members]]
 type = "StreamingSource"

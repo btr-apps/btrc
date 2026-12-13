@@ -1,4 +1,4 @@
-btrc-symbols 1 6ba16281-7550263-487
+btrc-symbols 1 a04b00d4-7570612-488
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -1115,6 +1115,11 @@ GPUIndexFormat	GPU/GPURenderPass.btrc
 GPULoadAction	GPU/GPURenderPass.btrc
 GPUMappedBuffer	GPU/GPUBuffer.btrc
 GPUPresentMode	GPU/GPUSurfaceRenderer.btrc
+GPUPresentation	GPU/GPUPresentation.btrc
+GPUPresentationReceipts	GPU/GPUPresentation.btrc
+GPUPresentationRing	GPU/GPUPresentation.btrc
+GPUPresentationSource	GPU/GPUPresentation.btrc
+GPUPresentationStatus	GPU/GPUPresentation.btrc
 GPUReadback	GPU/GPUReadback.btrc
 GPUReadbackState	GPU/GPUReadback.btrc
 GPURenderPass	GPU/GPURenderPass.btrc
@@ -1228,6 +1233,20 @@ GPU_INDEX_UINT32	GPU/GPURenderPass.btrc
 GPU_LOAD_CLEAR	GPU/GPURenderPass.btrc
 GPU_LOAD_DISCARD	GPU/GPURenderPass.btrc
 GPU_LOAD_KEEP	GPU/GPURenderPass.btrc
+GPU_PRESENTATION_COALESCED	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_DISCARDED	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_DISPLAYED	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_EXPIRED	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_PENDING	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_SOURCE_ANDROID	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_SOURCE_DWM	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_SOURCE_DXGI	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_SOURCE_METAL	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_SOURCE_NONE	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_SOURCE_WAYLAND	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_SOURCE_WEB	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_SOURCE_X11	GPU/GPUPresentation.btrc
+GPU_PRESENTATION_UNAVAILABLE	GPU/GPUPresentation.btrc
 GPU_PRESENT_IMMEDIATE	GPU/GPUSurfaceRenderer.btrc
 GPU_PRESENT_MAILBOX	GPU/GPUSurfaceRenderer.btrc
 GPU_PRESENT_UNKNOWN	GPU/GPUSurfaceRenderer.btrc
@@ -2870,6 +2889,7 @@ StreamingMixView	Media/Transport/StreamingClip.btrc
 StreamingReader	Media/Transport/StreamingCache.btrc
 StreamingReaderView	Media/Transport/StreamingCache.btrc
 StreamingReaders	Media/Transport/StreamingCache.btrc
+StreamingSamplePosition	Media/Transport/StreamingCache.btrc
 StreamingSource	Media/Transport/StreamingCache.btrc
 StreamingStem	Media/Transport/StreamingClip.btrc
 StreamingStemView	Media/Transport/StreamingClip.btrc

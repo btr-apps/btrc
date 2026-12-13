@@ -1060,6 +1060,12 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("resolveBytes", "unsigned long long", "method", (("string", "operation"), ("unsigned long long", "sourceBytes"), ("long", "start"), ("long", "count"),), "Resolves a byte range in a source. A negative count requests the remaining bytes."),
         BuiltinMemberSpec("requireByteRoom", "void", "method", (("string", "operation"), ("unsigned long long", "destinationBytes"), ("long", "start"), ("unsigned long long", "count"),), "Checks a destination byte range before copying and throws when it does not fit."),
     )),
+    ("GPUPresentationReceipts", (
+        BuiltinMemberSpec("withStatus", "GPUPresentation", "method", (("unsigned long long", "displaySequence"), ("GPUPresentationStatus", "status"),), "Builds a receipt with the requested status and all unknown fields initialized to their sentinel values (`0ULL` for unsigned IDs/periods, `-1` for signed counters)."),
+        BuiltinMemberSpec("unavailable", "GPUPresentation", "method", (("unsigned long long", "displaySequence"),), "Builds an unavailable presentation receipt for `displaySequence`."),
+        BuiltinMemberSpec("pending", "GPUPresentation", "method", (("unsigned long long", "displaySequence"),), "Builds a pending presentation receipt awaiting native feedback for `displaySequence`."),
+        BuiltinMemberSpec("isTerminal", "bool", "method", (("GPUPresentation", "receipt"),), "Reports whether `receipt` has reached a terminal state (not pending)."),
+    )),
     ("GPUTextureFormats", (
         BuiltinMemberSpec("driverFormat", "uint32_t", "method", (("GPUTextureFormat", "format"),), "The driver's format: GPUTextureFormat keeps its historical order, so it converts by name."),
         BuiltinMemberSpec("fromDriverFormat", "GPUTextureFormat", "method", (("uint32_t", "format"),), "The inverse of driverFormat; throws on a format Library.GPU does not name."),
@@ -1461,7 +1467,9 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("StreamingReaders", (
         BuiltinMemberSpec("scale", "long long", "method", (("long long", "frame"), ("int", "fromRate"), ("int", "toRate"), ("bool", "roundUp"),), "Converts a frame number between sample rates without floating-point rounding. Saturates on overflow and returns zero for invalid rates."),
         BuiltinMemberSpec("locate", "long long", "method", (("long long", "frame"), ("int", "fromRate"), ("int", "toRate"), ("float*", "fraction"),), "Returns the whole source frame and its interpolation fraction."),
+        BuiltinMemberSpec("locatePosition", "struct StreamingSamplePosition", "method", (("long long", "frame"), ("int", "fromRate"), ("int", "toRate"),), "Returns the whole source frame and its interpolation fraction without raw pointers."),
         BuiltinMemberSpec("read", "int", "method", (("struct StreamingReaderView", "reader"), ("long long", "frame"), ("float*", "left"), ("float*", "right"), ("int", "frames"),), "Copies the resident prefix into stereo buffers and clears the rest."),
+        BuiltinMemberSpec("readInto", "int", "method", (("struct StreamingReaderView", "reader"), ("long long", "frame"), ("Span<float>", "left"), ("Span<float>", "right"),), "Copies the resident prefix into stereo spans and clears the rest."),
     )),
     ("HTTP", (
         BuiltinMemberSpec("get", "HTTPClientResponse", "method", (("string", "url"), ("int", "timeoutSecs"),), "Performs a synchronous HTTP GET request to `url`."),

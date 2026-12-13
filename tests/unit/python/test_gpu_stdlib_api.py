@@ -626,9 +626,19 @@ int main() {
     c_file = tmp_path / "presentation_check.c"
     exe = tmp_path / "presentation_check"
     c_file.write_text(result.c_source, encoding="utf-8")
-    compile_cmd = [HostCCompiler.default(), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(c_file), "-o", str(exe), "-lm"]
+    compile_cmd = [
+        HostCCompiler.default(),
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        str(c_file),
+        "-o",
+        str(exe),
+        "-lm",
+    ]
     compiled = subprocess.run(compile_cmd, capture_output=True, text=True, timeout=60)
     assert compiled.returncode == 0, compiled.stderr
     ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
     assert ran.returncode == 0, ran.stdout + ran.stderr
-
