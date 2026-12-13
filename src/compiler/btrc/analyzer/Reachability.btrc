@@ -453,6 +453,8 @@ class StdlibReachability {
 		if (node.variantsStorage != null) { for child in node.variantsStorage { stack.push(child); } }
 		if (node.genericArgsStorage != null) { for child in node.genericArgsStorage { stack.push(child); } }
 		if (node.parentGenericArgsStorage != null) { for child in node.parentGenericArgsStorage { stack.push(child); } }
+		/* Decorator arguments name declarations too, including the aspect in @skip. */
+		if (node.decoratorsStorage != null) { for child in node.decoratorsStorage { stack.push(child); } }
 		if (node.statementsStorage != null) { for child in node.statementsStorage { stack.push(child); } }
 		if (node.casesStorage != null) { for child in node.casesStorage { stack.push(child); } }
 		if (node.bodyNodeListStorage != null) { for child in node.bodyNodeListStorage { stack.push(child); } }

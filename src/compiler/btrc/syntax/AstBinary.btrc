@@ -128,6 +128,7 @@ class AstBinaryWriter {
 
 /// Reads one binary AST stream written by AstBinaryWriter (or btrcpy's writer).
 class AstBinaryReader {
+	public IAstLineMap? lines = null;
 	private Bytes nodes;
 	private int offset;
 	private int end;
@@ -137,23 +138,36 @@ class AstBinaryReader {
 	private Vector<string> strings = [];
 
 	/// Reads nodes from `nodes[offset, end)`, strings from `table` and positions from `positions[positionOffset, positionEnd)`.
-	public AstBinaryReader(Bytes table, int tableOffset, int tableEnd, Bytes nodes, int offset, int end, Bytes positions, int positionOffset, int positionEnd) {
+	public AstBinaryReader(Bytes table, int tableOffset, int tableEnd, Bytes nodes, int offset, int end, Bytes positions, int positionOffset, int positionEnd, bool strictText = false) {
+		if (tableOffset < 0 || tableEnd < tableOffset || tableEnd > table.length) { throw "binary AST: invalid table bounds"; }
+		self.select(nodes, offset, end, positions, positionOffset, positionEnd);
+		Vector<int> at = [tableOffset];
+		unsigned long long size = AstBinaryReader.readVarint(table, at, tableEnd);
+		if (size > (unsigned long long)(tableEnd - at.get(0))) { throw "binary AST: string count exceeds the table"; }
+		int count = (int)size;
+		for (int index = 0; index < count; index++) {
+			unsigned long long length = AstBinaryReader.readVarint(table, at, tableEnd);
+			int start = at.get(0);
+			if (length > (unsigned long long)(tableEnd - start)) { throw "binary AST: string table overruns its section"; }
+			Bytes text = table.slice(start, start + (int)length);
+			if (strictText && !text.isNulFreeUtf8()) { throw "binary AST: invalid text"; }
+			self.strings.push(text.toString());
+			at.set(0, start + (int)length);
+		}
+		if (at.get(0) != tableEnd) { throw "binary AST: trailing string table bytes"; }
+	}
+
+	/// Select another entry that uses the same string table.
+	public void select(Bytes nodes, int offset, int end, Bytes positions, int positionOffset, int positionEnd) {
+		if (offset < 0 || end < offset || end > nodes.length || positionOffset < 0 || positionEnd < positionOffset || positionEnd > positions.length) {
+			throw "binary AST: invalid entry bounds";
+		}
 		self.nodes = nodes;
 		self.offset = offset;
 		self.end = end;
 		self.positions = positions;
 		self.positionOffset = positionOffset;
 		self.positionEnd = positionEnd;
-		int cursor = tableOffset;
-		Vector<int> at = [cursor];
-		int count = (int)AstBinaryReader.readVarint(table, at, tableEnd);
-		for (int index = 0; index < count; index++) {
-			int length = (int)AstBinaryReader.readVarint(table, at, tableEnd);
-			int start = at.get(0);
-			if (length < 0 || start + length > tableEnd) { throw "binary AST: string table overruns its section"; }
-			self.strings.push(table.slice(start, start + length).toString());
-			at.set(0, start + length);
-		}
 	}
 
 	class unsigned long long readVarint(Bytes bytes, Vector<int> at, int end) {
@@ -164,6 +178,7 @@ class AstBinaryReader {
 			if (cursor >= end || shift > 63) { throw "binary AST: truncated varint"; }
 			int b = bytes.get(cursor);
 			cursor++;
+			if ((shift == 63 && b > 1) || (shift > 0 && b == 0)) { throw "binary AST: invalid varint"; }
 			value = value | (((unsigned long long)(b & 127)) << shift);
 			if ((b & 128) == 0) { break; }
 			shift += 7;
@@ -174,8 +189,8 @@ class AstBinaryReader {
 
 	class long long unzigzag(unsigned long long value) { return (value & 1ULL) != 0ULL ? -(long long)(value >> 1) - 1LL : (long long)(value >> 1); }
 
-	/// Whether every node byte was consumed.
-	public bool atEnd() { return self.offset == self.end; }
+	/// Whether every node byte and, if requested, every position byte was consumed.
+	public bool atEnd(bool positions = false) { return self.offset == self.end && (!positions || self.positionOffset == self.positionEnd); }
 
 	public unsigned long long varint() {
 		unsigned long long value = 0ULL;
@@ -184,6 +199,7 @@ class AstBinaryReader {
 			if (self.offset >= self.end || shift > 63) { throw "binary AST: truncated varint"; }
 			int b = self.nodes.get(self.offset);
 			self.offset++;
+			if ((shift == 63 && b > 1) || (shift > 0 && b == 0)) { throw "binary AST: invalid varint"; }
 			value = value | (((unsigned long long)(b & 127)) << shift);
 			if ((b & 128) == 0) { return value; }
 			shift += 7;
@@ -191,7 +207,11 @@ class AstBinaryReader {
 		return value;
 	}
 
-	public int tag() { return (int)self.varint(); }
+	public int tag() {
+		unsigned long long value = self.varint();
+		if (value > 2147483647ULL) { throw "binary AST: unknown node kind"; }
+		return (int)value;
+	}
 
 	public int count() {
 		unsigned long long value = self.varint();
@@ -220,7 +240,7 @@ class AstBinaryReader {
 	}
 
 	public double float64() {
-		if (self.offset + 8 > self.end) { throw "binary AST: truncated float"; }
+		if (self.end - self.offset < 8) { throw "binary AST: truncated float"; }
 		unsigned long long bits = self.nodes.readU64LE(self.offset);
 		self.offset += 8;
 		double value = 0.0;
@@ -235,14 +255,20 @@ class AstBinaryReader {
 			if (self.positionOffset >= self.positionEnd || shift > 63) { throw "binary AST: truncated position"; }
 			int b = self.positions.get(self.positionOffset);
 			self.positionOffset++;
+			if ((shift == 63 && b > 1) || (shift > 0 && b == 0)) { throw "binary AST: invalid varint"; }
 			value = value | (((unsigned long long)(b & 127)) << shift);
 			if ((b & 128) == 0) { break; }
 			shift += 7;
 		}
+		if (value > 4294967295ULL) { throw "binary AST: position out of range"; }
 		return (int)AstBinaryReader.unzigzag(value);
 	}
 
-	public int line() { return self.position(); }
+	public int line() {
+		int value = self.position();
+		var map = self.lines;
+		return map != null && value > 0 ? map.line(value) : value;
+	}
 
 	public int column() { return self.position(); }
 

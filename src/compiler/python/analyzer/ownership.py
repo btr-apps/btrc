@@ -2024,7 +2024,7 @@ class OwnershipAnalyzer:
             return
         self._report_unproven_borrow(label, argument, declaration, parameter_index)
 
-    def summary_borrow_only(self, program, unreached_bodies: frozenset[int]) -> dict[int, tuple[int, ...]]:
+    def summary_borrow_only(self, program, unreached_bodies: frozenset[int], replay=None) -> dict[int, tuple[int, ...]]:
         """Per ``id`` of each reached, non-generic function and method, its raw-carrier parameters proven borrow-only.
 
         Proves every such parameter whether or not a call asks; the proofs
@@ -2033,7 +2033,7 @@ class OwnershipAnalyzer:
 
         result = {}
         for callable_ in self._summary_callables(program, unreached_bodies):
-            proven = self._summary_borrow_only(callable_)
+            proven = self._summary_borrow_only(callable_, replay)
             if proven:
                 result[id(callable_)] = proven
         return result
@@ -2091,11 +2091,17 @@ class OwnershipAnalyzer:
                 if callable_.body is not None and id(callable_.body) not in unreached_bodies and not generic(callable_):
                     yield callable_
 
-    def _summary_borrow_only(self, callable_) -> tuple[int, ...]:
+    def _summary_borrow_only(self, callable_, replay=None) -> tuple[int, ...]:
+        # Hints cover positive summary answers only. They never populate the
+        # proof cache used to validate actual arguments or solve call cycles.
         return tuple(
             index
             for index, parameter in enumerate(callable_.params)
-            if self._opaque_raw_carrier_type(parameter.type) and self._raw_parameter_is_borrow_only(callable_, index)
+            if self._opaque_raw_carrier_type(parameter.type)
+            and (
+                (replay is not None and replay(callable_, index))
+                or self._raw_parameter_is_borrow_only(callable_, index)
+            )
         )
 
     def settle_raw_borrow_obligations(self) -> None:

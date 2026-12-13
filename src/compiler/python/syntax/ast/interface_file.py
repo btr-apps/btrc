@@ -7,11 +7,13 @@ docs/design/modular-compilation.md, section 4.
 from __future__ import annotations
 
 import hashlib
+from bisect import bisect_left
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Any
 
-from .binary import AstBinaryWriter, _varint
-from .binary_schema import CONSTRUCTORS
+from .binary import AstBinaryReader, AstBinaryWriter, _varint
+from .binary_schema import CONSTRUCTORS, ELIDED_TAG
 
 VERSION = 1
 _TAGS = {name: tag for name, tag, _fields in CONSTRUCTORS}
@@ -22,8 +24,13 @@ class InterfaceFile:
     """Write one group's interface file."""
 
     @staticmethod
-    def write(declarations: Iterable[Any], callable_body: Callable[[Any], str]) -> bytes:
-        writer = AstBinaryWriter(callable_body=callable_body)
+    def write(
+        declarations: Iterable[Any],
+        callable_body: Callable[[Any], str],
+        *,
+        line_map: Callable[[int], int] | None = None,
+    ) -> bytes:
+        writer = AstBinaryWriter(callable_body=callable_body, line_map=line_map)
         entries: list[tuple[int, bytes, int, str, int, int, int]] = []
         ordinals: dict[tuple[int, str], int] = {}
         for declaration in declarations:
@@ -75,34 +82,101 @@ class InterfaceFile:
         """The version and sections of a container ``container`` wrote; ValueError when malformed."""
         if data[: len(magic)] != magic:
             raise ValueError("container: wrong magic")
+        view = memoryview(data)
         at = [len(magic)]
 
         def varint() -> int:
-            value, shift = 0, 0
-            while True:
-                if at[0] >= len(data):
-                    raise ValueError("container: truncated")
-                byte = data[at[0]]
-                at[0] += 1
-                value |= (byte & 0x7F) << shift
-                if byte < 0x80:
-                    return value
-                shift += 7
+            return AstBinaryReader.read_varint(view, at)
 
         version = varint()
         rows = []
-        for expected in range(1, varint() + 1):
+        count = varint()
+        if count > (len(data) - at[0]) // 67:
+            raise ValueError("container: truncated section table")
+        total = 0
+        for expected in range(1, count + 1):
             index, offset, length = varint(), varint(), varint()
-            digest = bytes(data[at[0] : at[0] + 64]).decode("ascii")
+            digest = data[at[0] : at[0] + 64]
             at[0] += 64
-            if index != expected:
+            if index != expected or offset != total:
                 raise ValueError("container: sections out of order")
+            total += length
             rows.append((offset, length, digest))
         base = at[0]
+        if total != len(data) - base:
+            raise ValueError("container: wrong payload length")
         result = []
         for offset, length, digest in rows:
             section = bytes(data[base + offset : base + offset + length])
-            if len(section) != length or hashlib.sha256(section).hexdigest() != digest:
+            if hashlib.sha256(section).hexdigest().encode("ascii") != digest:
                 raise ValueError("container: section digest mismatch")
             result.append(section)
         return version, tuple(result)
+
+
+@dataclass(slots=True)
+class _InterfaceEntry:
+    key: tuple[int, str, int]
+    offset: int
+    length: int
+    position: int
+    position_end: int = 0
+
+
+class InterfaceIndex:
+    """Decode only the declarations a consumer requests from one verified group."""
+
+    def __init__(self, data: bytes, *, line_map: Callable[[int], int] | None = None):
+        version, sections = InterfaceFile.sections(data, b"BTRI")
+        if version != VERSION or len(sections) != 4:
+            raise ValueError("interface file: unsupported layout")
+        table, names, nodes, positions = sections
+        self._nodes = memoryview(nodes)
+        self._positions = memoryview(positions)
+        reader = AstBinaryReader(table, names, b"", strict_text=True, line_map=line_map)
+        self._reader = reader
+        entries: list[_InterfaceEntry] = []
+        for _ in range(reader.count()):
+            kind = reader.varint()
+            name = reader.string()
+            ordinal = reader.varint()
+            key = (kind, name, ordinal)
+            if not 0 < kind < ELIDED_TAG or (entries and key <= entries[-1].key):
+                raise ValueError("interface file: unordered entry")
+            expected = entries[-1].key[2] + 1 if entries and key[:2] == entries[-1].key[:2] else 0
+            if ordinal != expected:
+                raise ValueError("interface file: invalid ordinal")
+            entries.append(_InterfaceEntry(key, reader.varint(), reader.varint(), reader.varint()))
+        if not reader.at_end():
+            raise ValueError("interface file: trailing index bytes")
+        # Names are sorted by key. Node and position streams follow source order.
+        offset, position = len(nodes), len(positions)
+        for entry in sorted(entries, key=lambda item: item.offset, reverse=True):
+            if not entry.length or entry.offset + entry.length != offset or entry.position > position:
+                raise ValueError("interface file: invalid entry bounds")
+            entry.position_end = position
+            offset, position = entry.offset, entry.position
+        if offset or position:
+            raise ValueError("interface file: unindexed bytes")
+        self._entries = entries
+
+    def lookup(self, kind: int, name: str, ordinal: int = 0) -> Any:
+        """Return a fresh declaration, or None when the key is absent."""
+        key = (kind, name, ordinal)
+        index = bisect_left(self._entries, key, key=lambda item: item.key)
+        if index == len(self._entries) or self._entries[index].key != key:
+            return None
+        entry = self._entries[index]
+        self._reader.select(
+            self._nodes[entry.offset : entry.offset + entry.length],
+            self._positions[entry.position : entry.position_end],
+        )
+        node = self._reader.decode()
+        actual = type(node).__name__
+        if (
+            not self._reader.at_end(positions=True)
+            or _TAGS.get(actual) != kind
+            or (node.name if actual in _NAMED else "") != name
+        ):
+            raise ValueError("interface file: declaration disagrees with index")
+        return node

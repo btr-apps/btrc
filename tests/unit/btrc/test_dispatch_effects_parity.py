@@ -27,6 +27,10 @@ PRELUDE = """
 """
 
 ACCEPTED = {
+    "effect-list-can-forbid-multiple-blocking-categories": """
+@effect(forbids=[@blocking(io), @blocking(threadWait)]) annotation @responsive;
+@responsive void update() { }
+""",
     "override-blocks-like-its-base-body": """
 class Base {
     public Base() {}
@@ -88,6 +92,18 @@ class Job implements IJob { @audio public void play() { } }
 }
 
 REFUSED = {
+    "one-blocking-category-per-interface-method": (
+        "interface IJob { @blocking(io) @nothrow @blocking(threadWait) void run(); }\n",
+        "Duplicate @blocking annotation",
+    ),
+    "duplicate-blocking-across-access-specifier": (
+        "class Job { @blocking(io) public @blocking(blocking_io) void run() { } }\n",
+        "Duplicate @blocking annotation",
+    ),
+    "repeated-blocking-on-function": (
+        "@blocking(io) @blocking(io) void run() { }\n",
+        "Duplicate @blocking annotation",
+    ),
     "interface-blocking-reaches-a-ui-root": (
         """
 interface IStore { @blocking(io) void load(); }

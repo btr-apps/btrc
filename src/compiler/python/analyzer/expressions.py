@@ -2197,7 +2197,11 @@ class ExpressionAnalyzer:
                 return None
             canonical_operand = self.types.canonical_type(operand_type)
             if expr.op == "&":
-                if isinstance(expr.operand, Identifier) and expr.operand.name in self.index.function_table:
+                if (
+                    isinstance(expr.operand, Identifier)
+                    and expr.operand.name in self.index.function_table
+                    and self.session.scope.lookup(expr.operand.name) is None
+                ):
                     return operand_type
                 return self.types.add_outer_pointer(operand_type, clear_array=True)
             if expr.op == "*":

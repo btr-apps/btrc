@@ -434,8 +434,6 @@ class BtrccCommandLine {
 		if (!options.summariesDir.isEmpty() && !options.moduleUnits) {
 			return self.invalid(options, "--emit-summaries requires --module-units");
 		}
-		/* Summaries come from this compile's own analysis, never a cache. */
-		if (!options.summariesDir.isEmpty()) { options.useCache = false; }
 		if (options.moduleJobs > 0 && !options.moduleUnits) {
 			return self.invalid(options, "--jobs requires --module-units");
 		}

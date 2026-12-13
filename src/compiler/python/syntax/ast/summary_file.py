@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from .binary import AstBinaryWriter, _varint
+from .binary import AstBinaryReader, AstBinaryWriter, _varint
 from .interface_file import InterfaceFile
 
 VERSION = 5
@@ -66,31 +66,33 @@ class SummaryFile:
         version, sections = InterfaceFile.sections(data, MAGIC)
         if version != VERSION or len(sections) != 2:
             raise ValueError(f"summary file: unsupported version {version}")
-        strings_section, body = sections
-        at = [0]
+        table, body = sections
+        reader = AstBinaryReader(table, body, b"", strict_text=True)
+        result: list[CallableSummary] = []
+        for _ in range(reader.count()):
+            label = reader.string()
+            if not label or (result and label <= result[-1].label):
+                raise ValueError("summary file: unordered callable")
+            blocking, category, operation = reader.string(), reader.string(), reader.string()
+            path = tuple(reader.string() for _ in range(reader.count()))
+            diverges = reader.varint()
+            if diverges > 1:
+                raise ValueError("summary file: invalid divergence flag")
+            consumed = SummaryFile._indices(reader)
+            borrow_only = SummaryFile._indices(reader)
+            result.append(
+                CallableSummary(label, blocking, category, operation, path, bool(diverges), consumed, borrow_only)
+            )
+        if not reader.at_end():
+            raise ValueError("summary file: trailing callable bytes")
+        return tuple(result)
 
-        def varint(view: bytes) -> int:
-            value, shift = 0, 0
-            while True:
-                byte = view[at[0]]
-                at[0] += 1
-                value |= (byte & 0x7F) << shift
-                if byte < 0x80:
-                    return value
-                shift += 7
-
-        strings = []
-        for _ in range(varint(strings_section)):
-            length = varint(strings_section)
-            strings.append(strings_section[at[0] : at[0] + length].decode("utf-8", errors="surrogatepass"))
-            at[0] += length
-        at[0] = 0
+    @staticmethod
+    def _indices(reader: AstBinaryReader) -> tuple[int, ...]:
         result = []
-        for _ in range(varint(body)):
-            label, blocking, category, operation = (strings[varint(body)] for _ in range(4))
-            path = tuple(strings[varint(body)] for _ in range(varint(body)))
-            diverges = varint(body) == 1
-            consumed = tuple(varint(body) for _ in range(varint(body)))
-            borrow_only = tuple(varint(body) for _ in range(varint(body)))
-            result.append(CallableSummary(label, blocking, category, operation, path, diverges, consumed, borrow_only))
+        for _ in range(reader.count()):
+            index = reader.varint()
+            if index > 0x7FFFFFFF or (result and index <= result[-1]):
+                raise ValueError("summary file: invalid parameter index")
+            result.append(index)
         return tuple(result)

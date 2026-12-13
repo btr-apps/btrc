@@ -76,6 +76,7 @@ def summary_composition_mismatches(
     kind: str,
     callables: Mapping[str, RealtimeCallable],
     unsafe: set[str] | frozenset[str],
+    exported: Mapping[str, object],
     group_of,
     recursive=None,
 ) -> tuple[list[str], int]:
@@ -83,11 +84,11 @@ def summary_composition_mismatches(
 
     Per group, recomputes which of its callables are unsafe from their own
     events, with an edge into another group answered by that callee's
-    whole-program verdict, as its summary records it. ``recursive``, given a
+    exported effects. Bodyless declarations are part of the interface and
+    carry no summary. ``recursive``, given a
     group's keys, names those in a call cycle inside the group. Returns a line
     per callable whose composed verdict differs from ``unsafe``, and the
-    number of edges into another group's property accessors, which summaries
-    do not carry.
+    number of calls to another group's unsafe body without an exported effect.
     """
     members: dict[str, list[str]] = {}
     for key, callable_ in callables.items():
@@ -102,10 +103,15 @@ def summary_composition_mismatches(
                 if isinstance(event, RealtimeEffect):
                     composed.add(key)
                 elif event.target in callables and event.target not in inside:
-                    if isinstance(callables[event.target].declaration, ast.PropertyDecl):
-                        gaps += 1
-                    if event.target in unsafe:
+                    target = callables[event.target]
+                    if target.body is None and not isinstance(target.declaration, ast.PropertyDecl):
+                        # Prototypes, native calls and interface methods have no analyzed body.
+                        if event.target in unsafe:
+                            composed.add(key)
+                    elif target.label in exported:
                         composed.add(key)
+                    elif event.target in unsafe:
+                        gaps += 1
         changed = True
         while changed:
             changed = False
@@ -220,19 +226,17 @@ class RealtimeAnalyzer:
                 self._report(callable_, witness)
         return frozenset(key for key in self.callables if key not in summaries)
 
-    def summary_check(self, group_of) -> tuple[list[str], int]:
+    def summary_check(self, group_of, exported) -> tuple[list[str], int]:
         """Composition check of the realtime verdicts; see summary_composition_mismatches."""
         return summary_composition_mismatches(
-            "realtime", self.callables, frozenset(self.witnesses), group_of, self._recursive_callables
+            "realtime", self.callables, frozenset(self.witnesses), exported, group_of, self._recursive_callables
         )
 
     def summary_witnesses(self) -> dict[str, tuple[str, str, tuple[str, ...]]]:
-        """Per function and method label, its first witness: category, operation and call path labels."""
+        """The first witness per callable, including each property getter and setter."""
         result = {}
         for key, witness in self.witnesses.items():
             callable_ = self.callables[key]
-            if isinstance(callable_.declaration, ast.PropertyDecl):
-                continue
             path = tuple(
                 self.callables[edge.target].label if edge.target in self.callables else edge.target
                 for edge in witness.path
@@ -1356,9 +1360,9 @@ class UiEffectAnalyzer:
         self._external_blocking_effects: Mapping[str, str] = {}
         self.unsafe: frozenset[str] = frozenset()
 
-    def summary_check(self, group_of) -> tuple[list[str], int]:
+    def summary_check(self, group_of, exported) -> tuple[list[str], int]:
         """Composition check of the blocking verdicts; see summary_composition_mismatches."""
-        return summary_composition_mismatches("blocking", self.callables, self.unsafe, group_of)
+        return summary_composition_mismatches("blocking", self.callables, self.unsafe, exported, group_of)
 
     def analyze(
         self,
@@ -1369,6 +1373,7 @@ class UiEffectAnalyzer:
         error_unmarked_blocking: bool = False,
         exported_package_files: frozenset[str] = frozenset(),
         collect_blocking_effects: bool = False,
+        summarize: bool = False,
         external_blocking_effects: Mapping[str, str] | None = None,
     ) -> dict[str, str]:
         self._external_blocking_effects = external_blocking_effects or {}
@@ -1417,7 +1422,7 @@ class UiEffectAnalyzer:
             for key, callable_ in self.callables.items():
                 if key not in unsafe:
                     continue
-                if isinstance(callable_.declaration, ast.PropertyDecl):
+                if not summarize and isinstance(callable_.declaration, ast.PropertyDecl):
                     continue
                 witness = self._first_witness(key, unsafe, frozenset())
                 if witness is not None:
@@ -1902,9 +1907,7 @@ class UiEffectAnalyzer:
         self._visit(callable_, callable_.body)
         self._current_owner = ""
 
-    def _visit(
-        self, callable_: RealtimeCallable, node, *, callee: bool = False, assignment_target: bool = False
-    ) -> None:
+    def _visit(self, callable_: RealtimeCallable, node) -> None:
         if node is None or isinstance(node, (str, int, float, bool, ast.TypeExpr)):
             return
         if isinstance(node, (list, tuple)):
@@ -1931,13 +1934,26 @@ class UiEffectAnalyzer:
             return
         if isinstance(node, ast.AssignExpr):
             if isinstance(node.target, ast.FieldAccessExpr):
-                self._property_event(callable_, node.target, "set")
-            self._visit(callable_, node.target, assignment_target=True)
+                self._visit(callable_, node.target.obj)
+                if node.op != "=":
+                    self._property_event(callable_, node.target, "get")
+            else:
+                self._visit(callable_, node.target)
             self._visit(callable_, node.value)
+            if isinstance(node.target, ast.FieldAccessExpr):
+                self._property_event(callable_, node.target, "set")
+            return
+        if (
+            isinstance(node, ast.UnaryExpr)
+            and node.op in {"++", "--"}
+            and isinstance(node.operand, ast.FieldAccessExpr)
+        ):
+            self._visit(callable_, node.operand.obj)
+            self._property_event(callable_, node.operand, "get")
+            self._property_event(callable_, node.operand, "set")
             return
         if isinstance(node, ast.FieldAccessExpr):
-            if not callee and not assignment_target:
-                self._property_event(callable_, node, "get")
+            self._property_event(callable_, node, "get")
             self._visit(callable_, node.obj)
             return
         if isinstance(node, ast.LambdaExpr):

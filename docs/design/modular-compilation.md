@@ -173,9 +173,9 @@ exist before anything reads them. Writers: `syntax/InterfaceFile.btrc` and
   bytes do not change when only lines move. `source_file` is not stored.
 - The names section is varint records ordered by (kind, name bytes,
   ordinal), each pointing at its declaration's node and position offsets.
-- Records are varints, not the fixed-width records 4.2 plans, and positions
-  are the parser's line numbers, not file-relative yet. Both change when M2
-  adds the reader.
+- Version 1 uses varints and the parser's line numbers. The reader supports
+  this format while the fixed-width records and file-relative positions in
+  section 4.2 remain planned.
 - The module store holds text and rejects NUL bytes in both compilers, so
   M0 stores the file base64-encoded as an `interface-file-v1` record next to
   the group's validation interface. M2 moves it to a binary child of the
@@ -593,7 +593,7 @@ differs in any byte between units is not counted.
 `--emit-summaries DIR`, with `--module-units`, writes one summary file per
 group (`program.bts` for the program group, `unit-<slug>-<hash>.bts` for the
 others), from today's whole-program analysis. Both compilers write the same
-bytes; caching is off while it runs. Format: the interface file's container
+bytes. The format uses the interface file's container
 with magic `BTRS`, a string table, then per callable with an analyzed body,
 in label order:
 
@@ -605,14 +605,20 @@ in label order:
 - its raw-carrier parameters proven borrow-only (R1's fixed point), for
   reached, non-generic callables.
 
+Each property exports separate `Class.property.get` and
+`Class.property.set` rows for the accessors it provides. A managed
+auto-property has an ARC effect even though its accessors have no source body.
+Compound assignments, increments and decrements call both accessors. A
+plain assignment calls only the setter.
+
 **Checking mode.** With `BTRC_CHECK_SUMMARIES=1`, btrcpy recomputes each
 group's realtime and blocking verdicts, divergence and borrow proofs from the
 group's own bodies, answering every call into another group from that
 callee's summary, and prints each fact that differs from whole-program
-analysis. It also counts what summaries do not carry: edges into another
-group's property accessors, and borrow proofs that walk another group's body
-(generic callees). The files are byte-identical across compilers, so one
-checker covers both.
+analysis. It counts calls with missing exported effects and borrow proofs
+that still need another group's body (generic callees). Prototypes and
+native calls use their declarations. Both compilers share a summary format,
+so one checker covers both.
 
 **Moved out of M1:**
 
@@ -633,6 +639,108 @@ checker covers both.
 **Parity bug found:** btrcpy named a throw, try, delete, keep, release or
 collection literal in `@realtime` diagnostics by its AST class (`ThrowStmt`),
 btrcc in prose (`exception operation`). btrcpy now uses the prose.
+
+### 13.4 M2 cache admission
+
+A strict module build with `--emit-summaries DIR` can reuse a complete
+generation after resolving the inputs. The compiler keys this generation
+separately from ordinary builds. A hit restores the C, diagnostics and
+summary bytes and skips parsing, analysis and lowering. The summary output
+directory can change between runs.
+
+The `summary-generation-v1` receipt has one row per group, including the
+program group. In group name order, each row contains the SHA-256 digests
+of the output file name, BTRS summary and BTRI interface, each written as
+64 hex digits. Even a group with no declarations has an empty interface.
+The module store keys each file by kind, group and content digest, so two
+generations can share unchanged files. Both readers check section digests
+and bounds. The BTRI reader verifies the sorted index and decodes individual
+declarations by kind, name and ordinal on demand.
+
+Summary builds use a separate `group-interface-file-v1` record. Each line
+number is its one-based ordinal among the current group's resolved lines.
+When an imported file grows, the consumer's interface retains its content
+key. The inverse map uses the current resolution order, preserving the
+identity of two files in a cycle that both declare something on line one.
+The ordinary `interface-file-v1` records keep their merged line numbers.
+
+If a referenced file is missing or damaged, the compiler rebuilds. Admission
+is limited to 16,384 groups and 64 MiB of decoded files per generation.
+`--no-cache` bypasses reuse. `BTRC_CHECK_SUMMARIES=1` forces analysis for the
+checking pass.
+
+On a generation miss, a strict summary build can reuse the declarations
+before the root file's final run of lines. The lexer still reads the full
+source. A complete parse must have seen the first root token at a top-level
+boundary immediately after a function's closing brace. Only prefixes of
+free functions with bodies, imports and typedefs qualify. GPU, DSP and
+decorated functions are excluded. Native declarations, documentation
+comments or a separate stdlib source also disable this path.
+
+The `parsed-imports-input-v1` key binds the root path and the exact path,
+line number and resolved text of each preceding line. A `BTRP` v1 file
+contains its input key, string table, AST with bodies and positions. The
+reader checks the input receipt, file digest, section bounds and digests
+before restoring the declarations. The prefix is limited to 4,096 lines,
+4,096 tokens and 256 KiB of UTF-8 paths and text. The file limit is 1 MiB.
+Only a verified generation can publish a new input receipt.
+
+On a hit the parser resumes at the first root token. Both frontends report
+`parsed-imports-reused` with the number of declarations they restored.
+The compiler stamps source locations again and checks visibility and
+semantics on the combined program. An unsupported or damaged entry falls
+back to parsing the full token stream.
+
+After an edit, a summary build can reuse an unchanged group's BTRI file.
+The `group-interface-input-v1` key combines the target and import settings,
+the group's resolved source digest, and the position-free headers and
+native declarations in its import closure. A body edit usually needs one
+new encoding. A signature edit also invalidates indexes in groups that
+import the changed group, including transitive imports.
+
+Each record stores the BTRI digest followed by the SHA-256 of the key
+and digest together. The reader verifies this binding and checks the
+referenced file against its digest and remaining byte budget. After
+successful lowering the owner stores the files, writes the generation
+receipt and verifies that the store accepted it. Only then does it publish
+input records. An interruption can leave unreferenced files. Python's
+`--profile` and btrcc's `BTRC_TIMING=1` report how many nonempty indexes
+were encoded and reused on a generation miss.
+
+The compiler then checks BTRS files in dependency order. A
+`group-summary-input-v1` record binds the interface input key, the program
+summary hash, every imported group's name and summary hash in sorted order,
+and the labels of reached callables. An edit that changes an inferred
+effect can invalidate a consumer's BTRS even when its BTRI is reusable.
+If the edited group still exports the same facts, its consumers can reuse
+their summary files. The program group is always encoded first and
+excluded from the `group-summaries-encoded` and reuse counts.
+
+An edit still enters whole-program analysis. The compiler checks every
+cached row against the current labels, blocking category, realtime witness,
+divergence and ownership proofs. A mismatch forces a fresh encoding.
+The existing lowering key still controls C reuse.
+
+One part of summary analysis can now reuse previous answers. In a strict
+program made up of free functions with bodies and typedefs, the compiler
+can reuse a positive borrow-only proof for a pointer parameter. The
+program must have no native declarations, classes, decorators, DSP or GPU
+functions. A `group-borrow-input-v1` key includes the whole program's
+position-free header digest and the exact source inputs of each group
+in the import closure that declares a function with parameters. A borrow
+proof follows an argument to a callee parameter. Changing a parameterless
+helper's body alone therefore preserves the proof if every function in
+that group is parameterless. The compiler still follows all imports through
+that group. Typedef edits change the program digest.
+
+The reader requires a verified BTRI for every group whose source it keys and
+reads the named function's BTRS row under a separate bound of 64 MiB.
+Only reached functions with matching pointer positions and current raw
+carrier types can use those facts. Unknown and negative answers go through
+the regular solver. The `borrow-proofs` counter reports how many positive
+summary answers the compiler actually used. Validation of call arguments
+and recursive borrow components never consults these records. Skipping
+other analysis needs the remaining per-group records in section 7.
 
 ## 14. Decisions for the owner
 

@@ -49,7 +49,7 @@ from ..ir.verifier import IRVerifier
 from ..runtime.catalog import RuntimeHelperCatalog
 from ..syntax.ast.codec import AstCanonicalRenderer
 from ..syntax.ast.generated import ClassDecl, FunctionDecl, MethodDecl, VarDeclStmt
-from ..syntax.ast.interface_file import InterfaceFile
+from ..syntax.ast.interface_file import InterfaceFile, InterfaceIndex
 from .results import CompilerOptions
 
 # The unit that defines every runtime helper of a module-unit program; a
@@ -802,63 +802,31 @@ class ForkedModuleUnitWorkers:
         self._workers = []
 
 
-class ForkedFunctionMap:
-    """Run a read-only per-function analysis on forked worker processes.
+class GroupLineNumbers:
+    """Map merged lines to and from one-based line ordinals within each import group."""
 
-    The workers are forked from the owner as the program stands, copy-on-write,
-    as the module-unit workers are. Worker ``k`` of ``n`` answers functions
-    ``k, k + n, k + 2n, ...`` and sends the answers back; they are returned in
-    function order, so the result is the same for every worker count. A
-    worker stops at its first function that raises, and the owner raises the
-    error of the first such function in function order, as one process would.
-    With fewer than two workers' worth of functions, or where no worker can
-    be forked, the analysis runs in this process.
-    """
+    def __init__(self, source: ResolvedSource, groups: CompilationGroups):
+        self._relative = [0]
+        self._merged: dict[str, list[int]] = {}
+        for number, (path, _line) in enumerate(source.source_positions, 1):
+            lines = self._merged.setdefault(groups.group_of(path), [])
+            lines.append(number)
+            self._relative.append(len(lines))
 
-    # Below this many functions per worker, a fork costs more than it saves.
-    MINIMUM_FUNCTIONS_PER_WORKER = 64
+    def relative(self, line: int) -> int:
+        if not 0 < line < len(self._relative):
+            raise ValueError("interface file: line outside resolved source")
+        return self._relative[line]
 
-    def __init__(self, jobs: int) -> None:
-        self.jobs = jobs
+    def merged(self, group: str) -> Callable[[int], int]:
+        lines = self._merged.get(group, ())
 
-    def __call__(self, functions: Sequence[object], analyze: Callable[[object], object]) -> list[object]:
-        count = min(self.jobs, len(functions) // self.MINIMUM_FUNCTIONS_PER_WORKER)
-        workers = (
-            ForkedModuleUnitWorkers.start(count, lambda request: self._answer(functions, analyze, request["indices"]))
-            if count > 1
-            else None
-        )
-        if workers is None:
-            return [analyze(function) for function in functions]
-        answers: list[object] = [None] * len(functions)
-        failures: dict[int, Exception] = {}
-        try:
-            for worker in range(count):
-                workers.send(worker, {"indices": range(worker, len(functions), count)})
-            for _ in range(count):
-                worker, reply = workers.await_reply()
-                for index, answer in zip(range(worker, len(functions), count), reply["answers"], strict=False):
-                    answers[index] = answer
-                if reply["failed"] is not None:
-                    failures[reply["failed"]] = reply["error"]
-            workers.close()
-        except BaseException:
-            workers.terminate()
-            raise
-        if failures:
-            raise failures[min(failures)]
-        return answers
+        def resolve(ordinal: int) -> int:
+            if not 0 < ordinal <= len(lines):
+                raise ValueError("interface file: line outside group")
+            return lines[ordinal - 1]
 
-    @staticmethod
-    def _answer(functions: Sequence[object], analyze: Callable[[object], object], indices: range) -> dict:
-        """A worker's answers for ``indices``, up to the first that raises."""
-        answers: list[object] = []
-        for index in indices:
-            try:
-                answers.append(analyze(functions[index]))
-            except Exception as error:  # raised by the owner, in function order
-                return {"answers": answers, "failed": index, "error": error}
-        return {"answers": answers, "failed": None, "error": None}
+        return resolve
 
 
 class ProgramInterface:
@@ -871,6 +839,9 @@ class ProgramInterface:
     """
 
     HEADER = "btrc-module-interface-v1\n"
+    MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+    MAX_SNAPSHOT_GROUPS = 16384
+    INDEX_INPUT = "group-interface-input-v1"
 
     def header(self, declarations: Iterable[object]) -> str:
         renderer = AstCanonicalRenderer.interface_renderer(self.callable_body)
@@ -976,6 +947,86 @@ class ProgramInterface:
         digest = payload[1]
         return digest if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest) else None
 
+    @classmethod
+    def store_binary(cls, store: ModuleUnitStore, kind: str, group: str, data: bytes, input_path: str | None) -> str:
+        """Store an immutable group file shared by generations with identical contents."""
+        digest = hashlib.sha256(data).hexdigest()
+        key = cls.cache_key(kind, group, digest)
+        text = base64.b64encode(data).decode("ascii")
+        if store.load_module_unit(key, input_path) != (kind, text):
+            store.store_module_unit(key, kind, text, input_path)
+        return digest
+
+    @classmethod
+    def load_binary(
+        cls, store: ModuleUnitStore, kind: str, group: str, digest: str, remaining: int, input_path: str | None
+    ) -> bytes:
+        payload = store.load_module_unit(cls.cache_key(kind, group, digest), input_path)
+        if payload is None or payload[0] != kind or len(payload[1]) > 4 * ((remaining + 2) // 3):
+            raise ValueError("missing or oversized group file")
+        data = base64.b64decode(payload[1], validate=True)
+        if len(data) > remaining or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("invalid group file")
+        if base64.b64encode(data).decode("ascii") != payload[1]:
+            raise ValueError("noncanonical group file")
+        return data
+
+    @staticmethod
+    def input_receipt(key: str, digest: str) -> str:
+        """Bind a group file to this input, even if another valid cache entry is substituted."""
+        return digest + hashlib.sha256((key + digest).encode("ascii")).hexdigest()
+
+    @classmethod
+    def cached_input(cls, store: ModuleUnitStore, key: str, kind: str, input_path: str | None) -> str | None:
+        receipt = store.load_module_unit(key, input_path)
+        if receipt is None or receipt[0] != kind or len(receipt[1]) != 128:
+            return None
+        digest = receipt[1][:64]
+        return digest if receipt[1] == cls.input_receipt(key, digest) else None
+
+    def _capture_index(
+        self,
+        store: ModuleUnitStore,
+        input_path: str | None,
+        group: str,
+        key: str,
+        declarations: list[object],
+        numbers: GroupLineNumbers,
+    ) -> None:
+        """Only the interface is reusable here. Analysis still computes fresh body facts."""
+        if self.remaining < 0:
+            return
+        try:
+            digest = self.cached_input(store, key, self.INDEX_INPUT, input_path)
+            if digest is not None:
+                data = self.load_binary(store, "group-interface-file-v1", group, digest, self.remaining, input_path)
+                InterfaceIndex(data)
+                self.remaining -= len(data)
+                self.interface_hashes[group] = digest
+                return
+        except ValueError, OSError:
+            pass
+        try:
+            data = InterfaceFile.write(declarations, self.callable_body, line_map=numbers.relative)
+        except ValueError:
+            # An unresolved position cannot be represented by a group-relative line.
+            self.remaining = -1
+            return
+        self.remaining -= len(data)
+        if self.remaining >= 0:
+            self.pending_indexes[group] = key, data
+
+    def store_indexes(self, store: ModuleUnitStore, input_path: str | None) -> None:
+        """Write the immutable files before the generation that refers to them."""
+        for group, (_key, data) in self.pending_indexes.items():
+            self.interface_hashes[group] = self.store_binary(store, "group-interface-file-v1", group, data, input_path)
+
+    def publish_inputs(self, store: ModuleUnitStore, input_path: str | None) -> None:
+        """Publish input records only after the generation receipt is verified."""
+        for group, (key, _data) in self.pending_indexes.items():
+            digest = self.interface_hashes[group]
+            store.store_module_unit(key, self.INDEX_INPUT, self.input_receipt(key, digest), input_path)
+
     def capture(
         self,
         declarations: Iterable[object],
@@ -985,6 +1036,7 @@ class ProgramInterface:
         inline_stdlib_declarations: Iterable[object] = (),
         store: ModuleUnitStore | None = None,
         input_path: str | None = None,
+        capture_files: bool = False,
     ) -> str:
         """Snapshot pre-analysis interfaces, reusing only source-matched groups."""
         store = store if options.use_cache and store is not None else DisabledModuleUnitStore()
@@ -997,6 +1049,16 @@ class ProgramInterface:
             ).hexdigest()
         context = self.context(options, source.native_plan.target.label)
         keys = {group: self.cache_key(context, group, digest) for group, digest in sources.items()}
+        self.interface_hashes: dict[str, str] = {}
+        self.pending_indexes: dict[str, tuple[str, bytes]] = {}
+        self.summary_inputs: dict[str, tuple[str, frozenset[str]]] = {}
+        self.remaining = self.MAX_SNAPSHOT_BYTES
+        capture_files = (
+            capture_files
+            and options.use_cache
+            and options.summaries_dir is not None
+            and len(groups.names()) < self.MAX_SNAPSHOT_GROUPS
+        )
         cached = {}
         headers = {}
         for group, key in keys.items():
@@ -1053,17 +1115,19 @@ class ProgramInterface:
             group = "<stdlib>" if id(declaration) in inline_ids else "group:" + group if group else ""
             if group not in sources:
                 others.append(declaration)
-            elif group not in cached:
+            elif capture_files or group not in cached:
                 buckets.setdefault(group, []).append(declaration)
         for group, items in buckets.items():
+            if group in cached:
+                continue
             header = self.header(items)
             digest = self.header_digest(header)
             assert digest is not None
             cached[group] = digest
             headers[group] = header
+            if options.summaries_dir is not None:
+                continue
             store.store_module_unit(keys[group], "validation-interface-v3", header, input_path)
-            # Stage M0 writes the group's interface file; nothing reads it yet. The
-            # module store holds text, so the bytes are stored as base64.
             interface = InterfaceFile.write(items, self.callable_body)
             store.store_module_unit(
                 self.cache_key(context, "bti:" + group, sources[group]),
@@ -1082,6 +1146,16 @@ class ProgramInterface:
         self.group_natives = group_natives
         self.unowned_natives_digest = self.digest(unowned_natives)
         self.others_digest = self.digest(others)
+        if capture_files:
+            numbers = GroupLineNumbers(source, groups)
+            closures = self.dependencies(source, groups)
+            for group, items in buckets.items():
+                deps = closures[group[6:]] if group.startswith("group:") else frozenset()
+                inputs = sources[group] + self.scoped_digest(deps)
+                key = self.cache_key(self.INDEX_INPUT + ":" + context, group, inputs)
+                if group.startswith("group:"):
+                    self.summary_inputs[group[6:]] = key, deps
+                self._capture_index(store, input_path, group, key, items, numbers)
         return self.compose(
             cached, self.compose_natives(group_natives, self.unowned_natives_digest), self.others_digest
         )
@@ -1139,10 +1213,7 @@ class SharedDeclarations:
         # This declaration inventory spans every group. Its derived runtime
         # headers do not belong to each unit: the optimizer rematerializes them
         # from that unit's surviving declarations and bodies after the merge.
-        generated = {id(declaration) for declaration in module.take_generated_runtime_preprocessor()}
-        self._preprocessor = [
-            declaration for declaration in module.preprocessor_decls if id(declaration) not in generated
-        ]
+        self._preprocessor = self._source_directives(module)
         self._native_header_names: dict[str, set[str]] = {}
         self._entries: list[tuple[str, object]] = []
         for field_name in self._FIELDS:
@@ -1338,8 +1409,16 @@ class SharedDeclarations:
             self._entry_digests[index] = digest
         return digest
 
+    @staticmethod
+    def _source_directives(module: IRModule) -> list[IRInclude | IRMacroDef | IRMacroUndef]:
+        generated = {id(declaration) for declaration in module.take_generated_runtime_preprocessor()}
+        return [declaration for declaration in module.preprocessor_decls if id(declaration) not in generated]
+
     def merge_into(self, unit: IRModule) -> tuple[str, ...]:
         """Add the shared declarations `unit` needs that it does not provide."""
+        # Provisional runtime headers must not mask a shared include of the
+        # same name. The optimizer adds live runtime headers after the merge.
+        unit.preprocessor_decls = self._source_directives(unit)
         provided: dict[str, set[str]] = {}
         roots: set[str] = set()
         for field_name in self._FIELDS:

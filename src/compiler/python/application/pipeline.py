@@ -50,13 +50,8 @@ from ..lexer.lexer import Lexer, LexerError
 from ..parser.parser import ParseError, Parser
 from ..runtime.catalog import RuntimeHelperCatalog
 from ..syntax.ast.generated import Program
-from .modules import (
-    ForkedFunctionMap,
-    ModuleUnitCompiler,
-    ModuleUnitStore,
-    ProgramInterface,
-    StdlibArchivePartition,
-)
+from .modules import ModuleUnitCompiler, ModuleUnitStore, ProgramInterface, StdlibArchivePartition
+from .parsed_imports import ParsedImports
 from .results import (
     CompilerActionResult,
     CompilerDiagnostic,
@@ -911,6 +906,7 @@ class CompilationPipeline:
         filename: str,
         options: CompilerOptions,
         profile: dict[str, float] | None = None,
+        parsed_imports: ParsedImports | None = None,
     ) -> FrontendParseResult:
         return self.frontend.parse(
             source,
@@ -921,6 +917,7 @@ class CompilationPipeline:
             debug=options.debug,
             parse=options.parses_program,
             profile=profile,
+            parse_imports=parsed_imports.parse if parsed_imports is not None else None,
         )
 
     def analyze(
@@ -940,6 +937,7 @@ class CompilationPipeline:
         warn_nullable: bool = False,
         summarize: bool = False,
         summary_group_of=None,
+        summary_borrow=None,
     ):
         """Analyze for ``target``'s data model, the host's when unset."""
         start = time.perf_counter()
@@ -956,6 +954,7 @@ class CompilationPipeline:
             warn_nullable=warn_nullable,
             summarize=summarize,
             summary_group_of=summary_group_of,
+            summary_borrow=summary_borrow,
         )
         self._timed(profile, "analyze", start)
         return analyzed
@@ -1170,6 +1169,7 @@ class CompilationPipeline:
         *,
         module_store: ModuleUnitStore | None = None,
         input_path: str | None = None,
+        summary_identity: str = "",
     ) -> CompilerResult:
         """Run a resolved source bundle through the requested terminal stage."""
 
@@ -1181,8 +1181,20 @@ class CompilationPipeline:
             debug=options.debug,
             parse=options.parses_program,
         )
+        parsed_imports = None
+        if (
+            summary_identity
+            and module_store is not None
+            and source.strict_imports
+            and not source.stdlib_source
+            and not source.native_declarations
+        ):
+            parsed_imports = ParsedImports(source, module_store, input_path)
         try:
-            parsed = self.parse(source, filename, options, profile)
+            parsed = self.parse(source, filename, options, profile, parsed_imports)
+            if parsed_imports is not None and parsed_imports.reused and profile is not None:
+                profile["parse"] -= parsed_imports.reuse_seconds
+                profile[f"parsed-imports-reused:{parsed_imports.reused}"] = parsed_imports.reuse_seconds
         except (
             LexerError,
             ParseError,
@@ -1218,8 +1230,10 @@ class CompilationPipeline:
         )
         interface_digest = None
         interfaces = ProgramInterface()
+        summaries = GroupSummaries() if options.summaries_dir is not None else None
         try:
             if module_units_active and source.strict_imports:
+                start = time.perf_counter() if profile is not None else 0.0
                 interface_digest = interfaces.capture(
                     program.declarations,
                     source,
@@ -1227,7 +1241,13 @@ class CompilationPipeline:
                     inline_stdlib_declarations=parsed.inline_stdlib_declarations,
                     store=module_store,
                     input_path=input_path,
+                    capture_files=bool(summary_identity),
                 )
+                if summary_identity and summaries is not None and module_store is not None:
+                    summaries.prepare_borrows(program, source, interfaces, interface_digest, module_store, input_path)
+                if profile is not None and summary_identity:
+                    encoded, reused = len(interfaces.pending_indexes), len(interfaces.interface_hashes)
+                    self._timed(profile, f"group-interfaces-encoded:{encoded},reused:{reused}", start)
             archive_blocking_effects = (
                 self.package_archive.load_blocking_effects(options.package_archives, source.native_plan.target.label)
                 if options.package_archives
@@ -1246,6 +1266,7 @@ class CompilationPipeline:
                 external_blocking_effects=archive_blocking_effects,
                 warn_nullable=options.warn_nullable,
                 summarize=options.summaries_dir is not None,
+                summary_borrow=summaries.replay_borrow if summaries is not None and summaries.borrow_hints else None,
                 # A verification tool for modular compilation (stage M1): each
                 # group's facts composed from its bodies and the others'
                 # summaries, checked against whole-program analysis.
@@ -1311,6 +1332,22 @@ class CompilationPipeline:
                 )
             except (CodegenError, IncludeResolutionError, StdlibArchiveError, RecursionError) as error:
                 return self._result(source, options, profile, failure=self.failure_for(error), **common)
+            summary_files = {}
+            if summaries is not None:
+                groups = source.graph.compilation_groups(source.root_source_path)
+                start = time.perf_counter() if profile is not None else 0.0
+                summary_files = summaries.files(
+                    analyzed, groups, interfaces, module_store if summary_identity else None, input_path
+                )
+                if profile is not None and summary_identity:
+                    reused = len(summaries.reused)
+                    encoded = len(groups.names()) - reused
+                    label = f"group-summaries-encoded:{encoded},reused:{reused},borrow-proofs:{summaries.replayed}"
+                    self._timed(profile, label, start)
+                if summary_identity and module_store is not None:
+                    summaries.publish(
+                        module_store, summary_identity, groups, summary_files, interfaces, input_path, parsed_imports
+                    )
             return self._result(
                 source,
                 options,
@@ -1322,11 +1359,7 @@ class CompilationPipeline:
                 module_units_lowered=build.lowered,
                 module_units_reused=build.reused,
                 worker_profiles=build.worker_profiles,
-                summary_files=(
-                    GroupSummaries.files(analyzed, source.graph.compilation_groups(source.root_source_path))
-                    if options.summaries_dir is not None
-                    else {}
-                ),
+                summary_files=summary_files,
                 **common,
             )
 

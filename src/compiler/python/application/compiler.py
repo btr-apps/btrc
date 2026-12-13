@@ -15,7 +15,7 @@ from ..abi.hosted import TargetRepository, TargetSelectionError
 from ..backend.gpu_shaders import GpuShaderEmitters, GpuTargetError
 from ..frontend.packages import IncludeResolutionError, NativeLinkPlan, PackageTarget
 from ..frontend.sources import PreprocessorConditionalError, ResolvedSource, SourceFileReader, SourceText
-from .modules import CachedModuleArtifacts
+from .modules import CachedModuleArtifacts, ProgramInterface
 from .pipeline import CompilationPipeline
 from .results import (
     CompilerActionResult,
@@ -26,6 +26,7 @@ from .results import (
     CompilerResult,
     FrontendResult,
 )
+from .summaries import GroupSummaries
 
 
 class CachedCompilation(Protocol):
@@ -343,11 +344,25 @@ class Compiler:
                 failure=CompilationPipeline.failure_for(error),
                 profile=CompilerResult.profile_snapshot(profile),
             )
+        summary_cache = (
+            options.summaries_dir is not None
+            and options.module_units
+            and options.units_prefix is not None
+            and resolved.strict_imports
+            and not os.environ.get("BTRC_CHECK_SUMMARIES")
+            and replace(options, summaries_dir=None).cacheable
+        )
         cache_inputs = (
             self._cache_inputs(resolved, options)
-            if options.cacheable and (not resolved.native_plan.bindings or resolved.native_cache_identity is not None)
+            if (options.cacheable or summary_cache)
+            and (not resolved.native_plan.bindings or resolved.native_cache_identity is not None)
             else None
         )
+        summary_identity = ""
+        if summary_cache and cache_inputs is not None:
+            # A generation without its group files cannot satisfy --emit-summaries.
+            cache_inputs = cache_inputs[0], "summary-generation-v1:" + cache_inputs[1]
+            summary_identity = ProgramInterface.cache_key(cache_inputs[1], source_path, cache_inputs[0])
 
         if cache_inputs is not None:
             start = time.perf_counter()
@@ -365,7 +380,15 @@ class Compiler:
                     if names is not None
                     else None
                 )
-                if native_plan is not None:
+                summaries = {}
+                if native_plan is not None and summary_identity:
+                    summaries = GroupSummaries.restore(
+                        self.cache,
+                        summary_identity,
+                        resolved.graph.compilation_groups(resolved.root_source_path),
+                        source_path,
+                    )
+                if native_plan is not None and summaries is not None:
                     # Profiling keeps the cache, as btrcc's timing does, and
                     # marks the hit the way btrcc does.
                     if profile is not None:
@@ -380,6 +403,7 @@ class Compiler:
                         diagnostics=tuple(CompilerDiagnostic(*record) for record in cached.diagnostics),
                         split_source_spaces=cached.split_source_spaces,
                         cache_hit=True,
+                        summary_files=summaries,
                         profile=CompilerResult.profile_snapshot(profile),
                     )
 
@@ -390,6 +414,7 @@ class Compiler:
             profile,
             module_store=self.cache if options.use_cache else None,
             input_path=source_path,
+            summary_identity=summary_identity,
         )
         if cache_inputs is not None and result.successful and result.c_source is not None:
             with contextlib.suppress(OSError, UnicodeError, ValueError):

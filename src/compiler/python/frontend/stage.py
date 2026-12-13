@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from src.compiler.python.syntax.ast.generated import PreprocessorDirective, Program
@@ -160,6 +161,7 @@ class FrontendStage:
         debug: bool = False,
         parse: bool = True,
         profile: dict[str, float] | None = None,
+        parse_imports: Callable[[Parser], Program] | None = None,
     ) -> FrontendParseResult:
         """Lex and optionally parse a resolved source bundle."""
 
@@ -198,7 +200,8 @@ class FrontendStage:
                 return FrontendParseResult(tokens=tuple(tokens))
 
             start = time.perf_counter()
-            program = Parser(tokens, lexer.doc_comments).parse()
+            parser = Parser(tokens, lexer.doc_comments)
+            program = parse_imports(parser) if parse_imports is not None and not lexer.doc_comments else parser.parse()
             user_program = program if not source.stdlib_source else None
             self._stamp_declaration_files(program.declarations, source, "combined")
             if source.stdlib_source:

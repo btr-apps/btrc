@@ -109,6 +109,8 @@ class ExpressionFrame {
 class Parser {
 	public Vector<Token> tokens;
 	public int pos;
+	public Token? importBoundary = null;
+	public int importCount = 0;
 	private bool stopAtGt;
 	public GrammarInfo grammar;
 	public bool failed;
@@ -362,6 +364,7 @@ class Parser {
 		prog.kind = NK_PROGRAM;
 		Vector<Node> declarations = prog.declarationsMut();
 		while (!self.atEnd() && !self.failed) {
+			if (self.importBoundary != null && self.peek() == self.importBoundary) { self.importCount = declarations.length; }
 			int doc = self.docBefore();
 			int first = declarations.length;
 			self.parseTopLevelItemInto(declarations);
@@ -553,6 +556,7 @@ class Parser {
 				}
 				self.validateUiBlockingCombo(bundle);
 			} else if (tt == "AT_BLOCKING") {
+				if (!bundle.uiEffect.isEmpty()) { self.failAt("Duplicate @blocking annotation", tok); }
 				self.advance();
 				self.expect("LPAREN");
 				Token cat = self.peek();
