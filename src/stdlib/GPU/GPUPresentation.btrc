@@ -1,0 +1,287 @@
+//! Native display presentation feedback receipts for frame-pacing and scale measurements.
+//!
+//! A window provider records one `GPUPresentation` receipt per requested display
+//! sequence (`IWindow.requestPresentation` / `IWindow.presentation`) without heap
+//! allocations on the frame path. Unknown signed deltas report `-1`; unknown
+//! unsigned identifiers and refresh periods report `0ULL`.
+
+import Library.Core.Collections.Array;
+
+/// Lifecycle state of a native presentation feedback request.
+enum GPUPresentationStatus {
+	/// Presentation feedback is unavailable for this sequence or backend.
+	GPU_PRESENTATION_UNAVAILABLE,
+	/// Presentation was requested and is awaiting native compositor feedback.
+	GPU_PRESENTATION_PENDING,
+	/// The frame scanned out on the display; timestamps and identifiers are valid.
+	GPU_PRESENTATION_DISPLAYED,
+	/// The compositor discarded the frame without scanning it out.
+	GPU_PRESENTATION_DISCARDED,
+	/// A newer commit superseded this frame before scanout.
+	GPU_PRESENTATION_COALESCED,
+	/// The request timed out or fell out of the tracking ring before feedback arrived.
+	GPU_PRESENTATION_EXPIRED
+};
+
+/// Native window-system feedback mechanism that produced a presentation receipt.
+enum GPUPresentationSource {
+	/// No native presentation feedback source was active.
+	GPU_PRESENTATION_SOURCE_NONE,
+	/// Apple CoreAnimation and Metal `MTLDrawable` presented feedback.
+	GPU_PRESENTATION_SOURCE_METAL,
+	/// Linux Wayland `wp_presentation` feedback protocol.
+	GPU_PRESENTATION_SOURCE_WAYLAND,
+	/// Linux X11 Present extension (`XPresentNotifyEvent`).
+	GPU_PRESENTATION_SOURCE_X11,
+	/// Windows DXGI swapchain frame statistics.
+	GPU_PRESENTATION_SOURCE_DXGI,
+	/// Windows Desktop Window Manager composition timing.
+	GPU_PRESENTATION_SOURCE_DWM,
+	/// Android `ASurfaceTransactionStats` and `Choreographer` presentation timing.
+	GPU_PRESENTATION_SOURCE_ANDROID,
+	/// Browser display presentation timing.
+	GPU_PRESENTATION_SOURCE_WEB
+};
+
+/// Value receipt reporting when and how one requested display sequence scanned out.
+///
+/// Returned by value with zero heap allocation so scale harnesses can preallocate
+/// `Array<GPUPresentation>` and poll receipts inside the measured frame loop.
+///
+/// @example Track and resolve a presentation receipt in a fixed ring
+/// ```btrc
+/// import Library.GPU.GPUPresentation;
+///
+/// var ring = GPUPresentationRing(16);
+/// ring.request(1ULL);
+/// var pending = ring.lookup(1ULL);
+/// if (pending.status != GPU_PRESENTATION_PENDING) { return 1; }
+/// var displayed = GPUPresentationReceipts.unavailable(1ULL);
+/// displayed.status = GPU_PRESENTATION_DISPLAYED;
+/// displayed.source = GPU_PRESENTATION_SOURCE_METAL;
+/// displayed.surfaceId = 1ULL;
+/// displayed.generation = 1ULL;
+/// displayed.frameNumber = 1ULL;
+/// displayed.nativeId = 10ULL;
+/// displayed.outputId = 1ULL;
+/// displayed.refreshNs = 8333333ULL;
+/// displayed.refreshMillihertz = 120000;
+/// displayed.submittedNs = 1000LL;
+/// displayed.presentedNs = 9000LL;
+/// displayed.missedVblanks = 0;
+/// displayed.intervalMisses = 0;
+/// if (!ring.resolve(displayed)) { return 2; }
+/// var resolved = ring.lookup(1ULL);
+/// if (resolved.status != GPU_PRESENTATION_DISPLAYED || resolved.frameNumber != 1ULL) { return 3; }
+/// ```
+struct GPUPresentation {
+	/// Outcome of the requested display sequence.
+	GPUPresentationStatus status;
+	/// Native feedback mechanism that produced this receipt.
+	GPUPresentationSource source;
+	/// Opaque non-zero identifier of the presented surface, or 0 when unavailable.
+	unsigned long long surfaceId;
+	/// Surface reconfiguration generation matching the swapchain, or 0 when unavailable.
+	unsigned long long generation;
+	/// Display-link sequence number requested by the caller.
+	unsigned long long displaySequence;
+	/// Monotonically increasing presented frame counter on this surface, or 0 when unavailable.
+	unsigned long long frameNumber;
+	/// Native compositor or display frame counter (for example Wayland `msc`), or 0 when unknown.
+	unsigned long long nativeId;
+	/// Native display output identifier where the frame scanned out, or 0 when unknown.
+	unsigned long long outputId;
+	/// Native display refresh period in nanoseconds reported by the feedback source, or 0 when unknown.
+	unsigned long long refreshNs;
+	/// Native display refresh rate in millihertz (for example 120000 for 120 Hz), or 0 when unknown.
+	int refreshMillihertz;
+	/// Monotonic timestamp in nanoseconds when the frame was submitted to the window system.
+	long long submittedNs;
+	/// Monotonic timestamp in nanoseconds when the frame scanned out on the display.
+	long long presentedNs;
+	/// Display vblanks missed relative to the requested target timestamp, or -1 when unknown.
+	int missedVblanks;
+	/// Display vblanks skipped since the previous presented frame on this surface, or -1 when unknown.
+	int intervalMisses;
+	/// Cumulative allocator call count sampled when presentation resolved, or -1 when uncounted.
+	long long calls;
+	/// Cumulative allocated bytes sampled when presentation resolved, or -1 when uncounted.
+	long long bytes;
+	/// Cumulative program-owned allocator calls sampled when presentation resolved, or -1 when uncounted.
+	long long programCalls;
+	/// Cumulative system-library allocator calls sampled when presentation resolved, or -1 when uncounted.
+	long long systemCalls;
+};
+
+/// Zero-allocation constructors and predicates for `GPUPresentation` values.
+class GPUPresentationReceipts {
+	/// Builds a receipt with the requested status and all unknown fields initialized
+	/// to their sentinel values (`0ULL` for unsigned IDs/periods, `-1` for signed counters).
+	///
+	/// @param displaySequence display-link sequence number
+	/// @param status lifecycle status to store on the receipt
+	/// @returns an initialized value receipt
+	@alloc(none)
+	class GPUPresentation withStatus(unsigned long long displaySequence, GPUPresentationStatus status) {
+		GPUPresentation receipt;
+		receipt.status = status;
+		receipt.source = GPU_PRESENTATION_SOURCE_NONE;
+		receipt.surfaceId = 0ULL;
+		receipt.generation = 0ULL;
+		receipt.displaySequence = displaySequence;
+		receipt.frameNumber = 0ULL;
+		receipt.nativeId = 0ULL;
+		receipt.outputId = 0ULL;
+		receipt.refreshNs = 0ULL;
+		receipt.refreshMillihertz = 0;
+		receipt.submittedNs = 0LL;
+		receipt.presentedNs = 0LL;
+		receipt.missedVblanks = -1;
+		receipt.intervalMisses = -1;
+		receipt.calls = -1LL;
+		receipt.bytes = -1LL;
+		receipt.programCalls = -1LL;
+		receipt.systemCalls = -1LL;
+		return receipt;
+	}
+
+	/// Builds an unavailable presentation receipt for `displaySequence`.
+	///
+	/// @param displaySequence display-link sequence number, or 0
+	/// @returns a receipt with status `GPU_PRESENTATION_UNAVAILABLE`
+	@alloc(none)
+	class GPUPresentation unavailable(unsigned long long displaySequence = 0ULL) {
+		return GPUPresentationReceipts.withStatus(displaySequence, GPU_PRESENTATION_UNAVAILABLE);
+	}
+
+	/// Builds a pending presentation receipt awaiting native feedback for `displaySequence`.
+	///
+	/// @param displaySequence display-link sequence number
+	/// @returns a receipt with status `GPU_PRESENTATION_PENDING`
+	@alloc(none)
+	class GPUPresentation pending(unsigned long long displaySequence) {
+		return GPUPresentationReceipts.withStatus(displaySequence, GPU_PRESENTATION_PENDING);
+	}
+
+	/// Reports whether `receipt` has reached a terminal state (not pending).
+	///
+	/// @param receipt receipt to inspect
+	/// @returns true when `receipt.status` is not `GPU_PRESENTATION_PENDING`
+	@alloc(none)
+	class bool isTerminal(GPUPresentation receipt) {
+		return receipt.status != GPU_PRESENTATION_PENDING;
+	}
+}
+
+/// Fixed-capacity ring storing pending and resolved `GPUPresentation` receipts
+/// indexed by display sequence with zero per-frame allocations.
+///
+/// Window providers embed one `GPUPresentationRing` to back
+/// `IWindow.requestPresentation` and `IWindow.presentation`. Sequences evicted by
+/// ring wrap report `GPU_PRESENTATION_EXPIRED`; sequences never requested report
+/// `GPU_PRESENTATION_UNAVAILABLE`.
+class GPUPresentationRing {
+	private Array<GPUPresentation> _slots;
+	private Array<unsigned char> _occupied;
+	private int _mask = 0;
+	private bool _hasRequests = false;
+	private unsigned long long _minSequence = 0ULL;
+	private unsigned long long _maxSequence = 0ULL;
+
+	/// Allocates a ring holding at least `capacity` receipts, rounded up to a
+	/// power of two (minimum 8).
+	///
+	/// @param capacity minimum number of recent display sequences retained
+	/// @throws when `capacity` is not positive
+	public GPUPresentationRing(int capacity = 64) {
+		if (capacity <= 0) { throw f"GPUPresentationRing capacity must be positive, not {capacity}"; }
+		int size = 8;
+		while (size < capacity) { size = size * 2; }
+		self._slots = Array(size);
+		self._occupied = Array(size);
+		self._mask = size - 1;
+	}
+
+	/// Power-of-two number of slots retained by this ring.
+	@alloc(none)
+	public int capacity() { return self._mask + 1; }
+
+	/// Clears every slot without releasing or reallocating backing storage.
+	@alloc(none)
+	public void reset() {
+		int count = self._mask + 1;
+		for (int i = 0; i < count; i++) { self._occupied[i] = (unsigned char)0; }
+		self._hasRequests = false;
+		self._minSequence = 0ULL;
+		self._maxSequence = 0ULL;
+	}
+
+	/// Registers a pending presentation request for `displaySequence`.
+	///
+	/// @param displaySequence display-link sequence number to track
+	@alloc(none)
+	public void request(unsigned long long displaySequence) {
+		int slot = (int)(displaySequence & (unsigned long long)self._mask);
+		self._slots[slot] = GPUPresentationReceipts.pending(displaySequence);
+		self._occupied[slot] = (unsigned char)1;
+		if (!self._hasRequests) {
+			self._hasRequests = true;
+			self._minSequence = displaySequence;
+			self._maxSequence = displaySequence;
+		} else {
+			if (displaySequence < self._minSequence) { self._minSequence = displaySequence; }
+			if (displaySequence > self._maxSequence) { self._maxSequence = displaySequence; }
+		}
+	}
+
+	/// Stores a completed receipt if `receipt.displaySequence` is still live in the ring.
+	///
+	/// @param receipt resolved receipt to store
+	/// @returns true when the matching slot was updated, false when unrequested or already evicted
+	@alloc(none)
+	public bool resolve(GPUPresentation receipt) {
+		int slot = (int)(receipt.displaySequence & (unsigned long long)self._mask);
+		if (self._occupied[slot] == (unsigned char)0) { return false; }
+		GPUPresentation current = self._slots[slot];
+		if (current.displaySequence != receipt.displaySequence) { return false; }
+		self._slots[slot] = receipt;
+		return true;
+	}
+
+	/// Transitions a live sequence to `status` (for example discarded, coalesced or expired).
+	///
+	/// @param displaySequence display-link sequence number to update
+	/// @param status new lifecycle status
+	/// @returns true when the matching slot was updated, false when unrequested or evicted
+	@alloc(none)
+	public bool resolveStatus(unsigned long long displaySequence, GPUPresentationStatus status) {
+		int slot = (int)(displaySequence & (unsigned long long)self._mask);
+		if (self._occupied[slot] == (unsigned char)0) { return false; }
+		GPUPresentation current = self._slots[slot];
+		if (current.displaySequence != displaySequence) { return false; }
+		current.status = status;
+		self._slots[slot] = current;
+		return true;
+	}
+
+	/// Returns the receipt recorded for `displaySequence`.
+	///
+	/// Returns `GPU_PRESENTATION_EXPIRED` when a previously requested sequence was
+	/// overwritten by newer requests, and `GPU_PRESENTATION_UNAVAILABLE` when the
+	/// sequence was never requested.
+	///
+	/// @param displaySequence display-link sequence number to query
+	/// @returns the receipt value
+	@alloc(none)
+	public GPUPresentation lookup(unsigned long long displaySequence) {
+		int slot = (int)(displaySequence & (unsigned long long)self._mask);
+		if (self._occupied[slot] != (unsigned char)0) {
+			GPUPresentation entry = self._slots[slot];
+			if (entry.displaySequence == displaySequence) { return entry; }
+		}
+		if (self._hasRequests && displaySequence >= self._minSequence && displaySequence <= self._maxSequence) {
+			return GPUPresentationReceipts.withStatus(displaySequence, GPU_PRESENTATION_EXPIRED);
+		}
+		return GPUPresentationReceipts.unavailable(displaySequence);
+	}
+}

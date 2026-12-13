@@ -183,6 +183,8 @@ class GPUSurfaceRenderer {
 	private bool _extendedRange = false;
 	private unsigned long long _frameNumber = 0ULL;
 	private unsigned long long _presented = 0ULL;
+	private unsigned long long _surfaceGeneration = 0ULL;
+	private long long _lastSubmittedAtNs = 0LL;
 	private string _error = "";
 	private GPUCommandBatch? _batch = null;
 	private GPURenderPass? _pass = null;
@@ -610,6 +612,7 @@ class GPUSurfaceRenderer {
 		self._configured = true;
 		self._needsConfigure = false;
 		self._surfaceReadable = readable;
+		self._surfaceGeneration++;
 		self.resetDamageHistory();
 		return true;
 	}
@@ -871,7 +874,9 @@ class GPUSurfaceRenderer {
 		} catch (string failure) {
 			self._error = failure;
 		}
-		self._submitNanoseconds = MonotonicClock.nanoseconds() - submitStart;
+		long long submitEnd = MonotonicClock.nanoseconds();
+		self._submitNanoseconds = submitEnd - submitStart;
+		if (fence != null) { self._lastSubmittedAtNs = submitEnd; }
 		self.retireFrame(fence == null);
 		self.consumeCaptureRequest();
 		if (fence != null) {
@@ -889,6 +894,14 @@ class GPUSurfaceRenderer {
 	/// Frames submitted so far; a compositor samples an offscreen target only
 	/// after the count moves.
 	public unsigned long long presentedCount() { return self._presented; }
+
+	/// Swapchain configuration generation incremented each time the surface is
+	/// configured or recreated, or 0 for an unconfigured or offscreen renderer.
+	public unsigned long long surfaceGeneration() { return self._surfaceGeneration; }
+
+	/// Monotonic timestamp in nanoseconds when the most recent frame batch was
+	/// submitted, or 0 before the first submission.
+	public long long lastSubmittedAtNanoseconds() { return self._lastSubmittedAtNs; }
 
 	private void consumeCaptureRequest() {
 		if (!self._captureRequested) { return; }

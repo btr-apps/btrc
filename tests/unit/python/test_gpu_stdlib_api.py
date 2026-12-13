@@ -526,3 +526,109 @@ int main() {
     assert compiled.returncode == 0, compiled.stderr
     ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
     assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
+def test_gpu_presentation_receipts_and_ring_runtime(tmp_path: Path) -> None:
+    """Library.GPU.GPUPresentation exports receipt fields, status/source constants and zero-alloc ring tracking."""
+    import subprocess
+
+    from src.compiler.build import HostCCompiler
+
+    source = """
+import Library.Core.Collections.Array;
+import Library.GPU.GPUPresentation;
+
+int main() {
+	var ring = GPUPresentationRing(8);
+	if (ring.capacity() != 8) { return 1; }
+
+	var missing = ring.lookup(42ULL);
+	if (missing.status != GPU_PRESENTATION_UNAVAILABLE) { return 2; }
+	if (missing.source != GPU_PRESENTATION_SOURCE_NONE) { return 3; }
+	if (missing.missedVblanks != -1 || missing.intervalMisses != -1) { return 4; }
+	if (missing.calls != -1LL || missing.bytes != -1LL || missing.programCalls != -1LL || missing.systemCalls != -1LL) { return 5; }
+	if (!GPUPresentationReceipts.isTerminal(missing)) { return 6; }
+
+	Array<GPUPresentation> history = Array(4);
+	Array<long long> finishes = Array(4);
+	finishes[0] = 1000LL;
+	finishes[1] = 9000LL;
+
+	ring.request(1ULL);
+	ring.request(2ULL);
+	ring.request(3ULL);
+	ring.request(4ULL);
+	var p1 = ring.lookup(1ULL);
+	if (p1.status != GPU_PRESENTATION_PENDING || GPUPresentationReceipts.isTerminal(p1)) { return 7; }
+
+	var r1 = GPUPresentationReceipts.unavailable(1ULL);
+	r1.status = GPU_PRESENTATION_DISPLAYED;
+	r1.source = GPU_PRESENTATION_SOURCE_WAYLAND;
+	r1.surfaceId = 7ULL;
+	r1.generation = 1ULL;
+	r1.frameNumber = 1ULL;
+	r1.nativeId = 100ULL;
+	r1.outputId = 3ULL;
+	r1.refreshNs = 8333333ULL;
+	r1.refreshMillihertz = 120000;
+	r1.submittedNs = 1100LL;
+	r1.presentedNs = 8500LL;
+	r1.missedVblanks = 0;
+	r1.intervalMisses = 0;
+	r1.calls = 10LL;
+	r1.bytes = 256LL;
+	r1.programCalls = 4LL;
+	r1.systemCalls = 6LL;
+	if (!ring.resolve(r1)) { return 8; }
+
+	var r2 = r1;
+	r2.displaySequence = 2ULL;
+	r2.frameNumber = 2ULL;
+	r2.nativeId = 101ULL;
+	r2.submittedNs = 9100LL;
+	r2.presentedNs = 16833LL;
+	if (!ring.resolve(r2)) { return 9; }
+
+	if (!ring.resolveStatus(3ULL, GPU_PRESENTATION_DISCARDED)) { return 10; }
+	if (!ring.resolveStatus(4ULL, GPU_PRESENTATION_COALESCED)) { return 11; }
+
+	history[0] = ring.lookup(1ULL);
+	history[1] = ring.lookup(2ULL);
+	history[2] = ring.lookup(3ULL);
+	history[3] = ring.lookup(4ULL);
+
+	var prev = history[0];
+	var curr = history[1];
+	if (prev.status != GPU_PRESENTATION_DISPLAYED || curr.status != GPU_PRESENTATION_DISPLAYED) { return 12; }
+	if (prev.submittedNs < finishes[0] || prev.presentedNs < prev.submittedNs) { return 13; }
+	if (curr.source != GPU_PRESENTATION_SOURCE_WAYLAND || curr.nativeId - prev.nativeId - 1ULL != (unsigned long long)curr.intervalMisses) { return 14; }
+	if (history[2].status != GPU_PRESENTATION_DISCARDED || history[3].status != GPU_PRESENTATION_COALESCED) { return 15; }
+	if ((int)GPU_PRESENTATION_SOURCE_METAL <= 0 || (int)GPU_PRESENTATION_SOURCE_X11 <= 0 || (int)GPU_PRESENTATION_SOURCE_DXGI <= 0 || (int)GPU_PRESENTATION_SOURCE_DWM <= 0 || (int)GPU_PRESENTATION_SOURCE_ANDROID <= 0 || (int)GPU_PRESENTATION_SOURCE_WEB <= 0) { return 16; }
+
+	for (unsigned long long seq = 5ULL; seq <= 14ULL; seq++) { ring.request(seq); }
+	var evicted = ring.lookup(1ULL);
+	if (evicted.status != GPU_PRESENTATION_EXPIRED) { return 17; }
+	if (ring.resolve(r1)) { return 18; }
+
+	ring.reset();
+	if (ring.lookup(14ULL).status != GPU_PRESENTATION_UNAVAILABLE) { return 19; }
+	return 0;
+}
+"""
+    program = tmp_path / "presentation_check.btrc"
+    program.write_text(source, encoding="utf-8")
+    result = Compiler().compile(
+        source,
+        str(program),
+        CompilerOptions(strict_imports=True, use_cache=False, use_ast_cache=False),
+    )
+    assert result.successful, f"failure={result.failure}, diagnostics={result.diagnostics}"
+    c_file = tmp_path / "presentation_check.c"
+    exe = tmp_path / "presentation_check"
+    c_file.write_text(result.c_source, encoding="utf-8")
+    compile_cmd = [HostCCompiler.default(), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(c_file), "-o", str(exe), "-lm"]
+    compiled = subprocess.run(compile_cmd, capture_output=True, text=True, timeout=60)
+    assert compiled.returncode == 0, compiled.stderr
+    ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+
