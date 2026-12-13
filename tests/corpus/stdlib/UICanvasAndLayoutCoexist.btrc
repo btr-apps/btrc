@@ -1,0 +1,36 @@
+//! Regression test for btr-apps/btrc#293: importing `Library.UI.Canvas`
+//! alongside `Library.UI.Layout`, `Library.UI.Native`, `Library.UI.Render`,
+//! `Library.UI.Declarative`, `Library.UI.Prefabs`, `Library.UI.Theme`, and
+//! `Library.UI.Interaction` compiles cleanly with zero symbol or enum collisions.
+
+import Library.Testing.Expect;
+import Library.UI.Canvas;
+import Library.UI.Declarative;
+import Library.UI.Interaction;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Prefabs;
+import Library.UI.Render;
+import Library.UI.Theme;
+
+int main() {
+	// 1. Canvas Typography `class UITextLine` and `UICrossAlignment`
+	var metrics = UITextMetrics(42, 16, 12, 4, 1);
+	var canvasLine = UITextLine("A minor", metrics, 4);
+	Expect.strEq(canvasLine.text(), "A minor");
+	Expect.isTrue(canvasLine.top() == 4 && canvasLine.metrics().width() == 42, "Canvas UITextLine works");
+	Expect.isTrue(UI_CROSS_ALIGN_START != UI_CROSS_ALIGN_END, "Canvas UICrossAlignment distinct from UIAlignment");
+
+	// 2. Layout Arena `struct UILayoutTextLine` and `UIAlignment`
+	var arena = UILayoutArena(32);
+	arena.beginFrame(200.0f, 100.0f);
+	arena.open(UIIds.of("root"), UILayoutStyle.column().withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
+	int textNode = arena.text(UIIds.of("title"), "hello world", UITextStyle(14.0f).withAlign(UI_ALIGN_END));
+	arena.close();
+	arena.endFrame();
+	UILayoutTextLine layoutLine = arena.line(textNode, 0);
+	Expect.isTrue(layoutLine.start == 0 && layoutLine.length == 11 && layoutLine.width > 0.0f, "Layout UILayoutTextLine works");
+
+	print("PASS: Library.UI.Canvas and Library.UI.Layout coexist without symbol collision");
+	return 0;
+}

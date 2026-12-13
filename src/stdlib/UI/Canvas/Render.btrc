@@ -693,7 +693,7 @@ class UIResolvedStyle {
 		self._lineHeight = 14;
 		self._fontWeight = 400;
 		self._textAlignment = kind == UI_BUTTON ? UI_TEXT_ALIGN_CENTER : UI_TEXT_ALIGN_LEFT;
-		self._crossAlignment = UI_ALIGN_START;
+		self._crossAlignment = UI_CROSS_ALIGN_START;
 		self._hasBackground = false;
 		self._background = UIColor(0, 0, 0, 0);
 		self._hasForeground = false;
@@ -852,7 +852,7 @@ class UIResolvedStyle {
 			} else if (property == "text-align") {
 				self._textAlignment = value == "center" ? UI_TEXT_ALIGN_CENTER : (value == "right" ? UI_TEXT_ALIGN_RIGHT : UI_TEXT_ALIGN_LEFT);
 			} else if (property == "align-items") {
-				self._crossAlignment = value == "center" ? UI_ALIGN_CENTER : (value == "end" ? UI_ALIGN_END : UI_ALIGN_START);
+				self._crossAlignment = value == "center" ? UI_CROSS_ALIGN_CENTER : (value == "end" ? UI_CROSS_ALIGN_END : UI_CROSS_ALIGN_START);
 			} else if (property == "background-image") {
 				self._backgroundGradient = value == "none" ? null : UILinearGradient.parse(value);
 			} else if (property == "background-color") {
@@ -1505,7 +1505,7 @@ class UILayout {
 				int slack = rowInner - child.height;
 				if (slack < 0) { slack = 0; }
 				int childY = innerY;
-				if (node.style.crossAlignment() == UI_ALIGN_CENTER) { childY += slack / 2; } else if (node.style.crossAlignment() == UI_ALIGN_END) { childY += slack; }
+				if (node.style.crossAlignment() == UI_CROSS_ALIGN_CENTER) { childY += slack / 2; } else if (node.style.crossAlignment() == UI_CROSS_ALIGN_END) { childY += slack; }
 				UILayout.place(child, cursorX, childY, childWidth, depth + 1, boxes, freezeStyles);
 				cursorX += childWidth + node.style.gap();
 			}

@@ -129,7 +129,7 @@ struct UILayoutElement {
 };
 
 /// One wrapped line of a text element.
-struct UITextLine {
+struct UILayoutTextLine {
 	/// The line's first byte in the element's text.
 	int start;
 	/// The line's length in bytes, trailing spaces excluded.
@@ -175,7 +175,7 @@ class UILayoutArena {
 	public bool rightToLeft = false;
 	private UILayoutElement* _elements = null;
 	private char* _textBytes = null;
-	private UITextLine* _lines = null;
+	private UILayoutTextLine* _lines = null;
 	private int* _table = null;
 	private int* _stamps = null;
 	private int _capacity = 0;
@@ -188,7 +188,7 @@ class UILayoutArena {
 	private int _builtFrame = 0;
 	private UILayoutElement* _solvedElements = null;
 	private char* _solvedTextBytes = null;
-	private UITextLine* _solvedLines = null;
+	private UILayoutTextLine* _solvedLines = null;
 	private int* _solvedTable = null;
 	private int* _solvedStamps = null;
 	private int _solvedCapacity = 0;
@@ -257,7 +257,7 @@ class UILayoutArena {
 		self._slots = slots;
 		self._elements = (UILayoutElement*)__btrc_safe_calloc((size_t)capacity, sizeof(UILayoutElement));
 		self._textBytes = (char*)__btrc_safe_calloc((size_t)textCapacity, sizeof(char));
-		self._lines = (UITextLine*)__btrc_safe_calloc((size_t)lineCapacity, sizeof(UITextLine));
+		self._lines = (UILayoutTextLine*)__btrc_safe_calloc((size_t)lineCapacity, sizeof(UILayoutTextLine));
 		self._table = (int*)__btrc_safe_calloc((size_t)slots, sizeof(int));
 		self._stamps = (int*)__btrc_safe_calloc((size_t)slots, sizeof(int));
 		self._count = 0;
@@ -295,7 +295,7 @@ class UILayoutArena {
 		char* textBytes = self._textBytes;
 		int textCapacity = self._textCapacity;
 		int textUsed = self._textUsed;
-		UITextLine* lines = self._lines;
+		UILayoutTextLine* lines = self._lines;
 		int* table = self._table;
 		int* stamps = self._stamps;
 		int capacity = self._capacity;
@@ -989,7 +989,7 @@ class UILayoutArena {
 			self.dropped++;
 			return;
 		}
-		UITextLine line;
+		UILayoutTextLine line;
 		line.start = start;
 		line.length = end > start ? end - start : 0;
 		line.width = width;
@@ -1217,7 +1217,7 @@ class UILayoutArena {
 	/// @param line from 0 to the element's `lineCount - 1`
 	/// @returns the line's byte range and width
 	@alloc(none)
-	public UITextLine line(int index, int line) {
+	public UILayoutTextLine line(int index, int line) {
 		self.checkSolved(index);
 		UILayoutElement* element = &self._solvedElements[index];
 		if (line < 0 || line >= element->lineCount || element->firstLine + line >= self._solvedLineCount) { throw "UILayoutArena: line outside the text element"; }

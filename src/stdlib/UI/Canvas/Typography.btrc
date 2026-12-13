@@ -21,9 +21,9 @@ enum UITextAlignment {
 
 /// How a row places children shorter than itself: `align-items`.
 enum UICrossAlignment {
-	UI_ALIGN_START = 0,
-	UI_ALIGN_CENTER = 1,
-	UI_ALIGN_END = 2
+	UI_CROSS_ALIGN_START = 0,
+	UI_CROSS_ALIGN_CENTER = 1,
+	UI_CROSS_ALIGN_END = 2
 };
 
 /// Text, measured metrics and vertical position of one laid-out line.

@@ -395,7 +395,7 @@ void assertLayoutStyleReuse() {
 	UIResolvedStyle copied = original.copy();
 	Expect.isTrue(copied != original && copied.gap() == 3 && copied.padding() == 5 && copied.radius() == 7);
 	Expect.isTrue(copied.width() == 0 && copied.fitWidth() && copied.height() == 31 && copied.fontSize() == 18 && copied.lineHeight() == 22 && copied.fontWeight() == 600);
-	Expect.isTrue(copied.textAlignment() == UI_TEXT_ALIGN_RIGHT && copied.crossAlignment() == UI_ALIGN_END);
+	Expect.isTrue(copied.textAlignment() == UI_TEXT_ALIGN_RIGHT && copied.crossAlignment() == UI_CROSS_ALIGN_END);
 	Expect.isTrue(copied.hasBackground() && copied.hasForeground() && copied.hasBorder() && copied.hasMarker());
 	Expect.isTrue((void*)copied.background() != (void*)original.background() && copied.background() == original.background());
 	Expect.isTrue((void*)copied.foreground() != (void*)original.foreground() && copied.foreground() == original.foreground());
