@@ -77,7 +77,8 @@ struct wl_surface;
     X(GetPhysicalDeviceSurfacePresentModesKHR) \
     X(CreateDebugUtilsMessengerEXT) \
     X(DestroyDebugUtilsMessengerEXT) \
-    X(GetPhysicalDeviceFormatProperties2)
+    X(GetPhysicalDeviceFormatProperties2) \
+    X(GetPhysicalDeviceImageFormatProperties2)
 
 /* Device-level entry points of Vulkan 1.1. */
 #define BVK_DEVICE_FUNCTIONS(X) \

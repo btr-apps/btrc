@@ -1838,10 +1838,6 @@ static void case_general_blend_and_depth_only(void) {
  * zero-copy round-trip DMA-BUF import pixel verification, and fd cleanup. */
 static void case_shared_dmabuf(void) {
 #if defined(__linux__) && !defined(__ANDROID__)
-    if ((info.features & BTRC_GPU_FEATURE_SHARED_TEXTURE) == 0u || vk->texture_create_shared == NULL || vk->batch_texture_share == NULL) {
-        printf("INFO shared_dmabuf=unsupported\n");
-        return;
-    }
     enum { W = 48, H = 24 };
     BtrcGpuTextureDescriptor desc = {
         .dimension = BTRC_GPU_TEXTURE_2D,
@@ -1857,6 +1853,14 @@ static void case_shared_dmabuf(void) {
     BtrcGpuSharedTexture shared;
     memset(&shared, 0, sizeof shared);
     BtrcGpuError error = {0};
+    if ((info.features & BTRC_GPU_FEATURE_SHARED_TEXTURE) == 0u || vk->texture_create_shared == NULL || vk->batch_texture_share == NULL) {
+        if (vk->texture_create_shared != NULL) {
+            BtrcGpuTexture* refused = vk->texture_create_shared(device, &desc, &shared, &error);
+            check(refused == NULL && error.status == BTRC_GPU_UNSUPPORTED, "device without SHARED_TEXTURE must refuse texture_create_shared with UNSUPPORTED");
+        }
+        printf("INFO shared_dmabuf=unsupported\n");
+        return;
+    }
     BtrcGpuTexture* sharedTex = vk->texture_create_shared(device, &desc, &shared, &error);
     succeeded(sharedTex != NULL, &error, "texture_create_shared");
     check(shared.ioSurface == NULL, "ioSurface must be NULL on Linux Vulkan");

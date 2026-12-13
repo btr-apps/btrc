@@ -935,6 +935,10 @@ static uint32_t bvk_max_samples(VkSampleCountFlags counts) {
 
 static void bvk_device_close(BtrcGpuDevice* device);
 
+#if defined(__linux__) && !defined(__ANDROID__)
+static bool bvk_can_export_shared_format(VkPhysicalDevice physical, bool drmModifiers, VkFormat format, VkFormatFeatureFlags needed, VkImageUsageFlags usage);
+#endif
+
 static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor, BtrcGpuError* error) {
     if (!bvk_instance_ready()) {
         bvk_fail(error, BTRC_GPU_UNAVAILABLE, "Vulkan: %s", bvk.failure);
@@ -1175,8 +1179,19 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     }
     device->vk.GetDeviceQueue(device->device, queueFamily, 0, &device->queue);
     device->dmabuf = device->dmabuf && device->vk.GetMemoryFdPropertiesKHR != NULL && device->vk.GetImageMemoryRequirements2 != NULL && device->vk.BindImageMemory2 != NULL;
-    device->dmabufExport = device->dmabufExport && device->vk.GetMemoryFdKHR != NULL;
     device->drmModifiers = device->drmModifiers && device->vk.GetImageDrmFormatModifierPropertiesEXT != NULL;
+#if defined(__linux__) && !defined(__ANDROID__)
+    {
+        const VkFormatFeatureFlags sharedFeatures = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        const VkImageUsageFlags sharedUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        device->dmabufExport = device->dmabufExport
+            && device->vk.GetMemoryFdKHR != NULL
+            && (bvk_can_export_shared_format(physical, device->drmModifiers, VK_FORMAT_B8G8R8A8_UNORM, sharedFeatures, sharedUsage)
+                || bvk_can_export_shared_format(physical, device->drmModifiers, VK_FORMAT_R8G8B8A8_UNORM, sharedFeatures, sharedUsage));
+    }
+#else
+    device->dmabufExport = false;
+#endif
     device->pushDescriptors = pushDescriptors && device->vk.CmdPushDescriptorSetKHR != NULL;
 
     if (hostPointers && device->vk.GetMemoryHostPointerPropertiesEXT != NULL) {
@@ -2000,23 +2015,53 @@ static uint32_t bvk_shared_fourcc(uint32_t format) {
     }
 }
 
-/* Collects single-plane DRM modifiers supporting `needed` for `format`,
- * placing DRM_FORMAT_MOD_LINEAR (0) alone when linear supports `needed` so
- * external display consumers and CPU mappers see a linear scanout buffer. */
-static uint32_t bvk_pick_export_modifiers(BtrcGpuDevice* device, VkFormat format, VkFormatFeatureFlags needed, uint64_t* out, uint32_t capacity) {
-    if (!device->drmModifiers || bvk.GetPhysicalDeviceFormatProperties2 == NULL) { return 0u; }
+/* Returns true only when Vulkan reports DMA-BUF exportability
+ * (VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) for this format/tiling/usage. */
+static bool bvk_dmabuf_export_supported(VkPhysicalDevice physical, VkFormat format, VkImageTiling tiling, uint64_t modifier, VkImageUsageFlags usage) {
+    if (bvk.GetPhysicalDeviceImageFormatProperties2 == NULL) { return false; }
+    VkPhysicalDeviceImageDrmFormatModifierInfoEXT modInfo = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+        .drmFormatModifier = modifier,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    VkPhysicalDeviceExternalImageFormatInfo external = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+        .pNext = tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT ? &modInfo : NULL,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
+    VkPhysicalDeviceImageFormatInfo2 info = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+        .pNext = &external,
+        .format = format,
+        .type = VK_IMAGE_TYPE_2D,
+        .tiling = tiling,
+        .usage = usage,
+    };
+    VkExternalImageFormatProperties extProps = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+    VkImageFormatProperties2 out = {.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, .pNext = &extProps};
+    if (bvk.GetPhysicalDeviceImageFormatProperties2(physical, &info, &out) != VK_SUCCESS) { return false; }
+    return (extProps.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) != 0;
+}
+
+/* Collects single-plane exportable DRM modifiers supporting `needed`/`usage`
+ * for `format`, placing DRM_FORMAT_MOD_LINEAR (0) alone when linear is
+ * exportable so external display consumers and CPU mappers see a linear scanout
+ * buffer. */
+static uint32_t bvk_pick_export_modifiers(VkPhysicalDevice physical, bool drmModifiers, VkFormat format, VkFormatFeatureFlags needed, VkImageUsageFlags usage, uint64_t* out, uint32_t capacity) {
+    if (!drmModifiers || bvk.GetPhysicalDeviceFormatProperties2 == NULL) { return 0u; }
     VkDrmFormatModifierPropertiesListEXT list = {.sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT};
     VkFormatProperties2 properties = {.sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &list};
-    bvk.GetPhysicalDeviceFormatProperties2(device->physical, format, &properties);
+    bvk.GetPhysicalDeviceFormatProperties2(physical, format, &properties);
     if (list.drmFormatModifierCount == 0u) { return 0u; }
     VkDrmFormatModifierPropertiesEXT* modifiers = calloc(list.drmFormatModifierCount, sizeof *modifiers);
     if (modifiers == NULL) { return 0u; }
     list.pDrmFormatModifierProperties = modifiers;
-    bvk.GetPhysicalDeviceFormatProperties2(device->physical, format, &properties);
+    bvk.GetPhysicalDeviceFormatProperties2(physical, format, &properties);
     uint32_t count = 0u;
     for (uint32_t index = 0u; index < list.drmFormatModifierCount; index++) {
         if (modifiers[index].drmFormatModifier == 0ull && modifiers[index].drmFormatModifierPlaneCount == 1u
-            && (modifiers[index].drmFormatModifierTilingFeatures & needed) == needed) {
+            && (modifiers[index].drmFormatModifierTilingFeatures & needed) == needed
+            && bvk_dmabuf_export_supported(physical, format, VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, 0ull, usage)) {
             out[0] = 0ull;
             free(modifiers);
             return 1u;
@@ -2024,12 +2069,22 @@ static uint32_t bvk_pick_export_modifiers(BtrcGpuDevice* device, VkFormat format
     }
     for (uint32_t index = 0u; index < list.drmFormatModifierCount && count < capacity; index++) {
         if (modifiers[index].drmFormatModifierPlaneCount == 1u
-            && (modifiers[index].drmFormatModifierTilingFeatures & needed) == needed) {
+            && (modifiers[index].drmFormatModifierTilingFeatures & needed) == needed
+            && bvk_dmabuf_export_supported(physical, format, VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, modifiers[index].drmFormatModifier, usage)) {
             out[count++] = modifiers[index].drmFormatModifier;
         }
     }
     free(modifiers);
     return count;
+}
+
+static bool bvk_can_export_shared_format(VkPhysicalDevice physical, bool drmModifiers, VkFormat format, VkFormatFeatureFlags needed, VkImageUsageFlags usage) {
+    uint64_t modifiers[64];
+    if (bvk_pick_export_modifiers(physical, drmModifiers, format, needed, usage, modifiers, 64u) > 0u) { return true; }
+    VkFormatProperties props;
+    bvk.GetPhysicalDeviceFormatProperties(physical, format, &props);
+    return (props.linearTilingFeatures & needed) == needed
+        && bvk_dmabuf_export_supported(physical, format, VK_IMAGE_TILING_LINEAR, 0ull, usage);
 }
 
 static BtrcGpuTexture* bvk_texture_create_shared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuSharedTexture* shared, BtrcGpuError* error) {
@@ -2067,12 +2122,13 @@ static BtrcGpuTexture* bvk_texture_create_shared(BtrcGpuDevice* device, const Bt
     }
 
     uint64_t modifiers[64];
-    uint32_t modifierCount = bvk_pick_export_modifiers(device, format->format, needed, modifiers, 64u);
+    uint32_t modifierCount = bvk_pick_export_modifiers(device->physical, device->drmModifiers, format->format, needed, usage, modifiers, 64u);
     bool useDrmModifier = modifierCount > 0u;
     if (!useDrmModifier) {
         VkFormatProperties props;
         bvk.GetPhysicalDeviceFormatProperties(device->physical, format->format, &props);
-        if ((props.linearTilingFeatures & needed) != needed) {
+        if ((props.linearTilingFeatures & needed) != needed
+            || !bvk_dmabuf_export_supported(device->physical, format->format, VK_IMAGE_TILING_LINEAR, 0ull, usage)) {
             bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: device '%s' cannot allocate an exportable shared image for format %u and usage 0x%x", device->info.name, (unsigned)descriptor->format, (unsigned)descriptor->usage);
             return NULL;
         }
