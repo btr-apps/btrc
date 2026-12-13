@@ -117,12 +117,15 @@ class GPUViewConfiguration {
 		return twin;
 	}
 
-	/// The texture format of the depth attachment. Throws for GPU_DEPTH_NONE.
-	public GPUTextureFormat depthTextureFormat() {
-		if (self.depthFormat == GPU_DEPTH_FLOAT32) { return GPU_FORMAT_DEPTH32_FLOAT; }
-		if (self.depthFormat == GPU_DEPTH_FLOAT32_STENCIL8) { return GPU_FORMAT_DEPTH32_FLOAT_STENCIL8; }
+	/// The texture format of a depth attachment. Throws for GPU_DEPTH_NONE.
+	class GPUTextureFormat textureFormatForDepth(GPUDepthFormat format) {
+		if (format == GPU_DEPTH_FLOAT32) { return GPU_FORMAT_DEPTH32_FLOAT; }
+		if (format == GPU_DEPTH_FLOAT32_STENCIL8) { return GPU_FORMAT_DEPTH32_FLOAT_STENCIL8; }
 		throw "A GPU view configured with GPU_DEPTH_NONE has no depth format";
 	}
+
+	/// The texture format of the depth attachment. Throws for GPU_DEPTH_NONE.
+	public GPUTextureFormat depthTextureFormat() { return GPUViewConfiguration.textureFormatForDepth(self.depthFormat); }
 
 	/// The frame format a surface is asked for in `colorSpace`.
 	class GPUTextureFormat frameFormat(GPUColorSpace colorSpace) {
@@ -166,6 +169,7 @@ class GPUSurfaceRenderer {
 	private bool _capture = false;
 	private bool _preferHDR = false;
 	private bool _captureRequested = false;
+	private bool _surfaceReadable = false;
 	private bool _configured = false;
 	private bool _needsConfigure = false;
 	private GPUPresentMode _presentMode = GPU_PRESENT_VSYNC;
@@ -461,7 +465,7 @@ class GPUSurfaceRenderer {
 			targets.color(frame, GPU_LOAD_CLEAR, red, green, blue, alpha);
 		}
 		if (self._depthFormat != GPU_DEPTH_NONE) {
-			var depth = self.attachment(self._depth, frame, self.configuration().depthTextureFormat());
+			var depth = self.attachment(self._depth, frame, GPUViewConfiguration.textureFormatForDepth(self._depthFormat));
 			self._depth = depth;
 			targets.depthStencil(depth, GPU_LOAD_CLEAR, 1.0, 0).discardDepthStencil();
 		}
@@ -476,16 +480,16 @@ class GPUSurfaceRenderer {
 		return self._capture || self._captureRequested;
 	}
 
-	/// Makes the next frame capturable; the frame after it is configured
-	/// without the copy usage again, so a window frame stays framebuffer-only
-	/// where the platform composites that without a copy.
+	/// Arms capture for the next frame. On a window surface the swapchain is
+	/// configured readable once and kept readable across subsequent frames and
+	/// captures so capturing never triggers a second swapchain rebuild.
 	public void requestCapture() {
 		self.requireOpen();
 		if (self._capture || self._captureRequested) { return; }
 		var target = self._target;
 		if (target != null && (target.driverUsage() & GPU_TEXTURE_USE_COPY_SOURCE) == 0) { throw "GPU offscreen capture needs a target with GPU_TEXTURE_USE_COPY_SOURCE"; }
 		self._captureRequested = true;
-		self._needsConfigure = true;
+		if (target == null && !self._surfaceReadable) { self._needsConfigure = true; }
 	}
 
 	/// Returns the horizontal extent in pixels.
@@ -547,7 +551,8 @@ class GPUSurfaceRenderer {
 		} else {
 			configuration.extendedRange = self._preferHDR;
 		}
-		configuration.readable = self._capture || self._captureRequested;
+		bool readable = self._capture || self._captureRequested || self._surfaceReadable;
+		configuration.readable = readable;
 		configuration.transparent = self._transparent;
 		BtrcGpuError error = GPUDriver.noError();
 		bool configured = false;
@@ -580,6 +585,7 @@ class GPUSurfaceRenderer {
 		}
 		self._configured = true;
 		self._needsConfigure = false;
+		self._surfaceReadable = readable;
 		return true;
 	}
 
@@ -787,7 +793,6 @@ class GPUSurfaceRenderer {
 	private void consumeCaptureRequest() {
 		if (!self._captureRequested) { return; }
 		self._captureRequested = false;
-		if (self._target == null) { self._needsConfigure = true; }
 	}
 
 	/* Ends the frame's objects. A swapchain frame that was not presented is

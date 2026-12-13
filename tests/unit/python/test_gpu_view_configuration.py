@@ -38,4 +38,9 @@ def test_view_configuration_falls_back_in_order_and_keeps_its_attachments(fronte
     assert values["depth and samples"] == "depth32f-stencil8 4 srgb"
     assert values["attachments after a resize"] == "4"
     assert "1 or 4 samples, not 2" in values["two samples"]
+    # Four capture+normal pairs configure the swapchain readable once and reuse one readback buffer.
+    assert values["capture surface configures"] == "1"
+    assert values["capture readback buffers"] == "1"
+    # Six readbacks run in three concurrent pairs reuse the two-slot readback pool.
+    assert values["concurrent readback buffers"] == "2"
     assert output.rstrip().endswith("PASS: view configuration")

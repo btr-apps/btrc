@@ -73,8 +73,9 @@ struct BtrcGpuDevice {
 	BtrcGpuDeviceInfo info;
 	pthread_mutex_t lock;
 	pthread_cond_t idle;
-	uint64_t pending; /* batches submitted and not yet completed */
-	double lastGpuEnd; /* GPUEndTime of the last completed command buffer */
+	atomic_uint_least64_t pending;       /* batches submitted and not yet completed */
+	atomic_uint_least32_t idleWaiters;   /* threads waiting inside device_wait_idle */
+	atomic_uint_least64_t lastGpuEndBits; /* IEEE-754 bits of latest GPUEndTime */
 };
 
 struct BtrcGpuBuffer {
@@ -118,7 +119,8 @@ struct BtrcGpuFence {
 	atomic_int references;
 	pthread_mutex_t lock;
 	pthread_cond_t changed;
-	BtrcGpuFenceState state;
+	atomic_int state;                 /* BtrcGpuFenceState */
+	atomic_uint_least32_t waiters;    /* threads sleeping in fence_wait */
 	BtrcGpuError error;
 	void* completion;                 /* held block: the command buffer's completed handler */
 	BtrcGpuDevice* device;            /* of the submission in flight */
@@ -636,6 +638,9 @@ static BtrcGpuDevice* btrcMetalDeviceOpen(const BtrcGpuDeviceDescriptor* descrip
 			record->info = info;
 			pthread_mutex_init(&record->lock, NULL);
 			pthread_cond_init(&record->idle, NULL);
+			atomic_init(&record->pending, 0u);
+			atomic_init(&record->idleWaiters, 0u);
+			atomic_init(&record->lastGpuEndBits, 0u);
 		}
 		BTRC_METAL_DROP(depthDisabled);
 		BTRC_METAL_DROP(depthDescriptor);
@@ -654,12 +659,21 @@ static void btrcMetalDeviceClose(BtrcGpuDevice* device) {
 static void btrcMetalDeviceInfo(BtrcGpuDevice* device, BtrcGpuDeviceInfo* info) { *info = device->info; }
 
 static bool btrcMetalDeviceWaitIdle(BtrcGpuDevice* device, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
+	uint64_t pending = atomic_load_explicit(&device->pending, memory_order_acquire);
+	if (pending == 0u) { return true; }
+	if (timeoutNanoseconds == 0u) {
+		btrcMetalFail(error, BTRC_GPU_TIMEOUT, "Metal: %llu submitted batches are still running",
+			(unsigned long long)pending);
+		return false;
+	}
 	uint64_t deadline = btrcMetalDeadline(timeoutNanoseconds);
 	pthread_mutex_lock(&device->lock);
-	while (device->pending != 0u) {
+	atomic_fetch_add_explicit(&device->idleWaiters, 1u, memory_order_seq_cst);
+	while ((pending = atomic_load_explicit(&device->pending, memory_order_seq_cst)) != 0u) {
 		if (!btrcMetalWait(&device->idle, &device->lock, deadline)) { break; }
 	}
-	uint64_t pending = device->pending;
+	pending = atomic_load_explicit(&device->pending, memory_order_acquire);
+	atomic_fetch_sub_explicit(&device->idleWaiters, 1u, memory_order_relaxed);
 	pthread_mutex_unlock(&device->lock);
 	if (pending != 0u) {
 		btrcMetalFail(error, BTRC_GPU_TIMEOUT, "Metal: %llu submitted batches are still running",
@@ -1297,6 +1311,23 @@ static void btrcMetalBatchDiscard(BtrcGpuBatch* batch) {
 	}
 }
 
+/* Advances a monotonic GPUEndTime high-water mark without taking device->lock
+ * and returns max(start, previous end) so overlapping batches are counted once. */
+static double btrcMetalAdvanceGpuEnd(atomic_uint_least64_t* cell, double start, double end) {
+	uint64_t oldBits = atomic_load_explicit(cell, memory_order_relaxed);
+	for (;;) {
+		double prev = 0.0;
+		memcpy(&prev, &oldBits, sizeof prev);
+		double begin = start > prev ? start : prev;
+		if (!(end > prev)) { return begin; }
+		uint64_t newBits = 0u;
+		memcpy(&newBits, &end, sizeof newBits);
+		if (atomic_compare_exchange_weak_explicit(cell, &oldBits, newBits, memory_order_relaxed, memory_order_relaxed)) {
+			return begin;
+		}
+	}
+}
+
 /* Runs once per finished command buffer, on a Metal thread. */
 static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> completed) {
 	BtrcGpuDevice* device = fence->device;
@@ -1312,10 +1343,7 @@ static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> com
 		 * how long the GPU was busy. */
 		double start = (double)completed.GPUStartTime;
 		double end = (double)completed.GPUEndTime;
-		pthread_mutex_lock(&device->lock);
-		double begin = start > device->lastGpuEnd ? start : device->lastGpuEnd;
-		if (end > device->lastGpuEnd) { device->lastGpuEnd = end; }
-		pthread_mutex_unlock(&device->lock);
+		double begin = btrcMetalAdvanceGpuEnd(&device->lastGpuEndBits, start, end);
 		if (!hadError && end >= begin && start > 0.0) { gpuNs = (uint64_t)((end - begin) * 1e9); }
 	}
 	/* Prefer the portable C11 bridge when registered so active dual
@@ -1332,10 +1360,10 @@ static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> com
 			legacyTel->recordAllocatedBytes(allocBytes);
 		}
 	}
-	pthread_mutex_lock(&fence->lock);
+	BtrcGpuFenceState nextState;
 	if (!hadError) {
 		atomic_store_explicit(&fence->gpuNs, gpuNs, memory_order_relaxed);
-		fence->state = BTRC_GPU_FENCE_SIGNALED;
+		nextState = BTRC_GPU_FENCE_SIGNALED;
 	} else {
 		NSError* failure = completed.error;
 		BtrcGpuStatus status = BTRC_GPU_INTERNAL;
@@ -1348,22 +1376,28 @@ static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> com
 #pragma clang diagnostic pop
 #endif
 		btrcMetalFail(&fence->error, status, "Metal: the batch failed: %s", btrcMetalReason(failure));
-		fence->state = BTRC_GPU_FENCE_FAILED;
+		nextState = BTRC_GPU_FENCE_FAILED;
 	}
 	fence->device = NULL;
 	fence->presentedSurface = NULL;
-	pthread_cond_broadcast(&fence->changed);
-	pthread_mutex_unlock(&fence->lock);
+	atomic_store_explicit(&fence->state, (int)nextState, memory_order_seq_cst);
+	if (atomic_load_explicit(&fence->waiters, memory_order_seq_cst) > 0u) {
+		pthread_mutex_lock(&fence->lock);
+		pthread_cond_broadcast(&fence->changed);
+		pthread_mutex_unlock(&fence->lock);
+	}
 	btrcMetalFenceRelease(fence);
 	if (presentedSurface != NULL) {
 		atomic_fetch_sub(&presentedSurface->inFlight, 1);
 		btrcMetalSurfaceRelease(presentedSurface);
 	}
 	btrcMetalCloseBatch(serial);
-	pthread_mutex_lock(&device->lock);
-	device->pending--;
-	pthread_cond_broadcast(&device->idle);
-	pthread_mutex_unlock(&device->lock);
+	uint64_t previous = atomic_fetch_sub_explicit(&device->pending, 1u, memory_order_seq_cst);
+	if (previous == 1u && atomic_load_explicit(&device->idleWaiters, memory_order_seq_cst) > 0u) {
+		pthread_mutex_lock(&device->lock);
+		pthread_cond_broadcast(&device->idle);
+		pthread_mutex_unlock(&device->lock);
+	}
 	btrcMetalDeviceRelease(device);
 }
 
@@ -1396,7 +1430,8 @@ static BtrcGpuFence* btrcMetalFenceTake(void) {
 		}
 	}
 	atomic_init(&fence->references, 2);
-	fence->state = BTRC_GPU_FENCE_PENDING;
+	atomic_init(&fence->state, (int)BTRC_GPU_FENCE_PENDING);
+	atomic_init(&fence->waiters, 0u);
 	memset(&fence->error, 0, sizeof fence->error);
 	atomic_store_explicit(&fence->gpuNs, BTRC_GPU_EXECUTION_UNAVAILABLE, memory_order_relaxed);
 	fence->nextFree = NULL;
@@ -1420,9 +1455,7 @@ static BtrcGpuFence* btrcMetalBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* err
 		void* presentedDrawableRaw = batch->presentedDrawable;
 		batch->presentedDrawable = NULL;
 		atomic_fetch_add(&device->references, 1);
-		pthread_mutex_lock(&device->lock);
-		device->pending++;
-		pthread_mutex_unlock(&device->lock);
+		atomic_fetch_add_explicit(&device->pending, 1u, memory_order_acq_rel);
 		id<MTLCommandBuffer> commands = BTRC_METAL(id<MTLCommandBuffer>, batch->commands);
 		if (presentedSurface != NULL && presentedDrawableRaw != NULL) {
 			/* The iOS simulator's MTLDrawable declares no presented handler, so
@@ -1839,19 +1872,24 @@ static bool btrcMetalBatchDrawIndirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pip
 /* ------------------------------------------------------------------ */
 
 static BtrcGpuFenceState btrcMetalFenceState(BtrcGpuFence* fence) {
-	pthread_mutex_lock(&fence->lock);
-	BtrcGpuFenceState state = fence->state;
-	pthread_mutex_unlock(&fence->lock);
-	return state;
+	return (BtrcGpuFenceState)atomic_load_explicit(&fence->state, memory_order_acquire);
 }
 
 static BtrcGpuFenceState btrcMetalFenceWait(BtrcGpuFence* fence, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
+	BtrcGpuFenceState state = (BtrcGpuFenceState)atomic_load_explicit(&fence->state, memory_order_acquire);
+	if (state != BTRC_GPU_FENCE_PENDING) {
+		if (state == BTRC_GPU_FENCE_FAILED && error != NULL) { *error = fence->error; }
+		return state;
+	}
+	if (timeoutNanoseconds == 0u) { return BTRC_GPU_FENCE_PENDING; }
 	uint64_t deadline = btrcMetalDeadline(timeoutNanoseconds);
 	pthread_mutex_lock(&fence->lock);
-	while (fence->state == BTRC_GPU_FENCE_PENDING) {
+	atomic_fetch_add_explicit(&fence->waiters, 1u, memory_order_seq_cst);
+	while ((state = (BtrcGpuFenceState)atomic_load_explicit(&fence->state, memory_order_seq_cst)) == BTRC_GPU_FENCE_PENDING) {
 		if (!btrcMetalWait(&fence->changed, &fence->lock, deadline)) { break; }
 	}
-	BtrcGpuFenceState state = fence->state;
+	atomic_fetch_sub_explicit(&fence->waiters, 1u, memory_order_relaxed);
+	state = (BtrcGpuFenceState)atomic_load_explicit(&fence->state, memory_order_acquire);
 	if (state == BTRC_GPU_FENCE_FAILED && error != NULL) { *error = fence->error; }
 	pthread_mutex_unlock(&fence->lock);
 	return state;
@@ -1863,11 +1901,11 @@ static void btrcMetalFenceDestroy(BtrcGpuFence* fence) {
 
 /* GPUStartTime to GPUEndTime of the finished command buffer. */
 static bool btrcMetalFenceGpuTime(BtrcGpuFence* fence, uint64_t* nanoseconds) {
-	pthread_mutex_lock(&fence->lock);
-	bool known = fence->state == BTRC_GPU_FENCE_SIGNALED;
+	if ((BtrcGpuFenceState)atomic_load_explicit(&fence->state, memory_order_acquire) != BTRC_GPU_FENCE_SIGNALED) {
+		return false;
+	}
 	uint64_t gpuNs = atomic_load_explicit(&fence->gpuNs, memory_order_relaxed);
-	pthread_mutex_unlock(&fence->lock);
-	if (!known || gpuNs == BTRC_GPU_EXECUTION_UNAVAILABLE) { return false; }
+	if (gpuNs == BTRC_GPU_EXECUTION_UNAVAILABLE) { return false; }
 	*nanoseconds = gpuNs;
 	return true;
 }
@@ -2140,9 +2178,7 @@ static bool btrcMetalSurfaceAcquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame
 		int unpresented = atomic_load(&surface->unpresented);
 		uint64_t nowNs = btrcMetalNow();
 		uint64_t lastNs = atomic_load(&surface->lastPresentNs);
-		pthread_mutex_lock(&surface->device->lock);
-		uint64_t devicePending = surface->device->pending;
-		pthread_mutex_unlock(&surface->device->lock);
+		uint64_t devicePending = atomic_load_explicit(&surface->device->pending, memory_order_acquire);
 		/* When compute work shares the device queue with an already in-flight present,
 		 * avoid acquiring a second drawable that would block in [layer nextDrawable]
 		 * until the compute backlog drains. */

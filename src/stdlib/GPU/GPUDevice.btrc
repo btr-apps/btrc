@@ -66,6 +66,9 @@ class GPUDevice {
 	private unsigned long long _totalMemory = 0ULL;
 	private int _dependents = 0;
 	private bool _closeRequested = false;
+	/* Two idle readback staging buffers reused across GPUReadback captures. */
+	private GPUStagingBuffer? _readbackSlot0 = null;
+	private GPUStagingBuffer? _readbackSlot1 = null;
 
 	/// Creates a closed device. The open factories select and attach a driver.
 	public GPUDevice() {}
@@ -284,7 +287,62 @@ class GPUDevice {
 		if (self._dependents == 0 && self._closeRequested) { self.closeDriver(); }
 	}
 
+	/// For GPUReadback: returns an idle pooled readback staging buffer of at
+	/// least `byteCount` bytes, or creates a fresh one when neither pooled slot
+	/// fits.
+	public GPUStagingBuffer driverAcquireReadback(unsigned long long byteCount) {
+		var slot0 = self._readbackSlot0;
+		var slot1 = self._readbackSlot1;
+		unsigned long long cap0 = 0ULL;
+		unsigned long long cap1 = 0ULL;
+		bool fit0 = false;
+		bool fit1 = false;
+		if (slot0 != null) {
+			cap0 = slot0.capacity();
+			fit0 = cap0 >= byteCount && cap0 / 4ULL <= byteCount;
+		}
+		if (slot1 != null) {
+			cap1 = slot1.capacity();
+			fit1 = cap1 >= byteCount && cap1 / 4ULL <= byteCount;
+		}
+		if (fit0 && (!fit1 || cap0 <= cap1) && slot0 != null) {
+			self._readbackSlot0 = self._readbackSlot1;
+			self._readbackSlot1 = null;
+			slot0.resetByteCount(byteCount);
+			return slot0;
+		}
+		if (fit1 && slot1 != null) {
+			self._readbackSlot1 = null;
+			slot1.resetByteCount(byteCount);
+			return slot1;
+		}
+		return GPUStagingBuffer.readback(self.driverDevice(), byteCount);
+	}
+
+	/// For GPUReadback: returns a completed readback staging buffer to the
+	/// two-slot LRU pool, or closes it when the device is closing.
+	public void driverReleaseReadback(GPUStagingBuffer staging) {
+		if (self._driver == null || self._closeRequested) {
+			staging.close();
+			return;
+		}
+		var evicted = self._readbackSlot1;
+		self._readbackSlot1 = self._readbackSlot0;
+		self._readbackSlot0 = staging;
+		if (evicted != null) { evicted.close(); }
+	}
+
+	private void releaseReadbackPool() {
+		var slot0 = self._readbackSlot0;
+		self._readbackSlot0 = null;
+		if (slot0 != null) { slot0.close(); }
+		var slot1 = self._readbackSlot1;
+		self._readbackSlot1 = null;
+		if (slot1 != null) { slot1.close(); }
+	}
+
 	private void closeDriver() {
+		self.releaseReadbackPool();
 		if (self._driver == null) { return; }
 		btrc_gpu_device_close(self._driver);
 		self._driver = null;
@@ -296,6 +354,7 @@ class GPUDevice {
 	public CallbackCancellation close() {
 		if (self._state != GPU_DEVICE_FAILED) { self._state = GPU_DEVICE_CLOSED; }
 		self._closeRequested = true;
+		self.releaseReadbackPool();
 		if (self._dependents == 0) { self.closeDriver(); }
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}

@@ -1,0 +1,90 @@
+// BTRC_TEST_REQUIRES: gpu
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPURenderPipeline;
+import Library.GPU.GPURenderPass;
+import Library.GPU.GPUTexture;
+import Library.GPU.GPUBuffer;
+import Library.Testing.Expect;
+
+struct Varyings {
+	@position Float4 clip;
+	@flat int vertexTag;
+	@flat int instanceTag;
+}
+
+struct Vertex {
+	Float2 position;
+	int tag;
+}
+
+@gpu(vertex) Varyings place(VertexContext vertex, @vertex_input Vertex corner) {
+	Varyings out;
+	out.clip = Float4(corner.position, 0.5f, 1.0f);
+	out.vertexTag = corner.tag;
+	out.instanceTag = vertex.instanceIndex;
+	return out;
+}
+
+@gpu(pixel) Float4 shade(Varyings input, int wantVertex, int wantInstance) {
+	if (input.vertexTag == wantVertex && input.instanceTag == wantInstance) {
+		return Float4(0.0f, 1.0f, 0.0f, 1.0f);
+	}
+	return Float4(1.0f, 0.0f, 0.0f, 1.0f);
+}
+
+int main() {
+	if (!GPUDevice.isAvailable()) {
+		print("SKIP: requires a GPU device");
+		return 77;
+	}
+	var device = GPUDevice.openHeadless();
+	var target = GPUTexture2D.create(device, 4, 4, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_COPY_SOURCE, false);
+	Array<Vertex> corners = Array(6);
+	for (int i = 0; i < 6; i++) {
+		int local = i % 3;
+		Vertex corner;
+		corner.position = local == 0 ? Float2(-1.0f, -1.0f) : local == 1 ? Float2(3.0f, -1.0f) : Float2(-1.0f, 3.0f);
+		corner.tag = i < 3 ? 1 : 9;
+		corners.set(i, corner);
+	}
+	var vertices = new GPUBuffer<Vertex>(device, 6, GPU_BUFFER_SHARED, GPU_BUFFER_USE_VERTEX);
+	vertices.write(corners);
+	Array<uint> indices = Array(6);
+	indices.set(0, 0u);
+	indices.set(1, 1u);
+	indices.set(2, 2u);
+	indices.set(3, 0u);
+	indices.set(4, 1u);
+	indices.set(5, 2u);
+	var indexBuffer = new GPUBuffer<uint>(device, 6, GPU_BUFFER_SHARED, GPU_BUFFER_USE_INDEX);
+	indexBuffer.write(indices);
+
+	var pipeline = GPURenderPipeline.create(device, place, shade, GPURenderState().colorTarget(GPU_FORMAT_RGBA8_UNORM, GPU_BLEND_NONE));
+
+	/* Non-indexed drawRange with firstVertex=3 and firstInstance=5. */
+	var batch = GPUCommandBatch.begin(device);
+	var pass = batch.beginRenderPass(GPURenderTargets().color(target, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0));
+	pass.setVertexBuffer(0, vertices);
+	pass.drawRange(pipeline, 3, 1, 3, 5, 9, 5);
+	pass.end();
+	batch.submitAndWait();
+	var firstImage = target.readbackImage();
+	var p0 = firstImage.pixel(2, 2);
+	Expect.isTrue(p0.green == 255 && p0.red == 0 && p0.blue == 0 && p0.alpha == 255);
+
+	/* Indexed drawIndexedRange with firstIndex=3, baseVertex=3, firstInstance=7. */
+	var batch2 = GPUCommandBatch.begin(device);
+	var pass2 = batch2.beginRenderPass(GPURenderTargets().color(target, GPU_LOAD_CLEAR, 0.0, 0.0, 0.0, 1.0));
+	pass2.setVertexBuffer(0, vertices);
+	pass2.setIndexBuffer(indexBuffer, GPU_INDEX_UINT32);
+	pass2.drawIndexedRange(pipeline, 3, 1, 3, 3, 7, 9, 7);
+	pass2.end();
+	batch2.submitAndWait();
+	var secondImage = target.readbackImage();
+	var p1 = secondImage.pixel(2, 2);
+	Expect.isTrue(p1.green == 255 && p1.red == 0 && p1.blue == 0 && p1.alpha == 255);
+
+	print("PASS: GpuDrawRange");
+	return 0;
+}

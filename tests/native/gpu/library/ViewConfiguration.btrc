@@ -3,7 +3,10 @@
  * every step of the fallback chain is reached without a monitor
  * (docs/design/gpu-native.md, "View configuration"). Driven by
  * test_gpu_view_configuration.py. */
+import Library.GPU.GPUBuffer;
+import Library.GPU.GPUCommandBatch;
 import Library.GPU.GPUDevice;
+import Library.GPU.GPUReadback;
 import Library.GPU.GPURenderPipeline;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.GPU.GPUTexture;
@@ -98,6 +101,45 @@ int main() {
 	if (!renderer.present()) { throw renderer.error(); }
 	print(f"attachments after a resize: {fakeGpuCallCount("texture_create") - textures}");
 	try { renderer.configure(GPUViewConfiguration().samples(2)); } catch (string error) { print(f"two samples: {error}"); }
+
+	/* Repeated requestCapture() configures the swapchain readable at most once
+	 * (zero rebuilds after capture or on later captures) and reuses pooled
+	 * readback staging buffers. */
+	uint configuresBeforeCapture = fakeGpuCallCount("surface_configure");
+	uint buffersBeforeCapture = fakeGpuCallCount("buffer_create");
+	for (int round = 0; round < 4; round++) {
+		renderer.requestCapture();
+		if (renderer.beginFrame(0.0, 0.0, 0.0) != GPU_SURFACE_FRAME_READY) { throw renderer.error(); }
+		var capture = GPUReadback.create(renderer);
+		if (!capture.submit()) { throw capture.error(); }
+		if (capture.wait() != GPU_READBACK_READY) { throw capture.error(); }
+		var capturedBytes = capture.takeBytes();
+		if (capturedBytes.length != 96 * 48 * 4) { throw "Unexpected surface capture size"; }
+		/* A normal frame after capture must not rebuild the swapchain. */
+		if (renderer.beginFrame(0.0, 0.0, 0.0) != GPU_SURFACE_FRAME_READY) { throw renderer.error(); }
+		if (!renderer.present()) { throw renderer.error(); }
+	}
+	print(f"capture surface configures: {fakeGpuCallCount("surface_configure") - configuresBeforeCapture}");
+	print(f"capture readback buffers: {fakeGpuCallCount("buffer_create") - buffersBeforeCapture}");
+
+	/* Two concurrent readbacks repeated across 3 rounds reuse the two-slot pool. */
+	var sourceBuffer = new GPUBuffer<uint>(device, 16);
+	uint buffersBeforeConcurrent = fakeGpuCallCount("buffer_create");
+	for (int round = 0; round < 3; round++) {
+		var batchA = GPUCommandBatch.begin(device);
+		var rbA = GPUReadback.ofBuffer(batchA, sourceBuffer, 0L, 64L);
+		var batchB = GPUCommandBatch.begin(device);
+		var rbB = GPUReadback.ofBuffer(batchB, sourceBuffer, 0L, 64L);
+		if (!rbA.submit() || !rbB.submit()) { throw "Concurrent readback submit failed"; }
+		if (rbA.wait() != GPU_READBACK_READY || rbB.wait() != GPU_READBACK_READY) { throw "Concurrent readback wait failed"; }
+		var bytesA = rbA.takeBytes();
+		var bytesB = rbB.takeBytes();
+		if (bytesA.length != 64 || bytesB.length != 64) { throw "Unexpected buffer readback size"; }
+		batchA.close();
+		batchB.close();
+	}
+	print(f"concurrent readback buffers: {fakeGpuCallCount("buffer_create") - buffersBeforeConcurrent}");
+	sourceBuffer.close();
 
 	renderer.close();
 	device.close();

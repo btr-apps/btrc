@@ -75,7 +75,7 @@ class GPUReadback implements ICallbackRegistration {
 		self._format = format;
 		self._texels = true;
 		self._byteCount = rowBytes * (unsigned long long)height;
-		var staging = GPUStagingBuffer.readback(self._device.driverDevice(), self._byteCount);
+		var staging = self._device.driverAcquireReadback(self._byteCount);
 		self._staging = staging;
 		var region = GPUDriver.region(texture, 0, 0, 0, width, height, 1);
 		BtrcGpuTexelLayout layout;
@@ -87,7 +87,7 @@ class GPUReadback implements ICallbackRegistration {
 	}
 
 	private void recordBytes(GPUCommandBatch batch, IGPUBuffer source, unsigned long long byteOffset) {
-		var staging = GPUStagingBuffer.readback(self._device.driverDevice(), self._byteCount);
+		var staging = self._device.driverAcquireReadback(self._byteCount);
 		self._staging = staging;
 		BtrcGpuError error = GPUDriver.noError();
 		if (!btrc_gpu_batch_copy_buffer(batch.driverBatch(), source.driverBuffer(), byteOffset, staging.driverBuffer(), 0ULL, self._byteCount, &error)) { throw GPUDriver.describe(error); }
@@ -304,9 +304,16 @@ class GPUReadback implements ICallbackRegistration {
 	private void dropResources() {
 		var staging = self._staging;
 		self._staging = null;
-		if (staging != null) { staging.close(); }
 		var fence = self._fence;
 		self._fence = null;
+		if (staging != null) {
+			bool completed = self._state == GPU_READBACK_READY || (fence != null && fence.state() != GPU_FENCE_PENDING);
+			if (completed) {
+				self._device.driverReleaseReadback(staging);
+			} else {
+				staging.close();
+			}
+		}
 		if (fence != null) { fence.driverRelease(); }
 		self._surface = null;
 		self._batch = null;

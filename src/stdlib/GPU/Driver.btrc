@@ -119,6 +119,7 @@ class GPUStagingBuffer {
 	private BtrcGpuBuffer* _buffer = null;
 	private unsigned char* _bytes = null;
 	private unsigned long long _byteCount = 0ULL;
+	private unsigned long long _capacity = 0ULL;
 
 	private GPUStagingBuffer(BtrcGpuDevice* device, unsigned long long byteCount, uint32_t storage) {
 		if (byteCount == 0ULL) { throw "GPU staging buffer must hold at least one byte"; }
@@ -138,6 +139,7 @@ class GPUStagingBuffer {
 		}
 		self._device = device;
 		self._byteCount = byteCount;
+		self._capacity = byteCount;
 	}
 
 	/* Host-written bytes for a copy to the GPU. */
@@ -166,6 +168,14 @@ class GPUStagingBuffer {
 	}
 
 	public unsigned long long byteCount() { return self._byteCount; }
+
+	public unsigned long long capacity() { return self._capacity; }
+
+	/* Reuses this buffer for a transfer of at most capacity() bytes. */
+	public void resetByteCount(unsigned long long byteCount) {
+		if (byteCount == 0ULL || byteCount > self._capacity) { throw "GPU staging buffer resize exceeds its capacity"; }
+		self._byteCount = byteCount;
+	}
 
 	public BtrcGpuBuffer* driverBuffer() { return self._buffer; }
 

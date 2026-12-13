@@ -200,11 +200,27 @@ class GPURenderPass {
 		self.recorded(btrc_gpu_batch_draw(self.open(), pipeline.driverPipeline(), &arguments, (uint32_t)vertexCount, (uint32_t)instanceCount, 0u, 0u, &error), error);
 	}
 
+	/// Records a draw starting at `firstVertex` and `firstInstance`, with the
+	/// pipeline's vertex and pixel shader arguments.
+	public void drawRange(GPURenderPipeline pipeline, int vertexCount, int instanceCount, int firstVertex, int firstInstance, GPUArguments arguments) {
+		if (vertexCount < 0 || instanceCount < 0 || firstVertex < 0 || firstInstance < 0) { throw "GPU draw counts and starting indices must not be negative"; }
+		BtrcGpuError error = GPUDriver.noError();
+		self.recorded(btrc_gpu_batch_draw(self.open(), pipeline.driverPipeline(), &arguments, (uint32_t)vertexCount, (uint32_t)instanceCount, (uint32_t)firstVertex, (uint32_t)firstInstance, &error), error);
+	}
+
 	/// Records an indexed draw using the bound index buffer, base vertex and shader arguments.
 	public void drawIndexed(GPURenderPipeline pipeline, int indexCount, int instanceCount, int firstIndex, int baseVertex, GPUArguments arguments) {
 		if (indexCount < 0 || instanceCount < 0 || firstIndex < 0) { throw "GPU indexed draw counts and first index must not be negative"; }
 		BtrcGpuError error = GPUDriver.noError();
 		self.recorded(btrc_gpu_batch_draw_indexed(self.open(), pipeline.driverPipeline(), &arguments, (uint32_t)indexCount, (uint32_t)instanceCount, (uint32_t)firstIndex, (int32_t)baseVertex, 0u, &error), error);
+	}
+
+	/// Records an indexed draw starting at `firstIndex`, `baseVertex` and
+	/// `firstInstance`, with the pipeline's vertex and pixel shader arguments.
+	public void drawIndexedRange(GPURenderPipeline pipeline, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance, GPUArguments arguments) {
+		if (indexCount < 0 || instanceCount < 0 || firstIndex < 0 || firstInstance < 0) { throw "GPU indexed draw counts and starting indices must not be negative"; }
+		BtrcGpuError error = GPUDriver.noError();
+		self.recorded(btrc_gpu_batch_draw_indexed(self.open(), pipeline.driverPipeline(), &arguments, (uint32_t)indexCount, (uint32_t)instanceCount, (uint32_t)firstIndex, (int32_t)baseVertex, (uint32_t)firstInstance, &error), error);
 	}
 
 	/// `drawCount` draws of four uint words each (vertex count, instance
