@@ -537,7 +537,7 @@ static BtrcShimControl* btrcEmbeddedWebCreate(unsigned int id) {
 		if (!gtk_init_check()) { return NULL; }
 		static const BtrcEmbeddedWebSnapshots snapshots = {&btrcGtkWebMethods, btrcGtkWebBorrow};
 		btrcEmbeddedWebRegisterSnapshots(&snapshots);
-		btrcExternalControlRegisterPoller(btrcGtkWebPoll, NULL);
+		btrcShimExternalRegisterPoller(btrcGtkWebPoll, NULL);
 		btrcGtkWebInitialized = true;
 	}
 	BtrcGtkWeb* web = g_new0(BtrcGtkWeb, 1);

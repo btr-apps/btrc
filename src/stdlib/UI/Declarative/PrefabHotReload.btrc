@@ -10,6 +10,7 @@
 //! var watcher = PrefabWatcher();
 //! watcher.watch("ui/TrackRow.prefab.toml");
 //! int updated = watcher.poll();
+//! if (updated < 0) { return 1; }
 //! watcher.dispose();
 //! ```
 

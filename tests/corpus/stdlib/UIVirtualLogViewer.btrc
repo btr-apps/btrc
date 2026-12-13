@@ -164,5 +164,6 @@ int main() {
 		return 18;
 	}
 	print("themed_and_clear_ok");
+	print("PASS");
 	return 0;
 }

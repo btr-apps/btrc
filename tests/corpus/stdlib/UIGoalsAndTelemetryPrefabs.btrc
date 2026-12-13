@@ -421,6 +421,7 @@ int main() {
 		}
 		sharedDrawer.close();
 		print("shared_player_and_variant_ok");
+		print("PASS");
 
 		drawer.close();
 		bridge.close();

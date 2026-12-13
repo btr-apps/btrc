@@ -21,7 +21,21 @@ class PlatformSymbols {
 	///
 	/// @param pixels the mask's side in pixels
 	/// @returns null: `VectorIcon` draws the bundled drawing instead
-	class Image? render(IconSymbol symbol, int pixels) { return null; }
+	public Image? mask(int pixels) {
+		(void)pixels;
+		return null;
+	}
+
+	/// There is no system symbol to draw here.
+	///
+	/// @param symbol the logical icon
+	/// @param pixels the mask's side in pixels
+	/// @returns null: `VectorIcon` draws the bundled drawing instead
+	class Image? render(IconSymbol symbol, int pixels) {
+		(void)symbol;
+		(void)pixels;
+		return null;
+	}
 
 	/// The icon theme's name for `symbol`, for hosts that draw theme icons
 	/// themselves.

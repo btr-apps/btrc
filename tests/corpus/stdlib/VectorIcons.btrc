@@ -14,7 +14,7 @@ double area(Image mask) {
 
 void table() {
 	var names = IconSymbols.names();
-	Expect.intEq(names.length, 61);
+	Expect.intEq(names.length, 62);
 	for name in names {
 		var symbol = IconSymbols.find(name);
 		Expect.isTrue(symbol != null, f"{name} is in the table");

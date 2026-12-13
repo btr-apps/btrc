@@ -591,19 +591,25 @@ class RecycledRing implements IRecycledListBackend {
 /// 	public long long key(int index) { return (long long)index; }
 /// 	public IView create(int kind) { return GUI.createLabel(""); }
 /// 	@ui
-/// 	public void bind(IView slot, int kind, int index) { ((ILabel)slot).setText(f"Row {index}"); }
+/// 	public void bind(IView slot, int kind, int index) {
+/// 		var label = (ILabel?)slot;
+/// 		if (label != null) { label.setText(f"Row {index}"); }
+/// 	}
 /// 	@ui
 /// 	public void unbind(IView slot, int kind, int index) {}
 /// }
 ///
-/// GUI.initialize();
-/// var window = GUI.createWindow("Numbers", 360.0, 480.0);
-/// var list = RecycledViewList(Numbers());
-/// window.attachRoot(list.root());
-/// list.arrange(0.0, 0.0, 360.0, 480.0);
-/// list.scrollToRow(99999, RECYCLED_ROW_END);
-/// window.show();
-/// GUI.run();
+/// int main() {
+/// 	GUI.initialize();
+/// 	var window = GUI.createWindow("Numbers", 360.0, 480.0);
+/// 	var list = RecycledViewList(Numbers());
+/// 	window.attachRoot(list.root());
+/// 	list.arrange(0.0, 0.0, 360.0, 480.0);
+/// 	list.scrollToRow(99999, RECYCLED_ROW_END);
+/// 	window.show();
+/// 	GUI.run();
+/// 	return 0;
+/// }
 /// ```
 class RecycledViewList {
 	private IRecycledListBackend _backend;

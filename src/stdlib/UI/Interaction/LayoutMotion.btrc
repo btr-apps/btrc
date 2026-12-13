@@ -146,14 +146,12 @@ class LayoutMotion {
 		self._elementCapacity = capacity;
 	}
 
-	@alloc(none)
-	private void reindex() {
+	@alloc(none) private void reindex() {
 		self._indexStamp++;
 		for (int slot = 0; slot < self._slotCount; slot++) { self.indexSlot(slot); }
 	}
 
-	@alloc(none)
-	private void indexSlot(int slot) {
+	@alloc(none) private void indexSlot(int slot) {
 		int mask = self._indexSlots - 1;
 		int position = (int)(self._slots[slot].id.value & (uint64_t)mask);
 		while (self._indexStamps[position] == self._indexStamp) { position = (position + 1) & mask; }
@@ -161,8 +159,7 @@ class LayoutMotion {
 		self._index[position] = slot;
 	}
 
-	@alloc(none)
-	private int find(UIId id) {
+	@alloc(none) private int find(UIId id) {
 		if (self._indexSlots == 0) { return -1; }
 		int mask = self._indexSlots - 1;
 		int position = (int)(id.value & (uint64_t)mask);
@@ -175,8 +172,7 @@ class LayoutMotion {
 	}
 
 	/* The slot for `id`, made at rest when it is new; -1 when full. */
-	@alloc(none)
-	private int slotFor(UIId id) {
+	@alloc(none) private int slotFor(UIId id) {
 		int slot = self.find(id);
 		if (slot >= 0) { return slot; }
 		if (self._slotCount >= self._slotCapacity) { return -1; }
@@ -202,8 +198,7 @@ class LayoutMotion {
 	/// element should animate, while building.
 	///
 	/// @param id the element
-	@alloc(none)
-	public void animate(UIId id) {
+	@alloc(none) public void animate(UIId id) {
 		int slot = self.slotFor(id);
 		if (slot < 0) {
 			self._wantedOverflow++;
@@ -219,23 +214,20 @@ class LayoutMotion {
 	///
 	/// @param id the element
 	/// @param transitionId the shared name, such as `"photo-42"`
-	@alloc(none)
-	public void share(UIId id, string transitionId) {
+	@alloc(none) public void share(UIId id, string transitionId) {
 		self.animate(id);
 		int slot = self.find(id);
 		if (slot >= 0) { self._slots[slot].share = UIIds.of(transitionId).value; }
 	}
 
-	@alloc(none)
-	private void jumpTo(int slot, BoundingBox box) {
+	@alloc(none) private void jumpTo(int slot, BoundingBox box) {
 		self._slots[slot].x = Springs.at((double)box.x);
 		self._slots[slot].y = Springs.at((double)box.y);
 		self._slots[slot].width = Springs.at((double)box.width);
 		self._slots[slot].height = Springs.at((double)box.height);
 	}
 
-	@alloc(none)
-	private void retarget(int slot, BoundingBox box) {
+	@alloc(none) private void retarget(int slot, BoundingBox box) {
 		self._slots[slot].x = Springs.retarget(self._slots[slot].x, (double)box.x);
 		self._slots[slot].y = Springs.retarget(self._slots[slot].y, (double)box.y);
 		self._slots[slot].width = Springs.retarget(self._slots[slot].width, (double)box.width);
@@ -243,15 +235,13 @@ class LayoutMotion {
 		self._slots[slot].moving = true;
 	}
 
-	@alloc(none)
-	private BoundingBox shown(int slot) {
+	@alloc(none) private BoundingBox shown(int slot) {
 		MotionSlot* item = &self._slots[slot];
 		return BoundingBoxes.of((float)item->x.position, (float)item->y.position, (float)item->width.position, (float)item->height.position);
 	}
 
 	/* The leaving slot with a shared key, or -1. */
-	@alloc(none)
-	private int leaving(uint64_t share, int except) {
+	@alloc(none) private int leaving(uint64_t share, int except) {
 		if (share == 0ULL) { return -1; }
 		for (int slot = 0; slot < self._slotCount; slot++) {
 			if (slot != except && self._slots[slot].exiting && self._slots[slot].share == share) { return slot; }
@@ -273,10 +263,10 @@ class LayoutMotion {
 			self.reserveElements(capacity);
 		}
 		self.step(layout);
+		if (self._animating) { self._driver.keepRunning(); }
 	}
 
-	@alloc(none)
-	private void step(UILayoutArena layout) {
+	@alloc(none) private void step(UILayoutArena layout) {
 		double now = self._driver.now;
 		double elapsed = self._started ? now - self._lastTime : 0.0;
 		if (elapsed < 0.0) { elapsed = 0.0; }
@@ -360,14 +350,12 @@ class LayoutMotion {
 		self.reindex();
 		self.place(layout);
 		self._frame++;
-		if (self._animating) { self._driver.keepRunning(); }
 	}
 
 	/* Shown boxes in tree order: an element with moving springs shows its
 	 * springs' box; any other element moves with its nearest animated
 	 * ancestor. */
-	@alloc(none)
-	private void place(UILayoutArena layout) {
+	@alloc(none) private void place(UILayoutArena layout) {
 		self._elements = layout.length;
 		for (int element = 0; element < self._elements; element++) {
 			BoundingBox solved = layout.box(element);
@@ -402,8 +390,7 @@ class LayoutMotion {
 	/// @param layout the solved arena `update` read
 	/// @param element the element's index
 	/// @returns its shown box: its solved box when nothing moves it
-	@alloc(none)
-	public BoundingBox box(UILayoutArena layout, int element) {
+	@alloc(none) public BoundingBox box(UILayoutArena layout, int element) {
 		if (element < 0 || element >= self._elements) { return layout.box(element); }
 		return self._boxes[element];
 	}
@@ -413,8 +400,7 @@ class LayoutMotion {
 	///
 	/// @param element the element's index
 	/// @returns the opacity from 0 to 1
-	@alloc(none)
-	public float opacity(int element) {
+	@alloc(none) public float opacity(int element) {
 		if (element < 0 || element >= self._elements) { return 1.0f; }
 		return self._opacities[element];
 	}
@@ -428,8 +414,7 @@ class LayoutMotion {
 	///
 	/// @param index from 0 to `exitCount - 1`
 	/// @returns its identity, box and opacity
-	@alloc(none)
-	public MotionExit exit(int index) {
+	@alloc(none) public MotionExit exit(int index) {
 		if (index < 0 || index >= self._exitCount) { throw "LayoutMotion: exit index out of range"; }
 		return self._exits[index];
 	}

@@ -26,9 +26,18 @@ import Library.UI.Native.IView;
 /// 	public long long key(int index) { return (long long)index; }
 /// 	public IView create(int kind) { return GUI.createLabel(""); }
 /// 	@ui
-/// 	public void bind(IView slot, int kind, int index) { ((ILabel)slot).setText(kind == 1 ? f"Album {index / 50}" : f"Song {index}"); }
+/// 	public void bind(IView slot, int kind, int index) {
+/// 		var label = (ILabel?)slot;
+/// 		if (label != null) { label.setText(kind == 1 ? f"Album {index / 50}" : f"Song {index}"); }
+/// 	}
 /// 	@ui
 /// 	public void unbind(IView slot, int kind, int index) {}
+/// }
+///
+/// int main() {
+/// 	var songs = Songs();
+/// 	if (songs.count() != 100000) { return 1; }
+/// 	return 0;
 /// }
 /// ```
 interface IRecycledRows {

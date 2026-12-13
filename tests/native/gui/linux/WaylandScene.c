@@ -49,8 +49,8 @@ static void checkSnapshots(BtrcShimWindow *w) {
     btrcEmbeddedWebRegisterSnapshots(&source);
     unsigned char first[16] = {255,0,0,255, 37,179,125,255, 0,0,255,255, 255,255,255,128};
     Engine web = {.snapshot = first}, old = {0};
-    BtrcShimControl *picture = btrcExternalControlCreate(4, &web, &methods);
-    BtrcShimControl *painted = btrcExternalControlCreate(5, &old, &legacy);
+    BtrcShimControl *picture = btrcShimExternalCreate(4, &web, &methods);
+    BtrcShimControl *painted = btrcShimExternalCreate(5, &old, &legacy);
     assert(picture && painted);
     btrcShimWindowBeginPlacement(w);
     btrcShimWindowPlace(w, picture, 0, 0, 4, 4, 1, 0, 3, 3);
@@ -68,12 +68,12 @@ static void checkSnapshots(BtrcShimWindow *w) {
     const unsigned char second[16] = {0,0,255,255};
     web.snapshot = second;
     memset(first, 0, sizeof first);
-    btrcExternalControlMarkDirty(picture);
+    btrcShimExternalMarkDirty(picture);
     memset(pixels, 0, sizeof pixels);
     assert(btrcShimWindowDrawControls(w, pixels[0][0], 8, 4));
     assert(!memcmp(pixels[0][1], blue, 4) && !pixels[0][2][3]);
     web.snapshot = NULL;
-    btrcExternalControlMarkDirty(picture);
+    btrcShimExternalMarkDirty(picture);
     memset(pixels, 0, sizeof pixels);
     assert(btrcShimWindowDrawControls(w, pixels[0][0], 8, 4));
     assert(!pixels[0][1][3] && !web.paints && !memcmp(pixels[0][4], yellow, 4));

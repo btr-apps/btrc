@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <time.h>
 #include "AppKit.h"
 #include "AppKitTelemetry.h"
 
@@ -63,6 +64,34 @@ struct BtrcDisplayLinkState {
 - (BOOL)takeFrame;
 @end
 
+static unsigned long long btrcMonotonicNowNs(void) {
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0) {
+		double sec = CACurrentMediaTime();
+		return sec > 0.0 ? (unsigned long long)(sec * 1000000000.0) : 0ULL;
+	}
+	return (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;
+}
+
+static long long btrcMonotonicMinusUptimeNs(void) {
+	struct timespec monoTs;
+	struct timespec uptimeTs;
+	if (clock_gettime(CLOCK_MONOTONIC, &monoTs) != 0 || clock_gettime(CLOCK_UPTIME_RAW, &uptimeTs) != 0) {
+		return 0LL;
+	}
+	long long monoNow = (long long)monoTs.tv_sec * 1000000000LL + (long long)monoTs.tv_nsec;
+	long long uptimeNow = (long long)uptimeTs.tv_sec * 1000000000LL + (long long)uptimeTs.tv_nsec;
+	return monoNow - uptimeNow;
+}
+
+static unsigned long long btrcApplyClockOffsetNs(unsigned long long uptimeNs, long long offsetNs) {
+	if (offsetNs >= 0LL) {
+		return uptimeNs + (unsigned long long)offsetNs;
+	}
+	unsigned long long delta = (unsigned long long)(-offsetNs);
+	return uptimeNs > delta ? (uptimeNs - delta) : 0ULL;
+}
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 static CVReturn btrcCVDisplayLinkCallback(
@@ -80,7 +109,7 @@ static CVReturn btrcCVDisplayLinkCallback(
 	if (driver == NULL || atomic_load(&driver->_cvStopped)) {
 		return kCVReturnSuccess;
 	}
-	double nowSec = CACurrentMediaTime();
+	unsigned long long tsNs = btrcMonotonicNowNs();
 	double periodSec = 1.0 / 120.0;
 	if (inOutputTime != NULL && inNow != NULL && inOutputTime->hostTime > inNow->hostTime) {
 		double hostDt = (double)(inOutputTime->hostTime - inNow->hostTime) / (double)CVGetHostClockFrequency();
@@ -98,7 +127,6 @@ static CVReturn btrcCVDisplayLinkCallback(
 		if (driver->_active && !atomic_load(&driver->_cvStopped) && driver->_window != nil) {
 			int refreshMhz = driver->_cachedRefreshMhz > 0 ? driver->_cachedRefreshMhz : (int)llround(1000.0 / periodSec);
 			if (refreshMhz <= 0) { refreshMhz = 120000; }
-			unsigned long long tsNs = nowSec > 0.0 ? (unsigned long long)(nowSec * 1000000000.0) : 0ULL;
 			unsigned long long periodNs = (unsigned long long)(periodSec * 1000000000.0);
 			if (periodNs == 0ULL) { periodNs = 1000000000000ULL / (unsigned long long)refreshMhz; }
 			double scale = driver->_cachedScale > 0.0 ? driver->_cachedScale : 1.0;
@@ -280,9 +308,11 @@ static CVReturn btrcCVDisplayLinkCallback(
 			refreshMhz = measuredMhz;
 		}
 	}
-	unsigned long long tsNs = ts > 0.0 ? (unsigned long long)(ts * 1000000000.0) : 0ULL;
+	long long clockOffsetNs = btrcMonotonicMinusUptimeNs();
+	unsigned long long tsUptimeNs = ts > 0.0 ? (unsigned long long)(ts * 1000000000.0) : 0ULL;
+	unsigned long long tsNs = tsUptimeNs > 0ULL ? btrcApplyClockOffsetNs(tsUptimeNs, clockOffsetNs) : btrcMonotonicNowNs();
 	unsigned long long targetNs = targetTs > ts
-		? (unsigned long long)(targetTs * 1000000000.0)
+		? btrcApplyClockOffsetNs((unsigned long long)(targetTs * 1000000000.0), clockOffsetNs)
 		: (tsNs + (1000000000000ULL / (unsigned long long)refreshMhz));
 	double scale = _cachedScale > 0.0 ? _cachedScale : 1.0;
 	_state.pendingTimestampNs = tsNs;

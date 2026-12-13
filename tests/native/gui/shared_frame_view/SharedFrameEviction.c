@@ -104,7 +104,7 @@ void btrcShimPictureSet(BtrcShimControl *picture, const unsigned char *pixels, i
     (void)picture; (void)pixels; (void)width; (void)height;
 }
 void btrcShimControlDestroy(BtrcShimControl *control) { (void)control; }
-void btrcExternalControlRegisterPoller(int (*poll)(void *context), void *context) { (void)poll; (void)context; }
+void btrcShimExternalRegisterPoller(int (*poll)(void *context), void *context) { (void)poll; (void)context; }
 BtrcDmaBufReceiver *btrcDmaBufListen(int producerPid) { (void)producerPid; return NULL; }
 const char *btrcDmaBufAddress(BtrcDmaBufReceiver *receiver) { (void)receiver; return ""; }
 void btrcDmaBufDisconnect(BtrcDmaBufReceiver *receiver) { (void)receiver; }

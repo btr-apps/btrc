@@ -235,6 +235,6 @@ int main() {
 	} finally {
 		device.close();
 	}
-	print("UIPrefabGPUPrograms OK");
+	print("PASS: UIPrefabGPUPrograms");
 	return 0;
 }

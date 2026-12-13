@@ -1,3 +1,4 @@
+import Library.Core.Time.Timer;
 import Library.GPU.GPUPresentation;
 import Library.Interop.Callback;
 import Library.Testing.Expect;
@@ -8,9 +9,13 @@ import Library.UI.Native.IWindow;
 
 class PresentationProbe implements IWindowDisplayFrameHandler, IApplicationWork {
 	public IWindow window;
+	public int phase = 0;
 	public int ticks = 0;
-	public int displayed = 0;
+	public int uncappedDisplayed = 0;
+	public int vsyncDisplayed = 0;
 	public unsigned long long firstSeq = 0ULL;
+	public int lastMissedVblanks = -1;
+	public long long maxClockSkewNs = 0LL;
 	public bool done = false;
 
 	public PresentationProbe(IWindow window) { self.window = window; }
@@ -18,6 +23,15 @@ class PresentationProbe implements IWindowDisplayFrameHandler, IApplicationWork 
 	public @ui void displayFrame(DisplayFrameEvent event) {
 		if (self.done) { return; }
 		self.ticks++;
+		if (self.phase == 1) {
+			long long nowNs = MonotonicClock.nanoseconds();
+			long long tsNs = (long long)event.timestampNs;
+			long long skewNs = nowNs >= tsNs ? (nowNs - tsNs) : (tsNs - nowNs);
+			if (skewNs > self.maxClockSkewNs) { self.maxClockSkewNs = skewNs; }
+			Expect.isTrue(skewNs < 200000000LL, f"DisplayFrameEvent.timestampNs must match CLOCK_MONOTONIC (skew={skewNs}ns)");
+			Expect.isTrue(event.targetTimestampNs > event.timestampNs, "VSYNC targetTimestampNs must exceed timestampNs");
+			Expect.isTrue(event.targetTimestampNs - event.timestampNs < 100000000ULL, "VSYNC interval must be < 100ms");
+		}
 		if (self.ticks == 1) {
 			self.firstSeq = event.sequence;
 			self.window.requestPresentation(event.sequence);
@@ -35,11 +49,21 @@ class PresentationProbe implements IWindowDisplayFrameHandler, IApplicationWork 
 			Expect.isTrue(receipt.nativeId != 0ULL, "missing nativeId");
 			Expect.isTrue(receipt.outputId != 0ULL, "missing outputId");
 			Expect.isTrue(receipt.submittedNs > 0LL && receipt.presentedNs >= receipt.submittedNs, "invalid timestamps");
-			self.displayed++;
+			if (self.phase == 0) {
+				self.uncappedDisplayed++;
+				self.phase = 1;
+				self.ticks = 0;
+				self.firstSeq = 0ULL;
+				self.window.setDisplayFramePacing(DISPLAY_FRAME_PACING_DISPLAY);
+				return;
+			}
+			self.lastMissedVblanks = receipt.missedVblanks;
+			Expect.isTrue(receipt.missedVblanks >= 0 && receipt.missedVblanks <= 4, f"VSYNC missedVblanks inflated by clock skew: {receipt.missedVblanks}");
+			self.vsyncDisplayed++;
 			self.done = true;
 			self.window.setDisplayFrameActive(false);
 			GUI.requestQuit();
-		} else if (self.ticks >= 8) {
+		} else if (self.ticks >= 12) {
 			self.done = true;
 			self.window.setDisplayFrameActive(false);
 			GUI.requestQuit();
@@ -96,18 +120,19 @@ int main() {
 	var expired = window.presentation(10ULL);
 	Expect.isTrue(expired.status == GPU_PRESENTATION_EXPIRED, "evicted sequence must report expired");
 
-	// 3. Live display-frame presentation receipt resolution (uncapped so headless/background completes fast).
+	// 3. Live display-frame presentation receipt resolution (uncapped, then DISPLAY_FRAME_PACING_DISPLAY for #329 clock alignment).
 	var probe = PresentationProbe(window);
 	var scope = window.scope();
 	var reg = window.onDisplayFrame(probe, scope);
 	window.setDisplayFramePacing(DISPLAY_FRAME_PACING_UNCAPPED);
 	window.show();
 	window.setDisplayFrameActive(true);
-	var timeout = GUI.postAfter(2.0, probe);
+	var timeout = GUI.postAfter(3.0, probe);
 	GUI.run();
 	(void)timeout;
 	(void)reg;
-	Expect.isTrue(probe.displayed == 1, f"expected 1 displayed presentation receipt, got {probe.displayed} after {probe.ticks} ticks");
-	print("GPUOverlayAndPresentationLive OK");
+	Expect.isTrue(probe.uncappedDisplayed == 1, f"expected 1 uncapped receipt, got {probe.uncappedDisplayed}");
+	Expect.isTrue(probe.vsyncDisplayed == 1, f"expected 1 VSYNC displayed receipt, got {probe.vsyncDisplayed} after {probe.ticks} ticks");
+	print(f"GPUOverlayAndPresentationLive OK (vsync missedVblanks={probe.lastMissedVblanks}, maxSkewUs={probe.maxClockSkewNs / 1000LL})");
 	return 0;
 }

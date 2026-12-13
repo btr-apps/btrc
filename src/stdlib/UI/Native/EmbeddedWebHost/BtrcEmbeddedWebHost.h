@@ -33,10 +33,4 @@ typedef struct BtrcEmbeddedWebSnapshots {
 } BtrcEmbeddedWebSnapshots;
 
 void btrcEmbeddedWebRegisterSnapshots(const BtrcEmbeddedWebSnapshots* snapshots);
-
-BtrcShimControl* btrcExternalControlCreate(unsigned int id, void* state, const BtrcExternalControlMethods* methods);
-void* btrcExternalControlState(BtrcShimControl* control);
-void btrcExternalControlMarkDirty(BtrcShimControl* control);
-void btrcExternalControlPushText(BtrcShimControl* control, unsigned int type, int data, const char* text);
-void btrcExternalControlRegisterPoller(int (*poll)(void* context), void* context);
 #endif

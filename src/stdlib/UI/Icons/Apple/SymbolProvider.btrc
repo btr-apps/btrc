@@ -29,6 +29,14 @@ class PlatformSymbols {
 		return image;
 	}
 
+	/// Draws `symbol` at `pixels` by `pixels`.
+	///
+	/// @param symbol the logical icon
+	/// @param pixels the mask's side in pixels
+	/// @returns a white mask whose alpha is the coverage, or null when this
+	/// system has no such symbol
+	class Image? render(IconSymbol symbol, int pixels) { return PlatformSymbols(symbol).mask(pixels); }
+
 	/// The icon theme's name for `symbol`, for hosts that draw theme icons
 	/// themselves.
 	///
