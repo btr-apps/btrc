@@ -1,0 +1,338 @@
+//! Zero-overhead UI bridge connecting `Library.System.Telemetry` to an app's
+//! `Core.Commands`, `IWindow`, navigation transitions, and `UITelemetry` frame
+//! budgets.
+//!
+//! Built directly on `Telemetry.attach`, `Telemetry.toggle`, `Telemetry.status`,
+//! and `Telemetry.detachAsync` so toggling telemetry from a Settings switch or
+//! observing window state and display frames never touches SQLite on `@ui`.
+//! When telemetry is disabled (the default in release builds), every callback
+//! checks a single boolean and returns with zero allocations, zero locks, and
+//! zero I/O.
+//!
+//! @example Attach local opt-in telemetry to an app in one line
+//! ```btrc no-run
+//! import Library.Core.Commands;
+//! import Library.UI.Native;
+//! import Library.UI.Prefabs.TelemetryAttach;
+//!
+//! var commands = Commands();
+//! var window = GUI.createWindow("Studio", 1280.0, 800.0);
+//! var bridge = TelemetryAttach.attach("btrdaw", commands, window);
+//! bridge.recordScreen("arranger");
+//! bridge.detachAsync();
+//! ```
+
+import Library.Core.Commands;
+import Library.Interop.Callback;
+import Library.System.Telemetry;
+import Library.System.Telemetry.SessionRecorder;
+import Library.System.Telemetry.SessionStore;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.UITelemetry;
+
+/// Configuration for `TelemetryAttach.attachWithOptions`.
+class TelemetryAttachOptions {
+	/// Application identifier (for example `"btrphoto"` or `"btrdaw"`).
+	public string app;
+	/// Optional application version string.
+	public string version = "";
+	/// Local SQLite database path, or `""` for `SessionStore.defaultPath()`.
+	public string databasePath = "";
+	/// Whether to sample `UITelemetry` frame-budget metrics periodically while enabled.
+	public bool sampleFrameBudget = true;
+	/// Minimum interval in milliseconds between frame-budget metric samples (default 1000 ms).
+	public int frameSampleIntervalMs = 1000;
+
+	/// Builds default UI telemetry attach options for `app`.
+	///
+	/// @param app application identifier
+	/// @param version optional version string
+	/// @param databasePath optional local SQLite DB path (`""` uses default path)
+	public TelemetryAttachOptions(string app, string version = "", string databasePath = "") {
+		self.app = app;
+		self.version = version;
+		self.databasePath = databasePath;
+	}
+}
+
+/// Bridges `IWindow`, `Core.Commands`, and `UITelemetry` into `Library.System.Telemetry`.
+///
+/// All window callbacks and recording helpers are `@ui`-safe and check a single
+/// boolean when telemetry is disabled, performing zero allocations and zero I/O.
+class UITelemetryBridge implements IWindowStateHandler, IWindowScreenHandler, IWindowDisplayFrameHandler, IUIDisposable {
+	private TelemetryAttachOptions _options;
+	private IWindow? _window;
+	private CallbackScope _scope = CallbackScope();
+	private bool _windowSubscribed = false;
+	private bool _closed = false;
+	private int _displayHz = 0;
+	private bool _hasWindowState = false;
+	private bool _lastActive = false;
+	private bool _lastVisible = false;
+	private long long _lastDisplayId = 0LL;
+	private unsigned long long _lastSampleNs = 0ULL;
+
+	/// Creates a UI telemetry bridge for `options`. Prefer `TelemetryAttach.attach`.
+	///
+	/// @param options session and sampling configuration
+	/// @param commands optional `Core.Commands` dispatcher to trace
+	/// @param window optional native window to observe for focus, screen, and frame metrics
+	public UITelemetryBridge(TelemetryAttachOptions options, Commands? commands = null, IWindow? window = null) {
+		self._options = options;
+		self._window = window;
+		self._displayHz = self.readDisplayHz(window);
+		if (commands != null) {
+			Telemetry.attach(options.app, commands, options.version, self._displayHz, options.databasePath);
+		}
+		if (Telemetry.isEnabled()) {
+			self.subscribeWindow();
+		}
+	}
+
+	private int readDisplayHz(IWindow? window) {
+		if (window != null && window.isOpen()) {
+			var st = window.state();
+			if (st.refreshRateMillihertz > 0) {
+				return (st.refreshRateMillihertz + 500) / 1000;
+			}
+		}
+		double reported = UITelemetry.displayRefreshHz();
+		return reported > 0.0 ? (int)(reported + 0.5) : 120;
+	}
+
+	private void subscribeWindow() {
+		if (self._windowSubscribed || self._closed) { return; }
+		var window = self._window;
+		if (window == null || !window.isOpen()) { return; }
+		var initial = window.state();
+		if (initial.refreshRateMillihertz > 0) {
+			self._displayHz = (initial.refreshRateMillihertz + 500) / 1000;
+		}
+		self._lastActive = initial.windowActive;
+		self._lastVisible = initial.nativeVisible;
+		self._lastDisplayId = initial.displayId;
+		self._hasWindowState = true;
+		window.onStateChanged(self, self._scope);
+		window.onScreenChanged(self, self._scope);
+		if (self._options.sampleFrameBudget) {
+			window.onDisplayFrame(self, self._scope);
+		}
+		self._windowSubscribed = true;
+	}
+
+	private void unsubscribeWindow() {
+		if (!self._windowSubscribed) { return; }
+		self._scope.cancel();
+		self._scope = CallbackScope();
+		self._windowSubscribed = false;
+	}
+
+	/// Whether local opt-in user telemetry is currently enabled. `@ui`-safe.
+	public bool isEnabled() { return !self._closed && Telemetry.isEnabled(); }
+
+	/// Application identifier associated with this bridge.
+	public string appName() { return self._options.app; }
+
+	/// Live in-memory telemetry status snapshot (never touches SQLite). `@ui`-safe.
+	public TelemetryStatus status() { return Telemetry.status(); }
+
+	/// Resolved local SQLite database path configured for this bridge.
+	public string databasePath() {
+		return self._options.databasePath.isEmpty() ? SessionStore.defaultPath() : self._options.databasePath;
+	}
+
+	/// Active session identifier, or `""` when disabled or closed.
+	public string sessionId() { return self._closed ? "" : Telemetry.status().sessionId; }
+
+	/// Enables or disables local telemetry without blocking `@ui`.
+	///
+	/// @param enabled true to opt in and open an async local session, false to flush and close off-thread
+	public void setEnabled(bool enabled) {
+		if (self._closed) { return; }
+		Telemetry.setEnabled(enabled);
+		if (enabled) { self.subscribeWindow(); }
+		else { self.unsubscribeWindow(); }
+	}
+
+	/// Flips opt-in telemetry on or off without blocking `@ui`.
+	///
+	/// @returns the new enabled state
+	public bool toggle() {
+		bool next = !self.isEnabled();
+		self.setEnabled(next);
+		return next;
+	}
+
+	/// Records a screen or primary-view navigation event. Zero work when off, `@ui`-safe.
+	///
+	/// @param screenName logical view or workspace name
+	/// @param detailJson optional JSON object string
+	public void recordScreen(string screenName, string detailJson = "{}") {
+		if (self._closed || !Telemetry.isEnabled()) { return; }
+		Telemetry.recordNav("screen:" + screenName, "UI", 0LL, detailJson);
+	}
+
+	/// Records opening or closing a modal sheet, dialog, or popover. Zero work when off, `@ui`-safe.
+	///
+	/// @param modalName modal identifier
+	/// @param opened true when shown, false when dismissed
+	/// @param detailJson optional JSON object string
+	public void recordModal(string modalName, bool opened, string detailJson = "{}") {
+		if (self._closed || !Telemetry.isEnabled()) { return; }
+		Telemetry.recordNav((opened ? "modal.open:" : "modal.close:") + modalName, "UI", 0LL, detailJson);
+	}
+
+	/// Records an error surfaced to the user or caught at a UI boundary. Zero work when off, `@ui`-safe.
+	///
+	/// @param name short error code or subsystem name
+	/// @param message explanation
+	/// @param detailJson optional extra JSON object
+	public void recordError(string name, string message, string detailJson = "{}") {
+		if (self._closed || !Telemetry.isEnabled()) { return; }
+		Telemetry.recordError(name, message, "UI", detailJson);
+	}
+
+	/// Records a numeric telemetry metric. Zero work when off, `@ui`-safe.
+	///
+	/// @param name metric name
+	/// @param value numeric value
+	/// @param unit optional unit label (for example `"ms"` or `"mb"`)
+	public void recordMetric(string name, double value, string unit = "") {
+		if (self._closed || !Telemetry.isEnabled()) { return; }
+		Telemetry.recordMetric(name, value, unit);
+	}
+
+	/// Marks the active user goal for this session. Zero work when off, `@ui`-safe.
+	///
+	/// @param goal user goal identifier or description
+	public void markGoal(string goal) {
+		if (self._closed || !Telemetry.isEnabled()) { return; }
+		Telemetry.markGoal(goal);
+	}
+
+	/// Records an interactive user-flagged gap marker and `CHECK_STATUS_GAP` entry. `@ui`-safe.
+	///
+	/// @param nodeId goal, journey, or action identifier
+	/// @param summary short explanation of the gap or friction observed
+	public void flagGap(string nodeId, string summary) {
+		if (self._closed || !Telemetry.isEnabled()) { return; }
+		string target = nodeId.isEmpty() ? "app" : nodeId;
+		Telemetry.markGoal(f"gap:{target}:{summary}");
+		Telemetry.recordCheck(target, "default", CHECK_CRAFT, CHECK_STATUS_GAP, summary);
+	}
+
+	/// Samples current `UITelemetry` frame-budget and memory metrics into the active session.
+	///
+	/// Performs a single boolean check and returns immediately when disabled. `@ui`-safe.
+	public void sampleFrameMetricsNow() {
+		if (self._closed || !Telemetry.isEnabled()) { return; }
+		double hz = self._displayHz > 0 ? (double)self._displayHz : UITelemetry.displayRefreshHz();
+		if (hz > 0.0) { Telemetry.recordMetric("ui.display_hz", hz, "hz"); }
+		if (UITelemetry.frameWorkCount() > 0) {
+			Telemetry.recordMetric("ui.frame_p95_ms", UITelemetry.frameWorkPercentile(0.95), "ms");
+			Telemetry.recordMetric("ui.frame_dropped", (double)UITelemetry.frameWorkDropped(hz > 0.0 ? hz : 120.0), "count");
+		}
+		long long hitches = (long long)UITelemetry.hitches16ms();
+		if (hitches > 0LL) { Telemetry.recordMetric("ui.hitches_16ms", (double)hitches, "count"); }
+		long long gpuErrors = (long long)UITelemetry.gpuErrorCount();
+		if (gpuErrors > 0LL) { Telemetry.recordMetric("ui.gpu_errors", (double)gpuErrors, "count"); }
+		double footprint = UITelemetry.physicalFootprintMb();
+		if (footprint > 0.0) { Telemetry.recordMetric("ui.memory_mb", footprint, "mb"); }
+	}
+
+	/// Observes native window focus and visibility changes. Zero work when off.
+	@ui
+	public void stateChanged(WindowState state) {
+		if (self._closed || !Telemetry.isEnabled()) { return; }
+		if (state.refreshRateMillihertz > 0) {
+			self._displayHz = (state.refreshRateMillihertz + 500) / 1000;
+		}
+		if (!self._hasWindowState || state.windowActive != self._lastActive) {
+			self._lastActive = state.windowActive;
+			self.recordScreen(state.windowActive ? "window.active" : "window.inactive");
+		}
+		if (!self._hasWindowState || state.nativeVisible != self._lastVisible) {
+			self._lastVisible = state.nativeVisible;
+			self.recordScreen(state.nativeVisible ? "window.shown" : "window.hidden");
+		}
+		self._hasWindowState = true;
+	}
+
+	/// Observes display changes and logs the live refresh rate. Zero work when off.
+	@ui
+	public void screenChanged(WindowState state) {
+		if (self._closed || !Telemetry.isEnabled()) { return; }
+		if (state.refreshRateMillihertz > 0) {
+			self._displayHz = (state.refreshRateMillihertz + 500) / 1000;
+		}
+		if (state.displayId != self._lastDisplayId) {
+			self._lastDisplayId = state.displayId;
+			Telemetry.recordMetric("ui.display_hz", (double)self._displayHz, "hz");
+		}
+	}
+
+	/// Periodically samples `UITelemetry` frame budgets on display ticks.
+	///
+	/// Performs a single boolean check when disabled and throttles sampling to
+	/// `frameSampleIntervalMs` (default 1 Hz) so steady-state frames allocate nothing.
+	@ui
+	public void displayFrame(DisplayFrameEvent event) {
+		if (self._closed || !Telemetry.isEnabled()) { return; }
+		if (event.refreshRateMillihertz > 0) {
+			self._displayHz = (event.refreshRateMillihertz + 500) / 1000;
+		}
+		unsigned long long intervalNs = (unsigned long long)(self._options.frameSampleIntervalMs < 100 ? 100 : self._options.frameSampleIntervalMs) * 1000000ULL;
+		if (self._lastSampleNs != 0ULL && event.timestampNs >= self._lastSampleNs && event.timestampNs - self._lastSampleNs < intervalNs) {
+			return;
+		}
+		self._lastSampleNs = event.timestampNs;
+		self.sampleFrameMetricsNow();
+	}
+
+	/// Detaches window listeners and closes any active session asynchronously. `@ui`-safe and idempotent.
+	public void detachAsync() {
+		if (self._closed) { return; }
+		self._closed = true;
+		self.unsubscribeWindow();
+		Telemetry.detachAsync();
+	}
+
+	/// Detaches listeners and flushes/closes any active session synchronously (for shutdown or tests). Idempotent.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		self.unsubscribeWindow();
+		Telemetry.detach();
+	}
+
+	/// Disposes the bridge without blocking `@ui` when its declarative mount unmounts.
+	public void dispose() { self.detachAsync(); }
+}
+
+/// Concise startup entry point attaching opt-in local session telemetry to a native BTRC app.
+class TelemetryAttach {
+	/// Attaches local opt-in telemetry to `commands` and `window` for `app`.
+	///
+	/// Off by default unless `Telemetry.setEnabled(true)` or `BTRC_TELEMETRY=1` is active.
+	///
+	/// @param app application name (such as `"btrphoto"`)
+	/// @param commands optional `Core.Commands` dispatcher
+	/// @param window optional native window
+	/// @param version optional application version
+	/// @param databasePath optional local SQLite DB path (`""` uses default path)
+	/// @returns the attached `UITelemetryBridge`
+	class UITelemetryBridge attach(string app, Commands? commands = null, IWindow? window = null, string version = "", string databasePath = "") {
+		return UITelemetryBridge(TelemetryAttachOptions(app, version, databasePath), commands, window);
+	}
+
+	/// Attaches telemetry with explicit `TelemetryAttachOptions`.
+	///
+	/// @param options configuration options
+	/// @param commands optional `Core.Commands` dispatcher
+	/// @param window optional native window
+	/// @returns the attached `UITelemetryBridge`
+	class UITelemetryBridge attachWithOptions(TelemetryAttachOptions options, Commands? commands = null, IWindow? window = null) {
+		return UITelemetryBridge(options, commands, window);
+	}
+}

@@ -1,0 +1,93 @@
+import Library.Core.Commands.Arguments;
+import Library.Core.Commands.Command;
+import Library.Core.Commands;
+import Library.Core.Data.JSON;
+import Library.System.FileSystem;
+import Library.System.Telemetry;
+import Library.Testing.Expect;
+import Library.Testing.Goals.GoalManifest;
+import Library.UI.Declarative.UI;
+import Library.UI.Declarative.UIWindow;
+import Library.UI.Native;
+import Library.UI.Prefabs.GoalsDrawer;
+import Library.UI.Prefabs.TelemetryAttach;
+import Library.UI.Prefabs.TelemetrySettingsRow;
+
+class PingCommand implements ICommand {
+	public int runs = 0;
+
+	public PingCommand() {}
+
+	public CommandAvailability availability(CommandArguments? args) {
+		(void)args;
+		return CommandAvailability.enabled();
+	}
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		(void)args;
+		(void)context;
+		self.runs++;
+		return CommandResult.done(null, JSONValue.makeBool(true));
+	}
+}
+
+int main() {
+	var openedTmp = TemporaryDirectory.create("goals-drawer-live-");
+	Expect.isTrue(openedTmp.ok(), "temp dir creation");
+	var tmp = openedTmp.value();
+	try {
+		Telemetry.setEnabled(false);
+		Telemetry.waitForPendingAsync();
+		string dbPath = PathTools.join(tmp.path(), "live_telemetry.db");
+		string manifestPath = PathTools.join(tmp.path(), "goals.toml");
+
+		var commands = Commands();
+		var ping = PingCommand();
+		commands.registry.add(CommandSpec.action("app.ping", "Ping"), ping);
+
+		var manifest = GoalManifest("btrlive", "1.0.0");
+		var goal = GoalSpec("g.live", "Live Mount Goal", "Verifies real native mount", "p0");
+		goal.journeys.push("j.live");
+		manifest.upsertGoal(goal);
+		var journey = JourneySpec("j.live", "Live Ping Journey");
+		journey.actions.push("app.ping");
+		journey.steps.push(GoalStepSpec("app.ping", "{}"));
+		manifest.upsertJourney(journey);
+		manifest.upsertAction(ActionSpec("app.ping", "Ping", "app.ping", "action", false));
+
+		var bridge = TelemetryAttach.attach("btrlive", commands, null, "1.0.0", dbPath);
+		var settings = TelemetrySettingsController(bridge);
+		var drawer = GoalsDrawerController(manifest, commands, manifestPath, "", null, bridge);
+
+		var spec = GoalsDrawer.window(drawer, settings, 760.0, 560.0);
+		var mounted = UI.mount(spec, false);
+		try {
+			drawer.attachWindow(mounted.window());
+			var liveBridge = TelemetryAttach.attach("btrlive", commands, mounted.window(), "1.0.0", dbPath);
+			try {
+				Expect.isTrue(mounted.viewById("telemetry.switch") != null, "native telemetry switch mounted");
+				Expect.isTrue(mounted.viewById("telemetry.open_folder") != null, "open folder button mounted");
+				Expect.isTrue(mounted.viewById("telemetry.clear_data") != null, "clear data button mounted");
+				Expect.isTrue(mounted.viewById("goals.tabs") != null, "goals/sessions segmented control mounted");
+				Expect.isTrue(mounted.viewById("goals.play") != null, "play button mounted");
+				Expect.isTrue(mounted.viewById("goals.save_manifest") != null, "save goals.toml button mounted");
+				Expect.isTrue(mounted.viewById("goals.mark_goal") != null, "mark goal button mounted");
+				Expect.isTrue(mounted.viewById("goals.flag_gap") != null, "flag gap button mounted");
+				Expect.isTrue(mounted.viewById("goals.tree") != null, "goals tree mounted");
+				Expect.isTrue(!liveBridge.isEnabled(), "telemetry defaults off on live window");
+			} finally {
+				liveBridge.close();
+			}
+		} finally {
+			drawer.close();
+			mounted.close();
+			bridge.close();
+		}
+		print("PASS: GoalsDrawerLiveMount");
+		return 0;
+	} finally {
+		Telemetry.setEnabled(false);
+		Telemetry.detach();
+		tmp.close();
+	}
+}

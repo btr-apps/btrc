@@ -255,6 +255,8 @@ int main() {
 \tbool wasTap = pager.pointerUp(stageW, stageH, 45.0, false);
 \tExpect.isTrue(!wasTap, "drag release is not a tap");
 \tExpect.isTrue(pager.animating, "release starts settle animation to next photo");
+\tExpect.intEq(pager.index, 3, "release commits to next photo immediately for back-to-back swipes");
+\tExpect.isTrue(pager.page > 400.0, "new photo starts beside center where it was on screen");
 
 \t/* Simulate 120fps render loop calling setAspectRatio every frame (even with refined ratio). */
 \tdouble prevPage = pager.page;
@@ -269,22 +271,24 @@ int main() {
 \t\tswitch (out.tag) {
 \t\t\tcase PagerEvent.IndexChanged: {
 \t\t\t\tint idx = out.data.IndexChanged.index;
-\t\t\t\tExpect.intEq(idx, 3, "commits to next photo after sliding into place");
-\t\t\t\tExpect.isTrue(Math.fabs(pager.page) < 0.01, "resets page to 0 upon commit");
+\t\t\t\tExpect.intEq(idx, 3, "tick reports the committed next photo index once");
 \t\t\t\tcommitted = true;
 \t\t\t\tbreak;
 \t\t\t}
 \t\t\tdefault: { break; }
 \t\t}
-\t\tif (committed) { break; }
-\t\t/* During settle animation, page MUST progress monotonically toward -stageW (never reset to 0!). */
-\t\tExpect.isTrue(pager.page < -400.0, "page must never snap back to 0 during settle animation");
-\t\tExpect.isTrue(pager.page <= prevPage + 0.01, "page slides monotonically left toward -stageW");
+\t\tExpect.isTrue(pager.page <= prevPage + 0.01, "page slides monotonically toward 0");
+\t\tif (!pager.animating) {
+\t\t\tExpect.isTrue(Math.fabs(pager.page) < 0.01, "settles cleanly at page 0");
+\t\t\tbreak;
+\t\t}
+\t\tExpect.isTrue(pager.page > 0.0, "page must never snap to 0 early during settle animation");
 \t\tprevPage = pager.page;
 \t\tanimatedFrames++;
 \t}
-\tExpect.isTrue(committed, "settle animation committed index change");
-\tExpect.isTrue(animatedFrames >= 15, "smooth multi-frame slide animation before commit");
+\tExpect.isTrue(committed, "settle animation reported committed index change");
+\tExpect.isTrue(!pager.animating && Math.fabs(pager.page) < 0.01, "settle animation landed at page 0");
+\tExpect.isTrue(animatedFrames >= 15, "smooth multi-frame slide animation before landing");
 
 \t/* 1b. Cursor-anchored interactive swipe-down shrink + release-to-grid-tile animation oracle:
 \t * Pulling down shrinks pinned to the mouse cursor (bottom-right), then release flies smoothly into the top-left grid tile. */

@@ -1,0 +1,375 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Arguments;
+import Library.Core.Commands.Command;
+import Library.Core.Commands.UndoHistory;
+import Library.Core.Commands;
+import Library.Core.Data.JSON;
+import Library.Core.Time.Timer;
+import Library.System.FileSystem;
+import Library.System.Telemetry;
+import Library.System.Telemetry.SessionStore;
+import Library.Testing.Goals.GoalManifest;
+import Library.Testing.Goals.GoalPlayer;
+import Library.Testing.Goals.GoalSandbox;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Layout;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Prefabs.GoalsDrawer;
+import Library.UI.Prefabs.TelemetryAttach;
+import Library.UI.Prefabs.TelemetrySettingsRow;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Theme.ThemeTokens;
+
+class NoteDoc {
+	public string text = "";
+	public int editCount = 0;
+
+	public NoteDoc() {}
+}
+
+class NoteAppendEdit implements IEdit {
+	private NoteDoc _doc;
+	private string _before;
+	private string _after;
+
+	public NoteAppendEdit(NoteDoc doc, string before, string after) {
+		self._doc = doc;
+		self._before = before;
+		self._after = after;
+	}
+
+	public void undo() { self._doc.text = self._before; }
+
+	public void redo() { self._doc.text = self._after; }
+
+	public long long sizeBytes() { return 64LL; }
+
+	public bool merge(IEdit later) { return false; }
+}
+
+class NoteAppendCommand implements ICommand {
+	private NoteDoc _doc;
+
+	public NoteAppendCommand(NoteDoc doc) { self._doc = doc; }
+
+	public CommandAvailability availability(CommandArguments? args) {
+		(void)args;
+		return CommandAvailability.enabled();
+	}
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		(void)context;
+		string delta = args.text("delta");
+		string before = self._doc.text;
+		string after = before + delta;
+		self._doc.text = after;
+		self._doc.editCount++;
+		var out = JSONValue.makeObject();
+		out.set("text", JSONValue.makeString(after));
+		return CommandResult.done(NoteAppendEdit(self._doc, before, after), out);
+	}
+}
+
+class NoteStatusQuery implements IQuery {
+	private NoteDoc _doc;
+
+	public NoteStatusQuery(NoteDoc doc) { self._doc = doc; }
+
+	public JSONValue read(CommandArguments args) {
+		(void)args;
+		var out = JSONValue.makeObject();
+		out.set("text", JSONValue.makeString(self._doc.text));
+		out.set("edits", JSONValue.makeInt(self._doc.editCount));
+		return out;
+	}
+}
+
+/* Compile-time R4 verification: every UI callback path is strictly @ui-safe. */
+@ui
+void verifyUiSafeSurface(UITelemetryBridge bridge, TelemetrySettingsController settings, GoalsDrawerController drawer) {
+	bridge.recordScreen("compile_check");
+	bridge.recordModal("compile_modal", true);
+	bridge.recordError("compile_err", "check");
+	bridge.recordMetric("ui.frame_ms", 4.0, "ms");
+	bridge.markGoal("compile_goal");
+	bridge.flagGap("note.append", "compile_gap");
+	bridge.sampleFrameMetricsNow();
+	settings.syncFromSwitch();
+	settings.openFolder();
+	drawer.cycleSpeed();
+	drawer.togglePause();
+	drawer.markGoalFromInput();
+	drawer.flagGapFromInput();
+}
+
+int main() {
+	var openedTmp = TemporaryDirectory.create("ui-goals-prefabs-");
+	if (!openedTmp.ok()) {
+		print("tmp failed\n");
+		return 1;
+	}
+	var tmp = openedTmp.value();
+	try {
+		string userDb = PathTools.join(tmp.path(), "user_telemetry.db");
+		string goalsDb = PathTools.join(tmp.path(), "goals_playback.db");
+		string manifestPath = PathTools.join(tmp.path(), "goals.toml");
+		string fixtureRoot = PathTools.join(tmp.path(), "fixtures");
+		string seedPath = PathTools.join(fixtureRoot, "seed.txt");
+		FileSystem.mkdirp(fixtureRoot, 0o700);
+		FileSystem.writeText(seedPath, "ORIGINAL_USER_DATA");
+
+		Telemetry.setEnabled(false);
+		Telemetry.waitForPendingAsync();
+
+		var doc = NoteDoc();
+		var commands = Commands();
+		commands.registry.add(CommandSpec.edit("note.append", "Append Note").argument(ArgumentSpec.text("delta")), NoteAppendCommand(doc));
+		commands.registry.addQuery(CommandSpec.query("note.status", "Note Status"), NoteStatusQuery(doc));
+
+		/* 1. TelemetryAttach + TelemetrySettingsController: OFF by default -> zero work. */
+		var bridge = TelemetryAttach.attach("btrnotes", commands, null, "1.0.0", userDb);
+		var settings = TelemetrySettingsController(bridge);
+		if (bridge.isEnabled() || settings.enabled.peek()) {
+			print("expected off by default\n");
+			return 2;
+		}
+		bridge.recordScreen("editor");
+		bridge.recordModal("export", true);
+		bridge.recordError("io", "ignored while off");
+		bridge.recordMetric("ui.frame_p95_ms", 4.2, "ms");
+		bridge.markGoal("ignored-while-off");
+		bridge.sampleFrameMetricsNow();
+		if (bridge.status().recordedEvents != 0LL || FileSystem.exists(userDb)) {
+			print("unexpected work while disabled\n");
+			return 3;
+		}
+		if (TelemetrySettingsController.formatBytes(0LL) != "0 B" || TelemetrySettingsController.formatBytes(2048LL) != "2 KB" || TelemetrySettingsController.formatBytes(2097152LL) != "2.0 MB") {
+			print("formatBytes mismatch\n");
+			return 4;
+		}
+		print("off_default_ok");
+
+		/* 2. Opt in via TelemetrySettingsController, record commands & UI events, verify SQLite, then clear. */
+		settings.setEnabled(true);
+		if (!bridge.isEnabled() || !settings.enabled.peek()) {
+			print("enable failed\n");
+			return 5;
+		}
+		var args0 = JSONValue.makeObject();
+		args0.set("delta", JSONValue.makeString("A"));
+		commands.invoke("note.append", args0, COMMAND_SOURCE_MENU);
+		bridge.recordScreen("editor");
+		bridge.recordModal("prefs", true);
+		bridge.markGoal("draft-note");
+		bridge.sampleFrameMetricsNow();
+		Telemetry.waitForPendingAsync();
+
+		long long dbBytes = settings.refreshStats();
+		if (dbBytes <= 0LL || !settings.statusText.peek().contains("Recording")) {
+			print(f"stats failed: {dbBytes} {settings.statusText.peek()}\n");
+			return 6;
+		}
+		var roUser = SessionStore.openReadOnly(userDb);
+		var userList = roUser.query().recentSessions("btrnotes", "user", 10);
+		int userSessions = userList.length;
+		int userEvents = userSessions > 0 ? roUser.query().sessionEvents(userList.get(0).id, 50, 0).length : 0;
+		roUser.close();
+		if (userSessions < 1 || userEvents < 4) {
+			print(f"persisted user telemetry too small: sessions={userSessions} events={userEvents}\n");
+			return 7;
+		}
+		settings.clearData();
+		var roAfter = SessionStore.openReadOnly(userDb);
+		int sessionsAfterClear = roAfter.query().recentSessions("", "", 10).length;
+		roAfter.close();
+		if (sessionsAfterClear != 0 || settings.enabled.peek()) {
+			print(f"clearData failed: remaining={sessionsAfterClear}\n");
+			return 8;
+		}
+		print("settings_toggle_and_clear_ok");
+
+		/* Reset document state for deterministic GoalPlayer verification. */
+		doc.text = "";
+		doc.editCount = 0;
+
+		/* 3. GoalsDrawerController: 5-check tree, inline edit, canonical goals.toml round-trip. */
+		var manifest = GoalManifest("btrnotes", "1.0.0");
+		var gEdit = GoalSpec("g.edit", "Edit notes cleanly", "Users edit and verify notes", "p0");
+		gEdit.journeys.push("j.append");
+		manifest.upsertGoal(gEdit);
+
+		var jAppend = JourneySpec("j.append", "Append and verify note", "Appends text with undo verification", "seed.txt");
+		jAppend.actions.push("note.append");
+		jAppend.actions.push("note.status");
+		jAppend.steps.push(GoalStepSpec("note.append", "{\"delta\":\"hello\"}", 0, true, "text", "hello", "Append hello"));
+		jAppend.steps.push(GoalStepSpec("note.status", "{}", 0, true, "text", "hello", "Verify text"));
+		manifest.upsertJourney(jAppend);
+
+		manifest.upsertAction(ActionSpec("note.append", "Append Note", "note.append", "edit", true));
+		manifest.upsertAction(ActionSpec("note.status", "Note Status", "note.status", "query", false));
+
+		var goalsStore = SessionStore.open(goalsDb);
+		var drawer = GoalsDrawerController(manifest, commands, manifestPath, fixtureRoot, goalsStore, bridge);
+		if (drawer.rows().length != 4 || !drawer.lastReport().validationIssues.isEmpty()) {
+			print(f"tree mismatch: rows={drawer.rows().length} issues={drawer.lastReport().validationIssues.length}\n");
+			return 9;
+		}
+		if (drawer.rows().get(2).checkBadges != "[T:G P:G U:G C:G B:G]" || drawer.rows().get(3).checkBadges != "[T:G P:G U:P C:G B:G]") {
+			print(f"initial badges mismatch: {drawer.rows().get(2).checkBadges} / {drawer.rows().get(3).checkBadges}\n");
+			return 10;
+		}
+
+		drawer.selectGoalRow(1);
+		if (drawer.editTitle.peek() != "Append and verify note" || drawer.editFixture.peek() != "seed.txt") {
+			print("selection inspector mismatch\n");
+			return 11;
+		}
+		drawer.editTitle.set("Append and verify note cleanly");
+		if (!drawer.applyEdit() || !drawer.saveManifest()) {
+			print("edit/save failed\n");
+			return 12;
+		}
+		var reloaded = GoalManifest.load(manifestPath);
+		JourneySpec? reloadedJ = reloaded.findJourney("j.append");
+		if (reloadedJ == null || reloadedJ.title != "Append and verify note cleanly" || reloadedJ.fixture != "seed.txt") {
+			print("canonical goals.toml reload mismatch\n");
+			return 13;
+		}
+		print("goals_tree_and_save_ok");
+
+		/* 4. Non-destructive sandboxed playback with Pause / Step / Resume / Tick. */
+		var sandbox = GoalSandbox.open("btrnotes", seedPath);
+		string sandboxSeed = PathTools.join(sandbox.workspacePath(), "seed.txt");
+		if (FileSystem.readText(sandboxSeed) != "ORIGINAL_USER_DATA") {
+			print("sandbox copy mismatch\n");
+			return 14;
+		}
+		/* Mutate the sandbox copy to confirm user seed stays untouched. */
+		FileSystem.writeText(sandboxSeed, "SANDBOX_ONLY_EDIT");
+
+		drawer.setPaceMs(250);
+		if (drawer.speedLabel.peek() != "Speed: 250ms") {
+			print("speed label mismatch\n");
+			return 15;
+		}
+		if (!drawer.playJourneyInSandbox("j.append", sandbox, true)) {
+			print("playJourneyInSandbox failed\n");
+			return 16;
+		}
+		if (!drawer.isPlaying.peek() || !drawer.sandboxBannerVisible.peek() || !drawer.sandboxBannerText.peek().contains("SANDBOX PLAYBACK")) {
+			print("sandbox banner state mismatch\n");
+			return 17;
+		}
+		drawer.pausePlayback();
+		if (drawer.player().state() != GOAL_PLAY_PAUSED || drawer.tickPlayback(MonotonicClock.milliseconds() + 10000LL)) {
+			print("pause contract failed\n");
+			return 18;
+		}
+		/* Step 1: executes note.append + automatic undo/redo verification. */
+		if (!drawer.stepPlayback()) {
+			print("step 1 should leave step 2 pending\n");
+			return 19;
+		}
+		/* Resume and finish step 2 via tickPlayback. */
+		drawer.resumePlayback();
+		if (!drawer.tickPlayback(MonotonicClock.milliseconds() + 1000LL)) {
+			print("tick step 2 failed\n");
+			return 20;
+		}
+		if (drawer.isPlaying.peek() || drawer.sandboxBannerVisible.peek() || !drawer.playbackStatusText.peek().contains("PASSED")) {
+			print(f"playback finish mismatch: {drawer.playbackStatusText.peek()}\n");
+			return 21;
+		}
+		if (drawer.rows().get(1).checkBadges != "[T:P P:G U:G C:G B:G]" || drawer.rows().get(2).checkBadges != "[T:P P:G U:P C:G B:G]") {
+			print(f"post-play badges mismatch: j={drawer.rows().get(1).checkBadges} a={drawer.rows().get(2).checkBadges}\n");
+			return 22;
+		}
+		/* Seed fixture on disk MUST remain completely untouched, and sandbox cleans up. */
+		GoalSandbox.drainAsyncCleanups();
+		if (FileSystem.readText(seedPath) != "ORIGINAL_USER_DATA" || FileSystem.exists(sandbox.path())) {
+			print("sandbox isolation or cleanup failed\n");
+			return 23;
+		}
+		print("sandbox_playback_ok");
+
+		/* 5. Mark Goal / Flag Gap & recent Session trace inspection. */
+		drawer.markGoal("ship-notes-v1");
+		drawer.flagGap("note.append", "add focus ring on editor");
+		if (!drawer.feedbackText.peek().contains("Flagged gap on note.append")) {
+			print("flagGap feedback mismatch\n");
+			return 24;
+		}
+		drawer.refreshFromStore();
+		if (drawer.sessions().isEmpty()) {
+			print("expected playback session in store\n");
+			return 25;
+		}
+		var traceEvents = drawer.loadSessionEvents(drawer.sessions().get(0).id);
+		if (traceEvents.length < 2 || drawer.eventRowLabels.peek().length != traceEvents.length) {
+			print(f"session trace mismatch: {traceEvents.length}\n");
+			return 26;
+		}
+		print("markers_and_sessions_ok");
+
+		/* 6. Themed prefabs (TelemetrySettingsRow + GoalsDrawerPrefab) layout & accessibility. */
+		var settingsPrefab = TelemetrySettingsRow();
+		var settingsProps = PrefabProps(settingsPrefab.schema());
+		settingsProps.setText("database_path", userDb);
+		var bindings = PrefabBindings();
+		var themedSettings = ThemedTelemetrySettingsRow(settingsProps, bindings);
+		var layout = UILayoutArena(256);
+		var rootId = UIIds.of("settings_root");
+		layout.beginFrame(800.0f, 600.0f);
+		themedSettings.measure(layout, rootId);
+		layout.endFrame();
+		var cmdBuf = UIRenderCommandBuffer(256);
+		var tokens = UIThemeTokens.studioDark().semantic;
+		themedSettings.emitCommands(layout, cmdBuf, tokens);
+		var a11y = AccessibilityTree();
+		a11y.begin();
+		themedSettings.describe(a11y, layout);
+		a11y.end();
+		if (cmdBuf.length <= 0 || a11y.length < 4 || themedSettings.isOn()) {
+			print("themed settings prefab mismatch\n");
+			return 27;
+		}
+		if (!themedSettings.flip() || !themedSettings.isOn()) {
+			print("themed settings flip failed\n");
+			return 28;
+		}
+		Telemetry.setEnabled(false);
+
+		var drawerPrefab = GoalsDrawerPrefab();
+		var drawerProps = PrefabProps(drawerPrefab.schema());
+		drawerProps.setText("app", "btrnotes");
+		drawerProps.setText("summary", drawer.summaryText.peek());
+		drawerProps.setBool("sandbox_active", true);
+		var themedDrawer = ThemedGoalsDrawer(drawerProps, bindings);
+		var dLayout = UILayoutArena(256);
+		var dRoot = UIIds.of("drawer_root");
+		dLayout.beginFrame(800.0f, 600.0f);
+		themedDrawer.measure(dLayout, dRoot);
+		dLayout.endFrame();
+		var dCmds = UIRenderCommandBuffer(256);
+		themedDrawer.emitCommands(dLayout, dCmds, tokens);
+		var dA11y = AccessibilityTree();
+		dA11y.begin();
+		themedDrawer.describe(dA11y, dLayout);
+		dA11y.end();
+		if (dCmds.length <= 0 || dA11y.length < 4) {
+			print("themed goals drawer prefab mismatch\n");
+			return 29;
+		}
+		verifyUiSafeSurface(bridge, settings, drawer);
+		print("themed_prefabs_ok");
+
+		drawer.close();
+		bridge.close();
+		goalsStore.close();
+		return 0;
+	} finally {
+		Telemetry.setEnabled(false);
+		Telemetry.detach();
+		tmp.close();
+	}
+}

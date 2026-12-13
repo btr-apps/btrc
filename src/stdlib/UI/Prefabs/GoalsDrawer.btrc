@@ -1,0 +1,1321 @@
+//! Embeddable `Debug -> Goals & Telemetry` inspector drawer prefab.
+//!
+//! Displays the application's `Goal -> Journey -> Action` hierarchy with the
+//! uniform 5-check matrix (`truth`, `parity`, `undo`, `craft`, `budget`), live
+//! coverage summary, editable manifest inspector writing canonical `goals.toml`,
+//! one-click non-destructive live playback (`GoalPlayer` + `GoalSandbox`) with
+//! Pause / Resume / Step / Stop / Speed controls and prominent sandbox banner,
+//! `"Mark Goal"` / `"Flag Gap"` buttons, an optional embedded
+//! `TelemetrySettingsRow`, and a recent local `Session` trace viewer.
+//!
+//! All SQLite reads, `goals.toml` writes, and `GoalSandbox` fixture copies run
+//! off `@ui` via `GUI.dispatchBackground`; when playback is idle, the
+//! display-frame hook exits on a single boolean check with zero allocations.
+//!
+//! @example Embed in an app's Debug menu or drawer
+//! ```btrc no-run
+//! import Library.Core.Commands;
+//! import Library.Testing.Goals;
+//! import Library.UI.Declarative;
+//! import Library.UI.Prefabs.GoalsDrawer;
+//! import Library.UI.Prefabs.TelemetryAttach;
+//! import Library.UI.Prefabs.TelemetrySettingsRow;
+//!
+//! var commands = Commands();
+//! var manifest = GoalManifest("btrphoto");
+//! var bridge = TelemetryAttach.attach("btrphoto", commands);
+//! var settings = TelemetrySettingsController(bridge);
+//! var drawer = GoalsDrawerController(manifest, commands, "goals.toml", "", null, bridge);
+//! var spec = GoalsDrawer.window(drawer, settings);
+//! ```
+
+import Library.Core.Collections.Vector;
+import Library.Core.Commands;
+import Library.Core.Reactive.StateCell;
+import Library.Core.Time.Timer;
+import Library.Interop.Callback;
+import Library.Media.Image.Pixels;
+import Library.System.FileSystem;
+import Library.System.Telemetry;
+import Library.System.Telemetry.SessionStore;
+import Library.Testing.Goals.GoalGraph;
+import Library.Testing.Goals.GoalManifest;
+import Library.Testing.Goals.GoalPlayer;
+import Library.Testing.Goals.GoalSandbox;
+import Library.UI.Declarative.UI;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Declarative.UINode;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Declarative.UIWindow;
+import Library.UI.Interaction.AccessibleElements;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.BackgroundDispatch;
+import Library.UI.Prefabs.PrefabSupport;
+import Library.UI.Prefabs.TelemetryAttach;
+import Library.UI.Prefabs.TelemetrySettingsRow;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Theme.ThemeTokens;
+
+/* Reactive string provider reading a StateCell<string> for drawer labels. */
+class GoalsCellText implements IStringProvider {
+	private StateCell<string> _cell;
+
+	public GoalsCellText(StateCell<string> cell) { self._cell = cell; }
+
+	public string get() { return self._cell.get(); }
+}
+
+/* Reactive boolean provider true when `cell.get() == expected`. */
+class GoalsIntEqualsProvider implements IBoolProvider {
+	private StateCell<int> _cell;
+	private int _expected;
+
+	public GoalsIntEqualsProvider(StateCell<int> cell, int expected) {
+		self._cell = cell;
+		self._expected = expected;
+	}
+
+	public bool get() { return self._cell.get() == self._expected; }
+}
+
+/* Background worker loading latest checks and recent sessions from SQLite. */
+class GoalsStoreRefreshWork implements IBackgroundWork, IBackgroundCompletion {
+	private GoalsDrawerController _controller;
+	private SessionStore? _sharedStore;
+	private string _dbPath;
+	private string _app;
+	private Vector<CheckResultRecord> _checks = [];
+	private Vector<SessionRecord> _sessions = [];
+	private string _error = "";
+
+	public GoalsStoreRefreshWork(GoalsDrawerController controller, SessionStore? sharedStore, string dbPath, string app) {
+		self._controller = controller;
+		self._sharedStore = sharedStore;
+		self._dbPath = dbPath;
+		self._app = app;
+		self._checks = [];
+		self._sessions = [];
+	}
+
+	public void run() {
+		try {
+			var shared = self._sharedStore;
+			if (shared != null && shared.isOpen()) {
+				var q = shared.query();
+				self._checks = q.latestChecks(self._app);
+				self._sessions = q.recentSessions(self._app, "", 30);
+				return;
+			}
+			if (self._dbPath.isEmpty() || !FileSystem.exists(self._dbPath)) { return; }
+			var ro = SessionStore.openReadOnly(self._dbPath);
+			try {
+				var q = ro.query();
+				self._checks = q.latestChecks(self._app);
+				self._sessions = q.recentSessions(self._app, "", 30);
+			} finally {
+				ro.close();
+			}
+		} catch (string error) {
+			self._error = error;
+		}
+	}
+
+	public void onComplete() { self._controller.applyStoreSnapshot(self._checks, self._sessions, self._error); }
+
+	public void onError(string error) { self._controller.applyStoreSnapshot([], [], error); }
+}
+
+/* Background worker loading ordered events for one selected telemetry session. */
+class GoalsSessionEventsWork implements IBackgroundWork, IBackgroundCompletion {
+	private GoalsDrawerController _controller;
+	private SessionStore? _sharedStore;
+	private string _dbPath;
+	private string _sessionId;
+	private Vector<TelemetryEvent> _events = [];
+	private string _error = "";
+
+	public GoalsSessionEventsWork(GoalsDrawerController controller, SessionStore? sharedStore, string dbPath, string sessionId) {
+		self._controller = controller;
+		self._sharedStore = sharedStore;
+		self._dbPath = dbPath;
+		self._sessionId = sessionId;
+		self._events = [];
+	}
+
+	public void run() {
+		try {
+			var shared = self._sharedStore;
+			if (shared != null && shared.isOpen()) {
+				self._events = shared.query().sessionEvents(self._sessionId, 200, 0);
+				return;
+			}
+			if (self._dbPath.isEmpty() || !FileSystem.exists(self._dbPath)) { return; }
+			var ro = SessionStore.openReadOnly(self._dbPath);
+			try {
+				self._events = ro.query().sessionEvents(self._sessionId, 200, 0);
+			} finally {
+				ro.close();
+			}
+		} catch (string error) {
+			self._error = error;
+		}
+	}
+
+	public void onComplete() { self._controller.applySessionEvents(self._sessionId, self._events, self._error); }
+
+	public void onError(string error) { self._controller.applySessionEvents(self._sessionId, [], error); }
+}
+
+/* Background worker writing canonical goals.toml atomically off @ui. */
+class GoalsManifestSaveWork implements IBackgroundWork, IBackgroundCompletion {
+	private GoalsDrawerController _controller;
+	private string _path;
+	private string _toml;
+	private bool _saved = false;
+	private string _error = "";
+
+	public GoalsManifestSaveWork(GoalsDrawerController controller, string path, string toml) {
+		self._controller = controller;
+		self._path = path;
+		self._toml = toml;
+	}
+
+	public void run() {
+		try {
+			self._saved = FileSystem.writeAtomic(self._path, self._toml, 0o644);
+			if (!self._saved) { self._error = f"failed to write {self._path}"; }
+		} catch (string error) {
+			self._error = error;
+		}
+	}
+
+	public void onComplete() { self._controller.applySaveResult(self._saved, self._error); }
+
+	public void onError(string error) { self._controller.applySaveResult(false, error); }
+}
+
+/* Background worker provisioning a GoalSandbox copy of a read-only fixture off @ui. */
+class GoalsSandboxOpenWork implements IBackgroundWork, IBackgroundCompletion {
+	private GoalsDrawerController _controller;
+	private string _app;
+	private string _journeyId;
+	private string _fixturePath;
+	private GoalSandbox? _sandbox = null;
+	private string _error = "";
+
+	public GoalsSandboxOpenWork(GoalsDrawerController controller, string app, string journeyId, string fixturePath) {
+		self._controller = controller;
+		self._app = app;
+		self._journeyId = journeyId;
+		self._fixturePath = fixturePath;
+	}
+
+	public void run() {
+		try {
+			self._sandbox = GoalSandbox.open(self._app, self._fixturePath);
+		} catch (string error) {
+			self._error = error;
+		}
+	}
+
+	public void onComplete() { self._controller.onSandboxReady(self._journeyId, self._sandbox, self._error); }
+
+	public void onError(string error) { self._controller.onSandboxReady(self._journeyId, null, error); }
+}
+
+/* @ui action dispatching named drawer toolbar commands. */
+class GoalsDrawerButtonAction implements IUIAction {
+	private GoalsDrawerController _controller;
+	private int _op;
+
+	public GoalsDrawerButtonAction(GoalsDrawerController controller, int op) {
+		self._controller = controller;
+		self._op = op;
+	}
+
+	@ui
+	public void invoke() {
+		if (self._op == 0) { self._controller.playSelected(); }
+		else if (self._op == 1) { self._controller.togglePause(); }
+		else if (self._op == 2) { self._controller.stepPlayback(); }
+		else if (self._op == 3) { self._controller.stopPlayback(); }
+		else if (self._op == 4) { self._controller.cycleSpeed(); }
+		else if (self._op == 5) { self._controller.applyEdit(); }
+		else if (self._op == 6) { self._controller.saveManifestAsync(); }
+		else if (self._op == 7) { self._controller.markGoalFromInput(); }
+		else if (self._op == 8) { self._controller.flagGapFromInput(); }
+		else if (self._op == 9) { self._controller.refreshFromStoreAsync(); }
+	}
+}
+
+/* @ui action selecting one flattened Goal/Journey/Action tree row. */
+class GoalsSelectTreeRowAction implements IUIAction {
+	private GoalsDrawerController _controller;
+	private int _index;
+
+	public GoalsSelectTreeRowAction(GoalsDrawerController controller, int index) {
+		self._controller = controller;
+		self._index = index;
+	}
+
+	@ui
+	public void invoke() { self._controller.selectGoalRow(self._index); }
+}
+
+/* @ui action selecting one recent telemetry session row and loading its trace. */
+class GoalsSelectSessionRowAction implements IUIAction {
+	private GoalsDrawerController _controller;
+	private int _index;
+
+	public GoalsSelectSessionRowAction(GoalsDrawerController controller, int index) {
+		self._controller = controller;
+		self._index = index;
+	}
+
+	@ui
+	public void invoke() { self._controller.selectSessionAsync(self._index); }
+}
+
+/* Row builder turning each flattened goal tree label into a clickable native button. */
+class GoalsTreeRowBuilder implements IUIStringItemBuilder {
+	private GoalsDrawerController _controller;
+
+	public GoalsTreeRowBuilder(GoalsDrawerController controller) { self._controller = controller; }
+
+	public IUINode build(string item, int index) {
+		return UI.button(item, GoalsSelectTreeRowAction(self._controller, index)).subtle().font(12.0).id(f"goals.row.{index}");
+	}
+}
+
+/* Row builder turning each recent session label into a clickable native button. */
+class GoalsSessionRowBuilder implements IUIStringItemBuilder {
+	private GoalsDrawerController _controller;
+
+	public GoalsSessionRowBuilder(GoalsDrawerController controller) { self._controller = controller; }
+
+	public IUINode build(string item, int index) {
+		return UI.button(item, GoalsSelectSessionRowAction(self._controller, index)).subtle().font(12.0).id(f"goals.session.{index}");
+	}
+}
+
+/* Row builder rendering each chronological trace event line cleanly. */
+class GoalsEventRowBuilder implements IUIStringItemBuilder {
+	public GoalsEventRowBuilder() {}
+
+	public IUINode build(string item, int index) {
+		return UI.text(item).font(11.0, false, true).wrap().id(f"goals.event.{index}");
+	}
+}
+
+/// One flattened row in the `Goal -> Journey -> Action` coverage tree.
+class GoalsTreeRow {
+	/// Node identifier (`GoalSpec.id`, `JourneySpec.id`, or `ActionSpec.id`).
+	public string id;
+	/// Node kind (`"goal"`, `"journey"`, or `"action"`).
+	public string kind;
+	/// Human-readable display title.
+	public string title;
+	/// Tree indentation depth (`0` = goal, `1` = journey, `2` = action).
+	public int depth;
+	/// Owning journey identifier (used to resolve one-click Play from any row).
+	public string journeyId;
+	/// Optional seed fixture path configured on this journey or action.
+	public string fixture;
+	/// Mapped `Core.Commands` command name for action rows, or `""`.
+	public string command;
+	/// Count of passing 5-check cells rolled up to this row.
+	public int passCount;
+	/// Count of failing 5-check cells rolled up to this row.
+	public int failCount;
+	/// Count of uncovered gap cells rolled up to this row.
+	public int gapCount;
+	/// Compact 5-check badge string (`[T:P P:G U:P C:G B:G]`).
+	public string checkBadges;
+	/// Whether one-click sandbox playback is available from this row.
+	public bool playable;
+
+	/// Builds one flattened coverage tree row.
+	public GoalsTreeRow(string id, string kind, string title, int depth, string journeyId = "", string fixture = "", string command = "", int passCount = 0, int failCount = 0, int gapCount = 0, string checkBadges = "", bool playable = false) {
+		self.id = id;
+		self.kind = kind;
+		self.title = title;
+		self.depth = depth;
+		self.journeyId = journeyId;
+		self.fixture = fixture;
+		self.command = command;
+		self.passCount = passCount;
+		self.failCount = failCount;
+		self.gapCount = gapCount;
+		self.checkBadges = checkBadges;
+		self.playable = playable;
+	}
+
+	/// Formats this row into a compact aligned display label for native or themed lists.
+	///
+	/// @param selected whether this row is currently selected
+	/// @param activeStep whether playback is actively executing this row
+	/// @returns formatted single-line row label
+	public string formatLabel(bool selected = false, bool activeStep = false) {
+		string indent = self.depth == 0 ? "" : (self.depth == 1 ? "  " : "    ");
+		string tag = self.kind == "goal" ? "GOAL" : (self.kind == "journey" ? "JOURNEY" : "ACTION");
+		string marker = activeStep ? "> " : (selected ? "* " : "  ");
+		string counts = f"{self.passCount}P/{self.failCount}F/{self.gapCount}G";
+		if (self.checkBadges.isEmpty()) {
+			return f"{marker}{indent}[{tag}] {self.title} ({self.id})  {counts}";
+		}
+		return f"{marker}{indent}[{tag}] {self.title} ({self.id})  {self.checkBadges}  {counts}";
+	}
+}
+
+/// Controller backing the embeddable `Debug -> Goals & Telemetry` drawer.
+///
+/// Manages the 5-check `GoalGraph` tree, inline `goals.toml` editing, live
+/// non-destructive `GoalPlayer` playback inside a `GoalSandbox`, `"Mark Goal"`
+/// / `"Flag Gap"` recording, and recent local `SessionStore` trace inspection.
+class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHandler, IUIDisposable {
+	/// Active drawer tab (`0` = Goals tree, `1` = Recent Sessions).
+	public StateCell<int> activeTab;
+	/// Overall coverage summary header text.
+	public StateCell<string> summaryText;
+	/// True while non-destructive sandbox playback is active or starting.
+	public StateCell<bool> sandboxBannerVisible;
+	/// Prominent banner text shown during sandbox playback.
+	public StateCell<string> sandboxBannerText;
+	/// Live playback status line (idle, running step N/M, paused, passed, failed).
+	public StateCell<string> playbackStatusText;
+	/// Reactive flattened `Goal -> Journey -> Action` row labels.
+	public StateCell<Vector<string>> goalRowLabels;
+	/// Reactive recent session labels.
+	public StateCell<Vector<string>> sessionRowLabels;
+	/// Reactive ordered trace event lines for the selected session.
+	public StateCell<Vector<string>> eventRowLabels;
+	/// Currently selected row index in `rows()`, or `-1`.
+	public StateCell<int> selectedGoalRow;
+	/// Currently selected session index in `sessions()`, or `-1`.
+	public StateCell<int> selectedSessionRow;
+	/// Editable title bound to the selected goal, journey, or action.
+	public StateCell<string> editTitle;
+	/// Editable seed fixture path bound to the selected journey or action.
+	public StateCell<string> editFixture;
+	/// Text input for `"Mark Goal"` and `"Flag Gap"` annotations.
+	public StateCell<string> markerInput;
+	/// Watchable step delay in milliseconds (`> 0` for live UI observation).
+	public StateCell<int> paceMs;
+	/// Speed label displayed on the speed-cycle button (for example `"Speed: 350ms"`).
+	public StateCell<string> speedLabel;
+	/// Short feedback line for save, edit, mark, and playback events.
+	public StateCell<string> feedbackText;
+	/// True while `GoalPlayer` is running or paused.
+	public StateCell<bool> isPlaying;
+
+	private GoalManifest _manifest;
+	private Commands _commands;
+	private string _manifestPath;
+	private string _fixtureRoot;
+	private SessionStore? _store;
+	private UITelemetryBridge? _bridge;
+	private GoalPlayer _player;
+	private GoalReport _lastReport;
+	private Vector<GoalsTreeRow> _rows = [];
+	private Vector<CheckResultRecord> _cachedChecks = [];
+	private Vector<SessionRecord> _sessions = [];
+	private Vector<TelemetryEvent> _selectedEvents = [];
+	private CallbackScope _windowScope = CallbackScope();
+	private bool _playingActive = false;
+	private string _activeActionId = "";
+	private string _databasePath = "";
+	private bool _disposed = false;
+
+	/// Creates a drawer controller bound to `manifest` and `commands`.
+	///
+	/// @param manifest parsed application `goals.toml` manifest
+	/// @param commands application `Core.Commands` dispatcher
+	/// @param manifestPath optional file path for saving canonical `goals.toml` edits
+	/// @param fixtureRoot optional base directory resolving relative fixture paths
+	/// @param store optional open `SessionStore` (when null, reads `bridge.databasePath()` or default path off-thread)
+	/// @param bridge optional attached `UITelemetryBridge`
+	public GoalsDrawerController(GoalManifest manifest, Commands commands, string manifestPath = "", string fixtureRoot = "", SessionStore? store = null, UITelemetryBridge? bridge = null) {
+		self._manifest = manifest;
+		self._commands = commands;
+		self._manifestPath = manifestPath;
+		self._fixtureRoot = fixtureRoot;
+		self._store = store;
+		self._bridge = bridge;
+		if (store != null && store.path() != ":memory:") {
+			self._databasePath = store.path();
+		} else if (bridge != null) {
+			self._databasePath = bridge.databasePath();
+		} else {
+			self._databasePath = Telemetry.status().databasePath;
+		}
+		self._player = GoalPlayer(manifest, commands, store);
+		self._player.observe(self);
+		self._lastReport = GoalReport(manifest.app);
+		self._rows = [];
+		self._cachedChecks = [];
+		self._sessions = [];
+		self._selectedEvents = [];
+
+		self.activeTab = new StateCell<int>(0);
+		self.summaryText = new StateCell<string>("");
+		self.sandboxBannerVisible = new StateCell<bool>(false);
+		self.sandboxBannerText = new StateCell<string>("");
+		self.playbackStatusText = new StateCell<string>("Idle — select a Goal or Journey and press Play");
+		self.goalRowLabels = new StateCell<Vector<string>>([]);
+		self.sessionRowLabels = new StateCell<Vector<string>>([]);
+		self.eventRowLabels = new StateCell<Vector<string>>([]);
+		self.selectedGoalRow = new StateCell<int>(-1);
+		self.selectedSessionRow = new StateCell<int>(-1);
+		self.editTitle = new StateCell<string>("");
+		self.editFixture = new StateCell<string>("");
+		self.markerInput = new StateCell<string>("");
+		self.paceMs = new StateCell<int>(350);
+		self.speedLabel = new StateCell<string>("Speed: 350ms");
+		self.feedbackText = new StateCell<string>("");
+		self.isPlaying = new StateCell<bool>(false);
+
+		self.rebuildTree(null);
+	}
+
+	/// The underlying editable `GoalManifest`.
+	public GoalManifest manifest() { return self._manifest; }
+
+	/// The underlying deterministic `GoalPlayer`.
+	public GoalPlayer player() { return self._player; }
+
+	/// Most recently evaluated `GoalReport`.
+	public GoalReport lastReport() { return self._lastReport; }
+
+	/// Flattened `Goal -> Journey -> Action` rows currently displayed.
+	public Vector<GoalsTreeRow> rows() { return self._rows; }
+
+	/// Most recently loaded local telemetry sessions.
+	public Vector<SessionRecord> sessions() { return self._sessions; }
+
+	/// Ordered events loaded for the currently selected session.
+	public Vector<TelemetryEvent> selectedEvents() { return self._selectedEvents; }
+
+	/// Configured local SQLite database path used for session inspection.
+	public string databasePath() { return self._databasePath; }
+
+	/// Overrides the local SQLite database path read by `refreshFromStore` and `loadSessionEvents`.
+	///
+	/// @param path path to the SQLite telemetry database
+	public void setDatabasePath(string path) { self._databasePath = path; }
+
+	private class string badgeChar(CheckStatus status) {
+		if (status == CHECK_STATUS_PASS) { return "P"; }
+		if (status == CHECK_STATUS_FAIL) { return "F"; }
+		return "G";
+	}
+
+	private class string formatFiveChecks(Vector<CheckCell> checks) {
+		if (checks.isEmpty()) { return ""; }
+		string t = "G";
+		string p = "G";
+		string u = "G";
+		string c = "G";
+		string b = "G";
+		for cell in checks {
+			string sym = GoalsDrawerController.badgeChar(cell.status);
+			if (cell.checkKind == CHECK_TRUTH) { t = sym; }
+			else if (cell.checkKind == CHECK_PARITY) { p = sym; }
+			else if (cell.checkKind == CHECK_UNDO) { u = sym; }
+			else if (cell.checkKind == CHECK_CRAFT) { c = sym; }
+			else if (cell.checkKind == CHECK_BUDGET) { b = sym; }
+		}
+		return f"[T:{t} P:{p} U:{u} C:{c} B:{b}]";
+	}
+
+	private void appendJourneyRows(NodeRollup jRollup, int depth) {
+		JourneySpec? jSpec = self._manifest.findJourney(jRollup.nodeId);
+		string jFixture = jSpec != null ? jSpec.fixture : "";
+		self._rows.push(GoalsTreeRow(jRollup.nodeId, "journey", jRollup.title, depth, jRollup.nodeId, jFixture, "", jRollup.summary.passCount, jRollup.summary.failCount, jRollup.summary.gapCount, GoalsDrawerController.formatFiveChecks(jRollup.checks), true));
+		for aRollup in jRollup.children {
+			ActionSpec? aSpec = self._manifest.findAction(aRollup.nodeId);
+			string aFixture = aSpec != null ? aSpec.fixture : "";
+			string aCmd = aSpec != null ? aSpec.command : aRollup.nodeId;
+			self._rows.push(GoalsTreeRow(aRollup.nodeId, "action", aRollup.title, depth + 1, jRollup.nodeId, aFixture, aCmd, aRollup.summary.passCount, aRollup.summary.failCount, aRollup.summary.gapCount, GoalsDrawerController.formatFiveChecks(aRollup.checks), true));
+		}
+	}
+
+	private void refreshRowLabels() {
+		Vector<string> labels = [];
+		int sel = self.selectedGoalRow.peek();
+		for i in range(self._rows.length) {
+			var row = self._rows.get(i);
+			bool isActive = !self._activeActionId.isEmpty() && (row.id == self._activeActionId || row.command == self._activeActionId);
+			labels.push(row.formatLabel(i == sel, isActive));
+		}
+		self.goalRowLabels.set(labels);
+	}
+
+	/// Re-evaluates `GoalGraph` and refreshes the flattened tree rows and coverage summary.
+	///
+	/// @param latestChecks optional replacement check records (when null, reuses cached records)
+	/// @returns updated `GoalReport`
+	public GoalReport rebuildTree(Vector<CheckResultRecord>? latestChecks = null) {
+		if (latestChecks != null) {
+			self._cachedChecks = latestChecks;
+		}
+		var graph = GoalGraph(self._manifest);
+		var report = graph.evaluate(self._cachedChecks, self._commands);
+		self._lastReport = report;
+		self._rows = [];
+		for gRollup in report.goals {
+			string firstJourney = gRollup.children.isEmpty() ? "" : gRollup.children.get(0).nodeId;
+			self._rows.push(GoalsTreeRow(gRollup.nodeId, "goal", gRollup.title, 0, firstJourney, "", "", gRollup.summary.passCount, gRollup.summary.failCount, gRollup.summary.gapCount, "", !firstJourney.isEmpty()));
+			for jRollup in gRollup.children {
+				self.appendJourneyRows(jRollup, 1);
+			}
+		}
+		for orphan in report.orphanJourneys {
+			self.appendJourneyRows(orphan, 0);
+		}
+		int pct = (int)(report.overall.passRatio() * 100.0 + 0.5);
+		int issueCount = report.validationIssues.length;
+		string summary = f"{self._manifest.app}: {report.overall.passCount} pass / {report.overall.failCount} fail / {report.overall.gapCount} gap ({pct}%) · {issueCount} validation issues";
+		self.summaryText.set(summary);
+		int currentSel = self.selectedGoalRow.peek();
+		if (currentSel < 0 && !self._rows.isEmpty()) {
+			self.selectGoalRow(0);
+		} else if (currentSel >= self._rows.length) {
+			self.selectGoalRow(self._rows.length - 1);
+		} else {
+			self.refreshRowLabels();
+		}
+		return report;
+	}
+
+	/// Selects tree row `index` and populates the inline editable inspector fields.
+	///
+	/// @param index zero-based index into `rows()`
+	public void selectGoalRow(int index) {
+		if (index < 0 || index >= self._rows.length) {
+			self.selectedGoalRow.set(-1);
+			self.editTitle.set("");
+			self.editFixture.set("");
+			self.refreshRowLabels();
+			return;
+		}
+		self.selectedGoalRow.set(index);
+		var row = self._rows.get(index);
+		self.editTitle.set(row.title);
+		self.editFixture.set(row.fixture);
+		self.refreshRowLabels();
+	}
+
+	/// Applies the inline `editTitle` and `editFixture` fields onto the selected manifest node.
+	///
+	/// @returns true when a selected node was updated
+	public bool applyEdit() {
+		int idx = self.selectedGoalRow.peek();
+		if (idx < 0 || idx >= self._rows.length) {
+			self.feedbackText.set("Select a Goal, Journey, or Action first");
+			return false;
+		}
+		var row = self._rows.get(idx);
+		string newTitle = self.editTitle.peek();
+		string newFixture = self.editFixture.peek();
+		bool changed = false;
+		if (row.kind == "goal") {
+			GoalSpec? g = self._manifest.findGoal(row.id);
+			if (g != null && !newTitle.isEmpty()) {
+				g.title = newTitle;
+				changed = true;
+			}
+		} else if (row.kind == "journey") {
+			JourneySpec? j = self._manifest.findJourney(row.id);
+			if (j != null) {
+				if (!newTitle.isEmpty()) { j.title = newTitle; }
+				j.fixture = newFixture;
+				changed = true;
+			}
+		} else if (row.kind == "action") {
+			ActionSpec? a = self._manifest.findAction(row.id);
+			if (a != null) {
+				if (!newTitle.isEmpty()) { a.title = newTitle; }
+				a.fixture = newFixture;
+				changed = true;
+			}
+		}
+		if (changed) {
+			self.rebuildTree(null);
+			self.feedbackText.set(f"Updated {row.kind} '{row.id}' in memory");
+		}
+		return changed;
+	}
+
+	/// Synchronously saves the canonical `goals.toml` to `manifestPath` (for tests or CLI).
+	///
+	/// @returns true when written atomically
+	@blocking(io)
+	public bool saveManifest() {
+		if (self._manifestPath.isEmpty()) {
+			self.feedbackText.set("No goals.toml path configured");
+			return false;
+		}
+		bool ok = self._manifest.save(self._manifestPath);
+		self.feedbackText.set(ok ? f"Saved canonical {self._manifestPath}" : f"Failed to save {self._manifestPath}");
+		return ok;
+	}
+
+	/// Atomically saves canonical `goals.toml` off the UI thread via `GUI.dispatchBackground`.
+	@ui
+	public void saveManifestAsync() {
+		if (self._manifestPath.isEmpty()) {
+			self.feedbackText.set("No goals.toml path configured");
+			return;
+		}
+		self.applyEdit();
+		self.feedbackText.set(f"Saving {self._manifestPath}...");
+		var work = GoalsManifestSaveWork(self, self._manifestPath, self._manifest.toTOML());
+		GUI.dispatchBackground(work, work, self._windowScope);
+	}
+
+	/// Internal completion callback receiving canonical `goals.toml` write status on `@ui`.
+	///
+	/// @param saved true when atomic write succeeded
+	/// @param error optional error text
+	@ui
+	public void applySaveResult(bool saved, string error) {
+		if (saved) { self.feedbackText.set(f"Saved canonical {self._manifestPath}"); }
+		else { self.feedbackText.set(f"Save failed: {error}"); }
+	}
+
+	private string resolveFixturePath(string fixture) {
+		if (fixture.isEmpty()) { return ""; }
+		if (PathTools.isAbsolute(fixture) || self._fixtureRoot.isEmpty()) { return fixture; }
+		return PathTools.join(self._fixtureRoot, fixture);
+	}
+
+	private string targetJourneyIdForSelection() {
+		int idx = self.selectedGoalRow.peek();
+		if (idx >= 0 && idx < self._rows.length) {
+			string jid = self._rows.get(idx).journeyId;
+			if (!jid.isEmpty()) { return jid; }
+		}
+		if (!self._manifest.journeys.isEmpty()) { return self._manifest.journeys.get(0).id; }
+		return "";
+	}
+
+	/// Starts non-destructive playback of the selected Goal/Journey/Action on `@ui`.
+	///
+	/// When the journey declares a seed fixture, copies it into an isolated
+	/// `GoalSandbox` off-thread before starting `GoalPlayer`; otherwise starts
+	/// in-memory immediately while showing the sandbox banner.
+	@ui
+	public void playSelected() {
+		string journeyId = self.targetJourneyIdForSelection();
+		if (journeyId.isEmpty()) {
+			self.feedbackText.set("No journey available to play");
+			return;
+		}
+		self.playJourney(journeyId);
+	}
+
+	/// Starts non-destructive live playback of `journeyId` at `paceMs` on `@ui`.
+	///
+	/// @param journeyId journey identifier in `goals.toml`
+	@ui
+	public void playJourney(string journeyId) {
+		JourneySpec? journey = self._manifest.findJourney(journeyId);
+		if (journey == null) {
+			self.feedbackText.set(f"Unknown journey '{journeyId}'");
+			return;
+		}
+		string fixturePath = self.resolveFixturePath(journey.fixture);
+		self.sandboxBannerVisible.set(true);
+		self.sandboxBannerText.set(f"SANDBOX PLAYBACK ({journeyId}) — isolated copy, user files untouched");
+		if (!fixturePath.isEmpty()) {
+			self.playbackStatusText.set(f"Preparing isolated sandbox for {journeyId}...");
+			var work = GoalsSandboxOpenWork(self, self._manifest.app, journeyId, fixturePath);
+			GUI.dispatchBackground(work, work, self._windowScope);
+			return;
+		}
+		self.startPlayerInSandbox(journeyId, null, false);
+	}
+
+	/// Internal completion callback starting `GoalPlayer` once `GoalSandbox.open` finishes off `@ui`.
+	///
+	/// @param journeyId target journey identifier
+	/// @param sandbox opened isolated sandbox, or null on failure
+	/// @param error optional error message
+	@ui
+	public void onSandboxReady(string journeyId, GoalSandbox? sandbox, string error) {
+		if (!error.isEmpty() || sandbox == null) {
+			self.sandboxBannerVisible.set(false);
+			self.isPlaying.set(false);
+			self._playingActive = false;
+			self.playbackStatusText.set(f"Sandbox setup failed: {error}");
+			self.feedbackText.set(f"Sandbox error: {error}");
+			return;
+		}
+		self.startPlayerInSandbox(journeyId, sandbox, true);
+	}
+
+	private bool startPlayerInSandbox(string journeyId, GoalSandbox? sandbox, bool ownsSandbox) {
+		var opts = GoalPlayOptions("default", self.paceMs.peek(), SESSION_KIND_PLAYBACK);
+		opts.fixtureRoot = self._fixtureRoot;
+		bool started = self._player.startInSandbox(journeyId, sandbox, opts, ownsSandbox);
+		if (!started) {
+			self.sandboxBannerVisible.set(false);
+			self.isPlaying.set(false);
+			self._playingActive = false;
+			self.playbackStatusText.set(f"Failed to start playback for {journeyId}");
+			return false;
+		}
+		self._playingActive = true;
+		self.isPlaying.set(true);
+		self.sandboxBannerVisible.set(true);
+		string sbNote = sandbox != null ? f" · sandbox: {sandbox.workspacePath()}" : " · in-memory";
+		self.sandboxBannerText.set(f"SANDBOX PLAYBACK ({journeyId}) — user files untouched{sbNote}");
+		self.playbackStatusText.set(f"Playing {journeyId} (0/{self._player.totalSteps()} steps, {self.paceMs.peek()}ms/step)");
+		return true;
+	}
+
+	/// Starts playback of `journeyId` inside a caller-supplied `GoalSandbox` (for deterministic tests).
+	///
+	/// @param journeyId journey identifier
+	/// @param sandbox optional pre-opened `GoalSandbox`
+	/// @param ownsSandbox whether stopping/finishing playback closes `sandbox`
+	/// @returns true when playback started cleanly
+	public bool playJourneyInSandbox(string journeyId, GoalSandbox? sandbox = null, bool ownsSandbox = true) { return self.startPlayerInSandbox(journeyId, sandbox, ownsSandbox); }
+
+	/// Toggles between paused and running playback states.
+	@ui
+	public void togglePause() {
+		if (self._player.state() == GOAL_PLAY_RUNNING) { self.pausePlayback(); }
+		else if (self._player.state() == GOAL_PLAY_PAUSED) { self.resumePlayback(); }
+	}
+
+	/// Pauses paced playback between steps.
+	public void pausePlayback() {
+		self._player.pause();
+		if (self._player.state() == GOAL_PLAY_PAUSED) {
+			self.playbackStatusText.set(f"Paused {self._player.currentJourney()} at step {self._player.currentStepIndex()}/{self._player.totalSteps()}");
+		}
+	}
+
+	/// Resumes paused playback.
+	public void resumePlayback() {
+		self._player.resume();
+		if (self._player.state() == GOAL_PLAY_RUNNING) {
+			self.playbackStatusText.set(f"Playing {self._player.currentJourney()} ({self._player.currentStepIndex()}/{self._player.totalSteps()} steps)");
+		}
+	}
+
+	/// Executes one single step of the active journey.
+	///
+	/// @returns true if further steps remain
+	public bool stepPlayback() { return self._player.step(); }
+
+	/// Stops active playback immediately and tears down any owned `GoalSandbox`.
+	public void stopPlayback() {
+		self._player.stop();
+		self._playingActive = false;
+		self._activeActionId = "";
+		self.isPlaying.set(false);
+		self.sandboxBannerVisible.set(false);
+		self.playbackStatusText.set("Stopped playback (sandbox cleaned up)");
+		self.refreshRowLabels();
+	}
+
+	/// Sets the watchable step delay in milliseconds.
+	///
+	/// @param ms delay per step in milliseconds (`>= 0`)
+	public void setPaceMs(int ms) {
+		int clamped = ms < 0 ? 0 : ms;
+		self.paceMs.set(clamped);
+		self.speedLabel.set(clamped == 0 ? "Speed: Max" : f"Speed: {clamped}ms");
+	}
+
+	/// Cycles through watchable playback speeds (`350ms -> 150ms -> 600ms -> Max`).
+	@ui
+	public void cycleSpeed() {
+		int cur = self.paceMs.peek();
+		if (cur == 350) { self.setPaceMs(150); }
+		else if (cur == 150) { self.setPaceMs(600); }
+		else if (cur == 600) { self.setPaceMs(0); }
+		else { self.setPaceMs(350); }
+	}
+
+	/// Advances paced playback using monotonic timestamp `nowMs`. Zero work when idle.
+	///
+	/// @param nowMs current monotonic time in milliseconds
+	/// @returns true when a step executed
+	public bool tickPlayback(long long nowMs) {
+		if (!self._playingActive) { return false; }
+		return self._player.tick(nowMs);
+	}
+
+	/// Attaches this controller's display-frame ticker to `window` for live watched playback.
+	///
+	/// @param window host native window driving display frames
+	public void attachWindow(IWindow window) {
+		self._windowScope.cancel();
+		self._windowScope = CallbackScope();
+		if (window.isOpen()) {
+			window.onDisplayFrame(self, self._windowScope);
+		}
+	}
+
+	/// Drives watchable paced playback on display ticks; single-bool zero-alloc exit when idle.
+	@ui
+	public void displayFrame(DisplayFrameEvent event) {
+		if (!self._playingActive) { return; }
+		self.tickPlayback(MonotonicClock.milliseconds());
+	}
+
+	/// Receives step-start notifications from `GoalPlayer` to highlight the active row.
+	public void onStepStarted(GoalStepEvent event) {
+		self._activeActionId = event.action;
+		self.playbackStatusText.set(f"Running {event.journeyId} [{event.stepIndex + 1}/{event.totalSteps}]: {event.label}");
+		self.refreshRowLabels();
+	}
+
+	/// Receives step-completion notifications from `GoalPlayer`.
+	public void onStepFinished(GoalStepEvent event) {
+		string verdict = event.ok ? "OK" : "FAIL";
+		self.playbackStatusText.set(f"{verdict} {event.journeyId} [{event.stepIndex + 1}/{event.totalSteps}]: {event.label} ({event.durationUs} us)");
+	}
+
+	/// Receives terminal playback completion notifications from `GoalPlayer` and updates check badges.
+	public void onPlaybackFinished(GoalPlayResult result) {
+		self._playingActive = false;
+		self._activeActionId = "";
+		self.isPlaying.set(false);
+		self.sandboxBannerVisible.set(false);
+		for c in result.checks {
+			self._cachedChecks.push(c);
+		}
+		string statusWord = result.succeeded() ? "PASSED" : GoalPlayStates.name(result.state);
+		self.playbackStatusText.set(f"{statusWord}: {result.journeyId} ({result.stepsPassed}/{result.stepsRun} steps, {result.durationMs} ms)");
+		self.feedbackText.set(result.error.isEmpty() ? f"Playback {statusWord}: {result.journeyId}" : f"Playback failed: {result.error}");
+		self.rebuildTree(null);
+	}
+
+	/// Records a user goal marker from the inspector input field. `@ui`-safe.
+	@ui
+	public void markGoalFromInput() {
+		string note = self.markerInput.peek();
+		if (note.isEmpty()) {
+			int idx = self.selectedGoalRow.peek();
+			note = (idx >= 0 && idx < self._rows.length) ? self._rows.get(idx).id : self._manifest.app;
+		}
+		self.markGoal(note);
+	}
+
+	/// Records a user goal marker into `Telemetry` (or attached bridge). `@ui`-safe.
+	///
+	/// @param goal goal identifier or user description
+	public void markGoal(string goal) {
+		var bridge = self._bridge;
+		if (bridge != null) { bridge.markGoal(goal); }
+		else { Telemetry.markGoal(goal); }
+		self.feedbackText.set(f"Marked goal: {goal}");
+	}
+
+	/// Flags a gap on the currently selected node using `markerInput`. `@ui`-safe.
+	@ui
+	public void flagGapFromInput() {
+		int idx = self.selectedGoalRow.peek();
+		string nodeId = (idx >= 0 && idx < self._rows.length) ? self._rows.get(idx).id : self._manifest.app;
+		string note = self.markerInput.peek();
+		if (note.isEmpty()) { note = "user flagged gap"; }
+		self.flagGap(nodeId, note);
+	}
+
+	/// Records a gap marker and `CHECK_STATUS_GAP` entry for `nodeId` and refreshes the tree. `@ui`-safe.
+	///
+	/// @param nodeId affected goal, journey, or action identifier
+	/// @param summary short explanation of the gap
+	public void flagGap(string nodeId, string summary) {
+		string target = nodeId.isEmpty() ? self._manifest.app : nodeId;
+		var bridge = self._bridge;
+		if (bridge != null) { bridge.flagGap(target, summary); }
+		else {
+			Telemetry.markGoal(f"gap:{target}:{summary}");
+			Telemetry.recordCheck(target, "default", CHECK_CRAFT, CHECK_STATUS_GAP, summary);
+		}
+		self._cachedChecks.push(CheckResultRecord(Telemetry.status().sessionId, target, "default", CHECK_CRAFT, CHECK_STATUS_GAP, summary));
+		self.rebuildTree(null);
+		self.feedbackText.set(f"Flagged gap on {target}: {summary}");
+	}
+
+	private void applySessionsList(Vector<SessionRecord> sessions) {
+		self._sessions = sessions;
+		Vector<string> labels = [];
+		for s in sessions {
+			string kind = SessionKinds.name(s.kind);
+			string goalNote = s.userGoal.isEmpty() ? "" : f" · {s.userGoal}";
+			labels.push(f"[{kind}] {s.app} · {s.id} · {s.displayHz}Hz{goalNote}");
+		}
+		self.sessionRowLabels.set(labels);
+	}
+
+	private void applyEventsList(Vector<TelemetryEvent> events) {
+		self._selectedEvents = events;
+		Vector<string> lines = [];
+		for ev in events {
+			string kind = TelemetryEventKinds.name(ev.kind);
+			string okText = ev.ok ? "ok" : "ERR";
+			lines.push(f"#{ev.seq} [{kind}] {ev.name} ({ev.source}) {ev.durationUs}us {okText}");
+		}
+		self.eventRowLabels.set(lines);
+	}
+
+	/// Synchronously refreshes check results and recent sessions from `SessionStore` (for tests or startup).
+	@blocking(io)
+	public void refreshFromStore() {
+		var shared = self._store;
+		if (shared != null && shared.isOpen()) {
+			var q = shared.query();
+			self.applySessionsList(q.recentSessions(self._manifest.app, "", 30));
+			self.rebuildTree(q.latestChecks(self._manifest.app));
+			return;
+		}
+		if (self._databasePath.isEmpty() || !FileSystem.exists(self._databasePath)) {
+			self.applySessionsList([]);
+			self.rebuildTree(null);
+			return;
+		}
+		var ro = SessionStore.openReadOnly(self._databasePath);
+		try {
+			var q = ro.query();
+			self.applySessionsList(q.recentSessions(self._manifest.app, "", 30));
+			self.rebuildTree(q.latestChecks(self._manifest.app));
+		} finally {
+			ro.close();
+		}
+	}
+
+	/// Refreshes latest check evidence and recent local sessions off `@ui` via `GUI.dispatchBackground`.
+	@ui
+	public void refreshFromStoreAsync() {
+		var work = GoalsStoreRefreshWork(self, self._store, self._databasePath, self._manifest.app);
+		GUI.dispatchBackground(work, work, self._windowScope);
+	}
+
+	/// Internal completion callback receiving SQLite check and session snapshots on `@ui`.
+	///
+	/// @param checks latest check receipts
+	/// @param sessions recent telemetry sessions
+	/// @param error optional error text
+	@ui
+	public void applyStoreSnapshot(Vector<CheckResultRecord> checks, Vector<SessionRecord> sessions, string error) {
+		if (!error.isEmpty()) {
+			self.feedbackText.set(f"Telemetry refresh error: {error}");
+			return;
+		}
+		self.applySessionsList(sessions);
+		self.rebuildTree(checks);
+		self.feedbackText.set(f"Loaded {sessions.length} recent sessions");
+	}
+
+	/// Synchronously loads ordered trace events for `sessionId` (for tests).
+	///
+	/// @param sessionId session identifier to inspect
+	/// @returns ordered trace events
+	@blocking(io)
+	public Vector<TelemetryEvent> loadSessionEvents(string sessionId) {
+		Vector<TelemetryEvent> events = [];
+		var shared = self._store;
+		if (shared != null && shared.isOpen()) {
+			events = shared.query().sessionEvents(sessionId, 200, 0);
+		} else if (!self._databasePath.isEmpty() && FileSystem.exists(self._databasePath)) {
+			var ro = SessionStore.openReadOnly(self._databasePath);
+			try {
+				events = ro.query().sessionEvents(sessionId, 200, 0);
+			} finally {
+				ro.close();
+			}
+		}
+		self.applyEventsList(events);
+		return events;
+	}
+
+	/// Selects session row `index` and loads its ordered trace off `@ui`.
+	///
+	/// @param index zero-based index into `sessions()`
+	@ui
+	public void selectSessionAsync(int index) {
+		if (index < 0 || index >= self._sessions.length) { return; }
+		self.selectedSessionRow.set(index);
+		string sid = self._sessions.get(index).id;
+		var work = GoalsSessionEventsWork(self, self._store, self._databasePath, sid);
+		GUI.dispatchBackground(work, work, self._windowScope);
+	}
+
+	/// Internal completion callback receiving ordered trace events on `@ui`.
+	///
+	/// @param sessionId inspected session identifier
+	/// @param events ordered event trace
+	/// @param error optional error message
+	@ui
+	public void applySessionEvents(string sessionId, Vector<TelemetryEvent> events, string error) {
+		if (!error.isEmpty()) {
+			self.feedbackText.set(f"Session load error: {error}");
+			return;
+		}
+		self.applyEventsList(events);
+		self.feedbackText.set(f"Session {sessionId}: {events.length} events");
+	}
+
+	/// Stops active playback and cancels display-frame subscriptions. Idempotent.
+	public void close() {
+		if (self._disposed) { return; }
+		self._disposed = true;
+		self._windowScope.cancel();
+		self._playingActive = false;
+		self._player.stop();
+	}
+
+	/// Disposes subscriptions and active playback on declarative unmount.
+	public void dispose() { self.close(); }
+}
+
+/// Embeddable `Debug -> Goals & Telemetry` drawer and standalone window factory.
+class GoalsDrawer {
+	/// Builds the embeddable declarative native drawer backed by `controller` and optional `settings`.
+	///
+	/// @param controller goals & telemetry drawer state controller
+	/// @param settings optional `TelemetrySettingsController` rendered at the top of the drawer
+	/// @returns declarative `IUINode` tree ready for any split pane, sheet, or debug window
+	class IUINode view(GoalsDrawerController controller, TelemetrySettingsController? settings = null) {
+		var sandboxBanner = UI.when(UITemplateBoolCellProvider(controller.sandboxBannerVisible), UI.panel(UI.label(GoalsCellText(controller.sandboxBannerText)).font(12.0, true, false).wrap().id("goals.sandbox_banner"), RGBA(196, 128, 24, 255), 8.0, 8.0));
+
+		var headerBar = UI.row([
+			UI.segmented(["Goals", "Sessions"], controller.activeTab).id("goals.tabs"),
+			UI.button("Play", GoalsDrawerButtonAction(controller, 0)).primary().id("goals.play"),
+			UI.button("Pause", GoalsDrawerButtonAction(controller, 1)).subtle().enabled(UITemplateBoolCellProvider(controller.isPlaying)).id("goals.pause"),
+			UI.button("Step", GoalsDrawerButtonAction(controller, 2)).subtle().enabled(UITemplateBoolCellProvider(controller.isPlaying)).id("goals.step"),
+			UI.button("Stop", GoalsDrawerButtonAction(controller, 3)).destructive().enabled(UITemplateBoolCellProvider(controller.isPlaying)).id("goals.stop"),
+			UI.button("Speed: 350ms", GoalsDrawerButtonAction(controller, 4)).titleFn(GoalsCellText(controller.speedLabel)).subtle().id("goals.speed"),
+			UI.button("Refresh", GoalsDrawerButtonAction(controller, 9)).subtle().id("goals.refresh"),
+		], 8.0, 0.0);
+
+		var summaryLabel = UI.label(GoalsCellText(controller.summaryText)).font(13.0, true, false).wrap().id("goals.summary");
+		var playbackLabel = UI.label(GoalsCellText(controller.playbackStatusText)).secondary().font(12.0, false, true).wrap().id("goals.playback_status");
+
+		var goalTree = UI.scrollView(UI.forEach(controller.goalRowLabels, GoalsTreeRowBuilder(controller), 4.0).id("goals.tree"), 680.0, 220.0).size(700.0, 220.0).id("goals.tree_scroll");
+
+		var inspectorRow = UI.row([
+			UI.textField(controller.editTitle, "Node title").id("goals.edit_title"),
+			UI.textField(controller.editFixture, "Seed fixture path").id("goals.edit_fixture"),
+			UI.button("Apply", GoalsDrawerButtonAction(controller, 5)).subtle().id("goals.apply_edit"),
+			UI.button("Save goals.toml", GoalsDrawerButtonAction(controller, 6)).primary().id("goals.save_manifest"),
+		], 8.0, 0.0);
+
+		var markerRow = UI.row([
+			UI.textField(controller.markerInput, "Goal note or gap summary").id("goals.marker_input"),
+			UI.button("Mark Goal", GoalsDrawerButtonAction(controller, 7)).subtle().id("goals.mark_goal"),
+			UI.button("Flag Gap", GoalsDrawerButtonAction(controller, 8)).destructive().id("goals.flag_gap"),
+		], 8.0, 0.0);
+
+		var goalsPane = UI.when(GoalsIntEqualsProvider(controller.activeTab, 0), UI.column([goalTree, inspectorRow, markerRow], 8.0, 0.0));
+
+		var sessionsList = UI.scrollView(UI.forEach(controller.sessionRowLabels, GoalsSessionRowBuilder(controller), 4.0).id("goals.sessions_list"), 680.0, 120.0).size(700.0, 120.0);
+		var eventsList = UI.scrollView(UI.forEach(controller.eventRowLabels, GoalsEventRowBuilder(), 2.0).id("goals.events_list"), 680.0, 160.0).size(700.0, 160.0);
+		var sessionsPane = UI.when(GoalsIntEqualsProvider(controller.activeTab, 1), UI.column([UI.text("Recent Local Sessions").font(12.0, true, false), sessionsList, UI.text("Session Event Trace").font(12.0, true, false), eventsList], 6.0, 0.0));
+
+		var feedbackLabel = UI.label(GoalsCellText(controller.feedbackText)).secondary().font(11.0, false, true).wrap().id("goals.feedback");
+
+		Vector<IUINode> sections = [];
+		sections.push(sandboxBanner);
+		if (settings != null) {
+			sections.push(TelemetrySettingsRow.node(settings));
+		}
+		sections.push(headerBar);
+		sections.push(summaryLabel);
+		sections.push(playbackLabel);
+		sections.push(goalsPane);
+		sections.push(sessionsPane);
+		sections.push(feedbackLabel);
+		return UI.column(sections, 10.0, 12.0).id("goals.drawer");
+	}
+
+	/// Builds a standalone `Debug -> Goals & Telemetry` `UIWindowSpec`.
+	///
+	/// @param controller goals & telemetry drawer state controller
+	/// @param settings optional `TelemetrySettingsController`
+	/// @param width initial window width in logical points
+	/// @param height initial window height in logical points
+	/// @returns configured `UIWindowSpec`
+	class UIWindowSpec window(GoalsDrawerController controller, TelemetrySettingsController? settings = null, double width = 760.0, double height = 580.0) {
+		return UI.window(f"Goals & Telemetry — {controller.manifest().app}", width, height).minSize(560.0, 420.0).body(GoalsDrawer.view(controller, settings));
+	}
+}
+
+/// Declarative `IUIPrefab` wrapper for `GoalsDrawer` supporting native and themed rendering.
+class GoalsDrawerPrefab implements IUIPrefab {
+	/// Creates a `GoalsDrawerPrefab`.
+	public GoalsDrawerPrefab() {}
+
+	/// Declares the `GoalsDrawerPrefab` schema (`app`, `summary`, `sandbox_active`,
+	/// `play_command`, `mark_goal_command`, `flag_gap_command`).
+	///
+	/// @returns the schema
+	public PrefabSchema schema() {
+		var schema = PrefabSchema("GoalsDrawer");
+		schema.summary = "Embeddable Debug -> Goals & Telemetry drawer with 5-check matrix, sandbox playback, and session trace.";
+		schema.prop(PrefabPropSpec.text("app", "app").describe("Application identifier displayed in the drawer header."));
+		schema.prop(PrefabPropSpec.text("summary", "0 pass / 0 fail / 0 gap").describe("Coverage summary text."));
+		schema.prop(PrefabPropSpec.flag("sandbox_active", false).describe("Whether non-destructive sandbox playback banner is shown."));
+		schema.prop(PrefabPropSpec.command("play_command", "").describe("Command invoked by the Play button."));
+		schema.prop(PrefabPropSpec.command("mark_goal_command", "").describe("Command invoked by the Mark Goal button."));
+		schema.prop(PrefabPropSpec.command("flag_gap_command", "").describe("Command invoked by the Flag Gap button."));
+		return schema;
+	}
+
+	/// Mounts a compact native header strip for template-driven placement.
+	///
+	/// @param props prefab properties
+	/// @param bindings optional command bindings
+	/// @param context mount lifetime context
+	/// @returns mounted native view
+	public IView mount(PrefabProps props, PrefabBindings bindings, UIMountContext context) {
+		var header = UI.row([
+			UI.text(f"Goals — {props.text("app")}").font(14.0, true, false),
+			UI.button("Play", PrefabCommandAction(props, "play_command", bindings)).primary(),
+			UI.button("Mark Goal", PrefabCommandAction(props, "mark_goal_command", bindings)).subtle(),
+			UI.button("Flag Gap", PrefabCommandAction(props, "flag_gap_command", bindings)).destructive(),
+		], 8.0, 0.0);
+		Vector<IUINode> parts = [header, UI.text(props.text("summary")).secondary().font(12.0).wrap()];
+		if (props.flag("sandbox_active")) {
+			parts.push(UI.panel(UI.text("SANDBOX PLAYBACK — user files untouched").font(12.0, true, false), RGBA(196, 128, 24, 255), 6.0, 6.0));
+		}
+		return UI.column(parts, 8.0, 10.0).mount(context);
+	}
+
+	/// Returns the themed GPU-drawn renderer for `GoalsDrawerPrefab`.
+	///
+	/// @param props prefab properties
+	/// @param bindings command bindings
+	/// @returns themed renderer
+	public IThemedPrefab? themed(PrefabProps props, PrefabBindings bindings) { return ThemedGoalsDrawer(props, bindings); }
+
+	/// Audits configured command names against the app's command registry.
+	///
+	/// @param props prefab properties
+	/// @param audit findings sink
+	public void audit(PrefabProps props, PrefabAudit audit) {
+		audit.command("GoalsDrawer", props.text("play_command"));
+		audit.command("GoalsDrawer", props.text("mark_goal_command"));
+		audit.command("GoalsDrawer", props.text("flag_gap_command"));
+	}
+}
+
+/// Themed GPU-drawn renderer for `GoalsDrawerPrefab` with full accessibility metadata.
+class ThemedGoalsDrawer implements IThemedPrefab {
+	private PrefabProps _props;
+	private PrefabBindings _bindings;
+	private UIId _id = UIIds.none();
+	private ThemedPress _press = ThemedPress();
+
+	/// Creates a themed goals drawer renderer.
+	///
+	/// @param props prefab properties
+	/// @param bindings command bindings
+	public ThemedGoalsDrawer(PrefabProps props, PrefabBindings bindings) {
+		self._props = props;
+		self._bindings = bindings;
+	}
+
+	/// Lays out header, Play / Mark Goal / Flag Gap buttons, summary, and optional sandbox banner.
+	public void measure(UILayoutArena layout, UIId id) {
+		self._id = id;
+		self._press.layout = layout;
+		layout.open(id, UILayoutStyle.column().withPadding(12.0f).withGap(8.0f).withWidth(UISizing.fit(420.0f)));
+		layout.open(UIIds.child(id, "bar"), UILayoutStyle.row().withGap(8.0f).withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
+		layout.text(UIIds.child(id, "title"), f"Goals — {self._props.text("app")}", ThemedPaint.body(14.0f));
+		layout.leaf(UIIds.child(id, "play"), UILayoutStyle.row().withSize(UISizing.fixed(64.0f), UISizing.fixed(26.0f)));
+		layout.leaf(UIIds.child(id, "mark"), UILayoutStyle.row().withSize(UISizing.fixed(88.0f), UISizing.fixed(26.0f)));
+		layout.leaf(UIIds.child(id, "gap"), UILayoutStyle.row().withSize(UISizing.fixed(80.0f), UISizing.fixed(26.0f)));
+		layout.close();
+		layout.text(UIIds.child(id, "summary"), self._props.text("summary"), ThemedPaint.body(12.0f));
+		if (self._props.flag("sandbox_active")) {
+			layout.text(UIIds.child(id, "banner"), "SANDBOX PLAYBACK — user files untouched", ThemedPaint.body(12.0f));
+		}
+		layout.close();
+	}
+
+	/// Emits elevated drawer surface, action buttons, summary, and optional sandbox banner.
+	public void emitCommands(UILayoutArena layout, UIRenderCommandBuffer commands, ThemeTokens tokens) {
+		BoundingBox box = layout.boxOf(self._id);
+		float radius = ThemedPaint.radius(tokens, "radius.medium");
+		commands.rectangle(box, ThemedPaint.color(tokens, "surface.elevated"), radius, 0);
+		commands.border(box, ThemedPaint.color(tokens, "separator"), 1.0f, radius, 0);
+		BoundingBox playBox = layout.boxOf(UIIds.child(self._id, "play"));
+		commands.rectangle(playBox, ThemedPaint.color(tokens, "accent.primary"), 6.0f, 1);
+		BoundingBox markBox = layout.boxOf(UIIds.child(self._id, "mark"));
+		commands.rectangle(markBox, ThemedPaint.color(tokens, "control.background"), 6.0f, 1);
+		commands.border(markBox, ThemedPaint.color(tokens, "control.border"), 1.0f, 6.0f, 1);
+		BoundingBox gapBox = layout.boxOf(UIIds.child(self._id, "gap"));
+		commands.rectangle(gapBox, ThemedPaint.color(tokens, "control.background"), 6.0f, 1);
+		commands.border(gapBox, ThemedPaint.color(tokens, "control.border"), 1.0f, 6.0f, 1);
+		ThemedPaint.text(commands, layout, UIIds.child(self._id, "title"), tokens, "text.primary");
+		ThemedPaint.text(commands, layout, UIIds.child(self._id, "summary"), tokens, "text.secondary");
+		if (self._props.flag("sandbox_active")) {
+			BoundingBox bannerBox = layout.boxOf(UIIds.child(self._id, "banner"));
+			commands.rectangle(bannerBox, ThemedPaint.color(tokens, "accent.primary"), 4.0f, 1);
+			ThemedPaint.text(commands, layout, UIIds.child(self._id, "banner"), tokens, "text.on_primary");
+		}
+		ThemedPaint.focusRing(commands, layout, self._id, playBox, tokens);
+	}
+
+	/// Publishes accessible drawer group and Play / Mark Goal / Flag Gap buttons.
+	public void describe(AccessibilityTree tree, UILayoutArena layout) {
+		AccessibleElements.add(tree, layout, self._id, ACCESSIBLE_GROUP, f"Goals — {self._props.text("app")}");
+		AccessibleElements.add(tree, layout, UIIds.child(self._id, "play"), ACCESSIBLE_BUTTON, "Play", self._id);
+		AccessibleElements.add(tree, layout, UIIds.child(self._id, "mark"), ACCESSIBLE_BUTTON, "Mark Goal", self._id);
+		AccessibleElements.add(tree, layout, UIIds.child(self._id, "gap"), ACCESSIBLE_BUTTON, "Flag Gap", self._id);
+	}
+
+	/// Handles pointer activation on Play, Mark Goal, or Flag Gap buttons.
+	public bool pointer(UIId target, AppPointerEvent event) {
+		if (self._press.track(target, event, UIIds.child(self._id, "play"))) {
+			string cmd = self._props.text("play_command");
+			return !cmd.isEmpty() && self._bindings.run(cmd);
+		}
+		if (self._press.track(target, event, UIIds.child(self._id, "mark"))) {
+			string cmd = self._props.text("mark_goal_command");
+			return !cmd.isEmpty() && self._bindings.run(cmd);
+		}
+		if (self._press.track(target, event, UIIds.child(self._id, "gap"))) {
+			string cmd = self._props.text("flag_gap_command");
+			return !cmd.isEmpty() && self._bindings.run(cmd);
+		}
+		return self._press.within(target, self._id);
+	}
+
+	/// Invokes `play_command` when Space or Return activates the focused drawer.
+	public bool key(AppKeyboardEvent event) {
+		if (!ThemedKeys.activates(event)) { return false; }
+		string cmd = self._props.text("play_command");
+		return !cmd.isEmpty() && self._bindings.run(cmd);
+	}
+
+	/// No direct text input in the compact themed header.
+	public IThemedTextInput? textInput() { return null; }
+
+	/// Handles assistive press actions for Play, Mark Goal, and Flag Gap.
+	public bool perform(long long key, AccessibleAction action) {
+		if (action != ACCESSIBLE_ACTION_PRESS) { return false; }
+		if (key == AccessibleElements.keyOf(UIIds.child(self._id, "play"))) {
+			string cmd = self._props.text("play_command");
+			return !cmd.isEmpty() && self._bindings.run(cmd);
+		}
+		if (key == AccessibleElements.keyOf(UIIds.child(self._id, "mark"))) {
+			string cmd = self._props.text("mark_goal_command");
+			return !cmd.isEmpty() && self._bindings.run(cmd);
+		}
+		if (key == AccessibleElements.keyOf(UIIds.child(self._id, "gap"))) {
+			string cmd = self._props.text("flag_gap_command");
+			return !cmd.isEmpty() && self._bindings.run(cmd);
+		}
+		return false;
+	}
+}

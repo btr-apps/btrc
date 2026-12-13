@@ -5,6 +5,7 @@ name = "btrc_stdlib_ui_prefabs"
 exports = [
 	"ButtonPrefab",
 	"DialogPrefab",
+	"GoalsDrawer",
 	"InspectorPrefab",
 	"LabelPrefab",
 	"ListPrefab",
@@ -16,6 +17,8 @@ exports = [
 	"SplitPrefab",
 	"SwitchPrefab",
 	"TabsPrefab",
+	"TelemetryAttach",
+	"TelemetrySettingsRow",
 	"TextFieldPrefab",
 	"TogglePrefab",
 	"ToolbarPrefab",
@@ -23,6 +26,11 @@ exports = [
 
 [dependencies]
 core = { path = "../../Core" }
+interop_callback = { path = "../../Interop/Callback" }
+media_image = { path = "../../Media/Image" }
+system_filesystem = { path = "../../System/FileSystem" }
+system_telemetry = { path = "../../System/Telemetry" }
+testing_goals = { path = "../../Testing/Goals" }
 ui_declarative = { path = "../Declarative" }
 ui_interaction = { path = "../Interaction" }
 ui_layout = { path = "../Layout" }

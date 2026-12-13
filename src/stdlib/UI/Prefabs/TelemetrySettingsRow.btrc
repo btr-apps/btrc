@@ -1,0 +1,570 @@
+//! `TelemetrySettingsRow`: standard opt-in local telemetry Settings row prefab.
+//!
+//! Renders a native `ISwitch` (via `SwitchPrefab` / `UISwitch`) that defaults to
+//! OFF in release builds, a concise live status line displaying enabled state,
+//! recorded event count, and local SQLite file path/size, plus `"Open Folder"`
+//! and `"Clear Data"` buttons. All SQLite inspection and deletion runs off the
+//! UI thread via `GUI.dispatchBackground`, so toggling or clearing never
+//! stalls `@ui`.
+//!
+//! @example Embed in an app's Settings screen
+//! ```btrc no-run
+//! import Library.UI.Declarative;
+//! import Library.UI.Prefabs.TelemetryAttach;
+//! import Library.UI.Prefabs.TelemetrySettingsRow;
+//!
+//! var bridge = TelemetryAttach.attach("btrphoto");
+//! var settings = TelemetrySettingsController(bridge);
+//! var view = UI.column([TelemetrySettingsRow.node(settings)], gap=12.0, pad=16.0);
+//! ```
+
+import Library.Core.Collections.Vector;
+import Library.Core.Reactive.StateCell;
+import Library.System.FileSystem;
+import Library.System.Telemetry;
+import Library.System.Telemetry.SessionStore;
+import Library.UI.Declarative.UI;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Declarative.UINode;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Interaction.AccessibleElements;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.BackgroundDispatch;
+import Library.UI.Prefabs.PrefabSupport;
+import Library.UI.Prefabs.TelemetryAttach;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Theme.ThemeTokens;
+
+/* Reactive string provider reading a StateCell<string> for declarative labels. */
+class TelemetryCellText implements IStringProvider {
+	private StateCell<string> _cell;
+
+	public TelemetryCellText(StateCell<string> cell) { self._cell = cell; }
+
+	public string get() { return self._cell.get(); }
+}
+
+/* Worker task reading the local SQLite database size off the UI thread. */
+class TelemetryStatsWork implements IBackgroundWork, IBackgroundCompletion {
+	private TelemetrySettingsController _controller;
+	private string _dbPath;
+	private long long _bytes = 0LL;
+	private bool _exists = false;
+	private string _error = "";
+
+	public TelemetryStatsWork(TelemetrySettingsController controller, string dbPath) {
+		self._controller = controller;
+		self._dbPath = dbPath;
+	}
+
+	public void run() {
+		try {
+			var info = FileSystem.stat(self._dbPath);
+			if (info.exists()) {
+				self._exists = true;
+				self._bytes = info.size > 0LL ? info.size : 0LL;
+			}
+			var wal = FileSystem.stat(f"{self._dbPath}-wal");
+			if (wal.exists() && wal.size > 0LL) {
+				self._exists = true;
+				self._bytes += wal.size;
+			}
+		} catch (string error) {
+			self._error = error;
+		}
+	}
+
+	public void onComplete() { self._controller.applyStatsResult(self._exists, self._bytes, self._error); }
+
+	public void onError(string error) { self._controller.applyStatsResult(false, 0LL, error); }
+}
+
+/* Worker task clearing all local telemetry rows from SQLite off the UI thread. */
+class TelemetryClearWork implements IBackgroundWork, IBackgroundCompletion {
+	private TelemetrySettingsController _controller;
+	private string _dbPath;
+	private long long _bytesAfter = 0LL;
+	private string _error = "";
+
+	public TelemetryClearWork(TelemetrySettingsController controller, string dbPath) {
+		self._controller = controller;
+		self._dbPath = dbPath;
+	}
+
+	public void run() {
+		try {
+			self._bytesAfter = TelemetrySettingsController.clearDatabaseFile(self._dbPath);
+		} catch (string error) {
+			self._error = error;
+		}
+	}
+
+	public void onComplete() { self._controller.applyClearResult(self._bytesAfter, self._error); }
+
+	public void onError(string error) { self._controller.applyClearResult(0LL, error); }
+}
+
+/* @ui action flipping telemetry enabled state from the native switch. */
+class TelemetrySwitchAction implements IUIAction {
+	private TelemetrySettingsController _controller;
+
+	public TelemetrySwitchAction(TelemetrySettingsController controller) { self._controller = controller; }
+
+	@ui
+	public void invoke() { self._controller.syncFromSwitch(); }
+}
+
+/* @ui action handling the Open Folder button. */
+class TelemetryOpenFolderAction implements IUIAction {
+	private TelemetrySettingsController _controller;
+
+	public TelemetryOpenFolderAction(TelemetrySettingsController controller) { self._controller = controller; }
+
+	@ui
+	public void invoke() { self._controller.openFolder(); }
+}
+
+/* @ui action handling the Clear Data button asynchronously off @ui. */
+class TelemetryClearDataAction implements IUIAction {
+	private TelemetrySettingsController _controller;
+
+	public TelemetryClearDataAction(TelemetrySettingsController controller) { self._controller = controller; }
+
+	@ui
+	public void invoke() { self._controller.clearDataAsync(); }
+}
+
+/// Reactive state controller behind `TelemetrySettingsRow`.
+///
+/// Defaults to OFF (`enabled = false`) unless `Telemetry.isEnabled()` was opted
+/// into via settings or `BTRC_TELEMETRY=1`.
+class TelemetrySettingsController {
+	/// Reactive switch value driving the native `ISwitch`.
+	public StateCell<bool> enabled;
+	/// Concise status line describing recording state, DB size, and location.
+	public StateCell<string> statusText;
+	/// Local database path shown to the user.
+	public StateCell<string> pathText;
+	/// Last measured local SQLite database size in bytes.
+	public StateCell<long long> sizeBytes;
+	/// True while a background clear or stats operation is running.
+	public StateCell<bool> busy;
+	/// Optional title displayed beside the switch.
+	public string title = "Local Session Telemetry";
+	/// Optional explanatory subtitle confirming data stays local.
+	public string subtitle = "Opt-in local SQLite trace for debugging and goals. Never leaves this device.";
+	private UITelemetryBridge? _bridge;
+	private string _databasePath;
+	private IUIAction? _openFolderHandler = null;
+	private string _lastFeedback = "";
+
+	/// Creates a settings controller optionally linked to `bridge`.
+	///
+	/// @param bridge optional attached `UITelemetryBridge`
+	/// @param databasePath optional local DB path override (`""` uses bridge or default path)
+	public TelemetrySettingsController(UITelemetryBridge? bridge = null, string databasePath = "") {
+		self._bridge = bridge;
+		if (!databasePath.isEmpty()) {
+			self._databasePath = databasePath;
+		} else if (bridge != null) {
+			self._databasePath = bridge.databasePath();
+		} else {
+			self._databasePath = Telemetry.status().databasePath;
+		}
+		bool initial = bridge != null ? bridge.isEnabled() : Telemetry.isEnabled();
+		self.enabled = new StateCell<bool>(initial);
+		self.sizeBytes = new StateCell<long long>(0LL);
+		self.busy = new StateCell<bool>(false);
+		self.pathText = new StateCell<string>(self._databasePath);
+		self.statusText = new StateCell<string>("");
+		self.refreshStatusLabel();
+	}
+
+	/// Formats a byte count cleanly for Settings status text (`"0 B"`, `"12 KB"`, `"4.2 MB"`).
+	///
+	/// @param bytes non-negative byte count
+	/// @returns formatted size text
+	class string formatBytes(long long bytes) {
+		if (bytes <= 0LL) { return "0 B"; }
+		if (bytes < 1024LL) { return f"{bytes} B"; }
+		if (bytes < 1048576LL) {
+			long long kb = (bytes + 512LL) / 1024LL;
+			return f"{kb} KB";
+		}
+		long long tenthsMb = (bytes * 10LL + 524288LL) / 1048576LL;
+		long long whole = tenthsMb / 10LL;
+		long long frac = tenthsMb % 10LL;
+		return f"{whole}.{frac} MB";
+	}
+
+	/// Synchronously clears all recorded sessions from the SQLite store at `dbPath`.
+	///
+	/// @param dbPath path to the local SQLite telemetry database
+	/// @returns remaining database size in bytes after clearing and checkpointing
+	@blocking(io)
+	class long long clearDatabaseFile(string dbPath) {
+		if (dbPath.isEmpty() || !FileSystem.exists(dbPath)) { return 0LL; }
+		var store = SessionStore.open(dbPath);
+		try {
+			var db = store.database();
+			db.execute("DELETE FROM sessions;");
+			try {
+				db.execute("VACUUM;");
+				db.execute("PRAGMA wal_checkpoint(TRUNCATE);");
+			} catch (string ignored) {}
+			return store.databaseSizeBytes();
+		} finally {
+			store.close();
+		}
+	}
+
+	/// Resolved path to the local SQLite database file.
+	public string databasePath() { return self._databasePath; }
+
+	/// Parent directory holding the local SQLite database file.
+	public string folderPath() { return PathTools.dirname(self._databasePath); }
+
+	/// Last user-visible action feedback message (such as `"Cleared local telemetry data"`).
+	public string lastFeedback() { return self._lastFeedback; }
+
+	/// Installs an optional platform handler invoked when the user presses `"Open Folder"`.
+	///
+	/// @param handler UI action revealing `folderPath()` in Finder/Files/Explorer
+	public void setOpenFolderHandler(IUIAction? handler) { self._openFolderHandler = handler; }
+
+	/// Rebuilds the concise status text from in-memory `Telemetry.status()` and cached byte size. `@ui`-safe.
+	public void refreshStatusLabel() {
+		var st = Telemetry.status();
+		bool isOn = self._bridge != null ? self._bridge.isEnabled() : st.enabled;
+		if (self.enabled.peek() != isOn) { self.enabled.set(isOn); }
+		string sizeLabel = TelemetrySettingsController.formatBytes(self.sizeBytes.peek());
+		string statePart = isOn ? f"Recording ({st.recordedEvents} events)" : "Off (local only)";
+		string text = f"{statePart} · {sizeLabel} · {self._databasePath}";
+		if (!self._lastFeedback.isEmpty()) {
+			text = f"{self._lastFeedback} · {text}";
+		}
+		self.statusText.set(text);
+	}
+
+	/// Enables or disables local telemetry without blocking `@ui`.
+	///
+	/// @param on desired opt-in state
+	public void setEnabled(bool on) {
+		self._lastFeedback = "";
+		if (self.enabled.peek() != on) { self.enabled.set(on); }
+		var bridge = self._bridge;
+		if (bridge != null) { bridge.setEnabled(on); }
+		else { Telemetry.setEnabled(on); }
+		self.refreshStatusLabel();
+	}
+
+	/// Synchronizes telemetry state after the bound `UISwitch` flips `self.enabled`.
+	@ui
+	public void syncFromSwitch() {
+		bool wanted = self.enabled.peek();
+		self._lastFeedback = "";
+		var bridge = self._bridge;
+		if (bridge != null) { bridge.setEnabled(wanted); }
+		else { Telemetry.setEnabled(wanted); }
+		self.refreshStatusLabel();
+	}
+
+	/// Synchronously refreshes `sizeBytes` from disk (for headless tests or startup).
+	@blocking(io)
+	public long long refreshStats() {
+		long long total = 0LL;
+		var info = FileSystem.stat(self._databasePath);
+		if (info.exists() && info.size > 0LL) { total += info.size; }
+		var wal = FileSystem.stat(f"{self._databasePath}-wal");
+		if (wal.exists() && wal.size > 0LL) { total += wal.size; }
+		self.sizeBytes.set(total);
+		self.refreshStatusLabel();
+		return total;
+	}
+
+	/// Dispatches a background file-size check off `@ui` and updates the status line when finished.
+	@ui
+	public void refreshStatsAsync() {
+		var work = TelemetryStatsWork(self, self._databasePath);
+		GUI.dispatchBackground(work, work);
+	}
+
+	/// Internal completion callback receiving background database size stats on `@ui`.
+	///
+	/// @param exists whether the database file exists on disk
+	/// @param bytes total file plus WAL bytes
+	/// @param error optional error text
+	@ui
+	public void applyStatsResult(bool exists, long long bytes, string error) {
+		if (!error.isEmpty()) {
+			self._lastFeedback = f"Stats error: {error}";
+		} else {
+			self.sizeBytes.set(exists ? bytes : 0LL);
+		}
+		self.refreshStatusLabel();
+	}
+
+	/// Synchronously clears all local telemetry sessions from SQLite (for headless tests).
+	///
+	/// @returns database size in bytes after clearing
+	@blocking(io)
+	public long long clearData() {
+		bool wasOn = self.enabled.peek();
+		if (wasOn) { self.setEnabled(false); }
+		Telemetry.waitForPendingAsync();
+		long long after = TelemetrySettingsController.clearDatabaseFile(self._databasePath);
+		self.sizeBytes.set(after);
+		self._lastFeedback = "Cleared local telemetry data";
+		self.refreshStatusLabel();
+		return after;
+	}
+
+	/// Clears all local telemetry sessions off the UI thread via `GUI.dispatchBackground`.
+	@ui
+	public void clearDataAsync() {
+		if (self.busy.peek()) { return; }
+		if (self.enabled.peek()) { self.setEnabled(false); }
+		self.busy.set(true);
+		self._lastFeedback = "Clearing local telemetry...";
+		self.refreshStatusLabel();
+		var work = TelemetryClearWork(self, self._databasePath);
+		GUI.dispatchBackground(work, work);
+	}
+
+	/// Internal completion callback invoked on `@ui` after clearing local telemetry data.
+	///
+	/// @param bytesAfter database size in bytes after vacuum/checkpoint
+	/// @param error optional failure message
+	@ui
+	public void applyClearResult(long long bytesAfter, string error) {
+		self.busy.set(false);
+		self.sizeBytes.set(bytesAfter);
+		self._lastFeedback = error.isEmpty() ? "Cleared local telemetry data" : f"Clear failed: {error}";
+		self.refreshStatusLabel();
+	}
+
+	/// Invokes the configured folder-reveal handler or surfaces the folder path in status text.
+	@ui
+	public void openFolder() {
+		var handler = self._openFolderHandler;
+		if (handler != null) {
+			handler.invoke();
+			return;
+		}
+		self._lastFeedback = f"Folder: {self.folderPath()}";
+		self.refreshStatusLabel();
+	}
+}
+
+/// Standard `TelemetrySettingsRow` prefab mounting a native `ISwitch` (OFF by
+/// default), concise DB status line, `"Open Folder"`, and `"Clear Data"` buttons.
+class TelemetrySettingsRow implements IUIPrefab {
+	/// Creates the `TelemetrySettingsRow` prefab.
+	public TelemetrySettingsRow() {}
+
+	/// Builds a ready-to-embed declarative native Settings row backed by `controller`.
+	///
+	/// @param controller state controller bound to the app's telemetry bridge
+	/// @returns declarative `IUINode` suitable for any Settings `UI.column`
+	class IUINode node(TelemetrySettingsController controller) {
+		var headerRow = UI.row([
+			UI.switchControl(controller.title, controller.enabled, false, TelemetrySwitchAction(controller)).id("telemetry.switch"),
+			UI.button("Open Folder", TelemetryOpenFolderAction(controller)).subtle().id("telemetry.open_folder"),
+			UI.button("Clear Data", TelemetryClearDataAction(controller)).destructive().enabled(UITemplateBoolCellProvider(controller.busy, true)).id("telemetry.clear_data"),
+		], 10.0, 0.0);
+		var subtitleNode = UI.text(controller.subtitle).secondary().font(12.0).wrap();
+		var statusNode = UI.label(TelemetryCellText(controller.statusText)).secondary().font(11.0, false, true).wrap().id("telemetry.status");
+		return UI.column([headerRow, subtitleNode, statusNode], 6.0, 10.0);
+	}
+
+	/// Declares the `TelemetrySettingsRow` prefab schema (`title`, `subtitle`,
+	/// `database_path`, `enabled`, `toggle_command`, `open_folder_command`, `clear_command`).
+	///
+	/// @returns the schema
+	public PrefabSchema schema() {
+		var schema = PrefabSchema("TelemetrySettingsRow");
+		schema.summary = "Opt-in local session telemetry settings row (OFF by default) with native switch, DB path/size status, Open Folder, and Clear Data.";
+		schema.prop(PrefabPropSpec.text("title", "Local Session Telemetry").describe("Primary switch label."));
+		schema.prop(PrefabPropSpec.text("subtitle", "Opt-in local SQLite trace for debugging and goals. Never leaves this device.").describe("Privacy reassurance subtitle."));
+		schema.prop(PrefabPropSpec.text("database_path", "").describe("Optional SQLite path override; defaults to SessionStore.defaultPath()."));
+		schema.prop(PrefabPropSpec.flag("enabled", false).describe("Opt-in recording toggle (OFF by default)."));
+		schema.prop(PrefabPropSpec.command("toggle_command", "").describe("Optional Core.Commands command toggled by the switch."));
+		schema.prop(PrefabPropSpec.command("open_folder_command", "").describe("Optional Core.Commands command for Open Folder."));
+		schema.prop(PrefabPropSpec.command("clear_command", "").describe("Optional Core.Commands command for Clear Data."));
+		return schema;
+	}
+
+	/// Mounts the native Settings row using `SwitchPrefab` (`ISwitch`) and native buttons.
+	///
+	/// @param props prefab properties
+	/// @param bindings optional command bindings
+	/// @param context mount lifetime context
+	/// @returns mounted native container view
+	public IView mount(PrefabProps props, PrefabBindings bindings, UIMountContext context) {
+		var controller = TelemetrySettingsController(null, props.text("database_path"));
+		controller.title = props.text("title");
+		controller.subtitle = props.text("subtitle");
+		if (props.flag("enabled") != controller.enabled.peek()) {
+			controller.setEnabled(props.flag("enabled"));
+		}
+		string toggleCmd = props.text("toggle_command");
+		string openCmd = props.text("open_folder_command");
+		string clearCmd = props.text("clear_command");
+		if (!openCmd.isEmpty()) {
+			controller.setOpenFolderHandler(PrefabCommandAction(props, "open_folder_command", bindings));
+		}
+		IUIAction toggleAction = toggleCmd.isEmpty() ? (IUIAction)TelemetrySwitchAction(controller) : (IUIAction)PrefabCommandAction(props, "toggle_command", bindings);
+		IUIAction clearAction = clearCmd.isEmpty() ? (IUIAction)TelemetryClearDataAction(controller) : (IUIAction)PrefabCommandAction(props, "clear_command", bindings);
+		var headerRow = UI.row([
+			UI.switchControl(controller.title, controller.enabled, false, toggleAction).id("telemetry.switch"),
+			UI.button("Open Folder", TelemetryOpenFolderAction(controller)).subtle().id("telemetry.open_folder"),
+			UI.button("Clear Data", clearAction).destructive().enabled(UITemplateBoolCellProvider(controller.busy, true)).id("telemetry.clear_data"),
+		], 10.0, 0.0);
+		var subtitleNode = UI.text(controller.subtitle).secondary().font(12.0).wrap();
+		var statusNode = UI.label(TelemetryCellText(controller.statusText)).secondary().font(11.0, false, true).wrap().id("telemetry.status");
+		return UI.column([headerRow, subtitleNode, statusNode], 6.0, 10.0).mount(context);
+	}
+
+	/// Returns the themed GPU-drawn renderer for `TelemetrySettingsRow`.
+	///
+	/// @param props prefab properties
+	/// @param bindings optional command bindings
+	/// @returns themed renderer
+	public IThemedPrefab? themed(PrefabProps props, PrefabBindings bindings) { return ThemedTelemetrySettingsRow(props, bindings); }
+
+	/// Audits any bound command names.
+	///
+	/// @param props prefab properties
+	/// @param audit findings sink
+	public void audit(PrefabProps props, PrefabAudit audit) {
+		audit.command("TelemetrySettingsRow", props.text("toggle_command"));
+		audit.command("TelemetrySettingsRow", props.text("open_folder_command"));
+		audit.command("TelemetrySettingsRow", props.text("clear_command"));
+	}
+}
+
+/// Themed GPU-drawn renderer for `TelemetrySettingsRow` with full accessibility metadata.
+class ThemedTelemetrySettingsRow implements IThemedPrefab {
+	private PrefabProps _props;
+	private PrefabBindings _bindings;
+	private UIId _id = UIIds.none();
+	private ThemedPress _press = ThemedPress();
+
+	/// Creates a themed telemetry settings row renderer.
+	///
+	/// @param props prefab properties
+	/// @param bindings command bindings
+	public ThemedTelemetrySettingsRow(PrefabProps props, PrefabBindings bindings) {
+		self._props = props;
+		self._bindings = bindings;
+	}
+
+	/// Reports whether telemetry is currently enabled in this themed row.
+	public bool isOn() { return self._props.flag("enabled"); }
+
+	/// Flips the row's enabled flag and invokes `Telemetry.setEnabled` or `toggle_command`.
+	///
+	/// @returns true when the state changed
+	public bool flip() {
+		string cmd = self._props.text("toggle_command");
+		if (!cmd.isEmpty()) { return self._bindings.run(cmd); }
+		bool next = !self._props.flag("enabled");
+		self._props.setBool("enabled", next);
+		Telemetry.setEnabled(next);
+		return true;
+	}
+
+	/// Lays out the row container, switch track, labels, and action buttons.
+	public void measure(UILayoutArena layout, UIId id) {
+		self._id = id;
+		self._press.layout = layout;
+		string dbPath = self._props.text("database_path");
+		if (dbPath.isEmpty()) { dbPath = Telemetry.status().databasePath; }
+		string status = self.isOn() ? f"Recording · {dbPath}" : f"Off (local only) · {dbPath}";
+		layout.open(id, UILayoutStyle.column().withPadding(12.0f).withGap(6.0f).withWidth(UISizing.fit(360.0f)));
+		layout.open(UIIds.child(id, "top"), UILayoutStyle.row().withGap(10.0f).withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
+		layout.leaf(UIIds.child(id, "switch"), UILayoutStyle.row().withSize(UISizing.fixed(40.0f), UISizing.fixed(22.0f)));
+		layout.text(UIIds.child(id, "title"), self._props.text("title"), ThemedPaint.body(14.0f));
+		layout.leaf(UIIds.child(id, "open"), UILayoutStyle.row().withSize(UISizing.fixed(92.0f), UISizing.fixed(26.0f)));
+		layout.leaf(UIIds.child(id, "clear"), UILayoutStyle.row().withSize(UISizing.fixed(84.0f), UISizing.fixed(26.0f)));
+		layout.close();
+		layout.text(UIIds.child(id, "subtitle"), self._props.text("subtitle"), ThemedPaint.body(12.0f));
+		layout.text(UIIds.child(id, "status"), status, ThemedPaint.body(11.0f));
+		layout.close();
+	}
+
+	/// Emits elevated surface, pill switch, buttons, and typography commands.
+	public void emitCommands(UILayoutArena layout, UIRenderCommandBuffer commands, ThemeTokens tokens) {
+		BoundingBox box = layout.boxOf(self._id);
+		float radius = ThemedPaint.radius(tokens, "radius.medium");
+		commands.rectangle(box, ThemedPaint.color(tokens, "surface.elevated"), radius, 0);
+		commands.border(box, ThemedPaint.color(tokens, "separator"), 1.0f, radius, 0);
+		bool on = self.isOn();
+		BoundingBox sw = layout.boxOf(UIIds.child(self._id, "switch"));
+		commands.rectangle(sw, ThemedPaint.color(tokens, on ? "accent.primary" : "control.background"), sw.height / 2.0f, 1);
+		float knob = sw.height - 4.0f;
+		float kx = on ? sw.x + sw.width - knob - 2.0f : sw.x + 2.0f;
+		commands.rectangle(BoundingBoxes.of(kx, sw.y + 2.0f, knob, knob), ThemedPaint.color(tokens, on ? "text.on_primary" : "text.secondary"), knob / 2.0f, 2);
+		BoundingBox openBox = layout.boxOf(UIIds.child(self._id, "open"));
+		commands.rectangle(openBox, ThemedPaint.color(tokens, "control.background"), 6.0f, 1);
+		commands.border(openBox, ThemedPaint.color(tokens, "control.border"), 1.0f, 6.0f, 1);
+		BoundingBox clearBox = layout.boxOf(UIIds.child(self._id, "clear"));
+		commands.rectangle(clearBox, ThemedPaint.color(tokens, "control.background"), 6.0f, 1);
+		commands.border(clearBox, ThemedPaint.color(tokens, "control.border"), 1.0f, 6.0f, 1);
+		ThemedPaint.text(commands, layout, UIIds.child(self._id, "title"), tokens, "text.primary");
+		ThemedPaint.text(commands, layout, UIIds.child(self._id, "subtitle"), tokens, "text.secondary");
+		ThemedPaint.text(commands, layout, UIIds.child(self._id, "status"), tokens, "text.secondary");
+		ThemedPaint.focusRing(commands, layout, self._id, sw, tokens);
+	}
+
+	/// Publishes accessible switch and action buttons.
+	public void describe(AccessibilityTree tree, UILayoutArena layout) {
+		AccessibleElements.add(tree, layout, self._id, ACCESSIBLE_GROUP, self._props.text("title"));
+		var swNode = AccessibleElements.add(tree, layout, UIIds.child(self._id, "switch"), ACCESSIBLE_SWITCH, self._props.text("title"), self._id);
+		if (swNode != null) { swNode.checked = self.isOn(); swNode.enabled = true; }
+		AccessibleElements.add(tree, layout, UIIds.child(self._id, "open"), ACCESSIBLE_BUTTON, "Open Folder", self._id);
+		AccessibleElements.add(tree, layout, UIIds.child(self._id, "clear"), ACCESSIBLE_BUTTON, "Clear Data", self._id);
+	}
+
+	/// Handles pointer presses on the switch or action buttons.
+	public bool pointer(UIId target, AppPointerEvent event) {
+		UIId swId = UIIds.child(self._id, "switch");
+		if (self._press.track(target, event, swId)) { self.flip(); return true; }
+		UIId openId = UIIds.child(self._id, "open");
+		if (self._press.track(target, event, openId)) {
+			string cmd = self._props.text("open_folder_command");
+			if (!cmd.isEmpty()) { self._bindings.run(cmd); }
+			return true;
+		}
+		UIId clearId = UIIds.child(self._id, "clear");
+		if (self._press.track(target, event, clearId)) {
+			string cmd = self._props.text("clear_command");
+			if (!cmd.isEmpty()) { self._bindings.run(cmd); }
+			return true;
+		}
+		return self._press.within(target, self._id);
+	}
+
+	/// Flips the switch on Space or Return.
+	public bool key(AppKeyboardEvent event) { return ThemedKeys.activates(event) && self.flip(); }
+
+	/// No text input on this row.
+	public IThemedTextInput? textInput() { return null; }
+
+	/// Handles assistive press on the switch or buttons.
+	public bool perform(long long key, AccessibleAction action) {
+		if (action != ACCESSIBLE_ACTION_PRESS) { return false; }
+		if (key == AccessibleElements.keyOf(UIIds.child(self._id, "switch"))) { return self.flip(); }
+		if (key == AccessibleElements.keyOf(UIIds.child(self._id, "open"))) {
+			string cmd = self._props.text("open_folder_command");
+			return !cmd.isEmpty() && self._bindings.run(cmd);
+		}
+		if (key == AccessibleElements.keyOf(UIIds.child(self._id, "clear"))) {
+			string cmd = self._props.text("clear_command");
+			return !cmd.isEmpty() && self._bindings.run(cmd);
+		}
+		return false;
+	}
+}
