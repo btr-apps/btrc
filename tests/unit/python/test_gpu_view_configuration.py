@@ -43,4 +43,7 @@ def test_view_configuration_falls_back_in_order_and_keeps_its_attachments(fronte
     assert values["capture readback buffers"] == "1"
     # Six readbacks run in three concurrent pairs reuse the two-slot readback pool.
     assert values["concurrent readback buffers"] == "2"
+    # Six DEVICE buffer reads reuse one pooled staging buffer (0 or 1 newly allocated) and SHARED reads never call device_wait_idle.
+    assert int(values["device read staging buffers"]) <= 1
+    assert values["buffer read wait idles"] == "0"
     assert output.rstrip().endswith("PASS: view configuration")

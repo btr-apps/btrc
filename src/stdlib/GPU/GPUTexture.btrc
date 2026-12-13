@@ -337,7 +337,7 @@ class GPUTextureStorage {
 		self.requireSlices(layer, slices);
 		if ((self.usage & GPU_TEXTURE_USE_COPY_SOURCE) == 0) { throw "GPU texture was not created with GPU_TEXTURE_USE_COPY_SOURCE"; }
 		unsigned long long rowBytes = (unsigned long long)self.width * (unsigned long long)GPUTextureFormats.bytesPerPixel(self.format);
-		var staging = GPUStagingBuffer.readback(self._device.driverDevice(), rowBytes * (unsigned long long)self.height * (unsigned long long)slices);
+		var staging = self._device.driverAcquireReadback(rowBytes * (unsigned long long)self.height * (unsigned long long)slices);
 		try {
 			staging.receiveFromTexture(GPUDriver.region(self._texture, 0, 0, layer, self.width, self.height, slices), (unsigned int)rowBytes, (unsigned int)self.height, timeoutMilliseconds);
 		} catch (string failure) {
@@ -443,7 +443,7 @@ class GPUTextureStorage {
 			for (int index = 0; index < (int)total; index++) { result.set(index, bytes[index]); }
 			return result;
 		} finally {
-			staging.close();
+			self._device.driverReleaseReadback(staging);
 		}
 	}
 
@@ -465,7 +465,7 @@ class GPUTextureStorage {
 			}
 			return result;
 		} finally {
-			staging.close();
+			self._device.driverReleaseReadback(staging);
 		}
 	}
 
@@ -491,7 +491,7 @@ class GPUTextureStorage {
 				}
 			}
 		} finally {
-			staging.close();
+			self._device.driverReleaseReadback(staging);
 		}
 		return image;
 	}

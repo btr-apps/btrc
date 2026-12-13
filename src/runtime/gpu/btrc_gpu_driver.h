@@ -1010,6 +1010,10 @@ uint64_t btrc_gpu_buffer_size(BtrcGpuBuffer* buffer);
 uint32_t btrc_gpu_buffer_storage(BtrcGpuBuffer* buffer);
 void* btrc_gpu_buffer_contents(BtrcGpuBuffer* buffer);
 void btrc_gpu_buffer_did_modify(BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size);
+/* Blocks until the last submitted batch that wrote `buffer` completes, or the
+ * timeout expires (BTRC_GPU_TIMEOUT). Returns immediately without waiting on
+ * unrelated batches when no GPU write to `buffer` is in flight. Any thread. */
+bool btrc_gpu_buffer_wait(BtrcGpuBuffer* buffer, uint64_t timeoutNanoseconds, BtrcGpuError* error);
 
 BtrcGpuTexture* btrc_gpu_texture_create(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuError* error);
 void btrc_gpu_texture_destroy(BtrcGpuTexture* texture);

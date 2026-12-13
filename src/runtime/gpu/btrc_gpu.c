@@ -178,6 +178,8 @@ typedef struct FrontDevice {
     BtrcGpuUploadStatistics uploadStatistics;
 } FrontDevice;
 
+typedef struct FrontFence FrontFence;
+
 typedef struct FrontBuffer {
     FrontDevice* device;
     BtrcGpuBuffer* backend;
@@ -185,6 +187,11 @@ typedef struct FrontBuffer {
     uint32_t usage;
     uint32_t storage;
     bool readOnly; /* a mapped file: never a write binding or a copy destination */
+    bool destroyed;
+    atomic_uint refs; /* 1 for the caller, plus 1 per open batch recording a write */
+    atomic_uint uploadPending; /* committed upload-ring copies targeting this buffer */
+    atomic_flag writeLock;
+    FrontFence* lastWrite; /* last submitted batch that wrote this buffer, or NULL */
 } FrontBuffer;
 
 typedef struct FrontTexture {
@@ -213,6 +220,8 @@ typedef struct FrontPipeline {
     char label[];
 } FrontPipeline;
 
+#define FRONT_BATCH_INLINE_WRITES 8u
+
 typedef struct FrontBatch {
     FrontDevice* device;
     BtrcGpuBatch* backend;
@@ -228,12 +237,18 @@ typedef struct FrontBatch {
     /* The first rejected draw-state setter, reported by the next draw. */
     bool hasDeferred;
     BtrcGpuError deferred;
+    /* Buffers written by commands in this batch; receive its fence on submit. */
+    FrontBuffer* writtenInline[FRONT_BATCH_INLINE_WRITES];
+    FrontBuffer** written;
+    uint32_t writtenCount;
+    uint32_t writtenCapacity;
 } FrontBatch;
 
-typedef struct FrontFence {
+struct FrontFence {
     const BtrcGpuDriver* driver;
     BtrcGpuFence* backend;
-} FrontFence;
+    atomic_uint refs;
+};
 
 /* Acquired-frame wrappers a surface cycles through. A wrapper is retired,
  * not freed, after present or discard, so a stale handle is rejected instead
@@ -310,6 +325,83 @@ static FrontPipeline* front_pipeline(BtrcGpuPipeline* handle) { return (FrontPip
 static FrontBatch* front_batch(BtrcGpuBatch* handle) { return (FrontBatch*)(void*)handle; }
 static FrontFence* front_fence(BtrcGpuFence* handle) { return (FrontFence*)(void*)handle; }
 static FrontSurface* front_surface(BtrcGpuSurface* handle) { return (FrontSurface*)(void*)handle; }
+
+static void front_fence_retain(FrontFence* fence) {
+    if (fence != NULL) { atomic_fetch_add_explicit(&fence->refs, 1u, memory_order_relaxed); }
+}
+
+static void front_fence_release(FrontFence* fence) {
+    if (fence == NULL) { return; }
+    if (atomic_fetch_sub_explicit(&fence->refs, 1u, memory_order_acq_rel) == 1u) {
+        fence->driver->fence_destroy(fence->backend);
+        front_pool_give(&front_fence_pool, fence);
+    }
+}
+
+static void front_buffer_lock(FrontBuffer* buffer) {
+    while (atomic_flag_test_and_set_explicit(&buffer->writeLock, memory_order_acquire)) {}
+}
+
+static void front_buffer_unlock(FrontBuffer* buffer) {
+    atomic_flag_clear_explicit(&buffer->writeLock, memory_order_release);
+}
+
+static void front_buffer_retain(FrontBuffer* buffer) {
+    if (buffer != NULL) { atomic_fetch_add_explicit(&buffer->refs, 1u, memory_order_relaxed); }
+}
+
+static void front_buffer_unref(FrontBuffer* buffer) {
+    if (buffer != NULL && atomic_fetch_sub_explicit(&buffer->refs, 1u, memory_order_acq_rel) == 1u) {
+        free(buffer);
+    }
+}
+
+static void front_buffer_set_write_fence(FrontBuffer* buffer, FrontFence* fence) {
+    FrontFence* oldFence = NULL;
+    front_buffer_lock(buffer);
+    if (!buffer->destroyed) {
+        oldFence = buffer->lastWrite;
+        buffer->lastWrite = fence;
+        if (fence != NULL) { front_fence_retain(fence); }
+    }
+    front_buffer_unlock(buffer);
+    front_fence_release(oldFence);
+}
+
+/* Tracks a buffer written by a command in `batch`. Deduplicates so repeated
+ * writes to the same buffer hold at most one slot and one reference. */
+static void front_batch_note_buffer_write(FrontBatch* batch, FrontBuffer* buffer) {
+    if (batch == NULL || buffer == NULL || buffer->storage == BTRC_GPU_STORAGE_UPLOAD) { return; }
+    for (uint32_t index = 0u; index < batch->writtenCount; index++) {
+        if (batch->written[index] == buffer) { return; }
+    }
+    if (batch->writtenCount == batch->writtenCapacity) {
+        if (batch->written == NULL) {
+            batch->written = batch->writtenInline;
+            batch->writtenCapacity = FRONT_BATCH_INLINE_WRITES;
+        } else {
+            uint32_t nextCapacity = batch->writtenCapacity * 2u;
+            FrontBuffer** grown = (FrontBuffer**)malloc(nextCapacity * sizeof *grown);
+            if (grown == NULL) { return; }
+            memcpy(grown, batch->written, batch->writtenCount * sizeof *grown);
+            if (batch->written != batch->writtenInline) { free(batch->written); }
+            batch->written = grown;
+            batch->writtenCapacity = nextCapacity;
+        }
+    }
+    front_buffer_retain(buffer);
+    batch->written[batch->writtenCount++] = buffer;
+}
+
+static void front_batch_clear_writes(FrontBatch* batch) {
+    for (uint32_t index = 0u; index < batch->writtenCount; index++) {
+        front_buffer_unref(batch->written[index]);
+    }
+    if (batch->written != NULL && batch->written != batch->writtenInline) { free(batch->written); }
+    batch->written = NULL;
+    batch->writtenCount = 0u;
+    batch->writtenCapacity = 0u;
+}
 
 /* ------------------------------------------------------------------ */
 /* Errors and small helpers                                            */
@@ -1006,6 +1098,9 @@ static BtrcGpuBuffer* front_wrap_buffer(FrontDevice* device, BtrcGpuBuffer* back
     buffer->size = descriptor->size;
     buffer->usage = descriptor->usage;
     buffer->storage = descriptor->storage;
+    atomic_init(&buffer->refs, 1u);
+    atomic_init(&buffer->uploadPending, 0u);
+    atomic_flag_clear(&buffer->writeLock);
     return (BtrcGpuBuffer*)(void*)buffer;
 }
 
@@ -1046,9 +1141,17 @@ BtrcGpuBuffer* btrc_gpu_buffer_wrap_host(BtrcGpuDevice* handle, const BtrcGpuBuf
 /* Destroys a buffer no committed copy names: the ring's own pages. */
 static void front_buffer_release(BtrcGpuBuffer* handle) {
     FrontBuffer* buffer = front_buffer(handle);
+    FrontFence* oldFence;
     if (buffer == NULL) { return; }
+    front_buffer_lock(buffer);
+    buffer->destroyed = true;
+    oldFence = buffer->lastWrite;
+    buffer->lastWrite = NULL;
+    front_buffer_unlock(buffer);
+    front_fence_release(oldFence);
     buffer->device->driver->buffer_destroy(buffer->backend);
-    free(buffer);
+    buffer->backend = NULL;
+    front_buffer_unref(buffer);
 }
 
 void btrc_gpu_buffer_destroy(BtrcGpuBuffer* handle) {
@@ -1072,6 +1175,40 @@ void btrc_gpu_buffer_did_modify(BtrcGpuBuffer* handle, uint64_t offset, uint64_t
     FrontBuffer* buffer = front_buffer(handle);
     if (buffer == NULL || size == 0u || (buffer->storage != BTRC_GPU_STORAGE_SHARED && buffer->storage != BTRC_GPU_STORAGE_UPLOAD) || buffer->readOnly || !front_range_fits(offset, size, buffer->size)) { return; }
     buffer->device->driver->buffer_did_modify(buffer->backend, offset, size);
+}
+
+bool btrc_gpu_buffer_wait(BtrcGpuBuffer* handle, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
+    FrontBuffer* buffer = front_buffer(handle);
+    FrontFence* fence;
+    BtrcGpuFenceState state;
+    if (buffer == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "waiting for a GPU buffer needs the buffer"); }
+    if (buffer->storage == BTRC_GPU_STORAGE_UPLOAD) { return true; }
+    if (atomic_load_explicit(&buffer->uploadPending, memory_order_acquire) != 0u) {
+        if (!btrc_gpu_upload_flush((BtrcGpuDevice*)(void*)buffer->device, error)) { return false; }
+    }
+    front_buffer_lock(buffer);
+    fence = buffer->lastWrite;
+    if (fence != NULL) { front_fence_retain(fence); }
+    front_buffer_unlock(buffer);
+    if (fence == NULL) { return true; }
+    state = fence->driver->fence_wait(fence->backend, timeoutNanoseconds, error);
+    if (state == BTRC_GPU_FENCE_SIGNALED) {
+        FrontFence* cleared = NULL;
+        front_buffer_lock(buffer);
+        if (buffer->lastWrite == fence) {
+            buffer->lastWrite = NULL;
+            cleared = fence;
+        }
+        front_buffer_unlock(buffer);
+        front_fence_release(cleared);
+        front_fence_release(fence);
+        return true;
+    }
+    front_fence_release(fence);
+    if (state == BTRC_GPU_FENCE_PENDING) {
+        return front_fail(error, BTRC_GPU_TIMEOUT, "waiting for GPU writes to complete timed out");
+    }
+    return false;
 }
 
 BtrcGpuBuffer* btrc_gpu_backend_buffer(BtrcGpuBuffer* handle, uint32_t backend) {
@@ -1713,6 +1850,7 @@ BtrcGpuBatch* btrc_gpu_batch_begin(BtrcGpuDevice* handle, BtrcGpuError* error) {
 void btrc_gpu_batch_discard(BtrcGpuBatch* handle) {
     FrontBatch* batch = front_batch(handle);
     if (batch == NULL) { return; }
+    front_batch_clear_writes(batch);
     if (batch->inPass) { batch->device->driver->batch_render_end(batch->backend); }
     batch->device->driver->batch_discard(batch->backend);
     front_pool_give(&front_batch_pool, batch);
@@ -1758,13 +1896,24 @@ static BtrcGpuFence* front_batch_submit(BtrcGpuBatch* handle, BtrcGpuError* erro
         return NULL;
     }
     backend = driver->batch_submit(batch->backend, error);
-    front_pool_give(&front_batch_pool, batch);
     if (backend == NULL) {
+        front_batch_clear_writes(batch);
+        front_pool_give(&front_batch_pool, batch);
         front_pool_give(&front_fence_pool, fence);
         return NULL;
     }
     fence->driver = driver;
     fence->backend = backend;
+    atomic_init(&fence->refs, 1u);
+    for (uint32_t index = 0u; index < batch->writtenCount; index++) {
+        front_buffer_set_write_fence(batch->written[index], fence);
+        front_buffer_unref(batch->written[index]);
+    }
+    if (batch->written != NULL && batch->written != batch->writtenInline) { free(batch->written); }
+    batch->written = NULL;
+    batch->writtenCount = 0u;
+    batch->writtenCapacity = 0u;
+    front_pool_give(&front_batch_pool, batch);
     return (BtrcGpuFence*)(void*)fence;
 }
 
@@ -1790,7 +1939,15 @@ typedef struct FrontCall {
     uint64_t elementCount; /* the count of an ElementIndex dispatch, else 0 */
     BtrcGpuBoundResource resources[FRONT_MAX_RESOURCES];
     BtrcGpuArguments forwarded;
+    FrontBuffer* writtenBuffers[FRONT_MAX_RESOURCES];
+    uint32_t writtenBufferCount;
 } FrontCall;
+
+static void front_batch_note_call_writes(FrontBatch* batch, const FrontCall* call) {
+    for (uint32_t index = 0u; index < call->writtenBufferCount; index++) {
+        front_batch_note_buffer_write(batch, call->writtenBuffers[index]);
+    }
+}
 
 static void front_store_word(void* uniforms, uint32_t offset, uint32_t value) { memcpy((unsigned char*)uniforms + offset, &value, sizeof value); }
 
@@ -1882,6 +2039,7 @@ static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
     const char* parameters[FRONT_MAX_RESOURCES];
     bool writes[FRONT_MAX_RESOURCES];
     uint32_t seen[2] = {0u, 0u};
+    call->writtenBufferCount = 0u;
     if (arguments->resourceCount > FRONT_MAX_RESOURCES || (arguments->resourceCount != 0u && arguments->resources == NULL)) {
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the call binds %u resources; at most %u exist", front_shader_name(arguments->shaders[0]), (unsigned)arguments->resourceCount, (unsigned)FRONT_MAX_RESOURCES);
     }
@@ -1912,6 +2070,9 @@ static bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
         if (!front_bind_resource(call, shader, stageIndex, binding, resource, &call->resources[index], &objects[index], error)) { return false; }
         parameters[index] = front_text(binding->name, "<unnamed>");
         writes[index] = binding->access != BTRC_GPU_ACCESS_READ;
+        if (writes[index] && binding->kind == BTRC_GPU_BINDING_BUFFER) {
+            call->writtenBuffers[call->writtenBufferCount++] = front_buffer(resource->buffer);
+        }
         for (uint32_t earlier = 0u; earlier < index; earlier++) {
             if (objects[index] != NULL && objects[earlier] == objects[index] && (writes[index] || writes[earlier])) {
                 return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': one object is bound to '%.60s' and to '%.60s', and one of them writes it", front_shader_name(shader), parameters[earlier], parameters[index]);
@@ -2018,8 +2179,11 @@ static bool front_dispatch(BtrcGpuBatch* handle, const BtrcGpuArguments* argumen
         front_store_word(arguments->uniforms[0], 8u, (uint32_t)extents[2]);
         front_store_word(arguments->uniforms[0], 12u, 0u);
     }
-    if (indirect != NULL) { return batch->device->driver->batch_dispatch_indirect(batch->backend, pipeline, &call.forwarded, front_buffer(indirect)->backend, indirectOffset, error); }
-    return batch->device->driver->batch_dispatch(batch->backend, pipeline, &call.forwarded, (uint32_t)groups[0], (uint32_t)groups[1], (uint32_t)groups[2], error);
+    bool dispatched = indirect != NULL
+        ? batch->device->driver->batch_dispatch_indirect(batch->backend, pipeline, &call.forwarded, front_buffer(indirect)->backend, indirectOffset, error)
+        : batch->device->driver->batch_dispatch(batch->backend, pipeline, &call.forwarded, (uint32_t)groups[0], (uint32_t)groups[1], (uint32_t)groups[2], error);
+    if (dispatched) { front_batch_note_call_writes(batch, &call); }
+    return dispatched;
 }
 
 bool btrc_gpu_batch_dispatch_elements(BtrcGpuBatch* batch, const BtrcGpuArguments* arguments, uint64_t count, BtrcGpuError* error) {
@@ -2060,7 +2224,9 @@ bool btrc_gpu_batch_copy_buffer(BtrcGpuBatch* handle, BtrcGpuBuffer* sourceHandl
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a buffer copy of %llu bytes from byte %llu of %llu to byte %llu of %llu does not fit", (unsigned long long)size, (unsigned long long)sourceOffset, (unsigned long long)source->size, (unsigned long long)destinationOffset, (unsigned long long)destination->size);
     }
     if (source == destination && front_ranges_overlap(sourceOffset, size, destinationOffset, size)) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a buffer copy within one buffer overlaps itself"); }
-    return batch->device->driver->batch_copy_buffer(batch->backend, source->backend, sourceOffset, destination->backend, destinationOffset, size, error);
+    bool copied = batch->device->driver->batch_copy_buffer(batch->backend, source->backend, sourceOffset, destination->backend, destinationOffset, size, error);
+    if (copied) { front_batch_note_buffer_write(batch, destination); }
+    return copied;
 }
 
 /* Checks a region and returns its texture, or NULL with the error filled. */
@@ -2169,7 +2335,9 @@ bool btrc_gpu_batch_copy_texture_to_buffer(BtrcGpuBatch* handle, const BtrcGpuTe
     if (texture == NULL || !front_check_texel_layout(texture, source, layout, destination, &resolved, error)) { return false; }
     forwarded = *source;
     forwarded.texture = texture->backend;
-    return batch->device->driver->batch_copy_texture_to_buffer(batch->backend, &forwarded, destination->backend, &resolved, error);
+    bool copied = batch->device->driver->batch_copy_texture_to_buffer(batch->backend, &forwarded, destination->backend, &resolved, error);
+    if (copied) { front_batch_note_buffer_write(batch, destination); }
+    return copied;
 }
 
 /* A texture with one mip level has nothing to fill: the call succeeds and
@@ -2419,7 +2587,9 @@ bool btrc_gpu_batch_draw(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelineHandle, 
     if (!front_prepare_draw(batch, pipeline, arguments, false, &call, error)) { return false; }
     if (vertexCount == 0u || instanceCount == 0u) { return true; }
     BtrcGpuPipeline* variant = front_render_variant(pipeline, arguments->specializationValues[0], arguments->specializationValues[1], error);
-    return variant != NULL && batch->device->driver->batch_draw(batch->backend, variant, &call.forwarded, vertexCount, instanceCount, firstVertex, firstInstance, error);
+    bool drawn = variant != NULL && batch->device->driver->batch_draw(batch->backend, variant, &call.forwarded, vertexCount, instanceCount, firstVertex, firstInstance, error);
+    if (drawn) { front_batch_note_call_writes(batch, &call); }
+    return drawn;
 }
 
 bool btrc_gpu_batch_draw_indexed(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelineHandle, const BtrcGpuArguments* arguments, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance, BtrcGpuError* error) {
@@ -2429,7 +2599,9 @@ bool btrc_gpu_batch_draw_indexed(BtrcGpuBatch* handle, BtrcGpuPipeline* pipeline
     if (!front_prepare_draw(batch, pipeline, arguments, true, &call, error)) { return false; }
     if (indexCount == 0u || instanceCount == 0u) { return true; }
     BtrcGpuPipeline* variant = front_render_variant(pipeline, arguments->specializationValues[0], arguments->specializationValues[1], error);
-    return variant != NULL && batch->device->driver->batch_draw_indexed(batch->backend, variant, &call.forwarded, indexCount, instanceCount, firstIndex, baseVertex, firstInstance, error);
+    bool drawn = variant != NULL && batch->device->driver->batch_draw_indexed(batch->backend, variant, &call.forwarded, indexCount, instanceCount, firstIndex, baseVertex, firstInstance, error);
+    if (drawn) { front_batch_note_call_writes(batch, &call); }
+    return drawn;
 }
 
 bool btrc_gpu_batch_draw_indirect(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelineHandle, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirectHandle, uint64_t offset, uint32_t drawCount, uint32_t stride, bool indexed, BtrcGpuError* error) {
@@ -2449,7 +2621,9 @@ bool btrc_gpu_batch_draw_indirect(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelin
         return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "%u indirect draws of %u bytes, %u apart, at byte %llu do not fit a buffer of %llu bytes", (unsigned)drawCount, (unsigned)record, (unsigned)stride, (unsigned long long)offset, (unsigned long long)indirect->size);
     }
     BtrcGpuPipeline* variant = front_render_variant(pipeline, arguments->specializationValues[0], arguments->specializationValues[1], error);
-    return variant != NULL && batch->device->driver->batch_draw_indirect(batch->backend, variant, &call.forwarded, indirect->backend, offset, drawCount, stride, indexed, error);
+    bool drawn = variant != NULL && batch->device->driver->batch_draw_indirect(batch->backend, variant, &call.forwarded, indirect->backend, offset, drawCount, stride, indexed, error);
+    if (drawn) { front_batch_note_call_writes(batch, &call); }
+    return drawn;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2478,10 +2652,7 @@ bool btrc_gpu_fence_gpu_time(BtrcGpuFence* handle, uint64_t* nanoseconds) {
 }
 
 void btrc_gpu_fence_destroy(BtrcGpuFence* handle) {
-    FrontFence* fence = front_fence(handle);
-    if (fence == NULL) { return; }
-    fence->driver->fence_destroy(fence->backend);
-    front_pool_give(&front_fence_pool, fence);
+    front_fence_release(front_fence(handle));
 }
 
 /* ------------------------------------------------------------------ */
@@ -2652,7 +2823,10 @@ static void front_upload_forget(FrontDevice* device, const BtrcGpuBuffer* buffer
     uint32_t kept = 0u;
     for (uint32_t index = 0u; index < device->uploadCopyCount; index++) {
         FrontUploadCopy* copy = &device->uploadCopies[index];
-        if ((buffer != NULL && copy->buffer == buffer) || (texture != NULL && copy->texture == texture)) { continue; }
+        if ((buffer != NULL && copy->buffer == buffer) || (texture != NULL && copy->texture == texture)) {
+            if (copy->buffer != NULL) { atomic_fetch_sub_explicit(&front_buffer(copy->buffer)->uploadPending, 1u, memory_order_release); }
+            continue;
+        }
         device->uploadCopies[kept++] = *copy;
     }
     device->uploadCopyCount = kept;
@@ -2684,6 +2858,7 @@ bool btrc_gpu_upload_commit_buffer(BtrcGpuDevice* handle, const BtrcGpuUploadSpa
         copy->buffer = destination;
         copy->bufferOffset = destinationOffset;
         copy->size = span->size;
+        atomic_fetch_add_explicit(&front_buffer(destination)->uploadPending, 1u, memory_order_release);
         device->uploadStatistics.copies++;
     }
     front_upload_unlock(device);
@@ -2798,11 +2973,21 @@ bool btrc_gpu_upload_flush(BtrcGpuDevice* handle, BtrcGpuError* error) {
         }
     }
     if (!recorded) {
+        for (uint32_t index = 0u; index < count; index++) {
+            if (device->uploadCopies[index].buffer != NULL) {
+                atomic_fetch_sub_explicit(&front_buffer(device->uploadCopies[index].buffer)->uploadPending, 1u, memory_order_release);
+            }
+        }
         if (batch != NULL) { btrc_gpu_batch_discard(batch); }
         front_upload_unlock(device);
         return false;
     }
     BtrcGpuFence* fence = front_batch_submit(batch, error);
+    for (uint32_t index = 0u; index < count; index++) {
+        if (device->uploadCopies[index].buffer != NULL) {
+            atomic_fetch_sub_explicit(&front_buffer(device->uploadCopies[index].buffer)->uploadPending, 1u, memory_order_release);
+        }
+    }
     /* A batch that failed to submit never runs: its pages are free at once. */
     device->uploadFlushes[device->uploadFlushCount++] = (FrontUploadFlush){device->uploadNextFlush, fence};
     device->uploadNextFlush++;
@@ -3068,7 +3253,9 @@ bool btrc_gpu_blas_gemm(BtrcGpuBatch* handle, const BtrcGpuBlasGemm* gemm, BtrcG
     forwarded.a.buffer = front_buffer(gemm->a.buffer)->backend;
     forwarded.b.buffer = front_buffer(gemm->b.buffer)->backend;
     forwarded.c.buffer = front_buffer(gemm->c.buffer)->backend;
-    return batch->device->driver->blas_gemm(batch->backend, &forwarded, error);
+    bool multiplied = batch->device->driver->blas_gemm(batch->backend, &forwarded, error);
+    if (multiplied) { front_batch_note_buffer_write(batch, front_buffer(gemm->c.buffer)); }
+    return multiplied;
 }
 
 
@@ -3249,6 +3436,20 @@ bool btrc_gpu_batch_dispatch_fused( BtrcGpuBatch* batchHandle, uint32_t stageCou
     if (gx == 0u) { gx = 1u; }
     if (gy == 0u) { gy = 1u; }
     bool ok = batch->device->driver->batch_dispatch(batch->backend, cached->pipeline, &mergedArgs, gx, gy, 1u, error);
+    if (ok) {
+        if (destBuf != NULL) { front_batch_note_buffer_write(batch, front_buffer(destBuf)); }
+        for (uint32_t i = 0u; i < stageCount && stageArgs != NULL; i++) {
+            const BtrcGpuArguments* a = &stageArgs[i];
+            for (uint32_t r = 0u; r < a->resourceCount; r++) {
+                const BtrcGpuBoundResource* br = &a->resources[r];
+                if (br->buffer == NULL) { continue; }
+                const BtrcGpuBindingDescriptor* binding = front_find_binding(stages[i], br->slot);
+                if (binding != NULL && binding->access != BTRC_GPU_ACCESS_READ) {
+                    front_batch_note_buffer_write(batch, front_buffer(br->buffer));
+                }
+            }
+        }
+    }
     free(uniforms);
     return ok;
 }

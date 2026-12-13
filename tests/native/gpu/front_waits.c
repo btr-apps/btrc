@@ -147,6 +147,65 @@ int main(void) {
     btrc_gpu_fence_destroy(fence);
     printf("PASS another thread\n");
 
+    /* Per-buffer wait: waits only on the last batch that wrote the buffer,
+     * never calls device_wait_idle, and returns immediately when untouched. */
+    {
+        BtrcGpuBuffer* untouched = front_new_buffer(device, 16u, BTRC_GPU_BUFFER_STORAGE, BTRC_GPU_STORAGE_SHARED);
+        BtrcGpuBuffer* targetA = front_new_buffer(device, 16u, 0u, BTRC_GPU_STORAGE_READBACK);
+        BtrcGpuBuffer* targetB = front_new_buffer(device, 16u, 0u, BTRC_GPU_STORAGE_READBACK);
+        uint32_t idleBefore = btrc_gpu_fake_call_count("device_wait_idle");
+        uint32_t fenceWaitBefore = btrc_gpu_fake_call_count("fence_wait");
+
+        /* Batch A writes targetA and completes; Batch B writes targetB and stays pending. */
+        btrc_gpu_fake_set_fence_mode(0u);
+        BtrcGpuFence* fenceA = submit_copy(device, source, targetA);
+        btrc_gpu_fake_set_fence_mode(1u);
+        BtrcGpuFence* fenceB = submit_copy(device, source, targetB);
+
+        /* Untouched buffer: zero wait, zero fence_wait, zero device_wait_idle. */
+        CHECK(btrc_gpu_buffer_wait(untouched, 0u, &error));
+        CHECK(btrc_gpu_fake_call_count("device_wait_idle") == idleBefore);
+        CHECK(btrc_gpu_fake_call_count("fence_wait") == fenceWaitBefore);
+
+        /* targetA completed even though unrelated Batch B is still pending. */
+        CHECK(btrc_gpu_buffer_wait(targetA, 0u, &error));
+        CHECK(btrc_gpu_fake_call_count("device_wait_idle") == idleBefore);
+        /* A second wait on targetA skips fence_wait since its lastWrite cleared. */
+        uint32_t afterFirstWait = btrc_gpu_fake_call_count("fence_wait");
+        CHECK(btrc_gpu_buffer_wait(targetA, 0u, &error));
+        CHECK(btrc_gpu_fake_call_count("fence_wait") == afterFirstWait);
+
+        /* targetB is still pending: times out without calling device_wait_idle. */
+        memset(&error, 0, sizeof error);
+        CHECK(!btrc_gpu_buffer_wait(targetB, 20u * MILLISECOND, &error));
+        CHECK(error.status == BTRC_GPU_TIMEOUT);
+        CHECK(btrc_gpu_fake_call_count("device_wait_idle") == idleBefore);
+
+        /* Releasing fences lets targetB wait succeed. */
+        btrc_gpu_fake_release_fences();
+        CHECK(btrc_gpu_buffer_wait(targetB, UINT64_MAX, &error));
+        CHECK(btrc_gpu_fake_call_count("device_wait_idle") == idleBefore);
+
+        /* Destroying a buffer while an open batch recorded a write to it must not crash on discard. */
+        BtrcGpuBuffer* ephemeral = front_new_buffer(device, 16u, 0u, BTRC_GPU_STORAGE_READBACK);
+        BtrcGpuBatch* discardedBatch = front_new_batch(device);
+        CHECK(btrc_gpu_batch_copy_buffer(discardedBatch, source, 0u, ephemeral, 0u, 16u, &error));
+        btrc_gpu_buffer_destroy(ephemeral);
+        btrc_gpu_batch_discard(discardedBatch);
+
+        /* NULL buffer fails cleanly. */
+        memset(&error, 0, sizeof error);
+        CHECK(!btrc_gpu_buffer_wait(NULL, 0u, &error) && error.status == BTRC_GPU_INVALID_ARGUMENT);
+
+        btrc_gpu_fence_destroy(fenceA);
+        btrc_gpu_fence_destroy(fenceB);
+        btrc_gpu_buffer_destroy(untouched);
+        btrc_gpu_buffer_destroy(targetA);
+        btrc_gpu_buffer_destroy(targetB);
+        btrc_gpu_fake_set_fence_mode(0u);
+    }
+    printf("PASS buffer wait\n");
+
     btrc_gpu_buffer_destroy(source);
     btrc_gpu_buffer_destroy(destination);
     btrc_gpu_device_close(device);

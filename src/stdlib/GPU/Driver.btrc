@@ -63,6 +63,14 @@ class GPUDriver {
 		throw GPUDriver.failureMessage(GPUDriver.describe(error));
 	}
 
+	/* Blocks until the last submitted batch that wrote `buffer` completes. */
+	class void awaitBuffer(BtrcGpuBuffer* buffer, long timeoutMilliseconds) {
+		BtrcGpuError error = GPUDriver.noError();
+		if (btrc_gpu_buffer_wait(buffer, GPUDriver.nanoseconds(timeoutMilliseconds), &error)) { return; }
+		if (error.status == BTRC_GPU_TIMEOUT) { throw GPUDriver.timeoutMessage(timeoutMilliseconds); }
+		throw GPUDriver.failureMessage(GPUDriver.describe(error));
+	}
+
 	/* Submits a batch; the fence is the caller's. Throws the driver's
 	 * message. */
 	class BtrcGpuFence* submitBatch(BtrcGpuBatch* batch) {

@@ -141,6 +141,28 @@ int main() {
 	print(f"concurrent readback buffers: {fakeGpuCallCount("buffer_create") - buffersBeforeConcurrent}");
 	sourceBuffer.close();
 
+	/* Repeated DEVICE buffer reads reuse the device's readback staging pool,
+	 * and SHARED buffer reads wait per-buffer instead of draining the device. */
+	var deviceBuffer = new GPUBuffer<uint>(device, 64, GPU_BUFFER_DEVICE);
+	var payload = new Array<uint>(64);
+	for (int i = 0; i < 64; i++) { payload.set(i, (uint)(i * 3 + 7)); }
+	deviceBuffer.write(payload);
+	device.flushUploads();
+	uint buffersBeforeDeviceRead = fakeGpuCallCount("buffer_create");
+	uint idlesBeforeRead = fakeGpuCallCount("device_wait_idle");
+	for (int round = 0; round < 6; round++) {
+		var readBack = deviceBuffer.toArray();
+		if (readBack.length != 64 || readBack.get(17) != 58u) { throw "Device buffer readback mismatch"; }
+	}
+	print(f"device read staging buffers: {fakeGpuCallCount("buffer_create") - buffersBeforeDeviceRead}");
+	var sharedBuffer = new GPUBuffer<uint>(device, 16, GPU_BUFFER_SHARED);
+	sharedBuffer.set(5, 42u);
+	var sharedCopy = sharedBuffer.toArray();
+	if (sharedCopy.get(5) != 42u) { throw "Shared buffer readback mismatch"; }
+	print(f"buffer read wait idles: {fakeGpuCallCount("device_wait_idle") - idlesBeforeRead}");
+	sharedBuffer.close();
+	deviceBuffer.close();
+
 	renderer.close();
 	device.close();
 	print("PASS: view configuration");

@@ -107,7 +107,8 @@ class GPUBufferRanges {
 class GPUBufferTransfer {
 	private GPUDevice _device;
 	private BtrcGpuBuffer* _buffer = null;
-	private BtrcGpuBuffer* _staging = null;
+	private GPUStagingBuffer? _staging = null;
+	private bool _stagingComplete = false;
 	private void* _bytes = null;
 	private unsigned long long _offset = 0ULL;
 	private unsigned long long _byteCount = 0ULL;
@@ -119,18 +120,6 @@ class GPUBufferTransfer {
 		self._byteCount = byteCount;
 	}
 
-	private BtrcGpuBuffer* createStaging(uint32_t storage) {
-		BtrcGpuBufferDescriptor descriptor;
-		memset(&descriptor, 0, sizeof(BtrcGpuBufferDescriptor));
-		descriptor.size = self._byteCount;
-		descriptor.usage = (uint32_t)BTRC_GPU_BUFFER_COPY_SOURCE | (uint32_t)BTRC_GPU_BUFFER_COPY_DESTINATION;
-		descriptor.storage = storage;
-		BtrcGpuError error = GPUDriver.noError();
-		BtrcGpuBuffer* staging = btrc_gpu_buffer_create(self._device.driverDevice(), &descriptor, &error);
-		if (staging == null) { throw GPUDriver.describe(error); }
-		return staging;
-	}
-
 	private void* hostRange(BtrcGpuBuffer* buffer, unsigned long long offset) {
 		unsigned char* contents = (unsigned char*)btrc_gpu_buffer_contents(buffer);
 		if (contents == null) { throw "GPU buffer has no host address"; }
@@ -138,19 +127,21 @@ class GPUBufferTransfer {
 	}
 
 	/// The source of a host read. Blocks until the bytes are current: until
-	/// the device is idle for host-addressable storage, or until a copy out of
-	/// DEVICE storage has completed.
+	/// the last batch that wrote the buffer completes for host-addressable
+	/// storage, or until a copy out of DEVICE storage has completed.
 	class GPUBufferTransfer read(GPUDevice device, BtrcGpuBuffer* buffer, GPUBufferStorage storage, unsigned long long offset, unsigned long long byteCount, long timeoutMilliseconds) {
 		var transfer = GPUBufferTransfer(device, buffer, offset, byteCount);
 		if (storage != GPU_BUFFER_DEVICE) {
-			if (storage != GPU_BUFFER_UPLOAD) { GPUDriver.awaitIdle(device.driverDevice(), timeoutMilliseconds); }
+			if (storage != GPU_BUFFER_UPLOAD) { GPUDriver.awaitBuffer(buffer, timeoutMilliseconds); }
 			transfer._bytes = transfer.hostRange(buffer, offset);
 			return transfer;
 		}
-		transfer._staging = transfer.createStaging((uint32_t)BTRC_GPU_STORAGE_READBACK);
+		var staging = device.driverAcquireReadback(byteCount);
+		transfer._staging = staging;
 		try {
-			GPUDriver.submitAndAwait(transfer.recordCopy(buffer, offset, transfer._staging, 0ULL), timeoutMilliseconds);
-			transfer._bytes = transfer.hostRange(transfer._staging, 0ULL);
+			GPUDriver.submitAndAwait(transfer.recordCopy(buffer, offset, staging.driverBuffer(), 0ULL), timeoutMilliseconds);
+			transfer._stagingComplete = true;
+			transfer._bytes = (void*)staging.bytes();
 		} catch (string failure) {
 			transfer.close();
 			throw failure;
@@ -169,12 +160,19 @@ class GPUBufferTransfer {
 	/// The host address of the range: `byteCount` bytes.
 	public void* bytes() { return self._bytes; }
 
-	/// Releases the staging buffer and any outstanding transfer resources.
+	/// Releases the staging buffer back to the device pool when complete, or destroys it otherwise.
 	public void close() {
 		self._bytes = null;
-		if (self._staging == null) { return; }
-		btrc_gpu_buffer_destroy(self._staging);
+		var staging = self._staging;
 		self._staging = null;
+		bool complete = self._stagingComplete;
+		self._stagingComplete = false;
+		if (staging == null) { return; }
+		if (complete) {
+			self._device.driverReleaseReadback(staging);
+		} else {
+			staging.close();
+		}
 	}
 
 	public void __del__() { self.close(); }
