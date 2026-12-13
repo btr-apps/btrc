@@ -125,6 +125,8 @@ signature help) and the debugger adapter.
 - [Memory and concurrency](memory-and-concurrency.md): reference counting,
   ownership keywords, threads and realtime code.
 - [GPU and ML](gpu-and-ml.md): functions that run on the GPU.
+- [Audio streaming, input and pitch](media-streaming.md): streaming clips,
+  block-batched input, device hot-plug, pitch and time-stretch (in progress).
 - [Packages and interop](packages-and-interop.md): `btrc.toml`, dependencies
   and binding C libraries.
 - [Cookbook](cookbook.md): short programs for common tasks.
