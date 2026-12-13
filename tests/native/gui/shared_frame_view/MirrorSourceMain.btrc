@@ -10,7 +10,8 @@ class ReadySignalWork implements IApplicationWork {
 
 	public ReadySignalWork(string path) { self._path = path; }
 
-	@ui(blocking) public void run() { FileSystem.writeText(self._path, "1"); }
+	@ui(blocking)
+	public void run() { FileSystem.writeText(self._path, "1"); }
 }
 
 class MirrorObserver implements ISharedFrameHandler {
@@ -44,7 +45,8 @@ class MirrorObserver implements ISharedFrameHandler {
 		GUI.requestQuit();
 	}
 
-	@ui public void frameAvailable(long long sequence) {
+	@ui
+	public void frameAvailable(long long sequence) {
 		self.calls++;
 		self.lastSeq = sequence;
 		if (!self._driver) { return; }

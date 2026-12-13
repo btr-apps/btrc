@@ -32,7 +32,8 @@ class UIWindowCloseAdapter implements IWindowCloseRequestHandler {
 	}
 
 	/// Runs cleanup, authorizes native window close and quits the event loop when requested.
-	@ui public void closeRequested(IWindowCloseTransaction transaction) {
+	@ui
+	public void closeRequested(IWindowCloseTransaction transaction) {
 		IUIAction? handler = self._onClose;
 		if (handler != null) {
 			handler.invoke();
@@ -60,7 +61,8 @@ class UIWindowAdaptiveResizeAdapter implements IWindowStateHandler {
 	public UIWindowAdaptiveResizeAdapter(UIMountContext context) { self._context = context; }
 
 	/// Re-applies adaptive layout whenever viewport dimensions, safe-area insets, or input modality changed.
-	@ui public void stateChanged(WindowState state) {
+	@ui
+	public void stateChanged(WindowState state) {
 		if (self._context.isDisposed() || !self._context.hasAdaptiveTargets()) { return; }
 		if (state.width <= 0.0 || state.height <= 0.0) { return; }
 		if (self._initialized && state.width == self._lastWidth && state.height == self._lastHeight && state.safeAreaTop == self._lastSafeTop && state.safeAreaBottom == self._lastSafeBottom && state.safeAreaLeft == self._lastSafeLeft && state.safeAreaRight == self._lastSafeRight && state.inputModality == self._lastModality) {
@@ -101,7 +103,8 @@ class UISheetCloseAdapter implements IWindowCloseRequestHandler, IWindowKeyHandl
 	///
 	/// @param event native key event
 	/// @returns whether the sheet handled the event
-	@ui public bool key(AppKeyboardEvent event) {
+	@ui
+	public bool key(AppKeyboardEvent event) {
 		if (event.action != APP_KEY_PRESSED || event.key != APP_KEY_ESCAPE || event.textEditing) { return false; }
 		self._sheet.window().requestClose(WINDOW_CLOSE_PROGRAM_REQUEST);
 		return true;
@@ -110,7 +113,8 @@ class UISheetCloseAdapter implements IWindowCloseRequestHandler, IWindowKeyHandl
 	/// Ends the child subscriptions once the native window starts closing.
 	///
 	/// @param transaction native close request
-	@ui public void closeRequested(IWindowCloseTransaction transaction) {
+	@ui
+	public void closeRequested(IWindowCloseTransaction transaction) {
 		transaction.decide(WINDOW_CLOSE_DECISION_DISCARD, 0LL);
 		if (!self._sheet.window().isOpen()) { self._sheet.disposeBindings(); }
 	}

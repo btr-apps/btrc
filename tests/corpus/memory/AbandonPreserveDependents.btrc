@@ -26,17 +26,13 @@ class InnerDb {
 		}
 	}
 
-	public void __del__() {
-		gDbDels += 1;
-	}
+	public void __del__() { gDbDels += 1; }
 }
 
 class Store {
 	public InnerDb _db;
 
-	public Store(InnerDb db) {
-		self._db = db;
-	}
+	public Store(InnerDb db) { self._db = db; }
 
 	public void __del__() {
 		gStoreDels += 1;
@@ -47,13 +43,9 @@ class Store {
 class Sink {
 	private Store _store;
 
-	public Sink(Store store) {
-		self._store = store;
-	}
+	public Sink(Store store) { self._store = store; }
 
-	public void __del__() {
-		self._store._db.close();
-	}
+	public void __del__() { self._store._db.close(); }
 }
 
 class ThrowingChain {
@@ -64,9 +56,7 @@ class ThrowingChain {
 		throw "chain-boom";
 	}
 
-	public void __del__() {
-		gAppDels += 1;
-	}
+	public void __del__() { gAppDels += 1; }
 }
 
 class ThrowingDiamond {
@@ -82,9 +72,7 @@ class ThrowingDiamond {
 		throw "diamond-boom";
 	}
 
-	public void __del__() {
-		gAppDels += 1;
-	}
+	public void __del__() { gAppDels += 1; }
 }
 
 class CycleNode {
@@ -121,9 +109,7 @@ class ThrowingWithCycle {
 		throw "cycle-boom";
 	}
 
-	public void __del__() {
-		gAppDels += 1;
-	}
+	public void __del__() { gAppDels += 1; }
 }
 
 class RootBackChild {
@@ -135,9 +121,7 @@ class RootBackChild {
 		self._store = store;
 	}
 
-	public void __del__() {
-		self._store._db.close();
-	}
+	public void __del__() { self._store._db.close(); }
 }
 
 class ThrowingRootCycle {
@@ -148,21 +132,15 @@ class ThrowingRootCycle {
 		throw "root-cycle-boom";
 	}
 
-	public void __del__() {
-		gAppDels += 1;
-	}
+	public void __del__() { gAppDels += 1; }
 }
 
 class BaseWithStore {
 	private Store _store;
 
-	public BaseWithStore() {
-		self._store = Store(InnerDb(5));
-	}
+	public BaseWithStore() { self._store = Store(InnerDb(5)); }
 
-	public void __del__() {
-		gAppDels += 1;
-	}
+	public void __del__() { gAppDels += 1; }
 }
 
 class SubThrows extends BaseWithStore {
@@ -175,9 +153,7 @@ class SubThrows extends BaseWithStore {
 class Holder {
 	public ThrowingEscaped? ref;
 
-	public Holder() {
-		self.ref = null;
-	}
+	public Holder() { self.ref = null; }
 }
 
 class ThrowingEscaped {
@@ -189,9 +165,7 @@ class ThrowingEscaped {
 		throw "escaped-boom";
 	}
 
-	public void __del__() {
-		gAppDels += 1;
-	}
+	public void __del__() { gAppDels += 1; }
 }
 
 int main() {

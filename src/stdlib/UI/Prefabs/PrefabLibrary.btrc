@@ -47,9 +47,7 @@ class PrefabLibrary {
 	/// `Switch`, `Slider` and `Label`, each one control part over its renderer.
 	///
 	/// @returns a new definition of each
-	class Vector<PrefabDefinition> definitions() {
-		return [PrefabDefinition.wrap(NATIVE_CONTROL_BUTTON, ButtonPrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_TOGGLE, TogglePrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_SWITCH, SwitchPrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_SLIDER, SliderPrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_LABEL, LabelPrefab())];
-	}
+	class Vector<PrefabDefinition> definitions() { return [PrefabDefinition.wrap(NATIVE_CONTROL_BUTTON, ButtonPrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_TOGGLE, TogglePrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_SWITCH, SwitchPrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_SLIDER, SliderPrefab()), PrefabDefinition.wrap(NATIVE_CONTROL_LABEL, LabelPrefab())]; }
 
 	/// The twelve built-in prefabs, in documentation order: `Button`,
 	/// `Toggle`, `Switch` and `Slider` as their compiled templates, the rest as

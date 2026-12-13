@@ -111,7 +111,8 @@ class ImageVisibleOrder {
 
 	/// @param item source index
 	/// @returns its position in the indexed prefix, or -1 when absent
-	@alloc(none) public int positionOf(int item) {
+	@alloc(none)
+	public int positionOf(int item) {
 		if (item < 0 || item >= self._count) { return -1; }
 		int pos = self._positions[item] - 1;
 		return pos >= 0 && pos < self._indexed && self._items.getOrDefault(pos, -1) == item ? pos : -1;

@@ -1598,7 +1598,8 @@ class PrefabTemplateRenderer implements IThemedPrefab {
 	///
 	/// @param id the element
 	/// @returns the key
-	@alloc(none) class long long keyOf(UIId id) { return (long long)(id.value & 0x7FFFFFFFFFFFFFFFULL); }
+	@alloc(none)
+	class long long keyOf(UIId id) { return (long long)(id.value & 0x7FFFFFFFFFFFFFFFULL); }
 
 	private int controlAt(UIId target) {
 		var layout = self._layout;

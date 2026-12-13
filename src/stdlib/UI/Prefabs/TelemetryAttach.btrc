@@ -138,9 +138,7 @@ class UITelemetryBridge implements IWindowStateHandler, IWindowScreenHandler, IW
 	public TelemetryStatus status() { return Telemetry.status(); }
 
 	/// Resolved local SQLite database path configured for this bridge.
-	public string databasePath() {
-		return self._options.databasePath.isEmpty() ? SessionStore.defaultPath() : self._options.databasePath;
-	}
+	public string databasePath() { return self._options.databasePath.isEmpty() ? SessionStore.defaultPath() : self._options.databasePath; }
 
 	/// Active session identifier, or `""` when disabled or closed.
 	public string sessionId() { return self._closed ? "" : Telemetry.status().sessionId; }
@@ -322,9 +320,7 @@ class TelemetryAttach {
 	/// @param version optional application version
 	/// @param databasePath optional local SQLite DB path (`""` uses default path)
 	/// @returns the attached `UITelemetryBridge`
-	class UITelemetryBridge attach(string app, Commands? commands = null, IWindow? window = null, string version = "", string databasePath = "") {
-		return UITelemetryBridge(TelemetryAttachOptions(app, version, databasePath), commands, window);
-	}
+	class UITelemetryBridge attach(string app, Commands? commands = null, IWindow? window = null, string version = "", string databasePath = "") { return UITelemetryBridge(TelemetryAttachOptions(app, version, databasePath), commands, window); }
 
 	/// Attaches telemetry with explicit `TelemetryAttachOptions`.
 	///
@@ -332,7 +328,5 @@ class TelemetryAttach {
 	/// @param commands optional `Core.Commands` dispatcher
 	/// @param window optional native window
 	/// @returns the attached `UITelemetryBridge`
-	class UITelemetryBridge attachWithOptions(TelemetryAttachOptions options, Commands? commands = null, IWindow? window = null) {
-		return UITelemetryBridge(options, commands, window);
-	}
+	class UITelemetryBridge attachWithOptions(TelemetryAttachOptions options, Commands? commands = null, IWindow? window = null) { return UITelemetryBridge(options, commands, window); }
 }

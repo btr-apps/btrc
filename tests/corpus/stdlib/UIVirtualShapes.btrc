@@ -74,9 +74,7 @@ class TableSource implements IVirtualTableSource, IScrollItemRevision {
 
 	public void buildHeaderCell(UILayoutArena layout, int column, TableSortDirection sort) { layout.leaf(UIIds.none(), self.hdrStyle); }
 
-	public void recordHeaderCell(UILayoutArena layout, UIRenderCommandBuffer commands, int column, int element, TableSortDirection sort) {
-		commands.rectangle(layout.box(element), UIColors.hex(0x222226FF));
-	}
+	public void recordHeaderCell(UILayoutArena layout, UIRenderCommandBuffer commands, int column, int element, TableSortDirection sort) { commands.rectangle(layout.box(element), UIColors.hex(0x222226FF)); }
 
 	public void buildCell(UILayoutArena layout, int row, int column) { layout.leaf(UIIds.none(), self.cellStyle); }
 
@@ -109,9 +107,7 @@ class TreeSource implements IVirtualTreeSource, IScrollItemRevision {
 
 	public long long itemRevision(int index) { return 1ll; }
 
-	public void buildNode(UILayoutArena layout, int nodeId, int depth, bool hasChildren, bool expanded) {
-		layout.leaf(UIIds.child(UIIds.of("treeLeaf"), "n", nodeId), self.nodeStyle);
-	}
+	public void buildNode(UILayoutArena layout, int nodeId, int depth, bool hasChildren, bool expanded) { layout.leaf(UIIds.child(UIIds.of("treeLeaf"), "n", nodeId), self.nodeStyle); }
 
 	public void recordNode(UILayoutArena layout, UIRenderCommandBuffer commands, int nodeId, int depth, bool hasChildren, bool expanded, int element) {
 		self.recordCalls++;
@@ -134,9 +130,7 @@ class TimelineSource implements IVirtualTimelineSource, IVirtualTimelineRuler, I
 
 	public void buildTrackHeader(UILayoutArena layout, int track) { layout.leaf(UIIds.none(), self.hdrStyle); }
 
-	public void recordTrackHeader(UILayoutArena layout, UIRenderCommandBuffer commands, int track, int element) {
-		commands.rectangle(layout.box(element), UIColors.hex(0x252529FF));
-	}
+	public void recordTrackHeader(UILayoutArena layout, UIRenderCommandBuffer commands, int track, int element) { commands.rectangle(layout.box(element), UIColors.hex(0x252529FF)); }
 
 	public void buildTrackLane(UILayoutArena layout, int track, double visibleStart, double visibleEnd) {
 		self.lastVisStart = visibleStart;
@@ -149,9 +143,7 @@ class TimelineSource implements IVirtualTimelineSource, IVirtualTimelineRuler, I
 		commands.rectangle(layout.box(element), UIColors.hex(0x1E2228FF));
 	}
 
-	public void buildRuler(UILayoutArena layout, double visibleStart, double visibleEnd) {
-		layout.leaf(UIIds.none(), self.rulerStyle);
-	}
+	public void buildRuler(UILayoutArena layout, double visibleStart, double visibleEnd) { layout.leaf(UIIds.none(), self.rulerStyle); }
 
 	public void recordRuler(UILayoutArena layout, UIRenderCommandBuffer commands, int element, double visibleStart, double visibleEnd, double pixelsPerUnit, double playheadTime) {
 		self.recordRulerCalls++;

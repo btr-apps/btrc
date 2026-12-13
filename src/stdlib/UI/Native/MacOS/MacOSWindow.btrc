@@ -202,7 +202,8 @@ class MacOSWindowKeys implements IAppKitEventMonitor {
 		return result;
 	}
 
-	@Watchdog("IWindowKeyHandler.key") private bool invokeKeyHandler(AppKeyboardEvent event) { return self._handler.key(event); }
+	@Watchdog("IWindowKeyHandler.key")
+	private bool invokeKeyHandler(AppKeyboardEvent event) { return self._handler.key(event); }
 
 	private NSEvent? dispatchNative(NSEvent native) {
 		var physical = native.keyCode();
@@ -1148,7 +1149,10 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 
 	public string backdropLimitation() { return "the AppKit provider has no window backdrops"; }
 
-	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public void showAlert(string title, string message) {
+	@AllowUIBlocking
+	@ui(allowBlocking)
+	@blocking(threadWait)
+	public void showAlert(string title, string message) {
 		self.nativeWindow();
 		if (self._viewContext != null) { self._viewContext.requireModalAllowed(); }
 		var alert = NSAlert.new();
@@ -1159,7 +1163,10 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		alert.runModal();
 	}
 
-	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public int confirm(string title, string message, Vector<string> buttons) {
+	@AllowUIBlocking
+	@ui(allowBlocking)
+	@blocking(threadWait)
+	public int confirm(string title, string message, Vector<string> buttons) {
 		self.nativeWindow();
 		if (self._viewContext != null) { self._viewContext.requireModalAllowed(); }
 		var alert = NSAlert.new();
@@ -1180,7 +1187,10 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		return chosen >= 0 && chosen < count ? chosen : -1;
 	}
 
-	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
+	@AllowUIBlocking
+	@ui(allowBlocking)
+	@blocking(threadWait)
+	public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
 		var window = self.nativeWindow();
 		if (self._viewContext != null) { self._viewContext.requireModalAllowed(); }
 		NSString? entered = window.btrcPromptTitle(AppKitText.nativeValue(title), AppKitText.nativeValue(message), AppKitText.nativeValue(defaultValue == null ? "" : defaultValue), AppKitText.nativeValue(placeholder == null ? "" : placeholder), AppKitText.nativeValue(confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel), AppKitText.nativeValue(cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel));

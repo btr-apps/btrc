@@ -27,7 +27,16 @@ if str(REPO) not in sys.path:
 PYPROJECT = "src/compiler/python/pyproject.toml"
 PYTHON_PATHS = ("src/", "tests/", ".github/ci/")
 BTRC_FORMAT_PATHS = ("src", "tests")
-BTRC_FORMAT_EXCLUDES = ("--exclude", "tests/unit/formatter/fixtures/ImportGroups.btrc")
+# Deliberately noncanonical fixtures: ImportGroups tests import-group sorting,
+# and Main/TracePoint pin exact multiline tab/column offsets for debug tests.
+BTRC_FORMAT_EXCLUDES = (
+    "--exclude",
+    "tests/unit/formatter/fixtures/ImportGroups.btrc",
+    "--exclude",
+    "tests/native/debug/Main.btrc",
+    "--exclude",
+    "tests/native/debug/TracePoint.btrc",
+)
 NATIVE_CFLAGS = ("-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic")
 PYTEST_DURATIONS = ("--durations=25", "--durations-min=1.0")
 WIN_COMPAT = ("-I", "src/runtime/windows-posix", "-include", "src/runtime/windows-posix/btrc_win_compat.h")

@@ -32,18 +32,16 @@ void testStereoMeterProgram(GPUDevice device) {
 		.prop("left", PROP_LEVEL)
 		.prop("right", PROP_LEVEL)
 		.body(Parts.row("2", [
-			Parts.spacer(),
-			Parts.program("DawStereoMeter", PrefabRecordLayout().field("left", 1).field("right", 1))
-				.bind("left", "left").bind("right", "right")
-				.width(9.0).height(66.0),
-		]));
+		Parts.spacer(),
+		Parts.program("DawStereoMeter", PrefabRecordLayout().field("left", 1).field("right", 1))
+		.bind("left", "left").bind("right", "right")
+		.width(9.0).height(66.0),
+	]));
 	var template = PrefabCompiler.compile(def);
 	var levels = new Array<float>(capacity * 2);
 	var leftCol = SharedFloatColumn(levels, 2, 0);
 	var rightCol = SharedFloatColumn(levels, 2, 1);
-	var rows = PrefabCollection(template, IndexedRows(10000), capacity, 1)
-		.bind("left", leftCol)
-		.bind("right", rightCol);
+	var rows = PrefabCollection(template, IndexedRows(10000), capacity, 1).bind("left", leftCol).bind("right", rightCol);
 	var batch = PrefabBatch(rows);
 
 	var tex = GPUTexture2D.create(device, 18, 362, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_COPY_SOURCE | GPU_TEXTURE_USE_SAMPLED, false);
@@ -127,13 +125,7 @@ void testStereoMeterProgram(GPUDevice device) {
 
 void testRotaryProgram(GPUDevice device) {
 	int capacity = 6;
-	var def = PrefabDefinition("RotaryStrip").height(120.0)
-		.prop("pan", PROP_LEVEL)
-		.prop("accent", PROP_COLOR)
-		.prop("background", PROP_COLOR)
-		.prop("send0", PROP_LEVEL)
-		.prop("top0", PROP_NUMBER)
-		.prop("visible0", PROP_BOOL);
+	var def = PrefabDefinition("RotaryStrip").height(120.0).prop("pan", PROP_LEVEL).prop("accent", PROP_COLOR).prop("background", PROP_COLOR).prop("send0", PROP_LEVEL).prop("top0", PROP_NUMBER).prop("visible0", PROP_BOOL);
 	var pan = Parts.rotary().bind("value", "pan").bind("accent", "accent").bind("background", "background");
 	pan.setNumber("left", 14.0).setNumber("top", 128.0).setNumber("diameter", 22.0);
 	pan.setNumber("clipTop", 128.0).setNumber("clipBottom", 150.0);
@@ -156,14 +148,7 @@ void testRotaryProgram(GPUDevice device) {
 	topCol.set(0, 74.0);
 	visCol.set(0, true);
 
-	var rows = PrefabCollection(template, IndexedRows(64), capacity, 1)
-		.horizontal(88.0, 91.0, 2.0, 2.0)
-		.bind("pan", panCol)
-		.bind("accent", accentCol)
-		.bind("background", bgCol)
-		.bind("send0", sendCol)
-		.bind("top0", topCol)
-		.bind("visible0", visCol);
+	var rows = PrefabCollection(template, IndexedRows(64), capacity, 1).horizontal(88.0, 91.0, 2.0, 2.0).bind("pan", panCol).bind("accent", accentCol).bind("background", bgCol).bind("send0", sendCol).bind("top0", topCol).bind("visible0", visCol);
 	var batch = PrefabBatch(rows);
 
 	var tex = GPUTexture2D.create(device, 176, 320, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_COPY_SOURCE | GPU_TEXTURE_USE_SAMPLED, false);

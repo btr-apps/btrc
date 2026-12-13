@@ -116,13 +116,9 @@ class ShimHostPane extends ShimContainerView implements IContainer, IShimHostPas
 
 	public void beginPlacement() { btrcShimHostBeginPlacement(self._host); }
 
-	public void placeControl(BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-		btrcShimHostPlace(self._host, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
-	}
+	public void placeControl(BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) { btrcShimHostPlace(self._host, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
 
-	public void placeHole(double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-		btrcShimHostPlaceHole(self._host, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
-	}
+	public void placeHole(double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) { btrcShimHostPlaceHole(self._host, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
 
 	public void endPlacement() { btrcShimHostEndPlacement(self._host); }
 

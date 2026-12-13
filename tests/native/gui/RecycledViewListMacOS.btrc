@@ -28,8 +28,11 @@ class Rows implements IRecycledRows {
 	}
 
 	public int count() { return 100000; }
+
 	public int kind(int index) { return index % 10 == 0 ? 1 : 0; }
+
 	public double height(int index) { return index % 10 == 0 ? -1.0 : 28.0; }
+
 	public long long key(int index) { return (long long)index; }
 
 	public IView create(int kind) {

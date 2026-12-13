@@ -665,9 +665,7 @@ class GPUSurfaceRenderer {
 	/// Acquires the next frame and opens its render pass, cleared to the
 	/// colour. EMPTY: the size is zero. RETRY: try again on a later turn.
 	/// UNAVAILABLE: error() says why.
-	public GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0) {
-		return self.beginFrameInternal(false, null, red, green, blue, alpha);
-	}
+	public GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0) { return self.beginFrameInternal(false, null, red, green, blue, alpha); }
 
 	/// Acquires the next frame with a damaged region. When the acquired target
 	/// preserves previous pixels (an offscreen target after its first frame, or
@@ -675,9 +673,7 @@ class GPUSurfaceRenderer {
 	/// opens the pass with GPU_LOAD_KEEP and scissors to the union of damage
 	/// required for this backbuffer; otherwise clears and repaints the whole
 	/// frame. Present passes `damage` to incremental-present backends.
-	public GPUFrameAvailability beginFrameDamaged(GPUDamage damage, double red, double green, double blue, double alpha = 1.0) {
-		return self.beginFrameInternal(true, damage, red, green, blue, alpha);
-	}
+	public GPUFrameAvailability beginFrameDamaged(GPUDamage damage, double red, double green, double blue, double alpha = 1.0) { return self.beginFrameInternal(true, damage, red, green, blue, alpha); }
 
 	/// Reports whether the active frame kept previous target pixels
 	/// (GPU_LOAD_KEEP) and scissored to activeDamage(). False when the whole

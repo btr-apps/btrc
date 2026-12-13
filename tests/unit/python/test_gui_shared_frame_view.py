@@ -194,7 +194,9 @@ def test_shared_frame_view_announces_each_frame_in_order(native_project, native_
 
 
 @pytest.mark.macos_gui
-def test_shared_frame_source_mirrors_across_multiple_views_and_windows(native_project, native_compile, gui_provider_root):
+def test_shared_frame_source_mirrors_across_multiple_views_and_windows(
+    native_project, native_compile, gui_provider_root
+):
     """One SharedFrameSource mirrors live IOSurface scanout across 4 views in 2 windows with zero copies."""
     root = native_project[0].parent.parent / "frame-mirror"
     shutil.copytree(REPO / "tests/native/gui/shared_frame_view", root)

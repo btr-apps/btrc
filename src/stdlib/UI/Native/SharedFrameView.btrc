@@ -280,7 +280,8 @@ class SharedFrameSource implements ISharedFrameHandler {
 	public SharedFrameInfo frameInfo() { return SharedFrameInfo(self.frameSequence(), self.frameBufferId(), self.frameWidth(), self.frameHeight()); }
 
 	/// Fans out frame-available notifications from the primary receiver to all open observers.
-	@ui public void frameAvailable(long long sequence) {
+	@ui
+	public void frameAvailable(long long sequence) {
 		self.pruneClosedObservers();
 		Vector<SharedFrameObserverEntry> active = [];
 		for (int i = 0; i < self._observers.length; i++) { active.push(self._observers.get(i)); }

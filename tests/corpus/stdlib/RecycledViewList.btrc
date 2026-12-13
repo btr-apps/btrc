@@ -26,29 +26,49 @@ class RowView implements IView {
 	public RowView(int kind) { self.kind = kind; }
 
 	public ViewInteractionState interactionState() { return ViewInteractionState(); }
+
 	public ICallbackRegistration onInteractionStateChanged(IViewInteractionStateHandler handler, CallbackScope owner) { return owner; }
+
 	public bool isOpen() { return true; }
+
 	public double fittingWidth() { return 0.0; }
+
 	public double fittingHeight() { return self.fitting; }
+
 	public void arrange(double x, double y, double width, double height) {
 		self.top = y;
 		self.width = width;
 		self.height = height;
 	}
+
 	public bool isVisible() { return self.visible; }
+
 	public void setVisible(bool visible) { self.visible = visible; }
+
 	public void setCursor(ViewCursorKind kind) {}
+
 	public bool setPixelCursor(CursorImage? image) { return false; }
+
 	public void setAccessibilityLabel(string label) {}
+
 	public string accessibilityLabel() { return ""; }
+
 	public void setToolTip(string text) {}
+
 	public string toolTip() { return ""; }
+
 	public ICallbackRegistration onPointer(IViewPointerHandler handler, CallbackScope owner) { return owner; }
+
 	public ICallbackRegistration onScroll(IViewScrollHandler handler, CallbackScope owner) { return owner; }
+
 	public ICallbackRegistration onMagnify(IViewMagnifyHandler handler, CallbackScope owner) { return owner; }
+
 	public ICallbackRegistration onTouch(IViewTouchHandler handler, CallbackScope owner) { return owner; }
+
 	public ICallbackRegistration onContextAction(IViewContextActionHandler handler, CallbackScope owner) { return owner; }
+
 	public CallbackCancellation close() { return CALLBACK_CANCELLATION_COMPLETE; }
+
 	public CallbackCancellation pollClose() { return CALLBACK_CANCELLATION_COMPLETE; }
 }
 
@@ -64,34 +84,46 @@ class ScriptedViewport implements IRecycledViewport {
 	public RecycledRing? ring = null;
 
 	public IView root() { return self._root; }
+
 	public double offset() { return self.top; }
+
 	public double width() { return self.viewWidth; }
+
 	public double height() { return self.viewHeight; }
+
 	public void setContentHeight(double height) {
 		self.content = height;
 		self.clamp();
 	}
+
 	public void scrollTo(double offset) {
 		self.top = offset;
 		self.clamp();
 	}
+
 	private void clamp() {
 		double limit = self.content - self.viewHeight;
 		if (self.top > limit) { self.top = limit; }
 		if (self.top < 0.0) { self.top = 0.0; }
 	}
+
 	public void adopt(IView slot) { self.adopted++; }
+
 	public void place(IView slot, double top, double width, double height) {
 		self.placed++;
 		slot.setVisible(true);
 		slot.arrange(0.0, top, width, height);
 	}
+
 	public void hide(IView slot) { slot.setVisible(false); }
+
 	public void arrange(double x, double y, double width, double height) {
 		self.viewWidth = width;
 		self.viewHeight = height;
 	}
+
 	public void observe(RecycledRing? ring) { self.ring = ring; }
+
 	public CallbackCancellation close() { return CALLBACK_CANCELLATION_COMPLETE; }
 
 	/* A scroll the person made: the native view moves, then says so. */
@@ -125,9 +157,13 @@ class Rows implements IRecycledRows {
 	}
 
 	public int count() { return self.keys.length; }
+
 	public int kind(int index) { return Rows.kindOfKey(self.keys.get(index)); }
+
 	public double height(int index) { return self.kind(index) == 1 ? -1.0 : 40.0; }
+
 	public long long key(int index) { return self.keys.get(index); }
+
 	public IView create(int kind) {
 		var view = RowView(kind);
 		self.views.push(view);
@@ -149,6 +185,7 @@ class Rows implements IRecycledRows {
 	}
 
 	class int kindOfKey(long long key) { return key % 10LL == 0LL ? 1 : 0; }
+
 	class double headerHeight(long long key) { return 24.0 + (double)(key % 3LL) * 8.0; }
 
 	@ui

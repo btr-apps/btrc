@@ -1033,7 +1033,8 @@ class UIGalleryTransformHook implements IContinuousTransformHandler, IUIInWindow
 	}
 
 	/// Updates gallery card density from pinch `scaleFactor` and triggers immediate re-layout.
-	@ui public void transform(ContinuousTransformFrame frame) {
+	@ui
+	public void transform(ContinuousTransformFrame frame) {
 		if (frame.scaleFactor == 1.0) { return; }
 		self._gallery.applyTransform(frame);
 		ViewportMetrics? last = self._context.lastViewportMetrics();

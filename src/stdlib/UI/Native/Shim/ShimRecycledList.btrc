@@ -32,9 +32,7 @@ class ShimListView extends ShimContainerView {
 		return self._control;
 	}
 
-	public void paint(ShimPlacer painter, double x, double y) {
-		painter.place(self.control(), x, y, self.node().width, self.node().height);
-	}
+	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
 	public void controlEvent(BtrcShimEvent* event) {
 		var owner = self.owner;
@@ -145,9 +143,7 @@ class ShimRecycledList implements IRecycledListBackend, IShimPlacementSink {
 		self.placeCell(cell, slot);
 	}
 
-	public void beginPlacement() {
-		btrcShimListBeginPlacement(self._view.control(), self._placingCell, self._placingHeight);
-	}
+	public void beginPlacement() { btrcShimListBeginPlacement(self._view.control(), self._placingCell, self._placingHeight); }
 
 	public void placeControl(BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
 		(void)clipX; (void)clipY; (void)clipWidth; (void)clipHeight;
@@ -158,9 +154,7 @@ class ShimRecycledList implements IRecycledListBackend, IShimPlacementSink {
 		(void)x; (void)y; (void)width; (void)height; (void)clipX; (void)clipY; (void)clipWidth; (void)clipHeight;
 	}
 
-	public void endPlacement() {
-		btrcShimListEndPlacement(self._view.control(), self._placingCell);
-	}
+	public void endPlacement() { btrcShimListEndPlacement(self._view.control(), self._placingCell); }
 
 	/* Places a slot's controls in its cell: the slot is laid out at the
 	 * cell's width and its row's height, or its fitting height when the row

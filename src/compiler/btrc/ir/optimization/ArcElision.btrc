@@ -208,9 +208,7 @@ class ArcElisionPass {
 		return name == "__btrc_string_or_empty" || name == "__btrc_string_len" || name == "__btrc_string_length" || name == "__btrc_string_eq" || name == "__btrc_string_alloc" || name == "__btrc_strdup" || name == "__btrc_safe_malloc" || name == "__btrc_safe_calloc" || name == "__btrc_intToString" || name == "__btrc_longToString" || name == "__btrc_longLongToString" || name == "__btrc_uintToString" || name == "__btrc_ulongToString" || name == "__btrc_ulongLongToString" || name == "__btrc_floatToString" || name == "__btrc_doubleToString" || name == "__btrc_longDoubleToString" || name == "__btrc_charToString" || name == "__btrc_parseInt" || name == "__btrc_parseLong" || name == "__btrc_parseBool" || name == "__btrc_error_raise" || name == "__btrc_isEmpty" || name == "__btrc_startsWith" || name == "__btrc_endsWith" || name == "__btrc_strContains" || name == "__btrc_indexOf" || name == "__btrc_lastIndexOf" || name == "__btrc_charAt" || name == "__btrc_count" || name == "__btrc_find" || name == "__btrc_isDigitStr" || name == "__btrc_isAlphaStr" || name == "__btrc_isBlank" || name == "__btrc_isUpper" || name == "__btrc_isLower" || name == "__btrc_isAlnumStr" || name == "__btrc_utf8_charlen" || name == "__btrc_charLen" || name == "__btrc_hash_str" || name == "__btrc_hash_real" || name == "strcmp" || name == "strlen" || name == "memcmp";
 	}
 
-	class bool isRaisePathCallee(string name) {
-		return name == "snprintf" || name == "__btrc_string_alloc" || name == "__btrc_error_raise" || name == "__btrc_string_release";
-	}
+	class bool isRaisePathCallee(string name) { return name == "snprintf" || name == "__btrc_string_alloc" || name == "__btrc_error_raise" || name == "__btrc_string_release"; }
 
 	class bool isAssignmentOp(string op) { return op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" || op == "&=" || op == "|=" || op == "^=" || op == "<<=" || op == ">>="; }
 

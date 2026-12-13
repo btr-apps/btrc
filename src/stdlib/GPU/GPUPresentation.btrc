@@ -150,27 +150,21 @@ class GPUPresentationReceipts {
 	/// @param displaySequence display-link sequence number, or 0
 	/// @returns a receipt with status `GPU_PRESENTATION_UNAVAILABLE`
 	@alloc(none)
-	class GPUPresentation unavailable(unsigned long long displaySequence = 0ULL) {
-		return GPUPresentationReceipts.withStatus(displaySequence, GPU_PRESENTATION_UNAVAILABLE);
-	}
+	class GPUPresentation unavailable(unsigned long long displaySequence = 0ULL) { return GPUPresentationReceipts.withStatus(displaySequence, GPU_PRESENTATION_UNAVAILABLE); }
 
 	/// Builds a pending presentation receipt awaiting native feedback for `displaySequence`.
 	///
 	/// @param displaySequence display-link sequence number
 	/// @returns a receipt with status `GPU_PRESENTATION_PENDING`
 	@alloc(none)
-	class GPUPresentation pending(unsigned long long displaySequence) {
-		return GPUPresentationReceipts.withStatus(displaySequence, GPU_PRESENTATION_PENDING);
-	}
+	class GPUPresentation pending(unsigned long long displaySequence) { return GPUPresentationReceipts.withStatus(displaySequence, GPU_PRESENTATION_PENDING); }
 
 	/// Reports whether `receipt` has reached a terminal state (not pending).
 	///
 	/// @param receipt receipt to inspect
 	/// @returns true when `receipt.status` is not `GPU_PRESENTATION_PENDING`
 	@alloc(none)
-	class bool isTerminal(GPUPresentation receipt) {
-		return receipt.status != GPU_PRESENTATION_PENDING;
-	}
+	class bool isTerminal(GPUPresentation receipt) { return receipt.status != GPU_PRESENTATION_PENDING; }
 }
 
 /// Fixed-capacity ring storing pending and resolved `GPUPresentation` receipts

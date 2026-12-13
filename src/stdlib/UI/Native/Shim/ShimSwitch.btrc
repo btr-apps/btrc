@@ -74,9 +74,7 @@ class ShimSwitch extends ShimNodeView implements ISwitch {
 	}
 
 	@skip(RequireNodeOpen)
-	public void paint(ShimPlacer painter, double x, double y) {
-		painter.place(self.control(), x, y, self.node().width, self.node().height);
-	}
+	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
 	@skip(RequireNodeOpen)
 	public void controlEvent(BtrcShimEvent* event) {

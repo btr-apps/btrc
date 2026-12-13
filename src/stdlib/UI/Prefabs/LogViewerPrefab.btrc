@@ -74,7 +74,8 @@ class LogToolbarAction implements IUIAction {
 	}
 
 	/// Runs the bound log toolbar command on `@ui`.
-	@ui public void invoke() {
+	@ui
+	public void invoke() {
 		if (self._op == 0) { self._controller.syncFollowTailFromSwitch(); }
 		else if (self._op == 1) { self._controller.runSearchFromInput(); }
 		else if (self._op == 2) { self._controller.prevMatch(); }
@@ -92,7 +93,8 @@ class LogSearchCommitHandler implements IStringHandler {
 	public LogSearchCommitHandler(VirtualLogController controller) { self._controller = controller; }
 
 	/// Executes case-insensitive search for `value` on `@ui`.
-	@ui public void accept(string value) { self._controller.search(value, false); }
+	@ui
+	public void accept(string value) { self._controller.search(value, false); }
 }
 
 /// Resolves ANSI SGR 16-color, 256-color xterm, and 24-bit RGB values into
@@ -512,7 +514,8 @@ class VirtualLogController {
 	}
 
 	/// Synchronizes follow-tail after the bound native switch flips `self.followTail`.
-	@ui public void syncFollowTailFromSwitch() {
+	@ui
+	public void syncFollowTailFromSwitch() {
 		if (self.followTail.peek()) { self.jumpToBottom(); }
 	}
 
@@ -572,7 +575,8 @@ class VirtualLogController {
 	}
 
 	/// Runs `search` using the current `searchQuery` text cell. `@ui`-safe.
-	@ui public void runSearchFromInput() { self.search(self.searchQuery.peek(), false); }
+	@ui
+	public void runSearchFromInput() { self.search(self.searchQuery.peek(), false); }
 
 	/// Advances to the next search match (wrapping around) and scrolls it into view.
 	///
@@ -651,7 +655,8 @@ class VirtualLogRecycledRows implements IRecycledRows {
 	}
 
 	/// Parses ANSI spans only for visible row `index` and updates the recycled native `ILabel`.
-	@ui public void bind(IView slot, int kind, int index) {
+	@ui
+	public void bind(IView slot, int kind, int index) {
 		(void)kind;
 		ILabel? label = (ILabel?)slot;
 		if (label == null || !label.isOpen()) { return; }
@@ -678,7 +683,8 @@ class VirtualLogRecycledRows implements IRecycledRows {
 	}
 
 	/// Unbinds a recycled slot when a row leaves the visible window.
-	@ui public void unbind(IView slot, int kind, int index) {
+	@ui
+	public void unbind(IView slot, int kind, int index) {
 		(void)slot;
 		(void)kind;
 		(void)index;

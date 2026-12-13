@@ -143,9 +143,9 @@ int main() {
 		.prop("name", PROP_STRING)
 		.prop("enabled", PROP_BOOL)
 		.body(Parts.row("8", [
-			Parts.use("Label").bind("text", "name"),
-			Parts.use("Switch").bind("value", "enabled")
-		]));
+		Parts.use("Label").bind("text", "name"),
+		Parts.use("Switch").bind("value", "enabled")
+	]));
 	var compiled = PrefabLibrary.define(rowDef);
 	Expect.isTrue(compiled.nodeKind.length >= 3, "compiled row includes Switch part");
 	print("PASS: Switch composes inside compiled PrefabTemplate definitions");

@@ -119,9 +119,7 @@ class QAProcessMetrics {
 	/// Explicitly enables or disables `allocations()` counter reporting for the current process.
 	///
 	/// @param enabled true to return live runtime allocation counters, false to report disabled (`-1`)
-	class void setAllocationCounting(bool enabled) {
-		QAProcessMetrics._allocationCounting = enabled ? 1 : 0;
-	}
+	class void setAllocationCounting(bool enabled) { QAProcessMetrics._allocationCounting = enabled ? 1 : 0; }
 
 	/// Returns cumulative heap allocation counters for the current process without allocating
 	/// on the steady-state measurement path.
@@ -775,7 +773,8 @@ class QAReport {
 	///
 	/// @param path destination file path for the JSON report
 	/// @throws when `path` is empty or the file cannot be written
-	@ui(allowBlocking) public void writeJson(string path) {
+	@ui(allowBlocking)
+	public void writeJson(string path) {
 		if (path == null || path.isEmpty()) { throw "QAReport.writeJson requires a non-empty path"; }
 		BlockingGuard.enterAllowed();
 		bool ok = false;
@@ -1447,7 +1446,8 @@ class QASuite {
 		}
 	}
 
-	@ui(allowBlocking) private void runIdleChecks(QAReport report) {
+	@ui(allowBlocking)
+	private void runIdleChecks(QAReport report) {
 		for spec in self._idleChecks {
 			long long cpuBefore = QAProcessMetrics.cpuNanos();
 			long long wallBefore = MonotonicClock.nanoseconds();

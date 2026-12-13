@@ -625,13 +625,17 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	public bool isFocused() { return self._open && self._focused; }
 
 	/// Displays a browser `window.alert` dialog.
-	@ui(allowBlocking) @blocking(threadWait) public void showAlert(string title, string message) {
+	@ui(allowBlocking)
+	@blocking(threadWait)
+	public void showAlert(string title, string message) {
 		self.requireOpen();
 		btrcWebDomAlert(title == null ? "" : title, message == null ? "" : message);
 	}
 
 	/// Displays a modal HTML `<dialog>` confirmation with all supplied buttons and returns the exact chosen 0-based index, or -1 if dismissed.
-	@ui(allowBlocking) @blocking(threadWait) public int confirm(string title, string message, Vector<string> buttons) {
+	@ui(allowBlocking)
+	@blocking(threadWait)
+	public int confirm(string title, string message, Vector<string> buttons) {
 		self.requireOpen();
 		if (buttons == null || buttons.isEmpty()) { throw "Confirm dialog requires at least one button"; }
 		string packed = "";
@@ -644,7 +648,9 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	}
 
 	/// Displays a modal HTML `<dialog>` text prompt and returns the entered text on confirm, or null on cancel.
-	@ui(allowBlocking) @blocking(threadWait) public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
+	@ui(allowBlocking)
+	@blocking(threadWait)
+	public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
 		self.requireOpen();
 		char* raw = btrcWebDomPrompt(title == null ? "" : title, message == null ? "" : message, defaultValue == null ? "" : defaultValue, placeholder == null ? "" : placeholder, confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel, cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel);
 		if (raw == null) { return null; }

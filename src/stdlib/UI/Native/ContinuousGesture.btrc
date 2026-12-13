@@ -203,24 +203,16 @@ enum TransformCapability {
 /// Standard gesture capability masks matching the cross-app gesture rulebook.
 class TransformCapabilities {
 	/// Photo viewer at fitted (1.0x) scale: pan/paging + dismiss + pinch zoom (5% cumulative deadzone); no rotation or momentum.
-	class int photoViewerFitted() {
-		return (int)TRANSFORM_CAP_PAN_X | (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM;
-	}
+	class int photoViewerFitted() { return (int)TRANSFORM_CAP_PAN_X | (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM; }
 
 	/// Photo viewer when zoomed in: simultaneous 2D pan + pinch zoom with pan momentum only; zoom stops dead on lift, no rotation.
-	class int photoViewerZoomed() {
-		return (int)TRANSFORM_CAP_PAN_X | (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM | (int)TRANSFORM_CAP_PAN_MOMENTUM;
-	}
+	class int photoViewerZoomed() { return (int)TRANSFORM_CAP_PAN_X | (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM | (int)TRANSFORM_CAP_PAN_MOMENTUM; }
 
 	/// Media grid: vertical scroll + pinch to scale tiles (5% cumulative deadzone) with scroll momentum only; no horizontal pan or rotation.
-	class int grid() {
-		return (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM | (int)TRANSFORM_CAP_PAN_MOMENTUM;
-	}
+	class int grid() { return (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM | (int)TRANSFORM_CAP_PAN_MOMENTUM; }
 
 	/// Timelines and canvases (BTRDAW, BTRGuitar, BTREmu): 2D pan/scroll + cursor-anchored zoom with pan momentum only; no rotation.
-	class int timeline() {
-		return (int)TRANSFORM_CAP_PAN_X | (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM | (int)TRANSFORM_CAP_PAN_MOMENTUM;
-	}
+	class int timeline() { return (int)TRANSFORM_CAP_PAN_X | (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM | (int)TRANSFORM_CAP_PAN_MOMENTUM; }
 
 	/// Interactive 2D canvas preset: 2D pan/scroll + cursor-anchored zoom with pan momentum only; no rotation.
 	class int canvas() { return TransformCapabilities.timeline(); }

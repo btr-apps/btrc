@@ -17,9 +17,7 @@ class DamageBoard implements IUISurfaceContent {
 	public int activeCard = -1;
 	public bool moveActive = false;
 
-	public void build(UILayoutArena layout) {
-		layout.leaf(UIIds.of("root"), UILayoutStyle.column().withSize(UISizing.grow(), UISizing.grow()));
-	}
+	public void build(UILayoutArena layout) { layout.leaf(UIIds.of("root"), UILayoutStyle.column().withSize(UISizing.grow(), UISizing.grow())); }
 
 	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) {
 		for (int i = 0; i < 20; i++) {

@@ -63,24 +63,11 @@ class RecordingMaterializer implements IPrefabMaterializer {
 	}
 }
 
-string badgeToml(string colorHex, double width) {
-	return f"[prefab]\nname = \"LiveSwatch\"\n\n[body]\ndraw = \"swatch\"\ncolor = \"{colorHex}\"\nwidth = {width}\n";
-}
+string badgeToml(string colorHex, double width) { return f"[prefab]\nname = \"LiveSwatch\"\n\n[body]\ndraw = \"swatch\"\ncolor = \"{colorHex}\"\nwidth = {width}\n"; }
 
 string trackRowToml(bool extraBadge) {
 	string extra = extraBadge ? "\t{ draw = \"rect\", color = \"#334455ff\", radius = 2.0, width = 12.0 },\n" : "";
-	return "[prefab]\nname = \"LiveTrackRow\"\nheight = 32.0\n\n"
-		+ "[props.title]\ntype = \"string\"\ndefault = \"\"\n\n"
-		+ "[props.level]\ntype = \"level\"\ndefault = 0.0\n\n"
-		+ "[props.armed]\ntype = \"bool\"\ndefault = false\n\n"
-		+ "[body]\npreset = \"row\"\ngap = 6.0\nitems = [\n"
-		+ "\t{ preset = \"LiveSwatch\" },\n"
-		+ extra
-		+ "\t{ draw = \"text\", text = \"{title}\", grow = 1.0, truncate = \"end\" },\n"
-		+ "\t{ draw = \"meter\", value = \"{level}\", width = 64.0 },\n"
-		+ "\t{ preset = \"switch\", bind = \"armed\", native = \"focus\" },\n"
-		+ "\t{ preset = \"button\", title = \"Solo\", native = \"hover\" },\n"
-		+ "]\n";
+	return "[prefab]\nname = \"LiveTrackRow\"\nheight = 32.0\n\n" + "[props.title]\ntype = \"string\"\ndefault = \"\"\n\n" + "[props.level]\ntype = \"level\"\ndefault = 0.0\n\n" + "[props.armed]\ntype = \"bool\"\ndefault = false\n\n" + "[body]\npreset = \"row\"\ngap = 6.0\nitems = [\n" + "\t{ preset = \"LiveSwatch\" },\n" + extra + "\t{ draw = \"text\", text = \"{title}\", grow = 1.0, truncate = \"end\" },\n" + "\t{ draw = \"meter\", value = \"{level}\", width = 64.0 },\n" + "\t{ preset = \"switch\", bind = \"armed\", native = \"focus\" },\n" + "\t{ preset = \"button\", title = \"Solo\", native = \"hover\" },\n" + "]\n";
 }
 
 int findControlNode(PrefabTemplate template, int mode) {
@@ -92,8 +79,7 @@ int findControlNode(PrefabTemplate template, int mode) {
 	return -1;
 }
 
-@blocking(io)
-int main() {
+@blocking(io) int main() {
 	PrefabLibrary.addAll();
 	string dir = FileSystem.tempDir("btrc-prefab-hot-");
 	Expect.isTrue(!dir.isEmpty(), "temp dir created");
@@ -126,12 +112,7 @@ int main() {
 
 		var slots = RecordingSlots();
 		var materializer = RecordingMaterializer();
-		var collection = PrefabCollection(initial, IndexedRows(count), 32, 1, slots)
-			.materializeWith(materializer)
-			.followRegistry()
-			.bind("title", titles)
-			.bind("level", levels)
-			.bind("armed", armed);
+		var collection = PrefabCollection(initial, IndexedRows(count), 32, 1, slots).materializeWith(materializer).followRegistry().bind("title", titles).bind("level", levels).bind("armed", armed);
 
 		// Scroll to row 20 (offset 640 = 20 * 32) with viewport showing 10 rows (height 320)
 		Expect.isTrue(collection.update(480.0, 320.0, 640.0), "initial update");

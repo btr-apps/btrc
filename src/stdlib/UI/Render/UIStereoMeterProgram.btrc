@@ -81,9 +81,7 @@ float uiStereoMeterNorm(float linear) {
 ///
 /// @param linear linear peak amplitude
 /// @returns true when above the silence cutoff
-bool uiStereoMeterActive(float linear) {
-	return linear > 0.002259435597807169f;
-}
+bool uiStereoMeterActive(float linear) { return linear > 0.002259435597807169f; }
 
 /// Chooses the stereo meter bar colour from exact double-derived float32
 /// thresholds (`norm >= 0.96` red, `norm >= 0.80` amber, otherwise green).

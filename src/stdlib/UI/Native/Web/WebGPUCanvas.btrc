@@ -359,14 +359,10 @@ class WebGPUCanvas extends WebDomView implements IWebGPUCanvas, IGPUViewOverlay 
 	}
 
 	/// Acquires the canvas's next frame, cleared to the color. On the 2D fallback it clears the canvas and there is nothing to draw into.
-	public GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0) {
-		return self.beginFrameInternal(null, red, green, blue, alpha);
-	}
+	public GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0) { return self.beginFrameInternal(null, red, green, blue, alpha); }
 
 	/// Acquires the canvas's next frame with pixel-space damage hints for partial rendering.
-	public GPUFrameAvailability beginFrameDamaged(GPUDamage damage, double red, double green, double blue, double alpha = 1.0) {
-		return self.beginFrameInternal(damage, red, green, blue, alpha);
-	}
+	public GPUFrameAvailability beginFrameDamaged(GPUDamage damage, double red, double green, double blue, double alpha = 1.0) { return self.beginFrameInternal(damage, red, green, blue, alpha); }
 
 	/// Creates a render pipeline on the canvas renderer's GPU device. The view closes it with its device.
 	public GPURenderPipeline createPipeline(GPUVertexShader vertex, GPUPixelShader pixel, GPURenderState state) {

@@ -905,7 +905,8 @@ class UIButtonActionAdapter implements IButtonAction {
 	public UIButtonActionAdapter(IUIAction action) { self._action = action; }
 
 	/// Forwards button activation on the UI thread.
-	@ui public void invoke() { self._action.invoke(); }
+	@ui
+	public void invoke() { self._action.invoke(); }
 }
 
 /// Two-way binding between an `ISlider` and a `StateCell<double>` with a re-entrancy guard.
@@ -947,7 +948,8 @@ class UISliderBinding implements IReactiveObserver, ISliderControlEventHandler, 
 	}
 
 	/// Propagates user slider drags and commits into the bound `StateCell<double>`.
-	@ui public void sliderEvent(SliderControlEvent event) {
+	@ui
+	public void sliderEvent(SliderControlEvent event) {
 		if (self._disposed || self._syncing) { return; }
 		if (event.context.origin != CONTROL_ORIGIN_USER) { return; }
 		if (event.phase != CONTROL_PHASE_PREVIEW && event.phase != CONTROL_PHASE_COMMIT) { return; }
@@ -1022,7 +1024,8 @@ class UITextFieldBinding implements IReactiveObserver, ITextControlEventHandler,
 	}
 
 	/// Propagates user text drafts and commits into the bound `StateCell<string>`.
-	@ui public void textEvent(TextControlEvent event) {
+	@ui
+	public void textEvent(TextControlEvent event) {
 		if (self._disposed || self._syncing) { return; }
 		if (event.context.origin != CONTROL_ORIGIN_USER) { return; }
 		if (event.phase != CONTROL_PHASE_DRAFT && event.phase != CONTROL_PHASE_COMMIT) { return; }
@@ -1109,7 +1112,8 @@ class UISelectBinding implements IReactiveObserver, ISelectionControlEventHandle
 	}
 
 	/// Propagates user option choices into the bound `StateCell<int>`.
-	@ui public void selectionEvent(SelectionControlEvent event) {
+	@ui
+	public void selectionEvent(SelectionControlEvent event) {
 		if (self._disposed || self._syncing) { return; }
 		if (event.context.origin != CONTROL_ORIGIN_USER) { return; }
 		if (event.phase != CONTROL_PHASE_CHANGE && event.phase != CONTROL_PHASE_COMMIT) { return; }
@@ -1194,7 +1198,8 @@ class UIToggleBinding implements IReactiveObserver, IButtonAction, IUIDisposable
 	}
 
 	/// Toggles the boolean state on user button activation.
-	@ui public void invoke() {
+	@ui
+	public void invoke() {
 		if (self._disposed || self._syncing) { return; }
 		bool next = !self._value;
 		self._value = next;
@@ -1269,7 +1274,8 @@ class UISwitchBinding implements IReactiveObserver, ISwitchHandler, IUIDisposabl
 	}
 
 	/// Propagates a user switch flip into the bound cell and action callback.
-	@ui public void switchChanged(bool on) {
+	@ui
+	public void switchChanged(bool on) {
 		if (self._disposed || self._syncing) { return; }
 		self._value = on;
 		StateCell<bool>? cell = self._cell;

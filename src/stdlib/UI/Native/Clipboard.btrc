@@ -98,7 +98,8 @@ class SystemClipboardRead implements IClipboardTransfer {
 	}
 
 	/// Reads the transferred clipboard payload bytes, blocking off the UI thread as needed.
-	@blocking(threadWait) public Bytes? read() {
+	@blocking(threadWait)
+	public Bytes? read() {
 		if (self._handle == NULL) { return null; }
 		BlockingGuard.check("Clipboard.read");
 		try {

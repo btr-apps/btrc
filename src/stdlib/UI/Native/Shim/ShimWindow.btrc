@@ -53,7 +53,8 @@ class ShimWindowKeys implements ICallbackRegistration {
 
 	class bool unregister(ShimWindowKeys keys) { keys._open = false; keys._handler = null; return true; }
 
-	@Watchdog("IWindowKeyHandler.key") private bool invokeKey(CallbackContext<ShimWindowKeys, ShimWindowKeys> context, IWindowKeyHandler handler, AppKeyboardEvent event) {
+	@Watchdog("IWindowKeyHandler.key")
+	private bool invokeKey(CallbackContext<ShimWindowKeys, ShimWindowKeys> context, IWindowKeyHandler handler, AppKeyboardEvent event) {
 		bool consumed = false;
 		try { consumed = handler.key(event); }
 		finally { context.leave(); context.pollCompletion(); }
@@ -1946,12 +1947,18 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 
 	public bool isFocused() { return self.isOpen() && self._focused; }
 
-	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public void showAlert(string title, string message) {
+	@AllowUIBlocking
+	@ui(allowBlocking)
+	@blocking(threadWait)
+	public void showAlert(string title, string message) {
 		self.requireOpen(); self._context.requireNoCloseDecision();
 		ShimFeatures.showAlert(self._window, title, message);
 	}
 
-	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public int confirm(string title, string message, Vector<string> buttons) {
+	@AllowUIBlocking
+	@ui(allowBlocking)
+	@blocking(threadWait)
+	public int confirm(string title, string message, Vector<string> buttons) {
 		self.requireOpen(); self._context.requireNoCloseDecision();
 		int count = buttons == null ? 0 : buttons.length;
 		if (count <= 0) { return btrcShimWindowConfirm(self._window, title, message, "OK", 1); }
@@ -1963,7 +1970,10 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		return btrcShimWindowConfirm(self._window, title, message, packed, count);
 	}
 
-	@AllowUIBlocking @ui(allowBlocking) @blocking(threadWait) public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
+	@AllowUIBlocking
+	@ui(allowBlocking)
+	@blocking(threadWait)
+	public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
 		self.requireOpen(); self._context.requireNoCloseDecision();
 		char* raw = btrcShimWindowPrompt(self._window, title == null ? "" : title, message == null ? "" : message, defaultValue == null ? "" : defaultValue, placeholder == null ? "" : placeholder, confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel, cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel);
 		if (raw == null) { return null; }

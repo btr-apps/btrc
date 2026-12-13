@@ -42,18 +42,21 @@ class AppStateObserver implements IWindowStateHandler, IWindowScreenHandler, IWi
 
 	public AppStateObserver() {}
 
-	@ui public void stateChanged(WindowState state) {
+	@ui
+	public void stateChanged(WindowState state) {
 		self.stateCalls++;
 		self.lastWidth = state.width;
 		self.lastHeight = state.height;
 	}
 
-	@ui public void screenChanged(WindowState state) {
+	@ui
+	public void screenChanged(WindowState state) {
 		(void)state;
 		self.screenCalls++;
 	}
 
-	@ui public void displayFrame(DisplayFrameEvent event) {
+	@ui
+	public void displayFrame(DisplayFrameEvent event) {
 		(void)event;
 		self.frameCalls++;
 	}
@@ -89,7 +92,8 @@ class LiveMountStep implements IApplicationWork {
 		self._state = state;
 	}
 
-	@ui private void verifySecondaryWindowUiSafe() {
+	@ui
+	private void verifySecondaryWindowUiSafe() {
 		var secondary = GoalsDrawer.openWindow(self._drawer, self._settings, 680.0, 480.0);
 		if (!secondary.window().isOpen() || secondary.viewById("goals.play") == null) {
 			self._state.failure = "secondary drawer window failed to mount";
@@ -104,7 +108,8 @@ class LiveMountStep implements IApplicationWork {
 		self._state.verifiedSecondaryWindow = true;
 	}
 
-	@ui public void run() {
+	@ui
+	public void run() {
 		try {
 			if (self._phase == 0) {
 				self._primary.window().setContentSize(820.0, 600.0);

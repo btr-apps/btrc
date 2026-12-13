@@ -63,7 +63,8 @@ class RecycledScrollObserver implements IScrollControlEventHandler {
 	public RecycledRing? ring = null;
 
 	/// Updates the ring for the new offset.
-	@ui public void scrollEvent(ScrollControlEvent event) {
+	@ui
+	public void scrollEvent(ScrollControlEvent event) {
 		var ring = self.ring;
 		if (ring != null) { ring.update(); }
 	}

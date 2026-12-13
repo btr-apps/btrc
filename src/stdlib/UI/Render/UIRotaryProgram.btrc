@@ -358,15 +358,7 @@ class UIRotaryProgram implements IPrefabGPUProgram {
 		if (device.state() != GPU_DEVICE_READY) { throw "UIRotaryProgram requires a ready device"; }
 		if (capacity < 1) { throw "UIRotaryProgram requires a positive capacity"; }
 		self._capacity = capacity;
-		self._record = PrefabRecordLayout()
-			.field("value", 1)
-			.field("accent", 4)
-			.field("background", 4)
-			.field("left", 1)
-			.field("top", 1)
-			.field("diameter", 1)
-			.field("clipTop", 1)
-			.field("clipBottom", 1);
+		self._record = PrefabRecordLayout().field("value", 1).field("accent", 4).field("background", 4).field("left", 1).field("top", 1).field("diameter", 1).field("clipTop", 1).field("clipBottom", 1);
 		var state = GPURenderState().colorTarget(format, GPU_BLEND_ALPHA).topology(GPU_TOPOLOGY_TRIANGLE_LIST).cull(GPU_CULL_NONE);
 		var pipeline = view == null ? GPURenderPipeline.create(device, uiRotaryVertex, uiRotaryPixel, state) : view.createPipeline(uiRotaryVertex, uiRotaryPixel, state);
 		var store = PrefabGPUSlotStore(device, capacity, self._record.stride);

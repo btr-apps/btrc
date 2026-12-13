@@ -55,20 +55,7 @@ class CEmitter {
 	/* The C11 and POSIX headers, plus sys/file.h and sys/ioctl.h, each between
 	 * spaces. None of them reaches windows.h, with MinGW-w64 or through the
 	 * windows-posix overlay. The reference emitter keeps the same list. */
-	private string portableHeaders = " assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h "
-		+ "iso646.h limits.h locale.h math.h setjmp.h signal.h stdalign.h "
-		+ "stdarg.h stdatomic.h stdbool.h stddef.h stdint.h stdio.h stdlib.h "
-		+ "stdnoreturn.h string.h tgmath.h threads.h time.h uchar.h wchar.h "
-		+ "wctype.h aio.h arpa/inet.h cpio.h dirent.h dlfcn.h fcntl.h fmtmsg.h "
-		+ "fnmatch.h ftw.h glob.h grp.h iconv.h langinfo.h libgen.h monetary.h "
-		+ "mqueue.h ndbm.h net/if.h netdb.h netinet/in.h netinet/tcp.h "
-		+ "nl_types.h poll.h pthread.h pwd.h regex.h sched.h search.h "
-		+ "semaphore.h spawn.h strings.h stropts.h sys/file.h sys/ioctl.h "
-		+ "sys/ipc.h sys/mman.h sys/msg.h sys/resource.h sys/select.h sys/sem.h "
-		+ "sys/shm.h sys/socket.h sys/stat.h sys/statvfs.h sys/time.h "
-		+ "sys/times.h sys/types.h sys/uio.h sys/un.h sys/utsname.h sys/wait.h "
-		+ "syslog.h tar.h termios.h trace.h ulimit.h unistd.h utime.h utmpx.h "
-		+ "wordexp.h ";
+	private string portableHeaders = " assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h " + "iso646.h limits.h locale.h math.h setjmp.h signal.h stdalign.h " + "stdarg.h stdatomic.h stdbool.h stddef.h stdint.h stdio.h stdlib.h " + "stdnoreturn.h string.h tgmath.h threads.h time.h uchar.h wchar.h " + "wctype.h aio.h arpa/inet.h cpio.h dirent.h dlfcn.h fcntl.h fmtmsg.h " + "fnmatch.h ftw.h glob.h grp.h iconv.h langinfo.h libgen.h monetary.h " + "mqueue.h ndbm.h net/if.h netdb.h netinet/in.h netinet/tcp.h " + "nl_types.h poll.h pthread.h pwd.h regex.h sched.h search.h " + "semaphore.h spawn.h strings.h stropts.h sys/file.h sys/ioctl.h " + "sys/ipc.h sys/mman.h sys/msg.h sys/resource.h sys/select.h sys/sem.h " + "sys/shm.h sys/socket.h sys/stat.h sys/statvfs.h sys/time.h " + "sys/times.h sys/types.h sys/uio.h sys/un.h sys/utsname.h sys/wait.h " + "syslog.h tar.h termios.h trace.h ulimit.h unistd.h utime.h utmpx.h " + "wordexp.h ";
 	/* A source marker lasts to the end of its block. Generated lines use the
 	 * unit's own file, with their numbers filled after the prologue. */
 	private bool debug = false;
@@ -535,8 +522,7 @@ class CEmitter {
 		while (i < m.preprocessorDecls.length) {
 			IRPreprocessorDecl declaration = m.preprocessorDecls.get(i);
 			if (declaration.kind == IR_PREPROCESSOR_INCLUDE) {
-				windowsReachable = windowsReachable || !declaration.isSystem
-					|| !self.portableHeaders.contains(" " + declaration.header + " ");
+				windowsReachable = windowsReachable || !declaration.isSystem || !self.portableHeaders.contains(" " + declaration.header + " ");
 				if (declaration.isSystem) {
 					out.push("#include <" + declaration.header + ">");
 				} else if (self.includeOnce) {

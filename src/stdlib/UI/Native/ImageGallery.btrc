@@ -943,7 +943,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		return indexed != null ? indexed.positionOf(itemIndex) : self.legacyPositionMap().getOrDefault(itemIndex, -1);
 	}
 
-	@ui(allowBlocking) private void initializeGPU(GPUSurfaceRenderer surface) {
+	@ui(allowBlocking)
+	private void initializeGPU(GPUSurfaceRenderer surface) {
 		GPUDevice device = surface.device();
 		int totalItems = self._source.itemCount();
 		int cap = totalItems > 256 ? totalItems : 256;
@@ -1971,7 +1972,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	/// Releases the gallery's native registrations, tile pipeline and GPU resources.
 	/// On join failure callbacks stay retired. Keep the gallery and its
 	/// device alive and retry close before releasing the window.
-	@ui(allowBlocking) public void close() {
+	@ui(allowBlocking)
+	public void close() {
 		var scope = self._scope;
 		if (self._closed) {
 			if (scope != null) { try { scope.pollCompletion(); } catch (string ignored) {} }
@@ -2007,7 +2009,8 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	/* Retire callbacks once. If either worker owner cannot join, retain
 	 * its dependencies and retry only resource teardown on the next close.
 	 * A close called recursively during teardown must still do nothing. */
-	@ui(allowBlocking) private void closeResources() {
+	@ui(allowBlocking)
+	private void closeResources() {
 		self._retryResources = false;
 		try {
 			if (self._streamer != null) { self._streamer.close(); self._streamer = null; }

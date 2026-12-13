@@ -38807,6 +38807,146 @@ name = "transport"
 doc = "Identifies the transport used to receive shared frames."
 
 [[members]]
+type = "SharedFrameInfo"
+name = "bufferId"
+doc = "Stable producer buffer identifier when exposed by the platform transport (`IOSurfaceID` on macOS, DMA-BUF inode identity on Linux), or `0` when unavailable."
+
+[[members]]
+type = "SharedFrameInfo"
+name = "height"
+doc = "Height in pixels of the current frame, or `0` before the first frame."
+
+[[members]]
+type = "SharedFrameInfo"
+name = "sequence"
+doc = "Monotonically increasing count of presented frames on the current endpoint (`0` before the first frame)."
+
+[[members]]
+type = "SharedFrameInfo"
+name = "width"
+doc = "Width in pixels of the current frame, or `0` before the first frame."
+
+[[members]]
+type = "SharedFrameObserverEntry"
+name = "handler"
+doc = "Observer receiving frame-available notifications on `@ui`."
+
+[[members]]
+type = "SharedFrameObserverEntry"
+name = "registration"
+doc = "Registration tracking whether `handler` remains active."
+
+[[members]]
+type = "SharedFrameSource"
+name = "close"
+doc = "Stops observation, disconnects the endpoint, and releases owned receiver resources. Idempotent."
+
+[[members]]
+type = "SharedFrameSource"
+name = "create"
+doc = "Creates a `SharedFrameSource` or throws when shared-frame presentation is unavailable."
+
+[[members]]
+type = "SharedFrameSource"
+name = "createView"
+doc = "Creates a native `ISharedFrameMirrorView` attached to this source's live scanout stream."
+
+[[members]]
+type = "SharedFrameSource"
+name = "disconnect"
+doc = "Detaches from the current producer endpoint and clears all attached views."
+
+[[members]]
+type = "SharedFrameSource"
+name = "frameAvailable"
+doc = "Fans out frame-available notifications from the primary receiver to all open observers."
+
+[[members]]
+type = "SharedFrameSource"
+name = "frameBufferId"
+doc = "Stable producer buffer identifier for the currently presented frame (`IOSurfaceID` on macOS, DMA-BUF inode identity on Linux), or `0` before the first frame."
+
+[[members]]
+type = "SharedFrameSource"
+name = "frameHeight"
+doc = "Height in pixels of the currently presented frame (`0` before the first frame)."
+
+[[members]]
+type = "SharedFrameSource"
+name = "frameInfo"
+doc = "Immutable metadata snapshot (`sequence`, `bufferId`, `width`, `height`) of the current frame."
+
+[[members]]
+type = "SharedFrameSource"
+name = "frameSequence"
+doc = "Monotonically increasing count of presented frames on the current endpoint (`0` before the first frame)."
+
+[[members]]
+type = "SharedFrameSource"
+name = "frameWidth"
+doc = "Width in pixels of the currently presented frame (`0` before the first frame)."
+
+[[members]]
+type = "SharedFrameSource"
+name = "isOpen"
+doc = "Reports whether this source and its underlying receiver remain open."
+
+[[members]]
+type = "SharedFrameSource"
+name = "listen"
+doc = "Begins receiving frames from `producerPid` on this source's single IPC endpoint. Existing mirror views remain attached and automatically display frames from the new session."
+
+[[members]]
+type = "SharedFrameSource"
+name = "observerCancelled"
+doc = "Internal hook called when a scoped observer cancels, returning the receiver to polling mode once the last observer detaches."
+
+[[members]]
+type = "SharedFrameSource"
+name = "onFrameAvailable"
+doc = "Registers a scoped observer notified on `@ui` whenever the producer publishes a frame to this source. Multiple concurrent observers are supported cleanly."
+
+[[members]]
+type = "SharedFrameSource"
+name = "presentPending"
+doc = "Presents the next pending frame on the receiver and every attached mirror view with zero extra pixel copies, updating `frameSequence()`, `frameBufferId()`, and `frameInfo()`."
+
+[[members]]
+type = "SharedFrameSource"
+name = "receiver"
+doc = "Returns the underlying primary `ISharedFrameView` receiver."
+
+[[members]]
+type = "SharedFrameSource"
+name = "supportsMirrorViews"
+doc = "Reports whether the underlying native provider supports zero-copy multi-view mirroring."
+
+[[members]]
+type = "SharedFrameSource"
+name = "tryCreate"
+doc = "Creates a `SharedFrameSource` when the host provides a shared-frame transport, or returns `null` when unavailable."
+
+[[members]]
+type = "SharedFrameSource"
+name = "viewCount"
+doc = "Number of live views currently attached to this source."
+
+[[members]]
+type = "SharedFrameSourceRegistration"
+name = "cancel"
+doc = "Cancels this observer registration and notifies its owning source."
+
+[[members]]
+type = "SharedFrameSourceRegistration"
+name = "isOpen"
+doc = "Reports whether this observer registration remains active."
+
+[[members]]
+type = "SharedFrameSourceRegistration"
+name = "pollCompletion"
+doc = "Reports teardown completion for this registration."
+
+[[members]]
 type = "SharedFrameView"
 name = "create"
 doc = "Creates a shared-frame view or reports the provider's failure."

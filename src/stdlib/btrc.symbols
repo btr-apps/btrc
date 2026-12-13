@@ -1,4 +1,4 @@
-btrc-symbols 1 0fd59bdc-8073566-508
+btrc-symbols 1 163fa77a-8087464-508
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -1691,6 +1691,8 @@ ISelect	UI/Native/ISelect.btrc
 ISelectionControlEventHandler	UI/Native/ISelect.btrc
 ISessionSink	System/Telemetry/SessionStore.btrc
 ISharedFrameHandler	UI/Native/ISharedFrameView.btrc
+ISharedFrameMirrorView	UI/Native/ISharedFrameView.btrc
+ISharedFrameMirrorable	UI/Native/ISharedFrameView.btrc
 ISharedFrameView	UI/Native/ISharedFrameView.btrc
 ISignalGPUBuffer	Media/DSP/Signal.btrc
 ISignalNodeProcessor	Media/DSP/SignalGraph.btrc
@@ -2934,6 +2936,10 @@ SessionStore	System/Telemetry/SessionStore.btrc
 Set	Core/Collections/Set.btrc
 SharedFloatColumn	UI/Declarative/PrefabColumns.btrc
 SharedFrameEndpoint	UI/Native/ISharedFrameView.btrc
+SharedFrameInfo	UI/Native/ISharedFrameView.btrc
+SharedFrameObserverEntry	UI/Native/SharedFrameView.btrc
+SharedFrameSource	UI/Native/SharedFrameView.btrc
+SharedFrameSourceRegistration	UI/Native/SharedFrameView.btrc
 SharedFrameView	UI/Native/SharedFrameView.btrc
 ShellWords	System/Process/ShellWords.btrc
 ShmRecordRing	System/IPC/ShmRecordRing.btrc

@@ -226,9 +226,7 @@ class VirtualTimeline {
 	}
 
 	/// Scrolls vertically so `track` sits at `alignment`.
-	public void scrollToTrack(int track, ScrollAlignment alignment = SCROLL_ALIGN_START, bool animated = true) {
-		self.rows.scrollToRow(track, alignment, animated);
-	}
+	public void scrollToTrack(int track, ScrollAlignment alignment = SCROLL_ALIGN_START, bool animated = true) { self.rows.scrollToRow(track, alignment, animated); }
 
 	/// Installs or clears the visibility observer notified when the built track window moves.
 	public void setVisibilityObserver(IScrollVisibility? observer) { self.rows.setVisibilityObserver(observer); }

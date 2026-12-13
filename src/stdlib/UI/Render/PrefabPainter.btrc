@@ -237,7 +237,6 @@ class PrefabGPUSlotStore {
 	public int uploadedFields = 0;
 	/// Number of distinct physical slots with record fields uploaded during the last `sync`.
 	public int uploadedRecords = 0;
-
 	private Array<float> _committedFields;
 	private Array<float> _stagedFields;
 	private Array<Float4> _committedBoxes;
@@ -283,9 +282,7 @@ class PrefabGPUSlotStore {
 		self._slotTouched = new Array<unsigned char>(capacity);
 	}
 
-	private class bool sameBox(Float4 a, Float4 b) {
-		return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
-	}
+	private class bool sameBox(Float4 a, Float4 b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
 
 	/// Reports whether the GPU buffers are still open.
 	///

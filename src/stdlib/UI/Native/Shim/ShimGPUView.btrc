@@ -400,13 +400,9 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView, IGPUViewOverlay 
 		return renderer.beginFrame(red, green, blue, alpha);
 	}
 
-	public GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0) {
-		return self.beginFrameInternal(null, red, green, blue, alpha);
-	}
+	public GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0) { return self.beginFrameInternal(null, red, green, blue, alpha); }
 
-	public GPUFrameAvailability beginFrameDamaged(GPUDamage damage, double red, double green, double blue, double alpha = 1.0) {
-		return self.beginFrameInternal(damage, red, green, blue, alpha);
-	}
+	public GPUFrameAvailability beginFrameDamaged(GPUDamage damage, double red, double green, double blue, double alpha = 1.0) { return self.beginFrameInternal(damage, red, green, blue, alpha); }
 
 	public GPURenderPipeline createPipeline(GPUVertexShader vertex, GPUPixelShader pixel, GPURenderState state) {
 		var renderer = self.frameRenderer();

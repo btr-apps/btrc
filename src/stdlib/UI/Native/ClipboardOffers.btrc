@@ -19,8 +19,7 @@ interface IClipboardTransfer {
 	/// Reads at most the requested limit. The read may wait on another process.
 	///
 	/// @returns the complete bytes, or null on failure, excess length or reuse
-	@blocking(threadWait)
-	Bytes? read();
+	@blocking(threadWait) Bytes? read();
 
 	/// Releases a request that was never consumed. Do not race with `read`.
 	void close();

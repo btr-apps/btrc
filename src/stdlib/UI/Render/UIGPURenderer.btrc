@@ -532,9 +532,7 @@ class UIGPURenderer {
 	}
 
 	@alloc(none)
-	private class bool intersectsClip(Float4 clip, float x, float y, float width, float height) {
-		return x + width > clip.x && x < clip.z && y + height > clip.y && y < clip.w;
-	}
+	private class bool intersectsClip(Float4 clip, float x, float y, float width, float height) { return x + width > clip.x && x < clip.z && y + height > clip.y && y < clip.w; }
 
 	/// Converts the commands to instances, uploads them, and draws them in
 	/// the target's open pass, in the buffer's order. Sort the buffer by z

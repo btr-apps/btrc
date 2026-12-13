@@ -79,9 +79,9 @@ void verifyTextCacheStructKeyAndCoverageReuse() {
 
 void verifyResponsiveHitTargetParity() {
 	var sweep = ResponsiveLayoutMatrix.sweep((ResponsiveViewportProfile p) => {
-		var vm = ViewportMetrics(p.logicalWidth, p.logicalHeight, p.backingScale, ViewportMetrics.modalityFromNativeCode(p.modalityCode()), p.safeAreaTop, p.safeAreaBottom, p.safeAreaLeft, p.safeAreaRight);
-		return vm.minHitTargetPt() == p.minHitTargetPt();
-	});
+			var vm = ViewportMetrics(p.logicalWidth, p.logicalHeight, p.backingScale, ViewportMetrics.modalityFromNativeCode(p.modalityCode()), p.safeAreaTop, p.safeAreaBottom, p.safeAreaLeft, p.safeAreaRight);
+			return vm.minHitTargetPt() == p.minHitTargetPt();
+		});
 	sweep.assertPassed();
 	Expect.intEq(sweep.passedProfiles, 7, "all 7 responsive profiles match ControlMetrics.minimumHitTarget()");
 }

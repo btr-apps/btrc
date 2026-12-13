@@ -65,9 +65,7 @@ class GUIProvider {
 	/* Worker-safe and independent of initialization: needs no application. */
 	class IImageHandle createImageHandle(Image pixels, int maximumPixels) { return ShimImageHandle.create(pixels, maximumPixels); }
 
-	class ISwitch createSwitch(IApplication application, bool on) {
-		return GUIProvider.shimApplication(application).createSwitch(on);
-	}
+	class ISwitch createSwitch(IApplication application, bool on) { return GUIProvider.shimApplication(application).createSwitch(on); }
 
 	class string? chooseDirectory(IApplication application, DirectoryPickerRequest request) {
 		var shim = GUIProvider.shimApplication(application);

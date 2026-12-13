@@ -40,35 +40,13 @@ class Record implements ICommand {
 	}
 }
 
-string trackRowText() {
-	return "[prefab]\nname = \"TrackRow\"\nheight = 56\nsize-classes = [0, 420, 720]\n\n[props.name]\ntype = \"string\"\n\n[props.color]\ntype = \"color\"\n\n[props.level]\ntype = \"level\"\n\n[props.muted]\ntype = \"bool\"\n\n[props.armed]\ntype = \"bool\"\n\n[props.track]\ntype = \"key\"\n\n[slots.inserts]\ncap = 8\n\n[body]\npreset = \"row\"\ngap = \"space.small\"\nitems = [\n\t{ draw = \"swatch\", color = \"{color}\", width = 4 },\n\t{ preset = \"label\", text = \"{name}\", grow = 1, truncate = \"end\" },\n\t{ preset = \"toggle\", label = \"M\", bind = \"muted\", command = \"track.mute\", args = [\"{track}\"], native = \"always\" },\n\t{ preset = \"toggle\", label = \"R\", bind = \"armed\", command = \"track.arm\", args = [\"{track}\"], native = \"always\" },\n\t{ draw = \"meter\", value = \"{level}\", width = 120, size-class = 1 },\n\t{ preset = \"slot\", slot = \"inserts\" },\n]\n";
-}
+string trackRowText() { return "[prefab]\nname = \"TrackRow\"\nheight = 56\nsize-classes = [0, 420, 720]\n\n[props.name]\ntype = \"string\"\n\n[props.color]\ntype = \"color\"\n\n[props.level]\ntype = \"level\"\n\n[props.muted]\ntype = \"bool\"\n\n[props.armed]\ntype = \"bool\"\n\n[props.track]\ntype = \"key\"\n\n[slots.inserts]\ncap = 8\n\n[body]\npreset = \"row\"\ngap = \"space.small\"\nitems = [\n\t{ draw = \"swatch\", color = \"{color}\", width = 4 },\n\t{ preset = \"label\", text = \"{name}\", grow = 1, truncate = \"end\" },\n\t{ preset = \"toggle\", label = \"M\", bind = \"muted\", command = \"track.mute\", args = [\"{track}\"], native = \"always\" },\n\t{ preset = \"toggle\", label = \"R\", bind = \"armed\", command = \"track.arm\", args = [\"{track}\"], native = \"always\" },\n\t{ draw = \"meter\", value = \"{level}\", width = 120, size-class = 1 },\n\t{ preset = \"slot\", slot = \"inserts\" },\n]\n"; }
 
-PrefabDefinition trackRow() {
-	return PrefabDefinition("TrackRow").height(56.0).sizeClasses([0.0, 420.0, 720.0])
-		.prop("name", PROP_STRING).prop("color", PROP_COLOR).prop("level", PROP_LEVEL)
-		.prop("muted", PROP_BOOL).prop("armed", PROP_BOOL).prop("track", PROP_KEY)
-		.slot("inserts", false, 8)
-		.body(Parts.row("space.small", [
-			Parts.draw("swatch").bind("color", "color").width(4.0),
-			Parts.use("Label").bind("text", "name").grow(1.0).truncate(TRUNCATE_END),
-			Parts.use("Toggle").set("title", "M").bind("value", "muted").command("track.mute", ["track"]),
-			Parts.use("Toggle").set("title", "R").bind("value", "armed").command("track.arm", ["track"]),
-			Parts.draw("meter").bind("value", "level").width(120.0).fromSizeClass(1),
-			Parts.slot("inserts"),
-		]));
-}
+PrefabDefinition trackRow() { return PrefabDefinition("TrackRow").height(56.0).sizeClasses([0.0, 420.0, 720.0]).prop("name", PROP_STRING).prop("color", PROP_COLOR).prop("level", PROP_LEVEL).prop("muted", PROP_BOOL).prop("armed", PROP_BOOL).prop("track", PROP_KEY).slot("inserts", false, 8).body(Parts.row("space.small", [Parts.draw("swatch").bind("color", "color").width(4.0), Parts.use("Label").bind("text", "name").grow(1.0).truncate(TRUNCATE_END), Parts.use("Toggle").set("title", "M").bind("value", "muted").command("track.mute", ["track"]), Parts.use("Toggle").set("title", "R").bind("value", "armed").command("track.arm", ["track"]), Parts.draw("meter").bind("value", "level").width(120.0).fromSizeClass(1), Parts.slot("inserts"),])); }
 
 /* A row whose widths follow its text: a fixed column holding a title, a
  * badge and a spacer. */
-PrefabDefinition clipRow() {
-	return PrefabDefinition("ClipRow").height(24.0).prop("title", PROP_STRING).prop("count", PROP_INT)
-		.body(Parts.row("4", [
-			Parts.column("0", [Parts.draw("text").bind("text", "title")]).width(100.0),
-			Parts.draw("badge").set("text", "{count} takes"),
-			Parts.spacer(),
-		]));
-}
+PrefabDefinition clipRow() { return PrefabDefinition("ClipRow").height(24.0).prop("title", PROP_STRING).prop("count", PROP_INT).body(Parts.row("4", [Parts.column("0", [Parts.draw("text").bind("text", "title")]).width(100.0), Parts.draw("badge").set("text", "{count} takes"), Parts.spacer(),])); }
 
 bool same(PrefabTemplate left, PrefabTemplate right) {
 	if (left.nodeCount != right.nodeCount || left.measureCount != right.measureCount || left.key != right.key) { return false; }

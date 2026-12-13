@@ -48,7 +48,8 @@ class MutableAspectSource implements IImageGridSource {
 		return false;
 	}
 
-	@blocking(io, gpuWait, threadWait, compute, spawn) public Image decodeItem(int itemIndex, int maxEdge) {
+	@blocking(io, gpuWait, threadWait, compute, spawn)
+	public Image decodeItem(int itemIndex, int maxEdge) {
 		(void)itemIndex;
 		(void)maxEdge;
 		return Image.empty();

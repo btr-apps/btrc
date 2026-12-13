@@ -62,9 +62,7 @@ class TestStage {
 		self.tree.end();
 	}
 
-	public AppPointerEvent pointerEvent(AppPointerAction action, double x, double y) {
-		return AppPointerEvent(action, APP_POINTER_BUTTON_PRIMARY, x, y, AppKeyModifiers(false, false, false, false));
-	}
+	public AppPointerEvent pointerEvent(AppPointerAction action, double x, double y) { return AppPointerEvent(action, APP_POINTER_BUTTON_PRIMARY, x, y, AppKeyModifiers(false, false, false, false)); }
 
 	public bool click(UIId target) {
 		BoundingBox box = self.layout.boxOf(target);
@@ -98,10 +96,7 @@ void testSearchPrefab() {
 	commands.registry.add(CommandSpec.action("catalog.filter", "Filter").argument(ArgumentSpec.text("query")), RecordCmd(log, "change"));
 	var bindings = PrefabBindings(commands);
 
-	var props = PrefabProps(SearchPrefab().schema())
-		.setText("placeholder", "Filter photos")
-		.setText("command", "catalog.search")
-		.setText("change_command", "catalog.filter");
+	var props = PrefabProps(SearchPrefab().schema()).setText("placeholder", "Filter photos").setText("command", "catalog.search").setText("change_command", "catalog.filter");
 	var search = ThemedSearch(props, bindings);
 	var stage = TestStage(search);
 
@@ -166,10 +161,7 @@ void testVirtualThemedList() {
 	for (int i = 0; i < 100000; i++) {
 		rows.push(f"Asset {i}");
 	}
-	var props = PrefabProps(ListPrefab().schema())
-		.setText("title", "Library")
-		.setList("rows", rows)
-		.setText("command", "item.open");
+	var props = PrefabProps(ListPrefab().schema()).setText("title", "Library").setList("rows", rows).setText("command", "item.open");
 	var list = ThemedList(props, bindings);
 	var stage = TestStage(list);
 	/* Second frame reads solved 260 pt viewport height. */

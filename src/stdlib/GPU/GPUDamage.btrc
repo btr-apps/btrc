@@ -33,9 +33,7 @@ class GPUDamage {
 	private Array<int> _rects;
 
 	/// Starts with an empty damage region.
-	public GPUDamage() {
-		self._rects = new Array<int>(GPU_DAMAGE_MAX_RECTS * 4);
-	}
+	public GPUDamage() { self._rects = new Array<int> (GPU_DAMAGE_MAX_RECTS * 4); }
 
 	/// Returns a damage value marking the entire target dirty.
 	class GPUDamage full() {
