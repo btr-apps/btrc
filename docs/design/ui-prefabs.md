@@ -463,6 +463,74 @@ These are the inventories in `evidence/audit/*`, read against this design:
   - PlayerHeader is a single instance whose size classes encode the
     single-row minimum from the native parts' fitting sizes.
 
+### 3.12 Requests from the app tracks
+
+These arrived after the design was first pushed. They are part of the design
+and are not built yet.
+
+- **Pager state (Photo Editor).** The gallery's pager exposes three things,
+  with the same contract on every platform:
+  - `pageOffset()`, a continuous fractional page index;
+  - `pagerPhase()`, one of `PAGER_IDLE`, `PAGER_DRAGGING`, `PAGER_SETTLING`
+    or `PAGER_ZOOMING`;
+  - `onPagerChanged(handler)`, called once per frame while either changes.
+
+  `isViewerInMotion()` stays and means "phase is not idle". Apps use the
+  phase to tell a paging swipe from a zoom, and the offset to draw
+  neighbours and the dismiss shade exactly.
+- **Gallery virtualization (semu B3).** This is the grid strategy of 3.7:
+  - only the visible rows plus a margin hold slots;
+  - slots are fed from a dense index;
+  - the layout is arithmetic, with columns and card size computed once per
+    width and density, and a cell's rect is `(i % cols, i / cols)`.
+
+  It replaces `UIGallery.solve` and `applyViewport` (AdaptivePresets.btrc)
+  and the per-rect lookup in `AdaptiveLayoutSnapshot`.
+- **TOML templates (semu B4).**
+  - The gallery builder in `UITOMLTemplate.btrc` honours `bind`, so a
+    gallery's items come from a column or provider.
+  - Built modals get a present call (`MountedWindow.present(modalId)` and
+    `dismiss(modalId)`), because `UITemplate.btrc` builds a modal that
+    nothing shows.
+- **Native by default (semu B5).** Templates and prefabs default to native
+  presentation. The themed `studio-dark` theme applies only when an app,
+  window or use asks for `presentation = "themed"`.
+- **Hit targets (BTRSmith).** `ViewportMetrics.minHitTargetPt` follows the
+  platform table in 3.8 rather than input modality, so it stops returning 24
+  for pointer input on Linux and Windows. It reads
+  `ControlMetrics.minimumHitTarget`.
+- **A native search entry (BTRSmith).** `ISearchField` and
+  `GUI.createSearchField()`:
+  - `NSSearchField` on macOS and `UISearchBar` on iOS;
+  - `SearchView` on Android;
+  - `GtkSearchEntry` on GTK, and a `QLineEdit` with a search action and
+    clear button on Qt;
+  - `AutoSuggestBox` on WinUI, and an edit with a cue banner on Win32;
+  - `<input type="search">` on the web.
+
+  The shim gains it as an appended `search` family. It reports text changes
+  and submit, and a Search prefab uses it.
+- **BTRSmith's four prefab gaps** (`evidence/audit/btrsmith-prefabs.md`) are
+  covered as follows:
+  - the capped nested repeat is the slot `cap` of 3.1;
+  - native parts only for the focused or hovered instance are
+    `native = "focus"` and `native = "hover"` in 3.6;
+  - layouts that consume native fitting sizes use `NativeMetricsCache` (3.3);
+  - an accessibility element per drawn slot comes from the accessibility
+    program (3.3, 3.8).
+- **Drawn prefabs in a GPU host outside the stdlib (semu).** semu's renderer
+  is built without the stdlib and draws its own overlay menu. A drawn-only
+  template (all parts `draw`, no native or control parts) can be exported
+  through a plain C contract:
+  - `btrc_prefab_instances(template, slot range)` fills a caller-owned
+    buffer of fixed-stride records, one array per draw op;
+  - a header describes each op's shape kind and field offsets, so the
+    host's shader reads the records directly;
+  - hit testing and accessibility stay with the host.
+
+  This is designed but not scheduled. Until it exists, a non-stdlib host
+  draws its own overlay and is out of scope for the prefab system.
+
 ## 4. API summary
 
 | Type | Module | Role |
