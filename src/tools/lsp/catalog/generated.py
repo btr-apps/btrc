@@ -2028,6 +2028,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("imageView", "UIImageView", "method", (("Image?", "image"), ("IImageHandle?", "handle"), ("IImageProvider?", "imageFn"), ("IImageHandleProvider?", "handleFn"),), "Creates an image view from static or reactive pixels or an `IImageHandle`."),
         BuiltinMemberSpec("when", "UIWhen", "method", (("IBoolProvider", "condition"), ("IUINode", "node"),), "Conditionally displays `node` by toggling `IView.setVisible` in O(1) without rebuilding controls."),
         BuiltinMemberSpec("forEach", "UIForEach", "method", (("StateCell<Vector<string>>", "items"), ("IUIStringItemBuilder", "itemBuilder"), ("double", "gap"), ("bool", "horizontal"),), "Renders a keyed reactive list of string items, recycling retained child views across updates."),
+        BuiltinMemberSpec("virtualForEach", "UIForEach", "method", (("StateCell<Vector<string>>", "items"), ("IUIStringItemBuilder", "itemBuilder"), ("double", "rowHeight"),), "Renders a virtualized reactive list backed by `RecycledViewList`, mounting only O(visible) native row slots."),
         BuiltinMemberSpec("gpuCanvas", "UIGPUCanvas", "method", (("bool", "capture"),), "Creates a declarative GPU canvas (`IGPUView`) with optional frame capture, continuous gestures, and context action."),
         BuiltinMemberSpec("toggle", "UIToggle", "method", (("string", "label"), ("StateCell<bool>?", "value"), ("bool", "initialValue"), ("IUIAction?", "onToggle"),), "Creates a two-way bound boolean toggle button."),
         BuiltinMemberSpec("segmented", "UISegmented", "method", (("Vector<string>", "items"), ("StateCell<int>?", "selected"), ("int", "initialIndex"),), "Creates a segmented option selector bound to an optional `StateCell<int>`."),
@@ -2423,7 +2424,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     )),
     ("PrefabLibrary", (
         BuiltinMemberSpec("definitions", "Vector<PrefabDefinition>", "method", (), "The built-in prefabs that are definitions: `Button`, `Toggle`, `Slider` and `Label`, each one control part over its renderer."),
-        BuiltinMemberSpec("all", "Vector<IUIPrefab>", "method", (), "The ten built-in prefabs, in documentation order: `Button`, `Toggle` and `Slider` as their compiled templates, the rest as their hand-written renderers."),
+        BuiltinMemberSpec("all", "Vector<IUIPrefab>", "method", (), "The eleven built-in prefabs, in documentation order: `Button`, `Toggle` and `Slider` as their compiled templates, the rest as their hand-written renderers."),
         BuiltinMemberSpec("addAll", "void", "method", (), "Registers every built-in prefab and `Label` under its name, replacing any registered under the same name. The definitions are declared, so app definitions can use them."),
         BuiltinMemberSpec("removeAll", "void", "method", (), "Unregisters the built-in prefabs and forgets their definitions."),
         BuiltinMemberSpec("define", "PrefabTemplate", "method", (("PrefabDefinition", "definition"),), "Declares an app's prefab definition: checks and compiles it, and registers its template under its name so uses and other definitions resolve it. The prefabs it uses must be defined first."),

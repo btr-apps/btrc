@@ -22889,7 +22889,7 @@ doc = "Reports a command that is not registered and a selection past the last ro
 [[members]]
 type = "ListPrefab"
 name = "mount"
-doc = "A column of the platform's borderless buttons, one per row."
+doc = "Mounts platform row controls, routing long lists (`> 64` rows) through `RecycledViewList`."
 
 [[members]]
 type = "ListPrefab"
@@ -22900,6 +22900,66 @@ doc = "`title`, `rows`, `selected` and `command`."
 type = "ListPrefab"
 name = "themed"
 doc = "The drawn list."
+
+[[members]]
+type = "ListRecycledObserver"
+name = "dispose"
+doc = "Unsubscribes reactive observers, closes the recycled list, and releases its reference."
+
+[[members]]
+type = "ListRecycledObserver"
+name = "onStateChanged"
+doc = "Refreshes bound slots when the row list or selected index changes."
+
+[[members]]
+type = "ListRecycledRows"
+name = "bind"
+doc = "Binds recycled button `slot` to row `index` in place with zero view allocations."
+
+[[members]]
+type = "ListRecycledRows"
+name = "count"
+doc = "Total rows currently in the `rows` prop."
+
+[[members]]
+type = "ListRecycledRows"
+name = "create"
+doc = "Allocates one reusable borderless row button for the pool."
+
+[[members]]
+type = "ListRecycledRows"
+name = "height"
+doc = "Fixed row height in points (`28.0`)."
+
+[[members]]
+type = "ListRecycledRows"
+name = "key"
+doc = "Stable row key."
+
+[[members]]
+type = "ListRecycledRows"
+name = "kind"
+doc = "Single homogeneous row pool kind (`0`)."
+
+[[members]]
+type = "ListRecycledRows"
+name = "unbind"
+doc = "Releases row binding for recycled button `slot`."
+
+[[members]]
+type = "ListRecycledSlotAction"
+name = "boundIndex"
+doc = "Currently bound logical row index, or -1 when unbound."
+
+[[members]]
+type = "ListRecycledSlotAction"
+name = "button"
+doc = "Button owned by this slot."
+
+[[members]]
+type = "ListRecycledSlotAction"
+name = "invoke"
+doc = "Selects the currently bound row index when clicked."
 
 [[members]]
 type = "ListRowBuilder"
@@ -25767,6 +25827,26 @@ name = "digestBytes"
 doc = "The SHA-256 of a byte buffer."
 
 [[members]]
+type = "NativeSearchBridge"
+name = "dispose"
+doc = "Unsubscribes from the `query` cell and releases the field reference."
+
+[[members]]
+type = "NativeSearchBridge"
+name = "onStateChanged"
+doc = "Propagates programmatic `query` state writes back into the native `SearchField`."
+
+[[members]]
+type = "NativeSearchBridge"
+name = "searchChanged"
+doc = "Updates the `query` prop and runs any `change_command`."
+
+[[members]]
+type = "NativeSearchBridge"
+name = "searchSubmitted"
+doc = "Updates the `query` prop and runs the submit `command`."
+
+[[members]]
 type = "NativeWorker"
 name = "beginJoins"
 doc = "Starts one batch of joins for the closing executor. Only the owner calls this. Keep the workers in order and leave their handles alone until `collectJoins` retires the batch."
@@ -28139,7 +28219,7 @@ doc = "Registers every built-in prefab and `Label` under its name, replacing any
 [[members]]
 type = "PrefabLibrary"
 name = "all"
-doc = "The ten built-in prefabs, in documentation order: `Button`, `Toggle` and `Slider` as their compiled templates, the rest as their hand-written renderers."
+doc = "The eleven built-in prefabs, in documentation order: `Button`, `Toggle` and `Slider` as their compiled templates, the rest as their hand-written renderers."
 
 [[members]]
 type = "PrefabLibrary"
@@ -35387,6 +35467,26 @@ name = "pollCompletion"
 doc = "Reports whether cancellation has completed."
 
 [[members]]
+type = "SearchPrefab"
+name = "audit"
+doc = "Reports unregistered submit or live-change commands."
+
+[[members]]
+type = "SearchPrefab"
+name = "mount"
+doc = "Mounts a native `SearchField` synced two-way with the `query` prop."
+
+[[members]]
+type = "SearchPrefab"
+name = "schema"
+doc = "`query`, `placeholder`, `command`, `change_command`, `argument`, and `debounce_ms`."
+
+[[members]]
+type = "SearchPrefab"
+name = "themed"
+doc = "Returns the themed search field renderer."
+
+[[members]]
 type = "SecretStream"
 name = "advance"
 doc = "Moves a state past one message: folds the message's authenticator into the nonce and counts the message."
@@ -41508,28 +41608,38 @@ doc = "A label edits no text."
 
 [[members]]
 type = "ThemedList"
+name = "builtRowCount"
+doc = "Number of rows built in the latest `measure` frame."
+
+[[members]]
+type = "ThemedList"
 name = "choose"
-doc = "Selects a row and runs the command with it."
+doc = "Selects a row, scrolls it into view if virtualized, and runs the command with it."
 
 [[members]]
 type = "ThemedList"
 name = "describe"
-doc = "A list whose items are its rows, the selected one marked."
+doc = "A list whose items are its built rows, the selected one marked."
 
 [[members]]
 type = "ThemedList"
 name = "emitCommands"
-doc = "The list's background, the selected row's highlight and the rows' text."
+doc = "The list's background, the selected row's highlight and the visible rows' text."
+
+[[members]]
+type = "ThemedList"
+name = "firstBuiltRow"
+doc = "First row index built in the latest `measure` frame."
 
 [[members]]
 type = "ThemedList"
 name = "key"
-doc = "Up and Down choose the row above or below."
+doc = "Up and Down choose the row above or below, scrolling long lists to keep selection visible."
 
 [[members]]
 type = "ThemedList"
 name = "measure"
-doc = "A column of rows at least 24 points tall and 180 wide."
+doc = "A column of rows at least 24 points tall and 180 wide. Lists longer than 64 rows build only the rows intersecting the viewport plus overscan."
 
 [[members]]
 type = "ThemedList"
@@ -41540,6 +41650,21 @@ doc = "Chooses a row on an assistive press of its item."
 type = "ThemedList"
 name = "pointer"
 doc = "Chooses the row a press is released over."
+
+[[members]]
+type = "ThemedList"
+name = "scroll"
+doc = "Handles wheel/trackpad scrolling for long themed lists."
+
+[[members]]
+type = "ThemedList"
+name = "scrollOffset"
+doc = "Current vertical scroll offset in logical points."
+
+[[members]]
+type = "ThemedList"
+name = "setScrollOffset"
+doc = "Scrolls a long themed list vertically to `offset` logical points."
 
 [[members]]
 type = "ThemedList"
@@ -41780,6 +41905,76 @@ doc = "Follows one pointer event over a set of elements."
 type = "ThemedPress"
 name = "within"
 doc = "Whether `target` is `id` or inside it in the last layout."
+
+[[members]]
+type = "ThemedSearch"
+name = "caret"
+doc = "Reports the caret box in surface coordinates for IME candidate windows."
+
+[[members]]
+type = "ThemedSearch"
+name = "clear"
+doc = "Clears the search query and notifies any `change_command`."
+
+[[members]]
+type = "ThemedSearch"
+name = "composeText"
+doc = "Updates the marked IME composition string."
+
+[[members]]
+type = "ThemedSearch"
+name = "describe"
+doc = "Exposes the search field and clear button to assistive technology."
+
+[[members]]
+type = "ThemedSearch"
+name = "emitCommands"
+doc = "Draws the sunken capsule, leading search glyph, text or placeholder, caret, and clear affordance."
+
+[[members]]
+type = "ThemedSearch"
+name = "focused"
+doc = "Whether the search field currently holds text focus."
+
+[[members]]
+type = "ThemedSearch"
+name = "insertText"
+doc = "Appends committed text to `query` and clears any active composition."
+
+[[members]]
+type = "ThemedSearch"
+name = "key"
+doc = "Escape clears the query; Return submits; Backspace edits when focused."
+
+[[members]]
+type = "ThemedSearch"
+name = "measure"
+doc = "Measures the rounded search capsule with leading icon slot, query text, and trailing clear button."
+
+[[members]]
+type = "ThemedSearch"
+name = "perform"
+doc = "Handles assistive focus or clear-button activation."
+
+[[members]]
+type = "ThemedSearch"
+name = "pointer"
+doc = "Focuses the field on press, or clears the query when the clear button is pressed."
+
+[[members]]
+type = "ThemedSearch"
+name = "submit"
+doc = "Submits the current query through `command`."
+
+[[members]]
+type = "ThemedSearch"
+name = "textCommand"
+doc = "Handles backspace, newline submit, and escape clear from the text input bridge."
+
+[[members]]
+type = "ThemedSearch"
+name = "textInput"
+doc = "Returns this search field as its own text-input receiver."
 
 [[members]]
 type = "ThemedSlider"
@@ -43633,6 +43828,11 @@ doc = "Creates a two-way bound boolean toggle button."
 
 [[members]]
 type = "UI"
+name = "virtualForEach"
+doc = "Renders a virtualized reactive list backed by `RecycledViewList`, mounting only O(visible) native row slots."
+
+[[members]]
+type = "UI"
 name = "when"
 doc = "Conditionally displays `node` by toggling `IView.setVisible` in O(1) without rebuilding controls."
 
@@ -44758,8 +44958,18 @@ doc = "Assigns a lookup ID retrievable from `MountedWindow.viewById`."
 
 [[members]]
 type = "UIForEach"
+name = "isVirtualized"
+doc = "Reports whether this list mounts through `RecycledViewList`."
+
+[[members]]
+type = "UIForEach"
 name = "mount"
-doc = "Mounts the host stack once and binds keyed reactive reconciliation."
+doc = "Mounts either a `RecycledViewList` (when virtualized or over 64 vertical items) or a keyed `IStack`."
+
+[[members]]
+type = "UIForEach"
+name = "virtualized"
+doc = "Enables recycled viewport virtualization with fixed `rowHeight` in logical points."
 
 [[members]]
 type = "UIForEachReconciler"
@@ -44775,6 +44985,86 @@ doc = "Mounts the initial list of items into the host stack."
 type = "UIForEachReconciler"
 name = "onStateChanged"
 doc = "Reconciles changes in `itemsCell`, recycling matching keys in place and mounting only new items."
+
+[[members]]
+type = "UIForEachRecycledBinding"
+name = "dispose"
+doc = "Unsubscribes and closes the recycled list and its slot contexts."
+
+[[members]]
+type = "UIForEachRecycledBinding"
+name = "onStateChanged"
+doc = "Reloads visible recycled slots when the backing vector changes."
+
+[[members]]
+type = "UIForEachRecycledRows"
+name = "bind"
+doc = "Binds recycled slot `slot` to logical item `index`."
+
+[[members]]
+type = "UIForEachRecycledRows"
+name = "count"
+doc = "Total item count in `itemsCell`."
+
+[[members]]
+type = "UIForEachRecycledRows"
+name = "create"
+doc = "Allocates one reusable row slot container."
+
+[[members]]
+type = "UIForEachRecycledRows"
+name = "disposeAll"
+doc = "Disposes every child context owned by live recycled slots."
+
+[[members]]
+type = "UIForEachRecycledRows"
+name = "height"
+doc = "Fixed logical row height in points."
+
+[[members]]
+type = "UIForEachRecycledRows"
+name = "key"
+doc = "Stable logical row key."
+
+[[members]]
+type = "UIForEachRecycledRows"
+name = "kind"
+doc = "Single homogeneous row kind (`0`)."
+
+[[members]]
+type = "UIForEachRecycledRows"
+name = "unbind"
+doc = "Releases the currently bound item in recycled slot `slot`."
+
+[[members]]
+type = "UIForEachRecycledSlot"
+name = "boundIndex"
+doc = "Logical row index currently bound in this slot, or -1 when unbound."
+
+[[members]]
+type = "UIForEachRecycledSlot"
+name = "boundKey"
+doc = "Item value currently bound in this slot."
+
+[[members]]
+type = "UIForEachRecycledSlot"
+name = "childContext"
+doc = "Scoped binding lifetime for `childView`, or null when unbound."
+
+[[members]]
+type = "UIForEachRecycledSlot"
+name = "childView"
+doc = "Currently mounted child view inside `container`, or null when unbound."
+
+[[members]]
+type = "UIForEachRecycledSlot"
+name = "container"
+doc = "Native column container reused across logical row bindings."
+
+[[members]]
+type = "UIForEachRecycledSlot"
+name = "everBound"
+doc = "Whether this slot has been bound at least once."
 
 [[members]]
 type = "UIForEachSlot"

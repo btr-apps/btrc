@@ -1,4 +1,4 @@
-btrc-symbols 1 9ff011e5-7476433-483
+btrc-symbols 1 26e6c443-7506955-484
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -1786,6 +1786,7 @@ L2CAP_SECURITY_NONE	Hardware/Bluetooth/L2CAP.btrc
 L2CAP_TIMED_OUT	Hardware/Bluetooth/L2CAP.btrc
 LAYOUT_LEFT_TO_RIGHT	UI/Interaction/InterfacePreferences.btrc
 LAYOUT_RIGHT_TO_LEFT	UI/Interaction/InterfacePreferences.btrc
+LIST_VIRTUALIZE_THRESHOLD	UI/Prefabs/ListPrefab.btrc
 LITTLE_ENDIAN_ORDER	Core/Bytes/Bytes.btrc
 LOCAL_APPLICATION_CHANNEL_OPENED	Net/IPC/LocalApplicationChannel.btrc
 LOCAL_APPLICATION_CHANNEL_OPEN_ALREADY_RUNNING	Net/IPC/LocalApplicationChannel.btrc
@@ -1847,6 +1848,9 @@ List	Core/Collections/List.btrc
 ListChoice	UI/Prefabs/ListPrefab.btrc
 ListNode	Core/Collections/List.btrc
 ListPrefab	UI/Prefabs/ListPrefab.btrc
+ListRecycledObserver	UI/Prefabs/ListPrefab.btrc
+ListRecycledRows	UI/Prefabs/ListPrefab.btrc
+ListRecycledSlotAction	UI/Prefabs/ListPrefab.btrc
 ListRowBuilder	UI/Prefabs/ListPrefab.btrc
 ListRowTitle	UI/Prefabs/ListPrefab.btrc
 LocalApplicationChannelClient	Net/IPC/LocalApplicationChannel.btrc
@@ -2056,6 +2060,7 @@ NativeFits	UI/Native/NativeMetricsCache.btrc
 NativeInkRun	UI/Fonts/Linux/Fonts/SystemTextABI.btrc
 NativeMetricsCache	UI/Native/NativeMetricsCache.btrc
 NativeSHA256	Crypto/Hash/NativeSHA256.btrc
+NativeSearchBridge	UI/Prefabs/SearchPrefab.btrc
 NativeTextFont	UI/Fonts/Linux/Fonts/SystemTextABI.btrc
 NativeWorker	System/Concurrency/NativeWorker.btrc
 NativeWorkerContext	System/Concurrency/NativeWorker.btrc
@@ -2764,6 +2769,7 @@ SearchFieldDebounceWork	UI/Native/SearchField.btrc
 SearchFieldDraftAdapter	UI/Native/SearchField.btrc
 SearchFieldLifecycle	UI/Native/SearchField.btrc
 SearchFieldRegistration	UI/Native/SearchField.btrc
+SearchPrefab	UI/Prefabs/SearchPrefab.btrc
 SecretStream	Crypto/Primitives/SecretStream.btrc
 SecretStreamSession	Crypto/Primitives/SecretStreamSession.btrc
 SecretStreamTag	Crypto/Primitives/SecretStream.btrc
@@ -3186,6 +3192,7 @@ ThemedPrefabHost	UI/Declarative/ThemedPrefabHost.btrc
 ThemedPrefabPart	UI/Declarative/ThemedPrefabHost.btrc
 ThemedPrefabSlotView	UI/Declarative/ThemedPrefabHost.btrc
 ThemedPress	UI/Prefabs/PrefabSupport.btrc
+ThemedSearch	UI/Prefabs/SearchPrefab.btrc
 ThemedSlider	UI/Prefabs/SliderPrefab.btrc
 ThemedSplit	UI/Prefabs/SplitPrefab.btrc
 ThemedTabs	UI/Prefabs/TabsPrefab.btrc
@@ -3270,6 +3277,9 @@ UIFontLoad	UI/Declarative/UIPresentation.btrc
 UIFontSet	UI/Render/UIFontSet.btrc
 UIForEach	UI/Declarative/UINode.btrc
 UIForEachReconciler	UI/Declarative/UINode.btrc
+UIForEachRecycledBinding	UI/Declarative/UINode.btrc
+UIForEachRecycledRows	UI/Declarative/UINode.btrc
+UIForEachRecycledSlot	UI/Declarative/UINode.btrc
 UIForEachSlot	UI/Declarative/UINode.btrc
 UIFormField	UI/Declarative/AdaptivePresets.btrc
 UIFormSection	UI/Declarative/AdaptivePresets.btrc
@@ -3450,6 +3460,7 @@ UI_DRAW_FILL	UI/Render/UIRenderShaders.btrc
 UI_DRAW_IMAGE	UI/Render/UIRenderShaders.btrc
 UI_DRAW_MASK	UI/Render/UIRenderShaders.btrc
 UI_DRAW_SHADOW	UI/Render/UIRenderShaders.btrc
+UI_FOREACH_VIRTUALIZE_THRESHOLD	UI/Declarative/UINode.btrc
 UI_FRAME_INVALID_STYLE	UI/Canvas/Render.btrc
 UI_FRAME_INVALID_TREE	UI/Canvas/Render.btrc
 UI_FRAME_INVALID_VIEWPORT	UI/Canvas/Render.btrc
