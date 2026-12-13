@@ -1,0 +1,665 @@
+//! Append-only durable change journal (WAL / delta log) designed to pair with
+//! `ColumnTable` for fast non-blocking metadata updates, crash-tolerant tail
+//! recovery, and atomic checkpoint compaction.
+//!
+//! File layout (little-endian):
+//! - 16-byte header: 8-byte magic `"BTRCJRN1"` followed by an 8-byte unsigned
+//!   `baseSequence` recording the highest sequence already compacted away.
+//! - Zero or more self-framing records:
+//!   - `u32` record magic `0x4A524E4C` (`"JRNL"`)
+//!   - `u64` strictly monotonic 1-based `sequence`
+//!   - `u32` caller-defined `kind`
+//!   - `u32` `length` in bytes
+//!   - `u32` IEEE 802.3 CRC-32 over `(sequence || kind || length || payload)`
+//!   - `payload[length]`
+//!
+//! Callers enqueue deltas from `@ui` threads via `enqueue` / `enqueueText`
+//! without ever blocking on disk I/O or silently dropping records when bursts
+//! arrive. Pending batches flush asynchronously on `TaskScheduler.shared()`'s
+//! `TASK_IO` lane (or synchronously via `flush()`).
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.System.FileSystem;
+#if !defined(BTRC_PLATFORM_WEB)
+import Library.System.Concurrency.ConcurrentQueue;
+import Library.System.Concurrency.TaskScheduler;
+#endif
+
+const uint CHANGE_JOURNAL_RECORD_MAGIC = 0x4A524E4CU;
+const int CHANGE_JOURNAL_HEADER_BYTES = 16;
+const int CHANGE_JOURNAL_RECORD_HEADER_BYTES = 24;
+
+/// Pure-BTRC IEEE 802.3 CRC-32 helper for journal frame integrity.
+class ChangeJournalCrc {
+	private class Array<uint>? _table = null;
+
+	private class Array<uint> table() {
+		var existing = ChangeJournalCrc._table;
+		if (existing != null) { return existing; }
+		Array<uint> tbl = Array(256);
+		for (int i = 0; i < 256; i++) {
+			uint c = (uint)i;
+			for (int bit = 0; bit < 8; bit++) {
+				if ((c & 1U) != 0U) {
+					c = 0xEDB88320U ^ (c >> 1);
+				} else {
+					c = c >> 1;
+				}
+			}
+			tbl[i] = c;
+		}
+		ChangeJournalCrc._table = tbl;
+		return tbl;
+	}
+
+	/// Computes IEEE CRC-32 over `data[start .. start + length)`.
+	class uint computeRange(Bytes data, int start, int length) {
+		var tbl = ChangeJournalCrc.table();
+		uint crc = 0xFFFFFFFFU;
+		int end = start + length;
+		for (int i = start; i < end; i++) {
+			uint b = (uint)(data.get(i) & 0xFF);
+			crc = tbl[(int)((crc ^ b) & 0xFFU)] ^ (crc >> 8);
+		}
+		return crc ^ 0xFFFFFFFFU;
+	}
+}
+
+/// One durable delta entry stored in a `ChangeJournal`.
+class ChangeJournalRecord {
+	/// Strictly monotonic 1-based sequence number.
+	public long long sequence;
+	/// Caller-defined delta or operation tag.
+	public int kind;
+	/// Raw binary payload bytes.
+	public Bytes payload;
+
+	/// Builds a journal record.
+	///
+	/// @param sequence 1-based monotonic sequence number
+	/// @param kind caller-defined operation type tag
+	/// @param payload binary payload
+	public ChangeJournalRecord(long long sequence, int kind, Bytes payload) {
+		self.sequence = sequence;
+		self.kind = kind;
+		self.payload = payload;
+	}
+
+	/// Decodes `payload` as UTF-8 text (lossy on invalid sequences).
+	public string payloadText() { return self.payload.toStringLossy(); }
+}
+
+/// Summary of what `ChangeJournal.open` recovered from an existing file.
+class ChangeJournalRecovery {
+	/// Number of valid checksummed records present on disk at open.
+	public int validRecords;
+	/// Highest sequence previously compacted into a checkpoint.
+	public long long baseSequence;
+	/// Highest valid sequence present on disk (`>= baseSequence`).
+	public long long lastSequence;
+	/// Number of trailing corrupt or truncated bytes discarded at recovery.
+	public long long discardedTailBytes;
+	/// True when a partial or corrupt tail frame was repaired on open.
+	public bool hadCorruptTail;
+
+	/// Builds a recovery summary.
+	public ChangeJournalRecovery(int validRecords = 0, long long baseSequence = 0LL, long long lastSequence = 0LL, long long discardedTailBytes = 0LL, bool hadCorruptTail = false) {
+		self.validRecords = validRecords;
+		self.baseSequence = baseSequence;
+		self.lastSequence = lastSequence;
+		self.discardedTailBytes = discardedTailBytes;
+		self.hadCorruptTail = hadCorruptTail;
+	}
+}
+
+/// Callback invoked for each recovered record during `ChangeJournal.replay`.
+interface IChangeJournalVisitor {
+	/// Handles one record in sequence order.
+	///
+	/// @param record the journal record
+	/// @returns true to continue replaying, false to stop early
+	bool visit(ChangeJournalRecord record);
+}
+
+#if !defined(BTRC_PLATFORM_WEB)
+/// Single-client background worker flushing `ChangeJournal` batches on `TaskScheduler.shared()`.
+class ChangeJournalAsyncWorker implements ITaskHandler {
+	private class ChangeJournalAsyncWorker? _shared = null;
+	private ConcurrentQueue<ChangeJournal> _queue;
+	private Atomic<bool> _inFlight;
+	private TaskScheduler? _scheduler = null;
+	private int _client = -1;
+
+	/// Creates the shared journal flush worker.
+	public ChangeJournalAsyncWorker() {
+		self._queue = new ConcurrentQueue<ChangeJournal>(256);
+		self._inFlight.init(false);
+	}
+
+	/// Returns the process-wide `ChangeJournalAsyncWorker`.
+	class ChangeJournalAsyncWorker shared() {
+		var existing = ChangeJournalAsyncWorker._shared;
+		if (existing != null) { return existing; }
+		var created = ChangeJournalAsyncWorker();
+		ChangeJournalAsyncWorker._shared = created;
+		return created;
+	}
+
+	private void ensureRegistered() {
+		if (self._scheduler != null && self._client >= 0) { return; }
+		var shared = TaskScheduler.shared();
+		int client = shared.addClient(self);
+		if (client >= 0) {
+			self._scheduler = shared;
+			self._client = client;
+		}
+	}
+
+	private void drainCompletions() {
+		var scheduler = self._scheduler;
+		if (scheduler == null || self._client < 0) { return; }
+		while (true) {
+			var done = scheduler.poll(self._client);
+			if (done.task < 0) { break; }
+		}
+	}
+
+	/// Schedules `journal` for a background I/O flush. `@ui`-safe.
+	public void schedule(ChangeJournal journal) {
+		self.ensureRegistered();
+		self.drainCompletions();
+		if (!self._queue.tryPush(journal)) { return; }
+		var scheduler = self._scheduler;
+		if (scheduler == null || self._client < 0) { return; }
+		if (self._inFlight.exchange(true, MemoryOrder.ACQ_REL)) { return; }
+		int task = scheduler.submit(self._client, TASK_IDLE, 0.0, 0LL, 0, TASK_IO);
+		if (task < 0) {
+			self._inFlight.store(false, MemoryOrder.RELEASE);
+			return;
+		}
+		scheduler.pump();
+	}
+
+	/// Flushes queued journals on the `TASK_IO` worker lane.
+	@blocking(io)
+	public int runTask(long long subject, int argument, int worker) {
+		try {
+			while (true) {
+				var polled = self._queue.tryPop();
+				if (polled.kind != CONCURRENT_QUEUE_READY) { break; }
+				var journal = polled.value();
+				if (journal != null) { journal.flushBackgroundStep(); }
+			}
+			return 0;
+		} finally {
+			self._inFlight.store(false, MemoryOrder.RELEASE);
+			if (self._queue.length > 0) {
+				var scheduler = self._scheduler;
+				if (scheduler != null && self._client >= 0 && !self._inFlight.exchange(true, MemoryOrder.ACQ_REL)) {
+					int nextTask = scheduler.submit(self._client, TASK_IDLE, 0.0, 0LL, 0, TASK_IO);
+					if (nextTask >= 0) {
+						scheduler.pump();
+					} else {
+						self._inFlight.store(false, MemoryOrder.RELEASE);
+					}
+				}
+			}
+		}
+	}
+
+	/// Waits until all queued background journal flushes finish.
+	@blocking(io)
+	public void drain() {
+		var scheduler = self._scheduler;
+		if (scheduler != null && self._client >= 0) {
+			while (self._inFlight.load(MemoryOrder.ACQUIRE) || scheduler.outstanding(self._client) > 0 || self._queue.length > 0) {
+				scheduler.pump();
+				self.drainCompletions();
+				if (self._queue.length > 0 && !self._inFlight.exchange(true, MemoryOrder.ACQ_REL)) {
+					int task = scheduler.submit(self._client, TASK_IDLE, 0.0, 0LL, 0, TASK_IO);
+					if (task >= 0) {
+						scheduler.pump();
+					} else {
+						self._inFlight.store(false, MemoryOrder.RELEASE);
+					}
+				}
+				if (self._inFlight.load(MemoryOrder.ACQUIRE) || scheduler.outstanding(self._client) > 0) {
+					scheduler.waitForCompletion(2);
+				}
+			}
+			self.drainCompletions();
+		}
+		while (true) {
+			var polled = self._queue.tryPop();
+			if (polled.kind != CONCURRENT_QUEUE_READY) { break; }
+			var journal = polled.value();
+			if (journal != null) { journal.flushBackgroundStep(); }
+		}
+	}
+
+	/// Drains the shared journal worker if started.
+	@blocking(io)
+	class void drainShared() {
+		var existing = ChangeJournalAsyncWorker._shared;
+		if (existing != null) { existing.drain(); }
+	}
+}
+#endif
+
+/// Durable append-only WAL / delta log with CRC-32 framing, corruption-tolerant
+/// tail recovery, atomic checkpoint compaction, and zero-drop `@ui`-safe async enqueue.
+class ChangeJournal {
+	private string _path;
+	private bool _autoAsync;
+	private bool _closed = false;
+	private long long _baseSeq;
+	private ChangeJournalRecovery _recovery;
+	private long long _nextSeq = 0LL;
+	private long long _persistedSeq = 0LL;
+	private Atomic<int> _queueLock;
+	private Atomic<bool> _ioScheduled;
+	private Atomic<bool> _ioBusy;
+	private Atomic<bool> _closingAsync;
+	private Vector<ChangeJournalRecord> _pending = [];
+
+	private ChangeJournal(string path, bool autoAsync, long long baseSeq, long long lastSeq, ChangeJournalRecovery recovery) {
+		self._path = path;
+		self._autoAsync = autoAsync;
+		self._baseSeq = baseSeq;
+		self._recovery = recovery;
+		self._pending = [];
+		self._pending.reserve(256);
+		self._nextSeq = lastSeq;
+		self._persistedSeq = lastSeq;
+		self._queueLock.init(0);
+		self._ioScheduled.init(false);
+		self._ioBusy.init(false);
+		self._closingAsync.init(false);
+	}
+
+	private class Bytes encodeHeader(long long baseSequence) {
+		var header = Bytes();
+		header.reserve(CHANGE_JOURNAL_HEADER_BYTES);
+		header.append(0x42); /* B */
+		header.append(0x54); /* T */
+		header.append(0x52); /* R */
+		header.append(0x43); /* C */
+		header.append(0x4A); /* J */
+		header.append(0x52); /* R */
+		header.append(0x4E); /* N */
+		header.append(0x31); /* 1 */
+		header.appendU64LE((unsigned long long)(baseSequence < 0LL ? 0LL : baseSequence));
+		return header;
+	}
+
+	private class bool headerMagicMatches(Bytes raw) {
+		if (raw.length < CHANGE_JOURNAL_HEADER_BYTES) { return false; }
+		return raw.get(0) == 0x42 && raw.get(1) == 0x54 && raw.get(2) == 0x52 && raw.get(3) == 0x43 && raw.get(4) == 0x4A && raw.get(5) == 0x52 && raw.get(6) == 0x4E && raw.get(7) == 0x31;
+	}
+
+	private class void appendEncodedRecord(Bytes dst, ChangeJournalRecord record) {
+		int payloadLen = record.payload.length;
+		var body = Bytes();
+		body.reserve(16 + payloadLen);
+		body.appendU64LE((unsigned long long)record.sequence);
+		body.appendU32LE((uint)record.kind);
+		body.appendU32LE((uint)payloadLen);
+		if (payloadLen > 0) { body.appendBytes(record.payload); }
+		uint crc = ChangeJournalCrc.computeRange(body, 0, body.length);
+		dst.appendU32LE(CHANGE_JOURNAL_RECORD_MAGIC);
+		dst.appendU64LE((unsigned long long)record.sequence);
+		dst.appendU32LE((uint)record.kind);
+		dst.appendU32LE((uint)payloadLen);
+		dst.appendU32LE(crc);
+		if (payloadLen > 0) { dst.appendBytes(record.payload); }
+	}
+
+	private class ChangeJournalRecovery scanBuffer(Bytes raw, Vector<ChangeJournalRecord> outRecords) {
+		outRecords.clear();
+		if (raw.length == 0) { return ChangeJournalRecovery(0, 0LL, 0LL, 0LL, false); }
+		if (!ChangeJournal.headerMagicMatches(raw)) {
+			return ChangeJournalRecovery(0, 0LL, 0LL, (long long)raw.length, true);
+		}
+		long long baseSeq = (long long)raw.readU64LE(8);
+		long long lastSeq = baseSeq;
+		int pos = CHANGE_JOURNAL_HEADER_BYTES;
+		int validEnd = pos;
+		bool corrupt = false;
+		var crcScratch = Bytes();
+
+		while (pos < raw.length) {
+			if (pos + CHANGE_JOURNAL_RECORD_HEADER_BYTES > raw.length) {
+				corrupt = true;
+				break;
+			}
+			uint magic = raw.readU32LE(pos);
+			if (magic != CHANGE_JOURNAL_RECORD_MAGIC) {
+				corrupt = true;
+				break;
+			}
+			long long seq = (long long)raw.readU64LE(pos + 4);
+			int kind = (int)raw.readU32LE(pos + 12);
+			int payloadLen = (int)raw.readU32LE(pos + 16);
+			uint storedCrc = raw.readU32LE(pos + 20);
+			if (payloadLen < 0 || seq <= lastSeq || pos + CHANGE_JOURNAL_RECORD_HEADER_BYTES + payloadLen > raw.length) {
+				corrupt = true;
+				break;
+			}
+			crcScratch.clear();
+			crcScratch.reserve(16 + payloadLen);
+			crcScratch.appendSlice(raw, pos + 4, 16);
+			if (payloadLen > 0) {
+				crcScratch.appendSlice(raw, pos + CHANGE_JOURNAL_RECORD_HEADER_BYTES, payloadLen);
+			}
+			uint computedCrc = ChangeJournalCrc.computeRange(crcScratch, 0, crcScratch.length);
+			if (computedCrc != storedCrc) {
+				corrupt = true;
+				break;
+			}
+			Bytes payload = payloadLen > 0 ? raw.slice(pos + CHANGE_JOURNAL_RECORD_HEADER_BYTES, pos + CHANGE_JOURNAL_RECORD_HEADER_BYTES + payloadLen) : Bytes();
+			outRecords.push(ChangeJournalRecord(seq, kind, payload));
+			lastSeq = seq;
+			pos += CHANGE_JOURNAL_RECORD_HEADER_BYTES + payloadLen;
+			validEnd = pos;
+		}
+		long long discarded = (long long)(raw.length - validEnd);
+		return ChangeJournalRecovery(outRecords.length, baseSeq, lastSeq, discarded, corrupt);
+	}
+
+	/// Opens or creates a durable `ChangeJournal` at `path`.
+	///
+	/// If `path` already exists with a truncated or checksum-mismatched tail
+	/// (for example after an abrupt crash), the valid prefix is preserved and
+	/// the corrupt tail is atomically rewritten away.
+	///
+	/// @param path journal file path
+	/// @param autoAsync whether `enqueue` schedules background appends on `TaskScheduler.shared()`
+	/// @returns an open `ChangeJournal`
+	@blocking(io)
+	class ChangeJournal open(string path, bool autoAsync = true) {
+		string parent = PathTools.dirname(path);
+		if (!parent.isEmpty() && !FileSystem.exists(parent)) {
+			FileSystem.mkdirp(parent, 0o700);
+		}
+		if (!FileSystem.exists(path)) {
+			var header = ChangeJournal.encodeHeader(0LL);
+			if (!FileSystem.writeAtomicBytes(path, header, 0o600)) {
+				throw f"ChangeJournal.open: failed to initialize {path}";
+			}
+			return ChangeJournal(path, autoAsync, 0LL, 0LL, ChangeJournalRecovery(0, 0LL, 0LL, 0LL, false));
+		}
+		Bytes raw = FileSystem.readBytes(path);
+		Vector<ChangeJournalRecord> recovered = [];
+		var info = ChangeJournal.scanBuffer(raw, recovered);
+		if (raw.length == 0 || info.hadCorruptTail) {
+			var repaired = ChangeJournal.encodeHeader(info.baseSequence);
+			for rec in recovered { ChangeJournal.appendEncodedRecord(repaired, rec); }
+			if (!FileSystem.writeAtomicBytes(path, repaired, 0o600)) {
+				throw f"ChangeJournal.open: failed to repair tail for {path}";
+			}
+		}
+		return ChangeJournal(path, autoAsync, info.baseSequence, info.lastSequence, info);
+	}
+
+	/// Reads all valid records from `path` without mutating the file.
+	///
+	/// @param path journal file path
+	/// @returns valid records up to any corrupt/truncated tail
+	@blocking(io)
+	class Vector<ChangeJournalRecord> readFile(string path) {
+		Vector<ChangeJournalRecord> out = [];
+		if (!FileSystem.exists(path)) { return out; }
+		Bytes raw = FileSystem.readBytes(path);
+		ChangeJournal.scanBuffer(raw, out);
+		return out;
+	}
+
+	private void lockQueue() {
+		while (self._queueLock.exchange(1, MemoryOrder.ACQUIRE) != 0) {}
+	}
+
+	private void unlockQueue() { self._queueLock.store(0, MemoryOrder.RELEASE); }
+
+	/// Journal file path.
+	public string path() { return self._path; }
+
+	/// Recovery summary observed when this journal was opened.
+	public ChangeJournalRecovery recovery() { return self._recovery; }
+
+	/// Highest sequence number compacted into a checkpoint.
+	public long long baseSequence() { return self._baseSeq; }
+
+	/// Highest sequence number accepted via `enqueue` or recovered at open.
+	public long long latestSequence() {
+		self.lockQueue();
+		long long val = self._nextSeq;
+		self.unlockQueue();
+		return val;
+	}
+
+	/// Highest sequence number durably written to the journal file on disk.
+	public long long persistedSequence() {
+		self.lockQueue();
+		long long val = self._persistedSeq;
+		self.unlockQueue();
+		return val;
+	}
+
+	/// Number of enqueued records not yet flushed to disk. `@ui`-safe.
+	public int pendingCount() {
+		self.lockQueue();
+		int count = self._pending.length;
+		self.unlockQueue();
+		return count;
+	}
+
+	private void scheduleBackgroundFlush() {
+#if !defined(BTRC_PLATFORM_WEB)
+		if (!self._autoAsync) { return; }
+		if (self._ioScheduled.exchange(true, MemoryOrder.ACQ_REL)) { return; }
+		ChangeJournalAsyncWorker.shared().schedule(self);
+#endif
+	}
+
+	/// Enqueues a delta record without blocking on disk I/O and without ever
+	/// silently dropping updates under bursts. Safe to call from `@ui`.
+	///
+	/// @param kind caller-defined delta tag
+	/// @param payload binary payload bytes (copied into the queued record)
+	/// @returns assigned monotonic 1-based sequence number, or 0 if closed
+	public long long enqueue(int kind, Bytes payload) {
+		if (self._closed || self._closingAsync.load(MemoryOrder.ACQUIRE)) { return 0LL; }
+		Bytes copy = Bytes();
+		if (payload.length > 0) { copy.appendBytes(payload); }
+		self.lockQueue();
+		self._nextSeq++;
+		long long seq = self._nextSeq;
+		self._pending.push(ChangeJournalRecord(seq, kind, copy));
+		self.unlockQueue();
+		self.scheduleBackgroundFlush();
+		return seq;
+	}
+
+	/// Enqueues a UTF-8 text delta record without blocking `@ui`.
+	///
+	/// @param kind caller-defined delta tag
+	/// @param text UTF-8 payload
+	/// @returns assigned monotonic 1-based sequence number, or 0 if closed
+	public long long enqueueText(int kind, string text) { return self.enqueue(kind, Bytes.fromString(text)); }
+
+	private Vector<ChangeJournalRecord> takePendingBatch() {
+		self.lockQueue();
+		Vector<ChangeJournalRecord> batch = self._pending;
+		self._pending = [];
+		self._pending.reserve(64);
+		self.unlockQueue();
+		return batch;
+	}
+
+	private void restorePendingFront(Vector<ChangeJournalRecord> failedBatch) {
+		if (failedBatch.isEmpty()) { return; }
+		self.lockQueue();
+		Vector<ChangeJournalRecord> merged = [];
+		merged.reserve(failedBatch.length + self._pending.length);
+		for rec in failedBatch { merged.push(rec); }
+		for rec in self._pending { merged.push(rec); }
+		self._pending = merged;
+		self.unlockQueue();
+	}
+
+	@blocking(io)
+	private int flushPendingLocked() {
+		int totalWritten = 0;
+		while (true) {
+			var batch = self.takePendingBatch();
+			if (batch.isEmpty()) { break; }
+			var encoded = Bytes();
+			long long maxSeq = self.persistedSequence();
+			for rec in batch {
+				ChangeJournal.appendEncodedRecord(encoded, rec);
+				if (rec.sequence > maxSeq) { maxSeq = rec.sequence; }
+			}
+			if (!FileSystem.appendBytes(self._path, encoded)) {
+				self.restorePendingFront(batch);
+				throw f"ChangeJournal: failed to append batch to {self._path}";
+			}
+			self.lockQueue();
+			if (maxSeq > self._persistedSeq) { self._persistedSeq = maxSeq; }
+			self.unlockQueue();
+			totalWritten += batch.length;
+		}
+		return totalWritten;
+	}
+
+	/// Executes one background flush pass on the `TASK_IO` lane.
+	@blocking(io)
+	public void flushBackgroundStep() {
+		self._ioScheduled.store(false, MemoryOrder.RELEASE);
+		if (self._ioBusy.exchange(true, MemoryOrder.ACQ_REL)) {
+			self.scheduleBackgroundFlush();
+			return;
+		}
+		try {
+			if (!self._closed) { self.flushPendingLocked(); }
+			if (self._closingAsync.load(MemoryOrder.ACQUIRE)) { self._closed = true; }
+		} catch (string ignored) {
+		} finally {
+			self._ioBusy.store(false, MemoryOrder.RELEASE);
+		}
+	}
+
+	/// Flushes all queued delta records synchronously to disk.
+	///
+	/// @returns number of records persisted by this call
+	@blocking(io)
+	public int flush() {
+#if !defined(BTRC_PLATFORM_WEB)
+		if (self._autoAsync) { ChangeJournalAsyncWorker.drainShared(); }
+#endif
+		while (self._ioBusy.exchange(true, MemoryOrder.ACQ_REL)) {
+#if !defined(BTRC_PLATFORM_WEB)
+			if (self._autoAsync) { ChangeJournalAsyncWorker.drainShared(); }
+#endif
+		}
+		try {
+			return self.flushPendingLocked();
+		} finally {
+			self._ioBusy.store(false, MemoryOrder.RELEASE);
+		}
+	}
+
+	/// Flushes pending records and reads every active record currently in the journal.
+	///
+	/// @returns records ordered by ascending sequence number
+	@blocking(io)
+	public Vector<ChangeJournalRecord> readAll() {
+		self.flush();
+		return ChangeJournal.readFile(self._path);
+	}
+
+	/// Flushes pending records and visits each active record in sequence order.
+	///
+	/// @param visitor callback invoked per record
+	/// @returns number of records visited
+	@blocking(io)
+	public int replay(IChangeJournalVisitor visitor) {
+		var records = self.readAll();
+		int visited = 0;
+		for rec in records {
+			visited++;
+			if (!visitor.visit(rec)) { break; }
+		}
+		return visited;
+	}
+
+	/// Atomically compacts the journal after deltas through `throughSequence`
+	/// have been persisted into the primary store (such as `ColumnTable`).
+	///
+	/// Any records with `sequence > throughSequence` (including records enqueued
+	/// concurrently before compaction acquires the writer lock) are preserved
+	/// intact in the rewritten file.
+	///
+	/// @param throughSequence highest sequence safely persisted to the base table
+	/// @returns number of records compacted away
+	@blocking(io)
+	public int checkpoint(long long throughSequence) {
+#if !defined(BTRC_PLATFORM_WEB)
+		if (self._autoAsync) { ChangeJournalAsyncWorker.drainShared(); }
+#endif
+		while (self._ioBusy.exchange(true, MemoryOrder.ACQ_REL)) {
+#if !defined(BTRC_PLATFORM_WEB)
+			if (self._autoAsync) { ChangeJournalAsyncWorker.drainShared(); }
+#endif
+		}
+		try {
+			self.flushPendingLocked();
+			var existing = ChangeJournal.readFile(self._path);
+			long long newBase = throughSequence > self._baseSeq ? throughSequence : self._baseSeq;
+			var compacted = ChangeJournal.encodeHeader(newBase);
+			int removed = 0;
+			long long maxKept = newBase;
+			for rec in existing {
+				if (rec.sequence <= newBase) {
+					removed++;
+				} else {
+					ChangeJournal.appendEncodedRecord(compacted, rec);
+					if (rec.sequence > maxKept) { maxKept = rec.sequence; }
+				}
+			}
+			if (!FileSystem.writeAtomicBytes(self._path, compacted, 0o600)) {
+				throw f"ChangeJournal.checkpoint: atomic rewrite failed for {self._path}";
+			}
+			self._baseSeq = newBase;
+			self.lockQueue();
+			if (self._nextSeq < maxKept) { self._nextSeq = maxKept; }
+			if (self._persistedSeq < maxKept) { self._persistedSeq = maxKept; }
+			self.unlockQueue();
+			return removed;
+		} finally {
+			self._ioBusy.store(false, MemoryOrder.RELEASE);
+		}
+	}
+
+	/// Stops accepting new records and schedules a final background flush on
+	/// `TaskScheduler.shared()`. Non-blocking and `@ui`-safe. Idempotent.
+	public void closeAsync() {
+		if (self._closed) { return; }
+		if (self._closingAsync.exchange(true, MemoryOrder.ACQ_REL)) { return; }
+#if !defined(BTRC_PLATFORM_WEB)
+		self._ioScheduled.store(true, MemoryOrder.RELEASE);
+		ChangeJournalAsyncWorker.shared().schedule(self);
+#else
+		self._closed = true;
+#endif
+	}
+
+	/// Flushes all remaining records synchronously and closes the journal. Idempotent.
+	@blocking(io)
+	public void close() {
+		if (self._closed) { return; }
+		self.flush();
+		self._closed = true;
+	}
+}

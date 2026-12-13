@@ -2,9 +2,10 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_system_filesystem"
-exports = ["ApplicationDirectories", "FileSystem", "FileSystemHandles", "FileSystemTypes", "FileTree", "FileWatcher", "IO", "MappedFile", "ColumnTable"]
+exports = ["ApplicationDirectories", "ChangeJournal", "ColumnTable", "FileSystem", "FileSystemHandles", "FileSystemTypes", "FileTree", "FileWatcher", "IO", "LogStore", "MappedFile"]
 
 [dependencies]
+Concurrency = { path = "../Concurrency" }
 Core = { path = "../../Core" }
 Platform = { path = "../Platform" }
 

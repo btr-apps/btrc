@@ -956,6 +956,21 @@ class FileSystem {
 		return wrote && closed;
 	}
 
+	/// Appends raw bytes to a file, creating it if it is missing.
+	///
+	/// @returns false when `path` or `content` is null or the file cannot be written
+	@blocking(io)
+	class bool appendBytes(string path, Bytes content) {
+		BlockingGuard.check("FileSystem.appendBytes");
+		if (path == null || content == null) { return false; }
+		File file = File(path, "ab");
+		if (!file.ok()) { return false; }
+		bool wrote = file.writeBytes(content);
+		bool flushed = wrote && file.flush();
+		bool closed = file.close();
+		return wrote && flushed && closed;
+	}
+
 	/// Renames or moves an entry, replacing a file already at `destination`.
 	///
 	/// @returns 0 on success; -1 on failure, including a move to another file system

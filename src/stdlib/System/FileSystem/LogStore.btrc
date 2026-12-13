@@ -1,0 +1,606 @@
+//! Append-only line-indexed log store (`LineIndexedLogStore`) and zero-copy
+//! ANSI SGR span parser (`AnsiSpanParser`) for virtualized serial consoles,
+//! build logs, and trace viewers.
+//!
+//! `LineIndexedLogStore` stores raw UTF-8 bytes in a single contiguous buffer
+//! indexed by dense `(start, length)` integer arrays — zero per-line `string`
+//! allocation on ingest, O(1) line count, O(1) random line lookup, seamless
+//! partial-line streaming for interactive prompts, and optional bounded memory
+//! trimming on line boundaries.
+//!
+//! `AnsiSpanParser` parses CSI SGR sequences (`30..37`, `90..97`, `40..47`,
+//! `100..107`, 256-color `38;5;n` / `48;5;n`, 24-bit RGB `38;2;r;g;b` /
+//! `48;2;r;g;b`, bold, dim, italic, underline, inverse, strikethrough, reset)
+//! directly over the visible row's bytes into caller-reused `Vector<AnsiSpan>`.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Text.StringBuilder;
+import Library.System.FileSystem;
+
+/// Color encoding stored inside `AnsiStyle` and `AnsiSpan`.
+enum AnsiColorKind {
+	/// Terminal default foreground or background color (`color == -1`).
+	ANSI_COLOR_DEFAULT = 0,
+	/// Standard 16-color palette index (`0..7` normal, `8..15` bright).
+	ANSI_COLOR_STANDARD = 1,
+	/// xterm 256-color palette index (`0..255`).
+	ANSI_COLOR_INDEXED = 2,
+	/// 24-bit truecolor packed as `(r << 16) | (g << 8) | b`.
+	ANSI_COLOR_RGB = 3
+};
+
+/// Active ANSI SGR text attributes at any point in a stream.
+struct AnsiStyle {
+	/// Foreground `AnsiColorKind`.
+	int fgKind;
+	/// Foreground color value (`-1` when `ANSI_COLOR_DEFAULT`).
+	int fg;
+	/// Background `AnsiColorKind`.
+	int bgKind;
+	/// Background color value (`-1` when `ANSI_COLOR_DEFAULT`).
+	int bg;
+	/// Bold / increased intensity (`SGR 1`).
+	bool bold;
+	/// Faint / dim intensity (`SGR 2`).
+	bool dim;
+	/// Italic (`SGR 3`).
+	bool italic;
+	/// Underline (`SGR 4`).
+	bool underline;
+	/// Reverse video (`SGR 7`).
+	bool inverse;
+	/// Crossed-out / strikethrough (`SGR 9`).
+	bool strikethrough;
+};
+
+/// Constructors for `AnsiStyle`.
+class AnsiStyles {
+	/// Returns the default unstyled terminal state.
+	class AnsiStyle normal() {
+		AnsiStyle s = {
+			(int)ANSI_COLOR_DEFAULT,
+			-1,
+			(int)ANSI_COLOR_DEFAULT,
+			-1,
+			false,
+			false,
+			false,
+			false,
+			false,
+			false
+		};
+		return s;
+	}
+}
+
+/// One styled run of visible text referencing byte range `[start, start + length)`
+/// inside a log line without copying or allocating strings.
+struct AnsiSpan {
+	/// Byte offset from the start of the parsed line.
+	int start;
+	/// Byte length of the visible text slice (excludes escape codes).
+	int length;
+	/// Foreground `AnsiColorKind`.
+	int fgKind;
+	/// Foreground color value (`-1` when default, `0..15`, `0..255`, or `0xRRGGBB`).
+	int fg;
+	/// Background `AnsiColorKind`.
+	int bgKind;
+	/// Background color value (`-1` when default, `0..15`, `0..255`, or `0xRRGGBB`).
+	int bg;
+	/// Bold intensity flag.
+	bool bold;
+	/// Dim / faint intensity flag.
+	bool dim;
+	/// Italic flag.
+	bool italic;
+	/// Underline flag.
+	bool underline;
+	/// Reverse video flag.
+	bool inverse;
+	/// Strikethrough flag.
+	bool strikethrough;
+};
+
+/// Append-only byte-backed log store with O(1) line count and O(1) random line access.
+class LineIndexedLogStore {
+	private Bytes _data;
+	private Vector<int> _starts = [];
+	private Vector<int> _lengths = [];
+	private int _maxBytes;
+	private long long _firstLine = 0LL;
+	private long long _totalLines = 0LL;
+	private bool _trailingOpen = false;
+
+	/// Creates an empty log store.
+	///
+	/// @param maxBytes optional byte cap (`0` = unbounded; `> 0` evicts oldest
+	/// lines cleanly on line boundaries when exceeded)
+	/// @param initialByteCapacity initial byte buffer reservation
+	public LineIndexedLogStore(int maxBytes = 0, int initialByteCapacity = 4096) {
+		self._maxBytes = maxBytes < 0 ? 0 : maxBytes;
+		self._data = Bytes();
+		if (initialByteCapacity > 0) { self._data.reserve(initialByteCapacity); }
+		self._starts = [];
+		self._lengths = [];
+	}
+
+	/// Number of lines currently retained in the store (O(1)). `@ui`-safe.
+	public int lineCount() { return self._starts.length; }
+
+	/// Total number of logical lines ever ingested (including evicted prefix). `@ui`-safe.
+	public long long totalLinesIngested() { return self._totalLines; }
+
+	/// Logical 0-based line number of row `0` (advances when old lines are trimmed). `@ui`-safe.
+	public long long firstLineIndex() { return self._firstLine; }
+
+	/// Total retained bytes in the underlying contiguous buffer (O(1)). `@ui`-safe.
+	public int totalBytes() { return self._data.length; }
+
+	/// Configured maximum byte cap (`0` when unbounded). `@ui`-safe.
+	public int maxBytes() { return self._maxBytes; }
+
+	/// Raw byte buffer exposed for zero-copy visible-row parsing.
+	public Bytes rawBuffer() { return self._data; }
+
+	/// Byte offset inside `rawBuffer()` where row `row` begins, or `-1` if out of bounds.
+	public int lineByteStart(int row) {
+		if (row < 0 || row >= self._starts.length) { return -1; }
+		return self._starts.get(row);
+	}
+
+	/// Byte length of row `row` excluding trailing `\r`/`\n`, or `0` if out of bounds (O(1)).
+	public int lineByteLength(int row) {
+		if (row < 0 || row >= self._lengths.length) { return 0; }
+		return self._lengths.get(row);
+	}
+
+	/// Extracts row `row` as a string (allocates only for the requested visible line).
+	///
+	/// @param row 0-based retained row index (`0 <= row < lineCount()`)
+	/// @returns the line text excluding trailing `\r`/`\n`, or `""` if out of bounds
+	public string lineAt(int row) {
+		if (row < 0 || row >= self._starts.length) { return ""; }
+		int start = self._starts.get(row);
+		int len = self._lengths.get(row);
+		if (len <= 0) { return ""; }
+		return self._data.slice(start, start + len).toStringLossy();
+	}
+
+	/// Copies the raw bytes of row `row` into caller-reused `into` without allocating a `string`.
+	///
+	/// @param row 0-based retained row index
+	/// @param into destination buffer (cleared first)
+	/// @returns number of bytes copied
+	public int copyLineBytes(int row, Bytes into) {
+		into.clear();
+		if (row < 0 || row >= self._starts.length) { return 0; }
+		int start = self._starts.get(row);
+		int len = self._lengths.get(row);
+		if (len > 0) { into.appendSlice(self._data, start, len); }
+		return len;
+	}
+
+	private void trimToMaxBytes() {
+		if (self._maxBytes <= 0 || self._data.length <= self._maxBytes) { return; }
+		if (self._starts.length <= 1) { return; }
+		int excess = self._data.length - self._maxBytes;
+		int dropLines = 0;
+		int total = self._starts.length;
+		while (dropLines < total - 1 && self._starts.get(dropLines) < excess) {
+			dropLines++;
+		}
+		if (dropLines <= 0) { dropLines = 1; }
+		int cutOffset = self._starts.get(dropLines);
+		if (cutOffset <= 0 || cutOffset >= self._data.length) { return; }
+		int keepBytes = self._data.length - cutOffset;
+		Bytes compacted = Bytes();
+		compacted.reserve(keepBytes);
+		compacted.appendSlice(self._data, cutOffset, keepBytes);
+		self._data = compacted;
+
+		int remaining = total - dropLines;
+		Vector<int> newStarts = [];
+		Vector<int> newLengths = [];
+		newStarts.reserve(remaining);
+		newLengths.reserve(remaining);
+		for (int i = dropLines; i < total; i++) {
+			newStarts.push(self._starts.get(i) - cutOffset);
+			newLengths.push(self._lengths.get(i));
+		}
+		self._starts = newStarts;
+		self._lengths = newLengths;
+		self._firstLine += (long long)dropLines;
+	}
+
+	/// Appends a raw byte chunk, indexing all lines in a single linear pass with
+	/// zero per-line `string` allocations.
+	///
+	/// Chunks that do not end with `\n` remain open as the active trailing line
+	/// so interactive prompts appear immediately and extend seamlessly on the
+	/// next `appendBytes` call.
+	///
+	/// @param chunk raw UTF-8/ANSI bytes to ingest
+	public void appendBytes(Bytes chunk) {
+		if (chunk.length <= 0) { return; }
+		int baseOffset = self._data.length;
+		self._data.appendBytes(chunk);
+		int endOffset = self._data.length;
+
+		int pos = baseOffset;
+		while (pos < endOffset) {
+			int nl = self._data.findByte(10, pos, endOffset);
+			if (nl >= 0) {
+				if (self._trailingOpen && self._starts.length > 0) {
+					int lastIdx = self._starts.length - 1;
+					int lineStart = self._starts.get(lastIdx);
+					int lineEnd = nl;
+					if (lineEnd > lineStart && self._data.get(lineEnd - 1) == 13) { lineEnd--; }
+					self._lengths[lastIdx] = lineEnd - lineStart;
+					self._trailingOpen = false;
+				} else {
+					int lineEnd = nl;
+					if (lineEnd > pos && self._data.get(lineEnd - 1) == 13) { lineEnd--; }
+					self._starts.push(pos);
+					self._lengths.push(lineEnd - pos);
+					self._totalLines++;
+				}
+				pos = nl + 1;
+			} else {
+				if (self._trailingOpen && self._starts.length > 0) {
+					int lastIdx = self._starts.length - 1;
+					int lineStart = self._starts.get(lastIdx);
+					int lineEnd = endOffset;
+					if (lineEnd > lineStart && self._data.get(lineEnd - 1) == 13) { lineEnd--; }
+					self._lengths[lastIdx] = lineEnd - lineStart;
+				} else {
+					int lineEnd = endOffset;
+					if (lineEnd > pos && self._data.get(lineEnd - 1) == 13) { lineEnd--; }
+					self._starts.push(pos);
+					self._lengths.push(lineEnd - pos);
+					self._totalLines++;
+					self._trailingOpen = true;
+				}
+				pos = endOffset;
+			}
+		}
+		self.trimToMaxBytes();
+	}
+
+	/// Appends UTF-8 text into the store with zero per-line `string` allocations.
+	///
+	/// @param text text chunk to ingest
+	public void appendText(string text) {
+		if (text.isEmpty()) { return; }
+		self.appendBytes(Bytes.fromString(text));
+	}
+
+	private class int lowerAscii(int b) {
+		if (b >= 65 && b <= 90) { return b + 32; }
+		return b;
+	}
+
+	private bool bytesContainAt(int lineStart, int lineLen, Bytes needle, bool caseSensitive) {
+		int nLen = needle.length;
+		if (nLen == 0) { return true; }
+		if (nLen > lineLen) { return false; }
+		int limit = lineStart + lineLen - nLen;
+		int first = caseSensitive ? needle.get(0) : LineIndexedLogStore.lowerAscii(needle.get(0));
+		for (int p = lineStart; p <= limit; p++) {
+			int cur = caseSensitive ? self._data.get(p) : LineIndexedLogStore.lowerAscii(self._data.get(p));
+			if (cur != first) { continue; }
+			bool matched = true;
+			for (int k = 1; k < nLen; k++) {
+				int a = caseSensitive ? self._data.get(p + k) : LineIndexedLogStore.lowerAscii(self._data.get(p + k));
+				int b = caseSensitive ? needle.get(k) : LineIndexedLogStore.lowerAscii(needle.get(k));
+				if (a != b) {
+					matched = false;
+					break;
+				}
+			}
+			if (matched) { return true; }
+		}
+		return false;
+	}
+
+	/// Searches retained lines directly in the contiguous byte buffer without
+	/// allocating per-line strings.
+	///
+	/// @param needle substring to match
+	/// @param outRows destination vector receiving matching 0-based row indices
+	/// @param caseSensitive whether ASCII case must match
+	/// @param maxMatches maximum number of row indices to collect
+	/// @param startRow first row index to search
+	/// @returns number of matching rows appended to `outRows`
+	public int searchSubstring(string needle, Vector<int> outRows, bool caseSensitive = true, int maxMatches = 1000, int startRow = 0) {
+		outRows.clear();
+		if (needle.isEmpty() || maxMatches <= 0) { return 0; }
+		Bytes needleBytes = Bytes.fromString(needle);
+		int begin = startRow < 0 ? 0 : startRow;
+		int count = self._starts.length;
+		for (int row = begin; row < count; row++) {
+			if (self.bytesContainAt(self._starts.get(row), self._lengths.get(row), needleBytes, caseSensitive)) {
+				outRows.push(row);
+				if (outRows.length >= maxMatches) { break; }
+			}
+		}
+		return outRows.length;
+	}
+
+	/// Clears all retained lines and bytes while keeping `maxBytes`.
+	public void clear() {
+		self._data.clear();
+		self._starts.clear();
+		self._lengths.clear();
+		self._firstLine = self._totalLines;
+		self._trailingOpen = false;
+	}
+
+	/// Writes the raw retained log bytes atomically to `path`.
+	@blocking(io)
+	public bool saveToFile(string path) { return FileSystem.writeAtomicBytes(path, self._data, 0o644); }
+
+	/// Loads a log file into a fresh `LineIndexedLogStore`.
+	///
+	/// @param path source log file path
+	/// @param maxBytes optional retention byte cap (`0` = unbounded)
+	/// @returns indexed log store
+	@blocking(io)
+	class LineIndexedLogStore loadFromFile(string path, int maxBytes = 0) {
+		var store = LineIndexedLogStore(maxBytes, 4096);
+		if (FileSystem.exists(path)) {
+			store.appendBytes(FileSystem.readBytes(path));
+		}
+		return store;
+	}
+}
+
+/// Zero-copy ANSI SGR escape parser producing styled byte spans over visible lines.
+class AnsiSpanParser {
+	private class AnsiSpan makeSpan(int start, int length, AnsiStyle style) {
+		AnsiSpan span = {
+			start,
+			length,
+			style.fgKind,
+			style.fg,
+			style.bgKind,
+			style.bg,
+			style.bold,
+			style.dim,
+			style.italic,
+			style.underline,
+			style.inverse,
+			style.strikethrough
+		};
+		return span;
+	}
+
+	private class int clampByte(int value) {
+		if (value < 0) { return 0; }
+		if (value > 255) { return 255; }
+		return value;
+	}
+
+	private class AnsiStyle applySgrParams(AnsiStyle current, Vector<int> params) {
+		AnsiStyle style = current;
+		if (params.isEmpty()) { return AnsiStyles.normal(); }
+		int i = 0;
+		while (i < params.length) {
+			int code = params.get(i);
+			if (code == 0) {
+				style = AnsiStyles.normal();
+			} else if (code == 1) {
+				style.bold = true;
+			} else if (code == 2) {
+				style.dim = true;
+			} else if (code == 3) {
+				style.italic = true;
+			} else if (code == 4) {
+				style.underline = true;
+			} else if (code == 7) {
+				style.inverse = true;
+			} else if (code == 9) {
+				style.strikethrough = true;
+			} else if (code == 22) {
+				style.bold = false;
+				style.dim = false;
+			} else if (code == 23) {
+				style.italic = false;
+			} else if (code == 24) {
+				style.underline = false;
+			} else if (code == 27) {
+				style.inverse = false;
+			} else if (code == 29) {
+				style.strikethrough = false;
+			} else if (code >= 30 && code <= 37) {
+				style.fgKind = (int)ANSI_COLOR_STANDARD;
+				style.fg = code - 30;
+			} else if (code == 39) {
+				style.fgKind = (int)ANSI_COLOR_DEFAULT;
+				style.fg = -1;
+			} else if (code >= 90 && code <= 97) {
+				style.fgKind = (int)ANSI_COLOR_STANDARD;
+				style.fg = (code - 90) + 8;
+			} else if (code >= 40 && code <= 47) {
+				style.bgKind = (int)ANSI_COLOR_STANDARD;
+				style.bg = code - 40;
+			} else if (code == 49) {
+				style.bgKind = (int)ANSI_COLOR_DEFAULT;
+				style.bg = -1;
+			} else if (code >= 100 && code <= 107) {
+				style.bgKind = (int)ANSI_COLOR_STANDARD;
+				style.bg = (code - 100) + 8;
+			} else if (code == 38 || code == 48) {
+				bool isFg = code == 38;
+				if (i + 2 < params.length && params.get(i + 1) == 5) {
+					int colorIdx = AnsiSpanParser.clampByte(params.get(i + 2));
+					if (isFg) {
+						style.fgKind = (int)ANSI_COLOR_INDEXED;
+						style.fg = colorIdx;
+					} else {
+						style.bgKind = (int)ANSI_COLOR_INDEXED;
+						style.bg = colorIdx;
+					}
+					i += 2;
+				} else if (i + 4 < params.length && params.get(i + 1) == 2) {
+					int r = AnsiSpanParser.clampByte(params.get(i + 2));
+					int g = AnsiSpanParser.clampByte(params.get(i + 3));
+					int b = AnsiSpanParser.clampByte(params.get(i + 4));
+					int rgb = (r << 16) | (g << 8) | b;
+					if (isFg) {
+						style.fgKind = (int)ANSI_COLOR_RGB;
+						style.fg = rgb;
+					} else {
+						style.bgKind = (int)ANSI_COLOR_RGB;
+						style.bg = rgb;
+					}
+					i += 4;
+				}
+			}
+			i++;
+		}
+		return style;
+	}
+
+	/// Parses ANSI SGR spans directly over `data[offset .. offset + length)`.
+	///
+	/// Emitted `AnsiSpan.start` offsets are relative to `offset` (0-based within
+	/// the line). Non-SGR CSI and OSC control sequences are skipped cleanly.
+	///
+	/// @param data backing byte buffer
+	/// @param offset starting byte index in `data`
+	/// @param length byte length of the line
+	/// @param outSpans caller-owned destination vector (cleared and reused)
+	/// @param initial carry-over style entering this line
+	/// @returns final `AnsiStyle` leaving this line
+	class AnsiStyle parseBytes(Bytes data, int offset, int length, Vector<AnsiSpan> outSpans, AnsiStyle initial = AnsiStyles.normal()) {
+		outSpans.clear();
+		AnsiStyle style = initial;
+		if (length <= 0 || offset < 0 || offset + length > data.length) { return style; }
+
+		int end = offset + length;
+		int pos = offset;
+		int runStart = offset;
+		Vector<int> params = [];
+		params.reserve(8);
+
+		while (pos < end) {
+			int b = data.get(pos);
+			if (b != 27) {
+				pos++;
+				continue;
+			}
+			if (pos > runStart) {
+				outSpans.push(AnsiSpanParser.makeSpan(runStart - offset, pos - runStart, style));
+			}
+			if (pos + 1 >= end) {
+				pos = end;
+				runStart = end;
+				break;
+			}
+			int next = data.get(pos + 1);
+			if (next == 91) { /* '[' CSI sequence */
+				int p = pos + 2;
+				params.clear();
+				int curVal = 0;
+				bool hasDigit = false;
+				bool validSgr = true;
+				while (p < end) {
+					int c = data.get(p);
+					if (c >= 48 && c <= 57) {
+						curVal = curVal * 10 + (c - 48);
+						hasDigit = true;
+						p++;
+					} else if (c == 59 || c == 58) { /* ';' or ':' */
+						params.push(hasDigit ? curVal : 0);
+						curVal = 0;
+						hasDigit = false;
+						p++;
+					} else if (c >= 64 && c <= 126) { /* CSI final byte */
+						if (c == 109 && validSgr) { /* 'm' */
+							if (hasDigit || !params.isEmpty()) { params.push(hasDigit ? curVal : 0); }
+							style = AnsiSpanParser.applySgrParams(style, params);
+						}
+						p++;
+						break;
+					} else {
+						validSgr = false;
+						p++;
+					}
+				}
+				pos = p;
+				runStart = pos;
+			} else if (next == 93) { /* ']' OSC sequence terminated by BEL or ST */
+				int p = pos + 2;
+				while (p < end) {
+					int c = data.get(p);
+					if (c == 7) {
+						p++;
+						break;
+					}
+					if (c == 27 && p + 1 < end && data.get(p + 1) == 92) {
+						p += 2;
+						break;
+					}
+					p++;
+				}
+				pos = p;
+				runStart = pos;
+			} else {
+				/* Two-byte ESC sequence */
+				pos += 2;
+				runStart = pos;
+			}
+		}
+		if (end > runStart) {
+			outSpans.push(AnsiSpanParser.makeSpan(runStart - offset, end - runStart, style));
+		}
+		return style;
+	}
+
+	/// Parses ANSI SGR spans for one `string` line.
+	///
+	/// @param line raw line text (may contain ANSI escape codes)
+	/// @param outSpans destination vector receiving `AnsiSpan` entries
+	/// @param initial carry-over style entering this line
+	/// @returns final `AnsiStyle` leaving this line
+	class AnsiStyle parseLine(string line, Vector<AnsiSpan> outSpans, AnsiStyle initial = AnsiStyles.normal()) {
+		Bytes raw = Bytes.fromString(line);
+		return AnsiSpanParser.parseBytes(raw, 0, raw.length, outSpans, initial);
+	}
+
+	/// Parses ANSI SGR spans directly from `store`'s contiguous byte buffer for
+	/// visible row `row` without allocating an intermediate `string`. `@ui`-safe.
+	///
+	/// @param store backing `LineIndexedLogStore`
+	/// @param row 0-based retained row index
+	/// @param outSpans caller-reused destination vector
+	/// @param initial carry-over style entering this line
+	/// @returns final `AnsiStyle` leaving this line
+	class AnsiStyle parseStoreLine(LineIndexedLogStore store, int row, Vector<AnsiSpan> outSpans, AnsiStyle initial = AnsiStyles.normal()) {
+		int start = store.lineByteStart(row);
+		int len = store.lineByteLength(row);
+		if (start < 0 || len <= 0) {
+			outSpans.clear();
+			return initial;
+		}
+		return AnsiSpanParser.parseBytes(store.rawBuffer(), start, len, outSpans, initial);
+	}
+
+	/// Returns `line` with all ANSI CSI/OSC escape sequences removed.
+	///
+	/// @param line raw line containing ANSI escape sequences
+	/// @returns plain visible text
+	class string stripAnsi(string line) {
+		Vector<AnsiSpan> spans = [];
+		AnsiSpanParser.parseLine(line, spans);
+		var sb = StringBuilder();
+		for sp in spans {
+			if (sp.length > 0) {
+				sb.append(line.substring(sp.start, sp.length));
+			}
+		}
+		return sb.toString();
+	}
+}
