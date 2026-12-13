@@ -628,6 +628,77 @@ def test_devcontainer_stages_the_packaged_formatter_and_build_tool_sources():
     assert "!src/tools/goals/**" in admitted
 
 
+def test_devcontainer_entrypoint_loads_devshell_once_for_direct_commands(tmp_path):
+    """Direct podman commands (btrc-build, python3, env) bypass BASH_ENV unless the image entrypoint enters the dev shell."""
+    containerfile = (DEVCONTAINER_CONFIG / "containerfile.nix").read_text()
+    assert 'ENTRYPOINT ["${home}/.local/bin/btrc-devcontainer-entrypoint"]' in containerfile
+    assert "unset BASH_ENV" in containerfile
+
+    # Execute the exact entrypoint script logic against a mock ~/.nix-devshell.sh.
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    counter = tmp_path / "source-count"
+    devshell = fake_home / ".nix-devshell.sh"
+    devshell.write_text(
+        f'echo x >> "{counter}"\n'
+        'export IN_NIX_SHELL="impure"\n'
+        'export BTRC_NATIVE_HEADER_READER="/nix/store/mock/bin/btrc-native-header"\n'
+    )
+    entrypoint = tmp_path / "btrc-devcontainer-entrypoint"
+    entrypoint.write_text(
+        "#!/bin/bash\n"
+        'if [ -z "${IN_NIX_SHELL:-}" ] && [ -r "${HOME}/.nix-devshell.sh" ]; then\n'
+        '  . "${HOME}/.nix-devshell.sh"\n'
+        "fi\n"
+        "unset BASH_ENV\n"
+        '[ "$#" -gt 0 ] || set -- bash\n'
+        'exec "$@"\n'
+    )
+    entrypoint.chmod(0o755)
+    base_env = {"PATH": os.environ["PATH"], "HOME": str(fake_home), "BASH_ENV": str(devshell)}
+
+    # 1. Direct non-bash command (like `podman run ... btrc-build task ...`) gets the devshell env once.
+    direct = subprocess.run(
+        [
+            str(entrypoint),
+            sys.executable,
+            "-c",
+            'import os; print(os.environ.get("BTRC_NATIVE_HEADER_READER", ""), os.environ.get("BASH_ENV", "UNSET"))',
+        ],
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert direct.stdout.strip() == "/nix/store/mock/bin/btrc-native-header UNSET"
+    assert len(counter.read_text().splitlines()) == 1
+
+    # 2. A child bash command (like `.github/ci/virtual-display.sh`) inherits the env without re-sourcing.
+    counter.unlink()
+    nested = subprocess.run(
+        [str(entrypoint), "bash", "-c", 'printf "%s %s\\n" "${BTRC_NATIVE_HEADER_READER:-}" "${BASH_ENV:-UNSET}"'],
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert nested.stdout.strip() == "/nix/store/mock/bin/btrc-native-header UNSET"
+    assert len(counter.read_text().splitlines()) == 1
+
+    # 3. Even when BASH_ENV is unset, the entrypoint still sources ~/.nix-devshell.sh once.
+    counter.unlink()
+    no_bash_env = {"PATH": os.environ["PATH"], "HOME": str(fake_home)}
+    fallback = subprocess.run(
+        [str(entrypoint), sys.executable, "-c", 'import os; print(os.environ.get("BTRC_NATIVE_HEADER_READER", ""))'],
+        env=no_bash_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert fallback.stdout.strip() == "/nix/store/mock/bin/btrc-native-header"
+    assert len(counter.read_text().splitlines()) == 1
+
+
 def test_btrcc_c_rebuilds_for_every_input_category():
     if str(REPO_ROOT / ".github" / "ci") not in sys.path:
         sys.path.insert(0, str(REPO_ROOT / ".github" / "ci"))

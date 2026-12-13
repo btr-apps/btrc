@@ -1182,8 +1182,8 @@ def test_flake_installs_adapter_and_runs_native_plan_check() -> None:
     assert "python3 -P -m src.runtime.link_plan.native_plan" in launcher
     assert "btrc = pkgs.symlinkJoin" in flake
     assert "native-package-plan = pkgs.runCommand" in flake
-    assert "NATIVE_PLAN=${self.packages.${system}.btrc-native-plan}/bin/btrc-native-plan" in flake
     check = flake.split("native-package-plan = pkgs.runCommand", 1)[1]
+    assert "${self.packages.${system}.btrc-native-plan}/bin/btrc-native-plan" in check
     # The sandbox HOME is read-only, and both compilers publish through state.
     assert 'export BTRC_STATE_DIR="$TMPDIR/btrc-state"' in check
     assert "--object-cache build/objects" in check

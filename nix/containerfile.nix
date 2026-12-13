@@ -74,6 +74,20 @@ in
         done && \
         cd ${home}/.local/bin && \
         rm -f bash sh env stty tput clear reset tset infocmp ldd getent getconf iconv locale'
+    RUN printf '%s\n' \
+        '#!/bin/bash' \
+        '# Source the Nix dev shell once on container entry so direct podman commands' \
+        '# (btrc-build, python3, env, ...) inherit BTRC_NATIVE_HEADER_READER and the' \
+        '# rest of the dev shell. Unset BASH_ENV afterwards so child bash processes' \
+        '# do not re-source it and nest another nix-shell.* TMPDIR directory.' \
+        'if [ -z "''${IN_NIX_SHELL:-}" ] && [ -r "''${HOME}/.nix-devshell.sh" ]; then' \
+        '  . "''${HOME}/.nix-devshell.sh"' \
+        'fi' \
+        'unset BASH_ENV' \
+        '[ "$#" -gt 0 ] || set -- bash' \
+        'exec "$@"' \
+        > ${home}/.local/bin/btrc-devcontainer-entrypoint && \
+        chmod 0755 ${home}/.local/bin/btrc-devcontainer-entrypoint
   '' + lib.optionalString cfg.claudeCode.enable ''
     RUN bash -c '. ${home}/.nix-devshell.sh && \
         npm config set prefix ${home}/.local && \
@@ -81,6 +95,7 @@ in
   '' + ''
     COPY --chown=${uid}:${uid} .devcontainer/bashrc ${home}/.bashrc
     WORKDIR ${cfg.workspace}
+    ENTRYPOINT ["${home}/.local/bin/btrc-devcontainer-entrypoint"]
     CMD ["bash"]
   '';
 
