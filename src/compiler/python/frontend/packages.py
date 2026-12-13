@@ -321,7 +321,18 @@ class NativeDeclaration:
         return self.selector.selected_for(target)
 
     def same_identity(self, other: NativeDeclaration) -> bool:
-        """Whether two declarations would emit the same native plan record."""
+        """Whether two declarations repeat a requirement in the same scope."""
+
+        # Independent modules can each request the same framework. The plan
+        # lists it once after selecting the modules the program loaded.
+        if (
+            self.kind == other.kind == "framework"
+            and self.value == other.value
+            and self.modules
+            and other.modules
+            and set(self.modules).isdisjoint(other.modules)
+        ):
+            return False
 
         return (
             self.kind,

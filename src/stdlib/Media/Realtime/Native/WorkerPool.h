@@ -68,6 +68,9 @@ long long btrcRealtimePoolRuns(BtrcRealtimePool pool);
 long long btrcRealtimePoolTimeouts(BtrcRealtimePool pool);
 long long btrcRealtimePoolSkippedTasks(BtrcRealtimePool pool);
 long long btrcRealtimePoolWorkerTasks(BtrcRealtimePool pool);
+/* After the caller has stopped submitting runs, 1 means no worker can
+ * still use their graphs, contexts or scratch. Reads only atomics. */
+int btrcRealtimePoolIsIdle(BtrcRealtimePool pool);
 int btrcRealtimePoolWaitIdle(BtrcRealtimePool pool, int milliseconds);
 int btrcRealtimePoolJoinDeviceWorkgroup(BtrcRealtimePool pool, const char *deviceId);
 int btrcRealtimePoolJoinNewWorkInterval(BtrcRealtimePool pool);
@@ -75,9 +78,14 @@ void btrcRealtimePoolLeaveWorkgroup(BtrcRealtimePool pool);
 int btrcRealtimePoolWorkgroup(BtrcRealtimePool pool);
 void btrcRealtimePoolClose(BtrcRealtimePool pool);
 
-/* The realtime thread. A null pool, or one with no workers, runs every task on
- * the calling thread in level order. `level` is -1 for the whole graph. */
+/* Offline compatibility entry. Zero waits for every worker, so this entry
+ * must not be used by a realtime callback. */
 int btrcRealtimePoolRun(BtrcRealtimePool pool, BtrcRealtimeGraph graph, int level, BtrcRealtimeTask task, void *context, long long timeoutNanoseconds);
+
+/* The realtime thread. A null pool, or one with no workers, runs every task on
+ * the calling thread in level order. Level -1 runs the whole graph. A positive
+ * timeout bounds the wait for workers, never a task on the calling thread. */
+int btrcRealtimePoolRunTimed(BtrcRealtimePool pool, BtrcRealtimeGraph graph, int level, BtrcRealtimeTask task, void *context, long long timeoutNanoseconds);
 void btrcRealtimePoolBeginPeriod(BtrcRealtimePool pool);
 void btrcRealtimePoolEndPeriod(BtrcRealtimePool pool);
 long long btrcRealtimeNowNanoseconds(void);

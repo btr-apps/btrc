@@ -1,0 +1,124 @@
+import Library.Core.Collections.Vector;
+import Library.Media.Audio.RealtimeAudio;
+import Library.Media.Transport.RealtimeClipTransport;
+import Library.Media.Transport.StreamingCache;
+import Library.Media.Transport.StreamingClip;
+
+class MissingAudio implements IAudioBlockDecoder {
+	public RealtimeAudioFormat format() { return RealtimeAudioFormat(48000, 1); }
+
+	public long long frameCount() { return 8589934592LL; }
+
+	public int decode(long long firstFrame, int frames, float* left, float* right) { return -1; }
+
+	public PcmFileRegion? pcmRegion() { return null; }
+}
+
+/* A missing page stays silent for the callback. Don't retry a read for
+ * every sample, and don't send another underrun until audio recovers. */
+int playGap(StreamingCache cache) {
+	var source = cache.source("gap", MissingAudio());
+	Vector<StreamingSource> stems = [source];
+	var clip = StreamingClip.open(cache, stems).clip();
+	var limits = RealtimeClipTransportLimits(16, 1, 16, 16, 1, 64, 8);
+	var format = RealtimeAudioFormat(48000, 2);
+	var transport = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, limits)).transport();
+	var token = transport.stageStreaming(clip).token();
+	transport.activate(token);
+	transport.seek(token, 4294967296LL);
+	transport.play(token);
+	const float* empty = null;
+	float output[32];
+	struct AudioBlockView block = {0, 2, 16, 0ULL, 0ULL, 1ULL, 0ULL, 0u};
+	for (int i = 0; i < 2; i++) {
+		if (!RealtimeClipTransport.render(transport.renderer(), block, Span(empty, (size_t)0), Span(output))) { return 20; }
+		for (int j = 0; j < 32; j++) { if (output[j] != 0.0f) { return 21; } }
+		block.outputDeviceFrame += 16ULL;
+	}
+	if (transport.clock(token).clock().frame() != 4294967328LL || clip.telemetry().misses != 256LL) { return 22; }
+	if (transport.pollEvent().value().kind() != REALTIME_CLIP_ACTIVATED) { return 23; }
+	if (transport.pollEvent().value().kind() != REALTIME_CLIP_STARVED || transport.pollEvent().hasEvent()) { return 24; }
+	transport.suspend();
+	transport.close();
+	source.close();
+	return 0;
+}
+
+@realtime int readPeriod(struct StreamingGroupView song, struct StreamingReaderView reader) {
+	StreamingGroups.setPlayhead(song, 0LL, 1.0);
+	float left[32];
+	float right[32];
+	int read = StreamingReaders.read(reader, 0LL, left, right, 32);
+	if (read != 32) { return 2; }
+	for (int i = 0; i < 32; i++) {
+		if (left[i] != 0.5f || right[i] != -1.0f) { return 3; }
+	}
+	return 0;
+}
+
+int playStems(StreamingCache cache, StreamingSource source) {
+	var format = RealtimeAudioFormat(24000, 2);
+	var limits = RealtimeClipTransportLimits(16, 1, 16, 16, 1, 64, 8);
+	var transport = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, limits, REALTIME_CLIP_RETAIN_AT_END)).transport();
+	Vector<StreamingSource> stems = [source, source, source, source];
+	var clip = StreamingClip.open(cache, stems).clip();
+	if (!clip.prefetch(0LL, 64LL, 3000)) { return 10; }
+	var token = transport.stageStreaming(clip).token();
+	transport.activate(token);
+	transport.play(token);
+	for (int i = 0; i < 4; i++) { clip.setStemGain(i, 0.25f); }
+	const float* empty = null;
+	float output[32];
+	struct AudioBlockView block = {0, 2, 16, 0ULL, 0ULL, 1ULL, 0ULL, 0u};
+	if (!RealtimeClipTransport.render(transport.renderer(), block, Span(empty, (size_t)0), Span(output))) { return 11; }
+	if (output[0] != 0.5f || output[31] != -1.0f || transport.clock(token).clock().frame() != 16LL) { return 12; }
+	clip.setStemGain(0, 0.0f);
+	block.outputDeviceFrame = 16ULL;
+	if (!RealtimeClipTransport.render(transport.renderer(), block, Span(empty, (size_t)0), Span(output))) { return 13; }
+	if (output[0] != 0.375f || output[31] != -0.75f || transport.clock(token).clock().state() != REALTIME_CLIP_ENDED) { return 14; }
+	transport.seek(token, 2LL);
+	transport.setLoop(token, RealtimePlaybackLoop.active(2LL, 6LL));
+	transport.play(token);
+	block.outputDeviceFrame = 32ULL;
+	if (!RealtimeClipTransport.render(transport.renderer(), block, Span(empty, (size_t)0), Span(output))) { return 15; }
+	if (transport.clock(token).clock().frame() != 2LL || clip.telemetry().misses != 0LL) { return 16; }
+	transport.suspend();
+	transport.close();
+	return clip.stagedToken() == 0ULL ? 0 : 17;
+}
+
+int main() {
+	var options = StreamingCacheOptions();
+	options.budgetBytes = 256LL;
+	options.maximumBudgetBytes = 512LL;
+	options.blockFrames = 16;
+	options.seekStartShare = 0.0;
+	var cache = StreamingCache.open(options).cache();
+	var region = PcmFileRegion("take.bin", 4LL, PCM_INT8, 3, 48000, 64LL);
+	var source = cache.pcmSource(region.channelPair(2, 0));
+	var song = cache.openGroup(StreamingGroupOptions(48000));
+	song.beginSpans();
+	if (!song.addSpan(source, 0LL, 0LL, 64LL, 1.0) || !song.commitSpans()) { return 1; }
+	var reader = song.reader(source);
+	if (!song.prefetch(0LL, 32LL, 3000)) { return 4; }
+	int result = readPeriod(song.handle(), reader.view());
+	if (result != 0) { return result; }
+	var telemetry = song.telemetry();
+	if (telemetry.misses != 0LL || telemetry.budgetBlocks != 2LL) { return 5; }
+	float left[64];
+	float right[64];
+	if (reader.readBlocking(0LL, left, right, 64) != 64 || right[63] != -1.0f) { return 6; }
+	if (!cache.setBudget(512LL)) { return 7; }
+	source.invalidate();
+	if (!song.prefetch(0LL, 64LL, 3000)) { return 8; }
+	reader.close();
+	song.close();
+	int played = playStems(cache, source);
+	if (played != 0) { return played; }
+	int gap = playGap(cache);
+	if (gap != 0) { return gap; }
+	source.close();
+	cache.close();
+	print("PASS");
+	return 0;
+}

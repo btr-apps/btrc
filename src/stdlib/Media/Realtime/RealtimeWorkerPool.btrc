@@ -22,7 +22,8 @@
 //! Realtime code holds plain-data views of the graph and the pool, never the
 //! objects: take them with `view()` on the control thread, before the
 //! callback starts. Keep both objects open until the callback has stopped
-//! running them and `RealtimeWorkerPool.waitIdle` has returned true.
+//! running them and the pool reports idle. After a timeout keep the task
+//! inputs and scratch alive until `RealtimeWorkers.isIdle` returns true.
 //!
 //! Idle workers spin for at most 50 microseconds (a quarter of a short
 //! period) and then sleep on a futex (Linux, Android), `os_sync_wait_on_address`
@@ -86,7 +87,7 @@
 //!     	if (!graph.seal() || graph.levelCount() != 3) { return 1; }
 //!     	var pool = RealtimeWorkerPool(2, 2666667LL);
 //!     	struct Mix mix;
-//!     	var status = RealtimeWorkers.run(pool.view(), graph.view(), render, (void*)&mix, 0LL);
+//!     	var status = RealtimeWorkers.runOffline(pool.view(), graph.view(), render, (void*)&mix);
 //!     	if (status != REALTIME_RUN_COMPLETE || mix.levels[6] != 10.0f) { return 1; }
 //!     	return pool.waitIdle(1000) ? 0 : 1;
 //!     }
@@ -251,7 +252,7 @@ class RealtimeTaskGraph {
 	/// Frees the graph; later calls do nothing.
 	///
 	/// Call it only once no run uses the graph: after the realtime thread
-	/// has stopped running it and the pool's `waitIdle` has returned true.
+	/// has stopped running it and the pool reports idle.
 	public void close() {
 		BtrcRealtimeGraph graph = self._graph;
 		self._graph = null;
@@ -332,13 +333,20 @@ class RealtimeWorkerPool {
 	/// Each worker adds its count when it leaves a run.
 	public long long workerTasks() { return btrcRealtimePoolWorkerTasks(self._pool); }
 
+	/// Checks once without waking or waiting for workers. Stop submitting
+	/// runs before checking whether a retired graph can be closed.
+	///
+	/// @returns true when no worker can still access an earlier run, false
+	/// after close or while a worker may still hold the graph
+	public bool isIdle() { return self._pool != null && btrcRealtimePoolIsIdle(self._pool) != 0; }
+
 	/// Waits until no worker is inside a run.
 	///
 	/// Call it after the realtime thread has stopped making runs, before
 	/// closing a graph or freeing what the tasks use: a run that timed out
 	/// can leave workers still running its tasks.
 	///
-	/// @param milliseconds the longest wait
+	/// @param milliseconds the longest wait, or zero for one check without waking workers
 	/// @returns true when the workers are idle; false on timeout or after
 	/// `close`
 	public bool waitIdle(int milliseconds) {
@@ -446,6 +454,16 @@ class RealtimeWorkerPool {
 ///     	return pool.waitIdle(1000) ? 0 : 1;
 ///     }
 class RealtimeWorkers {
+	/// Checks whether a completed or timed-out run has released its graph,
+	/// task context and scratch. The caller must prevent new runs against
+	/// that storage. This reads at most one flag per worker and never wakes
+	/// or waits for them. A null pool runs inline and has no workers.
+	///
+	/// @param pool the callback's borrowed view of an open pool
+	/// @returns true when no worker can still access a previous run
+	@realtime
+	class bool isIdle(struct RealtimeWorkerPoolView pool) { return btrcRealtimePoolIsIdle((BtrcRealtimePool)pool.storage) != 0; }
+
 	/// Runs every task of a sealed graph, each after the tasks it waits for.
 	///
 	/// The calling thread runs tasks too. With no pool, or a pool of no
@@ -456,12 +474,18 @@ class RealtimeWorkers {
 	/// @param task what each task does
 	/// @param context passed to every task call
 	/// @param timeoutNanoseconds the longest the run may take from its
-	/// start while the calling thread waits for workers; 0 for no limit. A task
+	/// start while the calling thread waits for workers. A nonpositive timeout
+	/// returns `REALTIME_RUN_INVALID` before running any task. A task
 	/// the calling thread is running is never cut short.
 	/// @returns `REALTIME_RUN_COMPLETE`, `REALTIME_RUN_TIMED_OUT` or
 	/// `REALTIME_RUN_INVALID`
 	@realtime
-	class RealtimeRunStatus run(struct RealtimeWorkerPoolView pool, struct RealtimeTaskGraphView graph, RealtimeTask task, void* context, long long timeoutNanoseconds) { return (RealtimeRunStatus)btrcRealtimePoolRun((BtrcRealtimePool)pool.storage, (BtrcRealtimeGraph)graph.storage, -1, task, context, timeoutNanoseconds); }
+	class RealtimeRunStatus run(struct RealtimeWorkerPoolView pool, struct RealtimeTaskGraphView graph, RealtimeTask task, void* context, long long timeoutNanoseconds) { return (RealtimeRunStatus)btrcRealtimePoolRunTimed((BtrcRealtimePool)pool.storage, (BtrcRealtimeGraph)graph.storage, -1, task, context, timeoutNanoseconds); }
+
+	/// Renders a graph to completion on a non-realtime thread. Use level -1
+	/// for the whole graph or a nonnegative level for one group of tasks.
+	@blocking(threadWait)
+	class RealtimeRunStatus runOffline(struct RealtimeWorkerPoolView pool, struct RealtimeTaskGraphView graph, RealtimeTask task, void* context, int level = -1) { return (RealtimeRunStatus)btrcRealtimePoolRun((BtrcRealtimePool)pool.storage, (BtrcRealtimeGraph)graph.storage, level, task, context, 0LL); }
 
 	/// Runs the tasks of one level of a sealed graph, side by side.
 	///
@@ -478,7 +502,7 @@ class RealtimeWorkers {
 	@realtime
 	class RealtimeRunStatus runLevel(struct RealtimeWorkerPoolView pool, struct RealtimeTaskGraphView graph, int level, RealtimeTask task, void* context, long long timeoutNanoseconds) {
 		if (level < 0) { return REALTIME_RUN_INVALID; }
-		return (RealtimeRunStatus)btrcRealtimePoolRun((BtrcRealtimePool)pool.storage, (BtrcRealtimeGraph)graph.storage, level, task, context, timeoutNanoseconds);
+		return (RealtimeRunStatus)btrcRealtimePoolRunTimed((BtrcRealtimePool)pool.storage, (BtrcRealtimeGraph)graph.storage, level, task, context, timeoutNanoseconds);
 	}
 
 	/// Marks the start of one device period on the thread that makes the

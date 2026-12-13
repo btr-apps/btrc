@@ -6,7 +6,8 @@
 #include <string.h>
 
 static int token, active, failure, property_calls, uninitializations, disposals, registrations, stops, renders;
-static bool initialized, running, input_enabled, input_failure;
+static bool initialized, running, input_enabled;
+static int input_failure;
 static AURenderCallbackStruct callback;
 static float output[65536 * 3 + 2];
 static UInt64 host;
@@ -119,16 +120,27 @@ OSStatus unitRender(AudioUnit unit, AudioUnitRenderActionFlags* flags, const Aud
     assert(buffers->mBuffers[0].mNumberChannels == 3 && buffers->mBuffers[0].mDataByteSize == frames * 3 * sizeof(float));
     float* samples = buffers->mBuffers[0].mData;
     for (UInt32 i = 0; i < frames * 3; i++) { samples[i] = (float)i + 0.25f; }
-    /* Fail after writing, proving the provider never publishes partial input. */
-    return input_failure ? kAudioUnitErr_CannotDoInCurrentContext : noErr;
+    /* Every fault follows a write. A pre-cleared buffer alone cannot
+       protect the receiver from partial data or a silence indication. */
+    switch (input_failure) {
+        case 1: return kAudioUnitErr_CannotDoInCurrentContext;
+        case 2: buffers->mBuffers[0].mDataByteSize--; break;
+        case 3: buffers->mBuffers[0].mNumberChannels = 2; break;
+        case 4: buffers->mBuffers[0].mData = samples + 1; break;
+        case 5: buffers->mNumberBuffers = 0; break;
+        case 6: *flags |= kAudioUnitRenderAction_OutputIsSilence; break;
+        case 7: buffers->mBuffers[0].mDataByteSize++; break;
+        default: break;
+    }
+    return noErr;
 }
 void unitDeliver(int frames, int timestamps, int fail_input) {
     assert(active && frames > 0 && frames <= 65536);
-    input_failure = fail_input != 0;
+    input_failure = fail_input;
     for (int i = 0; i < frames * 3 + 2; i++) { output[i] = -12345.0f; }
     AudioBufferList buffers = {1, {{3, (UInt32)(frames * 3 * sizeof(float)), output + 1}}};
     AudioTimeStamp timestamp = {0};
-    timestamp.mSampleTime = 12000.0;
+    timestamp.mSampleTime = 12000.0 + (timestamps > 1 ? (double)(timestamps - 1) * frames : 0.0);
     timestamp.mHostTime = AudioGetCurrentHostTime();
     timestamp.mFlags = timestamps ? kAudioTimeStampSampleTimeValid | kAudioTimeStampHostTimeValid : 0;
     host = timestamps ? AudioConvertHostTimeToNanos(timestamp.mHostTime) : 0;

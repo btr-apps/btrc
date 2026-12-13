@@ -6,6 +6,7 @@ exports = ["MIDI", "MidiDevice", "MidiMessage"]
 
 [dependencies]
 core = { path = "../../Core" }
+system_concurrency = { path = "../../System/Concurrency" }
 
 # One provider for every platform: Native/Midi.h is the boundary, and each
 # platform supplies its implementation as a native source.
@@ -23,6 +24,7 @@ os = ["macos", "ios", "linux", "windows", "android", "web"]
 symbols = [
 	"BtrcMidiInventory", "BtrcMidiWatch", "BtrcMidiInputPort", "BtrcMidiOutputPort", "BtrcMidiDeviceRow",
 	"BTRC_MIDI_BACKEND_COREMIDI", "BTRC_MIDI_BACKEND_ALSA", "BTRC_MIDI_BACKEND_WINMM", "BTRC_MIDI_BACKEND_AMIDI",
+	"BTRC_MIDI_BACKEND_WEBMIDI",
 	"btrcMidiBackend", "btrcMidiVirtualPorts", "btrcMidiNowNanoseconds",
 	"btrcMidiEnumerate", "btrcMidiInventoryFree", "btrcMidiInventoryCount", "btrcMidiInventoryAt",
 	"btrcMidiWatchOpen", "btrcMidiWatchChanges", "btrcMidiWatchClose",

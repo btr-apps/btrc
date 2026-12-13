@@ -431,7 +431,7 @@ static void runTask(BtrcRealtimePool pool, const RunJob *job, int task, int work
     }
     int spare = holdingMore ? pushed : pushed - 1;
     if (pool != NULL && spare > 0) {
-        /* Pairs with the sleeper's count and re-check in sleepInRun and idleSleep. */
+        /* Pairs with the sleeper's count and re-check in idleSleep. */
         atomic_thread_fence(memory_order_seq_cst);
         wakeSleepers(pool, spare);
     }
@@ -463,8 +463,9 @@ static int driveRun(BtrcRealtimePool pool, const RunJob *job, long long deadline
             continue;
         }
         if (runFinished(job->graph, job->sequence, job->target)) { return BTRC_REALTIME_RUN_COMPLETE; }
-        if (deadline > 0 && (spins++ & 63u) == 0u && btrcRealtimePlatformNow() >= deadline) {
-            return BTRC_REALTIME_RUN_TIMED_OUT;
+        if (deadline > 0 && (spins++ & 63u) == 0u) {
+            long long now = btrcRealtimePlatformNow();
+            if (now <= 0 || now >= deadline) { return BTRC_REALTIME_RUN_TIMED_OUT; }
         }
         cpuRelax();
     }
@@ -486,7 +487,7 @@ static void runInline(BtrcRealtimePool pool, BtrcRealtimeGraph graph, int level,
 
 int btrcRealtimePoolRun(BtrcRealtimePool pool, BtrcRealtimeGraph graph, int level, BtrcRealtimeTask task, void *context,
                         long long timeoutNanoseconds) {
-    if (graph == NULL || !graph->sealed || task == NULL || level < -1 || level >= graph->levelCount) {
+    if (timeoutNanoseconds < 0 || graph == NULL || !graph->sealed || task == NULL || level < -1 || level >= graph->levelCount) {
         return BTRC_REALTIME_RUN_INVALID;
     }
     if (graph->taskCount == 0) { return BTRC_REALTIME_RUN_COMPLETE; }
@@ -495,7 +496,14 @@ int btrcRealtimePoolRun(BtrcRealtimePool pool, BtrcRealtimeGraph graph, int leve
         if (pool != NULL) { atomic_fetch_add_explicit(&pool->runs, 1LL, memory_order_relaxed); }
         return BTRC_REALTIME_RUN_COMPLETE;
     }
-    long long deadline = timeoutNanoseconds > 0 ? btrcRealtimePlatformNow() + timeoutNanoseconds : 0;
+    long long deadline = 0;
+    if (timeoutNanoseconds > 0) {
+        long long now = btrcRealtimePlatformNow();
+        /* The POSIX clock reports zero on failure. A timed callback must
+         * never start a wait whose deadline it cannot establish. */
+        if (now <= 0) { return BTRC_REALTIME_RUN_INVALID; }
+        deadline = now > LLONG_MAX - timeoutNanoseconds ? LLONG_MAX : now + timeoutNanoseconds;
+    }
     uint32_t sequence = graph->sequence + 1u;
     if (sequence == 0u) { sequence = 1u; }
     graph->sequence = sequence;
@@ -534,10 +542,19 @@ int btrcRealtimePoolRun(BtrcRealtimePool pool, BtrcRealtimeGraph graph, int leve
     RunJob job = {graph, sequence, task, context, level, target, chunk};
     int status = driveRun(pool, &job, deadline);
     atomic_store_explicit(&graph->claim, tag | CLOSED, memory_order_release);
-    atomic_store_explicit(&pool->graph, (BtrcRealtimeGraph)NULL, memory_order_release);
+    /* Order withdrawal and the subsequent idle scan against joinRun and
+     * readyWork. A worker either sees the withdrawal on its second load
+     * or has announced that it may still touch this graph. */
+    atomic_store_explicit(&pool->graph, (BtrcRealtimeGraph)NULL, memory_order_seq_cst);
     atomic_fetch_add_explicit(&pool->runs, 1LL, memory_order_relaxed);
     if (status == BTRC_REALTIME_RUN_TIMED_OUT) { atomic_fetch_add_explicit(&pool->timeouts, 1LL, memory_order_relaxed); }
     return status;
+}
+
+int btrcRealtimePoolRunTimed(BtrcRealtimePool pool, BtrcRealtimeGraph graph, int level, BtrcRealtimeTask task,
+                             void *context, long long timeoutNanoseconds) {
+    if (timeoutNanoseconds <= 0) { return BTRC_REALTIME_RUN_INVALID; }
+    return btrcRealtimePoolRun(pool, graph, level, task, context, timeoutNanoseconds);
 }
 
 void btrcRealtimePoolBeginPeriod(BtrcRealtimePool pool) {
@@ -607,28 +624,16 @@ static void idleSleep(BtrcRealtimePool pool, WorkerRecord *self) {
     atomic_fetch_sub_explicit(&pool->sleepers, 1, memory_order_release);
 }
 
-/* A worker in a run with nothing ready: sleeps until a task is pushed, the run
- * ends or the pool quits. The worker already holds the graph. */
-static void sleepInRun(BtrcRealtimePool pool, const RunJob *job) {
-    BtrcRealtimeGraph graph = job->graph;
-    uint32_t seen = atomic_load_explicit(&pool->wake, memory_order_acquire);
-    atomic_fetch_add_explicit(&pool->sleepers, 1, memory_order_seq_cst);
-    uint64_t word = atomic_load_explicit(&graph->claim, memory_order_seq_cst);
-    int over = SEQUENCE(word) != job->sequence || INDEX(word) >= (uint32_t)job->target;
-    int ready = !over && SEQUENCE(atomic_load_explicit(&graph->ready[INDEX(word)], memory_order_seq_cst)) == job->sequence;
-    if (!over && !ready && atomic_load_explicit(&pool->quit, memory_order_seq_cst) == 0) {
-        btrcRealtimePlatformWait(pool->platform, &pool->wake, seen, IDLE_SLEEP_NANOSECONDS);
-    }
-    atomic_fetch_sub_explicit(&pool->sleepers, 1, memory_order_release);
-}
-
-static void workRun(BtrcRealtimePool pool, WorkerRecord *self, const RunJob *job) {
+/* Return 1 to park after releasing the graph. The worker never carries
+ * graph or task references across a wait, even if the caller times out. */
+static int workRun(BtrcRealtimePool pool, WorkerRecord *self, const RunJob *job) {
     int batch[BATCH];
     int length = 0;
     int position = 0;
     int finished = 0;
     long long ran = 0;
     long long spinStart = 0;
+    int park = 0;
     for (unsigned int spins = 0u;;) {
         if (position < length) {
             /* A batch from a run that was closed is dropped. */
@@ -660,9 +665,8 @@ static void workRun(BtrcRealtimePool pool, WorkerRecord *self, const RunJob *job
             if (spinStart == 0) {
                 spinStart = now;
             } else if (now - spinStart >= pool->spinNanoseconds) {
-                sleepInRun(pool, job);
-                spinStart = 0;
-                continue;
+                park = 1;
+                break;
             }
         }
         cpuRelax();
@@ -671,6 +675,7 @@ static void workRun(BtrcRealtimePool pool, WorkerRecord *self, const RunJob *job
         long long total = atomic_load_explicit(&self->tasks, memory_order_relaxed);
         atomic_store_explicit(&self->tasks, total + ran, memory_order_relaxed);
     }
+    return park;
 }
 
 static void *workerMain(void *argument) {
@@ -684,8 +689,11 @@ static void *workerMain(void *argument) {
         if (atomic_load_explicit(&pool->quit, memory_order_acquire) != 0) { break; }
         RunJob job;
         if (joinRun(pool, self, &job)) {
-            workRun(pool, self, &job);
+            int park = workRun(pool, self, &job);
             atomic_store_explicit(&self->holding, 0, memory_order_release);
+            /* idleSleep rechecks readiness under a fresh lease after
+             * registering as a sleeper, so a concurrent push cannot be lost. */
+            if (park) { idleSleep(pool, self); }
             idleSince = btrcRealtimePlatformNow();
             spins = 0u;
             continue;
@@ -813,14 +821,19 @@ static int anyHolding(BtrcRealtimePool pool) {
     return 0;
 }
 
-int btrcRealtimePoolWaitIdle(BtrcRealtimePool pool, int milliseconds) {
+int btrcRealtimePoolIsIdle(BtrcRealtimePool pool) {
     if (pool == NULL) { return 1; }
-    /* Workers asleep inside a run that ended notice at once. */
+    return atomic_load_explicit(&pool->graph, memory_order_seq_cst) == NULL && !anyHolding(pool);
+}
+
+int btrcRealtimePoolWaitIdle(BtrcRealtimePool pool, int milliseconds) {
+    if (pool == NULL || milliseconds <= 0) { return btrcRealtimePoolIsIdle(pool); }
+    /* Allow a parked worker to finish any pending work promptly. */
     atomic_fetch_add_explicit(&pool->wake, 1u, memory_order_seq_cst);
     btrcRealtimePlatformWake(pool->platform, &pool->wake, INT_MAX);
-    long long until = btrcRealtimePlatformNow() + (long long)(milliseconds > 0 ? milliseconds : 0) * 1000000LL;
+    long long until = btrcRealtimePlatformNow() + (long long)milliseconds * 1000000LL;
     for (;;) {
-        if (atomic_load_explicit(&pool->graph, memory_order_seq_cst) == NULL && !anyHolding(pool)) { return 1; }
+        if (btrcRealtimePoolIsIdle(pool)) { return 1; }
         if (btrcRealtimePlatformNow() >= until) { return 0; }
         btrcRealtimePlatformSleep(200000LL);
     }

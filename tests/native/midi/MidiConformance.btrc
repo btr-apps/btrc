@@ -81,6 +81,21 @@ int fail(string what) {
 
 string uniqueName(string stem) { return f"{stem} {MonotonicClock.nanoseconds() % 1000000007LL}"; }
 
+/* Reading a new snapshot must leave the matching listener event pending. */
+bool awaitSnapshot(IMidiDeviceWatcher watcher, string id, bool present) {
+	long long deadline = MonotonicClock.deadlineAfter(5000LL);
+	while (MonotonicClock.before(deadline)) {
+		var latest = watcher.latest();
+		bool found = false;
+		for (int index = 0; index < latest.length; index++) {
+			if (latest[index].id() == id) { found = true; break; }
+		}
+		if (found == present) { return true; }
+		Timer.sleepMillis(2);
+	}
+	return false;
+}
+
 /* Polls until the watcher has reported `id` in `list`, for at most five seconds. */
 bool awaitChange(IMidiDeviceWatcher watcher, Changes changes, bool added, string id) {
 	long long deadline = MonotonicClock.deadlineAfter(5000LL);
@@ -188,6 +203,7 @@ int main(int argc, char** argv) {
 	IMidiOutput virtualOutput = createdOutput.output();
 	MidiDeviceInfo source = virtualOutput.device();
 	if (source.name() != sourceName || !source.isVirtual() || !source.isOutput() || source.isInput()) { return fail("virtual output description"); }
+	if (!awaitSnapshot(watcher, source.id(), true)) { return fail("latest never showed the new virtual output"); }
 	if (!awaitChange(watcher, changes, true, source.id())) { return fail("the watcher never reported the new virtual output"); }
 	if (holds(changes.removed, source.id())) { return fail("an arriving port was reported removed"); }
 
@@ -377,6 +393,7 @@ int main(int argc, char** argv) {
 	if (!awaitChange(watcher, changes, false, destination.id())) { return fail("the watcher never reported the virtual input leaving"); }
 	if (input.close() != MIDI_OK) { return fail("closing the input"); }
 	if (virtualOutput.close() != MIDI_OK || virtualOutput.sendBytes(dump) != MIDI_CLOSED) { return fail("closing the virtual output"); }
+	if (!awaitSnapshot(watcher, source.id(), false)) { return fail("latest still lists the closed output"); }
 	if (!awaitChange(watcher, changes, false, source.id())) { return fail("the watcher never reported the virtual output leaving"); }
 	if (Midi.listInputs().find(source.id()) != null) { return fail("a closed virtual output is still listed"); }
 	if (Midi.openInput(listedSource).status() != MIDI_DEVICE_NOT_FOUND) { return fail("a port that left can still be opened"); }

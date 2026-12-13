@@ -1,0 +1,96 @@
+import Library.Core.Collections.Array;
+import Library.Core.Memory.SlotPool;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUTexture;
+import Library.GPU.GPUTilePool;
+import Library.Media.DSP.PeakTileUpload;
+
+int checkCache(GPUDevice device, Array<short> data) {
+	var pool = GPUTilePool(device, 64, 2, SLOT_PLACE_KEYED, 128, true);
+	var cache = PeakTileCache(pool);
+	var worker = PeakTileUpload(pool);
+	long long frame = 4294967312LL;
+	long long tile = 262144LL;
+	for (int level = 0; level <= 6; level++) {
+		long long end = (562949953421311LL >> (2 * level)) + 1LL;
+		if (cache.request(12, 1, level, end).slot != -1) { return 10; }
+	}
+	if (cache.request(12, 1, -1, 0LL).slot != -1 || cache.request(12, 1, 7, 0LL).slot != -1 || cache.request(12, 1, 0, -1LL).slot != -1) { return 11; }
+	cache.pinCoarse(true);
+	var coarse = cache.request(12, 2, 6, 64LL);
+	if (coarse.slot < 0 || cache.request(12, 2, 6, 64LL).slot != -1) { return 12; }
+	worker.stage(data, 4, 1);
+	if (!cache.commit(coarse, worker)) { return 13; }
+	var stale = cache.request(12, 1, 0, tile);
+	worker.stage(data, 0, 1024);
+	var fine = cache.request(12, 2, 0, tile);
+	if (stale.slot < 0 || fine.slot != stale.slot || cache.commit(stale, worker)) { return 14; }
+	if (worker.stagedBuckets != 0 || cache.request(12, 1, 0, tile).slot != -1 || cache.request(13, 1, 0, tile).slot != -1) { return 15; }
+	var pending = cache.lookup(12, 2, 0, frame, 1LL);
+	if (pending.slot != coarse.slot || pending.level != 6 || pending.tile != 64LL || pending.bucket != 0) { return 16; }
+	SlotLease wrongAsset = fine;
+	wrongAsset.stage = 13;
+	worker.stage(data, 0, 1);
+	if (cache.commit(wrongAsset, worker) || pool.slots.loadingCount != 1) { return 27; }
+	worker.stage(data, 0, 2);
+	if (!cache.commit(fine, worker)) { return 17; }
+	var ready = cache.lookup(12, 2, 0, frame, 2LL);
+	if (ready.slot != fine.slot || ready.level != 0 || ready.bucket != 1 || ready.buckets != 2 || ready.tile != tile) { return 18; }
+	/* The last row of a short tile is padded. A draw beyond its valid
+	 * buckets must fall back without exposing that padding. */
+	if (cache.lookup(12, 2, 0, frame + 16LL, 3LL).slot != coarse.slot) { return 19; }
+	if (cache.lookup(12, 1, 0, frame, 4LL).slot != -1 || cache.lookup(13, 2, 0, frame, 4LL).slot != -1) { return 20; }
+	cache.cancel(fine);
+	worker.stage(data, 0, 1);
+	if (cache.commit(fine, worker) || pool.slots.residentCount != 2) { return 21; }
+	var other = cache.request(13, 1, 0, tile);
+	if (other.slot != fine.slot || cache.lookup(12, 2, 0, frame, 5LL).slot != coarse.slot) { return 22; }
+	worker.stage(data, 0, 1);
+	cache.remove(13);
+	if (cache.commit(other, worker) || pool.slots.loadingCount != 0) { return 23; }
+	cache.remove(12);
+	if (pool.slots.residentCount != 0) { return 24; }
+	var cancelled = cache.request(99, 0, 0, 0LL);
+	cache.cancel(cancelled);
+	if (cancelled.slot < 0 || pool.slots.loadingCount != 0) { return 28; }
+	bool rejected = false;
+	try { worker.stage(data, 2147483647, 1024); } catch (string error) { rejected = true; }
+	if (!rejected || worker.stagedBuckets != 0) { return 29; }
+	var last = cache.request(2147483647, 1, 0, 562949953421311LL);
+	worker.stage(data, 0, 1024);
+	if (!cache.commit(last, worker)) { return 25; }
+	var high = cache.lookup(2147483647, 1, 0, 9223372036854775806LL, 6LL);
+	if (high.slot != last.slot || high.bucket != 1023) { return 26; }
+	GPUCommandBatch.begin(device).submitAndWait();
+	pool.close();
+	return 0;
+}
+
+int main() {
+	var device = GPUDevice.open();
+	var pool = GPUTilePool(device, 64, 1, SLOT_PLACE_RING, 64, true);
+	var upload = PeakTileUpload(pool);
+	Array<short> tile = Array(4096);
+	tile[0] = (short)-32767;
+	tile[1] = (short)32767;
+	tile[2] = (short)-1;
+	tile[3] = (short)256;
+	var stale = pool.slots.lease(4294967296LL, 0);
+	upload.stage(tile, 0, 1024);
+	var current = pool.slots.lease(4294967297LL, 1);
+	if (upload.commit(stale)) { return 1; }
+	upload.stage(tile, 0, 1);
+	if (!upload.commit(current) || pool.extentOf(0) != GPUTilePool.extent(64, 1)) { return 2; }
+	GPUCommandBatch.begin(device).submitAndWait();
+	var bytes = pool.texture().readbackBytes();
+	if (bytes[0] != 1 || bytes[1] != 128 || bytes[2] != 255 || bytes[3] != 127) { return 3; }
+	if (bytes[4] != 255 || bytes[5] != 255 || bytes[6] != 0 || bytes[7] != 1) { return 4; }
+	for (int i = 8; i < 256; i++) { if (bytes[i] != 0) { return 5; } }
+	pool.close();
+	int checked = checkCache(device, tile);
+	if (checked != 0) { return checked; }
+	device.close();
+	print("PASS");
+	return 0;
+}

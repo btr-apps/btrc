@@ -1,0 +1,18 @@
+import Library.Media.Transport.StreamingCache;
+
+int main() {
+	var options = StreamingCacheOptions();
+	options.blockFrames = 128;
+	options.budgetBytes = 4096LL;
+	options.maximumBudgetBytes = 8192LL;
+	var cache = StreamingCache.open(options).cache();
+	var group = cache.openGroup(StreamingGroupOptions(48000));
+	bool rejected = false;
+	try { cache.close(); } catch (string error) { rejected = error == "Cannot join audio stream planner"; }
+	if (!rejected || group.telemetry().budgetBlocks != 4LL) { return 1; }
+	cache.close();
+	if (group.telemetry().budgetBlocks != 0LL || cache.setBudget(8192LL)) { return 2; }
+	cache.close();
+	print("PASS");
+	return 0;
+}

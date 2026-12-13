@@ -27,9 +27,9 @@ symbols = [
 	"btrcRealtimeGraphLevelOf", "btrcRealtimeGraphLevelSize", "btrcRealtimeGraphTaskAt", "btrcRealtimeGraphClose",
 	"btrcRealtimePoolOpen", "btrcRealtimePoolWorkers", "btrcRealtimePoolPromotedWorkers", "btrcRealtimePoolPeriodNanoseconds",
 	"btrcRealtimePoolRuns", "btrcRealtimePoolTimeouts", "btrcRealtimePoolSkippedTasks", "btrcRealtimePoolWorkerTasks",
-	"btrcRealtimePoolWaitIdle", "btrcRealtimePoolJoinDeviceWorkgroup", "btrcRealtimePoolJoinNewWorkInterval",
+	"btrcRealtimePoolIsIdle", "btrcRealtimePoolWaitIdle", "btrcRealtimePoolJoinDeviceWorkgroup", "btrcRealtimePoolJoinNewWorkInterval",
 	"btrcRealtimePoolLeaveWorkgroup", "btrcRealtimePoolWorkgroup", "btrcRealtimePoolClose",
-	"btrcRealtimePoolRun", "btrcRealtimePoolBeginPeriod", "btrcRealtimePoolEndPeriod", "btrcRealtimeNowNanoseconds",
+	"btrcRealtimePoolRun", "btrcRealtimePoolRunTimed", "btrcRealtimePoolBeginPeriod", "btrcRealtimePoolEndPeriod", "btrcRealtimeNowNanoseconds",
 	"btrcRealtimePromoteCurrentThread", "btrcRealtimePerformanceCores"
 ]
 read-only-borrows = ["btrcRealtimePoolJoinDeviceWorkgroup.deviceId"]
@@ -37,7 +37,7 @@ read-only-borrows = ["btrcRealtimePoolJoinDeviceWorkgroup.deviceId"]
 # (or os_sync, Mach semaphore, WaitOnAddress) wake, os_workgroup interval
 # start and finish, and the tasks, which are RealtimeFunctions. No lock,
 # allocation or call that can block.
-realtime-safe = ["btrcRealtimePoolRun", "btrcRealtimePoolBeginPeriod", "btrcRealtimePoolEndPeriod", "btrcRealtimeNowNanoseconds"]
+realtime-safe = ["btrcRealtimePoolIsIdle", "btrcRealtimePoolRunTimed", "btrcRealtimePoolBeginPeriod", "btrcRealtimePoolEndPeriod", "btrcRealtimeNowNanoseconds"]
 
 [[native.sources]]
 path = "Native/WorkerPool.c"

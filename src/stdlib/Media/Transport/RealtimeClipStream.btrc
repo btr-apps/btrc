@@ -1,0 +1,16 @@
+//! Borrowed callbacks for disk-backed clips in a realtime transport.
+
+/// Publishes the playhead once before a block reads any samples.
+typedef RealtimeFunction<void, void*, long long, double> RealtimeClipStreamBegin;
+
+/// Reads a sample at the device rate and sets the miss flag on starvation.
+typedef RealtimeFunction<float, void*, long long, int, bool*> RealtimeClipStreamSample;
+
+/// Borrowed playback operations for a stream. The transport stores this
+/// descriptor in a fixed control slot until the callback retires its token.
+struct RealtimeClipStreamView {
+	void* context;
+	long long frames;
+	RealtimeClipStreamBegin beginBlock;
+	RealtimeClipStreamSample sample;
+};

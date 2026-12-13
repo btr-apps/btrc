@@ -1,0 +1,192 @@
+//! Upload the same packed min/max buckets the ingest worker writes. Each
+//! bucket occupies two RGBA8 texels, one per channel. The four bytes of
+//! each channel are the little-endian min followed by the little-endian max.
+
+import Library.Core.Collections.Array;
+import Library.Core.Memory.SlotPool;
+import Library.GPU.GPUTilePool;
+
+/// One worker's reusable upload destination. Allocate a separate instance
+/// for each worker. The slot owner commits a finished upload on its thread.
+class PeakTileUpload {
+	private GPUTilePool _pool;
+	private GPUTileScratch _scratch;
+	private GPUTileTarget _target;
+	private int _extent = 0;
+	private int _buckets = 0;
+
+	/// The valid bucket count, excluding row padding.
+	public int stagedBuckets { get { return self._target.isOpen ? self._buckets : 0; } }
+
+	/// Whether commits from this worker go into the given pool.
+	public bool targets(GPUTilePool pool) { return self._pool == pool; }
+
+	/// Uses an existing upload ring and texture pool with tile edge 64 or more.
+	public PeakTileUpload(GPUTilePool pool) {
+		if (pool.tileSize < 64) { throw "Waveform uploads require 64 texels per row"; }
+		self._pool = pool;
+		self._scratch = GPUTileScratch(pool.tileSize);
+		self._target = GPUTileTarget();
+	}
+
+	/// Packs at most 1024 stereo buckets in 64-texel rows. An incomplete
+	/// row is zero padded. Call on the worker before returning the tile.
+	public void stage(Array<short> data, int offset, int buckets) {
+		if (self._target.isOpen || data == null || buckets < 1 || buckets > 1024 || offset < 0 || offset > data.length - buckets * 4) { throw "Invalid waveform upload"; }
+		int height = (buckets + 31) / 32;
+		unsigned char* bytes = self._scratch.driverBytes();
+		for (int row = 0; row < height; row++) {
+			unsigned char* line = bytes + (size_t)row * (size_t)self._pool.tileSize * (size_t)4;
+			for (int i = 0; i < 128; i++) {
+				int index = row * 128 + i;
+				uint value = index < buckets * 4 ? (uint)(unsigned short)data[offset + index] : 0u;
+				line[i * 2] = (unsigned char)(value & 255u);
+				line[i * 2 + 1] = (unsigned char)(value >> 8);
+			}
+		}
+		self._buckets = buckets;
+		self._extent = GPUTilePool.extent(64, height);
+		self._target.openScratch(self._scratch, self._pool);
+		self._target.stageInRing(self._pool, self._extent);
+	}
+
+	/// Records the copy and publishes its extent only for a current lease.
+	/// Serialize this call with other operations on the pool's slots.
+	public bool commit(SlotLease lease) {
+		if (!self._target.isOpen) { return false; }
+		if (!self._pool.slots.isCurrent(lease) || self._pool.slots.stageAt(lease.slot) != lease.stage || self._pool.slots.stateAt(lease.slot) != SLOT_LOADING) {
+			self._target.cancel();
+			return false;
+		}
+		self._pool.commit(self._target, lease.slot, self._extent);
+		self._pool.setExtent(lease.slot, self._extent);
+		return self._pool.slots.commit(lease);
+	}
+
+	/// Returns an abandoned upload span to the ring.
+	public void cancel() { self._target.cancel(); }
+}
+
+/// A resident bucket and the range of valid data in its tile. A slot of -1
+/// means the requested frame has no resident representation.
+struct PeakTileAddress {
+	int slot;
+	int level;
+	long long tile;
+	int bucket;
+	int buckets;
+};
+
+/// A fixed set of waveform tiles for the current view. One owner makes all
+/// requests, commits and lookups. Decoders can stage the data on workers.
+/// Use the original asset ID and increase its revision when the audio changes.
+class PeakTileCache {
+	private GPUTilePool _pool;
+	private SlotPool _slots;
+	private Array<int> _revisions;
+	private Array<int> _buckets;
+
+	/// Takes exclusive use of an empty keyed pool. Its owner keeps the pool
+	/// open until the workers have returned every staged upload.
+	public PeakTileCache(GPUTilePool pool) {
+		var slots = pool.slots;
+		if (pool.tileSize < 64 || slots.placement != SLOT_PLACE_KEYED || slots.residentCount != 0 || slots.loadingCount != 0) { throw "Waveform cache requires an empty keyed pool with a tile edge of at least 64"; }
+		self._pool = pool;
+		self._slots = slots;
+		self._revisions = Array(pool.capacity);
+		self._buckets = Array(pool.capacity);
+	}
+
+	/* Level zero covers 2^14 source frames per tile. Its largest tile
+	 * number fits in 49 bits even on a signed 64-bit timeline. Keep the
+	 * asset in the other key field so the tuple is exact. */
+	@alloc(none)
+	private long long key(int level, long long tile) { return ((long long)level << 49) | tile; }
+
+	/// Keep the two coarsest levels resident while finer tiles rotate.
+	/// Reserve enough slots for them before enabling this policy.
+	@alloc(none)
+	public void pinCoarse(bool enabled) { self._slots.pin(self.key(5, 0LL), self.key(enabled ? 7 : 5, 0LL)); }
+
+	/// Claims work only for a missing tile or a newer revision. A slot of -1
+	/// means no work, including when all slots are in use. Pass the returned
+	/// lease and the prepared upload to commit, or cancel the abandoned lease.
+	@alloc(none)
+	public SlotLease request(int asset, int revision, int level, long long tile) {
+		SlotLease unavailable;
+		unavailable.slot = -1;
+		unavailable.item = -1LL;
+		unavailable.stage = 0;
+		unavailable.generation = 0u;
+		if (asset < 0 || revision < 0 || level < 0 || level > 6 || tile < 0LL || tile > (562949953421311LL >> (2 * level))) { return unavailable; }
+		long long key = self.key(level, tile);
+		int slot = self._slots.locate(key, asset);
+		if (slot >= 0 && self._revisions[slot] >= revision) { return unavailable; }
+		SlotLease lease = self._slots.acquire(key, asset);
+		if (lease.slot >= 0) {
+			self._revisions[lease.slot] = revision;
+			self._buckets[lease.slot] = 0;
+			self._pool.setExtent(lease.slot, 0);
+		}
+		return lease;
+	}
+
+	/// Publishes a completed upload at most once. An old completion cannot
+	/// displace a new revision, even if both claimed the same physical slot.
+	public bool commit(SlotLease lease, PeakTileUpload upload) {
+		if (!upload.targets(self._pool)) {
+			upload.cancel();
+			return false;
+		}
+		int count = upload.stagedBuckets;
+		try {
+			if (!upload.commit(lease)) { return false; }
+			self._buckets[lease.slot] = count;
+			return true;
+		} catch (string error) {
+			self.cancel(lease);
+			throw error;
+		}
+	}
+
+	/// Return a dropped request's slot. A late cancellation after publication
+	/// cannot remove a resident tile. Cancel any staged upload separately.
+	@alloc(none)
+	public void cancel(SlotLease lease) {
+		if (self._slots.isCurrent(lease) && self._slots.stageAt(lease.slot) == lease.stage && self._slots.stateAt(lease.slot) == SLOT_LOADING) { self._slots.cancel(lease); }
+	}
+
+	/// Removes an asset, including stale work and pinned tiles. Call when the
+	/// asset closes or its revision counter resets, outside the draw loop.
+	public void remove(int asset) {
+		for (int slot = 0; slot < self._slots.capacity; slot++) {
+			if (self._slots.stateAt(slot) != SLOT_FREE && self._slots.stageAt(slot) == asset) { self._slots.evict(slot); }
+		}
+	}
+
+	/// Returns the requested resolution or the finest coarser tile covering
+	/// the source frame. Padding at the end of a short tile is never visible.
+	/// Pass the display frame number for clock eviction.
+	@alloc(none)
+	public struct PeakTileAddress lookup(int asset, int revision, int level, long long frame, long long displayFrame) {
+		struct PeakTileAddress result = {-1, 0, 0LL, 0, 0};
+		if (asset < 0 || revision < 0 || level < 0 || level > 6 || frame < 0LL) { return result; }
+		long long bucket = frame >> (4 + level * 2);
+		for (int current = level; current <= 6; current++) {
+			long long tile = bucket >> 10;
+			int index = (int)(bucket & 1023LL);
+			int slot = self._slots.find(self.key(current, tile), asset);
+			if (slot >= 0 && self._revisions[slot] == revision && index < self._buckets[slot]) {
+				self._slots.touch(slot, displayFrame);
+				result.slot = slot;
+				result.level = current;
+				result.tile = tile;
+				result.bucket = index;
+				result.buckets = self._buckets[slot];
+				return result;
+			}
+			bucket = bucket >> 2;
+		}
+		return result;
+	}
+}

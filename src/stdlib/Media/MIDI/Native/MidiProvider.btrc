@@ -1,7 +1,10 @@
 import Library.Core.Bytes;
+import Library.Core.Collections.Array;
 import Library.Core.Text.Strings;
+import Library.Core.Time.Timer;
 import Library.Media.MIDI.MidiDevice;
 import Library.Media.MIDI.MidiMessage;
+import Library.System.Concurrency.NativeWorker;
 
 /* The provider every platform shares. Native/Midi.h is the boundary: each
  * platform's C file implements it, and nothing here names an operating system. */
@@ -98,31 +101,120 @@ class NativeMidiOutput implements IMidiOutput {
 	}
 }
 
-class NativeMidiDeviceWatcher implements IMidiDeviceWatcher {
+/* Keep the registration on its opening thread. Only the worker queries
+ * changes and relists. Web MIDI owns a browser-thread snapshot instead.
+ * Three slots give the producer and consumer one private slot each, with
+ * an atomic exchange transferring the newest completed result. */
+class NativeMidiWatchLoop implements INativeWorkerBody {
 	private BtrcMidiWatch? _watch;
-	private Vector<MidiDeviceInfo> _devices;
 	private unsigned long long _changes;
+	private Array<MidiDeviceListResult?> _slots;
+	private Atomic<int> _published;
+	private Atomic<bool> _stopping;
+	private Atomic<bool> _stopped;
+	private int _reading = 0;
+	private int _writing = 1;
+	private bool _browser;
 
-	public NativeMidiDeviceWatcher(BtrcMidiWatch watch, Vector<MidiDeviceInfo> devices, unsigned long long changes) {
+	public NativeMidiWatchLoop(BtrcMidiWatch watch, unsigned long long changes) {
 		self._watch = watch;
-		self._devices = devices;
 		self._changes = changes;
+		self._slots = Array(3);
+		self._published.init(2);
+		self._stopping.init(false);
+		self._stopped.init(false);
+		self._browser = btrcMidiBackend() == BTRC_MIDI_BACKEND_WEBMIDI;
 	}
 
-	public bool isOpen() { return self._watch != null; }
+	public bool needsWorker() { return !self._browser; }
+
+	private void scan() {
+		if (self._watch == null) { return; }
+		unsigned long long changes = btrcMidiWatchChanges(self._watch);
+		if (changes == self._changes) { return; }
+		var listed = MidiProvider.list(true, true);
+		if (listed.succeeded()) { self._changes = changes; }
+		self._slots[self._writing] = listed;
+		self._writing = self._published.exchange(self._writing | 4, MemoryOrder.ACQ_REL) & 3;
+	}
+
+	public int workLoop() {
+		int interval = btrcMidiBackend() == BTRC_MIDI_BACKEND_WINMM ? 100 : 20;
+		try {
+			while (!self._stopping.load(MemoryOrder.ACQUIRE)) {
+				self.scan();
+				Timer.sleepMillis(interval);
+			}
+		} finally {
+			self._stopped.store(true, MemoryOrder.RELEASE);
+		}
+		return 0;
+	}
+
+	public MidiDeviceListResult? take() {
+		if (self._browser) { self.scan(); }
+		if (self._published.load(MemoryOrder.ACQUIRE) < 4) { return null; }
+		self._reading = self._published.exchange(self._reading, MemoryOrder.ACQ_REL) & 3;
+		return self._slots[self._reading];
+	}
+
+	public void stop() { self._stopping.store(true, MemoryOrder.RELEASE); }
+
+	public bool stopped() { return self._stopped.load(MemoryOrder.ACQUIRE); }
+
+	public void closeRegistration() {
+		var watch = self._watch;
+		if (watch == null) { return; }
+		self._watch = null;
+		watch.close();
+	}
+}
+
+class NativeMidiDeviceWatcher implements IMidiDeviceWatcher {
+	private NativeMidiWatchLoop _loop;
+	private NativeWorker _worker;
+	private Vector<MidiDeviceInfo> _devices;
+	private Vector<MidiDeviceInfo> _latest;
+	private bool _changed = false;
+	private bool _failed = false;
+	private bool _open = true;
+
+	public NativeMidiDeviceWatcher(BtrcMidiWatch watch, Vector<MidiDeviceInfo> devices, unsigned long long changes) {
+		self._loop = NativeMidiWatchLoop(watch, changes);
+		self._worker = NativeWorker();
+		self._devices = devices;
+		self._latest = devices;
+		if (self._loop.needsWorker() && self._worker.start(self._loop) != NATIVE_WORKER_STARTED) {
+			self._open = false;
+			self._loop.closeRegistration();
+		}
+	}
+
+	public bool isOpen() { return self._open; }
 
 	public Vector<MidiDeviceInfo> devices() { return self._devices; }
 
+	public Vector<MidiDeviceInfo> latest() {
+		if (!self._open) { return self._latest; }
+		var listed = self._loop.take();
+		if (listed != null) {
+			self._failed = !listed.succeeded();
+			if (!self._failed) {
+				self._latest = listed.devices();
+				self._changed = true;
+			}
+		}
+		return self._latest;
+	}
+
 	public int poll(IMidiDeviceListener listener) {
-		if (self._watch == null || listener == null) { return -1; }
-		unsigned long long changes = btrcMidiWatchChanges(self._watch);
-		if (changes == self._changes) { return 0; }
-		var listed = MidiProvider.list(true, true);
-		if (!listed.succeeded()) { return -1; }
-		Vector<MidiDeviceInfo> current = listed.devices();
+		if (!self._open || listener == null || self._loop.stopped()) { return -1; }
+		Vector<MidiDeviceInfo> current = self.latest();
+		if (self._failed) { return -1; }
+		if (!self._changed) { return 0; }
 		Vector<MidiDeviceInfo> previous = self._devices;
 		self._devices = current;
-		self._changes = changes;
+		self._changed = false;
 		int calls = 0;
 		for (int index = 0; index < previous.length; index++) {
 			if (!NativeMidiDeviceWatcher.holds(current, previous[index])) {
@@ -147,11 +239,22 @@ class NativeMidiDeviceWatcher implements IMidiDeviceWatcher {
 	}
 
 	public MidiStatus close() {
-		var watch = self._watch;
-		if (watch == null) { return MIDI_OK; }
-		self._watch = null;
-		watch.close();
+		if (!self._open) { return MIDI_OK; }
+		self._loop.stop();
+		if (self._loop.needsWorker()) {
+			long long deadline = MonotonicClock.deadlineAfter(250LL);
+			while (!self._loop.stopped() && MonotonicClock.before(deadline)) { Timer.sleepMillis(1); }
+			if (!self._loop.stopped() || !self._worker.join()) { return MIDI_BUSY; }
+		}
+		self._open = false;
+		self._loop.closeRegistration();
 		return MIDI_OK;
+	}
+
+	public void __del__() {
+		if (!self._open) { return; }
+		self._loop.stop();
+		if (self._worker.join()) { self._loop.closeRegistration(); }
 	}
 }
 
@@ -203,12 +306,14 @@ class MidiProvider {
 		var result = btrcMidiWatchOpen();
 		var watch = result.value;
 		if (result.status != 0 || watch == null) { return MidiDeviceWatcherOpenResult.Failed(result.status == 0 ? MIDI_FAILED : (MidiStatus)result.status); }
-		/* Read the counter before the list, so a change between the two is
-		 * seen again by the first poll instead of missed. */
+		/* Read the counter before listing so the worker sees a change
+		 * that arrives during the first enumeration. */
 		unsigned long long changes = btrcMidiWatchChanges(watch);
 		var listed = MidiProvider.list(true, true);
 		if (!listed.succeeded()) { return MidiDeviceWatcherOpenResult.Failed(listed.status(), listed.message()); }
-		return MidiDeviceWatcherOpenResult.Opened(NativeMidiDeviceWatcher(watch, listed.devices(), changes));
+		var watcher = NativeMidiDeviceWatcher(watch, listed.devices(), changes);
+		if (!watcher.isOpen()) { return MidiDeviceWatcherOpenResult.Failed(MIDI_FAILED, "Could not start MIDI device watcher"); }
+		return MidiDeviceWatcherOpenResult.Opened(watcher);
 	}
 
 	@realtime

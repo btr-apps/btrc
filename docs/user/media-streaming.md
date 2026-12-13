@@ -1,40 +1,24 @@
 # Audio streaming, input and pitch
 
-Status: this page is the API contract for work in progress on the
-`m2/media-stream` branch. Names and signatures are fixed here first so apps
-can code against them; until the branch merges, none of it is in the stdlib.
-Sections say what exists today where a piece replaces or extends it.
-
-The four pieces share one rule: the audio callback and the UI thread never
-wait. The callback touches only preallocated memory and atomics. Disk reads,
-decoding, device enumeration and analysis run on their own threads and
-publish results the other threads read without locks.
+This page covers the media APIs under development for Milestone 2. The
+audio callback uses preallocated memory and atomics. Keep cache setup,
+disk reads, decoding and device registration off the audio and UI threads.
 
 ## Streaming audio from disk
 
-`Library.Media.Transport` plays audio from disk through one block cache that
-every stream in the process shares. Memory is set by one byte budget, however
-many clips, takes and tracks there are. Play starts as soon as the blocks
-under the playhead are in, and no clip is ever decoded whole into memory.
+`Library.Media.Transport` streams audio from disk. Use
+`StreamingCache.shared()` to share a block pool and decode workers across
+tracks. Each cache has a single byte budget for resident audio.
 
-The design is BTRDAW's `DiskStream`, which already streams 1,024 tracks,
-made general: any decoder, any number of groups, and a C ABI for engines.
-
-There are four kinds of object:
-
-- **Source:** one decoder or PCM file region. Blocks belong to sources, so
-  every clip, split, copy and take of the same audio shares them.
-- **Cache:** the shared block pool, its byte budget and its decode workers.
-- **Group:** the clips that play against one song playhead (a song's stems,
-  or a DAW arrangement), described as spans.
-- **Reader:** a handle the audio thread reads one source through. It is
-  plain data with a C ABI.
+Each **source** represents a decoder or PCM file region. Clips that use
+the same source share its blocks. A **group** places clips on one timeline.
+The audio thread uses a **reader** to copy samples from a source.
 
 ### Sources
 
 The app supplies a decoder, for example an incremental vgmstream or FLAC
-reader. The cache calls it only from its decode workers, one call at a time
-per source, never on an audio thread and never on the UI thread.
+reader. The cache serializes decode calls for each source. They run on
+workers during playback and may run on the caller during offline rendering.
 
 ```btrc
 interface IAudioBlockDecoder {
@@ -53,26 +37,23 @@ interface IAudioBlockDecoder {
 ```
 
 ```btrc
-StreamingCache cache = StreamingCache.shared();                     // or StreamingCache.open(options)
+StreamingCache cache = StreamingCache.shared();
 StreamingSource vocals = cache.source("song-42/vocals", decoder);   // keyed by the first argument
 StreamingSource take = cache.pcmSource(PcmFileRegion(path, dataOffset, PCM_INT24, 2, 48000, frames));
 ```
 
-A source is keyed by identity: `source(key, decoder)` returns the existing
-source for a key it has seen, and `pcmSource` keys by path, offset, format,
-file size, modification time and (where the system has one) file id.
-Registering the same audio twice therefore costs nothing and shares every
-resident block, and a file rewritten in place, such as a punch-in
-re-recorded over the same WAV, gets a new key and is never served from stale
-blocks. When the audio behind a decoder key changes, `source.invalidate()`
-drops its resident blocks: readers miss until decoding catches up. A source
-stays registered until `close()` on every handle that `source` returned for
-it.
+Repeated calls to `source(key, decoder)` share the first decoder registered
+under that key. Close each handle once. For PCM, the key includes the path,
+offset, format, channel pair, length, file size, modification time and file
+ID where available. Register a new PCM region after editing a file. For
+other decoders, call `source.invalidate()` when the audio changes. Readers
+receive silence until the workers replace the old blocks.
 
-PCM regions (8, 16, 24 and 32-bit integer, 32 and 64-bit float, any channel
-count) are read with `pread` (`ReadFile` with an offset on Windows) and
-converted in place; no decoder call happens per block. Sources with more than
-two channels play their first two through the reader; `channelPair(a, b)`
+PCM regions support 8, 16, 24 and 32-bit integers and 32 and 64-bit floats.
+They use positioned reads on the I/O worker. `PcmFileRegion.dataOffset()`,
+`frameCount()` and `snapshot()` expose the 64-bit byte offset, source
+length and file revision without reading sample data. Sources with more than
+two channels play their first two through the reader. `channelPair(a, b)`
 picks others.
 
 ### The cache
@@ -81,6 +62,7 @@ picks others.
 StreamingCacheOptions options = StreamingCacheOptions();
 options.budgetBytes = 512LL * 1024LL * 1024LL;
 StreamingCacheOpenResult opened = StreamingCache.open(options);
+StreamingCache cache = opened.cache();
 ```
 
 | Field | Default | Meaning |
@@ -88,22 +70,23 @@ StreamingCacheOpenResult opened = StreamingCache.open(options);
 | `budgetBytes` | 512 MiB | All resident audio, every group together. Allocated and touched once, at open. |
 | `blockFrames` | 8192 | Frames per block. A block holds two channels of float, 64 KiB by default. |
 | `seekStartShare` | 0.25 | The largest share of the budget that seek-start blocks may hold. |
-| `decodeWorkers` | 2 | Decode and read threads. |
+| `decodeWorkers` | 2 | Workers on the cache scheduler's shared I/O lane. |
+| `maximumBudgetBytes` | 4 GiB | Maximum live budget. |
 
-The budget can change while audio plays: `cache.setBudget(bytes)` shrinks
-it by evicting (pinned blocks last) and grows it by allocating more blocks on
-the calling thread, which must not be an audio thread. Block memory comes in
-fixed chunks behind a table sized at open, so growing never moves a block a
-reader may be copying. `setBudget` also caps growth at `maximumBudgetBytes`
-(default 4 GiB).
+On a control thread, call `cache.setBudget(bytes)` to change the budget
+during playback. Reducing it evicts blocks, pinned blocks last. The cache
+keeps the allocated memory until close so readers can finish copying it.
+Growth allocates 32-block chunks up to `maximumBudgetBytes`. Metadata and
+unused slots in the final chunk also take memory.
 
 `StreamingCache.shared()` opens a process-wide cache with these defaults the
 first time it is called. Two btrc libraries loaded in one process each get
 their own.
 
-Blocks outside every group's window are evicted least recently needed first.
-Pinned blocks (seek-start and loop regions) are evicted only when the spans
-that pinned them are gone.
+A cache owns one `TaskScheduler` and one planning thread for all its groups.
+The cache evicts blocks outside playback windows first, starting with the
+least recently needed. If a window or loop exceeds the budget, only part of
+that range can stay resident.
 
 ### Groups and spans
 
@@ -126,42 +109,39 @@ song.commitSpans();   // swaps in the new set; resident blocks stay
 
 After an edit (a split, a move, a new take), the app registers the spans
 again. Blocks are keyed by source, so whatever is resident stays resident and
-nothing is read again.
+the planner requests only missing blocks.
 
-On the audio thread, once per callback:
+Take the view on the control thread, then publish one playhead per callback.
 
 ```btrc
-StreamingGroups.setPlayhead(song.handle(), songFrame, velocity);   // @realtime, O(1)
+struct StreamingGroupView group = song.handle();
+// In the callback
+StreamingGroups.setPlayhead(group, songFrame, velocity);
 ```
 
-`velocity` is song frames per frame of playback: 1.0 plays forward, -1.0
-plays in reverse, 0.5 at half speed, 0.0 when stopped. Read-ahead follows it:
-the window is `aheadSeconds × |velocity|` of song time in the direction of
-play and `behindSeconds` the other way. Nothing on the audio thread costs
-O(clips). `song.setWindow(aheadSeconds, behindSeconds)` changes the window
-of a live group; the next pass uses it.
+`velocity` measures song frames per frame of playback. Use 1.0 for forward
+playback, -1.0 for reverse, 0.5 for half speed and 0.0 when stopped. The
+window covers `aheadSeconds × |velocity|` in the direction of play and
+`behindSeconds` the other way. `song.setWindow(aheadSeconds, behindSeconds)`
+changes it on the next planning pass.
 
 ### Scheduling
 
-The decode workers serve every group earliest deadline first, by the time
-until the playhead reaches a block at the group's velocity. Each pass fills
-the first block under each playhead, then the next quarter of each window,
-then the rest, so when the budget cannot hold every window, all groups keep
-an even lead instead of one starving the others.
+Each pass requests the block under every playhead first, followed by
+prefetch ranges, loops, cues and clip starts. It then fills the nearest
+quarter of each group's playback window before requesting the rest.
+`TaskScheduler` assigns I/O workers by deadline, using each group's
+position and speed to update or cancel pending jobs.
 
-Each group keeps its spans in an interval index sorted by song time, so a
-pass touches only spans that overlap `[playhead - behind, playhead + ahead]`.
-An arrangement of 4,096 clips with 16 under the playhead costs a pass 16
-spans of work, not 4,096.
+The planner sorts spans by start time and records the furthest end seen
+at each step. A binary search skips earlier spans that cannot overlap
+the requested window.
 
 ### Seek-start cache, cues and loops
 
-The first block of every span stays resident while the span is registered
-(the seek-start reservation, one block per span). A seek to the start of any
-clip therefore plays at once while decoding catches up behind it. Spans that
-start in the same source block share it. The reservation is capped at
-`seekStartShare` of the budget; past it, spans nearest the playhead keep
-theirs.
+The planner reserves up to `seekStartShare` of the budget for the first
+block of each span. It visits spans nearest each playhead first. Spans that
+start in the same source block share it.
 
 ```btrc
 song.addCue(sectionStart);         // keep the block under this song frame resident too
@@ -172,9 +152,10 @@ song.unpin();
 ### Reading on the audio thread
 
 ```btrc
-StreamingReader reader = song.reader(take);   // control thread; the handle the audio thread uses
+StreamingReader reader = song.reader(take);   // control thread
+struct StreamingReaderView view = reader.view();
 // on an audio thread:
-int resident = StreamingReaders.read(reader, sourceFrame, left, right, frames);   // @realtime
+int resident = StreamingReaders.read(view, sourceFrame, left, right, frames);
 ```
 
 The same call from C, for engines with their own native graph:
@@ -190,55 +171,54 @@ void btrcStreamSetPlayhead(BtrcStreamGroup *group, long long songFrame, double v
 ```
 
 `StreamingReader.native()` and `StreamingGroup.native()` return those
-pointers. Any number of realtime workers may read at once: different readers
-in parallel, and the same reader from several threads. A block being
-replaced is detected with its sequence number, and the read counts as a miss
-instead of returning mixed audio.
+pointers. Several realtime workers can share one reader. A reader claims a
+slot once before copying its samples. If a writer holds the slot or the
+source generation has changed, that read counts as a miss.
 
-Memory a reader can reach is never freed under it:
+The cache keeps its sample buffers until shutdown.
 
-- Block memory lives as long as the cache. Evicting or invalidating a block
-  only changes its sequence number and its table entry.
-- `close()` on a reader, source or group marks it closed at once; from then
-  on a read through it returns 0 and fills zeros. Its memory is reclaimed
-  only after its group's playhead has been set twice more, which means every
-  audio thread has finished the callback that might still hold it. A group
-  that is no longer playing reclaims when the cache closes.
-- `commitSpans` never invalidates readers; a reader belongs to a group and a
-  source, not to a span.
+- Eviction removes the table entry. A slot can be reused when the last
+  active reader releases its claim.
+- Close readers before their sources. Closing a group retires its readers.
+  Closing the final source registration retires all readers of that source.
+  A retired reader fills zeros until its group publishes two more playheads.
+  After those publications its storage may be reused. A stopped group's
+  storage stays alive until the cache closes.
+- `commitSpans` keeps readers valid across edits.
 
-The contract this relies on: every read for a callback happens between that
-callback's `setPlayhead` and the next one, which is how a callback-driven
-engine already works.
+Publish one playhead before dispatching a callback's reads. Finish every
+read before publishing the next playhead. Stop callbacks and close the
+transport before closing the cache on its control thread. Closing a cache
+joins its planner and workers. Keep application decoder state and source
+files valid through that join.
 
 ### Offline rendering
 
-A bounce or freeze must not miss. Off the audio thread, either wait for the
-cache or decode on the caller:
+For a bounce or freeze, wait for the cache or decode on the caller. Check
+the result before writing output.
 
 ```btrc
 bool ready = song.prefetch(songFrom, songTo, 2000);                  // waits up to 2 s for the range
 int frames = reader.readBlocking(sourceFrame, left, right, count);   // decodes what is missing on this thread
 ```
 
-Both may block, so neither is `@realtime`: the compiler refuses a call to
-either from realtime code.
+Both calls may block. Use them outside `@realtime` code.
 
 ### Telemetry
 
 ```btrc
-StreamingGroupTelemetry stats = song.telemetry();   // lock-free; any thread
+struct StreamingGroupTelemetry stats = song.telemetry();
 ```
 
 It holds `reads` and `misses` (frames), `residentBlocks` (blocks under the
 window), `pinnedBlocks`, `leadFrames` (how far ahead of the playhead
 everything is resident), `decodeErrors`, and the cache's `budgetBlocks` and
-`residentBlocks`. Every field is a relaxed atomic load.
+`cacheResidentBlocks`. Every field is a relaxed atomic load.
 
 ### Streaming clips in the transport
 
 `StreamingClip` puts one group behind `RealtimeClipTransport`, for apps that
-play songs rather than arrangements. It is staged like `RealtimeClip`, so
+play songs. It is staged like `RealtimeClip`, so
 tokens, `play`, `seek`, `setLoop`, `setSpeed` and events work unchanged.
 
 ```btrc
@@ -253,18 +233,39 @@ callback, pins the loop region when a loop is set, and adds a cue for every
 seek target it is given ahead of time with `clip.addCue`. A block that is not
 resident plays as silence, counts in the clip's telemetry, and posts one
 `REALTIME_CLIP_STARVED` event per starvation. The time-stretch path reads
-through the same readers, so speed changes work on a streaming clip. Stems
-must share a sample rate; a clip whose rate differs from the device's is
-resampled in the callback.
+through the same readers. A mono or stereo transport resamples each stem
+at the device rate. Keep the cache open until the transport has released
+the clip.
+
+`StreamingClip.open` starts every stem together and uses the first source's
+rate for the timeline. To align recordings with different start times, pass
+`StreamingStem(source, start, offset)` entries to
+`StreamingClip.openAligned(cache, stems, timelineRate)`. The start counts
+timeline frames and the offset counts source frames. Both are signed 64-bit
+integers. Cue and prefetch ranges use timeline frames. Transport seek and
+loop commands use device frames.
+
+## Waveform tiles
+
+On an ingest worker, feed planar samples to `PeakPyramid.push`, then call
+`finish()` to flush the last partial buckets. The sink receives one tile
+at a time. Retain a copy if the sink needs the data after it returns.
+Levels 0 through 6 use 16, 64, 256, 1024, 4096, 16384 and 65536 frames per
+bucket. Each tile holds up to 1024 buckets of four signed 16-bit values
+in left minimum, left maximum, right minimum, right maximum order.
+
+`PeakPyramid.window(first, end, framesPerPixel)` gives half-open bucket
+and tile ranges. For a GPU view, stage a packed tile with
+`PeakTileUpload.stage` on a worker. Call `commit(lease)` on the slot
+owner's thread. A stale lease discards the pending upload. Each bucket
+occupies two RGBA8 texels in rows of 32 buckets, with the minimum and
+maximum stored as little-endian pairs in each channel's texel.
 
 ## Block-batched practice input
 
-Input reaches practice code in whole blocks through a ring, with one header
-per block and no object per sample.
-
-Today `pollPracticeInput` returns one sample per call and allocates a
-`RealtimeClipPracticeInputSample` for each. It stays for compatibility,
-reading from the new ring, but new code should read blocks.
+Each callback queues the captured channel in an `AudioRing`. A loop wrap
+starts a new block so each block covers one clock mapping. Allocate a
+`PracticeInputBlocks` once, then reuse it on the control thread.
 
 ```btrc
 struct PracticeInputBlockHeader {
@@ -276,30 +277,35 @@ struct PracticeInputBlockHeader {
 };
 
 PracticeInputBlocks blocks = PracticeInputBlocks(64u, 65536u);   // headers, samples
-int count = transport.readPracticeInput(blocks);                  // @realtime, whole blocks only
+int count = transport.readPracticeInput(blocks);
 for (int i = 0; i < count; i++) {
-    PracticeInputBlockHeader header = blocks.header(i);
+    struct PracticeInputBlockHeader header = blocks.header(i);
     const float* samples = blocks.samples(header);
     detector.accept(samples, header.frames, header.transportFrame);
 }
 ```
 
-The capture side writes each callback's monitored input period into an
-`AudioRing` and pushes one header through an SPSC queue: one cursor update
-per period on the audio thread. `readPracticeInput` copies whole blocks into
-the caller's preallocated buffers and returns how many it copied; a block
-that does not fit stays for the next call. Blocks dropped because the reader
-fell behind are counted in `pollPracticeTelemetry`.
+The callback publishes one header per block through an SPSC queue. If the
+ring lacks space for a block, it drops that block and adds its length to
+`droppedInputFrames()` in the next telemetry snapshot.
+
+A block too large for the destination stays queued. A scalar
+`pollPracticeInput()` consumes one sample and leaves the rest of that
+block for the next read. Both methods share a single consumer cursor.
+
+For a realtime reader, borrow `transport.renderer()` and `blocks.view()`
+before starting the reader. Call `RealtimeClipTransport.readPracticeBlocks(renderer, view)`
+to fill `view.headers` and `view.samples`. Keep both owners alive and stop
+the reader before closing the transport.
 
 ## Device inventory and hot-plug
 
 ### Audio
 
-`AudioDeviceWatcher` lists devices on its own thread and again whenever the
-system reports a change. Nothing in it blocks the caller.
-
-Today `IAudioDeviceProvider.inventory()` asks the system synchronously (on
-Linux that probes every PCM device), and nothing reports hot-plug.
+`AudioDeviceWatcher` lists devices on a worker at startup and when the
+system reports a change. Read `latest()` and call `poll()` without waiting
+on that worker. Close on the control thread because `close()` joins the
+worker after any outstanding listing. Web uses the browser event thread.
 
 ```btrc
 AudioDeviceWatcherOpenResult opened = AudioDevices.watch(provider);
@@ -319,22 +325,31 @@ interface IAudioDeviceListener {
 }
 ```
 
-Call `poll` from the UI frame, or let `watcher.deliverOnUi(listener)` post
-events through `GUI.post`. Snapshots carry the existing inventory generation,
-so a request built from a stale snapshot still fails with
-`AUDIO_DEVICE_STALE_INVENTORY`.
+Call `poll` on the UI thread. If the UI sleeps between events, pass an
+`IAudioDeviceWatcherWake` to `watcher.wakeWith(wake)`. Its `wake()` runs on
+the watcher thread and must arrange for the UI thread to poll without
+waiting for it. A stale snapshot still fails with `AUDIO_DEVICE_STALE_INVENTORY`.
 
-Change sources: CoreAudio property listeners on the device list and the
-default devices (macOS); `AVAudioSession` route changes (iOS);
-`IMMNotificationClient` (Windows); the sound server's subscription plus
-`/dev/snd` changes (Linux); `AudioDeviceCallback` (Android);
-`devicechange` (Web).
+| Platform | Change source |
+| --- | --- |
+| macOS | CoreAudio device list and default device listeners |
+| iOS | `AVAudioSession` route changes |
+| Windows | `IMMNotificationClient` |
+| Linux | Sound server subscription and `/dev/snd` changes |
+| Android | `AudioDeviceCallback` |
+| Web | `devicechange` |
 
 ### MIDI
 
-`Midi.watchDevices()` keeps its API. Its re-listing moves to the watcher's
-thread, so `poll` only compares published snapshots and never blocks, and it
-gains `latest()` like the audio watcher.
+`Midi.watchDevices()` opens the native registration and gets the initial
+list on the calling thread. Later updates run on a worker. Web MIDI uses
+the browser's own list on its event thread.
+
+On the opening thread, `latest()` returns the newest published list without
+consuming listener events. Treat it as read-only. `poll(listener)` compares
+that list with the previous poll and reports removals before additions.
+If a service takes more than 250 ms to finish a scan, `close()` returns
+`MIDI_BUSY`. Keep the watcher and retry on the same thread.
 
 ## Pitch detection and time-stretch
 

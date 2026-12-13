@@ -6,7 +6,9 @@
  */
 
 import Library.Media.Audio.RealtimeAudio;
+import Library.Media.Realtime.AudioRing;
 import Library.Media.Realtime.SPSC;
+import Library.Media.Transport.PracticeInputProjection;
 import Library.Media.Transport.RealtimeClipPractice;
 
 struct BtrcRealtimeClipPracticeConfigurationValue {
@@ -58,6 +60,10 @@ struct BtrcRealtimeClipPracticeContext {
 	int maximumBlockFrames;
 	int outputChannels;
 	struct SPSCQueueStorage* inputQueue;
+	struct AudioRingStorage* inputSamples;
+	float capture[8192];
+	struct PracticeInputBlockHeader writing;
+	struct PracticeInputBlockHeader reading;
 	struct SPSCQueueStorage* telemetryQueue;
 	struct BtrcRealtimeClipPracticeConfigurationValue configuration;
 	int phase;
@@ -98,17 +104,10 @@ struct BtrcRealtimeClipPracticeContext {
 	}
 }
 
-@realtime static bool btrcRealtimeClockScaleRaw(long long deviceDelta, long long maximumAbsoluteDelta, double transportFramesPerDeviceFrame, long long* output) {
-	if (output == null || maximumAbsoluteDelta < 0LL || transportFramesPerDeviceFrame != transportFramesPerDeviceFrame || transportFramesPerDeviceFrame <= 0.0 || transportFramesPerDeviceFrame > 384000000.0 || deviceDelta < -maximumAbsoluteDelta || deviceDelta > maximumAbsoluteDelta) { return false; }
-	double projected = (double)deviceDelta * transportFramesPerDeviceFrame;
-	if (projected != projected || projected < -9223372036854775807.0 - 1.0 || projected >= 9223372036854775807.0) { return false; }
-	*output = (long long)projected;
-	return true;
-}
-
 static void btrcRealtimeClipPracticeContextClose(struct BtrcRealtimeClipPracticeContext* context) {
 	if (context == null) { return; }
 	SPSCQueues.close(&context->inputQueue);
+	AudioRings.close(&context->inputSamples);
 	SPSCQueues.close(&context->telemetryQueue);
 	context->configuration.configured = 0;
 	context->phase = (int)REALTIME_CLIP_PRACTICE_IDLE;
@@ -120,9 +119,18 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	context->maximumBlockFrames = maximumBlockFrames;
 	context->outputChannels = outputChannels;
 	context->inputQueue = null;
+	context->inputSamples = null;
+	context->writing.frames = 0u;
+	context->reading.frames = 0u;
 	context->telemetryQueue = null;
-	SPSCQueueOpenKind inputOpened = SPSCQueues.tryOpen(inputCapacity, sizeof(struct BtrcRealtimeClipPracticeInputValue), &context->inputQueue);
+	/* Even a one-frame loop can fill the advertised capture capacity. */
+	SPSCQueueOpenKind inputOpened = SPSCQueues.tryOpen(inputCapacity, sizeof(struct PracticeInputBlockHeader), &context->inputQueue);
 	if (inputOpened != SPSC_QUEUE_OPENED) { return inputOpened; }
+	SPSCQueueOpenKind samplesOpened = AudioRings.tryOpen(1u, inputCapacity, &context->inputSamples);
+	if (samplesOpened != SPSC_QUEUE_OPENED) {
+		btrcRealtimeClipPracticeContextClose(context);
+		return samplesOpened;
+	}
 	SPSCQueueOpenKind telemetryOpened = SPSCQueues.tryOpen(telemetryCapacity, sizeof(struct BtrcRealtimeClipPracticeTelemetryValue), &context->telemetryQueue);
 	if (telemetryOpened != SPSC_QUEUE_OPENED) {
 		btrcRealtimeClipPracticeContextClose(context);
@@ -180,17 +188,7 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	context->monitorState = configuration->monitorEnabled != 0 ? (int)REALTIME_CLIP_INPUT_MONITOR_INPUT_UNAVAILABLE : (int)REALTIME_CLIP_INPUT_MONITOR_DISABLED;
 }
 
-@realtime static bool btrcRealtimeClipPracticeTryMap(struct BtrcRealtimeClipPracticeContext* context, long long deviceFrame, long long* output) {
-	if (context == null || output == null) { return false; }
-	if ((context->anchorDeviceFrame < 0LL && deviceFrame > 9223372036854775807LL + context->anchorDeviceFrame) || (context->anchorDeviceFrame > 0LL && deviceFrame < (-9223372036854775807LL - 1LL) + context->anchorDeviceFrame)) { return false; }
-	long long delta = deviceFrame - context->anchorDeviceFrame;
-	long long scaled = 0LL;
-	long long oneDayOfDeviceFrames = (long long)context->sampleRate * 86400LL;
-	if (!btrcRealtimeClockScaleRaw(delta, oneDayOfDeviceFrames, context->transportFramesPerDeviceFrame, &scaled)) { return false; }
-	if ((scaled > 0LL && context->anchorTransportFrame > 9223372036854775807LL - scaled) || (scaled < 0LL && context->anchorTransportFrame < (-9223372036854775807LL - 1LL) - scaled)) { return false; }
-	*output = context->anchorTransportFrame + scaled;
-	return true;
-}
+@realtime static bool btrcRealtimeClipPracticeTryMap(struct BtrcRealtimeClipPracticeContext* context, long long deviceFrame, long long* output) { return context != null && btrcRealtimeClipPracticeProject(context->sampleRate, context->anchorDeviceFrame, context->anchorTransportFrame, context->transportFramesPerDeviceFrame, deviceFrame, output); }
 
 /* Clip positions are in clip source frames, which run at the transport
  * format's sample rate (the device rate the block arrives at); the
@@ -316,6 +314,22 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	return context->phase != (int)REALTIME_CLIP_PRACTICE_COUNT_IN;
 }
 
+/* Publish samples before their header. Both queues have equal capacity and
+ * the consumer pops the header first, so room for any samples guarantees
+ * room for their one header. Drop a whole run on overflow. */
+@realtime static void btrcRealtimeClipPracticeFlush(struct BtrcRealtimeClipPracticeContext* context) {
+	uint frames = context->writing.frames;
+	if (frames == 0u) { return; }
+	if (AudioRings.writableFrames(context->inputSamples) < frames) {
+		btrcRealtimeAdd(&context->droppedInputFrames, (unsigned long long)frames);
+	} else {
+		AudioRings.write(context->inputSamples, context->capture, frames);
+		SPSCQueues.tryPushBorrowed(context->inputQueue, &context->writing);
+		btrcRealtimeAdd(&context->capturedInputFrames, (unsigned long long)frames);
+	}
+	context->writing.frames = 0u;
+}
+
 /* `deviceFrame` is the frame's output device frame, which the mapping and the
  * latency compensation run on; `inputDeviceFrame` is the hardware input frame
  * the captured sample reports. */
@@ -337,23 +351,26 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	}
 	float sample = btrcRealtimeClipPracticeClamp(inputSample);
 	if (context->phase == (int)REALTIME_CLIP_PRACTICE_PLAYING && mappedTransportFrame >= 0LL) {
-		long long observedTransportFrame = mappedTransportFrame;
-		if (context->configuration.inputLatencyKnown != 0) {
-			/* Signed, so a stream that restarted its frame count near zero still
-			 * maps the frames heard before the restart. */
-			long long observedDeviceFrame = btrcRealtimeClipPracticeDeviceFrame(deviceFrame) - context->configuration.inputLatencyFrames;
-			if (!btrcRealtimeClipPracticeTryMap(context, observedDeviceFrame, &observedTransportFrame) || observedTransportFrame < 0LL) { observedTransportFrame = 0LL; }
+		struct PracticeInputBlockHeader* run = &context->writing;
+		long long generation = btrcRealtimeClipPracticeDeviceFrame(mappingGeneration);
+		if (run->frames != 0u && run->mappingGeneration != generation) { btrcRealtimeClipPracticeFlush(context); }
+		if (run->frames == 0u) {
+			run->deviceFrame = btrcRealtimeClipPracticeDeviceFrame(inputDeviceFrame);
+			run->mappingGeneration = generation;
+			run->offset = 0u;
+			run->transportFrame = mappedTransportFrame;
+			run->deviceSampleRate = context->sampleRate;
+			run->anchorDeviceFrame = context->anchorDeviceFrame;
+			run->anchorTransportFrame = context->anchorTransportFrame;
+			run->transportFramesPerDeviceFrame = context->transportFramesPerDeviceFrame;
+			run->observedDeviceFrame = btrcRealtimeClipPracticeDeviceFrame(deviceFrame);
+			if (context->configuration.inputLatencyKnown != 0) {
+				run->observedDeviceFrame -= context->configuration.inputLatencyFrames;
+				if (!btrcRealtimeClipPracticeTryMap(context, run->observedDeviceFrame, &run->transportFrame) || run->transportFrame < 0LL) { run->transportFrame = 0LL; }
+			}
 		}
-		struct BtrcRealtimeClipPracticeInputValue captured;
-		captured.deviceFrame = inputDeviceFrame;
-		captured.mappingGeneration = mappingGeneration;
-		captured.transportFrame = observedTransportFrame;
-		captured.sample = sample;
-		if (SPSCQueues.tryPushBorrowed(context->inputQueue, &captured)) {
-			btrcRealtimeIncrement(&context->capturedInputFrames);
-		} else {
-			btrcRealtimeIncrement(&context->droppedInputFrames);
-		}
+		context->capture[run->frames] = sample;
+		run->frames++;
 	}
 	float magnitude = sample < 0.0f ? -sample : sample;
 	int peak = (int)(magnitude * 1000.0f);
@@ -391,6 +408,7 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 
 @realtime static void btrcRealtimeClipPracticePublish(struct BtrcRealtimeClipPracticeContext* context, unsigned long long deviceFrame, unsigned long long mappingGeneration) {
 	if (context == null) { return; }
+	btrcRealtimeClipPracticeFlush(context);
 	btrcRealtimeIncrement(&context->callbacks);
 	struct BtrcRealtimeClipPracticeTelemetryValue telemetry;
 	telemetry.deviceFrame = deviceFrame;
@@ -415,6 +433,41 @@ static SPSCQueueOpenKind btrcRealtimeClipPracticeContextOpen(int sampleRate, int
 	context->inputPeakPermille = 0;
 }
 
-static bool btrcRealtimeClipPracticeInputPop(struct BtrcRealtimeClipPracticeContext* context, struct BtrcRealtimeClipPracticeInputValue* output) { return context != null && output != null && SPSCQueues.tryPopBorrowed(context->inputQueue, output); }
+@realtime static bool btrcRealtimeClipPracticeNextRun(struct BtrcRealtimeClipPracticeContext* context) { return context->reading.frames != 0u || SPSCQueues.tryPopBorrowed(context->inputQueue, &context->reading); }
+
+@realtime static int btrcRealtimeClipPracticeRead(struct BtrcRealtimeClipPracticeContext* context, struct PracticeInputBlocksView blocks) {
+	if (context == null || blocks.samples == null || blocks.headers == null || blocks.headerCapacity > 2147483647u) { return 0; }
+	uint count = 0u;
+	uint offset = 0u;
+	uint capacity = blocks.headerCapacity;
+	for (uint i = 0u; i < capacity; i++) {
+		if (offset >= blocks.sampleCapacity || !btrcRealtimeClipPracticeNextRun(context)) { break; }
+		struct PracticeInputBlockHeader* header = &context->reading;
+		if (header->frames > blocks.sampleCapacity - offset) { break; }
+		AudioRings.read(context->inputSamples, blocks.samples + offset, header->frames);
+		header->offset = offset;
+		blocks.headers[i] = *header;
+		count++;
+		offset += header->frames;
+		header->frames = 0u;
+	}
+	return (int)count;
+}
+
+static bool btrcRealtimeClipPracticeInputPop(struct BtrcRealtimeClipPracticeContext* context, struct BtrcRealtimeClipPracticeInputValue* output) {
+	if (context == null || output == null || !btrcRealtimeClipPracticeNextRun(context)) { return false; }
+	struct PracticeInputBlockHeader* run = &context->reading;
+	output->deviceFrame = (unsigned long long)run->deviceFrame;
+	output->mappingGeneration = (unsigned long long)run->mappingGeneration;
+	output->transportFrame = run->transportFrame;
+	AudioRings.read(context->inputSamples, &output->sample, 1u);
+	if (run->frames > 1u) {
+		run->transportFrame = PracticeInputBlocks.transportFrameAt(*run, 1u);
+		if (run->deviceFrame < 9223372036854775807LL) { run->deviceFrame++; }
+		if (run->observedDeviceFrame < 9223372036854775807LL) { run->observedDeviceFrame++; }
+	}
+	run->frames--;
+	return true;
+}
 
 static bool btrcRealtimeClipPracticeTelemetryPop(struct BtrcRealtimeClipPracticeContext* context, struct BtrcRealtimeClipPracticeTelemetryValue* output) { return context != null && output != null && SPSCQueues.tryPopBorrowed(context->telemetryQueue, output); }

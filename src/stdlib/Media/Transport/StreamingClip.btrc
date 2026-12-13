@@ -1,0 +1,257 @@
+//! Play a group of disk-backed stems through RealtimeClipTransport.
+//! Build the group on the control thread. Each transport callback snapshots
+//! gains and publishes its playhead before reading resident source blocks.
+
+import Library.Core.Collections.Vector;
+import Library.Media.Audio.RealtimeAudio;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Transport.RealtimeClipStream;
+import Library.Media.Transport.RealtimeClipTransport;
+import Library.Media.Transport.StreamingCache;
+
+/// One source on a shared timeline. The start is in timeline frames and
+/// the offset is in source frames. The stem ends at the end of the source.
+class StreamingStem {
+	/// Source to register when the clip opens.
+	public StreamingSource source;
+	/// First timeline frame occupied by this stem.
+	public long long start;
+	/// First frame to play in the source.
+	public long long offset;
+
+	/// Places a source at the start of the song unless a start is given.
+	public StreamingStem(StreamingSource source, long long start = 0LL, long long offset = 0LL) {
+		self.source = source;
+		self.start = start;
+		self.offset = offset;
+	}
+}
+
+/// A single stem's callback state. The sample cache covers only the
+/// current callback, so invalidations take effect by the next callback.
+struct StreamingStemView {
+	struct StreamingReaderView reader;
+	int rate;
+	long long start;
+	long long deviceStart;
+	long long offset;
+	long long frames;
+	float gain;
+	long long first;
+	int count;
+	int resident;
+	float left[128];
+	float right[128];
+};
+
+/// Transport-owned callback loan into a streaming clip.
+struct StreamingMixView {
+	struct StreamingGroupView group;
+	struct StreamingStemView* stems;
+	Atomic<uint>* gains;
+	int count;
+	int timelineRate;
+	int deviceRate;
+	int channels;
+};
+
+@realtime static void btrcStreamingBegin(void* opaque, long long frame, double speed) {
+	struct StreamingMixView* mix = (struct StreamingMixView*)opaque;
+	StreamingGroups.setPlayhead(mix->group, StreamingReaders.scale(frame, mix->deviceRate, mix->timelineRate, false), speed);
+	int count = mix->count;
+	for (int i = 0; i < count; i++) {
+		mix->stems[i].gain = (float)mix->gains[i].load(MemoryOrder.ACQUIRE) / 65536.0f;
+		mix->stems[i].count = 0;
+	}
+}
+
+@realtime static float btrcStreamingFetch(struct StreamingStemView* stem, long long frame, int channel, bool* missed) {
+	if (stem->count == 0 || frame < stem->first || frame - stem->first >= (long long)stem->count) {
+		long long remaining = stem->frames - frame;
+		int count = remaining > 128LL ? 128 : (int)remaining;
+		stem->first = frame;
+		/* Keep the silent suffix for this period too. Retrying the same
+		 * missing block for each sample would multiply the callback cost. */
+		stem->count = count;
+		stem->resident = StreamingReaders.read(stem->reader, frame, stem->left, stem->right, count);
+	}
+	int index = (int)(frame - stem->first);
+	if (index >= stem->resident) {
+		*missed = true;
+		return 0.0f;
+	}
+	if (channel == 0) { return stem->left[index]; }
+	if (channel == 1) { return stem->right[index]; }
+	return (stem->left[index] + stem->right[index]) * 0.5f;
+}
+
+@realtime static float btrcStreamingSample(void* opaque, long long frame, int channel, bool* missed) {
+	struct StreamingMixView* mix = (struct StreamingMixView*)opaque;
+	float sum = 0.0f;
+	int count = mix->count;
+	for (int i = 0; i < count; i++) {
+		struct StreamingStemView* stem = &mix->stems[i];
+		if (stem->gain == 0.0f || frame < stem->deviceStart) { continue; }
+		long long elapsed = frame - stem->deviceStart;
+		float fraction = 0.0f;
+		long long index = StreamingReaders.locate(elapsed, mix->deviceRate, stem->rate, &fraction);
+		if (index >= stem->frames - stem->offset) { continue; }
+		index += stem->offset;
+		int output = mix->channels == 1 ? 2 : channel;
+		float value = btrcStreamingFetch(stem, index, output, missed);
+		if (fraction > 0.0f && index + 1LL < stem->frames) {
+			float second = btrcStreamingFetch(stem, index + 1LL, output, missed);
+			value += (second - value) * fraction;
+		}
+		sum += stem->gain * value;
+	}
+	return sum;
+}
+
+/// Result of validating and registering all stems in a clip.
+class StreamingClipOpenResult {
+	private StreamingClip? _clip;
+	private string _message;
+
+	/// Records a clip or the reason it could not be opened.
+	public StreamingClipOpenResult(StreamingClip? clip, string message) {
+		self._clip = clip;
+		self._message = message;
+	}
+
+	/// Whether all stems were registered.
+	public bool succeeded() { return self._clip != null; }
+
+	/// The error, or an empty string on success.
+	public string message() { return self._message; }
+
+	/// The open clip. Throws the recorded reason on failure.
+	public StreamingClip clip() {
+		var clip = self._clip;
+		if (clip == null) { throw self._message; }
+		return clip;
+	}
+}
+
+/// A streaming song with one clock and independently adjustable stem gains.
+/// Keep the cache open until the transport has retired the clip.
+class StreamingClip implements IRealtimeClipStream {
+	private StreamingCache _cache;
+	private StreamingGroup _group;
+	private Vector<StreamingSource> _sources = [];
+	private Vector<StreamingReader> _readers = [];
+	private OwnedBuffer<struct StreamingMixView> _mix;
+	private OwnedBuffer<struct StreamingStemView> _stems;
+	private AtomicBuffer<uint> _gains;
+	private unsigned long long _token = 0ULL;
+	private long long _frames = 0LL;
+
+	private StreamingClip(StreamingCache cache, Vector<StreamingStem> stems, int rate) {
+		self._cache = cache;
+		self._group = cache.openGroup(StreamingGroupOptions(rate));
+		self._mix = new OwnedBuffer<struct StreamingMixView>((size_t)1);
+		self._stems = new OwnedBuffer<struct StreamingStemView>((size_t)stems.length);
+		self._gains = new AtomicBuffer<uint>((size_t)stems.length);
+		if (!self._mix.opened() || !self._stems.opened() || !self._gains.opened()) { throw "Cannot allocate streaming stem storage"; }
+		struct StreamingMixView* mix = self._mix.borrow();
+		mix->group = self._group.handle();
+		mix->count = stems.length;
+		mix->timelineRate = rate;
+		mix->stems = self._stems.borrow();
+		mix->gains = self._gains.borrow();
+		self._group.beginSpans();
+		for (int i = 0; i < stems.length; i++) {
+			var entry = stems.get(i);
+			if (entry.start < 0LL || entry.offset < 0LL || entry.offset >= entry.source.frames()) { throw "Invalid streaming stem position"; }
+			var source = entry.source.duplicate();
+			self._sources.push(source);
+			var reader = self._group.reader(source);
+			self._readers.push(reader);
+			struct StreamingStemView* stem = &mix->stems[i];
+			stem->reader = reader.view();
+			stem->rate = source.format().sampleRate();
+			stem->start = entry.start;
+			stem->offset = entry.offset;
+			stem->frames = source.frames();
+			mix->gains[i].init(65536u);
+			long long length = StreamingReaders.scale(stem->frames - stem->offset, stem->rate, rate, true);
+			if (!self._group.addSpan(source, entry.start, entry.offset, length, (double)stem->rate / (double)rate)) { throw "Invalid streaming span"; }
+			if (entry.start + length > self._frames) { self._frames = entry.start + length; }
+		}
+		if (!self._group.commitSpans()) { throw "Cannot publish streaming stems"; }
+	}
+
+	/// Starts every stem at frame zero, using the first source's timeline rate.
+	class StreamingClipOpenResult open(StreamingCache cache, Vector<StreamingSource> sources) {
+		if (sources.length == 0) { return StreamingClipOpenResult(null, "A streaming clip requires a source"); }
+		Vector<StreamingStem> stems = [];
+		for (int i = 0; i < sources.length; i++) { stems.push(StreamingStem(sources.get(i))); }
+		try {
+			return StreamingClip.openAligned(cache, stems, sources.get(0).format().sampleRate());
+		} catch (string error) {
+			return StreamingClipOpenResult(null, error);
+		}
+	}
+
+	/// Opens stems with independent start times, offsets and sample rates.
+	class StreamingClipOpenResult openAligned(StreamingCache cache, Vector<StreamingStem> stems, int timelineRate) {
+		if (stems.length == 0 || timelineRate < 1) { return StreamingClipOpenResult(null, "Invalid streaming timeline"); }
+		try {
+			return StreamingClipOpenResult(StreamingClip(cache, stems, timelineRate), "");
+		} catch (string error) {
+			return StreamingClipOpenResult(null, error);
+		}
+	}
+
+	/// Updates a linear gain in the range 0 to 16 for the next callback.
+	public bool setStemGain(int index, float gain) {
+		if (index < 0 || index >= self._sources.length || !(gain >= 0.0f && gain <= 16.0f)) { return false; }
+		Atomic<uint>* gains = self._gains.borrow();
+		gains[index].store((uint)(gain * 65536.0f + 0.5f), MemoryOrder.RELEASE);
+		return true;
+	}
+
+	/// Reserves the source blocks at this timeline frame.
+	public bool addCue(long long frame) { return self._group.addCue(frame); }
+
+	/// Waits off the audio thread for a bounded interval in timeline frames.
+	public bool prefetch(long long start, long long end, int timeoutMs) { return self._group.prefetch(start, end, timeoutMs); }
+
+	/// Playback and residency counters for this song.
+	public struct StreamingGroupTelemetry telemetry() { return self._group.telemetry(); }
+
+	/// Lends the mix to a mono or stereo transport until the token retires.
+	public bool attach(RealtimeAudioFormat format, unsigned long long token, struct RealtimeClipStreamView* output) {
+		if (output == null || token == 0ULL || self._token != 0ULL || self._group.native() == null || format.channels() > 2) { return false; }
+		struct StreamingMixView* mix = self._mix.borrow();
+		mix->channels = format.channels();
+		mix->deviceRate = format.sampleRate();
+		int count = mix->count;
+		for (int i = 0; i < count; i++) {
+			mix->stems[i].deviceStart = StreamingReaders.scale(mix->stems[i].start, mix->timelineRate, mix->deviceRate, true);
+		}
+		output->context = (void*)mix;
+		output->frames = StreamingReaders.scale(self._frames, mix->timelineRate, mix->deviceRate, true);
+		output->beginBlock = btrcStreamingBegin;
+		output->sample = btrcStreamingSample;
+		self._token = token;
+		return true;
+	}
+
+	/// The current transport token, or zero when unstaged.
+	public unsigned long long stagedToken() { return self._token; }
+
+	/// Pins the loop after converting its device frames to timeline frames.
+	public void reserveLoop(RealtimePlaybackLoop loop) {
+		if (self._token == 0ULL) { return; }
+		if (!loop.enabled()) { self._group.unpin(); return; }
+		struct StreamingMixView* mix = self._mix.borrow();
+		self._group.pin(StreamingReaders.scale(loop.startFrame(), mix->deviceRate, mix->timelineRate, false), StreamingReaders.scale(loop.endFrame(), mix->deviceRate, mix->timelineRate, true));
+	}
+
+	/// Returns the loan after the final callback using the clip.
+	public void detach() {
+		if (self._token != 0ULL) { self._group.unpin(); }
+		self._token = 0ULL;
+	}
+}

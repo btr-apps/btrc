@@ -240,6 +240,15 @@ class FeNativeDeclaration {
 	}
 
 	public bool sameIdentity(FeNativeDeclaration other) {
+		/* Independent modules may require the same framework. nameRecords
+		 * emits it once after module selection. */
+		if (self.kind == "framework" && other.kind == "framework" && self.value == other.value && self.modules.length > 0 && other.modules.length > 0) {
+			bool overlap = false;
+			for module in self.modules {
+				if (other.modules.contains(module)) { overlap = true; break; }
+			}
+			if (!overlap) { return false; }
+		}
 		FeNativeAuxiliaryExecutable? left = self.auxiliary;
 		FeNativeAuxiliaryExecutable? right = other.auxiliary;
 		if ((left == null) != (right == null)) { return false; }

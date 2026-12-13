@@ -15,6 +15,7 @@
 
 #include "WorkerPool.h"
 
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -223,6 +224,14 @@ static long long checkGraphs(BtrcRealtimePool pool, int runs, long *allocationsS
         for (size_t f = 0; f < sizeof fanIn / sizeof fanIn[0]; f++) {
             Graph model;
             BtrcRealtimeGraph graph = buildGraph(&model, sizes[s], fanIn[f], sizes[s] > 300 ? 8 : 40);
+            long long before = btrcRealtimePoolRuns(pool);
+            CHECK(btrcRealtimePoolRunTimed(pool, graph, -1, evaluate, &model, 0) == BTRC_REALTIME_RUN_INVALID);
+            CHECK(btrcRealtimePoolRunTimed(pool, graph, -1, evaluate, &model, -1) == BTRC_REALTIME_RUN_INVALID);
+            CHECK(btrcRealtimePoolRun(pool, graph, -1, evaluate, &model, -1) == BTRC_REALTIME_RUN_INVALID);
+            CHECK(btrcRealtimePoolRuns(pool) == before);
+            /* Overflow in now + LLONG_MAX must not disable the deadline. */
+            CHECK(btrcRealtimePoolRunTimed(pool, graph, -1, evaluate, &model, LLONG_MAX) == BTRC_REALTIME_RUN_COMPLETE);
+            verifyAndReset(&model);
             /* Warm up: the first runs fault in the graph's run state. */
             for (int i = 0; i < 3; i++) {
                 CHECK(btrcRealtimePoolRun(pool, graph, -1, evaluate, &model, 0) == BTRC_REALTIME_RUN_COMPLETE);
@@ -234,7 +243,7 @@ static long long checkGraphs(BtrcRealtimePool pool, int runs, long *allocationsS
 #endif
             btrcRealtimePoolBeginPeriod(pool);
             for (int i = 0; i < runs; i++) {
-                int status = btrcRealtimePoolRun(pool, graph, -1, evaluate, &model, 0);
+                int status = btrcRealtimePoolRunTimed(pool, graph, -1, evaluate, &model, 1000000000LL);
 #if defined(COUNT_ALLOCATIONS)
                 atomic_store(&armed, 0);
 #endif
@@ -246,7 +255,7 @@ static long long checkGraphs(BtrcRealtimePool pool, int runs, long *allocationsS
                 /* The same graph one level at a time, in level order. */
                 if (i % 4 == 0) {
                     for (int level = 0; level < btrcRealtimeGraphLevelCount(graph); level++) {
-                        status = btrcRealtimePoolRun(pool, graph, level, evaluate, &model, 0);
+                        status = btrcRealtimePoolRunTimed(pool, graph, level, evaluate, &model, 1000000000LL);
 #if defined(COUNT_ALLOCATIONS)
                         atomic_store(&armed, 0);
 #endif

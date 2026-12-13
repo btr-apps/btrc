@@ -98,7 +98,7 @@ class GraphCase {
 		/* One thread: a run with no pool executes every task in level order. */
 		struct GraphModel model = self.describe();
 		struct RealtimeWorkerPoolView noPool = {null};
-		if (RealtimeWorkers.run(noPool, self.graph.view(), evaluate, (void*)&model, 0LL) != REALTIME_RUN_COMPLETE) { throw "the single-thread run failed"; }
+		if (RealtimeWorkers.runOffline(noPool, self.graph.view(), evaluate, (void*)&model) != REALTIME_RUN_COMPLETE) { throw "the single-thread run failed"; }
 		for (int t = 0; t < count; t++) {
 			if (self.runs.get((size_t)t) != 1) { throw f"the single-thread run ran task {t} {self.runs.get((size_t)t)} times"; }
 			self.expected.set((size_t)t, self.values.get((size_t)t));
@@ -148,16 +148,19 @@ struct Engine {
 @realtime void processPeriod(struct Engine* engine) {
 	RealtimeWorkers.beginPeriod(engine->pool);
 	for (int pass = 0; pass < 2; pass++) {
-		var status = RealtimeWorkers.run(engine->pool, engine->graph, evaluate, (void*)engine->model, 0LL);
+		var status = RealtimeWorkers.run(engine->pool, engine->graph, evaluate, (void*)engine->model, 1000000000LL);
 		if (status == REALTIME_RUN_COMPLETE && matchedAndReset(engine->model)) { engine->matched = engine->matched + 1; }
 	}
 	RealtimeWorkers.endPeriod(engine->pool);
 	engine->periods = engine->periods + 1;
 }
 
+@realtime bool checkIdle(struct RealtimeWorkerPoolView pool) { return RealtimeWorkers.isIdle(pool); }
+
 int checkPool(int workers, Random random, long* allocations) {
 	var pool = RealtimeWorkerPool(workers, 2666667LL);
 	if (pool.workers() != workers) { throw f"asked for {workers} workers, got {pool.workers()}"; }
+	if (workers == 0 && (!pool.isIdle() || !checkIdle(pool.view()))) { throw "an inline pool cannot retain a task"; }
 	int checked = 0;
 	int sizes[5] = {1, 7, 64, 300, 1025};
 	for (int s = 0; s < 5; s++) {
@@ -170,13 +173,13 @@ int checkPool(int workers, Random random, long* allocations) {
 			if (AllocationProbe.available()) { AllocationProbe.arm(); }
 			int matched = 0;
 			for (int i = 0; i < 40; i++) {
-				if (RealtimeWorkers.run(pool.view(), graphView, evaluate, (void*)model, 0LL) == REALTIME_RUN_COMPLETE && matchedAndReset(model)) { matched++; }
+				if (RealtimeWorkers.runOffline(pool.view(), graphView, evaluate, (void*)model) == REALTIME_RUN_COMPLETE && matchedAndReset(model)) { matched++; }
 			}
 			if (AllocationProbe.available()) { allocations[0] = allocations[0] + AllocationProbe.disarm(); }
 			if (matched != 40) { throw f"{workers} workers, {sizes[s]} tasks: {40 - matched} of 40 runs differed from one thread"; }
 			/* One level at a time, in order. */
 			for (int level = 0; level < item.graph.levelCount(); level++) {
-				if (RealtimeWorkers.runLevel(pool.view(), graphView, level, evaluate, (void*)model, 0LL) != REALTIME_RUN_COMPLETE) { throw "a level run failed"; }
+				if (RealtimeWorkers.runOffline(pool.view(), graphView, evaluate, (void*)model, level) != REALTIME_RUN_COMPLETE) { throw "a level run failed"; }
 			}
 			if (!matchedAndReset(model)) { throw f"{workers} workers, {sizes[s]} tasks: the level runs differed from one thread"; }
 			/* From a callback, between period brackets. */
@@ -213,10 +216,12 @@ void checkArguments() {
 	if (!refused) { throw "a sealed graph took a dependency"; }
 	struct RealtimeWorkerPoolView noPool = {null};
 	struct GraphModel model;
-	if (RealtimeWorkers.run(noPool, cycle.view(), evaluate, (void*)&model, 0LL) != REALTIME_RUN_INVALID) { throw "an unsealed graph ran"; }
-	if (RealtimeWorkers.runLevel(noPool, sealed.view(), 1, evaluate, (void*)&model, 0LL) != REALTIME_RUN_INVALID) { throw "a missing level ran"; }
+	if (RealtimeWorkers.run(noPool, sealed.view(), evaluate, (void*)&model, 0LL) != REALTIME_RUN_INVALID) { throw "a callback ran without a deadline"; }
+	if (RealtimeWorkers.runLevel(noPool, sealed.view(), 0, evaluate, (void*)&model, -1LL) != REALTIME_RUN_INVALID) { throw "a callback accepted a negative timeout"; }
+	if (RealtimeWorkers.run(noPool, cycle.view(), evaluate, (void*)&model, 1LL) != REALTIME_RUN_INVALID) { throw "an unsealed graph ran"; }
+	if (RealtimeWorkers.runLevel(noPool, sealed.view(), 1, evaluate, (void*)&model, 1LL) != REALTIME_RUN_INVALID) { throw "a missing level ran"; }
 	sealed.close();
-	if (RealtimeWorkers.run(noPool, sealed.view(), evaluate, (void*)&model, 0LL) != REALTIME_RUN_INVALID) { throw "a closed graph ran"; }
+	if (RealtimeWorkers.run(noPool, sealed.view(), evaluate, (void*)&model, 1LL) != REALTIME_RUN_INVALID) { throw "a closed graph ran"; }
 }
 
 int main() {

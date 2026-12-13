@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_media_dsp"
-exports = ["DSP", "Signal", "IDSP", "CPUDSP", "GPUDSP", "HybridDspScheduler", "SignalGraph", "RealFft", "PitchDetector", "TimeStretcher"]
+exports = ["DSP", "Signal", "IDSP", "CPUDSP", "GPUDSP", "HybridDspScheduler", "SignalGraph", "PeakPyramid", "PeakTileUpload"]
 
 [dependencies]
 core = { path = "../../Core" }
