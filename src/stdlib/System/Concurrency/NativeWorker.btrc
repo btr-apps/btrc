@@ -43,7 +43,7 @@ interface INativeWorkerBody {
 	///
 	/// @returns 0 on success; any other value, or an exception that escapes,
 	/// marks the worker failed
-	@blocking(io) int workLoop();
+	@blocking(io, gpuWait, threadWait, compute, spawn) int workLoop();
 }
 
 /// The outcome of `NativeWorker.start`.
@@ -149,6 +149,7 @@ class NativeWorker {
 	/// it. Owners never call it.
 	///
 	/// @returns what `workLoop` returned; 1 when there is no body
+	@blocking(io, gpuWait, threadWait, compute, spawn)
 	public int runBody() {
 		INativeWorkerBody? body = self._body;
 		if (body == null) { return 1; }
