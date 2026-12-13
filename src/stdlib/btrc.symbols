@@ -1,4 +1,4 @@
-btrc-symbols 1 36a4ae86-7550154-487
+btrc-symbols 1 6ba16281-7550263-487
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -3318,6 +3318,7 @@ UILayoutChange	UI/Layout/UILayoutArena.btrc
 UILayoutDirection	UI/Layout/UILayoutStyle.btrc
 UILayoutElement	UI/Layout/UILayoutArena.btrc
 UILayoutStyle	UI/Layout/UILayoutStyle.btrc
+UILayoutTextLine	UI/Layout/UILayoutArena.btrc
 UILinearGradient	UI/Canvas/Render.btrc
 UIMeasuredNode	UI/Canvas/Render.btrc
 UIMonkeyActionKind	UI/Native/UIMonkey.btrc
@@ -3412,7 +3413,6 @@ UITextFieldBinding	UI/Declarative/UIBindings.btrc
 UITextInput	UI/Canvas/Render.btrc
 UITextLayout	UI/Canvas/Typography.btrc
 UITextLine	UI/Canvas/Typography.btrc
-UITextLine	UI/Layout/UILayoutArena.btrc
 UITextMeasureCache	UI/Layout/UITextMeasureCache.btrc
 UITextMeasureEntry	UI/Layout/UITextMeasureCache.btrc
 UITextMenu	UI/Canvas/Render.btrc
@@ -3444,11 +3444,8 @@ UIWindowCloseAdapter	UI/Declarative/UIWindow.btrc
 UIWindowResizeSweep	UI/Native/UIMonkey.btrc
 UIWindowSpec	UI/Declarative/UIWindow.btrc
 UIWorkspaceShell	UI/Declarative/AdaptivePresets.btrc
-UI_ALIGN_CENTER	UI/Canvas/Typography.btrc
 UI_ALIGN_CENTER	UI/Layout/UILayoutStyle.btrc
-UI_ALIGN_END	UI/Canvas/Typography.btrc
 UI_ALIGN_END	UI/Layout/UILayoutStyle.btrc
-UI_ALIGN_START	UI/Canvas/Typography.btrc
 UI_ALIGN_START	UI/Layout/UILayoutStyle.btrc
 UI_BUTTON	UI/Canvas/Element.btrc
 UI_CLICKED	UI/Canvas/Element.btrc
@@ -3462,6 +3459,9 @@ UI_COMMAND_IMAGE	UI/Render/UIRenderCommand.btrc
 UI_COMMAND_RECTANGLE	UI/Render/UIRenderCommand.btrc
 UI_COMMAND_SHADOW	UI/Render/UIRenderCommand.btrc
 UI_COMMAND_TEXT	UI/Render/UIRenderCommand.btrc
+UI_CROSS_ALIGN_CENTER	UI/Canvas/Typography.btrc
+UI_CROSS_ALIGN_END	UI/Canvas/Typography.btrc
+UI_CROSS_ALIGN_START	UI/Canvas/Typography.btrc
 UI_DIRECTION_COLUMN	UI/Layout/UILayoutStyle.btrc
 UI_DIRECTION_ROW	UI/Layout/UILayoutStyle.btrc
 UI_DRAW_BORDER	UI/Render/UIRenderShaders.btrc
