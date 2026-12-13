@@ -1,0 +1,496 @@
+//! Preallocated radix-2 spectral workspace, Röbel iterative True Envelope estimator,
+//! and cepstral minimum-phase vocal-tract response extractor.
+//!
+//! All scratch arrays are allocated at construction so repeated per-epoch or
+//! per-frame spectral analyses execute with zero heap allocations.
+
+import Library.Core.Collections.Array;
+import Library.Core.Math;
+
+/// Preallocated power-of-two double-precision real and complex FFT workspace.
+///
+/// Supports sizes from 16 to 16384. All twiddle tables, bit-reversal indices,
+/// and transform scratch buffers are allocated once on construction so repeated
+/// calls to `forwardReal`, `inverseReal`, and `forwardComplex` perform zero
+/// heap allocations.
+class VocalFftScratch {
+	private int _fftSize;
+	private int _allocations;
+	private Array<int> _bitRev;
+	private Array<double> _cosFull;
+	private Array<double> _sinFull;
+	private Array<double> _workRe;
+	private Array<double> _workIm;
+
+	/// Allocates twiddle tables and scratch storage for transforms of `fftSize` samples.
+	///
+	/// @param fftSize power-of-two transform length in `[16, 16384]`
+	public VocalFftScratch(int fftSize) {
+		if (fftSize < 16 || fftSize > 16384 || (fftSize & (fftSize - 1)) != 0) {
+			throw f"VocalFftScratch: fftSize {fftSize} must be a power of two in [16, 16384]";
+		}
+		self._fftSize = fftSize;
+		self._allocations = 1;
+		self._bitRev = Array(fftSize);
+		self._cosFull = Array(fftSize);
+		self._sinFull = Array(fftSize);
+		self._workRe = Array(fftSize);
+		self._workIm = Array(fftSize);
+
+		int bits = 0;
+		int tmp = fftSize;
+		while (tmp > 1) {
+			bits++;
+			tmp = tmp >> 1;
+		}
+		for (int i = 0; i < fftSize; i++) {
+			int r = 0;
+			int v = i;
+			for (int b = 0; b < bits; b++) {
+				r = (r << 1) | (v & 1);
+				v = v >> 1;
+			}
+			self._bitRev.set(i, r);
+		}
+		double tauOverN = Math.TAUDouble() / (double)fftSize;
+		for (int k = 0; k < fftSize; k++) {
+			double ang = tauOverN * (double)k;
+			self._cosFull.set(k, Math.cosDouble(ang));
+			self._sinFull.set(k, Math.sinDouble(ang));
+		}
+	}
+
+	/// Returns the fixed power-of-two transform size.
+	public int fftSize() { return self._fftSize; }
+
+	/// Returns the number of non-negative real-FFT bins (`fftSize / 2 + 1`).
+	public int bins() { return self._fftSize / 2 + 1; }
+
+	/// Returns how many times this workspace allocated storage (always `1` after construction).
+	public int allocationCount() { return self._allocations; }
+
+	/// Executes an in-place radix-2 complex FFT on `re` and `im` of length `fftSize()`.
+	///
+	/// When `inverse` is true, scales the output by `1 / fftSize()`.
+	///
+	/// @param re real parts of length `fftSize()`
+	/// @param im imaginary parts of length `fftSize()`
+	/// @param inverse true for inverse DFT, false for forward DFT
+	public void runComplexInPlace(Array<double> re, Array<double> im, bool inverse) {
+		int n = self._fftSize;
+		Array<int> bitRev = self._bitRev;
+		Array<double> cosFull = self._cosFull;
+		Array<double> sinFull = self._sinFull;
+
+		for (int i = 0; i < n; i++) {
+			int j = bitRev.get(i);
+			if (i < j) {
+				double tr = re.get(i);
+				re.set(i, re.get(j));
+				re.set(j, tr);
+				double ti = im.get(i);
+				im.set(i, im.get(j));
+				im.set(j, ti);
+			}
+		}
+
+		for (int len = 2; len <= n; len = len << 1) {
+			int halfLen = len >> 1;
+			int stride = n / len;
+			for (int i = 0; i < n; i += len) {
+				int tw = 0;
+				for (int j = 0; j < halfLen; j++) {
+					double wr = cosFull.get(tw);
+					double wi = inverse ? sinFull.get(tw) : -sinFull.get(tw);
+					tw += stride;
+					int i0 = i + j;
+					int i1 = i0 + halfLen;
+					double ur = re.get(i0);
+					double ui = im.get(i0);
+					double vr = re.get(i1) * wr - im.get(i1) * wi;
+					double vi = re.get(i1) * wi + im.get(i1) * wr;
+					re.set(i0, ur + vr);
+					im.set(i0, ui + vi);
+					re.set(i1, ur - vr);
+					im.set(i1, ui - vi);
+				}
+			}
+		}
+
+		if (inverse) {
+			double invN = 1.0 / (double)n;
+			for (int i = 0; i < n; i++) {
+				re.set(i, re.get(i) * invN);
+				im.set(i, im.get(i) * invN);
+			}
+		}
+	}
+
+	/// Computes the forward real-to-complex FFT of `timeIn[0..fftSize()-1]`.
+	///
+	/// Writes `bins()` complex bins into `outRe` and `outIm` with zero allocations.
+	///
+	/// @param timeIn real input samples of length at least `fftSize()`
+	/// @param outRe destination real spectrum of length at least `bins()`
+	/// @param outIm destination imaginary spectrum of length at least `bins()`
+	public void forwardReal(Array<double> timeIn, Array<double> outRe, Array<double> outIm) {
+		int n = self._fftSize;
+		int half = n / 2;
+		Array<double> workRe = self._workRe;
+		Array<double> workIm = self._workIm;
+		for (int i = 0; i < n; i++) {
+			workRe.set(i, timeIn.get(i));
+			workIm.set(i, 0.0);
+		}
+		self.runComplexInPlace(workRe, workIm, false);
+		for (int k = 0; k <= half; k++) {
+			outRe.set(k, workRe.get(k));
+			outIm.set(k, workIm.get(k));
+		}
+	}
+
+	/// Computes the inverse complex-to-real FFT from `bins()` Hermitian-symmetric bins.
+	///
+	/// Writes `fftSize()` real samples (scaled by `1 / fftSize()`) into `timeOut`.
+	///
+	/// @param inRe input real spectrum of length at least `bins()`
+	/// @param inIm input imaginary spectrum of length at least `bins()`
+	/// @param timeOut destination real samples of length at least `fftSize()`
+	public void inverseReal(Array<double> inRe, Array<double> inIm, Array<double> timeOut) {
+		int n = self._fftSize;
+		int half = n / 2;
+		Array<double> workRe = self._workRe;
+		Array<double> workIm = self._workIm;
+		workRe.set(0, inRe.get(0));
+		workIm.set(0, 0.0);
+		workRe.set(half, inRe.get(half));
+		workIm.set(half, 0.0);
+		for (int k = 1; k < half; k++) {
+			double r = inRe.get(k);
+			double im = inIm.get(k);
+			workRe.set(k, r);
+			workIm.set(k, im);
+			workRe.set(n - k, r);
+			workIm.set(n - k, -im);
+		}
+		self.runComplexInPlace(workRe, workIm, true);
+		for (int i = 0; i < n; i++) {
+			timeOut.set(i, workRe.get(i));
+		}
+	}
+
+	/// Computes the real FFT squared magnitude spectrum `re[k]^2 + im[k]^2` for `k = 0..bins()-1`.
+	///
+	/// @param timeIn real input samples of length at least `fftSize()`
+	/// @param outPower destination power spectrum of length at least `bins()`
+	public void powerSpectrum(Array<double> timeIn, Array<double> outPower) {
+		int n = self._fftSize;
+		int half = n / 2;
+		Array<double> workRe = self._workRe;
+		Array<double> workIm = self._workIm;
+		for (int i = 0; i < n; i++) {
+			workRe.set(i, timeIn.get(i));
+			workIm.set(i, 0.0);
+		}
+		self.runComplexInPlace(workRe, workIm, false);
+		for (int k = 0; k <= half; k++) {
+			double r = workRe.get(k);
+			double im = workIm.get(k);
+			outPower.set(k, r * r + im * im);
+		}
+	}
+}
+
+/// Smooth vocal-tract spectral envelope (natural log magnitude) and minimum-phase response.
+///
+/// Decoupled from fundamental frequency `f0Hz` so formants can be preserved or
+/// warped independently across +/- 12 semitones without chipmunk or giant collapse.
+class SpectralEnvelopeFrame {
+	/// Sample rate in Hz of the analyzed signal.
+	public int sampleRate;
+	/// Underlying envelope FFT size (`bins = fftSize / 2 + 1`).
+	public int fftSize;
+	/// Fundamental frequency in Hz at which this envelope was estimated.
+	public float f0Hz;
+	/// Natural-log magnitude envelope `log(|E(f_b)|)` across `0..fftSize/2`.
+	public Array<float> logMag;
+	/// Minimum-phase vocal-tract phase response in radians across `0..fftSize/2`.
+	public Array<float> minPhase;
+
+	/// Allocates an empty spectral envelope frame for `fftSize` and `sampleRate`.
+	///
+	/// @param fftSize power-of-two envelope FFT size (for example `1024`)
+	/// @param sampleRate sample rate in Hz
+	public SpectralEnvelopeFrame(int fftSize = 1024, int sampleRate = 48000) {
+		int safeN = fftSize >= 64 ? fftSize : 1024;
+		int bins = safeN / 2 + 1;
+		self.sampleRate = sampleRate > 0 ? sampleRate : 48000;
+		self.fftSize = safeN;
+		self.f0Hz = 0.0f;
+		self.logMag = Array(bins);
+		self.minPhase = Array(bins);
+	}
+
+	/// Returns the number of frequency bins (`fftSize / 2 + 1`).
+	public int bins() { return self.logMag.length; }
+
+	/// Evaluates the interpolated natural-log magnitude envelope at frequency `hz`.
+	///
+	/// @param hz query frequency in Hz
+	/// @returns linearly interpolated `log(|E(hz)|)`
+	public float evalLogMagAtHz(float hz) {
+		int bins = self.logMag.length;
+		if (bins <= 0) { return -14.0f; }
+		float nyq = 0.5f * (float)self.sampleRate;
+		float clamped = Math.fclamp(hz, 0.0f, nyq);
+		float binPos = (clamped / Math.fmax(1.0f, (float)self.sampleRate)) * (float)self.fftSize;
+		int b0 = Math.clamp((int)Math.floor(binPos), 0, bins - 1);
+		int b1 = Math.min(b0 + 1, bins - 1);
+		float frac = binPos - (float)b0;
+		return self.logMag.get(b0) * (1.0f - frac) + self.logMag.get(b1) * frac;
+	}
+
+	/// Evaluates the linear magnitude envelope `exp(evalLogMagAtHz(hz))` at frequency `hz`.
+	///
+	/// @param hz query frequency in Hz
+	/// @returns positive linear vocal-tract envelope magnitude
+	public float evalLinearAtHz(float hz) { return (float)Math.expDouble((double)self.evalLogMagAtHz(hz)); }
+
+	/// Evaluates the interpolated minimum-phase vocal-tract phase response (radians) at `hz`.
+	///
+	/// @param hz query frequency in Hz
+	/// @returns vocal-tract minimum phase in radians
+	public float evalMinPhaseAtHz(float hz) {
+		int bins = self.minPhase.length;
+		if (bins <= 0) { return 0.0f; }
+		float nyq = 0.5f * (float)self.sampleRate;
+		float clamped = Math.fclamp(hz, 0.0f, nyq);
+		float binPos = (clamped / Math.fmax(1.0f, (float)self.sampleRate)) * (float)self.fftSize;
+		int b0 = Math.clamp((int)Math.floor(binPos), 0, bins - 1);
+		int b1 = Math.min(b0 + 1, bins - 1);
+		float frac = binPos - (float)b0;
+		return self.minPhase.get(b0) * (1.0f - frac) + self.minPhase.get(b1) * frac;
+	}
+
+	/// Creates an independent deep copy of this envelope frame.
+	///
+	/// @returns cloned `SpectralEnvelopeFrame`
+	public SpectralEnvelopeFrame clone() {
+		var c = SpectralEnvelopeFrame(self.fftSize, self.sampleRate);
+		c.f0Hz = self.f0Hz;
+		for (int i = 0; i < self.logMag.length; i++) {
+			c.logMag.set(i, self.logMag.get(i));
+			c.minPhase.set(i, self.minPhase.get(i));
+		}
+		return c;
+	}
+}
+
+/// Röbel iterative cepstral True Envelope and minimum-phase vocal-tract estimator.
+///
+/// Unlike naive cepstral smoothing (which sags into inter-harmonic valleys) or
+/// fixed-order LPC (which over-tracks high-pitched falsetto harmonics), iterative
+/// True Envelope anchors smoothly to the true harmonic peaks and recovers both the
+/// formant magnitude curve and its causal minimum-phase dispersion in zero hot allocations.
+class TrueEnvelopeEstimator {
+	private int _fftSize;
+	private int _allocations;
+	private VocalFftScratch _fft;
+	private Array<double> _anchorLog;
+	private Array<double> _curLog;
+	private Array<double> _cepRe;
+	private Array<double> _cepIm;
+	private Array<double> _lifter;
+
+	/// Allocates a True Envelope estimator on a fixed `fftSize`-point spectral grid.
+	///
+	/// @param fftSize power-of-two envelope FFT size (recommended `1024`)
+	public TrueEnvelopeEstimator(int fftSize = 1024) {
+		int safeN = (fftSize >= 128 && fftSize <= 4096 && (fftSize & (fftSize - 1)) == 0) ? fftSize : 1024;
+		self._fftSize = safeN;
+		self._allocations = 1;
+		self._fft = VocalFftScratch(safeN);
+		int bins = safeN / 2 + 1;
+		self._anchorLog = Array(bins);
+		self._curLog = Array(bins);
+		self._cepRe = Array(safeN);
+		self._cepIm = Array(safeN);
+		self._lifter = Array(safeN / 2 + 1);
+	}
+
+	/// Returns the fixed envelope FFT size.
+	public int fftSize() { return self._fftSize; }
+
+	/// Returns how many times this estimator allocated storage (always `1`).
+	public int allocationCount() { return self._allocations; }
+
+	/* Lifters Hermitian log-magnitude spectrum in `_curLog` using `_lifter` and writes
+	 * the real cepstrum into `_cepRe` (length N) and smoothed log-spectrum back to `_cepRe[0..half]`. */
+	private void applyCepstralLifter(int qMax) {
+		int n = self._fftSize;
+		int half = n / 2;
+		Array<double> cur = self._curLog;
+		Array<double> cRe = self._cepRe;
+		Array<double> cIm = self._cepIm;
+
+		cRe.set(0, cur.get(0));
+		cIm.set(0, 0.0);
+		cRe.set(half, cur.get(half));
+		cIm.set(half, 0.0);
+		for (int k = 1; k < half; k++) {
+			double v = cur.get(k);
+			cRe.set(k, v);
+			cIm.set(k, 0.0);
+			cRe.set(n - k, v);
+			cIm.set(n - k, 0.0);
+		}
+		self._fft.runComplexInPlace(cRe, cIm, true);
+
+		// Symmetric raised-cosine cepstral lifter eliminates Gibbs ringing.
+		for (int q = 1; q < half; q++) {
+			double w = q <= qMax ? self._lifter.get(q) : 0.0;
+			cRe.set(q, cRe.get(q) * w);
+			cRe.set(n - q, cRe.get(n - q) * w);
+			cIm.set(q, 0.0);
+			cIm.set(n - q, 0.0);
+		}
+		cRe.set(half, 0.0);
+		cIm.set(half, 0.0);
+
+		self._fft.runComplexInPlace(cRe, cIm, false);
+	}
+
+	/// Estimates the vocal-tract True Envelope and minimum-phase response from harmonic amplitudes.
+	///
+	/// Because `harmonicAmps` already samples exact harmonic peaks (free of inter-harmonic
+	/// STFT valleys), `iterations = 1` produces an unbiased CheapTrick-style vocal-tract
+	/// envelope preserving both formant peaks and inter-formant valleys; higher `iterations`
+	/// (`2..8`) apply gentle Röbel peak lifting when extra peak emphasis is desired.
+	/// Writes directly into preallocated `outFrame` with zero heap allocations.
+	///
+	/// @param harmonicAmps linear harmonic amplitudes `A_1..A_K` (1-based index at slot `k - 1`)
+	/// @param harmonicCount number of valid entries in `harmonicAmps` (`>= 1`)
+	/// @param f0Hz fundamental frequency in Hz
+	/// @param sampleRate sample rate in Hz
+	/// @param outFrame preallocated destination frame whose `fftSize` matches `self.fftSize()`
+	/// @param iterations number of peak-lifting passes (`0` = pure unbiased CheapTrick cepstral envelope, `1..8` = Röbel peak lifting)
+	public void estimateFromHarmonicsInto(Array<float> harmonicAmps, int harmonicCount, float f0Hz, int sampleRate, SpectralEnvelopeFrame outFrame, int iterations = 1) {
+		int n = self._fftSize;
+		int half = n / 2;
+		int sr = sampleRate > 0 ? sampleRate : 48000;
+		double f0 = Math.clampDouble((double)f0Hz, 40.0, 2000.0);
+		double df = (double)sr / (double)n;
+		double logFloor = -13.815510557964274; // log(1e-6)
+
+		int kCount = Math.min(harmonicCount, harmonicAmps.length);
+		if (kCount <= 0) {
+			outFrame.sampleRate = sr;
+			outFrame.f0Hz = (float)f0;
+			for (int b = 0; b <= half; b++) {
+				outFrame.logMag.set(b, (float)logFloor);
+				outFrame.minPhase.set(b, 0.0f);
+			}
+			return;
+		}
+
+		// 1. Build harmonic-peak piecewise-linear log spectrum across [0..Nyquist].
+		// Floor tracks -70 dB below strongest harmonic so silence never pulls formants down.
+		double maxAmp = 1e-6;
+		for (int i = 0; i < kCount; i++) {
+			double a = (double)harmonicAmps.get(i);
+			if (a > maxAmp) { maxAmp = a; }
+		}
+		double dynFloor = Math.logDouble(maxAmp) - 8.0590478; // ~-70 dB relative floor
+
+		for (int b = 0; b <= half; b++) {
+			double freq = (double)b * df;
+			double hPos = freq / f0; // 1.0 = fundamental (index 0)
+			double lv;
+			if (hPos <= 1.0) {
+				double a0 = Math.maxDouble((double)harmonicAmps.get(0), 1e-6);
+				lv = Math.maxDouble(dynFloor, Math.logDouble(a0));
+			} else if (hPos >= (double)kCount) {
+				double aLast = Math.maxDouble((double)harmonicAmps.get(kCount - 1), 1e-6);
+				double roll = Math.minDouble(6.0, (hPos - (double)kCount) * 0.25);
+				lv = Math.maxDouble(dynFloor, Math.logDouble(aLast) - roll);
+			} else {
+				int k0 = (int)Math.floorDouble(hPos); // 1-based in [1..kCount-1]
+				double frac = hPos - (double)k0;
+				double l0 = Math.maxDouble(dynFloor, Math.logDouble(Math.maxDouble((double)harmonicAmps.get(k0 - 1), 1e-6)));
+				double l1 = Math.maxDouble(dynFloor, Math.logDouble(Math.maxDouble((double)harmonicAmps.get(k0), 1e-6)));
+				lv = l0 * (1.0 - frac) + l1 * frac;
+			}
+			self._anchorLog.set(b, lv);
+			self._curLog.set(b, lv);
+		}
+
+		// 2. Adaptive quefrency order: resolve vocal-tract formants (<= 2.2 ms) while strictly
+		// staying below 0.78 * T0 so high-pitched falsetto harmonics are never overfit.
+		int qVt = (int)Math.roundDouble(0.0022 * (double)sr);
+		int qPitch = (int)Math.roundDouble(0.78 * (double)sr / f0);
+		int qMax = Math.clamp(Math.min(qVt, qPitch), 8, half / 2);
+		int qTaper = (qMax * 7) / 10;
+		double pi = Math.PIDouble();
+		self._lifter.set(0, 1.0);
+		for (int q = 1; q <= qMax; q++) {
+			if (q <= qTaper) {
+				self._lifter.set(q, 1.0);
+			} else {
+				double u = (double)(q - qTaper) / (double)Math.max(1, qMax - qTaper);
+				self._lifter.set(q, 0.5 * (1.0 + Math.cosDouble(pi * u)));
+			}
+		}
+
+		// 3. Optional Röbel peak-lifting loop (0 iterations = unbiased CheapTrick envelope directly
+		// through the peak-connected harmonic curve; 1+ iterations gently lift sharp formant peaks).
+		int safeIters = Math.clamp(iterations, 0, 20);
+		for (int it = 0; it < safeIters; it++) {
+			self.applyCepstralLifter(qMax);
+			for (int b = 0; b <= half; b++) {
+				double anchor = self._anchorLog.get(b);
+				double smooth = self._cepRe.get(b);
+				self._curLog.set(b, anchor > smooth ? (0.5 * anchor + 0.5 * smooth) : smooth);
+			}
+		}
+
+		// 4. Final cepstral pass: extract BOTH True Envelope log-magnitude AND minimum-phase!
+		Array<double> cRe = self._cepRe;
+		Array<double> cIm = self._cepIm;
+		cRe.set(0, self._curLog.get(0));
+		cIm.set(0, 0.0);
+		cRe.set(half, self._curLog.get(half));
+		cIm.set(half, 0.0);
+		for (int k = 1; k < half; k++) {
+			double v = self._curLog.get(k);
+			cRe.set(k, v);
+			cIm.set(k, 0.0);
+			cRe.set(n - k, v);
+			cIm.set(n - k, 0.0);
+		}
+		self._fft.runComplexInPlace(cRe, cIm, true);
+
+		// Build causal minimum-phase real cepstrum: c_min[0] = c[0], c_min[1..qMax] = 2*w[q]*c[q], rest 0.
+		cIm.set(0, 0.0);
+		for (int q = 1; q < half; q++) {
+			double w = q <= qMax ? self._lifter.get(q) : 0.0;
+			cRe.set(q, 2.0 * w * cRe.get(q));
+			cIm.set(q, 0.0);
+			cRe.set(n - q, 0.0);
+			cIm.set(n - q, 0.0);
+		}
+		cRe.set(half, 0.0);
+		cIm.set(half, 0.0);
+
+		// Forward complex FFT yields log|E(w)| in Real part and exact minimum-phase arg(E(w)) in Imag part!
+		self._fft.runComplexInPlace(cRe, cIm, false);
+
+		outFrame.sampleRate = sr;
+		outFrame.f0Hz = (float)f0;
+		for (int b = 0; b <= half; b++) {
+			double lm = cRe.get(b);
+			double mp = cIm.get(b);
+			outFrame.logMag.set(b, Math.isFinite(lm) ? (float)lm : (float)logFloor);
+			outFrame.minPhase.set(b, Math.isFinite(mp) ? (float)mp : 0.0f);
+		}
+	}
+}

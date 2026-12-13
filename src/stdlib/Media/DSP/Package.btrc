@@ -13,3 +13,10 @@
 //! a real FFT, YIN and MPM pitch detection in O(n log n), and WSOLA
 //! time-stretch whose lag search is spread over callbacks. Their loops are C
 //! with NEON, SSE2, AVX2 and WebAssembly SIMD paths beside a scalar one.
+//!
+//! For studio vocal and melodic pitch editing, `VocalSpectral`, `PitchContour`,
+//! `GlottalEpochTracker`, `HarmonicAperiodic`, and `HarmonicResynthesizer`
+//! provide pure-BTRC multi-candidate Viterbi F0 tracking, perceptual pitch-center
+//! analysis, SEDREAMS + LP-residual GCI epoch detection, 2-period pitch-synchronous
+//! harmonic/aperiodic decomposition, Röbel iterative True Envelope formant
+//! estimation, and residual-delta phase-locked resynthesis.

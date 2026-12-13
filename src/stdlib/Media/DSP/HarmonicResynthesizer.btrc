@@ -1,0 +1,747 @@
+//! Residual-Delta Phase-Locked Harmonic + Aperiodic Resynthesizer.
+//!
+//! Computes `out = dry - h_orig + h_target` with continuous instantaneous target
+//! phase across note transitions (zero 6 ms crossfade seams), exact 1-period IFFT
+//! grain synthesis with asymmetric-COLA Hann overlap-add, Röbel True-Envelope
+//! formant preservation and independent formant shifting (+/- 12 semitones),
+//! minimum-phase vocal-tract phase locking, and Melodyne-5-style independent
+//! sibilance/aperiodic residual balance.
+//!
+//! Exposes both single-voice monophonic rendering (`renderResidualDelta`) and
+//! composable additive multi-voice operations (`subtractHarmonicTrack` and
+//! `addTargetHarmonicTrack`) so Stage 2 polyphonic DNA editing reuses the exact
+//! same synthesis kernel without architectural changes.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.HarmonicAperiodic;
+import Library.Media.DSP.PitchContour;
+import Library.Media.DSP.VocalSpectral;
+
+/// Time-varying pitch, formant, harmonic gain, sibilance balance, and optional
+/// timing-warp control contour consumed by `HarmonicResynthesizer`.
+class VocalRenderControl {
+	/// Sample rate in Hz.
+	public int sampleRate;
+	/// Control sample spacing in audio samples (matches analysis hop size).
+	public int hopSize;
+	/// Output length in audio samples.
+	public int outputFrames;
+	/// Per-hop target fundamental frequency in Hz (`<= 1.0` keeps original F0).
+	public Array<float> targetF0Hz;
+	/// Per-hop independent formant shift in semitones (`[-12.0, +12.0]`).
+	public Array<float> formantShiftSemitones;
+	/// Per-hop linear gain applied to pitched harmonic component (`1.0` = unity).
+	public Array<float> harmonicGain;
+	/// Per-hop linear gain applied to unpitched/sibilant residual (`1.0` = unity).
+	public Array<float> sibilanceGain;
+	/// Optional per-hop source frame coordinate for non-destructive timing moves/stretches.
+	/// Leave empty (`length == 0`) for 1:1 identity timing.
+	public Vector<double> sourceFrameMap;
+
+	/// Allocates an identity (no-edit) control contour covering `outputFrames`.
+	///
+	/// @param outputFrames output audio length in samples
+	/// @param sampleRate sample rate in Hz (default `48000`)
+	/// @param hopSize control hop spacing in samples (default `256`)
+	public VocalRenderControl(int outputFrames, int sampleRate = 48000, int hopSize = 256) {
+		self.sampleRate = sampleRate > 0 ? sampleRate : 48000;
+		self.hopSize = hopSize >= 16 ? hopSize : 256;
+		self.outputFrames = outputFrames > 0 ? outputFrames : 0;
+		int nCtrl = Math.max(1, (self.outputFrames + self.hopSize - 1) / self.hopSize + 1);
+		self.targetF0Hz = Array(nCtrl);
+		self.formantShiftSemitones = Array(nCtrl);
+		self.harmonicGain = Array(nCtrl);
+		self.sibilanceGain = Array(nCtrl);
+		self.sourceFrameMap = [];
+		for (int i = 0; i < nCtrl; i++) {
+			self.targetF0Hz.set(i, 0.0f);
+			self.formantShiftSemitones.set(i, 0.0f);
+			self.harmonicGain.set(i, 1.0f);
+			self.sibilanceGain.set(i, 1.0f);
+		}
+	}
+
+	/// Returns the number of control frames in this contour.
+	public int controlCount() { return self.targetF0Hz.length; }
+
+	/// Evaluates a linearly interpolated control array value at output sample `outPos`.
+	///
+	/// @param arr control array of length `controlCount()`
+	/// @param outPos output sample coordinate
+	/// @param fallback value returned if `arr` is empty
+	/// @returns linearly interpolated control value
+	public float sampleArrayAt(Array<float> arr, double outPos, float fallback) {
+		int n = arr.length;
+		if (n <= 0) { return fallback; }
+		double idxD = outPos / (double)self.hopSize;
+		if (idxD <= 0.0) { return arr.get(0); }
+		if (idxD >= (double)(n - 1)) { return arr.get(n - 1); }
+		int i0 = (int)Math.floorDouble(idxD);
+		int i1 = Math.min(i0 + 1, n - 1);
+		double frac = idxD - (double)i0;
+		return (float)((double)arr.get(i0) * (1.0 - frac) + (double)arr.get(i1) * frac);
+	}
+
+	/// Evaluates target F0 in Hz at output sample `outPos`, falling back to `origF0Hz` when unedited.
+	///
+	/// @param outPos output sample coordinate
+	/// @param origF0Hz original source F0 in Hz
+	/// @returns target F0 in Hz
+	public float targetF0At(double outPos, float origF0Hz) {
+		int n = self.targetF0Hz.length;
+		if (n <= 0) { return origF0Hz; }
+		double idxD = outPos / (double)self.hopSize;
+		int i0 = Math.clamp((int)Math.floorDouble(idxD), 0, n - 1);
+		int i1 = Math.min(i0 + 1, n - 1);
+		double frac = Math.clampDouble(idxD - (double)i0, 0.0, 1.0);
+		float v0 = self.targetF0Hz.get(i0);
+		float v1 = self.targetF0Hz.get(i1);
+		if (v0 > 1.0f && v1 > 1.0f) {
+			// Interpolate in log-frequency (musical semitone space) across glides and transitions!
+			double l0 = Math.log2Double((double)v0);
+			double l1 = Math.log2Double((double)v1);
+			return (float)Math.powDouble(2.0, l0 * (1.0 - frac) + l1 * frac);
+		}
+		if (v0 > 1.0f && frac < 0.5) { return v0; }
+		if (v1 > 1.0f && frac >= 0.5) { return v1; }
+		return origF0Hz;
+	}
+
+	/// Maps output sample `outPos` to source sample coordinates (identity when `sourceFrameMap` is empty).
+	///
+	/// @param outPos output sample coordinate
+	/// @returns source sample coordinate
+	public double mapToSourceFrame(double outPos) {
+		int n = self.sourceFrameMap.length;
+		if (n <= 0) { return outPos; }
+		double idxD = outPos / (double)self.hopSize;
+		if (idxD <= 0.0) { return self.sourceFrameMap.get(0); }
+		if (idxD >= (double)(n - 1)) { return self.sourceFrameMap.get(n - 1); }
+		int i0 = (int)Math.floorDouble(idxD);
+		int i1 = Math.min(i0 + 1, n - 1);
+		double frac = idxD - (double)i0;
+		return self.sourceFrameMap.get(i0) * (1.0 - frac) + self.sourceFrameMap.get(i1) * frac;
+	}
+
+	/// Builds a uniform pitch/formant/gain/sibilance shift control directly from `contour`.
+	///
+	/// @param contour analyzed `PitchContourResult`
+	/// @param pitchShiftSemitones pitch shift in semitones (for example `+2.0`, `-5.0`, `0.0`)
+	/// @param formantShiftSemitones independent formant shift in semitones (`-12.0..+12.0`)
+	/// @param harmonicGain linear gain on pitched harmonics (`1.0` = unity)
+	/// @param sibilanceGain linear gain on unpitched/sibilant residual (`1.0` = unity)
+	/// @returns populated `VocalRenderControl`
+	class VocalRenderControl uniformShift(PitchContourResult contour, float pitchShiftSemitones, float formantShiftSemitones = 0.0f, float harmonicGain = 1.0f, float sibilanceGain = 1.0f) {
+		var ctrl = VocalRenderControl(contour.totalFrames, contour.sampleRate, contour.hopSize);
+		bool zeroPitch = Math.fabs(pitchShiftSemitones) < 1e-5f;
+		double ratio = Math.powDouble(2.0, (double)pitchShiftSemitones / 12.0);
+		int nCtrl = ctrl.controlCount();
+		for (int i = 0; i < nCtrl; i++) {
+			double pos = (double)(i * ctrl.hopSize);
+			float srcM = contour.midiAtSample(pos);
+			if (!zeroPitch && srcM > 1.0f) {
+				double srcHz = (double)PitchContourTracker.midiToHz(srcM);
+				ctrl.targetF0Hz.set(i, (float)Math.clampDouble(srcHz * ratio, 40.0, 2400.0));
+			} else {
+				ctrl.targetF0Hz.set(i, 0.0f);
+			}
+			ctrl.formantShiftSemitones.set(i, Math.fclamp(formantShiftSemitones, -12.0f, 12.0f));
+			ctrl.harmonicGain.set(i, Math.fclamp(harmonicGain, 0.0f, 4.0f));
+			ctrl.sibilanceGain.set(i, Math.fclamp(sibilanceGain, 0.0f, 4.0f));
+		}
+		return ctrl;
+	}
+
+	/// Builds a vibrato- and drift-scaled control contour across each contiguous voiced run.
+	///
+	/// Smooths fast vibrato oscillations (above ~2.5 Hz) while preserving musical note
+	/// transitions and optional pitch/formant offsets.
+	///
+	/// @param contour analyzed `PitchContourResult`
+	/// @param pitchShiftSemitones constant pitch shift in semitones
+	/// @param driftScale slow drift multiplier (`1.0` = original drift, `0.0` = flat drift)
+	/// @param vibratoScale vibrato modulation multiplier (`1.0` = original, `0.0` = straight, `2.0` = deeper)
+	/// @param formantShiftSemitones independent formant shift in semitones
+	/// @returns populated `VocalRenderControl`
+	class VocalRenderControl modulationEdit(PitchContourResult contour, float pitchShiftSemitones, float driftScale, float vibratoScale, float formantShiftSemitones = 0.0f) {
+		var ctrl = VocalRenderControl(contour.totalFrames, contour.sampleRate, contour.hopSize);
+		int nCtrl = ctrl.controlCount();
+		Array<float> rawM = Array(nCtrl);
+		Array<int> voiced = Array(nCtrl);
+		for (int i = 0; i < nCtrl; i++) {
+			float m = contour.midiAtSample((double)(i * ctrl.hopSize));
+			rawM.set(i, m);
+			voiced.set(i, m > 1.0f ? 1 : 0);
+			ctrl.formantShiftSemitones.set(i, Math.fclamp(formantShiftSemitones, -12.0f, 12.0f));
+		}
+
+		// Segment voiced frames into local note plateaus (split on > 0.75 st sustained step)
+		// and separate perceptual steady center + drift trend + vibrato modulation cleanly.
+		double hopSec = (double)ctrl.hopSize / (double)Math.max(1, ctrl.sampleRate);
+		int vibHalfWin = Math.clamp((int)Math.roundDouble(0.105 / hopSec), 2, 28); // ~210 ms (~1.2 full 6 Hz vibrato cycles)
+		int i = 0;
+		while (i < nCtrl) {
+			if (voiced.get(i) == 0) {
+				i++;
+				continue;
+			}
+			int segStart = i;
+			double runSum = (double)rawM.get(i);
+			int runCnt = 1;
+			int divStreak = 0;
+			int j = i + 1;
+			while (j < nCtrl && voiced.get(j) != 0) {
+				double cur = (double)rawM.get(j);
+				double avg = runSum / (double)runCnt;
+				if (Math.absDouble(cur - avg) > 0.85) {
+					divStreak++;
+					if (divStreak >= 3) {
+						j = j - divStreak + 1;
+						break;
+					}
+				} else {
+					divStreak = 0;
+					runSum += cur;
+					runCnt++;
+				}
+				j++;
+			}
+			int segEnd = j;
+
+			Vector<float> segMidi = [];
+			Vector<float> segRms = [];
+			for (int k = segStart; k < segEnd; k++) {
+				segMidi.push(rawM.get(k));
+				segRms.push(1.0f);
+			}
+			PerceptualPitchStats stats = PitchContourTracker.analyzeNoteContour(segMidi, segRms, (float)hopSec);
+			double center = (double)stats.perceptualCenterMidi;
+			double dScale = Math.clampDouble((double)driftScale, 0.0, 1.5);
+			double vScale = Math.clampDouble((double)vibratoScale, 0.0, 2.0);
+			int segLen = segEnd - segStart;
+
+			// 2-pass triangular low-pass smooths 4..8 Hz vibrato completely without boundary steps.
+			Array<double> pass1 = Array(segLen);
+			Array<double> slow = Array(segLen);
+			for (int k = 0; k < segLen; k++) {
+				int lo = Math.max(0, k - vibHalfWin);
+				int hi = Math.min(segLen - 1, k + vibHalfWin);
+				double s = 0.0;
+				for (int q = lo; q <= hi; q++) { s += (double)rawM.get(segStart + q); }
+				pass1.set(k, s / (double)Math.max(1, hi - lo + 1));
+			}
+			for (int k = 0; k < segLen; k++) {
+				int lo = Math.max(0, k - vibHalfWin);
+				int hi = Math.min(segLen - 1, k + vibHalfWin);
+				double s = 0.0;
+				for (int q = lo; q <= hi; q++) { s += pass1.get(q); }
+				slow.set(k, s / (double)Math.max(1, hi - lo + 1));
+			}
+
+			for (int k = 0; k < segLen; k++) {
+				double slowCurve = slow.get(k);
+				double vibMod = (double)rawM.get(segStart + k) - slowCurve;
+				double trendDev = slowCurve - center;
+				double targetM = center + trendDev * dScale + vibMod * vScale + (double)pitchShiftSemitones;
+				double targetHz = Math.clampDouble((double)PitchContourTracker.midiToHz((float)targetM), 40.0, 2400.0);
+				ctrl.targetF0Hz.set(segStart + k, (float)targetHz);
+			}
+			i = Math.max(i + 1, segEnd);
+		}
+		return ctrl;
+	}
+}
+
+/// Residual-Delta phase-locked harmonic + aperiodic resynthesizer.
+///
+/// Preallocates its 1-period IFFT synthesis workspace and harmonic scratch arrays
+/// once at construction so repeated grain synthesis loops execute with zero heap
+/// allocations.
+class HarmonicResynthesizer {
+	private int _synthFftSize;
+	private int _maxHarmonics;
+	private int _allocations;
+	private VocalFftScratch _fft;
+	private Array<double> _synRe;
+	private Array<double> _synIm;
+	private Array<double> _synWave;
+	private Array<double> _harmAmpWork;
+	private Array<double> _harmPhaseWork;
+
+	/// Allocates 1-period IFFT synthesis workspace for up to `synthFftSize / 2 - 1` harmonics.
+	///
+	/// @param synthFftSize power-of-two 1-period synthesis FFT size (default `512`)
+	public HarmonicResynthesizer(int synthFftSize = 512) {
+		int safeN = (synthFftSize == 256 || synthFftSize == 512 || synthFftSize == 1024) ? synthFftSize : 512;
+		self._synthFftSize = safeN;
+		self._maxHarmonics = safeN / 2 - 1;
+		self._allocations = 1;
+		self._fft = VocalFftScratch(safeN);
+		int bins = safeN / 2 + 1;
+		self._synRe = Array(bins);
+		self._synIm = Array(bins);
+		self._synWave = Array(safeN);
+		self._harmAmpWork = Array(self._maxHarmonics);
+		self._harmPhaseWork = Array(self._maxHarmonics);
+	}
+
+	/// Returns the 1-period synthesis IFFT table size.
+	public int synthFftSize() { return self._synthFftSize; }
+
+	/// Returns how many times this resynthesizer allocated scratch storage (always `1`).
+	public int allocationCount() { return self._allocations; }
+
+	/* Wraps angle in radians into (-pi, +pi]. */
+	private class double wrapAngle(double a) {
+		double tau = Math.TAUDouble();
+		double pi = Math.PIDouble();
+		double r = a - tau * Math.floorDouble((a + pi) / tau);
+		return r;
+	}
+
+	/* Circular interpolation between angles `a` and `b` by `t in [0, 1]`. */
+	private class double interpAngle(double a, double b, double t) {
+		double diff = HarmonicResynthesizer.wrapAngle(b - a);
+		return HarmonicResynthesizer.wrapAngle(a + diff * t);
+	}
+
+	/* Periodic linear table lookup on `_synWave` of length `M` at fractional phase `u in [0, 1)`. */
+	private double lookupPeriodicWave(double u) {
+		int m = self._synthFftSize;
+		double uw = u - Math.floorDouble(u);
+		double idxD = uw * (double)m;
+		int i0 = (int)idxD;
+		if (i0 >= m) { i0 = 0; }
+		int i1 = i0 + 1;
+		if (i1 >= m) { i1 = 0; }
+		double frac = idxD - (double)i0;
+		return self._synWave.get(i0) * (1.0 - frac) + self._synWave.get(i1) * frac;
+	}
+
+	/* Synthesizes 1-period waveform into `_synWave` from `_harmAmpWork[0..kCount-1]` and `_harmPhaseWork[0..kCount-1]`. */
+	private void buildPeriodicGrain(int kCount) {
+		int n = self._synthFftSize;
+		int half = n / 2;
+		double scale = 0.5 * (double)n;
+		self._synRe.set(0, 0.0);
+		self._synIm.set(0, 0.0);
+		int safeK = Math.min(kCount, half - 1);
+		for (int k = 1; k <= safeK; k++) {
+			double a = self._harmAmpWork.get(k - 1);
+			double ph = self._harmPhaseWork.get(k - 1);
+			self._synRe.set(k, scale * a * Math.cosDouble(ph));
+			self._synIm.set(k, scale * a * Math.sinDouble(ph));
+		}
+		for (int k = safeK + 1; k <= half; k++) {
+			self._synRe.set(k, 0.0);
+			self._synIm.set(k, 0.0);
+		}
+		self._fft.inverseReal(self._synRe, self._synIm, self._synWave);
+	}
+
+	/* Overlap-adds current `_synWave` onto `out[0..outLen-1]` with sign/gain `gain` using exact
+	 * asymmetric-COLA Hann windows across `[center - leftW .. center + rightW]`. Zero allocations. */
+	private void overlapAddGrain(Array<float> out, int outLen, double center, double leftW, double rightW, double gain) {
+		if (leftW < 1.0 || rightW < 1.0 || Math.absDouble(gain) <= 1e-12) { return; }
+		double pi = Math.PIDouble();
+
+		int dstLo = Math.max(0, (int)Math.floorDouble(center - leftW));
+		int dstMid = (int)Math.floorDouble(center);
+		int dstHi = Math.min(outLen - 1, (int)Math.ceilDouble(center + rightW));
+
+		int leftEnd = dstMid < dstHi ? dstMid : dstHi;
+		if (dstLo <= leftEnd) {
+			double invL = 1.0 / leftW;
+			for (int dst = dstLo; dst <= leftEnd; dst++) {
+				double dk = (double)dst - center; // <= 0
+				double uNeg = dk * invL;          // in (-1, 0]
+				if (uNeg > -1.0 && uNeg <= 0.0) {
+					double w = 0.5 * (1.0 + Math.cosDouble(pi * uNeg));
+					double s = self.lookupPeriodicWave(uNeg + 1.0);
+					out.set(dst, out.get(dst) + (float)(s * w * gain));
+				}
+			}
+		}
+
+		int rightStart = (dstMid + 1) > dstLo ? (dstMid + 1) : dstLo;
+		if (rightStart <= dstHi) {
+			double invR = 1.0 / rightW;
+			for (int dst = rightStart; dst <= dstHi; dst++) {
+				double dk = (double)dst - center; // > 0
+				double uPos = dk * invR;          // in (0, 1)
+				if (uPos > 0.0 && uPos < 1.0) {
+					double w = 0.5 * (1.0 + Math.cosDouble(pi * uPos));
+					double s = self.lookupPeriodicWave(uPos);
+					out.set(dst, out.get(dst) + (float)(s * w * gain));
+				}
+			}
+		}
+	}
+
+	/// Subtracts the analyzed original masked harmonic component (`h_orig`) of `track` from `buffer`.
+	///
+	/// Calling this on a copy of `dry` leaves the exact unpitched aperiodic/stochastic
+	/// residual (`dry - h_orig`) containing breaths, sibilants, vocal air, plosives,
+	/// and vocal fry grit untouched. Composable across multiple voices for Stage 2 polyphonic DNA.
+	///
+	/// @param track analyzed harmonic voice track
+	/// @param buffer target audio buffer mutated in place (`buffer -= h_orig`)
+	/// @param frameCount valid sample count in `buffer`
+	public void subtractHarmonicTrack(HarmonicTrack track, Array<float> buffer, int frameCount) {
+		int n = Math.min(frameCount, buffer.length);
+		if (n <= 0) { return; }
+
+		for run in track.runs {
+			int mCount = run.frames.length;
+			if (mCount <= 0) { continue; }
+			for (int m = 0; m < mCount; m++) {
+				HarmonicFrame fr = run.frames.get(m);
+				int kCount = Math.min(fr.harmonicCount, self._maxHarmonics);
+				if (kCount <= 0) { continue; }
+
+				for (int i = 0; i < kCount; i++) {
+					self._harmAmpWork.set(i, (double)fr.amp.get(i) * (double)fr.harmonicMask.get(i));
+					self._harmPhaseWork.set(i, (double)fr.phase.get(i));
+				}
+				self.buildPeriodicGrain(kCount);
+
+				double center = fr.epochPos;
+				double leftW = m > 0 ? (center - run.frames.get(m - 1).epochPos) : (double)fr.periodSamples;
+				double rightW = m + 1 < mCount ? (run.frames.get(m + 1).epochPos - center) : (double)fr.periodSamples;
+				if (leftW < 1.0) { leftW = (double)fr.periodSamples; }
+				if (rightW < 1.0) { rightW = (double)fr.periodSamples; }
+
+				self.overlapAddGrain(buffer, n, center, leftW, rightW, -1.0);
+			}
+		}
+	}
+
+	/// Synthesizes and adds the edited phase-locked, formant-matched harmonic voice (`h_target`)
+	/// onto `buffer` with continuous phase across every voiced run.
+	///
+	/// At zero pitch shift, zero formant shift, and unity timing, every synthesis epoch
+	/// lands exactly on the source GCI epochs and reconstructs `h_orig` identically,
+	/// delivering bit-exact 0-semitone residual-delta transparency.
+	///
+	/// @param track analyzed harmonic voice track
+	/// @param control time-varying target F0, formant shift, gain, and optional timing map
+	/// @param buffer destination buffer mutated in place (`buffer += h_target`)
+	/// @param frameCount valid sample count in `buffer`
+	public void addTargetHarmonicTrack(HarmonicTrack track, VocalRenderControl control, Array<float> buffer, int frameCount) {
+		int n = Math.min(frameCount, buffer.length);
+		int sr = track.sampleRate > 0 ? track.sampleRate : 48000;
+		if (n <= 0) { return; }
+
+		bool hasTimeWarp = !control.sourceFrameMap.isEmpty();
+
+		for run in track.runs {
+			int mCount = run.frames.length;
+			if (mCount <= 0) { continue; }
+
+			double firstSrcPos = run.frames.get(0).epochPos;
+			double lastSrcPos = run.frames.get(mCount - 1).epochPos;
+
+			// Build continuous phase-locked synthesis epoch sequence covering the voiced run.
+			// No phase reset occurs across adjacent notes inside a voiced run (zero 6 ms seams!).
+			Vector<double> synPos = [];
+			Vector<double> synSrcPos = [];
+			Vector<double> synTargetHz = [];
+
+			// Find initial synthesis position corresponding to `firstSrcPos`.
+			double curOut = firstSrcPos;
+			if (hasTimeWarp) {
+				// Invert monotonic sourceFrameMap coarsely to find output start matching `firstSrcPos`.
+				int nMap = control.sourceFrameMap.length;
+				for (int mi = 0; mi < nMap - 1; mi++) {
+					double s0 = control.sourceFrameMap.get(mi);
+					double s1 = control.sourceFrameMap.get(mi + 1);
+					if (s1 >= firstSrcPos && s0 <= firstSrcPos) {
+						double frac = (s1 > s0 + 1e-6) ? ((firstSrcPos - s0) / (s1 - s0)) : 0.0;
+						curOut = ((double)mi + frac) * (double)control.hopSize;
+						break;
+					}
+				}
+			}
+
+			int srcCursor = 0;
+			int guard = 0;
+			while (guard < 120000) {
+				guard++;
+				double srcPos = control.mapToSourceFrame(curOut);
+				if (srcPos > lastSrcPos + 0.5) { break; }
+
+				while (srcCursor + 1 < mCount && run.frames.get(srcCursor + 1).epochPos <= srcPos + 1e-6) {
+					srcCursor++;
+				}
+				int i0 = srcCursor;
+				int i1 = Math.min(i0 + 1, mCount - 1);
+				HarmonicFrame f0 = run.frames.get(i0);
+				HarmonicFrame f1 = run.frames.get(i1);
+				double alpha = 0.0;
+				if (i1 > i0) {
+					double span = f1.epochPos - f0.epochPos;
+					if (span > 1e-6) { alpha = Math.clampDouble((srcPos - f0.epochPos) / span, 0.0, 1.0); }
+				}
+
+				double srcHz = (double)f0.f0Hz * (1.0 - alpha) + (double)f1.f0Hz * alpha;
+				double tgtHz = (double)control.targetF0At(curOut, (float)srcHz);
+				if (tgtHz < 35.0) { tgtHz = srcHz; }
+				double ratio = tgtHz / Math.maxDouble(35.0, srcHz);
+
+				synPos.push(curOut);
+				synSrcPos.push(srcPos);
+				synTargetHz.push(tgtHz);
+
+				// Advance to next synthesis epoch:
+				// When unshifted and unstretched, step by exact inter-epoch span for bit-exact 0-st identity!
+				double exactSpan = (i1 > i0) ? (f1.epochPos - f0.epochPos) : (double)f0.periodSamples;
+				double stepPeriod = (double)sr / Math.maxDouble(35.0, tgtHz);
+				double shiftDist = Math.absDouble(ratio - 1.0);
+				double advance;
+				if (!hasTimeWarp && shiftDist < 0.0006 && Math.absDouble(srcPos - f0.epochPos) < 0.5 && i1 > i0) {
+					advance = f1.epochPos - curOut;
+				} else if (!hasTimeWarp && shiftDist < 0.006 && i1 > i0) {
+					double wSmooth = (shiftDist - 0.0006) / 0.0054;
+					advance = (exactSpan / ratio) * (1.0 - wSmooth) + stepPeriod * wSmooth;
+				} else {
+					advance = stepPeriod;
+				}
+				if (advance < 16.0) { advance = 16.0; }
+				curOut += advance;
+				if (curOut > (double)n + 1200.0) { break; }
+			}
+
+			int nSyn = synPos.length;
+			if (nSyn <= 0) { continue; }
+
+			// Classify the entire voiced run's edit regime once so phase synthesis stays 100%
+			// coherent across the run (no discontinuous phase jumps at vibrato zero-crossings!).
+			double runMaxPitchEdit = 0.0;
+			double runMaxFmtEdit = 0.0;
+			int scanCur = 0;
+			for (int p = 0; p < nSyn; p++) {
+				double srcPos = synSrcPos.get(p);
+				while (scanCur + 1 < mCount && run.frames.get(scanCur + 1).epochPos <= srcPos + 1e-6) { scanCur++; }
+				int j0 = scanCur;
+				int j1 = Math.min(j0 + 1, mCount - 1);
+				HarmonicFrame rf0 = run.frames.get(j0);
+				HarmonicFrame rf1 = run.frames.get(j1);
+				double al = 0.0;
+				if (j1 > j0) {
+					double sp = rf1.epochPos - rf0.epochPos;
+					if (sp > 1e-6) { al = Math.clampDouble((srcPos - rf0.epochPos) / sp, 0.0, 1.0); }
+				}
+				double sHz = (double)rf0.f0Hz * (1.0 - al) + (double)rf1.f0Hz * al;
+				double pEd = Math.absDouble(synTargetHz.get(p) / Math.maxDouble(35.0, sHz) - 1.0);
+				if (pEd > runMaxPitchEdit) { runMaxPitchEdit = pEd; }
+				double fSt = (double)control.sampleArrayAt(control.formantShiftSemitones, synPos.get(p), 0.0f);
+				double fEd = Math.absDouble(Math.powDouble(2.0, fSt / 12.0) - 1.0);
+				if (fEd > runMaxFmtEdit) { runMaxFmtEdit = fEd; }
+			}
+			bool runIsIdentity = !hasTimeWarp && runMaxPitchEdit < 0.0008 && runMaxFmtEdit < 0.0008;
+			bool runIsFormantOnly = !hasTimeWarp && !runIsIdentity && runMaxPitchEdit < 0.002;
+			double halfPi = 0.5 * Math.PIDouble();
+
+			// Render each synthesis epoch using True-Envelope formant matching & jitter-free minimum-phase locking.
+			int mCur = 0;
+			for (int p = 0; p < nSyn; p++) {
+				double center = synPos.get(p);
+				double srcPos = synSrcPos.get(p);
+				double tgtHz = synTargetHz.get(p);
+				double tgtPer = (double)sr / Math.maxDouble(35.0, tgtHz);
+
+				while (mCur + 1 < mCount && run.frames.get(mCur + 1).epochPos <= srcPos + 1e-6) { mCur++; }
+				int i0 = mCur;
+				int i1 = Math.min(i0 + 1, mCount - 1);
+				HarmonicFrame f0 = run.frames.get(i0);
+				HarmonicFrame f1 = run.frames.get(i1);
+				double alpha = 0.0;
+				if (i1 > i0) {
+					double span = f1.epochPos - f0.epochPos;
+					if (span > 1e-6) { alpha = Math.clampDouble((srcPos - f0.epochPos) / span, 0.0, 1.0); }
+				}
+
+				double srcHz = (double)f0.f0Hz * (1.0 - alpha) + (double)f1.f0Hz * alpha;
+				double fmtSt = (double)control.sampleArrayAt(control.formantShiftSemitones, center, 0.0f);
+				double hGain = (double)control.sampleArrayAt(control.harmonicGain, center, 1.0f);
+				double pitchRatio = tgtHz / Math.maxDouble(35.0, srcHz);
+				double alphaFmt = Math.powDouble(2.0, fmtSt / 12.0);
+				double edgePer = (runIsIdentity || runIsFormantOnly) ? (double)f0.periodSamples : tgtPer;
+
+				double leftW = p > 0 ? (center - synPos.get(p - 1)) : edgePer;
+				double rightW = p + 1 < nSyn ? (synPos.get(p + 1) - center) : edgePer;
+				if (leftW < 1.0) { leftW = edgePer; }
+				if (rightW < 1.0) { rightW = edgePer; }
+
+				// Fast bit-exact identity reconstruction path when entire run is unedited (~0 st pitch & ~0 st formant)!
+				if (runIsIdentity) {
+					int kCount = Math.min(f0.harmonicCount, self._maxHarmonics);
+					if (i1 > i0 && alpha > 1e-4) {
+						kCount = Math.min(Math.max(f0.harmonicCount, f1.harmonicCount), self._maxHarmonics);
+						for (int k = 0; k < kCount; k++) {
+							double a0 = k < f0.harmonicCount ? ((double)f0.amp.get(k) * (double)f0.harmonicMask.get(k)) : 0.0;
+							double a1 = k < f1.harmonicCount ? ((double)f1.amp.get(k) * (double)f1.harmonicMask.get(k)) : 0.0;
+							double p0 = k < f0.harmonicCount ? (double)f0.phase.get(k) : 0.0;
+							double p1 = k < f1.harmonicCount ? (double)f1.phase.get(k) : p0;
+							self._harmAmpWork.set(k, a0 * (1.0 - alpha) + a1 * alpha);
+							self._harmPhaseWork.set(k, HarmonicResynthesizer.interpAngle(p0, p1, alpha));
+						}
+					} else {
+						for (int k = 0; k < kCount; k++) {
+							self._harmAmpWork.set(k, (double)f0.amp.get(k) * (double)f0.harmonicMask.get(k));
+							self._harmPhaseWork.set(k, (double)f0.phase.get(k));
+						}
+					}
+					self.buildPeriodicGrain(kCount);
+					self.overlapAddGrain(buffer, n, center, leftW, rightW, hGain);
+					continue;
+				}
+
+				// Formant-matched, jitter-free phase-locked True-Envelope harmonic synthesis!
+				int kMax = Math.clamp((int)Math.floorDouble((0.47 * (double)sr) / tgtHz), 1, self._maxHarmonics);
+
+				// Decay fine-structure excitation ratio with BOTH pitch edit and formant edit so formant
+				// shifts cleanly track the warped vocal-tract envelope without leaking old formant peaks.
+				double totalEdit = Math.absDouble(pitchRatio - 1.0) + Math.absDouble(alphaFmt - 1.0);
+				double wFine = Math.expDouble(-totalEdit * 10.0);
+				double densityScale = Math.sqrtDouble(Math.clampDouble(pitchRatio, 0.25, 4.0));
+
+				// Reference original masked harmonic RMS for gentle loudness stabilization.
+				double srcHarmPow = 0.0;
+				int kRef = Math.min(f0.harmonicCount, self._maxHarmonics);
+				for (int k = 0; k < kRef; k++) {
+					double ma = (double)f0.amp.get(k) * (double)f0.harmonicMask.get(k);
+					srcHarmPow += ma * ma;
+				}
+				if (i1 > i0 && alpha > 1e-4) {
+					double srcHarmPow1 = 0.0;
+					int kRef1 = Math.min(f1.harmonicCount, self._maxHarmonics);
+					for (int k = 0; k < kRef1; k++) {
+						double ma = (double)f1.amp.get(k) * (double)f1.harmonicMask.get(k);
+						srcHarmPow1 += ma * ma;
+					}
+					srcHarmPow = srcHarmPow * (1.0 - alpha) + srcHarmPow1 * alpha;
+				}
+
+				double tgtHarmPow = 0.0;
+				for (int k = 1; k <= kMax; k++) {
+					double fk = (double)k * tgtHz;
+					double fWarp = fk / alphaFmt;
+
+					// Evaluate vocal-tract envelope at warped formant frequency `fk / alphaFmt`.
+					double logETgt = (double)f0.envelope.evalLogMagAtHz((float)fWarp) * (1.0 - alpha) + (double)f1.envelope.evalLogMagAtHz((float)fWarp) * alpha;
+					double envAmp = Math.expDouble(logETgt);
+
+					// Evaluate Wiener harmonic mask at target frequency `fk` so upper breath/air stays untouched.
+					double mAtFk = (double)f0.evalMaskAtHz((float)fk) * (1.0 - alpha) + (double)f1.evalMaskAtHz((float)fk) * alpha;
+					double mExact = (k - 1 < f0.harmonicCount ? (double)f0.harmonicMask.get(k - 1) : 0.0) * (1.0 - alpha) + (k - 1 < f1.harmonicCount ? (double)f1.harmonicMask.get(k - 1) : 0.0) * alpha;
+					double maskEff = mExact * wFine + mAtFk * (1.0 - wFine);
+
+					double exRatio = 1.0;
+					if (wFine > 1e-3 && k - 1 < f0.harmonicCount) {
+						double fkSrc = (double)k * srcHz;
+						double envSrc = Math.expDouble((double)f0.envelope.evalLogMagAtHz((float)fkSrc) * (1.0 - alpha) + (double)f1.envelope.evalLogMagAtHz((float)fkSrc) * alpha);
+						double aSrc = (double)f0.amp.get(k - 1) * (1.0 - alpha) + (k - 1 < f1.harmonicCount ? (double)f1.amp.get(k - 1) : (double)f0.amp.get(k - 1)) * alpha;
+						if (envSrc > 1e-6) {
+							exRatio = Math.clampDouble(aSrc / envSrc, 0.25, 2.5);
+						}
+					}
+					double amp = envAmp * (exRatio * wFine + (1.0 - wFine)) * maskEff * densityScale;
+					self._harmAmpWork.set(k - 1, amp);
+					tgtHarmPow += amp * amp;
+
+					// Jitter-free phase synthesis (zero `k * phi1` / `k * mp1` amplification!):
+					// - Formant-only runs stay locked to source harmonic phases + smooth minimum-phase delta.
+					// - Pitch-edited / time-warped runs synthesize a pure causal minimum-phase Rosenberg
+					//   glottal closure (`-pi/2 + mp(fWarp) + smooth HF dispersion`) so every harmonic
+					//   from F0 to Nyquist adds 100% constructively across adjacent synthesis grains!
+					double mpKTgt = (double)f0.envelope.evalMinPhaseAtHz((float)fWarp) * (1.0 - alpha) + (double)f1.envelope.evalMinPhaseAtHz((float)fWarp) * alpha;
+					double phTgt;
+					if (runIsFormantOnly && k - 1 < f0.harmonicCount) {
+						double fkSrc = (double)k * srcHz;
+						double mpKSrc = (double)f0.envelope.evalMinPhaseAtHz((float)fkSrc) * (1.0 - alpha) + (double)f1.envelope.evalMinPhaseAtHz((float)fkSrc) * alpha;
+						double pSrcK = (k - 1 < f1.harmonicCount) ? HarmonicResynthesizer.interpAngle((double)f0.phase.get(k - 1), (double)f1.phase.get(k - 1), alpha) : (double)f0.phase.get(k - 1);
+						phTgt = HarmonicResynthesizer.wrapAngle(pSrcK + (mpKTgt - mpKSrc));
+					} else {
+						double hfOver = fk > 2500.0 ? ((fk - 2500.0) / 4000.0) : 0.0;
+						double dispK = 0.35 * hfOver * hfOver;
+						phTgt = HarmonicResynthesizer.wrapAngle(-halfPi + mpKTgt + dispK);
+					}
+					self._harmPhaseWork.set(k - 1, phTgt);
+				}
+
+				// Gentle RMS loudness preservation (tight bounds prevent pumping while honoring formant color).
+				double normGain = 1.0;
+				if (tgtHarmPow > 1e-12 && srcHarmPow > 1e-12) {
+					double rmsRatio = Math.sqrtDouble(srcHarmPow / tgtHarmPow);
+					double maxLim = Math.absDouble(fmtSt) > 0.1 ? 1.38 : 1.18;
+					double minLim = Math.absDouble(fmtSt) > 0.1 ? 0.72 : 0.85;
+					normGain = Math.clampDouble(rmsRatio, minLim, maxLim);
+				}
+
+				self.buildPeriodicGrain(kMax);
+				self.overlapAddGrain(buffer, n, center, leftW, rightW, hGain * normGain);
+			}
+		}
+	}
+
+	/// Renders a complete monophonic vocal track using Residual-Delta synthesis (`out = dry - h_orig + h_target`).
+	///
+	/// Preserves breaths, sibilants, vocal air, plosives, and unedited regions with
+	/// near-bit-exact 0-semitone transparency, and supports Melodyne-5-style independent
+	/// sibilance balance scaling on the aperiodic residual as well as clean OLA time-warping
+	/// of the stochastic residual when `control.sourceFrameMap` is provided.
+	///
+	/// @param dry mono source audio samples
+	/// @param frameCount valid sample count in `dry`
+	/// @param track analyzed `HarmonicTrack` of `dry`
+	/// @param control time-varying pitch, formant, gain, sibilance, and timing contour
+	/// @param out destination buffer of length at least `control.outputFrames`
+	public void renderResidualDelta(Array<float> dry, int frameCount, HarmonicTrack track, VocalRenderControl control, Array<float> out) {
+		int srcN = Math.min(frameCount, dry.length);
+		int outN = Math.min(control.outputFrames, out.length);
+		if (outN <= 0) { return; }
+
+		// 1. Extract exact stochastic/aperiodic residual: residual = dry - h_orig.
+		Array<float> residual = Array(Math.max(1, srcN));
+		for (int i = 0; i < srcN; i++) { residual.set(i, dry.get(i)); }
+		self.subtractHarmonicTrack(track, residual, srcN);
+
+		// 2. Populate `out` with residual (1:1 identity copy or clean Hann-OLA time warp) + sibilance balance gain!
+		if (control.sourceFrameMap.isEmpty()) {
+			int copyN = Math.min(srcN, outN);
+			for (int i = 0; i < copyN; i++) {
+				float sGain = control.sampleArrayAt(control.sibilanceGain, (double)i, 1.0f);
+				out.set(i, residual.get(i) * sGain);
+			}
+			for (int i = copyN; i < outN; i++) { out.set(i, 0.0f); }
+		} else {
+			// Stochastic residual has no harmonic phase coherence requirement -> 24 ms 50%-overlap Hann OLA is click-free!
+			for (int i = 0; i < outN; i++) { out.set(i, 0.0f); }
+			int sr = control.sampleRate > 0 ? control.sampleRate : 48000;
+			int grainHalf = Math.clamp((sr * 12) / 1000, 128, 1024);
+			double pi = Math.PIDouble();
+			for (int center = 0; center < outN + grainHalf; center += grainHalf) {
+				double srcCenter = control.mapToSourceFrame((double)center);
+				float sGain = control.sampleArrayAt(control.sibilanceGain, (double)center, 1.0f);
+				int lo = Math.max(0, center - grainHalf);
+				int hi = Math.min(outN - 1, center + grainHalf);
+				double invH = 1.0 / (double)grainHalf;
+				for (int dst = lo; dst <= hi; dst++) {
+					double dk = (double)(dst - center);
+					double u = dk * invH;
+					double w = 0.5 * (1.0 + Math.cosDouble(pi * u));
+					int srcIdx = (int)Math.roundDouble(srcCenter + dk);
+					if (srcIdx >= 0 && srcIdx < srcN) {
+						out.set(dst, out.get(dst) + (float)((double)residual.get(srcIdx) * w * (double)sGain));
+					}
+				}
+			}
+		}
+
+		// 3. Add phase-locked, True-Envelope formant-matched target harmonic voice (`out += h_target`).
+		self.addTargetHarmonicTrack(track, control, out, outN);
+	}
+}

@@ -1,0 +1,843 @@
+//! Multi-candidate probabilistic F0 contour tracker (pYIN / Harvest-inspired)
+//! and perceptual steady-core pitch-center / scoop / drift / vibrato analyzer.
+//!
+//! Uses a zero-phase low-band prefilter (`~2.6 kHz`), O(N log N) double-precision
+//! FFT YIN CMNDF, two-way spectral harmonic disambiguation (half-harmonic valley
+//! check against octave-up errors and odd-harmonic presence check against
+//! octave-down errors), and a unified `(K + 1)`-state Viterbi HMM decoding both
+//! voiced candidates and an explicit unvoiced state simultaneously.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.VocalSpectral;
+
+/// Configuration parameters for `PitchContourTracker`.
+class PitchTrackerConfig {
+	/// Sample rate in Hz.
+	public int sampleRate;
+	/// Lowest fundamental frequency to track in Hz (default `55.0`).
+	public float minHz;
+	/// Highest fundamental frequency to track in Hz (default `1250.0`).
+	public float maxHz;
+	/// Analysis hop size in samples (default `256`).
+	public int hopSize;
+	/// YIN correlation integration window in samples (default `1024`).
+	public int windowSize;
+	/// Number of top voiced F0 candidates tracked per frame by Viterbi (default `6`).
+	public int candidateCount;
+	/// Soft voicing bias; positive values favour retaining breathy/fry voicing (default `0.0`).
+	public float voicingBias;
+	/// Transition penalty against spurious +/- 12 semitone octave flips (default `3.6`).
+	public float octavePenalty;
+	/// Low-pass prefilter cutoff in Hz used to isolate F0 from high-frequency breath and sibilants (default `2600.0`).
+	public float lowBandCutoffHz;
+
+	/// Creates a vocal-tuned pitch tracker configuration for `sampleRate`.
+	///
+	/// @param sampleRate sample rate in Hz (for example `48000` or `44100`)
+	/// @param hopSize frame hop in samples (default `256`)
+	public PitchTrackerConfig(int sampleRate = 48000, int hopSize = 256) {
+		self.sampleRate = sampleRate > 0 ? sampleRate : 48000;
+		self.minHz = 55.0f;
+		self.maxHz = 1250.0f;
+		self.hopSize = hopSize >= 32 ? hopSize : 256;
+		self.windowSize = self.sampleRate > 64000 ? 1536 : 1024;
+		self.candidateCount = 6;
+		self.voicingBias = 0.0f;
+		self.octavePenalty = 3.6f;
+		self.lowBandCutoffHz = 2600.0f;
+	}
+}
+
+/// Analyzed pitch and voicing features for one analysis frame.
+class PitchContourFrame {
+	/// Center sample index of this frame inside the source audio buffer.
+	public int centerFrame;
+	/// Tracked fundamental frequency in Hz (`0.0` when unvoiced).
+	public float f0Hz;
+	/// Tracked fundamental pitch in fractional MIDI semitones (`0.0` when unvoiced).
+	public float midi;
+	/// Continuous voicing probability in `[0.0, 1.0]`.
+	public float voicingProb;
+	/// Low-band periodicity score (`1.0 - bestCmndfDip`) in `[0.0, 1.0]`.
+	public float periodicity;
+	/// Broadband frame RMS amplitude.
+	public float rms;
+	/// Ratio of low-band (`< 2.6 kHz`) RMS to broadband RMS in `[0.0, 1.0]`.
+	public float lowBandRatio;
+	/// Normalized high-frequency difference ratio (elevated on sibilants and breath).
+	public float hfNoiseRatio;
+	/// Viterbi-decoded voicing decision.
+	public bool voiced;
+
+	/// Creates one analyzed pitch contour frame.
+	///
+	/// @param centerFrame sample index of frame center
+	/// @param f0Hz fundamental frequency in Hz
+	/// @param midi fundamental pitch in fractional MIDI semitones
+	/// @param voicingProb continuous voicing probability in `[0, 1]`
+	/// @param periodicity periodicity clarity in `[0, 1]`
+	/// @param rms broadband RMS level
+	/// @param lowBandRatio low-band to broadband RMS ratio
+	/// @param hfNoiseRatio high-frequency noise indicator
+	/// @param voiced true when the frame is decoded as voiced
+	public PitchContourFrame(int centerFrame = 0, float f0Hz = 0.0f, float midi = 0.0f, float voicingProb = 0.0f, float periodicity = 0.0f, float rms = 0.0f, float lowBandRatio = 0.0f, float hfNoiseRatio = 0.0f, bool voiced = false) {
+		self.centerFrame = centerFrame;
+		self.f0Hz = f0Hz;
+		self.midi = midi;
+		self.voicingProb = voicingProb;
+		self.periodicity = periodicity;
+		self.rms = rms;
+		self.lowBandRatio = lowBandRatio;
+		self.hfNoiseRatio = hfNoiseRatio;
+		self.voiced = voiced;
+	}
+}
+
+/// Complete analyzed pitch contour for an audio clip or phrase.
+class PitchContourResult {
+	/// Sample rate in Hz of the analyzed signal.
+	public int sampleRate;
+	/// Hop size in samples between consecutive frames.
+	public int hopSize;
+	/// Total number of source audio samples analyzed.
+	public int totalFrames;
+	/// Per-hop pitch and voicing estimates.
+	public Vector<PitchContourFrame> frames;
+
+	/// Creates an empty pitch contour container.
+	///
+	/// @param sampleRate sample rate in Hz
+	/// @param hopSize hop size in samples
+	/// @param totalFrames source buffer length in samples
+	public PitchContourResult(int sampleRate = 48000, int hopSize = 256, int totalFrames = 0) {
+		self.sampleRate = sampleRate > 0 ? sampleRate : 48000;
+		self.hopSize = hopSize > 0 ? hopSize : 256;
+		self.totalFrames = totalFrames >= 0 ? totalFrames : 0;
+		self.frames = [];
+	}
+
+	/// Evaluates the interpolated voiced MIDI pitch at fractional sample `samplePos`, or `0.0` if unvoiced.
+	///
+	/// @param samplePos sample position inside `[0, totalFrames)`
+	/// @returns interpolated fractional MIDI pitch, or `0.0` outside voiced frames
+	public float midiAtSample(double samplePos) {
+		int n = self.frames.length;
+		if (n <= 0) { return 0.0f; }
+		double firstCenter = (double)self.frames.get(0).centerFrame;
+		double idxD = (samplePos - firstCenter) / (double)Math.max(1, self.hopSize);
+		if (idxD <= 0.0) { return self.frames.get(0).voiced ? self.frames.get(0).midi : 0.0f; }
+		if (idxD >= (double)(n - 1)) { return self.frames.get(n - 1).voiced ? self.frames.get(n - 1).midi : 0.0f; }
+		int i0 = (int)Math.floorDouble(idxD);
+		int i1 = Math.min(i0 + 1, n - 1);
+		double frac = idxD - (double)i0;
+		PitchContourFrame f0 = self.frames.get(i0);
+		PitchContourFrame f1 = self.frames.get(i1);
+		if (f0.voiced && f1.voiced) {
+			return (float)((double)f0.midi * (1.0 - frac) + (double)f1.midi * frac);
+		}
+		if (f0.voiced && frac < 0.5) { return f0.midi; }
+		if (f1.voiced && frac >= 0.5) { return f1.midi; }
+		return 0.0f;
+	}
+
+	/// Evaluates the interpolated voicing probability in `[0, 1]` at sample `samplePos`.
+	///
+	/// @param samplePos sample position inside `[0, totalFrames)`
+	/// @returns interpolated voicing probability
+	public float voicingProbAtSample(double samplePos) {
+		int n = self.frames.length;
+		if (n <= 0) { return 0.0f; }
+		double firstCenter = (double)self.frames.get(0).centerFrame;
+		double idxD = (samplePos - firstCenter) / (double)Math.max(1, self.hopSize);
+		if (idxD <= 0.0) { return self.frames.get(0).voicingProb; }
+		if (idxD >= (double)(n - 1)) { return self.frames.get(n - 1).voicingProb; }
+		int i0 = (int)Math.floorDouble(idxD);
+		int i1 = Math.min(i0 + 1, n - 1);
+		double frac = idxD - (double)i0;
+		return (float)((double)self.frames.get(i0).voicingProb * (1.0 - frac) + (double)self.frames.get(i1).voicingProb * frac);
+	}
+}
+
+/// Perceptual pitch-center and expressive gesture decomposition for a single vocal note.
+///
+/// Separates steady-vowel perceptual pitch center from initial attack scoop,
+/// release tail fall, slow pitch drift, and 4..8 Hz vibrato modulation.
+class PerceptualPitchStats {
+	/// Huber-weighted steady-core perceptual pitch center in fractional MIDI semitones.
+	public float perceptualCenterMidi;
+	/// Simple RMS-weighted arithmetic mean MIDI pitch across the entire note.
+	public float meanMidi;
+	/// Linear pitch drift across the steady note core in semitones (end minus start).
+	public float driftSlopeSemitones;
+	/// Estimated vibrato depth (peak-to-center amplitude in cents) in the 3.5..9 Hz band.
+	public float vibratoDepthCents;
+	/// Estimated vibrato oscillation rate in Hz (`0.0` if no clear vibrato is present).
+	public float vibratoRateHz;
+	/// Initial attack scoop deviation relative to steady pitch center in semitones.
+	public float attackScoopSemitones;
+	/// Final release tail deviation relative to steady pitch center in semitones.
+	public float releaseFallSemitones;
+
+	/// Creates zero-initialized perceptual pitch statistics.
+	public PerceptualPitchStats() {
+		self.perceptualCenterMidi = 0.0f;
+		self.meanMidi = 0.0f;
+		self.driftSlopeSemitones = 0.0f;
+		self.vibratoDepthCents = 0.0f;
+		self.vibratoRateHz = 0.0f;
+		self.attackScoopSemitones = 0.0f;
+		self.releaseFallSemitones = 0.0f;
+	}
+}
+
+/// Probabilistic multi-candidate F0 tracker and perceptual pitch-center analyzer.
+///
+/// Preallocates its FFT correlation and spectral comb scratch buffers once at
+/// construction so repeated single-frame or batch tracking runs with minimal
+/// memory overhead and zero allocations inside the inner frame loop.
+class PitchContourTracker {
+	private PitchTrackerConfig _config;
+	private int _fftSize;
+	private int _minLag;
+	private int _maxLag;
+	private int _allocations;
+	private VocalFftScratch _fft;
+	private Array<double> _bufA;
+	private Array<double> _bufB;
+	private Array<double> _specARe;
+	private Array<double> _specAIm;
+	private Array<double> _specBRe;
+	private Array<double> _specBIm;
+	private Array<double> _corr;
+	private Array<double> _prefix;
+	private Array<double> _cmndf;
+	private Array<double> _hannWin;
+	private Array<double> _powerSpec;
+
+	/// Allocates correlation and spectral-comb scratch buffers for `config`.
+	///
+	/// @param config pitch tracking configuration
+	public PitchContourTracker(PitchTrackerConfig config) {
+		self._config = config;
+		int sr = config.sampleRate > 0 ? config.sampleRate : 48000;
+		float minHz = Math.fclamp(config.minHz, 35.0f, 500.0f);
+		float maxHz = Math.fclamp(config.maxHz, minHz + 40.0f, 2400.0f);
+		self._minLag = Math.max(16, (int)Math.floor((float)sr / maxHz));
+		self._maxLag = Math.max(self._minLag + 16, (int)Math.ceil((float)sr / minHz));
+
+		int needed = config.windowSize + self._maxLag + 4;
+		int fftN = 512;
+		while (fftN < needed && fftN < 16384) { fftN = fftN << 1; }
+		self._fftSize = fftN;
+		self._allocations = 1;
+		self._fft = VocalFftScratch(fftN);
+		int bins = fftN / 2 + 1;
+		self._bufA = Array(fftN);
+		self._bufB = Array(fftN);
+		self._specARe = Array(bins);
+		self._specAIm = Array(bins);
+		self._specBRe = Array(bins);
+		self._specBIm = Array(bins);
+		self._corr = Array(fftN);
+		self._prefix = Array(needed + 2);
+		self._cmndf = Array(self._maxLag + 2);
+		self._hannWin = Array(fftN);
+		self._powerSpec = Array(bins);
+
+		double tauOverNm1 = Math.TAUDouble() / (double)Math.max(1, fftN - 1);
+		for (int i = 0; i < fftN; i++) {
+			self._hannWin.set(i, 0.5 - 0.5 * Math.cosDouble(tauOverNm1 * (double)i));
+		}
+	}
+
+	/// Converts frequency in Hz to fractional MIDI note number (`A4 = 440 Hz -> 69.0`).
+	///
+	/// @param hz frequency in Hz
+	/// @returns fractional MIDI pitch, or `0.0` when `hz <= 1.0`
+	class float hzToMidi(float hz) {
+		if (hz <= 1.0f) { return 0.0f; }
+		return (float)(69.0 + 12.0 * Math.log2Double((double)hz / 440.0));
+	}
+
+	/// Converts fractional MIDI note number to frequency in Hz (`69.0 -> 440.0 Hz`).
+	///
+	/// @param midi fractional MIDI pitch
+	/// @returns frequency in Hz
+	class float midiToHz(float midi) { return (float)(440.0 * Math.powDouble(2.0, ((double)midi - 69.0) / 12.0)); }
+
+	/// Returns the internal FFT correlation size used by this tracker.
+	public int fftSize() { return self._fftSize; }
+
+	/// Returns how many times this tracker allocated scratch storage (always `1`).
+	public int allocationCount() { return self._allocations; }
+
+	/* Zero-phase 4th-order Butterworth low-pass (forward + backward 2nd-order biquad)
+	 * that removes 4..12 kHz breath/sibilant/crackle noise without phase distortion. */
+	private void applyZeroPhaseLowpass(Array<float> src, int count, float cutoffHz, int sr, Array<float> dst) {
+		if (count <= 0) { return; }
+		double fc = Math.clampDouble((double)cutoffHz, 400.0, 0.42 * (double)sr);
+		double w0 = Math.TAUDouble() * fc / (double)sr;
+		double cosW = Math.cosDouble(w0);
+		double sinW = Math.sinDouble(w0);
+		double alpha = sinW / 1.4142135623730951; // Q = 1/sqrt(2)
+		double invA0 = 1.0 / (1.0 + alpha);
+		double b0 = (0.5 * (1.0 - cosW)) * invA0;
+		double b1 = (1.0 - cosW) * invA0;
+		double b2 = b0;
+		double a1 = (-2.0 * cosW) * invA0;
+		double a2 = (1.0 - alpha) * invA0;
+
+		// Forward pass
+		double z1 = 0.0;
+		double z2 = 0.0;
+		for (int i = 0; i < count; i++) {
+			double x = (double)src.get(i);
+			double y = b0 * x + z1;
+			z1 = b1 * x - a1 * y + z2;
+			z2 = b2 * x - a2 * y;
+			dst.set(i, (float)y);
+		}
+		// Backward pass (cancels group delay exactly -> zero phase shift!)
+		z1 = 0.0;
+		z2 = 0.0;
+		for (int i = count - 1; i >= 0; i--) {
+			double x = (double)dst.get(i);
+			double y = b0 * x + z1;
+			z1 = b1 * x - a1 * y + z2;
+			z2 = b2 * x - a2 * y;
+			dst.set(i, (float)y);
+		}
+	}
+
+	/* Evaluates local power-spectrum peak near frequency `hz` across +/- 1 bin. */
+	private double peakPowerNearHz(double hz, int sr) {
+		int bins = self._fftSize / 2 + 1;
+		double bPos = hz * (double)self._fftSize / (double)sr;
+		int bc = (int)Math.roundDouble(bPos);
+		if (bc < 1 || bc >= bins - 1) { return 0.0; }
+		double p0 = self._powerSpec.get(bc - 1);
+		double p1 = self._powerSpec.get(bc);
+		double p2 = self._powerSpec.get(bc + 1);
+		double mx = p0 > p1 ? p0 : p1;
+		return p2 > mx ? p2 : mx;
+	}
+
+	/* Two-way spectral harmonic disambiguation cost in [0, 3.0]:
+	 *  - Half-harmonic valley check rejects octave-up errors (2*F0 has huge energy at 1.5*(2*F0) = 3*F0).
+	 *  - Odd-harmonic presence check rejects octave-down errors (0.5*F0 has near-zero energy at 0.5*F0, 1.5*F0, 2.5*F0). */
+	private double spectralOctaveCost(double f0Hz, int sr) {
+		double nyq = 0.45 * (double)sr;
+		double harmE = 0.0;
+		double oddHarmE = 0.0;
+		double valleyE = 0.0;
+		int maxH = 6;
+		for (int h = 1; h <= maxH; h++) {
+			double fh = (double)h * f0Hz;
+			if (fh >= nyq) { break; }
+			double w = 1.0 / Math.sqrtDouble((double)h);
+			double ph = self.peakPowerNearHz(fh, sr);
+			harmE += w * ph;
+			if ((h & 1) == 1) { oddHarmE += w * ph; }
+			double fv = ((double)h + 0.5) * f0Hz;
+			if (fv < nyq && h <= 4) {
+				valleyE += w * self.peakPowerNearHz(fv, sr);
+			}
+		}
+		if (harmE <= 1e-18) { return 1.5; }
+		double valleyRatio = valleyE / (harmE + valleyE + 1e-18); // ~0 for true F0, ~0.4-0.6 for octave-up
+		double oddRatio = oddHarmE / (harmE + 1e-18);             // >0.15 for true F0, ~0 for octave-down
+		double upPenalty = valleyRatio > 0.14 ? ((valleyRatio - 0.14) * 3.8) : 0.0;
+		double downPenalty = oddRatio < 0.12 ? ((0.12 - oddRatio) * 14.0) : 0.0;
+		return Math.clampDouble(upPenalty + downPenalty, 0.0, 3.0);
+	}
+
+	/* Runs O(N log N) double-precision FFT YIN CMNDF on `lpMono[start..start+winSize+maxLag-1]`. */
+	private void computeFrameCmndf(Array<float> lpMono, int totalLen, int start, int winSize) {
+		int fftN = self._fftSize;
+		int half = fftN / 2;
+		int maxLag = self._maxLag;
+		int span = winSize + maxLag;
+		Array<double> bufA = self._bufA;
+		Array<double> bufB = self._bufB;
+		Array<double> prefix = self._prefix;
+
+		prefix.set(0, 0.0);
+		double acc = 0.0;
+		for (int k = 0; k < span; k++) {
+			int idx = start + k;
+			double s = (idx >= 0 && idx < totalLen) ? (double)lpMono.get(idx) : 0.0;
+			bufB.set(k, s);
+			bufA.set(k, k < winSize ? s : 0.0);
+			acc += s * s;
+			prefix.set(k + 1, acc);
+		}
+		for (int k = span; k < fftN; k++) {
+			bufA.set(k, 0.0);
+			bufB.set(k, 0.0);
+		}
+
+		self._fft.forwardReal(bufA, self._specARe, self._specAIm);
+		self._fft.forwardReal(bufB, self._specBRe, self._specBIm);
+
+		// Cross-correlation c(tau) = IFFT(conj(A) * B)
+		for (int k = 0; k <= half; k++) {
+			double ar = self._specARe.get(k);
+			double ai = self._specAIm.get(k);
+			double br = self._specBRe.get(k);
+			double bi = self._specBIm.get(k);
+			self._specARe.set(k, ar * br + ai * bi);
+			self._specAIm.set(k, ar * bi - ai * br);
+		}
+		self._fft.inverseReal(self._specARe, self._specAIm, self._corr);
+
+		double headE = prefix.get(winSize);
+		double runSum = 0.0;
+		self._cmndf.set(0, 1.0);
+		for (int tau = 1; tau <= maxLag; tau++) {
+			double d = headE + (prefix.get(tau + winSize) - prefix.get(tau)) - 2.0 * self._corr.get(tau);
+			if (d < 0.0) { d = 0.0; }
+			runSum += d;
+			self._cmndf.set(tau, runSum > 1e-18 ? (d * (double)tau / runSum) : 1.0);
+		}
+	}
+
+	/// Tracks a mono audio buffer into a smooth multi-candidate Viterbi `PitchContourResult`.
+	///
+	/// Handles breathy falsetto, vocal fry/crackle, weak fundamentals, and sibilants
+	/// without brittle binary voicing drop-outs or octave flips.
+	///
+	/// @param mono mono input samples
+	/// @param sampleCount number of valid samples in `mono`
+	/// @returns decoded `PitchContourResult`
+	public PitchContourResult trackMono(Array<float> mono, int sampleCount) {
+		int n = Math.min(sampleCount, mono.length);
+		int sr = self._config.sampleRate;
+		int hop = self._config.hopSize;
+		int winSize = self._config.windowSize;
+		int minLag = self._minLag;
+		int maxLag = self._maxLag;
+		int K = Math.clamp(self._config.candidateCount, 2, 8);
+		int states = K + 1; // 0..K-1 voiced candidates, K = explicit UNVOICED state
+
+		var result = PitchContourResult(sr, hop, n);
+		if (n < winSize + 32) { return result; }
+
+		// Build zero-phase low-band copy for noise/breath/crackle-immune F0 tracking.
+		Array<float> lpMono = Array(n);
+		self.applyZeroPhaseLowpass(mono, n, self._config.lowBandCutoffHz, sr, lpMono);
+
+		int numFrames = Math.max(1, (n - winSize) / hop + 1);
+		Array<float> candMidi = Array(numFrames * K);
+		Array<float> candDip = Array(numFrames * K);
+		Array<float> candCost = Array(numFrames * K);
+		Array<float> unvoicedCost = Array(numFrames);
+		Array<float> frameRms = Array(numFrames);
+		Array<float> frameLfRatio = Array(numFrames);
+		Array<float> frameHfNoise = Array(numFrames);
+		Array<float> frameBestPer = Array(numFrames);
+		Array<int> frameCenters = Array(numFrames);
+
+		int halfWin = winSize / 2;
+		int fftN = self._fftSize;
+
+		for (int fr = 0; fr < numFrames; fr++) {
+			int st = fr * hop;
+			int center = Math.min(n - 1, st + halfWin);
+			frameCenters.set(fr, center);
+
+			// Compute broadband RMS, low-band RMS, and HF noise ratio on [st .. st+winSize).
+			double sumSq = 0.0;
+			double lpSq = 0.0;
+			double diffSq = 0.0;
+			double prevS = (double)mono.get(st);
+			for (int j = 0; j < winSize; j++) {
+				int idx = st + j;
+				double s = idx < n ? (double)mono.get(idx) : 0.0;
+				double ls = idx < n ? (double)lpMono.get(idx) : 0.0;
+				sumSq += s * s;
+				lpSq += ls * ls;
+				double ds = s - prevS;
+				diffSq += ds * ds;
+				prevS = s;
+			}
+			float rms = (float)Math.sqrtDouble(sumSq / (double)winSize);
+			float lpRms = (float)Math.sqrtDouble(lpSq / (double)winSize);
+			float lfRatio = rms > 1e-6f ? Math.fclamp(lpRms / rms, 0.0f, 1.0f) : 0.0f;
+			float hfRatio = sumSq > 1e-10 ? Math.fclamp((float)(diffSq / (2.0 * sumSq)), 0.0f, 1.5f) : 1.0f;
+			frameRms.set(fr, rms);
+			frameLfRatio.set(fr, lfRatio);
+			frameHfNoise.set(fr, hfRatio);
+
+			int cBase = fr * K;
+			for (int c = 0; c < K; c++) {
+				candMidi.set(cBase + c, 0.0f);
+				candDip.set(cBase + c, 1.0f);
+				candCost.set(cBase + c, 40.0f);
+			}
+
+			// Only hard-skip true digital silence (never hard-skip breathy falsetto or crackle!).
+			if (rms < 0.0015f || lpRms < 0.0008f) {
+				frameBestPer.set(fr, 0.0f);
+				unvoicedCost.set(fr, 0.0f);
+				continue;
+			}
+
+			// Compute Hann-windowed power spectrum centered at `center` for harmonic comb check.
+			int specStart = center - fftN / 2;
+			for (int i = 0; i < fftN; i++) {
+				int idx = specStart + i;
+				double s = (idx >= 0 && idx < n) ? (double)mono.get(idx) : 0.0;
+				self._bufA.set(i, s * self._hannWin.get(i));
+			}
+			self._fft.powerSpectrum(self._bufA, self._powerSpec);
+
+			// Compute low-band O(N log N) YIN CMNDF starting near `st`.
+			self.computeFrameCmndf(lpMono, n, st, winSize);
+
+			double bestDip = 1.0;
+			for (int tau = minLag + 1; tau < maxLag; tau++) {
+				double v = self._cmndf.get(tau);
+				if (v < self._cmndf.get(tau - 1) && v <= self._cmndf.get(tau + 1) && v < 0.65) {
+					double vm = self._cmndf.get(tau - 1);
+					double vp = self._cmndf.get(tau + 1);
+					double den = 2.0 * (vm - 2.0 * v + vp);
+					double delta = Math.absDouble(den) > 1e-9 ? Math.clampDouble((vm - vp) / den, -0.5, 0.5) : 0.0;
+					double refTau = (double)tau + delta;
+					double hz = (double)sr / Math.maxDouble(1.0, refTau);
+					float midi = PitchContourTracker.hzToMidi((float)hz);
+					double paraDip = Math.clampDouble(v - 0.25 * (vm - vp) * delta, 0.0, 1.0);
+					if (paraDip < bestDip) { bestDip = paraDip; }
+
+					// pYIN-like observation cost: deep CMNDF dip + mild short-lag prior + two-way harmonic comb check.
+					double lagPrior = 0.09 * Math.log2Double(Math.maxDouble(1.0, refTau / (double)minLag));
+					double specCost = self.spectralOctaveCost(hz, sr);
+					double cost = paraDip * 5.6 + lagPrior + specCost * 0.55;
+
+					// Insert ascending by cost into top-K candidate slots.
+					for (int c = 0; c < K; c++) {
+						if ((float)cost < candCost.get(cBase + c)) {
+							for (int sh = K - 1; sh > c; sh--) {
+								candCost.set(cBase + sh, candCost.get(cBase + sh - 1));
+								candDip.set(cBase + sh, candDip.get(cBase + sh - 1));
+								candMidi.set(cBase + sh, candMidi.get(cBase + sh - 1));
+							}
+							candCost.set(cBase + c, (float)cost);
+							candDip.set(cBase + c, (float)paraDip);
+							candMidi.set(cBase + c, midi);
+							break;
+						}
+					}
+				}
+			}
+
+			// Continuous probabilistic unvoiced state cost:
+			// Low cost when sibilant (low lfRatio) or noisy (high bestDip), high cost when cleanly periodic.
+			float per = (float)Math.clampDouble(1.0 - bestDip, 0.0, 1.0);
+			frameBestPer.set(fr, per);
+			double sibPenalty = lfRatio < 0.28f ? ((0.28 - (double)lfRatio) * 7.5) : 0.0;
+			double quietPenalty = rms < 0.0045f ? ((0.0045 - (double)rms) * 320.0) : 0.0;
+			double uCost = 2.15 - sibPenalty - quietPenalty + (double)self._config.voicingBias;
+			// Add sibilant penalty to voiced candidates too when energy is overwhelmingly HF friction.
+			if (sibPenalty > 0.0) {
+				for (int c = 0; c < K; c++) {
+					if (candMidi.get(cBase + c) > 1.0f) {
+						candCost.set(cBase + c, candCost.get(cBase + c) + (float)sibPenalty);
+					}
+				}
+			}
+			unvoicedCost.set(fr, (float)Math.maxDouble(0.15, uCost));
+		}
+
+		// Unified (K + 1)-state Viterbi HMM decoding across all frames (voiced + unvoiced jointly!).
+		Array<float> dp = Array(numFrames * states);
+		Array<int> backPtr = Array(numFrames * states);
+		float octPen = self._config.octavePenalty;
+		float vuSwitch = 0.85f; // hysteresis prevents single-frame voiced/unvoiced chatter
+
+		for (int s = 0; s < K; s++) {
+			dp.set(s, candCost.get(s));
+			backPtr.set(s, s);
+		}
+		dp.set(K, unvoicedCost.get(0));
+		backPtr.set(K, K);
+
+		for (int fr = 1; fr < numFrames; fr++) {
+			int curBase = fr * states;
+			int prevBase = (fr - 1) * states;
+			int cBase = fr * K;
+			int pCBase = (fr - 1) * K;
+
+			// Voiced states 0..K-1
+			for (int c = 0; c < K; c++) {
+				float obs = candCost.get(cBase + c);
+				float mCur = candMidi.get(cBase + c);
+				float bestTot = dp.get(prevBase + K) + vuSwitch + obs;
+				int bestPrev = K;
+
+				if (mCur > 1.0f) {
+					for (int p = 0; p < K; p++) {
+						float mPrev = candMidi.get(pCBase + p);
+						if (mPrev <= 1.0f) { continue; }
+						float dm = Math.fabs(mCur - mPrev);
+						float trans;
+						if (dm < 1.8f) {
+							trans = 0.42f * dm * dm;
+						} else if (Math.fabs(dm - 12.0f) < 1.4f || Math.fabs(dm - 24.0f) < 1.5f) {
+							trans = octPen;
+						} else {
+							trans = Math.fmin(2.4f, 0.28f * dm);
+						}
+						float tot = dp.get(prevBase + p) + trans + obs;
+						if (tot < bestTot) {
+							bestTot = tot;
+							bestPrev = p;
+						}
+					}
+				}
+				dp.set(curBase + c, bestTot);
+				backPtr.set(curBase + c, bestPrev);
+			}
+
+			// Unvoiced state K
+			float uObs = unvoicedCost.get(fr);
+			float bestU = dp.get(prevBase + K) + uObs;
+			int bestPrevU = K;
+			for (int p = 0; p < K; p++) {
+				float tot = dp.get(prevBase + p) + vuSwitch + uObs;
+				if (tot < bestU) {
+					bestU = tot;
+					bestPrevU = p;
+				}
+			}
+			dp.set(curBase + K, bestU);
+			backPtr.set(curBase + K, bestPrevU);
+		}
+
+		// Global Viterbi backtrack
+		Array<int> chosenState = Array(numFrames);
+		int lastBase = (numFrames - 1) * states;
+		int bestEnd = K;
+		float bestEndScore = dp.get(lastBase + K);
+		for (int s = 0; s < K; s++) {
+			float sc = dp.get(lastBase + s);
+			if (sc < bestEndScore) {
+				bestEndScore = sc;
+				bestEnd = s;
+			}
+		}
+		int curS = bestEnd;
+		for (int fr = numFrames - 1; fr >= 0; fr--) {
+			chosenState.set(fr, curS);
+			curS = backPtr.get(fr * states + curS);
+		}
+
+		// Extract raw decoded MIDI track + smooth isolated 1-frame spikes inside contiguous voiced spans.
+		Array<float> rawMidi = Array(numFrames);
+		Array<int> isVoicedArr = Array(numFrames);
+		for (int fr = 0; fr < numFrames; fr++) {
+			int st = chosenState.get(fr);
+			if (st < K && candMidi.get(fr * K + st) > 1.0f) {
+				rawMidi.set(fr, candMidi.get(fr * K + st));
+				isVoicedArr.set(fr, 1);
+			} else {
+				rawMidi.set(fr, 0.0f);
+				isVoicedArr.set(fr, 0);
+			}
+		}
+
+		// Bridge isolated 1-frame unvoiced flickers inside sustained vowels/crackle when pitch matches on both sides.
+		for (int fr = 1; fr < numFrames - 1; fr++) {
+			if (isVoicedArr.get(fr) == 0 && isVoicedArr.get(fr - 1) != 0 && isVoicedArr.get(fr + 1) != 0) {
+				if (Math.fabs(rawMidi.get(fr - 1) - rawMidi.get(fr + 1)) < 1.5f && frameRms.get(fr) > 0.002f) {
+					isVoicedArr.set(fr, 1);
+					rawMidi.set(fr, 0.5f * (rawMidi.get(fr - 1) + rawMidi.get(fr + 1)));
+				}
+			}
+		}
+
+		// 3-frame median filter + gentle edge-preserving 3-tap binomial smooth inside contiguous voiced runs
+		// eliminates single-frame jitter without blurring vibrato or melodic leaps.
+		Array<float> medMidi = Array(numFrames);
+		for (int fr = 0; fr < numFrames; fr++) { medMidi.set(fr, rawMidi.get(fr)); }
+		for (int fr = 1; fr < numFrames - 1; fr++) {
+			if (isVoicedArr.get(fr - 1) != 0 && isVoicedArr.get(fr) != 0 && isVoicedArr.get(fr + 1) != 0) {
+				float a = rawMidi.get(fr - 1);
+				float b = rawMidi.get(fr);
+				float c = rawMidi.get(fr + 1);
+				if (Math.fabs(a - c) < 3.0f) {
+					float hi = Math.fmax(a, Math.fmax(b, c));
+					float lo = Math.fmin(a, Math.fmin(b, c));
+					medMidi.set(fr, a + b + c - hi - lo);
+				}
+			}
+		}
+		Array<float> smoothMidi = Array(numFrames);
+		for (int fr = 0; fr < numFrames; fr++) { smoothMidi.set(fr, medMidi.get(fr)); }
+		for (int fr = 1; fr < numFrames - 1; fr++) {
+			if (isVoicedArr.get(fr - 1) != 0 && isVoicedArr.get(fr) != 0 && isVoicedArr.get(fr + 1) != 0) {
+				float a = medMidi.get(fr - 1);
+				float b = medMidi.get(fr);
+				float c = medMidi.get(fr + 1);
+				if (Math.fabs(a - b) < 0.65f && Math.fabs(b - c) < 0.65f) {
+					smoothMidi.set(fr, 0.25f * a + 0.50f * b + 0.25f * c);
+				}
+			}
+		}
+
+		for (int fr = 0; fr < numFrames; fr++) {
+			bool v = isVoicedArr.get(fr) != 0;
+			float m = v ? smoothMidi.get(fr) : 0.0f;
+			float hz = v ? PitchContourTracker.midiToHz(m) : 0.0f;
+			float per = frameBestPer.get(fr);
+			float lf = frameLfRatio.get(fr);
+			float vProb = v ? Math.fclamp(0.35f + 0.65f * per * Math.fmin(1.0f, lf * 2.0f), 0.15f, 1.0f) : Math.fclamp(per * lf * 0.4f, 0.0f, 0.45f);
+			result.frames.push(PitchContourFrame(frameCenters.get(fr), hz, m, vProb, per, frameRms.get(fr), lf, frameHfNoise.get(fr), v));
+		}
+		return result;
+	}
+
+	/// Computes perceptual steady-core pitch center, drift slope, vibrato depth/rate,
+	/// and attack scoop / release fall for one note's pitch and RMS contour.
+	///
+	/// Weights stable vowel core frames over initial attack scoops and release tails
+	/// using an iteratively reweighted Huber M-estimator so snapping a scooped note
+	/// never pulls its steady vowel core sharp or flat.
+	///
+	/// @param midiCurve per-frame pitch trajectory in fractional MIDI semitones
+	/// @param rmsCurve matching per-frame RMS levels
+	/// @param hopSeconds time step in seconds between consecutive entries (`hopSize / sampleRate`)
+	/// @returns `PerceptualPitchStats` breakdown
+	class PerceptualPitchStats analyzeNoteContour(Vector<float> midiCurve, Vector<float> rmsCurve, float hopSeconds) {
+		var stats = PerceptualPitchStats();
+		int n = midiCurve.length;
+		if (n <= 0) { return stats; }
+
+		// 1. Plain RMS-weighted mean for reference.
+		double wSum = 0.0;
+		double mSum = 0.0;
+		for (int i = 0; i < n; i++) {
+			double w = (i < rmsCurve.length && rmsCurve.get(i) > 0.001f) ? (double)rmsCurve.get(i) : 0.05;
+			wSum += w;
+			mSum += w * (double)midiCurve.get(i);
+		}
+		double meanM = wSum > 1e-9 ? (mSum / wSum) : (double)midiCurve.get(0);
+		stats.meanMidi = (float)meanM;
+		if (n < 4) {
+			stats.perceptualCenterMidi = (float)meanM;
+			return stats;
+		}
+
+		// 2. Build pitch-stability & vowel-core weights (suppresses onset scoops and release falls).
+		Array<double> baseW = Array(n);
+		double durSec = (double)n * (double)Math.fmax(0.001f, hopSeconds);
+		for (int i = 0; i < n; i++) {
+			double rW = (i < rmsCurve.length && rmsCurve.get(i) > 0.001f) ? (double)rmsCurve.get(i) : 0.05;
+			double prevM = (double)midiCurve.get(i > 0 ? i - 1 : 0);
+			double nextM = (double)midiCurve.get(i + 1 < n ? i + 1 : n - 1);
+			double slope = Math.absDouble(nextM - prevM) * 0.5;
+			double stabW = 1.0 / (1.0 + 18.0 * slope * slope);
+
+			// Interior vowel core window when note is long enough to have distinct scoop/tail (> 120 ms).
+			double u = (double)i / (double)(n - 1);
+			double coreW = 1.0;
+			if (durSec > 0.12) {
+				if (u < 0.18) { coreW = 0.20 + 0.80 * (u / 0.18); }
+				else if (u > 0.88) { coreW = 0.25 + 0.75 * ((1.0 - u) / 0.12); }
+			}
+			baseW.set(i, rW * stabW * coreW);
+		}
+
+		// 3. Iteratively reweighted Huber M-estimator (4 iterations, delta = 0.35 st) for perceptual center.
+		double center = meanM;
+		double delta = 0.35;
+		for (int it = 0; it < 4; it++) {
+			double num = 0.0;
+			double den = 0.0;
+			for (int i = 0; i < n; i++) {
+				double m = (double)midiCurve.get(i);
+				double err = Math.absDouble(m - center);
+				double hw = err <= delta ? 1.0 : (delta / err);
+				double w = baseW.get(i) * hw;
+				num += w * m;
+				den += w;
+			}
+			if (den > 1e-9) { center = num / den; }
+		}
+		stats.perceptualCenterMidi = (float)center;
+
+		// 4. Weighted linear drift slope across steady core (excluding first 15% scoop / last 10% fall).
+		int c0 = durSec > 0.12 ? (n * 15) / 100 : 0;
+		int c1 = durSec > 0.12 ? Math.max(c0 + 2, (n * 90) / 100) : n;
+		double sNum = 0.0;
+		double sDen = 0.0;
+		double invSpan = 1.0 / (double)Math.max(1, c1 - c0 - 1);
+		for (int i = c0; i < c1; i++) {
+			double w = baseW.get(i);
+			double x = (double)(i - c0) * invSpan - 0.5;
+			double y = (double)midiCurve.get(i) - center;
+			sNum += w * x * y;
+			sDen += w * x * x;
+		}
+		double slopeSemi = sDen > 1e-9 ? Math.clampDouble(sNum / sDen, -12.0, 12.0) : 0.0;
+		stats.driftSlopeSemitones = (float)slopeSemi;
+
+		// 5. Attack scoop (first 15%) and release fall (last 12%) relative to steady core center.
+		int scoopEnd = Math.max(1, (n * 15) / 100);
+		double scoopSum = 0.0;
+		for (int i = 0; i < scoopEnd; i++) { scoopSum += (double)midiCurve.get(i) - center; }
+		stats.attackScoopSemitones = (float)(scoopSum / (double)scoopEnd);
+		int relStart = Math.min(n - 1, (n * 88) / 100);
+		double relSum = 0.0;
+		int relCnt = n - relStart;
+		for (int i = relStart; i < n; i++) { relSum += (double)midiCurve.get(i) - center; }
+		stats.releaseFallSemitones = (float)(relSum / (double)Math.max(1, relCnt));
+
+		// 6. Vibrato depth & rate in 3.5..9.0 Hz via autocorrelation of detrended steady-core modulation.
+		int coreLen = c1 - c0;
+		if (coreLen >= 10 && hopSeconds > 0.0005f) {
+			Array<double> mod = Array(coreLen);
+			double modSq = 0.0;
+			for (int i = 0; i < coreLen; i++) {
+				double x = (double)i * invSpan - 0.5;
+				double trend = center + slopeSemi * x;
+				double d = (double)midiCurve.get(c0 + i) - trend;
+				mod.set(i, d);
+				modSq += d * d;
+			}
+			double rmsMod = Math.sqrtDouble(modSq / (double)coreLen);
+			// Peak amplitude of a sinusoid is sqrt(2) * RMS.
+			stats.vibratoDepthCents = (float)(rmsMod * 141.4213562373095);
+
+			int minLagV = Math.max(2, (int)Math.floorDouble(1.0 / (9.0 * (double)hopSeconds)));
+			int maxLagV = Math.min(coreLen / 2, (int)Math.ceilDouble(1.0 / (3.5 * (double)hopSeconds)));
+			double bestNormCorr = 0.0;
+			int bestLagV = 0;
+			for (int lag = minLagV; lag <= maxLagV; lag++) {
+				double numC = 0.0;
+				double e0 = 0.0;
+				double e1 = 0.0;
+				for (int i = 0; i + lag < coreLen; i++) {
+					double a = mod.get(i);
+					double b = mod.get(i + lag);
+					numC += a * b;
+					e0 += a * a;
+					e1 += b * b;
+				}
+				double denC = Math.sqrtDouble(e0 * e1);
+				if (denC > 1e-9) {
+					double r = numC / denC;
+					if (r > bestNormCorr) {
+						bestNormCorr = r;
+						bestLagV = lag;
+					}
+				}
+			}
+			if (bestLagV > 0 && bestNormCorr > 0.30) {
+				stats.vibratoRateHz = (float)(1.0 / ((double)bestLagV * (double)hopSeconds));
+			}
+		}
+		return stats;
+	}
+}

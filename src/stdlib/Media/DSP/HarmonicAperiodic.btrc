@@ -1,0 +1,426 @@
+//! Simultaneous pitch-synchronous Harmonic + Aperiodic (Stochastic) + Transient
+//! decomposition (WORLD / SMS-inspired).
+//!
+//! Uses a 2-period Hann-windowed pitch-synchronous FFT centered at each Glottal
+//! Closure Instant (GCI). Because a 2-period Hann window makes integer harmonics
+//! strictly mutually orthogonal on even bins `2*k`, the sidelobe-cancelled odd
+//! bins `N[2*k + 1] = X[2*k + 1] + 0.5 * (X[2*k] + X[2*k + 2])` measure the
+//! exact unbiased in-band aperiodic noise power (`4 * |N|^2`) in the same single
+//! FFT. Combined with `TrueEnvelopeEstimator`, every epoch yields exact harmonic
+//! partials, per-band aperiodicity, Wiener harmonic masks, vocal-tract True
+//! Envelope + minimum phase, and sibilance/transient scores.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Media.DSP.GlottalEpochTracker;
+import Library.Media.DSP.VocalSpectral;
+
+/// Analyzed harmonic, aperiodic, spectral-envelope, and transient data at one GCI epoch.
+///
+/// Designed for both Stage 1 monophonic vocal editing and Stage 2 polyphonic
+/// multi-voice partial tracking.
+class HarmonicFrame {
+	/// Exact sub-sample Glottal Closure Instant position in source samples.
+	public double epochPos;
+	/// Pitch period in samples at this epoch.
+	public float periodSamples;
+	/// Fundamental frequency in Hz (`sampleRate / periodSamples`).
+	public float f0Hz;
+	/// Voicing confidence in `[0.0, 1.0]`.
+	public float voicingConfidence;
+	/// High-frequency sibilance/breath dominance score in `[0.0, 1.0]`.
+	public float sibilanceScore;
+	/// Short-time energy jump transient score in `[0.0, 1.0]`.
+	public float transientScore;
+	/// Local RMS level over the 2-period analysis window.
+	public float rms;
+	/// DC component extracted from the 2-period Hann window.
+	public float dcOffset;
+	/// Number of valid harmonic partials stored (`k = 1..harmonicCount` at index `k - 1`).
+	public int harmonicCount;
+	/// Linear harmonic amplitudes `A_1..A_K`.
+	public Array<float> amp;
+	/// Harmonic phases `phi_1..phi_K` in radians relative to `epochPos`.
+	public Array<float> phase;
+	/// Per-harmonic band aperiodicity `ap_1..ap_K` in `[0.0, 1.0]` (`0` = pure tone, `1` = pure noise).
+	public Array<float> aperiodicity;
+	/// Per-harmonic Wiener mask `mask_1..mask_K` in `[0.0, 1.0]` applied during residual-delta synthesis.
+	public Array<float> harmonicMask;
+	/// Vocal-tract True Envelope (log-magnitude + minimum phase) decoupled from `f0Hz`.
+	public SpectralEnvelopeFrame envelope;
+
+	/// Allocates a `HarmonicFrame` sized for up to `maxHarmonics` partials and `envFftSize` envelope bins.
+	///
+	/// @param maxHarmonics harmonic array capacity
+	/// @param envFftSize envelope FFT size (default `1024`)
+	/// @param sampleRate sample rate in Hz (default `48000`)
+	public HarmonicFrame(int maxHarmonics = 128, int envFftSize = 1024, int sampleRate = 48000) {
+		int safeK = Math.clamp(maxHarmonics, 1, 256);
+		self.epochPos = 0.0;
+		self.periodSamples = 200.0f;
+		self.f0Hz = 240.0f;
+		self.voicingConfidence = 0.0f;
+		self.sibilanceScore = 0.0f;
+		self.transientScore = 0.0f;
+		self.rms = 0.0f;
+		self.dcOffset = 0.0f;
+		self.harmonicCount = 0;
+		self.amp = Array(safeK);
+		self.phase = Array(safeK);
+		self.aperiodicity = Array(safeK);
+		self.harmonicMask = Array(safeK);
+		self.envelope = SpectralEnvelopeFrame(envFftSize, sampleRate);
+	}
+
+	/// Evaluates the interpolated per-band aperiodicity in `[0, 1]` at query frequency `hz`.
+	///
+	/// @param hz query frequency in Hz
+	/// @returns band aperiodicity in `[0.0, 1.0]`
+	public float evalAperiodicityAtHz(float hz) {
+		if (self.harmonicCount <= 0 || self.f0Hz <= 1.0f) { return 1.0f; }
+		float hPos = hz / self.f0Hz - 1.0f;
+		if (hPos <= 0.0f) { return self.aperiodicity.get(0); }
+		if (hPos >= (float)(self.harmonicCount - 1)) { return self.aperiodicity.get(self.harmonicCount - 1); }
+		int i0 = (int)Math.floor(hPos);
+		int i1 = Math.min(i0 + 1, self.harmonicCount - 1);
+		float frac = hPos - (float)i0;
+		return self.aperiodicity.get(i0) * (1.0f - frac) + self.aperiodicity.get(i1) * frac;
+	}
+
+	/// Evaluates the interpolated Wiener harmonic mask in `[0, 1]` at query frequency `hz`.
+	///
+	/// @param hz query frequency in Hz
+	/// @returns Wiener harmonic mask in `[0.0, 1.0]`
+	public float evalMaskAtHz(float hz) {
+		if (self.harmonicCount <= 0 || self.f0Hz <= 1.0f) { return 0.0f; }
+		float hPos = hz / self.f0Hz - 1.0f;
+		if (hPos <= 0.0f) { return self.harmonicMask.get(0); }
+		if (hPos >= (float)(self.harmonicCount - 1)) { return self.harmonicMask.get(self.harmonicCount - 1); }
+		int i0 = (int)Math.floor(hPos);
+		int i1 = Math.min(i0 + 1, self.harmonicCount - 1);
+		float frac = hPos - (float)i0;
+		return self.harmonicMask.get(i0) * (1.0f - frac) + self.harmonicMask.get(i1) * frac;
+	}
+}
+
+/// One contiguous voiced harmonic run corresponding to a `GlottalEpochRun`.
+class HarmonicRun {
+	/// First source sample covered by this run.
+	public int startFrame;
+	/// Exclusive end source sample covered by this run.
+	public int endFrame;
+	/// Per-epoch harmonic + aperiodic analysis frames in chronological order.
+	public Vector<HarmonicFrame> frames;
+
+	/// Creates an empty `HarmonicRun` covering `[startFrame, endFrame)`.
+	///
+	/// @param startFrame inclusive start sample
+	/// @param endFrame exclusive end sample
+	public HarmonicRun(int startFrame = 0, int endFrame = 0) {
+		self.startFrame = startFrame;
+		self.endFrame = endFrame;
+		self.frames = [];
+	}
+
+	/// Returns the number of analyzed epochs in this run.
+	public int frameCount() { return self.frames.length; }
+}
+
+/// Complete harmonic + aperiodic decomposition for one pitched voice across a clip.
+///
+/// Multiple `HarmonicTrack` instances can represent simultaneous voices in Stage 2
+/// polyphonic DNA editing while sharing the exact same residual-delta synthesis path.
+class HarmonicTrack {
+	/// Sample rate in Hz of the analyzed clip.
+	public int sampleRate;
+	/// Total length of the source clip in samples.
+	public int totalFrames;
+	/// Contiguous voiced harmonic runs.
+	public Vector<HarmonicRun> runs;
+
+	/// Creates an empty harmonic track container.
+	///
+	/// @param sampleRate sample rate in Hz
+	/// @param totalFrames source buffer length in samples
+	public HarmonicTrack(int sampleRate = 48000, int totalFrames = 0) {
+		self.sampleRate = sampleRate > 0 ? sampleRate : 48000;
+		self.totalFrames = totalFrames >= 0 ? totalFrames : 0;
+		self.runs = [];
+	}
+
+	/// Returns the total number of analyzed epochs across all voiced runs.
+	public int totalFramesAnalyzed() {
+		int sum = 0;
+		for r in self.runs { sum += r.frames.length; }
+		return sum;
+	}
+}
+
+/// Pitch-synchronous Harmonic + Aperiodic + True Envelope analyzer.
+///
+/// Preallocates its 2-period analysis FFT (`1024`-pt), Hann window table,
+/// sidelobe-cancelled aperiodicity buffers, and `TrueEnvelopeEstimator` once on
+/// construction so per-epoch `analyzeEpochInto` performs zero heap allocations.
+class HarmonicAperiodicAnalyzer {
+	private int _analysisFftSize;
+	private int _envFftSize;
+	private int _maxHarmonics;
+	private int _allocations;
+	private VocalFftScratch _fft;
+	private TrueEnvelopeEstimator _envEst;
+	private Array<double> _hann;
+	private Array<double> _timeBuf;
+	private Array<double> _specRe;
+	private Array<double> _specIm;
+	private Array<double> _harmPower;
+	private Array<double> _noisePower;
+
+	/// Allocates analysis FFT and True Envelope scratch storage.
+	///
+	/// @param analysisFftSize power-of-two 2-period analysis FFT size (`512` or `1024`, default `512`)
+	/// @param envFftSize power-of-two True Envelope FFT size (default `512`)
+	/// @param maxHarmonics maximum harmonics per epoch (capped at `analysisFftSize / 4 - 1`, default `127`)
+	public HarmonicAperiodicAnalyzer(int analysisFftSize = 512, int envFftSize = 512, int maxHarmonics = 127) {
+		int safeN = (analysisFftSize == 512 || analysisFftSize == 1024 || analysisFftSize == 2048) ? analysisFftSize : 512;
+		int safeEnv = (envFftSize >= 256 && envFftSize <= 2048 && (envFftSize & (envFftSize - 1)) == 0) ? envFftSize : 512;
+		int limitK = safeN / 4 - 1;
+		self._analysisFftSize = safeN;
+		self._envFftSize = safeEnv;
+		self._maxHarmonics = Math.clamp(maxHarmonics, 8, limitK);
+		self._allocations = 1;
+		self._fft = VocalFftScratch(safeN);
+		self._envEst = TrueEnvelopeEstimator(safeEnv);
+		int bins = safeN / 2 + 1;
+		self._hann = Array(safeN);
+		self._timeBuf = Array(safeN);
+		self._specRe = Array(bins);
+		self._specIm = Array(bins);
+		self._harmPower = Array(self._maxHarmonics);
+		self._noisePower = Array(self._maxHarmonics);
+
+		double tauOverN = Math.TAUDouble() / (double)safeN;
+		for (int j = 0; j < safeN; j++) {
+			// Exact periodic 2-period Hann window: 0 at j=0 (u=-1), 1 at j=N/2 (u=0).
+			self._hann.set(j, 0.5 * (1.0 - Math.cosDouble(tauOverN * (double)j)));
+		}
+	}
+
+	/// Returns the 2-period analysis FFT size.
+	public int analysisFftSize() { return self._analysisFftSize; }
+
+	/// Returns the True Envelope FFT size.
+	public int envelopeFftSize() { return self._envFftSize; }
+
+	/// Returns the maximum harmonic index extracted per epoch.
+	public int maxHarmonics() { return self._maxHarmonics; }
+
+	/// Returns how many times this analyzer allocated scratch storage (always `1`).
+	public int allocationCount() { return self._allocations; }
+
+	/* 4-point Catmull-Rom cubic Hermite interpolation on `samples[0..count-1]`. */
+	private class double sampleCatmullRom(Array<float> samples, int count, double pos) {
+		if (count <= 0) { return 0.0; }
+		if (pos <= 0.0) { return (double)samples.get(0); }
+		if (pos >= (double)(count - 1)) { return (double)samples.get(count - 1); }
+		int i1 = (int)pos;
+		double t = pos - (double)i1;
+		int i0 = i1 > 0 ? (i1 - 1) : 0;
+		int i2 = i1 + 1 < count ? (i1 + 1) : (count - 1);
+		int i3 = i1 + 2 < count ? (i1 + 2) : (count - 1);
+		double y0 = (double)samples.get(i0);
+		double y1 = (double)samples.get(i1);
+		double y2 = (double)samples.get(i2);
+		double y3 = (double)samples.get(i3);
+		double t2 = t * t;
+		double t3 = t2 * t;
+		return 0.5 * ((2.0 * y1) + (-y0 + y2) * t + (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3) * t2 + (-y0 + 3.0 * y1 - 3.0 * y2 + y3) * t3);
+	}
+
+	/// Analyzes one GCI epoch with exact asymmetric left/right inter-epoch spans into preallocated `outFrame`.
+	///
+	/// Sampling `u in [-1, 0)` over `[epochPos - leftSpan, epochPos)` and `u in [0, 1)` over
+	/// `[epochPos, epochPos + rightSpan)` matches `HarmonicResynthesizer`'s asymmetric-COLA
+	/// synthesis windows exactly across all harmonics up to Nyquist, eliminating dry-ghost leakage
+	/// during vibrato and glides. Zero heap allocations.
+	///
+	/// @param samples mono channel audio samples
+	/// @param sampleCount valid sample count in `samples`
+	/// @param sampleRate sample rate in Hz
+	/// @param epochPos exact sub-sample GCI position
+	/// @param leftSpan distance in samples to the preceding GCI epoch
+	/// @param rightSpan distance in samples to the following GCI epoch
+	/// @param nominalPeriod smooth contour pitch period in samples (`sampleRate / f0Hz`)
+	/// @param voicingConfidence voicing probability in `[0, 1]`
+	/// @param prevRms previous epoch RMS for transient onset scoring
+	/// @param outFrame preallocated destination `HarmonicFrame`
+	public void analyzeEpochAsymmetricInto(Array<float> samples, int sampleCount, int sampleRate, double epochPos, double leftSpan, double rightSpan, double nominalPeriod, float voicingConfidence, float prevRms, HarmonicFrame outFrame) {
+		int n = self._analysisFftSize;
+		int half = n / 2;
+		int sr = sampleRate > 0 ? sampleRate : 48000;
+		double per = Math.clampDouble(nominalPeriod, 18.0, 1400.0);
+		double lSpan = Math.clampDouble(leftSpan, per * 0.60, per * 1.45);
+		double rSpan = Math.clampDouble(rightSpan, per * 0.60, per * 1.45);
+		double f0 = (double)sr / per;
+		double invN = 1.0 / (double)n;
+		double twoOverN = 2.0 * invN;
+
+		// 1. Resample exact asymmetric [-leftSpan, +rightSpan) at N phase-uniform points * 2-period Hann.
+		double sumSq = 0.0;
+		double wSumSq = 0.0;
+		for (int j = 0; j < n; j++) {
+			double u = -1.0 + twoOverN * (double)j;
+			double pos = j < half ? (epochPos + u * lSpan) : (epochPos + u * rSpan);
+			double s = HarmonicAperiodicAnalyzer.sampleCatmullRom(samples, sampleCount, pos);
+			double w = self._hann.get(j);
+			self._timeBuf.set(j, s * w);
+			sumSq += s * s * w;
+			wSumSq += w;
+		}
+		float rms = wSumSq > 1e-9 ? (float)Math.sqrtDouble(sumSq / wSumSq) : 0.0f;
+
+		// 2. Single 2-period real FFT -> orthogonal harmonics at even bins 2*k, noise at odd bins 2*k+1.
+		self._fft.forwardReal(self._timeBuf, self._specRe, self._specIm);
+
+		double scaleHarm = 4.0 * invN;
+		double dc = self._specRe.get(0) * (2.0 * invN);
+		int kNyq = (int)Math.floorDouble((0.48 * (double)sr) / f0);
+		int kCount = Math.clamp(kNyq, 1, Math.min(self._maxHarmonics, outFrame.amp.length));
+
+		Array<double> re = self._specRe;
+		Array<double> im = self._specIm;
+
+		double lowBandE = 0.0;
+		double highBandE = 0.0;
+
+		for (int k = 1; k <= kCount; k++) {
+			int b = 2 * k;
+			double rk = re.get(b);
+			double ik = im.get(b);
+			double pHarm = rk * rk + ik * ik;
+			double amp = Math.sqrtDouble(pHarm) * scaleHarm;
+			double ph = Math.atan2Double(ik, rk);
+
+			// Exact Hann sidelobe cancellation on adjacent odd bins (2k-1 and 2k+1):
+			// N[2k-1] = X[2k-1] + 0.5 * (X[2k-2] + X[2k]), P_noise = 4 * |N|^2.
+			double nlRe = re.get(b - 1) + 0.5 * (re.get(b - 2) + rk);
+			double nlIm = im.get(b - 1) + 0.5 * (im.get(b - 2) + ik);
+			double pNoiseL = 4.0 * (nlRe * nlRe + nlIm * nlIm);
+
+			double pNoise = pNoiseL;
+			if (b + 2 <= half) {
+				double nrRe = re.get(b + 1) + 0.5 * (rk + re.get(b + 2));
+				double nrIm = im.get(b + 1) + 0.5 * (ik + im.get(b + 2));
+				double pNoiseR = 4.0 * (nrRe * nrRe + nrIm * nrIm);
+				pNoise = 0.5 * (pNoiseL + pNoiseR);
+			}
+
+			int idx = k - 1;
+			outFrame.amp.set(idx, (float)amp);
+			outFrame.phase.set(idx, (float)ph);
+			self._harmPower.set(idx, pHarm);
+			self._noisePower.set(idx, pNoise);
+
+			double fk = (double)k * f0;
+			if (fk < 3500.0) { lowBandE += pHarm + pNoise; }
+			else { highBandE += pHarm + pNoise; }
+		}
+
+		// 3. Smooth total bin power (harmonic + noise) and sidelobe-cancelled noise power across
+		// a 5-harmonic window to reduce Rayleigh estimation variance, then compute exact band
+		// aperiodicity `ap = clamp(P_noise / P_total, 0, 1)` and full-authority Wiener harmonic mask.
+		double vConf = Math.clampDouble((double)voicingConfidence, 0.0, 1.0);
+		double vGate = Math.clampDouble(vConf / 0.25, 0.0, 1.0);
+		for (int i = 0; i < kCount; i++) {
+			double phSm = 0.0;
+			double pnSm = 0.0;
+			double wTot = 0.0;
+			for (int d = -2; d <= 2; d++) {
+				int idx = i + d;
+				if (idx >= 0 && idx < kCount) {
+					double wt = d == 0 ? 0.30 : (Math.abs(d) == 1 ? 0.22 : 0.13);
+					phSm += wt * self._harmPower.get(idx);
+					pnSm += wt * self._noisePower.get(idx);
+					wTot += wt;
+				}
+			}
+			if (wTot > 0.0) {
+				phSm /= wTot;
+				pnSm /= wTot;
+			}
+			double ap = phSm > 1e-18 ? Math.clampDouble(pnSm / phSm, 0.0, 1.0) : 1.0;
+
+			// Frequency-aware Wiener harmonic mask: full cancellation of voiced harmonics (eliminates
+			// dry ghosting on raspy/breathy voices) while leaving unpitched breath/sibilance untouched!
+			double fk = (double)(i + 1) * f0;
+			double wiener = Math.clampDouble(1.0 - 0.98 * ap, 0.0, 1.0);
+			double hfGuard = fk > 6500.0 ? Math.clampDouble(1.0 - (fk - 6500.0) / 5500.0, 0.12, 1.0) : 1.0;
+			double mask = Math.clampDouble(wiener * vGate * hfGuard, 0.0, 1.0);
+			if (ap < 0.10 && vConf > 0.35 && fk <= 6500.0) {
+				mask = Math.maxDouble(mask, 1.0 - ap);
+			}
+
+			outFrame.aperiodicity.set(i, (float)ap);
+			outFrame.harmonicMask.set(i, (float)mask);
+		}
+
+		// 4. Estimate unbiased CheapTrick harmonic-peak vocal-tract envelope + minimum phase (2 FFTs!).
+		self._envEst.estimateFromHarmonicsInto(outFrame.amp, kCount, (float)f0, sr, outFrame.envelope, 0);
+
+		outFrame.epochPos = epochPos;
+		outFrame.periodSamples = (float)per;
+		outFrame.f0Hz = (float)f0;
+		outFrame.voicingConfidence = (float)vConf;
+		outFrame.rms = rms;
+		outFrame.dcOffset = (float)dc;
+		outFrame.harmonicCount = kCount;
+		outFrame.sibilanceScore = (lowBandE + highBandE) > 1e-18 ? (float)Math.clampDouble(highBandE / (lowBandE + highBandE), 0.0, 1.0) : 0.0f;
+		float rmsJump = prevRms > 1e-4f ? Math.fclamp((rms - prevRms) / (prevRms + 0.01f), 0.0f, 1.0f) : 0.0f;
+		outFrame.transientScore = rmsJump;
+	}
+
+	/// Analyzes one symmetric GCI epoch into preallocated `outFrame` with zero heap allocations.
+	///
+	/// @param samples mono channel audio samples
+	/// @param sampleCount valid sample count in `samples`
+	/// @param sampleRate sample rate in Hz
+	/// @param epochPos exact sub-sample GCI position
+	/// @param periodSamples local pitch period in samples
+	/// @param voicingConfidence voicing probability in `[0, 1]`
+	/// @param prevRms previous epoch RMS for transient onset scoring
+	/// @param outFrame preallocated destination `HarmonicFrame`
+	public void analyzeEpochInto(Array<float> samples, int sampleCount, int sampleRate, double epochPos, double periodSamples, float voicingConfidence, float prevRms, HarmonicFrame outFrame) { self.analyzeEpochAsymmetricInto(samples, sampleCount, sampleRate, epochPos, periodSamples, periodSamples, periodSamples, voicingConfidence, prevRms, outFrame); }
+
+	/// Analyzes every GCI epoch in `epochs` for one audio channel into a complete `HarmonicTrack`.
+	///
+	/// @param samples mono channel audio samples
+	/// @param sampleCount valid sample count in `samples`
+	/// @param epochs tracked GCI epochs from `GlottalEpochTracker`
+	/// @returns complete `HarmonicTrack` ready for `HarmonicResynthesizer`
+	public HarmonicTrack analyzeTrack(Array<float> samples, int sampleCount, GlottalEpochTrack epochs) {
+		int n = Math.min(sampleCount, samples.length);
+		int sr = epochs.sampleRate > 0 ? epochs.sampleRate : 48000;
+		var track = HarmonicTrack(sr, n);
+
+		for run in epochs.runs {
+			var hRun = HarmonicRun(run.startFrame, run.endFrame);
+			int mCount = run.positions.length;
+			float prevRms = 0.0f;
+			for (int m = 0; m < mCount; m++) {
+				double pos = run.positions.get(m);
+				double per = (double)run.periods.get(m);
+				double lSpan = m > 0 ? (pos - run.positions.get(m - 1)) : per;
+				double rSpan = m + 1 < mCount ? (run.positions.get(m + 1) - pos) : per;
+				float vConf = run.voicing.get(m);
+				var frame = HarmonicFrame(self._maxHarmonics, self._envFftSize, sr);
+				self.analyzeEpochAsymmetricInto(samples, n, sr, pos, lSpan, rSpan, per, vConf, prevRms, frame);
+				prevRms = frame.rms;
+				hRun.frames.push(frame);
+			}
+			if (!hRun.frames.isEmpty()) {
+				track.runs.push(hRun);
+			}
+		}
+		return track;
+	}
+}
