@@ -218,6 +218,36 @@ def test_native_binding_rejections_have_frontend_parity(semantic_btrcc: Path, tm
         assert message in result.stderr
 
 
+@pytest.mark.parametrize("declared", [False, True])
+def test_bound_const_char_parameter_borrows_a_string_once_declared_read_only(
+    semantic_btrcc: Path, tmp_path: Path, declared: bool
+) -> None:
+    """A string passes to a bound `const char*` for the call once the manifest
+    says the callee only reads it; until then both compilers name the entry."""
+    if not os.environ.get("BTRC_NATIVE_HEADER_READER"):
+        pytest.skip("requires the explicitly built native header reader")
+    binding = _BINDING + ('read-only-borrows = ["measure.text"]\n' if declared else "")
+    source = _binding_source(tmp_path, binding, imported=True)
+    (tmp_path / "src/Api.btrc").write_text(
+        'long measured() {\n\tstring text = "semu" + "!";\n\treturn measure(text) + measure("abc");\n}\n',
+        encoding="utf-8",
+    )
+    source.write_text("import ./Api.btrc;\nint main() { return measured() == 8L ? 0 : 1; }\n", encoding="utf-8")
+    reference = _reference(source, tmp_path / "reference.c", target=_host_target())
+    selfhost = _selfhost(semantic_btrcc, source, target=_host_target())
+    if declared:
+        assert reference.returncode == 0, reference.stderr
+        assert selfhost.returncode == 0, selfhost.stderr
+        generated = (tmp_path / "reference.c").read_text(encoding="utf-8")
+        assert selfhost.stdout == generated
+        assert "measure(text)" in generated
+        return
+    hint = "if 'measure' only reads it during the call, list \"measure.text\" in the native binding's read-only-borrows"
+    for result in (reference, selfhost):
+        assert result.returncode != 0
+        assert "not proven borrow-only; " + hint in result.stderr
+
+
 @pytest.mark.parametrize(
     "language, symbol, accepted",
     [

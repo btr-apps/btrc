@@ -14,6 +14,12 @@
           ln -s "${pkgs.gcc.cc}/bin/gcov" "$out/bin/gcov"
         fi
       '';
+      # GCC 16 by its versioned name beside the default gcc, for the strict
+      # C11 corpus row `make test-c11-compiler C11_CC=gcc-16`.
+      namedGcc16 = pkgs: pkgs.runCommand "gcc-16-named-${pkgs.gcc16.version}" { } ''
+        mkdir -p "$out/bin"
+        ln -s "${pkgs.gcc16}/bin/gcc" "$out/bin/gcc-16"
+      '';
       # nixpkgs builds the AT-SPI bus launcher against NixOS's
       # /run/current-system dbus-daemon, which no container or other Linux
       # host has; this one spawns the store's dbus-daemon instead. It is not
@@ -70,7 +76,7 @@
             # proof (sqlite3). Both suites skip off macOS before probing them.
             pugixml sqlite.dev
           ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-            gcc clang
+            gcc clang (namedGcc16 pkgs)
             bubblewrap
             wayland.dev pkg-config            # Wayland test probes (WaylandInput.c etc.) and GPUConnection.c runtime dlopen
             openssh   # ssh-keygen: writes the key files the Library.Crypto driver reads back

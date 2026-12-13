@@ -174,6 +174,7 @@ c_compat/GotoForwardLabel.btrc
 c_compat/MainArgumentVector.btrc
 c_compat/MultipleDeclarators.btrc
 c_compat/NestedStructInitializers.btrc
+c_compat/OpaqueCallReturnAcrossOwnedLocal.btrc
 c_compat/PointerArithmetic.btrc
 c_compat/PreprocessorConditionals.btrc
 c_compat/RecordTagGenericCollections.btrc
@@ -181,6 +182,7 @@ c_compat/RecordTagGenericCollision.btrc
 c_compat/RecordTagGenericShadow.btrc
 c_compat/RecordTagSpelling.btrc
 c_compat/RegisterStorage.btrc
+c_compat/SignedAbiIntegerMixes.btrc
 c_compat/TypedefRecords.btrc
 c_compat/UnionDeclaration.btrc
 c_compat/UnionLayout.btrc
@@ -826,6 +828,7 @@ memory/OwnedBuffer.btrc
 memory/ReleaseField.btrc
 memory/ReleaseInDestructor.btrc
 memory/ReleaseToZero.btrc
+memory/ReturnCallAcrossOwnedLocal.btrc
 memory/ReturnExprArc.btrc
 memory/SharedObjectTwoContainers.btrc
 memory/SwitchCaseScopeArc.btrc
@@ -1068,6 +1071,7 @@ strings/FstringWithListSize.btrc
 strings/FstringWithString.btrc
 strings/FstringWithStringMethod.btrc
 strings/Fstrings.btrc
+strings/IndexLoweredStringBehindLengthCheck.btrc
 strings/LiteralBraces.btrc
 strings/Regex.btrc
 strings/RegexSafety.btrc

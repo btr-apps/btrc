@@ -165,6 +165,7 @@ class IRLowerer {
 	public void configureModuleUnit(string ownedGroup, Map<string, string> groupOfFile, bool declarationsElsewhere, int shardIndex = 0, int shardCount = 1) { self.context.configureModuleUnit(ownedGroup, groupOfFile, declarationsElsewhere, shardIndex, shardCount); }
 
 	public IRModule lower(Node program) {
+		self.context.program = program;
 		self.expressionTypes.disableMemo();
 		self.slotAdapters.reset();
 		Map<string, bool>? stdlibKeys = self.stdlibKeys;

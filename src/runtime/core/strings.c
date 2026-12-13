@@ -670,7 +670,15 @@ static inline char* __btrc_string_alloc(int length) {
     if (!adopted) {
         fprintf(stderr, "btrc: string allocation adoption failed\n"); exit(1);
     }
-    return adopted;
+    /* Generated code indexes strings behind length checks the C compiler
+     * cannot see. Once this helper is inlined, GCC 16 follows the path where
+     * the string is empty to the one-byte allocation above and reports the
+     * index as past it (-Warray-bounds), which -Werror makes a failed build.
+     * Returning through a volatile slot hides the allocation's size; an
+     * integer round trip does not, since GCC folds it back to the pointer.
+     * The fast runtime's slab strings carry no size GCC can see. */
+    char* volatile unsized = adopted;
+    return unsized;
 #endif
 }
 /* btrc-runtime-helper:end __btrc_string_alloc */

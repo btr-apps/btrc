@@ -697,7 +697,15 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             "(\n        NULL, (size_t)length + 1);\n    result[length] = '\\0';\n    char"
             '* adopted = __btrc_string_adopt(result);\n    if (!adopted) {\n        fpr'
             'intf(stderr, "btrc: string allocation adoption failed\\n"); exit(1);\n    '
-            '}\n    return adopted;\n#endif\n}'
+            '}\n    /* Generated code indexes strings behind length checks the C compi'
+            'ler\n     * cannot see. Once this helper is inlined, GCC 16 follows the p'
+            'ath where\n     * the string is empty to the one-byte allocation above an'
+            'd reports the\n     * index as past it (-Warray-bounds), which -Werror ma'
+            'kes a failed build.\n     * Returning through a volatile slot hides the a'
+            "llocation's size; an\n     * integer round trip does not, since GCC folds"
+            " it back to the pointer.\n     * The fast runtime's slab strings carry no"
+            ' size GCC can see. */\n    char* volatile unsized = adopted;\n    return u'
+            'nsized;\n#endif\n}'
         ),
         depends_on=('__btrc_safe_realloc', '__btrc_string_adopt'),
         required_headers=(),

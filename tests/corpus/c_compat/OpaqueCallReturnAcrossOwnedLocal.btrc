@@ -1,0 +1,35 @@
+/* An untyped C call returned directly from a method that owns a string local.
+ * The imported C has no btrc declaration, so the calls' results are opaque. The local goes
+ * to C ahead of a btrc call, and a borrowed operand ahead of an effect is
+ * normally retained until the call returns, a cleanup an untyped result cannot
+ * cross. A local that owns its reference needs no such retain while no later
+ * operand names it and nothing takes its address, so these forms compile
+ * without first assigning the result to a typed local. */
+import Library.Testing.Expect;
+
+import ./opaquehelpers/opaque_ring.c
+
+struct OpaqueRing Ring;
+
+class Journal {
+	class int capacity() { return 8; }
+
+	class bool create(string dir) {
+		string path = dir + "/ring";
+		return opaque_ring_create(&Ring, path, (unsigned int)Journal.capacity()) != 0;
+	}
+
+	class int measure(string dir) {
+		string path = dir + "/ring";
+		return opaque_ring_measure(path, (unsigned int)Journal.capacity());
+	}
+}
+
+int main() {
+	Expect.isTrue(Journal.create("state"));
+	Expect.intEq((int)Ring.pathLength, 10);
+	Expect.intEq((int)Ring.capacity, 8);
+	Expect.intEq(Journal.measure("abc"), 16);
+	print("PASS: test_opaque_call_return_across_owned_local");
+	return 0;
+}

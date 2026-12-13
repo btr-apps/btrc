@@ -319,7 +319,8 @@ bootstrap: generated-check ## Prove the self-hosted compiler reproduces itself b
 # flags, so each program is transpiled once per frontend and every further
 # cell compiles and runs what the first one generated. A cell run on its own
 # (`make test-c11-one`) shares nothing.
-C11_COMPILERS := gcc clang
+# GCC 16 is a Linux dev-shell tool (flake.nix namedGcc16).
+C11_COMPILERS := gcc clang $(if $(filter Linux,$(shell uname -s)),gcc-16)
 C11_GATE_LEVELS := O0 O2
 C11_NIGHTLY_LEVELS := O1 O3
 # C11_SET names the levels a run covers: gate, or nightly.

@@ -112,6 +112,10 @@ class LoweringContext {
 	public string currentClass;
 	/* Stdlib callables this program reaches; null lowers everything. */
 	public StdlibReachability? reachability = null;
+	/* The program being lowered, and the identifiers some `&name` in the same
+	 * declaration addresses, built on first use (addressedIdentifiers). */
+	public Node? program = null;
+	private Map<string, bool>? addressed = null;
 	/* Combined source line of the expression being lowered, for diagnostics raised below the node. */
 	public int diagnosticLine = 0;
 	public string currentPropertyBacking;
@@ -398,6 +402,36 @@ class LoweringContext {
 			return self.sourceLines.get(combinedLine);
 		}
 		return combinedLine;
+	}
+
+	/* Identifiers whose name some `&name` in the same declaration addresses.
+	 * The reference compiler's OwnershipOperandOrder.addressed_identifiers. */
+	public Map<string, bool> addressedIdentifiers() {
+		Map<string, bool>? known = self.addressed;
+		if (known != null) { return known; }
+		Map<string, bool> result = {};
+		Node? lowered = self.program;
+		if (lowered != null) {
+			for declaration in lowered.declarations() {
+				Map<string, bool> names = {};
+				Vector<Node> pending = [declaration];
+				while (pending.length > 0) {
+					Node current = pending.pop();
+					if (current.kind == NK_UNARY_EXPR && current.op == "&" && current.operand != null && current.operand.kind == NK_IDENTIFIER) { names.put(current.operand.name, true); }
+					AstStructure.children(current, pending);
+				}
+				if (!names.isEmpty()) {
+					pending = [declaration];
+					while (pending.length > 0) {
+						Node current = pending.pop();
+						if (current.kind == NK_IDENTIFIER && names.has(current.name)) { result.put(AstIdentity.key(current), true); }
+						AstStructure.children(current, pending);
+					}
+				}
+			}
+		}
+		self.addressed = result;
+		return result;
 	}
 
 	public string sourceCName(string sourceName) {

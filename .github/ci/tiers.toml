@@ -407,6 +407,15 @@ target = "test-c11-compiler C11_CC=clang"
 tiers = ["main", "extended", "release"]
 selected_tiers = { lane = "lane-linux" }
 
+# GCC 16 sees through more of the runtime's inlined helpers than the default
+# gcc, so its warnings are a separate gate.
+[[shards]]
+job = "ci.yml/tests"
+shard = "c11-gcc-16"
+target = "test-c11-compiler C11_CC=gcc-16"
+tiers = ["main", "extended", "release"]
+selected_tiers = { lane = "lane-linux" }
+
 [[shards]]
 job = "ci.yml/tests"
 shard = "c11-gcc-nightly"
@@ -417,6 +426,12 @@ tiers = ["extended", "release"]
 job = "ci.yml/tests"
 shard = "c11-clang-nightly"
 target = "test-c11-compiler C11_CC=clang C11_SET=nightly"
+tiers = ["extended", "release"]
+
+[[shards]]
+job = "ci.yml/tests"
+shard = "c11-gcc-16-nightly"
+target = "test-c11-compiler C11_CC=gcc-16 C11_SET=nightly"
 tiers = ["extended", "release"]
 
 # The GPU backend lanes (plan Slice 4C). A lane runs the test files its `tests`

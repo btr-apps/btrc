@@ -340,7 +340,7 @@ class CallOwnershipLowerer {
 		return -1;
 	}
 
-	private Vector<OwnershipCallOperand> planOperands(Node call, CallTarget target, OwnershipOperandEnvironment environment, CallableFlowState callableFlow) {
+	private Vector<OwnershipCallOperand> planOperands(Node call, CallTarget target, OwnershipOperandEnvironment environment, CallableFlowState callableFlow, bool opaqueResult) {
 		Vector<OwnershipCallOperand> result = [];
 		Vector<Node> parameters = target.signature.parameters;
 		CallableBoundaryContext callableContext = callableFlow.boundaryContext(environment.variables(), environment.typeArguments(), environment.specializationActive());
@@ -409,12 +409,38 @@ class CallOwnershipLowerer {
 				}
 				laterIndex = laterIndex + 1;
 			}
-			if (laterEffect && self.canPinBorrowedOperand(operand, environment)) {
+			if (laterEffect && self.canPinBorrowedOperand(operand, environment) && !(opaqueResult && self.stableLocalOperand(result, pinIndex))) {
 				operand.keepValue = true;
 			}
 			pinIndex = pinIndex + 1;
 		}
 		return result;
+	}
+
+	/* Whether an opaque C call result can skip this operand's pin. A local
+	 * that owns its reference keeps its value alive on its own. Only an
+	 * assignment, a move or a write through its address can drop that
+	 * reference, and a later operand can do none of them unless it names the
+	 * local or its declaration takes the local's address: lambdas capture
+	 * copies. Without the pin there is no cleanup after the call, so its
+	 * untyped result needs no temporary. The reference compiler's
+	 * OwnershipOperandOrder.unpin_stable_locals is the same rule. */
+	private bool stableLocalOperand(Vector<OwnershipCallOperand> operands, int index) {
+		Node expression = operands.get(index).expression;
+		if (expression.kind != NK_IDENTIFIER) { return false; }
+		if (self.lifetime.localCleanupKind(self.context.sourceCName(expression.name)) != "arc") { return false; }
+		if (self.context.addressedIdentifiers().has(AstIdentity.key(expression))) { return false; }
+		int later = index + 1;
+		while (later < operands.length) {
+			Vector<Node> pending = [operands.get(later).expression];
+			while (pending.length > 0) {
+				Node current = pending.pop();
+				if (current.kind == NK_IDENTIFIER && current.name == expression.name) { return false; }
+				AstStructure.children(current, pending);
+			}
+			later = later + 1;
+		}
+		return true;
 	}
 
 	public bool canPinBorrowedOperand(OwnershipCallOperand operand, OwnershipOperandEnvironment environment) { return !operand.owned && operand.expression.kind != NK_SELF_EXPR && operand.expression.kind != NK_SUPER_EXPR && !StringConstant.isNode(operand.expression) && operand.expression.kind != NK_NULL_LITERAL && self.semantics.isManaged(operand.typeExpr, environment); }
@@ -452,7 +478,7 @@ class CallOwnershipLowerer {
 		result.resultOwned = self.semantics.contextualExpressionOwnsResult(call, result.resultType, environment, callableFlow);
 		result.declaration = result.target.declaration;
 		result.parameters = result.target.signature.parameters;
-		result.operands = self.planOperands(call, result.target, environment, callableFlow);
+		result.operands = self.planOperands(call, result.target, environment, callableFlow, result.resultType == null);
 		Node? plannedReceiver = result.target.receiver;
 		result.receiver = plannedReceiver;
 		bool operandEffect = self.operandsHaveEffect(result.operands, environment);
