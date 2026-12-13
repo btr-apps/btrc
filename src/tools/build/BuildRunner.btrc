@@ -1,6 +1,8 @@
 //! Parallel execution engine, `BackgroundProcess` worker pool, and subcommand
 //! implementations for `btrc-build`.
 
+import Library.Core.Data.JSON;
+import Library.Crypto.Hash.SHA256;
 import Library.System.FileSystem;
 import Library.System.Platform;
 import Library.System.Process;
@@ -310,6 +312,7 @@ class BuildRunner {
 				}
 			}
 			matchedFiles.sort();
+			Map<string, string> displayNames = BuildPlanner.globTestDisplayNames(matchedFiles);
 			Vector<string> filteredFiles = [];
 			for rel in matchedFiles {
 				string base = PathTools.basenameFor(rel, false);
@@ -321,11 +324,12 @@ class BuildRunner {
 			int testInner = BuildPlanner.innerJobs(jobs, filteredFiles.length);
 			for rel in filteredFiles {
 				string base = PathTools.basenameFor(rel, false);
-				string stem = base.endsWith(".btrc") ? base.substring(0, base.length - 5) : base;
-				CompileTargetPlan cp = self.planner.planGlobTestBinary(suite, rel, opts, testInner);
+				string fallbackStem = base.endsWith(".btrc") ? base.substring(0, base.length - 5) : base;
+				string label = displayNames.getOrDefault(rel, fallbackStem);
+				CompileTargetPlan cp = self.planner.planGlobTestBinary(suite, rel, opts, testInner, label);
 				testCompilePlans.push(cp);
-				ProcessCommand runCmd = self.planner.planTestExecution(suite, stem, cp.outputBin);
-				globRuns.push(TestRunPlan(suite.name, stem, rel, cp, runCmd));
+				ProcessCommand runCmd = self.planner.planTestExecution(suite, label, cp.outputBin);
+				globRuns.push(TestRunPlan(suite.name, label, rel, cp, runCmd));
 			}
 		}
 
@@ -718,13 +722,18 @@ class BuildRunner {
 		}
 
 		// Parallel BackgroundProcess worker pool (2-stage pipeline: compile -> link).
-		// When a package's btrc.lock is missing or older than btrc.toml, prime that
-		// package with one compiler process first so parallel workers never race
-		// writing the same btrc.lock file.
+		// When a package's btrc.lock is missing or stale (including when any path
+		// dependency's btrc.toml manifest-hash changed), prime that package with one
+		// compiler process first so parallel workers never race rewriting btrc.lock.
 		Vector<CompileTargetPlan> pending = [];
-		for plan in plans { pending.push(plan); }
+		Map<string, bool> lockNeedsPrime = {};
+		for plan in plans {
+			pending.push(plan);
+			if (!plan.packageDir.isEmpty() && !lockNeedsPrime.has(plan.packageDir)) {
+				lockNeedsPrime.put(plan.packageDir, BuildRunner.packageNeedsLockPrime(plan.packageDir));
+			}
+		}
 		Map<string, bool> lockPrimingDirs = {};
-		Map<string, bool> lockPrimedDirs = {};
 		Vector<CompileSlot> active = [];
 		int builtCount = 0;
 		int failedCount = 0;
@@ -736,7 +745,7 @@ class BuildRunner {
 					for (int i = 0; i < pending.length; i++) {
 						CompileTargetPlan candidate = pending.get(i);
 						string pkgDir = candidate.packageDir;
-						if (!pkgDir.isEmpty() && !lockPrimedDirs.has(pkgDir) && BuildRunner.packageNeedsLockPrime(pkgDir)) {
+						if (!pkgDir.isEmpty() && lockNeedsPrime.getOrDefault(pkgDir, false)) {
 							if (lockPrimingDirs.has(pkgDir)) { continue; }
 						}
 						pickIdx = i;
@@ -745,7 +754,7 @@ class BuildRunner {
 					if (pickIdx < 0) { break; }
 					CompileTargetPlan plan = pending.get(pickIdx);
 					pending.remove(pickIdx);
-					if (!plan.packageDir.isEmpty() && !lockPrimedDirs.has(plan.packageDir) && BuildRunner.packageNeedsLockPrime(plan.packageDir)) {
+					if (!plan.packageDir.isEmpty() && lockNeedsPrime.getOrDefault(plan.packageDir, false)) {
 						lockPrimingDirs.put(plan.packageDir, true);
 					}
 					CompileSlot slot = CompileSlot(plan);
@@ -775,7 +784,11 @@ class BuildRunner {
 					int code = status.code();
 					if (slot.stage == 0 && !slot.plan.packageDir.isEmpty()) {
 						lockPrimingDirs.remove(slot.plan.packageDir);
-						if (code == 0) { lockPrimedDirs.put(slot.plan.packageDir, true); }
+						if (code == 0) {
+							lockNeedsPrime.put(slot.plan.packageDir, false);
+						} else if (lockNeedsPrime.getOrDefault(slot.plan.packageDir, false)) {
+							lockNeedsPrime.put(slot.plan.packageDir, BuildRunner.packageNeedsLockPrime(slot.plan.packageDir));
+						}
 					}
 					if (code != 0) {
 						slot.timer.stop();
@@ -830,14 +843,47 @@ class BuildRunner {
 		return true;
 	}
 
-	/// Returns true when `packageDir` has a `btrc.toml` whose sibling `btrc.lock`
-	/// is missing or older than `btrc.toml` (so the first compile will write it).
+	/// Returns true when `packageDir` has a version-1 `btrc.toml` whose sibling
+	/// `btrc.lock` is missing, non-canonical, or has a stale `manifest-hash` for
+	/// itself or any path dependency (so the first compile will rewrite it).
 	class bool packageNeedsLockPrime(string packageDir) {
-		string lockPath = PathTools.join(packageDir, "btrc.lock");
-		FileStatus lockStatus = FileSystem.stat(lockPath);
-		if (!lockStatus.isFile()) { return true; }
-		FileStatus manifestStatus = FileSystem.stat(PathTools.join(packageDir, "btrc.toml"));
-		return manifestStatus.isFile() && manifestStatus.mtimeSeconds > lockStatus.mtimeSeconds;
+		string manifestPath = PathTools.join(packageDir, "btrc.toml");
+		if (!FileSystem.isFile(manifestPath)) { return false; }
+		try {
+			string manifestText = FileSystem.readText(manifestPath);
+			if (!manifestText.contains("manifest-version")) { return false; }
+			string lockPath = PathTools.join(packageDir, "btrc.lock");
+			if (!FileSystem.isFile(lockPath)) { return true; }
+			string rawLock = FileSystem.readText(lockPath);
+			JSONValue lock = JSONValue.parse(rawLock);
+			if (!lock.isObject() || !lock.has("schema") || !lock.get("schema").isInt() || lock.get("schema").asInt() != 3) { return true; }
+			if (!lock.has("packages") || !lock.get("packages").isArray()) { return true; }
+			if (!lock.has("manifest-hash") || !lock.get("manifest-hash").isString()) { return true; }
+			JSONValue packages = lock.get("packages");
+			if (packages.length == 0) { return true; }
+			bool sawRoot = false;
+			for (int i = 0; i < packages.length; i++) {
+				JSONValue pkg = packages.at(i);
+				if (!pkg.isObject() || !pkg.has("manifest-hash") || !pkg.get("manifest-hash").isString()) { return true; }
+				if (!pkg.has("source") || !pkg.get("source").isObject()) { return true; }
+				JSONValue source = pkg.get("source");
+				if (source.has("path") && source.get("path").isString()) {
+					string relPath = source.get("path").asString();
+					string depDir = relPath == "." ? packageDir : PathTools.join(packageDir, relPath);
+					string depManifest = PathTools.join(depDir, "btrc.toml");
+					if (!FileSystem.isFile(depManifest)) { return true; }
+					string depText = relPath == "." ? manifestText : FileSystem.readText(depManifest);
+					if (SHA256.digest(depText) != pkg.get("manifest-hash").asString()) { return true; }
+					if (relPath == ".") { sawRoot = true; }
+				}
+			}
+			if (!sawRoot) { return true; }
+			if (lock.get("manifest-hash").asString() != SHA256.digest(packages.stringify())) { return true; }
+			if (rawLock != lock.stringify()) { return true; }
+			return false;
+		} catch (string err) {
+			return true;
+		}
 	}
 
 	private bool startCompileSlotCommand(CompileSlot slot, ProcessCommand cmd, string stageLabel) {

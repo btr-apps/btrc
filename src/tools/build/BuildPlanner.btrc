@@ -3,6 +3,7 @@
 
 import Library.Core.Data.TOML;
 import Library.Core.Text.Glob;
+import Library.Crypto.Hash.SHA256;
 import Library.System.FileSystem;
 import Library.System.Platform;
 import Library.System.Process;
@@ -607,16 +608,108 @@ class BuildPlanner {
 		return self.buildCompilePlan(lib.name, lib.entry, genSubdir, lib.name, output, moduleUnits, releaseMode, target, innerJobs, sanitizers, lib.shared ? "shared" : "static");
 	}
 
+	/// Normalizes a workspace-relative source path to forward slashes with no leading `./` or `/`.
+	class string normalizeRelSource(string relSource) {
+		string clean = relSource.replace("\\", "/");
+		while (clean.startsWith("./")) { clean = clean.substring(2, clean.length - 2); }
+		while (clean.startsWith("/")) { clean = clean.substring(1, clean.length - 1); }
+		return clean;
+	}
+
+	/// Derives a collision-free filesystem stem for one glob-discovered test file
+	/// so tests sharing a basename across subdirectories (e.g. `*/Main.btrc`) get
+	/// distinct generated directories and output binaries.
+	class string globTestArtifactStem(string suiteName, string relSource, bool sanitized) {
+		string normalized = BuildPlanner.normalizeRelSource(relSource);
+		string withoutExt = normalized.endsWith(".btrc") ? normalized.substring(0, normalized.length - 5) : normalized;
+		StringBuilder slug = StringBuilder();
+		bool prevDash = false;
+		for (int i = 0; i < withoutExt.length; i++) {
+			char ch = withoutExt[i];
+			bool safe = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.';
+			if (safe) {
+				slug.appendChar(ch);
+				prevDash = false;
+			} else if (!prevDash && slug.length > 0) {
+				slug.appendChar('-');
+				prevDash = true;
+			}
+		}
+		string readable = slug.toString();
+		while (readable.endsWith("-")) { readable = readable.substring(0, readable.length - 1); }
+		if (readable.isEmpty()) { readable = "test"; }
+		if (readable.length > 64) {
+			readable = readable.substring(readable.length - 64, 64);
+			while (readable.startsWith("-")) { readable = readable.substring(1, readable.length - 1); }
+			if (readable.isEmpty()) { readable = "test"; }
+		}
+		string digest = SHA256.digest(normalized).substring(0, 8);
+		string stem = f"{suiteName}-{readable}-{digest}";
+		return sanitized ? f"{stem}_san" : stem;
+	}
+
+	/// Assigns each glob-discovered test source in a suite the shortest unique
+	/// trailing path suffix (without `.btrc`) so unique basenames stay short
+	/// (`TestMath`) while colliding basenames disambiguate (`runner/Main`).
+	class Map<string, string> globTestDisplayNames(Vector<string> relSources) {
+		Vector<Vector<string>> splitList = [];
+		for rel in relSources {
+			string normalized = BuildPlanner.normalizeRelSource(rel);
+			string withoutExt = normalized.endsWith(".btrc") ? normalized.substring(0, normalized.length - 5) : normalized;
+			Vector<string> rawSegs = Strings.split(withoutExt, "/");
+			Vector<string> segs = [];
+			for seg in rawSegs {
+				if (!seg.isEmpty() && seg != ".") { segs.push(seg); }
+			}
+			if (segs.isEmpty()) { segs.push(withoutExt.isEmpty() ? rel : withoutExt); }
+			splitList.push(segs);
+		}
+		Vector<int> widths = [];
+		for (int i = 0; i < relSources.length; i++) { widths.push(1); }
+		Vector<string> currentNames = [];
+		while (true) {
+			Map<string, int> counts = {};
+			currentNames = [];
+			for (int i = 0; i < relSources.length; i++) {
+				Vector<string> segs = splitList.get(i);
+				int w = widths.get(i);
+				int start = segs.length > w ? segs.length - w : 0;
+				StringBuilder sb = StringBuilder();
+				for (int j = start; j < segs.length; j++) {
+					if (j > start) { sb.appendChar('/'); }
+					sb.append(segs.get(j));
+				}
+				string label = sb.toString();
+				currentNames.push(label);
+				counts.put(label, counts.getOrDefault(label, 0) + 1);
+			}
+			bool grew = false;
+			for (int i = 0; i < relSources.length; i++) {
+				if (counts.getOrDefault(currentNames.get(i), 0) > 1 && widths.get(i) < splitList.get(i).length) {
+					widths.set(i, widths.get(i) + 1);
+					grew = true;
+				}
+			}
+			if (!grew) { break; }
+		}
+		Map<string, string> labels = {};
+		for (int i = 0; i < relSources.length; i++) {
+			labels.put(relSources.get(i), currentNames.get(i));
+		}
+		return labels;
+	}
+
 	/// Builds a `CompileTargetPlan` for one glob-discovered `.btrc` test file.
-	public CompileTargetPlan planGlobTestBinary(TestSuiteConfig suite, string relSource, BuildOptions opts, int innerJobs) {
+	public CompileTargetPlan planGlobTestBinary(TestSuiteConfig suite, string relSource, BuildOptions opts, int innerJobs, string displayLabel = "") {
 		string base = PathTools.basenameFor(relSource, false);
-		string stem = base.endsWith(".btrc") ? base.substring(0, base.length - 5) : base;
+		string fallbackStem = base.endsWith(".btrc") ? base.substring(0, base.length - 5) : base;
+		string label = displayLabel.isEmpty() ? fallbackStem : displayLabel;
 		Vector<string> sanitizers = self.effectiveTestSanitizers(suite, opts);
-		string artifactStem = sanitizers.length > 0 ? f"{suite.name}-{stem}_san" : f"{suite.name}-{stem}";
+		string artifactStem = BuildPlanner.globTestArtifactStem(suite.name, relSource, sanitizers.length > 0);
 		string genSubdir = PathTools.join(PathTools.join(self.layout.generatedDir, "tests"), artifactStem);
 		string target = self.resolveTarget(opts.target);
 		string outBin = PathTools.join(self.layout.binDir, target.startsWith("windows") ? f"{artifactStem}.exe" : artifactStem);
-		return self.buildCompilePlan(f"{suite.name}/{stem}", relSource, genSubdir, artifactStem, outBin, suite.useModuleUnits(self.manifest.defaults), false, target, innerJobs, sanitizers);
+		return self.buildCompilePlan(f"{suite.name}/{label}", relSource, genSubdir, artifactStem, outBin, suite.useModuleUnits(self.manifest.defaults), false, target, innerJobs, sanitizers);
 	}
 
 	/// Determines active sanitizers for a test suite given manifest + CLI flags.

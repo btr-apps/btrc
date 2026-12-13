@@ -1162,3 +1162,186 @@ pure_roots = ["src"]
         combined = bad.stdout + bad.stderr
         assert "src/Leaky.btrc:3: forbidden raw pointer dereference: '->'" in combined
         assert "src/Leaky.btrc:4: forbidden raw C call: 'malloc('" in combined
+
+    def test_glob_tests_sharing_basename_do_not_collide(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        """Regression test for btr-apps/btrc#291: multiple */Main.btrc tests get distinct artifacts and names."""
+        ws = tmp_path / "shared-basename-tests"
+        markers = tmp_path / "markers"
+        markers.mkdir()
+        _write_text(
+            ws / "btrc.toml",
+            """manifest-version = 1
+
+[package]
+name = "shared_basename"
+
+[workspace]
+build_dir = "build"
+
+[tests.harness]
+globs = ["tests/harness/*/Main.btrc", "tests/host-picker/Main.btrc"]
+""",
+        )
+        entries = [
+            ("tests/harness/runner/Main.btrc", "runner/Main", "runner.ok"),
+            ("tests/harness/disabled/Main.btrc", "disabled/Main", "disabled.ok"),
+            ("tests/harness/source-hash/Main.btrc", "source-hash/Main", "source-hash.ok"),
+            ("tests/host-picker/Main.btrc", "host-picker/Main", "host-picker.ok"),
+        ]
+        for rel_path, _, marker_name in entries:
+            marker_file = (markers / marker_name).as_posix()
+            _write_text(
+                ws / rel_path,
+                f"""import Library.System.FileSystem;
+
+int main() {{
+\tFileSystem.writeText("{marker_file}", "{marker_name}");
+\treturn 0;
+}}
+""",
+            )
+
+        res = _run_cli(btrc_build_bin, ["test", "harness", "-j", "4"], cwd=ws)
+        assert res.returncode == 0, f"parallel glob tests failed:\n{res.stdout}\n{res.stderr}"
+
+        for _, label, marker_name in entries:
+            assert f"PASS harness/{label}" in res.stdout, res.stdout
+            marker = markers / marker_name
+            assert marker.is_file() and marker.read_text() == marker_name
+
+        gen_dirs = [
+            p for p in (ws / "build" / "generated" / "tests").iterdir() if p.is_dir() and not p.name.startswith(".")
+        ]
+        bins = [p for p in (ws / "build" / "bin").iterdir() if p.is_file() and not p.name.startswith(".")]
+        assert len(gen_dirs) == 4, gen_dirs
+        assert len(bins) == 4, bins
+
+        filtered = _run_cli(btrc_build_bin, ["test", "harness", "-f", "source-hash", "-j", "2"], cwd=ws)
+        assert filtered.returncode == 0, f"filtered glob test failed:\n{filtered.stdout}\n{filtered.stderr}"
+        assert "PASS harness/source-hash/Main" in filtered.stdout
+        assert "PASS harness/runner/Main" not in filtered.stdout
+
+    def test_parallel_test_build_primes_stale_dependency_lockfile(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        """Regression test for btr-apps/btrc#292: stale dependency manifest-hash serializes lock refresh."""
+        if os.name != "posix":
+            pytest.skip("POSIX wrapper script test")
+        import hashlib
+        import json
+
+        ws = tmp_path / "stale-dep-lock"
+        _write_text(
+            ws / "btrc.toml",
+            """manifest-version = 1
+
+[workspace]
+build_dir = "build"
+
+[tests.unit]
+globs = ["tests/btrc/Test*.btrc"]
+""",
+        )
+        _write_text(
+            ws / "src" / "btrc.toml",
+            """manifest-version = 1
+
+[package]
+name = "app"
+""",
+        )
+        _write_text(
+            ws / "src" / "Helper.btrc",
+            """class Helper {
+\tclass int answer() { return 42; }
+}
+""",
+        )
+        _write_text(
+            ws / "tests" / "btrc" / "btrc.toml",
+            """manifest-version = 1
+
+[package]
+name = "app_tests"
+
+[dependencies]
+app = { path = "../../src" }
+""",
+        )
+        for idx in range(4):
+            _write_text(
+                ws / "tests" / "btrc" / f"TestCase{idx}.btrc",
+                f"""import app.Helper;
+
+int main() {{
+\treturn Helper.answer() == 42 ? 0 : {idx + 1};
+}}
+""",
+            )
+
+        # Prime the initial valid tests/btrc/btrc.lock with a serial run.
+        first = _run_cli(btrc_build_bin, ["test", "unit", "-j", "1"], cwd=ws)
+        assert first.returncode == 0, f"initial test run failed:\n{first.stdout}\n{first.stderr}"
+        lock_path = ws / "tests" / "btrc" / "btrc.lock"
+        assert lock_path.is_file()
+        old_lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        old_app_hash = next(p["manifest-hash"] for p in old_lock["packages"] if p["name"] == "app")
+
+        # Edit dependency manifest src/btrc.toml WITHOUT touching tests/btrc/btrc.toml,
+        # and backdate tests/btrc/btrc.toml so an mtime-only check would miss staleness.
+        dep_manifest = ws / "src" / "btrc.toml"
+        dep_manifest.write_text(dep_manifest.read_text(encoding="utf-8") + "# dependency change\n", encoding="utf-8")
+        new_expected_hash = hashlib.sha256(dep_manifest.read_bytes()).hexdigest()
+        assert new_expected_hash != old_app_hash
+        lock_mtime = lock_path.stat().st_mtime
+        os.utime(ws / "tests" / "btrc" / "btrc.toml", (lock_mtime - 60, lock_mtime - 60))
+
+        # Wrap the compiler to assert zero concurrent invocations while btrc.lock is still stale.
+        active_dir = tmp_path / "active-compiles"
+        active_dir.mkdir()
+        wrapper = tmp_path / "btrcc-race-probe"
+        wrapper.write_text(
+            f"""#!{sys.executable}
+import hashlib, json, os, sys, time
+from pathlib import Path
+from src.compiler.python.main import main
+
+lock_path = Path({str(lock_path)!r})
+dep_path = Path({str(dep_manifest)!r})
+active_dir = Path({str(active_dir)!r})
+marker = active_dir / f"{{os.getpid()}}"
+
+def is_stale() -> bool:
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
+        app_hash = next(p["manifest-hash"] for p in data["packages"] if p["name"] == "app")
+        return app_hash != hashlib.sha256(dep_path.read_bytes()).hexdigest()
+    except Exception:
+        return True
+
+marker.write_text("running", encoding="utf-8")
+try:
+    if is_stale():
+        time.sleep(0.15)
+        peers = [p.name for p in active_dir.iterdir()]
+        if len(peers) > 1:
+            sys.stderr.write(f"RACE: concurrent btrcc while btrc.lock is stale: {{peers}}\\n")
+            raise SystemExit(99)
+    raise SystemExit(main())
+finally:
+    marker.unlink(missing_ok=True)
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+
+        second = _run_cli(
+            btrc_build_bin,
+            ["test", "unit", "-j", "4"],
+            cwd=ws,
+            extra_env={"BTRCC": str(wrapper)},
+        )
+        assert second.returncode == 0, f"parallel run with stale dep lock failed:\n{second.stdout}\n{second.stderr}"
+        for idx in range(4):
+            assert f"PASS unit/TestCase{idx}" in second.stdout
+        refreshed_lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        refreshed_app_hash = next(p["manifest-hash"] for p in refreshed_lock["packages"] if p["name"] == "app")
+        assert refreshed_app_hash == new_expected_hash
