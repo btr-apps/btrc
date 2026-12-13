@@ -107,3 +107,34 @@ notices ran at 0.9 million a second.
 
 Platforms: macOS, iOS, Linux and Android on Unix sockets; Windows 10 1803 and
 later on Winsock's AF_UNIX. The web has no local sockets and no session.
+
+### Serving a mix of clients
+
+Keep session I/O on a worker. Use one receiver per connection. Send requests
+with independent IDs and deliver unsolicited notices in arrival order. To
+interrupt the receiver use `shutdown()`, then `close()` on its owner. To wake
+a server's `next` call use `wake()`. The server checks the wake pipe even
+when it already has a frame. At capacity it stops polling the listener until
+a session leaves.
+
+`call` shares a deadline across waiting behind other senders, writing the
+request and receiving the reply. A timeout alone cannot establish whether
+the peer applied a request. On reconnect, negotiate the application version
+and fetch current state before issuing new actions. Use a distinct endpoint
+for legacy fallback and decide before sending the first action.
+
+Use `tryNotify` for bounded pushes from a single owner. It takes one sender
+reservation without waiting and writes as long as the socket accepts bytes.
+There is no application queue in the library. On `LOCAL_SESSION_TIMED_OUT`
+no bytes of that notice were sent. Keep the latest state per subscriber or
+queue ordered records up to a byte limit. If that limit is reached, request
+a fresh snapshot or disconnect the subscriber. A partial write closes the
+connection. Neither operation replays messages automatically.
+
+When a state push times out, retain its latest value and call
+`server.notifyWhenWritable(session)` from the thread that drives `next`.
+The next writable event for this session clears the interest. Try the
+latest value and rearm on another timeout. This also covers a peer that
+resumed reading just before registration. Cancel interest with
+`server.notifyWhenWritable(session, false)` when no work remains. A wake
+does not consume the registration. Disconnect drops it with the peer.

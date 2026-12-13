@@ -2,6 +2,9 @@
 #define _GNU_SOURCE
 #endif
 #include "Clipboard.h"
+#include "../../ClipboardRead.h"
+#include <poll.h>
+#include <time.h>
 #include "WirePrivate.h"
 
 #include <errno.h>
@@ -27,6 +30,7 @@ struct BtrcClipboardOffer {
     BtrcClipboardOffer *next;
     char *mime;
     unsigned rank;
+    bool png;
     uint32_t id;
 };
 struct BtrcClipboardSource {
@@ -158,7 +162,7 @@ static void freeSource(BtrcClipboardSource *s) {
     BtrcClipboardSource **where = &c->sources;
     while (*where && *where != s) { where = &(*where)->next; }
     if (*where) { *where = s->next; }
-    if (c->owner == s) { c->owner = NULL; }
+    if (c->owner == s) { c->owner = NULL; btrcWaylandClipboardChanged(c); }
     destroy(c->display->wire, s->id, 1);
     release(s->text);
     free(s);
@@ -217,6 +221,7 @@ bool btrcWaylandClipboardSet(BtrcWaylandClipboard *c, const char *text) {
     memcpy(value->bytes, text, size + 1);
     release(c->pending);
     c->pending = value;
+    btrcWaylandClipboardChanged(c);
     return publish(c);
 }
 
@@ -245,6 +250,7 @@ static bool offerEvent(void *owner, uint32_t object, unsigned opcode, BtrcWaylan
     if (opcode == 1 || opcode == 2) { (void)btrcWaylandUint(e); return true; }
     if (opcode) { return false; }
     const char *mime = btrcWaylandString(e);
+    if (!strcmp(mime, "image/png")) { offer->png = true; }
     unsigned rank = mimeRank(mime);
     if (rank > offer->rank) {
         char *copy = strdup(mime);
@@ -283,6 +289,7 @@ static bool deviceEvent(void *owner, uint32_t device, unsigned opcode, BtrcWayla
         BtrcClipboardOffer *selected = lookupOffer(c, id);
         if (selected != c->selection) { freeOffer(c->selection); c->selection = selected; }
         c->lostFocus = false;
+        btrcWaylandClipboardChanged(c);
         return !id || selected;
     }
     default: return false;
@@ -291,6 +298,7 @@ static bool deviceEvent(void *owner, uint32_t device, unsigned opcode, BtrcWayla
 
 bool btrcWaylandClipboardBind(BtrcWaylandClipboard *c, BtrcWaylandDisplay *d, uint32_t seat) {
     c->display = d;
+    btrcWaylandClipboardChanged(c);
     if (c->device || !d->dataManager) { return true; }
     c->device = btrcWaylandObject(d->wire, "wl_data_device", c, deviceEvent, 0);
     return c->device && btrcWaylandSend(d->wire, d->dataManager, 1, "uu", c->device, seat);
@@ -339,4 +347,91 @@ char *btrcWaylandClipboardRead(BtrcWaylandClipboard *c) {
     close(fds[0]);
     if (!ok) { free(text); return NULL; }
     return text;
+}
+
+/* Selection and preparation are owned by the Wayland event thread. The
+ * worker receives just a descriptor or a reference to immutable local text. */
+struct BtrcClipboardRead {
+    BtrcClipboardText *local;
+    int descriptor;
+    int limit;
+};
+
+void btrcWaylandClipboardChanged(BtrcWaylandClipboard *clip) {
+    static long long next;
+    next = next == INT64_MAX ? 1 : next + 1;
+    clip->revision = next;
+}
+
+long long btrcClipboardRevision(void) {
+    BtrcWaylandClipboard *clip = btrcWaylandCurrentClipboard();
+    if (!clip || !clip->device) { return -1; }
+    return clip->lostFocus && !clip->pending && !clip->owner ? -1 : clip->revision;
+}
+
+int btrcClipboardFormats(void) {
+    BtrcWaylandClipboard *clip = btrcWaylandCurrentClipboard();
+    if (!clip || !clip->device) { return 0; }
+    if (clip->pending || clip->owner) { return 1; }
+    if (!clip->selection || clip->lostFocus) { return 0; }
+    return (clip->selection->mime ? 1 : 0) | (clip->selection->png ? 2 : 0);
+}
+
+BtrcClipboardRead *btrcClipboardRequest(long long revision, int format, int maximumBytes) {
+    if ((format != 1 && format != 2) || maximumBytes < 0 || maximumBytes > 16777216 || revision < 0 ||
+        revision != btrcClipboardRevision() || !(format & btrcClipboardFormats())) { return NULL; }
+    BtrcWaylandClipboard *clip = btrcWaylandCurrentClipboard();
+    if (!clip) { return NULL; }
+    BtrcClipboardRead *request = calloc(1, sizeof *request);
+    if (!request) { return NULL; }
+    request->descriptor = -1;
+    request->limit = maximumBytes;
+    if (clip->pending || clip->owner) {
+        request->local = clip->pending ? clip->pending : clip->owner->text;
+        if (request->local->size > (size_t)maximumBytes) { free(request); return NULL; }
+        atomic_fetch_add(&request->local->refs, 1);
+        return request;
+    }
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds)) { free(request); return NULL; }
+    const char *mime = format == 1 ? clip->selection->mime : "image/png";
+    bool sent = btrcWaylandSend(clip->display->wire, clip->selection->id, 1, "sh", mime, fds[1]);
+    close(fds[1]);
+    if (!sent) { close(fds[0]); free(request); return NULL; }
+    request->descriptor = fds[0];
+    return request;
+}
+
+int btrcClipboardConsume(BtrcClipboardRead *request, char *bytes, int capacity) {
+    if (!request || capacity < request->limit || (capacity && !bytes)) { return -1; }
+    if (request->local) {
+        if (request->local->size) { memcpy(bytes, request->local->bytes, request->local->size); }
+        return (int)request->local->size;
+    }
+    int used = 0;
+    long long deadline = btrcWaylandMilliseconds() + 1000;
+    for (;;) {
+        int left = request->limit - used;
+        char extra;
+        ssize_t count = recv(request->descriptor, left ? bytes + used : &extra, left ? (size_t)left : 1u, MSG_DONTWAIT);
+        if (count == 0) { return used; }
+        if (count > 0) {
+            if (!left) { return -1; }
+            used += (int)count;
+        } else if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) { return -1; }
+        long long remaining = deadline - btrcWaylandMilliseconds();
+        if (remaining <= 0) { return -1; }
+        if (count < 0) {
+            struct pollfd item = {request->descriptor, POLLIN, 0};
+            int ready = poll(&item, 1, (int)remaining);
+            if (!ready || (ready < 0 && errno != EINTR)) { return -1; }
+        }
+    }
+}
+
+void btrcClipboardRelease(BtrcClipboardRead *request) {
+    if (!request) { return; }
+    if (request->descriptor >= 0) { close(request->descriptor); }
+    if (request->local) { release(request->local); }
+    free(request);
 }

@@ -5,6 +5,11 @@
  * named by listenToProcess: message id 1, complex, with one port descriptor
  * holding a send right made by IOSurfaceCreateMachPort. A full queue makes
  * the producer's timed send fail, which is how it learns the consumer is behind.
+ * The producer keeps the IOSurface but releases its exported send right.
+ * Once its own GPU work has finished, it may reuse that storage only when
+ * IOSurfaceIsInUse returns false. Uses overlap from the Mach message through
+ * the held frame to the final pixel buffer. Dropped frames also release
+ * their uses, so this is a reuse condition, not a presentation receipt.
  *
  * While announcing, the receive right is watched by a dispatch source on the
  * main queue. Each accepted frame is held (two at most) and sends `action` to

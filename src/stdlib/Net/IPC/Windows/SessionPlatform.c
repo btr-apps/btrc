@@ -23,7 +23,7 @@
 #endif
 
 struct BtrcIpcLock {
-	SRWLOCK lock;
+	HANDLE gate;
 };
 
 struct BtrcIpcListener {
@@ -421,13 +421,27 @@ long long btrcIpcPlatformHandleDuplicate(long long handle) {
 
 BtrcIpcLock *btrcIpcPlatformLockOpen(void) {
 	BtrcIpcLock *lock = (BtrcIpcLock *)malloc(sizeof *lock);
-	if (lock != NULL) { InitializeSRWLock(&lock->lock); }
+	if (lock == NULL) { return NULL; }
+	lock->gate = CreateSemaphoreW(NULL, 1, 1, NULL);
+	if (lock->gate == NULL) {
+		free(lock);
+		return NULL;
+	}
 	return lock;
 }
 
-void btrcIpcPlatformLockClose(BtrcIpcLock *lock) { free(lock); }
-void btrcIpcPlatformLock(BtrcIpcLock *lock) { AcquireSRWLockExclusive(&lock->lock); }
-void btrcIpcPlatformUnlock(BtrcIpcLock *lock) { ReleaseSRWLockExclusive(&lock->lock); }
+void btrcIpcPlatformLockClose(BtrcIpcLock *lock) {
+	if (lock == NULL) { return; }
+	CloseHandle(lock->gate);
+	free(lock);
+}
+
+int btrcIpcPlatformLock(BtrcIpcLock *lock, int timeoutMilliseconds) {
+	DWORD timeout = timeoutMilliseconds < 0 ? INFINITE : (DWORD)timeoutMilliseconds;
+	return WaitForSingleObject(lock->gate, timeout) == WAIT_OBJECT_0;
+}
+
+void btrcIpcPlatformUnlock(BtrcIpcLock *lock) { ReleaseSemaphore(lock->gate, 1, NULL); }
 
 uint64_t btrcIpcPlatformNowMilliseconds(void) { return (uint64_t)GetTickCount64(); }
 
@@ -451,11 +465,16 @@ void btrcIpcWaitSetClose(BtrcIpcWaitSet *set) {
 }
 
 int btrcIpcWaitSetWait(BtrcIpcWaitSet *set, const int *descriptors, int count, int timeoutMilliseconds) {
+	return btrcIpcWaitSetReady(set, descriptors, count, 0, timeoutMilliseconds);
+}
+
+int btrcIpcWaitSetReady(BtrcIpcWaitSet *set, const int *descriptors, int count, unsigned long long writable, int timeoutMilliseconds) {
 	if (count < 0 || count > 63) { return -3; }
 	WSAPOLLFD entries[64];
 	for (int i = 0; i < count; i++) {
 		entries[i].fd = (SOCKET)descriptors[i];
 		entries[i].events = POLLRDNORM;
+		if (writable & (1ULL << i)) { entries[i].events |= POLLWRNORM; }
 		entries[i].revents = 0;
 	}
 	entries[count].fd = (SOCKET)set->wake[1];
@@ -470,6 +489,8 @@ int btrcIpcWaitSetWait(BtrcIpcWaitSet *set, const int *descriptors, int count, i
 		return -2;
 	}
 	for (int i = 0; i < count; i++) {
+		if (entries[i].revents & (POLLERR | POLLHUP | POLLNVAL)) { return i; }
+		if (entries[i].revents & POLLWRNORM) { return 64 + i; }
 		if (entries[i].revents != 0) { return i; }
 	}
 	return -1;

@@ -1,0 +1,151 @@
+//! Clipboard offers describe available formats. Inspecting an offer never
+//! fetches its content. A consumer requests one format on the UI thread,
+//! reads it on a worker and checks the revision again before publishing.
+
+import Library.Core.Bytes;
+import Library.Interop.Callback;
+
+/// Byte encodings supported by an offer.
+enum ClipboardFormat {
+	/// Plain UTF-8 text with no added terminator.
+	CLIPBOARD_UTF8 = 1,
+	/// The original PNG bytes. The caller is responsible for decoding them.
+	CLIPBOARD_PNG = 2
+};
+
+/// A single-use request owned by one worker. Discarding it before reading
+/// also releases the request.
+interface IClipboardTransfer {
+	/// Reads at most the requested limit. The read may wait on another process.
+	///
+	/// @returns the complete bytes, or null on failure, excess length or reuse
+	@blocking(threadWait)
+	Bytes? read();
+
+	/// Releases a request that was never consumed. Do not race with `read`.
+	void close();
+}
+
+/// A provider for clipboard metadata and deferred reads. Its methods run
+/// on the owning UI thread.
+interface IClipboardOffers {
+	/// @returns the current revision, or a negative value when unavailable
+	long long revision();
+
+	/// @returns the bitwise union of the offered ClipboardFormat values
+	int formats();
+
+	/// Requests one format from exactly the current revision.
+	///
+	/// @param revision the revision expected by the caller
+	/// @param format one offered format
+	/// @param maximumBytes the permitted payload size
+	/// @returns a single-use transfer, or null if the request is unavailable
+	IClipboardTransfer? request(long long revision, ClipboardFormat format, int maximumBytes);
+}
+
+/// One observation of clipboard ownership. The lifetime of an offer should
+/// never extend beyond its GUI application.
+class ClipboardOffer {
+	private IClipboardOffers _source;
+	private long long _revision;
+	private int _formats;
+
+	private ClipboardOffer(IClipboardOffers source, long long revision, int formats) {
+		self._source = source;
+		self._revision = revision;
+		self._formats = formats;
+	}
+
+	/// Checks the revision on either side of the metadata read.
+	///
+	/// @param source the active clipboard
+	/// @returns metadata or null if unavailable or changed during inspection
+	class ClipboardOffer? inspect(IClipboardOffers source) {
+		long long revision = source.revision();
+		if (revision < 0LL) { return null; }
+		int formats = source.formats();
+		if (source.revision() != revision) { return null; }
+		return ClipboardOffer(source, revision, formats);
+	}
+
+	/// @returns the captured revision
+	public long long revision() { return self._revision; }
+
+	/// @returns true while this is still the current clipboard on the UI thread
+	public bool isCurrent() { return self._source.revision() == self._revision; }
+
+	/// @param format one encoding
+	/// @returns whether this encoding was offered
+	public bool has(ClipboardFormat format) { return (format == CLIPBOARD_UTF8 || format == CLIPBOARD_PNG) && (self._formats & (int)format) != 0; }
+
+	/// Begins a lazy request on the UI thread. Check `isCurrent` after
+	/// the worker reads the result and before forwarding its bytes.
+	///
+	/// @param format one encoding
+	/// @param maximumBytes payload budget in bytes, at most 16 MiB
+	/// @returns null if the offer expired, the format is absent, the budget
+	/// is out of range or the system declined the transfer
+	public IClipboardTransfer? request(ClipboardFormat format, int maximumBytes = 1048576) {
+		if (maximumBytes < 0 || maximumBytes > 16777216 || !self.has(format) || !self.isCurrent()) { return null; }
+		return self._source.request(self._revision, format, maximumBytes);
+	}
+}
+
+/// Receives a change on the application executor. An empty offer also counts.
+interface IClipboardChangeHandler {
+	/// @param offer the latest metadata, without reading any payload
+	@ui void clipboardChanged(ClipboardOffer offer);
+}
+
+/// Delivers the latest observed change once per revision. A provider can
+/// call `observe` when notified, or sample a change counter on owner turns.
+class ClipboardChanges implements ICallbackRegistration {
+	private IClipboardOffers _source;
+	private IClipboardChangeHandler? _handler;
+	private long long _revision;
+	private bool _delivering = false;
+
+	/// Captures a baseline. Subscribing does not read existing content.
+	///
+	/// @param source the provider
+	/// @param handler the recipient
+	public ClipboardChanges(IClipboardOffers source, IClipboardChangeHandler handler) {
+		self._source = source;
+		self._handler = handler;
+		self._revision = source.revision();
+	}
+
+	/// Compares the current metadata to the last delivered revision.
+	///
+	/// @returns true for a delivery. Transient metadata changes are retried
+	/// on the next observation.
+	public bool observe() {
+		IClipboardChangeHandler? handler = self._handler;
+		if (handler == null || self._delivering || self._source.revision() == self._revision) { return false; }
+		ClipboardOffer? offer = ClipboardOffer.inspect(self._source);
+		if (offer == null || offer.revision() == self._revision) { return false; }
+		self._revision = offer.revision();
+		self._delivering = true;
+		try { handler.clipboardChanged(offer); }
+		finally { self._delivering = false; }
+		return true;
+	}
+
+	/// @returns whether changes are still delivered
+	public bool isOpen() { return self._handler != null; }
+
+	/// Stops delivery and releases the handler.
+	///
+	/// @returns pending during the last handler, complete otherwise
+	public CallbackCancellation cancel() {
+		self._handler = null;
+		return self.pollCompletion();
+	}
+
+	/// @returns whether a cancelled handler has returned
+	public CallbackCancellation pollCompletion() {
+		if (self.isOpen()) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
+		return self._delivering ? CALLBACK_CANCELLATION_PENDING : CALLBACK_CANCELLATION_COMPLETE;
+	}
+}

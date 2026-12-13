@@ -3,6 +3,7 @@
  * that every notice arrives whole and in each sender's order. */
 
 #include "../../../src/stdlib/Net/IPC/Session.h"
+#include "../../../src/stdlib/Net/IPC/SessionPlatform.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -66,7 +67,21 @@ static void *serve(void *argument) {
 	return NULL;
 }
 
+/* Holding the reservation ourselves removes all timing races from the
+ * contended poll and short-deadline checks. */
+static int testReservation(void) {
+	BtrcIpcLock *gate = btrcIpcPlatformLockOpen();
+	if (!gate || !btrcIpcPlatformLock(gate, -1)) { return 0; }
+	if (btrcIpcPlatformLock(gate, 0) || btrcIpcPlatformLock(gate, 5)) { return 0; }
+	btrcIpcPlatformUnlock(gate);
+	if (!btrcIpcPlatformLock(gate, 0)) { return 0; }
+	btrcIpcPlatformUnlock(gate);
+	btrcIpcPlatformLockClose(gate);
+	return 1;
+}
+
 int main(void) {
+	if (!testReservation()) { return 1; }
 	int first = -1;
 	int second = -1;
 	int error = 0;

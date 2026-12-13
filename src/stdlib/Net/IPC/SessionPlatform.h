@@ -50,7 +50,8 @@ long long btrcIpcPlatformHandleDuplicate(long long handle);
 
 BtrcIpcLock *btrcIpcPlatformLockOpen(void);
 void btrcIpcPlatformLockClose(BtrcIpcLock *lock);
-void btrcIpcPlatformLock(BtrcIpcLock *lock);
+/* 1 if acquired. Zero timeout never waits, negative waits indefinitely. */
+int btrcIpcPlatformLock(BtrcIpcLock *lock, int timeoutMilliseconds);
 void btrcIpcPlatformUnlock(BtrcIpcLock *lock);
 
 uint64_t btrcIpcPlatformNowMilliseconds(void);

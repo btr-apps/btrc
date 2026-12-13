@@ -167,12 +167,14 @@ class PipeProcess {
 	///
 	/// It does not close the child's input: a child that reads until end of
 	/// file needs `closeInput` first, or it never exits.
+	/// Pass `MonotonicClock.deadlineAfter(0LL)` to poll. An expired deadline
+	/// still collects the exit code if the child has already exited.
 	///
 	/// @param deadline when to give up; 0 waits as long as it takes
 	/// @returns the exit code, 128 + N when signal N ended the child; 0 when
 	/// it was already waited for
-	/// @throws "Child did not exit before deadline" when the deadline passes
-	/// first
+	/// @throws "Child did not exit before deadline" if the child is still
+	/// running at the last check. You can call `wait` again.
 	/// @throws "Cannot wait for child" when `waitpid` fails
 	public int wait(long long deadline = 0LL) { return ProcessHostProvider.waitPipe(self._state, deadline); }
 

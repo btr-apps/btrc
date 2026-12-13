@@ -770,8 +770,28 @@ class BackgroundJobRing {
 /// It is not a place to deliver results.
 typedef CFunction<void, void*, bool> BackgroundJobCompletionWake;
 
-/// The registration `BackgroundJobExecutor.subscribeCompletionReady`
-/// returns; cancel it through its `ICallbackRegistration` methods.
+/// Signals the owner of a `BackgroundJobExecutor` that it can claim results.
+///
+/// The handler runs on a worker or the owner, outside the queue lock. Calls
+/// are serialized. Keep them short and thread-safe. Signal the event loop
+/// here and let the owner call `poll` there.
+interface IBackgroundJobCompletionHandler {
+	/// Receives the latest ready level. Changes during a call coalesce.
+	///
+	/// @param ready true while results await collection, false after the last
+	/// one is claimed and at retirement
+	void completionReady(bool ready);
+}
+
+/// Releases resources on the single worker that created and used them.
+interface IBackgroundJobFinalizer {
+	/// Called once when the worker leaves its loop, even if it ran no jobs.
+	/// A thrown error marks the worker failed.
+	void finalizeWorker();
+}
+
+/// The registration returned by `BackgroundJobExecutor.subscribeCompletionReady`
+/// and `BackgroundJobExecutor.onCompletionReady`.
 ///
 /// Every method must be called on the thread that created it, and throws
 /// "background completion registration requires its owner thread"
@@ -806,6 +826,17 @@ class BackgroundJobCompletionRegistration implements ICallbackRegistration {
 		self.epoch = self.queue.subscribeCompletionReady(wake, context);
 	}
 
+	/// Installs a typed handler and publishes the current level once the
+	/// registration can be cancelled.
+	///
+	/// @param handler a thread-safe completion signal
+	/// @throws what `BackgroundJobQueue.prepareCompletionHandler` throws
+	public void activateHandler(IBackgroundJobCompletionHandler handler) {
+		self.requireOwner();
+		self.epoch = self.queue.prepareCompletionHandler(handler);
+		self.queue.deliverCompletionReady();
+	}
+
 	/// Whether the wake function is still installed and no cancellation has
 	/// been requested.
 	///
@@ -822,7 +853,7 @@ class BackgroundJobCompletionRegistration implements ICallbackRegistration {
 	///
 	/// @returns `CALLBACK_CANCELLATION_COMPLETE` when it is removed and the
 	/// context may be released; `CALLBACK_CANCELLATION_PENDING` while a worker
-	/// holds the queue, so call `pollCompletion` later;
+	/// holds the queue or a handler is running, so call `pollCompletion` later;
 	/// `CALLBACK_CANCELLATION_RETRYABLE_FAILURE` when the lock failed
 	public CallbackCancellation cancel() {
 		self.requireOwner();
@@ -876,12 +907,19 @@ class BackgroundJobQueue implements INativeWorkerBody {
 	private int closedDisposed;
 	private BackgroundJobCompletionWake completionWake;
 	private void* completionContext;
+	private IBackgroundJobCompletionHandler? completionHandler = null;
+	private Atomic<bool> completionLevel;
+	private Atomic<int> completionDelivery;
 	private unsigned long long completionEpoch;
 	private Atomic<bool> completionCancelling;
+	private IBackgroundJobFinalizer? finalizer = null;
 
 	/// Allocates `capacity` slots and the queue's synchronization; `status`
 	/// says whether that worked.
-	public BackgroundJobQueue(int capacity) {
+	///
+	/// @param finalizer cleanup for an executor with a single worker
+	public BackgroundJobQueue(int capacity, IBackgroundJobFinalizer? finalizer = null) {
+		self.finalizer = finalizer;
 		self.mutex = null;
 		self.available = null;
 		self.finished = null;
@@ -903,6 +941,8 @@ class BackgroundJobQueue implements INativeWorkerBody {
 		self.closedDisposed = 0;
 		self.completionWake = (BackgroundJobCompletionWake)null;
 		self.completionContext = null;
+		self.completionLevel.init(false);
+		self.completionDelivery.init(0);
 		self.completionEpoch = 0ULL;
 		self.completionCancelling.init(false);
 		if (!self.pending.opened() || !self.completed.opened()) { return; }
@@ -926,10 +966,39 @@ class BackgroundJobQueue implements INativeWorkerBody {
 	/// @returns `QUEUE_INIT_READY`, or what ran out
 	public BackgroundQueueInitState status() { return self.initStatus; }
 
-	/* All ready transitions and endpoint retirement share the queue mutex.
-	 * Registration observes already-terminal slots before releasing the lock. */
-	private void publishCompletionReady() {
-		if (self.completionWake != null && !self.completionCancelling.load(MemoryOrder.ACQUIRE)) { self.completionWake(self.completionContext, self.completed.length > 0); }
+	/* A single caller delivers the latest level after unlocking the queue.
+	 * 0 = idle, 1 = delivering, 2 = delivery requested. A change during a
+	 * call leaves one more pass for the current caller. */
+	private bool requestDelivery() { return self.completionDelivery.exchange(2, MemoryOrder.ACQ_REL) == 0; }
+
+	private bool stageCompletionReady() {
+		if (self.completionWake == null && self.completionHandler == null) { return false; }
+		if (self.completionCancelling.load(MemoryOrder.ACQUIRE)) { return false; }
+		if (self.completionWake != null) { self.completionWake(self.completionContext, self.completed.length > 0); }
+		if (self.completionHandler == null) { return false; }
+		self.completionLevel.store(self.completed.length > 0, MemoryOrder.RELEASE);
+		return self.requestDelivery();
+	}
+
+	/* Release the local handler reference before giving up the delivery
+	 * claim. Only the owner can then release the queue's last reference. */
+	private bool notifyCompletionHandler(IBackgroundJobCompletionHandler? handler, bool ready) {
+		if (handler == null) { return false; }
+		try { handler.completionReady(ready); }
+		catch (string error) { return false; }
+		return true;
+	}
+
+	/// Delivers a claimed notification outside the queue lock. Only the
+	/// thread that changed the delivery state from idle may call this.
+	public void deliverCompletionReady() {
+		for (;;) {
+			self.completionDelivery.exchange(1, MemoryOrder.ACQ_REL);
+			if (!self.completionCancelling.load(MemoryOrder.ACQUIRE) && !self.notifyCompletionHandler(self.completionHandler, self.completionLevel.load(MemoryOrder.ACQUIRE))) {
+				self.completionCancelling.store(true, MemoryOrder.RELEASE);
+			}
+			if (self.completionDelivery.fetchSub(1, MemoryOrder.ACQ_REL) == 1) { return; }
+		}
 	}
 
 	/// Installs the one wake function and calls it at once with the current
@@ -944,8 +1013,23 @@ class BackgroundJobQueue implements INativeWorkerBody {
 	/// exhausted" when the queue is closing or already has a wake function
 	public unsigned long long subscribeCompletionReady(BackgroundJobCompletionWake wake, void* context) {
 		if (wake == null) { throw "background completion wake is null"; }
+		return self.installCompletion(wake, context, null);
+	}
+
+	/// Reserves the endpoint and its first delivery for a typed registration.
+	///
+	/// @param handler the receiver that the queue retains until retirement
+	/// @returns the epoch to store before calling `deliverCompletionReady`
+	/// @throws what `subscribeCompletionReady` throws for a missing receiver,
+	/// a lock failure or an unavailable endpoint
+	public unsigned long long prepareCompletionHandler(IBackgroundJobCompletionHandler handler) {
+		if (handler == null) { throw "background completion wake is null"; }
+		return self.installCompletion((BackgroundJobCompletionWake)null, null, handler);
+	}
+
+	private unsigned long long installCompletion(BackgroundJobCompletionWake wake, void* context, IBackgroundJobCompletionHandler? handler) {
 		if (btrcSyncMutexLock(self.mutex) != 0) { throw "background completion synchronization failed"; }
-		if (self.closing || self.completionWake != null || self.completionEpoch == 18446744073709551615ULL) {
+		if (self.closing || self.completionWake != null || self.completionHandler != null || self.completionEpoch == 18446744073709551615ULL) {
 			btrcSyncMutexUnlock(self.mutex);
 			throw "background completion registration is closed, occupied or exhausted";
 		}
@@ -953,7 +1037,8 @@ class BackgroundJobQueue implements INativeWorkerBody {
 		self.completionCancelling.store(false, MemoryOrder.RELEASE);
 		self.completionWake = wake;
 		self.completionContext = context;
-		self.publishCompletionReady();
+		self.completionHandler = handler;
+		self.stageCompletionReady();
 		unsigned long long epoch = self.completionEpoch;
 		btrcSyncMutexUnlock(self.mutex);
 		return epoch;
@@ -964,12 +1049,13 @@ class BackgroundJobQueue implements INativeWorkerBody {
 	/// @returns false once it was cancelled or the queue closed
 	public bool completionReadyRegistered(unsigned long long epoch) {
 		/* Owner-thread only: workers invoke but never change the endpoint. */
-		return self.mutexReady && self.completionWake != null && epoch == self.completionEpoch;
+		return self.mutexReady && (self.completionWake != null || self.completionHandler != null) && epoch == self.completionEpoch && !self.completionCancelling.load(MemoryOrder.ACQUIRE);
 	}
 
 	/// Removes a registration's wake function without waiting for the lock.
 	///
-	/// @returns `CALLBACK_CANCELLATION_PENDING` when a worker holds the lock;
+	/// @returns `CALLBACK_CANCELLATION_PENDING` when a worker holds the lock
+	/// or a handler is running;
 	/// `CALLBACK_CANCELLATION_RETRYABLE_FAILURE` when locking failed;
 	/// otherwise `CALLBACK_CANCELLATION_COMPLETE`
 	public CallbackCancellation cancelCompletionReady(unsigned long long epoch) {
@@ -978,12 +1064,23 @@ class BackgroundJobQueue implements INativeWorkerBody {
 		int locked = btrcSyncMutexTryLock(self.mutex);
 		if (locked == 1) { return CALLBACK_CANCELLATION_PENDING; }
 		if (locked != 0) { return CALLBACK_CANCELLATION_RETRYABLE_FAILURE; }
+		IBackgroundJobCompletionHandler? retiredHandler = null;
+		if (epoch == self.completionEpoch && self.completionHandler != null) {
+			if (self.completionDelivery.load(MemoryOrder.ACQUIRE) != 0) {
+				btrcSyncMutexUnlock(self.mutex);
+				return CALLBACK_CANCELLATION_PENDING;
+			}
+			retiredHandler = self.completionHandler;
+			self.completionHandler = null;
+			self.completionLevel.store(false, MemoryOrder.RELEASE);
+		}
 		if (epoch == self.completionEpoch && self.completionWake != null) {
 			self.completionWake(self.completionContext, false);
 			self.completionWake = (BackgroundJobCompletionWake)null;
 			self.completionContext = null;
 		}
 		btrcSyncMutexUnlock(self.mutex);
+		if (retiredHandler != null) { self.notifyCompletionHandler(retiredHandler, false); }
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}
 
@@ -1007,6 +1104,13 @@ class BackgroundJobQueue implements INativeWorkerBody {
 	/// @returns 0 when the queue closed; 1 when synchronization failed, which
 	/// also fails the queue and cancels its jobs
 	public int workLoop() {
+		var finalizer = self.finalizer;
+		if (finalizer == null) { return self.processJobs(); }
+		try { return self.processJobs(); }
+		finally { finalizer.finalizeWorker(); }
+	}
+
+	private int processJobs() {
 		for (;;) {
 			if (btrcSyncMutexLock(self.mutex) != 0) { return 1; }
 			while (self.pending.length == 0 && !self.closing) {
@@ -1025,9 +1129,11 @@ class BackgroundJobQueue implements INativeWorkerBody {
 			if (btrcSyncMutexLock(self.mutex) != 0) { return 1; }
 			slot.result = result;
 			slot.state = BACKGROUND_SLOT_TERMINAL;
+			bool deliver = false;
 			if (!self.completed.push(index)) { self.failLocked(); }
-			else { self.publishCompletionReady(); btrcSyncCondSignal(self.finished); }
+			else { deliver = self.stageCompletionReady(); btrcSyncCondSignal(self.finished); }
 			btrcSyncMutexUnlock(self.mutex);
+			if (deliver) { self.deliverCompletionReady(); }
 		}
 		return 1;
 	}
@@ -1108,7 +1214,14 @@ class BackgroundJobQueue implements INativeWorkerBody {
 	/// @returns the result, as `BackgroundJobExecutor.poll` describes it
 	public BackgroundJobPoll poll() {
 		int locked = btrcSyncMutexTryLock(self.mutex);
-		if (locked == 1) { return BackgroundJobPoll.Busy(); }
+		if (locked == 1) {
+			/* Another worker may have taken the lock after the signal. Give
+			 * the owner another turn if a completion is still waiting. */
+			if (self.completionLevel.load(MemoryOrder.ACQUIRE) && !self.completionCancelling.load(MemoryOrder.ACQUIRE) && self.requestDelivery()) {
+				self.deliverCompletionReady();
+			}
+			return BackgroundJobPoll.Busy();
+		}
 		if (locked != 0) { return BackgroundJobPoll.Closed("background job synchronization failed"); }
 		int index = self.completed.pop();
 		if (index < 0) {
@@ -1119,8 +1232,9 @@ class BackgroundJobQueue implements INativeWorkerBody {
 		BackgroundJobCompletion completion = slot.completion();
 		slot.clear();
 		self.outstandingCount--;
-		self.publishCompletionReady();
+		bool deliver = self.stageCompletionReady();
 		btrcSyncMutexUnlock(self.mutex);
+		if (deliver) { self.deliverCompletionReady(); }
 		return BackgroundJobPoll.Ready(completion);
 	}
 
@@ -1142,8 +1256,9 @@ class BackgroundJobQueue implements INativeWorkerBody {
 				BackgroundJobCompletion completion = slot.completion();
 				slot.clear();
 				self.outstandingCount--;
-				self.publishCompletionReady();
+				bool deliver = self.stageCompletionReady();
 				btrcSyncMutexUnlock(self.mutex);
+				if (deliver) { self.deliverCompletionReady(); }
 				return BackgroundJobPoll.Ready(completion);
 			}
 			if (self.outstandingCount == 0) {
@@ -1162,19 +1277,34 @@ class BackgroundJobQueue implements INativeWorkerBody {
 		return BackgroundJobPoll.Closed("background job synchronization failed");
 	}
 
+	/// Stops new completion notifications during asynchronous shutdown.
+	/// A running handler keeps its claim until it returns.
+	public void stopCompletionSignals() { self.completionCancelling.store(true, MemoryOrder.RELEASE); }
+
 	/// Stops accepting jobs and wakes every worker and waiter, cancelling
 	/// unfinished jobs first for `BACKGROUND_JOBS_CANCEL_PENDING`.
 	///
-	/// @returns false when the lock fails
-	public bool beginClose(BackgroundJobsCloseMode mode) {
-		if (btrcSyncMutexLock(self.mutex) != 0) { return false; }
+	/// @param wait whether to wait for the queue lock
+	/// @returns 0 when signalled, 1 while busy, -1 on lock failure
+	public int startClosing(BackgroundJobsCloseMode mode, bool wait) {
+		if (wait) {
+			if (btrcSyncMutexLock(self.mutex) != 0) { return -1; }
+		} else {
+			int locked = btrcSyncMutexTryLock(self.mutex);
+			if (locked != 0) { return locked; }
+		}
 		self.closing = true;
 		if (mode == BACKGROUND_JOBS_CANCEL_PENDING) { self.cancelPending(); }
 		btrcSyncCondBroadcast(self.available);
 		btrcSyncCondBroadcast(self.finished);
 		btrcSyncMutexUnlock(self.mutex);
-		return true;
+		return 0;
 	}
+
+	/// Stops accepting jobs and wakes every worker and waiter.
+	///
+	/// @returns false when the queue lock fails
+	public bool beginClose(BackgroundJobsCloseMode mode) { return self.startClosing(mode, true) == 0; }
 
 	private bool releaseSynchronization() {
 		if (self.finishedReady) {
@@ -1207,13 +1337,26 @@ class BackgroundJobQueue implements INativeWorkerBody {
 	/// @param workerFailed whether a joined worker reported failure
 	/// @returns the result, as `BackgroundJobExecutor.close` describes it
 	public BackgroundJobsClose finishClose(bool workerFailed) {
+		/* Workers have joined. Only an owner that called close from its
+		 * own notification can still hold this claim. Let the call unwind
+		 * before delivering the terminal false or releasing its handler. */
+		if (self.completionDelivery.load(MemoryOrder.ACQUIRE) != 0) {
+			return BackgroundJobsClose.SyncFailed(0, 0, 0, 0, "retry background job close after the completion handler returns");
+		}
 		if (!self.retired) {
 			self.retired = true;
+			self.finalizer = null;
 			self.pending.clear();
 			self.completed.clear();
 			if (self.completionWake != null) { self.completionWake(self.completionContext, false); }
 			self.completionWake = (BackgroundJobCompletionWake)null;
 			self.completionContext = null;
+			if (self.completionHandler != null) {
+				var handler = self.completionHandler;
+				self.completionHandler = null;
+				self.completionLevel.store(false, MemoryOrder.RELEASE);
+				self.notifyCompletionHandler(handler, false);
+			}
 			self.outstandingCount = 0;
 			for slot in self.slots {
 				if (slot.state == BACKGROUND_SLOT_FREE) { continue; }
@@ -1270,6 +1413,9 @@ class BackgroundJobExecutor {
 	private int closingMode;
 	private bool closed;
 	private bool finishing;
+	private bool workersSignalled = false;
+	private BtrcSyncJoins* joins = null;
+	private BackgroundJobsClose? finalClose = null;
 	private Atomic<bool> retiring;
 	private Atomic<int> activeOps;
 
@@ -1287,8 +1433,9 @@ class BackgroundJobExecutor {
 
 	private bool enterOp() {
 		if (self.retiring.load(MemoryOrder.ACQUIRE)) { return false; }
-		self.activeOps.fetchAdd(1, MemoryOrder.ACQ_REL);
-		if (self.retiring.load(MemoryOrder.ACQUIRE)) {
+		/* The owner must see the admission or the caller must see the seal. */
+		self.activeOps.fetchAdd(1, MemoryOrder.SEQ_CST);
+		if (self.retiring.load(MemoryOrder.SEQ_CST)) {
 			self.activeOps.fetchSub(1, MemoryOrder.ACQ_REL);
 			return false;
 		}
@@ -1311,14 +1458,31 @@ class BackgroundJobExecutor {
 	/// already started could not be stopped
 	class BackgroundJobsOpen open(int workerCount, int capacity) { return BackgroundJobExecutor.openWithPolicy(workerCount, capacity, true); }
 
+	/// Starts a single worker and installs cleanup before its first job.
+	///
+	/// A started worker runs `finalizer.finalizeWorker()` once on its own
+	/// thread after its last action, before either kind of close completes.
+	/// Cleanup occupies no queue slot and belongs to no generation. A full
+	/// queue, rejected submission or cancellation cannot displace it. If no
+	/// thread could start there is no callback.
+	///
+	/// @param capacity the number of outstanding jobs, 1 to 4096
+	/// @param finalizer worker-local cleanup, including for an unused worker
+	/// @returns what `open(1, capacity)` returns, or `BACKGROUND_JOBS_OPEN_INVALID`
+	/// for a missing finalizer
+	class BackgroundJobsOpen openSingleWorker(int capacity, IBackgroundJobFinalizer finalizer) {
+		if (finalizer == null) { return BackgroundJobsOpen.Invalid("single-worker cleanup is missing"); }
+		return BackgroundJobExecutor.openWithPolicy(1, capacity, true, finalizer);
+	}
+
 	/// Starts a shared executor callable from any thread (multi-producer / multi-consumer).
 	class BackgroundJobsOpen openShared(int workerCount, int capacity) { return BackgroundJobExecutor.openWithPolicy(workerCount, capacity, false); }
 
-	private class BackgroundJobsOpen openWithPolicy(int workerCount, int capacity, bool ownerBound) {
+	private class BackgroundJobsOpen openWithPolicy(int workerCount, int capacity, bool ownerBound, IBackgroundJobFinalizer? finalizer = null) {
 		if (workerCount <= 0 || workerCount > 16 || capacity <= 0 || capacity > 4096) {
 			return BackgroundJobsOpen.Invalid("worker count must be 1..16 and capacity 1..4096");
 		}
-		BackgroundJobQueue queue = BackgroundJobQueue(capacity);
+		BackgroundJobQueue queue = BackgroundJobQueue(capacity, finalizer);
 		if (queue.status() == QUEUE_INIT_OOM) { return BackgroundJobsOpen.OutOfMemory("background job initialization failed"); }
 		if (queue.status() == QUEUE_INIT_THREAD_FAILED) { return BackgroundJobsOpen.ThreadFailed("background job initialization failed"); }
 		BackgroundJobExecutor executor = BackgroundJobExecutor(queue, ownerBound);
@@ -1351,10 +1515,6 @@ class BackgroundJobExecutor {
 	/// Internal thread-safe submit helper used by `BackgroundJobProducer` from any thread.
 	public BackgroundJobSubmit submitShared(BackgroundJobGeneration generation, BackgroundJobWork work, BackgroundJobAction action) {
 		if (!self.enterOp()) { return BackgroundJobSubmit.Closed("background job executor is closed"); }
-		if (self.closed || self.closingMode >= 0) {
-			self.leaveOp();
-			return BackgroundJobSubmit.Closed("background job executor is closed");
-		}
 		if (generation == null || work == null || action == null) {
 			self.leaveOp();
 			return BackgroundJobSubmit.Invalid("background job submission is incomplete");
@@ -1365,12 +1525,12 @@ class BackgroundJobExecutor {
 	}
 
 	/// Internal thread-safe open check for `BackgroundJobProducer`.
-	public bool isOpenShared() { return !self.retiring.load(MemoryOrder.ACQUIRE) && !self.closed && self.closingMode < 0; }
+	public bool isOpenShared() { return !self.retiring.load(MemoryOrder.ACQUIRE); }
 
 	/// Internal thread-safe outstanding count for `BackgroundJobProducer`.
 	public int outstandingShared() {
 		if (!self.enterOp()) { return 0; }
-		int n = (self.closed || self.closingMode >= 0) ? 0 : self.queue.outstanding();
+		int n = self.queue.outstanding();
 		self.leaveOp();
 		return n;
 	}
@@ -1421,6 +1581,37 @@ class BackgroundJobExecutor {
 		var registration = BackgroundJobCompletionRegistration(self.queue);
 		owner.track(registration);
 		registration.activate(wake, context);
+		return registration;
+	}
+
+	/// Signals that finished jobs are ready for the owner to claim.
+	///
+	/// The handler receives the current level immediately, even if a job
+	/// finished before registration. It runs outside the queue lock on a
+	/// worker or the owner. It may signal an event loop through a thread-safe
+	/// publisher. Only the owner should drain results with `poll` on a later
+	/// turn. A busy poll requests another signal while work is ready.
+	///
+	/// The queue retains the handler until cancellation completes or the
+	/// executor closes. Cancellation stops new signals, waits for any active
+	/// call through `pollCompletion`, then delivers false on the owner.
+	/// A handler that throws stops further notifications. Pending jobs and
+	/// results remain available.
+	///
+	/// @param handler a thread-safe receiver for the ready level
+	/// @param owner the callback scope that cancels the registration
+	/// @returns the registration, sharing one slot with `subscribeCompletionReady`
+	/// @throws for a shared executor, or the errors of `subscribeCompletionReady`
+	/// for the wrong thread, a closed executor or scope, a missing argument,
+	/// a synchronization failure or an occupied slot
+	public ICallbackRegistration onCompletionReady(IBackgroundJobCompletionHandler handler, CallbackScope owner) {
+		if (!self.ownerBound || !self.onOwner()) { throw "background completion registration requires its owner thread"; }
+		if (!self.isOpen()) { throw "background job executor is closed"; }
+		if (owner == null || handler == null) { throw "background completion registration is incomplete"; }
+		owner.requireExecutor();
+		var registration = BackgroundJobCompletionRegistration(self.queue);
+		owner.track(registration);
+		registration.activateHandler(handler);
 		return registration;
 	}
 
@@ -1512,6 +1703,50 @@ class BackgroundJobExecutor {
 	/// `SYNC_FAILED` otherwise
 	@blocking(threadWait)
 	public BackgroundJobsClose close(BackgroundJobsCloseMode mode = BACKGROUND_JOBS_CANCEL_PENDING) {
+		var result = self.advanceClose(mode, true);
+		if (result == null) { return BackgroundJobsClose.SyncFailed(0, 0, 0, 0, "background job close synchronization failed"); }
+		return result;
+	}
+
+	/// Starts shutdown without waiting for workers. Keep the scope until it
+	/// finishes cancellation. A GUI can hand it to `GUI.retireScope`. At
+	/// application exit, `close` with the same mode joins any remaining
+	/// workers. Cancel the scope afterwards to deliver the final callback.
+	///
+	/// The executor stops admissions and completion signals immediately.
+	/// Each poll checks at most one batch of joins. The final poll releases
+	/// unclaimed work on the owner, so its destructors should be short.
+	/// POSIX uses one helper thread per closing pool. Windows checks the
+	/// existing thread handles. Storage is proportional to the worker count.
+	///
+	/// @param owner a scope created on the executor's thread
+	/// @param mode whether to drain the queue or request cancellation
+	/// @param handler an optional owner callback after worker exit and disposal
+	/// @returns the pending shutdown. Retry a retryable failure with `cancel`.
+	/// @throws for a shared executor, wrong thread, closed executor, invalid
+	/// mode or a scope that cannot track the shutdown
+	public ICallbackRegistration closeAsync(CallbackScope owner, BackgroundJobsCloseMode mode = BACKGROUND_JOBS_CANCEL_PENDING, IBackgroundJobsClosed? handler = null) {
+		if (!self.ownerBound || !self.onOwner()) { throw "asynchronous shutdown requires an owner-bound executor on its owner thread"; }
+		if (!self.isOpen()) { throw "background job executor is closed"; }
+		if (owner == null) { throw "asynchronous shutdown requires a callback scope"; }
+		if (mode != BACKGROUND_JOBS_DRAIN && mode != BACKGROUND_JOBS_CANCEL_PENDING) { throw "invalid background job close mode"; }
+		var retirement = BackgroundJobRetirement(self, mode, handler);
+		owner.track(retirement);
+		retirement.cancel();
+		return retirement;
+	}
+
+	/// Advances the owner-bound shutdown behind `closeAsync`.
+	///
+	/// @returns null while pending, the final counts after shutdown, or the
+	/// failure that `close` would report
+	public BackgroundJobsClose? pollClose(BackgroundJobsCloseMode mode) {
+		if (!self.ownerBound || !self.onOwner()) { return BackgroundJobsClose.NotOwner("background job close requires its owner thread"); }
+		if (self.closed) { return self.finalClose; }
+		return self.advanceClose(mode, false);
+	}
+
+	private BackgroundJobsClose? advanceClose(BackgroundJobsCloseMode mode, bool wait) {
 		if (!self.onOwner()) { return BackgroundJobsClose.NotOwner("background job close requires its owner thread"); }
 		if (self.closed) { return BackgroundJobsClose.AlreadyClosed(); }
 		if (self.queue == null) { self.closed = true; return BackgroundJobsClose.AlreadyClosed(); }
@@ -1519,23 +1754,51 @@ class BackgroundJobExecutor {
 			return BackgroundJobsClose.InvalidMode("background job close mode cannot change during retry");
 		}
 		if (self.finishing) { return BackgroundJobsClose.SyncFailed(0, 0, 0, 0, "background job close is already disposing work"); }
-		if (self.closingMode < 0) {
-			if (!self.queue.beginClose(mode)) { return BackgroundJobsClose.SyncFailed(0, 0, 0, 0, "background job close synchronization failed"); }
+		if (!wait && self.closingMode < 0) {
+			self.retiring.store(true, MemoryOrder.SEQ_CST);
 			self.closingMode = (int)mode;
+			self.queue.stopCompletionSignals();
+		}
+		if (!self.workersSignalled) {
+			int started = self.queue.startClosing(mode, wait);
+			if (started > 0) { return null; }
+			if (started < 0) { return BackgroundJobsClose.SyncFailed(0, 0, 0, 0, "background job close synchronization failed"); }
+			self.retiring.store(true, MemoryOrder.SEQ_CST);
+			self.closingMode = (int)mode;
+			self.workersSignalled = true;
+		}
+		if (self.joins == null && !wait) {
+			bool needed = false;
+			for worker in self.workers { if (worker.running()) { needed = true; break; } }
+			if (needed) {
+				self.joins = NativeWorker.beginJoins(self.workers);
+				if (self.joins == null) { return BackgroundJobsClose.JoinFailed(0, 0, 0, 0, "background worker joins could not start"); }
+				return null;
+			}
+		}
+		if (self.joins != null) {
+			NativeWorkerJoinState state = NativeWorker.collectJoins(self.workers, self.joins, wait);
+			if (state == NATIVE_WORKERS_JOIN_PENDING) { return null; }
+			if (state == NATIVE_WORKERS_JOIN_CHECK_FAILED) { return BackgroundJobsClose.JoinFailed(0, 0, 0, 0, "background worker joins could not be collected"); }
+			self.joins = null;
+			if (state == NATIVE_WORKERS_JOIN_FAILED) { return BackgroundJobsClose.JoinFailed(0, 0, 0, 0, "background job worker join failed"); }
 		}
 		bool joined = true;
 		bool workerFailed = false;
 		for worker in self.workers {
-			if (!worker.join()) { joined = false; }
+			if (wait && !worker.join()) { joined = false; }
 			if (worker.workerFailed()) { workerFailed = true; }
 		}
 		if (!joined) { return BackgroundJobsClose.JoinFailed(0, 0, 0, 0, "background job worker join failed"); }
-		self.retiring.store(true, MemoryOrder.RELEASE);
-		while (self.activeOps.load(MemoryOrder.ACQUIRE) > 0) { btrcSyncThreadYield(); }
+		while (self.activeOps.load(MemoryOrder.SEQ_CST) > 0) {
+			if (!wait) { return null; }
+			btrcSyncThreadYield();
+		}
 		self.finishing = true;
 		BackgroundJobsClose result = self.queue.finishClose(workerFailed);
 		self.finishing = false;
 		if (result.kind == BACKGROUND_JOBS_CLOSE_SYNC_FAILED) { return result; }
+		self.finalClose = result;
 		self.closed = true;
 		return result;
 	}
@@ -1546,6 +1809,76 @@ class BackgroundJobExecutor {
 		if (result.kind != BACKGROUND_JOBS_CLOSED && result.kind != BACKGROUND_JOBS_CLOSE_WORKER_FAILED) {
 			throw "BackgroundJobExecutor destruction did not join workers";
 		}
+	}
+}
+
+/// Receives the result of `BackgroundJobExecutor.closeAsync` on its owner.
+interface IBackgroundJobsClosed {
+	/// Called once after every worker has exited and all work has been released.
+	void jobsClosed(BackgroundJobsClose result);
+}
+
+/// A shutdown tracked by a callback scope. Keep the scope until retirement
+/// completes. All calls belong on the thread that created it.
+class BackgroundJobRetirement implements ICallbackRegistration {
+	private BackgroundJobExecutor executor;
+	private BackgroundJobsCloseMode mode;
+	private IBackgroundJobsClosed? handler;
+	private BtrcSyncThreadId owner;
+	private CallbackCancellation state = CALLBACK_CANCELLATION_NOT_REQUESTED;
+
+	/// Creates the shutdown registration for `BackgroundJobExecutor.closeAsync`.
+	public BackgroundJobRetirement(BackgroundJobExecutor executor, BackgroundJobsCloseMode mode, IBackgroundJobsClosed? handler) {
+		self.executor = executor;
+		self.mode = mode;
+		self.handler = handler;
+		self.owner = btrcSyncThreadCurrent();
+	}
+
+	private void requireOwner() {
+		if (btrcSyncThreadEqual(self.owner, btrcSyncThreadCurrent()) == 0) { throw "background job shutdown requires its owner thread"; }
+	}
+
+	/// Whether shutdown has yet to start.
+	///
+	/// @returns false once `closeAsync` hands back the registration
+	public bool isOpen() {
+		self.requireOwner();
+		return self.state == CALLBACK_CANCELLATION_NOT_REQUESTED;
+	}
+
+	/// Starts or retries shutdown. A failed join or synchronization leaves
+	/// the executor alive for another attempt.
+	///
+	/// @returns pending until the workers exit, retryable on a native error,
+	/// complete after disposal, or failed for a bad owner or mode
+	/// @throws an error from the final handler after completing shutdown
+	public CallbackCancellation cancel() {
+		self.requireOwner();
+		if (self.state == CALLBACK_CANCELLATION_COMPLETE || self.state == CALLBACK_CANCELLATION_FAILED) { return self.state; }
+		var result = self.executor.pollClose(self.mode);
+		if (result == null) { self.state = CALLBACK_CANCELLATION_PENDING; }
+		else if (result.kind == BACKGROUND_JOBS_CLOSE_JOIN_FAILED || result.kind == BACKGROUND_JOBS_CLOSE_SYNC_FAILED) {
+			self.state = CALLBACK_CANCELLATION_RETRYABLE_FAILURE;
+		} else if (result.kind == BACKGROUND_JOBS_CLOSE_NOT_OWNER || result.kind == BACKGROUND_JOBS_CLOSE_INVALID_MODE) {
+			self.state = CALLBACK_CANCELLATION_FAILED;
+		} else {
+			self.state = CALLBACK_CANCELLATION_COMPLETE;
+			var handler = self.handler;
+			self.handler = null;
+			if (handler != null) { handler.jobsClosed(result); }
+		}
+		return self.state;
+	}
+
+	/// Advances a pending retirement without waiting.
+	///
+	/// @returns the result of `cancel` while pending. Otherwise returns the
+	/// last outcome until an explicit retry.
+	/// @throws what `cancel` throws
+	public CallbackCancellation pollCompletion() {
+		self.requireOwner();
+		return self.state == CALLBACK_CANCELLATION_PENDING ? self.cancel() : self.state;
 	}
 }
 

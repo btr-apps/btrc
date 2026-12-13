@@ -343,20 +343,20 @@ class LocalSession {
 	/// @throws "LocalSession.nextId: the session is closed" after `close`
 	public uint nextId() { return btrcIpcSessionNextId(self.open("nextId")); }
 
-	private LocalSessionStatus send(int kind, int type, uint id, Bytes payload, Vector<LocalSessionHandle>? handles, string action) {
+	private LocalSessionStatus send(int kind, int type, uint id, Bytes payload, Vector<LocalSessionHandle>? handles, string action, int timeoutMilliseconds) {
 		var session = self.open(action);
 		if (payload.length > self._limits.maximumMessageBytes) { throw f"LocalSession.{action}: a payload of {payload.length} bytes exceeds the limit of {self._limits.maximumMessageBytes}"; }
 		long long values[16];
 		int count = 0;
 		if (handles != null) {
-			if (handles.length > self._limits.maximumHandles) { throw f"LocalSession.{action}: {handles.length} handles exceed the limit of {self._limits.maximumHandles}"; }
+			if (handles.length > btrcIpcSessionMaximumHandles(session)) { throw f"LocalSession.{action}: {handles.length} handles exceed the limit of {self._limits.maximumHandles}"; }
 			for handle in handles {
 				if (handle.value() == -1LL) { throw f"LocalSession.{action}: a handle was already taken or closed"; }
 				values[count] = handle.value();
 				count++;
 			}
 		}
-		return (LocalSessionStatus)btrcIpcSessionSend(session, kind, (uint)type, id, payload.rawPointer(), payload.length, values, count, self._limits.sendTimeoutMilliseconds);
+		return (LocalSessionStatus)btrcIpcSessionSend(session, kind, (uint)type, id, payload.rawPointer(), payload.length, values, count, timeoutMilliseconds);
 	}
 
 	/// Sends a notice, which needs no answer.
@@ -369,7 +369,21 @@ class LocalSession {
 	/// buffer stayed full for the send timeout, or `LOCAL_SESSION_CLOSED`
 	/// @throws "LocalSession.notify: ..." for a payload or handle count over
 	/// the limits, or a session already closed
-	public LocalSessionStatus notify(int type, Bytes payload, Vector<LocalSessionHandle>? handles = null) { return self.send(3, type, 0U, payload, handles, "notify"); }
+	public LocalSessionStatus notify(int type, Bytes payload, Vector<LocalSessionHandle>? handles = null) { return self.send(3, type, 0U, payload, handles, "notify", self._limits.sendTimeoutMilliseconds); }
+
+	/// Offers one notice without waiting for another sender or for the peer.
+	/// Use one sending owner for ordered pushes. If the socket cannot accept
+	/// even the first byte, the caller may coalesce state or keep a bounded
+	/// queue. A partial frame closes this connection. Never replay an action
+	/// on a new connection without knowing whether the peer applied it.
+	///
+	/// @param type the application's notice type
+	/// @param payload the bytes, without attached handles
+	/// @returns `LOCAL_SESSION_OK` when sent, `LOCAL_SESSION_TIMED_OUT`
+	/// when nothing was sent, or `LOCAL_SESSION_CLOSED` on disconnect
+	/// @throws "LocalSession.tryNotify: ..." for an oversized payload or
+	/// a session already closed
+	public LocalSessionStatus tryNotify(int type, Bytes payload) { return self.send(3, type, 0U, payload, null, "tryNotify", 0); }
 
 	/// Sends a request numbered `id`, without waiting for its reply.
 	///
@@ -379,7 +393,7 @@ class LocalSession {
 	/// @param type the application's message type
 	/// @returns as `notify`
 	/// @throws as `notify`
-	public LocalSessionStatus request(uint id, int type, Bytes payload, Vector<LocalSessionHandle>? handles = null) { return self.send(1, type, id, payload, handles, "request"); }
+	public LocalSessionStatus request(uint id, int type, Bytes payload, Vector<LocalSessionHandle>? handles = null) { return self.send(1, type, id, payload, handles, "request", self._limits.sendTimeoutMilliseconds); }
 
 	/// Answers a request this session received.
 	///
@@ -390,7 +404,7 @@ class LocalSession {
 	/// reply or a notice, and as `notify`
 	public LocalSessionStatus reply(LocalSessionMessage request, int type, Bytes payload, Vector<LocalSessionHandle>? handles = null) {
 		if (request.kind != LOCAL_SESSION_REQUEST) { throw "LocalSession.reply: the message is not a request"; }
-		return self.send(2, type, request.id, payload, handles, "reply");
+		return self.send(2, type, request.id, payload, handles, "reply", self._limits.sendTimeoutMilliseconds);
 	}
 
 	private LocalSessionStatus take(BtrcIpcSession session, int status, LocalSessionMessage into) {
@@ -447,14 +461,23 @@ class LocalSession {
 	/// @param type the request's message type
 	/// @param payload the request's bytes
 	/// @param reply the message to fill with the reply
-	/// @returns as `awaitReply`, or the send's status when it was not sent
+	/// @param timeoutMilliseconds the total budget for waiting to send and
+	/// for a reply, 0 to poll or a negative value for no call deadline
+	/// @returns as `awaitReply`, or the send's status when it was not sent.
+	/// A timeout does not say whether a request reached the peer. No request
+	/// is retried automatically.
 	/// @throws as `notify`
 	@blocking(threadWait)
 	public LocalSessionStatus call(int type, Bytes payload, LocalSessionMessage reply, int timeoutMilliseconds, Vector<LocalSessionHandle>? handles = null) {
+		if (timeoutMilliseconds != 0) { BlockingGuard.check("LocalSession.call"); }
+		long long deadline = MonotonicClock.deadlineAfter(timeoutMilliseconds > 0 ? (long long)timeoutMilliseconds : 0LL);
 		uint id = self.nextId();
-		var sent = self.request(id, type, payload, handles);
+		int budget = self._limits.sendTimeoutMilliseconds;
+		if (timeoutMilliseconds >= 0 && (budget < 0 || budget > timeoutMilliseconds)) { budget = timeoutMilliseconds; }
+		var sent = self.send(1, type, id, payload, handles, "call", budget);
 		if (sent != LOCAL_SESSION_OK) { return sent; }
-		return self.awaitReply(id, reply, timeoutMilliseconds);
+		int wait = timeoutMilliseconds < 0 ? -1 : (int)MonotonicClock.remaining(deadline);
+		return self.awaitReply(id, reply, wait);
 	}
 
 	/// Whether a whole message has already arrived, so that `receive` with a
@@ -505,7 +528,9 @@ enum LocalSessionEventKind {
 	/// Another thread called `wake`.
 	LOCAL_SESSION_WOKEN = 4,
 	/// The server is closed.
-	LOCAL_SESSION_SERVER_CLOSED = 5
+	LOCAL_SESSION_SERVER_CLOSED = 5,
+	/// A requested one-shot notification that a session can send again.
+	LOCAL_SESSION_WRITABLE = 6
 };
 
 /// One event of a server, as `LocalSessionServer.next` fills it. Keep one and
@@ -567,6 +592,7 @@ class LocalSessionServer {
 	private int _maximumSessions;
 	private Vector<LocalSession> _sessions;
 	private int _turn;
+	private unsigned long long _writable;
 
 	private LocalSessionServer(BtrcIpcListener listener, BtrcIpcWaitSet waits, LocalSessionLimits limits, int maximumSessions) {
 		self._listener = listener;
@@ -576,6 +602,7 @@ class LocalSessionServer {
 		Vector<LocalSession> sessions = [];
 		self._sessions = sessions;
 		self._turn = 0;
+		self._writable = 0ULL;
 	}
 
 	/// Starts a server at `path`.
@@ -624,9 +651,33 @@ class LocalSessionServer {
 		return btrcIpcListenerDescriptor(listener);
 	}
 
+	/// Requests one `LOCAL_SESSION_WRITABLE` when the socket has room.
+	/// Call on the server owner after a timed-out `tryNotify`. A peer that
+	/// already drained its buffer still triggers the event. Try again once
+	/// when notified and rearm on another timeout. A write can still fail.
+	///
+	/// @param session a session accepted by this server
+	/// @param enabled false to cancel the request
+	/// @returns false for a session this server no longer holds
+	public bool notifyWhenWritable(LocalSession session, bool enabled = true) {
+		for (int index = 0; index < self._sessions.length; index++) {
+			if (self._sessions.get(index) != session) { continue; }
+			unsigned long long bit = 1ULL << index;
+			if (enabled) {
+				self._writable = self._writable | bit;
+			} else {
+				self._writable = self._writable & ~bit;
+			}
+			return true;
+		}
+		return false;
+	}
+
 	private void drop(int index) {
 		var session = self._sessions.get(index);
 		self._sessions.remove(index);
+		unsigned long long low = (1ULL << index) - 1ULL;
+		self._writable = (self._writable & low) | ((self._writable >> 1) & ~low);
 		session.close();
 	}
 
@@ -677,32 +728,45 @@ class LocalSessionServer {
 		int owners[63];
 		while (true) {
 			int count = self._sessions.length;
-			for (int step = 0; step < count; step++) {
-				int index = (self._turn + step) % count;
-				if (!self._sessions.get(index).hasBuffered()) { continue; }
-				self._turn = index + 1;
-				return self.serve(index, event);
-			}
+			int sources = count < self._maximumSessions ? count + 1 : count;
 			int entries = 0;
-			descriptors[entries] = btrcIpcListenerDescriptor(listener);
-			owners[entries] = -1;
-			entries++;
-			for (int step = 0; step < count; step++) {
-				int index = (self._turn + step) % count;
-				descriptors[entries] = self._sessions.get(index).descriptor();
+			int buffered = -1;
+			unsigned long long writable = 0ULL;
+			/* Rotate the listener with the clients. At capacity a queued
+			 * connection must not keep the listener permanently readable.
+			 * A buffered frame is ready in user space. Poll through that source
+			 * to honor write notifications and the wake pipe first. */
+			for (int step = 0; step < sources; step++) {
+				int index = (self._turn + step) % sources;
+				if (index == count) {
+					descriptors[entries] = btrcIpcListenerDescriptor(listener);
+				} else {
+					var session = self._sessions.get(index);
+					if ((self._writable & (1ULL << index)) != 0ULL) { writable = writable | (1ULL << entries); }
+					if (session.hasBuffered()) { buffered = index; }
+					descriptors[entries] = session.descriptor();
+				}
 				owners[entries] = index;
 				entries++;
+				if (buffered >= 0) { break; }
 			}
 			int wait = timeoutMilliseconds < 0 ? -1 : (int)MonotonicClock.remaining(deadline);
-			int ready = btrcIpcWaitSetWait(waits, descriptors, entries, wait);
+			int ready = btrcIpcWaitSetReady(waits, descriptors, entries, writable, buffered >= 0 ? 0 : wait);
 			if (ready == -2) { return self.report(event, LOCAL_SESSION_WOKEN, null); }
-			if (ready < 0) { return self.report(event, LOCAL_SESSION_IDLE, null); }
+			if (ready >= 64) {
+				int index = owners[ready - 64];
+				self._turn = index + 1;
+				self._writable = self._writable & ~(1ULL << index);
+				return self.report(event, LOCAL_SESSION_WRITABLE, self._sessions.get(index));
+			}
+			int selected = ready >= 0 ? owners[ready] : buffered;
+			if (selected < 0) { return self.report(event, LOCAL_SESSION_IDLE, null); }
+			self._turn = selected + 1;
 			var kind = LOCAL_SESSION_IDLE;
-			if (owners[ready] < 0) {
+			if (selected == count) {
 				kind = self.admit(listener, event);
 			} else {
-				self._turn = owners[ready] + 1;
-				kind = self.serve(owners[ready], event);
+				kind = self.serve(selected, event);
 			}
 			if (kind != LOCAL_SESSION_IDLE) { return kind; }
 			if (timeoutMilliseconds >= 0 && !MonotonicClock.before(deadline)) { return self.report(event, LOCAL_SESSION_IDLE, null); }
@@ -736,6 +800,7 @@ class LocalSessionServer {
 	public void close() {
 		for session in self._sessions { session.close(); }
 		self._sessions.clear();
+		self._writable = 0ULL;
 		self._listener = null;
 		self._waits = null;
 	}

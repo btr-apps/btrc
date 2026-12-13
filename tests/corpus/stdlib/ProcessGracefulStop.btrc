@@ -49,6 +49,31 @@ int droppedPipe() {
 	return cat.pid();
 }
 
+void pollPipeChild() {
+	var child = Process.pipe("/bin/sh", ["-c", "echo ready; read answer && exit 37; exit 1"]);
+	int pid = child.pid();
+	Expect.isTrue(child.readLine(MonotonicClock.deadlineAfter(5000LL)) == "ready", "the child is waiting for input");
+	string error = "";
+	try {
+		child.wait(MonotonicClock.deadlineAfter(0LL));
+	} catch (string message) {
+		error = message;
+	}
+	Expect.strEq(error, "Child did not exit before deadline", "polling a running child times out");
+	Expect.intEq((long long)child.pid(), (long long)pid, "a timeout keeps the child");
+	child.writeLine("done", MonotonicClock.deadlineAfter(5000LL));
+
+	/* EOF can precede exit. Observe the waitable state without collecting it. */
+	long long deadline = MonotonicClock.deadlineAfter(5000LL);
+	while (!Process.run("ps", ["-o", "stat=", "-p", f"{pid}"], check=true).trimmed().startsWith("Z")) {
+		if (!MonotonicClock.before(deadline)) { throw "the pipe child did not exit"; }
+	}
+	Expect.intEq((long long)child.wait(MonotonicClock.deadlineAfter(0LL)), 37LL, "a poll collects the exit code");
+	Expect.intEq((long long)child.pid(), -1LL, "the session forgets the child");
+	Expect.isFalse(exists(pid), "the child was reaped");
+	Expect.intEq((long long)child.wait(MonotonicClock.deadlineAfter(0LL)), 0LL, "a second poll is harmless");
+}
+
 void pipeChildren() {
 	Expect.isFalse(exists(droppedPipe()), "a dropped pipe session leaves no child");
 
@@ -69,6 +94,7 @@ void pipeChildren() {
 
 int main() {
 	backgroundChildren();
+	pollPipeChild();
 	pipeChildren();
 	print("PASS");
 	return 0;

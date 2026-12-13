@@ -110,6 +110,7 @@ BtrcIpcSession *btrcIpcSessionOpen(int descriptor, int maximumMessageBytes, int 
 	session->current = -1;
 	atomic_init(&session->nextId, 0u);
 	atomic_init(&session->shut, 0);
+	atomic_init(&session->broken, 0);
 	atomic_init(&session->lastSendError, 0);
 	int failed = 0;
 	if (session->buffer != NULL && session->sendLock != NULL) { session->peer = btrcIpcPlatformPeerOpen(descriptor, &failed, &session->systemError); }
@@ -198,10 +199,14 @@ int btrcIpcSessionSend(BtrcIpcSession *session, int kind, unsigned int type, uns
 	header[15] = 0;
 	int headerLength = FRAME_HEADER + handleCount * session->handleBytes;
 	uint64_t deadline = btrcIpcPlatformNowMilliseconds() + (timeoutMilliseconds > 0 ? (uint64_t)timeoutMilliseconds : 0u);
-	btrcIpcPlatformLock(session->sendLock);
+	if (!btrcIpcPlatformLock(session->sendLock, timeoutMilliseconds)) { return BTRC_IPC_SESSION_TIMED_OUT; }
 	if (session->broken || atomic_load(&session->shut)) {
 		btrcIpcPlatformUnlock(session->sendLock);
 		return BTRC_IPC_SESSION_CLOSED;
+	}
+	if (timeoutMilliseconds > 0 && remaining(timeoutMilliseconds, deadline) == 0) {
+		btrcIpcPlatformUnlock(session->sendLock);
+		return BTRC_IPC_SESSION_TIMED_OUT;
 	}
 	uint64_t wire[BTRC_IPC_SESSION_HANDLE_LIMIT];
 	if (session->handleBytes != 0 && handleCount > 0) {
@@ -216,6 +221,10 @@ int btrcIpcSessionSend(BtrcIpcSession *session, int kind, unsigned int type, uns
 	int sent = 0;
 	int status = BTRC_IPC_SESSION_OK;
 	while (sent < total) {
+		if (sent > 0 && timeoutMilliseconds > 0 && remaining(timeoutMilliseconds, deadline) == 0) {
+			status = BTRC_IPC_SESSION_TIMED_OUT;
+			break;
+		}
 		const char *first = sent < headerLength ? (const char *)header + sent : payload + (sent - headerLength);
 		int firstLength = sent < headerLength ? headerLength - sent : total - sent;
 		const char *second = sent < headerLength ? payload : NULL;
@@ -341,6 +350,7 @@ int btrcIpcSessionReceive(BtrcIpcSession *session, int timeoutMilliseconds) {
 		if (size > 0 && session->end - session->start >= size) { return makeCurrent(session, session->start, 0); }
 		if (session->broken) { return BTRC_IPC_SESSION_FAILED; }
 		int need = size > 0 ? size - (session->end - session->start) : FRAME_HEADER - (session->end - session->start);
+		if (timeoutMilliseconds > 0 && remaining(timeoutMilliseconds, deadline) == 0) { return BTRC_IPC_SESSION_TIMED_OUT; }
 		int filled = fill(session, need, timeoutMilliseconds, deadline);
 		if (filled == BTRC_IPC_SESSION_OVERFLOW) {
 			session->broken = 1;
@@ -373,13 +383,14 @@ int btrcIpcSessionAwaitReply(BtrcIpcSession *session, unsigned int id, int timeo
 		/* `reserve` keeps offsets valid: it moves bytes only by `start`, so
 		 * the scan position moves with them. */
 		int before = session->start;
+		if (timeoutMilliseconds > 0 && remaining(timeoutMilliseconds, deadline) == 0) { return BTRC_IPC_SESSION_TIMED_OUT; }
 		int filled = fill(session, need, timeoutMilliseconds, deadline);
 		offset -= before - session->start;
 		if (filled != BTRC_IPC_SESSION_OK) { return filled == BTRC_IPC_SESSION_CLOSED ? deadEnd(session) : filled; }
 	}
 }
 
-int btrcIpcSessionBuffered(const BtrcIpcSession *session) { return frameComplete(session, session->start); }
+int btrcIpcSessionBuffered(const BtrcIpcSession *session) { return frameSize(session, session->start) < 0 || frameComplete(session, session->start); }
 
 static const unsigned char *currentHeader(const BtrcIpcSession *session) { return (const unsigned char *)session->buffer + session->current; }
 

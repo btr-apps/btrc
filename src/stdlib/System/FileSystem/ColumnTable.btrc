@@ -295,6 +295,41 @@ class ColumnTable {
 		return index;
 	}
 
+	/// Number of columns in schema order.
+	///
+	/// @returns a count from 1 through 64
+	/// @throws "ColumnTable is closed" after `close`
+	public int columnCount() {
+		self.requireOpen();
+		return self._kinds.length;
+	}
+
+	/// The stored kind of a column.
+	///
+	/// @param column its index in schema order
+	/// @returns the type declared by the schema
+	/// @throws "ColumnTable.columnKind: ..." for an unknown column
+	/// @throws "ColumnTable is closed" after `close`
+	public ColumnKind columnKind(int column) {
+		self.requireOpen();
+		if (column < 0 || column >= self._kinds.length) { throw f"ColumnTable.columnKind: no column {column}"; }
+		return (ColumnKind)self._kinds.get(column);
+	}
+
+	/// Copies one current row for a worker without sharing the mapping.
+	/// Call on the writer's owner between mutations. Readers cannot take a
+	/// consistent copy while another handle edits cells in place. Capture
+	/// costs one pass over at most 64 columns plus the bytes of this row's
+	/// strings. Growth, replacement and close leave the result unchanged.
+	///
+	/// @param row index to copy, including a row awaiting commit
+	/// @param maximumTextBytes combined byte limit for this row's strings
+	/// @returns an immutable copy, including its original row and last commit
+	/// @throws "ColumnRowSnapshot: ..." for a reader, absent row or invalid
+	/// byte limit. Oversized or damaged strings also throw.
+	/// @throws "ColumnTable is closed" after `close`
+	public ColumnRowSnapshot snapshotRow(int row, int maximumTextBytes = 65536) { return ColumnRowSnapshot(self, row, maximumTextBytes); }
+
 	/// A number cell, widened to 64 bits.
 	///
 	/// @param column a number column's index
@@ -370,6 +405,25 @@ class ColumnTable {
 		return self._text.toString();
 	}
 
+	/// Copies text only if its length fits the given budget. Checks
+	/// the cell before resizing the scratch buffer.
+	///
+	/// @param column a string column
+	/// @param row the row to read
+	/// @param maximumBytes largest permitted byte count
+	/// @returns the copied text
+	/// @throws "ColumnTable.getBoundedString: ..." for an invalid cell,
+	/// unreadable text or a length over budget
+	/// @throws "ColumnTable is closed" after `close`
+	public string getBoundedString(int column, int row, int maximumBytes) {
+		self.requireCell(column, row, true, "getBoundedString");
+		int length = btrcColumnTableStringLength(self._table, column, row);
+		if (length < 0 || length > maximumBytes) { throw "ColumnTable.getBoundedString: text exceeds the byte limit"; }
+		self._text.resize(length);
+		if (btrcColumnTableReadString(self._table, column, row, self._text.rawPointer(), length) != 0) { throw "ColumnTable.getBoundedString: damaged or changed text"; }
+		return self._text.toString();
+	}
+
 	/// Copies a string cell's bytes into a buffer the caller keeps, without
 	/// allocating once the buffer is long enough.
 	///
@@ -380,8 +434,10 @@ class ColumnTable {
 	/// or a number column
 	public void copyString(int column, int row, Bytes into) {
 		self.requireCell(column, row, true, "copyString");
-		into.resize(btrcColumnTableStringLength(self._table, column, row));
-		btrcColumnTableCopyString(self._table, column, row, into.rawPointer());
+		int length = btrcColumnTableStringLength(self._table, column, row);
+		if (length < 0) { throw "ColumnTable.copyString: damaged text"; }
+		into.resize(length);
+		if (btrcColumnTableReadString(self._table, column, row, into.rawPointer(), length) != 0) { throw "ColumnTable.copyString: damaged or changed text"; }
 	}
 
 	/// Whether a string cell holds `text`, compared in the mapping without a
@@ -489,4 +545,98 @@ class ColumnTable {
 	public void close() { self._table = null; }
 
 	public void __del__() { self.close(); }
+}
+
+/// A detached row for a queued job. Read only the captured values on the
+/// worker. Before accepting its result, check the owning catalog and the
+/// current item's identity and version. A generation alone does not identify
+/// a file or an uncommitted edit.
+class ColumnRowSnapshot {
+	private int _row;
+	private long long _generation;
+	private int _columns;
+	private int _kinds[64];
+	private long long _integers[64];
+	private double _reals[64];
+	private Vector<string> _strings;
+
+	/// Copies one row on the writer's owner thread.
+	///
+	/// @param source the writer
+	/// @param row the row to copy
+	/// @param maximumTextBytes cumulative string byte limit
+	/// @throws "ColumnRowSnapshot: ..." for an invalid row, limit or reader
+	/// @throws "ColumnTable.getBoundedString: ..." on oversized or damaged text
+	/// @throws "ColumnTable is closed" for a closed writer
+	public ColumnRowSnapshot(ColumnTable source, int row, int maximumTextBytes) {
+		if (!source.writable()) { throw "ColumnRowSnapshot: capture on the writer"; }
+		if (row < 0 || row >= source.rows()) { throw "ColumnRowSnapshot: no such row"; }
+		if (maximumTextBytes < 0) { throw "ColumnRowSnapshot: negative text limit"; }
+		self._row = row;
+		self._generation = source.generation();
+		self._columns = source.columnCount();
+		self._strings = [];
+		int remaining = maximumTextBytes;
+		for (int column = 0; column < self._columns; column++) {
+			var kind = source.columnKind(column);
+			self._kinds[column] = (int)kind;
+			if (kind == COLUMN_STRING) {
+				string text = source.getBoundedString(column, row, remaining);
+				remaining -= text.length;
+				self._integers[column] = (long long)self._strings.length;
+				self._strings.push(text);
+			} else if (kind == COLUMN_F32 || kind == COLUMN_F64) {
+				self._reals[column] = source.getReal(column, row);
+			} else {
+				self._integers[column] = source.getInteger(column, row);
+			}
+		}
+	}
+
+	/// Original row index. A later replacement may reuse this index.
+	///
+	/// @returns the row when captured
+	public int row() { return self._row; }
+
+	/// The last commit at capture time.
+	///
+	/// @returns the source generation, including zero before the first commit
+	public long long generation() { return self._generation; }
+
+	private ColumnKind kind(int column) {
+		if (column < 0 || column >= self._columns) { throw "ColumnRowSnapshot: no such column"; }
+		return (ColumnKind)self._kinds[column];
+	}
+
+	/// Reads an integer directly, retaining every bit of a signed 64-bit ID.
+	///
+	/// @param column an integer column
+	/// @returns the captured integer
+	/// @throws "ColumnRowSnapshot: ..." for another kind or an invalid index
+	public long long getInteger(int column) {
+		var kind = self.kind(column);
+		if (kind == COLUMN_F32 || kind == COLUMN_F64 || kind == COLUMN_STRING) { throw "ColumnRowSnapshot: expected an integer"; }
+		return self._integers[column];
+	}
+
+	/// Reads a floating point cell.
+	///
+	/// @param column a real column
+	/// @returns the captured value
+	/// @throws "ColumnRowSnapshot: ..." for another kind or an invalid index
+	public double getReal(int column) {
+		var kind = self.kind(column);
+		if (kind != COLUMN_F32 && kind != COLUMN_F64) { throw "ColumnRowSnapshot: expected a real"; }
+		return self._reals[column];
+	}
+
+	/// Reads a string without consulting the source mapping.
+	///
+	/// @param column a string column
+	/// @returns the captured text
+	/// @throws "ColumnRowSnapshot: ..." for another kind or an invalid index
+	public string getString(int column) {
+		if (self.kind(column) != COLUMN_STRING) { throw "ColumnRowSnapshot: expected text"; }
+		return self._strings.get((int)self._integers[column]);
+	}
 }

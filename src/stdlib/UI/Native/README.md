@@ -748,3 +748,25 @@ redraw at the new size.
 - Surfaces draw into CPU-owned offscreen pixels. Native window/control
   presentation belongs to the portable GUI factory and its selected provider.
 - Drawing is rectangles, blending and text; it is intentionally minimal.
+
+### Clipboard ownership and lazy reads
+
+Use `Clipboard.offer()` for metadata and `Clipboard.onChange(handler, scope)`
+for changes. An active subscription samples the owner revision every 250 ms.
+A blocked or suspended app can coalesce several changes. Cancel the scope
+on the owner before GUI shutdown. The subscription never requests data.
+
+Call `offer.request(CLIPBOARD_UTF8, limit)` or `offer.request(CLIPBOARD_PNG,
+limit)` on the owner in response to an explicit action. One worker consumes
+the request once with `read()`. A null result means the transfer failed.
+After delivery to the owner, require `offer.isCurrent()` and check the
+requesting session is still the active one. Drop stale results. Never
+forward clipboard bytes to a remote peer without its user's consent.
+
+This interface accepts up to 16 MiB. The native clipboard service can
+materialize a larger representation internally. The application receives
+only complete payloads within its own limit. AppKit and Win32 can wait for
+a provider. The Wayland worker waits at most one second for its private
+socket. iOS, Android and web keep their existing foreground text API and
+return no revision-checked offer. This does not implement clipboard writes
+for PNG or host-to-guest synchronization.

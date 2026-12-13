@@ -53,6 +53,53 @@ def send(process, lines, address, width, format_code, *, height=None):
 
 
 @pytest.mark.macos_gui
+@pytest.mark.parametrize("sanitized", [False, True])
+def test_shared_frame_receiver_releases_after_the_last_pixel_buffer(native_project, sanitized):
+    """Send a real Mach message and check the held, queued, displayed and rejected frame lifetimes."""
+    source, sdk, target = native_project
+    env = {**apple_environment(), "BTRC_GUI_BACKGROUND": "1"}
+    for key in ("NIX_CFLAGS_COMPILE", "NIX_LDFLAGS", "MACOSX_DEPLOYMENT_TARGET"):
+        env.pop(key, None)
+    receiver = source.parent / "receiver"
+    flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if sanitized else []
+    subprocess.run(
+        [
+            "/usr/bin/clang",
+            "-isysroot",
+            sdk,
+            "-target",
+            target,
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            *flags,
+            "-I",
+            REPO / "src/stdlib/UI/Native/MacOS",
+            REPO / "tests/native/gui/shared_frame_view/MacOSFrameReceiver.m",
+            "-framework",
+            "Foundation",
+            "-framework",
+            "IOSurface",
+            "-framework",
+            "CoreVideo",
+            "-framework",
+            "CoreMedia",
+            "-lbsm",
+            "-o",
+            receiver,
+        ],
+        env=env,
+        timeout=C_COMPILE_TIMEOUT,
+        check=True,
+    )
+    result = subprocess.run([receiver], capture_output=True, text=True, env=env, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "PASS: shared frame lifetime\n"
+    assert result.stderr == ""
+
+
+@pytest.mark.macos_gui
 def test_shared_frame_view_checks_sender_format_and_session(native_project, native_compile, gui_provider_root):
     root = native_project[0].parent.parent / "frame-view"
     shutil.copytree(REPO / "tests/native/gui/shared_frame_view", root)

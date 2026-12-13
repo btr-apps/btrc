@@ -158,6 +158,65 @@ class Tables {
 		return 4;
 	}
 
+	class bool denied(ColumnTable source, int row, int limit) {
+		try { source.snapshotRow(row, limit); } catch (string error) { return true; }
+		return false;
+	}
+
+	class bool wrongKind(ColumnRowSnapshot snapshot, int column) {
+		try { snapshot.getInteger(column); } catch (string error) { return true; }
+		return false;
+	}
+
+	class void detachedRow(string directory) {
+		string path = f"{directory}/snapshot.table";
+		var schema = ColumnTableSchema().add("asset", COLUMN_I64).add("stamp", COLUMN_I64).add("bytes", COLUMN_U32).add("aspect", COLUMN_F32).add("path", COLUMN_STRING).add("relative", COLUMN_STRING).add("camera", COLUMN_STRING).add("kind", COLUMN_U8).add("ratio", COLUMN_F64);
+		var source = ColumnTable.create(path, schema, 1, 16LL);
+		int row = source.appendRow();
+		source.setInteger(0, row, 9223372036854775791LL);
+		source.setInteger(1, row, -9007199254740993LL);
+		source.setInteger(2, row, 4294967295LL);
+		source.setReal(3, row, 1.5);
+		source.setString(4, row, "/d/photo");
+		source.setString(5, row, "photo");
+		source.setString(6, row, "cam");
+		source.setInteger(7, row, 255LL);
+		source.setReal(8, row, 0.125);
+		long long generation = source.commit();
+		Expect.isTrue(Tables.denied(source, row, -1) && Tables.denied(source, row, 15), "negative and aggregate byte limits");
+		Expect.isTrue(Tables.denied(source, 1, 16), "missing row");
+		ColumnTable? reader = ColumnTable.openReadOnly(path, schema);
+		if (reader == null) { throw "no reader"; }
+		Expect.isTrue(Tables.denied(reader, row, 16), "a reader cannot freeze mutable writer cells");
+		reader.close();
+		var snapshot = source.snapshotRow(row, 16);
+		Expect.isTrue(Tables.wrongKind(snapshot, 3) && Tables.wrongKind(snapshot, 5) && Tables.wrongKind(snapshot, 9), "typed cells and bounds");
+		Expect.isTrue(snapshot.row() == row && snapshot.generation() == generation, "source stamp");
+		Thread<bool> worker = spawn(() => {
+				for (int index = 0; index < 1000; index++) {
+					if (snapshot.getInteger(0) != 9223372036854775791LL || snapshot.getInteger(1) != -9007199254740993LL || snapshot.getInteger(2) != 4294967295LL || snapshot.getInteger(7) != 255LL) { return false; }
+					if (snapshot.getReal(3) != 1.5 || snapshot.getReal(8) != 0.125) { return false; }
+					if (snapshot.getString(4) != "/d/photo" || snapshot.getString(5) != "photo" || snapshot.getString(6) != "cam") { return false; }
+				}
+				return true;
+			});
+		source.setString(4, row, "/changed/longer-name");
+		source.setInteger(0, row, 41LL);
+		source.appendRow();
+		source.commit();
+		source.compact();
+		source.close();
+		Expect.isTrue(Tables.denied(source, 0, 16), "closed writer");
+		var replacement = ColumnTable.create(path, schema, 1, 16LL);
+		replacement.appendRow();
+		replacement.setInteger(0, row, 5LL);
+		replacement.commit();
+		Expect.isTrue(replacement.generation() == generation && replacement.getInteger(0, row) != snapshot.getInteger(0), "a generation is not file identity");
+		replacement.close();
+		Expect.isTrue(worker.join(), "detached worker reads");
+		Expect.isTrue(snapshot.getString(4) == "/d/photo" && snapshot.getInteger(0) == 9223372036854775791LL, "survives replacement and close");
+	}
+
 	class void killedWriter(string directory) {
 		string path = f"{directory}/killed.table";
 		var first = ColumnTable.create(path, Tables.schema(), 8, 64LL);
@@ -194,6 +253,7 @@ int main() {
 	Tables.refusals(directory);
 	Tables.crossProcess(directory);
 	Tables.killedWriter(directory);
+	Tables.detachedRow(directory);
 	FileSystem.removeRecursive(directory);
 	print("PASS: column table processes");
 	return 0;
