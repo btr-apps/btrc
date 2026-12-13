@@ -29,7 +29,7 @@ REPO = Path(__file__).resolve().parents[3]
 UI_DIR = Path(__file__).resolve().parent
 
 sys.path.insert(0, str(REPO))
-from tests.benchmarks.pools.run_pools import (  # noqa: E402
+from tests.benchmarks.pools.run_pools import (
     cc_version,
     compile_c,
     detect_host_provenance,
@@ -64,9 +64,7 @@ def parse_frame_line(stdout: str) -> dict[str, float | int]:
     raise RuntimeError(f"missing UI_VIRTUAL line in stdout: {stdout!r}")
 
 
-def run(
-    binary: Path, kind: str, rows: int, frames: int
-) -> subprocess.CompletedProcess[str]:
+def run(binary: Path, kind: str, rows: int, frames: int) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(binary), kind, str(rows), str(frames)],
         capture_output=True,
@@ -107,9 +105,7 @@ def main() -> int:
         results = []
         for kind, rows in CASES:
             measured = parse_frame_line(run(timed, kind, rows, TIMED_FRAMES).stdout)
-            measured["allocations_per_frame"] = allocations_per_frame(
-                counted, kind, rows
-            )
+            measured["allocations_per_frame"] = allocations_per_frame(counted, kind, rows)
             results.append(measured)
 
     load = os.getloadavg()
@@ -123,12 +119,8 @@ def main() -> int:
         "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
         "results": results,
     }
-    print(
-        f"host: {report['host']}; load average {load[0]:.2f} {load[1]:.2f} {load[2]:.2f}"
-    )
-    print(
-        "kind        rows  frames   p50 us   p95 us   p99 us   max us  rows built  elements  allocs/frame"
-    )
+    print(f"host: {report['host']}; load average {load[0]:.2f} {load[1]:.2f} {load[2]:.2f}")
+    print("kind        rows  frames   p50 us   p95 us   p99 us   max us  rows built  elements  allocs/frame")
     for row in results:
         print(
             f"{row['kind']:<4}  {row['rows']:>8}  {row['frames']:>6}  {row['p50_us']:>7.0f}  {row['p95_us']:>7.0f}"
@@ -154,10 +146,7 @@ def main() -> int:
     for kind in ("list", "grid"):
         small = by_key[(kind, 100000)]
         large = by_key[(kind, 1000000)]
-        if (
-            large["built_rows"] > small["built_rows"] + 1
-            or large["elements"] > small["elements"] + 4
-        ):
+        if large["built_rows"] > small["built_rows"] + 1 or large["elements"] > small["elements"] + 4:
             print(
                 f"FAIL: {kind} per-frame work grew from 100k ({small['built_rows']} rows, {small['elements']} els) "
                 f"to 1M ({large['built_rows']} rows, {large['elements']} els)"

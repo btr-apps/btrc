@@ -27,8 +27,8 @@ REPO = Path(__file__).resolve().parents[3]
 UI_DIR = Path(__file__).resolve().parent
 
 sys.path.insert(0, str(REPO))
-from src.runtime.link_plan.native_plan import NativePlanBuilder  # noqa: E402
-from tests.benchmarks.pools.run_pools import (  # noqa: E402
+from src.runtime.link_plan.native_plan import NativePlanBuilder
+from tests.benchmarks.pools.run_pools import (
     cc_version,
     detect_host_provenance,
     git_sha,
@@ -68,11 +68,7 @@ def build_uncapped(work: Path, btrcc: Path | None, cc: str) -> Path:
     generated = work / "UISurfaceUncapped.c"
     plan = work / "UISurfaceUncapped.link.json"
     output = work / "UISurfaceUncapped"
-    frontend = (
-        [str(btrcc.resolve())]
-        if btrcc
-        else [sys.executable, "-m", "src.compiler.python.main"]
-    )
+    frontend = [str(btrcc.resolve())] if btrcc else [sys.executable, "-m", "src.compiler.python.main"]
     subprocess.run(
         [
             *frontend,
@@ -112,9 +108,7 @@ def main() -> int:
         default=[400, 1000],
         help="element counts to measure",
     )
-    parser.add_argument(
-        "--frames", type=int, default=240, help="measured frames per workload size"
-    )
+    parser.add_argument("--frames", type=int, default=240, help="measured frames per workload size")
     parser.add_argument(
         "--min-fps",
         type=float,
@@ -159,9 +153,7 @@ def main() -> int:
         "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
         "results": results,
     }
-    print(
-        f"host: {report['host']}; load before {load_before[0]:.2f} {load_before[1]:.2f} {load_before[2]:.2f}"
-    )
+    print(f"host: {report['host']}; load before {load_before[0]:.2f} {load_before[1]:.2f} {load_before[2]:.2f}")
     print(
         "elements  frames     fps   p50 ms   p95 ms   p99 ms   max ms  wall95   upd us   lay us   rec us   sub us   gpu us  wait us"
     )
@@ -177,11 +169,7 @@ def main() -> int:
 
     failed = False
     for row in results:
-        if (
-            not math.isfinite(row["p95_ms"])
-            or row["p95_ms"] <= 0.0
-            or row["p95_ms"] > P95_BUDGET_MS
-        ):
+        if not math.isfinite(row["p95_ms"]) or row["p95_ms"] <= 0.0 or row["p95_ms"] > P95_BUDGET_MS:
             print(
                 f"FAIL: {row['elements']} elements work p95 {row['p95_ms']:.2f} ms exceeds {P95_BUDGET_MS:.2f} ms 120 Hz budget"
             )
@@ -199,9 +187,7 @@ def main() -> int:
             )
             failed = True
         if not math.isfinite(row["fps"]) or row["fps"] < args.min_fps:
-            print(
-                f"FAIL: {row['elements']} elements achieved {row['fps']:.1f} fps (< {args.min_fps:.0f} fps)"
-            )
+            print(f"FAIL: {row['elements']} elements achieved {row['fps']:.1f} fps (< {args.min_fps:.0f} fps)")
             failed = True
     return 1 if failed else 0
 
