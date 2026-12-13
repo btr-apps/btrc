@@ -335,6 +335,40 @@ def test_macos_bundle_rejects_a_plist_that_disagrees_with_the_manifest(btrc_buil
     assert "placeholder '@UNSET@' has no value" in result.stderr
 
 
+@pytest.mark.skipif(not MAC, reason="macOS bundles are signed with codesign on a macOS host")
+def test_macos_bundle_fills_bundle_executable_placeholder_when_executable_is_unset(btrc_build, tmp_path):
+    workspace = _minimal_workspace(
+        tmp_path / "ws",
+        '[bundle]\nbin = "app"\nname = "Sample App"\nid = "dev.example.app"\nversion = "1.2.3"\n\n'
+        '[bundle.macos]\ninfo_plist = "Info.plist.in"\n',
+    )
+    _write_text(
+        workspace / "Info.plist.in",
+        plistlib.dumps(
+            {
+                "CFBundleExecutable": "@BUNDLE_EXECUTABLE@",
+                "CFBundleIdentifier": "@BUNDLE_ID@",
+                "CFBundleName": "@BUNDLE_NAME@",
+                "CFBundlePackageType": "APPL",
+                "CFBundleShortVersionString": "@BUNDLE_VERSION@",
+            }
+        ).decode(),
+    )
+    out = tmp_path / "out"
+    result = _run(btrc_build, ["bundle", "--out", str(out), "--debug"], workspace)
+    assert result.returncode == 0, result.stdout + result.stderr
+    app = out / "Sample App.app"
+    contents = app / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    assert info["CFBundleExecutable"] == "app"
+    assert info["CFBundleIdentifier"] == "dev.example.app"
+    assert (contents / "MacOS" / "app").is_file()
+    verify = subprocess.run(
+        ["codesign", "--verify", "--deep", "--strict", str(app)], capture_output=True, text=True, timeout=TOOL_TIMEOUT
+    )
+    assert verify.returncode == 0, verify.stderr
+
+
 def _shared_library_workspace(root: Path) -> Path:
     """A Linux workspace whose app loads libgreet.so.1 (found through its build
     run path), which loads libinner.so: a Nix-style dependency closure."""

@@ -116,7 +116,7 @@ class MacAppBundle {
 		if (!configured.isEmpty()) { return configured; }
 		if (!self.config.macos.infoPlist.isEmpty()) {
 			string fromPlist = self.plistValue(self.workspacePath(self.config.macos.infoPlist), "CFBundleExecutable");
-			if (!fromPlist.isEmpty()) { return fromPlist; }
+			if (!fromPlist.isEmpty() && BundleFiles.placeholder(fromPlist) == null) { return fromPlist; }
 		}
 		return self.config.bin;
 	}
