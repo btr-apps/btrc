@@ -6,7 +6,7 @@ const { once } = require('node:events');
 const test = require('node:test');
 const { readChildPid } = require('./process_fixture');
 
-const extensionBuild = path.resolve(__dirname, '..', '..', '..', 'build', 'devex', 'vscode');
+const extensionBuild = path.resolve(__dirname, '..', '..', '..', 'build', 'tools', 'vscode');
 const {
     LanguageServerSession,
 } = require(path.join(extensionBuild, 'out', 'language_server', 'session.js'));

@@ -161,7 +161,7 @@ it. Its `portable` job
 runs the portable tests on Linux. A lane workflow has no `.github/ci/tiers.toml` rows;
 folding it into the tiers is CL-R-39.
 
-The first protocol-1 run, [39260417889](https://github.com/schiffy91/btrc/actions/runs/39260417889)
+The first protocol-1 run, [39260417889](https://github.com/btr-apps/btrc/actions/runs/39260417889)
 (xcode-27 image, Xcode 27A266a, iOS 27.0 24A434), passed all 13 fixture runs
 on an iPhone 11 and an iPad Pro (12.9-inch, 4th generation) simulator. The
 first spawn after each cold boot took 77 s and 239 s. After that, a launch
@@ -184,7 +184,7 @@ The failures had three causes:
 
 The three missing programs are the dispatching `@gpu` programs.
 
-With those fixes, run [39274756389](https://github.com/schiffy91/btrc/actions/runs/39274756389)
+With those fixes, run [39274756389](https://github.com/btr-apps/btrc/actions/runs/39274756389)
 passed the fixtures again and ran the corpus with no failure:
 
 | frontend | passed | failed | restricted | missing |

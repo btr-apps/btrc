@@ -104,7 +104,7 @@ jobs:
           FOCUS: ${{ inputs.focus }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.head_ref }}
-          FULL_PATHS: '^(src/(compiler|language|runtime)/|src/stdlib/(Core|Crypto/Hash|Interop/Callback|System/(CLI|Concurrency|FileSystem|Platform|Process|Terminal))/|src/stdlib/Media/Realtime/(OwnedBuffer|SPSC)\.btrc$|\.github/workflows/(ci|macos|windows|release)\.yml$|\.github/ci/(tiers\.toml|ci\.mk)$|Makefile$|flake\.(nix|lock)$|nix/|tests/(conftest\.py|harness/skips\.py|benchmarks/budget_bench\.py)$)'
+          FULL_PATHS: '^(src/(compiler|language|runtime)/|src/stdlib/(Core|Crypto/Hash|Interop/Callback|System/(CLI|Concurrency|FileSystem|Platform|Process|Terminal))/|src/stdlib/Media/Realtime/(OwnedBuffer|SPSC)\.btrc$|\.github/workflows/(ci|macos|windows|release)\.yml$|\.github/ci/tiers\.toml$|flake\.(nix|lock)$|nix/|tests/(conftest\.py|harness/skips\.py|benchmarks/budget_bench\.py)$)'
           TEST_READ_MARKDOWN: '^AGENTS\.md$|(^|/)README\.md$|^docs/design/(native-ui-parity|platform-parity|native-ui-api-inventory|compiler-structure|platform-toolchain-matrix|platform-adaptations|stdlib-dependencies)\.md$'
         run: |
           set -euo pipefail
@@ -157,7 +157,7 @@ jobs:
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
           echo "Tier: \`$tier\`" >> "$GITHUB_STEP_SUMMARY"
       # What the owner's machines already passed for this exact commit
-      # (`ci-local`, .github/ci/local.json): a status `local/<platform>/<job>` that the
+      # (`btrci`, .github/ci/local.json): a status `local/<platform>/<job>` that the
       # repository's owner posted, and has not since replaced with a failure,
       # stands in for the same job here, and the plan below leaves it out.
       # The `local` job reads them, for this run's commit alone, so a pull
@@ -188,12 +188,12 @@ jobs:
           jq -r '"Jobs: " + (.jobs | join(", ")), (.matrix | to_entries[] | "\(.key): \(.value.include | length) row(s)"), ((.local // [])[] | "Passed locally, not run here: `\(.)`")' <<<"$plan" >> "$GITHUB_STEP_SUMMARY"
 
   # The owner's standing local passes for this commit: the shared workflow of
-  # schiffy91/ci-local, pinned by commit, as every repository that takes local
+  # btr-apps/btrci, pinned by commit, as every repository that takes local
   # passes calls it. Its output `passed` is a JSON array of the
   # `local/<platform>/<job>` contexts whose latest status, from the
   # repository's owner, is a success.
   local:
-    uses: schiffy91/ci-local/.github/workflows/local-passes.yml@46bebec22a3affc1be02f115640488afdbbcf31a
+    uses: btr-apps/btrci/.github/workflows/local-passes.yml@46bebec22a3affc1be02f115640488afdbbcf31a
     permissions:
       statuses: read
 

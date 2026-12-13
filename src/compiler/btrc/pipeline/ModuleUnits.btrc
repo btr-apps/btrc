@@ -1367,7 +1367,7 @@ class ModuleUnitCompiler {
 			/* One per CPU, at most four (the pool's suggestion). Each worker
 			 * copies much of the analyzed program as ARC touches it; since the
 			 * IR nodes stopped allocating unused lists, four keep a cold
-			 * BTRSmith transpile at a sampled 4.97 GiB aggregate, inside the
+			 * BTRGuitar transpile at a sampled 4.97 GiB aggregate, inside the
 			 * 6 GiB budget, and take it from 65.6 s with two to 52.6 s. */
 			self.workers = pools != null ? pools.suggestedWorkers() : 1;
 		}

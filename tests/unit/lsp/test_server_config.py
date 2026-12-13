@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.devex.lsp.protocol.server import BtrcLanguageServer
+from src.tools.lsp.protocol.server import BtrcLanguageServer
 
 DEFAULT_DEBOUNCE_SECONDS = BtrcLanguageServer.DEFAULT_DEBOUNCE_SECONDS
 MAX_DEBOUNCE_SECONDS = BtrcLanguageServer.MAX_DEBOUNCE_SECONDS

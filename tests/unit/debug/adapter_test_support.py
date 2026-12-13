@@ -3,8 +3,8 @@
 import threading
 import types
 
-from src.devex.debug.protocol import adapter as adapter_module
-from src.devex.debug.protocol.adapter import DapCoordinates
+from src.tools.debug.protocol import adapter as adapter_module
+from src.tools.debug.protocol.adapter import DapCoordinates
 
 
 class QueueReader:

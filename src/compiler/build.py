@@ -27,7 +27,7 @@ class HostCCompiler:
         Nix's `cc` on macOS is GCC, which emulates thread-local storage through
         pthread keys, so every compiled btrc program pays a call per access where
         Apple's clang reads a native TLV descriptor. Measured on one identical
-        generated btrcc.c, a cold BTRSmith compile takes 74.9 s from the GCC build
+        generated btrcc.c, a cold BTRGuitar compile takes 74.9 s from the GCC build
         against 62.3 s from the clang build: GCC's takes 20% longer over the whole
         compile, and 79% longer on the generic-instance closure, the phase densest in thread-local and ARC
         traffic.

@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-SERVER = PROJECT_ROOT / "src" / "devex" / "lsp" / "__main__.py"
+SERVER = PROJECT_ROOT / "src" / "tools" / "lsp" / "__main__.py"
 
 
 class LspClient:

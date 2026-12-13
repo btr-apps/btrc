@@ -1,4 +1,4 @@
-"""Unit tests for the bare `@gpu` kernel port of the migration codemod (`src.devex.migrate`).
+"""Unit tests for the bare `@gpu` kernel port of the migration codemod (`src.tools.migrate`).
 
 The codemod rewrites the three mechanical rows of the table in docs/design/gpu-native.md
 section 2.11. The fourth row, a call that dispatched a kernel implicitly, is a hand port:
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from src.devex.migrate import BtrcMigrator, main
+from src.tools.migrate import BtrcMigrator, main
 
 
 def _migrate(source: str, filename: str = "Kernel.btrc") -> tuple[str, list[tuple[str, int, int]]]:

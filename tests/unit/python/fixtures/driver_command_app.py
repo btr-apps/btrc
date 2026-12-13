@@ -2,7 +2,7 @@
 
 `Library.Core.Commands` and `UIAppDriver.attachCommands` are not merged yet, so
 the btrc-drive tests drive this process instead. It speaks the wire contract
-in `docs/devex/drive.md` over `BTRC_DRIVER_SOCK` (a Unix socket path or
+in `src/tools/driver/command_channel.py` over `BTRC_DRIVER_SOCK` (a Unix socket path or
 `tcp://127.0.0.1:<port>`) and refuses requests without `BTRC_DRIVER_TOKEN`
 when that variable is set.
 

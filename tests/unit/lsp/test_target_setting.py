@@ -16,13 +16,13 @@ from lsprotocol import types as lsp
 
 from src.compiler.python.abi.hosted import TargetRepository
 from src.compiler.python.frontend.packages import PackageTarget
-from src.devex.lsp.analysis.document import DocumentAnalyzer
-from src.devex.lsp.protocol.server import BtrcLanguageServer
-from src.devex.lsp.workspace.cache import UnitCache
-from src.devex.lsp.workspace.workspace import LSP_FALLBACK_TARGET, TargetSelection, Workspace
+from src.tools.lsp.analysis.document import DocumentAnalyzer
+from src.tools.lsp.protocol.server import BtrcLanguageServer
+from src.tools.lsp.workspace.cache import UnitCache
+from src.tools.lsp.workspace.workspace import LSP_FALLBACK_TARGET, TargetSelection, Workspace
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-PACKAGE_JSON = REPO_ROOT / "src" / "devex" / "vscode" / "package.json"
+PACKAGE_JSON = REPO_ROOT / "src" / "tools" / "vscode" / "package.json"
 
 # Windows defines _WIN32 and Linux does not, so the two rows keep different
 # halves; only the Windows half names an undefined identifier.

@@ -3,7 +3,7 @@
 Every keyword, operator, annotation, contextual word and literal pattern in the
 grammar comes from :class:`LanguageVocabulary`; this module owns only the
 TextMate structure around them (begin/end rules, capture layout, rule order)
-and the scope each role is shown with. ``src/devex/vscode/config/grammar.json``
+and the scope each role is shown with. ``src/tools/vscode/config/grammar.json``
 is its output and is never edited by hand.
 """
 
@@ -447,7 +447,7 @@ class TextMateGrammarRenderer:
 class TextMateGrammarGenerator:
     """Publish the VS Code grammar from the repository's ``grammar.ebnf``."""
 
-    OUTPUT_PATH = PurePosixPath("src/devex/vscode/config/grammar.json")
+    OUTPUT_PATH = PurePosixPath("src/tools/vscode/config/grammar.json")
 
     def __init__(self, repository_root: Path) -> None:
         self._vocabulary = LanguageVocabulary.load(repository_root)

@@ -37,7 +37,7 @@ class GeneratedSourceStyle:
         if path.suffix != ".btrc":
             raise GeneratedSourceError(f"generated BTRC path must end in .btrc: {path}")
 
-        from src.devex.formatter import BtrcFormatter, FormatError
+        from src.tools.formatter import BtrcFormatter, FormatError
 
         try:
             formatted = BtrcFormatter().format(source, path.as_posix())

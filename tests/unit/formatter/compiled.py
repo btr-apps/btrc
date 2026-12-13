@@ -1,4 +1,4 @@
-"""The compiled formatter (``src/devex/format``) for the formatter suite.
+"""The compiled formatter (``src/tools/format``) for the formatter suite.
 
 `CompiledFormatterBuild` builds ``btrc-format`` once per source revision and
 shares it between xdist workers and later runs, the way the harness shares
@@ -23,11 +23,11 @@ from collections.abc import Sequence
 from dataclasses import fields
 from pathlib import Path
 
-from src.devex.formatter import StyleConfig
+from src.tools.formatter import StyleConfig
 from tests.harness.cache import REPO, SelfhostCompilerCache, exclusive
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TRANSPILE_TIMEOUT
 
-SOURCE = REPO / "src" / "devex" / "format"
+SOURCE = REPO / "src" / "tools" / "format"
 ENTRY = SOURCE / "Main.btrc"
 # How the Makefile and the flake build the formatter: the single-threaded
 # batch runtime, and -O2.

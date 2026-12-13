@@ -541,7 +541,7 @@ def test_devcontainer_context_excludes_repo_state_and_stages_lsp_runtime():
         "**/.DS_Store",
     ):
         assert local_state in ignored
-    for source in ("src/compiler/python/", "src/devex/lsp/", "src/language/", "src/stdlib/", "src/runtime/gpu/"):
+    for source in ("src/compiler/python/", "src/tools/lsp/", "src/language/", "src/stdlib/", "src/runtime/gpu/"):
         assert f"COPY --chown=${{uid}}:${{uid}} {source}" in containerfile
     assert "!src/compiler/**" not in ignored
 
@@ -674,8 +674,8 @@ def test_devcontainer_stages_the_packaged_formatter_source():
     containerfile = (DEVCONTAINER_CONFIG / "containerfile.nix").read_text()
     admitted = (REPO_ROOT / ".dockerignore").read_text().splitlines()
 
-    assert "COPY --chown=${uid}:${uid} src/devex/formatter/ /tmp/flake/src/devex/formatter/" in containerfile
-    assert "!src/devex/formatter/**" in admitted
+    assert "COPY --chown=${uid}:${uid} src/tools/formatter/ /tmp/flake/src/tools/formatter/" in containerfile
+    assert "!src/tools/formatter/**" in admitted
 
 
 def test_btrcc_c_rebuilds_for_every_input_category():
@@ -790,7 +790,7 @@ def test_clean_covers_generated_and_runtime_build_directories():
         "build/temp.*/",
         ".coverage.*",
         "coverage.json",
-        "build/devex/vscode/",
+        "build/tools/vscode/",
         "build/stdlib/",
     ]:
         assert path in output
@@ -844,11 +844,11 @@ def test_ast_generation_is_validated_before_atomic_replacement():
 
 def test_extension_build_uses_locked_dependencies():
     makefile = MAKEFILE.read_text()
-    manifest_text = (REPO_ROOT / "src" / "devex" / "vscode" / "package.json").read_text()
+    manifest_text = (REPO_ROOT / "src" / "tools" / "vscode" / "package.json").read_text()
     manifest = json.loads(manifest_text)
 
-    assert "node src/devex/vscode/packaging/prepare.js" in makefile
-    assert "cd build/devex/vscode && npm ci && npm test && npm run package" in makefile
+    assert "node src/tools/vscode/packaging/prepare.js" in makefile
+    assert "cd build/tools/vscode && npm ci && npm test && npm run package" in makefile
     assert manifest["scripts"]["typecheck"] == "tsc --noEmit"
     assert manifest["scripts"]["test"] == (
         "npm run typecheck && npm run compile && npm run esbuild-test-modules "
@@ -857,7 +857,7 @@ def test_extension_build_uses_locked_dependencies():
     assert manifest["engines"]["vscode"] == "^1.85.0"
     assert manifest["devDependencies"]["@types/vscode"] == "1.85.0"
     assert manifest["devDependencies"]["@types/node"].startswith("^18.")
-    assert (REPO_ROOT / "src" / "devex" / "vscode" / "package-lock.json").exists()
+    assert (REPO_ROOT / "src" / "tools" / "vscode" / "package-lock.json").exists()
     output = _make_dry_run("extension")
     assert output.index("src.compiler.codegen.main check") < output.index("npm ci")
     assert "python3 -m src.compiler.codegen.main check" in output
@@ -872,7 +872,7 @@ def test_python_wheel_preserves_import_namespace_and_runtime_sources():
     assert config["project"]["readme"] == "README.md"
     assert discovery["where"] == ["."]
     assert "src*" in discovery["include"]
-    assert "src.devex.vscode*" in discovery["exclude"]
+    assert "src.tools.vscode*" in discovery["exclude"]
     assert {"*.asdl", "*.btrc", "*.ebnf", "btrc.headers", "btrc.lock", "btrc.symbols"} <= set(package_data)
     assert "exclude-package-data" not in setuptools
     # Every tracked runtime input under a packaged directory reaches the wheel.
@@ -882,7 +882,7 @@ def test_python_wheel_preserves_import_namespace_and_runtime_sources():
     unpackaged = [
         path
         for path in tracked
-        if not path.startswith("src/devex/vscode/")
+        if not path.startswith("src/tools/vscode/")
         and path != "src/compiler/python/pyproject.toml"
         and not path.endswith(".py")
         and not any(fnmatch.fnmatch(path.rsplit("/", 1)[-1], pattern) for pattern in package_data)
@@ -913,7 +913,7 @@ def test_nix_runtime_packages_use_the_filtered_runtime_source():
     compiler = flake[flake.index("btrcpy = pkgs.writeShellApplication") : flake.index("btrccExecutable = ")]
     assert 'export PYTHONPATH="${compilerSource}' in compiler and "runtimeSource" not in compiler
     prefixes = flake[flake.index("compilerPrefixes = [") : flake.index("runtimePrefixes = ")]
-    assert '"src/compiler/python/"' in prefixes and "src/devex" not in prefixes
+    assert '"src/compiler/python/"' in prefixes and "src/tools" not in prefixes
     imported = {
         line.split()[1].split(".")[1]
         for path in (REPO_ROOT / "src" / "compiler" / "python").rglob("*.py")
@@ -924,9 +924,9 @@ def test_nix_runtime_packages_use_the_filtered_runtime_source():
     assert "runtimeInputs = [ pkgs.python314 pkgs.git ];" in flake
     assert "runtimeInputs = [ lspPython pkgs.git ];" in flake
     assert '"src/compiler/python/"' in flake
-    assert '"src/devex/lsp/"' in flake
+    assert '"src/tools/lsp/"' in flake
     assert '"src/compiler/python/tests/"' not in flake
-    assert '"src/devex/lsp/tests/"' not in flake
+    assert '"src/tools/lsp/tests/"' not in flake
 
 
 def test_wheel_target_removes_stale_setuptools_outputs_before_building():
@@ -998,7 +998,7 @@ def test_plain_pytest_includes_debug_adapter_tests():
     assert "tests" in config["tool"]["pytest"]["ini_options"]["testpaths"]
     # No test module is named *_test.py; the glob only widened collection.
     assert config["tool"]["pytest"]["ini_options"]["python_files"] == ["test_*.py", "runner.py"]
-    assert "src/devex/debug/tests" not in config["tool"]["pytest"]["ini_options"]["testpaths"]
+    assert "src/tools/debug/tests" not in config["tool"]["pytest"]["ini_options"]["testpaths"]
 
 
 def test_ci_builds_installable_artifacts_and_pins_external_actions():

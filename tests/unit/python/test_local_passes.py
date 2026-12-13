@@ -243,7 +243,7 @@ def test_local_jobs_are_named_as_github_shows_them_and_run_through_the_clone():
     assert by_name["macOS / macos-e40 (macos-reference-plain)"].platform == "macos-arm64"
     for entry in entries:
         arguments = shlex.split(entry.run)
-        assert arguments[0] == ".github/ci/ci-local-job.sh" and arguments.count("--") == 1
+        assert arguments[0] == ".github/ci/btrci-job.sh" and arguments.count("--") == 1
         separator = arguments.index("--")
         assert arguments[1:separator] == [f"{name}={value}" for name, value in entry.environment]
         assert tuple(arguments[separator + 1 :]) == entry.steps and entry.steps
@@ -425,10 +425,10 @@ def checkout(tmp_path):
 
 
 def run_job(checkout, tmp_path, *arguments):
-    environment = {**os.environ, "BTRC_CI_LOCAL_DIR": str(tmp_path / "clones"), "GIT_CONFIG_GLOBAL": os.devnull}
+    environment = {**os.environ, "BTRC_BTRCI_DIR": str(tmp_path / "clones"), "GIT_CONFIG_GLOBAL": os.devnull}
     environment.pop("CI", None)
     return subprocess.run(
-        ["bash", str(REPO / ".github" / "ci" / "ci-local-job.sh"), *arguments],
+        ["bash", str(REPO / ".github" / "ci" / "btrci-job.sh"), *arguments],
         cwd=checkout,
         env=environment,
         capture_output=True,
@@ -458,8 +458,8 @@ def test_a_local_job_runs_its_steps_in_a_fresh_clone_of_the_commit(checkout, tmp
     assert (checkout / "tracked.txt").read_text() == "edited after the commit\n"
     assert (checkout / "build" / "stale.txt").is_file() and not (checkout / "build" / "report.txt").exists()
     assert git(checkout, "status", "--porcelain") == "M tracked.txt"
-    assert [line for line in result.stderr.splitlines() if line.startswith("ci-local-job: ")] == [
-        f"ci-local-job: {step.splitlines()[0]}" for step in steps
+    assert [line for line in result.stderr.splitlines() if line.startswith("btrci-job: ")] == [
+        f"btrci-job: {step.splitlines()[0]}" for step in steps
     ]
 
 

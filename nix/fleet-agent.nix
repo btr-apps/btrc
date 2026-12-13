@@ -1,6 +1,6 @@
-# Declarative NixOS module for the cross-platform btrc/SVM/app fleet agent.
+# Declarative NixOS module for the cross-platform btrc/BTRVM/app fleet agent.
 # Advertises verified hardware capabilities over Tailscale, enforces minimum
-# free-disk and hardware lock leases, and runs sandbox or ephemeral SVM VM jobs.
+# free-disk and hardware lock leases, and runs sandbox or ephemeral BTRVM VM jobs.
 { config, lib, pkgs, ... }:
 
 let
@@ -19,7 +19,7 @@ in
     tier = lib.mkOption {
       type = lib.types.enum [ "owned" "hetzner" "cloud-burst" ];
       default = "owned";
-      description = "Cost/trust tier used by ci-local v2 for scheduling and untrusted-PR isolation.";
+      description = "Cost/trust tier used by btrci v2 for scheduling and untrusted-PR isolation.";
     };
 
     trustedOwner = lib.mkOption {

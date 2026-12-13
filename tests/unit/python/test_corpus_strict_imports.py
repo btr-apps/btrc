@@ -135,11 +135,11 @@ class CorpusImportAudit:
         library = (
             path
             for tree in (
-                "src/devex/testkit",
-                "src/devex/docgen",
-                "src/devex/build",
-                "src/devex/ui_preview",
-                "src/devex/format",
+                "src/tools/testkit",
+                "src/tools/docgen",
+                "src/tools/build",
+                "src/tools/ui_preview",
+                "src/tools/format",
             )
             for path in (self.repository / tree).rglob("*.btrc")
         )
@@ -322,11 +322,11 @@ def test_corpus_declares_every_direct_stdlib_owner(
         "tests/unit/btrc/fixtures",
         "tests/unit/python/fixtures",
         "tests/unit/docgen/fixtures",
-        "src/devex/testkit",
-        "src/devex/docgen",
-        "src/devex/build",
-        "src/devex/ui_preview",
-        "src/devex/format",
+        "src/tools/testkit",
+        "src/tools/docgen",
+        "src/tools/build",
+        "src/tools/ui_preview",
+        "src/tools/format",
     ),
 )
 def test_coverage_names_a_source_the_consumer_walk_drops(corpus_audit: CorpusImportAudit, tree: str) -> None:

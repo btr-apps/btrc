@@ -4,7 +4,7 @@ import Library.Core.Time.Timer;
 import Library.Media.Image;
 import Library.Media.Image.JPEG;
 
-/* Real-world Photo Editor JPEG decode throughput benchmark exercising
+/* Real-world BTRPhoto JPEG decode throughput benchmark exercising
  * Library.Media.Image.JPEG's 9-bit Huffman LUT and 64-bit bit buffer. */
 void sortDoubles(Vector<double> values) {
 	for (int i = 1; i < values.length; i++) {

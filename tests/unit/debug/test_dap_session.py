@@ -16,11 +16,11 @@ import time
 
 import pytest
 
-from src.devex.debug.runtime.bootstrap import LldbBootstrap
+from src.tools.debug.runtime.bootstrap import LldbBootstrap
 from tests.harness.toolchains import host_c_compiler
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-ADAPTER_COMMAND = [sys.executable, "-m", "src.devex.debug"]
+ADAPTER_COMMAND = [sys.executable, "-m", "src.tools.debug"]
 
 
 COMPILER_REASON = "needs a C compiler"

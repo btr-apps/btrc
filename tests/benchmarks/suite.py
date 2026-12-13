@@ -209,7 +209,7 @@ class Workload:
     """
 
     workspace: Path
-    entry: str = "src/BTRSmith.btrc"
+    entry: str = "src/BTRGuitar.btrc"
     target: str | None = None
 
     @property

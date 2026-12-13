@@ -12,7 +12,7 @@ from src.compiler.python.syntax.grammar import GrammarRepository
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GRAMMAR_TEXT = (REPO_ROOT / "src/language/grammar.ebnf").read_text(encoding="utf-8")
-CHECKED_IN = REPO_ROOT / "src/devex/vscode/config/grammar.json"
+CHECKED_IN = REPO_ROOT / "src/tools/vscode/config/grammar.json"
 VOCABULARY = LanguageVocabulary(GRAMMAR_TEXT)
 
 
@@ -41,7 +41,7 @@ def test_checked_in_grammar_is_the_generator_output():
 
     assert REPO_ROOT.joinpath(*artifact.path.parts) == CHECKED_IN
     assert artifact.content == CHECKED_IN.read_bytes(), (
-        "src/devex/vscode/config/grammar.json is stale; run `python3 -m src.compiler.codegen.main generate`"
+        "src/tools/vscode/config/grammar.json is stale; run `python3 -m src.compiler.codegen.main generate`"
     )
     assert "Do not edit" in json.loads(artifact.content)["comment"]
 

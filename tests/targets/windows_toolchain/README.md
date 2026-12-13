@@ -6,7 +6,7 @@ MSVC CRT execution and a Vulkan device open require a Windows ARM64 runner.
 
 ## Current qualification
 
-Native run [37576400208](https://github.com/schiffy91/btrc/actions/runs/37576400208)
+Native run [37576400208](https://github.com/btr-apps/btrc/actions/runs/37576400208)
 stopped at the report regression: detached PowerShell returned success with no
 JSON, even with an encoded command. No native compiler or bootstrap was run.
 The launch gate now starts targets with `CREATE_NO_WINDOW` while the gate itself
@@ -111,7 +111,7 @@ Matrix/device updates wait for the actual run artifacts. GNU btrcc execution
 does not establish the MSVC GPU ABI route, and linking a probe does not establish a
 usable GPU adapter or platform GUI implementation.
 
-At revision `957126d6`, [hosted run 37560567746](https://github.com/schiffy91/btrc/actions/runs/37560567746)
+At revision `957126d6`, [hosted run 37560567746](https://github.com/btr-apps/btrc/actions/runs/37560567746)
 passed the Linux cross-build and the historical ARM64 MSVC GPU probe (later
 superseded by `vulkan_link_smoke.c`): Visual Studio
 18.10.12217.157, MSVC 19.51.36260, SDK 10.0.26100.0, Clang 22.1.8, strict-C11
@@ -124,7 +124,7 @@ capture now explicitly retains that name beside the structured Win32 error.
 The failed tooling step prevented native compiler/bootstrap execution, which
 remains unqualified until a new complete run passes.
 
-At `bd36d38b`, [run 37564453309](https://github.com/schiffy91/btrc/actions/runs/37564453309)
+At `bd36d38b`, [run 37564453309](https://github.com/btr-apps/btrc/actions/runs/37564453309)
 passed the repaired tooling, Linux cross-build and MSVC GPU probe. Native
 Python transpilation succeeded, but Zig's native C build exited with
 `0xC0000005` and no stderr, before a native btrcc executable or bootstrap was
@@ -137,7 +137,7 @@ collects read-only capacity and recent Zig/Clang/linker application crash
 events under a separate 20-second bound. Partial diagnostics and diagnostic
 failures cannot replace the original error or produce a passing report.
 
-At `347dca91`, [run 37567934632](https://github.com/schiffy91/btrc/actions/runs/37567934632)
+At `347dca91`, [run 37567934632](https://github.com/btr-apps/btrc/actions/runs/37567934632)
 again passed the cross-build, native tooling and MSVC GPU checks. The native
 C build reached its unchanged 3,600-second deadline; no native btrcc execution
 or bootstrap occurred. Its generated C has the same hash above. Partial stderr
@@ -171,7 +171,7 @@ checks cover transient release, persistent lock and unrelated permission errors;
 they do not establish native Windows success. The actual deadline/MSVC and
 compiler/bootstrap lane must pass on the new revision.
 
-At `7cb3770b`, [run 37581720184](https://github.com/schiffy91/btrc/actions/runs/37581720184)
+At `7cb3770b`, [run 37581720184](https://github.com/btr-apps/btrc/actions/runs/37581720184)
 passed all 31 native Python tooling tests, the deadline/PowerShell probes, and
 the native MSVC GPU lane. Capture disposal no longer blocked these checks.
 The GNU-route C build again exited with `0xC0000005`, with empty stderr despite
@@ -189,14 +189,14 @@ command records its elapsed duration. This distinguishes an early toolchain or
 stdio failure from one requiring the generated compiler input; it neither
 substitutes for bootstrap nor changes the compiler pin, flags or deadlines.
 
-At `f2476cc2`, [run 37584587972](https://github.com/schiffy91/btrc/actions/runs/37584587972)
+At `f2476cc2`, [run 37584587972](https://github.com/btr-apps/btrc/actions/runs/37584587972)
 passed both version probes, 34 native Python tests and the separate MSVC GPU
 lane. The tiny C build exited with `0xC0000005` in 0.158 seconds and emitted no
 stderr, before compiler transpilation. The large generated input is therefore
 not required to reproduce the failure. Native GNU-route compilation and
 bootstrap remain unqualified.
 
-At `0423088d`, [run 37589160851](https://github.com/schiffy91/btrc/actions/runs/37589160851)
+At `0423088d`, [run 37589160851](https://github.com/btr-apps/btrc/actions/runs/37589160851)
 again failed the tiny build before compiler transpilation. Its six diagnostic
 commands passed object generation and Windows-overlay preprocessing, but the
 driver-plan, two syntax and link commands crashed without output. These results

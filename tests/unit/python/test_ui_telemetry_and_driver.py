@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from src.devex.driver.btrc_drive import (
+from src.tools.driver.btrc_drive import (
     StdioMcpServer,
     assert_no_jump,
     assert_visual_change,
@@ -464,7 +464,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
     """Prove healthy Metal+AppKit CUJ, 1000 Hz mouse burst, 120 ms hitch catch, and MCP server on btrcpy and btrcc."""
     app_bin = _build_live_metal_app(native_project, native_compile)
 
-    # 1. Healthy Metal + AppKit CUJ scenario driven by `bin/btrc-drive run`.
+    # 1. Healthy Metal + AppKit CUJ scenario driven by `btrc-drive run`.
     artifacts_dir = tmp_path / "healthy_artifacts"
     healthy_report_path = tmp_path / "healthy_report.json"
     healthy_scenario = {

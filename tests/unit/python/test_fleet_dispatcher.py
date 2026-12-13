@@ -31,7 +31,7 @@ def test_btrc_fleet_manifest_dispatches_all_jobs_for_owner(tmp_path: Path) -> No
         actor=fleet.TRUSTED_OWNER,
     )
     assert plan["schema"] == 2
-    assert plan["repo"] == "schiffy91/btrc"
+    assert plan["repo"] == "btr-apps/btrc"
     by_job = {entry["job"]: entry for entry in plan["plan"]}
     assert all(entry["action"] == "dispatch" for entry in plan["plan"])
     assert by_job["gpu-nvidia-cuda"]["node"] == "FRACTAL-NORTH"

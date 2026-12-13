@@ -1,4 +1,4 @@
-"""Unit tests for the token-aware Wave 10 migration codemod (`src.devex.migrate`)."""
+"""Unit tests for the token-aware Wave 10 migration codemod (`src.tools.migrate`)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from src.devex.migrate import BtrcMigrator, ManifestMigrator, main
+from src.tools.migrate import BtrcMigrator, ManifestMigrator, main
 from tests.harness.toolchains import TOOL_TIMEOUT
 
 REPO = Path(__file__).resolve().parents[3]
@@ -820,7 +820,7 @@ def test_module_cli_invocation_works(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     proc = subprocess.run(
-        [sys.executable, "-m", "src.devex.migrate", "--dry-run", "--diff", str(sample)],
+        [sys.executable, "-m", "src.tools.migrate", "--dry-run", "--diff", str(sample)],
         cwd=REPO,
         capture_output=True,
         text=True,
@@ -896,7 +896,7 @@ def _migrate_tree(tmp_path: Path, files: dict[str, str]) -> dict[str, tuple[str,
 
 
 def test_steam_cli_keeps_its_own_steam_export_and_dependency(tmp_path: Path) -> None:
-    # schiffy91/steam-cli is the package named Steam; only a path into the stdlib is the retired module.
+    # schiffy-gaming/steam-cli is the package named Steam; only a path into the stdlib is the retired module.
     (tmp_path / "tests").mkdir()
     package = tmp_path / "btrc.toml"
     package.write_text(
@@ -923,7 +923,7 @@ def test_steam_cli_keeps_its_own_steam_export_and_dependency(tmp_path: Path) -> 
 
 
 def test_json_reads_use_path_read_json() -> None:
-    # vpn src/Settings.btrc, and the codemod's own earlier output.
+    # btrvpn src/Settings.btrc, and the codemod's own earlier output.
     source = (
         "import Library.JSON;\n"
         "class Settings {\n"
@@ -941,7 +941,7 @@ def test_json_reads_use_path_read_json() -> None:
 
 
 def test_cli_args_main_takes_a_vector_of_arguments() -> None:
-    # vpn tests/Tunnel.btrc and the 76 nixos programs written the same way.
+    # btrvpn tests/Tunnel.btrc and the 76 nixos programs written the same way.
     source = (
         "import Library.CLI;\n"
         "int main(int argc, char** argv) {\n"
@@ -964,7 +964,7 @@ def test_cli_args_main_takes_a_vector_of_arguments() -> None:
 
 
 def test_file_reads_and_provider_internals_move_to_public_forms() -> None:
-    # proton-sge tools/Runtime.btrc.
+    # proton tools/Runtime.btrc.
     source = (
         "import Library.Process;\n"
         "import Library.FileSystem;\n"
@@ -1027,12 +1027,12 @@ def test_pattern_calls_follow_the_glob_import() -> None:
 
 
 def test_size_on_receivers_typed_in_other_files(tmp_path: Path) -> None:
-    # semu: a JSONValue from a helper module, a Vector field of an imported class, a call result.
+    # btremu: a JSONValue from a helper module, a Vector field of an imported class, a call result.
     migrated = _migrate_tree(
         tmp_path,
         {
             "lib/Json.btrc": (
-                "class SemuJson {\n"
+                "class BtrEmuJson {\n"
                 "    class Vector<string> strings(JSONValue value) { return []; }\n"
                 "    class JSONValue read(string path) { return Path.readJSON(path); }\n"
                 "}\n"
@@ -1041,11 +1041,11 @@ def test_size_on_receivers_typed_in_other_files(tmp_path: Path) -> None:
             "Main.btrc": (
                 "import ./lib/Json.btrc;\n"
                 "int count(LaunchChoice choice, string path) {\n"
-                "    var value = SemuJson.read(path);\n"
+                "    var value = BtrEmuJson.read(path);\n"
                 "    for (int index = 0; index < value.size(); index++) { print(index); }\n"
                 "    if (choice.launched >= choice.ids.size()) { return 0; }\n"
                 '    var places = value.get("places");\n'
-                "    bool valid = SemuJson.strings(places).size() == places.size();\n"
+                "    bool valid = BtrEmuJson.strings(places).size() == places.size();\n"
                 "    return valid ? 1 : 0;\n"
                 "}\n"
             ),
@@ -1054,12 +1054,12 @@ def test_size_on_receivers_typed_in_other_files(tmp_path: Path) -> None:
     text, codes = migrated["Main.btrc"]
     assert "index < value.length;" in text
     assert "choice.launched >= choice.ids.length" in text
-    assert "bool valid = SemuJson.strings(places).length == places.length;" in text
+    assert "bool valid = BtrEmuJson.strings(places).length == places.length;" in text
     assert "BTRC-MIG005" not in codes
 
 
 def test_size_of_a_project_class_that_declares_size_stays(tmp_path: Path) -> None:
-    # drive declares its own size(); its JSONValue sizes are still collections.
+    # btrdrive declares its own size(); its JSONValue sizes are still collections.
     migrated = _migrate_tree(
         tmp_path,
         {
@@ -1085,7 +1085,7 @@ def test_untyped_size_becomes_length_when_no_project_class_declares_size() -> No
 
 
 def test_console_fatal_statements_throw() -> None:
-    # semu tests/contracts/support.btrc.
+    # btremu tests/contracts/support.btrc.
     source = (
         "void need(string? value, string message) {\n"
         "    if (value == null) { Console.fatal(message); }\n"
@@ -1182,7 +1182,7 @@ def test_crypto_domain_sodium_and_http_server_descriptor(tmp_path: Path) -> None
 
 
 def test_svm_names_background_jobs_picker_and_native_errors() -> None:
-    # SVM src/DesktopFrameStream.btrc, src/DesktopLibrary.btrc, src/LinuxDevices.btrc, src/QemuMonitor.btrc.
+    # BTRVM src/DesktopFrameStream.btrc, src/DesktopLibrary.btrc, src/LinuxDevices.btrc, src/QemuMonitor.btrc.
     source = (
         "import Library.FileSystem;\n"
         "void probe(BackgroundJobsClose result, LocalChannelSocket control, string path, long long deadline) {\n"
@@ -1228,7 +1228,7 @@ def test_found_on_an_untyped_receiver_is_the_old_private_read(tmp_path: Path) ->
 
 
 def test_rewritten_lines_quoted_in_other_files_are_reported(tmp_path: Path, capsys) -> None:
-    # drive tests/mutations/default.nix cuts exact lines out of the sources.
+    # btrdrive tests/mutations/default.nix cuts exact lines out of the sources.
     (tmp_path / "engine").mkdir()
     (tmp_path / "engine" / "Readers.btrc").write_text(
         "class Readers {\n"
@@ -1264,7 +1264,7 @@ def test_summary_names_the_removed_prelude_imports(tmp_path: Path, capsys) -> No
 
 
 def test_steam_imports_name_the_steam_cli_package() -> None:
-    # semu src/steam/*.btrc: the module moved to schiffy91/steam-cli's package `Steam`.
+    # btremu src/steam/*.btrc: the module moved to schiffy-gaming/steam-cli's package `Steam`.
     result = BtrcMigrator().migrate_source(
         "import Library.Steam.SteamShortcuts;\nimport Library.Vector;\nvoid main() {}\n", filename="Shortcuts.btrc"
     )

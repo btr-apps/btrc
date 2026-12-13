@@ -1,6 +1,6 @@
 """The compiled formatter prints what the Python reference prints.
 
-``src/devex/format`` is a port of ``src/devex/formatter``, and
+``src/tools/format`` is a port of ``src/tools/formatter``, and
 ``btrc-format`` is the compiled program. These tests run both over the same
 input and fail on any byte that differs: exit status, standard output,
 standard error and, in write mode, every file.
@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from src.devex.formatter import cli
+from src.tools.formatter import cli
 from tests.harness.cache import REPO
 from tests.unit.formatter.compiled import RUN_TIMEOUT, compiled_environment
 
@@ -98,7 +98,7 @@ def test_the_corpus_is_this_repository() -> None:
     names = {relative.as_posix() for index, relative in CORPUS if index == 0}
     fixtures = {relative.as_posix() for index, relative in CORPUS if index == 1}
 
-    assert "devex/format/Main.btrc" in names
+    assert "tools/format/Main.btrc" in names
     # The one file `make format-check` excludes: it is unformatted on purpose, so the diff is compared too.
     assert "unit/formatter/fixtures/ImportGroups.btrc" in fixtures
 

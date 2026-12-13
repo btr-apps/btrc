@@ -1,5 +1,4 @@
-bin/*
-!/bin/btrc-drive
+bin/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
@@ -28,20 +27,14 @@ coverage.xml
 .DS_Store
 
 # LSP server venv
-src/devex/lsp/.venv/
+src/tools/lsp/.venv/
 
 # Generated devcontainer
 .devcontainer/
 
-# Claude Code
-# Claude Code: local state stays private, but the session hook and the
-# project settings that register it are part of the repository.
-.claude/*
-!.claude/settings.json
-!.claude/hooks/
 
 # VS Code extension build artifacts
-/build/devex/vscode/
+/build/tools/vscode/
 
 # Local build artifacts. The tracked `build/*.nix` files are authored policy,
 # so ignore only generated children; a new policy file must remain visible.

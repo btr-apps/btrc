@@ -1,5 +1,5 @@
 /* Indexes a freshly lowered string behind a length check the C compiler
- * cannot see, as SVM's VMNetwork.isValidMacAddress did. GCC 16, with the
+ * cannot see, as BTRVM's VMNetwork.isValidMacAddress did. GCC 16, with the
  * runtime's string helpers inlined, followed the empty-string path to a
  * one-byte allocation and reported the index as out of bounds; the strict
  * C11 rows compile this with -Werror. */

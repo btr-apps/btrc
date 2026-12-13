@@ -5,7 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from src.devex.debug.toolchain.build import NATIVE_PLAN_MODULE, REFERENCE_COMPILER_MODULE, ProgramBuilder
+from src.tools.debug.toolchain.build import NATIVE_PLAN_MODULE, REFERENCE_COMPILER_MODULE, ProgramBuilder
 
 
 class ValueProof:
@@ -29,9 +29,9 @@ class ValueProof:
                     "--no-lldbinit",
                     "--batch",
                     "-o",
-                    f"script import sys; sys.path.insert(0, {str(cls.ROOT)!r}); import src.devex.debug.backend.values",
+                    f"script import sys; sys.path.insert(0, {str(cls.ROOT)!r}); import src.tools.debug.backend.values",
                     "-o",
-                    "command script add -c src.devex.debug.backend.values.LldbLocals btrc-locals",
+                    "command script add -c src.tools.debug.backend.values.LldbLocals btrc-locals",
                     "-o",
                     f"breakpoint set --file Values.btrc --line {line}",
                     "-o",

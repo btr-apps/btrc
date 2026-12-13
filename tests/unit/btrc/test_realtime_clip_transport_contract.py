@@ -79,7 +79,7 @@ def test_contract_is_product_neutral_and_keeps_raw_mechanics_out_of_the_public_a
     practice = PRACTICE.read_text()
     assert "interface IRealtimeClipTransport" in source
     assert "RealtimeAudioProgram realtimeProgram();" in source
-    assert "BTRSmith" not in source
+    assert "BTRGuitar" not in source
     interface = source.split("interface IRealtimeClipTransport", 1)[1].split("}\n", 1)[0]
     assert "struct Btrc" not in interface
     assert "Atomic<" not in interface

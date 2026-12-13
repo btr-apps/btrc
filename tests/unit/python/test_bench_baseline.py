@@ -37,7 +37,7 @@ def test_metric_kinds_are_declared_by_the_name() -> None:
     assert Baseline.metric_kind("c.BenchHello.parity") == "parity"
     assert Baseline.metric_kind("btrcc.phase.BenchHello.lower_ms") == "info"
     assert Baseline.metric_kind("btrcc.compile.BenchHello_peak") == "peak"
-    assert Baseline.metric_kind("btrcc.workload.BTRSmith_peak") == "peak"
+    assert Baseline.metric_kind("btrcc.workload.BTRGuitar_peak") == "peak"
     with pytest.raises(ValueError):
         Baseline.metric_kind("btrcc.compile.BenchHello")
 
@@ -303,11 +303,11 @@ def test_measure_peak_sees_an_allocation_and_rejects_a_failed_command(tmp_path: 
 
 def test_workload_command_is_the_cold_jobs_1_module_unit_compile(tmp_path: Path) -> None:
     workload = Workload(tmp_path, target="macos-arm64")
-    assert workload.name == "BTRSmith" and workload.metric == "btrcc.workload.BTRSmith_peak"
+    assert workload.name == "BTRGuitar" and workload.metric == "btrcc.workload.BTRGuitar_peak"
     command = workload.command(Path("/b/btrcc"), tmp_path / "build")
     assert command[:6] == ["/b/btrcc", "--jobs", "1", "--strict-imports", "--target", "macos-arm64"]
     assert {"--debug", "--module-units", "--emit-units", "--emit-link-plan"} <= set(command)
-    assert command[-3:] == ["src/BTRSmith.btrc", "-o", str(tmp_path / "build" / "p.c")]
+    assert command[-3:] == ["src/BTRGuitar.btrc", "-o", str(tmp_path / "build" / "p.c")]
     assert "--target" not in Workload(tmp_path, "src/App.btrc").command(Path("btrcc"), tmp_path)
     assert Workload.host_target() in {None, "macos-arm64", "macos-x64", "linux-arm64", "linux-x64"}
 
@@ -345,12 +345,12 @@ def test_peak_guard_trips_on_an_injected_allocation(tmp_path: Path, monkeypatch:
     assert main(["baseline", *common, "--baseline", str(recorded), "--json", str(results)]) == 0
     assert set(json.loads(results.read_text())["metrics"]) == {
         "btrcc.compile.BenchHello_peak",
-        "btrcc.workload.BTRSmith_peak",
+        "btrcc.workload.BTRGuitar_peak",
     }
     runs = [json.loads(line) for line in log.read_text().splitlines()]
     workload = next(run for run in runs if "--module-units" in run["argv"])
     assert workload["cwd"] == str(workspace.resolve()) and workload["argv"][:2] == ["--jobs", "1"]
-    assert Path(workload["cache"]).parent == tmp_path / "out" / "workloads" / "BTRSmith"
+    assert Path(workload["cache"]).parent == tmp_path / "out" / "workloads" / "BTRGuitar"
     assert not any(run["timing"] for run in runs)  # peaks are taken without the phase report
     assert main(["check", *common, "--baseline", str(recorded)]) == 0
     monkeypatch.setenv("BENCH_INJECT_MIB", "6")  # about 10% of a ~60 MiB peak
@@ -359,12 +359,12 @@ def test_peak_guard_trips_on_an_injected_allocation(tmp_path: Path, monkeypatch:
     metrics = json.loads(injected.read_text())["metrics"]
     recorded_metrics = Baseline.platform_metrics(Baseline.load(recorded), Baseline.platform_key())
     statuses = {finding.name: finding.status for finding in Baseline.compare(metrics, recorded_metrics)}
-    assert statuses == {"btrcc.compile.BenchHello_peak": "regression", "btrcc.workload.BTRSmith_peak": "regression"}
+    assert statuses == {"btrcc.compile.BenchHello_peak": "regression", "btrcc.workload.BTRGuitar_peak": "regression"}
     assert main(["check", *common, "--baseline", str(recorded), "--peak-tolerance", "0.5"]) == 0
     # The M11 guard alone: the workload, no program compiles and no timings.
     alone = tmp_path / "alone.json"
     assert main(["check", *common, "--no-peaks", "--baseline", str(recorded), "--json", str(alone)]) == 1
-    assert set(json.loads(alone.read_text())["metrics"]) == {"btrcc.workload.BTRSmith_peak"}
+    assert set(json.loads(alone.read_text())["metrics"]) == {"btrcc.workload.BTRGuitar_peak"}
     # An absolute budget fails even with the baseline's slack to spare.
     monkeypatch.delenv("BENCH_INJECT_MIB")
     workload_only = [*common, "--no-peaks", "--baseline", str(recorded)]

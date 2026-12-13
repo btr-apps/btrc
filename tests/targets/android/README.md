@@ -278,7 +278,7 @@ results. Previously reported cross-build and APK packaging success is historical
 build evidence, not a revalidated result of the transport repair.
 
 
-At revision `97a2a76a`, [hosted run 37557518213](https://github.com/schiffy91/btrc/actions/runs/37557518213)
+At revision `97a2a76a`, [hosted run 37557518213](https://github.com/btr-apps/btrc/actions/runs/37557518213)
 passed all 28 shell/NativeActivity fixtures on API 36 (4 KiB pages). API 29
 booted and completed its shell phase, but its first APK install failed because
 the package service was unavailable; cleanup also could not reach the activity
@@ -288,7 +288,7 @@ The checker now retains completed fixture rows, the failing case/stage and
 cleanup errors in its JSON report. Before closing an owned failed emulator, it
 captures bounded logcat, properties and service-list diagnostics. Local
 transport/workflow tests passed (139 tests). The next
-[hosted run 37560687135](https://github.com/schiffy91/btrc/actions/runs/37560687135)
+[hosted run 37560687135](https://github.com/btr-apps/btrc/actions/runs/37560687135)
 reached 25/28 API 29 cases, including every shell case and eleven app cases.
 Its `cwd` app reached `onCreate`, `onResume`, and `onDestroy` in under one second,
 but `am start -W` timed out waiting for a displayed frame. The launcher now
@@ -297,16 +297,16 @@ its regression models completion before the first displayed frame. The new
 head still needs both emulator matrices. The earlier unavailable-service
 failure remains recorded; this later failure is not evidence of its cause.
 
-The `f1cbf0db` [run 37563205491](https://github.com/schiffy91/btrc/actions/runs/37563205491)
+The `f1cbf0db` [run 37563205491](https://github.com/btr-apps/btrc/actions/runs/37563205491)
 passed all 28 API 29 cases. API 36 reached 21 cases before its deliberate
 one-second timeout expired during activity startup, without the fixture's
 `started` output. The ready/start handshake separates that startup latency
 from the execution deadline; the one-second fixture limit stays unchanged.
 This repair requires a new complete two-API run.
 
-At `68c7b553`, [run 37564454274](https://github.com/schiffy91/btrc/actions/runs/37564454274)
+At `68c7b553`, [run 37564454274](https://github.com/btr-apps/btrc/actions/runs/37564454274)
 passed all 56 cases across API 29 and 36. The combined candidate's
-[run 37570754359](https://github.com/schiffy91/btrc/actions/runs/37570754359)
+[run 37570754359](https://github.com/btr-apps/btrc/actions/runs/37570754359)
 then passed API 29 but failed API 36's large-output app after 22 successful
 checks. Logcat records NativeActivity recreation in the same process and the
 old worker finishing an activity whose native glue had already been destroyed.

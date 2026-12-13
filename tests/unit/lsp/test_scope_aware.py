@@ -2,8 +2,8 @@
 innermost visible definition (real brace-matched block ends), f-string
 reference sites, stdlib rename protection, and caret-at-word-end lookup."""
 
-from src.devex.lsp.analysis.resolution import LexicalScopeIndex
-from src.devex.lsp.features.navigation import DefinitionMap
+from src.tools.lsp.analysis.resolution import LexicalScopeIndex
+from src.tools.lsp.features.navigation import DefinitionMap
 from tests.unit.lsp.lsphelp import (
     RESOLVER,
     analyze,

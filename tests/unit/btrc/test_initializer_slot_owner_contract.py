@@ -23,7 +23,7 @@ from types import SimpleNamespace
 REPO = Path(__file__).resolve().parents[3]
 BTRC = REPO / "src/compiler/btrc"
 PYTHON = REPO / "src/compiler/python"
-LSP = REPO / "src/devex/lsp"
+LSP = REPO / "src/tools/lsp"
 
 OWNER = "the initializer-slot owner itself"
 

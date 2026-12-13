@@ -1,4 +1,4 @@
-"""btrcdoc, the documentation generator under src/devex/docgen.
+"""btrcdoc, the documentation generator under src/tools/docgen.
 
 The tool is btrc source, so the suite builds it the way ``make docs`` does,
 through the reference compiler, and drives the binary: each owner's unit suite
@@ -27,7 +27,7 @@ SITE = FIXTURES / "site"
 GOLDEN = FIXTURES / "site-expected"
 STDLIB = REPO / "src/stdlib"
 TARGETS = REPO / "src/language/targets.toml"
-CATALOG = REPO / "src/devex/lsp/catalog/docs.toml"
+CATALOG = REPO / "src/tools/lsp/catalog/docs.toml"
 
 pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="btrcdoc's doctest and file layout tests are POSIX-shaped"),
@@ -39,7 +39,7 @@ MANIFEST = 'manifest-version = 1\n\n[package]\nname = "sample"\nexports = ["Samp
 
 @pytest.fixture(scope="module")
 def btrcdoc(reference_driver) -> Path:
-    return reference_driver(REPO / "src/devex/docgen/BtrcdocMain.btrc")
+    return reference_driver(REPO / "src/tools/docgen/BtrcdocMain.btrc")
 
 
 def _run(
@@ -77,7 +77,7 @@ def test_each_owner_passes_its_unit_suite(reference_driver) -> None:
 
 
 def test_the_self_hosted_compiler_builds_btrcdoc(selfhost_driver, tmp_path: Path) -> None:
-    binary = selfhost_driver(REPO / "src/devex/docgen/BtrcdocMain.btrc")
+    binary = selfhost_driver(REPO / "src/tools/docgen/BtrcdocMain.btrc")
 
     result = _run(binary, "build", "--out", tmp_path / "site", "--base", SITE, "--title", "Sample reference", SITE)
 

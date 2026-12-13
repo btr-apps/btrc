@@ -16,7 +16,7 @@ REPO = Path(__file__).resolve().parents[3]
 SCANNED = (
     "src/compiler/python/frontend",
     "src/compiler/python/application",
-    "src/devex/lsp",
+    "src/tools/lsp",
     "src/compiler/codegen",
     "tests/unit/python/test_corpus_strict_imports.py",
     "tests/unit/python/test_hosted_abi_contract.py",
@@ -30,9 +30,9 @@ SITES = {
     ("src/compiler/python/frontend/sources.py", "StdlibRepository.parsed_symbol_owners"): CONDITIONED,
     ("src/compiler/python/frontend/stage.py", "FrontendStage.parse"): CONDITIONED,
     ("src/compiler/python/application/pipeline.py", "CompilationPipeline.build_stdlib_archive"): CONDITIONED,
-    ("src/devex/lsp/workspace/units.py", "FileUnit.parse"): CONDITIONED,
-    ("src/devex/lsp/analysis/resolution.py", "LexicalScopeIndex.find_closing_brace_line"): CONDITIONED,
-    ("src/devex/lsp/analysis/resolution.py", "LexicalScopeIndex.find_enclosing_class_from_source"): CONDITIONED,
+    ("src/tools/lsp/workspace/units.py", "FileUnit.parse"): CONDITIONED,
+    ("src/tools/lsp/analysis/resolution.py", "LexicalScopeIndex.find_closing_brace_line"): CONDITIONED,
+    ("src/tools/lsp/analysis/resolution.py", "LexicalScopeIndex.find_enclosing_class_from_source"): CONDITIONED,
     ("src/compiler/codegen/builtins.py", "BuiltinStdlibScanner._parse_file"): CONDITIONED,
     ("tests/unit/python/test_corpus_strict_imports.py", "CorpusImportAudit.run"): CONDITIONED,
     (
@@ -44,11 +44,11 @@ SITES = {
     ("src/compiler/python/frontend/sources.py", "ConditionalExpression._replacement"): "conditioning's replacement lex",
     ("src/compiler/python/frontend/sources.py", "_ConditionalWalk.run"): "conditioning's own raw lex",
     (
-        "src/devex/lsp/features/signature_help.py",
+        "src/tools/lsp/features/signature_help.py",
         "SignatureHelpProvider._tokens_for_position",
     ): "text before the cursor",
     (
-        "src/devex/lsp/analysis/resolution.py",
+        "src/tools/lsp/analysis/resolution.py",
         "SemanticResolver._fstring_expression_tokens",
     ): "an f-string interpolation",
     ("src/compiler/codegen/verification.py", "CompilerBoundaryVerifier.canonical_ast"): "the verifier's raw dump",

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from src.devex.formatter.cli import build_parser, main
+from src.tools.formatter.cli import build_parser, main
 from tests.harness.toolchains import TRANSPILE_TIMEOUT
 
 # Every test here runs against the Python reference and the compiled formatter (conftest.py).
@@ -156,7 +156,7 @@ def test_cli_module_executes_instead_of_silently_returning(tmp_path: Path) -> No
     source.write_text("class Demo {\n    public int value;\n}\n", encoding="utf-8")
 
     result = subprocess.run(
-        [sys.executable, "-m", "src.devex.formatter.cli", "check", os.fspath(source)],
+        [sys.executable, "-m", "src.tools.formatter.cli", "check", os.fspath(source)],
         check=False,
         capture_output=True,
         text=True,

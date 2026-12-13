@@ -1,4 +1,4 @@
-"""Capability-based cross-platform fleet dispatcher (ci-local v2).
+"""Capability-based cross-platform fleet dispatcher (btrci v2).
 
 Reads a repository's `.github/ci/fleet.toml`, matches jobs against a fleet node
 inventory (`owned` -> `hetzner` -> `cloud-burst` cost preference), checks
@@ -269,7 +269,7 @@ def git_tree_hash(repo_root: Path) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Capability-based fleet dispatcher (ci-local v2)")
+    parser = argparse.ArgumentParser(description="Capability-based fleet dispatcher (btrci v2)")
     parser.add_argument("--manifest", type=Path, default=Path(".github/ci/fleet.toml"))
     parser.add_argument("--receipts", type=Path, default=Path.home() / ".cache/btrc/fleet-receipts")
     parser.add_argument("--actor", default=TRUSTED_OWNER)

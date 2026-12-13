@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const extensionSource = path.resolve(__dirname, '..', '..', '..', 'src', 'devex', 'vscode');
+const extensionSource = path.resolve(__dirname, '..', '..', '..', 'src', 'tools', 'vscode');
 
 test('packaging entry point delegates one transaction to ExtensionBundler', () => {
     const source = fs.readFileSync(
@@ -27,13 +27,13 @@ test('Python bundler owns the fixed source and build roots', () => {
     assert.match(source, /class ExtensionBundler:/);
     assert.match(
         source,
-        /self\.source_root = self\.repository_root \/ "src" \/ "devex" \/ "vscode"/,
+        /self\.source_root = self\.repository_root \/ "src" \/ "tools" \/ "vscode"/,
     );
     assert.match(
         source,
-        /else self\.repository_root \/ "build" \/ "devex" \/ "vscode"/,
+        /else self\.repository_root \/ "build" \/ "tools" \/ "vscode"/,
     );
-    assert.match(source, /source \/ "devex" \/ "lsp"/);
-    assert.match(source, /source \/ "devex" \/ "debug"/);
+    assert.match(source, /source \/ "tools" \/ "lsp"/);
+    assert.match(source, /source \/ "tools" \/ "debug"/);
     assert.match(source, /parser\.add_argument\("--output-root", type=Path\)/);
 });

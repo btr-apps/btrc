@@ -21,7 +21,7 @@ from local import LocalJobs
 from tiers import TierManifest
 
 LIBRARY = REPO / "nix" / "lib"
-TESTKIT = REPO / "src" / "devex" / "testkit"
+TESTKIT = REPO / "src" / "tools" / "testkit"
 FLAKE = (REPO / "flake.nix").read_text(encoding="utf-8")
 IMPORT = re.compile(r"^import\s+([^;\s]+)\s*;?\s*$", re.MULTILINE)
 
@@ -61,7 +61,7 @@ def test_a_scenario_imports_the_testkit_by_its_package_name() -> None:
     # The name a scenario writes is the dependency the placed manifest declares.
     assert 'testkit = { path = "${at}" }' in helper
     assert 'at ? "testkit"' in helper
-    assert "cp -r ${../../src/devex/testkit}" in helper
+    assert "cp -r ${../../src/tools/testkit}" in helper
 
 
 def test_the_flake_offers_the_builder_the_sources_and_the_vm_test() -> None:
@@ -77,7 +77,7 @@ def test_the_flake_offers_the_builder_the_sources_and_the_vm_test() -> None:
         assert f"./nix/lib/{file}" in library, file
         assert (LIBRARY / file).is_file()
     assert "buildPackage = pkgs: self.lib.buildPackageWith { inherit pkgs; };" in library
-    assert "testkit = ./src/devex/testkit;" in library
+    assert "testkit = ./src/tools/testkit;" in library
     # The compiler and the plan builder are this flake's own, for the system that builds.
     assert library.count("self.packages.${pkgs.stdenv.buildPlatform.system}.") == 2
 

@@ -2,7 +2,7 @@
 
 from lsprotocol import types as lsp
 
-from src.devex.lsp.protocol.server import BtrcLanguageServer
+from src.tools.lsp.protocol.server import BtrcLanguageServer
 from tests.unit.lsp.lsphelp import analyze, get_document_highlights, pos_of
 
 srv = BtrcLanguageServer(debounce_seconds=0)

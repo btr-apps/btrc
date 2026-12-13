@@ -584,7 +584,7 @@ def test_reference_attribution_groups_phases_and_their_remainder():
         ["--cprofile", "--stand-in", "--min-attributed", "1.5"],
         ["--cprofile", "--stand-in", "--frontend", "selfhost"],
         ["--cprofile", "--stand-in", "--target", "unknown-x64"],
-        ["--cprofile", "--workspace", "/nonexistent/btrsmith"],
+        ["--cprofile", "--workspace", "/nonexistent/btrguitar"],
         ["--cprofile", "--workspace", "."],
         ["--cprofile", "--stand-in", "--jobs", "0"],
     ],

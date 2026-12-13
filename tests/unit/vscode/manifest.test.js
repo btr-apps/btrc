@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const extensionSource = path.resolve(__dirname, '..', '..', '..', 'src', 'devex', 'vscode');
+const extensionSource = path.resolve(__dirname, '..', '..', '..', 'src', 'tools', 'vscode');
 const manifest = JSON.parse(fs.readFileSync(
     path.join(extensionSource, 'package.json'),
     'utf8',

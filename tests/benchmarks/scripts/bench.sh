@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run tests.benchmarks.budget_bench from a btrc tree outside Google Drive, in BTRSmith's
+# Run tests.benchmarks.budget_bench from a btrc tree outside Google Drive, in BTRGuitar's
 # dev shell (bsm_env.sh):
 #
 #   bench.sh <btrc-tree> <btrcc> <out> [budget_bench options...]

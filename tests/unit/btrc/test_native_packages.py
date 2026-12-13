@@ -229,10 +229,10 @@ def test_bound_const_char_parameter_borrows_a_string_once_declared_read_only(
     binding = _BINDING + ('read-only-borrows = ["measure.text"]\n' if declared else "")
     source = _binding_source(tmp_path, binding, imported=True)
     (tmp_path / "src/Api.btrc").write_text(
-        'long measured() {\n\tstring text = "semu" + "!";\n\treturn measure(text) + measure("abc");\n}\n',
+        'long measured() {\n\tstring text = "btremu" + "!";\n\treturn measure(text) + measure("abc");\n}\n',
         encoding="utf-8",
     )
-    source.write_text("import ./Api.btrc;\nint main() { return measured() == 8L ? 0 : 1; }\n", encoding="utf-8")
+    source.write_text("import ./Api.btrc;\nint main() { return measured() == 10L ? 0 : 1; }\n", encoding="utf-8")
     reference = _reference(source, tmp_path / "reference.c", target=_host_target())
     selfhost = _selfhost(semantic_btrcc, source, target=_host_target())
     if declared:

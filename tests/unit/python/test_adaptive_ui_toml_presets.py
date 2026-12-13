@@ -1,7 +1,7 @@
 """Comprehensive verification for Library.UI.Declarative adaptive layouts, .ui.toml templates, 6 presets, and btrc-ui-preview.
 
 Covers:
-1. Pure-BTRC hygiene & btrc-format check compliance across `src/stdlib/UI/Declarative` and `src/devex/ui_preview`.
+1. Pure-BTRC hygiene & btrc-format check compliance across `src/stdlib/UI/Declarative` and `src/tools/ui_preview`.
 2. Zero-warning (`-Wall -Wextra`) native build of `btrc-ui-preview` CLI.
 3. Backward compatibility of JSON `UITemplate.parse`, `UITemplate.loadFile`, and `UITemplateCache` alongside `.ui.toml`.
 4. `.ui.toml` parser validation, precise diagnostics on malformed TOML / schema / presets / breakpoints, and mtime hot-reload.
@@ -9,7 +9,7 @@ Covers:
    `gallery` + `ContinuousTransformSolver` pinch density hook, `stage_hud` safe-area floating HUD, `inspector_form`
    2-col desktop vs 1-col >=44 pt touch) swept across all 7 canonical `ResponsiveLayoutMatrix` screen geometries and
    touch/hybrid/pointer modalities.
-6. Real prototype `.ui.toml` layouts for ALL FIVE fleet apps (`btrdaw`, `btrsmith`, `photo-editor`, `semu`, `svm`)
+6. Real prototype `.ui.toml` layouts for ALL FIVE fleet apps (`btrdaw`, `btrguitar`, `btrphoto`, `btremu`, `btrvm`)
    audited through `btrc-ui-preview --audit --json` across all 7 screen sizes with ZERO overlaps, ZERO clipping,
    valid hit-target sizes, preserved canvas shares, and passing `[modals.*]` audits.
 7. `btrc-ui-preview --watch` live mtime hot-reload and `--sizes` filtering.
@@ -42,7 +42,7 @@ from tests.unit.python.dom_host_fixtures import keep_host_services
 
 REPO = Path(__file__).resolve().parents[3]
 DECL_DIR = REPO / "src" / "stdlib" / "UI" / "Declarative"
-PREVIEW_DIR = REPO / "src" / "devex" / "ui_preview"
+PREVIEW_DIR = REPO / "src" / "tools" / "ui_preview"
 PREVIEW_MAIN = PREVIEW_DIR / "Main.btrc"
 
 
@@ -237,11 +237,11 @@ sections = [
 ]
 """
 
-BTRSMITH_PLAYER_UI_TOML = """
+BTRGUITAR_PLAYER_UI_TOML = """
 schema = 1
 
 [window]
-title = "BTRSmith — {song.title}"
+title = "BTRGuitar — {song.title}"
 theme = "studio-dark"
 gestures = "continuous_n_finger"
 
@@ -289,7 +289,7 @@ sections = [
 ]
 """
 
-PHOTO_EDITOR_DEVELOP_UI_TOML = """
+BTRPHOTO_DEVELOP_UI_TOML = """
 schema = 1
 
 [window]
@@ -341,11 +341,11 @@ tabs = ["Filmstrip", "Histogram"]
 height = { compact = "sheet_45pct", regular = 140, tall = "30pct" }
 """
 
-SEMU_GAMEPLAY_UI_TOML = """
+BTREMU_GAMEPLAY_UI_TOML = """
 schema = 1
 
 [window]
-title = "SEMU — {game.title}"
+title = "BTREmu — {game.title}"
 theme = "studio-dark"
 gestures = "continuous_n_finger"
 
@@ -386,11 +386,11 @@ sections = [
 ]
 """
 
-SVM_LIBRARY_UI_TOML = """
+BTRVM_LIBRARY_UI_TOML = """
 schema = 1
 
 [window]
-title = "SVM Virtual Machines"
+title = "BTRVM Virtual Machines"
 theme = "studio-dark"
 
 [layout]
@@ -425,7 +425,7 @@ def test_btrc_format_and_zero_raw_c_hygiene() -> None:
     cmd = (
         [fmt, "check", str(DECL_DIR), str(PREVIEW_DIR)]
         if fmt
-        else [sys.executable, "-m", "src.devex.formatter", "check", str(DECL_DIR), str(PREVIEW_DIR)]
+        else [sys.executable, "-m", "src.tools.formatter", "check", str(DECL_DIR), str(PREVIEW_DIR)]
     )
     res = subprocess.run(cmd, cwd=REPO, env=_repo_env(), capture_output=True, text=True, timeout=60)
     assert res.returncode == 0, f"btrc-format check failed:\n{res.stdout}\n{res.stderr}"
@@ -721,10 +721,10 @@ int main() {
     ("app_name", "toml_text", "expected_preset", "expected_modals"),
     [
         ("btrdaw", BTRDAW_UI_TOML, "workspace_shell", ["settings", "bounce"]),
-        ("btrsmith", BTRSMITH_PLAYER_UI_TOML, "stage_hud", ["settings"]),
-        ("photo-editor", PHOTO_EDITOR_DEVELOP_UI_TOML, "workspace_shell", []),
-        ("semu", SEMU_GAMEPLAY_UI_TOML, "stage_hud", ["controls"]),
-        ("svm", SVM_LIBRARY_UI_TOML, "grid", ["create_vm"]),
+        ("btrguitar", BTRGUITAR_PLAYER_UI_TOML, "stage_hud", ["settings"]),
+        ("btrphoto", BTRPHOTO_DEVELOP_UI_TOML, "workspace_shell", []),
+        ("btremu", BTREMU_GAMEPLAY_UI_TOML, "stage_hud", ["controls"]),
+        ("btrvm", BTRVM_LIBRARY_UI_TOML, "grid", ["create_vm"]),
     ],
 )
 @pytest.mark.xdist_group(name="ui_preview")
@@ -736,7 +736,7 @@ def test_all_five_fleet_apps_audit_clean_across_all_seven_screens(
     expected_preset: str,
     expected_modals: list[str],
 ) -> None:
-    """Audit real prototype `.ui.toml` layouts for btrdaw, btrsmith, photo-editor, semu, and svm across all 7 screen geometries."""
+    """Audit real prototype `.ui.toml` layouts for btrdaw, btrguitar, btrphoto, btremu, and btrvm across all 7 screen geometries."""
     ui_file = tmp_path / f"{app_name}.ui.toml"
     ui_file.write_text(toml_text.strip() + "\n", encoding="utf-8")
 
@@ -787,7 +787,7 @@ def test_all_five_fleet_apps_audit_clean_across_all_seven_screens(
         assert profile["canvasShareOk"] is True
 
     # Verify phone overflow behavior on toolbar-equipped apps (zero truncation!)
-    if app_name in ("btrdaw", "btrsmith", "photo-editor", "semu"):
+    if app_name in ("btrdaw", "btrguitar", "btrphoto", "btremu"):
         phone_prof = payload["profiles"][0]
         studio_prof = payload["profiles"][5]
         assert studio_prof["overflowCount"] == 0
@@ -855,7 +855,7 @@ def test_btrc_ui_preview_sizes_filter_error_codes_and_watch_hot_reload(preview_b
     def _mutate_file() -> None:
         time.sleep(0.25)
         tmp_new = tmp_path / "live.ui.toml.next"
-        tmp_new.write_text(SVM_LIBRARY_UI_TOML.strip() + "\n", encoding="utf-8")
+        tmp_new.write_text(BTRVM_LIBRARY_UI_TOML.strip() + "\n", encoding="utf-8")
         os.replace(tmp_new, ui_file)
 
     mutator = threading.Thread(target=_mutate_file, daemon=True)

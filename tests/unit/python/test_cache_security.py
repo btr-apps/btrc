@@ -294,7 +294,7 @@ def test_disk_cache_oversized_entry_is_a_cache_miss(tmp_path, monkeypatch):
 
 
 def test_default_cache_preserves_large_split_debug_generation(tmp_path, monkeypatch):
-    # BTRSmith's measured split/debug generation is 327 MB. Exercise the old
+    # BTRGuitar's measured split/debug generation is 327 MB. Exercise the old
     # 256 MiB boundary with real files, not a mocked file-size or capacity check.
     monkeypatch.setenv("BTRC_CACHE_DIR", str(tmp_path))
     unit = "/* debug source map and repeated declarations */\n" * 400_000

@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from src.devex.debug.backend.values import BtrcValuePresenter, LldbLocals
+from src.tools.debug.backend.values import BtrcValuePresenter, LldbLocals
 from tests.unit.debug.test_debug_components import FakeValue, FakeValueType
 
 

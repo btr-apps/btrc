@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from src.devex.debug.backend.frames import GdbMethodFilter, LldbBacktrace
+from src.tools.debug.backend.frames import GdbMethodFilter, LldbBacktrace
 
 SOURCE = Path(__file__).resolve().parents[2] / "native/debug/TraceStep.btrc"
 

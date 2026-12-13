@@ -25,8 +25,8 @@ dev = [
 
 [project.scripts]
 btrcpy = "src.compiler.python.main:main"
-btrc-lsp = "src.devex.lsp.__main__:main"
-btrc-format = "src.devex.formatter.cli:main"
+btrc-lsp = "src.tools.lsp.__main__:main"
+btrc-format = "src.tools.formatter.cli:main"
 
 # The project intentionally imports through the repository-level `src`
 # namespace (for example, `src.compiler.python.main`).  Setuptools' implicit
@@ -37,7 +37,7 @@ btrc-format = "src.devex.formatter.cli:main"
 where = ["."]
 include = ["src*"]
 exclude = [
-    "src.devex.vscode*",
+    "src.tools.vscode*",
 ]
 namespaces = true
 
@@ -96,7 +96,7 @@ extend-exclude = [
     "**/runtime/generated.py",
     "**/gpu/generated.py",
     "**/compiler/btrc/generated/runtime/Catalog.btrc",
-    "**/devex/lsp/catalog/generated.py",
+    "**/tools/lsp/catalog/generated.py",
 ]
 
 [tool.ruff.lint]

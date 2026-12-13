@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from src.devex.debug.runtime import bootstrap
+from src.tools.debug.runtime import bootstrap
 from tests.harness.toolchains import TOOL_TIMEOUT
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -28,7 +28,7 @@ def test_interpreter_probe_imports_the_adapter_and_lldb():
 
     assert owner._can_run_adapter("python", env)
     assert observed == {
-        "command": ["python", "-c", "import lldb; import src.devex.debug.protocol.adapter"],
+        "command": ["python", "-c", "import lldb; import src.tools.debug.protocol.adapter"],
         "options": {
             "env": env,
             "capture_output": True,
@@ -101,7 +101,7 @@ def test_lldb_resolution_drops_the_build_sdk_selectors():
     assert observed["probes"] == [("/usr/bin/python3", adapter_environment)]
     assert execve.call == {
         "path": "/usr/bin/python3",
-        "argv": ["/usr/bin/python3", "-m", "src.devex.debug", "--trace"],
+        "argv": ["/usr/bin/python3", "-m", "src.tools.debug", "--trace"],
         "environment": adapter_environment,
     }
     # The bootstrap's own record of the shell is untouched: only lldb's resolution drops them.
@@ -174,7 +174,7 @@ def test_adapter_imports_with_apple_lldb_python():
 
     env["PYTHONPATH"] = os.pathsep.join((lldb_path.stdout.strip(), str(REPO_ROOT), env.get("PYTHONPATH", "")))
     imported = subprocess.run(
-        ["/usr/bin/python3", "-c", "import lldb; import src.devex.debug.protocol.adapter"],
+        ["/usr/bin/python3", "-c", "import lldb; import src.tools.debug.protocol.adapter"],
         env=env,
         capture_output=True,
         text=True,
@@ -203,10 +203,10 @@ def test_bootstrap_finds_apple_lldb_under_a_build_shell_sdk(tmp_path):
     with pytest.raises(_Executed):
         owner.ensure_lldb()
 
-    assert execve.call["argv"][1:3] == ["-m", "src.devex.debug"]
+    assert execve.call["argv"][1:3] == ["-m", "src.tools.debug"]
     assert not {"DEVELOPER_DIR", "SDKROOT"} & set(execve.call["environment"])
     imported = subprocess.run(
-        [execve.call["path"], "-c", "import lldb; import src.devex.debug.protocol.adapter"],
+        [execve.call["path"], "-c", "import lldb; import src.tools.debug.protocol.adapter"],
         env=execve.call["environment"],
         capture_output=True,
         text=True,

@@ -3,7 +3,7 @@
 glibc declares O_CLOEXEC, O_NOFOLLOW, lstat and realpath only for a feature
 macro, which strict C11 does not set. The Daemon manifest defines _GNU_SOURCE
 for Linux ahead of every include of generated C; the header defines it too,
-so a unit that includes it first on its own (as the SVM build did) compiles.
+so a unit that includes it first on its own (as the BTRVM build did) compiles.
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 
 from src.compiler.python.lexer.lexer import Lexer
 from src.compiler.python.parser.parser import Parser
-from src.devex.lsp.analysis.resolution import LexicalScopeIndex
+from src.tools.lsp.analysis.resolution import LexicalScopeIndex
 from tests.unit.lsp.lsphelp import analyze, get_completions, get_signature_help, pos_of
 
 

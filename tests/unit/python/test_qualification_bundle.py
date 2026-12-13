@@ -314,7 +314,7 @@ def test_a_pull_request_runs_the_unit_shard_and_the_corpus_its_paths_select() ->
     # A non-corpus test directory selects nothing.
     assert list(_rows(manifest.plan("ci.yml", "pr", ["tests/unit/python/test_x.py"]), "tests")) == units
     # Packaging and benchmark changes bring the jobs that exercise them.
-    assert manifest.plan("ci.yml", "pr", ["src/devex/lsp/server.py"])["jobs"] == ["static", "release", "tests"]
+    assert manifest.plan("ci.yml", "pr", ["src/tools/lsp/server.py"])["jobs"] == ["static", "release", "tests"]
     assert manifest.plan("ci.yml", "pr", ["tests/benchmarks/suite.py"])["jobs"] == ["static", "tests", "bench"]
 
 
@@ -368,7 +368,7 @@ def test_macos_and_windows_run_on_a_pull_request_only_when_their_paths_change() 
         "skip-report-windows-win32-native-windows-arm64",
     ]
     assert manifest.plan("windows.yml", "pr", ["tests/native/gui/shell/probes/macos/ShellProbe.m"])["jobs"] == []
-    assert manifest.plan("windows.yml", "lane", ["src/devex/vscode/package.json"])["jobs"] == ["windows"]
+    assert manifest.plan("windows.yml", "lane", ["src/tools/vscode/package.json"])["jobs"] == ["windows"]
     # A platform's expected-skip manifest is read only by that platform's skip gate.
     skips = [".github/ci/expected-skips/macos-hosted.json"]
     assert list(_rows(manifest.plan("macos.yml", "pr", skips), "tests")) == ["unit", "unit-2", "unit-3"]

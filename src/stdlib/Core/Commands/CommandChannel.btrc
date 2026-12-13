@@ -1,6 +1,6 @@
 //! The command channel `btrc-drive` speaks on an app's driver endpoint:
 //! `commands`, `command`, `query`, `undo`, `redo`, `history`, `digest`,
-//! `revision` and `journal`, with the reply fields `docs/devex/drive.md`
+//! `revision` and `journal`, with the reply fields `src/tools/driver/command_channel.py`
 //! lists. `UIAppDriver.attachCommands` answers them in a running app; the
 //! channel itself only maps a request's method and params to reply fields,
 //! so a headless tool can serve it on any transport.

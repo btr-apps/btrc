@@ -1103,7 +1103,7 @@ class ModuleUnitStore:
 class CompilerCache:
     """Own framing, validation, and persistence of complete emitted generations."""
 
-    # Split debug output repeats declarations: the measured BTRSmith generation
+    # Split debug output repeats declarations: the measured BTRGuitar generation
     # is 327 MB. Bound aggregate reads while admitting that real product build.
     MAX_ENTRY_BYTES = 512 * 1024 * 1024
     # The most the complete generations in one cache directory may hold together.

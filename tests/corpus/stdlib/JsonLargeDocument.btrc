@@ -4,7 +4,7 @@
 import Library.Testing.Expect;
 
 class JsonClosureFixture {
-	class string storePath(int index) { return "/nix/store/" + Strings.fromInt(index).padLeft(4, '0') + "-semu-runtime-dependency"; }
+	class string storePath(int index) { return "/nix/store/" + Strings.fromInt(index).padLeft(4, '0') + "-btremu-runtime-dependency"; }
 
 	class JSONValue build(int count) {
 		JSONValue closure = JSONValue.makeObject();
@@ -33,16 +33,16 @@ int main() {
 	string document = closure.document();
 	Expect.intEq(closure.length, 700);
 	Expect.intEq(document.length, 635603);
-	Expect.isTrue(document.startsWith("{\n  \"/nix/store/0000-semu-runtime-dependency\": {\n"));
+	Expect.isTrue(document.startsWith("{\n  \"/nix/store/0000-btremu-runtime-dependency\": {\n"));
 	Expect.isTrue(document.endsWith("\n}\n"));
-	Expect.isTrue(document.indexOf("/nix/store/0000-semu-runtime-dependency") < document.indexOf("/nix/store/0001-semu-runtime-dependency"));
-	Expect.isTrue(document.indexOf("/nix/store/0001-semu-runtime-dependency") < document.indexOf("/nix/store/0699-semu-runtime-dependency"));
+	Expect.isTrue(document.indexOf("/nix/store/0000-btremu-runtime-dependency") < document.indexOf("/nix/store/0001-btremu-runtime-dependency"));
+	Expect.isTrue(document.indexOf("/nix/store/0001-btremu-runtime-dependency") < document.indexOf("/nix/store/0699-btremu-runtime-dependency"));
 
 	JSONValue prettyRoundTrip = JSONValue.parse(document);
 	Expect.isFalse(prettyRoundTrip.isError());
 	Expect.intEq(prettyRoundTrip.length, 700);
 	Expect.strEq(prettyRoundTrip.document(), document);
-	JSONValue last = prettyRoundTrip.get("/nix/store/0699-semu-runtime-dependency");
+	JSONValue last = prettyRoundTrip.get("/nix/store/0699-btremu-runtime-dependency");
 	Expect.intEq(last.get("narSize").asInt(), 1049275);
 	Expect.intEq(last.get("references").length, 3);
 	Expect.intEq(last.get("registration").asString().length, 512);

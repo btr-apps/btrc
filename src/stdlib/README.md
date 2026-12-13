@@ -154,7 +154,7 @@ Packages with behavior worth explaining have their own `README.md`.
 
 The structure-first review of the stdlib, the compilers' stdlib-facing code,
 tests, tools and CI between 2026-10-01 and 2026-10-03 ranked 77 btrc findings
-(`btrc-D001` to `btrc-D077`; the BTRSmith findings are tracked in the BTRSmith
+(`btrc-D001` to `btrc-D077`; the BTRGuitar findings are tracked in the BTRGuitar
 repository). 76 are closed and 1 has a documented exception. Evidence is the
 commit or commits that closed it. The Area column uses the directory names of
 that review, before the library was arranged into domains.
@@ -167,9 +167,6 @@ that review, before the library was arranged into domains.
   both to the Linux shell and deleting those four skip rules.
 - **D044.** `ImageIoCleanup`'s packaged binding is proved only on macOS,
   where the native header reader runs it.
-- **D067.** `tests/fixtures/native-package/Makefile` is standalone so
-  the flake's `native-package-plan` check copies only that directory into its
-  sandbox. Its header comment says so.
 
 | Finding | Severity | Area | Status | Evidence |
 | --- | --- | --- | --- | --- |

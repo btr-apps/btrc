@@ -381,7 +381,7 @@ class Provenance:
     recorded_at: str | None = None
     runner: str | None = None
     btrc_revision: str | None = None
-    btrsmith_revision: str | None = None
+    btrguitar_revision: str | None = None
     frontend: str | None = None
     target_triple: str | None = None
     sdk_build: str | None = None
@@ -414,7 +414,7 @@ class HostProvenance:
             "target_triple": os.environ.get("BTRC_NATIVE_TARGET"),
         }
         if workspace is not None:
-            detected["btrsmith_revision"] = self._run(["git", "rev-parse", "HEAD"], cwd=workspace)
+            detected["btrguitar_revision"] = self._run(["git", "rev-parse", "HEAD"], cwd=workspace)
         if compiler is not None:
             detected["compiler_digest"] = self.digest(compiler)
         if host_platform.system() == "Darwin":

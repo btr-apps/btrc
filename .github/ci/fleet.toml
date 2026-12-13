@@ -1,9 +1,9 @@
 # Declarative capability-based test fleet manifest for btrc.
-# Consumed by .github/ci/fleet.py (ci-local v2) to route jobs by hardware
+# Consumed by .github/ci/fleet.py (btrci v2) to route jobs by hardware
 # capability across FRACTAL-NORTH, M1 Max, STEAM-DECK-OLED, and Hetzner CAX31.
 
 schema = 2
-repo = "schiffy91/btrc"
+repo = "btr-apps/btrc"
 
 [jobs.unit-linux-x64]
 run = "make test-shard-unit"

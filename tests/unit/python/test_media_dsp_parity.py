@@ -101,7 +101,7 @@ def test_media_dsp_format_check() -> None:
     cmd = (
         [formatter, "check", str(DSP_DIR)]
         if formatter
-        else [sys.executable, "-m", "src.devex.formatter", "check", str(DSP_DIR)]
+        else [sys.executable, "-m", "src.tools.formatter", "check", str(DSP_DIR)]
     )
     completed = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=TOOL_TIMEOUT)
     assert completed.returncode == 0, completed.stdout + completed.stderr

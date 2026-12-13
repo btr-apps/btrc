@@ -1,10 +1,10 @@
 #!/bin/bash
 # The D5 batch gate (PLAN.md): every check, sequentially, one log each.
 #
-#   batch_gate.sh <btrc-clone> <logdir> [base-ref] [btrsmith-clone] [--no-c11]
+#   batch_gate.sh <btrc-clone> <logdir> [base-ref] [btrguitar-clone] [--no-c11]
 #
 # Run it under the gate lock: withlock.sh gate batch_gate.sh ... Exit codes,
-# durations and test counts go to <logdir>/summary.txt. The BTRSmith checks use
+# durations and test counts go to <logdir>/summary.txt. The BTRGuitar checks use
 # that clone's flake with btrc overridden to <btrc-clone> (a diagnostic-only
 # pin). test-c11 is rerun once when only the daemon wall-clock deadline failed.
 set -u
@@ -14,7 +14,7 @@ for argument in "$@"; do
   if [ "$argument" = --no-c11 ]; then C11=0; else positional+=("$argument"); fi
 done
 if [ ${#positional[@]} -lt 2 ]; then
-  echo "usage: batch_gate.sh <btrc-clone> <logdir> [base-ref] [btrsmith-clone] [--no-c11]" >&2
+  echo "usage: batch_gate.sh <btrc-clone> <logdir> [base-ref] [btrguitar-clone] [--no-c11]" >&2
   exit 64
 fi
 REPO=${positional[0]} LOG=${positional[1]} BASE=${positional[2]:-origin/main} BSM=${positional[3]:-}
@@ -61,7 +61,7 @@ if [ -n "$BSM" ]; then
   override=(--override-input btrc "path:$REPO")
   step bsm-frontend-check nix develop . "${override[@]}" --command make application-frontend-check
   for frontend in reference selfhost; do
-    step "bsm-library-smoke-$frontend" nix develop . "${override[@]}" --command make btrsmith-library-smoke BTRC_FRONTEND=$frontend
+    step "bsm-library-smoke-$frontend" nix develop . "${override[@]}" --command make btrguitar-library-smoke BTRC_FRONTEND=$frontend
   done
   rm -rf build/tests
 fi

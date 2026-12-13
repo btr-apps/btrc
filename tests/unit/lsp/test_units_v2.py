@@ -15,9 +15,9 @@ from src.compiler.python.syntax.ast.generated import (
     Program,
     RelativePath,
 )
-from src.devex.lsp.protocol.server import BtrcLanguageServer
-from src.devex.lsp.workspace.units import FileUnit
-from src.devex.lsp.workspace.workspace import Composition, Workspace
+from src.tools.lsp.protocol.server import BtrcLanguageServer
+from src.tools.lsp.workspace.units import FileUnit
+from src.tools.lsp.workspace.workspace import Composition, Workspace
 from tests.unit.lsp.lsphelp import compute_diagnostics, get_definition, get_hover_info, pos_of
 
 srv = BtrcLanguageServer(debounce_seconds=0)
@@ -211,7 +211,7 @@ def test_reanalysis_of_cached_imports_is_idempotent(tmp_path):
 def test_warm_keystroke_is_fast(tmp_path):
     import time
 
-    from src.devex.lsp.analysis.document import DocumentAnalyzer
+    from src.tools.lsp.analysis.document import DocumentAnalyzer
 
     main, source = _write_project(tmp_path)
     cold_analyzer = DocumentAnalyzer(Workspace())

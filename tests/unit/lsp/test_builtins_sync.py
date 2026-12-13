@@ -3,10 +3,10 @@
 from pathlib import Path, PureWindowsPath
 
 from src.compiler.codegen.builtins import BuiltinCatalogGenerator, BuiltinStdlibScanner
-from src.devex.lsp.catalog.builtins import BuiltinCatalog
+from src.tools.lsp.catalog.builtins import BuiltinCatalog
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-CHECKED_IN = REPO_ROOT / "src" / "devex" / "lsp" / "catalog" / "generated.py"
+CHECKED_IN = REPO_ROOT / "src" / "tools" / "lsp" / "catalog" / "generated.py"
 
 
 def test_builtin_source_order_is_independent_of_host_path_flavor():
@@ -30,7 +30,7 @@ def test_checked_in_builtins_matches_generator_output():
 
     assert REPO_ROOT.joinpath(*artifact.path.parts) == CHECKED_IN
     assert artifact.content == CHECKED_IN.read_bytes(), (
-        "src/devex/lsp/catalog/generated.py is stale — regenerate it with `make generate`"
+        "src/tools/lsp/catalog/generated.py is stale — regenerate it with `make generate`"
     )
 
 

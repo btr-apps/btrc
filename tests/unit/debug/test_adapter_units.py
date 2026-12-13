@@ -5,7 +5,7 @@ import types
 
 import pytest
 
-from src.devex.debug.toolchain import build as builder
+from src.tools.debug.toolchain import build as builder
 from tests.unit.debug.adapter_test_support import (
     FakeArtifact,
     FakeSession,

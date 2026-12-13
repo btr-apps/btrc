@@ -10,12 +10,12 @@ from pathlib import Path
 
 from lsprotocol import types as lsp
 
-from src.devex.lsp.analysis.document import DocumentAnalysis as AnalysisResult
-from src.devex.lsp.protocol.server import BtrcLanguageServer
-from src.devex.lsp.workspace import cache as unit_cache
-from src.devex.lsp.workspace import units as units_mod
-from src.devex.lsp.workspace.units import FileUnit
-from src.devex.lsp.workspace.workspace import Workspace
+from src.tools.lsp.analysis.document import DocumentAnalysis as AnalysisResult
+from src.tools.lsp.protocol.server import BtrcLanguageServer
+from src.tools.lsp.workspace import cache as unit_cache
+from src.tools.lsp.workspace import units as units_mod
+from src.tools.lsp.workspace.units import FileUnit
+from src.tools.lsp.workspace.workspace import Workspace
 from tests.unit.lsp.lsphelp import SAMPLE, compute_diagnostics, get_completions, get_signature_help, pos_of, uri_to_path
 
 srv = BtrcLanguageServer(debounce_seconds=0)
@@ -373,7 +373,7 @@ def test_lexer_diagnostic_without_tokens_stays_one_char():
 # 10b. packaging hygiene
 # --------------------------------------------------------------------------- #
 
-_PREPARE = REPO_ROOT / "src" / "devex" / "vscode" / "packaging" / "bundle.py"
+_PREPARE = REPO_ROOT / "src" / "tools" / "vscode" / "packaging" / "bundle.py"
 
 
 def _load_prepare():
@@ -392,7 +392,7 @@ def test_extension_bundler_excludes_local_state_and_artifacts(tmp_path):
     (repo / "src" / "stdlib" / "core.btrc").write_text("class Core {}\n")
     (repo / "src" / "language").mkdir(parents=True)
     (repo / "src" / "language" / "grammar.ebnf").write_text("@keywords\n")
-    lsp_dir = repo / "src" / "devex" / "lsp"
+    lsp_dir = repo / "src" / "tools" / "lsp"
     (lsp_dir / ".venv" / "bin").mkdir(parents=True)
     (lsp_dir / ".venv" / "bin" / "python3").write_text("")
     (lsp_dir / ".btrc-cache").mkdir()
@@ -408,13 +408,13 @@ def test_extension_bundler_excludes_local_state_and_artifacts(tmp_path):
     )
     bundler._copy_tree(repo / "src" / "stdlib", bundle / "src" / "stdlib")
     bundler._copy_tree(repo / "src" / "language", bundle / "src" / "language")
-    bundler._copy_tree(lsp_dir, bundle / "src" / "devex" / "lsp")
+    bundler._copy_tree(lsp_dir, bundle / "src" / "tools" / "lsp")
 
     assert (bundle / "src" / "compiler" / "python" / "main.py").exists()
-    assert (bundle / "src" / "devex" / "lsp" / "__main__.py").exists()
+    assert (bundle / "src" / "tools" / "lsp" / "__main__.py").exists()
     assert not (bundle / "src" / "stdlib" / "GUI" / "build").exists()
-    assert not (bundle / "src" / "devex" / "lsp" / ".venv").exists()
-    assert not (bundle / "src" / "devex" / "lsp" / ".btrc-cache").exists()
+    assert not (bundle / "src" / "tools" / "lsp" / ".venv").exists()
+    assert not (bundle / "src" / "tools" / "lsp" / ".btrc-cache").exists()
     assert not list(bundle.rglob("*.a"))
     assert not list(bundle.rglob("*.vsix"))
 

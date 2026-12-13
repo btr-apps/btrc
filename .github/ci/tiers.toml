@@ -161,7 +161,7 @@ workflow = "ci.yml"
 job = "release"
 tiers = ["lane", "main", "extended", "release"]
 changed_tiers = ["pr"]
-changed_paths = ["src/devex/**", "src/compiler/python/pyproject.toml", ".github/ci/linux-ci.sh"]
+changed_paths = ["src/tools/**", "src/compiler/python/pyproject.toml", ".github/ci/linux-ci.sh"]
 
 # The flake's VM check of lib.vmTest needs KVM: a hosted runner has it, and so
 # does a machine of the owner's, whose pass stands in for the job.
@@ -171,7 +171,7 @@ job = "vm-test"
 local = "linux-x86_64"
 tiers = ["main", "extended", "release"]
 changed_tiers = ["pr", "lane"]
-changed_paths = ["nix/lib/**", "src/devex/testkit/**", "tests/native/vm_test/**", "src/stdlib/System/Process/**", "flake.nix", "flake.lock"]
+changed_paths = ["nix/lib/**", "src/tools/testkit/**", "tests/native/vm_test/**", "src/stdlib/System/Process/**", "flake.nix", "flake.lock"]
 
 [[jobs]]
 workflow = "ci.yml"
@@ -677,7 +677,7 @@ changed_tiers = ["pr", "lane"]
 changed_paths = [
   "**/Windows/**",
   "**/*.ps1",
-  "src/devex/vscode/**",
+  "src/tools/vscode/**",
   "tests/native/win_compat*",
   "tests/native/win_compat/**",
   "tests/unit/python/test_native_win_compat.py",

@@ -8,13 +8,13 @@ const {
     HostRuntime,
 } = require(path.resolve(
     __dirname,
-    '..', '..', '..', 'build', 'devex', 'vscode', 'out', 'runtime', 'process.js',
+    '..', '..', '..', 'build', 'tools', 'vscode', 'out', 'runtime', 'process.js',
 ));
 const {
     PythonRuntimeProbe,
 } = require(path.resolve(
     __dirname,
-    '..', '..', '..', 'build', 'devex', 'vscode', 'out', 'runtime', 'python.js',
+    '..', '..', '..', 'build', 'tools', 'vscode', 'out', 'runtime', 'python.js',
 ));
 
 function createPythonSupportProbe(options = {}) {
@@ -339,7 +339,7 @@ test('runtime source contains no synchronous child-process probes', () => {
     const source = fs.readFileSync(
         path.resolve(
             __dirname,
-            '..', '..', '..', 'src', 'devex', 'vscode', 'src', 'runtime', 'python.ts',
+            '..', '..', '..', 'src', 'tools', 'vscode', 'src', 'runtime', 'python.ts',
         ),
         'utf8',
     );

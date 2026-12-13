@@ -1,16 +1,16 @@
 """Local passes: the CI jobs a machine of the owner's reproduces, and a plan without the ones it passed.
 
 A ``[[jobs]]`` entry of ``.github/ci/tiers.toml`` that names ``local = "<platform>"``
-can be reproduced on a machine of that platform, spelled as ``ci-local``
+can be reproduced on a machine of that platform, spelled as ``btrci``
 spells it (``linux-x86_64``, ``macos-arm64``). `LocalJobs` derives
 ``.github/ci/local.json`` from those entries and the workflows themselves: one job
 per matrix row a push to main runs, named as GitHub shows it (``CI / tests
 (unit)``), whose command hands the workflow job's own unconditional ``run``
-steps to ``.github/ci/ci-local-job.sh``, which runs them in a fresh clone of the
-commit. ``ci-local run`` records a pass for that exact commit and ``ci-local
+steps to ``.github/ci/btrci-job.sh``, which runs them in a fresh clone of the
+commit. ``btrci run`` records a pass for that exact commit and ``btrci
 push`` posts it as the commit status ``local/<platform>/<name>``.
 
-In CI, a workflow's ``local`` job (the shared workflow of schiffy91/ci-local)
+In CI, a workflow's ``local`` job (the shared workflow of btr-apps/btrci)
 reports the owner's standing passes among the commit's statuses, and
 `LocalJobs.without_passed` takes each passed job and row out of that
 workflow's plan. `LocalPasses.accepted` is the same filter here, for the
@@ -42,7 +42,7 @@ from tiers import TierJob, TierManifest, TierManifestError
 
 TABLE = Path(".github") / "ci" / "local.json"
 CONTEXT_PREFIX = "local/"
-RUNNER = ".github/ci/ci-local-job.sh"
+RUNNER = ".github/ci/btrci-job.sh"
 # A push to main is the one run whose commit a machine can have passed (a pull request's is
 # its merge commit; a dispatch and a release read no pass), so its rows are the local jobs.
 REFERENCE_TIER = "main"
@@ -284,7 +284,7 @@ class LocalJobs:
         )
 
     def table(self) -> str:
-        """The text of ``.github/ci/local.json``: what ``ci-local`` reads."""
+        """The text of ``.github/ci/local.json``: what ``btrci`` reads."""
 
         jobs = {entry.name: {"platform": entry.platform, "run": entry.run} for entry in self.entries()}
         return json.dumps({"jobs": jobs}, indent=2) + "\n"

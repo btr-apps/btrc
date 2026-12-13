@@ -2114,7 +2114,7 @@ def test_codesign_rejects_other_hosts_or_targets_before_tools(tmp_path, monkeypa
         )
 
 
-@pytest.mark.parametrize("requested", ["BTRSmith Build Signing", "D3D5AA4395E93CC694C136DD3F327DB4DA18D703"])
+@pytest.mark.parametrize("requested", ["BTRGuitar Build Signing", "D3D5AA4395E93CC694C136DD3F327DB4DA18D703"])
 def test_codesign_resolves_existing_local_certificate_without_global_trust(tmp_path, requested):
     from src.runtime.link_plan.native_plan import DarwinSigning, _DarwinSigner
 
@@ -2124,7 +2124,7 @@ def test_codesign_resolves_existing_local_certificate_without_global_trust(tmp_p
     fingerprint = "d3d5aa4395e93cc694c136dd3f327db4da18d703"
     listing = (
         "Policy: Code Signing\n  Matching identities\n"
-        f'  1) {fingerprint.upper()} "BTRSmith Build Signing" (CSSMERR_TP_NOT_TRUSTED)\n'
+        f'  1) {fingerprint.upper()} "BTRGuitar Build Signing" (CSSMERR_TP_NOT_TRUSTED)\n'
         "     1 identities found\n\n  Valid identities only\n     0 valid identities found\n"
     )
     calls = []

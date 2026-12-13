@@ -3,8 +3,8 @@
 from lsprotocol import types as lsp
 
 from src.compiler.python.frontend.sources import StdlibRepository
-from src.devex.lsp.protocol.server import BtrcLanguageServer
-from src.devex.lsp.workspace.workspace import Workspace
+from src.tools.lsp.protocol.server import BtrcLanguageServer
+from src.tools.lsp.workspace.workspace import Workspace
 from tests.unit.lsp.lsphelp import CODE_ACTIONS, WORKSPACE, analyze, compute_diagnostics
 
 srv = BtrcLanguageServer(debounce_seconds=0, compiler_workspace=WORKSPACE)

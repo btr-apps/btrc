@@ -213,11 +213,11 @@ PYTHON_ALLOWED = {
     "src/compiler/python/ir/lowering/native/c.py::CNativeLowerer._native_record_snapshot": (1, NATIVE_CONTRACT),
     "src/compiler/python/ir/lowering/native/objc.py::ObjcNativeLowerer._stored_action_holder": (2, IR_RECORD),
     "src/compiler/python/ir/lowering/native/objc.py::ObjcNativeLowerer._stored_delegate_holder": (1, IR_RECORD),
-    "src/devex/lsp/features/completion.py::CompletionProvider.class_member_items": (1, CLASS_INFO),
-    "src/devex/lsp/features/completion.py::CompletionProvider.members_for_type": (1, CLASS_INFO),
-    "src/devex/lsp/features/hover.py::HoverProvider._format_class_info": (1, CLASS_INFO),
-    "src/devex/lsp/features/hover.py::HoverProvider._try_member_hover": (1, CLASS_INFO),
-    "src/devex/lsp/features/navigation.py::NavigationProvider._classify_symbol": (3, CLASS_INFO),
+    "src/tools/lsp/features/completion.py::CompletionProvider.class_member_items": (1, CLASS_INFO),
+    "src/tools/lsp/features/completion.py::CompletionProvider.members_for_type": (1, CLASS_INFO),
+    "src/tools/lsp/features/hover.py::HoverProvider._format_class_info": (1, CLASS_INFO),
+    "src/tools/lsp/features/hover.py::HoverProvider._try_member_hover": (1, CLASS_INFO),
+    "src/tools/lsp/features/navigation.py::NavigationProvider._classify_symbol": (3, CLASS_INFO),
 }
 
 _BTRC_RAW = re.compile(r"\bfields\(\)|\bfieldsStorage\b|\bfieldsMut\(\)")
@@ -225,7 +225,7 @@ _BTRC_RAW = re.compile(r"\bfields\(\)|\bfieldsStorage\b|\bfieldsMut\(\)")
 _BTRC_METHOD = re.compile(r"^\t(?:(?:public|private|class|static)\s+)*[\w<>?, ]+?\b(\w+)\([^;]*\)\s*\{")
 _COMMENT = re.compile(r"^\s*(?:/\*|\*|//)")
 
-_PYTHON_ROOTS = ("src/compiler/python", "src/devex/lsp")
+_PYTHON_ROOTS = ("src/compiler/python", "src/tools/lsp")
 # IR modules hold IRStructDef.fields, never the AST record.
 _PYTHON_IR_ONLY = ("backend", "verifier.py", "arc_elision.py", "optimizer.py", "nodes.py")
 _DICT_METHODS = frozenset({"get", "items", "keys", "values"})

@@ -21,7 +21,7 @@ from src.compiler.python.frontend.packages import (
     PackageManifestValidator,
     PackageTarget,
 )
-from src.devex.driver import btrc_drive
+from src.tools.driver import btrc_drive
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanError, TargetToolchain
 from tests.harness.native import ProviderSources
 from tests.unit.python.dom_host_fixtures import keep_host_services
@@ -1159,7 +1159,7 @@ def test_shim_clipboard_and_manifest_parity_across_all_platforms() -> None:
     assert "btrc_clear_ui_destructor_dispatcher()" in web_app
 
     # 7. Zero third-party Python imports in btrc_drive.py and the driver modules it imports
-    driver_package = "src.devex.driver"
+    driver_package = "src.tools.driver"
     pending = ["btrc_drive"]
     seen: set[str] = set()
     while pending:
@@ -1167,7 +1167,7 @@ def test_shim_clipboard_and_manifest_parity_across_all_platforms() -> None:
         if name in seen:
             continue
         seen.add(name)
-        source = (REPO / "src/devex/driver" / f"{name}.py").read_text(encoding="utf-8")
+        source = (REPO / "src/tools/driver" / f"{name}.py").read_text(encoding="utf-8")
         for line in source.splitlines():
             stripped = line.strip()
             if stripped.startswith(("import ", "from ")):

@@ -37,14 +37,14 @@
         nixInstallerVersion = "v3.21.5";
         nixInstallerSha256 = "c9368f4bbfbc78ace32bf018cb15534344b33c0161468deddbfcc8a04f7c9a01";
         runtime = "podman";
-        machine = { memory = 24576; cpus = 6; disk = 40; };   # AGENTS.md host capacity: podman-machine-default
+        machine = { memory = 24576; cpus = 6; disk = 40; };   # podman-machine-default
         workspace = "/workspace";
         user = { name = "dev"; uid = 1000; };
         extensions = [ "anthropic.claude-code" "ms-python.python" "jnoortheen.nix-ide" ];
         share = { ssh = true; git = true; gh = true; claude = true; };
         paths = { ssh = ".ssh"; gitconfig = ".gitconfig"; gh = ".config/gh"; claude = ".claude"; };
         claudeCode = { enable = true; version = "2.1.207"; };
-        initialShellCmd = "echo make help && make help";
+        initialShellCmd = "true";
         packages = pkgs: with pkgs; [
           (python314.withPackages (ps: [
             ps.build ps.setuptools
@@ -330,7 +330,7 @@
           "src/runtime/windows-win32/"
           "src/stdlib/"
         ];
-        runtimePrefixes = compilerPrefixes ++ [ "src/devex/formatter/" "src/devex/lsp/" ];
+        runtimePrefixes = compilerPrefixes ++ [ "src/tools/formatter/" "src/tools/lsp/" ];
         sourceSubset = { prefixes, files ? [ ], excludedPrefixes ? [ ] }:
           lib.cleanSourceWith {
             src = ./.;
@@ -347,7 +347,7 @@
                   || lib.hasInfix "/__pycache__/" pathPrefix
                   || lib.hasInfix "/.pytest_cache/" pathPrefix
                   || lib.hasInfix "/.venv/" pathPrefix
-                  || (lib.hasInfix "/build/" pathPrefix && !lib.hasPrefix "src/devex/build/" pathPrefix)
+                  || (lib.hasInfix "/build/" pathPrefix && !lib.hasPrefix "src/tools/build/" pathPrefix)
                   || lib.hasInfix "/node_modules/" pathPrefix
                   || lib.hasSuffix "/.DS_Store" relativePath
                   || lib.any (suffix: lib.hasSuffix suffix relativePath) [
@@ -454,21 +454,21 @@
             "src/compiler/python/lexer/"
             "src/compiler/python/parser/"
             "src/compiler/python/syntax/"
-            "src/devex/formatter/"
+            "src/tools/formatter/"
             "src/language/"
           ];
-          files = [ "src/devex/__init__.py" ];
+          files = [ "src/tools/__init__.py" ];
           excludedPrefixes = [ ];
         };
-        extensionVersion = (builtins.fromJSON (builtins.readFile ./src/devex/vscode/package.json)).version;
+        extensionVersion = (builtins.fromJSON (builtins.readFile ./src/tools/vscode/package.json)).version;
         extensionSource = sourceSubset {
           prefixes = runtimePrefixes ++ [
-            "src/devex/debug/"
-            "src/devex/vscode/"
+            "src/tools/debug/"
+            "src/tools/vscode/"
             "src/runtime/link_plan/"
             "src/runtime/windows-posix/"
           ];
-          files = [ "LICENSE" "flake.lock" "src/devex/__init__.py" ];
+          files = [ "LICENSE" "flake.lock" "src/tools/__init__.py" ];
           excludedPrefixes = [ ];
         };
         lspPython = pkgs.python314.withPackages (ps: [ ps.pygls ps.lsprotocol ]);
@@ -599,10 +599,10 @@
             ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: value:
               ''export ${name}="''${${name}-${value}}"''
             ) (nativeHeaderEnvironment pkgs))}
-            exec python3 -m src.devex.lsp "$@"
+            exec python3 -m src.tools.lsp "$@"
           '';
         };
-        # btrc-format is a btrc program (src/devex/format) that reads sources with the self-hosted
+        # btrc-format is a btrc program (src/tools/format) that reads sources with the self-hosted
         # compiler's lexer, parser and conditional-directive rules, so its source is the formatter, those
         # compiler modules and the stdlib. The reference compiler writes its C and its link plan, as for
         # btrcdoc. The compile flags are the ones btrcc is built with: the single-threaded batch string
@@ -615,7 +615,7 @@
             "src/compiler/btrc/lexer/"
             "src/compiler/btrc/parser/"
             "src/compiler/btrc/syntax/"
-            "src/devex/format/"
+            "src/tools/format/"
             "src/language/"
             "src/runtime/core/"
             "src/runtime/windows-win32/"
@@ -635,7 +635,7 @@
             export BTRC_CACHE_DIR="$TMPDIR/btrc-cache"
             mkdir -p -m 0700 "$BTRC_STATE_DIR" "$BTRC_CACHE_DIR"
             btrcpy --strict-imports --no-cache --batch-runtime --emit-link-plan btrc-format.plan.json \
-              src/devex/format/Main.btrc -o btrc-format.c
+              src/tools/format/Main.btrc -o btrc-format.c
             btrc-native-plan --compile-flag=-O2 --plan btrc-format.plan.json --generated-c btrc-format.c --output btrc-format
             runHook postBuild
           '';
@@ -658,8 +658,8 @@
           text = ''
             root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
             built="$root/build/format/bin/btrc-format"
-            if [ -n "$root" ] && [ -x "$built" ] && [ -f "$root/src/devex/format/Main.btrc" ]; then
-              stale="$(find "$root/src/devex/format" "$root/src/compiler/btrc/frontend" "$root/src/compiler/btrc/generated" \
+            if [ -n "$root" ] && [ -x "$built" ] && [ -f "$root/src/tools/format/Main.btrc" ]; then
+              stale="$(find "$root/src/tools/format" "$root/src/compiler/btrc/frontend" "$root/src/compiler/btrc/generated" \
                 "$root/src/compiler/btrc/lexer" "$root/src/compiler/btrc/parser" "$root/src/compiler/btrc/syntax" \
                 -type f -newer "$built" -print -quit)"
               if [ -z "$stale" ]; then
@@ -668,7 +668,7 @@
               echo "btrc-format: $built is older than $stale; using the Python reference (make format-check rebuilds it)" >&2
             fi
             export PYTHONPATH="${formatterSource}''${PYTHONPATH:+:$PYTHONPATH}"
-            exec ${pkgs.python314}/bin/python3 -m src.devex.formatter "$@"
+            exec ${pkgs.python314}/bin/python3 -m src.tools.formatter "$@"
           '';
         };
         nativePlan = pkgs.writeShellApplication {
@@ -737,14 +737,14 @@
           Cflags: -I${jdk.home}/include -I${jdk.home}/include/${platform}
           Libs: -L${jdk.home}/lib/server -Wl,-rpath,${jdk.home}/lib/server -ljvm
         '';
-        # btrcdoc is a btrc program (src/devex/docgen): the reference compiler
+        # btrcdoc is a btrc program (src/tools/docgen): the reference compiler
         # writes its C and its link plan, and the native plan builds them, as for
         # any package. Its doctests spawn a compiler, so the wrapper names the
         # reference compiler and the native plan this flake built unless the
         # caller chooses others (docs/design/doc-comments.md).
         docgenSource = sourceSubset {
           prefixes = [
-            "src/devex/docgen/"
+            "src/tools/docgen/"
             "src/language/"
             "src/runtime/core/"
             "src/runtime/windows-win32/"
@@ -763,7 +763,7 @@
             export BTRC_STATE_DIR="$TMPDIR/btrc-state"
             export BTRC_CACHE_DIR="$TMPDIR/btrc-cache"
             btrcpy --strict-imports --no-cache --emit-link-plan btrcdoc.plan.json \
-              src/devex/docgen/BtrcdocMain.btrc -o btrcdoc.c
+              src/tools/docgen/BtrcdocMain.btrc -o btrcdoc.c
             btrc-native-plan --plan btrcdoc.plan.json --generated-c btrcdoc.c --output btrcdoc
             runHook postBuild
           '';
@@ -778,7 +778,7 @@
         };
         buildToolSource = sourceSubset {
           prefixes = [
-            "src/devex/build/"
+            "src/tools/build/"
             "src/language/"
             "src/runtime/core/"
             "src/runtime/windows-win32/"
@@ -798,7 +798,7 @@
             export BTRC_CACHE_DIR="$TMPDIR/btrc-cache"
             mkdir -p -m 0700 "$BTRC_STATE_DIR" "$BTRC_CACHE_DIR"
             btrcpy --strict-imports --no-cache --emit-link-plan btrc-build.plan.json \
-              src/devex/build/Main.btrc -o btrc-build.c
+              src/tools/build/Main.btrc -o btrc-build.c
             btrc-native-plan --plan btrc-build.plan.json --generated-c btrc-build.c --output btrc-build
             runHook postBuild
           '';
@@ -812,7 +812,7 @@
         };
         uiPreviewSource = sourceSubset {
           prefixes = [
-            "src/devex/ui_preview/"
+            "src/tools/ui_preview/"
             "src/language/"
             "src/runtime/core/"
             "src/runtime/windows-win32/"
@@ -832,7 +832,7 @@
             export BTRC_CACHE_DIR="$TMPDIR/btrc-cache"
             mkdir -p -m 0700 "$BTRC_STATE_DIR" "$BTRC_CACHE_DIR"
             btrcpy --strict-imports --no-cache --emit-link-plan btrc-ui-preview.plan.json \
-              src/devex/ui_preview/Main.btrc -o btrc-ui-preview.c
+              src/tools/ui_preview/Main.btrc -o btrc-ui-preview.c
             btrc-native-plan --plan btrc-ui-preview.plan.json --generated-c btrc-ui-preview.c --output btrc-ui-preview
             runHook postBuild
           '';
@@ -859,7 +859,7 @@
           pname = "vscode-extension-btrc";
           version = extensionVersion;
           src = extensionSource;
-          sourceRoot = "source/src/devex/vscode";
+          sourceRoot = "source/src/tools/vscode";
           npmDepsHash = "sha256-g9fs0c0LCg+Dohj66C9IA4Q6gsWFocDCzRpWTLHSH+8=";
           npmInstallFlags = [ "--ignore-scripts" ];
           npmRebuildFlags = [ "--ignore-scripts" ];
@@ -921,7 +921,7 @@
         sources = import ./nix/lib/sources.nix;
         # The test library as a package directory, and a source tree with it inside:
         # withTestkit pkgs { name; src; at ? "testkit"; }
-        testkit = ./src/devex/testkit;
+        testkit = ./src/tools/testkit;
         withTestkit = pkgs: import ./nix/lib/with-testkit.nix { inherit pkgs; };
         # vmTest pkgs { name; nodes; scenario; extraFiles; settings; graphical; }
         vmTest = pkgs: import ./nix/lib/vm-test.nix {
@@ -966,7 +966,6 @@
         '';
         native-package-plan = pkgs.runCommand "btrc-native-package-plan-check" {
           nativeBuildInputs = [
-            pkgs.gnumake
             pkgs.jq
             pkgs.stdenv.cc
             self.packages.${system}.btrcc
@@ -981,11 +980,17 @@
           mkdir source
           cp -R ${./tests/fixtures/native-package}/. source/
           chmod -R u+w source
-          make -C source run \
-            TARGET=${nativeTarget} \
-            BTRCPY=${self.packages.${system}.btrcpy}/bin/btrcpy \
-            NATIVE_PLAN=${self.packages.${system}.btrc-native-plan}/bin/btrc-native-plan \
-            CC=cc CXX=c++ PKG_CONFIG=pkg-config
+          (
+            cd source
+            mkdir -p build
+            ${self.packages.${system}.btrcpy}/bin/btrcpy \
+              --no-stdlib --no-cache --target ${nativeTarget} \
+              --emit-link-plan build/native-package.link.json src/Main.btrc -o build/native-package.c
+            ${self.packages.${system}.btrc-native-plan}/bin/btrc-native-plan \
+              --plan build/native-package.link.json --generated-c build/native-package.c \
+              --output build/native-package --cc cc --cxx c++ --pkg-config pkg-config
+            ./build/native-package
+          )
           (
             cd source
             ${self.packages.${system}.btrcc}/bin/btrcc \

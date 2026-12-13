@@ -6,12 +6,12 @@ import Library.Core.Text.Strings;
 import Library.System.FileSystem;
 import Library.Testing;
 
-import ../../../../src/devex/docgen/CommentScanner.btrc;
-import ../../../../src/devex/docgen/DeclExtractor.btrc;
-import ../../../../src/devex/docgen/DocModel.btrc;
-import ../../../../src/devex/docgen/DoctestRunner.btrc;
-import ../../../../src/devex/docgen/LspCatalogEmitter.btrc;
-import ../../../../src/devex/docgen/SiteRenderer.btrc;
+import ../../../../src/tools/docgen/CommentScanner.btrc;
+import ../../../../src/tools/docgen/DeclExtractor.btrc;
+import ../../../../src/tools/docgen/DocModel.btrc;
+import ../../../../src/tools/docgen/DoctestRunner.btrc;
+import ../../../../src/tools/docgen/LspCatalogEmitter.btrc;
+import ../../../../src/tools/docgen/SiteRenderer.btrc;
 
 DocComment commentOf(string text) { return DocTagReader.read(DocBlock(false, text, 1, 1, 0)); }
 

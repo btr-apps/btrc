@@ -8,7 +8,7 @@ from lsprotocol import types as lsp
 
 from src.compiler.python.lexer.lexer import Lexer
 from src.compiler.python.parser.parser import Parser
-from src.devex.lsp.analysis.document import DocumentAnalysis as AnalysisResult
+from src.tools.lsp.analysis.document import DocumentAnalysis as AnalysisResult
 from tests.unit.lsp.lsphelp import SIGNATURE_HELP as sighelp
 from tests.unit.lsp.lsphelp import (
     get_completions,

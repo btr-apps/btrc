@@ -8,7 +8,7 @@ const {
     ProcessTree,
 } = require(path.resolve(
     __dirname,
-    '..', '..', '..', 'build', 'devex', 'vscode', 'out', 'runtime', 'process.js',
+    '..', '..', '..', 'build', 'tools', 'vscode', 'out', 'runtime', 'process.js',
 ));
 
 // A Windows tree kill finishes in the background when taskkill outruns the

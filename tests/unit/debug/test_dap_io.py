@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from src.devex.debug.protocol.transport import DapProtocolError, DapReader, DapWriter
+from src.tools.debug.protocol.transport import DapProtocolError, DapReader, DapWriter
 
 
 def _frame(message):

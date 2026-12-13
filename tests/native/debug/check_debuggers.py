@@ -17,7 +17,7 @@ class DebuggerProof:
     def __init__(self, root: Path):
         self.root = root
         self.program = root / "program"
-        self.bootstrap = f"import sys; sys.path.insert(0, {str(ROOT)!r}); import src.devex.debug.backend.frames"
+        self.bootstrap = f"import sys; sys.path.insert(0, {str(ROOT)!r}); import src.tools.debug.backend.frames"
         shutil.copyfile(FIXTURES / "TraceStep.btrc", root / "TraceStep.btrc")
         main = (FIXTURES / "Main.btrc").read_text()
         (root / "Main.btrc").write_text(main.replace("TracePoint.btrc", "TraceStep.btrc"))
@@ -65,7 +65,7 @@ class DebuggerProof:
             ["--nx", "--batch", "-iex", "set auto-load off"],
             "-ex",
             [
-                f"python {self.bootstrap}; src.devex.debug.backend.frames.GdbMethodFilter.install()",
+                f"python {self.bootstrap}; src.tools.debug.backend.frames.GdbMethodFilter.install()",
                 "break TraceStep.btrc:4",
                 "run",
                 "bt 2",
@@ -82,7 +82,7 @@ class DebuggerProof:
             "-o",
             [
                 f"script {self.bootstrap}",
-                "command script add -c src.devex.debug.backend.frames.LldbBacktrace btrc-bt",
+                "command script add -c src.tools.debug.backend.frames.LldbBacktrace btrc-bt",
                 "breakpoint set --file TraceStep.btrc --line 4",
                 "run",
                 "btrc-bt",

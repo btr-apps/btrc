@@ -85,7 +85,7 @@ def test_runtime_is_product_neutral_and_keeps_callback_mechanics_private() -> No
     assert "btrcRealtimeClipTransportProcess" in private_runtime
     assert "@realtime static int btrcRealtimeClipTransportRenderRaw" in private_runtime
     assert "struct BtrcRealtimeClipTransportContext" in private_runtime
-    assert "BTRSmith" not in public_api + private_runtime
+    assert "BTRGuitar" not in public_api + private_runtime
     exports = tomllib.loads(MANIFEST.read_text())["package"]["exports"]
     assert exports == [
         "RealtimeClipPractice",

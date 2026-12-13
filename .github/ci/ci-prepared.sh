@@ -12,7 +12,7 @@
 #
 # restore loads the image when its archive is there and builds it with `make
 # devcontainer` when it is not, which is what a local job in a fresh clone
-# does (.github/ci/ci-local-job.sh; that script keeps compilers between clones
+# does (.github/ci/btrci-job.sh; that script keeps compilers between clones
 # itself). It then unpacks the compilers into build/test-btrcc. A compiler is
 # used only when its key matches the tree and the toolchain that would build
 # it (tests/harness/cache.py), so an archive from another commit costs a

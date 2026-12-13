@@ -12,12 +12,12 @@ from src.compiler.python.frontend.packages import PackageFileStore
 from src.compiler.python.frontend.sources import SourceFileReader, SourceReadError
 from src.compiler.python.syntax.ast.codec import AstJsonCodec
 from src.compiler.python.syntax.ast.generated import ClassDecl, StructDecl
-from src.devex.lsp.workspace import cache as unit_cache
-from src.devex.lsp.workspace import units
-from src.devex.lsp.workspace import workspace as workspace_module
-from src.devex.lsp.workspace.cache import FileUnitCacheCodec, UnitCache
-from src.devex.lsp.workspace.units import FileUnit
-from src.devex.lsp.workspace.workspace import Workspace
+from src.tools.lsp.workspace import cache as unit_cache
+from src.tools.lsp.workspace import units
+from src.tools.lsp.workspace import workspace as workspace_module
+from src.tools.lsp.workspace.cache import FileUnitCacheCodec, UnitCache
+from src.tools.lsp.workspace.units import FileUnit
+from src.tools.lsp.workspace.workspace import Workspace
 
 AST_CODEC = AstJsonCodec()
 

@@ -1,5 +1,5 @@
 /* A Lightroom Classic catalog in miniature: the tables, columns and joins
- * photo-editor's migrator reads from a .lrcat file. The catalog is written
+ * btrphoto's migrator reads from a .lrcat file. The catalog is written
  * with the wrapper, closed, reopened read-only and queried. Lightroom
  * declares most columns without a type, which the schema here keeps. */
 import Library.Core.Collections.Vector;

@@ -1,6 +1,6 @@
 """The LSP catalog's documentation strings and the two files that hold them.
 
-``btrcdoc catalog`` writes ``src/devex/lsp/catalog/docs.toml`` from the
+``btrcdoc catalog`` writes ``src/tools/lsp/catalog/docs.toml`` from the
 stdlib's ``///`` comments and ``src/language/builtins_docs.toml`` documents the
 keywords, intrinsic functions and members the language defines without stdlib
 source. The catalog generator reads both; a stdlib member neither names keeps
@@ -26,7 +26,7 @@ from src.compiler.codegen.builtins import (
     BuiltinMethodSpec,
 )
 from src.compiler.codegen.vocabulary import LanguageVocabulary
-from src.devex.lsp.catalog import generated
+from src.tools.lsp.catalog import generated
 
 REPO = Path(__file__).resolve().parents[3]
 SPAN = ("length", "isEmpty", "isValid", "tryGet", "trySet")
@@ -124,7 +124,7 @@ def test_every_keyword_and_intrinsic_function_is_documented_with_its_role() -> N
 
 
 def test_the_placeholders_left_are_the_members_still_to_document() -> None:
-    source = (REPO / "src/devex/lsp/catalog/generated.py").read_text(encoding="utf-8")
+    source = (REPO / "src/tools/lsp/catalog/generated.py").read_text(encoding="utf-8")
     rows = re.findall(r'BuiltinMemberSpec\("(\w+)", [^\n]*?(?:, "|doc=")([^"\n]*)"\),\n', source)
     assert rows
     placeholders = [name for name, doc in rows if doc == name]

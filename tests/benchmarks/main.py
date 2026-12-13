@@ -55,7 +55,7 @@ class BenchCommand:
                 metavar="WORKSPACE",
                 help="also guard the cold --jobs 1 module-unit compile peak of this pinned workspace (repeatable)",
             )
-            command.add_argument("--peak-entry", default="src/BTRSmith.btrc", help="workload entry, relative to it")
+            command.add_argument("--peak-entry", default="src/BTRGuitar.btrc", help="workload entry, relative to it")
             command.add_argument("--peak-target", help="workload --target (default: this host's)")
             command.add_argument("--peak-samples", type=int, default=1, help="workload compiles per peak (lowest wins)")
 

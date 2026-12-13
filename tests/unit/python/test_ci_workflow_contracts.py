@@ -28,7 +28,7 @@ from tiers import TierManifest
 WORKFLOWS = REPO / ".github/workflows"
 UPLOAD_ARTIFACT = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
 # Every repository that takes local passes reads them through this one workflow, pinned by commit.
-LOCAL_PASSES = "schiffy91/ci-local/.github/workflows/local-passes.yml@46bebec22a3affc1be02f115640488afdbbcf31a"
+LOCAL_PASSES = "btr-apps/btrci/.github/workflows/local-passes.yml@46bebec22a3affc1be02f115640488afdbbcf31a"
 SETUP_NODE = "actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e"
 SKIP_REPORTS = "build/skip-report*.json"
 
@@ -331,7 +331,7 @@ def _parsed(name: str) -> dict[str, object]:
 # never on a pull request, whose code must not reach its secrets.
 CORE_WORKFLOWS = ("ci.yml", "macos.yml", "windows.yml")
 PUBLISHING_WORKFLOWS = ("cache.yml",)
-LANE_WORKFLOWS = ("host-*.yml", "windows-*.yml", "ios.yml", "android.yml", "stdlib.yml")
+LANE_WORKFLOWS = ("host-*.yml", "windows-*.yml", "ios.yml", "android.yml")
 DISPATCH_ONLY_WORKFLOWS = ("windows-msvc-probe.yml", "acceptance-x86.yml", "docs.yml")
 TAG_WORKFLOWS = ("release.yml",)
 
@@ -1127,7 +1127,7 @@ def _classify(tmp_path: Path, event: str, head: str = "", files: tuple[str, ...]
     environment = {
         **os.environ,
         "FAKE_GH": str(tmp_path),
-        "GITHUB_REPOSITORY": "schiffy91/btrc",
+        "GITHUB_REPOSITORY": "btr-apps/btrc",
         "GITHUB_OUTPUT": str(output),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
         "EVENT": event,
@@ -1190,8 +1190,8 @@ def _plan(
         "EVENT": event,
         "CALLED_TIER": called_tier,
         "PASSED": passed,
-        "GITHUB_REPOSITORY": "schiffy91/btrc",
-        "GITHUB_REPOSITORY_OWNER": "schiffy91",
+        "GITHUB_REPOSITORY": "btr-apps/btrc",
+        "GITHUB_REPOSITORY_OWNER": "btr-apps",
         "GITHUB_SHA": "c" * 40,
         "GITHUB_OUTPUT": str(output),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
@@ -1616,20 +1616,20 @@ def test_windows_ci_runs_and_uploads_the_extracted_zip() -> None:
 
     assert SETUP_NODE in job
     assert 'node-version: "22.23.1"' in job
-    assert "cache-dependency-path: src/devex/vscode/package-lock.json" in job
+    assert "cache-dependency-path: src/tools/vscode/package-lock.json" in job
     extension = _step_containing(job, "npm test")
     assert "working-directory:" not in extension
     assert (
         "python -m src.compiler.build stage-package build/python-package && python -m pip install './build/python-package[dev]'"
         in extension
     )
-    assert "node src/devex/vscode/packaging/prepare.js" in extension
-    assert "cd build/devex/vscode" in extension
+    assert "node src/tools/vscode/packaging/prepare.js" in extension
+    assert "cd build/tools/vscode" in extension
     assert "npm ci" in extension
     assert "npm run package" in extension
     assert 'ZipFile("dist/btrc.vsix")' in extension
     assert '"extension/out/extension.js"' in extension
-    assert '"extension/server/src/devex/debug/__main__.py"' in extension
+    assert '"extension/server/src/tools/debug/__main__.py"' in extension
     assert '"extension/server/vendor/pygls/__init__.py"' in extension
     assert "python -m zipfile -e" in job
     assert "btrcc-windows-smoke" in job
@@ -3157,7 +3157,7 @@ def test_each_local_job_is_its_workflow_jobs_unconditional_steps() -> None:
                     expected[name] = value
         assert dict(entry.environment) == expected, entry.name
         assert shlex.split(entry.run) == [
-            ".github/ci/ci-local-job.sh",
+            ".github/ci/btrci-job.sh",
             *(f"{name}={value}" for name, value in entry.environment),
             "--",
             *commands,
@@ -3179,8 +3179,8 @@ def test_each_local_job_is_its_workflow_jobs_unconditional_steps() -> None:
         "nix develop --command make NIX= BTRC_TEST_TRANSPILE_TIMEOUT=600 "
         "E40_FRONTEND=selfhost E40_VARIANT=sanitized test-e40-macos"
     )
-    script = (REPO / ".github/ci/ci-local-job.sh").read_text(encoding="utf-8")
-    assert os.access(REPO / ".github/ci/ci-local-job.sh", os.X_OK)
+    script = (REPO / ".github/ci/btrci-job.sh").read_text(encoding="utf-8")
+    assert os.access(REPO / ".github/ci/btrci-job.sh", os.X_OK)
     assert 'export CI=true GITHUB_WORKSPACE="$PWD" GITHUB_SHA="$commit" RUNNER_TEMP="$work/temp"' in script
     assert 'git clone --quiet --no-hardlinks --no-checkout "$root" "$work/workspace"' in script
     assert 'bash -e -c "$step"' in script

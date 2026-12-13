@@ -21,8 +21,8 @@ REPO = Path(__file__).resolve().parents[3]
 GENERATED_PATHS = (
     REPO / "src/compiler/python/syntax/ast/generated.py",
     REPO / "src/compiler/btrc/generated/ast/Node.btrc",
-    REPO / "src/devex/lsp/catalog/generated.py",
-    REPO / "src/devex/vscode/config/grammar.json",
+    REPO / "src/tools/lsp/catalog/generated.py",
+    REPO / "src/tools/vscode/config/grammar.json",
     REPO / "src/stdlib/btrc.symbols",
 )
 HOSTED_ABI = REPO / "src/compiler/btrc/generated/hosted_abi"

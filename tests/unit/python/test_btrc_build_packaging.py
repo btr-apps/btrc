@@ -1,4 +1,4 @@
-"""`btrc-build bundle`, `watch` and `update` (`src/devex/build/`).
+"""`btrc-build bundle`, `watch` and `update` (`src/tools/build/`).
 
 Covers:
 1. `[bundle]` and `[update]` manifest validation, including unknown keys.

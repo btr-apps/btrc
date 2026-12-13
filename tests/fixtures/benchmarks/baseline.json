@@ -22,13 +22,13 @@
           "peak_workloads": [
             {
               "workspace": "~/.cache/btrc/bsm-measure",
-              "entry": "src/BTRSmith.btrc",
+              "entry": "src/BTRGuitar.btrc",
               "target": "macos-arm64"
             }
           ],
           "revision": "e13f7c1",
           "recorded_at": "2026-10-01T07:45:18+00:00",
-          "note": "btrcc-65057cb (compiler sources identical to 464a643); BTRSmith measured from a byte-identical copy of the pinned measurement workspace, 3,184,167,552 bytes against the M11 record's 3,184,183,936; program peaks measured 2026-10-01T07:49:54+00:00",
+          "note": "btrcc-65057cb (compiler sources identical to 464a643); BTRGuitar measured from a byte-identical copy of the pinned measurement workspace, 3,184,167,552 bytes against the M11 record's 3,184,183,936; program peaks measured 2026-10-01T07:49:54+00:00",
           "metrics": [
             "btrcc.compile.BenchArc_peak",
             "btrcc.compile.BenchCollections_peak",
@@ -41,7 +41,7 @@
             "btrcc.compile.RunDispatch_peak",
             "btrcc.compile.RunExceptions_peak",
             "btrcc.compile.RunStrings_peak",
-            "btrcc.workload.BTRSmith_peak"
+            "btrcc.workload.BTRGuitar_peak"
           ]
         }
       ],
@@ -131,7 +131,7 @@
         "btrcc.phase.CompileStdlibHeavy.visibility-index_ms": 2.683,
         "btrcc.phase.CompileStdlibHeavy.visibility_ms": 10.027,
         "btrcc.startup_ms": 4.397,
-        "btrcc.workload.BTRSmith_peak": 3184167552,
+        "btrcc.workload.BTRGuitar_peak": 3184167552,
         "c.BenchArc.bytes": 62290,
         "c.BenchArc.lines": 1505,
         "c.BenchArc.parity": 1,

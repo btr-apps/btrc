@@ -8,8 +8,8 @@ import pytest
 
 from src.compiler.python.analyzer.types import TypeIdentity
 from src.compiler.python.syntax.ast.generated import TypeExpr
-from src.devex.debug.backend.lldb import LldbSession
-from src.devex.debug.backend.symbols import LinuxTrace, MethodSymbol, TraceFrame
+from src.tools.debug.backend.lldb import LldbSession
+from src.tools.debug.backend.symbols import LinuxTrace, MethodSymbol, TraceFrame
 
 SOURCE = Path(__file__).resolve().parents[2] / "native/debug/TracePoint.btrc"
 

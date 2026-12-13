@@ -2,7 +2,7 @@
 
 The app (tests/fixtures/commands/Notes.btrc --window) runs with a driver
 socket and a per-run BTRC_DRIVER_TOKEN, as `btrc-drive cuj` starts it. The
-test speaks the channel in docs/devex/drive.md directly: once it runs the
+test speaks the channel in src/tools/driver/command_channel.py directly: once it runs the
 journey through `command`, once through a click on the Add Note button and the
 Primary+N shortcut, and the two runs' journals must hold the same calls from
 the expected sources. Undo through the channel restores the digest exactly,

@@ -307,7 +307,7 @@ class TierManifest:
         reports = reader.names("reports", set(REPORT_KINDS))
         local = reader.optional_text("local")
         if local is not None and not _PLATFORM.match(local):
-            raise TierManifestError(f"{where}.local: a platform as ci-local spells it, such as linux-x86_64")
+            raise TierManifestError(f"{where}.local: a platform as btrci spells it, such as linux-x86_64")
         tests = reader.strings("tests")
         if not all(pattern.removeprefix("!").startswith("tests/") for pattern in tests):
             raise TierManifestError(f"{where}.tests: each glob names files under tests/")

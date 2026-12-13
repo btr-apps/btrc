@@ -2,7 +2,7 @@
 # attribute here is the whole change: the Makefile and the cache workflow read this file.
 #
 # This repository is the compiler, so its cache is the one that matters most: every
-# consumer (btrsmith, semu, and the NixOS configuration through them) needs btrcpy,
+# consumer (btrguitar, btremu, and the NixOS configuration through them) needs btrcpy,
 # btrcc and btrc-native-plan before it can build a single line of its own.
 {
   cache = {

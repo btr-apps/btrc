@@ -25,12 +25,12 @@ processes that do not already trust each other first meet over
 ## The ring
 
 ```btrc
-ShmRingBuffer.remove("semu-actions");
-ShmRingBuffer producer = ShmRingBuffer.create("semu-actions", 65536, SHM_RING_SINGLE_PRODUCER, SHM_RING_PRODUCER);
+ShmRingBuffer.remove("btremu-actions");
+ShmRingBuffer producer = ShmRingBuffer.create("btremu-actions", 65536, SHM_RING_SINGLE_PRODUCER, SHM_RING_PRODUCER);
 producer.tryWrite(record);                       // false when the ring is full; never waits
 
 // In the other process:
-ShmRingBuffer? opened = ShmRingBuffer.open("semu-actions", SHM_RING_CONSUMER);
+ShmRingBuffer? opened = ShmRingBuffer.open("btremu-actions", SHM_RING_CONSUMER);
 if (opened == null) { return; }                  // not created yet; try again later
 ShmRingBuffer consumer = opened;
 Bytes? next = consumer.tryRead();                // null when nothing is ready

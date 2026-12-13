@@ -1,7 +1,7 @@
-"""Tests for the pure-BTRC declarative `btrc-build` CLI (`src/devex/build/`).
+"""Tests for the pure-BTRC declarative `btrc-build` CLI (`src/tools/build/`).
 
 Covers:
-1. Compiling `src/devex/build/Main.btrc` into a real native binary with zero
+1. Compiling `src/tools/build/Main.btrc` into a real native binary with zero
    `-Wall -Wextra` warnings and `btrc-format check` compliance.
 2. Extended `btrc.toml` parsing (workspace, defaults, multiple `[bin.*]`,
    glob + runner `[tests.*]`, `[checks]` pure + layering rules, `[task.*]`,
@@ -33,7 +33,7 @@ import pytest
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, RUN_TIMEOUT, TOOL_TIMEOUT, TRANSPILE_TIMEOUT
 
 REPO = Path(__file__).resolve().parents[3]
-BUILD_PKG_DIR = REPO / "src" / "devex" / "build"
+BUILD_PKG_DIR = REPO / "src" / "tools" / "build"
 BUILD_MAIN = BUILD_PKG_DIR / "Main.btrc"
 
 
@@ -60,7 +60,7 @@ def _repo_python_env(extra: dict[str, str] | None = None) -> dict[str, str]:
 
 
 def _compile_btrc_build(output_dir: Path) -> tuple[Path, subprocess.CompletedProcess[str]]:
-    """Compile `src/devex/build/Main.btrc` with `btrcpy` + `btrc-native-plan`."""
+    """Compile `src/tools/build/Main.btrc` with `btrcpy` + `btrc-native-plan`."""
     output_dir.mkdir(parents=True, exist_ok=True)
     generated_c = output_dir / "btrc-build.c"
     link_plan = output_dir / "btrc-build.plan.json"
@@ -170,7 +170,7 @@ def _format_paths(paths: list[Path]) -> None:
         else [
             sys.executable,
             "-m",
-            "src.devex.formatter",
+            "src.tools.formatter",
             "write",
             *[str(p) for p in paths],
         ]
@@ -366,7 +366,7 @@ class TestBuildCliCompilationAndHygiene:
         for subcmd in ("build", "test", "check", "run", "task", "clean", "list"):
             assert subcmd in res.stdout
 
-    def test_devex_build_passes_format_check(self) -> None:
+    def test_tools_build_passes_format_check(self) -> None:
         fmt = shutil.which("btrc-format")
         cmd = (
             [fmt, "check", str(BUILD_PKG_DIR)]
@@ -374,7 +374,7 @@ class TestBuildCliCompilationAndHygiene:
             else [
                 sys.executable,
                 "-m",
-                "src.devex.formatter",
+                "src.tools.formatter",
                 "check",
                 str(BUILD_PKG_DIR),
             ]
@@ -384,7 +384,7 @@ class TestBuildCliCompilationAndHygiene:
         )
         assert res.returncode == 0, f"btrc-format check failed:\n{res.stdout}\n{res.stderr}"
 
-    def test_devex_build_passes_its_own_pure_check(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+    def test_tools_build_passes_its_own_pure_check(self, btrc_build_bin: Path, tmp_path: Path) -> None:
         proto_manifest = tmp_path / "self-check.toml"
         _write_text(
             proto_manifest,
@@ -393,7 +393,7 @@ class TestBuildCliCompilationAndHygiene:
 [checks]
 format = false
 pure_btrc = true
-pure_roots = ["src/devex/build"]
+pure_roots = ["src/tools/build"]
 """,
         )
         res = _run_cli(

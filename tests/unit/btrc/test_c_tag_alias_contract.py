@@ -26,7 +26,7 @@ from tests.harness.toolchains import HOST_C_COMPILERS, TRANSPILE_TIMEOUT
 from tests.unit.btrc.dual_frontend_harness import build_and_run_strict, compile_both
 
 REPO = Path(__file__).resolve().parents[3]
-PYTHON_ROOTS = (REPO / "src/compiler/python", REPO / "src/devex")
+PYTHON_ROOTS = (REPO / "src/compiler/python", REPO / "src/tools")
 BTRC_ROOT = REPO / "src/compiler/btrc"
 
 # The index, and the read-only copy CTypeLowerer keeps; a dict() copy is not

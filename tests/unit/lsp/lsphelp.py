@@ -6,17 +6,17 @@ same compiler front-end the server uses, then assert concrete positions.
 
 from lsprotocol import types as lsp
 
-from src.devex.lsp.analysis.document import DocumentAnalysis, DocumentAnalyzer, DocumentText
-from src.devex.lsp.analysis.resolution import SemanticResolver
-from src.devex.lsp.catalog.builtins import BuiltinCatalog
-from src.devex.lsp.features.code_actions import CodeActionProvider
-from src.devex.lsp.features.completion import CompletionProvider
-from src.devex.lsp.features.hover import HoverProvider
-from src.devex.lsp.features.navigation import NavigationProvider
-from src.devex.lsp.features.semantic_tokens import TOKEN_TYPES, SemanticTokenProvider
-from src.devex.lsp.features.signature_help import SignatureHelpProvider
-from src.devex.lsp.features.symbols import SymbolProvider
-from src.devex.lsp.workspace.workspace import Workspace
+from src.tools.lsp.analysis.document import DocumentAnalysis, DocumentAnalyzer, DocumentText
+from src.tools.lsp.analysis.resolution import SemanticResolver
+from src.tools.lsp.catalog.builtins import BuiltinCatalog
+from src.tools.lsp.features.code_actions import CodeActionProvider
+from src.tools.lsp.features.completion import CompletionProvider
+from src.tools.lsp.features.hover import HoverProvider
+from src.tools.lsp.features.navigation import NavigationProvider
+from src.tools.lsp.features.semantic_tokens import TOKEN_TYPES, SemanticTokenProvider
+from src.tools.lsp.features.signature_help import SignatureHelpProvider
+from src.tools.lsp.features.symbols import SymbolProvider
+from src.tools.lsp.workspace.workspace import Workspace
 
 WORKSPACE = Workspace()
 ANALYZER = DocumentAnalyzer(WORKSPACE)

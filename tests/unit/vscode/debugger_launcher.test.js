@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const extensionBuild = path.resolve(__dirname, '..', '..', '..', 'build', 'devex', 'vscode');
+const extensionBuild = path.resolve(__dirname, '..', '..', '..', 'build', 'tools', 'vscode');
 const {
     DebugLaunchResolver,
 } = require(path.join(extensionBuild, 'out', 'debugger', 'launcher.js'));
@@ -51,9 +51,9 @@ function resolver(extensionPath, workspaceRoot, supportsPython = async () => tru
 
 test('findDebugAdapterLaunch prefers the bundled adapter package', () => {
     const ext = tmp();
-    touch(path.join(ext, 'server', 'src', 'devex', 'debug', '__main__.py'));
+    touch(path.join(ext, 'server', 'src', 'tools', 'debug', '__main__.py'));
     assert.deepEqual(resolver(ext, undefined).resolveAdapter(), {
-        args: ['-m', 'src.devex.debug'],
+        args: ['-m', 'src.tools.debug'],
         cwd: path.join(ext, 'server'),
     });
 });
@@ -61,9 +61,9 @@ test('findDebugAdapterLaunch prefers the bundled adapter package', () => {
 test('findDebugAdapterLaunch finds the dev-checkout package in the workspace', () => {
     const ext = tmp();
     const ws = tmp();
-    touch(path.join(ws, 'src', 'devex', 'debug', '__main__.py'));
+    touch(path.join(ws, 'src', 'tools', 'debug', '__main__.py'));
     assert.deepEqual(resolver(ext, ws).resolveAdapter(), {
-        args: ['-m', 'src.devex.debug'],
+        args: ['-m', 'src.tools.debug'],
         cwd: ws,
     });
 });

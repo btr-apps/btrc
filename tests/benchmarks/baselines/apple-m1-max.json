@@ -507,8 +507,8 @@
       "encoded_bytes": 454611,
       "iterations": 25
     },
-    "svm_frame_pacing": {
-      "source": "tests/benchmarks/apps/SvmFramePacingBench.btrc",
+    "btrvm_frame_pacing": {
+      "source": "tests/benchmarks/apps/BtrvmFramePacingBench.btrc",
       "checksum": "7758963847475875317",
       "total_ms": {
         "median": 1.549,

@@ -40,7 +40,7 @@ def test_gpu_packages_and_runtime_have_no_compatibility_inputs():
         path = ROOT / os.fsdecode(entry)
         if path.suffix == ".md" or not path.is_file():
             continue
-        if entry == b"src/devex/migrate.py":
+        if entry == b"src/tools/migrate.py":
             continue
         assert not RETIRED.search(entry), path
         for line in path.read_bytes().splitlines():

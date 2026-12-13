@@ -19,9 +19,9 @@ from typing import Any
 
 import pytest
 
-from src.devex.driver.btrc_drive import ManagedAppSession, StdioMcpServer
-from src.devex.driver.command_channel import compare_step_journals, json_subset_matches, json_values_match
-from src.devex.driver.cuj import load_journey, run_journey, validate_journey
+from src.tools.driver.btrc_drive import ManagedAppSession, StdioMcpServer
+from src.tools.driver.command_channel import compare_step_journals, json_subset_matches, json_values_match
+from src.tools.driver.cuj import load_journey, run_journey, validate_journey
 
 REPO = Path(__file__).resolve().parents[3]
 BTRC_DRIVE = REPO / "bin" / "btrc-drive"

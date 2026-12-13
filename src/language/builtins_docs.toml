@@ -5,7 +5,7 @@
 # string, Atomic, Span and the collection intrinsics. The LSP catalog generator
 # (src/compiler/codegen/builtins.py) reads this file and requires an entry for
 # each of them; a member declared in stdlib source is documented there
-# instead, and btrcdoc carries its text into src/devex/lsp/catalog/docs.toml.
+# instead, and btrcdoc carries its text into src/tools/lsp/catalog/docs.toml.
 #
 # schema-version 2: three kinds of table, each holding strings only.
 #   [[keywords]]   name, doc        every keyword of src/language/grammar.ebnf

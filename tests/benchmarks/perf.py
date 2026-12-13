@@ -2,7 +2,7 @@
 
     python3 -m tests.benchmarks.perf src/compiler/btrc/BtrccMain.btrc --json build/perf/self.json
 
-BTRSmith's bucket-1 budgets (cold, body, instance and interface edits, no-op,
+BTRGuitar's bucket-1 budgets (cold, body, instance and interface edits, no-op,
 touch, batch, release, memory, worker sweeps, and the self-compile and corpus
 scaling workloads, on either frontend) belong to tests/benchmarks/budget_bench.py, which
 samples and verifies them as PLAN.md's acceptance tables require. This tool
@@ -16,7 +16,7 @@ links using the production native-plan adapter. Dev uses source mapping and
 relink the existing plan; they are not whole-product no-op measurements.
 Raw logs, operation reports and binaries remain in the reported run directory.
 
-    python3 -m tests.benchmarks.perf --cprofile --frontend reference --workspace <BTRSmith> --json build/perf/attribution.json
+    python3 -m tests.benchmarks.perf --cprofile --frontend reference --workspace <BTRGuitar> --json build/perf/attribution.json
 
 attributes the reference compiler's time instead (ReferenceAttribution, PLAN.md
 Stage 6 `perf-ref-attribution`). On a copy of the workspace, or budget_bench's
@@ -1484,11 +1484,11 @@ class ReferenceAttribution:
         parser.add_argument("--cprofile", action="store_true", required=True, help="attribute reference time")
         parser.add_argument("--frontend", choices=("reference",), default="reference")
         source = parser.add_mutually_exclusive_group(required=True)
-        source.add_argument("--workspace", help="the pinned BTRSmith checkout; copied, never edited")
+        source.add_argument("--workspace", help="the pinned BTRGuitar checkout; copied, never edited")
         source.add_argument("--stand-in", action="store_true", help="budget_bench's generated stand-in workspace")
         parser.add_argument("--mode", choices=("dev", "release"), default="dev")
         parser.add_argument("--units", choices=("module", "whole"), help="default: module for dev, whole for release")
-        parser.add_argument("--target", help="OS-ARCH; default: this host as BTRSmith's make/Config.mk spells it")
+        parser.add_argument("--target", help="OS-ARCH; default: this host as BTRGuitar's make/Config.mk spells it")
         parser.add_argument(
             "--jobs",
             type=int,

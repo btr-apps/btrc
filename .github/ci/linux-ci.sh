@@ -31,7 +31,7 @@
 #     filenames are host paths it cannot read. Everything that inspects a
 #     source, including the self-host fingerprint, then fails at import.
 #
-# The measurement path runs here too. A host without BTRSmith rehearses the
+# The measurement path runs here too. A host without BTRGuitar rehearses the
 # budget harness on its generated stand-in (no receipts on Linux: the object
 # cache validates by dependency scan and every build relinks):
 #

@@ -6,7 +6,7 @@ from src.compiler.python.lexer.lexer import Lexer
 from src.compiler.python.parser.parser import Parser
 from src.compiler.python.syntax.ast.generated import TypeExpr
 from src.compiler.python.syntax.tokens import Token, TokenKind
-from src.devex.lsp.analysis.resolution import LexicalScopeIndex
+from src.tools.lsp.analysis.resolution import LexicalScopeIndex
 from tests.unit.lsp.lsphelp import RESOLVER, analyze, pos_of
 
 _CHAIN = (

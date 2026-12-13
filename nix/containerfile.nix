@@ -29,7 +29,7 @@ in
     COPY --chown=${uid}:${uid} nix/ /tmp/flake/nix/
     COPY --chown=${uid}:${uid} src/compiler/python/ /tmp/flake/src/compiler/python/
     COPY --chown=${uid}:${uid} src/compiler/native_readers/NativeHeaderReader.cpp src/compiler/native_readers/JavaClassReader.c /tmp/flake/src/compiler/native_readers/
-    COPY --chown=${uid}:${uid} src/devex/lsp/ /tmp/flake/src/devex/lsp/
+    COPY --chown=${uid}:${uid} src/tools/lsp/ /tmp/flake/src/tools/lsp/
     COPY --chown=${uid}:${uid} src/language/ /tmp/flake/src/language/
     COPY --chown=${uid}:${uid} src/stdlib/ /tmp/flake/src/stdlib/
     COPY --chown=${uid}:${uid} src/runtime/gpu/ /tmp/flake/src/runtime/gpu/
@@ -38,10 +38,10 @@ in
     COPY --chown=${uid}:${uid} src/runtime/windows-win32/ /tmp/flake/src/runtime/windows-win32/
     COPY --chown=${uid}:${uid} src/runtime/windows-posix/ /tmp/flake/src/runtime/windows-posix/
     COPY --chown=${uid}:${uid} src/runtime/link_plan/native_plan.py src/runtime/link_plan/daemon_supervisor.py src/runtime/link_plan/hot_units.py src/runtime/link_plan/windows_resources.py /tmp/flake/src/runtime/link_plan/
-    COPY --chown=${uid}:${uid} src/devex/vscode/package.json /tmp/flake/src/devex/vscode/package.json
+    COPY --chown=${uid}:${uid} src/tools/vscode/package.json /tmp/flake/src/tools/vscode/package.json
     COPY --chown=${uid}:${uid} LICENSE /tmp/flake/LICENSE
-    COPY --chown=${uid}:${uid} src/devex/__init__.py /tmp/flake/src/devex/__init__.py
-    COPY --chown=${uid}:${uid} src/devex/formatter/ /tmp/flake/src/devex/formatter/
+    COPY --chown=${uid}:${uid} src/tools/__init__.py /tmp/flake/src/tools/__init__.py
+    COPY --chown=${uid}:${uid} src/tools/formatter/ /tmp/flake/src/tools/formatter/
     COPY --chown=${uid}:${uid} tests/fixtures/native-package/ /tmp/flake/tests/fixtures/native-package/
     USER ${uid}:${uid}
     ENV HOME="${home}" DEVCONTAINER=true LANG=C.UTF-8 BASH_ENV="${home}/.nix-devshell.sh" PATH="${home}/.local/bin:/nix/var/nix/profiles/default/bin:$PATH"

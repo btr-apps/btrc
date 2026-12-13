@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXT_DIR = REPO_ROOT / "src" / "devex" / "vscode"
+EXT_DIR = REPO_ROOT / "src" / "tools" / "vscode"
 
 
 def test_extension_manifest_activates_btrc_language_and_assets_exist():
@@ -43,7 +43,7 @@ def test_extension_manifest_activates_btrc_language_and_assets_exist():
     assert "btrc-lsp" in config["btrc.serverCommand"]["description"]
 
     project = tomllib.loads((REPO_ROOT / "src/compiler/python/pyproject.toml").read_text())
-    assert project["project"]["scripts"]["btrc-lsp"] == "src.devex.lsp.__main__:main"
+    assert project["project"]["scripts"]["btrc-lsp"] == "src.tools.lsp.__main__:main"
     assert "pygls>=2.0.0" in project["project"]["dependencies"]
     assert "lsprotocol>=2023.0.0" in project["project"]["dependencies"]
 
@@ -87,9 +87,9 @@ def test_extension_launcher_starts_real_lsp_server():
     assert "LanguageServerLaunchResolver" in extension
     assert "serverCommand" in extension
     assert "btrc-lsp" in (EXT_DIR / "package.json").read_text()
-    for component in ("'src'", "'devex'", "'lsp'", "'__main__.py'"):
+    for component in ("'src'", "'tools'", "'lsp'", "'__main__.py'"):
         assert component in launch
-    assert "src.devex.lsp" in launch
+    assert "src.tools.lsp" in launch
     assert "context.extensionPath, 'server'" in launch
     assert "nix" in launch and "develop" in launch
     assert "nix-shell" in launch and "workspaceShellNix" in launch
@@ -107,12 +107,12 @@ def test_extension_packaging_stages_lsp_payload(tmp_path):
 
     extension_root = module.ExtensionBundler(
         REPO_ROOT,
-        output_root=tmp_path / "build" / "devex" / "vscode",
+        output_root=tmp_path / "build" / "tools" / "vscode",
     ).bundle()
     bundle_root = extension_root / "server"
 
-    assert (bundle_root / "src" / "devex" / "lsp" / "__main__.py").exists()
-    assert (bundle_root / "src" / "devex" / "formatter" / "engine.py").exists()
+    assert (bundle_root / "src" / "tools" / "lsp" / "__main__.py").exists()
+    assert (bundle_root / "src" / "tools" / "formatter" / "engine.py").exists()
     compiler_root = bundle_root / "src" / "compiler" / "python"
     assert (compiler_root / "application" / "compiler.py").exists()
     assert (compiler_root / "application" / "pipeline.py").exists()
@@ -125,10 +125,10 @@ def test_extension_packaging_stages_lsp_payload(tmp_path):
     for dependency in ("pygls", "lsprotocol", "attrs", "cattrs"):
         assert (bundle_root / "vendor" / dependency).is_dir()
     assert (bundle_root / "vendor" / "typing_extensions.py").is_file()
-    staged_debug = bundle_root / "src" / "devex" / "debug"
+    staged_debug = bundle_root / "src" / "tools" / "debug"
     expected_debug_modules = {
-        path.relative_to(REPO_ROOT / "src" / "devex" / "debug")
-        for path in (REPO_ROOT / "src" / "devex" / "debug").rglob("*.py")
+        path.relative_to(REPO_ROOT / "src" / "tools" / "debug")
+        for path in (REPO_ROOT / "src" / "tools" / "debug").rglob("*.py")
     }
     assert {path.relative_to(staged_debug) for path in staged_debug.rglob("*.py")} == expected_debug_modules
     assert (bundle_root / "flake.lock").read_text() == (REPO_ROOT / "flake.lock").read_text()
@@ -136,7 +136,7 @@ def test_extension_packaging_stages_lsp_payload(tmp_path):
     assert "Bundled btrc language server" in bundled_flake
     assert "pkgs.git" in bundled_flake
     assert "ps.pygls ps.lsprotocol" in bundled_flake
-    assert not (bundle_root / "src" / "devex" / "lsp" / "tests").exists()
+    assert not (bundle_root / "src" / "tools" / "lsp" / "tests").exists()
     assert not any(bundle_root.rglob(".DS_Store"))
     assert not any(bundle_root.rglob("*.o"))
     assert not any(bundle_root.rglob("*.a"))
@@ -149,7 +149,7 @@ def test_extension_packaging_stages_lsp_payload(tmp_path):
             "-c",
             "import runpy, sys; "
             "sys.path[:0] = ['.', 'vendor']; "
-            "runpy.run_module('src.devex.lsp', run_name='packaged_probe')",
+            "runpy.run_module('src.tools.lsp', run_name='packaged_probe')",
         ],
         cwd=bundle_root,
         capture_output=True,
@@ -168,7 +168,7 @@ def test_extension_packaging_replaces_read_only_previous_staging(tmp_path):
 
     bundler = module.ExtensionBundler(
         REPO_ROOT,
-        output_root=tmp_path / "build" / "devex" / "vscode",
+        output_root=tmp_path / "build" / "tools" / "vscode",
     )
     first = bundler.bundle() / "server"
     vendored_package = first / "vendor" / "pygls"
@@ -274,7 +274,7 @@ def test_extension_package_keeps_bundled_server_payload():
 def test_nix_extension_package_installs_staged_debug_adapter():
     flake = (REPO_ROOT / "flake.nix").read_text()
 
-    assert '"src/devex/debug/"' in flake
-    assert '"src/devex/vscode/"' in flake
+    assert '"src/tools/debug/"' in flake
+    assert '"src/tools/vscode/"' in flake
     assert 'cp -R assets config out server "$extension"/' in flake
     assert "nativeBuildInputs = [ pkgs.esbuild lspPython ];" in flake

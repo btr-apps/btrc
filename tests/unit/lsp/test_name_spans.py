@@ -10,7 +10,7 @@ values now carry real positions.
 
 from lsprotocol import types as lsp
 
-from src.devex.lsp.features.navigation import DefinitionMap
+from src.tools.lsp.features.navigation import DefinitionMap
 from tests.unit.lsp.lsphelp import RESOLVER, analyze, get_definition, get_document_symbols, pos_of
 
 SRC = """\

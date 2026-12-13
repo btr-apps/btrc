@@ -12,7 +12,7 @@
 //!
 //! `attachCommands` adds `btrc-drive`'s command channel (`commands`,
 //! `command`, `query`, `undo`, `redo`, `history`, `digest`, `revision`,
-//! `journal`, see `docs/devex/drive.md`), and `attachMethods` adds others,
+//! `journal`, see `src/tools/driver/command_channel.py`), and `attachMethods` adds others,
 //! such as the MCP methods `Library.UI.Interaction.CommandDriver` answers.
 //! When `BTRC_DRIVER_TOKEN` is set, a request without that `token` is
 //! refused.

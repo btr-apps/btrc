@@ -11,8 +11,8 @@ from lsprotocol import types as lsp
 
 from src.compiler.python.frontend.packages import PackageTarget
 from src.compiler.python.frontend.sources import ConditionalEnvironment, SourceConditionals
-from src.devex.lsp.workspace.cache import UnitCache
-from src.devex.lsp.workspace.units import FileUnit
+from src.tools.lsp.workspace.cache import UnitCache
+from src.tools.lsp.workspace.units import FileUnit
 from tests.unit.lsp.lsphelp import analyze, get_document_symbols, get_hover_info, get_semantic_tokens
 
 DEAD_DUPLICATE = """\

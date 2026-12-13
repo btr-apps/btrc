@@ -47,7 +47,7 @@ class TypeSubstitution:
     identity: TypeIdentity
     # The frozen JSON is the identity; the decoded trees are a per-instance
     # cache, filled on first use instead of on every resolve (36 million
-    # decodes per BTRSmith compile before this).
+    # decodes per BTRGuitar compile before this).
     _arguments_cache: dict[str, TypeExpr] | None = field(default=None, compare=False, hash=False, repr=False)
     _typedefs_cache: dict[str, TypeExpr] | None = field(default=None, compare=False, hash=False, repr=False)
 

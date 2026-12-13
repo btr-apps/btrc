@@ -9,8 +9,8 @@ import pytest
 
 import src.compiler.python.frontend.packages as pkg
 from src.compiler.python.frontend.packages import PackageFileStore
-from src.devex.lsp.workspace import cache as package_resolution
-from src.devex.lsp.workspace.workspace import Workspace
+from src.tools.lsp.workspace import cache as package_resolution
+from src.tools.lsp.workspace.workspace import Workspace
 from tests.unit.lsp.lsphelp import compute_diagnostics
 
 

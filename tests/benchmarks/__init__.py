@@ -30,7 +30,7 @@ programs, so the M11 guard alone is::
     python3 -m tests.benchmarks check --peak-only --no-peaks --peak-budget-gib 3 --peak-workload ~/.cache/btrc/bsm-measure
     python3 -m tests.benchmarks baseline --merge --peak-only --no-peaks --peak-workload ~/.cache/btrc/bsm-measure
 
-Run it where the workload builds (BTRSmith's dev shell, as tests/benchmarks/budget_bench.py
+Run it where the workload builds (BTRGuitar's dev shell, as tests/benchmarks/budget_bench.py
 documents), and not beside a gate: the compile peaks near 3 GiB.
 
 Run it from the repository root::

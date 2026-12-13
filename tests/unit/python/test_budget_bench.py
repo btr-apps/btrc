@@ -342,7 +342,7 @@ def test_fixture_and_scenario_names_are_unique():
 @pytest.mark.parametrize(
     "system,machine,expected", [("Darwin", "arm64", "macos-arm64"), ("Linux", "x86_64", "linux-x86_64")]
 )
-def test_host_target_uses_btrsmiths_spelling(system, machine, expected):
+def test_host_target_uses_btrguitars_spelling(system, machine, expected):
     assert bench.HostTarget.resolve(None, system, machine) == expected
 
 
@@ -432,7 +432,7 @@ def test_workspace_must_hold_the_product_entry(tmp_path, capsys):
     (tmp_path / "empty").mkdir()
     with pytest.raises(SystemExit):
         settings(tmp_path / "empty", tmp_path / "out", "--frontend", "reference")
-    assert "has no src/BTRSmith.btrc" in capsys.readouterr().err
+    assert "has no src/BTRGuitar.btrc" in capsys.readouterr().err
 
 
 def test_batch_dry_run_accepts_the_placeholder_when_its_sources_exist(workspace, tmp_path, capsys):
@@ -495,7 +495,7 @@ def test_reference_frontend_runs_this_checkouts_compiler(workspace, tmp_path):
 
 
 @pytest.mark.parametrize("frontend", ["selfhost", "reference"])
-def test_make_entry_drives_btrsmiths_product_make(workspace, tmp_path, btrcc, frontend):
+def test_make_entry_drives_btrguitars_product_make(workspace, tmp_path, btrcc, frontend):
     configured = settings(
         workspace,
         tmp_path / "out",
@@ -515,8 +515,8 @@ def test_make_entry_drives_btrsmiths_product_make(workspace, tmp_path, btrcc, fr
     )
     commands = bench.BuildCommands(configured, tmp_path / "bin")
     state = bench.State(tmp_path / "out/warm")
-    command = commands.make(state, configured.flavor, "btrsmith-native")
-    assert command[:4] == ["make", "-f", "make/Product.mk", "btrsmith-native"]
+    command = commands.make(state, configured.flavor, "btrguitar-native")
+    assert command[:4] == ["make", "-f", "make/Product.mk", "btrguitar-native"]
     assignments = dict(item.split("=", 1) for item in command[4:])
     assert assignments["BUILD"] == "release"
     assert assignments["BTRC_FRONTEND"] == frontend
@@ -536,14 +536,14 @@ def test_make_entry_drives_btrsmiths_product_make(workspace, tmp_path, btrcc, fr
         assert shlex.split(assignments["BTRCC"]) == [str(btrcc)] and "BTRCPY" not in assignments
     else:
         assert shlex.split(assignments["BTRCPY"]) == [str(tmp_path / "bin/btrcpy")] and "BTRCC" not in assignments
-    dev = commands.make(state, bench.Flavor("dev", "whole"), "btrsmith-source")
+    dev = commands.make(state, bench.Flavor("dev", "whole"), "btrguitar-source")
     dev_assignments = dict(item.split("=", 1) for item in dev[4:])
     assert dev_assignments["BTRC_BUILD_FLAGS"] == "--debug"
     assert dev_assignments["BTRC_UNITS"] == "1"
     assert shlex.split(dev_assignments["NATIVE_PLAN_FLAGS"])[:3] == ["--optimization", "0", "--debug-info"]
     paths = bench.ProductPaths.make(state.build, frontend)
-    assert paths.executable == state.build / "bin" / f"btrsmith.{frontend}"
-    assert paths.units_prefix == paths.generated_c == state.build / "generated" / f"btrsmith.{frontend}.c"
+    assert paths.executable == state.build / "bin" / f"btrguitar.{frontend}"
+    assert paths.units_prefix == paths.generated_c == state.build / "generated" / f"btrguitar.{frontend}.c"
 
 
 def test_make_wrappers_run_this_checkouts_tools(workspace, tmp_path):
@@ -653,7 +653,7 @@ def comparison(
         (build / "p.c").write_text("int f(void) {\n\treturn 1;\n}\n")
         (build / "p.json").write_text(json.dumps({"emitted-units": []}))
     printed = {
-        tmp_path / name / "build/BTRSmith": iter(outputs[label])
+        tmp_path / name / "build/BTRGuitar": iter(outputs[label])
         for name, label in (("warm", "incremental"), ("clean", "clean"))
     }
     runner.smoke = lambda executable: (next(printed[executable]), "Native agent channel unavailable: busy\n")

@@ -139,7 +139,7 @@ def test_auxiliary_follows_retained_runtime_capability(frontend, target, retaine
 def test_entry_is_excluded_from_discovery_symbols_and_editor_index(tmp_path):
     from src.compiler.codegen.builtins import BuiltinStdlibScanner
     from src.compiler.codegen.hosted_abi import TargetManifest
-    from src.devex.lsp.workspace.workspace import Workspace
+    from src.tools.lsp.workspace.workspace import Workspace
 
     package(tmp_path)
     (tmp_path / "Public.btrc").write_text("class Public { class int value() { return 1; } }\n")

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from src.devex.formatter import BtrcFormatter, FormatError, StyleConfig
+from src.tools.formatter import BtrcFormatter, FormatError, StyleConfig
 
 # Every test here runs against the Python reference and the compiled formatter (conftest.py).
 pytestmark = pytest.mark.usefixtures("formatter_implementation")
@@ -633,7 +633,7 @@ def test_declarator_lists_keep_each_declarators_pointer() -> None:
 
 
 def test_for_header_clause_opening_with_a_parenthesis_keeps_its_space() -> None:
-    # Reported from BTRSmith: `;(index < 3 …` lost the space after the first `;`.
+    # Reported from BTRGuitar: `;(index < 3 …` lost the space after the first `;`.
     source = (
         "int main() {\n"
         "\tint total = 0;\n"

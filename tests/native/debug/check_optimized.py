@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from src.devex.debug.backend.symbols import LinuxTrace, MethodSymbol
+from src.tools.debug.backend.symbols import LinuxTrace, MethodSymbol
 from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.harness.toolchains import default_toolchain
 from tests.unit.python.test_debug_cached_locations import FIXTURES, _assert_locations, _build

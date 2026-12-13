@@ -1,34 +1,34 @@
-"""Measure PLAN.md's bucket-1 BTRSmith budgets on either frontend.
+"""Measure PLAN.md's bucket-1 BTRGuitar budgets on either frontend.
 
     tests/benchmarks/scripts/bench.sh <btrc-tree> <btrcc> <out> [options]
 
-runs, inside BTRSmith's dev shell (tests/benchmarks/scripts/bsm_env.sh)::
+runs, inside BTRGuitar's dev shell (tests/benchmarks/scripts/bsm_env.sh)::
 
     python3 -m tests.benchmarks.budget_bench --btrcc build/btrcc --workspace ~/.cache/btrc/bsm-measure \\
         --out ~/.cache/btrc/bench.noindex/run [--frontend reference] [--scenarios all]
 
---stand-in replaces --workspace with a generated program at BTRSmith's fixture
-paths (StandInWorkspace), so a host without BTRSmith -- a Linux container, a
+--stand-in replaces --workspace with a generated program at BTRGuitar's fixture
+paths (StandInWorkspace), so a host without BTRGuitar -- a Linux container, a
 CI runner -- rehearses every scenario but batch and --entry make, clean-build
-and smoke checks included. Its numbers measure the harness, not BTRSmith, and
+and smoke checks included. Its numbers measure the harness, not BTRGuitar, and
 qualification refuses the report.
 
-Run it where BTRSmith builds: PKG_CONFIG_PATH names its packages and
+Run it where BTRGuitar builds: PKG_CONFIG_PATH names its packages and
 BTRC_NATIVE_HEADER_READER, BTRC_NATIVE_TARGET and BTRC_NATIVE_SYSROOT name the
 native header reader. The workspace is copied, never edited in place; --out is
 replaced only when it is empty or an earlier run of this tool. Keep it short:
 the smoke binds <out>/smoke/state/agent.sock, and a Unix socket path over 103
-bytes leaves BTRSmith's agent channel closed in every smoke.
+bytes leaves BTRGuitar's agent channel closed in every smoke.
 
 A build is what a developer runs, timed in wall seconds from command entry
 until the artifact exists. --frontend selfhost runs --btrcc; reference runs
 this checkout's Python compiler. --mode dev compiles with --debug and builds
 natively at -O0 with debug info; --mode release uses neither, at the native
-plan's -O2, as BTRSmith's make/Config.mk does. --units module (the dev
+plan's -O2, as BTRGuitar's make/Config.mk does. --units module (the dev
 default) lowers one translation unit per compilation group; whole (the release
 default) is Config.mk's whole-program --emit-units split. --entry direct runs
 the compiler, then tools/native_plan with an object cache at --native-jobs;
---entry make runs BTRSmith's own `make -f make/Product.mk btrsmith-native`
+--entry make runs BTRGuitar's own `make -f make/Product.mk btrguitar-native`
 with the same compiler, flags and native builder, because acceptance is
 measured from the build command. --target defaults to the host as Config.mk
 spells it. Cold scenarios take --cold-samples (5) and incremental ones
@@ -110,11 +110,11 @@ from src.compiler.python.frontend.packages import PackageTarget
 from tests.harness.toolchains import TOOL_TIMEOUT, ZIG_CROSS_COMPILE_TIMEOUT, HostProvenance, SampleStatistics
 
 REPO = Path(__file__).resolve().parents[2]
-ENTRY = "src/BTRSmith.btrc"
+ENTRY = "src/BTRGuitar.btrc"
 CC = "clang"
 CXX = "clang++"
-DEFAULT_BATCH_MANIFEST = REPO / "tests/benchmarks/btrsmith-batch.json"
-SMOKE_ENVIRONMENT = {"BTRSMITH_SMOKE_FRAMES": "3", "BTRSMITH_SMOKE_POLL_LIMIT": "600", "BTRSMITH_SMOKE_CYCLES": "1"}
+DEFAULT_BATCH_MANIFEST = REPO / "tests/benchmarks/btrguitar-batch.json"
+SMOKE_ENVIRONMENT = {"BTRGUITAR_SMOKE_FRAMES": "3", "BTRGUITAR_SMOKE_POLL_LIMIT": "600", "BTRGUITAR_SMOKE_CYCLES": "1"}
 RESOURCES = ("Rosewood.png", "StratocasterBody.png", "DreadnoughtBody.png")
 TOUCHED = "src/frontend/player/UiPlayerTransport.btrc"
 # Plan reference "Definitions and scope": an interface edit may take 110% of
@@ -587,7 +587,7 @@ EDIT_FIXTURES = (
         "int chunkFrames = {chunk};",
     ),
 )
-# Vector<Vector<double>> and Math.gcd appear nowhere else in BTRSmith; the
+# Vector<Vector<double>> and Math.gcd appear nowhere else in BTRGuitar; the
 # numbered locals keep every revision's source novel. The added term is zero.
 INSTANCE_FIXTURE = Fixture(
     "instance",
@@ -647,7 +647,7 @@ INCREMENTALLY_SAMPLED = (*(f"edit-{fixture.name}" for fixture in EDIT_FIXTURES),
 
 @dataclass(frozen=True)
 class Flavor:
-    """A build's mode and C split, rendered as BTRSmith's make/Config.mk renders them."""
+    """A build's mode and C split, rendered as BTRGuitar's make/Config.mk renders them."""
 
     mode: str
     units: str
@@ -670,18 +670,18 @@ class ProductPaths:
     native_report: Path
 
     @classmethod
-    def direct(cls, build: Path, executable: str = "BTRSmith") -> ProductPaths:
+    def direct(cls, build: Path, executable: str = "BTRGuitar") -> ProductPaths:
         return cls(build / "p.c", build / "p.json", build / "p", build / executable, build / "native.json")
 
     @classmethod
     def make(cls, build: Path, frontend: str) -> ProductPaths:
-        """make/Suites.mk's BTRSMITH_C, BTRSMITH_PLAN and BTRSMITH_BINARY under BUILD_DIR."""
-        generated = build / "generated" / f"btrsmith.{frontend}.c"
+        """make/Suites.mk's BTRGUITAR_C, BTRGUITAR_PLAN and BTRGUITAR_BINARY under BUILD_DIR."""
+        generated = build / "generated" / f"btrguitar.{frontend}.c"
         return cls(
             generated,
-            build / "generated" / f"btrsmith.{frontend}.link.json",
+            build / "generated" / f"btrguitar.{frontend}.link.json",
             generated,
-            build / "bin" / f"btrsmith.{frontend}",
+            build / "bin" / f"btrguitar.{frontend}",
             build / "native.json",
         )
 
@@ -953,22 +953,22 @@ class HostManifest:
 
 
 class StandInWorkspace:
-    """A small program at BTRSmith's fixture paths, for hosts without BTRSmith.
+    """A small program at BTRGuitar's fixture paths, for hosts without BTRGuitar.
 
     Every edit fixture's module holds its original text, the interface
     fixture's class is imported by four modules, and the instance fixture's
     module imports Library.Math and Library.Vector without reaching gcd or a
     nested vector, so cold, release, edit, instance-edit, interface-edit,
     noop, touch, memory and workers run their clean-build and smoke checks
-    unchanged. It is a rehearsal of the harness, never a BTRSmith number: a
+    unchanged. It is a rehearsal of the harness, never a BTRGuitar number: a
     report says so in configuration.stand_in, and qualification refuses it.
-    Batch (BTRSmith's ten entry points) and --entry make (its make/Product.mk)
+    Batch (BTRGuitar's ten entry points) and --entry make (its make/Product.mk)
     have no stand-in.
     """
 
     SOURCES: ClassVar[dict[str, str]] = {
-        "src/BTRSmith.btrc": (
-            "/* A budget-bench stand-in: BTRSmith's fixture paths, none of its product. */\n"
+        "src/BTRGuitar.btrc": (
+            "/* A budget-bench stand-in: BTRGuitar's fixture paths, none of its product. */\n"
             "\n"
             "import ./domain/song/Timeline.btrc;\n"
             "import ./frontend/library/AlbumGrid.btrc;\n"
@@ -991,7 +991,7 @@ class StandInWorkspace:
             "}\n"
         ),
         "src/domain/song/Timeline.btrc": (
-            "/* The stand-in for BTRSmith's most widely imported song module. */\n"
+            "/* The stand-in for BTRGuitar's most widely imported song module. */\n"
             "\n"
             "class TimelineIdentity {\n"
             "\tpublic int id;\n"
@@ -1116,18 +1116,18 @@ class BenchSettings:
         )
         parser.add_argument("--btrcc", help="the self-hosted compiler; required for --frontend selfhost")
         source = parser.add_mutually_exclusive_group(required=True)
-        source.add_argument("--workspace", help="the pinned BTRSmith checkout; copied, never edited")
+        source.add_argument("--workspace", help="the pinned BTRGuitar checkout; copied, never edited")
         source.add_argument(
             "--stand-in",
             action="store_true",
-            help="rehearse on a generated program at BTRSmith's fixture paths (never acceptance)",
+            help="rehearse on a generated program at BTRGuitar's fixture paths (never acceptance)",
         )
         parser.add_argument("--out", required=True, help="run directory, replaced")
         parser.add_argument("--frontend", choices=("selfhost", "reference"), default="selfhost")
         parser.add_argument("--mode", choices=("dev", "release"), default="dev")
         parser.add_argument("--units", choices=("module", "whole"), help="default: module for dev, whole for release")
         parser.add_argument("--entry", choices=("direct", "make"), default="direct")
-        parser.add_argument("--target", help="OS-ARCH; default: this host as BTRSmith's make/Config.mk spells it")
+        parser.add_argument("--target", help="OS-ARCH; default: this host as BTRGuitar's make/Config.mk spells it")
         parser.add_argument(
             "--scenarios",
             default=DEFAULT_SCENARIOS,
@@ -1322,7 +1322,7 @@ class BuildCommands:
         ]
 
     def make(self, state: State, flavor: Flavor, goal: str) -> list[str]:
-        """BTRSmith's product Make, pointed at this run's compiler, native builder and state."""
+        """BTRGuitar's product Make, pointed at this run's compiler, native builder and state."""
         paths = ProductPaths.make(state.build, self.settings.frontend)
         native = [
             *flavor.native_flags(),
@@ -1471,7 +1471,7 @@ class BudgetBench:
         self.provenance["smoke_agent_socket"] = {"path": str(socket), "bytes": len(os.fsencode(socket))}
         if len(os.fsencode(socket)) >= self.SOCKET_PATH_LIMIT:
             print(
-                f"warning: {socket} exceeds a Unix socket path; the smoke runs without BTRSmith's agent "
+                f"warning: {socket} exceeds a Unix socket path; the smoke runs without BTRGuitar's agent "
                 "channel (choose a shorter --out)",
                 flush=True,
             )
@@ -1634,13 +1634,13 @@ class BudgetBench:
 
     def transpile(self, state: State, flavor: Flavor | None = None, *, timing_label: str | None = None) -> BuildRun:
         if self.settings.entry == "make":
-            return self.make(state, flavor or self.flavor, "btrsmith-source", timing_label)
+            return self.make(state, flavor or self.flavor, "btrguitar-source", timing_label)
         return self.compile(state, flavor, timing_label=timing_label)
 
     def build(self, state: State, flavor: Flavor | None = None, *, timing_label: str | None = None) -> BuildRun:
         """A compile and native build of the product; `timing_label` keeps the compile's phase timing."""
         if self.settings.entry == "make":
-            return self.make(state, flavor or self.flavor, "btrsmith-native", timing_label)
+            return self.make(state, flavor or self.flavor, "btrguitar-native", timing_label)
         compiled = self.compile(state, flavor, timing_label=timing_label)
         native_s, native = self.native(state, flavor)
         return BuildRun(compiled.total_s + native_s, compiled.total_s, native_s, native, compiled.timing)
@@ -1681,26 +1681,26 @@ class BudgetBench:
     def smoke(self, executable: Path) -> tuple[str, str]:
         """The executable's smoke output and stderr, from one layout every build shares.
 
-        BTRSmith binds its agent socket under the state directory, and a Unix
+        BTRGuitar binds its agent socket under the state directory, and a Unix
         socket path is limited to about 104 bytes: two builds smoked under
         different paths could differ in whether the agent channel opens.
         """
         layout = self.out / "smoke"
         shutil.rmtree(layout, ignore_errors=True)
         (layout / "bin").mkdir(parents=True)
-        (layout / "share/btrsmith").mkdir(parents=True)
+        (layout / "share/btrguitar").mkdir(parents=True)
         (layout / "state").mkdir(mode=0o700)
         for name in RESOURCES:
-            shutil.copy2(self.workspace / "packaging/assets" / name, layout / "share/btrsmith" / name)
-        shutil.copy2(executable, layout / "bin/BTRSmith")
+            shutil.copy2(self.workspace / "packaging/assets" / name, layout / "share/btrguitar" / name)
+        shutil.copy2(executable, layout / "bin/BTRGuitar")
         environment = {
             **os.environ,
             **SMOKE_ENVIRONMENT,
-            "BTRSMITH_STATE_DIRECTORY": str(layout / "state"),
-            "BTRSMITH_CATALOG_PATH": str(layout / "state/catalog.sqlite"),
+            "BTRGUITAR_STATE_DIRECTORY": str(layout / "state"),
+            "BTRGUITAR_CATALOG_PATH": str(layout / "state/catalog.sqlite"),
         }
         completed = subprocess.run(
-            [str(layout / "bin/BTRSmith")],
+            [str(layout / "bin/BTRGuitar")],
             cwd=layout,
             env=environment,
             capture_output=True,
@@ -1966,7 +1966,7 @@ class BudgetBench:
             **os.environ,
             "HOME": str(sandbox),
             "TMPDIR": str(sandbox / "tmp"),
-            "BTRSMITH_STATE_DIRECTORY": str(sandbox),
+            "BTRGUITAR_STATE_DIRECTORY": str(sandbox),
             **dict(entry.environment),
         }
         started = time.perf_counter()

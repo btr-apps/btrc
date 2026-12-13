@@ -1,6 +1,6 @@
 """The formatter suite runs against both implementations.
 
-``src/devex/formatter`` is the Python reference and ``src/devex/format`` the
+``src/tools/formatter`` is the Python reference and ``src/tools/format`` the
 compiled program that ``btrc-format`` is. A test module that asks for the
 `formatter_implementation` fixture has each of its tests run twice: once
 as written, and once with the reference's `BtrcFormatter`, `FormatError`
@@ -27,7 +27,7 @@ COMPILED = "compiled"
 
 # What only the reference has: its argparse parser, its `python -m` entry point, and the engine members
 # the language server calls in process. A test whose source names one runs against the reference alone.
-REFERENCE_ONLY = ("build_parser(", "src.devex.formatter.cli", "._validated_tokens(", ".format_lines(", ".changed_runs(")
+REFERENCE_ONLY = ("build_parser(", "src.tools.formatter.cli", "._validated_tokens(", ".format_lines(", ".changed_runs(")
 
 
 @pytest.fixture(scope="session")

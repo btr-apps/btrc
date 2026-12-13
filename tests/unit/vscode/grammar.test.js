@@ -3,8 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const test = require('node:test');
-const extensionBuild = path.resolve(__dirname, '..', '..', '..', 'build', 'devex', 'vscode');
-const extensionSource = path.resolve(__dirname, '..', '..', '..', 'src', 'devex', 'vscode');
+const extensionBuild = path.resolve(__dirname, '..', '..', '..', 'build', 'tools', 'vscode');
+const extensionSource = path.resolve(__dirname, '..', '..', '..', 'src', 'tools', 'vscode');
 const extensionRequire = createRequire(path.join(extensionBuild, 'package.json'));
 const textmate = extensionRequire('vscode-textmate');
 const oniguruma = extensionRequire('vscode-oniguruma');
@@ -60,17 +60,17 @@ test('f-string escaped braces are not interpolation', async () => {
 test('glob imports do not open an unterminated block comment', async () => {
     const grammar = await loadGrammar();
     const lines = [
-        'import ./semu/core/*;',
-        'import ./semu/cli/**;',
+        'import ./btremu/core/*;',
+        'import ./btremu/cli/**;',
         'import Library.{Vector, Strings}',
         'import Library.*',
         'import "quoted/path.btrc";',
         '',
-        'class SemuApp {',
+        'class BtrEmuApp {',
         '    class int run(int argc, char** argv) { return main(argc, argv); }',
         '}',
         'string launcherNameFromProgram(string program) {',
-        '    if (!base.startsWith("semu-")) {',
+        '    if (!base.startsWith("btremu-")) {',
     ];
 
     let ruleStack = textmate.INITIAL;

@@ -2,10 +2,10 @@
 
 from lsprotocol import types as lsp
 
-from src.devex.formatter import BtrcFormatter, StyleConfig
-from src.devex.lsp.analysis.document import DocumentText
-from src.devex.lsp.features.formatting import FormattingProvider
-from src.devex.lsp.protocol.server import BtrcLanguageServer
+from src.tools.formatter import BtrcFormatter, StyleConfig
+from src.tools.lsp.analysis.document import DocumentText
+from src.tools.lsp.features.formatting import FormattingProvider
+from src.tools.lsp.protocol.server import BtrcLanguageServer
 
 UNFORMATTED = """\
 class Point {

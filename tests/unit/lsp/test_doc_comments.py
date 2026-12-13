@@ -6,11 +6,11 @@ from pathlib import Path
 from lsprotocol import types as lsp
 
 from src.compiler.python.syntax.grammar import GrammarRepository
-from src.devex.lsp.catalog.builtins import BuiltinCatalog
-from src.devex.lsp.catalog.generated import KEYWORDS, OPERATORS
-from src.devex.lsp.workspace.cache import FileUnitCacheCodec
-from src.devex.lsp.workspace.documentation import DocBlock, PlatformNote
-from src.devex.lsp.workspace.units import FileUnit
+from src.tools.lsp.catalog.builtins import BuiltinCatalog
+from src.tools.lsp.catalog.generated import KEYWORDS, OPERATORS
+from src.tools.lsp.workspace.cache import FileUnitCacheCodec
+from src.tools.lsp.workspace.documentation import DocBlock, PlatformNote
+from src.tools.lsp.workspace.units import FileUnit
 from tests.unit.lsp.lsphelp import (
     analyze,
     get_completions,
@@ -225,7 +225,7 @@ def test_the_features_hold_no_keyword_or_type_tables():
     """Keyword text and roles come from the generated catalog (AGENTS.md Hard Rule 3)."""
 
     for relative in ("hover.py", "completion.py", "code_actions.py", "semantic_tokens.py", "navigation.py"):
-        tree = ast.parse((REPO / "src/devex/lsp/features" / relative).read_text(encoding="utf-8"))
+        tree = ast.parse((REPO / "src/tools/lsp/features" / relative).read_text(encoding="utf-8"))
         names = {
             target.id
             for node in tree.body
@@ -248,7 +248,7 @@ def test_operator_and_type_sets_come_from_the_grammar():
 
 
 def test_a_package_block_is_read_once_per_analysis(tmp_path):
-    from src.devex.lsp.workspace.documentation import PackageDocumentation
+    from src.tools.lsp.workspace.documentation import PackageDocumentation
 
     (tmp_path / "btrc.toml").write_text("")
     (tmp_path / "Package.btrc").write_text("//! The package.\n//!\n//! @platform ios partial Not on iPad.\n")

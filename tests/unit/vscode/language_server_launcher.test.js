@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
-const extensionBuild = path.resolve(__dirname, '..', '..', '..', 'build', 'devex', 'vscode');
+const extensionBuild = path.resolve(__dirname, '..', '..', '..', 'build', 'tools', 'vscode');
 const {
     LanguageServerLaunchResolver,
 } = require(path.join(extensionBuild, 'out', 'language_server', 'launcher.js'));
@@ -43,8 +43,8 @@ async function resolveServerLaunch(context) {
 
 function venvPython(projectRoot) {
     return process.platform === 'win32'
-        ? `${projectRoot}/src/devex/lsp/.venv/Scripts/python.exe`
-        : `${projectRoot}/src/devex/lsp/.venv/bin/python3`;
+        ? `${projectRoot}/src/tools/lsp/.venv/Scripts/python.exe`
+        : `${projectRoot}/src/tools/lsp/.venv/bin/python3`;
 }
 
 const config = {
@@ -94,29 +94,29 @@ function context(files, overrides = {}) {
 
 test('explicit serverPath wins over commands and workspace shells', async () => {
     const launch = await resolveServerLaunch(context([
-        '/repo/src/devex/lsp/__main__.py',
+        '/repo/src/tools/lsp/__main__.py',
         '/workspace/.envrc',
         '/bin/direnv',
         '/bin/btrc-lsp',
     ], {
-        config: { serverPath: '/repo/src/devex/lsp/__main__.py' },
+        config: { serverPath: '/repo/src/tools/lsp/__main__.py' },
     }));
 
     assert.equal(launch.source, 'serverPath');
     assert.equal(launch.command, 'python3');
-    assert.deepEqual(launch.args, ['-m', 'src.devex.lsp']);
+    assert.deepEqual(launch.args, ['-m', 'src.tools.lsp']);
     assert.equal(launch.cwd, '/repo');
 });
 
 test('explicit serverPath skips an unsupported project venv and uses Nix', async () => {
     const staleVenv = venvPython('/repo');
     const launch = await resolveServerLaunch(context([
-        '/repo/src/devex/lsp/__main__.py',
+        '/repo/src/tools/lsp/__main__.py',
         staleVenv,
         '/repo/flake.nix',
         '/bin/nix',
     ], {
-        config: { serverPath: '/repo/src/devex/lsp/__main__.py' },
+        config: { serverPath: '/repo/src/tools/lsp/__main__.py' },
         supportsPython: (candidate) => candidate !== staleVenv,
     }));
 
@@ -128,7 +128,7 @@ test('explicit serverPath skips an unsupported project venv and uses Nix', async
         '--command',
         'python3',
         '-m',
-        'src.devex.lsp',
+        'src.tools.lsp',
     ]);
 });
 
@@ -218,7 +218,7 @@ test('useNixDevShell false skips workspace flake and resolves on PATH', async ()
 test('useNixDevShell false skips workspace flake before bundled fallback', async () => {
     const launch = await resolveServerLaunch(context([
         '/workspace/flake.nix',
-        '/extension/server/src/devex/lsp/__main__.py',
+        '/extension/server/src/tools/lsp/__main__.py',
         '/extension/server/flake.nix',
         '/bin/nix',
     ], {
@@ -227,7 +227,7 @@ test('useNixDevShell false skips workspace flake before bundled fallback', async
 
     assert.equal(launch.source, 'bundledServer');
     assert.equal(launch.command, 'python3');
-    assert.deepEqual(launch.args, ['-m', 'src.devex.lsp']);
+    assert.deepEqual(launch.args, ['-m', 'src.tools.lsp']);
 });
 
 test('useNixDevShell false still allows workspace direnv', async () => {
@@ -275,7 +275,7 @@ test('explicit relative serverCommand resolves on PATH before local server fallb
     // No direnv/.envrc/shell.nix/flake.nix: the explicitly configured command
     // must win over a discovered bundled server instead of being ignored.
     const launch = await resolveServerLaunch(context([
-        '/extension/server/src/devex/lsp/__main__.py',
+        '/extension/server/src/tools/lsp/__main__.py',
         '/bin/btrc-lsp-dev',
     ], {
         config: { serverCommand: 'btrc-lsp-dev', serverCommandExplicit: true },
@@ -292,7 +292,7 @@ test('default serverCommand prefers workspace direnv before bundled server', asy
         '/workspace/.envrc',
         '/workspace/shell.nix',
         '/workspace/flake.nix',
-        '/extension/server/src/devex/lsp/__main__.py',
+        '/extension/server/src/tools/lsp/__main__.py',
         '/extension/server/flake.nix',
         '/bin/direnv',
         '/bin/nix-shell',
@@ -306,7 +306,7 @@ test('default serverCommand prefers workspace direnv before bundled server', asy
 
 test('source-tree server falls back to project nix dev shell', async () => {
     const launch = await resolveServerLaunch(context([
-        '/extension/server/src/devex/lsp/__main__.py',
+        '/extension/server/src/tools/lsp/__main__.py',
         '/extension/server/flake.nix',
         '/bin/nix',
     ], {
@@ -321,13 +321,13 @@ test('source-tree server falls back to project nix dev shell', async () => {
         '--command',
         'python3',
         '-m',
-        'src.devex.lsp',
+        'src.tools.lsp',
     ]);
 });
 
 test('unsupported ambient Python falls back to an installed server command', async () => {
     const launch = await resolveServerLaunch(context([
-        '/extension/server/src/devex/lsp/__main__.py',
+        '/extension/server/src/tools/lsp/__main__.py',
         '/bin/btrc-lsp',
     ], {
         supportsPython: () => false,
@@ -339,7 +339,7 @@ test('unsupported ambient Python falls back to an installed server command', asy
 
 test('unsupported ambient Python never launches the bundled server', async () => {
     const launch = await resolveServerLaunch(context([
-        '/extension/server/src/devex/lsp/__main__.py',
+        '/extension/server/src/tools/lsp/__main__.py',
     ], {
         config: { serverCommand: '' },
         supportsPython: () => false,
@@ -351,7 +351,7 @@ test('unsupported ambient Python never launches the bundled server', async () =>
 test('source-tree resolution does not retry the same failed candidate', async () => {
     let calls = 0;
     const launch = await resolveServerLaunch(context([
-        '/workspace/src/devex/lsp/__main__.py',
+        '/workspace/src/tools/lsp/__main__.py',
     ], {
         config: { serverCommand: '' },
         supportsPython: async () => {
@@ -367,8 +367,8 @@ test('source-tree resolution does not retry the same failed candidate', async ()
 test('an unlaunchable workspace server does not mask a bundled server', async () => {
     const bundledPython = venvPython('/extension/server');
     const launch = await resolveServerLaunch(context([
-        '/workspace/src/devex/lsp/__main__.py',
-        '/extension/server/src/devex/lsp/__main__.py',
+        '/workspace/src/tools/lsp/__main__.py',
+        '/extension/server/src/tools/lsp/__main__.py',
         bundledPython,
     ], {
         config: { serverCommand: '' },
@@ -377,16 +377,16 @@ test('an unlaunchable workspace server does not mask a bundled server', async ()
 
     assert.equal(launch.source, 'bundledServer');
     assert.equal(launch.command, bundledPython);
-    assert.equal(launch.entrypoint, '/extension/server/src/devex/lsp/__main__.py');
+    assert.equal(launch.entrypoint, '/extension/server/src/tools/lsp/__main__.py');
 });
 
 test('workspace command still precedes lower-priority local fallbacks', async () => {
     const bundledPython = venvPython('/extension/server');
     const launch = await resolveServerLaunch(context([
-        '/workspace/src/devex/lsp/__main__.py',
+        '/workspace/src/tools/lsp/__main__.py',
         '/workspace/.envrc',
         '/bin/direnv',
-        '/extension/server/src/devex/lsp/__main__.py',
+        '/extension/server/src/tools/lsp/__main__.py',
         bundledPython,
     ], {
         supportsPython: async (candidate) => candidate === bundledPython,
@@ -400,7 +400,7 @@ test('cancellation stops a pending Python server resolution', async () => {
     const cancellation = new AbortController();
     let calls = 0;
     const resolution = resolveServerLaunch(context([
-        '/workspace/src/devex/lsp/__main__.py',
+        '/workspace/src/tools/lsp/__main__.py',
     ], {
         config: { serverCommand: '' },
         signal: cancellation.signal,
@@ -422,7 +422,7 @@ test('cancellation stops a pending Python server resolution', async () => {
 
 test('btrc checkout in workspace prefers live source tree over workspace flake', async () => {
     const launch = await resolveServerLaunch(context([
-        '/workspace/src/devex/lsp/__main__.py',
+        '/workspace/src/tools/lsp/__main__.py',
         '/workspace/flake.nix',
         '/bin/nix',
     ]));
@@ -435,26 +435,26 @@ test('btrc checkout in workspace prefers live source tree over workspace flake',
         '--command',
         'python3',
         '-m',
-        'src.devex.lsp',
+        'src.tools.lsp',
     ]);
 });
 
 test('a workspace directory named server remains a live source tree', async () => {
     const workspaceRoot = '/checkout/server';
     const launch = await resolveServerLaunch(context([
-        `${workspaceRoot}/src/devex/lsp/__main__.py`,
+        `${workspaceRoot}/src/tools/lsp/__main__.py`,
         `${workspaceRoot}/.envrc`,
         '/bin/direnv',
     ], { workspaceRoot }));
 
     assert.equal(launch.source, 'sourceTree');
     assert.equal(launch.command, 'python3');
-    assert.deepEqual(launch.args, ['-m', 'src.devex.lsp']);
+    assert.deepEqual(launch.args, ['-m', 'src.tools.lsp']);
 });
 
 test('explicit serverCommand still prefers workspace flake over live source tree', async () => {
     const launch = await resolveServerLaunch(context([
-        '/workspace/src/devex/lsp/__main__.py',
+        '/workspace/src/tools/lsp/__main__.py',
         '/workspace/flake.nix',
         '/bin/nix',
     ], {

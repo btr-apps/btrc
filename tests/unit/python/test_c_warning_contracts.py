@@ -261,7 +261,7 @@ def test_desktop_open_dbus_helpers_are_warning_clean(tmp_path: Path, c_compiler:
         assert build.returncode == 0, f"{level}: {build.stderr}"
 
 
-# SVM's VMNetwork.isValidMacAddress indexed a lowered string behind length
+# BTRVM's VMNetwork.isValidMacAddress indexed a lowered string behind length
 # checks the C compiler cannot see. GCC 16, inlining the string helpers,
 # followed the empty-string path to a one-byte allocation and reported the
 # index as past it (-Warray-bounds) at -O2 and -O3, with either runtime.

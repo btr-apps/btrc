@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from src.devex.formatter import BtrcFormatter
+from src.tools.formatter import BtrcFormatter
 from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.harness.toolchains import HOST_C_COMPILERS
 

@@ -1,4 +1,4 @@
-"""Run 3-app real-world benchmark scenarios across Photo Editor, BTRSmith, and SVM workloads."""
+"""Run 3-app real-world benchmark scenarios across BTRPhoto, BTRGuitar, and BTRVM workloads."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ def parse_app_line(stdout: str) -> dict[str, object]:
                 "mpix_per_sec": float(p[9]),
                 "checksum": p[10],
             }
-        if p[1] == "svm_frame_pacing":
+        if p[1] == "btrvm_frame_pacing":
             return {
                 "workload": p[1],
                 "frames": int(p[2]),
@@ -285,12 +285,12 @@ def _time_command(cmd: list[str], env: dict[str, str] | None = None, cwd: Path |
 
 
 def measure_real_installed_apps(runs: int) -> dict[str, object]:
-    """Drive real compiled Photo Editor.app, BTRSmith.app, and SVM.app under UIWatchdog."""
+    """Drive real compiled BTRPhoto.app, BTRGuitar.app, and BTRVM.app under UIWatchdog."""
     results: dict[str, object] = {}
     apps_root = Path.home() / "Applications"
 
-    # 1. Photo Editor.app (--verify-ui under BlockingGuard) + 50k stress binary if present
-    photo_bin = apps_root / "Photo Editor.app/Contents/MacOS/photo-editor-app"
+    # 1. BTRPhoto.app (--verify-ui under BlockingGuard) + 50k stress binary if present
+    photo_bin = apps_root / "BTRPhoto.app/Contents/MacOS/btrphoto-app"
     if photo_bin.is_file():
         wall_ms: list[float] = []
         mems: list[int | None] = []
@@ -309,7 +309,7 @@ def measure_real_installed_apps(runs: int) -> dict[str, object]:
             "verify_ui_wall_ms": summarize_numbers(wall_ms),
             "peak_memory_bytes": summarize_numbers(mems),
         }
-        stress_bin = Path.home() / "Projects/photo-editor/build/bin/TestMilestone4Stress50k"
+        stress_bin = Path.home() / "Projects/btrphoto/build/bin/TestMilestone4Stress50k"
         if stress_bin.is_file():
             sres = _time_command([str(stress_bin)], cwd=stress_bin.parents[2])
             m_fps = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*FPS", str(sres["stdout"]))
@@ -319,51 +319,51 @@ def measure_real_installed_apps(runs: int) -> dict[str, object]:
                 entry["stress_50k_fps"] = float(m_fps.group(1))
             if m_loupe:
                 entry["stress_50k_loupe_ms"] = float(m_loupe.group(1))
-        results["photo_editor_app"] = entry
+        results["btrphoto_app"] = entry
 
-    # 2. BTRSmith.app (120-frame real GUI smoke under BlockingGuard)
-    btrsmith_bin = apps_root / "BTRSmith.app/Contents/MacOS/BTRSmith"
-    if btrsmith_bin.is_file():
+    # 2. BTRGuitar.app (120-frame real GUI smoke under BlockingGuard)
+    btrguitar_bin = apps_root / "BTRGuitar.app/Contents/MacOS/BTRGuitar"
+    if btrguitar_bin.is_file():
         wall_ms = []
         mems = []
         for _ in range(min(runs, 3)):
-            with tempfile.TemporaryDirectory(prefix="btrsmith-app-bench-") as tmp:
+            with tempfile.TemporaryDirectory(prefix="btrguitar-app-bench-") as tmp:
                 tmp_path = Path(tmp).resolve()
                 res = _time_command(
-                    [str(btrsmith_bin)],
+                    [str(btrguitar_bin)],
                     env={
                         "BTRC_UI_WATCHDOG_FAIL": "1",
                         "BTRC_UI_WATCHDOG_BUDGET_MS": "0",
-                        "BTRSMITH_CATALOG_PATH": str(tmp_path / "catalog.sqlite"),
-                        "BTRSMITH_STATE_DIRECTORY": str(tmp_path / "state"),
-                        "BTRSMITH_SMOKE_FRAMES": "120",
-                        "BTRSMITH_SMOKE_POLL_LIMIT": "2400",
-                        "BTRSMITH_SMOKE_CYCLES": "1",
+                        "BTRGUITAR_CATALOG_PATH": str(tmp_path / "catalog.sqlite"),
+                        "BTRGUITAR_STATE_DIRECTORY": str(tmp_path / "state"),
+                        "BTRGUITAR_SMOKE_FRAMES": "120",
+                        "BTRGUITAR_SMOKE_POLL_LIMIT": "2400",
+                        "BTRGUITAR_SMOKE_CYCLES": "1",
                     },
                 )
                 assert "PASS:" in str(res["stdout"]), res["stdout"]
                 wall_ms.append(float(res["wall_ms"]))
                 mems.append(res["peak_memory_bytes"] if isinstance(res["peak_memory_bytes"], int) else None)
-        results["btrsmith_app"] = {
-            "binary": str(btrsmith_bin),
+        results["btrguitar_app"] = {
+            "binary": str(btrguitar_bin),
             "smoke_frames": 120,
             "watchdog_blocking_violations": 0,
             "wall_ms": summarize_numbers(wall_ms),
             "peak_memory_bytes": summarize_numbers(mems),
         }
 
-    # 3. SVM.app CLI startup + help probe
-    svm_cli = apps_root / "SVM.app/Contents/MacOS/svm-cli"
-    if svm_cli.is_file():
+    # 3. BTRVM.app CLI startup + help probe
+    btrvm_cli = apps_root / "BTRVM.app/Contents/MacOS/btrvm-cli"
+    if btrvm_cli.is_file():
         wall_ms = []
         mems = []
         for _ in range(min(runs, 5)):
-            res = _time_command([str(svm_cli), "--help"])
-            assert "Usage: svm" in str(res["stdout"]), res["stdout"]
+            res = _time_command([str(btrvm_cli), "--help"])
+            assert "Usage: btrvm" in str(res["stdout"]), res["stdout"]
             wall_ms.append(float(res["wall_ms"]))
             mems.append(res["peak_memory_bytes"] if isinstance(res["peak_memory_bytes"], int) else None)
-        results["svm_app"] = {
-            "binary": str(svm_cli),
+        results["btrvm_app"] = {
+            "binary": str(btrvm_cli),
             "cli_startup_ms": summarize_numbers(wall_ms),
             "peak_memory_bytes": summarize_numbers(mems),
         }
@@ -371,18 +371,18 @@ def measure_real_installed_apps(runs: int) -> dict[str, object]:
     return results
 
 
-def measure_btrsmith_fixture_scan() -> dict[str, object] | None:
-    """Measure compiled BTRSmith parallel scanner test binary if present on macOS host."""
-    btrsmith_test = Path("/Users/alexanderschiffhauer/.cache/btrsmith/build/tests/TestLibraryScanner")
-    if not btrsmith_test.is_file():
+def measure_btrguitar_fixture_scan() -> dict[str, object] | None:
+    """Measure compiled BTRGuitar parallel scanner test binary if present on macOS host."""
+    btrguitar_test = Path("/Users/alexanderschiffhauer/.cache/btrguitar/build/tests/TestLibraryScanner")
+    if not btrguitar_test.is_file():
         return None
     times: list[float] = []
     for _ in range(5):
         t0 = time.perf_counter()
-        subprocess.run([str(btrsmith_test)], capture_output=True, check=True, timeout=300)
+        subprocess.run([str(btrguitar_test)], capture_output=True, check=True, timeout=300)
         times.append((time.perf_counter() - t0) * 1000.0)
     return {
-        "binary": str(btrsmith_test),
+        "binary": str(btrguitar_test),
         "wall_ms": {
             "median": round(statistics.median(times), 3),
             "min": round(min(times), 3),
@@ -421,18 +421,18 @@ def main() -> int:
             args.cc,
             args.runs,
         )
-        scenarios["svm_frame_pacing"] = measure_btrc_app(
-            "svm_frame_pacing",
-            APPS_DIR / "SvmFramePacingBench.btrc",
+        scenarios["btrvm_frame_pacing"] = measure_btrc_app(
+            "btrvm_frame_pacing",
+            APPS_DIR / "BtrvmFramePacingBench.btrc",
             work_dir,
             btrcc,
             args.cc,
             args.runs,
         )
-        c11_src = APPS_DIR / "svm_frame_pacing_c11.c"
+        c11_src = APPS_DIR / "btrvm_frame_pacing_c11.c"
         if c11_src.is_file():
-            scenarios["svm_frame_pacing_c11"] = measure_c11_baseline(
-                "svm_frame_pacing_c11",
+            scenarios["btrvm_frame_pacing_c11"] = measure_c11_baseline(
+                "btrvm_frame_pacing_c11",
                 c11_src,
                 work_dir,
                 args.cc,
@@ -442,16 +442,16 @@ def main() -> int:
     if args.include_apps:
         scenarios["installed_apps"] = measure_real_installed_apps(args.runs)
 
-    btrsmith_local = measure_btrsmith_fixture_scan()
-    if btrsmith_local is not None:
-        scenarios["btrsmith_local_scanner_smoke"] = btrsmith_local
+    btrguitar_local = measure_btrguitar_fixture_scan()
+    if btrguitar_local is not None:
+        scenarios["btrguitar_local_scanner_smoke"] = btrguitar_local
 
     budgets: dict[str, bool] = {
-        "svm_zero_ui_stalls_over_8_33ms": scenarios["svm_frame_pacing"]["stalls_over_8_33ms"] == 0,
+        "btrvm_zero_ui_stalls_over_8_33ms": scenarios["btrvm_frame_pacing"]["stalls_over_8_33ms"] == 0,
     }
-    if "svm_frame_pacing_c11" in scenarios:
-        budgets["svm_btrc_c11_checksum_parity"] = (
-            scenarios["svm_frame_pacing"]["checksum"] == scenarios["svm_frame_pacing_c11"]["checksum"]
+    if "btrvm_frame_pacing_c11" in scenarios:
+        budgets["btrvm_btrc_c11_checksum_parity"] = (
+            scenarios["btrvm_frame_pacing"]["checksum"] == scenarios["btrvm_frame_pacing_c11"]["checksum"]
         )
 
     payload = {

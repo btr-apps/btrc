@@ -121,7 +121,7 @@ def test_router_contract_is_product_neutral_and_exposes_explicit_generation_barr
     assert "callbackGateCloseAdmission(gate);" in source
     assert "callbackGateDrain(gate);" in source
     assert source.index("callbackGateDrain(gate);") < source.index("slot->occupied = 0;")
-    assert "BTRSmith" not in source
+    assert "BTRGuitar" not in source
     assert "JUCE" not in source
     assert "CoreAudio" not in source
 
