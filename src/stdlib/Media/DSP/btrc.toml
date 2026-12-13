@@ -2,10 +2,88 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_media_dsp"
-exports = ["DSP", "Signal", "IDSP", "CPUDSP", "GPUDSP", "HybridDspScheduler", "SignalGraph"]
+exports = ["DSP", "Signal", "IDSP", "CPUDSP", "GPUDSP", "HybridDspScheduler", "SignalGraph", "RealFft", "PitchDetector", "TimeStretcher"]
 
 [dependencies]
 core = { path = "../../Core" }
 crypto_hash = { path = "../../Crypto/Hash" }
 gpu = { path = "../../GPU" }
 system_concurrency = { path = "../../System/Concurrency" }
+
+# The realtime kernels (RealFft, PitchDetector, TimeStretcher) are C over a
+# table of inner loops per instruction set (Native/DspSimd.c): NEON, SSE2 and
+# AVX2 (chosen at run time), WebAssembly SIMD, and portable C. The hot calls
+# touch only the object and the caller's arrays.
+[[native.bindings]]
+module = "RealFft"
+header = "Native/RealFft.h"
+language = "c"
+standard = "c11"
+os = ["macos", "ios", "linux", "windows", "android", "web"]
+symbols = [
+	"BtrcRealFft", "BTRC_REAL_FFT_MAX_SIZE", "BTRC_DSP_ISA_BEST",
+	"btrcRealFftOpen", "btrcRealFftClose", "btrcRealFftSize", "btrcRealFftIsa",
+	"btrcRealFftForward", "btrcRealFftInverse", "btrcRealFftPowerSpectrum"
+]
+# Loops over the FFT's tables and the caller's arrays.
+realtime-safe = ["btrcRealFftForward", "btrcRealFftInverse", "btrcRealFftPowerSpectrum"]
+
+[[native.bindings]]
+module = "PitchDetector"
+header = "Native/PitchDetector.h"
+language = "c"
+standard = "c11"
+os = ["macos", "ios", "linux", "windows", "android", "web"]
+symbols = [
+	"BtrcPitchDetector", "BTRC_DSP_ISA_BEST", "BTRC_PITCH_MAX_WINDOW",
+	"BTRC_PITCH_HZ", "BTRC_PITCH_MIDI_NOTE", "BTRC_PITCH_CENTS", "BTRC_PITCH_CLARITY", "BTRC_PITCH_LEVEL", "BTRC_PITCH_VOICED",
+	"btrcPitchMinimumLag", "btrcPitchMaximumLag", "btrcPitchMinimumWindow",
+	"btrcPitchDetectorOpen", "btrcPitchDetectorClose", "btrcPitchDetectorWindow", "btrcPitchDetectorIsa", "btrcPitchDetect"
+]
+# The FFTs, a running sum and the scans over the detector's own arrays.
+realtime-safe = ["btrcPitchDetect"]
+
+[[native.bindings]]
+module = "TimeStretcher"
+header = "Native/TimeStretcher.h"
+language = "c"
+standard = "c11"
+os = ["macos", "ios", "linux", "windows", "android", "web"]
+symbols = [
+	"BtrcTimeStretcher", "BTRC_DSP_ISA_BEST", "BTRC_TIME_STRETCH_MAX_CHANNELS", "BTRC_TIME_STRETCH_MAX_BLOCK", "BTRC_TIME_STRETCH_MAX_SPEED",
+	"btrcTimeStretcherOpen", "btrcTimeStretcherClose", "btrcTimeStretcherInputNeeded", "btrcTimeStretcherProcess",
+	"btrcTimeStretcherReset", "btrcTimeStretcherPosition", "btrcTimeStretcherChannels", "btrcTimeStretcherWindowFrames",
+	"btrcTimeStretcherHopFrames", "btrcTimeStretcherSearchFrames", "btrcTimeStretcherCapacityFrames", "btrcTimeStretcherIsa",
+	"btrcTimeStretcherGrains", "btrcTimeStretcherLateSteps", "btrcTimeStretcherMostStepsPerCall", "btrcTimeStretcherDroppedFrames"
+]
+# Copies into and out of the stretcher's preallocated buffers, a bounded
+# memmove when the input buffer fills, and at most four FFT steps a call.
+realtime-safe = ["btrcTimeStretcherInputNeeded", "btrcTimeStretcherProcess", "btrcTimeStretcherReset", "btrcTimeStretcherPosition"]
+
+[[native.sources]]
+path = "Native/DspSimd.c"
+language = "c"
+standard = "c11"
+modules = ["RealFft", "PitchDetector", "TimeStretcher"]
+os = ["macos", "ios", "linux", "windows", "android", "web"]
+
+[[native.sources]]
+path = "Native/RealFft.c"
+language = "c"
+standard = "c11"
+modules = ["RealFft", "PitchDetector", "TimeStretcher"]
+os = ["macos", "ios", "linux", "windows", "android", "web"]
+
+[[native.sources]]
+path = "Native/PitchDetector.c"
+language = "c"
+standard = "c11"
+modules = ["PitchDetector"]
+os = ["macos", "ios", "linux", "windows", "android", "web"]
+
+[[native.sources]]
+path = "Native/TimeStretcher.c"
+language = "c"
+standard = "c11"
+modules = ["TimeStretcher"]
+os = ["macos", "ios", "linux", "windows", "android", "web"]

@@ -1,0 +1,62 @@
+/* CPUDSP.computeYinCmndf, the direct O(window * lag) YIN that allocates per
+ * call, against PitchDetector's FFT YIN and MPM on the same 2048-sample
+ * window at 48 kHz, 60 to 1400 Hz. Prints the median time of one call over
+ * nine trials, in microseconds. With "short" each runs once, to check the
+ * program in a test. */
+
+import Library.Media.DSP.CPUDSP;
+import Library.Media.DSP.PitchDetector;
+import Library.Media.DSP.Signal;
+
+double medianMicroseconds(Vector<double> trials) {
+	Vector<double> sorted = trials.sortedBy((double a, double b) => a < b);
+	return sorted.get(sorted.length / 2);
+}
+
+int main(Vector<string> args) {
+	bool quick = args.length > 1 && args.get(1) == "short";
+	int trials = quick ? 1 : 9;
+	int repeats = quick ? 1 : 20;
+	SignalSpec spec = SignalSpec(1, 1, 2048, 48000);
+	SignalBuffer signal = SignalBuffer(spec);
+	float samples[2048];
+	for (int index = 0; index < 2048; index++) {
+		double time = (double)index / 48000.0;
+		float sample = (float)(0.4 * sin(2.0 * 3.14159265358979323846 * 196.0 * time) + 0.2 * sin(2.0 * 3.14159265358979323846 * 392.0 * time + 0.5));
+		samples[index] = sample;
+		signal.set(0, 0, index, sample);
+	}
+	CPUDSP dsp = CPUDSP(0);
+	PitchDetectorOptions yinOptions = PitchDetectorOptions(48000, 2048);
+	yinOptions.method = PITCH_YIN;
+	PitchDetector yin = PitchDetector(yinOptions);
+	PitchDetector mpm = PitchDetector(PitchDetectorOptions(48000, 2048));
+	Vector<double> direct = [];
+	Vector<double> fftYin = [];
+	Vector<double> fftMpm = [];
+	float sink = 0.0f;
+	for (int trial = 0; trial < trials; trial++) {
+		long long start = MonotonicClock.nanoseconds();
+		for (int repeat = 0; repeat < repeats; repeat++) {
+			Vector<float> curve = dsp.computeYinCmndf(signal, 0, 0, 2048 - 802, 34, 801);
+			sink = sink + curve.get(100);
+		}
+		direct.push((double)(MonotonicClock.nanoseconds() - start) / (double)repeats / 1000.0);
+		start = MonotonicClock.nanoseconds();
+		for (int repeat = 0; repeat < repeats * 20; repeat++) { sink = sink + yin.detect(samples, 2048).hz; }
+		fftYin.push((double)(MonotonicClock.nanoseconds() - start) / (double)(repeats * 20) / 1000.0);
+		start = MonotonicClock.nanoseconds();
+		for (int repeat = 0; repeat < repeats * 20; repeat++) { sink = sink + mpm.detect(samples, 2048).hz; }
+		fftMpm.push((double)(MonotonicClock.nanoseconds() - start) / (double)(repeats * 20) / 1000.0);
+	}
+	double directTime = medianMicroseconds(direct);
+	double yinTime = medianMicroseconds(fftYin);
+	double mpmTime = medianMicroseconds(fftMpm);
+	printf("CPUDSP.computeYinCmndf, 2048 window, lags 34-801   %10.2f us\n", directTime);
+	printf("PitchDetector YIN detect (%d)                       %10.2f us  (%.1fx faster)\n", (int)yin.instructionSet(), yinTime, directTime / yinTime);
+	printf("PitchDetector MPM detect (%d)                       %10.2f us  (%.1fx faster)\n", (int)mpm.instructionSet(), mpmTime, directTime / mpmTime);
+	PitchEstimate estimate = yin.detect(samples, 2048);
+	if (!estimate.voiced || fabs((double)estimate.hz - 196.0) > 0.5 || sink == 0.0f) { return 1; }
+	printf("PASS: benchmarks ran\n");
+	return 0;
+}

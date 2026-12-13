@@ -1,0 +1,269 @@
+//! Pitch-preserving time-stretch of a stream by WSOLA, with no allocation
+//! after construction and no callback carrying a whole lag search.
+//!
+//! Grains of a 42 ms Hann window (rounded down to a multiple of 8 frames and
+//! kept from 64 to 2048) overlap by half, the window the transport uses. Each
+//! grain starts within a quarter window of where the speed puts it, at the
+//! offset whose samples best match how the grain before goes on. That search
+//! is one cross-correlation through a real FFT, run as four steps spread over
+//! the callbacks that play the hop before the grain.
+//!
+//! The caller pushes input and pulls output: ask `inputFramesNeeded` how many
+//! source frames the next block needs, read that many from the source, and
+//! pass them to `process` with the block. `position()` is where in the source
+//! the next output frame plays. On a seek, `reset` and push from the new place.
+//!
+//! A realtime callback cannot hold a managed object, so it takes the
+//! stretcher's plain-data `view()` and calls `TimeStretchers`.
+//!
+//! @example Playing a tone at three quarters speed
+//!     import Library.Media.DSP.TimeStretcher;
+//!
+//!     TimeStretcher stretch = TimeStretcher(TimeStretchOptions(48000, 1, 256));
+//!     float source[8192];
+//!     float block[256];
+//!     long long read = 0LL;
+//!     for (int callback = 0; callback < 40; callback++) {
+//!     	int needed = stretch.inputFramesNeeded(256, 0.75);
+//!     	for (int index = 0; index < needed; index++) { source[index] = sinf(2.0f * 3.14159265f * 440.0f * (float)(read + (long long)index) / 48000.0f); }
+//!     	read = read + (long long)needed;
+//!     	if (stretch.process(source, needed, block, 256, 0.75) != 256) { return 1; }
+//!     }
+//!     if (stretch.position() != 40.0 * 256.0 * 0.75) { return 1; }
+
+import Library.Media.DSP.RealFft;
+
+/// The fixed settings of a `TimeStretcher`. Set the fields, then make the
+/// stretcher; changing them later does not affect it.
+class TimeStretchOptions {
+	/// Frames per second; it sets the window. From 1 to 1,000,000.
+	public int sampleRate;
+	/// Samples per frame, from 1 to 64.
+	public int channels;
+	/// The most output frames one `process` call writes, from 1 to 65,536.
+	public int maximumBlockFrames;
+	/// The fastest speed, from 1 to 8; 4 by default. With the block size it
+	/// sizes the input buffer.
+	public double maximumSpeed;
+
+	/// Options with a maximum speed of 4.
+	///
+	/// @param sampleRate frames per second
+	/// @param channels samples per frame
+	/// @param maximumBlockFrames the most output frames one call writes
+	public TimeStretchOptions(int sampleRate, int channels, int maximumBlockFrames) {
+		self.sampleRate = sampleRate;
+		self.channels = channels;
+		self.maximumBlockFrames = maximumBlockFrames;
+		self.maximumSpeed = 4.0;
+	}
+}
+
+/// A stretcher as realtime code holds it: plain data, copied by value.
+///
+/// Take it with `TimeStretcher.view` and pass it to `TimeStretchers`. It
+/// stays valid until the stretcher is closed.
+struct TimeStretcherView {
+	/// The native stretcher; opaque, and null for a closed stretcher.
+	void* storage;
+};
+
+/// Plays an interleaved stream faster or slower without changing its pitch.
+///
+/// Speed is source frames per output frame: 0.5 plays at half speed, 2 at
+/// double. Speeds below 0.05 or above `maximumSpeed` are clamped. At speed 1
+/// grains fall where they continue each other and the output equals the input
+/// within float rounding. One stretcher serves one thread at a time.
+///
+/// @example The window at common rates
+///     import Library.Media.DSP.TimeStretcher;
+///
+///     TimeStretcher stretch = TimeStretcher(TimeStretchOptions(48000, 2, 512));
+///     if (stretch.windowFrames() != 2016 || stretch.hopFrames() != 1008 || stretch.searchFrames() != 504) { return 1; }
+///     if (TimeStretcher(TimeStretchOptions(44100, 2, 512)).windowFrames() != 1848) { return 1; }
+class TimeStretcher {
+	private BtrcTimeStretcher _stretcher;
+
+	/// Checks the options and allocates the window, the input buffer and the
+	/// search's FFT.
+	///
+	/// @param options the settings; they are copied
+	/// @throws "TimeStretcher: ..." naming the option that is out of range,
+	/// or when memory runs out
+	public TimeStretcher(TimeStretchOptions options) {
+		if (options == null) { throw "TimeStretcher: options are null"; }
+		if (options.sampleRate <= 0 || options.sampleRate > 1000000) { throw f"TimeStretcher: sample rate {options.sampleRate} is out of range"; }
+		if (options.channels < 1 || options.channels > BTRC_TIME_STRETCH_MAX_CHANNELS) { throw f"TimeStretcher: {options.channels} channels is out of range"; }
+		if (options.maximumBlockFrames < 1 || options.maximumBlockFrames > BTRC_TIME_STRETCH_MAX_BLOCK) { throw f"TimeStretcher: a block of {options.maximumBlockFrames} frames is out of range"; }
+		if (!(options.maximumSpeed >= 1.0 && options.maximumSpeed <= (double)BTRC_TIME_STRETCH_MAX_SPEED)) { throw f"TimeStretcher: maximum speed {options.maximumSpeed} is not from 1 to 8"; }
+		self._stretcher = btrcTimeStretcherOpen(options.sampleRate, options.channels, options.maximumBlockFrames, options.maximumSpeed, BTRC_DSP_ISA_BEST);
+		if (self._stretcher == null) { throw "TimeStretcher: out of memory"; }
+	}
+
+	/// How many more source frames `process` needs to write `outputFrames`
+	/// frames at `speed`.
+	///
+	/// Most calls ask for none: the stretcher reads ahead a grain at a time,
+	/// a window and a search radius past where the next grain may start. No
+	/// allocation, lock or I/O.
+	///
+	/// @param outputFrames the block about to be written, at most
+	/// `maximumBlockFrames`
+	/// @param speed the speed the block plays at
+	/// @returns the frames to pass to `process` with that block
+	@realtime
+	public int inputFramesNeeded(int outputFrames, double speed) { return btrcTimeStretcherInputNeeded(self._stretcher, outputFrames, speed); }
+
+	/// Takes source frames, then writes up to `outputFrames` stretched frames.
+	///
+	/// No allocation, lock or I/O. Writes all of them when the input
+	/// `inputFramesNeeded` asked for was given, and stops early (returning
+	/// fewer) when input is missing. Input past what the buffer holds is
+	/// dropped and counted in `droppedInputFrames`. After `close` it writes
+	/// nothing and returns 0.
+	///
+	/// @param input `inputFrames` interleaved frames that follow the ones
+	/// given before
+	/// @param inputFrames how many frames `input` holds
+	/// @param output room for `outputFrames` interleaved frames
+	/// @param outputFrames how many frames to write
+	/// @param speed source frames per output frame
+	/// @returns how many frames it wrote
+	@realtime
+	public int process(const float* input, int inputFrames, float* output, int outputFrames, double speed) { return btrcTimeStretcherProcess(self._stretcher, input, inputFrames, output, outputFrames, speed); }
+
+	/// Forgets all input and output, for a seek or a new stream.
+	///
+	/// The next output frame plays the next input frame pushed. No
+	/// allocation, lock or I/O.
+	@realtime
+	public void reset() { btrcTimeStretcherReset(self._stretcher); }
+
+	/// The source frame, counted from the last `reset`, that the next output
+	/// frame plays; fractional between frames.
+	@realtime
+	public double position() { return btrcTimeStretcherPosition(self._stretcher); }
+
+	/// Samples per frame, or 0 after `close`.
+	public int channels() { return btrcTimeStretcherChannels(self._stretcher); }
+
+	/// The grain length, in frames, or 0 after `close`.
+	public int windowFrames() { return btrcTimeStretcherWindowFrames(self._stretcher); }
+
+	/// The distance between grains in the output: half a window.
+	public int hopFrames() { return btrcTimeStretcherHopFrames(self._stretcher); }
+
+	/// How far either way of its nominal place a grain may start: a quarter
+	/// window.
+	public int searchFrames() { return btrcTimeStretcherSearchFrames(self._stretcher); }
+
+	/// How many source frames the input buffer holds.
+	public int capacityFrames() { return btrcTimeStretcherCapacityFrames(self._stretcher); }
+
+	/// The instruction set the FFT, windowing and overlap-add loops run on.
+	public DspInstructionSet instructionSet() { return (DspInstructionSet)btrcTimeStretcherIsa(self._stretcher); }
+
+	/// Grains placed since the stretcher was made.
+	public long long grains() { return btrcTimeStretcherGrains(self._stretcher); }
+
+	/// Search steps that ran when their grain was already due instead of in
+	/// the callbacks before it: none when every block is shorter than a
+	/// quarter hop and the input asked for is given.
+	public long long lateSearchSteps() { return btrcTimeStretcherLateSteps(self._stretcher); }
+
+	/// The most search steps one `process` call has run, out of the four
+	/// each grain needs.
+	public int mostSearchStepsPerCall() { return btrcTimeStretcherMostStepsPerCall(self._stretcher); }
+
+	/// Input frames dropped because the buffer had no room.
+	public long long droppedInputFrames() { return btrcTimeStretcherDroppedFrames(self._stretcher); }
+
+	/// The stretcher as realtime code holds it.
+	///
+	/// @returns a view that stays valid until `close`
+	public struct TimeStretcherView view() {
+		struct TimeStretcherView view = {(void*)self._stretcher};
+		return view;
+	}
+
+	/// Frees the stretcher; later calls do nothing.
+	///
+	/// Call it only after every thread has stopped using the stretcher and
+	/// its view.
+	public void close() {
+		BtrcTimeStretcher stretcher = self._stretcher;
+		self._stretcher = null;
+		btrcTimeStretcherClose(stretcher);
+	}
+
+	public void __del__() { self.close(); }
+}
+
+/// The calls a realtime thread makes on a stretcher's view.
+///
+/// Each is the `TimeStretcher` method of the same name.
+///
+/// @example A callback that stretches a buffered source
+///     import Library.Media.DSP.TimeStretcher;
+///
+///     struct Player {
+///     	struct TimeStretcherView stretch;
+///     	float source[4096];
+///     	int read;
+///     };
+///
+///     @realtime int render(struct Player* player, float* block, int frames, double speed) {
+///     	int needed = TimeStretchers.inputFramesNeeded(player->stretch, frames, speed);
+///     	if (player->read + needed > 4096) { return 0; }
+///     	int written = TimeStretchers.process(player->stretch, player->source + player->read, needed, block, frames, speed);
+///     	player->read = player->read + needed;
+///     	return written;
+///     }
+///
+///     int main() {
+///     	TimeStretcher stretch = TimeStretcher(TimeStretchOptions(8000, 1, 64));
+///     	struct Player player;
+///     	player.stretch = stretch.view();
+///     	player.read = 0;
+///     	for (int index = 0; index < 4096; index++) { player.source[index] = sinf((float)index * 0.2f); }
+///     	float block[64];
+///     	for (int callback = 0; callback < 10; callback++) {
+///     		if (render(&player, block, 64, 1.5) != 64) { return 1; }
+///     	}
+///     	return TimeStretchers.position(player.stretch) == 960.0 ? 0 : 1;
+///     }
+class TimeStretchers {
+	/// `TimeStretcher.inputFramesNeeded` through a view.
+	///
+	/// @param stretcher the stretcher's view
+	/// @param outputFrames the block about to be written
+	/// @param speed the speed the block plays at
+	/// @returns the frames to pass to `process` with that block
+	@realtime
+	class int inputFramesNeeded(struct TimeStretcherView stretcher, int outputFrames, double speed) { return btrcTimeStretcherInputNeeded((BtrcTimeStretcher)stretcher.storage, outputFrames, speed); }
+
+	/// `TimeStretcher.process` through a view.
+	///
+	/// @param stretcher the stretcher's view
+	/// @param input `inputFrames` interleaved frames
+	/// @param inputFrames how many frames `input` holds
+	/// @param output room for `outputFrames` interleaved frames
+	/// @param outputFrames how many frames to write
+	/// @param speed source frames per output frame
+	/// @returns how many frames it wrote
+	@realtime
+	class int process(struct TimeStretcherView stretcher, const float* input, int inputFrames, float* output, int outputFrames, double speed) { return btrcTimeStretcherProcess((BtrcTimeStretcher)stretcher.storage, input, inputFrames, output, outputFrames, speed); }
+
+	/// `TimeStretcher.reset` through a view.
+	///
+	/// @param stretcher the stretcher's view
+	@realtime
+	class void reset(struct TimeStretcherView stretcher) { btrcTimeStretcherReset((BtrcTimeStretcher)stretcher.storage); }
+
+	/// `TimeStretcher.position` through a view.
+	///
+	/// @param stretcher the stretcher's view
+	/// @returns the source frame the next output frame plays
+	@realtime
+	class double position(struct TimeStretcherView stretcher) { return btrcTimeStretcherPosition((BtrcTimeStretcher)stretcher.storage); }
+}

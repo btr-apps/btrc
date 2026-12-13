@@ -1,0 +1,233 @@
+/* Library.Media.DSP's realtime kernels from btrc, against reference signals.
+ *
+ * RealFft: round trips, Parseval's identity, a cosine's and an impulse's
+ * known spectra, and the power spectrum, for every size from 2 to 8192.
+ * PitchDetector: a sine on every semitone from 60 to 1400 Hz at two sample
+ * rates by both methods, a tone whose fundamental is its weakest partial,
+ * noise and silence. TimeStretcher: at six speeds, the output is as long as
+ * asked, the position is the speed times the frames written, and the pitch of
+ * a 440 Hz tone is kept; at speed 1 the output is the input. The hot calls run
+ * from @realtime functions through the objects' views, so the compiler proves
+ * them free of allocation, locks and I/O. */
+
+import Library.Media.DSP.PitchDetector;
+import Library.Media.DSP.RealFft;
+import Library.Media.DSP.TimeStretcher;
+import Library.Media.Realtime.OwnedBuffer;
+
+@realtime void transformBoth(struct RealFftView fft, const float* input, float* spectrum, float* back, float* power) {
+	RealFfts.forward(fft, input, spectrum);
+	RealFfts.inverse(fft, spectrum, back);
+	RealFfts.powerSpectrum(fft, input, power);
+}
+
+@realtime PitchEstimate detectFrom(struct PitchDetectorView detector, const float* samples, int count) { return PitchDetectors.detect(detector, samples, count); }
+
+@realtime int stretchBlock(struct TimeStretcherView stretcher, const float* input, int inputFrames, float* output, int outputFrames, double speed) { return TimeStretchers.process(stretcher, input, inputFrames, output, outputFrames, speed); }
+
+/* A deterministic sample in [-0.5, 0.5). */
+float noise(int index) {
+	uint state = (uint)index * 747796405u + 2891336453u;
+	state = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+	state = (state >> 22u) ^ state;
+	return (float)((double)state / 4294967296.0 - 0.5);
+}
+
+double centsBetween(double hz, double reference) { return 1200.0 * log2(hz / reference); }
+
+int checkFft() {
+	int failures = 0;
+	for (int size = 2; size <= 8192; size = size * 2) {
+		RealFft fft = RealFft(size);
+		if (fft.size() != size || fft.bins() != size / 2 + 1) { failures++; }
+		OwnedBuffer<float> input = OwnedBuffer((size_t)(size));
+		OwnedBuffer<float> spectrum = OwnedBuffer((size_t)(size + 2));
+		OwnedBuffer<float> back = OwnedBuffer((size_t)(size));
+		OwnedBuffer<float> power = OwnedBuffer((size_t)(size / 2 + 1));
+		float* x = input.borrow();
+		float* s = spectrum.borrow();
+		float* y = back.borrow();
+		float* p = power.borrow();
+		for (int index = 0; index < size; index++) { x[index] = noise(index + size); }
+		transformBoth(fft.view(), x, s, y, p);
+		double energy = 0.0;
+		double worst = 0.0;
+		for (int index = 0; index < size; index++) {
+			energy = energy + (double)x[index] * (double)x[index];
+			worst = fmax(worst, fabs((double)y[index] - (double)x[index]));
+		}
+		double spectral = 0.0;
+		int bins = size / 2 + 1;
+		for (int k = 0; k < bins; k++) {
+			double squared = (double)s[2 * k] * (double)s[2 * k] + (double)s[2 * k + 1] * (double)s[2 * k + 1];
+			spectral = spectral + ((k == 0 || k == bins - 1) ? squared : 2.0 * squared);
+			if (fabs((double)p[k] - squared) > 1e-5 * fmax(1.0, squared)) { failures++; }
+		}
+		if (worst > 1e-6) {
+			printf("FAIL: size %d round trip off by %g\n", size, worst);
+			failures++;
+		}
+		if (fabs(spectral / (double)size - energy) > 1e-5 * energy) {
+			printf("FAIL: size %d breaks Parseval\n", size);
+			failures++;
+		}
+		if (size >= 16) {
+			/* A cosine of 3 cycles: all its energy in bin 3, half the size high. */
+			for (int index = 0; index < size; index++) { x[index] = (float)cos(2.0 * 3.14159265358979323846 * 3.0 * (double)index / (double)size); }
+			fft.forward(x, s);
+			for (int k = 0; k < bins; k++) {
+				double expected = k == 3 ? (double)size / 2.0 : 0.0;
+				if (fabs((double)s[2 * k] - expected) > 1e-4 * (double)size || fabs((double)s[2 * k + 1]) > 1e-4 * (double)size) {
+					printf("FAIL: size %d cosine bin %d is %g%+gi\n", size, k, (double)s[2 * k], (double)s[2 * k + 1]);
+					failures++;
+				}
+			}
+			/* An impulse at 1: every bin has magnitude 1 and phase -2 pi k / n. */
+			for (int index = 0; index < size; index++) { x[index] = index == 1 ? 1.0f : 0.0f; }
+			fft.forward(x, s);
+			for (int k = 0; k < bins; k++) {
+				double angle = -2.0 * 3.14159265358979323846 * (double)k / (double)size;
+				if (fabs((double)s[2 * k] - cos(angle)) > 1e-5 || fabs((double)s[2 * k + 1] - sin(angle)) > 1e-5) { failures++; }
+			}
+		}
+	}
+	try {
+		RealFft bad = RealFft(1000);
+		printf("FAIL: size 1000 accepted %d\n", bad.size());
+		failures++;
+	} catch (string message) {
+		if (message != "RealFft: size 1000 is not a power of two from 2 to 16777216") {
+			printf("FAIL: %s\n", message);
+			failures++;
+		}
+	}
+	if (failures == 0) { printf("PASS: RealFft round trips, Parseval and known spectra from 2 to 8192\n"); }
+	return failures;
+}
+
+int checkPitch() {
+	int failures = 0;
+	int rates[2] = {48000, 44100};
+	float samples[2048];
+	for (int methodIndex = 0; methodIndex < 2; methodIndex++) {
+		for (int rateIndex = 0; rateIndex < 2; rateIndex++) {
+			int rate = rates[rateIndex];
+			PitchDetectorOptions options = PitchDetectorOptions(rate, 2048);
+			options.method = methodIndex == 0 ? PITCH_MPM : PITCH_YIN;
+			PitchDetector detector = PitchDetector(options);
+			int tones = 0;
+			for (int note = 35; note <= 89; note++) {
+				double hz = 440.0 * pow(2.0, ((double)note - 69.0) / 12.0);
+				if (hz < 60.0 || hz > 1400.0) { continue; }
+				for (int index = 0; index < 2048; index++) { samples[index] = (float)(0.25 * sin(2.0 * 3.14159265358979323846 * hz * (double)index / (double)rate + 0.1 * (double)note)); }
+				PitchEstimate estimate = detectFrom(detector.view(), samples, 2048);
+				if (!estimate.voiced || estimate.midiNote != note || fabs((double)estimate.cents) > 2.0 || fabs(centsBetween((double)estimate.hz, hz)) > 2.0 || estimate.clarity < 0.9f || fabs((double)estimate.level - 0.25 / sqrt(2.0)) > 0.01) {
+					printf("FAIL: method %d at %d: note %d (%.2f Hz) read as %.3f Hz, note %d, voiced %d\n", methodIndex, rate, note, hz, (double)estimate.hz, estimate.midiNote, estimate.voiced ? 1 : 0);
+					failures++;
+				}
+				tones++;
+			}
+			if (tones != 55) { failures++; }
+			for (int index = 0; index < 2048; index++) {
+				double time = (double)index / (double)rate;
+				samples[index] = (float)(0.15 * sin(2.0 * 3.14159265358979323846 * 98.0 * time) + 0.5 * sin(2.0 * 3.14159265358979323846 * 196.0 * time + 0.7) + 0.4 * sin(2.0 * 3.14159265358979323846 * 294.0 * time + 1.9));
+			}
+			PitchEstimate harmonic = detector.detect(samples, 2048);
+			if (!harmonic.voiced || harmonic.midiNote != 43 || fabs(centsBetween((double)harmonic.hz, 98.0)) > 2.0) {
+				printf("FAIL: method %d: a 98 Hz tone with strong harmonics read as %.3f Hz\n", methodIndex, (double)harmonic.hz);
+				failures++;
+			}
+			for (int index = 0; index < 2048; index++) { samples[index] = noise(index * 7 + rate); }
+			if (detector.detect(samples, 2048).voiced) {
+				printf("FAIL: method %d: noise is voiced\n", methodIndex);
+				failures++;
+			}
+			for (int index = 0; index < 2048; index++) { samples[index] = 0.0f; }
+			PitchEstimate silence = detector.detect(samples, 2048);
+			if (silence.voiced || silence.hz != 0.0f || silence.level != 0.0f || silence.clarity != 0.0f) { failures++; }
+		}
+	}
+	try {
+		PitchDetector tooShort = PitchDetector(PitchDetectorOptions(48000, 1024));
+		printf("FAIL: a 1024-sample window accepted %d\n", tooShort.window());
+		failures++;
+	} catch (string message) {
+		if (message != "PitchDetector: a 1024-sample window cannot hold two periods of 60.000000 Hz; it needs 1604 to 1048576") {
+			printf("FAIL: %s\n", message);
+			failures++;
+		}
+	}
+	if (failures == 0) { printf("PASS: PitchDetector reads 55 semitones, harmonics, noise and silence by MPM and YIN\n"); }
+	return failures;
+}
+
+int checkStretch() {
+	int failures = 0;
+	double speeds[6] = {0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
+	PitchDetector detector = PitchDetector(PitchDetectorOptions(48000, 2048));
+	OwnedBuffer<float> outputOwner = OwnedBuffer((size_t)(2 * 256 * 400));
+	float* output = outputOwner.borrow();
+	float mono[2048];
+	for (int speedIndex = 0; speedIndex < 6; speedIndex++) {
+		double speed = speeds[speedIndex];
+		TimeStretcher stretch = TimeStretcher(TimeStretchOptions(48000, 2, 256));
+		OwnedBuffer<float> inputOwner = OwnedBuffer((size_t)(2 * stretch.capacityFrames()));
+		float* input = inputOwner.borrow();
+		long long read = 0LL;
+		int written = 0;
+		for (int callback = 0; callback < 400; callback++) {
+			int needed = stretch.inputFramesNeeded(256, speed);
+			for (int frame = 0; frame < needed; frame++) {
+				float sample = (float)(0.5 * sin(2.0 * 3.14159265358979323846 * 440.0 * (double)(read + (long long)frame) / 48000.0));
+				input[2 * frame] = sample;
+				input[2 * frame + 1] = sample * 0.5f;
+			}
+			read = read + (long long)needed;
+			written = written + stretchBlock(stretch.view(), input, needed, output + 2 * written, 256, speed);
+		}
+		if (written != 256 * 400 || stretch.position() != speed * 256.0 * 400.0 || stretch.droppedInputFrames() != 0LL || stretch.lateSearchSteps() != 0LL) {
+			printf("FAIL: speed %.2f wrote %d frames to position %.1f\n", speed, written, stretch.position());
+			failures++;
+		}
+		double worst = 0.0;
+		for (int start = 8000; start + 2048 <= written; start = start + 20000) {
+			for (int index = 0; index < 2048; index++) { mono[index] = output[2 * (start + index)]; }
+			PitchEstimate estimate = detector.detect(mono, 2048);
+			worst = fmax(worst, fabs(centsBetween((double)estimate.hz, 440.0)));
+			if (!estimate.voiced) { failures++; }
+		}
+		if (worst > 5.0) {
+			printf("FAIL: speed %.2f moved the pitch %.2f cents\n", speed, worst);
+			failures++;
+		}
+		if (speed == 1.0) {
+			double identity = 0.0;
+			for (int frame = 0; frame < written; frame++) {
+				double expected = 0.5 * sin(2.0 * 3.14159265358979323846 * 440.0 * (double)frame / 48000.0);
+				identity = fmax(identity, fabs((double)output[2 * frame] - expected));
+				identity = fmax(identity, fabs((double)output[2 * frame + 1] - 0.5 * expected));
+			}
+			if (identity > 1e-6) {
+				printf("FAIL: speed 1 differs from the input by %g\n", identity);
+				failures++;
+			}
+		}
+	}
+	try {
+		TimeStretcher bad = TimeStretcher(TimeStretchOptions(48000, 0, 256));
+		printf("FAIL: 0 channels accepted %d\n", bad.channels());
+		failures++;
+	} catch (string message) {
+		if (message != "TimeStretcher: 0 channels is out of range") {
+			printf("FAIL: %s\n", message);
+			failures++;
+		}
+	}
+	if (failures == 0) { printf("PASS: TimeStretcher keeps length and pitch at six speeds, and speed 1 is the input\n"); }
+	return failures;
+}
+
+int main() {
+	int failures = checkFft() + checkPitch() + checkStretch();
+	return failures == 0 ? 0 : 1;
+}

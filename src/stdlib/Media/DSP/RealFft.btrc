@@ -1,0 +1,181 @@
+//! A power-of-two real FFT that allocates once, when it is made.
+//!
+//! `RealFft` builds its twiddle and bit-reversal tables at construction.
+//! `forward`, `inverse` and `powerSpectrum` then touch only the FFT and the
+//! caller's arrays, so they are `@realtime`: no allocation, lock or I/O. The
+//! butterflies run in C with NEON on ARM64, SSE2 or AVX2 on x86-64 (chosen
+//! when the FFT is made), WebAssembly SIMD on the web, and portable C
+//! elsewhere; every path gives the same results within float rounding.
+//!
+//! A realtime callback cannot hold a managed object, so it takes the FFT's
+//! plain-data `view()` and calls `RealFfts`.
+//!
+//! @example A round trip
+//!     import Library.Media.DSP.RealFft;
+//!
+//!     RealFft fft = RealFft(8);
+//!     float signal[8] = {1.0f, 2.0f, 0.0f, -1.0f, 0.5f, 0.0f, 0.0f, 3.0f};
+//!     float spectrum[10];
+//!     float back[8];
+//!     fft.forward(signal, spectrum);
+//!     fft.inverse(spectrum, back);
+//!     if (spectrum[0] != 5.5f || fabsf(back[3] + 1.0f) > 1e-6f) { return 1; }
+
+/// The instruction set a DSP kernel's inner loops use.
+enum DspInstructionSet {
+	/// Portable C.
+	DSP_INSTRUCTION_SET_SCALAR = 0,
+	/// SSE2, on x86-64 processors without AVX2.
+	DSP_INSTRUCTION_SET_SSE2 = 1,
+	/// AVX2 with FMA, on x86-64 processors and systems that support it.
+	DSP_INSTRUCTION_SET_AVX2 = 2,
+	/// NEON, on ARM64.
+	DSP_INSTRUCTION_SET_NEON = 3,
+	/// WebAssembly SIMD, on the web.
+	DSP_INSTRUCTION_SET_WASM_SIMD = 4
+};
+
+/// An FFT as realtime code holds it: plain data, copied by value.
+///
+/// Take it with `RealFft.view` and pass it to `RealFfts`. It stays valid
+/// until the FFT is closed.
+struct RealFftView {
+	/// The native FFT; opaque, and null for a closed FFT.
+	void* storage;
+};
+
+/// A real FFT of a fixed power-of-two size.
+///
+/// `forward` turns `size()` reals into `bins()` complex bins, interleaved
+/// real and imaginary; `inverse` turns them back, scaled by `1 / size()` so a
+/// round trip returns the input. One FFT serves one thread at a time.
+///
+/// @example The spectrum of a cosine
+///     import Library.Media.DSP.RealFft;
+///
+///     RealFft fft = RealFft(16);
+///     float wave[16];
+///     for (int index = 0; index < 16; index++) { wave[index] = cosf(2.0f * 3.14159265f * 2.0f * (float)index / 16.0f); }
+///     float power[9];
+///     fft.powerSpectrum(wave, power);
+///     if (fabsf(power[2] - 64.0f) > 1e-3f || power[3] > 1e-6f || fft.bins() != 9) { return 1; }
+class RealFft {
+	private BtrcRealFft _fft;
+	private int _size;
+
+	/// Builds the tables and work space for transforms of `size` reals.
+	///
+	/// @param size a power of two from 2 to 16,777,216
+	/// @throws "RealFft: ..." when the size is out of range or memory runs out
+	public RealFft(int size) {
+		if (size < 2 || size > BTRC_REAL_FFT_MAX_SIZE || (size & (size - 1)) != 0) { throw f"RealFft: size {size} is not a power of two from 2 to 16777216"; }
+		self._fft = btrcRealFftOpen(size, BTRC_DSP_ISA_BEST);
+		if (self._fft == null) { throw "RealFft: out of memory"; }
+		self._size = size;
+	}
+
+	/// The number of reals a transform takes, or 0 after `close`.
+	public int size() { return btrcRealFftSize(self._fft); }
+
+	/// The number of complex bins a transform gives: `size() / 2 + 1`, or 0
+	/// after `close`.
+	public int bins() { return self._fft == null ? 0 : self._size / 2 + 1; }
+
+	/// The instruction set the butterflies run on.
+	public DspInstructionSet instructionSet() { return (DspInstructionSet)btrcRealFftIsa(self._fft); }
+
+	/// Transforms `size()` reals into `bins()` complex bins.
+	///
+	/// Unscaled: bin 0 holds the sum of the input. Writes nothing after
+	/// `close`.
+	///
+	/// @param input `size()` samples
+	/// @param spectrum room for `2 * bins()` floats: each bin's real part, then
+	/// its imaginary part; it may be the same memory as `input` when that has
+	/// the room
+	@realtime
+	public void forward(const float* input, float* spectrum) { btrcRealFftForward(self._fft, input, spectrum); }
+
+	/// Transforms `bins()` complex bins back into `size()` reals, scaled by
+	/// `1 / size()`.
+	///
+	/// The imaginary parts of the first and last bins are ignored. Writes
+	/// nothing after `close`.
+	///
+	/// @param spectrum `2 * bins()` floats, interleaved as `forward` writes them
+	/// @param output room for `size()` samples
+	@realtime
+	public void inverse(const float* spectrum, float* output) { btrcRealFftInverse(self._fft, spectrum, output); }
+
+	/// The squared magnitude of each of the `bins()` bins of `size()` reals.
+	///
+	/// Writes nothing after `close`.
+	///
+	/// @param input `size()` samples
+	/// @param power room for `bins()` floats
+	@realtime
+	public void powerSpectrum(const float* input, float* power) { btrcRealFftPowerSpectrum(self._fft, input, power); }
+
+	/// The FFT as realtime code holds it.
+	///
+	/// @returns a view that stays valid until `close`
+	public struct RealFftView view() {
+		struct RealFftView view = {(void*)self._fft};
+		return view;
+	}
+
+	/// Frees the tables and work space; later calls do nothing.
+	///
+	/// Call it only after every thread has stopped using the FFT and its view.
+	public void close() {
+		BtrcRealFft fft = self._fft;
+		self._fft = null;
+		btrcRealFftClose(fft);
+	}
+
+	public void __del__() { self.close(); }
+}
+
+/// The calls a realtime thread makes on an FFT's view.
+///
+/// Each is the `RealFft` method of the same name.
+///
+/// @example From a realtime function
+///     import Library.Media.DSP.RealFft;
+///
+///     @realtime float lowestBin(struct RealFftView fft, const float* block, float* spectrum) {
+///     	RealFfts.forward(fft, block, spectrum);
+///     	return spectrum[0];
+///     }
+///
+///     int main() {
+///     	RealFft fft = RealFft(4);
+///     	float block[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+///     	float spectrum[6];
+///     	return lowestBin(fft.view(), block, spectrum) == 4.0f ? 0 : 1;
+///     }
+class RealFfts {
+	/// `RealFft.forward` through a view.
+	///
+	/// @param fft the FFT's view
+	/// @param input `size()` samples
+	/// @param spectrum room for `2 * bins()` floats
+	@realtime
+	class void forward(struct RealFftView fft, const float* input, float* spectrum) { btrcRealFftForward((BtrcRealFft)fft.storage, input, spectrum); }
+
+	/// `RealFft.inverse` through a view.
+	///
+	/// @param fft the FFT's view
+	/// @param spectrum `2 * bins()` floats
+	/// @param output room for `size()` samples
+	@realtime
+	class void inverse(struct RealFftView fft, const float* spectrum, float* output) { btrcRealFftInverse((BtrcRealFft)fft.storage, spectrum, output); }
+
+	/// `RealFft.powerSpectrum` through a view.
+	///
+	/// @param fft the FFT's view
+	/// @param input `size()` samples
+	/// @param power room for `bins()` floats
+	@realtime
+	class void powerSpectrum(struct RealFftView fft, const float* input, float* power) { btrcRealFftPowerSpectrum((BtrcRealFft)fft.storage, input, power); }
+}
