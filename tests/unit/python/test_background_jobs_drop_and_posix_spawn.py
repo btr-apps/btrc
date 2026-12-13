@@ -11,6 +11,7 @@ import pytest
 
 from src.compiler.python.frontend.packages import PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder
+from tests.harness.native import ProviderSources
 
 ROOT = Path(__file__).resolve().parents[3]
 COMPILE_TIMEOUT = 180
@@ -173,33 +174,36 @@ def test_background_job_executor_drop_without_close(c_compiler: str, sanitized: 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="tests macOS _DARWIN_C_SOURCE guard under -D_POSIX_C_SOURCE")
 @pytest.mark.parametrize(
-    "relpath",
+    "module",
     [
-        "src/stdlib/System/Process/DetachedSpawn.c",
-        "src/stdlib/System/IPC/Unix/ShmRegion.c",
-        "src/stdlib/Media/Realtime/Apple/WorkerThreads.c",
-        "src/stdlib/Net/IPC/Unix/SessionPlatform.c",
+        "System/Process/DetachedProcess.btrc",
+        "System/IPC/ShmRingBuffer.btrc",
+        "Media/Realtime/RealtimeWorkerPool.btrc",
+        "Net/IPC/LocalSession.btrc",
     ],
 )
-def test_apple_stdlib_c_units_compile_under_posix_c_source(relpath: str, tmp_path: Path) -> None:
-    obj = tmp_path / "unit.o"
-    res = subprocess.run(
-        [
-            "clang",
-            "-std=c11",
-            "-pedantic-errors",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-D_POSIX_C_SOURCE=200809L",
-            "-c",
-            str(ROOT / relpath),
-            "-o",
-            str(obj),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert res.returncode == 0, res.stderr
-    assert obj.is_file()
+def test_apple_stdlib_c_units_compile_under_posix_c_source(module: str, tmp_path: Path) -> None:
+    sources = [path for path in ProviderSources.of("macos-aarch64", module).sources if path.suffix == ".c"]
+    assert sources, f"expected macOS C provider sources for {module}"
+    for index, source in enumerate(sources):
+        obj = tmp_path / f"unit-{index}.o"
+        res = subprocess.run(
+            [
+                "clang",
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-D_POSIX_C_SOURCE=200809L",
+                "-c",
+                str(source),
+                "-o",
+                str(obj),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert res.returncode == 0, f"{source}: {res.stderr}"
+        assert obj.is_file()

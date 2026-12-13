@@ -668,6 +668,7 @@ def test_devcontainer_entrypoint_loads_devshell_once_for_direct_commands(tmp_pat
         env=base_env,
         capture_output=True,
         text=True,
+        timeout=30,
         check=True,
     )
     assert direct.stdout.strip() == "/nix/store/mock/bin/btrc-native-header UNSET"
@@ -680,6 +681,7 @@ def test_devcontainer_entrypoint_loads_devshell_once_for_direct_commands(tmp_pat
         env=base_env,
         capture_output=True,
         text=True,
+        timeout=30,
         check=True,
     )
     assert nested.stdout.strip() == "/nix/store/mock/bin/btrc-native-header UNSET"
@@ -693,6 +695,7 @@ def test_devcontainer_entrypoint_loads_devshell_once_for_direct_commands(tmp_pat
         env=no_bash_env,
         capture_output=True,
         text=True,
+        timeout=30,
         check=True,
     )
     assert fallback.stdout.strip() == "/nix/store/mock/bin/btrc-native-header"

@@ -24,7 +24,7 @@ from src.tools.driver.command_channel import compare_step_journals, json_subset_
 from src.tools.driver.cuj import load_journey, run_journey, validate_journey
 
 REPO = Path(__file__).resolve().parents[3]
-BTRC_DRIVE = REPO / "bin" / "btrc-drive"
+BTRC_DRIVE = [sys.executable, "-m", "src.tools.driver.btrc_drive"]
 FAKE_APP = REPO / "tests" / "unit" / "python" / "fixtures" / "driver_command_app.py"
 
 TRANSPORTS = [
@@ -108,7 +108,8 @@ def _drive(session: ManagedAppSession, *args: str, token: str | None = None) -> 
     env.pop("BTRC_DRIVER_SOCK", None)
     env["BTRC_DRIVER_TOKEN"] = session.token if token is None else token
     proc = subprocess.run(
-        [sys.executable, str(BTRC_DRIVE), args[0], "--socket", session.driver_endpoint, *args[1:]],
+        [*BTRC_DRIVE, args[0], "--socket", session.driver_endpoint, *args[1:]],
+        cwd=REPO,
         capture_output=True,
         text=True,
         env=env,
@@ -339,8 +340,7 @@ def test_cuj_command_line_runs_one_pass_or_both(tmp_path: Path) -> None:
     report_path = tmp_path / "report.json"
     proc = subprocess.run(
         [
-            sys.executable,
-            str(BTRC_DRIVE),
+            *BTRC_DRIVE,
             "cuj",
             str(journey),
             "--binary",
@@ -354,6 +354,7 @@ def test_cuj_command_line_runs_one_pass_or_both(tmp_path: Path) -> None:
             "--args",
             str(FAKE_APP),
         ],
+        cwd=REPO,
         capture_output=True,
         text=True,
         timeout=120,

@@ -490,7 +490,9 @@ def test_image_decode_c_abi_portable(sanitize: bool, tmp_path: Path) -> None:
         flags += ["-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=all"]
     else:
         flags += ["-O2"]
-    build = subprocess.run([cc, *flags, str(src), "-o", str(exe)], capture_output=True, text=True, env=_clean_env())
+    build = subprocess.run(
+        [cc, *flags, str(src), "-o", str(exe)], capture_output=True, text=True, env=_clean_env(), timeout=120
+    )
     assert build.returncode == 0, build.stderr
     env = _clean_env()
     if sanitize:
@@ -516,6 +518,7 @@ def test_image_decode_c_abi_multi_tu_linkage(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         env=_clean_env(),
+        timeout=120,
     )
     assert build.returncode == 0, build.stderr
     run = subprocess.run([str(exe)], capture_output=True, text=True, env=_clean_env(), timeout=30)
@@ -559,6 +562,7 @@ def test_image_decode_c_abi_apple_imageio_fast_path(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         env=_clean_env(),
+        timeout=120,
     )
     assert build.returncode == 0, build.stderr
     env = _clean_env()

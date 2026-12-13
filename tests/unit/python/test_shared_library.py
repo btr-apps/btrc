@@ -59,9 +59,11 @@ def _library(compiler: str, name: str, tmp_path: Path, request: pytest.FixtureRe
 def _defined_dynamic_symbols(library: Path) -> list[str]:
     """The global symbols the library defines for a loader to find."""
     if sys.platform == "darwin":
-        listed = subprocess.run(["nm", "-gU", str(library)], capture_output=True, text=True, check=True)
+        listed = subprocess.run(["nm", "-gU", str(library)], capture_output=True, text=True, check=True, timeout=30)
         return sorted(line.split()[-1].removeprefix("_") for line in listed.stdout.splitlines() if line.strip())
-    listed = subprocess.run(["nm", "-D", "--defined-only", str(library)], capture_output=True, text=True, check=True)
+    listed = subprocess.run(
+        ["nm", "-D", "--defined-only", str(library)], capture_output=True, text=True, check=True, timeout=30
+    )
     return sorted(line.split()[-1] for line in listed.stdout.splitlines() if line.strip())
 
 

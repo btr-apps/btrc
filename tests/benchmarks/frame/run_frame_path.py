@@ -91,7 +91,7 @@ def compile_program(source: Path, plan_path: Path, output: Path, cc: str, counte
     for package in plan.get("pkg-config", []):
         name = package["name"] if isinstance(package, dict) else package
         flags = subprocess.run(
-            ["pkg-config", "--cflags", "--libs", name], capture_output=True, text=True, check=True
+            ["pkg-config", "--cflags", "--libs", name], capture_output=True, text=True, check=True, timeout=60
         ).stdout.split()
         cmd.extend(flags)
     cmd.extend(["-lm", "-lpthread", "-o", str(output)])

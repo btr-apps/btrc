@@ -66,6 +66,7 @@ def build(compiler: str, directory: Path) -> Path:
         cwd=REPO,
         capture_output=True,
         text=True,
+        timeout=RUN_TIMEOUT,
         check=False,
     )
     if transpiled.returncode != 0:

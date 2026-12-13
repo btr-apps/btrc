@@ -26,7 +26,7 @@ from tests.unit.python.native_import_fixtures import native_compile as native_co
 from tests.unit.python.native_import_fixtures import native_project as native_project
 
 REPO = Path(__file__).resolve().parents[3]
-BTRC_DRIVE = REPO / "bin" / "btrc-drive"
+BTRC_DRIVE = [sys.executable, "-m", "src.tools.driver.btrc_drive"]
 
 
 def _write_test_png(path: Path, width: int, height: int, rgba: bytes) -> None:
@@ -570,8 +570,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
 
     completed = subprocess.run(
         [
-            sys.executable,
-            str(BTRC_DRIVE),
+            *BTRC_DRIVE,
             "run",
             str(healthy_scenario_path),
             "--binary",
@@ -581,6 +580,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
             "--report",
             str(healthy_report_path),
         ],
+        cwd=REPO,
         env=apple_environment(),
         capture_output=True,
         text=True,
@@ -649,8 +649,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
 
     freeze_run = subprocess.run(
         [
-            sys.executable,
-            str(BTRC_DRIVE),
+            *BTRC_DRIVE,
             "run",
             str(freeze_scenario_path),
             "--binary",
@@ -658,6 +657,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
             "--report",
             str(freeze_report_path),
         ],
+        cwd=REPO,
         env=apple_environment(),
         capture_output=True,
         text=True,
@@ -688,7 +688,8 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
     ]
     mcp_stdin = "".join(json.dumps(req) + "\n" for req in mcp_requests)
     mcp_proc = subprocess.run(
-        [sys.executable, str(BTRC_DRIVE), "mcp"],
+        [*BTRC_DRIVE, "mcp"],
+        cwd=REPO,
         input=mcp_stdin,
         env=apple_environment(),
         capture_output=True,
@@ -731,8 +732,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
     )
     tcp_run = subprocess.run(
         [
-            sys.executable,
-            str(BTRC_DRIVE),
+            *BTRC_DRIVE,
             "run",
             str(tcp_scenario_path),
             "--binary",
@@ -740,6 +740,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
             "--transport",
             "tcp",
         ],
+        cwd=REPO,
         env=apple_environment(),
         capture_output=True,
         text=True,
@@ -757,8 +758,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
     )
     cuj_run = subprocess.run(
         [
-            sys.executable,
-            str(BTRC_DRIVE),
+            *BTRC_DRIVE,
             "cuj",
             str(journey_path),
             "--binary",
@@ -766,6 +766,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
             "--transport",
             "tcp",
         ],
+        cwd=REPO,
         env=apple_environment(),
         capture_output=True,
         text=True,
@@ -812,8 +813,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
     )
     keys_run = subprocess.run(
         [
-            sys.executable,
-            str(BTRC_DRIVE),
+            *BTRC_DRIVE,
             "run",
             str(keys_scenario_path),
             "--binary",
@@ -821,6 +821,7 @@ def test_live_appkit_metal_driver_healthy_freeze_and_mcp(native_project, native_
             "--report",
             str(keys_report_path),
         ],
+        cwd=REPO,
         env=apple_environment(),
         capture_output=True,
         text=True,
