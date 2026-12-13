@@ -1,11 +1,4 @@
-"""Library.System.Process.DetachedProcess through both frontends.
-
-The BTRC program starts a shell detached, checks from its report that the
-caller is neither its parent nor in its process group, that the environment
-changes reach it and that it outlives the call, then that it leaves no
-zombie once it exits; and checks the refusals. The Windows side compiles
-strict for x86_64 and arm64.
-"""
+"""Exercise detached shells on POSIX and compile the Windows backend for x86_64 and arm64."""
 
 import subprocess
 import sys
@@ -69,8 +62,19 @@ def test_detached_process_program_is_the_same_from_both_frontends(
 def test_detached_process_windows_backend_is_strict_c11(target: str, tmp_path: Path) -> None:
     """CreateProcessW with DETACHED_PROCESS, a handle list and the job breakaway compiles warning-free."""
     command = [
-        "zig", "cc", "-target", target, "-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror",
-        "-c", str(PACKAGE / "DetachedSpawn.c"), "-o", str(tmp_path / "unit.o"),
+        "zig",
+        "cc",
+        "-target",
+        target,
+        "-std=c11",
+        "-pedantic-errors",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-c",
+        str(PACKAGE / "DetachedSpawn.c"),
+        "-o",
+        str(tmp_path / "unit.o"),
     ]
     built = subprocess.run(command, capture_output=True, text=True, timeout=COMPILE_TIMEOUT)
     assert built.returncode == 0, built.stderr
@@ -81,8 +85,17 @@ def test_detached_process_posix_backend_is_strict_c11(tmp_path: Path) -> None:
     """The double fork compiles warning-free with the host compiler."""
     driver = "/usr/bin/clang" if sys.platform == "darwin" else "cc"
     command = [
-        driver, "-std=c11", "-pedantic-errors", "-Wall", "-Wextra", "-Werror", "-Wshadow",
-        "-c", str(PACKAGE / "DetachedSpawn.c"), "-o", str(tmp_path / "unit.o"),
+        driver,
+        "-std=c11",
+        "-pedantic-errors",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wshadow",
+        "-c",
+        str(PACKAGE / "DetachedSpawn.c"),
+        "-o",
+        str(tmp_path / "unit.o"),
     ]
     built = subprocess.run(command, capture_output=True, text=True, timeout=COMPILE_TIMEOUT, env=_plain_environment())
     assert built.returncode == 0, built.stderr

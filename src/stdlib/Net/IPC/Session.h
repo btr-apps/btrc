@@ -137,6 +137,9 @@ void btrcIpcWaitSetClose(BtrcIpcWaitSet *set);
  * when the time ran out, -2 when btrcIpcWaitSetWake woke it, -3 on failure.
  * At most 63 descriptors. */
 int btrcIpcWaitSetWait(BtrcIpcWaitSet *set, const int *descriptors, int count, int timeoutMilliseconds);
+/* Also watch writable descriptor slots selected by bitmask. Returns 64 +
+ * the index for write readiness, otherwise the normal Wait result. */
+int btrcIpcWaitSetReady(BtrcIpcWaitSet *set, const int *descriptors, int count, unsigned long long writable, int timeoutMilliseconds);
 /* Wakes the current or next wait, from any thread. */
 void btrcIpcWaitSetWake(BtrcIpcWaitSet *set);
 

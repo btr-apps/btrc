@@ -1,0 +1,94 @@
+import Library.Core.Bytes;
+import Library.Interop.Callback;
+import Library.Testing.Expect;
+import Library.UI.Native.ClipboardOffers;
+
+class FakeTransfer implements IClipboardTransfer {
+	private bool consumed = false;
+
+	public FakeTransfer() {}
+
+	@blocking(threadWait)
+	public Bytes? read() {
+		if (self.consumed) { return null; }
+		self.consumed = true;
+		return Bytes.fromString("test");
+	}
+
+	public void close() { self.consumed = true; }
+}
+
+class FakeOffers implements IClipboardOffers {
+	public long long current = 1LL;
+	public int types = 3;
+	public int reads = 0;
+	public int opened = 0;
+	public bool race = false;
+
+	public FakeOffers() {}
+
+	public long long revision() { return self.current; }
+
+	public int formats() {
+		self.reads++;
+		if (self.race) { self.current++; }
+		return self.types;
+	}
+
+	public IClipboardTransfer? request(long long revision, ClipboardFormat format, int maximumBytes) {
+		if (revision != self.current || maximumBytes < 4) { return null; }
+		self.opened++;
+		return FakeTransfer();
+	}
+}
+
+class FakeChanges implements IClipboardChangeHandler {
+	public int deliveries = 0;
+	public long long last = 0LL;
+	public ClipboardChanges? subscription = null;
+	public bool pending = false;
+
+	public FakeChanges() {}
+
+	public void clipboardChanged(ClipboardOffer offer) {
+		self.deliveries++;
+		self.last = offer.revision();
+		ClipboardChanges? active = self.subscription;
+		if (active != null) { self.pending = active.cancel() == CALLBACK_CANCELLATION_PENDING; }
+	}
+}
+
+int main() {
+	var source = FakeOffers();
+	var handler = FakeChanges();
+	var scope = CallbackScope();
+	var changes = ClipboardChanges(source, handler);
+	scope.track(changes);
+	Expect.isTrue(!changes.observe() && source.reads == 0 && source.opened == 0, "quiet baseline");
+	ClipboardOffer? first = ClipboardOffer.inspect(source);
+	if (first == null) { throw "missing offer"; }
+	Expect.isTrue(first.has(CLIPBOARD_UTF8) && first.has(CLIPBOARD_PNG) && source.opened == 0, "metadata only");
+	Expect.isTrue(first.request(CLIPBOARD_UTF8, -1) == null && first.request(CLIPBOARD_UTF8, 16777217) == null && source.opened == 0, "bounded");
+	IClipboardTransfer? transfer = first.request(CLIPBOARD_UTF8, 4);
+	if (transfer == null) { throw "missing transfer"; }
+	Bytes? text = transfer.read();
+	Expect.isTrue(text != null && text.toString() == "test" && transfer.read() == null, "one use");
+	source.current = 2LL;
+	Expect.isTrue(!first.isCurrent() && first.request(CLIPBOARD_PNG) == null && source.opened == 1, "stale request");
+	source.race = true;
+	Expect.isTrue(!changes.observe() && handler.deliveries == 0, "changed during inspection");
+	source.race = false;
+	source.types = 0;
+	Expect.isTrue(changes.observe() && !changes.observe() && handler.last == 3LL, "empty revision delivered once");
+	source.current = -1LL;
+	Expect.isTrue(!changes.observe() && ClipboardOffer.inspect(source) == null, "unavailable");
+	source.current = 4LL;
+	handler.subscription = changes;
+	Expect.isTrue(changes.observe() && handler.pending && changes.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE, "cancel during callback");
+	handler.subscription = null;
+	source.current = 5LL;
+	Expect.isTrue(!changes.observe() && handler.deliveries == 2 && source.opened == 1, "no late callback or fetch");
+	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE, "scope drained");
+	print("PASS: clipboard offers");
+	return 0;
+}

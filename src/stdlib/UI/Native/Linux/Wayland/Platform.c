@@ -333,6 +333,8 @@ int btrcShimAutomationAwait(unsigned long serial, int timeout) {
     }
 }
 
+BtrcWaylandClipboard *btrcWaylandCurrentClipboard(void) { return btrcWaylandActiveClipboard(display); }
+
 bool btrcShimSetClipboardText(const char *text) { return btrcWaylandClipboardSet(btrcWaylandActiveClipboard(display), text); }
 bool btrcShimHasClipboardText(void) { return btrcWaylandClipboardHas(btrcWaylandActiveClipboard(display)); }
 char *btrcShimGetClipboardText(void) { return btrcWaylandClipboardRead(btrcWaylandActiveClipboard(display)); }

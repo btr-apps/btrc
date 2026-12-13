@@ -5,6 +5,7 @@ import Library.Core.Collections.Vector;
 import Library.Interop.Callback;
 import Library.Media.Image;
 import Library.Testing.Expect;
+import Library.UI.Icons.TraySymbols;
 import Library.UI.Native;
 import Library.UI.Native.IApplication;
 import Library.UI.Native.ITrayItem;
@@ -78,6 +79,7 @@ class Timeout implements IApplicationWork {
 
 class Scenario {
 	private ITrayWitness? _witness;
+	private TraySymbol _computer;
 	public Log log = Log();
 	public Silent silent = Silent();
 	public CallbackScope scope = CallbackScope();
@@ -86,7 +88,10 @@ class Scenario {
 	public ICallbackRegistration? receiver;
 	public bool finished = false;
 
-	public Scenario(ITrayWitness? witness) { self._witness = witness; }
+	public Scenario(ITrayWitness? witness, TraySymbol computer) {
+		self._witness = witness;
+		self._computer = computer;
+	}
 
 	private void holds(long count, string what) {
 		var witness = self._witness;
@@ -158,7 +163,7 @@ class Scenario {
 		self.button("btrc||0x0|none", "no picture and no tooltip");
 		item.setSymbol(TraySymbol("missing", "no.such.symbol", "", picture));
 		self.button("btrc||36x18|template", "a symbol the system lacks shows its mask as a template");
-		item.setSymbol(TraySymbol("computer", "desktopcomputer", "computer", picture));
+		item.setSymbol(self._computer);
 		Expect.isFalse(GUI.activateApplication(), "with no window shown there is nothing to bring forward");
 		item.setIcon(picture, true);
 
@@ -267,7 +272,20 @@ class TrayItemScenario {
 	class void run(ITrayWitness? witness) {
 		Expect.isTrue(GUI.supportsTrayItems(), "macOS, Windows and Linux have a status area");
 		GUI.initialize();
-		var scenario = Scenario(witness);
+		/* Resolve before the event loop. Linux theme lookup can read files. */
+		var computer = TraySymbols.named("computer");
+		if (computer == null) { throw "the computer tray symbol is missing"; }
+		Expect.strEq(computer.appleName, "desktopcomputer");
+		Expect.isTrue(computer.picture.width == 32 && computer.picture.height == 32);
+		int covered = 0;
+		for (int y = 0; y < 32; y++) {
+			for (int x = 0; x < 32; x++) {
+				if (computer.picture.pixel(x, y).alpha > 0) { covered++; }
+			}
+		}
+		Expect.isTrue(covered > 0 && covered < 1024, "the mask has both ink and background");
+		Expect.isTrue(TraySymbols.named("no-such-icon") == null);
+		var scenario = Scenario(witness, computer);
 		scenario.log.scenario = scenario;
 		GUI.post(Step(scenario, 1));
 		var timeout = GUI.postAfter(20.0, Timeout());

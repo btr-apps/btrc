@@ -1,72 +1,12 @@
-#import "../SharedFrameIOSurface.h"
+#import "AppKitFrameReceiver.h"
 #import "AppKitSharedFrame.h"
 #import <AVFoundation/AVFoundation.h>
-#import <IOSurface/IOSurface.h>
-#include <bsm/libbsm.h>
 #include <dispatch/dispatch.h>
-#include <mach/mach.h>
 #include <objc/message.h>
 #include <servers/bootstrap.h>
-#include <unistd.h>
-
-typedef struct {
-	mach_msg_header_t header;
-	mach_msg_body_t body;
-	mach_msg_port_descriptor_t surface;
-} SharedFrameMessage;
-
-/* Take one message from the port without waiting. False means the queue was
- * empty. A message that is not a frame from the producer leaves *surface NULL. */
-static bool receiveMessage(mach_port_t port, pid_t producer, IOSurfaceRef *surface) {
-	*surface = NULL;
-	union {
-		SharedFrameMessage frame;
-		uint8_t bytes[sizeof(SharedFrameMessage) + sizeof(mach_msg_audit_trailer_t)];
-	} message = {0};
-	mach_msg_header_t *header = &message.frame.header;
-	mach_msg_option_t options = MACH_RCV_MSG | MACH_RCV_TIMEOUT |
-		MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) | MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
-	if (mach_msg(header, options, 0, sizeof(message), port, 0, MACH_PORT_NULL) != MACH_MSG_SUCCESS) { return false; }
-	if (header->msgh_size == sizeof(SharedFrameMessage) && header->msgh_id == 1 &&
-		(header->msgh_bits & MACH_MSGH_BITS_COMPLEX) && message.frame.body.msgh_descriptor_count == 1 &&
-		message.frame.surface.type == MACH_MSG_PORT_DESCRIPTOR && message.frame.surface.disposition == MACH_MSG_TYPE_PORT_SEND) {
-		const mach_msg_audit_trailer_t *trailer = (const void *)(message.bytes + sizeof(SharedFrameMessage));
-		if (trailer->msgh_trailer_type == MACH_MSG_TRAILER_FORMAT_0 &&
-			trailer->msgh_trailer_size >= sizeof(*trailer) && audit_token_to_pid(trailer->msgh_audit) == producer &&
-			audit_token_to_euid(trailer->msgh_audit) == geteuid()) {
-			*surface = IOSurfaceLookupFromMachPort(message.frame.surface.name);
-		}
-	}
-	mach_msg_destroy(header);
-	return true;
-}
-
-static IOSurfaceRef receiveFrame(mach_port_t port, pid_t producer) {
-	IOSurfaceRef surface = NULL;
-	while (receiveMessage(port, producer, &surface) && !surface) { }
-	return surface;
-}
 
 /* Frames held for a target that has been told about them and not shown yet. */
 enum { ANNOUNCED_FRAME_LIMIT = 2 };
-
-static CMSampleBufferRef createSample(IOSurfaceRef surface) {
-	if (!btrcSharedFrameIOSurface(surface)) { return NULL; }
-	CVPixelBufferRef pixels = NULL;
-	CMVideoFormatDescriptionRef format = NULL;
-	CMSampleBufferRef sample = NULL;
-	CMSampleTimingInfo timing = { kCMTimeInvalid, CMClockGetTime(CMClockGetHostTimeClock()), kCMTimeInvalid };
-	if (CVPixelBufferCreateWithIOSurface(NULL, surface, NULL, &pixels) == kCVReturnSuccess &&
-		CMVideoFormatDescriptionCreateForImageBuffer(NULL, pixels, &format) == noErr &&
-		CMSampleBufferCreateReadyWithImageBuffer(NULL, pixels, format, &timing, &sample) == noErr) {
-		CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, true);
-		CFDictionarySetValue((CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments, 0),
-			kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
-	}
-	if (format) { CFRelease(format); }
-	if (pixels) { CFRelease(pixels); }
-	return sample;
-}
 
 @implementation BTRCSharedFrameHost {
 	mach_port_t _port;
@@ -149,7 +89,7 @@ static CMSampleBufferRef createSample(IOSurfaceRef surface) {
 		IOSurfaceRef surface = NULL;
 		if (!receiveMessage(_port, _producer, &surface)) { break; }
 		if (!surface) { continue; }
-		if (!btrcSharedFrameIOSurface(surface)) { CFRelease(surface); continue; }
+		if (!btrcSharedFrameIOSurface(surface)) { releaseReceivedFrame(surface); continue; }
 		_held[_heldCount++] = surface;
 		accepted++;
 	}
@@ -267,7 +207,7 @@ static CMSampleBufferRef createSample(IOSurfaceRef surface) {
 		CFRelease(sample);
 	}
 	if (accepted) { _width = (int)IOSurfaceGetWidth(surface); _height = (int)IOSurfaceGetHeight(surface); }
-	CFRelease(surface);
+	releaseReceivedFrame(surface);
 	return accepted;
 }
 
@@ -278,7 +218,7 @@ static CMSampleBufferRef createSample(IOSurfaceRef surface) {
 	if (_source) { [self unwatchPort:NO]; }
 	else if (_port) { mach_port_mod_refs(mach_task_self(), _port, MACH_PORT_RIGHT_RECEIVE, -1); }
 	_port = MACH_PORT_NULL;
-	while (_heldCount > 0) { CFRelease(_held[--_heldCount]); }
+	while (_heldCount > 0) { releaseReceivedFrame(_held[--_heldCount]); }
 	_announcements = 0;
 	if (_requesting) { [[self renderer] stopRequestingMediaData]; _requesting = NO; }
 	if (_waiting) { CFRelease(_waiting); _waiting = NULL; }

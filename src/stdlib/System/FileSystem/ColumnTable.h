@@ -72,6 +72,8 @@ void btrcColumnTableSetReal(BtrcColumnTableRef table, int column, int row, doubl
 int btrcColumnTableStringLength(BtrcColumnTableRef table, int column, int row);
 /* Copies the string's bytes into `destination` (room for its length). */
 void btrcColumnTableCopyString(BtrcColumnTableRef table, int column, int row, char *destination);
+/* Copies only if the exact expected count still fits. Zero or -1. */
+int btrcColumnTableReadString(BtrcColumnTableRef table, int column, int row, char *destination, int expected);
 /* 1 when equal; compares in place, without a copy. */
 int btrcColumnTableStringEquals(BtrcColumnTableRef table, int column, int row, const char *text, int length);
 /* 0, or an error: the blob is grown by a rewrite when it is full. */

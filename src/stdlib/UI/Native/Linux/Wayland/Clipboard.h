@@ -7,6 +7,7 @@ typedef struct BtrcClipboardSource BtrcClipboardSource;
 typedef struct BtrcClipboardText BtrcClipboardText;
 typedef struct {
     BtrcWaylandDisplay *display;
+    long long revision;
     uint32_t device;
     uint32_t serial;
     bool hasSerial;
@@ -19,6 +20,8 @@ typedef struct {
     BtrcClipboardText *pending;
 } BtrcWaylandClipboard;
 
+BtrcWaylandClipboard *btrcWaylandCurrentClipboard(void);
+void btrcWaylandClipboardChanged(BtrcWaylandClipboard *clip);
 bool btrcWaylandClipboardBind(BtrcWaylandClipboard *clip, BtrcWaylandDisplay *display, uint32_t seat);
 void btrcWaylandClipboardClose(BtrcWaylandClipboard *clip);
 bool btrcWaylandClipboardSerial(BtrcWaylandClipboard *clip, uint32_t serial);

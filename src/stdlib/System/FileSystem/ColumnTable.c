@@ -259,7 +259,7 @@ static int tableMap(BtrcColumnTable *table, const char *path, int writable, int 
 		if (!GetFileSizeEx(table->file, &size)) { return BTRC_COLUMN_ERROR_SYSTEM; }
 		bytes = (uint64_t)size.QuadPart;
 	}
-	if (bytes < TABLE_HEADER_BYTES) { return BTRC_COLUMN_ERROR_FORMAT; }
+	if (bytes < TABLE_HEADER_BYTES || (uint64_t)(size_t)bytes != bytes) { return BTRC_COLUMN_ERROR_FORMAT; }
 	table->section = CreateFileMappingW(table->file, NULL, writable ? PAGE_READWRITE : PAGE_READONLY, (DWORD)(bytes >> 32), (DWORD)bytes, NULL);
 	if (table->section == NULL) {
 		tableSystemError = (int)GetLastError();
@@ -294,7 +294,7 @@ static int tableMap(BtrcColumnTable *table, const char *path, int writable, int 
 		}
 		bytes = (uint64_t)status.st_size;
 	}
-	if (bytes < TABLE_HEADER_BYTES) { return BTRC_COLUMN_ERROR_FORMAT; }
+	if (bytes < TABLE_HEADER_BYTES || (uint64_t)(size_t)bytes != bytes) { return BTRC_COLUMN_ERROR_FORMAT; }
 	void *base = mmap(NULL, (size_t)bytes, PROT_READ | (writable ? PROT_WRITE : 0), MAP_SHARED, table->descriptor, 0);
 	if (base == MAP_FAILED) {
 		tableSystemError = errno;
@@ -375,12 +375,19 @@ static int validate(const BtrcColumnTable *table, const Schema *schema) {
 	const TableHeader *header = table->header;
 	if (header->magic != TABLE_MAGIC || header->version != TABLE_VERSION || header->headerBytes != TABLE_HEADER_BYTES) { return BTRC_COLUMN_ERROR_FORMAT; }
 	if (header->columnCount == 0 || header->columnCount > TABLE_MAXIMUM_COLUMNS || header->fileBytes > table->bytes) { return BTRC_COLUMN_ERROR_FORMAT; }
-	if (header->blobOffset + header->blobCapacity > table->bytes || atomic_load(&((TableHeader *)table->header)->rows) > header->capacity) { return BTRC_COLUMN_ERROR_FORMAT; }
+	if (header->capacity == 0 || header->capacity > TABLE_MAXIMUM_ROWS || atomic_load(&table->header->rows) > header->capacity) { return BTRC_COLUMN_ERROR_FORMAT; }
+	if (header->blobCapacity > TABLE_MAXIMUM_BLOB || atomic_load(&table->header->blobUsed) > header->blobCapacity) { return BTRC_COLUMN_ERROR_FORMAT; }
+	if (schema != NULL && (header->schemaHash != schema->hash || header->columnCount != (uint32_t)schema->count)) { return BTRC_COLUMN_ERROR_MISMATCH; }
+	/* Reconstruct the canonical layout from bounded fields. Never add an
+	 * untrusted offset to a length before checking for overflow. */
+	uint64_t offset = TABLE_HEADER_BYTES;
 	for (uint32_t i = 0; i < header->columnCount; i++) {
 		const ColumnDescriptor *column = &header->columns[i];
-		if (typeWidth(column->type) == 0 || column->width != typeWidth(column->type) || column->offset + (uint64_t)header->capacity * column->width > header->blobOffset) { return BTRC_COLUMN_ERROR_FORMAT; }
+		if (typeWidth(column->type) == 0 || column->width != typeWidth(column->type) || column->offset != offset) { return BTRC_COLUMN_ERROR_FORMAT; }
+		if (schema && (column->type != schema->types[i] || memcmp(column->name, schema->names[i], TABLE_NAME_BYTES) != 0)) { return BTRC_COLUMN_ERROR_MISMATCH; }
+		offset = align64(offset + (uint64_t)header->capacity * column->width);
 	}
-	if (schema != NULL && (header->schemaHash != schema->hash || header->columnCount != (uint32_t)schema->count)) { return BTRC_COLUMN_ERROR_MISMATCH; }
+	if (header->blobOffset != offset || header->fileBytes != offset + header->blobCapacity) { return BTRC_COLUMN_ERROR_FORMAT; }
 	return BTRC_COLUMN_ERROR_NONE;
 }
 
@@ -459,6 +466,12 @@ static int tableWrite(BtrcColumnTable *into, const Schema *schema, const BtrcCol
 				uint32_t place[2];
 				memcpy(place, cell, sizeof place);
 				if ((uint64_t)place[0] + place[1] > old->blobCapacity) { place[1] = 0; }
+				if ((uint64_t)place[1] > blob - used) {
+					tableUnmap(into);
+					removeFile(temporary);
+					free(temporary);
+					return BTRC_COLUMN_ERROR_FORMAT;
+				}
 				if (place[1] != 0u) { memcpy(into->base + header->blobOffset + used, source->base + old->blobOffset + place[0], place[1]); }
 				place[0] = (uint32_t)used;
 				memcpy(cell, place, sizeof place);
@@ -645,6 +658,18 @@ void btrcColumnTableCopyString(BtrcColumnTableRef table, int column, int row, ch
 	if (place[1] != 0u) { memcpy(destination, table->base + table->header->blobOffset + place[0], place[1]); }
 }
 
+/* Check the exact byte count again immediately before copying. The fixed
+ * scratch buffer cannot be overrun by a cell that grew after sizing. */
+int btrcColumnTableReadString(BtrcColumnTableRef table, int column, int row, char *destination, int expected) {
+	uint32_t place[2];
+	memcpy(place, cellAt(table, column, row), sizeof place);
+	if (expected < 0 || place[1] != (uint32_t)expected || (expected && !destination)) { return -1; }
+	uint64_t used = table->writable ? table->blobUsed : table->header->blobCapacity;
+	if ((uint64_t)place[0] + place[1] > used) { return -1; }
+	if (expected != 0) { memcpy(destination, table->base + table->header->blobOffset + place[0], (size_t)expected); }
+	return 0;
+}
+
 int btrcColumnTableStringEquals(BtrcColumnTableRef table, int column, int row, const char *text, int length) {
 	uint32_t place[2];
 	stringPlace(table, column, row, place);
@@ -764,7 +789,12 @@ int btrcColumnTableCompact(BtrcColumnTableRef table) {
 		memcpy(schema.names[i], old->columns[i].name, TABLE_NAME_BYTES);
 		schema.types[i] = old->columns[i].type;
 	}
+	if (live > TABLE_MAXIMUM_BLOB) {
+		tableFail(BTRC_COLUMN_ERROR_RANGE, 0);
+		return -BTRC_COLUMN_ERROR_RANGE;
+	}
 	uint64_t blob = live < 4096u ? 4096u : live + live / 2u;
+	if (blob > TABLE_MAXIMUM_BLOB) { blob = TABLE_MAXIMUM_BLOB; }
 	BtrcColumnTable *compact = tableAllocate(table->path, 1);
 	if (compact == NULL) { return BTRC_COLUMN_ERROR_MEMORY; }
 	uint32_t capacity = table->rows > old->capacity / 4u ? old->capacity : (table->rows < 64u ? 64u : table->rows * 2u);
@@ -791,7 +821,12 @@ int btrcColumnTableRefresh(BtrcColumnTableRef table) {
 		if (fresh == NULL) { return -BTRC_COLUMN_ERROR_MEMORY; }
 		int error = tableMap(fresh, table->path, 0, 0, 0);
 		if (error == BTRC_COLUMN_ERROR_NONE) { error = validate(fresh, NULL); }
-		if (error == BTRC_COLUMN_ERROR_NONE && fresh->header->schemaHash != table->header->schemaHash) { error = BTRC_COLUMN_ERROR_MISMATCH; }
+		if (error == BTRC_COLUMN_ERROR_NONE && (fresh->header->schemaHash != table->header->schemaHash || fresh->header->columnCount != table->header->columnCount)) { error = BTRC_COLUMN_ERROR_MISMATCH; }
+		for (uint32_t i = 0; error == BTRC_COLUMN_ERROR_NONE && i < table->header->columnCount; i++) {
+			ColumnDescriptor *next = &fresh->header->columns[i];
+			ColumnDescriptor *prior = &table->header->columns[i];
+			if (next->type != prior->type || memcmp(next->name, prior->name, TABLE_NAME_BYTES) != 0) { error = BTRC_COLUMN_ERROR_MISMATCH; }
+		}
 		if (error != BTRC_COLUMN_ERROR_NONE) {
 			tableUnmap(fresh);
 			free(fresh->path);

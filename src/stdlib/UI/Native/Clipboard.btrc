@@ -1,5 +1,10 @@
 //! Portable system clipboard facade backed by the active GUI application.
 
+import Library.Core.Bytes;
+import Library.Core.Time.Timer;
+import Library.Interop.Callback;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.ClipboardOffers;
 import Library.UI.Native.IClipboard;
 import Library.UI.Native;
 
@@ -27,4 +32,130 @@ class Clipboard {
 
 	/// Reports whether plain UTF-8 text is currently available on the system clipboard.
 	class bool hasText() { return GUI.clipboard().hasText(); }
+
+	/// Inspects clipboard types on the GUI owner without reading any data.
+	///
+	/// @returns the current offer or null if unavailable
+	class ClipboardOffer? offer() {
+		GUI.clipboard();
+		return ClipboardOffer.inspect(SystemClipboardOffers());
+	}
+
+	/// Samples the native revision every quarter second while the subscriber
+	/// is active. Intermediate revisions may coalesce. Delivery resumes on
+	/// the first scheduled turn after suspension. No clipboard data is read.
+	///
+	/// @param handler receives changed offers on the GUI owner
+	/// @param owner scope that ends the subscription
+	/// @returns the cancellation registration, or null on an unsupported host
+	/// @throws when the application or scope is closing
+	class ICallbackRegistration? onChange(IClipboardChangeHandler handler, CallbackScope owner) {
+		GUI.clipboard();
+		var source = SystemClipboardOffers();
+		if (source.revision() < 0LL) { return null; }
+		var subscription = ClipboardSubscription(ClipboardChanges(source, handler));
+		owner.track(subscription);
+		subscription.arm();
+		return subscription;
+	}
+}
+
+class SystemClipboardOffers implements IClipboardOffers {
+	public SystemClipboardOffers() {}
+
+	public long long revision() {
+		GUI.clipboard();
+		return btrcClipboardRevision();
+	}
+
+	public int formats() {
+		GUI.clipboard();
+		return btrcClipboardFormats();
+	}
+
+	public IClipboardTransfer? request(long long revision, ClipboardFormat format, int maximumBytes) {
+		GUI.clipboard();
+		BtrcClipboardRead* handle = btrcClipboardRequest(revision, (int)format, maximumBytes);
+		if (handle == NULL) { return null; }
+		return SystemClipboardRead(handle, maximumBytes);
+	}
+}
+
+class SystemClipboardRead implements IClipboardTransfer {
+	private BtrcClipboardRead* _handle;
+	private int _maximum;
+
+	public SystemClipboardRead(BtrcClipboardRead* handle, int maximum) {
+		self._handle = handle;
+		self._maximum = maximum;
+	}
+
+	@blocking(threadWait)
+	public Bytes? read() {
+		if (self._handle == NULL) { return null; }
+		BlockingGuard.check("Clipboard.read");
+		try {
+			var bytes = Bytes();
+			bytes.resize(self._maximum);
+			int copied = btrcClipboardConsume(self._handle, bytes.rawPointer(), self._maximum);
+			if (copied < 0 || copied > self._maximum) { return null; }
+			bytes.resize(copied);
+			return bytes;
+		} finally { self.close(); }
+	}
+
+	public void close() {
+		if (self._handle == NULL) { return; }
+		btrcClipboardRelease(self._handle);
+		self._handle = NULL;
+	}
+
+	public void __del__() { self.close(); }
+}
+
+class ClipboardSubscription implements IApplicationWork, ICallbackRegistration {
+	private ClipboardChanges _changes;
+	private ICallbackRegistration? _turn = null;
+
+	public ClipboardSubscription(ClipboardChanges changes) { self._changes = changes; }
+
+	public void arm() {
+		if (!self.isOpen() || self._turn != null) { return; }
+		try { self._turn = GUI.postAfter(0.25, self); }
+		catch (string failure) {
+			self.cancel();
+			throw failure;
+		}
+	}
+
+	public void run() {
+		self._turn = null;
+		if (!self.isOpen()) { return; }
+		try { self._changes.observe(); }
+		catch (string failure) {
+			self.cancel();
+			throw failure;
+		}
+		self.arm();
+	}
+
+	public bool isOpen() { return self._changes.isOpen(); }
+
+	public CallbackCancellation cancel() {
+		self._changes.cancel();
+		ICallbackRegistration? turn = self._turn;
+		if (turn != null && turn.cancel() == CALLBACK_CANCELLATION_COMPLETE) { self._turn = null; }
+		return self.pollCompletion();
+	}
+
+	public CallbackCancellation pollCompletion() {
+		if (self.isOpen()) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
+		ICallbackRegistration? turn = self._turn;
+		if (turn != null) {
+			var status = turn.pollCompletion();
+			if (status != CALLBACK_CANCELLATION_COMPLETE) { return status; }
+			self._turn = null;
+		}
+		return self._changes.pollCompletion();
+	}
 }

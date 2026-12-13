@@ -376,3 +376,20 @@ structures C-side). Mounting needs `CAP_SYS_ADMIN`. On macOS
 `Library.System.FUSE.Userspace` for any other target is an error.
 `tests/native/userspace` serves all three kinds in a VM
 (`nix build .#checks.x86_64-linux.userspace-filesystem`).
+
+### Capturing a row for another thread
+
+When the writer owns the catalog, call `table.snapshotRow(row, maximumTextBytes)`
+between edits. The result owns its scalar cells and immutable strings. It
+retains no mapping, handle or scratch buffer. Only the writer can capture, so
+the owner can serialize capture with edits. A second reader cannot establish
+a consistent snapshot during a series of in-place writes. Each capture
+copies up to 64 cells and at most the specified total text bytes, 65536 by
+default. Reject a failed admission without sending the original table to the
+worker. Numeric getters preserve the stored kind and reject other kinds.
+
+Read from the captured row in the worker. Recheck the same catalog, asset ID,
+version and file fingerprint on the owner before publishing. The saved
+generation describes the last commit. It can repeat after replacement and
+does not change during uncommitted edits. Use a separate owner revision to
+detect those cases.

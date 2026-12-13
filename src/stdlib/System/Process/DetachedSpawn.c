@@ -166,7 +166,9 @@ static HANDLE openStream(const char *path) {
 		return INVALID_HANDLE_VALUE;
 	}
 	HANDLE stream = CreateFileW(wide, FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &inherit, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	DWORD saved = GetLastError();
 	free(wide);
+	if (stream == INVALID_HANDLE_VALUE) { SetLastError(saved); }
 	return stream;
 }
 
@@ -227,9 +229,17 @@ int btrcDetachedSpawn(const char *path, const char *arguments, int argumentsLeng
 	SIZE_T attributeBytes = 0;
 	InitializeProcThreadAttributeList(NULL, 1, 0, &attributeBytes);
 	attributes = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attributeBytes);
-	if (attributes == NULL || !InitializeProcThreadAttributeList(attributes, 1, 0, &attributeBytes) || !UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, inheritedCount * sizeof(HANDLE), NULL, NULL)) {
-		if (attributes != NULL) { free(attributes); }
+	if (attributes == NULL) {
+		detachedFail(BTRC_DETACHED_STAGE_START, ERROR_NOT_ENOUGH_MEMORY);
+		goto done;
+	}
+	if (!InitializeProcThreadAttributeList(attributes, 1, 0, &attributeBytes)) {
+		detachedFail(BTRC_DETACHED_STAGE_START, (int)GetLastError());
+		free(attributes);
 		attributes = NULL;
+		goto done;
+	}
+	if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited, inheritedCount * sizeof(HANDLE), NULL, NULL)) {
 		detachedFail(BTRC_DETACHED_STAGE_START, (int)GetLastError());
 		goto done;
 	}
@@ -364,12 +374,13 @@ static int reportPipe(int descriptors[2]) {
 	if (pipe2(descriptors, O_CLOEXEC) != 0) { return -1; }
 #else
 	if (pipe(descriptors) != 0) { return -1; }
-	fcntl(descriptors[0], F_SETFD, FD_CLOEXEC);
-	fcntl(descriptors[1], F_SETFD, FD_CLOEXEC);
+	/* A leaked writer would make the caller wait until the program exits. */
+	if (fcntl(descriptors[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(descriptors[1], F_SETFD, FD_CLOEXEC) < 0) { return -1; }
 #endif
 	descriptors[0] = aboveStandard(descriptors[0]);
+	if (descriptors[0] < 0) { return -1; }
 	descriptors[1] = aboveStandard(descriptors[1]);
-	return descriptors[0] < 0 || descriptors[1] < 0 ? -1 : 0;
+	return descriptors[1] < 0 ? -1 : 0;
 }
 
 static void report(int descriptor, int stage, int value) {

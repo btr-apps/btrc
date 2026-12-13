@@ -10,6 +10,7 @@ import Library.System.FileSystem.ColumnTable;
  * IPC_BENCH|table_append|<rows>|<rows per s>   four cells and a commit every 64 rows
  * IPC_BENCH|table_open|<rows>|<ns to open>|<ns per row to sum a column>
  * IPC_BENCH|table_cell|<reads>|<ns per integer read>|<ns per string compare>|<ns per string copy>
+ * IPC_BENCH|table_capture|<rows>|<ns per detached row>
  * IPC_BENCH|table_commit|<commits>|<ns per commit>
  * IPC_BENCH|table_flush|<flushes>|<ns per flush> */
 
@@ -64,6 +65,14 @@ int main(Vector<string> args) {
 	double copy = since(started) / (double)reads;
 	if (equal != reads || cpus < 0LL) { return 3; }
 	print(f"IPC_BENCH|table_cell|{reads}|{integerRead}|{compare}|{copy}");
+
+	started = MonotonicClock.nanoseconds();
+	for (int index = 0; index < iterations; index++) {
+		int row = (index * 7919) % rows;
+		var captured = table.snapshotRow(row, 4);
+		if (captured.getInteger(2) != (long long)row || captured.getString(0) != "item") { return 4; }
+	}
+	print(f"IPC_BENCH|table_capture|{iterations}|{since(started) / (double)iterations}");
 
 	int commits = iterations;
 	started = MonotonicClock.nanoseconds();

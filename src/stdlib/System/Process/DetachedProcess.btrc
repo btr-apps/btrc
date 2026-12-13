@@ -38,7 +38,6 @@
 import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.System.Process.ChildProcess;
-import Library.System.Process.ShellWords;
 
 /// Starts programs that outlive the caller. Every member is static.
 class DetachedProcess {
@@ -65,16 +64,14 @@ class DetachedProcess {
 	/// @throws "DetachedProcess.start: cannot find <executable>" when a name
 	/// is not on the `PATH`, and "cannot execute <path>: <reason>" when a path
 	/// names no program
-	/// @throws "DetachedProcess.start: invalid environment assignment: <entry>"
-	/// for an entry without a name
+	/// @throws the messages of `ChildProcess.validateArguments` and
+	/// `ChildProcess.findExecutable` for an invalid argument, program name
+	/// or environment
 	/// @throws "DetachedProcess.start: cannot <step> <target>: <reason>" when
 	/// the system refuses a step
 	@blocking(spawn)
 	class int start(string executable, Vector<string> arguments = [], string cwd = "", Vector<string> environment = [], Vector<string> unsetEnvironment = [], string stdoutPath = "", string stderrPath = "") {
-		for entry in environment {
-			int split = entry.find("=", 0);
-			if (split <= 0 || !ShellWords.isEnvName(entry.substring(0, split))) { throw f"DetachedProcess.start: invalid environment assignment: {entry}"; }
-		}
+		ChildProcess.validateArguments(arguments);
 		string? resolved = ChildProcess.findExecutable(executable, cwd=cwd, environment=environment, unsetEnvironment=unsetEnvironment);
 		if (resolved == null) { throw f"DetachedProcess.start: cannot find {executable}"; }
 		Vector<string> argv = [executable];

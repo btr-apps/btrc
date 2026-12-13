@@ -191,6 +191,104 @@ class Scenarios {
 		print("PASS: shutdown wakes a receiver, wake ends a server's wait, an idle wait times out");
 	}
 
+	/* A queued connection cannot starve the last usable session. */
+	class void fullServer() {
+		string directory = FileSystem.tempDir("lsess-");
+		string endpoint = f"{directory}/full.sock";
+		var limits = LocalSessionLimits(64, 0, 5000);
+		var server = LocalSessionServer.listen(endpoint, limits, 1);
+		var event = LocalSessionEvent();
+		LocalSession? first = LocalSession.connect(endpoint, limits, 5000);
+		if (first == null) { throw "first connection"; }
+		Expect.isTrue(server.next(event, 5000) == LOCAL_SESSION_CONNECTED, "first admitted");
+		LocalSession? waiting = LocalSession.connect(endpoint, limits, 5000);
+		if (waiting == null) { throw "queued connection"; }
+		var empty = Bytes();
+		Expect.isTrue(first.tryNotify(1, empty) == LOCAL_SESSION_OK, "first push");
+		Expect.isTrue(first.tryNotify(2, empty) == LOCAL_SESSION_OK, "second push");
+		Expect.isTrue(server.next(event, 1000) == LOCAL_SESSION_MESSAGE && event.message.type == 1, "service at capacity");
+		server.wake();
+		Expect.isTrue(server.next(event, 0) == LOCAL_SESSION_WOKEN, "wake takes priority over buffered data");
+		Expect.isTrue(server.next(event, 1000) == LOCAL_SESSION_MESSAGE && event.message.type == 2, "retained second push");
+		first.close();
+		Expect.isTrue(server.next(event, 1000) == LOCAL_SESSION_DISCONNECTED, "release occupied slot");
+		Expect.isTrue(server.next(event, 1000) == LOCAL_SESSION_CONNECTED, "queued peer admitted");
+		Expect.isTrue(server.next(event, 0) == LOCAL_SESSION_IDLE, "no replay across connections");
+		waiting.close();
+		server.close();
+		FileSystem.removeRecursive(directory);
+	}
+
+	/* No peer reads until the socket reports pressure. With the normal
+	 * send timeout set to five seconds, a zero-budget call must still poll. */
+	class void pressure() {
+		var pair = LocalSession.pair(LocalSessionLimits(64, 0, 5000));
+		var empty = Bytes();
+		int sent = 0;
+		while (sent < 100000 && pair.first.tryNotify(sent, empty) == LOCAL_SESSION_OK) { sent++; }
+		Expect.isTrue(sent > 0 && sent < 100000, "bounded queue");
+		var message = LocalSessionMessage();
+		long long started = MonotonicClock.milliseconds();
+		var status = pair.first.call(77, empty, message, 0);
+		Expect.isTrue(MonotonicClock.milliseconds() - started < 2000LL, "call shares send deadline");
+		Expect.isTrue(status == LOCAL_SESSION_TIMED_OUT || status == LOCAL_SESSION_CLOSED, "no reply while stalled");
+		for (int index = 0; index < sent; index++) {
+			Expect.isTrue(pair.second.receive(message, 2000) == LOCAL_SESSION_OK && message.type == index, "accepted pushes keep order");
+		}
+		if (status == LOCAL_SESSION_TIMED_OUT) {
+			Expect.isTrue(pair.second.receive(message, 0) == LOCAL_SESSION_TIMED_OUT, "rejected pushes send nothing");
+			Expect.isTrue(pair.first.tryNotify(9, empty) == LOCAL_SESSION_OK, "retry after drain");
+			Expect.isTrue(pair.second.receive(message, 2000) == LOCAL_SESSION_OK && message.type == 9, "one retry");
+		}
+		pair.first.close();
+		pair.second.close();
+	}
+
+	/* Drain before arming, then stall the socket again. The next attempt
+	 * must be explicitly armed and must wake without unrelated traffic. */
+	class void writable() {
+		string directory = FileSystem.tempDir("lsess-");
+		string endpoint = f"{directory}/write.sock";
+		var limits = LocalSessionLimits(64, 0, 5000);
+		var server = LocalSessionServer.listen(endpoint, limits, 2);
+		var event = LocalSessionEvent();
+		LocalSession? client = LocalSession.connect(endpoint, limits, 5000);
+		if (client == null) { throw "connect"; }
+		Expect.isTrue(server.next(event, 5000) == LOCAL_SESSION_CONNECTED, "admit");
+		LocalSession? peer = event.session;
+		if (peer == null) { throw "no peer"; }
+		Expect.isTrue(!server.notifyWhenWritable(client), "foreign peer");
+		Expect.isTrue(server.notifyWhenWritable(peer) && server.notifyWhenWritable(peer, false), "disarm");
+		Expect.isTrue(server.next(event, 0) == LOCAL_SESSION_IDLE, "no write spin");
+		var empty = Bytes();
+		var message = LocalSessionMessage();
+		for (int pass = 0; pass < 2; pass++) {
+			int sent = 0;
+			var status = peer.tryNotify(sent, empty);
+			while (status == LOCAL_SESSION_OK && sent < 100000) {
+				sent++;
+				status = peer.tryNotify(sent, empty);
+			}
+			Expect.isTrue(sent > 0 && status == LOCAL_SESSION_TIMED_OUT, "full socket");
+			if (pass == 1) { Expect.isTrue(server.notifyWhenWritable(peer), "rearm while full"); }
+			for (int index = 0; index < sent; index++) {
+				Expect.isTrue(client.receive(message, 2000) == LOCAL_SESSION_OK && message.type == index, "ordered drain");
+			}
+			if (pass == 0) { Expect.isTrue(server.notifyWhenWritable(peer), "arm after drain"); }
+			server.wake();
+			Expect.isTrue(server.next(event, 0) == LOCAL_SESSION_WOKEN, "wake does not consume interest");
+			Expect.isTrue(server.next(event, 1000) == LOCAL_SESSION_WRITABLE && event.session == peer, "last state ready");
+			Expect.isTrue(server.next(event, 0) == LOCAL_SESSION_IDLE, "write readiness is one shot");
+		}
+		Expect.isTrue(peer.tryNotify(5, empty) == LOCAL_SESSION_OK, "last update");
+		Expect.isTrue(client.receive(message, 1000) == LOCAL_SESSION_OK && message.type == 5, "last update arrived");
+		client.close();
+		Expect.isTrue(server.next(event, 1000) == LOCAL_SESSION_DISCONNECTED, "disconnect");
+		Expect.isTrue(!server.notifyWhenWritable(peer), "stale peer");
+		server.close();
+		FileSystem.removeRecursive(directory);
+	}
+
 	/* Refusals: a second server on a live endpoint, oversized payloads, too
 	 * many handles, a reply to a notice. */
 	class void refusals() {
@@ -225,5 +323,8 @@ int main() {
 	Scenarios.descriptorsTravel();
 	Scenarios.serverWithClientProcesses();
 	Scenarios.wakes();
+	Scenarios.fullServer();
+	Scenarios.pressure();
+	Scenarios.writable();
 	return 0;
 }

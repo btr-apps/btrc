@@ -33,6 +33,8 @@
 
 struct BtrcIpcLock {
 	pthread_mutex_t mutex;
+	pthread_cond_t available;
+	int busy;
 };
 
 struct BtrcIpcListener {
@@ -402,21 +404,70 @@ long long btrcIpcPlatformHandleDuplicate(long long handle) {
 
 BtrcIpcLock *btrcIpcPlatformLockOpen(void) {
 	BtrcIpcLock *lock = (BtrcIpcLock *)malloc(sizeof *lock);
-	if (lock != NULL && pthread_mutex_init(&lock->mutex, NULL) != 0) {
+	if (lock == NULL) { return NULL; }
+	if (pthread_mutex_init(&lock->mutex, NULL) != 0) {
 		free(lock);
 		return NULL;
 	}
-	return lock;
+	lock->busy = 0;
+#if defined(__APPLE__)
+	int error = pthread_cond_init(&lock->available, NULL);
+#else
+	pthread_condattr_t attr;
+	int error = pthread_condattr_init(&attr);
+	if (!error) {
+		error = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+		if (!error) { error = pthread_cond_init(&lock->available, &attr); }
+		pthread_condattr_destroy(&attr);
+	}
+#endif
+	if (!error) { return lock; }
+	pthread_mutex_destroy(&lock->mutex);
+	free(lock);
+	return NULL;
 }
 
 void btrcIpcPlatformLockClose(BtrcIpcLock *lock) {
 	if (lock == NULL) { return; }
+	pthread_cond_destroy(&lock->available);
 	pthread_mutex_destroy(&lock->mutex);
 	free(lock);
 }
 
-void btrcIpcPlatformLock(BtrcIpcLock *lock) { pthread_mutex_lock(&lock->mutex); }
-void btrcIpcPlatformUnlock(BtrcIpcLock *lock) { pthread_mutex_unlock(&lock->mutex); }
+/* Only the reservation bit is protected by the mutex. A blocked write
+ * never owns it. Keep the deadline across spurious wakeups. */
+int btrcIpcPlatformLock(BtrcIpcLock *lock, int timeoutMilliseconds) {
+	uint64_t deadline = btrcIpcPlatformNowMilliseconds() + (timeoutMilliseconds > 0 ? (uint64_t)timeoutMilliseconds : 0u);
+	int error = timeoutMilliseconds == 0 ? pthread_mutex_trylock(&lock->mutex) : pthread_mutex_lock(&lock->mutex);
+	if (error) { return 0; }
+	while (lock->busy && !error && timeoutMilliseconds != 0) {
+		if (timeoutMilliseconds < 0) {
+			error = pthread_cond_wait(&lock->available, &lock->mutex);
+			continue;
+		}
+#if defined(__APPLE__)
+		uint64_t now = btrcIpcPlatformNowMilliseconds();
+		if (now >= deadline) { break; }
+		uint64_t end = deadline - now;
+		struct timespec until = {(time_t)(end / 1000u), (long)((end % 1000u) * 1000000u)};
+		error = pthread_cond_timedwait_relative_np(&lock->available, &lock->mutex, &until);
+#else
+		struct timespec until = {(time_t)(deadline / 1000u), (long)((deadline % 1000u) * 1000000u)};
+		error = pthread_cond_timedwait(&lock->available, &lock->mutex, &until);
+#endif
+	}
+	int acquired = !lock->busy && !error;
+	if (acquired) { lock->busy = 1; }
+	pthread_mutex_unlock(&lock->mutex);
+	return acquired;
+}
+
+void btrcIpcPlatformUnlock(BtrcIpcLock *lock) {
+	pthread_mutex_lock(&lock->mutex);
+	lock->busy = 0;
+	pthread_cond_signal(&lock->available);
+	pthread_mutex_unlock(&lock->mutex);
+}
 
 uint64_t btrcIpcPlatformNowMilliseconds(void) {
 	struct timespec now;
@@ -448,18 +499,31 @@ void btrcIpcWaitSetClose(BtrcIpcWaitSet *set) {
 }
 
 int btrcIpcWaitSetWait(BtrcIpcWaitSet *set, const int *descriptors, int count, int timeoutMilliseconds) {
+	return btrcIpcWaitSetReady(set, descriptors, count, 0, timeoutMilliseconds);
+}
+
+int btrcIpcWaitSetReady(BtrcIpcWaitSet *set, const int *descriptors, int count, unsigned long long writable, int timeoutMilliseconds) {
 	if (count < 0 || count > 63) { return -3; }
 	struct pollfd entries[64];
 	for (int i = 0; i < count; i++) {
 		entries[i].fd = descriptors[i];
 		entries[i].events = POLLIN;
+		if (writable & (1ULL << i)) { entries[i].events |= POLLOUT; }
 		entries[i].revents = 0;
 	}
 	entries[count].fd = set->wake[0];
 	entries[count].events = POLLIN;
 	entries[count].revents = 0;
 	int ready;
-	do { ready = poll(entries, (nfds_t)count + 1u, timeoutMilliseconds); } while (ready < 0 && errno == EINTR);
+	uint64_t deadline = btrcIpcPlatformNowMilliseconds() + (timeoutMilliseconds > 0 ? (uint64_t)timeoutMilliseconds : 0u);
+	for (;;) {
+		ready = poll(entries, (nfds_t)count + 1u, timeoutMilliseconds);
+		if (ready >= 0 || errno != EINTR) { break; }
+		if (timeoutMilliseconds < 0) { continue; }
+		uint64_t now = btrcIpcPlatformNowMilliseconds();
+		if (now >= deadline) { return -1; }
+		timeoutMilliseconds = (int)(deadline - now);
+	}
 	if (ready < 0) { return -3; }
 	if (ready == 0) { return -1; }
 	if (entries[count].revents != 0) {
@@ -468,6 +532,8 @@ int btrcIpcWaitSetWait(BtrcIpcWaitSet *set, const int *descriptors, int count, i
 		return -2;
 	}
 	for (int i = 0; i < count; i++) {
+		if (entries[i].revents & (POLLERR | POLLHUP | POLLNVAL)) { return i; }
+		if (entries[i].revents & POLLOUT) { return 64 + i; }
 		if (entries[i].revents != 0) { return i; }
 	}
 	return -1;
@@ -475,6 +541,7 @@ int btrcIpcWaitSetWait(BtrcIpcWaitSet *set, const int *descriptors, int count, i
 
 void btrcIpcWaitSetWake(BtrcIpcWaitSet *set) {
 	char one = 1;
-	ssize_t written = write(set->wake[1], &one, 1);
+	ssize_t written;
+	do { written = write(set->wake[1], &one, 1); } while (written < 0 && errno == EINTR);
 	(void)written; /* a full pipe already wakes the waiter */
 }

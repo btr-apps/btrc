@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,9 +75,39 @@ static void *reader(void *argument) {
 	return NULL;
 }
 
+/* All malformed files here are created in the test directory. */
+static void checkBounds(void) {
+	BtrcColumnTableRef table = btrcColumnTableCreate(tablePath, SCHEMA, 1, 64);
+	if (!table || btrcColumnTableAppendRow(table) != 0) {
+		fail("bounded copy fixture", 0);
+		btrcColumnTableClose(table);
+		return;
+	}
+	if (btrcColumnTableSetString(table, 0, 0, "a", 1)) { fail("first text", 0); }
+	int length = btrcColumnTableStringLength(table, 0, 0);
+	if (btrcColumnTableSetString(table, 0, 0, "longer", 6)) { fail("second text", 0); }
+	char target[2] = {'x', 'y'};
+	if (btrcColumnTableReadString(table, 0, 0, target, length) == 0 || target[0] != 'x' || target[1] != 'y') { fail("changed length", 0); }
+	char current[6];
+	if (btrcColumnTableReadString(table, 0, 0, current, 6) || memcmp(current, "longer", 6)) { fail("exact copy", 0); }
+	btrcColumnTableCommit(table);
+	btrcColumnTableClose(table);
+
+	/* Offset of the first column in a version 1 descriptor. Addition
+	 * with its width would wrap back to a small positive integer. */
+	FILE *file = fopen(tablePath, "r+b");
+	uint64_t offset = UINT64_MAX - 3u;
+	if (!file || fseek(file, 128 + 40, SEEK_SET) || fwrite(&offset, sizeof offset, 1, file) != 1) { fail("damaged fixture", 0); }
+	if (file) { fclose(file); }
+	table = btrcColumnTableOpen(tablePath, SCHEMA, 0);
+	if (table || btrcColumnTableLastError() != BTRC_COLUMN_ERROR_FORMAT) { fail("wrapped column offset", 0); }
+	btrcColumnTableClose(table);
+}
+
 int main(int argc, char **argv) {
 	if (argc != 2) { return 2; }
 	snprintf(tablePath, sizeof tablePath, "%s/threads.table", argv[1]);
+	checkBounds();
 	BtrcColumnTableRef table = btrcColumnTableCreate(tablePath, SCHEMA, 64, 256);
 	if (table == NULL) { return 3; }
 	pthread_t readers[READERS];

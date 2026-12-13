@@ -3,7 +3,7 @@
 //!
 //! `import Library.System.Process;` brings in the whole package. Each member
 //! of `Process` forwards to the class that owns the work (`ChildProcess`,
-//! `UnixShell`, `BackgroundProcess`, `PipeProcess`) with the same defaults,
+//! `UnixShell`, `BackgroundProcess`, `DetachedProcess`, `PipeProcess`) with the same defaults,
 //! except that `run` has no descriptor options and `shell` does not log
 //! failures unless asked.
 //!
@@ -132,7 +132,10 @@ class Process {
 	/// @platform ios unsupported An iOS app cannot start a process.
 	/// @see DetachedProcess.start
 	@blocking(spawn)
-	class int spawnDetached(string executable, Vector<string> arguments = [], string cwd = "", Vector<string> environment = [], Vector<string> unsetEnvironment = [], string stdoutPath = "", string stderrPath = "") { return DetachedProcess.start(executable, arguments, cwd=cwd, environment=environment, unsetEnvironment=unsetEnvironment, stdoutPath=stdoutPath, stderrPath=stderrPath); }
+	class int spawnDetached(string executable, Vector<string> arguments = [], string cwd = "", Vector<string> environment = [], Vector<string> unsetEnvironment = [], string stdoutPath = "", string stderrPath = "") {
+		BlockingGuard.check("Process.spawnDetached");
+		return DetachedProcess.start(executable, arguments, cwd=cwd, environment=environment, unsetEnvironment=unsetEnvironment, stdoutPath=stdoutPath, stderrPath=stderrPath);
+	}
 
 	/// Starts a program that runs alongside the caller.
 	///
