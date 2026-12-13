@@ -1932,6 +1932,7 @@ static bool wg_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fra
     frame->format = words[2];
     frame->extendedRange = words[3] != 0u;
     frame->colorSpace = words[4];
+    frame->presentMode = BTRC_GPU_PRESENT_VSYNC;
     return true;
 }
 

@@ -1428,20 +1428,20 @@ finished batch's GPU execution time from GPU timestamps, never blocking:
 Metal reads `GPUStartTime` and `GPUEndTime` of the command buffer, Vulkan
 writes `vkCmdWriteTimestamp` at the top and bottom of the batch into a query
 pool of 256 slots, Direct3D 12 ends timestamp queries around the list and
-resolves them into a mapped readback buffer. A slot carries a generation, so a
-fence read after its slot was reused reports nothing rather than another
-batch's time. Consecutive batches overlap on the GPU (Apple GPUs run one
-command buffer's vertex work beside the previous one's pixels), so Metal and
-Vulkan start a batch's time at the previous batch's end when that is later
-than its own start: the times then add up to how long the GPU was busy, and a
-GPU-bound frame's time matches the frame rate. Direct3D 12 reports each
-batch's own span. `GPUFence.gpuNanoseconds()` and
-`GPUSurfaceRenderer.gpuNanoseconds()` expose it; the renderer also reports
-`presentWaitNanoseconds()` (frame-latency wait plus acquire) and
-`submitNanoseconds()`. The execution time each backend reports to the
-telemetry bridge (`gpu_exec_p95_ms`, `gpu_exec_max_ms`) is the same GPU time
-where the batch has timestamps; only a batch without them falls back to the
-wall time from submit to completion.
+resolves them into a mapped readback buffer. Vulkan and Direct3D 12 save
+a batch's duration on its fence before reusing the query slot. A generation
+check protects concurrent reads. Consecutive batches can overlap on the GPU.
+Metal, Vulkan and Direct3D 12 charge that overlap to the earlier batch so
+the sum reflects time spent on the GPU.
+
+`GPUFence.gpuNanoseconds()` and `GPUSurfaceRenderer.gpuNanoseconds()` return
+-1 when no measurement is available. The renderer counts measured frames in
+`gpuFramesMeasured()`, and reports wait and acquire time in
+`presentWaitNanoseconds()` and submission time in `submitNanoseconds()`.
+The telemetry bridge uses hardware timestamps only. In a snapshot,
+`gpu_exec_samples` counts the durations behind `gpu_exec_p95_ms` and
+`gpu_exec_max_ms`. Both fields read zero when the count is zero. A measured
+duration of zero counts as a sample.
 
 **No allocation per frame.** Batch and fence records come from free lists in
 the front and in every backend. Metal reuses one render pass descriptor per

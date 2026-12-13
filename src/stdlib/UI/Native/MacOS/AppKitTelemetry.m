@@ -286,6 +286,7 @@ typedef struct BtrcTelemetryState {
 	uint64_t earlySamplePcs[BTRC_TEL_MAX_STACK_FRAMES];
 	size_t earlySampleCount;
 
+	uint64_t hitches8Ms;
 	uint64_t hitches16Ms;
 	uint64_t hitches33Ms;
 	uint64_t hitches100Ms;
@@ -338,7 +339,7 @@ static BtrcTelemetryState gTel = {
 	.hitchSampled = 0,
 	.earlySampleSeq = 0ULL,
 	.earlySampleCount = 0u,
-	.displayRefreshHz = 60.0,
+	.displayRefreshHz = 0.0, /* No rate supplied yet. */
 	.inputMonitorToken = NULL,
 };
 
@@ -397,7 +398,7 @@ static double btrcTelQueryDisplayRefreshHz(void) {
 			}
 		}
 	}
-	return bestHz > 0.0 ? bestHz : 60.0;
+	return bestHz;
 }
 
 static void btrcTelMetalRecordNextDrawable(uint64_t waitNs, int retried) {
@@ -438,7 +439,7 @@ static void btrcTelRecordGpuPresentInternal(double tSec, double explicitInterval
 		if (gTel.presentCount < BTRC_TEL_RING_CAP) {
 			gTel.presentCount++;
 		}
-		double hz = gTel.displayRefreshHz > 0.0 ? gTel.displayRefreshHz : 60.0;
+		double hz = gTel.displayRefreshHz > 0.0 ? gTel.displayRefreshHz : 120.0;
 		double vsyncBudgetMs = (1000.0 / hz) + 1.0;
 		if (intervalMs > vsyncBudgetMs) {
 			gTel.droppedVsyncs++;
@@ -497,7 +498,7 @@ static void btrcTelGpuBridgePresent(uint64_t presentTimestampNs, uint64_t interv
 }
 
 static void btrcTelGpuBridgeExecution(uint64_t gpuExecNs, bool hadError) {
-	btrcTelMetalRecordGpuExec((double)gpuExecNs / 1e6, hadError ? 1 : 0);
+	btrcTelMetalRecordGpuExec(gpuExecNs == BTRC_GPU_EXECUTION_UNAVAILABLE ? -1.0 : (double)gpuExecNs / 1e6, hadError ? 1 : 0);
 }
 
 static void btrcTelGpuBridgeError(int32_t errorCode) {
@@ -758,6 +759,9 @@ static void btrcTelRecordCompletedHitchLocked(double delayMs) {
 	if (delayMs > gTel.maxHitchMs) {
 		gTel.maxHitchMs = delayMs;
 	}
+	if (delayMs >= 1000.0 / 120.0) {
+		gTel.hitches8Ms++;
+	}
 	if (delayMs >= 16.67) {
 		gTel.hitches16Ms++;
 	}
@@ -962,6 +966,7 @@ bool btrcTelemetryIsRunning(void) {
 void btrcTelemetryReset(void) {
 	pthread_mutex_lock(&gTel.lock);
 	gTel.startNs = btrcTelNowNs();
+	gTel.hitches8Ms = 0ULL;
 	gTel.hitches16Ms = 0ULL;
 	gTel.hitches33Ms = 0ULL;
 	gTel.hitches100Ms = 0ULL;
@@ -1133,6 +1138,7 @@ BtrcTelemetryBuffer* btrcTelemetrySnapshotJson(void) {
 	}
 	bool running = atomic_load_explicit(&gTel.active, memory_order_acquire) != 0;
 	uint64_t startNs = gTel.startNs;
+	uint64_t hitches8 = gTel.hitches8Ms;
 	uint64_t hitches16 = gTel.hitches16Ms;
 	uint64_t hitches33 = gTel.hitches33Ms;
 	uint64_t hitches100 = gTel.hitches100Ms;
@@ -1143,7 +1149,8 @@ BtrcTelemetryBuffer* btrcTelemetrySnapshotJson(void) {
 	uint64_t gpuErrors = gTel.gpuErrorCount;
 	uint64_t nextDrawableWaitMaxNs = gTel.nextDrawableWaitMaxNs;
 	uint64_t drawableRetries = gTel.drawableRetries;
-	double displayHz = gTel.displayRefreshHz > 0.0 ? gTel.displayRefreshHz : 60.0;
+	bool reported = gTel.displayRefreshHz > 0.0;
+	double displayHz = reported ? gTel.displayRefreshHz : 120.0;
 
 	size_t presentCount = gTel.presentCount;
 	if (presentCount > 0u) {
@@ -1168,6 +1175,9 @@ BtrcTelemetryBuffer* btrcTelemetrySnapshotJson(void) {
 	double pendingMs = btrcTelLivePendingHitchMs();
 	if (pendingMs > maxHitch) {
 		maxHitch = pendingMs;
+	}
+	if (pendingMs >= 1000.0 / 120.0) {
+		hitches8++;
 	}
 	if (pendingMs >= 16.67) {
 		hitches16++;
@@ -1239,10 +1249,11 @@ BtrcTelemetryBuffer* btrcTelemetrySnapshotJson(void) {
 	btrcJsonAppendFmt(
 		&j,
 		"{\"running\":%s,\"pid\":%d,\"uptime_ms\":%.4f,\"display_refresh_hz\":%.4f,\"vsync_budget_ms\":%.4f,"
+		"\"display_refresh_reported\":%s,\"hitches_8ms\":%llu,"
 		"\"hitches_16ms\":%llu,\"hitches_33ms\":%llu,\"hitches_100ms\":%llu,\"hitches_500ms\":%llu,\"max_hitch_ms\":%.4f,"
 		"\"frame_count\":%llu,\"frames_presented\":%llu,\"present_p50_ms\":%.4f,\"present_p95_ms\":%.4f,"
 		"\"present_p99_ms\":%.4f,\"present_max_ms\":%.4f,\"fps_avg\":%.4f,\"fps_1pct_low\":%.4f,\"fps_0_1pct_low\":%.4f,"
-		"\"dropped_vsyncs\":%llu,\"gpu_exec_p95_ms\":%.4f,\"gpu_exec_max_ms\":%.4f,"
+		"\"dropped_vsyncs\":%llu,\"gpu_exec_samples\":%llu,\"gpu_exec_p95_ms\":%.4f,\"gpu_exec_max_ms\":%.4f,"
 		"\"next_drawable_wait_p95_ms\":%.4f,\"next_drawable_wait_max_ms\":%.4f,\"drawable_retries\":%llu,\"gpu_errors\":%llu,"
 		"\"input_events_received\":%llu,\"coalesce_ratio\":%.4f,"
 		"\"phys_footprint_mb\":%.4f,\"internal_mb\":%.4f,\"compressed_mb\":%.4f,\"gpu_allocated_mb\":%.4f,"
@@ -1252,6 +1263,8 @@ BtrcTelemetryBuffer* btrcTelemetrySnapshotJson(void) {
 		uptimeMs,
 		displayHz,
 		vsyncBudgetMs,
+		reported ? "true" : "false",
+		(unsigned long long)hitches8,
 		(unsigned long long)hitches16,
 		(unsigned long long)hitches33,
 		(unsigned long long)hitches100,
@@ -1267,6 +1280,7 @@ BtrcTelemetryBuffer* btrcTelemetrySnapshotJson(void) {
 		fps1Low,
 		fps01Low,
 		(unsigned long long)droppedVsyncs,
+		(unsigned long long)gpuExecCount,
 		gpuExecP95,
 		gpuExecMax,
 		nextDrawableWaitP95,
@@ -1398,7 +1412,7 @@ double btrcTelemetryDisplayRefreshHz(void) {
 	}
 	double out = gTel.displayRefreshHz;
 	pthread_mutex_unlock(&gTel.lock);
-	return out > 0.0 ? out : 60.0;
+	return out > 0.0 ? out : 120.0;
 }
 
 double btrcTelemetryPhysFootprintMb(void) {

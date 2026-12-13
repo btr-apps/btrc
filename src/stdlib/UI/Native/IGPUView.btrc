@@ -118,4 +118,8 @@ interface IGPUView extends IView {
 	void setPresentMode(GPUPresentMode mode);
 	/// The mode setPresentMode last selected; GPU_PRESENT_VSYNC until set.
 	GPUPresentMode presentMode();
+	/// The mode the display surface accepted for its last acquired frame.
+	/// A composited view reports its window's mode. GPU_PRESENT_UNKNOWN
+	/// means no native mode is available yet. Browser canvases use VSYNC.
+	GPUPresentMode effectivePresentMode();
 }

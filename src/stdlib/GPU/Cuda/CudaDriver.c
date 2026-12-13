@@ -269,7 +269,6 @@ typedef struct CudaSubmission {
     uint64_t serial;
     CUevent startEvent;  /* optional timing start event when telemetry is active */
     CUevent event;
-    uint64_t submitNs;   /* monotonic fallback timestamp when telemetry is active */
     bool trackTelemetry; /* true when GPU telemetry was active at submission */
     CudaEvents events;   /* cross-stream waits recorded for this submission */
     CudaCommand* commands;
@@ -1129,18 +1128,12 @@ static void cudaSubmissionSettle(BtrcGpuDevice* device, CudaSubmission* submissi
     }
     bool hadError = submission->state == BTRC_GPU_FENCE_FAILED;
     if (submission->trackTelemetry || btrcGpuTelemetryIsActive()) {
-        uint64_t execNs = 0ull;
-        bool measured = false;
-        if (!device->lost && submission->startEvent != NULL && submission->event != NULL && cuda.cuEventElapsedTime != NULL) {
+        uint64_t execNs = BTRC_GPU_EXECUTION_UNAVAILABLE;
+        if (!hadError && submission->startEvent != NULL && submission->event != NULL && cuda.cuEventElapsedTime != NULL) {
             float elapsedMs = 0.0f;
             if (cuda.cuEventElapsedTime(&elapsedMs, submission->startEvent, submission->event) == CUDA_SUCCESS && elapsedMs >= 0.0f) {
                 execNs = (uint64_t)((double)elapsedMs * 1000000.0);
-                measured = true;
             }
-        }
-        if (!measured && submission->submitNs != 0ull) {
-            uint64_t nowNs = cudaNow();
-            execNs = nowNs >= submission->submitNs ? (nowNs - submission->submitNs) : 0ull;
         }
         btrcGpuTelemetryEmitExecution(execNs, hadError);
     }
@@ -2154,7 +2147,6 @@ static BtrcGpuFence* cudaBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* error) {
     free(batch);
     if (btrcGpuTelemetryIsActive()) {
         submission->trackTelemetry = true;
-        submission->submitNs = cudaNow();
         if (cuda.cuEventElapsedTime != NULL) {
             if (cuda.cuEventCreate(&submission->startEvent, CU_EVENT_DEFAULT) == CUDA_SUCCESS) {
                 if (cuda.cuEventRecord(submission->startEvent, device->computeStream) != CUDA_SUCCESS) {

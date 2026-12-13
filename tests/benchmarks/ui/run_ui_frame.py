@@ -8,7 +8,7 @@ so start-up and warm-up allocations cancel out.
 
 Usage: python3 tests/benchmarks/ui/run_ui_frame.py [--btrcc PATH] [--cc CC] [--json PATH]
 
-Exits 1 when a steady-state frame allocates, and prints a note when the
+Exits 1 when a steady-state frame allocates or the
 1,000-element p95 is above the 500 microsecond target.
 """
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -131,8 +132,11 @@ def main() -> int:
             print(f"FAIL: {row['elements']} elements allocate {row['allocations_per_frame']} times per frame")
             failed = True
     small = results[0]
-    if small["p95_us"] > P95_TARGET_US:
-        print(f"NOTE: p95 {small['p95_us']:.0f} us at {small['elements']} elements is above {P95_TARGET_US:.0f} us")
+    if not math.isfinite(small["p95_us"]) or not 0 < small["p95_us"] <= P95_TARGET_US:
+        print(
+            f"FAIL: p95 {small['p95_us']:.0f} us at {small['elements']} elements must be positive and at most {P95_TARGET_US:.0f} us"
+        )
+        failed = True
     return 1 if failed else 0
 
 

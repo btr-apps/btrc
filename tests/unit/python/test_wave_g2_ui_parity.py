@@ -52,6 +52,7 @@ EXPECTED_TELEMETRY_KEYS = {
     "fps_0_1pct_low",
     "dropped_vsyncs",
     "gpu_exec_p95_ms",
+    "gpu_exec_samples",
     "gpu_exec_max_ms",
     "next_drawable_wait_p95_ms",
     "next_drawable_wait_max_ms",
@@ -392,7 +393,7 @@ int main(int argc, char** argv) {
 
     snap = json.loads(snap_out.read_text(encoding="utf-8"))
     assert EXPECTED_TELEMETRY_KEYS.issubset(snap.keys()), f"Missing keys: {EXPECTED_TELEMETRY_KEYS - set(snap.keys())}"
-    assert snap["hitches_16ms"] >= 1
+    assert snap["hitches_8ms"] >= snap["hitches_16ms"] >= 1
     assert snap["hitches_33ms"] >= 1
     assert snap["hitches_100ms"] >= 1
     assert snap["max_hitch_ms"] >= 100.0
@@ -400,11 +401,13 @@ int main(int argc, char** argv) {
     assert len(snap["hitch_samples"][0]["stack"]) >= 1
     assert snap["frames_presented"] == 2100
     assert snap["display_refresh_hz"] == pytest.approx(120.0, abs=0.1)
+    assert snap["display_refresh_reported"] is True
     assert snap["vsync_budget_ms"] == pytest.approx(1000.0 / 120.0, abs=0.05)
     assert snap["dropped_vsyncs"] >= 20
     assert snap["next_drawable_wait_p95_ms"] >= 3.0
     assert snap["drawable_retries"] == 21
     assert snap["gpu_exec_p95_ms"] >= 1.0
+    assert snap["gpu_exec_samples"] == 2048
     assert snap["gpu_errors"] == 2
     assert snap["gpu_allocated_mb"] == pytest.approx(64.0, abs=0.1)
     assert snap["phys_footprint_mb"] > 0.0
@@ -648,6 +651,7 @@ def test_web_telemetry_driver_gpu_canvas_and_ui_affinity_e2e(tmp_path: Path, mon
     program = f"""
 import Library.Core.Data.JSON;
 import Library.Core.Text.Strings;
+import Library.GPU.GPUSurfaceRenderer;
 import Library.Media.Image;
 import Library.System.FileSystem;
 import Library.UI.Native;
@@ -698,6 +702,8 @@ int main() {{
 	var clicks = ClickCounter();
 	btn.onAction(clicks, win.scope());
 	var gpu = WebGPUCanvas(true);
+	gpu.setPresentMode(GPU_PRESENT_IMMEDIATE);
+	if (gpu.presentMode() != GPU_PRESENT_IMMEDIATE || gpu.effectivePresentMode() != GPU_PRESENT_VSYNC) {{ return 19; }}
 	gpu.arrange(200.0, 60.0, 64.0, 64.0);
 	root.attach(btn);
 	root.attach(gpu);
@@ -825,13 +831,16 @@ int main() {{
     # Verify Web telemetry snapshot matches full 6-platform JSON schema
     tel = json.loads(tel_path.read_text(encoding="utf-8"))
     assert EXPECTED_TELEMETRY_KEYS.issubset(tel.keys()), f"Missing keys: {EXPECTED_TELEMETRY_KEYS - set(tel.keys())}"
-    assert tel["hitches_16ms"] >= 1
+    assert tel["hitches_8ms"] >= tel["hitches_16ms"] >= 1
+    assert tel["display_refresh_reported"] is True
     assert tel["hitches_33ms"] >= 1
     assert tel["hitches_100ms"] >= 1
     assert tel["max_hitch_ms"] >= 100.0
     assert len(tel["hitch_samples"]) >= 1
     assert tel["display_refresh_hz"] == pytest.approx(120.0, abs=0.5)
     assert tel["frames_presented"] >= 2
+    assert tel["gpu_exec_samples"] == 0
+    assert tel["gpu_exec_p95_ms"] == tel["gpu_exec_max_ms"] == 0.0
     assert tel["input_events_received"] >= 1
     assert tel["phys_footprint_mb"] >= 0.0
 
@@ -1200,6 +1209,8 @@ void driver_tu_emit_stream(int frames, uint64_t mem_bytes) {
         btrcGpuTelemetryEmitPresent(ts_ns, interval_ns);
 
         uint64_t exec_ns = (i % 4 == 0) ? 5000000ULL : 1200000ULL;
+        if (i == 1) { exec_ns = 0u; } /* A measured zero belongs in the ring. */
+        if (i == 2 || i == 3) { exec_ns = BTRC_GPU_EXECUTION_UNAVAILABLE; }
         btrcGpuTelemetryEmitExecution(exec_ns, i == 2);
     }
     btrcGpuTelemetryEmitError(6);
@@ -1307,6 +1318,8 @@ int main(int argc, char** argv) {
     assert snap["drawable_retries"] == 3
     assert snap["dropped_vsyncs"] >= 2
     assert snap["gpu_exec_p95_ms"] >= 4.5
+    assert snap["gpu_exec_samples"] == 18
+    assert snap["gpu_exec_max_ms"] == 5.0
     assert snap["gpu_errors"] == 2
     assert snap["gpu_allocated_mb"] == pytest.approx(96.0, abs=0.1)
 
@@ -1372,6 +1385,8 @@ int main(int argc, char** argv) {
         BtrcGpuFence* fence = metal->batch_submit(batch, &err);
         assert(fence != NULL);
         assert(metal->fence_wait(fence, 5000000000ULL, &err) == BTRC_GPU_FENCE_SIGNALED);
+        uint64_t ns;
+        printf("METAL_MEASURED=%d\n", metal->fence_gpu_time(fence, &ns) ? 1 : 0);
         assert(btrcTelemetryGpuAllocatedMb() > 0.0);
         assert(btrcTelemetryWriteSnapshot(metal_snap_path));
         metal->fence_destroy(fence);
@@ -1448,6 +1463,8 @@ int main(int argc, char** argv) {
         assert a_snap["next_drawable_wait_p95_ms"] >= 3.5
         assert a_snap["drawable_retries"] == 3
         assert a_snap["gpu_exec_p95_ms"] >= 4.5
+        assert a_snap["gpu_exec_samples"] == 10
+        assert a_snap["gpu_exec_max_ms"] == 5.0
         assert a_snap["gpu_errors"] == 2
         assert a_snap["gpu_allocated_mb"] == pytest.approx(48.0, abs=0.1)
 
@@ -1456,6 +1473,7 @@ int main(int argc, char** argv) {
         assert m_snap["gpu_errors"] == 0
         assert m_snap["frames_presented"] == 0
         assert m_snap["gpu_exec_max_ms"] >= 0.0
+        assert m_snap["gpu_exec_samples"] == int("METAL_MEASURED=1" in appkit_run.stdout)
 
 
 def _build_zig_linux_like_sysroot(zig_libc: Path, root: Path, arch_dirs: tuple[str, ...], *, android: bool) -> Path:

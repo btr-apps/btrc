@@ -945,6 +945,8 @@ static bool fake_surface_acquire(BtrcGpuSurface* handle, BtrcGpuSurfaceFrame* fr
     frame->height = descriptor.height;
     frame->format = descriptor.format;
     frame->colorSpace = surface->configuration.colorSpace;
+    /* This test display supports MAILBOX and VSYNC, but no tearing. */
+    frame->presentMode = surface->configuration.presentMode == BTRC_GPU_PRESENT_VSYNC ? BTRC_GPU_PRESENT_VSYNC : BTRC_GPU_PRESENT_MAILBOX;
     frame->extendedRange = descriptor.format == BTRC_GPU_FORMAT_RGBA16_FLOAT && (surface->configuration.extendedRange || frame->colorSpace == BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16);
     return true;
 }

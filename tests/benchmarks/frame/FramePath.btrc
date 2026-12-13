@@ -4,7 +4,7 @@
  *
  * Usage: FramePath <scene> <frames>, scene one of empty, text, sprites,
  * image, or text-live or sprites-live. Prints
- * FRAME_PATH|scene|frames|instances|draws|fps|cpu_ns|record_ns|submit_ns|present_wait_ns|gpu_ns|gpu_frames
+ * FRAME_PATH|scene|frames|instances|draws|fps|cpu_ns|record_ns|submit_ns|present_wait_ns|gpu_ns|gpu_frames|build_ns
  * where every _ns field is a mean per frame: record is UIGPURenderer.render
  * (instances, upload, draw encoding), submit is GPUSurfaceRenderer's submit,
  * present wait is the frame-latency wait, and gpu comes from GPU timestamps.
@@ -13,8 +13,8 @@
  * lines; 1,000 sprites of one image, drawn instanced; one image covering the
  * whole target. They record their commands once, so the renderer keeps the
  * instances it made (a retained frame). The -live scenes record the same
- * commands again every frame, outside the timed part, as a UI that changes
- * every frame does: the renderer converts every command every frame. */
+ * commands each frame. build_ns includes command recording. cpu_ns includes
+ * build, record and submit. */
 
 import Library.GPU.GPUDevice;
 import Library.GPU.GPUSurfaceRenderer;
@@ -28,8 +28,11 @@ const int HEIGHT = 1600;
 
 /* Registers the scene's image, if it has one; -1 otherwise. */
 int prepare(string scene, UIGPURenderer renderer) {
-	if (scene == "sprites") { return renderer.addImage(Image(32, 32)); }
-	if (scene == "image") { return renderer.addImage(Image(WIDTH, HEIGHT)); }
+	if (scene == "sprites" || scene == "image") {
+		var pixels = scene == "sprites" ? Image(32, 32) : Image(WIDTH, HEIGHT);
+		pixels.fill(RGBA(64, 139, 217, 255));
+		return renderer.addImage(pixels);
+	}
 	if (scene != "empty" && scene != "text") { throw f"FramePath: unknown scene {scene}"; }
 	return -1;
 }
@@ -68,8 +71,7 @@ int main(Vector<string> args) {
 	string scene = live ? name.substring(0, name.length - 5) : name;
 	int frames = Strings.toInt(args.get(1));
 	if (!GPUDevice.isAvailable()) { throw "FramePath needs a GPU device"; }
-	string? fontPath = UIFontSet.systemFontPath();
-	if (fontPath == null) { throw "FramePath needs a system interface font"; }
+	var fontPath = UIFontSet.systemFontPath() ?? "tests/native/gui/fixtures/shaping-fixture.ttf";
 	var fonts = UIFontSet(fontPath);
 	fonts.scale = 2.0f;
 	var device = GPUDevice.openHeadless();
@@ -83,6 +85,7 @@ int main(Vector<string> args) {
 	record(scene, image, text, commands);
 
 	long long recordTotal = 0LL;
+	long long buildTotal = 0LL;
 	long long submitTotal = 0LL;
 	long long waitTotal = 0LL;
 	long long gpuTotal = 0LL;
@@ -91,7 +94,12 @@ int main(Vector<string> args) {
 	/* 100 frames warm the glyph atlas, the pools and the caches first. */
 	for (int frame = -100; frame < frames; frame++) {
 		if (frame == 0) { started = MonotonicClock.nanoseconds(); }
-		if (live) { record(scene, image, text, commands); }
+		if (live) {
+			long long buildStart = MonotonicClock.nanoseconds();
+			record(scene, image, text, commands);
+			if (frame >= 0) { buildTotal += MonotonicClock.nanoseconds() - buildStart; }
+		}
+		unsigned long long samples = surface.gpuFramesMeasured();
 		if (surface.beginFrame(0.0, 0.0, 0.0, 1.0) != GPU_SURFACE_FRAME_READY) { throw surface.error(); }
 		long long recordStart = MonotonicClock.nanoseconds();
 		renderer.render(commands, surface, 2.0f);
@@ -102,7 +110,7 @@ int main(Vector<string> args) {
 			submitTotal += surface.submitNanoseconds();
 			waitTotal += surface.presentWaitNanoseconds();
 			long long gpu = surface.gpuNanoseconds();
-			if (gpu >= 0LL) {
+			if (surface.gpuFramesMeasured() > samples && gpu >= 0LL) {
 				gpuTotal += gpu;
 				gpuFrames++;
 			}
@@ -113,8 +121,8 @@ int main(Vector<string> args) {
 	long long count = (long long)(frames > 0 ? frames : 1);
 	double fps = elapsed > 0LL ? (double)frames * 1000000000.0 / (double)elapsed : 0.0;
 	long long gpuMean = gpuFrames > 0 ? gpuTotal / (long long)gpuFrames : -1LL;
-	long long cpu = (recordTotal + submitTotal) / count;
-	print(f"FRAME_PATH|{name}|{frames}|{renderer.instanceCount}|{renderer.drawCalls}|{fps}|{cpu}|{recordTotal / count}|{submitTotal / count}|{waitTotal / count}|{gpuMean}|{gpuFrames}");
+	long long cpu = (buildTotal + recordTotal + submitTotal) / count;
+	print(f"FRAME_PATH|{name}|{frames}|{renderer.instanceCount}|{renderer.drawCalls}|{fps}|{cpu}|{recordTotal / count}|{submitTotal / count}|{waitTotal / count}|{gpuMean}|{gpuFrames}|{buildTotal / count}");
 	renderer.close();
 	surface.close();
 	target.close();

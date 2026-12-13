@@ -205,12 +205,19 @@ class MacOSGPUView implements IMacOSGPUView, IMacOSView {
 	}
 
 	public void setPresentMode(GPUPresentMode mode) {
-		self._presentMode = mode;
+		if (mode == GPU_PRESENT_UNKNOWN) { throw "Select VSYNC, IMMEDIATE or MAILBOX"; }
 		var renderer = self._renderer;
 		if (renderer != null) { renderer.setPresentMode(mode); }
+		self._presentMode = mode;
 	}
 
 	public GPUPresentMode presentMode() { return self._presentMode; }
+
+	public GPUPresentMode effectivePresentMode() {
+		var renderer = self._renderer;
+		if (renderer == null) { return GPU_PRESENT_UNKNOWN; }
+		return renderer.effectivePresentMode();
+	}
 
 	public GPUViewConfiguration configuration() {
 		var renderer = self._renderer;

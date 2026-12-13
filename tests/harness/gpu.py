@@ -359,18 +359,23 @@ class VulkanProbe:
     binary: Path
 
     @classmethod
-    def build(cls, source: Path, header: ShaderHeader, directory: Path) -> VulkanProbe:
+    def build(
+        cls, source: Path, header: ShaderHeader, directory: Path, *, includes_driver: bool = False
+    ) -> VulkanProbe:
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "ProbeShaders.h").write_text(header.text())
         binary = directory / source.stem
+        # A probe that needs private driver state includes the implementation
+        # in its own translation unit. Compile it exactly once in either case.
+        driver_input = f"-I{DRIVER.parent}" if includes_driver else str(DRIVER)
         command = [
             *configured_c_compiler(),
             *STRICT_C11,
             f"-I{directory}",
             f"-I{DRIVER_HEADER_DIRECTORY}",
             str(source),
-            "-DBTRC_GPU_NO_PLATFORM_BACKENDS",
-            *map(str, vulkan_probe_sources()),
+            driver_input,
+            str(SPIRV_FUSE),
             "-o",
             str(binary),
             "-lm",

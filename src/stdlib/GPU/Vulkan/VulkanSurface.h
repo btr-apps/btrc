@@ -491,6 +491,8 @@ static bool bvk_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
     frame->height = surface->height;
     frame->format = surface->format;
     frame->extendedRange = surface->extendedRange;
+    frame->presentMode = surface->presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR ? BTRC_GPU_PRESENT_IMMEDIATE
+        : surface->presentMode == VK_PRESENT_MODE_MAILBOX_KHR ? BTRC_GPU_PRESENT_MAILBOX : BTRC_GPU_PRESENT_VSYNC;
     frame->colorSpace = surface->colorSpace;
     return true;
 }

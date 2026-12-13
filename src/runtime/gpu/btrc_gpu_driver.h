@@ -786,6 +786,7 @@ typedef struct BtrcGpuSurfaceFrame {
     uint32_t height;
     uint32_t format;         /* BtrcGpuFormat actually in use */
     bool extendedRange;
+    uint8_t presentMode;     /* BtrcGpuPresentMode actually in use, 0 when unknown. Uses existing padding. */
     uint32_t colorSpace;     /* BtrcGpuColorSpace actually in use */
 } BtrcGpuSurfaceFrame;
 

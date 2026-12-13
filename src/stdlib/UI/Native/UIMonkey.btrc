@@ -210,13 +210,13 @@ class UIMonkeyBudget {
 	/// Maximum allowed wall-clock duration for any single UI interaction, in milliseconds.
 	public double maxActionStallMs = 33.0;
 	/// Maximum allowed 95th-percentile interaction duration, in milliseconds.
-	public double maxP95Ms = 16.0;
+	public double maxP95Ms = 8.0;
 	/// Maximum allowed wall-clock duration for any `MONKEY_ACTION_VIEW_SWITCH` step, in milliseconds.
-	public double maxViewSwitchMs = 16.0;
+	public double maxViewSwitchMs = 8.0;
 	/// Minimum achievable sustained frames per second required by
-	/// `benchmarkPlayback`. Negative, the default, means the display's refresh
+	/// `benchmarkPlayback`. A negative value selects the display's refresh
 	/// rate (`UITelemetry.displayRefreshHz()`) when playback is checked.
-	public double minSustainedFps = -1.0;
+	public double minSustainedFps = 120.0;
 	/// Maximum allowed 95th-percentile frame duration during `benchmarkPlayback`, in milliseconds.
 	public double maxPlaybackFrameP95Ms = 8.0;
 	/// Maximum allowed caught exceptions across the run (default 0).
@@ -224,8 +224,8 @@ class UIMonkeyBudget {
 	/// Maximum allowed `UIWatchdog` stall or blocking trips across the run (default 0).
 	public int maxAllowedWatchdogTrips = 0;
 
-	/// Creates a budget with responsive interactive defaults; playback must
-	/// keep up with the display's refresh rate.
+	/// By default playback must sustain 120 fps and 95% of interactions
+	/// must finish in 8 ms.
 	///
 	/// @param maxActionStallMs hard per-step ceiling in milliseconds (0 disables)
 	/// @param maxP95Ms 95th-percentile step ceiling in milliseconds (0 disables)
@@ -234,7 +234,7 @@ class UIMonkeyBudget {
 	/// @param maxPlaybackFrameP95Ms playback frame p95 ceiling in milliseconds (0 disables)
 	/// @param maxAllowedExceptions maximum tolerated exceptions
 	/// @param maxAllowedWatchdogTrips maximum tolerated `UIWatchdog` trips
-	public UIMonkeyBudget(double maxActionStallMs = 33.0, double maxP95Ms = 16.0, double maxViewSwitchMs = 16.0, double minSustainedFps = -1.0, double maxPlaybackFrameP95Ms = 8.0, int maxAllowedExceptions = 0, int maxAllowedWatchdogTrips = 0) {
+	public UIMonkeyBudget(double maxActionStallMs = 33.0, double maxP95Ms = 8.0, double maxViewSwitchMs = 8.0, double minSustainedFps = 120.0, double maxPlaybackFrameP95Ms = 8.0, int maxAllowedExceptions = 0, int maxAllowedWatchdogTrips = 0) {
 		self.maxActionStallMs = maxActionStallMs;
 		self.maxP95Ms = maxP95Ms;
 		self.maxViewSwitchMs = maxViewSwitchMs;

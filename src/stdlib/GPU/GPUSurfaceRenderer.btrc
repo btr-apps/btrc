@@ -29,7 +29,9 @@ enum GPUPresentMode {
 	GPU_PRESENT_IMMEDIATE,
 	/// Frames render as fast as IMMEDIATE, and the display shows the newest
 	/// finished one at each refresh without tearing.
-	GPU_PRESENT_MAILBOX
+	GPU_PRESENT_MAILBOX,
+	/// No display mode has been observed. Returned only by effectivePresentMode.
+	GPU_PRESENT_UNKNOWN
 };
 
 /// Frames a renderer keeps in flight, counting the one it records: before
@@ -167,6 +169,7 @@ class GPUSurfaceRenderer {
 	private bool _configured = false;
 	private bool _needsConfigure = false;
 	private GPUPresentMode _presentMode = GPU_PRESENT_VSYNC;
+	private GPUPresentMode _effectiveMode = GPU_PRESENT_UNKNOWN;
 	private bool _backendChoosesFormat = false;
 	private bool _closed = false;
 	private int _width = 0;
@@ -259,6 +262,7 @@ class GPUSurfaceRenderer {
 	/// @param mode the present mode
 	public void setPresentMode(GPUPresentMode mode) {
 		self.requireOpen();
+		if (mode == GPU_PRESENT_UNKNOWN) { throw "Select VSYNC, IMMEDIATE or MAILBOX"; }
 		if (self.frameOpen()) { throw "GPU frame is already active"; }
 		if (mode == self._presentMode) { return; }
 		self._presentMode = mode;
@@ -269,6 +273,14 @@ class GPUSurfaceRenderer {
 	///
 	/// @returns the mode; GPU_PRESENT_VSYNC until set
 	public GPUPresentMode presentMode() { return self._presentMode; }
+
+	/// The mode the swapchain used on its last successful acquisition. A
+	/// request takes effect on the next acquisition. An offscreen renderer
+	/// has no display, so a composited view queries its window instead.
+	///
+	/// @returns the acquired mode, or GPU_PRESENT_UNKNOWN before acquisition
+	/// and on offscreen renderers
+	public GPUPresentMode effectivePresentMode() { return self._effectiveMode; }
 
 	/// Nanoseconds the last beginFrame spent at the frame-latency limit and
 	/// acquiring the frame: the time the frame waited for the GPU and the
@@ -594,6 +606,15 @@ class GPUSurfaceRenderer {
 		}
 		self._format = GPUTextureFormats.fromDriverFormat(acquired.format);
 		self._extendedRange = acquired.extendedRange;
+		if (acquired.presentMode == BTRC_GPU_PRESENT_VSYNC) {
+			self._effectiveMode = GPU_PRESENT_VSYNC;
+		} else if (acquired.presentMode == BTRC_GPU_PRESENT_IMMEDIATE) {
+			self._effectiveMode = GPU_PRESENT_IMMEDIATE;
+		} else if (acquired.presentMode == BTRC_GPU_PRESENT_MAILBOX) {
+			self._effectiveMode = GPU_PRESENT_MAILBOX;
+		} else {
+			self._effectiveMode = GPU_PRESENT_UNKNOWN;
+		}
 		var borrowed = self._borrowed;
 		if (borrowed == null || borrowed.isOpen()) {
 			borrowed = GPUTexture2D.driverBorrow(self._device, acquired.texture);
@@ -669,6 +690,8 @@ class GPUSurfaceRenderer {
 			try { state = fence.wait(250L); } finally { BlockingGuard.leaveAllowed(); }
 		}
 		if (state == GPU_FENCE_PENDING) { return false; }
+		/* A missing timestamp must not repeat an older frame's sample. */
+		self._gpuNanoseconds = -1LL;
 		if (state == GPU_FENCE_SIGNALED) {
 			long long gpu = fence.gpuNanoseconds();
 			if (gpu >= 0LL) {

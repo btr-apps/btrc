@@ -202,17 +202,6 @@ typedef struct BvkSync {
     uint64_t value;
 } BvkSync;
 
-/* Optional per-submission execution timer shared by a submitted batch and its
- * fence so execution telemetry fires once regardless of which side observes
- * completion first. Allocated only while GPU telemetry is active. */
-typedef struct BvkExecRecord {
-    atomic_uint refs;
-    atomic_bool recorded;
-    uint64_t submitNs;
-    uint32_t querySlot;        /* the batch's timestamps; BVK_QUERY_SLOTS when none */
-    uint64_t queryGeneration;
-} BvkExecRecord;
-
 struct BtrcGpuDevice {
     BvkDeviceApi vk;
     VkPhysicalDevice physical;
@@ -267,16 +256,14 @@ struct BtrcGpuDevice {
     BvkFramebuffer framebuffers[BVK_FRAMEBUFFER_CACHE];
     uint32_t framebufferCount;
     /* GPU timestamps: slot s owns queries 2s (start) and 2s+1 (end). A slot's
-     * generation changes each time a batch takes it, so a fence holding an
-     * older generation knows its result is gone. `queryNs` keeps a retired
-     * batch's GPU time until the slot is taken again. */
+     * generation changes on reuse. This prevents an early fence read from
+     * mistaking another batch's timestamps for its own. */
     VkQueryPool timestamps;
     double timestampPeriod;
     uint64_t timestampMask;
     uint32_t queryFree[BVK_QUERY_SLOTS];
     uint32_t queryFreeCount;
     atomic_uint_fast64_t queryGeneration[BVK_QUERY_SLOTS];
-    atomic_uint_fast64_t queryNs[BVK_QUERY_SLOTS];
     /* The end timestamp of the last retired batch, masked: a batch's time
      * starts no earlier, so overlapping batches count the overlap once. */
     uint64_t lastStampEnd;
@@ -396,11 +383,15 @@ struct BtrcGpuFence {
     BtrcGpuDevice* device;
     uint64_t value;
     BvkSync* sync;             /* non-NULL when !device->hasTimeline */
-    BvkExecRecord* execRecord; /* non-NULL when telemetry was active at submit */
+    atomic_uint refs; /* shared by the caller and the submitted batch */
+    atomic_bool reportExecution; /* the first observer emits the sample */
+    atomic_uint_fast64_t gpuNs; /* survives reuse of the timestamp slot */
+    uint32_t previousSlot; /* pending predecessor, if any */
+    uint64_t previousGeneration;
+    atomic_uint_fast64_t previousEnd; /* published when the predecessor retires */
     BtrcGpuFence* nextFree;
     uint32_t querySlot;        /* BVK_QUERY_SLOTS when the batch has no timestamps */
     uint64_t queryGeneration;
-    uint64_t gpuNs;            /* UINT64_MAX until read */
 };
 
 struct BtrcGpuSurface {
@@ -516,38 +507,16 @@ static uint64_t bvk_now_ns(void) {
 #endif
 }
 
-static BvkExecRecord* bvk_exec_record_create(uint64_t submitNs, uint32_t querySlot, uint64_t queryGeneration) {
-    BvkExecRecord* record = (BvkExecRecord*)calloc(1u, sizeof *record);
-    if (record == NULL) { return NULL; }
-    atomic_init(&record->refs, 2u);
-    atomic_init(&record->recorded, false);
-    record->submitNs = submitNs;
-    record->querySlot = querySlot;
-    record->queryGeneration = queryGeneration;
-    return record;
-}
+static void bvk_fence_give(BtrcGpuFence* fence);
+static bool bvk_finished_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds);
 
-static bool bvk_slot_gpu_ns(BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* nanoseconds);
-
-/* Reports a finished submission's execution time once: its GPU time from
- * the timestamps when the batch has them, else the wall time since submit. */
-static void bvk_exec_record_complete(BtrcGpuDevice* device, BvkExecRecord* record, bool hadError) {
-    if (record == NULL) { return; }
-    if (!atomic_exchange_explicit(&record->recorded, true, memory_order_acq_rel)) {
-        uint64_t elapsedNs = 0ull;
-        if (hadError || !bvk_slot_gpu_ns(device, record->querySlot, record->queryGeneration, &elapsedNs)) {
-            uint64_t nowNs = bvk_now_ns();
-            elapsedNs = nowNs >= record->submitNs ? (nowNs - record->submitNs) : 0ull;
-        }
-        btrcGpuTelemetryEmitExecution(elapsedNs, hadError);
-    }
-}
-
-static void bvk_exec_record_release(BvkExecRecord* record) {
-    if (record == NULL) { return; }
-    if (atomic_fetch_sub_explicit(&record->refs, 1u, memory_order_acq_rel) == 1u) {
-        free(record);
-    }
+/* Waiting on a fence and retiring its batch can race. The pooled fence
+ * carries the sample until both release it. Only one reports completion. */
+static void bvk_report_execution(BtrcGpuFence* fence, bool hadError) {
+    if (!atomic_exchange_explicit(&fence->reportExecution, false, memory_order_acq_rel)) { return; }
+    uint64_t ns = BTRC_GPU_EXECUTION_UNAVAILABLE;
+    if (!hadError) { (void)bvk_finished_gpu_time(fence, &ns); }
+    btrcGpuTelemetryEmitExecution(ns, hadError);
 }
 
 /* Reports a failed Vulkan call. A lost device is remembered, so every fence
@@ -1168,7 +1137,6 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
     }
     for (uint32_t slot = 0; slot < BVK_QUERY_SLOTS; slot++) {
         atomic_init(&device->queryGeneration[slot], 0u);
-        atomic_init(&device->queryNs[slot], UINT64_MAX);
         device->queryFree[slot] = BVK_QUERY_SLOTS - 1u - slot;
     }
     device->queryFreeCount = device->timestamps != VK_NULL_HANDLE ? BVK_QUERY_SLOTS : 0u;
