@@ -1,0 +1,152 @@
+import Library.Interop.Callback;
+import Library.System.FileSystem;
+import Library.System.Terminal.Console;
+import Library.UI.Native;
+import Library.UI.Native.ISharedFrameView;
+import Library.UI.Native.SharedFrameView;
+
+class ReadySignalWork implements IApplicationWork {
+	private string _path;
+
+	public ReadySignalWork(string path) { self._path = path; }
+
+	@ui(blocking) public void run() { FileSystem.writeText(self._path, "1"); }
+}
+
+class MirrorObserver implements ISharedFrameHandler {
+	public long long calls = 0LL;
+	public long long lastSeq = 0LL;
+	private SharedFrameSource _source;
+	private bool _driver;
+	private IWindow _consoleWindow;
+	private IContainer _libraryRoot;
+	private ISharedFrameMirrorView _consoleView;
+	private ISharedFrameMirrorView _heroView;
+	private ISharedFrameMirrorView _thumbView;
+	private ISharedFrameMirrorView? _lateThumb = null;
+	private string _folder;
+	private unsigned long long _firstBufferId = 0ULL;
+	public string verdict = "run loop ended before completion";
+
+	public MirrorObserver(SharedFrameSource source, bool driver, IWindow consoleWindow, IContainer libraryRoot, ISharedFrameMirrorView consoleView, ISharedFrameMirrorView heroView, ISharedFrameMirrorView thumbView, string folder) {
+		self._source = source;
+		self._driver = driver;
+		self._consoleWindow = consoleWindow;
+		self._libraryRoot = libraryRoot;
+		self._consoleView = consoleView;
+		self._heroView = heroView;
+		self._thumbView = thumbView;
+		self._folder = folder;
+	}
+
+	private void fail(string message) {
+		self.verdict = message;
+		GUI.requestQuit();
+	}
+
+	@ui public void frameAvailable(long long sequence) {
+		self.calls++;
+		self.lastSeq = sequence;
+		if (!self._driver) { return; }
+		try {
+			if (!self._source.presentPending()) { throw f"Frame {sequence} could not be presented"; }
+			var info = self._source.frameInfo();
+			if (info.sequence != (unsigned long long)sequence) { throw f"Expected sequence {sequence}, got {info.sequence}"; }
+			if (info.bufferId == 0ULL) { throw f"Expected non-zero bufferId on frame {sequence}"; }
+
+			if (sequence == 1LL) {
+				self._firstBufferId = info.bufferId;
+				if (info.width != 640 || info.height != 320) { throw f"Frame 1 size mismatch: {info.width}x{info.height}"; }
+				if (self._consoleView.frameWidth() != 640 || self._heroView.frameWidth() != 640 || self._thumbView.frameWidth() != 640) {
+					throw "Mirror views did not update to 640x320";
+				}
+				if (self._consoleView.frameBufferId() != info.bufferId || self._heroView.frameBufferId() != info.bufferId || self._thumbView.frameBufferId() != info.bufferId) {
+					throw "Mirror bufferId did not match source bufferId on frame 1";
+				}
+				/* Attach a 4th mirror AFTER frame 1 was presented: must show live frame immediately. */
+				var late = self._source.createView();
+				self._lateThumb = late;
+				self._libraryRoot.attach(late);
+				late.arrange(180.0, 120.0, 140.0, 70.0);
+				if (late.frameWidth() != 640 || late.frameHeight() != 320 || late.frameBufferId() != info.bufferId) {
+					throw "Late-attached mirror did not immediately inherit live frame";
+				}
+				if (self._source.viewCount() != 4) { throw f"Expected 4 attached views, got {self._source.viewCount()}"; }
+
+				/* Close the console window independently: source + library mirrors must keep streaming. */
+				self._consoleWindow.close();
+				if (!self._source.isOpen() || self._source.viewCount() != 3) {
+					throw f"Closing console window disturbed source (open={self._source.isOpen()}, views={self._source.viewCount()})";
+				}
+				GUI.post(ReadySignalWork(PathTools.join(self._folder, "ready-2")));
+			} else if (sequence == 2LL) {
+				if (info.width != 320 || info.height != 160) { throw f"Frame 2 size mismatch: {info.width}x{info.height}"; }
+				var late = self._lateThumb;
+				if (late == null) { throw "Late mirror missing on frame 2"; }
+				if (self._heroView.frameWidth() != 320 || self._thumbView.frameWidth() != 320 || late.frameWidth() != 320) {
+					throw "Surviving mirrors did not update to 320x160 after console window closed";
+				}
+				if (self._heroView.frameBufferId() != info.bufferId || self._thumbView.frameBufferId() != info.bufferId || late.frameBufferId() != info.bufferId) {
+					throw "Surviving mirrors bufferId mismatch on frame 2";
+				}
+				if (info.bufferId == self._firstBufferId) { throw "Expected distinct IOSurfaceID on second distinct surface"; }
+				self._source.disconnect();
+				if (self._source.frameWidth() != 0 || self._source.frameBufferId() != 0ULL || self._heroView.frameWidth() != 0 || self._thumbView.frameWidth() != 0 || late.frameWidth() != 0) {
+					throw "Disconnect did not clear source and all mirrors";
+				}
+				self.verdict = "ok";
+				GUI.requestQuit();
+			}
+		} catch (string error) { self.fail(error); }
+	}
+}
+
+int main(Vector<string> args) {
+	if (args.length != 2) { return 1; }
+	GUI.initialize();
+	try {
+		var source = SharedFrameSource.create();
+		if (!source.supportsMirrorViews()) {
+			Console.error("Host does not support mirror views");
+			return 2;
+		}
+		var consoleWindow = GUI.createWindow("VM Console", 640.0, 320.0);
+		var consoleRoot = GUI.createContainer();
+		consoleWindow.attachRoot(consoleRoot);
+		var consoleView = source.createView();
+		consoleRoot.attach(consoleView);
+		consoleView.arrange(0.0, 0.0, 640.0, 320.0);
+		consoleWindow.show();
+
+		var libraryWindow = GUI.createWindow("VM Library", 360.0, 220.0);
+		var libraryRoot = GUI.createContainer();
+		libraryWindow.attachRoot(libraryRoot);
+		var heroView = source.createView();
+		var thumbView = source.createView();
+		libraryRoot.attach(heroView);
+		libraryRoot.attach(thumbView);
+		heroView.arrange(10.0, 10.0, 340.0, 100.0);
+		thumbView.arrange(10.0, 120.0, 160.0, 70.0);
+		libraryWindow.show();
+
+		var scope1 = CallbackScope();
+		var scope2 = CallbackScope();
+		var driver = MirrorObserver(source, true, consoleWindow, libraryRoot, consoleView, heroView, thumbView, args.get(0));
+		var shadow = MirrorObserver(source, false, consoleWindow, libraryRoot, consoleView, heroView, thumbView, args.get(0));
+		source.onFrameAvailable(driver, scope1);
+		source.onFrameAvailable(shadow, scope2);
+
+		var endpoint = source.listen(args.get(1).toInt());
+		if (!FileSystem.writeAtomic(PathTools.join(args.get(0), "address"), endpoint.address(), 0o600)) { return 1; }
+		GUI.run();
+		scope1.cancel();
+		scope2.cancel();
+		source.close();
+		if (driver.verdict == "ok" && shadow.calls != 2LL) {
+			driver.verdict = f"Second observer got {shadow.calls} calls instead of 2";
+		}
+		if (!FileSystem.writeText(PathTools.join(args.get(0), "verdict"), driver.verdict)) { return 1; }
+		if (driver.verdict != "ok") { Console.error(driver.verdict); return 1; }
+		return 0;
+	} finally { GUI.close(); }
+}

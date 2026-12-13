@@ -9,6 +9,8 @@
 typedef struct BtrcLinuxFrameView BtrcLinuxFrameView;
 bool btrcLinuxSupportsSharedFrames(void);
 BtrcLinuxFrameView* btrcLinuxFrameCreate(unsigned int id);
+/* Creates a zero-copy mirror view tracking `source`'s live scanout frames. */
+BtrcLinuxFrameView* btrcLinuxFrameCreateMirror(BtrcLinuxFrameView* source, unsigned int id);
 void btrcLinuxFrameDestroy(BtrcLinuxFrameView* view);
 /* What the scene places. The view keeps it. */
 BtrcShimControl* btrcLinuxFramePicture(BtrcLinuxFrameView* view);
@@ -21,6 +23,8 @@ void btrcLinuxFrameAnnounce(BtrcLinuxFrameView* view, bool announcing, unsigned 
 bool btrcLinuxFrameTakeAnnouncement(BtrcLinuxFrameView* view);
 int btrcLinuxFrameWidth(BtrcLinuxFrameView* view);
 int btrcLinuxFrameHeight(BtrcLinuxFrameView* view);
+/* Stable 64-bit buffer identity for the currently shown DMA-BUF, or 0 before first frame. */
+unsigned long long btrcLinuxFrameBufferId(BtrcLinuxFrameView* view);
 /* True while the compositor reads the frame directly. */
 bool btrcLinuxFrameDirect(BtrcLinuxFrameView* view);
 /* Lets a capture of the window read a direct frame through a Vulkan device

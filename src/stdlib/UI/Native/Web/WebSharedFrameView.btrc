@@ -10,7 +10,7 @@ import Library.UI.Native.Web.WebView;
 /// frame to the page's window as a transferred `VideoFrame` or `ImageBitmap`
 /// (see `WebDomFrame.h` for the message and its reply). Two frames wait at
 /// most; the reply tells the producer when a frame was refused.
-class WebSharedFrameView extends WebDomView implements ISharedFrameView {
+class WebSharedFrameView extends WebDomView implements ISharedFrameView, ISharedFrameMirrorView {
 	private ISharedFrameHandler? _handler = null;
 	private WebCallbackRegistration? _registration = null;
 	private long long _sequence = 0LL;
@@ -77,6 +77,12 @@ class WebSharedFrameView extends WebDomView implements ISharedFrameView {
 	public int frameHeight() {
 		self.requireOpen();
 		return btrcWebDomFrameHeight(self.elementId());
+	}
+
+	/// Producer buffer identifier (unavailable on browser postMessage streams, returns `0`).
+	public unsigned long long frameBufferId() {
+		self.requireOpen();
+		return 0ULL;
 	}
 
 	/// Tells the handler about each frame accepted since the last wake.

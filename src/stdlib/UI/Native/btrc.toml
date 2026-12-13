@@ -1755,7 +1755,7 @@ module = "MacOS.MacOSSharedFrameView"
 header = "MacOS/AppKitSharedFrame.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[BTRCSharedFrameHost makeView]", "-[BTRCSharedFrameHost listenToProcess:]", "-[BTRCSharedFrameHost disconnect]", "-[BTRCSharedFrameHost presentPending]", "-[BTRCSharedFrameHost frameWidth]", "-[BTRCSharedFrameHost frameHeight]", "-[BTRCSharedFrameHost setTarget:]", "-[BTRCSharedFrameHost target]", "-[BTRCSharedFrameHost setAction:]", "-[BTRCSharedFrameHost action]", "-[BTRCSharedFrameHost setAnnouncing:]", "-[BTRCSharedFrameHost takeAnnouncement]"]
+symbols = ["+[BTRCSharedFrameHost makeView]", "-[BTRCSharedFrameHost createMirrorView]", "-[BTRCSharedFrameHost listenToProcess:]", "-[BTRCSharedFrameHost disconnect]", "-[BTRCSharedFrameHost presentPending]", "-[BTRCSharedFrameHost frameWidth]", "-[BTRCSharedFrameHost frameHeight]", "-[BTRCSharedFrameHost frameBufferId]", "-[BTRCSharedFrameHost setTarget:]", "-[BTRCSharedFrameHost target]", "-[BTRCSharedFrameHost setAction:]", "-[BTRCSharedFrameHost action]", "-[BTRCSharedFrameHost setAnnouncing:]", "-[BTRCSharedFrameHost takeAnnouncement]"]
 os = ["macos"]
 
 [native.bindings.callbacks."-[BTRCSharedFrameHost setTarget:].target"]
@@ -1807,7 +1807,7 @@ module = "Linux.LinuxSharedFrameView"
 header = "Linux/SharedFrame.h"
 language = "c"
 standard = "c11"
-symbols = ["BtrcLinuxFrameView", "btrcLinuxSupportsSharedFrames", "btrcLinuxFrameCreate", "btrcLinuxFrameDestroy", "btrcLinuxFramePicture", "btrcLinuxFrameListen", "btrcLinuxFrameDisconnect", "btrcLinuxFramePresent", "btrcLinuxFrameAnnounce", "btrcLinuxFrameTakeAnnouncement", "btrcLinuxFrameWidth", "btrcLinuxFrameHeight", "btrcLinuxFrameDirect", "btrcLinuxFrameCaptureWithGpu", "btrcLinuxFrameTelemetry"]
+symbols = ["BtrcLinuxFrameView", "btrcLinuxSupportsSharedFrames", "btrcLinuxFrameCreate", "btrcLinuxFrameCreateMirror", "btrcLinuxFrameDestroy", "btrcLinuxFramePicture", "btrcLinuxFrameListen", "btrcLinuxFrameDisconnect", "btrcLinuxFramePresent", "btrcLinuxFrameAnnounce", "btrcLinuxFrameTakeAnnouncement", "btrcLinuxFrameWidth", "btrcLinuxFrameHeight", "btrcLinuxFrameBufferId", "btrcLinuxFrameDirect", "btrcLinuxFrameCaptureWithGpu", "btrcLinuxFrameTelemetry"]
 os = ["linux"]
 
 # A capture's reading of a frame the compositor shows directly, through

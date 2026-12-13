@@ -1,6 +1,10 @@
-//! Selects the native shared-frame receiver. The selected transport and its availability depend on the platform and graphics provider.
+//! Selects the native shared-frame receiver and provides multi-view `SharedFrameSource` mirroring.
+//! The selected transport and its availability depend on the platform and graphics provider.
 
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
 import Library.UI.Native.ISharedFrameView;
+import Library.UI.Native.IView;
 
 /// Creates a native view for receiving frames when a shared-frame provider is available.
 ///
@@ -23,5 +27,287 @@ class SharedFrameView {
 		var view = SharedFrameView.tryCreate();
 		if (view == null) { throw "Shared frame presentation is unavailable on this host"; }
 		return view;
+	}
+}
+
+/// Scoped cancellation handle returned by `SharedFrameSource.onFrameAvailable`.
+class SharedFrameSourceRegistration implements ICallbackRegistration {
+	private SharedFrameSource? _owner;
+	private bool _open = true;
+
+	/// Creates an open registration owned by `source` and tracked by `scope`.
+	public SharedFrameSourceRegistration(SharedFrameSource source, CallbackScope scope) {
+		self._owner = source;
+		scope.track(self);
+	}
+
+	/// Reports whether this observer registration remains active.
+	public bool isOpen() { return self._open; }
+
+	/// Cancels this observer registration and notifies its owning source.
+	public CallbackCancellation cancel() {
+		if (!self._open) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._open = false;
+		var owner = self._owner;
+		self._owner = null;
+		if (owner != null) { owner.observerCancelled(); }
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	/// Reports teardown completion for this registration.
+	public CallbackCancellation pollCompletion() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
+}
+
+/// Pairs an `ISharedFrameHandler` observer with its cancellation registration.
+class SharedFrameObserverEntry {
+	/// Observer receiving frame-available notifications on `@ui`.
+	public ISharedFrameHandler handler;
+	/// Registration tracking whether `handler` remains active.
+	public SharedFrameSourceRegistration registration;
+
+	/// Creates a source observer entry.
+	public SharedFrameObserverEntry(ISharedFrameHandler handler, SharedFrameSourceRegistration registration) {
+		self.handler = handler;
+		self.registration = registration;
+	}
+}
+
+/// Multi-view shared-frame stream source owning one producer receiver endpoint,
+/// tracking frame sequence and producer buffer identity, fanning out
+/// `onFrameAvailable` notifications to multiple concurrent observers, and creating
+/// lightweight native mirror views (`createView()`) that display the exact same
+/// live scanout buffers with zero extra pixel copies.
+///
+/// Decoupling the IPC receiver from any single window lets a console window,
+/// library hero preview, and live thumbnails attach and detach dynamically while
+/// the producer keeps streaming to one endpoint.
+///
+/// @example Stream one producer endpoint into multiple views
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.SharedFrameView;
+///
+/// GUI.initialize();
+/// var source = SharedFrameSource.create();
+/// var consoleView = source.createView();
+/// var heroPreview = source.createView();
+/// var endpoint = source.listen(4242);
+/// source.close();
+/// GUI.close();
+/// ```
+class SharedFrameSource implements ISharedFrameHandler {
+	private ISharedFrameView _receiver;
+	private bool _ownsReceiver = true;
+	private bool _closed = false;
+	private bool _receiverHandedOut = false;
+	private unsigned long long _sequence = 0ULL;
+	private unsigned long long _bufferId = 0ULL;
+	private Vector<ISharedFrameMirrorView> _views = [];
+	private Vector<SharedFrameObserverEntry> _observers = [];
+	private CallbackScope _sourceScope = CallbackScope();
+	private bool _subscribed = false;
+
+	/// Creates a `SharedFrameSource` backed by `receiver`.
+	///
+	/// @param receiver native shared-frame receiver owning the IPC endpoint
+	/// @param ownsReceiver whether `close()` disconnects and closes `receiver`
+	public SharedFrameSource(ISharedFrameView receiver, bool ownsReceiver = true) {
+		self._receiver = receiver;
+		self._ownsReceiver = ownsReceiver;
+	}
+
+	/// Creates a `SharedFrameSource` when the host provides a shared-frame transport,
+	/// or returns `null` when unavailable.
+	class SharedFrameSource? tryCreate() {
+		var view = SharedFrameView.tryCreate();
+		if (view == null) { return null; }
+		return SharedFrameSource(view, true);
+	}
+
+	/// Creates a `SharedFrameSource` or throws when shared-frame presentation is unavailable.
+	class SharedFrameSource create() {
+		var source = SharedFrameSource.tryCreate();
+		if (source == null) { throw "Shared frame presentation is unavailable on this host"; }
+		return source;
+	}
+
+	private void requireOpen() {
+		if (self._closed || !self._receiver.isOpen()) { throw "Shared frame source is closed"; }
+	}
+
+	private void pruneClosedViews() {
+		for (int i = self._views.length - 1; i >= 0; i--) {
+			if (!self._views.get(i).isOpen()) { self._views.remove(i); }
+		}
+	}
+
+	private void pruneClosedObservers() {
+		for (int i = self._observers.length - 1; i >= 0; i--) {
+			if (!self._observers.get(i).registration.isOpen()) { self._observers.remove(i); }
+		}
+	}
+
+	/// Reports whether this source and its underlying receiver remain open.
+	public bool isOpen() { return !self._closed && self._receiver.isOpen(); }
+
+	/// Reports whether the underlying native provider supports zero-copy multi-view mirroring.
+	public bool supportsMirrorViews() {
+		var mirrorable = (ISharedFrameMirrorable?)self._receiver;
+		return mirrorable != null;
+	}
+
+	/// Returns the underlying primary `ISharedFrameView` receiver.
+	public ISharedFrameView receiver() { return self._receiver; }
+
+	/// Begins receiving frames from `producerPid` on this source's single IPC endpoint.
+	/// Existing mirror views remain attached and automatically display frames from the
+	/// new session.
+	///
+	/// @param producerPid process identifier permitted to send frames
+	/// @returns the transport endpoint to pass to the producer
+	public SharedFrameEndpoint listen(int producerPid) {
+		self.requireOpen();
+		self._sequence = 0ULL;
+		self._bufferId = 0ULL;
+		return self._receiver.listen(producerPid);
+	}
+
+	/// Detaches from the current producer endpoint and clears all attached views.
+	public void disconnect() {
+		if (self._closed || !self._receiver.isOpen()) { return; }
+		self._sequence = 0ULL;
+		self._bufferId = 0ULL;
+		self._receiver.disconnect();
+	}
+
+	/// Presents the next pending frame on the receiver and every attached mirror view
+	/// with zero extra pixel copies, updating `frameSequence()`, `frameBufferId()`, and
+	/// `frameInfo()`.
+	///
+	/// @returns true when a frame was accepted and presented
+	public bool presentPending() {
+		self.requireOpen();
+		if (!self._receiver.presentPending()) { return false; }
+		self._sequence++;
+		var mirrorable = (ISharedFrameMirrorable?)self._receiver;
+		self._bufferId = mirrorable != null ? mirrorable.frameBufferId() : self._sequence;
+		return true;
+	}
+
+	/// Registers a scoped observer notified on `@ui` whenever the producer publishes a
+	/// frame to this source. Multiple concurrent observers are supported cleanly.
+	///
+	/// @param handler receiver invoked once per published frame
+	/// @param owner scope whose cancellation removes `handler`
+	/// @returns registration handle cancelled with `owner`
+	public ICallbackRegistration onFrameAvailable(ISharedFrameHandler handler, CallbackScope owner) {
+		self.requireOpen();
+		if (handler == null || owner == null) { throw "Shared frame handler and owner are required"; }
+		self.pruneClosedObservers();
+		if (!self._subscribed) {
+			self._receiver.onFrameAvailable(self, self._sourceScope);
+			self._subscribed = true;
+		}
+		var registration = SharedFrameSourceRegistration(self, owner);
+		self._observers.push(SharedFrameObserverEntry(handler, registration));
+		return registration;
+	}
+
+	/// Internal hook called when a scoped observer cancels, returning the receiver to
+	/// polling mode once the last observer detaches.
+	public void observerCancelled() {
+		self.pruneClosedObservers();
+		if (self._observers.isEmpty() && self._subscribed) {
+			self._subscribed = false;
+			self._sourceScope.cancel();
+			self._sourceScope = CallbackScope();
+		}
+	}
+
+	/// Creates a native `ISharedFrameMirrorView` attached to this source's live scanout stream.
+	///
+	/// On providers implementing `ISharedFrameMirrorable` (macOS and Linux Wayland),
+	/// every call creates an independent zero-copy mirror view that immediately shows
+	/// the currently live frame and stays synchronized across reconnects until closed.
+	/// On providers without native multi-surface mirroring, the first call returns the
+	/// primary receiver view cleanly.
+	///
+	/// @returns a native mirror view ready to attach to any window or container
+	public ISharedFrameMirrorView createView() {
+		self.requireOpen();
+		self.pruneClosedViews();
+		var mirrorable = (ISharedFrameMirrorable?)self._receiver;
+		if (mirrorable != null) {
+			var mirror = mirrorable.createMirrorView();
+			self._views.push(mirror);
+			return mirror;
+		}
+		if (!self._receiverHandedOut) {
+			var asMirror = (ISharedFrameMirrorView?)self._receiver;
+			if (asMirror != null) {
+				self._receiverHandedOut = true;
+				self._views.push(asMirror);
+				return asMirror;
+			}
+		}
+		throw "Multi-view shared frame mirroring is unavailable on this host";
+	}
+
+	/// Number of live views currently attached to this source.
+	public int viewCount() {
+		self.pruneClosedViews();
+		return self._views.length;
+	}
+
+	/// Width in pixels of the currently presented frame (`0` before the first frame).
+	public int frameWidth() { return self._closed || !self._receiver.isOpen() ? 0 : self._receiver.frameWidth(); }
+
+	/// Height in pixels of the currently presented frame (`0` before the first frame).
+	public int frameHeight() { return self._closed || !self._receiver.isOpen() ? 0 : self._receiver.frameHeight(); }
+
+	/// Stable producer buffer identifier for the currently presented frame (`IOSurfaceID`
+	/// on macOS, DMA-BUF inode identity on Linux), or `0` before the first frame.
+	public unsigned long long frameBufferId() {
+		if (self._closed || !self._receiver.isOpen()) { return 0ULL; }
+		var mirrorable = (ISharedFrameMirrorable?)self._receiver;
+		return mirrorable != null ? mirrorable.frameBufferId() : self._bufferId;
+	}
+
+	/// Monotonically increasing count of presented frames on the current endpoint (`0` before the first frame).
+	public unsigned long long frameSequence() { return self._sequence; }
+
+	/// Immutable metadata snapshot (`sequence`, `bufferId`, `width`, `height`) of the current frame.
+	public SharedFrameInfo frameInfo() { return SharedFrameInfo(self.frameSequence(), self.frameBufferId(), self.frameWidth(), self.frameHeight()); }
+
+	/// Fans out frame-available notifications from the primary receiver to all open observers.
+	@ui public void frameAvailable(long long sequence) {
+		self.pruneClosedObservers();
+		Vector<SharedFrameObserverEntry> active = [];
+		for (int i = 0; i < self._observers.length; i++) { active.push(self._observers.get(i)); }
+		for (int i = 0; i < active.length; i++) {
+			var entry = active.get(i);
+			if (entry.registration.isOpen()) { entry.handler.frameAvailable(sequence); }
+		}
+	}
+
+	/// Stops observation, disconnects the endpoint, and releases owned receiver resources. Idempotent.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		self._subscribed = false;
+		self._sourceScope.cancel();
+		for (int i = self._observers.length - 1; i >= 0; i--) {
+			self._observers.get(i).registration.cancel();
+		}
+		self._observers.clear();
+		self._sequence = 0ULL;
+		self._bufferId = 0ULL;
+		if (self._receiver.isOpen()) {
+			self._receiver.disconnect();
+			if (self._ownsReceiver && !self._receiverHandedOut) {
+				try { self._receiver.close(); } catch (string ignored) {}
+			}
+		}
+		self._views.clear();
 	}
 }

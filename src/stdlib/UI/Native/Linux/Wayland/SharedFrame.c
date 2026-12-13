@@ -246,17 +246,33 @@ typedef struct Buffer {
     unsigned long used;
 } Buffer;
 
+typedef struct ReadMapping {
+    void *memory;
+    size_t length;
+    int descriptor;
+    BtrcDmaBufLease *lease;
+    int refs;
+} ReadMapping;
+
 struct BtrcLinuxFrameView {
     struct BtrcLinuxFrameView *next;
     BtrcShimControl *picture;
     unsigned id;
     BtrcDmaBufReceiver *receiver;
     int width, height;
+    unsigned long long bufferId;
     /* Announcing: frames read ahead for the handler, oldest first. */
     bool announcing;
     unsigned window, announcements;
     BtrcDmaBufFrame held[HELD_LIMIT];
     int heldCount;
+    /* Current linear mapping kept for late-attaching zero-copy mirrors. */
+    ReadMapping *linearMapping;
+    BtrcDmaBufHeader linearHeader;
+    /* Zero-copy mirror tree: mirrors share the primary's backing memory or DMA-BUF lease. */
+    struct BtrcLinuxFrameView *mirrorSource;
+    struct BtrcLinuxFrameView *mirrors;
+    struct BtrcLinuxFrameView *nextMirror;
     /* The frame the compositor reads, kept so it can be imported again when
      * the view moves to another window. `fresh` says it has not been
      * committed yet. */
@@ -585,13 +601,6 @@ static void place(BtrcLinuxFrameView *view) {
 
 /* ---- The software path ---- */
 
-typedef struct {
-    void *memory;
-    size_t length;
-    int descriptor;
-    BtrcDmaBufLease *lease;
-} ReadMapping;
-
 static bool synchronize(int fd, uint64_t action) {
     struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_READ | action};
     int result;
@@ -601,11 +610,30 @@ static bool synchronize(int fd, uint64_t action) {
 
 static void releaseMapping(void *owner) {
     ReadMapping *mapping = owner;
+    if (!mapping || --mapping->refs > 0) { return; }
     synchronize(mapping->descriptor, DMA_BUF_SYNC_END);
     munmap(mapping->memory, mapping->length);
     close(mapping->descriptor);
     btrcDmaBufLetGo(mapping->lease);
     free(mapping);
+}
+
+static void releaseLinear(BtrcLinuxFrameView *view) {
+    if (view->linearMapping) {
+        releaseMapping(view->linearMapping);
+        view->linearMapping = NULL;
+    }
+}
+
+static unsigned long long bufferIdentityOf(int fd) {
+    struct stat info;
+    if (fd < 0 || fstat(fd, &info) != 0) { return 0ULL; }
+    unsigned long long h = 14695981039346656037ULL;
+    h ^= (unsigned long long)info.st_dev;
+    h *= 1099511628211ULL;
+    h ^= (unsigned long long)info.st_ino;
+    h *= 1099511628211ULL;
+    return h == 0ULL ? 1ULL : h;
 }
 
 /* Linear GPU resources can expose a CPU mapping of a different backing
@@ -670,7 +698,60 @@ static bool hasCpuStorage(int fd) {
     return cpu;
 }
 
-static bool presentLinear(BtrcShimControl *picture, BtrcDmaBufFrame *packet) {
+static void applyLinearMapping(BtrcLinuxFrameView *view, ReadMapping *mapping, const BtrcDmaBufHeader *header, const BtrcWaylandDamage *damage, unsigned long long bufferId) {
+    enum BtrcWaylandPixelLayout layout = header->fourcc == XRGB8888 ? BTRC_WL_DRM_XRGB : BTRC_WL_DRM_ARGB;
+    leaveDirect(view);
+    mapping->refs++;
+    btrcWaylandPictureStorage(view->picture, (unsigned char *)mapping->memory + header->plane[0].offset,
+                              header->plane[0].stride, (int)header->width, (int)header->height,
+                              layout, mapping, releaseMapping, damage);
+    view->width = (int)header->width;
+    view->height = (int)header->height;
+    view->bufferId = bufferId;
+}
+
+static bool cloneFrameForMirror(const BtrcDmaBufFrame *src, BtrcDmaBufFrame *dst) {
+    memset(dst, 0, sizeof *dst);
+    dst->header = src->header;
+    dst->extension = src->extension;
+    dst->wait = src->wait;
+    memcpy(dst->damage, src->damage, sizeof dst->damage);
+    for (int i = 0; i < 4; i++) { dst->fd[i] = -1; }
+    for (uint32_t i = 0; i < src->header.planes && i < 4; i++) {
+        dst->fd[i] = fcntl(src->fd[i], F_DUPFD_CLOEXEC, 0);
+        if (dst->fd[i] < 0) {
+            for (uint32_t j = 0; j < i; j++) { close(dst->fd[j]); dst->fd[j] = -1; }
+            return false;
+        }
+    }
+    dst->lease = btrcDmaBufHold(src);
+    return true;
+}
+
+static bool showDirectFrame(BtrcLinuxFrameView *view, BtrcDmaBufFrame *frame, unsigned long long bufferId) {
+    BtrcWaylandDisplay *display = btrcWaylandPlatformDisplay();
+    if (!display || !display->viewporter || !display->subcompositorName || !offered(display, &frame->header)) { return false; }
+    if (!view->direct || view->fresh || !view->attached ||
+        view->current.header.width != frame->header.width || view->current.header.height != frame->header.height ||
+        view->current.header.fourcc != frame->header.fourcc || view->current.header.modifier != frame->header.modifier) {
+        frame->header.damageCount = 0;
+    }
+    releaseLinear(view);
+    releaseCurrent(view);
+    view->current = *frame;
+    for (int i = 0; i < 4; i++) { frame->fd[i] = -1; }
+    frame->lease = NULL;
+    view->direct = view->fresh = true;
+    view->width = (int)view->current.header.width;
+    view->height = (int)view->current.header.height;
+    view->bufferId = bufferId;
+    /* The scene stops painting the last software frame under the child. */
+    btrcWaylandPictureStorage(view->picture, NULL, 0, 0, 0, BTRC_WL_RGBA, NULL, NULL, NULL);
+    place(view);
+    return view->direct;
+}
+
+static bool presentLinear(BtrcLinuxFrameView *view, BtrcDmaBufFrame *packet, unsigned long long bufferId) {
     BtrcDmaBufHeader *header = &packet->header;
     if (header->modifier || header->planes != 1 ||
         (header->fourcc != XRGB8888 && header->fourcc != ARGB8888)) { return false; }
@@ -686,9 +767,8 @@ static bool presentLinear(BtrcShimControl *picture, BtrcDmaBufFrame *packet) {
         free(mapping);
         return false;
     }
-    *mapping = (ReadMapping){memory, (size_t)length, fd, btrcDmaBufHold(packet)};
+    *mapping = (ReadMapping){memory, (size_t)length, fd, btrcDmaBufHold(packet), 1};
     packet->fd[0] = -1;
-    enum BtrcWaylandPixelLayout layout = header->fourcc == XRGB8888 ? BTRC_WL_DRM_XRGB : BTRC_WL_DRM_ARGB;
     _Static_assert((int)BTRC_DMABUF_MAX_DAMAGE <= (int)BTRC_WAYLAND_DAMAGE_RECTS, "DMA-BUF damage capacity");
     BtrcWaylandDamage damage;
     damage.count = (int)header->damageCount;
@@ -696,8 +776,14 @@ static bool presentLinear(BtrcShimControl *picture, BtrcDmaBufFrame *packet) {
         BtrcDmaBufRect r = packet->damage[i];
         damage.rects[i] = (BtrcWaylandPixelRect){(int)r.x, (int)r.y, (int)(r.x + r.width), (int)(r.y + r.height)};
     }
-    btrcWaylandPictureStorage(picture, (unsigned char *)memory + offset, stride,
-                              (int)header->width, (int)header->height, layout, mapping, releaseMapping, &damage);
+    releaseLinear(view);
+    view->linearMapping = mapping;
+    view->linearHeader = *header;
+    applyLinearMapping(view, mapping, header, &damage, bufferId);
+    for (BtrcLinuxFrameView *mirror = view->mirrors; mirror; mirror = mirror->nextMirror) {
+        bool sameSize = mirror->width == (int)header->width && mirror->height == (int)header->height;
+        applyLinearMapping(mirror, mapping, header, sameSize ? &damage : NULL, bufferId);
+    }
     return true;
 }
 
@@ -705,33 +791,18 @@ static bool presentLinear(BtrcShimControl *picture, BtrcDmaBufFrame *packet) {
  * release afterwards; any this keeps are marked taken. */
 static bool show(BtrcLinuxFrameView *view, BtrcDmaBufFrame *frame) {
     if (view->skipped) { frame->header.damageCount = 0; }
-    if (presentLinear(view->picture, frame)) {
-        leaveDirect(view);
-        view->width = (int)frame->header.width;
-        view->height = (int)frame->header.height;
+    unsigned long long bufferId = bufferIdentityOf(frame->fd[0]);
+    if (presentLinear(view, frame, bufferId)) {
         return true;
     }
-    BtrcWaylandDisplay *display = btrcWaylandPlatformDisplay();
-    if (!display || !display->viewporter || !display->subcompositorName || !offered(display, &frame->header)) { return false; }
-    /* A hidden child may still have an older frame attached. The producer
-     * describes changes since its last send, which may have skipped place(). */
-    if (!view->direct || view->fresh || !view->attached ||
-        view->current.header.width != frame->header.width || view->current.header.height != frame->header.height ||
-        view->current.header.fourcc != frame->header.fourcc || view->current.header.modifier != frame->header.modifier) {
-        frame->header.damageCount = 0;
+    if (!showDirectFrame(view, frame, bufferId)) { return false; }
+    for (BtrcLinuxFrameView *mirror = view->mirrors; mirror; mirror = mirror->nextMirror) {
+        BtrcDmaBufFrame cloned;
+        if (cloneFrameForMirror(&view->current, &cloned)) {
+            if (!showDirectFrame(mirror, &cloned, bufferId)) { btrcDmaBufRelease(&cloned); }
+        }
     }
-    releaseCurrent(view);
-    view->current = *frame;
-    for (int i = 0; i < 4; i++) { frame->fd[i] = -1; }
-    frame->lease = NULL;
-    view->direct = view->fresh = true;
-    view->width = (int)view->current.header.width;
-    view->height = (int)view->current.header.height;
-    /* The scene stops painting the last software frame under the child. */
-    btrcWaylandPictureStorage(view->picture, NULL, 0, 0, 0, BTRC_WL_RGBA, NULL, NULL, NULL);
-    place(view);
-    /* The compositor refused the planes after all. */
-    return view->direct;
+    return true;
 }
 
 /* ---- Hearing the producer ---- */
@@ -813,21 +884,76 @@ BtrcLinuxFrameView *btrcLinuxFrameCreate(unsigned id) {
     return view;
 }
 
+BtrcLinuxFrameView *btrcLinuxFrameCreateMirror(BtrcLinuxFrameView *source, unsigned id) {
+    if (!source) { return NULL; }
+    if (source->mirrorSource) { source = source->mirrorSource; }
+    BtrcLinuxFrameView *mirror = btrcLinuxFrameCreate(id);
+    if (!mirror) { return NULL; }
+    mirror->reader = source->reader;
+    mirror->mirrorSource = source;
+    mirror->nextMirror = source->mirrors;
+    source->mirrors = mirror;
+    if (source->linearMapping) {
+        applyLinearMapping(mirror, source->linearMapping, &source->linearHeader, NULL, source->bufferId);
+    } else if (source->direct) {
+        BtrcDmaBufFrame cloned;
+        if (cloneFrameForMirror(&source->current, &cloned)) {
+            if (!showDirectFrame(mirror, &cloned, source->bufferId)) { btrcDmaBufRelease(&cloned); }
+        }
+    }
+    return mirror;
+}
+
 BtrcShimControl *btrcLinuxFramePicture(BtrcLinuxFrameView *view) { return view->picture; }
 
+static void clearViewFrame(BtrcLinuxFrameView *view) {
+    releaseLinear(view);
+    leaveDirect(view);
+    btrcShimPictureSet(view->picture, NULL, 0, 0);
+    view->width = view->height = 0;
+    view->bufferId = 0ULL;
+}
+
+static void unlinkMirror(BtrcLinuxFrameView *mirror) {
+    BtrcLinuxFrameView *source = mirror->mirrorSource;
+    if (!source) { return; }
+    BtrcLinuxFrameView **where = &source->mirrors;
+    while (*where && *where != mirror) { where = &(*where)->nextMirror; }
+    if (*where) { *where = mirror->nextMirror; }
+    mirror->mirrorSource = NULL;
+    mirror->nextMirror = NULL;
+}
+
 void btrcLinuxFrameDisconnect(BtrcLinuxFrameView *view) {
+    if (view->mirrorSource) {
+        unlinkMirror(view);
+        clearViewFrame(view);
+        return;
+    }
     if (view->receiver) { btrcDmaBufDisconnect(view->receiver); view->receiver = NULL; }
     while (view->heldCount > 0) { btrcDmaBufRelease(&view->held[--view->heldCount]); }
     view->announcements = 0;
     view->skipped = false;
-    leaveDirect(view);
-    btrcShimPictureSet(view->picture, NULL, 0, 0);
-    view->width = view->height = 0;
+    clearViewFrame(view);
+    for (BtrcLinuxFrameView *mirror = view->mirrors; mirror; mirror = mirror->nextMirror) {
+        clearViewFrame(mirror);
+    }
 }
 
 void btrcLinuxFrameDestroy(BtrcLinuxFrameView *view) {
     if (!view) { return; }
-    btrcLinuxFrameDisconnect(view);
+    if (view->mirrorSource) {
+        unlinkMirror(view);
+        clearViewFrame(view);
+    } else {
+        btrcLinuxFrameDisconnect(view);
+        while (view->mirrors) {
+            BtrcLinuxFrameView *mirror = view->mirrors;
+            view->mirrors = mirror->nextMirror;
+            mirror->mirrorSource = NULL;
+            mirror->nextMirror = NULL;
+        }
+    }
     if (view->surface) { dropChild(view, sameConnection(view)); }
     BtrcLinuxFrameView **where = &views;
     while (*where && *where != view) { where = &(*where)->next; }
@@ -838,6 +964,7 @@ void btrcLinuxFrameDestroy(BtrcLinuxFrameView *view) {
 }
 
 const char *btrcLinuxFrameListen(BtrcLinuxFrameView *view, int producerPid) {
+    if (view->mirrorSource) { return NULL; }
     btrcLinuxFrameDisconnect(view);
     view->receiver = btrcDmaBufListen(producerPid);
     if (!view->receiver) { return NULL; }
@@ -846,7 +973,7 @@ const char *btrcLinuxFrameListen(BtrcLinuxFrameView *view, int producerPid) {
 }
 
 bool btrcLinuxFramePresent(BtrcLinuxFrameView *view) {
-    if (!view->receiver) { return false; }
+    if (view->mirrorSource || !view->receiver) { return false; }
     BtrcDmaBufFrame frame;
     /* A frame the handler was told about is shown before a newer one. While
      * announcing, every frame passes through the hold so each is counted. */
@@ -889,4 +1016,5 @@ bool btrcLinuxFrameTakeAnnouncement(BtrcLinuxFrameView *view) {
 
 int btrcLinuxFrameWidth(BtrcLinuxFrameView *view) { return view->width; }
 int btrcLinuxFrameHeight(BtrcLinuxFrameView *view) { return view->height; }
+unsigned long long btrcLinuxFrameBufferId(BtrcLinuxFrameView *view) { return view->bufferId; }
 bool btrcLinuxFrameDirect(BtrcLinuxFrameView *view) { return view->direct && !view->fresh && view->attached != NULL; }

@@ -193,6 +193,56 @@ def test_shared_frame_view_announces_each_frame_in_order(native_project, native_
         assert re.fullmatch(rf"published {PUSHED_FRAMES} refused \d+", producer.stdout.read().strip())
 
 
+@pytest.mark.macos_gui
+def test_shared_frame_source_mirrors_across_multiple_views_and_windows(native_project, native_compile, gui_provider_root):
+    """One SharedFrameSource mirrors live IOSurface scanout across 4 views in 2 windows with zero copies."""
+    root = native_project[0].parent.parent / "frame-mirror"
+    shutil.copytree(REPO / "tests/native/gui/shared_frame_view", root)
+    plan = root / "Program.link.json"
+    compiled = native_compile(root / "MirrorSourceMain.btrc", plan_path=plan)
+    assert compiled.successful, str(compiled.failure) + "\n" + "\n".join(map(str, compiled.diagnostics))
+    generated = root / "Program.c"
+    generated.write_text(compiled.c_source)
+    env = {**apple_environment(), "BTRC_GUI_BACKGROUND": "1"}
+
+    def run(command, **kwargs):
+        return subprocess.run(command, env=env, **kwargs)
+
+    viewer = root / "viewer"
+    NativePlanBuilder(runner=run).build(
+        plan_path=plan, generated_c=generated, output=viewer, cc="/usr/bin/clang", cxx="/usr/bin/clang++"
+    )
+    sender = root / "sender"
+    run(
+        [
+            "/usr/bin/clang",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            root / "Producer.m",
+            "-framework",
+            "Foundation",
+            "-framework",
+            "CoreFoundation",
+            "-framework",
+            "IOSurface",
+            "-o",
+            sender,
+        ],
+        check=True,
+    )
+    with contextlib.ExitStack() as stack:
+        producer = launch(stack, [sender], env)
+        lines = read_output(producer)
+        app = launch(stack, [viewer, root, str(producer.pid)], env)
+        address = wait_file(root / "address", app)
+        assert send(producer, lines, address, 640, "42475241") == "sent"
+        wait_file(root / "ready-2", app)
+        assert send(producer, lines, address, 320, "42475241") == "sent"
+        assert app.wait(timeout=30) == 0, app.stderr.read()
+        assert (root / "verdict").read_text() == "ok"
+
+
 @pytest.mark.linux_gui
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])
 def test_linux_shared_frame_view_announces_each_frame_in_order(tmp_path, request, frontend):

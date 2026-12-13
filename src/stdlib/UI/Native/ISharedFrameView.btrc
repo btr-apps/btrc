@@ -115,3 +115,54 @@ interface ISharedFrameView extends IView {
 	/// Height in pixels of the currently received frame.
 	int frameHeight();
 }
+
+/// Immutable metadata snapshot of the frame currently presented by a `SharedFrameSource`
+/// or `ISharedFrameView`, including cross-frame buffer identity.
+class SharedFrameInfo {
+	/// Monotonically increasing count of presented frames on the current endpoint (`0` before the first frame).
+	public unsigned long long sequence;
+	/// Stable producer buffer identifier when exposed by the platform transport (`IOSurfaceID`
+	/// on macOS, DMA-BUF inode identity on Linux), or `0` when unavailable.
+	public unsigned long long bufferId;
+	/// Width in pixels of the current frame, or `0` before the first frame.
+	public int width;
+	/// Height in pixels of the current frame, or `0` before the first frame.
+	public int height;
+
+	/// Creates a shared-frame metadata snapshot.
+	///
+	/// @param sequence monotonically increasing presented frame count
+	/// @param bufferId stable producer buffer identifier, or `0`
+	/// @param width frame width in pixels
+	/// @param height frame height in pixels
+	public SharedFrameInfo(unsigned long long sequence = 0ULL, unsigned long long bufferId = 0ULL, int width = 0, int height = 0) {
+		self.sequence = sequence;
+		self.bufferId = bufferId;
+		self.width = width;
+		self.height = height;
+	}
+}
+
+/// Native view displaying frames mirrored from a `SharedFrameSource` with zero pixel copies.
+interface ISharedFrameMirrorView extends IView {
+	/// Width in pixels of the frame currently displayed by this mirror (`0` when blank).
+	int frameWidth();
+	/// Height in pixels of the frame currently displayed by this mirror (`0` when blank).
+	int frameHeight();
+	/// Stable producer buffer identifier currently displayed by this mirror (`IOSurfaceID`
+	/// on macOS, DMA-BUF inode identity on Linux), or `0` when unavailable or blank.
+	unsigned long long frameBufferId();
+}
+
+/// Optional native capability implemented by `ISharedFrameView` providers that expose
+/// stable producer buffer identity and zero-copy multi-view mirroring.
+interface ISharedFrameMirrorable {
+	/// Stable producer buffer identifier for the currently presented frame (`IOSurfaceID`
+	/// on macOS, DMA-BUF inode identity on Linux), or `0` before the first frame.
+	unsigned long long frameBufferId();
+	/// Creates a lightweight native mirror view displaying the same live scanout buffers
+	/// with zero extra pixel copies, showing the currently live frame immediately on attach.
+	///
+	/// @returns an independent native `ISharedFrameMirrorView` synced with this receiver until closed
+	ISharedFrameMirrorView createMirrorView();
+}

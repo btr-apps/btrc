@@ -1,6 +1,6 @@
 #import "AppKitFrameReceiver.h"
 #import "AppKitSharedFrame.h"
-#import <AVFoundation/AVFoundation.h>
+#import <QuartzCore/QuartzCore.h>
 #include <dispatch/dispatch.h>
 #include <objc/message.h>
 #include <servers/bootstrap.h>
@@ -8,29 +8,133 @@
 /* Frames held for a target that has been told about them and not shown yet. */
 enum { ANNOUNCED_FRAME_LIMIT = 2 };
 
+#if __has_feature(objc_arc)
+#define BTRC_BRIDGE_ID(cf) ((__bridge id)(cf))
+#define BTRC_BRIDGE_VOID(obj) ((__bridge void *)(obj))
+#else
+#define BTRC_BRIDGE_ID(cf) ((id)(cf))
+#define BTRC_BRIDGE_VOID(obj) ((void *)(obj))
+#endif
+
 @implementation BTRCSharedFrameHost {
 	mach_port_t _port;
 	pid_t _producer;
-	AVSampleBufferDisplayLayer *_display;
+	/* Direct CALayer presenting IOSurfaceRef via layer.contents with zero
+	 * per-frame CVPixelBuffer or CMSampleBuffer allocations. */
+	CALayer *_display;
+	IOSurfaceRef _presented;
 	int _width;
 	int _height;
+	unsigned long long _bufferId;
 	dispatch_source_t _source;
 	BOOL _sourceSuspended;
 	BOOL *_sourceOwnsPort;
 	BOOL _announcing;
-	CMSampleBufferRef _waiting;
-	BOOL _requesting;
 	IOSurfaceRef _held[ANNOUNCED_FRAME_LIMIT];
 	int _heldCount;
 	int _announcements;
+	/* Zero-copy multi-view mirroring: mirrors share the primary's IOSurfaceRef
+	 * directly on their own CALayer without copying pixels or holding a second
+	 * Mach receive port. Entries are non-retaining NSValues so closing a mirror
+	 * view detaches cleanly without extending its lifetime. */
+	BTRCSharedFrameHost *_mirrorParent;
+	NSMutableArray<NSValue *> *_mirrors;
 }
 
 + (instancetype)makeView {
-	#if __has_feature(objc_arc)
+#if __has_feature(objc_arc)
 	return [self new];
 #else
 	return [[self new] autorelease];
 #endif
+}
+
+- (CALayer *)ensureDisplayLayer {
+	if (_display) { return _display; }
+	CALayer *layer = [CALayer layer];
+	layer.contentsGravity = kCAGravityResizeAspect;
+	layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+	layer.masksToBounds = YES;
+	layer.actions = @{
+		@"contents": [NSNull null],
+		@"bounds": [NSNull null],
+		@"position": [NSNull null],
+	};
+	self.wantsLayer = YES;
+	layer.frame = self.bounds;
+	[self.layer addSublayer:layer];
+	_display = layer;
+#if !__has_feature(objc_arc)
+	[_display retain];
+#endif
+	return _display;
+}
+
+- (void)clearDisplayLayer {
+	if (!_display) { return; }
+	_display.contents = nil;
+	[_display removeFromSuperlayer];
+#if !__has_feature(objc_arc)
+	[_display release];
+#endif
+	_display = nil;
+}
+
+- (void)layout {
+	[super layout];
+	if (_display) {
+		[CATransaction begin];
+		[CATransaction setDisableActions:YES];
+		_display.frame = self.bounds;
+		[CATransaction commit];
+	}
+}
+
+/* Updates this view's CALayer contents directly from an IOSurfaceRef. Must be
+ * called inside a CATransaction with actions disabled. */
+- (void)applySurface:(nullable IOSurfaceRef)surface width:(int)width height:(int)height bufferId:(unsigned long long)bufferId {
+	CALayer *layer = surface ? [self ensureDisplayLayer] : _display;
+	if (layer) {
+		id next = surface ? BTRC_BRIDGE_ID(surface) : nil;
+		if (next && layer.contents == next) {
+			/* Re-presenting the same IOSurface object must still mark the layer dirty. */
+			layer.contents = nil;
+		}
+		layer.contents = next;
+	}
+	_width = width;
+	_height = height;
+	_bufferId = bufferId;
+}
+
+- (void)addMirror:(BTRCSharedFrameHost *)mirror {
+	if (!mirror || mirror == self) { return; }
+	if (!_mirrors) { _mirrors = [NSMutableArray new]; }
+	[_mirrors addObject:[NSValue valueWithNonretainedObject:mirror]];
+}
+
+- (void)removeMirror:(BTRCSharedFrameHost *)mirror {
+	if (!_mirrors || !mirror) { return; }
+	for (NSInteger i = (NSInteger)_mirrors.count - 1; i >= 0; i--) {
+		if (_mirrors[(NSUInteger)i].nonretainedObjectValue == BTRC_BRIDGE_VOID(mirror)) {
+			[_mirrors removeObjectAtIndex:(NSUInteger)i];
+		}
+	}
+}
+
+- (nullable BTRCSharedFrameHost *)createMirrorView {
+	if (_mirrorParent) { return [_mirrorParent createMirrorView]; }
+	BTRCSharedFrameHost *mirror = [BTRCSharedFrameHost makeView];
+	if (!mirror) { return nil; }
+	mirror->_mirrorParent = self;
+	[self addMirror:mirror];
+	if (_presented) {
+		[CATransaction begin];
+		[CATransaction setDisableActions:YES];
+		[mirror applySurface:_presented width:_width height:_height bufferId:_bufferId];
+		[CATransaction commit];
+	}
+	return mirror;
 }
 
 /* While it watches, the source owns the receive right: a cancelled source may
@@ -101,7 +205,7 @@ enum { ANNOUNCED_FRAME_LIMIT = 2 };
 }
 
 - (void)setAnnouncing:(BOOL)announcing {
-	if (_announcing == announcing) { return; }
+	if (_mirrorParent || _announcing == announcing) { return; }
 	_announcing = announcing;
 	if (announcing) { [self watchPort]; }
 	else { [self unwatchPort:YES]; _announcements = 0; }
@@ -114,7 +218,7 @@ enum { ANNOUNCED_FRAME_LIMIT = 2 };
 }
 
 - (NSString *)listenToProcess:(int)pid {
-	if (pid <= 0) { return nil; }
+	if (_mirrorParent || pid <= 0) { return nil; }
 	NSString *name = [@"org.btrc.frame." stringByAppendingString:NSUUID.UUID.UUIDString];
 	mach_port_t port = MACH_PORT_NULL;
 	if (bootstrap_check_in(bootstrap_port, name.UTF8String, &port) != KERN_SUCCESS) { return nil; }
@@ -124,72 +228,16 @@ enum { ANNOUNCED_FRAME_LIMIT = 2 };
 		mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
 		return nil;
 	}
-	AVSampleBufferDisplayLayer *layer = [AVSampleBufferDisplayLayer layer];
-	layer.videoGravity = AVLayerVideoGravityResizeAspect;
-	layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
 	[self disconnect];
-	self.wantsLayer = YES;
-	layer.frame = self.bounds;
-	[self.layer addSublayer:layer];
-	_display = layer;
+	[self ensureDisplayLayer];
 	_port = port;
 	_producer = pid;
 	[self watchPort];
 	return name;
 }
 
-/* The renderer's queue, by the name the running system gives it. */
-- (id<AVQueuedSampleBufferRendering>)renderer {
-	if (@available(macOS 14.0, *)) { return _display.sampleBufferRenderer; }
-	return _display;
-}
-
-- (BOOL)rendererNeedsFlush {
-	if (@available(macOS 14.0, *)) {
-		AVSampleBufferVideoRenderer *renderer = _display.sampleBufferRenderer;
-		return renderer.requiresFlushToResumeDecoding || renderer.status == AVQueuedSampleBufferRenderingStatusFailed;
-	}
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-	return _display.requiresFlushToResumeDecoding || _display.status == AVQueuedSampleBufferRenderingStatusFailed;
-#pragma clang diagnostic pop
-}
-
-/* Main queue, when the renderer has room again: show the frame that waited. */
-- (void)showWaiting {
-	id<AVQueuedSampleBufferRendering> renderer = [self renderer];
-	if (_waiting && renderer.readyForMoreMediaData) {
-		[renderer enqueueSampleBuffer:_waiting];
-		CFRelease(_waiting);
-		_waiting = NULL;
-	}
-	if (!_waiting && _requesting) { [renderer stopRequestingMediaData]; _requesting = NO; }
-}
-
-/* The renderer takes a few frames per turn of the run loop. A frame it has
- * no room for waits in one slot, where a newer frame replaces it, and is
- * shown as soon as there is room: a burst always ends on its last frame. */
-- (BOOL)show:(CMSampleBufferRef)sample {
-	if (!_display) { return NO; }
-	id<AVQueuedSampleBufferRendering> renderer = [self renderer];
-	if ([self rendererNeedsFlush]) { [renderer flush]; }
-	if (!_waiting && renderer.readyForMoreMediaData) { [renderer enqueueSampleBuffer:sample]; return YES; }
-	if (_waiting) { CFRelease(_waiting); }
-	_waiting = (CMSampleBufferRef)CFRetain(sample);
-	if (!_requesting) {
-		_requesting = YES;
-#if __has_feature(objc_arc)
-		__weak BTRCSharedFrameHost *host = self;
-#else
-		__block BTRCSharedFrameHost *host = self;
-#endif
-		[renderer requestMediaDataWhenReadyOnQueue:dispatch_get_main_queue() usingBlock:^{ [host showWaiting]; }];
-	}
-	return YES;
-}
-
 - (BOOL)presentPending {
-	if (!_port) { return NO; }
+	if (_mirrorParent || !_port) { return NO; }
 	IOSurfaceRef surface = NULL;
 	if (_heldCount > 0) {
 		surface = _held[0];
@@ -200,36 +248,94 @@ enum { ANNOUNCED_FRAME_LIMIT = 2 };
 		surface = receiveFrame(_port, _producer);
 	}
 	if (!surface) { return NO; }
-	BOOL accepted = NO;
-	CMSampleBufferRef sample = createSample(surface);
-	if (sample) {
-		accepted = [self show:sample];
-		CFRelease(sample);
+	if (!btrcSharedFrameIOSurface(surface)) {
+		releaseReceivedFrame(surface);
+		return NO;
 	}
-	if (accepted) { _width = (int)IOSurfaceGetWidth(surface); _height = (int)IOSurfaceGetHeight(surface); }
-	releaseReceivedFrame(surface);
-	return accepted;
+	int w = (int)IOSurfaceGetWidth(surface);
+	int h = (int)IOSurfaceGetHeight(surface);
+	unsigned long long bid = (unsigned long long)IOSurfaceGetID(surface);
+
+	/* Present directly onto CALayer.contents (and all mirrors) inside one
+	 * disabled-actions transaction: zero CVPixelBuffer/CMSampleBuffer allocs. */
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
+	[self applySurface:surface width:w height:h bufferId:bid];
+	if (_mirrors) {
+		for (NSValue *entry in _mirrors) {
+			BTRCSharedFrameHost *mirror = (BTRCSharedFrameHost *)entry.nonretainedObjectValue;
+			if (mirror) {
+				[mirror applySurface:surface width:w height:h bufferId:bid];
+			}
+		}
+	}
+	[CATransaction commit];
+
+	/* Transfer the received surface's retain + use count to _presented, then
+	 * release the previous surface so IOSurfaceIsInUse drops once replaced. */
+	IOSurfaceRef previous = _presented;
+	_presented = surface;
+	if (previous) { releaseReceivedFrame(previous); }
+	return YES;
 }
 
 - (int)frameWidth { return _width; }
 - (int)frameHeight { return _height; }
+- (unsigned long long)frameBufferId { return _bufferId; }
 
 - (void)disconnect {
+	if (_mirrorParent) {
+		[_mirrorParent removeMirror:self];
+		_mirrorParent = nil;
+		[CATransaction begin];
+		[CATransaction setDisableActions:YES];
+		[self clearDisplayLayer];
+		[CATransaction commit];
+		_width = _height = 0;
+		_bufferId = 0;
+		return;
+	}
 	if (_source) { [self unwatchPort:NO]; }
 	else if (_port) { mach_port_mod_refs(mach_task_self(), _port, MACH_PORT_RIGHT_RECEIVE, -1); }
 	_port = MACH_PORT_NULL;
 	while (_heldCount > 0) { releaseReceivedFrame(_held[--_heldCount]); }
 	_announcements = 0;
-	if (_requesting) { [[self renderer] stopRequestingMediaData]; _requesting = NO; }
-	if (_waiting) { CFRelease(_waiting); _waiting = NULL; }
-	[_display removeFromSuperlayer];
-	_display = nil;
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
+	[self clearDisplayLayer];
+	if (_mirrors) {
+		for (NSValue *entry in _mirrors) {
+			BTRCSharedFrameHost *mirror = (BTRCSharedFrameHost *)entry.nonretainedObjectValue;
+			if (mirror) { [mirror applySurface:NULL width:0 height:0 bufferId:0]; }
+		}
+	}
+	[CATransaction commit];
+	if (_presented) {
+		releaseReceivedFrame(_presented);
+		_presented = NULL;
+	}
 	_width = _height = 0;
+	_bufferId = 0;
 }
 
 - (void)dealloc {
 	_target = nil;
-	[self disconnect];
+	if (_mirrorParent) {
+		[self disconnect];
+	} else {
+		[self disconnect];
+		if (_mirrors) {
+			for (NSValue *entry in _mirrors) {
+				BTRCSharedFrameHost *mirror = (BTRCSharedFrameHost *)entry.nonretainedObjectValue;
+				if (mirror) { mirror->_mirrorParent = nil; }
+			}
+			[_mirrors removeAllObjects];
+#if !__has_feature(objc_arc)
+			[_mirrors release];
+#endif
+			_mirrors = nil;
+		}
+	}
 #if !__has_feature(objc_arc)
 	[super dealloc];
 #endif

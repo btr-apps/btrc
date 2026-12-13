@@ -1,5 +1,8 @@
 import Library.Interop.Callback;
+import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.ControlEventQueue;
+import Library.UI.Native.IView;
+import Library.UI.Native.MacOS.MacOSApplication;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSViewState;
 import Library.UI.Native.MacOS.AppKitText;
@@ -72,22 +75,25 @@ class MacOSFrameEvents implements IAppKitFrameEvents {
 	public void close() { self._open = false; self._inbox.announced = 0LL; }
 }
 
-class MacOSSharedFrameView implements ISharedFrameView, IMacOSView {
+class MacOSSharedFrameView implements ISharedFrameView, ISharedFrameMirrorView, ISharedFrameMirrorable, IMacOSView {
 	private BTRCSharedFrameHost? _host;
 	private MacOSView _view;
 	private MacOSFrameEvents? _events;
 	private CallbackScope _native = CallbackScope();
 	private bool _closing = false;
 
-	public MacOSSharedFrameView() {
-		var host = BTRCSharedFrameHost.makeView();
+	public MacOSSharedFrameView(BTRCSharedFrameHost? existingHost = null) {
+		bool isMirror = existingHost != null;
+		var host = existingHost != null ? existingHost : BTRCSharedFrameHost.makeView();
 		if (host == null) { throw "Cannot create native shared frame view"; }
 		self._host = host;
 		self._view = MacOSView(host);
-		var events = MacOSFrameEvents(host, self._view.stateNode());
-		self._events = events;
-		try { host.setTarget(events, self._native); }
-		catch (string error) { self._closing = true; events.close(); host.disconnect(); self._native.cancel(); self._view.close(); self._host = null; throw error; }
+		if (!isMirror) {
+			var events = MacOSFrameEvents(host, self._view.stateNode());
+			self._events = events;
+			try { host.setTarget(events, self._native); }
+			catch (string error) { self._closing = true; events.close(); host.disconnect(); self._native.cancel(); self._view.close(); self._host = null; throw error; }
+		}
 	}
 
 	private BTRCSharedFrameHost host() {
@@ -122,6 +128,17 @@ class MacOSSharedFrameView implements ISharedFrameView, IMacOSView {
 	public int frameWidth() { return self.host().frameWidth(); }
 
 	public int frameHeight() { return self.host().frameHeight(); }
+
+	public unsigned long long frameBufferId() { return self.host().frameBufferId(); }
+
+	public ISharedFrameMirrorView createMirrorView() {
+		var mirrorHost = self.host().createMirrorView();
+		if (mirrorHost == null) { throw "Cannot create shared frame mirror view"; }
+		var mirror = MacOSSharedFrameView(mirrorHost);
+		var application = (IMacOSApplication?)GUIApplicationSlot.active;
+		if (application != null) { application.adopt(mirror); }
+		return mirror;
+	}
 
 	public MacOSViewState stateNode() { return self._view.stateNode(); }
 

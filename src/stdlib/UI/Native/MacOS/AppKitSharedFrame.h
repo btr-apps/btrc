@@ -19,6 +19,7 @@
 @property(nonatomic, assign, nullable) id target;
 @property(nonatomic, assign, nullable) SEL action;
 + (nullable instancetype)makeView;
+- (nullable BTRCSharedFrameHost *)createMirrorView;
 - (nullable NSString *)listenToProcess:(int)pid;
 - (void)disconnect;
 - (BOOL)presentPending;
@@ -27,4 +28,6 @@
 - (BOOL)takeAnnouncement;
 - (int)frameWidth;
 - (int)frameHeight;
+/* IOSurfaceID of the currently presented frame, or 0 when none is shown. */
+- (unsigned long long)frameBufferId;
 @end

@@ -9,7 +9,7 @@ import Library.UI.Native.Shim.ShimFrameEvents;
 import Library.UI.Native.Shim;
 
 @RequireNodeOpen(self.node())
-class ShimSharedFrameView extends ShimNodeView implements ISharedFrameView, IShimFrameSource {
+class ShimSharedFrameView extends ShimNodeView implements ISharedFrameView, ISharedFrameMirrorView, IShimFrameSource {
 	private BtrcShimControl* _picture;
 	private ShimFrameEvents? _events = null;
 
@@ -21,11 +21,9 @@ class ShimSharedFrameView extends ShimNodeView implements ISharedFrameView, IShi
 		self._events = ShimFrameEvents(self.node(), self);
 	}
 
-	@skip(RequireNodeOpen)
-	public void announce(bool announcing, unsigned int window) { if (self._picture != null) { btrcShimFrameAnnounce(self._picture, announcing, window); } }
+	@skip(RequireNodeOpen) public void announce(bool announcing, unsigned int window) { if (self._picture != null) { btrcShimFrameAnnounce(self._picture, announcing, window); } }
 
-	@skip(RequireNodeOpen)
-	public bool takeAnnouncement() { return self._picture != null && btrcShimFrameTakeAnnouncement(self._picture); }
+	@skip(RequireNodeOpen) public bool takeAnnouncement() { return self._picture != null && btrcShimFrameTakeAnnouncement(self._picture); }
 
 	public ICallbackRegistration onFrameAvailable(ISharedFrameHandler handler, CallbackScope owner) {
 		var events = self._events;
@@ -33,12 +31,10 @@ class ShimSharedFrameView extends ShimNodeView implements ISharedFrameView, IShi
 		return events.onFrameAvailable(handler, owner);
 	}
 
-	@skip(RequireNodeOpen)
-	public void attachTo(ShimViewHost? host) { self.node().setHost(host); var events = self._events; if (events != null) { events.rehosted(); } }
+	@skip(RequireNodeOpen) public void attachTo(ShimViewHost? host) { self.node().setHost(host); var events = self._events; if (events != null) { events.rehosted(); } }
 
 	/* The native view queued a wake for a frame it counted. */
-	@skip(RequireNodeOpen)
-	public void controlEvent(BtrcShimEvent* event) {
+	@skip(RequireNodeOpen) public void controlEvent(BtrcShimEvent* event) {
 		var events = self._events;
 		if (events == null || event->type != (unsigned int)BTRC_SHIM_EVENT_CONTROL_ACTIVATED) { return; }
 		if (!events.collect()) { throw "Shared frame handler is unavailable"; }
@@ -72,14 +68,13 @@ class ShimSharedFrameView extends ShimNodeView implements ISharedFrameView, IShi
 
 	public int frameHeight() { return btrcShimFrameHeight(self._picture); }
 
-	@skip(RequireNodeOpen)
-	public double fittingWidth() { return (double)self.frameWidth(); }
+	public unsigned long long frameBufferId() { return 0ULL; }
 
-	@skip(RequireNodeOpen)
-	public double fittingHeight() { return (double)self.frameHeight(); }
+	@skip(RequireNodeOpen) public double fittingWidth() { return (double)self.frameWidth(); }
 
-	@skip(RequireNodeOpen)
-	public void paint(ShimPlacer painter, double x, double y) {
+	@skip(RequireNodeOpen) public double fittingHeight() { return (double)self.frameHeight(); }
+
+	@skip(RequireNodeOpen) public void paint(ShimPlacer painter, double x, double y) {
 		painter.place(self._picture, x, y, self.node().width, self.node().height);
 		/* Wakes queued while the window could not take events were dropped. */
 		var events = self._events; if (events != null) { events.collect(); }
@@ -94,11 +89,9 @@ class ShimSharedFrameView extends ShimNodeView implements ISharedFrameView, IShi
 		}
 	}
 
-	@skip(RequireNodeOpen)
-	public CallbackCancellation close() { var state = self.node().close(); if (state == CALLBACK_CANCELLATION_COMPLETE) { self.releaseNative(); } return state; }
+	@skip(RequireNodeOpen) public CallbackCancellation close() { var state = self.node().close(); if (state == CALLBACK_CANCELLATION_COMPLETE) { self.releaseNative(); } return state; }
 
-	@skip(RequireNodeOpen)
-	public CallbackCancellation pollClose() { var state = self.node().pollClose(); if (state == CALLBACK_CANCELLATION_COMPLETE) { self.releaseNative(); } return state; }
+	@skip(RequireNodeOpen) public CallbackCancellation pollClose() { var state = self.node().pollClose(); if (state == CALLBACK_CANCELLATION_COMPLETE) { self.releaseNative(); } return state; }
 
 	public void __del__() { self.releaseNative(); }
 }

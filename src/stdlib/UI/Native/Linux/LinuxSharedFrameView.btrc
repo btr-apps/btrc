@@ -1,6 +1,9 @@
 import Library.Interop.Callback;
 import Library.Core.Text.Strings;
+import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.ISharedFrameView;
+import Library.UI.Native.IView;
+import Library.UI.Native.Shim.ShimApplication;
 import Library.UI.Native.Shim.ShimView;
 import Library.UI.Native.Shim.ShimContext;
 import Library.UI.Native.Shim.ShimPainter;
@@ -18,19 +21,24 @@ class LinuxSharedFrameTelemetry implements IUITelemetrySection {
 	public string telemetryJson() { return Strings.copy((char*)btrcLinuxFrameTelemetry()); }
 }
 
-class LinuxSharedFrameView extends ShimNodeView implements ISharedFrameView, IShimFrameSource {
+class LinuxSharedFrameView extends ShimNodeView implements ISharedFrameView, ISharedFrameMirrorView, ISharedFrameMirrorable, IShimFrameSource {
 	private BtrcLinuxFrameView* _frame;
 	private ShimFrameEvents? _events = null;
 
 	class bool supported() { return btrcLinuxSupportsSharedFrames(); }
 
-	public LinuxSharedFrameView(ShimContext context) {
+	public LinuxSharedFrameView(ShimContext context, BtrcLinuxFrameView* mirrorSource = null) {
 		self.adoptNode(ShimViewNode(context));
-		self._frame = btrcLinuxFrameCreate((unsigned int)self.node().id);
-		if (self._frame == null) { throw "Cannot create shared frame view"; }
-		btrcLinuxFrameCaptureWithGpu(self._frame);
-		UITelemetry.addSection(LinuxSharedFrameTelemetry());
-		self._events = ShimFrameEvents(self.node(), self);
+		if (mirrorSource != null) {
+			self._frame = btrcLinuxFrameCreateMirror(mirrorSource, (unsigned int)self.node().id);
+			if (self._frame == null) { throw "Cannot create shared frame mirror view"; }
+		} else {
+			self._frame = btrcLinuxFrameCreate((unsigned int)self.node().id);
+			if (self._frame == null) { throw "Cannot create shared frame view"; }
+			btrcLinuxFrameCaptureWithGpu(self._frame);
+			UITelemetry.addSection(LinuxSharedFrameTelemetry());
+			self._events = ShimFrameEvents(self.node(), self);
+		}
 	}
 
 	public void announce(bool announcing, unsigned int window) { if (self._frame != null) { btrcLinuxFrameAnnounce(self._frame, announcing, window); } }
@@ -83,6 +91,17 @@ class LinuxSharedFrameView extends ShimNodeView implements ISharedFrameView, ISh
 	public int frameWidth() { self.node().requireOpen(); return btrcLinuxFrameWidth(self._frame); }
 
 	public int frameHeight() { self.node().requireOpen(); return btrcLinuxFrameHeight(self._frame); }
+
+	public unsigned long long frameBufferId() { self.node().requireOpen(); return btrcLinuxFrameBufferId(self._frame); }
+
+	public ISharedFrameMirrorView createMirrorView() {
+		self.node().requireOpen();
+		var application = (IShimApplication?)GUIApplicationSlot.require();
+		if (application == null) { throw "Shared frame mirror views require an active Linux application"; }
+		var mirror = LinuxSharedFrameView(application.context(), self._frame);
+		application.adopt(mirror);
+		return mirror;
+	}
 
 	public double fittingWidth() { return (double)self.frameWidth(); }
 
