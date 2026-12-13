@@ -62,7 +62,7 @@ class Bench implements IAudioDevicePlatform {
 }
 
 /* Reports raised by the test thread, waited on by the watcher's thread. */
-class BenchReports implements IAudioDeviceChanges {
+class BenchReports implements IAudioDeviceChanges, IAudioDeviceChangeFeed {
 	public Atomic<int> raised;
 	public Atomic<int> watching;
 	public ThreadId owner;
@@ -99,6 +99,12 @@ class BenchReports implements IAudioDeviceChanges {
 	}
 
 	public void unwatchChanges() { self.watching.store(2, MemoryOrder.RELEASE); }
+
+	/* The test runs one watcher at a time, so every watcher gets this one. */
+	public IAudioDeviceChanges subscribe() {
+		self._seen = self.raised.load(MemoryOrder.ACQUIRE);
+		return self;
+	}
 
 	public void raise() { self.raised.fetchAdd(1, MemoryOrder.ACQ_REL); }
 }

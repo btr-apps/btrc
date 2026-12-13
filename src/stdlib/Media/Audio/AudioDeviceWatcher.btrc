@@ -218,6 +218,7 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	private Atomic<bool> _overflowed;
 	private Atomic<int> _listings;
 	private Atomic<int> _failures;
+	private Atomic<int> _reporting;
 	private AudioDeviceInventory _previous;
 	private IAudioDeviceWatcherWake? _wake = null;
 	private bool _reported = false;
@@ -233,6 +234,7 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 		self._overflowed.init(false);
 		self._listings.init(0);
 		self._failures.init(0);
+		self._reporting.init(0);
 		self._previous = AudioDeviceInventory.empty();
 	}
 
@@ -249,6 +251,7 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	/// Starts the reports and lists for the first time.
 	public void begin() {
 		self._reported = self._source.watchChanges();
+		self._reporting.store(self._reported ? 1 : 2, MemoryOrder.RELEASE);
 		self.list();
 	}
 
@@ -311,7 +314,10 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	public int failures() { return self._failures.load(MemoryOrder.ACQUIRE); }
 
 	/// Whether the source reports changes, so the thread lists only when told.
-	public bool reported() { return self._reported; }
+	///
+	/// @returns 0 before the thread has started the reports, 1 when the
+	/// platform reports, 2 when the thread lists on a timer instead. Any thread.
+	public int reporting() { return self._reporting.load(MemoryOrder.ACQUIRE); }
 
 	private void adoptWake() {
 		for (int taken = 0; taken < 8; taken++) {
@@ -461,6 +467,13 @@ class AudioDeviceWatcher {
 	/// How many listings have failed. A failed listing keeps the last
 	/// snapshot and is retried a second later.
 	public int failures() { return self._loop.failures(); }
+
+	/// Whether the platform's change reports are wired, so the thread lists
+	/// only when the system says something changed.
+	///
+	/// @returns true once the thread has started the reports and the platform
+	/// gives them; false before that, and where the thread lists every second
+	public bool reportsChanges() { return self._loop.reporting() == 1; }
 
 	/// Stops the thread and drops the queued events.
 	///

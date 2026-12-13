@@ -50,6 +50,14 @@ symbols = [
 os = ["linux"]
 
 [[native.bindings]]
+module = "Linux.DeviceChanges"
+header = "Linux/DeviceChanges.h"
+language = "c"
+standard = "c11"
+symbols = ["btrcSoundNodesWatch", "btrcSoundNodesDrain", "btrcDeviceChangesPoll", "btrcDeviceChangesClose"]
+os = ["linux"]
+
+[[native.bindings]]
 module = "Linux.ConfiguredRoutes"
 header = "Linux/ConfiguredPcm.h"
 read-only-borrows = ["btrcConfiguredFileSupported.path", "btrcConfiguredSource.path"]
@@ -198,7 +206,7 @@ os = ["macos"]
 
 [[native.frameworks]]
 name = "CoreAudio"
-modules = ["MacOS.MacOSAudioDevice"]
+modules = ["MacOS.MacOSAudioDevice", "Changes.AudioChanges"]
 os = ["macos"]
 
 [[native.frameworks]]
@@ -278,7 +286,7 @@ os = ["ios"]
 
 [[native.frameworks]]
 name = "AVFAudio"
-modules = ["Native.AudioProvider"]
+modules = ["Native.AudioProvider", "Changes.AudioChanges"]
 os = ["ios"]
 
 [[native.frameworks]]
@@ -288,7 +296,7 @@ os = ["ios"]
 
 [[native.frameworks]]
 name = "Foundation"
-modules = ["Native.AudioProvider"]
+modules = ["Native.AudioProvider", "Changes.AudioChanges"]
 os = ["ios"]
 
 [[native.sources]]
@@ -300,7 +308,7 @@ os = ["windows"]
 
 [[native.libraries]]
 name = "ole32"
-modules = ["Native.AudioProvider"]
+modules = ["Native.AudioProvider", "Changes.AudioChanges"]
 os = ["windows"]
 
 [[native.libraries]]
@@ -354,4 +362,58 @@ path = "Web/WebAudio.c"
 language = "c"
 standard = "c11"
 modules = ["Web.AudioProvider"]
+os = ["web"]
+
+# The system's device-change reports an AudioDeviceWatcher waits on. Linux
+# reads its sound server and /dev/snd in Linux/DeviceChanges.btrc instead.
+[[native.bindings]]
+module = "Changes.AudioChanges"
+header = "Changes/AudioChanges.h"
+language = "c"
+standard = "c11"
+os = ["macos", "ios", "windows", "android", "web"]
+symbols = ["btrcAudioChangesWatch", "btrcAudioChangesAwait", "btrcAudioChangesUnwatch"]
+
+[[native.sources]]
+path = "Changes/AudioChanges.c"
+language = "c"
+standard = "c11"
+modules = ["Changes.AudioChanges"]
+os = ["macos", "ios", "windows", "android", "web"]
+
+[[native.sources]]
+path = "MacOS/DeviceListeners.c"
+language = "c"
+standard = "c11"
+modules = ["Changes.AudioChanges"]
+os = ["macos"]
+
+[[native.sources]]
+path = "IOS/RouteChanges.m"
+language = "objective-c"
+standard = "c11"
+modules = ["Changes.AudioChanges"]
+os = ["ios"]
+
+[[native.sources]]
+path = "Windows/EndpointChanges.c"
+language = "c"
+standard = "c11"
+modules = ["Changes.AudioChanges"]
+os = ["windows"]
+
+# dev.btrc.media.AudioDeviceChanges (Android/AudioDeviceChanges.java) is the
+# Java half; the host activity compiles it into the application and installs it.
+[[native.sources]]
+path = "Android/DeviceChanges.c"
+language = "c"
+standard = "c11"
+modules = ["Changes.AudioChanges"]
+os = ["android"]
+
+[[native.sources]]
+path = "Web/DeviceChanges.c"
+language = "c"
+standard = "c11"
+modules = ["Changes.AudioChanges"]
 os = ["web"]

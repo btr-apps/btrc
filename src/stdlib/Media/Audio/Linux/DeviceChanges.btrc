@@ -1,0 +1,122 @@
+import Library.Core.Time.Timer;
+import Library.Media.Audio.AudioDevice;
+import Library.Media.Realtime.OwnedBuffer;
+
+import ./PulseClient.btrc;
+
+/* Linux's reports for AudioDeviceWatcher. inotify on /dev/snd sees a card's
+ * PCM nodes come and go, and a PulseAudio or PipeWire server's subscription
+ * sees its sinks and sources come and go and its defaults change. Volume and
+ * stream changes are ignored, because each listing probes every PCM device.
+ * A server that goes away is a change; the watcher then tries to reconnect
+ * every two seconds and reports a change when it can. */
+class AlsaDeviceChanges implements IAudioDeviceChanges {
+	private int _nodes = -1;
+	private int _server = -1;
+	private bool _watching = false;
+	private bool _hadServer = false;
+	private long long _reconnectAt = 0LL;
+	private OwnedBuffer<unsigned char>? _frames = null;
+
+	public bool watchChanges() {
+		if (self._watching) { return false; }
+		self._watching = true;
+		self._nodes = btrcSoundNodesWatch();
+		var frames = new OwnedBuffer<unsigned char>((size_t)65536);
+		if (frames.opened()) { self._frames = frames; }
+		self.connect();
+		self._hadServer = self._server >= 0;
+		/* Without a server the timer still finds one that starts later. */
+		return self._nodes >= 0 || self._server >= 0 || self._frames != null;
+	}
+
+	public bool awaitChange(int timeoutMillis) {
+		if (!self._watching) { return false; }
+		bool changed = false;
+		if (self._server < 0 && self._frames != null && !MonotonicClock.before(self._reconnectAt)) {
+			self.connect();
+			if (self._server >= 0) { changed = true; }
+		}
+		int wait = changed ? 0 : timeoutMillis;
+		if (self._nodes < 0 && self._server < 0) {
+			if (wait > 0) { Timer.sleepMillis(wait); }
+			return changed;
+		}
+		int ready = btrcDeviceChangesPoll(self._nodes, self._server, wait < 0 ? 0 : wait);
+		if (ready < 0) { return changed; }
+		if ((ready & 1) != 0) {
+			int drained = btrcSoundNodesDrain(self._nodes);
+			if (drained != 0) { changed = true; }
+			if (drained < 0) {
+				btrcDeviceChangesClose(self._nodes);
+				self._nodes = -1;
+			}
+		}
+		if ((ready & 2) != 0 && self.readEvents()) { changed = true; }
+		if ((ready & 4) != 0 && self._server >= 0) {
+			self.disconnect();
+			changed = true;
+		}
+		return changed;
+	}
+
+	public void unwatchChanges() {
+		if (!self._watching) { return; }
+		self._watching = false;
+		btrcDeviceChangesClose(self._nodes);
+		self._nodes = -1;
+		self.disconnect();
+		self._frames = null;
+	}
+
+	/* Connects, authenticates and subscribes to sinks, sources, cards and the
+	 * server, within half a second. */
+	private void connect() {
+		var frames = self._frames;
+		if (frames == null) { return; }
+		self._reconnectAt = MonotonicClock.deadlineAfter(2000LL);
+		long long deadline = MonotonicClock.deadlineAfter(500LL);
+		int descriptor = PulseClient.connectServer(frames.borrow(), 65536, deadline);
+		if (descriptor < 0) { return; }
+		struct PulseCursor packet = {};
+		PulseClient.begin(&packet, frames.borrow(), 65536, 35u, 5u);
+		PulseWire.u32(&packet, 0x0283u);
+		if (PulseClient.exchange(descriptor, &packet, 5u, deadline) < 0) {
+			btrcDeviceChangesClose(descriptor);
+			return;
+		}
+		self._server = descriptor;
+	}
+
+	private void disconnect() {
+		btrcDeviceChangesClose(self._server);
+		self._server = -1;
+		self._reconnectAt = MonotonicClock.deadlineAfter(2000LL);
+	}
+
+	/* Reads one waiting frame; the watcher's settle loop reads the rest. A
+	 * sink, source or card that appears or goes away, or any change to the
+	 * server, which is where the defaults live, is a change; a sink's volume
+	 * is not. */
+	private bool readEvents() {
+		var frames = self._frames;
+		if (frames == null || self._server < 0) { return false; }
+		uint channel = 0u;
+		int length = PulseSocket.receiveFrame(self._server, &channel, frames.borrow(), 65536, MonotonicClock.deadlineAfter(250LL));
+		if (length < 0) {
+			self.disconnect();
+			return true;
+		}
+		struct PulseCursor packet = {frames.borrow(), length, 0, false};
+		uint command = PulseWire.take32(&packet);
+		PulseWire.take32(&packet);
+		uint event = PulseWire.take32(&packet);
+		if (packet.failed || command != 66u) { return false; }
+		return (event & 0x0fu) == 7u || (event & 0x30u) != 0x10u;
+	}
+}
+
+/* Each watcher gets its own descriptors. */
+class AlsaDeviceFeed implements IAudioDeviceChangeFeed {
+	public IAudioDeviceChanges subscribe() { return AlsaDeviceChanges(); }
+}

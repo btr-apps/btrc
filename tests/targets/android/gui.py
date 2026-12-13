@@ -28,6 +28,7 @@ USB_HOST_JAVA = ROOT / "src/stdlib/Hardware/USB/Android"
 GAMEPAD_JAVA = ROOT / "src/stdlib/Hardware/Gamepad/Android"
 MEDIA_TRASH_JAVA = ROOT / "src/stdlib/System/FileSystem/Android"
 MIDI_JAVA = ROOT / "src/stdlib/Media/MIDI/Android"
+AUDIO_JAVA = ROOT / "src/stdlib/Media/Audio/Android"
 SYSTEM_POWER_JAVA = ROOT / "src/stdlib/System/Power/Android"
 THEME_JAVA = ROOT / "src/stdlib/UI/Theme/Android"
 # Every stdlib Java source root an app packages.
@@ -35,6 +36,7 @@ STDLIB_JAVA = (
     SHIM_JAVA,
     MEDIA_TRASH_JAVA,
     MIDI_JAVA,
+    AUDIO_JAVA,
     SYSTEM_POWER_JAVA,
     USB_HOST_JAVA,
     BLUETOOTH_JAVA,

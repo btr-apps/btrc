@@ -1,0 +1,36 @@
+import Library.Media.Audio.AudioDevice;
+
+/* The process-wide report count of Changes/AudioChanges.c, read by one
+ * watcher's thread. Each platform's file registers the listeners. */
+class SystemAudioDeviceChanges implements IAudioDeviceChanges {
+	private unsigned long long _seen = 0ULL;
+	private bool _watching = false;
+
+	public bool watchChanges() {
+		if (self._watching) { return false; }
+		self._watching = true;
+		unsigned long long seen = 0ULL;
+		bool reported = btrcAudioChangesWatch(&seen) != 0;
+		self._seen = seen;
+		return reported;
+	}
+
+	public bool awaitChange(int timeoutMillis) {
+		if (!self._watching) { return false; }
+		unsigned long long seen = self._seen;
+		bool moved = btrcAudioChangesAwait(&seen, timeoutMillis) != 0;
+		self._seen = seen;
+		return moved;
+	}
+
+	public void unwatchChanges() {
+		if (!self._watching) { return; }
+		self._watching = false;
+		btrcAudioChangesUnwatch();
+	}
+}
+
+/* Each watcher gets its own reader of the process-wide count. */
+class SystemAudioDeviceFeed implements IAudioDeviceChangeFeed {
+	public IAudioDeviceChanges subscribe() { return SystemAudioDeviceChanges(); }
+}
