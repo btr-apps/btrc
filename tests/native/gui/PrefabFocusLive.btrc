@@ -1,0 +1,302 @@
+// Themed keyboard focus and background fonts in a real AppKit window. The
+// fonts load on a background task, so the first themed frame is the
+// placeholder state and the prefabs redraw with text when they arrive. A
+// press gives a themed control keyboard focus and it draws the theme's
+// focus ring, which the window's pixels show; keys go to the host that has
+// focus; and a key a native editor owns takes focus from the themed
+// controls. No input is injected: presses go through each surface's pointer
+// routing and keys through each host's key handler, as the window delivers
+// them. The display link does not tick while the screen is locked, so the
+// journey delivers display frames itself when none arrived within half a
+// second.
+//
+// `font <path>` names the font where the system's is not at a usual place.
+// Run with BTRC_GUI_BACKGROUND=1.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Command;
+import Library.Core.Commands;
+import Library.Core.Time.Timer;
+import Library.GPU.GPUReadback;
+import Library.Media.Image;
+import Library.UI.Declarative;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.IGPUView;
+import Library.UI.Prefabs;
+import Library.UI.Render;
+
+class Loop implements ICommand, ICheckedState {
+	public int count = 0;
+	public bool on = false;
+	public CommandAvailability availability(CommandArguments? args) { return CommandAvailability.enabled(); }
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		self.count++;
+		self.on = !self.on;
+		return CommandResult.done();
+	}
+
+	public bool checked() { return self.on; }
+}
+
+class Play implements ICommand {
+	public int count = 0;
+	public CommandAvailability availability(CommandArguments? args) { return CommandAvailability.enabled(); }
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		self.count++;
+		return CommandResult.done();
+	}
+}
+
+/* What a recorded frame holds. */
+class Frame {
+	class int count(UISurface surface, UIRenderCommandKind kind) {
+		var commands = surface.commands();
+		int found = 0;
+		for (int index = 0; index < commands.length; index++) {
+			if (commands.command(index).kind == kind) { found++; }
+		}
+		return found;
+	}
+
+	/* The focus ring: the only border two points wide. */
+	class int rings(UISurface surface) {
+		var commands = surface.commands();
+		int found = 0;
+		for (int index = 0; index < commands.length; index++) {
+			var command = commands.command(index);
+			if (command.kind == UI_COMMAND_BORDER && command.borderWidth == 2.0f) { found++; }
+		}
+		return found;
+	}
+
+	class Float4 ringColor(UISurface surface) {
+		var commands = surface.commands();
+		for (int index = 0; index < commands.length; index++) {
+			var command = commands.command(index);
+			if (command.kind == UI_COMMAND_BORDER && command.borderWidth == 2.0f) { return command.color; }
+		}
+		return Float4(0.0f, 0.0f, 0.0f, 0.0f);
+	}
+}
+
+class Journey implements IApplicationWork {
+	public ThemedPrefabHost toggle;
+	public ThemedPrefabHost button;
+	public Loop loop;
+	public Play play;
+	public bool done = false;
+	public Vector<string> failures = [];
+	private int _step = 1;
+	private int _toggleBuilds = 0;
+	private int _buttonBuilds = 0;
+	private unsigned long long _sequence = 0ULL;
+	private GPUReadback? _readback = null;
+	private Timer _deadline = Timer();
+	private Timer _idle = Timer();
+
+	public Journey(ThemedPrefabHost toggle, ThemedPrefabHost button, Loop loop, Play play) {
+		self.toggle = toggle;
+		self.button = button;
+		self.loop = loop;
+		self.play = play;
+		self._deadline.start();
+		self._idle.start();
+	}
+
+	private void frames() {
+		if (self._idle.elapsed() < 0.5f) { return; }
+		for host in [self.toggle, self.button] {
+			if (host.surface.isDirty) {
+				self._sequence = self._sequence + 1ULL;
+				host.surface.displayFrame(DisplayFrameEvent(1ULL, 2ULL, 60000, 2.0, self._sequence));
+			}
+		}
+	}
+
+	private void click(ThemedPrefabHost host, UIId target) {
+		BoundingBox box = host.surface.layout().boxOf(target);
+		double x = (double)(box.x + box.width / 2.0f);
+		double y = (double)(box.y + box.height / 2.0f);
+		var none = AppKeyModifiers(false, false, false, false);
+		host.surface.pointer(AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, x, y, none));
+		host.surface.pointer(AppPointerEvent(APP_POINTER_RELEASED, APP_POINTER_BUTTON_PRIMARY, x, y, none));
+	}
+
+	private bool redrawn() { return self.toggle.surface.builds > self._toggleBuilds && self.button.surface.builds > self._buttonBuilds && !self.toggle.surface.isDirty && !self.button.surface.isDirty; }
+
+	private void next() {
+		self._step++;
+		self._toggleBuilds = self.toggle.surface.builds;
+		self._buttonBuilds = self.button.surface.builds;
+		self._idle.start();
+	}
+
+	private AppKeyboardEvent space(bool textEditing) {
+		var event = AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_SPACE, AppKeyModifiers(false, false, false, false));
+		event.textEditing = textEditing;
+		return event;
+	}
+
+	/* Draws one capturable frame of the button's view and reads it back. */
+	private void readBack() {
+		var view = self.button.view();
+		if (view == null) { throw "the themed button has no GPU view"; }
+		view.requestCapture();
+		if (!view.poll()) { return; }
+		if (view.beginFrame(0.0, 0.0, 0.0) != GPU_SURFACE_FRAME_READY) { return; }
+		var target = view.frameRenderer();
+		float scale = (float)view.backingScale();
+		self.button.surface.update((float)target.width() / scale, (float)target.height() / scale, scale);
+		self.button.surface.draw(target);
+		var readback = view.readback();
+		if (!readback.submit()) { throw "the button view's readback was refused"; }
+		self._readback = readback;
+	}
+
+	private void ringPixels() {
+		var readback = self._readback;
+		if (readback == null) { return; }
+		readback.poll();
+		if (readback.state() == GPU_READBACK_FAILED) { throw readback.error(); }
+		if (readback.state() != GPU_READBACK_READY) { return; }
+		var pixels = readback.takeImage();
+		var view = self.button.view();
+		float scale = view == null ? 1.0f : (float)view.backingScale();
+		BoundingBox box = self.button.surface.layout().boxOf(UIIds.of("Button"));
+		Float4 ring = Frame.ringColor(self.button.surface);
+		int matching = 0;
+		int y = (int)((box.y + box.height / 2.0f) * scale);
+		// The button fills its surface, so the ring sits at the surface's
+		// left edge, over the button's own edge.
+		for (int x = (int)((box.x - 4.0f) * scale); x < (int)((box.x + 3.0f) * scale); x++) {
+			if (x < 0 || x >= pixels.width) { continue; }
+			var pixel = pixels.pixel(x, y);
+			int red = (int)(ring.x * 255.0f) - (int)pixel.red;
+			int green = (int)(ring.y * 255.0f) - (int)pixel.green;
+			int blue = (int)(ring.z * 255.0f) - (int)pixel.blue;
+			if (red * red + green * green + blue * blue < 60 * 60) { matching++; }
+		}
+		self._readback = null;
+		if (matching == 0) {
+			self.failures.push(f"no pixel at the focused button's left edge has the ring colour {ring.x}, {ring.y}, {ring.z}");
+			GUI.requestQuit();
+			return;
+		}
+		print("PASS: the window's pixels show the focus ring in the theme's focus colour");
+		self.next();
+		bool handled = self.button.key(self.space(true));
+		if (handled || ThemedFocus.host() != null) {
+			self.failures.push("a key a native editor owns still went to the themed button");
+			GUI.requestQuit();
+		}
+		self.button.surface.invalidate();
+	}
+
+	public void run() {
+		if (self._deadline.elapsed() > 20.0f) {
+			self.failures.push(f"timeout at step {self._step}: fonts ready {UIPresentations.fontsReady()} ({UIPresentations.fontError()}), toggle builds {self.toggle.surface.builds}, button builds {self.button.surface.builds}, loop {self.loop.count}, play {self.play.count}");
+			GUI.requestQuit();
+			return;
+		}
+		self.frames();
+		if (self._step == 1 && UIPresentations.fontsReady() && self.redrawn() && Frame.count(self.toggle.surface, UI_COMMAND_TEXT) > 0 && Frame.count(self.button.surface, UI_COMMAND_TEXT) > 0) {
+			print("PASS: the fonts arrive from the background task and both themed prefabs redraw with text");
+			self.next();
+			self.click(self.toggle, UIIds.of("Toggle"));
+		} else if (self._step == 2 && self.redrawn() && self.loop.count == 1) {
+			if (ThemedFocus.host() != self.toggle || Frame.rings(self.toggle.surface) != 1 || Frame.rings(self.button.surface) != 0) {
+				self.failures.push(f"after a press on the toggle: rings {Frame.rings(self.toggle.surface)} and {Frame.rings(self.button.surface)}");
+				GUI.requestQuit();
+				return;
+			}
+			print("PASS: a press gives the themed toggle keyboard focus and only it draws the focus ring");
+			self.next();
+			self.click(self.button, UIIds.of("Button"));
+		} else if (self._step == 3 && self.redrawn() && self.play.count == 1) {
+			if (ThemedFocus.host() != self.button || Frame.rings(self.toggle.surface) != 0 || Frame.rings(self.button.surface) != 1) {
+				self.failures.push(f"after a press on the button: rings {Frame.rings(self.toggle.surface)} and {Frame.rings(self.button.surface)}");
+				GUI.requestQuit();
+				return;
+			}
+			bool toggleTook = self.toggle.key(self.space(false));
+			bool buttonTook = self.button.key(self.space(false));
+			if (toggleTook || !buttonTook || self.loop.count != 1 || self.play.count != 2) {
+				self.failures.push(f"Space reached the toggle {toggleTook} and the button {buttonTook}: loop {self.loop.count}, play {self.play.count}");
+				GUI.requestQuit();
+				return;
+			}
+			print("PASS: focus moves with the press, and keys go to the focused host only");
+			self.next();
+			self.readBack();
+		} else if (self._step == 4) {
+			if (self._readback == null) { self.readBack(); } else { self.ringPixels(); }
+		} else if (self._step == 5 && self.button.surface.builds > self._buttonBuilds && Frame.rings(self.button.surface) == 0) {
+			print("PASS: a key a native editor owns takes focus from the themed controls and the ring goes");
+			self.done = true;
+			GUI.requestQuit();
+			return;
+		}
+		GUI.postAfter(0.01, self);
+	}
+}
+
+int main(Vector<string> args) {
+	string font = "";
+	for (int index = 0; index + 1 < args.length; index++) {
+		if (args.get(index) == "font") { font = args.get(index + 1); }
+	}
+	if (font.isEmpty()) {
+		string? system = UIFontSet.systemFontPath();
+		if (system == null) {
+			print("SKIP: requires a system interface font");
+			return 77;
+		}
+		font = system;
+	}
+	// At startup, before the application exists: the first themed prefab
+	// starts the load on a background task.
+	UIPresentations.useFonts(null, font);
+	PrefabLibrary.addAll();
+	var loop = Loop();
+	var play = Play();
+	var commands = Commands();
+	commands.registry.add(CommandSpec.action("transport.loop", "Loop"), loop, loop);
+	commands.registry.add(CommandSpec.action("transport.play", "Play"), play);
+	string app = "schema = 1\n[window]\ntitle = \"Themed focus\"\nwidth = 420\nheight = 200\npresentation = \"themed\"\n[layout]\npreset = \"flow_bar\"\nitems = [\n\t{ preset = \"Toggle\", id = \"loop\", title = \"Loop\", command = \"transport.loop\" },\n\t{ preset = \"Button\", id = \"play\", title = \"Play\", command = \"transport.play\" },\n]\n";
+	var doc = UITOMLDocument.parse(app, "focus.ui.toml").useCommands(commands);
+	var mounted = UI.mount(doc.buildWindowSpec(), true);
+	ThemedPrefabHost? toggle = null;
+	ThemedPrefabHost? button = null;
+	for host in ThemedPrefabHost.mounted() {
+		if (host.name == "Toggle") { toggle = host; }
+		if (host.name == "Button") { button = host; }
+	}
+	if (toggle == null || button == null) {
+		print("FAIL: the themed toggle or button did not mount");
+		return 1;
+	}
+	// The load's completion arrives on the UI executor, which has not run
+	// yet, so the first frame is certainly the placeholder.
+	if (UIPresentations.fontsReady()) {
+		print("FAIL: the fonts were ready before the background task could deliver them");
+		return 1;
+	}
+	toggle.surface.update((float)toggle.width, (float)toggle.height);
+	if (Frame.count(toggle.surface, UI_COMMAND_TEXT) != 0 || Frame.count(toggle.surface, UI_COMMAND_RECTANGLE) == 0) {
+		print("FAIL: the first themed frame is not the placeholder state");
+		return 1;
+	}
+	toggle.surface.invalidate();
+	print("PASS: before the fonts arrive the themed prefab draws its placeholder state, with no text");
+	var journey = Journey(toggle, button, loop, play);
+	GUI.post(journey);
+	GUI.run();
+	for failure in journey.failures { print(f"FAIL: {failure}"); }
+	mounted.disposeBindings();
+	mounted.close();
+	PrefabLibrary.removeAll();
+	return journey.done ? 0 : 1;
+}

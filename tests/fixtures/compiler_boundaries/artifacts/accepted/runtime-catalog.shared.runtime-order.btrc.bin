@@ -1,3 +1,5 @@
+__btrc_allocation_state
+__btrc_allocation_count
 __btrc_strdup
 __btrc_safe_realloc
 __btrc_safe_calloc
@@ -777,6 +779,3 @@ __btrc_posix_desktop_open
 __btrc_win_cpu_count
 __btrc_win_total_memory_bytes
 __btrc_win_desktop_open
-__btrc_arc_frame_begin
-__btrc_arc_frame_end
-__btrc_arc_collect_idle

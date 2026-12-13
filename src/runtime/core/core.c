@@ -1,3 +1,15 @@
+/* btrc-runtime-helper:begin __btrc_allocation_state */
+/* Heap blocks the allocator helpers below have handed out since the program
+ * started: objects, closures, collection storage, string copies and the
+ * string registry's own tables. One relaxed atomic add per allocation keeps
+ * it cheap enough to stay on; it only ever grows. */
+static _Atomic unsigned long long __btrc_allocations;
+/* btrc-runtime-helper:end __btrc_allocation_state */
+/* btrc-runtime-helper:begin __btrc_allocation_count */
+static inline unsigned long long __btrc_allocation_count(void) {
+    return atomic_load_explicit(&__btrc_allocations, memory_order_relaxed);
+}
+/* btrc-runtime-helper:end __btrc_allocation_count */
 /* btrc-runtime-helper:begin __btrc_strdup */
 static inline char* __btrc_strdup(const char* s) {
     if (!s) return NULL;
@@ -6,6 +18,7 @@ static inline char* __btrc_strdup(const char* s) {
     len++;
     char* copy = (char*)malloc(len);
     if (!copy) { fprintf(stderr, "btrc: out of memory (strdup %zu bytes)\n", len); exit(1); }
+    atomic_fetch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);
     memcpy(copy, s, len);
     return copy;
 }
@@ -15,6 +28,7 @@ static inline void* __btrc_safe_realloc(void* ptr, size_t size) {
     if (size == 0) { free(ptr); return NULL; }
     void* result = realloc(ptr, size);
     if (!result) { fprintf(stderr, "btrc: out of memory (realloc %zu bytes)\n", size); exit(1); }
+    atomic_fetch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);
     return result;
 }
 /* btrc-runtime-helper:end __btrc_safe_realloc */
@@ -23,6 +37,7 @@ static inline void* __btrc_safe_calloc(size_t count, size_t size) {
     if (size != 0 && count > SIZE_MAX / size) { fprintf(stderr, "btrc: calloc size overflow\n"); exit(1); }
     void* result = calloc(count, size);
     if (!result && count != 0 && size != 0) { fprintf(stderr, "btrc: out of memory (calloc %zu bytes)\n", count * size); exit(1); }
+    atomic_fetch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);
     return result;
 }
 /* btrc-runtime-helper:end __btrc_safe_calloc */

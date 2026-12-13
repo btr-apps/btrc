@@ -1,0 +1,5 @@
+PASS: a pending font set measures by estimate until it adopts its fonts
+PASS: a press gives a themed control keyboard focus and it draws the focus ring
+PASS: keys go to the host that has focus, and a press moves it
+PASS: a native editor's key, or clear, takes focus from the themed controls
+PASS: disposing the focused host clears focus

@@ -20,6 +20,7 @@ import Library.Core.Commands;
 import Library.Core.Commands.Command;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.StateCell;
+import Library.UI.Declarative.ThemedPrefabHost;
 import Library.UI.Declarative.UIBindings;
 import Library.UI.Declarative.UIPrefab;
 import Library.UI.Interaction.CommandBindings;
@@ -230,6 +231,35 @@ class ThemedPaint {
 	class void focus(UIRenderCommandBuffer commands, BoundingBox box, ThemeTokens tokens, int z = 3) {
 		BoundingBox ring = BoundingBoxes.of(box.x - 2.0f, box.y - 2.0f, box.width + 4.0f, box.height + 4.0f);
 		commands.border(ring, ThemedPaint.color(tokens, "control.focus"), 2.0f, ThemedPaint.radius(tokens) + 2.0f, z);
+	}
+
+	/// Whether a themed control has keyboard focus (`ThemedFocus`).
+	///
+	/// @param layout the arena the control records from
+	/// @param id the control's element
+	/// @returns true while it has focus
+	class bool focused(UILayoutArena layout, UIId id) { return ThemedFocus.holds(layout, id); }
+
+	/// Draws the focus ring around `box` while the control at `id` has
+	/// keyboard focus, as every interactive themed control does. A host's
+	/// surface is the size of its prefab, so where the ring would leave the
+	/// surface it is drawn at the surface's edge instead, over the control's.
+	///
+	/// @param commands the frame's commands
+	/// @param layout the arena the control records from
+	/// @param id the control's element
+	/// @param box the box the ring goes around
+	/// @param tokens the theme
+	class void focusRing(UIRenderCommandBuffer commands, UILayoutArena layout, UIId id, BoundingBox box, ThemeTokens tokens) {
+		var host = ThemedFocus.host();
+		if (host == null || !ThemedFocus.holds(layout, id)) { return; }
+		BoundingBox edge = layout.boxOf(host.element());
+		float left = box.x - 2.0f < edge.x ? edge.x : box.x - 2.0f;
+		float top = box.y - 2.0f < edge.y ? edge.y : box.y - 2.0f;
+		float right = box.x + box.width + 2.0f > edge.x + edge.width ? edge.x + edge.width : box.x + box.width + 2.0f;
+		float bottom = box.y + box.height + 2.0f > edge.y + edge.height ? edge.y + edge.height : box.y + box.height + 2.0f;
+		BoundingBox ring = BoundingBoxes.of(left, top, right - left, bottom - top);
+		commands.border(ring, ThemedPaint.color(tokens, "control.focus"), 2.0f, ThemedPaint.radius(tokens) + 2.0f, 3);
 	}
 
 	/// A text element's style at the body size.

@@ -150,6 +150,7 @@ class StdlibArchiveAdapter:
                     "__btrc_string_live_count",
                 }
             ),
+            "allocation_counter": frozenset({"__btrc_allocation_state"}),
         }
     )
     HELPER_NAMES = frozenset().union(*HELPER_GROUPS.values())
@@ -204,6 +205,7 @@ class StdlibArchiveAdapter:
                 }
             ),
             "string_registry": frozenset({"__btrc_string_retain", "__btrc_string_release", "__btrc_string_live_count"}),
+            "allocation_counter": frozenset({"__btrc_allocation_count"}),
         }
     )
     ARCHIVE_API_GROUPS = MappingProxyType(

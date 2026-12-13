@@ -1,0 +1,146 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Command;
+import Library.Core.Commands;
+import Library.Testing.Expect;
+import Library.UI.Declarative;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Prefabs;
+import Library.UI.Render;
+
+/* Themed keyboard focus without a window: two hosts, a Toggle and a
+ * Button, each on its own surface. A press gives one keyboard focus and it
+ * draws the focus ring; keys reach only the host that has focus; a press
+ * on the other host moves focus there; a key a native editor owns clears
+ * it; disposing the focused host clears it too. Also: a pending font set
+ * measures by estimate until it adopts its fonts. */
+
+class Count implements ICommand {
+	public int count = 0;
+	public CommandAvailability availability(CommandArguments? args) { return CommandAvailability.enabled(); }
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		self.count++;
+		return CommandResult.done();
+	}
+}
+
+class Pair {
+	public Count loop = Count();
+	public Count play = Count();
+	public Commands commands = Commands();
+	public ThemedPrefabHost toggle;
+	public ThemedPrefabHost button;
+
+	public Pair() {
+		self.commands.registry.add(CommandSpec.action("transport.loop", "Loop"), self.loop);
+		self.commands.registry.add(CommandSpec.action("transport.play", "Play"), self.play);
+		var toggleBindings = PrefabBindings(self.commands);
+		var toggleProps = PrefabProps(TogglePrefab().schema()).setText("title", "Loop").setText("command", "transport.loop");
+		self.toggle = ThemedPrefabHost(ThemedToggle(toggleProps, toggleBindings), toggleBindings, UIMountContext(), "Toggle");
+		var buttonBindings = PrefabBindings(self.commands);
+		var buttonProps = PrefabProps(ButtonPrefab().schema()).setText("title", "Play").setText("command", "transport.play");
+		self.button = ThemedPrefabHost(ThemedButton(buttonProps, buttonBindings), buttonBindings, UIMountContext(), "Button");
+		self.frame();
+	}
+
+	public void frame() {
+		self.toggle.surface.update(320.0f, 80.0f);
+		self.button.surface.update(320.0f, 80.0f);
+	}
+
+	public void click(ThemedPrefabHost host, string name) {
+		BoundingBox box = host.surface.layout().boxOf(UIIds.of(name));
+		double x = (double)(box.x + box.width / 2.0f);
+		double y = (double)(box.y + box.height / 2.0f);
+		var none = AppKeyModifiers(false, false, false, false);
+		host.surface.pointer(AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, x, y, none));
+		host.surface.pointer(AppPointerEvent(APP_POINTER_RELEASED, APP_POINTER_BUTTON_PRIMARY, x, y, none));
+		self.frame();
+	}
+
+	/* Space as the window delivers it: to every host's key handler. */
+	public int space(bool textEditing) {
+		var event = AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_SPACE, AppKeyModifiers(false, false, false, false));
+		event.textEditing = textEditing;
+		int taken = 0;
+		if (self.toggle.key(event)) { taken++; }
+		if (self.button.key(event)) { taken++; }
+		self.frame();
+		return taken;
+	}
+}
+
+/* The focus ring: the only border two points wide. */
+int rings(ThemedPrefabHost host) {
+	var commands = host.surface.commands();
+	int found = 0;
+	for (int index = 0; index < commands.length; index++) {
+		var command = commands.command(index);
+		if (command.kind == UI_COMMAND_BORDER && command.borderWidth == 2.0f) { found++; }
+	}
+	return found;
+}
+
+void pendingFontsEstimate(string path) {
+	var fonts = UIFontSet.pending();
+	Expect.isTrue(fonts.isPending && fonts.length == 0, "a pending set has no font");
+	Expect.isTrue(fonts.width("Play", 0, 4, 0, 10.0f) == 24.0f, "four characters at 0.6 of the size");
+	Expect.isTrue(fonts.lineHeight(0, 10.0f) == 12.0f && fonts.ascent(0, 10.0f) == 9.0f, "estimated line metrics");
+	fonts.adopt(UIFontSet(path));
+	Expect.isTrue(!fonts.isPending && fonts.length == 1, "adopting gives it the font");
+	float width = fonts.width("Play", 0, 4, 0, 10.0f);
+	Expect.isTrue(width > 0.0f && width != 24.0f, "measures are the font's own after adopting");
+	print("PASS: a pending font set measures by estimate until it adopts its fonts");
+}
+
+void focusFollowsPresses() {
+	var pair = Pair();
+	Expect.isTrue(ThemedFocus.host() == null && rings(pair.toggle) == 0 && rings(pair.button) == 0, "nothing has focus at first");
+	Expect.isTrue(pair.space(false) == 0, "no host takes keys before one has focus");
+	pair.click(pair.toggle, "Toggle");
+	Expect.isTrue(pair.loop.count == 1, "the press runs the toggle's command");
+	Expect.isTrue(ThemedFocus.host() == pair.toggle && pair.toggle.hasFocus() && !pair.button.hasFocus(), "the press gives the toggle focus");
+	Expect.isTrue(UIIds.same(pair.toggle.focusedElement(), UIIds.of("Toggle")), "the focused element is the toggle's");
+	Expect.isTrue(rings(pair.toggle) == 1 && rings(pair.button) == 0, "only the toggle draws the ring");
+	print("PASS: a press gives a themed control keyboard focus and it draws the focus ring");
+
+	Expect.isTrue(pair.space(false) == 1 && pair.loop.count == 2 && pair.play.count == 0, "Space reaches the toggle only");
+	pair.click(pair.button, "Button");
+	Expect.isTrue(pair.play.count == 1 && ThemedFocus.host() == pair.button && !pair.toggle.hasFocus(), "a press on the button moves focus there");
+	Expect.isTrue(rings(pair.toggle) == 0 && rings(pair.button) == 1, "the ring moves with focus");
+	Expect.isTrue(pair.space(false) == 1 && pair.play.count == 2 && pair.loop.count == 2, "Space now reaches the button only");
+	print("PASS: keys go to the host that has focus, and a press moves it");
+
+	Expect.isTrue(pair.space(true) == 0 && pair.play.count == 2, "a key a native editor owns reaches no themed control");
+	Expect.isTrue(ThemedFocus.host() == null && rings(pair.button) == 0, "and takes focus from them");
+	pair.toggle.focusAt(UIIds.of("Toggle"));
+	pair.frame();
+	Expect.isTrue(ThemedFocus.host() == pair.toggle && rings(pair.toggle) == 1, "focusAt gives focus as a press does");
+	ThemedFocus.clear();
+	pair.frame();
+	Expect.isTrue(!pair.toggle.hasFocus() && rings(pair.toggle) == 0, "clear takes it away");
+	print("PASS: a native editor's key, or clear, takes focus from the themed controls");
+
+	pair.click(pair.button, "Button");
+	pair.button.dispose();
+	var space = AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_SPACE, AppKeyModifiers(false, false, false, false));
+	Expect.isTrue(ThemedFocus.host() == null && !pair.button.key(space) && !pair.toggle.key(space), "a disposed host gives focus up");
+	pair.toggle.dispose();
+	print("PASS: disposing the focused host clears focus");
+}
+
+int main() {
+	string? path = UIFontSet.systemFontPath();
+	if (path == null) {
+		print("SKIP: requires a system interface font");
+		return 77;
+	}
+	pendingFontsEstimate(path);
+	UIPresentations.useFonts(UIFontSet(path));
+	Expect.isTrue(UIPresentations.fontsReady(), "fonts given at startup are ready at once");
+	PrefabLibrary.addAll();
+	focusFollowsPresses();
+	PrefabLibrary.removeAll();
+	return 0;
+}

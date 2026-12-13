@@ -172,12 +172,38 @@ class GeneratedRuntimeCatalogData {
 	private void pushRows0() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"alloc",
-			"__btrc_strdup",
+			"__btrc_allocation_state",
 			[
-			"static inline char* __btrc_strdup(const char* s) {\n    if (!s) return NULL;\n    size_t len = strlen(s);\n    if (len == SIZE_MAX) { fprintf(stderr, \"btrc: strdup size overflow\\n\"); exit(1); }\n    len++;\n    char* copy = (char*)malloc(len);\n    if (!copy) { fprintf(stderr, \"btrc: out of memory (strdup %zu bytes)\\n\", len); exit(1); }\n    memcpy(copy, s, len);\n    return copy;\n}",
+			"/* Heap blocks the allocator helpers below have handed out since the program\n * started: objects, closures, collection storage, string copies and the\n * string registry's own tables. One relaxed atomic add per allocation keeps\n * it cheap enough to stay on; it only ever grows. */\nstatic _Atomic unsigned long long __btrc_allocations;",
 		],
 			null,
+			["stdatomic.h"],
 			null,
+			["__btrc_allocations"],
+			false,
+			"unknown",
+			null));
+		self.rows.push(GeneratedRuntimeHelperRow(
+			"alloc",
+			"__btrc_allocation_count",
+			[
+			"static inline unsigned long long __btrc_allocation_count(void) {\n    return atomic_load_explicit(&__btrc_allocations, memory_order_relaxed);\n}",
+		],
+			["__btrc_allocation_state"],
+			["stdatomic.h"],
+			null,
+			null,
+			true,
+			"safe",
+			null));
+		self.rows.push(GeneratedRuntimeHelperRow(
+			"alloc",
+			"__btrc_strdup",
+			[
+			"static inline char* __btrc_strdup(const char* s) {\n    if (!s) return NULL;\n    size_t len = strlen(s);\n    if (len == SIZE_MAX) { fprintf(stderr, \"btrc: strdup size overflow\\n\"); exit(1); }\n    len++;\n    char* copy = (char*)malloc(len);\n    if (!copy) { fprintf(stderr, \"btrc: out of memory (strdup %zu bytes)\\n\", len); exit(1); }\n    atomic_fetch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);\n    memcpy(copy, s, len);\n    return copy;\n}",
+		],
+			["__btrc_allocation_state"],
+			["stdatomic.h"],
 			null,
 			null,
 			true,
@@ -188,10 +214,10 @@ class GeneratedRuntimeCatalogData {
 			"alloc",
 			"__btrc_safe_realloc",
 			[
-			"static inline void* __btrc_safe_realloc(void* ptr, size_t size) {\n    if (size == 0) { free(ptr); return NULL; }\n    void* result = realloc(ptr, size);\n    if (!result) { fprintf(stderr, \"btrc: out of memory (realloc %zu bytes)\\n\", size); exit(1); }\n    return result;\n}",
+			"static inline void* __btrc_safe_realloc(void* ptr, size_t size) {\n    if (size == 0) { free(ptr); return NULL; }\n    void* result = realloc(ptr, size);\n    if (!result) { fprintf(stderr, \"btrc: out of memory (realloc %zu bytes)\\n\", size); exit(1); }\n    atomic_fetch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);\n    return result;\n}",
 		],
-			null,
-			null,
+			["__btrc_allocation_state"],
+			["stdatomic.h"],
 			null,
 			null,
 			true,
@@ -202,10 +228,10 @@ class GeneratedRuntimeCatalogData {
 			"alloc",
 			"__btrc_safe_calloc",
 			[
-			"static inline void* __btrc_safe_calloc(size_t count, size_t size) {\n    if (size != 0 && count > SIZE_MAX / size) { fprintf(stderr, \"btrc: calloc size overflow\\n\"); exit(1); }\n    void* result = calloc(count, size);\n    if (!result && count != 0 && size != 0) { fprintf(stderr, \"btrc: out of memory (calloc %zu bytes)\\n\", count * size); exit(1); }\n    return result;\n}",
+			"static inline void* __btrc_safe_calloc(size_t count, size_t size) {\n    if (size != 0 && count > SIZE_MAX / size) { fprintf(stderr, \"btrc: calloc size overflow\\n\"); exit(1); }\n    void* result = calloc(count, size);\n    if (!result && count != 0 && size != 0) { fprintf(stderr, \"btrc: out of memory (calloc %zu bytes)\\n\", count * size); exit(1); }\n    atomic_fetch_add_explicit(&__btrc_allocations, 1ULL, memory_order_relaxed);\n    return result;\n}",
 		],
-			null,
-			null,
+			["__btrc_allocation_state"],
+			["stdatomic.h"],
 			null,
 			null,
 			true,
@@ -257,6 +283,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows1() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string_ownership",
 			"__btrc_string_registry",
@@ -285,14 +314,7 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"#ifndef __BTRC_STRING_SHARD_COUNT\n#define __BTRC_STRING_SHARD_COUNT 256\n#endif\ntypedef struct __btrc_string_shard_lock {\n    size_t count;\n} __btrc_string_shard_lock;\n\n#define __BTRC_FAST_SLAB_SHIFT 20u\n#define __BTRC_FAST_SLAB_SIZE ((size_t)1u << __BTRC_FAST_SLAB_SHIFT)\n#define __BTRC_FAST_SLAB_MASK (~((uintptr_t)__BTRC_FAST_SLAB_SIZE - 1u))\n#define __BTRC_FAST_SLAB_CLASSES 8u\n#define __BTRC_FAST_SLAB_INLINE_CAP 2048u\n\ntypedef struct __btrc_fast_str_hdr {\n    union {\n        struct {\n            unsigned int rc;\n            unsigned int length;\n        } meta;\n        void* next;\n    } u;\n    unsigned int cls;\n    unsigned int pad;\n} __btrc_fast_str_hdr;\n\ntypedef struct __btrc_fast_large_slot {\n    char* value;\n    unsigned int rc;\n    unsigned int length;\n} __btrc_fast_large_slot;\n\ntypedef struct __btrc_fast_str_state {\n    uintptr_t* slab_bases;\n    size_t slab_cap;\n    size_t slab_count;\n    uintptr_t slab_min;\n    uintptr_t slab_max;\n    uintptr_t inline_slabs[__BTRC_FAST_SLAB_INLINE_CAP];\n    void* free",
-			"lists[__BTRC_FAST_SLAB_CLASSES];\n    char* bump_cur[__BTRC_FAST_SLAB_CLASSES];\n    char* bump_end[__BTRC_FAST_SLAB_CLASSES];\n    __btrc_fast_large_slot* large;\n    size_t large_cap;\n    size_t large_count;\n    uintptr_t large_min;\n    uintptr_t large_max;\n} __btrc_fast_str_state;\n\nstatic __btrc_fast_str_state __btrc_fast_str;\n#define __BTRC_STR_LOAD(p, mo) (*(p))\n#define __BTRC_STR_STORE(p, v, mo) ((void)(*(p) = (v)))",
-		]));
-	}
-
-	private void pushRows1() {
+			null));
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string_ownership",
 			"__btrc_string_registry_lock",
@@ -393,10 +415,10 @@ class GeneratedRuntimeCatalogData {
 			null,
 			true,
 			"unknown",
-			null,
-			[
-			"static inline char* __btrc_string_adopt(char* value) {\n    (void)__btrc_safe_realloc;\n    if (!value) return NULL;\n    if (__btrc_fast_str_in_slab(value)) return value;\n    size_t len = strlen(value);\n    if (len <= 4079u) {\n        char* slab = __btrc_fast_slab_alloc((int)len);\n        if (len > 0u) memcpy(slab, value, len);\n        free(value);\n        return slab;\n    }\n    return __btrc_fast_large_adopt(value, (unsigned int)len);\n}",
-		]));
+			null));
+	}
+
+	private void pushRows2() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string_ownership",
 			"__btrc_string_retain",
@@ -426,14 +448,7 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"static inline void __btrc_string_release(const char* value) {\n    if (!value) return;\n    if (__btrc_fast_str_in_slab(value)) {\n        __btrc_fast_str_hdr* hdr = __btrc_fast_str_header(value);\n        if (--hdr->u.meta.rc == 0u) {\n            unsigned int cls = hdr->cls;\n            hdr->u.next = __btrc_fast_str.freelists[cls];\n            __btrc_fast_str.freelists[cls] = (void*)hdr;\n        }\n        return;\n    }\n    if (__btrc_fast_str.large_count == 0) return;\n    uintptr_t addr = (uintptr_t)(const void*)value;\n    if (addr < __btrc_fast_str.large_min || addr > __btrc_fast_str.large_max) return;\n    size_t mask = __btrc_fast_str.large_cap - 1u;\n    size_t hole = __btrc_fast_ptr_hash(value) & mask;\n    for (;;) {\n        __btrc_fast_large_slot* entry = &__btrc_fast_str.large[hole];\n        if (!entry->value) return;\n        /* Compared as addresses: equal pointers would let GCC, inlining a\n         * caller that releases a literal, treat the slot's string as that\n         * literal and reject the free bel",
-			"ow (-Wfree-nonheap-object). */\n        if ((uintptr_t)(const void*)entry->value == addr) {\n            if (entry->rc > 1u) {\n                entry->rc--;\n                return;\n            }\n            char* to_free = entry->value;\n            entry->value = NULL;\n            __btrc_fast_str.large_count--;\n            size_t scan = (hole + 1u) & mask;\n            while (__btrc_fast_str.large[scan].value) {\n                __btrc_fast_large_slot moved = __btrc_fast_str.large[scan];\n                size_t ideal = __btrc_fast_ptr_hash(moved.value) & mask;\n                if (((scan - ideal) & mask) >= ((scan - hole) & mask)) {\n                    __btrc_fast_str.large[hole] = moved;\n                    __btrc_fast_str.large[scan].value = NULL;\n                    hole = scan;\n                }\n                scan = (scan + 1u) & mask;\n            }\n            free(to_free);\n            return;\n        }\n        hole = (hole + 1u) & mask;\n    }\n}",
-		]));
-	}
-
-	private void pushRows2() {
+			null));
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string_ownership",
 			"__btrc_string_live_count",
@@ -526,6 +541,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows3() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_ascii_space",
@@ -554,9 +572,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows3() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_trim",
@@ -643,6 +658,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows4() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_reverse",
@@ -671,9 +689,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows4() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_removeSuffix",
@@ -758,6 +773,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows5() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_center",
@@ -786,9 +804,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows5() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_rstrip",
@@ -873,6 +888,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows6() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_isEmpty",
@@ -901,9 +919,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows6() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_endsWith",
@@ -988,6 +1003,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows7() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_isBlank",
@@ -1016,9 +1034,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows7() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_isLower",
@@ -1104,6 +1119,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows8() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_parseBool",
@@ -1132,9 +1150,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows8() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_longToString",
@@ -1219,6 +1234,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows9() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_doubleToString",
@@ -1247,9 +1265,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows9() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"string",
 			"__btrc_charToString",
@@ -1345,10 +1360,10 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"",
-		]));
+			null));
+	}
+
+	private void pushRows10() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_ptr_hash",
@@ -1379,9 +1394,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows10() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_type_of",
@@ -1478,10 +1490,10 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"/* Scratch state for exact reverse-root classification. */",
-		]));
+			null));
+	}
+
+	private void pushRows11() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_reverse_proves_live",
@@ -1515,13 +1527,7 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"",
-		]));
-	}
-
-	private void pushRows11() {
+			null));
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_deferred_state",
@@ -1624,10 +1630,10 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"\n/* ARC cycle collector: typed graph snapshot, O(vertices + edges). */\n",
-		]));
+			null));
+	}
+
+	private void pushRows12() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_graph_primitives",
@@ -1666,13 +1672,7 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"",
-		]));
-	}
-
-	private void pushRows12() {
+			null));
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_snapshot_gate_state",
@@ -1775,11 +1775,10 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"static inline void __btrc_arc_drain_deferred(int force_cycles) {\n    (void)force_cycles;\n    (void)__btrc_collect_cycles_once();\n    __btrc_tls_record* tls = &__btrc_tls;\n    if (tls->arc_draining || tls->arc_topology_depth > 0\n            || tls->arc_deferred_head == NULL)\n        return;\n    tls->arc_draining = 1;\n    static char parked_error[sizeof tls->error_msg];\n    int has_parked = tls->error_pending;\n    if (has_parked) {\n        memcpy(parked_error, tls->error_msg, sizeof parked_error);\n        tls->error_pending = 0;\n    }\n    void* object;\n    while ((object = tls->arc_deferred_head) != NULL) {\n        __btrc_arc_header* header = __btrc_arc_header_of(object);\n        tls->arc_deferred_head = header->deferred_next;\n        if (!tls->arc_deferred_head)\n            tls->arc_deferred_tail = NULL;\n        header->deferred_next = NULL;\n        header->state = __BTRC_ARC_DESTROYING;\n        const __btrc_arc_type* type = header->type;\n        if (type->hook) {\n            int suppress_hook = header->suppre",
-			"ss_hook;\n            header->suppress_hook = 0;\n            if (!suppress_hook)\n                (void)type->guard(type->hook, object, NULL, 0);\n            type->destroy(object);\n            if (tls->error_pending)\n                __btrc_arc_raise_unlocked(type, tls->error_msg);\n        } else {\n            type->destroy(object);\n        }\n    }\n    tls->arc_draining = 0;\n    if (has_parked) {\n        memcpy(tls->error_msg, parked_error, sizeof parked_error);\n        tls->error_pending = 1;\n    }\n}",
-		]));
+			null));
+	}
+
+	private void pushRows13() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_release_impl",
@@ -1828,13 +1827,7 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"static inline int __btrc_arc_release(\n        void* object, const __btrc_arc_type* type) {\n    if (!object) return 0;\n    __btrc_arc_header* header = __btrc_arc_header_of(object);\n    (void)type;\n    if (--header->rc == 0) {\n        __btrc_arc_enqueue_locked(object);\n        __btrc_arc_drain_deferred(0);\n    }\n    return 0;\n}",
-		]));
-	}
-
-	private void pushRows13() {
+			null));
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_flush_cycles",
@@ -1925,10 +1918,10 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"static inline int __btrc_arc_topology_leave(void* token) {\n    if (!token) return 0;\n    __btrc_tls.arc_topology_depth--;\n    if (__btrc_tls.arc_topology_depth > 0) return 0;\n    return __btrc_tls.arc_deferred_head != NULL ? 2 : 0;\n}",
-		]));
+			null));
+	}
+
+	private void pushRows14() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_abandon_callback_state",
@@ -1957,9 +1950,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows14() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_topology_cleanup",
@@ -2059,6 +2049,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows15() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_retain_edge_checked",
@@ -2091,9 +2084,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows15() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_adopt_edge_checked",
@@ -2196,10 +2186,10 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"static inline int __btrc_arc_release_edge(\n        void* object, const __btrc_arc_type* type, void* replacement) {\n    (void)replacement;\n    if (!object) return 0;\n    (void)type;\n    __btrc_arc_header* header = __btrc_arc_header_of(object);\n    if (--header->rc == 0) {\n        __btrc_arc_enqueue_locked(object);\n        __btrc_arc_drain_deferred(0);\n    }\n    return 0;\n}",
-		]));
+			null));
+	}
+
+	private void pushRows16() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_release_acyclic",
@@ -2233,13 +2223,7 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"static inline int __btrc_arc_invalidate(void* object) {\n    if (!object) return 0;\n    return 0;\n}",
-		]));
-	}
-
-	private void pushRows16() {
+			null));
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"errors",
 			"__btrc_error_raise",
@@ -2323,8 +2307,10 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			["raise"],
-			null));
+			["raise"]));
+	}
+
+	private void pushRows17() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_try_retain",
@@ -2351,11 +2337,7 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			["raise"],
-			null));
-	}
-
-	private void pushRows17() {
+			["raise"]));
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_try_adopt_edge",
@@ -2459,6 +2441,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows18() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_arc_abandon",
@@ -2491,13 +2476,7 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"static inline void __btrc_collect_cycles(void) {\n    __btrc_arc_drain_deferred(0);\n}",
-		]));
-	}
-
-	private void pushRows18() {
+			null));
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"cycles",
 			"__btrc_poll_cycles",
@@ -2592,6 +2571,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows19() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_close_descriptors_except_many",
@@ -2620,9 +2602,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows19() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_posix_spawn_cloexec",
@@ -2720,6 +2699,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows20() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_exec_signal_guard_parent_end",
@@ -2748,9 +2730,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows20() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_exec_executable_descriptor",
@@ -2837,6 +2816,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows21() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"threads",
 			"__btrc_thread_arc_dispose",
@@ -2865,9 +2847,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows21() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"threads",
 			"__btrc_thread_join",
@@ -2954,6 +2933,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows22() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"threads",
 			"__btrc_mutex_arc_release",
@@ -2982,9 +2964,6 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
-	}
-
-	private void pushRows22() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"threads",
 			"__btrc_mutex_string_retain",
@@ -3069,6 +3048,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows23() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_terminal_adopt_foreground",
@@ -3097,9 +3079,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows23() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"threads",
 			"__btrc_native_thread_invoke",
@@ -3187,6 +3166,9 @@ class GeneratedRuntimeCatalogData {
 			"blocking",
 			null,
 			null));
+	}
+
+	private void pushRows24() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_windows_launch_wait",
@@ -3215,9 +3197,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows24() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_windows_launch_terminate",
@@ -3302,6 +3281,9 @@ class GeneratedRuntimeCatalogData {
 			"blocking",
 			null,
 			null));
+	}
+
+	private void pushRows25() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_windows_supervisor_prepare",
@@ -3330,9 +3312,6 @@ class GeneratedRuntimeCatalogData {
 			"blocking",
 			null,
 			null));
-	}
-
-	private void pushRows25() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_windows_supervisor_ack",
@@ -3417,6 +3396,9 @@ class GeneratedRuntimeCatalogData {
 			"unknown",
 			null,
 			null));
+	}
+
+	private void pushRows26() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_windows_supervisor_image_verify",
@@ -3445,9 +3427,6 @@ class GeneratedRuntimeCatalogData {
 			"blocking",
 			null,
 			null));
-	}
-
-	private void pushRows26() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_windows_supervisor_transfer",
@@ -3532,6 +3511,9 @@ class GeneratedRuntimeCatalogData {
 			"blocking",
 			null,
 			null));
+	}
+
+	private void pushRows27() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_windows_daemon_control_open_at",
@@ -3560,9 +3542,6 @@ class GeneratedRuntimeCatalogData {
 			"blocking",
 			null,
 			null));
-	}
-
-	private void pushRows27() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_windows_daemon_file_write",
@@ -3647,6 +3626,9 @@ class GeneratedRuntimeCatalogData {
 			"blocking",
 			null,
 			null));
+	}
+
+	private void pushRows28() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_windows_daemon_file_identity",
@@ -3673,13 +3655,7 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"/* The drain at each exit of a program entry. It has its own name so the\n * optimizer can delete it when the program releases no cyclable value. */\nstatic inline void __btrc_program_cycle_boundary(void) {\n    __btrc_arc_drain_deferred(0);\n}",
-		]));
-	}
-
-	private void pushRows28() {
+			null));
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_value_types",
@@ -3766,6 +3742,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows29() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_splat_Float2",
@@ -3794,9 +3773,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows29() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_sub_Float2",
@@ -3881,6 +3857,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows30() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_at_Float2",
@@ -3909,9 +3888,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows30() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_swizzle3_Float2",
@@ -3996,6 +3972,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows31() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_mul_Float3",
@@ -4024,9 +4003,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows31() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_neg_Float3",
@@ -4111,6 +4087,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows32() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_swizzle4_Float3",
@@ -4139,9 +4118,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows32() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_splat_Float4",
@@ -4226,6 +4202,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows33() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_eq_Float4",
@@ -4254,9 +4233,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows33() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_at_Float4",
@@ -4341,6 +4317,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows34() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_concat22_Float4",
@@ -4369,9 +4348,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows34() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_make_Int2",
@@ -4456,6 +4432,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows35() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_rem_Int2",
@@ -4484,9 +4463,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows35() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_or_Int2",
@@ -4571,6 +4547,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows36() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_eq_Int2",
@@ -4599,9 +4578,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows36() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_at_Int2",
@@ -4686,6 +4662,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows37() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_add_Int3",
@@ -4714,9 +4693,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows37() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_mul_Int3",
@@ -4801,6 +4777,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows38() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_shl_Int3",
@@ -4829,9 +4808,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows38() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_neg_Int3",
@@ -4916,6 +4892,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows39() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_swizzle3_Int3",
@@ -4944,9 +4923,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows39() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_make_Int4",
@@ -5031,6 +5007,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows40() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_rem_Int4",
@@ -5059,9 +5038,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows40() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_or_Int4",
@@ -5146,6 +5122,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows41() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_eq_Int4",
@@ -5174,9 +5153,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows41() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_at_Int4",
@@ -5261,6 +5237,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows42() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_concat22_Int4",
@@ -5289,9 +5268,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows42() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_make_UInt2",
@@ -5376,6 +5352,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows43() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_rem_UInt2",
@@ -5404,9 +5383,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows43() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_or_UInt2",
@@ -5491,6 +5467,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows44() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_eq_UInt2",
@@ -5519,9 +5498,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows44() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_at_UInt2",
@@ -5606,6 +5582,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows45() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_add_UInt3",
@@ -5634,9 +5613,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows45() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_mul_UInt3",
@@ -5721,6 +5697,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows46() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_shl_UInt3",
@@ -5749,9 +5728,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows46() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_neg_UInt3",
@@ -5836,6 +5812,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows47() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_swizzle3_UInt3",
@@ -5864,9 +5843,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows47() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_make_UInt4",
@@ -5951,6 +5927,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows48() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_rem_UInt4",
@@ -5979,9 +5958,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows48() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_or_UInt4",
@@ -6066,6 +6042,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows49() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_eq_UInt4",
@@ -6094,9 +6073,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows49() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_at_UInt4",
@@ -6181,6 +6157,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows50() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_concat22_UInt4",
@@ -6209,9 +6188,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows50() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_convert_Float2_Int2",
@@ -6296,6 +6272,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows51() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_convert_Float3_Int3",
@@ -6324,9 +6303,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows51() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_convert_Int3_Float3",
@@ -6411,6 +6387,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows52() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_convert_Int4_Float4",
@@ -6439,9 +6418,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows52() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_convert_UInt4_Float4",
@@ -6528,6 +6504,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows53() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_vecmul_Matrix3x3",
@@ -6556,9 +6535,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows53() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_make_Matrix3x3",
@@ -6644,6 +6620,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows54() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_sub_Matrix4x4",
@@ -6678,9 +6657,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows54() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_mulvec_Matrix4x4",
@@ -6767,6 +6743,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows55() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_at_Matrix4x4",
@@ -6795,9 +6774,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows55() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_resize_Matrix3x3",
@@ -6884,6 +6860,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows56() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_abs_Float4",
@@ -6912,9 +6891,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows56() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_abs_uint",
@@ -6999,6 +6975,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows57() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_abs_UInt4",
@@ -7027,9 +7006,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows57() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_min_Float2",
@@ -7114,6 +7090,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows58() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_min_Int3",
@@ -7142,9 +7121,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows58() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_min_UInt2",
@@ -7229,6 +7205,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows59() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_max_Float4",
@@ -7257,9 +7236,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows59() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_max_uint",
@@ -7344,6 +7320,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows60() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_max_UInt4",
@@ -7372,9 +7351,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows60() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_clamp_Float2",
@@ -7459,6 +7435,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows61() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_clamp_Int3",
@@ -7487,9 +7466,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows61() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_clamp_UInt2",
@@ -7574,6 +7550,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows62() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_sign_Float4",
@@ -7602,9 +7581,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows62() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_sign_Int2",
@@ -7689,6 +7665,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows63() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_floor_Float4",
@@ -7717,9 +7696,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows63() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_ceil_Float2",
@@ -7804,6 +7780,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows64() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_round_Float4",
@@ -7832,9 +7811,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows64() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_trunc_Float2",
@@ -7919,6 +7895,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows65() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_fract_Float4",
@@ -7947,9 +7926,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows65() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_sqrt_Float2",
@@ -8034,6 +8010,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows66() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_inverseSqrt_Float4",
@@ -8062,9 +8041,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows66() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_exp_Float2",
@@ -8149,6 +8125,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows67() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_exp2_Float4",
@@ -8177,9 +8156,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows67() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_log_Float2",
@@ -8264,6 +8240,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows68() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_log2_Float4",
@@ -8292,9 +8271,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows68() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_pow_Float2",
@@ -8379,6 +8355,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows69() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_sin_Float4",
@@ -8407,9 +8386,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows69() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_cos_Float2",
@@ -8494,6 +8470,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows70() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_tan_Float4",
@@ -8522,9 +8501,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows70() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_asin_Float2",
@@ -8609,6 +8585,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows71() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_acos_Float4",
@@ -8637,9 +8616,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows71() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_atan_Float2",
@@ -8724,6 +8700,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows72() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_atan2_Float4",
@@ -8752,9 +8731,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows72() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_sinh_Float2",
@@ -8839,6 +8815,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows73() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_cosh_Float4",
@@ -8867,9 +8846,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows73() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_tanh_Float2",
@@ -8954,6 +8930,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows74() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_saturate_Float4",
@@ -8982,9 +8961,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows74() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_mix_Float2",
@@ -9069,6 +9045,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows75() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_step_Float4",
@@ -9097,9 +9076,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows75() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_smoothstep_Float2",
@@ -9186,6 +9162,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows76() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_fma_Float4",
@@ -9214,9 +9193,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows76() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_countOneBits_uint",
@@ -9301,6 +9277,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows77() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_countOneBits_UInt4",
@@ -9329,9 +9308,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows77() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_reverseBits_uint",
@@ -9417,6 +9393,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows78() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_reverseBits_UInt4",
@@ -9446,9 +9425,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows78() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_length_float",
@@ -9533,6 +9509,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows79() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_distance_Float2",
@@ -9561,9 +9540,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows79() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_reflect_Float2",
@@ -9648,6 +9624,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows80() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_dot_Float4",
@@ -9676,9 +9655,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows80() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_distance_Float4",
@@ -9763,6 +9739,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows81() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_uintBitsToFloat_uint",
@@ -9791,9 +9770,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows81() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"gpu",
 			"__btrc_gpu_require_element_size",
@@ -9884,11 +9860,10 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"unknown",
-			null,
-			[
-			"/* Synchronous release for stack-promoted non-escaping acyclic objects.\n * Never enqueues a stack address onto __btrc_tls.arc_deferred_head so the\n * object is always destroyed before its stack frame unwinds, even when called\n * dynamically during an outer ARC drain or topology guard. */\nstatic inline int __btrc_arc_release_stack(\n        void* object, const __btrc_arc_type* type) {\n    if (!object) return 0;\n    __btrc_arc_header* header = __btrc_arc_header_of(object);\n    const __btrc_arc_type* runtime_type = __btrc_arc_type_of(object, type);\n    header->rc--;\n    int suppress_hook = header->suppress_hook;\n    header->suppress_hook = 0;\n    header->state = __BTRC_ARC_DESTROYING;\n    char parked_error[sizeof __btrc_tls.error_msg];\n    int has_parked = __btrc_tls.error_pending;\n    if (has_parked) {\n        memcpy(parked_error, __btrc_tls.error_msg, sizeof parked_error);\n        __btrc_tls.error_pending = 0;\n    }\n    int prev_draining = __btrc_tls.arc_draining;\n    if (!prev_draining) __btrc_tls.arc_draining",
-			" = 1;\n    if (runtime_type->hook && !suppress_hook)\n        (void)runtime_type->guard(runtime_type->hook, object, NULL, 0);\n    runtime_type->destroy(object);\n    if (__btrc_tls.error_pending)\n        __btrc_arc_raise_unlocked(runtime_type, __btrc_tls.error_msg);\n    if (!prev_draining) __btrc_tls.arc_draining = 0;\n    if (has_parked) {\n        memcpy(__btrc_tls.error_msg, parked_error, sizeof parked_error);\n        __btrc_tls.error_pending = 1;\n    }\n    if (!prev_draining && __btrc_tls.arc_topology_depth == 0)\n        __btrc_arc_drain_deferred(0);\n    return 0;\n}",
-		]));
+			null));
+	}
+
+	private void pushRows82() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_linux_process_thread_count",
@@ -9917,9 +9892,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows82() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_posix_send_nosigpipe",
@@ -10004,6 +9976,9 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
+	}
+
+	private void pushRows83() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_posix_write_no_sigpipe",
@@ -10036,9 +10011,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows83() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_trash_move",
@@ -10125,6 +10097,9 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
+	}
+
+	private void pushRows84() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_posix_protected_stage_source",
@@ -10154,9 +10129,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows84() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_posix_search_access_flag",
@@ -10242,6 +10214,9 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
+	}
+
+	private void pushRows85() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_posix_stat_mode_perm",
@@ -10270,9 +10245,6 @@ class GeneratedRuntimeCatalogData {
 			"safe",
 			null,
 			null));
-	}
-
-	private void pushRows85() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_posix_stat_uid",
@@ -10357,6 +10329,9 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
+	}
+
+	private void pushRows86() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_posix_uid",
@@ -10385,9 +10360,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows86() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_os_set_umask",
@@ -10474,6 +10446,9 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
+	}
+
+	private void pushRows87() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_os_unset_env",
@@ -10504,9 +10479,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows87() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_path_exists",
@@ -10591,6 +10563,9 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
+	}
+
+	private void pushRows88() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_fs_delete",
@@ -10619,9 +10594,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows88() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_fs_directory_close",
@@ -10706,6 +10678,9 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
+	}
+
+	private void pushRows89() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_fs_free",
@@ -10734,9 +10709,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows89() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_fs_known_folder",
@@ -10821,6 +10793,9 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
+	}
+
+	private void pushRows90() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_fs_open_path",
@@ -10849,9 +10824,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows90() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_fs_open_stage_at",
@@ -10936,6 +10908,9 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
+	}
+
+	private void pushRows91() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_fs_remove_recursive_path",
@@ -10964,9 +10939,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows91() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_fs_rename_path",
@@ -11051,6 +11023,9 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
+	}
+
+	private void pushRows92() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_fs_ticks",
@@ -11079,9 +11054,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows92() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_fs_unlock",
@@ -11166,6 +11138,9 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
+	}
+
+	private void pushRows93() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_win_find_executable",
@@ -11194,9 +11169,6 @@ class GeneratedRuntimeCatalogData {
 			"blocking",
 			null,
 			null));
-	}
-
-	private void pushRows93() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_win_pipe_pid",
@@ -11281,6 +11253,9 @@ class GeneratedRuntimeCatalogData {
 			"blocking",
 			null,
 			null));
+	}
+
+	private void pushRows94() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_win_pipe_kill",
@@ -11309,9 +11284,6 @@ class GeneratedRuntimeCatalogData {
 			"blocking",
 			null,
 			null));
-	}
-
-	private void pushRows94() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_win_bg_start",
@@ -11396,6 +11368,9 @@ class GeneratedRuntimeCatalogData {
 			"blocking",
 			null,
 			null));
+	}
+
+	private void pushRows95() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"process",
 			"__btrc_posix_online_cpus",
@@ -11424,9 +11399,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows95() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_posix_dir_fdopen",
@@ -11521,10 +11493,10 @@ class GeneratedRuntimeCatalogData {
 			null,
 			false,
 			"arc",
-			null,
-			[
-			"static inline void* btrc_weak_load(void* weak_handle) {\n    if (!weak_handle) return NULL;\n    __btrc_weak_box* box = (__btrc_weak_box*)weak_handle;\n    if (box->load_state & __BTRC_WEAK_DEAD_BIT) return NULL;\n    void* obj = box->target;\n    if (!obj) return NULL;\n    __btrc_arc_header* header = __btrc_arc_header_of(obj);\n    if (header->state != __BTRC_ARC_LIVE || header->rc <= 0) return NULL;\n    if (header->rc == INT_MAX) {\n        fprintf(stderr, \"btrc: reference count overflow\\n\");\n        exit(1);\n    }\n    header->rc++;\n    if (header->live_witness == obj) header->live_witness = NULL;\n    return obj;\n}",
-		]));
+			null));
+	}
+
+	private void pushRows96() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"weak",
 			"__btrc_weak_load_slot",
@@ -11555,9 +11527,6 @@ class GeneratedRuntimeCatalogData {
 			"arc",
 			null,
 			null));
-	}
-
-	private void pushRows96() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"weak",
 			"__btrc_weak_detach",
@@ -11645,6 +11614,9 @@ class GeneratedRuntimeCatalogData {
 			"arc",
 			null,
 			null));
+	}
+
+	private void pushRows97() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_posix_total_memory_bytes",
@@ -11690,9 +11662,6 @@ class GeneratedRuntimeCatalogData {
 			"io",
 			null,
 			null));
-	}
-
-	private void pushRows97() {
 		self.rows.push(GeneratedRuntimeHelperRow(
 			"os",
 			"__btrc_win_cpu_count",

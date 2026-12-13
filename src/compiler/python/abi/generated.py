@@ -96,6 +96,12 @@ HOSTED_FUNCTION_ROWS: tuple[GeneratedHostedFunctionRow, ...] = (
         parameters=(GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None),),
     ),
     GeneratedHostedFunctionRow(
+        name='__btrc_allocation_count',
+        origin='runtime',
+        result=GeneratedAbiTypeRow('unsigned long long', 0, False, ()),
+        parameters=(),
+    ),
+    GeneratedHostedFunctionRow(
         name='__btrc_apple_preferred_languages',
         origin='runtime',
         result=GeneratedAbiTypeRow('size_t', 0, False, ()),
@@ -3409,6 +3415,7 @@ HOSTED_FUNCTION_NAMES: tuple[str, ...] = (
     'GetFileAttributesA',
     'RemoveDirectoryA',
     '_Exit',
+    '__btrc_allocation_count',
     '__btrc_apple_preferred_languages',
     '__btrc_apple_process_thread_count',
     '__btrc_arc_collect_idle',
@@ -18540,7 +18547,7 @@ HOSTED_PLATFORM_TARGETS: MappingProxyType[str, GeneratedPlatformTargetRow] = Map
 HOSTED_STDLIB_SOURCE_MARKER = 'compiler:stdlib'
 HOSTED_USER_SOURCE_MARKER = 'compiler:user'
 HOSTED_GENERIC_ARGUMENT_NESTING_LIMIT = 32
-HOSTED_ABI_FINGERPRINT = 'ee7210b7eb950db4e8c01eb96960e1c8ac7e15b39ce874472141fbaae3d87ebd'
+HOSTED_ABI_FINGERPRINT = 'f4fe34ee7d6f98f38110be493c8b8c49e280c634b032e1b2a97e5e2ecf64c3d5'
 
 TARGET_ROWS: tuple[GeneratedTargetRow, ...] = (
     GeneratedTargetRow(

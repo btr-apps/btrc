@@ -101,15 +101,19 @@ mounts as a `ThemedPrefabHost`: a GPU view drawn by a `UISurface` in a
 container sized to the prefab, sitting among the window's native views. The
 host lays the prefab out, records its commands with the window's theme
 tokens, publishes its elements through `AccessibilityBridge`, routes the
-input method to a prefab with `textInput()`, routes keys to the host last
-pressed, and redraws when a command it can run changes state. A themed
+input method to a prefab with `textInput()`, routes keys to the control
+that has keyboard focus (`ThemedFocus`: one element of one host, moved by
+a press and cleared by a key a native editor owns), which draws the
+theme's focus ring, and redraws when a command it can run changes state.
+A themed
 prefab's slots go through `PrefabBindings.placeSlot`: a use of a prefab
 with a themed renderer draws on the same surface, and anything else is a
 native view placed over the element the slot reserves. A prefab without a
-themed renderer mounts natively whatever the setting says. The fonts come
-from `UIPresentations.useFonts`, or the system's on first use, which loads
-on the UI thread; an app that mounts themed prefabs from a UI callback
-calls `useFonts` at startup.
+themed renderer mounts natively whatever the setting says. The fonts load
+on a background task, started by `UIPresentations.useFonts` at startup or
+else by the first themed prefab; until they arrive a host lays out with
+estimated text measures and draws its placeholder state, then lays out and
+draws again.
 
 A `.prefab.toml` composes other prefabs, so a client prefab built from
 stdlib prefabs works in both modes without extra code:

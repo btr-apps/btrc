@@ -1,0 +1,39 @@
+//! Counters the runtime keeps while the program runs, cheap enough to stay
+//! on in every build, so tests can gate on them.
+//!
+//! `RuntimeCounters.allocations()` counts the heap blocks the runtime's
+//! allocator has handed out: objects, closures, collection storage, string
+//! copies and the string registry's tables. A frame that allocates nothing
+//! leaves it where it was.
+//!
+//! @example
+//!     import Library.Core.Memory.RuntimeCounters;
+//!
+//!     int main() {
+//!     	unsigned long long before = RuntimeCounters.allocations();
+//!     	Vector<int> values = [];
+//!     	for (int i = 0; i < 64; i++) { values.push(i); }
+//!     	unsigned long long grown = RuntimeCounters.allocations();
+//!     	int total = 0;
+//!     	for (int i = 0; i < values.length; i++) { total += values.get(i); }
+//!     	bool steady = RuntimeCounters.allocations() == grown;
+//!     	return grown > before && steady && total == 2016 ? 0 : 1;
+//!     }
+
+/// The runtime's own counters.
+class RuntimeCounters {
+	/// The heap blocks the runtime has allocated since the program started,
+	/// across every thread. Each allocation adds one with a relaxed atomic
+	/// add; the count never goes down, so compare two readings to count what
+	/// happened between them.
+	///
+	/// @returns the allocations so far
+	class unsigned long long allocations() { return __btrc_allocation_count(); }
+
+	/// The allocations a piece of work made: the count now, less an earlier
+	/// reading.
+	///
+	/// @param since a reading of `allocations()` taken before the work
+	/// @returns the allocations since that reading
+	class unsigned long long allocationsSince(unsigned long long since) { return __btrc_allocation_count() - since; }
+}

@@ -48,14 +48,17 @@ class UIFontSet implements IUITextMeasure {
 	/// name `path(0)` reports
 	/// @param data a font's bytes (TrueType, OpenType, WOFF or WOFF2), or
 	/// null to read a file
+	/// @param pending with no path and no data, true for a set with no font
+	/// yet, which reads nothing and measures by estimate until `adopt` gives
+	/// it its fonts
 	/// @throws when no font is given and the system's cannot be found, or
 	/// the file cannot be read, or the bytes are not a font
-	public UIFontSet(string path = "", Bytes? data = null) {
+	public UIFontSet(string path = "", Bytes? data = null, bool pending = false) {
 		if (data != null) {
 			self.addBytes(data, path.isEmpty() ? "font" : path);
 		} else if (!path.isEmpty()) {
 			self.add(path);
-		} else {
+		} else if (!pending) {
 			Bytes? system = SystemFontProvider.read();
 			if (system == null) { throw "UIFontSet: no system interface font found; pass a font file or its bytes"; }
 			self.addBytes(system, SystemFontProvider.path() ?? "system-ui");
@@ -74,8 +77,40 @@ class UIFontSet implements IUITextMeasure {
 	/// @throws when the bytes are not a font
 	class UIFontSet fromBytes(Bytes data, string name = "font") { return UIFontSet(name, data); }
 
-	/// The file that supplies the system interface font. On Linux, desktop
-	/// font settings select the default sans-serif face.
+	// The UI checker follows the constructor's loading branches, which a
+	// pending set never takes: making one reads and unpacks nothing.
+	/// A set with no font yet, for text that lays out before its fonts have
+	/// loaded: it reads no file, measures with estimates (`isPending` is
+	/// true) and draws no text until `adopt` gives it the fonts another set
+	/// loaded, for instance on a background task.
+	///
+	/// @returns the set
+	@ui(allowBlocking)
+	class UIFontSet pending() { return UIFontSet("", null, true); }
+
+	/// Whether the set has no font yet, so its measures are estimates: an
+	/// advance of 0.6 of the size per character, a line height of 1.2 of it
+	/// and an ascent of 0.9 of it.
+	public bool isPending {
+		get { return self._names.isEmpty(); }
+	}
+
+	/// Takes every font of `loaded`, a set made elsewhere, such as on a
+	/// background task, so a pending set (and every arena and renderer that
+	/// holds it) measures and draws with them from now on. The advance cache
+	/// starts over; text measured by estimate before must be measured again.
+	///
+	/// @param loaded the set whose fonts this one takes; it keeps them too
+	public void adopt(UIFontSet loaded) {
+		for (int index = 0; index < loaded._names.length; index++) {
+			self._names.push(loaded._names.get(index));
+			self._files.push(loaded._files.get(index));
+		}
+		self.clearAdvances();
+	}
+
+	/// The file the system interface font is read from: the first existing
+	/// file among the places macOS, iOS, Linux, Windows and Android keep it.
 	///
 	/// @returns the path, or null when none exists, and always in a browser,
 	/// which has no font files
@@ -206,10 +241,11 @@ class UIFontSet implements IUITextMeasure {
 		int end = start + length;
 		int position = start;
 		float total = 0.0f;
+		bool estimate = self.isPending;
 		while (position < end) {
 			int codepoint = UTF8.decode(text, end, &position);
 			if (codepoint < 0) { break; }
-			total += self.advance(font, pixels, codepoint);
+			total += estimate ? (float)pixels * 0.6f : self.advance(font, pixels, codepoint);
 		}
 		return total / self._scale;
 	}
@@ -220,6 +256,7 @@ class UIFontSet implements IUITextMeasure {
 	/// @param size the font size in points
 	/// @returns the distance between baselines
 	public float lineHeight(int font, float size) {
+		if (self.isPending) { return size * 1.2f; }
 		var metrics = self.face(font, self.pixelSize(size)).metrics();
 		return (float)metrics.heightFixed() / 64.0f / self._scale;
 	}
@@ -230,6 +267,7 @@ class UIFontSet implements IUITextMeasure {
 	/// @param size the font size in points
 	/// @returns the ascent
 	public float ascent(int font, float size) {
+		if (self.isPending) { return size * 0.9f; }
 		var metrics = self.face(font, self.pixelSize(size)).metrics();
 		return (float)metrics.ascenderFixed() / 64.0f / self._scale;
 	}

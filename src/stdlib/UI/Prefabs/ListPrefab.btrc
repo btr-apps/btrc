@@ -211,6 +211,7 @@ class ThemedList implements IThemedPrefab {
 			else if (self._press.holds(row)) { commands.rectangle(layout.boxOf(row), ThemedPaint.color(tokens, "control.pressed"), ThemedPaint.radius(tokens, "radius.small"), 1); }
 			ThemedPaint.text(commands, layout, UIIds.child(row, "text"), tokens, "text.primary");
 		}
+		ThemedPaint.focusRing(commands, layout, self._id, box, tokens);
 	}
 
 	/// A list whose items are its rows, the selected one marked.

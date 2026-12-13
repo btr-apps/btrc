@@ -126,6 +126,7 @@ class ThemedButton implements IThemedPrefab {
 		}
 		string ink = !enabled ? "text.disabled" : (role == "primary" ? "text.on_primary" : (role == "destructive" ? "text.on_danger" : "text.primary"));
 		ThemedPaint.text(commands, layout, UIIds.child(self._id, "title"), tokens, ink);
+		ThemedPaint.focusRing(commands, layout, self._id, box, tokens);
 	}
 
 	/// A button with the title as its label and the chord as its hint.

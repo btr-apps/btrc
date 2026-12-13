@@ -134,6 +134,7 @@ class ThemedToggle implements IThemedPrefab {
 		float x = on ? track.x + track.width - knob - 2.0f : track.x + 2.0f;
 		commands.rectangle(BoundingBoxes.of(x, track.y + 2.0f, knob, knob), ThemedPaint.color(tokens, on ? "text.on_primary" : "text.secondary"), knob / 2.0f, 2);
 		ThemedPaint.text(commands, layout, UIIds.child(self._id, "title"), tokens, enabled ? "text.primary" : "text.disabled");
+		ThemedPaint.focusRing(commands, layout, self._id, track, tokens);
 	}
 
 	/// A switch, checked when on.

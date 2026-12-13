@@ -172,6 +172,7 @@ class ThemedTabs implements IThemedPrefab {
 			if (self._press.holds(tab)) { commands.rectangle(box, ThemedPaint.color(tokens, "control.pressed"), ThemedPaint.radius(tokens, "radius.small"), 1); }
 			if (selected) { commands.rectangle(BoundingBoxes.of(box.x, box.y + box.height - 2.0f, box.width, 2.0f), ThemedPaint.color(tokens, "accent.primary"), 1.0f, 2); }
 			ThemedPaint.text(commands, layout, UIIds.child(tab, "title"), tokens, selected ? "text.primary" : "text.secondary");
+			if (selected) { ThemedPaint.focusRing(commands, layout, self._id, box, tokens); }
 		}
 	}
 

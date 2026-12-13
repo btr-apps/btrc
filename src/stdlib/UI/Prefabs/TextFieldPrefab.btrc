@@ -151,7 +151,8 @@ class ThemedTextField implements IThemedPrefab, IThemedTextInput {
 		float radius = ThemedPaint.radius(tokens, "radius.small");
 		commands.rectangle(box, ThemedPaint.color(tokens, "surface.sunken"), radius, 1);
 		commands.border(box, ThemedPaint.color(tokens, "control.border"), 1.0f, radius, 1);
-		if (self._focused) { ThemedPaint.focus(commands, box, tokens); }
+		bool focused = self._focused && ThemedPaint.focused(layout, self._id);
+		if (focused) { ThemedPaint.focusRing(commands, layout, self._id, box, tokens); }
 		bool empty = (self._props.text("text") + self._composing).isEmpty();
 		ThemedPaint.text(commands, layout, self.label(), tokens, empty ? "text.secondary" : "text.primary");
 		BoundingBox caret = self.caret(layout);
@@ -162,7 +163,7 @@ class ThemedTextField implements IThemedPrefab, IThemedTextInput {
 			float share = text.width * (float)self._composing.length / (float)self.shown().length;
 			commands.rectangle(BoundingBoxes.of(text.x + text.width - share, text.y + text.height, share, 1.0f), ThemedPaint.color(tokens, "text.accent"), 0.0f, 2);
 		}
-		if (self._focused) { commands.rectangle(caret, ThemedPaint.color(tokens, "text.accent"), 0.0f, 3); }
+		if (focused) { commands.rectangle(caret, ThemedPaint.color(tokens, "text.accent"), 0.0f, 3); }
 	}
 
 	/// A text field whose value is the text.
