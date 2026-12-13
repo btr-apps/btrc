@@ -76,11 +76,21 @@ class TelemetryCommandBridge implements ICommandObserver {
 	}
 }
 
+/// Weak wrapper holding the attached `Commands` dispatcher so
+/// `Telemetry.attach` never pins an application's command graph alive.
+class TelemetryCommandsRef {
+	/// Weak reference to the attached command dispatcher.
+	public weak Commands? target = null;
+
+	/// Creates a weak holder for `commands`.
+	public TelemetryCommandsRef(Commands commands) { self.target = commands; }
+}
+
 /// Process-wide opt-in telemetry facade.
 class Telemetry {
 	private class SessionRecorder? _active = null;
 	private class TelemetryCommandBridge? _bridge = null;
-	private class Commands? _commands = null;
+	private class TelemetryCommandsRef? _commands = null;
 	private class string _attachedApp = "";
 	private class string _attachedVersion = "";
 	private class int _attachedDisplayHz = 60;
@@ -183,7 +193,8 @@ class Telemetry {
 	/// @param displayHz active display refresh rate in Hertz
 	/// @param databasePath optional custom local DB path (`""` uses default state dir)
 	class void attach(string app, Commands commands, string version = "", int displayHz = 60, string databasePath = "") {
-		var prevCommands = Telemetry._commands;
+		var prevRef = Telemetry._commands;
+		Commands? prevCommands = prevRef != null ? prevRef.target : null;
 		var prevBridge = Telemetry._bridge;
 		if (prevCommands != null && prevBridge != null) { prevCommands.forget(prevBridge); }
 		Telemetry._attachedApp = app;
@@ -192,7 +203,7 @@ class Telemetry {
 		Telemetry._attachedDbPath = databasePath;
 		var bridge = TelemetryCommandBridge();
 		Telemetry._bridge = bridge;
-		Telemetry._commands = commands;
+		Telemetry._commands = TelemetryCommandsRef(commands);
 		commands.observe(bridge);
 		if (Telemetry.isEnabled()) {
 			Telemetry.openAttachedSessionAsync();
@@ -201,7 +212,8 @@ class Telemetry {
 
 	/// Detaches the command bridge and closes any active session asynchronously. `@ui`-safe.
 	class void detachAsync() {
-		var prevCommands = Telemetry._commands;
+		var prevRef = Telemetry._commands;
+		Commands? prevCommands = prevRef != null ? prevRef.target : null;
 		var prevBridge = Telemetry._bridge;
 		if (prevCommands != null && prevBridge != null) { prevCommands.forget(prevBridge); }
 		Telemetry._commands = null;
@@ -216,7 +228,8 @@ class Telemetry {
 
 	/// Detaches the command bridge and flushes/closes any active session synchronously.
 	class void detach() {
-		var prevCommands = Telemetry._commands;
+		var prevRef = Telemetry._commands;
+		Commands? prevCommands = prevRef != null ? prevRef.target : null;
 		var prevBridge = Telemetry._bridge;
 		if (prevCommands != null && prevBridge != null) { prevCommands.forget(prevBridge); }
 		Telemetry._commands = null;

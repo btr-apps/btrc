@@ -228,7 +228,7 @@ class GoalPlayOptions {
 /// Executes journeys deterministically through `Core.Commands` inside a `GoalSandbox`.
 class GoalPlayer {
 	private GoalManifest _manifest;
-	private Commands _commands;
+	private weak Commands? _commands = null;
 	private SessionStore? _store;
 	private Map<string, IGoalPlaybook> _playbooks = {};
 	private Vector<IGoalPlayObserver> _observers = [];
@@ -381,7 +381,8 @@ class GoalPlayer {
 		string sid = rec != null ? rec.sessionId() : "";
 		self._recorder = null;
 		if (rec != null) {
-			rec.detachCommands(self._commands);
+			Commands? commands = self._commands;
+			if (commands != null) { rec.detachCommands(commands); }
 			rec.close();
 		}
 		var result = GoalPlayResult(self._journeyId, self._variant, sid, terminalState, self._stepsRun, self._stepsPassed, self._stepsFailed, elapsedMs, self._error);
@@ -426,7 +427,8 @@ class GoalPlayer {
 		var store = self._store;
 		if (store != null) {
 			recorder = SessionRecorder.open(sessionOpts, SQLiteSessionSink(store, false));
-			recorder.attachCommands(self._commands);
+			Commands? commands = self._commands;
+			if (commands != null) { recorder.attachCommands(commands); }
 		}
 		self._sandbox = sandbox;
 		self._ownsSandbox = ownsSandbox;
@@ -539,29 +541,35 @@ class GoalPlayer {
 			ok = false;
 			msg = f"step {idx} ({cmdName}) has invalid JSON args";
 		} else {
-			long long revBefore = self._commands.revision;
-			var outcome = self._commands.invoke(cmdName, args, COMMAND_SOURCE_SCRIPT);
-			bool invokedOk = outcome.kind == OUTCOME_DONE || outcome.kind == OUTCOME_PENDING;
-			if (invokedOk != spec.expectOk) {
+			Commands? commands = self._commands;
+			if (commands == null) {
 				ok = false;
-				msg = f"step {idx} ({cmdName}) expected ok={spec.expectOk}, got {outcome.reason}";
-			} else if (invokedOk && !self.checkExpectedValue(outcome.result, spec.expectKey, spec.expectValue)) {
-				ok = false;
-				msg = f"step {idx} ({cmdName}) result mismatch for key '{spec.expectKey}'";
-			}
-
-			var entry = self._commands.registry.entry(cmdName);
-			if (ok && self._recordUndoCheck && entry != null && entry.spec.kind == COMMAND_EDIT && self._commands.revision > revBefore) {
-				var undone = self._commands.invoke("history.undo", null, COMMAND_SOURCE_SCRIPT);
-				bool undoOk = undone.kind == OUTCOME_DONE;
-				var redone = undoOk ? self._commands.invoke("history.redo", null, COMMAND_SOURCE_SCRIPT) : CommandOutcome.rejected("undo failed");
-				bool redoOk = undoOk && redone.kind == OUTCOME_DONE;
-				if (redoOk) {
-					self.recordAndCollectCheck(actionId, CHECK_UNDO, CHECK_STATUS_PASS, "undo/redo round-trip passed");
-				} else {
-					self.recordAndCollectCheck(actionId, CHECK_UNDO, CHECK_STATUS_FAIL, f"undo/redo failed: {undone.reason} {redone.reason}");
+				msg = f"step {idx} ({cmdName}) failed: command dispatcher is closed";
+			} else {
+				long long revBefore = commands.revision;
+				var outcome = commands.invoke(cmdName, args, COMMAND_SOURCE_SCRIPT);
+				bool invokedOk = outcome.kind == OUTCOME_DONE || outcome.kind == OUTCOME_PENDING;
+				if (invokedOk != spec.expectOk) {
 					ok = false;
-					msg = f"step {idx} ({cmdName}) failed undo/redo round-trip";
+					msg = f"step {idx} ({cmdName}) expected ok={spec.expectOk}, got {outcome.reason}";
+				} else if (invokedOk && !self.checkExpectedValue(outcome.result, spec.expectKey, spec.expectValue)) {
+					ok = false;
+					msg = f"step {idx} ({cmdName}) result mismatch for key '{spec.expectKey}'";
+				}
+
+				var entry = commands.registry.entry(cmdName);
+				if (ok && self._recordUndoCheck && entry != null && entry.spec.kind == COMMAND_EDIT && commands.revision > revBefore) {
+					var undone = commands.invoke("history.undo", null, COMMAND_SOURCE_SCRIPT);
+					bool undoOk = undone.kind == OUTCOME_DONE;
+					var redone = undoOk ? commands.invoke("history.redo", null, COMMAND_SOURCE_SCRIPT) : CommandOutcome.rejected("undo failed");
+					bool redoOk = undoOk && redone.kind == OUTCOME_DONE;
+					if (redoOk) {
+						self.recordAndCollectCheck(actionId, CHECK_UNDO, CHECK_STATUS_PASS, "undo/redo round-trip passed");
+					} else {
+						self.recordAndCollectCheck(actionId, CHECK_UNDO, CHECK_STATUS_FAIL, f"undo/redo failed: {undone.reason} {redone.reason}");
+						ok = false;
+						msg = f"step {idx} ({cmdName}) failed undo/redo round-trip";
+					}
 				}
 			}
 		}
@@ -638,9 +646,10 @@ class GoalPlayer {
 				sessionOpts.useAsyncScheduler = false;
 				SessionRecorder recorder = SessionRecorder.disabled(self._manifest.app, options.sessionKind);
 				var store = self._store;
+				Commands? commands = self._commands;
 				if (store != null) {
 					recorder = SessionRecorder.open(sessionOpts, SQLiteSessionSink(store, false));
-					recorder.attachCommands(self._commands);
+					if (commands != null) { recorder.attachCommands(commands); }
 				}
 				self._journeyId = journeyId;
 				self._variant = options.variant;
@@ -657,7 +666,12 @@ class GoalPlayer {
 				for life in self._lifecycles { life.onPlaybackStarted(journeyId, options.variant, sandbox); }
 				bool ok = false;
 				try {
-					ok = self._playbooks.get(journeyId).play(sandbox, self._commands, recorder, options.variant);
+					if (commands == null) {
+						ok = false;
+						self._error = "command dispatcher is closed";
+					} else {
+						ok = self._playbooks.get(journeyId).play(sandbox, commands, recorder, options.variant);
+					}
 				} catch (string error) {
 					ok = false;
 					self._error = error;

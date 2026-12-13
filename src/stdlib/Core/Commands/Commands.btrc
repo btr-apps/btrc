@@ -258,7 +258,7 @@ class CommandConfirmation {
 /// it; other handlers perform each update and the session merges their
 /// edits.
 class CommandSession {
-	private Commands _commands;
+	private weak Commands? _commands = null;
 	private CommandEntry _entry;
 	private CommandSource _source;
 	private HistoryStep? _step = null;
@@ -333,7 +333,8 @@ class CommandSession {
 	/// @param field the declared number to vary
 	/// @returns true when ready, false with the reason in `numberError`
 	public bool prepareNumber(JSONValue seed, string field) {
-		if (!self.open || !self._commands.ownsSession(self)) { return self.refuseNumber("the session has ended"); }
+		Commands? commands = self._commands;
+		if (!self.open || commands == null || !commands.ownsSession(self)) { return self.refuseNumber("the session has ended"); }
 		if (self._previewed || self._step != null || self._updatingNumber) { return self.refuseNumber("the session already started"); }
 		var handler = self._entry.numberPreview;
 		if (handler == null) { return self.refuseNumber("the edit has no numeric preview"); }
@@ -361,7 +362,7 @@ class CommandSession {
 			if (!state.isEnabled()) { return self.refuseNumber(state.reason); }
 			if (!self.open) { return self.refuseNumber("the session has ended"); }
 			self._fixedArguments = fixed;
-			self._numberRevision = self._commands.revision;
+			self._numberRevision = commands.revision;
 			self._numberField = bounds;
 			self._previewed = true;
 			if (!handler.prepareNumber(values, field, CommandContext(self._source, true))) {
@@ -380,11 +381,12 @@ class CommandSession {
 	/// @param value the new preview value
 	/// @returns true on success, false after cancellation with `numberError`
 	public bool updateNumber(double value) {
+		Commands? commands = self._commands;
 		var field = self._numberField;
 		var handler = self._entry.numberPreview;
-		if (!self.open || field == null || handler == null) { return self.refuseNumber("no numeric preview is active"); }
+		if (!self.open || commands == null || field == null || handler == null) { return self.refuseNumber("no numeric preview is active"); }
 		if (self._updatingNumber) { return self.refuseNumber("the preview is already updating"); }
-		if (self._commands.revision != self._numberRevision) { return self.refuseNumber("the document changed during the preview"); }
+		if (commands.revision != self._numberRevision) { return self.refuseNumber("the document changed during the preview"); }
 		if (!self.acceptsNumber(field, value)) { return self.refuseNumber("the preview value is outside its range"); }
 		self._updatingNumber = true;
 		try {
@@ -400,7 +402,8 @@ class CommandSession {
 	/// @param args the arguments so far
 	/// @returns done, or why the update was rejected
 	public CommandOutcome update(JSONValue? args) {
-		if (!self.open) { return CommandOutcome.rejected("the session has ended"); }
+		Commands? commands = self._commands;
+		if (!self.open || commands == null) { return CommandOutcome.rejected("the session has ended"); }
 		if (self.numberPrepared || self._updatingNumber) {
 			self.refuseNumber("a prepared preview requires updateNumber");
 			return CommandOutcome.rejected(self._numberError);
@@ -413,12 +416,14 @@ class CommandSession {
 		if (preview != null) {
 			preview.preview(values, CommandContext(self._source, true));
 			self._previewed = true;
-			return self._commands.settled(OUTCOME_DONE);
+			return commands.settled(OUTCOME_DONE);
 		}
 		return self.perform(values);
 	}
 
 	private CommandOutcome perform(CommandArguments values) {
+		Commands? commands = self._commands;
+		if (commands == null) { return CommandOutcome.rejected("the session has ended"); }
 		var command = self._entry.command;
 		if (command == null) { return CommandOutcome.rejected(f"{self.name} cannot run"); }
 		var result = command.perform(values, CommandContext(self._source, true));
@@ -431,21 +436,21 @@ class CommandSession {
 		var snapshots = self._entry.spec.snapshotSource;
 		var before = self._before;
 		if (edit == null && snapshots != null && before != null) { edit = SnapshotEdit(snapshots, before, snapshots.capture()); }
-		if (self._commands.delegatesHistory) {
-			self._commands.changed();
+		if (commands.delegatesHistory) {
+			commands.changed();
 		} else if (edit != null) {
 			var step = self._step;
 			if (step == null) {
 				var spec = self._entry.spec;
-				step = self._commands.history.open(spec.title, spec.caption, spec.name);
+				step = commands.history.open(spec.title, spec.caption, spec.name);
 				step.source = CommandSources.name(self._source);
 				self._step = step;
 			}
 			step.absorb(edit);
 			step.selection = result.selection;
-			self._commands.changed();
+			commands.changed();
 		}
-		var outcome = self._commands.settled(OUTCOME_DONE);
+		var outcome = commands.settled(OUTCOME_DONE);
 		var value = result.value;
 		if (value != null) { outcome.result = value; }
 		return outcome;
@@ -461,7 +466,8 @@ class CommandSession {
 	/// The default removes the preview before calling `perform`.
 	/// @returns the outcome; a rejection cancels the session
 	public CommandOutcome commit(JSONValue? args, bool promotePreview = false) {
-		if (!self.open) { return CommandOutcome.rejected("the session has ended"); }
+		Commands? commands = self._commands;
+		if (!self.open || commands == null) { return CommandOutcome.rejected("the session has ended"); }
 		if (self._updatingNumber) {
 			self.refuseNumber("the preview is already updating");
 			return CommandOutcome.rejected(self._numberError);
@@ -473,7 +479,7 @@ class CommandSession {
 			return CommandOutcome.rejected(problem);
 		}
 		var preview = self._entry.preview;
-		if (promotePreview && (!self._commands.delegatesHistory || preview == null)) {
+		if (promotePreview && (!commands.delegatesHistory || preview == null)) {
 			self.cancel();
 			return CommandOutcome.rejected("preview promotion requires a project history and a preview handler");
 		}
@@ -486,7 +492,7 @@ class CommandSession {
 			var values = spec.complete(args);
 			var field = self._numberField;
 			if (field != null) {
-				if (self._commands.revision != self._numberRevision || self.fixedArguments(values, field.name) != self._fixedArguments) {
+				if (commands.revision != self._numberRevision || self.fixedArguments(values, field.name) != self._fixedArguments) {
 					self.refuseNumber("the preview target changed");
 					return CommandOutcome.rejected(self._numberError);
 				}
@@ -503,31 +509,32 @@ class CommandSession {
 			outcome = self.perform(values);
 		} catch (string error) {
 			self.cancel();
-			return self._commands.report(spec.name, args, self._source, CommandOutcome.failed(error));
+			return commands.report(spec.name, args, self._source, CommandOutcome.failed(error));
 		}
 		if (!outcome.ok()) {
 			self.cancel();
-			return self._commands.report(spec.name, args, self._source, outcome);
+			return commands.report(spec.name, args, self._source, outcome);
 		}
 		self.open = false;
-		self._commands.sessionEnded(self);
+		commands.sessionEnded(self);
 		var step = self._step;
-		if (step != null) { self._commands.recordStep(step); }
-		return self._commands.report(spec.name, args, self._source, self._commands.settled(OUTCOME_DONE));
+		if (step != null) { commands.recordStep(step); }
+		return commands.report(spec.name, args, self._source, commands.settled(OUTCOME_DONE));
 	}
 
 	/// Abandons the interaction: removes the preview, or undoes the updates, newest first.
 	public void cancel() {
 		if (!self.open) { return; }
 		self.open = false;
-		self._commands.sessionEnded(self);
+		Commands? commands = self._commands;
+		if (commands != null) { commands.sessionEnded(self); }
 		var preview = self._entry.preview;
 		if (preview != null && self._previewed) { preview.cancelPreview(CommandContext(self._source, true)); }
 		var step = self._step;
 		if (step == null) { return; }
 		for (int index = step.edits.length - 1; index >= 0; index--) { step.edits.get(index).undo(); }
 		self._step = null;
-		self._commands.changed();
+		if (commands != null) { commands.changed(); }
 	}
 }
 
@@ -1220,11 +1227,31 @@ class Commands {
 		self._confirmations.clear();
 		self.refreshDigest();
 	}
+
+	/// Releases all registered command handlers, observers, history, and document
+	/// references so owners can tear down app-level command graphs deterministically
+	/// on the owning thread. Idempotent.
+	public void close() {
+		var open = self._session;
+		self._session = null;
+		if (open != null) { open.cancel(); }
+		self._pendingHistory = null;
+		self._transaction = null;
+		self._transactionDepth = 0;
+		self._observers.clear();
+		self._confirmations.clear();
+		self._historyResults.clear();
+		self.history.clear();
+		self.registry.clear();
+		self.document = null;
+		self._authority = null;
+		self._preparation = null;
+	}
 }
 
 /// The built-in `history.undo` and `history.redo` commands.
 class HistoryCommand implements ICommand {
-	private Commands _commands;
+	private weak Commands? _commands = null;
 	private bool _redo;
 
 	/// The undo or redo command of `commands`.
@@ -1241,9 +1268,11 @@ class HistoryCommand implements ICommand {
 	/// @param args unused
 	/// @returns the availability
 	public CommandAvailability availability(CommandArguments? args) {
-		if (!self._commands.pendingHistoryJob.isEmpty()) { return CommandAvailability.disabled("a project history operation is in progress"); }
+		Commands? commands = self._commands;
+		if (commands == null) { return CommandAvailability.disabled("command dispatcher is closed"); }
+		if (!commands.pendingHistoryJob.isEmpty()) { return CommandAvailability.disabled("a project history operation is in progress"); }
 		bool can = false;
-		try { can = self._redo ? self._commands.canRedo : self._commands.canUndo; }
+		try { can = self._redo ? commands.canRedo : commands.canUndo; }
 		catch (string error) { return CommandAvailability.disabled(error); }
 		return can ? CommandAvailability.enabled() : CommandAvailability.disabled(self._redo ? "there is nothing to redo" : "there is nothing to undo");
 	}
@@ -1258,7 +1287,7 @@ class HistoryCommand implements ICommand {
 
 /// The `history.status` query of a dispatcher that can prepare replay jobs.
 class HistoryStatus implements IQuery {
-	private Commands _commands;
+	private weak Commands? _commands = null;
 
 	/// Binds the status query to its originating dispatcher.
 	public HistoryStatus(Commands commands) { self._commands = commands; }
@@ -1268,12 +1297,16 @@ class HistoryStatus implements IQuery {
 	/// @param args the completed arguments
 	/// @returns what `Commands.historyStatus` returns
 	/// @throws what `Commands.historyStatus` throws
-	public JSONValue read(CommandArguments args) { return self._commands.historyStatus(args.text("job")); }
+	public JSONValue read(CommandArguments args) {
+		Commands? commands = self._commands;
+		if (commands == null) { throw "command dispatcher is closed"; }
+		return commands.historyStatus(args.text("job"));
+	}
 }
 
 /// The built-in `history.list` query.
 class HistoryList implements IQuery {
-	private Commands _commands;
+	private weak Commands? _commands = null;
 
 	/// The history query of `commands`.
 	///
@@ -1284,12 +1317,16 @@ class HistoryList implements IQuery {
 	///
 	/// @param args unused
 	/// @returns the steps, position and dirty state
-	public JSONValue read(CommandArguments args) { return self._commands.historyState(); }
+	public JSONValue read(CommandArguments args) {
+		Commands? commands = self._commands;
+		if (commands == null) { throw "command dispatcher is closed"; }
+		return commands.historyState();
+	}
 }
 
 /// The built-in `commands.state` query.
 class StateList implements IQuery {
-	private Commands _commands;
+	private weak Commands? _commands = null;
 
 	/// The state query of `commands`.
 	///
@@ -1302,14 +1339,16 @@ class StateList implements IQuery {
 	/// @returns a list of states
 	public JSONValue read(CommandArguments args) {
 		var states = JSONValue.makeArray();
-		for state in self._commands.registry.stateOfAll() { states.push(state.toJSON()); }
+		Commands? commands = self._commands;
+		if (commands == null) { return states; }
+		for state in commands.registry.stateOfAll() { states.push(state.toJSON()); }
 		return states;
 	}
 }
 
 /// The built-in `document.digest` query.
 class DigestQuery implements IQuery {
-	private Commands _commands;
+	private weak Commands? _commands = null;
 
 	/// The digest query of `commands`.
 	///
@@ -1321,11 +1360,13 @@ class DigestQuery implements IQuery {
 	/// @param args unused
 	/// @returns the object
 	public JSONValue read(CommandArguments args) {
+		Commands? commands = self._commands;
+		if (commands == null) { throw "command dispatcher is closed"; }
 		var json = JSONValue.makeObject();
-		json.set("digest", JSONValue.makeString(self._commands.digest()));
-		json.set("revision", JSONValue.makeIntegral((double)self._commands.revision));
-		json.set("position", JSONValue.makeIntegral((double)self._commands.position));
-		json.set("dirty", JSONValue.makeBool(self._commands.isDirty));
+		json.set("digest", JSONValue.makeString(commands.digest()));
+		json.set("revision", JSONValue.makeIntegral((double)commands.revision));
+		json.set("position", JSONValue.makeIntegral((double)commands.position));
+		json.set("dirty", JSONValue.makeBool(commands.isDirty));
 		return json;
 	}
 }

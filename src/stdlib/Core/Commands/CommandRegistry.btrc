@@ -252,4 +252,11 @@ class CommandRegistry {
 		for entry in self._entries { states.push(self.state(entry.spec.name)); }
 		return states;
 	}
+
+	/// Removes all registered commands, queries, and identifier domains.
+	public void clear() {
+		self._entries.clear();
+		self._index.clear();
+		self._domains.clear();
+	}
 }

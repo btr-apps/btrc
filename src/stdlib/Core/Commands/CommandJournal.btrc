@@ -31,7 +31,7 @@ class CommandJournal implements ICommandObserver {
 	public IJournalSink? sink = null;
 	/// Whether queries are recorded too; off by default because they change nothing.
 	public bool includeQueries = false;
-	private Commands _commands;
+	private weak Commands? _commands = null;
 	private Vector<JSONValue> _entries = [];
 	private Vector<JSONValue> _held = [];
 
@@ -63,7 +63,9 @@ class CommandJournal implements ICommandObserver {
 	///
 	/// @param event what happened
 	public void commandEvent(CommandEvent event) {
-		bool command = self._commands.registry.spec(event.name) != null;
+		Commands? commands = self._commands;
+		if (commands == null) { return; }
+		bool command = commands.registry.spec(event.name) != null;
 		bool move = event.kind == COMMAND_EVENT_UNDONE || event.kind == COMMAND_EVENT_REDONE;
 		if (move) {
 			/* An undo that only cancelled an open session moved no step. */
@@ -72,7 +74,7 @@ class CommandJournal implements ICommandObserver {
 			return;
 		}
 		if (!command) {
-			if (self._commands.inTransaction) { return; }
+			if (commands.inTransaction) { return; }
 			/* A transaction ended: keep its commands when it was done. */
 			if (event.kind == COMMAND_EVENT_PERFORMED && self._held.length > 0) {
 				var inner = JSONValue.makeArray();
@@ -85,9 +87,9 @@ class CommandJournal implements ICommandObserver {
 			self._held.clear();
 			return;
 		}
-		var spec = self._commands.registry.spec(event.name);
+		var spec = commands.registry.spec(event.name);
 		if (spec != null && spec.kind == COMMAND_QUERY && !self.includeQueries) { return; }
-		if (self._commands.inTransaction) {
+		if (commands.inTransaction) {
 			if (event.kind != COMMAND_EVENT_PERFORMED) { return; }
 			var held = JSONValue.makeObject();
 			held.set("name", JSONValue.makeString(event.name));

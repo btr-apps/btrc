@@ -259,7 +259,7 @@ class GoalsListQuery implements IQuery {
 
 /// MCP query handler implementing `goals.tree`.
 class GoalsTreeQuery implements IQuery {
-	private Commands _commands;
+	private weak Commands? _commands = null;
 	private GoalManifest _manifest;
 	private GoalsStoreAccess _access;
 
@@ -273,13 +273,14 @@ class GoalsTreeQuery implements IQuery {
 	/// Evaluates and returns the full goal coverage tree as JSON.
 	public JSONValue read(CommandArguments args) {
 		var latest = self._access.latestChecks(self._manifest.app);
-		return GoalGraph(self._manifest).evaluate(latest, self._commands).toJSON();
+		Commands? commands = self._commands;
+		return GoalGraph(self._manifest).evaluate(latest, commands).toJSON();
 	}
 }
 
 /// MCP query handler implementing `goals.coverage`.
 class GoalsCoverageQuery implements IQuery {
-	private Commands _commands;
+	private weak Commands? _commands = null;
 	private GoalManifest _manifest;
 	private GoalsStoreAccess _access;
 
@@ -293,7 +294,8 @@ class GoalsCoverageQuery implements IQuery {
 	/// Returns overall pass/fail/gap ratios and per-goal / per-journey summaries.
 	public JSONValue read(CommandArguments args) {
 		var latest = self._access.latestChecks(self._manifest.app);
-		var report = GoalGraph(self._manifest).evaluate(latest, self._commands);
+		Commands? commands = self._commands;
+		var report = GoalGraph(self._manifest).evaluate(latest, commands);
 		var out = JSONValue.makeObject();
 		out.set("app", JSONValue.makeString(report.app));
 		out.set("green", JSONValue.makeBool(report.isGreen()));
@@ -323,7 +325,7 @@ class GoalsCoverageQuery implements IQuery {
 
 /// MCP query handler implementing `goals.gaps`.
 class GoalsGapsQuery implements IQuery {
-	private Commands _commands;
+	private weak Commands? _commands = null;
 	private GoalManifest _manifest;
 	private GoalsStoreAccess _access;
 
@@ -337,7 +339,8 @@ class GoalsGapsQuery implements IQuery {
 	/// Evaluates and returns all failing or uncovered checks and validation issues.
 	public JSONValue read(CommandArguments args) {
 		var latest = self._access.latestChecks(self._manifest.app);
-		var report = GoalGraph(self._manifest).evaluate(latest, self._commands);
+		Commands? commands = self._commands;
+		var report = GoalGraph(self._manifest).evaluate(latest, commands);
 		var out = JSONValue.makeObject();
 		out.set("app", JSONValue.makeString(report.app));
 		out.set("green", JSONValue.makeBool(report.isGreen()));
@@ -394,7 +397,7 @@ class GoalsPlayCommand implements ICommand {
 
 /// MCP command handler implementing `goals.run`.
 class GoalsRunCommand implements ICommand {
-	private Commands _commands;
+	private weak Commands? _commands = null;
 	private GoalManifest _manifest;
 	private GoalPlayer _player;
 	private GoalsStoreAccess _access;
@@ -452,7 +455,8 @@ class GoalsRunCommand implements ICommand {
 
 		var merged = self._access.latestChecks(self._manifest.app);
 		for chk in collected { merged.push(chk); }
-		var report = GoalGraph(self._manifest).evaluate(merged, self._commands);
+		Commands? commands = self._commands;
+		var report = GoalGraph(self._manifest).evaluate(merged, commands);
 		var out = JSONValue.makeObject();
 		out.set("app", JSONValue.makeString(self._manifest.app));
 		out.set("journeysRun", JSONValue.makeInt(ranCount));
