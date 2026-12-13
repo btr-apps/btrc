@@ -80,6 +80,37 @@ class PracticeInputBlocks {
 	/// number of blocks the read returned.
 	public struct PracticeInputBlockHeader header(int index) { return self._headers.get((size_t)index); }
 
+	/// Whether `header` names a valid non-empty sample range inside this buffer.
+	public bool hasSamples(struct PracticeInputBlockHeader header) {
+		return header.frames > 0u && header.offset < self._sampleCapacity && header.frames <= self._sampleCapacity - header.offset;
+	}
+
+	/// Returns sample `index` within the run named by `header`.
+	///
+	/// @param header a header from the last read
+	/// @param index zero-based sample index below `header.frames`
+	/// @returns the captured mono sample
+	/// @throws "practice input sample out of bounds" when `header` or `index` is out of range
+	public float sampleAt(struct PracticeInputBlockHeader header, uint index) {
+		if (!self.hasSamples(header) || index >= header.frames) { throw "practice input sample out of bounds"; }
+		return self._samples.get((size_t)header.offset + (size_t)index);
+	}
+
+	/// Copies up to `destination.length` samples from the run named by `header`.
+	///
+	/// @param header a header from the last read
+	/// @param destination receives the captured mono samples
+	/// @returns the number of samples copied, or -1 for an invalid header or span
+	public int copySamples(struct PracticeInputBlockHeader header, Span<float> destination) {
+		if (!self.hasSamples(header) || !destination.isValid()) { return -1; }
+		size_t count = (size_t)header.frames < destination.length ? (size_t)header.frames : destination.length;
+		if (count > (size_t)2147483647) { return -1; }
+		for (size_t i = (size_t)0; i < count; i++) {
+			if (!destination.trySet(i, self._samples.get((size_t)header.offset + i))) { return -1; }
+		}
+		return (int)count;
+	}
+
 	/// Returns the practice frame of sample `index` within this run, or -1
 	/// outside the run. The original mapping includes playback speed and
 	/// known input latency. Negative or unrepresentable positions map to
@@ -95,9 +126,11 @@ class PracticeInputBlocks {
 		return result;
 	}
 
-	/// Borrows the samples named by a header, or null for an invalid range.
+	/// Borrows the samples named by a header for native callers, or null for an
+	/// invalid range. Pure BTRC code should use `hasSamples`, `sampleAt`, or
+	/// `copySamples`.
 	public const float* samples(struct PracticeInputBlockHeader header) {
-		if (header.frames == 0u || header.offset >= self._sampleCapacity || header.frames > self._sampleCapacity - header.offset) { return null; }
+		if (!self.hasSamples(header)) { return null; }
 		return self._samples.borrow() + header.offset;
 	}
 }

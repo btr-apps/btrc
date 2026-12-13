@@ -145,7 +145,15 @@ void provePracticeInputBlocks() {
 	assert(transport.readPracticeInput(small) == 1);
 	struct PracticeInputBlockHeader last = small.header(0);
 	assert(last.deviceFrame == 23LL && last.frames == 1u && last.transportFrame == 1LL);
-	assert(small.samples(last)[0] == 1.0f);
+	assert(small.hasSamples(last) && small.sampleAt(last, 0u) == 1.0f && small.samples(last)[0] == 1.0f);
+	float copiedLast[2] = {-9.0f, -9.0f};
+	assert(small.copySamples(last, Span(copiedLast)) == 1 && copiedLast[0] == 1.0f && copiedLast[1] == -9.0f);
+	bool outOfRange = false;
+	try { small.sampleAt(last, 1u); } catch (string error) { outOfRange = error == "practice input sample out of bounds"; }
+	assert(outOfRange);
+	struct PracticeInputBlockHeader emptyHeader = last;
+	emptyHeader.frames = 0u;
+	assert(!small.hasSamples(emptyHeader) && small.copySamples(emptyHeader, Span(copiedLast)) == -1);
 	PracticeInputBlocks blocks = PracticeInputBlocks(2u, 4u);
 	assert(drainPractice(transport.renderer(), blocks.view()) == 2);
 	struct PracticeInputBlockHeader first = blocks.header(0);
@@ -153,7 +161,11 @@ void provePracticeInputBlocks() {
 	assert(first.deviceFrame == 28LL && first.offset == 0u && first.frames == 2u);
 	assert(second.deviceFrame == 30LL && second.offset == 2u && second.frames == 2u);
 	assert(first.mappingGeneration != last.mappingGeneration && second.mappingGeneration != first.mappingGeneration);
+	assert(blocks.hasSamples(first) && blocks.hasSamples(second));
+	assert(blocks.sampleAt(first, 0u) == 0.5f && blocks.sampleAt(second, 0u) == 0.25f && blocks.sampleAt(second, 1u) == 1.0f);
 	assert(blocks.samples(first)[0] == 0.5f && blocks.samples(second)[0] == 0.25f && blocks.samples(second)[1] == 1.0f);
+	float copiedSecond[2] = {0.0f, 0.0f};
+	assert(blocks.copySamples(second, Span(copiedSecond)) == 2 && copiedSecond[0] == 0.25f && copiedSecond[1] == 1.0f);
 	assert(transport.readPracticeInput(blocks) == 0);
 	assert(transport.suspend() == REALTIME_CLIP_TRANSPORT_OK && transport.close() == REALTIME_CLIP_TRANSPORT_OK);
 	assert(transport.readPracticeInput(blocks) == 0);
@@ -200,7 +212,7 @@ void provePracticeProjection() {
 		for (uint j = 0u; j < header.frames; j++) {
 			var sample = scalar.pollPracticeInput().sample();
 			assert(header.deviceFrame + (long long)j == sample.deviceFrame());
-			assert(projected(header, j) == sample.transportFrame() && blocks.samples(header)[j] == sample.sample());
+			assert(projected(header, j) == sample.transportFrame() && blocks.sampleAt(header, j) == sample.sample() && blocks.samples(header)[j] == sample.sample());
 			if (total < 14) { assert(projected(header, j) == expected[total]); }
 			total++;
 		}

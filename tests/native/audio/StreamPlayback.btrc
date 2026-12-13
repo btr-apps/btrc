@@ -9,7 +9,30 @@ class MissingAudio implements IAudioBlockDecoder {
 
 	public long long frameCount() { return 8589934592LL; }
 
-	public int decode(long long firstFrame, int frames, float* left, float* right) { return -1; }
+	@blocking(io)
+	public int decode(long long firstFrame, Span<float> left, Span<float> right) { return -1; }
+
+	public PcmFileRegion? pcmRegion() { return null; }
+}
+
+class PureSpanToneDecoder implements IAudioBlockDecoder {
+	public RealtimeAudioFormat format() { return RealtimeAudioFormat(48000, 2); }
+
+	public long long frameCount() { return 64LL; }
+
+	@blocking(io)
+	public int decode(long long firstFrame, Span<float> left, Span<float> right) {
+		if (firstFrame < 0LL || !left.isValid() || !right.isValid()) { return -1; }
+		if (firstFrame >= 64LL) { return 0; }
+		size_t want = left.length < right.length ? left.length : right.length;
+		long long available = 64LL - firstFrame;
+		int count = available < (long long)want ? (int)available : (int)want;
+		for (int i = 0; i < count; i++) {
+			float sample = (float)(firstFrame + (long long)i) * 0.01f;
+			if (!left.trySet((size_t)i, sample) || !right.trySet((size_t)i, -sample)) { return -1; }
+		}
+		return count;
+	}
 
 	public PcmFileRegion? pcmRegion() { return null; }
 }
@@ -53,6 +76,34 @@ int playGap(StreamingCache cache) {
 	for (int i = 0; i < 32; i++) {
 		if (left[i] != 0.5f || right[i] != -1.0f) { return 3; }
 	}
+	float spanLeft[32];
+	float spanRight[32];
+	int spanRead = StreamingReaders.readInto(reader, 0LL, Span(spanLeft), Span(spanRight));
+	if (spanRead != 32) { return 30; }
+	for (int i = 0; i < 32; i++) {
+		if (spanLeft[i] != 0.5f || spanRight[i] != -1.0f) { return 31; }
+	}
+	struct StreamingSamplePosition pos = StreamingReaders.locatePosition(3LL, 48000, 24000);
+	if (pos.frame != 1LL || pos.fraction != 0.5f) { return 32; }
+	return 0;
+}
+
+int playPureSpanDecoder(StreamingCache cache) {
+	var source = cache.source("pure-tone", PureSpanToneDecoder());
+	var song = cache.openGroup(StreamingGroupOptions(48000));
+	song.beginSpans();
+	if (!song.addSpan(source, 0LL, 0LL, 64LL, 1.0) || !song.commitSpans()) { return 40; }
+	var reader = song.reader(source);
+	if (!song.prefetch(0LL, 32LL, 3000)) { return 41; }
+	float left[64];
+	float right[64];
+	int direct = source.decodeInto(4LL, Span(left), Span(right));
+	if (direct != 60 || left[0] != 0.04f || right[59] != -0.63f) { return 42; }
+	int blocked = reader.readBlockingInto(0LL, Span(left), Span(right));
+	if (blocked != 64 || left[0] != 0.0f || left[31] != 0.31f || right[63] != -0.63f) { return 43; }
+	reader.close();
+	song.close();
+	source.close();
 	return 0;
 }
 
@@ -108,11 +159,17 @@ int main() {
 	float left[64];
 	float right[64];
 	if (reader.readBlocking(0LL, left, right, 64) != 64 || right[63] != -1.0f) { return 6; }
+	float spanLeft[64];
+	float spanRight[64];
+	if (region.channelPair(2, 0).decode(0LL, Span(spanLeft), Span(spanRight)) != 64 || spanLeft[0] != 0.5f || spanRight[63] != -1.0f) { return 33; }
+	if (reader.readBlockingInto(0LL, Span(spanLeft), Span(spanRight)) != 64 || spanLeft[0] != 0.5f || spanRight[63] != -1.0f) { return 34; }
 	if (!cache.setBudget(512LL)) { return 7; }
 	source.invalidate();
 	if (!song.prefetch(0LL, 64LL, 3000)) { return 8; }
 	reader.close();
 	song.close();
+	int pure = playPureSpanDecoder(cache);
+	if (pure != 0) { return pure; }
 	int played = playStems(cache, source);
 	if (played != 0) { return played; }
 	int gap = playGap(cache);

@@ -16,6 +16,7 @@ REPOSITORY = Path(__file__).resolve().parents[3]
 FIXTURE = Path(__file__).with_name("fixtures") / "RealtimeClipTransportContract.btrc"
 CONTRACT = REPOSITORY / "src" / "stdlib" / "Media" / "Transport" / "RealtimeClipTransport.btrc"
 PRACTICE = REPOSITORY / "src" / "stdlib" / "Media" / "Transport" / "RealtimeClipPractice.btrc"
+STREAMING = REPOSITORY / "src" / "stdlib" / "Media" / "Transport" / "StreamingCache.btrc"
 
 
 def _reference(output: Path, cache: Path) -> subprocess.CompletedProcess[str]:
@@ -89,6 +90,13 @@ def test_contract_is_product_neutral_and_keeps_raw_mechanics_out_of_the_public_a
     assert "RealtimePracticePhase" not in source + practice
     assert "RealtimePracticeTelemetry" not in source + practice
     assert "RealtimeClipPracticeConfiguration" in source + practice
+    assert "public bool hasSamples(" in practice
+    assert "public float sampleAt(" in practice
+    assert "public int copySamples(" in practice
+    streaming = STREAMING.read_text()
+    decoder_interface = streaming.split("interface IAudioBlockDecoder", 1)[1].split("}\n", 1)[0]
+    assert "Span<float>" in decoder_interface
+    assert "float*" not in decoder_interface
 
 
 @pytest.mark.skipif(not HOST_C_COMPILERS, reason="requires GCC or Clang")

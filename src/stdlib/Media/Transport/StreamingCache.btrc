@@ -21,9 +21,10 @@ interface IAudioBlockDecoder {
 	RealtimeAudioFormat format();
 	/// The length in source frames.
 	long long frameCount();
-	/// Decodes a range into two channels. Mono sources write the same value
-	/// to both. Returns the number written, or -1 for a decode error.
-	@blocking(io) int decode(long long firstFrame, int frames, float* left, float* right);
+	/// Decodes a range into two stereo channel spans. Mono sources write the
+	/// same value to both. Returns the number of frames written, or -1 for a
+	/// decode error.
+	@blocking(io) int decode(long long firstFrame, Span<float> left, Span<float> right);
 	/// A directly readable region, or null for a compressed source.
 	PcmFileRegion? pcmRegion();
 }
@@ -80,6 +81,14 @@ class StreamingGroups {
 	class void setPlayhead(struct StreamingGroupView group, long long songFrame, double velocity) { btrcStreamSetPlayhead((BtrcStreamGroupRef)group.storage, songFrame, velocity); }
 }
 
+/// A whole source frame and its interpolation fraction.
+struct StreamingSamplePosition {
+	/// Whole source frame index.
+	long long frame;
+	/// Fractional offset in `[0, 1)` between `frame` and `frame + 1`.
+	float fraction;
+};
+
 /// Operations on the callback's source view.
 class StreamingReaders {
 	/// Converts a frame number between sample rates without floating-point
@@ -91,11 +100,59 @@ class StreamingReaders {
 	@realtime
 	class long long locate(long long frame, int fromRate, int toRate, float* fraction) { return btrcStreamScale(frame, fromRate, toRate, 0, fraction); }
 
+	/// Returns the whole source frame and its interpolation fraction without raw pointers.
+	@realtime
+	class struct StreamingSamplePosition locatePosition(long long frame, int fromRate, int toRate) {
+		float fraction = 0.0f;
+		long long index = btrcStreamScale(frame, fromRate, toRate, 0, &fraction);
+		struct StreamingSamplePosition result = {index, fraction};
+		return result;
+	}
+
 	/// Copies the resident prefix into stereo buffers and clears the rest.
 	///
 	/// @returns the number of leading frames copied
 	@realtime
 	class int read(struct StreamingReaderView reader, long long frame, float* left, float* right, int frames) { return btrcStreamRead((BtrcStreamReaderRef)reader.storage, frame, left, right, frames); }
+
+	/// Copies the resident prefix into stereo spans and clears the rest.
+	///
+	/// @returns the number of leading frames copied
+	@realtime
+	class int readInto(struct StreamingReaderView reader, long long frame, Span<float> left, Span<float> right) {
+		if (!left.isValid() || !right.isValid()) { return 0; }
+		size_t requested = left.length < right.length ? left.length : right.length;
+		if (requested == (size_t)0 || requested > (size_t)2147483647) { return 0; }
+		int total = (int)requested;
+		float lchunk[128];
+		float rchunk[128];
+		int resident = 0;
+		bool live = true;
+		int chunks = ((total - 1) >> 7) + 1;
+		for (int chunkIndex = 0; chunkIndex < chunks; chunkIndex++) {
+			int offset = chunkIndex << 7;
+			int chunk = total - offset;
+			if (chunk > 128) { chunk = 128; }
+			if (live) {
+				int got = btrcStreamRead((BtrcStreamReaderRef)reader.storage, frame + (long long)offset, lchunk, rchunk, chunk);
+				if (got < 0) { got = 0; }
+				for (int i = 0; i < chunk; i++) {
+					float l = i < got ? lchunk[i] : 0.0f;
+					float r = i < got ? rchunk[i] : 0.0f;
+					left.trySet((size_t)(offset + i), l);
+					right.trySet((size_t)(offset + i), r);
+				}
+				resident += got;
+				if (got < chunk) { live = false; }
+			} else {
+				for (int i = 0; i < chunk; i++) {
+					left.trySet((size_t)(offset + i), 0.0f);
+					right.trySet((size_t)(offset + i), 0.0f);
+				}
+			}
+		}
+		return resident;
+	}
 }
 
 /// Relaxed counters from one group and the cache that serves it.
@@ -130,12 +187,30 @@ class StreamingDecoderSlot {
 	public StreamingDecoderSlot() { self._lock = MutexLock(); }
 
 	/// Serializes access to this decoder without holding the planner lock.
+	@blocking(io)
 	public int decode(long long firstFrame, int frames, float* left, float* right) {
+		if (firstFrame < 0LL || frames < 0 || (frames > 0 && (left == null || right == null))) { return -1; }
 		self._lock.lock();
 		try {
 			var decoder = self.decoder;
 			if (decoder == null) { return -1; }
-			return decoder.decode(firstFrame, frames, left, right);
+			var region = decoder.pcmRegion();
+			if (region != null) { return region.decodeRaw(firstFrame, frames, left, right); }
+			return decoder.decode(firstFrame, Span(left, (size_t)frames), Span(right, (size_t)frames));
+		} finally {
+			self._lock.unlock();
+		}
+	}
+
+	/// Serializes access to this decoder into borrowed channel spans.
+	@blocking(io)
+	public int decodeInto(long long firstFrame, Span<float> left, Span<float> right) {
+		if (firstFrame < 0LL || !left.isValid() || !right.isValid()) { return -1; }
+		self._lock.lock();
+		try {
+			var decoder = self.decoder;
+			if (decoder == null) { return -1; }
+			return decoder.decode(firstFrame, left, right);
 		} finally {
 			self._lock.unlock();
 		}
@@ -362,15 +437,44 @@ class PcmFileRegion implements IAudioBlockDecoder {
 	/// Exposes this region to the cache's direct PCM path.
 	public PcmFileRegion? pcmRegion() { return self; }
 
-	/// Reads the requested pair with a positioned file read.
-	public int decode(long long firstFrame, int frames, float* left, float* right) {
+	/// Reads the requested pair directly into caller pointers with a positioned file read.
+	@blocking(io)
+	public int decodeRaw(long long firstFrame, int frames, float* left, float* right) {
 		if (firstFrame < 0LL || frames < 0) { return -1; }
 		if (firstFrame >= self._frames || frames == 0) { return 0; }
 		long long available = self._frames - firstFrame;
-		int count = available < frames ? (int)available : frames;
+		int count = available < (long long)frames ? (int)available : frames;
 		int read = btrcStreamReadPcm(self._path, self._offset, (int)self._encoding, self._format.channels(), self._a, self._b, firstFrame, count, left, right);
 		var snapshot = FileSystem.inspect(self._path, true);
 		return snapshot != null && self._snapshot.sameVersion(snapshot) ? read : -1;
+	}
+
+	/// Reads the requested pair into stereo spans with a positioned file read.
+	@blocking(io)
+	public int decode(long long firstFrame, Span<float> left, Span<float> right) {
+		if (firstFrame < 0LL || !left.isValid() || !right.isValid()) { return -1; }
+		size_t requested = left.length < right.length ? left.length : right.length;
+		if (requested > (size_t)2147483647) { return -1; }
+		int frames = (int)requested;
+		if (firstFrame >= self._frames || frames == 0) { return 0; }
+		long long available = self._frames - firstFrame;
+		int count = available < (long long)frames ? (int)available : frames;
+		float lchunk[512];
+		float rchunk[512];
+		int written = 0;
+		while (written < count) {
+			int chunk = count - written;
+			if (chunk > 512) { chunk = 512; }
+			int read = btrcStreamReadPcm(self._path, self._offset, (int)self._encoding, self._format.channels(), self._a, self._b, firstFrame + (long long)written, chunk, lchunk, rchunk);
+			if (read < 0) { return -1; }
+			for (int i = 0; i < read; i++) {
+				if (!left.trySet((size_t)(written + i), lchunk[i]) || !right.trySet((size_t)(written + i), rchunk[i])) { return -1; }
+			}
+			written += read;
+			if (read < chunk) { break; }
+		}
+		var snapshot = FileSystem.inspect(self._path, true);
+		return snapshot != null && self._snapshot.sameVersion(snapshot) ? written : -1;
 	}
 }
 
@@ -418,9 +522,17 @@ class StreamingSource {
 	}
 
 	/// Runs a serialized decode off the audio thread.
+	@blocking(io)
 	public int decode(long long first, int frames, float* left, float* right) {
 		if (self.native() == null) { return -1; }
 		return self._decoder.decode(first, frames, left, right);
+	}
+
+	/// Runs a serialized decode off the audio thread into stereo spans.
+	@blocking(io)
+	public int decodeInto(long long first, Span<float> left, Span<float> right) {
+		if (self.native() == null) { return -1; }
+		return self._decoder.decodeInto(first, left, right);
 	}
 
 	/// Releases this registration. Close its readers first.
@@ -465,12 +577,41 @@ class StreamingReader {
 	}
 
 	/// For offline rendering. Decodes the missing suffix on the caller.
+	@blocking(io)
 	public int readBlocking(long long frame, float* left, float* right, int frames) {
 		if (self.native() == null || frame < 0LL || frames < 0 || left == null || right == null) { return -1; }
 		int resident = btrcStreamRead(self._reader, frame, left, right, frames);
 		if (resident == frames || frame >= self._source.frames() - resident) { return resident; }
 		int decoded = self._source.decode(frame + resident, frames - resident, left + resident, right + resident);
 		return decoded < 0 ? -1 : resident + decoded;
+	}
+
+	/// For offline rendering from pure BTRC. Copies the resident prefix and
+	/// decodes any missing suffix into stereo spans on the caller.
+	@blocking(io)
+	public int readBlockingInto(long long frame, Span<float> left, Span<float> right) {
+		if (self.native() == null || frame < 0LL || !left.isValid() || !right.isValid()) { return -1; }
+		size_t requested = left.length < right.length ? left.length : right.length;
+		if (requested > (size_t)2147483647) { return -1; }
+		int total = (int)requested;
+		if (total == 0) { return 0; }
+		int resident = StreamingReaders.readInto(self.view(), frame, left, right);
+		if (resident == total || frame >= self._source.frames() - (long long)resident) { return resident; }
+		float lchunk[512];
+		float rchunk[512];
+		int written = resident;
+		while (written < total) {
+			int want = total - written;
+			if (want > 512) { want = 512; }
+			int decoded = self._source.decode(frame + (long long)written, want, lchunk, rchunk);
+			if (decoded < 0) { return -1; }
+			for (int i = 0; i < decoded; i++) {
+				if (!left.trySet((size_t)(written + i), lchunk[i]) || !right.trySet((size_t)(written + i), rchunk[i])) { return -1; }
+			}
+			written += decoded;
+			if (decoded < want) { break; }
+		}
+		return written;
 	}
 
 	/// Retires the handle after two more callback publications.
