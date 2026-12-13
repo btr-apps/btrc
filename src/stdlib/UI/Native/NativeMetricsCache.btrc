@@ -1,0 +1,316 @@
+//! Fitting sizes of native controls, measured once per key. A prefab
+//! template's layout program reads a control's size from here: the key is
+//! the control kind, the font size and the id of its text in a
+//! `TextTable` (an int, so a lookup compares three numbers and allocates
+//! nothing). A miss asks an `INativeFittingMeasure`: `GUIFittingMeasure`
+//! measures on the platform, `EstimatedNativeFitting` estimates for
+//! headless layout and tests.
+//!
+//! @example
+//!     import Library.UI.Native.NativeMetricsCache;
+//!
+//!     var cache = NativeMetricsCache();
+//!     var estimate = EstimatedNativeFitting();
+//!     int entry = cache.measure(NATIVE_CONTROL_BUTTON, 0.0, 7, "Play", estimate);
+//!     if (cache.lookup(NATIVE_CONTROL_BUTTON, 0.0, 7) != entry || cache.misses != 1) { return 1; }
+//!     if (cache.width(entry) != estimate.fit(NATIVE_CONTROL_BUTTON, 0.0, "Play").width) { return 1; }
+
+import Library.Core.Collections.Vector;
+import Library.UI.Native;
+
+/// The native controls a template measures.
+enum NativeControlKind {
+	/// A text label.
+	NATIVE_CONTROL_LABEL = 0,
+	/// A push button.
+	NATIVE_CONTROL_BUTTON = 1,
+	/// A toggle button, which shows its title and state.
+	NATIVE_CONTROL_TOGGLE = 2,
+	/// A slider, which has no text.
+	NATIVE_CONTROL_SLIDER = 3,
+	/// A one-line text field.
+	NATIVE_CONTROL_TEXT_FIELD = 4,
+	/// A pop-up choice.
+	NATIVE_CONTROL_SELECT = 5
+};
+
+/// A control's fitting size, in points.
+struct NativeFit {
+	/// The width.
+	double width;
+	/// The height.
+	double height;
+};
+
+/// Measures what a control of a kind needs to show a text.
+interface INativeFittingMeasure {
+	/// The fitting size of a control of `kind` showing `text`.
+	///
+	/// @param kind the control
+	/// @param fontSize the font size in points; 0 is the control's own
+	/// @param text its title, text or placeholder
+	/// @returns the size in points
+	NativeFit fit(NativeControlKind kind, double fontSize, string text);
+}
+
+/// Builds `NativeFit` values and names control kinds.
+class NativeFits {
+	/// A size.
+	///
+	/// @param width in points
+	/// @param height in points
+	/// @returns the size
+	@alloc(none)
+	class NativeFit of(double width, double height) {
+		NativeFit fit;
+		fit.width = width;
+		fit.height = height;
+		return fit;
+	}
+
+	/// The kind's name, as templates and messages spell it.
+	///
+	/// @param kind the kind
+	/// @returns "label", "button", "toggle", "slider", "text_field" or "select"
+	class string name(NativeControlKind kind) {
+		if (kind == NATIVE_CONTROL_LABEL) { return "label"; }
+		if (kind == NATIVE_CONTROL_BUTTON) { return "button"; }
+		if (kind == NATIVE_CONTROL_TOGGLE) { return "toggle"; }
+		if (kind == NATIVE_CONTROL_SLIDER) { return "slider"; }
+		if (kind == NATIVE_CONTROL_TEXT_FIELD) { return "text_field"; }
+		return "select";
+	}
+}
+
+/// A deterministic estimate for headless layout: the text's characters
+/// times 0.58 of the font size, plus the padding and height a control of
+/// the kind typically has.
+class EstimatedNativeFitting implements INativeFittingMeasure {
+	/// The font size used when a fit asks for the control's own, 0.
+	public double defaultSize;
+
+	/// An estimate.
+	///
+	/// @param defaultSize the font size a control has by default
+	public EstimatedNativeFitting(double defaultSize = 13.0) { self.defaultSize = defaultSize; }
+
+	/// The estimated size.
+	///
+	/// @param kind the control
+	/// @param fontSize the font size; 0 uses `defaultSize`
+	/// @param text its text
+	/// @returns the size in points
+	public NativeFit fit(NativeControlKind kind, double fontSize, string text) {
+		double size = fontSize > 0.0 ? fontSize : self.defaultSize;
+		int characters = 0;
+		for (int position = 0; position < text.length; position++) {
+			if (((int)text[position] & 0xC0) != 0x80) { characters++; }
+		}
+		double textWidth = (double)characters * size * 0.58;
+		double line = size * 1.25;
+		if (kind == NATIVE_CONTROL_LABEL) { return NativeFits.of(textWidth, line); }
+		if (kind == NATIVE_CONTROL_SLIDER) { return NativeFits.of(120.0, line + 8.0); }
+		if (kind == NATIVE_CONTROL_TEXT_FIELD) { return NativeFits.of(textWidth + 16.0 < 120.0 ? 120.0 : textWidth + 16.0, line + 10.0); }
+		if (kind == NATIVE_CONTROL_SELECT) { return NativeFits.of(textWidth + 40.0, line + 10.0); }
+		return NativeFits.of(textWidth + 28.0, line + 10.0);
+	}
+}
+
+/// Measures controls on the platform: one scratch control per kind, never
+/// shown, takes the text and reports `fittingWidth` and `fittingHeight`.
+/// Call it on the UI thread after `GUI.initialize`.
+///
+/// @example
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.NativeMetricsCache;
+///
+/// GUI.initialize();
+/// NativeFit fit = GUIFittingMeasure().fit(NATIVE_CONTROL_BUTTON, 0.0, "Play");
+/// GUI.close();
+/// if (fit.width <= 0.0) { return 1; }
+/// ```
+class GUIFittingMeasure implements INativeFittingMeasure {
+	private ILabel? _label = null;
+	private IButton? _button = null;
+	private ISlider? _slider = null;
+	private ITextField? _field = null;
+	private ISelect? _select = null;
+
+	/// A measure with no scratch controls yet; each is created on first use.
+	public GUIFittingMeasure() {}
+
+	/// The platform's fitting size.
+	///
+	/// @param kind the control
+	/// @param fontSize the font size; 0 keeps the control's own
+	/// @param text its title, text or placeholder; a toggle shows it as a
+	/// button title does
+	/// @returns the size in points
+	public NativeFit fit(NativeControlKind kind, double fontSize, string text) {
+		if (kind == NATIVE_CONTROL_LABEL) {
+			var label = self._label;
+			if (label == null) {
+				label = GUI.createLabel("");
+				self._label = label;
+			}
+			label.setText(text);
+			if (fontSize > 0.0) { label.setFont(fontSize); }
+			return NativeFits.of(label.fittingWidth(), label.fittingHeight());
+		}
+		if (kind == NATIVE_CONTROL_SLIDER) {
+			var slider = self._slider;
+			if (slider == null) {
+				slider = GUI.createSlider(0.0, 1.0, 0);
+				self._slider = slider;
+			}
+			return NativeFits.of(slider.fittingWidth(), slider.fittingHeight());
+		}
+		if (kind == NATIVE_CONTROL_TEXT_FIELD) {
+			var field = self._field;
+			if (field == null) {
+				field = GUI.createTextField("", "");
+				self._field = field;
+			}
+			field.setPlaceholder(text);
+			if (fontSize > 0.0) { field.setFont(fontSize); }
+			return NativeFits.of(field.fittingWidth(), field.fittingHeight());
+		}
+		if (kind == NATIVE_CONTROL_SELECT) {
+			var select = self._select;
+			if (select == null) {
+				select = GUI.createSelect();
+				self._select = select;
+			}
+			select.setItems([text], 0);
+			return NativeFits.of(select.fittingWidth(), select.fittingHeight());
+		}
+		var button = self._button;
+		if (button == null) {
+			button = GUI.createButton("");
+			self._button = button;
+		}
+		button.setTitle(text);
+		if (fontSize > 0.0) { button.setFont(fontSize); }
+		return NativeFits.of(button.fittingWidth(), button.fittingHeight());
+	}
+}
+
+/// Fitting sizes by control kind, font size and text id, in an
+/// open-addressed table that empties itself when half full. A lookup that
+/// hits allocates nothing.
+class NativeMetricsCache {
+	private Vector<int> _kinds = [];
+	private Vector<double> _sizes = [];
+	private Vector<int> _texts = [];
+	private Vector<double> _widths = [];
+	private Vector<double> _heights = [];
+	private Vector<bool> _used = [];
+	private int _slots = 0;
+	private int _count = 0;
+	/// Lookups that found their entry.
+	public long long hits = 0LL;
+	/// Measurements made because a lookup missed.
+	public long long misses = 0LL;
+	/// How many times the cache has emptied itself.
+	public int clears = 0;
+
+	/// A cache with room for `entries` keys, rounded up to a power of two.
+	///
+	/// @param entries the table's slot count
+	public NativeMetricsCache(int entries = 1024) {
+		int slots = 16;
+		while (slots < entries) { slots *= 2; }
+		self._slots = slots;
+		for (int slot = 0; slot < slots; slot++) {
+			self._kinds.push(0);
+			self._sizes.push(0.0);
+			self._texts.push(0);
+			self._widths.push(0.0);
+			self._heights.push(0.0);
+			self._used.push(false);
+		}
+	}
+
+	@alloc(none)
+	private int home(NativeControlKind kind, double fontSize, int textId) {
+		uint64_t hash = 14695981039346656037ULL;
+		hash = (hash ^ (uint64_t)(uint32_t)(int)kind) * 1099511628211ULL;
+		hash = (hash ^ (uint64_t)(uint32_t)(int)(fontSize * 64.0)) * 1099511628211ULL;
+		hash = (hash ^ (uint64_t)(uint32_t)textId) * 1099511628211ULL;
+		return (int)(hash & (uint64_t)(self._slots - 1));
+	}
+
+	/// The entry for a kind, font size and text id, or -1 when it has not
+	/// been measured since the cache last emptied.
+	///
+	/// @param kind the control
+	/// @param fontSize the font size; 0 is the control's own
+	/// @param textId the text's id in its `TextTable`
+	/// @returns an entry number for `width` and `height`, or -1
+	public int lookup(NativeControlKind kind, double fontSize, int textId) {
+		int mask = self._slots - 1;
+		int slot = self.home(kind, fontSize, textId);
+		while (self._used.get(slot)) {
+			if (self._kinds.get(slot) == (int)kind && self._texts.get(slot) == textId && self._sizes.get(slot) == fontSize) {
+				self.hits++;
+				return slot;
+			}
+			slot = (slot + 1) & mask;
+		}
+		return -1;
+	}
+
+	/// The entry for a kind, font size and text id, measuring `text` on a
+	/// miss. A miss may empty the cache first, which invalidates entry
+	/// numbers handed out before.
+	///
+	/// @param kind the control
+	/// @param fontSize the font size; 0 is the control's own
+	/// @param textId the text's id
+	/// @param text the text the id stands for
+	/// @param measure what a miss asks
+	/// @returns an entry number
+	public int measure(NativeControlKind kind, double fontSize, int textId, string text, INativeFittingMeasure measure) {
+		int found = self.lookup(kind, fontSize, textId);
+		if (found >= 0) { return found; }
+		self.misses++;
+		if ((self._count + 1) * 2 > self._slots) { self.clear(); }
+		NativeFit fit = measure.fit(kind, fontSize, text);
+		int mask = self._slots - 1;
+		int slot = self.home(kind, fontSize, textId);
+		while (self._used.get(slot)) { slot = (slot + 1) & mask; }
+		self._used.set(slot, true);
+		self._kinds.set(slot, (int)kind);
+		self._sizes.set(slot, fontSize);
+		self._texts.set(slot, textId);
+		self._widths.set(slot, fit.width);
+		self._heights.set(slot, fit.height);
+		self._count++;
+		return slot;
+	}
+
+	/// Empties the cache.
+	public void clear() {
+		for (int slot = 0; slot < self._slots; slot++) { self._used.set(slot, false); }
+		self._count = 0;
+		self.clears++;
+	}
+
+	/// An entry's width.
+	///
+	/// @param entry from `lookup` or `measure`
+	/// @returns the width in points
+	public double width(int entry) { return self._widths.get(entry); }
+
+	/// An entry's height.
+	///
+	/// @param entry from `lookup` or `measure`
+	/// @returns the height in points
+	public double height(int entry) { return self._heights.get(entry); }
+
+	/// How many sizes the cache holds.
+	public int length {
+		get { return self._count; }
+	}
+}

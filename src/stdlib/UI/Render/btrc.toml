@@ -3,6 +3,7 @@ manifest-version = 1
 [package]
 name = "btrc_stdlib_ui_render"
 exports = [
+	"PrefabPainter",
 	"Render",
 	"UIFontSet",
 	"UIGPURenderer",

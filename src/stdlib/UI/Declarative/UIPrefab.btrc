@@ -66,7 +66,14 @@ enum PrefabPropType {
 	/// The name of a system symbol, such as "play.fill".
 	PROP_SYMBOL = 7,
 	/// A list of strings, such as a list's rows or a tab bar's tabs.
-	PROP_LIST = 8
+	PROP_LIST = 8,
+	/// A colour: `#rrggbb`, `#rrggbbaa` or a theme token's name; drawn parts
+	/// read it as four floats.
+	PROP_COLOR = 9,
+	/// A level from 0 to 1, such as a meter's; a number drawn parts read.
+	PROP_LEVEL = 10,
+	/// A row's identity, which commands take as an argument.
+	PROP_KEY = 11
 };
 
 /// Names for prop types, as `.prefab.toml` spells them.
@@ -74,9 +81,12 @@ class PrefabPropTypes {
 	/// The type's name.
 	///
 	/// @param type the type
-	/// @returns "bool", "int", "number", "string", "choice", "command", "token", "symbol" or "list"
+	/// @returns "bool", "int", "number", "string", "choice", "command", "token", "symbol", "list", "color", "level" or "key"
 	class string name(PrefabPropType type) {
 		if (type == PROP_LIST) { return "list"; }
+		if (type == PROP_COLOR) { return "color"; }
+		if (type == PROP_LEVEL) { return "level"; }
+		if (type == PROP_KEY) { return "key"; }
 		if (type == PROP_BOOL) { return "bool"; }
 		if (type == PROP_INT) { return "int"; }
 		if (type == PROP_NUMBER) { return "number"; }
@@ -91,7 +101,13 @@ class PrefabPropTypes {
 	///
 	/// @param name the name
 	/// @returns true for a name `name` returns
-	class bool known(string name) { return name == "bool" || name == "int" || name == "number" || name == "string" || name == "choice" || name == "command" || name == "token" || name == "symbol" || name == "list"; }
+	class bool known(string name) { return name == "bool" || name == "int" || name == "number" || name == "string" || name == "choice" || name == "command" || name == "token" || name == "symbol" || name == "list" || name == "color" || name == "level" || name == "key"; }
+
+	/// What `parse` says of a name that is not a prop type.
+	///
+	/// @param name the name
+	/// @returns the message
+	class string unknown(string name) { return f"'{name}' is not a prop type: use bool, int, number, string, choice, command, token, symbol, list, color, level or key"; }
 
 	/// The type a name spells.
 	///
@@ -108,14 +124,23 @@ class PrefabPropTypes {
 		if (name == "token") { return PROP_TOKEN; }
 		if (name == "symbol") { return PROP_SYMBOL; }
 		if (name == "list") { return PROP_LIST; }
-		throw f"'{name}' is not a prop type: use bool, int, number, string, choice, command, token, symbol or list";
+		if (name == "color") { return PROP_COLOR; }
+		if (name == "level") { return PROP_LEVEL; }
+		if (name == "key") { return PROP_KEY; }
+		throw PrefabPropTypes.unknown(name);
 	}
 
 	/// Whether props of `type` hold text.
 	///
 	/// @param type the type
-	/// @returns true for string, choice, command, token and symbol
-	class bool isText(PrefabPropType type) { return type != PROP_BOOL && type != PROP_INT && type != PROP_NUMBER && type != PROP_LIST; }
+	/// @returns true for string, choice, command, token, symbol, color and key
+	class bool isText(PrefabPropType type) { return type != PROP_BOOL && type != PROP_INT && type != PROP_NUMBER && type != PROP_LIST && type != PROP_LEVEL; }
+
+	/// Whether props of `type` hold a number.
+	///
+	/// @param type the type
+	/// @returns true for number and level
+	class bool isNumber(PrefabPropType type) { return type == PROP_NUMBER || type == PROP_LEVEL; }
 }
 
 /// One prop a prefab takes: its name, type and default.
@@ -420,7 +445,7 @@ class PrefabProp {
 		self.spec = spec;
 		if (spec.type == PROP_BOOL) { self.flagCell = new StateCell<bool>(spec.defaultFlag); }
 		else if (spec.type == PROP_INT) { self.integerCell = new StateCell<int>(spec.defaultInteger); }
-		else if (spec.type == PROP_NUMBER) { self.numberCell = new StateCell<double>(spec.defaultNumber); }
+		else if (PrefabPropTypes.isNumber(spec.type)) { self.numberCell = new StateCell<double>(spec.defaultNumber); }
 		else if (spec.type == PROP_LIST) {
 			Vector<string> items = [];
 			for item in spec.defaultList { items.push(item); }
@@ -505,7 +530,7 @@ class PrefabProps {
 
 	private PrefabProp typed(string name, PrefabPropType type, string given) {
 		var prop = self.prop(name);
-		bool fits = prop.spec.type == type || (type == PROP_STRING && PrefabPropTypes.isText(prop.spec.type));
+		bool fits = prop.spec.type == type || (type == PROP_STRING && PrefabPropTypes.isText(prop.spec.type)) || (type == PROP_NUMBER && prop.spec.type == PROP_LEVEL);
 		if (!fits) { throw f"{self.schema.name}.{name} is a {PrefabPropTypes.name(prop.spec.type)}, not a {given}"; }
 		return prop;
 	}
@@ -542,7 +567,7 @@ class PrefabProps {
 		return self;
 	}
 
-	/// Gives a number prop a value.
+	/// Gives a number or level prop a value.
 	///
 	/// @param name the prop
 	/// @param value the value
@@ -555,7 +580,8 @@ class PrefabProps {
 		return self;
 	}
 
-	/// Gives a text prop (string, choice, command, token or symbol) a value.
+	/// Gives a text prop (string, choice, command, token, symbol, color or
+	/// key) a value.
 	///
 	/// @param name the prop
 	/// @param value the value; a choice prop's must be one of its values
@@ -726,7 +752,7 @@ class PrefabProps {
 				StateCell<int>? found = scope.intCell(cell);
 				if (found == null) { throw f"{self.schema.name}.{name} binds {{{cell}}}, which is not an int cell"; }
 				self.bindInt(name, found);
-			} else if (type == PROP_NUMBER) {
+			} else if (PrefabPropTypes.isNumber(type)) {
 				StateCell<double>? found = scope.doubleCell(cell);
 				if (found == null) { throw f"{self.schema.name}.{name} binds {{{cell}}}, which is not a number cell"; }
 				self.bindNumber(name, found);
@@ -744,7 +770,7 @@ class PrefabProps {
 		TOMLKind kind = value.kind();
 		if (type == PROP_BOOL && kind == TOMLKind.TOML_BOOLEAN) { self.setBool(name, value.asBool()); }
 		else if (type == PROP_INT && kind == TOMLKind.TOML_INTEGER) { self.setInt(name, value.asInt()); }
-		else if (type == PROP_NUMBER && (kind == TOMLKind.TOML_INTEGER || kind == TOMLKind.TOML_FLOAT)) { self.setNumber(name, value.asDouble()); }
+		else if (PrefabPropTypes.isNumber(type) && (kind == TOMLKind.TOML_INTEGER || kind == TOMLKind.TOML_FLOAT)) { self.setNumber(name, value.asDouble()); }
 		else if (PrefabPropTypes.isText(type) && kind == TOMLKind.TOML_STRING) { self.setText(name, value.asString()); }
 		else if (type == PROP_LIST && kind == TOMLKind.TOML_ARRAY) { self.setList(name, PrefabProps.strings(value)); }
 		else { throw f"{self.schema.name}.{name} is a {PrefabPropTypes.name(type)}, not {value.describe()}"; }
@@ -841,7 +867,7 @@ class PrefabProps {
 			} else if (spec.type == PROP_INT) {
 				int value = theirs.integers().peek();
 				if (mine.integers().peek() != value) { mine.integers().set(value); }
-			} else if (spec.type == PROP_NUMBER) {
+			} else if (PrefabPropTypes.isNumber(spec.type)) {
 				double value = theirs.numbers().peek();
 				if (mine.numbers().peek() != value) { mine.numbers().set(value); }
 			} else if (spec.type == PROP_LIST) {
@@ -905,12 +931,24 @@ class PrefabSlotItem {
 	}
 }
 
+/// Gives a command the arguments a template reads from its use's props.
+interface IPrefabArguments {
+	/// The arguments for a command about to run.
+	///
+	/// @param command the command
+	/// @returns the arguments, or null for none
+	JSONValue? arguments(string command);
+}
+
 /// What one use of a prefab gets besides its props: the commands its
 /// actions run and the content its user put in its slots.
 class PrefabBindings {
 	/// The commands, or null where none are bound (a preview); a control
 	/// whose command cannot run then shows disabled.
 	public Commands? commands;
+	/// Where a command run without arguments takes them, or null: a
+	/// template sets it for a control whose command takes props.
+	public IPrefabArguments? arguments = null;
 	private Map<string, Vector<PrefabSlotItem>> _slots = {};
 	private Vector<string> _order = [];
 	/// Who places slot content in themed mode; the themed host sets it.
@@ -940,13 +978,16 @@ class PrefabBindings {
 	/// Invokes a command when it is registered.
 	///
 	/// @param name the command; "" does nothing
-	/// @param args its arguments, or null
+	/// @param args its arguments, or null to take them from `arguments`
 	/// @param source where the invocation comes from
 	/// @returns true when the dispatcher ran it
 	public bool run(string name, JSONValue? args = null, CommandSource source = COMMAND_SOURCE_BUTTON) {
 		var commands = self.commands;
 		if (name.isEmpty() || commands == null || commands.registry.entry(name) == null) { return false; }
-		return commands.invoke(name, args, source).ok();
+		JSONValue? given = args;
+		var provider = self.arguments;
+		if (given == null && provider != null) { given = provider.arguments(name); }
+		return commands.invoke(name, given, source).ok();
 	}
 
 	/// The state of a command for a control.

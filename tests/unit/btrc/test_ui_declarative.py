@@ -28,6 +28,9 @@ MODULES = (
     "UIPrefabRegistry",
     "UITOMLTemplate",
     "UITemplate",
+    "PrefabDefinition",
+    "PrefabTemplate",
+    "PrefabCompiler",
     "TOMLPrefab",
 )
 IMPORT_RE = re.compile(r"^import Library\.UI\.Declarative\.(\w+);$", re.MULTILINE)

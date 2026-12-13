@@ -1,0 +1,1632 @@
+//! A compiled prefab: one flat template with every use inlined, as
+//! structure-of-arrays tables a slot reads by index. `PrefabCompiler`
+//! builds it once per definition; nothing here allocates per instance per
+//! bind.
+//!
+//! - **Node table:** kind, parent, first child, next sibling, part, style,
+//!   the `when` prop and the first size class of each node. A node is an
+//!   int.
+//! - **Layout program:** for each size class, a straight-line list of
+//!   steps over a slot's `PrefabGeometry`: natural sizes bottom up, the
+//!   root, then each layout's placement top down. Sizes that do not depend
+//!   on data are folded into constants. Its inputs are the measures: text
+//!   widths (`UITextMeasureCache`, keyed by text id and style), native
+//!   fitting widths (`NativeMetricsCache`, keyed by control kind, font size
+//!   and text id) and image sizes. Each measure lists the steps and nodes
+//!   that depend on it, so a changed measure reruns only those. A template
+//!   whose measures move nothing has a shared layout.
+//! - **Draw program:** one op per drawn part: its geometry node, its record
+//!   layout and stride, and the prop or constant feeding each field.
+//! - **Accessibility program:** each accessible node's role, label, value
+//!   and command.
+//! - **Command table:** each command's name or command prop and the props
+//!   its arguments read. No closure per instance.
+//!
+//! A template is also an `IUIPrefab`, so a single use mounts through
+//! `UIPrefabNode` and `ThemedPrefabHost` as any prefab does: a template
+//! that is one control mounts and draws through that control's renderer,
+//! one without drawn parts mounts native stacks of its controls, and one
+//! with drawn parts draws them on a surface behind its native controls.
+//!
+//! @example
+//!     import Library.UI.Declarative.PrefabCompiler;
+//!     import Library.UI.Declarative.PrefabDefinition;
+//!     import Library.UI.Declarative.PrefabTemplate;
+//!     import Library.UI.Declarative.UIPrefab;
+//!
+//!     int main() {
+//!     	var definition = PrefabDefinition("Strip").height(24.0).prop("color", PROP_COLOR)
+//!     		.body(Parts.row("4", [Parts.draw("swatch").bind("color", "color").width(4.0), Parts.draw("rect").setNumber("radius", 3.0).grow(1.0)]));
+//!     	PrefabTemplate template = PrefabCompiler.compile(definition);
+//!     	var geometry = template.geometry();
+//!     	template.layout(geometry, 200.0);
+//!     	return template.sharedLayout() && geometry.box(2).x == 8.0f && geometry.box(2).width == 192.0f ? 0 : 1;
+//!     }
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Commands;
+import Library.Core.Reactive.StateCell;
+import Library.Core.Text.StringBuilder;
+import Library.UI.Declarative.AdaptiveLayout;
+import Library.UI.Declarative.PrefabDefinition;
+import Library.UI.Declarative.ThemedPrefabHost;
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Declarative.UINode;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.App;
+import Library.UI.Native.IView;
+import Library.UI.Native.NativeMetricsCache;
+import Library.UI.Native.TextInputBridge;
+import Library.UI.Render.PrefabPainter;
+import Library.UI.Render.UIRenderCommand;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Theme.Color;
+import Library.UI.Theme.ThemeTokens;
+
+/// What a template node is.
+enum PrefabNodeKind {
+	/// A row, column, grid, overlay or spacer.
+	PREFAB_NODE_LAYOUT = 0,
+	/// A platform control.
+	PREFAB_NODE_CONTROL = 1,
+	/// A drawn part, stock or painted.
+	PREFAB_NODE_DRAW = 2,
+	/// Content the use supplies.
+	PREFAB_NODE_SLOT = 3
+};
+
+/// What a measure measures.
+enum PrefabMeasureKind {
+	/// A drawn text's width, from `UITextMeasureCache`.
+	PREFAB_MEASURE_TEXT = 0,
+	/// A native control's fitting width, from `NativeMetricsCache`.
+	PREFAB_MEASURE_NATIVE = 1,
+	/// An image's width and height, for its aspect.
+	PREFAB_MEASURE_IMAGE = 2
+};
+
+/// One step of a layout program.
+enum PrefabStep {
+	/// A node's natural size from its measure or its children.
+	PREFAB_STEP_NATURAL = 0,
+	/// The root's box from the slot's width.
+	PREFAB_STEP_ROOT = 1,
+	/// A layout's children's boxes from its own.
+	PREFAB_STEP_PLACE = 2
+};
+
+/// What a template measures and draws with: the text table ids come
+/// from, the text and native caches, and the theme tokens gaps, padding
+/// and colours resolve against.
+class PrefabMetrics {
+	/// The table text ids come from.
+	public TextTable texts;
+	/// Measured texts, keyed by id.
+	public UITextMeasureCache textCache = UITextMeasureCache(1024, 16384);
+	/// What a text miss calls.
+	public IUITextMeasure textMeasure;
+	/// Fitting sizes, keyed by control kind, font size and text id.
+	public NativeMetricsCache nativeCache = NativeMetricsCache();
+	/// What a native miss calls.
+	public INativeFittingMeasure nativeMeasure;
+	/// The theme.
+	public ThemeTokens tokens;
+
+	/// Metrics over the given measures and theme.
+	///
+	/// @param textMeasure measures text
+	/// @param nativeMeasure measures native controls
+	/// @param tokens the theme
+	/// @param texts the text table, or null for `TextTable.shared()`
+	public PrefabMetrics(IUITextMeasure textMeasure, INativeFittingMeasure nativeMeasure, ThemeTokens tokens, TextTable? texts = null) {
+		self.textMeasure = textMeasure;
+		self.nativeMeasure = nativeMeasure;
+		self.tokens = tokens;
+		self.texts = texts ?? TextTable.shared();
+	}
+
+	/// Estimated text and native sizes and the studio dark theme, for
+	/// headless layout and tests.
+	///
+	/// @returns the metrics
+	class PrefabMetrics estimated() { return PrefabMetrics(UIEstimatedTextMeasure(), EstimatedNativeFitting(), UIThemeTokens.studioDark().semantic); }
+
+	/// A text's width on one line.
+	///
+	/// @param text the text's id
+	/// @param font the font
+	/// @param size the font size
+	/// @returns the width in points
+	public float textWidth(TextRef text, int font, float size) { return self.textCache.naturalWidth(self.textCache.measureRef(text, self.texts, font, size, self.textMeasure)); }
+
+	/// A control's fitting size.
+	///
+	/// @param kind the control
+	/// @param fontSize the font size; 0 is the control's own
+	/// @param text the text's id
+	/// @returns the size
+	public NativeFit native(NativeControlKind kind, double fontSize, TextRef text) {
+		int entry = self.nativeCache.measure(kind, fontSize, text.id, self.texts.text(text), self.nativeMeasure);
+		return NativeFits.of(self.nativeCache.width(entry), self.nativeCache.height(entry));
+	}
+
+	/// A gap or padding in points.
+	///
+	/// @param token a number token such as "space.small", or ""
+	/// @param points the points when `token` is ""
+	/// @returns the points
+	/// @throws when the theme has no such number token
+	public float spacing(string token, double points) {
+		if (token.isEmpty()) { return (float)points; }
+		if (!self.tokens.hasNumber(token)) { throw f"the theme has no number token {token}"; }
+		return (float)self.tokens.number(token);
+	}
+
+	/// Whether text is a colour: `#rrggbb`, `#rrggbbaa`, another form
+	/// `Color.parse` reads, or a theme token's name.
+	///
+	/// @param text the text
+	/// @returns true when `color` reads it
+	public bool isColor(string text) {
+		if (text.startsWith("#") || text.startsWith("oklch(") || text.startsWith("color(")) { return Color.parse(text) != null; }
+		return self.tokens.hasColor(text);
+	}
+
+	/// The colour text names, as `isColor` reads it.
+	///
+	/// @param text the colour
+	/// @returns it, or clear when it is not a colour
+	public Float4 color(string text) {
+		if (text.startsWith("#") || text.startsWith("oklch(") || text.startsWith("color(")) {
+			Color? parsed = Color.parse(text);
+			if (parsed == null) { return UIColors.clear(); }
+			return parsed.toFloat4();
+		}
+		if (!self.tokens.hasColor(text)) { return UIColors.clear(); }
+		return self.tokens.color(text).toFloat4();
+	}
+}
+
+/// One slot's geometry: a box per node and the inputs of the layout
+/// program, allocated once with the slot.
+class PrefabGeometry {
+	/// The size class the boxes were solved for, or -1 before the first layout.
+	public int sizeClass = -1;
+	/// The slot's width.
+	public float width = 0.0f;
+	/// The root's solved height.
+	public float height = 0.0f;
+	/// Each node's left edge.
+	public Vector<float> x = [];
+	/// Each node's top edge.
+	public Vector<float> y = [];
+	/// Each node's width.
+	public Vector<float> w = [];
+	/// Each node's height.
+	public Vector<float> h = [];
+	/// Each node's natural width.
+	public Vector<float> naturalW = [];
+	/// Each node's natural height.
+	public Vector<float> naturalH = [];
+	/// Each measure's width.
+	public Vector<float> measureW = [];
+	/// Each measure's height (images only).
+	public Vector<float> measureH = [];
+	/// Steps run since the geometry was made, for telemetry and tests.
+	public long long steps = 0LL;
+
+	/// Geometry for `nodes` nodes and `measures` measures, every value 0.
+	///
+	/// @param nodes the template's node count
+	/// @param measures its measure count
+	public PrefabGeometry(int nodes, int measures) {
+		for (int node = 0; node < nodes; node++) {
+			self.x.push(0.0f);
+			self.y.push(0.0f);
+			self.w.push(0.0f);
+			self.h.push(0.0f);
+			self.naturalW.push(0.0f);
+			self.naturalH.push(0.0f);
+		}
+		for (int measure = 0; measure < measures; measure++) {
+			self.measureW.push(0.0f);
+			self.measureH.push(0.0f);
+		}
+	}
+
+	/// A node's box.
+	///
+	/// @param node the node
+	/// @returns its box in the slot's points
+	public BoundingBox box(int node) { return BoundingBoxes.of(self.x.get(node), self.y.get(node), self.w.get(node), self.h.get(node)); }
+}
+
+/// A compiled prefab. The compiler fills the tables; slots and single
+/// uses read them.
+class PrefabTemplate implements IUIPrefab {
+	/// The definition it was compiled from.
+	public PrefabDefinition definition;
+	/// The cache key: name, content hash with every inlined use, and theme.
+	public string key = "";
+	/// The content hash, every inlined definition included.
+	public uint64_t hash = 0ULL;
+	/// The names of the definitions inlined into it, itself first.
+	public Vector<string> inlined = [];
+	/// The text table its text ids come from.
+	public TextTable texts;
+	/// The theme its tokens resolved against.
+	public ThemeTokens tokens;
+
+	/// Each node's `PrefabNodeKind`.
+	public Vector<int> nodeKind = [];
+	/// Each node's parent, -1 for the root.
+	public Vector<int> nodeParent = [];
+	/// Each node's first child, or -1.
+	public Vector<int> nodeFirstChild = [];
+	/// Each node's next sibling, or -1.
+	public Vector<int> nodeNextSibling = [];
+	/// Each node's part, an index into `parts`.
+	public Vector<int> nodePart = [];
+	/// Each node's style, an index into the style table.
+	public Vector<int> nodeStyle = [];
+	/// The bool prop gating each node, or -1.
+	public Vector<int> nodeWhen = [];
+	/// Each node's first size class.
+	public Vector<int> nodeFromClass = [];
+	/// Each control node's `PartNative`, else 0.
+	public Vector<int> nodeNative = [];
+	/// Each control node's `NativeControlKind`, or -1.
+	public Vector<int> nodeControl = [];
+	/// Each drawn node's op, or -1.
+	public Vector<int> nodeOp = [];
+	/// Each node's measure, or -1.
+	public Vector<int> nodeMeasure = [];
+	/// Each node's name: its control, draw kind, painter or slot.
+	public Vector<string> nodeName = [];
+	/// The parts nodes came from.
+	public Vector<Part> parts = [];
+	/// Each control node's renderer, else null.
+	public Vector<IUIPrefab?> renderers = [];
+	/// Each node's first input.
+	public Vector<int> nodeFirstInput = [];
+	/// Each node's input count.
+	public Vector<int> nodeInputCount = [];
+	/// Each input's field.
+	public Vector<string> inputField = [];
+	/// Each input's value, in terms of the template's props.
+	public Vector<PartValue> inputValue = [];
+	/// Each input's prop index, or -1 for a constant or a format.
+	public Vector<int> inputProp = [];
+
+	/// Each style's `PartLayout`.
+	public Vector<int> styleLayout = [];
+	/// Each style's gap in points.
+	public Vector<float> styleGap = [];
+	/// Each style's padding in points.
+	public Vector<float> stylePad = [];
+	/// Each style's grow weight.
+	public Vector<float> styleGrow = [];
+	/// Each style's fixed width, or -1.
+	public Vector<float> styleWidth = [];
+	/// Each style's fixed height, or -1.
+	public Vector<float> styleHeight = [];
+	/// Each style's grid columns.
+	public Vector<int> styleColumns = [];
+	/// Each style's `PartTruncate`.
+	public Vector<int> styleTruncate = [];
+	/// Whether each style stretches across its layout.
+	public Vector<bool> styleStretch = [];
+
+	/// The size classes' widths, ascending from 0.
+	public Vector<double> classWidths = [];
+	/// Whether node n shows in class c, at `c * nodeCount + n`.
+	public Vector<bool> classVisible = [];
+	/// Each node's folded natural width per class, at `c * nodeCount + n`.
+	public Vector<float> classNaturalW = [];
+	/// Each node's folded natural height per class.
+	public Vector<float> classNaturalH = [];
+	/// Each class's first step.
+	public Vector<int> classStepFirst = [];
+	/// Each class's step count.
+	public Vector<int> classStepCount = [];
+	/// Each step's `PrefabStep`.
+	public Vector<int> stepOp = [];
+	/// Each step's node.
+	public Vector<int> stepNode = [];
+
+	/// Each measure's node.
+	public Vector<int> measureNode = [];
+	/// Each measure's `PrefabMeasureKind`.
+	public Vector<int> measureKind = [];
+	/// Each measure's text or image input.
+	public Vector<int> measureInput = [];
+	/// Each measure's font.
+	public Vector<int> measureFont = [];
+	/// Each measure's font size.
+	public Vector<float> measureSize = [];
+	/// Each measure's width added to what it measures, such as a badge's padding.
+	public Vector<float> measurePad = [];
+	/// Where each measure's dependent steps start, at `c * measureCount + m`.
+	public Vector<int> dependentStepFirst = [];
+	/// How many dependent steps each measure has per class.
+	public Vector<int> dependentStepCount = [];
+	/// The dependent steps, in program order.
+	public Vector<int> dependentSteps = [];
+	/// Where each measure's dependent nodes start, at `c * measureCount + m`.
+	public Vector<int> dependentNodeFirst = [];
+	/// How many nodes' boxes each measure moves per class.
+	public Vector<int> dependentNodeCount = [];
+	/// The dependent nodes.
+	public Vector<int> dependentNodes = [];
+
+	/// Each op's node.
+	public Vector<int> opNode = [];
+	/// Each op's `PrefabDrawKind`, or -1 for a painter.
+	public Vector<int> opKind = [];
+	/// Each op's record layout.
+	public Vector<PrefabRecordLayout> opRecord = [];
+	/// Each op's painter, or null.
+	public Vector<IPrefabPainter?> opPainter = [];
+	/// Each op's first feed.
+	public Vector<int> opFeedFirst = [];
+	/// Each op's feed count.
+	public Vector<int> opFeedCount = [];
+	/// Each feed's offset in the record.
+	public Vector<int> feedOffset = [];
+	/// Each feed's width in floats.
+	public Vector<int> feedWidth = [];
+	/// Each feed's prop, or -1.
+	public Vector<int> feedProp = [];
+	/// Each feed's input, for a format, or -1.
+	public Vector<int> feedInput = [];
+	/// Each feed's first constant float, or -1.
+	public Vector<int> feedConst = [];
+	/// The constant floats feeds copy.
+	public Vector<float> constants = [];
+
+	/// Each accessible node.
+	public Vector<int> accessNode = [];
+	/// Each one's `AccessibleRole`.
+	public Vector<int> accessRole = [];
+	/// The input naming each one, or -1.
+	public Vector<int> accessLabel = [];
+	/// The input giving each one's value, or -1.
+	public Vector<int> accessValue = [];
+	/// Each one's command, or -1.
+	public Vector<int> accessCommand = [];
+
+	/// Each command's node.
+	public Vector<int> commandNode = [];
+	/// Each command's constant name, or "".
+	public Vector<string> commandName = [];
+	/// Each command's command prop, or -1.
+	public Vector<int> commandProp = [];
+	/// Each command's first argument.
+	public Vector<int> commandArgFirst = [];
+	/// Each command's argument count.
+	public Vector<int> commandArgCount = [];
+	/// Each argument's prop.
+	public Vector<int> argProp = [];
+	/// Each argument's name.
+	public Vector<string> argName = [];
+
+	/// Whether no measure moves any box, so all instances share one layout.
+	public bool shared = true;
+
+	/// An empty template for `definition`; `PrefabCompiler` fills it.
+	///
+	/// @param definition the definition
+	/// @param texts the text table
+	/// @param tokens the theme
+	public PrefabTemplate(PrefabDefinition definition, TextTable texts, ThemeTokens tokens) {
+		self.definition = definition;
+		self.texts = texts;
+		self.tokens = tokens;
+	}
+
+	/// How many nodes the template has.
+	public int nodeCount {
+		get { return self.nodeKind.length; }
+	}
+
+	/// How many measures the layout program reads.
+	public int measureCount {
+		get { return self.measureNode.length; }
+	}
+
+	/// How many drawn parts the draw program has.
+	public int opCount {
+		get { return self.opNode.length; }
+	}
+
+	/// How many commands the command table has.
+	public int commandCount {
+		get { return self.commandNode.length; }
+	}
+
+	/// How many size classes the template has.
+	public int sizeClassCount {
+		get { return self.classWidths.length; }
+	}
+
+	/// The index of a prop.
+	///
+	/// @param name the prop
+	/// @returns its index in the schema, or -1
+	public int propIndex(string name) {
+		var props = self.definition.schema.props;
+		for (int index = 0; index < props.length; index++) {
+			if (props.get(index).name == name) { return index; }
+		}
+		return -1;
+	}
+
+	/// The size class a slot of `width` uses: the last whose width it reaches.
+	///
+	/// @param width the slot's width
+	/// @returns the class, from 0
+	public int sizeClassFor(double width) {
+		int found = 0;
+		for (int index = 1; index < self.classWidths.length; index++) {
+			if (width >= self.classWidths.get(index)) { found = index; }
+		}
+		return found;
+	}
+
+	/// Whether a node shows in a size class.
+	///
+	/// @param sizeClass the class
+	/// @param node the node
+	/// @returns true when it shows
+	public bool visible(int sizeClass, int node) { return self.classVisible.get(sizeClass * self.nodeKind.length + node); }
+
+	/// Whether every instance can share one layout: no measure moves a box
+	/// in any size class.
+	///
+	/// @returns true for a shared layout
+	public bool sharedLayout() { return self.shared; }
+
+	/// The nodes of a kind and name, in node order, for tools and tests.
+	///
+	/// @param name a control kind, draw kind, painter or slot name
+	/// @returns their indices
+	public Vector<int> nodesNamed(string name) {
+		Vector<int> found = [];
+		for (int node = 0; node < self.nodeName.length; node++) {
+			if (self.nodeName.get(node) == name) { found.push(node); }
+		}
+		return found;
+	}
+
+	/// The nodes whose boxes a measure moves in a size class.
+	///
+	/// @param sizeClass the class
+	/// @param measure the measure
+	/// @returns their indices
+	public Vector<int> dependents(int sizeClass, int measure) {
+		Vector<int> nodes = [];
+		int at = sizeClass * self.measureNode.length + measure;
+		int first = self.dependentNodeFirst.get(at);
+		for (int index = 0; index < self.dependentNodeCount.get(at); index++) { nodes.push(self.dependentNodes.get(first + index)); }
+		return nodes;
+	}
+
+	/// How many steps a change of a measure reruns in a size class.
+	///
+	/// @param sizeClass the class
+	/// @param measure the measure
+	/// @returns the step count; 0 when the measure moves nothing
+	public int dependentStepTotal(int sizeClass, int measure) { return self.dependentStepCount.get(sizeClass * self.measureNode.length + measure); }
+
+	/// How many steps a size class's whole program has.
+	///
+	/// @param sizeClass the class
+	/// @returns the step count
+	public int stepTotal(int sizeClass) { return self.classStepCount.get(sizeClass); }
+
+	/// Geometry for one slot.
+	///
+	/// @returns new geometry, unsolved
+	public PrefabGeometry geometry() { return PrefabGeometry(self.nodeKind.length, self.measureNode.length); }
+
+	/// Solves a slot's geometry at a width: picks the size class, loads its
+	/// folded sizes when the class changed, and runs its program.
+	///
+	/// @param geometry the slot's geometry
+	/// @param width the slot's width
+	/// @returns how many steps ran
+	public int layout(PrefabGeometry geometry, double width) {
+		int sizeClass = self.sizeClassFor(width);
+		if (sizeClass != geometry.sizeClass) { self.enterClass(geometry, sizeClass); }
+		geometry.width = (float)width;
+		int first = self.classStepFirst.get(sizeClass);
+		int count = self.classStepCount.get(sizeClass);
+		for (int step = first; step < first + count; step++) { self.run(geometry, step); }
+		return count;
+	}
+
+	/// Solves every shown node's natural size bottom up from the measures
+	/// and the sizes already in `geometry`, as the compiler folds them.
+	///
+	/// @param geometry geometry whose `sizeClass` is set
+	public void solveNaturals(PrefabGeometry geometry) {
+		for (int node = self.nodeKind.length - 1; node >= 0; node--) {
+			if (self.shows(geometry, node)) { self.natural(geometry, node); }
+		}
+	}
+
+	private void enterClass(PrefabGeometry geometry, int sizeClass) {
+		int nodes = self.nodeKind.length;
+		for (int node = 0; node < nodes; node++) {
+			geometry.naturalW.set(node, self.classNaturalW.get(sizeClass * nodes + node));
+			geometry.naturalH.set(node, self.classNaturalH.get(sizeClass * nodes + node));
+			geometry.x.set(node, 0.0f);
+			geometry.y.set(node, 0.0f);
+			geometry.w.set(node, 0.0f);
+			geometry.h.set(node, 0.0f);
+		}
+		geometry.sizeClass = sizeClass;
+	}
+
+	/// Sets a measure's input.
+	///
+	/// @param geometry the slot's geometry
+	/// @param measure the measure
+	/// @param width the measured width
+	/// @param height the measured height; images only, else 0
+	/// @returns true when the value changed, so `relayout` has work
+	public bool setMeasure(PrefabGeometry geometry, int measure, float width, float height) {
+		if (geometry.measureW.get(measure) == width && geometry.measureH.get(measure) == height) { return false; }
+		geometry.measureW.set(measure, width);
+		geometry.measureH.set(measure, height);
+		return true;
+	}
+
+	/// Measures a text measure's text through the metrics' cache, keyed by
+	/// its id, and sets the input.
+	///
+	/// @param geometry the slot's geometry
+	/// @param measure a text measure
+	/// @param text the text's id in `metrics.texts`
+	/// @param metrics the caches
+	/// @returns true when the width changed
+	public bool measureText(PrefabGeometry geometry, int measure, TextRef text, PrefabMetrics metrics) {
+		float width = self.measureKind.get(measure) == (int)PREFAB_MEASURE_NATIVE ? (float)metrics.native((NativeControlKind)self.nodeControl.get(self.measureNode.get(measure)), (double)self.measureSize.get(measure), text).width : metrics.textWidth(text, self.measureFont.get(measure), self.measureSize.get(measure));
+		return self.setMeasure(geometry, measure, width, 0.0f);
+	}
+
+	/// Reruns the steps that depend on one measure, after `setMeasure`.
+	///
+	/// @param geometry the slot's geometry, solved before
+	/// @param measure the measure that changed
+	/// @returns how many steps ran
+	public int relayout(PrefabGeometry geometry, int measure) {
+		if (geometry.sizeClass < 0) { return 0; }
+		int at = geometry.sizeClass * self.measureNode.length + measure;
+		int first = self.dependentStepFirst.get(at);
+		int count = self.dependentStepCount.get(at);
+		for (int index = first; index < first + count; index++) { self.run(geometry, self.dependentSteps.get(index)); }
+		return count;
+	}
+
+	private void run(PrefabGeometry geometry, int step) {
+		geometry.steps++;
+		int op = self.stepOp.get(step);
+		int node = self.stepNode.get(step);
+		if (op == (int)PREFAB_STEP_NATURAL) {
+			self.natural(geometry, node);
+		} else if (op == (int)PREFAB_STEP_ROOT) {
+			int style = self.nodeStyle.get(0);
+			float height = (float)self.definition.rowHeight;
+			if (height < 0.0f) { height = self.styleHeight.get(style) >= 0.0f ? self.styleHeight.get(style) : geometry.naturalH.get(0); }
+			self.setBox(geometry, 0, 0.0f, 0.0f, geometry.width, height);
+			geometry.height = height;
+		} else {
+			self.place(geometry, node);
+		}
+	}
+
+	private void setBox(PrefabGeometry geometry, int node, float x, float y, float width, float height) {
+		geometry.x.set(node, x);
+		geometry.y.set(node, y);
+		geometry.w.set(node, width);
+		geometry.h.set(node, height);
+	}
+
+	private bool shows(PrefabGeometry geometry, int node) { return self.classVisible.get(geometry.sizeClass * self.nodeKind.length + node); }
+
+	/// The width a node gives its layout when sizes add up.
+	private float contributesW(PrefabGeometry geometry, int node) {
+		float fixed = self.styleWidth.get(self.nodeStyle.get(node));
+		return fixed >= 0.0f ? fixed : geometry.naturalW.get(node);
+	}
+
+	private float contributesH(PrefabGeometry geometry, int node) {
+		float fixed = self.styleHeight.get(self.nodeStyle.get(node));
+		return fixed >= 0.0f ? fixed : geometry.naturalH.get(node);
+	}
+
+	/// The size a node starts from along a row (`across`) or a column.
+	private float basis(PrefabGeometry geometry, int node, bool across) {
+		int style = self.nodeStyle.get(node);
+		float fixed = across ? self.styleWidth.get(style) : self.styleHeight.get(style);
+		if (fixed >= 0.0f) { return fixed; }
+		if (self.styleGrow.get(style) > 0.0f && self.styleTruncate.get(style) != (int)TRUNCATE_NONE) { return 0.0f; }
+		return across ? geometry.naturalW.get(node) : geometry.naturalH.get(node);
+	}
+
+	/// The size a node takes across its layout, within `room`.
+	private float crossing(PrefabGeometry geometry, int node, bool horizontal, float room) {
+		int style = self.nodeStyle.get(node);
+		float fixed = horizontal ? self.styleWidth.get(style) : self.styleHeight.get(style);
+		if (fixed >= 0.0f) { return fixed; }
+		if (self.styleStretch.get(style)) { return room; }
+		float natural = horizontal ? geometry.naturalW.get(node) : geometry.naturalH.get(node);
+		return natural < room ? natural : room;
+	}
+
+	private void natural(PrefabGeometry geometry, int node) {
+		int style = self.nodeStyle.get(node);
+		int measure = self.nodeMeasure.get(node);
+		if (self.nodeKind.get(node) != (int)PREFAB_NODE_LAYOUT) {
+			if (measure < 0) { return; }
+			if (self.measureKind.get(measure) == (int)PREFAB_MEASURE_IMAGE) {
+				float imageW = geometry.measureW.get(measure);
+				float imageH = geometry.measureH.get(measure);
+				float fixedW = self.styleWidth.get(style);
+				float fixedH = self.styleHeight.get(style);
+				if (fixedW >= 0.0f && imageW > 0.0f) {
+					geometry.naturalW.set(node, fixedW);
+					geometry.naturalH.set(node, fixedW * imageH / imageW);
+				} else if (fixedH >= 0.0f && imageH > 0.0f) {
+					geometry.naturalW.set(node, fixedH * imageW / imageH);
+					geometry.naturalH.set(node, fixedH);
+				} else {
+					geometry.naturalW.set(node, imageW);
+					geometry.naturalH.set(node, imageH);
+				}
+				return;
+			}
+			geometry.naturalW.set(node, geometry.measureW.get(measure) + self.measurePad.get(measure));
+			return;
+		}
+		int layout = self.styleLayout.get(style);
+		if (layout == (int)PART_SPACER) { return; }
+		float pad = self.stylePad.get(style) * 2.0f;
+		float gap = self.styleGap.get(style);
+		float width = 0.0f;
+		float height = 0.0f;
+		int count = 0;
+		if (layout == (int)PART_GRID) {
+			int columns = self.styleColumns.get(style);
+			float cell = 0.0f;
+			float row = 0.0f;
+			int rows = 0;
+			for (int child = self.nodeFirstChild.get(node); child >= 0; child = self.nodeNextSibling.get(child)) {
+				if (!self.shows(geometry, child)) { continue; }
+				float childW = self.contributesW(geometry, child);
+				float childH = self.contributesH(geometry, child);
+				if (childW > cell) { cell = childW; }
+				if (childH > row) { row = childH; }
+				count++;
+				if (count % columns == 0) {
+					height += row;
+					rows++;
+					row = 0.0f;
+				}
+			}
+			if (count % columns != 0) {
+				height += row;
+				rows++;
+			}
+			int used = count < columns ? count : columns;
+			width = cell * (float)used + (used > 1 ? gap * (float)(used - 1) : 0.0f);
+			height += rows > 1 ? gap * (float)(rows - 1) : 0.0f;
+		} else {
+			for (int child = self.nodeFirstChild.get(node); child >= 0; child = self.nodeNextSibling.get(child)) {
+				if (!self.shows(geometry, child)) { continue; }
+				float childW = self.contributesW(geometry, child);
+				float childH = self.contributesH(geometry, child);
+				if (layout == (int)PART_ROW) {
+					width += childW;
+					if (childH > height) { height = childH; }
+				} else if (layout == (int)PART_COLUMN) {
+					height += childH;
+					if (childW > width) { width = childW; }
+				} else {
+					if (childW > width) { width = childW; }
+					if (childH > height) { height = childH; }
+				}
+				count++;
+			}
+			if (count > 1 && layout == (int)PART_ROW) { width += gap * (float)(count - 1); }
+			if (count > 1 && layout == (int)PART_COLUMN) { height += gap * (float)(count - 1); }
+		}
+		geometry.naturalW.set(node, width + pad);
+		geometry.naturalH.set(node, height + pad);
+	}
+
+	private void place(PrefabGeometry geometry, int node) {
+		int style = self.nodeStyle.get(node);
+		int layout = self.styleLayout.get(style);
+		float pad = self.stylePad.get(style);
+		float gap = self.styleGap.get(style);
+		float left = geometry.x.get(node) + pad;
+		float top = geometry.y.get(node) + pad;
+		float roomW = geometry.w.get(node) - pad * 2.0f;
+		float roomH = geometry.h.get(node) - pad * 2.0f;
+		if (roomW < 0.0f) { roomW = 0.0f; }
+		if (roomH < 0.0f) { roomH = 0.0f; }
+		if (layout == (int)PART_ROW || layout == (int)PART_COLUMN) {
+			bool across = layout == (int)PART_ROW;
+			float fixed = 0.0f;
+			float grows = 0.0f;
+			int count = 0;
+			for (int child = self.nodeFirstChild.get(node); child >= 0; child = self.nodeNextSibling.get(child)) {
+				if (!self.shows(geometry, child)) { continue; }
+				fixed += self.basis(geometry, child, across);
+				grows += self.styleGrow.get(self.nodeStyle.get(child));
+				count++;
+			}
+			float room = across ? roomW : roomH;
+			float spare = room - fixed - (count > 1 ? gap * (float)(count - 1) : 0.0f);
+			float cursor = across ? left : top;
+			for (int child = self.nodeFirstChild.get(node); child >= 0; child = self.nodeNextSibling.get(child)) {
+				if (!self.shows(geometry, child)) { continue; }
+				float grow = self.styleGrow.get(self.nodeStyle.get(child));
+				float main = self.basis(geometry, child, across) + (spare > 0.0f && grows > 0.0f ? spare * grow / grows : 0.0f);
+				if (across) {
+					float cross = self.crossing(geometry, child, false, roomH);
+					self.setBox(geometry, child, cursor, top + (roomH - cross) / 2.0f, main, cross);
+				} else {
+					float cross = self.crossing(geometry, child, true, roomW);
+					self.setBox(geometry, child, left + (roomW - cross) / 2.0f, cursor, cross, main);
+				}
+				cursor += main + gap;
+			}
+			return;
+		}
+		if (layout == (int)PART_GRID) {
+			int columns = self.styleColumns.get(style);
+			float cell = (roomW - gap * (float)(columns - 1)) / (float)columns;
+			if (cell < 0.0f) { cell = 0.0f; }
+			int index = 0;
+			float rowTop = top;
+			int rowStart = self.nodeFirstChild.get(node);
+			while (rowStart >= 0) {
+				float rowH = 0.0f;
+				int seen = 0;
+				int child = rowStart;
+				while (child >= 0 && seen < columns) {
+					if (self.shows(geometry, child)) {
+						float childH = self.contributesH(geometry, child);
+						if (childH > rowH) { rowH = childH; }
+						seen++;
+					}
+					child = self.nodeNextSibling.get(child);
+				}
+				seen = 0;
+				child = rowStart;
+				while (child >= 0 && seen < columns) {
+					if (self.shows(geometry, child)) {
+						float cross = self.crossing(geometry, child, false, rowH);
+						self.setBox(geometry, child, left + (float)seen * (cell + gap), rowTop + (rowH - cross) / 2.0f, cell, cross);
+						seen++;
+						index++;
+					}
+					child = self.nodeNextSibling.get(child);
+				}
+				rowTop += rowH + gap;
+				rowStart = child;
+			}
+			return;
+		}
+		for (int child = self.nodeFirstChild.get(node); child >= 0; child = self.nodeNextSibling.get(child)) {
+			if (!self.shows(geometry, child)) { continue; }
+			float childW = self.crossing(geometry, child, true, roomW);
+			float childH = self.crossing(geometry, child, false, roomH);
+			self.setBox(geometry, child, left + (roomW - childW) / 2.0f, top + (roomH - childH) / 2.0f, childW, childH);
+		}
+	}
+
+	/// The command a command table entry runs for a use's props.
+	///
+	/// @param entry the entry
+	/// @param props the use's props
+	/// @returns the command's name, or ""
+	public string commandOf(int entry, PrefabProps props) {
+		int prop = self.commandProp.get(entry);
+		if (prop < 0) { return self.commandName.get(entry); }
+		return props.prop(self.definition.schema.props.get(prop).name).texts().peek();
+	}
+
+	/// The arguments of a command table entry, read from a use's props:
+	/// an object with one member per argument prop.
+	///
+	/// @param entry the entry
+	/// @param props the use's props
+	/// @returns the arguments, or null when the entry takes none
+	public JSONValue? argumentsOf(int entry, PrefabProps props) {
+		int count = self.commandArgCount.get(entry);
+		if (count == 0) { return null; }
+		var args = JSONValue.makeObject();
+		int first = self.commandArgFirst.get(entry);
+		for (int index = first; index < first + count; index++) {
+			PrefabPropSpec spec = self.definition.schema.props.get(self.argProp.get(index));
+			var prop = props.prop(spec.name);
+			string name = self.argName.get(index);
+			if (spec.type == PROP_BOOL) { args.set(name, JSONValue.makeBool(prop.flags().peek())); }
+			else if (spec.type == PROP_INT) { args.set(name, JSONValue.makeInt(prop.integers().peek())); }
+			else if (PrefabPropTypes.isNumber(spec.type)) { args.set(name, JSONValue.makeFloat(prop.numbers().peek())); }
+			else if (spec.type == PROP_LIST) { args.set(name, JSONValue.makeString(prop.lists().peek().join("\n"))); }
+			else { args.set(name, JSONValue.makeString(prop.texts().peek())); }
+		}
+		return args;
+	}
+
+	/// Runs a command table entry with its arguments read from a use's props.
+	///
+	/// @param entry the entry
+	/// @param props the use's props
+	/// @param bindings the use's commands
+	/// @returns true when the dispatcher ran it
+	public bool invoke(int entry, PrefabProps props, PrefabBindings bindings) { return bindings.run(self.commandOf(entry, props), self.argumentsOf(entry, props)); }
+
+	/// The command table entry of a node.
+	///
+	/// @param node the node
+	/// @returns the entry, or -1
+	public int commandAt(int node) {
+		for (int entry = 0; entry < self.commandNode.length; entry++) {
+			if (self.commandNode.get(entry) == node) { return entry; }
+		}
+		return -1;
+	}
+
+	/// The text an input holds for a use's props: a constant, a prop, or
+	/// a format of props.
+	///
+	/// @param input the input
+	/// @param props the use's props
+	/// @returns the text
+	public string inputText(int input, PrefabProps props) {
+		PartValue value = self.inputValue.get(input);
+		if (value.kind == PART_VALUE_PROP) { return PrefabTemplate.propText(props, value.prop); }
+		if (value.kind == PART_VALUE_FORMAT) { return PrefabTemplate.format(value, props); }
+		if (value.kind == PART_VALUE_NUMBER) { return PrefabTemplate.numberText(value.number); }
+		if (value.kind == PART_VALUE_FLAG) { return value.flag ? "true" : "false"; }
+		if (value.kind == PART_VALUE_LIST) { return value.list.join(", "); }
+		return value.text;
+	}
+
+	/// A prop's value as text.
+	///
+	/// @param props the props
+	/// @param name the prop
+	/// @returns the text: a number in its shortest form, a list joined with commas
+	class string propText(PrefabProps props, string name) {
+		var prop = props.prop(name);
+		PrefabPropType type = prop.spec.type;
+		if (type == PROP_BOOL) { return prop.flags().peek() ? "true" : "false"; }
+		if (type == PROP_INT) { return f"{prop.integers().peek()}"; }
+		if (PrefabPropTypes.isNumber(type)) { return PrefabTemplate.numberText(prop.numbers().peek()); }
+		if (type == PROP_LIST) { return prop.lists().peek().join(", "); }
+		return prop.texts().peek();
+	}
+
+	/// A number as text: whole numbers without a decimal point.
+	///
+	/// @param number the number
+	/// @returns the text
+	class string numberText(double number) { return JSONNum.format(number, number == (double)(long long)number); }
+
+	/// The text a format makes from props.
+	///
+	/// @param value the format
+	/// @param props the props
+	/// @returns the text
+	class string format(PartValue value, PrefabProps props) {
+		var out = StringBuilder();
+		for (int index = 0; index < value.refs.length; index++) {
+			out.append(value.words.get(index));
+			out.append(PrefabTemplate.propText(props, value.refs.get(index)));
+		}
+		out.append(value.words.get(value.refs.length));
+		return out.toString();
+	}
+
+	/// The input of a node's field.
+	///
+	/// @param node the node
+	/// @param field the field
+	/// @returns the input, or -1 when the field is not given
+	public int inputOf(int node, string field) {
+		int first = self.nodeFirstInput.get(node);
+		for (int input = first; input < first + self.nodeInputCount.get(node); input++) {
+			if (self.inputField.get(input) == field) { return input; }
+		}
+		return -1;
+	}
+
+	/// Fills one instance's record of an op from a use's props: constants
+	/// copied, props read, colours parsed or looked up, text interned.
+	///
+	/// @param op the op
+	/// @param props the use's props
+	/// @param records where the record goes
+	/// @param instance which record
+	/// @param metrics the theme and text table colours and text resolve with
+	public void fill(int op, PrefabProps props, PrefabRecords records, int instance, PrefabMetrics metrics) {
+		int first = self.opFeedFirst.get(op);
+		for (int feed = first; feed < first + self.opFeedCount.get(op); feed++) {
+			int offset = self.feedOffset.get(feed);
+			int width = self.feedWidth.get(feed);
+			int constant = self.feedConst.get(feed);
+			if (constant >= 0) {
+				for (int index = 0; index < width; index++) { records.set(instance, offset + index, self.constants.get(constant + index)); }
+				continue;
+			}
+			int prop = self.feedProp.get(feed);
+			string text = prop >= 0 ? "" : self.inputText(self.feedInput.get(feed), props);
+			if (prop >= 0) {
+				PrefabPropSpec spec = self.definition.schema.props.get(prop);
+				var value = props.prop(spec.name);
+				if (spec.type == PROP_BOOL) { records.set(instance, offset, value.flags().peek() ? 1.0f : 0.0f); continue; }
+				if (spec.type == PROP_INT) { records.set(instance, offset, (float)value.integers().peek()); continue; }
+				if (PrefabPropTypes.isNumber(spec.type)) { records.set(instance, offset, (float)value.numbers().peek()); continue; }
+				text = PrefabTemplate.propText(props, spec.name);
+			}
+			if (width == 4) {
+				Float4 resolved = metrics.color(text);
+				records.set(instance, offset, resolved.x);
+				records.set(instance, offset + 1, resolved.y);
+				records.set(instance, offset + 2, resolved.z);
+				records.set(instance, offset + 3, resolved.w);
+			} else {
+				records.set(instance, offset, (float)metrics.texts.intern(text).id);
+			}
+		}
+	}
+
+	/// The text of a drawn node's `text` field for a use's props.
+	///
+	/// @param node the node
+	/// @param props the use's props
+	/// @returns the text, or "" when the field is not given
+	public string drawnText(int node, PrefabProps props) {
+		int input = self.inputOf(node, "text");
+		return input < 0 ? "" : self.inputText(input, props);
+	}
+
+	/// Whether the template is one control and nothing else.
+	///
+	/// @returns true when node 0 is a control no `when` gates
+	public bool isControl() { return self.nodeKind.length == 1 && self.nodeKind.get(0) == (int)PREFAB_NODE_CONTROL && self.nodeWhen.get(0) < 0; }
+
+	/// A control node's renderer.
+	///
+	/// @param node a control node
+	/// @returns the renderer
+	/// @throws when the node is not a control
+	public IUIPrefab rendererOf(int node) {
+		IUIPrefab? renderer = self.renderers.get(node);
+		if (renderer == null) { throw f"{self.definition.name()}: node {node} is not a control"; }
+		return renderer;
+	}
+
+	/// A control node's props for its renderer, fed from a use's props:
+	/// each prop input shares the use's cell, each constant is set, and
+	/// each format follows its props.
+	///
+	/// @param node a control node
+	/// @param props the use's props
+	/// @param context the mount whose lifetime formats follow, or null to
+	/// read formats once
+	/// @returns the control's props
+	public PrefabProps controlProps(int node, PrefabProps props, UIMountContext? context) {
+		IUIPrefab renderer = self.rendererOf(node);
+		var made = PrefabProps(renderer.schema());
+		int first = self.nodeFirstInput.get(node);
+		for (int input = first; input < first + self.nodeInputCount.get(node); input++) {
+			string field = self.inputField.get(input);
+			PartValue value = self.inputValue.get(input);
+			PrefabPropType type = made.prop(field).spec.type;
+			if (value.kind == PART_VALUE_PROP) {
+				var source = props.prop(value.prop);
+				if (type == PROP_BOOL) { made.bindBool(field, source.flags()); }
+				else if (type == PROP_INT) { made.bindInt(field, source.integers()); }
+				else if (PrefabPropTypes.isNumber(type)) { made.bindNumber(field, source.numbers()); }
+				else if (type == PROP_LIST) { made.bindList(field, source.lists()); }
+				else { made.bindText(field, source.texts()); }
+			} else if (value.kind == PART_VALUE_FORMAT) {
+				if (context == null) {
+					made.setText(field, PrefabTemplate.format(value, props));
+				} else {
+					var cell = new StateCell<string>(PrefabTemplate.format(value, props));
+					var effect = PrefabFormatEffect(value, props, cell);
+					context.track(effect);
+					made.bindText(field, cell);
+				}
+			} else if (value.kind == PART_VALUE_FLAG) { made.setBool(field, value.flag); }
+			else if (value.kind == PART_VALUE_LIST) { made.setList(field, value.list); }
+			else if (value.kind == PART_VALUE_NUMBER) {
+				if (type == PROP_INT) { made.setInt(field, (int)value.number); } else { made.setNumber(field, value.number); }
+			} else { made.setText(field, value.text); }
+		}
+		return made;
+	}
+
+	/// The bindings a control node runs its command through: the use's
+	/// own, or ones that add the command's argument props.
+	///
+	/// @param node a control node
+	/// @param props the use's props
+	/// @param bindings the use's bindings
+	/// @returns the bindings
+	public PrefabBindings controlBindings(int node, PrefabProps props, PrefabBindings bindings) {
+		int entry = self.commandAt(node);
+		if (entry < 0 || self.commandArgCount.get(entry) == 0) { return bindings; }
+		var made = PrefabBindings(bindings.commands);
+		made.arguments = PrefabTemplateArguments(self, entry, props);
+		return made;
+	}
+
+	/// The template's name, props, slots and tokens.
+	///
+	/// @returns the definition's schema
+	public PrefabSchema schema() { return self.definition.schema; }
+
+	/// Builds a single native use: a one-control template mounts its
+	/// control; one without drawn parts mounts native stacks of its
+	/// controls and slots; one with drawn parts draws them on a surface
+	/// behind its native controls, which needs a window.
+	///
+	/// @param props the use's props
+	/// @param bindings its commands and slot content
+	/// @param context the mount's lifetime
+	/// @returns the root view
+	public IView mount(PrefabProps props, PrefabBindings bindings, UIMountContext context) {
+		if (self.isControl()) { return self.rendererOf(0).mount(self.controlProps(0, props, context), self.controlBindings(0, props, bindings), context); }
+		if (self.opNode.isEmpty()) {
+			var window = context.window();
+			int sizeClass = window != null ? self.sizeClassFor(window.contentWidth()) : 0;
+			return self.nativeNode(0, sizeClass, props, bindings).mount(context);
+		}
+		var parts = PrefabBindings(bindings.commands);
+		for slot in bindings.filled() {
+			for item in bindings.items(slot) {
+				var use = item.use;
+				if (use != null) { parts.addUse(slot, use); } else { parts.add(slot, item.node); }
+			}
+		}
+		for (int node = 0; node < self.nodeKind.length; node++) {
+			if (self.nodeKind.get(node) == (int)PREFAB_NODE_CONTROL) { parts.add(f"#part{node}", PrefabControlNode(self, node, props, bindings)); }
+		}
+		var renderer = PrefabTemplateRenderer(self, props, parts, true);
+		var host = ThemedPrefabHost(renderer, parts, context, self.definition.name());
+		context.track(host);
+		IView view = host.mount();
+		context.registry().whenInWindow(host);
+		return view;
+	}
+
+	/// The node tree of a template without drawn parts, as native stacks.
+	///
+	/// @param node the node
+	/// @param sizeClass the size class whose parts show
+	/// @param props the use's props
+	/// @param bindings its commands and slot content
+	/// @returns the node
+	public IUINode nativeNode(int node, int sizeClass, PrefabProps props, PrefabBindings bindings) {
+		int kind = self.nodeKind.get(node);
+		IUINode built = UISpacer();
+		if (kind == (int)PREFAB_NODE_CONTROL) {
+			built = PrefabControlNode(self, node, props, bindings);
+		} else if (kind == (int)PREFAB_NODE_SLOT) {
+			IUINode? content = bindings.slot(self.nodeName.get(node));
+			if (content != null) { built = content; }
+		} else {
+			int style = self.nodeStyle.get(node);
+			int layout = self.styleLayout.get(style);
+			double gap = (double)self.styleGap.get(style);
+			double pad = (double)self.stylePad.get(style);
+			Vector<IUINode> children = [];
+			for (int child = self.nodeFirstChild.get(node); child >= 0; child = self.nodeNextSibling.get(child)) {
+				if (self.visible(sizeClass, child)) { children.push(self.nativeNode(child, sizeClass, props, bindings)); }
+			}
+			if (layout == (int)PART_ROW) {
+				built = UIStack(false, children, gap, pad);
+			} else if (layout == (int)PART_GRID) {
+				int columns = self.styleColumns.get(style);
+				Vector<IUINode> rows = [];
+				Vector<IUINode> row = [];
+				for child in children {
+					row.push(child);
+					if (row.length == columns) {
+						rows.push(UIStack(false, row, gap, 0.0));
+						row = [];
+					}
+				}
+				if (!row.isEmpty()) { rows.push(UIStack(false, row, gap, 0.0)); }
+				built = UIStack(true, rows, gap, pad);
+			} else if (layout != (int)PART_SPACER) {
+				built = UIStack(true, children, gap, pad);
+			}
+		}
+		int when = self.nodeWhen.get(node);
+		if (when >= 0) { return UIWhen(UITemplateBoolCellProvider(props.prop(self.definition.schema.props.get(when).name).flags()), built); }
+		return built;
+	}
+
+	/// A single themed use: a one-control template is drawn by its
+	/// control's themed renderer; any other by `PrefabTemplateRenderer`.
+	///
+	/// @param props the use's props
+	/// @param bindings its commands and slot content
+	/// @returns the renderer, or null when a one-control template's
+	/// control has none
+	public IThemedPrefab? themed(PrefabProps props, PrefabBindings bindings) {
+		if (self.isControl()) { return self.rendererOf(0).themed(self.controlProps(0, props, null), self.controlBindings(0, props, bindings)); }
+		return PrefabTemplateRenderer(self, props, bindings, false);
+	}
+
+	/// Audits each control the way its renderer does, and each drawn
+	/// part's command against the dispatcher.
+	///
+	/// @param props the use's props
+	/// @param audit where findings go
+	public void audit(PrefabProps props, PrefabAudit audit) {
+		for (int node = 0; node < self.nodeKind.length; node++) {
+			if (self.nodeKind.get(node) == (int)PREFAB_NODE_CONTROL) { self.rendererOf(node).audit(self.controlProps(node, props, null), audit); }
+		}
+		for (int entry = 0; entry < self.commandNode.length; entry++) {
+			if (self.nodeKind.get(self.commandNode.get(entry)) != (int)PREFAB_NODE_CONTROL) { audit.command(self.definition.name(), self.commandOf(entry, props)); }
+		}
+	}
+}
+
+/// The arguments of one command table entry, read from a use's props when
+/// the command runs.
+class PrefabTemplateArguments implements IPrefabArguments {
+	private PrefabTemplate _template;
+	private int _entry;
+	private PrefabProps _props;
+
+	/// The arguments of `entry`.
+	///
+	/// @param template the template
+	/// @param entry the command table entry
+	/// @param props the use's props
+	public PrefabTemplateArguments(PrefabTemplate template, int entry, PrefabProps props) {
+		self._template = template;
+		self._entry = entry;
+		self._props = props;
+	}
+
+	/// The entry's arguments now.
+	///
+	/// @param command the command about to run
+	/// @returns the arguments
+	public JSONValue? arguments(string command) { return self._template.argumentsOf(self._entry, self._props); }
+}
+
+/// Keeps a control's text that mixes words and props current as the props
+/// change.
+class PrefabFormatEffect implements IReactiveObserver, IUIDisposable {
+	private PartValue _value;
+	private PrefabProps _props;
+	private StateCell<string> _cell;
+	private Vector<int> _subscriptions = [];
+	private Vector<string> _sources = [];
+
+	/// An effect writing `value` made from `props` into `cell`.
+	///
+	/// @param value the format
+	/// @param props the use's props
+	/// @param cell the control's text
+	public PrefabFormatEffect(PartValue value, PrefabProps props, StateCell<string> cell) {
+		self._value = value;
+		self._props = props;
+		self._cell = cell;
+		for name in value.refs {
+			if (self._sources.contains(name)) { continue; }
+			self._sources.push(name);
+			var prop = props.prop(name);
+			PrefabPropType type = prop.spec.type;
+			if (type == PROP_BOOL) { self._subscriptions.push(prop.flags().subscribe(self)); }
+			else if (type == PROP_INT) { self._subscriptions.push(prop.integers().subscribe(self)); }
+			else if (PrefabPropTypes.isNumber(type)) { self._subscriptions.push(prop.numbers().subscribe(self)); }
+			else if (type == PROP_LIST) { self._subscriptions.push(prop.lists().subscribe(self)); }
+			else { self._subscriptions.push(prop.texts().subscribe(self)); }
+		}
+	}
+
+	/// Rewrites the text when it changed.
+	public void onStateChanged() {
+		string text = PrefabTemplate.format(self._value, self._props);
+		if (self._cell.peek() != text) { self._cell.set(text); }
+	}
+
+	/// Stops following the props.
+	public void dispose() {
+		for (int index = 0; index < self._sources.length; index++) {
+			var prop = self._props.prop(self._sources.get(index));
+			PrefabPropType type = prop.spec.type;
+			int id = self._subscriptions.get(index);
+			if (type == PROP_BOOL) { prop.flags().unsubscribe(id); }
+			else if (type == PROP_INT) { prop.integers().unsubscribe(id); }
+			else if (PrefabPropTypes.isNumber(type)) { prop.numbers().unsubscribe(id); }
+			else if (type == PROP_LIST) { prop.lists().unsubscribe(id); }
+			else { prop.texts().unsubscribe(id); }
+		}
+		self._sources = [];
+		self._subscriptions = [];
+	}
+}
+
+/// One control node of a template, mounted natively through its renderer.
+class PrefabControlNode implements IUINode {
+	private PrefabTemplate _template;
+	private int _node;
+	private PrefabProps _props;
+	private PrefabBindings _bindings;
+
+	/// The control at `node` for a use.
+	///
+	/// @param template the template
+	/// @param node a control node
+	/// @param props the use's props
+	/// @param bindings the use's commands
+	public PrefabControlNode(PrefabTemplate template, int node, PrefabProps props, PrefabBindings bindings) {
+		self._template = template;
+		self._node = node;
+		self._props = props;
+		self._bindings = bindings;
+	}
+
+	/// Mounts the platform control.
+	///
+	/// @param context the mount's lifetime
+	/// @returns its view
+	public IView mount(UIMountContext context) {
+		var template = self._template;
+		return template.rendererOf(self._node).mount(template.controlProps(self._node, self._props, context), template.controlBindings(self._node, self._props, self._bindings), context);
+	}
+}
+
+/// Draws a template that is more than one control for a single use: its
+/// layout in the arena, its drawn parts from their records, and its
+/// controls through their themed renderers, or as native views the host
+/// places when the use is native. An overlay's drawn parts fill the
+/// overlay; its other parts stack top to bottom.
+class PrefabTemplateRenderer implements IThemedPrefab {
+	private PrefabTemplate _template;
+	private PrefabProps _props;
+	private PrefabBindings _bindings;
+	private bool _native;
+	private PrefabMetrics _metrics;
+	private Vector<IThemedPrefab?> _controls = [];
+	private Vector<UIId> _ids = [];
+	private Vector<PrefabRecords> _records = [];
+	private UILayoutArena? _layout = null;
+	private IThemedPrefab? _focus = null;
+	private int _sizeClass = 0;
+	private double _width = 0.0;
+	private int _pressed = -1;
+
+	/// A renderer for one use.
+	///
+	/// @param template the template
+	/// @param props the use's props
+	/// @param bindings its commands and slot content
+	/// @param native whether controls are native views the host places
+	public PrefabTemplateRenderer(PrefabTemplate template, PrefabProps props, PrefabBindings bindings, bool native) {
+		self._template = template;
+		self._props = props;
+		self._bindings = bindings;
+		self._native = native;
+		self._metrics = PrefabMetrics(UIEstimatedTextMeasure(), EstimatedNativeFitting(), template.tokens, template.texts);
+		for (int node = 0; node < template.nodeCount; node++) {
+			IThemedPrefab? control = null;
+			if (!native && template.nodeKind.get(node) == (int)PREFAB_NODE_CONTROL) { control = template.rendererOf(node).themed(template.controlProps(node, props, null), template.controlBindings(node, props, bindings)); }
+			self._controls.push(control);
+			self._ids.push(UIIds.none());
+		}
+		for (int op = 0; op < template.opCount; op++) { self._records.push(PrefabRecords(template.opRecord.get(op), 1)); }
+	}
+
+	/// The element of a node, under the use's element.
+	///
+	/// @param node the node
+	/// @returns its id
+	public UIId idOf(int node) { return self._ids.get(node); }
+
+	private bool shown(int node) {
+		var template = self._template;
+		if (!template.visible(self._sizeClass, node)) { return false; }
+		int when = template.nodeWhen.get(node);
+		return when < 0 || self._props.prop(template.definition.schema.props.get(when).name).flags().get();
+	}
+
+	private bool inOverlay(int node) {
+		var template = self._template;
+		int parent = template.nodeParent.get(node);
+		return parent >= 0 && template.nodeKind.get(node) == (int)PREFAB_NODE_DRAW && template.styleLayout.get(template.nodeStyle.get(parent)) == (int)PART_OVERLAY;
+	}
+
+	/// Declares the template's elements under `id`, as wide as its
+	/// container and `rowHeight` tall when the definition gives one, in the
+	/// size class the use's width in the last frame selects.
+	///
+	/// @param layout the frame's arena
+	/// @param id the use's element
+	public void measure(UILayoutArena layout, UIId id) {
+		self._layout = layout;
+		var template = self._template;
+		for (int node = 0; node < template.nodeCount; node++) { self._ids.set(node, node == 0 ? id : UIIds.child(id, "part", node)); }
+		self._sizeClass = template.sizeClassFor(self._width);
+		self.declare(layout, 0, true);
+	}
+
+	/// The size class the last frame drew.
+	///
+	/// @returns the class
+	public int sizeClass() { return self._sizeClass; }
+
+	private UIAxisSizing sizing(int node, bool horizontal, bool along) {
+		var template = self._template;
+		int style = template.nodeStyle.get(node);
+		float fixed = horizontal ? template.styleWidth.get(style) : template.styleHeight.get(style);
+		if (fixed >= 0.0f) { return UISizing.fixed(fixed); }
+		if (along && template.styleGrow.get(style) > 0.0f) { return UISizing.grow(); }
+		if (!along && template.styleStretch.get(style)) { return UISizing.grow(); }
+		return UISizing.fit();
+	}
+
+	private void declare(UILayoutArena layout, int node, bool inRow) {
+		var template = self._template;
+		if (!template.visible(self._sizeClass, node) || self.inOverlay(node)) { return; }
+		UIId id = self._ids.get(node);
+		int kind = template.nodeKind.get(node);
+		int style = template.nodeStyle.get(node);
+		UIAxisSizing width = node == 0 ? UISizing.grow() : self.sizing(node, true, inRow);
+		UIAxisSizing height = self.sizing(node, false, !inRow);
+		if (node == 0 && template.definition.rowHeight >= 0.0) { height = UISizing.fixed((float)template.definition.rowHeight); }
+		if (kind == (int)PREFAB_NODE_CONTROL) {
+			if (self._native) {
+				self._bindings.placeSlot(layout, id, f"#part{node}");
+				return;
+			}
+			IThemedPrefab? control = self._controls.get(node);
+			if (control != null) { control.measure(layout, id); }
+			return;
+		}
+		if (kind == (int)PREFAB_NODE_SLOT) {
+			self._bindings.placeSlot(layout, id, template.nodeName.get(node), !inRow);
+			return;
+		}
+		if (kind == (int)PREFAB_NODE_DRAW) {
+			int op = template.nodeOp.get(node);
+			int drawKind = template.opKind.get(op);
+			if (drawKind == (int)DRAW_TEXT || drawKind == (int)DRAW_BADGE) {
+				layout.open(id, UILayoutStyle.row().withSize(width, height).withPaddingSides(drawKind == (int)DRAW_BADGE ? 6.0f : 0.0f, 0.0f, drawKind == (int)DRAW_BADGE ? 6.0f : 0.0f, 0.0f).withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER).withClip(true, false));
+				layout.text(UIIds.child(id, "text"), template.drawnText(node, self._props), UITextStyle(self.textSize(op)).withWrap(UI_TEXT_WRAP_NONE));
+				layout.close();
+			} else {
+				layout.leaf(id, UILayoutStyle.row().withSize(width, height));
+			}
+			return;
+		}
+		int arrangement = template.styleLayout.get(style);
+		float gap = template.styleGap.get(style);
+		float pad = template.stylePad.get(style);
+		if (arrangement == (int)PART_SPACER) {
+			layout.leaf(id, UILayoutStyle.row().withSize(inRow ? UISizing.grow() : width, inRow ? height : UISizing.grow()));
+			return;
+		}
+		bool row = arrangement == (int)PART_ROW;
+		var arranged = row ? UILayoutStyle.row() : UILayoutStyle.column();
+		layout.open(id, arranged.withSize(width, height).withGap(gap).withPadding(pad).withAlignment(row ? UI_ALIGN_START : UI_ALIGN_CENTER, row ? UI_ALIGN_CENTER : UI_ALIGN_START));
+		if (arrangement == (int)PART_GRID) {
+			int columns = template.styleColumns.get(style);
+			int index = 0;
+			int line = 0;
+			for (int child = template.nodeFirstChild.get(node); child >= 0; child = template.nodeNextSibling.get(child)) {
+				if (!template.visible(self._sizeClass, child)) { continue; }
+				if (index % columns == 0) {
+					if (index > 0) { layout.close(); }
+					layout.open(UIIds.child(id, "row", line), UILayoutStyle.row().withWidth(UISizing.grow()).withGap(gap));
+					line++;
+				}
+				self.declare(layout, child, true);
+				index++;
+			}
+			if (index > 0) { layout.close(); }
+		} else {
+			for (int child = template.nodeFirstChild.get(node); child >= 0; child = template.nodeNextSibling.get(child)) { self.declare(layout, child, row); }
+		}
+		layout.close();
+	}
+
+	private float textSize(int op) {
+		var template = self._template;
+		int first = template.opFeedFirst.get(op);
+		int offset = template.opRecord.get(op).offset("size");
+		for (int feed = first; feed < first + template.opFeedCount.get(op); feed++) {
+			if (template.feedOffset.get(feed) == offset && template.feedConst.get(feed) >= 0) { return template.constants.get(template.feedConst.get(feed)); }
+		}
+		return 13.0f;
+	}
+
+	private BoundingBox boxOf(UILayoutArena layout, int node) {
+		int target = self.inOverlay(node) ? self._template.nodeParent.get(node) : node;
+		return layout.boxOf(self._ids.get(target));
+	}
+
+	private Float4 colorAt(PrefabRecords records, int offset) { return Float4(records.get(0, offset), records.get(0, offset + 1), records.get(0, offset + 2), records.get(0, offset + 3)); }
+
+	/// Draws each drawn part from its record, then the themed controls.
+	///
+	/// @param layout the solved arena
+	/// @param commands the frame's commands
+	/// @param tokens the theme
+	public void emitCommands(UILayoutArena layout, UIRenderCommandBuffer commands, ThemeTokens tokens) {
+		var template = self._template;
+		self._metrics.tokens = tokens;
+		self._width = (double)layout.boxOf(self._ids.get(0)).width;
+		for (int op = 0; op < template.opCount; op++) {
+			int node = template.opNode.get(op);
+			if (!self.shown(node)) { continue; }
+			var records = self._records.get(op);
+			template.fill(op, self._props, records, 0, self._metrics);
+			BoundingBox box = self.boxOf(layout, node);
+			records.setBox(0, box);
+			var record = template.opRecord.get(op);
+			int kind = template.opKind.get(op);
+			IPrefabPainter? painter = template.opPainter.get(op);
+			if (painter != null) {
+				painter.paint(commands, records, 0, 1, 0);
+			} else if (kind == (int)DRAW_RECT) {
+				commands.rectangle(box, self.colorAt(records, record.offset("color")), records.get(0, record.offset("radius")), 0);
+			} else if (kind == (int)DRAW_SWATCH) {
+				commands.rectangle(box, self.colorAt(records, record.offset("color")), 2.0f, 0);
+			} else if (kind == (int)DRAW_TEXT) {
+				commands.textElement(layout, layout.find(UIIds.child(self._ids.get(node), "text")), self.colorAt(records, record.offset("color")), 1);
+			} else if (kind == (int)DRAW_IMAGE) {
+				commands.image(box, (int)records.get(0, record.offset("image")), self.colorAt(records, record.offset("tint")), records.get(0, record.offset("radius")), 0);
+			} else if (kind == (int)DRAW_METER) {
+				Float4 color = self.colorAt(records, record.offset("color"));
+				float level = records.get(0, record.offset("value"));
+				float peak = records.get(0, record.offset("peak"));
+				level = level < 0.0f ? 0.0f : (level > 1.0f ? 1.0f : level);
+				commands.rectangle(box, UIColors.withAlpha(color, color.w * 0.2f), 2.0f, 0);
+				commands.rectangle(BoundingBoxes.of(box.x, box.y, box.width * level, box.height), color, 2.0f, 1);
+				if (peak > 0.0f && peak <= 1.0f) { commands.rectangle(BoundingBoxes.of(box.x + box.width * peak - 1.0f, box.y, 2.0f, box.height), color, 0.0f, 1); }
+			} else if (kind == (int)DRAW_WAVEFORM) {
+				commands.custom(box, (int)records.get(0, record.offset("source")), 0);
+			} else if (kind == (int)DRAW_BADGE) {
+				commands.rectangle(box, self.colorAt(records, record.offset("color")), box.height / 2.0f, 0);
+				commands.textElement(layout, layout.find(UIIds.child(self._ids.get(node), "text")), tokens.color("text.on_primary").toFloat4(), 1);
+			} else {
+				Float4 color = self.colorAt(records, record.offset("color"));
+				commands.rectangle(box, UIColors.withAlpha(color, color.w * (0.35f + 0.25f * records.get(0, record.offset("phase")))), 4.0f, 0);
+			}
+		}
+		for (int node = 0; node < template.nodeCount; node++) {
+			IThemedPrefab? control = self._controls.get(node);
+			if (control != null && self.shown(node)) { control.emitCommands(layout, commands, tokens); }
+		}
+	}
+
+	/// Describes the themed controls, and each drawn part the
+	/// accessibility program names.
+	///
+	/// @param tree the frame's description
+	/// @param layout the solved arena
+	public void describe(AccessibilityTree tree, UILayoutArena layout) {
+		var template = self._template;
+		for (int node = 0; node < template.nodeCount; node++) {
+			IThemedPrefab? control = self._controls.get(node);
+			if (control != null && self.shown(node)) { control.describe(tree, layout); }
+		}
+		for (int entry = 0; entry < template.accessNode.length; entry++) {
+			int node = template.accessNode.get(entry);
+			if (template.nodeKind.get(node) == (int)PREFAB_NODE_CONTROL || !self.shown(node)) { continue; }
+			int labelInput = template.accessLabel.get(entry);
+			int valueInput = template.accessValue.get(entry);
+			BoundingBox box = self.boxOf(layout, node);
+			var item = tree.add(PrefabTemplateRenderer.keyOf(self._ids.get(node)), (AccessibleRole)template.accessRole.get(entry), labelInput >= 0 ? template.inputText(labelInput, self._props) : "", -1LL);
+			item.frame((double)box.x, (double)box.y, (double)box.width, (double)box.height);
+			if (valueInput >= 0) {
+				item.value = template.inputText(valueInput, self._props);
+				item.numeric = template.accessRole.get(entry) == (int)ACCESSIBLE_PROGRESS;
+				if (item.numeric) { item.current = template.inputText(valueInput, self._props).toDouble(); }
+			}
+		}
+	}
+
+	/// The accessibility key of an element, as `AccessibleElements` makes it.
+	///
+	/// @param id the element
+	/// @returns the key
+	@alloc(none)
+	class long long keyOf(UIId id) { return (long long)(id.value & 0x7FFFFFFFFFFFFFFFULL); }
+
+	private int controlAt(UIId target) {
+		var layout = self._layout;
+		if (layout == null) { return -1; }
+		int element = layout.find(target);
+		if (element < 0) { return -1; }
+		var template = self._template;
+		for (int node = template.nodeCount - 1; node >= 0; node--) {
+			if (template.nodeKind.get(node) != (int)PREFAB_NODE_CONTROL && template.commandAt(node) < 0) { continue; }
+			int container = layout.find(self._ids.get(node));
+			if (container >= 0 && layout.isWithin(element, container)) { return node; }
+		}
+		return -1;
+	}
+
+	/// Routes a pointer event to the control under it, which takes focus
+	/// on a press; a release over a drawn part with a command runs it.
+	///
+	/// @param target the element under the pointer
+	/// @param event the event
+	/// @returns true when handled
+	public bool pointer(UIId target, AppPointerEvent event) {
+		int node = self.controlAt(target);
+		if (node < 0) { return false; }
+		IThemedPrefab? control = self._controls.get(node);
+		if (control != null) {
+			if (event.action == APP_POINTER_PRESSED) { self._focus = control; }
+			return control.pointer(target, event);
+		}
+		if (event.action == APP_POINTER_PRESSED) {
+			self._pressed = node;
+			return true;
+		}
+		if (event.action == APP_POINTER_RELEASED && self._pressed == node) {
+			self._pressed = -1;
+			self._template.invoke(self._template.commandAt(node), self._props, self._bindings);
+			return true;
+		}
+		return false;
+	}
+
+	/// Sends a key to the control that has focus.
+	///
+	/// @param event the event
+	/// @returns true when handled
+	public bool key(AppKeyboardEvent event) {
+		var focus = self._focus;
+		return focus != null && focus.key(event);
+	}
+
+	/// The text editing of the control that has focus.
+	///
+	/// @returns its client, or null
+	public IThemedTextInput? textInput() {
+		var focus = self._focus;
+		return focus != null ? focus.textInput() : null;
+	}
+
+	/// Performs an assistive action on a control, or presses a drawn part
+	/// with a command.
+	///
+	/// @param key the element's key
+	/// @param action the action
+	/// @returns true when performed
+	public bool perform(long long key, AccessibleAction action) {
+		var template = self._template;
+		for (int node = 0; node < template.nodeCount; node++) {
+			IThemedPrefab? control = self._controls.get(node);
+			if (control != null && control.perform(key, action)) { return true; }
+			int entry = template.commandAt(node);
+			if (control == null && entry >= 0 && action == ACCESSIBLE_ACTION_PRESS && PrefabTemplateRenderer.keyOf(self._ids.get(node)) == key) { return template.invoke(entry, self._props, self._bindings); }
+		}
+		return false;
+	}
+}

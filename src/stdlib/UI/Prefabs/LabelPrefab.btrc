@@ -1,0 +1,128 @@
+//! `Label`: one line of text that follows a prop. Native mode mounts the
+//! platform's label; themed mode draws the text from the theme's text
+//! tokens. Both describe it to assistive technology as text.
+//!
+//! @example
+//!     import Library.UI.Declarative.UIPrefab;
+//!     import Library.UI.Prefabs.LabelPrefab;
+//!
+//!     int main() {
+//!     	var props = PrefabProps(LabelPrefab().schema()).setText("text", "Kick");
+//!     	return props.text("text") == "Kick" && props.prop("size").numbers().get() == 13.0 ? 0 : 1;
+//!     }
+
+import Library.UI.Declarative.UIBindings;
+import Library.UI.Declarative.UINode;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Interaction.AccessibleElements;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Prefabs.PrefabSupport;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Theme.ThemeTokens;
+
+/// The `Label` prefab.
+class LabelPrefab implements IUIPrefab {
+	/// The prefab.
+	public LabelPrefab() {}
+
+	/// `text`, `size`, `bold`, `mono` and `secondary`.
+	///
+	/// @returns the schema
+	public PrefabSchema schema() {
+		var schema = PrefabSchema("Label");
+		schema.summary = "One line of text.";
+		schema.prop(PrefabPropSpec.text("text", "").describe("The text."));
+		schema.prop(PrefabPropSpec.number("size", 13.0).describe("The font size in points."));
+		schema.prop(PrefabPropSpec.flag("bold", false).describe("Whether the text is bold."));
+		schema.prop(PrefabPropSpec.flag("mono", false).describe("Whether digits are monospaced, for numbers that change."));
+		schema.prop(PrefabPropSpec.flag("secondary", false).describe("Whether the text is the quieter secondary colour."));
+		return schema;
+	}
+
+	/// The platform's label.
+	///
+	/// @param props the use's props
+	/// @param bindings unused: a label runs no command
+	/// @param context the mount's lifetime
+	/// @returns the label
+	public IView mount(PrefabProps props, PrefabBindings bindings, UIMountContext context) {
+		var label = UILabel(PrefabText(props, "text"), props.text("text")).font(props.prop("size").numbers().get(), props.prop("bold").flags().get(), props.prop("mono").flags().get());
+		if (props.prop("secondary").flags().get()) { label.secondary(); }
+		return label.mount(context);
+	}
+
+	/// The drawn label.
+	///
+	/// @param props the use's props
+	/// @param bindings unused
+	/// @returns the renderer
+	public IThemedPrefab? themed(PrefabProps props, PrefabBindings bindings) { return ThemedLabel(props); }
+
+	/// A label has nothing to audit.
+	///
+	/// @param props the use's props
+	/// @param audit where findings go
+	public void audit(PrefabProps props, PrefabAudit audit) {}
+}
+
+/// A label drawn from theme tokens.
+class ThemedLabel implements IThemedPrefab {
+	private PrefabProps _props;
+	private UIId _id = UIIds.none();
+
+	/// A label for one use.
+	///
+	/// @param props the use's props
+	public ThemedLabel(PrefabProps props) { self._props = props; }
+
+	/// The text on one line.
+	///
+	/// @param layout the frame's arena
+	/// @param id the label's element
+	public void measure(UILayoutArena layout, UIId id) {
+		self._id = id;
+		layout.open(id, UILayoutStyle.row().withAlignment(UI_ALIGN_START, UI_ALIGN_CENTER));
+		layout.text(UIIds.child(id, "text"), self._props.text("text"), ThemedPaint.body((float)self._props.prop("size").numbers().get()));
+		layout.close();
+	}
+
+	/// The text in the primary or secondary text colour.
+	///
+	/// @param layout the solved arena
+	/// @param commands the frame's commands
+	/// @param tokens the theme
+	public void emitCommands(UILayoutArena layout, UIRenderCommandBuffer commands, ThemeTokens tokens) { ThemedPaint.text(commands, layout, UIIds.child(self._id, "text"), tokens, self._props.prop("secondary").flags().get() ? "text.secondary" : "text.primary"); }
+
+	/// Static text.
+	///
+	/// @param tree the frame's description
+	/// @param layout the solved arena
+	public void describe(AccessibilityTree tree, UILayoutArena layout) { AccessibleElements.add(tree, layout, self._id, ACCESSIBLE_TEXT, self._props.text("text")); }
+
+	/// A label takes no pointer input.
+	///
+	/// @param target the element under the pointer
+	/// @param event the event
+	/// @returns false
+	public bool pointer(UIId target, AppPointerEvent event) { return false; }
+
+	/// A label takes no keys.
+	///
+	/// @param event the event
+	/// @returns false
+	public bool key(AppKeyboardEvent event) { return false; }
+
+	/// A label edits no text.
+	///
+	/// @returns null
+	public IThemedTextInput? textInput() { return null; }
+
+	/// A label has no actions.
+	///
+	/// @param key the element's key
+	/// @param action the action
+	/// @returns false
+	public bool perform(long long key, AccessibleAction action) { return false; }
+}

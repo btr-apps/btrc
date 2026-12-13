@@ -1,0 +1,7 @@
+PASS: TrackRow in btrc and in .prefab.toml is one definition and one template
+PASS: uses inline into one flat node table with draw ops and measures
+PASS: size classes pick the parts that show and their layout
+PASS: a changed text width reruns only its dependents, and shared layouts rerun nothing
+PASS: the command table runs commands with arguments from props
+PASS: Button, Toggle, Slider and Label are definitions, and the graph names dependents
+PASS: .prefab.toml parts refuse mistakes with file and line

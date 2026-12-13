@@ -1,0 +1,297 @@
+// Prefab definitions compiled to templates: TrackRow written in btrc and
+// in .prefab.toml gives one template, uses are inlined into one flat node
+// table, size classes pick which parts show, a changed text width reruns
+// only the layout steps that depend on it and agrees with a full layout,
+// a row whose sizes do not depend on its data shares one layout, the
+// command table runs commands with arguments read from props, the stdlib
+// Button, Toggle, Slider and Label are definitions, the dependency graph
+// names what a change recompiles, and the themed renderer draws, describes
+// and routes input.
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Arguments;
+import Library.Core.Commands.Command;
+import Library.Core.Commands;
+import Library.UI.Declarative;
+import Library.UI.Interaction.AccessibleElements;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.NativeMetricsCache;
+import Library.UI.Prefabs;
+import Library.UI.Render.UIRenderCommandBuffer;
+
+class Log {
+	public Vector<string> lines = [];
+}
+
+class Record implements ICommand {
+	private Log _log;
+	private string _name;
+	public Record(Log log, string name) {
+		self._log = log;
+		self._name = name;
+	}
+
+	public CommandAvailability availability(CommandArguments? args) { return CommandAvailability.enabled(); }
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		self._log.lines.push(f"{self._name} {args.encoded()}");
+		return CommandResult.done();
+	}
+}
+
+string trackRowText() {
+	return "[prefab]\nname = \"TrackRow\"\nheight = 56\nsize-classes = [0, 420, 720]\n\n[props.name]\ntype = \"string\"\n\n[props.color]\ntype = \"color\"\n\n[props.level]\ntype = \"level\"\n\n[props.muted]\ntype = \"bool\"\n\n[props.armed]\ntype = \"bool\"\n\n[props.track]\ntype = \"key\"\n\n[slots.inserts]\ncap = 8\n\n[body]\npreset = \"row\"\ngap = \"space.small\"\nitems = [\n\t{ draw = \"swatch\", color = \"{color}\", width = 4 },\n\t{ preset = \"label\", text = \"{name}\", grow = 1, truncate = \"end\" },\n\t{ preset = \"toggle\", label = \"M\", bind = \"muted\", command = \"track.mute\", args = [\"{track}\"], native = \"always\" },\n\t{ preset = \"toggle\", label = \"R\", bind = \"armed\", command = \"track.arm\", args = [\"{track}\"], native = \"always\" },\n\t{ draw = \"meter\", value = \"{level}\", width = 120, size-class = 1 },\n\t{ preset = \"slot\", slot = \"inserts\" },\n]\n";
+}
+
+PrefabDefinition trackRow() {
+	return PrefabDefinition("TrackRow").height(56.0).sizeClasses([0.0, 420.0, 720.0])
+		.prop("name", PROP_STRING).prop("color", PROP_COLOR).prop("level", PROP_LEVEL)
+		.prop("muted", PROP_BOOL).prop("armed", PROP_BOOL).prop("track", PROP_KEY)
+		.slot("inserts", false, 8)
+		.body(Parts.row("space.small", [
+			Parts.draw("swatch").bind("color", "color").width(4.0),
+			Parts.use("Label").bind("text", "name").grow(1.0).truncate(TRUNCATE_END),
+			Parts.use("Toggle").set("title", "M").bind("value", "muted").command("track.mute", ["track"]),
+			Parts.use("Toggle").set("title", "R").bind("value", "armed").command("track.arm", ["track"]),
+			Parts.draw("meter").bind("value", "level").width(120.0).fromSizeClass(1),
+			Parts.slot("inserts"),
+		]));
+}
+
+/* A row whose widths follow its text: a fixed column holding a title, a
+ * badge and a spacer. */
+PrefabDefinition clipRow() {
+	return PrefabDefinition("ClipRow").height(24.0).prop("title", PROP_STRING).prop("count", PROP_INT)
+		.body(Parts.row("4", [
+			Parts.column("0", [Parts.draw("text").bind("text", "title")]).width(100.0),
+			Parts.draw("badge").set("text", "{count} takes"),
+			Parts.spacer(),
+		]));
+}
+
+bool same(PrefabTemplate left, PrefabTemplate right) {
+	if (left.nodeCount != right.nodeCount || left.measureCount != right.measureCount || left.key != right.key) { return false; }
+	for (int node = 0; node < left.nodeCount; node++) {
+		if (left.nodeName.get(node) != right.nodeName.get(node) || left.nodeParent.get(node) != right.nodeParent.get(node) || left.nodeStyle.get(node) != right.nodeStyle.get(node)) { return false; }
+	}
+	return true;
+}
+
+bool forms() {
+	var built = trackRow();
+	var file = TOMLPrefab.parse(trackRowText(), "TrackRow.prefab.toml");
+	var read = file.definition();
+	if (!file.compiled() || read.canonical() != built.canonical() || read.hash() != built.hash()) {
+		print(read.canonical());
+		print(built.canonical());
+		return false;
+	}
+	PrefabCompiler.clear();
+	var fromFile = PrefabCompiler.compile(read);
+	int cached = PrefabCompiler.cached();
+	var fromCode = PrefabCompiler.compile(built);
+	if (PrefabCompiler.cached() != cached || !same(fromFile, fromCode)) { return false; }
+	string written = file.write();
+	if (TOMLPrefab.parse(written, "again").write() != written || written.indexOf("size-classes = [0, 420, 720]") < 0 || written.indexOf("cap = 8") < 0) { return false; }
+	return true;
+}
+
+bool inlining() {
+	var template = PrefabLibrary.define(trackRow());
+	if (template.inlined.join(",") != "TrackRow,Label,Toggle") { return false; }
+	Vector<string> names = [];
+	for (int node = 0; node < template.nodeCount; node++) { names.push(template.nodeName.get(node)); }
+	if (names.join(",") != "row,swatch,label,toggle,toggle,meter,inserts") {
+		print(names.join(","));
+		return false;
+	}
+	for (int node = 1; node < template.nodeCount; node++) {
+		if (template.nodeParent.get(node) != 0) { return false; }
+	}
+	int label = 2;
+	if (template.nodeKind.get(label) != (int)PREFAB_NODE_CONTROL || template.nodeControl.get(label) != (int)NATIVE_CONTROL_LABEL || template.styleGrow.get(template.nodeStyle.get(label)) != 1.0f) { return false; }
+	if (template.styleGap.get(template.nodeStyle.get(0)) != 8.0f) { return false; }
+	if (template.measureCount != 1 || template.measureNode.get(0) != label || template.measureKind.get(0) != (int)PREFAB_MEASURE_NATIVE) { return false; }
+	if (template.opCount != 2 || template.opKind.get(0) != (int)DRAW_SWATCH || template.opKind.get(1) != (int)DRAW_METER || template.opRecord.get(1).stride != 6) { return false; }
+	var props = PrefabProps(template.schema()).setText("color", "#ff0000").setNumber("level", 0.5);
+	var records = PrefabRecords(template.opRecord.get(1), 4);
+	template.fill(1, props, records, 2, PrefabMetrics.estimated());
+	if (records.get(2, 0) != 0.5f || records.get(2, template.opRecord.get(1).offset("color") + 3) != 1.0f) { return false; }
+	template.fill(0, props, PrefabRecords(template.opRecord.get(0), 1), 0, PrefabMetrics.estimated());
+	string error = "";
+	try { PrefabLibrary.define(PrefabDefinition("Bad").prop("on", PROP_STRING).body(Parts.use("Toggle").bind("value", "on"))); } catch (string message) { error = message; }
+	if (error != "Bad: use Toggle: Toggle.value is a bool, not the string prop on") {
+		print(error);
+		return false;
+	}
+	try { PrefabLibrary.define(PrefabDefinition("Loop").body(Parts.use("Loop"))); } catch (string message) { error = message; }
+	if (error != "Loop: use Loop: recursive prefab: Loop > Loop") {
+		print(error);
+		return false;
+	}
+	return true;
+}
+
+bool sizeClasses() {
+	var template = PrefabDefinitions.template("TrackRow");
+	if (template.sizeClassFor(300.0) != 0 || template.sizeClassFor(420.0) != 1 || template.sizeClassFor(800.0) != 2) { return false; }
+	int meter = 5;
+	if (template.visible(0, meter) || !template.visible(1, meter) || !template.visible(2, meter)) { return false; }
+	var geometry = template.geometry();
+	template.layout(geometry, 300.0);
+	if (geometry.sizeClass != 0 || geometry.height != 56.0f || geometry.box(meter).width != 0.0f) { return false; }
+	BoundingBox narrow = geometry.box(2);
+	template.layout(geometry, 500.0);
+	BoundingBox wide = geometry.box(2);
+	if (geometry.sizeClass != 1 || geometry.box(meter).width != 120.0f || wide.width <= narrow.width) { return false; }
+	BoundingBox swatch = geometry.box(1);
+	return swatch.x == 0.0f && swatch.width == 4.0f && swatch.height == 56.0f && wide.x == 12.0f;
+}
+
+bool dependencies() {
+	var row = PrefabDefinitions.template("TrackRow");
+	if (!row.sharedLayout() || row.dependentStepTotal(1, 0) != 0) { return false; }
+	var template = PrefabLibrary.define(clipRow());
+	if (template.sharedLayout() || template.measureCount != 2) { return false; }
+	int title = 0;
+	int badge = 1;
+	if (template.measureNode.get(title) != 2 || template.measureNode.get(badge) != 3) { return false; }
+	if (template.stepTotal(0) != 5 || template.dependentStepTotal(0, title) != 2 || template.dependentStepTotal(0, badge) != 3) {
+		print(f"{template.stepTotal(0)} {template.dependentStepTotal(0, title)} {template.dependentStepTotal(0, badge)}");
+		return false;
+	}
+	Vector<string> moved = [];
+	for node in template.dependents(0, title) { moved.push(template.nodeName.get(node)); }
+	if (moved.join(",") != "text") { return false; }
+	var metrics = PrefabMetrics.estimated();
+	var geometry = template.geometry();
+	template.measureText(geometry, title, metrics.texts.intern("Verse"), metrics);
+	template.measureText(geometry, badge, metrics.texts.intern("3 takes"), metrics);
+	template.layout(geometry, 300.0);
+	BoundingBox badgeBefore = geometry.box(3);
+	long long before = geometry.steps;
+	if (!template.measureText(geometry, title, metrics.texts.intern("Chorus, second time"), metrics)) { return false; }
+	if (template.relayout(geometry, title) != 2 || geometry.steps - before != 2LL) { return false; }
+	if (geometry.box(3).x != badgeBefore.x || geometry.box(3).width != badgeBefore.width) { return false; }
+	var fresh = template.geometry();
+	template.setMeasure(fresh, title, geometry.measureW.get(title), 0.0f);
+	template.setMeasure(fresh, badge, geometry.measureW.get(badge), 0.0f);
+	template.layout(fresh, 300.0);
+	for (int node = 0; node < template.nodeCount; node++) {
+		BoundingBox left = geometry.box(node);
+		BoundingBox right = fresh.box(node);
+		if (left.x != right.x || left.y != right.y || left.width != right.width || left.height != right.height) { return false; }
+	}
+	if (template.measureText(geometry, title, metrics.texts.intern("Chorus, second time"), metrics)) { return false; }
+	template.setMeasure(geometry, badge, 90.0f, 0.0f);
+	template.relayout(geometry, badge);
+	return geometry.box(3).x == 104.0f && geometry.box(3).width == 102.0f;
+}
+
+bool commands() {
+	var log = Log();
+	var commands = Commands();
+	commands.registry.add(CommandSpec.action("track.mute", "Mute").argument(ArgumentSpec.text("track")), Record(log, "mute"));
+	commands.registry.add(CommandSpec.action("track.arm", "Arm").argument(ArgumentSpec.text("track")), Record(log, "arm"));
+	var template = PrefabDefinitions.template("TrackRow");
+	if (template.commandCount != 2 || template.commandName.get(0) != "track.mute" || template.commandName.get(1) != "track.arm") { return false; }
+	if (template.commandNode.get(0) != 3 || template.commandArgCount.get(0) != 1 || template.argName.get(template.commandArgFirst.get(0)) != "track") { return false; }
+	var props = PrefabProps(template.schema()).setText("track", "t7").setText("name", "Kick");
+	var bindings = PrefabBindings(commands);
+	if (!template.invoke(1, props, bindings)) { return false; }
+	JSONValue? args = template.argumentsOf(0, props);
+	if (args == null || args.stringify() != "{\"track\":\"t7\"}") { return false; }
+	var stage = PrefabTemplateRenderer(template, props, bindings, false);
+	var layout = UILayoutArena(256);
+	var buffer = UIRenderCommandBuffer(256);
+	var tree = AccessibilityTree();
+	UIId id = UIIds.of("row");
+	for (int frame = 0; frame < 2; frame++) {
+		layout.beginFrame(500.0f, 400.0f);
+		stage.measure(layout, id);
+		layout.endFrame();
+		buffer.reset();
+		stage.emitCommands(layout, buffer, UIThemeTokens.studioDark().semantic);
+	}
+	tree.begin();
+	stage.describe(tree, layout);
+	tree.end();
+	if (stage.sizeClass() != 1 || layout.boxOf(id).height != 56.0f || buffer.length < 6) {
+		print(f"{stage.sizeClass()} {layout.boxOf(id).height} {buffer.length}");
+		return false;
+	}
+	UIId mute = stage.idOf(3);
+	var muteNode = tree.find(AccessibleElements.keyOf(mute));
+	if (muteNode == null || muteNode.label != "M") { return false; }
+	if (!stage.perform(AccessibleElements.keyOf(mute), ACCESSIBLE_ACTION_PRESS)) { return false; }
+	var meter = tree.find(PrefabTemplateRenderer.keyOf(stage.idOf(5)));
+	if (meter == null || meter.role != ACCESSIBLE_PROGRESS) { return false; }
+	if (log.lines.join("|") != "arm {\"track\":\"t7\"}|mute {\"track\":\"t7\"}") {
+		print(log.lines.join("|"));
+		return false;
+	}
+	var audit = PrefabAudit(PrefabBindings().commands);
+	template.audit(props, audit);
+	return true;
+}
+
+bool stdlib() {
+	for name in ["Button", "Toggle", "Slider", "Label"] {
+		IUIPrefab? found = UIPrefabRegistry.find(name);
+		if (found == null || PrefabDefinitions.find(name) == null || !PrefabDefinitions.template(name).isControl()) { return false; }
+	}
+	var button = PrefabDefinitions.template("Button");
+	if (button.nodeCount != 1 || button.commandCount != 1 || button.commandProp.get(0) != button.propIndex("command")) { return false; }
+	if (PrefabDefinitions.uses("TrackRow").join(",") != "Label,Toggle" || PrefabDefinitions.dependents("Label").join(",") != "TrackRow") { return false; }
+	PrefabLibrary.define(PrefabDefinition("Mixer").prop("track", PROP_KEY).body(Parts.column("", [Parts.use("TrackRow").bind("track", "track"), Parts.use("TrackRow").bind("track", "track")])));
+	if (PrefabDefinitions.dependents("Toggle").join(",") != "TrackRow,Mixer" || PrefabDefinitions.template("Mixer").inlined.join(",") != "Mixer,TrackRow,Label,Toggle") { return false; }
+	PrefabDefinitions.remove("Mixer");
+	if (PrefabDefinitions.dependents("Toggle").join(",") != "TrackRow" || UIPrefabRegistry.find("Mixer") != null) { return false; }
+	PrefabLibrary.define(PrefabDefinition("Dot").body(Parts.draw("swatch").width(8.0)));
+	var pair = PrefabLibrary.define(PrefabDefinition("Pair").body(Parts.row("2", [Parts.use("Dot"), Parts.use("Dot")])));
+	PrefabLibrary.define(PrefabDefinition("Dot").body(Parts.draw("swatch").width(10.0)));
+	var again = PrefabDefinitions.template("Pair");
+	bool rebuilt = pair.key != again.key && again.styleWidth.get(again.nodeStyle.get(1)) == 10.0f && pair.styleWidth.get(pair.nodeStyle.get(1)) == 8.0f;
+	PrefabDefinitions.remove("Pair");
+	PrefabDefinitions.remove("Dot");
+	return rebuilt;
+}
+
+bool files() {
+	string error = "";
+	try { TOMLPrefab.parse("[prefab]\nname = \"Strip\"\n\n[body]\npreset = \"row\"\ngap = \"space.small\"\nitems = [\n\t{ draw = \"dial\" },\n]\n", "Strip.prefab.toml"); } catch (string message) { error = message; }
+	if (error != "Strip.prefab.toml:8: body.items[0].draw: dial is not a drawn part: use rect, swatch, text, image, meter, waveform, badge or shimmer") {
+		print(error);
+		return false;
+	}
+	try { TOMLPrefab.parse("[prefab]\nname = \"Strip\"\n\n[body]\ndraw = \"meter\"\nvalue = \"{level}\"\n", "Strip.prefab.toml"); } catch (string message) { error = message; }
+	if (error != "Strip.prefab.toml:4: body: Strip has no prop level for {level}") {
+		print(error);
+		return false;
+	}
+	var strip = TOMLPrefab.parse("[prefab]\nname = \"Strip\"\n\n[body]\npreset = \"row\"\ngap = 2\nitems = [\n\t{ preset = \"Nope\" },\n]\n", "Strip.prefab.toml");
+	try { PrefabDefinitions.define(strip.definition()); } catch (string message) { error = message; }
+	if (error != "Strip.prefab.toml:8: body.items[0]: no prefab definition is named Nope") {
+		print(error);
+		return false;
+	}
+	var widgets = TOMLPrefab.parse("[prefab]\nname = \"Badge\"\n\n[body]\npreset = \"label\"\ntext = \"New\"\n", "Badge.prefab.toml");
+	return !widgets.compiled() && widgets.definition().bodyPart().name == "Label";
+}
+
+int main() {
+	PrefabLibrary.addAll();
+	bool ok = true;
+	if (forms()) { print("PASS: TrackRow in btrc and in .prefab.toml is one definition and one template"); } else { print("FAIL: forms"); ok = false; }
+	if (inlining()) { print("PASS: uses inline into one flat node table with draw ops and measures"); } else { print("FAIL: inlining"); ok = false; }
+	if (sizeClasses()) { print("PASS: size classes pick the parts that show and their layout"); } else { print("FAIL: size classes"); ok = false; }
+	if (dependencies()) { print("PASS: a changed text width reruns only its dependents, and shared layouts rerun nothing"); } else { print("FAIL: dependencies"); ok = false; }
+	if (commands()) { print("PASS: the command table runs commands with arguments from props"); } else { print("FAIL: commands"); ok = false; }
+	if (stdlib()) { print("PASS: Button, Toggle, Slider and Label are definitions, and the graph names dependents"); } else { print("FAIL: stdlib"); ok = false; }
+	if (files()) { print("PASS: .prefab.toml parts refuse mistakes with file and line"); } else { print("FAIL: files"); ok = false; }
+	PrefabDefinitions.remove("ClipRow");
+	PrefabDefinitions.remove("TrackRow");
+	PrefabLibrary.removeAll();
+	return ok ? 0 : 1;
+}

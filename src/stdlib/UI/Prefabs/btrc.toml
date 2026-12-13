@@ -6,6 +6,7 @@ exports = [
 	"ButtonPrefab",
 	"DialogPrefab",
 	"InspectorPrefab",
+	"LabelPrefab",
 	"ListPrefab",
 	"PrefabLibrary",
 	"Prefabs",

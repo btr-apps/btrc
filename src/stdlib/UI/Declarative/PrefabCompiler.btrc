@@ -1,0 +1,981 @@
+//! Compiles a `PrefabDefinition` into a `PrefabTemplate`, once per
+//! definition: every use of another prefab is inlined into one flat node
+//! table, sizes that do not depend on data are folded, and for each size
+//! class the layout program and each measure's dependents are derived.
+//! Templates are cached by name, the content hash of the definition and
+//! every definition it inlines, and the theme.
+//!
+//! `PrefabDefinitions` holds the definitions a program declared, registers
+//! each one's template with `UIPrefabRegistry`, and keeps the graph of
+//! which definitions use which, so a reloaded definition can recompile
+//! every template that inlines it.
+//!
+//! @example
+//!     import Library.UI.Declarative.PrefabCompiler;
+//!     import Library.UI.Declarative.PrefabDefinition;
+//!     import Library.UI.Declarative.UIPrefab;
+//!     import Library.UI.Declarative.UIPrefabRegistry;
+//!
+//!     int main() {
+//!     	PrefabDefinitions.define(PrefabDefinition("Dot").prop("color", PROP_COLOR).body(Parts.draw("swatch").bind("color", "color").width(8.0).height(8.0)));
+//!     	PrefabDefinitions.define(PrefabDefinition("Pair").body(Parts.row("4", [Parts.use("Dot"), Parts.use("Dot")])));
+//!     	var pair = PrefabDefinitions.template("Pair");
+//!     	bool ok = pair.nodeCount == 3 && pair.inlined.join(",") == "Pair,Dot" && PrefabDefinitions.dependents("Dot").join(",") == "Pair" && UIPrefabRegistry.find("Pair") != null;
+//!     	PrefabDefinitions.remove("Pair");
+//!     	PrefabDefinitions.remove("Dot");
+//!     	return ok ? 0 : 1;
+//!     }
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.UI.Declarative.PrefabDefinition;
+import Library.UI.Declarative.PrefabTemplate;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Declarative.UIPrefabRegistry;
+import Library.UI.Layout;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.NativeMetricsCache;
+import Library.UI.Render.PrefabPainter;
+
+/// The scope one definition's body is inlined in: what each of its props
+/// is in terms of the template's props, and the parts its use put in its
+/// slots.
+class PrefabScopeFrame {
+	/// The definition whose body this is.
+	public PrefabDefinition definition;
+	/// Each prop of `definition`, as a value of the template's props.
+	public Map<string, PartValue> values = {};
+	/// The slots the use filled.
+	public Vector<string> fillNames = [];
+	/// What it put in them.
+	public Vector<Part> fillParts = [];
+	/// The scope the use was written in, or null for the template's own.
+	public PrefabScopeFrame? outer = null;
+
+	/// A frame.
+	///
+	/// @param definition the definition whose body is inlined
+	public PrefabScopeFrame(PrefabDefinition definition) { self.definition = definition; }
+}
+
+/// One compilation: the template being filled and what the passes keep.
+class PrefabCompilation {
+	/// The template being built.
+	public PrefabTemplate template;
+	/// The measures and theme sizes fold with.
+	public PrefabMetrics metrics;
+	private Vector<int> _lastChild = [];
+	private Map<string, int> _styles = {};
+	private Vector<string> _chain = [];
+	private Vector<float> _foldW = [];
+	private Vector<float> _foldH = [];
+
+	/// A compilation of `definition`.
+	///
+	/// @param definition the definition
+	/// @param metrics what folds sizes
+	public PrefabCompilation(PrefabDefinition definition, PrefabMetrics metrics) {
+		self.metrics = metrics;
+		self.template = PrefabTemplate(definition, metrics.texts, metrics.tokens);
+	}
+
+	/// Inlines the body, folds sizes and derives the programs.
+	///
+	/// @returns the template
+	/// @throws `where: what` for a mistake in the definition or a use
+	public PrefabTemplate run() {
+		var definition = self.template.definition;
+		definition.check();
+		var frame = PrefabScopeFrame(definition);
+		for spec in definition.schema.props { frame.values.put(spec.name, PartValue.ofProp(spec.name)); }
+		self._chain.push(definition.name());
+		self.template.inlined.push(definition.name());
+		int root = self.inlinePart(definition.bodyPart(), frame, -1, null, 0);
+		if (root != 0) { throw f"{definition.name()}: the body shows nothing"; }
+		for width in definition.classWidths { self.template.classWidths.push(width); }
+		self.derive();
+		return self.template;
+	}
+
+	private string where(Part part, PrefabScopeFrame frame) { return part.location(frame.definition.name()); }
+
+	/* The value of `value`, written in `frame`, in terms of the
+	 * template's props. */
+	private PartValue resolve(PartValue value, PrefabScopeFrame frame) {
+		if (value.kind == PART_VALUE_PROP) {
+			if (!frame.values.has(value.prop)) { throw f"{frame.definition.name()} has no prop {value.prop}"; }
+			return frame.values.get(value.prop);
+		}
+		if (value.kind != PART_VALUE_FORMAT) { return value; }
+		Vector<string> words = [value.words.get(0)];
+		Vector<string> refs = [];
+		for (int index = 0; index < value.refs.length; index++) {
+			PartValue inner = self.resolve(PartValue.ofProp(value.refs.get(index)), frame);
+			string tail = value.words.get(index + 1);
+			if (inner.kind == PART_VALUE_PROP) {
+				refs.push(inner.prop);
+				words.push(tail);
+			} else if (inner.kind == PART_VALUE_FORMAT) {
+				words.set(words.length - 1, f"{words.get(words.length - 1)}{inner.words.get(0)}");
+				for (int part = 0; part < inner.refs.length; part++) {
+					refs.push(inner.refs.get(part));
+					words.push(inner.words.get(part + 1));
+				}
+				words.set(words.length - 1, f"{words.get(words.length - 1)}{tail}");
+			} else {
+				string text = inner.kind == PART_VALUE_NUMBER ? PrefabTemplate.numberText(inner.number) : (inner.kind == PART_VALUE_FLAG ? (inner.flag ? "true" : "false") : (inner.kind == PART_VALUE_LIST ? inner.list.join(", ") : inner.text));
+				words.set(words.length - 1, f"{words.get(words.length - 1)}{text}{tail}");
+			}
+		}
+		if (refs.isEmpty()) { return PartValue.ofText(words.get(0)); }
+		var made = PartValue(PART_VALUE_FORMAT);
+		made.words = words;
+		made.refs = refs;
+		return made;
+	}
+
+	private PartValue copy(PartValue value) {
+		var made = PartValue(value.kind);
+		made.prop = value.prop;
+		made.text = value.text;
+		made.number = value.number;
+		made.flag = value.flag;
+		for item in value.list { made.list.push(item); }
+		for word in value.words { made.words.push(word); }
+		for name in value.refs { made.refs.push(name); }
+		for name in value.args { made.args.push(name); }
+		return made;
+	}
+
+	/* The command a part's `command` names, with its arguments, in terms
+	 * of the template's props. */
+	private PartValue commandValue(Part part, PrefabScopeFrame frame) {
+		string where = self.where(part, frame);
+		PrefabPropSpec? spec = frame.definition.schema.find(part.commandName);
+		PartValue value = spec != null && spec.type == PROP_COMMAND ? self.copy(self.resolve(PartValue.ofProp(part.commandName), frame)) : PartValue.ofText(part.commandName);
+		value.args = [];
+		for arg in part.commandArgs {
+			PartValue resolved = self.resolve(PartValue.ofProp(arg), frame);
+			if (resolved.kind != PART_VALUE_PROP) { throw f"{where}: the command argument {arg} is a constant here; arguments come from props"; }
+			value.args.push(resolved.prop);
+		}
+		return value;
+	}
+
+	private PrefabPropSpec rootSpec(string name) {
+		PrefabPropSpec? spec = self.template.definition.schema.find(name);
+		if (spec == null) { throw f"{self.template.definition.name()} has no prop {name}"; }
+		return spec;
+	}
+
+	/* Checks that `value` fits a prop of `type`. */
+	private void admit(string where, string owner, PrefabPropSpec target, PartValue value) {
+		PrefabPropType type = target.type;
+		string wanted = PrefabPropTypes.name(type);
+		bool fits = false;
+		string given = "";
+		if (value.kind == PART_VALUE_PROP) {
+			PrefabPropType source = self.rootSpec(value.prop).type;
+			given = f"the {PrefabPropTypes.name(source)} prop {value.prop}";
+			fits = source == type || (PrefabPropTypes.isText(source) && PrefabPropTypes.isText(type)) || (PrefabPropTypes.isNumber(source) && PrefabPropTypes.isNumber(type));
+		} else if (value.kind == PART_VALUE_TEXT || value.kind == PART_VALUE_FORMAT) {
+			given = "text";
+			fits = PrefabPropTypes.isText(type);
+			if (fits && type == PROP_CHOICE && value.kind == PART_VALUE_TEXT && !target.values.contains(value.text)) { throw f"{where}: {owner}.{target.name} must be one of {target.values.join(", ")}, not {value.text}"; }
+		} else if (value.kind == PART_VALUE_NUMBER) {
+			given = "a number";
+			fits = PrefabPropTypes.isNumber(type) || (type == PROP_INT && (double)(int)value.number == value.number);
+		} else if (value.kind == PART_VALUE_FLAG) {
+			given = "a bool";
+			fits = type == PROP_BOOL;
+		} else {
+			given = "a list";
+			fits = type == PROP_LIST;
+		}
+		if (!fits) { throw f"{where}: {owner}.{target.name} is a {wanted}, not {given}"; }
+	}
+
+	/* The constant value of an unset prop. */
+	private PartValue fallback(PrefabPropSpec spec) {
+		if (spec.type == PROP_BOOL) { return PartValue.ofFlag(spec.defaultFlag); }
+		if (spec.type == PROP_INT) { return PartValue.ofNumber((double)spec.defaultInteger); }
+		if (PrefabPropTypes.isNumber(spec.type)) { return PartValue.ofNumber(spec.defaultNumber); }
+		if (spec.type == PROP_LIST) { return PartValue.ofList(spec.defaultList); }
+		return PartValue.ofText(spec.defaultText);
+	}
+
+	/* Inlines `part`, written in `frame`, under `parent`; `over` holds the
+	 * attributes of the uses that led here. Returns the node made, or -1. */
+	private int inlinePart(Part part, PrefabScopeFrame frame, int parent, Part? over, int fromClass) {
+		string where = self.where(part, frame);
+		int first = part.firstSizeClass > fromClass ? part.firstSizeClass : fromClass;
+		if (part.kind == PART_WHEN) {
+			PartValue condition = self.resolve(PartValue.ofProp(part.name), frame);
+			if (condition.kind == PART_VALUE_FLAG) { return condition.flag ? self.inlinePart(part.children.get(0), frame, parent, over, first) : -1; }
+			if (condition.kind != PART_VALUE_PROP || self.rootSpec(condition.prop).type != PROP_BOOL) { throw f"{where}: when needs a bool"; }
+			int node = self.inlinePart(part.children.get(0), frame, parent, over, first);
+			if (node < 0) { return node; }
+			if (self.template.nodeWhen.get(node) >= 0) { throw f"{where}: a when inside a when; give the part one bool prop"; }
+			self.template.nodeWhen.set(node, self.template.propIndex(condition.prop));
+			return node;
+		}
+		if (part.kind == PART_USE) { return self.inlineUse(part, frame, parent, over, first); }
+		if (part.kind == PART_SLOT) {
+			int last = -1;
+			bool filled = false;
+			for (int index = 0; index < frame.fillNames.length; index++) {
+				if (frame.fillNames.get(index) != part.name) { continue; }
+				filled = true;
+				var outer = frame.outer;
+				if (outer != null) { last = self.inlinePart(frame.fillParts.get(index), outer, parent, null, first); }
+			}
+			if (filled || frame.outer != null) { return last; }
+		}
+		return self.emit(part, frame, parent, over, first);
+	}
+
+	private int inlineUse(Part part, PrefabScopeFrame frame, int parent, Part? over, int fromClass) {
+		string where = self.where(part, frame);
+		PrefabDefinition? found = PrefabDefinitions.find(part.name);
+		if (found == null) { throw f"{where}: no prefab definition is named {part.name}"; }
+		PrefabDefinition used = found;
+		if (self._chain.contains(part.name)) { throw f"{where}: recursive prefab: {self._chain.join(" > ")} > {part.name}"; }
+		for field in part.fields {
+			if (used.schema.find(field) == null) { throw f"{where}: {part.name} has no prop {field}"; }
+		}
+		for name in part.fillNames {
+			if (used.schema.findSlot(name) == null) { throw f"{where}: {part.name} has no slot {name}"; }
+		}
+		var inner = PrefabScopeFrame(used);
+		inner.outer = frame;
+		for name in part.fillNames { inner.fillNames.push(name); }
+		for fill in part.fillParts { inner.fillParts.push(fill); }
+		for spec in used.schema.props {
+			PartValue? given = part.value(spec.name);
+			if (given != null) {
+				PartValue value = self.resolve(given, frame);
+				self.admit(where, part.name, spec, value);
+				inner.values.put(spec.name, value);
+			} else if (spec.required) {
+				throw f"{where}: {part.name} needs {spec.name}";
+			} else {
+				inner.values.put(spec.name, self.fallback(spec));
+			}
+		}
+		if (!part.commandName.isEmpty()) {
+			string target = "";
+			for spec in used.schema.props {
+				if (spec.type == PROP_COMMAND && (target.isEmpty() || spec.name == "command")) { target = spec.name; }
+			}
+			if (target.isEmpty()) { throw f"{where}: {part.name} has no command prop to run {part.commandName}"; }
+			inner.values.put(target, self.commandValue(part, frame));
+		}
+		self._chain.push(part.name);
+		if (!self.template.inlined.contains(part.name)) { self.template.inlined.push(part.name); }
+		int node = self.inlinePart(used.bodyPart(), inner, parent, self.merge(part, over), fromClass);
+		self._chain.pop();
+		return node;
+	}
+
+	/* The attributes of a use, under those of the uses outside it. */
+	private Part merge(Part use, Part? over) {
+		var merged = Part(PART_USE);
+		merged.grows = use.grows;
+		merged.fixedWidth = use.fixedWidth;
+		merged.fixedHeight = use.fixedHeight;
+		merged.cut = use.cut;
+		merged.nativeMode = use.nativeMode;
+		if (over != null) {
+			if (over.grows > 0.0) { merged.grows = over.grows; }
+			if (over.fixedWidth >= 0.0) { merged.fixedWidth = over.fixedWidth; }
+			if (over.fixedHeight >= 0.0) { merged.fixedHeight = over.fixedHeight; }
+			if (over.cut != TRUNCATE_NONE) { merged.cut = over.cut; }
+			if (over.nativeMode != PART_NATIVE_ALWAYS) { merged.nativeMode = over.nativeMode; }
+		}
+		return merged;
+	}
+
+	private int style(PartLayout layout, float gap, float pad, int columns, float grow, float width, float height, PartTruncate cut, bool stretch) {
+		string key = f"{(int)layout}|{gap}|{pad}|{columns}|{grow}|{width}|{height}|{(int)cut}|{stretch}";
+		if (self._styles.has(key)) { return self._styles.get(key); }
+		var template = self.template;
+		int index = template.styleLayout.length;
+		template.styleLayout.push((int)layout);
+		template.styleGap.push(gap);
+		template.stylePad.push(pad);
+		template.styleColumns.push(columns);
+		template.styleGrow.push(grow);
+		template.styleWidth.push(width);
+		template.styleHeight.push(height);
+		template.styleTruncate.push((int)cut);
+		template.styleStretch.push(stretch);
+		self._styles.put(key, index);
+		return index;
+	}
+
+	private int emit(Part part, PrefabScopeFrame frame, int parent, Part? over, int fromClass) {
+		var template = self.template;
+		string where = self.where(part, frame);
+		int node = template.nodeKind.length;
+		PrefabNodeKind kind = PREFAB_NODE_LAYOUT;
+		if (part.kind == PART_CONTROL) { kind = PREFAB_NODE_CONTROL; }
+		else if (part.kind == PART_DRAW || part.kind == PART_PAINTER) { kind = PREFAB_NODE_DRAW; }
+		else if (part.kind == PART_SLOT) { kind = PREFAB_NODE_SLOT; }
+		double grow = part.grows;
+		double width = part.fixedWidth;
+		double height = part.fixedHeight;
+		PartTruncate cut = part.cut;
+		PartNative native = part.nativeMode;
+		if (over != null) {
+			if (over.grows > 0.0) { grow = over.grows; }
+			if (over.fixedWidth >= 0.0) { width = over.fixedWidth; }
+			if (over.fixedHeight >= 0.0) { height = over.fixedHeight; }
+			if (over.cut != TRUNCATE_NONE) { cut = over.cut; }
+			if (over.nativeMode != PART_NATIVE_ALWAYS) { native = over.nativeMode; }
+		}
+		bool centered = kind == PREFAB_NODE_CONTROL || (part.kind == PART_DRAW && (part.name == "text" || part.name == "badge"));
+		float gap = 0.0f;
+		float pad = 0.0f;
+		try {
+			gap = self.metrics.spacing(part.gapToken, part.gap);
+			pad = self.metrics.spacing(part.paddingToken, part.padding);
+		} catch (string message) {
+			throw f"{where}: {message}";
+		}
+		int style = self.style(part.layout, gap, pad, part.columns, (float)grow, (float)width, (float)height, cut, !centered);
+		template.nodeKind.push((int)kind);
+		template.nodeParent.push(parent);
+		template.nodeFirstChild.push(-1);
+		template.nodeNextSibling.push(-1);
+		template.nodePart.push(template.parts.length);
+		template.parts.push(part);
+		template.nodeStyle.push(style);
+		template.nodeWhen.push(-1);
+		template.nodeFromClass.push(fromClass);
+		template.nodeNative.push((int)native);
+		template.nodeControl.push(kind == PREFAB_NODE_CONTROL ? (int)part.control : -1);
+		template.nodeOp.push(-1);
+		template.nodeMeasure.push(-1);
+		template.nodeName.push(part.kind == PART_LAYOUT ? Parts.kindName(part) : part.name);
+		template.renderers.push(part.renderer);
+		template.nodeFirstInput.push(template.inputField.length);
+		template.nodeInputCount.push(0);
+		self._lastChild.push(-1);
+		self._foldW.push(width >= 0.0 ? (float)width : 0.0f);
+		self._foldH.push(height >= 0.0 ? (float)height : 0.0f);
+		if (parent >= 0) {
+			int last = self._lastChild.get(parent);
+			if (last < 0) { template.nodeFirstChild.set(parent, node); } else { template.nodeNextSibling.set(last, node); }
+			self._lastChild.set(parent, node);
+		}
+		if (kind == PREFAB_NODE_CONTROL) { self.emitControl(part, frame, node, where); }
+		if (kind == PREFAB_NODE_DRAW) { self.emitDraw(part, frame, node, where); }
+		if (kind == PREFAB_NODE_LAYOUT) {
+			for child in part.children { self.inlinePart(child, frame, node, null, fromClass); }
+		}
+		return node;
+	}
+
+	private int input(int node, string field, PartValue value) {
+		var template = self.template;
+		int index = template.inputField.length;
+		template.inputField.push(field);
+		template.inputValue.push(value);
+		template.inputProp.push(value.kind == PART_VALUE_PROP ? template.propIndex(value.prop) : -1);
+		template.nodeInputCount.set(node, template.nodeInputCount.get(node) + 1);
+		return index;
+	}
+
+	private int measure(int node, PrefabMeasureKind kind, int input, float size, float pad) {
+		var template = self.template;
+		int index = template.measureNode.length;
+		template.measureNode.push(node);
+		template.measureKind.push((int)kind);
+		template.measureInput.push(input);
+		template.measureFont.push(0);
+		template.measureSize.push(size);
+		template.measurePad.push(pad);
+		template.nodeMeasure.set(node, index);
+		return index;
+	}
+
+	private void emitControl(Part part, PrefabScopeFrame frame, int node, string where) {
+		var template = self.template;
+		IUIPrefab? found = part.renderer;
+		if (found == null) { throw f"{where}: a control part needs its renderer"; }
+		IUIPrefab renderer = found;
+		PrefabSchema schema = renderer.schema();
+		for field in part.fields {
+			if (schema.find(field) == null) { throw f"{where}: the {part.name} control has no prop {field}"; }
+		}
+		int commandInput = -1;
+		for spec in schema.props {
+			PartValue? given = part.value(spec.name);
+			bool commanded = spec.name == "command" && spec.type == PROP_COMMAND && !part.commandName.isEmpty();
+			if (given == null && !commanded) { continue; }
+			PartValue value = commanded ? self.commandValue(part, frame) : self.resolve(given ?? PartValue.ofText(""), frame);
+			self.admit(where, schema.name, spec, value);
+			int input = self.input(node, spec.name, value);
+			if (spec.type == PROP_COMMAND) { commandInput = input; }
+		}
+		NativeControlKind kind = part.control;
+		string textField = kind == NATIVE_CONTROL_LABEL ? "text" : (kind == NATIVE_CONTROL_TEXT_FIELD ? "placeholder" : (kind == NATIVE_CONTROL_BUTTON || kind == NATIVE_CONTROL_TOGGLE ? "title" : ""));
+		int textInput = textField.isEmpty() ? -1 : template.inputOf(node, textField);
+		float size = 0.0f;
+		int sizeInput = template.inputOf(node, "size");
+		if (sizeInput >= 0 && template.inputValue.get(sizeInput).kind == PART_VALUE_NUMBER) { size = (float)template.inputValue.get(sizeInput).number; }
+		string constant = "";
+		if (!textField.isEmpty()) {
+			PrefabPropSpec? spec = schema.find(textField);
+			if (spec != null) { constant = spec.defaultText; }
+		}
+		NativeFit height = self.metrics.native(kind, (double)size, self.metrics.texts.intern("Ag"));
+		if (textInput >= 0 && template.inputValue.get(textInput).kind != PART_VALUE_TEXT) {
+			self.measure(node, PREFAB_MEASURE_NATIVE, textInput, size, 0.0f);
+			self._foldH.set(node, self.heightOr(node, (float)height.height));
+		} else {
+			if (textInput >= 0) { constant = template.inputValue.get(textInput).text; }
+			NativeFit fit = self.metrics.native(kind, (double)size, self.metrics.texts.intern(constant));
+			self._foldW.set(node, self.widthOr(node, (float)fit.width));
+			self._foldH.set(node, self.heightOr(node, (float)fit.height));
+		}
+		int entry = -1;
+		if (commandInput >= 0) { entry = self.command(node, template.inputValue.get(commandInput), where); }
+		AccessibleRole role = ACCESSIBLE_TEXT;
+		if (kind == NATIVE_CONTROL_BUTTON || kind == NATIVE_CONTROL_SELECT) { role = ACCESSIBLE_BUTTON; }
+		else if (kind == NATIVE_CONTROL_TOGGLE) { role = ACCESSIBLE_SWITCH; }
+		else if (kind == NATIVE_CONTROL_SLIDER) { role = ACCESSIBLE_SLIDER; }
+		else if (kind == NATIVE_CONTROL_TEXT_FIELD) { role = ACCESSIBLE_TEXT_FIELD; }
+		int label = textInput >= 0 ? textInput : template.inputOf(node, "title");
+		self.access(node, role, label, template.inputOf(node, "value"), entry);
+	}
+
+	private float widthOr(int node, float measured) {
+		float fixed = self.template.styleWidth.get(self.template.nodeStyle.get(node));
+		return fixed >= 0.0f ? fixed : measured;
+	}
+
+	private float heightOr(int node, float measured) {
+		float fixed = self.template.styleHeight.get(self.template.nodeStyle.get(node));
+		return fixed >= 0.0f ? fixed : measured;
+	}
+
+	private int command(int node, PartValue value, string where) {
+		var template = self.template;
+		if (value.kind == PART_VALUE_TEXT && value.text.isEmpty()) { return -1; }
+		if (value.kind != PART_VALUE_TEXT && value.kind != PART_VALUE_PROP) { throw f"{where}: a command is a name or a command prop"; }
+		int entry = template.commandNode.length;
+		template.commandNode.push(node);
+		template.commandName.push(value.kind == PART_VALUE_TEXT ? value.text : "");
+		template.commandProp.push(value.kind == PART_VALUE_PROP ? template.propIndex(value.prop) : -1);
+		template.commandArgFirst.push(template.argProp.length);
+		template.commandArgCount.push(value.args.length);
+		for name in value.args {
+			template.argProp.push(template.propIndex(name));
+			template.argName.push(name);
+		}
+		return entry;
+	}
+
+	private void access(int node, AccessibleRole role, int label, int value, int command) {
+		var template = self.template;
+		template.accessNode.push(node);
+		template.accessRole.push((int)role);
+		template.accessLabel.push(label);
+		template.accessValue.push(value);
+		template.accessCommand.push(command);
+	}
+
+	private void emitDraw(Part part, PrefabScopeFrame frame, int node, string where) {
+		var template = self.template;
+		var painter = part.painter;
+		int kind = painter != null ? -1 : (int)PrefabDraws.kind(part.name);
+		PrefabRecordLayout record = painter != null ? painter.record() : PrefabDraws.record(PrefabDraws.kind(part.name));
+		int op = template.opNode.length;
+		template.opNode.push(node);
+		template.opKind.push(kind);
+		template.opRecord.push(record);
+		template.opPainter.push(painter);
+		template.opFeedFirst.push(template.feedOffset.length);
+		template.opFeedCount.push(record.names.length);
+		template.nodeOp.set(node, op);
+		float size = 13.0f;
+		for (int index = 0; index < record.names.length; index++) {
+			string field = record.names.get(index);
+			int width = record.widths.get(index);
+			PartValue? given = part.value(field);
+			template.feedOffset.push(record.offsets.get(index));
+			template.feedWidth.push(width);
+			if (given == null) {
+				template.feedProp.push(-1);
+				template.feedInput.push(-1);
+				template.feedConst.push(template.constants.length);
+				self.constant(where, field, width, self.drawDefault(kind, field), 0.0);
+				if (field == "size") { template.constants.set(template.constants.length - 1, 13.0f); }
+				continue;
+			}
+			PartValue value = self.resolve(given, frame);
+			int input = self.input(node, field, value);
+			if (value.kind == PART_VALUE_PROP) {
+				PrefabPropType type = self.rootSpec(value.prop).type;
+				bool fits = width == 4 || field == "text" ? PrefabPropTypes.isText(type) : (type == PROP_BOOL || type == PROP_INT || PrefabPropTypes.isNumber(type));
+				if (!fits) { throw f"{where}: the {part.name} field {field} cannot read the {PrefabPropTypes.name(type)} prop {value.prop}"; }
+				template.feedProp.push(template.propIndex(value.prop));
+				template.feedInput.push(input);
+				template.feedConst.push(-1);
+			} else if (value.kind == PART_VALUE_FORMAT) {
+				if (width == 4 || field != "text") { throw f"{where}: the {part.name} field {field} takes a prop or a constant, not text with props"; }
+				template.feedProp.push(-1);
+				template.feedInput.push(input);
+				template.feedConst.push(-1);
+			} else {
+				template.feedProp.push(-1);
+				template.feedInput.push(input);
+				template.feedConst.push(template.constants.length);
+				double number = value.kind == PART_VALUE_NUMBER ? value.number : (value.kind == PART_VALUE_FLAG && value.flag ? 1.0 : 0.0);
+				if ((width == 4 || field == "text") && value.kind != PART_VALUE_TEXT) { throw f"{where}: the {part.name} field {field} takes text"; }
+				if (width == 1 && field != "text" && value.kind == PART_VALUE_TEXT) { throw f"{where}: the {part.name} field {field} takes a number"; }
+				self.constant(where, field, width, value.text, number);
+				if (field == "size") { size = (float)number; }
+			}
+		}
+		int textInput = template.inputOf(node, "text");
+		bool texty = kind == (int)DRAW_TEXT || kind == (int)DRAW_BADGE;
+		float pad = kind == (int)DRAW_BADGE ? 12.0f : 0.0f;
+		float line = self.metrics.textMeasure.lineHeight(0, size) + (kind == (int)DRAW_BADGE ? 4.0f : 0.0f);
+		if (texty) {
+			self._foldH.set(node, self.heightOr(node, line));
+			if (textInput >= 0 && template.inputValue.get(textInput).kind != PART_VALUE_TEXT) {
+				self.measure(node, PREFAB_MEASURE_TEXT, textInput, size, pad);
+			} else {
+				string text = textInput >= 0 ? template.inputValue.get(textInput).text : "";
+				self._foldW.set(node, self.widthOr(node, self.metrics.textWidth(self.metrics.texts.intern(text), 0, size) + pad));
+			}
+		}
+		int imageInput = template.inputOf(node, "image");
+		if (kind == (int)DRAW_IMAGE && (template.styleWidth.get(template.nodeStyle.get(node)) < 0.0f || template.styleHeight.get(template.nodeStyle.get(node)) < 0.0f)) { self.measure(node, PREFAB_MEASURE_IMAGE, imageInput, 0.0f, 0.0f); }
+		int entry = -1;
+		if (!part.commandName.isEmpty()) { entry = self.command(node, self.commandValue(part, frame), where); }
+		if (texty) { self.access(node, ACCESSIBLE_TEXT, textInput, -1, entry); }
+		else if (kind == (int)DRAW_METER) { self.access(node, ACCESSIBLE_PROGRESS, -1, template.inputOf(node, "value"), entry); }
+		else if (kind == (int)DRAW_IMAGE) { self.access(node, ACCESSIBLE_IMAGE, -1, -1, entry); }
+		else if (entry >= 0) { self.access(node, ACCESSIBLE_BUTTON, -1, -1, entry); }
+	}
+
+	private string drawDefault(int kind, string field) {
+		if (field == "tint") { return "#ffffffff"; }
+		if (field != "color") { return ""; }
+		if (kind == (int)DRAW_TEXT) { return "text.primary"; }
+		if (kind == (int)DRAW_RECT || kind == (int)DRAW_SHIMMER) { return "control.background"; }
+		return "accent.primary";
+	}
+
+	private void constant(string where, string field, int width, string text, double number) {
+		var template = self.template;
+		if (width == 4) {
+			if (text.isEmpty()) {
+				for (int index = 0; index < 4; index++) { template.constants.push(0.0f); }
+				return;
+			}
+			if (!self.metrics.isColor(text)) { throw f"{where}: '{text}' is not a colour or a colour token of the theme"; }
+			Float4 resolved = self.metrics.color(text);
+			template.constants.push(resolved.x);
+			template.constants.push(resolved.y);
+			template.constants.push(resolved.z);
+			template.constants.push(resolved.w);
+			return;
+		}
+		if (field == "text") {
+			template.constants.push((float)self.metrics.texts.intern(text).id);
+			return;
+		}
+		for (int index = 0; index < width; index++) { template.constants.push((float)number); }
+	}
+
+	/* Visibility, folded sizes, programs and dependencies per class. */
+	private void derive() {
+		var template = self.template;
+		int nodes = template.nodeCount;
+		int measures = template.measureCount;
+		var scratch = template.geometry();
+		for (int sizeClass = 0; sizeClass < template.sizeClassCount; sizeClass++) {
+			for (int node = 0; node < nodes; node++) {
+				int parent = template.nodeParent.get(node);
+				bool shows = template.nodeFromClass.get(node) <= sizeClass && (parent < 0 || template.classVisible.get(sizeClass * nodes + parent));
+				template.classVisible.push(shows);
+			}
+			Vector<bool> usedW = [];
+			Vector<bool> usedH = [];
+			for (int node = 0; node < nodes; node++) {
+				int style = template.nodeStyle.get(node);
+				int parent = template.nodeParent.get(node);
+				bool fixedW = template.styleWidth.get(style) >= 0.0f;
+				bool fixedH = template.styleHeight.get(style) >= 0.0f;
+				if (parent < 0) {
+					usedW.push(false);
+					usedH.push(!fixedH && template.definition.rowHeight < 0.0);
+					continue;
+				}
+				usedW.push(!fixedW && (usedW.get(parent) || self.placementReads(parent, node, true)));
+				usedH.push(!fixedH && (usedH.get(parent) || self.placementReads(parent, node, false)));
+			}
+			Vector<bool> dynamicW = [];
+			Vector<bool> dynamicH = [];
+			for (int node = 0; node < nodes; node++) {
+				dynamicW.push(false);
+				dynamicH.push(false);
+			}
+			for (int node = nodes - 1; node >= 0; node--) {
+				int style = template.nodeStyle.get(node);
+				int measure = template.nodeMeasure.get(node);
+				if (template.nodeKind.get(node) != (int)PREFAB_NODE_LAYOUT) {
+					dynamicW.set(node, measure >= 0 && template.styleWidth.get(style) < 0.0f);
+					dynamicH.set(node, measure >= 0 && template.measureKind.get(measure) == (int)PREFAB_MEASURE_IMAGE && template.styleHeight.get(style) < 0.0f);
+					continue;
+				}
+				for (int child = template.nodeFirstChild.get(node); child >= 0; child = template.nodeNextSibling.get(child)) {
+					if (!template.classVisible.get(sizeClass * nodes + child)) { continue; }
+					int childStyle = template.nodeStyle.get(child);
+					if (dynamicW.get(child) && template.styleWidth.get(childStyle) < 0.0f) { dynamicW.set(node, true); }
+					if (dynamicH.get(child) && template.styleHeight.get(childStyle) < 0.0f) { dynamicH.set(node, true); }
+				}
+			}
+			scratch.sizeClass = sizeClass;
+			for (int node = 0; node < nodes; node++) {
+				scratch.naturalW.set(node, self._foldW.get(node));
+				scratch.naturalH.set(node, self._foldH.get(node));
+			}
+			template.solveNaturals(scratch);
+			for (int node = 0; node < nodes; node++) {
+				template.classNaturalW.push(scratch.naturalW.get(node));
+				template.classNaturalH.push(scratch.naturalH.get(node));
+			}
+			int first = template.stepOp.length;
+			template.classStepFirst.push(first);
+			Vector<int> naturalSteps = [];
+			for (int node = nodes - 1; node >= 0; node--) {
+				if (!template.classVisible.get(sizeClass * nodes + node)) { continue; }
+				if ((dynamicW.get(node) && usedW.get(node)) || (dynamicH.get(node) && usedH.get(node))) {
+					naturalSteps.push(template.stepOp.length);
+					template.stepOp.push((int)PREFAB_STEP_NATURAL);
+					template.stepNode.push(node);
+				}
+			}
+			int rootStep = template.stepOp.length;
+			template.stepOp.push((int)PREFAB_STEP_ROOT);
+			template.stepNode.push(0);
+			for (int node = 0; node < nodes; node++) {
+				if (!template.classVisible.get(sizeClass * nodes + node) || template.nodeKind.get(node) != (int)PREFAB_NODE_LAYOUT || template.nodeFirstChild.get(node) < 0) { continue; }
+				template.stepOp.push((int)PREFAB_STEP_PLACE);
+				template.stepNode.push(node);
+			}
+			template.classStepCount.push(template.stepOp.length - first);
+			for (int measure = 0; measure < measures; measure++) { self.depend(sizeClass, measure, first, rootStep, usedW, usedH, dynamicW, dynamicH); }
+		}
+	}
+
+	/* Whether `parent`'s placement reads `node`'s natural width (`across`)
+	 * or height. */
+	private bool placementReads(int parent, int node, bool across) {
+		var template = self.template;
+		int layout = template.styleLayout.get(template.nodeStyle.get(parent));
+		int style = template.nodeStyle.get(node);
+		bool stretch = template.styleStretch.get(style);
+		bool cut = template.styleGrow.get(style) > 0.0f && template.styleTruncate.get(style) != (int)TRUNCATE_NONE;
+		if (layout == (int)PART_ROW) { return across ? !cut : !stretch; }
+		if (layout == (int)PART_COLUMN) { return across ? !stretch : !cut; }
+		if (layout == (int)PART_GRID) { return !across; }
+		return !stretch;
+	}
+
+	private void depend(int sizeClass, int measure, int first, int rootStep, Vector<bool> usedW, Vector<bool> usedH, Vector<bool> dynamicW, Vector<bool> dynamicH) {
+		var template = self.template;
+		int nodes = template.nodeCount;
+		Vector<bool> dependsW = [];
+		Vector<bool> dependsH = [];
+		for (int node = 0; node < nodes; node++) {
+			dependsW.push(false);
+			dependsH.push(false);
+		}
+		int source = template.measureNode.get(measure);
+		for (int node = nodes - 1; node >= 0; node--) {
+			if (!template.classVisible.get(sizeClass * nodes + node)) { continue; }
+			if (node == source) {
+				dependsW.set(node, dynamicW.get(node));
+				dependsH.set(node, dynamicH.get(node));
+				continue;
+			}
+			for (int child = template.nodeFirstChild.get(node); child >= 0; child = template.nodeNextSibling.get(child)) {
+				int childStyle = template.nodeStyle.get(child);
+				if (dependsW.get(child) && template.styleWidth.get(childStyle) < 0.0f) { dependsW.set(node, true); }
+				if (dependsH.get(child) && template.styleHeight.get(childStyle) < 0.0f) { dependsH.set(node, true); }
+			}
+		}
+		Vector<bool> moves = [];
+		Vector<bool> places = [];
+		for (int node = 0; node < nodes; node++) {
+			bool visible = template.classVisible.get(sizeClass * nodes + node);
+			int parent = template.nodeParent.get(node);
+			bool moved = visible && (parent < 0 ? usedH.get(node) && dependsH.get(node) : places.get(parent));
+			bool placed = moved;
+			for (int child = template.nodeFirstChild.get(node); child >= 0; child = template.nodeNextSibling.get(child)) {
+				if (!template.classVisible.get(sizeClass * nodes + child)) { continue; }
+				if ((dependsW.get(child) && usedW.get(child)) || (dependsH.get(child) && usedH.get(child))) { placed = true; }
+			}
+			moves.push(moved);
+			places.push(visible && placed);
+		}
+		template.dependentStepFirst.push(template.dependentSteps.length);
+		int count = 0;
+		for (int step = first; step < first + template.classStepCount.get(sizeClass); step++) {
+			int node = template.stepNode.get(step);
+			int op = template.stepOp.get(step);
+			bool needed = false;
+			if (op == (int)PREFAB_STEP_NATURAL) { needed = (dependsW.get(node) && usedW.get(node)) || (dependsH.get(node) && usedH.get(node)); }
+			else if (op == (int)PREFAB_STEP_ROOT) { needed = moves.get(0); }
+			else { needed = places.get(node); }
+			if (needed) {
+				template.dependentSteps.push(step);
+				count++;
+			}
+		}
+		template.dependentStepCount.push(count);
+		template.dependentNodeFirst.push(template.dependentNodes.length);
+		int moved = 0;
+		for (int node = 0; node < nodes; node++) {
+			if (!moves.get(node)) { continue; }
+			template.dependentNodes.push(node);
+			moved++;
+		}
+		template.dependentNodeCount.push(moved);
+		if (moved > 0) { template.shared = false; }
+	}
+}
+
+/// Compiles definitions into templates, cached by name, content hash and
+/// theme.
+class PrefabCompiler {
+	private class Map<string, PrefabTemplate>? _cache = null;
+	private class PrefabMetrics? _metrics = null;
+
+	private class Map<string, PrefabTemplate> cache() {
+		var cache = PrefabCompiler._cache;
+		if (cache != null) { return cache; }
+		Map<string, PrefabTemplate> made = {};
+		PrefabCompiler._cache = made;
+		return made;
+	}
+
+	/// The metrics templates fold their sizes with: estimates until
+	/// `useMetrics` gives the platform's.
+	///
+	/// @returns the metrics
+	class PrefabMetrics metrics() {
+		var metrics = PrefabCompiler._metrics;
+		if (metrics != null) { return metrics; }
+		var made = PrefabMetrics.estimated();
+		PrefabCompiler._metrics = made;
+		return made;
+	}
+
+	/// Folds sizes with other metrics from now on, such as
+	/// `GUIFittingMeasure` and the window's fonts and theme; empties the
+	/// cache.
+	///
+	/// @param metrics the metrics
+	class void useMetrics(PrefabMetrics metrics) {
+		PrefabCompiler._metrics = metrics;
+		PrefabCompiler.clear();
+	}
+
+	/// Empties the cache.
+	class void clear() { PrefabCompiler._cache = null; }
+
+	/// How many templates the cache holds.
+	///
+	/// @returns the count
+	class int cached() { return PrefabCompiler.cache().length; }
+
+	/// The hash of a definition with every definition it inlines.
+	///
+	/// @param definition the definition
+	/// @returns the hash
+	/// @throws when a use names no definition, or a use is recursive
+	class uint64_t contentHash(PrefabDefinition definition) {
+		Vector<string> seen = [definition.name()];
+		return PrefabCompiler.hashWith(definition, seen);
+	}
+
+	private class uint64_t hashWith(PrefabDefinition definition, Vector<string> seen) {
+		uint64_t hash = definition.hash();
+		for name in definition.uses() {
+			if (seen.contains(name)) { continue; }
+			seen.push(name);
+			PrefabDefinition? used = PrefabDefinitions.find(name);
+			if (used == null) { continue; }
+			hash = (hash ^ PrefabCompiler.hashWith(used, seen)) * 1099511628211ULL;
+		}
+		return hash;
+	}
+
+	/// The template of a definition, compiled once and cached: a
+	/// definition with the same content and the same inlined definitions
+	/// gets the same template.
+	///
+	/// @param definition the definition
+	/// @returns the template
+	/// @throws `where: what` for a mistake in the definition or a use
+	class PrefabTemplate compile(PrefabDefinition definition) {
+		var metrics = PrefabCompiler.metrics();
+		uint64_t hash = PrefabCompiler.contentHash(definition);
+		string key = f"{definition.name()}#{hash}#{metrics.tokens.name}";
+		var cache = PrefabCompiler.cache();
+		if (cache.has(key)) { return cache.get(key); }
+		var template = PrefabCompilation(definition, metrics).run();
+		template.hash = hash;
+		template.key = key;
+		cache.put(key, template);
+		return template;
+	}
+}
+
+/// The definitions a program declared, by name, with the graph of which
+/// use which. Defining one compiles it and registers its template with
+/// `UIPrefabRegistry`, so templates and other prefabs resolve it by name.
+class PrefabDefinitions {
+	private class Map<string, PrefabDefinition>? _definitions = null;
+	private class Vector<string>? _order = null;
+
+	private class Map<string, PrefabDefinition> all() {
+		var definitions = PrefabDefinitions._definitions;
+		if (definitions != null) { return definitions; }
+		Map<string, PrefabDefinition> made = {};
+		PrefabDefinitions._definitions = made;
+		PrefabDefinitions._order = [];
+		return made;
+	}
+
+	private class Vector<string> order() {
+		PrefabDefinitions.all();
+		var order = PrefabDefinitions._order;
+		if (order == null) { throw "PrefabDefinitions: no order"; }
+		return order;
+	}
+
+	/// Declares a definition, replacing one of the same name: checks it,
+	/// compiles it and every definition that inlines it, and registers
+	/// their templates, so uses mounted from them rebuild. The prefabs it
+	/// uses must be defined first. When any of them fails to compile, the
+	/// definition it would replace stays and nothing is registered.
+	///
+	/// @param definition the definition
+	/// @returns its template
+	/// @throws `where: what` for a mistake
+	class PrefabTemplate define(PrefabDefinition definition) {
+		var definitions = PrefabDefinitions.all();
+		string name = definition.name();
+		PrefabDefinition? previous = definitions.has(name) ? definitions.get(name) : null;
+		definitions.put(name, definition);
+		Vector<PrefabTemplate> rebuilt = [];
+		PrefabTemplate? made = null;
+		try {
+			made = PrefabCompiler.compile(definition);
+			if (previous != null) {
+				for dependent in PrefabDefinitions.dependents(name) { rebuilt.push(PrefabCompiler.compile(definitions.get(dependent))); }
+			}
+		} catch (string message) {
+			if (previous != null) { definitions.put(name, previous); } else { definitions.remove(name); }
+			throw message;
+		}
+		if (made == null) { throw f"{name}: no template"; }
+		PrefabTemplate template = made;
+		if (!PrefabDefinitions.order().contains(name)) { PrefabDefinitions.order().push(name); }
+		UIPrefabRegistry.add(template);
+		for item in rebuilt { UIPrefabRegistry.add(item); }
+		return template;
+	}
+
+	/// The definition of a name.
+	///
+	/// @param name the prefab's name
+	/// @returns it, or null
+	class PrefabDefinition? find(string name) {
+		var definitions = PrefabDefinitions.all();
+		return definitions.has(name) ? definitions.get(name) : null;
+	}
+
+	/// The current template of a definition.
+	///
+	/// @param name the prefab's name
+	/// @returns its template
+	/// @throws when no definition has the name
+	class PrefabTemplate template(string name) {
+		PrefabDefinition? definition = PrefabDefinitions.find(name);
+		if (definition == null) { throw f"no prefab definition is named {name}"; }
+		return PrefabCompiler.compile(definition);
+	}
+
+	/// Forgets a definition and unregisters its template.
+	///
+	/// @param name the prefab's name
+	class void remove(string name) {
+		var definitions = PrefabDefinitions.all();
+		if (!definitions.has(name)) { return; }
+		definitions.remove(name);
+		var order = PrefabDefinitions.order();
+		Vector<string> kept = [];
+		for item in order {
+			if (item != name) { kept.push(item); }
+		}
+		PrefabDefinitions._order = kept;
+		UIPrefabRegistry.remove(name);
+	}
+
+	/// The names defined, in the order first defined.
+	///
+	/// @returns them
+	class Vector<string> names() {
+		Vector<string> names = [];
+		for name in PrefabDefinitions.order() { names.push(name); }
+		return names;
+	}
+
+	/// The prefabs a definition uses directly.
+	///
+	/// @param name the prefab's name
+	/// @returns their names, or empty when no definition has the name
+	class Vector<string> uses(string name) {
+		PrefabDefinition? definition = PrefabDefinitions.find(name);
+		if (definition == null) { return []; }
+		return definition.uses();
+	}
+
+	/// Every definition whose template inlines `name`, directly or
+	/// through others, in definition order: what to recompile when `name`
+	/// changes.
+	///
+	/// @param name the prefab's name
+	/// @returns their names
+	class Vector<string> dependents(string name) {
+		Vector<string> found = [];
+		bool grew = true;
+		while (grew) {
+			grew = false;
+			for candidate in PrefabDefinitions.order() {
+				if (candidate == name || found.contains(candidate)) { continue; }
+				for used in PrefabDefinitions.uses(candidate) {
+					if (used == name || found.contains(used)) {
+						found.push(candidate);
+						grew = true;
+						break;
+					}
+				}
+			}
+		}
+		Vector<string> ordered = [];
+		for candidate in PrefabDefinitions.order() {
+			if (found.contains(candidate)) { ordered.push(candidate); }
+		}
+		return ordered;
+	}
+}

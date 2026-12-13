@@ -1,0 +1,150 @@
+//! App-defined drawn parts of prefab templates. A drawn part, stock or an
+//! app's `IPrefabPainter`, has a fixed record of floats per instance: its
+//! `PrefabRecordLayout` names the fields and their offsets. A template's
+//! draw program feeds the fields from props, and a collection keeps the
+//! records of all its visible instances contiguous in a `PrefabRecords`.
+//! A painter draws every instance of one op in one call, from the records,
+//! never one instance at a time.
+//!
+//! @example
+//!     import Library.UI.Layout.BoundingBox;
+//!     import Library.UI.Render.PrefabPainter;
+//!
+//!     var layout = PrefabRecordLayout().field("value", 1).field("color", 4);
+//!     var records = PrefabRecords(layout, 2);
+//!     records.setBox(1, BoundingBoxes.of(0.0f, 10.0f, 40.0f, 10.0f));
+//!     records.set(1, layout.offset("value"), 0.5f);
+//!     if (layout.stride != 5 || layout.offset("color") != 1 || records.get(1, 0) != 0.5f || records.box(1).y != 10.0f) { return 1; }
+
+import Library.Core.Collections.Vector;
+import Library.UI.Layout.BoundingBox;
+import Library.UI.Render.UIRenderCommandBuffer;
+
+/// The fields of one instance record: names, widths in floats, and
+/// offsets, in declaration order.
+class PrefabRecordLayout {
+	/// The field names.
+	public Vector<string> names = [];
+	/// Each field's width in floats: 1 for a number, 4 for a colour.
+	public Vector<int> widths = [];
+	/// Each field's first float in the record.
+	public Vector<int> offsets = [];
+	/// Floats per record.
+	public int stride = 0;
+
+	/// A record with no fields.
+	public PrefabRecordLayout() {}
+
+	/// Adds a field after the others.
+	///
+	/// @param name the field's name, unique in the record
+	/// @param width its width in floats, 1 to 4
+	/// @returns this layout
+	/// @throws when the name is taken or the width is out of range
+	public PrefabRecordLayout field(string name, int width) {
+		if (width < 1 || width > 4) { throw f"record field {name} is {width} floats wide; use 1 to 4"; }
+		if (self.names.contains(name)) { throw f"the record already has a field {name}"; }
+		self.names.push(name);
+		self.widths.push(width);
+		self.offsets.push(self.stride);
+		self.stride += width;
+		return self;
+	}
+
+	/// The first float of a field.
+	///
+	/// @param name the field
+	/// @returns its offset, or -1 when the record has no such field
+	public int offset(string name) {
+		for (int index = 0; index < self.names.length; index++) {
+			if (self.names.get(index) == name) { return self.offsets.get(index); }
+		}
+		return -1;
+	}
+
+	/// The width of a field.
+	///
+	/// @param name the field
+	/// @returns its width in floats, or 0 when the record has no such field
+	public int width(string name) {
+		for (int index = 0; index < self.names.length; index++) {
+			if (self.names.get(index) == name) { return self.widths.get(index); }
+		}
+		return 0;
+	}
+}
+
+/// The records of a run of instances of one op, with each instance's box,
+/// in preallocated arrays.
+class PrefabRecords {
+	/// The record layout.
+	public PrefabRecordLayout layout;
+	/// How many instances the arrays hold.
+	public int capacity;
+	private Vector<float> _values = [];
+	private Vector<float> _boxes = [];
+
+	/// Records for `capacity` instances, every float 0.
+	///
+	/// @param layout the record layout
+	/// @param capacity how many instances
+	public PrefabRecords(PrefabRecordLayout layout, int capacity) {
+		self.layout = layout;
+		self.capacity = capacity;
+		for (int index = 0; index < capacity * layout.stride; index++) { self._values.push(0.0f); }
+		for (int index = 0; index < capacity * 4; index++) { self._boxes.push(0.0f); }
+	}
+
+	/// One float of an instance's record.
+	///
+	/// @param instance from 0 below `capacity`
+	/// @param offset the float within the record
+	/// @returns the value
+	public float get(int instance, int offset) { return self._values.get(instance * self.layout.stride + offset); }
+
+	/// Sets one float of an instance's record.
+	///
+	/// @param instance from 0 below `capacity`
+	/// @param offset the float within the record
+	/// @param value the value
+	public void set(int instance, int offset, float value) { self._values.set(instance * self.layout.stride + offset, value); }
+
+	/// An instance's box.
+	///
+	/// @param instance from 0 below `capacity`
+	/// @returns the box, in the surface's points
+	public BoundingBox box(int instance) { return BoundingBoxes.of(self._boxes.get(instance * 4), self._boxes.get(instance * 4 + 1), self._boxes.get(instance * 4 + 2), self._boxes.get(instance * 4 + 3)); }
+
+	/// Sets an instance's box.
+	///
+	/// @param instance from 0 below `capacity`
+	/// @param box the box
+	public void setBox(int instance, BoundingBox box) {
+		self._boxes.set(instance * 4, box.x);
+		self._boxes.set(instance * 4 + 1, box.y);
+		self._boxes.set(instance * 4 + 2, box.width);
+		self._boxes.set(instance * 4 + 3, box.height);
+	}
+}
+
+/// An app's drawn part. It declares its record, and draws a run of
+/// instances from their records in one call, with stock shapes or its own
+/// GPU stage behind a custom command.
+interface IPrefabPainter {
+	/// The painter's name, as parts and messages name it.
+	///
+	/// @returns the name
+	string name();
+	/// The record each instance has.
+	///
+	/// @returns the layout; the same object every call
+	PrefabRecordLayout record();
+	/// Draws instances `first` up to `first + count` of `records`.
+	///
+	/// @param commands the frame's command buffer
+	/// @param records the instances' records and boxes
+	/// @param first the first instance
+	/// @param count how many
+	/// @param z the draw order
+	void paint(UIRenderCommandBuffer commands, PrefabRecords records, int first, int count, int z);
+}
