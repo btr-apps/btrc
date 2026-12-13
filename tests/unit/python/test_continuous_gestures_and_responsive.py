@@ -460,7 +460,7 @@ int main() {
 	// 9. Sweep helper verifies all 7 profiles and reports failing profile names clearly
 	var okSweep = ResponsiveLayoutMatrix.sweep((ResponsiveViewportProfile p) => {
 		var vm = ViewportMetrics(p.logicalWidth, p.logicalHeight, p.backingScale, ViewportMetrics.modalityFromNativeCode(p.modalityCode()), p.safeAreaTop, p.safeAreaBottom, p.safeAreaLeft, p.safeAreaRight);
-		return vm.minHitTargetPt() >= p.minHitTargetPt()
+		return vm.minHitTargetPt() == p.minHitTargetPt()
 			&& vm.isPhone() == p.isPhone()
 			&& vm.isTablet() == p.isTablet()
 			&& vm.isDesktop() == p.isDesktop()

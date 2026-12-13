@@ -74,8 +74,10 @@ class UIGPUObjects {
 	public GPUFrameStream<UIDrawInstance> stream;
 	/// The glyph atlas, which also holds icons and small images.
 	public UIGlyphAtlas atlas;
-	/// The textures of images too large for the atlas.
-	public Vector<GPUTexture2D> textures = [];
+	/// The textures of images too large for the atlas (null when freed for reuse).
+	public Vector<GPUTexture2D?> textures = [];
+	/// Recycled indices in `textures` freed by `removeImage`.
+	public Vector<int> freeTextures = [];
 
 	/// Holds the objects of one renderer.
 	///
@@ -95,8 +97,11 @@ class UIGPUObjects {
 		self.stream.close();
 		self.pipeline.close();
 		self.atlas.close();
-		for texture in self.textures { texture.close(); }
+		for texture in self.textures {
+			if (texture != null) { texture.close(); }
+		}
 		self.textures.clear();
+		self.freeTextures.clear();
 	}
 }
 
@@ -117,13 +122,16 @@ class UIGPURenderer {
 	private Float4* _clips = null;
 	private float* _clipRadii = null;
 	private int _clipDepth = 0;
-	/* Registered images: their own texture (-1 for the atlas), their atlas
-	 * image (-1 for their own texture), and their texture coordinates. */
+	/* Registered images: their own texture (-1 for the atlas, -2 when freed),
+	 * their atlas image (-1 for their own texture, or next free slot when freed),
+	 * and their texture coordinates. */
 	private int* _imageTextures = null;
 	private int* _imageAtlas = null;
 	private Float4* _imageRegions = null;
 	private int _imageCount = 0;
 	private int _imageCapacity = 0;
+	private int _imageFreeHead = -1;
+	private int _liveImageCount = 0;
 	private int _imageResets = 0;
 	/* The ASCII glyphs and the line metrics, in pixels, of the font and size
 	 * text last drew in, so text skips the atlas's hash lookup and the font
@@ -232,8 +240,18 @@ class UIGPURenderer {
 		self._builtRevision = -1L;
 	}
 
-	/* Registers one image's texture and coordinates. */
+	/* Registers one image's texture and coordinates, reusing freed slots first. */
 	private int addImageSlot(int texture, int atlasImage, Float4 region) {
+		if (self._imageFreeHead >= 0) {
+			int slot = self._imageFreeHead;
+			self._imageFreeHead = self._imageAtlas[slot];
+			self._imageTextures[slot] = texture;
+			self._imageAtlas[slot] = atlasImage;
+			self._imageRegions[slot] = region;
+			self._liveImageCount++;
+			self.forget();
+			return slot;
+		}
 		if (self._imageCount == self._imageCapacity) {
 			int capacity = self._imageCapacity < 16 ? 16 : self._imageCapacity * 2;
 			int* textures = (int*)__btrc_safe_calloc((size_t)capacity, sizeof(int));
@@ -252,12 +270,14 @@ class UIGPURenderer {
 			self._imageRegions = regions;
 			self._imageCapacity = capacity;
 		}
-		self._imageTextures[self._imageCount] = texture;
-		self._imageAtlas[self._imageCount] = atlasImage;
-		self._imageRegions[self._imageCount] = region;
+		int slot = self._imageCount;
+		self._imageTextures[slot] = texture;
+		self._imageAtlas[slot] = atlasImage;
+		self._imageRegions[slot] = region;
 		self._imageCount++;
+		self._liveImageCount++;
 		self.forget();
-		return self._imageCount - 1;
+		return slot;
 	}
 
 	/* An atlas reset packs its images again: follow them. */
@@ -265,6 +285,7 @@ class UIGPURenderer {
 		if (atlas.resets == self._imageResets) { return; }
 		self._imageResets = atlas.resets;
 		for (int index = 0; index < self._imageCount; index++) {
+			if (self._imageTextures[index] == -2) { continue; }
 			int atlasImage = self._imageAtlas[index];
 			if (atlasImage >= 0) { self._imageRegions[index] = atlas.region(atlasImage); }
 		}
@@ -272,7 +293,7 @@ class UIGPURenderer {
 
 	/// Registers an image for image commands. A small one goes in the
 	/// atlas and draws with everything else; a large one gets its own
-	/// texture and its own draw.
+	/// texture and its own draw. Freed slots from `removeImage` are recycled.
 	///
 	/// @param image the pixels, straight alpha
 	/// @returns the image's number
@@ -283,9 +304,47 @@ class UIGPURenderer {
 			int region = atlas.addImage(image);
 			return self.addImageSlot(-1, region, atlas.region(region));
 		}
-		gpu.textures.push(GPUTexture2D.fromImage(gpu.device, image));
-		return self.addImageSlot(gpu.textures.length - 1, -1, Float4(0.0f, 0.0f, 1.0f, 1.0f));
+		var created = GPUTexture2D.fromImage(gpu.device, image);
+		int textureIndex = -1;
+		if (gpu.freeTextures.length > 0) {
+			textureIndex = gpu.freeTextures.pop();
+			gpu.textures.set(textureIndex, created);
+		} else {
+			textureIndex = gpu.textures.length;
+			gpu.textures.push(created);
+		}
+		return self.addImageSlot(textureIndex, -1, Float4(0.0f, 0.0f, 1.0f, 1.0f));
 	}
+
+	/// Releases an image handle registered by `addImage` or `addIcon`, closing any
+	/// dedicated GPU texture and returning its slot to the free list for reuse.
+	///
+	/// @param image handle previously returned by `addImage` or `addIcon`
+	/// @returns true when the image was live and released, false if invalid or already removed
+	public bool removeImage(int image) {
+		var gpu = self.gpu();
+		if (image < 0 || image >= self._imageCount || self._imageTextures[image] == -2) { return false; }
+		int textureIndex = self._imageTextures[image];
+		if (textureIndex >= 0 && textureIndex < gpu.textures.length) {
+			var existing = gpu.textures.get(textureIndex);
+			if (existing != null) { existing.close(); }
+			gpu.textures.set(textureIndex, null);
+			gpu.freeTextures.push(textureIndex);
+		}
+		self._imageTextures[image] = -2;
+		self._imageAtlas[image] = self._imageFreeHead;
+		self._imageFreeHead = image;
+		self._imageRegions[image] = Float4(0.0f, 0.0f, 0.0f, 0.0f);
+		self._liveImageCount--;
+		self.forget();
+		return true;
+	}
+
+	/// Number of currently live images registered on this renderer.
+	public int liveImageCount() { return self._liveImageCount; }
+
+	/// High-water mark of image slot handles allocated on this renderer.
+	public int imageSlotCount() { return self._imageCount; }
 
 	/// Registers an icon: a coverage mask in the alpha channel, drawn in the
 	/// command's colour. Icons live in the atlas.
@@ -539,7 +598,7 @@ class UIGPURenderer {
 				self.text(commands, command, scale, atlas);
 			} else if (kind == UI_COMMAND_IMAGE || kind == UI_COMMAND_ICON) {
 				int image = command->image;
-				if (image < 0 || image >= self._imageCount) { throw f"UIGPURenderer: no image {image}"; }
+				if (image < 0 || image >= self._imageCount || self._imageTextures[image] == -2) { throw f"UIGPURenderer: no image {image}"; }
 				self.drawing(self._imageTextures[image]);
 				self.shape(command, scale, kind == UI_COMMAND_ICON ? UI_DRAW_MASK : UI_DRAW_IMAGE, &item);
 				var region = self._imageRegions[image];
@@ -587,8 +646,14 @@ class UIGPURenderer {
 			frame.viewport = viewport;
 			frame.first = batch.first;
 			frame.reserved = 0;
-			var texture = batch.texture < 0 ? gpu.atlas.texture() : gpu.textures.get(batch.texture);
-			pass.draw(gpu.pipeline, 6, batch.count, frame, instances, texture);
+			if (batch.texture < 0) {
+				pass.draw(gpu.pipeline, 6, batch.count, frame, instances, gpu.atlas.texture());
+			} else {
+				var customTex = gpu.textures.get(batch.texture);
+				if (customTex == null) { continue; }
+				GPUTexture2D bound = customTex;
+				pass.draw(gpu.pipeline, 6, batch.count, frame, instances, bound);
+			}
 			self.drawCalls++;
 		}
 	}
@@ -623,6 +688,8 @@ class UIGPURenderer {
 		self._slotRevision = null;
 		self._imageCount = 0;
 		self._imageCapacity = 0;
+		self._imageFreeHead = -1;
+		self._liveImageCount = 0;
 	}
 
 	/// Frees the batch and clip tables. The GPU objects close in their own
@@ -648,5 +715,7 @@ class UIGPURenderer {
 		self._slotRevision = null;
 		self._imageCount = 0;
 		self._imageCapacity = 0;
+		self._imageFreeHead = -1;
+		self._liveImageCount = 0;
 	}
 }

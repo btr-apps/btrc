@@ -113,7 +113,6 @@ class VirtualGrid {
 	///
 	/// @param index the item
 	/// @returns the identity, derived from the item's key
-	@alloc(none)
 	public UIId itemId(int index) { return UIIds.child(self.id, "item", self._items.itemKey(index)); }
 
 	@alloc(none)

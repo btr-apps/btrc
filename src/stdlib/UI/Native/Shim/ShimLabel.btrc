@@ -12,7 +12,22 @@ import Library.UI.Native.Shim.ShimControls;
 class ShimLabel extends ShimNodeView implements ILabel {
 	private BtrcShimControl* _control;
 	private string _text;
+	private double _fontSize = 13.0;
+	private bool _bold = false;
+	private bool _secondary = false;
+	private bool _centered = false;
 	private bool _wrapping = false;
+	private bool _monospaced = false;
+	private bool _hasColor = false;
+	private int _colorR = 0;
+	private int _colorG = 0;
+	private int _colorB = 0;
+	private int _colorA = 0;
+	private TextAlignment _alignment = TEXT_ALIGN_LEADING;
+	private double _cachedWidth = -1.0;
+	private double _cachedHeight = -1.0;
+	private int _cachedWrapWidth = -1;
+	private double _cachedScale = -1.0;
 
 	public ShimLabel(ShimContext context, string text) {
 		self.adoptNode(ShimViewNode(context));
@@ -27,15 +42,41 @@ class ShimLabel extends ShimNodeView implements ILabel {
 
 	private BtrcShimControl* control() { if (self._control == null) { throw "Native label is closed"; } return self._control; }
 
+	private double currentScale() {
+		var host = self.node().host;
+		return host != null ? host.scale : 1.0;
+	}
+
+	private void invalidateMeasure() {
+		self._cachedWidth = -1.0;
+		self._cachedHeight = -1.0;
+		self._cachedWrapWidth = -1;
+	}
+
 	@skip(RequireNodeOpen)
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
-	public double fittingWidth() { return (double)btrcShimControlNaturalWidth(self.control()); }
+	public double fittingWidth() {
+		double scale = self.currentScale();
+		if (self._cachedWidth >= 0.0 && self._cachedScale == scale) { return self._cachedWidth; }
+		double measured = (double)btrcShimControlNaturalWidth(self.control());
+		if (self._cachedScale != scale) { self._cachedHeight = -1.0; self._cachedWrapWidth = -1; }
+		self._cachedScale = scale;
+		self._cachedWidth = measured;
+		return measured;
+	}
 
 	/* Wrapped text is as tall as the width it has been given makes it. */
 	public double fittingHeight() {
-		if (self._wrapping && self.node().width > 0.0) { return (double)btrcShimControlNaturalHeightFor(self.control(), (int)self.node().width); }
-		return (double)btrcShimControlNaturalHeight(self.control());
+		double scale = self.currentScale();
+		int wrapWidth = (self._wrapping && self.node().width > 0.0) ? (int)self.node().width : 0;
+		if (self._cachedHeight >= 0.0 && self._cachedWrapWidth == wrapWidth && self._cachedScale == scale) { return self._cachedHeight; }
+		double measured = wrapWidth > 0 ? (double)btrcShimControlNaturalHeightFor(self.control(), wrapWidth) : (double)btrcShimControlNaturalHeight(self.control());
+		if (self._cachedScale != scale) { self._cachedWidth = -1.0; }
+		self._cachedScale = scale;
+		self._cachedWrapWidth = wrapWidth;
+		self._cachedHeight = measured;
+		return measured;
 	}
 
 	public void setText(string text) {
@@ -43,6 +84,7 @@ class ShimLabel extends ShimNodeView implements ILabel {
 		if (self._text == text) { return; }
 		self._text = text;
 		self.node().title = text;
+		self.invalidateMeasure();
 		btrcShimLabelSetText(self.control(), text);
 		self.node().invalidate();
 	}
@@ -51,33 +93,81 @@ class ShimLabel extends ShimNodeView implements ILabel {
 
 	public void setFont(double size, bool bold = false) {
 		if (!Math.isFinite(size) || size <= 0.0 || size > 512.0) { throw "Invalid native label font size"; }
+		if (self._fontSize == size && self._bold == bold) { return; }
+		self._fontSize = size;
+		self._bold = bold;
+		self.invalidateMeasure();
 		btrcShimControlSetFont(self.control(), size, bold);
 		self.node().invalidate();
 	}
 
-	public void setSecondary(bool secondary) { btrcShimLabelSetSecondary(self.control(), secondary); }
+	public void setSecondary(bool secondary) {
+		if (self._secondary == secondary) { return; }
+		self._secondary = secondary;
+		self.invalidateMeasure();
+		btrcShimLabelSetSecondary(self.control(), secondary);
+	}
 
-	public void setCentered(bool centered) { btrcShimLabelSetCentered(self.control(), centered); }
+	public void setCentered(bool centered) {
+		if (self._centered == centered) { return; }
+		self._centered = centered;
+		btrcShimLabelSetCentered(self.control(), centered);
+	}
 
-	public void setWrapping(bool wrapping) { self._wrapping = wrapping; btrcShimLabelSetWrapping(self.control(), wrapping); self.node().invalidate(); }
+	public void setWrapping(bool wrapping) {
+		if (self._wrapping == wrapping) { return; }
+		self._wrapping = wrapping;
+		self.invalidateMeasure();
+		btrcShimLabelSetWrapping(self.control(), wrapping);
+		self.node().invalidate();
+	}
 
-	public void setMonospacedDigits(bool enabled) { btrcShimLabelSetMonospacedDigits(self.control(), enabled); self.node().invalidate(); }
+	public void setMonospacedDigits(bool enabled) {
+		if (self._monospaced == enabled) { return; }
+		self._monospaced = enabled;
+		self.invalidateMeasure();
+		btrcShimLabelSetMonospacedDigits(self.control(), enabled);
+		self.node().invalidate();
+	}
 
 	public void setTextColor(RGBA? color) {
-		if (color == null) { btrcShimLabelSetColor(self.control(), false, 0, 0, 0, 0); }
-		else { btrcShimLabelSetColor(self.control(), true, color.red, color.green, color.blue, color.alpha); }
+		if (color == null) {
+			if (!self._hasColor) { return; }
+			self._hasColor = false;
+			btrcShimLabelSetColor(self.control(), false, 0, 0, 0, 0);
+		} else {
+			if (self._hasColor && self._colorR == color.red && self._colorG == color.green && self._colorB == color.blue && self._colorA == color.alpha) { return; }
+			self._hasColor = true;
+			self._colorR = color.red;
+			self._colorG = color.green;
+			self._colorB = color.blue;
+			self._colorA = color.alpha;
+			btrcShimLabelSetColor(self.control(), true, color.red, color.green, color.blue, color.alpha);
+		}
 		self.node().invalidate();
 	}
 
 	public void setAlignment(TextAlignment alignment) {
 		if (alignment < TEXT_ALIGN_LEADING || alignment > TEXT_ALIGN_TRAILING) { throw "Invalid native label text alignment"; }
+		if (self._alignment == alignment) { return; }
+		self._alignment = alignment;
 		btrcShimLabelSetAlignment(self.control(), (int)alignment);
 		self.node().invalidate();
 	}
 
-	public void setToolTip(string text) { self.node().toolTip = text == null ? "" : text; btrcShimControlSetToolTip(self.control(), self.node().toolTip); }
+	public void setToolTip(string text) {
+		string value = text == null ? "" : text;
+		if (self.node().toolTip == value) { return; }
+		self.node().toolTip = value;
+		btrcShimControlSetToolTip(self.control(), value);
+	}
 
-	public void setAccessibilityLabel(string label) { self.node().accessibilityLabel = label == null ? "" : label; btrcShimControlSetAccessibilityLabel(self.control(), self.node().accessibilityLabel); }
+	public void setAccessibilityLabel(string label) {
+		string value = label == null ? "" : label;
+		if (self.node().accessibilityLabel == value) { return; }
+		self.node().accessibilityLabel = value;
+		btrcShimControlSetAccessibilityLabel(self.control(), value);
+	}
 
 	private void releaseNative() { if (self._control != null) { btrcShimControlDestroy(self._control); self._control = null; } }
 

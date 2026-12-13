@@ -8,6 +8,7 @@
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Core.Text.StringBuilder;
+import Library.System.Platform;
 
 /// Responsive size-class buckets matching `Library.UI.Native.ViewportMetrics`.
 enum ResponsiveSizeClass {
@@ -86,8 +87,18 @@ class ResponsiveViewportProfile {
 		self.orientation = ResponsiveViewportProfile.classifyOrientation(self.logicalWidth, self.logicalHeight);
 	}
 
-	/// Minimum interactive hit-target size in logical points: 44 pt for touch/hybrid, 24 pt for pointer.
-	public double minHitTargetPt() { return self.modality == RESPONSIVE_MODALITY_POINTER ? 24.0 : 44.0; }
+	/// Minimum interactive hit-target size in logical points for the current platform,
+	/// matching `ControlMetrics.minimumHitTarget()` (macOS 28, Linux 34, Windows 40,
+	/// iOS 44, Web 44, Android 48) and raised to at least 44 pt for touch and hybrid.
+	public double minHitTargetPt() {
+		double platformMin = 34.0;
+		if (Platform.isAndroid()) { platformMin = 48.0; }
+		else if (Platform.isIOS() || Platform.isWeb()) { platformMin = 44.0; }
+		else if (Platform.isWindows()) { platformMin = 40.0; }
+		else if (Platform.isLinux()) { platformMin = 34.0; }
+		else if (Platform.isMacOS()) { platformMin = 28.0; }
+		return self.modality == RESPONSIVE_MODALITY_POINTER ? platformMin : Math.maxDouble(platformMin, 44.0);
+	}
 
 	/// Native modality integer (`0 = pointer`, `1 = touch`, `2 = hybrid`) matching `ViewportMetrics.modalityFromNativeCode`.
 	public int modalityCode() {

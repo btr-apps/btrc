@@ -132,7 +132,6 @@ class VirtualList {
 	///
 	/// @param index the item
 	/// @returns the identity, derived from the item's key
-	@alloc(none)
 	public UIId itemId(int index) { return UIIds.child(self.id, "item", self._items.itemKey(index)); }
 
 	/// Builds the container and the items in view. Call it inside the

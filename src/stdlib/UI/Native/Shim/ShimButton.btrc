@@ -24,8 +24,13 @@ class ShimButton extends ShimNodeView implements IButton {
 	private bool _selectable = false;
 	private bool _selected = false;
 	private bool _bordered = true;
+	private bool _centered = false;
+	private bool _transparent = false;
 	private int _symbol = -1;
 	private ButtonRole _role = BUTTON_ROLE_DEFAULT;
+	private double _cachedWidth = -1.0;
+	private double _cachedHeight = -1.0;
+	private double _cachedScale = -1.0;
 
 	public ShimButton(ShimContext context, string title) {
 		self.adoptNode(ShimViewNode(context));
@@ -53,9 +58,35 @@ class ShimButton extends ShimNodeView implements IButton {
 
 	private void fire() { var action = self._action; if (action != null) { action.invoke(); } }
 
-	public double fittingWidth() { return (double)btrcShimControlNaturalWidth(self.control()); }
+	private double currentScale() {
+		var host = self.node().host;
+		return host != null ? host.scale : 1.0;
+	}
 
-	public double fittingHeight() { return (double)btrcShimControlNaturalHeight(self.control()); }
+	private void invalidateMeasure() {
+		self._cachedWidth = -1.0;
+		self._cachedHeight = -1.0;
+	}
+
+	public double fittingWidth() {
+		double scale = self.currentScale();
+		if (self._cachedWidth >= 0.0 && self._cachedScale == scale) { return self._cachedWidth; }
+		double measured = (double)btrcShimControlNaturalWidth(self.control());
+		if (self._cachedScale != scale) { self._cachedHeight = -1.0; }
+		self._cachedScale = scale;
+		self._cachedWidth = measured;
+		return measured;
+	}
+
+	public double fittingHeight() {
+		double scale = self.currentScale();
+		if (self._cachedHeight >= 0.0 && self._cachedScale == scale) { return self._cachedHeight; }
+		double measured = (double)btrcShimControlNaturalHeight(self.control());
+		if (self._cachedScale != scale) { self._cachedWidth = -1.0; }
+		self._cachedScale = scale;
+		self._cachedHeight = measured;
+		return measured;
+	}
 
 	public string title() { return self._title; }
 
@@ -64,6 +95,7 @@ class ShimButton extends ShimNodeView implements IButton {
 		if (self._title == title) { return; }
 		self._title = title;
 		self.node().title = title;
+		self.invalidateMeasure();
 		btrcShimButtonSetTitle(self.control(), title);
 		self.node().invalidate();
 	}
@@ -85,7 +117,9 @@ class ShimButton extends ShimNodeView implements IButton {
 	public void setFont(double size) {
 		if (!Math.isFinite(size) || size <= 0.0 || size > ButtonTypography.maximumSize()) { throw "Invalid native button font size"; }
 		if (self._bordered && size > ButtonTypography.borderedMaximumSize()) { throw "Native bordered buttons support font sizes up to 20 points"; }
+		if (self._size == size) { return; }
 		self._size = size;
+		self.invalidateMeasure();
 		btrcShimControlSetFont(self.control(), size, false);
 		self.drawSymbol();
 		self.node().invalidate();
@@ -98,25 +132,43 @@ class ShimButton extends ShimNodeView implements IButton {
 		ShimSymbols.paint(ShimButtonSymbol(self.control(), side), self._symbol, 0.0, 0.0, side, RGBA(0, 0, 0, 255));
 	}
 
-	public void setCentered(bool centered) { btrcShimButtonSetCentered(self.control(), centered); }
+	public void setCentered(bool centered) {
+		if (self._centered == centered) { return; }
+		self._centered = centered;
+		btrcShimButtonSetCentered(self.control(), centered);
+	}
 
 	public void setSystemSymbol(string name) {
 		int symbol = ShimSymbols.symbol(name);
 		if (symbol < 0) { throw "Native button system symbol is unavailable"; }
+		if (self._symbol == symbol) { return; }
 		self._symbol = symbol;
+		self.invalidateMeasure();
 		self.drawSymbol();
 		self.node().invalidate();
 	}
 
 	public bool supportsSystemSymbol(string name) { return ShimSymbols.symbol(name) >= 0; }
 
-	public void setToolTip(string text) { self.node().toolTip = text == null ? "" : text; btrcShimControlSetToolTip(self.control(), self.node().toolTip); }
+	public void setToolTip(string text) {
+		string value = text == null ? "" : text;
+		if (self.node().toolTip == value) { return; }
+		self.node().toolTip = value;
+		btrcShimControlSetToolTip(self.control(), value);
+	}
 
-	public void setAccessibilityLabel(string label) { self.node().accessibilityLabel = label == null ? "" : label; btrcShimControlSetAccessibilityLabel(self.control(), self.node().accessibilityLabel); }
+	public void setAccessibilityLabel(string label) {
+		string value = label == null ? "" : label;
+		if (self.node().accessibilityLabel == value) { return; }
+		self.node().accessibilityLabel = value;
+		btrcShimControlSetAccessibilityLabel(self.control(), value);
+	}
 
 	public void setRole(ButtonRole role) {
 		if (role < BUTTON_ROLE_DEFAULT || role > BUTTON_ROLE_SUBTLE) { throw "Invalid native button role"; }
+		if (self._role == role) { return; }
 		self._role = role;
+		self.invalidateMeasure();
 		btrcShimButtonSetRole(self.control(), (int)role);
 		self.node().invalidate();
 	}
@@ -132,11 +184,18 @@ class ShimButton extends ShimNodeView implements IButton {
 
 	public bool isSelected() { return self._selectable && self._selected; }
 
-	public void setTransparent(bool transparent) { btrcShimButtonSetTransparent(self.control(), transparent); }
+	public void setTransparent(bool transparent) {
+		if (self._transparent == transparent) { return; }
+		self._transparent = transparent;
+		self.invalidateMeasure();
+		btrcShimButtonSetTransparent(self.control(), transparent);
+	}
 
 	public void setBordered(bool bordered) {
 		if (bordered && self._size > ButtonTypography.borderedMaximumSize()) { throw "Native bordered buttons support font sizes up to 20 points"; }
+		if (self._bordered == bordered) { return; }
 		self._bordered = bordered;
+		self.invalidateMeasure();
 		btrcShimButtonSetBordered(self.control(), bordered);
 		self.node().invalidate();
 	}

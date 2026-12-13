@@ -1,0 +1,94 @@
+import Library.Media.Image;
+import Library.Testing;
+import Library.Testing.ResponsiveMatrix;
+import Library.UI.Fonts.TextRun;
+import Library.UI.Native.TextCache;
+import Library.UI.Native.ViewportMetrics;
+
+class CountingTextRasterizer {
+	public class int calls = 0;
+
+	class void render(TextRasterization request) {
+		CountingTextRasterizer.calls++;
+		int w = request.run().text().length * 8;
+		if (w < 8) { w = 8; }
+		int h = request.run().lineHeight();
+		if (h < 8) { h = 8; }
+		var img = Image(w, h);
+		img.fill(RGBA(255, 255, 255, 255));
+		img.setPixel(0, 0, RGBA(255, 255, 255, 120));
+		request.complete(img);
+	}
+}
+
+void verifyTextCacheStructKeyAndCoverageReuse() {
+	CountingTextRasterizer.calls = 0;
+	var cache = TextCache(3);
+	cache.setRasterizer(CountingTextRasterizer.render);
+	Expect.intEq(cache.capacity(), 3, "capacity 3");
+	Expect.intEq(cache.length(), 0, "starts empty");
+	Expect.intEq(cache.maskCount(), 0, "starts with zero masks");
+
+	var red = RGBA(220, 40, 60, 200);
+	var blue = RGBA(30, 120, 240, 255);
+	var white = RGBA(255, 255, 255, 255);
+
+	/* First miss rasterizes coverage mask once and tints to red. */
+	var aRed = cache.get("Alpha", 13.0, red, false, 1.0);
+	Expect.intEq(CountingTextRasterizer.calls, 1, "first tint rasterizes once");
+	Expect.intEq(cache.rasterizations(), 1, "rasterizations matches");
+	Expect.intEq(cache.misses(), 1, "one miss");
+	var pxRed = aRed.image.pixel(2, 2);
+	Expect.isTrue(pxRed.red == 220 && pxRed.green == 40 && pxRed.blue == 60 && pxRed.alpha == 200, "red tint exact");
+
+	/* Same text in a different colour reuses the cached coverage mask without re-rasterizing! */
+	var aBlue = cache.get("Alpha", 13.0, blue, false, 1.0);
+	Expect.intEq(CountingTextRasterizer.calls, 1, "re-tinting reuses cached coverage mask without rasterizer call");
+	Expect.intEq(cache.rasterizations(), 1, "still 1 rasterization");
+	var pxBlue = aBlue.image.pixel(2, 2);
+	Expect.isTrue(pxBlue.red == 30 && pxBlue.green == 120 && pxBlue.blue == 240 && pxBlue.alpha == 255, "blue tint exact");
+	/* Original red image must remain untouched. */
+	var pxRedStill = aRed.image.pixel(2, 2);
+	Expect.isTrue(pxRedStill.red == 220 && pxRedStill.blue == 60, "red entry unmutated");
+
+	/* Direct GPU coverage mask query hits the same cached mask with zero rasterizer calls. */
+	var mask = cache.getMask("Alpha", 13.0, false, 1.0);
+	Expect.intEq(CountingTextRasterizer.calls, 1, "getMask reuses cached coverage");
+	var pxMask = mask.image.pixel(2, 2);
+	Expect.isTrue(pxMask.red == 255 && pxMask.green == 255 && pxMask.blue == 255 && pxMask.alpha == 255, "mask is untinted white");
+	Expect.intEq(cache.maskCount(), 1, "only 1 mask slot used across 3 colours");
+
+	/* Exact hit promotes MRU and returns same CachedText instance. */
+	var aRed2 = cache.get("Alpha", 13.0, red, false, 1.0);
+	Expect.isTrue(aRed2 == aRed, "exact hit returns same CachedText");
+
+	/* LRU eviction at capacity 3. */
+	cache.get("Beta", 13.0, white, false, 1.0);
+	cache.get("Gamma", 13.0, white, true, 2.0);
+	Expect.intEq(cache.length(), 3, "bounded at capacity 3");
+	Expect.intEq(cache.maskCount(), 3, "masks bounded at capacity 3");
+
+	/* Adversarial pipe/colon strings never collide under struct key hashing. */
+	cache.clear();
+	Expect.intEq(cache.length(), 0, "clear empties entries");
+	Expect.intEq(cache.maskCount(), 0, "clear empties masks");
+	var k1 = cache.get("1|2:3", 13.0, white);
+	var k2 = cache.get("2:3", 13.0, white);
+	Expect.isTrue(k1 != k2 && cache.length() == 2, "distinct strings never collide");
+}
+
+void verifyResponsiveHitTargetParity() {
+	var sweep = ResponsiveLayoutMatrix.sweep((ResponsiveViewportProfile p) => {
+		var vm = ViewportMetrics(p.logicalWidth, p.logicalHeight, p.backingScale, ViewportMetrics.modalityFromNativeCode(p.modalityCode()), p.safeAreaTop, p.safeAreaBottom, p.safeAreaLeft, p.safeAreaRight);
+		return vm.minHitTargetPt() == p.minHitTargetPt();
+	});
+	sweep.assertPassed();
+	Expect.intEq(sweep.passedProfiles, 7, "all 7 responsive profiles match ControlMetrics.minimumHitTarget()");
+}
+
+int main() {
+	verifyTextCacheStructKeyAndCoverageReuse();
+	verifyResponsiveHitTargetParity();
+	printf("PASS: UIRenderAndCacheBatch2\n");
+	return 0;
+}

@@ -7,6 +7,7 @@ exports = ["Expect", "QA", "ResponsiveMatrix", "Testing"]
 [dependencies]
 core = { path = "../Core" }
 system_filesystem = { path = "../System/FileSystem" }
+system_platform = { path = "../System/Platform" }
 system_terminal = { path = "../System/Terminal" }
 
 [[native.bindings]]

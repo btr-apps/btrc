@@ -278,7 +278,6 @@ class ScrollSections {
 	/// @param section the section
 	/// @param index the item
 	/// @returns the identity, from the item's key
-	@alloc(none)
 	public UIId itemId(int section, int index) { return UIIds.child(UIIds.child(self.id, "section", section), "item", self._source.itemKey(section, index)); }
 
 	@alloc(none)
