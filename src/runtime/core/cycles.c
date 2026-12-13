@@ -124,10 +124,12 @@ static inline void __btrc_arc_validate(void* object) {
     int erc = __BTRC_AL(&header->edge_rc, memory_order_acquire);
     int rc = __BTRC_AL(&header->rc, memory_order_acquire);
     void* witness = __BTRC_AL(&header->live_witness, memory_order_relaxed);
+    /* A live object may carry suppress_hook: a failed construction that
+     * escaped keeps it until the object is destroyed. */
     int live = state == __BTRC_ARC_LIVE
         && rc > 0 && erc >= 0
         && erc <= rc
-        && header->deferred_next == NULL && !header->suppress_hook;
+        && header->deferred_next == NULL;
     int queued = state == __BTRC_ARC_QUEUED
         && rc == 0 && erc == 0
         && witness == NULL && header->incoming == NULL;
@@ -160,7 +162,7 @@ static inline void __btrc_arc_validate_unlocked(void* object) {
     int erc = __BTRC_AL(&header->edge_rc, memory_order_acquire);
     int live = state == __BTRC_ARC_LIVE
         && rc > 0 && erc >= 0
-        && header->deferred_next == NULL && !header->suppress_hook;
+        && header->deferred_next == NULL;
     int queued = state == __BTRC_ARC_QUEUED && rc == 0 && erc == 0;
     int destroying = state == __BTRC_ARC_DESTROYING
         && rc == 0 && erc == 0
@@ -379,6 +381,14 @@ static __btrc_arc_shared_locks __btrc_arc_shared;
 #define __btrc_arc_bump_epoch() ((void)(++__btrc_arc_shared.live_epoch))
 #endif
 #define __btrc_arc_stripe_for(tls_ptr) ((void)(tls_ptr), (size_t)0)
+#define __btrc_arc_witness_repoint(header, owner) do { \
+    __btrc_arc_header* __btrc_wh = (header); \
+    if (__btrc_wh->witness_root & 2u) { \
+        __btrc_wh->witness_root &= (unsigned char)~2u; \
+        __btrc_arc_bump_epoch(); \
+    } \
+    __btrc_wh->live_witness = (owner); \
+} while (0)
 
 #define __btrc_arc_drain_all_mutators() ((void)0)
 #define __btrc_arc_any_topology_active() (__btrc_tls.arc_topology_depth > 0)
@@ -474,14 +484,24 @@ static void __btrc_arc_unlock_raw(void) {
     __btrc_arc_spin_unlock(&__btrc_arc_lock_word);
 }
 
+/* A thread takes its stripe with a sequentially consistent increment before
+ * it first enters a gate, so a snapshot that has published its flag and then
+ * reads the count sees every stripe a thread can still enter unwarned:
+ * stripes past the count are unused and stay zero. */
 static inline size_t __btrc_arc_my_stripe(void) {
     int stripe = __btrc_tls.arc_stripe;
     if (stripe > 0) return (size_t)(stripe - 1);
     size_t assigned = (size_t)atomic_fetch_add_explicit(
-        &__btrc_arc_shared.next_stripe, 1u, memory_order_relaxed)
+        &__btrc_arc_shared.next_stripe, 1u, memory_order_seq_cst)
         & (__BTRC_ARC_STRIPE_COUNT - 1);
     __btrc_tls.arc_stripe = (int)(assigned + 1);
     return assigned;
+}
+
+static inline size_t __btrc_arc_stripes_in_use(void) {
+    unsigned int taken = atomic_load_explicit(
+        &__btrc_arc_shared.next_stripe, memory_order_seq_cst);
+    return taken < __BTRC_ARC_STRIPE_COUNT ? (size_t)taken : __BTRC_ARC_STRIPE_COUNT;
 }
 
 #define __btrc_arc_cur_epoch() \
@@ -490,16 +510,30 @@ static inline size_t __btrc_arc_my_stripe(void) {
     ((void)atomic_fetch_add_explicit(&__btrc_arc_shared.live_epoch, 1ULL, memory_order_seq_cst))
 #define __btrc_arc_stripe_for(tls_ptr) \
     ((tls_ptr)->arc_stripe > 0 ? (size_t)((tls_ptr)->arc_stripe - 1) : __btrc_arc_my_stripe())
+/* Point a witness at another current owner. A liveness proof cached through
+ * the old witness edge (bit 1 of witness_root) is invalidated only when that
+ * edge goes, which a moved witness no longer reports, so the epoch moves
+ * first. The caller holds the object's edge lock. */
+#define __btrc_arc_witness_repoint(header, owner) do { \
+    __btrc_arc_header* __btrc_wh = (header); \
+    if (atomic_load_explicit(&__btrc_wh->witness_root, memory_order_acquire) & 2u) { \
+        atomic_fetch_and_explicit(&__btrc_wh->witness_root, (unsigned char)~2u, memory_order_relaxed); \
+        __btrc_arc_bump_epoch(); \
+    } \
+    atomic_store_explicit(&__btrc_wh->live_witness, (owner), memory_order_release); \
+} while (0)
 
 static inline void __btrc_arc_drain_all_mutators(void) {
-    for (size_t i = 0; i < __BTRC_ARC_STRIPE_COUNT; i++)
+    size_t used = __btrc_arc_stripes_in_use();
+    for (size_t i = 0; i < used; i++)
         for (unsigned int spins = 0u; atomic_load_explicit(
                 &__btrc_arc_shared.stripes[i].active, memory_order_seq_cst) != 0;)
             __btrc_arc_lock_backoff(&spins);
 }
 
 static inline int __btrc_arc_any_topology_active(void) {
-    for (size_t i = 0; i < __BTRC_ARC_STRIPE_COUNT; i++) {
+    size_t used = __btrc_arc_stripes_in_use();
+    for (size_t i = 0; i < used; i++) {
         for (unsigned int spins = 0u; atomic_load_explicit(
                 &__btrc_arc_shared.stripes[i].topo_entering, memory_order_seq_cst) != 0;)
             __btrc_arc_lock_backoff(&spins);
@@ -936,12 +970,17 @@ static void __btrc_arc_exclusive_snapshot_end(void) {
 /* Scratch state for exact reverse-root classification. */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
 static void** __btrc_reverse_queue = NULL;
+/* For each queued object, the index of the object it owns an edge to, the
+ * one whose incoming list queued it; -1 for the start of the search. */
+static int* __btrc_reverse_from = NULL;
 static int __btrc_reverse_queue_cap = 0;
 static void** __btrc_reverse_keys = NULL;
 static unsigned int* __btrc_reverse_marks = NULL;
 static int __btrc_reverse_key_cap = 0;
 static __BTRC_ARC_AT(int) __btrc_reverse_count = 0;
 static unsigned int __btrc_reverse_epoch = 0;
+/* Queue index of the root the last search found, or -1. */
+static int __btrc_reverse_live = -1;
 #endif
 /* btrc-runtime-helper:end __btrc_arc_reverse_state */
 /* btrc-runtime-helper:begin __btrc_arc_register_incoming */
@@ -970,9 +1009,18 @@ static void __btrc_arc_register_incoming(
     if (owner != object) {
         void* cur_witness = __BTRC_AL(
             &header->live_witness, memory_order_relaxed);
-        if (!cur_witness || cur_witness == object)
+        if (!cur_witness || cur_witness == object) {
             __BTRC_AS(
                 &header->live_witness, owner, memory_order_release);
+        } else if (__BTRC_AL(&__btrc_arc_header_of(cur_witness)->live_witness,
+                    memory_order_relaxed) == object
+                && __BTRC_AL(&__btrc_arc_header_of(owner)->live_witness,
+                    memory_order_relaxed) != object) {
+            /* The witness and the object witness each other, the pair a
+             * view and its node form, so a liveness walk would step into
+             * the pair and stop. The new owner leads somewhere else. */
+            __btrc_arc_witness_repoint(header, owner);
+        }
     }
 }
 #endif
@@ -1026,10 +1074,14 @@ static void __btrc_arc_unregister_incoming(
 #endif
             __btrc_arc_bump_epoch();
         }
+        /* Prefer an owner that does not witness the object back. */
         void* replacement = NULL;
         for (__btrc_arc_incoming* edge = header->incoming;
                 edge; edge = edge->next) {
-            if (edge->owner != object) {
+            if (edge->owner == object) continue;
+            if (!replacement) replacement = edge->owner;
+            if (__BTRC_AL(&__btrc_arc_header_of(edge->owner)->live_witness,
+                    memory_order_relaxed) != object) {
                 replacement = edge->owner;
                 break;
             }
@@ -1090,8 +1142,12 @@ static void __btrc_reverse_reserve_queue(int needed) {
             cap, "reverse ARC queue overflow");
     size_t bytes = __btrc_reverse_capacity_bytes(
         cap, sizeof(void*), "reverse ARC queue size overflow");
+    size_t from_bytes = __btrc_reverse_capacity_bytes(
+        cap, sizeof(int), "reverse ARC queue size overflow");
     __btrc_reverse_queue = (void**)__btrc_safe_realloc(
         __btrc_reverse_queue, bytes);
+    __btrc_reverse_from = (int*)__btrc_safe_realloc(
+        __btrc_reverse_from, from_bytes);
     __btrc_reverse_queue_cap = cap;
 }
 static void __btrc_reverse_grow_keys(int count) {
@@ -1117,7 +1173,7 @@ static void __btrc_reverse_grow_keys(int count) {
     __btrc_reverse_marks = marks;
     __btrc_reverse_key_cap = cap;
 }
-static int __btrc_reverse_add(void* object, int* count_ref) {
+static int __btrc_reverse_add(void* object, int from, int* count_ref) {
     if (!object) return 0;
     int count = *count_ref;
     if (count < 0 || count == INT_MAX) {
@@ -1136,6 +1192,7 @@ static int __btrc_reverse_add(void* object, int* count_ref) {
     __btrc_reverse_reserve_queue(count + 1);
     __btrc_reverse_marks[slot] = __btrc_reverse_epoch;
     __btrc_reverse_keys[slot] = object;
+    __btrc_reverse_from[count] = from;
     __btrc_reverse_queue[count++] = object;
     *count_ref = count;
     __BTRC_AS(&__btrc_reverse_count, count, memory_order_relaxed);
@@ -1143,6 +1200,7 @@ static int __btrc_reverse_add(void* object, int* count_ref) {
 }
 static int __btrc_arc_reverse_proves_live(void* object) {
     int count = 0;
+    __btrc_reverse_live = -1;
     __BTRC_AS(&__btrc_reverse_count, 0, memory_order_relaxed);
     __btrc_reverse_epoch++;
     if (__btrc_reverse_epoch == 0) {
@@ -1155,7 +1213,7 @@ static int __btrc_arc_reverse_proves_live(void* object) {
         __btrc_reverse_epoch = 1;
     }
     void* preferred = object;
-    while (preferred && __btrc_reverse_add(preferred, &count)) {
+    while (preferred && __btrc_reverse_add(preferred, count - 1, &count)) {
         __btrc_arc_validate(preferred);
         __btrc_arc_header* header = __btrc_arc_header_of(preferred);
         if (__BTRC_AL(&header->rc, memory_order_acquire)
@@ -1170,11 +1228,13 @@ static int __btrc_arc_reverse_proves_live(void* object) {
         __btrc_arc_validate(current);
         __btrc_arc_header* header = __btrc_arc_header_of(current);
         if (__BTRC_AL(&header->rc, memory_order_acquire)
-                > __BTRC_AL(&header->edge_rc, memory_order_acquire))
+                > __BTRC_AL(&header->edge_rc, memory_order_acquire)) {
+            __btrc_reverse_live = head;
             return 1;
+        }
         for (__btrc_arc_incoming* edge = header->incoming;
                 edge; edge = edge->next)
-            __btrc_reverse_add(edge->owner, &count);
+            __btrc_reverse_add(edge->owner, head, &count);
     }
     return 0;
 }
@@ -1661,6 +1721,70 @@ static inline int __btrc_arc_obj_trylock(void* object) {
 }
 #endif
 
+/* The last reverse search found a root outside the managed graph.
+ * Point each object on the path from the start of the search to it at the
+ * next owner along the path, so later witness walks from any of them reach
+ * the root without another search. Runs inside an exclusive snapshot, or
+ * single-threaded, so no edge lock is needed. */
+static void __btrc_reverse_repair_witnesses(void) {
+    int live = __btrc_reverse_live;
+    if (live < 0) return;
+    for (int owner = live; __btrc_reverse_from[owner] >= 0;
+            owner = __btrc_reverse_from[owner]) {
+        __btrc_arc_header* owned = __btrc_arc_header_of(
+            __btrc_reverse_queue[__btrc_reverse_from[owner]]);
+        void* next = __btrc_reverse_queue[owner];
+        if (__BTRC_AL(&owned->live_witness, memory_order_relaxed) != next)
+            __btrc_arc_witness_repoint(owned, next);
+    }
+}
+/* Liveness walks remember the first objects they pass, so a witness that
+ * leads back onto the walk is replaced instead of ending it. */
+#define __BTRC_ARC_WALK_SEEN 32
+static inline int __btrc_arc_walk_seen(
+        void* object, void* const* seen, int seen_count) {
+    for (int i = 0; i < seen_count; i++)
+        if (seen[i] == object) return 1;
+    return 0;
+}
+
+/* The next hop of a liveness walk standing on `cur`. That is `cur`'s
+ * witness unless the witness is missing, is `cur`, is already on the walk,
+ * or witnesses `cur` back (a view and its node). Then the walk takes another
+ * current owner, preferring one that does not witness `cur` back, and makes
+ * it the witness, so the next walk through `cur` goes straight on. NULL when
+ * no owner leads off the walk. The caller holds `cur`'s edge lock, which
+ * keeps every current owner alive. */
+static void* __btrc_arc_walk_next(
+        void* cur, void* const* seen, int seen_count) {
+    __btrc_arc_header* header = __btrc_arc_header_of(cur);
+    void* witness = __BTRC_AL(&header->live_witness, memory_order_acquire);
+    int usable = witness && witness != cur
+        && !__btrc_arc_walk_seen(witness, seen, seen_count);
+    if (usable && __BTRC_AL(&__btrc_arc_header_of(witness)->live_witness,
+            memory_order_relaxed) != cur)
+        return witness;
+    void* fallback = usable ? witness : NULL;
+    void* choice = NULL;
+    for (__btrc_arc_incoming* edge = header->incoming;
+            edge; edge = edge->next) {
+        void* owner = edge->owner;
+        if (!owner || owner == cur || owner == witness
+                || __btrc_arc_walk_seen(owner, seen, seen_count))
+            continue;
+        if (__BTRC_AL(&__btrc_arc_header_of(owner)->live_witness,
+                memory_order_relaxed) != cur) {
+            choice = owner;
+            break;
+        }
+        if (!fallback) fallback = owner;
+    }
+    if (!choice) choice = fallback;
+    if (choice && choice != witness)
+        __btrc_arc_witness_repoint(header, choice);
+    return choice;
+}
+
 static void __btrc_arc_maybe_suspect_pinned(
         void* object, const __btrc_arc_type* type, size_t stripe) {
 #ifdef BTRC_SINGLE_THREADED
@@ -1680,28 +1804,18 @@ static void __btrc_arc_maybe_suspect_pinned(
     void* first_hop = NULL;
     void* path[64];
     int path_len = 0;
+    void* seen[__BTRC_ARC_WALK_SEEN];
+    int seen_count = 0;
+    seen[seen_count++] = object;
     void* tortoise = object;
     int power = 1;
     int lam = 0;
     void* cur = object;
     while (hops < 2048) {
         __btrc_arc_header* cur_hdr = __btrc_arc_header_of(cur);
-        void* next = cur_hdr->live_witness;
-        if (!next || next == cur) {
-            void* repaired = NULL;
-            for (__btrc_arc_incoming* edge = cur_hdr->incoming;
-                    edge; edge = edge->next) {
-                if (edge->owner && edge->owner != cur) {
-                    repaired = edge->owner;
-                    break;
-                }
-            }
-            if (repaired) {
-                cur_hdr->live_witness = repaired;
-                next = repaired;
-            }
-        }
-        if (!next || next == cur || next == tortoise || next == object) break;
+        void* next = __btrc_arc_walk_next(cur, seen, seen_count);
+        if (!next || next == tortoise) break;
+        if (seen_count < __BTRC_ARC_WALK_SEEN) seen[seen_count++] = next;
         if (hops == 1) {
             first_hop = next;
         } else {
@@ -1743,6 +1857,8 @@ static void __btrc_arc_maybe_suspect_pinned(
             __btrc_suspect_locked(object, type->visit, type->destroy);
             if (__btrc_tls.arc_draining == 1)
                 __btrc_tls.arc_draining = 2;
+        } else {
+            __btrc_reverse_repair_witnesses();
         }
         return;
     }
@@ -1776,26 +1892,15 @@ static void __btrc_arc_maybe_suspect_pinned(
         atomic_fetch_sub_explicit(&root_hdr->pin_lock, 1u, memory_order_release);
         return;
     }
+    void* seen[__BTRC_ARC_WALK_SEEN];
+    int seen_count = 0;
+    seen[seen_count++] = object;
     void* cur = object;
     while (hops < 2048) {
         __btrc_arc_header* cur_hdr = __btrc_arc_header_of(cur);
-        void* next = atomic_load_explicit(
-            &cur_hdr->live_witness, memory_order_acquire);
-        if (!next || next == cur) {
-            void* repaired = NULL;
-            for (__btrc_arc_incoming* edge = cur_hdr->incoming;
-                    edge; edge = edge->next) {
-                if (edge->owner && edge->owner != cur) {
-                    repaired = edge->owner;
-                    break;
-                }
-            }
-            if (repaired) {
-                atomic_store_explicit(&cur_hdr->live_witness, repaired, memory_order_release);
-                next = repaired;
-            }
-        }
-        if (!next || next == cur || next == tortoise || next == object) break;
+        void* next = __btrc_arc_walk_next(cur, seen, seen_count);
+        if (!next || next == tortoise) break;
+        if (seen_count < __BTRC_ARC_WALK_SEEN) seen[seen_count++] = next;
         if (hops == 1) {
             first_hop = next;
         } else {
@@ -1921,11 +2026,14 @@ static void __btrc_arc_maybe_suspect_pinned(
             int r = atomic_load_explicit(&root_hdr->rc, memory_order_acquire);
             int e = atomic_load_explicit(&root_hdr->edge_rc, memory_order_acquire);
             if (st == __BTRC_ARC_LIVE && r > 0 && r == e
-                    && !__btrc_arc_incoming_teardown_pending(object)
-                    && !__btrc_arc_reverse_proves_live(object)) {
-                __btrc_suspect_locked(object, type->visit, type->destroy);
-                if (__btrc_tls.arc_draining == 1)
-                    __btrc_tls.arc_draining = 2;
+                    && !__btrc_arc_incoming_teardown_pending(object)) {
+                if (!__btrc_arc_reverse_proves_live(object)) {
+                    __btrc_suspect_locked(object, type->visit, type->destroy);
+                    if (__btrc_tls.arc_draining == 1)
+                        __btrc_tls.arc_draining = 2;
+                } else {
+                    __btrc_reverse_repair_witnesses();
+                }
             }
             atomic_fetch_sub_explicit(&root_hdr->pin_lock, 1u, memory_order_release);
             __btrc_arc_lock_raw();
@@ -3306,6 +3414,17 @@ static void __btrc_cycle_reset_context(__btrc_cycle_context* context) {
 
 /* btrc-runtime-helper:end __btrc_arc_graph_primitives */
 /* btrc-runtime-helper:begin __btrc_arc_abandon_graph */
+/* A failed construction runs while the constructor's exception propagates.
+ * If releasing the partial object fails, the report names that exception
+ * too, so its message is not lost. */
+static void __btrc_abandon_fail(const char* message) {
+    if (__btrc_tls.error_pending && __btrc_tls.error_msg[0] != '\0')
+        fprintf(stderr, "btrc: %s while releasing an object whose constructor threw: %s\n",
+            message, __btrc_tls.error_msg);
+    else
+        fprintf(stderr, "btrc: %s\n", message);
+    exit(1);
+}
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
 static inline void __btrc_arc_abandon_many(
         void** roots, int root_count, int free_roots) {
@@ -3314,10 +3433,8 @@ static inline void __btrc_arc_abandon_many(
         void* obj = roots[i];
         if (!obj) continue;
         __btrc_arc_header* h = __btrc_arc_header_of(obj);
-        if (--h->rc == 0) {
-            h->suppress_hook = 1;
-            __btrc_arc_enqueue_locked(obj);
-        }
+        h->suppress_hook = 1;
+        if (--h->rc == 0) __btrc_arc_enqueue_locked(obj);
     }
     if (free_roots) free(roots);
     __btrc_arc_drain_deferred(0);
@@ -3326,8 +3443,8 @@ static inline void __btrc_arc_abandon_many(
 static inline void __btrc_arc_abandon_now(void* object) {
     if (!object) return;
     __btrc_arc_header* h = __btrc_arc_header_of(object);
+    h->suppress_hook = 1;
     if (--h->rc == 0) {
-        h->suppress_hook = 1;
         __btrc_arc_enqueue_locked(object);
         __btrc_arc_drain_deferred(0);
     }
@@ -3346,7 +3463,7 @@ static void __btrc_abandon_snapshot_edge(
         __btrc_cycle_grow_slots(context);
     int target = __btrc_cycle_add_object(context, object, type);
     if (context->vertices[target].internal == INT_MAX)
-        __btrc_cycle_fail("partial-construction edge overflow");
+        __btrc_abandon_fail("partial-construction edge overflow");
     context->vertices[target].internal++;
     if (context->edge_count < 0 || context->edge_count == INT_MAX)
         __btrc_cycle_fail("cycle edge overflow");
@@ -3413,12 +3530,12 @@ static void __btrc_abandon_mark_live(
         for (__btrc_arc_incoming* edge = header->incoming;
                 edge; edge = edge->next) {
             if (incoming == INT_MAX)
-                __btrc_cycle_fail("partial-construction incoming overflow");
+                __btrc_abandon_fail("partial-construction incoming overflow");
             incoming++;
         }
         int root_hold = vertex->root ? 1 : 0;
         if (root_hold && vertex->internal == INT_MAX)
-            __btrc_cycle_fail("partial-construction root count overflow");
+            __btrc_abandon_fail("partial-construction root count overflow");
         int owned = vertex->internal + root_hold;
         int hdr_state = __BTRC_AL(&header->state, memory_order_acquire);
         int hdr_rc = __BTRC_AL(&header->rc, memory_order_acquire);
@@ -3430,9 +3547,10 @@ static void __btrc_abandon_mark_live(
                 || !incoming_ok
                 || hdr_rc < owned
                 || hdr_erc < vertex->internal)
-            __btrc_cycle_fail("invalid escaping partial construction");
-        if (vertex->root && hdr_erc != vertex->internal)
-            __btrc_cycle_fail("invalid escaping partial construction");
+            __btrc_abandon_fail("invalid partial construction graph");
+        /* References from outside the snapshot keep a vertex alive. On a
+         * root that means the constructor published `self` before it
+         * failed, for example to an action a live view now holds. */
         if (hdr_rc > owned) {
             vertex->live = 1;
             context->queue[tail++] = i;
@@ -3447,11 +3565,6 @@ static void __btrc_abandon_mark_live(
             context->vertices[target].live = 1;
             context->queue[tail++] = target;
         }
-    }
-    for (int i = 0; i < context->vertex_count; i++) {
-        if (context->vertices[i].root
-                && context->vertices[i].live)
-            __btrc_cycle_fail("invalid escaping partial construction");
     }
 }
 
@@ -3469,19 +3582,25 @@ static void __btrc_abandon_reclaim(__btrc_cycle_context* context) {
         int cur_rc = __BTRC_AL(&header->rc, memory_order_acquire);
         int cur_erc = __BTRC_AL(&header->edge_rc, memory_order_acquire);
         if (cur_rc <= 0 || cur_erc <= 0)
-            __btrc_cycle_fail("partial-construction edge underflow");
+            __btrc_abandon_fail("partial-construction edge underflow");
         __BTRC_AS(&header->edge_rc, cur_erc - 1, memory_order_release);
         __BTRC_AS(&header->rc, cur_rc - 1, memory_order_release);
     }
+    /* A root that outside references keep alive loses only the
+     * constructor's reference, and it never runs its destructor hook: it
+     * was never constructed. Every reference left on it comes from a live
+     * vertex or from outside, so its count stays above zero, and whatever
+     * releases those references later destroys it. */
     for (int i = 0; i < context->vertex_count; i++) {
         __btrc_cycle_vertex* vertex = &context->vertices[i];
         if (!vertex->root) continue;
         __btrc_arc_header* root =
             __btrc_arc_header_of(vertex->object);
         int cur_rc = __BTRC_AL(&root->rc, memory_order_acquire);
-        if (cur_rc <= 0)
-            __btrc_cycle_fail("partial-construction root underflow");
+        if (cur_rc <= 0 || (vertex->live && cur_rc == 1))
+            __btrc_abandon_fail("partial-construction root underflow");
         __BTRC_AS(&root->rc, cur_rc - 1, memory_order_release);
+        if (vertex->live) root->suppress_hook = 1;
     }
     for (int i = 0; i < context->vertex_count; i++) {
         __btrc_cycle_vertex* vertex = &context->vertices[i];
@@ -3494,7 +3613,7 @@ static void __btrc_abandon_reclaim(__btrc_cycle_context* context) {
         if (__BTRC_AL(&header->rc, memory_order_acquire) != 0
                 || __BTRC_AL(&header->edge_rc, memory_order_acquire) != 0
                 || header->incoming != NULL)
-            __btrc_cycle_fail("partial construction retained a reference");
+            __btrc_abandon_fail("partial construction retained a reference");
         __btrc_forget_suspect(vertex->object);
     }
     for (int i = 0; i < context->vertex_count; i++) {
@@ -3579,39 +3698,33 @@ static inline void __btrc_arc_abandon(void* object) {
     __btrc_arc_header* header = __btrc_arc_header_of(object);
     if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
         __btrc_arc_mutator_leave(stripe);
-        fprintf(stderr, "btrc: invalid deferred construction abandon\n");
-        exit(1);
+        __btrc_abandon_fail("invalid deferred construction abandon");
     }
     if (__btrc_tls.abandon_count < 0 || __btrc_tls.abandon_cap < 0
             || __btrc_tls.abandon_count > __btrc_tls.abandon_cap) {
         __btrc_arc_mutator_leave(stripe);
-        fprintf(stderr, "btrc: invalid construction abandon capacity\n");
-        exit(1);
+        __btrc_abandon_fail("invalid construction abandon capacity");
     }
     for (int i = 0; i < __btrc_tls.abandon_count; i++) {
         if (__btrc_tls.abandon_queue[i] == object) {
             __btrc_arc_mutator_leave(stripe);
-            fprintf(stderr, "btrc: duplicate deferred construction abandon\n");
-            exit(1);
+            __btrc_abandon_fail("duplicate deferred construction abandon");
         }
     }
     if (__btrc_tls.abandon_count == INT_MAX) {
         __btrc_arc_mutator_leave(stripe);
-        fprintf(stderr, "btrc: construction abandon queue overflow\n");
-        exit(1);
+        __btrc_abandon_fail("construction abandon queue overflow");
     }
     if (__btrc_tls.abandon_count >= __btrc_tls.abandon_cap) {
         if (__btrc_tls.abandon_cap > INT_MAX / 2) {
             __btrc_arc_mutator_leave(stripe);
-            fprintf(stderr, "btrc: construction abandon capacity overflow\n");
-            exit(1);
+            __btrc_abandon_fail("construction abandon capacity overflow");
         }
         int cap = __btrc_tls.abandon_cap
             ? __btrc_tls.abandon_cap * 2 : 16;
         if ((size_t)cap > SIZE_MAX / sizeof(void*)) {
             __btrc_arc_mutator_leave(stripe);
-            fprintf(stderr, "btrc: construction abandon size overflow\n");
-            exit(1);
+            __btrc_abandon_fail("construction abandon size overflow");
         }
         size_t bytes = sizeof(void*) * (size_t)cap;
         __btrc_tls.abandon_queue = (void**)__btrc_safe_realloc(
@@ -3632,14 +3745,35 @@ static inline void __btrc_arc_abandon(void* object) {
 #define __btrc_collect_cycles_once() \
     ((void)__btrc_safe_realloc, (void)__btrc_arc_type_of, 0)
 #else
-/* Cycle snapshots run on the slow path of a drain. Keep the graph walk
- * and its visitor separate from ordinary stack and heap releases. */
-#if defined(__GNUC__) || defined(__clang__)
-#define __BTRC_CYCLE_COLD __attribute__((cold))
-#else
-#define __BTRC_CYCLE_COLD
-#endif
-static __BTRC_CYCLE_COLD void __btrc_cycle_snapshot_edge(
+/* Whether `object`'s witness chain reaches an object something outside the
+ * managed graph holds. Each witness is a current owner of the object before
+ * it, so such a chain proves every object on it live, and the snapshot need
+ * not look past `object`: without this a garbage row that points at a large
+ * live model makes every collection walk the whole model. The world is
+ * stopped, so the chain is stable. A failed proof costs a few hops, and the
+ * snapshot then traverses as before. */
+static int __btrc_cycle_witness_live(void* object) {
+    void* seen[16];
+    int seen_count = 0;
+    void* cur = object;
+    for (int hops = 0; hops < 64; hops++) {
+        if (seen_count < 16) seen[seen_count++] = cur;
+        void* next = __BTRC_AL(
+            &__btrc_arc_header_of(cur)->live_witness, memory_order_acquire);
+        if (!next || next == cur) return 0;
+        for (int i = 0; i < seen_count; i++)
+            if (seen[i] == next) return 0;
+        __btrc_arc_header* header = __btrc_arc_header_of(next);
+        if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE)
+            return 0;
+        if (__BTRC_AL(&header->rc, memory_order_acquire)
+                > __BTRC_AL(&header->edge_rc, memory_order_acquire))
+            return 1;
+        cur = next;
+    }
+    return 0;
+}
+static void __btrc_cycle_snapshot_edge(
         volatile void* slot_storage, __btrc_arc_slot_access_fn access,
         const __btrc_arc_type* type, void* opaque) {
     __btrc_cycle_context* context = (__btrc_cycle_context*)opaque;
@@ -3659,7 +3793,8 @@ static __BTRC_CYCLE_COLD void __btrc_cycle_snapshot_edge(
         __btrc_arc_header* header =
             __btrc_arc_header_of(target_vertex->object);
         if (__BTRC_AL(&header->rc, memory_order_acquire)
-                > __BTRC_AL(&header->edge_rc, memory_order_acquire)) {
+                > __BTRC_AL(&header->edge_rc, memory_order_acquire)
+                || __btrc_cycle_witness_live(target_vertex->object)) {
             target_vertex->state = 2;
             target_vertex->live = 1;
         } else {
@@ -3978,6 +4113,12 @@ static inline void __btrc_arc_drain_deferred(int force_cycles) {
     }
 }
 #else
+/* Display frames in progress anywhere in the process. A collection drains
+ * every mutator, the UI thread's too, so while a frame runs collection
+ * waits; terminal objects still drain. */
+static __BTRC_ARC_AT(int) __btrc_arc_frame_depth = 0;
+/* A collection fell due inside a frame and runs when the frames end. */
+static __BTRC_ARC_AT(int) __btrc_arc_frame_collect_due = 0;
 static void __btrc_arc_drain_deferred(int force_cycles) {
     __btrc_tls_record* tls = &__btrc_tls;
     if (tls->arc_draining) return;
@@ -3995,6 +4136,12 @@ static void __btrc_arc_drain_deferred(int force_cycles) {
     }
     int has_terminal = tls->arc_deferred_head != NULL;
     if (!has_terminal && !force_cycles) return;
+    /* A cycle boundary with nothing queued, no suspect and no flush request
+     * has nothing to do; the loop below would find that and leave. */
+    if (!has_terminal
+            && __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire) == 0
+            && __BTRC_AL(&__btrc_arc_topology_flush_pending, memory_order_acquire) == 0)
+        return;
 #ifndef BTRC_SINGLE_THREADED
     size_t stripe = __btrc_arc_stripe_for(tls);
     atomic_fetch_add_explicit(
@@ -4059,6 +4206,16 @@ static void __btrc_arc_drain_deferred(int force_cycles) {
             }
         }
         if (!(pending && (force_cycles || flush_req || due))) break;
+        if (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_acquire) > 0) {
+            /* The suspects stay queued until the frames end. A flush
+             * request would hold every new topology scope until a
+             * collection the frame forbids, so it becomes a note for
+             * __btrc_arc_frame_end. */
+            if (flush_req)
+                __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order_release);
+            __BTRC_AS(&__btrc_arc_frame_collect_due, 1, memory_order_release);
+            break;
+        }
         if (__btrc_collect_cycles_once() == 1) {
             sa = __BTRC_AL(&__btrc_s_adds, memory_order_acquire);
             sc = __BTRC_AL(&__btrc_cycle_collections_atomic, memory_order_acquire);
@@ -4212,6 +4369,7 @@ static inline void __btrc_cycle_state_cleanup(void) {
     free(__btrc_suspect_keys);
     free(__btrc_suspect_slots);
     free(__btrc_reverse_queue);
+    free(__btrc_reverse_from);
     free(__btrc_reverse_keys);
     free(__btrc_reverse_marks);
     free(__btrc_cycle_scratch.vertices);
@@ -4230,6 +4388,7 @@ static inline void __btrc_cycle_state_cleanup(void) {
     __btrc_suspect_keys = NULL;
     __btrc_suspect_slots = NULL;
     __btrc_reverse_queue = NULL;
+    __btrc_reverse_from = NULL;
     __btrc_reverse_keys = NULL;
     __btrc_reverse_marks = NULL;
     __btrc_suspect_count = __btrc_suspect_cap = 0;
@@ -4239,6 +4398,7 @@ static inline void __btrc_cycle_state_cleanup(void) {
     __btrc_reverse_queue_cap = __btrc_reverse_key_cap = 0;
     __BTRC_AS(&__btrc_reverse_count, 0, memory_order_release);
     __btrc_reverse_epoch = 0;
+    __btrc_reverse_live = -1;
     if (__btrc_tls.arc_deferred_head || __btrc_tls.arc_deferred_tail
             || __btrc_tls.arc_draining) {
         fprintf(stderr, "btrc: ARC cleanup during active drain\n");
@@ -4464,3 +4624,57 @@ static inline int __btrc_arc_release_stack(
 #endif
 }
 /* btrc-runtime-helper:end __btrc_arc_release_stack */
+/* Display frames tell the collector when it must not pause the process. A
+ * collection that falls due inside a frame runs when the outermost frame
+ * ends, after the frame is presented, or at __btrc_arc_collect_idle. */
+/* btrc-runtime-helper:begin __btrc_arc_frame_begin */
+#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+static inline void __btrc_arc_frame_begin(void) {}
+#elif defined(BTRC_SINGLE_THREADED)
+static inline void __btrc_arc_frame_begin(void) { __btrc_arc_frame_depth++; }
+#else
+static inline void __btrc_arc_frame_begin(void) {
+    atomic_fetch_add_explicit(&__btrc_arc_frame_depth, 1, memory_order_acq_rel);
+}
+#endif
+/* btrc-runtime-helper:end __btrc_arc_frame_begin */
+/* btrc-runtime-helper:begin __btrc_arc_frame_end */
+#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+static inline void __btrc_arc_frame_end(void) {}
+#else
+static void __btrc_arc_frame_end(void) {
+#ifdef BTRC_SINGLE_THREADED
+    int depth = __btrc_arc_frame_depth--;
+#else
+    int depth = atomic_fetch_sub_explicit(&__btrc_arc_frame_depth, 1, memory_order_acq_rel);
+#endif
+    if (depth <= 0) {
+        fprintf(stderr, "btrc: display frame ended without a begin\n");
+        exit(1);
+    }
+    if (depth == 1 && (__BTRC_AL(&__btrc_arc_frame_collect_due, memory_order_acquire)
+            || __btrc_arc_auto_cycles_due())) {
+        __BTRC_AS(&__btrc_arc_frame_collect_due, 0, memory_order_release);
+        __btrc_arc_drain_deferred(1);
+    }
+}
+#endif
+/* btrc-runtime-helper:end __btrc_arc_frame_end */
+/* btrc-runtime-helper:begin __btrc_arc_collect_idle */
+/* Collects cycles now unless a display frame is running, and returns the
+ * number of candidates still waiting. */
+#if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
+static inline int __btrc_arc_collect_idle(void) {
+    __btrc_arc_drain_deferred(0);
+    return 0;
+}
+#else
+static inline int __btrc_arc_collect_idle(void) {
+    if (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_acquire) == 0) {
+        __BTRC_AS(&__btrc_arc_frame_collect_due, 0, memory_order_release);
+        __btrc_arc_drain_deferred(1);
+    }
+    return __BTRC_AL(&__btrc_suspect_count_atomic, memory_order_acquire);
+}
+#endif
+/* btrc-runtime-helper:end __btrc_arc_collect_idle */

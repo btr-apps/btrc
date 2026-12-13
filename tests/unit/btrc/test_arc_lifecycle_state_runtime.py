@@ -20,6 +20,7 @@ RUNTIME_CASES = (
     "LifecycleFifoErrorsRuntime.btrc",
     "LifecycleEmptyErrorRuntime.btrc",
     "LifecycleConstructorAbandonRuntime.btrc",
+    "LifecycleConstructorEscapeRuntime.btrc",
     "LifecycleSharedDeleteRuntime.btrc",
     "LifecycleResurrectionRuntime.btrc",
 )
@@ -37,6 +38,7 @@ SANITIZER_CASES = (
     "LifecycleThrowingCycleRuntime.btrc",
     "LifecycleEmptyErrorRuntime.btrc",
     "LifecycleConstructorAbandonRuntime.btrc",
+    "LifecycleConstructorEscapeRuntime.btrc",
     "LifecycleResurrectionRuntime.btrc",
 )
 

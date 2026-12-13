@@ -1,0 +1,99 @@
+import Library.Core.Collections.Vector;
+
+#include <assert.h>
+
+int escapeTrackersAlive = 0;
+int escapePanelHookCalls = 0;
+int escapePresses = 0;
+
+interface IEscapeAction {
+	void invoke();
+}
+
+class EscapeTracker {
+	public EscapeTracker() { escapeTrackersAlive++; }
+
+	public void __del__() { escapeTrackersAlive--; }
+}
+
+class EscapeButton {
+	public IEscapeAction? action;
+
+	public EscapeButton() { self.action = null; }
+}
+
+class EscapeRoot {
+	public Vector<EscapeButton> buttons = [];
+
+	public EscapeRoot() {}
+}
+
+class EscapeAction implements IEscapeAction {
+	private EscapePanel _panel;
+
+	public EscapeAction(EscapePanel panel) { self._panel = panel; }
+
+	public void invoke() { self._panel.pressed(); }
+}
+
+/* The shape of a panel whose native button creation fails: the constructor
+ * attaches a button to a live root, gives it an action holding `self`, and
+ * then throws. The root keeps the partial panel reachable. */
+class EscapePanel {
+	private EscapeTracker _tracker;
+	private EscapeButton? _button;
+
+	public EscapePanel(EscapeRoot root, bool keepButton) {
+		self._tracker = new EscapeTracker();
+		EscapeButton button = new EscapeButton();
+		root.buttons.push(button);
+		button.action = new EscapeAction(self);
+		if (keepButton) { self._button = button; }
+		throw "native button creation failed";
+	}
+
+	public void pressed() { escapePresses++; }
+
+	public void __del__() { escapePanelHookCalls++; }
+}
+
+/* Construction fails after `self` escaped. The error reaches the caller,
+ * the panel's hook never runs, and dropping the root releases the panel
+ * and its fields. */
+void escapeThroughOutsideOwner(bool keepButton) {
+	EscapeRoot root = new EscapeRoot();
+	bool caught = false;
+	try {
+		EscapePanel panel = new EscapePanel(root, keepButton);
+		assert(panel == null);
+	} catch (string error) {
+		caught = error == "native button creation failed";
+	}
+	assert(caught);
+	assert(escapeTrackersAlive == 1);
+	assert(root.buttons.length == 1);
+
+	/* The escaped object stays usable through the reference that kept it. */
+	IEscapeAction? action = root.buttons.get(0).action;
+	assert(action != null);
+	action?.invoke();
+	assert(escapePresses == 1);
+	escapePresses = 0;
+	action = null;
+
+	root.buttons.clear();
+}
+
+int main() {
+	escapeThroughOutsideOwner(false);
+	assert(escapeTrackersAlive == 0);
+	assert(escapePanelHookCalls == 0);
+
+	/* With the button also stored on the panel, the partial panel sits in
+     * a cycle the root keeps alive; the collector reclaims it once the root
+     * lets go. */
+	escapeThroughOutsideOwner(true);
+	assert(escapeTrackersAlive == 0);
+	assert(escapePanelHookCalls == 0);
+	return 0;
+}

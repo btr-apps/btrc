@@ -1,0 +1,1 @@
+{"asset":"cycles.c","btrc_order":781,"category":"cycles","dependencies":["__btrc_arc_drain","__btrc_suspect_state"],"headers":[],"name":"__btrc_arc_collect_idle","provided_objects":[],"provided_types":[],"python_order":781,"realtime_effect":"blocking","source_sha256":"26b9a69b5b053ff521f1fcf22960453be541d23b74b3aa10e442d0b20a025654","source_size":616,"source_visible":true}

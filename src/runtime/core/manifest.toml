@@ -1183,7 +1183,7 @@ order = { python = 85, btrc = 85 }
 name = "__btrc_arc_register_incoming"
 category = "cycles"
 asset = "cycles.c"
-dependencies = ["__btrc_arc_header_of", "__btrc_safe_realloc", "__btrc_tls_state"]
+dependencies = ["__btrc_arc_header_of", "__btrc_arc_lock_state", "__btrc_safe_realloc", "__btrc_tls_state"]
 headers = []
 source_visible = false
 order = { python = 115, btrc = 115 }
@@ -1331,6 +1331,7 @@ dependencies = [
   "__btrc_arc_topology_state",
   "__btrc_arc_topology_depth_state",
   "__btrc_arc_validate_unlocked",
+  "__btrc_arc_lock_state",
 ]
 headers = []
 source_visible = false
@@ -1512,6 +1513,7 @@ name = "__btrc_arc_abandon_graph"
 category = "cycles"
 asset = "cycles.c"
 dependencies = [
+  "__btrc_tls_state",
   "__btrc_arc_graph_primitives",
   "__btrc_arc_unregister_incoming",
   "__btrc_forget_suspect",
@@ -1519,7 +1521,7 @@ dependencies = [
   "__btrc_arc_deferred_state",
   "__btrc_arc_drain",
 ]
-headers = ["stdlib.h"]
+headers = ["stdio.h", "stdlib.h"]
 source_visible = false
 order = { python = 140, btrc = 140 }
 
@@ -8080,3 +8082,33 @@ headers = []
 source_visible = true
 realtime_effect = "io"
 order = { python = 778, btrc = 778 }
+
+[[helpers]]
+name = "__btrc_arc_frame_begin"
+category = "cycles"
+asset = "cycles.c"
+dependencies = ["__btrc_arc_drain"]
+headers = []
+source_visible = true
+realtime_effect = "safe"
+order = { python = 779, btrc = 779 }
+
+[[helpers]]
+name = "__btrc_arc_frame_end"
+category = "cycles"
+asset = "cycles.c"
+dependencies = ["__btrc_arc_drain", "__btrc_suspect_state"]
+headers = ["stdio.h", "stdlib.h"]
+source_visible = true
+realtime_effect = "blocking"
+order = { python = 780, btrc = 780 }
+
+[[helpers]]
+name = "__btrc_arc_collect_idle"
+category = "cycles"
+asset = "cycles.c"
+dependencies = ["__btrc_arc_drain", "__btrc_suspect_state"]
+headers = []
+source_visible = true
+realtime_effect = "blocking"
+order = { python = 781, btrc = 781 }

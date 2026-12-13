@@ -1,0 +1,34 @@
+//! When the cycle collector may pause the process.
+//!
+//! Reference counting frees most objects at once. Objects that only cycles
+//! keep alive wait for the cycle collector, which stops every thread that
+//! touches managed objects while it looks at the graph. A display frame must
+//! not pay that pause: between `frameBegin()` and `frameEnd()` collection
+//! waits, and it runs at the first collection point after the frame or when
+//! `collect()` is called at idle. Frames nest and may run on any thread; the
+//! collector waits while any of them runs.
+//!
+//! @example
+//!     import Library.Core.Memory.CycleCollector;
+//!
+//!     CycleCollector.frameBegin();
+//!     try {
+//!         buildAndRecordTheFrame();
+//!     } finally {
+//!         CycleCollector.frameEnd();
+//!     }
+//!     int waiting = CycleCollector.collect();
+
+/// Schedules cycle collection around display frames.
+class CycleCollector {
+	/// Starts a display frame: collection waits until the outermost frame ends.
+	class void frameBegin() { __btrc_arc_frame_begin(); }
+
+	/// Ends a display frame started with `frameBegin()`.
+	class void frameEnd() { __btrc_arc_frame_end(); }
+
+	/// Collects garbage cycles now unless a display frame is running.
+	///
+	/// @returns the number of collection candidates still waiting
+	class int collect() { return __btrc_arc_collect_idle(); }
+}

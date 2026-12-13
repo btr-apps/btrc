@@ -1,0 +1,105 @@
+// StateCell notifies only on a change, walks its observers in place, and
+// keeps a notification stable while observers subscribe and unsubscribe.
+
+import Library.Core.Reactive.StateCell;
+import Library.Testing.Expect;
+
+class Counter implements IReactiveObserver {
+	public int calls = 0;
+
+	public Counter() {}
+
+	public void onStateChanged() { self.calls++; }
+}
+
+/// Unsubscribes another observer, and subscribes a late one, from inside a notification.
+class Rewirer implements IReactiveObserver {
+	public int calls = 0;
+	public int victimId = 0;
+	private StateCell<int> _cell;
+	private Counter _late;
+
+	public Rewirer(StateCell<int> cell, Counter late) {
+		self._cell = cell;
+		self._late = late;
+	}
+
+	public void onStateChanged() {
+		self.calls++;
+		if (self.calls == 1) {
+			self._cell.unsubscribe(self.victimId);
+			self._cell.subscribe(self._late);
+		}
+	}
+}
+
+/// Writes the cell again from inside its own notification.
+class Echo implements IReactiveObserver {
+	public int calls = 0;
+	private StateCell<int> _cell;
+
+	public Echo(StateCell<int> cell) { self._cell = cell; }
+
+	public void onStateChanged() {
+		self.calls++;
+		if (self._cell.peek() < 3) { self._cell.set(self._cell.peek() + 1); }
+	}
+}
+
+class Box {
+	public int value = 0;
+
+	public Box() {}
+}
+
+int main() {
+	StateCell<string> text = new StateCell<string>("a");
+	var seen = Counter();
+	text.subscribe(seen);
+	text.set("a");
+	Expect.isTrue(seen.calls == 0, "an equal string does not notify");
+	text.set("b");
+	Expect.isTrue(seen.calls == 1, "a new string notifies");
+	StateCell<double> level = new StateCell<double>(0.5);
+	level.subscribe(seen);
+	level.set(0.5);
+	level.set(0.75);
+	Expect.isTrue(seen.calls == 2, "doubles compare by value");
+
+	StateCell<int> cell = new StateCell<int>(0);
+	var late = Counter();
+	var rewirer = Rewirer(cell, late);
+	var victim = Counter();
+	cell.subscribe(rewirer);
+	rewirer.victimId = cell.subscribe(victim);
+	cell.set(1);
+	Expect.isTrue(rewirer.calls == 1, "the rewirer runs");
+	Expect.isTrue(victim.calls == 0, "an observer unsubscribed during the walk is skipped");
+	Expect.isTrue(late.calls == 0, "an observer subscribed during the walk waits for the next change");
+	Expect.isTrue(cell.observerCount() == 2, "the vacated slot is compacted away");
+	cell.set(2);
+	Expect.isTrue(rewirer.calls == 2 && late.calls == 1 && victim.calls == 0, "the next change reaches the new list");
+
+	StateCell<int> loop = new StateCell<int>(0);
+	var echo = Echo(loop);
+	var after = Counter();
+	loop.subscribe(echo);
+	loop.subscribe(after);
+	loop.set(1);
+	Expect.isTrue(loop.peek() == 3, "a write from inside a notification lands");
+	Expect.isTrue(echo.calls == 3 && after.calls == 3, "every nested change reaches every observer");
+
+	var held = Box();
+	StateCell<Box> boxCell = new StateCell<Box>(held);
+	var boxSeen = Counter();
+	boxCell.subscribe(boxSeen);
+	held.value = 7;
+	boxCell.set(held);
+	Expect.isTrue(boxSeen.calls == 0, "objects compare by identity");
+	boxCell.notify();
+	Expect.isTrue(boxSeen.calls == 1, "notify() reports an in-place change");
+	boxCell.set(Box());
+	Expect.isTrue(boxSeen.calls == 2, "a different object notifies");
+	print("PASS: StateCell change detection and in-place notification");
+	return 0;
+}

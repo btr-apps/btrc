@@ -46,6 +46,8 @@
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #elif defined(__linux__) || defined(__ANDROID__)
+#include <elf.h>
+#include <link.h>
 #include <sys/ucontext.h>
 #endif
 #endif
@@ -831,7 +833,362 @@ static size_t btrcShimSampleWinThreadPcs(HANDLE threadHandle, bool onSelf, uintp
 }
 #endif
 
+#if defined(__linux__) || defined(__ANDROID__)
+/* dladdr on Linux and Android sees only the dynamic symbol table, so a
+ * program linked without -rdynamic reports no name for its own functions,
+ * and static functions are never there. The full symbol table is in the
+ * file's .symtab, or in a separate debug file when the binary was stripped
+ * and its debug info installed. Tables are read on first use per module
+ * and kept for the life of the process. */
+#define BTRC_SHIM_ELF_MAX_MODULES 32u
+#ifndef STT_GNU_IFUNC
+#define STT_GNU_IFUNC 10
+#endif
+#define BTRC_SHIM_ELF_MAX_TABLE_BYTES (256u * 1024u * 1024u)
+
+/* Truncating a long path or name is fine here; vsnprintf keeps gcc's
+ * truncation analysis from treating it as an error. */
+static void btrcShimElfPrintf(char* out, size_t outCap, const char* format, ...) {
+	va_list args;
+	va_start(args, format);
+	(void)vsnprintf(out, outCap, format, args);
+	va_end(args);
+}
+
+typedef struct BtrcShimElfSymbol {
+	uintptr_t start;
+	uintptr_t size;
+	uint32_t name;
+} BtrcShimElfSymbol;
+
+typedef struct BtrcShimElfModule {
+	char path[512];
+	uintptr_t bias;
+	BtrcShimElfSymbol* symbols;
+	size_t symbolCount;
+	char* names;
+	size_t namesSize;
+} BtrcShimElfModule;
+
+static pthread_mutex_t gElfLock = PTHREAD_MUTEX_INITIALIZER;
+static BtrcShimElfModule gElfModules[BTRC_SHIM_ELF_MAX_MODULES];
+static size_t gElfModuleCount = 0u;
+
+typedef struct BtrcShimElfFind {
+	uintptr_t pc;
+	uintptr_t bias;
+	char path[512];
+	bool found;
+} BtrcShimElfFind;
+
+static int btrcShimElfFindModule(struct dl_phdr_info* info, size_t size, void* data) {
+	(void)size;
+	BtrcShimElfFind* find = (BtrcShimElfFind*)data;
+	for (ElfW(Half) i = 0; i < info->dlpi_phnum; i++) {
+		const ElfW(Phdr)* ph = &info->dlpi_phdr[i];
+		if (ph->p_type != PT_LOAD) {
+			continue;
+		}
+		uintptr_t start = (uintptr_t)info->dlpi_addr + (uintptr_t)ph->p_vaddr;
+		if (find->pc < start || find->pc - start >= (uintptr_t)ph->p_memsz) {
+			continue;
+		}
+		const char* name = info->dlpi_name;
+		/* The main program has an empty name. */
+		if (name == NULL || name[0] == '\0') {
+			name = "/proc/self/exe";
+		}
+		btrcShimElfPrintf(find->path, sizeof(find->path), "%s", name);
+		find->bias = (uintptr_t)info->dlpi_addr;
+		find->found = true;
+		return 1;
+	}
+	return 0;
+}
+
+static bool btrcShimElfRead(int fd, uint64_t offset, void* out, size_t size) {
+	size_t done = 0u;
+	while (done < size) {
+		ssize_t n = pread(fd, (char*)out + done, size - done, (off_t)(offset + done));
+		if (n < 0 && errno == EINTR) {
+			continue;
+		}
+		if (n <= 0) {
+			return false;
+		}
+		done += (size_t)n;
+	}
+	return true;
+}
+
+static void* btrcShimElfReadSection(int fd, const ElfW(Shdr)* section) {
+	if (section->sh_size == 0u || section->sh_size > BTRC_SHIM_ELF_MAX_TABLE_BYTES) {
+		return NULL;
+	}
+	void* data = malloc((size_t)section->sh_size + 1u);
+	if (data == NULL) {
+		return NULL;
+	}
+	if (!btrcShimElfRead(fd, (uint64_t)section->sh_offset, data, (size_t)section->sh_size)) {
+		free(data);
+		return NULL;
+	}
+	((char*)data)[section->sh_size] = '\0';
+	return data;
+}
+
+static int btrcShimElfCompareSymbols(const void* a, const void* b) {
+	uintptr_t left = ((const BtrcShimElfSymbol*)a)->start;
+	uintptr_t right = ((const BtrcShimElfSymbol*)b)->start;
+	return left < right ? -1 : (left > right ? 1 : 0);
+}
+
+typedef struct BtrcShimElfFile {
+	int fd;
+	ElfW(Ehdr) header;
+	ElfW(Shdr)* sections;
+	char* sectionNames;
+} BtrcShimElfFile;
+
+static void btrcShimElfClose(BtrcShimElfFile* file) {
+	if (file->fd >= 0) {
+		close(file->fd);
+	}
+	free(file->sections);
+	free(file->sectionNames);
+	memset(file, 0, sizeof(*file));
+	file->fd = -1;
+}
+
+static bool btrcShimElfOpen(const char* path, BtrcShimElfFile* file) {
+	memset(file, 0, sizeof(*file));
+	file->fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (file->fd < 0) {
+		return false;
+	}
+	ElfW(Ehdr)* h = &file->header;
+	if (!btrcShimElfRead(file->fd, 0u, h, sizeof(*h)) || memcmp(h->e_ident, ELFMAG, SELFMAG) != 0 ||
+		h->e_ident[EI_CLASS] != (sizeof(void*) == 8u ? ELFCLASS64 : ELFCLASS32) ||
+		h->e_shentsize != sizeof(ElfW(Shdr)) || h->e_shnum == 0u || h->e_shstrndx >= h->e_shnum) {
+		btrcShimElfClose(file);
+		return false;
+	}
+	size_t tableSize = (size_t)h->e_shnum * sizeof(ElfW(Shdr));
+	file->sections = (ElfW(Shdr)*)malloc(tableSize);
+	if (file->sections == NULL || !btrcShimElfRead(file->fd, (uint64_t)h->e_shoff, file->sections, tableSize)) {
+		btrcShimElfClose(file);
+		return false;
+	}
+	file->sectionNames = (char*)btrcShimElfReadSection(file->fd, &file->sections[h->e_shstrndx]);
+	if (file->sectionNames == NULL) {
+		btrcShimElfClose(file);
+		return false;
+	}
+	return true;
+}
+
+static const ElfW(Shdr)* btrcShimElfSection(const BtrcShimElfFile* file, const char* name) {
+	const ElfW(Shdr)* names = &file->sections[file->header.e_shstrndx];
+	for (ElfW(Half) i = 0; i < file->header.e_shnum; i++) {
+		const ElfW(Shdr)* section = &file->sections[i];
+		if (section->sh_name < names->sh_size && strcmp(file->sectionNames + section->sh_name, name) == 0) {
+			return section;
+		}
+	}
+	return NULL;
+}
+
+/* Loads the function symbols of one symbol table section (SHT_SYMTAB or
+ * SHT_DYNSYM) into the module. */
+static bool btrcShimElfLoadTable(const BtrcShimElfFile* file, uint32_t type, BtrcShimElfModule* module) {
+	for (ElfW(Half) i = 0; i < file->header.e_shnum; i++) {
+		const ElfW(Shdr)* table = &file->sections[i];
+		if (table->sh_type != type || table->sh_entsize != sizeof(ElfW(Sym)) || table->sh_link >= file->header.e_shnum) {
+			continue;
+		}
+		ElfW(Sym)* raw = (ElfW(Sym)*)btrcShimElfReadSection(file->fd, table);
+		char* names = (char*)btrcShimElfReadSection(file->fd, &file->sections[table->sh_link]);
+		size_t rawCount = (size_t)(table->sh_size / sizeof(ElfW(Sym)));
+		BtrcShimElfSymbol* symbols = raw != NULL ? (BtrcShimElfSymbol*)calloc(rawCount + 1u, sizeof(*symbols)) : NULL;
+		if (raw == NULL || names == NULL || symbols == NULL) {
+			free(raw);
+			free(names);
+			free(symbols);
+			return false;
+		}
+		size_t namesSize = (size_t)file->sections[table->sh_link].sh_size;
+		size_t count = 0u;
+		for (size_t s = 0u; s < rawCount; s++) {
+			int symbolType = ELF64_ST_TYPE(raw[s].st_info);
+			if ((symbolType != STT_FUNC && symbolType != STT_GNU_IFUNC) || raw[s].st_shndx == SHN_UNDEF ||
+				raw[s].st_value == 0u || raw[s].st_name == 0u || raw[s].st_name >= namesSize) {
+				continue;
+			}
+			symbols[count].start = (uintptr_t)raw[s].st_value;
+			symbols[count].size = (uintptr_t)raw[s].st_size;
+			symbols[count].name = (uint32_t)raw[s].st_name;
+			count++;
+		}
+		free(raw);
+		if (count == 0u) {
+			free(names);
+			free(symbols);
+			continue;
+		}
+		qsort(symbols, count, sizeof(*symbols), btrcShimElfCompareSymbols);
+		module->symbols = symbols;
+		module->symbolCount = count;
+		module->names = names;
+		module->namesSize = namesSize;
+		return true;
+	}
+	return false;
+}
+
+/* Candidate paths of a stripped binary's separate debug file: the build-id
+ * tree under each debug directory (NIX_DEBUG_INFO_DIRS on NixOS, then
+ * /usr/lib/debug), then the .gnu_debuglink name next to the binary. */
+static bool btrcShimElfLoadDebugFile(const BtrcShimElfFile* file, const char* binaryPath, BtrcShimElfModule* module) {
+	char candidates[8][768];
+	size_t candidateCount = 0u;
+	const ElfW(Shdr)* note = btrcShimElfSection(file, ".note.gnu.build-id");
+	unsigned char* noteData = note != NULL ? (unsigned char*)btrcShimElfReadSection(file->fd, note) : NULL;
+	if (noteData != NULL && note->sh_size > 12u) {
+		uint32_t nameSize = 0u;
+		uint32_t descSize = 0u;
+		memcpy(&nameSize, noteData, 4u);
+		memcpy(&descSize, noteData + 4u, 4u);
+		size_t descOffset = 12u + (((size_t)nameSize + 3u) & ~(size_t)3u);
+		if (descSize >= 2u && descSize <= 64u && descOffset + descSize <= note->sh_size) {
+			char hex[129];
+			for (uint32_t b = 0u; b < descSize; b++) {
+				btrcShimElfPrintf(hex + 2u * b, 3u, "%02x", noteData[descOffset + b]);
+			}
+			char dirs[1024];
+			const char* nixDirs = getenv("NIX_DEBUG_INFO_DIRS");
+			btrcShimElfPrintf(dirs, sizeof(dirs), "%s%s/usr/lib/debug", nixDirs != NULL ? nixDirs : "", nixDirs != NULL ? ":" : "");
+			char* save = NULL;
+			for (char* dir = strtok_r(dirs, ":", &save); dir != NULL && candidateCount < 6u; dir = strtok_r(NULL, ":", &save)) {
+				if (dir[0] == '\0') {
+					continue;
+				}
+				btrcShimElfPrintf(
+					candidates[candidateCount++], sizeof(candidates[0]), "%s/.build-id/%.2s/%s.debug", dir, hex, hex + 2
+				);
+			}
+		}
+	}
+	free(noteData);
+	const ElfW(Shdr)* link = btrcShimElfSection(file, ".gnu_debuglink");
+	char* linkName = link != NULL ? (char*)btrcShimElfReadSection(file->fd, link) : NULL;
+	if (linkName != NULL && linkName[0] != '\0' && strchr(linkName, '/') == NULL) {
+		char dir[512];
+		btrcShimElfPrintf(dir, sizeof(dir), "%s", binaryPath);
+		if (strcmp(binaryPath, "/proc/self/exe") == 0) {
+			ssize_t n = readlink("/proc/self/exe", dir, sizeof(dir) - 1u);
+			dir[n > 0 ? (size_t)n : 0u] = '\0';
+		}
+		char* slash = strrchr(dir, '/');
+		if (slash != NULL) {
+			*slash = '\0';
+			btrcShimElfPrintf(candidates[candidateCount++], sizeof(candidates[0]), "%s/%s", dir, linkName);
+			btrcShimElfPrintf(candidates[candidateCount++], sizeof(candidates[0]), "%s/.debug/%s", dir, linkName);
+		}
+	}
+	free(linkName);
+	for (size_t c = 0u; c < candidateCount; c++) {
+		BtrcShimElfFile debugFile;
+		if (!btrcShimElfOpen(candidates[c], &debugFile)) {
+			continue;
+		}
+		bool loaded = btrcShimElfLoadTable(&debugFile, SHT_SYMTAB, module);
+		btrcShimElfClose(&debugFile);
+		if (loaded) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void btrcShimElfLoadModule(BtrcShimElfModule* module) {
+	BtrcShimElfFile file;
+	if (!btrcShimElfOpen(module->path, &file)) {
+		return;
+	}
+	if (!btrcShimElfLoadTable(&file, SHT_SYMTAB, module) && !btrcShimElfLoadDebugFile(&file, module->path, module)) {
+		(void)btrcShimElfLoadTable(&file, SHT_DYNSYM, module);
+	}
+	btrcShimElfClose(&file);
+}
+
+/* Writes "name + 0xoffset (module)" for pc. Returns false when no symbol
+ * table covers it. */
+static bool btrcShimElfSymbolize(uintptr_t pc, char* out, size_t outCap) {
+	BtrcShimElfFind find;
+	memset(&find, 0, sizeof(find));
+	find.pc = pc;
+	if (dl_iterate_phdr(btrcShimElfFindModule, &find) == 0 || !find.found) {
+		return false;
+	}
+	bool written = false;
+	pthread_mutex_lock(&gElfLock);
+	BtrcShimElfModule* module = NULL;
+	for (size_t i = 0u; i < gElfModuleCount; i++) {
+		if (gElfModules[i].bias == find.bias && strcmp(gElfModules[i].path, find.path) == 0) {
+			module = &gElfModules[i];
+			break;
+		}
+	}
+	if (module == NULL && gElfModuleCount < BTRC_SHIM_ELF_MAX_MODULES) {
+		module = &gElfModules[gElfModuleCount++];
+		memset(module, 0, sizeof(*module));
+		btrcShimElfPrintf(module->path, sizeof(module->path), "%s", find.path);
+		module->bias = find.bias;
+		btrcShimElfLoadModule(module);
+	}
+	if (module != NULL && module->symbolCount > 0u) {
+		uintptr_t address = pc - module->bias;
+		size_t lo = 0u;
+		size_t hi = module->symbolCount;
+		while (lo < hi) {
+			size_t mid = lo + (hi - lo) / 2u;
+			if (module->symbols[mid].start <= address) {
+				lo = mid + 1u;
+			} else {
+				hi = mid;
+			}
+		}
+		if (lo > 0u) {
+			const BtrcShimElfSymbol* symbol = &module->symbols[lo - 1u];
+			uintptr_t offset = address - symbol->start;
+			if (symbol->size == 0u || offset < symbol->size) {
+				const char* slash = strrchr(module->path, '/');
+				const char* base = slash != NULL ? slash + 1 : module->path;
+				char exe[512];
+				if (strcmp(module->path, "/proc/self/exe") == 0) {
+					ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1u);
+					exe[n > 0 ? (size_t)n : 0u] = '\0';
+					const char* exeSlash = strrchr(exe, '/');
+					base = exeSlash != NULL ? exeSlash + 1 : exe;
+				}
+				btrcShimElfPrintf(
+					out, outCap, "%s + 0x%lx (%s)", module->names + symbol->name, (unsigned long)offset, base
+				);
+				written = true;
+			}
+		}
+	}
+	pthread_mutex_unlock(&gElfLock);
+	return written;
+}
+#endif
+
 static void btrcShimFormatPc(uintptr_t pc, char* out, size_t outCap) {
+#if defined(__linux__) || defined(__ANDROID__)
+	if (btrcShimElfSymbolize(pc, out, outCap)) {
+		return;
+	}
+#endif
 #if defined(_WIN32)
 	HMODULE mod = NULL;
 	if (GetModuleHandleExW(

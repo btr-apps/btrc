@@ -110,6 +110,26 @@ HOSTED_FUNCTION_ROWS: tuple[GeneratedHostedFunctionRow, ...] = (
         realtime_effect='io',
     ),
     GeneratedHostedFunctionRow(
+        name='__btrc_arc_collect_idle',
+        origin='runtime',
+        result=GeneratedAbiTypeRow('int', 0, False, ()),
+        parameters=(),
+        realtime_effect='blocking',
+    ),
+    GeneratedHostedFunctionRow(
+        name='__btrc_arc_frame_begin',
+        origin='runtime',
+        result=GeneratedAbiTypeRow('void', 0, False, ()),
+        parameters=(),
+    ),
+    GeneratedHostedFunctionRow(
+        name='__btrc_arc_frame_end',
+        origin='runtime',
+        result=GeneratedAbiTypeRow('void', 0, False, ()),
+        parameters=(),
+        realtime_effect='blocking',
+    ),
+    GeneratedHostedFunctionRow(
         name='__btrc_close_descriptors_except',
         origin='runtime',
         result=GeneratedAbiTypeRow('int', 0, False, ()),
@@ -3391,6 +3411,9 @@ HOSTED_FUNCTION_NAMES: tuple[str, ...] = (
     '_Exit',
     '__btrc_apple_preferred_languages',
     '__btrc_apple_process_thread_count',
+    '__btrc_arc_collect_idle',
+    '__btrc_arc_frame_begin',
+    '__btrc_arc_frame_end',
     '__btrc_close_descriptors_except',
     '__btrc_close_descriptors_except_many',
     '__btrc_close_descriptors_from',
@@ -18517,7 +18540,7 @@ HOSTED_PLATFORM_TARGETS: MappingProxyType[str, GeneratedPlatformTargetRow] = Map
 HOSTED_STDLIB_SOURCE_MARKER = 'compiler:stdlib'
 HOSTED_USER_SOURCE_MARKER = 'compiler:user'
 HOSTED_GENERIC_ARGUMENT_NESTING_LIMIT = 32
-HOSTED_ABI_FINGERPRINT = '8c3334632b00b351798cde7d195bb0124816903c790ca816a63c91ea535c41c8'
+HOSTED_ABI_FINGERPRINT = '8eb35b53c4d8349235baa9d5924ec89a1c519ab46cf87823815b32526886bad5'
 
 TARGET_ROWS: tuple[GeneratedTargetRow, ...] = (
     GeneratedTargetRow(
