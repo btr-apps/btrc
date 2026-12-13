@@ -1192,6 +1192,8 @@ def test_flake_installs_adapter_and_runs_native_plan_check() -> None:
 
 
 def test_object_cache_skips_unchanged_compiles(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    shutil.copytree(EXAMPLE, project, ignore=shutil.ignore_patterns(".btrc-cache", "build"))
     generated = tmp_path / "program.c"
     plan = tmp_path / "program.link.json"
     output = tmp_path / "program"
