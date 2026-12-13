@@ -425,8 +425,22 @@ class BoundsCheckVersioning:
             if accesses:
                 self._apply(function, facts, stmts, loop, accesses)
 
+    @classmethod
+    def _init_decl(cls, init: IRNode | None) -> IRVarDecl | None:
+        if (
+            isinstance(init, IRVarDecl)
+            and not init.is_static
+            and not init.is_extern
+            and init.array_size is None
+            and init.c_type.text == "int"
+            and init.init is not None
+            and (cls._int_literal(init.init) or isinstance(init.init, IRVar))
+        ):
+            return init
+        return None
+
     def _is_candidate(self, loop: IRFor) -> bool:
-        if loop.init is not None or not isinstance(loop.body, IRBlock):
+        if (loop.init is not None and self._init_decl(loop.init) is None) or not isinstance(loop.body, IRBlock):
             return False
         names_accessor = False
         for node in IRNode.walk_value(loop.body):
@@ -481,6 +495,9 @@ class BoundsCheckVersioning:
         induction = self._induction(loop)
         if not induction or induction in facts.escaped or not facts.is_int(induction):
             return []
+        init_decl = self._init_decl(loop.init) if loop.init is not None else None
+        if loop.init is not None and (init_decl is None or init_decl.name != induction):
+            return []
         body = loop.body
         assigned: set[str] = set()
         declared: set[str] = set()
@@ -513,6 +530,13 @@ class BoundsCheckVersioning:
             if isinstance(node, IRCall):
                 return []
         invariant = _Invariance(facts, assigned, declared)
+        if init_decl is not None and isinstance(init_decl.init, IRVar):
+            if (
+                init_decl.init.name == induction
+                or not invariant.holds(init_decl.init.name)
+                or not invariant.facts.is_int(init_decl.init.name)
+            ):
+                return []
         if not self._invariant_bound(loop.condition.right, invariant, loop):
             return []
         temps = self._single_assignments(body, facts)
@@ -581,14 +605,17 @@ class BoundsCheckVersioning:
             return True
         if isinstance(bound, IRVar):
             return invariant.holds(bound.name) and invariant.facts.is_int(bound.name)
-        if isinstance(bound, IRFieldAccess) and bound.arrow and isinstance(bound.obj, IRVar):
-            owner = bound.obj.name
-            if not invariant.holds(owner):
+        if isinstance(bound, IRFieldAccess) and bound.arrow:
+            owner_path = self._receiver(bound.obj, {}, invariant)
+            if owner_path is None:
                 return False
-            struct = invariant.facts.type_of(owner).removesuffix("*")
+            struct = self._path_struct(owner_path, invariant.facts)
             if self._struct_fields.get(struct, {}).get(bound.field) != "int":
                 return False
-            return not self._arc.nodes_modify_field([loop.condition, loop.update, loop.body], bound.field)
+            region = [loop.condition, loop.update, loop.body]
+            fields = [step.field for step in owner_path if isinstance(step, IRFieldAccess)]
+            fields.append(bound.field)
+            return not any(self._arc.nodes_modify_field(region, name) for name in fields)
         return False
 
     @classmethod
@@ -1116,10 +1143,31 @@ class BoundsCheckVersioning:
         then each receiver pair a ``restrict`` copy needs to be distinct."""
 
         induction = loop.condition.left.name
+        init_decl = self._init_decl(loop.init) if loop.init is not None else None
+        start_expr: IRNode = (
+            deepcopy(init_decl.init) if init_decl is not None and init_decl.init is not None else IRVar(name=induction)
+        )
         bound = loop.condition.right
         seen: set[str] = set()
         nonnull: list[IRNode] = []
         ranges: list[IRNode] = []
+        if isinstance(bound, IRFieldAccess) and bound.arrow:
+            bound_steps: list[IRNode] = []
+            cur_bound = bound.obj
+            while isinstance(cur_bound, IRFieldAccess) and cur_bound.arrow:
+                bound_steps.append(cur_bound)
+                cur_bound = cur_bound.obj
+            if isinstance(cur_bound, IRVar):
+                bound_path: list[IRNode] = [IRVar(name=cur_bound.name)]
+                for step in reversed(bound_steps):
+                    bound_path.append(IRFieldAccess(obj=bound_path[-1], field=step.field, arrow=True))
+                for depth in range(1, len(bound_path) + 1):
+                    key = "nonnull:" + self._path_key(bound_path[:depth])
+                    if key not in seen:
+                        seen.add(key)
+                        nonnull.append(
+                            IRBinOp(left=deepcopy(bound_path[depth - 1]), op="!=", right=IRLiteral(text="NULL"))
+                        )
         for access in accesses:
             for depth in range(1, len(access.path) + 1):
                 key = "nonnull:" + self._path_key(access.path[:depth])
@@ -1133,10 +1181,10 @@ class BoundsCheckVersioning:
             if lower_key not in seen:
                 seen.add(lower_key)
                 if access.terms:
-                    lower = self._sum(IRVar(name=induction), access.terms)
+                    lower = self._sum(deepcopy(start_expr), access.terms)
                     ranges.append(IRBinOp(left=lower, op=">=", right=IRLiteral(text="0")))
                 else:
-                    ranges.append(IRBinOp(left=IRVar(name=induction), op=">=", right=IRLiteral(text="0")))
+                    ranges.append(IRBinOp(left=deepcopy(start_expr), op=">=", right=IRLiteral(text="0")))
             upper_key = f"upper:{self._path_key(access.path)}.{access.accessor.length_field}:{terms_key}"
             if upper_key not in seen:
                 seen.add(upper_key)

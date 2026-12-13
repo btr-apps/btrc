@@ -1401,3 +1401,59 @@ int main() {
     main_fn = _extract_c_function(compiled.c_source, "int main(")
     assert "volatile" in main_fn
     assert "__btrc_stack_obj_" not in main_fn
+
+
+@requires_host_c_compiler
+def test_collection_loop_hoisting_elides_arc_and_versions_bounds(tmp_path: Path) -> None:
+    """for-in, bracket indexing, field-owned vectors, and field-chain bounds borrow elements and hoist bounds checks."""
+    corpus = Path(__file__).resolve().parents[2] / "corpus" / "memory" / "ArcLoopHoisting.btrc"
+    compiled = Compiler().compile(corpus.read_text(encoding="utf-8"), str(corpus))
+    assert compiled.successful, (compiled.failure, compiled.diagnostics)
+    c_source = compiled.c_source
+
+    for fn_sig in (
+        "int Holder_sumForeach(",
+        "int Holder_sumBracketFieldBound(",
+        "int Holder_sumFieldGet(",
+        "int Holder_sumStrForeach(",
+        "int Holder_sumStrFieldGet(",
+        "int sumLocalForeach(",
+        "int sumLocalBracket(",
+        "int sumLocalBracketBinding(",
+        "int findFirstAbove(",
+    ):
+        body = _extract_c_function(c_source, fn_sig)
+        assert "__btrc_loop_data_" in body, f"expected loop versioning in {fn_sig}"
+        assert "__btrc_borrowed(" in body, f"expected borrowed getter slow path in {fn_sig}"
+        assert "__btrc_arc_retain" not in body, f"unexpected ARC retain in {fn_sig}"
+        assert "__btrc_arc_release" not in body, f"unexpected ARC release in {fn_sig}"
+        assert "__btrc_string_retain" not in body, f"unexpected string retain in {fn_sig}"
+        assert "__btrc_string_release" not in body, f"unexpected string release in {fn_sig}"
+
+    for fn_sig in (
+        "int Holder_mutateFieldDuringForeach(",
+        "int Holder_mutateFieldDuringBracket(",
+        "int clearDuringForeach(",
+        "int escapeFromForeach(",
+    ):
+        body = _extract_c_function(c_source, fn_sig)
+        assert "__btrc_loop_data_" not in body, f"unsafe loop versioning in {fn_sig}"
+        assert "__btrc_arc_retain" in body or "__btrc_arc_release" in body, f"missing ARC guard in {fn_sig}"
+
+    res = _build_and_run_c11(tmp_path, c_source, HOST_C_COMPILERS[0], "arc-loop-hoisting-o2", opt_flag="-O2")
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == "PASS: test_arc_loop_hoisting"
+
+    san = sanitizer_clang()
+    if san is not None:
+        san_res = _build_and_run_c11(
+            tmp_path,
+            c_source,
+            san,
+            "arc-loop-hoisting-asan",
+            opt_flag="-O1",
+            extra_flags=("-fsanitize=address,undefined", "-fno-omit-frame-pointer"),
+            extra_env={"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1", "UBSAN_OPTIONS": "halt_on_error=1"},
+        )
+        assert san_res.returncode == 0, san_res.stderr
+        assert san_res.stdout.strip() == "PASS: test_arc_loop_hoisting"

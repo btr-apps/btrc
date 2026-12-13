@@ -192,6 +192,7 @@ _KEPT_PREFIX = "__btrc_kept_operand_"
 _OPERAND_PREFIX = "__btrc_call_operand_"
 _RELEASED_PREFIX = "__btrc_released_operand_"
 _CALL_RESULT_PREFIX = "__btrc_call_result_"
+_HANDOFF_PREFIX = "__btrc_call_result_handoff_"
 
 
 @dataclass
@@ -206,6 +207,7 @@ class FunctionFacts:
     alias_escaped: set[str] = field(default_factory=set)
     var_use_counts: dict[str, int] = field(default_factory=dict)
     cleanup_triples: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    cleanup_null_counts: dict[str, int] = field(default_factory=dict)
     decl_counts: dict[str, int] = field(default_factory=dict)
     non_cleanup_assign_counts: dict[str, int] = field(default_factory=dict)
     occupied: set[str] = field(default_factory=set)
@@ -276,9 +278,13 @@ class FieldModSummary:
             fields: set[str] = set()
             calls: set[str] = set()
             opaque = False
-            if fn.name in accessors:
-                # A checked element accessor stores at most one element of its
-                # collection's data and changes no field.
+            if fn.name in accessors or (
+                fn.params
+                and str(fn.return_type).endswith("*")
+                and ArcElisionPass._matches_retaining_getter(fn) is not None
+            ):
+                # A checked element accessor or pure retaining getter mutates no
+                # object field; its raise path only builds a local error string.
                 summary.direct_fields[fn.name] = fields
                 summary.callees[fn.name] = calls
                 continue
@@ -663,6 +669,21 @@ class ArcElisionPass:
                         cleanup_rel_ids.add(id(stmts[idx + 2]))
                         facts.cleanup_triples.setdefault(slot_name, []).append((tmp_name, family))
                         idx += 3
+                        while idx < len(stmts):
+                            extra_assign = self.extract_stmt_assign(stmts[idx])
+                            if extra_assign is None:
+                                break
+                            extra_lhs = self.unwrap_cast(extra_assign[0])
+                            if (
+                                isinstance(extra_lhs, IRVar)
+                                and extra_lhs.name == slot_name
+                                and self.is_null_literal(extra_assign[1])
+                            ):
+                                cleanup_null_ids.add(id(stmts[idx]))
+                                facts.cleanup_null_counts[slot_name] = facts.cleanup_null_counts.get(slot_name, 0) + 1
+                                idx += 1
+                            else:
+                                break
                         continue
                 idx += 1
 
@@ -1188,7 +1209,9 @@ class ArcElisionPass:
             triples = facts.cleanup_triples.get(local_name, ())
             if not triples or any(t[1] != family for t in triples):
                 continue
-            if facts.var_use_counts.get(local_name, 0) <= 1 + 2 * len(triples):
+            if facts.var_use_counts.get(local_name, 0) <= 1 + 2 * len(triples) + facts.cleanup_null_counts.get(
+                local_name, 0
+            ):
                 continue
             init_node = self.unwrap_cast(st.init)
             can_borrow = False
@@ -1550,6 +1573,25 @@ class ArcElisionPass:
                 stmts[:] = new_stmts
         return twin
 
+    @classmethod
+    def _is_error_guard_stmt(cls, stmt: IRNode) -> bool:
+        """Whether ``stmt`` is ``if (err->error_pending) { goto label; }``."""
+        if not (
+            isinstance(stmt, IRIf)
+            and stmt.else_block is None
+            and stmt.then_block is not None
+            and len(stmt.then_block.stmts) == 1
+            and isinstance(stmt.then_block.stmts[0], IRGoto)
+        ):
+            return False
+        cond = stmt.condition
+        return (
+            isinstance(cond, IRFieldAccess)
+            and cond.arrow
+            and cond.field == "error_pending"
+            and isinstance(cond.obj, IRVar)
+        )
+
     def _rewrite_borrowed_getter_calls(
         self,
         stmts: list[IRNode],
@@ -1561,8 +1603,12 @@ class ArcElisionPass:
         elided_res_slots: set[str],
         elided_res_rels: set[str],
     ) -> None:
+        operand_sources: dict[str, tuple[int, IRNode]] = {}
         to_remove: set[int] = set()
         for idx, st in enumerate(stmts):
+            if isinstance(st, IRLabel):
+                operand_sources.clear()
+                continue
             res_name = ""
             call: IRNode | None = None
             is_var_decl = False
@@ -1582,92 +1628,199 @@ class ArcElisionPass:
                 assigned = self.extract_stmt_assign(st)
                 if assigned is not None:
                     lhs = self.unwrap_cast(assigned[0])
-                    if (
-                        isinstance(lhs, IRVar)
-                        and isinstance(assigned[1], IRCall)
-                        and (lhs.name.startswith(_CALL_RESULT_PREFIX) or lhs.name.startswith(_OPERAND_PREFIX))
-                    ):
-                        res_name = lhs.name
-                        call = assigned[1]
+                    if isinstance(lhs, IRVar):
+                        if lhs.name.startswith(_OPERAND_PREFIX):
+                            operand_sources[lhs.name] = (idx, self.unwrap_cast(assigned[1]) or assigned[1])
+                        if isinstance(assigned[1], IRCall) and (
+                            (lhs.name.startswith(_CALL_RESULT_PREFIX) and not lhs.name.startswith(_HANDOFF_PREFIX))
+                            or lhs.name.startswith(_OPERAND_PREFIX)
+                        ):
+                            res_name = lhs.name
+                            call = assigned[1]
             if not res_name or not isinstance(call, IRCall) or not isinstance(call.callee, str):
                 continue
             if call.callee not in getters or not call.args:
                 continue
             recv = self.unwrap_cast(call.args[0])
-            if not isinstance(recv, IRVar) or not facts.is_stable_var(recv.name):
-                continue
-            if facts.decl_counts.get(recv.name, 0) > 1:
+            recv_check_start = idx + 1
+            if (
+                isinstance(recv, IRVar)
+                and recv.name in operand_sources
+                and facts.non_cleanup_assign_counts.get(recv.name, 0) == 1
+            ):
+                recv_load_idx, resolved_recv = operand_sources[recv.name]
+                recv = self.unwrap_cast(resolved_recv)
+                recv_check_start = recv_load_idx + 1
+            recv_root = ""
+            recv_chain: tuple[str, ...] = ()
+            if isinstance(recv, IRVar) and facts.is_stable_var(recv.name):
+                recv_root = recv.name
+            elif isinstance(recv, IRFieldAccess) and recv.arrow:
+                chain = self._stable_field_chain(recv, facts)
+                if chain is not None:
+                    recv_root = self._stable_field_root(recv)
+                    recv_chain = chain
+            if not recv_root or facts.decl_counts.get(recv_root, 0) > 1:
                 continue
             if res_name in facts.escaped or facts.decl_counts.get(res_name, 0) > 1:
-                continue
-            if is_var_decl:
-                if not facts.is_stable_var(res_name) or res_name in facts.alias_escaped:
-                    continue
-            elif facts.non_cleanup_assign_counts.get(res_name, 0) != 1:
                 continue
 
             getter_fn, getter_field, getter_family = getters[call.callee]
 
-            # Find matching release of res_name in the same statement list without crossing labels
+            active_slot = res_name
+            active_is_var_decl = is_var_decl
+            search_start = idx + 1
+            handed_off = False
+            if is_var_decl:
+                if not facts.is_stable_var(res_name) or res_name in facts.alias_escaped:
+                    continue
+            elif facts.non_cleanup_assign_counts.get(res_name, 0) == 1:
+                pass
+            elif res_name.startswith(_CALL_RESULT_PREFIX) and facts.non_cleanup_assign_counts.get(res_name, 0) == 2:
+                # Standard Stage 4 call-result handoff:
+                #   [if (err->error_pending) goto unwind;]
+                #   handoff = res_name;
+                #   res_name = NULL;
+                #   target = handoff;
+                k = idx + 1
+                if k < len(stmts) and self._is_error_guard_stmt(stmts[k]):
+                    k += 1
+                if k + 2 >= len(stmts):
+                    continue
+                h_assign = self.extract_stmt_assign(stmts[k])
+                n_assign = self.extract_stmt_assign(stmts[k + 1])
+                if h_assign is None or n_assign is None:
+                    continue
+                h_lhs = self.unwrap_cast(h_assign[0])
+                h_rhs = self.unwrap_cast(h_assign[1])
+                n_lhs = self.unwrap_cast(n_assign[0])
+                if not (
+                    isinstance(h_lhs, IRVar)
+                    and h_lhs.name.startswith(_HANDOFF_PREFIX)
+                    and isinstance(h_rhs, IRVar)
+                    and h_rhs.name == res_name
+                    and isinstance(n_lhs, IRVar)
+                    and n_lhs.name == res_name
+                    and self.is_null_literal(n_assign[1])
+                ):
+                    continue
+                handoff_name = h_lhs.name
+                if (
+                    handoff_name in facts.escaped
+                    or facts.non_cleanup_assign_counts.get(handoff_name, 0) != 1
+                    or facts.var_use_counts.get(handoff_name, 0) != 2
+                ):
+                    continue
+                res_triples = facts.cleanup_triples.get(res_name, ())
+                if any(t[1] != getter_family for t in res_triples):
+                    continue
+                if facts.var_use_counts.get(res_name, 0) != 3 + 2 * len(res_triples):
+                    continue
+                t_stmt = stmts[k + 2]
+                target_slot = ""
+                target_is_var_decl = False
+                if (
+                    isinstance(t_stmt, IRVarDecl)
+                    and not t_stmt.is_static
+                    and not t_stmt.is_extern
+                    and t_stmt.init is not None
+                    and t_stmt.name
+                    and not t_stmt.name.startswith("__btrc_")
+                ):
+                    t_init = self.unwrap_cast(t_stmt.init)
+                    if isinstance(t_init, IRVar) and t_init.name == handoff_name:
+                        target_slot = t_stmt.name
+                        target_is_var_decl = True
+                else:
+                    t_assign = self.extract_stmt_assign(t_stmt)
+                    if t_assign is not None:
+                        t_lhs = self.unwrap_cast(t_assign[0])
+                        t_rhs = self.unwrap_cast(t_assign[1])
+                        if (
+                            isinstance(t_lhs, IRVar)
+                            and t_lhs.name.startswith(_OPERAND_PREFIX)
+                            and isinstance(t_rhs, IRVar)
+                            and t_rhs.name == handoff_name
+                        ):
+                            target_slot = t_lhs.name
+                if not target_slot or target_slot in facts.escaped or facts.decl_counts.get(target_slot, 0) > 1:
+                    continue
+                if target_is_var_decl:
+                    if not facts.is_stable_var(target_slot) or target_slot in facts.alias_escaped:
+                        continue
+                elif facts.non_cleanup_assign_counts.get(target_slot, 0) != 1:
+                    continue
+                active_slot = target_slot
+                active_is_var_decl = target_is_var_decl
+                search_start = k + 3
+                handed_off = True
+            else:
+                continue
+
+            # Find matching release of active_slot in the same statement list without crossing labels
             rel_indices: list[int] = []
             rel_tmp: str | None = None
-            j = idx + 1
+            j = search_start
             while j < len(stmts):
                 sj = stmts[j]
                 if isinstance(sj, IRLabel):
                     break
                 triple = self.match_cleanup_triple(stmts, j)
-                if triple is not None and triple[0] == res_name and triple[2] == getter_family:
+                if triple is not None and triple[0] == active_slot and triple[2] == getter_family:
                     rel_tmp = triple[1]
                     rel_indices = [j, j + 1, j + 2]
                     break
                 rel = self.release_stmt_info(sj)
-                if rel is not None and rel[0] == res_name and rel[1] == getter_family:
+                if rel is not None and rel[0] == active_slot and rel[1] == getter_family:
                     rel_indices = [j]
                     break
-                # Stop if res_name is reassigned before release
+                # Stop if active_slot is reassigned before release
                 sj_assign = self.extract_stmt_assign(sj)
                 if sj_assign is not None:
                     sj_lhs = self.unwrap_cast(sj_assign[0])
-                    if isinstance(sj_lhs, IRVar) and sj_lhs.name == res_name:
+                    if isinstance(sj_lhs, IRVar) and sj_lhs.name == active_slot:
                         break
                 j += 1
 
             if not rel_indices:
                 continue
-            if any(t[1] != getter_family for t in facts.cleanup_triples.get(res_name, ())):
+            if any(t[1] != getter_family for t in facts.cleanup_triples.get(active_slot, ())):
                 continue
-            if recv.name in facts.local_vars and not self._base_survives_local(stmts, idx + 1, res_name, recv.name):
+            if recv_root in facts.local_vars and not self._base_survives_local(
+                stmts, search_start, active_slot, recv_root
+            ):
                 continue
 
-            # Ensure res_name has no non-cleanup uses after its normal release
+            # Ensure active_slot has no non-cleanup uses after its normal release
             used_after = False
             m = rel_indices[-1] + 1
             while m < len(stmts):
                 mt = self.match_cleanup_triple(stmts, m)
-                if mt is not None and mt[0] == res_name:
+                if mt is not None and mt[0] == active_slot:
                     m += 3
                     continue
-                if self._stmt_mentions_var(stmts[m], res_name):
+                if self._stmt_mentions_var(stmts[m], active_slot):
                     used_after = True
                     break
                 m += 1
             if used_after:
                 continue
 
-            # Ensure res_name never escapes (except its own matched cleanup / synthetic stmt_expr result)
-            between = stmts[idx + 1 : rel_indices[0]]
-            if is_var_decl:
-                if not any(self._stmt_mentions_var(bnode, res_name) for bnode in between):
+            # Ensure active_slot never escapes (except its own matched cleanup / synthetic stmt_expr result)
+            between_uses = stmts[search_start : rel_indices[0]]
+            if active_is_var_decl:
+                if not any(self._stmt_mentions_var(bnode, active_slot) for bnode in between_uses):
                     continue
             else:
+                if handed_off and not any(self._stmt_mentions_var(bnode, active_slot) for bnode in between_uses):
+                    continue
                 escapes = False
-                for bnode in between:
+                for bnode in between_uses:
                     for node in IRNode.walk_value(bnode):
                         if (
                             isinstance(node, IRReturn)
                             and isinstance(self.unwrap_cast(node.value), IRVar)
-                            and self.unwrap_cast(node.value).name == res_name
+                            and self.unwrap_cast(node.value).name == active_slot
                         ):
                             escapes = True
                             break
@@ -1675,14 +1828,14 @@ class ArcElisionPass:
                             isinstance(node, IRVarDecl)
                             and node.init is not None
                             and isinstance(self.unwrap_cast(node.init), IRVar)
-                            and self.unwrap_cast(node.init).name == res_name
+                            and self.unwrap_cast(node.init).name == active_slot
                         ):
                             escapes = True
                             break
                         if (
                             isinstance(node, IRAssign)
                             and isinstance(self.unwrap_cast(node.value), IRVar)
-                            and self.unwrap_cast(node.value).name == res_name
+                            and self.unwrap_cast(node.value).name == active_slot
                         ):
                             escapes = True
                             break
@@ -1690,30 +1843,30 @@ class ArcElisionPass:
                             isinstance(node, IRBinOp)
                             and node.op == "="
                             and isinstance(self.unwrap_cast(node.right), IRVar)
-                            and self.unwrap_cast(node.right).name == res_name
+                            and self.unwrap_cast(node.right).name == active_slot
                         ):
                             escapes = True
                             break
                         if isinstance(node, IRTernary) and (
                             (
                                 isinstance(self.unwrap_cast(node.true_expr), IRVar)
-                                and self.unwrap_cast(node.true_expr).name == res_name
+                                and self.unwrap_cast(node.true_expr).name == active_slot
                             )
                             or (
                                 isinstance(self.unwrap_cast(node.false_expr), IRVar)
-                                and self.unwrap_cast(node.false_expr).name == res_name
+                                and self.unwrap_cast(node.false_expr).name == active_slot
                             )
                         ):
                             escapes = True
                             break
                         if isinstance(node, IRInitializerList) and any(
-                            isinstance(self.unwrap_cast(elem), IRVar) and self.unwrap_cast(elem).name == res_name
+                            isinstance(self.unwrap_cast(elem), IRVar) and self.unwrap_cast(elem).name == active_slot
                             for elem in node.elements
                         ):
                             escapes = True
                             break
                         if isinstance(node, IRCompoundLiteral) and any(
-                            isinstance(self.unwrap_cast(val), IRVar) and self.unwrap_cast(val).name == res_name
+                            isinstance(self.unwrap_cast(val), IRVar) and self.unwrap_cast(val).name == active_slot
                             for _fname, val in node.fields
                         ):
                             escapes = True
@@ -1721,7 +1874,7 @@ class ArcElisionPass:
                         if (
                             isinstance(node, IRDesignation)
                             and isinstance(self.unwrap_cast(node.value), IRVar)
-                            and self.unwrap_cast(node.value).name == res_name
+                            and self.unwrap_cast(node.value).name == active_slot
                         ):
                             escapes = True
                             break
@@ -1730,7 +1883,13 @@ class ArcElisionPass:
                 if escapes:
                     continue
 
-            if self._nodes_modify_field(between, getter_field, summary):
+            between_mod = stmts[idx + 1 : rel_indices[0]]
+            if self._nodes_modify_field(between_mod, getter_field, summary):
+                continue
+            if recv_chain and any(
+                self._nodes_modify_field(stmts[recv_check_start : rel_indices[0]], fname, summary)
+                for fname in recv_chain
+            ):
                 continue
 
             twin_name = f"{call.callee}__btrc_borrowed"
@@ -1740,6 +1899,7 @@ class ArcElisionPass:
             call.callee = twin_name
             to_remove.update(rel_indices)
             elided_res_slots.add(res_name)
+            elided_res_slots.add(active_slot)
             if rel_tmp is not None:
                 elided_res_rels.add(rel_tmp)
             self._elided_getters += 1

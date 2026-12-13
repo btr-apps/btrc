@@ -643,9 +643,18 @@ class BoundsCheckVersioning {
 		}
 	}
 
+	class IRNode? initDecl(IRNode? init) {
+		if (init == null || init.kind != IRK_VAR_DECL) { return null; }
+		IRDeclarationPayload dp = (IRDeclarationPayload)init.payload;
+		if (dp.isStatic || dp.isExtern || dp.arraySize != null || dp.cType != "int" || dp.init == null) { return null; }
+		if (LoopIR.intLiteral(dp.init) || dp.init.kind == IRK_VAR) { return init; }
+		return null;
+	}
+
 	private bool isCandidate(IRNode loop) {
 		IRNode? body = LoopIR.control(loop, "body");
-		if (LoopIR.control(loop, "init") != null || body == null || body.kind != IRK_BLOCK) { return false; }
+		IRNode? init = LoopIR.control(loop, "init");
+		if ((init != null && BoundsCheckVersioning.initDecl(init) == null) || body == null || body.kind != IRK_BLOCK) { return false; }
 		bool namesAccessor = false;
 		for node in LoopIR.walk(body) {
 			if (LoopIR.isLoop(node.kind)) { return false; }
@@ -696,6 +705,9 @@ class BoundsCheckVersioning {
 		Vector<LoopAccess> none = [];
 		string induction = BoundsCheckVersioning.inductionOf(loop);
 		if (induction.isEmpty() || facts.escaped.has(induction) || !facts.isInt(induction)) { return none; }
+		IRNode? loopInit = LoopIR.control(loop, "init");
+		IRNode? initDecl = loopInit != null ? BoundsCheckVersioning.initDecl(loopInit) : null;
+		if (loopInit != null && (initDecl == null || initDecl.name != induction)) { return none; }
 		IRNode body = LoopIR.control(loop, "body");
 		IRNode condition = LoopIR.control(loop, "condition");
 		IRNode? update = LoopIR.control(loop, "update");
@@ -730,6 +742,12 @@ class BoundsCheckVersioning {
 			if (node.kind == IRK_CALL) { return none; }
 		}
 		LoopInvariance invariant = LoopInvariance(facts, assigned, declared);
+		if (initDecl != null) {
+			IRNode? initVal = LoopIR.declarationInit(initDecl);
+			if (initVal != null && initVal.kind == IRK_VAR) {
+				if (initVal.name == induction || !invariant.holds(initVal.name) || !invariant.facts.isInt(initVal.name)) { return none; }
+			}
+		}
 		if (!self.invariantBound(condition.right, invariant, loop)) { return none; }
 		Map<string, IRNode> temps = BoundsCheckVersioning.singleAssignments(body, facts);
 		Map<IRNode, IRNode> guardOf = {};
@@ -805,12 +823,19 @@ class BoundsCheckVersioning {
 		if (LoopIR.intLiteral(bound)) { return true; }
 		if (bound == null) { return false; }
 		if (bound.kind == IRK_VAR) { return invariant.holds(bound.name) && invariant.facts.isInt(bound.name); }
-		IRNode? owner = LoopIR.isArrowField(bound) ? LoopIR.projectionObject(bound) : null;
-		if (owner != null && owner.kind == IRK_VAR) {
-			if (!invariant.holds(owner.name)) { return false; }
-			string structName = LoopIR.removePointer(invariant.facts.typeOf(owner.name));
+		if (LoopIR.isArrowField(bound)) {
+			IRNode? ownerObj = LoopIR.projectionObject(bound);
+			if (ownerObj == null) { return false; }
+			Map<string, IRNode> emptyTemps = {};
+			Vector<IRNode>? ownerPath = BoundsCheckVersioning.receiverPath(ownerObj, emptyTemps, invariant);
+			if (ownerPath == null) { return false; }
+			string structName = self.pathStruct(ownerPath, invariant.facts);
 			if (self.fieldType(structName, LoopIR.projectionField(bound)) != "int") { return false; }
-			return !self.arc.nodesModifyField(BoundsCheckVersioning.region(loop), LoopIR.projectionField(bound));
+			Vector<IRNode> region = BoundsCheckVersioning.region(loop);
+			for step in ownerPath {
+				if (step.kind == IRK_FIELD_ACCESS && self.arc.nodesModifyField(region, LoopIR.projectionField(step))) { return false; }
+			}
+			return !self.arc.nodesModifyField(region, LoopIR.projectionField(bound));
 		}
 		return false;
 	}
@@ -1308,10 +1333,35 @@ class BoundsCheckVersioning {
 	private IRNode precheck(IRNode loop, Vector<LoopAccess> accesses, Vector<IRNode> distinct) {
 		IRNode condition = LoopIR.control(loop, "condition");
 		string induction = condition.left.name;
+		IRNode? loopInit = LoopIR.control(loop, "init");
+		IRNode? initDecl = loopInit != null ? BoundsCheckVersioning.initDecl(loopInit) : null;
+		IRNode? initVal = initDecl != null ? LoopIR.declarationInit(initDecl) : null;
+		IRNode startExpr = initVal != null ? LoopIR.copy(initVal) : IRNode.variable(induction);
 		IRNode bound = condition.right;
 		Map<string, bool> seen = {};
 		Vector<IRNode> tests = [];
 		Vector<IRNode> ranges = [];
+		if (LoopIR.isArrowField(bound)) {
+			Vector<IRNode> boundSteps = [];
+			IRNode? curBound = LoopIR.projectionObject(bound);
+			while (curBound != null && LoopIR.isArrowField(curBound)) {
+				boundSteps.push(curBound);
+				curBound = LoopIR.projectionObject(curBound);
+			}
+			if (curBound != null && curBound.kind == IRK_VAR) {
+				Vector<IRNode> boundPath = [IRNode.variable(curBound.name)];
+				for (int i = boundSteps.length - 1; i >= 0; i--) {
+					boundPath.push(IRNode.fieldAccess(boundPath.last(), LoopIR.projectionField(boundSteps.get(i)), true));
+				}
+				for (int depth = 1; depth <= boundPath.length; depth++) {
+					string key = "nonnull:" + BoundsCheckVersioning.pathKey(boundPath, depth);
+					if (!seen.has(key)) {
+						seen.put(key, true);
+						tests.push(IRNode.binary(LoopIR.copy(boundPath.get(depth - 1)), "!=", IRNode.literal("NULL")));
+					}
+				}
+			}
+		}
 		for access in accesses {
 			for (int depth = 1; depth <= access.path.length; depth++) {
 				string key = "nonnull:" + BoundsCheckVersioning.pathKey(access.path, depth);
@@ -1329,9 +1379,9 @@ class BoundsCheckVersioning {
 			if (!seen.has(lowerKey)) {
 				seen.put(lowerKey, true);
 				if (access.terms.length > 0) {
-					ranges.push(IRNode.binary(BoundsCheckVersioning.sum(IRNode.variable(induction), access.signs, access.terms), ">=", IRNode.literal("0")));
+					ranges.push(IRNode.binary(BoundsCheckVersioning.sum(LoopIR.copy(startExpr), access.signs, access.terms), ">=", IRNode.literal("0")));
 				} else {
-					ranges.push(IRNode.binary(IRNode.variable(induction), ">=", IRNode.literal("0")));
+					ranges.push(IRNode.binary(LoopIR.copy(startExpr), ">=", IRNode.literal("0")));
 				}
 			}
 			string upperKey = "upper:" + BoundsCheckVersioning.pathKey(access.path, access.path.length) + "." + access.accessor.lengthField + ":" + termsKey;

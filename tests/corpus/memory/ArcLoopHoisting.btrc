@@ -1,0 +1,199 @@
+/* Idiomatic collection loops (for-in, bracket indexing, field-owned vectors,
+ * and field-chain bounds) must borrow elements and hoist bounds checks while
+ * preserving ARC retains whenever the collection, field, or element escapes
+ * or is mutated inside the loop. */
+import Library.Testing.Expect;
+
+int gBoxDels = 0;
+
+class Box {
+	public int value;
+
+	public Box(int value) { self.value = value; }
+
+	public void __del__() { gBoxDels += 1; }
+}
+
+class Holder {
+	public Vector<Box> items;
+	public Vector<string> names;
+
+	public Holder(Vector<Box> items, Vector<string> names) {
+		self.items = items;
+		self.names = names;
+	}
+
+	public int sumForeach() {
+		int total = 0;
+		for b in self.items {
+			total += b.value;
+		}
+		return total;
+	}
+
+	public int sumBracketFieldBound() {
+		int total = 0;
+		for (int i = 0; i < self.items.length; i++) {
+			total += self.items[i].value;
+		}
+		return total;
+	}
+
+	public int sumFieldGet() {
+		int total = 0;
+		for (int i = 0; i < self.items.length; i++) {
+			total += self.items.get(i).value;
+		}
+		return total;
+	}
+
+	public int sumStrForeach() {
+		int total = 0;
+		for s in self.names {
+			total += s.len();
+		}
+		return total;
+	}
+
+	public int sumStrFieldGet() {
+		int total = 0;
+		for (int i = 0; i < self.names.length; i++) {
+			total += self.names.get(i).len();
+		}
+		return total;
+	}
+
+	public int mutateFieldDuringForeach(Vector<Box> replacement) {
+		int total = 0;
+		for b in self.items {
+			self.items = replacement;
+			total += b.value;
+		}
+		return total;
+	}
+
+	public int mutateFieldDuringBracket(Vector<Box> replacement) {
+		int total = 0;
+		int n = self.items.length;
+		for (int i = 0; i < n; i++) {
+			Box b = self.items[i];
+			self.items = replacement;
+			total += b.value;
+		}
+		return total;
+	}
+}
+
+int sumLocalForeach(Vector<Box> items) {
+	int total = 0;
+	for b in items {
+		total += b.value;
+	}
+	return total;
+}
+
+int sumLocalBracket(Vector<Box> items) {
+	int total = 0;
+	for (int i = 0; i < items.length; i++) {
+		total += items[i].value;
+	}
+	return total;
+}
+
+int sumLocalBracketBinding(Vector<Box> items) {
+	int total = 0;
+	for (int i = 0; i < items.length; i++) {
+		Box b = items[i];
+		total += b.value;
+	}
+	return total;
+}
+
+int findFirstAbove(Vector<Box> items, int threshold) {
+	for b in items {
+		if (b.value > threshold) {
+			return b.value;
+		}
+	}
+	return -1;
+}
+
+int clearDuringForeach() {
+	Vector<Box> items = [];
+	items.push(Box(11));
+	items.push(Box(22));
+	int total = 0;
+	for b in items {
+		items.clear();
+		total += b.value;
+		break;
+	}
+	return total;
+}
+
+int escapeFromForeach(Vector<Box> items) {
+	Box? last = null;
+	for b in items {
+		last = b;
+	}
+	return last != null ? last.value : -1;
+}
+
+int main() {
+	{
+		Vector<Box> boxes = [];
+		boxes.push(Box(10));
+		boxes.push(Box(20));
+		boxes.push(Box(30));
+
+		Vector<string> names = [];
+		names.push("alpha");
+		names.push("beta");
+		names.push("gamma!");
+
+		Holder h = Holder(boxes, names);
+		Expect.isTrue(h.sumForeach() == 60);
+		Expect.isTrue(h.sumBracketFieldBound() == 60);
+		Expect.isTrue(h.sumFieldGet() == 60);
+		Expect.isTrue(h.sumStrForeach() == 15);
+		Expect.isTrue(h.sumStrFieldGet() == 15);
+		Expect.isTrue(sumLocalForeach(boxes) == 60);
+		Expect.isTrue(sumLocalBracket(boxes) == 60);
+		Expect.isTrue(sumLocalBracketBinding(boxes) == 60);
+		Expect.isTrue(findFirstAbove(boxes, 15) == 20);
+		Expect.isTrue(findFirstAbove(boxes, 99) == -1);
+		Expect.isTrue(escapeFromForeach(boxes) == 30);
+
+		string oob = "";
+		try {
+			int bad = 0;
+			for (int i = 0; i <= boxes.length; i++) {
+				bad += boxes[i].value;
+			}
+			Expect.isTrue(bad >= 0);
+		} catch (string err) {
+			oob = err;
+		}
+		Expect.isTrue(oob == "Vector index out of bounds: 3 (length=3)");
+
+		Expect.isTrue(clearDuringForeach() == 11);
+
+		Vector<Box> alt1 = [];
+		alt1.push(Box(100));
+		alt1.push(Box(200));
+		alt1.push(Box(300));
+		Holder mh1 = Holder(boxes, names);
+		Expect.isTrue(mh1.mutateFieldDuringForeach(alt1) == 60);
+		Expect.isTrue(mh1.sumForeach() == 600);
+
+		Vector<Box> alt2 = [];
+		alt2.push(Box(7));
+		alt2.push(Box(8));
+		alt2.push(Box(9));
+		Holder mh2 = Holder(alt1, names);
+		Expect.isTrue(mh2.mutateFieldDuringBracket(alt2) == 100 + 8 + 9);
+	}
+	Expect.isTrue(gBoxDels == 11);
+	print("PASS: test_arc_loop_hoisting");
+	return 0;
+}
