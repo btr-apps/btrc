@@ -2,6 +2,7 @@ import Library.Core.Commands.Arguments;
 import Library.Core.Commands.Command;
 import Library.Core.Commands;
 import Library.Core.Data.JSON;
+import Library.Core.Time.Timer;
 import Library.Interop.Callback;
 import Library.System.FileSystem;
 import Library.System.Telemetry;
@@ -66,6 +67,11 @@ class LiveMountState {
 	public bool verifiedMultiObserver = false;
 	public bool verifiedCancelIsolation = false;
 	public bool verifiedSecondaryWindow = false;
+	public bool verifiedSheetLatency = false;
+	public long long secondaryOpenUs = 0LL;
+	public int secondaryControls = 0;
+	public long long sheetOpenUs = 0LL;
+	public long long sheetCloseUs = 0LL;
 	public string failure = "";
 
 	public LiveMountState() {}
@@ -94,9 +100,23 @@ class LiveMountStep implements IApplicationWork {
 
 	@ui
 	private void verifySecondaryWindowUiSafe() {
+		long long t0 = MonotonicClock.nanoseconds();
 		var secondary = GoalsDrawer.openWindow(self._drawer, self._settings, 680.0, 480.0);
-		if (!secondary.window().isOpen() || secondary.viewById("goals.play") == null) {
+		long long t1 = MonotonicClock.nanoseconds();
+		self._state.secondaryOpenUs = (t1 - t0) / 1000LL;
+		self._state.secondaryControls = secondary.nativeControlCount();
+		if (!secondary.window().isOpen() || secondary.viewById("goals.play") == null || secondary.viewById("goals.tree") == null) {
 			self._state.failure = "secondary drawer window failed to mount";
+			secondary.closeWindow();
+			return;
+		}
+		if (self._state.secondaryControls >= 60) {
+			self._state.failure = f"GoalsDrawer must virtualize 130 rows (created {self._state.secondaryControls} controls)";
+			secondary.closeWindow();
+			return;
+		}
+		if (self._state.secondaryOpenUs >= 95000LL) {
+			self._state.failure = f"GoalsDrawer.openWindow hitched ({self._state.secondaryOpenUs}us >= 95000us)";
 			secondary.closeWindow();
 			return;
 		}
@@ -106,6 +126,31 @@ class LiveMountStep implements IApplicationWork {
 			return;
 		}
 		self._state.verifiedSecondaryWindow = true;
+
+		/* Verify non-blocking native sheet open/close (#326): must finish well below one watchdog tick. */
+		var sheet = GUI.createWindow("Sheet Timing Probe", 320.0, 180.0);
+		var sheetLabel = GUI.createLabel("Non-blocking sheet");
+		sheet.attachRoot(sheetLabel);
+		long long s0 = MonotonicClock.nanoseconds();
+		sheet.presentSheet(self._primary.window());
+		long long s1 = MonotonicClock.nanoseconds();
+		bool visOpen = sheet.isVisible();
+		long long s2 = MonotonicClock.nanoseconds();
+		sheet.hide();
+		long long s3 = MonotonicClock.nanoseconds();
+		bool visClosed = sheet.isVisible();
+		sheet.close();
+		self._state.sheetOpenUs = (s1 - s0) / 1000LL;
+		self._state.sheetCloseUs = (s3 - s2) / 1000LL;
+		if (!visOpen || visClosed) {
+			self._state.failure = f"sheet visibility mismatch (open={visOpen}, closed={visClosed})";
+			return;
+		}
+		if (self._state.sheetOpenUs >= 20000LL || self._state.sheetCloseUs >= 20000LL) {
+			self._state.failure = f"presentSheet/hide blocked main thread (open={self._state.sheetOpenUs}us, close={self._state.sheetCloseUs}us)";
+			return;
+		}
+		self._state.verifiedSheetLatency = true;
 	}
 
 	@ui
@@ -156,14 +201,22 @@ int main() {
 		commands.registry.add(CommandSpec.action("app.ping", "Ping"), ping);
 
 		var manifest = GoalManifest("btrlive", "1.0.0");
-		var goal = GoalSpec("g.live", "Live Mount Goal", "Verifies real native mount", "p0");
-		goal.journeys.push("j.live");
-		manifest.upsertGoal(goal);
-		var journey = JourneySpec("j.live", "Live Ping Journey");
-		journey.actions.push("app.ping");
-		journey.steps.push(GoalStepSpec("app.ping", "{}"));
-		manifest.upsertJourney(journey);
-		manifest.upsertAction(ActionSpec("app.ping", "Ping", "app.ping", "action", false));
+		for (int g = 0; g < 10; g++) {
+			var goal = GoalSpec(f"g.live.{g}", f"Live Mount Goal {g}", "Verifies virtualized drawer mount", "p0");
+			for (int j = 0; j < 3; j++) {
+				string jid = f"j.live.{g}.{j}";
+				goal.journeys.push(jid);
+				var journey = JourneySpec(jid, f"Live Ping Journey {g}.{j}");
+				for (int a = 0; a < 3; a++) {
+					string aid = f"app.ping.{g}.{j}.{a}";
+					journey.actions.push(aid);
+					journey.steps.push(GoalStepSpec("app.ping", "{}"));
+					manifest.upsertAction(ActionSpec(aid, f"Ping {g}.{j}.{a}", "app.ping", "action", false));
+				}
+				manifest.upsertJourney(journey);
+			}
+			manifest.upsertGoal(goal);
+		}
 
 		var bridge = TelemetryAttach.attach("btrlive", commands, null, "1.0.0", dbPath);
 		var settings = TelemetrySettingsController(bridge);
@@ -206,6 +259,7 @@ int main() {
 			Expect.isTrue(state.verifiedMultiObserver, "multi-observer window state fan-out verified");
 			Expect.isTrue(state.verifiedCancelIsolation, "cancelled observer stops without disturbing peers");
 			Expect.isTrue(state.verifiedSecondaryWindow, "secondary GoalsDrawer.openWindow + closeWindow @ui-safe verified");
+			Expect.isTrue(state.verifiedSheetLatency, "non-blocking presentSheet/hide latency verified");
 		} finally {
 			appScope.cancel();
 			secondScope.cancel();
@@ -214,7 +268,7 @@ int main() {
 			mounted.disposeBindings();
 			bridge.close();
 		}
-		print("PASS: GoalsDrawerLiveMount");
+		print(f"PASS: GoalsDrawerLiveMount (130 rows: open={state.secondaryOpenUs}us, controls={state.secondaryControls}; sheet: open={state.sheetOpenUs}us, close={state.sheetCloseUs}us)");
 		return 0;
 	} finally {
 		Telemetry.setEnabled(false);

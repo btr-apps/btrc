@@ -162,13 +162,47 @@ static void btrcMacApplyViewCursor(NSView *view, NSCursor *cursor) {
 }
 
 - (void)btrcBeginSheet:(NSWindow *)sheet {
-	if (sheet == nil) { return; }
-	[self beginSheet:sheet completionHandler:nil];
+	if (sheet == nil || sheet == self) { return; }
+	/* AppKit's -[NSWindow beginSheet:completionHandler:] and -[NSWindow endSheet:]
+	 * run a hardcoded ~265 ms synchronous slide loop on the main thread (even with
+	 * NSWindowAnimationBehaviorNone and NSWindowResizeTime=0.001), stalling the
+	 * frame loop and tripping UIWatchdogProbe (#326). Present as a positioned
+	 * child window above the parent so open/close finishes in ~1-2 ms while
+	 * staying attached to, moving with, and taking focus above the parent. */
+	sheet.animationBehavior = NSWindowAnimationBehaviorNone;
+	NSRect parentFrame = self.frame;
+	NSRect contentRect = [self contentRectForFrameRect:parentFrame];
+	NSRect sheetFrame = sheet.frame;
+	CGFloat x = parentFrame.origin.x + (parentFrame.size.width - sheetFrame.size.width) * 0.5;
+	CGFloat y = contentRect.origin.y + (contentRect.size.height - sheetFrame.size.height) * 0.5;
+	NSScreen *screen = self.screen != nil ? self.screen : [NSScreen mainScreen];
+	if (screen != nil) {
+		NSRect visible = screen.visibleFrame;
+		if (x + sheetFrame.size.width > NSMaxX(visible)) { x = NSMaxX(visible) - sheetFrame.size.width; }
+		if (x < visible.origin.x) { x = visible.origin.x; }
+		if (y + sheetFrame.size.height > NSMaxY(visible)) { y = NSMaxY(visible) - sheetFrame.size.height; }
+		if (y < visible.origin.y) { y = visible.origin.y; }
+	}
+	[sheet setFrameOrigin:NSMakePoint(floor(x), floor(y))];
+	if (sheet.parentWindow != self) {
+		if (sheet.parentWindow != nil) { [sheet.parentWindow removeChildWindow:sheet]; }
+		[self addChildWindow:sheet ordered:NSWindowAbove];
+	}
+	[sheet makeKeyAndOrderFront:nil];
 }
 
 - (void)btrcEndSheet:(NSWindow *)sheet {
 	if (sheet == nil) { return; }
-	[self endSheet:sheet];
+	if (sheet.parentWindow == self) {
+		[self removeChildWindow:sheet];
+	}
+	if (self.attachedSheet == sheet) {
+		[self endSheet:sheet];
+	}
+	[sheet orderOut:nil];
+	if ([self isVisible] && ![self isMiniaturized] && [NSApp isActive] && ![self isKeyWindow]) {
+		[self makeKeyWindow];
+	}
 }
 
 - (NSString *)btrcPromptTitle:(NSString *)title message:(NSString *)message defaultValue:(NSString *)defaultValue placeholder:(NSString *)placeholder confirmLabel:(NSString *)confirmLabel cancelLabel:(NSString *)cancelLabel {

@@ -52,6 +52,8 @@ import Library.UI.Layout;
 import Library.UI.Native;
 import Library.UI.Native.AccessibilityTree;
 import Library.UI.Native.BackgroundDispatch;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.RecycledViewList;
 import Library.UI.Prefabs.PrefabSupport;
 import Library.UI.Prefabs.TelemetryAttach;
 import Library.UI.Prefabs.TelemetrySettingsRow;
@@ -349,6 +351,312 @@ class GoalsEventRowBuilder implements IUIStringItemBuilder {
 
 	/// Builds a monospaced label for trace line `item` at `index`.
 	public IUINode build(string item, int index) { return UI.text(item).font(11.0, false, true).wrap().id(f"goals.event.{index}"); }
+}
+
+/// Reusable native button slot owned by `GoalsButtonRecycledRows`, updated in-place on `bind`.
+class GoalsRecycledButtonSlot implements IButtonAction {
+	/// Native subtle button reused across logical rows.
+	public IButton button;
+	/// Currently bound logical row index, or `-1` when unbound.
+	public int boundIndex = -1;
+	/// Currently displayed button title to skip redundant native updates.
+	public string boundTitle = "";
+	private GoalsDrawerController _controller;
+	private bool _isSession;
+
+	/// Creates a recycled button slot bound to `controller`.
+	///
+	/// @param button reusable native button control
+	/// @param controller drawer controller receiving row selection
+	/// @param isSession true for session rows, false for goal-tree rows
+	public GoalsRecycledButtonSlot(IButton button, GoalsDrawerController controller, bool isSession) {
+		self.button = button;
+		self._controller = controller;
+		self._isSession = isSession;
+	}
+
+	/// Dispatches row selection for the currently bound index on `@ui`.
+	@ui public void invoke() {
+		if (self.boundIndex < 0) { return; }
+		if (self._isSession) {
+			self._controller.selectSessionAsync(self.boundIndex);
+		} else {
+			self._controller.selectGoalRow(self.boundIndex);
+		}
+	}
+}
+
+/// `IRecycledRows` source backing `GoalsDrawer`'s goal tree and sessions list with O(visible) native buttons.
+class GoalsButtonRecycledRows implements IRecycledRows {
+	private GoalsDrawerController _controller;
+	private StateCell<Vector<string>> _itemsCell;
+	private bool _isSession;
+	private double _rowHeight;
+	private CallbackScope _scope = CallbackScope();
+	private Vector<GoalsRecycledButtonSlot> _slots = [];
+
+	/// Creates a recycled button row source reading `itemsCell`.
+	///
+	/// @param controller drawer controller receiving row selection
+	/// @param itemsCell reactive vector of formatted row labels
+	/// @param isSession true for session rows, false for goal-tree rows
+	/// @param rowHeight fixed row height in logical points
+	public GoalsButtonRecycledRows(GoalsDrawerController controller, StateCell<Vector<string>> itemsCell, bool isSession, double rowHeight = 28.0) {
+		self._controller = controller;
+		self._itemsCell = itemsCell;
+		self._isSession = isSession;
+		self._rowHeight = rowHeight > 0.0 ? rowHeight : 28.0;
+	}
+
+	/// Total logical row count in `itemsCell`.
+	public int count() { return self._itemsCell.peek().length; }
+
+	/// Single homogeneous row kind (`0`).
+	public int kind(int index) {
+		(void)index;
+		return 0;
+	}
+
+	/// Fixed row height in logical points.
+	public double height(int index) {
+		(void)index;
+		return self._rowHeight;
+	}
+
+	/// Stable logical row key.
+	public long long key(int index) { return (long long)index; }
+
+	/// Allocates one reusable subtle button slot once per visible row.
+	public IView create(int kind) {
+		(void)kind;
+		IButton button = GUI.createButton("");
+		button.setRole(BUTTON_ROLE_SUBTLE);
+		button.setFont(12.0);
+		var slot = GoalsRecycledButtonSlot(button, self._controller, self._isSession);
+		button.onAction(slot, self._scope);
+		self._slots.push(slot);
+		return button;
+	}
+
+	private GoalsRecycledButtonSlot? findSlot(IView view) {
+		for (int i = 0; i < self._slots.length; i++) {
+			var entry = self._slots.get(i);
+			if (entry.button == view) { return entry; }
+		}
+		return null;
+	}
+
+	/// Updates the reused native button title and bound row index in-place.
+	@ui public void bind(IView slot, int kind, int index) {
+		(void)kind;
+		var entry = self.findSlot(slot);
+		if (entry == null) { return; }
+		Vector<string> items = self._itemsCell.peek();
+		if (index < 0 || index >= items.length) {
+			entry.boundIndex = -1;
+			if (!entry.boundTitle.isEmpty()) {
+				entry.boundTitle = "";
+				entry.button.setTitle("");
+			}
+			return;
+		}
+		entry.boundIndex = index;
+		string label = items.get(index);
+		if (entry.boundTitle != label) {
+			entry.boundTitle = label;
+			entry.button.setTitle(label);
+		}
+	}
+
+	/// Clears the bound row index when a slot scrolls out of view.
+	@ui public void unbind(IView slot, int kind, int index) {
+		(void)kind;
+		(void)index;
+		var entry = self.findSlot(slot);
+		if (entry != null) { entry.boundIndex = -1; }
+	}
+
+	/// Number of recycled native button slots currently allocated for the visible viewport.
+	public int slotCount() { return self._slots.length; }
+
+	/// Cancels action callbacks for every recycled button slot.
+	public void disposeSlots() {
+		self._scope.cancel();
+		self._slots = [];
+	}
+}
+
+/// Reusable native label slot owned by `GoalsEventRecycledRows`, updated in-place on `bind`.
+class GoalsRecycledEventSlot {
+	/// Native monospaced label reused across trace event lines.
+	public ILabel label;
+	/// Currently displayed trace text to skip redundant native updates.
+	public string boundText = "";
+
+	/// Wraps reusable native label `label`.
+	public GoalsRecycledEventSlot(ILabel label) { self.label = label; }
+}
+
+/// `IRecycledRows` source backing `GoalsDrawer`'s trace event list with O(visible) native labels.
+class GoalsEventRecycledRows implements IRecycledRows {
+	private StateCell<Vector<string>> _itemsCell;
+	private double _rowHeight;
+	private Vector<GoalsRecycledEventSlot> _slots = [];
+
+	/// Creates a recycled trace-event row source reading `itemsCell`.
+	///
+	/// @param itemsCell reactive vector of formatted event lines
+	/// @param rowHeight fixed row height in logical points
+	public GoalsEventRecycledRows(StateCell<Vector<string>> itemsCell, double rowHeight = 22.0) {
+		self._itemsCell = itemsCell;
+		self._rowHeight = rowHeight > 0.0 ? rowHeight : 22.0;
+	}
+
+	/// Total trace line count.
+	public int count() { return self._itemsCell.peek().length; }
+
+	/// Single homogeneous row kind (`0`).
+	public int kind(int index) {
+		(void)index;
+		return 0;
+	}
+
+	/// Fixed row height in logical points.
+	public double height(int index) {
+		(void)index;
+		return self._rowHeight;
+	}
+
+	/// Stable logical row key.
+	public long long key(int index) { return (long long)index; }
+
+	/// Allocates one reusable monospaced label slot once per visible row.
+	public IView create(int kind) {
+		(void)kind;
+		ILabel label = GUI.createLabel("");
+		label.setFont(11.0, false);
+		label.setMonospacedDigits(true);
+		self._slots.push(GoalsRecycledEventSlot(label));
+		return label;
+	}
+
+	private GoalsRecycledEventSlot? findSlot(IView view) {
+		for (int i = 0; i < self._slots.length; i++) {
+			var entry = self._slots.get(i);
+			if (entry.label == view) { return entry; }
+		}
+		return null;
+	}
+
+	/// Updates the reused native label text in-place.
+	@ui public void bind(IView slot, int kind, int index) {
+		(void)kind;
+		var entry = self.findSlot(slot);
+		if (entry == null) { return; }
+		Vector<string> items = self._itemsCell.peek();
+		string text = (index >= 0 && index < items.length) ? items.get(index) : "";
+		if (entry.boundText != text) {
+			entry.boundText = text;
+			entry.label.setText(text);
+		}
+	}
+
+	/// Releases row binding when a slot leaves the visible window.
+	@ui public void unbind(IView slot, int kind, int index) {
+		(void)slot;
+		(void)kind;
+		(void)index;
+	}
+
+	/// Clears tracked slot references on unmount.
+	public void disposeSlots() { self._slots = []; }
+}
+
+/// Reactive binding keeping a `GoalsDrawer` `RecycledViewList` synchronized with its `StateCell<Vector<string>>`.
+class GoalsRecycledListBinding implements IReactiveObserver, IUIDisposable {
+	private RecycledViewList? _list;
+	private StateCell<Vector<string>>? _itemsCell;
+	private GoalsButtonRecycledRows? _buttonRows;
+	private GoalsEventRecycledRows? _eventRows;
+	private UIMountStats? _stats;
+	private int _subscriptionId = 0;
+
+	/// Subscribes `list` to `itemsCell` and tracks optional row-source cleanup.
+	public GoalsRecycledListBinding(RecycledViewList list, StateCell<Vector<string>> itemsCell, GoalsButtonRecycledRows? buttonRows, GoalsEventRecycledRows? eventRows, UIMountStats stats) {
+		self._list = list;
+		self._itemsCell = itemsCell;
+		self._buttonRows = buttonRows;
+		self._eventRows = eventRows;
+		self._stats = stats;
+		self._subscriptionId = itemsCell.subscribe(self);
+	}
+
+	/// Reloads visible recycled slots when the backing labels vector changes.
+	public void onStateChanged() {
+		var list = self._list;
+		if (list != null) {
+			list.reload(true);
+			var stats = self._stats;
+			if (stats != null) { stats.recordPatch(); }
+		}
+	}
+
+	/// Unsubscribes and closes the native `RecycledViewList` and slot scopes.
+	public void dispose() {
+		var cell = self._itemsCell;
+		if (cell != null && self._subscriptionId > 0) {
+			cell.unsubscribe(self._subscriptionId);
+			self._subscriptionId = 0;
+		}
+		var list = self._list;
+		self._list = null;
+		if (list != null) { (void)list.close(); }
+		var buttonRows = self._buttonRows;
+		self._buttonRows = null;
+		if (buttonRows != null) { buttonRows.disposeSlots(); }
+		var eventRows = self._eventRows;
+		self._eventRows = null;
+		if (eventRows != null) { eventRows.disposeSlots(); }
+		self._itemsCell = null;
+		self._stats = null;
+	}
+}
+
+/// Declarative `IUINode` mounting a viewport-sized `RecycledViewList` for `GoalsDrawer` lists.
+class GoalsRecycledListNode implements IUINode {
+	private StateCell<Vector<string>> _itemsCell;
+	private IRecycledRows _rows;
+	private GoalsButtonRecycledRows? _buttonRows;
+	private GoalsEventRecycledRows? _eventRows;
+	private double _width;
+	private double _height;
+	private UINodeStyle _style = UINodeStyle();
+
+	/// Creates a virtualized list node sized to `width` x `height` logical points.
+	public GoalsRecycledListNode(StateCell<Vector<string>> itemsCell, IRecycledRows rows, GoalsButtonRecycledRows? buttonRows, GoalsEventRecycledRows? eventRows, double width, double height) {
+		self._itemsCell = itemsCell;
+		self._rows = rows;
+		self._buttonRows = buttonRows;
+		self._eventRows = eventRows;
+		self._width = width;
+		self._height = height;
+		self._style.setSize(width, height);
+	}
+
+	/// Assigns a lookup ID retrievable from `MountedWindow.viewById`.
+	public GoalsRecycledListNode id(string value) {
+		self._style.setId(value);
+		return self;
+	}
+
+	/// Mounts one `RecycledViewList` sized via deferred arrange so only visible rows are instantiated.
+	public IView mount(UIMountContext context) {
+		var list = RecycledViewList(self._rows);
+		var binding = GoalsRecycledListBinding(list, self._itemsCell, self._buttonRows, self._eventRows, context.stats());
+		context.track(binding);
+		context.stats().recordNativeControl();
+		return self._style.apply(list.root(), context);
+	}
 }
 
 /// One flattened row in the `Goal -> Journey -> Action` coverage tree.
@@ -1203,7 +1511,8 @@ class GoalsDrawer {
 		], 8.0, 0.0);
 		var summaryLabel = UI.label(GoalsCellText(controller.summaryText)).font(13.0, true, false).wrap().id("goals.summary");
 		var playbackLabel = UI.label(GoalsCellText(controller.playbackStatusText)).secondary().font(12.0, false, true).wrap().id("goals.playback_status");
-		var goalTree = UI.scrollView(UI.forEach(controller.goalRowLabels, GoalsTreeRowBuilder(controller), 4.0).id("goals.tree"), 680.0, 220.0).size(700.0, 220.0).id("goals.tree_scroll");
+		var goalRows = GoalsButtonRecycledRows(controller, controller.goalRowLabels, false, 28.0);
+		var goalTree = GoalsRecycledListNode(controller.goalRowLabels, goalRows, goalRows, null, 700.0, 220.0).id("goals.tree");
 
 		var inspectorRow = UI.row([
 			UI.textField(controller.editTitle, "Node title").id("goals.edit_title"),
@@ -1218,8 +1527,10 @@ class GoalsDrawer {
 			UI.button("Flag Gap", GoalsDrawerButtonAction(controller, 8)).destructive().id("goals.flag_gap"),
 		], 8.0, 0.0);
 		var goalsPane = UI.when(GoalsIntEqualsProvider(controller.activeTab, 0), UI.column([goalTree, inspectorRow, markerRow], 8.0, 0.0));
-		var sessionsList = UI.scrollView(UI.forEach(controller.sessionRowLabels, GoalsSessionRowBuilder(controller), 4.0).id("goals.sessions_list"), 680.0, 120.0).size(700.0, 120.0);
-		var eventsList = UI.scrollView(UI.forEach(controller.eventRowLabels, GoalsEventRowBuilder(), 2.0).id("goals.events_list"), 680.0, 160.0).size(700.0, 160.0);
+		var sessionRows = GoalsButtonRecycledRows(controller, controller.sessionRowLabels, true, 28.0);
+		var sessionsList = GoalsRecycledListNode(controller.sessionRowLabels, sessionRows, sessionRows, null, 700.0, 120.0).id("goals.sessions_list");
+		var eventRows = GoalsEventRecycledRows(controller.eventRowLabels, 22.0);
+		var eventsList = GoalsRecycledListNode(controller.eventRowLabels, eventRows, null, eventRows, 700.0, 160.0).id("goals.events_list");
 		var sessionsPane = UI.when(GoalsIntEqualsProvider(controller.activeTab, 1), UI.column([UI.text("Recent Local Sessions").font(12.0, true, false), sessionsList, UI.text("Session Event Trace").font(12.0, true, false), eventsList], 6.0, 0.0));
 		var feedbackLabel = UI.label(GoalsCellText(controller.feedbackText)).secondary().font(11.0, false, true).wrap().id("goals.feedback");
 		Vector<IUINode> sections = [];

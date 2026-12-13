@@ -1562,6 +1562,9 @@ class UIForEach implements IUINode {
 	/// Reports whether this list mounts through `RecycledViewList`.
 	public bool isVirtualized() { return self._virtualized || (!self._horizontal && self._itemsCell.peek().length > UI_FOREACH_VIRTUALIZE_THRESHOLD); }
 
+	/// Sets an explicit logical size on the mounted list container.
+	public UIForEach size(double width, double height) { self._style.setSize(width, height); return self; }
+
 	/// Assigns a lookup ID retrievable from `MountedWindow.viewById`.
 	public UIForEach id(string value) { self._style.setId(value); return self; }
 
