@@ -91,7 +91,7 @@ interface IUserspaceFileSystem {
 	/// one lookup that the kernel later gives back through `forget`.
 	///
 	/// @param name one path component, never empty
-	void lookup(UserspaceEntryReply reply, long parent, string name);
+	@blocking(io) void lookup(UserspaceEntryReply reply, long parent, string name);
 
 	/// Takes back `count` lookups of `node`.
 	///
@@ -120,7 +120,7 @@ interface IUserspaceFileSystem {
 	/// there.
 	///
 	/// @param handle the open file's handle, as `open` answered it
-	void read(UserspaceDataReply reply, long node, long handle, long offset, int size);
+	@blocking(io) void read(UserspaceDataReply reply, long node, long handle, long offset, int size);
 
 	/// Closes an open file: its last use is gone, so its handle may be released.
 	void close(UserspaceDoneReply reply, long node, long handle);
@@ -136,7 +136,7 @@ interface IUserspaceFileSystem {
 	/// @param handle the handle `openDirectory` answered
 	/// @param offset 0 for the start, otherwise the `next` of the last name the
 	/// kernel took
-	void list(UserspaceListReply reply, long node, long handle, long offset);
+	@blocking(io) void list(UserspaceListReply reply, long node, long handle, long offset);
 
 	/// Closes a directory opened with `openDirectory`.
 	void closeDirectory(UserspaceDoneReply reply, long node, long handle);
@@ -206,7 +206,7 @@ interface IUserspaceWriter {
 	/// @param permissions the new file's permission bits, with the caller's umask
 	/// already applied
 	/// @param flags the `open` flags the caller gave
-	void create(UserspaceCreateReply reply, long parent, string name, int permissions, int flags);
+	@blocking(io) void create(UserspaceCreateReply reply, long parent, string name, int permissions, int flags);
 
 	/// Writes `data` to an open file at `offset`.
 	///
@@ -224,7 +224,7 @@ interface IUserspaceWriter {
 	///
 	/// @param permissions the new directory's permission bits, with the caller's
 	/// umask already applied
-	void makeDirectory(UserspaceEntryReply reply, long parent, string name, int permissions);
+	@blocking(io) void makeDirectory(UserspaceEntryReply reply, long parent, string name, int permissions);
 
 	/// Removes a name that is not a directory, as `unlink` asks.
 	void remove(UserspaceDoneReply reply, long parent, string name);
@@ -261,11 +261,11 @@ interface IUserspaceLinker {
 	void readLink(UserspaceDataReply reply, long node);
 
 	/// Makes a symbolic link `name` in `parent` that points to `target`.
-	void symbolicLink(UserspaceEntryReply reply, long parent, string name, string target);
+	@blocking(io) void symbolicLink(UserspaceEntryReply reply, long parent, string name, string target);
 
 	/// Gives the existing `node` another name, `newName` in `newParent`: a hard
 	/// link.
-	void link(UserspaceEntryReply reply, long node, long newParent, string newName);
+	@blocking(io) void link(UserspaceEntryReply reply, long node, long newParent, string newName);
 }
 
 /// The operations of a file system with extended attributes.
@@ -355,7 +355,7 @@ interface IUserspaceMount {
 	/// Takes one request and calls the file system with it.
 	///
 	/// @returns false once the mount is gone
-	bool step();
+	@blocking(io) bool step();
 
 	/// Whether the mount is still in place.
 	///

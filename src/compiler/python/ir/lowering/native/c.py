@@ -15,6 +15,7 @@ from src.compiler.python.ir.nodes import (
     IRCall,
     IRCast,
     IRDeref,
+    IRExpr,
     IRExprStmt,
     IRFieldAccess,
     IRFunctionDecl,
@@ -326,7 +327,7 @@ class CNativeLowerer:
                                 IRBinOp(pointer, "!=", IRLiteral("NULL")), "||", IRBinOp(length, "==", IRLiteral("0"))
                             ),
                         ),
-                        IRBlock([IRAssign(result, IRCall("Bytes_fromRaw", [IRCast(CType("char*"), pointer), length]))]),
+                        IRBlock([IRAssign(result, self._bytes_from_raw(IRCast(CType("char*"), pointer), length))]),
                     ),
                 ]
             )
@@ -768,7 +769,7 @@ class CNativeLowerer:
                 IRExprStmt(
                     self._lifetime.replace_edge_value(
                         IRFieldAccess(owner, snapshot.byte_field, arrow=True),
-                        IRCall("Bytes_fromRaw", [IRCast(CType("char*"), plane[0]), IRCast(CType("int"), plane[1])]),
+                        self._bytes_from_raw(IRCast(CType("char*"), plane[0]), IRCast(CType("int"), plane[1])),
                         TypeExpr(base="Bytes", pointer_depth=1),
                         owner,
                         adopt=True,
@@ -776,6 +777,11 @@ class CNativeLowerer:
                 )
             )
         statements.extend([*releases, *cleanup, IRReturn(owner)])
+
+    def _bytes_from_raw(self, pointer: IRExpr, length: IRExpr) -> IRExpr:
+        # Typed here: a module unit that lowers this adapter need not define Bytes.
+        call = IRCall("Bytes_fromRaw", [pointer, length])
+        return self._exceptions.native_value(call, self._types.render(TypeExpr(base="Bytes", pointer_depth=1)))
 
     def _native_snapshot_span(self, paths, arguments, statements, failure):
         length_path = paths[1]

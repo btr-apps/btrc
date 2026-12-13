@@ -2004,6 +2004,7 @@ class AspectWeaver {
 		c.isUi = src.isUi;
 		c.uiBlocking = src.uiBlocking;
 		c.isNothrow = src.isNothrow;
+		c.isNoreturn = src.isNoreturn;
 		c.isNoalloc = src.isNoalloc;
 		c.isAllocArena = src.isAllocArena;
 		c.keepReturn = src.keepReturn;

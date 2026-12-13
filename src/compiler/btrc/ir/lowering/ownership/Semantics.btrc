@@ -645,6 +645,7 @@ class OwnershipSemantics {
 		retained.push(storage.managed && !rootOwned);
 	}
 
+	@noreturn
 	public void failOpaqueOperand(Node expression, string operation, bool typedDeclaration) {
 		int line = self.context.sourceLineFor(expression.line);
 		if (typedDeclaration) {

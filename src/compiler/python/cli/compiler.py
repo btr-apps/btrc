@@ -9,6 +9,7 @@ import secrets
 import stat
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TextIO
 
 from ..application.compiler import Compiler, CompilerInputIdentity, CompilerOutputPublicationPort
@@ -81,6 +82,11 @@ class CompilerCommand:
             "--module-units",
             action="store_true",
             help="With --emit-units, lower and emit one unit per source compilation group",
+        )
+        parser.add_argument(
+            "--emit-summaries",
+            metavar="DIR",
+            help="With --module-units, write each compilation group's summary file into DIR",
         )
         parser.add_argument(
             "--jobs",
@@ -339,11 +345,12 @@ class CompilerCommand:
             parser.error("the following arguments are required: input")
         if args.module_units and args.emit_units is None:
             parser.error("--module-units requires --emit-units")
-        if args.jobs is not None:
-            # Read as btrcc reads it: one or two decimal digits, 1 to 64.
-            if not (args.jobs.isascii() and args.jobs.isdigit() and len(args.jobs) <= 2 and 1 <= int(args.jobs) <= 64):
-                parser.error("--jobs requires a worker count from 1 to 64")
-            args.jobs = int(args.jobs)
+        if args.emit_summaries is not None and not args.module_units:
+            parser.error("--emit-summaries requires --module-units")
+        if args.jobs is not None and not args.module_units:
+            parser.error("--jobs requires --module-units")
+        if args.jobs is not None and not 1 <= args.jobs <= 64:
+            parser.error("--jobs requires a worker count from 1 to 64")
         target = self._selected_target(args.target)
         gpu_target = self._selected_gpu_target(args.gpu_target, target, args.freestanding, args.gpu_metallib)
 
@@ -361,7 +368,8 @@ class CompilerCommand:
             warn_nullable=args.warn_nullable,
             verify_opt=args.verify_opt,
             use_ast_cache=not args.no_cache and not args.debug,
-            use_cache=not args.no_cache,
+            # Summaries come from this compile's own analysis, never a cache.
+            use_cache=not args.no_cache and args.emit_summaries is None,
             map_stdlib_positions=True,
             debug=args.debug,
             freestanding=args.freestanding,
@@ -380,6 +388,7 @@ class CompilerCommand:
             gpu_unchecked=args.gpu_unchecked,
             gpu_target=gpu_target,
             gpu_metallib=args.gpu_metallib,
+            summaries_dir=args.emit_summaries,
         )
 
         result = self.compiler.compile(input_source, args.input, options)
@@ -447,6 +456,10 @@ class CompilerCommand:
             outputs.append((args.emit_link_plan, result.native_plan.canonical_json()))
             roles.append("link-plan")
         self._file_io.write_outputs(outputs, prepared=prepared, roles=roles)
+        if args.emit_summaries is not None:
+            os.makedirs(args.emit_summaries, exist_ok=True)
+            for name, data in result.summary_files.items():
+                Path(args.emit_summaries, name).write_bytes(data)
 
         if args.freestanding:
             rt_path = os.path.join(os.path.dirname(out_path) or ".", "btrc_rt.h")

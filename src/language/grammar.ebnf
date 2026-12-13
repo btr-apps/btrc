@@ -134,6 +134,7 @@
     blocking      -- declares a blocking UI effect category on a function or method
     noThrow       -- requires a transitively non-throwing function or method body
     nothrow       -- legacy alias for @noThrow
+    noreturn      -- declares that no call to the function or method returns; its body must diverge
     noalloc       -- legacy alias for @alloc(none)
     alloc         -- @alloc(none) forbids allocation; @alloc(arena) permits arena/pool allocation only
     resource      -- marks a resource class whose owned locals must be closed, returned, or stored on all paths
@@ -309,9 +310,17 @@
 
   effect_annotation = "@noThrow"
                     | "@nothrow"
+                    | "@noreturn"
                     | "@noalloc"
                     | "@alloc" "(" ( "none" | "arena" ) ")"
                       (* "@noThrow" (legacy "@nothrow") rejects any reachable throw leaving the callable.
+                         "@noreturn" declares that no call returns: every path through the body
+                         ends in a throw or in a call that never returns, an override of a
+                         "@noreturn" method is "@noreturn" too, and a dispatched call
+                         ("self.m()", "self.field.m()") diverges only when the method it
+                         resolves to is declared "@noreturn". It applies to functions and
+                         non-constructor class methods (an abstract one included), not to
+                         interface method signatures.
                          "@alloc(none)" (legacy "@noalloc") forbids heap/ARC/string/collection allocation transitively.
                          "@alloc(arena)" permits Arena/BufferPool allocation while forbidding
                          arbitrary heap allocation. *) ;
@@ -377,10 +386,23 @@
                    "{" { method_signature } "}"
                    (* Generic interfaces (interface Box<T>) are supported. *) ;
 
-  method_signature = [ "@ui" ] [ "keep" ] type_expr IDENT "(" param_list ")" ";"
+  method_signature = { signature_annotation } [ "keep" ] type_expr IDENT "(" param_list ")" ";"
                      (* "@ui" makes every implementing class method a @ui root
                         unless that implementation carries @ui(blocking). "keep"
                         marks the returned value as keep-retained. *) ;
+
+  signature_annotation = "@ui"
+                       | "@blocking" "(" IDENT ")"
+                       | "@noThrow" | "@nothrow"
+                       | "@noalloc"
+                       | "@alloc" "(" ( "none" | "arena" ) ")"
+                       | decorator
+                         (* A call through the interface has exactly these effects.
+                            Every implementation blocks only in the declared
+                            category and repeats "@noThrow", "@noalloc" and
+                            "@alloc(arena)"; a sub-interface that redeclares the
+                            method repeats them too. Any other annotation is refused:
+                            "'@x' is not allowed on interface method signatures". *) ;
 
   -- ----------------------------------------------------------------
   -- Struct declaration

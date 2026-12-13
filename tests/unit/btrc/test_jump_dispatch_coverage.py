@@ -40,7 +40,7 @@ EXCEPTIONS = {
     "btrc/analyzer/Generics.btrc:GenericSpecializer.genericClosureWalkNode": "Discovers generic call/conversion demands in structural children, independently of completion.",
     "btrc/analyzer/Declarations.btrc:DeclarationRegistry.ownedTransferParameters": "Only leading consumes and an optional final void return qualify; every other statement rejects the proof.",
     "btrc/analyzer/Expressions.btrc:ExpressionTypeResolver.inferredLambdaReturnInStatement": "Finds the first syntactic return type; completion is owned by ControlFlowValidator.",
-    "btrc/analyzer/validation/Borrows.btrc:BorrowValidator.rawParamStmtSafe": "Proves all expression uses nonescaping; jumps and labels carry no parameter value.",
+    "btrc/analyzer/validation/Borrows.btrc:BorrowValidator.rawParamNodeSafe": "Proves all expression uses nonescaping; jumps and labels carry no parameter value.",
     "btrc/analyzer/validation/ControlFlow.btrc:ControlFlowValidator.containsLoopBreak": "Finds only break targeting this loop; goto exits belong to the callable jump index.",
     "btrc/ir/optimization/JavaAdapters.btrc:JavaAdapterValidator.kindName": "Formats an already rejected JNI-adapter statement; unknown kinds retain the generic diagnostic.",
     "python/analyzer/realtime.py:VerifiabilityAnalyzer._scan_nothrow_stmt": "Scans statement effects for @nothrow; goto carries no throw effect.",

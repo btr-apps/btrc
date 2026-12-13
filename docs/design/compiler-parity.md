@@ -142,19 +142,103 @@ lost its facts at a loop's first unknown store, a warning `btrcc` never printed
 
 A call can be known never to return: a hosted function listed in
 `hosted_abi.toml`'s `noreturn` set (`exit`, `abort`, `_Exit`, `quick_exit`,
-`longjmp`, `pthread_exit`), or a source function or method every path of whose
-body ends in a `throw` or in such a call. The second set is the least fixed
-point over a syntactic call graph: `f()` names a top-level function, `C.m()` a
-static method of class `C`, and `self.m()` every implementation a subclass can
-dispatch to; a local binding of the same name shadows the callee. Code after a
-return, a throw or such a call is unreachable and reports nothing, and a
-branch that never completes adds no facts to the code after it, so
-`if (x == null) { TypeValidator.fail(...); }` proves `x` afterwards. btrc has
-no `_Noreturn` marker of its own; `_Noreturn` stays a reserved C spelling.
+`longjmp`, `pthread_exit`), a function or method declared `@noreturn`, or a
+top-level function or static method every path of whose body ends in a
+`throw` or in such a call. The inferred set is the least fixed point over a
+syntactic call graph: `f()` names a top-level function and `C.m()` a static
+method of class `C`; a local binding of the same name shadows the callee. A
+dispatched call, `self.m()` or `self.field.m()`, never returns only when the
+method the receiver's class (or the field's declared class) resolves is
+declared `@noreturn`: no override is consulted, so a subclass a later module
+adds cannot change a caller's analysis (decision R2,
+`docs/design/modular-compilation.md`). Code after a return, a throw or such a
+call is unreachable and reports nothing, and a branch that never completes
+adds no facts to the code after it, so
+`if (x == null) { self.state.fail(...); }` proves `x` afterwards when
+`State.fail` is `@noreturn`. `_Noreturn` stays a reserved C spelling.
+
+`@noreturn` is checked where it is declared. A `@noreturn` body must diverge
+by the same body rule (`@noreturn callable 'C.m' can return`), and an override
+of a `@noreturn` method must be declared `@noreturn`
+(`Override 'D.m' of @noreturn method 'C.m' must be declared @noreturn`); an
+abstract `@noreturn` method has no body to check. Interface method signatures
+take no `@noreturn`: a call through an interface-typed field never diverges.
+The annotation is part of the declaration's interface, so changing it
+revalidates importers, while an override's body is no longer read by any
+caller.
+
+The nullable diagnostics name the annotation that would prove them. Each
+dispatched statement call whose method is not `@noreturn` waits in its
+callable body; the body's next nullable diagnostic takes the waiting calls and
+appends `; add `@noreturn` to `C.m`` for each whose method's body would
+diverge if the dispatched methods it calls were `@noreturn` too (a second
+least fixed point, solved only when a diagnostic asks). Every other nullable
+diagnostic on that diagnostic's line repeats its hint: the two compilers check
+the expressions of one statement in different orders, and grouping by line
+keeps the hinted diagnostics the same. A `@noreturn` body
+that can return names the same way the dispatched methods it relies on.
+`btrcc` journals those answers, which are body facts, with the warning.
 
 In `btrcc` the flow is `NullableFlow`, beside `ControlFlowValidator`, and
 module-unit validation records carry each body's warnings, so a replayed
 record reports what live validation did.
+
+### Effects of dispatched calls
+
+A call through an interface (`store.load()` on an `IStore` value), or through
+a class receiver to an abstract method, takes its effects from the
+declaration it resolves and nothing else (decision R4,
+`docs/design/modular-compilation.md`). Interface method signatures accept
+`@blocking(category)`, `@nothrow`, `@noalloc` (`@alloc(none)`),
+`@alloc(arena)`, `@ui` and custom decorators; `@gpu`, `@realtime`, `@dsp`,
+`@noreturn`, `@requires`, `@ensures`, `@resource`, `@aspect`, `@state` and
+`@effect` are refused with `'@x' is not allowed on interface method
+signatures`, never dropped. A declared effect is part of the interface hash
+only when it is set, so an interface without effects keeps its identity.
+
+- The UI effect analysis sees a dispatched call block in the category its
+  declaration names, sees a `@ui` declaration as safe and an unannotated one
+  as non-blocking. A call through a class receiver to a method with a body
+  still sees that body's inferred effect; overrides are not consulted.
+- `@nothrow`, `@noalloc` and `@alloc(arena)` roots accept a call to an
+  interface or abstract method only when its declaration carries the same
+  promise. Otherwise the existing "reaches forbidden ..." error names the
+  annotation to add: `; declare `@nothrow` on `IJob.run``. A class receiver's
+  method body is analysed as before; overrides are not.
+- Custom effect tags and `requiresCaller` read the resolved declaration's own
+  decorators.
+- `inferredBlockingEffects` and `--warn-unmarked-blocking` count no dispatch
+  edges.
+
+The effects are checked where each override and implementation is written,
+against every declaration it satisfies: the parent class method, and every
+interface declaration of the method the class lists or inherits, including
+one inherited through a parent interface and one a sub-interface redeclares.
+
+- An override that blocks, by declaration or inference, must block only in a
+  category its base covers. A base covers the category it declares; a base
+  class method with a body also covers the category its own body is inferred
+  to block in, a fact of the base's group, which the override's group depends
+  on. Interfaces and abstract methods cover only what they declare. The error
+  names the first declaration that does not cover the category, in the order
+  the class lists or inherits them (the parent class method, then each listed
+  interface followed by the interfaces it extends, then the parent class's):
+  ``declare `@blocking(io)` on `IStore.load`, which `FileStore.load`
+  requires``.
+- An override or implementation of a `@nothrow`, `@noalloc` or
+  `@alloc(arena)` declaration repeats it (`@noalloc` keeps an `@alloc(arena)`
+  promise): `Override 'Job.run' of @nothrow method 'IJob.run' must be
+  declared @nothrow`. A sub-interface that redeclares a method keeps its
+  parent declaration's promises the same way.
+- An override carrying a custom effect tag that a forbidding annotation or a
+  `requiresCaller` names needs its base to carry it:
+  ``declare `@audio` on `IJob.play`, which `Job.play` requires``.
+- `@ui` inheritance is unchanged.
+
+The override checks run whether or not the program has a `@ui` root, since
+another module's root may call the base. The UI effect analysis therefore runs
+for any program with an override, and `btrcc`'s worklist mode seeds every
+override and its base class method besides the `@ui` roots.
 
 ### Callable const layers
 

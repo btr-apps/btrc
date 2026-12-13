@@ -241,11 +241,11 @@ interface IWindow {
 	/// Reports whether the native window currently holds focus.
 	bool isFocused();
 	/// Presents a native alert associated with this window.
-	void showAlert(string title, string message);
+	@blocking(threadWait) void showAlert(string title, string message);
 	/// Shows a modal confirmation dialog with labeled buttons and returns the 0-based chosen button index, or -1 if dismissed.
-	int confirm(string title, string message, Vector<string> buttons);
+	@blocking(threadWait) int confirm(string title, string message, Vector<string> buttons);
 	/// Shows a modal text-input prompt dialog and returns the entered text on confirm, or null when cancelled.
-	string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel");
+	@blocking(threadWait) string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel");
 	/// Begins a nested batch of view updates, deferring implicit animations, layout commits and redraws until the matching `endBatchUpdates()`.
 	void beginBatchUpdates();
 	/// Ends a nested batch of view updates, committing deferred native updates when the outermost batch finishes.

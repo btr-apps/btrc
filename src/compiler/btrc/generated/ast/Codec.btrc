@@ -1,0 +1,1962 @@
+/* Binary AST codec for the self-hosted compiler.
+ *
+ * Auto-generated from src/language/ast.asdl by src/compiler/codegen/ast_binary.py.
+ * DO NOT EDIT BY HAND. The stream primitives, template tracking and body
+ * elision belong to the handwritten AstBinaryWriter and AstBinaryReader
+ * (syntax/AstBinary.btrc). */
+
+import ../../syntax/AstBinary.btrc;
+
+class AstBinaryCodec {
+	class int elidedTag() { return 97; }
+
+	/// Encodes `node` (or a null marker) into `w`.
+	class void encode(AstBinaryWriter w, Node? value) {
+		if (value == null) { w.varint(0ULL); return; }
+		Node node = (Node)value;
+		w.varint((unsigned long long)node.kind);
+		switch (node.kind) {
+			case 1: {
+				w.varint((unsigned long long)node.declarations().length);
+				for item in node.declarations() { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.docComments().length);
+				for item in node.docComments() { AstBinaryCodec.encode(w, item); }
+				break;
+			}
+			case 2: {
+				w.str(node.text);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 3: {
+				AstBinaryCodec.encode(w, node.spec);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 4: {
+				w.varint((node.isAbstract ? 1ULL : 0ULL) | (node.mustClose ? 2ULL : 0ULL) | (node.isAspect ? 4ULL : 0ULL) | (node.isUi ? 8ULL : 0ULL));
+				bool template = node.genericParams().length > 0;
+				if (template) { w.enterTemplate(); }
+				w.str(node.name);
+				w.strList(node.genericParams());
+				w.varint((unsigned long long)node.genericValueParams.length);
+				for item in node.genericValueParams { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.members().length);
+				for item in node.members() { AstBinaryCodec.encode(w, item); }
+				w.optStr(node.parent);
+				w.varint((unsigned long long)node.parentGenericArgs().length);
+				for item in node.parentGenericArgs() { AstBinaryCodec.encode(w, item); }
+				w.strList(node.interfaces());
+				w.str(node.mustCloseMethods);
+				w.str(node.dspMode);
+				w.varint((unsigned long long)node.decorators().length);
+				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				if (template) { w.leaveTemplate(); }
+				break;
+			}
+			case 5: {
+				bool template = node.genericParams().length > 0;
+				if (template) { w.enterTemplate(); }
+				w.str(node.name);
+				w.varint((unsigned long long)node.methods().length);
+				for item in node.methods() { AstBinaryCodec.encode(w, item); }
+				w.optStr(node.parent);
+				w.strList(node.genericParams());
+				w.varint((unsigned long long)node.genericValueParams.length);
+				for item in node.genericValueParams { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.decorators().length);
+				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				if (template) { w.leaveTemplate(); }
+				break;
+			}
+			case 6: {
+				w.varint((node.isRealtime ? 1ULL : 0ULL) | (node.isUi ? 2ULL : 0ULL) | (node.uiBlocking ? 4ULL : 0ULL) | (node.isNothrow ? 8ULL : 0ULL) | (node.isNoreturn ? 16ULL : 0ULL) | (node.isNoalloc ? 32ULL : 0ULL) | (node.isAllocArena ? 64ULL : 0ULL) | (node.keepReturn ? 128ULL : 0ULL));
+				AstBinaryCodec.encode(w, node.returnType);
+				w.str(node.name);
+				w.varint((unsigned long long)node.params().length);
+				for item in node.params() { AstBinaryCodec.encode(w, item); }
+				if (node.bodyNode != null && w.elides(node)) { w.elided(node, 97); }
+				else { AstBinaryCodec.encode(w, node.bodyNode); }
+				AstBinaryCodec.encode(w, node.gpu);
+				w.str(node.dspMode);
+				w.str(node.uiEffect);
+				w.varint((unsigned long long)node.requiresClauses().length);
+				for item in node.requiresClauses() { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.ensuresClauses().length);
+				for item in node.ensuresClauses() { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.decorators().length);
+				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 7: {
+				w.varint((node.isForward ? 1ULL : 0ULL) | (node.isUnion ? 2ULL : 0ULL));
+				w.str(node.name);
+				w.varint((unsigned long long)node.fields().length);
+				for item in node.fields() { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.decorators().length);
+				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 8: {
+				w.str(node.name);
+				w.varint((unsigned long long)node.values().length);
+				for item in node.values() { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.decorators().length);
+				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 9: {
+				w.str(node.name);
+				w.varint((unsigned long long)node.variants().length);
+				for item in node.variants() { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.decorators().length);
+				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 10: {
+				AstBinaryCodec.encode(w, node.original);
+				w.str(node.alias);
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 11: {
+				w.str(node.name);
+				w.strList(node.forbids());
+				w.strList(node.requiresCaller());
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 12: {
+				w.str(node.name);
+				w.varint((unsigned long long)node.args().length);
+				for item in node.args() { AstBinaryCodec.encode(w, item); }
+				w.strList(node.argNames());
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 13: {
+				w.str(node.kind_);
+				w.varint((unsigned long long)node.workgroup().length);
+				for item in node.workgroup() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 14: {
+				w.varint((node.recursive ? 1ULL : 0ULL));
+				break;
+			}
+			case 15: {
+				w.strList(node.names());
+				break;
+			}
+			case 16: {
+				w.strList(node.segments());
+				break;
+			}
+			case 17: {
+				w.str(node.path);
+				break;
+			}
+			case 18: {
+				w.str(node.path);
+				break;
+			}
+			case 19: {
+				w.varint((node.isArray ? 1ULL : 0ULL) | (node.isRegister ? 2ULL : 0ULL) | (node.isAuto ? 4ULL : 0ULL) | (node.isConst ? 8ULL : 0ULL) | (node.isNullable ? 16ULL : 0ULL) | (node.isStatic ? 32ULL : 0ULL) | (node.isExtern ? 64ULL : 0ULL) | (node.isVolatile ? 128ULL : 0ULL));
+				w.str(node.base);
+				w.varint((unsigned long long)node.genericArgs().length);
+				for item in node.genericArgs() { AstBinaryCodec.encode(w, item); }
+				w.zigzag((long long)node.pointerDepth);
+				AstBinaryCodec.encode(w, node.arraySize);
+				w.varint((unsigned long long)node.elements().length);
+				for item in node.elements() { AstBinaryCodec.encode(w, item); }
+				w.zigzag((long long)node.nullableOuterDepth);
+				w.zigzag((long long)node.arrayPointerDepth);
+				AstBinaryCodec.encode(w, node.genericValue);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 20: {
+				w.str(node.name);
+				AstBinaryCodec.encode(w, node.valueType);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 21: {
+				w.varint((node.keep_ ? 1ULL : 0ULL) | (node.specialize ? 2ULL : 0ULL));
+				AstBinaryCodec.encode(w, node.type);
+				w.str(node.name);
+				AstBinaryCodec.encode(w, node.default_);
+				w.str(node.vertexInput);
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 22: {
+				w.varint((node.isPrivateStatic ? 1ULL : 0ULL) | (node.isState ? 2ULL : 0ULL) | (node.isWeak ? 4ULL : 0ULL));
+				w.str(node.access);
+				AstBinaryCodec.encode(w, node.type);
+				w.str(node.name);
+				AstBinaryCodec.encode(w, node.initializer);
+				w.varint((unsigned long long)node.decorators().length);
+				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 23: {
+				w.varint((node.isPrivateStatic ? 1ULL : 0ULL) | (node.isConstructor ? 2ULL : 0ULL) | (node.isRealtime ? 4ULL : 0ULL) | (node.isUi ? 8ULL : 0ULL) | (node.uiBlocking ? 16ULL : 0ULL) | (node.isNothrow ? 32ULL : 0ULL) | (node.isNoreturn ? 64ULL : 0ULL) | (node.isNoalloc ? 128ULL : 0ULL) | (node.isAllocArena ? 256ULL : 0ULL) | (node.isAbstract ? 512ULL : 0ULL) | (node.isOverride ? 1024ULL : 0ULL) | (node.keepReturn ? 2048ULL : 0ULL));
+				bool template = node.genericParams().length > 0;
+				if (template) { w.enterTemplate(); }
+				w.str(node.access);
+				AstBinaryCodec.encode(w, node.returnType);
+				w.str(node.name);
+				w.strList(node.genericParams());
+				w.varint((unsigned long long)node.genericValueParams.length);
+				for item in node.genericValueParams { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.params().length);
+				for item in node.params() { AstBinaryCodec.encode(w, item); }
+				if (node.bodyNode != null && w.elides(node)) { w.elided(node, 97); }
+				else { AstBinaryCodec.encode(w, node.bodyNode); }
+				AstBinaryCodec.encode(w, node.gpu);
+				w.str(node.dspMode);
+				w.str(node.uiEffect);
+				w.varint((unsigned long long)node.requiresClauses().length);
+				for item in node.requiresClauses() { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.ensuresClauses().length);
+				for item in node.ensuresClauses() { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.decorators().length);
+				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				if (template) { w.leaveTemplate(); }
+				break;
+			}
+			case 24: {
+				w.varint((node.isPrivateStatic ? 1ULL : 0ULL) | (node.hasGetter ? 2ULL : 0ULL) | (node.hasSetter ? 4ULL : 0ULL));
+				w.str(node.access);
+				AstBinaryCodec.encode(w, node.type);
+				w.str(node.name);
+				if (node.getterBody != null && w.elides(node)) { w.elided(node, 97); }
+				else { AstBinaryCodec.encode(w, node.getterBody); }
+				if (node.setterBody != null && w.elides(node)) { w.elided(node, 97); }
+				else { AstBinaryCodec.encode(w, node.setterBody); }
+				w.varint((unsigned long long)node.decorators().length);
+				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 25: {
+				w.varint((node.isUi ? 1ULL : 0ULL) | (node.isNothrow ? 2ULL : 0ULL) | (node.isNoalloc ? 4ULL : 0ULL) | (node.isAllocArena ? 8ULL : 0ULL) | (node.keepReturn ? 16ULL : 0ULL));
+				AstBinaryCodec.encode(w, node.returnType);
+				w.str(node.name);
+				w.varint((unsigned long long)node.params().length);
+				for item in node.params() { AstBinaryCodec.encode(w, item); }
+				w.str(node.uiEffect);
+				w.varint((unsigned long long)node.decorators().length);
+				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 26: {
+				w.str(node.name);
+				AstBinaryCodec.encode(w, node.valueNode);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 27: {
+				w.str(node.name);
+				w.varint((unsigned long long)node.params().length);
+				for item in node.params() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 28: {
+				w.varint((node.isPosition ? 1ULL : 0ULL) | (node.isFlat ? 2ULL : 0ULL));
+				AstBinaryCodec.encode(w, node.type);
+				w.str(node.name);
+				AstBinaryCodec.encode(w, node.valueNode);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 29: {
+				w.varint((node.isUnion ? 1ULL : 0ULL));
+				w.varint((unsigned long long)node.fields().length);
+				for item in node.fields() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 30: {
+				w.varint((unsigned long long)node.statements().length);
+				for item in node.statements() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 31: {
+				w.varint((node.isState ? 1ULL : 0ULL) | (node.isWeak ? 2ULL : 0ULL));
+				AstBinaryCodec.encode(w, node.type);
+				w.str(node.name);
+				AstBinaryCodec.encode(w, node.initializer);
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 32: {
+				AstBinaryCodec.encode(w, node.valueNode);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 33: {
+				AstBinaryCodec.encode(w, node.condition);
+				AstBinaryCodec.encode(w, node.thenBlock);
+				AstBinaryCodec.encode(w, node.elseBlock);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 34: {
+				AstBinaryCodec.encode(w, node.condition);
+				AstBinaryCodec.encode(w, node.bodyNode);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 35: {
+				AstBinaryCodec.encode(w, node.bodyNode);
+				AstBinaryCodec.encode(w, node.condition);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 36: {
+				w.str(node.varName);
+				w.optStr(node.varName2);
+				AstBinaryCodec.encode(w, node.iterable);
+				AstBinaryCodec.encode(w, node.bodyNode);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 37: {
+				AstBinaryCodec.encode(w, node.init);
+				AstBinaryCodec.encode(w, node.condition);
+				AstBinaryCodec.encode(w, node.update);
+				AstBinaryCodec.encode(w, node.bodyNode);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 38: {
+				w.str(node.varName);
+				AstBinaryCodec.encode(w, node.iterable);
+				AstBinaryCodec.encode(w, node.bodyNode);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 39: {
+				AstBinaryCodec.encode(w, node.valueNode);
+				w.varint((unsigned long long)node.cases().length);
+				for item in node.cases() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 40: {
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 41: {
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 42: {
+				AstBinaryCodec.encode(w, node.expr);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 43: {
+				AstBinaryCodec.encode(w, node.expr);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 44: {
+				AstBinaryCodec.encode(w, node.tryBlock);
+				w.str(node.catchVar);
+				AstBinaryCodec.encode(w, node.catchType);
+				AstBinaryCodec.encode(w, node.catchBlock);
+				AstBinaryCodec.encode(w, node.finallyBlock);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 45: {
+				AstBinaryCodec.encode(w, node.expr);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 46: {
+				AstBinaryCodec.encode(w, node.expr);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 47: {
+				AstBinaryCodec.encode(w, node.expr);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 48: {
+				w.str(node.name);
+				w.line(node.nameLine);
+				w.column(node.nameCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 49: {
+				w.str(node.name);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 50: {
+				AstBinaryCodec.encode(w, node.bodyNode);
+				break;
+			}
+			case 51: {
+				AstBinaryCodec.encode(w, node.ifStmt);
+				break;
+			}
+			case 52: {
+				w.varint((unsigned long long)node.declarations().length);
+				for item in node.declarations() { AstBinaryCodec.encode(w, item); }
+				break;
+			}
+			case 53: {
+				AstBinaryCodec.encode(w, node.expression);
+				break;
+			}
+			case 54: {
+				AstBinaryCodec.encode(w, node.valueNode);
+				w.varint((unsigned long long)node.bodyNodeList().length);
+				for item in node.bodyNodeList() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 55: {
+				w.str(node.raw);
+				w.line(node.line);
+				w.column(node.col);
+				if (node.raw.isEmpty()) { w.zigzag((long long)node.valueInt); }
+				break;
+			}
+			case 56: {
+				w.float64(node.valueDouble);
+				w.str(node.raw);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 57: {
+				w.str(node.valueString);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 58: {
+				w.str(node.valueString);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 59: {
+				w.varint((node.valueBool ? 1ULL : 0ULL));
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 60: {
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 61: {
+				w.str(node.name);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 62: {
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 63: {
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 64: {
+				AstBinaryCodec.encode(w, node.left);
+				w.str(node.op);
+				AstBinaryCodec.encode(w, node.right);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 65: {
+				w.varint((node.prefix ? 1ULL : 0ULL));
+				w.str(node.op);
+				AstBinaryCodec.encode(w, node.operand);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 66: {
+				AstBinaryCodec.encode(w, node.callee);
+				w.varint((unsigned long long)node.args().length);
+				for item in node.args() { AstBinaryCodec.encode(w, item); }
+				w.strList(node.argNames());
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 67: {
+				AstBinaryCodec.encode(w, node.obj);
+				AstBinaryCodec.encode(w, node.index);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 68: {
+				w.varint((node.arrow ? 1ULL : 0ULL) | (node.optional ? 2ULL : 0ULL));
+				AstBinaryCodec.encode(w, node.obj);
+				w.str(node.field);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 69: {
+				AstBinaryCodec.encode(w, node.targetType);
+				AstBinaryCodec.encode(w, node.expr);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 70: {
+				AstBinaryCodec.encode(w, node.operand);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 71: {
+				AstBinaryCodec.encode(w, node.condition);
+				AstBinaryCodec.encode(w, node.trueExpr);
+				AstBinaryCodec.encode(w, node.falseExpr);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 72: {
+				AstBinaryCodec.encode(w, node.target);
+				w.str(node.op);
+				AstBinaryCodec.encode(w, node.valueNode);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 73: {
+				w.varint((unsigned long long)node.elements().length);
+				for item in node.elements() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 74: {
+				w.varint((unsigned long long)node.entries().length);
+				for item in node.entries() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 75: {
+				w.varint((unsigned long long)node.elements().length);
+				for item in node.elements() { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.entries().length);
+				for item in node.entries() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 76: {
+				w.varint((unsigned long long)node.parts().length);
+				for item in node.parts() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 77: {
+				AstBinaryCodec.encode(w, node.type);
+				w.varint((unsigned long long)node.args().length);
+				for item in node.args() { AstBinaryCodec.encode(w, item); }
+				w.strList(node.argNames());
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 78: {
+				w.varint((unsigned long long)node.elements().length);
+				for item in node.elements() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 79: {
+				AstBinaryCodec.encode(w, node.returnType);
+				w.varint((unsigned long long)node.params().length);
+				for item in node.params() { AstBinaryCodec.encode(w, item); }
+				AstBinaryCodec.encode(w, node.bodyNode);
+				w.varint((unsigned long long)node.captures().length);
+				for item in node.captures() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 80: {
+				AstBinaryCodec.encode(w, node.fn);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 81: {
+				w.varint((unsigned long long)node.parts().length);
+				for item in node.parts() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 82: {
+				w.varint((unsigned long long)node.elements().length);
+				for item in node.elements() { AstBinaryCodec.encode(w, item); }
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 83: {
+				AstBinaryCodec.encode(w, node.targetType);
+				AstBinaryCodec.encode(w, node.initializer);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 84: {
+				AstBinaryCodec.encode(w, node.type);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 85: {
+				AstBinaryCodec.encode(w, node.type);
+				break;
+			}
+			case 86: {
+				AstBinaryCodec.encode(w, node.expr);
+				break;
+			}
+			case 87: {
+				AstBinaryCodec.encode(w, node.key);
+				AstBinaryCodec.encode(w, node.valueNode);
+				break;
+			}
+			case 88: {
+				w.str(node.text);
+				break;
+			}
+			case 89: {
+				AstBinaryCodec.encode(w, node.expression);
+				break;
+			}
+			case 90: {
+				AstBinaryCodec.encode(w, node.bodyNode);
+				break;
+			}
+			case 91: {
+				AstBinaryCodec.encode(w, node.expression);
+				break;
+			}
+			case 92: {
+				w.str(node.name);
+				AstBinaryCodec.encode(w, node.type);
+				break;
+			}
+			case 93: {
+				w.varint((unsigned long long)node.parts().length);
+				for item in node.parts() { AstBinaryCodec.encode(w, item); }
+				break;
+			}
+			case 94: {
+				w.str(node.field);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 95: {
+				AstBinaryCodec.encode(w, node.index);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			case 96: {
+				w.varint((node.isModule ? 1ULL : 0ULL));
+				w.str(node.text);
+				w.line(node.targetLine);
+				w.column(node.targetCol);
+				w.line(node.line);
+				w.column(node.col);
+				break;
+			}
+			default: { throw "binary AST: unknown node kind"; }
+		}
+	}
+
+	/// Decodes one node (or null) from `r`.
+	class Node? decode(AstBinaryReader r) {
+		int tag = r.tag();
+		if (tag == 0) { return null; }
+		if (tag == 97) { return r.elidedBody(); }
+		Node node = Node();
+		node.kind = tag;
+		switch (tag) {
+			case 1: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.declarationsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = [];
+						node.docCommentsStorage = items;
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				break;
+			}
+			case 2: {
+				node.text = r.str();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 3: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.spec = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 4: {
+				unsigned long long flags = r.varint();
+				node.isAbstract = (flags & 1ULL) != 0ULL;
+				node.mustClose = (flags & 2ULL) != 0ULL;
+				node.isAspect = (flags & 4ULL) != 0ULL;
+				node.isUi = (flags & 8ULL) != 0ULL;
+				node.name = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<string> items = node.genericParamsMut();
+						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.genericValueParams;
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.membersMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.parent = r.optStr();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.parentGenericArgsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<string> items = node.interfacesMut();
+						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				node.mustCloseMethods = r.str();
+				node.dspMode = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.decoratorsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 5: {
+				node.name = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.methodsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.parent = r.optStr();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<string> items = node.genericParamsMut();
+						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.genericValueParams;
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.decoratorsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 6: {
+				unsigned long long flags = r.varint();
+				node.isRealtime = (flags & 1ULL) != 0ULL;
+				node.isUi = (flags & 2ULL) != 0ULL;
+				node.uiBlocking = (flags & 4ULL) != 0ULL;
+				node.isNothrow = (flags & 8ULL) != 0ULL;
+				node.isNoreturn = (flags & 16ULL) != 0ULL;
+				node.isNoalloc = (flags & 32ULL) != 0ULL;
+				node.isAllocArena = (flags & 64ULL) != 0ULL;
+				node.keepReturn = (flags & 128ULL) != 0ULL;
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.returnType = (Node)child; } }
+				node.name = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.paramsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.bodyNode = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.gpu = (Node)child; } }
+				node.dspMode = r.str();
+				node.uiEffect = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = [];
+						node.requiresClausesStorage = items;
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = [];
+						node.ensuresClausesStorage = items;
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.decoratorsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 7: {
+				unsigned long long flags = r.varint();
+				node.isForward = (flags & 1ULL) != 0ULL;
+				node.isUnion = (flags & 2ULL) != 0ULL;
+				node.name = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.fieldsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.decoratorsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 8: {
+				node.name = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.valuesMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.decoratorsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 9: {
+				node.name = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.variantsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.decoratorsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 10: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.original = (Node)child; } }
+				node.alias = r.str();
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 11: {
+				node.name = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<string> items = node.forbidsMut();
+						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<string> items = node.requiresCallerMut();
+						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 12: {
+				node.name = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.argsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<string> items = node.argNamesMut();
+						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 13: {
+				node.kind_ = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.workgroupMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 14: {
+				unsigned long long flags = r.varint();
+				node.recursive = (flags & 1ULL) != 0ULL;
+				break;
+			}
+			case 15: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<string> items = node.namesMut();
+						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				break;
+			}
+			case 16: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<string> items = node.segmentsMut();
+						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				break;
+			}
+			case 17: {
+				node.path = r.str();
+				break;
+			}
+			case 18: {
+				node.path = r.str();
+				break;
+			}
+			case 19: {
+				unsigned long long flags = r.varint();
+				node.isArray = (flags & 1ULL) != 0ULL;
+				node.isRegister = (flags & 2ULL) != 0ULL;
+				node.isAuto = (flags & 4ULL) != 0ULL;
+				node.isConst = (flags & 8ULL) != 0ULL;
+				node.isNullable = (flags & 16ULL) != 0ULL;
+				node.isStatic = (flags & 32ULL) != 0ULL;
+				node.isExtern = (flags & 64ULL) != 0ULL;
+				node.isVolatile = (flags & 128ULL) != 0ULL;
+				node.base = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.genericArgsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.pointerDepth = (int)r.zigzag();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.arraySize = (Node)child; } }
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.elementsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.nullableOuterDepth = (int)r.zigzag();
+				node.arrayPointerDepth = (int)r.zigzag();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.genericValue = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 20: {
+				node.name = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.valueType = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 21: {
+				unsigned long long flags = r.varint();
+				node.keep_ = (flags & 1ULL) != 0ULL;
+				node.specialize = (flags & 2ULL) != 0ULL;
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.type = (Node)child; } }
+				node.name = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.default_ = (Node)child; } }
+				node.vertexInput = r.str();
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 22: {
+				unsigned long long flags = r.varint();
+				node.isPrivateStatic = (flags & 1ULL) != 0ULL;
+				node.isState = (flags & 2ULL) != 0ULL;
+				node.isWeak = (flags & 4ULL) != 0ULL;
+				node.access = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.type = (Node)child; } }
+				node.name = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.initializer = (Node)child; } }
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.decoratorsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 23: {
+				unsigned long long flags = r.varint();
+				node.isPrivateStatic = (flags & 1ULL) != 0ULL;
+				node.isConstructor = (flags & 2ULL) != 0ULL;
+				node.isRealtime = (flags & 4ULL) != 0ULL;
+				node.isUi = (flags & 8ULL) != 0ULL;
+				node.uiBlocking = (flags & 16ULL) != 0ULL;
+				node.isNothrow = (flags & 32ULL) != 0ULL;
+				node.isNoreturn = (flags & 64ULL) != 0ULL;
+				node.isNoalloc = (flags & 128ULL) != 0ULL;
+				node.isAllocArena = (flags & 256ULL) != 0ULL;
+				node.isAbstract = (flags & 512ULL) != 0ULL;
+				node.isOverride = (flags & 1024ULL) != 0ULL;
+				node.keepReturn = (flags & 2048ULL) != 0ULL;
+				node.access = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.returnType = (Node)child; } }
+				node.name = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<string> items = node.genericParamsMut();
+						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.genericValueParams;
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.paramsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.bodyNode = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.gpu = (Node)child; } }
+				node.dspMode = r.str();
+				node.uiEffect = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = [];
+						node.requiresClausesStorage = items;
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = [];
+						node.ensuresClausesStorage = items;
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.decoratorsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 24: {
+				unsigned long long flags = r.varint();
+				node.isPrivateStatic = (flags & 1ULL) != 0ULL;
+				node.hasGetter = (flags & 2ULL) != 0ULL;
+				node.hasSetter = (flags & 4ULL) != 0ULL;
+				node.access = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.type = (Node)child; } }
+				node.name = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.getterBody = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.setterBody = (Node)child; } }
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.decoratorsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 25: {
+				unsigned long long flags = r.varint();
+				node.isUi = (flags & 1ULL) != 0ULL;
+				node.isNothrow = (flags & 2ULL) != 0ULL;
+				node.isNoalloc = (flags & 4ULL) != 0ULL;
+				node.isAllocArena = (flags & 8ULL) != 0ULL;
+				node.keepReturn = (flags & 16ULL) != 0ULL;
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.returnType = (Node)child; } }
+				node.name = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.paramsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.uiEffect = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.decoratorsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 26: {
+				node.name = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.valueNode = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 27: {
+				node.name = r.str();
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.paramsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 28: {
+				unsigned long long flags = r.varint();
+				node.isPosition = (flags & 1ULL) != 0ULL;
+				node.isFlat = (flags & 2ULL) != 0ULL;
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.type = (Node)child; } }
+				node.name = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.valueNode = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 29: {
+				unsigned long long flags = r.varint();
+				node.isUnion = (flags & 1ULL) != 0ULL;
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.fieldsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 30: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.statementsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 31: {
+				unsigned long long flags = r.varint();
+				node.isState = (flags & 1ULL) != 0ULL;
+				node.isWeak = (flags & 2ULL) != 0ULL;
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.type = (Node)child; } }
+				node.name = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.initializer = (Node)child; } }
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 32: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.valueNode = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 33: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.condition = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.thenBlock = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.elseBlock = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 34: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.condition = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.bodyNode = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 35: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.bodyNode = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.condition = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 36: {
+				node.varName = r.str();
+				node.varName2 = r.optStr();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.iterable = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.bodyNode = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 37: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.init = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.condition = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.update = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.bodyNode = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 38: {
+				node.varName = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.iterable = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.bodyNode = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 39: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.valueNode = (Node)child; } }
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.casesMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 40: {
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 41: {
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 42: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.expr = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 43: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.expr = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 44: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.tryBlock = (Node)child; } }
+				node.catchVar = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.catchType = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.catchBlock = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.finallyBlock = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 45: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.expr = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 46: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.expr = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 47: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.expr = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 48: {
+				node.name = r.str();
+				node.nameLine = r.line();
+				node.nameCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 49: {
+				node.name = r.str();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 50: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.bodyNode = (Node)child; } }
+				break;
+			}
+			case 51: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.ifStmt = (Node)child; } }
+				break;
+			}
+			case 52: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.declarationsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				break;
+			}
+			case 53: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.expression = (Node)child; } }
+				break;
+			}
+			case 54: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.valueNode = (Node)child; } }
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.bodyNodeListMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 55: {
+				node.raw = r.str();
+				node.line = r.line();
+				node.col = r.column();
+				node.valueInt = node.raw.isEmpty() ? (int)r.zigzag() : r.integerFromRaw(node.raw);
+				break;
+			}
+			case 56: {
+				node.valueDouble = r.float64();
+				node.raw = r.str();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 57: {
+				node.valueString = r.str();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 58: {
+				node.valueString = r.str();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 59: {
+				unsigned long long flags = r.varint();
+				node.valueBool = (flags & 1ULL) != 0ULL;
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 60: {
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 61: {
+				node.name = r.str();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 62: {
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 63: {
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 64: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.left = (Node)child; } }
+				node.op = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.right = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 65: {
+				unsigned long long flags = r.varint();
+				node.prefix = (flags & 1ULL) != 0ULL;
+				node.op = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.operand = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 66: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.callee = (Node)child; } }
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.argsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<string> items = node.argNamesMut();
+						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 67: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.obj = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.index = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 68: {
+				unsigned long long flags = r.varint();
+				node.arrow = (flags & 1ULL) != 0ULL;
+				node.optional = (flags & 2ULL) != 0ULL;
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.obj = (Node)child; } }
+				node.field = r.str();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 69: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.targetType = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.expr = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 70: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.operand = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 71: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.condition = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.trueExpr = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.falseExpr = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 72: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.target = (Node)child; } }
+				node.op = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.valueNode = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 73: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.elementsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 74: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.entriesMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 75: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.elementsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.entriesMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 76: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.partsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 77: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.type = (Node)child; } }
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.argsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<string> items = node.argNamesMut();
+						for (int index = 0; index < count; index++) { items.push(r.str()); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 78: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.elementsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 79: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.returnType = (Node)child; } }
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.paramsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.bodyNode = (Node)child; } }
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = [];
+						node.capturesStorage = items;
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 80: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.fn = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 81: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.partsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 82: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.elementsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 83: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.targetType = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.initializer = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 84: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.type = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 85: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.type = (Node)child; } }
+				break;
+			}
+			case 86: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.expr = (Node)child; } }
+				break;
+			}
+			case 87: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.key = (Node)child; } }
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.valueNode = (Node)child; } }
+				break;
+			}
+			case 88: {
+				node.text = r.str();
+				break;
+			}
+			case 89: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.expression = (Node)child; } }
+				break;
+			}
+			case 90: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.bodyNode = (Node)child; } }
+				break;
+			}
+			case 91: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.expression = (Node)child; } }
+				break;
+			}
+			case 92: {
+				node.name = r.str();
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.type = (Node)child; } }
+				break;
+			}
+			case 93: {
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.partsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
+				break;
+			}
+			case 94: {
+				node.field = r.str();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 95: {
+				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.index = (Node)child; } }
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			case 96: {
+				unsigned long long flags = r.varint();
+				node.isModule = (flags & 1ULL) != 0ULL;
+				node.text = r.str();
+				node.targetLine = r.line();
+				node.targetCol = r.column();
+				node.line = r.line();
+				node.col = r.column();
+				break;
+			}
+			default: { throw "binary AST: unknown node kind"; }
+		}
+		return node;
+	}
+
+	/// The name an interface index files `node` under: its `name` field, or "".
+	class string declarationName(Node node) {
+		switch (node.kind) {
+			case 4: { return node.name; }
+			case 5: { return node.name; }
+			case 6: { return node.name; }
+			case 7: { return node.name; }
+			case 8: { return node.name; }
+			case 9: { return node.name; }
+			case 11: { return node.name; }
+			case 12: { return node.name; }
+			case 20: { return node.name; }
+			case 21: { return node.name; }
+			case 22: { return node.name; }
+			case 23: { return node.name; }
+			case 24: { return node.name; }
+			case 25: { return node.name; }
+			case 26: { return node.name; }
+			case 27: { return node.name; }
+			case 28: { return node.name; }
+			case 31: { return node.name; }
+			case 48: { return node.name; }
+			case 49: { return node.name; }
+			case 61: { return node.name; }
+			case 92: { return node.name; }
+			default: { return ""; }
+		}
+	}
+}

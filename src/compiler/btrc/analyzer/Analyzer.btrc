@@ -70,6 +70,7 @@ class SemanticAnalyzer {
 	private bool warnUnmarkedBlocking = false;
 	private bool errorUnmarkedBlocking = false;
 	private bool collectBlockingEffects = false;
+	private bool summarize = false;
 	private Map<string, bool> exportedPackageFiles = {};
 	private Map<string, string> externalBlockingEffects = {};
 	private Map<string, string> dspOnlyRoots = {};
@@ -138,6 +139,7 @@ class SemanticAnalyzer {
 		RealtimeAnalyzer realtime = RealtimeAnalyzer(program, self.analysis, hostedAbi, self.sourceRuntimeSymbols, self.expressions);
 		realtime.useRecords(self.validationRecords);
 		realtime.configureExternalBlockingEffects(self.externalBlockingEffects);
+		realtime.configureSummaries(self.summarize);
 		realtime.validate();
 		UiEffectAnalyzer uiEffects = UiEffectAnalyzer(program, self.analysis, self.expressions);
 		VerifiabilityAnalyzer verifiability = VerifiabilityAnalyzer(program, self.analysis, self.expressions);
@@ -155,6 +157,7 @@ class SemanticAnalyzer {
 			verifiability.validate();
 		}
 		validator.validateCompletedGeneratedSymbols();
+		if (self.summarize) { validator.summarizeBorrows(); }
 		BtrccPhaseTimer.mark("a-realtime");
 		/* Entry points and the functions they reach, typed under the GPU
 		 * rules after ordinary analysis, which skips entry bodies; then the
@@ -195,6 +198,13 @@ class SemanticAnalyzer {
 
 	public void configureWarnNullable(bool warn) { self.warnNullable = warn; }
 
+	/* Also compute every callable's facts for its group's summary file
+	 * (modular compilation, stage M1); implies collecting blocking effects. */
+	public void configureSummaries(bool summarize) {
+		self.summarize = summarize;
+		if (summarize) { self.collectBlockingEffects = true; }
+	}
+
 	public void configureDspAnalysis(Map<string, string> dspOnlyRoots, int stdlibLineCount, Vector<FeLine> userLines) {
 		self.dspOnlyRoots = dspOnlyRoots;
 		self.dspStdlibLineCount = stdlibLineCount;
@@ -227,7 +237,7 @@ class SemanticAnalyzer {
 			Node owner = Node(); owner.kind = NK_IDENTIFIER; owner.name = name;
 			arguments.push(owner);
 		}
-		StdlibReachability reachability = StdlibReachability(program.declarations(), keys, owners, arguments);
+		StdlibReachability reachability = StdlibReachability(program.declarations(), keys, owners, arguments, self.analysis.stdlibMentions);
 		Map<Node, bool> previous = self.analysis.unreachedStdlibBodies;
 		Map<Node, bool> previousDecls = self.analysis.unreachedStdlibDeclarations;
 		Map<Node, bool> proposed = reachability.unreachedBodies(program.declarations());

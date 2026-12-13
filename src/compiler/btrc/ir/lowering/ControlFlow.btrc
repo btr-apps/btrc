@@ -250,6 +250,7 @@ class ControlFlowLowerer {
 	private JumpLoweringState jumpState = JumpLoweringState();
 	public ControlFlowLowerer() {}
 
+	@noreturn
 	private void fail(string message) {
 		print("internal compiler error: " + message);
 		exit(1);

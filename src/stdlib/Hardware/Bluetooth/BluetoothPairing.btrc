@@ -35,7 +35,7 @@ interface IBluetoothPairing {
 	///
 	/// @param peer the device that asks
 	/// @returns true to let it
-	bool accept(BluetoothAddress peer);
+	@blocking(io) bool accept(BluetoothAddress peer);
 }
 
 /// Lets every device pair for a while after someone asks for it: the usual

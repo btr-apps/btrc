@@ -19,7 +19,7 @@ import Library.ML.Tensor;
 /// Parameter update policy that applies accumulated gradients and can clear them for the next training step.
 interface IOptimizer {
 	/// Applies one update to the optimizer's tracked parameters.
-	void step(GPUCommandBatch batch);
+	@blocking(compute) void step(GPUCommandBatch batch);
 	/// Clears accumulated gradients on every tracked parameter.
 	void zeroGradients(GPUCommandBatch batch);
 }

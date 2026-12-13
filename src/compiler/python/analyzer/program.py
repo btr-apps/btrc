@@ -227,6 +227,55 @@ class InterfaceInfo:
     generic_value_params: dict[str, TypeExpr] = field(default_factory=dict)
 
 
+class DeclaredEffects:
+    """The effect annotations a base or interface method declares for every override."""
+
+    # A dispatched call sees only the declaration it resolves, so each of
+    # these on a base method binds every override and implementation.
+    INHERITED = (("is_nothrow", "@nothrow"), ("is_noalloc", "@noalloc"), ("is_alloc_arena", "@alloc(arena)"))
+    _SPELLINGS = MappingProxyType(
+        {
+            "blocking_io": "io",
+            "gpu_wait": "gpuWait",
+            "thread_wait": "threadWait",
+            "heavy_compute": "compute",
+            "process_spawn": "spawn",
+        }
+    )
+
+    @classmethod
+    def blocking(cls, category: str) -> str:
+        return f"@blocking({cls._SPELLINGS.get(category, category)})"
+
+    @classmethod
+    def declare(cls, annotation: str, base: str, implementation: str) -> str:
+        return f"declare `{annotation}` on `{base}`, which `{implementation}` requires"
+
+    @staticmethod
+    def missing(implementation: str, annotation: str, base: str) -> str:
+        return f"Override '{implementation}' of {annotation} method '{base}' must be declared {annotation}"
+
+    @staticmethod
+    def carries(implementation, flag: str) -> bool:
+        if getattr(implementation, flag, False):
+            return True
+        # @alloc(none) is the stricter promise, so it keeps an @alloc(arena) one.
+        return flag == "is_alloc_arena" and bool(getattr(implementation, "is_noalloc", False))
+
+    @classmethod
+    def mismatches(cls, implementation, implementation_label: str, base, base_label: str) -> list[str]:
+        """Diagnostics for the inherited effect annotations an override does not repeat.
+
+        Blocking is checked by the UI effect analysis, where a base class
+        method's inferred effect is known.
+        """
+        return [
+            cls.missing(implementation_label, annotation, base_label)
+            for flag, annotation in cls.INHERITED
+            if getattr(base, flag, False) and not cls.carries(implementation, flag)
+        ]
+
+
 class SourceMacroNamespace:
     """Immutable declared-name and final-active-definition namespace."""
 
@@ -422,6 +471,43 @@ class DeclarationIndex:
             )
         )
 
+    def interface_method(self, interface_name: str, method_name: str) -> tuple[str, MethodSig] | None:
+        """The interface declaring the signature `interface_name.method_name` resolves to, and that signature."""
+        info = self.interface_table.get(interface_name)
+        signature = info.methods.get(method_name) if info is not None else None
+        if signature is None:
+            return None
+        owner = info
+        seen = {owner.name}
+        while owner.parent and owner.parent not in seen:
+            parent = self.interface_table.get(owner.parent)
+            if parent is None or parent.methods.get(method_name) is not signature:
+                break
+            owner = parent
+            seen.add(owner.name)
+        return owner.name, signature
+
+    def interface_declarations(self, interface_name: str, method_name: str) -> list[tuple[str, MethodSig]]:
+        """Every declaration of `method_name` in `interface_name` and the interfaces it extends, parent first.
+
+        A sub-interface that redeclares a method adds a declaration of its own;
+        each declaration binds the classes that implement the sub-interface.
+        """
+        declarations: list[tuple[str, MethodSig]] = []
+        seen: set[str] = set()
+        current = interface_name
+        while current and current not in seen:
+            seen.add(current)
+            resolved = self.interface_method(current, method_name)
+            if resolved is None:
+                break
+            if all(resolved[1] is not signature for _owner, signature in declarations):
+                declarations.append(resolved)
+            info = self.interface_table.get(resolved[0])
+            current = info.parent if info is not None else None
+        declarations.reverse()
+        return declarations
+
     def can_access_private(self, current_class_name: str | None, owner: str) -> bool:
         """Whether ``current_class_name`` may access private members declared on ``owner``."""
         if not current_class_name or not owner:
@@ -511,6 +597,17 @@ class AnalyzedProgram:
     realtime_safe_callables: frozenset[str] = frozenset()
     realtime_bounded_loop_ids: set[int] = field(default_factory=set)
     inferred_blocking_effects: dict[str, str] = field(default_factory=dict)
+    # With summaries: per unsafe function and method label, its first realtime
+    # witness (category, operation, call path labels).
+    realtime_witnesses: dict[str, tuple[str, str, tuple[str, ...]]] = field(default_factory=dict)
+    # ``id`` of each function and method no call to which returns.
+    nonreturning_callable_ids: frozenset[int] = frozenset()
+    # With summaries: per ``id`` of each reached, non-generic function and
+    # method, its raw-carrier parameters proven borrow-only, ascending.
+    borrow_only_parameters: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    # With a summary check: the facts whose per-group composition differs from
+    # whole-program analysis, then one line of gap counts.
+    summary_check: tuple[str, ...] = ()
     typedef_table: dict[str, TypeExpr] = field(default_factory=dict)
     struct_table: dict[str, StructDecl] = field(default_factory=dict)
     node_types: dict[int, TypeExpr] = field(default_factory=dict)

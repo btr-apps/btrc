@@ -647,10 +647,16 @@ class CNativeLowerer {
 		}
 		if (!snapshot.byteField.isEmpty()) {
 			var bytesType = Node(); bytesType.kind = NK_TYPE_EXPR; bytesType.base = "Bytes"; bytesType.pointerDepth = 1;
-			statements.push(IRNode.expressionStatement(self.managedLifetime.replaceEdge(IRNode.fieldAccess(owner, snapshot.byteField, true), IRNode.call("Bytes_fromRaw", [IRNode.cast("char*", plane.get(0)), IRNode.cast("int", plane.get(1))]), bytesType, owner, true)));
+			statements.push(IRNode.expressionStatement(self.managedLifetime.replaceEdge(IRNode.fieldAccess(owner, snapshot.byteField, true), self.bytesFromRaw(IRNode.cast("char*", plane.get(0)), IRNode.cast("int", plane.get(1))), bytesType, owner, true)));
 		}
 		for (int index = releases.length - 1; index >= 0; index--) { statements.extend(releases.get(index)); }
 		statements.extend(cleanup); statements.push(IRNode.returnStatement(owner));
+	}
+
+	/* Typed here: a module unit that lowers this adapter need not define Bytes. */
+	private IRNode bytesFromRaw(IRNode pointer, IRNode length) {
+		var bytesType = Node(); bytesType.kind = NK_TYPE_EXPR; bytesType.base = "Bytes"; bytesType.pointerDepth = 1;
+		return self.boundary.nativeValue(IRNode.call("Bytes_fromRaw", [pointer, length]), self.cTypes.lower(bytesType));
 	}
 
 	private void nativeCopiedResult(Node declaration, FeNativeCallContract contract, FeNativeCopiedResult projection, Vector<IRNode> arguments, Map<string, bool> parameterNames, Vector<IRNode> statements, Vector<Vector<IRNode>> releases, Vector<IRNode> cleanup) {
@@ -674,7 +680,7 @@ class CNativeLowerer {
 			statements.push(IRNode.variableDeclaration("int", names.get(2), IRNode.call(projection.lengthFunction, lengthArguments)));
 			IRNode bounded = IRNode.binary(IRNode.binary(length, ">=", IRNode.literal("0")), "&&", IRNode.binary(length, "<=", IRNode.literal("2147483646")));
 			IRNode validPointer = IRNode.binary(IRNode.binary(pointer, "!=", IRNode.literal("NULL")), "||", IRNode.binary(length, "==", IRNode.literal("0")));
-			statements.push(IRNode.ifStatement(IRNode.binary(bounded, "&&", validPointer), IRNode.block([IRNode.assignment(result, IRNode.call("Bytes_fromRaw", [IRNode.cast("char*", pointer), length]))]), null));
+			statements.push(IRNode.ifStatement(IRNode.binary(bounded, "&&", validPointer), IRNode.block([IRNode.assignment(result, self.bytesFromRaw(IRNode.cast("char*", pointer), length))]), null));
 		}
 		for (int index = releases.length - 1; index >= 0; index--) { statements.extend(releases.get(index)); }
 		statements.extend(cleanup); statements.push(IRNode.returnStatement(result));

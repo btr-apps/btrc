@@ -6,6 +6,7 @@ import dataclasses
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from src.compiler.python.abi.hosted import HOSTED_ABI
 from src.compiler.python.frontend.native.models import NativeHeaderSource
@@ -14,7 +15,7 @@ from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
 from src.compiler.python.syntax.ast import generated as ast
 
 from .flow import JumpScopeIndex
-from .program import AnalysisSession, DeclarationIndex
+from .program import AnalysisSession, DeclarationIndex, DeclaredEffects
 from .types import TypeSystem
 
 
@@ -27,6 +28,8 @@ class RealtimeEffect:
     line: int
     col: int
     source_file: str | None
+    # The annotation a dispatched call's declaration lacks, as a diagnostic suffix.
+    hint: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +70,59 @@ class RealtimeLoopGuard:
     names: frozenset[str]
     site: ast.CForStmt
     violated: bool = False
+
+
+def summary_composition_mismatches(
+    kind: str,
+    callables: Mapping[str, RealtimeCallable],
+    unsafe: set[str] | frozenset[str],
+    group_of,
+    recursive=None,
+) -> tuple[list[str], int]:
+    """Check one effect analysis against its groups' summaries (modular compilation, stage M1).
+
+    Per group, recomputes which of its callables are unsafe from their own
+    events, with an edge into another group answered by that callee's
+    whole-program verdict, as its summary records it. ``recursive``, given a
+    group's keys, names those in a call cycle inside the group. Returns a line
+    per callable whose composed verdict differs from ``unsafe``, and the
+    number of edges into another group's property accessors, which summaries
+    do not carry.
+    """
+    members: dict[str, list[str]] = {}
+    for key, callable_ in callables.items():
+        members.setdefault(group_of(callable_.source_file), []).append(key)
+    mismatches: list[str] = []
+    gaps = 0
+    for group, keys in sorted(members.items()):
+        inside = frozenset(keys)
+        composed = set(recursive(inside)) if recursive is not None else set()
+        for key in keys:
+            for event in callables[key].events:
+                if isinstance(event, RealtimeEffect):
+                    composed.add(key)
+                elif event.target in callables and event.target not in inside:
+                    if isinstance(callables[event.target].declaration, ast.PropertyDecl):
+                        gaps += 1
+                    if event.target in unsafe:
+                        composed.add(key)
+        changed = True
+        while changed:
+            changed = False
+            for key in keys:
+                if key not in composed and any(
+                    isinstance(event, RealtimeEdge) and event.target in composed and event.target in inside
+                    for event in callables[key].events
+                ):
+                    composed.add(key)
+                    changed = True
+        for key in keys:
+            if (key in composed) != (key in unsafe):
+                verdict = "unsafe" if key in composed else "safe"
+                mismatches.append(
+                    f"{kind}: '{callables[key].label}' composes {verdict} in group '{group or 'program'}'"
+                )
+    return mismatches, gaps
 
 
 class RealtimeAnalyzer:
@@ -122,22 +178,37 @@ class RealtimeAnalyzer:
         self._jump_root: ast.Block | None = None
         self._jump_indexes: dict[int, JumpScopeIndex] = {}
         self._external_blocking_effects: Mapping[str, str] = {}
+        self.witnesses: dict[str, RealtimeWitness] = {}
 
     def analyze(
         self,
         program: ast.Program,
         *,
         external_blocking_effects: Mapping[str, str] | None = None,
+        summarize: bool = False,
     ) -> frozenset[str]:
-        """Return the callable keys proven free of every forbidden effect."""
+        """Return the callable keys proven free of every forbidden effect.
+
+        With ``summarize``, every callable is proven whether or not a root
+        reaches it, and ``witnesses`` keeps each unsafe callable's first
+        witness for its group's summary; without a root the result and the
+        bounded-loop marks lowering reads stay as if nothing ran.
+        """
 
         self._external_blocking_effects = external_blocking_effects or {}
-        if not self._has_realtime_root(program):
+        has_root = self._has_realtime_root(program)
+        if not has_root and not summarize:
             return frozenset()
+        bounded = None if has_root else set(self.session.realtime_bounded_loop_ids)
         self._index_callables(program)
         for callable_ in self.callables.values():
             self._scan_callable(callable_)
         summaries = self._fixed_point()
+        self.witnesses = summaries
+        if bounded is not None:
+            self.session.realtime_bounded_loop_ids.clear()
+            self.session.realtime_bounded_loop_ids.update(bounded)
+            return frozenset()
         for callable_ in self.callables.values():
             if not (
                 getattr(callable_.declaration, "is_realtime", False)
@@ -148,6 +219,26 @@ class RealtimeAnalyzer:
             if witness is not None:
                 self._report(callable_, witness)
         return frozenset(key for key in self.callables if key not in summaries)
+
+    def summary_check(self, group_of) -> tuple[list[str], int]:
+        """Composition check of the realtime verdicts; see summary_composition_mismatches."""
+        return summary_composition_mismatches(
+            "realtime", self.callables, frozenset(self.witnesses), group_of, self._recursive_callables
+        )
+
+    def summary_witnesses(self) -> dict[str, tuple[str, str, tuple[str, ...]]]:
+        """Per function and method label, its first witness: category, operation and call path labels."""
+        result = {}
+        for key, witness in self.witnesses.items():
+            callable_ = self.callables[key]
+            if isinstance(callable_.declaration, ast.PropertyDecl):
+                continue
+            path = tuple(
+                self.callables[edge.target].label if edge.target in self.callables else edge.target
+                for edge in witness.path
+            )
+            result[callable_.label] = (witness.effect.category, witness.effect.operation, path)
+        return result
 
     @staticmethod
     def _has_realtime_root(program: ast.Program) -> bool:
@@ -440,7 +531,7 @@ class RealtimeAnalyzer:
         if isinstance(node, (ast.StringLiteral, ast.FStringLiteral)):
             self._effect(callable_, "strings", "string value", node)
         elif isinstance(node, (ast.ListLiteral, ast.MapLiteral)):
-            self._effect(callable_, "collections", type(node).__name__, node)
+            self._effect(callable_, "collections", "collection literal", node)
         elif isinstance(node, ast.LambdaExpr):
             self._effect(callable_, "allocation", "closure construction", node)
             previous = self._jump_root
@@ -453,9 +544,9 @@ class RealtimeAnalyzer:
         elif isinstance(node, ast.SpawnExpr):
             self._effect(callable_, "blocking", "thread spawn", node)
         elif isinstance(node, (ast.TryCatchStmt, ast.ThrowStmt)):
-            self._effect(callable_, "exceptions", type(node).__name__, node)
+            self._effect(callable_, "exceptions", "exception operation", node)
         elif isinstance(node, (ast.DeleteStmt, ast.KeepStmt, ast.ReleaseStmt)):
-            self._effect(callable_, "ARC", type(node).__name__, node)
+            self._effect(callable_, "ARC", "managed lifetime operation", node)
         elif isinstance(node, ast.ParallelForStmt):
             self._effect(callable_, "blocking", "parallel for", node)
         elif isinstance(node, ast.BinaryExpr):
@@ -1063,17 +1154,19 @@ class RealtimeAnalyzer:
                 summaries[key] = witness
         return summaries
 
-    def _recursive_callables(self) -> set[str]:
+    def _recursive_callables(self, keys: frozenset[str] | None = None) -> set[str]:
         # A callable is recursive exactly when its strongly connected component
         # has multiple members or a self-edge. Iterative Kosaraju traversals
         # bound work to O(V + E), including convergent DAGs and deep call chains.
+        # With `keys`, over the subgraph those callables induce.
+        members = self.callables.keys() if keys is None else keys
         graph = {
             key: tuple(
                 event.target
-                for event in callable_.events
-                if isinstance(event, RealtimeEdge) and event.target in self.callables
+                for event in self.callables[key].events
+                if isinstance(event, RealtimeEdge) and event.target in members
             )
-            for key, callable_ in self.callables.items()
+            for key in members
         }
         incoming: dict[str, list[str]] = {key: [] for key in graph}
         for key, targets in graph.items():
@@ -1258,10 +1351,14 @@ class UiEffectAnalyzer:
         self._property_keys: dict[tuple[str, str, str], str] = {}
         self._ui_roots: set[str] = set()
         self._interface_ui_methods: set[tuple[str, str]] = set()
-        self._interface_implementors: dict[tuple[str, str], list[str]] = {}
-        self._override_implementors: dict[tuple[str, str], list[str]] = {}
+        self._custom_effects = False
         self._current_owner: str = ""
         self._external_blocking_effects: Mapping[str, str] = {}
+        self.unsafe: frozenset[str] = frozenset()
+
+    def summary_check(self, group_of) -> tuple[list[str], int]:
+        """Composition check of the blocking verdicts; see summary_composition_mismatches."""
+        return summary_composition_mismatches("blocking", self.callables, self.unsafe, group_of)
 
     def analyze(
         self,
@@ -1282,24 +1379,31 @@ class UiEffectAnalyzer:
         has_custom_effects = any(
             bool(ann.forbids or ann.requires_caller) for ann in self.index.annotation_table.values()
         )
+        self._index_callables(program)
+        # Every override is checked against its base declarations, whether or
+        # not a @ui root reaches it: another module's root may.
         if (
             not self._has_ui_root(program)
             and not check_unmarked
             and not collect_blocking_effects
             and not has_custom_effects
+            and not any(self._base_declarations(callable_) for callable_ in self.callables.values())
         ):
             return {}
-        self._index_callables(program)
-        self._index_dispatch_tables(program)
-        for callable_ in self.callables.values():
+        self._custom_effects = has_custom_effects
+        # A call through an interface adds its signature's callable while
+        # the bodies are scanned; a signature has no body to scan.
+        for callable_ in list(self.callables.values()):
             self._scan_callable(callable_)
         unsafe, summaries = self._fixed_point()
+        self.unsafe = frozenset(unsafe)
         for key, callable_ in self.callables.items():
             if key not in self._ui_roots:
                 continue
             witness = summaries.get(key)
             if witness is not None:
                 self._report(callable_, witness)
+        self._check_override_blocking(unsafe)
         if has_custom_effects:
             self._check_custom_effects(program, unsafe)
         if check_unmarked:
@@ -1319,6 +1423,86 @@ class UiEffectAnalyzer:
                 if witness is not None:
                     inferred[callable_.label] = witness.effect.category
         return inferred
+
+    def _base_declarations(self, callable_: RealtimeCallable) -> list[tuple[str, object]]:
+        """The base class method and interface signatures a method body overrides or implements."""
+        declaration = callable_.declaration
+        if (
+            not callable_.key.startswith("method:")
+            or callable_.body is None
+            or not isinstance(declaration, ast.MethodDecl)
+            or declaration.is_constructor
+            or declaration.access == "class"
+        ):
+            return []
+        class_name = callable_.label.split(".", 1)[0]
+        info = self.index.class_table.get(class_name)
+        if info is None:
+            return []
+        bases: list[tuple[str, object]] = []
+        parent = self.index.class_table.get(info.parent) if info.parent else None
+        inherited = parent.methods.get(declaration.name) if parent is not None else None
+        if inherited is not None and not inherited.is_constructor:
+            owner = parent.method_owners.get(declaration.name, parent.name)
+            bases.append((f"{owner}.{declaration.name}", inherited))
+        for iface in self._class_interfaces(class_name):
+            resolved = self.index.interface_method(iface, declaration.name)
+            if resolved is None:
+                continue
+            label = f"{resolved[0]}.{declaration.name}"
+            if all(label != seen for seen, _ in bases):
+                bases.append((label, resolved[1]))
+        return bases
+
+    def _check_override_blocking(self, unsafe: set[str]) -> None:
+        """An override blocks only in a category each of its base declarations covers (R4).
+
+        A base covers the categories it declares; a base class method with a
+        body also covers the category its own body is inferred to block in.
+        The hint names the first base, in declaration order, that does not
+        cover the override's category.
+        """
+        for key, callable_ in self.callables.items():
+            if key not in unsafe or key in self._ui_roots:
+                continue
+            bases = self._base_declarations(callable_)
+            if not bases:
+                continue
+            witness = self._first_witness(key, unsafe, frozenset())
+            if witness is None:
+                continue
+            category = witness.effect.category
+            for label, base in bases:
+                # A @ui base already forbids every category to its overrides.
+                if getattr(base, "is_ui", False) or getattr(base, "ui_blocking", False):
+                    continue
+                if category in self._covered_categories(label, base, unsafe):
+                    continue
+                with self.session.source(callable_.source_file):
+                    self.session.error(
+                        DeclaredEffects.declare(DeclaredEffects.blocking(category), label, callable_.label),
+                        callable_.declaration.line,
+                        callable_.declaration.col,
+                    )
+                break
+
+    def _covered_categories(self, label: str, base, unsafe: set[str]) -> set[str]:
+        """The blocking categories a base declaration lets its overrides block in."""
+        covered = {getattr(base, "ui_effect", "")} - {""}
+        if not isinstance(base, ast.MethodDecl) or getattr(base, "is_abstract", False):
+            return covered
+        # The base's own body is part of its group, which this one depends on.
+        base_key = self._declaration_keys.get(id(base))
+        if base_key is not None:
+            if base_key in unsafe:
+                witness = self._first_witness(base_key, unsafe, frozenset())
+                if witness is not None:
+                    covered.add(witness.effect.category)
+        else:
+            inferred = self._external_blocking_effects.get(label, "")
+            if inferred:
+                covered.add(inferred)
+        return covered
 
     def _callable_custom_tags(self, callable_: RealtimeCallable, class_decorators: dict[str, set[str]]) -> set[str]:
         decl = callable_.declaration
@@ -1485,6 +1669,47 @@ class UiEffectAnalyzer:
                                     event.col,
                                 )
 
+        # 3. An override carries an effect tag a caller can see only when its base does.
+        effect_tags: set[str] = set()
+        for ann in self.index.annotation_table.values():
+            effect_tags.update(tag for tag in ann.forbids if tag != "blocking" and not tag.startswith("blocking:"))
+            if ann.requires_caller:
+                effect_tags.add(ann.name)
+        class_tags: dict[str, list[str]] = {}
+        for decl in program.declarations:
+            if isinstance(decl, ast.ClassDecl) and not decl.is_aspect:
+                class_tags[decl.name] = [d.name for d in decl.decorators if d.name in self.index.annotation_table]
+        for callable_ in self.callables.values():
+            bases = self._base_declarations(callable_)
+            if not bases:
+                continue
+            owner = callable_.label.split(".", 1)[0]
+            required = [
+                tag
+                for tag in self._declared_tags(callable_.declaration, class_tags.get(owner, ()))
+                if tag in effect_tags
+            ]
+            for label, base in bases:
+                carried = set(self._declared_tags(base, class_tags.get(label.split(".", 1)[0], ())))
+                for tag in required:
+                    if tag in carried:
+                        continue
+                    with self.session.source(callable_.source_file):
+                        self.session.error(
+                            DeclaredEffects.declare(f"@{tag}", label, callable_.label),
+                            callable_.declaration.line,
+                            callable_.declaration.col,
+                        )
+
+    @staticmethod
+    def _declared_tags(declaration, class_tags) -> list[str]:
+        """A method's own decorator names, then its class's, in source order and once each."""
+        tags: list[str] = []
+        for name in [d.name for d in getattr(declaration, "decorators", ()) if d.name != "skip"] + list(class_tags):
+            if name not in tags:
+                tags.append(name)
+        return tags
+
     def _report_ui_escapes(self, program: ast.Program) -> None:
         for declaration in program.declarations:
             source_file = getattr(declaration, "source_file", None)
@@ -1636,51 +1861,6 @@ class UiEffectAnalyzer:
                                 source_file,
                                 is_setter=True,
                             )
-
-    def _index_dispatch_tables(self, program: ast.Program) -> None:
-        for declaration in program.declarations:
-            if not isinstance(declaration, ast.ClassDecl) or declaration.is_abstract or declaration.is_aspect:
-                continue
-            class_name = declaration.name
-            info = self.index.class_table.get(class_name)
-            if info is None:
-                continue
-            for iface in self._class_interfaces(class_name):
-                seen_ifaces: set[str] = set()
-                cur_iface: str | None = iface
-                while cur_iface and cur_iface not in seen_ifaces:
-                    seen_ifaces.add(cur_iface)
-                    iinfo = self.index.interface_table.get(cur_iface)
-                    if iinfo is None:
-                        break
-                    for method_name in iinfo.methods:
-                        impl = info.methods.get(method_name)
-                        if impl is None:
-                            continue
-                        target = self._declaration_keys.get(id(impl))
-                        if target is not None:
-                            bucket = self._interface_implementors.setdefault((iface, method_name), [])
-                            if target not in bucket:
-                                bucket.append(target)
-                    cur_iface = iinfo.parent
-            for member in declaration.members:
-                if not isinstance(member, ast.MethodDecl) or member.is_constructor or member.access == "class":
-                    continue
-                target = self._declaration_keys.get(id(member))
-                if target is None:
-                    continue
-                seen: set[str] = {class_name}
-                cur = info.parent
-                while cur and cur not in seen:
-                    seen.add(cur)
-                    pinfo = self.index.class_table.get(cur)
-                    if pinfo is None:
-                        break
-                    if member.name in pinfo.methods:
-                        bucket = self._override_implementors.setdefault((cur, member.name), [])
-                        if target not in bucket:
-                            bucket.append(target)
-                    cur = pinfo.parent
 
     def _add_callable(self, key, label, declaration, body, source_file, *, is_setter: bool = False) -> None:
         local_names = {parameter.name for parameter in getattr(declaration, "params", ())}
@@ -1836,16 +2016,28 @@ class UiEffectAnalyzer:
             if receiver.base in self.index.interface_table:
                 if (receiver.base, callee.field) in self._interface_ui_methods:
                     return
-                for target in self._interface_implementors.get((receiver.base, callee.field), ()):
-                    self._edge(callable_, target, call)
+                resolved = self.index.interface_method(receiver.base, callee.field)
+                if resolved is None:
+                    return
+                label = f"{resolved[0]}.{callee.field}"
+                signature = resolved[1]
+                if self._custom_effects:
+                    self._edge(callable_, self._interface_callable(label, signature), call)
+                if signature.ui_effect:
+                    self._effect(callable_, signature.ui_effect, f"{label}()", call)
                 return
             if receiver.base in self.index.class_table:
                 info = self.index.class_table[receiver.base]
                 decl = info.methods.get(callee.field)
                 if decl is not None:
                     self._source_call(callable_, decl, call, owner=receiver.base)
-                for target in self._override_implementors.get((receiver.base, callee.field), ()):
-                    self._edge(callable_, target, call)
+
+    def _interface_callable(self, label: str, signature: ast.MethodSig) -> str:
+        """The callable that carries an interface signature's decorators to custom effect checks."""
+        key = f"interface:{label}"
+        if key not in self.callables:
+            self.callables[key] = RealtimeCallable(key, label, signature, None, None, frozenset())
+        return key
 
     def _source_call(self, callable_: RealtimeCallable, declaration, call, *, owner: str = "") -> None:
         target = self._declaration_keys.get(id(declaration))
@@ -2074,8 +2266,8 @@ class VerifiabilityAnalyzer:
         self.callables: dict[str, RealtimeCallable] = {}
         self._declaration_keys: dict[int, str] = {}
         self._property_keys: dict[tuple[str, str, str], str] = {}
-        self._interface_implementors: dict[tuple[str, str], list[str]] = {}
-        self._override_implementors: dict[tuple[str, str], list[str]] = {}
+        # The flag a dispatched call's declaration must carry in the running check.
+        self._dispatch_flag: str = ""
         self._nothrow_roots: set[str] = set()
         self._noalloc_roots: set[str] = set()
         self._alloc_arena_roots: set[str] = set()
@@ -2090,7 +2282,6 @@ class VerifiabilityAnalyzer:
         if not (has_nothrow or has_noalloc or has_alloc_arena or self._must_close_classes):
             return
         self._index_callables(program)
-        self._index_dispatch_tables()
         if has_nothrow:
             self._check_nothrow()
         if has_noalloc:
@@ -2214,32 +2405,6 @@ class VerifiabilityAnalyzer:
             cur = info.parent
         return result
 
-    def _index_dispatch_tables(self) -> None:
-        for class_name, info in self.index.class_table.items():
-            if info.is_abstract:
-                continue
-            for iface in self._class_interfaces(class_name):
-                iinfo = self.index.interface_table.get(iface)
-                if iinfo is None:
-                    continue
-                for mname in iinfo.methods:
-                    impl = info.methods.get(mname)
-                    if impl is not None and id(impl) in self._declaration_keys:
-                        self._interface_implementors.setdefault((iface, mname), []).append(
-                            self._declaration_keys[id(impl)]
-                        )
-            seen: set[str] = {class_name}
-            cur = info.parent
-            while cur and cur not in seen and cur in self.index.class_table:
-                seen.add(cur)
-                pinfo = self.index.class_table[cur]
-                for mname, impl in info.methods.items():
-                    if mname in pinfo.methods and id(impl) in self._declaration_keys:
-                        target = self._declaration_keys[id(impl)]
-                        if target != self._declaration_keys.get(id(pinfo.methods[mname])):
-                            self._override_implementors.setdefault((cur, mname), []).append(target)
-                cur = pinfo.parent
-
     def _reset_events(self) -> None:
         for callable_ in self.callables.values():
             callable_.events.clear()
@@ -2252,7 +2417,7 @@ class VerifiabilityAnalyzer:
         if not callable_.settled:
             callable_.events.append(RealtimeEdge(target, getattr(node, "line", 0), getattr(node, "col", 0)))
 
-    def _add_effect(self, callable_: RealtimeCallable, category: str, operation: str, node) -> None:
+    def _add_effect(self, callable_: RealtimeCallable, category: str, operation: str, node, hint: str = "") -> None:
         if callable_.settled:
             return
         callable_.settled = True
@@ -2263,8 +2428,24 @@ class VerifiabilityAnalyzer:
                 getattr(node, "line", 0),
                 getattr(node, "col", 0),
                 callable_.source_file,
+                hint,
             )
         )
+
+    _DISPATCH_EFFECTS = MappingProxyType(
+        {
+            "is_nothrow": ("throw", "@nothrow"),
+            "is_noalloc": ("allocation", "@noalloc"),
+            "is_alloc_arena": ("allocation", "@alloc(arena)"),
+        }
+    )
+
+    def _dispatch_call(self, callable_: RealtimeCallable, label: str, declaration, call) -> None:
+        """A call to a method with no body to prove is safe only when its declaration says so (R4)."""
+        if DeclaredEffects.carries(declaration, self._dispatch_flag):
+            return
+        category, annotation = self._DISPATCH_EFFECTS[self._dispatch_flag]
+        self._add_effect(callable_, category, f"{label}()", call, f"; declare `{annotation}` on `{label}`")
 
     def _resolve_call_edges(self, callable_: RealtimeCallable, call: ast.CallExpr, *, arena_allowed: bool) -> None:
         callee = call.callee
@@ -2316,15 +2497,18 @@ class VerifiabilityAnalyzer:
             if arena_allowed and receiver.base in self._ARENA_EXEMPT_TYPES:
                 return
             if receiver.base in self.index.interface_table:
-                for target in self._interface_implementors.get((receiver.base, callee.field), ()):
-                    self._add_edge(callable_, target, call)
+                resolved = self.index.interface_method(receiver.base, callee.field)
+                if resolved is not None:
+                    self._dispatch_call(callable_, f"{resolved[0]}.{callee.field}", resolved[1], call)
                 return
             if receiver.base in self.index.class_table:
-                decl = self.index.class_table[receiver.base].methods.get(callee.field)
-                if decl is not None and id(decl) in self._declaration_keys:
+                info = self.index.class_table[receiver.base]
+                decl = info.methods.get(callee.field)
+                if decl is not None and getattr(decl, "is_abstract", False):
+                    owner = info.method_owners.get(callee.field, receiver.base)
+                    self._dispatch_call(callable_, f"{owner}.{callee.field}", decl, call)
+                elif decl is not None and id(decl) in self._declaration_keys:
                     self._add_edge(callable_, self._declaration_keys[id(decl)], call)
-                for target in self._override_implementors.get((receiver.base, callee.field), ()):
-                    self._add_edge(callable_, target, call)
 
     def _resolve_property_edge(self, callable_: RealtimeCallable, access: ast.FieldAccessExpr, kind: str) -> None:
         owner = None
@@ -2395,6 +2579,7 @@ class VerifiabilityAnalyzer:
 
     def _check_nothrow(self) -> None:
         self._reset_events()
+        self._dispatch_flag = "is_nothrow"
         for callable_ in self.callables.values():
             if callable_.body is None:
                 continue
@@ -2405,7 +2590,7 @@ class VerifiabilityAnalyzer:
             effect = witness.effect
             msg = (
                 f"@nothrow callable '{root.label}' reaches forbidden throw operation "
-                f"'{effect.operation}' via {self._witness_path(root, witness)}"
+                f"'{effect.operation}' via {self._witness_path(root, witness)}{effect.hint}"
             )
             with self.session.source(effect.source_file):
                 self.session.error(msg, effect.line, effect.col)
@@ -2560,6 +2745,7 @@ class VerifiabilityAnalyzer:
     def _check_alloc(self, *, arena_allowed: bool) -> None:
         self._reset_events()
         roots = self._alloc_arena_roots if arena_allowed else self._noalloc_roots
+        self._dispatch_flag = "is_alloc_arena" if arena_allowed else "is_noalloc"
         for callable_ in self.callables.values():
             if callable_.body is None:
                 continue
@@ -2574,7 +2760,7 @@ class VerifiabilityAnalyzer:
             effect = witness.effect
             msg = (
                 f"{prefix} callable '{root.label}' reaches forbidden {kind_word} "
-                f"'{effect.operation}' via {self._witness_path(root, witness)}"
+                f"'{effect.operation}' via {self._witness_path(root, witness)}{effect.hint}"
             )
             with self.session.source(effect.source_file):
                 self.session.error(msg, effect.line, effect.col)

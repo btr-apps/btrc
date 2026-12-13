@@ -1,0 +1,11 @@
+//! Native Linux compiler entry point: artifact digests use the CPU's SHA-256
+//! instructions when it has them. Cross builds keep the portable BtrccMain,
+//! which needs no header reader for its target.
+
+import Library.Crypto.Hash.NativeSHA256;
+import Library.System.Concurrency.HostWorkerPools;
+
+import ./Driver.btrc;
+import ../frontend/NativeHeaderProcess.btrc;
+
+int main(Vector<string> arguments) { return BtrccDriver(arguments, FeNativeHeaderProcess.read, NativeSHA256(), HostWorkerPools()).run(); }

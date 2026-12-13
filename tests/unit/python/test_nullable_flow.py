@@ -494,6 +494,7 @@ def test_static_and_self_methods_that_never_return_refine_their_callers():
                 fprintf(stderr, "%s\\n", message);
                 exit(1);
             }
+            @noreturn
             private void stop(string message) { throw message; }
             public int viaSelf(Box? box) {
                 if (box == null) { self.stop("missing"); }
@@ -509,9 +510,52 @@ def test_static_and_self_methods_that_never_return_refine_their_callers():
     assert warnings == []
 
 
-def test_a_self_call_an_override_can_return_from_is_not_proof():
+def test_a_self_call_proves_nothing_unless_its_method_is_declared_noreturn():
+    """A dispatched call reads the method's declaration, never its overrides' bodies (decision R2)."""
     warnings = _nullable_warnings("""
         class Base {
+            public void stop(string message) { throw message; }
+            public void halt(string message) { if (message == "") { return; } throw message; }
+            public int read(Box? box, Box? other) {
+                if (box == null) { self.stop("missing"); }
+                if (other == null) { self.halt("missing"); }
+                int first = box.value;
+                return first + other.value;
+            }
+        }
+    """)
+
+    assert warnings == [
+        "Non-optional access '.value' on nullable type 'Box?' — use '?.value' or check for null;"
+        " add `@noreturn` to `Base.stop` at 14:29",
+        "Non-optional access '.value' on nullable type 'Box?' — use '?.value' or check for null at 15:32",
+    ]
+
+
+def test_every_diagnostic_on_the_hinted_line_repeats_the_hint():
+    """The compilers check one statement's expressions in different orders; the hint covers the whole line."""
+    warnings = _nullable_warnings("""
+        class Base {
+            public void stop(string message) { throw message; }
+            public int read(Box? box, Box? other) {
+                if (box == null || other == null) { self.stop("missing"); }
+                return box.value + other.value;
+            }
+        }
+    """)
+
+    hinted = "Non-optional access '.value' on nullable type 'Box?' — use '?.value' or check for null;"
+    hinted += " add `@noreturn` to `Base.stop`"
+    assert warnings == [f"{hinted} at 12:24", f"{hinted} at 12:36"]
+
+
+def test_an_override_of_a_noreturn_method_cannot_return_into_its_callers():
+    program = Parser(
+        Lexer(
+            PRELUDE
+            + """
+        class Base {
+            @noreturn
             public void stop(string message) { throw message; }
             public int read(Box? box) {
                 if (box == null) { self.stop("missing"); }
@@ -521,10 +565,19 @@ def test_a_self_call_an_override_can_return_from_is_not_proof():
         class Lenient extends Base {
             public void stop(string message) { }
         }
-    """)
+        class Strict extends Base {
+            @noreturn
+            public void stop(string message) { if (message == "") { return; } throw message; }
+        }
+    """,
+            "<nullable-flow>",
+        ).tokenize()
+    ).parse()
+    errors = SemanticAnalyzer().analyze(program).errors
 
-    assert warnings == [
-        "Non-optional access '.value' on nullable type 'Box?' — use '?.value' or check for null at 12:24",
+    assert errors == [
+        "Override 'Lenient.stop' of @noreturn method 'Base.stop' must be declared @noreturn at 17:13",
+        "@noreturn callable 'Strict.stop' can return at 21:13",
     ]
 
 
@@ -649,6 +702,7 @@ def test_static_field_paths_carry_facts_until_a_call():
 def test_a_failure_method_on_a_field_of_self_never_returns():
     warnings = _nullable_warnings("""
         class Reporter {
+            @noreturn
             public void fail(string message) { fprintf(stderr, "%s\\n", message); exit(1); }
         }
         class User {

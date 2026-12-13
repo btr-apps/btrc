@@ -127,6 +127,9 @@ class CompilerOptions:
     # --gpu-target and --gpu-metallib: the shader payloads Stage 6 embeds (section 4.2).
     gpu_target: str = "auto"
     gpu_metallib: bool = False
+    # --emit-summaries DIR: with module units, write each group's summary file
+    # (modular compilation, stage M1) into DIR.
+    summaries_dir: str | None = None
 
     @property
     def parses_program(self) -> bool:
@@ -145,6 +148,7 @@ class CompilerOptions:
             and not self.error_unmarked_blocking
             and not self.warn_nullable
             and not self.verify_opt
+            and self.summaries_dir is None
         )
 
 
@@ -194,6 +198,8 @@ class CompilerResult:
     # Under profiling, each forked module-unit worker's timing report, in
     # worker order; empty when no worker was forked.
     worker_profiles: tuple[str, ...] = ()
+    # --emit-summaries: each group's summary file, by file name.
+    summary_files: Mapping[str, bytes] = field(default_factory=lambda: MappingProxyType({}))
 
     @property
     def unit_names(self) -> tuple[str, ...]:

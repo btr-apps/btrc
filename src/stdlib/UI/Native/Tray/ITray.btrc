@@ -19,15 +19,15 @@
 /// ```
 interface ITray {
 	/// Services native tray events for up to the requested timeout in milliseconds.
-	bool pump(int timeoutMs);
+	@blocking(io) bool pump(int timeoutMs);
 	/// Refreshes checked and radio state from the configured commands.
-	void refreshCheckItems();
+	@blocking(io) void refreshCheckItems();
 	/// Changes the icon displayed by the native tray provider.
-	void setIcon(string path);
+	@blocking(io) void setIcon(string path);
 	/// Changes the text displayed when the pointer hovers over the tray icon.
-	void setTip(string text);
+	@blocking(io) void setTip(string text);
 	/// Runs the provider's tray event loop.
-	void run();
+	@blocking(io) void run();
 	/// Requests that the native tray loop exit.
 	void quit();
 	/// Releases native tray menus, icon and event sources.

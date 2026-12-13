@@ -23,6 +23,9 @@ class ProbeHandler implements IWorkerRequestHandler {
 
 	public ProbeHandler(Configuration configuration) { self.configuration = configuration; }
 
+	/* Its "sleep" request waits, so it declares the category
+	 * IWorkerRequestHandler.handle declares for every handler. */
+	@blocking(io)
 	public string handle(string request) {
 		if (request == "pid") { return Strings.fromInt((int)getpid()); }
 		if (request == "inherited") { return Strings.fromInt(self.configuration.answer); }

@@ -2,12 +2,14 @@
 
 import Library.System.Concurrency.WorkerPools;
 import Library.System.Platform;
+import Library.Core.Bytes.Base64;
 import Library.Core.Text.Strings;
 
 import ../frontend/Models.btrc;
 import ../frontend/Packages.btrc;
 import ../frontend/SourceIo.btrc;
 import ../frontend/Timing.btrc;
+import ../syntax/InterfaceFile.btrc;
 import ../syntax/Literals.btrc;
 import ../ir/gpu/Shaders.btrc;
 import ../ir/Stage.btrc;
@@ -213,6 +215,10 @@ class ModuleUnitRecord {
 
 	public string group = "";
 	public string text = "";
+	/* The SHA-256 of `text`, or empty until something needs it. */
+	public string textDigest = "";
+	/* The text stayed in the store; see BtrccModuleUnitPayload.textDeferred. */
+	public bool textDeferred = false;
 	public bool kept = false;
 	public Vector<string> exports = [];
 	public bool hasRaise = false;
@@ -236,6 +242,9 @@ class ModuleUnitRecord {
 	public Map<string, string> consultedSources = {};
 	public Vector<string> declarationRoots = [];
 	public string declarationDigest = "";
+	/* The digest of the whole shared-declaration table the record was made
+	 * against. While the table is unchanged, so is `declarationDigest`. */
+	public string declarationTable = "";
 
 	/// Creates an empty module-unit metadata record.
 	public ModuleUnitRecord() {}
@@ -282,7 +291,7 @@ class ModuleUnitRecord {
 	 * is stored. */
 	/// Serializes this record to versioned cache text, or `""` if unencodable.
 	public string toText() {
-		Vector<string> lines = ["btrc-module-unit-record\t7", "group\t" + self.group];
+		Vector<string> lines = ["btrc-module-unit-record\t8", "group\t" + self.group];
 		Vector<string> flags = ["flags"];
 		Vector<bool> values = [self.kept, self.releasesCyclable, self.definesEntry, self.programRelease, self.hasRaise];
 		for flag in values { flags.push(flag ? "1" : "0"); }
@@ -328,6 +337,7 @@ class ModuleUnitRecord {
 		ModuleUnitRecord.section(lines, "consulted-sources", Strings.join(consulted, "\n"));
 		lines.push(ModuleUnitRecord.listLine("declaration-roots", self.declarationRoots));
 		lines.push("declaration-digest\t" + self.declarationDigest);
+		lines.push("declaration-table\t" + self.declarationTable);
 		if (self.group.indexOf("\t") >= 0 || self.group.indexOf("\n") >= 0) { return ""; }
 		return Strings.join(lines, "\n");
 	}
@@ -382,11 +392,22 @@ class ModuleUnitRecord {
 
 	/* A stored unit's record, or null for anything not exactly well formed. */
 	/// Parses and validates a `ModuleUnitRecord` from a cached `payload`, or returns null.
+	/* Empty, or 64 lowercase hex digits. */
+	class bool optionalDigest(string digest) {
+		if (digest.isEmpty()) { return true; }
+		if (digest.length != 64) { return false; }
+		for (int index = 0; index < 64; index++) {
+			char value = digest[index];
+			if (!(value >= '0' && value <= '9') && !(value >= 'a' && value <= 'f')) { return false; }
+		}
+		return true;
+	}
+
 	class ModuleUnitRecord? fromPayload(BtrccModuleUnitPayload? payload, string group) {
 		if (payload == null) { return null; }
 		Vector<string> lines = Strings.split(payload.record, "\n");
 		if (lines.length < 9 || lines.get(1) != "group\t" + group) { return null; }
-		if (lines.get(0) != "btrc-module-unit-record\t7") { return null; }
+		if (lines.get(0) != "btrc-module-unit-record\t8") { return null; }
 		Vector<string> flags = Strings.split(lines.get(2), "\t");
 		if (flags.length != 6 || flags.get(0) != "flags") { return null; }
 		for (int index = 1; index < flags.length; index++) {
@@ -395,6 +416,8 @@ class ModuleUnitRecord {
 		ModuleUnitRecord record = ModuleUnitRecord();
 		record.group = group;
 		record.text = payload.text;
+		record.textDigest = payload.textDigest;
+		record.textDeferred = payload.textDeferred;
 		record.kept = flags.get(1) == "1";
 		record.hasRaise = flags.get(5) == "1";
 		record.releasesCyclable = flags.get(2) == "1";
@@ -460,7 +483,7 @@ class ModuleUnitRecord {
 			record.consultedSources.put(row.get(0), row.get(1));
 		}
 		int tail = cursor.get(0) + count;
-		if (tail + 2 != lines.length || !ModuleUnitRecord.listFrom(lines.get(tail), "declaration-roots", record.declarationRoots)) { return null; }
+		if (tail + 3 != lines.length || !ModuleUnitRecord.listFrom(lines.get(tail), "declaration-roots", record.declarationRoots)) { return null; }
 		Map<string, bool> declarationNames = {};
 		for name in record.declarationRoots {
 			if (declarationNames.has(name)) { return null; }
@@ -469,13 +492,11 @@ class ModuleUnitRecord {
 		Vector<string> digestRow = Strings.split(lines.get(tail + 1), "\t");
 		if (digestRow.length != 2 || digestRow.get(0) != "declaration-digest") { return null; }
 		record.declarationDigest = digestRow.get(1);
-		if (!record.declarationDigest.isEmpty()) {
-			if (record.declarationDigest.length != 64) { return null; }
-			for (int index = 0; index < 64; index++) {
-				char value = record.declarationDigest[index];
-				if (!(value >= '0' && value <= '9') && !(value >= 'a' && value <= 'f')) { return null; }
-			}
-		}
+		if (!ModuleUnitRecord.optionalDigest(record.declarationDigest)) { return null; }
+		Vector<string> tableRow = Strings.split(lines.get(tail + 2), "\t");
+		if (tableRow.length != 2 || tableRow.get(0) != "declaration-table") { return null; }
+		record.declarationTable = tableRow.get(1);
+		if (!ModuleUnitRecord.optionalDigest(record.declarationTable)) { return null; }
 		for name in instances { if (!record.graph.edges.has(name)) { return null; } }
 		return record;
 	}
@@ -503,6 +524,13 @@ class ModuleUnitDeclarations {
 	private Vector<bool> preprocIsNative = [];
 	private Vector<Vector<string>> preprocNativeNames = [];
 	private Map<string, Vector<int>> providers = {};
+	/* Each entry's name for the canonical order: the declaration's own name,
+	 * or the smallest name it provides. */
+	private Vector<string> sortNames = [];
+	/* The entries in canonical order (by kind, then name, then shared
+	 * position), and each entry's rank in it. */
+	private Vector<int> rankedEntries = [];
+	private Vector<int> canonicalRanks = [];
 	/* --gpu-metallib: the MSL compiler emission hands GpuShaderEmitters. */
 	public GpuMetallibCompiler? gpuMetallibCompiler = null;
 
@@ -521,7 +549,7 @@ class ModuleUnitDeclarations {
 				names.put(value.name, true);
 				ModuleUnitDeclarations.collectNode(value.value, refs);
 			}
-			self.addNames(1, index, names, refs);
+			self.addNames(1, index, names, refs, definition.name);
 			index++;
 		}
 		index = 0;
@@ -553,7 +581,7 @@ class ModuleUnitDeclarations {
 				if (variant.fields.length > 0) { names.put(tagged.name + "_" + variant.name + "_Data", true); }
 				for field in variant.fields { ModuleUnitDeclarations.collectField(field, refs); }
 			}
-			self.addNames(4, index, names, refs);
+			self.addNames(4, index, names, refs, tagged.name);
 			index++;
 		}
 		index = 0;
@@ -584,6 +612,45 @@ class ModuleUnitDeclarations {
 			}
 			index++;
 		}
+		self.rankEntries();
+	}
+
+	/* A unit takes its shared declarations, and its dependency digest reads
+	 * them, in canonical order: by kind, then name, then shared position.
+	 * What a unit emits then depends on the set it pulls in, not on the
+	 * program order other groups decide. Entries of one kind are contiguous. */
+	private void rankEntries() {
+		int start = 0;
+		while (start < self.kinds.length) {
+			int kind = self.kinds.get(start);
+			int end = start;
+			Vector<string> names = [];
+			Map<string, Vector<int>> byName = {};
+			while (end < self.kinds.length && self.kinds.get(end) == kind) {
+				string name = self.sortNames.get(end);
+				if (!byName.has(name)) {
+					names.push(name);
+					Vector<int> none = [];
+					byName.put(name, none);
+				}
+				byName.get(name).push(end);
+				end++;
+			}
+			names.sort();
+			for name in names { for entry in byName.get(name) { self.rankedEntries.push(entry); } }
+			start = end;
+		}
+		for (int entry = 0; entry < self.kinds.length; entry++) { self.canonicalRanks.push(0); }
+		for (int rank = 0; rank < self.rankedEntries.length; rank++) { self.canonicalRanks.set(self.rankedEntries.get(rank), rank); }
+	}
+
+	private Vector<int> canonicalOrder(Vector<int> entries) {
+		Vector<int> ranks = [];
+		for entry in entries { ranks.push(self.canonicalRanks.get(entry)); }
+		ranks.sort();
+		Vector<int> ordered = [];
+		for rank in ranks { ordered.push(self.rankedEntries.get(rank)); }
+		return ordered;
 	}
 
 	private void add(int kind, int position, string name, Map<string, bool>? refs, Map<string, bool>? unused) {
@@ -591,13 +658,20 @@ class ModuleUnitDeclarations {
 		names.put(name, true);
 		Map<string, bool> resolved = {};
 		if (refs != null) { resolved = refs; }
-		self.addNames(kind, position, names, resolved);
+		self.addNames(kind, position, names, resolved, name);
 	}
 
-	private void addNames(int kind, int position, Map<string, bool> names, Map<string, bool> refs) {
+	private void addNames(int kind, int position, Map<string, bool> names, Map<string, bool> refs, string name) {
 		int entry = self.kinds.length;
 		self.kinds.push(kind);
 		self.positions.push(position);
+		string sortName = name;
+		if (sortName.isEmpty()) {
+			for provided in names.keys() {
+				if (!provided.isEmpty() && (sortName.isEmpty() || Strings.lessThan(provided, sortName))) { sortName = provided; }
+			}
+		}
+		self.sortNames.push(sortName);
 		self.provides.push(names);
 		self.references.push(refs);
 		self.referenceLists.push(refs.keys());
@@ -680,10 +754,12 @@ class ModuleUnitDeclarations {
 	private Map<string, Map<string, bool>> nativeHeaderNames = {};
 	private Map<string, bool> allNativeNames = {};
 	private Map<int, string> entryDigestCache = {};
+	private string tableDigestCache = "";
 
 	/// Records which symbols each imported native header provides so unused includes can be trimmed.
 	public void configureNativeHeaders(Vector<FeNativeImportedDeclaration> imported) {
 		self.preprocDigestPrepared = false;
+		self.tableDigestCache = "";
 		for native in imported {
 			/* A Java class's adapters call JNI through Library.Java's JNI.h. */
 			if (native.language != "c" && native.language != "java") { continue; }
@@ -778,6 +854,36 @@ class ModuleUnitDeclarations {
 		self.preprocDigestPrepared = true;
 	}
 
+	/* The digest of the whole table: every directive, each native binding
+	 * header's names, and every entry's kind and digest in canonical order.
+	 * Any unit's dependency digest is a function of the table and its roots,
+	 * so a record made against an equal table needs no closure walk. btrcpy's
+	 * SharedDeclarations.table_digest computes the same bytes. */
+	public string tableDigest() {
+		if (!self.tableDigestCache.isEmpty()) { return self.tableDigestCache; }
+		self.preparePreprocDigest();
+		StringBuilder buf = StringBuilder();
+		buf.append("btrc-declaration-table-v1\n");
+		for key in self.preprocKeys { buf.append(key); }
+		buf.append("\n");
+		Vector<string> headers = self.nativeHeaderNames.keys();
+		headers.sort();
+		for header in headers {
+			Vector<string> names = self.nativeHeaderNames.get(header).keys();
+			names.sort();
+			ModuleUnitCompiler.appendKeyField(buf, header);
+			ModuleUnitCompiler.appendKeyField(buf, Strings.fromInt(names.length));
+			for name in names { ModuleUnitCompiler.appendKeyField(buf, name); }
+		}
+		buf.append("\n");
+		for entry in self.rankedEntries {
+			ModuleUnitCompiler.appendKeyField(buf, Strings.fromInt(self.kinds.get(entry)));
+			buf.append(self.entryDigest(entry));
+		}
+		self.tableDigestCache = BtrccFastDigest.digest(buf.toString());
+		return self.tableDigestCache;
+	}
+
 	/// Hashes the closed set of shared declarations reachable from `roots`.
 	public string dependencyDigest(Vector<string> roots) {
 		self.preparePreprocDigest();
@@ -806,7 +912,7 @@ class ModuleUnitDeclarations {
 			}
 		}
 		StringBuilder buf = StringBuilder();
-		buf.append("btrc-dep-digest-v2\n");
+		buf.append("btrc-dep-digest-v3\n");
 		for (int index = 0; index < self.preprocKeys.length; index++) {
 			if (self.preprocIsNative.get(index)) {
 				Vector<string> names = self.preprocNativeNames.get(index);
@@ -818,9 +924,9 @@ class ModuleUnitDeclarations {
 			}
 			buf.append(self.preprocKeys.get(index));
 		}
-		entries.sort();
+		Vector<int> ordered = self.canonicalOrder(entries);
 		buf.append("\n");
-		for (int index = 0; index < entries.length; index++) { buf.append(self.entryDigest(entries.get(index))); }
+		for (int index = 0; index < ordered.length; index++) { buf.append(self.entryDigest(ordered.get(index))); }
 		return BtrccFastDigest.digest(buf.toString());
 	}
 
@@ -912,9 +1018,7 @@ class ModuleUnitDeclarations {
 				}
 			}
 		}
-		Vector<int> entries = included.keys();
-		entries.sort();
-		for entry in entries { self.appendEntry(unit, entry); }
+		for entry in self.canonicalOrder(included.keys()) { self.appendEntry(unit, entry); }
 		/* The unit already lowered the program's whole directive list in source
 		 * order. A runtime header the shared declarations need is added once;
 		 * only identical includes are deduplicated, and macros never are. */
@@ -977,8 +1081,12 @@ class ModuleUnitBuild {
 	public string primary = "";
 	public Vector<string> units = [];
 	public Vector<string> unitNames = [];
+	/* Per unit, its text's SHA-256 when already known, else empty. */
+	public Vector<string> unitDigests = [];
 	/* Per unit, the module-unit identity its text is stored under, or empty. */
 	public Vector<string> unitKeys = [];
+	/* Per unit, whether its text stayed in the store (`units` holds ""). */
+	public Vector<bool> unitDeferred = [];
 	public Vector<string> lowered = [];
 	public Vector<string> reused = [];
 	public IRModule? program = null;
@@ -2388,18 +2496,26 @@ class ModuleUnitCompiler {
 				IBtrccArtifactCache? store = self.store;
 				if (store != null) {
 					BtrccPhaseTimer.mark("u-keys");
-					BtrccModuleUnitPayload? payload = store.loadModuleUnit(identity);
+					/* A unit its destination still holds is not read; any other
+					 * is read and checked, so a damaged copy is relowered. */
+					BtrccModuleUnitPayload? payload = null;
+					string unitName = ModuleUnitCompiler.unitName(stateName);
+					if (self.options.heldUnitOutputs.has(unitName)) {
+						payload = store.loadModuleUnitRecord(identity);
+						if (payload != null && payload.textDigest != self.options.heldUnitOutputs.get(unitName)) { payload = null; }
+					}
+					if (payload == null) { payload = store.loadModuleUnit(identity); }
 					BtrccPhaseTimer.mark("u-record-load");
 					state.record = ModuleUnitRecord.fromPayload(payload, stateName);
 					ModuleUnitRecord? cached = state.record;
-					if (cached != null && payload != null && (payload.interfaceHeader != self.interfaceHeader(name) || payload.linkPlanFragment != FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(stateName), cached.text, cached.kept))) {
+					if (cached != null && payload != null && (payload.interfaceHeader != self.interfaceHeader(name) || payload.linkPlanFragment != FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(stateName), cached.text, cached.kept, cached.textDigest))) {
 						state.record = null;
 					}
 					state.stored = state.record != null;
 					/* A unit that copied another group's bodies or positions is
 					 * exact only while that group's source is unchanged. */
 					ModuleUnitRecord? loaded = state.record;
-					if (loaded != null && loaded.declarationDigest != shared.dependencyDigest(loaded.declarationRoots)) {
+					if (loaded != null && loaded.declarationTable != shared.tableDigest() && loaded.declarationDigest != shared.dependencyDigest(loaded.declarationRoots)) {
 						state.record = null;
 						state.stored = false;
 					}
@@ -2583,6 +2699,7 @@ class ModuleUnitCompiler {
 			}
 			record.kept = header.get("kept").asBool();
 			record.text = reply.substring(newline + 1 + headerLength, reply.length - newline - 1 - headerLength);
+			if (header.get("textDigest").isString()) { record.textDigest = header.get("textDigest").asString(); }
 			JSONValue dropped = header.get("dropped");
 			for name in dropped.keys() {
 				if (state.keptInstances.has(name)) {
@@ -2612,7 +2729,8 @@ class ModuleUnitCompiler {
 				}
 				if (!ModuleUnitRecord.stringsFrom(header.get("declarationRoots"), record.declarationRoots)) { throw "module unit lacks declaration roots"; }
 				record.declarationDigest = header.get("declarationDigest").isString() ? header.get("declarationDigest").asString() : shared.dependencyDigest(record.declarationRoots);
-				string linkPlanFragment = header.get("linkPlanFragment").isString() ? header.get("linkPlanFragment").asString() : FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(state.name), record.text, record.kept);
+				record.declarationTable = shared.tableDigest();
+				string linkPlanFragment = header.get("linkPlanFragment").isString() ? header.get("linkPlanFragment").asString() : FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(state.name), record.text, record.kept, record.textDigest);
 				record.releasesCyclable = header.get("releases").asBool();
 				record.definesEntry = header.get("entry").asBool();
 				record.programRelease = releases;
@@ -2628,7 +2746,9 @@ class ModuleUnitCompiler {
 				IBtrccArtifactCache? store = self.store;
 				string recordText = hosted.length == 0 ? record.toText() : "";
 				if (store != null && !recordText.isEmpty()) {
-					store.storeModuleUnit(state.key, BtrccModuleUnitPayload(recordText, record.text, self.interfaceHeader(state.baseGroup), linkPlanFragment));
+					BtrccModuleUnitPayload storedPayload = BtrccModuleUnitPayload(recordText, record.text, self.interfaceHeader(state.baseGroup), linkPlanFragment);
+					storedPayload.textDigest = record.textDigest;
+					store.storeModuleUnit(state.key, storedPayload);
 				}
 				state.stored = store != null && !recordText.isEmpty();
 			}
@@ -2676,7 +2796,9 @@ class ModuleUnitCompiler {
 			}
 			build.units.push(CEmitter().emitRuntimeUnit(runtimeMod));
 			build.unitNames.push(ModuleUnitCompiler.runtimeUnitName());
+			build.unitDigests.push("");
 			build.unitKeys.push("");
+			build.unitDeferred.push(false);
 		}
 		Map<string, bool> loweredGroups = {};
 		Vector<string> seenBaseGroups = [];
@@ -2686,7 +2808,9 @@ class ModuleUnitCompiler {
 			if (finishedRecord != null && finishedRecord.kept) {
 				build.units.push(finishedRecord.text);
 				build.unitNames.push(ModuleUnitCompiler.unitName(state.name));
+				build.unitDigests.push(finishedRecord.textDigest);
 				build.unitKeys.push(state.stored ? state.key : "");
+				build.unitDeferred.push(finishedRecord.textDeferred);
 			}
 			if (!seenBaseMap.has(state.baseGroup)) {
 				seenBaseMap.put(state.baseGroup, true);
@@ -2930,7 +3054,8 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		bool releasesCyclable = boundaries.releasesCyclableValues(unit);
 		Vector<string> declRoots = self.declarationRoots.get(group);
 		string declDigest = self.shared.dependencyDigest(declRoots);
-		string linkPlanFragment = FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(group), text, kept);
+		string textDigest = BtrccFastDigest.digest(text);
+		string linkPlanFragment = FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(group), text, kept, textDigest);
 		Map<string, bool> files = {};
 		if (self.consulted.has(group)) { for file in self.consulted.get(group).keys() { files.put(file, true); } }
 		Vector<string> sources = files.keys();
@@ -2951,6 +3076,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			ModuleUnitRecord rec = ModuleUnitRecord();
 			rec.group = group;
 			rec.text = text;
+			rec.textDigest = textDigest;
 			rec.kept = kept;
 			rec.exports = exports;
 			ErrorUnitInputs errIn = self.errorInputsByGroup.get(group);
@@ -2978,9 +3104,12 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			}
 			rec.declarationRoots = declRoots;
 			rec.declarationDigest = declDigest;
+			rec.declarationTable = self.shared.tableDigest();
 			string recordText = proofsOk ? rec.toText() : "";
 			if (!recordText.isEmpty()) {
-				store.storeModuleUnit(cacheKey, BtrccModuleUnitPayload(recordText, text, self.compiler.interfaceHeader(baseGroup), linkPlanFragment));
+				BtrccModuleUnitPayload stored = BtrccModuleUnitPayload(recordText, text, self.compiler.interfaceHeader(baseGroup), linkPlanFragment);
+				stored.textDigest = textDigest;
+				store.storeModuleUnit(cacheKey, stored);
 				storedInWorker = true;
 			}
 		}
@@ -2992,6 +3121,7 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 		for name in dropped.keys() { invalid.set(name, JSONValue.makeString(dropped.get(name))); }
 		header.set("dropped", invalid);
 		header.set("hosted", ModuleUnitRecord.stringsJson(hosted));
+		header.set("textDigest", JSONValue.makeString(textDigest));
 		if (!storedInWorker) {
 			JSONValue reads = JSONValue.makeObject();
 			for atom in effectReads.keys() { reads.set(atom, JSONValue.makeBool(effectReads.get(atom))); }
@@ -3612,6 +3742,36 @@ class ModuleUnitInterfaces {
 			}
 			self.scopedDigests.put(group, ModuleUnitInterfaces.compose(selected, ModuleUnitInterfaces.composeNatives(selectedNatives, self.unownedNativesDigest), self.othersDigest));
 		}
+		if (BtrccPhaseTimer.enabled) { BtrccPhaseTimer.note(ModuleUnitInterfaces.closureSizes(self.reachedGroups, groups, resolved.dependencies.sourceIdentities())); }
+	}
+
+	/* The timing note on dependency closures: per group, how many groups and
+	 * files its import closure holds (itself included), as a distribution. */
+	class string closureSizes(Map<string, Map<string, bool>> reached, FeCompilationGroups groups, Vector<string> files) {
+		Map<string, int> filesByGroup = {};
+		for file in files {
+			string owner = groups.groupOfIdentity(file);
+			filesByGroup.put(owner, (filesByGroup.has(owner) ? filesByGroup.get(owner) : 0) + 1);
+		}
+		Vector<int> groupCounts = [];
+		Vector<int> fileCounts = [];
+		for group in reached.keys() {
+			Map<string, bool> closure = reached.get(group);
+			int closureFiles = 0;
+			for member in closure.keys() { closureFiles += filesByGroup.has(member) ? filesByGroup.get(member) : 0; }
+			groupCounts.push(closure.keys().length);
+			fileCounts.push(closureFiles);
+		}
+		return f"group-closure=groups:{ModuleUnitInterfaces.distribution(groupCounts)},files:{ModuleUnitInterfaces.distribution(fileCounts)}";
+	}
+
+	class string distribution(Vector<int> values) {
+		if (values.isEmpty()) { return "none"; }
+		values.sort();
+		long long total = 0LL;
+		for value in values { total += (long long)value; }
+		int n = values.length;
+		return f"n={n}/min={values.get(0)}/p50={values.get(n / 2)}/p90={values.get((n * 9) / 10)}/max={values.get(n - 1)}/mean={total / (long long)n}";
 	}
 
 	/// Combines per-group native interface digests into a scoped native digest.
@@ -3712,6 +3872,7 @@ class ModuleUnitInterfaces {
 		var renderer = AstCanonicalRenderer.interfaceRenderer(ModuleUnitInterfaceSummary());
 		Map<string, StringBuilder> rendered = {};
 		Map<string, StringBuilder> renderedDigests = {};
+		Map<string, Vector<Node>> renderedDeclarations = {};
 		Map<string, string> cached = {};
 		if (store != null) {
 			for group in sources.keys() {
@@ -3772,7 +3933,10 @@ class ModuleUnitInterfaces {
 					header.append(ModuleUnitInterfaces.headerPrefix());
 					rendered.put(group, header);
 					renderedDigests.put(group, StringBuilder());
+					Vector<Node> members = [];
+					renderedDeclarations.put(group, members);
 				}
+				renderedDeclarations.get(group).push(declaration);
 				string text = renderer.render(declaration);
 				rendered.get(group).append(Strings.fromInt(text.length) + ":" + text);
 				renderedDigests.get(group).append(BtrccFastDigest.digest(text));
@@ -3783,7 +3947,13 @@ class ModuleUnitInterfaces {
 			string digest = BtrccFastDigest.digest(renderedDigests.get(group).toString());
 			cached.put(group, digest);
 			self.groupHeaders.put(group, header);
-			if (store != null) { store.storeModuleUnit(ModuleUnitInterfaces.cacheKey(context, group, sources.get(group)), BtrccModuleUnitPayload("validation-interface-v3", header)); }
+			if (store != null) {
+				store.storeModuleUnit(ModuleUnitInterfaces.cacheKey(context, group, sources.get(group)), BtrccModuleUnitPayload("validation-interface-v3", header));
+				/* Stage M0 writes the group's interface file; nothing reads it yet. The
+				 * module store holds text, so the bytes are stored as base64. */
+				Bytes file = InterfaceFile.write(renderedDeclarations.get(group), ModuleUnitInterfaceSummary());
+				store.storeModuleUnit(ModuleUnitInterfaces.cacheKey(context, "bti:" + group, sources.get(group)), BtrccModuleUnitPayload("interface-file-v1", Base64.encode(file)));
+			}
 		}
 		self.unownedNativesDigest = BtrccFastDigest.digest(unownedNatives.toString());
 		for owner in groupNatives.keys() {

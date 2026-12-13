@@ -129,10 +129,12 @@ class StatementAnalyzer:
         self.types = types
         self._analyzed_root_blocks: set[int] = set()
         self._prepared_callables: set[int] = set()
+        self._noreturn_checked: set[int] = set()
 
     def begin(self) -> None:
         self._analyzed_root_blocks.clear()
         self._prepared_callables.clear()
+        self._noreturn_checked.clear()
         self.flow.reset_jump_scopes()
 
     def _inferred_array_binding_type(self, inferred, initializer):
@@ -875,7 +877,9 @@ class StatementAnalyzer:
                 path = self.flow.access_path(node.callee)
                 if self.types.is_nullable_function_pointer(callee_type) and (path is None or path not in known):
                     self.session.error(
-                        self._NULLABLE_CALL.format(type=self.types.format_type(callee_type)),
+                        self.flow.noreturn_hint(
+                            self._NULLABLE_CALL.format(type=self.types.format_type(callee_type)), node.line
+                        ),
                         node.line,
                         node.col,
                     )
@@ -910,7 +914,9 @@ class StatementAnalyzer:
             return
         if not self._may_be_null(value, self.session.nonnull_paths if facts is None else facts):
             return
-        msg = self._STORE_WARNING.format(context=context, type=target_type.base)
+        msg = self.flow.noreturn_hint(
+            self._STORE_WARNING.format(context=context, type=target_type.base), getattr(value, "line", 0)
+        )
         if getattr(self.session, "warn_nullable", False):
             self.session.warning(msg, getattr(value, "line", 0), getattr(value, "col", 0))
         else:
@@ -2138,8 +2144,10 @@ class StatementAnalyzer:
                 method, self.session.current_class.name if self.session.current_class else None
             )
             self.session.current_return_type = self.aggregates.array_value_type(method.return_type)
+        hints = self.flow.begin_noreturn_hints()
         with self.session.scope_frame(isolate_borrows=True), self.session.nonnull_frame((), reachable=True):
             self._analyze_method_body(method, is_constructor, decl_reached=decl_reached)
+        self.flow.end_noreturn_hints(hints)
         self.session.current_method = prev_method
         self.session.current_class_callable = prev_class_callable
         self.session.current_callable = prev_callable
@@ -2226,6 +2234,8 @@ class StatementAnalyzer:
                 method.line,
                 method.col,
             )
+        owner = self.session.current_class.name if self.session.current_class else None
+        self._check_noreturn_body(method, f"{owner}.{method.name}" if owner else method.name, owner)
 
     def _analyze_property(self, prop, *, decl_reached: bool = True):
         """Analyze a C#-style property declaration."""
@@ -2244,6 +2254,7 @@ class StatementAnalyzer:
                 name=f"_prop_get_{prop.name}",
             )
             self.session.current_return_type = self.aggregates.array_value_type(prop.type)
+            hints = self.flow.begin_noreturn_hints()
             with self.session.scope_frame(isolate_borrows=True), self.session.nonnull_frame((), reachable=True):
                 if self.session.current_class is not None and self.session.current_class.generic_value_params:
                     self._declare_value_generic_params(self.session.current_class.generic_value_params)
@@ -2257,6 +2268,7 @@ class StatementAnalyzer:
                         prop.line,
                         prop.col,
                     )
+            self.flow.end_noreturn_hints(hints)
         if prop.setter_body and id(prop.setter_body) not in self.session.unreached_stdlib_bodies:
             self.session.current_class_callable = ClassCallableIdentity.setter(owner, prop.name)
             self.session.current_method = MethodDecl(
@@ -2267,6 +2279,7 @@ class StatementAnalyzer:
             self.session.current_return_type = TypeExpr(base="void")
             previous_virtual_setter = self.session.in_virtual_setter
             self.session.in_virtual_setter = True
+            hints = self.flow.begin_noreturn_hints()
             with self.session.scope_frame(isolate_borrows=True), self.session.nonnull_frame((), reachable=True):
                 if self.session.current_class is not None and self.session.current_class.generic_value_params:
                     self._declare_value_generic_params(self.session.current_class.generic_value_params)
@@ -2277,6 +2290,7 @@ class StatementAnalyzer:
                     "value", SymbolInfo("value", self.aggregates.array_parameter_value_type(prop.type), "param")
                 )
                 self._analyze_callable_root(prop.setter_body)
+            self.flow.end_noreturn_hints(hints)
             self.session.in_virtual_setter = previous_virtual_setter
         self.session.current_method = prev_method
         self.session.current_class_callable = prev_class_callable
@@ -2296,8 +2310,10 @@ class StatementAnalyzer:
         func.return_type = self.types.upgrade_class_type(func.return_type)
         self.declarations.validate_array_return(func)
         self.session.current_return_type = self.aggregates.array_value_type(func.return_type)
+        hints = self.flow.begin_noreturn_hints()
         with self.session.scope_frame(isolate_borrows=True), self.session.nonnull_frame((), reachable=True):
             self._analyze_function_body(func)
+        self.flow.end_noreturn_hints(hints)
         self.session.current_callable = prev_callable
         self.session.current_return_type = prev_return_type
 
@@ -2402,6 +2418,16 @@ class StatementAnalyzer:
             self.session.error(
                 f"Function '{func.name}' has non-void return type but no return statement", func.line, func.col
             )
+        self._check_noreturn_body(func, func.name, None)
+
+    def _check_noreturn_body(self, callable_, label: str, owner: str | None) -> None:
+        """A callable declared ``@noreturn`` must never return: every path ends in a throw or a diverging call."""
+        if not callable_.is_noreturn or id(callable_) in self._noreturn_checked:
+            return
+        self._noreturn_checked.add(id(callable_))
+        message = self.flow.noreturn_body_error(callable_, owner, label)
+        if message is not None:
+            self.session.error(message, callable_.line, callable_.col)
 
     def analyze_rich_enum_defaults(self, declaration) -> None:
         """Analyze each variant default with only earlier parameters in scope."""

@@ -18,10 +18,12 @@ import Library.UI.Native.IApplication;
 ///
 /// Implementations may hold typed input and output fields and perform
 /// `@blocking(...)` operations such as filesystem I/O, image decoding,
-/// compression, or ML passes inside `run()`.
+/// compression, or ML passes inside `run()`. A call to `run()` blocks as
+/// `@blocking(io)`; an implementation that blocks in another category
+/// declares `@blocking(io)` itself.
 interface IBackgroundWork {
 	/// Runs the background computation on a worker thread.
-	void run();
+	@blocking(io) void run();
 }
 
 /// Receives completion or failure of an `IBackgroundWork` on the UI executor.
@@ -92,7 +94,7 @@ interface IBackgroundUICompletion {
 /// Internal worker/UI pair executed by `BackgroundDispatchJob`.
 interface IBackgroundDispatchAction {
 	/// Executes the task on a worker thread.
-	void runOnWorker();
+	@blocking(io) void runOnWorker();
 	/// Delivers the result or error on the UI executor.
 	@ui void deliverOnUI();
 	/// Detaches any UI-bound completion object so worker threads never retain or drop it.
@@ -427,7 +429,7 @@ BackgroundJobCompletionKind guiBackgroundWorkerAction(BackgroundJobWork rawWork,
 /// Internal shutdown hook so `GUI.close()` tears down any active background dispatcher without forcing unused concurrency code into minimal targets.
 interface IGUIBackgroundShutdown {
 	/// Shuts down the active background dispatcher and joins its worker threads.
-	void shutdown();
+	@blocking(threadWait) void shutdown();
 }
 
 /// Package-private slot holding the active application's lazy background dispatcher.

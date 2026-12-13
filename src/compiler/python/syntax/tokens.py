@@ -96,6 +96,7 @@ class TokenKind(Enum):
     AT_UI = auto()
     AT_BLOCKING = auto()
     AT_NOTHROW = auto()
+    AT_NORETURN = auto()
     AT_NOALLOC = auto()
     AT_ALLOC = auto()
     AT_RESOURCE = auto()

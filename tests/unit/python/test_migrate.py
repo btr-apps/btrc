@@ -229,6 +229,17 @@ def test_length_rewrite_preserves_project_fields_and_methods() -> None:
     assert "return packet.len + record.len() + values.length;" in migrated
 
 
+def test_length_rewrite_reads_interface_methods_with_effect_annotations() -> None:
+    source = (
+        "interface IRecord { @blocking(io) int len(); @alloc(arena) int count(); }\n"
+        "int sum(IRecord record, Vector<int> values) {\n"
+        "    return record.len() + record.count() + values.len();\n"
+        "}\n"
+    )
+    migrated, _ = _migrate(source)
+    assert "return record.len() + record.count() + values.length;" in migrated
+
+
 def test_length_rewrites_cover_stdlib_classes_that_replaced_count() -> None:
     source = (
         "int measure(TrustedKeys keys, PollSet polls, UIStyleCache cache, RegularFileSnapshot snapshot, DuplexAudioOpenRequest request, Mixer mixer) {\n"

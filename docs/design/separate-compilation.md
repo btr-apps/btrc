@@ -71,7 +71,10 @@ reachability) are inputs to every group. Cross-group lowering summaries
 published by the defining group. Validate on the full language corpus through
 both compilers, then add per-group artifacts and reuse.
 
-**Stage B — module-owned analysis.** Replace whole-program body analysis of
+**Stage B — module-owned analysis.** *Superseded (December 11) by
+[`modular-compilation.md`](modular-compilation.md), which keeps this
+document's groups, ownership, linkage and workers and replaces record-and-replay
+with interface files and per-function summaries.* Replace whole-program body analysis of
 unchanged groups with persisted per-callable analysis summaries for every
 cross-declaration fact listed above. Stage A's artifacts, keys and scheduler
 are unchanged; only their inputs shrink.

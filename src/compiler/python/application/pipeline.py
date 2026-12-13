@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import replace
@@ -66,6 +67,7 @@ from .results import (
     CompilerResult,
     FrontendResult,
 )
+from .summaries import GroupSummaries
 
 
 class StdlibArchivePort(Protocol):
@@ -931,6 +933,8 @@ class CompilationPipeline:
         collect_blocking_effects: bool = False,
         external_blocking_effects: dict[str, str] | None = None,
         warn_nullable: bool = False,
+        summarize: bool = False,
+        summary_group_of=None,
     ):
         """Analyze for ``target``'s data model, the host's when unset."""
         start = time.perf_counter()
@@ -945,6 +949,8 @@ class CompilationPipeline:
             collect_blocking_effects=collect_blocking_effects,
             external_blocking_effects=external_blocking_effects,
             warn_nullable=warn_nullable,
+            summarize=summarize,
+            summary_group_of=summary_group_of,
         )
         self._timed(profile, "analyze", start)
         return analyzed
@@ -1233,6 +1239,15 @@ class CompilationPipeline:
                 dsp_only_roots=source.dsp_only_roots,
                 external_blocking_effects=archive_blocking_effects,
                 warn_nullable=options.warn_nullable,
+                summarize=options.summaries_dir is not None,
+                # A verification tool for modular compilation (stage M1): each
+                # group's facts composed from its bodies and the others'
+                # summaries, checked against whole-program analysis.
+                summary_group_of=(
+                    source.graph.compilation_groups(source.root_source_path).group_of
+                    if options.summaries_dir is not None and os.environ.get("BTRC_CHECK_SUMMARIES")
+                    else None
+                ),
             )
         except RecursionError as error:
             return self._result(
@@ -1249,6 +1264,8 @@ class CompilationPipeline:
             "diagnostics": self._analyzer_diagnostics(analyzed),
             "split_source_spaces": split_source_spaces,
         }
+        for line in analyzed.summary_check:
+            sys.stderr.write(f"summary-check: {line}\n")
         if analyzed.errors or any(diagnostic.severity == "error" for diagnostic in analyzed.diags):
             return self._result(source, options, profile, **common)
 
@@ -1299,6 +1316,11 @@ class CompilationPipeline:
                 module_units_lowered=build.lowered,
                 module_units_reused=build.reused,
                 worker_profiles=build.worker_profiles,
+                summary_files=(
+                    GroupSummaries.files(analyzed, source.graph.compilation_groups(source.root_source_path))
+                    if options.summaries_dir is not None
+                    else {}
+                ),
                 **common,
             )
 

@@ -11,6 +11,7 @@ from src.compiler.python.syntax.ast.generated import (
     FunctionDecl,
     Identifier,
     MethodDecl,
+    MethodSig,
     NewExpr,
     PropertyDecl,
     VarDeclStmt,
@@ -111,6 +112,8 @@ class HoverProvider:
                 badges.append(f"`@blocking({inferred})` (inferred)")
         if getattr(declaration, "is_nothrow", False):
             badges.append("`@nothrow`")
+        if getattr(declaration, "is_noreturn", False):
+            badges.append("`@noreturn`")
         if getattr(declaration, "is_noalloc", False):
             badges.append("`@noalloc`")
         if getattr(declaration, "is_alloc_arena", False):
@@ -242,7 +245,31 @@ class HoverProvider:
                 text = f"```btrc\n{prop.access} {ptype} {member_name}\n```\nProperty of `{cname}`"
                 return self._documented(result, text, prop), prop
             cname = cinfo.parent
-        return None
+        return self._interface_member_hover(result, class_name, member_name, class_table)
+
+    def _interface_member_hover(
+        self, result: DocumentAnalysis, interface_name: str, member_name: str, class_table: dict[str, ClassInfo]
+    ) -> tuple[str, object] | None:
+        """The hover of an interface method signature, with the effects a call through it has."""
+
+        interfaces = result.analyzed.interface_table if result.analyzed else {}
+        info = interfaces.get(interface_name)
+        signature = info.methods.get(member_name) if info is not None else None
+        if not isinstance(signature, MethodSig):
+            return None
+        # The interface that declares the signature, as the effect diagnostics name it.
+        owner, seen = info, {info.name}
+        while owner.parent and owner.parent not in seen:
+            parent = interfaces.get(owner.parent)
+            if parent is None or parent.methods.get(member_name) is not signature:
+                break
+            owner = parent
+            seen.add(owner.name)
+        params = ", ".join(f"{self.resolver.type_repr(p.type, class_table)} {p.name}" for p in signature.params)
+        ret = self.resolver.type_repr(signature.return_type, class_table)
+        effects = self._effect_summary(signature, f"{owner.name}.{member_name}", None)
+        text = f"```btrc\n{ret} {member_name}({params})\n```\nMethod of interface `{owner.name}`{effects}"
+        return self._documented(result, text, signature), signature
 
     def _catalog_hover(self, member, context: str) -> str:
         """A member or function the catalog describes: its signature, its text, and where it comes from."""

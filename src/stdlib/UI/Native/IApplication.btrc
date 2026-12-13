@@ -170,7 +170,7 @@ interface IApplication {
 	/// Reports whether the application's event loop is running.
 	bool isRunning();
 	/// Runs the native application event loop until termination.
-	void run();
+	@blocking(threadWait) void run();
 	/// Asks the application's event loop to exit.
 	void requestQuit();
 	/// Starts closing the application and returns the current callback cancellation state.
@@ -213,7 +213,7 @@ interface IApplicationHost {
 /// Cancellation seals ingress and completes only after native delivery drains.
 interface IApplicationHostAttachment extends ICallbackRegistration {
 	/// Services one turn of pending application work on the UI thread.
-	void serviceTurn();
+	@blocking(threadWait) void serviceTurn();
 	/// Publishes a change in application activity to the attached executor.
 	void transition(ApplicationActivity activity);
 }

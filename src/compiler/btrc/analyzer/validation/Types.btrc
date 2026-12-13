@@ -47,7 +47,6 @@ class SemanticValidationState {
 	/* Conservative proofs for source raw-pointer parameters. */
 	public Map<string, bool> rawBorrowEffects;
 	public Map<string, bool> rawBorrowEffectKnown;
-	public Map<string, bool> rawBorrowVisiting;
 	public bool allowOwnedOpaqueVariable;
 	public bool inParameterDefault;
 	/* The file-scope variable being validated. A binding declared inside its
@@ -139,7 +138,6 @@ class SemanticValidationState {
 		self.generatedSymbols = {};
 		self.rawBorrowEffects = {};
 		self.rawBorrowEffectKnown = {};
-		self.rawBorrowVisiting = {};
 		self.allowOwnedOpaqueVariable = false;
 		self.inParameterDefault = false;
 		self.spawnedLambdas = {};

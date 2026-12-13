@@ -173,9 +173,9 @@ interface IValidationRecords {
 	bool reusable(Node declaration);
 	/* Generic instance scans, recorded per template: `section` names the
 	 * instance and whether validation's facts existed when it was scanned. */
-	Vector<ValidationFact>? recordedInstance(Node template, string section);
+	@blocking(io) Vector<ValidationFact>? recordedInstance(Node template, string section);
 	bool journalsInstance(Node template);
-	bool finishInstance(Node template, string section, ValidationJournal journal);
+	@blocking(io) bool finishInstance(Node template, string section, ValidationJournal journal);
 	/* Fast paths accepting a worker's already-encoded journal + foreign file list. */
 	bool finishEncoded(int phase, Node declaration, string encoded, Vector<string> foreignFiles);
 	bool finishInstanceEncoded(Node template, string section, string encoded, Vector<string> foreignFiles);
@@ -204,8 +204,8 @@ interface IParallelCheckTask {
 
 /* Optional host worker runner for parallelizing semantic body validation. */
 interface IParallelBodyRunner {
-	Vector<ParallelBodyOutcome> run(Node program, Vector<int> declIndices, Vector<int> memberStarts, Vector<int> memberEnds, Vector<int> weights, IParallelBodyTask task);
-	bool runChecks(int count, IParallelCheckTask task);
+	@blocking(spawn) Vector<ParallelBodyOutcome> run(Node program, Vector<int> declIndices, Vector<int> memberStarts, Vector<int> memberEnds, Vector<int> weights, IParallelBodyTask task);
+	@blocking(spawn) bool runChecks(int count, IParallelCheckTask task);
 }
 
 /* Where one brace element of a record initializer lands (C11 6.7.9p17).
@@ -276,6 +276,9 @@ class Analyzed {
 	public Map<Node, bool> unreachedStdlibBodies = {};
 	public Map<Node, bool> unreachedStdlibDeclarations = {};
 	public Map<string, bool> callableOwnerDemands = {};
+	/* Names each node mentions, shared by every stdlib reachability closure of
+	 * the compile; the AST they describe does not change after parsing. */
+	public Map<Node, Vector<string>> stdlibMentions = {};
 
 	public bool bodyReached(Node? body) { return body == null || !self.unreachedStdlibBodies.has(body); }
 
@@ -580,6 +583,14 @@ class Analyzed {
 	public bool warnNullable = false;
 	/* Inferred transitive blocking effect categories keyed by callable label. */
 	public Map<string, string> inferredBlockingEffects = {};
+	/* With summaries: per unsafe function and method label, its first realtime
+	 * witness as its category, its operation, then the call path's labels. */
+	public Map<string, Vector<string>> realtimeWitnesses = {};
+	/* Identity keys of the functions and methods no call to which returns. */
+	public Map<string, bool> nonreturningCallables = {};
+	/* With summaries: per identity key of each reached, non-generic function
+	 * and method, its raw-carrier parameters proven borrow-only, ascending. */
+	public Map<string, Vector<int>> borrowOnlyParameters = {};
 	/* User-declared custom annotations (`annotation @name;`). */
 	public Map<string, Node> annotationTable = {};
 	/* Compile-time `@aspect` classes keyed by class name. */
@@ -931,6 +942,23 @@ class Analyzed {
 		return null;
 	}
 
+	/* The interface that declares the signature interfaceMethod resolves, or "". */
+	public string interfaceMethodOwner(string interfaceName, string methodName) {
+		string current = interfaceName;
+		Map<string, bool> seen = {};
+		while (current != "" && !seen.has(current)) {
+			seen.put(current, true);
+			if (!self.interfaceTable.has(current)) { return ""; }
+			Node declaration = self.interfaceTable.get(current);
+			for method in declaration.methods() {
+				if (method.name == methodName) { return current; }
+			}
+			if (declaration.parent == null) { return ""; }
+			current = declaration.parent;
+		}
+		return "";
+	}
+
 	public Vector<Node> interfaceMethods(string name) {
 		Vector<Node> methods = [];
 		if (!self.interfaceTable.has(name)) { return methods; }
@@ -1220,6 +1248,36 @@ class Analyzed {
 		Map<string, bool> visited = {};
 		self.collectMergedMethods(cls, out, idx, visited);
 		return out;
+	}
+}
+
+/* The effect annotations a base or interface method declares for every
+ * override: a dispatched call sees only the declaration it resolves. */
+class DeclaredEffects {
+	class string blocking(string category) {
+		string spelled = category;
+		if (category == "blocking_io") { spelled = "io"; }
+		else if (category == "gpu_wait") { spelled = "gpuWait"; }
+		else if (category == "thread_wait") { spelled = "threadWait"; }
+		else if (category == "heavy_compute") { spelled = "compute"; }
+		else if (category == "process_spawn") { spelled = "spawn"; }
+		return f"@blocking({spelled})";
+	}
+
+	class string declare(string annotation, string base, string implementation) { return f"declare `{annotation}` on `{base}`, which `{implementation}` requires"; }
+
+	class string missing(string implementation, string annotation, string base) { return f"Override '{implementation}' of {annotation} method '{base}' must be declared {annotation}"; }
+
+	/* Diagnostics for the inherited effect annotations an override does not
+	 * repeat. @alloc(none) is the stricter promise, so it keeps an
+	 * @alloc(arena) one. Blocking is checked by the UI effect analysis, where a
+	 * base class method's inferred effect is known. */
+	class Vector<string> mismatches(Node implementation, string implementationLabel, Node base, string baseLabel) {
+		Vector<string> messages = [];
+		if (base.isNothrow && !implementation.isNothrow) { messages.push(DeclaredEffects.missing(implementationLabel, "@nothrow", baseLabel)); }
+		if (base.isNoalloc && !implementation.isNoalloc) { messages.push(DeclaredEffects.missing(implementationLabel, "@noalloc", baseLabel)); }
+		if (base.isAllocArena && !implementation.isAllocArena && !implementation.isNoalloc) { messages.push(DeclaredEffects.missing(implementationLabel, "@alloc(arena)", baseLabel)); }
+		return messages;
 	}
 }
 

@@ -23,6 +23,8 @@ class EmptyModuleCache implements IBtrccArtifactCache {
 
 	public BtrccModuleUnitPayload? loadModuleUnit(string identity) { return null; }
 
+	public BtrccModuleUnitPayload? loadModuleUnitRecord(string identity) { return null; }
+
 	public void storeModuleUnit(string identity, BtrccModuleUnitPayload payload) {}
 }
 
@@ -108,6 +110,8 @@ class InterfaceProbeCache implements IBtrccArtifactCache {
 	public void store(string identity, BtrccCompilationResult result) {}
 
 	public BtrccModuleUnitPayload? loadModuleUnit(string identity) { return self.records.has(identity) ? self.records.get(identity) : null; }
+
+	public BtrccModuleUnitPayload? loadModuleUnitRecord(string identity) { return self.loadModuleUnit(identity); }
 
 	public void storeModuleUnit(string identity, BtrccModuleUnitPayload payload) { self.records.put(identity, payload); self.writes.push(identity); }
 }
@@ -279,7 +283,8 @@ int main(int argc, char** argv) {
 		}
 		Vector<string> roots = [];
 		if (!ModuleUnitRecord.stringsFrom(input.get("roots"), roots)) { return 2; }
-		print(ModuleUnitDeclarations(unit).dependencyDigest(roots));
+		ModuleUnitDeclarations shared = ModuleUnitDeclarations(unit);
+		print(group == "table" ? shared.tableDigest() : shared.dependencyDigest(roots));
 		return 0;
 	}
 	if (mode == "pipeline") {
@@ -341,6 +346,7 @@ int main(int argc, char** argv) {
 	record.consultedSources.put("/work/imported.btrc", "abc123");
 	record.declarationRoots = ["Alias", "external", "unknown"];
 	record.declarationDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	record.declarationTable = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 	print(record.toText());
 	return 0;
 }

@@ -225,8 +225,11 @@ class StdlibReachability {
 
 	/* `instantiated` names the generic declarations the analyzer specialized: a
 	 * generic instance can exist without its class ever being spelled (a list
-	 * literal infers Vector<T>), so every specialized declaration is a root. */
-	public StdlibReachability(Vector<Node> declarations, Map<string, bool> stdlibKeys, Vector<Node> instantiated, Vector<Node> instantiatedTypes) {
+	 * literal infers Vector<T>), so every specialized declaration is a root.
+	 * `mentions` keeps each walked node's names for the compile's later closures:
+	 * analysis rebuilds the closure as its roots grow, and lowering builds its
+	 * own, so without it every closure walks the whole program again. */
+	public StdlibReachability(Vector<Node> declarations, Map<string, bool> stdlibKeys, Vector<Node> instantiated, Vector<Node> instantiatedTypes, Map<Node, Vector<string>>? mentions = null) {
 		self.stdlibKeys = stdlibKeys;
 		self.names = {};
 		self.reached = {};
@@ -278,10 +281,8 @@ class StdlibReachability {
 		for typeArgument in instantiatedTypes { worklist.push(typeArgument); }
 		while (worklist.length > 0) {
 			Node node = worklist.pop();
-			Map<string, bool> mentioned = {};
-			StdlibReachability.mentionedNames(node, mentioned);
 			Vector<string> fresh = [];
-			for name in mentioned.keys() {
+			for name in StdlibReachability.mentionedNameList(node, mentions) {
 				if (!self.names.has(name)) { self.names.put(name, true); fresh.push(name); }
 			}
 			if (fresh.length == 0) { continue; }
@@ -402,6 +403,17 @@ class StdlibReachability {
 	public bool reachesMethod(Node declaration, Node member) {
 		if (!self.stdlibKeys.has(StdlibReachability.declarationKey(declaration))) { return true; }
 		return StdlibReachability.alwaysReached(member) || self.names.has(member.name);
+	}
+
+	/* A node's mentioned names in first-mention order, kept in `memo` when given.
+	 * A synthetic identifier is cheaper to read than to look up. */
+	class Vector<string> mentionedNameList(Node node, Map<Node, Vector<string>>? memo) {
+		if (memo != null && node.kind != NK_IDENTIFIER && memo.has(node)) { return memo.get(node); }
+		Map<string, bool> mentioned = {};
+		StdlibReachability.mentionedNames(node, mentioned);
+		Vector<string> names = mentioned.keys();
+		if (memo != null && node.kind != NK_IDENTIFIER) { memo.put(node, names); }
+		return names;
 	}
 
 	/* Every identifier, member, type, parent, interface and signature name a subtree mentions. */

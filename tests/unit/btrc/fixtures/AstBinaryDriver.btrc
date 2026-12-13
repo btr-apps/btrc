@@ -1,0 +1,118 @@
+/* Encodes parsed files as binary AST streams for the codec parity tests.
+ *
+ *   AstBinaryDriver GRAMMAR encode [--elide] FILE...
+ *     per file: "<file> <table sha> <nodes sha> <positions sha> <bytes> roundtrip=<ok|FAIL>"
+ *   AstBinaryDriver GRAMMAR bench REPEAT FILE...
+ *     encodes every file with bodies elided, decodes all of them REPEAT times,
+ *     prints the stream bytes and the decode time per pass in microseconds. */
+
+import Library.Core.Text.Strings;
+import Library.Core.Time.Timer;
+import Library.Crypto.Hash.SHA256;
+import Library.System.FileSystem.IO;
+
+import ../../../../src/compiler/btrc/generated/ast/Codec.btrc;
+import ../../../../src/compiler/btrc/generated/ast/Node.btrc;
+import ../../../../src/compiler/btrc/lexer/Lexer.btrc;
+import ../../../../src/compiler/btrc/parser/Parser.btrc;
+import ../../../../src/compiler/btrc/syntax/AstBinary.btrc;
+import ../../../../src/compiler/btrc/syntax/Grammar.btrc;
+
+class FixtureElision implements IAstInterfaceSummary {
+	public FixtureElision() {}
+
+	public string callableBody(Node callable) { return "defined"; }
+}
+
+class EncodedStream {
+	public Bytes table;
+	public Bytes nodes;
+	public Bytes positions;
+
+	public EncodedStream(AstBinaryWriter writer) {
+		self.table = writer.stringTable();
+		self.nodes = writer.nodes;
+		self.positions = writer.positions;
+	}
+
+	public Node? decode() {
+		var reader = AstBinaryReader(self.table, 0, self.table.length, self.nodes, 0, self.nodes.length, self.positions, 0, self.positions.length);
+		Node? decoded = AstBinaryCodec.decode(reader);
+		if (!reader.atEnd()) { throw "binary AST: trailing node bytes"; }
+		return decoded;
+	}
+}
+
+EncodedStream encodeProgram(Node program, bool elide) {
+	AstBinaryWriter writer = elide ? AstBinaryWriter(FixtureElision()) : AstBinaryWriter();
+	AstBinaryCodec.encode(writer, program);
+	return EncodedStream(writer);
+}
+
+string digestOf(Bytes bytes) { return SHA256.digestBytes(bytes); }
+
+Node parseFile(GrammarInfo grammar, string path) {
+	var lexer = Lexer(Path.readAll(path), grammar);
+	var parser = Parser(lexer.tokenize(), grammar);
+	parser.documentWith(lexer.docComments());
+	Node program = parser.parseProgram();
+	if (lexer.failed || parser.failed) { throw "cannot parse " + path; }
+	return program;
+}
+
+int main(int argc, char** argv) {
+	if (argc < 4) { return 2; }
+	var grammar = EbnfGrammarParser(Path.readAll(Strings.copy(argv[1]))).parse();
+	string mode = Strings.copy(argv[2]);
+	if (mode == "encode") {
+		int first = 3;
+		bool elide = false;
+		if (Strings.copy(argv[3]) == "--elide") { elide = true; first = 4; }
+		for (int index = first; index < argc; index++) {
+			string path = Strings.copy(argv[index]);
+			Node program = Node();
+			try { program = parseFile(grammar, path); }
+			catch (string error) {
+				printf("%s parse-error\n", path);
+				continue;
+			}
+			var stream = encodeProgram(program, elide);
+			string roundtrip = "ok";
+			Node? decoded = stream.decode();
+			if (decoded == null) { roundtrip = "FAIL"; }
+			else {
+				/* Re-encoding must give the same bytes. btrcpy's side of the
+				 * parity test also compares canonical renderings, and this
+				 * stream must match its digests. */
+				var again = encodeProgram((Node)decoded, false);
+				if (!elide && (digestOf(again.nodes) != digestOf(stream.nodes) || digestOf(again.positions) != digestOf(stream.positions))) { roundtrip = "FAIL"; }
+			}
+			int total = stream.table.length + stream.nodes.length + stream.positions.length;
+			printf("%s %s %s %s %d roundtrip=%s\n", path, digestOf(stream.table), digestOf(stream.nodes), digestOf(stream.positions), total, roundtrip);
+		}
+		return 0;
+	}
+	if (mode == "bench") {
+		int repeat = Strings.toInt(Strings.copy(argv[3]));
+		Vector<EncodedStream> streams = [];
+		long long bytes = 0LL;
+		for (int index = 4; index < argc; index++) {
+			Node program = Node();
+			try { program = parseFile(grammar, Strings.copy(argv[index])); }
+			catch (string error) { continue; }
+			var stream = encodeProgram(program, true);
+			bytes = bytes + (long long)(stream.table.length + stream.nodes.length + stream.positions.length);
+			streams.push(stream);
+		}
+		Timer timer = Timer();
+		timer.start();
+		for (int pass = 0; pass < repeat; pass++) {
+			for stream in streams { stream.decode(); }
+		}
+		timer.stop();
+		double perPass = (double)timer.elapsedMillis() / (double)repeat;
+		printf("files=%d bytes=%lld decode_ms_per_pass=%.3f\n", streams.length, bytes, perPass);
+		return 0;
+	}
+	return 2;
+}

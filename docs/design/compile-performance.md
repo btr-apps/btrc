@@ -1535,6 +1535,14 @@ A private state entry holds two distinct records:
   transaction. Rolling back restores the previous ownership set; committing
   retains the new one. Candidate content and modes are checked again under
   the publication locks before public files change.
+- `revisions.json` (btrcc only, December 11) is a receipt written after each
+  successful publication: per output, the digest published and the file's
+  exact revision afterwards. A later btrcc build leaves a reused module
+  unit's text unread while its destination is still that revision, and
+  checks the receipt again under the owner lock before keeping the file. It
+  is a hint, never authority: a missing, stale or foreign receipt only means
+  the text is read. btrcpy ignores it, and any file it rewrites has a new
+  revision.
 
 A per-primary owner lock covers recovery, reading the committed state,
 preparing the next inventory, publication and intent cleanup. The shared
@@ -6627,197 +6635,136 @@ relowers one group in both compilers; the interface, instance-set and rename
 edits relower more than their dependents because the keys still cover
 whole-program facts.
 
-The next measured lever for a Linux leaf edit is smaller. Checking each
-stored record recomputes its shared-declaration digest, which hashes the
-concatenated 64-character digests of every declaration in the group's
-closure. In a gprof run of a leaf edit, about 650 MB of portable SHA-256
-went through string digests, and these 500 checks are the only large ones;
-that is most of the 0.8 s `u-record-parse` (the Mac's CommonCrypto provider
-makes it cheaper). The digest exists only in btrcc, so a cheaper form changes no
-emitted C.
+The next measured lever for a Linux leaf edit was SHA-256: a gprof run of a
+leaf edit put about 650 MB through portable SHA-256. The section below
+measures where it went; the shared-declaration digest named here at first
+was not the main source.
 
-## btrcpy single-unit transpile of the self-hosted driver (December 11)
+## One-shot edit wins (December 11, Phase 4)
 
-Goal of the `pyfast` track: btrcpy transpiles `cli/MacOSMain.btrc` in 20 to
-30 s on the Mac, with the same C. That target was not reached. Cold is about
-1.5 times faster; warm was already about 2.5 s through the whole-program
-artifact cache. Every number below is one cold run with `--no-cache` unless
-it says otherwise. The PC runs `BtrccMain.btrc --target linux-x86_64`,
-because MacOSMain's native imports need the macOS SDK; it is the same driver
-closure and its stage profile matches the Mac's.
+Every btrcc and btrc-build run stays a one-shot process. Numbers are from the
+PC (Ryzen 9 7950X, gcc -O2 btrcc, btrdaw-ui, `--module-units --jobs 4` for
+edits), with the load average each run started at; other agents shared the
+machine, so the loads vary.
 
-### Where the time went before
+- **A stale stdlib symbol index.** `src/stdlib/btrc.symbols` had gone stale on
+  main after a merge. With a stale header btrcc parses every stdlib root
+  module for every target: `visibility-index` took 1.08 to 1.12 s per leaf
+  edit and 0.055 to 0.079 s once the index was regenerated (load 15 to 26).
+  `make lint` (through `generated-check`) and CI's static job already run
+  `codegen check`, so the index goes stale only between a merge on the local
+  hub and the generated-file refresh that follows it.
+- **Reachability walks.** Analysis rebuilt the stdlib reachability closure
+  three times and lowering a fourth, and each build walked the whole AST
+  again. The names each node mentions are now kept for the compile:
+  `a-generics` 0.23 to 0.06 s, `a-close-generics` 0.45 to 0.12 s, `l-setup`
+  0.38 to 0.06 s (medians of four interleaved leaf edits, load 2 to 8).
+- **Unit text digests.** A build that logged every SHA-256 input by caller
+  found, per leaf edit: 326 MB from verifying loaded cache entries and storing
+  the whole-program generation, 99 MB recomputing each loaded unit's
+  link-plan fragment, 99 MB listing each unit in the link plan, 33 MB of
+  source contents, about 60 MB of interface digests, and only 10.5 MB in the
+  shared-declaration dependency digest. A unit's text digest is now carried
+  from the check that verified it (or the worker that computed it), so the
+  fragment check, the link plan and both stores reuse it. `u-record-parse`
+  went from 0.72 to 0.51 s, and more falls after the timed phases.
 
-Reference compiler at `ec663a3d3`, PC: 6:59 wall, 401 s user, 16 s system,
-2.14 GB max RSS. By stage: resolve 8.9 s, lex 4.0 s, parse 11.9 s, analyze
-54.6 s, lower 88.9 s, optimize 192.6 s, emit 23.9 s. The Mac (MacOSMain):
-436 s wall, 419 s user, 2.43 GB max RSS, with the same shape (analyze 60 s,
-lower 94 s, optimize 197 s, emit 25 s).
+Together, btrcc's leaf-edit wall time went from a median of 9.7 s to 8.4 s
+(four interleaved edits, load 2 to 8). In six more pairs, at load 9 to 25,
+user time fell by 1.3 to 2.2 s in five of them; the sixth barely moved. Cold btrcc with 8 workers
+took 31.5 and 39.1 s before and 29.2 and 29.1 s after, at load 27 to 43, so
+the cold numbers are only indicative. Clean output is byte-identical to the
+previous compiler, and an incremental build's units and link plan equal a
+clean build's.
 
-py-spy (PC) put the waste in a few places: 87 s inside `IRNode.walk_value`
-across about 40 whole-module walks of 6.8M nodes, 30 s in `os.path.realpath`
-from the visibility check rebuilding canonical paths per query, the IR
-verifier run twice (once at the end of the optimizer, again before emission,
-about 39 s together), and ARC elision's statement-list iteration testing a
-29-way `isinstance` chain per node.
+What still hashes on a Linux leaf edit is mostly the cache-entry checks
+(about 230 MB). The Mac hashes through CommonCrypto. On Linux, `NativeSHA256`
+now uses the CPU's SHA-256 instructions (SHA-NI on x86_64, ARMv8 SHA2 on
+64-bit Arm), chosen at run time with the portable code as fallback, and a
+Linux host's own btrcc (`cli/LinuxMain.btrc`) digests artifacts through it.
+Six interleaved leaf edits on the PC at load 4 to 5: 8.29 s median before,
+7.56 s after, with user time 6.7 s before and 6.0 s after in every pair.
+Clean output is byte-identical.
 
-### Changes, each measured on the PC
+### Canonical shared-declaration order (G12)
 
-| Commit | Change | Wall | User | Max RSS |
-|---|---|---|---|---|
-| `ec663a3d3` | reference | 6:59 | 401 s | 2.14 GB |
-| `e9f39cf4d` | canonical visibility graph built once; IR verified once before emission | 6:04 | 360 s | 2.15 GB |
-| `6d799cf84` | walks skip fields whose annotation holds only scalars; verifier picks fields per type; ARC elision steps through a per-type table | 5:07 | 304 s | 2.15 GB |
-| `b9d0e4755` | lexer consumes whitespace, comments and identifiers as runs; one module walk for helper and provider references; `--jobs` forks ARC elision's non-escaping parameter analysis (default 4 workers) | 4:53 | 304 s | 2.16 GB |
-| `6e4b3dddf` | `--jobs` also forks the error-return protocol check | see the merged rows | | |
+G12 (`stage-b-reuse-keys.md`) changes what a unit emits, not how fast it is
+emitted. Before and after, on the PC: btrcc built from `cli/BtrccMain.btrc`
+(portable SHA-256) with gcc -O2, btrdaw-ui, each compiler with its own cache,
+since the two key shared declarations differently.
 
-Max RSS is the largest single process. Every row emitted the same bytes as
-the reference.
+- Six interleaved leaf edits at `--jobs 4`, load 6 to 11: median 8.49 s
+  before and 8.57 s after, user time 6.8 to 7.1 s before and 6.9 to 7.4 s
+  after. Each edit relowered 1 group and reused 448.
+- Cold builds of btrdaw-bench at 8 workers, load 6.1 to 6.7: btrcc 16.6 and
+  16.2 s before, 16.2 and 16.0 s after; the whole build 36.0 to 36.4 s.
+- Clean output: 23 of the 470 C files change, each only in the order of the
+  extern globals it pulls in, and the link plan changes only those units'
+  digests. After the six edits, each compiler's incremental output and link
+  plan equal its own clean build.
 
-On the merged base (`0a59d1829`, main with ci-green and fastbuild) against
-`8abc17be9`, PC, with total PSS sampled every 0.25 s over the owner and its
-workers:
+### Where a leaf edit's time goes (before Stage B step 2b)
 
-| Run | Wall | User | Peak PSS, all processes | Stages (resolve, lex, parse, analyze, lower, optimize, emit) |
-|---|---|---|---|---|
-| reference, cold | 7:06 | 408 s | 2.00 GB | 5.3, 3.9, 12.3, 55.3, 92.8, 195.8, 23.6 s |
-| reference, warm | 2.6 s | 1.7 s | 0.41 GB | artifact hit |
-| head, cold, 4 workers | 4:42 | 297 s | 3.22 GB | 4.1, 2.8, 5.1, 55.2, 89.5, 114.3, 3.4 s |
-| head, warm | 2.5 s | 1.7 s | 0.31 GB | artifact hit |
-| head, `--no-cache --jobs 1` | 5:06 | 303 s | 1.89 GB | 6.6, 2.8, 5.0, 55.2, 90.2, 130.3, 3.5 s |
-| head, `--no-cache --jobs 4` | 4:41 | 297 s | 3.21 GB | 6.6, 2.9, 5.2, 55.2, 90.0, 111.8, 3.4 s |
+Medians of the six G12 leaf edits above (btrcc from `BtrccMain`, PC, load 6
+to 11). The timed phases sum to 8.24 s of an 8.57 s wall. Each edit relowered
+one group, and analysis already replayed 1,417 declarations' body-validation
+records.
 
-The forked analyses save about 18 s of optimize and cost about 1.3 GB of
-total memory: each worker starts copy-on-write from the owner, but reference
-counting writes the pages it reads, so each worker adds about 330 MB of
-its own.
+| Bucket | s | Largest phases |
+| --- | --- | --- |
+| analysis | 3.94 | see below |
+| unit keys and stored records | 1.09 | `u-record-load` 0.51, `u-record-parse` 0.50 |
+| lex and parse | 1.02 | `parse` 0.77, `lex` 0.25 |
+| declarations lowering session | 0.72 | `l-types` 0.28, `l-declarations` 0.15 |
+| native bindings | 0.53 | `n-bindings` 0.40 |
+| resolve and packages | 0.45 | `r-graph` 0.27 |
+| visibility | 0.31 | |
 
-The Mac, MacOSMain, same two compilers, one run each under the build lock.
-The Mac was loaded by other work during the reference's cold run (15-minute
-load average about 17 soon after, and its parse took 36.6 s against 12 s on
-the PC), so that wall time is inflated; instructions retired, counted for the
-owner process only, are steadier:
+Analysis, by what it does:
 
-| Run | Wall | User | Instructions | Max RSS (owner) |
-|---|---|---|---|---|
-| reference, cold | 600.7 s | 434 s | 6.40e12 | 2.57 GB |
-| reference, warm | 3.3 s | 2.6 s | 4.0e10 | 0.61 GB |
-| head, cold, 4 workers | 292.5 s | 310 s | 3.92e12 | 2.58 GB |
-| head, warm | 3.3 s | 2.6 s | 3.9e10 | 0.61 GB |
-| head, `--no-cache --jobs 1` | 314.3 s | 312 s | 4.44e12 | 2.44 GB |
-| head, `--no-cache --jobs 4` | 309.4 s | 318 s | 3.94e12 | 2.40 GB |
+- generic discovery and closure, whole program: 1.5 s (`c-instances` 0.48,
+  `g-upgrade` 0.32, `g-transitive` 0.27, `g-collect` 0.12,
+  `a-close-generics` 0.12, `c-declarations` 0.11);
+- realtime, UI-effect and verifiability checks and generated symbols
+  (`a-realtime`): 0.62 s;
+- body validation, already replaying records: 0.52 s;
+- loading the validation records (`a-records`): 0.39 s;
+- program-level validation (`v-program`, `v-inheritance` and the rest):
+  0.37 s;
+- registering the program's declarations (`a-register`): 0.31 s;
+- stdlib reachability: 0.12 s.
 
-On a quieter Mac earlier the same day, the `ec663a3d3` reference took
-436.5 s wall and 419 s user with 6.36e12 instructions, so the cold speedup
-on the Mac is about 1.4 to 1.5 times, as on the PC.
+Removing all of analysis would leave about 4.6 s. The rest is per-file or
+per-group work that a one-shot process redoes on every edit: parsing every
+file, the whole-program declarations lowering, native header reading and
+loading 448 stored records. Under 2 s without a daemon needs reuse of those
+too, not only Stage B's analysis reuse.
 
-After main brought in loops (`8c474bb76`, which adds bounds-check
-versioning to the optimizer), the PC again, both cold with `--no-cache`:
-the reference took 7:20 wall, 420 s user, 1.98 GB peak PSS (optimize
-207.9 s); the head (`b46b1bfd3`, 4 workers) took 4:54 wall, 309 s user,
-3.29 GB peak PSS (optimize 124.7 s). The BtrccMain C was the same once each
-tree's own path was normalized, and all 1,147 programs of the C output
-parity manifest gave the same C through both compilers, the head at one
-worker and at four. On the Mac, on a quieter machine, MacOSMain with no
-cache: the reference took 422.8 s wall, 407 s user, 6.49e12 instructions,
-2.45 GB max RSS; the head took 280.7 s wall, 300 s user, 4.00e12
-instructions, 2.45 GB max RSS for the owner, with the same C.
+### Unit records without closure walks or unit text (December 11)
 
-### What remains
+Two changes to the stored-record bucket, measured as interleaved btrdaw-ui
+leaf edits on the PC with btrcc built from `LinuxMain` (hardware SHA-256).
+Other tracks were building, so walls are noisy. The timed phases are the
+reliable part.
 
-Profile of the head with `--jobs 1` (PC, py-spy, 309 s): lowering 93 s
-(`ClassLowerer.emit_method` 75 s, error-guard placement 18 s), analysis 56 s
-(class bodies 25 s, `_close_reached_bodies` 17 s, generic instance closure
-12 s), optimize 119 s (ARC elision 51 s, error effects and guard pruning
-32 s), and 47 s of self time still in `IRNode.walk_value`. Lex, parse,
-resolve and emit together are under 20 s.
+- **Declaration-table digest (record version 8).** A record now carries the
+  digest of the whole shared declaration table it was made against. While
+  that digest is unchanged, the record's closure digest is not recomputed.
+  At load 30, four edits each: `u-record-parse` went from 0.73 to 0.44 s, and
+  the records bucket from 1.15 to 0.82 s. Walls were 11.8 to 12.9 s before and
+  10.9 to 11.8 s after.
+- **Reused unit text stays in the store.** After each publication, btrcc
+  writes a receipt (`revisions.json` in the generation owner's entry). Each
+  row is an output path, the digest published there, and the file's exact
+  revision (device, inode, size, mode, and modification and change times). On
+  the next build, a reused unit whose destination is still at that revision
+  with that digest is neither read from the store nor hashed, and
+  publication keeps the file without reading it. Any other reused unit is read
+  and verified as before, so a damaged store copy is still relowered.
+  btrcpy neither reads nor writes the receipt. At load 7 to 16, four edits
+  each: `u-record-load` went from 0.25 to 0.10 s. Walls were within noise
+  (7.8 to 12.5 s before, 7.7 to 11.9 s after). The publication tail, which
+  no longer reads about 99 MB of unit C, is not a timed phase.
 
-Analysis and lowering are single stateful passes over one program: the
-analyzer closes generic instances and reached bodies over the whole program,
-and lowering threads counters, deferred specializations, pending lambdas and
-error definitions through one session. Lowering methods on workers would
-mean shipping millions of IR nodes back through pickling and proving the
-session's numbering independent of order; module units already do this, but
-their output is split into units, so it is not the same bytes as a
-single-unit transpile.
-
-Parts of the owner's list were already in btrcpy or would not pay here. The
-AST cache (`use_ast_cache`) and the preloaded `btrc.symbols` index exist.
-Lex and parse are now 8 s, so parallel lex and parse could save at most
-about 6 s. Emission is 3.5 s, so per-module emission has nothing to win.
-A persistent analysis cache would have to serialize the analyzed program;
-when nothing changed the artifact cache already answers in 2.5 s, and when
-something changed the analyzer reruns over the whole program anyway.
-
-Since `88a81c300` a one-unit transpile forks only when asked: `--jobs N`
-without `--module-units` sizes its analysis workers and the default is 1, so
-the 1.3 GB above is opt-in. btrcc accepts the same flag with the same
-meaning; its own default for body analysis stays the pool's suggestion.
-
-### Other interpreters and compiled modules
-
-Both measured against CPython 3.14.10 on one tree: an archive of
-`88a81c300` with the syntax newer than Python 3.11 rewritten mechanically
-(below), so all three runs read the same source. One process each,
-`--no-cache`, `--jobs 1`.
-
-| Machine, program | Run | Wall | User | Max RSS | Stages (resolve, lex, parse, analyze, lower, optimize, emit) |
-|---|---|---|---|---|---|
-| PC, BtrccMain | CPython | 5:23 | 318 s | 2.17 GB | 6.7, 2.9, 5.4, 57.8, 94.1, 146.0, 3.4 s |
-| PC, BtrccMain | PyPy 7.3.20 | 2:45 | 160 s | 2.99 GB | 2.5, 0.8, 2.5, 39.1, 52.7, 61.2, 2.5 s |
-| PC, BtrccMain | mypyc, IR passes | 4:40 | 277 s | 2.16 GB | 6.4, 2.7, 5.0, 53.1, 87.1, 116.5, 3.5 s |
-| PC, BtrccMain | mypyc, IR nodes and passes | 4:07 | 244 s | 2.02 GB | 6.6, 2.8, 5.1, 53.7, 88.1, 81.0, 3.5 s |
-| PC, BtrccMain | mypyc, also lowering | 4:09 | 245 s | 2.02 GB | 6.8, 2.9, 5.3, 54.3, 75.7, 93.5, 3.4 s |
-| Mac, MacOSMain | CPython | 319.1 s | 317 s | 2.45 GB | 6.7, 2.7, 5.3, 59.9, 96.8, 137.6, 3.3 s |
-| Mac, MacOSMain | PyPy 7.3.20 | 200.5 s | 197 s | 3.73 GB | 3.0, 0.9, 3.1, 47.5, 68.6, 69.2, 2.8 s |
-
-The Mac has no mypyc row: the run was built but cancelled while it waited
-for the shared build lock, since the PC numbers already settled against
-adopting mypyc and the lock queue was holding up other work.
-
-Every run emitted the same C as CPython, and so did all 1,147 programs of
-the C output parity manifest under PyPy and under the mypyc build with
-lowering.
-
-PyPy halves the large transpile on the PC and takes 37 percent off on the
-Mac, at 38 and 52 percent more memory. It loses on short compiles, where its
-JIT has not warmed up: Hello took 2.5 s against 1.1 s, ChildProcess 11.2 s
-against 4.4 s, UIRenderer 21.6 s against 14.6 s, and the parity manifest
-(1,147 programs over 24 parallel slices) 179 s against 110 s. Test runs are
-mostly short compiles, and modular compilation will make even the driver's
-compiles short, so PyPy as the default interpreter would slow the common case.
-It also does not run the source as written: nixpkgs' PyPy implements Python
-3.11 and btrcpy requires 3.14. The measured tree rewrote 23 files: 32 PEP 758
-`except A, B:` clauses, the PEP 695 aliases in `analyzer/aggregates.py` and
-`ir/lowering/generics.py`, the generic class in `ir/lowering/generics.py`,
-`def merge[V]` in `src/compiler/codegen/hosted_abi.py` and
-`def gate[**P, R]` in `tests/harness/skips.py`. PyPy has no `gc.freeze`,
-which the forked worker pools call before forking. No library dependency
-failed: the native header reader is a separate executable.
-
-mypyc compiled the IR nodes and passes (`ir/nodes.py`, `ir/verifier.py`,
-ARC elision, loops, error effects, guards, the optimizer) and, in the last
-row, 18 of the 20 lowering modules (`generics.py` crashed mypyc and
-`translation_unit.py` has a `continue` inside `try`/`finally`, which mypyc
-does not implement). It took the large transpile from 5:23 to 4:07 and did
-nothing for short compiles: the parity manifest took 109 s against 110 s.
-mypyc checks declared and inferred types at run time, and the IR stores
-values its annotations do not describe (mypy reports 206 errors in the seven
-IR modules alone), so the measured build replaced every parameter, return,
-field and local annotation in the compiled modules with `Any`. That gives up
-most of what mypyc gains from types, which is why adding lowering made
-optimize slower again. The build also needed these source changes, each of
-which would be a real change to adopt it: `ClassVar` annotations on class
-constants, exception classes and `object.__new__` construction kept
-non-native, `functools.lru_cache` on a static method replaced, and an
-explicit `__deepcopy__` on the three frozen IR dataclasses (deep copies of
-frozen native dataclasses fail). One difference changed results without an
-error: `walk_value` compares a cached accessor with a sentinel by identity,
-and mypyc unboxes the `tuple | None` it reads, so the identity test never
-held and every walk stopped at its root. Compiling the modules adds about a
-minute of C build on the PC.
-
-Neither reaches the 20 to 30 s target. PyPy would need the source held to
-Python 3.11 and would slow the test suite. mypyc would need the IR's
-annotations made true before it could pay more than the 1.3 times measured
-here, plus a build step and a guard against its identity and copy semantics.
+Both builds give incremental output equal to a clean build. Item 2's C output
+is byte-identical to item 1's.

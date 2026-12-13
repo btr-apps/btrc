@@ -13,12 +13,54 @@ import ./Ownership.btrc;
 import ./Storage.btrc;
 import ./Types.btrc;
 
+/* One (callable, raw parameter) node of the borrow-only proof graph while
+ * its call-graph component is solved. */
+class RawBorrowProof {
+	public Node declaration;
+	public int parameter;
+	public string key;
+	/* Tarjan visit order and the lowest order reachable on the stack. */
+	public int order;
+	public int lowlink;
+	public bool onStack;
+	/* The local verdict, then the component's greatest fixed point. */
+	public bool safe;
+	/* The unsettled source callees the body forwards the parameter to. */
+	public Vector<Node> calleeDeclarations;
+	public Vector<int> calleeParameters;
+
+	public RawBorrowProof(Node declaration, int parameter, string key, int order) {
+		self.declaration = declaration;
+		self.parameter = parameter;
+		self.key = key;
+		self.order = order;
+		self.lowlink = order;
+		self.onStack = true;
+		self.safe = true;
+		self.calleeDeclarations = [];
+		self.calleeParameters = [];
+	}
+}
+
+/* The proofs one demand reached, and Tarjan's stack. */
+class RawBorrowSolve {
+	public Map<string, RawBorrowProof> proofs;
+	public Vector<RawBorrowProof> stack;
+
+	public RawBorrowSolve() {
+		self.proofs = {};
+		self.stack = [];
+	}
+}
+
 class BorrowValidator {
 	private SemanticValidationState state;
 	private HostedAbiRepository hostedAbi;
 	private TypeValidator types;
 	private StorageValidator storage;
 	private OwnershipValidator ownership;
+	/* The proof whose body is being walked; its callees become edges. */
+	private RawBorrowProof? rawBorrowProving = null;
 
 	public BorrowValidator(SemanticValidationState state, HostedAbiRepository hostedAbi, TypeValidator types, StorageValidator storage, OwnershipValidator ownership) {
 		self.state = state;
@@ -324,93 +366,32 @@ class BorrowValidator {
 		return "";
 	}
 
+	/* Every variable a body declares, at any depth (a for-loop initializer,
+	 * a switch case, a lambda body), as btrcpy's raw_local_names collects. */
 	public void rawCollectLocalNames(Node? node, Map<string, bool> names) {
 		if (node == null) { return; }
-		if (node.kind == NK_BLOCK) {
-			int index = 0;
-			while (index < node.statements().length) {
-				self.rawCollectLocalNames(node.statements().get(index), names);
-				index = index + 1;
-			}
-			return;
-		}
-		if (node.kind == NK_VAR_DECL_STMT) {
-			names.put(node.name, true);
-		} else if (node.kind == NK_IF_STMT) {
-			self.rawCollectLocalNames(node.thenBlock, names);
-			self.rawCollectLocalNames(node.elseBlock, names);
-		} else if (node.kind == NK_ELSE_BLOCK) {
-			self.rawCollectLocalNames(node.bodyNode, names);
-		} else if (node.kind == NK_ELSE_IF) {
-			self.rawCollectLocalNames(node.ifStmt, names);
-		} else if (node.kind == NK_WHILE_STMT || node.kind == NK_DO_WHILE_STMT || node.kind == NK_C_FOR_STMT || node.kind == NK_FOR_IN_STMT || node.kind == NK_PARALLEL_FOR_STMT) {
-			self.rawCollectLocalNames(node.bodyNode, names);
-		} else if (node.kind == NK_TRY_CATCH_STMT) {
-			self.rawCollectLocalNames(node.tryBlock, names);
-			self.rawCollectLocalNames(node.catchBlock, names);
-			self.rawCollectLocalNames(node.finallyBlock, names);
-		}
+		if (node.kind == NK_VAR_DECL_STMT) { names.put(node.name, true); }
+		Vector<Node> children = [];
+		AstStructure.children(node, children);
+		for child in children { self.rawCollectLocalNames(child, names); }
 	}
 
+	/* Whether `name` occurs as an identifier anywhere in `expression`, its
+	 * f-string parts, casts and type operands included; a lambda that
+	 * declares a parameter of that name shadows it. Mirrors btrcpy's
+	 * raw_expression_mentions_parameter, which walks every child. */
 	public bool rawExpressionMentionsParam(Node? expression, string name) {
 		if (expression == null) { return false; }
 		if (expression.kind == NK_IDENTIFIER) { return expression.name == name; }
 		if (expression.kind == NK_LAMBDA_EXPR) {
-			int parameter = 0;
-			while (parameter < expression.params().length) {
-				if (expression.params().get(parameter).name == name) { return false; }
-				parameter = parameter + 1;
-			}
-			Map<string, bool> used = {};
-			ExpressionTypeResolver.collectIdentifiers(expression.bodyNode, used);
-			return used.has(name);
-		}
-		if (expression.kind == NK_SPAWN_EXPR) {
-			return self.rawExpressionMentionsParam(expression.fn, name);
-		}
-		if (expression.kind == NK_CAST_EXPR) {
-			return self.rawExpressionMentionsParam(expression.expr, name);
-		}
-		if (expression.kind == NK_UNARY_EXPR) {
-			return self.rawExpressionMentionsParam(expression.operand, name);
-		}
-		if (expression.kind == NK_BINARY_EXPR) {
-			return self.rawExpressionMentionsParam(expression.left, name) || self.rawExpressionMentionsParam(expression.right, name);
-		}
-		if (expression.kind == NK_TERNARY_EXPR) {
-			return self.rawExpressionMentionsParam(expression.condition, name) || self.rawExpressionMentionsParam(expression.trueExpr, name) || self.rawExpressionMentionsParam(expression.falseExpr, name);
-		}
-		if (expression.kind == NK_ASSIGN_EXPR) {
-			return self.rawExpressionMentionsParam(expression.target, name) || self.rawExpressionMentionsParam(expression.valueNode, name);
-		}
-		if (expression.kind == NK_INDEX_EXPR) {
-			return self.rawExpressionMentionsParam(expression.obj, name) || self.rawExpressionMentionsParam(expression.index, name);
-		}
-		if (expression.kind == NK_FIELD_ACCESS_EXPR) {
-			return self.rawExpressionMentionsParam(expression.obj, name);
-		}
-		if (expression.kind == NK_CALL_EXPR || expression.kind == NK_NEW_EXPR) {
-			int index = 0;
-			while (index < expression.args().length) {
-				if (self.rawExpressionMentionsParam(expression.args().get(index), name)) { return true; }
-				index = index + 1;
-			}
-			return expression.kind == NK_CALL_EXPR && self.rawExpressionMentionsParam(expression.callee, name);
-		}
-		if (expression.kind == NK_LIST_LITERAL || expression.kind == NK_BRACE_INITIALIZER || expression.kind == NK_TUPLE_LITERAL) {
-			int index = 0;
-			while (index < expression.elements().length) {
-				if (self.rawExpressionMentionsParam(expression.elements().get(index), name)) { return true; }
-				index = index + 1;
+			for parameter in expression.params() {
+				if (parameter.name == name) { return false; }
 			}
 		}
-		if (expression.kind == NK_MAP_LITERAL) {
-			int index = 0;
-			while (index < expression.entries().length) {
-				Node entry = expression.entries().get(index);
-				if (self.rawExpressionMentionsParam(entry.key, name) || self.rawExpressionMentionsParam(entry.valueNode, name)) { return true; }
-				index = index + 1;
-			}
+		Vector<Node> children = [];
+		AstStructure.children(expression, children);
+		for child in children {
+			if (self.rawExpressionMentionsParam(child, name)) { return true; }
 		}
 		return false;
 	}
@@ -494,15 +475,18 @@ class BorrowValidator {
 		Node? target = null;
 		bool unresolved = false;
 		if (callee != null && callee.kind == NK_IDENTIFIER) {
-			if (locals.has(callee.name)) { return false; }
-			if (self.ownership.hostedCallUsesOwnedSymbol(callee.name, vars)) {
-				unresolved = true;
-			} else if (self.state.analyzed.funcTable.has(callee.name)) {
-				Node concreteTarget = self.state.analyzed.funcTable.get(callee.name);
-				target = concreteTarget;
-				unresolved = concreteTarget.bodyNode == null;
-			} else {
-				unresolved = true;
+			/* A local callable value has no provable target, so the call is
+			 * safe only while no argument carries the parameter. */
+			if (!locals.has(callee.name)) {
+				if (self.ownership.hostedCallUsesOwnedSymbol(callee.name, vars)) {
+					unresolved = true;
+				} else if (self.state.analyzed.funcTable.has(callee.name)) {
+					Node concreteTarget = self.state.analyzed.funcTable.get(callee.name);
+					target = concreteTarget;
+					unresolved = concreteTarget.bodyNode == null;
+				} else {
+					unresolved = true;
+				}
 			}
 		} else if (callee != null && callee.kind == NK_FIELD_ACCESS_EXPR && callee.obj != null && callee.obj.kind == NK_SELF_EXPR && owner != "") {
 			target = self.state.analyzed.classMethod(owner, callee.field);
@@ -519,7 +503,7 @@ class BorrowValidator {
 				if (!(unresolved && self.rawUnresolvedCallBorrowOnly(callee, argumentIndex))) {
 					if (target == null) { return false; }
 					int targetIndex = self.rawBorrowArgumentParameter(target, call, argumentIndex);
-					if (targetIndex < 0 || !self.rawParameterBorrowOnly(target, targetIndex)) { return false; }
+					if (targetIndex < 0 || !self.rawCalleeBorrowOnly(target, targetIndex)) { return false; }
 				}
 			}
 			argumentIndex = argumentIndex + 1;
@@ -527,125 +511,152 @@ class BorrowValidator {
 		return true;
 	}
 
-	public bool rawParamExprSafe(Node? expression, string parameterName, string owner, Map<string, bool> locals, Map<string, Node> vars) {
-		if (expression == null) { return true; }
-		if (expression.kind == NK_ASSIGN_EXPR && (self.rawExpressionMentionsParam(expression.target, parameterName) || self.rawExpressionCarriesParam(expression.valueNode, parameterName, vars))) { return false; }
-		if (expression.kind == NK_UNARY_EXPR && (expression.op == "++" || expression.op == "--") && self.rawExpressionMentionsParam(expression.operand, parameterName)) { return false; }
-		if (expression.kind == NK_CALL_EXPR && !self.rawParamCallSafe(expression, parameterName, owner, locals, vars)) {
-			return false;
-		}
-		if ((expression.kind == NK_LIST_LITERAL || expression.kind == NK_BRACE_INITIALIZER || expression.kind == NK_TUPLE_LITERAL || expression.kind == NK_MAP_LITERAL || expression.kind == NK_LAMBDA_EXPR || expression.kind == NK_SPAWN_EXPR || expression.kind == NK_NEW_EXPR) && self.rawExpressionMentionsParam(expression, parameterName)) { return false; }
-		if (expression.kind == NK_BINARY_EXPR) {
-			return self.rawParamExprSafe(expression.left, parameterName, owner, locals, vars) && self.rawParamExprSafe(expression.right, parameterName, owner, locals, vars);
-		}
-		if (expression.kind == NK_UNARY_EXPR) {
-			return self.rawParamExprSafe(expression.operand, parameterName, owner, locals, vars);
-		}
-		if (expression.kind == NK_CAST_EXPR) {
-			return self.rawParamExprSafe(expression.expr, parameterName, owner, locals, vars);
-		}
-		if (expression.kind == NK_COMMA_EXPR) {
-			for element in expression.elements() {
-				if (!self.rawParamExprSafe(element, parameterName, owner, locals, vars)) { return false; }
-			}
-			return true;
-		}
-		if (expression.kind == NK_CALL_EXPR || expression.kind == NK_NEW_EXPR) {
-			int index = 0;
-			while (index < expression.args().length) {
-				if (!self.rawParamExprSafe(expression.args().get(index), parameterName, owner, locals, vars)) { return false; }
-				index = index + 1;
-			}
+	/* Whether `node` keeps the raw parameter a read-only borrow: a rule for
+	 * each kind that can let the value escape, then every structural child,
+	 * as btrcpy's generic walk does. A lambda or spawn that does not name the
+	 * parameter is a separate scope, so the walk stops there. */
+	public bool rawParamNodeSafe(Node? node, string parameterName, string owner, Map<string, bool> locals, Map<string, Node> vars) {
+		if (node == null) { return true; }
+		int kind = node.kind;
+		if (kind == NK_VAR_DECL_STMT && self.rawExpressionCarriesParam(node.initializer, parameterName, vars)) { return false; }
+		if (kind == NK_RETURN_STMT && self.rawExpressionCarriesParam(node.valueNode, parameterName, vars)) { return false; }
+		if (kind == NK_ASSIGN_EXPR && (self.rawExpressionMentionsParam(node.target, parameterName) || self.rawExpressionCarriesParam(node.valueNode, parameterName, vars))) { return false; }
+		if (kind == NK_UNARY_EXPR && (node.op == "++" || node.op == "--") && self.rawExpressionMentionsParam(node.operand, parameterName)) { return false; }
+		if ((kind == NK_DELETE_STMT || kind == NK_RELEASE_STMT || kind == NK_KEEP_STMT || kind == NK_THROW_STMT) && self.rawExpressionMentionsParam(node.expr, parameterName)) { return false; }
+		if (kind == NK_LAMBDA_EXPR || kind == NK_SPAWN_EXPR) { return !self.rawExpressionMentionsParam(node, parameterName); }
+		if (kind == NK_NEW_EXPR && self.rawExpressionMentionsParam(node, parameterName)) { return false; }
+		if (kind == NK_CALL_EXPR && !self.rawParamCallSafe(node, parameterName, owner, locals, vars)) { return false; }
+		Vector<Node> children = [];
+		AstStructure.children(node, children);
+		for child in children {
+			if (!self.rawParamNodeSafe(child, parameterName, owner, locals, vars)) { return false; }
 		}
 		return true;
 	}
 
-	public bool rawParamStmtSafe(Node statement, string parameterName, string owner, Map<string, bool> locals, Map<string, Node> vars) {
-		if (statement.kind == NK_VAR_DECL_STMT) {
-			if (self.rawExpressionCarriesParam(statement.initializer, parameterName, vars)) { return false; }
-			return self.rawParamExprSafe(statement.initializer, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_RETURN_STMT) {
-			if (self.rawExpressionCarriesParam(statement.valueNode, parameterName, vars)) { return false; }
-			return self.rawParamExprSafe(statement.valueNode, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_EXPR_STMT) {
-			return self.rawParamExprSafe(statement.expr, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_IF_STMT) {
-			return self.rawParamExprSafe(statement.condition, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.thenBlock, parameterName, owner, locals, vars) && (statement.elseBlock == null || self.rawParamStmtSafe(statement.elseBlock, parameterName, owner, locals, vars));
-		}
-		if (statement.kind == NK_ELSE_BLOCK) {
-			return self.rawParamBlockSafe(statement.bodyNode, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_ELSE_IF) {
-			return self.rawParamStmtSafe(statement.ifStmt, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_WHILE_STMT || statement.kind == NK_DO_WHILE_STMT) {
-			return self.rawParamExprSafe(statement.condition, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.bodyNode, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_FOR_IN_STMT || statement.kind == NK_PARALLEL_FOR_STMT) {
-			return self.rawParamExprSafe(statement.iterable, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.bodyNode, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_C_FOR_STMT) {
-			bool initSafe = true;
-			if (statement.init != null) {
-				if (statement.init.kind == NK_FOR_INIT_VAR) {
-					for declaration in statement.init.declarations() {
-						if (!self.rawParamStmtSafe(declaration, parameterName, owner, locals, vars)) { initSafe = false; }
-					}
-				} else {
-					initSafe = self.rawParamExprSafe(statement.init.expression, parameterName, owner, locals, vars);
-				}
-			}
-			return initSafe && self.rawParamExprSafe(statement.condition, parameterName, owner, locals, vars) && self.rawParamExprSafe(statement.update, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.bodyNode, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_SWITCH_STMT) {
-			if (!self.rawParamExprSafe(statement.valueNode, parameterName, owner, locals, vars)) { return false; }
-			int caseIndex = 0;
-			while (caseIndex < statement.cases().length) {
-				Node caseClause = statement.cases().get(caseIndex);
-				if (!self.rawParamExprSafe(caseClause.valueNode, parameterName, owner, locals, vars)) { return false; }
-				int bodyIndex = 0;
-				while (bodyIndex < caseClause.bodyNodeList().length) {
-					if (!self.rawParamStmtSafe(caseClause.bodyNodeList().get(bodyIndex), parameterName, owner, locals, vars)) { return false; }
-					bodyIndex = bodyIndex + 1;
-				}
-				caseIndex = caseIndex + 1;
-			}
-			return true;
-		}
-		if (statement.kind == NK_TRY_CATCH_STMT) {
-			return self.rawParamBlockSafe(statement.tryBlock, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.catchBlock, parameterName, owner, locals, vars) && self.rawParamBlockSafe(statement.finallyBlock, parameterName, owner, locals, vars);
-		}
-		if (statement.kind == NK_DELETE_STMT || statement.kind == NK_RELEASE_STMT || statement.kind == NK_KEEP_STMT || statement.kind == NK_THROW_STMT) {
-			if (self.rawExpressionMentionsParam(statement.expr, parameterName)) { return false; }
-			return self.rawParamExprSafe(statement.expr, parameterName, owner, locals, vars);
-		}
-		return true;
-	}
-
-	public bool rawParamBlockSafe(Node? block, string parameterName, string owner, Map<string, bool> locals, Map<string, Node> vars) {
-		if (block == null) { return false; }
-		int index = 0;
-		while (index < block.statements().length) {
-			if (!self.rawParamStmtSafe(block.statements().get(index), parameterName, owner, locals, vars)) { return false; }
-			index = index + 1;
-		}
-		return true;
-	}
-
-	public bool rawParameterBorrowOnly(Node declaration, int parameterIndex) {
-		var nativeContract = self.state.analyzed.nativeCallContract(declaration);
-		if (nativeContract != null) { return parameterIndex >= 0 && parameterIndex < nativeContract.readOnlyBorrows.length && nativeContract.readOnlyBorrows.get(parameterIndex); }
-		if (declaration.bodyNode == null || parameterIndex < 0 || parameterIndex >= declaration.params().length) { return false; }
+	private string rawBorrowKey(Node declaration, int parameterIndex) {
 		string provenance = declaration.sourceFile == null ? "none" : declaration.sourceFile;
-		string key = AstIdentity.key(declaration) + "#" + Strings.fromInt(parameterIndex) + "#" + provenance;
-		if (self.state.rawBorrowEffectKnown.has(key)) {
-			return self.state.rawBorrowEffects.has(key);
+		return AstIdentity.key(declaration) + "#" + Strings.fromInt(parameterIndex) + "#" + provenance;
+	}
+
+	/* The answer for a parameter that needs no proof of its own (1 or 0): a
+	 * native contract, no body, no such parameter, or an already settled
+	 * proof. -1 when its body must be proven. */
+	private int rawBorrowSettled(Node declaration, int parameterIndex) {
+		var nativeContract = self.state.analyzed.nativeCallContract(declaration);
+		if (nativeContract != null) { return parameterIndex >= 0 && parameterIndex < nativeContract.readOnlyBorrows.length && nativeContract.readOnlyBorrows.get(parameterIndex) ? 1 : 0; }
+		if (declaration.bodyNode == null || parameterIndex < 0 || parameterIndex >= declaration.params().length) { return 0; }
+		string key = self.rawBorrowKey(declaration, parameterIndex);
+		if (self.state.rawBorrowEffectKnown.has(key)) { return self.state.rawBorrowEffects.has(key) ? 1 : 0; }
+		return -1;
+	}
+
+	/* Whether a raw parameter stays a read-only borrow in its callable. The
+	 * proofs form a graph: a parameter forwarded to a source callee holds only
+	 * if that callee's parameter does. Each strongly connected component of
+	 * the demanded graph settles as a greatest fixed point, so a call cycle
+	 * whose members only read the parameter is accepted, and the answer does
+	 * not depend on which member is asked first. */
+	public bool rawParameterBorrowOnly(Node declaration, int parameterIndex) {
+		int settled = self.rawBorrowSettled(declaration, parameterIndex);
+		if (settled >= 0) { return settled == 1; }
+		RawBorrowSolve solve = RawBorrowSolve();
+		self.rawBorrowConnect(solve, declaration, parameterIndex);
+		return self.state.rawBorrowEffects.has(self.rawBorrowKey(declaration, parameterIndex));
+	}
+
+	/* A callee's answer while a body is walked: settled answers directly; an
+	 * unsettled source callee becomes an edge of the proof being walked and is
+	 * assumed borrow-only until its component settles. */
+	private bool rawCalleeBorrowOnly(Node declaration, int parameterIndex) {
+		int settled = self.rawBorrowSettled(declaration, parameterIndex);
+		if (settled >= 0) { return settled == 1; }
+		RawBorrowProof? proving = self.rawBorrowProving;
+		if (proving == null) { return self.rawParameterBorrowOnly(declaration, parameterIndex); }
+		proving.calleeDeclarations.push(declaration);
+		proving.calleeParameters.push(parameterIndex);
+		return true;
+	}
+
+	/* Tarjan's algorithm over the proofs reached from one demand. A member
+	 * whose own body escapes the parameter is refuted without following its
+	 * edges: nothing they answer can rescue it. */
+	private RawBorrowProof rawBorrowConnect(RawBorrowSolve solve, Node declaration, int parameterIndex) {
+		string key = self.rawBorrowKey(declaration, parameterIndex);
+		RawBorrowProof proof = RawBorrowProof(declaration, parameterIndex, key, solve.proofs.length);
+		solve.proofs.put(key, proof);
+		solve.stack.push(proof);
+		proof.safe = self.rawBorrowLocalVerdict(proof);
+		if (proof.safe) {
+			int edge = 0;
+			while (edge < proof.calleeDeclarations.length) {
+				Node callee = proof.calleeDeclarations.get(edge);
+				int calleeParameter = proof.calleeParameters.get(edge);
+				string calleeKey = self.rawBorrowKey(callee, calleeParameter);
+				if (!self.state.rawBorrowEffectKnown.has(calleeKey)) {
+					if (!solve.proofs.has(calleeKey)) {
+						RawBorrowProof next = self.rawBorrowConnect(solve, callee, calleeParameter);
+						if (next.lowlink < proof.lowlink) { proof.lowlink = next.lowlink; }
+					} else {
+						RawBorrowProof seen = solve.proofs.get(calleeKey);
+						if (seen.onStack && seen.order < proof.lowlink) { proof.lowlink = seen.order; }
+					}
+				}
+				edge = edge + 1;
+			}
 		}
-		if (self.state.rawBorrowVisiting.has(key)) { return false; }
-		self.state.rawBorrowVisiting.put(key, true);
+		if (proof.lowlink == proof.order) { self.rawBorrowSettleComponent(solve, proof); }
+		return proof;
+	}
+
+	/* Pops the component rooted at `root` and solves it as a greatest fixed
+	 * point: members start at their local verdicts with edges inside the
+	 * component assumed to hold, then a member with an edge to a refuted
+	 * proof is refuted, until nothing changes. */
+	private void rawBorrowSettleComponent(RawBorrowSolve solve, RawBorrowProof root) {
+		Vector<RawBorrowProof> component = [];
+		bool popping = true;
+		while (popping) {
+			RawBorrowProof member = solve.stack.pop();
+			member.onStack = false;
+			component.push(member);
+			popping = member.key != root.key;
+		}
+		bool changed = true;
+		while (changed) {
+			changed = false;
+			for member in component {
+				if (member.safe && !self.rawBorrowEdgesHold(solve, member)) {
+					member.safe = false;
+					changed = true;
+				}
+			}
+		}
+		for member in component {
+			self.state.rawBorrowEffectKnown.put(member.key, true);
+			if (member.safe) { self.state.rawBorrowEffects.put(member.key, true); }
+		}
+	}
+
+	/* An edge reads a settled answer, or a member of the component being
+	 * solved: every other proof the walk reached has settled already. */
+	private bool rawBorrowEdgesHold(RawBorrowSolve solve, RawBorrowProof proof) {
+		int edge = 0;
+		while (edge < proof.calleeDeclarations.length) {
+			string key = self.rawBorrowKey(proof.calleeDeclarations.get(edge), proof.calleeParameters.get(edge));
+			if (self.state.rawBorrowEffectKnown.has(key)) {
+				if (!self.state.rawBorrowEffects.has(key)) { return false; }
+			} else if (!solve.proofs.get(key).safe) {
+				return false;
+			}
+			edge = edge + 1;
+		}
+		return true;
+	}
+
+	/* Walks one body with its unsettled source callees recorded as edges. */
+	private bool rawBorrowLocalVerdict(RawBorrowProof proof) {
+		Node declaration = proof.declaration;
 		Map<string, bool> locals = {};
 		Map<string, Node> vars = {};
 		int paramIndex = 0;
@@ -656,12 +667,12 @@ class BorrowValidator {
 		}
 		self.rawCollectLocalNames(declaration.bodyNode, locals);
 		Node? previousCallable = self.state.callable;
+		RawBorrowProof? previousProof = self.rawBorrowProving;
 		self.state.callable = declaration;
-		bool safe = self.rawParamBlockSafe(declaration.bodyNode, declaration.params().get(parameterIndex).name, self.rawBorrowOwner(declaration), locals, vars);
+		self.rawBorrowProving = proof;
+		bool safe = self.rawParamNodeSafe(declaration.bodyNode, declaration.params().get(proof.parameter).name, self.rawBorrowOwner(declaration), locals, vars);
+		self.rawBorrowProving = previousProof;
 		self.state.callable = previousCallable;
-		self.state.rawBorrowVisiting.remove(key);
-		self.state.rawBorrowEffectKnown.put(key, true);
-		if (safe) { self.state.rawBorrowEffects.put(key, true); }
 		return safe;
 	}
 

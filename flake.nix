@@ -491,7 +491,7 @@
             export BTRC_CACHE_DIR="$TMPDIR/btrc-cache"
             btrcpy --strict-imports --no-cache \
               --target ${if isDarwin then "macos" else "linux"}-${if pkgs.stdenv.hostPlatform.isAarch64 then "arm64" else "x64"} \
-              src/compiler/btrc/${if isDarwin then "cli/MacOSMain.btrc" else "BtrccMain.btrc"} -o btrcc.c
+              src/compiler/btrc/${if isDarwin then "cli/MacOSMain.btrc" else "cli/LinuxMain.btrc"} -o btrcc.c
             $CC -std=c11 -Wall -Wextra -Werror -pedantic -DBTRC_SINGLE_THREADED=1 -DBTRC_BATCH_FAST_RUNTIME=1 -O2 \
               btrcc.c -o btrcc -lm -lpthread
             runHook postBuild

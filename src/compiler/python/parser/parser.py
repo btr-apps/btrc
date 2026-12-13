@@ -120,6 +120,7 @@ SPECIALIZE_PLACEMENT = "'@specialize' is only allowed on a scalar or enum parame
 VERTEX_INPUT_PLACEMENT = "'@vertex_input' is only allowed on a parameter of a '@gpu(vertex)' function"
 UI_CLAUSE_ERROR = "'@ui' only accepts '(blocking)'"
 UI_INTERFACE_BLOCKING = "'@ui(blocking)' is not allowed on interface method signatures; write '@ui'"
+INTERFACE_SIGNATURE_ANNOTATION = "'{}' is not allowed on interface method signatures"
 BLOCKING_CATEGORIES = MappingProxyType(
     {
         "blocking_io": "blocking_io",
@@ -210,6 +211,7 @@ class AnnotationBundle:
     ui_blocking: bool = False
     ui_effect: str = ""
     is_nothrow: bool = False
+    is_noreturn: bool = False
     is_noalloc: bool = False
     is_alloc_arena: bool = False
     requires_clauses: list = dataclasses.field(default_factory=list)
@@ -231,6 +233,7 @@ class AnnotationBundle:
             or self.is_ui
             or bool(self.ui_effect)
             or self.is_nothrow
+            or self.is_noreturn
             or self.is_noalloc
             or self.is_alloc_arena
             or bool(self.requires_clauses)
@@ -245,6 +248,7 @@ class AnnotationBundle:
             or self.ui_blocking
             or bool(self.ui_effect)
             or self.is_nothrow
+            or self.is_noreturn
             or self.is_noalloc
             or self.is_alloc_arena
             or bool(self.requires_clauses)
@@ -264,6 +268,8 @@ class AnnotationBundle:
             return "@blocking"
         if self.is_nothrow:
             return "@nothrow"
+        if self.is_noreturn:
+            return "@noreturn"
         if self.is_noalloc:
             return "@noalloc"
         if self.is_alloc_arena:
@@ -1530,6 +1536,7 @@ class Parser:
             TokenKind.AT_UI,
             TokenKind.AT_BLOCKING,
             TokenKind.AT_NOTHROW,
+            TokenKind.AT_NORETURN,
             TokenKind.AT_NOALLOC,
             TokenKind.AT_ALLOC,
             TokenKind.AT_REQUIRES,
@@ -1688,6 +1695,9 @@ class Parser:
             elif kind == TokenKind.AT_NOTHROW:
                 self._advance()
                 bundle.is_nothrow = True
+            elif kind == TokenKind.AT_NORETURN:
+                self._advance()
+                bundle.is_noreturn = True
             elif kind == TokenKind.AT_NOALLOC:
                 self._advance()
                 bundle.is_noalloc = True
@@ -1910,6 +1920,7 @@ class Parser:
                 ui_blocking=bundle.ui_blocking,
                 ui_effect=bundle.ui_effect,
                 is_nothrow=bundle.is_nothrow,
+                is_noreturn=bundle.is_noreturn,
                 is_noalloc=bundle.is_noalloc,
                 is_alloc_arena=bundle.is_alloc_arena,
                 requires_clauses=bundle.requires_clauses,
@@ -2252,6 +2263,31 @@ class Parser:
             is_union=keyword.type == TokenKind.UNION, fields=fields, line=keyword.line, col=keyword.col
         )
 
+    @staticmethod
+    def _interface_signature_refusal(bundle: AnnotationBundle) -> str:
+        """Name the first annotation an interface method signature cannot take, or ''."""
+        if bundle.gpu is not None:
+            return "@gpu"
+        if bundle.is_realtime:
+            return "@realtime"
+        if bundle.dsp_mode:
+            return "@dsp"
+        if bundle.is_noreturn:
+            return "@noreturn"
+        if bundle.requires_clauses:
+            return "@requires"
+        if bundle.ensures_clauses:
+            return "@ensures"
+        if bundle.must_close:
+            return "@resource"
+        if bundle.is_aspect:
+            return "@aspect"
+        if bundle.is_state:
+            return "@state"
+        if bundle.has_effect_decl:
+            return "@effect"
+        return ""
+
     def _parse_interface_decl(self, decorators: list[Decorator] | None = None) -> InterfaceDecl:
         tok = self._expect(TokenKind.INTERFACE)
         name_tok = self._expect(TokenKind.IDENT, "interface name")
@@ -2265,19 +2301,20 @@ class Parser:
         methods = []
         while not self._check(TokenKind.RBRACE) and not self._at_end():
             doc = self._doc_before()
-            sig_ui = False
-            sig_decorators: list[Decorator] = []
-            while self._peek().type in (TokenKind.AT_UI, TokenKind.AT_CUSTOM, TokenKind.AT_SKIP):
+            sig = AnnotationBundle()
+            while self._peek().type in self._BUNDLE_ANNOTATION_TOKENS:
                 if self._match(TokenKind.AT_UI):
                     if self._check(TokenKind.LPAREN) and not self._lparen_has_top_level_comma():
                         raise ParseError(UI_INTERFACE_BLOCKING, self._peek().line, self._peek().col)
-                    sig_ui = True
+                    sig.is_ui = True
+                    self._validate_ui_blocking_combo(sig)
                 else:
-                    sub = self._parse_annotation_bundle()
-                    if sub.ui_blocking:
+                    self._parse_annotation_bundle(sig)
+                    if sig.ui_blocking:
                         raise ParseError(UI_INTERFACE_BLOCKING, self._peek().line, self._peek().col)
-                    sig_ui = sig_ui or sub.is_ui
-                    sig_decorators.extend(sub.decorators)
+                    refused = self._interface_signature_refusal(sig)
+                    if refused:
+                        raise self._error(INTERFACE_SIGNATURE_ANNOTATION.format(refused))
                     break
             keep_return = bool(self._match(TokenKind.KEEP))
             return_type = self._parse_type_expr()
@@ -2291,9 +2328,13 @@ class Parser:
                     return_type=return_type,
                     name=method_name.value,
                     params=params,
-                    is_ui=sig_ui,
+                    is_ui=sig.is_ui,
+                    ui_effect=sig.ui_effect,
+                    is_nothrow=sig.is_nothrow,
+                    is_noalloc=sig.is_noalloc,
+                    is_alloc_arena=sig.is_alloc_arena,
                     keep_return=keep_return,
-                    decorators=sig_decorators,
+                    decorators=sig.decorators,
                     line=return_type.line,
                     col=return_type.col,
                     name_line=method_name.line,
@@ -2535,6 +2576,7 @@ class Parser:
         ui_blocking = bundle.ui_blocking
         ui_effect = bundle.ui_effect
         is_nothrow = bundle.is_nothrow
+        is_noreturn = bundle.is_noreturn
         is_noalloc = bundle.is_noalloc
         is_alloc_arena = bundle.is_alloc_arena
         requires_clauses = bundle.requires_clauses
@@ -2593,6 +2635,7 @@ class Parser:
                     ui_blocking=ui_blocking,
                     ui_effect=ui_effect,
                     is_nothrow=is_nothrow,
+                    is_noreturn=is_noreturn,
                     is_noalloc=is_noalloc,
                     is_alloc_arena=is_alloc_arena,
                     requires_clauses=requires_clauses,
@@ -2640,6 +2683,7 @@ class Parser:
                     ui_blocking=ui_blocking,
                     ui_effect=ui_effect,
                     is_nothrow=is_nothrow,
+                    is_noreturn=is_noreturn,
                     is_noalloc=is_noalloc,
                     is_alloc_arena=is_alloc_arena,
                     requires_clauses=requires_clauses,
@@ -2696,6 +2740,7 @@ class Parser:
                     ui_blocking=ui_blocking,
                     ui_effect=ui_effect,
                     is_nothrow=is_nothrow,
+                    is_noreturn=is_noreturn,
                     is_noalloc=is_noalloc,
                     is_alloc_arena=is_alloc_arena,
                     requires_clauses=requires_clauses,
@@ -2784,12 +2829,15 @@ class Parser:
         ui_blocking: bool = False,
         ui_effect: str = "",
         is_nothrow: bool = False,
+        is_noreturn: bool = False,
         is_noalloc: bool = False,
         is_alloc_arena: bool = False,
         requires_clauses: list | None = None,
         ensures_clauses: list | None = None,
         decorators: list[Decorator] | None = None,
     ) -> MethodDecl:
+        if is_constructor and is_noreturn:
+            raise self._error("@noreturn cannot be applied to constructors")
         generic_params, generic_value_params = self._parse_generic_param_list()
         self._expect(TokenKind.LPAREN)
         params = self._parse_param_list()
@@ -2816,6 +2864,7 @@ class Parser:
             ui_blocking=ui_blocking,
             ui_effect=ui_effect,
             is_nothrow=is_nothrow,
+            is_noreturn=is_noreturn,
             is_noalloc=is_noalloc,
             is_alloc_arena=is_alloc_arena,
             requires_clauses=list(requires_clauses or ()),
@@ -3035,6 +3084,7 @@ class Parser:
         ui_blocking: bool = False,
         ui_effect: str = "",
         is_nothrow: bool = False,
+        is_noreturn: bool = False,
         is_noalloc: bool = False,
         is_alloc_arena: bool = False,
         requires_clauses: list | None = None,
@@ -3046,7 +3096,7 @@ class Parser:
         """Disambiguate function vs variables at top level."""
         start = self._peek()
         is_gpu = gpu is not None
-        has_effect = is_nothrow or is_noalloc or is_alloc_arena
+        has_effect = is_nothrow or is_noreturn or is_noalloc or is_alloc_arena
         has_contract = bool(requires_clauses) or bool(ensures_clauses)
         is_weak = False
         if self._is_weak_decl_start(allow_member_forms=True):
@@ -3080,7 +3130,9 @@ class Parser:
                                         "@nothrow"
                                         if is_nothrow
                                         else (
-                                            "@noalloc"
+                                            "@noreturn"
+                                            if is_noreturn
+                                            else "@noalloc"
                                             if is_noalloc
                                             else (
                                                 "@alloc"
@@ -3150,6 +3202,7 @@ class Parser:
                         ui_blocking=ui_blocking,
                         ui_effect=ui_effect,
                         is_nothrow=is_nothrow,
+                        is_noreturn=is_noreturn,
                         is_noalloc=is_noalloc,
                         is_alloc_arena=is_alloc_arena,
                         requires_clauses=list(requires_clauses or ()),
@@ -3178,6 +3231,7 @@ class Parser:
                     ui_blocking=ui_blocking,
                     ui_effect=ui_effect,
                     is_nothrow=is_nothrow,
+                    is_noreturn=is_noreturn,
                     is_noalloc=is_noalloc,
                     is_alloc_arena=is_alloc_arena,
                     requires_clauses=list(requires_clauses or ()),
@@ -3204,6 +3258,8 @@ class Parser:
                 if ui_effect
                 else "@nothrow"
                 if is_nothrow
+                else "@noreturn"
+                if is_noreturn
                 else "@noalloc"
                 if is_noalloc
                 else "@alloc"

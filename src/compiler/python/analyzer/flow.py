@@ -244,6 +244,25 @@ class ControlFlowAnalyzer:
         self.index = index
         # Identities of the function and method declarations no call to which returns.
         self._nonreturning_callables: set[int] = set()
+        # The set a divergence question reads: the solved one, or one a fixed point is building.
+        self._diverging: set[int] = self._nonreturning_callables
+        # Whether a dispatched call diverges when its method's body would, as if declared @noreturn.
+        self._potential = False
+        self._potential_nonreturning: set[int] | None = None
+        self._divergence_bodies: list = []
+        self._noreturn_function_names: set[str] = set()
+        # The dispatched statement calls of the callable being analyzed whose
+        # method is not @noreturn, pending a nullable diagnostic; and the call
+        # being asked about now, if any.
+        self._hint_sites: list = []
+        self._hint_call = None
+        # The line of the diagnostic that last consumed hint sites, and the
+        # hint it got: another diagnostic on that line gets the same hint, so
+        # the order expressions in one statement are checked in cannot matter.
+        self._hint_line = -1
+        self._hint_text = ""
+        # Whether a body walk checks a @noreturn body, and so collects hint sites.
+        self._noreturn_walk = False
         # One root per class whose static fields a path names, global like a global variable.
         self._class_roots: dict[str, SymbolInfo] = {}
         self._jump_roots: list[Block] = []
@@ -389,20 +408,24 @@ class ControlFlowAnalyzer:
 
         A callable never returns when every path through its body ends in a
         ``throw`` or in a call that never returns: a hosted ``noreturn``
-        function such as ``exit``, or another such callable. The set is the
-        least fixed point over the call graph, so mutual recursion with no exit
-        is not assumed to diverge. Calls resolve syntactically: ``f()`` to a
-        top-level function, ``C.m()`` to a static method of class ``C``,
-        ``self.m()`` to every implementation of ``m`` the receiver's class or a
-        subclass of it can dispatch to, and ``self.field.m()`` likewise through
-        the class the field is declared as. A local binding of the same name
-        shadows the callee.
+        function such as ``exit``, a callable declared ``@noreturn``, or
+        another such callable. The set is the least fixed point over the call
+        graph, so mutual recursion with no exit is not assumed to diverge.
+        Calls resolve syntactically: ``f()`` to a top-level function, ``C.m()``
+        to a static method of class ``C``, and ``self.m()`` and
+        ``self.field.m()`` to the method the receiver's class (or the field's
+        declared class) resolves, which diverges only when it is declared
+        ``@noreturn``: an override a later module adds cannot change the
+        answer. A local binding of the same name shadows the callee.
         """
-        self._nonreturning_callables = set()
+        self._noreturn_function_names = set()
         candidates = []
         for declaration in program.declarations:
-            if isinstance(declaration, FunctionDecl) and declaration.body is not None:
-                candidates.append((declaration, None))
+            if isinstance(declaration, FunctionDecl):
+                if declaration.is_noreturn:
+                    self._noreturn_function_names.add(declaration.name)
+                if declaration.body is not None:
+                    candidates.append((declaration, None))
             elif isinstance(declaration, ClassDecl):
                 for member in declaration.members:
                     if (
@@ -412,23 +435,129 @@ class ControlFlowAnalyzer:
                         and member.name != "__del__"
                     ):
                         candidates.append((member, declaration.name))
-        bodies = [
+        self._divergence_bodies = [
             (callable_, owner, frozenset(self._callable_local_names(callable_))) for callable_, owner in candidates
         ]
-        changed = True
-        while changed:
-            changed = False
-            for callable_, owner, local_names in bodies:
-                if id(callable_) in self._nonreturning_callables:
-                    continue
-                if self._statements_diverge(callable_.body.statements, owner, local_names):
-                    self._nonreturning_callables.add(id(callable_))
-                    changed = True
+        self._potential_nonreturning = None
+        self._nonreturning_callables = self._solve_divergence(potential=False)
+        self._diverging = self._nonreturning_callables
+
+    def nonreturning_callable_ids(self) -> frozenset[int]:
+        """``id`` of each function and method with a body no call to which returns."""
+        return frozenset(self._nonreturning_callables)
+
+    def summary_check(self, group_of) -> list[str]:
+        """Composition check of divergence (modular compilation, stage M1).
+
+        Per group, solves which of its callables never return from their own
+        bodies, with every other group's callables answered by their
+        whole-program result, as their summaries record it; returns a line
+        per callable whose answer differs.
+        """
+        members: dict[str, list] = {}
+        for body in self._divergence_bodies:
+            members.setdefault(group_of(getattr(body[0], "source_file", None)), []).append(body)
+        mismatches = []
+        for group, bodies in sorted(members.items(), key=lambda item: item[0]):
+            inside = {id(body[0]) for body in bodies}
+            seed = {key for key in self._nonreturning_callables if key not in inside}
+            composed = self._solve_divergence(potential=False, bodies=bodies, seed=seed)
+            for callable_, _owner, _names in bodies:
+                if (id(callable_) in composed) != (id(callable_) in self._nonreturning_callables):
+                    verdict = "diverges" if id(callable_) in composed else "returns"
+                    mismatches.append(
+                        f"divergence: '{getattr(callable_, 'name', '?')}' composes {verdict} in group '{group or 'program'}'"
+                    )
+        return mismatches
+
+    def _solve_divergence(
+        self, *, potential: bool, bodies=None, seed: frozenset[int] | set[int] = frozenset()
+    ) -> set[int]:
+        """The least fixed point of the bodies that diverge, reading ``_diverging`` as it grows.
+
+        ``bodies`` limits the solve to those callables, with ``seed`` the
+        others already known to diverge.
+        """
+        previous = (self._diverging, self._potential, self._noreturn_walk)
+        self._diverging, self._potential, self._noreturn_walk = set(seed), potential, False
+        try:
+            changed = True
+            while changed:
+                changed = False
+                for callable_, owner, local_names in self._divergence_bodies if bodies is None else bodies:
+                    if id(callable_) in self._diverging:
+                        continue
+                    if self._statements_diverge(callable_.body.statements, owner, local_names):
+                        self._diverging.add(id(callable_))
+                        changed = True
+            return self._diverging
+        finally:
+            self._diverging, self._potential, self._noreturn_walk = previous
+
+    def _potential_set(self) -> set[int]:
+        """The callables that would never return if every dispatched method whose body diverges were @noreturn."""
+        if self._potential_nonreturning is None:
+            self._potential_nonreturning = self._solve_divergence(potential=True)
+        return self._potential_nonreturning
+
+    def noreturn_body_error(self, callable_, owner: str | None, label: str) -> str | None:
+        """The error for a callable declared ``@noreturn`` whose body has a path that returns or completes.
+
+        It names the dispatched methods the body calls that would make it
+        diverge, were they declared ``@noreturn`` too.
+        """
+        body = callable_.body
+        if body is None:
+            return None
+        local_names = frozenset(self._callable_local_names(callable_))
+        previous = self.begin_noreturn_hints()
+        self._noreturn_walk = True
+        try:
+            if self._statements_diverge(body.statements, owner, local_names):
+                return None
+            return self.noreturn_hint(f"@noreturn callable '{label}' can return", callable_.line)
+        finally:
+            self._noreturn_walk = False
+            self.end_noreturn_hints(previous)
+
+    def begin_noreturn_hints(self) -> tuple:
+        """Start a callable body with no pending hint; returns what to restore."""
+        previous = (self._hint_sites, self._hint_call, self._hint_line, self._hint_text)
+        self._hint_sites, self._hint_call, self._hint_line, self._hint_text = [], None, -1, ""
+        return previous
+
+    def end_noreturn_hints(self, previous: tuple) -> None:
+        self._hint_sites, self._hint_call, self._hint_line, self._hint_text = previous
+
+    def noreturn_hint(self, message: str, line: int) -> str:
+        """A nullable diagnostic, naming the methods to declare ``@noreturn``.
+
+        The dispatched calls the callable made since its last nullable
+        diagnostic used to count as never returning when every override's body
+        diverged. Those whose resolved method's body would diverge, were the
+        dispatched methods it calls declared ``@noreturn`` too, are named; the
+        diagnostic consumes them, and every other diagnostic on its line
+        repeats its hint.
+        """
+        if not self._hint_sites:
+            return message + self._hint_text if line == self._hint_line else message
+        sites, self._hint_sites = self._hint_sites, []
+        labels: list[str] = []
+        for method, label in sites:
+            if id(method) in self._potential_set() and label not in labels:
+                labels.append(label)
+        self._hint_line = line
+        self._hint_text = "; add `@noreturn` to " + ", ".join(f"`{label}`" for label in labels) if labels else ""
+        return message + self._hint_text
 
     def call_never_returns(self, call) -> bool:
         """Whether a call in the body being analyzed cannot return."""
         owner = self.session.current_class.name if self.session.current_class is not None else None
-        return self._call_diverges(call, owner, None)
+        self._hint_call = call
+        try:
+            return self._call_diverges(call, owner, None)
+        finally:
+            self._hint_call = None
 
     def statement_ends_flow(self, statement) -> bool:
         """Whether no statement after this one in its sequence can run."""
@@ -455,8 +584,10 @@ class ControlFlowAnalyzer:
                 return False
             if callee.name in HOSTED_ABI.noreturn_function_names:
                 return True
+            if callee.name in self._noreturn_function_names:
+                return True
             function = self.index.function_table.get(callee.name)
-            return function is not None and id(function) in self._nonreturning_callables
+            return function is not None and id(function) in self._diverging
         if not isinstance(callee, FieldAccessExpr) or callee.optional or callee.arrow:
             return False
         if isinstance(callee.obj, SelfExpr):
@@ -467,26 +598,34 @@ class ControlFlowAnalyzer:
         if isinstance(callee.obj, GenericTypeRef):
             info = self.index.class_table.get(callee.obj.type.base)
             method = info.methods.get(callee.field) if info is not None else None
-            return method is not None and method.access == "class" and id(method) in self._nonreturning_callables
+            return method is not None and method.access == "class" and self._declared_or_diverging(method)
         if isinstance(callee.obj, Identifier) and (not self._shadowed(callee.obj.name, local_names)):
             info = self.index.class_table.get(callee.obj.name)
             method = info.methods.get(callee.field) if info is not None else None
-            return method is not None and method.access == "class" and id(method) in self._nonreturning_callables
+            return method is not None and method.access == "class" and self._declared_or_diverging(method)
         return False
 
+    def _declared_or_diverging(self, callable_) -> bool:
+        return callable_.is_noreturn or id(callable_) in self._diverging
+
     def _dispatch_never_returns(self, owner: str, name: str) -> bool:
-        """Whether every method ``self.name()`` can dispatch to from class ``owner`` diverges."""
-        found = False
-        for info in self.index.class_table.values():
-            if not self._descends_from(info, owner):
-                continue
-            method = info.methods.get(name)
-            if method is None:
-                continue
-            if method.access == "class" or id(method) not in self._nonreturning_callables:
-                return False
-            found = True
-        return found
+        """Whether ``self.name()`` from class ``owner`` never returns: its method is declared ``@noreturn``.
+
+        No override is consulted, so a subclass in a later module cannot change
+        the answer; an override of a ``@noreturn`` method is ``@noreturn`` too.
+        """
+        info = self.index.class_table.get(owner)
+        method = info.methods.get(name) if info is not None else None
+        if method is None:
+            return False
+        if method.is_noreturn:
+            return True
+        if self._potential:
+            return id(method) in self._diverging
+        if self._hint_call is not None:
+            declaring = info.method_owners.get(name, owner) if info is not None else owner
+            self._hint_sites.append((method, f"{declaring}.{name}"))
+        return False
 
     def _self_field_class(self, owner: str, access) -> str | None:
         """The class `self.field` is declared as in non-generic class `owner`, if it is one."""
@@ -499,16 +638,6 @@ class ControlFlowAnalyzer:
             return None
         target = self.index.class_table.get(declared.base)
         return declared.base if target is not None and not target.generic_params else None
-
-    def _descends_from(self, info, owner: str) -> bool:
-        seen = set()
-        current = info
-        while current is not None and current.name not in seen:
-            if current.name == owner:
-                return True
-            seen.add(current.name)
-            current = self.index.class_table.get(current.parent) if current.parent else None
-        return False
 
     def _statements_diverge(self, statements, owner, local_names) -> bool:
         """Whether a statement sequence can neither complete nor return."""
@@ -523,7 +652,14 @@ class ControlFlowAnalyzer:
         if isinstance(statement, ThrowStmt):
             return True
         if isinstance(statement, ExprStmt):
-            return isinstance(statement.expr, CallExpr) and self._call_diverges(statement.expr, owner, local_names)
+            if not isinstance(statement.expr, CallExpr):
+                return False
+            if self._noreturn_walk:
+                self._hint_call = statement.expr
+            try:
+                return self._call_diverges(statement.expr, owner, local_names)
+            finally:
+                self._hint_call = None
         if isinstance(statement, Block):
             return self._statements_diverge(statement.statements, owner, local_names)
         if isinstance(statement, IfStmt):

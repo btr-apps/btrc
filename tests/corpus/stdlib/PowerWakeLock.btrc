@@ -7,12 +7,23 @@ import Library.Testing.Expect;
 class Seen implements IPowerEventHandler {
 	public int count = 0;
 	public bool plausible = true;
+	/* Asking the system which kinds it reports reads it, so the handler
+	 * keeps the kinds and the caller checks them after dispatch. */
+	public Vector<PowerEventKind> kinds = [];
 
 	public Seen() {}
 
 	public void onPowerEvent(PowerEvent event) {
 		self.count++;
-		if (event.batteryPercent < -1 || event.batteryPercent > 100 || !Power.reportsEvent(event.kind)) { self.plausible = false; }
+		self.kinds.push(event.kind);
+		if (event.batteryPercent < -1 || event.batteryPercent > 100) { self.plausible = false; }
+	}
+
+	public bool reported() {
+		for kind in self.kinds {
+			if (!Power.reportsEvent(kind)) { return false; }
+		}
+		return true;
 	}
 }
 
@@ -71,7 +82,7 @@ int main() {
 	Expect.isTrue(events.isOpen(), "a new subscription listens");
 	int delivered = events.dispatch();
 	Expect.intEq((long long)delivered, (long long)seen.count, "dispatch counts what the handler received");
-	Expect.isTrue(seen.plausible, "only reported kinds with a sane charge arrive");
+	Expect.isTrue(seen.plausible && seen.reported(), "only reported kinds with a sane charge arrive");
 	events.close();
 	Expect.isFalse(events.isOpen(), "a closed subscription does not listen");
 	Expect.intEq((long long)events.dispatch(), 0LL, "a closed subscription delivers nothing");

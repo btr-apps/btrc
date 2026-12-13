@@ -195,7 +195,7 @@ class BtrccCommandLine {
 	public string argument(int index) { return self.arguments.get(index); }
 
 	/// Returns the formatted CLI usage help text for `btrcc`.
-	public string usage() { return "usage: btrcc [--strict-imports | --relaxed-imports] " + "[--no-stdlib] [--stdlib DIR] [--stdlib-strict] [--report-ui-escapes] [--warn-unmarked-blocking] [--error-unmarked-blocking] [--verify-opt] [--no-dce] [--no-cache] [--target OS-ARCH[-ENV]] " + "[--emit-link-plan PATH] [--emit-units PREFIX [--module-units]] [--jobs N] [--emit-c | --emit-ir | --emit-optimized-ir | --emit-error-effects | --emit-gpu-ir] [--gpu-unchecked] [--gpu-target LIST] [--gpu-metallib] [--debug] [--package-archive DIR]... [-o PATH] [--] <file.btrc>\n" + "       btrcc --build-stdlib [-o] DIR [--target OS-ARCH[-ENV]]\n" + "       btrcc --build-package PKG_DIR -o DIR [--target OS-ARCH[-ENV]]\n" + "       btrcc --stdlib-dir\n\n" + "Strict imports are the default; --strict-imports explicitly " + "asserts that mode.\n" + "--relaxed-imports enables legacy implicit cross-file visibility " + "and stdlib composition.\n" + "--no-stdlib composes no stdlib implicitly: no Core prelude in strict mode, " + "no stdlib composition in relaxed mode; explicit imports still resolve.\n" + "--build-stdlib compiles the stdlib into a linkable archive (btrc_stdlib.h/.c/.manifest) in DIR and exits.\n" + "--stdlib references a prebuilt stdlib archive in DIR and emits program-only C.\n" + "--stdlib-strict checks all imported stdlib bodies, including unused functions and methods.\n" + "--report-ui-escapes reports every reached @ui(blocking) escape hatch in non-stdlib code.\n" + "--warn-unmarked-blocking warns on unmarked blocking public package APIs and direct blocking-syscall wrappers.\n" + "--error-unmarked-blocking errors on unmarked blocking public package APIs and direct blocking-syscall wrappers.\n" + "--verify-opt validates Stage 5 optimization soundness (reachability, may-throw clauses, and ARC balance).\n" + "--jobs N uses N worker processes (1-64): module units lower their groups on them, and a one-unit compile analyzes bodies on them.\n" + "--emit-gpu-ir prints the canonical GPU IR of the program's entry points and stops.\n" + "--gpu-unchecked lowers no bounds guards in GPU code; out-of-range access is then undefined.\n" + "--gpu-target embeds the shader payloads of a comma-separated subset of msl, spirv, ptx, wgsl and dxbc, or auto (default: the target platform's backends).\n" + "--gpu-metallib with msl embeds each MSL payload compiled by xcrun metal and metallib.\n" + "--target compiles for one of " + Strings.join(FePackageTarget.labels(), ", ") + " (x64 and arm64 are accepted architecture aliases; default: this host)."; }
+	public string usage() { return "usage: btrcc [--strict-imports | --relaxed-imports] " + "[--no-stdlib] [--stdlib DIR] [--stdlib-strict] [--report-ui-escapes] [--warn-unmarked-blocking] [--error-unmarked-blocking] [--verify-opt] [--no-dce] [--no-cache] [--target OS-ARCH[-ENV]] " + "[--emit-link-plan PATH] [--emit-units PREFIX [--module-units [--jobs N] [--emit-summaries DIR]]] [--emit-c | --emit-ir | --emit-optimized-ir | --emit-error-effects | --emit-gpu-ir] [--gpu-unchecked] [--gpu-target LIST] [--gpu-metallib] [--debug] [--package-archive DIR]... [-o PATH] [--] <file.btrc>\n" + "       btrcc --build-stdlib [-o] DIR [--target OS-ARCH[-ENV]]\n" + "       btrcc --build-package PKG_DIR -o DIR [--target OS-ARCH[-ENV]]\n" + "       btrcc --stdlib-dir\n\n" + "Strict imports are the default; --strict-imports explicitly " + "asserts that mode.\n" + "--relaxed-imports enables legacy implicit cross-file visibility " + "and stdlib composition.\n" + "--no-stdlib composes no stdlib implicitly: no Core prelude in strict mode, " + "no stdlib composition in relaxed mode; explicit imports still resolve.\n" + "--build-stdlib compiles the stdlib into a linkable archive (btrc_stdlib.h/.c/.manifest) in DIR and exits.\n" + "--stdlib references a prebuilt stdlib archive in DIR and emits program-only C.\n" + "--stdlib-strict checks all imported stdlib bodies, including unused functions and methods.\n" + "--report-ui-escapes reports every reached @ui(blocking) escape hatch in non-stdlib code.\n" + "--warn-unmarked-blocking warns on unmarked blocking public package APIs and direct blocking-syscall wrappers.\n" + "--error-unmarked-blocking errors on unmarked blocking public package APIs and direct blocking-syscall wrappers.\n" + "--verify-opt validates Stage 5 optimization soundness (reachability, may-throw clauses, and ARC balance).\n" + "--emit-summaries writes each compilation group's summary file into DIR.\n" + "--emit-gpu-ir prints the canonical GPU IR of the program's entry points and stops.\n" + "--gpu-unchecked lowers no bounds guards in GPU code; out-of-range access is then undefined.\n" + "--gpu-target embeds the shader payloads of a comma-separated subset of msl, spirv, ptx and wgsl, or auto (default: the target platform's backends).\n" + "--gpu-metallib with msl embeds each MSL payload compiled by xcrun metal and metallib.\n" + "--target compiles for one of " + Strings.join(FePackageTarget.labels(), ", ") + " (x64 and arm64 are accepted architecture aliases; default: this host)."; }
 
 	/* Select the target after the argument errors and before any input is
 	 * read: the canonical label --target names, else the host's. Returns
@@ -387,6 +387,12 @@ class BtrccCommandLine {
 				options.packageArchives.push(self.arguments.get(index));
 			} else if (option == "--module-units") {
 				options.moduleUnits = true;
+			} else if (option == "--emit-summaries") {
+				index++;
+				if (index >= self.arguments.length || self.arguments.get(index).isEmpty()) {
+					return self.invalid(options, "--emit-summaries requires a directory");
+				}
+				options.summariesDir = self.arguments.get(index);
 			} else if (option == "--jobs") {
 				index++;
 				bool numeric = index < self.arguments.length && !self.arguments.get(index).isEmpty() && self.arguments.get(index).length <= 2;
@@ -422,6 +428,14 @@ class BtrccCommandLine {
 		if (options.showHelp) { return options; }
 		if (options.moduleUnits && options.unitsPrefix.isEmpty()) {
 			return self.invalid(options, "--module-units requires --emit-units");
+		}
+		if (!options.summariesDir.isEmpty() && !options.moduleUnits) {
+			return self.invalid(options, "--emit-summaries requires --module-units");
+		}
+		/* Summaries come from this compile's own analysis, never a cache. */
+		if (!options.summariesDir.isEmpty()) { options.useCache = false; }
+		if (options.moduleJobs > 0 && !options.moduleUnits) {
+			return self.invalid(options, "--jobs requires --module-units");
 		}
 		if (!options.irDump.isEmpty() && !options.unitsPrefix.isEmpty()) {
 			return self.invalid(options, "--emit-ir, --emit-optimized-ir, --emit-error-effects and --emit-gpu-ir print one module and cannot be combined with --emit-units");
@@ -738,7 +752,7 @@ class BtrccPublicationTarget {
 /// Callback interface verifying that a caller still owns durable publication authority.
 interface IBtrccPublicationGuard {
 	/// Asserts that durable publication authority is still held, throwing if lost.
-	void validatePublicationAuthority();
+	@blocking(io) void validatePublicationAuthority();
 }
 
 /// Transactionally stages, journals, recovers, and publishes regular output files.
@@ -752,6 +766,30 @@ class BtrccFilePublication {
 	private BtrccPublicationLocks locks = BtrccPublicationLocks();
 	private AdvisoryFileLock? transactionLock = null;
 	private IBtrccPublicationGuard? guard = null;
+	/* Per target, a revision a receipt says holds the target's payload, and
+	 * whether the payload was left unread ("" in the contents) on that
+	 * strength. Such a target is kept only while it is still that revision. */
+	private Vector<FileSnapshot?> known = [];
+	private Vector<bool> unread = [];
+
+	/// Marks targets a receipt says already hold their payload at `known` revisions; `unread` ones have no contents.
+	public void useKnownRevisions(Vector<FileSnapshot?> known, Vector<bool> unread) {
+		self.known = known;
+		self.unread = unread;
+	}
+
+	/* The target's current revision when it is still the known one, else null. */
+	private FileSnapshot? knownRevision(int index, int mode) {
+		if (index >= self.known.length) { return null; }
+		FileSnapshot? expected = self.known.get(index);
+		if (expected == null) { return null; }
+		var target = self.targets.get(index);
+		var current = FileSystem.inspectExact(target.path);
+		if (!current.ok() || !expected.sameVersion(current.value()) || !self.modeMatches(target.path, mode)) { return null; }
+		return current.value();
+	}
+
+	private bool unreadTarget(int index) { return index < self.unread.length && self.unread.get(index); }
 
 	/// Creates a transactional file publication for `name`, `targets`, and protected `inputs`.
 	public BtrccFilePublication(string name, Vector<BtrccPublicationTarget> targets, Vector<string> inputs, Vector<BtrccPublicationTarget> prior = [], Vector<string> requested = [], IBtrccPublicationGuard? guard = null) {
@@ -1156,6 +1194,9 @@ class BtrccFilePublication {
 			var target = self.targets.get(index);
 			if (target.absent) { if (self.exists(target.path)) { return false; } continue; }
 			if (!self.exists(target.path)) { return false; }
+			FileSnapshot? held = self.knownRevision(index, modes.get(index));
+			if (held != null) { revisions.push(held); continue; }
+			if (self.unreadTarget(index)) { return false; }
 			string expected = contents.get(index);
 			var opened = FileSystem.openRegularFileSnapshot(target.path, (long long)expected.length);
 			if (!opened.ok()) { return false; }
@@ -1249,7 +1290,9 @@ class BtrccFilePublication {
 				bool othersKept = true;
 				for (int index = 0; index < self.targets.length; index++) {
 					var target = self.targets.get(index);
-					FileSnapshot? revision = index != last && !target.absent ? self.unchangedRevision(target.path, contents.get(index), modes.get(index)) : null;
+					FileSnapshot? revision = index != last && !target.absent ? self.knownRevision(index, modes.get(index)) : null;
+					if (revision == null && self.unreadTarget(index)) { throw "compiler output changed during publication: " + target.path; }
+					if (revision == null && index != last && !target.absent) { revision = self.unchangedRevision(target.path, contents.get(index), modes.get(index)); }
 					if (index > 0 && index < last && revision == null) { othersKept = false; }
 					kept.push(revision);
 				}
@@ -1392,6 +1435,41 @@ class BtrccArtifactDigests {
 
 	/// Drops all cached slot digests.
 	public void clear() { self.entries.clear(); }
+}
+
+/// Reads the text of a publication's unread output on demand.
+interface IBtrccUnreadOutputs {
+	/// Whether requested output `index` was left unread (its contents are "").
+	bool unread(int index);
+	/// The text of requested output `index`, checked against its digest, or null.
+	@blocking(io) string? text(int index);
+}
+
+/* A publication's reused module units whose text the compile left in the
+ * store, read only for a destination that no longer holds it. */
+class BtrccStoredUnitText implements IBtrccUnreadOutputs {
+	private BtrccArtifactCache store;
+	private BtrccCompilationResult result;
+	/* Per requested output, its unit index, or -1. */
+	private Vector<int> units;
+
+	/// Reads deferred unit text for `result` from `store`; `units` maps each output to its unit or -1.
+	public BtrccStoredUnitText(BtrccArtifactCache store, BtrccCompilationResult result, Vector<int> units) {
+		self.store = store;
+		self.result = result;
+		self.units = units;
+	}
+
+	public bool unread(int index) {
+		int unit = index < self.units.length ? self.units.get(index) : -1;
+		return unit >= 0 && unit < self.result.unitDeferred.length && self.result.unitDeferred.get(unit);
+	}
+
+	public string? text(int index) {
+		if (!self.unread(index)) { return null; }
+		int unit = self.units.get(index);
+		return self.store.loadModuleUnitText(self.result.unitKeys.get(unit), self.result.unitDigests.get(unit));
+	}
 }
 
 /* Durable generation authority shared by both frontends. The private owner
@@ -1597,8 +1675,97 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 		}
 	}
 
+	/* The receipt of the last publication this compiler made: per output, the
+	 * digest it published and the file revision that held it afterwards. An
+	 * output still at that revision holds that digest, so an unread payload
+	 * with the same digest needs no read. btrcpy neither reads nor writes it;
+	 * a file it replaces has a new revision. */
+	private Map<string, string> readReceipt(ExclusiveFileLease lease) {
+		var loaded = lease.readRegularChild("revisions.json", 67108864);
+		if (!loaded.isRead()) {
+			Map<string, string> none = {};
+			return none;
+		}
+		return self.receiptRows(loaded.bytes(), self.anchor);
+	}
+
+	/// Per unit name under `unitsPrefix`, the digest a previous publication for `primary` left at a destination that is still that revision.
+	///
+	/// A hint read without the owner lease: publication checks each unread
+	/// output again under the lease.
+	public Map<string, string> heldUnits(string primary, string unitsPrefix) {
+		Map<string, string> held = {};
+		try {
+			string configured = self.statePath();
+			if (primary.isEmpty() || unitsPrefix.isEmpty() || configured.isEmpty() || !PathTools.isAbsolute(configured)) { return held; }
+			string state = PathTools.join(PathTools.absolute(PathTools.dirname(configured)), PathTools.basename(configured));
+			string anchor = BtrccPathIdentity(primary).path;
+			var opened = FileSystem.openRegularFileSnapshot(PathTools.join(PathTools.join(state, SHA256.digest(anchor)), "revisions.json"), 67108864LL);
+			if (!opened.ok()) { return held; }
+			var file = opened.value();
+			var read = file.readExactAt(0LL, (int)file.size());
+			file.close();
+			if (!read.ok()) { return held; }
+			Map<string, string> rows = self.receiptRows(read.value(), anchor);
+			string stem = PathTools.basename(FeNativeLinkPlan.outputPrefix(unitsPrefix)) + ".";
+			for path in rows.keys() {
+				string name = PathTools.basename(path);
+				if (!name.startsWith(stem) || !name.endsWith(".c") || name.length <= stem.length + 2) { continue; }
+				string row = rows.get(path);
+				var current = FileSystem.inspectExact(path);
+				if (!current.ok() || row.substring(65, row.length - 65) != current.value().cacheToken().toHex()) { continue; }
+				held.put(name.substring(stem.length, name.length - stem.length - 2), row.substring(0, 64));
+			}
+		} catch (string error) {
+			Map<string, string> none = {};
+			return none;
+		}
+		return held;
+	}
+
+	/* Rows of a receipt for `anchor`: per destination, "<sha256> <revision>". */
+	private Map<string, string> receiptRows(Bytes bytes, string anchor) {
+		Map<string, string> rows = {};
+		try {
+			if (!bytes.isNulFreeUtf8()) { return rows; }
+			var record = JSONValue.parse(bytes.toString());
+			if (!self.keys(record, ["schema", "anchor", "files"]) || !record.get("schema").isInt() || record.get("schema").asInt() != 1 || !record.get("anchor").isString() || record.get("anchor").asString() != anchor || !record.get("files").isArray()) { return rows; }
+			var files = record.get("files");
+			for (int index = 0; index < files.length; index++) {
+				var row = files.at(index);
+				if (!self.keys(row, ["path", "sha256", "revision"]) || !row.get("path").isString() || !row.get("sha256").isString() || row.get("sha256").asString().length != 64 || !row.get("revision").isString()) {
+					Map<string, string> none = {};
+					return none;
+				}
+				rows.put(row.get("path").asString(), row.get("sha256").asString() + " " + row.get("revision").asString());
+			}
+		} catch (string error) {
+			Map<string, string> none = {};
+			return none;
+		}
+		return rows;
+	}
+
+	private void writeReceipt(ExclusiveFileLease lease, Vector<string> destinations, Vector<string> digests) {
+		var record = JSONValue.makeObject();
+		record.set("schema", JSONValue.makeInt(1));
+		record.set("anchor", JSONValue.makeString(self.anchor));
+		var files = JSONValue.makeArray();
+		for (int index = 0; index < destinations.length; index++) {
+			var current = FileSystem.inspectExact(destinations.get(index));
+			if (!current.ok()) { continue; }
+			var row = JSONValue.makeObject();
+			row.set("path", JSONValue.makeString(destinations.get(index)));
+			row.set("sha256", JSONValue.makeString(digests.get(index)));
+			row.set("revision", JSONValue.makeString(current.value().cacheToken().toHex()));
+			files.push(row);
+		}
+		record.set("files", files);
+		lease.replaceRegularChildAtomically("revisions.json", Bytes.fromString(record.stringify() + "\n"));
+	}
+
 	/// Publishes `contents` to `requested`, retiring obsolete secondary outputs from prior generations.
-	public string publish(Vector<string> requested, Vector<string> contents, Vector<string> roles, Vector<string> inputs) {
+	public string publish(Vector<string> requested, Vector<string> contents, Vector<string> roles, Vector<string> inputs, IBtrccUnreadOutputs? unreadOutputs = null) {
 		var lease = self.lease;
 		var entry = self.entry;
 		if (lease == null || entry == null || requested.length == 0 || contents.length != requested.length || roles.length != requested.length) { return "invalid compiler generation publication"; }
@@ -1630,6 +1797,34 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 			if (!diagnostic.isEmpty()) { throw diagnostic; }
 			var targets = self.publicationTargets(destinations, committed);
 			transaction.replaceInventory(targets);
+			/* An unread output still at the revision this compiler's receipt
+			 * names for its digest is kept unread; any other is read now. */
+			Vector<FileSnapshot?> known = [];
+			Vector<bool> unread = [];
+			Map<string, string> receipt = {};
+			if (unreadOutputs != null) { receipt = self.readReceipt(lease); }
+			for (int index = 0; index < requested.length; index++) {
+				FileSnapshot? held = null;
+				bool left = unreadOutputs != null && unreadOutputs.unread(index);
+				if (left && unreadOutputs != null) {
+					string path = destinations.get(index);
+					string digest = self.payloadDigest(index, contents.get(index));
+					var current = FileSystem.inspectExact(path);
+					if (current.ok() && receipt.has(path) && receipt.get(path) == digest + " " + current.value().cacheToken().toHex()) {
+						held = current.value();
+					} else {
+						string? text = unreadOutputs.text(index);
+						if (text == null) { throw "cannot read cached module unit for " + path; }
+						contents.set(index, text);
+						var digests = self.artifactDigests;
+						if (digests != null) { digests.seed(index, text, digest); }
+						left = false;
+					}
+				}
+				known.push(held);
+				unread.push(left);
+			}
+			transaction.useKnownRevisions(known, unread);
 			var manifest = JSONValue.makeObject();
 			manifest.set("schema", JSONValue.makeInt(1));
 			manifest.set("anchor", JSONValue.makeString(self.anchor));
@@ -1676,6 +1871,11 @@ class BtrccGenerationOwner implements IBtrccPublicationGuard {
 				diagnostic = self.validate();
 				if (!diagnostic.isEmpty()) { throw diagnostic; }
 				self.clearIntent(lease);
+			}
+			if (unreadOutputs != null) {
+				Vector<string> digests = [];
+				for (int index = 0; index < requested.length; index++) { digests.push(self.payloadDigest(index, contents.get(index))); }
+				self.writeReceipt(lease, destinations, digests);
 			}
 		} catch (string error) { failure = error; }
 		var transaction = publication;
@@ -2263,13 +2463,13 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 	/// Stores a successful compilation `result` under `identity`, then evicts
 	/// least recently used generations past the aggregate limit.
 	public void store(string identity, BtrccCompilationResult result) {
-		bool stored = false;
-		try {
-			if (result.success && self.open(identity)) {
-				self.write(identity, result);
-				stored = true;
-			}
+		/* Slot 0 is the primary output, so unit `index` is slot `index + 1`,
+		 * as in publication. */
+		var digests = self.artifactDigests;
+		if (digests != null && result.unitDigests.length == result.units.length) {
+			for (int index = 0; index < result.units.length; index++) { digests.seed(index + 1, result.units.get(index), result.unitDigests.get(index)); }
 		}
+		try { if (result.success && self.open(identity)) { self.write(identity, result); } }
 		catch (string error) { }
 		self.close();
 		if (!stored) { return; }
@@ -2322,8 +2522,17 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		guard.value().close();
 	}
 
+	/* `contents` holds the record and then each listed file, every one already
+	 * checked against its digest, so `textDigest` is the unit text's own. */
+	class BtrccModuleUnitPayload? verifiedPayload(bool bundle, Vector<string> contents, string textDigest) {
+		if (bundle && (contents.get(2).isEmpty() || contents.get(3).isEmpty())) { return null; }
+		BtrccModuleUnitPayload payload = bundle ? BtrccModuleUnitPayload(contents.get(0), contents.get(1), contents.get(2), contents.get(3)) : BtrccModuleUnitPayload(contents.get(0), contents.get(1));
+		payload.textDigest = textDigest;
+		return payload;
+	}
+
 	/* A receipt binds every file in the entry; the record is published last. */
-	private BtrccModuleUnitPayload? readModuleUnit(string identity, ExclusiveFileLease lease) {
+	private BtrccModuleUnitPayload? readModuleUnit(string identity, ExclusiveFileLease lease, bool withText = true) {
 		string key = self.key(identity, true);
 		string prefix = "btrc-module-cache-entry-v2\n" + key + "\n";
 		var stored = lease.readRegularChild("record.txt", 536870912 + prefix.length + 260);
@@ -2343,15 +2552,29 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 		Vector<string> names = bundle ? ["unit.c", "interface.header", "link-plan.json"] : ["unit.c"];
 		Vector<string> contents = [record];
 		for (int index = 0; index < names.length; index++) {
+			/* Without its text, the unit's listed digest stands until
+			 * readModuleUnitText checks the text against it. */
+			if (index == 0 && !withText) {
+				if (!BtrccArtifactCache.digestText(hashes.get(1))) { return null; }
+				contents.push("");
+				continue;
+			}
 			string? content = self.readPayload(lease, names.get(index), -2 - index, hashes.get(index + 1), remaining);
 			if (content == null) { return null; }
 			contents.push(content);
 		}
-		if (bundle) {
-			if (contents.get(2).isEmpty() || contents.get(3).isEmpty()) { return null; }
-			return BtrccModuleUnitPayload(record, contents.get(1), contents.get(2), contents.get(3));
+		BtrccModuleUnitPayload? payload = BtrccArtifactCache.verifiedPayload(bundle, contents, hashes.get(1));
+		if (payload != null) { payload.textDeferred = !withText; }
+		return payload;
+	}
+
+	class bool digestText(string digest) {
+		if (digest.length != 64) { return false; }
+		for (int index = 0; index < 64; index++) {
+			char value = digest[index];
+			if (!(value >= '0' && value <= '9') && !(value >= 'a' && value <= 'f')) { return false; }
 		}
-		return BtrccModuleUnitPayload(record, contents.get(1));
+		return true;
 	}
 
 	/* A stored generation needs only a referenced unit's C text, hashed once.
@@ -2413,22 +2636,45 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			remaining = remaining - content.length;
 			contents.push(content);
 		}
-		if (bundle) {
-			if (contents.get(2).isEmpty() || contents.get(3).isEmpty()) { return null; }
-			return BtrccModuleUnitPayload(record, contents.get(1), contents.get(2), contents.get(3));
-		}
-		return BtrccModuleUnitPayload(record, contents.get(1));
+		return BtrccArtifactCache.verifiedPayload(bundle, contents, hashes.get(1));
 	}
 
 	/// Loads a verified module-unit payload for `identity`, or returns null on miss.
-	public BtrccModuleUnitPayload? loadModuleUnit(string identity) {
+	public BtrccModuleUnitPayload? loadModuleUnit(string identity) { return self.loadModuleUnitEntry(identity, true); }
+
+	/// Loads a module-unit payload for `identity` without its C text, or returns null on miss.
+	public BtrccModuleUnitPayload? loadModuleUnitRecord(string identity) { return self.loadModuleUnitEntry(identity, false); }
+
+	/// The C text stored under module-unit `identity`, checked against `digest`, or null.
+	public string? loadModuleUnitText(string identity, string digest) {
+		string? text = null;
+		try {
+			if (!self.compilerIdentity.isEmpty() && self.open(identity, false, true)) {
+				var lease = self.lease;
+				Vector<int> remaining = [536870912];
+				if (lease != null) { text = self.readModuleUnitText(identity, lease, -2, digest, remaining); }
+			}
+			if (!self.close()) { text = null; }
+		}
+		catch (string error) {
+			self.close();
+			text = null;
+		}
+		if (text == null) {
+			BtrccModuleUnitPayload? fallback = self.readFallbackModuleUnit(identity);
+			if (fallback != null && fallback.textDigest == digest) { text = fallback.text; }
+		}
+		return text;
+	}
+
+	private BtrccModuleUnitPayload? loadModuleUnitEntry(string identity, bool withText) {
 		BtrccModuleUnitPayload? payload = null;
 		try {
 			string entryRecord = PathTools.join(PathTools.join(self.moduleDirectory, self.key(identity, true)), "record.txt");
 			if (!self.compilerIdentity.isEmpty() && FileSystem.isFile(entryRecord)) {
 				if (self.open(identity, false, true)) {
 					var lease = self.lease;
-					if (lease != null) { payload = self.readModuleUnit(identity, lease); }
+					if (lease != null) { payload = self.readModuleUnit(identity, lease, withText); }
 				}
 				if (!self.close()) { payload = null; }
 			}
@@ -2464,7 +2710,7 @@ class BtrccArtifactCache implements IBtrccArtifactCache {
 			Bytes raw = Bytes.fromString(content);
 			if (!raw.isNulFreeUtf8()) { return; }
 			rawContents.push(raw);
-			hashes.push(self.payloadDigest(-1 - index, content));
+			hashes.push(index == 1 && payload.textDigest.length == 64 ? payload.textDigest : self.payloadDigest(-1 - index, content));
 		}
 		for (int index = 0; index < names.length; index++) {
 			if (!lease.replaceRegularChildAtomically(names.get(index), rawContents.get(index + 1)).ok()) { return; }
@@ -2631,8 +2877,12 @@ class BtrccDriver {
 		BtrccArtifactDigests? artifactDigests = null;
 		if (!options.outputPath.isEmpty()) { artifactDigests = BtrccArtifactDigests(self.artifactDigestProvider); }
 		IBtrccArtifactCache? cache = null;
+		BtrccArtifactCache? storedUnits = null;
 		FeDirectiveCache? directiveCache = null;
 		if (options.useCache && !options.outputPath.isEmpty()) {
+			/* A reused unit's text stays in the store while its destination
+			 * still holds it. */
+			if (options.moduleUnits) { options.heldUnitOutputs = BtrccGenerationOwner(null, null).heldUnits(options.outputPath, options.unitsPrefix); }
 			var artifacts = BtrccArtifactCache(runtimePaths.executablePath(), self.sourceFiles, options.unitsPrefix, artifactDigests, dataPaths.root, sourcePath);
 			var directives = artifacts.directiveCache();
 			if (options.stdlibArchiveGiven) {
@@ -2643,6 +2893,7 @@ class BtrccDriver {
 				}
 			}
 			cache = artifacts;
+			storedUnits = artifacts;
 			directiveCache = directives;
 		}
 		BtrccCompilationResult result = self.compileProgram(grammar, dataPaths.stdlib, source, sourcePath, options, cache, directiveCache, packageArchive, stdlibArchive);
@@ -2653,12 +2904,20 @@ class BtrccDriver {
 		/* Warnings never change the exit status. */
 		if (!result.diagnostic.isEmpty()) { fprintf(stderr, "%s\n", result.diagnostic); }
 		if (result.unitPaths.length != result.units.length) { return self.fail("translation-unit output inventory is inconsistent"); }
+		if (!options.summariesDir.isEmpty()) {
+			FileSystem.mkdirp(options.summariesDir);
+			for name in result.summaryFiles.keys() {
+				if (!FileSystem.writeBytes(PathTools.join(options.summariesDir, name), result.summaryFiles.get(name))) { return self.fail("cannot write summary file " + name); }
+			}
+		}
 		Vector<string> outputPaths = [];
 		Vector<string> contents = [];
 		Vector<string> roles = [];
-		if (!options.outputPath.isEmpty()) { outputPaths.push(options.outputPath); contents.push(result.output); roles.push("primary"); }
+		Vector<int> outputUnits = [];
+		if (!options.outputPath.isEmpty()) { outputPaths.push(options.outputPath); contents.push(result.output); roles.push("primary"); outputUnits.push(-1); }
 		for (int index = 0; index < result.unitPaths.length; index++) {
 			int slot = outputPaths.length;
+			outputUnits.push(index);
 			outputPaths.push(result.unitPaths.get(index));
 			contents.push(result.units.get(index));
 			roles.push("secondary");
@@ -2674,7 +2933,10 @@ class BtrccDriver {
 		var generation = BtrccGenerationOwner(self.sourceFiles, artifactDigests);
 		string diagnostic = generation.acquire(options.outputPath, outputPaths);
 		if (!options.outputPath.isEmpty()) {
-			if (diagnostic.isEmpty()) { diagnostic = generation.publish(outputPaths, contents, roles, result.inputPaths); }
+			IBtrccUnreadOutputs? unread = null;
+			var store = storedUnits;
+			if (store != null) { unread = BtrccStoredUnitText(store, result, outputUnits); }
+			if (diagnostic.isEmpty()) { diagnostic = generation.publish(outputPaths, contents, roles, result.inputPaths, unread); }
 			string ownerClose = generation.close();
 			if (!ownerClose.isEmpty()) { diagnostic = diagnostic.isEmpty() ? ownerClose : diagnostic + "; " + ownerClose; }
 			if (!diagnostic.isEmpty()) { return self.fail(diagnostic); }

@@ -19,7 +19,11 @@ from src.compiler.python.application.modules import (
 from src.compiler.python.application.results import CompilerOptions
 from src.compiler.python.artifacts.cache import CompilerCache
 from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget
-from src.compiler.python.frontend.sources import ResolvedSource, SourceDependencyGraph, SourceDependencyKind
+from src.compiler.python.frontend.sources import (
+    ResolvedSource,
+    SourceDependencyGraph,
+    SourceDependencyKind,
+)
 from src.compiler.python.frontend.stage import FrontendStage
 from src.compiler.python.ir.nodes import CType, IRFunctionDecl, IRModule
 from src.compiler.python.ir.optimization.exceptions.effects import ErrorClause
@@ -38,7 +42,10 @@ def _record(group="/work/Module.btrc"):
         kept=True,
         exports=("entry", "genericA"),
         has_raise=True,
-        effect_clauses=(ErrorClause("T:entry", "1"), ErrorClause("T:entry", "T:caller", f"L:{group}/handler#1")),
+        effect_clauses=(
+            ErrorClause("T:entry", "1"),
+            ErrorClause("T:entry", "T:caller", f"L:{group}/handler#1"),
+        ),
         effect_reads={"E": True, "R": False},
         releases_cyclable=True,
         defines_entry=True,
@@ -47,25 +54,42 @@ def _record(group="/work/Module.btrc"):
         realtime_roots=("entry",),
         realtime_proofs={"entry": ("external", "genericA"), "genericA": ()},
         consulted_sources={"/work/imported.btrc": "abc123"},
-        graph=ModuleUnitGraph({"entry": ("genericA",), "genericA": ("external",)}, ("entry",), frozenset({"genericA"})),
+        graph=ModuleUnitGraph(
+            {"entry": ("genericA",), "genericA": ("external",)},
+            ("entry",),
+            frozenset({"genericA"}),
+        ),
         kept_instances=frozenset({"genericA"}),
         declaration_roots=("Alias", "external", "unknown"),
         declaration_digest="a" * 64,
+        declaration_table="b" * 64,
     )
 
 
 @pytest.fixture(scope="module")
 def module_record_driver(selfhost_driver):
     flags = ["-O0", "-pedantic-errors", "-Wall", "-Wextra", "-Werror"]
-    return selfhost_driver(ROOT / "tests/unit/btrc/fixtures/ModuleRecordDriver.btrc", compile_flags=flags)
+    return selfhost_driver(
+        ROOT / "tests/unit/btrc/fixtures/ModuleRecordDriver.btrc", compile_flags=flags
+    )
 
 
 def _driver(binary, mode, path, group):
-    return subprocess.run([str(binary), mode, str(path), group], capture_output=True, text=True, timeout=30)
+    return subprocess.run(
+        [str(binary), mode, str(path), group],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
 
 
-@pytest.mark.parametrize("group", ["/work/Module.btrc", "/work/space é/模块.btrc", '/work/colon:pipe|quote".btrc'])
-def test_module_records_exchange_without_conversion(tmp_path, module_record_driver, group):
+@pytest.mark.parametrize(
+    "group",
+    ["/work/Module.btrc", "/work/space é/模块.btrc", '/work/colon:pipe|quote".btrc'],
+)
+def test_module_records_exchange_without_conversion(
+    tmp_path, module_record_driver, group
+):
     record = _record(group)
     path = tmp_path / "record.txt"
     path.write_text(record.to_text())
@@ -80,9 +104,19 @@ def test_module_records_exchange_without_conversion(tmp_path, module_record_driv
 
 @pytest.mark.parametrize(
     "invalid",
-    ["T:f\tL:#1\t1", "T:f\tL:f#0\t1", "T:f\tL:f#01\t1", "E\t1\t1", "T:f\t1", "bad\t1\t1", "T:f\t1\t1\nT:f\t1\t1"],
+    [
+        "T:f\tL:#1\t1",
+        "T:f\tL:f#0\t1",
+        "T:f\tL:f#01\t1",
+        "E\t1\t1",
+        "T:f\t1",
+        "bad\t1\t1",
+        "T:f\t1\t1\nT:f\t1\t1",
+    ],
 )
-def test_invalid_module_error_clauses_are_rejected(tmp_path, module_record_driver, invalid):
+def test_invalid_module_error_clauses_are_rejected(
+    tmp_path, module_record_driver, invalid
+):
     record = replace(_record(), effect_clauses=(ErrorClause("T:f", "1"),))
     metadata = record.to_text().replace("T:f\t1\t1", invalid)
     if "\n" in invalid:
@@ -93,14 +127,20 @@ def test_invalid_module_error_clauses_are_rejected(tmp_path, module_record_drive
     assert _driver(module_record_driver, "read", path, record.group).returncode == 2
 
 
-def test_reference_cache_replays_selfhost_reencoded_records(tmp_path, monkeypatch, module_record_driver):
+def test_reference_cache_replays_selfhost_reencoded_records(
+    tmp_path, monkeypatch, module_record_driver
+):
     root = tmp_path.resolve()
     cache = root / "cache"
     monkeypatch.setenv("BTRC_CACHE_DIR", str(cache))
     source = root / "Main.btrc"
     source.write_text('import "Shared.btrc";\nint main() { return square(3) - 9; }\n')
-    (root / "Shared.btrc").write_text("int square(int value) { return value * value; }\n")
-    options = CompilerOptions(include_stdlib=False, module_units=True, units_prefix=str(root / "program"))
+    (root / "Shared.btrc").write_text(
+        "int square(int value) { return value * value; }\n"
+    )
+    options = CompilerOptions(
+        include_stdlib=False, module_units=True, units_prefix=str(root / "program")
+    )
     compiler = Compiler(cache=CompilerCache())
     cold = compiler.compile(source.read_text(), str(source), options)
     assert cold.failure is None, cold.failure
@@ -120,11 +160,19 @@ def test_reference_cache_replays_selfhost_reencoded_records(tmp_path, monkeypatc
         assert result.returncode == 0, result.stderr
         assert result.stdout == metadata + "\n"
         metadata = result.stdout[:-1]
-        hashes = hashlib.sha256(metadata.encode()).hexdigest() + " " + " ".join(hashes.split(" ")[1:])
+        hashes = (
+            hashlib.sha256(metadata.encode()).hexdigest()
+            + " "
+            + " ".join(hashes.split(" ")[1:])
+        )
         path.write_text("\n".join((header, key, hashes, metadata)))
     # A new output path bypasses the complete-generation cache while retaining
     # the release-mode module identities, so this must exercise record replay.
-    warm = compiler.compile(source.read_text(), str(source), replace(options, units_prefix=str(root / "warm")))
+    warm = compiler.compile(
+        source.read_text(),
+        str(source),
+        replace(options, units_prefix=str(root / "warm")),
+    )
     assert warm.failure is None, warm.failure
     assert not warm.module_units_lowered
     assert set(warm.module_units_reused) == set(cold.module_units_lowered)
@@ -135,7 +183,7 @@ def test_reference_cache_replays_selfhost_reencoded_records(tmp_path, monkeypatc
 @pytest.mark.parametrize(
     ("before", "after"),
     [
-        ("record\t7", "record\t6"),
+        ("record\t8", "record\t7"),
         ("flags\t1", "flags\ttrue"),
         ("@effect-clauses\t2", "@effect-clauses\t-1"),
         ("@effect-clauses\t2", "@effect-clauses\t01"),
@@ -153,10 +201,15 @@ def test_reference_cache_replays_selfhost_reencoded_records(tmp_path, monkeypatc
         ("@consulted-sources\t1", "@consulted-sources\t0"),
         ("declaration-roots\tAlias", "declaration-roots\tAlias\tAlias"),
         ("declaration-digest\t" + "a" * 64, "declaration-digest\tbad"),
+        ("declaration-table\t" + "b" * 64, "declaration-table\tbad"),
+        ("declaration-table\t" + "b" * 64, "declaration-table\t" + "B" * 64),
+        ("\ndeclaration-table\t" + "b" * 64, ""),
         ("@effect-reads\t2\nE\t1", "@effect-reads\t3\nE\t1\nE\t1"),
     ],
 )
-def test_both_record_readers_reject_malformed_metadata(tmp_path, request, frontend, before, after):
+def test_both_record_readers_reject_malformed_metadata(
+    tmp_path, request, frontend, before, after
+):
     record = _record()
     original = record.to_text()
     assert before in original
@@ -172,7 +225,17 @@ def test_both_record_readers_reject_malformed_metadata(tmp_path, request, fronte
 
 
 @pytest.mark.parametrize(
-    "damage", ["record", "text", "record-encoding", "text-encoding", "truncated", "missing", "old-layout", "key"]
+    "damage",
+    [
+        "record",
+        "text",
+        "record-encoding",
+        "text-encoding",
+        "truncated",
+        "missing",
+        "old-layout",
+        "key",
+    ],
 )
 def test_module_cache_verifies_both_payloads(tmp_path, monkeypatch, damage):
     monkeypatch.setenv("BTRC_CACHE_DIR", str(tmp_path))
@@ -242,12 +305,16 @@ def _reference_keys(data, group):
             )
         }
     )
-    context = ModuleUnitCompiler._cache_context(options, data["target"], tuple(data["native_defines"].items()))
+    context = ModuleUnitCompiler._cache_context(
+        options, data["target"], tuple(data["native_defines"].items())
+    )
     digest = hashlib.sha256()
     groups = {}
     for path, line, text in data["lines"]:
         ModuleUnitCompiler._append_source_line(digest, path, line, text)
-        ModuleUnitCompiler._append_source_line(groups.setdefault(path, hashlib.sha256()), path, line, text)
+        ModuleUnitCompiler._append_source_line(
+            groups.setdefault(path, hashlib.sha256()), path, line, text
+        )
     source = digest.hexdigest()
     return {
         "context": context,
@@ -280,7 +347,9 @@ def _reference_keys(data, group):
         "empty-source",
     ],
 )
-def test_module_key_inputs_match_between_frontends(tmp_path, module_record_driver, change):
+def test_module_key_inputs_match_between_frontends(
+    tmp_path, module_record_driver, change
+):
     path = tmp_path.resolve() / "Main.btrc"
     path.write_text("")
     group = str(path)
@@ -315,7 +384,9 @@ def test_module_key_inputs_match_between_frontends(tmp_path, module_record_drive
     elif change == "empty-source":
         data["lines"] = []
     expected = _reference_keys(data, group)
-    assert (expected["key"] == baseline["key"]) == (change in {"none", "define-order", "release-path"})
+    assert (expected["key"] == baseline["key"]) == (
+        change in {"none", "define-order", "release-path"}
+    )
     input_path = tmp_path / "keys.json"
     input_path.write_text(json.dumps(data))
     result = _driver(module_record_driver, "keys", input_path, group)
@@ -360,7 +431,9 @@ def test_module_output_names_match_between_frontends(module_record_driver, group
 def _interface(source):
     program = Parser(Lexer(source).tokenize()).parse()
     return {
-        "text": AstCanonicalRenderer.interface_renderer(ProgramInterface.callable_body).render(program),
+        "text": AstCanonicalRenderer.interface_renderer(
+            ProgramInterface.callable_body
+        ).render(program),
         "digest": ProgramInterface().digest(program.declarations),
     }
 
@@ -382,7 +455,9 @@ def _interface(source):
         'string title = "café\\n\\t\\"module\\"";',
     ],
 )
-def test_declaration_interfaces_match_between_frontends(tmp_path, module_record_driver, source):
+def test_declaration_interfaces_match_between_frontends(
+    tmp_path, module_record_driver, source
+):
     path = tmp_path / "Interface.btrc"
     path.write_text(source)
     result = _driver(module_record_driver, "interface", path, "unused")
@@ -400,24 +475,56 @@ def test_declaration_interfaces_match_between_frontends(tmp_path, module_record_
         ("int answer(int value = 7) { return value; }", "= 7", "= 8", False),
         ("int answer();", ";", " { return 7; }", False),
         ("void consume(Item item) {}", "{}", "{ delete item; }", False),
-        ("void consume(Item item) { delete item; }", "delete item;", "print(item);", False),
+        (
+            "void consume(Item item) { delete item; }",
+            "delete item;",
+            "print(item);",
+            False,
+        ),
         ("class Item { public int value { get { return 7; } } }", "7", "8", True),
-        ("class Item { public int value { get; } }", "get;", "get { return 7; }", False),
+        (
+            "class Item { public int value { get; } }",
+            "get;",
+            "get { return 7; }",
+            False,
+        ),
         ("class Box<T> { public int get() { return 7; } }", "7", "8", False),
         ("class Box<T> { public int value { get { return 7; } } }", "7", "8", False),
-        ("class Item { public U choose<U>(U left, U right) { return left; } }", "return left", "return right", False),
-        ("double precise = 1.0000000000000002;", "1.0000000000000002", "1.0000000000000004", False),
-        ("unsigned long long count = 18446744073709551615ULL;", "18446744073709551615", "18446744073709551614", False),
+        (
+            "class Item { public U choose<U>(U left, U right) { return left; } }",
+            "return left",
+            "return right",
+            False,
+        ),
+        (
+            "double precise = 1.0000000000000002;",
+            "1.0000000000000002",
+            "1.0000000000000004",
+            False,
+        ),
+        (
+            "unsigned long long count = 18446744073709551615ULL;",
+            "18446744073709551615",
+            "18446744073709551614",
+            False,
+        ),
     ],
 )
-def test_interface_invalidation_contract(tmp_path, request, frontend, source, before, after, same):
+def test_interface_invalidation_contract(
+    tmp_path, request, frontend, source, before, after, same
+):
     digests = []
     for text in (source, source.replace(before, after)):
         expected = _interface(text)
         if frontend == "selfhost":
             path = tmp_path / "Interface.btrc"
             path.write_text(text)
-            result = _driver(request.getfixturevalue("module_record_driver"), "interface", path, "unused")
+            result = _driver(
+                request.getfixturevalue("module_record_driver"),
+                "interface",
+                path,
+                "unused",
+            )
             assert result.returncode == 0, result.stderr
             assert json.loads(result.stdout) == expected
         digests.append(expected["digest"])
@@ -426,7 +533,18 @@ def test_interface_invalidation_contract(tmp_path, request, frontend, source, be
 
 @pytest.mark.parametrize(
     "value",
-    ["0.0", "-0.0", "1.0000000000000002", "1.0000000000000004", "1e100", "1e-100", "5e-324", "inf", "-inf", "nan"],
+    [
+        "0.0",
+        "-0.0",
+        "1.0000000000000002",
+        "1.0000000000000004",
+        "1e100",
+        "1e-100",
+        "5e-324",
+        "inf",
+        "-inf",
+        "nan",
+    ],
 )
 def test_position_free_float_keeps_binary64_precision(module_record_driver, value):
     literal = FloatLiteral(value=float(value), raw="")
@@ -456,6 +574,18 @@ class _InterfaceStore:
         self.writes.append(identity)
 
 
+def _writes(result, record):
+    """The keys a grouped capture wrote as ``record`` records."""
+    return [key for key in result["writes"] if result["records"][key][0] == record]
+
+
+def _interface_writes(result):
+    """Validation interfaces written; each comes with one stage M0 interface file."""
+    interfaces = _writes(result, "validation-interface-v3")
+    assert len(_writes(result, "interface-file-v1")) == len(interfaces)
+    return interfaces
+
+
 def _grouped_input(root):
     return {
         "use_cache": True,
@@ -477,7 +607,15 @@ def _grouped_input(root):
 
 def _reference_grouped(data, root, *, split=False):
     options = CompilerOptions(
-        **{key: data[key] for key in ("use_cache", "strict_imports", "include_stdlib", "stdlib_strict")}
+        **{
+            key: data[key]
+            for key in (
+                "use_cache",
+                "strict_imports",
+                "include_stdlib",
+                "stdlib_strict",
+            )
+        }
     )
     user_source = "\n".join(row[2] for row in data["lines"])
     stdlib = data["stdlib"]
@@ -539,7 +677,9 @@ def _reference_grouped(data, root, *, split=False):
         "split",
     ],
 )
-def test_grouped_interfaces_share_cache_and_invalidation(tmp_path, request, monkeypatch, frontend, change):
+def test_grouped_interfaces_share_cache_and_invalidation(
+    tmp_path, request, monkeypatch, frontend, change
+):
     root = tmp_path.resolve() / "Main.btrc"
     data = _grouped_input(root)
     if change == "split":
@@ -547,7 +687,7 @@ def test_grouped_interfaces_share_cache_and_invalidation(tmp_path, request, monk
     cold = _reference_grouped(data, root, split=change == "split")
     # Two source groups and the inline stdlib: natives no group owns have no
     # record, and are digested on every build.
-    assert len(cold["writes"]) == 3
+    assert len(_interface_writes(cold)) == 3
     data["records"] = cold["records"]
     if change == "body":
         data["lines"][0][2] = data["lines"][0][2].replace("return 7", "return 8")
@@ -585,18 +725,20 @@ def test_grouped_interfaces_share_cache_and_invalidation(tmp_path, request, monk
     assert (cold["digest"] != expected["digest"]) == changed
     # Unowned natives and ungrouped declarations are rendered on every build.
     if change in {"none", "move", "split"}:
-        assert not expected["writes"]
+        assert not _interface_writes(expected)
         assert rendered == ["nativeValue", "generatedValue"]
     if change == "body":
-        assert len(expected["writes"]) == 1
+        assert len(_interface_writes(expected)) == 1
         assert rendered == ["answer", "nativeValue", "generatedValue"]
     if change == "no-cache":
-        assert not expected["writes"]
+        assert not _interface_writes(expected)
         assert len(rendered) == 5
     if frontend == "selfhost":
         path = tmp_path / "input.json"
         path.write_text(json.dumps(data))
-        result = _driver(request.getfixturevalue("module_record_driver"), "grouped", path, str(root))
+        result = _driver(
+            request.getfixturevalue("module_record_driver"), "grouped", path, str(root)
+        )
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout) == expected
 
@@ -631,14 +773,19 @@ def test_pipeline_captures_interfaces_before_analysis(tmp_path, monkeypatch):
         "int main() { return 0; }",
         str(tmp_path / "Main.btrc"),
         CompilerOptions(
-            include_stdlib=False, use_cache=False, module_units=True, units_prefix=str(tmp_path / "program")
+            include_stdlib=False,
+            use_cache=False,
+            module_units=True,
+            units_prefix=str(tmp_path / "program"),
         ),
     )
     assert result.successful, result.failure
     assert [kind for kind, _ in events] == ["capture", "analyze"]
 
 
-def test_production_pipelines_share_interface_records_across_edit_builds(tmp_path, monkeypatch, module_record_driver):
+def test_production_pipelines_share_interface_records_across_edit_builds(
+    tmp_path, monkeypatch, module_record_driver
+):
     root = tmp_path.resolve()
     main = root / "Main.btrc"
     shared = root / "Shared.btrc"
@@ -658,16 +805,31 @@ def test_production_pipelines_share_interface_records_across_edit_builds(tmp_pat
     monkeypatch.setattr(CompilerCache, "store_module_unit", observe_record)
     records = {}
     previous = None
-    for phase, counts in (("cold", (2, 0)), ("warm", (0, 2)), ("edit", (1, 1)), ("no-cache", (2, 0))):
+    for phase, counts in (
+        ("cold", (2, 0)),
+        ("warm", (0, 2)),
+        ("edit", (1, 1)),
+        ("no-cache", (2, 0)),
+    ):
         if phase == "edit":
             shared.write_text("int answer() { return 8; }\n")
         options = CompilerOptions(
-            include_stdlib=False, module_units=True, units_prefix=str(root / phase), use_cache=phase != "no-cache"
+            include_stdlib=False,
+            module_units=True,
+            units_prefix=str(root / phase),
+            use_cache=phase != "no-cache",
         )
         expected = compiler.compile(main.read_text(), str(main), options)
         assert expected.successful, expected.failure
-        assert (len(expected.module_units_lowered), len(expected.module_units_reused)) == counts
-        data = {"prefix": options.units_prefix, "use_cache": options.use_cache, "records": records}
+        assert (
+            len(expected.module_units_lowered),
+            len(expected.module_units_reused),
+        ) == counts
+        data = {
+            "prefix": options.units_prefix,
+            "use_cache": options.use_cache,
+            "records": records,
+        }
         path = root / "pipeline.json"
         path.write_text(json.dumps(data))
         completed = _driver(module_record_driver, "pipeline", path, str(main))
@@ -675,7 +837,11 @@ def test_production_pipelines_share_interface_records_across_edit_builds(tmp_pat
         actual = json.loads(completed.stdout)
         assert (actual["lowered"], actual["reused"]) == counts
         records = actual["records"]
-        selfhost_records = {key: value for key, value in records.items() if value[0] == "validation-interface-v3"}
+        selfhost_records = {
+            key: value
+            for key, value in records.items()
+            if value[0] == "validation-interface-v3"
+        }
         assert selfhost_records == reference_records
         if phase == "warm":
             assert (actual["output"], actual["units"]) == previous
@@ -685,11 +851,19 @@ def test_production_pipelines_share_interface_records_across_edit_builds(tmp_pat
 
 
 @pytest.mark.parametrize("frontend", ["reference", "selfhost"])
-@pytest.mark.parametrize("edit", ["addition", "signature", "transitive", "include-cycle", "macro", "tuple"])
-def test_module_interface_edit_reuses_unrelated_group(tmp_path, monkeypatch, request, frontend, edit):
+@pytest.mark.parametrize(
+    "edit", ["addition", "signature", "transitive", "include-cycle", "macro", "tuple"]
+)
+def test_module_interface_edit_reuses_unrelated_group(
+    tmp_path, monkeypatch, request, frontend, edit
+):
     root = tmp_path.resolve()
-    main, alpha, beta = (root / name for name in ("Main.btrc", "Alpha.btrc", "Beta.btrc"))
-    main.write_text('import "Alpha.btrc";\nimport "Beta.btrc";\nint main() { return alpha() + beta() - 3; }\n')
+    main, alpha, beta = (
+        root / name for name in ("Main.btrc", "Alpha.btrc", "Beta.btrc")
+    )
+    main.write_text(
+        'import "Alpha.btrc";\nimport "Beta.btrc";\nint main() { return alpha() + beta() - 3; }\n'
+    )
     alpha.write_text("int alpha() { return 1; }\n")
     beta.write_text("int beta() { return 2; }\n")
     changed = alpha
@@ -704,24 +878,47 @@ def test_module_interface_edit_reuses_unrelated_group(tmp_path, monkeypatch, req
     elif edit == "macro":
         alpha.write_text("#define FACTOR 1\nint alpha() { return FACTOR; }\n")
     elif edit == "tuple":
-        alpha.write_text('int alpha() { (int, string) pair = (1, "a"); return pair._0; }\n')
-        beta.write_text("int beta() { (double, int) pair = (0.5, 2); return pair._1; }\n")
+        alpha.write_text(
+            'int alpha() { (int, string) pair = (1, "a"); return pair._0; }\n'
+        )
+        beta.write_text(
+            "int beta() { (double, int) pair = (0.5, 2); return pair._1; }\n"
+        )
     monkeypatch.setenv("BTRC_CACHE_DIR", str(root / "cache"))
     compiler = Compiler(cache=CompilerCache())
-    binary = request.getfixturevalue("module_record_driver") if frontend == "selfhost" else None
+    binary = (
+        request.getfixturevalue("module_record_driver")
+        if frontend == "selfhost"
+        else None
+    )
     records = {}
 
     def compile_phase(phase, use_cache=True):
         nonlocal records
         if frontend == "reference":
             options = CompilerOptions(
-                include_stdlib=False, module_units=True, units_prefix=str(root / phase), use_cache=use_cache
+                include_stdlib=False,
+                module_units=True,
+                units_prefix=str(root / phase),
+                use_cache=use_cache,
             )
             result = compiler.compile(main.read_text(), str(main), options)
             assert result.successful, result.failure
-            return len(result.module_units_lowered), len(result.module_units_reused), (result.c_source, result.c_units)
+            return (
+                len(result.module_units_lowered),
+                len(result.module_units_reused),
+                (result.c_source, result.c_units),
+            )
         path = root / "pipeline.json"
-        path.write_text(json.dumps({"prefix": str(root / phase), "use_cache": use_cache, "records": records}))
+        path.write_text(
+            json.dumps(
+                {
+                    "prefix": str(root / phase),
+                    "use_cache": use_cache,
+                    "records": records,
+                }
+            )
+        )
         completed = _driver(binary, "pipeline", path, str(main))
         assert completed.returncode == 0, completed.stderr
         result = json.loads(completed.stdout)
@@ -745,7 +942,13 @@ def test_module_interface_edit_reuses_unrelated_group(tmp_path, monkeypatch, req
     else:
         changed.write_text(changed.read_text() + "int extra() { return 4; }\n")
     edited = compile_phase("edited")
-    expected_counts = (count, 0) if edit == "macro" else (1, count - 1) if edit == "tuple" else (count - 1, 1)
+    expected_counts = (
+        (count, 0)
+        if edit == "macro"
+        else (1, count - 1)
+        if edit == "tuple"
+        else (count - 1, 1)
+    )
     assert edited[:2] == expected_counts
     uncached = compile_phase("uncached", False)
     assert uncached[:2] == (count, 0)
@@ -753,17 +956,34 @@ def test_module_interface_edit_reuses_unrelated_group(tmp_path, monkeypatch, req
 
 
 @pytest.mark.parametrize("frontend", ["reference", "selfhost"])
-def test_declaration_certificate_checks_content_order_and_new_providers(tmp_path, request, frontend):
-    binary = request.getfixturevalue("module_record_driver") if frontend == "selfhost" else None
+def test_declaration_certificate_checks_content_and_new_providers_not_order(
+    tmp_path, request, frontend
+):
+    binary = (
+        request.getfixturevalue("module_record_driver")
+        if frontend == "selfhost"
+        else None
+    )
     roots = ["left", "right", "unknown"]
 
     def digest(declarations):
         if frontend == "reference":
-            unit = IRModule(function_decls=[IRFunctionDecl(name, CType(kind)) for name, kind in declarations])
+            unit = IRModule(
+                function_decls=[
+                    IRFunctionDecl(name, CType(kind)) for name, kind in declarations
+                ]
+            )
             return SharedDeclarations(unit).dependency_digest(roots)
         path = tmp_path / "dependencies.json"
         path.write_text(
-            json.dumps({"roots": roots, "declarations": [{"name": name, "type": kind} for name, kind in declarations]})
+            json.dumps(
+                {
+                    "roots": roots,
+                    "declarations": [
+                        {"name": name, "type": kind} for name, kind in declarations
+                    ],
+                }
+            )
         )
         completed = _driver(binary, "dependencies", path, "unused")
         assert completed.returncode == 0, completed.stderr
@@ -773,5 +993,52 @@ def test_declaration_certificate_checks_content_order_and_new_providers(tmp_path
     baseline = digest(original)
     assert digest([("unrelated", "int"), *original]) == baseline
     assert digest([("left", "long"), ("right", "int")]) != baseline
-    assert digest(list(reversed(original))) != baseline
+    # G12: a unit takes its shared declarations by name, so their program
+    # order is not part of the answer.
+    assert digest(list(reversed(original))) == baseline
     assert digest([*original, ("unknown", "int")]) != baseline
+
+
+@pytest.mark.parametrize("frontend", ["reference", "selfhost"])
+def test_declaration_table_digest_matches_between_frontends(
+    tmp_path, request, frontend
+):
+    """A record made against an equal shared table skips its closure walk, so
+    the table digest must move with any entry and agree between compilers."""
+    binary = (
+        request.getfixturevalue("module_record_driver")
+        if frontend == "selfhost"
+        else None
+    )
+
+    def digests(declarations):
+        unit = IRModule(
+            function_decls=[
+                IRFunctionDecl(name, CType(kind)) for name, kind in declarations
+            ]
+        )
+        reference = SharedDeclarations(unit).table_digest()
+        if binary is None:
+            return reference
+        path = tmp_path / "table.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "roots": [],
+                    "declarations": [
+                        {"name": name, "type": kind} for name, kind in declarations
+                    ],
+                }
+            )
+        )
+        completed = _driver(binary, "dependencies", path, "table")
+        assert completed.returncode == 0, completed.stderr
+        assert completed.stdout.strip() == reference
+        return reference
+
+    original = [("left", "int"), ("right", "int")]
+    baseline = digests(original)
+    assert digests(list(reversed(original))) == baseline
+    assert digests([("left", "long"), ("right", "int")]) != baseline
+    assert digests([*original, ("unrelated", "int")]) != baseline
+    assert digests([]) != baseline

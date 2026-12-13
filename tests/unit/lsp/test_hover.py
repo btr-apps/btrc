@@ -122,6 +122,25 @@ def test_unnamed_prototype_parameters_list_by_type_in_symbols():
     assert hover_text(get_hover_info(result, pos_of(source, "external(1", offset=1))) is not None
 
 
+def test_hover_displays_the_effects_an_interface_method_declares():
+    source = (
+        "interface IStore { @blocking(io) @nothrow int load(); }\n"
+        "interface ICache extends IStore { int size(); }\n"
+        "int read(ICache cache) {\n"
+        "\treturn cache.load() + cache.size();\n"
+        "}\n"
+        "int main() { return 0; }\n"
+    )
+    result = analyze(source)
+    load_hover = hover_text(get_hover_info(result, pos_of(source, "load() +", offset=1)))
+    assert load_hover is not None
+    assert "Method of interface `IStore`" in load_hover
+    assert "`@blocking(blocking_io)`" in load_hover and "`@nothrow`" in load_hover
+    size_hover = hover_text(get_hover_info(result, pos_of(source, "size();\n}", offset=1)))
+    assert size_hover is not None
+    assert "Method of interface `ICache`" in size_hover and "Effects" not in size_hover
+
+
 def test_hover_displays_declared_and_inferred_blocking_effects():
     source = (
         "import Library.Core.Time.Timer;\n"

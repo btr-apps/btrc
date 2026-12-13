@@ -20,9 +20,9 @@ import ../pipeline/Models.btrc;
 /// replace their destinations in order, and the final manifest commits them.
 interface IArtifactPublisher {
 	/// Atomically publishes `contents` to `destinations` with Unix file `modes`.
-	void publish(string name, Vector<string> destinations, Vector<string> contents, Vector<int> modes);
+	@blocking(io) void publish(string name, Vector<string> destinations, Vector<string> contents, Vector<int> modes);
 	/// Reports whether a publication named `name` is currently in progress in `directory`.
-	bool publicationInProgress(string directory, string name);
+	@blocking(io) bool publicationInProgress(string directory, string name);
 }
 
 /// Stages and atomically publishes one precompiled user-package archive generation.

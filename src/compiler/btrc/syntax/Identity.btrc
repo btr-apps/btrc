@@ -556,6 +556,7 @@ class AstCanonicalRenderer {
 			sb.append(pad + "ui_blocking=" + self.canonBool(node.uiBlocking));
 			sb.append(pad + "ui_effect=" + self.canonStr(node.uiEffect));
 			sb.append(pad + "is_nothrow=" + self.canonBool(node.isNothrow));
+			if (node.isNoreturn) { sb.append(pad + "is_noreturn=" + self.canonBool(node.isNoreturn)); }
 			sb.append(pad + "is_noalloc=" + self.canonBool(node.isNoalloc));
 			sb.append(pad + "is_alloc_arena=" + self.canonBool(node.isAllocArena));
 			sb.append(pad + "requires_clauses=" + self.canonNodeList(node.requiresClauses(), d + 1));
@@ -764,6 +765,7 @@ class AstCanonicalRenderer {
 			sb.append(pad + "ui_blocking=" + self.canonBool(node.uiBlocking));
 			sb.append(pad + "ui_effect=" + self.canonStr(node.uiEffect));
 			sb.append(pad + "is_nothrow=" + self.canonBool(node.isNothrow));
+			if (node.isNoreturn) { sb.append(pad + "is_noreturn=" + self.canonBool(node.isNoreturn)); }
 			sb.append(pad + "is_noalloc=" + self.canonBool(node.isNoalloc));
 			sb.append(pad + "is_alloc_arena=" + self.canonBool(node.isAllocArena));
 			sb.append(pad + "requires_clauses=" + self.canonNodeList(node.requiresClauses(), d + 1));
@@ -813,6 +815,10 @@ class AstCanonicalRenderer {
 			sb.append(pad + "name=" + self.canonStr(node.name));
 			sb.append(pad + "params=" + self.canonNodeList(node.params(), d + 1));
 			sb.append(pad + "is_ui=" + self.canonBool(node.isUi));
+			if (!node.uiEffect.isEmpty()) { sb.append(pad + "ui_effect=" + self.canonStr(node.uiEffect)); }
+			if (node.isNothrow) { sb.append(pad + "is_nothrow=" + self.canonBool(node.isNothrow)); }
+			if (node.isNoalloc) { sb.append(pad + "is_noalloc=" + self.canonBool(node.isNoalloc)); }
+			if (node.isAllocArena) { sb.append(pad + "is_alloc_arena=" + self.canonBool(node.isAllocArena)); }
 			if (node.decorators().length > 0) { sb.append(pad + "decorators=" + self.canonNodeList(node.decorators(), d + 1)); }
 			sb.append(pad + "keep_return=" + self.canonBool(node.keepReturn));
 			if (self.positions) {

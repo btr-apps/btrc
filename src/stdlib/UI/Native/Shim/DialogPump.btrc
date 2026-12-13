@@ -3,5 +3,5 @@
 interface IShimDialogPump {
 	bool isDispatching();
 	bool quitRequested();
-	void pumpOnce(int timeoutMilliseconds);
+	@blocking(threadWait) void pumpOnce(int timeoutMilliseconds);
 }

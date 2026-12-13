@@ -1253,8 +1253,8 @@ class FeDirectiveRange {
 }
 
 interface FeDirectiveCache {
-	Vector<FeDirectiveRange>? load(string source, string grammar);
-	void store(string source, string grammar, Vector<FeDirectiveRange> ranges);
+	@blocking(io) Vector<FeDirectiveRange>? load(string source, string grammar);
+	@blocking(io) void store(string source, string grammar, Vector<FeDirectiveRange> ranges);
 }
 
 class FeDirective {

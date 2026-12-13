@@ -46,8 +46,8 @@ module Btrc {
          | FunctionDecl(type_expr return_type, identifier name,
                         param* params, block? body, gpu_stage? gpu,
                         bool is_realtime, string dsp_mode, bool is_ui, bool ui_blocking,
-                        string ui_effect, bool is_nothrow, bool is_noalloc,
-                        bool is_alloc_arena, expr* requires_clauses,
+                        string ui_effect, bool is_nothrow, bool is_noreturn,
+                        bool is_noalloc, bool is_alloc_arena, expr* requires_clauses,
                         expr* ensures_clauses,
                         decorator* decorators,
                         bool keep_return, int name_line, int name_col)
@@ -141,7 +141,8 @@ module Btrc {
                               block? body, gpu_stage? gpu, bool is_realtime,
                               string dsp_mode,
                               bool is_ui, bool ui_blocking, string ui_effect,
-                              bool is_nothrow, bool is_noalloc, bool is_alloc_arena,
+                              bool is_nothrow, bool is_noreturn, bool is_noalloc,
+                              bool is_alloc_arena,
                               expr* requires_clauses, expr* ensures_clauses,
                               decorator* decorators,
                               bool is_abstract, bool is_override,
@@ -157,7 +158,9 @@ module Btrc {
 
     -- Interface method signature (method with no body)
     method_sig = MethodSig(type_expr return_type, identifier name,
-                           param* params, bool is_ui, decorator* decorators,
+                           param* params, bool is_ui, string ui_effect,
+                           bool is_nothrow, bool is_noalloc, bool is_alloc_arena,
+                           decorator* decorators,
                            bool keep_return,
                            int name_line, int name_col)
                  attributes(int line, int col)

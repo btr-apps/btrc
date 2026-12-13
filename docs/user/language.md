@@ -281,6 +281,30 @@ The compilers follow null checks along each path and warn when a nullable
 value is used as if it could not be null. These are warnings: they do not fail
 a compile.
 
+A branch that ends in `return`, `throw` or a call that never returns adds
+nothing to the code after it, so a null check can end in a failure helper. A
+function or static method whose every path throws or exits never returns. A
+method called through `self` (`self.fail()`, `self.reporter.fail()`) never
+returns only when it is declared `@noreturn`:
+
+```btrc
+class Parser {
+    @noreturn
+    public void fail(string message) { throw f"parse error: {message}"; }
+
+    public int width(Box? box) {
+        if (box == null) { self.fail("no box"); }
+        return box.value;
+    }
+}
+```
+
+A `@noreturn` body must throw or call something that never returns on every
+path, and an override of a `@noreturn` method must be `@noreturn` too. When a
+check would have been proved by a method that is not declared `@noreturn` but
+whose body never returns, the warning says which annotation to add, for
+example "add `@noreturn` to `Parser.fail`".
+
 ## Errors
 
 `throw` raises an error, and `try`, `catch` and `finally` handle it. An error
@@ -349,5 +373,30 @@ same name: `audio__Clock`, or `Library__Clock` for the standard library's.
 
 `@realtime` marks a function that must not allocate, lock or block
 ([Memory and concurrency](memory-and-concurrency.md#realtime-functions)).
+`@noreturn` declares that no call to a function or method returns
+([Null](#null)). It applies to functions and to methods other than
+constructors, an abstract method included, and not to interface method
+signatures.
 `@gpu(compute)`, `@gpu(vertex)`, `@gpu(pixel)` and `@gpu(stage)` mark functions that run on the
 GPU ([GPU and ML](gpu-and-ml.md)).
+
+A call through an interface, or to an abstract method, has the effects its
+declaration states and no others. An interface method signature can say that
+it blocks (`@blocking(io)`, `@blocking(threadWait)` and the other
+categories), that it does not throw (`@nothrow`) or allocate (`@noalloc`,
+`@alloc(arena)`), and can carry `@ui` and custom effect tags:
+
+```btrc
+interface IStore {
+    @blocking(io) Bytes load(string key);
+    @nothrow int count();
+}
+```
+
+Each implementation and override is checked against the declarations it
+satisfies. One that blocks needs its base to declare that category, unless
+the base is a class method whose own body blocks the same way; one of a
+`@nothrow`, `@noalloc` or `@alloc(arena)` method repeats the annotation; one
+that carries a custom effect tag needs its base to carry it. The error names
+the annotation to add, for example
+"declare `@blocking(io)` on `IStore.load`, which `FileStore.load` requires".

@@ -270,6 +270,18 @@
           }
         },
         {
+          "comment": "@noreturn and the words the grammar lets follow it",
+          "match": "(@noreturn)\\s+(weak)\\b",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.annotation.btrc"
+            },
+            "2": {
+              "name": "storage.modifier.annotation.stage.btrc"
+            }
+          }
+        },
+        {
           "comment": "@nothrow and the words the grammar lets follow it",
           "match": "(@nothrow)\\s+(weak)\\b",
           "captures": {
@@ -363,7 +375,7 @@
           }
         },
         {
-          "match": "@(?:vertex_input|vertexInput|must_close|specialize|blocking|position|realtime|requires|resource|ensures|noThrow|noalloc|nothrow|aspect|effect|alloc|state|flat|skip|dsp|gpu|ui)\\b",
+          "match": "@(?:vertex_input|vertexInput|must_close|specialize|blocking|noreturn|position|realtime|requires|resource|ensures|noThrow|noalloc|nothrow|aspect|effect|alloc|state|flat|skip|dsp|gpu|ui)\\b",
           "name": "storage.modifier.annotation.btrc"
         }
       ]

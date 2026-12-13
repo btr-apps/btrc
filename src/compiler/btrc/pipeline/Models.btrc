@@ -1,5 +1,6 @@
 //! Cross-stage application models and persistence boundaries for the compiler pipeline.
 
+import Library.Core.Bytes.Bytes;
 import Library.Core.Data.JSON;
 
 import ../frontend/Models.btrc;
@@ -33,6 +34,13 @@ class BtrccModuleUnitPayload {
 	public string text;
 	public string interfaceHeader;
 	public string linkPlanFragment;
+	/* The SHA-256 of `text` when this process computed or verified it, else
+	 * empty: the link plan names each unit by it, so no one hashes it again. */
+	public string textDigest = "";
+	/* Set when the entry was read without its C text: `text` is empty and
+	 * `textDigest` is the digest its receipt lists, checked when the text is
+	 * read for publication. */
+	public bool textDeferred = false;
 
 	/// Creates a module-unit cache payload from its record, C text, and optional fragments.
 	public BtrccModuleUnitPayload(string record, string text, string interfaceHeader = "", string linkPlanFragment = "") {
@@ -46,13 +54,15 @@ class BtrccModuleUnitPayload {
 /// Cache boundary for whole-program compilation outputs and verified module units.
 interface IBtrccArtifactCache {
 	/// Loads a cached compilation result for `identity`, or returns null on miss.
-	BtrccCompilationResult? load(string identity);
+	@blocking(io) BtrccCompilationResult? load(string identity);
 	/// Stores a compilation result under `identity`.
-	void store(string identity, BtrccCompilationResult result);
+	@blocking(io) void store(string identity, BtrccCompilationResult result);
 	/// Loads a verified module-unit payload for `identity`, or returns null on miss.
-	BtrccModuleUnitPayload? loadModuleUnit(string identity);
+	@blocking(io) BtrccModuleUnitPayload? loadModuleUnit(string identity);
+	/// Loads a module-unit payload for `identity` without its C text, or returns null on miss.
+	@blocking(io) BtrccModuleUnitPayload? loadModuleUnitRecord(string identity);
 	/// Stores a module-unit payload under `identity`.
-	void storeModuleUnit(string identity, BtrccModuleUnitPayload payload);
+	@blocking(io) void storeModuleUnit(string identity, BtrccModuleUnitPayload payload);
 }
 
 /// Persistence boundary for publishing and authenticating precompiled package archives.
@@ -61,9 +71,9 @@ interface IBtrccArtifactCache {
 /// metadata are JSON objects; failures throw their message.
 interface IBtrccPackageArchive {
 	/// Publishes one package archive generation and returns its authenticated manifest.
-	JSONValue publish(string outDir, string packageName, string packageRoot, Map<string, string> sourceEntries, string header, string implementation, string linkPlanJson, JSONValue metadata, string target);
+	@blocking(io) JSONValue publish(string outDir, string packageName, string packageRoot, Map<string, string> sourceEntries, string header, string implementation, string linkPlanJson, JSONValue metadata, string target);
 	/// Loads and authenticates the package archive in `archiveDir` for `target`.
-	JSONValue load(string archiveDir, string target);
+	@blocking(io) JSONValue load(string archiveDir, string target);
 }
 
 /// Persistence boundary for publishing and authenticating precompiled stdlib archives.
@@ -74,9 +84,9 @@ interface IBtrccStdlibArchive {
 	/// Returns the public header filename generated for a stdlib archive.
 	string headerName();
 	/// Publishes one stdlib archive generation and returns its authenticated manifest.
-	JSONValue publish(string outDir, string stdlibSource, string header, string implementation, JSONValue metadata, string target);
+	@blocking(io) JSONValue publish(string outDir, string stdlibSource, string header, string implementation, JSONValue metadata, string target);
 	/// Loads and authenticates the stdlib archive in `stdlibDir` for `stdlibSource` and `target`.
-	JSONValue load(string stdlibDir, string stdlibSource, string target);
+	@blocking(io) JSONValue load(string stdlibDir, string stdlibSource, string target);
 }
 
 /// Captures a resolved `--build-stdlib` request between resolution and publication.
@@ -139,10 +149,18 @@ class BtrccOptions {
 	public string linkPlanPath;
 	/* Split the emitted C into units written as <prefix>.unit-<k>.c; empty means one unit. */
 	public string unitsPrefix = "";
+	/* Per module-unit name, the digest of the text its destination held after
+	 * this compiler's last publication there and still holds. A reused unit
+	 * with that digest leaves its text in the store; publication checks the
+	 * destination again under the generation lease. Set by the CLI. */
+	public Map<string, string> heldUnitOutputs = {};
 	/* With unitsPrefix: lower and emit one unit per compilation group. */
 	public bool moduleUnits = false;
 	/* --jobs: worker processes for module units and for body analysis; 0 picks the host's suggestion. */
 	public int moduleJobs = 0;
+	/* --emit-summaries DIR: with module units, write each group's summary
+	 * file (modular compilation, stage M1) into DIR; empty for none. */
+	public string summariesDir = "";
 	/* -o: write the generated C here instead of stdout; --debug: #line directives. */
 	public string outputPath = "";
 	public bool debug = false;
@@ -201,9 +219,15 @@ class BtrccCompilationResult {
 	public Vector<string> unitKeys = [];
 	/* Per unit, precomputed SHA-256 hex digest of `units`, if available. */
 	public Vector<string> unitDigests = [];
+	/* Per unit, whether its text was left in the module-unit store: `units`
+	 * holds "" and publication reads the text under `unitKeys` only if the
+	 * destination no longer holds it. */
+	public Vector<bool> unitDeferred = [];
 	/* Module units: groups lowered by this compile and those reused unchanged. */
 	public Vector<string> moduleUnitsLowered = [];
 	public Vector<string> moduleUnitsReused = [];
+	/* --emit-summaries: each group's summary file, by file name. */
+	public Map<string, Bytes> summaryFiles = {};
 	/* Successful source reads plus declared native/package inputs. */
 	public Vector<string> inputPaths = [];
 

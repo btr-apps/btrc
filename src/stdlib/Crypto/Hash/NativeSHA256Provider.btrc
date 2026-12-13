@@ -1,10 +1,35 @@
-//! The NativeSHA256 provider for Linux and Windows: the portable `SHA256`.
+//! The NativeSHA256 provider for Linux, Android and Windows: the CPU's SHA-256
+//! instructions when it has them (the SHA extensions on x86_64, the ARMv8
+//! SHA2 instructions on 64-bit Arm), else the portable `SHA256`.
 
 import Library.Core.Bytes;
+import Library.Core.Text.StringBuilder;
 import Library.Crypto.Hash.SHA256;
 
+/* The native call borrows its input only for the call and writes into our
+ * fixed result buffer; no native state or pointer escapes. */
 class NativeSHA256Provider {
-	class string digest(string? text) { return SHA256.digest(text); }
+	class string render(unsigned char* output) {
+		string digits = "0123456789abcdef";
+		var result = StringBuilder();
+		for (int index = 0; index < 32; index++) {
+			result.appendChar(digits[(int)(output[index] >> 4)]);
+			result.appendChar(digits[(int)(output[index] & 15)]);
+		}
+		return result.toString();
+	}
 
-	class string digestBytes(Bytes? bytes) { return SHA256.digestBytes(bytes); }
+	class string digest(string? text) {
+		string input = text == null ? "" : text;
+		unsigned char output[32];
+		if (btrcSHA256InstructionsDigest((void*)input, (long long)input.length, output) == 0) { return SHA256.digest(input); }
+		return NativeSHA256Provider.render(output);
+	}
+
+	class string digestBytes(Bytes? bytes) {
+		if (bytes == null) { return NativeSHA256Provider.digest(""); }
+		unsigned char output[32];
+		if (btrcSHA256InstructionsDigest((void*)bytes.rawPointer(), (long long)bytes.length, output) == 0) { return SHA256.digestBytes(bytes); }
+		return NativeSHA256Provider.render(output);
+	}
 }

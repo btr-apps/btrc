@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from src.runtime.link_plan.native_plan import (
     NativePlanError,
     NativePlanReader,
     RuntimeObjects,
+    _DirectRecords,
     _PreludeAccelerator,
     main,
 )
@@ -958,6 +960,24 @@ def _emit_plan(root: Path, generated: Path, plan: Path, target: str = HOST_LABEL
     assert completed.returncode == 0, completed.stderr
 
 
+def _settle(root: Path) -> None:
+    """Wait until no file or directory under `root` carries a time stamp the
+    object cache would read as a change made during the next build.
+
+    A unit whose inputs may have changed while it compiled is compiled again
+    on the preprocessing path, and a directory that may have changed leaves
+    no direct record. Tests that write a tree and count a cold build's
+    commands settle it first, so the count does not depend on how long the
+    writing took."""
+    deadline = time.monotonic() + 10
+    for path in (root, *root.rglob("*")):
+        status = path.lstat()
+        for stamp in (status.st_mtime_ns, status.st_ctime_ns):
+            while _DirectRecords.may_postdate(stamp, time.time_ns()):
+                assert time.monotonic() < deadline, path
+                time.sleep(0.02)
+
+
 @pytest.mark.parametrize("optimization", [None, 0, 1, 2, 3])
 def test_builder_compiles_only_plan_units_and_runs(tmp_path: Path, optimization: int | None) -> None:
     project = tmp_path / "project"
@@ -1176,9 +1196,8 @@ def test_object_cache_skips_unchanged_compiles(tmp_path: Path) -> None:
     plan = tmp_path / "program.link.json"
     output = tmp_path / "program"
     cache = tmp_path / "objects"
-    # Copying the headers gives them a fresh ctime. Within the cache's clock
-    # tolerance that requires a second compile to rule out a concurrent edit.
-    _emit_plan(EXAMPLE, generated, plan)
+    _emit_plan(project, generated, plan)
+    _settle(tmp_path)
 
     commands: list[list[str]] = []
 
@@ -1222,6 +1241,7 @@ def test_object_cache_reports_the_receipt_path_it_took(tmp_path: Path) -> None:
     output = tmp_path / "program"
     _emit_plan(EXAMPLE, generated, plan)
     options = {"plan_path": plan, "generated_c": generated, "output": output, "object_cache": tmp_path / "objects"}
+    _settle(tmp_path)
     cold = NativePlanBuilder().build(**options)
     warm = NativePlanBuilder().build(**options)
     assert warm.as_dict()["compiled_units"] == 0 and warm.as_dict()["reused_units"] == len(warm.units)
@@ -1517,6 +1537,7 @@ def test_emitted_native_plan_cache_through_both_frontends(tmp_path, request, fro
 
     builder = NativePlanBuilder(runner=run)
     cache = tmp_path / "objects"
+    _settle(tmp_path)
     builder.build(plan_path=plan, generated_c=generated, output=output, object_cache=cache)
     commands.clear()
     builder.build(plan_path=plan, generated_c=generated, output=output, object_cache=cache)

@@ -78,6 +78,17 @@ modifiers. Constructors, fields, properties and methods that only implement
 an interface cannot use it. Existing overrides without the modifier remain
 valid.
 
+An interface method signature takes the effect annotations a caller relies
+on: `@ui`, `@blocking(category)`, `@nothrow`, `@noalloc` (`@alloc(none)`),
+`@alloc(arena)` and custom decorators. `@gpu`, `@realtime`, `@dsp`,
+`@noreturn`, `@requires`, `@ensures`, `@resource`, `@aspect`, `@state` and
+`@effect` are refused there. A call through an interface or to an abstract
+method has exactly the effects its declaration states, and each
+implementation and override is checked against them
+(`docs/design/compiler-parity.md`, effects of dispatched calls). A
+declaration names one blocking category; an implementation that blocks in
+another declares the base's category itself.
+
 `auto` is a declaration storage class, as in `auto int count = 0;`. It is
 allowed on block-scope objects and C-for initializers, uses the existing
 prefix qualifier syntax, and does not change the generated C. It cannot
@@ -568,8 +579,8 @@ a possibly-null value (`null`, a `T?` value, a `?:` with such an arm, an
 `a ?? b` whose fallback may be null) stored into a non-nullable class,
 interface or `string` reference by an initializer, `=`, `return`, a call
 argument, or a field or parameter default. A null check, an early `return`,
-`throw` or call that never returns (`exit`, `abort`, or a function every path
-of which ends in one), or a store of a non-null value silences them on the
+`throw` or call that never returns (`exit`, `abort`, a function or method
+declared `@noreturn`, or a function every path of which ends in one), or a store of a non-null value silences them on the
 paths it proves. A warning never fails a compile; the compiler, the stdlib and
 the examples are kept free of them. `docs/design/compiler-parity.md` records
 the exact rule.
