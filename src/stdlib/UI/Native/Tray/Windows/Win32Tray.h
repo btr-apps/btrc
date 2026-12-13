@@ -35,6 +35,10 @@ bool btrcWin32StatusItemSetToolTip(BtrcWin32StatusItem* item, const char* toolTi
 /* `rgba` is width * height * 4 bytes with straight alpha and is copied; NULL puts the
  * generic application icon back. */
 bool btrcWin32StatusItemSetIcon(BtrcWin32StatusItem* item, const unsigned char* rgba, int width, int height);
+/* Shows a coverage mask (alpha is coverage; colour is ignored) drawn black on
+ * a light taskbar and white on a dark one, and draws it again when the
+ * taskbar's theme changes. A later SetIcon replaces it. */
+bool btrcWin32StatusItemSetSymbol(BtrcWin32StatusItem* item, const unsigned char* mask, int width, int height);
 /* False when the shell refuses the icon, for example because no taskbar is running. */
 bool btrcWin32StatusItemSetVisible(BtrcWin32StatusItem* item, bool visible);
 bool btrcWin32StatusItemIsVisible(const BtrcWin32StatusItem* item);

@@ -47,6 +47,12 @@ if (GUI.supportsTrayItems()) {
 GUI.run();
 ```
 
+`item.setSymbol(TraySymbols.named("computer"))` (with
+`Library.UI.Icons.TraySymbols`) shows the system's own symbol instead of
+pixels: an SF Symbol on macOS, the icon theme's icon on Linux, Segoe Fluent
+Icons on Windows, and the bundled drawing where the system has none. After a
+tray choice, `GUI.activateApplication()` brings the app's window forward.
+
 A new item is hidden and empty. `setMenu` validates the menu and copies it;
 a standard edit item is refused. `onAction` takes one receiver at a time under
 a `CallbackScope`; cancelling it drops choices that are still queued.
@@ -69,7 +75,8 @@ directions.
 | --- | --- | --- | --- |
 | Native object | `NSStatusItem` with an `NSMenu` | `Shell_NotifyIconW` icon, `TrackPopupMenuEx` popup | StatusNotifierItem with a `com.canonical.dbusmenu` menu |
 | Title | shown in the bar with the icon | the tooltip while there is none | the host's name for the item and its tooltip title |
-| Template icon | `NSImage.template` | drawn as given | drawn as given |
+| Template icon | `NSImage.template` | black on a light taskbar, white on a dark one | drawn as given |
+| `setSymbol` | the SF Symbol image | the mask in the taskbar's colour, redrawn when the theme changes | the theme's icon name, with the mask as its pixmap |
 | Choices arrive | through the application's run loop | through the UI thread's message loop | by `service()` every 50 ms while shown |
 | `performAction` | `performActionForItemAtIndex:` | the item's window procedure | the `Event` call a host sends, answered by the same code |
 

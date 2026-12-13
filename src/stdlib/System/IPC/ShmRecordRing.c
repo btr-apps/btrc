@@ -187,6 +187,8 @@ static int slotPeerState(BtrcRecordRingSlot *slot) {
 	}
 }
 
+int btrcShmRecordRingEpoch(BtrcShmRecordRingRef ring) { return (int)btrcRecordRingEpoch(&ring->view); }
+
 int btrcShmRecordRingPeerState(BtrcShmRecordRingRef ring) {
 	BtrcRecordRingHeader *header = ring->view.header;
 	if (!ring->view.consumer) { return slotPeerState(&header->consumer); }

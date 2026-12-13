@@ -216,7 +216,9 @@ class Scenarios {
 		try { ShmRecordRing.create(16, 100, SHM_RING_SINGLE_PRODUCER); } catch (string error) { refused = error.contains("power of two"); }
 		Expect.isTrue(refused, "a capacity that is not a power of two");
 		var ring = ShmRecordRing.create(4, 2, SHM_RING_SINGLE_PRODUCER, false);
+		Expect.intEq((long long)ring.epoch(), 0LL, "no producer yet");
 		var producer = ShmRecordRing.openProducer(ring.region());
+		Expect.intEq((long long)ring.epoch(), 1LL, "the first producer starts epoch 1");
 		refused = false;
 		try { producer.tryWrite(Bytes.fromString("12345")); } catch (string error) { refused = error.contains("exceeds the ring's 4"); }
 		Expect.isTrue(refused, "a record too long");
@@ -230,6 +232,10 @@ class Scenarios {
 		Expect.isTrue(ring.tryReadInto(record) && !ring.tryReadInto(record), "drained");
 		try { ring.readInto(record, 10); } catch (string error) { refused = error.contains("no doorbell"); }
 		Expect.isTrue(refused, "a ring without a doorbell cannot wait");
+		producer.close();
+		var restarted = ShmRecordRing.openProducer(ring.region());
+		Expect.isTrue(ring.epoch() == 2 && restarted.epoch() == 2, "a restarted producer moves the epoch");
+		restarted.close();
 		refused = false;
 		try { ShmSnapshot.create(16).publish(Bytes.fromString("seventeen bytes!!")); } catch (string error) { refused = error.contains("exceeds the cell's 16"); }
 		Expect.isTrue(refused, "a snapshot too long");

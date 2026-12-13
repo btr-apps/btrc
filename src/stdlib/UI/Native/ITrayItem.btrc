@@ -14,6 +14,35 @@ import Library.Interop.Callback;
 import Library.Media.Image;
 import Library.UI.Native.Menu;
 
+/// A tray picture from the system's symbol set: an SF Symbol on macOS, an
+/// icon theme name on Linux, and a coverage mask for Windows and wherever the
+/// system lacks the symbol. `Library.UI.Icons.TraySymbols.named` makes one
+/// from a logical icon name.
+class TraySymbol {
+	/// The logical name, for reports.
+	public string name;
+	/// The SF Symbols name macOS draws; empty for none.
+	public string appleName;
+	/// The icon theme name a Linux panel draws; empty when the theme has none.
+	public string themeName;
+	/// A white mask whose alpha is the coverage, drawn in the bar's colour
+	/// where the system's own symbol is not used.
+	public Image picture;
+
+	/// A symbol from its parts.
+	///
+	/// @param name the logical name
+	/// @param appleName the SF Symbols name, or empty
+	/// @param themeName the icon theme name, or empty
+	/// @param picture the mask, at most 1024 pixels on a side
+	public TraySymbol(string name, string appleName, string themeName, Image picture) {
+		self.name = name;
+		self.appleName = appleName;
+		self.themeName = themeName;
+		self.picture = picture;
+	}
+}
+
 /// One item in the desktop's status area. Every method belongs to the UI thread.
 ///
 /// A new item is hidden and empty: give it a title or an icon and a menu, then
@@ -70,8 +99,19 @@ interface ITrayItem {
 	/// @param pixels the picture; about 36 pixels high suits every desktop
 	/// @param asTemplate whether the system may recolor the picture
 	/// @platform linux partial `asTemplate` has no effect: the host draws the pixels as given, so choose a color that reads on the user's panel.
-	/// @platform windows partial `asTemplate` has no effect: the notification area draws the pixels as given, scaled to its small icon size.
+	/// @platform windows partial A template picture is drawn black on a light taskbar and white on a dark one; any other is drawn as given. Either is scaled to the small icon size.
 	void setIcon(Image? pixels, bool asTemplate);
+	/// Sets the item's picture from the system's symbol set, drawn in the
+	/// bar's own colours: AppKit's SF Symbol image on macOS, the icon theme's
+	/// icon on Linux, and the mask in the taskbar's colour on Windows. Where
+	/// the system lacks the symbol, the item shows `symbol.picture` as a
+	/// template. Replaces any picture `setIcon` set.
+	///
+	/// @param symbol the symbol; `TraySymbols.named` in `Library.UI.Icons` makes one
+	/// @throws when the mask is empty or more than 1024 pixels on a side
+	/// @platform linux partial The host looks the theme name up in its own icon theme, and draws the mask, as given, where that theme lacks it.
+	/// @platform windows full The mask is drawn black on a light taskbar and white on a dark one, and again when the taskbar's theme changes.
+	void setSymbol(TraySymbol symbol);
 	/// Shows or hides the item.
 	///
 	/// @throws when the desktop has nowhere to show the item; on Linux, when the session bus has no StatusNotifierWatcher

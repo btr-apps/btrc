@@ -1,0 +1,48 @@
+//! Tray pictures from logical icon names.
+//!
+//! `TraySymbols.named("computer")` gives a `TraySymbol` for
+//! `ITrayItem.setSymbol`: the SF Symbols name for macOS, the icon theme's
+//! name on Linux, and a mask drawn from the system's symbol set (Segoe
+//! Fluent Icons on Windows, the icon theme on Linux) or, where the system has
+//! none, from the bundled drawing.
+//!
+//! @example
+//!     import Library.UI.Icons.TraySymbols;
+//!
+//!     var symbol = TraySymbols.named("computer");
+//!     if (symbol == null || symbol.appleName != "desktopcomputer" || symbol.picture.width != 32) { return 1; }
+//!     int covered = 0;
+//!     for (int y = 0; y < 32; y++) { if (symbol.picture.pixel(16, y).alpha > 0) { covered++; } }
+//!     if (covered == 0) { return 1; }
+//!     if (TraySymbols.named("no-such-icon") != null) { return 1; }
+
+import Library.Media.Image;
+import Library.UI.Icons.IconSymbols;
+import Library.UI.Icons.SystemSymbols;
+import Library.UI.Icons.VectorIcon;
+import Library.UI.Native.ITrayItem;
+
+/// Makes tray symbols from logical icon names. Every member is static.
+class TraySymbols {
+	/// The tray symbol for a logical icon name.
+	///
+	/// The mask is the system's own symbol where it has one and the bundled
+	/// drawing otherwise. About 32 pixels suits every desktop's tray.
+	///
+	/// @param name the logical name; `IconSymbols.names()` lists them
+	/// @param pixels the mask's side in pixels, 1 to 1024
+	/// @returns the symbol, or null when no icon has that name
+	/// @throws when `pixels` is out of range
+	class TraySymbol? named(string name, int pixels = 32) {
+		if (pixels <= 0 || pixels > 1024) { throw f"TraySymbols: {pixels} pixels is not a tray picture size"; }
+		var symbol = IconSymbols.find(name);
+		if (symbol == null) { return null; }
+		Image? picture = SystemSymbols.render(symbol, pixels);
+		if (picture == null) {
+			var drawn = VectorIcon.named(name, false);
+			if (drawn == null) { return null; }
+			picture = drawn.mask(pixels);
+		}
+		return TraySymbol(name, symbol.appleName, SystemSymbols.themeName(symbol), picture);
+	}
+}

@@ -810,6 +810,9 @@ static bool registryEvent(void *owner, uint32_t id, unsigned opcode, BtrcWayland
     if (!strcmp(interface, "wp_fractional_scale_manager_v1") && !d->fractionalScaleManager) {
         return (d->fractionalScaleManager = bindGlobal(d, name, "wp_fractional_scale_manager_v1", 1, d, NULL)) != 0;
     }
+    if (!strcmp(interface, "xdg_activation_v1") && !d->activation) {
+        return (d->activation = bindGlobal(d, name, "xdg_activation_v1", 1, d, NULL)) != 0;
+    }
     if (!strcmp(interface, "wp_viewporter") && !d->viewporter) {
         return (d->viewporter = bindGlobal(d, name, "wp_viewporter", 1, d, NULL)) != 0;
     }
@@ -1444,6 +1447,40 @@ bool btrcWaylandWindowMenuBar(BtrcWaylandWindow *w, int height, BtrcWaylandBarPa
     for (BtrcWaylandGPUView *v=w->gpuViews; v; v=v->next)
         if (!btrcWaylandGPUViewMove(v,v->x,v->y)) return false;
     return btrcWaylandWindowMinimum(w,w->minWidth,w->minHeight) && redraw(w);
+}
+
+/* xdg_activation_token_v1.done: activate the window the token was made for,
+ * if it is still shown, then drop the token. */
+static bool activationTokenEvent(void *owner, uint32_t id, unsigned opcode, BtrcWaylandEvent *event) {
+    BtrcWaylandDisplay *d = owner;
+    if (opcode != 0) { return false; }
+    const char *token = btrcWaylandString(event);
+    if (!event->valid) { return false; }
+    BtrcWaylandWindow *w = d->windows;
+    while (w && w->id != d->activationWindow) { w = w->next; }
+    bool sent = !w || !w->visible || btrcWaylandSend(d->wire, d->activation, 2, "su", token, w->surface);
+    destroyRequest(d->wire, id, 4);
+    d->activationToken = d->activationWindow = 0;
+    return sent;
+}
+
+bool btrcWaylandActivate(BtrcWaylandDisplay *d) {
+    if (!d->activation) { return false; }
+    BtrcWaylandWindow *w = d->windows;
+    while (w && !w->visible) { w = w->next; }
+    if (!w) { return false; }
+    if (d->activationToken) { return true; }
+    BtrcWaylandWire *wire = d->wire;
+    uint32_t token = btrcWaylandObject(wire, "xdg_activation_token_v1", d, activationTokenEvent, 0);
+    if (!token || !btrcWaylandSend(wire, d->activation, 1, "u", token) ||
+        (w->activationSeat && w->activationSerial && !btrcWaylandSend(wire, token, 0, "uu", w->activationSerial, w->activationSeat)) ||
+        !btrcWaylandSend(wire, token, 2, "u", w->surface) || !btrcWaylandSend(wire, token, 3, "")) {
+        d->failed = true;
+        return false;
+    }
+    d->activationToken = token;
+    d->activationWindow = w->id;
+    return true;
 }
 
 bool btrcWaylandWindowShow(BtrcWaylandWindow *w) {

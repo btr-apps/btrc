@@ -63,6 +63,10 @@
 - (void)btrcSetAppName:(NSString *)name;
 @end
 
+@interface NSApplication (BtrcActivation)
+- (BOOL)btrcActivate;
+@end
+
 @interface NSApplication (BtrcClipboard)
 - (BOOL)btrcClipboardHasText;
 - (NSString *)btrcClipboardGetText;

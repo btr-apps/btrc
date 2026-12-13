@@ -260,6 +260,11 @@ struct BtrcWin32StatusItem {
 	bool wanted;
 	bool shown;
 	bool closing;
+	/* A symbol's coverage mask (white, alpha is coverage), kept so that it can
+	 * be drawn again in the taskbar's colour when the theme changes. */
+	unsigned char* symbolMask;
+	int symbolWidth;
+	int symbolHeight;
 };
 
 static UINT btrcStatusItemTaskbarCreated = 0u;
@@ -294,6 +299,7 @@ static void btrcStatusItemFree(BtrcWin32StatusItem* item) {
 	free(item->title);
 	free(item->toolTip);
 	if (item->customIcon != NULL) { DestroyIcon(item->customIcon); }
+	free(item->symbolMask);
 	if (item->hwnd != NULL) {
 		SetWindowLongPtrW(item->hwnd, GWLP_USERDATA, 0);
 		DestroyWindow(item->hwnd);
@@ -350,6 +356,8 @@ static void btrcStatusItemShowMenu(BtrcWin32StatusItem* item) {
 	if (item->menu != menu) { btrcStatusItemMenuFree(menu); }
 }
 
+static bool btrcStatusItemDrawSymbol(BtrcWin32StatusItem* item);
+
 static LRESULT CALLBACK btrcStatusItemWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	BtrcWin32StatusItem* item = (BtrcWin32StatusItem*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 	if (item != NULL) {
@@ -362,6 +370,11 @@ static LRESULT CALLBACK btrcStatusItemWndProc(HWND hwnd, UINT msg, WPARAM wp, LP
 		}
 		if (msg == BTRC_STATUS_ITEM_CHOOSE) {
 			btrcStatusItemChoose(item, item->menu, (int)wp);
+			return 0;
+		}
+		/* The taskbar switched between light and dark: draw the symbol again. */
+		if (msg == WM_SETTINGCHANGE && item->symbolMask != NULL && lp != 0 && wcscmp((const wchar_t*)lp, L"ImmersiveColorSet") == 0) {
+			btrcStatusItemDrawSymbol(item);
 			return 0;
 		}
 		/* A restarted shell has forgotten every icon and says so to top-level windows. */
@@ -487,8 +500,7 @@ static HICON btrcStatusItemIconFromRgba(const unsigned char* rgba, int width, in
 	return icon;
 }
 
-bool btrcWin32StatusItemSetIcon(BtrcWin32StatusItem* item, const unsigned char* rgba, int width, int height) {
-	if (item == NULL) { return false; }
+static bool btrcStatusItemSetPixels(BtrcWin32StatusItem* item, const unsigned char* rgba, int width, int height) {
 	HICON custom = NULL;
 	if (rgba != NULL) {
 		if (width <= 0 || height <= 0 || width > 1024 || height > 1024) { return false; }
@@ -502,6 +514,50 @@ bool btrcWin32StatusItemSetIcon(BtrcWin32StatusItem* item, const unsigned char* 
 	/* The shell has copied the new icon by now, so the one it showed before can go. */
 	if (previous != NULL) { DestroyIcon(previous); }
 	return modified;
+}
+
+bool btrcWin32StatusItemSetIcon(BtrcWin32StatusItem* item, const unsigned char* rgba, int width, int height) {
+	if (item == NULL) { return false; }
+	free(item->symbolMask);
+	item->symbolMask = NULL;
+	return btrcStatusItemSetPixels(item, rgba, width, height);
+}
+
+/* The taskbar's own theme, which can differ from the apps' theme. */
+static bool btrcStatusItemTaskbarIsLight(void) {
+	DWORD value = 0;
+	DWORD size = sizeof(value);
+	return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme", RRF_RT_REG_DWORD, NULL, &value, &size) == ERROR_SUCCESS && value != 0;
+}
+
+/* Draws the kept mask black on a light taskbar and white on a dark one. */
+static bool btrcStatusItemDrawSymbol(BtrcWin32StatusItem* item) {
+	size_t count = (size_t)item->symbolWidth * (size_t)item->symbolHeight;
+	unsigned char* tinted = (unsigned char*)malloc(count * 4u);
+	if (tinted == NULL) { return false; }
+	unsigned char ink = btrcStatusItemTaskbarIsLight() ? 0u : 255u;
+	for (size_t i = 0; i < count; i++) {
+		tinted[i * 4u] = ink;
+		tinted[i * 4u + 1u] = ink;
+		tinted[i * 4u + 2u] = ink;
+		tinted[i * 4u + 3u] = item->symbolMask[i * 4u + 3u];
+	}
+	bool set = btrcStatusItemSetPixels(item, tinted, item->symbolWidth, item->symbolHeight);
+	free(tinted);
+	return set;
+}
+
+bool btrcWin32StatusItemSetSymbol(BtrcWin32StatusItem* item, const unsigned char* mask, int width, int height) {
+	if (item == NULL || mask == NULL || width <= 0 || height <= 0 || width > 1024 || height > 1024) { return false; }
+	size_t bytes = (size_t)width * (size_t)height * 4u;
+	unsigned char* kept = (unsigned char*)malloc(bytes);
+	if (kept == NULL) { return false; }
+	memcpy(kept, mask, bytes);
+	free(item->symbolMask);
+	item->symbolMask = kept;
+	item->symbolWidth = width;
+	item->symbolHeight = height;
+	return btrcStatusItemDrawSymbol(item);
 }
 
 bool btrcWin32StatusItemSetVisible(BtrcWin32StatusItem* item, bool visible) {

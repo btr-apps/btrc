@@ -65,6 +65,10 @@ interface ITrayItemPeer {
 	/// @param pixels the picture; the peer copies what it needs before it returns
 	/// @param asTemplate whether the system may recolor the picture for its bar (macOS only)
 	void setIcon(Image? pixels, bool asTemplate);
+	/// Shows a system symbol: the SF Symbols name for macOS, the icon theme
+	/// name for Linux (empty when the theme has none), and a coverage mask for
+	/// wherever the system's own symbol is not used.
+	void setSymbol(string appleName, string themeName, Image picture);
 	/// Shows or hides the item.
 	///
 	/// @throws when the desktop has nowhere to show it, for example a Linux session without a StatusNotifierWatcher

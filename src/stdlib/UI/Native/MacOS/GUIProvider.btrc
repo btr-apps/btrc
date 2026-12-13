@@ -34,6 +34,8 @@ class GUIProvider {
 
 	class bool supportsSystemSymbol(string name) { return MacOSButton.symbolSupported(name); }
 
+	class bool activateApplication() { return MacOSActivation.activate(); }
+
 	class string? chooseDirectory(IApplication application, DirectoryPickerRequest request) { return MacOSDirectoryPicker().chooseDirectory(request); }
 
 	class Vector<string>? chooseFile(IApplication application, FilePickerRequest request) { return MacOSFilePicker().chooseFile(request); }

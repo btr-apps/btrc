@@ -123,6 +123,12 @@ consumer steps over a claim once the announcing process has ended, as the
 message ring does. A single producer has nothing to step over; its
 replacement starts where it stopped.
 
+`epoch()` counts the producers that have attached, so a consumer can tell
+that a writer restarted: when it moves, the consumer drops what it built from
+the old writer's records (its cursor into them, resources they named). The
+old writer's committed records still arrive first. It costs one atomic load,
+and `btrcRecordRingEpoch` reads it from C.
+
 `RecordRing.h` holds the layout and every operation as static inline C11.
 Foreign C maps the region it was handed (`mmap` of the descriptor, or
 `MapViewOfFile` of the section handle), calls `btrcRecordRingView`, attaches

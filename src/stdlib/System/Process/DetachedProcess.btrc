@@ -1,0 +1,106 @@
+//! Starting a program that outlives the caller: a supervisor, an agent or a
+//! helper that keeps running after the app quits.
+//!
+//! `DetachedProcess.start` returns the program's process id once the program
+//! has started, and leaves nothing for the caller to wait for or clean up.
+//! The program runs in a session of its own on Unix and in a process group of
+//! its own with no console on Windows, so a terminal closing or the caller's
+//! group being signalled does not reach it. It reads the null device and
+//! writes its standard output and error to the null device or to files
+//! opened for appending.
+//!
+//! On Unix the call forks twice: the first child starts a new session, forks
+//! the program and exits, and the caller reaps it before returning. The
+//! program's parent is then the system's (or the nearest subreaper), so it
+//! never becomes a zombie of the caller. Signal handlers return to their
+//! defaults, the signal mask is cleared and every descriptor above standard
+//! error is closed before the program runs. On Windows the call starts the
+//! program with `DETACHED_PROCESS`, outside the caller's job when the job
+//! allows it, hands it only its three standard handles and closes its own
+//! handles to it.
+//!
+//! Cost: one `fork` of the caller and one of a small child on Unix, one
+//! `CreateProcessW` on Windows; the call waits for `exec` and for the first
+//! child to exit, about a millisecond.
+//!
+//! @platform web unsupported A page has no processes.
+//! @platform ios unsupported An iOS app cannot start a process; `start` throws.
+//!
+//! @example
+//!     import Library.System.Process.DetachedProcess;
+//!
+//!     int pid = DetachedProcess.start("/bin/sh", ["-c", "exit 0"]);
+//!     if (pid <= 0) { return 1; }
+//!     bool refused = false;
+//!     try { DetachedProcess.start("/no/such/program"); } catch (string message) { refused = true; }
+//!     if (!refused) { return 1; }
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.System.Process.ChildProcess;
+import Library.System.Process.ShellWords;
+
+/// Starts programs that outlive the caller. Every member is static.
+class DetachedProcess {
+	/// Starts `executable` detached from the caller and returns its process
+	/// id.
+	///
+	/// Returns once the program has been executed: a program that cannot be
+	/// found or run, a working directory that does not exist and an output
+	/// file that cannot be opened all throw here. Output files are created
+	/// with mode 0o600 when absent and are appended to.
+	///
+	/// @param executable the program: a path, or a name looked up on the
+	/// child's `PATH`
+	/// @param arguments the arguments after the program name
+	/// @param cwd the program's working directory; empty for the caller's
+	/// @param environment `NAME=value` entries that replace or add to the
+	/// caller's environment
+	/// @param unsetEnvironment names removed from the program's environment
+	/// @param stdoutPath the file standard output appends to; empty for the
+	/// null device
+	/// @param stderrPath the file standard error appends to; empty for the
+	/// null device, and the same path as `stdoutPath` to share one file
+	/// @returns the program's process id
+	/// @throws "DetachedProcess.start: cannot find <executable>" when a name
+	/// is not on the `PATH`, and "cannot execute <path>: <reason>" when a path
+	/// names no program
+	/// @throws "DetachedProcess.start: invalid environment assignment: <entry>"
+	/// for an entry without a name
+	/// @throws "DetachedProcess.start: cannot <step> <target>: <reason>" when
+	/// the system refuses a step
+	@blocking(spawn)
+	class int start(string executable, Vector<string> arguments = [], string cwd = "", Vector<string> environment = [], Vector<string> unsetEnvironment = [], string stdoutPath = "", string stderrPath = "") {
+		for entry in environment {
+			int split = entry.find("=", 0);
+			if (split <= 0 || !ShellWords.isEnvName(entry.substring(0, split))) { throw f"DetachedProcess.start: invalid environment assignment: {entry}"; }
+		}
+		string? resolved = ChildProcess.findExecutable(executable, cwd=cwd, environment=environment, unsetEnvironment=unsetEnvironment);
+		if (resolved == null) { throw f"DetachedProcess.start: cannot find {executable}"; }
+		Vector<string> argv = [executable];
+		for argument in arguments { argv.push(argument); }
+		Bytes packedArguments = DetachedProcess.pack(argv);
+		Bytes packedEnvironment = DetachedProcess.pack(environment);
+		Bytes packedUnset = DetachedProcess.pack(unsetEnvironment);
+		int pid = btrcDetachedSpawn(resolved, packedArguments.rawPointer(), packedArguments.length, packedEnvironment.rawPointer(), packedEnvironment.length, packedUnset.rawPointer(), packedUnset.length, cwd, stdoutPath, stderrPath);
+		if (pid > 0) { return pid; }
+		string reason = btrcDetachedSpawnErrorText(btrcDetachedSpawnLastError()) ?? "unknown error";
+		int stage = btrcDetachedSpawnLastStage();
+		if (stage == 1) { throw f"DetachedProcess.start: cannot open {stdoutPath}: {reason}"; }
+		if (stage == 2) { throw f"DetachedProcess.start: cannot open {stderrPath}: {reason}"; }
+		if (stage == 3) { throw f"DetachedProcess.start: cannot enter {cwd}: {reason}"; }
+		if (stage == 5) { throw f"DetachedProcess.start: cannot execute {resolved}: {reason}"; }
+		if (stage == 6) { throw f"DetachedProcess.start: cannot prepare {executable}: {reason}"; }
+		throw f"DetachedProcess.start: cannot start {resolved}: {reason}";
+	}
+
+	/* Each entry followed by one NUL, the form DetachedSpawn.h reads. */
+	private class Bytes pack(Vector<string> entries) {
+		Bytes packed = Bytes();
+		for entry in entries {
+			packed.appendBytes(Bytes.fromString(entry));
+			packed.push(0);
+		}
+		return packed;
+	}
+}

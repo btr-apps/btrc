@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_system_process"
-exports = ["ChildProcess", "Command", "PipeProcess", "Process", "ShellWords"]
+exports = ["ChildProcess", "Command", "DetachedProcess", "PipeProcess", "Process", "ShellWords"]
 
 [dependencies]
 Core = { path = "../../Core" }
@@ -38,3 +38,24 @@ os = ["android", "ios", "linux", "macos"]
 module = "Process"
 implementation = "Windows.ProcessHostProvider"
 os = ["windows"]
+
+# Detached start: a double fork on POSIX, DETACHED_PROCESS on Windows.
+[[native.bindings]]
+module = "DetachedProcess"
+header = "DetachedSpawn.h"
+language = "c"
+standard = "c11"
+symbols = ["btrcDetachedSpawn", "btrcDetachedSpawnLastStage", "btrcDetachedSpawnLastError", "btrcDetachedSpawnErrorText"]
+read-only-borrows = ["btrcDetachedSpawn.path", "btrcDetachedSpawn.arguments", "btrcDetachedSpawn.overrides", "btrcDetachedSpawn.unset", "btrcDetachedSpawn.directory", "btrcDetachedSpawn.outputPath", "btrcDetachedSpawn.errorPath"]
+os = ["android", "ios", "linux", "macos", "windows"]
+
+[native.bindings.copied-results.btrcDetachedSpawnErrorText]
+kind = "string"
+lifetime = "static"
+
+[[native.sources]]
+path = "DetachedSpawn.c"
+language = "c"
+standard = "c11"
+modules = ["DetachedProcess"]
+os = ["android", "ios", "linux", "macos", "windows"]

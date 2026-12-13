@@ -6,6 +6,7 @@ exports = [
 	"IconSymbols",
 	"Icons",
 	"SystemSymbols",
+	"TraySymbols",
 	"VectorDrawing",
 	"VectorIcon",
 	"VectorIconAtlas",
@@ -19,6 +20,7 @@ media_image = { path = "../../Media/Image" }
 system_filesystem = { path = "../../System/FileSystem" }
 system_platform = { path = "../../System/Platform" }
 ui_layout = { path = "../Layout" }
+ui_native = { path = "../Native" }
 ui_render = { path = "../Render" }
 ui_theme = { path = "../Theme" }
 

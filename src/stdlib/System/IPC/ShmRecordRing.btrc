@@ -203,6 +203,19 @@ class ShmRecordRing {
 		return btrcShmRecordRingCapacity(self._ring);
 	}
 
+	/// How many times a producer has attached to the ring, 0 before the
+	/// first. A consumer that sees it move knows a writer started or
+	/// restarted, and drops what it built from the old writer's records.
+	/// Records the old writer committed still arrive, before the new
+	/// writer's. One atomic load.
+	///
+	/// @returns the epoch
+	/// @throws "ShmRecordRing is closed" after `close`
+	public int epoch() {
+		self.requireOpen();
+		return btrcShmRecordRingEpoch(self._ring);
+	}
+
 	/// The records written and not yet read.
 	///
 	/// @returns the count, from 0 to `capacity()`

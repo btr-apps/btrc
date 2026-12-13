@@ -71,6 +71,7 @@ class LinuxTrayItemProtocol {
 	private string _toolTip = "";
 	private Bytes _icon = Bytes();
 	private int _iconWidth = 0;
+	private string _themeName = "";
 	private int _iconHeight = 0;
 	private Vector<LinuxTrayRow> _rows = [];
 	private unsigned int _revision = 1u;
@@ -128,7 +129,8 @@ class LinuxTrayItemProtocol {
 
 	/* IconPixmap is ARGB32 in network byte order with straight alpha. A picture larger than
 	 * iconLimit is averaged down by a whole factor, weighting each color by its alpha. */
-	public void setIcon(Image? pixels) {
+	public void setIcon(Image? pixels, string themeName = "") {
+		self._themeName = themeName;
 		Bytes icon = Bytes();
 		int width = 0;
 		int height = 0;
@@ -186,8 +188,12 @@ class LinuxTrayItemProtocol {
 		self._signals.push(signal);
 	}
 
-	/* A theme icon stands in while the item has no picture of its own. */
-	private string iconName() { return self._iconWidth > 0 ? "" : "application-x-executable"; }
+	/* A symbol's theme name comes first; a theme icon stands in while the item
+	 * has no picture of its own. */
+	private string iconName() {
+		if (!self._themeName.isEmpty()) { return self._themeName; }
+		return self._iconWidth > 0 ? "" : "application-x-executable";
+	}
 
 	private void appendPixmaps(DBusWriter parent) {
 		DBusWriter variant = parent.openVariant("a(iiay)");

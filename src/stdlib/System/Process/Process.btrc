@@ -26,6 +26,7 @@ import Library.Core.Collections.Vector;
 import Library.Core.Time.Timer;
 import Library.System.Process.ChildProcess;
 import Library.System.Process.Command;
+import Library.System.Process.DetachedProcess;
 import Library.System.Process.PipeProcess;
 import Library.System.Process.ShellWords;
 
@@ -115,6 +116,23 @@ class Process {
 		BlockingGuard.check("Process.shell");
 		return UnixShell().run(command, stdout=stdout, stderr=stderr, logCommand=logCommand, logFailure=logFailure, throwOnFailure=check, redactSubstring=redactSubstring, stdin=stdin, cwd=cwd, env=env, timeoutMilliseconds=timeoutMilliseconds, maxStdoutBytes=maxStdoutBytes, maxStderrBytes=maxStderrBytes, foreground=foreground, stdinBytes=stdinBytes);
 	}
+
+	/// Starts a program that outlives the caller, in a session of its own,
+	/// and returns its process id. The caller never waits for it.
+	///
+	/// @param executable the program: a path, or a name looked up on the
+	/// child's `PATH`
+	/// @param arguments the arguments after the program name
+	/// @param stdoutPath the file standard output appends to; empty for the
+	/// null device
+	/// @param stderrPath the file standard error appends to; empty for the
+	/// null device
+	/// @returns the program's process id
+	/// @throws the messages `DetachedProcess.start` throws
+	/// @platform ios unsupported An iOS app cannot start a process.
+	/// @see DetachedProcess.start
+	@blocking(spawn)
+	class int spawnDetached(string executable, Vector<string> arguments = [], string cwd = "", Vector<string> environment = [], Vector<string> unsetEnvironment = [], string stdoutPath = "", string stderrPath = "") { return DetachedProcess.start(executable, arguments, cwd=cwd, environment=environment, unsetEnvironment=unsetEnvironment, stdoutPath=stdoutPath, stderrPath=stderrPath); }
 
 	/// Starts a program that runs alongside the caller.
 	///

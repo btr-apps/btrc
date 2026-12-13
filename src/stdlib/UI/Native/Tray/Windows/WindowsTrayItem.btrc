@@ -92,14 +92,18 @@ class WindowsTrayItem implements ITrayItemPeer {
 	}
 
 	/* Windows shows the picture as it is: there is no template rendering to ask for. */
+	/* A template picture is drawn in the taskbar's colour, as a symbol is. */
 	public void setIcon(Image? pixels, bool asTemplate) {
 		var item = self.item();
 		if (pixels == null || pixels.isEmpty()) {
 			if (!btrcWin32StatusItemSetIcon(item, null, 0, 0)) { throw "Cannot restore the Windows tray item's icon"; }
 			return;
 		}
-		if (!btrcWin32StatusItemSetIcon(item, pixels.data, pixels.width, pixels.height)) { throw "Cannot set the Windows tray item's icon"; }
+		bool set = asTemplate ? btrcWin32StatusItemSetSymbol(item, pixels.data, pixels.width, pixels.height) : btrcWin32StatusItemSetIcon(item, pixels.data, pixels.width, pixels.height);
+		if (!set) { throw "Cannot set the Windows tray item's icon"; }
 	}
+
+	public void setSymbol(string appleName, string themeName, Image picture) { self.setIcon(picture, true); }
 
 	public void setVisible(bool visible) {
 		if (!btrcWin32StatusItemSetVisible(self.item(), visible)) { throw "Windows has no notification area to show the tray item in"; }

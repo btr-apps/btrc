@@ -146,6 +146,14 @@ class GUITrayItem implements ITrayItem, ITrayItemPeerEvents {
 		self.peer().setIcon(pixels, asTemplate);
 	}
 
+	public void setSymbol(TraySymbol symbol) {
+		if (symbol == null) { throw "A tray symbol is missing"; }
+		var picture = symbol.picture;
+		if (picture.isEmpty() || picture.data == null) { throw "A tray symbol needs a decoded mask"; }
+		if (picture.width > 1024 || picture.height > 1024) { throw "A tray symbol's mask is at most 1024 pixels on a side"; }
+		self.peer().setSymbol(symbol.appleName, symbol.themeName, picture);
+	}
+
 	public void setVisible(bool visible) {
 		var peer = self.peer();
 		peer.setVisible(visible);

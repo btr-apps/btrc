@@ -1,10 +1,11 @@
 //! Running other programs: a child run to completion with its output
 //! captured, a `/bin/sh` command line, a child that runs in the background, a
-//! two-way pipe session, and handing the current process over to another
-//! program.
+//! program that outlives the caller, a two-way pipe session, and handing the
+//! current process over to another program.
 //!
 //! `Process` is the entry point most programs need. `ChildProcess`,
-//! `UnixShell`, `BackgroundProcess` and `PipeProcess` do the work behind it;
+//! `UnixShell`, `BackgroundProcess`, `DetachedProcess` and `PipeProcess` do
+//! the work behind it;
 //! `Command` and `ShellWords` build and quote command lines. A child receives
 //! its argument vector exactly as given: no shell sits in between unless the
 //! program asks for `/bin/sh`. Every child starts in a process group of its
