@@ -856,6 +856,8 @@ class NativeBuildReport:
     hot_units: int = 0
     # The toolkit modules built beside the executable, by file name.
     toolkits: list[str] = field(default_factory=list)
+    # Their compiles, each a hit when the object cache already held it.
+    toolkit_units: list[NativeCompileResult] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, object]:
         result = asdict(self)
@@ -2689,6 +2691,7 @@ class NativePlanBuilder:
                             for unit in (*active_native_units, *active_generated_units)
                         ),
                         tuple(link_driver),
+                        *(tuple(toolchain.driver_for(module.language)) for module in plan.toolkits),
                     )
                 )
             )
@@ -3138,6 +3141,8 @@ class NativePlanBuilder:
                         [*strict, *includes, *defines, f"-O{optimization}", *native_compile_flags],
                         link_flags,
                         pkg_config,
+                        cache,
+                        jobs,
                     )
             if cache is not None:
                 cache.prune()
@@ -3157,15 +3162,24 @@ class NativePlanBuilder:
         compile_flags: Sequence[str],
         link_flags: Sequence[str],
         pkg_config: str,
+        cache: _ObjectCache | None = None,
+        jobs: int = 1,
     ) -> None:
         """Builds each toolkit module the plan names beside the executable, where
         the shim's dispatcher looks first after BTRC_UI_TOOLKIT_PATH. A module
         whose pkg-config packages this host lacks is not built, and the report
-        says so: the program then runs on the toolkits it has."""
+        says so: the program then runs on the toolkits it has. Every module's
+        sources compile together, `jobs` at a time, through the program's
+        object cache: keyed like the program's own units on the preprocessed
+        source, the command and the compiler, so only the modules' links run
+        again when nothing they read has changed."""
         tool = shutil.which(pkg_config) if any(module.pkg_config for module in plan.toolkits) else None
+        pic = ["-fPIC"] if plan.operating_system != "windows" else []
+        modules: list[tuple[NativeToolkitModule, list[str], list[str]]] = []
+        work: list[tuple[list[str], Path, Path]] = []
         for module in plan.toolkits:
-            cflags: list[str] = []
             libs: list[str] = []
+            cflags: list[str] = []
             if module.pkg_config:
                 found = tool is not None and (
                     self._runner(
@@ -3182,31 +3196,47 @@ class NativePlanBuilder:
                 cflags = self._pkg_config_arguments(tool, "--cflags", module.pkg_config)
                 libs = self._pkg_config_arguments(tool, "--libs", module.pkg_config)
             driver = toolchain.driver_for(module.language)
-            pic = ["-fPIC"] if plan.operating_system != "windows" else []
             objects = []
             for index, source in enumerate(module.sources):
                 object_path = temporary / f"toolkit-{module.name}-{index}.o"
-                self._run(
-                    [
-                        *driver,
-                        *SOURCE_LANGUAGE_ARGUMENTS[module.language],
-                        f"-std={module.standard}",
-                        *toolchain.arguments,
-                        *pic,
-                        *compile_flags,
-                        *cflags,
-                        "-c",
-                        str(source),
-                        "-o",
-                        str(object_path),
-                    ]
-                )
+                command = [
+                    *driver,
+                    *SOURCE_LANGUAGE_ARGUMENTS[module.language],
+                    f"-std={module.standard}",
+                    *toolchain.arguments,
+                    *pic,
+                    *compile_flags,
+                    *cflags,
+                    "-c",
+                    str(source),
+                    "-o",
+                    str(object_path),
+                ]
+                work.append((command, source, object_path))
                 objects.append(str(object_path))
+            modules.append((module, objects, libs))
+
+        def compile_one(job: tuple[list[str], Path, Path]) -> NativeCompileResult | None:
+            command, source, object_path = job
+            if cache is None:
+                self._run(command)
+                return None
+            return self._compile(cache, command, source, object_path)
+
+        if jobs > 1 and len(work) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=min(jobs, len(work))) as pool:
+                results = list(pool.map(compile_one, work))
+        else:
+            results = [compile_one(job) for job in work]
+        report.toolkit_units.extend(result for result in results if result is not None)
+        for module, objects, libs in modules:
             filename = module.filename(plan.operating_system)
             staged = temporary / filename
             self._run(
                 [
-                    *driver,
+                    *toolchain.driver_for(module.language),
                     *toolchain.arguments,
                     "-shared",
                     *objects,

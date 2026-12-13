@@ -44,8 +44,42 @@ void simultaneousPanAndZoom() {
 	Expect.isTrue(Math.fabs(pager.zoom - 2.0) < 0.00001 && Math.fabs(pager.x - 50.0) < 0.00001, "compositor transform");
 }
 
+AppScrollEvent swipe(AppScrollPhase phase, double deltaX) { return AppScrollEvent(deltaX, 0.0, 500.0, 400.0, true, phase, APP_SCROLL_NONE, null); }
+
+/* A two-finger swipe left of 600 points over 80 ms, ending at `now`. */
+void swipeLeft(MediaPagerInteraction pager, double now) {
+	pager.scroll(swipe(APP_SCROLL_BEGAN, 0.0), 1.0, 1000.0, 800.0, now - 80.0);
+	for (int step = 1; step <= 10; step++) { pager.scroll(swipe(APP_SCROLL_CHANGED, -60.0), 1.0, 1000.0, 800.0, now - 80.0 + 8.0 * (double)step); }
+	pager.scroll(swipe(APP_SCROLL_ENDED, 0.0), 1.0, 1000.0, 800.0, now);
+}
+
+/* Swipes faster than frames: each one turns a page as it ends, and the next starts from it. */
+void backToBackSwipes() {
+	var pager = MediaPagerInteraction();
+	pager.open(1, 5, 1.25);
+	swipeLeft(pager, 100.0);
+	Expect.intEq(pager.index, 2, "a swipe commits its page as it ends");
+	Expect.isTrue(pager.page > 0.0 && pager.page < 1000.0, "and the new photo slides in from where it was");
+	swipeLeft(pager, 101.0);
+	Expect.intEq(pager.index, 3, "a second swipe in the same frame turns another page");
+	pager.stepAnimated(-1, 1000.0, 102.0);
+	pager.stepAnimated(-1, 1000.0, 102.0);
+	pager.stepAnimated(1, 1000.0, 102.0);
+	Expect.intEq(pager.index, 2, "animated steps commit at once too");
+	var first = pager.tick(110.0, 1000.0, 800.0);
+	Expect.isTrue(first.tag == PagerEvent.IndexChanged && first.data.IndexChanged.index == 2, "the next tick reports the last index once");
+	var second = pager.tick(126.0, 1000.0, 800.0);
+	Expect.isTrue(second.tag == PagerEvent.None, "and only once");
+	double now = settle(pager, 126.0);
+	Expect.intEq(pager.index, 2, "the animation ends on that photo");
+	Expect.isTrue(pager.page == 0.0 && pager.zoom == 1.0 && !pager.needsFrame(), "centred and still");
+	pager.pointerDown(500.0, 400.0, 1000.0, 800.0, now);
+	Expect.isTrue(pager.page == 0.0, "a press after it starts from the centre");
+}
+
 int main() {
 	simultaneousPanAndZoom();
+	backToBackSwipes();
 	var pager = MediaPagerInteraction();
 	pager.open(2, 5, 1.25);
 	Expect.isFalse(pager.pansWithoutPaging(), "fitted, a drag pages");

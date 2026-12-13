@@ -28,6 +28,7 @@ class ShimGrid extends ShimNodeView implements IGrid {
 
 	public ShimGrid(ShimContext context, int columns, int rows, double columnSpacing, double rowSpacing) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "Grid";
 		if (columns <= 0 || rows <= 0 || columns > 4096 || rows > 4096) { throw "Native grid dimensions must be positive"; }
 		self.validateSpacing(columnSpacing, rowSpacing);
 		self._columns = columns;

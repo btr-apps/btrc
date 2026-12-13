@@ -39,6 +39,7 @@ class ShimTextField extends ShimNodeView implements ITextField, IShimTextTarget 
 
 	public ShimTextField(ShimContext context, string text, string placeholder) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "TextField";
 		self.node().focusable = true;
 		self.node().role = "text_field";
 		self.node().title = placeholder;

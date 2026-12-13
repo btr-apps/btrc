@@ -29,6 +29,7 @@ class ShimButton extends ShimNodeView implements IButton {
 
 	public ShimButton(ShimContext context, string title) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "Button";
 		if (title == null) { throw "Native button title is missing"; }
 		self._title = title;
 		self.node().role = "button";

@@ -15,6 +15,7 @@ class ShimCanvas2DView extends ShimNodeView implements ICanvas2DView {
 
 	public ShimCanvas2DView(ShimContext context) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "Canvas2DView";
 		self._control = btrcShimCanvasCreate((unsigned int)self.node().id);
 		if (self._control == null) { throw "Cannot create native canvas view"; }
 	}

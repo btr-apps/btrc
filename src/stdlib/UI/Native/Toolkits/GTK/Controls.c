@@ -158,6 +158,34 @@ BtrcShimControl* btrcGtkControlNew(unsigned int id, GtkWidget* widget) {
 	return control;
 }
 
+BtrcShimControl* btrcGtkControlNewPart(unsigned int id, GtkWidget* widget) {
+	BtrcShimControl* control = calloc(1, sizeof *control);
+	g_object_ref_sink(widget);
+	if (control == NULL) {
+		g_object_unref(widget);
+		btrcGtkFail("out of memory");
+		return NULL;
+	}
+	control->id = id;
+	control->widget = widget;
+	g_object_set_data_full(G_OBJECT(widget), "btrc-control-record", control, freeRecord);
+	return control;
+}
+
+unsigned int btrcGtkControlId(BtrcShimControl* control) { return control->id; }
+
+GtkWidget* btrcGtkControlSlot(BtrcShimControl* control) { return control->slot; }
+
+void btrcGtkControlSetWindow(BtrcShimControl* control, BtrcShimWindow* window) { control->window = window; }
+
+void btrcGtkControlPushEvent(BtrcShimControl* control, BtrcShimEvent* event, const char* text) {
+	if (control == NULL || control->destroyed) { return; }
+	event->window = control->window == NULL ? 0u : control->window->id;
+	event->control = control->id;
+	event->timestampNs = btrcShimTicksNS();
+	btrcGtkPush(event, text);
+}
+
 /* The record moves to the new widget, which lives as long as it now. */
 void btrcGtkControlReplaceWidget(BtrcShimControl* control, GtkWidget* widget) {
 	GtkWidget* old = control->widget;
@@ -182,6 +210,11 @@ void btrcShimControlDestroy(BtrcShimControl* control) {
 	control->window = NULL;
 	if (colorRules != NULL && g_hash_table_contains(colorRules, control)) { restyle(control, NULL); }
 	GtkWidget* slot = control->slot;
+	if (slot == NULL) {
+		/* A part: the view has taken its widget out of wherever it was. */
+		g_object_unref(control->widget);
+		return;
+	}
 	if (gtk_widget_get_parent(slot) != NULL) { gtk_widget_unparent(slot); }
 	g_object_unref(slot);
 }
@@ -253,7 +286,7 @@ int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int width) {
 void btrcShimWindowBeginPlacement(BtrcShimWindow* window) { btrcGtkCanvasBegin(window->content); }
 
 void btrcShimWindowPlace(BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	if (control == NULL || control->destroyed) { return; }
+	if (control == NULL || control->destroyed || control->slot == NULL) { return; }
 	control->window = window;
 	btrcGtkCanvasPlace(window->content, control->slot, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
 }
@@ -460,6 +493,9 @@ BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* text) {
 	if (control == NULL) { return NULL; }
 	control->title = label;
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	/* A line that does not fit ends in an ellipsis, so a label can be
+	 * given less room than its text and asks for no more than that. */
+	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
 	gtk_widget_set_can_target(label, FALSE);
 	return control;
 }
@@ -476,6 +512,7 @@ void btrcShimLabelSetCentered(BtrcShimControl* label, bool centered) { btrcShimL
 /* Wrapped text starts at the top of its frame; one line sits in the middle of it. */
 void btrcShimLabelSetWrapping(BtrcShimControl* label, bool wrapping) {
 	gtk_label_set_wrap(GTK_LABEL(label->widget), wrapping);
+	gtk_label_set_ellipsize(GTK_LABEL(label->widget), wrapping ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END);
 	gtk_label_set_wrap_mode(GTK_LABEL(label->widget), PANGO_WRAP_WORD_CHAR);
 	gtk_label_set_yalign(GTK_LABEL(label->widget), wrapping ? 0.0f : 0.5f);
 }

@@ -15,6 +15,7 @@ class ShimProgressIndicator extends ShimNodeView implements IProgressIndicator {
 
 	public ShimProgressIndicator(ShimContext context) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "ProgressIndicator";
 		self._control = btrcShimSpinnerCreate((unsigned int)self.node().id);
 		if (self._control == null) { throw "Cannot create native progress indicator"; }
 	}
@@ -66,6 +67,7 @@ class ShimLevelIndicator extends ShimNodeView implements ILevelIndicator {
 
 	public ShimLevelIndicator(ShimContext context, double warning, double critical) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "LevelIndicator";
 		if (!Math.isFinite(warning) || !Math.isFinite(critical) || warning < 0.0 || critical > 1.0 || warning > critical) { throw "Invalid native level thresholds"; }
 		self._control = btrcShimLevelCreate((unsigned int)self.node().id, warning, critical);
 		if (self._control == null) { throw "Cannot create native level indicator"; }

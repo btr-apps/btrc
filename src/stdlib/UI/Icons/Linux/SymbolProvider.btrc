@@ -8,6 +8,12 @@
 //! the directory whose size is nearest first. Only SVG files are read,
 //! symbolic ones (`<name>-symbolic.svg`) before plain ones, since an icon is
 //! drawn in one colour; a full-colour icon draws as its silhouette.
+//!
+//! The theme's index files and icons are small local files, read on the
+//! UI thread when an icon is first drawn at a size: `VectorIcon` keeps the
+//! mask and this provider keeps the theme chain and each path it found, so
+//! later frames read nothing. `@ui(blocking)` marks the three entry points
+//! that may read them.
 
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
@@ -99,7 +105,7 @@ class PlatformSymbols {
 	/// The symbol set icons come from.
 	///
 	/// @returns a short name for reports, naming the theme
-	class string source() {
+	class @ui(blocking) string source() {
 		PlatformSymbols.chain();
 		return f"freedesktop icon theme {PlatformSymbols._themeName}";
 	}
@@ -107,16 +113,42 @@ class PlatformSymbols {
 	/// Rasterizes the nearest size in the theme.
 	///
 	/// @param pixels the mask's side in pixels
-	/// @returns the mask, or null for a missing or unsupported drawing
-	public Image? mask(int pixels) {
-		if (self._drawings.isEmpty()) { return null; }
-		var best = self._drawings.get(0);
-		int distance = best.directory.distance(pixels);
-		for candidate in self._drawings {
-			int next = candidate.directory.distance(pixels);
-			if (next < distance) {
-				best = candidate;
-				distance = next;
+	/// @returns a white mask whose alpha is the coverage, or null when the
+	/// theme has no SVG icon under any of the symbol's names, or the file
+	/// is not SVG this reader understands
+	class @ui(blocking) Image? render(IconSymbol symbol, int pixels) {
+		string path = PlatformSymbols.find(symbol, pixels);
+		if (path.isEmpty()) { return null; }
+		try {
+			var drawing = VectorDrawing.parse(FileSystem.readText(path));
+			return VectorRasterizer.render(drawing, pixels, pixels);
+		} catch (string error) {
+			return null;
+		}
+	}
+
+	/// The file the theme draws `symbol` from at `pixels`.
+	///
+	/// @param symbol the logical icon
+	/// @param pixels the size wanted
+	/// @returns the path, or an empty string when the theme has none
+	class @ui(blocking) string find(IconSymbol symbol, int pixels) {
+		string key = f"{symbol.name}@{pixels}";
+		var paths = PlatformSymbols._paths;
+		if (paths == null) {
+			paths = {};
+			PlatformSymbols._paths = paths;
+		}
+		if (paths.has(key)) { return paths.get(key); }
+		string found = "";
+		Vector<string> variants = [];
+		for name in symbol.freedesktopNames { variants.push(f"{name}-symbolic"); }
+		for name in symbol.freedesktopNames { variants.push(name); }
+		var chain = PlatformSymbols.chain();
+		for variant in variants {
+			for theme in chain {
+				found = PlatformSymbols.lookup(theme, variant, pixels);
+				if (!found.isEmpty()) { break; }
 			}
 			if (distance == 0) { break; }
 		}

@@ -21,6 +21,7 @@
 #include <QtCore/QList>
 #include <QtCore/QPointer>
 #include <QtCore/QRect>
+#include <QtGui/QCursor>
 #include <QtGui/QImage>
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QWidget>
@@ -35,6 +36,8 @@ struct wl_proxy;
 
 #pragma GCC visibility push(hidden)
 #include "../../Shim/ShimToolkit.h"
+#include "../KineticScroll.h"
+#include "../WaylandFrames.h"
 
 class BtrcQtCanvas;
 class BtrcQtWindow;
@@ -58,6 +61,19 @@ struct BtrcShimWindow {
 	bool frames = false;
 	QTimer* frameClock = nullptr;
 	unsigned long long frameSequence = 0;
+	/* The GPU surface's frames thread, which beats the display link once the
+	 * surface exists (Window.cpp). It reads the refresh rate in millihertz
+	 * and the pixel density from here; the main thread keeps them. */
+	struct BtrcWaylandFrames* presents = nullptr;
+	int frameRate = 60000;
+	double frameDensity = 1.0;
+	/* A touchpad scroll under way, and the momentum after it, stepped by a
+	 * clock of its own (KineticScroll.h). */
+	bool scrolling = false;
+	BtrcKineticScroll kinetic = {};
+	QTimer* kineticClock = nullptr;
+	/* A touchpad pinch or swipe under way (BTRC_SHIM_EVENT_TOUCH_GESTURE). */
+	BtrcShimEvent gesture = {};
 	/* A context menu being shown. */
 	BtrcShimMenu* popupMenu = nullptr;
 	/* The last picture BTRC showed under the controls. */
@@ -69,6 +85,11 @@ struct BtrcShimWindow {
 	wl_surface* child = nullptr;
 	wl_subsurface* subsurface = nullptr;
 	wl_proxy* viewport = nullptr;
+	/* Pointer lock and keyboard grab on Wayland (../WaylandModes.h), and
+	 * the program's cursor while the held pointer is hidden. */
+	struct BtrcWaylandModes* modes = nullptr;
+	QCursor heldCursor;
+	bool pointerHidden = false;
 };
 
 /* Window.cpp: the event queue and the windows. A push may come from any
@@ -95,8 +116,32 @@ void btrcQtControlPush(BtrcShimControl* control, unsigned int type, int data = 0
 /* What runs when BTRC destroys the control, before its widget goes. */
 void btrcQtControlOnDestroy(BtrcShimControl* control, void (*release)(void* state), void* state);
 void* btrcQtControlState(BtrcShimControl* control);
+/* A control BTRC never places: a part of a composite view (a host, a
+ * toolbar), whose widget the view puts where it belongs. */
+BtrcShimControl* btrcQtControlNewPart(unsigned int id, QWidget* widget);
+unsigned int btrcQtControlId(BtrcShimControl* control);
+void btrcQtControlSetWindow(BtrcShimControl* control, BtrcShimWindow* window);
+/* Queues an event of the control with every field `event` sets, and the
+ * control's id and window. */
+void btrcQtControlPushEvent(BtrcShimControl* control, BtrcShimEvent& event, const char* text = nullptr);
 /* Straight RGBA rows as a premultiplied image Qt draws fast. */
 QImage btrcQtImage(const unsigned char* rgba, int width, int height);
+
+/* What a placement into a window's content or a host keeps: the slots of
+ * the placement under way, back to front, its holes, and the slots placed
+ * last time. */
+struct BtrcQtPlacement {
+	QList<QWidget*> placing;
+	QList<QPair<int, QRect>> holes;
+	QList<QPointer<QWidget>> placed;
+};
+
+/* Controls.cpp: a placement into `container`, whose controls report
+ * through `window` (null while the container is in none). */
+void btrcQtPlacementBegin(BtrcQtPlacement& placement);
+void btrcQtPlacementPlace(BtrcQtPlacement& placement, QWidget* container, BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcQtPlacementHole(BtrcQtPlacement& placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcQtPlacementEnd(BtrcQtPlacement& placement, QWidget* container, BtrcShimWindow* window);
 
 /* The window's content: where each control sits in a slot at the frame
  * BTRC gave it, clipped to what its ancestors show, over the last picture
@@ -105,10 +150,9 @@ class BtrcQtCanvas : public QWidget {
 public:
 	explicit BtrcQtCanvas(BtrcShimWindow* window);
 	BtrcShimWindow* owner;
-	/* The slots of the placement under way, back to front, and its holes. */
-	QList<QWidget*> placing;
-	QList<QPair<int, QRect>> holes;
-	QList<QPointer<QWidget>> placed;
+	BtrcQtPlacement placement;
+	/* A view that fills the content below every slot (a split view). */
+	QPointer<QWidget> base;
 
 protected:
 	void paintEvent(QPaintEvent* event) override;
@@ -147,10 +191,49 @@ protected:
 bool btrcQtEnsureSurface(BtrcShimWindow* window);
 void btrcQtPlaceSurface(BtrcShimWindow* window);
 void btrcQtDestroySurface(BtrcShimWindow* window);
+/* A dma-buf frame's buffer: its size, layout and planes, the descriptors
+ * borrowed. */
+struct BtrcQtDmaBuf {
+	uint32_t width;
+	uint32_t height;
+	uint32_t fourcc;
+	uint64_t modifier;
+	int planes;
+	int fd[4];
+	uint32_t offset[4];
+	uint32_t stride[4];
+};
+
+/* Wayland.cpp: a subsurface above the window where a shared frame view is,
+ * which shows each frame's dma-buf with no copy and no repaint of the
+ * window. Null where Qt is not on Wayland or the compositor takes no
+ * dma-bufs. */
+struct BtrcQtFrameLayer;
+BtrcQtFrameLayer* btrcQtFrameLayerNew();
+/* Shows the frame over `place`, in the widget's coordinates, cut to what
+ * shows of the widget. False, and nothing shown, when a widget in front
+ * covers the place or the compositor declines the buffer. */
+bool btrcQtFrameLayerShow(BtrcQtFrameLayer* layer, QWidget* widget, const BtrcQtDmaBuf& frame, QRectF place);
+/* Follows the widget after it moves; false, and the layer hidden, when it
+ * can no longer show there. */
+bool btrcQtFrameLayerPlace(BtrcQtFrameLayer* layer, QWidget* widget, QRectF place, const BtrcQtDmaBuf& frame);
+void btrcQtFrameLayerHide(BtrcQtFrameLayer* layer);
+void btrcQtFrameLayerFree(BtrcQtFrameLayer* layer);
+
+/* Window.cpp: one display-link frame event, from any thread. */
+void btrcQtDisplayFrame(BtrcShimWindow* window);
+/* Runs the display link the way the window can now: after the GPU surface
+ * comes or goes, or the window's screen changes. */
+void btrcQtLinkDisplay(BtrcShimWindow* window);
+/* Pointer lock and keyboard grab, when Qt runs on Wayland. */
+void btrcQtModesCreate(BtrcShimWindow* window);
+void btrcQtModesRequest(BtrcShimWindow* window, int mode, bool on);
 
 /* Menus.cpp. */
 void btrcQtAttachMenuBar(BtrcShimWindow* window);
 void btrcQtForgetWindowMenus(BtrcShimWindow* window);
+class QMenu;
+void btrcQtBuildMenu(QMenu* menu, const BtrcShimMenu* tree, unsigned int window);
 
 /* External.cpp: runs the pollers other libraries registered. Returns how
  * long the loop may sleep for them in milliseconds, or -1. */
@@ -161,5 +244,14 @@ extern const BtrcShimCanvasFamily btrcQtCanvasFamily;
 extern const BtrcShimSharedFrameFamily btrcQtSharedFrameFamily;
 extern const BtrcShimExternalFamily btrcQtExternalFamily;
 extern const BtrcShimPortalFamily btrcQtPortalFamily;
+/* Views.cpp: the composite views. */
+extern const BtrcShimHostFamily btrcQtHostFamily;
+extern const BtrcShimToolbarFamily btrcQtToolbarFamily;
+extern const BtrcShimSplitFamily btrcQtSplitFamily;
+extern const BtrcShimTableFamily btrcQtTableFamily;
+extern const BtrcShimPopoverFamily btrcQtPopoverFamily;
+extern const BtrcShimDialogFamily btrcQtDialogFamily;
+extern const BtrcShimTabsFamily btrcQtTabsFamily;
+extern const BtrcShimBackdropFamily btrcQtBackdropFamily;
 #pragma GCC visibility pop
 #endif

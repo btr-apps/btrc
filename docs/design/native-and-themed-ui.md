@@ -384,9 +384,12 @@ first file it finds: a file that fails to load or to pass the table checks
 is reported, not skipped. The package manifest declares a module with a
 `[[native.toolkits]]` entry (name, OS, sources, `pkg-config` packages or
 libraries, language `c` or `c++`), and the link plan builds it next to the
-executable. A module that uses C++ (Qt) keeps C++ inside the module and
-exports only the C entry; the WinUI module is C against the Windows Runtime
-ABI (section 8.6).
+executable. A module's objects go through the program's object cache
+(`--object-cache`, which `btrc build` passes), keyed like the program's own
+units on the preprocessed source, the command and the compiler, so a build
+compiles a module again only when something it reads changes and otherwise
+only links it. Modules that use C++ (Qt, WinUI) keep C++ inside the module
+and export only the C entry.
 
 Linux's own BTRC services that speak to Wayland directly (AT-SPI for drawn
 content, the Unicode text input, the alert and `LinuxSharedFrameView`) run
@@ -617,19 +620,21 @@ Both modules live in `src/stdlib/UI/Native/Toolkits/` and are declared
 by `[[native.toolkits]]` entries in `src/stdlib/UI/Native/btrc.toml`, so
 the link plan builds `libbtrc-toolkit-gtk.so` and `libbtrc-toolkit-qt.so`
 beside every Linux program whose host has the packages (`gtk4`,
-`libadwaita-1` and `wayland-client` for GTK; `Qt6Widgets` and
-`wayland-client` for Qt, plus `qtwayland` at run time). The development
+`libadwaita-1` and `wayland-client` for GTK; `Qt6Widgets`,
+`Qt6OpenGLWidgets`, `egl` and `wayland-client` for Qt, plus `qtwayland` at
+run time). The development
 shell `nix develop .#embedded-web` has all of them. Each module exports
 only `btrcShimToolkitEntry`; the shared drawing list (`Canvas2DList.c`)
 and the dma-buf receiver (`Linux/DmaBufReceiver.c`) are compiled into each
 module with hidden visibility, and both files build as C11 and as C++20
-for that reason.
+for that reason. So do `Toolkits/WaylandModes.c`, which both modules use
+for pointer lock and the keyboard grab, `Toolkits/WaylandFrames.c`, their
+display link, and `Toolkits/KineticScroll.h`, Qt's touchpad momentum.
 
 `gtk` is C11 against GTK 4 and libadwaita. A window is an `AdwWindow`
 with an `AdwHeaderBar` over an `AdwToastOverlay` holding the content, a
 fixed-position canvas in which BTRC places controls. ABI 1 has no toast
-calls, so the overlay waits for a toast family, and `AdwNavigationSplitView`
-waits for the module to fill the `split` family of 8.7. `qt` is C++20 against
+calls, so the overlay waits for a toast family. `qt` is C++20 against
 Qt 6 Widgets with no moc: a window is a `QMainWindow` whose central widget
 is the content. Neither restyles a control: GTK's controls take
 libadwaita's stylesheet and Qt's take the desktop's style (Breeze under
@@ -638,29 +643,57 @@ for one.
 
 | Shim area | `gtk` | `qt` |
 | --- | --- | --- |
-| Windows | `AdwWindow`, header bar, sheets as modal transient windows, full screen | `QMainWindow`, sheets as window-modal dialogs, full screen (other modes refused) |
-| Buttons, labels, fields | `GtkButton`, `GtkLabel`, `GtkEntry` with its input method context | `QPushButton`, `QLabel`, `QLineEdit` with its input method support |
+| Windows | `AdwWindow`, header bar, sheets as modal transient windows, full screen | `QMainWindow`, sheets as window-modal dialogs, full screen |
+| Pointer lock, keyboard grab | on Wayland, `zwp_pointer_constraints_v1` with relative motion and `zwp_keyboard_shortcuts_inhibit_manager_v1` on GTK's connection; on X11, GDK's keyboard grab | the same protocols on Qt's connection; neither on X11 |
+| Buttons, labels, fields | `GtkButton` (roles as `suggested-action`, `destructive-action` and `flat`), `GtkLabel`, `GtkEntry` with its input method context | `QPushButton` (primary is the default button, subtle is flat, destructive takes Breeze's negative text colour through the palette), `QLabel`, `QLineEdit` with its input method support |
 | Slider, select, levels | `GtkScale`, a `GtkMenuButton` with a list popover (BTRC chooses what it shows), `GtkLevelBar`, `AdwSpinner` | `QSlider`, `QComboBox`, `QProgressBar` (a busy bar is the spinner) |
 | Scroll bars | `GtkScrollbar`; drawn views get the toolkit's kinetic scroll deltas | `QScrollBar`; drawn views get Qt's pixel deltas |
 | Menus | `GMenu` models in a primary `GtkMenuButton` and `GtkPopoverMenu`, shortcuts through a `GtkShortcutController` | `QMenuBar` and `QMenu`, shortcuts as `QKeySequence` |
 | Alerts, prompts | `AdwAlertDialog` | `QMessageBox`, `QInputDialog` |
 | File and folder choosers | BTRC's portal pickers, parented through the `portal` family; `GtkFileDialog` for the shim's own dialog calls | BTRC's portal pickers, parented through the `portal` family; `QFileDialog` for the shim's own dialog calls |
-| GPU views | a Wayland subsurface below the toplevel (`Surface.c`) | a Wayland subsurface below the toplevel (`Wayland.cpp`), Qt on its Wayland platform only |
+| GPU views | a Wayland subsurface below the toplevel (`Surface.c`), paced by the frames thread | a Wayland subsurface below the toplevel (`Wayland.cpp`), paced by the frames thread, Qt on its Wayland platform only |
+| Touchpad | `GtkEventControllerScroll` with kinetic scrolling: phases from scroll-begin and scroll-end, momentum from GTK's deceleration; swipes, pinches and holds from GDK's touchpad events | `QWheelEvent` phases, with momentum made by the module; pinches and swipes from `QNativeGestureEvent` |
 | `canvas` | cairo | `QPainter` |
-| `sharedFrame` | dma-bufs shown as `GdkDmabufTexture`s in a `GtkGraphicsOffload`, zero copy | linear 32-bit dma-bufs mapped and copied into a `QImage` |
+| `sharedFrame` | dma-bufs shown as `GdkDmabufTexture`s in a `GtkGraphicsOffload`, zero copy | on Wayland, each frame's dma-buf as a `zwp_linux_dmabuf_v1` buffer on a subsurface of the view's own, zero copy and no repaint of the window; elsewhere, where Qt draws with OpenGL on EGL, a `QOpenGLWidget` samples each frame as an `EGLImage` texture; a frame neither takes, linear 32-bit, is mapped and copied into a `QImage` |
 | `external` (web view) | adopts WebKitGTK's own `WebKitWebView` | WebKitGTK renders offscreen and paints; Qt forwards input |
 | `portal` | `gdk_wayland_toplevel_export_handle`, or the X11 window id | `zxdg_exporter_v2` on Qt's connection, or the X11 window id |
 | Accessibility | GTK's AT-SPI bridge | Qt's AT-SPI bridge |
 | Tray | the toolkit-independent StatusNotifierItem (`Tray/Linux`) | the same |
+| `host` | a canvas like the window's content, in a part of the view | a widget with its own placement, like the window's content |
+| `toolbar` | the items in the window's `AdwHeaderBar`, at its start and after a flexible space at its end: `GtkButton`, `GtkToggleButton`, a `GtkMenuButton` whose `GMenu` is built as it opens, `GtkSearchEntry`; no inset | a `QToolBar` across the top of the `QMainWindow`: `QAction`s, a `QToolButton` whose `QMenu` is built as it opens, a `QLineEdit` with a find icon; no inset |
+| `split` | `AdwOverlaySplitView`, nested for an inspector at the end, below the window's controls; the navigation sidebar is a `GtkListBox` with the `navigation-sidebar` style | `QSplitter` below the window's controls; the navigation sidebar is a `QTreeWidget` in place of the first pane's host |
+| `table` | `GtkColumnView` over a `GListModel` of BTRC's rows with a `GtkMultiSelection`; editable cells are `GtkEditableLabel`s, check boxes `GtkCheckButton`s, outlines an indented expander | `QTreeView` over a flat `QAbstractTableModel`; Qt's own editors and check boxes, an outline's first column indented with the style's branch arrow |
+| `popover` | `GtkPopover` pointing at the anchor or the rectangle | a `Qt::Popup` frame beside the anchor or the rectangle |
+| `dialog` | `AdwAlertDialog` with the host as its extra child | a window-modal `QDialog` with a `QDialogButtonBox` |
+| `tabs` | `AdwTabView` and `AdwTabBar` for documents, `AdwViewStack` and `AdwViewSwitcher` for pages | `QTabWidget`, in document mode with closable, movable tabs for documents |
+| `backdrop` | none but the plain backdrop | the same |
 
-Neither module has `material`: GTK and Qt Widgets cannot blur what lies
-behind a widget. Toolbars, split views, tables and tabs are the families
-of 8.7, which neither module fills yet; the mappings in 8.3 name the
-widgets they will use. Neither sets `accessibility` either: GTK and Qt
-publish their own widgets through their AT-SPI bridges, and drawn views
-wait for the module to answer through the program's element store (8.7). Qt has no
-web engine of its own that is not a large new dependency (QtWebEngine
-brings Chromium), so the Qt module shows WebKitGTK through `external`.
+Neither module has `material` or a backdrop other than the plain one: GTK
+and Qt Widgets cannot blur what lies behind a widget, and a Wayland
+compositor offers clients no material to request. Neither sets
+`accessibility` either: GTK and Qt publish their own widgets through their
+AT-SPI bridges, and drawn views wait for the module to answer through the
+program's element store (8.7). Qt has no web engine of its own that is
+not a large new dependency (QtWebEngine brings Chromium), so the Qt module
+shows WebKitGTK through `external`.
+
+Both modules fill the composite view families of 8.7. A symbol is shown
+as the icon theme's glyph for it: `Toolkits/SymbolNames.h` lists each
+symbol of `IconSymbols.btrc` with its freedesktop names, and a module takes
+the first one the theme has. GTK's split view is `AdwOverlaySplitView`
+rather than the `AdwNavigationSplitView` 8.3 names, because only the
+overlay view hides a sidebar while the window is wide; libadwaita gives
+it no divider to drag, so `SPLIT_RESIZED` comes
+from the window's size there, while Qt's `QSplitter` reports drags. Qt's
+table is a `QTreeView` over a flat model rather than a `QTableView`, since
+the tree view draws the header, row selection and branch arrows that
+Dolphin's details view has, and BTRC keeps the outline's structure itself.
+A view's events carry its window once it is in one: a popover or dialog
+takes its window when it is shown.
+Qt has no destructive button style of its own: the module gives such a
+button Breeze's negative text colour through the button's palette, which
+every widget style honours, where a style sheet would replace the native
+style's drawing.
 
 Under `BTRC_UI_TOOLKIT=gtk` and `BTRC_UI_TOOLKIT=qt` in the headless Wayland
 session, each module passes 181 of the driver's 185 tests (every case through
@@ -676,107 +709,92 @@ since Qt closes a list opened by a press when a held button comes up
 outside it. And a control keeps the keyboard, as far as BTRC hears, while
 its own popup has it.
 
-### 8.6 The Windows toolkits
+A touchpad scroll reaches BTRC with its phases. `BTRC_SHIM_EVENT_MOUSE_WHEEL`
+carries them in `data2`, the scroll's phase in the low byte and its momentum's
+in the next (`BTRC_SHIM_SCROLL_PHASES`), with the values of `AppScrollPhase`,
+so a drawn view gets one began, changes and one ended for the fingers, then
+the momentum's began, changes and ended. GTK makes the momentum itself from
+the controller's deceleration; Qt reports none, so its module makes it from
+the scroll's last tenth of a second (`KineticScroll.h`: velocity decaying
+with a 325 ms time constant until it is under 20 points a second). Swipes,
+pinches and holds arrive as `BTRC_SHIM_EVENT_TOUCH_GESTURE`; Qt reports no
+holds, and names no gesture kind, so two fingers make a pinch and three or
+more a swipe. `tests/native/gui/toolkit/ToolkitGestures.c` gives each module
+these as its own Wayland listeners would get them.
 
-`win32` is the linked-in toolkit, `Windows/`. A program that links it
-carries an application manifest, `Windows/Application.manifest`, embedded
-from `Windows/Application.rc` by the builder's resource compiler
-(`src/runtime/link_plan/windows_resources.py`): Common Controls 6,
-per-monitor DPI awareness (version 2), long paths where the system enables
-them, the UTF-8 code page and
-Windows 10 and 11 as supported systems. Its look follows the
-system's: per-monitor DPI with fonts and controls
-remade on `WM_DPICHANGED`; common controls 6 from the manifest, and
-otherwise through an activation context on Windows' own manifest (shell32
-resource 124) for a program linked without it; the message font in Segoe UI
-Variable's optical sizes where installed (`Win32Look.c`); dark title bars,
-dark field and list colours and the `DarkMode_Explorer` and
-`DarkMode_CFD` visual styles from build 17763; Mica behind the window
-(`DWMWA_SYSTEMBACKDROP_TYPE`) from build 22621; wheel scrolling by the
-system's lines and characters per notch; the common item dialogs for files
-and folders; Direct2D for drawn controls, symbols and pictures
-(`Win32Paint.c`) and for the canvas (`Win32Canvas2D.c`); and names and
-roles for native controls through `IAccPropServices`. UI Automation
-providers for drawn content and input methods through IMM are
-`Win32Accessibility.c` on the ui-foundation track.
+The display link runs off the main thread. Once a window has its GPU
+surface, a thread of the module's own (`WaylandFrames.c`) asks for the
+surface's frame callbacks on an event queue of its own and sends
+`DISPLAY_FRAME` as each frame is on screen, so the program draws the next
+with a whole refresh to spare; while the surface presents nothing, the same
+thread beats at the refresh rate. Neither toolkit draws or commits its window
+for it, and an idle window commits nothing. Before the surface exists, GTK's
+frame clock and a precise Qt timer beat instead. Both modules commit the
+window once the GPU subsurface is made: a subsurface maps only with its
+parent's next commit, and until it maps the compositor sends no frame
+callback, so a driver presenting with FIFO waits on the main thread for one
+that never comes. On a loaded PC, 16 of about 45 Photo Editor starts under
+GTK hung that way before; none of 40 GTK and 20 Qt starts did after.
 
-`winui` is a toolkit module, `Toolkits/WinUI/`, written in C against the
-Windows Runtime ABI with no Windows App SDK headers, libraries or
-packages. Its window system is Win32's, compiled into the module: windows,
-events, menus, dialogs, the GPU surface, the canvas and the shared frame
-are the same code. Each control is a WinUI 3 element (`Button`,
-`TextBlock`, `TextBox`, `ComboBox`, `Slider`, `ProgressRing`,
-`ProgressBar`, `Image`, `Border`, `ScrollBar`) in a XAML island of its own,
-a `DesktopWindowXamlSource` filling the child window Win32 places, clips and
-orders for it, so WinUI controls stack above GPU views as Win32's do.
+Qt asks the platform theme for a dark or light scheme when a program sets
+one. Where no theme answers with a palette of that scheme, as with Fusion
+and no desktop theme, the module gives the application a palette of its
+own and puts the earlier one back when the program lets the desktop
+decide again. A GTK label that does not fit ends in an ellipsis, so it
+asks for no more than that. A capture of a window whose frames go to its
+GPU surface is drawn off screen by `ShimWindow.render`, GPU content and
+controls together, since neither toolkit can read back what the compositor
+shows on that surface.
 
-The module imports only system libraries. Its probe
+The suite builds its programs with an object cache per sanitizer mode, so
+a module's sources compile once per mode rather than once per program.
+One case (`toolkit.report` under `gtk`, plain) took 169 seconds before,
+199 seconds while filling the cache and 118 seconds after; a module's
+sources now also compile in parallel, up to the build's job count.
 
-1. loads combase and the metadata reader (`RoGetMetaDataFile`) and makes
-   the thread a single-threaded apartment;
-2. checks the calling path on `Windows.Foundation`: it reads
-   `IPropertyValueStatics` and `IPropertyValue` from the system's
-   metadata, boxes a string through the slot it found and reads it back;
-3. adds the newest runtime it can use to the process. With
-   `Microsoft.WindowsAppRuntime.Bootstrap.dll` beside the module or the
-   program, it calls that bootstrapper's `MddBootstrapInitialize2`.
-   Otherwise, on Windows 11, it adds the newest installed
-   `Microsoft.WindowsAppRuntime.1.N_8wekyb3d8bbwe` package for its
-   architecture (N from 8 down to 4) through Windows' own dynamic
-   dependencies (`TryCreatePackageDependency`, `AddPackageDependency`),
-   since the runtime installer's packages do not carry the bootstrapper.
-   Last, it looks for a bootstrapper inside those packages;
-4. resolves every interface `XamlInterfaces.h` names: its identifier from
-   the metadata's `GuidAttribute` and each method's vtable slot from the
-   order of its methods (an `OverloadAttribute` gives an overload's ABI
-   name), from `RoGetMetaDataFile` or the `.winmd` files beside
-   `Microsoft.UI.Xaml.dll`.
+The session script (`.github/ci/headless-session.sh`) keeps its
+compositor socket and buses in a private directory under
+`$XDG_RUNTIME_DIR` when that is the user's own, mode 700, so a sweep of
+`/tmp` cannot take the socket from a running suite; the command still
+gets the caller's `TMPDIR`.
 
-A failed step is the reason `GUI.toolkitReason()` reports, and automatic
-selection goes on to `win32`. Initialization then makes a dispatcher queue
-on the thread, an `Application` composed with an outer object whose
-`IXamlMetadataProvider` forwards to the WinUI controls' provider, the XAML
-manager, and merges `XamlControlsResources` into the application's
-resources. Islands take their parent's `WindowId` from
-`Windowing_GetWindowIdFromWindow` in the runtime's
-`Microsoft.Internal.FrameworkUdk.dll`, as the SDK's `Microsoft.UI.Interop.h`
-does; the runtime has no Windows Runtime class for it.
+Pointer lock and the keyboard grab are not in the suite, whose headless
+seat has neither a keyboard nor protocol support in every compositor. They
+were checked by hand in private headless sessions: under labwc (pointer
+constraints and relative pointer, no shortcuts inhibitor) both modules
+lock, report `MODE_CHANGED` on with `REQUESTED`, deliver the relative
+motion and none of the absolute, and unlock; under sway both grab the
+keyboard. The zero-copy shared frames were checked under a labwc on the
+NVIDIA GPU's GLES renderer, with a producer that renders into a tiled
+buffer (NVIDIA's block-linear modifier) a copy cannot read, and a screen
+capture after each frame. Qt's subsurface layer showed every frame, a
+640 by 320 rectangle of the producer's colour on screen, even with the
+viewer's own EGL on a driver that cannot read the buffer, since only the
+compositor touches it. With the viewer on the NVIDIA EGL, the
+`QOpenGLWidget` (`BTRC_QT_SHARED_FRAME=texture`) and GTK's offload showed
+them too, and with `BTRC_QT_SHARED_FRAME=copy` the copy path declined
+them as expected.
 
-XAML applies the WinUI styles by control type only once a control is in a
-live tree, while a program measures a control as soon as it has made it.
-So each control is given its named style (`DefaultButtonStyle` and the
-like) from `XamlControlsResources` when it is made, a button's title is a
-`TextBlock` rather than a string XAML would present in a later layout
-pass, a progress ring, whose style has no name, gets a 32 point minimum,
-and a level bar, whose sizes are theme resources that resolve only in a
-live tree, gets win32's 100 by 16. Event handlers answer only their delegate type's identifier,
-read from the metadata like an interface's or, for a parameterized type
-such as `EventHandler<Object>`, derived from its signature. A slider's
-press and release come from its pointer events, which its thumb handles:
-the module adds its handlers with `AddHandler` and handled events included,
-boxed as the `IReference<PointerEventHandler>` that method takes.
-
-Reading identifiers and slots from the installed metadata, rather than
-copying them from SDK headers, means a runtime that lacks a method the
-module calls refuses at the probe instead of calling a wrong slot. The
-module has no `material` family: a material sits beneath the drawn
-content, which on Windows is a Vulkan swap chain in a child window that
-cannot show what is behind it.
-
-The GPU view's surface is the one place `winui` is meant to differ from
-`win32` and does not yet. A WinUI GPU view belongs in a `SwapChainPanel`,
-which composes with the XAML around it, but a panel takes only a swap
-chain made for composition, and Vulkan cannot make one. The Direct3D 12
-backend being built on m2/d3d12 can. Until it lands, `surfaceSource` in
-`WinUIToolkit.c`, the module's only surface entry, returns Win32's
-content window. When it lands, that function is the hook: it creates the
-panel in a XAML island over the content window and returns a new surface
-kind in `btrc_gpu_driver.h` carrying the panel's `ISwapChainPanelNative`,
-for the backend to call `SetSwapChain`, resize the buffers on the panel's
-size changes and follow its `CompositionScale`. A backend that cannot take
-the panel keeps getting the window. The same change can give `winui` a
-`material` family, since a panel whose swap chain has alpha shows what
-lies beneath it.
+The display link was measured with `tests/native/gui/toolkit/ToolkitFrames.c`,
+which commits shared-memory frames to a window's GPU surface and counts
+what `wp_presentation` reports shown, in a private labwc whose headless
+output was set to 60, 120 and 240 Hz. The headless output paces its frames
+from commits, so it shows a little under the rate it is set to (about 117
+at 120 Hz and 225 at 240 Hz). On a PC with a load average near 24, paced
+by `DISPLAY_FRAME`, neither toolkit dropped a refresh at 120 Hz; at 240 Hz
+GTK dropped 4 of 1,126 and Qt 1 of 1,135, and an unpaced producer dropped
+about as many. The event reached the program a median 21 to 39 µs after the
+frame callback, 99th percentile under 0.12 ms; in an earlier run at load
+27, GTK's 99th percentile was 1 ms and it dropped 26 of 1,095 at 240 Hz,
+so GTK's main loop is the more sensitive to load. A producer that commits
+as fast as it can reached 48,000 to 69,000 commits a second in either
+toolkit's window. The toolkit's cost is the wakeups of
+the threads that read the shared Wayland connection: per committed frame,
+about 4 µs of CPU on GTK's main thread and 3.5 µs on its other threads,
+and 4 µs on Qt's main thread and 11 µs on its other threads (Qt reads the
+connection on two threads of its own). Neither window is repainted: over
+a paced 4 s run the window's surface committed 5 times under GTK and 7
+under Qt, all at start, against 244 commits of the GPU surface.
 
 ### 8.7 Composite view families
 
@@ -808,6 +826,12 @@ otherwise. And `HOST_RESIZED` names the view a host belongs to in
 own. Without a family, its creators answer null, its queries zero or
 false, `btrcShimBackdropLimitation` names the toolkit that lacks it, and
 `btrcShimToolkitHas` answers false for its name.
+
+One known issue remains in GTK's dialog: closed by the program while it is
+still animating open (`adw_dialog_force_close`), an `AdwAlertDialog` shown
+again gets no keys, so Escape does not close it
+(`tests/native/gui/toolkit/ToolkitViews.c` reports it). A dialog left to
+finish opening, or closed by a person, is not affected.
 
 **Accessibility from a module.** The element store
 (`ShimAccessibility.c`) is built into the program with the linked-in

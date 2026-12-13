@@ -41,6 +41,7 @@ class ShimSelect extends ShimNodeView implements ISelect {
 
 	public ShimSelect(ShimContext context) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "Select";
 		self.node().focusable = true;
 		self._control = btrcShimSelectCreate((unsigned int)self.node().id);
 		if (self._control == null) { throw "Cannot create native selection"; }

@@ -140,6 +140,7 @@ def test_budget_evaluator_and_mcp_protocol(tmp_path: Path) -> None:
         "trackpad_two_finger_swipe",
         "trackpad_pinch",
         "key",
+        "focus",
         "resize_sweep",
         "screenshot",
         "compare_screenshots",

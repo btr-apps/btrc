@@ -57,15 +57,20 @@ class ConformancePrograms:
 
     def program(self, request, frontend, sanitized):
         """The suite's program for this compiler and mode, built by one worker only."""
-        directory = self.shared / f"{frontend}-{'sanitized' if sanitized else 'plain'}"
+        mode = "sanitized" if sanitized else "plain"
+        directory = self.shared / f"{frontend}-{mode}"
         directory.mkdir(parents=True, exist_ok=True)
         result = directory / "result"
+        # Objects outlive the run, so the toolkit modules and the runtime are
+        # compiled again only when what they read changes.
+        objects = request.config.cache.mkdir(f"native-ui-conformance-objects-{mode}")
         with open(directory / "lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not result.exists():
-                result.write_text(
-                    str(build_provider_program(SUITE / "Main.btrc", directory, frontend, sanitized, request))
+                program = build_provider_program(
+                    SUITE / "Main.btrc", directory, frontend, sanitized, request, object_cache=objects
                 )
+                result.write_text(str(program))
         return Path(result.read_text())
 
     def run(self, request, frontend, sanitized, argument, **extra_environment):
@@ -120,6 +125,79 @@ def test_plain_linux_gui_without_webkit(tmp_path, request, frontend):
     assert DependencyAudit().binary_problems(program, TARGET) == []
     result = subprocess.run([program], env=provider_environment(False), capture_output=True, text=True, timeout=120)
     assert result.returncode == 0 and "PASS native controls" in result.stdout, result.stderr
+
+
+def run_toolkit_program(programs, request, tmp_path, toolkit, name, *arguments, linker=()):
+    """Builds tests/native/gui/toolkit/<name>.c against the dispatcher and the
+    probe's input, then runs it with the toolkit module built beside the
+    suite's program. Skips where the host cannot."""
+    if sys.platform != "linux":
+        pytest.skip(LINUX_ONLY)
+    if error := linux_display_error():
+        pytest.skip(error)
+    if SESSION != "wayland":
+        pytest.skip("the toolkit programs drive a Wayland session")
+    modules = programs.program(request, "python", False).parent
+    if not (modules / f"libbtrc-toolkit-{toolkit}.so").exists():
+        pytest.skip(f"this host has no packages for the {toolkit} module")
+    native = REPO / "src/stdlib/UI/Native"
+    probes = SUITE / "probes"
+    wayland = subprocess.run(
+        ["pkg-config", "--cflags", "--libs", "wayland-client"],
+        capture_output=True,
+        text=True,
+        timeout=TOOL_TIMEOUT,
+        check=True,
+    ).stdout.split()
+    program = tmp_path / name
+    sources = [
+        REPO / f"tests/native/gui/toolkit/{name}.c",
+        native / "Shim/ShimDispatch.c",
+        native / "Shim/ShimAccessibility.c",
+        probes / "shim/ShimProbe.c",
+        probes / "linux/WaylandInput.c",
+        *sorted((probes / "linux/wayland").glob("*-protocol.c")),
+    ]
+    # FakeToolkit.h defines every family, and the linked-in table here uses few.
+    flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-variable"]
+    flags += ["-D_GNU_SOURCE", "-DBTRC_SHIM_DISPATCHED=1"]
+    includes = [f"-I{native}", f"-I{REPO / 'tests/native/gui/toolkit'}", f"-I{probes / 'shim'}"]
+    subprocess.run(
+        ["cc", *flags, *includes, *sources, "-o", program, *wayland, *linker, "-ldl", "-lm", "-lpthread"],
+        check=True,
+        timeout=C_COMPILE_TIMEOUT,
+    )
+    return subprocess.run(
+        [program, toolkit, *arguments],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        env={**os.environ, "BTRC_UI_TOOLKIT_PATH": str(modules), "BTRC_GUI_BACKGROUND": "1"},
+    )
+
+
+@pytest.mark.linux_gui
+@pytest.mark.parametrize("toolkit", ["gtk", "qt"])
+def test_linux_toolkit_composite_views(programs, request, tmp_path, toolkit):
+    """Each Linux toolkit module's composite views (Shim/ShimViews.h), taken
+    through the dispatcher by tests/native/gui/toolkit/ToolkitViews.c with
+    the probe's real input. The modules are the ones built beside the suite's
+    program."""
+    result = run_toolkit_program(programs, request, tmp_path, toolkit, "ToolkitViews")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("PASS") == 9, result.stdout
+
+
+@pytest.mark.linux_gui
+@pytest.mark.parametrize("toolkit", ["gtk", "qt"])
+def test_linux_toolkit_touchpad_gestures(programs, request, tmp_path, toolkit):
+    """Touchpad scrolling with its phases and momentum, pinches and swipes
+    (and holds, which Qt does not report), given to each toolkit module as
+    its own Wayland listeners would get them, by
+    tests/native/gui/toolkit/ToolkitGestures.c."""
+    result = run_toolkit_program(programs, request, tmp_path, toolkit, "ToolkitGestures", linker=["-rdynamic"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("PASS") == (4 if toolkit == "gtk" else 3), result.stdout
 
 
 @pytest.mark.linux_gui

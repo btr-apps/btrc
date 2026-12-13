@@ -22,6 +22,7 @@ class ShimPanel extends ShimContainerView implements IPanel {
 
 	public ShimPanel(ShimContext context, RGBA fill, double radius) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "Panel";
 		self.node().clipsChildren = true;
 		if (fill == null) { throw "Native panel fill is missing"; }
 		self._fill = fill;

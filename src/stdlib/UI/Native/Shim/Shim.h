@@ -19,6 +19,19 @@ enum BtrcShimPhysicalKeySet {
 	BTRC_SHIM_PHYSICAL_EVDEV
 };
 
+/* A touchpad scroll's phases, carried in BTRC_SHIM_EVENT_MOUSE_WHEEL's
+ * data2: the fingers' phase, and the momentum's after they lift. The values
+ * are AppScrollPhase's. */
+enum BtrcShimScrollPhase {
+	BTRC_SHIM_SCROLL_NONE = 0,
+	BTRC_SHIM_SCROLL_BEGAN = 1,
+	BTRC_SHIM_SCROLL_CHANGED = 2,
+	BTRC_SHIM_SCROLL_ENDED = 3,
+	BTRC_SHIM_SCROLL_CANCELLED = 4,
+	BTRC_SHIM_SCROLL_MAY_BEGIN = 5
+};
+#define BTRC_SHIM_SCROLL_PHASES(phase, momentum) ((int)(phase) | ((int)(momentum) << 8))
+
 typedef struct BtrcShimEvent {
 	unsigned int type;
 	unsigned int window;
@@ -104,7 +117,9 @@ enum BtrcShimEventType {
 	BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN,
 	BTRC_SHIM_EVENT_MOUSE_BUTTON_UP,
 	/* wheelX and wheelY are notches of a wheel, or with data1 set points of a
-	 * touchpad's own scrolling. */
+	 * touchpad's own scrolling. data2 is the scroll's BtrcShimScrollPhase in
+	 * its low byte and its momentum phase in the next (BTRC_SHIM_SCROLL_PHASES);
+	 * 0, a wheel's, is neither. */
 	BTRC_SHIM_EVENT_MOUSE_WHEEL,
 	/* What a person did to a native control (GtkControls.h). */
 	BTRC_SHIM_EVENT_CONTROL_ACTIVATED,

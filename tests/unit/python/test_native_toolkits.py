@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -151,7 +152,7 @@ def test_a_program_selects_each_toolkit_once(request, tmp_path):
         assert result.returncode != 0 and "each toolkit module once" in result.stderr, (frontend, result.stderr)
 
 
-def build(source: Path, target: str, request, tmp_path: Path):
+def build(source: Path, target: str, request, tmp_path: Path, **options):
     result, plan = compile_plan(source, "reference", target, request)
     assert result.returncode == 0, result.stderr
     output = tmp_path / ("program.exe" if target.startswith("windows") else "program")
@@ -161,7 +162,7 @@ def build(source: Path, target: str, request, tmp_path: Path):
         output=output,
         frontend=tuple(frontend_command("reference", request)),
         optimization=0,
-        jobs=1,
+        **{"jobs": 1, **options},
     )
     return output, report
 
@@ -173,6 +174,26 @@ def test_the_plan_builder_links_a_loadable_module_beside_the_executable(request,
     assert report.toolkits == ["libbtrc-toolkit-fake.so"] and module.is_file()
     assert ctypes.CDLL(str(module)).fakeToolkitVersion() == 7
     assert subprocess.run([str(output)], timeout=C_COMPILE_TIMEOUT).returncode == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux: a toolkit module is built for a Linux target")
+def test_the_object_cache_keeps_a_module_objects_until_a_source_changes(request, tmp_path):
+    source = package(tmp_path / "package", FAKE)
+    options = {"object_cache": tmp_path / "objects", "jobs": 2}
+    _, first = build(source, "linux-x86_64", request, tmp_path, **options)
+    assert [unit.cache_status == "hit" for unit in first.toolkit_units] == [False, False]
+    output, again = build(source, "linux-x86_64", request, tmp_path, **options)
+    assert [unit.cache_status == "hit" for unit in again.toolkit_units] == [True, True]
+    assert ctypes.CDLL(str(output.parent / "libbtrc-toolkit-fake.so")).fakeToolkitVersion() == 7
+    fake = source.parent / "Toolkits/Fake.c"
+    fake.write_text(fake.read_text().replace("return 7;", "return 8;"))
+    (tmp_path / "changed").mkdir()
+    output, changed = build(source, "linux-x86_64", request, tmp_path / "changed", **options)
+    assert {Path(unit.source).name: unit.cache_status == "hit" for unit in changed.toolkit_units} == {
+        "Other.c": True,
+        "Fake.c": False,
+    }
+    assert ctypes.CDLL(str(output.parent / "libbtrc-toolkit-fake.so")).fakeToolkitVersion() == 8
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux: a toolkit module is built for a Linux target")
@@ -203,3 +224,14 @@ def test_the_reader_refuses_toolkits_for_other_targets(request, tmp_path):
     plan.write_text(json.dumps(document, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n")
     with pytest.raises(NativePlanError, match="toolkits require a linux or windows target"):
         NativePlanReader().read(plan)
+
+
+def test_the_linux_modules_know_every_symbol_by_its_names():
+    """Toolkits/SymbolNames.h is IconSymbols.btrc's set: each glyph's logical,
+    Apple and freedesktop names, in order."""
+    pattern = re.compile(r'IconSymbol\("([^"]*)", "([^"]*)", "([^"]*)"')
+    symbols = pattern.findall((REPO / "src/stdlib/UI/Icons/IconSymbols.btrc").read_text())
+    header = (REPO / "src/stdlib/UI/Native/Toolkits/SymbolNames.h").read_text()
+    table = re.findall(r'\{"([^"]*)", "([^"]*)", "([^"]*)"\}', header)
+    assert symbols
+    assert table == symbols

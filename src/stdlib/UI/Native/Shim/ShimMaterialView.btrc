@@ -18,6 +18,7 @@ class ShimMaterialView extends ShimNodeView implements IMaterialView {
 
 	public ShimMaterialView(ShimContext context, MaterialViewKind kind) {
 		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "MaterialView";
 		self._kind = kind;
 		self._control = btrcShimMaterialCreate((unsigned int)self.node().id, (int)kind);
 		if (self._control == null) { throw "Cannot create native material view"; }

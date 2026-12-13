@@ -58,7 +58,11 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView {
 	private bool _showsThrough = false;
 	private GPUPresentMode _presentMode = GPU_PRESENT_VSYNC;
 
-	public ShimGPUView(ShimContext context, bool capture) { self.adoptNode(ShimViewNode(context)); self._capture = capture; }
+	public ShimGPUView(ShimContext context, bool capture) {
+		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "GPUView";
+		self._capture = capture;
+	}
 
 	/* Composite this view's frames with premultiplied alpha from now on, so
 	 * a material placed before it shows where they are transparent. */

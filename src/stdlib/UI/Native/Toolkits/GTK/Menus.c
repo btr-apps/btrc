@@ -251,3 +251,39 @@ void btrcShimMenuDismiss(BtrcShimMenu* tree) {
 }
 
 void btrcGtkForgetWindowMenus(BtrcShimWindow* window) { dropPopup(window); }
+
+/* A toolbar's menu: the tree as it is each time the button opens it. GTK
+ * asks for the popup only while the button has none, so the model goes
+ * once the menu has closed and its choice, which follows the close, is in. */
+static gboolean forgetButtonMenu(gpointer data) {
+	GtkMenuButton* button = data;
+	gtk_menu_button_set_menu_model(button, NULL);
+	g_object_unref(button);
+	return G_SOURCE_REMOVE;
+}
+
+static void onButtonMenuClosed(GtkPopover* popover, gpointer data) {
+	(void)popover;
+	g_idle_add(forgetButtonMenu, g_object_ref(data));
+}
+
+static void buildButtonMenu(GtkMenuButton* button, gpointer data) {
+	BtrcShimMenu* tree = data;
+	BtrcShimControl* owner = g_object_get_data(G_OBJECT(button), "btrc-owner");
+	BtrcShimWindow* window = owner == NULL || btrcGtkControlClosed(owner) ? NULL : btrcGtkControlWindow(owner);
+	GSimpleActionGroup* group = g_simple_action_group_new();
+	GMenu* model = build(tree, 0, window == NULL ? 0u : window->id, "btrctool", group, NULL);
+	gtk_widget_insert_action_group(GTK_WIDGET(button), "btrctool", G_ACTION_GROUP(group));
+	g_object_unref(group);
+	gtk_menu_button_set_menu_model(button, G_MENU_MODEL(model));
+	g_object_unref(model);
+	GtkPopover* popover = gtk_menu_button_get_popover(button);
+	if (popover != NULL) { g_signal_connect_object(popover, "closed", G_CALLBACK(onButtonMenuClosed), button, 0); }
+}
+
+GtkWidget* btrcGtkMenuButton(BtrcShimMenu* tree, BtrcShimControl* owner) {
+	GtkWidget* button = gtk_menu_button_new();
+	g_object_set_data(G_OBJECT(button), "btrc-owner", owner);
+	if (tree != NULL) { gtk_menu_button_set_create_popup_func(GTK_MENU_BUTTON(button), buildButtonMenu, tree, NULL); }
+	return button;
+}

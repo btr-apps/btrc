@@ -104,7 +104,16 @@ case "$renderer" in
 esac
 command -v dbus-daemon >/dev/null || fail "dbus-daemon is not installed"
 
-session="$(mktemp -d "${TMPDIR:-/tmp}/btrc-headless.XXXXXX")"
+# The session's directory holds its sockets for the whole run, so it goes
+# where nothing else reaches: the user's own runtime directory when the caller
+# has one (0700, never swept like a shared /tmp), else the caller's TMPDIR.
+# Either way it is a fresh directory of this run alone.
+parent="${TMPDIR:-/tmp}"
+if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "$XDG_RUNTIME_DIR" && -O "$XDG_RUNTIME_DIR" && -w "$XDG_RUNTIME_DIR" ]] &&
+  [[ "$(stat -c %a "$XDG_RUNTIME_DIR" 2>/dev/null)" == 700 ]]; then
+  parent="$XDG_RUNTIME_DIR"
+fi
+session="$(mktemp -d "$parent/btrc-headless.XXXXXX")"
 # Started processes, stopped in reverse order: the command, the display, the
 # accessibility bus and last the session bus they all talk to.
 pids=()

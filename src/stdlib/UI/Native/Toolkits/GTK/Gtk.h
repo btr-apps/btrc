@@ -32,6 +32,8 @@
 
 #pragma GCC visibility push(hidden)
 #include "../../Shim/ShimToolkit.h"
+#include "../KineticScroll.h"
+#include "../WaylandFrames.h"
 
 struct BtrcShimWindow {
 	unsigned int id;
@@ -56,14 +58,35 @@ struct BtrcShimWindow {
 	int height;
 	int minimumWidth;
 	int minimumHeight;
-	/* The display link: a tick callback while frames are wanted. */
+	/* The display link (Window.c): whether it runs, the frame clock's tick
+	 * callback before the GPU surface exists, and the GPU surface's frames
+	 * thread after. That thread reads the refresh rate in millihertz and the
+	 * pixel density from here; the main thread keeps them. */
 	guint tick;
+	bool linked;
+	struct BtrcWaylandFrames* frames;
+	int frameRate;
+	double frameDensity;
+	/* A touchpad scroll under way, and the momentum after it, stepped by
+	 * a tick callback of its own. */
+	bool scrolling;
+	/* The fingers lifted and GTK has not yet said how fast they went. */
+	bool lifted;
+	BtrcKineticScroll kinetic;
+	guint kineticTick;
+	/* A touchpad pinch or swipe under way (BTRC_SHIM_EVENT_TOUCH_GESTURE). */
+	BtrcShimEvent gesture;
 	unsigned long long frameSequence;
 	/* Modes: on now, and asked for and not yet answered. */
 	bool fullScreen;
 	bool fullScreenAsked;
 	bool keyboardGrab;
 	bool keyboardGrabAsked;
+	/* Pointer lock, and on Wayland the keyboard grab too (WaylandModes.h). */
+	struct BtrcWaylandModes* modes;
+	/* The cursor the program set, shown again when the pointer is let go. */
+	GdkCursor* heldCursor;
+	bool pointerHidden;
 	/* A picture cursor, kept while it is shown. */
 	GdkTexture* cursorPicture;
 	double cursorScale;
@@ -108,6 +131,17 @@ void btrcGtkControlOnDestroy(BtrcShimControl* control, void (*release)(void* sta
 void* btrcGtkControlState(BtrcShimControl* control);
 /* Put another widget in the control's place; the control then holds it. */
 void btrcGtkControlReplaceWidget(BtrcShimControl* control, GtkWidget* widget);
+/* A control BTRC never places: a part of a composite view (a host, a
+ * toolbar), whose widget the view puts where it belongs. The control holds
+ * a reference to the widget until it is destroyed. */
+BtrcShimControl* btrcGtkControlNewPart(unsigned int id, GtkWidget* widget);
+unsigned int btrcGtkControlId(BtrcShimControl* control);
+/* The slot BTRC places, or NULL for a part. */
+GtkWidget* btrcGtkControlSlot(BtrcShimControl* control);
+void btrcGtkControlSetWindow(BtrcShimControl* control, BtrcShimWindow* window);
+/* Queues an event of the control with every field `event` sets, and the
+ * control's id and window. */
+void btrcGtkControlPushEvent(BtrcShimControl* control, BtrcShimEvent* event, const char* text);
 
 /* Canvas.c: the window's content, where each control sits in a slot at the
  * frame BTRC gave it, clipped to what its ancestors show. */
@@ -123,15 +157,26 @@ void btrcGtkCanvasSettle(GtkWidget* canvas);
 void btrcGtkCanvasSnapshotControls(GtkWidget* canvas, GtkSnapshot* snapshot);
 void btrcGtkCanvasSetPicture(GtkWidget* canvas, const unsigned char* pixels, int width, int height);
 void btrcGtkCanvasAwaitLayout(GtkWidget* canvas);
+void btrcGtkCanvasSetBase(GtkWidget* canvas, GtkWidget* base, GPtrArray* inner);
+void btrcGtkCanvasSetNatural(GtkWidget* canvas, int width, int height);
+void btrcGtkCanvasExtent(GtkWidget* canvas, int* width, int* height);
 
 /* Surface.c: the GPU surface below the window. */
 bool btrcGtkEnsureSurface(BtrcShimWindow* window);
 void btrcGtkPlaceSurface(BtrcShimWindow* window);
 void btrcGtkDestroySurface(BtrcShimWindow* window);
+/* Window.c: one display-link frame event, from any thread. */
+void btrcGtkDisplayFrame(BtrcShimWindow* window);
+/* Runs the display link the way the window can now: after the GPU surface
+ * comes or goes, or the window's monitor changes. */
+void btrcGtkLinkDisplay(BtrcShimWindow* window);
 
 /* Menus.c. */
 void btrcGtkAttachMenuBar(BtrcShimWindow* window);
 void btrcGtkForgetWindowMenus(BtrcShimWindow* window);
+/* A menu button showing `tree`, built afresh each time it opens, whose
+ * choices report as the window's menu (Menu.h). */
+GtkWidget* btrcGtkMenuButton(BtrcShimMenu* tree, BtrcShimControl* owner);
 
 /* External.c: runs the pollers other libraries registered. Returns how
  * long the loop may sleep for them in milliseconds, or -1 for as long as it
@@ -143,5 +188,14 @@ extern const BtrcShimCanvasFamily btrcGtkCanvasFamily;
 extern const BtrcShimSharedFrameFamily btrcGtkSharedFrameFamily;
 extern const BtrcShimExternalFamily btrcGtkExternalFamily;
 extern const BtrcShimPortalFamily btrcGtkPortalFamily;
+/* Views.c: the composite views. */
+extern const BtrcShimHostFamily btrcGtkHostFamily;
+extern const BtrcShimToolbarFamily btrcGtkToolbarFamily;
+extern const BtrcShimSplitFamily btrcGtkSplitFamily;
+extern const BtrcShimTableFamily btrcGtkTableFamily;
+extern const BtrcShimPopoverFamily btrcGtkPopoverFamily;
+extern const BtrcShimDialogFamily btrcGtkDialogFamily;
+extern const BtrcShimTabsFamily btrcGtkTabsFamily;
+extern const BtrcShimBackdropFamily btrcGtkBackdropFamily;
 #pragma GCC visibility pop
 #endif

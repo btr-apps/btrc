@@ -333,7 +333,10 @@ class ShimContainerView extends ShimNodeView {
 /* A plain grouping view: children are arranged by the consumer in points
  * from this view's top-left. No native drawing of its own. */
 class ShimContainer extends ShimContainerView implements IContainer {
-	public ShimContainer(ShimContext context) { self.adoptNode(ShimViewNode(context)); }
+	public ShimContainer(ShimContext context) {
+		self.adoptNode(ShimViewNode(context));
+		self.node().kind = "Container";
+	}
 
 	public void __del__() { if (self.node() != null && self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native container destroyed before subtree cleanup completed"; } }
 }
