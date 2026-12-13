@@ -1,0 +1,9 @@
+//! Goals coverage specs, deterministic playback, sandboxes, and MCP tools in
+//! one import (`import Library.Testing.Goals;`).
+
+import Library.Testing.Goals.GoalGraph;
+import Library.Testing.Goals.GoalManifest;
+import Library.Testing.Goals.GoalPlayer;
+import Library.Testing.Goals.GoalRunner;
+import Library.Testing.Goals.GoalSandbox;
+import Library.Testing.Goals.GoalsMCP;

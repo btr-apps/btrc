@@ -1,0 +1,7 @@
+//! Opt-in local session telemetry stored in a ring-pruned SQLite WAL database.
+//!
+//! Telemetry is off by default: recording methods check one boolean and return
+//! immediately when disabled. Enabling it (`Telemetry.setEnabled(true)` or
+//! `BTRC_TELEMETRY=1`) batches actions, navigation, errors, metrics, markers,
+//! and goal check results onto `TaskScheduler.shared()` so UI and audio threads
+//! never block on disk I/O. Nothing ever leaves the machine.

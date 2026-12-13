@@ -1,0 +1,657 @@
+//! Deterministic, non-destructive goal and journey player.
+//!
+//! Plays any `JourneySpec` (or registered programmatic `IGoalPlaybook`) step by
+//! step through `Library.Core.Commands` inside an isolated `GoalSandbox`, with
+//! no LLM in the loop. Supports both full-speed headless CI/eval runs
+//! (`paceMs = 0`) and watchable live UI playback (`paceMs > 0`, `pause()`,
+//! `resume()`, `step()`, `tick()`, `stop()`, and `IGoalPlayObserver` highlights),
+//! automatically recording a `playback` or `eval` session into `SessionStore`.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Command;
+import Library.Core.Commands;
+import Library.Core.Data.JSON;
+import Library.Core.Time.Timer;
+import Library.System.FileSystem;
+import Library.System.Telemetry.SessionRecorder;
+import Library.System.Telemetry.SessionStore;
+import Library.Testing.Goals.GoalManifest;
+import Library.Testing.Goals.GoalSandbox;
+
+/// Lifecycle state of a `GoalPlayer`.
+enum GoalPlayState {
+	/// No journey is currently loaded or running.
+	GOAL_PLAY_IDLE = 0,
+	/// A journey is actively stepping.
+	GOAL_PLAY_RUNNING = 1,
+	/// Playback is paused between steps.
+	GOAL_PLAY_PAUSED = 2,
+	/// All steps completed and passed assertions.
+	GOAL_PLAY_COMPLETED = 3,
+	/// A step failed its expectation or threw.
+	GOAL_PLAY_FAILED = 4,
+	/// Playback was cancelled explicitly via `stop()`.
+	GOAL_PLAY_STOPPED = 5
+};
+
+/// String conversions for `GoalPlayState`.
+class GoalPlayStates {
+	/// Canonical name for `state`.
+	class string name(GoalPlayState state) {
+		if (state == GOAL_PLAY_RUNNING) { return "running"; }
+		if (state == GOAL_PLAY_PAUSED) { return "paused"; }
+		if (state == GOAL_PLAY_COMPLETED) { return "completed"; }
+		if (state == GOAL_PLAY_FAILED) { return "failed"; }
+		if (state == GOAL_PLAY_STOPPED) { return "stopped"; }
+		return "idle";
+	}
+}
+
+/// Notification payload emitted before and after each played step.
+class GoalStepEvent {
+	/// Journey identifier being played.
+	public string journeyId;
+	/// Scenario variant being played.
+	public string variant;
+	/// Zero-based index of the step.
+	public int stepIndex;
+	/// Total number of steps in this playback run.
+	public int totalSteps;
+	/// Action or command name invoked by this step.
+	public string action;
+	/// Display label for UI highlights.
+	public string label;
+	/// Whether the step succeeded (meaningful in `onStepFinished`).
+	public bool ok;
+	/// Step execution duration in microseconds.
+	public long long durationUs;
+	/// Failure message or summary.
+	public string message;
+
+	/// Builds a step event.
+	public GoalStepEvent(string journeyId, string variant, int stepIndex, int totalSteps, string action, string label = "", bool ok = true, long long durationUs = 0LL, string message = "") {
+		self.journeyId = journeyId;
+		self.variant = variant;
+		self.stepIndex = stepIndex;
+		self.totalSteps = totalSteps;
+		self.action = action;
+		self.label = label.isEmpty() ? action : label;
+		self.ok = ok;
+		self.durationUs = durationUs;
+		self.message = message;
+	}
+
+	/// Serializes this step event to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("journeyId", JSONValue.makeString(self.journeyId));
+		obj.set("variant", JSONValue.makeString(self.variant));
+		obj.set("stepIndex", JSONValue.makeInt(self.stepIndex));
+		obj.set("totalSteps", JSONValue.makeInt(self.totalSteps));
+		obj.set("action", JSONValue.makeString(self.action));
+		obj.set("label", JSONValue.makeString(self.label));
+		obj.set("ok", JSONValue.makeBool(self.ok));
+		obj.set("durationUs", JSONValue.makeIntegral((double)self.durationUs));
+		obj.set("message", JSONValue.makeString(self.message));
+		return obj;
+	}
+}
+
+/// Summary of one completed, failed, or stopped playback run.
+class GoalPlayResult {
+	/// Journey identifier.
+	public string journeyId;
+	/// Variant name.
+	public string variant;
+	/// Recorded telemetry session identifier, or `""` when no store was attached.
+	public string sessionId;
+	/// Terminal playback state.
+	public GoalPlayState state;
+	/// Number of steps executed.
+	public int stepsRun;
+	/// Number of steps that passed.
+	public int stepsPassed;
+	/// Number of steps that failed.
+	public int stepsFailed;
+	/// Total playback duration in milliseconds.
+	public long long durationMs;
+	/// First failure explanation, or `""`.
+	public string error;
+	/// Check results recorded during this run.
+	public Vector<CheckResultRecord> checks = [];
+
+	/// Builds a playback result.
+	public GoalPlayResult(string journeyId, string variant, string sessionId, GoalPlayState state, int stepsRun = 0, int stepsPassed = 0, int stepsFailed = 0, long long durationMs = 0LL, string error = "") {
+		self.journeyId = journeyId;
+		self.variant = variant;
+		self.sessionId = sessionId;
+		self.state = state;
+		self.stepsRun = stepsRun;
+		self.stepsPassed = stepsPassed;
+		self.stepsFailed = stepsFailed;
+		self.durationMs = durationMs;
+		self.error = error;
+		self.checks = [];
+	}
+
+	/// True when playback completed with zero failed steps.
+	public bool succeeded() { return self.state == GOAL_PLAY_COMPLETED && self.stepsFailed == 0; }
+
+	/// Serializes this result to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("journeyId", JSONValue.makeString(self.journeyId));
+		obj.set("variant", JSONValue.makeString(self.variant));
+		obj.set("sessionId", JSONValue.makeString(self.sessionId));
+		obj.set("state", JSONValue.makeString(GoalPlayStates.name(self.state)));
+		obj.set("succeeded", JSONValue.makeBool(self.succeeded()));
+		obj.set("stepsRun", JSONValue.makeInt(self.stepsRun));
+		obj.set("stepsPassed", JSONValue.makeInt(self.stepsPassed));
+		obj.set("stepsFailed", JSONValue.makeInt(self.stepsFailed));
+		obj.set("durationMs", JSONValue.makeIntegral((double)self.durationMs));
+		if (!self.error.isEmpty()) { obj.set("error", JSONValue.makeString(self.error)); }
+		var arr = JSONValue.makeArray();
+		for c in self.checks { arr.push(c.toJSON()); }
+		obj.set("checks", arr);
+		return obj;
+	}
+}
+
+/// Listener notified as a `GoalPlayer` steps through a journey (for UI highlights).
+interface IGoalPlayObserver {
+	/// Called immediately before executing `event.stepIndex`.
+	void onStepStarted(GoalStepEvent event);
+	/// Called immediately after executing `event.stepIndex`.
+	void onStepFinished(GoalStepEvent event);
+	/// Called once playback finishes, fails, or stops.
+	void onPlaybackFinished(GoalPlayResult result);
+}
+
+/// Programmatic playback hook for rich direct-manipulation journeys that go
+/// beyond declarative command steps.
+interface IGoalPlaybook {
+	/// The journey ID this playbook handles.
+	string journeyId();
+	/// Runs the journey non-destructively inside `sandbox`.
+	///
+	/// @param sandbox isolated private workspace copied from the journey's fixture
+	/// @param commands application command dispatcher
+	/// @param recorder active telemetry recorder for emitting events and check results
+	/// @param variant requested scenario variant
+	/// @returns true when the journey succeeded
+	@blocking(io) bool play(GoalSandbox sandbox, Commands commands, SessionRecorder recorder, string variant);
+}
+
+/// Options controlling one playback run of a journey or action.
+class GoalPlayOptions {
+	/// Scenario variant to execute.
+	public string variant = "default";
+	/// Delay between steps in milliseconds (`0` = full-speed CI/eval; `> 0` = watchable UI playback).
+	public int paceMs = 0;
+	/// Optional base directory used to resolve relative `fixture` paths in `goals.toml`.
+	public string fixtureRoot = "";
+	/// Session kind written into `SessionStore` (`SESSION_KIND_PLAYBACK` or `SESSION_KIND_EVAL`).
+	public SessionKind sessionKind = SESSION_KIND_PLAYBACK;
+	/// Whether to automatically verify undo/redo round-trip for `COMMAND_EDIT` steps.
+	public bool recordUndoCheck = true;
+	/// Whether to halt immediately on the first failed step.
+	public bool stopOnFailure = true;
+
+	/// Builds default playback options.
+	public GoalPlayOptions(string variant = "default", int paceMs = 0, SessionKind sessionKind = SESSION_KIND_PLAYBACK) {
+		self.variant = variant.isEmpty() ? "default" : variant;
+		self.paceMs = paceMs < 0 ? 0 : paceMs;
+		self.sessionKind = sessionKind;
+	}
+}
+
+/// Executes journeys deterministically through `Core.Commands` inside a `GoalSandbox`.
+class GoalPlayer {
+	private GoalManifest _manifest;
+	private Commands _commands;
+	private SessionStore? _store;
+	private Map<string, IGoalPlaybook> _playbooks = {};
+	private Vector<IGoalPlayObserver> _observers = [];
+	private GoalPlayState _state = GOAL_PLAY_IDLE;
+	private string _journeyId = "";
+	private string _variant = "default";
+	private int _paceMs = 0;
+	private bool _recordUndoCheck = true;
+	private bool _stopOnFailure = true;
+	private Vector<GoalStepSpec> _steps = [];
+	private int _cursor = 0;
+	private int _stepsRun = 0;
+	private int _stepsPassed = 0;
+	private int _stepsFailed = 0;
+	private long long _startedMonoMs = 0LL;
+	private long long _lastStepMonoMs = 0LL;
+	private string _error = "";
+	private Vector<CheckResultRecord> _checks = [];
+	private GoalSandbox? _sandbox = null;
+	private bool _ownsSandbox = true;
+	private SessionRecorder? _recorder = null;
+	private GoalPlayResult? _lastResult = null;
+
+	/// Creates a player bound to `manifest`, `commands`, and an optional `SessionStore`.
+	///
+	/// @param manifest parsed `goals.toml` manifest
+	/// @param commands application command dispatcher
+	/// @param store optional local telemetry store for recording playback/eval sessions
+	public GoalPlayer(GoalManifest manifest, Commands commands, SessionStore? store = null) {
+		self._manifest = manifest;
+		self._commands = commands;
+		self._store = store;
+		self._playbooks = {};
+		self._observers = [];
+		self._steps = [];
+		self._checks = [];
+	}
+
+	/// Current playback state.
+	public GoalPlayState state() { return self._state; }
+
+	/// Active journey identifier, or `""` when idle.
+	public string currentJourney() { return self._journeyId; }
+
+	/// Zero-based index of the next step to execute.
+	public int currentStepIndex() { return self._cursor; }
+
+	/// Total steps in the active journey.
+	public int totalSteps() { return self._steps.length; }
+
+	/// Active isolated sandbox for the current run, or null when running in-memory.
+	public GoalSandbox? activeSandbox() { return self._sandbox; }
+
+	/// Registers a programmatic playbook for a journey ID.
+	public void registerPlaybook(IGoalPlaybook playbook) { self._playbooks.put(playbook.journeyId(), playbook); }
+
+	/// Adds a playback observer for live UI highlights or logging.
+	public void observe(IGoalPlayObserver observer) { self._observers.push(observer); }
+
+	/// Removes a previously added observer.
+	public bool forget(IGoalPlayObserver observer) {
+		int idx = self._observers.indexOf(observer);
+		if (idx < 0) { return false; }
+		self._observers.remove(idx);
+		return true;
+	}
+
+	private string resolveFixture(string fixture, string fixtureRoot) {
+		if (fixture.isEmpty()) { return ""; }
+		if (PathTools.isAbsolute(fixture) || fixtureRoot.isEmpty()) { return fixture; }
+		return PathTools.join(fixtureRoot, fixture);
+	}
+
+	private void recordAndCollectCheck(string nodeId, CheckKind kind, CheckStatus status, string summary, string metricsJson = "{}") {
+		var rec = self._recorder;
+		string sid = rec != null ? rec.sessionId() : "";
+		var item = CheckResultRecord(sid, nodeId, self._variant, kind, status, summary, metricsJson, "");
+		self._checks.push(item);
+		if (rec != null) { rec.recordCheck(nodeId, self._variant, kind, status, summary, metricsJson, ""); }
+	}
+
+	private Vector<GoalStepSpec> buildStepPlan(JourneySpec journey) {
+		if (!journey.steps.isEmpty()) { return journey.steps; }
+		Vector<GoalStepSpec> plan = [];
+		for aid in journey.actions {
+			ActionSpec? act = self._manifest.findAction(aid);
+			if (act != null && !act.steps.isEmpty()) {
+				for st in act.steps { plan.push(st); }
+			} else {
+				string cmd = act != null ? act.command : aid;
+				plan.push(GoalStepSpec(cmd, "{}"));
+			}
+		}
+		return plan;
+	}
+
+	private string resolveCommandName(string actionOrCommand) {
+		ActionSpec? act = self._manifest.findAction(actionOrCommand);
+		return act != null ? act.command : actionOrCommand;
+	}
+
+	private string resolveActionId(string actionOrCommand) {
+		ActionSpec? act = self._manifest.findAction(actionOrCommand);
+		return act != null ? act.id : actionOrCommand;
+	}
+
+	private bool checkExpectedValue(JSONValue? result, string expectKey, string expectValue) {
+		if (expectKey.isEmpty()) { return true; }
+		if (result == null) { return false; }
+		if (expectKey == "$") {
+			return result.isString() ? result.asString() == expectValue : result.stringify() == expectValue;
+		}
+		if (!result.isObject() || !result.has(expectKey)) { return false; }
+		var field = result.get(expectKey);
+		return field.isString() ? field.asString() == expectValue : field.stringify() == expectValue;
+	}
+
+	private GoalPlayResult finalizePlayback(GoalPlayState terminalState) {
+		self._state = terminalState;
+		long long elapsedMs = MonotonicClock.milliseconds() - self._startedMonoMs;
+		if (elapsedMs < 0LL) { elapsedMs = 0LL; }
+		bool journeyOk = terminalState == GOAL_PLAY_COMPLETED && self._stepsFailed == 0;
+		if (!self._journeyId.isEmpty() && terminalState != GOAL_PLAY_STOPPED) {
+			string summary = journeyOk ? f"completed {self._stepsPassed}/{self._stepsRun} steps" : (self._error.isEmpty() ? "journey playback failed" : self._error);
+			var metrics = JSONValue.makeObject();
+			metrics.set("stepsRun", JSONValue.makeInt(self._stepsRun));
+			metrics.set("stepsPassed", JSONValue.makeInt(self._stepsPassed));
+			metrics.set("durationMs", JSONValue.makeIntegral((double)elapsedMs));
+			self.recordAndCollectCheck(self._journeyId, CHECK_TRUTH, journeyOk ? CHECK_STATUS_PASS : CHECK_STATUS_FAIL, summary, metrics.stringify());
+		}
+
+		var rec = self._recorder;
+		string sid = rec != null ? rec.sessionId() : "";
+		self._recorder = null;
+		if (rec != null) {
+			rec.detachCommands(self._commands);
+			rec.close();
+		}
+		var sb = self._sandbox;
+		bool ownsSb = self._ownsSandbox;
+		self._sandbox = null;
+		self._ownsSandbox = true;
+		if (sb != null && ownsSb) { sb.closeAsync(); }
+
+		var result = GoalPlayResult(self._journeyId, self._variant, sid, terminalState, self._stepsRun, self._stepsPassed, self._stepsFailed, elapsedMs, self._error);
+		for c in self._checks { result.checks.push(c); }
+		self._lastResult = result;
+		for obs in self._observers { obs.onPlaybackFinished(result); }
+		return result;
+	}
+
+	/// Starts step-by-step playback of `journeyId` inside a caller-provided `sandbox`
+	/// (or in-memory when `sandbox` is null).
+	///
+	/// Non-blocking and safe to call from UI or MCP command handlers.
+	///
+	/// @param journeyId journey identifier in `goals.toml`
+	/// @param sandbox optional isolated sandbox for this playback run
+	/// @param options playback options
+	/// @param ownsSandbox whether the player schedules `sandbox.closeAsync()` on completion/stop
+	/// @returns true when playback started cleanly
+	public bool startInSandbox(string journeyId, GoalSandbox? sandbox, GoalPlayOptions options = GoalPlayOptions(), bool ownsSandbox = true) {
+		if (self._state == GOAL_PLAY_RUNNING || self._state == GOAL_PLAY_PAUSED) { self.stop(); }
+		JourneySpec? journey = self._manifest.findJourney(journeyId);
+		if (journey == null) {
+			if (sandbox != null && ownsSandbox) { sandbox.closeAsync(); }
+			self._error = f"unknown journey '{journeyId}'";
+			self._state = GOAL_PLAY_FAILED;
+			return false;
+		}
+		var sessionOpts = SessionOptions(self._manifest.app, options.sessionKind);
+		sessionOpts.version = self._manifest.version;
+		sessionOpts.userGoal = f"journey:{journeyId}";
+		sessionOpts.useAsyncScheduler = false;
+		SessionRecorder recorder = SessionRecorder.disabled(self._manifest.app, options.sessionKind);
+		var store = self._store;
+		if (store != null) {
+			recorder = SessionRecorder.open(sessionOpts, SQLiteSessionSink(store, false));
+			recorder.attachCommands(self._commands);
+		}
+		self._sandbox = sandbox;
+		self._ownsSandbox = ownsSandbox;
+		self._recorder = recorder;
+		self._journeyId = journeyId;
+		self._variant = options.variant;
+		self._paceMs = options.paceMs;
+		self._recordUndoCheck = options.recordUndoCheck;
+		self._stopOnFailure = options.stopOnFailure;
+		self._steps = self.buildStepPlan(journey);
+		self._cursor = 0;
+		self._stepsRun = 0;
+		self._stepsPassed = 0;
+		self._stepsFailed = 0;
+		self._error = "";
+		self._checks = [];
+		self._startedMonoMs = MonotonicClock.milliseconds();
+		self._lastStepMonoMs = 0LL;
+		self._state = GOAL_PLAY_RUNNING;
+		return true;
+	}
+
+	/// Starts step-by-step declarative playback of `journeyId` without blocking
+	/// on filesystem sandbox creation. Safe for UI and MCP command handlers.
+	///
+	/// @param journeyId journey identifier in `goals.toml`
+	/// @param options playback options
+	/// @returns true when playback started cleanly
+	public bool startDeclared(string journeyId, GoalPlayOptions options = GoalPlayOptions()) { return self.startInSandbox(journeyId, null, options, false); }
+
+	/// Starts step-by-step playback of `journeyId` inside a fresh empty `GoalSandbox`.
+	///
+	/// @param journeyId journey identifier in `goals.toml`
+	/// @param options playback options
+	/// @returns true when playback started cleanly
+	@blocking(io)
+	public bool startEmpty(string journeyId, GoalPlayOptions options = GoalPlayOptions()) {
+		if (self._manifest.findJourney(journeyId) == null) {
+			self._error = f"unknown journey '{journeyId}'";
+			self._state = GOAL_PLAY_FAILED;
+			return false;
+		}
+		return self.startInSandbox(journeyId, GoalSandbox.openEmpty(self._manifest.app), options, true);
+	}
+
+	/// Starts step-by-step playback of `journeyId` inside a fresh `GoalSandbox`,
+	/// copying any configured seed fixture into the sandbox.
+	///
+	/// Call `step()` directly or `tick(MonotonicClock.milliseconds())` from a UI
+	/// loop to advance steps at `options.paceMs`.
+	///
+	/// @param journeyId journey identifier in `goals.toml`
+	/// @param options playback options
+	/// @returns true when playback started cleanly
+	@blocking(io)
+	public bool start(string journeyId, GoalPlayOptions options = GoalPlayOptions()) {
+		JourneySpec? journey = self._manifest.findJourney(journeyId);
+		if (journey == null) {
+			self._error = f"unknown journey '{journeyId}'";
+			self._state = GOAL_PLAY_FAILED;
+			return false;
+		}
+		string fixturePath = self.resolveFixture(journey.fixture, options.fixtureRoot);
+		var sandbox = GoalSandbox.open(self._manifest.app, fixturePath);
+		return self.startInSandbox(journeyId, sandbox, options, true);
+	}
+
+	/// Pauses paced playback between steps.
+	public void pause() {
+		if (self._state == GOAL_PLAY_RUNNING) { self._state = GOAL_PLAY_PAUSED; }
+	}
+
+	/// Resumes paused playback.
+	public void resume() {
+		if (self._state == GOAL_PLAY_PAUSED) { self._state = GOAL_PLAY_RUNNING; }
+	}
+
+	/// Stops active playback immediately, flushes telemetry, and destroys the sandbox.
+	///
+	/// @returns the stopped playback result
+	public GoalPlayResult stop() {
+		if (self._state != GOAL_PLAY_RUNNING && self._state != GOAL_PLAY_PAUSED) {
+			return GoalPlayResult(self._journeyId, self._variant, "", self._state, self._stepsRun, self._stepsPassed, self._stepsFailed, 0LL, self._error);
+		}
+		return self.finalizePlayback(GOAL_PLAY_STOPPED);
+	}
+
+	/// Executes the next single step of the active journey.
+	///
+	/// @returns true if playback still has remaining steps after this step
+	public bool step() {
+		if (self._state != GOAL_PLAY_RUNNING && self._state != GOAL_PLAY_PAUSED) { return false; }
+		if (self._cursor >= self._steps.length) {
+			self.finalizePlayback(self._stepsFailed == 0 ? GOAL_PLAY_COMPLETED : GOAL_PLAY_FAILED);
+			return false;
+		}
+		int idx = self._cursor;
+		var spec = self._steps.get(idx);
+		string cmdName = self.resolveCommandName(spec.action);
+		string actionId = self.resolveActionId(spec.action);
+		var startEvent = GoalStepEvent(self._journeyId, self._variant, idx, self._steps.length, cmdName, spec.label, true, 0LL, "");
+		for obs in self._observers { obs.onStepStarted(startEvent); }
+
+		long long t0 = MonotonicClock.nanoseconds();
+		JSONValue args = JSONValue.parse(spec.argsJson);
+		bool ok = true;
+		string msg = "";
+		if (args.isError() || !args.isObject()) {
+			ok = false;
+			msg = f"step {idx} ({cmdName}) has invalid JSON args";
+		} else {
+			long long revBefore = self._commands.revision;
+			var outcome = self._commands.invoke(cmdName, args, COMMAND_SOURCE_SCRIPT);
+			bool invokedOk = outcome.kind == OUTCOME_DONE || outcome.kind == OUTCOME_PENDING;
+			if (invokedOk != spec.expectOk) {
+				ok = false;
+				msg = f"step {idx} ({cmdName}) expected ok={spec.expectOk}, got {outcome.reason}";
+			} else if (invokedOk && !self.checkExpectedValue(outcome.result, spec.expectKey, spec.expectValue)) {
+				ok = false;
+				msg = f"step {idx} ({cmdName}) result mismatch for key '{spec.expectKey}'";
+			}
+
+			var entry = self._commands.registry.entry(cmdName);
+			if (ok && self._recordUndoCheck && entry != null && entry.spec.kind == COMMAND_EDIT && self._commands.revision > revBefore) {
+				var undone = self._commands.invoke("history.undo", null, COMMAND_SOURCE_SCRIPT);
+				bool undoOk = undone.kind == OUTCOME_DONE;
+				var redone = undoOk ? self._commands.invoke("history.redo", null, COMMAND_SOURCE_SCRIPT) : CommandOutcome.rejected("undo failed");
+				bool redoOk = undoOk && redone.kind == OUTCOME_DONE;
+				if (redoOk) {
+					self.recordAndCollectCheck(actionId, CHECK_UNDO, CHECK_STATUS_PASS, "undo/redo round-trip passed");
+				} else {
+					self.recordAndCollectCheck(actionId, CHECK_UNDO, CHECK_STATUS_FAIL, f"undo/redo failed: {undone.reason} {redone.reason}");
+					ok = false;
+					msg = f"step {idx} ({cmdName}) failed undo/redo round-trip";
+				}
+			}
+		}
+
+		long long durationUs = (MonotonicClock.nanoseconds() - t0) / 1000LL;
+		if (durationUs < 0LL) { durationUs = 0LL; }
+		self._stepsRun++;
+		if (ok) {
+			self._stepsPassed++;
+			self.recordAndCollectCheck(actionId, CHECK_TRUTH, CHECK_STATUS_PASS, f"step {idx} passed");
+		} else {
+			self._stepsFailed++;
+			if (self._error.isEmpty()) { self._error = msg; }
+			self.recordAndCollectCheck(actionId, CHECK_TRUTH, CHECK_STATUS_FAIL, msg);
+		}
+		self._cursor++;
+		self._lastStepMonoMs = MonotonicClock.milliseconds();
+
+		var endEvent = GoalStepEvent(self._journeyId, self._variant, idx, self._steps.length, cmdName, spec.label, ok, durationUs, msg);
+		for obs in self._observers { obs.onStepFinished(endEvent); }
+
+		if ((!ok && self._stopOnFailure) || self._cursor >= self._steps.length) {
+			self.finalizePlayback(self._stepsFailed == 0 ? GOAL_PLAY_COMPLETED : GOAL_PLAY_FAILED);
+			return false;
+		}
+		return true;
+	}
+
+	/// Advances watchable live playback by at most one step when `paceMs` has elapsed.
+	///
+	/// @param nowMs current monotonic time in milliseconds (`MonotonicClock.milliseconds()`)
+	/// @returns true when a step executed
+	public bool tick(long long nowMs) {
+		if (self._state != GOAL_PLAY_RUNNING) { return false; }
+		if (self._lastStepMonoMs > 0LL && nowMs - self._lastStepMonoMs < (long long)self._paceMs) { return false; }
+		self.step();
+		return true;
+	}
+
+	/// Runs all declarative steps of `journeyId` immediately at full speed
+	/// without blocking on disk I/O or sleeping. Non-blocking and MCP-safe.
+	///
+	/// @param journeyId journey identifier in `goals.toml`
+	/// @param options playback options
+	/// @returns final `GoalPlayResult`
+	public GoalPlayResult playImmediate(string journeyId, GoalPlayOptions options = GoalPlayOptions()) {
+		if (!self.startDeclared(journeyId, options)) {
+			return GoalPlayResult(journeyId, options.variant, "", GOAL_PLAY_FAILED, 0, 0, 1, 0LL, self._error);
+		}
+		while (self._state == GOAL_PLAY_RUNNING) {
+			self.step();
+		}
+		var saved = self._lastResult;
+		if (saved != null) { return saved; }
+		return GoalPlayResult(self._journeyId, self._variant, "", self._state, self._stepsRun, self._stepsPassed, self._stepsFailed, 0LL, self._error);
+	}
+
+	/// Plays an entire journey (or registered `IGoalPlaybook`) to completion
+	/// inside a private `GoalSandbox` and cleans up synchronously before returning.
+	///
+	/// @param journeyId journey identifier in `goals.toml`
+	/// @param options playback options (`paceMs = 0` for full-speed CI/eval)
+	/// @returns final `GoalPlayResult`
+	@blocking(io, threadWait)
+	public GoalPlayResult playAll(string journeyId, GoalPlayOptions options = GoalPlayOptions()) {
+		if (self._playbooks.has(journeyId)) {
+			JourneySpec? journey = self._manifest.findJourney(journeyId);
+			string fixturePath = journey != null ? self.resolveFixture(journey.fixture, options.fixtureRoot) : "";
+			var sandbox = GoalSandbox.open(self._manifest.app, fixturePath);
+			try {
+				var sessionOpts = SessionOptions(self._manifest.app, options.sessionKind);
+				sessionOpts.version = self._manifest.version;
+				sessionOpts.userGoal = f"journey:{journeyId}";
+				sessionOpts.useAsyncScheduler = false;
+				SessionRecorder recorder = SessionRecorder.disabled(self._manifest.app, options.sessionKind);
+				var store = self._store;
+				if (store != null) {
+					recorder = SessionRecorder.open(sessionOpts, SQLiteSessionSink(store, false));
+					recorder.attachCommands(self._commands);
+				}
+				self._journeyId = journeyId;
+				self._variant = options.variant;
+				self._recorder = recorder;
+				self._sandbox = sandbox;
+				self._ownsSandbox = false;
+				self._checks = [];
+				self._stepsRun = 1;
+				self._stepsPassed = 0;
+				self._stepsFailed = 0;
+				self._error = "";
+				self._startedMonoMs = MonotonicClock.milliseconds();
+				bool ok = false;
+				try {
+					ok = self._playbooks.get(journeyId).play(sandbox, self._commands, recorder, options.variant);
+				} catch (string error) {
+					ok = false;
+					self._error = error;
+				}
+				if (ok) { self._stepsPassed = 1; } else { self._stepsFailed = 1; }
+				return self.finalizePlayback(ok ? GOAL_PLAY_COMPLETED : GOAL_PLAY_FAILED);
+			} finally {
+				sandbox.close();
+			}
+		}
+
+		JourneySpec? journey = self._manifest.findJourney(journeyId);
+		if (journey == null) {
+			self._error = f"unknown journey '{journeyId}'";
+			self._state = GOAL_PLAY_FAILED;
+			return GoalPlayResult(journeyId, options.variant, "", GOAL_PLAY_FAILED, 0, 0, 1, 0LL, self._error);
+		}
+		string fixturePath = self.resolveFixture(journey.fixture, options.fixtureRoot);
+		var sandbox = GoalSandbox.open(self._manifest.app, fixturePath);
+		try {
+			if (!self.startInSandbox(journeyId, sandbox, options, false)) {
+				return GoalPlayResult(journeyId, options.variant, "", GOAL_PLAY_FAILED, 0, 0, 1, 0LL, self._error);
+			}
+			while (self._state == GOAL_PLAY_RUNNING) {
+				int stepIdx = self._cursor;
+				int stepWait = stepIdx < self._steps.length ? self._steps.get(stepIdx).waitMs : 0;
+				bool more = self.step();
+				int sleepFor = stepWait > options.paceMs ? stepWait : options.paceMs;
+				if (more && sleepFor > 0) { Timer.sleepMillis(sleepFor); }
+			}
+			var saved = self._lastResult;
+			if (saved != null) { return saved; }
+			return GoalPlayResult(self._journeyId, self._variant, "", self._state, self._stepsRun, self._stepsPassed, self._stepsFailed, 0LL, self._error);
+		} finally {
+			sandbox.close();
+		}
+	}
+}

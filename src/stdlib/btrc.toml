@@ -44,8 +44,10 @@ System_IPC = { path = "System/IPC" }
 System_Platform = { path = "System/Platform" }
 System_Power = { path = "System/Power" }
 System_Process = { path = "System/Process" }
+System_Telemetry = { path = "System/Telemetry" }
 System_Terminal = { path = "System/Terminal" }
 Testing = { path = "Testing" }
+Testing_Goals = { path = "Testing/Goals" }
 UI_Canvas = { path = "UI/Canvas" }
 UI_Collections = { path = "UI/Collections" }
 UI_Declarative = { path = "UI/Declarative" }

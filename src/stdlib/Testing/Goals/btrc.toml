@@ -1,0 +1,13 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_testing_goals"
+exports = ["GoalGraph", "GoalManifest", "GoalPlayer", "GoalRunner", "GoalSandbox", "Goals", "GoalsMCP"]
+
+[dependencies]
+Core = { path = "../../Core" }
+Interop_MCP = { path = "../../Interop/MCP" }
+System_Concurrency = { path = "../../System/Concurrency" }
+System_FileSystem = { path = "../../System/FileSystem" }
+System_Platform = { path = "../../System/Platform" }
+System_Telemetry = { path = "../../System/Telemetry" }

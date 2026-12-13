@@ -1,0 +1,201 @@
+//! Standard MCP and command-palette commands for `Library.Testing.Goals` and
+//! `Library.System.Telemetry`.
+//!
+//! Calling `GoalsMCP.attach(commands, manifest, player, store)` adds six
+//! standard commands to `commands.registry`, automatically exposing them over
+//! `MCPServer`, CLI bridges, and in-app Debug menus:
+//! - `goals.tree`
+//! - `goals.gaps`
+//! - `goals.play`
+//! - `goals.stop`
+//! - `telemetry.sessions`
+//! - `telemetry.inspect`
+
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Arguments;
+import Library.Core.Commands.Command;
+import Library.Core.Commands;
+import Library.Core.Data.JSON;
+import Library.System.Telemetry.SessionStore;
+import Library.Testing.Goals.GoalGraph;
+import Library.Testing.Goals.GoalManifest;
+import Library.Testing.Goals.GoalPlayer;
+
+/// MCP query handler implementing `goals.tree`.
+class GoalsTreeQuery implements IQuery {
+	private Commands _commands;
+	private GoalManifest _manifest;
+	private SessionStore _store;
+
+	/// Creates a `goals.tree` query handler.
+	public GoalsTreeQuery(Commands commands, GoalManifest manifest, SessionStore store) {
+		self._commands = commands;
+		self._manifest = manifest;
+		self._store = store;
+	}
+
+	/// Evaluates and returns the full goal coverage tree as JSON.
+	public JSONValue read(CommandArguments args) {
+		var latest = self._store.query().latestChecks(self._manifest.app);
+		return GoalGraph(self._manifest).evaluate(latest, self._commands).toJSON();
+	}
+}
+
+/// MCP query handler implementing `goals.gaps`.
+class GoalsGapsQuery implements IQuery {
+	private Commands _commands;
+	private GoalManifest _manifest;
+	private SessionStore _store;
+
+	/// Creates a `goals.gaps` query handler.
+	public GoalsGapsQuery(Commands commands, GoalManifest manifest, SessionStore store) {
+		self._commands = commands;
+		self._manifest = manifest;
+		self._store = store;
+	}
+
+	/// Evaluates and returns all failing or uncovered checks and validation issues.
+	public JSONValue read(CommandArguments args) {
+		var latest = self._store.query().latestChecks(self._manifest.app);
+		var report = GoalGraph(self._manifest).evaluate(latest, self._commands);
+		var out = JSONValue.makeObject();
+		out.set("app", JSONValue.makeString(report.app));
+		out.set("green", JSONValue.makeBool(report.isGreen()));
+		out.set("overall", report.overall.toJSON());
+		var gapsArr = JSONValue.makeArray();
+		for cell in report.gaps() { gapsArr.push(cell.toJSON()); }
+		out.set("gaps", gapsArr);
+		var valArr = JSONValue.makeArray();
+		for issue in report.validationIssues { valArr.push(issue.toJSON()); }
+		out.set("validationIssues", valArr);
+		return out;
+	}
+}
+
+/// MCP command handler implementing `goals.play`.
+class GoalsPlayCommand implements ICommand {
+	private GoalPlayer _player;
+	private string _fixtureRoot;
+
+	/// Creates a `goals.play` command handler.
+	public GoalsPlayCommand(GoalPlayer player, string fixtureRoot) {
+		self._player = player;
+		self._fixtureRoot = fixtureRoot;
+	}
+
+	/// Always enabled.
+	public CommandAvailability availability(CommandArguments? args) { return CommandAvailability.enabled(); }
+
+	/// Starts paced playback (`paceMs > 0`) or executes immediate playback (`paceMs == 0`).
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		string journeyId = args.text("journey");
+		string variant = args.has("variant") ? args.text("variant") : "default";
+		int paceMs = args.has("paceMs") ? (int)args.integer("paceMs") : 0;
+		var opts = GoalPlayOptions(variant, paceMs, paceMs == 0 ? SESSION_KIND_EVAL : SESSION_KIND_PLAYBACK);
+		opts.fixtureRoot = self._fixtureRoot;
+		if (paceMs > 0) {
+			bool started = self._player.startDeclared(journeyId, opts);
+			if (!started) { return CommandResult.refuse(f"cannot start journey '{journeyId}'"); }
+			var status = JSONValue.makeObject();
+			status.set("journeyId", JSONValue.makeString(journeyId));
+			status.set("variant", JSONValue.makeString(variant));
+			status.set("state", JSONValue.makeString(GoalPlayStates.name(self._player.state())));
+			status.set("totalSteps", JSONValue.makeInt(self._player.totalSteps()));
+			return CommandResult.done(null, status);
+		}
+		var result = self._player.playImmediate(journeyId, opts);
+		return CommandResult.done(null, result.toJSON());
+	}
+}
+
+/// MCP command handler implementing `goals.stop`.
+class GoalsStopCommand implements ICommand {
+	private GoalPlayer _player;
+
+	/// Creates a `goals.stop` command handler.
+	public GoalsStopCommand(GoalPlayer player) { self._player = player; }
+
+	/// Always enabled.
+	public CommandAvailability availability(CommandArguments? args) { return CommandAvailability.enabled(); }
+
+	/// Stops active goal playback and returns its terminal status.
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		var stopped = self._player.stop();
+		return CommandResult.done(null, stopped.toJSON());
+	}
+}
+
+/// MCP query handler implementing `telemetry.sessions`.
+class TelemetrySessionsQuery implements IQuery {
+	private SessionStore _store;
+	private string _defaultApp;
+
+	/// Creates a `telemetry.sessions` query handler.
+	public TelemetrySessionsQuery(SessionStore store, string defaultApp) {
+		self._store = store;
+		self._defaultApp = defaultApp;
+	}
+
+	/// Lists recent local telemetry sessions matching optional `app`, `kind`, and `limit` filters.
+	public JSONValue read(CommandArguments args) {
+		string app = args.has("app") ? args.text("app") : self._defaultApp;
+		string kind = args.has("kind") ? args.text("kind") : "";
+		int limit = args.has("limit") ? (int)args.integer("limit") : 25;
+		var sessions = self._store.query().recentSessions(app, kind, limit);
+		var arr = JSONValue.makeArray();
+		for s in sessions { arr.push(s.toJSON()); }
+		var out = JSONValue.makeObject();
+		out.set("sessions", arr);
+		return out;
+	}
+}
+
+/// MCP query handler implementing `telemetry.inspect`.
+class TelemetryInspectQuery implements IQuery {
+	private SessionStore _store;
+
+	/// Creates a `telemetry.inspect` query handler.
+	public TelemetryInspectQuery(SessionStore store) { self._store = store; }
+
+	/// Returns session metadata, ordered events, and check results for one session ID.
+	public JSONValue read(CommandArguments args) {
+		string sessionId = args.text("session");
+		int limit = args.has("limit") ? (int)args.integer("limit") : 500;
+		var q = self._store.query();
+		SessionRecord? session = q.session(sessionId);
+		var out = JSONValue.makeObject();
+		if (session == null) {
+			out.set("found", JSONValue.makeBool(false));
+			return out;
+		}
+		out.set("found", JSONValue.makeBool(true));
+		out.set("session", session.toJSON());
+		var eventsArr = JSONValue.makeArray();
+		for ev in q.sessionEvents(sessionId, limit, 0) { eventsArr.push(ev.toJSON()); }
+		out.set("events", eventsArr);
+		var checksArr = JSONValue.makeArray();
+		for ch in q.sessionChecks(sessionId) { checksArr.push(ch.toJSON()); }
+		out.set("checks", checksArr);
+		return out;
+	}
+}
+
+/// Registers standard `goals.*` and `telemetry.*` MCP tools onto `Commands`.
+class GoalsMCP {
+	/// Registers `goals.tree`, `goals.gaps`, `goals.play`, `goals.stop`,
+	/// `telemetry.sessions`, and `telemetry.inspect` on `commands.registry`.
+	///
+	/// @param commands application command dispatcher exposed through `MCPServer`
+	/// @param manifest application `goals.toml` manifest
+	/// @param player deterministic journey player
+	/// @param store local telemetry session store
+	/// @param fixtureRoot optional base directory for resolving relative fixtures
+	class void attach(Commands commands, GoalManifest manifest, GoalPlayer player, SessionStore store, string fixtureRoot = "") {
+		commands.registry.addQuery(CommandSpec.query("goals.tree", "Goals Coverage Tree").describe("Returns the full Goal -> Journey -> Action -> 5-Check coverage tree and summary."), GoalsTreeQuery(commands, manifest, store));
+		commands.registry.addQuery(CommandSpec.query("goals.gaps", "Goals Coverage Gaps").describe("Returns all failing or uncovered check cells and manifest validation issues."), GoalsGapsQuery(commands, manifest, store));
+		commands.registry.add(CommandSpec.action("goals.play", "Play Goal Journey").describe("Deterministically plays a journey inside an isolated GoalSandbox.").argument(ArgumentSpec.text("journey")).argument(ArgumentSpec.text("variant").optional()).argument(ArgumentSpec.integer("paceMs").atLeast(0LL).optional()), GoalsPlayCommand(player, fixtureRoot));
+		commands.registry.add(CommandSpec.action("goals.stop", "Stop Goal Playback").describe("Stops active paced goal playback and destroys its sandbox."), GoalsStopCommand(player));
+		commands.registry.addQuery(CommandSpec.query("telemetry.sessions", "List Telemetry Sessions").describe("Lists recent local telemetry sessions from SessionStore.").argument(ArgumentSpec.text("app").optional()).argument(ArgumentSpec.text("kind").optional()).argument(ArgumentSpec.integer("limit").atLeast(1LL).optional()), TelemetrySessionsQuery(store, manifest.app));
+		commands.registry.addQuery(CommandSpec.query("telemetry.inspect", "Inspect Telemetry Session").describe("Returns session metadata, ordered events, and check results for one session.").argument(ArgumentSpec.text("session")).argument(ArgumentSpec.integer("limit").atLeast(1LL).optional()), TelemetryInspectQuery(store));
+	}
+}

@@ -1,0 +1,127 @@
+//! Opt-in global telemetry switch and barrel module for `Library.System.Telemetry`.
+//!
+//! Telemetry is disabled by default. Call `Telemetry.setEnabled(true)` or launch
+//! with `BTRC_TELEMETRY=1` to record user sessions locally. When disabled, every
+//! `Telemetry.record*` call performs a single boolean check and returns at once.
+
+import Library.Core.Commands;
+import Library.System.Platform;
+import Library.System.Telemetry.SessionRecorder;
+import Library.System.Telemetry.SessionStore;
+
+static bool btrcTelemetryInitialized = false;
+static bool btrcTelemetryEnabled = false;
+
+/// Process-wide opt-in telemetry facade.
+class Telemetry {
+	private class SessionRecorder? _active = null;
+
+	private class void ensureInitialized() {
+		if (btrcTelemetryInitialized) { return; }
+		btrcTelemetryInitialized = true;
+		string env = Environment.get("BTRC_TELEMETRY", "");
+		btrcTelemetryEnabled = env == "1" || env == "true" || env == "yes";
+	}
+
+	/// Re-reads the `BTRC_TELEMETRY` environment variable.
+	class void refreshFromEnvironment() {
+		btrcTelemetryInitialized = false;
+		Telemetry.ensureInitialized();
+	}
+
+	/// Enables or disables process-wide user telemetry.
+	///
+	/// @param enabled true to opt in, false to disable
+	class void setEnabled(bool enabled) {
+		btrcTelemetryInitialized = true;
+		btrcTelemetryEnabled = enabled;
+	}
+
+	/// Whether user telemetry is currently enabled.
+	///
+	/// @returns true only when explicitly enabled or `BTRC_TELEMETRY=1`
+	class bool isEnabled() {
+		Telemetry.ensureInitialized();
+		return btrcTelemetryEnabled;
+	}
+
+	/// The active process-wide session recorder, or null if none is started.
+	class SessionRecorder? active() { return Telemetry._active; }
+
+	/// Starts a new session recorder.
+	///
+	/// User sessions (`SESSION_KIND_USER`) return a zero-overhead disabled
+	/// recorder unless telemetry is enabled. Eval, CI, and playback sessions
+	/// always record.
+	///
+	/// @param options session metadata and storage options
+	/// @param sink optional custom sink
+	/// @returns the session recorder
+	class SessionRecorder startSession(SessionOptions options, ISessionSink? sink = null) {
+		bool shouldRecord = options.kind != SESSION_KIND_USER || Telemetry.isEnabled();
+		if (!shouldRecord) {
+			var noop = SessionRecorder.disabled(options.app, options.kind);
+			Telemetry._active = noop;
+			return noop;
+		}
+		var recorder = SessionRecorder.open(options, sink);
+		Telemetry._active = recorder;
+		return recorder;
+	}
+
+	/// Flushes and closes the active process-wide session, if any.
+	class void stopSession() {
+		var current = Telemetry._active;
+		Telemetry._active = null;
+		if (current != null) { current.close(); }
+	}
+
+	/// Records an action on the active session. Zero overhead when off.
+	class void recordAction(string name, string source = "INTERNAL", long long durationUs = 0LL, bool ok = true, string detailJson = "{}") {
+		var current = Telemetry._active;
+		if (current == null || !current.isEnabled()) { return; }
+		current.recordAction(name, source, durationUs, ok, detailJson);
+	}
+
+	/// Records a navigation event on the active session. Zero overhead when off.
+	class void recordNav(string viewName, string source = "INTERNAL", long long durationUs = 0LL, string detailJson = "{}") {
+		var current = Telemetry._active;
+		if (current == null || !current.isEnabled()) { return; }
+		current.recordNav(viewName, source, durationUs, detailJson);
+	}
+
+	/// Records an error on the active session. Zero overhead when off.
+	class void recordError(string name, string message, string source = "INTERNAL", string detailJson = "{}") {
+		var current = Telemetry._active;
+		if (current == null || !current.isEnabled()) { return; }
+		current.recordError(name, message, source, detailJson);
+	}
+
+	/// Records a numeric metric on the active session. Zero overhead when off.
+	class void recordMetric(string name, double value, string unit = "", string detailJson = "{}") {
+		var current = Telemetry._active;
+		if (current == null || !current.isEnabled()) { return; }
+		current.recordMetric(name, value, unit, detailJson);
+	}
+
+	/// Marks the active user goal. Zero overhead when off.
+	class void markGoal(string goal) {
+		var current = Telemetry._active;
+		if (current == null || !current.isEnabled()) { return; }
+		current.markGoal(goal);
+	}
+
+	/// Records a goal check result on the active session.
+	class void recordCheck(string nodeId, string variant, CheckKind checkKind, CheckStatus status, string summary = "", string metricsJson = "{}", string artifactPath = "") {
+		var current = Telemetry._active;
+		if (current == null || !current.isEnabled()) { return; }
+		current.recordCheck(nodeId, variant, checkKind, status, summary, metricsJson, artifactPath);
+	}
+
+	/// Attaches the active session recorder to `commands` when active and enabled.
+	class void attachCommands(Commands commands) {
+		var current = Telemetry._active;
+		if (current == null || !current.isEnabled()) { return; }
+		current.attachCommands(commands);
+	}
+}

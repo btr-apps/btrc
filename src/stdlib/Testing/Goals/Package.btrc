@@ -1,0 +1,8 @@
+//! Goal -> Journey -> Action -> 5-Check coverage specs, deterministic playback,
+//! non-destructive sandboxes, and MCP inspection tools.
+//!
+//! `Library.Testing.Goals` parses and writes canonical `goals.toml` manifests,
+//! validates 100% command coverage against `Library.Core.Commands`, rolls up
+//! `truth`, `parity`, `undo`, `craft`, and `budget` checks from local
+//! `Library.System.Telemetry` sessions, and deterministically plays any journey
+//! inside an isolated `GoalSandbox` for CI, MCP, or live Debug-menu walkthroughs.

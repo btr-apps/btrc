@@ -1,0 +1,145 @@
+//! Evaluation session helper and batch `GoalRunner` writing `kind="eval"`
+//! sessions and `check_results` directly into `SessionStore` or JSON receipts.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Commands;
+import Library.Core.Data.JSON;
+import Library.System.FileSystem;
+import Library.System.Telemetry.SessionRecorder;
+import Library.System.Telemetry.SessionStore;
+import Library.Testing.Goals.GoalGraph;
+import Library.Testing.Goals.GoalManifest;
+import Library.Testing.Goals.GoalPlayer;
+
+/// Structured evaluation session for tests and suites emitting 5-check results.
+class GoalSession {
+	private GoalManifest _manifest;
+	private SessionRecorder _recorder;
+	private Vector<CheckResultRecord> _recorded = [];
+	private bool _finished = false;
+
+	private GoalSession(GoalManifest manifest, SessionRecorder recorder) {
+		self._manifest = manifest;
+		self._recorder = recorder;
+		self._recorded = [];
+	}
+
+	/// Opens a new `kind="eval"` session writing into `store` (or a default local store if null).
+	///
+	/// @param manifest application goals manifest
+	/// @param store destination session store, or null to open the default local store
+	/// @param kind session kind (`SESSION_KIND_EVAL` or `SESSION_KIND_CI`)
+	/// @param commitSha optional git commit SHA
+	/// @returns an open `GoalSession`
+	class GoalSession open(GoalManifest manifest, SessionStore? store = null, SessionKind kind = SESSION_KIND_EVAL, string commitSha = "") {
+		var opts = SessionOptions(manifest.app, kind);
+		opts.version = manifest.version;
+		opts.commitSha = commitSha;
+		opts.useAsyncScheduler = false;
+		ISessionSink? sink = null;
+		if (store != null) { sink = SQLiteSessionSink(store, false); }
+		var recorder = SessionRecorder.open(opts, sink);
+		return GoalSession(manifest, recorder);
+	}
+
+	/// Underlying `SessionRecorder`.
+	public SessionRecorder recorder() { return self._recorder; }
+
+	/// Unique telemetry session ID.
+	public string sessionId() { return self._recorder.sessionId(); }
+
+	/// Records any check outcome (`truth`, `parity`, `undo`, `craft`, or `budget`).
+	public void recordCheck(string nodeId, string variant, CheckKind kind, CheckStatus status, string summary = "", string metricsJson = "{}", string artifactPath = "") {
+		var item = CheckResultRecord(self._recorder.sessionId(), nodeId, variant, kind, status, summary, metricsJson, artifactPath);
+		self._recorded.push(item);
+		self._recorder.recordCheck(nodeId, variant, kind, status, summary, metricsJson, artifactPath);
+	}
+
+	/// Records a passing domain-truth check.
+	public void passTruth(string nodeId, string variant = "default", string summary = "passed", string metricsJson = "{}") { self.recordCheck(nodeId, variant, CHECK_TRUTH, CHECK_STATUS_PASS, summary, metricsJson); }
+
+	/// Records a failing domain-truth check.
+	public void failTruth(string nodeId, string variant = "default", string summary = "failed", string metricsJson = "{}") { self.recordCheck(nodeId, variant, CHECK_TRUTH, CHECK_STATUS_FAIL, summary, metricsJson); }
+
+	/// Records a passing parity check.
+	public void passParity(string nodeId, string variant = "default", string summary = "passed", string metricsJson = "{}") { self.recordCheck(nodeId, variant, CHECK_PARITY, CHECK_STATUS_PASS, summary, metricsJson); }
+
+	/// Records a passing undo/redo check.
+	public void passUndo(string nodeId, string variant = "default", string summary = "passed", string metricsJson = "{}") { self.recordCheck(nodeId, variant, CHECK_UNDO, CHECK_STATUS_PASS, summary, metricsJson); }
+
+	/// Records a passing UI/UX craft check.
+	public void passCraft(string nodeId, string variant = "default", string summary = "passed", string artifactPath = "") { self.recordCheck(nodeId, variant, CHECK_CRAFT, CHECK_STATUS_PASS, summary, "{}", artifactPath); }
+
+	/// Records a passing performance budget check.
+	public void passBudget(string nodeId, string variant = "default", string summary = "passed", string metricsJson = "{}") { self.recordCheck(nodeId, variant, CHECK_BUDGET, CHECK_STATUS_PASS, summary, metricsJson); }
+
+	/// Evaluates the recorded checks against the manifest into a `GoalReport`.
+	public GoalReport report(Commands? commands = null) { return GoalGraph(self._manifest).evaluate(self._recorded, commands); }
+
+	/// Atomically writes a JSON receipt file containing session metadata, checks, and rollup.
+	///
+	/// @param path destination JSON file path
+	/// @returns true when written
+	@blocking(io)
+	public bool writeReceipt(string path) {
+		var receipt = JSONValue.makeObject();
+		receipt.set("session", self._recorder.session().toJSON());
+		receipt.set("report", self.report().toJSON());
+		var checksArr = JSONValue.makeArray();
+		for item in self._recorded { checksArr.push(item.toJSON()); }
+		receipt.set("checks", checksArr);
+		return FileSystem.writeAtomic(path, receipt.stringify(), 0o644);
+	}
+
+	/// Flushes and closes the underlying telemetry session. Idempotent.
+	public void finish() {
+		if (self._finished) { return; }
+		self._finished = true;
+		self._recorder.close();
+	}
+
+	public void __del__() { self.finish(); }
+}
+
+/// Batch runner executing all journeys in a `GoalManifest` as `eval` runs and
+/// rolling up their results from `SessionStore`.
+class GoalRunner {
+	private GoalManifest _manifest;
+	private Commands _commands;
+	private SessionStore _store;
+	private GoalPlayer _player;
+
+	/// Builds a runner sharing `manifest`, `commands`, and `store`.
+	public GoalRunner(GoalManifest manifest, Commands commands, SessionStore store) {
+		self._manifest = manifest;
+		self._commands = commands;
+		self._store = store;
+		self._player = GoalPlayer(manifest, commands, store);
+	}
+
+	/// The underlying `GoalPlayer` (for registering programmatic `IGoalPlaybook`s).
+	public GoalPlayer player() { return self._player; }
+
+	/// Runs every journey and variant in `manifest`, writes an optional JSON receipt,
+	/// and returns the evaluated `GoalReport`.
+	///
+	/// @param fixtureRoot base directory for relative fixture paths
+	/// @param receiptPath optional path to write a JSON evaluation receipt
+	/// @returns evaluated `GoalReport` backed by `SessionStore`
+	@blocking(io, threadWait)
+	public GoalReport runAll(string fixtureRoot = "", string receiptPath = "") {
+		for journey in self._manifest.journeys {
+			for variant in journey.variants {
+				var opts = GoalPlayOptions(variant, 0, SESSION_KIND_EVAL);
+				opts.fixtureRoot = fixtureRoot;
+				self._player.playAll(journey.id, opts);
+			}
+		}
+		var latest = self._store.query().latestChecks(self._manifest.app);
+		var report = GoalGraph(self._manifest).evaluate(latest, self._commands);
+		if (!receiptPath.isEmpty()) {
+			FileSystem.writeAtomic(receiptPath, report.toJSON().stringify(), 0o644);
+		}
+		return report;
+	}
+}

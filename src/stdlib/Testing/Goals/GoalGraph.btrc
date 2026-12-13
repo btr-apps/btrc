@@ -1,0 +1,484 @@
+//! Goal graph validator and 5-check (`truth`, `parity`, `undo`, `craft`, `budget`)
+//! coverage rollup engine.
+//!
+//! Verifies that every registered `Core.Commands` command maps to an `Action`,
+//! every `Action` belongs to at least one `Journey`, and rolls up check evidence
+//! across all Actions, Journeys, and Goals into exact pass/fail/gap ratios.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Set;
+import Library.Core.Collections.Vector;
+import Library.Core.Commands;
+import Library.Core.Data.JSON;
+import Library.Core.Text.StringBuilder;
+import Library.System.Telemetry.SessionStore;
+import Library.Testing.Goals.GoalManifest;
+
+/// One structural or command-mapping validation finding in a `GoalManifest`.
+class GoalValidationIssue {
+	/// `"error"` or `"warning"`.
+	public string severity;
+	/// Affected goal, journey, action, or command identifier.
+	public string nodeId;
+	/// Machine-readable diagnostic code (e.g. `"UNMAPPED_COMMAND"`, `"UNREFERENCED_ACTION"`).
+	public string code;
+	/// Human-readable explanation.
+	public string message;
+
+	/// Builds a validation issue.
+	public GoalValidationIssue(string severity, string nodeId, string code, string message) {
+		self.severity = severity;
+		self.nodeId = nodeId;
+		self.code = code;
+		self.message = message;
+	}
+
+	/// Serializes this issue as JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("severity", JSONValue.makeString(self.severity));
+		obj.set("nodeId", JSONValue.makeString(self.nodeId));
+		obj.set("code", JSONValue.makeString(self.code));
+		obj.set("message", JSONValue.makeString(self.message));
+		return obj;
+	}
+}
+
+/// One cell in the 5-check matrix for a `(nodeId, variant, checkKind)` tuple.
+class CheckCell {
+	/// Goal, journey, or action identifier.
+	public string nodeId;
+	/// Variant name (e.g., `"default"` or `"50k"`).
+	public string variant;
+	/// Which of the 5 checks this cell represents.
+	public CheckKind checkKind;
+	/// Current evaluated status (`PASS`, `FAIL`, or `GAP`).
+	public CheckStatus status;
+	/// Short explanation of the result or gap.
+	public string summary;
+	/// Measured metrics JSON object string.
+	public string metricsJson;
+	/// Optional local artifact path.
+	public string artifactPath;
+
+	/// Builds a matrix cell.
+	public CheckCell(string nodeId, string variant, CheckKind checkKind, CheckStatus status, string summary = "", string metricsJson = "{}", string artifactPath = "") {
+		self.nodeId = nodeId;
+		self.variant = variant;
+		self.checkKind = checkKind;
+		self.status = status;
+		self.summary = summary;
+		self.metricsJson = metricsJson;
+		self.artifactPath = artifactPath;
+	}
+
+	/// Serializes this cell to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("nodeId", JSONValue.makeString(self.nodeId));
+		obj.set("variant", JSONValue.makeString(self.variant));
+		obj.set("checkKind", JSONValue.makeString(CheckKinds.name(self.checkKind)));
+		obj.set("status", JSONValue.makeString(CheckStatuses.name(self.status)));
+		obj.set("summary", JSONValue.makeString(self.summary));
+		obj.set("artifactPath", JSONValue.makeString(self.artifactPath));
+		return obj;
+	}
+}
+
+/// Pass, fail, and gap totals for a node or entire manifest.
+class CoverageSummary {
+	/// Number of passing check cells.
+	public int passCount = 0;
+	/// Number of failing check cells.
+	public int failCount = 0;
+	/// Number of uncovered (gap) check cells.
+	public int gapCount = 0;
+
+	/// Builds a summary from counts.
+	public CoverageSummary(int passCount = 0, int failCount = 0, int gapCount = 0) {
+		self.passCount = passCount;
+		self.failCount = failCount;
+		self.gapCount = gapCount;
+	}
+
+	/// Total check cells counted.
+	public int totalCount() { return self.passCount + self.failCount + self.gapCount; }
+
+	/// Adds one status into the counts.
+	public void addStatus(CheckStatus status) {
+		if (status == CHECK_STATUS_PASS) { self.passCount++; }
+		else if (status == CHECK_STATUS_FAIL) { self.failCount++; }
+		else { self.gapCount++; }
+	}
+
+	/// Accumulates another summary's counts into this summary.
+	public void merge(CoverageSummary other) {
+		self.passCount += other.passCount;
+		self.failCount += other.failCount;
+		self.gapCount += other.gapCount;
+	}
+
+	/// Fraction of check cells passing in `[0.0, 1.0]`.
+	public double passRatio() {
+		int total = self.totalCount();
+		return total == 0 ? 1.0 : (double)self.passCount / (double)total;
+	}
+
+	/// Fraction of check cells with either pass or fail evidence in `[0.0, 1.0]`.
+	public double coveredRatio() {
+		int total = self.totalCount();
+		return total == 0 ? 1.0 : (double)(self.passCount + self.failCount) / (double)total;
+	}
+
+	/// True when there are zero failures and zero gaps.
+	public bool isGreen() { return self.failCount == 0 && self.gapCount == 0; }
+
+	/// Serializes this summary to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("pass", JSONValue.makeInt(self.passCount));
+		obj.set("fail", JSONValue.makeInt(self.failCount));
+		obj.set("gap", JSONValue.makeInt(self.gapCount));
+		obj.set("total", JSONValue.makeInt(self.totalCount()));
+		obj.set("passRatio", JSONValue.makeFloat(self.passRatio()));
+		obj.set("coveredRatio", JSONValue.makeFloat(self.coveredRatio()));
+		obj.set("green", JSONValue.makeBool(self.isGreen()));
+		return obj;
+	}
+}
+
+/// Hierarchical rollup for one Goal, Journey, or Action node.
+class NodeRollup {
+	/// Node identifier.
+	public string nodeId;
+	/// `"goal"`, `"journey"`, or `"action"`.
+	public string nodeKind;
+	/// Human-readable title.
+	public string title;
+	/// Direct 5-check cells attached to this node.
+	public Vector<CheckCell> checks = [];
+	/// Rolled-up pass/fail/gap counts across this node and its children.
+	public CoverageSummary summary;
+	/// Child rollups (Journeys under a Goal, Actions under a Journey).
+	public Vector<NodeRollup> children = [];
+
+	/// Builds a node rollup.
+	public NodeRollup(string nodeId, string nodeKind, string title) {
+		self.nodeId = nodeId;
+		self.nodeKind = nodeKind;
+		self.title = title;
+		self.checks = [];
+		self.summary = CoverageSummary();
+		self.children = [];
+	}
+
+	/// Serializes this rollup tree node to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("nodeId", JSONValue.makeString(self.nodeId));
+		obj.set("nodeKind", JSONValue.makeString(self.nodeKind));
+		obj.set("title", JSONValue.makeString(self.title));
+		obj.set("summary", self.summary.toJSON());
+		var checkArr = JSONValue.makeArray();
+		for c in self.checks { checkArr.push(c.toJSON()); }
+		obj.set("checks", checkArr);
+		var childArr = JSONValue.makeArray();
+		for child in self.children { childArr.push(child.toJSON()); }
+		obj.set("children", childArr);
+		return obj;
+	}
+}
+
+/// Evaluated coverage report for an application's `GoalManifest`.
+class GoalReport {
+	/// Application identifier.
+	public string app;
+	/// Top-level goal rollups.
+	public Vector<NodeRollup> goals = [];
+	/// Standalone journeys not attached to any goal.
+	public Vector<NodeRollup> orphanJourneys = [];
+	/// Overall pass/fail/gap counts across all unique check cells.
+	public CoverageSummary overall;
+	/// All cells whose status is `FAIL` or `GAP`.
+	public Vector<CheckCell> unresolved = [];
+	/// Structural and command-coverage validation findings.
+	public Vector<GoalValidationIssue> validationIssues = [];
+
+	/// Builds an empty report for `app`.
+	public GoalReport(string app) {
+		self.app = app;
+		self.goals = [];
+		self.orphanJourneys = [];
+		self.overall = CoverageSummary();
+		self.unresolved = [];
+		self.validationIssues = [];
+	}
+
+	/// Returns all `GAP` and `FAIL` check cells.
+	public Vector<CheckCell> gaps() { return self.unresolved; }
+
+	/// Whether validation has zero errors and all check cells pass.
+	public bool isGreen() {
+		for issue in self.validationIssues {
+			if (issue.severity == "error") { return false; }
+		}
+		return self.overall.isGreen();
+	}
+
+	/// Serializes this report to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("app", JSONValue.makeString(self.app));
+		obj.set("green", JSONValue.makeBool(self.isGreen()));
+		obj.set("overall", self.overall.toJSON());
+		var gArr = JSONValue.makeArray();
+		for g in self.goals { gArr.push(g.toJSON()); }
+		obj.set("goals", gArr);
+		var oArr = JSONValue.makeArray();
+		for j in self.orphanJourneys { oArr.push(j.toJSON()); }
+		obj.set("orphanJourneys", oArr);
+		var uArr = JSONValue.makeArray();
+		for cell in self.unresolved { uArr.push(cell.toJSON()); }
+		obj.set("gaps", uArr);
+		var vArr = JSONValue.makeArray();
+		for issue in self.validationIssues { vArr.push(issue.toJSON()); }
+		obj.set("validationIssues", vArr);
+		return obj;
+	}
+
+	/// Renders a compact human-readable report suitable for CLI output.
+	public string formatText() {
+		var sb = StringBuilder();
+		sb.append(f"Goals Report: {self.app}\n");
+		sb.append(f"Overall: {self.overall.passCount} pass / {self.overall.failCount} fail / {self.overall.gapCount} gap (total {self.overall.totalCount()})\n");
+		for goal in self.goals {
+			sb.append(f"  Goal {goal.nodeId} ({goal.title}): {goal.summary.passCount}P/{goal.summary.failCount}F/{goal.summary.gapCount}G\n");
+			for journey in goal.children {
+				sb.append(f"    Journey {journey.nodeId}: {journey.summary.passCount}P/{journey.summary.failCount}F/{journey.summary.gapCount}G\n");
+			}
+		}
+		if (!self.validationIssues.isEmpty()) {
+			sb.append(f"Validation issues ({self.validationIssues.length}):\n");
+			for issue in self.validationIssues {
+				sb.append(f"  [{issue.severity}] {issue.code} ({issue.nodeId}): {issue.message}\n");
+			}
+		}
+		return sb.toString();
+	}
+}
+
+/// Structural validator and 5-check rollup engine over a `GoalManifest`.
+class GoalGraph {
+	private GoalManifest _manifest;
+
+	/// Builds a graph over `manifest`.
+	public GoalGraph(GoalManifest manifest) { self._manifest = manifest; }
+
+	/// The underlying `GoalManifest`.
+	public GoalManifest manifest() { return self._manifest; }
+
+	private class bool isBuiltInCommand(string name) { return name.startsWith("history.") || name == "commands.state" || name == "document.digest" || name.startsWith("goals.") || name.startsWith("telemetry."); }
+
+	/// Validates manifest integrity and command-to-action mapping against `commandNames`.
+	///
+	/// @param commandNames registered command names from `Commands.registry`, or empty to skip command mapping checks
+	/// @param checkCommands whether to enforce 100% command-to-action mapping
+	/// @returns all validation errors and warnings
+	public Vector<GoalValidationIssue> validateCommandNames(Vector<string> commandNames, bool checkCommands = true) {
+		Vector<GoalValidationIssue> issues = [];
+		if (self._manifest.schema != 1) {
+			issues.push(GoalValidationIssue("error", self._manifest.app, "INVALID_SCHEMA", f"schema must be 1, got {self._manifest.schema}"));
+		}
+		if (self._manifest.app.isEmpty()) {
+			issues.push(GoalValidationIssue("error", "", "MISSING_APP", "manifest requires a non-empty app name"));
+		}
+
+		Set<string> goalIds = Set();
+		Set<string> journeyIds = Set();
+		Set<string> actionIds = Set();
+		Set<string> mappedCommands = Set();
+
+		for a in self._manifest.actions {
+			if (actionIds.contains(a.id)) {
+				issues.push(GoalValidationIssue("error", a.id, "DUPLICATE_ACTION", f"duplicate action id '{a.id}'"));
+			}
+			actionIds.add(a.id);
+			mappedCommands.add(a.command);
+		}
+		for j in self._manifest.journeys {
+			if (journeyIds.contains(j.id)) {
+				issues.push(GoalValidationIssue("error", j.id, "DUPLICATE_JOURNEY", f"duplicate journey id '{j.id}'"));
+			}
+			journeyIds.add(j.id);
+		}
+		for g in self._manifest.goals {
+			if (goalIds.contains(g.id)) {
+				issues.push(GoalValidationIssue("error", g.id, "DUPLICATE_GOAL", f"duplicate goal id '{g.id}'"));
+			}
+			goalIds.add(g.id);
+			for jid in g.journeys {
+				if (!journeyIds.contains(jid)) {
+					issues.push(GoalValidationIssue("error", g.id, "UNKNOWN_JOURNEY", f"goal '{g.id}' references unknown journey '{jid}'"));
+				}
+			}
+		}
+
+		Set<string> referencedActions = Set();
+		for j in self._manifest.journeys {
+			for aid in j.actions {
+				if (!actionIds.contains(aid)) {
+					issues.push(GoalValidationIssue("error", j.id, "UNKNOWN_ACTION", f"journey '{j.id}' references unknown action '{aid}'"));
+				} else {
+					referencedActions.add(aid);
+				}
+			}
+			for step in j.steps {
+				var foundAction = self._manifest.findAction(step.action);
+				if (foundAction != null) {
+					referencedActions.add(foundAction.id);
+				} else if (!GoalGraph.isBuiltInCommand(step.action) && !actionIds.contains(step.action)) {
+					issues.push(GoalValidationIssue("warning", j.id, "UNDECLARED_STEP_ACTION", f"journey '{j.id}' step references undeclared action '{step.action}'"));
+				}
+			}
+		}
+
+		for a in self._manifest.actions {
+			if (!referencedActions.contains(a.id)) {
+				issues.push(GoalValidationIssue("error", a.id, "UNREFERENCED_ACTION", f"action '{a.id}' does not belong to any journey"));
+			}
+		}
+
+		if (checkCommands) {
+			Set<string> knownCommands = Set();
+			for name in commandNames { knownCommands.add(name); }
+			for name in commandNames {
+				if (GoalGraph.isBuiltInCommand(name)) { continue; }
+				if (!mappedCommands.contains(name)) {
+					issues.push(GoalValidationIssue("error", name, "UNMAPPED_COMMAND", f"registered command '{name}' is not mapped to any action in goals.toml"));
+				}
+			}
+			for a in self._manifest.actions {
+				if (!knownCommands.contains(a.command)) {
+					issues.push(GoalValidationIssue("error", a.id, "UNKNOWN_COMMAND", f"action '{a.id}' maps to unregistered command '{a.command}'"));
+				}
+			}
+		}
+		return issues;
+	}
+
+	/// Validates manifest structure and, when `commands` is non-null, verifies
+	/// 100% command-to-action mapping against `commands.registry`.
+	///
+	/// @param commands optional application command dispatcher
+	/// @returns validation issues
+	public Vector<GoalValidationIssue> validate(Commands? commands = null) {
+		if (commands == null) { return self.validateCommandNames([], false); }
+		Vector<string> names = [];
+		for spec in commands.registry.all() { names.push(spec.name); }
+		return self.validateCommandNames(names, true);
+	}
+
+	private CheckCell lookupCell(Map<string, CheckResultRecord> index, string nodeId, string variant, CheckKind kind, bool undoExempt) {
+		string key = f"{nodeId}\n{variant}\n{CheckKinds.name(kind)}";
+		if (index.has(key)) {
+			var rec = index.get(key);
+			return CheckCell(nodeId, variant, kind, rec.status, rec.summary, rec.metricsJson, rec.artifactPath);
+		}
+		if (kind == CHECK_UNDO && undoExempt) {
+			return CheckCell(nodeId, variant, kind, CHECK_STATUS_PASS, "not undoable");
+		}
+		return CheckCell(nodeId, variant, kind, CHECK_STATUS_GAP, "no check result recorded");
+	}
+
+	private NodeRollup buildActionRollup(ActionSpec action, Map<string, CheckResultRecord> index) {
+		var rollup = NodeRollup(action.id, "action", action.title);
+		var allKinds = CheckKinds.all();
+		for variant in action.variants {
+			for kind in allKinds {
+				var cell = self.lookupCell(index, action.id, variant, kind, !action.undoable);
+				rollup.checks.push(cell);
+				rollup.summary.addStatus(cell.status);
+			}
+		}
+		return rollup;
+	}
+
+	private NodeRollup buildJourneyRollup(JourneySpec journey, Map<string, CheckResultRecord> index, Map<string, ActionSpec> actionMap) {
+		var rollup = NodeRollup(journey.id, "journey", journey.title);
+		var allKinds = CheckKinds.all();
+		for variant in journey.variants {
+			for kind in allKinds {
+				var cell = self.lookupCell(index, journey.id, variant, kind, false);
+				rollup.checks.push(cell);
+				rollup.summary.addStatus(cell.status);
+			}
+		}
+		for aid in journey.actions {
+			if (actionMap.has(aid)) {
+				var child = self.buildActionRollup(actionMap.get(aid), index);
+				rollup.children.push(child);
+				rollup.summary.merge(child.summary);
+			}
+		}
+		return rollup;
+	}
+
+	/// Evaluates the full 5-check matrix across all goals, journeys, and actions.
+	///
+	/// @param results latest check results (e.g., from `SessionQuery.latestChecks`)
+	/// @param commands optional `Commands` dispatcher for command-coverage validation
+	/// @returns complete `GoalReport` with rollups and unresolved gaps
+	public GoalReport evaluate(Vector<CheckResultRecord> results, Commands? commands = null) {
+		var report = GoalReport(self._manifest.app);
+		report.validationIssues = self.validate(commands);
+
+		Map<string, CheckResultRecord> index = {};
+		for rec in results {
+			string key = f"{rec.nodeId}\n{rec.variant}\n{CheckKinds.name(rec.checkKind)}";
+			index.put(key, rec);
+		}
+
+		Map<string, ActionSpec> actionMap = {};
+		for a in self._manifest.actions { actionMap.put(a.id, a); }
+		Map<string, JourneySpec> journeyMap = {};
+		for j in self._manifest.journeys { journeyMap.put(j.id, j); }
+
+		Set<string> attachedJourneys = Set();
+		Set<string> countedCells = Set();
+
+		for goal in self._manifest.goals {
+			var gRollup = NodeRollup(goal.id, "goal", goal.title);
+			for jid in goal.journeys {
+				attachedJourneys.add(jid);
+				if (journeyMap.has(jid)) {
+					var jRollup = self.buildJourneyRollup(journeyMap.get(jid), index, actionMap);
+					gRollup.children.push(jRollup);
+					gRollup.summary.merge(jRollup.summary);
+					self.collectOverall(jRollup, report, countedCells);
+				}
+			}
+			report.goals.push(gRollup);
+		}
+
+		for j in self._manifest.journeys {
+			if (!attachedJourneys.contains(j.id)) {
+				var jRollup = self.buildJourneyRollup(j, index, actionMap);
+				report.orphanJourneys.push(jRollup);
+				self.collectOverall(jRollup, report, countedCells);
+			}
+		}
+		return report;
+	}
+
+	private void collectOverall(NodeRollup node, GoalReport report, Set<string> counted) {
+		for cell in node.checks {
+			string key = f"{cell.nodeId}\n{cell.variant}\n{CheckKinds.name(cell.checkKind)}";
+			if (!counted.contains(key)) {
+				counted.add(key);
+				report.overall.addStatus(cell.status);
+				if (cell.status != CHECK_STATUS_PASS) { report.unresolved.push(cell); }
+			}
+		}
+		for child in node.children { self.collectOverall(child, report, counted); }
+	}
+}

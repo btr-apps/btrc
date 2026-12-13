@@ -1,0 +1,271 @@
+//! RAII temporary sandbox directory and state isolation for non-destructive
+//! goal playback and evaluation.
+//!
+//! `GoalSandbox.open` creates a private `TemporaryDirectory`, copies an optional
+//! read-only seed fixture into `<sandbox>/workspace` without following symlinks,
+//! provisions isolated `state/` and `artifacts/` subdirectories, and removes the
+//! entire sandbox cleanly on `close()`, `closeAsync()`, or scope exit so
+//! playback never touches real user libraries, open projects, or VMs.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Text.StringBuilder;
+import Library.System.Concurrency.ConcurrentQueue;
+import Library.System.Concurrency.TaskScheduler;
+import Library.System.FileSystem;
+
+/// Internal background worker removing detached `GoalSandbox` directories on `TaskScheduler.shared()`.
+class GoalSandboxCleaner implements ITaskHandler {
+	private ConcurrentQueue<TemporaryDirectory> _pending;
+	private Atomic<bool> _inFlight;
+	private TaskScheduler? _scheduler = null;
+	private int _client = -1;
+
+	/// Creates a sandbox cleanup handler.
+	public GoalSandboxCleaner() {
+		self._pending = new ConcurrentQueue<TemporaryDirectory>(256);
+		self._inFlight.init(false);
+	}
+
+	private void ensureRegistered() {
+		if (self._scheduler != null && self._client >= 0) { return; }
+		var shared = TaskScheduler.shared();
+		int client = shared.addClient(self);
+		if (client >= 0) {
+			self._scheduler = shared;
+			self._client = client;
+		}
+	}
+
+	private void drainCompletions() {
+		var scheduler = self._scheduler;
+		if (scheduler == null || self._client < 0) { return; }
+		while (true) {
+			var done = scheduler.poll(self._client);
+			if (done.task < 0) { break; }
+		}
+	}
+
+	/// Queues `dir` for asynchronous recursive deletion on the I/O lane.
+	public void enqueue(TemporaryDirectory dir) {
+		self.ensureRegistered();
+		self.drainCompletions();
+		if (!self._pending.tryPush(dir)) { return; }
+		var scheduler = self._scheduler;
+		if (scheduler == null || self._client < 0) { return; }
+		if (self._inFlight.exchange(true, MemoryOrder.ACQ_REL)) { return; }
+		int task = scheduler.submit(self._client, TASK_IDLE, 0.0, 0LL, 0, TASK_IO);
+		if (task < 0) {
+			self._inFlight.store(false, MemoryOrder.RELEASE);
+			return;
+		}
+		scheduler.pump();
+	}
+
+	/// Drains queued temporary directories and closes them on the background I/O thread.
+	@blocking(io)
+	public int runTask(long long subject, int argument, int worker) {
+		try {
+			while (true) {
+				var polled = self._pending.tryPop();
+				if (polled.kind != CONCURRENT_QUEUE_READY) { break; }
+				var dir = polled.value();
+				if (dir != null) { dir.close(); }
+			}
+			return 0;
+		} finally {
+			self._inFlight.store(false, MemoryOrder.RELEASE);
+		}
+	}
+
+	/// Waits for all in-flight and queued sandbox cleanups to finish.
+	@blocking(io)
+	public void drain() {
+		var scheduler = self._scheduler;
+		if (scheduler != null && self._client >= 0) {
+			while (self._inFlight.load(MemoryOrder.ACQUIRE) || scheduler.outstanding(self._client) > 0) {
+				scheduler.pump();
+				self.drainCompletions();
+				if (self._inFlight.load(MemoryOrder.ACQUIRE) || scheduler.outstanding(self._client) > 0) {
+					scheduler.waitForCompletion(2);
+				}
+			}
+			self.drainCompletions();
+		}
+		while (true) {
+			var polled = self._pending.tryPop();
+			if (polled.kind != CONCURRENT_QUEUE_READY) { break; }
+			var dir = polled.value();
+			if (dir != null) { dir.close(); }
+		}
+	}
+}
+
+/// Isolated, non-destructive working directory for one goal playback or eval run.
+class GoalSandbox {
+	private class GoalSandboxCleaner? _cleaner = null;
+	private TemporaryDirectory? _dir;
+	private string _root;
+	private string _workspace;
+	private string _state;
+	private string _artifacts;
+	private string _fixtureSource;
+	private bool _closed = false;
+
+	private GoalSandbox(TemporaryDirectory dir, string root, string workspace, string state, string artifacts, string fixtureSource) {
+		self._dir = dir;
+		self._root = root;
+		self._workspace = workspace;
+		self._state = state;
+		self._artifacts = artifacts;
+		self._fixtureSource = fixtureSource;
+	}
+
+	private class GoalSandboxCleaner sharedCleaner() {
+		var existing = GoalSandbox._cleaner;
+		if (existing != null) { return existing; }
+		var created = GoalSandboxCleaner();
+		GoalSandbox._cleaner = created;
+		return created;
+	}
+
+	private class string sanitizePrefix(string app) {
+		var sb = StringBuilder();
+		sb.append("goal-");
+		int added = 0;
+		for i in range(app.length) {
+			if (added >= 16) { break; }
+			char c = app[i];
+			bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+			if (ok) {
+				sb.appendChar(c);
+				added++;
+			}
+		}
+		sb.append("-");
+		return sb.toString();
+	}
+
+	@blocking(io)
+	private class void copyTree(string source, string destination) {
+		var status = FileSystem.stat(source);
+		if (!status.exists()) { throw f"GoalSandbox: fixture not found: {source}"; }
+		if (status.isSymlink()) { throw f"GoalSandbox: refusing to copy symlink fixture: {source}"; }
+		if (status.isFile()) {
+			string parent = PathTools.dirname(destination);
+			if (!parent.isEmpty() && !FileSystem.exists(parent)) { FileSystem.mkdirp(parent, 0o700); }
+			if (!FileSystem.copyFile(source, destination, 0o600)) {
+				throw f"GoalSandbox: failed to copy fixture file {source} to {destination}";
+			}
+			return;
+		}
+		if (!status.isDir()) { return; }
+		if (!FileSystem.exists(destination)) { FileSystem.mkdirp(destination, 0o700); }
+		Vector<string> entries = FileSystem.listDir(source);
+		for name in entries {
+			if (name == "." || name == "..") { continue; }
+			string childSrc = PathTools.join(source, name);
+			string childDst = PathTools.join(destination, name);
+			var childStat = FileSystem.stat(childSrc);
+			if (childStat.isSymlink()) { continue; }
+			if (childStat.isDir()) {
+				GoalSandbox.copyTree(childSrc, childDst);
+			} else if (childStat.isFile()) {
+				if (!FileSystem.copyFile(childSrc, childDst, 0o600)) {
+					throw f"GoalSandbox: failed to copy fixture file {childSrc}";
+				}
+			}
+		}
+	}
+
+	/// Creates an empty private isolated sandbox directory without copying fixtures.
+	///
+	/// @param app application identifier used in the directory prefix
+	/// @returns an open `GoalSandbox` cleaned up on `close()`, `closeAsync()`, or scope exit
+	@blocking(io)
+	class GoalSandbox openEmpty(string app) {
+		string prefix = GoalSandbox.sanitizePrefix(app);
+		var opened = TemporaryDirectory.create(prefix);
+		if (!opened.ok()) { throw f"GoalSandbox: cannot create temporary directory: {opened.error().message()}"; }
+		var dir = opened.value();
+		string root = dir.path();
+		string workspace = PathTools.join(root, "workspace");
+		string state = PathTools.join(root, "state");
+		string artifacts = PathTools.join(root, "artifacts");
+		FileSystem.mkdirp(workspace, 0o700);
+		FileSystem.mkdirp(state, 0o700);
+		FileSystem.mkdirp(artifacts, 0o700);
+		return GoalSandbox(dir, root, workspace, state, artifacts, "");
+	}
+
+	/// Creates a private isolated sandbox and copies any read-only seed fixture into it.
+	///
+	/// @param app application identifier used in the directory prefix
+	/// @param fixturePath optional read-only file or directory fixture to copy into `workspacePath()`
+	/// @returns an open `GoalSandbox` cleaned up on `close()`, `closeAsync()`, or scope exit
+	@blocking(io)
+	class GoalSandbox open(string app, string fixturePath = "") {
+		var sandbox = GoalSandbox.openEmpty(app);
+		if (!fixturePath.isEmpty()) {
+			var stat = FileSystem.stat(fixturePath);
+			if (!stat.exists()) {
+				sandbox.close();
+				throw f"GoalSandbox: seed fixture does not exist: {fixturePath}";
+			}
+			sandbox._fixtureSource = fixturePath;
+			if (stat.isFile()) {
+				GoalSandbox.copyTree(fixturePath, PathTools.join(sandbox.workspacePath(), PathTools.basename(fixturePath)));
+			} else {
+				GoalSandbox.copyTree(fixturePath, sandbox.workspacePath());
+			}
+		}
+		return sandbox;
+	}
+
+	/// Waits for any sandboxes scheduled via `closeAsync()` to finish deletion.
+	@blocking(io)
+	class void drainAsyncCleanups() {
+		var cleaner = GoalSandbox._cleaner;
+		if (cleaner != null) { cleaner.drain(); }
+	}
+
+	/// Root path of the private sandbox directory.
+	public string path() { return self._root; }
+
+	/// Isolated writable copy of the seed fixture (or empty workspace).
+	public string workspacePath() { return self._workspace; }
+
+	/// Isolated directory for scratch config/state/database files.
+	public string statePath() { return self._state; }
+
+	/// Isolated directory for captured screenshots, filmstrips, or receipts.
+	public string artifactsPath() { return self._artifacts; }
+
+	/// Original read-only fixture path passed to `open`, or `""`.
+	public string fixtureSource() { return self._fixtureSource; }
+
+	/// Whether the sandbox directory is still live on disk.
+	public bool isOpen() {
+		var dir = self._dir;
+		return !self._closed && dir != null && dir.isOpen();
+	}
+
+	/// Removes the sandbox directory and all files inside it synchronously. Idempotent.
+	@blocking(io)
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		var dir = self._dir;
+		self._dir = null;
+		if (dir != null) { dir.close(); }
+	}
+
+	/// Schedules removal of the sandbox directory on `TaskScheduler.shared()`'s
+	/// I/O lane without blocking the calling UI or MCP thread. Idempotent.
+	public void closeAsync() {
+		if (self._closed) { return; }
+		self._closed = true;
+		var dir = self._dir;
+		self._dir = null;
+		if (dir != null) { GoalSandbox.sharedCleaner().enqueue(dir); }
+	}
+}

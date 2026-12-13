@@ -1,0 +1,407 @@
+//! Non-blocking session recorder that batches events onto `TaskScheduler.shared()`.
+//!
+//! Recording methods check a single boolean when disabled, performing zero
+//! allocations, zero locks, and zero I/O. When enabled, events enter lock-safe
+//! bounded queues (`ConcurrentQueue`) and flush in batches on the shared I/O
+//! lane so UI and audio threads never wait on SQLite.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Command;
+import Library.Core.Commands;
+import Library.Core.Data.JSON;
+import Library.Core.Time.DateTime;
+import Library.Core.Time.Timer;
+import Library.System.Concurrency.ConcurrentQueue;
+import Library.System.Concurrency.TaskScheduler;
+import Library.System.Platform;
+import Library.System.Telemetry.SessionStore;
+
+static Atomic<int> btrcTelemetrySessionCounter;
+
+/// Configuration for opening a `SessionRecorder`.
+class SessionOptions {
+	/// Application name (such as `"btrphoto"`).
+	public string app;
+	/// Session kind (`user`, `eval`, `ci`, or `playback`).
+	public SessionKind kind = SESSION_KIND_USER;
+	/// Application version string.
+	public string version = "";
+	/// Git commit SHA, or `""`.
+	public string commitSha = "";
+	/// Local host description; defaults to `Platform.hostname()` when empty.
+	public string machine = "";
+	/// Active display refresh rate in Hertz.
+	public int displayHz = 60;
+	/// Optional user goal text.
+	public string userGoal = "";
+	/// Local database path, or `""` for `SessionStore.defaultPath()`.
+	public string databasePath = "";
+	/// Soft database size cap in bytes (default 64 MiB).
+	public long long maxBytes = 67108864LL;
+	/// Number of queued events that triggers an async flush batch.
+	public int batchSize = 32;
+	/// Bounded queue capacity for pending events.
+	public int queueCapacity = 4096;
+	/// Whether to flush batches asynchronously on `TaskScheduler.shared()`.
+	public bool useAsyncScheduler = true;
+
+	/// Builds session options for `app`.
+	///
+	/// @param app application name
+	/// @param kind session kind (defaults to `SESSION_KIND_USER`)
+	public SessionOptions(string app, SessionKind kind = SESSION_KIND_USER) {
+		self.app = app;
+		self.kind = kind;
+	}
+}
+
+/// Records events and check results for one session without blocking UI or audio threads.
+class SessionRecorder implements ITaskHandler, ICommandObserver {
+	private bool _enabled;
+	private bool _closed = false;
+	private SessionRecord _session;
+	private ISessionSink? _sink;
+	private bool _ownsSink;
+	private int _batchSize;
+	private bool _useAsync;
+	private long long _epochBaseMs;
+	private ConcurrentQueue<TelemetryEvent>? _events;
+	private ConcurrentQueue<CheckResultRecord>? _checks;
+	private Atomic<int> _seq;
+	private Atomic<int> _dropped;
+	private Atomic<bool> _inFlight;
+	private TaskScheduler? _scheduler = null;
+	private int _client = -1;
+
+	private SessionRecorder(bool enabled, SessionRecord session, ISessionSink? sink, bool ownsSink, int batchSize, int queueCapacity, bool useAsync) {
+		self._enabled = enabled;
+		self._session = session;
+		self._sink = sink;
+		self._ownsSink = ownsSink;
+		self._batchSize = batchSize < 1 ? 1 : batchSize;
+		self._useAsync = useAsync;
+		long long monoNow = MonotonicClock.milliseconds();
+		self._epochBaseMs = DateTime.nowUtc().toUnix() * 1000LL - (monoNow > 0LL ? monoNow : 0LL);
+		self._seq.init(0);
+		self._dropped.init(0);
+		self._inFlight.init(false);
+		if (!enabled) {
+			self._events = null;
+			self._checks = null;
+			return;
+		}
+		int cap = queueCapacity < 16 ? 16 : queueCapacity;
+		self._events = new ConcurrentQueue<TelemetryEvent>(cap);
+		self._checks = new ConcurrentQueue<CheckResultRecord>(cap < 1024 ? cap : 1024);
+		if (sink != null) { sink.writeSession(session); }
+		if (useAsync) {
+			var shared = TaskScheduler.shared();
+			int client = shared.addClient(self);
+			if (client >= 0) {
+				self._scheduler = shared;
+				self._client = client;
+			}
+		}
+	}
+
+	/// Creates a disabled recorder whose recording methods do nothing.
+	///
+	/// @param app application name
+	/// @param kind session kind
+	/// @returns a zero-overhead disabled recorder
+	class SessionRecorder disabled(string app, SessionKind kind = SESSION_KIND_USER) {
+		var record = SessionRecord("", app, kind);
+		return SessionRecorder(false, record, null, false, 32, 16, false);
+	}
+
+	/// Opens an active recorder writing into `sink`, or a local `SQLiteSessionSink` when `sink` is null.
+	///
+	/// @param options session metadata and buffering options
+	/// @param sink optional custom sink; null opens a local SQLite WAL store
+	/// @returns an open active recorder
+	class SessionRecorder open(SessionOptions options, ISessionSink? sink = null) {
+		long long startedMs = DateTime.nowUtc().toUnix() * 1000LL;
+		long long mono = MonotonicClock.milliseconds();
+		if (mono > 0LL) { startedMs += (mono % 1000LL); }
+		int seqId = btrcTelemetrySessionCounter.fetchAdd(1, MemoryOrder.RELAXED) + 1;
+		int pid = Platform.pid();
+		string sessionId = f"{options.app}-{startedMs}-{pid}-{seqId}";
+		string machine = options.machine.isEmpty() ? Platform.hostname() : options.machine;
+		if (machine.isEmpty()) { machine = Platform.hostSummary(); }
+		var record = SessionRecord(sessionId, options.app, options.kind, options.version, options.commitSha, machine, options.displayHz > 0 ? options.displayHz : 60, startedMs, 0LL, options.userGoal);
+		if (sink != null) {
+			return SessionRecorder(true, record, sink, false, options.batchSize, options.queueCapacity, options.useAsyncScheduler);
+		}
+		ISessionSink owned = SQLiteSessionSink.open(options.databasePath, options.maxBytes);
+		return SessionRecorder(true, record, owned, true, options.batchSize, options.queueCapacity, options.useAsyncScheduler);
+	}
+
+	private long long nowEpochMs() {
+		long long mono = MonotonicClock.milliseconds();
+		return mono >= 0LL ? self._epochBaseMs + mono : DateTime.nowUtc().toUnix() * 1000LL;
+	}
+
+	/// Whether this recorder is actively capturing events.
+	public bool isEnabled() { return self._enabled && !self._closed; }
+
+	/// The session identifier, or `""` when disabled.
+	public string sessionId() { return self._session.id; }
+
+	/// The session metadata record.
+	public SessionRecord session() { return self._session; }
+
+	/// How many events were dropped because the bounded queue filled before flush.
+	public int droppedEvents() { return self._dropped.load(MemoryOrder.RELAXED); }
+
+	private void drainCompletions() {
+		var scheduler = self._scheduler;
+		if (scheduler == null || self._client < 0) { return; }
+		while (true) {
+			var done = scheduler.poll(self._client);
+			if (done.task < 0) { break; }
+		}
+	}
+
+	private void requestAsyncFlush() {
+		if (!self._enabled || !self._useAsync) { return; }
+		var scheduler = self._scheduler;
+		if (scheduler == null || self._client < 0) { return; }
+		self.drainCompletions();
+		if (self._inFlight.exchange(true, MemoryOrder.ACQ_REL)) { return; }
+		int task = scheduler.submit(self._client, TASK_IDLE, 0.0, 0LL, 0, TASK_IO);
+		if (task < 0) {
+			self._inFlight.store(false, MemoryOrder.RELEASE);
+			return;
+		}
+		scheduler.pump();
+	}
+
+	private void drainToSink() {
+		var sink = self._sink;
+		var eventsQ = self._events;
+		var checksQ = self._checks;
+		if (sink == null) { return; }
+		if (eventsQ != null) {
+			Vector<TelemetryEvent> batch = [];
+			while (batch.length < 512) {
+				var polled = eventsQ.tryPop();
+				if (polled.kind != CONCURRENT_QUEUE_READY) { break; }
+				var item = polled.value();
+				if (item != null) { batch.push(item); }
+			}
+			if (!batch.isEmpty()) { sink.writeEvents(batch); }
+		}
+		if (checksQ != null) {
+			Vector<CheckResultRecord> checkBatch = [];
+			while (checkBatch.length < 256) {
+				var polled = checksQ.tryPop();
+				if (polled.kind != CONCURRENT_QUEUE_READY) { break; }
+				var item = polled.value();
+				if (item != null) { checkBatch.push(item); }
+			}
+			if (!checkBatch.isEmpty()) { sink.writeChecks(checkBatch); }
+		}
+	}
+
+	/// Executes one batched flush on the shared scheduler's I/O lane.
+	@blocking(io)
+	public int runTask(long long subject, int argument, int worker) {
+		try {
+			self.drainToSink();
+			return 0;
+		} catch (string error) {
+			return -1;
+		} finally {
+			self._inFlight.store(false, MemoryOrder.RELEASE);
+		}
+	}
+
+	private void enqueueEvent(TelemetryEventKind kind, string name, string source, long long durationUs, bool ok, string detailJson) {
+		if (!self._enabled || self._closed) { return; }
+		var queue = self._events;
+		if (queue == null) { return; }
+		long long seq = (long long)self._seq.fetchAdd(1, MemoryOrder.RELAXED) + 1LL;
+		var ev = TelemetryEvent(self._session.id, seq, self.nowEpochMs(), kind, name, source, durationUs, ok, detailJson.isEmpty() ? "{}" : detailJson);
+		if (!queue.tryPush(ev)) {
+			self._dropped.fetchAdd(1, MemoryOrder.RELAXED);
+		}
+		if (queue.length >= self._batchSize) { self.requestAsyncFlush(); }
+	}
+
+	/// Records a command or user action. Non-blocking and `@ui`-safe.
+	///
+	/// @param name command or action name
+	/// @param source invocation source (e.g., `"MENU"`, `"MCP"`, `"SCRIPT"`)
+	/// @param durationUs elapsed microseconds
+	/// @param ok whether the action succeeded
+	/// @param detailJson optional JSON object string with extra details
+	public void recordAction(string name, string source = "INTERNAL", long long durationUs = 0LL, bool ok = true, string detailJson = "{}") {
+		if (!self._enabled) { return; }
+		self.enqueueEvent(TELEMETRY_EVENT_ACTION, name, source, durationUs, ok, detailJson);
+	}
+
+	/// Records a navigation or view-state transition. Non-blocking and `@ui`-safe.
+	///
+	/// @param viewName destination view or mode name
+	/// @param source invocation source
+	/// @param durationUs transition duration in microseconds
+	/// @param detailJson optional JSON object string
+	public void recordNav(string viewName, string source = "INTERNAL", long long durationUs = 0LL, string detailJson = "{}") {
+		if (!self._enabled) { return; }
+		self.enqueueEvent(TELEMETRY_EVENT_NAV, viewName, source, durationUs, true, detailJson);
+	}
+
+	/// Records an error surfaced to the user or runtime. Non-blocking and `@ui`-safe.
+	///
+	/// @param name error code or operation name
+	/// @param message error explanation
+	/// @param source invocation source
+	/// @param detailJson optional extra JSON detail
+	public void recordError(string name, string message, string source = "INTERNAL", string detailJson = "{}") {
+		if (!self._enabled) { return; }
+		var obj = JSONValue.makeObject();
+		obj.set("message", JSONValue.makeString(message));
+		var extra = JSONValue.parse(detailJson);
+		if (!extra.isError() && extra.isObject()) { obj.set("extra", extra); }
+		self.enqueueEvent(TELEMETRY_EVENT_ERROR, name, source, 0LL, false, obj.stringify());
+	}
+
+	/// Records a numeric telemetry metric (frame time, memory, audio headroom, etc.).
+	///
+	/// @param name metric name (e.g. `"frame.p99_ms"`)
+	/// @param value numeric value
+	/// @param unit optional unit label (e.g. `"ms"`, `"mb"`)
+	/// @param detailJson optional extra JSON object
+	public void recordMetric(string name, double value, string unit = "", string detailJson = "{}") {
+		if (!self._enabled) { return; }
+		var obj = JSONValue.makeObject();
+		obj.set("value", JSONValue.makeFloat(value));
+		if (!unit.isEmpty()) { obj.set("unit", JSONValue.makeString(unit)); }
+		var extra = JSONValue.parse(detailJson);
+		if (!extra.isError() && extra.isObject()) { obj.set("extra", extra); }
+		self.enqueueEvent(TELEMETRY_EVENT_METRIC, name, "INTERNAL", 0LL, true, obj.stringify());
+	}
+
+	/// Marks the active user goal for this session and logs a marker event.
+	///
+	/// @param goal goal identifier or description
+	public void markGoal(string goal) {
+		if (!self._enabled) { return; }
+		self._session.userGoal = goal;
+		var obj = JSONValue.makeObject();
+		obj.set("goal", JSONValue.makeString(goal));
+		self.enqueueEvent(TELEMETRY_EVENT_MARKER, "goal.mark", "INTERNAL", 0LL, true, obj.stringify());
+	}
+
+	/// Records one goal/journey/action check result. Non-blocking and `@ui`-safe.
+	///
+	/// @param nodeId goal, journey, or action identifier
+	/// @param variant scenario variant name (e.g., `"default"`, `"50k"`)
+	/// @param checkKind one of `truth`, `parity`, `undo`, `craft`, `budget`
+	/// @param status `pass`, `fail`, or `gap`
+	/// @param summary short explanation
+	/// @param metricsJson JSON object of measurements
+	/// @param artifactPath optional local artifact path
+	public void recordCheck(string nodeId, string variant, CheckKind checkKind, CheckStatus status, string summary = "", string metricsJson = "{}", string artifactPath = "") {
+		if (!self._enabled || self._closed) { return; }
+		var queue = self._checks;
+		if (queue == null) { return; }
+		var item = CheckResultRecord(self._session.id, nodeId, variant, checkKind, status, summary, metricsJson, artifactPath);
+		if (!queue.tryPush(item)) {
+			self._dropped.fetchAdd(1, MemoryOrder.RELAXED);
+		}
+		self.requestAsyncFlush();
+	}
+
+	/// Receives events automatically when attached to a `Commands` dispatcher.
+	public void commandEvent(CommandEvent event) {
+		if (!self._enabled || self._closed) { return; }
+		bool ok = event.outcome.kind == OUTCOME_DONE || event.outcome.kind == OUTCOME_PENDING;
+		var detail = JSONValue.makeObject();
+		detail.set("args", event.args);
+		detail.set("revision", JSONValue.makeIntegral((double)event.outcome.revision));
+		if (!ok && !event.outcome.reason.isEmpty()) {
+			detail.set("error", JSONValue.makeString(event.outcome.reason));
+		}
+		string sourceName = CommandSources.name(event.source);
+		if (event.name.startsWith("view.") || event.name.startsWith("nav.")) {
+			self.enqueueEvent(TELEMETRY_EVENT_NAV, event.name, sourceName, 0LL, ok, detail.stringify());
+		} else {
+			self.enqueueEvent(TELEMETRY_EVENT_ACTION, event.name, sourceName, 0LL, ok, detail.stringify());
+		}
+	}
+
+	/// Attaches this recorder as an observer on `commands`.
+	///
+	/// @param commands application command dispatcher
+	public void attachCommands(Commands commands) {
+		if (!self._enabled) { return; }
+		commands.observe(self);
+	}
+
+	/// Detaches this recorder from `commands`.
+	///
+	/// @param commands application command dispatcher
+	public void detachCommands(Commands commands) { commands.forget(self); }
+
+	/// Waits for any in-flight async flush and writes all queued events and checks.
+	public void flush() {
+		if (!self._enabled) { return; }
+		var scheduler = self._scheduler;
+		if (scheduler != null && self._client >= 0) {
+			while (self._inFlight.load(MemoryOrder.ACQUIRE) || scheduler.outstanding(self._client) > 0) {
+				scheduler.pump();
+				self.drainCompletions();
+				if (self._inFlight.load(MemoryOrder.ACQUIRE) || scheduler.outstanding(self._client) > 0) {
+					scheduler.waitForCompletion(2);
+				}
+			}
+			self.drainCompletions();
+		}
+		while (self._inFlight.exchange(true, MemoryOrder.ACQ_REL)) {
+			if (scheduler != null) { scheduler.waitForCompletion(1); }
+		}
+		try {
+			var eventsQ = self._events;
+			var checksQ = self._checks;
+			while ((eventsQ != null && eventsQ.length > 0) || (checksQ != null && checksQ.length > 0)) {
+				self.drainToSink();
+			}
+		} finally {
+			self._inFlight.store(false, MemoryOrder.RELEASE);
+		}
+	}
+
+	/// Flushes all pending records, finishes the session row, detaches from
+	/// `TaskScheduler.shared()`, and closes owned sinks. Idempotent.
+	public void close() {
+		if (self._closed) { return; }
+		if (self._enabled) {
+			self.flush();
+			long long endedMs = self.nowEpochMs();
+			self._session.endedMs = endedMs;
+			var sink = self._sink;
+			if (sink != null) {
+				sink.finishSession(self._session.id, endedMs, self._session.userGoal);
+				if (self._ownsSink) { sink.close(); }
+			}
+		}
+		self._closed = true;
+		self._enabled = false;
+		var scheduler = self._scheduler;
+		if (scheduler != null && self._client >= 0) {
+			scheduler.removeClient(self._client);
+		}
+		self._client = -1;
+		self._scheduler = null;
+		var eventsQ = self._events;
+		if (eventsQ != null) { eventsQ.close(); }
+		var checksQ = self._checks;
+		if (checksQ != null) { checksQ.close(); }
+		self._events = null;
+		self._checks = null;
+		self._sink = null;
+	}
+
+	public void __del__() { self.close(); }
+}

@@ -1,0 +1,573 @@
+//! Schema-1 `goals.toml` manifest model, parser, and canonical writer.
+//!
+//! Accepts both `[[goal]]` / `[[journey]]` / `[[action]]` array-of-tables and
+//! keyed `[goal.<id>]` / `[journey.<id>]` / `[action.<id>]` tables, and emits
+//! one deterministic canonical TOML representation via `GoalManifest.toTOML()`.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Data.JSON;
+import Library.Core.Data.TOML;
+import Library.Core.Text.StringBuilder;
+import Library.System.FileSystem;
+
+/// Expected scale targets for an application's goals manifest.
+class GoalScale {
+	/// Human-readable target workload description (e.g., `"50000 photos"`).
+	public string target = "";
+	/// Primary item-count workload input for benchmarks and stress journeys.
+	public long long items = 0LL;
+
+	/// Builds a scale specification.
+	public GoalScale(string target = "", long long items = 0LL) {
+		self.target = target;
+		self.items = items;
+	}
+
+	/// Serializes this scale specification to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("target", JSONValue.makeString(self.target));
+		obj.set("items", JSONValue.makeIntegral((double)self.items));
+		return obj;
+	}
+}
+
+/// Performance and resource budgets declared in `goals.toml`.
+class GoalBudget {
+	/// Maximum allowed per-frame time in milliseconds (e.g. `8.33` for 120 Hz).
+	public double frameMs = 16.67;
+	/// Maximum time to first usable frame in milliseconds.
+	public double firstFrameMs = 100.0;
+	/// Maximum resident memory budget in megabytes.
+	public double memoryMb = 512.0;
+	/// Maximum realtime audio callback deadline in milliseconds (0 if no audio).
+	public double audioDeadlineMs = 0.0;
+	/// Whether the steady-state frame loop requires zero heap allocations.
+	public bool zeroAllocFrame = true;
+
+	/// Builds a budget specification with standard pro-app defaults.
+	public GoalBudget(double frameMs = 16.67, double firstFrameMs = 100.0, double memoryMb = 512.0, double audioDeadlineMs = 0.0, bool zeroAllocFrame = true) {
+		self.frameMs = frameMs;
+		self.firstFrameMs = firstFrameMs;
+		self.memoryMb = memoryMb;
+		self.audioDeadlineMs = audioDeadlineMs;
+		self.zeroAllocFrame = zeroAllocFrame;
+	}
+
+	/// Serializes this budget specification to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("frameMs", JSONValue.makeFloat(self.frameMs));
+		obj.set("firstFrameMs", JSONValue.makeFloat(self.firstFrameMs));
+		obj.set("memoryMb", JSONValue.makeFloat(self.memoryMb));
+		obj.set("audioDeadlineMs", JSONValue.makeFloat(self.audioDeadlineMs));
+		obj.set("zeroAllocFrame", JSONValue.makeBool(self.zeroAllocFrame));
+		return obj;
+	}
+}
+
+/// One declarative playback step inside a journey or action specification.
+class GoalStepSpec {
+	/// Action ID or `Core.Commands` command name to invoke.
+	public string action;
+	/// JSON object string of arguments passed to the command.
+	public string argsJson = "{}";
+	/// Optional post-step wait in milliseconds during playback.
+	public int waitMs = 0;
+	/// Whether the command invocation is expected to succeed.
+	public bool expectOk = true;
+	/// Optional key in the command JSON result to assert on.
+	public string expectKey = "";
+	/// Expected stringified value for `expectKey` when `expectKey` is non-empty.
+	public string expectValue = "";
+	/// Optional human-readable label displayed during watched UI playback.
+	public string label = "";
+
+	/// Builds a declarative playback step.
+	public GoalStepSpec(string action, string argsJson = "{}", int waitMs = 0, bool expectOk = true, string expectKey = "", string expectValue = "", string label = "") {
+		self.action = action;
+		self.argsJson = argsJson.isEmpty() ? "{}" : argsJson;
+		self.waitMs = waitMs < 0 ? 0 : waitMs;
+		self.expectOk = expectOk;
+		self.expectKey = expectKey;
+		self.expectValue = expectValue;
+		self.label = label;
+	}
+
+	/// Serializes this step to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("action", JSONValue.makeString(self.action));
+		obj.set("argsJson", JSONValue.makeString(self.argsJson));
+		obj.set("waitMs", JSONValue.makeInt(self.waitMs));
+		obj.set("expectOk", JSONValue.makeBool(self.expectOk));
+		if (!self.expectKey.isEmpty()) {
+			obj.set("expectKey", JSONValue.makeString(self.expectKey));
+			obj.set("expectValue", JSONValue.makeString(self.expectValue));
+		}
+		if (!self.label.isEmpty()) { obj.set("label", JSONValue.makeString(self.label)); }
+		return obj;
+	}
+}
+
+/// One user-facing or MCP-accessible action mapped to a `Core.Commands` command.
+class ActionSpec {
+	/// Unique action identifier (typically equal to the `Core.Commands` name).
+	public string id;
+	/// Human-readable title.
+	public string title;
+	/// Registered `Core.Commands` command name.
+	public string command;
+	/// Command kind (`"edit"`, `"view"`, `"action"`, `"destructive"`, or `"query"`).
+	public string kind = "edit";
+	/// Whether this action participates in universal undo/redo verification.
+	public bool undoable = true;
+	/// Optional seed fixture name or relative path for isolated playback.
+	public string fixture = "";
+	/// Scenario variants to evaluate (defaults to `["default"]`).
+	public Vector<string> variants = [];
+	/// Optional declarative playback steps for standalone action playback.
+	public Vector<GoalStepSpec> steps = [];
+
+	/// Builds an action specification.
+	public ActionSpec(string id, string title, string command = "", string kind = "edit", bool undoable = true, string fixture = "") {
+		self.id = id;
+		self.title = title.isEmpty() ? id : title;
+		self.command = command.isEmpty() ? id : command;
+		self.kind = kind.isEmpty() ? "edit" : kind;
+		self.undoable = undoable;
+		self.fixture = fixture;
+		self.variants = ["default"];
+		self.steps = [];
+	}
+
+	/// Serializes this action specification to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("id", JSONValue.makeString(self.id));
+		obj.set("title", JSONValue.makeString(self.title));
+		obj.set("command", JSONValue.makeString(self.command));
+		obj.set("kind", JSONValue.makeString(self.kind));
+		obj.set("undoable", JSONValue.makeBool(self.undoable));
+		if (!self.fixture.isEmpty()) { obj.set("fixture", JSONValue.makeString(self.fixture)); }
+		var vars = JSONValue.makeArray();
+		for v in self.variants { vars.push(JSONValue.makeString(v)); }
+		obj.set("variants", vars);
+		var stepArr = JSONValue.makeArray();
+		for step in self.steps { stepArr.push(step.toJSON()); }
+		obj.set("steps", stepArr);
+		return obj;
+	}
+}
+
+/// One end-to-end user journey composing actions and optional deterministic steps.
+class JourneySpec {
+	/// Unique journey identifier.
+	public string id;
+	/// Human-readable title.
+	public string title;
+	/// Narrative description of the workflow.
+	public string description = "";
+	/// Optional read-only seed fixture path copied into a `GoalSandbox`.
+	public string fixture = "";
+	/// Ordered action IDs exercised by this journey.
+	public Vector<string> actions = [];
+	/// Scenario variants to evaluate (defaults to `["default"]`).
+	public Vector<string> variants = [];
+	/// Declarative playback steps for deterministic execution.
+	public Vector<GoalStepSpec> steps = [];
+
+	/// Builds a journey specification.
+	public JourneySpec(string id, string title, string description = "", string fixture = "") {
+		self.id = id;
+		self.title = title.isEmpty() ? id : title;
+		self.description = description;
+		self.fixture = fixture;
+		self.actions = [];
+		self.variants = ["default"];
+		self.steps = [];
+	}
+
+	/// Serializes this journey specification to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("id", JSONValue.makeString(self.id));
+		obj.set("title", JSONValue.makeString(self.title));
+		obj.set("description", JSONValue.makeString(self.description));
+		if (!self.fixture.isEmpty()) { obj.set("fixture", JSONValue.makeString(self.fixture)); }
+		var actArr = JSONValue.makeArray();
+		for act in self.actions { actArr.push(JSONValue.makeString(act)); }
+		obj.set("actions", actArr);
+		var vars = JSONValue.makeArray();
+		for v in self.variants { vars.push(JSONValue.makeString(v)); }
+		obj.set("variants", vars);
+		var stepArr = JSONValue.makeArray();
+		for step in self.steps { stepArr.push(step.toJSON()); }
+		obj.set("steps", stepArr);
+		return obj;
+	}
+}
+
+/// One top-level product goal satisfied by a set of user journeys.
+class GoalSpec {
+	/// Unique goal identifier.
+	public string id;
+	/// Human-readable title.
+	public string title;
+	/// Description of the user outcome.
+	public string description = "";
+	/// Priority tier (`"p0"`, `"p1"`, or `"p2"`).
+	public string priority = "p1";
+	/// Journey IDs that fulfill this goal.
+	public Vector<string> journeys = [];
+
+	/// Builds a goal specification.
+	public GoalSpec(string id, string title, string description = "", string priority = "p1") {
+		self.id = id;
+		self.title = title.isEmpty() ? id : title;
+		self.description = description;
+		self.priority = priority.isEmpty() ? "p1" : priority;
+		self.journeys = [];
+	}
+
+	/// Serializes this goal specification to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("id", JSONValue.makeString(self.id));
+		obj.set("title", JSONValue.makeString(self.title));
+		obj.set("description", JSONValue.makeString(self.description));
+		obj.set("priority", JSONValue.makeString(self.priority));
+		var jArr = JSONValue.makeArray();
+		for j in self.journeys { jArr.push(JSONValue.makeString(j)); }
+		obj.set("journeys", jArr);
+		return obj;
+	}
+}
+
+/// Complete schema-1 `goals.toml` manifest for one application.
+class GoalManifest {
+	/// Manifest schema version (must be 1).
+	public int schema = 1;
+	/// Application identifier (e.g., `"btrphoto"`).
+	public string app = "";
+	/// Application version string.
+	public string version = "0.1.0";
+	/// Target scale specification.
+	public GoalScale scale;
+	/// Frame, memory, and audio budgets.
+	public GoalBudget budget;
+	/// Top-level goals.
+	public Vector<GoalSpec> goals = [];
+	/// End-to-end journeys.
+	public Vector<JourneySpec> journeys = [];
+	/// Command-backed actions.
+	public Vector<ActionSpec> actions = [];
+
+	/// Builds an empty schema-1 manifest for `app`.
+	public GoalManifest(string app = "", string version = "0.1.0") {
+		self.schema = 1;
+		self.app = app;
+		self.version = version;
+		self.scale = GoalScale();
+		self.budget = GoalBudget();
+		self.goals = [];
+		self.journeys = [];
+		self.actions = [];
+	}
+
+	private class Vector<string> parseStringList(TOMLTable table, string key, Vector<string> fallback) {
+		TOMLArray? arr = table.optionalArray(key);
+		if (arr == null) { return fallback; }
+		Vector<string> out = [];
+		for i in range(arr.length) { out.push(arr.stringAt(i)); }
+		return out;
+	}
+
+	private class Vector<GoalStepSpec> parseSteps(TOMLTable table) {
+		Vector<GoalStepSpec> out = [];
+		TOMLArray? arr = table.optionalArray("steps");
+		if (arr == null) { arr = table.optionalArray("step"); }
+		if (arr == null) { return out; }
+		for i in range(arr.length) {
+			TOMLTable st = arr.get(i).asTable();
+			string action = st.requireString("action");
+			string argsJson = st.optionalString("args", "{}");
+			int waitMs = st.optionalInt("wait_ms", 0);
+			bool expectOk = st.optionalBool("expect_ok", true);
+			string expectKey = st.optionalString("expect_key", "");
+			string expectValue = st.optionalString("expect_value", "");
+			string label = st.optionalString("label", "");
+			out.push(GoalStepSpec(action, argsJson, waitMs, expectOk, expectKey, expectValue, label));
+		}
+		return out;
+	}
+
+	private class GoalSpec parseGoalTable(string defaultId, TOMLTable table) {
+		string id = table.optionalString("id", defaultId);
+		if (id.isEmpty()) { throw "goals.toml: goal entry requires non-empty id"; }
+		var goal = GoalSpec(id, table.optionalString("title", id), table.optionalString("description", ""), table.optionalString("priority", "p1"));
+		goal.journeys = GoalManifest.parseStringList(table, "journeys", []);
+		return goal;
+	}
+
+	private class JourneySpec parseJourneyTable(string defaultId, TOMLTable table) {
+		string id = table.optionalString("id", defaultId);
+		if (id.isEmpty()) { throw "goals.toml: journey entry requires non-empty id"; }
+		var journey = JourneySpec(id, table.optionalString("title", id), table.optionalString("description", ""), table.optionalString("fixture", ""));
+		journey.actions = GoalManifest.parseStringList(table, "actions", []);
+		Vector<string> vars = GoalManifest.parseStringList(table, "variants", ["default"]);
+		journey.variants = vars.isEmpty() ? ["default"] : vars;
+		journey.steps = GoalManifest.parseSteps(table);
+		return journey;
+	}
+
+	private class ActionSpec parseActionTable(string defaultId, TOMLTable table) {
+		string id = table.optionalString("id", defaultId);
+		if (id.isEmpty()) { throw "goals.toml: action entry requires non-empty id"; }
+		string kind = table.optionalString("kind", "edit");
+		bool defaultUndo = kind == "edit";
+		var action = ActionSpec(id, table.optionalString("title", id), table.optionalString("command", id), kind, table.optionalBool("undoable", defaultUndo), table.optionalString("fixture", ""));
+		Vector<string> vars = GoalManifest.parseStringList(table, "variants", ["default"]);
+		action.variants = vars.isEmpty() ? ["default"] : vars;
+		action.steps = GoalManifest.parseSteps(table);
+		return action;
+	}
+
+	/// Parses schema-1 `goals.toml` text into a `GoalManifest`.
+	///
+	/// @param text TOML document contents
+	/// @param source filename for diagnostic messages
+	/// @returns parsed manifest
+	/// @throws when TOML syntax is invalid or `schema != 1`
+	class GoalManifest parse(string text, string source = "<goals.toml>") {
+		TOMLTable root = TOMLDocument.parse(text, source);
+		int schema = root.optionalInt("schema", 1);
+		if (schema != 1) { throw f"{source}: unsupported goals.toml schema {schema} (expected 1)"; }
+		var manifest = GoalManifest(root.requireString("app"), root.optionalString("version", "0.1.0"));
+		manifest.schema = schema;
+		TOMLTable? scaleTable = root.optionalTable("scale");
+		if (scaleTable != null) {
+			manifest.scale = GoalScale(scaleTable.optionalString("target", ""), scaleTable.optionalLong("items", 0LL));
+		}
+		TOMLTable? budgetTable = root.optionalTable("budget");
+		if (budgetTable != null) {
+			manifest.budget = GoalBudget(budgetTable.optionalDouble("frame_ms", 16.67), budgetTable.optionalDouble("first_frame_ms", 100.0), budgetTable.optionalDouble("memory_mb", 512.0), budgetTable.optionalDouble("audio_deadline_ms", 0.0), budgetTable.optionalBool("zero_alloc_frame", true));
+		}
+
+		TOMLValue? goalVal = root.find("goal");
+		if (goalVal != null) {
+			if (goalVal.kind() == TOML_ARRAY) {
+				TOMLArray arr = goalVal.asArray();
+				for i in range(arr.length) { manifest.goals.push(GoalManifest.parseGoalTable("", arr.get(i).asTable())); }
+			} else if (goalVal.kind() == TOML_TABLE) {
+				TOMLTable mapTable = goalVal.asTable();
+				for key in mapTable.keys() { manifest.goals.push(GoalManifest.parseGoalTable(key, mapTable.requireTable(key))); }
+			}
+		}
+
+		TOMLValue? journeyVal = root.find("journey");
+		if (journeyVal != null) {
+			if (journeyVal.kind() == TOML_ARRAY) {
+				TOMLArray arr = journeyVal.asArray();
+				for i in range(arr.length) { manifest.journeys.push(GoalManifest.parseJourneyTable("", arr.get(i).asTable())); }
+			} else if (journeyVal.kind() == TOML_TABLE) {
+				TOMLTable mapTable = journeyVal.asTable();
+				for key in mapTable.keys() { manifest.journeys.push(GoalManifest.parseJourneyTable(key, mapTable.requireTable(key))); }
+			}
+		}
+
+		TOMLValue? actionVal = root.find("action");
+		if (actionVal != null) {
+			if (actionVal.kind() == TOML_ARRAY) {
+				TOMLArray arr = actionVal.asArray();
+				for i in range(arr.length) { manifest.actions.push(GoalManifest.parseActionTable("", arr.get(i).asTable())); }
+			} else if (actionVal.kind() == TOML_TABLE) {
+				TOMLTable mapTable = actionVal.asTable();
+				for key in mapTable.keys() { manifest.actions.push(GoalManifest.parseActionTable(key, mapTable.requireTable(key))); }
+			}
+		}
+		return manifest;
+	}
+
+	/// Loads and parses a `goals.toml` file from disk.
+	///
+	/// @param path absolute or relative path to `goals.toml`
+	/// @returns parsed manifest
+	@blocking(io)
+	class GoalManifest load(string path) {
+		string text = FileSystem.readText(path);
+		if (text.isEmpty() && !FileSystem.exists(path)) { throw f"goals.toml not found: {path}"; }
+		return GoalManifest.parse(text, path);
+	}
+
+	private class string escapeString(string raw) {
+		var sb = StringBuilder();
+		sb.append("\"");
+		for i in range(raw.length) {
+			char c = raw[i];
+			if (c == '\\') { sb.append("\\\\"); }
+			else if (c == '"') { sb.append("\\\""); }
+			else if (c == '\n') { sb.append("\\n"); }
+			else if (c == '\r') { sb.append("\\r"); }
+			else if (c == '\t') { sb.append("\\t"); }
+			else { sb.appendChar(c); }
+		}
+		sb.append("\"");
+		return sb.toString();
+	}
+
+	private class string renderStringList(Vector<string> items) {
+		var sb = StringBuilder();
+		sb.append("[");
+		for i in range(items.length) {
+			if (i > 0) { sb.append(", "); }
+			sb.append(GoalManifest.escapeString(items.get(i)));
+		}
+		sb.append("]");
+		return sb.toString();
+	}
+
+	private class void renderStep(StringBuilder sb, string header, GoalStepSpec step) {
+		sb.append(f"\n[[{header}]]\n");
+		sb.append(f"action = {GoalManifest.escapeString(step.action)}\n");
+		if (step.argsJson != "{}") { sb.append(f"args = {GoalManifest.escapeString(step.argsJson)}\n"); }
+		if (step.waitMs > 0) { sb.append(f"wait_ms = {step.waitMs}\n"); }
+		if (!step.expectOk) { sb.append("expect_ok = false\n"); }
+		if (!step.expectKey.isEmpty()) {
+			sb.append(f"expect_key = {GoalManifest.escapeString(step.expectKey)}\n");
+			sb.append(f"expect_value = {GoalManifest.escapeString(step.expectValue)}\n");
+		}
+		if (!step.label.isEmpty()) { sb.append(f"label = {GoalManifest.escapeString(step.label)}\n"); }
+	}
+
+	/// Renders this manifest into canonical deterministic schema-1 TOML.
+	///
+	/// @returns canonical `goals.toml` string
+	public string toTOML() {
+		var sb = StringBuilder();
+		sb.append(f"schema = {self.schema}\n");
+		sb.append(f"app = {GoalManifest.escapeString(self.app)}\n");
+		sb.append(f"version = {GoalManifest.escapeString(self.version)}\n");
+
+		sb.append("\n[scale]\n");
+		sb.append(f"target = {GoalManifest.escapeString(self.scale.target)}\n");
+		sb.append(f"items = {self.scale.items}\n");
+
+		sb.append("\n[budget]\n");
+		sb.append(f"frame_ms = {self.budget.frameMs}\n");
+		sb.append(f"first_frame_ms = {self.budget.firstFrameMs}\n");
+		sb.append(f"memory_mb = {self.budget.memoryMb}\n");
+		if (self.budget.audioDeadlineMs > 0.0) {
+			sb.append(f"audio_deadline_ms = {self.budget.audioDeadlineMs}\n");
+		}
+		sb.append(self.budget.zeroAllocFrame ? "zero_alloc_frame = true\n" : "zero_alloc_frame = false\n");
+
+		for goal in self.goals {
+			sb.append("\n[[goal]]\n");
+			sb.append(f"id = {GoalManifest.escapeString(goal.id)}\n");
+			sb.append(f"title = {GoalManifest.escapeString(goal.title)}\n");
+			if (!goal.description.isEmpty()) { sb.append(f"description = {GoalManifest.escapeString(goal.description)}\n"); }
+			sb.append(f"priority = {GoalManifest.escapeString(goal.priority)}\n");
+			sb.append(f"journeys = {GoalManifest.renderStringList(goal.journeys)}\n");
+		}
+
+		for journey in self.journeys {
+			sb.append("\n[[journey]]\n");
+			sb.append(f"id = {GoalManifest.escapeString(journey.id)}\n");
+			sb.append(f"title = {GoalManifest.escapeString(journey.title)}\n");
+			if (!journey.description.isEmpty()) { sb.append(f"description = {GoalManifest.escapeString(journey.description)}\n"); }
+			if (!journey.fixture.isEmpty()) { sb.append(f"fixture = {GoalManifest.escapeString(journey.fixture)}\n"); }
+			sb.append(f"actions = {GoalManifest.renderStringList(journey.actions)}\n");
+			sb.append(f"variants = {GoalManifest.renderStringList(journey.variants)}\n");
+			for step in journey.steps {
+				GoalManifest.renderStep(sb, "journey.step", step);
+			}
+		}
+
+		for action in self.actions {
+			sb.append("\n[[action]]\n");
+			sb.append(f"id = {GoalManifest.escapeString(action.id)}\n");
+			sb.append(f"title = {GoalManifest.escapeString(action.title)}\n");
+			sb.append(f"command = {GoalManifest.escapeString(action.command)}\n");
+			sb.append(f"kind = {GoalManifest.escapeString(action.kind)}\n");
+			sb.append(action.undoable ? "undoable = true\n" : "undoable = false\n");
+			if (!action.fixture.isEmpty()) { sb.append(f"fixture = {GoalManifest.escapeString(action.fixture)}\n"); }
+			sb.append(f"variants = {GoalManifest.renderStringList(action.variants)}\n");
+			for step in action.steps {
+				GoalManifest.renderStep(sb, "action.step", step);
+			}
+		}
+		return sb.toString();
+	}
+
+	/// Atomically writes canonical TOML to `path`.
+	///
+	/// @param path destination file path
+	/// @returns true when written atomically
+	@blocking(io)
+	public bool save(string path) { return FileSystem.writeAtomic(path, self.toTOML(), 0o644); }
+
+	/// Finds a goal by identifier, or null when missing.
+	public GoalSpec? findGoal(string id) {
+		for g in self.goals { if (g.id == id) { return g; } }
+		return null;
+	}
+
+	/// Finds a journey by identifier, or null when missing.
+	public JourneySpec? findJourney(string id) {
+		for j in self.journeys { if (j.id == id) { return j; } }
+		return null;
+	}
+
+	/// Finds an action by identifier or command name, or null when missing.
+	public ActionSpec? findAction(string idOrCommand) {
+		for a in self.actions { if (a.id == idOrCommand) { return a; } }
+		for a in self.actions { if (a.command == idOrCommand) { return a; } }
+		return null;
+	}
+
+	/// Inserts or replaces a goal by `goal.id`.
+	public void upsertGoal(GoalSpec goal) {
+		for i in range(self.goals.length) {
+			if (self.goals.get(i).id == goal.id) { self.goals.set(i, goal); return; }
+		}
+		self.goals.push(goal);
+	}
+
+	/// Inserts or replaces a journey by `journey.id`.
+	public void upsertJourney(JourneySpec journey) {
+		for i in range(self.journeys.length) {
+			if (self.journeys.get(i).id == journey.id) { self.journeys.set(i, journey); return; }
+		}
+		self.journeys.push(journey);
+	}
+
+	/// Inserts or replaces an action by `action.id`.
+	public void upsertAction(ActionSpec action) {
+		for i in range(self.actions.length) {
+			if (self.actions.get(i).id == action.id) { self.actions.set(i, action); return; }
+		}
+		self.actions.push(action);
+	}
+
+	/// Serializes this manifest to a JSON object.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("schema", JSONValue.makeInt(self.schema));
+		obj.set("app", JSONValue.makeString(self.app));
+		obj.set("version", JSONValue.makeString(self.version));
+		obj.set("scale", self.scale.toJSON());
+		obj.set("budget", self.budget.toJSON());
+		var gArr = JSONValue.makeArray();
+		for g in self.goals { gArr.push(g.toJSON()); }
+		obj.set("goals", gArr);
+		var jArr = JSONValue.makeArray();
+		for j in self.journeys { jArr.push(j.toJSON()); }
+		obj.set("journeys", jArr);
+		var aArr = JSONValue.makeArray();
+		for a in self.actions { aArr.push(a.toJSON()); }
+		obj.set("actions", aArr);
+		return obj;
+	}
+}
