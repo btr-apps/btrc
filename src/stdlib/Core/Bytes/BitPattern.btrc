@@ -1,9 +1,10 @@
-//! Reinterprets the 32 bits of a `uint` as an `int` or a `float`, and back.
+//! Reinterprets the 32 or 64 bits of an unsigned integer as a signed integer or
+//! IEEE 754 floating-point scalar, and back.
 //!
-//! Binary readers and writers use these to move a scalar's exact bit pattern
-//! between types without a numeric conversion and without calling C memory
-//! functions. Every bit is kept, including a NaN's payload and the sign of
-//! zero.
+//! Binary readers, writers, and CPU/math engines use these to move a scalar's
+//! exact bit pattern between types without a numeric conversion and without
+//! calling C memory functions. Every bit is kept, including a NaN's payload and
+//! the sign of zero.
 //!
 //! @example
 //!     import Library.Core.Bytes.BitPattern;
@@ -12,6 +13,10 @@
 //!     if (BitPattern32.floatingPoint(0x40000000u) != 2.0f) { return 1; }
 //!     if (BitPattern32.signedInteger(0xFFFFFFFFu) != -1) { return 1; }
 //!     if (BitPattern32.fromSignedInteger(-2) != 0xFFFFFFFEu) { return 1; }
+//!     if (BitPattern64.fromFloatingPoint(1.0) != 0x3FF0000000000000ULL) { return 1; }
+//!     if (BitPattern64.floatingPoint(0x4000000000000000ULL) != 2.0) { return 1; }
+//!     if (BitPattern64.signedInteger(0xFFFFFFFFFFFFFFFFULL) != -1LL) { return 1; }
+//!     if (BitPattern64.fromSignedInteger(-2LL) != 0xFFFFFFFFFFFFFFFEULL) { return 1; }
 
 /// Bit-exact conversions between `uint` and the other 32-bit scalars.
 ///
@@ -53,6 +58,51 @@ class BitPattern32 {
 	/// @returns its 32-bit pattern; 1.0 gives 0x3F800000
 	class uint fromFloatingPoint(float value) {
 		uint bits = 0u;
+		memcpy(&bits, &value, sizeof(bits));
+		return bits;
+	}
+}
+
+/// Bit-exact conversions between `unsigned long long` and the other 64-bit scalars.
+///
+/// Every member is static.
+class BitPattern64 {
+	/// The `long long` whose two's-complement bits are `bits`.
+	///
+	/// @param bits the 64-bit pattern
+	/// @returns the signed value; 0xFFFFFFFFFFFFFFFF gives -1
+	class long long signedInteger(unsigned long long bits) {
+		long long value = 0LL;
+		memcpy(&value, &bits, sizeof(value));
+		return value;
+	}
+
+	/// The IEEE 754 double-precision `double` whose bits are `bits`.
+	///
+	/// @param bits the 64-bit pattern
+	/// @returns the double; 0x3FF0000000000000 gives 1.0
+	class double floatingPoint(unsigned long long bits) {
+		double value = 0.0;
+		memcpy(&value, &bits, sizeof(value));
+		return value;
+	}
+
+	/// The two's-complement bits of a `long long`.
+	///
+	/// @param value the integer
+	/// @returns its 64-bit pattern; -1 gives 0xFFFFFFFFFFFFFFFF
+	class unsigned long long fromSignedInteger(long long value) {
+		unsigned long long bits = 0ULL;
+		memcpy(&bits, &value, sizeof(bits));
+		return bits;
+	}
+
+	/// The IEEE 754 bits of a `double`.
+	///
+	/// @param value the double
+	/// @returns its 64-bit pattern; 1.0 gives 0x3FF0000000000000
+	class unsigned long long fromFloatingPoint(double value) {
+		unsigned long long bits = 0ULL;
 		memcpy(&bits, &value, sizeof(bits));
 		return bits;
 	}
