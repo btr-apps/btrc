@@ -29,13 +29,18 @@ BTRC_FORMAT_EXCLUDES = ("--exclude", "tests/unit/formatter/fixtures/ImportGroups
 NATIVE_CFLAGS = ("-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic")
 PYTEST_DURATIONS = ("--durations=25", "--durations-min=1.0")
 WIN_COMPAT = ("-I", "src/runtime/windows-posix", "-include", "src/runtime/windows-posix/btrc_win_compat.h")
-WHEEL_REQUIRED = (
+WHEEL_REQUIRED_BASE = (
     "src/language/grammar.ebnf",
     "src/stdlib/btrc.lock",
     "src/stdlib/btrc.symbols",
-    "src/stdlib/System/FileSystem/btrc.headers",
-    "src/stdlib/System/Platform/btrc.headers",
 )
+
+
+def _wheel_required(repo: Path) -> tuple[str, ...]:
+    headers = sorted(path.relative_to(repo).as_posix() for path in (repo / "src/stdlib").rglob("btrc.headers"))
+    return (*WHEEL_REQUIRED_BASE, *headers)
+
+
 BTRCDOC_STDLIB = ("--base", "src/stdlib", "--targets", "src/language/targets.toml")
 BTRCDOC_CATALOG = "src/tools/lsp/catalog/docs.toml"
 BTRCDOC_COMPILER_ROOTS = ("src/compiler/btrc", "src/runtime", "src/tools")
@@ -340,8 +345,9 @@ class Runner:
         if wheel_only:
             build_cmd.insert(3, "--wheel")
         self.run(build_cmd)
+        required = _wheel_required(self.repo)
         if self.dry_run:
-            print(f"check-wheel dist/btrc-*.whl {' '.join(WHEEL_REQUIRED)}")
+            print(f"check-wheel dist/btrc-*.whl {' '.join(required)}")
             return
         wheels = sorted((self.repo / "dist").glob("btrc-*.whl"))
         if not wheels:
@@ -350,7 +356,7 @@ class Runner:
         for wheel in wheels:
             with zipfile.ZipFile(wheel) as archive:
                 names = set(archive.namelist())
-            missing = [item for item in WHEEL_REQUIRED if item not in names]
+            missing = [item for item in required if item not in names]
             if missing:
                 print(f"{wheel} lacks {missing}", file=sys.stderr)
                 raise SystemExit(1)
