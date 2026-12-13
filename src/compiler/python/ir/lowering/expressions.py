@@ -418,11 +418,23 @@ class ExpressionLowerer:
         evaluation, fact_types = prepared
         with self._session.operand_scope(evaluation.values, fact_types, evaluation.ownership):
             call = self._materialize_sequenced(materialization, provenance)
+        # The result slot is assigned after declaration. Unwrap only aliases
+        # that make the slot itself const, preserving qualified pointer layers.
+        storage = result_type
+        if storage is not None and storage.pointer_depth == 0 and not storage.is_array:
+            typedefs = self._analyzed.typedef_table
+            while not storage.generic_args and storage.base in typedefs:
+                target = typedefs[storage.base]
+                if 0 not in TypeSystem.declaration_const_depths(target, typedefs):
+                    break
+                storage = target
+            if storage.is_const and not self._types.render(storage).rstrip().endswith("*"):
+                storage = replace(storage, is_const=False)
         return self._call_boundary.materialize(
             evaluation,
             call,
             CallResultPlan(
-                c_type=(self._types.render(result_type) if result_type is not None else None),
+                c_type=self._types.render(storage) if storage is not None else None,
                 type_expr=result_type,
                 promote=promote_result,
                 owned=bool(result_owned or promote_result),

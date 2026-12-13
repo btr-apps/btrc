@@ -190,7 +190,9 @@ class NativeBoundaryLowerer {
 			IRNode.expressionStatement(IRNode.call("fputs", [IRNode.literal("\"BTRC native callback delivered on the wrong thread\\n\""), IRNode.variable("stderr")])),
 			IRNode.expressionStatement(abortCall)
 		]), null);
-		adapter.body = IRNode.block([contextDeclaration, wrongThread, self.nativeCallbackBoundary(body, module)]);
+		Vector<IRNode> statements = [contextDeclaration, wrongThread];
+		statements.extend(self.nativeCallbackBoundary(body, module).stmts());
+		adapter.body = IRNode.block(statements);
 		var prototype = IRFunctionDecl(adapter.name, adapter.returnType, true);
 		prototype.params = self.cTypes.copyParameters(adapter.params);
 		module.functionDecls.push(prototype);

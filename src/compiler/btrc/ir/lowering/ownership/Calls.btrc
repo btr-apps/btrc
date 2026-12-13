@@ -194,7 +194,21 @@ class OwnershipBoundary {
 			return IRNode.statementExpression(self.declarations, IRNode.commaExpression(sequence));
 		}
 		Node resultType = resolvedResultType;
-		string resultC = self.cTypes.lower(resultType);
+		/* The result slot is assigned after declaration. Unwrap only aliases
+		 * that make the slot itself const, preserving qualified pointer layers. */
+		Node storage = resultType;
+		if (storage.pointerDepth == 0 && !storage.isArray) {
+			while (storage.genericArgs().length == 0 && self.analyzed.typedefTable.has(storage.base)) {
+				Node target = self.analyzed.typedefTable.get(storage.base);
+				if (!SemanticTypeSystem.typeEffectiveOuterConst(target, self.analyzed.typedefTable)) { break; }
+				storage = target;
+			}
+			if (storage.isConst && !self.cTypes.lower(storage).endsWith("*")) {
+				storage = TypeShape.copy(storage);
+				storage.isConst = false;
+			}
+		}
+		string resultC = self.cTypes.lower(storage);
 		string resultName = self.context.freshTemporary("__btrc_call_result");
 		IRNode resultDeclaration = IRNode.variableDeclaration(resultC, resultName, null);
 		self.declarations.push(resultDeclaration);
