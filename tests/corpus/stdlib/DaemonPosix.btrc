@@ -25,10 +25,19 @@ bool waitForTextLength(string path, int length, int timeoutMilliseconds) {
 }
 
 /* Terminated: gone, or a zombie that an orphan's late-reaping init has not
- * collected yet. kill(pid, 0) still reaches a zombie, so ps tells them apart. */
+ * collected yet. kill(pid, 0) still reaches a zombie, so /proc or ps tells them apart. */
 bool processTerminated(int pid) {
 	errno = 0;
 	if (kill((pid_t)pid, 0) != 0) { return errno == ESRCH; }
+	if (FileSystem.isDir("/proc")) {
+		string stat = Path.readAll(f"/proc/{pid}/stat");
+		if (stat.isEmpty()) { return true; }
+		int close = stat.lastIndexOf(")");
+		if (close >= 0) {
+			return stat.substring(close + 1, stat.length - close - 1).trim().startsWith("Z");
+		}
+		return false;
+	}
 	ExecResult state = UnixShell().run(f"ps -o stat= -p {pid}", logFailure=false, timeoutMilliseconds=5000);
 	return state.ok() && state.trimmed().startsWith("Z");
 }

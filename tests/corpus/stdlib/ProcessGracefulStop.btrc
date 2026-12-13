@@ -2,11 +2,26 @@
  * says which happened; a PipeProcess started with killOnDrop still works as a
  * pipe and is reaped when the session is dropped. */
 
+import Library.System.FileSystem;
 import Library.System.Process;
 import Library.Testing.Expect;
 
 /* Signal 0 reaches a zombie too, so a child that was killed and not reaped still counts as left. */
 bool exists(int pid) { return ChildProcess.run("sh", ["-c", f"kill -0 {pid}"]).code == 0; }
+
+/* Read /proc/<pid>/stat on Linux so BusyBox containers without `ps -p` work;
+ * fall back to POSIX `ps` on macOS and other Unix hosts without procfs. */
+bool isZombie(int pid) {
+	if (FileSystem.isDir("/proc")) {
+		string stat = FileSystem.readText(f"/proc/{pid}/stat");
+		int close = stat.lastIndexOf(")");
+		if (close >= 0) {
+			return stat.substring(close + 1, stat.length - close - 1).trim().startsWith("Z");
+		}
+		return false;
+	}
+	return Process.run("ps", ["-o", "stat=", "-p", f"{pid}"], check=true).trimmed().startsWith("Z");
+}
 
 void backgroundChildren() {
 	var polite = BackgroundProcess.start("/bin/sh", ["-c", "exec sleep 30"], stdinMode=CHILD_STDIN_NULL);
@@ -65,8 +80,9 @@ void pollPipeChild() {
 
 	/* EOF can precede exit. Observe the waitable state without collecting it. */
 	long long deadline = MonotonicClock.deadlineAfter(5000LL);
-	while (!Process.run("ps", ["-o", "stat=", "-p", f"{pid}"], check=true).trimmed().startsWith("Z")) {
+	while (!isZombie(pid)) {
 		if (!MonotonicClock.before(deadline)) { throw "the pipe child did not exit"; }
+		Timer.sleepMillis(5);
 	}
 	Expect.intEq((long long)child.wait(MonotonicClock.deadlineAfter(0LL)), 37LL, "a poll collects the exit code");
 	Expect.intEq((long long)child.pid(), -1LL, "the session forgets the child");

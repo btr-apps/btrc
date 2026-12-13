@@ -73,10 +73,20 @@ class WakeSignal {
 
 	/// The count of notifications so far. Read it before looking for work
 	/// and pass it to `park`.
-	public int generation { get { return self._generation.load(MemoryOrder.SEQ_CST); } }
+	public int generation {
+		get {
+			if (self == null) { return 0; }
+			return self._generation.load(MemoryOrder.SEQ_CST);
+		}
+	}
 
 	/// How many threads are parked now.
-	public int parked { get { return self._parked.load(MemoryOrder.SEQ_CST); } }
+	public int parked {
+		get {
+			if (self == null) { return 0; }
+			return self._parked.load(MemoryOrder.SEQ_CST);
+		}
+	}
 
 	/// Parks the calling thread until the generation differs from `seen`.
 	/// Returns at once when it already does.
@@ -113,6 +123,7 @@ class WakeSignal {
 	/// Moves the generation on and wakes every parked thread. Call it after
 	/// publishing work. Takes the lock only when a thread is parked.
 	public void notify() {
+		if (self == null) { return; }
 		self._generation.fetchAdd(1, MemoryOrder.SEQ_CST);
 		if (self._parked.load(MemoryOrder.SEQ_CST) == 0) { return; }
 		btrcSyncMutexLock(self._mutex);
