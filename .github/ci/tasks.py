@@ -22,6 +22,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
 PYPROJECT = "src/compiler/python/pyproject.toml"
 PYTHON_PATHS = ("src/", "tests/", ".github/ci/")
 BTRC_FORMAT_PATHS = ("src", "tests")
