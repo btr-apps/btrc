@@ -58,11 +58,12 @@ class MethodSymbol:
         from src.compiler.python.syntax.ast.generated import ClassDecl, MethodDecl
         from src.compiler.python.syntax.tokens import TokenKind
 
+        parse_errors = (LexerError, ParseError)
         lexer = Lexer(source.read_text(encoding="utf-8"), str(source))
         try:
             tokens = lexer.tokenize()
             program = Parser(tokens, lexer.doc_comments).parse()
-        except LexerError, ParseError:
+        except parse_errors:
             return ()
         starts = []
         ends = {}
@@ -97,12 +98,13 @@ class MethodSymbol:
         if not filename or not filename.endswith(".btrc") or "_" not in symbol or line < 1:
             return symbol
         path = Path(filename)
+        display_errors = (OSError, ValueError, RecursionError, ImportError, SyntaxError)
         try:
             info = path.stat()
             if not stat.S_ISREG(info.st_mode) or info.st_size > 4 * 1024 * 1024:
                 return symbol
             methods = cls._index(path, (info.st_ino, info.st_mtime_ns, info.st_size))
-        except OSError, ValueError, RecursionError, ImportError, SyntaxError:
+        except display_errors:
             return symbol
         names = {f"{m.owner}.{m.name}" for m in methods if m.first <= line <= m.last and m.matches(symbol)}
         return names.pop() if len(names) == 1 else symbol
