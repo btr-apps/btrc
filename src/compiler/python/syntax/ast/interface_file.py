@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from .binary import AstBinaryReader, AstBinaryWriter, _varint
+from .binary import AstBinaryReader, AstBinaryWriter
 from .binary_schema import CONSTRUCTORS, ELIDED_TAG
 
 VERSION = 1
@@ -48,10 +48,10 @@ class InterfaceFile:
             )
         entries.sort(key=lambda entry: entry[:3])
         names = bytearray()
-        _varint(names, len(entries))
+        AstBinaryWriter.write_varint(names, len(entries))
         for kind, _encoded, ordinal, name, node_offset, node_length, position_offset in entries:
             for value in (kind, writer.string_index(name), ordinal, node_offset, node_length, position_offset):
-                _varint(names, value)
+                AstBinaryWriter.write_varint(names, value)
         sections = (writer.string_table(), bytes(names), bytes(writer.nodes), bytes(writer.positions))
         return InterfaceFile.container(b"BTRI", VERSION, sections)
 
@@ -64,13 +64,13 @@ class InterfaceFile:
         """
         sections = tuple(sections)
         out = bytearray(magic)
-        _varint(out, version)
-        _varint(out, len(sections))
+        AstBinaryWriter.write_varint(out, version)
+        AstBinaryWriter.write_varint(out, len(sections))
         offset = 0
         for index, section in enumerate(sections, start=1):
-            _varint(out, index)
-            _varint(out, offset)
-            _varint(out, len(section))
+            AstBinaryWriter.write_varint(out, index)
+            AstBinaryWriter.write_varint(out, offset)
+            AstBinaryWriter.write_varint(out, len(section))
             out.extend(hashlib.sha256(section).hexdigest().encode("ascii"))
             offset += len(section)
         for section in sections:

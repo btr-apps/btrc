@@ -1824,22 +1824,22 @@ class ManagedLifetimeLowerer:
         return IRCast(target_type=CType(text="void"), expr=IRLiteral(text="0"))
 
 
-def _ast_descendants(root):
-    """Every syntax node under ``root``, ``root`` included, in no fixed order."""
-    pending = [root]
-    while pending:
-        node = pending.pop()
-        yield node
-        for name in getattr(type(node), "__dataclass_fields__", ()):
-            value = getattr(node, name)
-            if isinstance(value, list):
-                pending.extend(item for item in value if hasattr(type(item), "__dataclass_fields__"))
-            elif hasattr(type(value), "__dataclass_fields__"):
-                pending.append(value)
-
-
 class OwnershipOperandOrder:
     """Compute stabilization pins and concrete temporary value types."""
+
+    @staticmethod
+    def _ast_descendants(root):
+        """Every syntax node under ``root``, ``root`` included, in no fixed order."""
+        pending = [root]
+        while pending:
+            node = pending.pop()
+            yield node
+            for name in getattr(type(node), "__dataclass_fields__", ()):
+                value = getattr(node, name)
+                if isinstance(value, list):
+                    pending.extend(item for item in value if hasattr(type(item), "__dataclass_fields__"))
+                elif hasattr(type(value), "__dataclass_fields__"):
+                    pending.append(value)
 
     def __init__(
         self,
@@ -1909,7 +1909,7 @@ class OwnershipOperandOrder:
             if any(
                 isinstance(later_node, Identifier) and later_node.name == node.name
                 for later in nodes[index + 1 :]
-                for later_node in _ast_descendants(later)
+                for later_node in self._ast_descendants(later)
             ):
                 continue
             result[index] = False
@@ -1922,13 +1922,13 @@ class OwnershipOperandOrder:
             for declaration in self._analyzed.program.declarations:
                 names = {
                     node.operand.name
-                    for node in _ast_descendants(declaration)
+                    for node in self._ast_descendants(declaration)
                     if isinstance(node, UnaryExpr) and node.op == "&" and isinstance(node.operand, Identifier)
                 }
                 if names:
                     addressed.update(
                         id(node)
-                        for node in _ast_descendants(declaration)
+                        for node in self._ast_descendants(declaration)
                         if isinstance(node, Identifier) and node.name in names
                     )
             self._addressed_identifiers = frozenset(addressed)

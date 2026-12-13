@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from .binary import AstBinaryReader, AstBinaryWriter, _varint
+from .binary import AstBinaryReader, AstBinaryWriter
 from .interface_file import InterfaceFile
 
 VERSION = 5
@@ -45,20 +45,20 @@ class SummaryFile:
         ordered = sorted(callables, key=lambda summary: summary.label.encode("utf-8", errors="surrogatepass"))
         writer = AstBinaryWriter()
         body = bytearray()
-        _varint(body, len(ordered))
+        AstBinaryWriter.write_varint(body, len(ordered))
         for summary in ordered:
-            _varint(body, writer.string_index(summary.label))
-            _varint(body, writer.string_index(summary.blocking))
-            _varint(body, writer.string_index(summary.realtime_category))
-            _varint(body, writer.string_index(summary.realtime_operation))
-            _varint(body, len(summary.realtime_path))
+            AstBinaryWriter.write_varint(body, writer.string_index(summary.label))
+            AstBinaryWriter.write_varint(body, writer.string_index(summary.blocking))
+            AstBinaryWriter.write_varint(body, writer.string_index(summary.realtime_category))
+            AstBinaryWriter.write_varint(body, writer.string_index(summary.realtime_operation))
+            AstBinaryWriter.write_varint(body, len(summary.realtime_path))
             for label in summary.realtime_path:
-                _varint(body, writer.string_index(label))
-            _varint(body, 1 if summary.diverges else 0)
+                AstBinaryWriter.write_varint(body, writer.string_index(label))
+            AstBinaryWriter.write_varint(body, 1 if summary.diverges else 0)
             for indices in (summary.consumed, summary.borrow_only):
-                _varint(body, len(indices))
+                AstBinaryWriter.write_varint(body, len(indices))
                 for index in indices:
-                    _varint(body, index)
+                    AstBinaryWriter.write_varint(body, index)
         return InterfaceFile.container(MAGIC, VERSION, (writer.string_table(), bytes(body)))
 
     @staticmethod

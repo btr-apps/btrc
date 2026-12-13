@@ -22,24 +22,24 @@ _BY_TAG = {tag: (getattr(generated_ast, name), fields) for name, tag, fields in 
 _BOOLS = {name: tuple(field for field, kind in fields if kind == "bool") for name, _tag, fields in CONSTRUCTORS}
 
 
-def _varint(out: bytearray, value: int) -> None:
-    if value < 0:
-        raise ValueError("binary AST: negative varint")
-    while value >= 0x80:
-        out.append((value & 0x7F) | 0x80)
-        value >>= 7
-    out.append(value)
-
-
-def _zigzag(value: int) -> int:
-    # The self-hosted encoder zigzags a 64-bit value; wider ones cannot occur.
-    if not -(1 << 63) <= value < (1 << 63):
-        raise ValueError("binary AST: integer outside 64 bits")
-    return ((-value - 1) << 1) | 1 if value < 0 else value << 1
-
-
 class AstBinaryWriter:
     """Write one binary AST stream."""
+
+    @staticmethod
+    def write_varint(out: bytearray, value: int) -> None:
+        if value < 0:
+            raise ValueError("binary AST: negative varint")
+        while value >= 0x80:
+            out.append((value & 0x7F) | 0x80)
+            value >>= 7
+        out.append(value)
+
+    @staticmethod
+    def _zigzag(value: int) -> int:
+        # The self-hosted encoder zigzags a 64-bit value; wider ones cannot occur.
+        if not -(1 << 63) <= value < (1 << 63):
+            raise ValueError("binary AST: integer outside 64 bits")
+        return ((-value - 1) << 1) | 1 if value < 0 else value << 1
 
     def __init__(
         self,
@@ -73,14 +73,14 @@ class AstBinaryWriter:
             return
         name = type(node).__name__
         tag, fields = _BY_NAME[name]
-        _varint(nodes, tag)
+        self.write_varint(nodes, tag)
         bools = _BOOLS[name]
         if bools:
             flags = 0
             for index, field in enumerate(bools):
                 if getattr(node, field):
                     flags |= 1 << index
-            _varint(nodes, flags)
+            self.write_varint(nodes, flags)
         template = bool(getattr(node, "generic_params", None))
         if template:
             self._template_depth += 1
@@ -95,36 +95,36 @@ class AstBinaryWriter:
                     and self._callable_body is not None
                     and self._template_depth == 0
                 ):
-                    _varint(nodes, ELIDED_TAG)
-                    _varint(nodes, self._intern(self._callable_body(node)))
+                    self.write_varint(nodes, ELIDED_TAG)
+                    self.write_varint(nodes, self._intern(self._callable_body(node)))
                 else:
                     self.encode(value)
             elif kind == "nodelist":
-                _varint(nodes, len(value))
+                self.write_varint(nodes, len(value))
                 for item in value:
                     self.encode(item)
             elif kind == "str":
-                _varint(nodes, self._intern(value))
+                self.write_varint(nodes, self._intern(value))
             elif kind == "optstr":
-                _varint(nodes, 0 if value is None or value == "" else self._intern(value) + 1)
+                self.write_varint(nodes, 0 if value is None or value == "" else self._intern(value) + 1)
             elif kind == "strlist":
-                _varint(nodes, len(value))
+                self.write_varint(nodes, len(value))
                 for item in value:
-                    _varint(nodes, self._intern(item))
+                    self.write_varint(nodes, self._intern(item))
             elif kind == "int":
-                _varint(nodes, _zigzag(int(value)))
+                self.write_varint(nodes, self._zigzag(int(value)))
             elif kind == "derived-int":
                 if not node.raw:
-                    _varint(nodes, _zigzag(int(value)))
+                    self.write_varint(nodes, self._zigzag(int(value)))
             elif kind == "float":
                 nodes.extend(struct.pack("<d", float(value)))
             elif kind == "line":
                 line = int(value)
                 if self._line_map is not None and line > 0:
                     line = self._line_map(line)
-                _varint(self.positions, _zigzag(line))
+                self.write_varint(self.positions, self._zigzag(line))
             elif kind == "column":
-                _varint(self.positions, _zigzag(int(value)))
+                self.write_varint(self.positions, self._zigzag(int(value)))
             else:
                 raise ValueError(f"binary AST: unknown field kind {kind}")
         if template:
@@ -132,10 +132,10 @@ class AstBinaryWriter:
 
     def string_table(self) -> bytes:
         out = bytearray()
-        _varint(out, len(self._strings))
+        self.write_varint(out, len(self._strings))
         for value in self._strings:
             data = value.encode("utf-8", errors="surrogatepass")
-            _varint(out, len(data))
+            self.write_varint(out, len(data))
             out.extend(data)
         return bytes(out)
 

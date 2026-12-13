@@ -720,6 +720,10 @@ class AnalysisSession(AnalysisContext):
         # line, col) waits for the end of its statement, where it is reported
         # unless a typed position claimed the literal (contextual_literal_ids).
         self.inferred_literal_mismatches: list[tuple[object, str, int, int]] = []
+        # Non-empty inferred collection literals (literal, type, method) wait
+        # for the same statement boundary so a surrounding typed position can
+        # claim them before Vector/Map is instantiated for the inferred type.
+        self.inferred_literal_instances: list[tuple[object, TypeExpr, str]] = []
         self.contextual_literal_ids: set[int] = set()
         self.active_borrows: dict[str, str] = {}
         self.borrower_targets: dict[str, list[str]] = {}
@@ -763,6 +767,7 @@ class AnalysisSession(AnalysisContext):
         self._address_escaped_symbols = {}
         self.reported_type_shape_errors = set()
         self.inferred_literal_mismatches = []
+        self.inferred_literal_instances = []
         self.contextual_literal_ids = set()
         self.active_borrows = {}
         self.borrower_targets = {}

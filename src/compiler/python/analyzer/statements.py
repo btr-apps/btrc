@@ -1323,19 +1323,29 @@ class StatementAnalyzer:
         with self.session.scope_frame():
             self._analyze_statements(case.body)
 
+    def _inferred_literal_mark(self) -> tuple[int, int]:
+        return (len(self.session.inferred_literal_mismatches), len(self.session.inferred_literal_instances))
+
     @contextmanager
     def _inferred_literal_checks(self) -> Iterator[None]:
-        """Report the inferred-literal mismatches one statement records."""
-        mark = len(self.session.inferred_literal_mismatches)
+        """Report inferred-literal mismatches and finalize inferred literal instances for one statement."""
+        mark = self._inferred_literal_mark()
         yield
         self._report_inferred_literals(mark)
 
-    def _report_inferred_literals(self, mark: int) -> None:
-        pending = self.session.inferred_literal_mismatches[mark:]
-        del self.session.inferred_literal_mismatches[mark:]
+    def _report_inferred_literals(self, mark: tuple[int, int]) -> None:
+        mismatch_mark, instance_mark = mark
+        pending = self.session.inferred_literal_mismatches[mismatch_mark:]
+        del self.session.inferred_literal_mismatches[mismatch_mark:]
         for literal, message, line, col in pending:
             if id(literal) not in self.session.contextual_literal_ids:
                 self._report_literal_mismatch(literal, message, line, col)
+        instances = self.session.inferred_literal_instances[instance_mark:]
+        del self.session.inferred_literal_instances[instance_mark:]
+        for literal, literal_type, method_name in instances:
+            if id(literal) not in self.session.contextual_literal_ids:
+                self.generics.collect_type_instances(literal_type)
+                self.generics.record_class_method_use(literal_type, method_name)
 
     def _report_inferred_literal(self, expression) -> bool:
         """Report an inferred binding's or iterable's literal mismatch now.
@@ -1410,7 +1420,7 @@ class StatementAnalyzer:
                 self.aggregates.reject_thread_value_escape(argument, "passed as range arguments")
             elem_type = TypeExpr(base="int")
         else:
-            iterable_mark = len(self.session.inferred_literal_mismatches)
+            iterable_mark = self._inferred_literal_mark()
             self.analyze_expression(stmt.iterable)
             if not self._report_inferred_literal(stmt.iterable):
                 self._report_undeclared_collection_literal(stmt.iterable)
@@ -1504,7 +1514,7 @@ class StatementAnalyzer:
             self.session.loop_depth -= 1
             self.session.break_depth -= 1
             return
-        iterable_mark = len(self.session.inferred_literal_mismatches)
+        iterable_mark = self._inferred_literal_mark()
         self.analyze_expression(stmt.iterable)
         if not self._report_inferred_literal(stmt.iterable):
             self._report_undeclared_collection_literal(stmt.iterable)
@@ -2181,7 +2191,7 @@ class StatementAnalyzer:
                     param.line or method.line,
                     param.col or method.col,
                 )
-                literals = len(self.session.inferred_literal_mismatches)
+                literals = self._inferred_literal_mark()
                 self.expressions.contextualize_ternary_literals(param.default, parameter_value_type)
                 with self.session.default_analysis(constructor=is_constructor):
                     self.analyze_expression(param.default)
@@ -2365,7 +2375,7 @@ class StatementAnalyzer:
                     param.line or func.line,
                     param.col or func.col,
                 )
-                literals = len(self.session.inferred_literal_mismatches)
+                literals = self._inferred_literal_mark()
                 self.expressions.contextualize_ternary_literals(param.default, parameter_value_type)
                 with self.session.default_analysis():
                     self.analyze_expression(param.default)
@@ -2449,7 +2459,7 @@ class StatementAnalyzer:
             if self.session.declaration_reached(declaration):
                 self.generics.collect_type_instances(parameter.type)
             if parameter.default is not None:
-                literals = len(self.session.inferred_literal_mismatches)
+                literals = self._inferred_literal_mark()
                 with self.session.default_analysis():
                     self.analyze_expression(parameter.default)
                 self.check_nullable_store(parameter.type, parameter.default, f"parameter '{parameter.name}'")

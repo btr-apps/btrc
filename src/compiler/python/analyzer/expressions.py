@@ -3063,18 +3063,17 @@ class ExpressionAnalyzer:
                 self._reject_flexible_array_operand(el, "List literal element")
             self._record_inferred_literal(expr)
             inferred_literal = self._infer_type(expr)
-            if expr.elements:
-                if (
-                    id(expr) not in self.session.contextual_literal_ids
-                    and inferred_literal is not None
-                    and len(inferred_literal.generic_args) == 1
-                ):
-                    pending = {id(m[0]) for m in self.session.inferred_literal_mismatches}
-                    if not any(id(el) in pending for el in expr.elements):
-                        for el in expr.elements:
-                            if self.types.is_empty_contextual_literal(el):
-                                self.calls.contextualize_empty_collection(inferred_literal.generic_args[0], el)
-                self.generics.record_class_method_use(inferred_literal, "push")
+            if expr.elements and inferred_literal is not None:
+                if id(expr) in self.session.contextual_literal_ids:
+                    self.generics.record_class_method_use(inferred_literal, "push")
+                else:
+                    if len(inferred_literal.generic_args) == 1:
+                        pending = {id(m[0]) for m in self.session.inferred_literal_mismatches}
+                        if not any(id(el) in pending for el in expr.elements):
+                            for el in expr.elements:
+                                if self.types.is_empty_contextual_literal(el):
+                                    self.calls.contextualize_empty_collection(inferred_literal.generic_args[0], el)
+                    self.session.inferred_literal_instances.append((expr, inferred_literal, "push"))
         elif isinstance(expr, MapLiteral):
             for entry in expr.entries:
                 self._analyze_expr(entry.key)
@@ -3085,21 +3084,20 @@ class ExpressionAnalyzer:
                 self._reject_flexible_array_operand(entry.value, "Map literal value")
             self._record_inferred_literal(expr)
             inferred_literal = self._infer_type(expr)
-            if expr.entries:
-                if (
-                    id(expr) not in self.session.contextual_literal_ids
-                    and inferred_literal is not None
-                    and len(inferred_literal.generic_args) == 2
-                ):
-                    pending = {id(m[0]) for m in self.session.inferred_literal_mismatches}
-                    parts = [p for e in expr.entries for p in (e.key, e.value)]
-                    if not any(id(p) in pending for p in parts):
-                        for entry in expr.entries:
-                            if self.types.is_empty_contextual_literal(entry.key):
-                                self.calls.contextualize_empty_collection(inferred_literal.generic_args[0], entry.key)
-                            if self.types.is_empty_contextual_literal(entry.value):
-                                self.calls.contextualize_empty_collection(inferred_literal.generic_args[1], entry.value)
-                self.generics.record_class_method_use(inferred_literal, "put")
+            if expr.entries and inferred_literal is not None:
+                if id(expr) in self.session.contextual_literal_ids:
+                    self.generics.record_class_method_use(inferred_literal, "put")
+                else:
+                    if len(inferred_literal.generic_args) == 2:
+                        pending = {id(m[0]) for m in self.session.inferred_literal_mismatches}
+                        parts = [p for e in expr.entries for p in (e.key, e.value)]
+                        if not any(id(p) in pending for p in parts):
+                            for entry in expr.entries:
+                                if self.types.is_empty_contextual_literal(entry.key):
+                                    self.calls.contextualize_empty_collection(inferred_literal.generic_args[0], entry.key)
+                                if self.types.is_empty_contextual_literal(entry.value):
+                                    self.calls.contextualize_empty_collection(inferred_literal.generic_args[1], entry.value)
+                    self.session.inferred_literal_instances.append((expr, inferred_literal, "put"))
         elif isinstance(expr, FStringLiteral):
             for part in expr.parts:
                 if isinstance(part, FStringExpr):

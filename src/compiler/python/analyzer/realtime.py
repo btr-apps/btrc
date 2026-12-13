@@ -72,65 +72,6 @@ class RealtimeLoopGuard:
     violated: bool = False
 
 
-def summary_composition_mismatches(
-    kind: str,
-    callables: Mapping[str, RealtimeCallable],
-    unsafe: set[str] | frozenset[str],
-    exported: Mapping[str, object],
-    group_of,
-    recursive=None,
-) -> tuple[list[str], int]:
-    """Check one effect analysis against its groups' summaries (modular compilation, stage M1).
-
-    Per group, recomputes which of its callables are unsafe from their own
-    events, with an edge into another group answered by that callee's
-    exported effects. Bodyless declarations are part of the interface and
-    carry no summary. ``recursive``, given a
-    group's keys, names those in a call cycle inside the group. Returns a line
-    per callable whose composed verdict differs from ``unsafe``, and the
-    number of calls to another group's unsafe body without an exported effect.
-    """
-    members: dict[str, list[str]] = {}
-    for key, callable_ in callables.items():
-        members.setdefault(group_of(callable_.source_file), []).append(key)
-    mismatches: list[str] = []
-    gaps = 0
-    for group, keys in sorted(members.items()):
-        inside = frozenset(keys)
-        composed = set(recursive(inside)) if recursive is not None else set()
-        for key in keys:
-            for event in callables[key].events:
-                if isinstance(event, RealtimeEffect):
-                    composed.add(key)
-                elif event.target in callables and event.target not in inside:
-                    target = callables[event.target]
-                    if target.body is None and not isinstance(target.declaration, ast.PropertyDecl):
-                        # Prototypes, native calls and interface methods have no analyzed body.
-                        if event.target in unsafe:
-                            composed.add(key)
-                    elif target.label in exported:
-                        composed.add(key)
-                    elif event.target in unsafe:
-                        gaps += 1
-        changed = True
-        while changed:
-            changed = False
-            for key in keys:
-                if key not in composed and any(
-                    isinstance(event, RealtimeEdge) and event.target in composed and event.target in inside
-                    for event in callables[key].events
-                ):
-                    composed.add(key)
-                    changed = True
-        for key in keys:
-            if (key in composed) != (key in unsafe):
-                verdict = "unsafe" if key in composed else "safe"
-                mismatches.append(
-                    f"{kind}: '{callables[key].label}' composes {verdict} in group '{group or 'program'}'"
-                )
-    return mismatches, gaps
-
-
 class RealtimeAnalyzer:
     """Prove every ``@realtime`` root's complete reachable source call graph."""
 
@@ -226,9 +167,68 @@ class RealtimeAnalyzer:
                 self._report(callable_, witness)
         return frozenset(key for key in self.callables if key not in summaries)
 
+    @staticmethod
+    def summary_composition_mismatches(
+        kind: str,
+        callables: Mapping[str, RealtimeCallable],
+        unsafe: set[str] | frozenset[str],
+        exported: Mapping[str, object],
+        group_of,
+        recursive=None,
+    ) -> tuple[list[str], int]:
+        """Check one effect analysis against its groups' summaries (modular compilation, stage M1).
+
+        Per group, recomputes which of its callables are unsafe from their own
+        events, with an edge into another group answered by that callee's
+        exported effects. Bodyless declarations are part of the interface and
+        carry no summary. ``recursive``, given a
+        group's keys, names those in a call cycle inside the group. Returns a line
+        per callable whose composed verdict differs from ``unsafe``, and the
+        number of calls to another group's unsafe body without an exported effect.
+        """
+        members: dict[str, list[str]] = {}
+        for key, callable_ in callables.items():
+            members.setdefault(group_of(callable_.source_file), []).append(key)
+        mismatches: list[str] = []
+        gaps = 0
+        for group, keys in sorted(members.items()):
+            inside = frozenset(keys)
+            composed = set(recursive(inside)) if recursive is not None else set()
+            for key in keys:
+                for event in callables[key].events:
+                    if isinstance(event, RealtimeEffect):
+                        composed.add(key)
+                    elif event.target in callables and event.target not in inside:
+                        target = callables[event.target]
+                        if target.body is None and not isinstance(target.declaration, ast.PropertyDecl):
+                            # Prototypes, native calls and interface methods have no analyzed body.
+                            if event.target in unsafe:
+                                composed.add(key)
+                        elif target.label in exported:
+                            composed.add(key)
+                        elif event.target in unsafe:
+                            gaps += 1
+            changed = True
+            while changed:
+                changed = False
+                for key in keys:
+                    if key not in composed and any(
+                        isinstance(event, RealtimeEdge) and event.target in composed and event.target in inside
+                        for event in callables[key].events
+                    ):
+                        composed.add(key)
+                        changed = True
+            for key in keys:
+                if (key in composed) != (key in unsafe):
+                    verdict = "unsafe" if key in composed else "safe"
+                    mismatches.append(
+                        f"{kind}: '{callables[key].label}' composes {verdict} in group '{group or 'program'}'"
+                    )
+        return mismatches, gaps
+
     def summary_check(self, group_of, exported) -> tuple[list[str], int]:
         """Composition check of the realtime verdicts; see summary_composition_mismatches."""
-        return summary_composition_mismatches(
+        return RealtimeAnalyzer.summary_composition_mismatches(
             "realtime", self.callables, frozenset(self.witnesses), exported, group_of, self._recursive_callables
         )
 
@@ -1362,7 +1362,7 @@ class UiEffectAnalyzer:
 
     def summary_check(self, group_of, exported) -> tuple[list[str], int]:
         """Composition check of the blocking verdicts; see summary_composition_mismatches."""
-        return summary_composition_mismatches("blocking", self.callables, self.unsafe, exported, group_of)
+        return RealtimeAnalyzer.summary_composition_mismatches("blocking", self.callables, self.unsafe, exported, group_of)
 
     def analyze(
         self,
