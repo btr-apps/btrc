@@ -2019,6 +2019,7 @@ static const BtrcGpuDriver wg_driver = {
     .fence_gpu_time = NULL,
     /* DMA-BUF import is Linux-only. */
     .texture_import_dmabuf = NULL,
+    .batch_present_damaged = NULL,
 };
 
 const BtrcGpuDriver* btrc_gpu_webgpu_driver(void) { return &wg_driver; }

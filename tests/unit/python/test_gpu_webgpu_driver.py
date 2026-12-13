@@ -154,6 +154,7 @@ def test_webgpu_driver_fills_the_whole_table_but_the_optional_members() -> None:
         "fused_pipeline_create",
         "fence_gpu_time",
         "texture_import_dmabuf",
+        "batch_present_damaged",
     }
     # The browser API is bound here, not through Emscripten's WebGPU header or a port.
     included = set(re.findall(r'^#include [<"]([^>"]+)[>"]', source, re.MULTILINE))

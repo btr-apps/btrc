@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_gpu"
-exports = ["Blas", "Collective", "GPUAssetPool", "GPUBuffer", "GPUCommandBatch", "GPUDevice", "GPUFence", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "GPUTilePool", "Web.WebCanvasSurface"]
+exports = ["Blas", "Collective", "GPUAssetPool", "GPUBuffer", "GPUCommandBatch", "GPUDamage", "GPUDevice", "GPUFence", "GPUReadback", "GPURenderPass", "GPURenderPipeline", "GPUSampler", "GPUStageChain", "GPUStagingPool", "GPUSurfaceRenderer", "GPUTexture", "GPUTilePool", "Web.WebCanvasSurface"]
 
 [dependencies]
 core = { path = "../Core" }
@@ -145,7 +145,7 @@ symbols = [
 	"BtrcGpuError", "BtrcGpuStatus", "BtrcGpuFenceState", "BtrcGpuShaderDescriptor", "BtrcGpuArguments", "BtrcGpuSurfaceSource",
 	"BtrcGpuDeviceDescriptor", "BtrcGpuDeviceInfo", "BtrcGpuBufferDescriptor", "BtrcGpuTextureDescriptor", "BtrcGpuSamplerDescriptor",
 	"BtrcGpuStencilFace", "BtrcGpuRenderPipelineDescriptor", "BtrcGpuColorAttachment", "BtrcGpuDepthStencilAttachment", "BtrcGpuRenderPassDescriptor",
-	"BtrcGpuTextureRegion", "BtrcGpuTexelLayout", "BtrcGpuSurfaceConfiguration", "BtrcGpuSurfaceFrame", "BtrcGpuSurfaceCapabilities", "BtrcGpuBlasOperand", "BtrcGpuBlasGemm",
+	"BtrcGpuTextureRegion", "BtrcGpuTexelLayout", "BtrcGpuDamageRect", "BtrcGpuSurfaceConfiguration", "BtrcGpuSurfaceFrame", "BtrcGpuSurfaceCapabilities", "BtrcGpuBlasOperand", "BtrcGpuBlasGemm",
 	"BTRC_GPU_TIMEOUT", "BTRC_GPU_UNSUPPORTED", "BTRC_GPU_SURFACE_OUTDATED", "BTRC_GPU_SURFACE_LOST", "BTRC_GPU_FENCE_PENDING", "BTRC_GPU_FENCE_SIGNALED", "BTRC_GPU_FENCE_FAILED",
 	"BTRC_GPU_BUFFER_STORAGE", "BTRC_GPU_BUFFER_COPY_SOURCE", "BTRC_GPU_BUFFER_COPY_DESTINATION",
 	"BTRC_GPU_STORAGE_DEVICE", "BTRC_GPU_STORAGE_SHARED", "BTRC_GPU_STORAGE_UPLOAD", "BTRC_GPU_STORAGE_READBACK",
@@ -158,7 +158,7 @@ symbols = [
 	"BTRC_GPU_FILTER_NEAREST", "BTRC_GPU_FILTER_LINEAR", "BTRC_GPU_ADDRESS_CLAMP_TO_EDGE", "BTRC_GPU_COMPARE_ALWAYS", "BTRC_GPU_TOPOLOGY_TRIANGLE_LIST",
 	"BTRC_GPU_CULL_NONE", "BTRC_GPU_FRONT_COUNTER_CLOCKWISE", "BTRC_GPU_FRONT_CLOCKWISE",
 	"BTRC_GPU_BLAS_FLOAT", "BTRC_GPU_BLAS_FLOAT16", "BTRC_GPU_BLAS_BFLOAT16",
-	"BTRC_GPU_LOAD_CLEAR", "BTRC_GPU_STORE_KEEP", "BTRC_GPU_STORE_DISCARD", "BTRC_GPU_PRESENT_VSYNC", "BTRC_GPU_PRESENT_IMMEDIATE", "BTRC_GPU_PRESENT_MAILBOX",
+	"BTRC_GPU_LOAD_CLEAR", "BTRC_GPU_LOAD_KEEP", "BTRC_GPU_STORE_KEEP", "BTRC_GPU_STORE_DISCARD", "BTRC_GPU_PRESENT_VSYNC", "BTRC_GPU_PRESENT_IMMEDIATE", "BTRC_GPU_PRESENT_MAILBOX",
 	"btrc_gpu_available", "btrc_gpu_device_open", "btrc_gpu_device_close", "btrc_gpu_device_info", "btrc_gpu_device_wait_idle", "btrc_gpu_device_prepare",
 	"btrc_gpu_buffer_create", "btrc_gpu_buffer_map_file", "btrc_gpu_buffer_destroy", "btrc_gpu_buffer_size", "btrc_gpu_buffer_storage", "btrc_gpu_buffer_contents", "btrc_gpu_buffer_did_modify", "btrc_gpu_buffer_wait",
 	"btrc_gpu_texture_create", "btrc_gpu_texture_destroy", "btrc_gpu_texture_describe", "btrc_gpu_sampler_create", "btrc_gpu_sampler_destroy", "btrc_gpu_format_texel_size",
@@ -167,7 +167,7 @@ symbols = [
 	"btrc_gpu_batch_dispatch_elements", "btrc_gpu_batch_dispatch_pixels", "btrc_gpu_batch_dispatch_groups", "btrc_gpu_batch_dispatch_indirect",
 	"btrc_gpu_batch_copy_buffer", "btrc_gpu_batch_copy_texture", "btrc_gpu_batch_copy_buffer_to_texture", "btrc_gpu_batch_copy_texture_to_buffer", "btrc_gpu_batch_generate_mipmaps",
 	"btrc_gpu_batch_render_begin", "btrc_gpu_batch_render_end", "btrc_gpu_batch_set_viewport", "btrc_gpu_batch_set_scissor", "btrc_gpu_batch_set_stencil_reference",
-	"btrc_gpu_batch_set_vertex_buffer", "btrc_gpu_batch_set_index_buffer", "btrc_gpu_batch_draw", "btrc_gpu_batch_draw_indexed", "btrc_gpu_batch_draw_indirect", "btrc_gpu_batch_present",
+	"btrc_gpu_batch_set_vertex_buffer", "btrc_gpu_batch_set_index_buffer", "btrc_gpu_batch_draw", "btrc_gpu_batch_draw_indexed", "btrc_gpu_batch_draw_indirect", "btrc_gpu_batch_present", "btrc_gpu_batch_present_damaged",
 	"btrc_gpu_fence_state", "btrc_gpu_fence_gpu_time", "btrc_gpu_fence_wait", "btrc_gpu_fence_destroy",
 	"BtrcGpuUploadSpan", "BtrcGpuUploadStatistics", "btrc_gpu_upload_reserve", "btrc_gpu_upload_reserve_texture", "btrc_gpu_upload_commit_buffer", "btrc_gpu_upload_commit_texture",
 	"btrc_gpu_upload_texture", "btrc_gpu_upload_cancel", "btrc_gpu_upload_flush", "btrc_gpu_upload_statistics",

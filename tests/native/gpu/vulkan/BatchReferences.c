@@ -38,6 +38,65 @@ static uint32_t lastDynamicCount;
 static unsigned fencesCreated;
 static unsigned fencesReset;
 static unsigned fencesDestroyed;
+static unsigned queuePresents;
+static unsigned lastPresentDamageCount;
+static VkRectLayerKHR lastPresentRects[BTRC_GPU_MAX_DAMAGE_RECTS];
+static bool lastPresentHadRegions;
+static VkResult probe_queue_present(VkQueue queue, const VkPresentInfoKHR* info) {
+    (void)queue;
+    queuePresents++;
+    lastPresentHadRegions = false;
+    lastPresentDamageCount = 0u;
+    const VkBaseInStructure* next = (const VkBaseInStructure*)info->pNext;
+    while (next != NULL) {
+        if (next->sType == VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR) {
+            const VkPresentRegionsKHR* regions = (const VkPresentRegionsKHR*)next;
+            lastPresentHadRegions = true;
+            if (regions->swapchainCount > 0u && regions->pRegions != NULL) {
+                lastPresentDamageCount = regions->pRegions[0].rectangleCount;
+                uint32_t copy = lastPresentDamageCount < BTRC_GPU_MAX_DAMAGE_RECTS ? lastPresentDamageCount : BTRC_GPU_MAX_DAMAGE_RECTS;
+                for (uint32_t i = 0u; i < copy; i++) {
+                    lastPresentRects[i] = regions->pRegions[0].pRectangles[i];
+                }
+            }
+            break;
+        }
+        next = next->pNext;
+    }
+    return VK_SUCCESS;
+}
+static VkResult probe_create_command_pool(VkDevice device, const VkCommandPoolCreateInfo* info, const VkAllocationCallbacks* alloc, VkCommandPool* out) {
+    (void)device; (void)info; (void)alloc;
+    *out = (VkCommandPool)(uintptr_t)0x301u;
+    return VK_SUCCESS;
+}
+static VkResult probe_reset_command_pool(VkDevice device, VkCommandPool pool, VkCommandPoolResetFlags flags) {
+    (void)device; (void)pool; (void)flags;
+    return VK_SUCCESS;
+}
+static VkResult probe_allocate_command_buffers(VkDevice device, const VkCommandBufferAllocateInfo* info, VkCommandBuffer* out) {
+    (void)device; (void)info;
+    *out = (VkCommandBuffer)(uintptr_t)0x302u;
+    return VK_SUCCESS;
+}
+static VkResult probe_begin_command_buffer(VkCommandBuffer cmd, const VkCommandBufferBeginInfo* info) {
+    (void)cmd; (void)info;
+    return VK_SUCCESS;
+}
+static VkResult probe_end_command_buffer(VkCommandBuffer cmd) {
+    (void)cmd;
+    return VK_SUCCESS;
+}
+static void probe_cmd_pipeline_barrier(VkCommandBuffer cmd, VkPipelineStageFlags s, VkPipelineStageFlags d, VkDependencyFlags f, uint32_t m, const VkMemoryBarrier* mb, uint32_t b, const VkBufferMemoryBarrier* bb, uint32_t i, const VkImageMemoryBarrier* ib) {
+    (void)cmd; (void)s; (void)d; (void)f; (void)m; (void)mb; (void)b; (void)bb; (void)i; (void)ib;
+}
+static VkResult probe_queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits, VkFence fence) {
+    (void)queue; (void)count; (void)submits; (void)fence;
+    return VK_SUCCESS;
+}
+static void probe_destroy_command_pool(VkDevice device, VkCommandPool pool, const VkAllocationCallbacks* alloc) {
+    (void)device; (void)pool; (void)alloc;
+}
 
 static VKAPI_ATTR VkResult VKAPI_CALL probe_counter(VkDevice device, VkSemaphore semaphore, uint64_t* out) {
     (void)device;
@@ -374,6 +433,96 @@ static void check_sync_pool(BtrcGpuDevice* device) {
     CHECK(fencesDestroyed == 1u);
 }
 
+/* Incremental present attaches VkPresentRegionsKHR with clamped damage rects
+ * to VkPresentInfoKHR.pNext and tracks per-image presentSerial for bufferAge. */
+static void check_incremental_present(BtrcGpuDevice* device) {
+    BtrcGpuError error = {0};
+    BtrcGpuTexture img0 = {0};
+    BtrcGpuTexture img1 = {0};
+    BvkImageUse use0 = {0};
+    BvkImageUse use1 = {0};
+    img0.object.kind = BVK_KIND_TEXTURE;
+    img0.object.id = ++device->nextObjectId;
+    img0.device = device;
+    img0.layers = 1u;
+    img0.mips = 1u;
+    img0.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    img0.uses = &use0;
+    img1.object.kind = BVK_KIND_TEXTURE;
+    img1.object.id = ++device->nextObjectId;
+    img1.device = device;
+    img1.layers = 1u;
+    img1.mips = 1u;
+    img1.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    img1.uses = &use1;
+
+    BtrcGpuTexture* images[2] = {&img0, &img1};
+    uint64_t serials[2] = {0u, 0u};
+    BtrcGpuSurface surface = {0};
+    surface.device = device;
+    surface.swapchain = (VkSwapchainKHR)(uintptr_t)0x401u;
+    surface.rendered = (VkSemaphore)(uintptr_t)0x402u;
+    surface.images = images;
+    surface.imagePresentSerial = serials;
+    surface.imageCount = 2u;
+    surface.width = 128u;
+    surface.height = 96u;
+    surface.format = BTRC_GPU_FORMAT_BGRA8_UNORM;
+    surface.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+
+    device->incrementalPresent = true;
+    device->queue = (VkQueue)(uintptr_t)0x403u;
+    device->timeline = (VkSemaphore)(uintptr_t)0x404u;
+
+    /* Present image 0 with two damage rectangles (second extends past edge). */
+    surface.current = 0u;
+    surface.holding = true;
+    BtrcGpuBatch* batch = bvk_batch_begin(device, &error);
+    CHECK(batch != NULL);
+    BtrcGpuDamageRect rects[2] = {
+        {10u, 20u, 30u, 40u},
+        {100u, 50u, 200u, 100u},
+    };
+    CHECK(bvk_batch_present_damaged(batch, &surface, rects, 2u, &error));
+    BtrcGpuFence* fence1 = bvk_batch_submit(batch, &error);
+    CHECK(fence1 != NULL);
+    CHECK(queuePresents == 1u && lastPresentHadRegions && lastPresentDamageCount == 2u);
+    CHECK(lastPresentRects[0].offset.x == 10 && lastPresentRects[0].offset.y == 20 && lastPresentRects[0].extent.width == 30u && lastPresentRects[0].extent.height == 40u);
+    CHECK(lastPresentRects[1].offset.x == 100 && lastPresentRects[1].offset.y == 50 && lastPresentRects[1].extent.width == 28u && lastPresentRects[1].extent.height == 46u);
+    CHECK(surface.presentSerial == 1u && serials[0] == 1u && serials[1] == 0u);
+
+    /* Present image 1 full-frame (no VkPresentRegionsKHR attached). */
+    surface.current = 1u;
+    surface.holding = true;
+    batch = bvk_batch_begin(device, &error);
+    CHECK(batch != NULL);
+    CHECK(bvk_batch_present(batch, &surface, &error));
+    BtrcGpuFence* fence2 = bvk_batch_submit(batch, &error);
+    CHECK(fence2 != NULL);
+    CHECK(queuePresents == 2u && !lastPresentHadRegions);
+    CHECK(surface.presentSerial == 2u && serials[0] == 1u && serials[1] == 2u);
+
+    /* Re-acquiring image 0 while already holding reports bufferAge == 2. */
+    surface.current = 0u;
+    surface.holding = true;
+    BtrcGpuSurfaceFrame acquired = {0};
+    CHECK(bvk_surface_acquire(&surface, &acquired, &error));
+    CHECK(acquired.bufferAge == 2u);
+
+    /* Retire pending submissions before destroying local stack textures. */
+    completed = atomic_load(&device->submitted);
+    bvk_collect(device);
+    bvk_fence_destroy(fence1);
+    bvk_fence_destroy(fence2);
+    for (uint32_t i = 0u; i < device->freeCommandSetCount; i++) {
+        device->vk.DestroyCommandPool(device->device, device->freeCommandSets[i].pool, NULL);
+    }
+    free(device->freeCommandSets);
+    device->freeCommandSets = NULL;
+    device->freeCommandSetCount = 0u;
+    device->freeCommandSetCapacity = 0u;
+}
+
 int main(void) {
     BtrcGpuDevice device = {0};
     device.device = (VkDevice)(uintptr_t)0x1u;
@@ -403,11 +552,21 @@ int main(void) {
     device.vk.ResetFences = probe_reset_fences;
     device.vk.GetFenceStatus = probe_get_fence_status;
     device.vk.DestroyFence = probe_destroy_fence;
+    device.vk.CreateCommandPool = probe_create_command_pool;
+    device.vk.ResetCommandPool = probe_reset_command_pool;
+    device.vk.DestroyCommandPool = probe_destroy_command_pool;
+    device.vk.AllocateCommandBuffers = probe_allocate_command_buffers;
+    device.vk.BeginCommandBuffer = probe_begin_command_buffer;
+    device.vk.EndCommandBuffer = probe_end_command_buffer;
+    device.vk.CmdPipelineBarrier = probe_cmd_pipeline_barrier;
+    device.vk.QueueSubmit = probe_queue_submit;
+    device.vk.QueuePresentKHR = probe_queue_present;
     check_pool(&device);
     check_partial_failure(&device);
     check_spill(&device);
     check_retirement(&device);
     check_descriptor_cache_and_push(&device);
+    check_incremental_present(&device);
     check_sync_pool(&device);
     free(device.descriptorCache);
     bvk_records_free(&device);

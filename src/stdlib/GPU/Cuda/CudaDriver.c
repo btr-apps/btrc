@@ -2443,6 +2443,7 @@ static const BtrcGpuDriver cudaDriver = {
     .fence_gpu_time = NULL,
     /* Compute only: no images to import. */
     .texture_import_dmabuf = NULL,
+    .batch_present_damaged = NULL,
 };
 
 

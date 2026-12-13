@@ -246,6 +246,7 @@ struct BtrcGpuDevice {
     bool independentBlend;
     bool anisotropy;
     bool swapchains;        /* VK_KHR_swapchain is enabled */
+    bool incrementalPresent; /* VK_KHR_incremental_present is enabled */
     bool dmabuf;            /* DMA-BUF images can be imported (texture_import_dmabuf) */
     bool pushDescriptors;   /* VK_KHR_push_descriptor is active with >= 16 slots */
     bool isVulkan12;        /* instance and physical device run Vulkan 1.2+ */
@@ -446,6 +447,8 @@ struct BtrcGpuSurface {
     uint32_t acquireCursor;
     uint32_t acquiredSlot;
     BtrcGpuTexture** images;
+    uint64_t* imagePresentSerial; /* surface presentSerial when each image was last presented */
+    uint64_t presentSerial;       /* count of successful presents on this swapchain */
     uint32_t imageCount;
     uint32_t current;
     uint32_t width;
@@ -967,11 +970,15 @@ static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor,
         return NULL;
     }
     bvk.EnumerateDeviceExtensionProperties(physical, NULL, &extensionCount, extensions);
-    const char* enabled[12];
+    const char* enabled[16];
     uint32_t enabledCount = 0;
     if (bvk.surfaces && bvk_has_extension(extensions, extensionCount, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
         enabled[enabledCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
         device->swapchains = true;
+        if (bvk_has_extension(extensions, extensionCount, VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME)) {
+            enabled[enabledCount++] = VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME;
+            device->incrementalPresent = true;
+        }
     }
     /* A device that lists the portability subset must have it enabled. */
     if (bvk_has_extension(extensions, extensionCount, "VK_KHR_portability_subset")) { enabled[enabledCount++] = "VK_KHR_portability_subset"; }
@@ -2757,6 +2764,7 @@ static const BtrcGpuDriver bvk_driver = {
 #else
     .texture_import_dmabuf = NULL,
 #endif
+    .batch_present_damaged = bvk_batch_present_damaged,
 };
 
 

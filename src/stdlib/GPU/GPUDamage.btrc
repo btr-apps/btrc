@@ -1,0 +1,302 @@
+//! Bounded, zero-allocation frame damage tracking for partial rendering and presentation.
+
+import Library.Core.Collections.Array;
+import Library.GPU.Driver;
+
+/// Maximum distinct damage rectangles kept before collapsing into their
+/// bounding union. Matches BTRC_GPU_MAX_DAMAGE_RECTS.
+const int GPU_DAMAGE_MAX_RECTS = 16;
+
+/// Pixel rectangles on a render target or surface that changed in a frame.
+///
+/// Storage is fixed-size and allocated once at construction so `reset`, `add`,
+/// `unionWith`, `copyFrom` and `clampTo` never allocate on the frame path.
+/// Adding more than GPU_DAMAGE_MAX_RECTS non-overlapping rectangles collapses
+/// them into their single bounding union so no damaged pixel is ever dropped.
+///
+/// @example Track two dirty regions and query their union
+/// ```btrc
+/// import Library.GPU.GPUDamage;
+///
+/// var damage = GPUDamage();
+/// damage.add(10, 20, 30, 40);
+/// damage.add(100, 10, 20, 20);
+/// if (damage.rectCount() != 2 || damage.boundsWidth() != 110) { return 1; }
+/// ```
+class GPUDamage {
+	private bool _full = false;
+	private int _count = 0;
+	private int _minX = 0;
+	private int _minY = 0;
+	private int _maxX = 0;
+	private int _maxY = 0;
+	private Array<int> _rects;
+
+	/// Starts with an empty damage region.
+	public GPUDamage() {
+		self._rects = new Array<int>(GPU_DAMAGE_MAX_RECTS * 4);
+	}
+
+	/// Returns a damage value marking the entire target dirty.
+	class GPUDamage full() {
+		var damage = GPUDamage();
+		damage.markFull();
+		return damage;
+	}
+
+	/// Returns a damage value containing one pixel rectangle.
+	class GPUDamage rect(int x, int y, int width, int height) {
+		var damage = GPUDamage();
+		damage.add(x, y, width, height);
+		return damage;
+	}
+
+	/// Clears every rectangle and resets full-frame damage without allocating.
+	public void reset() {
+		self._full = false;
+		self._count = 0;
+		self._minX = 0;
+		self._minY = 0;
+		self._maxX = 0;
+		self._maxY = 0;
+	}
+
+	/// Marks the entire target damaged.
+	public void markFull() {
+		self._full = true;
+		self._count = 0;
+		self._minX = 0;
+		self._minY = 0;
+		self._maxX = 0;
+		self._maxY = 0;
+	}
+
+	/// Reports whether no pixels are marked damaged.
+	public bool isEmpty() { return !self._full && self._count == 0; }
+
+	/// Reports whether the whole target is marked damaged.
+	public bool isFull() { return self._full; }
+
+	/// Number of distinct rectangles recorded (0 when empty or full).
+	public int rectCount() { return self._full ? 0 : self._count; }
+
+	private void checkIndex(int index) {
+		if (index < 0 || index >= self._count) { throw f"GPUDamage rect index {index} out of bounds (count={self._count})"; }
+	}
+
+	/// Left pixel edge of rectangle `index`.
+	public int rectX(int index) {
+		self.checkIndex(index);
+		return self._rects.iterGet(index * 4);
+	}
+
+	/// Top pixel edge of rectangle `index`.
+	public int rectY(int index) {
+		self.checkIndex(index);
+		return self._rects.iterGet(index * 4 + 1);
+	}
+
+	/// Pixel width of rectangle `index`.
+	public int rectWidth(int index) {
+		self.checkIndex(index);
+		return self._rects.iterGet(index * 4 + 2);
+	}
+
+	/// Pixel height of rectangle `index`.
+	public int rectHeight(int index) {
+		self.checkIndex(index);
+		return self._rects.iterGet(index * 4 + 3);
+	}
+
+	/// Left pixel edge of the bounding box of all recorded rectangles, or 0 when empty/full.
+	public int boundsX() { return self._count > 0 ? self._minX : 0; }
+
+	/// Top pixel edge of the bounding box of all recorded rectangles, or 0 when empty/full.
+	public int boundsY() { return self._count > 0 ? self._minY : 0; }
+
+	/// Pixel width of the bounding box of all recorded rectangles, or 0 when empty/full.
+	public int boundsWidth() { return self._count > 0 ? self._maxX - self._minX : 0; }
+
+	/// Pixel height of the bounding box of all recorded rectangles, or 0 when empty/full.
+	public int boundsHeight() { return self._count > 0 ? self._maxY - self._minY : 0; }
+
+	private void writeSlot(int index, int x, int y, int width, int height) {
+		int base = index * 4;
+		self._rects.set(base, x);
+		self._rects.set(base + 1, y);
+		self._rects.set(base + 2, width);
+		self._rects.set(base + 3, height);
+	}
+
+	private void expandBounds(int x, int y, int right, int bottom) {
+		if (self._count == 0) {
+			self._minX = x;
+			self._minY = y;
+			self._maxX = right;
+			self._maxY = bottom;
+			return;
+		}
+		if (x < self._minX) { self._minX = x; }
+		if (y < self._minY) { self._minY = y; }
+		if (right > self._maxX) { self._maxX = right; }
+		if (bottom > self._maxY) { self._maxY = bottom; }
+	}
+
+	/// Adds a pixel rectangle to the damaged region. Non-positive extents are
+	/// ignored. Overlapping or touching rectangles coalesce in place; exceeding
+	/// GPU_DAMAGE_MAX_RECTS collapses into the bounding union.
+	public void add(int x, int y, int width, int height) {
+		if (self._full || width <= 0 || height <= 0) { return; }
+		int right = x + width;
+		int bottom = y + height;
+		for (int i = 0; i < self._count; i++) {
+			int base = i * 4;
+			int ex = self._rects.iterGet(base);
+			int ey = self._rects.iterGet(base + 1);
+			int er = ex + self._rects.iterGet(base + 2);
+			int eb = ey + self._rects.iterGet(base + 3);
+			if (x <= er && right >= ex && y <= eb && bottom >= ey) {
+				int nx = x < ex ? x : ex;
+				int ny = y < ey ? y : ey;
+				int nr = right > er ? right : er;
+				int nb = bottom > eb ? bottom : eb;
+				self.writeSlot(i, nx, ny, nr - nx, nb - ny);
+				self.expandBounds(nx, ny, nr, nb);
+				return;
+			}
+		}
+		self.expandBounds(x, y, right, bottom);
+		if (self._count < GPU_DAMAGE_MAX_RECTS) {
+			self.writeSlot(self._count, x, y, width, height);
+			self._count++;
+		} else {
+			self.writeSlot(0, self._minX, self._minY, self._maxX - self._minX, self._maxY - self._minY);
+			self._count = 1;
+		}
+	}
+
+	/// Copies the state of `other` into this instance without allocating.
+	public void copyFrom(GPUDamage other) {
+		if (other == self) { return; }
+		if (other._full) {
+			self.markFull();
+			return;
+		}
+		self._full = false;
+		self._count = other._count;
+		self._minX = other._minX;
+		self._minY = other._minY;
+		self._maxX = other._maxX;
+		self._maxY = other._maxY;
+		for (int i = 0; i < other._count; i++) {
+			int base = i * 4;
+			self._rects.set(base, other._rects.iterGet(base));
+			self._rects.set(base + 1, other._rects.iterGet(base + 1));
+			self._rects.set(base + 2, other._rects.iterGet(base + 2));
+			self._rects.set(base + 3, other._rects.iterGet(base + 3));
+		}
+	}
+
+	/// Merges every damaged region of `other` into this instance.
+	public void unionWith(GPUDamage other) {
+		if (self._full || other.isEmpty()) { return; }
+		if (other._full) {
+			self.markFull();
+			return;
+		}
+		for (int i = 0; i < other._count; i++) {
+			int base = i * 4;
+			self.add(other._rects.iterGet(base), other._rects.iterGet(base + 1), other._rects.iterGet(base + 2), other._rects.iterGet(base + 3));
+		}
+	}
+
+	/// Clips all recorded rectangles to `[0, width) x [0, height)`. Marks full
+	/// when the resulting single rectangle covers the entire target.
+	public void clampTo(int width, int height) {
+		if (width <= 0 || height <= 0) {
+			self.reset();
+			return;
+		}
+		if (self._full || self._count == 0) { return; }
+		int kept = 0;
+		int minX = width;
+		int minY = height;
+		int maxX = 0;
+		int maxY = 0;
+		for (int i = 0; i < self._count; i++) {
+			int base = i * 4;
+			int x0 = self._rects.iterGet(base);
+			int y0 = self._rects.iterGet(base + 1);
+			int x1 = x0 + self._rects.iterGet(base + 2);
+			int y1 = y0 + self._rects.iterGet(base + 3);
+			if (x0 < 0) { x0 = 0; }
+			if (y0 < 0) { y0 = 0; }
+			if (x1 > width) { x1 = width; }
+			if (y1 > height) { y1 = height; }
+			if (x1 <= x0 || y1 <= y0) { continue; }
+			self.writeSlot(kept, x0, y0, x1 - x0, y1 - y0);
+			if (x0 < minX) { minX = x0; }
+			if (y0 < minY) { minY = y0; }
+			if (x1 > maxX) { maxX = x1; }
+			if (y1 > maxY) { maxY = y1; }
+			kept++;
+		}
+		if (kept == 0) {
+			self.reset();
+			return;
+		}
+		if (kept == 1 && minX == 0 && minY == 0 && maxX == width && maxY == height) {
+			self.markFull();
+			return;
+		}
+		self._count = kept;
+		self._minX = minX;
+		self._minY = minY;
+		self._maxX = maxX;
+		self._maxY = maxY;
+	}
+
+	/// Reports whether `(x, y, width, height)` overlaps the damaged region.
+	public bool intersects(int x, int y, int width, int height) {
+		if (width <= 0 || height <= 0) { return false; }
+		if (self._full) { return true; }
+		if (self._count == 0) { return false; }
+		int right = x + width;
+		int bottom = y + height;
+		if (x >= self._maxX || right <= self._minX || y >= self._maxY || bottom <= self._minY) { return false; }
+		for (int i = 0; i < self._count; i++) {
+			int base = i * 4;
+			int ex = self._rects.iterGet(base);
+			int ey = self._rects.iterGet(base + 1);
+			int er = ex + self._rects.iterGet(base + 2);
+			int eb = ey + self._rects.iterGet(base + 3);
+			if (x < er && right > ex && y < eb && bottom > ey) { return true; }
+		}
+		return false;
+	}
+
+	/// For GPUSurfaceRenderer: writes clamped rectangles into `outRects` and
+	/// returns the count written (0 when full, empty, or nothing fits).
+	public int driverCopyRects(BtrcGpuDamageRect* outRects, int maxCount, int surfaceWidth, int surfaceHeight) {
+		if (self._full || self._count == 0 || maxCount <= 0 || surfaceWidth <= 0 || surfaceHeight <= 0) { return 0; }
+		int written = 0;
+		for (int i = 0; i < self._count && written < maxCount; i++) {
+			int base = i * 4;
+			int x0 = self._rects.iterGet(base);
+			int y0 = self._rects.iterGet(base + 1);
+			int x1 = x0 + self._rects.iterGet(base + 2);
+			int y1 = y0 + self._rects.iterGet(base + 3);
+			if (x0 < 0) { x0 = 0; }
+			if (y0 < 0) { y0 = 0; }
+			if (x1 > surfaceWidth) { x1 = surfaceWidth; }
+			if (y1 > surfaceHeight) { y1 = surfaceHeight; }
+			if (x1 <= x0 || y1 <= y0) { continue; }
+			outRects[written].x = (uint32_t)x0;
+			outRects[written].y = (uint32_t)y0;
+			outRects[written].width = (uint32_t)(x1 - x0);
+			outRects[written].height = (uint32_t)(y1 - y0);
+			written++;
+		}
+		return written;
+	}
+}

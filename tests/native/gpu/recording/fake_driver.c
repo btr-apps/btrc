@@ -33,7 +33,7 @@
     X(batch_copy_buffer) X(batch_copy_texture) X(batch_copy_buffer_to_texture) X(batch_copy_texture_to_buffer) \
     X(batch_generate_mipmaps) X(batch_render_begin) X(batch_render_end) X(batch_set_viewport) X(batch_set_scissor) \
     X(batch_set_stencil_reference) X(batch_set_vertex_buffer) X(batch_set_index_buffer) \
-    X(batch_draw) X(batch_draw_indexed) X(batch_draw_indirect) X(batch_present) \
+    X(batch_draw) X(batch_draw_indexed) X(batch_draw_indirect) X(batch_present) X(batch_present_damaged) \
     X(fence_state) X(fence_wait) X(fence_destroy) \
     X(surface_create) X(surface_configure) X(surface_acquire) X(surface_discard) X(surface_destroy) X(surface_capabilities) X(blas_gemm) \
     X(fence_gpu_time)
@@ -80,6 +80,8 @@ static uint64_t fake_pending_issued = 0u;
 static uint64_t fake_pending_released = 0u;
 static uint32_t fake_counts[FAKE_MEMBER_COUNT];
 static uint32_t fake_groups[3];
+static uint16_t fake_buffer_age = 0u;
+static uint32_t fake_last_damage_count = 0u;
 static char fake_log_text[1u << 18];
 static size_t fake_log_length = 0u;
 
@@ -818,7 +820,22 @@ static bool fake_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, Btr
     (void)batch;
     (void)surface;
     (void)error;
+    pthread_mutex_lock(&fake_lock);
+    fake_last_damage_count = 0u;
+    pthread_mutex_unlock(&fake_lock);
     fake_note(FAKE_batch_present, "%s", "");
+    return true;
+}
+
+static bool fake_batch_present_damaged(BtrcGpuBatch* batch, BtrcGpuSurface* surface, const BtrcGpuDamageRect* rects, uint32_t rectCount, BtrcGpuError* error) {
+    (void)batch;
+    (void)surface;
+    (void)rects;
+    (void)error;
+    pthread_mutex_lock(&fake_lock);
+    fake_last_damage_count = rectCount;
+    pthread_mutex_unlock(&fake_lock);
+    fake_note(FAKE_batch_present_damaged, "rects=%u", (unsigned)rectCount);
     return true;
 }
 
@@ -947,6 +964,9 @@ static bool fake_surface_acquire(BtrcGpuSurface* handle, BtrcGpuSurfaceFrame* fr
     frame->colorSpace = surface->configuration.colorSpace;
     /* This test display supports MAILBOX and VSYNC, but no tearing. */
     frame->presentMode = surface->configuration.presentMode == BTRC_GPU_PRESENT_VSYNC ? BTRC_GPU_PRESENT_VSYNC : BTRC_GPU_PRESENT_MAILBOX;
+    pthread_mutex_lock(&fake_lock);
+    frame->bufferAge = fake_buffer_age;
+    pthread_mutex_unlock(&fake_lock);
     frame->extendedRange = descriptor.format == BTRC_GPU_FORMAT_RGBA16_FLOAT && (surface->configuration.extendedRange || frame->colorSpace == BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16);
     return true;
 }
@@ -1022,6 +1042,7 @@ static const BtrcGpuDriver fake_driver = {
     fake_surface_capabilities,
     fake_fence_gpu_time,
     NULL,
+    fake_batch_present_damaged,
 };
 
 static const BtrcGpuDriver* const fake_backends[] = {&fake_driver};
@@ -1039,6 +1060,8 @@ void btrc_gpu_fake_reset(void) {
     fake_pending_released = fake_pending_issued;
     memset(fake_counts, 0, sizeof fake_counts);
     memset(fake_groups, 0, sizeof fake_groups);
+    fake_buffer_age = 0u;
+    fake_last_damage_count = 0u;
     fake_log_length = 0u;
     fake_log_text[0] = '\0';
     pthread_cond_broadcast(&fake_released);
@@ -1116,4 +1139,18 @@ uint32_t btrc_gpu_fake_last_groups(uint32_t axis) {
     groups = axis < 3u ? fake_groups[axis] : 0u;
     pthread_mutex_unlock(&fake_lock);
     return groups;
+}
+
+void btrc_gpu_fake_set_buffer_age(uint16_t age) {
+    pthread_mutex_lock(&fake_lock);
+    fake_buffer_age = age;
+    pthread_mutex_unlock(&fake_lock);
+}
+
+uint32_t btrc_gpu_fake_last_damage_count(void) {
+    uint32_t count;
+    pthread_mutex_lock(&fake_lock);
+    count = fake_last_damage_count;
+    pthread_mutex_unlock(&fake_lock);
+    return count;
 }

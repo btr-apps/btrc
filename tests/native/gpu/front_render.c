@@ -518,6 +518,54 @@ static void test_specialization_retry(BtrcGpuDevice* device) {
     printf("PASS specialization retry\n");
 }
 
+static void test_damaged_present(BtrcGpuDevice* device) {
+    int window = 0;
+    BtrcGpuSurfaceSource source = {BTRC_GPU_SURFACE_METAL_LAYER, 0u, &window, NULL};
+    BtrcGpuSurfaceConfiguration config = {128u, 96u, BTRC_GPU_FORMAT_BGRA8_UNORM, BTRC_GPU_PRESENT_VSYNC, false, false, false, BTRC_GPU_COLOR_SPACE_SRGB};
+    BtrcGpuError error = {0};
+    BtrcGpuSurface* surface = btrc_gpu_surface_create(device, &source, &error);
+    CHECK(surface != NULL && btrc_gpu_surface_configure(surface, &config, &error));
+
+    /* bufferAge is forwarded through btrc_gpu_surface_acquire. */
+    btrc_gpu_fake_set_buffer_age(2u);
+    BtrcGpuSurfaceFrame frame = {0};
+    CHECK(btrc_gpu_surface_acquire(surface, &frame, &error));
+    CHECK(frame.bufferAge == 2u);
+
+    /* Partial rect reaches batch_present_damaged; NULL rects rejected. */
+    BtrcGpuBatch* batch = front_new_batch(device);
+    REJECTED(btrc_gpu_batch_present_damaged(batch, surface, NULL, 1u, &error_), "damage rectangle array");
+    BtrcGpuDamageRect partial[2] = {{4u, 8u, 32u, 24u}, {90u, 70u, 100u, 50u}};
+    CHECK(btrc_gpu_batch_present_damaged(batch, surface, partial, 2u, &error));
+    CHECK(btrc_gpu_fake_call_count("batch_present_damaged") == 1u);
+    CHECK(btrc_gpu_fake_last_damage_count() == 2u);
+    CHECK(front_run_batch(batch));
+
+    /* Overflow (> 16 rects) collapses into 1 bounding rect. */
+    CHECK(btrc_gpu_surface_acquire(surface, &frame, &error));
+    batch = front_new_batch(device);
+    BtrcGpuDamageRect many[20];
+    for (uint32_t i = 0u; i < 20u; i++) { many[i] = (BtrcGpuDamageRect){i * 4u, 2u, 2u, 2u}; }
+    CHECK(btrc_gpu_batch_present_damaged(batch, surface, many, 20u, &error));
+    CHECK(btrc_gpu_fake_call_count("batch_present_damaged") == 2u);
+    CHECK(btrc_gpu_fake_last_damage_count() == 1u);
+    CHECK(front_run_batch(batch));
+
+    /* Full-frame rect delegates to batch_present instead of batch_present_damaged. */
+    CHECK(btrc_gpu_surface_acquire(surface, &frame, &error));
+    batch = front_new_batch(device);
+    BtrcGpuDamageRect fullRect = {0u, 0u, 128u, 96u};
+    uint32_t plainBefore = btrc_gpu_fake_call_count("batch_present");
+    CHECK(btrc_gpu_batch_present_damaged(batch, surface, &fullRect, 1u, &error));
+    CHECK(btrc_gpu_fake_call_count("batch_present") == plainBefore + 1u);
+    CHECK(btrc_gpu_fake_call_count("batch_present_damaged") == 2u);
+    CHECK(front_run_batch(batch));
+
+    btrc_gpu_surface_destroy(surface);
+    btrc_gpu_fake_set_buffer_age(0u);
+    printf("PASS damaged present\n");
+}
+
 /* A compute-only device has no pipelines, passes or surfaces to offer. */
 static void test_without_render(void) {
     int window = 0;
@@ -554,6 +602,8 @@ int main(void) {
     test_surfaces(device);
     btrc_gpu_fake_reset();
     test_surface_color_spaces(device);
+    btrc_gpu_fake_reset();
+    test_damaged_present(device);
     btrc_gpu_device_close(device);
     test_without_render();
     return front_finish("front_render");

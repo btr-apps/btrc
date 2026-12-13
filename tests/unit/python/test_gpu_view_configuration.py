@@ -46,4 +46,7 @@ def test_view_configuration_falls_back_in_order_and_keeps_its_attachments(fronte
     # Six DEVICE buffer reads reuse one pooled staging buffer (0 or 1 newly allocated) and SHARED reads never call device_wait_idle.
     assert int(values["device read staging buffers"]) <= 1
     assert values["buffer read wait idles"] == "0"
+    # Offscreen beginFrameDamaged clears frame 1, then preserves frame 2 with a scissor; window surface sends batch_present_damaged.
+    assert values["offscreen partial frames"] == "no yes scissors=1"
+    assert values["damaged presents"] == "1"
     assert output.rstrip().endswith("PASS: view configuration")

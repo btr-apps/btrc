@@ -5,6 +5,7 @@ import Library.Core.Math;
 import Library.Core.Time.Timer;
 import Library.GPU.Driver;
 import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUDamage;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPUFence;
 import Library.GPU.GPURenderPass;
@@ -212,6 +213,16 @@ class GPUSurfaceRenderer {
 	private GPUTexture2D? _multisample = null;
 	private GPUTexture2D? _depth = null;
 	private bool _transparent = false;
+	/* Preallocated frame-damage state and history ring (4 recent frames) so
+	 * partial rendering and incremental present allocate nothing per frame. */
+	private GPUDamage _frameDamage = GPUDamage();
+	private GPUDamage _drawDamage = GPUDamage();
+	private Vector<GPUDamage> _damageHistory = [];
+	private int _damageHistoryCursor = 0;
+	private int _damageHistoryCount = 0;
+	private bool _framePartial = false;
+	private int _lastBufferAge = 0;
+	private bool _hasOffscreenFrame = false;
 
 	private GPUSurfaceRenderer(GPUDevice device, bool capture, bool preferHDR) {
 		device.driverRetain();
@@ -221,6 +232,16 @@ class GPUSurfaceRenderer {
 		/* What a surface is configured with unless it refuses it, so the
 		 * format is known before the first frame. */
 		self._format = preferHDR ? GPU_FORMAT_RGBA16_FLOAT : GPU_FORMAT_BGRA8_UNORM;
+		self._frameDamage.markFull();
+		self._drawDamage.markFull();
+		for (int i = 0; i < 4; i++) { self._damageHistory.push(GPUDamage.full()); }
+	}
+
+	private void resetDamageHistory() {
+		self._damageHistoryCursor = 0;
+		self._damageHistoryCount = 0;
+		self._hasOffscreenFrame = false;
+		self._lastBufferAge = 0;
 	}
 
 	/// Presents to the window system surface `source` names. The device must
@@ -335,6 +356,7 @@ class GPUSurfaceRenderer {
 			if (self._target != null || self.presentableSpace(configuration.colorSpace) == self._space) { return; }
 		}
 		self.releaseAttachments();
+		self.resetDamageHistory();
 		self._explicit = true;
 		self._depthFormat = configuration.depthFormat;
 		self._sampleCount = configuration.sampleCount;
@@ -454,15 +476,16 @@ class GPUSurfaceRenderer {
 
 	/* The attachments of the frame's pass: the frame itself, or its
 	 * multisampled twin resolving into it, and the configured depth. */
-	private GPURenderTargets frameTargets(GPUTexture2D frame, double red, double green, double blue, double alpha) {
+	private GPURenderTargets frameTargets(GPUTexture2D frame, bool keepPrevious, double red, double green, double blue, double alpha) {
 		var targets = self._targets;
 		targets.reset();
+		var colorLoad = keepPrevious ? GPU_LOAD_KEEP : GPU_LOAD_CLEAR;
 		if (self._sampleCount > 1) {
 			var multisample = self.attachment(self._multisample, frame, frame.format());
 			self._multisample = multisample;
 			targets.color(multisample, GPU_LOAD_CLEAR, red, green, blue, alpha).resolveInto(frame);
 		} else {
-			targets.color(frame, GPU_LOAD_CLEAR, red, green, blue, alpha);
+			targets.color(frame, colorLoad, red, green, blue, alpha);
 		}
 		if (self._depthFormat != GPU_DEPTH_NONE) {
 			var depth = self.attachment(self._depth, frame, GPUViewConfiguration.textureFormatForDepth(self._depthFormat));
@@ -532,6 +555,7 @@ class GPUSurfaceRenderer {
 		self._width = width;
 		self._height = height;
 		self._configured = false;
+		self.resetDamageHistory();
 	}
 
 	private bool configureSurface() {
@@ -586,6 +610,7 @@ class GPUSurfaceRenderer {
 		self._configured = true;
 		self._needsConfigure = false;
 		self._surfaceReadable = readable;
+		self.resetDamageHistory();
 		return true;
 	}
 
@@ -595,6 +620,7 @@ class GPUSurfaceRenderer {
 		var target = self._target;
 		if (target != null) {
 			self._frame = target;
+			self._lastBufferAge = self._hasOffscreenFrame ? 1 : 0;
 			return GPU_SURFACE_FRAME_READY;
 		}
 		if ((!self._configured || self._needsConfigure) && !self.configureSurface()) { return GPU_SURFACE_FRAME_UNAVAILABLE; }
@@ -612,6 +638,7 @@ class GPUSurfaceRenderer {
 		}
 		self._format = GPUTextureFormats.fromDriverFormat(acquired.format);
 		self._extendedRange = acquired.extendedRange;
+		self._lastBufferAge = (int)acquired.bufferAge;
 		if (acquired.presentMode == BTRC_GPU_PRESENT_VSYNC) {
 			self._effectiveMode = GPU_PRESENT_VSYNC;
 		} else if (acquired.presentMode == BTRC_GPU_PRESENT_IMMEDIATE) {
@@ -636,6 +663,36 @@ class GPUSurfaceRenderer {
 	/// colour. EMPTY: the size is zero. RETRY: try again on a later turn.
 	/// UNAVAILABLE: error() says why.
 	public GPUFrameAvailability beginFrame(double red, double green, double blue, double alpha = 1.0) {
+		return self.beginFrameInternal(false, null, red, green, blue, alpha);
+	}
+
+	/// Acquires the next frame with a damaged region. When the acquired target
+	/// preserves previous pixels (an offscreen target after its first frame, or
+	/// a swapchain backbuffer whose age fits the renderer's damage history),
+	/// opens the pass with GPU_LOAD_KEEP and scissors to the union of damage
+	/// required for this backbuffer; otherwise clears and repaints the whole
+	/// frame. Present passes `damage` to incremental-present backends.
+	public GPUFrameAvailability beginFrameDamaged(GPUDamage damage, double red, double green, double blue, double alpha = 1.0) {
+		return self.beginFrameInternal(true, damage, red, green, blue, alpha);
+	}
+
+	/// Reports whether the active frame kept previous target pixels
+	/// (GPU_LOAD_KEEP) and scissored to activeDamage(). False when the whole
+	/// frame was cleared and must be repainted.
+	public bool isPartialFrame() {
+		self.activeBatch();
+		return self._framePartial;
+	}
+
+	/// The damaged region that must be rendered into the active frame's
+	/// backbuffer (already unioned across backbuffer age). Full on beginFrame()
+	/// or whenever the backbuffer has no preserved prior pixels.
+	public GPUDamage activeDamage() {
+		self.activeBatch();
+		return self._drawDamage;
+	}
+
+	private GPUFrameAvailability beginFrameInternal(bool useDamage, GPUDamage? damage, double red, double green, double blue, double alpha) {
 		self.requireOpen();
 		if (self.frameOpen()) { throw "GPU frame is already active"; }
 		if (self._frameNumber == ULLONG_MAX) { throw "GPU frame sequence exhausted"; }
@@ -652,6 +709,28 @@ class GPUSurfaceRenderer {
 		var frame = self._frame;
 		if (availability != GPU_SURFACE_FRAME_READY || frame == null) { return availability; }
 		self._frameCapturable = self._capture || self._captureRequested;
+		bool keepPrevious = false;
+		if (!useDamage || damage == null) {
+			self._frameDamage.markFull();
+			self._drawDamage.markFull();
+		} else {
+			self._frameDamage.copyFrom(damage);
+			self._frameDamage.clampTo(self._width, self._height);
+			if (!self._frameDamage.isFull() && !self._frameDamage.isEmpty() && self._sampleCount == 1 && self._lastBufferAge >= 1 && (self._lastBufferAge - 1) <= self._damageHistoryCount) {
+				self._drawDamage.copyFrom(self._frameDamage);
+				int priorCount = self._lastBufferAge - 1;
+				for (int back = 1; back <= priorCount; back++) {
+					int slot = (self._damageHistoryCursor - back + 4) % 4;
+					self._drawDamage.unionWith(self._damageHistory[slot]);
+				}
+				self._drawDamage.clampTo(self._width, self._height);
+				if (!self._drawDamage.isFull() && !self._drawDamage.isEmpty()) {
+					keepPrevious = true;
+				}
+			}
+			if (!keepPrevious) { self._drawDamage.markFull(); }
+		}
+		self._framePartial = keepPrevious;
 		try {
 			var batch = self._recorder;
 			if (batch == null) {
@@ -661,13 +740,16 @@ class GPUSurfaceRenderer {
 				batch.restart();
 			}
 			self._batch = batch;
-			var targets = self.frameTargets(frame, red, green, blue, alpha);
+			var targets = self.frameTargets(frame, keepPrevious, red, green, blue, alpha);
 			var pass = self._passObject;
 			if (pass == null) {
 				pass = batch.beginRenderPass(targets);
 				self._passObject = pass;
 			} else {
 				batch.reopenRenderPass(pass, targets);
+			}
+			if (keepPrevious) {
+				pass.setScissor(self._drawDamage.boundsX(), self._drawDamage.boundsY(), self._drawDamage.boundsWidth(), self._drawDamage.boundsHeight());
 			}
 			self._pass = pass;
 		} catch (string failure) {
@@ -756,7 +838,22 @@ class GPUSurfaceRenderer {
 
 	private void schedulePresent(GPUCommandBatch batch) {
 		BtrcGpuError error = GPUDriver.noError();
+		if (!self._frameDamage.isFull() && !self._frameDamage.isEmpty()) {
+			BtrcGpuDamageRect rects[16];
+			int count = self._frameDamage.driverCopyRects(&rects[0], 16, self._width, self._height);
+			if (count > 0) {
+				if (!btrc_gpu_batch_present_damaged(batch.driverBatch(), self._surface, &rects[0], (uint32_t)count, &error)) { throw GPUDriver.describe(error); }
+				return;
+			}
+		}
 		if (!btrc_gpu_batch_present(batch.driverBatch(), self._surface, &error)) { throw GPUDriver.describe(error); }
+	}
+
+	private void recordPresentedDamage() {
+		self._damageHistory[self._damageHistoryCursor].copyFrom(self._frameDamage);
+		self._damageHistoryCursor = (self._damageHistoryCursor + 1) % 4;
+		if (self._damageHistoryCount < 4) { self._damageHistoryCount++; }
+		if (self._target != null) { self._hasOffscreenFrame = true; }
 	}
 
 	/// For GPUReadback: presents the frame and returns the fence of its
@@ -777,7 +874,10 @@ class GPUSurfaceRenderer {
 		self._submitNanoseconds = MonotonicClock.nanoseconds() - submitStart;
 		self.retireFrame(fence == null);
 		self.consumeCaptureRequest();
-		if (fence != null) { self._presented++; }
+		if (fence != null) {
+			self._presented++;
+			self.recordPresentedDamage();
+		}
 		return fence;
 	}
 

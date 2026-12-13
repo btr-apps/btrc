@@ -82,6 +82,12 @@ uint32_t btrc_gpu_fake_last_groups(uint32_t axis);
  * pixel specialization values are all zero. */
 void btrc_gpu_fake_set_reject_zero_specialization(bool reject);
 
+/* Buffer age reported by subsequent `surface_acquire` calls (0 = fresh). */
+void btrc_gpu_fake_set_buffer_age(uint16_t age);
+
+/* Damage rect count passed to the last `batch_present_damaged` call. */
+uint32_t btrc_gpu_fake_last_damage_count(void);
+
 #ifdef __cplusplus
 }
 #endif

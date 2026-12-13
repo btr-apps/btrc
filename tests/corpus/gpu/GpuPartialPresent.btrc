@@ -1,0 +1,60 @@
+// BTRC_TEST_REQUIRES: gpu
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUDamage;
+import Library.GPU.GPURenderPipeline;
+import Library.GPU.GPURenderPass;
+import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.Testing.Expect;
+
+struct Varyings {
+	@position Float4 clip;
+}
+
+@gpu(vertex) Varyings fullTriangle(VertexContext vertex) {
+	Varyings out;
+	Float2 xy = vertex.vertexIndex == 0 ? Float2(-1.0f, -1.0f) : vertex.vertexIndex == 1 ? Float2(3.0f, -1.0f) : Float2(-1.0f, 3.0f);
+	out.clip = Float4(xy, 0.5f, 1.0f);
+	return out;
+}
+
+@gpu(pixel) Float4 solidBlue(Varyings input) { return Float4(0.0f, 0.0f, 1.0f, 1.0f); }
+
+int main() {
+	if (!GPUDevice.isAvailable()) {
+		print("SKIP: requires a GPU device");
+		return 77;
+	}
+	var device = GPUDevice.openHeadless();
+	var target = GPUTexture2D.create(device, 64, 64, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_COPY_SOURCE, false);
+	var renderer = GPUSurfaceRenderer.offscreen(device, target, true);
+	var pipeline = GPURenderPipeline.create(device, fullTriangle, solidBlue, renderer.renderState(GPU_BLEND_NONE));
+
+	// Frame 1: clear the entire 64x64 target to red.
+	Expect.isTrue(renderer.beginFrame(1.0, 0.0, 0.0, 1.0) == GPU_SURFACE_FRAME_READY);
+	Expect.isTrue(!renderer.isPartialFrame());
+	Expect.isTrue(renderer.present());
+
+	// Frame 2: partial update over [16, 48) x [16, 48) keeps untouched red pixels
+	// and automatically scissors the blue fullscreen draw to the damaged rect.
+	var damage = GPUDamage.rect(16, 16, 32, 32);
+	Expect.isTrue(renderer.beginFrameDamaged(damage, 0.0, 1.0, 0.0, 1.0) == GPU_SURFACE_FRAME_READY);
+	Expect.isTrue(renderer.isPartialFrame());
+	renderer.pass().draw(pipeline, 3, 1);
+	Expect.isTrue(renderer.present());
+
+	var image = target.readbackImage();
+	var outside = image.pixel(4, 4);
+	Expect.isTrue(outside.red == 255 && outside.green == 0 && outside.blue == 0 && outside.alpha == 255);
+	var cornerOutside = image.pixel(60, 60);
+	Expect.isTrue(cornerOutside.red == 255 && cornerOutside.green == 0 && cornerOutside.blue == 0 && cornerOutside.alpha == 255);
+	var inside = image.pixel(32, 32);
+	Expect.isTrue(inside.red == 0 && inside.green == 0 && inside.blue == 255 && inside.alpha == 255);
+
+	renderer.close();
+	pipeline.close();
+	target.close();
+	device.close();
+	print("PASS: GpuPartialPresent");
+	return 0;
+}

@@ -2601,6 +2601,7 @@ const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
 		.fence_gpu_time = btrcMetalFenceGpuTime,
 		/* DMA-BUF import is Linux-only. */
 		.texture_import_dmabuf = NULL,
+		.batch_present_damaged = NULL,
 	};
 	return &driver;
 }

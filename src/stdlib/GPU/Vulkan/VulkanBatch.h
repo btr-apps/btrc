@@ -111,7 +111,11 @@ typedef struct BvkCommand {
             uint32_t stride;
             bool indexed;
         } draw;
-        BtrcGpuSurface* surface;
+        struct {
+            BtrcGpuSurface* surface;
+            uint32_t damageCount;
+            BtrcGpuDamageRect damage[BTRC_GPU_MAX_DAMAGE_RECTS];
+        } present;
     } u;
 } BvkCommand;
 
@@ -659,15 +663,24 @@ static bool bvk_batch_draw_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeli
     return bvk_capture(batch, pipeline, arguments, &command->u.draw.bindings, error);
 }
 
-static bool bvk_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, BtrcGpuError* error) {
+static bool bvk_batch_present_damaged(BtrcGpuBatch* batch, BtrcGpuSurface* surface, const BtrcGpuDamageRect* rects, uint32_t rectCount, BtrcGpuError* error) {
     if (!surface->holding) {
         bvk_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Vulkan: the surface has no acquired frame to present");
         return false;
     }
     BvkCommand* command = bvk_batch_push(batch, BVK_PRESENT);
     if (command == NULL || !bvk_reference_texture(batch, surface->images[surface->current])) { return bvk_record_failed(batch, error); }
-    command->u.surface = surface;
+    command->u.present.surface = surface;
+    uint32_t count = rectCount > BTRC_GPU_MAX_DAMAGE_RECTS ? BTRC_GPU_MAX_DAMAGE_RECTS : rectCount;
+    command->u.present.damageCount = (rects != NULL) ? count : 0u;
+    if (command->u.present.damageCount > 0u) {
+        memcpy(command->u.present.damage, rects, command->u.present.damageCount * sizeof *rects);
+    }
     return true;
+}
+
+static bool bvk_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, BtrcGpuError* error) {
+    return bvk_batch_present_damaged(batch, surface, NULL, 0u, error);
 }
 
 /* ------------------------------------------------------------------ */
@@ -700,6 +713,12 @@ typedef struct BvkPendingImage {
     VkAccessFlags readAccess;
 } BvkPendingImage;
 
+typedef struct BvkPresentRequest {
+    BtrcGpuSurface* surface;
+    uint32_t damageCount;
+    BtrcGpuDamageRect damage[BTRC_GPU_MAX_DAMAGE_RECTS];
+} BvkPresentRequest;
+
 typedef struct BvkEncoder {
     BtrcGpuBatch* batch;
     BtrcGpuDevice* device;
@@ -728,7 +747,7 @@ typedef struct BvkEncoder {
     BtrcGpuSurface** waits;
     uint32_t waitCount;
     uint32_t waitCapacity;
-    BtrcGpuSurface** presents;
+    BvkPresentRequest* presents;
     uint32_t presentCount;
     uint32_t presentCapacity;
     /* The open render pass's target size, and the color targets it resolves. */
@@ -1703,18 +1722,23 @@ static bool bvk_encode_command(BvkEncoder* encoder, uint32_t position, BtrcGpuEr
         case BVK_DRAW:
             return bvk_encode_draw(encoder, command, error);
         case BVK_PRESENT: {
-            BtrcGpuSurface* surface = command->u.surface;
+            BtrcGpuSurface* surface = command->u.present.surface;
             BtrcGpuTexture* texture = surface->images[surface->current];
             bvk_use_image(encoder, texture, 0, 1, 0, 1, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
             bvk_flush(encoder);
-            BtrcGpuSurface** grown = bvk_grow(encoder->presents, &encoder->presentCapacity, encoder->presentCount + 1, sizeof *encoder->presents);
+            BvkPresentRequest* grown = bvk_grow(encoder->presents, &encoder->presentCapacity, encoder->presentCount + 1, sizeof *encoder->presents);
             if (grown == NULL) {
                 encoder->exhausted = true;
                 bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory tracking present surfaces");
                 return false;
             }
             encoder->presents = grown;
-            encoder->presents[encoder->presentCount++] = surface;
+            BvkPresentRequest* req = &encoder->presents[encoder->presentCount++];
+            req->surface = surface;
+            req->damageCount = command->u.present.damageCount;
+            if (req->damageCount > 0u) {
+                memcpy(req->damage, command->u.present.damage, req->damageCount * sizeof req->damage[0]);
+            }
             return true;
         }
         default:
@@ -1983,7 +2007,7 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         submitFence = sync->fence;
     }
     for (uint32_t index = 0; index < encoder->presentCount; index++) {
-        signals[signalCount] = encoder->presents[index]->rendered;
+        signals[signalCount] = encoder->presents[index].surface->rendered;
         signalValues[signalCount] = 0;
         signalCount++;
     }
@@ -2039,7 +2063,15 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         }
     }
     for (uint32_t index = 0; index < encoder->presentCount; index++) {
-        BtrcGpuSurface* surface = encoder->presents[index];
+        const BvkPresentRequest* request = &encoder->presents[index];
+        BtrcGpuSurface* surface = request->surface;
+        VkRectLayerKHR vkRects[BTRC_GPU_MAX_DAMAGE_RECTS];
+        VkPresentRegionKHR region = {0};
+        VkPresentRegionsKHR regions = {
+            .sType = VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR,
+            .swapchainCount = 1,
+            .pRegions = &region,
+        };
         VkPresentInfoKHR present = {
             .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
             .waitSemaphoreCount = 1,
@@ -2048,6 +2080,28 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
             .pSwapchains = &surface->swapchain,
             .pImageIndices = &surface->current,
         };
+        if (device->incrementalPresent && request->damageCount > 0u) {
+            uint32_t clampedCount = 0u;
+            for (uint32_t r = 0u; r < request->damageCount && r < BTRC_GPU_MAX_DAMAGE_RECTS; r++) {
+                uint32_t x = request->damage[r].x;
+                uint32_t y = request->damage[r].y;
+                uint32_t w = request->damage[r].width;
+                uint32_t h = request->damage[r].height;
+                if (w == 0u || h == 0u || x >= surface->width || y >= surface->height) { continue; }
+                if (w > surface->width - x) { w = surface->width - x; }
+                if (h > surface->height - y) { h = surface->height - y; }
+                vkRects[clampedCount++] = (VkRectLayerKHR){
+                    .offset = {(int32_t)x, (int32_t)y},
+                    .extent = {w, h},
+                    .layer = 0,
+                };
+            }
+            if (clampedCount > 0u) {
+                region.rectangleCount = clampedCount;
+                region.pRectangles = vkRects;
+                present.pNext = &regions;
+            }
+        }
         VkResult result = device->vk.QueuePresentKHR(device->queue, &present);
         /* The frame is gone either way; the next acquire reports the reason. */
         if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) {
@@ -2055,6 +2109,10 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         }
         if (result == VK_ERROR_DEVICE_LOST) { atomic_store(&device->lost, true); }
         if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+            surface->presentSerial++;
+            if (surface->imagePresentSerial != NULL && surface->current < surface->imageCount) {
+                surface->imagePresentSerial[surface->current] = surface->presentSerial;
+            }
             if (btrcGpuTelemetryIsActive()) {
                 uint64_t presentNs = bvk_now_ns();
                 uint64_t prevNs = surface->lastPresentNs;

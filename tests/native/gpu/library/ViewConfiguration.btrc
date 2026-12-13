@@ -5,6 +5,7 @@
  * test_gpu_view_configuration.py. */
 import Library.GPU.GPUBuffer;
 import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUDamage;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPUReadback;
 import Library.GPU.GPURenderPipeline;
@@ -162,6 +163,37 @@ int main() {
 	print(f"buffer read wait idles: {fakeGpuCallCount("device_wait_idle") - idlesBeforeRead}");
 	sharedBuffer.close();
 	deviceBuffer.close();
+
+	/* GPUDamage algebra and GPUSurfaceRenderer.beginFrameDamaged on both
+	 * offscreen (preserved target -> partial LOAD_KEEP + scissor) and window
+	 * surface (incremental present via batch_present_damaged). */
+	var dmg = GPUDamage();
+	dmg.add(10, 20, 30, 40);
+	dmg.add(35, 30, 25, 20); /* overlaps first -> coalesces to (10,20,50,40) */
+	if (dmg.rectCount() != 1 || dmg.boundsX() != 10 || dmg.boundsWidth() != 50 || !dmg.intersects(50, 25, 4, 4) || dmg.intersects(70, 25, 4, 4)) {
+		throw "GPUDamage coalesce or intersects failed";
+	}
+	var offscreenTex = GPUTexture2D.create(device, 64, 64, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_RENDER_TARGET | GPU_TEXTURE_USE_COPY_SOURCE, false);
+	var offscreen = GPUSurfaceRenderer.offscreen(device, offscreenTex, true);
+	uint scissorsBefore = fakeGpuCallCount("batch_set_scissor");
+	if (offscreen.beginFrameDamaged(GPUDamage.rect(8, 12, 24, 16), 0.0, 0.0, 0.0) != GPU_SURFACE_FRAME_READY) { throw offscreen.error(); }
+	bool firstPartial = offscreen.isPartialFrame();
+	if (!offscreen.present()) { throw offscreen.error(); }
+	if (offscreen.beginFrameDamaged(GPUDamage.rect(8, 12, 24, 16), 0.0, 0.0, 0.0) != GPU_SURFACE_FRAME_READY) { throw offscreen.error(); }
+	bool secondPartial = offscreen.isPartialFrame();
+	var activeDmg = offscreen.activeDamage();
+	if (activeDmg.boundsX() != 8 || activeDmg.boundsY() != 12 || activeDmg.boundsWidth() != 24 || activeDmg.boundsHeight() != 16) {
+		throw "Unexpected activeDamage bounds";
+	}
+	if (!offscreen.present()) { throw offscreen.error(); }
+	print(f"offscreen partial frames: {firstPartial ? "yes" : "no"} {secondPartial ? "yes" : "no"} scissors={fakeGpuCallCount("batch_set_scissor") - scissorsBefore}");
+	offscreen.close();
+	offscreenTex.close();
+
+	uint damagedPresentsBefore = fakeGpuCallCount("batch_present_damaged");
+	if (renderer.beginFrameDamaged(GPUDamage.rect(4, 6, 20, 14), 0.0, 0.0, 0.0) != GPU_SURFACE_FRAME_READY) { throw renderer.error(); }
+	if (!renderer.present()) { throw renderer.error(); }
+	print(f"damaged presents: {fakeGpuCallCount("batch_present_damaged") - damagedPresentsBefore}");
 
 	renderer.close();
 	device.close();

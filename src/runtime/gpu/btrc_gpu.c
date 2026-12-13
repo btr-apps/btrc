@@ -3195,6 +3195,58 @@ bool btrc_gpu_batch_present(BtrcGpuBatch* handle, BtrcGpuSurface* surfaceHandle,
     return true;
 }
 
+bool btrc_gpu_batch_present_damaged(BtrcGpuBatch* handle, BtrcGpuSurface* surfaceHandle, const BtrcGpuDamageRect* rects, uint32_t rectCount, BtrcGpuError* error) {
+    FrontBatch* batch = front_batch(handle);
+    FrontSurface* surface = front_surface(surfaceHandle);
+    if (!front_check_outside_pass(batch, "a present", error)) { return false; }
+    if (surface == NULL || surface->device != batch->device) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a present needs a surface of this GPU device"); }
+    if (!surface->frameLive) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a present was recorded for a surface with no acquired frame"); }
+    if (rectCount > 0u && rects == NULL) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a damaged present needs its damage rectangle array"); }
+    if (rectCount == 0u || batch->device->driver->batch_present_damaged == NULL) {
+        if (!batch->device->driver->batch_present(batch->backend, surface->backend, error)) { return false; }
+        front_retire_frame(surface, false);
+        return true;
+    }
+    uint32_t frameWidth = surface->frame->descriptor.width;
+    uint32_t frameHeight = surface->frame->descriptor.height;
+    BtrcGpuDamageRect clamped[BTRC_GPU_MAX_DAMAGE_RECTS];
+    uint32_t clampedCount = 0u;
+    bool overflow = false;
+    uint32_t minX = frameWidth;
+    uint32_t minY = frameHeight;
+    uint32_t maxX = 0u;
+    uint32_t maxY = 0u;
+    for (uint32_t index = 0u; index < rectCount; index++) {
+        uint32_t x = rects[index].x;
+        uint32_t y = rects[index].y;
+        uint32_t w = rects[index].width;
+        uint32_t h = rects[index].height;
+        if (w == 0u || h == 0u || x >= frameWidth || y >= frameHeight) { continue; }
+        if (w > frameWidth - x) { w = frameWidth - x; }
+        if (h > frameHeight - y) { h = frameHeight - y; }
+        if (x < minX) { minX = x; }
+        if (y < minY) { minY = y; }
+        if (x + w > maxX) { maxX = x + w; }
+        if (y + h > maxY) { maxY = y + h; }
+        if (clampedCount < BTRC_GPU_MAX_DAMAGE_RECTS) {
+            clamped[clampedCount++] = (BtrcGpuDamageRect){x, y, w, h};
+        } else {
+            overflow = true;
+        }
+    }
+    if (overflow) {
+        clamped[0] = (BtrcGpuDamageRect){minX, minY, maxX - minX, maxY - minY};
+        clampedCount = 1u;
+    }
+    bool full = clampedCount == 0u || (clampedCount == 1u && clamped[0].x == 0u && clamped[0].y == 0u && clamped[0].width == frameWidth && clamped[0].height == frameHeight);
+    bool presented = full
+        ? batch->device->driver->batch_present(batch->backend, surface->backend, error)
+        : batch->device->driver->batch_present_damaged(batch->backend, surface->backend, clamped, clampedCount, error);
+    if (!presented) { return false; }
+    front_retire_frame(surface, false);
+    return true;
+}
+
 /* ------------------------------------------------------------------ */
 /* Vendor GEMM                                                         */
 /* ------------------------------------------------------------------ */

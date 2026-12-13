@@ -780,6 +780,15 @@ typedef struct BtrcGpuSurfaceConfiguration {
     uint32_t colorSpace;  /* BtrcGpuColorSpace */
 } BtrcGpuSurfaceConfiguration;
 
+#define BTRC_GPU_MAX_DAMAGE_RECTS 16u
+
+typedef struct BtrcGpuDamageRect {
+    uint32_t x;
+    uint32_t y;
+    uint32_t width;
+    uint32_t height;
+} BtrcGpuDamageRect;
+
 typedef struct BtrcGpuSurfaceFrame {
     BtrcGpuTexture* texture; /* borrowed; valid until present or discard */
     uint32_t width;
@@ -787,6 +796,7 @@ typedef struct BtrcGpuSurfaceFrame {
     uint32_t format;         /* BtrcGpuFormat actually in use */
     bool extendedRange;
     uint8_t presentMode;     /* BtrcGpuPresentMode actually in use, 0 when unknown. Uses existing padding. */
+    uint16_t bufferAge;      /* 0 when fresh/unknown; N >= 1 when backbuffer holds frame presented N frames ago */
     uint32_t colorSpace;     /* BtrcGpuColorSpace actually in use */
 } BtrcGpuSurfaceFrame;
 
@@ -971,6 +981,12 @@ typedef struct BtrcGpuDriver {
      * import the image again. Fails with BTRC_GPU_UNSUPPORTED when the device
      * cannot import this format and modifier for the usage asked. */
     BtrcGpuTexture* (*texture_import_dmabuf)(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* texture, const BtrcGpuDmaBufDescriptor* image, BtrcGpuError* error);
+
+    /* Optional (ABI v5): NULL means the backend presents the whole frame.
+     * Schedules the surface's acquired frame for presentation, hinting to the
+     * window system that only `rects[0..rectCount)` changed since the previous
+     * presented frame. */
+    bool (*batch_present_damaged)(BtrcGpuBatch* batch, BtrcGpuSurface* surface, const BtrcGpuDamageRect* rects, uint32_t rectCount, BtrcGpuError* error);
 } BtrcGpuDriver;
 
 /* Each backend's one exported symbol. A build links exactly the tables its
@@ -1061,6 +1077,11 @@ bool btrc_gpu_batch_draw(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const B
 bool btrc_gpu_batch_draw_indexed(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance, BtrcGpuError* error);
 bool btrc_gpu_batch_draw_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, bool indexed, BtrcGpuError* error);
 bool btrc_gpu_batch_present(BtrcGpuBatch* batch, BtrcGpuSurface* surface, BtrcGpuError* error);
+/* Schedules presentation of the acquired frame, hinting that only
+ * `rects[0..rectCount)` changed since the previous presented frame. Falls back
+ * to a full-frame present when `rectCount == 0` or the backend presents whole
+ * frames only. */
+bool btrc_gpu_batch_present_damaged(BtrcGpuBatch* batch, BtrcGpuSurface* surface, const BtrcGpuDamageRect* rects, uint32_t rectCount, BtrcGpuError* error);
 
 /* The device's upload ring (docs/design/gpu-native.md, "The upload ring").
  * Bytes bound for DEVICE buffers and textures are written into a span of a

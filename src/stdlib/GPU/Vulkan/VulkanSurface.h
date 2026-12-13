@@ -42,7 +42,10 @@ static void bvk_surface_release_swapchain(BtrcGpuSurface* surface) {
         }
     }
     free(surface->images);
+    free(surface->imagePresentSerial);
     surface->images = NULL;
+    surface->imagePresentSerial = NULL;
+    surface->presentSerial = 0u;
     surface->imageCount = 0;
     if (device != NULL && device->vk.DestroySemaphore != NULL) {
         if (surface->semaphoreCount > 0u) {
@@ -324,7 +327,8 @@ static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
     surface->renderedSemaphores = calloc(count, sizeof *surface->renderedSemaphores);
     surface->acquireValues = calloc(count, sizeof *surface->acquireValues);
     surface->images = calloc(count, sizeof *surface->images);
-    if (surface->acquiredSemaphores == NULL || surface->renderedSemaphores == NULL || surface->acquireValues == NULL || surface->images == NULL) {
+    surface->imagePresentSerial = calloc(count, sizeof *surface->imagePresentSerial);
+    if (surface->acquiredSemaphores == NULL || surface->renderedSemaphores == NULL || surface->acquireValues == NULL || surface->images == NULL || surface->imagePresentSerial == NULL) {
         bvk_surface_release_swapchain(surface);
         device->vk.DestroySwapchainKHR(device->device, surface->swapchain, NULL);
         surface->swapchain = VK_NULL_HANDLE;
@@ -494,6 +498,14 @@ static bool bvk_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
     frame->extendedRange = surface->extendedRange;
     frame->presentMode = surface->presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR ? BTRC_GPU_PRESENT_IMMEDIATE
         : surface->presentMode == VK_PRESENT_MODE_MAILBOX_KHR ? BTRC_GPU_PRESENT_MAILBOX : BTRC_GPU_PRESENT_VSYNC;
+    if (surface->imagePresentSerial != NULL && surface->current < surface->imageCount
+        && surface->imagePresentSerial[surface->current] != 0u
+        && surface->presentSerial >= surface->imagePresentSerial[surface->current]) {
+        uint64_t age = surface->presentSerial - surface->imagePresentSerial[surface->current] + 1u;
+        frame->bufferAge = age <= 65535u ? (uint16_t)age : 0u;
+    } else {
+        frame->bufferAge = 0u;
+    }
     frame->colorSpace = surface->colorSpace;
     return true;
 }
