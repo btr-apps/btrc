@@ -1360,7 +1360,10 @@ interface IAudioDeviceChanges {
 ///     	public IAudioDeviceChanges subscribe() { return UnreportedAudioDeviceChanges(); }
 ///     }
 ///
-///     if (NoReports().subscribe().watchChanges()) { return 1; }
+///     int main() {
+///     	if (NoReports().subscribe().watchChanges()) { return 1; }
+///     	return 0;
+///     }
 interface IAudioDeviceChangeFeed {
 	/// Makes the reports for one watcher.
 	///
