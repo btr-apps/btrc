@@ -439,7 +439,7 @@ class CallOwnershipLowerer {
 	 * copies. Without the pin there is no cleanup after the call, so its
 	 * untyped result needs no temporary. The reference compiler's
 	 * OwnershipOperandOrder.unpin_stable_locals is the same rule. */
-	private bool stableLocalOperand(Vector<OwnershipCallOperand> operands, int index) {
+	public bool stableLocalOperand(Vector<OwnershipCallOperand> operands, int index) {
 		Node expression = operands.get(index).expression;
 		if (expression.kind != NK_IDENTIFIER) { return false; }
 		if (self.lifetime.localCleanupKind(self.context.sourceCName(expression.name)) != "arc") { return false; }

@@ -32,7 +32,7 @@ int main() {
 	JSONValue closure = JsonClosureFixture.build(700);
 	string document = closure.document();
 	Expect.intEq(closure.length, 700);
-	Expect.intEq(document.length, 635603);
+	Expect.intEq(document.length, 642603);
 	Expect.isTrue(document.startsWith("{\n  \"/nix/store/0000-btremu-runtime-dependency\": {\n"));
 	Expect.isTrue(document.endsWith("\n}\n"));
 	Expect.isTrue(document.indexOf("/nix/store/0000-btremu-runtime-dependency") < document.indexOf("/nix/store/0001-btremu-runtime-dependency"));

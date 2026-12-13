@@ -3131,11 +3131,13 @@ static inline int __btrc_arc_replace_edge_checked(
 #ifdef __BTRC_ARC_BIASED
     __btrc_arc_bias_ctx* exited_repl = NULL;
     __btrc_arc_bias_ctx* exited_obj = NULL;
+    int need_drain = 0;
 #endif
     if (object == replacement) {
         if (replacement && adopt) {
             if (replacement_locked) {
 #ifdef __BTRC_ARC_BIASED
+                need_drain = (__btrc_arc_header_of(replacement)->bias_queued != 0u && (tls->arc_bias_tag & 1u) != 0u);
                 __btrc_arc_release_locked_obj_ex(replacement, fallback, 0, &suspect_type, &exited_obj);
 #else
                 __btrc_arc_release_locked_obj(replacement, fallback, 0, &suspect_type);
@@ -3152,6 +3154,7 @@ static inline int __btrc_arc_replace_edge_checked(
         __btrc_arc_mutator_leave(stripe);
 #ifdef __BTRC_ARC_BIASED
         if (exited_obj) __btrc_arc_bias_drain_ctx(exited_obj);
+        if (need_drain) __btrc_arc_bias_poll_drain(tls);
 #endif
         if (tls->arc_deferred_head) __btrc_arc_drain_deferred(0);
         return 0;
@@ -3227,6 +3230,7 @@ static inline int __btrc_arc_replace_edge_checked(
     if (object) {
         if (object_locked) {
 #ifdef __BTRC_ARC_BIASED
+            need_drain = (__btrc_arc_header_of(object)->bias_queued != 0u && (tls->arc_bias_tag & 1u) != 0u);
             __btrc_arc_release_locked_obj_ex(object, fallback, 1, &suspect_type, &exited_obj);
 #else
             __btrc_arc_release_locked_obj(object, fallback, 1, &suspect_type);
@@ -3244,6 +3248,7 @@ static inline int __btrc_arc_replace_edge_checked(
 #ifdef __BTRC_ARC_BIASED
     if (exited_repl) __btrc_arc_bias_drain_ctx(exited_repl);
     if (exited_obj && exited_obj != exited_repl) __btrc_arc_bias_drain_ctx(exited_obj);
+    if (need_drain) __btrc_arc_bias_poll_drain(tls);
 #endif
     if (tls->arc_deferred_head) __btrc_arc_drain_deferred(0);
     return 0;
@@ -3379,6 +3384,7 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_slow(
     }
     __btrc_arc_bias_ctx* exited_owner = NULL;
     __btrc_arc_obj_lock(object);
+    int need_drain = (header->bias_queued != 0u && (tls->arc_bias_tag & 1u) != 0u);
     const __btrc_arc_type* suspect_type = NULL;
     __btrc_arc_release_locked_obj_ex(object, type, 0, &suspect_type, &exited_owner);
     __btrc_arc_obj_unlock(object);
@@ -3386,6 +3392,7 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_slow(
         __btrc_arc_maybe_suspect_pinned(object, suspect_type, stripe);
     __btrc_arc_mutator_leave(stripe);
     if (exited_owner) __btrc_arc_bias_drain_ctx(exited_owner);
+    if (need_drain) __btrc_arc_bias_poll_drain(tls);
     if (tls->arc_deferred_head) __btrc_arc_drain_deferred(0);
     return 0;
 }
@@ -3571,10 +3578,12 @@ static inline int __btrc_arc_release_edge(
     }
 #ifdef __BTRC_ARC_BIASED
     __btrc_arc_bias_ctx* exited_owner = NULL;
+    int need_drain = 0;
 #endif
     __btrc_arc_obj_lock(object);
     const __btrc_arc_type* suspect_type = NULL;
 #ifdef __BTRC_ARC_BIASED
+    need_drain = (__btrc_arc_header_of(object)->bias_queued != 0u && (tls->arc_bias_tag & 1u) != 0u);
     __btrc_arc_release_locked_obj_ex(object, type, 1, &suspect_type, &exited_owner);
 #else
     __btrc_arc_release_locked_obj(object, type, 1, &suspect_type);
@@ -3585,6 +3594,7 @@ static inline int __btrc_arc_release_edge(
     __btrc_arc_mutator_leave(stripe);
 #ifdef __BTRC_ARC_BIASED
     if (exited_owner) __btrc_arc_bias_drain_ctx(exited_owner);
+    if (need_drain) __btrc_arc_bias_poll_drain(tls);
 #endif
     if (tls->arc_deferred_head) __btrc_arc_drain_deferred(0);
     return 0;
@@ -3705,6 +3715,7 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
     }
     __btrc_arc_bias_ctx* exited_owner = NULL;
     __btrc_arc_obj_lock(object);
+    int need_drain = (header->bias_queued != 0u && (tls->arc_bias_tag & 1u) != 0u);
     if (!runtime_type->visit) {
         unsigned int bo0 = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
         int keep_bias = (bo0 == __BTRC_BIAS_UNCLAIMED)
@@ -3784,6 +3795,7 @@ static __BTRC_ARC_BIAS_COLD int __btrc_arc_release_acyclic_slow(
     __btrc_arc_obj_unlock(object);
     __btrc_arc_mutator_leave(stripe);
     if (exited_owner) __btrc_arc_bias_drain_ctx(exited_owner);
+    if (need_drain) __btrc_arc_bias_poll_drain(tls);
     if (tls->arc_deferred_head) __btrc_arc_drain_deferred(0);
     return 0;
 }
@@ -3995,6 +4007,9 @@ static inline int __btrc_arc_destroy_slot(
     return 0;
 #else
     __btrc_tls_record* tls = &__btrc_tls;
+#ifdef __BTRC_ARC_BIASED
+    __btrc_arc_bias_poll_drain(tls);
+#endif
     size_t stripe = __btrc_arc_stripe_for(tls);
     __btrc_arc_mutator_enter(stripe);
     size_t slot_s = __btrc_arc_slot_stripe((const void*)slot_storage);
@@ -4092,6 +4107,9 @@ static inline int __btrc_arc_destroy_edge(
     return 0;
 #else
     __btrc_tls_record* tls = &__btrc_tls;
+#ifdef __BTRC_ARC_BIASED
+    __btrc_arc_bias_poll_drain(tls);
+#endif
     size_t stripe = __btrc_arc_stripe_for(tls);
     __btrc_arc_mutator_enter(stripe);
     size_t slot_s = __btrc_arc_slot_stripe((const void*)slot_storage);

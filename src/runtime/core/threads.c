@@ -75,6 +75,9 @@ static __btrc_thread_t* __btrc_thread_spawn(
 static void __btrc_thread_finish(__btrc_thread_t* t) {
     int err = pthread_join(t->handle, NULL);
     if (err != 0) { fprintf(stderr, "btrc: pthread_join failed (%d)\n", err); exit(1); }
+#ifdef __BTRC_ARC_BIASED
+    __btrc_arc_bias_poll_drain(&__btrc_tls);
+#endif
 }
 /* btrc-runtime-helper:end __btrc_thread_finish */
 /* btrc-runtime-helper:begin __btrc_thread_destroy_handle */

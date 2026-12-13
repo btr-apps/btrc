@@ -597,7 +597,7 @@ class ExpressionLowerer {
 				}
 				laterIndex = laterIndex + 1;
 			}
-			if (laterEffect && self.callOwnership.canPinBorrowedOperand(operand, self.context.ownershipEnvironment(varTypes))) {
+			if (laterEffect && self.callOwnership.canPinBorrowedOperand(operand, self.context.ownershipEnvironment(varTypes)) && !(plan.resultType == null && self.callOwnership.stableLocalOperand(plan.operands, index))) {
 				operand.keepValue = true;
 			}
 			index = index + 1;
@@ -1758,8 +1758,7 @@ class ExpressionLowerer {
 
 	public Node? resolvedExpressionType(Node? expression, Map<string, Node> varTypes) { return self.operandPlanner.expressionType(expression, self.context.ownershipEnvironment(varTypes)); }
 
-	@noreturn
-	public void typedOperatorFail(string message) {
+	@noreturn public void typedOperatorFail(string message) {
 		int line = self.context.diagnosticLine;
 		if (line > 0) {
 			string file = self.context.sourceFileForLine(line);
