@@ -1,13 +1,12 @@
-# btrc Debugger (VSCode / DAP)
+# Debugging btrc in VS Code
 
-First-class source-level debugging for btrc: breakpoints, stepping, the call
-stack, and btrc-aware variable inspection — directly in `.btrc` files in VSCode.
+Set breakpoints, step through `.btrc` files and inspect variables in VS Code.
 
-## Strategy: debug the C, present it as btrc
+## How source locations reach LLDB
 
-btrc transpiles to C, so rather than build a bytecode VM or a native debugger
-from scratch, the debugger drives **lldb** over the compiled program and maps
-everything back to btrc source. The bridge is `#line`:
+Both compilers emit C with `#line` directives under `--debug`. When the native
+compiler builds that C with `-g`, its DWARF line table records the original
+source filenames and lines. LLDB reads those locations directly.
 
 ```
 foo.btrc ──btrcpy --debug──▶ foo.c (with #line directives) ──cc -g──▶ a.out
@@ -17,67 +16,84 @@ foo.btrc ──btrcpy --debug──▶ foo.c (with #line directives) ──cc -g
                               btrc DAP adapter ◀──DAP──▶ VSCode (breakpoints in foo.btrc)
 ```
 
-Because the generated C carries `#line N "foo.btrc"`, the binary's DWARF refers
-to btrc source directly — lldb resolves breakpoints and stack frames in btrc
-coordinates with no extra mapping layer.
+### Statement locations
 
-## Compiler: `--debug` and `#line`
+The lowerer records the source file, line and one-based column on each
+statement marker. A lifted expression lambda uses its expression's location
+for the implicit return. The emitter restores the enclosing location after
+each block or switch case. This keeps the next case label and the code that
+follows a nested block from inheriting the last statement inside it.
+For a C-style `for` loop, each initializer declaration keeps its own location.
+The loop header and closing brace use the position of the `for` keyword.
 
-`IRLowerer(..., source_map=...).lower()` records, per statement, the originating
-`(file, line)`. `CompilationPipeline.lower()` obtains that map from
-`ResolvedSource.source_map(...)`, while `SourceMap` owns the combined
-stdlib+user coordinate mapping. `--debug` forces combined parsing so positions
-share one coordinate space. The emitter stamps **every** body line:
+The C preprocessor advances the presumed line after each physical line.
+When one statement expands to several C lines, the emitter repeats `#line`
+as needed. It omits redundant directives and repeats a filename only when
+the file changes.
 
-- `#line` only sets a *starting* line — each subsequent C line auto-increments.
-  A btrc statement that lowers to several C lines (a `Vector` literal → N
-  `push`es) would otherwise smear across N btrc lines. The emitter therefore
-  re-stamps the current location on every content line.
-- Synthesized functions (a class's `_new` wrapper, ARC glue) have no btrc origin
-  and map to the generated `.c` instead — so a btrc breakpoint never binds to
-  glue code.
+C11 `#line` has no column operand. In debug builds the emitter starts a
+mapped line at the statement's source column, up to column 256. Beyond
+that limit it uses ordinary indentation to bound the extra output from
+long single-line functions. The native compiler chooses which token to
+record. A breakpoint can therefore point inside a lowered expression.
+The first token's column alone cannot recover exact expression positions
+in DWARF or CodeView.
 
-Non-`--debug` output is byte-for-byte unchanged.
+### Generated code
 
-## Adapter: `src/devex/debug/`
+For a top-level function, LLDB resolves a lookup by name to the declaration
+in the `.btrc` file. The lowerer records that declaration separately from
+the statement markers. Signatures without a declaration marker, unmapped
+prologues and closing braces belong to the generated file.
+The emitter records the indices of generated-file resets, then fills in
+their line numbers after inserting the C prologue. Source strings and
+filenames are never searched for placeholders.
 
-A cohesive Python package implementing the Debug Adapter Protocol over stdio.
-Launch it with `python -m src.devex.debug`:
+For ordinary split output, each translation unit uses its own generated
+C path. User statements keep their original source paths in whole,
+split and module builds.
+
+## Debug adapter
+
+Run `python -m src.devex.debug` to serve the Debug Adapter Protocol over
+standard input and output.
 
 | package | owner |
 |---|---|
 | `protocol/adapter.py` | `BtrcDebugAdapter`, `ProcessEventLoop`, and client coordinates |
 | `protocol/transport.py` | `DapReader` and `DapWriter` |
 | `toolchain/build.py` | immutable `LaunchConfig`, `ProgramBuilder`, and `BuildArtifact` |
-| `backend/lldb.py` | `LldbSession`: targets, breakpoints, frames, variables, and execution |
+| `backend/lldb.py` | `LldbSession` manages targets, breakpoints, frames, variables and execution |
 | `backend/values.py` | `BtrcValuePresenter` for strings, collections, and class fields |
 | `runtime/bootstrap.py` | `LldbBootstrap`, including bounded LLDB discovery and re-exec |
 
-Supported: launch, breakpoints (plus **conditional**, **hit count**, and
-**logpoints** with `{expr}` interpolation), `stopOnEntry`, continue, step
-over/in/out, threads, stack trace, scopes, variables (with expansion), evaluate,
-and program output.
+The adapter supports conditional breakpoints, hit counts and logpoints with
+`{expr}` interpolation. Use `stopOnEntry`, continue or step over, into and
+out of calls. You can inspect threads, stack frames and scopes, expand
+variables, evaluate expressions and read program output.
 
 ## Extension wiring
 
 `package.json` contributes a `btrc` debugger and `breakpoints` for the language.
 `ExtensionController` registers a `DebugLaunchResolver` as the
-`DebugAdapterDescriptorFactory` (spawns the adapter
-under any `python3`; it self-bootstraps to an lldb-capable one) and a
-`DebugConfigurationProvider` that auto-detects the compiler (`bin/btrcpy` or
-`python -m src.compiler.python.main`). `ExtensionBundler` stages the adapter
-under `build/devex/vscode` before the `.vsix` is written to `dist/btrc.vsix`.
+`DebugAdapterDescriptorFactory`. The adapter starts with `python3` and
+locates an interpreter that can import LLDB. A `DebugConfigurationProvider`
+detects the compiler. `ExtensionBundler` stages the adapter under
+`build/devex/vscode` before writing `dist/btrc.vsix`.
 
-## Using it
+## Start a session
 
-1. Open a btrc project in VSCode with the extension installed.
-2. Open a `.btrc` file, set breakpoints, press **F5** (or add a `btrc` launch
-   config). The active file is built with debug info and run under the debugger.
+Open a btrc project in VS Code with the extension installed. Open a
+`.btrc` file, set breakpoints and press **F5**. The extension builds the
+active file with debug information and starts the debugger.
 
-CLI equivalent: `btrcpy foo.btrc --debug -o foo.c && cc -g foo.c -o foo &&
-lldb foo` — breakpoints by `.btrc` file and line work directly.
+To use LLDB directly, build the executable with the compiler's native link plan.
 
-## Requirements
+```sh
+btrcpy foo.btrc --debug --emit-link-plan foo.plan.json -o foo.c
+btrc-native-plan --plan foo.plan.json --generated-c foo.c --output foo --optimization 0 --debug-info
+lldb ./foo
+```
 
-lldb (Xcode Command Line Tools on macOS; `lldb` package on Linux) and a C
-compiler. The adapter locates lldb's Python module automatically.
+You need a C compiler and LLDB. The Xcode Command Line Tools include LLDB
+on macOS. On Linux, use the `lldb` package.

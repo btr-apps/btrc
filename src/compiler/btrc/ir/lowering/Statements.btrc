@@ -296,6 +296,7 @@ class StatementLowerer implements ITryBodyLowering {
 	public void lowerExpressionBody(Node returnStatement, Map<string, Node> varTypes, Vector<IRNode> out, CallableFlowState callableFlow) {
 		self.managedLifetime.pushCleanupScope();
 		Vector<IRNode> statements = [];
+		if (returnStatement.valueNode != null) { self.emitLineMarker(returnStatement.valueNode, statements); }
 		self.lowerReturn(returnStatement, varTypes, statements, callableFlow);
 		self.exceptions.place(statements, 0, 0);
 		self.closeBlockScope(statements, false);
@@ -580,14 +581,24 @@ class StatementLowerer implements ITryBodyLowering {
 		self.controlFlow.finishJumpStatement(frame, node, self.managedLifetime);
 	}
 
-	public void lowerStmtInto(Node node, Map<string, Node> varTypes, Vector<IRNode> out, CallableFlowState callableFlow) {
+	public IRNode? sourceMarker(Node node) {
 		if (self.context.debug && node.line > 0) {
 			string sourceFile = self.context.sourceFileForLine(node.line);
 			if (sourceFile != "<stdlib>" && sourceFile != "") {
 				self.context.consultSource(sourceFile);
-				out.push(IRNode.lineMarker(sourceFile, self.context.sourceLineFor(node.line)));
+				return IRNode.lineMarker(sourceFile, self.context.sourceLineFor(node.line), node.col);
 			}
 		}
+		return null;
+	}
+
+	private void emitLineMarker(Node node, Vector<IRNode> out) {
+		IRNode? marker = self.sourceMarker(node);
+		if (marker != null) { out.push(marker); }
+	}
+
+	public void lowerStmtInto(Node node, Map<string, Node> varTypes, Vector<IRNode> out, CallableFlowState callableFlow) {
+		self.emitLineMarker(node, out);
 		if (node.kind == NK_GOTO_STMT) {
 			LoweredJump jump = self.controlFlow.planGoto(node, self.lexicalBindingCName(node.name), self.context.tryCatchDepth, self.managedLifetime, callableFlow);
 			self.emitScopeRelease(jump.released, out);
@@ -1587,6 +1598,8 @@ class StatementLowerer implements ITryBodyLowering {
                  * are statement sequences, not valid C for-clause syntax.
                  * Reuse the complete declaration lowering in a lexical block. */
 				for declaration in node.init.declarations() { self.lowerStmtInto(declaration, varTypes, prefix, callableFlow); }
+				/* Restore the loop location after the last lifted declaration. */
+				self.emitLineMarker(node, prefix);
 			} else if (node.init.kind == NK_FOR_INIT_EXPR) {
 				init = IRNode.expressionStatement(self.lowerDiscardedHeaderExpr(node.init.expression, varTypes, callableFlow));
 			}

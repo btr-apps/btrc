@@ -475,6 +475,7 @@ class FunctionLowerer:
             body=body,
             is_static=is_static,
             is_realtime=is_realtime,
+            declaration_marker=self._statements.source_marker(decl),
         )
         if c_name in CycleReturnBoundaryLowerer.PROGRAM_ENTRIES:
             # Every exit of a program entry drains cycles. Whether the program

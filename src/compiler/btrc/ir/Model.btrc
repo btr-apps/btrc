@@ -185,6 +185,7 @@ class IRNativePayload extends IRNodePayload {
 class IRSourcePayload extends IRNodePayload {
 	public string sourceFile;
 	public int sourceLine;
+	public int sourceColumn;
 
 	public IRSourcePayload() {
 		self.domain = IR_PAYLOAD_SOURCE;
@@ -610,6 +611,7 @@ class IRNode {
 			var targetPayload = (IRSourcePayload)copy.payload;
 			targetPayload.sourceFile = sourcePayload.sourceFile;
 			targetPayload.sourceLine = sourcePayload.sourceLine;
+			targetPayload.sourceColumn = sourcePayload.sourceColumn;
 		} else if (domain == IR_PAYLOAD_VALUE_FLOW) {
 			var sourcePayload = (IRValuePayload)self.payload;
 			var targetPayload = (IRValuePayload)copy.payload;
@@ -888,11 +890,12 @@ class IRNode {
 		return n;
 	}
 
-	/* --debug: the statements that follow map back to file:line. */
-	class IRNode lineMarker(string file, int line) {
+	/* Source of the following statements in this block. Zero means no column. */
+	class IRNode lineMarker(string file, int line, int column = 0) {
 		IRNode n = IRNode(IRK_LINE_MARKER);
 		((IRSourcePayload)n.payload).sourceFile = file;
 		((IRSourcePayload)n.payload).sourceLine = line;
+		((IRSourcePayload)n.payload).sourceColumn = column;
 		return n;
 	}
 
@@ -1178,6 +1181,9 @@ class IRFunction {
 	 * with __BTRC_EXPORT and kept by dead-code elimination as an entry point. */
 	public bool cExport = false;
 	public string sourceFile = "";  /* the .btrc module this came from; "" for synthesized code */
+	/* Unit grouping can place generated helpers in a source file. Only
+	 * a real source definition supplies a declaration line. */
+	public IRNode? declarationMarker = null;
 	/* An ordinary method or property accessor of a generic class instance, or
 	 * a function its body created. Lowering emits every one, the reference
 	 * only those the program demands, so without DCE stage five keeps one only
@@ -2312,6 +2318,7 @@ class IRCanonicalRenderer {
 		for owner in module.functions {
 			self.line(depth + 1, f"function name={self.quoted(owner.name)} returnType={self.quoted(owner.returnType)}{self.flag("static", owner.isStatic)}{self.flag("archiveExport", owner.archiveExport)}{self.flag("realtime", owner.isRealtime)}{self.flag("cLinkage", owner.cLinkage)}{self.flag("onDemand", owner.onDemand)}{self.text("sourceFile", owner.sourceFile)}{self.text("role", owner.role)}{self.text("implementsDispatcher", owner.implementsDispatcher)}{self.text("errorExit", owner.errorExit)}{self.text("errorState", owner.errorState)}{self.flag("mayThrow", owner.mayThrow)}");
 			self.params(depth + 2, owner.params);
+			self.child(depth + 2, "declarationMarker", owner.declarationMarker);
 			self.child(depth + 2, "body", owner.body);
 		}
 		/* Absent from the dump of a unit without GPU code, so every other
@@ -2373,7 +2380,12 @@ class IRCanonicalRenderer {
 		int domain = node.payloadDomain();
 		string scalars = f"{self.flag("prefix", (domain == IR_PAYLOAD_UNARY && ((IRUnaryPayload)node.payload).prefix))}{self.flag("arrow", (domain == IR_PAYLOAD_PROJECTION_DESIGNATION && ((IRProjectionPayload)node.payload).arrow))}{self.flag("storageRootKnown", node.storageRootKnown)}{self.flag("sourceAddress", node.sourceAddress)}{self.flag("arrayStorageKnown", node.arrayStorageKnown)}{self.flag("arrayDecl", (domain == IR_PAYLOAD_DECLARATION && ((IRDeclarationPayload)node.payload).isArrayDecl))}{self.flag("volatile", (domain == IR_PAYLOAD_DECLARATION && ((IRDeclarationPayload)node.payload).isVolatile))}{self.flag("effectiveVolatile", (domain == IR_PAYLOAD_DECLARATION && ((IRDeclarationPayload)node.payload).effectiveIsVolatile))}{self.flag("static", (domain == IR_PAYLOAD_DECLARATION && ((IRDeclarationPayload)node.payload).isStatic))}{self.flag("extern", (domain == IR_PAYLOAD_DECLARATION && ((IRDeclarationPayload)node.payload).isExtern))}{self.flag("register", (domain == IR_PAYLOAD_DECLARATION && ((IRDeclarationPayload)node.payload).isRegister))}{self.flag("cycleReturnTemp", (domain == IR_PAYLOAD_DECLARATION && ((IRDeclarationPayload)node.payload).isCycleReturnTemp))}{self.flag("fallsThrough", (domain == IR_PAYLOAD_CONTROL_SEQUENCE && ((IRControlPayload)node.payload).fallsThrough))}{self.flag("noFallThrough", !node.canFallThrough)}{self.flag("neverReturns", (domain == IR_PAYLOAD_CALL && ((IRCallPayload)node.payload).neverReturns))}{self.flag("realtimeBounded", (domain == IR_PAYLOAD_CONTROL_SEQUENCE && ((IRControlPayload)node.payload).realtimeBounded))}{self.flag("bitField", (domain == IR_PAYLOAD_PROJECTION_DESIGNATION && ((IRProjectionPayload)node.payload).bitField))}";
 		string texts = f"{self.text("text", node.text)}{self.text("name", node.name)}{self.text("callee", (domain == IR_PAYLOAD_CALL ? ((IRCallPayload)node.payload).callee : ""))}{self.text("op", node.op)}{self.text("targetType", (domain == IR_PAYLOAD_CONVERSION_AGGREGATE ? ((IRConversionPayload)node.payload).targetType : domain == IR_PAYLOAD_NATIVE ? ((IRNativePayload)node.payload).targetType : ""))}{self.text("bridge", (domain == IR_PAYLOAD_CONVERSION_AGGREGATE ? ((IRConversionPayload)node.payload).bridge : ""))}{self.text("field", (domain == IR_PAYLOAD_PROJECTION_DESIGNATION ? ((IRProjectionPayload)node.payload).field : ""))}{self.text("storageRoot", node.storageRoot)}{self.text("arrayStorageRoot", node.arrayStorageRoot)}{self.text("cType", (domain == IR_PAYLOAD_DECLARATION ? ((IRDeclarationPayload)node.payload).cType : ""))}{self.text("sourceFile", (domain == IR_PAYLOAD_SOURCE ? ((IRSourcePayload)node.payload).sourceFile : ""))}{self.text("helperRef", (domain == IR_PAYLOAD_CALL ? ((IRCallPayload)node.payload).helperRef : ""))}{self.text("realtimeProvenance", (domain == IR_PAYLOAD_CALL ? ((IRCallPayload)node.payload).realtimeProvenance : ""))}{self.text("unwind", (domain == IR_PAYLOAD_CALL ? ((IRCallPayload)node.payload).unwind : ""))}";
-		string line = (domain == IR_PAYLOAD_SOURCE ? ((IRSourcePayload)node.payload).sourceLine : 0) == 0 ? "" : f" line={(domain == IR_PAYLOAD_SOURCE ? ((IRSourcePayload)node.payload).sourceLine : 0)}";
+		string line = "";
+		if (domain == IR_PAYLOAD_SOURCE) {
+			var source = (IRSourcePayload)node.payload;
+			if (source.sourceLine > 0) { line = f" line={source.sourceLine}"; }
+			if (source.sourceColumn > 0) { line = f"{line} column={source.sourceColumn}"; }
+		}
 		self.line(depth, f"{role}: {kind.toString()}{texts}{scalars}{line}");
 		self.strings(depth + 1, "fieldName", node.fieldNames());
 		self.params(depth + 1, (domain == IR_PAYLOAD_NATIVE ? ((IRNativePayload)node.payload).params : null));
