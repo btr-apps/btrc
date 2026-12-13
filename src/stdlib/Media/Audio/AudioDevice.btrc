@@ -1337,12 +1337,12 @@ interface IAudioDeviceChanges {
 	///
 	/// @returns true when reports will arrive; false when the platform has none
 	/// to give, and the watcher lists again on a timer instead
-	bool watchChanges();
+	@blocking(io) bool watchChanges();
 	/// Waits for a report.
 	///
 	/// @param timeoutMillis the longest wait; 0 checks without waiting
 	/// @returns true when at least one report arrived since the last call
-	@blocking(threadWait) bool awaitChange(int timeoutMillis);
+	@blocking(threadWait, io) bool awaitChange(int timeoutMillis);
 	/// Stops listening. Called once, after a `watchChanges` that returned true
 	/// or false.
 	void unwatchChanges();

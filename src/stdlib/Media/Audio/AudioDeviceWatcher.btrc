@@ -241,7 +241,7 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 	/// Runs on the watcher's thread until `stop`.
 	///
 	/// @returns 0
-	@blocking(io)
+	@blocking(io, threadWait)
 	public int workLoop() {
 		self.begin();
 		while (!self._stopping.load(MemoryOrder.ACQUIRE)) { self.step(50); }
@@ -256,8 +256,19 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 		self.list();
 	}
 
+	/// One non-sleeping turn for single-threaded hosts: checks for a pending
+	/// report without sleeping and lists when one arrived or a timer is due.
+	public void stepImmediate() {
+		self.adoptWake();
+		bool due = self._reported ? self._source.awaitChange(0) : false;
+		if (!due && !MonotonicClock.before(self._nextListing)) { due = true; }
+		if (!due) { return; }
+		self.list();
+	}
+
 	/// One turn: waits up to `waitMillis` for a report, and lists when one
 	/// came or a timer is due.
+	@blocking(io, threadWait)
 	public void step(int waitMillis) {
 		self.adoptWake();
 		bool due = false;
@@ -497,7 +508,9 @@ class AudioDeviceWatcher {
 	}
 
 	private void turnInline() {
-		if (self._open && !self._threaded) { self._loop.step(0); }
+#if defined(__EMSCRIPTEN__)
+		if (self._open && !self._threaded) { self._loop.stepImmediate(); }
+#endif
 	}
 
 	public void __del__() { self.close(); }
