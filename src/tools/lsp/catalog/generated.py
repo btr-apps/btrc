@@ -1877,6 +1877,8 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("signalWriteDescriptor", "int", "method", (), "The write end of the Unix prompt's signal self-pipe."),
     )),
     ("QAProcessMetrics", (
+        BuiltinMemberSpec("setAllocationCounting", "void", "method", (("bool", "enabled"),), "Explicitly enables or disables `allocations()` counter reporting for the current process."),
+        BuiltinMemberSpec("allocations", "QAAllocationSnapshot", "method", (), "Returns cumulative heap allocation counters for the current process without allocating on the steady-state measurement path."),
         BuiltinMemberSpec("cpuNanos", "long long", "method", (), "Returns cumulative process CPU time (user plus system across threads) in nanoseconds, or -1 if unavailable."),
         BuiltinMemberSpec("rssBytes", "long long", "method", (), "Returns current process resident set size (RSS) in bytes, or 0 if unavailable."),
         BuiltinMemberSpec("rssMb", "double", "method", (), "Returns current process resident set size (RSS) in mebibytes (MiB)."),
@@ -2003,6 +2005,8 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("control", "Part", "method", (("NativeControlKind", "kind"), ("IUIPrefab", "renderer"),), "A platform control drawn by `renderer`, whose props are the part's fields. The stdlib's Label, Button, Toggle and Slider definitions wrap one each; apps use those by name."),
         BuiltinMemberSpec("draw", "Part", "method", (("string", "kind"),), "A stock drawn primitive."),
         BuiltinMemberSpec("paint", "Part", "method", (("IPrefabPainter", "painter"),), "An app's drawn part."),
+        BuiltinMemberSpec("program", "Part", "method", (("string", "name"), ("PrefabRecordLayout", "layout"),), "A GPU-program part whose per-slot float record layout is declared up front and rendered by an `IPrefabGPUProgram` attached to `PrefabBatch`."),
+        BuiltinMemberSpec("rotary", "Part", "method", (), "A rotary dial drawn by an attached `UIRotaryProgram`, declaring `value`, `accent`, `background`, `left`, `top`, `diameter`, `clipTop` and `clipBottom`."),
         BuiltinMemberSpec("use", "Part", "method", (("string", "name"),), "Another prefab, stdlib or app, by name; it is inlined when the template compiles."),
         BuiltinMemberSpec("slot", "Part", "method", (("string", "name"),), "The content a use puts in the slot `name`."),
         BuiltinMemberSpec("when", "Part", "method", (("string", "prop"), ("Part", "part"),), "`part`, shown while the bool prop `prop` is true. A hidden part keeps its place in the layout."),

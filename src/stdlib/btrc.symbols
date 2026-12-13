@@ -1,4 +1,4 @@
-btrc-symbols 1 95ea66f4-7570920-488
+btrc-symbols 1 813f5b4e-7640308-491
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -1456,6 +1456,7 @@ IFileWatchSession	System/FileSystem/FileWatcher.btrc
 IFontFace	UI/Fonts/IFontFace.btrc
 IGPUBuffer	GPU/GPUBuffer.btrc
 IGPUView	UI/Native/IGPUView.btrc
+IGPUViewOverlay	UI/Native/GPUViewOverlay.btrc
 IGUIBackgroundShutdown	UI/Native/BackgroundDispatch.btrc
 IGalleryActions	UI/Declarative/GalleryCards.btrc
 IGalleryBindings	UI/Declarative/GalleryCards.btrc
@@ -1550,6 +1551,7 @@ IPopoverViewHandler	UI/Native/IPopoverView.btrc
 IPowerEventHandler	System/Power/Power.btrc
 IPrefabArguments	UI/Declarative/UIPrefab.btrc
 IPrefabColumn	UI/Declarative/PrefabColumns.btrc
+IPrefabGPUProgram	UI/Render/PrefabPainter.btrc
 IPrefabMaterializer	UI/Declarative/PrefabCollection.btrc
 IPrefabOffsets	UI/Declarative/PrefabWindow.btrc
 IPrefabPainter	UI/Render/PrefabPainter.btrc
@@ -2175,6 +2177,7 @@ PART_NATIVE_FOCUS	UI/Declarative/PrefabDefinition.btrc
 PART_NATIVE_HOVER	UI/Declarative/PrefabDefinition.btrc
 PART_OVERLAY	UI/Declarative/PrefabDefinition.btrc
 PART_PAINTER	UI/Declarative/PrefabDefinition.btrc
+PART_PROGRAM	UI/Declarative/PrefabDefinition.btrc
 PART_ROW	UI/Declarative/PrefabDefinition.btrc
 PART_SLOT	UI/Declarative/PrefabDefinition.btrc
 PART_SPACER	UI/Declarative/PrefabDefinition.btrc
@@ -2340,6 +2343,7 @@ PrefabDrawRun	UI/Declarative/PrefabBatch.btrc
 PrefabDraws	UI/Declarative/PrefabDefinition.btrc
 PrefabEditing	UI/Prefabs/PrefabSupport.btrc
 PrefabFormatEffect	UI/Declarative/PrefabTemplate.btrc
+PrefabGPUSlotStore	UI/Render/PrefabPainter.btrc
 PrefabGeometry	UI/Declarative/PrefabTemplate.btrc
 PrefabLibrary	UI/Prefabs/PrefabLibrary.btrc
 PrefabMeasureKind	UI/Declarative/PrefabTemplate.btrc
@@ -2377,6 +2381,7 @@ PublicKey	Crypto/Keys/SigningKey.btrc
 PublishCancelOutcome	UI/Native/IApplication.btrc
 PublishOutcome	UI/Native/IApplication.btrc
 QAActionKind	Testing/QA.btrc
+QAAllocationSnapshot	Testing/QA.btrc
 QABenchmarkLoopSpec	Testing/QA.btrc
 QABudget	Testing/QA.btrc
 QAIdleCheckSpec	Testing/QA.btrc
@@ -3373,6 +3378,10 @@ UIRenderCommandKind	UI/Render/UIRenderCommand.btrc
 UIRenderer	UI/Canvas/Render.btrc
 UIResolvedSemantics	UI/Canvas/Semantics.btrc
 UIResolvedStyle	UI/Canvas/Render.btrc
+UIRotaryFrame	UI/Render/UIRotaryProgram.btrc
+UIRotaryGPUObjects	UI/Render/UIRotaryProgram.btrc
+UIRotaryProgram	UI/Render/UIRotaryProgram.btrc
+UIRotaryVaryings	UI/Render/UIRotaryProgram.btrc
 UIScrollDelta	UI/Canvas/Element.btrc
 UIScrollView	UI/Declarative/UINode.btrc
 UIScrollbar	UI/Canvas/Render.btrc
@@ -3398,6 +3407,10 @@ UISliderBinding	UI/Declarative/UIBindings.btrc
 UISpacer	UI/Declarative/UINode.btrc
 UIStack	UI/Declarative/UINode.btrc
 UIStageHud	UI/Declarative/AdaptivePresets.btrc
+UIStereoMeterFrame	UI/Render/UIStereoMeterProgram.btrc
+UIStereoMeterGPUObjects	UI/Render/UIStereoMeterProgram.btrc
+UIStereoMeterProgram	UI/Render/UIStereoMeterProgram.btrc
+UIStereoMeterVaryings	UI/Render/UIStereoMeterProgram.btrc
 UIStyle	UI/Canvas/Element.btrc
 UIStyleCache	UI/Canvas/Render.btrc
 UIStyleDeclarations	UI/Canvas/Element.btrc
@@ -3890,6 +3903,7 @@ WindowExposureReason	UI/Native/IView.btrc
 WindowMode	UI/Native/IWindow.btrc
 WindowModeChangeReason	UI/Native/IWindow.btrc
 WindowModeEvent	UI/Native/IWindow.btrc
+WindowPresentationTracker	UI/Native/IWindow.btrc
 WindowState	UI/Native/IWindow.btrc
 WindowsRFCOMM	Hardware/Bluetooth/WindowsRFCOMM.btrc
 WinsockDiagnostics	Net/HTTP/HTTPSocket.btrc
@@ -4016,3 +4030,18 @@ uiDrawDistance	UI/Render/UIRenderShaders.btrc
 uiDrawInside	UI/Render/UIRenderShaders.btrc
 uiDrawPixel	UI/Render/UIRenderShaders.btrc
 uiDrawVertex	UI/Render/UIRenderShaders.btrc
+uiRotaryArcSdf	UI/Render/UIRotaryProgram.btrc
+uiRotaryBlend	UI/Render/UIRotaryProgram.btrc
+uiRotaryCorner	UI/Render/UIRotaryProgram.btrc
+uiRotaryEvalSample	UI/Render/UIRotaryProgram.btrc
+uiRotaryLineSdf	UI/Render/UIRotaryProgram.btrc
+uiRotaryPixel	UI/Render/UIRotaryProgram.btrc
+uiRotarySdfAlpha	UI/Render/UIRotaryProgram.btrc
+uiRotaryVertex	UI/Render/UIRotaryProgram.btrc
+uiStereoMeterActive	UI/Render/UIStereoMeterProgram.btrc
+uiStereoMeterColor	UI/Render/UIStereoMeterProgram.btrc
+uiStereoMeterCorner	UI/Render/UIStereoMeterProgram.btrc
+uiStereoMeterNorm	UI/Render/UIStereoMeterProgram.btrc
+uiStereoMeterPixel	UI/Render/UIStereoMeterProgram.btrc
+uiStereoMeterRectCoverage	UI/Render/UIStereoMeterProgram.btrc
+uiStereoMeterVertex	UI/Render/UIStereoMeterProgram.btrc

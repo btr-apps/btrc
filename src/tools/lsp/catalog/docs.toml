@@ -26608,6 +26608,11 @@ doc = "A painter part's painter."
 
 [[members]]
 type = "Part"
+name = "programRecord"
+doc = "A GPU program part's record layout."
+
+[[members]]
+type = "Part"
 name = "renderer"
 doc = "A control part's renderer."
 
@@ -26780,6 +26785,16 @@ doc = "Parts over each other in one box, the first at the back."
 type = "Parts"
 name = "paint"
 doc = "An app's drawn part."
+
+[[members]]
+type = "Parts"
+name = "program"
+doc = "A GPU-program part whose per-slot float record layout is declared up front and rendered by an `IPrefabGPUProgram` attached to `PrefabBatch`."
+
+[[members]]
+type = "Parts"
+name = "rotary"
+doc = "A rotary dial drawn by an attached `UIRotaryProgram`, declaring `value`, `accent`, `background`, `left`, `top`, `diameter`, `clipTop` and `clipBottom`."
 
 [[members]]
 type = "Parts"
@@ -27793,13 +27808,38 @@ doc = "Records a problem."
 
 [[members]]
 type = "PrefabBatch"
+name = "attachProgram"
+doc = "Attaches a resident GPU program to draw operation `op`. On attachment the program's tracking resets so the next draw replays all currently resident slots."
+
+[[members]]
+type = "PrefabBatch"
 name = "build"
 doc = "Declares one viewport, independent of the number of rows."
 
 [[members]]
 type = "PrefabBatch"
+name = "detachProgram"
+doc = "Detaches the resident GPU program currently bound to draw operation `op`."
+
+[[members]]
+type = "PrefabBatch"
+name = "draw"
+doc = "Uploads dirty slot ranges and encodes one instanced draw per attached GPU program into `target`'s currently open render pass."
+
+[[members]]
+type = "PrefabBatch"
 name = "emit"
 doc = "Appends the batch to an existing host's command buffer."
+
+[[members]]
+type = "PrefabBatch"
+name = "needsDraw"
+doc = "Reports whether any attached resident GPU program has unacknowledged changes (scroll, viewport bounds, visibility, geometry, or record fields) requiring a draw."
+
+[[members]]
+type = "PrefabBatch"
+name = "presented"
+doc = "Acknowledges or discards the most recent `draw` across every attached GPU program. Passing `false` retains dirty slot state so a retried frame re-uploads and redraws."
 
 [[members]]
 type = "PrefabBatch"
@@ -27918,6 +27958,11 @@ doc = "Unsubscribes from `UIPrefabRegistry` and dematerializes any active lazy c
 
 [[members]]
 type = "PrefabCollection"
+name = "documentBox"
+doc = "Translates a cell's precomputed box into document coordinates (before subtracting the viewport scroll offset), so resident GPU programs keep stable slot geometry while scrolling."
+
+[[members]]
+type = "PrefabCollection"
 name = "focusedRowKey"
 doc = "Stable key of the currently focused row, or -1 when unfocused. Preserved across hot-reloads."
 
@@ -27945,6 +27990,11 @@ doc = "Stable key of the currently hovered row, or -1 when unhovered. Preserved 
 type = "PrefabCollection"
 name = "invalidateSlot"
 doc = "Replays the current native prop values to a replacement subtree. Call from place when the slot's controls change, or before update."
+
+[[members]]
+type = "PrefabCollection"
+name = "isHorizontal"
+doc = "Reports whether this collection lays out strips along the horizontal axis."
 
 [[members]]
 type = "PrefabCollection"
@@ -28293,8 +28343,38 @@ doc = "The prefabs a definition uses directly."
 
 [[members]]
 type = "PrefabDrawRun"
+name = "attachProgram"
+doc = "Attaches a resident GPU rendering program to this run and resets its slot tracking so current slot values are replayed on the next draw."
+
+[[members]]
+type = "PrefabDrawRun"
+name = "detachProgram"
+doc = "Detaches any resident GPU program currently bound to this run."
+
+[[members]]
+type = "PrefabDrawRun"
+name = "drawProgram"
+doc = "Uploads dirty slots and encodes the attached GPU program's instanced draw."
+
+[[members]]
+type = "PrefabDrawRun"
 name = "emit"
 doc = "Emits visible instances in document order. A custom painter sees one contiguous run even when the ring wraps or a condition hides rows."
+
+[[members]]
+type = "PrefabDrawRun"
+name = "hasProgram"
+doc = "Reports whether this run has an attached resident GPU program."
+
+[[members]]
+type = "PrefabDrawRun"
+name = "needsProgramDraw"
+doc = "Checks whether the attached GPU program needs a redraw for the current window."
+
+[[members]]
+type = "PrefabDrawRun"
+name = "presented"
+doc = "Forwards presentation acknowledgement or discard to the attached GPU program."
 
 [[members]]
 type = "PrefabDraws"
@@ -28325,6 +28405,91 @@ doc = "Stops following the props."
 type = "PrefabFormatEffect"
 name = "onStateChanged"
 doc = "Rewrites the text when it changed."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "boxBuffer"
+doc = "Device-resident box buffer storing `capacity` document-space `Float4(x, y, width, height)` boxes."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "capacity"
+doc = "Number of physical ring slots backed on the GPU."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "close"
+doc = "Closes the resident device buffers. Idempotent."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "fieldBuffer"
+doc = "Device-resident float buffer storing `capacity * stride` record floats."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "fieldBytes"
+doc = "Record field bytes uploaded during the last `sync`."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "geometryBytes"
+doc = "Slot geometry bytes uploaded during the last `sync`."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "isOpen"
+doc = "Reports whether the GPU buffers are still open."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "needsDraw"
+doc = "Checks whether any visible slot's viewport, box, visibility, or record float differs from the last acknowledged presentation."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "presented"
+doc = "Acknowledges or discards the staged diff from the last `sync`."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "resetTracking"
+doc = "Resets committed slot tracking without reallocating buffers so the next frame replays all visible slots."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "stride"
+doc = "Number of floats stored per slot record."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "submittedBytes"
+doc = "Total uploaded bytes acknowledged by the last `presented(true)`, or 0 on discard."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "sync"
+doc = "Diffs visible slots against the last acknowledged state and uploads only contiguous dirty box and field spans into the device-resident buffers."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "uploadRanges"
+doc = "Number of coalesced GPU upload ranges issued during the last `sync`."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "uploadedBytes"
+doc = "Total bytes uploaded (`geometryBytes + fieldBytes`) during the last `sync`."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "uploadedFields"
+doc = "Number of individual record floats uploaded during the last `sync`."
+
+[[members]]
+type = "PrefabGPUSlotStore"
+name = "uploadedRecords"
+doc = "Number of distinct physical slots with record fields uploaded during the last `sync`."
 
 [[members]]
 type = "PrefabGeometry"
@@ -28850,6 +29015,11 @@ doc = "One float of an instance's record."
 type = "PrefabRecords"
 name = "layout"
 doc = "The record layout."
+
+[[members]]
+type = "PrefabRecords"
+name = "revision"
+doc = "Monotonic edit counter incremented whenever `set` writes a changed float."
 
 [[members]]
 type = "PrefabRecords"
@@ -30248,6 +30418,11 @@ doc = "Number of times to repeat `actionSequence` for regression and leak detect
 
 [[members]]
 type = "QAProcessMetrics"
+name = "allocations"
+doc = "Returns cumulative heap allocation counters for the current process without allocating on the steady-state measurement path."
+
+[[members]]
+type = "QAProcessMetrics"
 name = "cpuNanos"
 doc = "Returns cumulative process CPU time (user plus system across threads) in nanoseconds, or -1 if unavailable."
 
@@ -30260,6 +30435,11 @@ doc = "Returns current process resident set size (RSS) in bytes, or 0 if unavail
 type = "QAProcessMetrics"
 name = "rssMb"
 doc = "Returns current process resident set size (RSS) in mebibytes (MiB)."
+
+[[members]]
+type = "QAProcessMetrics"
+name = "setAllocationCounting"
+doc = "Explicitly enables or disables `allocations()` counter reporting for the current process."
 
 [[members]]
 type = "QAReport"
@@ -48702,6 +48882,106 @@ name = "wrapsText"
 doc = "Reports whether text may wrap across lines."
 
 [[members]]
+type = "UIRotaryGPUObjects"
+name = "close"
+doc = "Closes the pipeline and resident slot buffers."
+
+[[members]]
+type = "UIRotaryGPUObjects"
+name = "pipeline"
+doc = "Instanced rotary dial pipeline."
+
+[[members]]
+type = "UIRotaryGPUObjects"
+name = "store"
+doc = "Resident device buffers and dirty-range uploader for rotary slots."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "capacity"
+doc = "Physical ring capacity backed on the GPU."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "close"
+doc = "Releases the pipeline and device buffers. Idempotent."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "draw"
+doc = "Uploads dirty slot ranges and encodes one instanced rotary dial draw into `target`."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "drawCalls"
+doc = "Draw calls issued in the last `draw` (0 when empty, 1 when visible strips exist)."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "geometryBytes"
+doc = "Slot geometry bytes uploaded during the last `draw`."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "instanceCount"
+doc = "Visible instances encoded in the last `draw`."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "isOpen"
+doc = "Reports whether the program still holds open GPU resources."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "name"
+doc = "Program name for diagnostics."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "needsDraw"
+doc = "Checks whether visible strips, scroll offset, visibility, boxes, or rotary fields changed since the last acknowledged presentation."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "presented"
+doc = "Acknowledges or rejects the last draw's staged uploads."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "record"
+doc = "Expected 14-float rotary record layout matching `Parts.rotary()`."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "resetTracking"
+doc = "Resets committed tracking so the next draw replays every visible slot."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "submittedBytes"
+doc = "Uploaded bytes acknowledged by the last `presented(true)`, or 0 on discard."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "uploadRanges"
+doc = "Number of coalesced GPU upload ranges issued during the last `draw`."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "uploadedBytes"
+doc = "Total bytes (`geometryBytes + fieldBytes`) uploaded during the last `draw`."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "uploadedFields"
+doc = "Number of individual record floats uploaded during the last `draw`."
+
+[[members]]
+type = "UIRotaryProgram"
+name = "uploadedRecords"
+doc = "Number of distinct physical slots whose record fields were uploaded during the last `draw`."
+
+[[members]]
 type = "UIScrollDelta"
 name = "x"
 doc = "Horizontal component of the relative scroll movement."
@@ -49450,6 +49730,111 @@ doc = "Sets a custom top HUD overlay node."
 type = "UIStageHud"
 name = "topHudFlow"
 doc = "Sets a priority-aware `UIFlowBar` floating inside the top safe area (or docked as a slim top strip)."
+
+[[members]]
+type = "UIStereoMeterGPUObjects"
+name = "close"
+doc = "Closes the pipeline and resident slot buffers."
+
+[[members]]
+type = "UIStereoMeterGPUObjects"
+name = "pipeline"
+doc = "Instanced stereo meter pipeline."
+
+[[members]]
+type = "UIStereoMeterGPUObjects"
+name = "store"
+doc = "Resident device buffers and dirty-range uploader for meter slots."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "capacity"
+doc = "Physical ring capacity backed on the GPU."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "close"
+doc = "Releases the pipeline and device buffers. Idempotent."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "draw"
+doc = "Uploads dirty slot ranges and encodes one instanced stereo meter draw into `target`."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "drawCalls"
+doc = "Draw calls issued in the last `draw` (0 when empty, 1 when visible rows exist)."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "geometryBytes"
+doc = "Slot geometry bytes uploaded during the last `draw`."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "instanceCount"
+doc = "Visible instances encoded in the last `draw`."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "isOpen"
+doc = "Reports whether the program still holds open GPU resources."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "name"
+doc = "Program name for diagnostics."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "needsDraw"
+doc = "Checks whether visible rows, scroll offset, boxes, or peak levels changed since the last acknowledged presentation."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "peakBytes"
+doc = "Peak-level bytes uploaded during the last `draw`."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "presented"
+doc = "Acknowledges or rejects the last draw's staged uploads."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "record"
+doc = "Expected per-slot record layout (`left`, `right`)."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "resetTracking"
+doc = "Resets committed tracking so the next draw replays every visible slot."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "submittedBytes"
+doc = "Uploaded bytes acknowledged by the last `presented(true)`, or 0 on discard."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "uploadRanges"
+doc = "Number of coalesced GPU upload ranges issued during the last `draw`."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "uploadedBytes"
+doc = "Total bytes (`peakBytes + geometryBytes`) uploaded during the last `draw`."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "uploadedFields"
+doc = "Number of individual float fields uploaded during the last `draw`."
+
+[[members]]
+type = "UIStereoMeterProgram"
+name = "uploadedRecords"
+doc = "Number of distinct physical slots whose peak fields were uploaded during the last `draw`."
 
 [[members]]
 type = "UIStyle"
@@ -56880,6 +57265,31 @@ doc = "The mode that changed."
 type = "WindowModeEvent"
 name = "reason"
 doc = "The program's request, the person's own action, the window losing the keyboard, or the system declining a request."
+
+[[members]]
+type = "WindowPresentationTracker"
+name = "beginDisplayFrame"
+doc = "Resolves any pending request committed during the previous display tick once the subsequent OS display-link tick arrives, without allocating."
+
+[[members]]
+type = "WindowPresentationTracker"
+name = "bumpGeneration"
+doc = "Advances the surface reconfiguration generation counter."
+
+[[members]]
+type = "WindowPresentationTracker"
+name = "endDisplayFrame"
+doc = "Stamps submission metadata after display-frame handlers finish, without allocating."
+
+[[members]]
+type = "WindowPresentationTracker"
+name = "lookup"
+doc = "Looks up the receipt for `sequence` without allocating."
+
+[[members]]
+type = "WindowPresentationTracker"
+name = "request"
+doc = "Registers a pending presentation request for `sequence` without allocating."
 
 [[members]]
 type = "WindowState"
