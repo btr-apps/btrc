@@ -68,10 +68,13 @@ class ShimListView extends ShimContainerView {
  * asks for rows as they show (LIST_BIND) and lets them go (LIST_UNBIND);
  * each cell has one slot of its kind for its life. Drawn content inside a
  * slot does not show in a cell: only native controls do. */
-class ShimRecycledList implements IRecycledListBackend {
+class ShimRecycledList implements IRecycledListBackend, IShimPlacementSink {
 	private IRecycledRows _rows;
 	private ShimListView _view;
 	private RecycledSlots _slots;
+	private ShimPlacer _placer = ShimPlacer();
+	private int _placingCell = 0;
+	private double _placingHeight = 0.0;
 	private Vector<int> _cellSlots = [];
 	private Vector<double> _cellWidths = [];
 	private int _count = 0;
@@ -142,6 +145,23 @@ class ShimRecycledList implements IRecycledListBackend {
 		self.placeCell(cell, slot);
 	}
 
+	public void beginPlacement() {
+		btrcShimListBeginPlacement(self._view.control(), self._placingCell, self._placingHeight);
+	}
+
+	public void placeControl(BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+		(void)clipX; (void)clipY; (void)clipWidth; (void)clipHeight;
+		btrcShimListPlace(self._view.control(), self._placingCell, control, x, y, width, height);
+	}
+
+	public void placeHole(double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+		(void)x; (void)y; (void)width; (void)height; (void)clipX; (void)clipY; (void)clipWidth; (void)clipHeight;
+	}
+
+	public void endPlacement() {
+		btrcShimListEndPlacement(self._view.control(), self._placingCell);
+	}
+
 	/* Places a slot's controls in its cell: the slot is laid out at the
 	 * cell's width and its row's height, or its fitting height when the row
 	 * measures, and painted into a pass of its own. This happens when the
@@ -153,15 +173,17 @@ class ShimRecycledList implements IRecycledListBackend {
 		double height = self._rows.height(row);
 		if (height <= 0.0) { height = Math.maxDouble(1.0, view.fittingHeight()); }
 		view.arrange(0.0, 0.0, width, height);
-		var placer = ShimPlacer(width, height, null);
-		ShimComposite.projection(view).paint(placer, 0.0, 0.0);
-		var control = self._view.control();
-		btrcShimListBeginPlacement(control, cell, height);
-		for placement in placer.placements() {
-			if (placement.control == null) { continue; }
-			btrcShimListPlace(control, cell, placement.control, placement.x, placement.y, placement.width, placement.height);
+		var projected = ShimComposite.projection(view);
+		var node = projected.node();
+		if (node.isOpen()) {
+			node.markLayout(true);
+			projected.layoutTree();
 		}
-		btrcShimListEndPlacement(control, cell);
+		self._placingCell = cell;
+		self._placingHeight = height;
+		self._placer.beginSink(self, width, height);
+		projected.paint(self._placer, 0.0, 0.0);
+		self._placer.end();
 	}
 
 	private void advance() { self._generation++; }

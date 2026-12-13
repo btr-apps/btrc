@@ -36,14 +36,13 @@ interface IThumbnailSource {
 	/// Writes item `item` into `tile`, no larger than `tile.edge` on its long
 	/// side.
 	///
-	/// A call to `drawThumbnail` blocks as `@blocking(io)`; an implementation
-	/// that blocks in another category declares `@blocking(io)` itself.
+	/// Runs on a worker thread and may perform any blocking category.
 	///
 	/// @param item the item
 	/// @param tile where the pixels go
 	/// @returns false when the item has no picture; the grid keeps its
 	/// placeholder
-	@blocking(io) bool drawThumbnail(int item, ThumbnailTile tile);
+	@blocking(io, gpuWait, threadWait, compute, spawn) bool drawThumbnail(int item, ThumbnailTile tile);
 }
 
 /// The tile a source writes one item into: a span of the GPU upload ring,
@@ -185,7 +184,7 @@ class CachedThumbnailSource implements IThumbnailSource {
 	/// @param item the item
 	/// @param tile where it goes
 	/// @returns false when the wrapped source has nothing for the item
-	@blocking(io)
+	@blocking(io, gpuWait, threadWait, compute, spawn)
 	public bool drawThumbnail(int item, ThumbnailTile tile) {
 		long long key = ContentCache.keyOf(self._identity.thumbnailIdentity(item), self._identity.thumbnailVersion(item), tile.edge);
 		Bytes? cached = self._cache.get(key);

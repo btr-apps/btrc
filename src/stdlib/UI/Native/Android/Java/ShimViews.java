@@ -853,6 +853,22 @@ final class ShimViews {
             host = new Host(context, control, 0);
             frame = new FrameLayout(context) {
                 @Override
+                protected void onAttachedToWindow() {
+                    super.onAttachedToWindow();
+                    if (!hasFocus()) {
+                        requestFocus();
+                    }
+                }
+
+                @Override
+                public void onWindowFocusChanged(boolean hasWindowFocus) {
+                    super.onWindowFocusChanged(hasWindowFocus);
+                    if (hasWindowFocus && !hasFocus()) {
+                        requestFocus();
+                    }
+                }
+
+                @Override
                 public boolean dispatchKeyEvent(KeyEvent event) {
                     if (event.getKeyCode() != KeyEvent.KEYCODE_ESCAPE) {
                         return super.dispatchKeyEvent(event);
@@ -863,7 +879,9 @@ final class ShimViews {
                     return true;
                 }
             };
+            frame.setFocusable(true);
             frame.setFocusableInTouchMode(true);
+            frame.setFocusedByDefault(true);
             frame.addView(host, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             GradientDrawable background = new GradientDrawable();
             background.setColor(color(android.R.attr.colorBackgroundFloating, surface()));
@@ -976,6 +994,9 @@ final class ShimViews {
                 popup.update(at[0], at[1], width, height);
             } else {
                 popup.showAtLocation(target, Gravity.NO_GRAVITY, at[0], at[1]);
+            }
+            if (!frame.hasFocus()) {
+                frame.requestFocus();
             }
             return true;
         }

@@ -956,16 +956,30 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	 * may differ then. A new window size reaches the root as an arrange.
 	 * Laying out marks what it moves, so the revision is read after. */
 	private void layoutTree() {
+		if (self._host.invalidation.layoutRevision() == self._laidOutRevision) { return; }
 		var root = self._root;
-		if (root == null || self._host.invalidation.layoutRevision() == self._laidOutRevision) { return; }
-		var node = root.node();
-		if (node.isOpen()) {
-			bool everything = node.id != self._laidOutRoot || self._host.scale != self._laidOutScale;
-			node.markLayout(everything);
-			root.layoutTree();
-			self._laidOutRoot = node.id;
-			self._laidOutScale = self._host.scale;
+		bool scaleChanged = self._host.scale != self._laidOutScale;
+		if (root != null) {
+			var node = root.node();
+			if (node.isOpen()) {
+				bool everything = node.id != self._laidOutRoot || scaleChanged;
+				node.markLayout(everything);
+				root.layoutTree();
+				self._laidOutRoot = node.id;
+			}
+		} else {
+			self._laidOutRoot = 0;
 		}
+		for part in self._parts.copy() {
+			for pane in part.hostPanes() {
+				var paneNode = pane.node();
+				if (paneNode.isOpen()) {
+					paneNode.markLayout(scaleChanged);
+					pane.layoutTree();
+				}
+			}
+		}
+		self._laidOutScale = self._host.scale;
 		self._laidOutRevision = self._host.invalidation.layoutRevision();
 	}
 
@@ -1003,6 +1017,9 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		if ((placer.materials > 0) != (self._materials > 0)) { self._host.invalidation.mark(); }
 		self._materials = placer.materials;
 		placer.end();
+		/* The hosts of composite views the window holds (a split view, popover
+		 * or dialog) place their views after the window's own pass. */
+		for part in self._parts.copy() { for pane in part.hostPanes() { pane.placeHost(); } }
 		self._placedRevision = self._host.invalidation.revision();
 		self._passRevision = self._host.invalidation.placementRevision();
 		self._painterRecorded = gpu != null;

@@ -242,7 +242,7 @@ class UIFontLoad implements IBackgroundWork, IBackgroundCompletion {
 	public UIFontLoad(string path) { self._path = path; }
 
 	/// Reads and unpacks the font, on a worker thread.
-	@blocking(io)
+	@blocking(io, compute)
 	public void run() {
 		try {
 			self._loaded = UIFontSet(self._path);

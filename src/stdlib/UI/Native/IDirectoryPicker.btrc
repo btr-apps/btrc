@@ -43,7 +43,7 @@ interface IDirectoryPickerHandler {
 /// Opens the provider's directory selection dialog.
 interface IDirectoryPicker {
 	/// Returns the chosen directory, or null when the dialog is cancelled.
-	@blocking(io) string? chooseDirectory(DirectoryPickerRequest request);
+	@blocking(io, threadWait, spawn) string? chooseDirectory(DirectoryPickerRequest request);
 	/// Presents the request without blocking the event loop and delivers the result to the handler under the callback scope.
 	ICallbackRegistration chooseDirectoryAsync(DirectoryPickerRequest request, IDirectoryPickerHandler handler, CallbackScope owner);
 }

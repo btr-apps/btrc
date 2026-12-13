@@ -131,7 +131,14 @@ class ShimHostPane extends ShimContainerView implements IContainer, IShimHostPas
 		var host = self._host;
 		var node = self.node();
 		if (host == null || !node.isOpen()) { return; }
-		self.resize(btrcShimHostWidth(host), btrcShimHostHeight(host));
+		double width = btrcShimHostWidth(host);
+		double height = btrcShimHostHeight(host);
+		bool resized = width != node.width || height != node.height;
+		self.resize(width, height);
+		if (resized || node.layoutDirty || node.subtreeDirty) {
+			node.markLayout(resized);
+			self.layoutTree();
+		}
 		self._placer.beginSink(self, node.width, node.height);
 		if (node.visible) { ShimComposite.paintChildren(node, self._placer, 0.0, 0.0); }
 		self._placer.end();

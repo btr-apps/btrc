@@ -47,9 +47,9 @@ interface IImageGridSource {
 	bool itemFlagged(int index);
 	/// Decodes an image for the requested item and size for the tile worker.
 	///
-	/// A call to `decodeItem` blocks as `@blocking(io)`; an implementation that
-	/// blocks in another category declares `@blocking(io)` itself.
-	@blocking(io) Image decodeItem(int index, int maxEdge);
+	/// Runs on a worker thread and may perform file I/O, image decoding,
+	/// bounded waits, or GPU/subprocess work.
+	@blocking(io, gpuWait, threadWait, compute, spawn) Image decodeItem(int index, int maxEdge);
 	/// Receives the measured aspect ratio after image decoding.
 	void onAspectRatioResolved(int index, float aspectRatio);
 }
