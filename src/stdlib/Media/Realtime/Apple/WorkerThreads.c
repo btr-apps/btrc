@@ -14,6 +14,10 @@
  * A replaced workgroup is released only when the pool closes, because a worker
  * may still be joining it. */
 
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+
 #include "../Native/WorkerPool.h"
 #include "../Native/WorkerPoolPlatform.h"
 

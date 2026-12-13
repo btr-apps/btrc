@@ -1762,7 +1762,7 @@ class BackgroundJobExecutor {
 		return self.advanceClose(mode, false);
 	}
 
-	private BackgroundJobsClose? advanceClose(BackgroundJobsCloseMode mode, bool wait) {
+	private BackgroundJobsClose? advanceClose(BackgroundJobsCloseMode mode, bool wait, bool destroying = false) {
 		if (!self.onOwner()) { return BackgroundJobsClose.NotOwner("background job close requires its owner thread"); }
 		if (self.closed) { return BackgroundJobsClose.AlreadyClosed(); }
 		if (self.queue == null) { self.closed = true; return BackgroundJobsClose.AlreadyClosed(); }
@@ -1783,7 +1783,7 @@ class BackgroundJobExecutor {
 			self.closingMode = (int)mode;
 			self.workersSignalled = true;
 		}
-		if (self.joins == null && !wait) {
+		if (self.joins == null && !wait && !destroying) {
 			bool needed = false;
 			for worker in self.workers { if (worker.running()) { needed = true; break; } }
 			if (needed) {
@@ -1814,15 +1814,16 @@ class BackgroundJobExecutor {
 		BackgroundJobsClose result = self.queue.finishClose(workerFailed);
 		self.finishing = false;
 		if (result.kind == BACKGROUND_JOBS_CLOSE_SYNC_FAILED) { return result; }
-		self.finalClose = result;
+		if (!destroying) { self.finalClose = result; }
 		self.closed = true;
 		return result;
 	}
 
 	public void __del__() {
 		if (self.closed || self.queue == null) { return; }
-		BackgroundJobsClose result = self.close(self.closingMode < 0 ? BACKGROUND_JOBS_CANCEL_PENDING : (BackgroundJobsCloseMode)self.closingMode);
-		if (result.kind != BACKGROUND_JOBS_CLOSED && result.kind != BACKGROUND_JOBS_CLOSE_WORKER_FAILED) {
+		BackgroundJobsCloseMode mode = self.closingMode < 0 ? BACKGROUND_JOBS_CANCEL_PENDING : (BackgroundJobsCloseMode)self.closingMode;
+		var result = self.advanceClose(mode, true, true);
+		if (result == null || (result.kind != BACKGROUND_JOBS_CLOSED && result.kind != BACKGROUND_JOBS_CLOSE_WORKER_FAILED)) {
 			throw "BackgroundJobExecutor destruction did not join workers";
 		}
 	}
