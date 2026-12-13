@@ -583,9 +583,18 @@ class ExpressionTypeResolver {
 		if (pointerType != null) { return pointerType; }
 		Node? numericType = NumericSemantics.resultType(leftType, rightType, analyzed);
 		if (numericType != null) { return numericType; }
-		/* The fallback runs only when the left operand is null, so a non-null fallback makes the result non-null. */
-		if (expression.op == "??" && leftType != null && rightType != null && leftType.isNullable && !rightType.isNullable && rightType.base != "null") {
-			return TypeComposition.withoutNullable(leftType);
+		/* Null coalescing picks the wider class/interface type (matching
+		 * ternary) and drops nullability when the fallback is non-null. */
+		if (expression.op == "??" && leftType != null && rightType != null) {
+			if (operators.isNullType(leftType)) { return rightType; }
+			Node chosen = leftType;
+			if (!operators.isNullType(rightType) && !self.classUpcastTarget(rightType, leftType, analyzed, operators) && self.classUpcastTarget(leftType, rightType, analyzed, operators)) {
+				chosen = rightType;
+			}
+			if (chosen.isNullable && !rightType.isNullable && !operators.isNullType(rightType)) {
+				return TypeComposition.withoutNullable(chosen);
+			}
+			return chosen;
 		}
 		if (leftType != null) { return leftType; }
 		return rightType;

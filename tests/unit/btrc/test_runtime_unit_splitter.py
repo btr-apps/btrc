@@ -166,3 +166,28 @@ def test_commented_runtime_builds_as_module_units(tmp_path: Path) -> None:
         assert built.returncode == 0, built.stderr
         ran = subprocess.run([str(executable)], check=False, capture_output=True, text=True, timeout=30)
         assert (ran.returncode, ran.stdout) == (0, "ok\n")
+
+
+def test_runtime_linkage_strips_inline_even_around_attribute_macros() -> None:
+    """Issue #311: runtime units must never emit non-static bare `inline` definitions."""
+    sample = (
+        "static __BTRC_ARC_BIAS_UNUSED inline void f1(void* p) { (void)p; }\n"
+        "static inline __BTRC_ARC_BIAS_UNUSED void f2(void* p) { (void)p; }\n"
+        "static __attribute__((unused)) inline int f3(void) { return 1; }\n"
+    )
+    defined = RuntimeUnitState.runtime_linkage(sample, True)
+    declared = RuntimeUnitState.runtime_linkage(sample, False)
+    assert " inline " not in defined and not defined.startswith("inline ")
+    assert " inline " not in declared and not declared.startswith("inline ")
+    assert "__BTRC_ARC_BIAS_UNUSED void f1(void* p)" in defined
+    assert "__BTRC_ARC_BIAS_UNUSED void f2(void* p)" in defined
+    assert "__attribute__((unused)) int f3(void)" in defined
+
+    for source in _helper_sources():
+        rt = RuntimeUnitState.runtime_linkage(source, True)
+        for line in rt.splitlines():
+            stripped = line.lstrip()
+            if stripped.startswith(("#", "//", "/*")):
+                continue
+            head = stripped.split("(", 1)[0]
+            assert "inline" not in head.split(), f"non-static inline leaked into unit-runtime: {line}"

@@ -172,10 +172,17 @@ class RuntimeUnitState {
 	 * helper internal linkage; the remaining specifiers keep their order. */
 	class string external(string text) {
 		Vector<string> words = Strings.split(text.lstrip(), " ");
-		int kept = 0;
-		while (kept < words.length && (words.get(kept) == "static" || words.get(kept) == "inline")) { kept = kept + 1; }
 		Vector<string> rest = [];
-		while (kept < words.length) { rest.push(words.get(kept)); kept = kept + 1; }
+		bool scanning = true;
+		for word in words {
+			if (scanning && (word == "static" || word == "inline")) { continue; }
+			if (scanning && (word.startsWith("__BTRC_") || word.startsWith("__attribute__"))) {
+				rest.push(word);
+				continue;
+			}
+			scanning = false;
+			rest.push(word);
+		}
 		return Strings.join(rest, " ");
 	}
 

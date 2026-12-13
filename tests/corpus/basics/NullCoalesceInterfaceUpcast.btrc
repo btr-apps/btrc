@@ -1,0 +1,98 @@
+// Null-coalescing with interface/superclass widening upcasts both arms to the
+// unified result type (covers IFoo? ?? ConcreteImpl(), ConcreteImpl? ?? IFoo,
+// Base? ?? Sub(), Sub? ?? Base, optional chain, and throwing fallbacks).
+import Library.Testing.Expect;
+
+interface IFoo {
+	int value();
+}
+
+class Foo implements IFoo {
+	public int v;
+
+	public Foo(int v) { self.v = v; }
+
+	public int value() { return self.v; }
+}
+
+class Bar implements IFoo {
+	public int v;
+
+	public Bar(int v) { self.v = v; }
+
+	public int value() { return self.v * 10; }
+}
+
+class Base {
+	public int x;
+
+	public Base(int x) { self.x = x; }
+}
+
+class Sub extends Base {
+	public Sub(int x) { super(x + 100); }
+}
+
+class Holder {
+	public IFoo? sink;
+
+	public Holder(IFoo? sink) { self.sink = sink; }
+}
+
+Foo openThrowing(bool fail, int v) {
+	if (fail) { throw "open failed"; }
+	return new Foo(v);
+}
+
+IFoo pickInterface(IFoo? maybe) { return maybe ?? Foo(7); }
+
+IFoo pickInterfaceBorrowed(IFoo? maybe, Foo fallback) { return maybe ?? fallback; }
+
+IFoo pickInterfaceThrowing(IFoo? maybe, bool fail) { return maybe ?? openThrowing(fail, 9); }
+
+IFoo pickInterfaceReverse(Foo? maybe, IFoo other) { return maybe ?? other; }
+
+Base pickBase(Base? maybe) { return maybe ?? Sub(5); }
+
+Base pickBaseReverse(Sub? maybe, Base other) { return maybe ?? other; }
+
+IFoo pickOptionalHolder(Holder? holder) { return holder?.sink ?? Foo(13); }
+
+int main() {
+	IFoo bar = new Bar(2);
+	Foo foo = new Foo(3);
+	Base base = new Base(4);
+	Sub sub = new Sub(5);
+
+	Expect.isTrue(pickInterface(null).value() == 7);
+	Expect.isTrue(pickInterface(bar).value() == 20);
+	Expect.isTrue(pickInterfaceBorrowed(null, foo).value() == 3);
+	Expect.isTrue(pickInterfaceBorrowed(bar, foo).value() == 20);
+	Expect.isTrue(pickInterfaceThrowing(null, false).value() == 9);
+	Expect.isTrue(pickInterfaceThrowing(bar, true).value() == 20);
+
+	int caught = 0;
+	try {
+		IFoo ignored = pickInterfaceThrowing(null, true);
+		Expect.isTrue(ignored.value() >= 0);
+	} catch (string e) {
+		if (e == "open failed") { caught = 1; }
+	}
+	Expect.isTrue(caught == 1);
+
+	Expect.isTrue(pickInterfaceReverse(null, bar).value() == 20);
+	Expect.isTrue(pickInterfaceReverse(foo, bar).value() == 3);
+	Expect.isTrue(pickBase(null).x == 105);
+	Expect.isTrue(pickBase(base).x == 4);
+	Expect.isTrue(pickBaseReverse(null, base).x == 4);
+	Expect.isTrue(pickBaseReverse(sub, base).x == 105);
+
+	Holder emptyHolder = new Holder(null);
+	Holder fullHolder = new Holder(bar);
+	Expect.isTrue(pickOptionalHolder(null).value() == 13);
+	Expect.isTrue(pickOptionalHolder(emptyHolder).value() == 13);
+	Expect.isTrue(pickOptionalHolder(fullHolder).value() == 20);
+
+	print("PASS: test_null_coalesce_interface_upcast");
+	return 0;
+}

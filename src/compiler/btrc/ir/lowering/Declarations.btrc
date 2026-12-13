@@ -1268,6 +1268,7 @@ class DeclarationLowerer {
 				IRFunction fn = IRFunction();
 				fn.name = mangled + "_" + mem.name;
 				fn.isRealtime = mem.isRealtime;
+				self.functions.markDeclaration(fn, mem);
 				Node rrt = SemanticTypeSystem.resolveGenericType(mem.returnType, typeMap, self.analyzed);
 				string retC = self.cTypes.lowerGeneric(mem.returnType, typeMap);
 				fn.returnType = retC;
@@ -2623,7 +2624,7 @@ class DeclarationLowerer {
 				continue;
 			}
 			StdlibReachability? reachability = self.context.reachability;
-			if (reachability != null && !reachability.reaches(d)) {
+			if (reachability != null && d.kind != NK_STRUCT_DECL && !reachability.reaches(d)) {
 				/* An unreached stdlib declaration gets no forward or prototype
 				 * either: lowering skips it entirely. */
 				i++;

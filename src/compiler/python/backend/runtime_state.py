@@ -181,10 +181,17 @@ class RuntimeUnitState:
 
         head = text.lstrip()
         words = head.split(" ")
-        kept = 0
-        while kept < len(words) and words[kept] in cls._LINKAGE_WORDS:
-            kept += 1
-        return " ".join(words[kept:])
+        out: list[str] = []
+        scanning = True
+        for word in words:
+            if scanning and word in cls._LINKAGE_WORDS:
+                continue
+            if scanning and (word.startswith("__BTRC_") or word.startswith("__attribute__")):
+                out.append(word)
+                continue
+            scanning = False
+            out.append(word)
+        return " ".join(out)
 
     @classmethod
     def runtime_linkage(cls, source: str, define: bool) -> str:

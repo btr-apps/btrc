@@ -2342,18 +2342,21 @@ class ExpressionLowerer {
 			Node? fallbackType = leftType;
 			if (self.operators.isNullType(leftType) || fallbackType == null) { fallbackType = rightType; }
 			Node? coalesceType = self.resolvedExpressionType(node, varTypes);
-			if (coalesceType == null) { coalesceType = fallbackType; }
+			if (coalesceType == null || self.operators.isNullType(coalesceType)) { coalesceType = fallbackType; }
 			if (self.operators.isOptionalValueCoalesce(node.left, leftType, rightType)) {
+				right = self.strings.upcastClassPointer(coalesceType, rightType, right);
 				if (!self.replaceOptionalFallback(left, right)) {
 					self.typedOperatorFail("optional-chain coalescing requires a presence ternary");
 				}
 				self.recordValueType(left, coalesceType);
 				return left;
 			}
+			left = self.strings.upcastClassPointer(coalesceType, leftType, left);
+			right = self.strings.upcastClassPointer(coalesceType, rightType, right);
 			string tmp = self.context.freshTemporary("__nc");
 			string cType = "void*";
-			if (fallbackType != null) {
-				cType = self.cTypes.lower(fallbackType);
+			if (coalesceType != null) {
+				cType = self.cTypes.lower(coalesceType);
 			}
 			Vector<IRNode> declarations = [];
 			declarations.push(IRNode.variableDeclaration(cType, tmp, null));

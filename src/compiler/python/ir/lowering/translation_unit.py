@@ -337,7 +337,7 @@ class TranslationUnitLowerer:
                 decl, InterfaceDecl
             ):
                 continue
-            if reachability is not None and not reachability.reaches(decl):
+            if reachability is not None and not isinstance(decl, StructDecl) and not reachability.reaches(decl):
                 # An unreached stdlib declaration gets no forward or prototype either.
                 continue
             if isinstance(decl, EnumDecl) and decl.name:

@@ -6498,3 +6498,152 @@ def test_summary_generation_interchange_after_import_grows(tmp_path, immutable_b
         counter.write_text(insertion + "int peek(int* p) { return p[0]; }\nint count() { return 7; }\n")
         reference = build("python", [sys.executable, "-m", "src.compiler.python.main"])
         assert build("btrcc", [str(immutable_btrcc)]) == reference
+
+
+def test_module_units_biased_arc_links_and_gpu_struct_uniforms_keep_typedef(
+    tmp_path: Path,
+    immutable_btrcc: Path,
+) -> None:
+    """Issues #311 and #312: module-unit builds export biased-ARC helpers without bare
+    `inline`, and unreached stdlib GPU uniform structs keep their `typedef struct` forward."""
+    assert C_COMPILER is not None
+    # #311: cyclic + acyclic biased-ARC program compiles, links, and runs cleanly under --module-units
+    arc_dir = tmp_path / "arc311"
+    arc_dir.mkdir()
+    arc_src = arc_dir / "Main.btrc"
+    arc_src.write_text(
+        "#include <assert.h>\n"
+        "class Node {\n"
+        "    public int v;\n"
+        "    public Node? next;\n"
+        "    public Node(int v) { self.v = v; self.next = null; }\n"
+        "}\n"
+        "int main() {\n"
+        "    Node a = new Node(10);\n"
+        "    Node b = new Node(20);\n"
+        "    a.next = b;\n"
+        "    b.next = a;\n"
+        "    int s = a.v + b.v;\n"
+        "    a.next = null;\n"
+        "    b.next = null;\n"
+        "    assert(s == 30);\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    arc_outputs: dict[str, dict[str, str]] = {}
+    for label, cmd in (
+        ("python", [sys.executable, "-m", "src.compiler.python.main"]),
+        ("btrcc", [str(immutable_btrcc)]),
+    ):
+        out = tmp_path / f"arc311_{label}"
+        out.mkdir()
+        proc = subprocess.run(
+            [
+                *cmd,
+                str(arc_src),
+                "--no-cache",
+                "--strict-imports",
+                "--module-units",
+                "--jobs",
+                "1",
+                "--emit-units",
+                str(out / "prog"),
+                "-o",
+                str(out / "prog.c"),
+            ],
+            cwd=ROOT,
+            env={**os.environ, "BTRC_HOME": str(ROOT / "src"), "PYTHONPATH": str(ROOT)},
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert proc.returncode == 0, proc.stderr
+        c_files = sorted(out.glob("prog*.c"))
+        arc_outputs[label] = {p.name: p.read_text(encoding="utf-8") for p in c_files}
+        rt_text = next(text for name, text in arc_outputs[label].items() if "unit-runtime" in name)
+        assert "__BTRC_ARC_BIAS_UNUSED inline " not in rt_text
+        exe = out / "prog_bin"
+        built = subprocess.run(
+            [
+                *C_COMPILER,
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-O1",
+                *[str(p) for p in c_files],
+                "-lm",
+                "-lpthread",
+                "-o",
+                str(exe),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert built.returncode == 0, built.stderr
+        ran = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+        assert ran.returncode == 0, ran.stderr
+    assert arc_outputs["btrcc"] == arc_outputs["python"]
+
+    # #312: unreached stdlib GPU uniform struct (UIRotaryFrame) keeps its typedef in both compilers
+    gpu_dir = tmp_path / "gpu312"
+    gpu_dir.mkdir()
+    gpu_src = gpu_dir / "Main.btrc"
+    gpu_src.write_text(
+        "import Library.UI.Render.Render;\nint main() { return 0; }\n",
+        encoding="utf-8",
+    )
+    rotary_units: dict[str, str] = {}
+    for label, cmd in (
+        ("python", [sys.executable, "-m", "src.compiler.python.main"]),
+        ("btrcc", [str(immutable_btrcc)]),
+    ):
+        out = tmp_path / f"gpu312_{label}"
+        out.mkdir()
+        proc = subprocess.run(
+            [
+                *cmd,
+                str(gpu_src),
+                "--no-cache",
+                "--strict-imports",
+                "--module-units",
+                "--jobs",
+                "1",
+                "--emit-units",
+                str(out / "prog"),
+                "-o",
+                str(out / "prog.c"),
+            ],
+            cwd=ROOT,
+            env={**os.environ, "BTRC_HOME": str(ROOT / "src"), "PYTHONPATH": str(ROOT)},
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert proc.returncode == 0, proc.stderr
+        rotary_path = next(p for p in sorted(out.glob("prog*.c")) if "UIRotaryProgram" in p.name)
+        rotary_text = rotary_path.read_text(encoding="utf-8")
+        assert "typedef struct UIRotaryFrame UIRotaryFrame;" in rotary_text
+        assert "struct UIRotaryFrame {" in rotary_text
+        assert "struct uiRotaryPixel__gpu__GpuUniforms {" in rotary_text
+        rotary_units[label] = rotary_text
+        obj = out / "rotary.o"
+        compiled = subprocess.run(
+            [
+                *C_COMPILER,
+                "-std=c11",
+                "-c",
+                f"-I{ROOT / 'src/runtime/gpu'}",
+                f"-I{ROOT / 'src/stdlib'}",
+                str(rotary_path),
+                "-o",
+                str(obj),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert compiled.returncode == 0, compiled.stderr
+    assert rotary_units["btrcc"] == rotary_units["python"]

@@ -3416,6 +3416,7 @@ class ExpressionLowerer:
             right_type,
             allow_unresolved_c_operands=True,
             left_is_optional_value=self._is_optional_value_expression(node.left),
+            coalesce_type=self.resolved_expression_type(node) if op == "??" else None,
         )
         if lowered is not None:
             if op == "??":

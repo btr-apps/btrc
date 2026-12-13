@@ -890,6 +890,7 @@ class CTypeLowerer:
         *,
         allow_unresolved_c_operands: bool = False,
         left_is_optional_value: bool = False,
+        coalesce_type: TypeExpr | None = None,
     ) -> IRExpr | None:
         """Lower an operation owned by the shared portable type contract."""
         gpu_value = self.gpu_values.binary(operator, left, right, left_type, right_type)
@@ -910,6 +911,7 @@ class CTypeLowerer:
                 right_type,
                 allow_unresolved_c_operands=allow_unresolved_c_operands,
                 left_is_optional_value=left_is_optional_value,
+                coalesce_type=coalesce_type,
             )
             return lowered if lowered is not None else IRBinOp(left=left, op=operator, right=right)
         left_type = self.canonical_type(left_type)
@@ -942,7 +944,12 @@ class CTypeLowerer:
             return self.lower_checked_divmod(operator, left, right, left_type, right_type)
         if operator == "??":
             return self._lower_null_coalesce(
-                left, right, left_type, right_type, left_is_optional_value=left_is_optional_value
+                left,
+                right,
+                left_type,
+                right_type,
+                left_is_optional_value=left_is_optional_value,
+                coalesce_type=coalesce_type,
             )
         return None
 
@@ -1103,6 +1110,7 @@ class CTypeLowerer:
         right_type: TypeExpr | None,
         *,
         left_is_optional_value: bool,
+        coalesce_type: TypeExpr | None = None,
     ) -> IRExpr:
         try:
             domain = self._operator_types.coalesce_domain(
@@ -1110,14 +1118,23 @@ class CTypeLowerer:
             )
         except OperatorTypeError as error:
             raise TypedOperatorError(str(error)) from error
+        fallback_type = right_type if self._identity.is_null(left_type) else left_type
+        resolved_coalesce = self.canonical_type(coalesce_type)
+        result_type = (
+            coalesce_type
+            if resolved_coalesce is not None and not self._identity.is_null(resolved_coalesce)
+            else fallback_type
+        )
         if domain == "optional_value":
+            right = self.upcast_class_pointer(result_type, right_type, right)
             optional = CTypeLowerer.replace_optional_fallback(left, right)
             if optional is None:
                 raise TypedOperatorError("optional-chain coalescing requires structured ternary IR")
             return optional
-        result_type = right_type if self._identity.is_null(left_type) else left_type
         if result_type is None:
             raise TypedOperatorError("cannot resolve null-coalescing result type")
+        left = self.upcast_class_pointer(result_type, left_type, left)
+        right = self.upcast_class_pointer(result_type, right_type, right)
         temp_name = self._session.fresh_temp("__nc")
         temp = IRVar(name=temp_name)
         return IRStmtExpr(

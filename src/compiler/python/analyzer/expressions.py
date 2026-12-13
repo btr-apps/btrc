@@ -1761,10 +1761,31 @@ class ExpressionAnalyzer:
             )
             if numeric is not None:
                 return numeric
-            if expression.op == "??" and left.is_nullable and not (right.is_nullable or right.base == "null"):
-                # The fallback runs only when the left operand is null, so a non-null fallback makes the result non-null.
-                return self.types.without_nullable(left)
+            if expression.op == "??":
+                if left.base == "null":
+                    return right
+                chosen = left
+                if (
+                    right.base != "null"
+                    and not self._class_upcast_target(right, left)
+                    and self._class_upcast_target(left, right)
+                ):
+                    chosen = right
+                if chosen.is_nullable and not (right.is_nullable or right.base == "null"):
+                    # The fallback runs only when the left operand is null, so a non-null fallback makes the result non-null.
+                    return self.types.without_nullable(chosen)
+                return chosen
         return left or right
+
+    def _class_upcast_target(self, source: TypeExpr, target: TypeExpr) -> bool:
+        canonical_source = self.types.canonical_type(source) or source
+        canonical_target = self.types.canonical_type(target) or target
+        if canonical_source.base == canonical_target.base:
+            return False
+        ref_tables = (self.index.class_table, self.index.interface_table)
+        source_ref = any(canonical_source.base in table for table in ref_tables)
+        target_ref = any(canonical_target.base in table for table in ref_tables)
+        return source_ref and target_ref and self.types.types_compatible(canonical_target, canonical_source)
 
     def _is_bool_scalar(self, type_expr: TypeExpr | None) -> bool:
         if type_expr is None:
