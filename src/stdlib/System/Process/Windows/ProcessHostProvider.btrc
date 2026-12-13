@@ -44,6 +44,8 @@ class ProcessHostProvider {
 		return 0;
 	}
 
+	class bool stdinIsControllingTerminal() { return false; }
+
 	/* Windows names compare without regard to case and may hold any
 	 * character but '=' and NUL, so ProgramFiles(x86) is a valid name. */
 	class bool isEnvironmentName(string name) { return name != null && !name.isEmpty() && !name.contains("="); }

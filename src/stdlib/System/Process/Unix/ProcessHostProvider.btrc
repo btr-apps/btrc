@@ -335,6 +335,10 @@ class ProcessHostProvider {
 		return flags >= 0 && (flags & FD_CLOEXEC) == 0;
 	}
 
+	/* True when standard input is attached to the caller's controlling
+	 * terminal, where reads from a background process group trigger SIGTTIN. */
+	class bool stdinIsControllingTerminal() { return __btrc_terminal_foreground_group(STDIN_FILENO) > (pid_t)0; }
+
 	/* Read one ready chunk into buffer, returning 0 on normal/EINTR, 1 when
 	 * the capture limit was exceeded, 2 on EOF, and -1 on read error. */
 	class int readCaptureChunk(int descriptor, Bytes buffer, int limit) {
@@ -685,6 +689,12 @@ class ProcessHostProvider {
 			return ProcessHostProvider.failure(command, descriptorPreparationError);
 		}
 
+		/* Every child starts in its own process group (setpgid(0, 0)) so
+		 * timeout and capture-limit cleanup can signal the whole child tree.
+		 * Only `foreground=true` hands over the controlling terminal's
+		 * foreground group; callers that pass `stdinMode=CHILD_STDIN_INHERIT`
+		 * with `foreground=false` while stdin is a controlling TTY place the
+		 * child in a background group where TTY reads raise SIGTTIN. */
 		int terminalDescriptor = -1;
 		pid_t callerForegroundGroup = (pid_t)0 - (pid_t)1;
 		if (foreground) {
@@ -1234,7 +1244,11 @@ class ProcessHostProvider {
 			}
 		}
 		int nullRead = -1;
-		if (stdinMode == CHILD_STDIN_NULL) {
+		/* A background process always runs in its own process group and never
+		 * adopts the controlling terminal's foreground; bind controlling-TTY
+		 * stdin to /dev/null so probing stdin does not stop it with SIGTTIN,
+		 * while still allowing pipes and files to be inherited. */
+		if (stdinMode == CHILD_STDIN_NULL || ProcessHostProvider.stdinIsControllingTerminal()) {
 			nullRead = open("/dev/null", (int)O_RDONLY | (int)O_CLOEXEC);
 			if (nullRead >= 0 && ProcessHostProvider.moveOutsideStandardStreams(&nullRead) != 0) {
 				if (nullRead >= 0) { close(nullRead); }

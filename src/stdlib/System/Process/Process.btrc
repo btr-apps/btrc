@@ -87,8 +87,9 @@ class Process {
 	///
 	/// Blocks until the shell exits. By default stderr is merged into the
 	/// captured stdout, and the shell inherits the caller's standard input
-	/// unless `stdin` or `stdinBytes` is given. `env` adds or replaces
-	/// variables in the shell's environment.
+	/// unless `stdin` or `stdinBytes` is given or `foreground` is false on a
+	/// controlling terminal (which binds stdin to `/dev/null` to avoid
+	/// `SIGTTIN`). `env` adds or replaces variables in the shell's environment.
 	///
 	/// @param command the shell command line, passed to `/bin/sh -c` unchanged
 	/// @param logCommand whether to print "LOG: <command>" to stderr first
@@ -140,7 +141,9 @@ class Process {
 	/// Starts a program that runs alongside the caller.
 	///
 	/// Returns once the program has been executed. By default the child
-	/// writes to the caller's stdout and stderr and reads the caller's stdin.
+	/// writes to the caller's stdout and stderr and reads the caller's stdin,
+	/// except that a controlling terminal on stdin is replaced with `/dev/null`
+	/// on Unix so the background process group is not stopped by `SIGTTIN`.
 	///
 	/// @param executable the program: a path, or a name looked up on the
 	/// child's `PATH`

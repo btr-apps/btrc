@@ -41,7 +41,10 @@ enum CommandOutput {
 enum ChildStdin {
 	/// `/dev/null`, so the child reads end of file at once.
 	CHILD_STDIN_NULL = 0,
-	/// The parent's own standard input.
+	/// The parent's own standard input. On Unix, each child starts in its own
+	/// process group; when standard input is a controlling terminal, pass
+	/// `foreground=true` so the child adopts the terminal's foreground instead
+	/// of stopping on `SIGTTIN`.
 	CHILD_STDIN_INHERIT = 1
 };
 

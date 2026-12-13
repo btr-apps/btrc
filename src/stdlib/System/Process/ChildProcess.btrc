@@ -341,8 +341,13 @@ class ChildProcess {
 	/// @param foreground whether the child takes over the controlling
 	/// terminal's foreground while it runs; it then inherits stdin unless
 	/// stdin data is given, and without a controlling terminal it runs as
-	/// usual
-	/// @param stdinMode what the child reads when no stdin data is given
+	/// usual. On Unix, pass `foreground=true` when an interactive child
+	/// inherits a controlling terminal on stdin; passing
+	/// `stdinMode=CHILD_STDIN_INHERIT` with `foreground=false` leaves the
+	/// child in a background process group where TTY reads raise `SIGTTIN`
+	/// @param stdinMode what the child reads when no stdin data is given;
+	/// defaults to `CHILD_STDIN_NULL` so background-group children never stall
+	/// on a controlling terminal
 	/// @param stdinBytes bytes written to the child's stdin instead of
 	/// `stdinData`
 	/// @param check whether to throw, as `ExecResult.check` does, when the
@@ -450,8 +455,10 @@ class UnixShell {
 	/// Runs a command line through `/bin/sh -c` and returns its result.
 	///
 	/// Blocks until the shell exits. The shell inherits the caller's stdin
-	/// unless `stdin` or `stdinBytes` is given. Output modes, limits and the
-	/// timeout work as in `ChildProcess.run`.
+	/// unless `stdin` or `stdinBytes` is given, or unless `foreground` is
+	/// false while stdin is a controlling terminal (in which case `/dev/null`
+	/// is used so the background process group is not stopped by `SIGTTIN`).
+	/// Output modes, limits and the timeout work as in `ChildProcess.run`.
 	///
 	/// @param command the command line, passed to the shell unchanged
 	/// @param stdout where the shell's stdout goes
@@ -502,7 +509,8 @@ class UnixShell {
 		} else {
 			bool hasStdin = (stdin != null && !stdin.isEmpty()) || stdinBytes != null;
 			string shellPath = Platform.isAndroid() ? "/system/bin/sh" : "/bin/sh";
-			child = ChildProcess.run(shellPath, ["-c", command], cwd=cwd, environment=env, timeoutMilliseconds=timeoutMilliseconds, maxStdoutBytes=maxStdoutBytes, maxStderrBytes=maxStderrBytes, stdinData=stdin, stdout=stdout, stderr=stderr, foreground=foreground, stdinMode=hasStdin ? CHILD_STDIN_NULL : CHILD_STDIN_INHERIT, stdinBytes=stdinBytes);
+			ChildStdin shellStdin = (hasStdin || (!foreground && ProcessHostProvider.stdinIsControllingTerminal())) ? CHILD_STDIN_NULL : CHILD_STDIN_INHERIT;
+			child = ChildProcess.run(shellPath, ["-c", command], cwd=cwd, environment=env, timeoutMilliseconds=timeoutMilliseconds, maxStdoutBytes=maxStdoutBytes, maxStderrBytes=maxStderrBytes, stdinData=stdin, stdout=stdout, stderr=stderr, foreground=foreground, stdinMode=shellStdin, stdinBytes=stdinBytes);
 		}
 		var code = child.code;
 
