@@ -112,12 +112,17 @@ class CommandMenus {
 		return menu;
 	}
 
-	/// Appends Undo and Redo, named after the steps they would undo and
-	/// redo, with the platform's shortcuts.
+	/// Appends Undo and Redo with the platform's shortcuts. Built-in history
+	/// contributes step titles. A project supplies availability through the
+	/// same command states used by the driver.
 	///
 	/// @param menu the Edit menu
 	/// @returns the menu
 	public Menu addUndoRedo(Menu menu) {
+		if (self.commands.delegatesHistory) {
+			self.item(menu, "history.undo", "Primary+Z");
+			return self.item(menu, "history.redo", CommandKeymap.redoShortcut());
+		}
 		var history = self.commands.history;
 		string undo = history.canUndo ? f"Undo {history.undoTitle}" : "Undo";
 		string redo = history.canRedo ? f"Redo {history.redoTitle}" : "Redo";

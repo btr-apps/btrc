@@ -12,6 +12,12 @@
 //! revert the user's change. With `strict` set, as in QA builds, that
 //! throws instead.
 //!
+//! When a project already owns its history, pass an `IHistoryAuthority`.
+//! Its handlers apply and record edits. The dispatcher asks that same
+//! project about undo, redo, position and dirty state. Outside strict mode
+//! it computes a digest only on request, so an edit or view change does
+//! not serialize the document.
+//!
 //! Continuous input runs as a session (`begin`, `update`, `commit`,
 //! `cancel`) that ends as one history step. Repeats with a coalescing key
 //! join one step within the history's window. `transaction` runs several
@@ -67,6 +73,7 @@ import Library.Core.Commands.Command;
 import Library.Core.Commands.CommandRegistry;
 import Library.Core.Commands.UndoHistory;
 import Library.Core.Data.JSON;
+import Library.Core.Math;
 
 /// The document a dispatcher guards, when it can describe its own state.
 interface IDocument {
@@ -74,6 +81,102 @@ interface IDocument {
 	/// documents. Leave out view state such as zoom or selection, which
 	/// undo does not restore.
 	string digest();
+}
+
+/// Project-owned undo and redo. Edit handlers maintain the project history
+/// themselves. All calls run on the dispatcher's thread. State reads should
+/// be cheap. A failed or refused step must leave both stacks unchanged.
+interface IHistoryAuthority {
+	/// Whether an undo is available. Throw a reason to disable it with that explanation.
+	bool canUndo();
+	/// Whether a redo is available. Throw a reason to disable it with that explanation.
+	bool canRedo();
+	/// Applies one undo. Return false to refuse it or throw to report a failure.
+	bool undo();
+	/// Applies one redo. Return false to refuse it or throw to report a failure.
+	bool redo();
+	/// Whether the project differs from its saved state.
+	bool dirty();
+	/// The current undo depth, including steps that predate this dispatcher.
+	long long position();
+}
+
+/// How the project can replay a particular step.
+enum HistoryPreparationKind {
+	/// The authority can apply this step synchronously.
+	HISTORY_PREPARATION_IMMEDIATE,
+	/// The project accepted work and will later call `Commands.finishHistory`.
+	HISTORY_PREPARATION_PENDING,
+	/// The project did not accept the request.
+	HISTORY_PREPARATION_REFUSED
+};
+
+/// What happened while preparing a step off the dispatcher thread.
+enum HistoryPreparationResult {
+	/// A staged result is ready for the project to validate and adopt.
+	HISTORY_PREPARATION_READY,
+	/// Preparation failed. The project still owns the old state.
+	HISTORY_PREPARATION_FAILED,
+	/// The request was cancelled before adoption.
+	HISTORY_PREPARATION_CANCELLED
+};
+
+/// Optional preparation for project-owned history. All four calls are
+/// synchronous on the dispatcher's owner thread. Keep each call short.
+/// Workers may use immutable inputs and private staging storage only.
+/// Only `adoptHistory` may change the project or either history stack.
+interface IHistoryPreparation {
+	/// A monotonic stamp covering document replacement and edits, including
+	/// changes outside this dispatcher and changes at the same undo depth.
+	long long historyVersion();
+
+	/// Schedule preparation or choose immediate replay. On a pending result,
+	/// send the job back to this dispatcher on a later owner turn. Refusal
+	/// must leave no job running.
+	HistoryPreparationKind prepareHistory(string job, bool redo);
+
+	/// Validate and commit the staged result and stack move together. On
+	/// false or an exception the old state must remain intact.
+	bool adoptHistory(string job, bool redo);
+
+	/// Cancel or release staging without waiting. Safe after a failed start.
+	/// A running worker keeps its own storage until it stops.
+	void discardHistory(string job);
+}
+
+/// One owner-side request. A worker receives its job ID, never this record.
+class HistoryPreparationRequest {
+	/// Dispatcher-local job ID.
+	public string job;
+	/// Whether this is a redo.
+	public bool redo;
+	/// Where the user invoked it.
+	public CommandSource source;
+	/// Project stamp before preparation.
+	public long long version;
+	/// Dispatcher revision before preparation.
+	public long long revision;
+	/// Project undo depth before preparation.
+	public long long position;
+
+	/// Captures the original state before any work can start.
+	public HistoryPreparationRequest(string job, bool redo, CommandSource source, long long version, long long revision, long long position) {
+		self.job = job;
+		self.redo = redo;
+		self.source = source;
+		self.version = version;
+		self.revision = revision;
+		self.position = position;
+	}
+
+	/// Returns the acceptance receipt without sharing mutable result fields.
+	public CommandOutcome receipt() {
+		var outcome = CommandOutcome(OUTCOME_PENDING);
+		outcome.job = self.job;
+		outcome.position = self.position;
+		outcome.revision = self.revision;
+		return outcome;
+	}
 }
 
 /// What happened, for observers.
@@ -161,6 +264,11 @@ class CommandSession {
 	private HistoryStep? _step = null;
 	private bool _previewed = false;
 	private ISnapshot? _before = null;
+	private ArgumentSpec? _numberField = null;
+	private string _fixedArguments = "";
+	private long long _numberRevision = 0LL;
+	private string _numberError = "";
+	private bool _updatingNumber = false;
 	/// Whether the session is still open.
 	public bool open = true;
 
@@ -174,12 +282,117 @@ class CommandSession {
 		self._entry = entry;
 		self._source = source;
 		var snapshots = entry.spec.snapshotSource;
-		if (snapshots != null) { self._before = snapshots.capture(); }
+		if (snapshots != null && !commands.delegatesHistory) { self._before = snapshots.capture(); }
 	}
 
 	/// The command's name.
 	public string name {
 		get { return self._entry.spec.name; }
+	}
+
+	/// Whether this session owns a prepared numeric preview.
+	public bool numberPrepared {
+		get { return self.open && self._numberField != null; }
+	}
+
+	/// Whether the handler is resolving or updating a numeric preview.
+	public bool numberDispatching {
+		get { return self._updatingNumber; }
+	}
+
+	/// Why the last numeric preparation or update failed.
+	public string numberError {
+		get { return self._numberError; }
+	}
+
+	private bool refuseNumber(string reason) {
+		if (self._numberError.isEmpty()) { self._numberError = reason.isEmpty() ? "the preview was refused" : reason; }
+		try { self.cancel(); }
+		catch (string error) { self._numberError = f"{self._numberError}. {error}"; }
+		return false;
+	}
+
+	/* Complete arguments arrive in declaration order. Keep the encoded
+	 * identity separate from mutable JSON held by the caller or handler. */
+	private string fixedArguments(CommandArguments values, string field) {
+		var given = values.json();
+		var fixed = JSONValue.makeObject();
+		for key in given.keys() {
+			if (key != field) { fixed.set(key, given.get(key)); }
+		}
+		return fixed.stringify();
+	}
+
+	private bool acceptsNumber(ArgumentSpec field, double value) { return Math.isFinite(value) && (!field.hasMinimum || value >= field.minimum) && (!field.hasMaximum || value <= field.maximum); }
+
+	/// Prepares an edit whose gesture changes just one number. Call once
+	/// before any update. All other arguments, including defaults, must
+	/// match on release. A refusal closes the session.
+	///
+	/// @param seed the initial arguments, including the number
+	/// @param field the declared number to vary
+	/// @returns true when ready, false with the reason in `numberError`
+	public bool prepareNumber(JSONValue seed, string field) {
+		if (!self.open || !self._commands.ownsSession(self)) { return self.refuseNumber("the session has ended"); }
+		if (self._previewed || self._step != null || self._updatingNumber) { return self.refuseNumber("the session already started"); }
+		var handler = self._entry.numberPreview;
+		if (handler == null) { return self.refuseNumber("the edit has no numeric preview"); }
+		var spec = self._entry.spec;
+		var declared = spec.argumentNamed(field);
+		if (declared == null || declared.type != ARGUMENT_NUMBER) { return self.refuseNumber("the preview field must be a number"); }
+		if (seed == null || !seed.isObject() || !seed.has(field)) { return self.refuseNumber("the preview needs an initial value"); }
+		string? problem = spec.validate(seed);
+		if (problem != null) { return self.refuseNumber(problem); }
+		var bounds = ArgumentSpec.number(field);
+		bounds.hasMinimum = declared.hasMinimum;
+		bounds.minimum = declared.minimum;
+		bounds.hasMaximum = declared.hasMaximum;
+		bounds.maximum = declared.maximum;
+		if ((bounds.hasMinimum && !Math.isFinite(bounds.minimum)) || (bounds.hasMaximum && !Math.isFinite(bounds.maximum))) {
+			return self.refuseNumber("the preview bounds must be finite");
+		}
+		self._updatingNumber = true;
+		try {
+			var detached = JSONValue.parse(spec.complete(seed).encoded());
+			if (!detached.isObject()) { return self.refuseNumber("the preview arguments could not be copied"); }
+			var values = CommandArguments(detached);
+			string fixed = self.fixedArguments(values, field);
+			var state = self._entry.availability(values);
+			if (!state.isEnabled()) { return self.refuseNumber(state.reason); }
+			if (!self.open) { return self.refuseNumber("the session has ended"); }
+			self._fixedArguments = fixed;
+			self._numberRevision = self._commands.revision;
+			self._numberField = bounds;
+			self._previewed = true;
+			if (!handler.prepareNumber(values, field, CommandContext(self._source, true))) {
+				return self.refuseNumber("the preview could not start");
+			}
+			if (!self.open) { return self.refuseNumber("the session has ended"); }
+			return true;
+		} catch (string error) { return self.refuseNumber(error); }
+		finally { self._updatingNumber = false; }
+	}
+
+	/// Sends one finite number to the prepared handler. The success path
+	/// checks scalar bounds and calls the handler once. It creates no JSON,
+	/// context, outcome, observer event or history entry.
+	///
+	/// @param value the new preview value
+	/// @returns true on success, false after cancellation with `numberError`
+	public bool updateNumber(double value) {
+		var field = self._numberField;
+		var handler = self._entry.numberPreview;
+		if (!self.open || field == null || handler == null) { return self.refuseNumber("no numeric preview is active"); }
+		if (self._updatingNumber) { return self.refuseNumber("the preview is already updating"); }
+		if (self._commands.revision != self._numberRevision) { return self.refuseNumber("the document changed during the preview"); }
+		if (!self.acceptsNumber(field, value)) { return self.refuseNumber("the preview value is outside its range"); }
+		self._updatingNumber = true;
+		try {
+			if (!handler.previewNumber(value)) { return self.refuseNumber("the preview could not be applied"); }
+			if (!self.open) { return self.refuseNumber("the session has ended"); }
+			return true;
+		} catch (string error) { return self.refuseNumber(error); }
+		finally { self._updatingNumber = false; }
 	}
 
 	/// Shows the interaction at `args`.
@@ -188,6 +401,10 @@ class CommandSession {
 	/// @returns done, or why the update was rejected
 	public CommandOutcome update(JSONValue? args) {
 		if (!self.open) { return CommandOutcome.rejected("the session has ended"); }
+		if (self.numberPrepared || self._updatingNumber) {
+			self.refuseNumber("a prepared preview requires updateNumber");
+			return CommandOutcome.rejected(self._numberError);
+		}
 		var spec = self._entry.spec;
 		string? problem = spec.validate(args);
 		if (problem != null) { return CommandOutcome.rejected(problem); }
@@ -206,11 +423,17 @@ class CommandSession {
 		if (command == null) { return CommandOutcome.rejected(f"{self.name} cannot run"); }
 		var result = command.perform(values, CommandContext(self._source, true));
 		if (result.rejected) { return CommandOutcome.rejected(result.reason); }
+		if (self._previewed) {
+			if (!result.job.isEmpty()) { return CommandOutcome.rejected("preview promotion must finish during perform"); }
+			self._previewed = false;
+		}
 		var edit = result.edit;
 		var snapshots = self._entry.spec.snapshotSource;
 		var before = self._before;
 		if (edit == null && snapshots != null && before != null) { edit = SnapshotEdit(snapshots, before, snapshots.capture()); }
-		if (edit != null) {
+		if (self._commands.delegatesHistory) {
+			self._commands.changed();
+		} else if (edit != null) {
 			var step = self._step;
 			if (step == null) {
 				var spec = self._entry.spec;
@@ -231,9 +454,18 @@ class CommandSession {
 	/// Ends the interaction at `args` as one history step.
 	///
 	/// @param args the final arguments
+	/// @param promotePreview with a project history and a preview handler,
+	/// keep the live preview in place through `perform`. On success the
+	/// handler must replace the preview and record the edit synchronously.
+	/// On failure the session calls `cancelPreview` to restore the original.
+	/// The default removes the preview before calling `perform`.
 	/// @returns the outcome; a rejection cancels the session
-	public CommandOutcome commit(JSONValue? args) {
+	public CommandOutcome commit(JSONValue? args, bool promotePreview = false) {
 		if (!self.open) { return CommandOutcome.rejected("the session has ended"); }
+		if (self._updatingNumber) {
+			self.refuseNumber("the preview is already updating");
+			return CommandOutcome.rejected(self._numberError);
+		}
 		var spec = self._entry.spec;
 		string? problem = spec.validate(args);
 		if (problem != null) {
@@ -241,13 +473,34 @@ class CommandSession {
 			return CommandOutcome.rejected(problem);
 		}
 		var preview = self._entry.preview;
-		if (preview != null && self._previewed) {
+		if (promotePreview && (!self._commands.delegatesHistory || preview == null)) {
+			self.cancel();
+			return CommandOutcome.rejected("preview promotion requires a project history and a preview handler");
+		}
+		if (preview != null && self._previewed && !promotePreview) {
 			preview.cancelPreview(CommandContext(self._source, true));
 			self._previewed = false;
 		}
 		var outcome = CommandOutcome.failed("");
 		try {
-			outcome = self.perform(spec.complete(args));
+			var values = spec.complete(args);
+			var field = self._numberField;
+			if (field != null) {
+				if (self._commands.revision != self._numberRevision || self.fixedArguments(values, field.name) != self._fixedArguments) {
+					self.refuseNumber("the preview target changed");
+					return CommandOutcome.rejected(self._numberError);
+				}
+				if (args == null || !args.has(field.name) || !self.acceptsNumber(field, values.number(field.name))) {
+					self.refuseNumber("the preview needs a final value in range");
+					return CommandOutcome.rejected(self._numberError);
+				}
+				var state = self._entry.availability(values);
+				if (!state.isEnabled() || !self.open) {
+					self.refuseNumber(state.reason);
+					return CommandOutcome.rejected(self._numberError);
+				}
+			}
+			outcome = self.perform(values);
 		} catch (string error) {
 			self.cancel();
 			return self._commands.report(spec.name, args, self._source, CommandOutcome.failed(error));
@@ -278,13 +531,19 @@ class CommandSession {
 	}
 }
 
-/// The dispatcher: the only way commands run and the only writer of the
-/// document revision and its history.
+/// Dispatches commands and tracks the revision. The dispatcher or a
+/// project authority owns the undo history.
 class Commands {
 	/// The commands offered.
 	public CommandRegistry registry;
-	/// The document's undo history.
+	/// The built-in history. It stays empty with a project authority.
 	public UndoHistory history;
+	private IHistoryAuthority? _authority = null;
+	private IHistoryPreparation? _preparation = null;
+	private HistoryPreparationRequest? _pendingHistory = null;
+	private bool _dispatchingHistory = false;
+	private unsigned long long _nextHistoryJob = 0ULL;
+	private Vector<CommandOutcome> _historyResults = [];
 	/// The document, when it can give a digest; null skips the outside-change check.
 	public IDocument? document = null;
 	/// Whether a change made outside a command throws (for QA) instead of refusing the undo.
@@ -302,16 +561,82 @@ class Commands {
 	/// A dispatcher with an empty registry and history, holding the built-in commands.
 	///
 	/// @param document the document, or null
-	public Commands(IDocument? document = null) {
+	/// @param authority an existing project history, or null for the built-in
+	/// history. The project owns saves, resets and transaction boundaries.
+	/// @param preparation optional asynchronous preparation for that project
+	/// @throws when preparation was supplied without a project history
+	public Commands(IDocument? document = null, IHistoryAuthority? authority = null, IHistoryPreparation? preparation = null) {
+		if (preparation != null && authority == null) { throw "history preparation requires a project history"; }
 		self.registry = CommandRegistry();
 		self.history = UndoHistory();
+		self._authority = authority;
+		self._preparation = preparation;
 		self.document = document;
 		self.registry.add(CommandSpec.edit("history.undo", "Undo").describe("Undoes the last step."), HistoryCommand(self, false));
 		self.registry.add(CommandSpec.edit("history.redo", "Redo").describe("Redoes the last undone step."), HistoryCommand(self, true));
 		self.registry.addQuery(CommandSpec.query("history.list", "History").describe("Lists the undo and redo steps, the position and whether the document is dirty."), HistoryList(self));
+		if (preparation != null) {
+			self.registry.addQuery(CommandSpec.query("history.status", "History Job").describe("Reads the pending or final result of an undo or redo.").argument(ArgumentSpec.text("job")), HistoryStatus(self));
+		}
 		self.registry.addQuery(CommandSpec.query("commands.state", "Command State").describe("Lists every command with whether it is enabled, visible and checked."), StateList(self));
 		self.registry.addQuery(CommandSpec.query("document.digest", "Document Digest").describe("A digest of the document's content and its revision; equal digests mean equal documents."), DigestQuery(self));
-		self.resetDigest();
+		self.refreshDigest();
+	}
+
+	/// Whether edits and history belong to a project authority.
+	public bool delegatesHistory {
+		get { return self._authority != null; }
+	}
+
+	/// The position used in outcomes, queries and the journal.
+	public long long position {
+		get {
+			var authority = self._authority;
+			return authority == null ? self.history.position : authority.position();
+		}
+	}
+
+	/// Whether the active history can undo a step.
+	public bool canUndo {
+		get {
+			if (self._pendingHistory != null) { return false; }
+			var authority = self._authority;
+			return authority == null ? self.history.canUndo : authority.canUndo();
+		}
+	}
+
+	/// Whether the active history can redo a step.
+	public bool canRedo {
+		get {
+			if (self._pendingHistory != null) { return false; }
+			var authority = self._authority;
+			return authority == null ? self.history.canRedo : authority.canRedo();
+		}
+	}
+
+	/// Describes the active history. Project histories expose availability
+	/// without inventing step titles or a saved position.
+	///
+	/// @returns the built-in step lists, or empty lists with the project's
+	/// position, dirty flag, canUndo and canRedo. A dirty project's unknown
+	/// saved position is null.
+	public JSONValue historyState() {
+		var authority = self._authority;
+		if (authority == null) { return self.history.toJSON(); }
+		var state = JSONValue.makeObject();
+		var position = JSONValue.makeIntegral((double)authority.position());
+		bool dirty = authority.dirty();
+		state.set("delegated", JSONValue.makeBool(true));
+		state.set("undo", JSONValue.makeArray());
+		state.set("redo", JSONValue.makeArray());
+		state.set("position", position);
+		state.set("savedPosition", dirty ? JSONValue.makeNull() : position);
+		state.set("dirty", JSONValue.makeBool(dirty));
+		state.set("canUndo", JSONValue.makeBool(self.registry.state("history.undo").enabled));
+		state.set("canRedo", JSONValue.makeBool(self.registry.state("history.redo").enabled));
+		var pending = self._pendingHistory;
+		if (pending != null) { state.set("pendingJob", JSONValue.makeString(pending.job)); }
+		return state;
 	}
 
 	/// The document revision: it grows each time the document changes through this dispatcher.
@@ -341,7 +666,12 @@ class Commands {
 		get { return self._observers.length; }
 	}
 
-	/// Rereads the document's digest, as after loading it.
+	private void refreshDigest() {
+		if (self._authority == null || self.strict) { self.resetDigest(); }
+	}
+
+	/// Rereads the document's digest, as after loading it. When enabling
+	/// strict mode on a delegated history call this once to set its baseline.
 	public void resetDigest() {
 		var document = self.document;
 		self._digest = document == null ? "" : document.digest();
@@ -359,7 +689,7 @@ class Commands {
 	public void changed() {
 		self._revision++;
 		self._confirmations.clear();
-		self.resetDigest();
+		self.refreshDigest();
 	}
 
 	/// An outcome of `kind` stamped with the current position and revision.
@@ -368,7 +698,7 @@ class Commands {
 	/// @returns the outcome
 	public CommandOutcome settled(CommandOutcomeKind kind) {
 		var outcome = CommandOutcome(kind);
-		outcome.position = self.history.position;
+		outcome.position = self.position;
 		outcome.revision = self._revision;
 		return outcome;
 	}
@@ -381,7 +711,7 @@ class Commands {
 	/// @param outcome how it ended
 	/// @returns `outcome`
 	public CommandOutcome report(string name, JSONValue? args, CommandSource source, CommandOutcome outcome) {
-		outcome.position = self.history.position;
+		outcome.position = self.position;
 		outcome.revision = self._revision;
 		var kind = outcome.kind == OUTCOME_DONE || outcome.kind == OUTCOME_PENDING ? COMMAND_EVENT_PERFORMED : COMMAND_EVENT_REJECTED;
 		var event = CommandEvent(kind, name, args ?? JSONValue.makeObject(), source, outcome);
@@ -395,6 +725,7 @@ class Commands {
 	///
 	/// @param step the step
 	public void recordStep(HistoryStep step) {
+		if (self._authority != null) { return; }
 		step.revision = self._revision;
 		var open = self._transaction;
 		if (open != null) {
@@ -410,6 +741,16 @@ class Commands {
 	/// @param session the session
 	public void sessionEnded(CommandSession session) {
 		if (self._session == session) { self._session = null; }
+	}
+
+	/// Whether `session` is the current interaction on this dispatcher.
+	///
+	/// @returns true for the session most recently begun and still open
+	public bool ownsSession(CommandSession session) { return session != null && self._session == session && session.open; }
+
+	private bool dispatchingNumber() {
+		var active = self._session;
+		return active != null && active.numberDispatching;
 	}
 
 	private string confirmationToken(string name, string args) {
@@ -435,6 +776,11 @@ class Commands {
 		var entry = self.registry.entry(name);
 		if (entry == null) { return self.report(name, args, source, CommandOutcome.rejected(f"no command named {name}")); }
 		var spec = entry.spec;
+		if (spec.kind != COMMAND_QUERY && self.dispatchingNumber()) { return CommandOutcome.rejected("the preview is already updating"); }
+		if (self._dispatchingHistory && spec.kind != COMMAND_QUERY) { return self.busyHistory(); }
+		if (self._pendingHistory != null && (spec.kind == COMMAND_EDIT || spec.kind == COMMAND_DESTRUCTIVE)) {
+			return self.report(name, args, source, self.busyHistory());
+		}
 		if (self._transactionDepth > 0 && !self._transactionFailure.isEmpty()) {
 			return self.report(name, args, source, CommandOutcome.rejected("the transaction has already failed"));
 		}
@@ -482,6 +828,8 @@ class Commands {
 			}
 		}
 
+		var active = self._session;
+		if (active != null && active.numberPrepared && (spec.kind == COMMAND_EDIT || spec.kind == COMMAND_DESTRUCTIVE)) { active.cancel(); }
 		return self.run(entry, values, args, source);
 	}
 
@@ -499,7 +847,7 @@ class Commands {
 		var snapshots = spec.snapshotSource;
 		ISnapshot? before = null;
 		bool records = spec.kind == COMMAND_EDIT || spec.kind == COMMAND_DESTRUCTIVE;
-		if (snapshots != null && records) { before = snapshots.capture(); }
+		if (snapshots != null && records && self._authority == null) { before = snapshots.capture(); }
 		var result = CommandResult();
 		try {
 			result = command.perform(values, CommandContext(source, self._transactionDepth > 0));
@@ -513,9 +861,9 @@ class Commands {
 
 		if (records) {
 			self.changed();
-			if (edit != null) {
+			if (self._authority == null && edit != null) {
 				self.recordEdit(spec, values, source, edit, result.selection);
-			} else if (spec.kind == COMMAND_DESTRUCTIVE && self._transactionDepth == 0) {
+			} else if (self._authority == null && spec.kind == COMMAND_DESTRUCTIVE && self._transactionDepth == 0) {
 				var barrier = self.history.open(spec.title, spec.caption, spec.name);
 				barrier.barrier = true;
 				barrier.source = CommandSources.name(source);
@@ -525,7 +873,7 @@ class Commands {
 		} else {
 			/* View and action commands are not steps, but they ran through
 			 * the dispatcher, so what they changed is not an outside change. */
-			self.resetDigest();
+			self.refreshDigest();
 		}
 		var outcome = self.settled(result.job.isEmpty() ? OUTCOME_DONE : OUTCOME_PENDING);
 		outcome.job = result.job;
@@ -565,10 +913,14 @@ class Commands {
 	///
 	/// @param name the command; an edit
 	/// @param source where the interaction comes from
-	/// @returns the session, or null when the command is unknown, not an edit, or unavailable
+	/// @returns the session, or null when the command is unknown, not an edit,
+	/// unavailable, or lacks a preview handler under a project authority.
+	/// Only a preview can be cancelled without editing the project's stacks.
 	public CommandSession? begin(string name, CommandSource source = COMMAND_SOURCE_GESTURE) {
+		if (self._dispatchingHistory || self._pendingHistory != null || self.dispatchingNumber()) { return null; }
 		var entry = self.registry.entry(name);
 		if (entry == null || entry.spec.kind != COMMAND_EDIT || !entry.availability(null).isEnabled()) { return null; }
+		if (self._authority != null && entry.preview == null) { return null; }
 		var open = self._session;
 		if (open != null) { open.cancel(); }
 		var session = CommandSession(self, entry, source);
@@ -584,8 +936,10 @@ class Commands {
 	/// @param title the step's name
 	/// @param body the commands
 	/// @param source where the transaction comes from
-	/// @returns done, or why it rolled back
+	/// @returns done, or why it rolled back. With a project authority this
+	/// refuses the call before invoking the body. Group edits in the project.
 	public CommandOutcome transaction(string title, ITransactionBody body, CommandSource source = COMMAND_SOURCE_INTERNAL) {
+		if (self._authority != null) { return self.report(title, null, source, CommandOutcome.rejected("the project owns history transactions")); }
 		if (self._transactionDepth > 0) {
 			self._transactionDepth++;
 			try {
@@ -623,6 +977,7 @@ class Commands {
 	}
 
 	private string? outsideChange() {
+		if (self._authority != null && !self.strict) { return null; }
 		var document = self.document;
 		if (document == null) { return null; }
 		if (document.digest() == self._digest) { return null; }
@@ -631,7 +986,137 @@ class Commands {
 		return message;
 	}
 
+	private CommandOutcome busyHistory() {
+		var outcome = self.settled(OUTCOME_REJECTED);
+		outcome.reason = "a project history operation is in progress";
+		return outcome;
+	}
+
+	/// The accepted job ID, or an empty string when no replay awaits adoption.
+	public string pendingHistoryJob {
+		get {
+			var pending = self._pendingHistory;
+			return pending == null ? "" : pending.job;
+		}
+	}
+
+	/// Returns a fresh JSON receipt for the pending job or one of the last
+	/// 64 terminal results. Reads never advance a job.
+	///
+	/// @param job an ID returned by this dispatcher
+	/// @returns the original status, job, revision, position and any reason
+	/// @throws when the job is unknown or has expired
+	public JSONValue historyStatus(string job) {
+		var pending = self._pendingHistory;
+		if (pending != null && pending.job == job) { return pending.receipt().toJSON(); }
+		for outcome in self._historyResults {
+			if (outcome.job == job) { return outcome.toJSON(); }
+		}
+		throw "unknown or expired history job";
+	}
+
+	private CommandOutcome projectReplay(IHistoryAuthority authority, bool redo, CommandSource source) {
+		string name = redo ? "history.redo" : "history.undo";
+		var preparation = self._preparation;
+		HistoryPreparationRequest? request = null;
+		bool available = false;
+		bool applied = false;
+		HistoryPreparationKind kind = HISTORY_PREPARATION_IMMEDIATE;
+		try {
+			available = redo ? authority.canRedo() : authority.canUndo();
+			if (available && preparation != null) {
+				if (self._nextHistoryJob == 18446744073709551615ULL) { throw "history job IDs exhausted"; }
+				self._nextHistoryJob++;
+				string job = f"history-{self._nextHistoryJob}";
+				request = HistoryPreparationRequest(job, redo, source, preparation.historyVersion(), self._revision, self.position);
+				kind = preparation.prepareHistory(job, redo);
+			}
+			if (available && kind == HISTORY_PREPARATION_IMMEDIATE) {
+				request = null;
+				applied = redo ? authority.redo() : authority.undo();
+			}
+		} catch (string error) {
+			string reason = error;
+			if (preparation != null && request != null) {
+				try { preparation.discardHistory(request.job); }
+				catch (string cleanup) { reason = f"{reason}. {cleanup}"; }
+			}
+			return self.reportStep(COMMAND_EVENT_REJECTED, name, source, CommandOutcome.failed(reason));
+		}
+		if (kind == HISTORY_PREPARATION_PENDING && request != null) {
+			self._pendingHistory = request;
+			return self.reportStep(COMMAND_EVENT_PERFORMED, name, source, request.receipt());
+		}
+		if (!available || !applied) {
+			string reason = redo ? "there is nothing to redo" : "there is nothing to undo";
+			if (available) { reason = redo ? "the project refused redo" : "the project refused undo"; }
+			return self.reportStep(COMMAND_EVENT_REJECTED, name, source, CommandOutcome.rejected(reason));
+		}
+		self.changed();
+		return self.reportStep(redo ? COMMAND_EVENT_REDONE : COMMAND_EVENT_UNDONE, name, source, self.settled(OUTCOME_DONE));
+	}
+
+	private CommandOutcome adoptPrepared(IHistoryPreparation preparation, HistoryPreparationRequest request, HistoryPreparationResult result, string reason) {
+		if (result == HISTORY_PREPARATION_CANCELLED) {
+			var cancelled = CommandOutcome(OUTCOME_CANCELLED);
+			cancelled.reason = reason.isEmpty() ? "history preparation cancelled" : reason;
+			return cancelled;
+		}
+		if (result != HISTORY_PREPARATION_READY) { return CommandOutcome.failed(reason.isEmpty() ? "history preparation failed" : reason); }
+		try {
+			if (request.revision != self._revision || request.version != preparation.historyVersion() || request.position != self.position) {
+				var stale = CommandOutcome(OUTCOME_STALE);
+				stale.reason = "the project changed during history preparation";
+				return stale;
+			}
+			if (!preparation.adoptHistory(request.job, request.redo)) { return CommandOutcome.rejected("the project refused the prepared step"); }
+		} catch (string error) { return CommandOutcome.failed(error); }
+		return CommandOutcome(OUTCOME_DONE);
+	}
+
+	/// Resolves a prepared undo or redo on the dispatcher's owner thread.
+	/// The worker must hand its staged result back to the project before
+	/// reporting ready. Cancellation can be requested before the worker exits.
+	/// A late, duplicate or reentrant completion cannot move the project.
+	///
+	/// @param job the ID from the pending receipt
+	/// @param result whether preparation succeeded, failed or was cancelled
+	/// @param reason an optional explanation for cancellation or failure
+	/// @returns the terminal outcome, or rejection for a job no longer pending
+	public CommandOutcome finishHistory(string job, HistoryPreparationResult result, string reason = "") {
+		if (self._dispatchingHistory) { return self.busyHistory(); }
+		var preparation = self._preparation;
+		var request = self._pendingHistory;
+		if (preparation == null || request == null || request.job != job) {
+			var rejected = self.settled(OUTCOME_REJECTED);
+			rejected.reason = "history job is no longer pending";
+			return rejected;
+		}
+		self._dispatchingHistory = true;
+		try {
+			var outcome = self.adoptPrepared(preparation, request, result, reason);
+			self._pendingHistory = null;
+			var event = COMMAND_EVENT_REJECTED;
+			if (outcome.kind == OUTCOME_DONE) {
+				self.changed();
+				event = request.redo ? COMMAND_EVENT_REDONE : COMMAND_EVENT_UNDONE;
+			} else {
+				try { preparation.discardHistory(job); }
+				catch (string cleanup) { outcome.reason = f"{outcome.reason}. {cleanup}"; }
+			}
+			outcome.job = job;
+			var receipt = self.settled(outcome.kind);
+			receipt.job = job;
+			receipt.reason = outcome.reason;
+			if (self._historyResults.length == 64) { self._historyResults.remove(0); }
+			self._historyResults.push(receipt);
+			return self.reportStep(event, request.redo ? "history.redo" : "history.undo", request.source, outcome);
+		} finally { self._dispatchingHistory = false; }
+	}
+
 	private CommandOutcome replay(bool redo, CommandSource source) {
+		if (self.dispatchingNumber()) { return CommandOutcome.rejected("the preview is already updating"); }
+		if (self._dispatchingHistory || self._pendingHistory != null) { return self.busyHistory(); }
 		var open = self._session;
 		if (open != null) {
 			open.cancel();
@@ -640,6 +1125,12 @@ class Commands {
 		if (self._transactionDepth > 0) { return CommandOutcome.rejected("undo and redo wait for the transaction to end"); }
 		string? outside = self.outsideChange();
 		if (outside != null) { return self.reportStep(COMMAND_EVENT_REJECTED, "", source, CommandOutcome.rejected(outside)); }
+		var authority = self._authority;
+		if (authority != null) {
+			self._dispatchingHistory = true;
+			try { return self.projectReplay(authority, redo, source); }
+			finally { self._dispatchingHistory = false; }
+		}
 		if (redo ? !self.history.canRedo : !self.history.canUndo) {
 			var top = self.history.nextUndo;
 			string reason = redo ? "there is nothing to redo" : (top != null && top.barrier ? f"{top.title} cannot be undone" : "there is nothing to undo");
@@ -678,7 +1169,7 @@ class Commands {
 	}
 
 	private CommandOutcome reportStep(CommandEventKind kind, string name, CommandSource source, CommandOutcome outcome) {
-		outcome.position = self.history.position;
+		outcome.position = self.position;
 		outcome.revision = self._revision;
 		var event = CommandEvent(kind, name, JSONValue.makeNull(), source, outcome);
 		Vector<ICommandObserver> observers = [];
@@ -699,8 +1190,10 @@ class Commands {
 	/// @returns done with the step's title and selection, or why not
 	public CommandOutcome redo(CommandSource source = COMMAND_SOURCE_INTERNAL) { return self.replay(true, source); }
 
-	/// Records that the document was saved: it is clean until the history moves off this position.
-	public void markSaved() { self.history.markSaved(); }
+	/// Marks the built-in history clean. A delegated project records its own saves.
+	public void markSaved() {
+		if (self._authority == null) { self.history.markSaved(); }
+	}
 
 	/// Whether a transaction is running.
 	public bool inTransaction {
@@ -709,16 +1202,23 @@ class Commands {
 
 	/// Whether the document differs from its last save.
 	public bool isDirty {
-		get { return self.history.isDirty; }
+		get {
+			var authority = self._authority;
+			return authority == null ? self.history.isDirty : authority.dirty();
+		}
 	}
 
-	/// Forgets the history, as when the document closes or another one loads, and rereads the digest.
+	/// Forgets the built-in history and confirmations. A delegated project
+	/// resets its own history.
 	public void reset() {
+		if (self._dispatchingHistory) { throw "cannot reset during history replay"; }
+		var pending = self._pendingHistory;
+		if (pending != null) { self.finishHistory(pending.job, HISTORY_PREPARATION_CANCELLED, "the project was reset"); }
 		var open = self._session;
 		if (open != null) { open.cancel(); }
 		self.history.clear();
 		self._confirmations.clear();
-		self.resetDigest();
+		self.refreshDigest();
 	}
 }
 
@@ -741,7 +1241,10 @@ class HistoryCommand implements ICommand {
 	/// @param args unused
 	/// @returns the availability
 	public CommandAvailability availability(CommandArguments? args) {
-		bool can = self._redo ? self._commands.history.canRedo : self._commands.history.canUndo;
+		if (!self._commands.pendingHistoryJob.isEmpty()) { return CommandAvailability.disabled("a project history operation is in progress"); }
+		bool can = false;
+		try { can = self._redo ? self._commands.canRedo : self._commands.canUndo; }
+		catch (string error) { return CommandAvailability.disabled(error); }
 		return can ? CommandAvailability.enabled() : CommandAvailability.disabled(self._redo ? "there is nothing to redo" : "there is nothing to undo");
 	}
 
@@ -751,6 +1254,21 @@ class HistoryCommand implements ICommand {
 	/// @param context unused
 	/// @returns a refusal, because `Commands.invoke` never reaches it
 	public CommandResult perform(CommandArguments args, CommandContext context) { return CommandResult.refuse("history steps are run by the dispatcher"); }
+}
+
+/// The `history.status` query of a dispatcher that can prepare replay jobs.
+class HistoryStatus implements IQuery {
+	private Commands _commands;
+
+	/// Binds the status query to its originating dispatcher.
+	public HistoryStatus(Commands commands) { self._commands = commands; }
+
+	/// Reads the job identified by the query's `job` argument.
+	///
+	/// @param args the completed arguments
+	/// @returns what `Commands.historyStatus` returns
+	/// @throws what `Commands.historyStatus` throws
+	public JSONValue read(CommandArguments args) { return self._commands.historyStatus(args.text("job")); }
 }
 
 /// The built-in `history.list` query.
@@ -766,7 +1284,7 @@ class HistoryList implements IQuery {
 	///
 	/// @param args unused
 	/// @returns the steps, position and dirty state
-	public JSONValue read(CommandArguments args) { return self._commands.history.toJSON(); }
+	public JSONValue read(CommandArguments args) { return self._commands.historyState(); }
 }
 
 /// The built-in `commands.state` query.
@@ -806,7 +1324,7 @@ class DigestQuery implements IQuery {
 		var json = JSONValue.makeObject();
 		json.set("digest", JSONValue.makeString(self._commands.digest()));
 		json.set("revision", JSONValue.makeIntegral((double)self._commands.revision));
-		json.set("position", JSONValue.makeIntegral((double)self._commands.history.position));
+		json.set("position", JSONValue.makeIntegral((double)self._commands.position));
 		json.set("dirty", JSONValue.makeBool(self._commands.isDirty));
 		return json;
 	}

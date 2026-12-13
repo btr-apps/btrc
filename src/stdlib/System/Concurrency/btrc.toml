@@ -67,7 +67,7 @@ module = "NativeWorker"
 header = "NativeThreads.h"
 language = "c"
 standard = "c11"
-symbols = ["BtrcSyncThread", "btrcSyncThreadStart", "btrcSyncThreadJoin"]
+symbols = ["BtrcSyncThread", "btrcSyncThreadStart", "btrcSyncThreadJoin", "BtrcSyncJoins", "btrcSyncJoinsAlloc", "btrcSyncJoinsAdd", "btrcSyncJoinsStart", "btrcSyncJoinsFinish", "btrcSyncJoinsResult", "btrcSyncJoinsFree"]
 os = ["android", "ios", "linux", "macos", "web"]
 
 [[native.bindings]]
@@ -75,7 +75,7 @@ module = "NativeWorker"
 header = "Windows/Win32Threads.h"
 language = "c"
 standard = "c11"
-symbols = ["BtrcSyncThread", "btrcSyncThreadStart", "btrcSyncThreadJoin"]
+symbols = ["BtrcSyncThread", "btrcSyncThreadStart", "btrcSyncThreadJoin", "BtrcSyncJoins", "btrcSyncJoinsAlloc", "btrcSyncJoinsAdd", "btrcSyncJoinsStart", "btrcSyncJoinsFinish", "btrcSyncJoinsResult", "btrcSyncJoinsFree"]
 os = ["windows"]
 
 [[native.bindings]]

@@ -35,6 +35,8 @@
 //! }
 //! ```
 
+import Library.Core.Collections.Vector;
+
 /// The btrc code a `NativeWorker` thread runs.
 interface INativeWorkerBody {
 	/// Runs on the worker thread until the work is done.
@@ -54,6 +56,18 @@ enum NativeWorkerStartKind {
 	NATIVE_WORKER_START_OUT_OF_MEMORY = 2,
 	/// Thread creation failed.
 	NATIVE_WORKER_START_THREAD_FAILED = 3
+};
+
+/// The state of a batch of worker joins requested by an executor.
+enum NativeWorkerJoinState {
+	/// All started workers have been joined.
+	NATIVE_WORKERS_JOINED,
+	/// A worker has not returned yet.
+	NATIVE_WORKERS_JOIN_PENDING,
+	/// Checking the batch failed. Keep it and retry.
+	NATIVE_WORKERS_JOIN_CHECK_FAILED,
+	/// The batch ended but at least one worker still needs a join.
+	NATIVE_WORKERS_JOIN_FAILED
 };
 
 /// What a worker thread holds: one retained `NativeWorker`. Internal to
@@ -155,6 +169,49 @@ class NativeWorker {
 		self._failed = result != null;
 		self.releaseContext();
 		return true;
+	}
+
+	/// Starts one batch of joins for the closing executor. Only the owner
+	/// calls this. Keep the workers in order and leave their handles alone
+	/// until `collectJoins` retires the batch.
+	///
+	/// @returns a batch, or null if no join could be started
+	class BtrcSyncJoins* beginJoins(Vector<NativeWorker> workers) {
+		var joins = btrcSyncJoinsAlloc(workers.length);
+		if (joins == null) { return null; }
+		for (int index = 0; index < workers.length; index++) {
+			var worker = workers.get(index);
+			if (worker.running()) { btrcSyncJoinsAdd(joins, index, worker._handle); }
+		}
+		if (btrcSyncJoinsStart(joins) == 0) { return joins; }
+		btrcSyncJoinsFree(joins);
+		return null;
+	}
+
+	/// Collects a batch on its owner thread. No managed reference is released
+	/// until its thread has actually joined.
+	///
+	/// @param wait whether to wait for the batch at synchronous shutdown
+	/// @returns `NATIVE_WORKERS_JOIN_PENDING` or `NATIVE_WORKERS_JOIN_CHECK_FAILED`
+	/// while the batch must be kept. `NATIVE_WORKERS_JOINED` and
+	/// `NATIVE_WORKERS_JOIN_FAILED` consume the batch. A failed worker join
+	/// leaves its handle and context intact for a retry.
+	class NativeWorkerJoinState collectJoins(Vector<NativeWorker> workers, BtrcSyncJoins* joins, bool wait) {
+		int state = btrcSyncJoinsFinish(joins, wait ? 1 : 0);
+		if (state > 0) { return NATIVE_WORKERS_JOIN_PENDING; }
+		if (state < 0) { return NATIVE_WORKERS_JOIN_CHECK_FAILED; }
+		bool joined = true;
+		for (int index = 0; index < workers.length; index++) {
+			var worker = workers.get(index);
+			if (!worker.running()) { continue; }
+			int result = btrcSyncJoinsResult(joins, index);
+			if (result < 0) { joined = false; continue; }
+			worker._joined = true;
+			worker._failed = result != 0;
+			worker.releaseContext();
+		}
+		btrcSyncJoinsFree(joins);
+		return joined ? NATIVE_WORKERS_JOINED : NATIVE_WORKERS_JOIN_FAILED;
 	}
 
 	/// Whether the worker was started and not yet joined.

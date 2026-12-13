@@ -59,6 +59,19 @@ SPECS = [
     {"name": "item.list", "title": "Items", "summary": "Lists the items.", "kind": "QUERY", "enabled": True},
     {"name": "undo", "title": "Colliding Name", "summary": "Collides with btrc-drive's own tool.", "kind": "QUERY"},
 ]
+if MODE.startswith("async-"):
+    SPECS.extend(
+        [
+            {"name": "item.import", "title": "Import", "kind": "ACTION", "enabled": True},
+            {
+                "name": "item.status",
+                "title": "Import Status",
+                "kind": "QUERY",
+                "inputSchema": {"type": "object", "properties": {"job": {"type": "string"}}, "required": ["job"]},
+                "enabled": True,
+            },
+        ]
+    )
 
 
 class Document:
@@ -70,6 +83,7 @@ class Document:
         self.redo_stack: list[tuple[list[str], list[str], str]] = []
         self.position = 0
         self.saved_position = 0
+        self.import_polls = 0
         self.journal: list[dict[str, Any]] = []
 
     def digest(self) -> str:
@@ -105,6 +119,11 @@ class Document:
             self.edit("Clear", [])
         elif name == "view.zoom":
             self.zoom = float(args.get("level", 1.0))
+        elif name == "item.import" and MODE.startswith("async-"):
+            if MODE == "async-refuse":
+                return {"outcome": "failed", "message": "import unavailable"}
+            self.record(name, args, source, "pending")
+            return {"outcome": "pending", "job": "" if MODE == "async-malformed" else "import-7", "revision": 0}
         else:
             return {"outcome": "rejected", "reason": f"no command {name}"}
         self.record(name, args, source)
@@ -185,6 +204,19 @@ def handle(request: dict[str, Any]) -> tuple[dict[str, Any], bool]:
             return {"ok": True, "outcome": "stale", "revision": DOC.revision}, False
         return {"ok": True, **DOC.invoke(str(params.get("name")), dict(params.get("arguments") or {}), "DRIVER")}, False
     if method == "query":
+        if params.get("name") == "item.status" and MODE.startswith("async-"):
+            if params.get("arguments") != {"job": "import-7"}:
+                return {"ok": False, "error": "unknown import"}, False
+            DOC.import_polls += 1
+            state = "pending" if DOC.import_polls == 1 else MODE.removeprefix("async-")
+            result = {"job": "import-7", "state": state}
+            if state == "done":
+                result["item"] = "track-12"
+            elif state == "failed":
+                result["message"] = "unreadable source"
+            elif state == "cancelled":
+                result["message"] = "cancelled by user"
+            return {"ok": True, "result": result, "revision": DOC.revision}, False
         if params.get("name") != "item.list":
             return {"ok": False, "error": f"no query {params.get('name')}"}, False
         return {"ok": True, "result": {"items": DOC.items, "count": len(DOC.items)}, "revision": DOC.revision}, False
@@ -193,6 +225,18 @@ def handle(request: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     if method == "redo":
         return {"ok": True, **DOC.redo("DRIVER")}, False
     if method == "history":
+        if MODE == "project-history":
+            return {
+                "ok": True,
+                "delegated": True,
+                "steps": [],
+                "redo": [],
+                "position": DOC.position,
+                "savedPosition": DOC.saved_position if DOC.position == DOC.saved_position else None,
+                "dirty": DOC.position != DOC.saved_position,
+                "canUndo": bool(DOC.undo_stack),
+                "canRedo": bool(DOC.redo_stack),
+            }, False
         steps = [{"position": i + 1, "title": t, "source": "DRIVER"} for i, (_b, _a, t) in enumerate(DOC.undo_stack)]
         return {
             "ok": True,

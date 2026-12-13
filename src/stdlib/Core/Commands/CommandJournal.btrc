@@ -4,7 +4,9 @@
 //! transaction that kept its commands is one entry named `transaction`
 //! whose args hold its `title` and its `commands`. Calls that were refused
 //! are recorded with their outcome (`rejected`, `stale`,
-//! `needs-confirmation`, `failed`) and skipped on replay. Replaying a
+//! `needs-confirmation`, `failed`) and skipped on replay. A prepared
+//! history step records its job ID on both the acceptance and the final
+//! entry. Replay skips pending and cancelled entries. Replaying a
 //! journal into a fresh document reproduces the session, which serves crash
 //! recovery from the last save, macro recording, and the journeys
 //! `btrc-drive cuj` compares.
@@ -104,6 +106,7 @@ class CommandJournal implements ICommandObserver {
 		entry.set("source", JSONValue.makeString(CommandSources.name(event.source)));
 		entry.set("position", JSONValue.makeIntegral((double)event.outcome.position));
 		entry.set("outcome", JSONValue.makeString(event.outcome.status()));
+		if (!event.outcome.job.isEmpty()) { entry.set("job", JSONValue.makeString(event.outcome.job)); }
 		self._entries.push(entry);
 		string text = entry.stringify();
 		self.lines.push(text);
@@ -113,6 +116,8 @@ class CommandJournal implements ICommandObserver {
 
 	/// Replays journal lines into `commands`, as a script. Entries that did
 	/// not run the first time are skipped; a transaction replays as one.
+	/// The target must be able to undo or redo immediately. If it starts
+	/// preparation, replay cancels that job before reporting the error.
 	///
 	/// @param commands the dispatcher to replay into
 	/// @param lines the journal's lines
@@ -136,6 +141,11 @@ class CommandJournal implements ICommandObserver {
 				outcome = commands.transaction(args.get("title").asString(), JournalTransaction(args.get("commands")), COMMAND_SOURCE_SCRIPT);
 			} else {
 				outcome = CommandJournal.run(commands, entry);
+			}
+			if (outcome.kind == OUTCOME_PENDING && (name == "history.undo" || name == "history.redo")) {
+				string reason = "journal replay requires synchronous undo and redo";
+				commands.finishHistory(outcome.job, HISTORY_PREPARATION_CANCELLED, reason);
+				throw reason;
 			}
 			if (!outcome.ok()) { throw f"CommandJournal: {text} did not replay: {outcome.reason}"; }
 			count++;

@@ -241,7 +241,27 @@ Step types:
 
 A `label` on any step saves the digest and revision after it; `start` is the
 state before the first step. `history = N` requires the step to add exactly N
-history steps, so a drag must add one. With `undo_check`, after an action
+history steps, so a drag must add one. The built-in history counts the
+retained undo steps. A project that owns its history replies with
+`delegated: true`, empty step lists and its undo depth in `position`. For
+that project, an action's `history = N` checks the change in depth.
+`assert = "history"` with `count = N` checks the entire current depth,
+including edits made before the driver connected.
+
+Some project histories prepare a structural undo or redo on a worker.
+The first reply then carries `outcome: "pending"` and a `job` ID. The
+document stays at its original revision and position until the owner
+adopts the prepared change. While waiting, `history` reports `pendingJob`
+and disables undo and redo. Additional edits are rejected.
+
+Call the `history.status` query with the same `job` on the original
+dispatcher. Read `result.status` for `pending`, `done`, `cancelled`,
+`stale`, `rejected` or `failed`. Only `done` means the step moved.
+The query keeps the current job and the last 64 terminal results. A
+successful status query can describe a failed job. Both journal records
+carry the job ID. The synchronous journey runner requires `done`.
+
+With `undo_check`, after an action
 step that changed the digest, `undo` must restore the digest from before the
 step and `redo` the one after it. Undo-check entries are left out of the
 journal comparison.
@@ -261,7 +281,12 @@ once an app is launched or attached with `--socket`, the app's commands and
 queries as tools of their own. Their `inputSchema` comes from the app;
 queries carry `readOnlyHint` and `DESTRUCTIVE` commands `destructiveHint`. An
 app tool whose name collides with one of btrc-drive's gets an `app.` prefix.
-A call whose outcome is not `done` returns `isError: true`.
+MCP reports `isError: false` for `done` and for `pending` with a job ID.
+For a pending command, use the returned `job` with the app's status query
+to check whether the work finished, failed or was cancelled. A successful
+query can describe a failed job. Other command outcomes return
+`isError: true`. The CLI and journey runner still require `done` to count
+the action as complete.
 
 ## Status
 

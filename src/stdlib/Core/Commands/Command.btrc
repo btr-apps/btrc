@@ -245,6 +245,21 @@ interface IPreviewCommand extends ICommand {
 	void cancelPreview(CommandContext context);
 }
 
+/// An edit whose gesture varies one number. Register with `addNumberPreview`.
+/// Ordinary invocations still use `perform` and JSON previews use `preview`.
+/// Preparation and each update run synchronously on the session owner.
+interface INumberPreviewCommand extends IPreviewCommand {
+	/// Resolve the target and reserve any per-peer storage once. The seed has
+	/// passed validation and includes defaults. Keep the project and history
+	/// unchanged until commit. From entry, even on refusal, `cancelPreview`
+	/// must be able to release partial state and restore the initial values.
+	bool prepareNumber(CommandArguments seed, string field, CommandContext context);
+	/// Show a validated value using the prepared targets. Keep work bounded
+	/// and allocation-free. Return false or throw a reason if a target changed
+	/// or the preview cannot be applied. The session will cancel it.
+	bool previewNumber(double value);
+}
+
 /// Reads state for a query command.
 interface IQuery {
 	/// The answer for `args`; it must not change the document.
@@ -496,7 +511,9 @@ enum CommandOutcomeKind {
 	/// It started a job that finishes later.
 	OUTCOME_PENDING = 4,
 	/// It failed while running and changed nothing.
-	OUTCOME_FAILED = 5
+	OUTCOME_FAILED = 5,
+	/// A pending operation was cancelled without changing the document.
+	OUTCOME_CANCELLED = 6
 };
 
 /// What a caller gets back from the dispatcher.
@@ -509,7 +526,7 @@ class CommandOutcome {
 	public string reason = "";
 	/// The confirmation token, when confirmation is needed.
 	public string token = "";
-	/// The job, when pending.
+	/// The job ID for a pending command or a completed history preparation.
 	public string job = "";
 	/// The history position after the call.
 	public long long position = 0LL;
@@ -553,13 +570,14 @@ class CommandOutcome {
 
 	/// The outcome's name.
 	///
-	/// @returns "done", "rejected", "stale", "needs-confirmation", "pending" or "failed"
+	/// @returns "done", "rejected", "stale", "needs-confirmation", "pending", "cancelled" or "failed"
 	public string status() {
 		if (self.kind == OUTCOME_DONE) { return "done"; }
 		if (self.kind == OUTCOME_REJECTED) { return "rejected"; }
 		if (self.kind == OUTCOME_STALE) { return "stale"; }
 		if (self.kind == OUTCOME_NEEDS_CONFIRMATION) { return "needs-confirmation"; }
 		if (self.kind == OUTCOME_PENDING) { return "pending"; }
+		if (self.kind == OUTCOME_CANCELLED) { return "cancelled"; }
 		return "failed";
 	}
 

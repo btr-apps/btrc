@@ -168,6 +168,16 @@ def _snapshot(channel: CommandChannel) -> dict[str, Any]:
     return {"digest": digest["digest"], "revision": channel.revision()["revision"]}
 
 
+def _history_count(history: dict[str, Any]) -> int:
+    """Built-in histories expose retained steps. A project reports its undo depth."""
+    if history.get("delegated") is not True:
+        return len(history["steps"])
+    depth = history.get("position")
+    if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+        raise CommandChannelError("delegated history requires a nonnegative integer position")
+    return depth
+
+
 def _run_assert(
     channel: CommandChannel, step: dict[str, Any], snapshots: dict[str, dict[str, Any]], label: str
 ) -> tuple[dict[str, Any], str | None]:
@@ -196,11 +206,12 @@ def _run_assert(
     else:
         history = channel.history()
         record["history"] = {k: history.get(k) for k in ("position", "savedPosition", "dirty")}
-        record["history"]["count"] = len(history["steps"])
+        count = _history_count(history)
+        record["history"]["count"] = count
         if "dirty" in step and bool(history.get("dirty")) != bool(step["dirty"]):
             failure = f"step {label}: dirty is {history.get('dirty')}, expected {step['dirty']}"
-        elif "count" in step and len(history["steps"]) != int(step["count"]):
-            failure = f"step {label}: history has {len(history['steps'])} steps, expected {step['count']}"
+        elif "count" in step and count != int(step["count"]):
+            failure = f"step {label}: history has {count} steps, expected {step['count']}"
     record["ok"] = failure is None
     return record, failure
 
@@ -240,7 +251,7 @@ def _run_action(
     failures: list[str] = []
     record: dict[str, Any] = {"step": label, "mode": mode}
     before = channel.digest()["digest"] if undo_check else None
-    history_before = len(channel.history()["steps"]) if "history" in step else None
+    history_before = _history_count(channel.history()) if "history" in step else None
 
     use_command = "command" in step and (mode == "commands" or "input" not in step)
     if use_command:
@@ -276,7 +287,7 @@ def _run_action(
     record["entries"] = entries
 
     if history_before is not None:
-        added = len(channel.history()["steps"]) - history_before
+        added = _history_count(channel.history()) - history_before
         record["history_added"] = added
         if added != int(step["history"]):
             failures.append(f"step {label}: added {added} history steps, expected {step['history']}")

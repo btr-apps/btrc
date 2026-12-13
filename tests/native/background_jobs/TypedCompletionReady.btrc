@@ -1,0 +1,198 @@
+import Library.Core.Time.Timer;
+import Library.Interop.Callback;
+import Library.System.Concurrency;
+import Library.Testing.Expect;
+
+/* Hold one true notification open so the owner can poll and cancel while
+ * the worker is still in the handler. */
+class CompletionSignal implements IBackgroundJobCompletionHandler {
+	public Atomic<bool> hold;
+	public Atomic<bool> active;
+	public Atomic<bool> overlapped;
+	public Atomic<bool> level;
+	public Atomic<int> calls;
+
+	public CompletionSignal(bool hold) {
+		self.hold.init(hold);
+		self.active.init(false);
+		self.overlapped.init(false);
+		self.level.init(false);
+		self.calls.init(0);
+	}
+
+	public void completionReady(bool ready) {
+		if (self.active.exchange(true, MemoryOrder.ACQ_REL)) { self.overlapped.store(true, MemoryOrder.RELEASE); }
+		self.level.store(ready, MemoryOrder.RELEASE);
+		self.calls.fetchAdd(1, MemoryOrder.ACQ_REL);
+		while (ready && self.hold.load(MemoryOrder.ACQUIRE)) { Timer.sleepMillis(1); }
+		self.active.store(false, MemoryOrder.RELEASE);
+	}
+}
+
+class ThrowingSignal implements IBackgroundJobCompletionHandler {
+	public void completionReady(bool ready) {
+		if (ready) { throw "the handler failed"; }
+	}
+}
+
+class CloseOnReplay implements IBackgroundJobCompletionHandler {
+	private BackgroundJobExecutor jobs;
+	public int calls = 0;
+	public bool retry = false;
+
+	public CloseOnReplay(BackgroundJobExecutor jobs) { self.jobs = jobs; }
+
+	public void completionReady(bool ready) {
+		self.calls++;
+		if (self.calls == 1) { self.retry = self.jobs.close().kind == BACKGROUND_JOBS_CLOSE_SYNC_FAILED; }
+	}
+}
+
+void closeDuringReplay() {
+	var opened = BackgroundJobExecutor.open(1, 1);
+	var jobs = opened.executor;
+	if (jobs == null) { throw opened.error; }
+	var scope = CallbackScope();
+	var handler = CloseOnReplay(jobs);
+	jobs.onCompletionReady(handler, scope);
+	Expect.isTrue(handler.retry && handler.calls == 1, "the terminal notification cannot reenter the handler");
+	Expect.isTrue(jobs.close().kind == BACKGROUND_JOBS_CLOSED && handler.calls == 2);
+	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+}
+
+class BarrierWork extends BackgroundJobWork {
+	public Atomic<bool> started;
+	public Atomic<bool> released;
+
+	public BarrierWork() {
+		self.started.init(false);
+		self.released.init(false);
+	}
+}
+
+BackgroundJobCompletionKind holdJob(BackgroundJobWork work, BackgroundJobCancellation cancellation) {
+	var barrier = (BarrierWork)work;
+	barrier.started.store(true, MemoryOrder.RELEASE);
+	while (!barrier.released.load(MemoryOrder.ACQUIRE)) {
+		if (cancellation.requested()) { return BACKGROUND_JOB_CANCELLED; }
+		Timer.sleepMillis(1);
+	}
+	return BACKGROUND_JOB_COMPLETED;
+}
+
+BackgroundJobCompletionKind finishJob(BackgroundJobWork work, BackgroundJobCancellation cancellation) { return BACKGROUND_JOB_COMPLETED; }
+
+/* One worker stays in the callback while the other completes a job and
+ * reaches a barrier. The wake for that second result must survive the
+ * first callback returning. */
+void concurrentCompletions() {
+	var opened = BackgroundJobExecutor.open(2, 3);
+	var jobs = opened.executor;
+	if (jobs == null) { throw opened.error; }
+	var generation = BackgroundJobGeneration(2ULL);
+	var scope = CallbackScope();
+	var signal = CompletionSignal(true);
+	jobs.onCompletionReady(signal, scope);
+	var barrier = BarrierWork();
+	try {
+		Expect.isTrue(jobs.submit(generation, BackgroundJobWork(), finishJob).kind == BACKGROUND_JOB_SUBMITTED);
+		while (signal.calls.load(MemoryOrder.ACQUIRE) < 2) { Timer.sleepMillis(1); }
+		Expect.isTrue(jobs.submit(generation, BackgroundJobWork(), finishJob).kind == BACKGROUND_JOB_SUBMITTED);
+		Expect.isTrue(jobs.submit(generation, barrier, holdJob).kind == BACKGROUND_JOB_SUBMITTED);
+		while (!barrier.started.load(MemoryOrder.ACQUIRE)) { Timer.sleepMillis(1); }
+		Expect.isTrue(jobs.poll().kind == BACKGROUND_JOB_POLL_READY);
+		Expect.isTrue(signal.calls.load(MemoryOrder.ACQUIRE) == 2, "the second worker did not enter the handler");
+		signal.hold.store(false, MemoryOrder.RELEASE);
+		while (signal.calls.load(MemoryOrder.ACQUIRE) < 3) { Timer.sleepMillis(1); }
+		Expect.isTrue(signal.level.load(MemoryOrder.ACQUIRE), "one completion still needs collection");
+		Expect.isTrue(jobs.awaitCompletion().kind == BACKGROUND_JOB_POLL_READY);
+	} finally {
+		signal.hold.store(false, MemoryOrder.RELEASE);
+		barrier.released.store(true, MemoryOrder.RELEASE);
+	}
+	Expect.isTrue(jobs.awaitCompletion().kind == BACKGROUND_JOB_POLL_READY);
+	Expect.isTrue(jobs.close().kind == BACKGROUND_JOBS_CLOSED);
+	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.isFalse(signal.overlapped.load(MemoryOrder.ACQUIRE));
+	Expect.isFalse(signal.level.load(MemoryOrder.ACQUIRE));
+}
+
+void closeDuringWake() {
+	var opened = BackgroundJobExecutor.open(1, 1);
+	var jobs = opened.executor;
+	if (jobs == null) { throw opened.error; }
+	var scope = CallbackScope();
+	var signal = CompletionSignal(true);
+	var ready = jobs.onCompletionReady(signal, scope);
+	Expect.isTrue(jobs.submit(BackgroundJobGeneration(3ULL), BackgroundJobWork(), finishJob).kind == BACKGROUND_JOB_SUBMITTED);
+	while (signal.calls.load(MemoryOrder.ACQUIRE) < 2) { Timer.sleepMillis(1); }
+	var shutdown = jobs.closeAsync(scope);
+	var pending = scope.cancel();
+	signal.hold.store(false, MemoryOrder.RELEASE);
+	Expect.isTrue(pending == CALLBACK_CANCELLATION_PENDING);
+	while (scope.pollCompletion() == CALLBACK_CANCELLATION_PENDING) { Timer.sleepMillis(1); }
+	Expect.isTrue(ready.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.isTrue(shutdown.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.isTrue(signal.calls.load(MemoryOrder.ACQUIRE) == 3, "initial, ready and one final false");
+	Expect.isFalse(signal.level.load(MemoryOrder.ACQUIRE) || signal.overlapped.load(MemoryOrder.ACQUIRE));
+}
+
+int main() {
+	var opened = BackgroundJobExecutor.open(1, 2);
+	var jobs = opened.executor;
+	if (jobs == null) { throw opened.error; }
+	var generation = BackgroundJobGeneration(1ULL);
+	var scope = CallbackScope();
+	var signal = CompletionSignal(true);
+	var registration = jobs.onCompletionReady(signal, scope);
+	Expect.isTrue(registration.isOpen());
+	Expect.isTrue(signal.calls.load(MemoryOrder.ACQUIRE) == 1 && !signal.level.load(MemoryOrder.ACQUIRE), "initially empty");
+	Expect.isTrue(jobs.submit(generation, BackgroundJobWork(), finishJob).kind == BACKGROUND_JOB_SUBMITTED);
+	while (signal.calls.load(MemoryOrder.ACQUIRE) < 2) { Timer.sleepMillis(1); }
+	/* The only worker is inside the signal. The queue must already be
+	 * unlocked, the result present, and cancellation still pending. */
+	var polled = jobs.poll();
+	var cancelling = scope.cancel();
+	signal.hold.store(false, MemoryOrder.RELEASE);
+	Expect.isTrue(polled.kind == BACKGROUND_JOB_POLL_READY, "the wake follows publication and unlock");
+	Expect.isTrue(cancelling == CALLBACK_CANCELLATION_PENDING && !registration.isOpen());
+	while (scope.pollCompletion() == CALLBACK_CANCELLATION_PENDING) { Timer.sleepMillis(1); }
+	Expect.isTrue(scope.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.isTrue(!signal.level.load(MemoryOrder.ACQUIRE) && !signal.overlapped.load(MemoryOrder.ACQUIRE));
+	int retiredCalls = signal.calls.load(MemoryOrder.ACQUIRE);
+
+	/* On one worker the second job starts only after the first result is
+	 * ready. Subscribe at that point and drain before releasing the second. */
+	var barrier = BarrierWork();
+	Expect.isTrue(jobs.submit(generation, BackgroundJobWork(), finishJob).kind == BACKGROUND_JOB_SUBMITTED);
+	Expect.isTrue(jobs.submit(generation, barrier, holdJob).kind == BACKGROUND_JOB_SUBMITTED);
+	while (!barrier.started.load(MemoryOrder.ACQUIRE)) { Timer.sleepMillis(1); }
+	var failedScope = CallbackScope();
+	var failed = jobs.onCompletionReady(ThrowingSignal(), failedScope);
+	Expect.isFalse(failed.isOpen(), "a throwing handler stopped delivery");
+	Expect.isTrue(failedScope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+	var nextScope = CallbackScope();
+	var next = CompletionSignal(false);
+	var replacement = jobs.onCompletionReady(next, nextScope);
+	Expect.isTrue(next.calls.load(MemoryOrder.ACQUIRE) == 1 && next.level.load(MemoryOrder.ACQUIRE), "late registration sees the first result");
+	bool duplicateRejected = false;
+	try { jobs.onCompletionReady(CompletionSignal(false), nextScope); }
+	catch (string error) { duplicateRejected = true; }
+	Expect.isTrue(duplicateRejected && replacement.isOpen());
+	Expect.isTrue(registration.cancel() == CALLBACK_CANCELLATION_COMPLETE && replacement.isOpen());
+	Expect.isTrue(jobs.poll().kind == BACKGROUND_JOB_POLL_READY);
+	Expect.isFalse(next.level.load(MemoryOrder.ACQUIRE), "drained");
+	barrier.released.store(true, MemoryOrder.RELEASE);
+	while (!next.level.load(MemoryOrder.ACQUIRE)) { Timer.sleepMillis(1); }
+	Expect.isTrue(jobs.awaitCompletion().kind == BACKGROUND_JOB_POLL_READY);
+	Expect.isTrue(jobs.close().kind == BACKGROUND_JOBS_CLOSED);
+	Expect.isFalse(replacement.isOpen());
+	Expect.isTrue(nextScope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.isTrue(!next.level.load(MemoryOrder.ACQUIRE) && !next.overlapped.load(MemoryOrder.ACQUIRE));
+	Expect.isTrue(signal.calls.load(MemoryOrder.ACQUIRE) == retiredCalls, "the retired handler stayed silent");
+	concurrentCompletions();
+	closeDuringWake();
+	closeDuringReplay();
+	print("PASS: typed completion-ready subscription");
+	return 0;
+}

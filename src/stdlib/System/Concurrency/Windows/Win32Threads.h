@@ -138,4 +138,6 @@ static inline int btrcSyncCpuCount(void) {
 
 static inline void btrcSyncThreadYield(void) { (void)SwitchToThread(); }
 
+#include "../NativeWorkerJoins.h"
+
 #endif

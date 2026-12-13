@@ -125,8 +125,8 @@ def _write_journey(tmp_path: Path, text: str = JOURNEY) -> Path:
     return path
 
 
-def _run(tmp_path: Path, transport: str, mode: str = "good") -> dict[str, Any]:
-    journey = load_journey(_write_journey(tmp_path))
+def _run(tmp_path: Path, transport: str, mode: str = "good", text: str = JOURNEY) -> dict[str, Any]:
+    journey = load_journey(_write_journey(tmp_path, text))
     journey["env"] = {"FAKE_APP_MODE": mode}
     return run_journey(
         journey,
@@ -309,6 +309,16 @@ def test_cuj_runner_matches_command_and_input_journals(tmp_path: Path, transport
     assert add_step["digest_before"] != add_step["digest_after"]
 
 
+def test_cuj_delegated_history_counts_depth_and_each_action_delta(tmp_path: Path) -> None:
+    text = JOURNEY.replace('name = "clear"', 'name = "clear"\nhistory = 1')
+    report = _run(tmp_path, "tcp", "project-history", text)
+    assert report["failures"] == []
+    for run in report["passes"].values():
+        steps = run["steps"]
+        assert [step["history_added"] for step in steps if "history_added" in step] == [1, 1]
+        assert steps[-1]["history"]["count"] == 2
+
+
 @pytest.mark.parametrize(
     ("mode", "expected"),
     [
@@ -405,3 +415,67 @@ def test_mcp_server_lists_and_calls_the_apps_commands(
     ]
     assert server._attached_client is not None
     server._attached_client.close()
+
+
+@pytest.fixture
+def import_server(fake_app: ManagedAppSession, monkeypatch: pytest.MonkeyPatch) -> Iterator[StdioMcpServer]:
+    monkeypatch.setenv("BTRC_DRIVER_TOKEN", fake_app.token)
+    server = StdioMcpServer(socket_path=fake_app.driver_endpoint)
+    try:
+        yield server
+    finally:
+        if server._attached_client is not None:
+            server._attached_client.close()
+
+
+def _mcp_call(server: StdioMcpServer, tool: str, **arguments: Any) -> tuple[bool, dict[str, Any]]:
+    params = {"name": tool, "arguments": arguments}
+    reply = server.handle_message({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": params})
+    assert reply is not None
+    result = reply["result"]
+    return result["isError"], json.loads(result["content"][0]["text"])
+
+
+@pytest.mark.parametrize("fake_app", [("tcp", "async-done")], indirect=True)
+def test_mcp_pending_accepts_the_job_without_claiming_completion(import_server: StdioMcpServer) -> None:
+    is_error, reply = _mcp_call(import_server, "command", name="item.import")
+    assert not is_error and reply["outcome"] == "pending" and reply["job"] == "import-7"
+    is_error, status = _mcp_call(import_server, "query", name="item.status", arguments={"job": reply["job"]})
+    assert not is_error and status["result"] == {"job": "import-7", "state": "pending"}
+
+
+@pytest.mark.parametrize(
+    ("fake_app", "terminal"),
+    [
+        (("tcp", "async-done"), {"state": "done", "item": "track-12"}),
+        (("tcp", "async-cancelled"), {"state": "cancelled", "message": "cancelled by user"}),
+        (("tcp", "async-failed"), {"state": "failed", "message": "unreadable source"}),
+    ],
+    indirect=["fake_app"],
+    ids=["completed", "cancelled", "failed"],
+)
+def test_mcp_pending_job_exposes_terminal_status(import_server: StdioMcpServer, terminal: dict[str, str]) -> None:
+    is_error, reply = _mcp_call(import_server, "item.import")
+    assert not is_error and reply["outcome"] == "pending" and reply["job"] == "import-7"
+    is_error, first = _mcp_call(import_server, "item.status", job=reply["job"])
+    assert not is_error and first["result"]["state"] == "pending"
+    is_error, last = _mcp_call(import_server, "item.status", job=reply["job"])
+    assert not is_error and last["result"] == {"job": reply["job"], **terminal}
+
+
+@pytest.mark.parametrize("fake_app", [("tcp", "async-refuse")], indirect=True)
+def test_mcp_immediate_job_failure_is_an_error(import_server: StdioMcpServer) -> None:
+    is_error, reply = _mcp_call(import_server, "item.import")
+    assert is_error and reply["outcome"] == "failed" and reply["message"] == "import unavailable"
+
+
+@pytest.mark.parametrize("fake_app", [("tcp", "async-malformed")], indirect=True)
+def test_mcp_pending_without_a_job_is_an_error(import_server: StdioMcpServer) -> None:
+    is_error, reply = _mcp_call(import_server, "item.import")
+    assert is_error and "pending outcome needs a job ID" in reply["error"]
+
+
+@pytest.mark.parametrize("fake_app", [("tcp", "async-done")], indirect=True)
+def test_cli_pending_has_a_job_but_has_yet_to_finish(fake_app: ManagedAppSession) -> None:
+    code, reply, _ = _drive(fake_app, "command", "item.import")
+    assert code == 1 and reply["outcome"] == "pending" and reply["job"] == "import-7"
