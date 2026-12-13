@@ -1,5 +1,6 @@
 //! What a virtual list or grid shows: items by index, each with a stable
-//! key, built and drawn on demand.
+//! key, built and drawn on demand, plus optional visibility hints (`IScrollVisibility`)
+//! and per-item command replay (`IScrollItemRevision` / `ScrollReplayCache`).
 //!
 //! @example
 //!     import Library.UI.Layout;
@@ -19,6 +20,10 @@
 //!     	return 0;
 //!     }
 
+import Library.Core.Collections.Array;
+import Library.Core.Math;
+import Library.Core.Memory.RingWindow;
+import Library.UI.Layout.BoundingBox;
 import Library.UI.Layout.UILayoutArena;
 import Library.UI.Render.UIRenderCommandBuffer;
 
@@ -45,4 +50,150 @@ interface IScrollItems {
 	/// @param index the item
 	/// @param element the item element's index in the solved frame
 	void recordItem(UILayoutArena layout, UIRenderCommandBuffer commands, int index, int element);
+}
+
+/// Receives sliding visible-window updates whenever a virtual scroll container's
+/// visible + overscan range changes, with entered/left ranges, direction, velocity
+/// and monotonic generation.
+interface IScrollVisibility {
+	/// Called when the container's visible window moved.
+	///
+	/// @param window updated `RingWindow` describing entered/left ranges, direction, velocity and generation
+	void visibleChanged(RingWindow window);
+}
+
+/// Optional per-item revision provider enabling zero-allocation subtree command replay.
+/// When an item's key, revision, and solved dimensions are unchanged, virtual containers
+/// replay its cached commands translated to its new box instead of re-recording it.
+interface IScrollItemRevision {
+	/// Monotonic revision for the item at `index`; bump whenever its drawn content changes.
+	///
+	/// @param index the item index
+	/// @returns revision number
+	long long itemRevision(int index);
+}
+
+/// Fixed-capacity direct-mapped replay cache of per-item command spans.
+/// Stores recorded spans inside one preallocated `UIRenderCommandBuffer` and replays
+/// unchanged items translated by `(dx, dy)` with zero frame allocations.
+class ScrollReplayCache {
+	private int _mask;
+	private int _capacity;
+	private int _generation = 1;
+	private int _storeLimit;
+	private UIRenderCommandBuffer _store;
+	private Array<int> _slotGen;
+	private Array<int> _keys;
+	private Array<long long> _revisions;
+	private Array<float> _originX;
+	private Array<float> _originY;
+	private Array<float> _width;
+	private Array<float> _height;
+	private Array<int> _cmdStart;
+	private Array<int> _cmdCount;
+	/// Cumulative number of items replayed from cache without calling `recordItem`.
+	public int replayedItems = 0;
+	/// Cumulative number of items freshly recorded via `recordItem`.
+	public int recordedItems = 0;
+
+	/// Creates a replay cache with at least `slotCapacity` slots (rounded up to a power of two)
+	/// and `commandCapacity` stored commands.
+	///
+	/// @param slotCapacity number of cached item slots
+	/// @param commandCapacity total commands held across cached items before resetting the backing store
+	public ScrollReplayCache(int slotCapacity = 256, int commandCapacity = 8192) {
+		int cap = 16;
+		while (cap < slotCapacity) { cap = cap * 2; }
+		self._capacity = cap;
+		self._mask = cap - 1;
+		int storeCap = commandCapacity < 256 ? 256 : commandCapacity;
+		self._storeLimit = storeCap;
+		self._store = UIRenderCommandBuffer(storeCap);
+		self._slotGen = Array(cap);
+		self._keys = Array(cap);
+		self._revisions = Array(cap);
+		self._originX = Array(cap);
+		self._originY = Array(cap);
+		self._width = Array(cap);
+		self._height = Array(cap);
+		self._cmdStart = Array(cap);
+		self._cmdCount = Array(cap);
+		for (int i = 0; i < cap; i++) {
+			self._slotGen.set(i, 0);
+			self._keys.set(i, 0);
+			self._revisions.set(i, 0LL);
+			self._originX.set(i, 0.0f);
+			self._originY.set(i, 0.0f);
+			self._width.set(i, 0.0f);
+			self._height.set(i, 0.0f);
+			self._cmdStart.set(i, 0);
+			self._cmdCount.set(i, 0);
+		}
+	}
+
+	/// Invalidates every cached item span in O(1) without freeing storage.
+	public void invalidateAll() {
+		self._generation++;
+		self._store.clear();
+	}
+
+	/// Resets replay/record telemetry counters.
+	public void resetStats() {
+		self.replayedItems = 0;
+		self.recordedItems = 0;
+	}
+
+	/// Attempts to replay the cached commands for `(key, revision, box)` into `dest`.
+	///
+	/// @param dest destination frame command buffer
+	/// @param key stable item key
+	/// @param revision item content revision
+	/// @param box solved item bounding box
+	/// @returns true when replayed from cache, false on miss
+	public bool tryReplay(UIRenderCommandBuffer dest, int key, long long revision, BoundingBox box) {
+		int slot = (int)(((unsigned int)key * 2654435761u) & (unsigned int)self._mask);
+		if (self._slotGen.get(slot) != self._generation) { return false; }
+		if (self._keys.get(slot) != key || self._revisions.get(slot) != revision) { return false; }
+		if (Math.fabs(box.width - self._width.get(slot)) > 0.01f || Math.fabs(box.height - self._height.get(slot)) > 0.01f) { return false; }
+		int start = self._cmdStart.get(slot);
+		int count = self._cmdCount.get(slot);
+		float dx = box.x - self._originX.get(slot);
+		float dy = box.y - self._originY.get(slot);
+		if (count > 0) {
+			dest.appendSpanFrom(self._store, start, count, dx, dy);
+		}
+		self.replayedItems++;
+		return true;
+	}
+
+	/// Captures the newly recorded command span `[first, first + count)` from `source`
+	/// into the replay store for future frames.
+	///
+	/// @param source frame command buffer containing the freshly recorded item commands
+	/// @param first first command index recorded for this item
+	/// @param count number of commands recorded for this item
+	/// @param key stable item key
+	/// @param revision item content revision
+	/// @param box solved item bounding box
+	public void capture(UIRenderCommandBuffer source, int first, int count, int key, long long revision, BoundingBox box) {
+		self.recordedItems++;
+		if (count < 0 || count > self._storeLimit / 2) { return; }
+		if (self._store.length + count > self._storeLimit) {
+			self._generation++;
+			self._store.clear();
+		}
+		int dstStart = self._store.length;
+		int stored = count > 0 ? self._store.appendSpanFrom(source, first, count, 0.0f, 0.0f) : 0;
+		if (stored != count) { return; }
+		int slot = (int)(((unsigned int)key * 2654435761u) & (unsigned int)self._mask);
+		self._slotGen.set(slot, self._generation);
+		self._keys.set(slot, key);
+		self._revisions.set(slot, revision);
+		self._originX.set(slot, box.x);
+		self._originY.set(slot, box.y);
+		self._width.set(slot, box.width);
+		self._height.set(slot, box.height);
+		self._cmdStart.set(slot, dstStart);
+		self._cmdCount.set(slot, stored);
+	}
 }

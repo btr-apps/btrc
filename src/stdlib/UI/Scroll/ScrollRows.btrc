@@ -13,12 +13,14 @@
 
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
+import Library.Core.Memory.RingWindow;
 import Library.UI.Interaction.MotionDriver;
 import Library.UI.Layout.BoundingBox;
 import Library.UI.Layout.UIId;
 import Library.UI.Layout.UILayoutArena;
 import Library.UI.Layout.UILayoutStyle;
 import Library.UI.Layout.UISizing;
+import Library.UI.Scroll.IScrollItems;
 import Library.UI.Scroll.ScrollBody;
 import Library.UI.Layout.ScrollExtents;
 
@@ -38,6 +40,9 @@ class ScrollRows {
 	private bool _pendingAnimated = false;
 	private int _pendingFrames = 0;
 	private UILayoutStyle _bodyStyle;
+	private IScrollVisibility? _visibility = null;
+	/// Sliding visible + overscan row window with entered/left ranges, direction, velocity and generation.
+	public RingWindow window;
 	/// The rows' heights, measured once built.
 	public ScrollExtents extents;
 	/// The scroll position and its motion.
@@ -55,6 +60,10 @@ class ScrollRows {
 	public int overscan = 2;
 	/// The viewport size assumed before the container has been solved once.
 	public float initialViewport = 600.0f;
+	/// Optional horizontal content width override (`> 0` preserves horizontal scroll range in 2D containers).
+	public double contentWidthOverride = 0.0;
+	/// Optional horizontal viewport width override (`> 0` pairs with `contentWidthOverride` when sticky headers take part of the width).
+	public double horizontalViewportOverride = 0.0;
 
 	/// Rows over a driver's clock, each estimated at `estimate` points.
 	///
@@ -62,6 +71,7 @@ class ScrollRows {
 	/// @param estimate a row's height before it is measured
 	/// @param scrollsX whether the body also scrolls sideways
 	public ScrollRows(MotionDriver driver, double estimate, bool scrollsX = false) {
+		self.window = RingWindow(4096);
 		self.extents = ScrollExtents(estimate);
 		self.body = ScrollBody(driver, scrollsX, true);
 		self._bodyStyle = UILayoutStyle.column().withSize(UISizing.grow(), UISizing.fixed(0.0f));
@@ -75,6 +85,14 @@ class ScrollRows {
 	public int first {
 		get { return self._first; }
 	}
+
+	/// Installs or clears the observer notified when the visible + overscan row window moves.
+	///
+	/// @param observer visibility hint receiver, or null to stop notifications
+	public void setVisibilityObserver(IScrollVisibility? observer) { self._visibility = observer; }
+
+	/// Returns the sliding visible + overscan row window with direction, velocity and generation.
+	public RingWindow visibleWindow() { return self.window; }
 
 	/// One past the last row built this frame.
 	public int end {
@@ -235,10 +253,12 @@ class ScrollRows {
 		self._viewportWidth = width;
 		self._viewportHeight = height;
 		self.measure(layout);
-		self.body.setLengths(width, self.contentHeight, width, height);
+		double hViewport = self.horizontalViewportOverride > 0.0 ? self.horizontalViewportOverride : width;
+		double hContent = self.contentWidthOverride > 0.0 ? self.contentWidthOverride : hViewport;
+		self.body.setLengths(hContent, self.contentHeight, hViewport, height);
 		if (self._pendingRow >= 0) {
 			self._pendingFrames++;
-			if (!self.body.isAnimating && self.extents.isMeasured(self._pendingRow) && self._pendingFrames > 1) {
+			if (!self.body.isAnimating && !self._unsettled && self.extents.isMeasured(self._pendingRow) && self._pendingFrames > 1) {
 				self._pendingRow = -1;
 			} else {
 				self.aimAtPending(false);
@@ -246,6 +266,10 @@ class ScrollRows {
 		}
 		self.body.update();
 		self.chooseRows();
+		if (self.window.move((long long)self._first, (long long)self._end, self.body.vertical.velocity)) {
+			var vis = self._visibility;
+			if (vis != null) { vis.visibleChanged(self.window); }
+		}
 	}
 
 	/* Reads the solved heights of last frame's rows. A change above the

@@ -38,6 +38,7 @@
 //!     }
 
 import Library.Core.Collections.Vector;
+import Library.Core.Memory.RingWindow;
 import Library.UI.Interaction.MotionDriver;
 import Library.UI.Layout.UIId;
 import Library.UI.Layout.UILayoutArena;
@@ -45,6 +46,7 @@ import Library.UI.Layout.UILayoutStyle;
 import Library.UI.Layout.UISizing;
 import Library.UI.Native.App;
 import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Scroll.IScrollItems;
 import Library.UI.Scroll.ScrollBody;
 import Library.UI.Scroll.ScrollRows;
 
@@ -150,6 +152,12 @@ class ScrollSections {
 	public int pinnedSection {
 		get { return self._pinned; }
 	}
+
+	/// Installs or clears the observer notified when the visible + overscan row window moves.
+	public void setVisibilityObserver(IScrollVisibility? observer) { self.rows.setVisibilityObserver(observer); }
+
+	/// Returns the sliding visible + overscan row window with direction, velocity and generation.
+	public RingWindow visibleWindow() { return self.rows.visibleWindow(); }
 
 	/// Sets the number of sections. New sections are empty lists.
 	///

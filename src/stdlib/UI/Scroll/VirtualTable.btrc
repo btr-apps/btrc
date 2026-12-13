@@ -1,0 +1,446 @@
+//! A virtualized multi-column table with sticky headers, resizable or weighted
+//! columns, sort state, keyboard navigation, visibility hints, and per-row
+//! command replay.
+//!
+//! Only rows intersecting the viewport plus `rows.overscan` on each side are
+//! built each frame, so a table of 1,000,000 rows costs the same per frame as
+//! a table of 50 rows.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Memory.RingWindow;
+import Library.UI.Interaction.MotionDriver;
+import Library.UI.Layout.BoundingBox;
+import Library.UI.Layout.UIId;
+import Library.UI.Layout.UILayoutArena;
+import Library.UI.Layout.UILayoutStyle;
+import Library.UI.Layout.UISizing;
+import Library.UI.Native.App;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Scroll.IScrollItems;
+import Library.UI.Scroll.ScrollBody;
+import Library.UI.Scroll.ScrollRows;
+
+/// Column sort direction displayed by a `VirtualTable` header.
+enum TableSortDirection {
+	/// Column is not actively sorted.
+	TABLE_SORT_NONE = 0,
+	/// Column is sorted ascending.
+	TABLE_SORT_ASC = 1,
+	/// Column is sorted descending.
+	TABLE_SORT_DESC = 2
+};
+
+/// Schema definition for one column of a `VirtualTable`.
+class TableColumn {
+	/// Stable column identifier.
+	public string id;
+	/// Column header title.
+	public string title;
+	/// Preferred fixed width in logical points (used when `weight <= 0`, or as base width).
+	public float width;
+	/// Minimum permitted column width in logical points.
+	public float minWidth;
+	/// Proportional flex share of remaining viewport width (`0` for fixed width).
+	public float weight;
+	/// Whether clicking the header toggles sort on this column.
+	public bool sortable;
+	/// Whether dragging the column divider may resize this column.
+	public bool resizable;
+
+	/// Creates a column definition with width, minimum width, flex weight, and flags.
+	public TableColumn(string id, string title, float width = 120.0f, float minWidth = 48.0f, float weight = 0.0f, bool sortable = true, bool resizable = true) {
+		self.id = id;
+		self.title = title;
+		self.minWidth = minWidth > 16.0f ? minWidth : 16.0f;
+		self.width = width > self.minWidth ? width : self.minWidth;
+		self.weight = weight > 0.0f ? weight : 0.0f;
+		self.sortable = sortable;
+		self.resizable = resizable;
+	}
+}
+
+/// Supplies row keys, header cells, and row cells to a `VirtualTable`.
+interface IVirtualTableSource {
+	/// Stable key for `row`, preserved across insertions and removals.
+	int rowKey(int row);
+	/// Declares the header cell content for `column` inside its opened element.
+	void buildHeaderCell(UILayoutArena layout, int column, TableSortDirection sort);
+	/// Records draw commands for header cell `column` from its solved element.
+	void recordHeaderCell(UILayoutArena layout, UIRenderCommandBuffer commands, int column, int element, TableSortDirection sort);
+	/// Declares cell `(row, column)` content inside its opened element.
+	void buildCell(UILayoutArena layout, int row, int column);
+	/// Records draw commands for cell `(row, column)` from its solved element.
+	void recordCell(UILayoutArena layout, UIRenderCommandBuffer commands, int row, int column, int element);
+}
+
+/// Virtualized multi-column table building only visible rows plus overscan.
+class VirtualTable {
+	private IVirtualTableSource _source;
+	private IScrollItemRevision? _revisions = null;
+	private ScrollReplayCache? _replay = null;
+	private Vector<TableColumn> _columns = [];
+	private Vector<float> _resolvedWidths = [];
+	private Vector<float> _resolvedOffsets = [];
+	private float _totalWidth = 0.0f;
+	private int _rowCount = 0;
+	private int _current = -1;
+	private int _sortColumn = -1;
+	private TableSortDirection _sortDirection = TABLE_SORT_NONE;
+	private UILayoutStyle _bodyContainerStyle;
+	private UILayoutStyle _headerRowStyle;
+	private UILayoutStyle _rowStyle;
+	/// Table container identity.
+	public UIId id;
+	/// Virtual row engine managing row heights, anchoring, and scroll physics.
+	public ScrollRows rows;
+	/// Outer table container layout style.
+	public UILayoutStyle style;
+	/// Whether the sticky column header row is built and recorded.
+	public bool showHeader = true;
+	/// Height of the sticky header row in logical points.
+	public float headerHeight = 32.0f;
+
+	/// Creates an empty virtual table with `columns` and estimated `rowHeight`.
+	///
+	/// @param id container identity
+	/// @param source table header and cell provider
+	/// @param driver motion driver for scrolling
+	/// @param columns initial column definitions
+	/// @param rowHeight estimated row height in logical points
+	public VirtualTable(UIId id, IVirtualTableSource source, MotionDriver driver, Vector<TableColumn> columns, double rowHeight = 32.0) {
+		self.id = id;
+		self._source = source;
+		var autoRev = (IScrollItemRevision?)source;
+		if (autoRev != null) {
+			self._revisions = autoRev;
+			self._replay = ScrollReplayCache();
+		}
+		self.rows = ScrollRows(driver, rowHeight, true);
+		self.style = UILayoutStyle.column().withSize(UISizing.grow(), UISizing.grow()).withClip(true, true);
+		self._bodyContainerStyle = UILayoutStyle.column().withSize(UISizing.grow(), UISizing.grow()).withClip(true, true);
+		self._headerRowStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fixed(self.headerHeight)).withClip(true, true);
+		self._rowStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fit());
+		self.setColumns(columns);
+	}
+
+	/// Replaces the table's column definitions and invalidates cached row spans.
+	public void setColumns(Vector<TableColumn> columns) {
+		self._columns = columns.copy();
+		self._resolvedWidths.clear();
+		self._resolvedOffsets.clear();
+		for (int i = 0; i < self._columns.length; i++) {
+			self._resolvedWidths.push(self._columns.get(i).width);
+			self._resolvedOffsets.push(0.0f);
+		}
+		if (self._sortColumn >= self._columns.length) {
+			self._sortColumn = -1;
+			self._sortDirection = TABLE_SORT_NONE;
+		}
+		self.resolveColumnWidths(self.rows.viewportWidth > 0.0 ? (float)self.rows.viewportWidth : self.rows.initialViewport);
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Number of columns configured on the table.
+	public int columnCount {
+		get { return self._columns.length; }
+	}
+
+	/// Returns column definition `column`.
+	public TableColumn column(int column) { return self._columns.get(column); }
+
+	/// Resolved width in points for `column` in the latest frame.
+	public float columnWidth(int column) {
+		if (column < 0 || column >= self._resolvedWidths.length) { return 0.0f; }
+		return self._resolvedWidths.get(column);
+	}
+
+	/// Horizontal starting offset in content points for `column` in the latest frame.
+	public float columnX(int column) {
+		if (column < 0 || column >= self._resolvedOffsets.length) { return 0.0f; }
+		return self._resolvedOffsets.get(column);
+	}
+
+	/// Total resolved width across all columns in logical points.
+	public float contentWidth {
+		get { return self._totalWidth; }
+	}
+
+	/// Resizes `column` to `width` (clamped to `minWidth`) when resizable.
+	public void setColumnWidth(int column, float width) {
+		if (column < 0 || column >= self._columns.length) { return; }
+		var col = self._columns.get(column);
+		if (!col.resizable) { return; }
+		float clamped = width < col.minWidth ? col.minWidth : width;
+		col.width = clamped;
+		col.weight = 0.0f;
+		self.resolveColumnWidths(self.rows.viewportWidth > 0.0 ? (float)self.rows.viewportWidth : self.rows.initialViewport);
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Currently sorted column index, or -1 when unsorted.
+	public int sortColumn {
+		get { return self._sortColumn; }
+	}
+
+	/// Current sort direction for `sortColumn`.
+	public TableSortDirection sortDirection {
+		get { return self._sortDirection; }
+	}
+
+	/// Cycles sort state on `column` (`NONE -> ASC -> DESC -> ASC`) when sortable.
+	public TableSortDirection toggleSort(int column) {
+		if (column < 0 || column >= self._columns.length || !self._columns.get(column).sortable) { return TABLE_SORT_NONE; }
+		if (self._sortColumn == column) {
+			self._sortDirection = self._sortDirection == TABLE_SORT_ASC ? TABLE_SORT_DESC : TABLE_SORT_ASC;
+		} else {
+			self._sortColumn = column;
+			self._sortDirection = TABLE_SORT_ASC;
+		}
+		return self._sortDirection;
+	}
+
+	/// Number of data rows in the table.
+	public int rowCount {
+		get { return self._rowCount; }
+	}
+
+	/// Sets the total number of data rows.
+	public void setRowCount(int count) {
+		self._rowCount = count > 0 ? count : 0;
+		self.rows.resize(self._rowCount);
+		if (self._current >= self._rowCount) { self._current = self._rowCount - 1; }
+	}
+
+	/// Inserts `count` rows before `index`, preserving scroll anchor.
+	public void insertRows(int index, int count) {
+		self.rows.insert(index, count);
+		self._rowCount += count;
+		if (self._current >= index) { self._current += count; }
+	}
+
+	/// Removes `count` rows starting at `index`, preserving scroll anchor.
+	public void removeRows(int index, int count) {
+		self.rows.remove(index, count);
+		self._rowCount -= count;
+		if (self._current >= index + count) { self._current -= count; }
+		else if (self._current >= index) { self._current = index < self._rowCount ? index : self._rowCount - 1; }
+	}
+
+	/// Clears measured heights and replay cache spans.
+	public void reload() {
+		self.rows.extents.clearMeasurements();
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Installs or clears the visibility observer notified when the built row window moves.
+	public void setVisibilityObserver(IScrollVisibility? observer) { self.rows.setVisibilityObserver(observer); }
+
+	/// Returns the sliding visible + overscan row window with direction, velocity and generation.
+	public RingWindow visibleWindow() { return self.rows.visibleWindow(); }
+
+	/// Installs or clears a per-row revision source enabling command replay on `record`.
+	public void setRevisionSource(IScrollItemRevision? revisions) {
+		self._revisions = revisions;
+		if (revisions != null && self._replay == null) { self._replay = ScrollReplayCache(); }
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Number of rows replayed from cache without invoking `recordCell`.
+	public int replayedRows {
+		get { var r = self._replay; return r != null ? r.replayedItems : 0; }
+	}
+
+	/// Number of rows freshly recorded while replay caching is active.
+	public int recordedRows {
+		get { var r = self._replay; return r != null ? r.recordedItems : 0; }
+	}
+
+	/// Number of rows built in the latest frame.
+	public int builtCount {
+		get { return self.rows.builtCount; }
+	}
+
+	/// First row built in the latest frame.
+	public int firstBuilt {
+		get { return self.rows.first; }
+	}
+
+	/// Element identity for header cell `column`.
+	public UIId headerCellId(int column) { return UIIds.child(self.id, "hdr", column); }
+
+	/// Element identity for data row `row`.
+	public UIId rowId(int row) { return UIIds.child(self.id, "row", self._source.rowKey(row)); }
+
+	/// Element identity for cell `(row, column)`.
+	public UIId cellId(int row, int column) { return UIIds.child(self.rowId(row), "col", column); }
+
+	private UIId bodyId() { return UIIds.child(self.id, "tbody"); }
+
+	private void resolveColumnWidths(float viewportWidth) {
+		int cols = self._columns.length;
+		float fixedSum = 0.0f;
+		float weightSum = 0.0f;
+		for (int c = 0; c < cols; c++) {
+			var col = self._columns.get(c);
+			if (col.weight > 0.0f) { weightSum += col.weight; }
+			else { fixedSum += col.width; }
+		}
+		float remaining = viewportWidth - fixedSum;
+		if (remaining < 0.0f) { remaining = 0.0f; }
+		float x = 0.0f;
+		for (int c = 0; c < cols; c++) {
+			var col = self._columns.get(c);
+			float w = col.width;
+			if (col.weight > 0.0f && weightSum > 0.0f) {
+				float share = remaining * (col.weight / weightSum);
+				w = share > col.minWidth ? share : col.minWidth;
+			}
+			self._resolvedOffsets.set(c, x);
+			self._resolvedWidths.set(c, w);
+			x += w;
+		}
+		self._totalWidth = x;
+	}
+
+	/// Builds the sticky header and visible body rows into `layout`.
+	public int build(UILayoutArena layout) {
+		int previous = layout.find(self.id);
+		float viewportW = previous >= 0 ? layout.box(previous).width : self.rows.initialViewport;
+		if (viewportW <= 0.0f) { viewportW = self.rows.initialViewport; }
+		self.resolveColumnWidths(viewportW);
+
+		int outer = layout.open(self.id, self.style);
+		if (self.showHeader) {
+			var hdrStyle = self._headerRowStyle.withSize(UISizing.grow(), UISizing.fixed(self.headerHeight));
+			layout.open(UIIds.child(self.id, "header"), hdrStyle);
+			layout.scroll((float)self.rows.body.offsetX, 0.0f);
+			for (int c = 0; c < self._columns.length; c++) {
+				TableSortDirection sort = c == self._sortColumn ? self._sortDirection : TABLE_SORT_NONE;
+				var cellStyle = UILayoutStyle.column().withSize(UISizing.fixed(self._resolvedWidths.get(c)), UISizing.fixed(self.headerHeight));
+				layout.open(self.headerCellId(c), cellStyle);
+				self._source.buildHeaderCell(layout, c, sort);
+				layout.close();
+			}
+			layout.close();
+		}
+
+		UIId tbody = self.bodyId();
+		self.rows.contentWidthOverride = (double)self._totalWidth;
+		self.rows.horizontalViewportOverride = (double)viewportW;
+		self.rows.begin(layout, tbody);
+		self.rows.openBody(layout, tbody, self._bodyContainerStyle);
+		int cols = self._columns.length;
+		for (int row = self.rows.first; row < self.rows.end; row++) {
+			UIId rId = self.rowId(row);
+			layout.open(rId, self._rowStyle.withSize(UISizing.fixed(self._totalWidth > viewportW ? self._totalWidth : viewportW), UISizing.fit()));
+			for (int c = 0; c < cols; c++) {
+				var cellStyle = UILayoutStyle.column().withSize(UISizing.fixed(self._resolvedWidths.get(c)), UISizing.fit());
+				layout.open(self.cellId(row, c), cellStyle);
+				self._source.buildCell(layout, row, c);
+				layout.close();
+			}
+			layout.close();
+			self.rows.built(row, rId);
+		}
+		self.rows.closeBody(layout);
+		layout.close();
+		layout.close();
+		return outer;
+	}
+
+	/// Records the sticky header and visible body rows into `commands`, replaying unchanged rows when revisions are set.
+	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) {
+		int outer = layout.find(self.id);
+		if (outer < 0) { return; }
+		int cols = self._columns.length;
+		if (self.showHeader) {
+			int hdr = layout.find(UIIds.child(self.id, "header"));
+			if (hdr >= 0) {
+				commands.clipBegin(layout.box(hdr));
+				for (int c = 0; c < cols; c++) {
+					int el = layout.find(self.headerCellId(c));
+					if (el >= 0) {
+						TableSortDirection sort = c == self._sortColumn ? self._sortDirection : TABLE_SORT_NONE;
+						self._source.recordHeaderCell(layout, commands, c, el, sort);
+					}
+				}
+				commands.clipEnd();
+			}
+		}
+		int body = layout.find(self.bodyId());
+		if (body < 0) { return; }
+		commands.clipBegin(layout.box(body));
+		var revisions = self._revisions;
+		var replay = self._replay;
+		for (int built = 0; built < self.rows.builtCount; built++) {
+			int row = self.rows.builtRow(built);
+			int rowEl = layout.find(self.rows.builtId(built));
+			if (rowEl < 0) { continue; }
+			if (revisions != null && replay != null) {
+				int key = self._source.rowKey(row);
+				long long rev = revisions.itemRevision(row);
+				BoundingBox box = layout.box(rowEl);
+				if (replay.tryReplay(commands, key, rev, box)) { continue; }
+				int before = commands.length;
+				for (int c = 0; c < cols; c++) {
+					int cel = layout.find(self.cellId(row, c));
+					if (cel >= 0) { self._source.recordCell(layout, commands, row, c, cel); }
+				}
+				replay.capture(commands, before, commands.length - before, key, rev, box);
+			} else {
+				for (int c = 0; c < cols; c++) {
+					int cel = layout.find(self.cellId(row, c));
+					if (cel >= 0) { self._source.recordCell(layout, commands, row, c, cel); }
+				}
+			}
+		}
+		commands.clipEnd();
+	}
+
+	/// Scrolls so `row` sits at `alignment`.
+	public void scrollToRow(int row, ScrollAlignment alignment = SCROLL_ALIGN_START, bool animated = true) { self.rows.scrollToRow(row, alignment, animated); }
+
+	/// Current focused/selected row, or -1.
+	public int current {
+		get { return self._current; }
+		set {
+			if (value < -1 || value >= self._rowCount) { throw "VirtualTable: current row outside the table"; }
+			self._current = value;
+		}
+	}
+
+	/// Returns the data row containing solved element `element`, or -1.
+	public int rowOfElement(UILayoutArena layout, int element) { return self.rows.rowOfElement(layout, element); }
+
+	/// Handles wheel and trackpad scrolling over the table.
+	public bool scroll(AppScrollEvent event) { return self.rows.body.scroll(event); }
+
+	/// Handles direct-touch drag scrolling over the table.
+	public bool pointer(AppPointerEvent event) { return self.rows.body.pointer(event); }
+
+	/// Handles keyboard navigation (Up/Down/PageUp/PageDown/Home/End).
+	public bool key(AppKeyboardEvent event) {
+		if (event.action == APP_KEY_RELEASED || self._rowCount == 0) { return false; }
+		if (self._current < 0) { return self.rows.body.key(event); }
+		int page = self.rows.builtCount - 2 * self.rows.overscan - 1;
+		if (page < 1) { page = 1; }
+		int next = self._current;
+		if (event.key == APP_KEY_DOWN) { next++; }
+		else if (event.key == APP_KEY_UP) { next--; }
+		else if (event.key == APP_KEY_PAGE_DOWN) { next += page; }
+		else if (event.key == APP_KEY_PAGE_UP) { next -= page; }
+		else if (event.key == APP_KEY_HOME) { next = 0; }
+		else if (event.key == APP_KEY_END) { next = self._rowCount - 1; }
+		else { return false; }
+		if (next < 0) { next = 0; }
+		if (next >= self._rowCount) { next = self._rowCount - 1; }
+		self._current = next;
+		self.scrollToRow(next, SCROLL_ALIGN_NEAREST, !self.rows.body.driver().reducedMotion);
+		return true;
+	}
+}

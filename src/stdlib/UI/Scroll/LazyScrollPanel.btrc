@@ -40,6 +40,7 @@
 
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
+import Library.Core.Memory.RingWindow;
 import Library.UI.Interaction.MotionDriver;
 import Library.UI.Layout.BoundingBox;
 import Library.UI.Layout.UIId;
@@ -48,6 +49,7 @@ import Library.UI.Layout.UILayoutStyle;
 import Library.UI.Layout.UISizing;
 import Library.UI.Native.App;
 import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Scroll.IScrollItems;
 import Library.UI.Scroll.ScrollBody;
 
 /// A scroll panel that builds only the children in view.
@@ -77,10 +79,15 @@ class LazyScrollPanel {
 	private bool _open = false;
 	private bool _unsettled = false;
 	private int _children = 0;
+	private int _firstBuilt = -1;
+	private int _lastBuilt = -1;
 	private int _pendingKey = 0;
 	private bool _pending = false;
 	private ScrollAlignment _pendingAlignment = SCROLL_ALIGN_START;
 	private bool _pendingAnimated = false;
+	private IScrollVisibility? _visibility = null;
+	/// Sliding visible + overscan child-index window with direction, velocity and generation.
+	public RingWindow window;
 	/// The panel container's identity.
 	public UIId id;
 	/// The scroll position and its motion.
@@ -102,6 +109,7 @@ class LazyScrollPanel {
 	/// @param scrollsX whether the panel also scrolls sideways
 	public LazyScrollPanel(UIId id, MotionDriver driver, double estimate = 100.0, bool scrollsX = false) {
 		self.id = id;
+		self.window = RingWindow(4096);
 		self._estimate = estimate > 0.0 ? estimate : 1.0;
 		self._scrollsX = scrollsX;
 		self.body = ScrollBody(driver, scrollsX, true);
@@ -203,6 +211,14 @@ class LazyScrollPanel {
 		get { return self._builtKeys.length; }
 	}
 
+	/// Installs or clears the observer notified when the visible + overscan child window moves.
+	///
+	/// @param observer visibility hint receiver, or null to stop notifications
+	public void setVisibilityObserver(IScrollVisibility? observer) { self._visibility = observer; }
+
+	/// Returns the sliding visible + overscan child-index window.
+	public RingWindow visibleWindow() { return self.window; }
+
 	/// Starts the panel's frame: reads last frame's sizes, advances the
 	/// motion and opens the container and its body.
 	///
@@ -244,6 +260,8 @@ class LazyScrollPanel {
 		self._anchorFound = false;
 		self._open = true;
 		self._children = 0;
+		self._firstBuilt = -1;
+		self._lastBuilt = -1;
 		self._nextKeys.clear();
 		return container;
 	}
@@ -259,6 +277,7 @@ class LazyScrollPanel {
 	/// @returns true when the child is open for building
 	public bool child(UILayoutArena layout, int key, UILayoutStyle style) {
 		if (!self._open) { throw "LazyScrollPanel: child outside begin and end"; }
+		int childIndex = self._children;
 		if (self._children > 0) { self._cursor += (double)self.gap; }
 		self._children++;
 		double top = self._cursor;
@@ -286,6 +305,8 @@ class LazyScrollPanel {
 			self._placedTop = top;
 		}
 		layout.open(self.childId(key), style);
+		if (self._firstBuilt < 0) { self._firstBuilt = childIndex; }
+		self._lastBuilt = childIndex;
 		self._nextKeys.push(key);
 		if (self.slotOf(key) < 0) { self._unsettled = true; }
 		return true;
@@ -309,6 +330,12 @@ class LazyScrollPanel {
 		var keys = self._builtKeys;
 		self._builtKeys = self._nextKeys;
 		self._nextKeys = keys;
+		long long winFirst = self._firstBuilt >= 0 ? (long long)self._firstBuilt : 0ll;
+		long long winEnd = self._firstBuilt >= 0 ? (long long)(self._lastBuilt + 1) : 0ll;
+		if (self.window.move(winFirst, winEnd, self.body.vertical.velocity)) {
+			var vis = self._visibility;
+			if (vis != null) { vis.visibleChanged(self.window); }
+		}
 		if (self._pending) {
 			if (!self.body.isAnimating && !self._unsettled) { self._pending = false; }
 		}

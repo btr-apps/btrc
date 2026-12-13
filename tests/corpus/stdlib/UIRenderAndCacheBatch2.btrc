@@ -89,6 +89,6 @@ void verifyResponsiveHitTargetParity() {
 int main() {
 	verifyTextCacheStructKeyAndCoverageReuse();
 	verifyResponsiveHitTargetParity();
-	printf("PASS: UIRenderAndCacheBatch2\n");
+	print("PASS: UIRenderAndCacheBatch2");
 	return 0;
 }

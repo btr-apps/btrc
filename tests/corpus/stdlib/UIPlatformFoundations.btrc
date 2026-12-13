@@ -207,6 +207,6 @@ int main() {
 	verifyGestureCapabilities();
 	verifyPagerStateAndZoomGlide();
 	verifyFontGlyphCache();
-	printf("PASS: UIPlatformFoundations\n");
+	print("PASS: UIPlatformFoundations");
 	return 0;
 }

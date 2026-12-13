@@ -105,6 +105,7 @@ class GalleryThumbnailSource implements IThumbnailSource {
 	/// @param item the source index
 	/// @param tile the worker's destination
 	/// @returns whether a picture was available
+	@blocking(io)
 	public bool drawThumbnail(int item, ThumbnailTile tile) {
 		var image = self._source.decodeItem(item, tile.edge);
 		if (image.isEmpty()) { return false; }

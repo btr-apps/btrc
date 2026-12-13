@@ -12,6 +12,10 @@ exports = [
 	"ScrollSections",
 	"VirtualGrid",
 	"VirtualList",
+	"VirtualLog",
+	"VirtualTable",
+	"VirtualTimeline",
+	"VirtualTree",
 ]
 
 [dependencies]

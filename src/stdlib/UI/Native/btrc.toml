@@ -2773,6 +2773,7 @@ header = "ClipboardRead.h"
 language = "c"
 standard = "c11"
 symbols = ["BtrcClipboardRead", "btrcClipboardRevision", "btrcClipboardFormats", "btrcClipboardRequest", "btrcClipboardConsume", "btrcClipboardRelease"]
+os = ["android", "ios", "linux", "macos", "web", "windows"]
 
 [[native.sources]]
 modules = ["Clipboard"]

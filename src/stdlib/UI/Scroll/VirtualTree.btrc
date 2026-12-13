@@ -1,0 +1,377 @@
+//! A virtualized expandable tree backed by a dense flattened row projection.
+//!
+//! Only the visible rows plus `rows.overscan` are built each frame. Expanding
+//! or collapsing a node splices only its visible descendant range into the
+//! flat row table and keeps the scroll anchor stable.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Core.Memory.RingWindow;
+import Library.UI.Interaction.MotionDriver;
+import Library.UI.Layout.BoundingBox;
+import Library.UI.Layout.UIId;
+import Library.UI.Layout.UILayoutArena;
+import Library.UI.Layout.UILayoutStyle;
+import Library.UI.Layout.UISizing;
+import Library.UI.Native.App;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Scroll.IScrollItems;
+import Library.UI.Scroll.ScrollBody;
+import Library.UI.Scroll.ScrollRows;
+
+/// One flattened visible row in a `VirtualTree`.
+struct TreeVisibleRow {
+	/// Stable node identifier supplied by `IVirtualTreeSource`.
+	int nodeId;
+	/// Parent node identifier, or -1 for top-level roots.
+	int parentNodeId;
+	/// Nesting depth (`0` for root nodes).
+	int depth;
+	/// Whether the node has one or more children.
+	bool hasChildren;
+	/// Whether the node is currently expanded.
+	bool expanded;
+};
+
+/// Supplies hierarchical node structure and row rendering to a `VirtualTree`.
+interface IVirtualTreeSource {
+	/// Number of top-level root nodes.
+	int rootCount();
+	/// Node identifier of top-level root `index`.
+	int rootNode(int index);
+	/// Number of direct children of `nodeId`.
+	int childCount(int nodeId);
+	/// Node identifier of child `index` under `nodeId`.
+	int childNode(int nodeId, int index);
+	/// Declares the row content for `nodeId` inside its indented row element.
+	void buildNode(UILayoutArena layout, int nodeId, int depth, bool hasChildren, bool expanded);
+	/// Records draw commands for `nodeId` from its solved row element.
+	void recordNode(UILayoutArena layout, UIRenderCommandBuffer commands, int nodeId, int depth, bool hasChildren, bool expanded, int element);
+}
+
+/// Virtualized tree view over a dense flattened visible-row projection.
+class VirtualTree {
+	private IVirtualTreeSource _source;
+	private IScrollItemRevision? _revisions = null;
+	private ScrollReplayCache? _replay = null;
+	private Map<int, bool> _expanded = {};
+	private Vector<TreeVisibleRow> _visible = [];
+	private int _current = -1;
+	private UILayoutStyle _rowBaseStyle;
+	/// Tree container identity.
+	public UIId id;
+	/// Virtual row engine managing row heights, anchoring, and scroll physics.
+	public ScrollRows rows;
+	/// Container layout style.
+	public UILayoutStyle style;
+	/// Horizontal indentation added per depth level in logical points.
+	public float indentPerDepth = 16.0f;
+
+	/// Creates a virtualized tree over `source` with estimated row height `estimate`.
+	///
+	/// @param id container identity
+	/// @param source tree data and row builder/recorder
+	/// @param driver motion driver for scrolling
+	/// @param estimate estimated row height in logical points
+	public VirtualTree(UIId id, IVirtualTreeSource source, MotionDriver driver, double estimate = 28.0) {
+		self.id = id;
+		self._source = source;
+		var autoRev = (IScrollItemRevision?)source;
+		if (autoRev != null) {
+			self._revisions = autoRev;
+			self._replay = ScrollReplayCache();
+		}
+		self.rows = ScrollRows(driver, estimate);
+		self.style = UILayoutStyle.column().withSize(UISizing.grow(), UISizing.grow()).withClip(true, true);
+		self._rowBaseStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fit());
+		self.reload();
+	}
+
+	/// Number of currently visible (uncollapsed) rows in the tree.
+	public int visibleCount {
+		get { return self._visible.length; }
+	}
+
+	/// Returns the flattened descriptor for visible row `row`.
+	public TreeVisibleRow rowAt(int row) { return self._visible.get(row); }
+
+	/// Node identifier at visible row `row`, or -1 if out of range.
+	public int rowNodeId(int row) {
+		if (row < 0 || row >= self._visible.length) { return -1; }
+		return self._visible.get(row).nodeId;
+	}
+
+	/// Nesting depth of visible row `row`, or 0 if out of range.
+	public int rowDepth(int row) {
+		if (row < 0 || row >= self._visible.length) { return 0; }
+		return self._visible.get(row).depth;
+	}
+
+	/// Reports whether `nodeId` is currently marked expanded.
+	public bool isExpanded(int nodeId) { return self._expanded.getOrDefault(nodeId, false); }
+
+	/// Finds the visible row index of `nodeId`, or -1 when collapsed or absent.
+	public int visibleRowOfNode(int nodeId) {
+		for (int i = 0; i < self._visible.length; i++) {
+			if (self._visible.get(i).nodeId == nodeId) { return i; }
+		}
+		return -1;
+	}
+
+	private void appendSubtree(int nodeId, int parentId, int depth, Vector<TreeVisibleRow> out) {
+		int children = self._source.childCount(nodeId);
+		bool hasKids = children > 0;
+		bool exp = hasKids && self._expanded.getOrDefault(nodeId, false);
+		TreeVisibleRow row;
+		row.nodeId = nodeId;
+		row.parentNodeId = parentId;
+		row.depth = depth;
+		row.hasChildren = hasKids;
+		row.expanded = exp;
+		out.push(row);
+		if (exp) {
+			for (int i = 0; i < children; i++) {
+				self.appendSubtree(self._source.childNode(nodeId, i), nodeId, depth + 1, out);
+			}
+		}
+	}
+
+	/// Rebuilds the flattened visible row projection from `source` and resets measurements.
+	public void reload() {
+		self._visible.clear();
+		int roots = self._source.rootCount();
+		for (int i = 0; i < roots; i++) {
+			self.appendSubtree(self._source.rootNode(i), -1, 0, self._visible);
+		}
+		self.rows.resize(self._visible.length);
+		self.rows.extents.clearMeasurements();
+		if (self._current >= self._visible.length) { self._current = self._visible.length - 1; }
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Expands `nodeId`, splicing its visible descendants incrementally into the flat row table.
+	///
+	/// @returns true when the node changed from collapsed to expanded
+	public bool expand(int nodeId) {
+		int children = self._source.childCount(nodeId);
+		if (children <= 0 || self._expanded.getOrDefault(nodeId, false)) { return false; }
+		self._expanded.put(nodeId, true);
+		int rowIdx = self.visibleRowOfNode(nodeId);
+		if (rowIdx < 0) { return true; }
+		TreeVisibleRow header = self._visible.get(rowIdx);
+		header.expanded = true;
+		self._visible.set(rowIdx, header);
+		Vector<TreeVisibleRow> inserted = [];
+		for (int i = 0; i < children; i++) {
+			self.appendSubtree(self._source.childNode(nodeId, i), nodeId, header.depth + 1, inserted);
+		}
+		int insertAt = rowIdx + 1;
+		int added = inserted.length;
+		if (added > 0) {
+			int oldLen = self._visible.length;
+			for (int i = 0; i < added; i++) { self._visible.push(inserted.get(i)); }
+			for (int i = oldLen - 1; i >= insertAt; i--) {
+				self._visible.set(i + added, self._visible.get(i));
+			}
+			for (int i = 0; i < added; i++) {
+				self._visible.set(insertAt + i, inserted.get(i));
+			}
+			self.rows.insert(insertAt, added);
+			if (self._current >= insertAt) { self._current += added; }
+		}
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+		return true;
+	}
+
+	/// Collapses `nodeId`, removing its visible descendants incrementally from the flat row table.
+	///
+	/// @returns true when the node changed from expanded to collapsed
+	public bool collapse(int nodeId) {
+		if (!self._expanded.getOrDefault(nodeId, false)) { return false; }
+		self._expanded.put(nodeId, false);
+		int rowIdx = self.visibleRowOfNode(nodeId);
+		if (rowIdx < 0) { return true; }
+		TreeVisibleRow header = self._visible.get(rowIdx);
+		header.expanded = false;
+		self._visible.set(rowIdx, header);
+		int removeStart = rowIdx + 1;
+		int removeEnd = removeStart;
+		while (removeEnd < self._visible.length && self._visible.get(removeEnd).depth > header.depth) {
+			removeEnd++;
+		}
+		int removed = removeEnd - removeStart;
+		if (removed > 0) {
+			int tail = self._visible.length - removeEnd;
+			for (int i = 0; i < tail; i++) {
+				self._visible.set(removeStart + i, self._visible.get(removeEnd + i));
+			}
+			for (int i = 0; i < removed; i++) { self._visible.pop(); }
+			self.rows.remove(removeStart, removed);
+			if (self._current >= removeEnd) { self._current -= removed; }
+			else if (self._current >= removeStart) { self._current = rowIdx; }
+		}
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+		return true;
+	}
+
+	/// Toggles expansion state for `nodeId`.
+	public bool toggle(int nodeId) {
+		if (self.isExpanded(nodeId)) { return self.collapse(nodeId); }
+		return self.expand(nodeId);
+	}
+
+	/// Installs or clears the visibility observer notified when the built row window moves.
+	public void setVisibilityObserver(IScrollVisibility? observer) { self.rows.setVisibilityObserver(observer); }
+
+	/// Returns the sliding visible + overscan row window with direction, velocity and generation.
+	public RingWindow visibleWindow() { return self.rows.visibleWindow(); }
+
+	/// Installs or clears a per-row revision source enabling command replay on `record`.
+	public void setRevisionSource(IScrollItemRevision? revisions) {
+		self._revisions = revisions;
+		if (revisions != null && self._replay == null) { self._replay = ScrollReplayCache(); }
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Number of rows replayed from cache without calling `recordNode`.
+	public int replayedRows {
+		get { var r = self._replay; return r != null ? r.replayedItems : 0; }
+	}
+
+	/// Number of rows freshly recorded while replay caching is active.
+	public int recordedRows {
+		get { var r = self._replay; return r != null ? r.recordedItems : 0; }
+	}
+
+	/// Number of rows built in the latest frame.
+	public int builtCount {
+		get { return self.rows.builtCount; }
+	}
+
+	/// First row built in the latest frame.
+	public int firstBuilt {
+		get { return self.rows.first; }
+	}
+
+	/// Element identity for visible row `row` (keyed by stable `nodeId`).
+	public UIId rowId(int row) { return UIIds.child(self.id, "node", self._visible.get(row).nodeId); }
+
+	/// Builds the container and visible tree rows into `layout`.
+	public int build(UILayoutArena layout) {
+		self.rows.begin(layout, self.id);
+		int element = self.rows.openBody(layout, self.id, self.style);
+		for (int row = self.rows.first; row < self.rows.end; row++) {
+			TreeVisibleRow entry = self._visible.get(row);
+			UIId rId = self.rowId(row);
+			float indent = (float)entry.depth * self.indentPerDepth;
+			layout.open(rId, self._rowBaseStyle.withPaddingSides(indent, 0.0f, 0.0f, 0.0f));
+			self._source.buildNode(layout, entry.nodeId, entry.depth, entry.hasChildren, entry.expanded);
+			layout.close();
+			self.rows.built(row, rId);
+		}
+		self.rows.closeBody(layout);
+		layout.close();
+		return element;
+	}
+
+	/// Records visible tree rows into `commands`, replaying unchanged rows when revisions are set.
+	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) {
+		int container = layout.find(self.id);
+		if (container < 0) { return; }
+		commands.clipBegin(layout.box(container));
+		var revisions = self._revisions;
+		var replay = self._replay;
+		for (int built = 0; built < self.rows.builtCount; built++) {
+			int element = layout.find(self.rows.builtId(built));
+			if (element < 0) { continue; }
+			int row = self.rows.builtRow(built);
+			TreeVisibleRow entry = self._visible.get(row);
+			if (revisions != null && replay != null) {
+				long long rev = revisions.itemRevision(row);
+				BoundingBox box = layout.box(element);
+				if (replay.tryReplay(commands, entry.nodeId, rev, box)) { continue; }
+				int before = commands.length;
+				self._source.recordNode(layout, commands, entry.nodeId, entry.depth, entry.hasChildren, entry.expanded, element);
+				replay.capture(commands, before, commands.length - before, entry.nodeId, rev, box);
+			} else {
+				self._source.recordNode(layout, commands, entry.nodeId, entry.depth, entry.hasChildren, entry.expanded, element);
+			}
+		}
+		commands.clipEnd();
+	}
+
+	/// Scrolls so visible `row` sits at `alignment`.
+	public void scrollToRow(int row, ScrollAlignment alignment = SCROLL_ALIGN_START, bool animated = true) { self.rows.scrollToRow(row, alignment, animated); }
+
+	/// Current focused/selected visible row, or -1.
+	public int current {
+		get { return self._current; }
+		set {
+			if (value < -1 || value >= self._visible.length) { throw "VirtualTree: current row outside visible rows"; }
+			self._current = value;
+		}
+	}
+
+	/// Returns the visible row owning `element`, or -1.
+	public int rowOfElement(UILayoutArena layout, int element) { return self.rows.rowOfElement(layout, element); }
+
+	/// Handles wheel and trackpad scrolling over the tree.
+	public bool scroll(AppScrollEvent event) { return self.rows.body.scroll(event); }
+
+	/// Handles direct-touch drag scrolling over the tree.
+	public bool pointer(AppPointerEvent event) { return self.rows.body.pointer(event); }
+
+	/// Handles keyboard navigation: Up/Down/PageUp/PageDown/Home/End move selection;
+	/// Right expands collapsed parent or enters first child; Left collapses expanded parent or moves to parent.
+	public bool key(AppKeyboardEvent event) {
+		if (event.action == APP_KEY_RELEASED || self._visible.length == 0) { return false; }
+		if (self._current < 0) { return self.rows.body.key(event); }
+		TreeVisibleRow cur = self._visible.get(self._current);
+		if (event.key == APP_KEY_RIGHT) {
+			if (cur.hasChildren && !cur.expanded) {
+				self.expand(cur.nodeId);
+				return true;
+			}
+			if (cur.expanded && self._current + 1 < self._visible.length) {
+				self._current++;
+				self.scrollToRow(self._current, SCROLL_ALIGN_NEAREST, !self.rows.body.driver().reducedMotion);
+				return true;
+			}
+			return false;
+		}
+		if (event.key == APP_KEY_LEFT) {
+			if (cur.expanded) {
+				self.collapse(cur.nodeId);
+				return true;
+			}
+			if (cur.parentNodeId >= 0) {
+				int parentRow = self.visibleRowOfNode(cur.parentNodeId);
+				if (parentRow >= 0) {
+					self._current = parentRow;
+					self.scrollToRow(self._current, SCROLL_ALIGN_NEAREST, !self.rows.body.driver().reducedMotion);
+					return true;
+				}
+			}
+			return false;
+		}
+		int page = self.rows.builtCount - 2 * self.rows.overscan - 1;
+		if (page < 1) { page = 1; }
+		int next = self._current;
+		if (event.key == APP_KEY_DOWN) { next++; }
+		else if (event.key == APP_KEY_UP) { next--; }
+		else if (event.key == APP_KEY_PAGE_DOWN) { next += page; }
+		else if (event.key == APP_KEY_PAGE_UP) { next -= page; }
+		else if (event.key == APP_KEY_HOME) { next = 0; }
+		else if (event.key == APP_KEY_END) { next = self._visible.length - 1; }
+		else { return false; }
+		if (next < 0) { next = 0; }
+		if (next >= self._visible.length) { next = self._visible.length - 1; }
+		self._current = next;
+		self.scrollToRow(next, SCROLL_ALIGN_NEAREST, !self.rows.body.driver().reducedMotion);
+		return true;
+	}
+}

@@ -42,7 +42,9 @@
 //!     	return 0;
 //!     }
 
+import Library.Core.Memory.RingWindow;
 import Library.UI.Interaction.MotionDriver;
+import Library.UI.Layout.BoundingBox;
 import Library.UI.Layout.UIId;
 import Library.UI.Layout.UILayoutArena;
 import Library.UI.Layout.UILayoutStyle;
@@ -56,6 +58,8 @@ import Library.UI.Scroll.ScrollRows;
 /// A virtualized vertical list.
 class VirtualList {
 	private IScrollItems _items;
+	private IScrollItemRevision? _revisions = null;
+	private ScrollReplayCache? _replay = null;
 	private int _count = 0;
 	private int _current = -1;
 	private UILayoutStyle _itemStyle;
@@ -75,6 +79,11 @@ class VirtualList {
 	public VirtualList(UIId id, IScrollItems items, MotionDriver driver, double estimate = 44.0) {
 		self.id = id;
 		self._items = items;
+		var autoRev = (IScrollItemRevision?)items;
+		if (autoRev != null) {
+			self._revisions = autoRev;
+			self._replay = ScrollReplayCache();
+		}
 		self.rows = ScrollRows(driver, estimate);
 		self.style = UILayoutStyle.column().withSize(UISizing.grow(), UISizing.grow()).withClip(true, true);
 		self._itemStyle = UILayoutStyle.column().withSize(UISizing.grow(), UISizing.fit());
@@ -125,8 +134,36 @@ class VirtualList {
 		}
 	}
 
-	/// Forgets every measured height, for when every item may have changed.
-	public void reload() { self.rows.extents.clearMeasurements(); }
+	/// Forgets every measured height and cached replay span, for when every item may have changed.
+	public void reload() {
+		self.rows.extents.clearMeasurements();
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Installs or clears the visibility observer notified when the built window moves.
+	public void setVisibilityObserver(IScrollVisibility? observer) { self.rows.setVisibilityObserver(observer); }
+
+	/// Returns the sliding visible + overscan item window with direction, velocity and generation.
+	public RingWindow visibleWindow() { return self.rows.visibleWindow(); }
+
+	/// Installs or clears a per-item revision source enabling subtree command replay on `record`.
+	public void setRevisionSource(IScrollItemRevision? revisions) {
+		self._revisions = revisions;
+		if (revisions != null && self._replay == null) { self._replay = ScrollReplayCache(); }
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Number of items replayed from the command cache without calling `recordItem`.
+	public int replayedItems {
+		get { var r = self._replay; return r != null ? r.replayedItems : 0; }
+	}
+
+	/// Number of items freshly recorded via `recordItem` while replay caching is active.
+	public int recordedItems {
+		get { var r = self._replay; return r != null ? r.recordedItems : 0; }
+	}
 
 	/// The identity of item `index`'s element.
 	///
@@ -163,9 +200,23 @@ class VirtualList {
 		int container = layout.find(self.id);
 		if (container < 0) { return; }
 		commands.clipBegin(layout.box(container));
+		var revisions = self._revisions;
+		var replay = self._replay;
 		for (int built = 0; built < self.rows.builtCount; built++) {
 			int element = layout.find(self.rows.builtId(built));
-			if (element >= 0) { self._items.recordItem(layout, commands, self.rows.builtRow(built), element); }
+			if (element < 0) { continue; }
+			int row = self.rows.builtRow(built);
+			if (revisions != null && replay != null) {
+				int key = self._items.itemKey(row);
+				long long rev = revisions.itemRevision(row);
+				BoundingBox box = layout.box(element);
+				if (replay.tryReplay(commands, key, rev, box)) { continue; }
+				int before = commands.length;
+				self._items.recordItem(layout, commands, row, element);
+				replay.capture(commands, before, commands.length - before, key, rev, box);
+			} else {
+				self._items.recordItem(layout, commands, row, element);
+			}
 		}
 		commands.clipEnd();
 	}

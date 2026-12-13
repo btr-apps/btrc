@@ -125,6 +125,45 @@ class UIRenderCommandBuffer {
 		return self._count - 1;
 	}
 
+	/// Appends `count` commands starting at `first` from `source`, translating each
+	/// command's box by `(dx, dy)` and copying any referenced text bytes into this
+	/// buffer's text pool. Allocates nothing; drops commands if capacity is exceeded.
+	///
+	/// @param source the command buffer holding the recorded subtree span
+	/// @param first first command index in `source`
+	/// @param count number of consecutive commands to copy
+	/// @param dx horizontal translation in logical points
+	/// @param dy vertical translation in logical points
+	/// @returns number of commands copied into this buffer
+	@alloc(none)
+	public int appendSpanFrom(UIRenderCommandBuffer source, int first, int count, float dx = 0.0f, float dy = 0.0f) {
+		if (count <= 0 || first < 0 || first >= source._count) { return 0; }
+		int avail = source._count - first;
+		int limit = count < avail ? count : avail;
+		int copied = 0;
+		for (int i = 0; i < limit; i++) {
+			UIRenderCommand cmd = source._commands[first + i];
+			cmd.box.x = cmd.box.x + dx;
+			cmd.box.y = cmd.box.y + dy;
+			if (cmd.kind == UI_COMMAND_TEXT && cmd.textLength > 0 && cmd.textStart >= 0 && cmd.textStart + cmd.textLength < source._textCapacity) {
+				int need = cmd.textLength + 1;
+				self._wantedText += need;
+				if (self._textUsed + need <= self._textCapacity) {
+					int dstStart = self._textUsed;
+					memcpy(self._textBytes + dstStart, source._textBytes + cmd.textStart, (size_t)cmd.textLength);
+					self._textBytes[dstStart + cmd.textLength] = (char)0;
+					self._textUsed += need;
+					cmd.textStart = dstStart;
+				} else {
+					cmd.textStart = 0;
+					cmd.textLength = 0;
+				}
+			}
+			if (self.add(cmd) >= 0) { copied++; }
+		}
+		return copied;
+	}
+
 	/// A filled rectangle of one colour with the same radius at every corner.
 	///
 	/// @param box where, in points

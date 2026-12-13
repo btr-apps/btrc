@@ -37,7 +37,9 @@
 //!     	return 0;
 //!     }
 
+import Library.Core.Memory.RingWindow;
 import Library.UI.Interaction.MotionDriver;
+import Library.UI.Layout.BoundingBox;
 import Library.UI.Layout.UIId;
 import Library.UI.Layout.UILayoutArena;
 import Library.UI.Layout.UILayoutStyle;
@@ -51,6 +53,11 @@ import Library.UI.Scroll.ScrollRows;
 /// A virtualized grid of equal-width cells.
 class VirtualGrid {
 	private IScrollItems _items;
+	private IScrollItemRevision? _revisions = null;
+	private ScrollReplayCache? _replay = null;
+	private IScrollVisibility? _itemVisibility = null;
+	/// Sliding visible + overscan item-index window with direction, velocity and generation.
+	public RingWindow itemWindow;
 	private int _count = 0;
 	private int _columns = 1;
 	private int _current = -1;
@@ -78,6 +85,12 @@ class VirtualGrid {
 	public VirtualGrid(UIId id, IScrollItems items, MotionDriver driver, float minCellWidth, double estimate = 100.0, float gap = 0.0f) {
 		self.id = id;
 		self._items = items;
+		self.itemWindow = RingWindow(4096);
+		var autoRev = (IScrollItemRevision?)items;
+		if (autoRev != null) {
+			self._revisions = autoRev;
+			self._replay = ScrollReplayCache();
+		}
 		self._minCellWidth = minCellWidth > 1.0f ? minCellWidth : 1.0f;
 		self.rows = ScrollRows(driver, estimate + (double)gap);
 		self.rows.gap = gap;
@@ -95,6 +108,30 @@ class VirtualGrid {
 	/// How many columns the last build used.
 	public int columns {
 		get { return self._columns; }
+	}
+
+	/// Installs or clears the observer notified when the visible + overscan item window moves.
+	public void setVisibilityObserver(IScrollVisibility? observer) { self._itemVisibility = observer; }
+
+	/// Returns the sliding visible + overscan item-index window with direction, velocity and generation.
+	public RingWindow visibleWindow() { return self.itemWindow; }
+
+	/// Installs or clears a per-item revision source enabling subtree command replay on `record`.
+	public void setRevisionSource(IScrollItemRevision? revisions) {
+		self._revisions = revisions;
+		if (revisions != null && self._replay == null) { self._replay = ScrollReplayCache(); }
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Number of cells replayed from the command cache without calling `recordItem`.
+	public int replayedItems {
+		get { var r = self._replay; return r != null ? r.replayedItems : 0; }
+	}
+
+	/// Number of cells freshly recorded via `recordItem` while replay caching is active.
+	public int recordedItems {
+		get { var r = self._replay; return r != null ? r.recordedItems : 0; }
 	}
 
 	/// Sets the number of items.
@@ -144,6 +181,14 @@ class VirtualGrid {
 	public int build(UILayoutArena layout) {
 		self.fitColumns(layout);
 		self.rows.begin(layout, self.id);
+		long long itemFirst = (long long)self.rows.first * (long long)self._columns;
+		long long itemEnd = (long long)self.rows.end * (long long)self._columns;
+		if (itemEnd > (long long)self._count) { itemEnd = (long long)self._count; }
+		if (itemFirst > itemEnd) { itemFirst = itemEnd; }
+		if (self.itemWindow.move(itemFirst, itemEnd, self.rows.body.vertical.velocity)) {
+			var vis = self._itemVisibility;
+			if (vis != null) { vis.visibleChanged(self.itemWindow); }
+		}
 		int element = self.rows.openBody(layout, self.id, self.style);
 		for (int row = self.rows.first; row < self.rows.end; row++) {
 			UIId rowId = self.rowId(row);
@@ -175,11 +220,24 @@ class VirtualGrid {
 		int container = layout.find(self.id);
 		if (container < 0) { return; }
 		commands.clipBegin(layout.box(container));
+		var revisions = self._revisions;
+		var replay = self._replay;
 		for (int built = 0; built < self.rows.builtCount; built++) {
 			int start = self.rows.builtRow(built) * self._columns;
 			for (int index = start; index < start + self._columns && index < self._count; index++) {
 				int element = layout.find(self.itemId(index));
-				if (element >= 0) { self._items.recordItem(layout, commands, index, element); }
+				if (element < 0) { continue; }
+				if (revisions != null && replay != null) {
+					int key = self._items.itemKey(index);
+					long long rev = revisions.itemRevision(index);
+					BoundingBox box = layout.box(element);
+					if (replay.tryReplay(commands, key, rev, box)) { continue; }
+					int before = commands.length;
+					self._items.recordItem(layout, commands, index, element);
+					replay.capture(commands, before, commands.length - before, key, rev, box);
+				} else {
+					self._items.recordItem(layout, commands, index, element);
+				}
 			}
 		}
 		commands.clipEnd();

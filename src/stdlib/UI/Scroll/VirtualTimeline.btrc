@@ -1,0 +1,422 @@
+//! A 2D virtualized track-and-time timeline for DAWs, tab editors, and profilers.
+//!
+//! Combines vertical track virtualization (`ScrollRows`, building only visible
+//! tracks plus overscan) with horizontal time-window culling (`visibleTimeStart`
+//! to `visibleTimeEnd`) and cursor-anchored horizontal zoom so large arrangements
+//! with hundreds of tracks and tens of thousands of clips draw in O(visible).
+
+import Library.Core.Math;
+import Library.Core.Memory.RingWindow;
+import Library.UI.Interaction.MotionDriver;
+import Library.UI.Layout.BoundingBox;
+import Library.UI.Layout.UIId;
+import Library.UI.Layout.UILayoutArena;
+import Library.UI.Layout.UILayoutStyle;
+import Library.UI.Layout.UISizing;
+import Library.UI.Native.App;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Scroll.IScrollItems;
+import Library.UI.Scroll.ScrollBody;
+import Library.UI.Scroll.ScrollRows;
+
+/// Supplies track headers and time-culled track lanes to a `VirtualTimeline`.
+interface IVirtualTimelineSource {
+	/// Stable key for `track`, preserved across track insertions and removals.
+	int trackKey(int track);
+	/// Declares the sticky track header content inside its opened element.
+	void buildTrackHeader(UILayoutArena layout, int track);
+	/// Records draw commands for `track`'s header element.
+	void recordTrackHeader(UILayoutArena layout, UIRenderCommandBuffer commands, int track, int element);
+	/// Declares `track`'s lane content for the culled horizontal time window `[visibleStart, visibleEnd]`.
+	void buildTrackLane(UILayoutArena layout, int track, double visibleStart, double visibleEnd);
+	/// Records draw commands for `track`'s lane over `[visibleStart, visibleEnd]` at `pixelsPerUnit` horizontal zoom.
+	void recordTrackLane(UILayoutArena layout, UIRenderCommandBuffer commands, int track, int element, double visibleStart, double visibleEnd, double pixelsPerUnit);
+}
+
+/// Optional timeline ruler builder and recorder drawn above the track lanes.
+interface IVirtualTimelineRuler {
+	/// Declares ruler content inside its opened element for `[visibleStart, visibleEnd]`.
+	void buildRuler(UILayoutArena layout, double visibleStart, double visibleEnd);
+	/// Records ruler ticks and playhead over `[visibleStart, visibleEnd]` at `pixelsPerUnit`.
+	void recordRuler(UILayoutArena layout, UIRenderCommandBuffer commands, int element, double visibleStart, double visibleEnd, double pixelsPerUnit, double playheadTime);
+}
+
+/// Virtualized 2D timeline with sticky track headers, optional sticky time ruler,
+/// cursor-anchored horizontal zoom, playhead tracking, and visibility hints.
+class VirtualTimeline {
+	private IVirtualTimelineSource _source;
+	private IVirtualTimelineRuler? _ruler = null;
+	private IScrollItemRevision? _revisions = null;
+	private ScrollReplayCache? _replay = null;
+	private int _trackCount = 0;
+	private double _timeStart = 0.0;
+	private double _timeDuration = 120.0;
+	private double _pixelsPerUnit = 64.0;
+	private double _minPixelsPerUnit = 4.0;
+	private double _maxPixelsPerUnit = 2048.0;
+	private double _playheadTime = 0.0;
+	private double _laneViewportWidth = 600.0;
+	private double _lastRecordVisStart = -1.0;
+	private double _lastRecordVisEnd = -1.0;
+	private double _lastRecordPpu = -1.0;
+	private UILayoutStyle _bodyContainerStyle;
+	private UILayoutStyle _rowStyle;
+	/// Timeline container identity.
+	public UIId id;
+	/// Virtual row engine managing tracks, heights, and 2D scroll physics.
+	public ScrollRows rows;
+	/// Outer timeline container layout style.
+	public UILayoutStyle style;
+	/// Width of the sticky left track-header column in logical points (`0` hides headers).
+	public float headerWidth = 180.0f;
+	/// Height of the sticky top time ruler in logical points (`0` hides ruler).
+	public float rulerHeight = 28.0f;
+	/// Extra horizontal margin in time units included on each side of the culled window.
+	public double timeOverscan = 1.0;
+
+	/// Creates an empty virtual timeline with `source` and estimated `trackHeight`.
+	///
+	/// @param id container identity
+	/// @param source track header and lane provider
+	/// @param driver motion driver for 2D scrolling
+	/// @param trackHeight estimated track height in logical points
+	public VirtualTimeline(UIId id, IVirtualTimelineSource source, MotionDriver driver, double trackHeight = 72.0) {
+		self.id = id;
+		self._source = source;
+		var autoRev = (IScrollItemRevision?)source;
+		if (autoRev != null) {
+			self._revisions = autoRev;
+			self._replay = ScrollReplayCache();
+		}
+		self.rows = ScrollRows(driver, trackHeight, true);
+		self.style = UILayoutStyle.column().withSize(UISizing.grow(), UISizing.grow()).withClip(true, true);
+		self._bodyContainerStyle = UILayoutStyle.column().withSize(UISizing.grow(), UISizing.grow()).withClip(true, true);
+		self._rowStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fit());
+	}
+
+	/// Installs or clears the optional sticky ruler renderer.
+	public void setRuler(IVirtualTimelineRuler? ruler) { self._ruler = ruler; }
+
+	/// Number of tracks in the timeline.
+	public int trackCount {
+		get { return self._trackCount; }
+	}
+
+	/// Sets the total number of tracks.
+	public void setTrackCount(int count) {
+		self._trackCount = count > 0 ? count : 0;
+		self.rows.resize(self._trackCount);
+	}
+
+	/// Inserts `count` tracks before `index`, preserving scroll anchor.
+	public void insertTracks(int index, int count) {
+		self.rows.insert(index, count);
+		self._trackCount += count;
+	}
+
+	/// Removes `count` tracks starting at `index`, preserving scroll anchor.
+	public void removeTracks(int index, int count) {
+		self.rows.remove(index, count);
+		self._trackCount -= count;
+	}
+
+	/// Sets the logical timeline domain `[start, start + duration]`.
+	public void setTimeRange(double start, double duration) {
+		self._timeStart = Math.isFinite(start) ? start : 0.0;
+		self._timeDuration = duration > 0.0 && Math.isFinite(duration) ? duration : 1.0;
+		self.syncHorizontalLengths();
+	}
+
+	/// Horizontal start of the timeline domain.
+	public double timeStart {
+		get { return self._timeStart; }
+	}
+
+	/// Total duration of the timeline domain.
+	public double timeDuration {
+		get { return self._timeDuration; }
+	}
+
+	/// Horizontal zoom scale in logical points per time unit.
+	public double pixelsPerUnit {
+		get { return self._pixelsPerUnit; }
+	}
+
+	/// Sets minimum and maximum allowed horizontal zoom in points per time unit.
+	public void setZoomLimits(double minPpu, double maxPpu) {
+		self._minPixelsPerUnit = minPpu > 0.1 ? minPpu : 0.1;
+		self._maxPixelsPerUnit = maxPpu > self._minPixelsPerUnit ? maxPpu : self._minPixelsPerUnit * 16.0;
+		self.setPixelsPerUnit(self._pixelsPerUnit);
+	}
+
+	/// Sets horizontal zoom scale directly, clamped to configured zoom limits.
+	public void setPixelsPerUnit(double ppu) {
+		if (!Math.isFinite(ppu)) { return; }
+		double clamped = Math.maxDouble(self._minPixelsPerUnit, Math.minDouble(self._maxPixelsPerUnit, ppu));
+		if (clamped == self._pixelsPerUnit) { return; }
+		self._pixelsPerUnit = clamped;
+		self.syncHorizontalLengths();
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Zooms horizontally by `factor` while keeping the time point under `laneViewportX` stationary.
+	///
+	/// @param factor multiplicative zoom factor (`> 1` zooms in, `< 1` zooms out)
+	/// @param laneViewportX horizontal coordinate relative to the lane viewport left edge
+	public void zoomAround(double factor, double laneViewportX) {
+		if (!Math.isFinite(factor) || factor <= 0.0) { return; }
+		double anchorX = laneViewportX >= 0.0 ? laneViewportX : 0.0;
+		double anchorTime = self.xToTime(anchorX);
+		double nextPpu = Math.maxDouble(self._minPixelsPerUnit, Math.minDouble(self._maxPixelsPerUnit, self._pixelsPerUnit * factor));
+		if (nextPpu == self._pixelsPerUnit) { return; }
+		self._pixelsPerUnit = nextPpu;
+		self.syncHorizontalLengths();
+		double nextOffset = (anchorTime - self._timeStart) * nextPpu - anchorX;
+		double maxOff = self.rows.body.horizontal.maximum;
+		if (nextOffset < 0.0) { nextOffset = 0.0; }
+		if (nextOffset > maxOff) { nextOffset = maxOff; }
+		self.rows.body.horizontal.jumpTo(nextOffset);
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Converts a timeline coordinate `time` to horizontal offset relative to the lane viewport left edge.
+	public double timeToX(double time) { return (time - self._timeStart) * self._pixelsPerUnit - self.rows.body.offsetX; }
+
+	/// Converts a lane-viewport horizontal coordinate `viewportX` to timeline time.
+	public double xToTime(double viewportX) { return self._timeStart + (viewportX + self.rows.body.offsetX) / self._pixelsPerUnit; }
+
+	/// First visible time coordinate (including `timeOverscan` lead margin).
+	public double visibleTimeStart() {
+		double t = self.xToTime(0.0) - self.timeOverscan;
+		return t < self._timeStart ? self._timeStart : t;
+	}
+
+	/// End visible time coordinate (including `timeOverscan` trailing margin).
+	public double visibleTimeEnd() {
+		double maxEnd = self._timeStart + self._timeDuration;
+		double t = self.xToTime(self._laneViewportWidth) + self.timeOverscan;
+		return t > maxEnd ? maxEnd : t;
+	}
+
+	/// Current playhead time.
+	public double playheadTime {
+		get { return self._playheadTime; }
+	}
+
+	/// Moves the playhead to `time`, optionally scrolling horizontally to keep it in view.
+	public void setPlayhead(double time, bool follow = false) {
+		double maxEnd = self._timeStart + self._timeDuration;
+		self._playheadTime = Math.maxDouble(self._timeStart, Math.minDouble(maxEnd, time));
+		if (follow) {
+			double px = self.timeToX(self._playheadTime);
+			if (px < 0.0 || px > self._laneViewportWidth) {
+				self.scrollToTime(self._playheadTime, SCROLL_ALIGN_CENTER, false);
+			}
+		}
+	}
+
+	/// Scrolls horizontally so `time` sits at `alignment`.
+	public void scrollToTime(double time, ScrollAlignment alignment = SCROLL_ALIGN_START, bool animated = true) {
+		self.syncHorizontalLengths();
+		double pos = (time - self._timeStart) * self._pixelsPerUnit;
+		double target = self.rows.body.horizontalTarget(pos, 1.0, alignment);
+		self.rows.body.scrollTo(target, self.rows.body.offsetY, animated);
+	}
+
+	/// Scrolls vertically so `track` sits at `alignment`.
+	public void scrollToTrack(int track, ScrollAlignment alignment = SCROLL_ALIGN_START, bool animated = true) {
+		self.rows.scrollToRow(track, alignment, animated);
+	}
+
+	/// Installs or clears the visibility observer notified when the built track window moves.
+	public void setVisibilityObserver(IScrollVisibility? observer) { self.rows.setVisibilityObserver(observer); }
+
+	/// Returns the sliding visible + overscan track window with direction, velocity and generation.
+	public RingWindow visibleWindow() { return self.rows.visibleWindow(); }
+
+	/// Installs or clears a per-track revision source enabling lane replay when time window and zoom are unchanged.
+	public void setRevisionSource(IScrollItemRevision? revisions) {
+		self._revisions = revisions;
+		if (revisions != null && self._replay == null) { self._replay = ScrollReplayCache(); }
+		var replay = self._replay;
+		if (replay != null) { replay.invalidateAll(); }
+	}
+
+	/// Number of tracks replayed from cache without invoking `recordTrackHeader`/`recordTrackLane`.
+	public int replayedTracks {
+		get { var r = self._replay; return r != null ? r.replayedItems : 0; }
+	}
+
+	/// Number of tracks freshly recorded while replay caching is active.
+	public int recordedTracks {
+		get { var r = self._replay; return r != null ? r.recordedItems : 0; }
+	}
+
+	/// Number of tracks built in the latest frame.
+	public int builtCount {
+		get { return self.rows.builtCount; }
+	}
+
+	/// First track built in the latest frame.
+	public int firstBuilt {
+		get { return self.rows.first; }
+	}
+
+	/// Element identity for `track`.
+	public UIId trackId(int track) { return UIIds.child(self.id, "track", self._source.trackKey(track)); }
+
+	/// Element identity for `track`'s sticky header.
+	public UIId trackHeaderId(int track) { return UIIds.child(self.trackId(track), "hdr"); }
+
+	/// Element identity for `track`'s time lane.
+	public UIId trackLaneId(int track) { return UIIds.child(self.trackId(track), "lane"); }
+
+	private UIId bodyId() { return UIIds.child(self.id, "tracks"); }
+
+	private UIId rulerId() { return UIIds.child(self.id, "ruler"); }
+
+	private void syncHorizontalLengths() {
+		double contentW = self._timeDuration * self._pixelsPerUnit;
+		if (contentW < self._laneViewportWidth) { contentW = self._laneViewportWidth; }
+		self.rows.contentWidthOverride = contentW;
+		self.rows.horizontalViewportOverride = self._laneViewportWidth;
+		self.rows.body.setLengths(contentW, self.rows.contentHeight, self._laneViewportWidth, self.rows.viewportHeight > 0.0 ? self.rows.viewportHeight : (double)self.rows.initialViewport);
+	}
+
+	/// Builds the sticky ruler and visible tracks (headers + time-culled lanes) into `layout`.
+	public int build(UILayoutArena layout) {
+		int previous = layout.find(self.id);
+		float totalW = previous >= 0 ? layout.box(previous).width : self.rows.initialViewport;
+		if (totalW <= 0.0f) { totalW = self.rows.initialViewport; }
+		float hdrW = self.headerWidth > 0.0f ? self.headerWidth : 0.0f;
+		float laneW = totalW - hdrW;
+		if (laneW < 1.0f) { laneW = 1.0f; }
+		self._laneViewportWidth = (double)laneW;
+		double contentW = self._timeDuration * self._pixelsPerUnit;
+		if (contentW < self._laneViewportWidth) { contentW = self._laneViewportWidth; }
+		self.rows.contentWidthOverride = contentW;
+		self.rows.horizontalViewportOverride = self._laneViewportWidth;
+
+		int outer = layout.open(self.id, self.style);
+		UIId tracksId = self.bodyId();
+		self.rows.begin(layout, tracksId);
+
+		double visStart = self.visibleTimeStart();
+		double visEnd = self.visibleTimeEnd();
+
+		if (self.rulerHeight > 0.0f) {
+			layout.open(UIIds.child(self.id, "rulerRow"), UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fixed(self.rulerHeight)));
+			if (hdrW > 0.0f) {
+				layout.leaf(UIIds.child(self.id, "corner"), UILayoutStyle.row().withSize(UISizing.fixed(hdrW), UISizing.fixed(self.rulerHeight)));
+			}
+			layout.open(self.rulerId(), UILayoutStyle.row().withSize(UISizing.fixed(laneW), UISizing.fixed(self.rulerHeight)).withClip(true, true));
+			var ruler = self._ruler;
+			if (ruler != null) { ruler.buildRuler(layout, visStart, visEnd); }
+			layout.close();
+			layout.close();
+		}
+
+		self.rows.openBody(layout, tracksId, self._bodyContainerStyle);
+		/* Track rows themselves do not shift horizontally so sticky headers stay pinned on the left. */
+		double shiftY = self.rows.body.offsetY - (self.rows.first < self.rows.end ? self.rows.extents.offsetOf(self.rows.first) : 0.0);
+		layout.scroll(0.0f, (float)shiftY);
+		for (int track = self.rows.first; track < self.rows.end; track++) {
+			UIId tId = self.trackId(track);
+			layout.open(tId, self._rowStyle);
+			if (hdrW > 0.0f) {
+				layout.open(self.trackHeaderId(track), UILayoutStyle.column().withSize(UISizing.fixed(hdrW), UISizing.fit()).withClip(true, false));
+				self._source.buildTrackHeader(layout, track);
+				layout.close();
+			}
+			layout.open(self.trackLaneId(track), UILayoutStyle.column().withSize(UISizing.fixed(laneW), UISizing.fit()).withClip(true, false));
+			self._source.buildTrackLane(layout, track, visStart, visEnd);
+			layout.close();
+			layout.close();
+			self.rows.built(track, tId);
+		}
+		self.rows.closeBody(layout);
+		layout.close();
+		layout.close();
+		return outer;
+	}
+
+	/// Records the ruler and visible track headers + lanes into `commands`, replaying unchanged tracks when revisions are set and the horizontal time window is unchanged.
+	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) {
+		double visStart = self.visibleTimeStart();
+		double visEnd = self.visibleTimeEnd();
+		var revisions = self._revisions;
+		var replay = self._replay;
+		if (replay != null && (visStart != self._lastRecordVisStart || visEnd != self._lastRecordVisEnd || self._pixelsPerUnit != self._lastRecordPpu)) {
+			replay.invalidateAll();
+			self._lastRecordVisStart = visStart;
+			self._lastRecordVisEnd = visEnd;
+			self._lastRecordPpu = self._pixelsPerUnit;
+		}
+		var ruler = self._ruler;
+		if (ruler != null && self.rulerHeight > 0.0f) {
+			int rulerEl = layout.find(self.rulerId());
+			if (rulerEl >= 0) {
+				commands.clipBegin(layout.box(rulerEl));
+				ruler.recordRuler(layout, commands, rulerEl, visStart, visEnd, self._pixelsPerUnit, self._playheadTime);
+				commands.clipEnd();
+			}
+		}
+		int body = layout.find(self.bodyId());
+		if (body < 0) { return; }
+		commands.clipBegin(layout.box(body));
+		for (int built = 0; built < self.rows.builtCount; built++) {
+			int track = self.rows.builtRow(built);
+			int rowEl = layout.find(self.rows.builtId(built));
+			if (rowEl < 0) { continue; }
+			if (revisions != null && replay != null) {
+				int key = self._source.trackKey(track);
+				long long rev = revisions.itemRevision(track);
+				BoundingBox box = layout.box(rowEl);
+				if (replay.tryReplay(commands, key, rev, box)) { continue; }
+				int before = commands.length;
+				if (self.headerWidth > 0.0f) {
+					int hdrEl = layout.find(self.trackHeaderId(track));
+					if (hdrEl >= 0) {
+						commands.clipBegin(layout.box(hdrEl));
+						self._source.recordTrackHeader(layout, commands, track, hdrEl);
+						commands.clipEnd();
+					}
+				}
+				int laneEl = layout.find(self.trackLaneId(track));
+				if (laneEl >= 0) {
+					commands.clipBegin(layout.box(laneEl));
+					self._source.recordTrackLane(layout, commands, track, laneEl, visStart, visEnd, self._pixelsPerUnit);
+					commands.clipEnd();
+				}
+				replay.capture(commands, before, commands.length - before, key, rev, box);
+			} else {
+				if (self.headerWidth > 0.0f) {
+					int hdrEl = layout.find(self.trackHeaderId(track));
+					if (hdrEl >= 0) {
+						commands.clipBegin(layout.box(hdrEl));
+						self._source.recordTrackHeader(layout, commands, track, hdrEl);
+						commands.clipEnd();
+					}
+				}
+				int laneEl = layout.find(self.trackLaneId(track));
+				if (laneEl >= 0) {
+					commands.clipBegin(layout.box(laneEl));
+					self._source.recordTrackLane(layout, commands, track, laneEl, visStart, visEnd, self._pixelsPerUnit);
+					commands.clipEnd();
+				}
+			}
+		}
+		commands.clipEnd();
+	}
+
+	/// Handles wheel and trackpad scrolling (vertical tracks + horizontal time).
+	public bool scroll(AppScrollEvent event) { return self.rows.body.scroll(event); }
+
+	/// Handles direct-touch drag scrolling over the timeline.
+	public bool pointer(AppPointerEvent event) { return self.rows.body.pointer(event); }
+
+	/// Handles keyboard scrolling over the timeline.
+	public bool key(AppKeyboardEvent event) { return self.rows.body.key(event); }
+}

@@ -1,0 +1,357 @@
+//! A virtualized append-only log viewer with bounded ring retention, level
+//! filtering, tail-follow pinning, visibility hints, and per-line command replay.
+//!
+//! Designed for compiler consoles, VM serial logs, and live telemetry feeds:
+//! appending lines is O(1), memory stays bounded when `maxEntries > 0`, and
+//! only visible lines plus `rows.overscan` are built each frame.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Memory.RingWindow;
+import Library.UI.Interaction.MotionDriver;
+import Library.UI.Layout.BoundingBox;
+import Library.UI.Layout.UIId;
+import Library.UI.Layout.UILayoutArena;
+import Library.UI.Layout.UILayoutStyle;
+import Library.UI.Layout.UISizing;
+import Library.UI.Layout.UITextStyle;
+import Library.UI.Native.App;
+import Library.UI.Render.UIRenderCommand;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Scroll.IScrollItems;
+import Library.UI.Scroll.ScrollBody;
+import Library.UI.Scroll.ScrollRows;
+
+/// One log entry stored inside a `VirtualLog`.
+class VirtualLogEntry {
+	/// Monotonic sequence number assigned on append (used as stable element key).
+	public int sequence;
+	/// Caller-defined severity level (for example `0 = info`, `1 = warn`, `2 = error`).
+	public int level;
+	/// Line text.
+	public string text;
+
+	/// Creates a log entry with sequence number, severity level, and line text.
+	public VirtualLogEntry(int sequence, int level, string text) {
+		self.sequence = sequence;
+		self.level = level;
+		self.text = text;
+	}
+}
+
+/// Optional custom row builder and recorder for `VirtualLog`.
+interface IVirtualLogRenderer {
+	/// Declares line content inside its opened row element.
+	void buildLine(UILayoutArena layout, int visibleIndex, VirtualLogEntry entry);
+	/// Records draw commands for line `entry` from its solved row element.
+	void recordLine(UILayoutArena layout, UIRenderCommandBuffer commands, int visibleIndex, VirtualLogEntry entry, int element);
+}
+
+/// Virtualized append-only log viewer with bounded ring storage, level filter, and tail-follow pinning.
+class VirtualLog {
+	private Vector<VirtualLogEntry> _ring = [];
+	private int _ringHead = 0;
+	private int _ringCount = 0;
+	private int _maxEntries;
+	private int _nextSequence = 1;
+	private int _minLevel = 0;
+	private Vector<int> _filtered = [];
+	private bool _followTail = true;
+	private bool _needsTailSnap = false;
+	private IVirtualLogRenderer? _renderer = null;
+	private ScrollReplayCache _replay;
+	private UILayoutStyle _rowStyle;
+	/// Container identity.
+	public UIId id;
+	/// Virtual row engine managing line heights, anchoring, and scroll physics.
+	public ScrollRows rows;
+	/// Container layout style.
+	public UILayoutStyle style;
+	/// Default text style used when no custom `IVirtualLogRenderer` is installed.
+	public UITextStyle textStyle;
+	/// Default text colour used when no custom `IVirtualLogRenderer` is installed.
+	public Float4 textColor;
+
+	/// Creates an empty virtual log viewer.
+	///
+	/// @param id container identity
+	/// @param driver motion driver for scrolling
+	/// @param maxEntries ring buffer capacity (`0` for unbounded growth)
+	/// @param lineHeight estimated line height in logical points
+	public VirtualLog(UIId id, MotionDriver driver, int maxEntries = 100000, double lineHeight = 20.0) {
+		self.id = id;
+		self._maxEntries = maxEntries > 0 ? maxEntries : 0;
+		self._replay = ScrollReplayCache();
+		self.rows = ScrollRows(driver, lineHeight);
+		self.style = UILayoutStyle.column().withSize(UISizing.grow(), UISizing.grow()).withClip(true, true);
+		self._rowStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fit());
+		self.textStyle = UITextStyle(12.0f);
+		self.textColor = UIColors.hex(0xFFFFFFFF);
+	}
+
+	/// Installs or clears an optional custom line renderer.
+	public void setRenderer(IVirtualLogRenderer? renderer) {
+		self._renderer = renderer;
+		self._replay.invalidateAll();
+	}
+
+	/// Whether new appended lines automatically keep the viewport pinned to the bottom.
+	public bool followTail {
+		get { return self._followTail; }
+		set {
+			self._followTail = value;
+			if (value) { self._needsTailSnap = true; }
+		}
+	}
+
+	/// Re-enables tail-follow pinning and scrolls immediately to the newest line.
+	public void jumpToTail() {
+		self._followTail = true;
+		self._needsTailSnap = true;
+		int count = self.visibleCount;
+		if (count > 0) {
+			self.rows.scrollToRow(count - 1, SCROLL_ALIGN_END, false);
+		}
+	}
+
+	/// Total entries currently retained in the log (before level filtering).
+	public int totalCount {
+		get { return self._ringCount; }
+	}
+
+	/// Number of entries currently visible after applying `minLevel`.
+	public int visibleCount {
+		get { return self._minLevel <= 0 ? self._ringCount : self._filtered.length; }
+	}
+
+	/// Current minimum severity level filter (`0` shows all entries).
+	public int minLevel {
+		get { return self._minLevel; }
+	}
+
+	/// Updates the minimum severity level filter and rebuilds the visible index.
+	public void setMinLevel(int level) {
+		int clamped = level > 0 ? level : 0;
+		if (clamped == self._minLevel) { return; }
+		self._minLevel = clamped;
+		self.rebuildFilter();
+	}
+
+	private int storageIndex(int logicalIndex) {
+		if (self._maxEntries <= 0) { return logicalIndex; }
+		return (self._ringHead + logicalIndex) % self._maxEntries;
+	}
+
+	private void rebuildFilter() {
+		self._filtered.clear();
+		if (self._minLevel > 0) {
+			for (int i = 0; i < self._ringCount; i++) {
+				var entry = self._ring.get(self.storageIndex(i));
+				if (entry.level >= self._minLevel) { self._filtered.push(entry.sequence); }
+			}
+		}
+		self.rows.resize(self.visibleCount);
+		self.rows.extents.clearMeasurements();
+		self._replay.invalidateAll();
+		if (self._followTail) { self._needsTailSnap = true; }
+	}
+
+	/// Appends one log line in O(1), evicting the oldest line when `maxEntries` is reached.
+	///
+	/// @param text log line text
+	/// @param level severity level (default `0`)
+	/// @returns monotonic sequence number assigned to the entry
+	public int append(string text, int level = 0) {
+		int seq = self._nextSequence++;
+		bool evicted = false;
+		int evictedLevel = 0;
+		if (self._maxEntries > 0) {
+			if (self._ringCount < self._maxEntries) {
+				if (self._ring.length < self._maxEntries) {
+					self._ring.push(VirtualLogEntry(seq, level, text));
+				} else {
+					var slot = self._ring.get(self.storageIndex(self._ringCount));
+					slot.sequence = seq;
+					slot.level = level;
+					slot.text = text;
+				}
+				self._ringCount++;
+			} else {
+				var old = self._ring.get(self._ringHead);
+				evicted = true;
+				evictedLevel = old.level;
+				old.sequence = seq;
+				old.level = level;
+				old.text = text;
+				self._ringHead = (self._ringHead + 1) % self._maxEntries;
+			}
+		} else {
+			self._ring.push(VirtualLogEntry(seq, level, text));
+			self._ringCount++;
+		}
+
+		if (self._minLevel <= 0) {
+			if (evicted) {
+				self.rows.remove(0, 1);
+				self.rows.insert(self._ringCount - 1, 1);
+			} else {
+				self.rows.insert(self._ringCount - 1, 1);
+			}
+		} else {
+			if (evicted && evictedLevel >= self._minLevel && self._filtered.length > 0) {
+				self._filtered.remove(0);
+				self.rows.remove(0, 1);
+			}
+			if (level >= self._minLevel) {
+				self._filtered.push(seq);
+				self.rows.insert(self._filtered.length - 1, 1);
+			}
+		}
+		if (self._followTail) { self._needsTailSnap = true; }
+		return seq;
+	}
+
+	/// Removes every retained log entry and resets scroll position.
+	public void clear() {
+		self._ring.clear();
+		self._ringHead = 0;
+		self._ringCount = 0;
+		self._filtered.clear();
+		self.rows.resize(0);
+		self.rows.body.vertical.jumpTo(0.0);
+		self._replay.invalidateAll();
+		self._needsTailSnap = false;
+	}
+
+	/// Returns the entry at visible row `visibleIndex`.
+	public VirtualLogEntry entryAt(int visibleIndex) {
+		if (self._minLevel <= 0) { return self._ring.get(self.storageIndex(visibleIndex)); }
+		int seq = self._filtered.get(visibleIndex);
+		int firstSeq = self._ringCount > 0 ? self._ring.get(self.storageIndex(0)).sequence : 0;
+		int offset = seq - firstSeq;
+		if (offset >= 0 && offset < self._ringCount) {
+			return self._ring.get(self.storageIndex(offset));
+		}
+		return self._ring.get(self.storageIndex(0));
+	}
+
+	/// Returns the text of visible row `visibleIndex`.
+	public string lineText(int visibleIndex) { return self.entryAt(visibleIndex).text; }
+
+	/// Returns the level of visible row `visibleIndex`.
+	public int lineLevel(int visibleIndex) { return self.entryAt(visibleIndex).level; }
+
+	/// Returns the stable sequence number of visible row `visibleIndex`.
+	public int lineSequence(int visibleIndex) { return self.entryAt(visibleIndex).sequence; }
+
+	/// Installs or clears the visibility observer notified when the built line window moves.
+	public void setVisibilityObserver(IScrollVisibility? observer) { self.rows.setVisibilityObserver(observer); }
+
+	/// Returns the sliding visible + overscan line window with direction, velocity and generation.
+	public RingWindow visibleWindow() { return self.rows.visibleWindow(); }
+
+	/// Number of lines replayed from cache without calling `recordLine`.
+	public int replayedLines {
+		get { return self._replay.replayedItems; }
+	}
+
+	/// Number of lines freshly recorded via `recordLine`.
+	public int recordedLines {
+		get { return self._replay.recordedItems; }
+	}
+
+	/// Number of lines built in the latest frame.
+	public int builtCount {
+		get { return self.rows.builtCount; }
+	}
+
+	/// First line built in the latest frame.
+	public int firstBuilt {
+		get { return self.rows.first; }
+	}
+
+	/// Element identity for visible row `visibleIndex`, keyed by its stable sequence number.
+	public UIId lineId(int visibleIndex) { return UIIds.child(self.id, "line", self.entryAt(visibleIndex).sequence); }
+
+	/// Builds visible log lines into `layout`, snapping to tail when `followTail` is active.
+	public int build(UILayoutArena layout) {
+		if (self._followTail && self._needsTailSnap && self.visibleCount > 0) {
+			self.rows.scrollToRow(self.visibleCount - 1, SCROLL_ALIGN_END, false);
+			self._needsTailSnap = false;
+		}
+		self.rows.begin(layout, self.id);
+		int element = self.rows.openBody(layout, self.id, self.style);
+		var renderer = self._renderer;
+		for (int row = self.rows.first; row < self.rows.end; row++) {
+			VirtualLogEntry entry = self.entryAt(row);
+			UIId lId = UIIds.child(self.id, "line", entry.sequence);
+			layout.open(lId, self._rowStyle);
+			if (renderer != null) {
+				renderer.buildLine(layout, row, entry);
+			} else {
+				layout.text(UIIds.child(lId, "txt"), entry.text, self.textStyle);
+			}
+			layout.close();
+			self.rows.built(row, lId);
+		}
+		self.rows.closeBody(layout);
+		layout.close();
+		return element;
+	}
+
+	/// Records visible log lines into `commands`, replaying unchanged immutable entries from cache.
+	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) {
+		int container = layout.find(self.id);
+		if (container < 0) { return; }
+		commands.clipBegin(layout.box(container));
+		var renderer = self._renderer;
+		for (int built = 0; built < self.rows.builtCount; built++) {
+			int element = layout.find(self.rows.builtId(built));
+			if (element < 0) { continue; }
+			int row = self.rows.builtRow(built);
+			VirtualLogEntry entry = self.entryAt(row);
+			BoundingBox box = layout.box(element);
+			if (self._replay.tryReplay(commands, entry.sequence, (long long)entry.sequence, box)) { continue; }
+			int before = commands.length;
+			if (renderer != null) {
+				renderer.recordLine(layout, commands, row, entry, element);
+			} else {
+				int txtEl = layout.find(UIIds.child(self.rows.builtId(built), "txt"));
+				if (txtEl >= 0) { commands.textElement(layout, txtEl, self.textColor); }
+			}
+			self._replay.capture(commands, before, commands.length - before, entry.sequence, (long long)entry.sequence, box);
+		}
+		commands.clipEnd();
+	}
+
+	/// Handles wheel and trackpad scrolling; scrolling upward disengages `followTail`, reaching bottom re-engages it.
+	public bool scroll(AppScrollEvent event) {
+		bool handled = self.rows.body.scroll(event);
+		if (handled) {
+			double maxOff = self.rows.body.vertical.maximum;
+			double resting = self.rows.body.vertical.restingOffset();
+			if (resting < maxOff - 4.0) { self._followTail = false; }
+			else if (maxOff > 0.0) { self._followTail = true; }
+		}
+		return handled;
+	}
+
+	/// Handles direct-touch drag scrolling and updates `followTail` when dragged off bottom.
+	public bool pointer(AppPointerEvent event) {
+		bool handled = self.rows.body.pointer(event);
+		if (handled && self.rows.body.vertical.restingOffset() < self.rows.body.vertical.maximum - 4.0) {
+			self._followTail = false;
+		}
+		return handled;
+	}
+
+	/// Handles keyboard scrolling over the log.
+	public bool key(AppKeyboardEvent event) {
+		bool handled = self.rows.body.key(event);
+		if (handled) {
+			double maxOff = self.rows.body.vertical.maximum;
+			self._followTail = self.rows.body.vertical.restingOffset() >= maxOff - 4.0;
+		}
+		return handled;
+	}
+}

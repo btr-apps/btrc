@@ -1,0 +1,583 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Core.Memory.RingWindow;
+import Library.Testing.Expect;
+import Library.UI.Interaction.MotionDriver;
+import Library.UI.Layout;
+import Library.UI.Native.App;
+import Library.UI.Render.UIRenderCommand;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Scroll;
+
+class VisibilitySpy implements IScrollVisibility {
+	public int calls = 0;
+	public long long lastFirst = -1ll;
+	public long long lastEnd = -1ll;
+	public int lastDirection = 0;
+	public int lastGeneration = 0;
+	public long long lastEnteredHighCount = 0ll;
+	public long long lastLeftLowCount = 0ll;
+
+	public void visibleChanged(RingWindow window) {
+		self.calls++;
+		self.lastFirst = window.first;
+		self.lastEnd = window.end;
+		self.lastDirection = window.direction;
+		self.lastGeneration = window.generation;
+		self.lastEnteredHighCount = window.enteredHighEnd - window.enteredHigh;
+		self.lastLeftLowCount = window.leftLowEnd - window.leftLow;
+	}
+}
+
+class ReplayListItems implements IScrollItems, IScrollItemRevision {
+	public UILayoutStyle rowStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fixed(40.0f));
+	public int recordCalls = 0;
+	public int dirtyRow = -1;
+	public long long dirtyRev = 1ll;
+
+	public int itemKey(int index) { return index; }
+
+	public long long itemRevision(int index) { return index == self.dirtyRow ? self.dirtyRev : 1ll; }
+
+	public void buildItem(UILayoutArena layout, int index) { layout.leaf(UIIds.none(), self.rowStyle); }
+
+	public void recordItem(UILayoutArena layout, UIRenderCommandBuffer commands, int index, int element) {
+		self.recordCalls++;
+		commands.rectangle(layout.box(element), UIColors.hex(0x336699FF));
+	}
+}
+
+class ReplayGridItems implements IScrollItems, IScrollItemRevision {
+	public UILayoutStyle tileStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fixed(80.0f));
+	public int recordCalls = 0;
+
+	public int itemKey(int index) { return index; }
+
+	public long long itemRevision(int index) { return 1ll; }
+
+	public void buildItem(UILayoutArena layout, int index) { layout.leaf(UIIds.none(), self.tileStyle); }
+
+	public void recordItem(UILayoutArena layout, UIRenderCommandBuffer commands, int index, int element) {
+		self.recordCalls++;
+		commands.rectangle(layout.box(element), UIColors.hex(0x557799FF));
+	}
+}
+
+class TableSource implements IVirtualTableSource, IScrollItemRevision {
+	public UILayoutStyle hdrStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fixed(32.0f));
+	public UILayoutStyle cellStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fixed(28.0f));
+	public int recordCellCalls = 0;
+
+	public int rowKey(int row) { return row; }
+
+	public long long itemRevision(int index) { return 1ll; }
+
+	public void buildHeaderCell(UILayoutArena layout, int column, TableSortDirection sort) { layout.leaf(UIIds.none(), self.hdrStyle); }
+
+	public void recordHeaderCell(UILayoutArena layout, UIRenderCommandBuffer commands, int column, int element, TableSortDirection sort) {
+		commands.rectangle(layout.box(element), UIColors.hex(0x222226FF));
+	}
+
+	public void buildCell(UILayoutArena layout, int row, int column) { layout.leaf(UIIds.none(), self.cellStyle); }
+
+	public void recordCell(UILayoutArena layout, UIRenderCommandBuffer commands, int row, int column, int element) {
+		self.recordCellCalls++;
+		commands.rectangle(layout.box(element), UIColors.hex(0x44444AFF));
+	}
+}
+
+class TreeSource implements IVirtualTreeSource, IScrollItemRevision {
+	public UILayoutStyle nodeStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fixed(24.0f));
+	public int recordCalls = 0;
+
+	/* Roots: 0..99. Children of root r: 1000 + r*10 + c (c in 0..4).
+	 * Grandchildren of child (1000 + r*10 + c): 10000 + (r*10 + c)*10 + g (g in 0..2). */
+	public int rootCount() { return 100; }
+
+	public int rootNode(int index) { return index; }
+
+	public int childCount(int nodeId) {
+		if (nodeId < 100) { return 5; }
+		if (nodeId >= 1000 && nodeId < 2000) { return 3; }
+		return 0;
+	}
+
+	public int childNode(int nodeId, int index) {
+		if (nodeId < 100) { return 1000 + nodeId * 10 + index; }
+		return 10000 + (nodeId - 1000) * 10 + index;
+	}
+
+	public long long itemRevision(int index) { return 1ll; }
+
+	public void buildNode(UILayoutArena layout, int nodeId, int depth, bool hasChildren, bool expanded) {
+		layout.leaf(UIIds.child(UIIds.of("treeLeaf"), "n", nodeId), self.nodeStyle);
+	}
+
+	public void recordNode(UILayoutArena layout, UIRenderCommandBuffer commands, int nodeId, int depth, bool hasChildren, bool expanded, int element) {
+		self.recordCalls++;
+		commands.rectangle(layout.box(element), UIColors.hex(0x2E3440FF));
+	}
+}
+
+class TimelineSource implements IVirtualTimelineSource, IVirtualTimelineRuler, IScrollItemRevision {
+	public UILayoutStyle hdrStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fixed(60.0f));
+	public UILayoutStyle laneStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fixed(60.0f));
+	public UILayoutStyle rulerStyle = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.fixed(24.0f));
+	public double lastVisStart = 0.0;
+	public double lastVisEnd = 0.0;
+	public int recordLaneCalls = 0;
+	public int recordRulerCalls = 0;
+
+	public int trackKey(int track) { return track; }
+
+	public long long itemRevision(int index) { return 1ll; }
+
+	public void buildTrackHeader(UILayoutArena layout, int track) { layout.leaf(UIIds.none(), self.hdrStyle); }
+
+	public void recordTrackHeader(UILayoutArena layout, UIRenderCommandBuffer commands, int track, int element) {
+		commands.rectangle(layout.box(element), UIColors.hex(0x252529FF));
+	}
+
+	public void buildTrackLane(UILayoutArena layout, int track, double visibleStart, double visibleEnd) {
+		self.lastVisStart = visibleStart;
+		self.lastVisEnd = visibleEnd;
+		layout.leaf(UIIds.none(), self.laneStyle);
+	}
+
+	public void recordTrackLane(UILayoutArena layout, UIRenderCommandBuffer commands, int track, int element, double visibleStart, double visibleEnd, double pixelsPerUnit) {
+		self.recordLaneCalls++;
+		commands.rectangle(layout.box(element), UIColors.hex(0x1E2228FF));
+	}
+
+	public void buildRuler(UILayoutArena layout, double visibleStart, double visibleEnd) {
+		layout.leaf(UIIds.none(), self.rulerStyle);
+	}
+
+	public void recordRuler(UILayoutArena layout, UIRenderCommandBuffer commands, int element, double visibleStart, double visibleEnd, double pixelsPerUnit, double playheadTime) {
+		self.recordRulerCalls++;
+		commands.rectangle(layout.box(element), UIColors.hex(0x18181CFF));
+	}
+}
+
+void stepList(MotionDriver driver, UILayoutArena layout, VirtualList list) {
+	driver.clock.advance(1.0 / 120.0);
+	driver.beginFrame();
+	layout.beginFrame(320.0f, 240.0f);
+	list.build(layout);
+	layout.endFrame();
+}
+
+void testVisibilityAndReplay() {
+	var items = ReplayListItems();
+	var spy = VisibilitySpy();
+	var driver = MotionDriver();
+	driver.clock.setTime(0.0);
+	var list = VirtualList(UIIds.of("vlist"), items, driver, 40.0);
+	list.setVisibilityObserver(spy);
+	list.setCount(1000000);
+	var layout = UILayoutArena();
+	var commands = UIRenderCommandBuffer();
+
+	for (int f = 0; f < 3; f++) { stepList(driver, layout, list); }
+	Expect.isTrue(spy.calls >= 1);
+	Expect.isTrue(spy.lastFirst == 0ll && spy.lastEnd == (long long)list.builtCount);
+	Expect.isTrue(spy.lastGeneration >= 1);
+
+	commands.reset();
+	list.record(layout, commands);
+	int initialRec = items.recordCalls;
+	Expect.isTrue(initialRec == list.builtCount);
+	Expect.isTrue(list.replayedItems == 0);
+
+	/* Second identical record must replay 100% of built items without invoking recordItem. */
+	commands.reset();
+	list.record(layout, commands);
+	Expect.isTrue(items.recordCalls == initialRec);
+	Expect.isTrue(list.replayedItems == list.builtCount);
+
+	/* Bumping revision of a single visible item re-records only that item. */
+	items.dirtyRow = 2;
+	items.dirtyRev = 2ll;
+	commands.reset();
+	list.record(layout, commands);
+	Expect.isTrue(items.recordCalls == initialRec + 1);
+	Expect.isTrue(list.replayedItems == list.builtCount * 2 - 1);
+
+	/* Scrolling down 2 rows shifts boxes and moves RingWindow forward; overlapping items replay with translated Y! */
+	int callsBeforeScroll = spy.calls;
+	int recBeforeScroll = items.recordCalls;
+	list.scrollToItem(2, SCROLL_ALIGN_START, false);
+	stepList(driver, layout, list);
+	stepList(driver, layout, list);
+	Expect.isTrue(spy.calls > callsBeforeScroll);
+	Expect.isTrue(spy.lastDirection > 0);
+	Expect.isTrue(spy.lastEnteredHighCount > 0ll);
+
+	commands.reset();
+	list.record(layout, commands);
+	int newlyRecorded = items.recordCalls - recBeforeScroll;
+	Expect.isTrue(newlyRecorded > 0 && newlyRecorded < list.builtCount);
+	/* Verify the first recorded rectangle after clipBegin matches solved box.y of firstBuilt. */
+	int firstEl = layout.find(list.itemId(list.firstBuilt));
+	Expect.isTrue(firstEl >= 0 && commands.length >= 2);
+	float expectedY = layout.box(firstEl).y;
+	float recordedY = commands.command(1).box.y;
+	Expect.isTrue(Math.absDouble((double)(recordedY - expectedY)) < 0.01);
+
+	/* VirtualGrid visibility reports item indices and replays unchanged tiles. */
+	var gItems = ReplayGridItems();
+	var gSpy = VisibilitySpy();
+	var grid = VirtualGrid(UIIds.of("vgrid"), gItems, driver, 80.0f, 80.0);
+	grid.setVisibilityObserver(gSpy);
+	grid.setCount(100000);
+	var gLayout = UILayoutArena();
+	for (int f = 0; f < 3; f++) {
+		driver.clock.advance(1.0 / 120.0);
+		driver.beginFrame();
+		gLayout.beginFrame(320.0f, 240.0f);
+		grid.build(gLayout);
+		gLayout.endFrame();
+	}
+	Expect.isTrue(gSpy.calls >= 1);
+	Expect.isTrue(gSpy.lastEnd == (long long)(grid.rows.builtCount * grid.columns));
+	commands.reset();
+	grid.record(gLayout, commands);
+	int gRec = gItems.recordCalls;
+	Expect.isTrue(gRec > 0);
+	commands.reset();
+	grid.record(gLayout, commands);
+	Expect.isTrue(gItems.recordCalls == gRec);
+	Expect.isTrue(grid.replayedItems == gRec);
+
+	/* LazyScrollPanel also notifies IScrollVisibility. */
+	var pSpy = VisibilitySpy();
+	var panel = LazyScrollPanel(UIIds.of("lazy"), driver, 100.0);
+	panel.setVisibilityObserver(pSpy);
+	var pLayout = UILayoutArena();
+	var block = UILayoutStyle.column().withSize(UISizing.grow(), UISizing.fixed(100.0f));
+	for (int f = 0; f < 2; f++) {
+		driver.clock.advance(1.0 / 120.0);
+		driver.beginFrame();
+		pLayout.beginFrame(300.0f, 250.0f);
+		panel.begin(pLayout);
+		for (int k = 0; k < 50; k++) {
+			if (panel.child(pLayout, k, block)) { panel.endChild(pLayout); }
+		}
+		panel.end(pLayout);
+		pLayout.endFrame();
+	}
+	Expect.isTrue(pSpy.calls >= 1 && pSpy.lastFirst == 0ll && pSpy.lastEnd > 0ll);
+	print("PASS: IScrollVisibility RingWindow and ScrollReplayCache verified across List, Grid, LazyScrollPanel");
+}
+
+void testVirtualTable() {
+	var driver = MotionDriver();
+	driver.clock.setTime(0.0);
+	var src = TableSource();
+	Vector<TableColumn> cols = [
+		TableColumn("name", "Name", 160.0f, 80.0f, 0.0f, true, true),
+		TableColumn("kind", "Kind", 100.0f, 60.0f, 0.0f, true, true),
+		TableColumn("desc", "Description", 120.0f, 80.0f, 2.0f, false, true),
+		TableColumn("size", "Size", 100.0f, 60.0f, 1.0f, true, false)
+	];
+	var table = VirtualTable(UIIds.of("table"), src, driver, cols, 28.0);
+	var spy = VisibilitySpy();
+	table.setVisibilityObserver(spy);
+	table.setRowCount(100000);
+	var layout = UILayoutArena();
+	var commands = UIRenderCommandBuffer();
+
+	for (int f = 0; f < 4; f++) {
+		driver.clock.advance(1.0 / 120.0);
+		driver.beginFrame();
+		layout.beginFrame(620.0f, 320.0f);
+		table.build(layout);
+		layout.endFrame();
+	}
+	Expect.isTrue(table.builtCount > 0 && table.builtCount <= 20);
+	Expect.isTrue(Math.absDouble((double)(table.contentWidth - 620.0f)) < 0.5);
+	Expect.isTrue(Math.absDouble((double)(table.columnWidth(2) - 240.0f)) < 0.5);
+	Expect.isTrue(Math.absDouble((double)(table.columnWidth(3) - 120.0f)) < 0.5);
+	Expect.isTrue(spy.calls >= 1);
+
+	/* Resize column wider than viewport and verify horizontal scrolling persists across build(). */
+	table.setColumnWidth(0, 40.0f);
+	Expect.isTrue(table.columnWidth(0) == 80.0f);
+	table.setColumnWidth(0, 500.0f);
+	Expect.isTrue(table.contentWidth > 700.0f);
+	driver.clock.advance(1.0 / 120.0);
+	driver.beginFrame();
+	layout.beginFrame(620.0f, 320.0f);
+	table.build(layout);
+	layout.endFrame();
+	table.rows.body.horizontal.jumpTo(80.0);
+	driver.clock.advance(1.0 / 120.0);
+	driver.beginFrame();
+	layout.beginFrame(620.0f, 320.0f);
+	table.build(layout);
+	layout.endFrame();
+	Expect.isTrue(Math.absDouble(table.rows.body.offsetX - 80.0) < 0.5);
+
+	/* Sort cycling and non-sortable guard. */
+	Expect.isTrue(table.toggleSort(2) == TABLE_SORT_NONE);
+	Expect.isTrue(table.toggleSort(0) == TABLE_SORT_ASC && table.sortColumn == 0);
+	Expect.isTrue(table.toggleSort(0) == TABLE_SORT_DESC);
+	Expect.isTrue(table.toggleSort(1) == TABLE_SORT_ASC && table.sortColumn == 1);
+
+	/* Row replay skips recordCell on unchanged rows. */
+	commands.reset();
+	table.record(layout, commands);
+	int rec1 = src.recordCellCalls;
+	Expect.isTrue(rec1 == table.builtCount * 4);
+	commands.reset();
+	table.record(layout, commands);
+	Expect.isTrue(src.recordCellCalls == rec1);
+	Expect.isTrue(table.replayedRows == table.builtCount);
+
+	/* Keyboard navigation. */
+	table.current = 0;
+	var noMods = AppKeyModifiers(false, false, false, false);
+	Expect.isTrue(table.key(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_DOWN, noMods)));
+	Expect.isTrue(table.current == 1);
+	Expect.isTrue(table.key(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_END, noMods)));
+	Expect.isTrue(table.current == 99999);
+	print("PASS: VirtualTable");
+}
+
+void testVirtualTree() {
+	var driver = MotionDriver();
+	driver.clock.setTime(0.0);
+	var src = TreeSource();
+	var tree = VirtualTree(UIIds.of("tree"), src, driver, 24.0);
+	var spy = VisibilitySpy();
+	tree.setVisibilityObserver(spy);
+	var layout = UILayoutArena();
+	var commands = UIRenderCommandBuffer();
+
+	Expect.isTrue(tree.visibleCount == 100);
+	for (int f = 0; f < 3; f++) {
+		driver.clock.advance(1.0 / 120.0);
+		driver.beginFrame();
+		layout.beginFrame(360.0f, 240.0f);
+		tree.build(layout);
+		layout.endFrame();
+	}
+	Expect.isTrue(tree.builtCount > 0 && tree.builtCount <= 20);
+	Expect.isTrue(spy.calls >= 1);
+
+	/* Incremental expand & depth indentation. */
+	Expect.isTrue(tree.expand(0));
+	Expect.isTrue(tree.visibleCount == 105);
+	Expect.isTrue(tree.rowDepth(0) == 0 && tree.rowDepth(1) == 1 && tree.rowNodeId(1) == 1000);
+	Expect.isTrue(tree.expand(1000));
+	Expect.isTrue(tree.visibleCount == 108);
+	Expect.isTrue(tree.rowDepth(2) == 2 && tree.rowNodeId(2) == 10000);
+
+	driver.clock.advance(1.0 / 120.0);
+	driver.beginFrame();
+	layout.beginFrame(360.0f, 240.0f);
+	tree.build(layout);
+	layout.endFrame();
+	float x0 = layout.boxOf(UIIds.child(UIIds.of("treeLeaf"), "n", 0)).x;
+	float x1 = layout.boxOf(UIIds.child(UIIds.of("treeLeaf"), "n", 1000)).x;
+	float x2 = layout.boxOf(UIIds.child(UIIds.of("treeLeaf"), "n", 10000)).x;
+	Expect.isTrue(Math.absDouble((double)((x1 - x0) - tree.indentPerDepth)) < 0.1);
+	Expect.isTrue(Math.absDouble((double)((x2 - x0) - tree.indentPerDepth * 2.0f)) < 0.1);
+
+	/* Collapse removes children + nested grandchildren incrementally. */
+	Expect.isTrue(tree.collapse(0));
+	Expect.isTrue(tree.visibleCount == 100);
+
+	/* Scroll anchor stability when expanding above viewport. */
+	tree.scrollToRow(50, SCROLL_ALIGN_START, false);
+	for (int f = 0; f < 3; f++) {
+		driver.clock.advance(1.0 / 120.0);
+		driver.beginFrame();
+		layout.beginFrame(360.0f, 240.0f);
+		tree.build(layout);
+		layout.endFrame();
+	}
+	float anchorYBefore = layout.boxOf(tree.rowId(50)).y;
+	Expect.isTrue(tree.expand(5));
+	driver.clock.advance(1.0 / 120.0);
+	driver.beginFrame();
+	layout.beginFrame(360.0f, 240.0f);
+	tree.build(layout);
+	layout.endFrame();
+	float anchorYAfter = layout.boxOf(tree.rowId(55)).y;
+	Expect.isTrue(Math.absDouble((double)(anchorYAfter - anchorYBefore)) < 0.1);
+
+	/* Keyboard navigation: Right expands -> Right enters child (1000, remembered expanded) -> Left collapses 1000 -> Left returns to parent 0 -> Left collapses 0. */
+	tree.current = 0;
+	var noMods = AppKeyModifiers(false, false, false, false);
+	Expect.isTrue(tree.key(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_RIGHT, noMods)));
+	Expect.isTrue(tree.isExpanded(0) && tree.current == 0);
+	Expect.isTrue(tree.key(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_RIGHT, noMods)));
+	Expect.isTrue(tree.current == 1 && tree.rowNodeId(1) == 1000 && tree.isExpanded(1000));
+	Expect.isTrue(tree.key(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_LEFT, noMods)));
+	Expect.isTrue(tree.current == 1 && !tree.isExpanded(1000));
+	Expect.isTrue(tree.key(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_LEFT, noMods)));
+	Expect.isTrue(tree.current == 0);
+	Expect.isTrue(tree.key(AppKeyboardEvent(APP_KEY_PRESSED, APP_KEY_LEFT, noMods)));
+	Expect.isTrue(!tree.isExpanded(0));
+
+	/* Row replay cache skips recordNode on second record. */
+	for (int f = 0; f < 2; f++) {
+		driver.clock.advance(1.0 / 120.0);
+		driver.beginFrame();
+		layout.beginFrame(360.0f, 240.0f);
+		tree.build(layout);
+		layout.endFrame();
+	}
+	commands.reset();
+	tree.record(layout, commands);
+	int treeRec = src.recordCalls;
+	commands.reset();
+	tree.record(layout, commands);
+	Expect.isTrue(src.recordCalls == treeRec && tree.replayedRows == tree.builtCount);
+	print("PASS: VirtualTree");
+}
+
+void testVirtualTimeline() {
+	var driver = MotionDriver();
+	driver.clock.setTime(0.0);
+	var src = TimelineSource();
+	var timeline = VirtualTimeline(UIIds.of("timeline"), src, driver, 60.0);
+	timeline.headerWidth = 140.0f;
+	timeline.rulerHeight = 24.0f;
+	timeline.timeOverscan = 1.0;
+	timeline.setRuler(src);
+	timeline.setTimeRange(0.0, 1000.0);
+	timeline.setPixelsPerUnit(50.0);
+	timeline.setTrackCount(500);
+	var spy = VisibilitySpy();
+	timeline.setVisibilityObserver(spy);
+	var layout = UILayoutArena();
+	var commands = UIRenderCommandBuffer();
+
+	for (int f = 0; f < 3; f++) {
+		driver.clock.advance(1.0 / 120.0);
+		driver.beginFrame();
+		layout.beginFrame(800.0f, 360.0f);
+		timeline.build(layout);
+		layout.endFrame();
+	}
+	/* Vertical track virtualization + horizontal time culling. */
+	Expect.isTrue(timeline.builtCount > 0 && timeline.builtCount <= 12, f"timeline builtCount={timeline.builtCount}");
+	Expect.isTrue(src.lastVisStart == 0.0 && src.lastVisEnd < 20.0, f"timeline cull start={src.lastVisStart} end={src.lastVisEnd}");
+	Expect.isTrue(spy.calls >= 1, "timeline spy.calls");
+
+	/* Horizontal scroll to t=200 persists across build(). */
+	timeline.scrollToTime(200.0, SCROLL_ALIGN_START, false);
+	driver.clock.advance(1.0 / 120.0);
+	driver.beginFrame();
+	layout.beginFrame(800.0f, 360.0f);
+	timeline.build(layout);
+	layout.endFrame();
+	Expect.isTrue(Math.absDouble(timeline.xToTime(0.0) - 200.0) < 0.05, f"timeline xToTime(0)={timeline.xToTime(0.0)}");
+	Expect.isTrue(src.lastVisStart >= 198.0 && src.lastVisEnd <= 216.0, f"timeline scrolled cull start={src.lastVisStart} end={src.lastVisEnd}");
+
+	/* Cursor-anchored zoom keeps the time under cursor stationary. */
+	double cursorX = 220.0;
+	double timeBefore = timeline.xToTime(cursorX);
+	timeline.zoomAround(2.0, cursorX);
+	double timeAfter = timeline.xToTime(cursorX);
+	Expect.isTrue(Math.absDouble(timeline.pixelsPerUnit - 100.0) < 1e-6, f"timeline ppu={timeline.pixelsPerUnit}");
+	Expect.isTrue(Math.absDouble(timeAfter - timeBefore) < 1e-6, f"timeline anchor before={timeBefore} after={timeAfter}");
+
+	/* Playhead follow jumps horizontal viewport to keep playhead centered. */
+	timeline.setPlayhead(600.0, true);
+	driver.clock.advance(1.0 / 120.0);
+	driver.beginFrame();
+	layout.beginFrame(800.0f, 360.0f);
+	timeline.build(layout);
+	layout.endFrame();
+	double playheadPx = timeline.timeToX(600.0);
+	Expect.isTrue(playheadPx > 200.0 && playheadPx < 460.0, f"timeline playheadPx={playheadPx}");
+
+	/* Track replay skips unchanged tracks when horizontal time window is stationary. */
+	commands.reset();
+	timeline.record(layout, commands);
+	int laneRec = src.recordLaneCalls;
+	Expect.isTrue(laneRec == timeline.builtCount && src.recordRulerCalls == 1, f"timeline rec laneRec={laneRec} built={timeline.builtCount} ruler={src.recordRulerCalls}");
+	commands.reset();
+	timeline.record(layout, commands);
+	Expect.isTrue(src.recordLaneCalls == laneRec, f"timeline replay laneRec={src.recordLaneCalls} expected={laneRec}");
+	Expect.isTrue(timeline.replayedTracks == timeline.builtCount, f"timeline replayedTracks={timeline.replayedTracks} built={timeline.builtCount}");
+	print("PASS: VirtualTimeline");
+}
+
+void testVirtualLog() {
+	var driver = MotionDriver();
+	driver.clock.setTime(0.0);
+	var log = VirtualLog(UIIds.of("log"), driver, 50, 20.0);
+	var spy = VisibilitySpy();
+	log.setVisibilityObserver(spy);
+	var layout = UILayoutArena();
+	var commands = UIRenderCommandBuffer();
+
+	/* Append 120 entries into 50-entry bounded ring (sequences 71..120 retained). */
+	for (int i = 1; i <= 120; i++) {
+		log.append(f"line {i}", i % 3);
+	}
+	Expect.isTrue(log.totalCount == 50, f"log totalCount={log.totalCount}");
+	Expect.isTrue(log.visibleCount == 50, f"log visibleCount={log.visibleCount}");
+	Expect.isTrue(log.lineSequence(0) == 71, f"log seq0={log.lineSequence(0)}");
+	Expect.isTrue(log.lineSequence(49) == 120, f"log seq49={log.lineSequence(49)}");
+
+	for (int f = 0; f < 3; f++) {
+		driver.clock.advance(1.0 / 120.0);
+		driver.beginFrame();
+		layout.beginFrame(500.0f, 200.0f);
+		log.build(layout);
+		layout.endFrame();
+	}
+	Expect.isTrue(log.builtCount > 0 && log.builtCount <= 20, f"log builtCount={log.builtCount}");
+	Expect.isTrue(log.followTail, "log followTail");
+	/* Tail-pinned: newest line (index 49) is built. */
+	Expect.isTrue(log.firstBuilt + log.builtCount == 50, f"log tail firstBuilt={log.firstBuilt} built={log.builtCount}");
+	Expect.isTrue(spy.calls >= 1, "log spy.calls");
+
+	/* Default text rendering emits text commands and replays immutable lines. */
+	commands.reset();
+	log.record(layout, commands);
+	int cmds1 = commands.length;
+	Expect.isTrue(cmds1 > 2, f"log cmds1={cmds1}");
+	Expect.isTrue(log.recordedLines == log.builtCount, f"log recordedLines={log.recordedLines} built={log.builtCount}");
+	commands.reset();
+	log.record(layout, commands);
+	Expect.isTrue(commands.length == cmds1, f"log cmds2={commands.length} expected={cmds1}");
+	Expect.isTrue(log.replayedLines == log.builtCount, f"log replayedLines={log.replayedLines} built={log.builtCount}");
+
+	/* Scrolling upward disengages followTail; jumpToTail re-engages it. */
+	log.scroll(AppScrollEvent(0.0, 4.0, 10.0, 10.0, false));
+	Expect.isTrue(!log.followTail, "log disengage followTail");
+	log.jumpToTail();
+	Expect.isTrue(log.followTail, "log re-engage followTail");
+
+	/* Level filtering across wrapped ring buffer. */
+	log.setMinLevel(2);
+	/* In 71..120, i % 3 == 2 starts at 71 (71%3=2), 74, ..., 119 -> (119-71)/3 + 1 = 17 entries. */
+	Expect.isTrue(log.visibleCount == 17, f"log filtered visibleCount={log.visibleCount}");
+	Expect.isTrue(log.lineSequence(0) == 71 && log.lineLevel(0) == 2, f"log filtered0 seq={log.lineSequence(0)} lvl={log.lineLevel(0)}");
+	Expect.isTrue(log.lineSequence(16) == 119 && log.lineLevel(16) == 2, f"log filtered16 seq={log.lineSequence(16)} lvl={log.lineLevel(16)}");
+
+	/* Appending 15 more lines while filtered wraps ring again and updates filter accurately. */
+	for (int i = 121; i <= 135; i++) {
+		log.append(f"line {i}", i % 3);
+	}
+	/* Retained 86..135; i % 3 == 2 starts at 86 (86%3=2), 89, ..., 134 -> (134-86)/3 + 1 = 17 entries. */
+	Expect.isTrue(log.totalCount == 50, f"log wrapped totalCount={log.totalCount}");
+	Expect.isTrue(log.visibleCount == 17, f"log wrapped visibleCount={log.visibleCount}");
+	Expect.isTrue(log.lineSequence(0) == 86 && log.lineSequence(16) == 134, f"log wrapped seq0={log.lineSequence(0)} seq16={log.lineSequence(16)}");
+	print("PASS: VirtualLog");
+}
+
+int main() {
+	testVisibilityAndReplay();
+	testVirtualTable();
+	testVirtualTree();
+	testVirtualTimeline();
+	testVirtualLog();
+	return 0;
+}

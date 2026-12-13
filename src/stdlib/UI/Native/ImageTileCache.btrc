@@ -46,7 +46,10 @@ interface IImageGridSource {
 	/// Reports whether the source item should draw its flag marker.
 	bool itemFlagged(int index);
 	/// Decodes an image for the requested item and size for the tile worker.
-	Image decodeItem(int index, int maxEdge);
+	///
+	/// A call to `decodeItem` blocks as `@blocking(io)`; an implementation that
+	/// blocks in another category declares `@blocking(io)` itself.
+	@blocking(io) Image decodeItem(int index, int maxEdge);
 	/// Receives the measured aspect ratio after image decoding.
 	void onAspectRatioResolved(int index, float aspectRatio);
 }

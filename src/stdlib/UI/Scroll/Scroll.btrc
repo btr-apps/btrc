@@ -1,5 +1,6 @@
 //! Imports the virtual containers and the scroll physics under them:
-//! `VirtualList`, `VirtualGrid`, `LazyScrollPanel`, `ScrollSections`,
+//! `VirtualList`, `VirtualGrid`, `VirtualTable`, `VirtualTree`,
+//! `VirtualTimeline`, `VirtualLog`, `LazyScrollPanel`, `ScrollSections`,
 //! `ScrollRows`, `ScrollBody`, `ScrollPhysics` and `ScrollExtents`.
 //!
 //! @example
@@ -18,3 +19,7 @@ import Library.UI.Scroll.ScrollRows;
 import Library.UI.Scroll.ScrollSections;
 import Library.UI.Scroll.VirtualGrid;
 import Library.UI.Scroll.VirtualList;
+import Library.UI.Scroll.VirtualLog;
+import Library.UI.Scroll.VirtualTable;
+import Library.UI.Scroll.VirtualTimeline;
+import Library.UI.Scroll.VirtualTree;

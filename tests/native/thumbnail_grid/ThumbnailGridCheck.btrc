@@ -53,6 +53,7 @@ class RetiringHandler implements ITaskHandler {
 		self.finished.init(false);
 	}
 
+	@blocking(io)
 	public int runTask(long long subject, int argument, int worker) {
 		self.started.store(true, MemoryOrder.RELEASE);
 		Timer.sleepMillis(20);
@@ -164,6 +165,7 @@ class PartialColors implements IThumbnailSource {
 		self.resume.init(false);
 	}
 
+	@blocking(io)
 	public bool drawThumbnail(int item, ThumbnailTile tile) {
 		if (item == 1 || (tile.stage != 0 && tile.stage != THUMBNAIL_FOCUS_STAGE)) { return false; }
 		if (item == 7 && tile.stage == 0) {
@@ -839,6 +841,7 @@ class ReusedPosition implements IThumbnailSource {
 		self.resume.init(false);
 	}
 
+	@blocking(io)
 	public bool drawThumbnail(int item, ThumbnailTile tile) {
 		if (item == 1) {
 			self.calls++;
@@ -924,6 +927,7 @@ class GalleryPhotos implements IImageGridSource {
 
 	public void onAspectRatioResolved(int index, float aspectRatio) { if (index == 4) { self.resolved = aspectRatio; } }
 
+	@blocking(io)
 	public Image decodeItem(int index, int maxEdge) {
 		if (index == 7) {
 			self.started.store(true, MemoryOrder.RELEASE);
@@ -1010,6 +1014,7 @@ class OrderedPhotos implements IImageGridSource {
 
 	public void onAspectRatioResolved(int index, float aspectRatio) {}
 
+	@blocking(io)
 	public Image decodeItem(int index, int maxEdge) {
 		self.called.push(index);
 		if (index == 13) {
