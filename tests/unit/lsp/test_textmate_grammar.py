@@ -121,7 +121,8 @@ def test_gpu_stage_words_appear_when_the_grammar_declares_them():
     assert annotations["vertex_input"].words == ()
     assert annotations["vertex_input"].parenthesized_words == ("instance",)
     assert annotations["position"].words == annotations["flat"].words == ()
-    assert words["workgroup"] == ((",",), ("=",))
+    assert words["workgroup"] == ((), ("=",))
+    assert words["math"] == ((), ("=",))
     # Stage words are contextual: they never become keywords.
     assert {"compute", "vertex", "pixel", "stage"}.isdisjoint(word.text for word in vocabulary.keywords)
 

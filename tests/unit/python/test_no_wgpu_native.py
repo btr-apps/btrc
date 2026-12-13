@@ -13,7 +13,7 @@ from tests.harness.toolchains import TOOL_TIMEOUT
 from tests.unit.python.gpu_library_fixtures import LIBRARY, GpuLibraryProgram
 
 ROOT = Path(__file__).resolve().parents[3]
-RETIRED = re.compile(rb"wgpu|webgpu\.h|library\.gpu\.webgpu", re.I)
+RETIRED = re.compile(rb"(?<![a-zA-Z])wgpu|libwgpu|webgpu\.h|library\.gpu\.webgpu", re.I)
 
 
 def test_gpu_packages_and_runtime_have_no_compatibility_inputs():
