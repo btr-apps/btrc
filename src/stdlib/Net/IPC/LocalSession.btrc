@@ -1,0 +1,744 @@
+//! A long-lived duplex connection between two processes of the same user:
+//! framed binary messages both ways, requests matched to their replies,
+//! notices pushed by either side, and descriptors or handles carried with a
+//! message.
+//!
+//! A `LocalSession` is one end. `LocalSessionServer` listens at a socket in a
+//! directory private to the user and drives every session it accepted from
+//! one waiting call, `next`, which a server's own thread or run loop blocks
+//! in. A client calls `LocalSession.connect`; a parent and the child it starts
+//! use `LocalSession.pair` and hand one end's descriptor to the child, which
+//! calls `adopt`. A session stays connected until either side closes it or
+//! its process ends; the other side then reads `LOCAL_SESSION_CLOSED`.
+//!
+//! The cost of a message is one system call to send it and, at the
+//! receiver, one wake and usually one read for every batch that arrived
+//! together. A frame is a 16-byte header (payload length, the application's
+//! message type, the request number, the kind and the handle count) and the
+//! payload; nothing is encoded. A receive copies the payload once, into the
+//! `Bytes` of a `LocalSessionMessage` the caller keeps and reuses, so a
+//! receive loop allocates nothing once that buffer has grown to the largest
+//! message. Only a message that carries handles allocates, one
+//! `LocalSessionHandle` per handle.
+//!
+//! Any thread may send; frames from several threads never interleave, and a
+//! send waits only while the socket's buffer is full, at most the limits'
+//! send timeout. One thread at a time receives. `shutdown` may be called from
+//! any thread and wakes that receiver.
+//!
+//! Descriptors travel as `SCM_RIGHTS` on macOS, iOS, Linux and Android. On
+//! Windows the sender duplicates each handle into the receiving process, whose
+//! id the socket reports, so both processes must run as the same account at
+//! the same or a compatible integrity level. Either way the sender keeps its
+//! own copy. Both ends check that the other process runs as the same user.
+//!
+//! @platform web unsupported A page has no other processes.
+//!
+//! @example A request, its reply and a notice over a pair
+//!     import Library.Core.Bytes;
+//!     import Library.Net.IPC.LocalSession;
+//!
+//!     var limits = LocalSessionLimits();
+//!     var pair = LocalSession.pair(limits);
+//!     var service = pair.second;
+//!     Thread<bool> server = spawn(() => {
+//!     	var message = LocalSessionMessage();
+//!     	if (service.receive(message, 5000) != LOCAL_SESSION_OK || message.type != 7) { return false; }
+//!     	if (service.reply(message, 8, Bytes.fromString("pong")) != LOCAL_SESSION_OK) { return false; }
+//!     	return service.notify(9, Bytes.fromString("state")) == LOCAL_SESSION_OK;
+//!     });
+//!     var reply = LocalSessionMessage();
+//!     bool ok = pair.first.call(7, Bytes.fromString("ping"), reply, 5000) == LOCAL_SESSION_OK && reply.payload.toString() == "pong";
+//!     var notice = LocalSessionMessage();
+//!     ok = ok && pair.first.receive(notice, 5000) == LOCAL_SESSION_OK && notice.kind == LOCAL_SESSION_NOTICE && notice.type == 9;
+//!     ok = server.join() && ok;
+//!     pair.first.close();
+//!     ok = ok && service.receive(notice, 5000) == LOCAL_SESSION_CLOSED;
+//!     if (!ok) { return 1; }
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+
+/// What a session message is.
+enum LocalSessionMessageKind {
+	/// Asks for a reply with the same number.
+	LOCAL_SESSION_REQUEST = 1,
+	/// Answers the request with the same number.
+	LOCAL_SESSION_REPLY = 2,
+	/// Needs no answer: an event, a state change or anything pushed.
+	LOCAL_SESSION_NOTICE = 3
+};
+
+/// How a send or a receive ended.
+enum LocalSessionStatus {
+	/// The message was sent, or one was received.
+	LOCAL_SESSION_OK = 0,
+	/// The time ran out. A send that timed out sent nothing, and the session
+	/// stays usable.
+	LOCAL_SESSION_TIMED_OUT = 1,
+	/// The other side closed or its process ended, or this side was shut
+	/// down. Messages that arrived before that were all delivered first.
+	LOCAL_SESSION_CLOSED = 2,
+	/// The system failed or the other side sent a malformed frame; the
+	/// session is closed.
+	LOCAL_SESSION_FAILED = 3,
+	/// `call` or `awaitReply` only: so many other messages arrived before the
+	/// reply that they filled the receive buffer. They stay queued.
+	LOCAL_SESSION_OVERFLOW = 4
+};
+
+/// The limits of a session, which both ends should share.
+class LocalSessionLimits {
+	/// The longest payload either side sends, 0 to 268435456 bytes.
+	public int maximumMessageBytes;
+	/// The most handles one message carries, 0 to 16.
+	public int maximumHandles;
+	/// How long a send waits for room in a full socket buffer before it gives
+	/// up; a negative value waits without limit.
+	public int sendTimeoutMilliseconds;
+
+	/// Limits for a session.
+	///
+	/// The receive buffer starts at 4 KiB and grows on demand to twice the
+	/// largest frame plus 4 KiB, which is the most a session holds.
+	///
+	/// @param maximumMessageBytes the longest payload, 0 to 268435456 bytes
+	/// @param maximumHandles the most handles a message carries, 0 to 16
+	/// @param sendTimeoutMilliseconds how long a send waits for room
+	public LocalSessionLimits(int maximumMessageBytes = 1048576, int maximumHandles = 4, int sendTimeoutMilliseconds = 5000) {
+		self.maximumMessageBytes = maximumMessageBytes;
+		self.maximumHandles = maximumHandles;
+		self.sendTimeoutMilliseconds = sendTimeoutMilliseconds;
+	}
+
+	/// Whether the limits are in range.
+	///
+	/// @returns true when the message limit is 0 to 268435456 bytes and the
+	/// handle limit 0 to 16
+	public bool valid() { return self.maximumMessageBytes >= 0 && self.maximumMessageBytes <= 268435456 && self.maximumHandles >= 0 && self.maximumHandles <= 16; }
+}
+
+/// A descriptor (Unix) or handle (Windows) that this process owns, closed
+/// when the object is released unless it was taken.
+///
+/// A received message hands over its handles as these. To send one of the
+/// process's own descriptors, wrap a copy with `duplicate`, or adopt one the
+/// caller is done with.
+class LocalSessionHandle {
+	private long long _value;
+
+	/// Takes ownership of `value`.
+	///
+	/// @param value a descriptor, or a Windows `HANDLE` as an integer
+	public LocalSessionHandle(long long value) { self._value = value; }
+
+	/// A copy of a handle the caller keeps owning.
+	///
+	/// @param value a descriptor, or a Windows `HANDLE` as an integer
+	/// @returns the copy, which this object owns
+	/// @throws "LocalSessionHandle.duplicate: the system refused" when the
+	/// value is not an open handle
+	class LocalSessionHandle duplicate(long long value) {
+		long long copy = btrcIpcHandleDuplicate(value);
+		if (copy == -1LL) { throw "LocalSessionHandle.duplicate: the system refused"; }
+		return LocalSessionHandle(copy);
+	}
+
+	/// The handle's value.
+	///
+	/// @returns the descriptor or `HANDLE`; -1 after `take` or `close`
+	public long long value() { return self._value; }
+
+	/// The handle as a descriptor, for the Unix APIs that take an `int`.
+	///
+	/// @returns the descriptor; -1 after `take` or `close`
+	public int descriptor() { return (int)self._value; }
+
+	/// Gives up ownership: the caller closes the handle from now on.
+	///
+	/// @returns the value; -1 when it was already taken or closed
+	public long long take() {
+		long long value = self._value;
+		self._value = -1LL;
+		return value;
+	}
+
+	/// Closes the handle; calling it again does nothing.
+	public void close() {
+		long long value = self.take();
+		if (value != -1LL) { btrcIpcHandleClose(value); }
+	}
+
+	public void __del__() { self.close(); }
+}
+
+/// One message, as `receive`, `call` and `next` fill it.
+///
+/// Keep one and pass it to every receive: its payload buffer keeps its
+/// capacity, so receiving allocates nothing once the buffer is large enough.
+class LocalSessionMessage {
+	/// Request, reply or notice.
+	public LocalSessionMessageKind kind;
+	/// The application's message type.
+	public int type;
+	/// The request number; a reply carries its request's, a notice 0.
+	public uint id;
+	/// The payload, replaced by each receive.
+	public Bytes payload;
+	/// The handles the message carried, replaced by each receive. They are
+	/// this process's to keep or close.
+	public Vector<LocalSessionHandle> handles;
+
+	/// An empty message to receive into.
+	public LocalSessionMessage() {
+		self.kind = LOCAL_SESSION_NOTICE;
+		self.type = 0;
+		self.id = 0U;
+		self.payload = Bytes();
+		Vector<LocalSessionHandle> handles = [];
+		self.handles = handles;
+	}
+}
+
+/// The two connected ends that `LocalSession.pair` makes.
+class LocalSessionPair {
+	/// One end.
+	public LocalSession first;
+	/// The other end.
+	public LocalSession second;
+
+	/// Pairs two sessions.
+	public LocalSessionPair(LocalSession first, LocalSession second) {
+		self.first = first;
+		self.second = second;
+	}
+}
+
+/// One end of a connected session.
+///
+/// The session owns its socket until `close` or until it is released. Close
+/// it from the thread that receives; other threads call `shutdown`.
+///
+/// @see LocalSessionServer
+class LocalSession {
+	private BtrcIpcSession? _session;
+	private LocalSessionLimits _limits;
+
+	private LocalSession(BtrcIpcSession session, LocalSessionLimits limits) {
+		self._session = session;
+		self._limits = limits;
+	}
+
+	private class void requireValid(LocalSessionLimits limits, string action) {
+		if (limits == null || !limits.valid()) { throw f"{action}: the limits are out of range"; }
+	}
+
+	/// Wraps a connected descriptor; the session owns it from now on.
+	///
+	/// @throws "<action>: out of memory" when the session cannot be made; the
+	/// descriptor is then closed
+	class LocalSession wrap(int descriptor, LocalSessionLimits limits, string action) {
+		var session = btrcIpcSessionOpen(descriptor, limits.maximumMessageBytes, limits.maximumHandles);
+		if (session == null) { throw f"{action}: out of memory"; }
+		return LocalSession(session, limits);
+	}
+
+	/// Why an endpoint call failed, as the text of an exception.
+	///
+	/// @param kind the endpoint error the native call reported
+	/// @param systemError the system's error code
+	/// @returns the reason
+	class string reason(int kind, int systemError) {
+		if (kind == 1) { return "the path does not fit a socket address"; }
+		if (kind == 2) { return "the directory or the socket is not private to this user"; }
+		if (kind == 3) { return "something other than a stale socket is at the path"; }
+		if (kind == 4) { return "a server already answers at the path"; }
+		if (kind == 5) { return "no server answers at the path"; }
+		if (kind == 6) { return "the connection did not complete in time"; }
+		if (kind == 7) { return "the other process runs as another user"; }
+		if (kind == 9) { return "this system has no local sockets"; }
+		return f"system error {systemError}";
+	}
+
+	/// Connects to the server at `path`.
+	///
+	/// Before connecting it checks that the path's directory is private to the
+	/// user (on Unix), and after, that the server runs as the same user.
+	///
+	/// @param path the server's endpoint
+	/// @param limits the session's limits; use the server's
+	/// @param timeoutMilliseconds how long the connection may take
+	/// @returns the session; null when no server answers at the path
+	/// @throws "LocalSession.connect <path>: <reason>" when the path is not
+	/// valid or not private, the server runs as another user, the time ran
+	/// out, or the system refused
+	@blocking(threadWait)
+	class LocalSession? connect(string path, LocalSessionLimits limits, int timeoutMilliseconds) {
+		LocalSession.requireValid(limits, f"LocalSession.connect {path}");
+		BlockingGuard.check("LocalSession.connect");
+		int kind = 0;
+		int error = 0;
+		int descriptor = btrcIpcConnect(path, timeoutMilliseconds, &kind, &error);
+		if (descriptor < 0) {
+			if (kind == 5) { return null; }
+			throw f"LocalSession.connect {path}: {LocalSession.reason(kind, error)}";
+		}
+		return LocalSession.wrap(descriptor, limits, f"LocalSession.connect {path}");
+	}
+
+	/// Two sessions connected to each other, for a parent and a child it
+	/// starts, or for two threads. Give the child `second.detach()` and let it
+	/// `adopt` it.
+	///
+	/// @returns the pair
+	/// @throws "LocalSession.pair: <reason>" when the system refused
+	class LocalSessionPair pair(LocalSessionLimits limits) {
+		LocalSession.requireValid(limits, "LocalSession.pair");
+		int first = -1;
+		int second = -1;
+		int error = 0;
+		if (btrcIpcSessionPairDescriptors(&first, &second, &error) != 0) { throw f"LocalSession.pair: system error {error}"; }
+		return LocalSessionPair(LocalSession.wrap(first, limits, "LocalSession.pair"), LocalSession.wrap(second, limits, "LocalSession.pair"));
+	}
+
+	/// Takes over a connected descriptor, such as the end of a pair that a
+	/// parent passed to this process.
+	///
+	/// @param descriptor a connected Unix-domain stream socket (Winsock
+	/// `SOCKET` on Windows); the session owns it from now on
+	/// @returns the session
+	/// @throws "LocalSession.adopt: <reason>" when the descriptor cannot be used
+	class LocalSession adopt(int descriptor, LocalSessionLimits limits) {
+		LocalSession.requireValid(limits, "LocalSession.adopt");
+		if (descriptor < 0) { throw "LocalSession.adopt: the descriptor is negative"; }
+		return LocalSession.wrap(descriptor, limits, "LocalSession.adopt");
+	}
+
+	private BtrcIpcSession open(string action) {
+		BtrcIpcSession? session = self._session;
+		if (session == null) { throw f"LocalSession.{action}: the session is closed"; }
+		return session;
+	}
+
+	/// Whether the session still holds its connection.
+	///
+	/// @returns false after `close` or `detach`
+	public bool isOpen() { return self._session != null; }
+
+	/// The session's limits.
+	///
+	/// @returns the limits it was made with
+	public LocalSessionLimits limits() { return self._limits; }
+
+	/// The socket, for a run loop to watch: it turns readable when a message
+	/// may be waiting or the other side closed. Read with a timeout of 0 then.
+	///
+	/// @returns the descriptor (a Winsock `SOCKET` on Windows)
+	/// @throws "LocalSession.descriptor: the session is closed" after `close`
+	public int descriptor() { return btrcIpcSessionDescriptor(self.open("descriptor")); }
+
+	/// A new request number for `request`, never 0. Any thread.
+	///
+	/// @returns the number
+	/// @throws "LocalSession.nextId: the session is closed" after `close`
+	public uint nextId() { return btrcIpcSessionNextId(self.open("nextId")); }
+
+	private LocalSessionStatus send(int kind, int type, uint id, Bytes payload, Vector<LocalSessionHandle>? handles, string action) {
+		var session = self.open(action);
+		if (payload.length > self._limits.maximumMessageBytes) { throw f"LocalSession.{action}: a payload of {payload.length} bytes exceeds the limit of {self._limits.maximumMessageBytes}"; }
+		long long values[16];
+		int count = 0;
+		if (handles != null) {
+			if (handles.length > self._limits.maximumHandles) { throw f"LocalSession.{action}: {handles.length} handles exceed the limit of {self._limits.maximumHandles}"; }
+			for handle in handles {
+				if (handle.value() == -1LL) { throw f"LocalSession.{action}: a handle was already taken or closed"; }
+				values[count] = handle.value();
+				count++;
+			}
+		}
+		return (LocalSessionStatus)btrcIpcSessionSend(session, kind, (uint)type, id, payload.rawPointer(), payload.length, values, count, self._limits.sendTimeoutMilliseconds);
+	}
+
+	/// Sends a notice, which needs no answer.
+	///
+	/// @param type the application's message type
+	/// @param payload the bytes; may be empty
+	/// @param handles handles to share with the other process; this process
+	/// keeps its own
+	/// @returns `LOCAL_SESSION_OK`, `LOCAL_SESSION_TIMED_OUT` when the socket
+	/// buffer stayed full for the send timeout, or `LOCAL_SESSION_CLOSED`
+	/// @throws "LocalSession.notify: ..." for a payload or handle count over
+	/// the limits, or a session already closed
+	public LocalSessionStatus notify(int type, Bytes payload, Vector<LocalSessionHandle>? handles = null) { return self.send(3, type, 0U, payload, handles, "notify"); }
+
+	/// Sends a request numbered `id`, without waiting for its reply.
+	///
+	/// The reply arrives through `receive` or `awaitReply`.
+	///
+	/// @param id a number from `nextId`
+	/// @param type the application's message type
+	/// @returns as `notify`
+	/// @throws as `notify`
+	public LocalSessionStatus request(uint id, int type, Bytes payload, Vector<LocalSessionHandle>? handles = null) { return self.send(1, type, id, payload, handles, "request"); }
+
+	/// Answers a request this session received.
+	///
+	/// @param request the request, as received
+	/// @param type the reply's message type
+	/// @returns as `notify`
+	/// @throws "LocalSession.reply: the message is not a request" for a
+	/// reply or a notice, and as `notify`
+	public LocalSessionStatus reply(LocalSessionMessage request, int type, Bytes payload, Vector<LocalSessionHandle>? handles = null) {
+		if (request.kind != LOCAL_SESSION_REQUEST) { throw "LocalSession.reply: the message is not a request"; }
+		return self.send(2, type, request.id, payload, handles, "reply");
+	}
+
+	private LocalSessionStatus take(BtrcIpcSession session, int status, LocalSessionMessage into) {
+		if (status != 0) { return (LocalSessionStatus)status; }
+		into.kind = (LocalSessionMessageKind)btrcIpcSessionMessageKind(session);
+		into.type = (int)btrcIpcSessionMessageType(session);
+		into.id = btrcIpcSessionMessageId(session);
+		into.payload.clear();
+		int length = btrcIpcSessionMessageLength(session);
+		if (length > 0) { into.payload.appendRaw(btrcIpcSessionMessagePayload(session), length); }
+		into.handles.clear();
+		int count = btrcIpcSessionMessageHandleCount(session);
+		for (int index = 0; index < count; index++) { into.handles.push(LocalSessionHandle(btrcIpcSessionTakeHandle(session, index))); }
+		btrcIpcSessionRelease(session);
+		return LOCAL_SESSION_OK;
+	}
+
+	/// Waits for the next message.
+	///
+	/// @param into the message to fill
+	/// @param timeoutMilliseconds how long to wait; 0 takes only what has
+	/// arrived, a negative value waits without limit
+	/// @returns `LOCAL_SESSION_OK` with `into` filled; `LOCAL_SESSION_TIMED_OUT`,
+	/// `LOCAL_SESSION_CLOSED` once every message before the close was
+	/// delivered, or `LOCAL_SESSION_FAILED`
+	/// @throws "LocalSession.receive: the session is closed" after `close`
+	@blocking(threadWait)
+	public LocalSessionStatus receive(LocalSessionMessage into, int timeoutMilliseconds) {
+		var session = self.open("receive");
+		if (timeoutMilliseconds != 0) { BlockingGuard.check("LocalSession.receive"); }
+		return self.take(session, btrcIpcSessionReceive(session, timeoutMilliseconds), into);
+	}
+
+	/// Waits for the reply to request `id`. Messages that arrive before it
+	/// stay queued, in order, for `receive`.
+	///
+	/// @param id the request's number
+	/// @param into the message to fill with the reply
+	/// @returns as `receive`, or `LOCAL_SESSION_OVERFLOW` when the messages
+	/// queued ahead of the reply filled the receive buffer
+	/// @throws "LocalSession.awaitReply: the session is closed" after `close`
+	@blocking(threadWait)
+	public LocalSessionStatus awaitReply(uint id, LocalSessionMessage into, int timeoutMilliseconds) {
+		var session = self.open("awaitReply");
+		if (timeoutMilliseconds != 0) { BlockingGuard.check("LocalSession.awaitReply"); }
+		return self.take(session, btrcIpcSessionAwaitReply(session, id, timeoutMilliseconds), into);
+	}
+
+	/// Sends a request and waits for its reply, all within one timeout.
+	///
+	/// Use it from the thread that receives, or when no thread receives.
+	/// Messages that arrive before the reply stay queued for `receive`.
+	///
+	/// @param type the request's message type
+	/// @param payload the request's bytes
+	/// @param reply the message to fill with the reply
+	/// @returns as `awaitReply`, or the send's status when it was not sent
+	/// @throws as `notify`
+	@blocking(threadWait)
+	public LocalSessionStatus call(int type, Bytes payload, LocalSessionMessage reply, int timeoutMilliseconds, Vector<LocalSessionHandle>? handles = null) {
+		uint id = self.nextId();
+		var sent = self.request(id, type, payload, handles);
+		if (sent != LOCAL_SESSION_OK) { return sent; }
+		return self.awaitReply(id, reply, timeoutMilliseconds);
+	}
+
+	/// Whether a whole message has already arrived, so that `receive` with a
+	/// timeout of 0 returns it.
+	///
+	/// @returns false after `close`
+	public bool hasBuffered() {
+		BtrcIpcSession? session = self._session;
+		return session != null && btrcIpcSessionBuffered(session) != 0;
+	}
+
+	/// Shuts the connection down, from any thread. A thread waiting in
+	/// `receive` wakes with `LOCAL_SESSION_CLOSED`, and so does the other
+	/// side. Call `close` afterwards from the receiving thread.
+	public void shutdown() {
+		BtrcIpcSession? session = self._session;
+		if (session != null) { btrcIpcSessionShutdown(session); }
+	}
+
+	/// Gives up the connection without closing it, for a child process that
+	/// will `adopt` it. Messages already read into the session are dropped.
+	///
+	/// @returns the descriptor, which the caller now owns
+	/// @throws "LocalSession.detach: the session is closed" after `close`
+	public int detach() {
+		int descriptor = btrcIpcSessionDetach(self.open("detach"));
+		self._session = null;
+		return descriptor;
+	}
+
+	/// Closes the connection and drops what was not received; calling it
+	/// again does nothing.
+	public void close() { self._session = null; }
+
+	public void __del__() { self.close(); }
+}
+
+/// What `LocalSessionServer.next` reports.
+enum LocalSessionEventKind {
+	/// A client connected; `session` is its new session.
+	LOCAL_SESSION_CONNECTED = 0,
+	/// `session` received `message`.
+	LOCAL_SESSION_MESSAGE = 1,
+	/// `session` closed or failed and was removed from the server.
+	LOCAL_SESSION_DISCONNECTED = 2,
+	/// The time ran out with nothing to report.
+	LOCAL_SESSION_IDLE = 3,
+	/// Another thread called `wake`.
+	LOCAL_SESSION_WOKEN = 4,
+	/// The server is closed.
+	LOCAL_SESSION_SERVER_CLOSED = 5
+};
+
+/// One event of a server, as `LocalSessionServer.next` fills it. Keep one and
+/// pass it to every call.
+class LocalSessionEvent {
+	/// What happened.
+	public LocalSessionEventKind kind;
+	/// The session it happened to; null for idle, woken and closed.
+	public LocalSession? session;
+	/// The message, for `LOCAL_SESSION_MESSAGE`; its buffers are reused.
+	public LocalSessionMessage message;
+
+	/// An empty event to fill.
+	public LocalSessionEvent() {
+		self.kind = LOCAL_SESSION_IDLE;
+		self.session = null;
+		self.message = LocalSessionMessage();
+	}
+}
+
+/// The listening end: accepts sessions and reports, from one waiting call,
+/// every connection, message and disconnection.
+///
+/// `next` blocks in one system wait on the listener and every session, so a
+/// server costs nothing while nothing happens. Sending works from any thread
+/// on any of its sessions, and `broadcast` pushes a notice to all of them.
+///
+/// @example A server and a client
+///     import Library.Core.Bytes;
+///     import Library.Net.IPC.LocalSession;
+///     import Library.System.FileSystem;
+///
+///     string directory = FileSystem.tempDir("session-");
+///     string endpoint = f"{directory}/s.sock";
+///     var limits = LocalSessionLimits();
+///     var server = LocalSessionServer.listen(endpoint, limits);
+///     Thread<bool> client = spawn(() => {
+///     	LocalSession? connected = LocalSession.connect(endpoint, limits, 5000);
+///     	if (connected == null) { return false; }
+///     	var reply = LocalSessionMessage();
+///     	return connected.call(1, Bytes.fromString("hello"), reply, 5000) == LOCAL_SESSION_OK && reply.payload.toString() == "world";
+///     });
+///     var event = LocalSessionEvent();
+///     bool answered = false;
+///     while (!answered && server.next(event, 5000) != LOCAL_SESSION_IDLE) {
+///     	LocalSession? session = event.session;
+///     	if (event.kind == LOCAL_SESSION_MESSAGE && session != null) {
+///     		answered = session.reply(event.message, 2, Bytes.fromString("world")) == LOCAL_SESSION_OK;
+///     	}
+///     }
+///     bool ok = client.join() && answered;
+///     server.close();
+///     FileSystem.removeRecursive(directory);
+///     if (!ok) { return 1; }
+class LocalSessionServer {
+	private BtrcIpcListener? _listener;
+	private BtrcIpcWaitSet? _waits;
+	private LocalSessionLimits _limits;
+	private int _maximumSessions;
+	private Vector<LocalSession> _sessions;
+	private int _turn;
+
+	private LocalSessionServer(BtrcIpcListener listener, BtrcIpcWaitSet waits, LocalSessionLimits limits, int maximumSessions) {
+		self._listener = listener;
+		self._waits = waits;
+		self._limits = limits;
+		self._maximumSessions = maximumSessions;
+		Vector<LocalSession> sessions = [];
+		self._sessions = sessions;
+		self._turn = 0;
+	}
+
+	/// Starts a server at `path`.
+	///
+	/// A socket of this user already at the path is probed: a server that
+	/// answers there makes this fail, a stale one is removed. On Unix the
+	/// directory must be private to the user, and the socket is made with mode
+	/// `0o600`; `close` removes it while it is still the one this server made.
+	///
+	/// @param path the endpoint's absolute path
+	/// @param limits the limits of every session it accepts
+	/// @param maximumSessions how many sessions it holds at once, 1 to 62;
+	/// further clients wait in the listen queue
+	/// @returns the listening server
+	/// @throws "LocalSessionServer.listen <path>: <reason>" when the path is
+	/// not valid or not private, something else or a running server is
+	/// there, or the system refused
+	class LocalSessionServer listen(string path, LocalSessionLimits limits, int maximumSessions = 32) {
+		if (limits == null || !limits.valid() || maximumSessions < 1 || maximumSessions > 62) { throw f"LocalSessionServer.listen {path}: the limits are out of range"; }
+		int kind = 0;
+		int error = 0;
+		var listener = btrcIpcListen(path, maximumSessions, &kind, &error);
+		if (listener == null) { throw f"LocalSessionServer.listen {path}: {LocalSession.reason(kind, error)}"; }
+		var waits = btrcIpcWaitSetOpen();
+		if (waits == null) { throw f"LocalSessionServer.listen {path}: the system refused a wake pipe"; }
+		return LocalSessionServer(listener, waits, limits, maximumSessions);
+	}
+
+	/// The sessions the server holds now.
+	///
+	/// @returns a copy of the list, in the order they connected
+	public Vector<LocalSession> sessions() {
+		Vector<LocalSession> copy = [];
+		for session in self._sessions { copy.push(session); }
+		return copy;
+	}
+
+	/// The listening socket, for a run loop that watches it beside the
+	/// sessions' descriptors instead of calling `next`.
+	///
+	/// @returns the descriptor
+	/// @throws "LocalSessionServer is closed" after `close`
+	public int descriptor() {
+		BtrcIpcListener? listener = self._listener;
+		if (listener == null) { throw "LocalSessionServer is closed"; }
+		return btrcIpcListenerDescriptor(listener);
+	}
+
+	private void drop(int index) {
+		var session = self._sessions.get(index);
+		self._sessions.remove(index);
+		session.close();
+	}
+
+	private LocalSessionEventKind report(LocalSessionEvent event, LocalSessionEventKind kind, LocalSession? session) {
+		event.kind = kind;
+		event.session = session;
+		return kind;
+	}
+
+	/* A session that has a message or closed: MESSAGE, DISCONNECTED, or IDLE
+	 * when only part of a frame arrived. */
+	private LocalSessionEventKind serve(int index, LocalSessionEvent event) {
+		var session = self._sessions.get(index);
+		var status = session.receive(event.message, 0);
+		if (status == LOCAL_SESSION_OK) { return self.report(event, LOCAL_SESSION_MESSAGE, session); }
+		if (status == LOCAL_SESSION_TIMED_OUT) { return LOCAL_SESSION_IDLE; }
+		self.drop(index);
+		return self.report(event, LOCAL_SESSION_DISCONNECTED, session);
+	}
+
+	private LocalSessionEventKind admit(BtrcIpcListener listener, LocalSessionEvent event) {
+		if (self._sessions.length >= self._maximumSessions) { return LOCAL_SESSION_IDLE; }
+		int kind = 0;
+		int error = 0;
+		int descriptor = btrcIpcListenerAccept(listener, &kind, &error);
+		if (descriptor < 0) { return LOCAL_SESSION_IDLE; }
+		var session = LocalSession.wrap(descriptor, self._limits, "LocalSessionServer.next");
+		self._sessions.push(session);
+		return self.report(event, LOCAL_SESSION_CONNECTED, session);
+	}
+
+	/// Waits for the next thing that happens: a connection, a message on any
+	/// session, or a disconnection. Sessions take turns, so a busy one does
+	/// not starve the others.
+	///
+	/// @param event the event to fill
+	/// @param timeoutMilliseconds how long to wait; 0 looks once, a negative
+	/// value waits without limit
+	/// @returns the event's kind, also stored in `event.kind`
+	@blocking(threadWait)
+	public LocalSessionEventKind next(LocalSessionEvent event, int timeoutMilliseconds) {
+		BtrcIpcListener? listener = self._listener;
+		BtrcIpcWaitSet? waits = self._waits;
+		if (listener == null || waits == null) { return self.report(event, LOCAL_SESSION_SERVER_CLOSED, null); }
+		if (timeoutMilliseconds != 0) { BlockingGuard.check("LocalSessionServer.next"); }
+		long long deadline = MonotonicClock.deadlineAfter(timeoutMilliseconds > 0 ? (long long)timeoutMilliseconds : 0LL);
+		int descriptors[63];
+		int owners[63];
+		while (true) {
+			int count = self._sessions.length;
+			for (int step = 0; step < count; step++) {
+				int index = (self._turn + step) % count;
+				if (!self._sessions.get(index).hasBuffered()) { continue; }
+				self._turn = index + 1;
+				return self.serve(index, event);
+			}
+			int entries = 0;
+			descriptors[entries] = btrcIpcListenerDescriptor(listener);
+			owners[entries] = -1;
+			entries++;
+			for (int step = 0; step < count; step++) {
+				int index = (self._turn + step) % count;
+				descriptors[entries] = self._sessions.get(index).descriptor();
+				owners[entries] = index;
+				entries++;
+			}
+			int wait = timeoutMilliseconds < 0 ? -1 : (int)MonotonicClock.remaining(deadline);
+			int ready = btrcIpcWaitSetWait(waits, descriptors, entries, wait);
+			if (ready == -2) { return self.report(event, LOCAL_SESSION_WOKEN, null); }
+			if (ready < 0) { return self.report(event, LOCAL_SESSION_IDLE, null); }
+			var kind = LOCAL_SESSION_IDLE;
+			if (owners[ready] < 0) {
+				kind = self.admit(listener, event);
+			} else {
+				self._turn = owners[ready] + 1;
+				kind = self.serve(owners[ready], event);
+			}
+			if (kind != LOCAL_SESSION_IDLE) { return kind; }
+			if (timeoutMilliseconds >= 0 && !MonotonicClock.before(deadline)) { return self.report(event, LOCAL_SESSION_IDLE, null); }
+		}
+		return self.report(event, LOCAL_SESSION_IDLE, null);
+	}
+
+	/// Wakes a thread waiting in `next`, which returns
+	/// `LOCAL_SESSION_WOKEN`; from any thread. A wake with no thread waiting
+	/// ends the next wait at once.
+	public void wake() {
+		BtrcIpcWaitSet? waits = self._waits;
+		if (waits != null) { btrcIpcWaitSetWake(waits); }
+	}
+
+	/// Sends a notice to every session.
+	///
+	/// @param type the application's message type
+	/// @param payload the bytes
+	/// @returns how many sessions it reached
+	public int broadcast(int type, Bytes payload) {
+		int reached = 0;
+		for session in self._sessions {
+			if (session.notify(type, payload) == LOCAL_SESSION_OK) { reached++; }
+		}
+		return reached;
+	}
+
+	/// Closes every session and the listener, and removes the endpoint while
+	/// it is still the socket this server made. Calling it again does nothing.
+	public void close() {
+		for session in self._sessions { session.close(); }
+		self._sessions.clear();
+		self._listener = null;
+		self._waits = null;
+	}
+
+	public void __del__() { self.close(); }
+}

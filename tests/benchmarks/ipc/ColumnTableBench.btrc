@@ -1,0 +1,87 @@
+import Library.Core.Bytes;
+import Library.System.FileSystem;
+import Library.System.FileSystem.ColumnTable;
+
+/* A library of items as a mapped column table: filling it, opening it the
+ * way an app does at launch, and reading it the way a list does on scroll.
+ * `iterations` scales every case, so that the runner can difference two
+ * runs for the allocations of the steady state.
+ *
+ * IPC_BENCH|table_append|<rows>|<rows per s>   four cells and a commit every 64 rows
+ * IPC_BENCH|table_open|<rows>|<ns to open>|<ns per row to sum a column>
+ * IPC_BENCH|table_cell|<reads>|<ns per integer read>|<ns per string compare>|<ns per string copy>
+ * IPC_BENCH|table_commit|<commits>|<ns per commit>
+ * IPC_BENCH|table_flush|<flushes>|<ns per flush> */
+
+ColumnTableSchema schema() { return ColumnTableSchema().add("name", COLUMN_STRING).add("cpus", COLUMN_U16).add("memory", COLUMN_U32).add("aspect", COLUMN_F32); }
+
+double since(long long started) { return (double)(MonotonicClock.nanoseconds() - started); }
+
+int main(Vector<string> args) {
+	int iterations = args.length > 0 ? Strings.toInt(args.get(0)) : 20000;
+	int rows = iterations * 10;
+	string directory = FileSystem.tempDir("column-bench-");
+	string path = f"{directory}/library.table";
+	var table = ColumnTable.create(path, schema());
+	long long started = MonotonicClock.nanoseconds();
+	for (int row = 0; row < rows; row++) {
+		table.appendRow();
+		table.setString(0, row, "item");
+		table.setInteger(1, row, (long long)(row & 63));
+		table.setInteger(2, row, (long long)row);
+		table.setReal(3, row, 1.5);
+		if (row % 64 == 63) { table.commit(); }
+	}
+	table.commit();
+	print(f"IPC_BENCH|table_append|{rows}|{(long long)((double)rows / (since(started) / 1000000000.0))}");
+
+	started = MonotonicClock.nanoseconds();
+	ColumnTable? opened = ColumnTable.openReadOnly(path, schema());
+	double openNanoseconds = since(started);
+	if (opened == null) { return 1; }
+	ColumnTable reader = opened;
+	started = MonotonicClock.nanoseconds();
+	long long total = 0LL;
+	for (int row = 0; row < rows; row++) { total = total + reader.getInteger(2, row); }
+	double scan = since(started) / (double)rows;
+	if (total != (long long)rows * (long long)(rows - 1) / 2LL) { return 2; }
+	print(f"IPC_BENCH|table_open|{rows}|{(long long)openNanoseconds}|{scan}");
+
+	int reads = iterations * 10;
+	started = MonotonicClock.nanoseconds();
+	long long cpus = 0LL;
+	for (int read = 0; read < reads; read++) { cpus = cpus + reader.getInteger(1, (read * 7919) % rows); }
+	double integerRead = since(started) / (double)reads;
+	started = MonotonicClock.nanoseconds();
+	int equal = 0;
+	for (int read = 0; read < reads; read++) {
+		if (reader.stringEquals(0, (read * 7919) % rows, "item")) { equal++; }
+	}
+	double compare = since(started) / (double)reads;
+	var text = Bytes();
+	started = MonotonicClock.nanoseconds();
+	for (int read = 0; read < reads; read++) { reader.copyString(0, (read * 7919) % rows, text); }
+	double copy = since(started) / (double)reads;
+	if (equal != reads || cpus < 0LL) { return 3; }
+	print(f"IPC_BENCH|table_cell|{reads}|{integerRead}|{compare}|{copy}");
+
+	int commits = iterations;
+	started = MonotonicClock.nanoseconds();
+	for (int commit = 0; commit < commits; commit++) {
+		table.setInteger(2, commit % rows, (long long)commit);
+		table.commit();
+	}
+	print(f"IPC_BENCH|table_commit|{commits}|{since(started) / (double)commits}");
+
+	int flushes = 20;
+	started = MonotonicClock.nanoseconds();
+	for (int flush = 0; flush < flushes; flush++) {
+		table.setInteger(2, flush, (long long)flush);
+		table.flush();
+	}
+	print(f"IPC_BENCH|table_flush|{flushes}|{(long long)(since(started) / (double)flushes)}");
+	reader.close();
+	table.close();
+	FileSystem.removeRecursive(directory);
+	return 0;
+}

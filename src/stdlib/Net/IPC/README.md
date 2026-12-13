@@ -5,6 +5,12 @@ polls without blocking, delivers one request at a time and queues one response
 per peer. The synchronous client uses one monotonic deadline for connection,
 request and response.
 
+`LocalSession` is the persistent channel between an application and its
+helper or service: one connection for the life of a session, carrying
+requests and replies in both directions, notices the server pushes without
+being asked, and open descriptors (Unix) or handles (Windows) beside the
+bytes. See "Sessions" below.
+
 This package is the control side of local IPC: sockets, request channels and
 the check of who the peer is. `Library.System.IPC` is the data side: its
 `ShmRingBuffer` passes a stream of messages through shared memory, with no
@@ -56,3 +62,48 @@ passes nine channel/ABI checks with GCC, Clang and sanitizers. The naming, ABI,
 build and package suite passes 117 tests. Reports are
 `build/LocalChannelServerMigration.xml`, `build/LocalChannelServerLinux.xml` and
 `build/LocalChannelServerFinalHygiene.xml`.
+
+## Sessions
+
+`LocalSession` frames each message with a 16-byte little-endian header:
+payload length, type, id, kind (request, reply or notice) and the number of
+handles it carries. The payload is opaque bytes; nothing on the path parses
+text. A session stays connected until either side closes it, and the other
+side's next receive reports `LOCAL_SESSION_CLOSED`, including when the peer
+process is killed.
+
+Cost model:
+
+- A send is one `sendmsg` (Unix) or `WSASend` (Windows) of the header and the
+  payload, under a lock so that any thread may send. It never allocates.
+- A receive reads up to its buffer's free space per system call and hands out
+  complete frames from it; with many small messages queued, one system call
+  serves many receives. The buffer starts at 4 KiB and grows once to twice
+  the message limit; the `LocalSessionMessage` a caller passes back in keeps
+  its payload storage. A warmed session allocates nothing per message: the
+  benchmark counts 0 heap allocations per call and per notice.
+- `call` and `awaitReply` wait for one reply and leave the notices and
+  requests that arrive meanwhile queued, in order, for the next `receive`.
+- Handles: on Unix, descriptors ride in `SCM_RIGHTS` with the frame's first
+  byte and the receiver assigns them to frames in order. On Windows, the
+  sender duplicates each handle into the peer process (whose identity it
+  checked when the session opened) and sends the values; the receiver owns
+  them. Up to 16 per message, 4 by default.
+- `LocalSessionServer` waits on its listener, its sessions and a wake
+  descriptor with one `poll` (Unix) or `WSAPoll` (Windows); it serves up to
+  62 sessions.
+
+Both ends must belong to the same user: the server refuses other users'
+connections and the client checks that the endpoint's directory and socket
+are private to it. `LocalSession.pair` makes a connected pair for a thread
+or a child process that inherits one end (`adopt` takes it back).
+
+Measured on an M1 Max (macOS, `tests/benchmarks/ipc/run_ipc.py`): a 64-byte
+call between two processes takes 8 to 10 us at the median and 14 to 26 us
+at the 99th percentile; one-way 256-byte notices run at 1.2 to 1.5 million
+a second. On a 32-thread x86_64 Linux PC, with other jobs keeping its load near
+11, a call took 8.6 us at the median and 12 us at the 99th percentile, and
+notices ran at 0.9 million a second.
+
+Platforms: macOS, iOS, Linux and Android on Unix sockets; Windows 10 1803 and
+later on Winsock's AF_UNIX. The web has no local sockets and no session.

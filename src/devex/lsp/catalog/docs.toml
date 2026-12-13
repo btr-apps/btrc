@@ -6127,6 +6127,146 @@ name = "withAlpha"
 doc = "The same colour with another opacity."
 
 [[members]]
+type = "ColumnTable"
+name = "appendRow"
+doc = "Appends a row of zeros and empty strings. Readers see it after the next `commit`."
+
+[[members]]
+type = "ColumnTable"
+name = "blobBytes"
+doc = "The string blob's bytes in use, including text no cell refers to any more until `compact`."
+
+[[members]]
+type = "ColumnTable"
+name = "capacity"
+doc = "The rows the current file has room for before a rewrite."
+
+[[members]]
+type = "ColumnTable"
+name = "close"
+doc = "Unmaps the table here and, for the writer, gives up its lock; calling it again does nothing. Rows not committed are not published."
+
+[[members]]
+type = "ColumnTable"
+name = "column"
+doc = "A column's index, to pass to the getters and setters."
+
+[[members]]
+type = "ColumnTable"
+name = "commit"
+doc = "Publishes the rows and strings added since the last commit to readers and bumps the generation."
+
+[[members]]
+type = "ColumnTable"
+name = "compact"
+doc = "Rewrites the table without the string bytes no cell refers to, into a new file that atomically replaces this one, and commits: rows and strings added since the last commit are published with it."
+
+[[members]]
+type = "ColumnTable"
+name = "copyString"
+doc = "Copies a string cell's bytes into a buffer the caller keeps, without allocating once the buffer is long enough."
+
+[[members]]
+type = "ColumnTable"
+name = "create"
+doc = "Creates an empty table and takes the writer's lock on it. A file at `path` is replaced atomically, unless a writer has it open."
+
+[[members]]
+type = "ColumnTable"
+name = "flush"
+doc = "Waits until everything written so far is on the disk, so that it survives a crash of the system as well as of this process."
+
+[[members]]
+type = "ColumnTable"
+name = "generation"
+doc = "How many commits the table has had: one load, for a reader to see whether anything changed."
+
+[[members]]
+type = "ColumnTable"
+name = "getInteger"
+doc = "A number cell, widened to 64 bits."
+
+[[members]]
+type = "ColumnTable"
+name = "getReal"
+doc = "A number cell as a double."
+
+[[members]]
+type = "ColumnTable"
+name = "getString"
+doc = "A string cell."
+
+[[members]]
+type = "ColumnTable"
+name = "isOpen"
+doc = "Whether the table is open here."
+
+[[members]]
+type = "ColumnTable"
+name = "open"
+doc = "Opens an existing table as its writer."
+
+[[members]]
+type = "ColumnTable"
+name = "openReadOnly"
+doc = "Opens an existing table to read it, alongside its writer if it has one."
+
+[[members]]
+type = "ColumnTable"
+name = "path"
+doc = "The table file."
+
+[[members]]
+type = "ColumnTable"
+name = "refresh"
+doc = "For a reader: follows a rewrite to the new file and notes the generation. Call it when `generation()` changed, or once a frame."
+
+[[members]]
+type = "ColumnTable"
+name = "rows"
+doc = "The rows: for the writer every row it appended, for a reader the rows committed when it opened the table or last called `refresh`."
+
+[[members]]
+type = "ColumnTable"
+name = "setInteger"
+doc = "Sets a number cell, keeping the low bits that fit the column."
+
+[[members]]
+type = "ColumnTable"
+name = "setReal"
+doc = "Sets a number cell from a double; an integer column takes it truncated toward zero."
+
+[[members]]
+type = "ColumnTable"
+name = "setString"
+doc = "Sets a string cell. Its bytes go to the end of the blob unless the cell already holds the same text; the old bytes stay until `compact`."
+
+[[members]]
+type = "ColumnTable"
+name = "stringEquals"
+doc = "Whether a string cell holds `text`, compared in the mapping without a copy."
+
+[[members]]
+type = "ColumnTable"
+name = "truncate"
+doc = "Drops the rows from `rows` on. Readers see it after the next `commit`."
+
+[[members]]
+type = "ColumnTable"
+name = "writable"
+doc = "Whether this handle is the writer."
+
+[[members]]
+type = "ColumnTableSchema"
+name = "add"
+doc = "Adds a column after the others."
+
+[[members]]
+type = "ColumnTableSchema"
+name = "text"
+doc = "The schema as the table file records it."
+
+[[members]]
 type = "Command"
 name = "arg"
 doc = "Appends one argument."
@@ -20907,6 +21047,231 @@ name = "peerUser"
 doc = "Reads the user id of a connected Unix-domain socket's peer."
 
 [[members]]
+type = "LocalSession"
+name = "adopt"
+doc = "Takes over a connected descriptor, such as the end of a pair that a parent passed to this process."
+
+[[members]]
+type = "LocalSession"
+name = "awaitReply"
+doc = "Waits for the reply to request `id`. Messages that arrive before it stay queued, in order, for `receive`."
+
+[[members]]
+type = "LocalSession"
+name = "call"
+doc = "Sends a request and waits for its reply, all within one timeout."
+
+[[members]]
+type = "LocalSession"
+name = "close"
+doc = "Closes the connection and drops what was not received; calling it again does nothing."
+
+[[members]]
+type = "LocalSession"
+name = "connect"
+doc = "Connects to the server at `path`."
+
+[[members]]
+type = "LocalSession"
+name = "descriptor"
+doc = "The socket, for a run loop to watch: it turns readable when a message may be waiting or the other side closed. Read with a timeout of 0 then."
+
+[[members]]
+type = "LocalSession"
+name = "detach"
+doc = "Gives up the connection without closing it, for a child process that will `adopt` it. Messages already read into the session are dropped."
+
+[[members]]
+type = "LocalSession"
+name = "hasBuffered"
+doc = "Whether a whole message has already arrived, so that `receive` with a timeout of 0 returns it."
+
+[[members]]
+type = "LocalSession"
+name = "isOpen"
+doc = "Whether the session still holds its connection."
+
+[[members]]
+type = "LocalSession"
+name = "limits"
+doc = "The session's limits."
+
+[[members]]
+type = "LocalSession"
+name = "nextId"
+doc = "A new request number for `request`, never 0. Any thread."
+
+[[members]]
+type = "LocalSession"
+name = "notify"
+doc = "Sends a notice, which needs no answer."
+
+[[members]]
+type = "LocalSession"
+name = "pair"
+doc = "Two sessions connected to each other, for a parent and a child it starts, or for two threads. Give the child `second.detach()` and let it `adopt` it."
+
+[[members]]
+type = "LocalSession"
+name = "reason"
+doc = "Why an endpoint call failed, as the text of an exception."
+
+[[members]]
+type = "LocalSession"
+name = "receive"
+doc = "Waits for the next message."
+
+[[members]]
+type = "LocalSession"
+name = "reply"
+doc = "Answers a request this session received."
+
+[[members]]
+type = "LocalSession"
+name = "request"
+doc = "Sends a request numbered `id`, without waiting for its reply."
+
+[[members]]
+type = "LocalSession"
+name = "shutdown"
+doc = "Shuts the connection down, from any thread. A thread waiting in `receive` wakes with `LOCAL_SESSION_CLOSED`, and so does the other side. Call `close` afterwards from the receiving thread."
+
+[[members]]
+type = "LocalSession"
+name = "wrap"
+doc = "Wraps a connected descriptor; the session owns it from now on."
+
+[[members]]
+type = "LocalSessionEvent"
+name = "kind"
+doc = "What happened."
+
+[[members]]
+type = "LocalSessionEvent"
+name = "message"
+doc = "The message, for `LOCAL_SESSION_MESSAGE`; its buffers are reused."
+
+[[members]]
+type = "LocalSessionEvent"
+name = "session"
+doc = "The session it happened to; null for idle, woken and closed."
+
+[[members]]
+type = "LocalSessionHandle"
+name = "close"
+doc = "Closes the handle; calling it again does nothing."
+
+[[members]]
+type = "LocalSessionHandle"
+name = "descriptor"
+doc = "The handle as a descriptor, for the Unix APIs that take an `int`."
+
+[[members]]
+type = "LocalSessionHandle"
+name = "duplicate"
+doc = "A copy of a handle the caller keeps owning."
+
+[[members]]
+type = "LocalSessionHandle"
+name = "take"
+doc = "Gives up ownership: the caller closes the handle from now on."
+
+[[members]]
+type = "LocalSessionHandle"
+name = "value"
+doc = "The handle's value."
+
+[[members]]
+type = "LocalSessionLimits"
+name = "maximumHandles"
+doc = "The most handles one message carries, 0 to 16."
+
+[[members]]
+type = "LocalSessionLimits"
+name = "maximumMessageBytes"
+doc = "The longest payload either side sends, 0 to 268435456 bytes."
+
+[[members]]
+type = "LocalSessionLimits"
+name = "sendTimeoutMilliseconds"
+doc = "How long a send waits for room in a full socket buffer before it gives up; a negative value waits without limit."
+
+[[members]]
+type = "LocalSessionLimits"
+name = "valid"
+doc = "Whether the limits are in range."
+
+[[members]]
+type = "LocalSessionMessage"
+name = "handles"
+doc = "The handles the message carried, replaced by each receive. They are this process's to keep or close."
+
+[[members]]
+type = "LocalSessionMessage"
+name = "id"
+doc = "The request number; a reply carries its request's, a notice 0."
+
+[[members]]
+type = "LocalSessionMessage"
+name = "kind"
+doc = "Request, reply or notice."
+
+[[members]]
+type = "LocalSessionMessage"
+name = "payload"
+doc = "The payload, replaced by each receive."
+
+[[members]]
+type = "LocalSessionMessage"
+name = "type"
+doc = "The application's message type."
+
+[[members]]
+type = "LocalSessionPair"
+name = "first"
+doc = "One end."
+
+[[members]]
+type = "LocalSessionPair"
+name = "second"
+doc = "The other end."
+
+[[members]]
+type = "LocalSessionServer"
+name = "broadcast"
+doc = "Sends a notice to every session."
+
+[[members]]
+type = "LocalSessionServer"
+name = "close"
+doc = "Closes every session and the listener, and removes the endpoint while it is still the socket this server made. Calling it again does nothing."
+
+[[members]]
+type = "LocalSessionServer"
+name = "descriptor"
+doc = "The listening socket, for a run loop that watches it beside the sessions' descriptors instead of calling `next`."
+
+[[members]]
+type = "LocalSessionServer"
+name = "listen"
+doc = "Starts a server at `path`."
+
+[[members]]
+type = "LocalSessionServer"
+name = "next"
+doc = "Waits for the next thing that happens: a connection, a message on any session, or a disconnection. Sessions take turns, so a busy one does not starve the others."
+
+[[members]]
+type = "LocalSessionServer"
+name = "sessions"
+doc = "The sessions the server holds now."
+
+[[members]]
+type = "LocalSessionServer"
+name = "wake"
+doc = "Wakes a thread waiting in `next`, which returns `LOCAL_SESSION_WOKEN`; from any thread. A wake with no thread waiting ends the next wait at once."
+
+[[members]]
 type = "MCPChannelClient"
 name = "call"
 doc = "Sends one message and waits for the reply."
@@ -30447,6 +30812,106 @@ name = "redact"
 doc = "Replaces a secret in a command line with \"***\", including the forms shell quoting gives it."
 
 [[members]]
+type = "ShmRecordRing"
+name = "acknowledgeWake"
+doc = "Takes back the doorbell's rings after the run loop woke, so that the next sleep waits for the next one."
+
+[[members]]
+type = "ShmRecordRing"
+name = "capacity"
+doc = "How many records the ring holds."
+
+[[members]]
+type = "ShmRecordRing"
+name = "close"
+doc = "Detaches and tells the other side this end closed; calling it again does nothing. A producer that closes wakes a waiting consumer."
+
+[[members]]
+type = "ShmRecordRing"
+name = "consumerDoorbell"
+doc = "What the consumer sleeps on in its own run loop: readable (or signalled, on Windows) when a producer rang."
+
+[[members]]
+type = "ShmRecordRing"
+name = "create"
+doc = "Creates a ring without a name and takes its consumer end. Producers open it with `openProducer` once `region()` and `producerDoorbell()` have reached them."
+
+[[members]]
+type = "ShmRecordRing"
+name = "createNamed"
+doc = "Creates a named ring and takes its consumer end. Producers open it with `openNamed`. Remove the name with `ShmRingBuffer.remove` once every end has it: on macOS, iOS and Linux it stays until then, also after a crash."
+
+[[members]]
+type = "ShmRecordRing"
+name = "isOpen"
+doc = "Whether the end is attached."
+
+[[members]]
+type = "ShmRecordRing"
+name = "mode"
+doc = "Whether the ring takes one producer or several."
+
+[[members]]
+type = "ShmRecordRing"
+name = "openNamed"
+doc = "Opens a producer end of a named ring."
+
+[[members]]
+type = "ShmRecordRing"
+name = "openProducer"
+doc = "Opens a producer end of the ring behind a region handle. Both handles stay the caller's: the end works on duplicates."
+
+[[members]]
+type = "ShmRecordRing"
+name = "peerState"
+doc = "The other side right now. A consumer sees its producers as one peer."
+
+[[members]]
+type = "ShmRecordRing"
+name = "pending"
+doc = "The records written and not yet read."
+
+[[members]]
+type = "ShmRecordRing"
+name = "prepareWait"
+doc = "Readies the consumer to sleep in its own run loop on `consumerDoorbell()`. Drain the ring with `tryReadInto` until it returns false, then call this: when it returns true a producer will ring before or right after the next record, so the loop may sleep. When the loop wakes, for the doorbell or anything else, call `acknowledgeWake` and drain again."
+
+[[members]]
+type = "ShmRecordRing"
+name = "producerDoorbell"
+doc = "The doorbell producers ring, to hand to them with `region()`. On the consumer it is the end producers write; on a producer, its own copy."
+
+[[members]]
+type = "ShmRecordRing"
+name = "readInto"
+doc = "Takes the next record, waiting on the doorbell when the ring is empty."
+
+[[members]]
+type = "ShmRecordRing"
+name = "recordBytes"
+doc = "The size of every record."
+
+[[members]]
+type = "ShmRecordRing"
+name = "region"
+doc = "The handle of the ring's memory, for producers in other processes: a file descriptor on Unix, a section handle on Windows. It is closed with this end and on `exec`."
+
+[[members]]
+type = "ShmRecordRing"
+name = "role"
+doc = "The side this end took."
+
+[[members]]
+type = "ShmRecordRing"
+name = "tryReadInto"
+doc = "Takes the next record into a buffer the caller keeps, without waiting."
+
+[[members]]
+type = "ShmRecordRing"
+name = "tryWrite"
+doc = "Writes one record if the ring has room, without waiting."
+
+[[members]]
 type = "ShmRingBuffer"
 name = "abandonClaim"
 doc = "Fault injection for tests of a consumer's recovery: claims room for a message and stops where a producer that died in the middle of a write would have stopped. The consumer waits at the claim while this process runs with the endpoint open, and skips it once the process has ended or the endpoint is closed. The endpoint writes nothing afterwards."
@@ -30528,6 +30993,11 @@ doc = "Takes the next message, waiting for one when the ring is empty."
 
 [[members]]
 type = "ShmRingBuffer"
+name = "readInto"
+doc = "Takes the next message into a buffer the caller keeps, waiting for one when the ring is empty. As `read`, without allocating once `into` has grown to the longest message."
+
+[[members]]
+type = "ShmRingBuffer"
 name = "remove"
 doc = "Removes a ring's name. Endpoints that are attached keep working; the memory is freed when the last of them closes."
 
@@ -30540,6 +31010,11 @@ doc = "The side this endpoint took."
 type = "ShmRingBuffer"
 name = "tryRead"
 doc = "Takes the next message if one is ready, without waiting."
+
+[[members]]
+type = "ShmRingBuffer"
+name = "tryReadInto"
+doc = "Takes the next message into a buffer the caller keeps, without waiting and without allocating once the buffer has grown to the longest message: the bytes are copied straight from the shared memory."
 
 [[members]]
 type = "ShmRingBuffer"
@@ -30600,6 +31075,61 @@ doc = "Whether a message was read."
 type = "ShmRingMessage"
 name = "status"
 doc = "How the read ended."
+
+[[members]]
+type = "ShmSnapshot"
+name = "close"
+doc = "Unmaps the cell here; calling it again does nothing."
+
+[[members]]
+type = "ShmSnapshot"
+name = "create"
+doc = "Creates a cell without a name, with nothing published: version 0 and a record of zeros. Other processes open it with `openShared` once `region()` has reached them."
+
+[[members]]
+type = "ShmSnapshot"
+name = "createNamed"
+doc = "Creates a named cell, with nothing published."
+
+[[members]]
+type = "ShmSnapshot"
+name = "isOpen"
+doc = "Whether the cell is open here."
+
+[[members]]
+type = "ShmSnapshot"
+name = "openNamed"
+doc = "Opens a named cell another process created."
+
+[[members]]
+type = "ShmSnapshot"
+name = "openShared"
+doc = "Opens the cell behind a region handle, which stays the caller's."
+
+[[members]]
+type = "ShmSnapshot"
+name = "publish"
+doc = "Replaces the record, from the one writer."
+
+[[members]]
+type = "ShmSnapshot"
+name = "readInto"
+doc = "Copies the latest record. `into` is resized to `recordBytes()` the first time and its storage reused after that."
+
+[[members]]
+type = "ShmSnapshot"
+name = "recordBytes"
+doc = "The record's size."
+
+[[members]]
+type = "ShmSnapshot"
+name = "region"
+doc = "The handle of the cell's memory, for readers in other processes: a file descriptor on Unix, a section handle on Windows."
+
+[[members]]
+type = "ShmSnapshot"
+name = "version"
+doc = "How many times a record has been published: one atomic load, so a reader can skip the copy when nothing changed."
 
 [[members]]
 type = "SignalBuffer"

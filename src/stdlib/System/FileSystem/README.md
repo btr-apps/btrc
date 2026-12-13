@@ -12,6 +12,7 @@ facade; the other modules are addressed by their folder path.
 | `Library.System.FileSystem.FileSystemHandles` | Exact handles and their typed outcomes. |
 | `Library.System.FileSystem.FileTree` | Bounded, deterministic tree snapshots and cache revisions. |
 | `Library.System.FileSystem.ApplicationDirectories` | Per-user state, cache and configuration roots. |
+| `Library.System.FileSystem.ColumnTable` | `ColumnTable` and `ColumnTableSchema`: typed per-row columns in a mapped file, one writer and any number of readers. |
 | `Library.System.FUSE.Userspace` | `Userspace.mount` and `UserspaceMount`: a filesystem this process serves, on a directory. Linux only. |
 | `Library.System.FUSE.IUserspaceFileSystem` | The interfaces a served filesystem implements, `UserspaceOptions` and `IUserspaceMount`. |
 | `Library.System.FUSE.UserspaceRequest` | `UserspaceError`, attributes, entries and the reply each operation is answered through. |
@@ -163,6 +164,70 @@ corpus tests are `tests/corpus/stdlib/FileSystemHandlesContract.btrc`,
 `FileSystemHandlesReal.btrc`, `FileSystemHandleInventoryReal.btrc`,
 `FileSystemReadBytes.btrc`, `FileTreeSnapshotReal.btrc` and
 `ApplicationDirectories.btrc`.
+
+## Column tables
+
+`ColumnTable` keeps a list of items (a VM library, the aspect of every photo,
+a ROM index) as typed columns in one file that every process maps. Opening
+it parses nothing, so a list of 100,000 rows is usable in well under a
+millisecond, and a cell read is a bounds check and one load.
+
+```btrc
+var schema = ColumnTableSchema().add("name", COLUMN_STRING).add("cpus", COLUMN_U16).add("aspect", COLUMN_F32);
+var table = ColumnTable.create(path, schema);        // the writer, holding the table's lock
+int row = table.appendRow();
+table.setString(table.column("name"), row, "fedora");
+table.commit();                                       // readers see the row from now on
+```
+
+A reader opens with `ColumnTable.openReadOnly(path, schema)` and calls
+`refresh()` when `generation()` moves (one load) or once a frame; `rows()`
+then counts the committed rows.
+
+Columns are `u8`, `u16`, `u32`, `i32`, `i64`, `f32`, `f64` and `string`, at
+most 64, each an array of `capacity` values on a 64-byte boundary, followed
+by a string blob. A string cell holds its offset and length in the blob.
+
+| Operation | Cost |
+|-----------|------|
+| `getInteger`, `getReal`, `stringEquals` | a bounds check, one call, one load; no allocation |
+| `copyString(column, row, into)` | one copy into a buffer the caller keeps |
+| `setInteger`, `setReal` | one store |
+| `setString` | appends the bytes to the blob, unless the cell holds the same text |
+| `appendRow` | zeroes one row; a full table is rewritten with twice the room (amortized O(1)) |
+| `commit` | three atomic stores, no system call |
+| `flush` | one synchronous write of the dirty pages |
+| `compact` | rewrites the table without the string bytes no cell refers to |
+| `open`, `openReadOnly` | open, map and check the header; nothing proportional to the rows |
+
+Measured on an M1 Max with `python3 -m tests.benchmarks.ipc.run_ipc --only
+ColumnTableBench.btrc` (200,000 rows of four columns): 6.3 million rows
+appended per second with a commit every 64, 85 us to open, 14 ns per integer
+read, 16 ns per string comparison, 38 ns per string copy, 27 ns per commit,
+0.06 ms per flush, and no allocation in the steady state.
+
+One process writes. Its lock is `flock` on Unix and the file's sharing mode
+on Windows, so a second writer is refused (`another writer has the table
+open`) and a killed writer's lock is gone with it. Rows the writer appends
+become visible at `commit`, whole. A cell set later on a row readers already
+see reaches them at once and on its own; cells that must change together
+belong in a new row, or in `Library.System.IPC.ShmSnapshot`. The pages are
+the file's, so committed rows survive the writer's crash; `flush` waits
+until they would survive the system's too.
+
+A rewrite (growth, or `compact`) fills a new file beside the table, flushes
+it, renames it over the table (with POSIX rename semantics on Windows, so
+readers that have the old file mapped do not stop it) and marks the old
+header replaced. A reader keeps reading its old mapping until `refresh`
+follows the rename. Rows not yet committed move to the new file
+unpublished. The file on disk is always a whole table.
+
+A `ColumnTable` handle belongs to one thread at a time; give each reading
+thread its own `openReadOnly`. On the web the table lives in the page's file
+system, where a mapping is a copy: a reader sees the table as it was
+committed when the reader opened it. The tests are
+`tests/native/column_table/` through
+`tests/unit/python/test_column_table_runtime.py`.
 
 ## Windows
 

@@ -1,0 +1,229 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.Net.IPC.LocalSession;
+import Library.System.FileSystem;
+import Library.Testing.Expect;
+
+#include <signal.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/* Children leave with _exit so that nothing they inherited is released twice. */
+class Peers {
+	class Bytes body(int seed, int length) {
+		Bytes bytes = Bytes();
+		bytes.resize(length);
+		for (int i = 0; i < length; i++) { bytes.set(i, (seed * 31 + i * 7) & 255); }
+		return bytes;
+	}
+
+	class void report(string error) { fprintf(stderr, "child %d: %s\n", (int)getpid(), error); }
+
+	class void expectExit(int child, int code) {
+		int status = 0;
+		Expect.intEq((long long)waitpid(child, &status, 0), (long long)child, "waitpid");
+		Expect.intEq((long long)status, (long long)(code << 8), "child exit status");
+	}
+
+	class LocalSessionMessage receive(LocalSession session) {
+		var message = LocalSessionMessage();
+		Expect.intEq((long long)session.receive(message, 10000), (long long)LOCAL_SESSION_OK, "receive");
+		return message;
+	}
+}
+
+class Scenarios {
+	/* Requests, replies and notices keep their order and content, payloads
+	 * from empty to the limit, and a call leaves earlier notices queued. */
+	class void requestsRepliesAndNotices() {
+		var limits = LocalSessionLimits(1048576, 4, 5000);
+		var pair = LocalSession.pair(limits);
+		var service = pair.second;
+		Thread<bool> server = spawn(() => {
+				var message = LocalSessionMessage();
+				for (int round = 0; round < 200; round++) {
+					if (service.receive(message, 10000) != LOCAL_SESSION_OK || message.kind != LOCAL_SESSION_REQUEST || message.type != round) { return false; }
+					if (round % 3 == 0 && service.notify(1000 + round, Peers.body(round, round)) != LOCAL_SESSION_OK) { return false; }
+					if (service.reply(message, round + 1, message.payload) != LOCAL_SESSION_OK) { return false; }
+				}
+				return true;
+			});
+		var reply = LocalSessionMessage();
+		int notices = 0;
+		for (int round = 0; round < 200; round++) {
+			int length = round == 199 ? 1048576 : (round * 977) % 70000;
+			Bytes body = Peers.body(round, length);
+			Expect.intEq((long long)pair.first.call(round, body, reply, 10000), (long long)LOCAL_SESSION_OK, "call");
+			Expect.isTrue(reply.kind == LOCAL_SESSION_REPLY && reply.type == round + 1 && reply.payload.equals(body), f"reply {round}");
+		}
+		var queued = LocalSessionMessage();
+		while (pair.first.receive(queued, 0) == LOCAL_SESSION_OK) {
+			Expect.isTrue(queued.kind == LOCAL_SESSION_NOTICE && queued.type == 1000 + notices * 3 && queued.payload.equals(Peers.body(notices * 3, notices * 3)), f"notice {notices}");
+			notices++;
+		}
+		Expect.intEq((long long)notices, 67LL, "notices queued behind the replies");
+		Expect.isTrue(server.join(), "server thread");
+		var empty = LocalSessionMessage();
+		Expect.intEq((long long)pair.first.receive(empty, 50), (long long)LOCAL_SESSION_TIMED_OUT, "nothing more");
+		pair.first.close();
+		Expect.intEq((long long)service.receive(empty, 5000), (long long)LOCAL_SESSION_CLOSED, "after close");
+		print("PASS: 200 calls up to 1 MiB in order, 67 notices queued behind the replies, timeouts and close");
+	}
+
+	/* A descriptor travels with a message: the receiver writes into the pipe
+	 * the sender keeps reading. */
+	class void descriptorsTravel() {
+		var limits = LocalSessionLimits(4096, 4, 5000);
+		var pair = LocalSession.pair(limits);
+		int ends[2];
+		Expect.intEq((long long)pipe(ends), 0LL, "pipe");
+		Vector<LocalSessionHandle> handles = [LocalSessionHandle((long long)ends[1])];
+		Expect.intEq((long long)pair.first.notify(5, Bytes.fromString("write end"), handles), (long long)LOCAL_SESSION_OK, "notify with a handle");
+		handles.get(0).close();
+		var message = Peers.receive(pair.second);
+		Expect.intEq((long long)message.handles.length, 1LL, "one handle arrived");
+		int received = message.handles.get(0).descriptor();
+		Expect.isTrue(received >= 0, "a descriptor arrived");
+		char text[3] = {'o', 'k', 0};
+		Expect.intEq((long long)write(received, text, (size_t)2), 2LL, "write through the passed descriptor");
+		message.handles.get(0).close();
+		char got[3] = {0, 0, 0};
+		Expect.intEq((long long)read(ends[0], got, (size_t)2), 2LL, "read what the peer wrote");
+		Expect.isTrue(got[0] == 'o' && got[1] == 'k', "the bytes");
+		Expect.intEq((long long)read(ends[0], got, (size_t)2), 0LL, "every write end is closed");
+		close(ends[0]);
+		print("PASS: a descriptor travels with a message and the sender's copy stays its own");
+	}
+
+	/* A server in this process, three client processes: each calls, gets the
+	 * server's broadcasts, and one is killed; the server sees it leave. */
+	class void serverWithClientProcesses() {
+		string directory = FileSystem.tempDir("lsess-");
+		string endpoint = f"{directory}/s.sock";
+		var limits = LocalSessionLimits(65536, 2, 5000);
+		var server = LocalSessionServer.listen(endpoint, limits, 8);
+		int children[3];
+		for (int client = 0; client < 3; client++) {
+			children[client] = fork();
+			if (children[client] == 0) {
+				int code = 1;
+				try {
+					LocalSession? connected = LocalSession.connect(endpoint, limits, 5000);
+					if (connected == null) { throw "no server"; }
+					LocalSession session = connected;
+					var reply = LocalSessionMessage();
+					for (int call = 0; call < 500; call++) {
+						Bytes body = Peers.body(client * 1000 + call, 64 + call);
+						if (session.call(client, body, reply, 10000) != LOCAL_SESSION_OK || !reply.payload.equals(body)) { throw f"call {call}"; }
+					}
+					var notice = Peers.receive(session);
+					if (notice.kind != LOCAL_SESSION_NOTICE || notice.payload.toString() != "all done") { throw "broadcast"; }
+					if (client == 2) { kill(getpid(), SIGKILL); }
+					session.close();
+					code = 0;
+				} catch (string error) { Peers.report(error); }
+				_exit(code);
+			}
+		}
+		var event = LocalSessionEvent();
+		int connected = 0;
+		int calls = 0;
+		int disconnected = 0;
+		bool broadcast = false;
+		while (disconnected < 3) {
+			var kind = server.next(event, 20000);
+			Expect.isTrue(kind != LOCAL_SESSION_IDLE, "the server waited 20 s for nothing");
+			LocalSession? session = event.session;
+			if (kind == LOCAL_SESSION_CONNECTED) { connected++; }
+			if (kind == LOCAL_SESSION_DISCONNECTED) { disconnected++; }
+			if (kind == LOCAL_SESSION_MESSAGE && session != null) {
+				Expect.intEq((long long)session.reply(event.message, event.message.type, event.message.payload), (long long)LOCAL_SESSION_OK, "reply");
+				calls++;
+			}
+			if (calls == 1500 && !broadcast) {
+				Expect.intEq((long long)server.broadcast(9, Bytes.fromString("all done")), 3LL, "broadcast reached every client");
+				broadcast = true;
+			}
+		}
+		Expect.intEq((long long)connected, 3LL, "connections");
+		Expect.intEq((long long)server.sessions().length, 0LL, "sessions left");
+		Peers.expectExit(children[0], 0);
+		Peers.expectExit(children[1], 0);
+		int status = 0;
+		Expect.intEq((long long)waitpid(children[2], &status, 0), (long long)children[2], "waitpid");
+		Expect.intEq((long long)(status & 127), (long long)SIGKILL, "the third client was killed");
+		server.close();
+		Expect.isTrue(LocalSession.connect(endpoint, limits, 1000) == null, "the endpoint is gone after close");
+		FileSystem.removeRecursive(directory);
+		print("PASS: 1500 calls from 3 client processes, a broadcast to all, a killed client seen as disconnected");
+	}
+
+	/* shutdown from another thread wakes a receiver; wake ends a server wait. */
+	class void wakes() {
+		var limits = LocalSessionLimits();
+		var pair = LocalSession.pair(limits);
+		var reader = pair.first;
+		Thread<int> waiting = spawn(() => {
+				var message = LocalSessionMessage();
+				return (int)reader.receive(message, -1);
+			});
+		Timer.sleepMillis(50);
+		pair.first.shutdown();
+		Expect.intEq((long long)waiting.join(), (long long)LOCAL_SESSION_CLOSED, "shutdown wakes the reader");
+		string directory = FileSystem.tempDir("lsess-");
+		var server = LocalSessionServer.listen(f"{directory}/w.sock", limits);
+		var event = LocalSessionEvent();
+		Thread<bool> waker = spawn(() => {
+				Timer.sleepMillis(50);
+				server.wake();
+				return true;
+			});
+		long long started = MonotonicClock.milliseconds();
+		Expect.intEq((long long)server.next(event, -1), (long long)LOCAL_SESSION_WOKEN, "wake");
+		Expect.isTrue(MonotonicClock.milliseconds() - started < 5000LL, "woken in time");
+		waker.join();
+		Expect.intEq((long long)server.next(event, 30), (long long)LOCAL_SESSION_IDLE, "idle");
+		server.close();
+		Expect.intEq((long long)server.next(event, 0), (long long)LOCAL_SESSION_SERVER_CLOSED, "closed");
+		FileSystem.removeRecursive(directory);
+		print("PASS: shutdown wakes a receiver, wake ends a server's wait, an idle wait times out");
+	}
+
+	/* Refusals: a second server on a live endpoint, oversized payloads, too
+	 * many handles, a reply to a notice. */
+	class void refusals() {
+		string directory = FileSystem.tempDir("lsess-");
+		string endpoint = f"{directory}/r.sock";
+		var limits = LocalSessionLimits(16, 1, 1000);
+		var server = LocalSessionServer.listen(endpoint, limits);
+		bool refused = false;
+		try { LocalSessionServer.listen(endpoint, limits); } catch (string error) { refused = error.contains("already answers"); }
+		Expect.isTrue(refused, "a second server");
+		var pair = LocalSession.pair(limits);
+		refused = false;
+		try { pair.first.notify(1, Bytes.fromString("seventeen bytes!!")); } catch (string error) { refused = error.contains("exceeds the limit of 16"); }
+		Expect.isTrue(refused, "an oversized payload");
+		var notice = LocalSessionMessage();
+		refused = false;
+		try { pair.first.reply(notice, 1, Bytes()); } catch (string error) { refused = error.contains("not a request"); }
+		Expect.isTrue(refused, "a reply to a notice");
+		refused = false;
+		try { LocalSessionLimits bad = LocalSessionLimits(1, 17, 0); LocalSession.pair(bad); } catch (string error) { refused = error.contains("out of range"); }
+		Expect.isTrue(refused, "17 handles");
+		Expect.isTrue(LocalSession.connect(f"{directory}/none.sock", limits, 1000) == null, "no server");
+		server.close();
+		FileSystem.removeRecursive(directory);
+		print("PASS: refusals");
+	}
+}
+
+int main() {
+	Scenarios.refusals();
+	Scenarios.requestsRepliesAndNotices();
+	Scenarios.descriptorsTravel();
+	Scenarios.serverWithClientProcesses();
+	Scenarios.wakes();
+	return 0;
+}

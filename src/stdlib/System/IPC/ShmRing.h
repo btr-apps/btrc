@@ -28,6 +28,7 @@ enum {
 	BTRC_SHM_RING_TIMEOUT = 1,
 	BTRC_SHM_RING_PEER_CLOSED = 2,
 	BTRC_SHM_RING_PEER_GONE = 3,
+	BTRC_SHM_RING_NEEDS_ROOM = 4, /* ReadTo: the next message is longer than the room given */
 	BTRC_SHM_RING_FAULT_CORRUPT = -1,
 	BTRC_SHM_RING_FAULT_CANNOT_BLOCK = -2,
 	BTRC_SHM_RING_FAULT_MEMORY = -3,
@@ -83,6 +84,13 @@ int btrcShmRingWrite(BtrcShmRing *ring, const char *data, int length, int timeou
 int btrcShmRingTryRead(BtrcShmRing *ring);
 /* A status. The message is read with the two functions below. */
 int btrcShmRingRead(BtrcShmRing *ring, int timeoutMilliseconds);
+/* Reads straight into `destination`, which has `room` bytes. As TryRead and
+ * Read, except that a message longer than `room` is left in the ring: TryReadTo
+ * returns 2 and ReadTo BTRC_SHM_RING_NEEDS_ROOM, with its length in
+ * btrcShmRingMessageLength. After a message is taken the same function gives
+ * its length. Neither allocates. */
+int btrcShmRingTryReadTo(BtrcShmRing *ring, char *destination, int room);
+int btrcShmRingReadTo(BtrcShmRing *ring, char *destination, int room, int timeoutMilliseconds);
 /* The message the last successful read took, valid until the next read. */
 const void *btrcShmRingMessage(BtrcShmRing *ring);
 int btrcShmRingMessageLength(BtrcShmRing *ring);

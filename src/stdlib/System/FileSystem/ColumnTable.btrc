@@ -1,0 +1,492 @@
+//! A persisted table of typed per-row columns, mapped into memory.
+//!
+//! Each column is one contiguous array in a file: `u8`, `u16`, `u32`,
+//! `i32`, `i64`, `f32`, `f64`, or `string`, whose cells point into a string
+//! blob at the end of the file. Opening a table maps the file, so a library
+//! of thousands of items is usable at launch without parsing anything, and a
+//! cell is read with one load from the mapping.
+//!
+//! One process writes and any number read, also at the same time. The
+//! writer appends rows and sets cells; `commit` makes the new rows and
+//! strings visible to readers and bumps the generation, which a reader
+//! compares in one load to learn that something changed. A row is whole
+//! when a reader first sees it. A cell set later on a row readers already
+//! see reaches them at once and on its own, so change several cells that
+//! must agree by appending a row, or publish them through `Library.System.IPC.ShmSnapshot`.
+//! Committed data is in the file once the writer returns, so it survives
+//! the writer's crash; `flush` waits until it also survives the system's.
+//!
+//! On the web the table lives in the page's file system, where a mapping is
+//! a copy: a reader sees the table as it was committed when the reader
+//! opened it.
+//!
+//! A table that runs out of rows or blob room is rewritten, with twice the
+//! room, into a new file that atomically replaces the old one; a reader
+//! follows with `refresh`. `compact` rewrites it the same way without the
+//! string bytes no cell refers to any more. Either way the file on disk is
+//! always a whole table.
+//!
+//! Costs: a get or set is one bounds check and one load or store; an append
+//! zeroes one row, and once in a while rewrites the table (amortized O(1));
+//! a commit is three atomic stores and no system call; `flush` costs one
+//! write of the dirty pages to the disk. Setting a
+//! string appends its bytes to the blob unless the cell already holds the
+//! same text.
+//!
+//! The file is in little-endian byte order, which every btrc target uses,
+//! and its schema is checked against the one the opener names.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+
+/// The type of one column's values.
+enum ColumnKind {
+	/// An unsigned 8-bit integer.
+	COLUMN_U8 = 1,
+	/// An unsigned 16-bit integer.
+	COLUMN_U16 = 2,
+	/// An unsigned 32-bit integer.
+	COLUMN_U32 = 3,
+	/// A signed 32-bit integer.
+	COLUMN_I32 = 4,
+	/// A signed 64-bit integer.
+	COLUMN_I64 = 5,
+	/// A 32-bit float.
+	COLUMN_F32 = 6,
+	/// A 64-bit float.
+	COLUMN_F64 = 7,
+	/// Text, stored in the table's string blob.
+	COLUMN_STRING = 8
+};
+
+/// The columns of a table, in order. The writer and every reader name the
+/// same schema; a file made with another is refused.
+///
+/// @example
+///     import Library.System.FileSystem.ColumnTable;
+///
+///     var schema = ColumnTableSchema().add("name", COLUMN_STRING).add("cpus", COLUMN_U16);
+///     if (schema.text() != "name:string,cpus:u16") { return 1; }
+class ColumnTableSchema {
+	private Vector<string> _columns;
+
+	/// An empty schema.
+	public ColumnTableSchema() { self._columns = []; }
+
+	/// Adds a column after the others.
+	///
+	/// @param name 1 to 31 letters, digits or '_', unique in the table
+	/// @param kind the type of its values
+	/// @returns this schema, to add the next column
+	public ColumnTableSchema add(string name, ColumnKind kind) {
+		string type = "string";
+		if (kind == COLUMN_U8) { type = "u8"; }
+		if (kind == COLUMN_U16) { type = "u16"; }
+		if (kind == COLUMN_U32) { type = "u32"; }
+		if (kind == COLUMN_I32) { type = "i32"; }
+		if (kind == COLUMN_I64) { type = "i64"; }
+		if (kind == COLUMN_F32) { type = "f32"; }
+		if (kind == COLUMN_F64) { type = "f64"; }
+		self._columns.push(f"{name}:{type}");
+		return self;
+	}
+
+	/// The schema as the table file records it.
+	///
+	/// @returns "name:type,..." in column order
+	public string text() { return self._columns.join(","); }
+}
+
+/// A table of typed columns in a mapped file: the writer's handle or a
+/// reader's. A handle belongs to one thread at a time; each reading thread
+/// opens its own.
+///
+/// @example
+///     import Library.System.FileSystem;
+///     import Library.System.FileSystem.ColumnTable;
+///
+///     string directory = FileSystem.tempDir("table-");
+///     var schema = ColumnTableSchema().add("name", COLUMN_STRING).add("memory", COLUMN_U32);
+///     var table = ColumnTable.create(f"{directory}/vms.table", schema);
+///     int name = table.column("name");
+///     int memory = table.column("memory");
+///     int row = table.appendRow();
+///     table.setString(name, row, "fedora");
+///     table.setInteger(memory, row, 8192);
+///     table.commit();
+///     ColumnTable? opened = ColumnTable.openReadOnly(f"{directory}/vms.table", schema);
+///     if (opened == null) { return 1; }
+///     ColumnTable reader = opened;
+///     bool ok = reader.rows() == 1 && reader.getString(name, 0) == "fedora" && reader.getInteger(memory, 0) == 8192LL;
+///     reader.close();
+///     table.close();
+///     FileSystem.removeRecursive(directory);
+///     if (!ok) { return 1; }
+class ColumnTable {
+	private BtrcColumnTableRef? _table;
+	private string _path;
+	private Bytes _text;
+	private Vector<int> _kinds;
+	private int _rows;
+	private bool _writable;
+
+	/* The column kinds and the row count are kept here, so that a cell
+	 * access is checked without a call into the table. */
+	private ColumnTable(BtrcColumnTableRef table, string path) {
+		self._table = table;
+		self._path = path;
+		self._text = Bytes();
+		self._kinds = [];
+		int columns = btrcColumnTableColumnCount(table);
+		for (int column = 0; column < columns; column++) { self._kinds.push(btrcColumnTableColumnType(table, column)); }
+		self._rows = btrcColumnTableRows(table);
+		self._writable = btrcColumnTableIsWritable(table) != 0;
+	}
+
+	private class string failure(string action) {
+		int error = btrcColumnTableLastError();
+		if (error == 1) { return f"{action}: the schema must have 1 to 64 columns with unique names of 1 to 31 letters, digits or '_'"; }
+		if (error == 2) { return f"{action}: no such file"; }
+		if (error == 3) { return f"{action}: the file is not a column table this version reads"; }
+		if (error == 4) { return f"{action}: the file's schema differs from the one given"; }
+		if (error == 5) { return f"{action}: another writer has the table open"; }
+		if (error == 6) { return f"{action}: system error {btrcColumnTableSystemError()}"; }
+		if (error == 8) { return f"{action}: a row capacity is 1 to 1073741824 and a blob 0 to 4294967295 bytes"; }
+		return f"{action}: out of memory";
+	}
+
+	/// Creates an empty table and takes the writer's lock on it. A file at
+	/// `path` is replaced atomically, unless a writer has it open.
+	///
+	/// @param path the table file
+	/// @param schema its columns
+	/// @param rowCapacity the rows the first file has room for
+	/// @param blobBytes the string bytes the first file has room for
+	/// @returns the writer
+	/// @throws "ColumnTable.create <path>: <reason>" for a schema or size out
+	/// of range, a table another writer holds, or a refusal of the system
+	class ColumnTable create(string path, ColumnTableSchema schema, int rowCapacity = 256, long long blobBytes = 16384LL) {
+		var table = btrcColumnTableCreate(path, schema.text(), rowCapacity, blobBytes);
+		if (table == null) { throw ColumnTable.failure(f"ColumnTable.create {path}"); }
+		return ColumnTable(table, path);
+	}
+
+	/// Opens an existing table as its writer.
+	///
+	/// @param path the table file
+	/// @param schema the columns it must have
+	/// @returns the writer; null when there is no such file
+	/// @throws "ColumnTable.open <path>: <reason>" when the file is not a
+	/// table, has another schema, has a writer already, or the system refused
+	class ColumnTable? open(string path, ColumnTableSchema schema) {
+		var table = btrcColumnTableOpen(path, schema.text(), 1);
+		if (table == null) {
+			if (btrcColumnTableLastError() == 2) { return null; }
+			throw ColumnTable.failure(f"ColumnTable.open {path}");
+		}
+		return ColumnTable(table, path);
+	}
+
+	/// Opens an existing table to read it, alongside its writer if it has one.
+	///
+	/// @param path the table file
+	/// @param schema the columns it must have
+	/// @returns the reader; null when there is no such file
+	/// @throws "ColumnTable.openReadOnly <path>: <reason>" when the file is
+	/// not a table, has another schema, or the system refused
+	class ColumnTable? openReadOnly(string path, ColumnTableSchema schema) {
+		var table = btrcColumnTableOpen(path, schema.text(), 0);
+		if (table == null) {
+			if (btrcColumnTableLastError() == 2) { return null; }
+			throw ColumnTable.failure(f"ColumnTable.openReadOnly {path}");
+		}
+		return ColumnTable(table, path);
+	}
+
+	private void requireOpen() {
+		if (self._table == null) { throw "ColumnTable is closed"; }
+	}
+
+	private void requireWriter(string action) {
+		self.requireOpen();
+		if (!self._writable) { throw f"ColumnTable.{action} needs the writer"; }
+	}
+
+	/* The column's kind, after checking the cell exists and holds text or
+	 * numbers as `text` says. */
+	private int requireCell(int column, int row, bool text, string action) {
+		self.requireOpen();
+		if (column < 0 || column >= self._kinds.length) { throw f"ColumnTable.{action}: no column {column}"; }
+		if (row < 0 || row >= self._rows) { throw f"ColumnTable.{action}: no row {row}"; }
+		int kind = self._kinds.get(column);
+		if ((kind == 8) != text) { throw f"ColumnTable.{action}: column {column} holds {text ? "numbers" : "strings"}"; }
+		return kind;
+	}
+
+	/// Whether the table is open here.
+	///
+	/// @returns false after `close`
+	public bool isOpen() { return self._table != null; }
+
+	/// The table file.
+	///
+	/// @returns the path it was created or opened with
+	public string path() { return self._path; }
+
+	/// Whether this handle is the writer.
+	///
+	/// @returns false for a reader
+	/// @throws "ColumnTable is closed" after `close`
+	public bool writable() {
+		self.requireOpen();
+		return self._writable;
+	}
+
+	/// The rows: for the writer every row it appended, for a reader the rows
+	/// committed when it opened the table or last called `refresh`.
+	///
+	/// @returns the count
+	/// @throws "ColumnTable is closed" after `close`
+	public int rows() {
+		self.requireOpen();
+		return self._rows;
+	}
+
+	/// The rows the current file has room for before a rewrite.
+	///
+	/// @returns the capacity
+	/// @throws "ColumnTable is closed" after `close`
+	public int capacity() {
+		self.requireOpen();
+		return btrcColumnTableCapacity(self._table);
+	}
+
+	/// How many commits the table has had: one load, for a reader to see
+	/// whether anything changed.
+	///
+	/// @returns the generation; 0 for a table never committed
+	/// @throws "ColumnTable is closed" after `close`
+	public long long generation() {
+		self.requireOpen();
+		return btrcColumnTableGeneration(self._table);
+	}
+
+	/// The string blob's bytes in use, including text no cell refers to any
+	/// more until `compact`.
+	///
+	/// @returns the byte count
+	/// @throws "ColumnTable is closed" after `close`
+	public long long blobBytes() {
+		self.requireOpen();
+		return btrcColumnTableBlobBytes(self._table);
+	}
+
+	/// A column's index, to pass to the getters and setters.
+	///
+	/// @param name the column's name in the schema
+	/// @returns its index
+	/// @throws "ColumnTable.column: no column <name>" for a name not in the
+	/// schema
+	/// @throws "ColumnTable is closed" after `close`
+	public int column(string name) {
+		self.requireOpen();
+		int index = btrcColumnTableColumnIndex(self._table, name);
+		if (index < 0) { throw f"ColumnTable.column: no column {name}"; }
+		return index;
+	}
+
+	/// A number cell, widened to 64 bits.
+	///
+	/// @param column a number column's index
+	/// @param row from 0 to `rows() - 1`
+	/// @returns the value; a float column's is truncated toward zero
+	/// @throws "ColumnTable.getInteger: ..." for a column or row out of range
+	/// or a string column
+	public long long getInteger(int column, int row) {
+		int kind = self.requireCell(column, row, false, "getInteger");
+		if (kind == 6 || kind == 7) { return (long long)btrcColumnTableGetReal(self._table, column, row); }
+		return btrcColumnTableGetInteger(self._table, column, row);
+	}
+
+	/// Sets a number cell, keeping the low bits that fit the column.
+	///
+	/// @param column a number column's index
+	/// @param row from 0 to `rows() - 1`
+	/// @param value the value
+	/// @throws "ColumnTable.setInteger needs the writer" on a reader
+	/// @throws "ColumnTable.setInteger: ..." for a column or row out of range
+	/// or a string column
+	public void setInteger(int column, int row, long long value) {
+		self.requireWriter("setInteger");
+		int kind = self.requireCell(column, row, false, "setInteger");
+		if (kind == 6 || kind == 7) {
+			btrcColumnTableSetReal(self._table, column, row, (double)value);
+			return;
+		}
+		btrcColumnTableSetInteger(self._table, column, row, value);
+	}
+
+	/// A number cell as a double.
+	///
+	/// @param column a number column's index
+	/// @param row from 0 to `rows() - 1`
+	/// @returns the value
+	/// @throws "ColumnTable.getReal: ..." for a column or row out of range or
+	/// a string column
+	public double getReal(int column, int row) {
+		int kind = self.requireCell(column, row, false, "getReal");
+		if (kind == 6 || kind == 7) { return btrcColumnTableGetReal(self._table, column, row); }
+		return (double)btrcColumnTableGetInteger(self._table, column, row);
+	}
+
+	/// Sets a number cell from a double; an integer column takes it
+	/// truncated toward zero.
+	///
+	/// @param column a number column's index
+	/// @param row from 0 to `rows() - 1`
+	/// @param value the value
+	/// @throws "ColumnTable.setReal needs the writer" on a reader
+	/// @throws "ColumnTable.setReal: ..." for a column or row out of range or
+	/// a string column
+	public void setReal(int column, int row, double value) {
+		self.requireWriter("setReal");
+		int kind = self.requireCell(column, row, false, "setReal");
+		if (kind == 6 || kind == 7) {
+			btrcColumnTableSetReal(self._table, column, row, value);
+			return;
+		}
+		btrcColumnTableSetInteger(self._table, column, row, (long long)value);
+	}
+
+	/// A string cell.
+	///
+	/// @param column a string column's index
+	/// @param row from 0 to `rows() - 1`
+	/// @returns the text; "" for a row never set
+	/// @throws "ColumnTable.getString: ..." for a column or row out of range
+	/// or a number column
+	public string getString(int column, int row) {
+		self.copyString(column, row, self._text);
+		return self._text.toString();
+	}
+
+	/// Copies a string cell's bytes into a buffer the caller keeps, without
+	/// allocating once the buffer is long enough.
+	///
+	/// @param column a string column's index
+	/// @param row from 0 to `rows() - 1`
+	/// @param into the buffer, resized to the text's length
+	/// @throws "ColumnTable.copyString: ..." for a column or row out of range
+	/// or a number column
+	public void copyString(int column, int row, Bytes into) {
+		self.requireCell(column, row, true, "copyString");
+		into.resize(btrcColumnTableStringLength(self._table, column, row));
+		btrcColumnTableCopyString(self._table, column, row, into.rawPointer());
+	}
+
+	/// Whether a string cell holds `text`, compared in the mapping without a
+	/// copy.
+	///
+	/// @param column a string column's index
+	/// @param row from 0 to `rows() - 1`
+	/// @param text the text to compare
+	/// @returns true when they are equal
+	/// @throws "ColumnTable.stringEquals: ..." for a column or row out of
+	/// range or a number column
+	public bool stringEquals(int column, int row, string text) {
+		self.requireCell(column, row, true, "stringEquals");
+		return btrcColumnTableStringEquals(self._table, column, row, text, text.length) != 0;
+	}
+
+	/// Sets a string cell. Its bytes go to the end of the blob unless the
+	/// cell already holds the same text; the old bytes stay until `compact`.
+	///
+	/// @param column a string column's index
+	/// @param row from 0 to `rows() - 1`
+	/// @param text the text
+	/// @throws "ColumnTable.setString needs the writer" on a reader
+	/// @throws "ColumnTable.setString: ..." for a column or row out of range,
+	/// a number column, or a blob that cannot grow
+	public void setString(int column, int row, string text) {
+		self.requireWriter("setString");
+		self.requireCell(column, row, true, "setString");
+		int error = btrcColumnTableSetString(self._table, column, row, text, text.length);
+		if (error != 0) { throw ColumnTable.failure("ColumnTable.setString"); }
+	}
+
+	/// Appends a row of zeros and empty strings. Readers see it after the
+	/// next `commit`.
+	///
+	/// @returns the new row's index
+	/// @throws "ColumnTable.appendRow needs the writer" on a reader
+	/// @throws "ColumnTable.appendRow: <reason>" when the table cannot grow
+	public int appendRow() {
+		self.requireWriter("appendRow");
+		int row = btrcColumnTableAppendRow(self._table);
+		if (row < 0) { throw ColumnTable.failure("ColumnTable.appendRow"); }
+		self._rows = row + 1;
+		return row;
+	}
+
+	/// Drops the rows from `rows` on. Readers see it after the next `commit`.
+	///
+	/// @param rows how many rows to keep
+	/// @throws "ColumnTable.truncate needs the writer" on a reader
+	public void truncate(int rows) {
+		self.requireWriter("truncate");
+		btrcColumnTableTruncate(self._table, rows);
+		self._rows = btrcColumnTableRows(self._table);
+	}
+
+	/// Publishes the rows and strings added since the last commit to readers
+	/// and bumps the generation.
+	///
+	/// @returns the new generation
+	/// @throws "ColumnTable.commit needs the writer" on a reader
+	public long long commit() {
+		self.requireWriter("commit");
+		return btrcColumnTableCommit(self._table);
+	}
+
+	/// Waits until everything written so far is on the disk, so that it
+	/// survives a crash of the system as well as of this process.
+	///
+	/// @throws "ColumnTable.flush needs the writer" on a reader
+	/// @throws "ColumnTable.flush: system error <code>" when the disk refused
+	public void flush() {
+		self.requireWriter("flush");
+		if (btrcColumnTableFlush(self._table) != 0) { throw ColumnTable.failure("ColumnTable.flush"); }
+	}
+
+	/// Rewrites the table without the string bytes no cell refers to, into a
+	/// new file that atomically replaces this one, and commits: rows and
+	/// strings added since the last commit are published with it.
+	///
+	/// @throws "ColumnTable.compact needs the writer" on a reader
+	/// @throws "ColumnTable.compact: <reason>" when the system refused
+	public void compact() {
+		self.requireWriter("compact");
+		if (btrcColumnTableCompact(self._table) != 0) { throw ColumnTable.failure("ColumnTable.compact"); }
+	}
+
+	/// For a reader: follows a rewrite to the new file and notes the
+	/// generation. Call it when `generation()` changed, or once a frame.
+	///
+	/// @returns true when anything changed since the last refresh
+	/// @throws "ColumnTable.refresh: <reason>" when the rewritten file cannot
+	/// be mapped
+	/// @throws "ColumnTable is closed" after `close`
+	public bool refresh() {
+		self.requireOpen();
+		int changed = btrcColumnTableRefresh(self._table);
+		if (changed < 0) { throw ColumnTable.failure("ColumnTable.refresh"); }
+		self._rows = btrcColumnTableRows(self._table);
+		return changed == 1;
+	}
+
+	/// Unmaps the table here and, for the writer, gives up its lock; calling
+	/// it again does nothing. Rows not committed are not published.
+	public void close() { self._table = null; }
+
+	public void __del__() { self.close(); }
+}

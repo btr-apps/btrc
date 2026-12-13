@@ -1,6 +1,10 @@
 //! The package's import for background work: `import
-//! Library.System.Concurrency;` brings in `BackgroundJobExecutor` and the
-//! worker-pool contracts of `WorkerPools`.
+//! Library.System.Concurrency;` brings in `BackgroundJobExecutor`, the
+//! worker-pool contracts of `WorkerPools`, and `BankSwitch` from
+//! `Library.Media.Realtime`, the publish of state between threads: a writer
+//! fills the bank no reader sees and publishes it with one atomic store,
+//! and readers enter and leave without waiting. For a record shared between
+//! processes, see `Library.System.IPC.ShmSnapshot`.
 //!
 //! `HostWorkerPools`, `NativeWorker` and `ProcessThreads` have imports of
 //! their own.
@@ -16,3 +20,4 @@
 import Library.System.Concurrency.BackgroundJobExecutor;
 import Library.System.Concurrency.ConcurrentQueue;
 import Library.System.Concurrency.WorkerPools;
+import Library.Media.Realtime.BankSwitch;

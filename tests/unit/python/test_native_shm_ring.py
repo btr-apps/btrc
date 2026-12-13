@@ -86,7 +86,8 @@ def test_ring_program_plans_its_native_sources_alike(
         for unit in NativePlanReader().read(plan).units
         if unit.package == "btrc_stdlib_system_ipc"
     }
-    assert sources == {"ShmRing.c", "Unix/ShmRegion.c"}
+    # The package import brings the record ring and the snapshot too.
+    assert sources == {"ShmRing.c", "ShmRecordRing.c", "ShmSnapshot.c", "Unix/ShmRegion.c"}
     if compiler == "btrc":
         reference = _transpile("python", FIXTURE / "ShmRingProcesses.btrc", tmp_path / "ring-reference.c", request)
         assert plan.read_bytes() == reference.read_bytes()

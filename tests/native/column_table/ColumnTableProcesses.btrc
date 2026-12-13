@@ -1,0 +1,200 @@
+import Library.Core.Bytes;
+import Library.System.FileSystem;
+import Library.System.FileSystem.ColumnTable;
+import Library.Testing.Expect;
+
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/* A reader process follows a writer process through appends, commits, two
+ * growth rewrites and a compaction; a killed writer leaves a whole table
+ * that the next writer opens. Children leave with _exit, so that nothing
+ * they inherited is released twice. */
+class Tables {
+	class ColumnTableSchema schema() { return ColumnTableSchema().add("name", COLUMN_STRING).add("cpus", COLUMN_U16).add("memory", COLUMN_U32).add("aspect", COLUMN_F32).add("disk", COLUMN_I64).add("flags", COLUMN_U8).add("ratio", COLUMN_F64).add("offset", COLUMN_I32); }
+
+	class string nameOf(int row) { return f"vm-{row}"; }
+
+	class void fill(ColumnTable table, int row) {
+		table.setString(0, row, Tables.nameOf(row));
+		table.setInteger(1, row, (long long)(row % 128));
+		table.setInteger(2, row, 1024LL * (long long)row);
+		table.setReal(3, row, 1.5);
+		table.setInteger(4, row, -1000000000LL * (long long)row);
+		table.setInteger(5, row, (long long)(row & 255));
+		table.setReal(6, row, (double)row / 4.0);
+		table.setInteger(7, row, (long long)(-row));
+	}
+
+	class bool matches(ColumnTable table, int row, Bytes scratch) {
+		table.copyString(0, row, scratch);
+		return scratch.toString() == Tables.nameOf(row) && table.stringEquals(0, row, Tables.nameOf(row)) && table.getInteger(1, row) == (long long)(row % 128) && table.getInteger(2, row) == 1024LL * (long long)row && table.getReal(3, row) == 1.5 && table.getInteger(4, row) == -1000000000LL * (long long)row && table.getInteger(5, row) == (long long)(row & 255) && table.getReal(6, row) == (double)row / 4.0 && table.getInteger(7, row) == (long long)(-row);
+	}
+
+	class void expectExit(int child, int code) {
+		int status = 0;
+		Expect.intEq((long long)waitpid(child, &status, 0), (long long)child, "waitpid");
+		Expect.intEq((long long)status, (long long)(code << 8), "child exit status");
+	}
+
+	class bool throws(ColumnTable table, int which) {
+		try {
+			if (which == 0) { table.setInteger(0, 0, 1LL); }
+			if (which == 1) { table.getString(1, 0); }
+			if (which == 2) { table.getInteger(1, table.rows()); }
+			if (which == 3) { table.appendRow(); }
+			if (which == 4) { table.column("missing"); }
+			return false;
+		} catch (string error) {
+			return true;
+		}
+	}
+
+	class void refusals(string directory) {
+		string path = f"{directory}/refusals.table";
+		bool threw = false;
+		try {
+			ColumnTable.create(path, ColumnTableSchema().add("bad name", COLUMN_U8));
+		} catch (string error) {
+			threw = error.contains("schema");
+		}
+		Expect.isTrue(threw, "a column name with a space is refused");
+		Expect.isTrue(ColumnTable.openReadOnly(path, Tables.schema()) == null, "an absent table opens as null");
+		var writer = ColumnTable.create(path, Tables.schema(), 4, 64LL);
+		threw = false;
+		try {
+			ColumnTable.create(path, Tables.schema());
+		} catch (string error) {
+			threw = error.contains("another writer");
+		}
+		Expect.isTrue(threw, "a second writer cannot replace a held table");
+		threw = false;
+		try {
+			ColumnTable.open(path, Tables.schema());
+		} catch (string error) {
+			threw = error.contains("another writer");
+		}
+		Expect.isTrue(threw, "a second writer cannot open a held table");
+		threw = false;
+		try {
+			ColumnTable.openReadOnly(path, ColumnTableSchema().add("name", COLUMN_STRING));
+		} catch (string error) {
+			threw = error.contains("schema differs");
+		}
+		Expect.isTrue(threw, "a reader naming another schema is refused");
+		writer.appendRow();
+		writer.commit();
+		ColumnTable? opened = ColumnTable.openReadOnly(path, Tables.schema());
+		if (opened == null) { throw "a reader opens alongside the writer"; }
+		ColumnTable reader = opened;
+		Expect.isTrue(Tables.throws(writer, 0), "a string column refuses a number");
+		Expect.isTrue(Tables.throws(writer, 1), "a number column refuses a string read");
+		Expect.isTrue(Tables.throws(writer, 2), "a row past the end is refused");
+		Expect.isTrue(Tables.throws(reader, 3), "a reader cannot append");
+		Expect.isTrue(Tables.throws(reader, 4), "an unknown column name is refused");
+		Expect.isTrue(reader.getString(0, 0) == "" && reader.getInteger(2, 0) == 0LL, "a new row is zeros and empty strings");
+		reader.close();
+		writer.close();
+		Expect.isTrue(ColumnTable.open(path, Tables.schema()) != null, "closing the writer frees the table");
+		print("PASS: refusals: schema, absence, second writer, other schema, wrong type, range and read-only");
+	}
+
+	class int follow(string path, int rows) {
+		ColumnTable? opened = ColumnTable.openReadOnly(path, Tables.schema());
+		if (opened == null) { return 2; }
+		ColumnTable reader = opened;
+		var scratch = Bytes();
+		int checked = 0;
+		while (checked < rows) {
+			reader.refresh();
+			while (checked < reader.rows()) {
+				if (!Tables.matches(reader, checked, scratch)) { return 3; }
+				checked++;
+			}
+		}
+		return reader.capacity() >= rows ? 0 : 4;
+	}
+
+	class void crossProcess(string directory) {
+		string path = f"{directory}/library.table";
+		var writer = ColumnTable.create(path, Tables.schema(), 1024, 4096LL);
+		int rows = 20000;
+		int child = fork();
+		if (child == 0) { _exit(Tables.follow(path, rows)); }
+		for (int row = 0; row < rows; row++) {
+			Expect.intEq((long long)writer.appendRow(), (long long)row, "appendRow");
+			Tables.fill(writer, row);
+			if (row % 250 == 249) { writer.commit(); }
+		}
+		Tables.expectExit(child, 0);
+		Expect.isTrue(writer.capacity() >= rows, "the table grew by rewrites");
+		for (int pass = 0; pass < 2000; pass++) { writer.setString(0, 0, pass % 2 == 0 ? "renamed-a" : "renamed-b"); }
+		long long before = writer.blobBytes();
+		writer.setString(0, 0, Tables.nameOf(0));
+		writer.compact();
+		Expect.isTrue(writer.blobBytes() < before, "compact drops strings no cell refers to");
+		long long generation = writer.generation();
+		writer.close();
+		ColumnTable? opened = ColumnTable.openReadOnly(path, Tables.schema());
+		if (opened == null) { throw "the table reopens"; }
+		ColumnTable reader = opened;
+		var scratch = Bytes();
+		bool whole = reader.rows() == rows && reader.generation() == generation;
+		for (int row = 0; row < rows; row++) { whole = whole && Tables.matches(reader, row, scratch); }
+		Expect.isTrue(whole, "every row survives reopening");
+		print(f"PASS: cross-process: a reader followed {rows} rows through rewrites; compaction kept them whole");
+	}
+
+	/* Commits 50 rows, then appends without committing, through growth
+	 * rewrites, until it is killed. */
+	class int writeUntilKilled(string path) {
+		ColumnTable? opened = ColumnTable.open(path, Tables.schema());
+		if (opened == null) { return 2; }
+		ColumnTable writer = opened;
+		for (int row = 0; row < 50; row++) { Tables.fill(writer, writer.appendRow()); }
+		writer.commit();
+		for (int row = 0; row < 1000000; row++) { Tables.fill(writer, writer.appendRow()); }
+		return 4;
+	}
+
+	class void killedWriter(string directory) {
+		string path = f"{directory}/killed.table";
+		var first = ColumnTable.create(path, Tables.schema(), 8, 64LL);
+		for (int row = 0; row < 100; row++) { Tables.fill(first, first.appendRow()); }
+		first.commit();
+		first.close();
+		ColumnTable? watched = ColumnTable.openReadOnly(path, Tables.schema());
+		if (watched == null) { throw "the table opens to watch"; }
+		ColumnTable watcher = watched;
+		int child = fork();
+		if (child == 0) { _exit(Tables.writeUntilKilled(path)); }
+		while (watcher.rows() < 150) { watcher.refresh(); }
+		watcher.close();
+		Expect.intEq((long long)kill(child, SIGKILL), 0LL, "kill");
+		int status = 0;
+		Expect.intEq((long long)waitpid(child, &status, 0), (long long)child, "waitpid");
+		ColumnTable? reopened = ColumnTable.open(path, Tables.schema());
+		if (reopened == null) { throw "a killed writer's table reopens"; }
+		ColumnTable writer = reopened;
+		var scratch = Bytes();
+		Expect.isTrue(writer.rows() >= 150, "the killed writer's committed rows are kept");
+		bool whole = true;
+		for (int row = 0; row < 150; row++) { whole = whole && Tables.matches(writer, row, scratch); }
+		Expect.isTrue(whole, "the committed rows read back whole");
+		writer.truncate(150);
+		writer.commit();
+		Expect.intEq((long long)writer.rows(), 150LL, "truncate drops the uncommitted tail");
+		print("PASS: killed writer: the next writer opens the table with every committed row");
+	}
+}
+
+int main() {
+	string directory = FileSystem.tempDir("column-table-");
+	Tables.refusals(directory);
+	Tables.crossProcess(directory);
+	Tables.killedWriter(directory);
+	FileSystem.removeRecursive(directory);
+	print("PASS: column table processes");
+	return 0;
+}

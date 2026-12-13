@@ -1,5 +1,7 @@
 //! The shared-memory data planes, imported as one group.
 //!
-//! `import Library.System.IPC;` brings in `ShmRingBuffer` and the types its
-//! methods return.
+//! `import Library.System.IPC;` brings in `ShmRingBuffer`, `ShmRecordRing`,
+//! `ShmSnapshot` and the types their methods return.
+import Library.System.IPC.ShmRecordRing;
 import Library.System.IPC.ShmRingBuffer;
+import Library.System.IPC.ShmSnapshot;

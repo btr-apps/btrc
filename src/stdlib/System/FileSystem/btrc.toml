@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_system_filesystem"
-exports = ["ApplicationDirectories", "FileSystem", "FileSystemHandles", "FileSystemTypes", "FileTree", "FileWatcher", "IO", "MappedFile"]
+exports = ["ApplicationDirectories", "FileSystem", "FileSystemHandles", "FileSystemTypes", "FileTree", "FileWatcher", "IO", "MappedFile", "ColumnTable"]
 
 [dependencies]
 Core = { path = "../../Core" }
@@ -71,6 +71,31 @@ path = "MappedFileNative.c"
 language = "c"
 standard = "c11"
 modules = ["MappedFile"]
+
+# A table file with one writer, locked with flock on Unix and a sharing mode
+# on Windows, and readers that follow its atomic rewrites.
+[[native.bindings]]
+module = "ColumnTable"
+header = "ColumnTable.h"
+language = "c"
+standard = "c11"
+symbols = ["BtrcColumnTableRef", "btrcColumnTableLastError", "btrcColumnTableSystemError", "btrcColumnTableCreate", "btrcColumnTableOpen", "btrcColumnTableRetain", "btrcColumnTableClose", "btrcColumnTableRows", "btrcColumnTableCapacity", "btrcColumnTableGeneration", "btrcColumnTableBlobBytes", "btrcColumnTableColumnCount", "btrcColumnTableColumnIndex", "btrcColumnTableColumnType", "btrcColumnTableIsWritable", "btrcColumnTableGetInteger", "btrcColumnTableSetInteger", "btrcColumnTableGetReal", "btrcColumnTableSetReal", "btrcColumnTableStringLength", "btrcColumnTableCopyString", "btrcColumnTableStringEquals", "btrcColumnTableSetString", "btrcColumnTableAppendRow", "btrcColumnTableTruncate", "btrcColumnTableCommit", "btrcColumnTableFlush", "btrcColumnTableCompact", "btrcColumnTableRefresh"]
+owned-results = ["btrcColumnTableCreate", "btrcColumnTableOpen"]
+borrowed-parameters = ["btrcColumnTableRows.table", "btrcColumnTableCapacity.table", "btrcColumnTableGeneration.table", "btrcColumnTableBlobBytes.table", "btrcColumnTableColumnCount.table", "btrcColumnTableColumnIndex.table", "btrcColumnTableColumnType.table", "btrcColumnTableIsWritable.table", "btrcColumnTableGetInteger.table", "btrcColumnTableSetInteger.table", "btrcColumnTableGetReal.table", "btrcColumnTableSetReal.table", "btrcColumnTableStringLength.table", "btrcColumnTableCopyString.table", "btrcColumnTableStringEquals.table", "btrcColumnTableSetString.table", "btrcColumnTableAppendRow.table", "btrcColumnTableTruncate.table", "btrcColumnTableCommit.table", "btrcColumnTableFlush.table", "btrcColumnTableCompact.table", "btrcColumnTableRefresh.table"]
+read-only-borrows = ["btrcColumnTableCreate.path", "btrcColumnTableCreate.schema", "btrcColumnTableOpen.path", "btrcColumnTableOpen.schema", "btrcColumnTableColumnIndex.name", "btrcColumnTableStringEquals.text", "btrcColumnTableSetString.text"]
+
+# Reference-counted, so that a cell access costs a retain and a release,
+# not the lock a unique resource takes around every call.
+[native.bindings.resources.BtrcColumnTableRef]
+ownership = "reference-counted"
+retain = "btrcColumnTableRetain"
+release = "btrcColumnTableClose"
+
+[[native.sources]]
+path = "ColumnTable.c"
+language = "c"
+standard = "c11"
+modules = ["ColumnTable"]
 
 # Native recursive directory watcher.
 [[package.providers]]

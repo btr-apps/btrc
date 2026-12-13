@@ -1,0 +1,348 @@
+//! A ring of fixed-size records in memory that several processes map, with
+//! a doorbell that wakes the reader once per batch.
+//!
+//! The consumer creates the ring and hands its region (and doorbell) to the
+//! producers, over `Library.Net.IPC.LocalSession` or by name; producers in
+//! other processes, or in other threads of this one, open it. A record is
+//! `recordBytes()` bytes, fixed when the ring is made, and arrives whole,
+//! once, in order; with several producers each producer's records keep
+//! their order.
+//!
+//! Costs: a write is one copy of the record and a few atomic operations; a
+//! read of an empty ring is one atomic load; a read is one copy into a
+//! buffer the reader keeps. Neither allocates, locks or calls the system,
+//! with one exception: a write that finds the reader asleep on its doorbell
+//! rings it, one system call for the batch that follows. A full ring makes
+//! `tryWrite` return false at once; a producer never waits.
+//!
+//! The reader either waits in `readInto`, or sleeps in its own run loop on
+//! `consumerDoorbell()` (an eventfd on Linux and Android, a pipe on macOS and
+//! iOS, an event handle on Windows) between `prepareWait` and
+//! `acknowledgeWake`. `readInto` also wakes every 100 ms to check that a
+//! producer still runs; the run-loop form does not wake until a record or
+//! another event comes.
+//!
+//! C code that runs without the btrc runtime (an emulator core, a display
+//! or input backend in another program, code injected into a process)
+//! includes `RecordRing.h` from this package and works on the same ring
+//! with the same functions: it maps the region it was handed, calls
+//! `btrcRecordRingView` and attaches a role.
+//!
+//! A producer that dies in the middle of a write leaves a claimed record;
+//! with several producers the consumer steps over it once that process has
+//! ended. Processes are told apart by process id and start time, so every
+//! end of a ring must see the same process ids.
+
+import Library.Core.Bytes;
+import Library.Core.Time.Timer;
+import Library.System.IPC.ShmRingBuffer;
+
+/// One end of a shared-memory ring of fixed-size records: the consumer, or
+/// one of its producers, in this process.
+///
+/// `close`, or releasing the object, tells the other side that this end
+/// closed. A process that ends without it is reported as gone.
+///
+/// @example
+///     import Library.Core.Bytes;
+///     import Library.System.IPC;
+///
+///     ShmRecordRing consumer = ShmRecordRing.create(16, 256, SHM_RING_SINGLE_PRODUCER);
+///     ShmRecordRing producer = ShmRecordRing.openProducer(consumer.region(), consumer.producerDoorbell());
+///     Bytes event = Bytes();
+///     event.resize(16);
+///     event.set(0, 7);
+///     bool ok = producer.tryWrite(event);
+///     Bytes got = Bytes();
+///     ok = ok && consumer.tryReadInto(got) && got.length == 16 && got.get(0) == 7;
+///     ok = ok && !consumer.tryReadInto(got);
+///     producer.close();
+///     ok = ok && consumer.readInto(got, 1000) == SHM_RING_PEER_CLOSED;
+///     if (!ok) { return 1; }
+class ShmRecordRing {
+	private BtrcShmRecordRingRef? _ring;
+
+	private ShmRecordRing(BtrcShmRecordRingRef ring) { self._ring = ring; }
+
+	private class string failure(string action) {
+		int error = btrcShmRecordRingLastError();
+		if (error == 1) { return f"{action}: the name must be 1 to 30 letters, digits, '.', '_' or '-'"; }
+		if (error == 2) { return f"{action}: a record is 1 to 65536 bytes, and the capacity a power of two from 2 to 16777216 records"; }
+		if (error == 3) { return f"{action}: a region of that name exists"; }
+		if (error == 4) { return f"{action}: no such ring"; }
+		if (error == 5) { return f"{action}: not available on this system"; }
+		if (error == 6) { return f"{action}: system error {btrcShmRecordRingSystemError()}"; }
+		if (error == 7) { return f"{action}: the region does not hold a record ring this version reads"; }
+		if (error == 8) { return f"{action}: another running process holds that role"; }
+		return f"{action}: out of memory";
+	}
+
+	/// Creates a ring without a name and takes its consumer end. Producers
+	/// open it with `openProducer` once `region()` and `producerDoorbell()`
+	/// have reached them.
+	///
+	/// @param recordBytes the size of every record, from 1 to 65536 bytes
+	/// @param capacity how many records the ring holds, a power of two from 2
+	/// to 16777216
+	/// @param mode whether one producer or several write
+	/// @param doorbell false to make the ring without a doorbell: the consumer
+	/// then reads on its own clock and `readInto` cannot wait
+	/// @returns the consumer end
+	/// @throws "ShmRecordRing.create: <reason>" when a size is out of range,
+	/// the system has no such regions (the web), or the system refused
+	class ShmRecordRing create(int recordBytes, int capacity, ShmRingMode mode, bool doorbell = true) {
+		var ring = btrcShmRecordRingCreate(recordBytes, capacity, mode == SHM_RING_MULTI_PRODUCER ? 1 : 0, doorbell ? 1 : 0);
+		if (ring == null) { throw ShmRecordRing.failure("ShmRecordRing.create"); }
+		return ShmRecordRing(ring);
+	}
+
+	/// Creates a named ring and takes its consumer end. Producers open it with
+	/// `openNamed`. Remove the name with `ShmRingBuffer.remove` once every
+	/// end has it: on macOS, iOS and Linux it stays until then, also after a
+	/// crash.
+	///
+	/// @param name 1 to 30 letters, digits, '.', '_' or '-'
+	/// @param recordBytes the size of every record, from 1 to 65536 bytes
+	/// @param capacity how many records the ring holds, a power of two from 2
+	/// to 16777216
+	/// @param mode whether one producer or several write
+	/// @param doorbell false to make the ring without a doorbell
+	/// @returns the consumer end
+	/// @throws "ShmRecordRing.createNamed <name>: <reason>" when the name or
+	/// a size is not valid, a region of that name exists, the system has no
+	/// named regions (Android), or the system refused
+	class ShmRecordRing createNamed(string name, int recordBytes, int capacity, ShmRingMode mode, bool doorbell = true) {
+		var ring = btrcShmRecordRingCreateNamed(name, recordBytes, capacity, mode == SHM_RING_MULTI_PRODUCER ? 1 : 0, doorbell ? 1 : 0);
+		if (ring == null) { throw ShmRecordRing.failure(f"ShmRecordRing.createNamed {name}"); }
+		return ShmRecordRing(ring);
+	}
+
+	/// Opens a producer end of a named ring.
+	///
+	/// @param name the name the ring was created under
+	/// @param doorbell the consumer's `producerDoorbell()` as this process
+	/// received it, or -1 for none; without it a write cannot wake a
+	/// consumer that waits, which then sees the record within 100 ms
+	/// @returns the producer end; null when no ring of that name exists yet
+	/// @throws "ShmRecordRing.openNamed <name>: <reason>" when the name is
+	/// not valid, running processes hold every producer place, the region is
+	/// not a record ring, or the system refused
+	class ShmRecordRing? openNamed(string name, int doorbell = -1) {
+		var ring = btrcShmRecordRingOpenNamed(name, doorbell);
+		if (ring == null) {
+			if (btrcShmRecordRingLastError() == 4) { return null; }
+			throw ShmRecordRing.failure(f"ShmRecordRing.openNamed {name}");
+		}
+		return ShmRecordRing(ring);
+	}
+
+	/// Opens a producer end of the ring behind a region handle. Both handles
+	/// stay the caller's: the end works on duplicates.
+	///
+	/// @param region the consumer's `region()`, as this process received it
+	/// @param doorbell the consumer's `producerDoorbell()`, or -1 for none
+	/// @returns the producer end
+	/// @throws "ShmRecordRing.openProducer: <reason>" when the region is not a
+	/// record ring, running processes hold every producer place, or the
+	/// system refused
+	class ShmRecordRing openProducer(int region, int doorbell = -1) {
+		var ring = btrcShmRecordRingOpenProducer(region, doorbell);
+		if (ring == null) { throw ShmRecordRing.failure("ShmRecordRing.openProducer"); }
+		return ShmRecordRing(ring);
+	}
+
+	private void requireOpen() {
+		if (self._ring == null) { throw "ShmRecordRing is closed"; }
+	}
+
+	private void requireRole(ShmRingRole role, string action) {
+		self.requireOpen();
+		if ((btrcShmRecordRingIsConsumer(self._ring) != 0) != (role == SHM_RING_CONSUMER)) {
+			throw role == SHM_RING_CONSUMER ? f"ShmRecordRing.{action} needs the consumer end" : f"ShmRecordRing.{action} needs a producer end";
+		}
+	}
+
+	/// Whether the end is attached.
+	///
+	/// @returns false after `close`
+	public bool isOpen() { return self._ring != null; }
+
+	/// The side this end took.
+	///
+	/// @returns the role
+	/// @throws "ShmRecordRing is closed" after `close`
+	public ShmRingRole role() {
+		self.requireOpen();
+		return btrcShmRecordRingIsConsumer(self._ring) != 0 ? SHM_RING_CONSUMER : SHM_RING_PRODUCER;
+	}
+
+	/// Whether the ring takes one producer or several.
+	///
+	/// @returns the mode its creator chose
+	/// @throws "ShmRecordRing is closed" after `close`
+	public ShmRingMode mode() {
+		self.requireOpen();
+		return btrcShmRecordRingIsMultiProducer(self._ring) != 0 ? SHM_RING_MULTI_PRODUCER : SHM_RING_SINGLE_PRODUCER;
+	}
+
+	/// The size of every record.
+	///
+	/// @returns the size in bytes
+	/// @throws "ShmRecordRing is closed" after `close`
+	public int recordBytes() {
+		self.requireOpen();
+		return btrcShmRecordRingRecordBytes(self._ring);
+	}
+
+	/// How many records the ring holds.
+	///
+	/// @returns the capacity, a power of two
+	/// @throws "ShmRecordRing is closed" after `close`
+	public int capacity() {
+		self.requireOpen();
+		return btrcShmRecordRingCapacity(self._ring);
+	}
+
+	/// The records written and not yet read.
+	///
+	/// @returns the count, from 0 to `capacity()`
+	/// @throws "ShmRecordRing is closed" after `close`
+	public int pending() {
+		self.requireOpen();
+		return btrcShmRecordRingPending(self._ring);
+	}
+
+	/// The handle of the ring's memory, for producers in other processes: a
+	/// file descriptor on Unix, a section handle on Windows. It is closed
+	/// with this end and on `exec`.
+	///
+	/// @returns the handle; -1 for a named ring on Windows and on the web
+	/// @throws "ShmRecordRing is closed" after `close`
+	public int region() {
+		self.requireOpen();
+		return btrcShmRecordRingRegion(self._ring);
+	}
+
+	/// The doorbell producers ring, to hand to them with `region()`. On the
+	/// consumer it is the end producers write; on a producer, its own copy.
+	///
+	/// @returns the descriptor or handle; -1 for a ring without a doorbell
+	/// @throws "ShmRecordRing is closed" after `close`
+	public int producerDoorbell() {
+		self.requireOpen();
+		return btrcShmRecordRingProducerDoorbell(self._ring);
+	}
+
+	/// What the consumer sleeps on in its own run loop: readable (or
+	/// signalled, on Windows) when a producer rang.
+	///
+	/// @returns the descriptor or handle; -1 on a producer and for a ring
+	/// without a doorbell
+	/// @throws "ShmRecordRing is closed" after `close`
+	public int consumerDoorbell() {
+		self.requireOpen();
+		return btrcShmRecordRingConsumerDoorbell(self._ring);
+	}
+
+	/// The other side right now. A consumer sees its producers as one peer.
+	///
+	/// @returns the state
+	/// @throws "ShmRecordRing is closed" after `close`
+	public ShmRingPeerState peerState() {
+		self.requireOpen();
+		return (ShmRingPeerState)btrcShmRecordRingPeerState(self._ring);
+	}
+
+	/// Writes one record if the ring has room, without waiting.
+	///
+	/// @param record the record; shorter than `recordBytes()` is padded with
+	/// zeros
+	/// @returns true when it was written; false when the ring is full
+	/// @throws "ShmRecordRing.tryWrite needs a producer end" on the consumer
+	/// @throws "ShmRecordRing.tryWrite: a record of <n> bytes exceeds the
+	/// ring's <size>" for a longer record
+	/// @throws "ShmRecordRing is closed" after `close`
+	public bool tryWrite(Bytes record) {
+		self.requireRole(SHM_RING_PRODUCER, "tryWrite");
+		int written = btrcShmRecordRingTryWrite(self._ring, record.rawPointer(), record.length);
+		if (written == -5) { throw f"ShmRecordRing.tryWrite: a record of {record.length} bytes exceeds the ring's {btrcShmRecordRingRecordBytes(self._ring)}"; }
+		return written == 1;
+	}
+
+	/// Takes the next record into a buffer the caller keeps, without waiting.
+	///
+	/// `into` is resized to `recordBytes()` the first time and its storage
+	/// reused after that, so a reader allocates nothing per record.
+	///
+	/// @param into the buffer to fill
+	/// @returns true when a record was taken; false when none is ready
+	/// @throws "ShmRecordRing.tryReadInto needs the consumer end" on a
+	/// producer
+	/// @throws "ShmRecordRing is closed" after `close`
+	public bool tryReadInto(Bytes into) {
+		self.requireRole(SHM_RING_CONSUMER, "tryReadInto");
+		int size = btrcShmRecordRingRecordBytes(self._ring);
+		if (into.length != size) { into.resize(size); }
+		return btrcShmRecordRingTryRead(self._ring, into.rawPointer()) == 1;
+	}
+
+	/// Takes the next record, waiting on the doorbell when the ring is empty.
+	///
+	/// Records written before the producers closed or died are still
+	/// delivered; `SHM_RING_PEER_CLOSED` and `SHM_RING_PEER_GONE` come once
+	/// the ring is empty and no producer runs. While no producer has ever
+	/// attached, the read waits for the first one.
+	///
+	/// @param into the buffer to fill, resized to `recordBytes()`
+	/// @param timeoutMilliseconds how long to wait; 0 does not wait, a
+	/// negative value waits without limit
+	/// @returns `SHM_RING_OK` when a record was read, otherwise why not
+	/// @throws "ShmRecordRing.readInto needs the consumer end" on a producer
+	/// @throws "ShmRecordRing.readInto: the ring has no doorbell" when it must
+	/// wait on a ring made without one
+	/// @throws "ShmRecordRing is closed" after `close`
+	@blocking(threadWait)
+	public ShmRingStatus readInto(Bytes into, int timeoutMilliseconds = -1) {
+		self.requireRole(SHM_RING_CONSUMER, "readInto");
+		if (timeoutMilliseconds != 0) { BlockingGuard.check("ShmRecordRing.readInto"); }
+		int size = btrcShmRecordRingRecordBytes(self._ring);
+		if (into.length != size) { into.resize(size); }
+		int status = btrcShmRecordRingRead(self._ring, into.rawPointer(), timeoutMilliseconds);
+		if (status == -2) { throw "ShmRecordRing.readInto: the ring has no doorbell"; }
+		return (ShmRingStatus)status;
+	}
+
+	/// Readies the consumer to sleep in its own run loop on
+	/// `consumerDoorbell()`. Drain the ring with `tryReadInto` until it
+	/// returns false, then call this: when it returns true a producer will
+	/// ring before or right after the next record, so the loop may sleep.
+	/// When the loop wakes, for the doorbell or anything else, call
+	/// `acknowledgeWake` and drain again.
+	///
+	/// @returns true when the ring is empty and the doorbell will ring; false
+	/// when a record is ready, or the ring has no doorbell
+	/// @throws "ShmRecordRing.prepareWait needs the consumer end" on a
+	/// producer
+	/// @throws "ShmRecordRing is closed" after `close`
+	public bool prepareWait() {
+		self.requireRole(SHM_RING_CONSUMER, "prepareWait");
+		return btrcShmRecordRingPrepareWait(self._ring) == 1;
+	}
+
+	/// Takes back the doorbell's rings after the run loop woke, so that the
+	/// next sleep waits for the next one.
+	///
+	/// @throws "ShmRecordRing.acknowledgeWake needs the consumer end" on a
+	/// producer
+	/// @throws "ShmRecordRing is closed" after `close`
+	public void acknowledgeWake() {
+		self.requireRole(SHM_RING_CONSUMER, "acknowledgeWake");
+		btrcShmRecordRingAcknowledgeWake(self._ring);
+	}
+
+	/// Detaches and tells the other side this end closed; calling it again
+	/// does nothing. A producer that closes wakes a waiting consumer.
+	public void close() { self._ring = null; }
+
+	public void __del__() { self.close(); }
+}

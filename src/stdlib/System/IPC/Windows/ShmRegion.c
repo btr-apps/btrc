@@ -107,6 +107,49 @@ int btrcShmPlatformOpenDescriptor(int descriptor, BtrcShmMapping *mapping, int *
 	return BTRC_SHM_RING_ERROR_UNSUPPORTED;
 }
 
+int btrcShmPlatformCreateShared(size_t bytes, BtrcShmMapping *mapping, int *systemError) {
+	uint64_t size = bytes;
+	SECURITY_ATTRIBUTES attributes = {sizeof attributes, NULL, FALSE};
+	HANDLE object = CreateFileMappingW(INVALID_HANDLE_VALUE, &attributes, PAGE_READWRITE, (DWORD)(size >> 32), (DWORD)size, NULL);
+	if (object == NULL) {
+		*systemError = (int)GetLastError();
+		return BTRC_SHM_RING_ERROR_SYSTEM;
+	}
+	void *base = MapViewOfFile(object, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+	if (base == NULL) {
+		*systemError = (int)GetLastError();
+		CloseHandle(object);
+		return BTRC_SHM_RING_ERROR_SYSTEM;
+	}
+	mapping->base = base;
+	mapping->bytes = bytes;
+	mapping->descriptor = (int)(intptr_t)object;
+	mapping->system = NULL;
+	return BTRC_SHM_RING_ERROR_NONE;
+}
+
+int btrcShmPlatformOpenShared(int handle, BtrcShmMapping *mapping, int *systemError) {
+	HANDLE own = NULL;
+	HANDLE process = GetCurrentProcess();
+	if (!DuplicateHandle(process, (HANDLE)(intptr_t)handle, process, &own, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+		*systemError = (int)GetLastError();
+		return BTRC_SHM_RING_ERROR_SYSTEM;
+	}
+	void *base = MapViewOfFile(own, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+	MEMORY_BASIC_INFORMATION information;
+	if (base == NULL || VirtualQuery(base, &information, sizeof information) == 0) {
+		*systemError = (int)GetLastError();
+		if (base != NULL) { UnmapViewOfFile(base); }
+		CloseHandle(own);
+		return BTRC_SHM_RING_ERROR_SYSTEM;
+	}
+	mapping->base = base;
+	mapping->bytes = information.RegionSize;
+	mapping->descriptor = (int)(intptr_t)own;
+	mapping->system = NULL;
+	return BTRC_SHM_RING_ERROR_NONE;
+}
+
 int btrcShmPlatformRemove(const char *name, int *systemError) {
 	(void)name;
 	(void)systemError;
@@ -121,8 +164,11 @@ void btrcShmPlatformUnmap(BtrcShmMapping *mapping) {
 		CloseHandle(events->wake[BTRC_SHM_WAIT_SPACE]);
 		CloseHandle(events->mapping);
 		free(events);
+	} else if (mapping->descriptor != -1) {
+		CloseHandle((HANDLE)(intptr_t)mapping->descriptor); /* an unnamed section's handle */
 	}
 	mapping->base = NULL;
+	mapping->descriptor = -1;
 	mapping->system = NULL;
 }
 
@@ -161,3 +207,40 @@ void btrcShmPlatformWake(BtrcShmMapping *mapping, int which, _Atomic uint32_t *w
 	(void)word;
 	SetEvent(events->wake[which]);
 }
+
+/* ---- doorbells ---- */
+
+int btrcShmPlatformDoorbellOpen(int *consumerEnd, int *producerEnd, int *systemError) {
+	HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+	HANDLE other = NULL;
+	HANDLE process = GetCurrentProcess();
+	if (event == NULL || !DuplicateHandle(process, event, process, &other, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+		*systemError = (int)GetLastError();
+		if (event != NULL) { CloseHandle(event); }
+		return BTRC_SHM_RING_ERROR_SYSTEM;
+	}
+	*consumerEnd = (int)(intptr_t)event;
+	*producerEnd = (int)(intptr_t)other;
+	return BTRC_SHM_RING_ERROR_NONE;
+}
+
+int btrcShmPlatformDoorbellAdopt(int producerEnd, int *systemError) {
+	HANDLE own = NULL;
+	HANDLE process = GetCurrentProcess();
+	if (!DuplicateHandle(process, (HANDLE)(intptr_t)producerEnd, process, &own, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+		*systemError = (int)GetLastError();
+		return -1;
+	}
+	return (int)(intptr_t)own;
+}
+
+void btrcShmPlatformDoorbellClose(int end) {
+	if (end != -1) { CloseHandle((HANDLE)(intptr_t)end); }
+}
+
+int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds) {
+	return WaitForSingleObject((HANDLE)(intptr_t)consumerEnd, milliseconds < 0 ? INFINITE : (DWORD)milliseconds) == WAIT_OBJECT_0;
+}
+
+/* An auto-reset event resets as the wait returns. */
+void btrcShmPlatformDoorbellDrain(int consumerEnd) { (void)consumerEnd; }
