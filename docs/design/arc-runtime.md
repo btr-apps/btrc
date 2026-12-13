@@ -166,19 +166,34 @@ state.
 
 ## Display frames
 
-A collection drains every mutator stripe, so whichever thread runs it stops
-the UI thread at its next ARC operation. `Library.Core.Memory.CycleCollector`
-keeps that pause out of a frame: between `frameBegin()` and `frameEnd()`
-(`__btrc_arc_frame_begin` and `__btrc_arc_frame_end`, a process-wide depth)
-a drain that would collect leaves the suspects queued, clears any topology
-flush request (which would otherwise hold new topology scopes for a
-collection the frame forbids) and notes that a collection is due. Terminal
-objects still drain. When the outermost frame ends, `frameEnd()` collects
-if one is due or the suspect thresholds are met; `CycleCollector.collect()`
-(`__btrc_arc_collect_idle`) collects at idle. `UISurface.displayFrame` ends
-its frame after the present and calls `collect()` when it stops the display
-link. A collection is not split: it moves out of the frame and keeps its
-length.
+A cycle snapshot stops mutators on every thread. While any thread is between
+`CycleCollector.frameBegin()` and `frameEnd()`, a drain leaves suspects queued
+and records that collection is due. It clears the topology flush request so
+new topology scopes can start. Objects that reach zero still drain.
+
+The outermost `frameEnd()` gives pending work 200 microseconds after the
+present. Later frame ends continue it. `CycleCollector.collect(budgetMicros)`
+returns the number of suspects still queued. Passing zero or omitting the
+argument requests a full drain. `UISurface.displayFrame` requests one when
+it stops the display link.
+
+With a positive budget the collector selects up to 32 suspects and checks
+elapsed time every 32 object visits, even within one connected graph. It
+always makes progress when it can acquire the snapshot gate. The budget is
+soft. A visitor can scan many slots, and the final liveness test, sink
+removal, edge detachment and destruction run to completion. Hosts without
+a usable clock get one quantum per call.
+
+A suspended scan leaves its seeds in the suspect table and releases the
+snapshot gate. Between slices, changing an incoming edge of a visited or
+queued vertex invalidates the scan before the target can be freed. The
+same check runs when a temporary outside root drops and the object becomes
+a candidate again. The barrier checks the frozen index by address, so an
+unrelated write leaves the scan intact. Construction failure can borrow
+the scratch space and restart the scan. At completion the collector checks
+current root counts under the gate. A vector can move its slots without
+changing counts, so a resumed scan visits dead owners again to find their
+current slots before detaching edges.
 
 ## Snapshot pruning
 
