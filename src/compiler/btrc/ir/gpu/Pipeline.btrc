@@ -565,9 +565,10 @@ class GpuFunctionBuilder {
 	}
 
 	private void write(GpuPlace place, int value) {
+		int stored = self.precise && place.root == IRGPU_OP_REF_BUFFER ? self.preciseStore(place.type, value) : value;
 		self.beginGuard(place.condition, null);
 		int reference = self.reference(place);
-		self.mark(IRGPU_OP_STORE, [reference, value], -1, "", [], 0);
+		self.mark(IRGPU_OP_STORE, [reference, stored], -1, "", [], 0);
 		self.endGuard(place.condition, null, -1, 0);
 	}
 
@@ -688,7 +689,7 @@ class GpuFunctionBuilder {
 		}
 		if (op == "builtin") {
 			Vector<int> operands = self.values(node);
-			if (node.text == "sqrt" && self.precise && GpuFunctionBuilder.isSingle(node.type)) { return self.perComponent(node.type, operands, false, line); }
+			if (self.precise && GpuFunctionBuilder.isSingle(node.type) && (node.text == "sqrt" || node.text == "exp" || node.text == "log")) { return self.perComponent(node.type, operands, node.text, line); }
 			return self.emit(IRGPU_OP_BUILTIN, node.type, operands, -1, node.text, line);
 		}
 		if (op == "context") { return self.context(node); }
@@ -747,7 +748,7 @@ class GpuFunctionBuilder {
 		int right = self.value(node.child(1));
 		string op = node.text;
 		if ((op == "div" || op == "rem") && node.type.isInteger()) { return self.integerDivide(op, left, right, node); }
-		if (op == "div" && self.precise && GpuFunctionBuilder.isSingle(node.type)) { return self.perComponent(node.type, [left, right], true, node.line); }
+		if (op == "div" && self.precise && GpuFunctionBuilder.isSingle(node.type)) { return self.perComponent(node.type, [left, right], op, node.line); }
 		if (op == "shl" || op == "shr") {
 			long long bits = (node.type.scalar == "i64" || node.type.scalar == "u64") ? 64LL : 32LL;
 			GpuIntegerConstant count = GpuFunctionBuilder.constantOperand(node.child(1));
@@ -820,25 +821,230 @@ class GpuFunctionBuilder {
 	 * itself is small, so wrapping integer products suffice and no backend
 	 * needs 64-bit integers or a fused multiply-add. Operands that are zero,
 	 * subnormal, infinite or NaN, and quotients below the normal range, keep
-	 * the native result. The Python lowering emits the same instructions. */
+	 * the native result except for NaN payloads. */
 
 	class bool isSingle(GpuType gpuType) { return (gpuType.isVector() ? gpuType.component() : gpuType) == GpuType.floatType(); }
 
-	/* The quotient (or root) of each component of a vector, or of a scalar. */
-	private int perComponent(GpuType gpuType, Vector<int> operands, bool quotient, int line) {
-		if (!gpuType.isVector()) { return self.preciseScalar(operands, quotient, line); }
+	private int nanBits(int bits) {
+		GpuType wordType = GpuType.uintType();
+		int mask = self.integer(wordType, 0x7FFFFFFFLL);
+		int magnitude = self.emitOp(IRGPU_OP_BIT_AND, wordType, [bits, mask]);
+		int infinity = self.integer(wordType, 0x7F800000LL);
+		return self.emitOp(IRGPU_OP_GT, GpuType.boolType(), [magnitude, infinity]);
+	}
+
+	/* Select one quiet NaN by bits, preserving both zeros and infinities. */
+	private int canonicalNan(int value) {
+		GpuType wordType = GpuType.uintType();
+		int bits = self.emitOp(IRGPU_OP_BITCAST, wordType, [value]);
+		int nan = self.nanBits(bits);
+		int quiet = self.integer(wordType, 0x7FC00000LL);
+		int selected = self.emitOp(IRGPU_OP_SELECT, wordType, [nan, quiet, bits]);
+		return self.emitOp(IRGPU_OP_BITCAST, GpuType.floatType(), [selected]);
+	}
+
+	private bool containsFloat(GpuType gpuType) {
+		if (gpuType.kind == "array") { return self.containsFloat(gpuType.elementType()); }
+		if (gpuType.kind == "struct") {
+			for member in self.module.structInfo(gpuType.structName).fields {
+				if (self.containsFloat(member.type)) { return true; }
+			}
+			return false;
+		}
+		return gpuType.scalar == "f32";
+	}
+
+	/* Other arithmetic can introduce a vendor NaN even after a precise division or root. */
+	private int preciseStore(GpuType gpuType, int value) {
+		if (!self.containsFloat(gpuType)) { return value; }
+		if (gpuType.isScalar()) { return self.canonicalNan(value); }
+		Vector<GpuType> members = [];
+		if (gpuType.isVector()) {
+			for (int i = 0; i < gpuType.rows; i++) { members.push(gpuType.component()); }
+		} else if (gpuType.isMatrix()) {
+			for (int i = 0; i < gpuType.columns; i++) { members.push(gpuType.column()); }
+		} else if (gpuType.kind == "array") {
+			for (int i = 0; i < gpuType.length; i++) { members.push(gpuType.elementType()); }
+		} else {
+			for member in self.module.structInfo(gpuType.structName).fields { members.push(member.type); }
+		}
+		Vector<int> parts = [];
+		for member in members {
+			int part = self.emit(IRGPU_OP_EXTRACT, member, [value], parts.length, "", 0);
+			parts.push(self.preciseStore(member, part));
+		}
+		return self.emitOp(IRGPU_OP_CONSTRUCT, gpuType, parts);
+	}
+
+	/* Apply a scalar lowering to each component of a vector, or to a scalar. */
+	private int perComponent(GpuType gpuType, Vector<int> operands, string op, int line) {
+		if (!gpuType.isVector()) { return self.preciseScalar(operands, op, line); }
 		Vector<int> parts = [];
 		for (int component = 0; component < gpuType.rows; component++) {
 			Vector<int> pieces = [];
 			for operand in operands { pieces.push(self.emit(IRGPU_OP_EXTRACT, GpuType.floatType(), [operand], component, "", 0)); }
-			parts.push(self.preciseScalar(pieces, quotient, line));
+			parts.push(self.preciseScalar(pieces, op, line));
 		}
 		return self.emitLine(IRGPU_OP_CONSTRUCT, gpuType, parts, line);
 	}
 
-	private int preciseScalar(Vector<int> operands, bool quotient, int line) {
-		if (quotient) { return self.correctlyRoundedQuotient(operands.get(0), operands.get(1), line); }
+	private int preciseScalar(Vector<int> operands, string op, int line) {
+		if (op == "div") { return self.correctlyRoundedQuotient(operands.get(0), operands.get(1), line); }
+		if (op == "exp") { return self.preciseExponential(operands.get(0), line); }
+		if (op == "log") { return self.preciseLogarithm(operands.get(0), line); }
 		return self.correctlyRoundedRoot(operands.get(0), line);
+	}
+
+	private int realConstant(double value) { return self.constant(GpuType.floatType(), GpuLiterals.floatText(value)); }
+
+	/* Reduce to |r| <= ln(2)/2 and evaluate exp(r) through degree eight.
+	 * Clamping before conversion keeps n in [-150, 128]. Its product with
+	 * the high part of ln(2) is exact. No GPU transcendental is involved. */
+	private int preciseExponential(int x, int line) {
+		GpuType single = GpuType.floatType();
+		GpuType wordType = GpuType.uintType();
+		int inputBits = self.emitOp(IRGPU_OP_BITCAST, wordType, [x]);
+		int nan = self.nanBits(inputBits);
+		int zero = self.realConstant(0.0);
+		int clean = self.emitOp(IRGPU_OP_SELECT, single, [nan, zero, x]);
+		int lowBound = self.realConstant(-104.0);
+		int highBound = self.realConstant(89.0);
+		int bounded = self.emit(IRGPU_OP_BUILTIN, single, [clean, lowBound, highBound], -1, "clamp", line);
+		int log2e = self.realConstant(1.4426950408889634);
+		int scaled = self.emitLine(IRGPU_OP_MUL, single, [bounded, log2e], line);
+		int half = self.realConstant(0.5);
+		int nearest = self.emitLine(IRGPU_OP_ADD, single, [scaled, half], line);
+		int n = self.emit(IRGPU_OP_BUILTIN, single, [nearest], -1, "floor", line);
+		int ln2High = self.realConstant(0.693145751953125);
+		int highProduct = self.emitLine(IRGPU_OP_MUL, single, [n, ln2High], line);
+		int high = self.emitLine(IRGPU_OP_SUB, single, [bounded, highProduct], line);
+		int ln2Low = self.realConstant(1.4286068203094172e-6);
+		int lowProduct = self.emitLine(IRGPU_OP_MUL, single, [n, ln2Low], line);
+		int r = self.emitLine(IRGPU_OP_SUB, single, [high, lowProduct], line);
+		int polynomial = self.realConstant(1.0 / 40320.0);
+		Vector<int> factorials = [5040, 720, 120, 24, 6, 2, 1, 1];
+		for factorial in factorials {
+			int product = self.emitLine(IRGPU_OP_MUL, single, [polynomial, r], line);
+			int coefficient = self.realConstant(1.0 / (double)factorial);
+			polynomial = self.emitLine(IRGPU_OP_ADD, single, [product, coefficient], line);
+		}
+		int fraction = self.emitOp(IRGPU_OP_BITCAST, wordType, [polynomial]);
+		int exponent = self.emitOp(IRGPU_OP_CONVERT, GpuType.intType(), [n]);
+		int result = self.scaleExponential(fraction, exponent);
+		int quiet = self.integer(wordType, 0x7FC00000LL);
+		int bits = self.emitOp(IRGPU_OP_SELECT, wordType, [nan, quiet, result]);
+		return self.emitLine(IRGPU_OP_BITCAST, single, [bits], line);
+	}
+
+	/* Scale by 2^n in bits so even a backend that flushes subnormals can return their bits. */
+	private int scaleExponential(int fraction, int exponent) {
+		GpuType wordType = GpuType.uintType();
+		GpuType signedType = GpuType.intType();
+		GpuType truthType = GpuType.boolType();
+		int position = self.integer(wordType, 23LL);
+		int biased = self.emitOp(IRGPU_OP_SHR, wordType, [fraction, position]);
+		int signedBias = self.emitOp(IRGPU_OP_BITCAST, signedType, [biased]);
+		int field = self.emitOp(IRGPU_OP_ADD, signedType, [signedBias, exponent]);
+		int maximum = self.integer(signedType, 255LL);
+		int overflow = self.emitOp(IRGPU_OP_GE, truthType, [field, maximum]);
+		int one = self.integer(signedType, 1LL);
+		int tiny = self.emitOp(IRGPU_OP_LT, truthType, [field, one]);
+		int fieldBits = self.emitOp(IRGPU_OP_BITCAST, wordType, [field]);
+		int shifted = self.emitOp(IRGPU_OP_SHL, wordType, [fieldBits, position]);
+		int mask = self.integer(wordType, 0x7FFFFFLL);
+		int tail = self.emitOp(IRGPU_OP_BIT_AND, wordType, [fraction, mask]);
+		int normal = self.emitOp(IRGPU_OP_BIT_OR, wordType, [shifted, tail]);
+		/* The shift is 1..25 even on the discarded path. Round ties to even
+		 * by adding half a unit minus one plus the retained low bit. */
+		int missing = self.emitOp(IRGPU_OP_SUB, signedType, [one, field]);
+		int distance = self.emitOp(IRGPU_OP_SELECT, signedType, [tiny, missing, one]);
+		int shift = self.emitOp(IRGPU_OP_BITCAST, wordType, [distance]);
+		int hidden = self.integer(wordType, 0x800000LL);
+		int significand = self.emitOp(IRGPU_OP_BIT_OR, wordType, [tail, hidden]);
+		int unit = self.integer(wordType, 1LL);
+		int retained = self.emitOp(IRGPU_OP_SHR, wordType, [significand, shift]);
+		int odd = self.emitOp(IRGPU_OP_BIT_AND, wordType, [retained, unit]);
+		int previous = self.emitOp(IRGPU_OP_SUB, wordType, [shift, unit]);
+		int half = self.emitOp(IRGPU_OP_SHL, wordType, [unit, previous]);
+		int belowHalf = self.emitOp(IRGPU_OP_SUB, wordType, [half, unit]);
+		int bias = self.emitOp(IRGPU_OP_ADD, wordType, [belowHalf, odd]);
+		int rounded = self.emitOp(IRGPU_OP_ADD, wordType, [significand, bias]);
+		int subnormal = self.emitOp(IRGPU_OP_SHR, wordType, [rounded, shift]);
+		int finite = self.emitOp(IRGPU_OP_SELECT, wordType, [tiny, subnormal, normal]);
+		int infinity = self.integer(wordType, 0x7F800000LL);
+		return self.emitOp(IRGPU_OP_SELECT, wordType, [overflow, infinity, finite]);
+	}
+
+	/* Write x = 2^n (1 + f), with |f| <= 1/3, and keep the linear term exact. */
+	private int preciseLogarithm(int x, int line) {
+		GpuType single = GpuType.floatType();
+		GpuType wordType = GpuType.uintType();
+		GpuType signedType = GpuType.intType();
+		GpuType truthType = GpuType.boolType();
+		int bits = self.emitLine(IRGPU_OP_BITCAST, wordType, [x], line);
+		int magnitudeMask = self.integer(wordType, 0x7FFFFFFFLL);
+		int magnitude = self.emitLine(IRGPU_OP_BIT_AND, wordType, [bits, magnitudeMask], line);
+		int minimumNormal = self.integer(wordType, 0x800000LL);
+		int tiny = self.emitLine(IRGPU_OP_LT, truthType, [magnitude, minimumNormal], line);
+		/* A subnormal is an integer times 2^-149. Convert that integer
+		 * exactly, even on devices that flush subnormal float operands. */
+		int mask = self.integer(wordType, 0x7FFFFFLL);
+		int fraction = self.emitLine(IRGPU_OP_BIT_AND, wordType, [magnitude, mask], line);
+		int significand = self.emitLine(IRGPU_OP_CONVERT, single, [fraction], line);
+		int scaled = self.emitLine(IRGPU_OP_BITCAST, wordType, [significand], line);
+		int normal = self.emitLine(IRGPU_OP_SELECT, wordType, [tiny, scaled, magnitude], line);
+		int subnormalBias = self.integer(signedType, 276LL);
+		int normalBias = self.integer(signedType, 127LL);
+		int bias = self.emitLine(IRGPU_OP_SELECT, signedType, [tiny, subnormalBias, normalBias], line);
+		int position = self.integer(wordType, 23LL);
+		int field = self.emitLine(IRGPU_OP_SHR, wordType, [normal, position], line);
+		int biased = self.emitLine(IRGPU_OP_BITCAST, signedType, [field], line);
+		int exponent = self.emitLine(IRGPU_OP_SUB, signedType, [biased, bias], line);
+		/* Halve the significand at the first f32 above 4/3. */
+		int tail = self.emitLine(IRGPU_OP_BIT_AND, wordType, [normal, mask], line);
+		int threshold = self.integer(wordType, 0x2AAAABLL);
+		int halve = self.emitLine(IRGPU_OP_GE, truthType, [tail, threshold], line);
+		int one = self.integer(signedType, 1LL);
+		int zero = self.integer(signedType, 0LL);
+		int increment = self.emitLine(IRGPU_OP_SELECT, signedType, [halve, one, zero], line);
+		int adjusted = self.emitLine(IRGPU_OP_ADD, signedType, [exponent, increment], line);
+		int n = self.emitLine(IRGPU_OP_CONVERT, single, [adjusted], line);
+		int halfBits = self.integer(wordType, 0x3F000000LL);
+		int unitBits = self.integer(wordType, 0x3F800000LL);
+		int unit = self.emitLine(IRGPU_OP_SELECT, wordType, [halve, halfBits, unitBits], line);
+		int mantissaBits = self.emitLine(IRGPU_OP_BIT_OR, wordType, [tail, unit], line);
+		int mantissa = self.emitLine(IRGPU_OP_BITCAST, single, [mantissaBits], line);
+		int realOne = self.realConstant(1.0);
+		int f = self.emitLine(IRGPU_OP_SUB, single, [mantissa, realOne], line);
+		/* log(1+f) = f - f^2 (1/2 - f (1/3 - ...)). Add the low part of
+		 * n ln(2) to the correction before rounding the linear term. */
+		int polynomial = self.realConstant(1.0 / 17.0);
+		for (int divisor = 16; divisor >= 2; divisor--) {
+			int product = self.emitLine(IRGPU_OP_MUL, single, [polynomial, f], line);
+			int coefficient = self.realConstant(1.0 / (double)divisor);
+			polynomial = self.emitLine(IRGPU_OP_SUB, single, [coefficient, product], line);
+		}
+		int squared = self.emitLine(IRGPU_OP_MUL, single, [f, f], line);
+		int correction = self.emitLine(IRGPU_OP_MUL, single, [squared, polynomial], line);
+		int ln2Low = self.realConstant(1.4286068203094172e-6);
+		int low = self.emitLine(IRGPU_OP_MUL, single, [n, ln2Low], line);
+		int residual = self.emitLine(IRGPU_OP_SUB, single, [low, correction], line);
+		int reduced = self.emitLine(IRGPU_OP_ADD, single, [f, residual], line);
+		int ln2High = self.realConstant(0.693145751953125);
+		int high = self.emitLine(IRGPU_OP_MUL, single, [n, ln2High], line);
+		int logarithm = self.emitLine(IRGPU_OP_ADD, single, [high, reduced], line);
+		int result = self.emitLine(IRGPU_OP_BITCAST, wordType, [logarithm], line);
+		int infinity = self.integer(wordType, 0x7F800000LL);
+		int positiveInfinity = self.emitLine(IRGPU_OP_EQ, truthType, [bits, infinity], line);
+		result = self.emitLine(IRGPU_OP_SELECT, wordType, [positiveInfinity, infinity, result], line);
+		int invalid = self.emitLine(IRGPU_OP_GT, truthType, [bits, infinity], line);
+		int quiet = self.integer(wordType, 0x7FC00000LL);
+		result = self.emitLine(IRGPU_OP_SELECT, wordType, [invalid, quiet, result], line);
+		int zeroBits = self.integer(wordType, 0LL);
+		int isZero = self.emitLine(IRGPU_OP_EQ, truthType, [magnitude, zeroBits], line);
+		int negativeInfinity = self.integer(wordType, 0xFF800000LL);
+		result = self.emitLine(IRGPU_OP_SELECT, wordType, [isZero, negativeInfinity, result], line);
+		return self.emitLine(IRGPU_OP_BITCAST, single, [result], line);
 	}
 
 	/* `a / b` in f32, correctly rounded. With A and B the 24-bit
@@ -853,7 +1059,8 @@ class GpuFunctionBuilder {
 		GpuType signedType = GpuType.intType();
 		GpuType realType = GpuType.floatType();
 		GpuType truthType = GpuType.boolType();
-		int native = self.emitLine(IRGPU_OP_DIV, realType, [a, b], line);
+		int estimateNative = self.emitLine(IRGPU_OP_DIV, realType, [a, b], line);
+		int native = self.canonicalNan(estimateNative);
 		int aBits = self.emitLine(IRGPU_OP_BITCAST, wordType, [a], line);
 		int bBits = self.emitLine(IRGPU_OP_BITCAST, wordType, [b], line);
 		int mantissa = self.integer(wordType, 0x7FFFFFLL);
@@ -953,7 +1160,8 @@ class GpuFunctionBuilder {
 		GpuType signedType = GpuType.intType();
 		GpuType realType = GpuType.floatType();
 		GpuType truthType = GpuType.boolType();
-		int native = self.emit(IRGPU_OP_BUILTIN, realType, [x], -1, "sqrt", line);
+		int estimateNative = self.emit(IRGPU_OP_BUILTIN, realType, [x], -1, "sqrt", line);
+		int native = self.canonicalNan(estimateNative);
 		int bits = self.emitLine(IRGPU_OP_BITCAST, wordType, [x], line);
 		int lowest = self.integer(wordType, 0x800000LL);
 		int biased = self.emitLine(IRGPU_OP_SUB, wordType, [bits, lowest], line);

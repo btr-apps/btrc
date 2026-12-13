@@ -9,10 +9,15 @@ with the rules of docs/design/gpu-native.md section 2.9: division truncates
 toward zero, ``x / 0`` and ``x % 0`` are 0, ``INT_MIN / -1`` is ``INT_MIN``, a
 read outside a buffer is zero and a write outside is dropped.
 
-    python3 -m tests.unit.python.gpu_index_model <RunnerKernels.h> <output.txt>...
+    python3 -m tests.unit.python.gpu_index_model [--trace-precise] <RunnerKernels.h> <output.txt>...
 
 Each output file is a runner's stdout on one backend. A result element two
 invocations write is left out of the check: which write lands is not defined.
+
+--trace-precise also compares SiLU, GELU and cross-entropy against a replay
+of the compiler's f32 exponential. Both calculations use the host logarithm.
+The replay is diagnostic only. The independent model and its tolerances
+still decide the exit status.
 """
 
 from __future__ import annotations
@@ -293,10 +298,10 @@ def exponential(x: float) -> float:
         return math.inf
 
 
-def sigmoid(x: float) -> float:
+def sigmoid(x: float, exp: Callable[[float], float] = exponential) -> float:
     if x >= 0:
-        return quotient(1.0, f32(1.0 + exponential(-x)))
-    e = exponential(x)
+        return quotient(1.0, f32(1.0 + exp(-x)))
+    e = exp(x)
     return quotient(e, f32(1.0 + e))
 
 
@@ -325,25 +330,25 @@ def elementwise(rule: Callable[[float], float], inputs: int) -> Callable[[Launch
     return model
 
 
-def silu_derivative(x: float) -> float:
-    s = sigmoid(x)
+def silu_derivative(x: float, exp: Callable[[float], float] = exponential) -> float:
+    s = sigmoid(x, exp)
     return f32(s * f32(1.0 + f32(x * f32(1.0 - s))))
 
 
-def gelu(x: float) -> float:
+def gelu(x: float, exp: Callable[[float], float] = exponential) -> float:
     """x sigmoid(2u), as Library.ML.KernelMath writes 0.5 x (1 + tanh(u))."""
-    return f32(x * sigmoid(f32(2.0 * gelu_inner(x))))
+    return f32(x * sigmoid(f32(2.0 * gelu_inner(x)), exp))
 
 
-def gelu_derivative(x: float) -> float:
+def gelu_derivative(x: float, exp: Callable[[float], float] = exponential) -> float:
     """s + 2 x s (1 - s) u' with s = sigmoid(2u)."""
-    s = sigmoid(f32(2.0 * gelu_inner(x)))
+    s = sigmoid(f32(2.0 * gelu_inner(x)), exp)
     inner = f32(GELU_SCALE * f32(1.0 + f32(f32(f32(f32(3.0 * GELU_CUBIC) * x) * x))))
     right = f32(f32(f32(f32(f32(2.0 * x) * s) * f32(1.0 - s))) * inner)
     return f32(s + right)
 
 
-def cross_entropy_forward(launch: Launch) -> dict[int, Results]:
+def cross_entropy_forward(launch: Launch, exp: Callable[[float], float] = exponential) -> dict[int, Results]:
     row_length, _, _ = launch.uniforms
     logits, targets = launch.buffers[1], launch.buffers[2]
     loss, probabilities = Results(launch.buffers[3]), Results(launch.buffers[4])
@@ -352,7 +357,7 @@ def cross_entropy_forward(launch: Launch) -> dict[int, Results]:
         largest = read(logits, base)
         for j in range(1, max(row_length, 0)):
             largest = max(largest, read(logits, wrap(base + j)))
-        terms = [exponential(f32(read(logits, wrap(base + j)) - largest)) for j in range(max(row_length, 0))]
+        terms = [exp(f32(read(logits, wrap(base + j)) - largest)) for j in range(max(row_length, 0))]
         total = kahan(terms)
         for j, term in enumerate(terms):
             probabilities.store(wrap(base + j), quotient(term, total))
@@ -449,8 +454,92 @@ def ulps(a: float, b: float) -> int:
     return abs(ordered(a) - ordered(b))
 
 
-def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]]) -> list[str]:
-    """One line per kernel: how many result elements match the model."""
+def replay_exp(x: float) -> float:
+    """Round every operation as in GpuFunctionBuilder.precise_exponential."""
+    if math.isnan(x):
+        return math.nan
+    bounded = min(89.0, max(-104.0, f32(x)))
+    n = math.floor(f32(f32(bounded * f32(1.4426950408889634)) + 0.5))
+    high = f32(bounded - f32(n * f32(0.693145751953125)))
+    r = f32(high - f32(n * f32(1.4286068203094172e-6)))
+    polynomial = f32(1.0 / 40320)
+    for factorial in (5040, 720, 120, 24, 6, 2, 1, 1):
+        polynomial = f32(f32(polynomial * r) + f32(1.0 / factorial))
+    # ldexp scales the f32 significand exactly in double over this exponent
+    # range. The final f32 conversion rounds subnormals and handles overflow.
+    return f32(math.ldexp(polynomial, n))
+
+
+REPLAYS = {
+    "siluBackward": elementwise(lambda x: silu_derivative(x, replay_exp), 2),
+    "geluForward": elementwise(lambda x: gelu(x, replay_exp), 1),
+    "geluBackward": elementwise(lambda x: gelu_derivative(x, replay_exp), 2),
+    "crossEntropyForward": lambda launch: cross_entropy_forward(launch, replay_exp),
+}
+
+
+def _loss_detail(launch: Launch, row: int, actual: float) -> str:
+    """Show whether a neighboring f32 logarithm could yield the observed loss."""
+    width = int(launch.uniforms[0])
+    base = wrap(row * width)
+    logits, targets = launch.buffers[1], launch.buffers[2]
+    target = int(read(targets, row))
+    valid = 0 <= target < width and base >= 0 and base + width <= len(logits) and row < len(targets)
+    values = [read(logits, wrap(base + j)) for j in range(width)]
+    if not values:
+        return f"LOSS row {row} has width {width}"
+    largest = max(values)
+    selected = read(logits, wrap(base + target))
+    shifted = [f32(value - largest) for value in values]
+    reference = kahan([exponential(value) for value in shifted])
+    replay = kahan([replay_exp(value) for value in shifted])
+    # The maximum contributes exactly 1, so log is nonnegative. The GPU
+    # rounds the addition before subtracting the target, which can magnify
+    # a small difference. Several log values can map to the same loss.
+    logarithm = f32(math.log(replay))
+    bits = struct.unpack("<I", struct.pack("<f", logarithm))[0]
+    matches = []
+    for offset in range(-4, 5):
+        if bits + offset < 0:
+            continue
+        candidate = struct.unpack("<f", struct.pack("<I", bits + offset))[0]
+        if f32(f32(largest + candidate) - selected) == actual:
+            matches.append(offset)
+    double = (largest - selected) + math.log(math.fsum(math.exp(value - largest) for value in values))
+    return (
+        f"LOSS row {row} width={width} target={target} valid_row={valid} max={largest} selected={selected} "
+        f"host_sum={reference} replay_sum={replay} host_log_of_replay={logarithm} "
+        f"matching_log_offsets_within_4_ulp={matches} double={double} abs_error={abs(actual - double):.9g}"
+    )
+
+
+def _trace_slot(
+    name: str, slot: int, launch: Launch, actual: list[float], reference: Results, replay: Results
+) -> list[str]:
+    """Compare only single-writer elements, excluding untouched buffer contents."""
+    if len(actual) != len(reference.values) or reference.writers != replay.writers:
+        raise ValueError(f"{name} slot {slot} has inconsistent trace data")
+    written = [i for i, count in enumerate(reference.writers) if count == 1]
+    finite = [i for i in written if all(math.isfinite(x) for x in (actual[i], reference.values[i], replay.values[i]))]
+    prefix = f"TRACE {name} slot {slot} written={len(written)} nonfinite={len(written) - len(finite)}"
+    if not finite:
+        return [prefix]
+    host = max(finite, key=lambda i: ulps(actual[i], reference.values[i]))
+    residual = max(finite, key=lambda i: ulps(actual[i], replay.values[i]))
+    lines = [
+        f"{prefix} max_host_ulp={ulps(actual[host], reference.values[host])} "
+        f"max_replay_ulp={ulps(actual[residual], replay.values[residual])} "
+        f"max_host_abs={max(abs(actual[i] - reference.values[i]) for i in finite):.9g}"
+    ]
+    for index in dict.fromkeys((host, residual)):
+        lines.append(f"  [{index}] gpu={actual[index]} host={reference.values[index]} replay={replay.values[index]}")
+        if slot == 3 and name.endswith("_crossEntropyForward__gpu"):
+            lines.append(_loss_detail(launch, index, actual[index]))
+    return lines
+
+
+def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]], *, trace_precise: bool = False) -> list[str]:
+    """Compare results against the independent model, optionally tracing the exponential."""
     lines = []
     for position, row in enumerate(table.rows):
         name = row[0]
@@ -458,7 +547,9 @@ def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]]) -> list[str]
         if base not in MODELS or name not in outputs:
             continue
         model, tolerance, absolute = MODELS[base]
-        expected = model(table.launch(position))
+        launch = table.launch(position)
+        expected = model(launch)
+        replay = REPLAYS[base](launch) if trace_precise and base in REPLAYS else {}
         for slot, results in expected.items():
             raw = outputs[name][slot]
             actual = [struct.unpack_from("<f", raw, 4 * k)[0] for k in range(len(raw) // 4)]
@@ -483,6 +574,8 @@ def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]]) -> list[str]
                     first = first or f"; first [{index}] got {got!r}, model {value!r}"
             if tolerance < 0:
                 lines.append(f"ULP  {name} slot {slot}: {checked} values, at most {worst} ULP from correctly rounded")
+                if slot in replay:
+                    lines.extend(_trace_slot(name, slot, launch, actual, results, replay[slot]))
             else:
                 lines.append(
                     f"{'OK  ' if wrong == 0 else 'DIFF'} {name} slot {slot}: {checked - wrong}/{checked} match{first}"
@@ -491,6 +584,9 @@ def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]]) -> list[str]
 
 
 def main(argv: list[str]) -> int:
+    trace = argv[:1] == ["--trace-precise"]
+    if trace:
+        argv = argv[1:]
     if len(argv) < 2:
         print(__doc__.split("\n\n")[2].strip())
         return 2
@@ -498,10 +594,16 @@ def main(argv: list[str]) -> int:
     failed = False
     for path in argv[1:]:
         print(f"== {path}")
-        lines = check(
-            table,
-            KernelRunner.parse(Path(path).read_text(encoding="utf-8", errors="replace")),
-        )
+        data = Path(path).read_bytes()
+        encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        text = data.decode(encoding)
+        if trace:
+            # The runner seeds its inputs from this order, including skipped kernels.
+            lines = text.rstrip().splitlines()
+            names = [line.removeprefix("KERNEL ") for line in lines if line.startswith("KERNEL ")]
+            if not lines or lines[-1] != "DONE" or names != [row[0] for row in table.rows]:
+                raise ValueError(f"{path} does not contain the complete run in header order")
+        lines = check(table, KernelRunner.parse(text), trace_precise=trace)
         for line in lines:
             print(line)
         failed = failed or any(line.startswith("DIFF") for line in lines) or not lines

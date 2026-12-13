@@ -565,6 +565,8 @@ class GpuFunctionBuilder:
         return self.guarded_emit(place.condition, IRGpuOp.LOAD, place.type, place=place)
 
     def write(self, place: GpuPlace, value: int) -> None:
+        if self.precise and place.root is IRGpuOp.REF_BUFFER:
+            value = self.precise_store(place.type, value)
         self.guarded_mark(place.condition, IRGpuOp.STORE, operands=[value], place=place)
 
     # ---- expressions ---------------------------------------------------
@@ -648,8 +650,13 @@ class GpuFunctionBuilder:
             return self.emit(IRGpuOp.CALL, node.type, operands, index=callee, line=line)
         if op == "builtin":
             operands = [self.value(child) for child in node.children]
-            if node.text == "sqrt" and self.precise and self.is_single(node.type):
-                return self.per_component(node.type, operands, self.correctly_rounded_root, line)
+            if self.precise and self.is_single(node.type):
+                if node.text == "sqrt":
+                    return self.per_component(node.type, operands, self.correctly_rounded_root, line)
+                if node.text == "exp":
+                    return self.per_component(node.type, operands, self.precise_exponential, line)
+                if node.text == "log":
+                    return self.per_component(node.type, operands, self.precise_logarithm, line)
             return self.emit(IRGpuOp.BUILTIN, node.type, operands, text=node.text, line=line)
         if op == "context":
             return self.context(node)
@@ -767,11 +774,53 @@ class GpuFunctionBuilder:
     # itself is small, so wrapping integer products suffice and no backend
     # needs 64-bit integers or a fused multiply-add. Operands that are zero,
     # subnormal, infinite or NaN, and quotients below the normal range, keep
-    # the native result.
+    # the native result except for NaN payloads.
 
     @staticmethod
     def is_single(gpu_type: GpuType) -> bool:
         return (gpu_type.component if gpu_type.is_vector else gpu_type) == GpuType.FLOAT
+
+    def nan_bits(self, bits: int) -> int:
+        word = GpuType.UINT
+        magnitude = self.emit(IRGpuOp.BIT_AND, word, [bits, self.integer(word, 0x7FFFFFFF)])
+        return self.emit(IRGpuOp.GT, GpuType.BOOL, [magnitude, self.integer(word, 0x7F800000)])
+
+    def canonical_nan(self, value: int) -> int:
+        """Select one quiet NaN by bits, preserving both zeros and infinities."""
+        word = GpuType.UINT
+        bits = self.emit(IRGpuOp.BITCAST, word, [value])
+        nan = self.nan_bits(bits)
+        selected = self.emit(IRGpuOp.SELECT, word, [nan, self.integer(word, 0x7FC00000), bits])
+        return self.emit(IRGpuOp.BITCAST, GpuType.FLOAT, [selected])
+
+    def contains_float(self, gpu_type: GpuType) -> bool:
+        if gpu_type.kind == "array":
+            return self.contains_float(gpu_type.element)
+        if gpu_type.kind == "struct":
+            return any(
+                self.contains_float(field.type) for field in self.module.struct_info(gpu_type.struct_name).fields
+            )
+        return gpu_type.scalar == "f32"
+
+    def precise_store(self, gpu_type: GpuType, value: int) -> int:
+        """Other arithmetic can introduce a vendor NaN even after a precise division or root."""
+        if not self.contains_float(gpu_type):
+            return value
+        if gpu_type.is_scalar:
+            return self.canonical_nan(value)
+        if gpu_type.is_vector:
+            members = [gpu_type.component] * gpu_type.rows
+        elif gpu_type.is_matrix:
+            members = [gpu_type.column] * gpu_type.columns
+        elif gpu_type.kind == "array":
+            members = [gpu_type.element] * gpu_type.length
+        else:
+            members = [field.type for field in self.module.struct_info(gpu_type.struct_name).fields]
+        parts = []
+        for index, member in enumerate(members):
+            part = self.emit(IRGpuOp.EXTRACT, member, [value], index=index)
+            parts.append(self.precise_store(member, part))
+        return self.emit(IRGpuOp.CONSTRUCT, gpu_type, parts)
 
     def per_component(self, gpu_type: GpuType, operands: list[int], scalar, line: int) -> int:
         """Apply a scalar lowering to each component of a vector, or to a scalar."""
@@ -782,6 +831,116 @@ class GpuFunctionBuilder:
             pieces = [self.emit(IRGpuOp.EXTRACT, GpuType.FLOAT, [operand], index=component) for operand in operands]
             parts.append(scalar(*pieces, line))
         return self.emit(IRGpuOp.CONSTRUCT, gpu_type, parts, line=line)
+
+    def precise_exponential(self, x: int, line: int) -> int:
+        """Reduce to |r| <= ln(2)/2 and evaluate exp(r) through degree eight.
+
+        Clamping before conversion keeps n in [-150, 128]. Its product with
+        the high part of ln(2) is exact. No GPU transcendental is involved.
+        """
+        single, word, signed = GpuType.FLOAT, GpuType.UINT, GpuType.INT
+
+        def real(value: float) -> int:
+            return self.constant(single, GpuLiterals.float_text(value))
+
+        def op(code: IRGpuOp, a: int, b: int) -> int:
+            return self.emit(code, single, [a, b], line=line)
+
+        nan = self.nan_bits(self.emit(IRGpuOp.BITCAST, word, [x]))
+        clean = self.emit(IRGpuOp.SELECT, single, [nan, real(0.0), x])
+        bounded = self.emit(IRGpuOp.BUILTIN, single, [clean, real(-104.0), real(89.0)], text="clamp", line=line)
+        scaled = op(IRGpuOp.MUL, bounded, real(1.4426950408889634))
+        nearest = op(IRGpuOp.ADD, scaled, real(0.5))
+        n = self.emit(IRGpuOp.BUILTIN, single, [nearest], text="floor", line=line)
+        high = op(IRGpuOp.SUB, bounded, op(IRGpuOp.MUL, n, real(0.693145751953125)))
+        r = op(IRGpuOp.SUB, high, op(IRGpuOp.MUL, n, real(1.4286068203094172e-6)))
+        polynomial = real(1.0 / 40320.0)
+        for factorial in (5040, 720, 120, 24, 6, 2, 1, 1):
+            polynomial = op(IRGpuOp.ADD, op(IRGpuOp.MUL, polynomial, r), real(1.0 / factorial))
+        fraction = self.emit(IRGpuOp.BITCAST, word, [polynomial])
+        exponent = self.emit(IRGpuOp.CONVERT, signed, [n])
+        result = self.scale_exponential(fraction, exponent)
+        bits = self.emit(IRGpuOp.SELECT, word, [nan, self.integer(word, 0x7FC00000), result])
+        return self.emit(IRGpuOp.BITCAST, single, [bits], line=line)
+
+    def scale_exponential(self, fraction: int, exponent: int) -> int:
+        """Scale by 2^n in bits so even a backend that flushes subnormals can return their bits."""
+        word, signed, boolean = GpuType.UINT, GpuType.INT, GpuType.BOOL
+        position = self.integer(word, 23)
+        biased = self.emit(IRGpuOp.SHR, word, [fraction, position])
+        field = self.emit(IRGpuOp.ADD, signed, [self.emit(IRGpuOp.BITCAST, signed, [biased]), exponent])
+        overflow = self.emit(IRGpuOp.GE, boolean, [field, self.integer(signed, 255)])
+        one = self.integer(signed, 1)
+        tiny = self.emit(IRGpuOp.LT, boolean, [field, one])
+        field_bits = self.emit(IRGpuOp.BITCAST, word, [field])
+        shifted = self.emit(IRGpuOp.SHL, word, [field_bits, position])
+        tail = self.emit(IRGpuOp.BIT_AND, word, [fraction, self.integer(word, 0x7FFFFF)])
+        normal = self.emit(IRGpuOp.BIT_OR, word, [shifted, tail])
+        # The shift is 1..25 even on the discarded path. Round ties to even
+        # by adding half a unit minus one plus the retained low bit.
+        missing = self.emit(IRGpuOp.SUB, signed, [one, field])
+        distance = self.emit(IRGpuOp.SELECT, signed, [tiny, missing, one])
+        shift = self.emit(IRGpuOp.BITCAST, word, [distance])
+        significand = self.emit(IRGpuOp.BIT_OR, word, [tail, self.integer(word, 0x800000)])
+        unit = self.integer(word, 1)
+        retained = self.emit(IRGpuOp.SHR, word, [significand, shift])
+        odd = self.emit(IRGpuOp.BIT_AND, word, [retained, unit])
+        half = self.emit(IRGpuOp.SHL, word, [unit, self.emit(IRGpuOp.SUB, word, [shift, unit])])
+        bias = self.emit(IRGpuOp.ADD, word, [self.emit(IRGpuOp.SUB, word, [half, unit]), odd])
+        rounded = self.emit(IRGpuOp.ADD, word, [significand, bias])
+        subnormal = self.emit(IRGpuOp.SHR, word, [rounded, shift])
+        finite = self.emit(IRGpuOp.SELECT, word, [tiny, subnormal, normal])
+        return self.emit(IRGpuOp.SELECT, word, [overflow, self.integer(word, 0x7F800000), finite])
+
+    def precise_logarithm(self, x: int, line: int) -> int:
+        """Write x = 2^n (1 + f), with |f| <= 1/3, and keep the linear term exact."""
+        single, word, signed, boolean = GpuType.FLOAT, GpuType.UINT, GpuType.INT, GpuType.BOOL
+
+        def real(value: float) -> int:
+            return self.constant(single, GpuLiterals.float_text(value))
+
+        def op(code: IRGpuOp, gpu_type: GpuType, *operands: int) -> int:
+            return self.emit(code, gpu_type, list(operands), line=line)
+
+        bits = op(IRGpuOp.BITCAST, word, x)
+        magnitude = op(IRGpuOp.BIT_AND, word, bits, self.integer(word, 0x7FFFFFFF))
+        tiny = op(IRGpuOp.LT, boolean, magnitude, self.integer(word, 0x800000))
+        # A subnormal is an integer times 2^-149. Convert that integer
+        # exactly, even on devices that flush subnormal float operands.
+        mask = self.integer(word, 0x7FFFFF)
+        fraction = op(IRGpuOp.BIT_AND, word, magnitude, mask)
+        scaled = op(IRGpuOp.BITCAST, word, op(IRGpuOp.CONVERT, single, fraction))
+        normal = op(IRGpuOp.SELECT, word, tiny, scaled, magnitude)
+        bias = op(IRGpuOp.SELECT, signed, tiny, self.integer(signed, 276), self.integer(signed, 127))
+        field = op(IRGpuOp.SHR, word, normal, self.integer(word, 23))
+        exponent = op(IRGpuOp.SUB, signed, op(IRGpuOp.BITCAST, signed, field), bias)
+        # Halve the significand at the first f32 above 4/3.
+        tail = op(IRGpuOp.BIT_AND, word, normal, mask)
+        halve = op(IRGpuOp.GE, boolean, tail, self.integer(word, 0x2AAAAB))
+        increment = op(IRGpuOp.SELECT, signed, halve, self.integer(signed, 1), self.integer(signed, 0))
+        n = op(IRGpuOp.CONVERT, single, op(IRGpuOp.ADD, signed, exponent, increment))
+        unit = op(IRGpuOp.SELECT, word, halve, self.integer(word, 0x3F000000), self.integer(word, 0x3F800000))
+        mantissa = op(IRGpuOp.BITCAST, single, op(IRGpuOp.BIT_OR, word, tail, unit))
+        f = op(IRGpuOp.SUB, single, mantissa, real(1.0))
+        # log(1+f) = f - f^2 (1/2 - f (1/3 - ...)). Add the low part of
+        # n ln(2) to the correction before rounding the linear term.
+        polynomial = real(1.0 / 17.0)
+        for divisor in range(16, 1, -1):
+            product = op(IRGpuOp.MUL, single, polynomial, f)
+            polynomial = op(IRGpuOp.SUB, single, real(1.0 / divisor), product)
+        correction = op(IRGpuOp.MUL, single, op(IRGpuOp.MUL, single, f, f), polynomial)
+        low = op(IRGpuOp.MUL, single, n, real(1.4286068203094172e-6))
+        reduced = op(IRGpuOp.ADD, single, f, op(IRGpuOp.SUB, single, low, correction))
+        high = op(IRGpuOp.MUL, single, n, real(0.693145751953125))
+        result = op(IRGpuOp.BITCAST, word, op(IRGpuOp.ADD, single, high, reduced))
+        infinity = self.integer(word, 0x7F800000)
+        positive_infinity = op(IRGpuOp.EQ, boolean, bits, infinity)
+        result = op(IRGpuOp.SELECT, word, positive_infinity, infinity, result)
+        invalid = op(IRGpuOp.GT, boolean, bits, infinity)
+        result = op(IRGpuOp.SELECT, word, invalid, self.integer(word, 0x7FC00000), result)
+        zero = op(IRGpuOp.EQ, boolean, magnitude, self.integer(word, 0))
+        result = op(IRGpuOp.SELECT, word, zero, self.integer(word, 0xFF800000), result)
+        return op(IRGpuOp.BITCAST, single, result)
 
     def correctly_rounded_quotient(self, a: int, b: int, line: int) -> int:
         """``a / b`` in f32, correctly rounded.
@@ -799,7 +958,7 @@ class GpuFunctionBuilder:
         def op(code: IRGpuOp, gpu_type: GpuType, *operands: int) -> int:
             return self.emit(code, gpu_type, list(operands), line=line)
 
-        native = op(IRGpuOp.DIV, single, a, b)
+        native = self.canonical_nan(op(IRGpuOp.DIV, single, a, b))
         a_bits = op(IRGpuOp.BITCAST, uint, a)
         b_bits = op(IRGpuOp.BITCAST, uint, b)
         mantissa = self.integer(uint, 0x7FFFFF)
@@ -887,7 +1046,7 @@ class GpuFunctionBuilder:
         def op(code: IRGpuOp, gpu_type: GpuType, *operands: int) -> int:
             return self.emit(code, gpu_type, list(operands), line=line)
 
-        native = self.emit(IRGpuOp.BUILTIN, single, [x], text="sqrt", line=line)
+        native = self.canonical_nan(self.emit(IRGpuOp.BUILTIN, single, [x], text="sqrt", line=line))
         bits = op(IRGpuOp.BITCAST, uint, x)
         normal = op(
             IRGpuOp.LT,

@@ -11,12 +11,13 @@
  * src/stdlib/GPU/D3D12/D3D12Driver.c and DXBC payloads as well, it also runs
  * Direct3D 12 (docs/design/gpu-d3d12.md, section 8). Then
  *
- *   runner <metal|vulkan|d3d12>
+ *   runner <metal|vulkan|d3d12> [--adapter]
  *
  * runs every kernel and prints, per kernel, "KERNEL <name>" and one
  * "OUT <slot> <hex bytes>" line per buffer or storage texture it writes,
  * then "DONE". It exits 3 after "UNAVAILABLE" when the backend opens no
- * device. Like DriverProbe.c it calls the driver tables directly and does
+ * device. With --adapter it writes the backend and the opened device's
+ * name to stderr. Like DriverProbe.c it calls the driver tables directly and does
  * the front's part itself: the dispatch header, the length words and the
  * workgroup counts.
  *
@@ -313,8 +314,9 @@ static void run(const RunnerKernel* kernel, uint32_t seed) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        fprintf(stderr, "usage: %s <metal|vulkan|d3d12>\n", argv[0]);
+    bool reportAdapter = argc == 3 && strcmp(argv[2], "--adapter") == 0;
+    if (argc != 2 && !reportAdapter) {
+        fprintf(stderr, "usage: %s <metal|vulkan|d3d12> [--adapter]\n", argv[0]);
         return 2;
     }
     if (strcmp(argv[1], "vulkan") == 0) {
@@ -344,6 +346,9 @@ int main(int argc, char** argv) {
     }
     BtrcGpuDeviceInfo info;
     gpu->device_info(device, &info);
+    if (reportAdapter) {
+        fprintf(stderr, "INFO backend %s\nINFO adapter %s\n", gpu->name, info.name);
+    }
     for (uint32_t index = 0; index < sizeof runner_kernels / sizeof runner_kernels[0]; index++) {
         const RunnerKernel* kernel = &runner_kernels[index];
         if ((kernel->shader->requiredFeatures & ~info.features) != 0) {

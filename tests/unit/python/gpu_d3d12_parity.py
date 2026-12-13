@@ -15,7 +15,9 @@ on Linux, so a parity run has three steps on two machines:
 
 ``compare`` rebuilds the same kernel list, applies the per-operation
 tolerances of ``BackendComparison`` to every kernel both backends ran, and
-lists the kernels Direct3D 12 skipped. Corpus kernels are renamed
+lists the kernels Direct3D 12 skipped. Add ``--exact`` to compare the bits
+of every output value, including signed zeros and NaN payloads. Both files
+can be UTF-8 or UTF-16 with a byte order mark. Corpus kernels are renamed
 ``p<n>_<c_name>`` so every program's descriptors fit one runner.
 """
 
@@ -174,11 +176,25 @@ def build(directory: Path) -> None:
     print(f"{len(compared)} kernels in {directory}")
 
 
-def compare(directory: Path, vulkan: Path, d3d12: Path) -> int:
+def _read_run(path: Path, kernels: list[Kernel]) -> dict[str, dict[int, bytes]]:
+    """The runner seeds inputs by kernel index, so both lists must match in order."""
+    data = path.read_bytes()
+    encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    text = data.decode(encoding)
+    lines = text.rstrip().splitlines()
+    if not lines or lines[-1] != "DONE":
+        raise ValueError(f"{path}: incomplete KernelRunner output")
+    names = [line.removeprefix("KERNEL ") for line in lines if line.startswith("KERNEL ")]
+    if names != [kernel.entry.c_name for kernel in kernels]:
+        raise ValueError(f"{path}: KernelRunner entries or order differ from this build")
+    return KernelRunner.parse(text)
+
+
+def compare(directory: Path, vulkan: Path, d3d12: Path, *, exact: bool = False) -> int:
     _, compared = collect(directory)
-    reference = KernelRunner.parse(vulkan.read_text())
-    native = KernelRunner.parse(d3d12.read_text(encoding="utf-8", errors="replace"))
-    problems: list[str] = []
+    reference = _read_run(vulkan, compared)
+    native = _read_run(d3d12, compared)
+    differences = 0
     ran = 0
     for kernel in compared:
         name = kernel.entry.c_name
@@ -189,12 +205,16 @@ def compare(directory: Path, vulkan: Path, d3d12: Path) -> int:
             print(f"SKIPPED on vulkan: {name}")
             continue
         ran += 1
-        found = BackendComparison.problems(kernel, reference[name], native[name])
+        found = BackendComparison.problems(
+            kernel, reference[name], native[name], backends=("Vulkan", "D3D12"), exact=exact
+        )
         if found:
-            print(f"DIFFERS {name}: {len(found)} outputs; first: {found[0]}")
-        problems.extend(found)
-    print(f"{ran} kernels compared, {len(problems)} outputs differ")
-    return 1 if problems or ran == 0 else 0
+            print(f"DIFFERS {name} ({len(found)}) {found[0]}")
+        differences += len(found)
+    noun = "kernel" if ran == 1 else "kernels"
+    result = "difference" if differences == 1 else "differences"
+    print(f"Compared {ran} {noun}. Found {differences} {result}.")
+    return 1 if differences or ran == 0 else 0
 
 
 def main(argv: list[str]) -> int:
@@ -206,11 +226,15 @@ def main(argv: list[str]) -> int:
     compared.add_argument("directory", type=Path)
     compared.add_argument("vulkan", type=Path)
     compared.add_argument("d3d12", type=Path)
+    compared.add_argument("--exact", action="store_true", help="compare output bits including NaN payloads")
     arguments = parser.parse_args(argv)
     if arguments.command == "build":
         build(arguments.directory)
         return 0
-    return compare(arguments.directory, arguments.vulkan, arguments.d3d12)
+    try:
+        return compare(arguments.directory, arguments.vulkan, arguments.d3d12, exact=arguments.exact)
+    except ValueError as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

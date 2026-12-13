@@ -86,7 +86,7 @@ class DxbcValidator:
         87: ("xor", 3), 88: ("dcl_resource", -1), 89: ("dcl_constantbuffer", 1), 90: ("dcl_sampler", 1),
         95: ("dcl_input", 1), 96: ("dcl_input_sgv", -1), 98: ("dcl_input_ps", 1), 100: ("dcl_input_ps_siv", -1),
         101: ("dcl_output", 1), 103: ("dcl_output_siv", -1), 104: ("dcl_temps", -1), 105: ("dcl_indexableTemp", -1),
-        134: ("countbits", 2), 138: ("ubfe", 4), 141: ("bfrev", 2), 155: ("dcl_thread_group", -1),
+        106: ("dcl_globalFlags", 0), 134: ("countbits", 2), 138: ("ubfe", 4), 141: ("bfrev", 2), 155: ("dcl_thread_group", -1),
         156: ("dcl_uav_typed", -1), 157: ("dcl_uav_raw", 1), 159: ("dcl_tgsm_raw", -1), 161: ("dcl_resource_raw", 1),
         163: ("ld_uav_typed", 3), 164: ("store_uav_typed", 3), 165: ("ld_raw", 3), 166: ("store_raw", 3),
         180: ("imm_atomic_iadd", 4), 181: ("imm_atomic_and", 4), 182: ("imm_atomic_or", 4),
@@ -94,7 +94,7 @@ class DxbcValidator:
         187: ("imm_atomic_imin", 4), 188: ("imm_atomic_umax", 4), 189: ("imm_atomic_umin", 4), 190: ("sync", 0),
     }  # fmt: skip
     DECLARATIONS: ClassVar[frozenset[int]] = frozenset(
-        {88, 89, 90, 95, 96, 98, 100, 101, 103, 104, 105, 155, 156, 157, 159, 161}
+        {88, 89, 90, 95, 96, 98, 100, 101, 103, 104, 105, 106, 155, 156, 157, 159, 161}
     )
     # Instructions whose first operand(s) are destinations.
     TWO_DESTINATIONS: ClassVar[frozenset[int]] = frozenset({38, 77, 78})
@@ -329,6 +329,8 @@ class DxbcValidator:
             if instruction.opcode in cls.DECLARATIONS:
                 if seen_code:
                     raise DxbcInvalid(f"{where}: a declaration follows code")
+                if name == "dcl_globalFlags":
+                    continue
                 if name == "dcl_temps":
                     temps = instruction.extra[0]
                 elif name == "dcl_indexableTemp":
@@ -536,6 +538,8 @@ class DxbcValidator:
             elif instruction.opcode in (31, 13):
                 name += "_z"
             text = [cls._operand_text(operand) for operand in instruction.operands]
+            if name == "dcl_globalFlags" and instruction.controls & (1 << 11):
+                text.append("refactoringAllowed")
             text.extend(str(value) for value in instruction.extra)
             lines.append(name + (" " + ", ".join(text) if text else ""))
         return lines
