@@ -59,11 +59,6 @@ REFUSALS = [
         id="reserved-runtime-upper",
     ),
     pytest.param(
-        '@export("btrc_entry") ' + SIGNATURE,
-        ("@export symbol 'btrc_entry' is reserved for the btrc runtime", 1, 1),
-        id="reserved-runtime-prefix",
-    ),
-    pytest.param(
         '@export("_Entry") ' + SIGNATURE,
         ("@export symbol '_Entry' is reserved for the C implementation", 1, 1),
         id="reserved-underscore-capital",
@@ -191,6 +186,17 @@ ACCEPTED = [
         "}\n",
         {"__egl_Main", "__glx_Main"},
         id="double-underscore-plugin-abi-symbols",
+    ),
+    pytest.param(
+        "#include <stdint.h>\n"
+        '@export("btrc_graph_create") @noThrow void* graphCreate(uint32_t flags) {\n'
+        "    return flags == 0 ? null : (void*)(uintptr_t)flags;\n"
+        "}\n"
+        '@export("btrc_graph_destroy") @noThrow void graphDestroy(void* handle) {\n'
+        "    (void)handle;\n"
+        "}\n",
+        {"btrc_graph_create", "btrc_graph_destroy"},
+        id="btrc-prefixed-library-abi-symbols",
     ),
 ]
 
