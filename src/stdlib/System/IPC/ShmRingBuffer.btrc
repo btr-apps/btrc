@@ -163,10 +163,12 @@ class ShmRingMessage {
 class ShmRingBuffer {
 	private BtrcShmRing? _ring;
 	private string _name;
+	private Bytes _spanScratch;
 
 	private ShmRingBuffer(BtrcShmRing ring, string name) {
 		self._ring = ring;
 		self._name = name;
+		self._spanScratch = Bytes();
 	}
 
 	/// What rings can do here. `blockingWait` is about the calling thread.
@@ -388,6 +390,45 @@ class ShmRingBuffer {
 		return written == 1;
 	}
 
+	/// Writes one message directly from a `Span<const unsigned char>` without
+	/// allocating a temporary `Bytes` on the hot path.
+	///
+	/// @param message the bytes to write; may be empty
+	/// @returns true when written; false when the ring is too full
+	/// @throws "ShmRingBuffer.tryWriteSpan needs a producer endpoint" on the consumer
+	/// @throws "ShmRingBuffer.tryWriteSpan: a message of <n> bytes exceeds the ring's limit of <limit>" when oversized
+	/// @throws "ShmRingBuffer is closed" after `close`
+	public bool tryWriteSpan(Span<const unsigned char> message) {
+		self.requireRole(SHM_RING_PRODUCER, "tryWriteSpan");
+		int len = (int)message.length;
+		self.requireFits(len, "tryWriteSpan");
+		if (len <= 0) {
+			int writtenEmpty = btrcShmRingTryWrite(self._ring, null, 0);
+			if (writtenEmpty < 0) { self.fault(writtenEmpty, "tryWriteSpan"); }
+			return writtenEmpty == 1;
+		}
+		if (len <= 4096) {
+			char stackBuf[4096];
+			for (int i = 0; i < len; i++) {
+				unsigned char v = 0;
+				message.tryGet((size_t)i, &v);
+				stackBuf[i] = (char)v;
+			}
+			int writtenStack = btrcShmRingTryWrite(self._ring, stackBuf, len);
+			if (writtenStack < 0) { self.fault(writtenStack, "tryWriteSpan"); }
+			return writtenStack == 1;
+		}
+		if (self._spanScratch.length < len) { self._spanScratch.resize(len); }
+		for (int i = 0; i < len; i++) {
+			unsigned char v = 0;
+			message.tryGet((size_t)i, &v);
+			self._spanScratch.set(i, (int)v);
+		}
+		int written = btrcShmRingTryWrite(self._ring, self._spanScratch.rawPointer(), len);
+		if (written < 0) { self.fault(written, "tryWriteSpan"); }
+		return written == 1;
+	}
+
 	/// Writes one message, waiting for room when the ring is full.
 	///
 	/// With room in the ring this returns `SHM_RING_OK` whatever the consumer
@@ -433,8 +474,8 @@ class ShmRingBuffer {
 	}
 
 	/// Takes the next message into a buffer the caller keeps, without
-	/// waiting and without allocating once the buffer has grown to the
-	/// longest message: the bytes are copied straight from the shared memory.
+	/// waiting, without allocating once `into` has grown to the longest message,
+	/// and without zeroing unused capacity on every poll.
 	///
 	/// `into` takes the message's length. Its storage is reused; a message
 	/// longer than its capacity grows it once.
@@ -449,29 +490,82 @@ class ShmRingBuffer {
 	/// @throws "ShmRingBuffer is closed" after `close`
 	public bool tryReadInto(Bytes into) {
 		self.requireRole(SHM_RING_CONSUMER, "tryReadInto");
+		if (btrcShmRingPendingBytes(self._ring) == 0) { return false; }
 		int kept = into.length;
-		self.openRoom(into);
-		int taken = btrcShmRingTryReadTo(self._ring, into.rawPointer(), into.length);
+		int taken = btrcShmRingTryReadTo(self._ring, into.rawPointer(), kept);
 		if (taken == 2) {
-			into.resize(btrcShmRingMessageLength(self._ring));
-			taken = btrcShmRingTryReadTo(self._ring, into.rawPointer(), into.length);
+			int needed = btrcShmRingMessageLength(self._ring);
+			into.resize(needed);
+			taken = btrcShmRingTryReadTo(self._ring, into.rawPointer(), needed);
 		}
 		if (taken < 0) { self.fault(taken, "tryReadInto"); }
-		into.resize(taken == 1 ? btrcShmRingMessageLength(self._ring) : kept);
-		return taken == 1;
+		if (taken == 1) {
+			into.resize(btrcShmRingMessageLength(self._ring));
+			return true;
+		}
+		if (into.length != kept) { into.resize(kept); }
+		return false;
+	}
+
+	/// Byte length of the most recently read or oversized message on this consumer.
+	///
+	/// Useful right after `tryReadIntoSpan` returns `-2` to inspect the required room.
+	///
+	/// @returns byte length (`>= 0`)
+	/// @throws "ShmRingBuffer is closed" after `close`
+	public int lastMessageLength() {
+		self.requireOpen();
+		return btrcShmRingMessageLength(self._ring);
+	}
+
+	/// Takes the next message directly into a caller-provided `Span<unsigned char>`
+	/// without allocating a `Bytes` on the hot path.
+	///
+	/// @param destination preallocated destination span
+	/// @returns bytes copied (`>= 0`) when a message was read, `-1` when no
+	/// message is ready, or `-2` when the next message exceeds `destination.length`
+	/// (leaving the message in the ring with its byte length in `lastMessageLength()`)
+	/// @throws "ShmRingBuffer.tryReadIntoSpan needs the consumer endpoint" on a producer
+	/// @throws "ShmRingBuffer.tryReadIntoSpan: the ring is corrupt" when corrupt
+	/// @throws "ShmRingBuffer is closed" after `close`
+	public int tryReadIntoSpan(Span<unsigned char> destination) {
+		self.requireRole(SHM_RING_CONSUMER, "tryReadIntoSpan");
+		if (btrcShmRingPendingBytes(self._ring) == 0) { return -1; }
+		int room = destination.isValid() ? (int)destination.length : 0;
+		if (room <= 4096) {
+			char stackBuf[4096];
+			int taken = btrcShmRingTryReadTo(self._ring, stackBuf, room);
+			if (taken < 0) { self.fault(taken, "tryReadIntoSpan"); }
+			if (taken == 0) { return -1; }
+			if (taken == 2) { return -2; }
+			int n = btrcShmRingMessageLength(self._ring);
+			for (int i = 0; i < n; i++) {
+				destination.trySet((size_t)i, (unsigned char)stackBuf[i]);
+			}
+			return n;
+		}
+		if (self._spanScratch.length < room) { self._spanScratch.resize(room); }
+		int taken = btrcShmRingTryReadTo(self._ring, self._spanScratch.rawPointer(), room);
+		if (taken < 0) { self.fault(taken, "tryReadIntoSpan"); }
+		if (taken == 0) { return -1; }
+		if (taken == 2) { return -2; }
+		int n = btrcShmRingMessageLength(self._ring);
+		for (int i = 0; i < n; i++) {
+			destination.trySet((size_t)i, (unsigned char)self._spanScratch.get(i));
+		}
+		return n;
 	}
 
 	/// Takes the next message into a buffer the caller keeps, waiting for
 	/// one when the ring is empty. As `read`, without allocating once `into`
-	/// has grown to the longest message.
+	/// has grown to the longest message and without zeroing unused capacity.
 	///
 	/// @param into the buffer to fill; replaced when the status is
 	/// `SHM_RING_OK`, unchanged otherwise
 	/// @param timeoutMilliseconds how long to wait for a message; 0 does not
 	/// wait, a negative value waits without limit
 	/// @returns `SHM_RING_OK` when a message was read, otherwise why not
-	/// @throws "ShmRingBuffer.readInto needs the consumer endpoint" on a
-	/// producer
+	/// @throws "ShmRingBuffer.readInto needs the consumer endpoint" on a producer
 	/// @throws "ShmRingBuffer.readInto: this thread cannot wait" where
 	/// `capabilities().blockingWait` is false and the ring is empty
 	/// @throws "ShmRingBuffer.readInto: the ring is corrupt" when the memory
@@ -482,23 +576,19 @@ class ShmRingBuffer {
 		self.requireRole(SHM_RING_CONSUMER, "readInto");
 		if (timeoutMilliseconds != 0) { BlockingGuard.check("ShmRingBuffer.readInto"); }
 		int kept = into.length;
-		self.openRoom(into);
-		int status = btrcShmRingReadTo(self._ring, into.rawPointer(), into.length, timeoutMilliseconds);
+		int status = btrcShmRingReadTo(self._ring, into.rawPointer(), kept, timeoutMilliseconds);
 		if (status == 4) {
-			into.resize(btrcShmRingMessageLength(self._ring));
-			status = btrcShmRingReadTo(self._ring, into.rawPointer(), into.length, 0);
+			int needed = btrcShmRingMessageLength(self._ring);
+			into.resize(needed);
+			status = btrcShmRingReadTo(self._ring, into.rawPointer(), needed, 0);
 		}
 		if (status < 0) { self.fault(status, "readInto"); }
-		into.resize(status == 0 ? btrcShmRingMessageLength(self._ring) : kept);
+		if (status == 0) {
+			into.resize(btrcShmRingMessageLength(self._ring));
+		} else if (into.length != kept) {
+			into.resize(kept);
+		}
 		return (ShmRingStatus)status;
-	}
-
-	/* Lengthens `into` to its whole capacity, so that a read may fill all of
-	 * it; the read shortens it again. Only the bytes past its old length are
-	 * zeroed, which for messages of one size is none after the first. */
-	private void openRoom(Bytes into) {
-		if (into.capacity < 256) { into.reserve(256); }
-		if (into.length < into.capacity) { into.resize(into.capacity); }
 	}
 
 	/// Takes the next message, waiting for one when the ring is empty.

@@ -104,11 +104,6 @@ name = "avrt"
 modules = ["RealtimeWorkerPool"]
 os = ["windows"]
 
-[[native.libraries]]
-name = "synchronization"
-modules = ["RealtimeWorkerPool"]
-os = ["windows"]
-
 [[native.sources]]
 path = "Web/WorkerThreads.c"
 language = "c"

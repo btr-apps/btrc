@@ -22,6 +22,10 @@
 #include <avrt.h>
 #include <stdlib.h>
 
+typedef BOOL(WINAPI *BtrcWaitOnAddressFn)(volatile VOID *, PVOID, SIZE_T, DWORD);
+typedef VOID(WINAPI *BtrcWakeByAddressSingleFn)(PVOID);
+typedef VOID(WINAPI *BtrcWakeByAddressAllFn)(PVOID);
+
 /* Worker thread state, handed to the thread so the platform can wrap entry. */
 typedef struct WorkerStart {
     void *(*entry)(void *);
@@ -36,6 +40,12 @@ struct BtrcRealtimePlatform {
     HANDLE *mmcss;
     /* The MMCSS task the first worker made; 0 until then. */
     volatile LONG task;
+    /* WaitOnAddress / WakeByAddress* resolved once at open so MinGW/zig and
+     * MSVC link identically without requiring MSVC's synchronization.lib. */
+    HMODULE synchModule;
+    BtrcWaitOnAddressFn waitOnAddress;
+    BtrcWakeByAddressSingleFn wakeByAddressSingle;
+    BtrcWakeByAddressAllFn wakeByAddressAll;
 };
 
 /* QueryPerformanceFrequency and QueryPerformanceCounter read shared memory and
@@ -114,11 +124,20 @@ BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNano
     }
     platform->workers = workers;
     platform->periodNanoseconds = periodNanoseconds;
+    HMODULE synch = LoadLibraryW(L"api-ms-win-core-synch-l1-2-0.dll");
+    if (synch == NULL) { synch = LoadLibraryW(L"kernelbase.dll"); }
+    if (synch != NULL) {
+        platform->synchModule = synch;
+        platform->waitOnAddress = (BtrcWaitOnAddressFn)(void (*)(void))GetProcAddress(synch, "WaitOnAddress");
+        platform->wakeByAddressSingle = (BtrcWakeByAddressSingleFn)(void (*)(void))GetProcAddress(synch, "WakeByAddressSingle");
+        platform->wakeByAddressAll = (BtrcWakeByAddressAllFn)(void (*)(void))GetProcAddress(synch, "WakeByAddressAll");
+    }
     return platform;
 }
 
 void btrcRealtimePlatformClose(BtrcRealtimePlatform *platform) {
     if (platform == NULL) { return; }
+    if (platform->synchModule != NULL) { FreeLibrary(platform->synchModule); }
     free(platform->threads);
     free(platform->starts);
     free(platform->mmcss);
@@ -186,9 +205,12 @@ void btrcRealtimePlatformWorkerIdle(BtrcRealtimePlatform *platform, int index) {
 }
 
 void btrcRealtimePlatformWait(BtrcRealtimePlatform *platform, _Atomic uint32_t *word, uint32_t expected, long long timeoutNanoseconds) {
-    (void)platform;
     DWORD milliseconds = (DWORD)((timeoutNanoseconds + 999999LL) / 1000000LL);
-    WaitOnAddress((volatile VOID *)word, &expected, sizeof expected, milliseconds);
+    if (platform != NULL && platform->waitOnAddress != NULL) {
+        platform->waitOnAddress((volatile VOID *)word, &expected, sizeof expected, milliseconds);
+        return;
+    }
+    Sleep(milliseconds > 0u ? 1u : 0u);
 }
 
 void btrcRealtimePlatformWorkerYield(BtrcRealtimePlatform *platform, long long now) {
@@ -202,11 +224,13 @@ int btrcRealtimePlatformWorkerRealtime(BtrcRealtimePlatform *platform) {
 }
 
 void btrcRealtimePlatformWake(BtrcRealtimePlatform *platform, _Atomic uint32_t *word, int count) {
+    if (platform == NULL) { return; }
     if (count >= platform->workers) {
-        WakeByAddressAll((PVOID)word);
+        if (platform->wakeByAddressAll != NULL) { platform->wakeByAddressAll((PVOID)word); }
         return;
     }
-    for (int i = 0; i < count; i++) { WakeByAddressSingle((PVOID)word); }
+    if (platform->wakeByAddressSingle == NULL) { return; }
+    for (int i = 0; i < count; i++) { platform->wakeByAddressSingle((PVOID)word); }
 }
 
 int btrcRealtimePlatformUseDevice(BtrcRealtimePlatform *platform, const char *deviceId) {

@@ -61,8 +61,12 @@ import Library.System.IPC.ShmRingBuffer;
 ///     if (!ok) { return 1; }
 class ShmRecordRing {
 	private BtrcShmRecordRingRef? _ring;
+	private Bytes _spanScratch;
 
-	private ShmRecordRing(BtrcShmRecordRingRef ring) { self._ring = ring; }
+	private ShmRecordRing(BtrcShmRecordRingRef ring) {
+		self._ring = ring;
+		self._spanScratch = Bytes();
+	}
 
 	private class string failure(string action) {
 		int error = btrcShmRecordRingLastError();
@@ -282,6 +286,40 @@ class ShmRecordRing {
 		return written == 1;
 	}
 
+	/// Writes one fixed-size record directly from a `Span<const unsigned char>`
+	/// without allocating a temporary `Bytes` on the hot path.
+	///
+	/// @param record bytes to write; shorter than `recordBytes()` is zero-padded
+	/// @returns true when written; false when the ring is full
+	/// @throws "ShmRecordRing.tryWriteSpan needs a producer end" on the consumer
+	/// @throws "ShmRecordRing.tryWriteSpan: a record of <n> bytes exceeds the ring's <size>" when oversized
+	/// @throws "ShmRecordRing is closed" after `close`
+	public bool tryWriteSpan(Span<const unsigned char> record) {
+		self.requireRole(SHM_RING_PRODUCER, "tryWriteSpan");
+		int len = (int)record.length;
+		int maxSize = btrcShmRecordRingRecordBytes(self._ring);
+		if (len > maxSize) { throw f"ShmRecordRing.tryWriteSpan: a record of {len} bytes exceeds the ring's {maxSize}"; }
+		if (len <= 0) {
+			return btrcShmRecordRingTryWrite(self._ring, null, 0) == 1;
+		}
+		if (len <= 4096) {
+			char stackBuf[4096];
+			for (int i = 0; i < len; i++) {
+				unsigned char v = 0;
+				record.tryGet((size_t)i, &v);
+				stackBuf[i] = (char)v;
+			}
+			return btrcShmRecordRingTryWrite(self._ring, stackBuf, len) == 1;
+		}
+		if (self._spanScratch.length < len) { self._spanScratch.resize(len); }
+		for (int i = 0; i < len; i++) {
+			unsigned char v = 0;
+			record.tryGet((size_t)i, &v);
+			self._spanScratch.set(i, (int)v);
+		}
+		return btrcShmRecordRingTryWrite(self._ring, self._spanScratch.rawPointer(), len) == 1;
+	}
+
 	/// Takes the next record into a buffer the caller keeps, without waiting.
 	///
 	/// `into` is resized to `recordBytes()` the first time and its storage
@@ -297,6 +335,34 @@ class ShmRecordRing {
 		int size = btrcShmRecordRingRecordBytes(self._ring);
 		if (into.length != size) { into.resize(size); }
 		return btrcShmRecordRingTryRead(self._ring, into.rawPointer()) == 1;
+	}
+
+	/// Takes the next fixed-size record directly into a caller-provided
+	/// `Span<unsigned char>` without allocating a `Bytes` on the hot path.
+	///
+	/// @param destination preallocated destination span (at least `recordBytes()` bytes)
+	/// @returns `recordBytes()` when a record was read, `0` when the ring is
+	/// empty, or `-1` when `destination.length < recordBytes()`
+	/// @throws "ShmRecordRing.tryReadIntoSpan needs the consumer end" on a producer
+	/// @throws "ShmRecordRing is closed" after `close`
+	public int tryReadIntoSpan(Span<unsigned char> destination) {
+		self.requireRole(SHM_RING_CONSUMER, "tryReadIntoSpan");
+		int size = btrcShmRecordRingRecordBytes(self._ring);
+		if (!destination.isValid() || (int)destination.length < size) { return -1; }
+		if (size <= 4096) {
+			char stackBuf[4096];
+			if (btrcShmRecordRingTryRead(self._ring, stackBuf) != 1) { return 0; }
+			for (int i = 0; i < size; i++) {
+				destination.trySet((size_t)i, (unsigned char)stackBuf[i]);
+			}
+			return size;
+		}
+		if (self._spanScratch.length < size) { self._spanScratch.resize(size); }
+		if (btrcShmRecordRingTryRead(self._ring, self._spanScratch.rawPointer()) != 1) { return 0; }
+		for (int i = 0; i < size; i++) {
+			destination.trySet((size_t)i, (unsigned char)self._spanScratch.get(i));
+		}
+		return size;
 	}
 
 	/// Takes the next record, waiting on the doorbell when the ring is empty.

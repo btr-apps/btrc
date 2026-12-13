@@ -118,6 +118,90 @@ class AudioRings {
 		return SPSCQueues.popManyBorrowed(ring->frames, interleaved, maximumFrames);
 	}
 
+	/// Copies interleaved frames from a `Span<const float>` into the ring without
+	/// requiring raw pointers at call sites. Never blocks, locks, or allocates
+	/// (supports up to 512 channels per frame).
+	///
+	/// @param ring the owner token
+	/// @param interleaved borrowed interleaved samples (`>= frameCount * channelCount`)
+	/// @param frameCount requested number of frames to write
+	/// @returns how many frames were written, from 0 to `frameCount`
+	@realtime
+	class uint writeSpan(struct AudioRingStorage* ring, Span<const float> interleaved, uint frameCount) {
+		if (ring == null || ring->channelCount == 0u || ring->channelCount > 512u || frameCount == 0u || !interleaved.isValid()) { return 0u; }
+		uint writable = AudioRings.writableFrames(ring);
+		uint limit = frameCount < writable ? frameCount : writable;
+		if (limit == 0u) { return 0u; }
+		uint ch = ring->channelCount;
+		size_t avail = interleaved.length;
+		float chunk[512];
+		uint writtenTotal = 0u;
+		size_t baseSample = 0u;
+		for (uint iter = 0u; iter < limit; iter++) {
+			if (writtenTotal >= limit) { break; }
+			uint batch = 0u;
+			uint sampleCount = 0u;
+			for (uint step = 0u; step < 512u; step++) {
+				if (writtenTotal + batch >= limit || sampleCount + ch > 512u || baseSample + (size_t)sampleCount + (size_t)ch > avail) { break; }
+				batch++;
+				sampleCount += ch;
+			}
+			if (batch == 0u) { break; }
+			for (uint i = 0u; i < sampleCount; i++) {
+				float sample = 0.0f;
+				interleaved.tryGet(baseSample + (size_t)i, &sample);
+				chunk[i] = sample;
+			}
+			uint pushed = AudioRings.write(ring, chunk, batch);
+			writtenTotal += pushed;
+			baseSample += (size_t)pushed * (size_t)ch;
+			if (pushed < batch) { break; }
+		}
+		return writtenTotal;
+	}
+
+	/// Copies the oldest frames out of the ring into a `Span<float>` without
+	/// requiring raw pointers at call sites. Never blocks, locks, or allocates
+	/// (supports up to 512 channels per frame).
+	///
+	/// @param ring the owner token
+	/// @param interleaved borrowed destination (`>= maximumFrames * channelCount`)
+	/// @param maximumFrames maximum number of frames to take
+	/// @returns how many frames were read, from 0 to `maximumFrames`
+	@realtime
+	class uint readSpan(struct AudioRingStorage* ring, Span<float> interleaved, uint maximumFrames) {
+		if (ring == null || ring->channelCount == 0u || ring->channelCount > 512u || maximumFrames == 0u || !interleaved.isValid()) { return 0u; }
+		uint readable = AudioRings.readableFrames(ring);
+		uint limit = maximumFrames < readable ? maximumFrames : readable;
+		if (limit == 0u) { return 0u; }
+		uint ch = ring->channelCount;
+		size_t avail = interleaved.length;
+		float chunk[512];
+		uint readTotal = 0u;
+		size_t baseSample = 0u;
+		for (uint iter = 0u; iter < limit; iter++) {
+			if (readTotal >= limit) { break; }
+			uint batch = 0u;
+			uint sampleCount = 0u;
+			for (uint step = 0u; step < 512u; step++) {
+				if (readTotal + batch >= limit || sampleCount + ch > 512u || baseSample + (size_t)sampleCount + (size_t)ch > avail) { break; }
+				batch++;
+				sampleCount += ch;
+			}
+			if (batch == 0u) { break; }
+			uint popped = AudioRings.read(ring, chunk, batch);
+			if (popped == 0u) { break; }
+			uint poppedSamples = popped * ch;
+			for (uint i = 0u; i < poppedSamples; i++) {
+				interleaved.trySet(baseSample + (size_t)i, chunk[i]);
+			}
+			readTotal += popped;
+			baseSample += (size_t)poppedSamples;
+			if (popped < batch) { break; }
+		}
+		return readTotal;
+	}
+
 	/// The number of frames waiting to be read.
 	///
 	/// The reader can rely on at least this many; the writer may add more
@@ -227,6 +311,22 @@ class AudioRing {
 	/// @param maximumFrames the most frames to take
 	/// @returns how many frames were read
 	public uint read(float* interleaved, uint maximumFrames) { return AudioRings.read(self._ring, interleaved, maximumFrames); }
+
+	/// Copies interleaved frames from a `Span<const float>` into the ring without
+	/// requiring raw pointers at call sites.
+	///
+	/// @param interleaved `frameCount * channelCount` interleaved samples
+	/// @param frameCount how many frames to write
+	/// @returns how many frames were written
+	public uint writeSpan(Span<const float> interleaved, uint frameCount) { return AudioRings.writeSpan(self._ring, interleaved, frameCount); }
+
+	/// Copies the oldest frames out of the ring into a `Span<float>` without
+	/// requiring raw pointers at call sites.
+	///
+	/// @param interleaved room for `maximumFrames * channelCount` interleaved samples
+	/// @param maximumFrames the most frames to take
+	/// @returns how many frames were read
+	public uint readSpan(Span<float> interleaved, uint maximumFrames) { return AudioRings.readSpan(self._ring, interleaved, maximumFrames); }
 
 	/// The number of frames waiting to be read.
 	public uint readableFrames() { return AudioRings.readableFrames(self._ring); }
