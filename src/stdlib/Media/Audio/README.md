@@ -8,7 +8,8 @@ Applications open the target's device provider with `Audio.createDevice()`
 (`import Library.Media.Audio;`). The facade calls the private `AudioProvider` module,
 which the `[[package.providers]]` entries in this group's `btrc.toml` select per
 compilation target. macOS uses CoreAudio, Linux uses ALSA or the Pulse native
-socket protocol, Windows uses WASAPI, iOS uses RemoteIO, and Android uses AAudio. Application policy and processors consume the
+socket protocol, Windows uses WASAPI, iOS uses RemoteIO, Android uses AAudio,
+and Web uses WebAudio `AudioWorklet`. Application policy and processors consume the
 portable types and never name a platform module. Each platform's native
 bindings, include directories and frameworks are declared in the same
 `btrc.toml`.
@@ -159,4 +160,12 @@ monitor as that server's default source, then run the same sample test.
 BTRC_TEST_PULSE_MONITOR=1 python -m pytest tests/unit/python/test_native_linux_providers.py -k 'linux_audio_loopback and pulse-monitor' --compilers=both
 ```
 
-Windows remains unimplemented.
+On the Web (`web-wasm32`), `WebAudioPlatform` reports `webaudio:default` with
+the browser `AudioContext`'s native sample rate, `baseLatency` + `outputLatency`
+estimates, and duplex input when `navigator.mediaDevices.getUserMedia` is
+present. `WebAudioBackend` registers a `btrc-audio-worklet` `AudioWorkletProcessor`
+on the dedicated browser audio thread and streams PCM through a lock-free
+`SharedArrayBuffer` SPSC ring when cross-origin isolated (falling back to a
+recycled `MessagePort` transferable buffer pool otherwise). Exclusive mode is
+refused with `AUDIO_DEVICE_UNSUPPORTED_FORMAT`, and `navigator.mediaDevices`
+`devicechange` events drive `AudioDeviceWatcher`.

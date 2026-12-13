@@ -375,14 +375,60 @@ os = ["web"]
 
 [[native.bindings]]
 module = "Web.AudioProvider"
+header = "Native/AudioBlocks.h"
+language = "c"
+standard = "c11"
+symbols = ["btrcAudioClear", "btrcAudioCopyFrames"]
+realtime-safe = ["btrcAudioClear", "btrcAudioCopyFrames"]
+os = ["web"]
+
+[[native.bindings]]
+module = "Web.AudioProvider"
 header = "Web/WebAudio.h"
 language = "c"
 standard = "c11"
 os = ["web"]
 symbols = [
+    "BtrcWebAudioSessionRef", "BtrcWebAudioPeriod", "BtrcWebAudioCallback",
     "btrcWebAudioSampleRate", "btrcWebAudioBaseLatencySeconds", "btrcWebAudioOutputLatencySeconds",
-    "btrcWebAudioTestSetLatency", "btrcWebAudioTestResetLatency"
+    "btrcWebAudioInputSupported", "btrcWebAudioTestSetLatency", "btrcWebAudioTestResetLatency",
+    "btrcWebAudioOpen", "btrcWebAudioSetCallback", "btrcWebAudioStart", "btrcWebAudioStop",
+    "btrcWebAudioFault", "btrcWebAudioEpoch", "btrcWebAudioInputLatencyFrames",
+    "btrcWebAudioOutputLatencyFrames", "btrcWebAudioClose"
 ]
+borrowed-parameters = [
+    "btrcWebAudioSetCallback.session", "btrcWebAudioStart.session", "btrcWebAudioStop.session",
+    "btrcWebAudioFault.session", "btrcWebAudioEpoch.session", "btrcWebAudioInputLatencyFrames.session",
+    "btrcWebAudioOutputLatencyFrames.session"
+]
+realtime-safe = ["btrcWebAudioEpoch"]
+
+[native.bindings.resources.BtrcWebAudioSessionRef]
+ownership = "unique"
+release = "btrcWebAudioClose"
+release-consumption = "success-or-indeterminate"
+cleanup-status = "abort"
+[native.bindings.owned-outputs."btrcWebAudioOpen.session"]
+result = "WebAudioOpenResult"
+
+[native.bindings.callbacks."btrcWebAudioSetCallback.data"]
+name = "installWebAudioRender"
+record = "BtrcWebAudioCallback"
+field = "process"
+context = "context"
+context-index = 0
+size = "size"
+interface = "IWebAudioRender"
+invocation = "WebAudioInvocation"
+lifetime = "stored"
+executor = "realtime"
+failure = "abort"
+owner = "session"
+unregister = "btrcWebAudioStop"
+cancellation = "entry-barrier"
+activation-failure = "abort"
+[native.bindings.callbacks."btrcWebAudioSetCallback.data".operations]
+epoch = "btrcWebAudioEpoch.session"
 
 [[native.sources]]
 path = "Web/WebAudio.c"
