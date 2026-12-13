@@ -706,6 +706,7 @@ gpu/GpuNegation.btrc
 gpu/GpuNestedFor.btrc
 gpu/GpuNestedIf.btrc
 gpu/GpuNestedLoops.btrc
+gpu/GpuNullableRenderPipeline.btrc
 gpu/GpuOffscreenTriangle.btrc
 gpu/GpuReadWriteBuffers.btrc
 gpu/GpuRenderTargets.btrc

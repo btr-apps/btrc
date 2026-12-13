@@ -2884,11 +2884,12 @@ class GpuCallTypes:
     def refinement_compatible(cls, target, source, class_table) -> bool | None:
         """A refined type converts to the plain type and to an identical refinement only.
 
-        None when neither type is a refinement.
+        None when neither type is a refinement, or when the source is null:
+        whether null fits is the ordinary rule's call, as for any class.
         """
         target_refined = cls.is_refinement(target, class_table)
         source_refined = cls.is_refinement(source, class_table)
-        if not (target_refined or source_refined):
+        if not (target_refined or source_refined) or source.base == "null":
             return None
         if target.base != source.base or target.pointer_depth != source.pointer_depth:
             return False
