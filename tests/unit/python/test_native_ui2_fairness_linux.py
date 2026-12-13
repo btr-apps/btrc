@@ -62,7 +62,7 @@ def burst_program(tmp_path_factory, request, frontend, sanitized):
             "eventBoundaryAccepted",
             "eventBoundaryRejected",
         ),
-        ("btrcShimPollEvent", "dlsym", "btrcWaylandWindowPaintDamage"),
+        ("btrcShimPollEvent", "dlsym", "btrcWaylandWindowPaintDamage", "btrcWaylandWindowDidMap"),
     )
 
 
@@ -98,6 +98,7 @@ def load_program(tmp_path_factory, request, frontend, sanitized):
             "btrcShimWindowShow",
             "dlsym",
             "btrcWaylandWindowPaintDamage",
+            "btrcWaylandWindowDidMap",
         ),
     )
 

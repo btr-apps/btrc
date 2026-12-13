@@ -3,6 +3,7 @@
 #endif
 #include "../../Shim/ShimBuiltinNames.h"
 #include "WirePrivate.h"
+#include "Window.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -446,3 +447,5 @@ bool btrcWaylandRoundtrip(BtrcWaylandWire *w, int timeout) {
     }
     return true;
 }
+
+void btrcWaylandWindowDidMap(BtrcWaylandWindow *window) { (void)window; }

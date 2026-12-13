@@ -32,6 +32,12 @@ bool __wrap_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *window, const uint32
     return ok;
 }
 
+void __real_btrcWaylandWindowDidMap(BtrcWaylandWindow *window);
+void __wrap_btrcWaylandWindowDidMap(BtrcWaylandWindow *window) {
+    __real_btrcWaylandWindowDidMap(window);
+    frames++;
+}
+
 int placementPlaced(void) { return placed; }
 int placementPasses(void) { return passes; }
 int placementFrames(void) { return frames; }

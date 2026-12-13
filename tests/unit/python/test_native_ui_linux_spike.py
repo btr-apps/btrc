@@ -54,7 +54,7 @@ def event_boundary_program(tmp_path_factory, request, frontend, sanitized):
             "eventBoundaryAccepted",
             "eventBoundaryRejected",
         ),
-        ("btrcShimPollEvent", "dlsym", "btrcWaylandWindowPaintDamage"),
+        ("btrcShimPollEvent", "dlsym", "btrcWaylandWindowPaintDamage", "btrcWaylandWindowDidMap"),
     )
 
 
@@ -69,7 +69,7 @@ def placement_program(tmp_path_factory, request, frontend, sanitized):
         "tests/native/gui/linux/LinuxPlacement.btrc",
         "tests/native/gui/linux/Placement",
         ("placementPlaced", "placementPasses", "placementFrames"),
-        ("btrcShimWindowBeginPlacement", "btrcShimWindowPlace", "dlsym", "btrcWaylandWindowPaintDamage"),
+        ("btrcShimWindowBeginPlacement", "btrcShimWindowPlace", "dlsym", "btrcWaylandWindowPaintDamage", "btrcWaylandWindowDidMap"),
     )
 
 

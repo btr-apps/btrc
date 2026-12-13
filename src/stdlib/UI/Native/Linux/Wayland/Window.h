@@ -52,6 +52,7 @@ void btrcWaylandWindowBeginBatch(BtrcWaylandWindow *window);
 void btrcWaylandWindowEndBatch(BtrcWaylandWindow *window);
 void btrcWaylandWindowTextInput(BtrcWaylandWindow *window, bool active);
 bool btrcWaylandWindowMapped(const BtrcWaylandWindow *window);
+void btrcWaylandWindowDidMap(BtrcWaylandWindow *window);
 bool btrcWaylandWindowPaint(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t strideBytes);
 /* `pixels` is a whole frame of which only the area [left, right) x [top,
  * bottom) changed since the last paint; the window copies just that area. */

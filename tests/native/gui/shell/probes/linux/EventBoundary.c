@@ -33,6 +33,12 @@ bool __wrap_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *window, const uint32
     return ok;
 }
 
+void __real_btrcWaylandWindowDidMap(BtrcWaylandWindow *window);
+void __wrap_btrcWaylandWindowDidMap(BtrcWaylandWindow *window) {
+    __real_btrcWaylandWindowDidMap(window);
+    frames++;
+}
+
 int eventBoundaryFrames(void) { return frames; }
 
 /* Link-only observation: delegate every poll unchanged, preserving its result.

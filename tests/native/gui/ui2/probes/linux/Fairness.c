@@ -171,6 +171,11 @@ bool __wrap_btrcWaylandWindowPaintDamage(BtrcWaylandWindow *window, const uint32
     if (ok && btrcWaylandWindowMapped(window)) { presented(window); }
     return ok;
 }
+void __real_btrcWaylandWindowDidMap(BtrcWaylandWindow *window);
+void __wrap_btrcWaylandWindowDidMap(BtrcWaylandWindow *window) {
+    __real_btrcWaylandWindowDidMap(window);
+    presented(window);
+}
 static void observed(const BtrcShimEvent *event, int result) {
     latestInput = result && event != NULL && event->type == BTRC_SHIM_EVENT_KEY_DOWN &&
         event->data2 == SEQUENCE_MARK && (event->window == windows[0] || event->window == windows[1])

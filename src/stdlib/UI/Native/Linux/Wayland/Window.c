@@ -1363,6 +1363,7 @@ static bool redraw(BtrcWaylandWindow *w) {
     b->busy = true;
     if (!w->mapped) {
         w->mapped = true;
+        btrcWaylandWindowDidMap(w);
         if (w->displayFrameActive && !w->displayFrameCallback) { (void)requestDisplayFrame(w); }
         return windowEvent(w, BTRC_SHIM_EVENT_WINDOW_SHOWN, 0, 0) && windowEvent(w, BTRC_SHIM_EVENT_WINDOW_EXPOSED, 0, 0);
     }
