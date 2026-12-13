@@ -796,7 +796,10 @@ int btrcColumnTableCompact(BtrcColumnTableRef table) {
 	uint64_t blob = live < 4096u ? 4096u : live + live / 2u;
 	if (blob > TABLE_MAXIMUM_BLOB) { blob = TABLE_MAXIMUM_BLOB; }
 	BtrcColumnTable *compact = tableAllocate(table->path, 1);
-	if (compact == NULL) { return BTRC_COLUMN_ERROR_MEMORY; }
+	if (compact == NULL) {
+		tableFail(BTRC_COLUMN_ERROR_MEMORY, 0);
+		return -BTRC_COLUMN_ERROR_MEMORY;
+	}
 	uint32_t capacity = table->rows > old->capacity / 4u ? old->capacity : (table->rows < 64u ? 64u : table->rows * 2u);
 	if (capacity > old->capacity) { capacity = old->capacity; }
 	int error = tableWrite(compact, &schema, table, table->rows, table->rows, capacity, blob, table->generation + 1u);
@@ -804,7 +807,7 @@ int btrcColumnTableCompact(BtrcColumnTableRef table) {
 		free(compact->path);
 		free(compact);
 		tableFail(error, tableSystemError);
-		return error;
+		return -error;
 	}
 	atomic_store(&old->replaced, 1u);
 	tableUnmap(table);

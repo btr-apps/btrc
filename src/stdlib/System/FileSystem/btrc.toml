@@ -83,6 +83,7 @@ symbols = ["BtrcColumnTableRef", "btrcColumnTableLastError", "btrcColumnTableSys
 owned-results = ["btrcColumnTableCreate", "btrcColumnTableOpen"]
 borrowed-parameters = ["btrcColumnTableRows.table", "btrcColumnTableCapacity.table", "btrcColumnTableGeneration.table", "btrcColumnTableBlobBytes.table", "btrcColumnTableColumnCount.table", "btrcColumnTableColumnIndex.table", "btrcColumnTableColumnType.table", "btrcColumnTableIsWritable.table", "btrcColumnTableGetInteger.table", "btrcColumnTableSetInteger.table", "btrcColumnTableGetReal.table", "btrcColumnTableSetReal.table", "btrcColumnTableStringLength.table", "btrcColumnTableCopyString.table", "btrcColumnTableReadString.table", "btrcColumnTableStringEquals.table", "btrcColumnTableSetString.table", "btrcColumnTableAppendRow.table", "btrcColumnTableTruncate.table", "btrcColumnTableCommit.table", "btrcColumnTableFlush.table", "btrcColumnTableCompact.table", "btrcColumnTableRefresh.table"]
 read-only-borrows = ["btrcColumnTableCreate.path", "btrcColumnTableCreate.schema", "btrcColumnTableOpen.path", "btrcColumnTableOpen.schema", "btrcColumnTableColumnIndex.name", "btrcColumnTableStringEquals.text", "btrcColumnTableSetString.text"]
+os = ["android", "ios", "linux", "macos", "web", "windows"]
 
 # Reference-counted, so that a cell access costs a retain and a release,
 # not the lock a unique resource takes around every call.
@@ -96,6 +97,7 @@ path = "ColumnTable.c"
 language = "c"
 standard = "c11"
 modules = ["ColumnTable"]
+os = ["android", "ios", "linux", "macos", "web", "windows"]
 
 # Native recursive directory watcher.
 [[package.providers]]
