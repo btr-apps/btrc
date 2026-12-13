@@ -295,6 +295,9 @@ class NativeBuildPlan:
     # The C symbols a shared library makes visible (@export), sorted.
     exports: tuple[str, ...] = ()
     toolkits: tuple[NativeToolkitModule, ...] = ()
+    # Package-scoped `(package, name, value)` view of `defines` so native C/C++/ObjC
+    # sources and toolkits only receive their own package's `[[native.defines]]`.
+    package_defines: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def operating_system(self) -> str:
@@ -466,7 +469,8 @@ class NativePlanReader:
             directory=True,
         )
         del headers  # Header existence/ownership is validated; compilation consumes includes and units.
-        defines = self._defines(root["defines"], package_roots)
+        package_defines = self._defines(root["defines"], package_roots)
+        defines = tuple((name, detail) for _, name, detail in package_defines)
         frameworks = self._name_records(root["frameworks"], "frameworks", package_roots)
         if frameworks and not row.frameworks:
             raise NativePlanError(f"native link plan frameworks require a macos or ios target, not {row.label}")
@@ -540,6 +544,7 @@ class NativePlanReader:
             else None,
             self._exports(root["exports"]) if "exports" in root else (),
             self._toolkits(root["toolkits"], package_roots, row) if "toolkits" in root else (),
+            package_defines,
         )
 
     def _toolkits(
@@ -779,7 +784,7 @@ class NativePlanReader:
             raise NativePlanError(f"native link plan {field} contains duplicates")
         return tuple(path for _, path in result)
 
-    def _defines(self, value: object, roots: Mapping[str, Path]) -> tuple[tuple[str, str], ...]:
+    def _defines(self, value: object, roots: Mapping[str, Path]) -> tuple[tuple[str, str, str], ...]:
         result: list[tuple[str, str, str]] = []
         for index, raw in enumerate(PlanJson.array(value, "native link plan defines")):
             record = PlanJson.exact_mapping(
@@ -797,7 +802,7 @@ class NativePlanReader:
             raise NativePlanError("native link plan defines must be sorted")
         if len(result) != len(set(result)):
             raise NativePlanError("native link plan defines contains duplicates")
-        return tuple((name, detail) for _, name, detail in result)
+        return tuple(result)
 
     def _name_records(
         self,
@@ -2258,6 +2263,7 @@ class NativePlanBuilder:
         list[Path],
         list[Path],
         list[tuple[str, str]],
+        list[tuple[str, str, str]],
         list[str],
         list[str],
         list[str],
@@ -2270,6 +2276,7 @@ class NativePlanBuilder:
         include_dirs: list[Path] = []
         libraries: list[Path] = []
         archive_defines: list[tuple[str, str]] = []
+        archive_package_defines: list[tuple[str, str, str]] = []
         archive_pkg_config: list[str] = []
         archive_frameworks: list[str] = []
         archive_sys_libs: list[str] = []
@@ -2292,6 +2299,9 @@ class NativePlanBuilder:
             for define in archive_plan.defines:
                 if define not in archive_defines:
                     archive_defines.append(define)
+            for pkg_define in archive_plan.package_defines:
+                if pkg_define not in archive_package_defines:
+                    archive_package_defines.append(pkg_define)
             for pkg in archive_plan.pkg_config:
                 if pkg not in archive_pkg_config:
                     archive_pkg_config.append(pkg)
@@ -2315,6 +2325,7 @@ class NativePlanBuilder:
             include_dirs,
             libraries,
             archive_defines,
+            archive_package_defines,
             archive_pkg_config,
             archive_frameworks,
             archive_sys_libs,
@@ -2580,6 +2591,7 @@ class NativePlanBuilder:
                 archive_include_dirs,
                 archive_libraries,
                 archive_defines,
+                archive_package_defines,
                 archive_pkg_config,
                 archive_frameworks,
                 archive_sys_libs,
@@ -2780,8 +2792,31 @@ class NativePlanBuilder:
                     extra_includes.insert(0, generated_dir)
             all_includes = list(dict.fromkeys((*extra_includes, *plan.include_directories, *gpu_include_dirs)))
             includes = [f"-I{path}" for path in all_includes]
+
+            def _format_defines(pairs: Sequence[tuple[str, str]]) -> list[str]:
+                return [f"-D{name}={value}" if value else f"-D{name}" for name, value in dict.fromkeys(pairs)]
+
             all_defines = list(dict.fromkeys((*plan.defines, *archive_defines)))
-            defines = [f"-D{name}={value}" if value else f"-D{name}" for name, value in all_defines]
+            defines = _format_defines(all_defines)
+            all_package_defines = list(dict.fromkeys((*plan.package_defines, *archive_package_defines)))
+
+            def _defines_for_package(package: str) -> list[str]:
+                # Scope each package's [[native.defines]] to its own native C/C++/ObjC
+                # units so consumer feature-test macros (e.g. _POSIX_C_SOURCE) never leak
+                # onto stdlib or dependency C sources (btr-apps/btrc#296).
+                if not all_package_defines:
+                    return defines
+                return _format_defines(
+                    [(name, value) for owner, name, value in all_package_defines if owner == package]
+                )
+
+            def _stdlib_defines() -> list[str]:
+                if not all_package_defines:
+                    return defines
+                return _format_defines(
+                    [(name, value) for owner, name, value in all_package_defines if owner.startswith("btrc_stdlib")]
+                )
+
             strict = ["-pedantic-errors", "-Wall", "-Wextra", "-Werror"]
             if plan.operating_system == "web":
                 # Emscripten's EM_JS expands to whole declarations and its documented
@@ -2915,6 +2950,7 @@ class NativePlanBuilder:
                     policy = []
                     if isinstance(unit, NativeGeneratedUnit):
                         source_path = adapter_sources[unit.name]
+                        unit_defines = defines
                         if unit.memory_management == "arc":
                             policy = [
                                 "-fobjc-arc",
@@ -2926,6 +2962,7 @@ class NativePlanBuilder:
                             policy = ["-fexceptions"]
                     else:
                         source_path = unit.path
+                        unit_defines = _defines_for_package(unit.package)
                     native_level = _level(
                         hot_units is not None
                         and not isinstance(unit, NativeGeneratedUnit)
@@ -2942,7 +2979,7 @@ class NativePlanBuilder:
                                 *strict,
                                 *policy,
                                 *includes,
-                                *defines,
+                                *unit_defines,
                                 *package_compile,
                                 *TargetToolchain.optimization_flags(native_level),
                                 *native_compile_flags,
@@ -2978,7 +3015,7 @@ class NativePlanBuilder:
                                 *pic_flags,
                                 *strict,
                                 *includes,
-                                *defines,
+                                *_stdlib_defines(),
                                 *package_compile,
                                 *TargetToolchain.optimization_flags(stdlib_level),
                                 *compile_flags,
@@ -3255,7 +3292,6 @@ class NativePlanBuilder:
                         [
                             *strict,
                             *includes,
-                            *defines,
                             *TargetToolchain.optimization_flags(optimization),
                             *native_compile_flags,
                         ],
@@ -3263,6 +3299,7 @@ class NativePlanBuilder:
                         pkg_config,
                         cache,
                         jobs,
+                        defines_for_package=_defines_for_package,
                     )
             if cache is not None:
                 cache.prune()
@@ -3284,6 +3321,7 @@ class NativePlanBuilder:
         pkg_config: str,
         cache: _ObjectCache | None = None,
         jobs: int = 1,
+        defines_for_package: Callable[[str], list[str]] | None = None,
     ) -> None:
         """Builds each toolkit module the plan names beside the executable, where
         the shim's dispatcher looks first after BTRC_UI_TOOLKIT_PATH. A module
@@ -3316,6 +3354,7 @@ class NativePlanBuilder:
                 cflags = self._pkg_config_arguments(tool, "--cflags", module.pkg_config)
                 libs = self._pkg_config_arguments(tool, "--libs", module.pkg_config)
             driver = toolchain.driver_for(module.language)
+            module_defines = defines_for_package(module.package) if defines_for_package is not None else []
             objects = []
             for index, source in enumerate(module.sources):
                 object_path = temporary / f"toolkit-{module.name}-{index}.o"
@@ -3326,6 +3365,7 @@ class NativePlanBuilder:
                     *toolchain.arguments,
                     *pic,
                     *compile_flags,
+                    *module_defines,
                     *cflags,
                     "-c",
                     str(source),

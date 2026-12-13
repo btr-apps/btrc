@@ -2857,3 +2857,175 @@ def test_native_plan_cli_compile_flag_end_to_end(tmp_path):
     assert rc == 0
     ran = subprocess.run([str(output)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
     assert ran.returncode == 0, ran.stderr
+
+
+def test_native_defines_are_scoped_to_declaring_package_units(tmp_path: Path) -> None:
+    """Regression test for btr-apps/btrc#296: consumer [[native.defines]] never leak onto stdlib or dependency units."""
+    dep_dir = tmp_path / "dep"
+    (dep_dir / "native").mkdir(parents=True)
+    (dep_dir / "btrc.toml").write_text(
+        """manifest-version = 1
+
+[package]
+name = "dep_pkg"
+
+[[native.sources]]
+path = "native/dep_native.c"
+language = "c"
+standard = "c11"
+
+[[native.headers]]
+path = "native/dep_native.h"
+
+[[native.include-directories]]
+path = "native"
+
+[[native.defines]]
+name = "DEP_ONLY"
+value = "1"
+
+[[native.bindings]]
+module = "Dep"
+header = "native/dep_native.h"
+language = "c"
+standard = "c11"
+symbols = ["dep_probe"]
+""",
+        encoding="utf-8",
+    )
+    (dep_dir / "native" / "dep_native.h").write_text("int dep_probe(void);\n", encoding="utf-8")
+    (dep_dir / "native" / "dep_native.c").write_text(
+        """#include "dep_native.h"
+#ifndef DEP_ONLY
+#error "dep_pkg must receive its own DEP_ONLY define"
+#endif
+#ifdef CONSUMER_ONLY
+#error "consumer defines must not leak into dependency native units"
+#endif
+#ifdef _POSIX_C_SOURCE
+#error "consumer _POSIX_C_SOURCE must not leak into dependency native units"
+#endif
+int dep_probe(void) { return 20; }
+""",
+        encoding="utf-8",
+    )
+    (dep_dir / "Dep.btrc").write_text(
+        """class Dep {
+\tclass int value() { return dep_probe(); }
+}
+""",
+        encoding="utf-8",
+    )
+
+    app_dir = tmp_path / "app"
+    (app_dir / "native").mkdir(parents=True)
+    (app_dir / "btrc.toml").write_text(
+        """manifest-version = 1
+
+[package]
+name = "consumer_pkg"
+
+[dependencies]
+dep_pkg = { path = "../dep" }
+
+[[native.sources]]
+path = "native/app_native.c"
+language = "c"
+standard = "c11"
+
+[[native.headers]]
+path = "native/app_native.h"
+
+[[native.include-directories]]
+path = "native"
+
+[[native.defines]]
+name = "_POSIX_C_SOURCE"
+value = "200809L"
+
+[[native.defines]]
+name = "CONSUMER_ONLY"
+value = "1"
+
+[[native.bindings]]
+module = "Main"
+header = "native/app_native.h"
+language = "c"
+standard = "c11"
+symbols = ["app_probe"]
+""",
+        encoding="utf-8",
+    )
+    (app_dir / "native" / "app_native.h").write_text("int app_probe(void);\n", encoding="utf-8")
+    (app_dir / "native" / "app_native.c").write_text(
+        """#include "app_native.h"
+#if !defined(CONSUMER_ONLY) || !defined(_POSIX_C_SOURCE)
+#error "consumer_pkg must receive its own [[native.defines]]"
+#endif
+#ifdef DEP_ONLY
+#error "dependency defines must not leak into consumer native units"
+#endif
+int app_probe(void) { return 22; }
+""",
+        encoding="utf-8",
+    )
+    (app_dir / "Main.btrc").write_text(
+        """import Library.System.Process.DetachedProcess;
+import dep_pkg.Dep;
+
+int main() {
+\tif (false) { DetachedProcess.start("/bin/true"); }
+\treturn (app_probe() + Dep.value()) == 42 ? 0 : 1;
+}
+""",
+        encoding="utf-8",
+    )
+
+    generated = tmp_path / "consumer.c"
+    plan = tmp_path / "consumer.link.json"
+    output = tmp_path / "consumer"
+    transpile = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "src.compiler.python.main",
+            "--strict-imports",
+            "--no-cache",
+            "--emit-link-plan",
+            str(plan),
+            str(app_dir / "Main.btrc"),
+            "-o",
+            str(generated),
+        ],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=TRANSPILE_TIMEOUT,
+    )
+    assert transpile.returncode == 0, f"{transpile.stdout}\n{transpile.stderr}"
+
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.run(command, **kwargs)
+
+    NativePlanBuilder(runner=run).build(plan_path=plan, generated_c=generated, output=output)
+
+    by_source = {Path(command[command.index("-c") + 1]).name: command for command in commands if "-c" in command}
+    assert "app_native.c" in by_source and "dep_native.c" in by_source and "DetachedSpawn.c" in by_source
+    assert "-D_POSIX_C_SOURCE=200809L" in by_source["app_native.c"]
+    assert "-DCONSUMER_ONLY=1" in by_source["app_native.c"]
+    assert "-DDEP_ONLY=1" not in by_source["app_native.c"]
+
+    assert "-DDEP_ONLY=1" in by_source["dep_native.c"]
+    assert "-D_POSIX_C_SOURCE=200809L" not in by_source["dep_native.c"]
+    assert "-DCONSUMER_ONLY=1" not in by_source["dep_native.c"]
+
+    assert "-D_POSIX_C_SOURCE=200809L" not in by_source["DetachedSpawn.c"]
+    assert "-DCONSUMER_ONLY=1" not in by_source["DetachedSpawn.c"]
+    assert "-DDEP_ONLY=1" not in by_source["DetachedSpawn.c"]
+
+    ran = subprocess.run([str(output)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
+    assert ran.returncode == 0, ran.stderr
