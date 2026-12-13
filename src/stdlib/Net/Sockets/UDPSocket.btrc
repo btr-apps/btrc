@@ -1,0 +1,181 @@
+//! An IPv4 UDP datagram socket.
+//!
+//! Port 0 lets the system choose an ephemeral port, which `port()` then
+//! reports. `setBroadcast(true)` enables sending to broadcast addresses such
+//! as `IPv4Address.broadcast()` (for example, Wake-on-LAN magic packets).
+//! `sendTo` and `recvFrom` bound any wait by one monotonic deadline. One
+//! provider uses BSD sockets on Linux, macOS, iOS and Android, another Winsock
+//! on Windows.
+//!
+//! @platform web unsupported Browsers cannot bind or send raw UDP sockets.
+
+import Library.Core.Bytes;
+import Library.Net.Sockets.IPv4Address;
+import Library.Net.Sockets.TCPStream;
+
+/// One received UDP datagram and its sender's address and port.
+///
+/// Pass a kept instance to `UDPSocket.recvFromInto` to reuse its `data`
+/// storage without per-datagram heap allocation.
+class UDPDatagram {
+	/// The datagram payload bytes.
+	public Bytes data;
+	/// The sender's IPv4 address.
+	public IPv4Address address;
+	/// The sender's UDP port.
+	public int port;
+
+	/// A datagram carrying `data` from `address:port`.
+	public UDPDatagram(Bytes data, IPv4Address address, int port) {
+		self.data = data;
+		self.address = address;
+		self.port = port;
+	}
+
+	/// An empty datagram ready to be filled by `UDPSocket.recvFromInto`.
+	///
+	/// @returns an empty datagram with address `0.0.0.0` and port `0`
+	class UDPDatagram empty() { return UDPDatagram(Bytes(), IPv4Address.any(), 0); }
+}
+
+/// An IPv4 UDP socket bound to one local address and port, owned until `close`
+/// or the destructor.
+///
+/// The socket is nonblocking and is not inherited by child processes.
+///
+/// @example Sending and receiving one datagram over loopback
+///     import Library.Core.Bytes;
+///     import Library.Net.Sockets;
+///
+///     UDPSocket receiver = UDPSocket.bind(IPv4Address.loopback(), 0);
+///     UDPSocket sender = UDPSocket.bind(IPv4Address.loopback(), 0);
+///     int sent = sender.sendTo(IPv4Address.loopback(), receiver.port(), Bytes.fromString("wake"));
+///     UDPDatagram? got = receiver.recvFrom(64, 1000);
+///     bool ok = sent == 4 && got != null && got.data.toString() == "wake" && got.port == sender.port();
+///     sender.close();
+///     receiver.close();
+///     if (!ok) { return 1; }
+class UDPSocket {
+	private int descriptor = -1;
+
+	private UDPSocket(int descriptor) { self.descriptor = descriptor; }
+
+	/// Binds a new IPv4 UDP socket to `address:port`.
+	///
+	/// @param address the local address; `IPv4Address.any()` binds all
+	/// interfaces, `IPv4Address.loopback()` binds 127.0.0.1
+	/// @param port the local UDP port, or 0 to let the system choose one
+	/// @returns the open UDP socket
+	/// @throws "A UDP socket needs an address and a port from 0 to 65535" when
+	/// `address` is null or `port` is out of range
+	/// @throws "Cannot create a UDP socket" on Unix systems when socket
+	/// creation fails
+	/// @throws "Cannot bind UDP socket on <address>:<port>: <reason>" when
+	/// binding fails
+	class UDPSocket bind(IPv4Address address, int port) {
+		if (address == null || port < 0 || port > 65535) { throw "A UDP socket needs an address and a port from 0 to 65535"; }
+		int descriptor = UDPSocketProvider.bindAddress(address.number(), port, address.toString());
+		return UDPSocket(descriptor);
+	}
+
+	/// Opens an IPv4 UDP socket bound to `0.0.0.0` on an ephemeral port.
+	///
+	/// @returns the open UDP socket
+	/// @throws what `bind(IPv4Address.any(), 0)` throws
+	class UDPSocket open() { return UDPSocket.bind(IPv4Address.any(), 0); }
+
+	/// Whether the socket is still open.
+	///
+	/// @returns false after `close`
+	public bool isOpen() { return self.descriptor >= 0; }
+
+	/// The socket handle, still owned by this `UDPSocket`.
+	///
+	/// @returns a file descriptor on Unix systems, a registry token on
+	/// Windows; -1 once closed
+	/// @platform windows partial The handle is a registry token, not a Winsock
+	/// `SOCKET`, so it works only with this package and `PollSet`.
+	public int handle() { return self.descriptor; }
+
+	/// The local UDP port this socket is bound to.
+	///
+	/// @returns the bound port, or -1 once closed
+	public int port() { return UDPSocketProvider.localPort(self.descriptor); }
+
+	/// Enables or disables sending UDP broadcast datagrams (`SO_BROADCAST`).
+	///
+	/// @param enabled true to allow sending to broadcast addresses such as
+	/// `IPv4Address.broadcast()`
+	/// @returns true when the option was applied, false when closed or refused
+	public bool setBroadcast(bool enabled) { return UDPSocketProvider.setBroadcast(self.descriptor, enabled); }
+
+	/// Sends one UDP datagram to `address:port`.
+	///
+	/// @param address the destination IPv4 address
+	/// @param port the destination UDP port, 1 to 65535
+	/// @param data the datagram payload bytes (may be empty)
+	/// @param timeoutMilliseconds how long to wait if the send buffer is full,
+	/// at most a day; 0 or less does not wait
+	/// @returns the number of bytes sent, or -1 when closed, invalid, timed
+	/// out, or refused by the system
+	@blocking(io)
+	public int sendTo(IPv4Address address, int port, Bytes data, int timeoutMilliseconds = 5000) {
+		if (self.descriptor < 0 || address == null || data == null || port <= 0 || port > 65535) { return -1; }
+		long long deadline = TCPStream.deadlineAfter(timeoutMilliseconds);
+		return UDPSocketProvider.sendTo(self.descriptor, data.rawPointer(), data.length, address.number(), port, deadline);
+	}
+
+	/// Receives one UDP datagram into `into`, reusing `into.data`'s capacity.
+	///
+	/// @param into the datagram object to overwrite
+	/// @param maximumBytes maximum payload bytes to receive (clamped to
+	/// 1..65535)
+	/// @param timeoutMilliseconds how long to wait, at most a day; 0 or less
+	/// does not wait
+	/// @returns true when a datagram arrived, false on timeout, failure, or
+	/// closed socket
+	@blocking(io)
+	public bool recvFromInto(UDPDatagram into, int maximumBytes = 65507, int timeoutMilliseconds = 0) {
+		if (self.descriptor < 0 || into == null || maximumBytes <= 0) { return false; }
+		int capacity = maximumBytes > 65535 ? 65535 : maximumBytes;
+		long long deadline = TCPStream.deadlineAfter(timeoutMilliseconds);
+		if (into.data.length < capacity) { into.data.resize(capacity); }
+		long long peerHostOrder = 0LL;
+		int peerPort = 0;
+		int received = UDPSocketProvider.recvFrom(self.descriptor, into.data.rawPointer(), capacity, deadline, &peerHostOrder, &peerPort);
+		if (received < 0) {
+			into.data.clear();
+			return false;
+		}
+		into.data.resize(received);
+		into.address = IPv4Address(peerHostOrder);
+		into.port = peerPort;
+		return true;
+	}
+
+	/// Receives one UDP datagram and returns it with its sender's address and
+	/// port.
+	///
+	/// @param maximumBytes maximum payload bytes to receive (clamped to
+	/// 1..65535)
+	/// @param timeoutMilliseconds how long to wait, at most a day; 0 or less
+	/// does not wait
+	/// @returns the received datagram, or null on timeout, failure, or closed
+	/// socket
+	@blocking(io)
+	public UDPDatagram? recvFrom(int maximumBytes = 65507, int timeoutMilliseconds = 0) {
+		if (self.descriptor < 0 || maximumBytes <= 0) { return null; }
+		UDPDatagram received = UDPDatagram.empty();
+		if (!self.recvFromInto(received, maximumBytes, timeoutMilliseconds)) { return null; }
+		return received;
+	}
+
+	/// Closes the UDP socket; calling it again does nothing.
+	public void close() {
+		if (self.descriptor < 0) { return; }
+		UDPSocketProvider.close(self.descriptor);
+		self.descriptor = -1;
+	}
+
+	public void __del__() { self.close(); }
+}

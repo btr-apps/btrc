@@ -990,4 +990,136 @@ void** btrcWinSocketDefaultRegistry(void) {
     return &btrcDefaultRegistryRoot;
 }
 
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+
+/* A nonblocking, non-inheritable IPv4 UDP socket bound to `addressHostOrder:port`
+ * (port 0 chooses an ephemeral port). Disables SIO_UDP_CONNRESET so ICMP Port
+ * Unreachable notifications do not poison subsequent recvfrom calls. */
+int btrcWinSocketUdpOpen(void** root, long long addressHostOrder, int port, int* token) {
+    *token = -1;
+    if (port < 0 || port > 65535) {
+        errno = EINVAL;
+        return BTRC_WIN_SOCKET_FAILED;
+    }
+    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
+    if (registry == NULL) {
+        errno = ENOMEM;
+        return BTRC_WIN_SOCKET_FAILED;
+    }
+    AcquireSRWLockExclusive(&registry->lock);
+    int status = btrcWinSocketBegin(registry);
+    if (status != 0) {
+        ReleaseSRWLockExclusive(&registry->lock);
+        return btrcWinSocketFail(status);
+    }
+    HANDLE network = NULL;
+    HANDLE cancel = NULL;
+    int error = 0;
+    SOCKET socket = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    if (socket == INVALID_SOCKET) { error = WSAGetLastError(); }
+    if (error == 0) {
+        BOOL reportConnReset = FALSE;
+        DWORD ignored = 0;
+        (void)WSAIoctl(socket, SIO_UDP_CONNRESET, &reportConnReset, (DWORD)sizeof(reportConnReset), NULL, 0, &ignored, NULL, NULL);
+        struct sockaddr_in address;
+        memset(&address, 0, sizeof(address));
+        address.sin_family = AF_INET;
+        address.sin_port = htons((unsigned short)port);
+        address.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
+        if (bind(socket, (const struct sockaddr*)&address, (int)sizeof(address)) == SOCKET_ERROR) {
+            error = WSAGetLastError();
+        }
+    }
+    if (error == 0) {
+        network = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (network == NULL) { error = (int)GetLastError(); }
+        if (error == 0) {
+            cancel = CreateEventW(NULL, TRUE, FALSE, NULL);
+            if (cancel == NULL) { error = (int)GetLastError(); }
+        }
+        if (error == 0 && (WSAEventSelect(socket, network, FD_READ | FD_WRITE | FD_CLOSE) == SOCKET_ERROR)) {
+            error = WSAGetLastError();
+        }
+    }
+    if (error == 0) {
+        *token = btrcWinSocketAdmit(registry, socket, network, cancel, 0);
+        if (*token < 0) { error = WSAEMFILE; }
+    }
+    if (error != 0) {
+        btrcWinSocketDiscard(socket, network, cancel);
+        btrcWinSocketEnd(registry);
+        ReleaseSRWLockExclusive(&registry->lock);
+        return btrcWinSocketFail(error);
+    }
+    ReleaseSRWLockExclusive(&registry->lock);
+    return BTRC_WIN_SOCKET_DONE;
+}
+
+int btrcWinSocketSetBroadcast(void** root, int token, int enabled) {
+    BtrcWinSocketRegistry* registry = NULL;
+    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
+    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
+    int value = enabled ? 1 : 0;
+    int status = setsockopt(slot->socket, SOL_SOCKET, SO_BROADCAST, (const char*)&value, (int)sizeof(value));
+    int error = status == SOCKET_ERROR ? WSAGetLastError() : 0;
+    btrcWinSocketGiveBack(registry, slot);
+    return error == 0 ? BTRC_WIN_SOCKET_DONE : btrcWinSocketFail(error);
+}
+
+int btrcWinSocketSendTo(void** root, int token, const char* data, int length, long long addressHostOrder, int port, int* sent) {
+    *sent = 0;
+    if (length < 0 || port < 0 || port > 65535 || (length > 0 && data == NULL)) {
+        errno = EINVAL;
+        return BTRC_WIN_SOCKET_FAILED;
+    }
+    BtrcWinSocketRegistry* registry = NULL;
+    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
+    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
+    struct sockaddr_in target;
+    memset(&target, 0, sizeof(target));
+    target.sin_family = AF_INET;
+    target.sin_port = htons((unsigned short)port);
+    target.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
+    char emptyByte = 0;
+    const char* payload = length > 0 ? data : &emptyByte;
+    int count = sendto(slot->socket, payload, length, 0, (const struct sockaddr*)&target, (int)sizeof(target));
+    int error = count == SOCKET_ERROR ? WSAGetLastError() : 0;
+    btrcWinSocketGiveBack(registry, slot);
+    if (count != SOCKET_ERROR) {
+        *sent = count;
+        return BTRC_WIN_SOCKET_DONE;
+    }
+    if (error == WSAEWOULDBLOCK || error == WSAEINTR) { return BTRC_WIN_SOCKET_WOULD_BLOCK; }
+    return btrcWinSocketFail(error);
+}
+
+int btrcWinSocketRecvFrom(void** root, int token, char* buffer, int capacity, int* received, long long* peerHostOrder, int* peerPort) {
+    *received = 0;
+    if (peerHostOrder != NULL) { *peerHostOrder = 0LL; }
+    if (peerPort != NULL) { *peerPort = 0; }
+    if (capacity <= 0 || buffer == NULL) {
+        errno = EINVAL;
+        return BTRC_WIN_SOCKET_FAILED;
+    }
+    BtrcWinSocketRegistry* registry = NULL;
+    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
+    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
+    struct sockaddr_in remote;
+    memset(&remote, 0, sizeof(remote));
+    int remoteLength = (int)sizeof(remote);
+    int count = recvfrom(slot->socket, buffer, capacity, 0, (struct sockaddr*)&remote, &remoteLength);
+    int error = count == SOCKET_ERROR ? WSAGetLastError() : 0;
+    btrcWinSocketGiveBack(registry, slot);
+    if (count != SOCKET_ERROR) {
+        *received = count;
+        if (peerHostOrder != NULL) { *peerHostOrder = (long long)(uint32_t)ntohl(remote.sin_addr.s_addr); }
+        if (peerPort != NULL) { *peerPort = (int)ntohs(remote.sin_port); }
+        return BTRC_WIN_SOCKET_DONE;
+    }
+    if (error == WSAEWOULDBLOCK || error == WSAEINTR) { return BTRC_WIN_SOCKET_WOULD_BLOCK; }
+    return btrcWinSocketFail(error);
+}
+
 #endif

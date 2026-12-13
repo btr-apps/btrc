@@ -44,6 +44,57 @@ static inline int btrcUnixSocketOpen(void) {
 	return socket(AF_INET, SOCK_STREAM, 0);
 }
 
+static inline int btrcUnixUdpSocketOpen(void) {
+	return socket(AF_INET, SOCK_DGRAM, 0);
+}
+
+static inline int btrcUnixUdpSocketBind(int descriptor, long long addressHostOrder, int port) {
+	struct sockaddr_in local;
+	memset(&local, 0, sizeof(local));
+	local.sin_family = AF_INET;
+	local.sin_port = htons((unsigned short)port);
+	local.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
+	return bind(descriptor, (struct sockaddr*)&local, sizeof(local));
+}
+
+static inline int btrcUnixUdpSocketSetBroadcast(int descriptor, int enabled) {
+	int value = enabled ? 1 : 0;
+	return setsockopt(descriptor, SOL_SOCKET, SO_BROADCAST, &value, sizeof(value)) == 0 ? 0 : -1;
+}
+
+static inline int btrcUnixUdpSocketSendTo(int descriptor, const char* data, int length, long long addressHostOrder, int port, int* outErrno) {
+	struct sockaddr_in target;
+	memset(&target, 0, sizeof(target));
+	target.sin_family = AF_INET;
+	target.sin_port = htons((unsigned short)port);
+	target.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
+	char emptyByte = 0;
+	const void* payload = (length > 0 && data != NULL) ? (const void*)data : (const void*)&emptyByte;
+#if defined(MSG_NOSIGNAL)
+	int flags = MSG_NOSIGNAL;
+#else
+	int flags = 0;
+#endif
+	ssize_t count = sendto(descriptor, payload, (size_t)length, flags, (const struct sockaddr*)&target, (socklen_t)sizeof(target));
+	if (count >= (ssize_t)0) { return (int)count; }
+	*outErrno = errno;
+	return -1;
+}
+
+static inline int btrcUnixUdpSocketRecvFrom(int descriptor, char* buffer, int capacity, long long* peerHostOrder, int* peerPort, int* outErrno) {
+	struct sockaddr_in remote;
+	memset(&remote, 0, sizeof(remote));
+	socklen_t remoteLength = (socklen_t)sizeof(remote);
+	ssize_t count = recvfrom(descriptor, buffer, (size_t)capacity, 0, (struct sockaddr*)&remote, &remoteLength);
+	if (count >= (ssize_t)0) {
+		if (peerHostOrder != NULL) { *peerHostOrder = (long long)(uint32_t)ntohl(remote.sin_addr.s_addr); }
+		if (peerPort != NULL) { *peerPort = (int)ntohs(remote.sin_port); }
+		return (int)count;
+	}
+	*outErrno = errno;
+	return -1;
+}
+
 static inline int btrcUnixSocketBindAndListen(int descriptor, long long addressHostOrder, int port, int backlog) {
 	int yes = 1;
 	struct sockaddr_in local;

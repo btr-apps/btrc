@@ -36,6 +36,12 @@ class IPv4Address {
 	/// @returns a new address
 	class IPv4Address any() { return IPv4Address(0LL); }
 
+	/// The limited broadcast address 255.255.255.255, for UDP broadcast
+	/// datagrams such as Wake-on-LAN.
+	///
+	/// @returns a new address
+	class IPv4Address broadcast() { return IPv4Address(0xFFFFFFFFLL); }
+
 	/// Parses dotted text such as "10.0.0.1".
 	///
 	/// The text must be exactly four parts separated by dots, each one to

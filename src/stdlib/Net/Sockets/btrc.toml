@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_net_sockets"
-exports = ["IPv4Address", "Sockets", "TCPListener", "TCPStream"]
+exports = ["IPv4Address", "Sockets", "TCPListener", "TCPStream", "UDPSocket"]
 
 [dependencies]
 Core = { path = "../../Core" }
@@ -26,6 +26,16 @@ os = ["linux", "macos", "ios", "android"]
 [[package.providers]]
 module = "TCPStream"
 implementation = "Windows.TCPStreamProvider"
+os = ["windows"]
+
+[[package.providers]]
+module = "UDPSocket"
+implementation = "Unix.UDPSocketProvider"
+os = ["linux", "macos", "ios", "android"]
+
+[[package.providers]]
+module = "UDPSocket"
+implementation = "Windows.UDPSocketProvider"
 os = ["windows"]
 
 [[native.bindings]]
@@ -79,28 +89,51 @@ symbols = [
 ]
 os = ["linux", "macos", "ios", "android"]
 
+[[native.bindings]]
+module = "Unix.UDPSocketProvider"
+header = "Unix/Sockets.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"btrcUnixUdpSocketOpen",
+	"btrcUnixUdpSocketBind",
+	"btrcUnixUdpSocketSetBroadcast",
+	"btrcUnixUdpSocketSendTo",
+	"btrcUnixUdpSocketRecvFrom",
+	"btrcUnixSocketLocalPort",
+	"btrcUnixSocketClose",
+	"btrcUnixSocketLastErrno",
+	"btrcUnixSocketIsIntr",
+	"btrcUnixSocketIsAgain",
+	"btrcUnixSocketPollIn",
+	"btrcUnixSocketPollOut",
+	"btrcUnixSocketErrorText",
+]
+read-only-borrows = ["btrcUnixUdpSocketSendTo.data"]
+os = ["linux", "macos", "ios", "android"]
+
 # glibc declares the resolver only under a POSIX feature macro.
 [[native.defines]]
 name = "_GNU_SOURCE"
 value = "1"
-modules = ["Unix.TCPStreamProvider", "Unix.TCPListenerProvider"]
+modules = ["Unix.TCPStreamProvider", "Unix.TCPListenerProvider", "Unix.UDPSocketProvider"]
 os = ["linux"]
 
 [[native.sources]]
 path = "Windows/Win32Sockets.c"
 language = "c"
 standard = "c11"
-modules = ["Windows.TCPStreamProvider", "Windows.TCPListenerProvider"]
+modules = ["Windows.TCPStreamProvider", "Windows.TCPListenerProvider", "Windows.UDPSocketProvider"]
 os = ["windows"]
 
 [[native.include-directories]]
 path = "Windows"
-modules = ["Windows.TCPStreamProvider", "Windows.TCPListenerProvider"]
+modules = ["Windows.TCPStreamProvider", "Windows.TCPListenerProvider", "Windows.UDPSocketProvider"]
 os = ["windows"]
 
 [[native.libraries]]
 name = "ws2_32"
-modules = ["Windows.TCPStreamProvider", "Windows.TCPListenerProvider"]
+modules = ["Windows.TCPStreamProvider", "Windows.TCPListenerProvider", "Windows.UDPSocketProvider"]
 os = ["windows"]
 
 [[native.bindings]]
@@ -149,4 +182,23 @@ symbols = [
 	"btrcWinSocketLastErrno",
 	"btrcWinSocketErrorText",
 ]
+os = ["windows"]
+
+[[native.bindings]]
+module = "Windows.UDPSocketProvider"
+header = "Windows/Win32Sockets.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"btrcWinSocketDefaultRegistry",
+	"btrcWinSocketUdpOpen",
+	"btrcWinSocketLocalPort",
+	"btrcWinSocketSetBroadcast",
+	"btrcWinSocketSendTo",
+	"btrcWinSocketRecvFrom",
+	"btrcWinSocketClose",
+	"btrcWinSocketLastErrno",
+	"btrcWinSocketErrorText",
+]
+read-only-borrows = ["btrcWinSocketSendTo.data"]
 os = ["windows"]

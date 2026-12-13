@@ -27,3 +27,7 @@ int btrcWinSocketStartups(void** registry);
 int btrcWinSocketCleanups(void** registry);
 int btrcWinSocketLastErrno(void);
 const char* btrcWinSocketErrorText(int code);
+int btrcWinSocketUdpOpen(void** registry, long long addressHostOrder, int port, int* token);
+int btrcWinSocketSetBroadcast(void** registry, int token, int enabled);
+int btrcWinSocketSendTo(void** registry, int token, const char* data, int length, long long addressHostOrder, int port, int* sent);
+int btrcWinSocketRecvFrom(void** registry, int token, char* buffer, int capacity, int* received, long long* peerHostOrder, int* peerPort);

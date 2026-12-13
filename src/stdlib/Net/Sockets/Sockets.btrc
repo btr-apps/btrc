@@ -1,7 +1,7 @@
-//! IPv4 addresses and TCP connections, imported as one group.
+//! IPv4 addresses, TCP connections, and UDP datagram sockets, imported as one group.
 //!
-//! `import Library.Net.Sockets;` brings in `IPv4Address`, `TCPListener` and
-//! `TCPStream`. A program that only handles addresses imports
+//! `import Library.Net.Sockets;` brings in `IPv4Address`, `TCPListener`,
+//! `TCPStream` and `UDPSocket`. A program that only handles addresses imports
 //! `Library.Net.Sockets.IPv4Address`, which has no socket code and builds on
 //! every target.
 //!
@@ -27,6 +27,7 @@ import Library.Core.Bytes;
 import Library.Net.Sockets.IPv4Address;
 import Library.Net.Sockets.TCPListener;
 import Library.Net.Sockets.TCPStream;
+import Library.Net.Sockets.UDPSocket;
 
 /// Socket operations on raw handles, for code that keeps its own sockets
 /// instead of `TCPStream` and `TCPListener` objects.

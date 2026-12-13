@@ -1,0 +1,59 @@
+/* POSIX/BSD-socket provider for UDPSocket. */
+
+import Library.Core.Text.Strings;
+import Library.Core.Time.Timer;
+import Library.Net.Sockets.Unix.TCPStreamProvider;
+import Library.System.FileSystem.IO;
+
+class UDPSocketProvider {
+	class int bindAddress(long long addressHostOrder, int port, string addressText) {
+		int descriptor = btrcUnixUdpSocketOpen();
+		if (descriptor < 0 || !DescriptorFlags.configure(descriptor, true)) {
+			if (descriptor >= 0) { btrcUnixSocketClose(descriptor); }
+			throw "Cannot create a UDP socket";
+		}
+		if (btrcUnixUdpSocketBind(descriptor, addressHostOrder, port) != 0) {
+			int failure = btrcUnixSocketLastErrno();
+			btrcUnixSocketClose(descriptor);
+			throw f"Cannot bind UDP socket on {addressText}:{port}: {Strings.copy(strerror(failure))}";
+		}
+		return descriptor;
+	}
+
+	class int localPort(int descriptor) {
+		if (descriptor < 0) { return -1; }
+		return btrcUnixSocketLocalPort(descriptor);
+	}
+
+	class bool setBroadcast(int descriptor, bool enabled) {
+		return descriptor >= 0 && btrcUnixUdpSocketSetBroadcast(descriptor, enabled ? 1 : 0) == 0;
+	}
+
+	class int sendTo(int descriptor, char* data, int length, long long addressHostOrder, int port, long long deadline) {
+		if (descriptor < 0 || length < 0 || port < 0 || port > 65535) { return -1; }
+		while (true) {
+			int err = 0;
+			int sent = btrcUnixUdpSocketSendTo(descriptor, data, length, addressHostOrder, port, &err);
+			if (sent >= 0) { return sent; }
+			if (btrcUnixSocketIsIntr(err) != 0) { continue; }
+			if (btrcUnixSocketIsAgain(err) == 0) { return -1; }
+			if (!MonotonicClock.before(deadline) || !TCPStreamProvider.waitFor(descriptor, btrcUnixSocketPollOut(), deadline)) { return -1; }
+		}
+		return -1;
+	}
+
+	class int recvFrom(int descriptor, char* buffer, int capacity, long long deadline, long long* peerHostOrder, int* peerPort) {
+		if (descriptor < 0 || capacity <= 0) { return -1; }
+		while (true) {
+			int err = 0;
+			int count = btrcUnixUdpSocketRecvFrom(descriptor, buffer, capacity, peerHostOrder, peerPort, &err);
+			if (count >= 0) { return count; }
+			if (btrcUnixSocketIsIntr(err) != 0) { continue; }
+			if (btrcUnixSocketIsAgain(err) == 0) { return -1; }
+			if (!MonotonicClock.before(deadline) || !TCPStreamProvider.waitFor(descriptor, btrcUnixSocketPollIn(), deadline)) { return -1; }
+		}
+		return -1;
+	}
+
+	class void close(int descriptor) { btrcUnixSocketClose(descriptor); }
+}

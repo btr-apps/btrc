@@ -1,6 +1,6 @@
 # `Library.Net.Sockets`
 
-IPv4 addresses and TCP connections. `import Library.Net.Sockets;` brings in the
+IPv4 addresses, TCP connections, and UDP datagram sockets. `import Library.Net.Sockets;` brings in the
 whole group.
 
 | Module | Owns |
@@ -8,6 +8,7 @@ whole group.
 | `Library.Net.Sockets.IPv4Address` | `IPv4Address` and `IPv4Network`: parsed from and printed as dotted text, compared by number. No socket code, so it builds on every target. |
 | `Library.Net.Sockets.TCPStream` | A connected stream that owns its socket: `connect`, `connectHost`, `resolve`, bounded `read`/`readExactly`/`write`, `finishWriting`, and `detach` to hand the socket on. |
 | `Library.Net.Sockets.TCPListener` | A listening socket: `listen` (port 0 lets the system choose), `port`, and `accept` with a timeout. |
+| `Library.Net.Sockets.UDPSocket` | A bound IPv4 UDP datagram socket: `bind`/`open`, `port`, `setBroadcast`, `sendTo`, `recvFrom`, `recvFromInto`, and `close`. |
 
 Every wait takes a timeout in milliseconds and is bounded by one monotonic
 deadline, however many partial reads or writes it takes. Sockets are
@@ -28,8 +29,7 @@ them and what the hosted ABI does not carry: `getaddrinfo`, `freeaddrinfo`,
 `addrinfo` and `TCP_NODELAY`. glibc declares the resolver only under a feature macro, so the
 manifest defines `_GNU_SOURCE` on Linux.
 
-Linux, macOS, iOS and iPadOS have rows. Windows has no provider yet (HTTP's
-Winsock seam is the model); Android has BSD sockets but no row spells them.
+Linux, macOS, iOS, iPadOS, Android, and Windows all have socket providers (BSD sockets on Unix, Winsock on Windows).
 IPv6 is not covered.
 
 `tests/unit/python/test_network_runtime.py` runs
