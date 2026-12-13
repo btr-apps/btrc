@@ -655,21 +655,28 @@ typedef struct Table {
 	GHashTable* cells;
 	GHashTable* bound;
 	/* Rows bound without cells, and asked for already. */
-	GHashTable* wanted;
-	GHashTable* asked;
+	GtkBitset* wanted;
+	GtkBitset* asked;
 	guint asking;
 	bool silent;
 } Table;
 
 static Table* tableOf(BtrcShimControl* control) { return recordOf(control, KIND_TABLE); }
 
-static void freeRowCells(gpointer data) {
-	RowCells* row = data;
+static void clearCells(RowCells* row) {
 	for (int index = 0; index < row->count; index++) {
 		g_free(row->cells[index].text);
 		g_free(row->cells[index].symbol);
 	}
 	g_free(row->cells);
+	row->cells = NULL;
+	row->count = 0;
+	row->filled = false;
+}
+
+static void freeRowCells(gpointer data) {
+	RowCells* row = data;
+	clearCells(row);
 	g_free(row);
 }
 
@@ -685,11 +692,6 @@ static RowCells* rowCells(Table* table, int row, bool create) {
 	if (cells == NULL && create) {
 		cells = g_new0(RowCells, 1);
 		g_hash_table_insert(table->cells, GINT_TO_POINTER(row), cells);
-	}
-	if (cells != NULL && create && cells->count < (int)table->columns->len) {
-		cells->cells = g_renew(Cell, cells->cells, table->columns->len);
-		memset(cells->cells + cells->count, 0, sizeof(Cell) * (table->columns->len - (guint)cells->count));
-		cells->count = (int)table->columns->len;
 	}
 	return cells;
 }
@@ -710,25 +712,22 @@ typedef struct CellView {
 static gboolean askForRows(gpointer data) {
 	Table* table = data;
 	table->asking = 0;
-	GHashTableIter iterator;
-	gpointer key = NULL;
-	int first = G_MAXINT;
-	int last = -1;
-	g_hash_table_iter_init(&iterator, table->wanted);
-	while (g_hash_table_iter_next(&iterator, &key, NULL)) {
-		int row = GPOINTER_TO_INT(key);
-		first = MIN(first, row);
-		last = MAX(last, row);
-		g_hash_table_add(table->asked, key);
+	/* GTK can keep a focused row bound across a jump. Request separate
+	 * runs so that the application never fills the gap between them. */
+	while (!gtk_bitset_is_empty(table->wanted)) {
+		guint first = gtk_bitset_get_minimum(table->wanted);
+		guint end = first + 1;
+		while (gtk_bitset_contains(table->wanted, end)) { end++; }
+		gtk_bitset_remove_range(table->wanted, first, end - first);
+		gtk_bitset_add_range(table->asked, first, end - first);
+		pushView(table->control, BTRC_SHIM_EVENT_TABLE_VISIBLE, (int)first, (int)(end - first), 0.0, 0.0, 0, NULL);
 	}
-	g_hash_table_remove_all(table->wanted);
-	if (last >= first) { pushView(table->control, BTRC_SHIM_EVENT_TABLE_VISIBLE, first, last - first + 1, 0.0, 0.0, 0, NULL); }
 	return G_SOURCE_REMOVE;
 }
 
 static void wantRow(Table* table, int row) {
-	if (g_hash_table_contains(table->asked, GINT_TO_POINTER(row))) { return; }
-	g_hash_table_add(table->wanted, GINT_TO_POINTER(row));
+	if (gtk_bitset_contains(table->asked, (guint)row)) { return; }
+	gtk_bitset_add(table->wanted, (guint)row);
 	if (table->asking == 0) { table->asking = g_idle_add(askForRows, table); }
 }
 
@@ -848,7 +847,17 @@ static void unbindCell(GtkSignalListItemFactory* factory, GtkListItem* item, gpo
 	GPtrArray* views = g_hash_table_lookup(view->table->bound, GINT_TO_POINTER(view->row));
 	if (views != NULL) {
 		g_ptr_array_remove(views, view);
-		if (views->len == 0) { g_hash_table_remove(view->table->bound, GINT_TO_POINTER(view->row)); }
+		if (views->len == 0) {
+			Table* table = view->table;
+			gpointer key = GINT_TO_POINTER(view->row);
+			g_hash_table_remove(table->bound, key);
+			gtk_bitset_remove(table->wanted, (guint)view->row);
+			gtk_bitset_remove(table->asked, (guint)view->row);
+			/* Only outline positions can outlive the bound widgets. */
+			RowCells* row = rowCells(table, view->row, false);
+			if (row != NULL && (row->depth || row->expandable || row->expanded)) { clearCells(row); }
+			else { g_hash_table_remove(table->cells, key); }
+		}
 	}
 	view->row = -1;
 }
@@ -903,8 +912,8 @@ static void releaseTable(void* state) {
 	g_array_unref(table->columns);
 	g_hash_table_unref(table->cells);
 	g_hash_table_unref(table->bound);
-	g_hash_table_unref(table->wanted);
-	g_hash_table_unref(table->asked);
+	gtk_bitset_unref(table->wanted);
+	gtk_bitset_unref(table->asked);
 	g_free(table);
 }
 
@@ -917,8 +926,8 @@ BtrcShimControl* btrcShimTableCreate(unsigned int id, bool outline) {
 	table->columns = g_array_new(FALSE, TRUE, sizeof(Column));
 	table->cells = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, freeRowCells);
 	table->bound = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
-	table->wanted = g_hash_table_new(g_direct_hash, g_direct_equal);
-	table->asked = g_hash_table_new(g_direct_hash, g_direct_equal);
+	table->wanted = gtk_bitset_new_empty();
+	table->asked = gtk_bitset_new_empty();
 	table->view = gtk_column_view_new(GTK_SELECTION_MODEL(g_object_ref(table->selection)));
 	gtk_column_view_set_show_column_separators(GTK_COLUMN_VIEW(table->view), FALSE);
 	table->scroller = gtk_scrolled_window_new();
@@ -972,7 +981,10 @@ void btrcShimTableSetRowCount(BtrcShimControl* control, int rows) {
 	while (g_hash_table_iter_next(&iterator, &key, NULL)) {
 		if (GPOINTER_TO_INT(key) >= rows) { g_hash_table_iter_remove(&iterator); }
 	}
-	g_hash_table_remove_all(table->asked);
+	if ((guint)rows < was) {
+		gtk_bitset_remove_range(table->wanted, (guint)rows, was - (guint)rows);
+		gtk_bitset_remove_range(table->asked, (guint)rows, was - (guint)rows);
+	}
 	table->rows->count = (guint)rows;
 	table->silent = true;
 	if ((guint)rows > was) { g_list_model_items_changed(G_LIST_MODEL(table->rows), was, 0, (guint)rows - was); }
@@ -984,7 +996,13 @@ void btrcShimTableSetCell(BtrcShimControl* control, int row, int column, const c
 	Table* table = tableOf(control);
 	int at = table == NULL ? -1 : columnIndex(table, column);
 	if (at < 0 || row < 0 || (guint)row >= table->rows->count) { return; }
+	if (!g_hash_table_contains(table->bound, GINT_TO_POINTER(row))) { return; }
 	RowCells* cells = rowCells(table, row, true);
+	if (cells->count < (int)table->columns->len) {
+		cells->cells = g_renew(Cell, cells->cells, table->columns->len);
+		memset(cells->cells + cells->count, 0, sizeof(Cell) * (table->columns->len - (guint)cells->count));
+		cells->count = (int)table->columns->len;
+	}
 	Cell* cell = &cells->cells[at];
 	g_free(cell->text);
 	g_free(cell->symbol);
@@ -992,7 +1010,8 @@ void btrcShimTableSetCell(BtrcShimControl* control, int row, int column, const c
 	cell->symbol = symbol == NULL || symbol[0] == '\0' ? NULL : g_strdup(symbol);
 	cell->checked = checked;
 	cells->filled = true;
-	g_hash_table_remove(table->asked, GINT_TO_POINTER(row));
+	gtk_bitset_remove(table->asked, (guint)row);
+	gtk_bitset_remove(table->wanted, (guint)row);
 	refreshRow(table, row);
 }
 
@@ -1000,11 +1019,19 @@ void btrcShimTableSetCell(BtrcShimControl* control, int row, int column, const c
 void btrcShimTableReloadRows(BtrcShimControl* control, int first, int count) {
 	Table* table = tableOf(control);
 	if (table == NULL || count <= 0) { return; }
-	for (int row = MAX(first, 0); row < first + count && (guint)row < table->rows->count; row++) {
+	GHashTableIter iterator;
+	gpointer key = NULL;
+	g_hash_table_iter_init(&iterator, table->bound);
+	while (g_hash_table_iter_next(&iterator, &key, NULL)) {
+		int row = GPOINTER_TO_INT(key);
+		if (row < first || row >= (long long)first + count) { continue; }
 		RowCells* cells = rowCells(table, row, false);
-		if (cells != NULL) { cells->filled = false; }
-		g_hash_table_remove(table->asked, GINT_TO_POINTER(row));
-		if (g_hash_table_contains(table->bound, GINT_TO_POINTER(row))) { wantRow(table, row); }
+		if (cells != NULL && cells->filled) {
+			clearCells(cells);
+			refreshRow(table, row);
+		}
+		gtk_bitset_remove(table->asked, (guint)row);
+		wantRow(table, row);
 	}
 }
 
@@ -1165,6 +1192,7 @@ typedef struct Dialog {
 	GtkWidget* dialog;
 	Host* host;
 	bool shown;
+	bool forced;
 } Dialog;
 
 static Dialog* dialogOf(BtrcShimControl* control) { return recordOf(control, KIND_DIALOG); }
@@ -1180,23 +1208,15 @@ static void onDialogPlaced(Host* host) {
 static void onDialogResponse(AdwAlertDialog* widget, const char* response, gpointer data) {
 	Dialog* dialog = dialogOf(data);
 	(void)widget;
-	/* A dialog BTRC closed answers with its close response: BTRC hears nothing. */
+	/* AdwAlertDialog reports both buttons and dismissals here. AdwDialog's
+	 * closed signal can precede this response and carries no button id.
+	 * Ignore the close response when the program ended the dialog. */
 	if (dialog == NULL || !dialog->shown) { return; }
 	dialog->shown = false;
 	int button = BTRC_SHIM_DIALOG_CLOSE;
 	if (strcmp(response, "primary") == 0) { button = BTRC_SHIM_DIALOG_PRIMARY; }
 	else if (strcmp(response, "secondary") == 0) { button = BTRC_SHIM_DIALOG_SECONDARY; }
 	pushView(dialog->control, BTRC_SHIM_EVENT_DIALOG_CLOSED, button, 0, 0.0, 0.0, 0, NULL);
-}
-
-/* A dialog that closes without answering, as AdwDialog may when Escape
- * reaches it, counts as its close button. */
-static void onDialogClosed(AdwDialog* widget, gpointer data) {
-	Dialog* dialog = dialogOf(data);
-	(void)widget;
-	if (dialog == NULL || !dialog->shown) { return; }
-	dialog->shown = false;
-	pushView(dialog->control, BTRC_SHIM_EVENT_DIALOG_CLOSED, BTRC_SHIM_DIALOG_CLOSE, 0, 0.0, 0.0, 0, NULL);
 }
 
 /* A dialog takes the keyboard once it is on screen, so that Escape and
@@ -1207,6 +1227,13 @@ static void onDialogMapped(GtkWidget* widget, gpointer data) {
 	GtkWidget* focus = root == NULL ? NULL : gtk_root_get_focus(root);
 	if (focus != NULL && gtk_widget_is_ancestor(focus, widget)) { return; }
 	if (!gtk_widget_grab_focus(widget)) { gtk_widget_child_focus(widget, GTK_DIR_TAB_FORWARD); }
+}
+
+static void attachDialog(Dialog* dialog) {
+	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog->dialog), dialog->host->canvas);
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog->dialog), "close");
+	g_signal_connect(dialog->dialog, "response", G_CALLBACK(onDialogResponse), dialog->control);
+	g_signal_connect(dialog->dialog, "map", G_CALLBACK(onDialogMapped), dialog->control);
 }
 
 static void releaseDialog(void* state) {
@@ -1236,12 +1263,32 @@ BtrcShimControl* btrcShimDialogCreate(BtrcShimWindow* window, unsigned int id, c
 		btrcShimControlDestroy(dialog->control);
 		return NULL;
 	}
-	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog->dialog), dialog->host->canvas);
-	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog->dialog), "close");
-	g_signal_connect(dialog->dialog, "response", G_CALLBACK(onDialogResponse), dialog->control);
-	g_signal_connect(dialog->dialog, "closed", G_CALLBACK(onDialogClosed), dialog->control);
-	g_signal_connect(dialog->dialog, "map", G_CALLBACK(onDialogMapped), dialog->control);
+	attachDialog(dialog);
 	return dialog->control;
+}
+
+static const char* const dialogResponses[] = {"close", "secondary", "primary"};
+
+/* Forcing a close during libadwaita's opening animation can leave that
+ * alert unable to take keys. On the next show, keep the host and its
+ * controls and give them a fresh alert. Disconnect the old one first so
+ * a late close cannot dismiss the new presentation. */
+static void renewDialog(Dialog* dialog) {
+	AdwAlertDialog* old = ADW_ALERT_DIALOG(dialog->dialog);
+	AdwAlertDialog* next = ADW_ALERT_DIALOG(adw_alert_dialog_new(adw_alert_dialog_get_heading(old), NULL));
+	for (size_t index = 0; index < G_N_ELEMENTS(dialogResponses); index++) {
+		const char* id = dialogResponses[index];
+		if (!adw_alert_dialog_has_response(old, id)) { continue; }
+		adw_alert_dialog_add_response(next, id, adw_alert_dialog_get_response_label(old, id));
+		adw_alert_dialog_set_response_appearance(next, id, adw_alert_dialog_get_response_appearance(old, id));
+	}
+	adw_alert_dialog_set_default_response(next, adw_alert_dialog_get_default_response(old));
+	g_signal_handlers_disconnect_by_data(old, dialog->control);
+	adw_alert_dialog_set_extra_child(old, NULL);
+	dialog->dialog = GTK_WIDGET(next);
+	btrcGtkControlReplaceWidget(dialog->control, dialog->dialog);
+	attachDialog(dialog);
+	dialog->forced = false;
 }
 
 /* The responses in GNOME's order: close, secondary, then the primary one,
@@ -1250,9 +1297,9 @@ void btrcShimDialogSetButtons(BtrcShimControl* control, const char* primary, con
 	Dialog* dialog = dialogOf(control);
 	if (dialog == NULL) { return; }
 	AdwAlertDialog* alert = ADW_ALERT_DIALOG(dialog->dialog);
-	static const char* const ids[] = {"close", "secondary", "primary"};
-	for (size_t index = 0; index < G_N_ELEMENTS(ids); index++) {
-		if (adw_alert_dialog_has_response(alert, ids[index])) { adw_alert_dialog_remove_response(alert, ids[index]); }
+	for (size_t index = 0; index < G_N_ELEMENTS(dialogResponses); index++) {
+		const char* id = dialogResponses[index];
+		if (adw_alert_dialog_has_response(alert, id)) { adw_alert_dialog_remove_response(alert, id); }
 	}
 	if (close != NULL) { adw_alert_dialog_add_response(alert, "close", close); }
 	if (secondary != NULL) { adw_alert_dialog_add_response(alert, "secondary", secondary); }
@@ -1260,7 +1307,8 @@ void btrcShimDialogSetButtons(BtrcShimControl* control, const char* primary, con
 		adw_alert_dialog_add_response(alert, "primary", primary);
 		adw_alert_dialog_set_response_appearance(alert, "primary", ADW_RESPONSE_SUGGESTED);
 	}
-	const char* chosen = defaultButton >= 0 && defaultButton < 3 ? ids[defaultButton == BTRC_SHIM_DIALOG_PRIMARY ? 2 : defaultButton == BTRC_SHIM_DIALOG_SECONDARY ? 1 : 0] : NULL;
+	const char* chosen = defaultButton == BTRC_SHIM_DIALOG_PRIMARY ? "primary" :
+		defaultButton == BTRC_SHIM_DIALOG_SECONDARY ? "secondary" : defaultButton == BTRC_SHIM_DIALOG_CLOSE ? "close" : NULL;
 	adw_alert_dialog_set_default_response(alert, chosen != NULL && adw_alert_dialog_has_response(alert, chosen) ? chosen : NULL);
 }
 
@@ -1273,6 +1321,7 @@ bool btrcShimDialogShow(BtrcShimControl* control) {
 	Dialog* dialog = dialogOf(control);
 	if (dialog == NULL || !windowAlive(dialog->window)) { return false; }
 	if (dialog->shown) { return true; }
+	if (dialog->forced) { renewDialog(dialog); }
 	dialog->shown = true;
 	adw_dialog_present(ADW_DIALOG(dialog->dialog), dialog->window->window);
 	return true;
@@ -1282,8 +1331,7 @@ void btrcShimDialogClose(BtrcShimControl* control) {
 	Dialog* dialog = dialogOf(control);
 	if (dialog == NULL || !dialog->shown) { return; }
 	dialog->shown = false;
-	/* Known issue: forced shut while it is still animating open, the dialog
-	 * gets no keys when it is shown again (docs/design/native-and-themed-ui.md 8.7). */
+	dialog->forced = true;
 	adw_dialog_force_close(ADW_DIALOG(dialog->dialog));
 }
 

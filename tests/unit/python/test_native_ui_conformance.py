@@ -10,10 +10,12 @@ through the display server, and those sessions are private ones that take it.
 
 import fcntl
 import os
+import re
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -26,6 +28,7 @@ from tests.unit.python.linux_provider_fixtures import (
     provider_environment,
     require_linux_reader,
 )
+from tests.unit.python.test_dbus_runtime import private_bus
 
 REPO = Path(__file__).resolve().parents[3]
 SUITE = REPO / "tests/native/gui/conformance"
@@ -127,7 +130,7 @@ def test_plain_linux_gui_without_webkit(tmp_path, request, frontend):
     assert result.returncode == 0 and "PASS native controls" in result.stdout, result.stderr
 
 
-def run_toolkit_program(programs, request, tmp_path, toolkit, name, *arguments, linker=()):
+def run_toolkit_program(programs, request, tmp_path, toolkit, name, *arguments, linker=(), private_wayland=False):
     """Builds tests/native/gui/toolkit/<name>.c against the dispatcher and the
     probe's input, then runs it with the toolkit module built beside the
     suite's program. Skips where the host cannot."""
@@ -140,6 +143,8 @@ def run_toolkit_program(programs, request, tmp_path, toolkit, name, *arguments, 
     modules = programs.program(request, "python", False).parent
     if not (modules / f"libbtrc-toolkit-{toolkit}.so").exists():
         pytest.skip(f"this host has no packages for the {toolkit} module")
+    if name == "ToolkitFrames":
+        linker = frame_target(tmp_path, toolkit)
     native = REPO / "src/stdlib/UI/Native"
     probes = SUITE / "probes"
     wayland = subprocess.run(
@@ -167,13 +172,46 @@ def run_toolkit_program(programs, request, tmp_path, toolkit, name, *arguments, 
         check=True,
         timeout=C_COMPILE_TIMEOUT,
     )
-    return subprocess.run(
-        [program, toolkit, *arguments],
-        capture_output=True,
-        text=True,
-        timeout=180,
-        env={**os.environ, "BTRC_UI_TOOLKIT_PATH": str(modules), "BTRC_GUI_BACKGROUND": "1"},
+    command = [program, toolkit, *arguments]
+    environment = {**os.environ, "BTRC_UI_TOOLKIT_PATH": str(modules), "BTRC_GUI_BACKGROUND": "1"}
+    if private_wayland:
+        # Give this one client a fresh compositor, socket directory and bus.
+        for key in (
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "WAYLAND_SOCKET",
+            "WAYLAND_DEBUG",
+            "XDG_RUNTIME_DIR",
+            "QT_QPA_PLATFORM",
+        ):
+            environment.pop(key, None)
+        session = REPO / ".github/ci/headless-session.sh"
+        command = [session, "--wayland", "--", "env", "WAYLAND_DEBUG=client", "timeout", "60", *command]
+    return subprocess.run(command, capture_output=True, text=True, timeout=180, env=environment)
+
+
+def frame_target(tmp_path, toolkit):
+    """Link a window-local hit test into the fixture. No input is sent to the seat."""
+    if toolkit == "gtk":
+        compiler, standard, source, packages = "cc", "-std=c11", "GtkFrameTarget.c", ["gtk4", "libadwaita-1"]
+    else:
+        compiler, standard, source, packages = "c++", "-std=c++20", "QtFrameTarget.cpp", ["Qt6Widgets"]
+
+    def flags(option):
+        return subprocess.check_output(["pkg-config", option, *packages], text=True, timeout=TOOL_TIMEOUT).split()
+
+    target = tmp_path / "target.o"
+    includes = [f"-I{REPO / 'src/stdlib/UI/Native'}", *flags("--cflags")]
+    probe = REPO / "tests/native/gui/toolkit" / source
+    subprocess.run(
+        [compiler, standard, "-Wall", "-Wextra", "-Werror", "-fPIC", *includes, "-c", probe, "-o", target],
+        timeout=C_COMPILE_TIMEOUT,
+        check=True,
     )
+    libraries = flags("--libs")
+    if toolkit == "qt":
+        libraries.append("-lstdc++")
+    return [target, *libraries]
 
 
 @pytest.mark.linux_gui
@@ -185,7 +223,18 @@ def test_linux_toolkit_composite_views(programs, request, tmp_path, toolkit):
     program."""
     result = run_toolkit_program(programs, request, tmp_path, toolkit, "ToolkitViews")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.count("PASS") == 9, result.stdout
+    assert result.stdout.count("PASS") == 10, result.stdout
+
+
+@pytest.mark.linux_gui
+@pytest.mark.parametrize("toolkit", ["gtk", "qt"])
+def test_linux_toolkit_local_views(programs, request, tmp_path, toolkit):
+    """Exercise viewports, appearance and the GPU capture fallback without driving the seat."""
+    if os.environ.get("BTRC_UI_PRIVATE_SESSION") != "1" or SESSION != "wayland":
+        pytest.skip("the local views need the private Wayland session")
+    result = run_toolkit_program(programs, request, tmp_path, toolkit, "ToolkitViews", "local")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.count("PASS") == 3, result.stdout
 
 
 @pytest.mark.linux_gui
@@ -201,11 +250,71 @@ def test_linux_toolkit_touchpad_gestures(programs, request, tmp_path, toolkit):
 
 
 @pytest.mark.linux_gui
+@pytest.mark.parametrize("toolkit", ["gtk", "qt"])
+def test_linux_toolkit_wayland_frames(programs, request, tmp_path, toolkit):
+    """Observe idle commits and the composite pixels of a toolkit window and its GPU child."""
+    if os.environ.get("BTRC_UI_PRIVATE_SESSION") != "1" or SESSION != "wayland":
+        pytest.skip("the compositor probe needs the private Wayland session")
+    shots = [tmp_path / f"{stage}.ppm" for stage in ("full", "partial", "restored")]
+    result = run_toolkit_program(
+        programs, request, tmp_path, toolkit, "ToolkitFrames", "visibility", *shots, private_wayland=True
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    before, idle, layout, _ = re.split(r"BTRC_(?:IDLE_BEGIN|LAYOUT_BEGIN|LAYOUT_END)\n", result.stderr)
+    commit = re.compile(r"wl_surface[#@]\d+\.commit\(")
+    assert commit.search(before), "the Wayland trace did not record the first frame"
+    assert not commit.search(idle), idle
+    assert not commit.search(layout), layout
+
+    # Find the window's marker at (150, 165) inside the compositor crop.
+    marker = bytes((242, 206, 37))
+    inset = bytes((42, 155, 170))
+    background = bytes((166, 53, 170))
+    first = bytes((48, 96, 192))
+    second = bytes((192, 96, 48))
+    for path, left, right, top in (
+        (shots[0], first, first, inset),
+        (shots[1], second, background, inset),
+        (shots[2], background, background, marker),
+    ):
+        ppm = path.read_bytes()
+        header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", ppm)
+        assert header, path
+        width, height = map(int, header.groups())
+        assert (width, height) == (640, 352), path
+        pixels = ppm[header.end() :]
+        assert len(pixels) == width * height * 3, path
+        start = pixels.find(marker * 100)
+        assert start >= 0 and start % 3 == 0, path
+        origin = start - 3 * (165 * width + 150)
+        middle = origin + 3 * (205 * width + 190)
+        assert pixels[middle : middle + 3] == top, path
+        for y in (332, 380, 415):
+            row = origin + 3 * (y * width + 150)
+            assert pixels[row : row + 3 * 500] == left * 250 + right * 250, (path, y)
+
+
+@pytest.mark.linux_gui
 @pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "sanitized"])
 @pytest.mark.parametrize("frontend", ["python", "selfhost"])
 @pytest.mark.parametrize("name", [name for name in NAMES if name not in NEEDS or NEEDS[name] in HAS])
-def test_linux_conformance_case(programs, request, name, frontend, sanitized):
-    result = programs.run(request, frontend, sanitized, name)
+def test_linux_conformance_case(programs, request, name, frontend, sanitized, tmp_path):
+    if sys.platform == "linux" and name == "picker.directory" and os.environ.get("BTRC_UI_PRIVATE_SESSION") == "1":
+        # ModalProbe expects a missing chooser here. A private session bus can
+        # still start the host's portal from its service directories. Give
+        # this case a real bus without service discovery. test_linux_portal_picker
+        # exercises the other path with a desktop portal peer.
+        config = tmp_path / "no-portal.conf"
+        runtime = quote(os.environ["XDG_RUNTIME_DIR"])
+        config.write_text(
+            f"<busconfig><type>session</type><listen>unix:tmpdir={runtime}</listen><auth>EXTERNAL</auth>"
+            '<policy context="default"><allow own="*"/><allow send_destination="*"/>'
+            '<allow receive_sender="*"/></policy></busconfig>'
+        )
+        with private_bus(config) as address:
+            result = programs.run(request, frontend, sanitized, name, DBUS_SESSION_BUS_ADDRESS=address)
+    else:
+        result = programs.run(request, frontend, sanitized, name)
     toolkit = f", {TOOLKIT}" if TOOLKIT else ""
     report = f"{name} on linux-{SESSION} ({frontend}, {'sanitized' if sanitized else 'plain'}{toolkit})\n"
     report += result.stdout + result.stderr

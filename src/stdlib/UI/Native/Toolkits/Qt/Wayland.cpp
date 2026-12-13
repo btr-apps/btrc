@@ -216,7 +216,7 @@ void btrcQtModesRequest(BtrcShimWindow* window, int mode, bool on) {
  * window's next commit, which the update brings. */
 void btrcQtPlaceSurface(BtrcShimWindow* window) {
 	if (window == nullptr || window->child == nullptr) { return; }
-	wl_surface* parent = surfaceOf(window);
+	wl_surface* parent = window->mapped ? surfaceOf(window) : nullptr;
 	if (parent != parents.value(window)) {
 		unlink(window);
 		if (parent != nullptr) {

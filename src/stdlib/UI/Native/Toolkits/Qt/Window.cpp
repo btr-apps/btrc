@@ -315,11 +315,13 @@ BtrcQtCanvas::BtrcQtCanvas(BtrcShimWindow* window) : owner(window) {
 }
 
 void BtrcQtCanvas::paintEvent(QPaintEvent* event) {
-	(void)event;
-	if (owner->picture.isNull()) { return; }
+	if (owner->picture.isNull() && owner->child == nullptr) { return; }
 	QPainter painter(this);
 	painter.setCompositionMode(QPainter::CompositionMode_Source);
-	painter.drawImage(rect(), owner->picture);
+	/* Clear the old software picture or a control that moved off the GPU
+	 * surface. The translucent window does not fill its own background. */
+	if (owner->picture.isNull()) { painter.fillRect(event->rect(), Qt::transparent); }
+	else { painter.drawImage(rect(), owner->picture); }
 }
 
 void BtrcQtCanvas::resizeEvent(QResizeEvent* event) {
@@ -651,6 +653,8 @@ void BtrcQtWindow::hideEvent(QHideEvent* event) {
 	QMainWindow::hideEvent(event);
 	if (event->spontaneous()) { return; }
 	owner->mapped = false;
+	/* Forget the old parent even if Qt next reuses its address. */
+	btrcQtPlaceSurface(owner);
 	/* Qt does not always hear that a window it hides loses the keyboard. */
 	if (owner->focused) {
 		owner->focused = false;

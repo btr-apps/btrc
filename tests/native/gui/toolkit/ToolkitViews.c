@@ -5,12 +5,14 @@
  * comes from the conformance suite's probe (probes/shim/ShimProbe.c): real
  * pointer and keyboard input through the compositor, which only a private
  * session (.github/ci/headless-session.sh) allows. Each family prints
- * one PASS line; a failure says what on stderr. */
+ * one PASS line; a failure says what on stderr. The optional "local" mode
+ * runs the table, outline, appearance and capture checks without input. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "FakeToolkit.h"
 #include "Shim/ShimSelection.h"
+#include "Shim/ShimSurface.h"
 #include "../conformance/probes/ConformanceProbe.h"
 #include "../conformance/probes/shim/ShimProbe.h"
 
@@ -120,6 +122,60 @@ static void placeWhole(BtrcShimWindow* window, BtrcShimControl* control) {
 	btrcShimWindowEndPlacement(window);
 }
 
+/* A software capture draws the label over black. Compare the text between
+ * themes without depending on either toolkit's exact palette. */
+static int labelBrightness(BtrcShimWindow* window, bool dark) {
+	btrcShimWindowSetDarkAppearance(window, dark);
+	pump(300);
+	int width = 0;
+	int height = 0;
+	unsigned char* pixels = btrcShimCaptureWindowRgba(btrcShimWindowId(window), &width, &height);
+	expect(pixels != NULL && width > 0 && height > 0, "a software window captures its native controls");
+	if (pixels == NULL) { return -1; }
+	int brightest = 0;
+	int trailing = 0;
+	for (int y = 0; y < height; y++) {
+		for (int x = 0; x < width; x++) {
+			const unsigned char* pixel = pixels + ((size_t)y * (size_t)width + (size_t)x) * 4u;
+			int light = pixel[0] + pixel[1] + pixel[2];
+			if (light > brightest) { brightest = light; }
+			if (x >= width / 2 && light > trailing) { trailing = light; }
+		}
+	}
+	btrcShimFreePixels(pixels);
+	/* The gap in the label extends past the window. Only the ellipsis
+	 * can put ink in the trailing half. */
+	if (dark) { expect(trailing > 0, "a long label ends in an ellipsis"); }
+	return brightest;
+}
+
+static void appearanceAndCapture(void) {
+	BtrcShimWindow* window = openWindow("Views appearance");
+	char text[300];
+	snprintf(text, sizeof text, "Title%256s", "end");
+	BtrcShimControl* label = btrcShimLabelCreate(70u, text);
+	btrcShimControlSetFont(label, 20.0, true);
+	placeWhole(window, label);
+	int light = labelBrightness(window, false);
+	int dark = labelBrightness(window, true);
+	expect(dark > light, "an existing label switches to lighter text in dark mode");
+	btrcShimWindowInheritAppearance(window);
+
+	/* Once the renderer owns the surface, the driver needs an offscreen
+	 * render. A controls-only image would hide the GPU content. */
+	BtrcGpuSurfaceSource surface;
+	expect(btrcShimWindowSurfaceSource(window, &surface) && surface.kind == BTRC_GPU_SURFACE_WAYLAND, "a Wayland GPU surface is available");
+	int width = -1;
+	int height = -1;
+	unsigned char* pixels = btrcShimCaptureWindowRgba(btrcShimWindowId(window), &width, &height);
+	expect(pixels == NULL && width == 0 && height == 0, "capturing a GPU window defers to the renderer");
+	if (pixels != NULL) { btrcShimFreePixels(pixels); }
+	btrcShimControlDestroy(label);
+	btrcShimWindowDestroy(window);
+	pump(100);
+	puts("PASS: native labels follow the theme and captures defer to the GPU renderer");
+}
+
 static void toolbarAndSplit(void) {
 	const char* title = "Views split";
 	BtrcShimWindow* window = openWindow(title);
@@ -185,7 +241,24 @@ static void toolbarAndSplit(void) {
 	pump(100);
 }
 
-static void table(void) {
+/* A focused row can stay bound far from the viewport. Its request may
+ * arrive first, but no request may span all the intervening rows. */
+static bool awaitTableRow(unsigned int control, int row) {
+	unsigned long long until = btrcShimTicksNS() + 3000000000ULL;
+	int index = 0;
+	while (btrcShimTicksNS() < until) {
+		pump(20);
+		while (index < seenCount) {
+			const BtrcShimEvent* event = &seen[index++];
+			if (event->type != BTRC_SHIM_EVENT_TABLE_VISIBLE || event->control != control) { continue; }
+			expect(event->data2 > 0 && event->data2 < 1000, "the table asks for a bounded run of rows");
+			if (event->data1 <= row && row - event->data1 < event->data2) { return true; }
+		}
+	}
+	return false;
+}
+
+static void table(bool local) {
 	const char* title = "Views table";
 	BtrcShimWindow* window = openWindow(title);
 	unsigned int windowId = btrcShimWindowId(window);
@@ -193,11 +266,11 @@ static void table(void) {
 	expect(rows != NULL, "a table is made");
 	btrcShimTableAddColumn(rows, 0, "Name", 240.0, BTRC_SHIM_TABLE_RESIZABLE | BTRC_SHIM_TABLE_SORTABLE);
 	btrcShimTableAddColumn(rows, 1, "Done", 80.0, BTRC_SHIM_TABLE_CHECK_BOX);
-	btrcShimTableSetRowCount(rows, 1000);
+	btrcShimTableSetRowCount(rows, 100000);
 	placeWhole(window, rows);
 	const BtrcShimEvent* visible = await(BTRC_SHIM_EVENT_TABLE_VISIBLE, 30u, -1, 3000);
 	expect(visible != NULL && visible->data1 == 0 && visible->data2 > 0 && visible->data2 < 1000, "the table asks for the rows it shows, and only those");
-	int shown = visible == NULL ? 0 : visible->data2;
+	int shown = visible == NULL || visible->data2 >= 1000 ? 0 : visible->data2;
 	for (int row = 0; row < shown; row++) {
 		char text[32];
 		snprintf(text, sizeof text, "Row %d", row);
@@ -209,16 +282,31 @@ static void table(void) {
 	expect(btrcShimTableSelectedCount(rows) == 3 && btrcShimTableSelected(rows, 0) == 2 && btrcShimTableSelected(rows, 2) == 4 && btrcShimTableSelected(rows, 3) == -1, "a selection is set and read");
 	btrcShimTableSetSort(rows, 0, false);
 	expect(none(BTRC_SHIM_EVENT_TABLE_SELECTION, 30u) && none(BTRC_SHIM_EVENT_TABLE_SORT, 30u), "setting the selection and the sort reports nothing");
-	click(windowId, title, 60.0, 120.0);
-	expect(await(BTRC_SHIM_EVENT_TABLE_SELECTION, 30u, -1, 3000) != NULL, "a click on a row selects it");
+	if (!local) {
+		click(windowId, title, 60.0, 120.0);
+		expect(await(BTRC_SHIM_EVENT_TABLE_SELECTION, 30u, -1, 3000) != NULL, "a click on a row selects it");
+		forget();
+		click(windowId, title, 60.0, 12.0);
+		const BtrcShimEvent* sort = await(BTRC_SHIM_EVENT_TABLE_SORT, 30u, -1, 3000);
+		expect(sort != NULL && sort->data1 == 0, "a click on the sortable column's header asks to sort");
+	}
 	forget();
-	click(windowId, title, 60.0, 12.0);
-	const BtrcShimEvent* sort = await(BTRC_SHIM_EVENT_TABLE_SORT, 30u, -1, 3000);
-	expect(sort != NULL && sort->data1 == 0, "a click on the sortable column's header asks to sort");
+	btrcShimTableReloadRows(rows, 1, 1);
+	btrcShimTableReloadRows(rows, 5, 1);
+	const BtrcShimEvent* first = await(BTRC_SHIM_EVENT_TABLE_VISIBLE, 30u, 1, 3000);
+	const BtrcShimEvent* second = await(BTRC_SHIM_EVENT_TABLE_VISIBLE, 30u, 5, 3000);
+	expect(first != NULL && second != NULL && first->data2 == 1 && second->data2 == 1, "separate changes leave the rows between them alone");
+	btrcShimTableSetCell(rows, 1, 0, "Updated", NULL, false);
 	forget();
-	btrcShimTableScrollToRow(rows, 900);
-	const BtrcShimEvent* later = await(BTRC_SHIM_EVENT_TABLE_VISIBLE, 30u, -1, 3000);
-	expect(later != NULL && later->data1 > 500 && later->data1 + later->data2 > 900, "scrolling asks for the rows it reaches");
+	btrcShimTableScrollToRow(rows, 90000);
+	expect(awaitTableRow(30u, 90000), "scrolling asks for the rows it reaches");
+	btrcShimTableSetCell(rows, 90000, 0, "Far row", NULL, false);
+	forget();
+	btrcShimTableReloadRows(rows, 0, 100000);
+	expect(awaitTableRow(30u, 90000), "a full reload asks again for the new viewport");
+	forget();
+	btrcShimTableScrollToRow(rows, 0);
+	expect(awaitTableRow(30u, 1), "returning to the first page requests its recycled cells again");
 	btrcShimControlDestroy(rows);
 	pump(100);
 	puts("PASS: a table asks for the rows it shows");
@@ -289,8 +377,9 @@ static void tabsPopoverDialog(void) {
 	BtrcShimControl* dialog = btrcShimDialogCreate(window, 60u, "Rename");
 	expect(dialog != NULL && btrcShimDialogContent(dialog) != NULL, "a dialog is made with a content host");
 	btrcShimDialogSetButtons(dialog, "Rename", NULL, "Cancel", BTRC_SHIM_DIALOG_PRIMARY);
+	BtrcShimControl* host = btrcShimDialogContent(dialog);
 	BtrcShimControl* inside = btrcShimButtonCreate(301u, "Inside");
-	placeIn(btrcShimDialogContent(dialog), inside, 0.0, 0.0, 200.0, 32.0);
+	placeIn(host, inside, 0.0, 0.0, 200.0, 34.0);
 	forget();
 	expect(btrcShimDialogShow(dialog), "a dialog shows");
 	const BtrcShimEvent* content = awaitSize(60u, 0, 3000);
@@ -299,11 +388,25 @@ static void tabsPopoverDialog(void) {
 	expect(none(BTRC_SHIM_EVENT_DIALOG_CLOSED, 60u), "closing a dialog reports nothing");
 	expect(btrcShimDialogShow(dialog), "a dialog shows again");
 	pump(400);
+	expect(btrcShimDialogContent(dialog) == host && btrcShimHostWidth(host) > 0.0, "reopening keeps the same content host");
 	forget();
 	expect(shimProbeKey(windowId, title, CONFORMANCE_KEY_ESCAPE) == 1, "the probe presses Escape");
 	const BtrcShimEvent* closed = await(BTRC_SHIM_EVENT_DIALOG_CLOSED, 60u, -1, 3000);
 	expect(closed != NULL && closed->data1 == BTRC_SHIM_DIALOG_CLOSE, "Escape closes a dialog with its close button");
+	forget();
+	expect(none(BTRC_SHIM_EVENT_DIALOG_CLOSED, 60u), "Escape closes the dialog only once");
 	btrcShimControlDestroy(inside);
+
+	/* Reopen without yielding to the previous close animation. Its events
+	 * must not answer the new dialog or change the default response. */
+	btrcShimDialogSetButtons(dialog, "Rename", "Copy", "Cancel", BTRC_SHIM_DIALOG_SECONDARY);
+	expect(btrcShimDialogShow(dialog), "the dialog shows with a new default");
+	btrcShimDialogClose(dialog);
+	expect(btrcShimDialogShow(dialog), "a dialog reopens immediately after a programmatic close");
+	expect(none(BTRC_SHIM_EVENT_DIALOG_CLOSED, 60u), "a previous close cannot answer the reopened dialog");
+	expect(shimProbeKey(windowId, title, CONFORMANCE_KEY_RETURN) == 1, "the probe presses Return");
+	closed = await(BTRC_SHIM_EVENT_DIALOG_CLOSED, 60u, -1, 3000);
+	expect(closed != NULL && closed->window == windowId && closed->data1 == BTRC_SHIM_DIALOG_SECONDARY, "Return chooses the reopened dialog's default button");
 	btrcShimControlDestroy(dialog);
 	pump(100);
 	puts("PASS: a dialog hosts content and reports its button");
@@ -316,8 +419,9 @@ static void tabsPopoverDialog(void) {
 }
 
 int main(int argc, char** argv) {
-	if (argc != 2) {
-		fprintf(stderr, "usage: ToolkitViews <toolkit>\n");
+	bool local = argc == 3 && strcmp(argv[2], "local") == 0;
+	if (argc != 2 && !local) {
+		fprintf(stderr, "usage: ToolkitViews <toolkit> [local]\n");
 		return 2;
 	}
 	if (!btrcShimToolkitUse(argv[1]) || !btrcShimInit()) {
@@ -326,8 +430,9 @@ int main(int argc, char** argv) {
 	}
 	static const char* const families[] = {"host", "toolbar", "split", "table", "popover", "dialog", "tabs", "backdrop"};
 	for (size_t index = 0; index < sizeof families / sizeof families[0]; index++) { expect(btrcShimToolkitHas(families[index]), families[index]); }
-	toolbarAndSplit();
-	table();
-	tabsPopoverDialog();
+	if (!local) { toolbarAndSplit(); }
+	table(local);
+	if (!local) { tabsPopoverDialog(); }
+	appearanceAndCapture();
 	return failures == 0 ? 0 : 1;
 }

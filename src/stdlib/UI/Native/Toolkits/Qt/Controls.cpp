@@ -315,6 +315,25 @@ protected:
 	}
 };
 
+/* Keep the full text for accessibility and measurement. Only the displayed
+ * single line is shortened when the frame is too narrow. */
+class Label : public QLabel {
+public:
+	using QLabel::QLabel;
+
+protected:
+	void paintEvent(QPaintEvent* event) override {
+		if (wordWrap() || text().contains(QLatin1Char('\n')) || sizeHint().width() <= width()) {
+			QLabel::paintEvent(event);
+			return;
+		}
+		QStylePainter painter(this);
+		QString line = fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width());
+		int flags = (int)QStyle::visualAlignment(layoutDirection(), alignment()) | Qt::TextSingleLine;
+		painter.drawItemText(contentsRect(), flags, palette(), isEnabled(), line, foregroundRole());
+	}
+};
+
 /* A picture shown whole and undistorted in its frame. */
 class Picture : public QWidget {
 public:
@@ -384,6 +403,8 @@ BtrcShimControl* btrcQtControlNew(unsigned int id, QWidget* widget) {
 	control->id = id;
 	control->widget = widget;
 	control->slot = new Slot(control);
+	/* The slot itself would otherwise intercept hits over a passive child. */
+	control->slot->setAttribute(Qt::WA_TransparentForMouseEvents, widget->testAttribute(Qt::WA_TransparentForMouseEvents));
 	control->slot->hide();
 	widget->setParent(control->slot);
 	widget->installEventFilter(new Keeper(control));
@@ -497,6 +518,7 @@ int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int width) {
 void btrcQtPlacementBegin(BtrcQtPlacement& placement) {
 	placement.placing.clear();
 	placement.holes.clear();
+	placement.restack = false;
 }
 
 void btrcQtPlacementPlace(BtrcQtPlacement& placement, QWidget* container, BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
@@ -504,6 +526,8 @@ void btrcQtPlacementPlace(BtrcQtPlacement& placement, QWidget* container, BtrcSh
 	QRectF frame(x, y, width, height);
 	QRectF visible = frame.intersected(QRectF(clipX, clipY, clipWidth, clipHeight));
 	QWidget* slot = control->slot;
+	qsizetype index = placement.placing.size();
+	if (slot->parentWidget() != container || index >= placement.placed.size() || placement.placed[index].data() != slot) { placement.restack = true; }
 	if (slot->parentWidget() != container) { slot->setParent(container); }
 	control->window = window;
 	QRect area = visible.isEmpty() ? QRect() : rounded(visible);
@@ -511,13 +535,7 @@ void btrcQtPlacementPlace(BtrcQtPlacement& placement, QWidget* container, BtrcSh
 	control->frame = rounded(frame.translated(-area.topLeft()));
 	control->widget->setGeometry(control->frame);
 	control->widget->show();
-	slot->setVisible(!area.isEmpty());
-	slot->raise();
 	placement.placing.append(slot);
-	if (control->wantsFocus && slot->isVisible()) {
-		control->wantsFocus = false;
-		control->widget->setFocus(Qt::OtherFocusReason);
-	}
 }
 
 void btrcQtPlacementHole(BtrcQtPlacement& placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
@@ -529,24 +547,40 @@ void btrcQtPlacementHole(BtrcQtPlacement& placement, double x, double y, double 
  * placement has taken them since; each one placed before a hole has the
  * hole cut out of it. */
 void btrcQtPlacementEnd(BtrcQtPlacement& placement, QWidget* container, BtrcShimWindow* window) {
-	for (const QPointer<QWidget>& was : placement.placed) {
-		if (was == nullptr || placement.placing.contains(was.data())) { continue; }
-		auto* slot = static_cast<Slot*>(was.data());
-		if (slot->parentWidget() != container) { continue; }
-		slot->hide();
-		slot->setParent(nullptr);
-		if (slot->control->window == window) { slot->control->window = nullptr; }
+	/* Raising every slot on every layout repaints the window even when
+	 * nothing moved. Only a change of parent or order needs a restack. */
+	if (placement.restack || placement.placed.size() != placement.placing.size()) {
+		for (const QPointer<QWidget>& was : placement.placed) {
+			if (was == nullptr || placement.placing.contains(was.data())) { continue; }
+			auto* slot = static_cast<Slot*>(was.data());
+			if (slot->parentWidget() != container) { continue; }
+			slot->hide();
+			slot->setParent(nullptr);
+			if (slot->control->window == window) { slot->control->window = nullptr; }
+		}
+		placement.placed.clear();
+		for (QWidget* slot : placement.placing) {
+			placement.placed.append(slot);
+			if (placement.restack) { slot->raise(); }
+		}
 	}
-	placement.placed.clear();
 	for (qsizetype index = 0; index < placement.placing.size(); index++) {
-		QWidget* slot = placement.placing[index];
-		placement.placed.append(slot);
+		auto* slot = static_cast<Slot*>(placement.placing[index]);
 		QRegion cut;
 		for (const auto& hole : placement.holes) {
 			if (hole.first > index && hole.second.intersects(slot->geometry())) { cut += hole.second.translated(-slot->pos()); }
 		}
-		if (cut.isEmpty()) { slot->clearMask(); }
-		else { slot->setMask(QRegion(slot->rect()).subtracted(cut)); }
+		/* An empty Qt mask removes clipping. Hide a fully covered slot
+		 * until a later placement exposes some part of it again. */
+		QRegion mask = cut.isEmpty() ? QRegion() : QRegion(slot->rect()).subtracted(cut);
+		bool visible = !slot->rect().isEmpty() && (cut.isEmpty() || !mask.isEmpty());
+		if (slot->mask() != mask) { slot->setMask(mask); }
+		if (slot->isHidden() == visible) { slot->setVisible(visible); }
+		BtrcShimControl* control = slot->control;
+		if (control->wantsFocus && slot->isVisible()) {
+			control->wantsFocus = false;
+			control->widget->setFocus(Qt::OtherFocusReason);
+		}
 	}
 	placement.placing.clear();
 }
@@ -664,7 +698,8 @@ void btrcShimButtonSetRole(BtrcShimControl* button, int role) {
 /* Text. */
 
 BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* text) {
-	auto* label = new QLabel(QString::fromUtf8(text == nullptr ? "" : text));
+	auto* label = new Label(QString::fromUtf8(text == nullptr ? "" : text));
+	label->setAttribute(Qt::WA_TransparentForMouseEvents);
 	label->setTextFormat(Qt::PlainText);
 	label->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
 	return btrcQtControlNew(id, label);
@@ -677,7 +712,11 @@ void btrcShimLabelSetSecondary(BtrcShimControl* label, bool secondary) { label->
 
 void btrcShimLabelSetCentered(BtrcShimControl* label, bool centered) { btrcShimLabelSetAlignment(label, centered ? 1 : 0); }
 
-void btrcShimLabelSetWrapping(BtrcShimControl* label, bool wrapping) { static_cast<QLabel*>(label->widget)->setWordWrap(wrapping); }
+void btrcShimLabelSetWrapping(BtrcShimControl* label, bool wrapping) {
+	auto* widget = static_cast<QLabel*>(label->widget);
+	widget->setWordWrap(wrapping);
+	widget->setAlignment((widget->alignment() & Qt::AlignHorizontal_Mask) | (wrapping ? Qt::AlignTop : Qt::AlignVCenter));
+}
 
 void btrcShimLabelSetMonospacedDigits(BtrcShimControl* label, bool enabled) {
 	QFont font = label->widget->font();
@@ -693,13 +732,15 @@ void btrcShimLabelSetColor(BtrcShimControl* label, bool custom, int red, int gre
 
 void btrcShimLabelSetAlignment(BtrcShimControl* label, int alignment) {
 	Qt::Alignment horizontal = alignment == 1 ? Qt::AlignHCenter : alignment == 2 ? Qt::AlignTrailing : Qt::AlignLeading;
-	static_cast<QLabel*>(label->widget)->setAlignment(horizontal | Qt::AlignVCenter);
+	auto* widget = static_cast<QLabel*>(label->widget);
+	widget->setAlignment(horizontal | (widget->wordWrap() ? Qt::AlignTop : Qt::AlignVCenter));
 }
 
 /* A spinner: Qt Widgets' busy indicator is a progress bar with no range,
  * which the style animates. A stopped one shows nothing. */
 BtrcShimControl* btrcShimSpinnerCreate(unsigned int id) {
 	auto* box = new QWidget;
+	box->setAttribute(Qt::WA_TransparentForMouseEvents);
 	auto* column = new QVBoxLayout(box);
 	column->setContentsMargins(0, 0, 0, 0);
 	auto* bar = new QProgressBar;
@@ -728,6 +769,7 @@ void btrcShimSpinnerSetColor(BtrcShimControl* spinner, bool custom, int red, int
 
 BtrcShimControl* btrcShimLevelCreate(unsigned int id, double warning, double critical) {
 	auto* bar = new QProgressBar;
+	bar->setAttribute(Qt::WA_TransparentForMouseEvents);
 	bar->setRange(0, 1000);
 	bar->setTextVisible(false);
 	BtrcShimControl* control = btrcQtControlNew(id, bar);

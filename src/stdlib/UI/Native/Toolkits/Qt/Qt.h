@@ -24,6 +24,7 @@
 #include <QtGui/QCursor>
 #include <QtGui/QImage>
 #include <QtWidgets/QMainWindow>
+#include <QtWidgets/QMenu>
 #include <QtWidgets/QWidget>
 #include <stdlib.h>
 #include <string.h>
@@ -134,6 +135,7 @@ struct BtrcQtPlacement {
 	QList<QWidget*> placing;
 	QList<QPair<int, QRect>> holes;
 	QList<QPointer<QWidget>> placed;
+	bool restack = false;
 };
 
 /* Controls.cpp: a placement into `container`, whose controls report
@@ -232,7 +234,6 @@ void btrcQtModesRequest(BtrcShimWindow* window, int mode, bool on);
 /* Menus.cpp. */
 void btrcQtAttachMenuBar(BtrcShimWindow* window);
 void btrcQtForgetWindowMenus(BtrcShimWindow* window);
-class QMenu;
 void btrcQtBuildMenu(QMenu* menu, const BtrcShimMenu* tree, unsigned int window);
 
 /* External.cpp: runs the pollers other libraries registered. Returns how

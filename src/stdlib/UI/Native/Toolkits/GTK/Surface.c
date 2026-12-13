@@ -102,7 +102,24 @@ static void contentOrigin(BtrcShimWindow* window, double* x, double* y) {
  * toplevel's next commit, which the queued draw brings. */
 void btrcGtkPlaceSurface(BtrcShimWindow* window) {
 #ifdef GDK_WINDOWING_WAYLAND
-	if (window == NULL || window->subsurface == NULL) { return; }
+	if (window == NULL || window->child == NULL) { return; }
+	/* The swapchain keeps the child. GTK can replace the parent when a
+	 * hidden window is shown again, so link it for each mapping. */
+	if (!window->mapped) {
+		if (window->subsurface != NULL) {
+			wl_subsurface_destroy(window->subsurface);
+			window->subsurface = NULL;
+		}
+		return;
+	}
+	if (window->subsurface == NULL) {
+		GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(window->window));
+		struct wl_surface* parent = surface == NULL ? NULL : gdk_wayland_surface_get_wl_surface(surface);
+		if (parent == NULL) { return; }
+		window->subsurface = wl_subcompositor_get_subsurface(globals.subcompositor, window->child, parent);
+		wl_subsurface_place_below(window->subsurface, parent);
+		wl_subsurface_set_desync(window->subsurface);
+	}
 	int width = gtk_widget_get_width(window->content);
 	int height = gtk_widget_get_height(window->content);
 	if (width <= 0 || height <= 0) { return; }
@@ -177,11 +194,7 @@ bool btrcGtkEnsureSurface(BtrcShimWindow* window) {
 		btrcGtkFail("the compositor offers no subsurfaces or viewports");
 		return false;
 	}
-	struct wl_surface* parent = gdk_wayland_surface_get_wl_surface(surface);
 	window->child = wl_compositor_create_surface(globals.compositor);
-	window->subsurface = wl_subcompositor_get_subsurface(globals.subcompositor, window->child, parent);
-	wl_subsurface_place_below(window->subsurface, parent);
-	wl_subsurface_set_desync(window->subsurface);
 	window->viewport = viewportFor(window->child);
 	resizeViewport(window->viewport, window->width, window->height);
 	struct wl_region* none = wl_compositor_create_region(globals.compositor);
