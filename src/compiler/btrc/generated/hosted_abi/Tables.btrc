@@ -239,7 +239,7 @@ class GeneratedHostedAbiData {
 		self.stdlibSourceMarker = "compiler:stdlib";
 		self.userSourceMarker = "compiler:user";
 		self.genericArgumentNestingLimit = 32;
-		self.fingerprint = "8eb35b53c4d8349235baa9d5924ec89a1c519ab46cf87823815b32526886bad5";
+		self.fingerprint = "ee7210b7eb950db4e8c01eb96960e1c8ac7e15b39ce874472141fbaae3d87ebd";
 		self.targetSpecFingerprint = "f6859eb670359a74a0e933b7b22a9bde61cc9214f4755e3fa2ae8fe2262ee753";
 	}
 
@@ -319,7 +319,13 @@ class GeneratedHostedAbiData {
 			return row;
 		}
 		if (index == 3) {
-			GeneratedHostedFunctionRow row = GeneratedHostedFunctionRow("__btrc_arc_collect_idle", "runtime", GeneratedAbiTypeRow("int", 0, false, self.emptyTypes()), self.emptyParameters());
+			GeneratedHostedFunctionRow row = GeneratedHostedFunctionRow(
+				"__btrc_arc_collect_idle",
+				"runtime",
+				GeneratedAbiTypeRow("int", 0, false, self.emptyTypes()),
+				[
+				GeneratedHostedParameterRow(GeneratedAbiTypeRow("int", 0, false, self.emptyTypes()), "value", ""),
+			]);
 			row.realtimeEffect = "blocking";
 			return row;
 		}

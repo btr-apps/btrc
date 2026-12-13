@@ -815,7 +815,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("CycleCollector", (
         BuiltinMemberSpec("frameBegin", "void", "method", (), "frameBegin"),
         BuiltinMemberSpec("frameEnd", "void", "method", (), "frameEnd"),
-        BuiltinMemberSpec("collect", "int", "method", (), "collect"),
+        BuiltinMemberSpec("collect", "int", "method", (("int", "budgetMicros"),), "collect"),
     )),
     ("ReactiveScope", (
         BuiltinMemberSpec("nextObserverId", "int", "method", (), "Allocates a fresh positive observer identifier."),

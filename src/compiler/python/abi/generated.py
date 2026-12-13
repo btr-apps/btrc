@@ -113,7 +113,7 @@ HOSTED_FUNCTION_ROWS: tuple[GeneratedHostedFunctionRow, ...] = (
         name='__btrc_arc_collect_idle',
         origin='runtime',
         result=GeneratedAbiTypeRow('int', 0, False, ()),
-        parameters=(),
+        parameters=(GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None),),
         realtime_effect='blocking',
     ),
     GeneratedHostedFunctionRow(
@@ -18540,7 +18540,7 @@ HOSTED_PLATFORM_TARGETS: MappingProxyType[str, GeneratedPlatformTargetRow] = Map
 HOSTED_STDLIB_SOURCE_MARKER = 'compiler:stdlib'
 HOSTED_USER_SOURCE_MARKER = 'compiler:user'
 HOSTED_GENERIC_ARGUMENT_NESTING_LIMIT = 32
-HOSTED_ABI_FINGERPRINT = '8eb35b53c4d8349235baa9d5924ec89a1c519ab46cf87823815b32526886bad5'
+HOSTED_ABI_FINGERPRINT = 'ee7210b7eb950db4e8c01eb96960e1c8ac7e15b39ce874472141fbaae3d87ebd'
 
 TARGET_ROWS: tuple[GeneratedTargetRow, ...] = (
     GeneratedTargetRow(

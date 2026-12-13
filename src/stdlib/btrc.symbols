@@ -1,32 +1,4 @@
-btrc-symbols 1 176040b9-6021573-406
-ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_ACTION_INCREMENT	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_ACTION_NONE	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_ACTION_PRESS	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_BUTTON	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_CHECKBOX	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_DIALOG	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_GROUP	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_HEADING	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_IMAGE	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_LINK	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_LIST	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_LIST_ITEM	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_LIVE_ASSERTIVE	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_LIVE_OFF	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_LIVE_POLITE	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_MENU_ITEM	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_PROGRESS	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_RADIO	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_SCROLL_AREA	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_SLIDER	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_SWITCH	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_TAB	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_TAB_LIST	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_TEXT	UI/Native/AccessibilityTree.btrc
-ACCESSIBLE_TEXT_FIELD	UI/Native/AccessibilityTree.btrc
+btrc-symbols 1 30094961-5369320-353
 ADAPTIVE_PRESENTATION_DOCKED	UI/Declarative/AdaptiveLayout.btrc
 ADAPTIVE_PRESENTATION_HIDDEN	UI/Declarative/AdaptiveLayout.btrc
 ADAPTIVE_PRESENTATION_OVERFLOW_MENU	UI/Declarative/AdaptiveLayout.btrc

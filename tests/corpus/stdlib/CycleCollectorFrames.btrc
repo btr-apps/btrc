@@ -41,6 +41,25 @@ int main() {
 
 	Expect.isTrue(CycleCollector.collect() == 0, "at idle, collect() leaves no candidate waiting");
 	Expect.isTrue(linksAlive == 0, "and frees every cycle the frame left");
+
+	CycleCollector.frameBegin();
+	makeGarbageCycles(2000);
+	CycleCollector.frameBegin();
+	CycleCollector.frameEnd();
+	Expect.isTrue(linksAlive == 4000, "a large backlog waits for the outermost frame");
+	int waiting = CycleCollector.collect(1);
+	Expect.isTrue(waiting > 0, "collect() during a frame leaves the backlog");
+	CycleCollector.frameEnd();
+	int afterFrame = linksAlive;
+	Expect.isTrue(afterFrame < 4000, "the frame end collects a slice");
+	if (afterFrame > 0) {
+		Expect.isTrue(CycleCollector.collect(1) > 0 || linksAlive == 0, "a 1 microsecond budget stops after a batch");
+		int afterSlice = linksAlive;
+		CycleCollector.frameBegin();
+		CycleCollector.frameEnd();
+		Expect.isTrue(linksAlive < afterSlice || afterSlice == 0, "later frame ends continue the backlog");
+	}
+	Expect.isTrue(CycleCollector.collect() == 0 && linksAlive == 0, "an unbudgeted collect() finishes it");
 	print("PASS: cycle collection waits for display frames");
 	return 0;
 }
