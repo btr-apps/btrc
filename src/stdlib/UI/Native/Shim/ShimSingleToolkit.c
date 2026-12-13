@@ -32,5 +32,13 @@ const char* btrcShimToolkitError(void) { return lastError; }
 
 bool btrcShimToolkitHas(const char* family) {
 	if (!chosen || family == NULL) { return false; }
-	return strcmp(family, "canvas") == 0 || strcmp(family, "material") == 0 || strcmp(family, "sharedFrame") == 0 || strcmp(family, "accessibility") == 0;
+	if (strcmp(family, "canvas") == 0 || strcmp(family, "material") == 0 || strcmp(family, "sharedFrame") == 0 || strcmp(family, "accessibility") == 0) { return true; }
+#if defined(__ANDROID__)
+	/* The composite views (ShimViews.h), in Android/AndroidViews.c. */
+	static const char* const composites[] = {"host", "toolbar", "split", "table", "popover", "dialog", "tabs", "backdrop"};
+	for (size_t index = 0; index < sizeof composites / sizeof composites[0]; index++) {
+		if (strcmp(family, composites[index]) == 0) { return true; }
+	}
+#endif
+	return false;
 }

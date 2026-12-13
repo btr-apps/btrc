@@ -14,6 +14,8 @@ final class Slot extends FrameLayout {
     final Rect clip = new Rect();
     boolean placed;
     int order;
+    /* The control whose view this slot holds. */
+    Shim.Control control;
 
     Slot(Context context) {
         super(context);

@@ -93,7 +93,11 @@ enum BtrcWebDomEventKind {
 	 * are the distance in CSS pixels, right and down positive, added up since
 	 * the last poll. Pointer-move events are not sent while a window holds the
 	 * pointer. */
-	BTRC_WEB_DOM_EVENT_POINTER_MOTION_RELATIVE = 37
+	BTRC_WEB_DOM_EVENT_POINTER_MOTION_RELATIVE = 37,
+	/* A composite view's event (WebDomViews.h): the target is the view,
+	 * intData the event's number in ../Shim/Shim.h, button and keyCode its
+	 * data1 and data2, modifiers its `down`. */
+	BTRC_WEB_DOM_EVENT_VIEW = 38
 };
 
 /* A whole-window mode. The values are those of WindowMode in IWindow.btrc. */

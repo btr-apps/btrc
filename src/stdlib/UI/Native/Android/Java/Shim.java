@@ -149,10 +149,10 @@ public final class Shim {
     }
 
     /* The appearance the program asked for: controls are made in its theme. */
-    private static boolean dark = true;
+    static boolean dark = true;
     private static Context themed;
 
-    private static Context themed() {
+    static Context themed() {
         if (themed == null) {
             themed = new android.view.ContextThemeWrapper(activity, dark ? android.R.style.Theme_DeviceDefault : android.R.style.Theme_DeviceDefault_Light);
         }
@@ -221,7 +221,16 @@ public final class Shim {
     }
 
     static void pushControl(Control control, int type, int data, double value, String text) {
-        push(type, control.window == null ? 0 : control.window.id, control.id, 0, 0, 0, 0, 0, 0, 0, 0, 0, data, 0, 0, value, text);
+        push(type, windowIdOf(control), control.id, 0, 0, 0, 0, 0, 0, 0, 0, 0, data, 0, 0, value, text);
+    }
+
+    /** The id of the window a control is in, through the composite views it is placed in; 0 when none. */
+    static int windowIdOf(Control control) {
+        if (control.window != null) {
+            return control.window.id;
+        }
+        Window window = ShimViews.windowOf(control);
+        return window == null ? 0 : window.id;
     }
 
     /** A window: one layer of the activity's frame. The session gives every
@@ -264,6 +273,16 @@ public final class Shim {
         float padY;
         /* No pointer is drawn over the window, a control's own included. */
         boolean pointerHidden;
+        /* Composite views below the placed controls (a split view), after the content. */
+        int below;
+        /* Whether a material view is placed, and whether the window's backdrop blurs what is behind it. */
+        boolean materialsPlaced;
+        boolean backdropBlur;
+
+        /** The child at which placed controls begin: after the content and the views below them. */
+        int slotBase() {
+            return 1 + below;
+        }
 
         Window(Context context, int id, String title) {
             super(context);
@@ -452,6 +471,34 @@ public final class Shim {
         Symbol symbol;
         double warning, critical;
         Drawable defaultBackground;
+        /* Where its slot is placed (a window or a composite view's host), and
+         * that place's list of placed slots. */
+        ViewGroup container;
+        ArrayList<Slot> containerSlots;
+        /* A composite view's state (ShimViews), for the kinds it makes. */
+        Object composite;
+    }
+
+    /** A control made by ShimViews: given a handle and a slot that holds its view. UI thread only. */
+    static int register(Control control) {
+        return register(control, true);
+    }
+
+    /** As register; a host's view lives in its composite view, so its slot holds nothing. */
+    static int register(Control control, boolean slotted) {
+        control.handle = nextHandle++;
+        control.slot = new Slot(activity);
+        control.slot.control = control;
+        if (slotted) {
+            control.slot.addView(control.view);
+        }
+        controls.put(control.handle, control);
+        return control.handle;
+    }
+
+    /** Lets go of a composite view's own control, such as a host, when the view goes. UI thread only. */
+    static void forget(int handle) {
+        controls.remove(handle);
     }
 
     /* The slider a person is dragging, and the one whose drag Escape ended. */
@@ -554,6 +601,9 @@ public final class Shim {
 
     /** What the activity's Back does: ask the window on show to close. */
     static boolean closeRequested() {
+        if (ShimViews.back()) {
+            return true;
+        }
         Window window = topWindow();
         if (window == null) {
             return false;
@@ -976,6 +1026,7 @@ public final class Shim {
                 if (topWindow() == window) {
                     activity.setTitle(title);
                 }
+                ShimViews.titleChanged(window);
             }
         });
     }
@@ -1983,6 +2034,7 @@ public final class Shim {
                         return 0;
                 }
                 control.slot = new Slot(activity);
+                control.slot.control = control;
                 control.slot.addView(control.view);
                 controls.put(control.handle, control);
                 return control.handle;
@@ -2233,9 +2285,10 @@ public final class Shim {
                 if (cancelled == control) {
                     cancelled = null;
                 }
-                if (control.window != null) {
-                    control.window.placedSlots.remove(control.slot);
-                    control.window.removeView(control.slot);
+                ShimViews.destroyed(control);
+                if (control.container != null) {
+                    control.containerSlots.remove(control.slot);
+                    control.container.removeView(control.slot);
                 }
                 controls.remove(handle);
             }
@@ -2326,76 +2379,92 @@ public final class Shim {
                 if (window == null) {
                     return;
                 }
-                ArrayList<Slot> before = new ArrayList<>(window.placedSlots);
-                ArrayList<Slot> now = new ArrayList<>();
-                ArrayList<Rect> holes = new ArrayList<>();
-                boolean materials = false;
-                /* Holes cut the controls placed before them: walk front to back. */
-                for (int index = handles.length - 1; index >= 0; index--) {
-                    int base = index * 8;
-                    Rect frame = new Rect(pixels(rectangles[base]), pixels(rectangles[base + 1]), pixels(rectangles[base] + rectangles[base + 2]), pixels(rectangles[base + 1] + rectangles[base + 3]));
-                    Rect clip = new Rect(pixels(rectangles[base + 4]), pixels(rectangles[base + 5]), pixels(rectangles[base + 4] + rectangles[base + 6]), pixels(rectangles[base + 5] + rectangles[base + 7]));
-                    if (handles[index] == 0) {
-                        Rect hole = new Rect(frame);
-                        if (hole.intersect(clip)) {
-                            holes.add(hole);
-                        }
-                        continue;
-                    }
-                    Control control = control(handles[index]);
-                    if (control == null) {
-                        continue;
-                    }
-                    materials |= control.kind == MATERIAL;
-                    Slot slot = control.slot;
-                    if (control.window != window) {
-                        if (control.window != null) {
-                            control.window.placedSlots.remove(slot);
-                            control.window.removeView(slot);
-                        }
-                        control.window = window;
-                    }
-                    FrameLayout.LayoutParams where = new FrameLayout.LayoutParams(frame.width(), frame.height());
-                    where.leftMargin = frame.left;
-                    where.topMargin = frame.top;
-                    where.gravity = Gravity.TOP | Gravity.START;
-                    slot.setLayoutParams(where);
-                    control.view.setLayoutParams(new FrameLayout.LayoutParams(frame.width(), frame.height()));
-                    slot.clip.set(clip.left - frame.left, clip.top - frame.top, clip.right - frame.left, clip.bottom - frame.top);
-                    slot.holes.clear();
-                    for (Rect hole : holes) {
-                        slot.holes.add(new Rect(hole.left - frame.left, hole.top - frame.top, hole.right - frame.left, hole.bottom - frame.top));
-                    }
-                    slot.invalidate();
-                    now.add(0, slot);
-                }
-                for (Slot slot : before) {
-                    if (!now.contains(slot)) {
-                        window.removeView(slot);
-                        for (int index = 0; index < controls.size(); index++) {
-                            Control control = controls.valueAt(index);
-                            if (control.slot == slot) {
-                                control.window = null;
-                            }
-                        }
-                    }
-                }
-                /* The content's surface is the first child; controls follow in order. */
-                for (int index = 0; index < now.size(); index++) {
-                    Slot slot = now.get(index);
-                    int at = index + 1;
-                    if (slot.getParent() != window) {
-                        window.addView(slot, Math.min(at, window.getChildCount()));
-                    } else if (window.indexOfChild(slot) != at) {
-                        window.removeView(slot);
-                        window.addView(slot, Math.min(at, window.getChildCount()));
-                    }
-                }
-                window.placedSlots.clear();
-                window.placedSlots.addAll(now);
-                showMaterials(window, materials);
+                window.materialsPlaced = place(window, window.placedSlots, window.slotBase(), window, handles, rectangles, null);
+                showMaterials(window, window.materialsPlaced);
             }
         });
+    }
+
+    /**
+     * Places controls in `parent` (a window, or a composite view's host), its
+     * slots kept in `placed` from child `base` on. `window` is the window the
+     * controls are in now, if it is known; `holes` receives the holes, in the
+     * parent's pixels. True when a material view is among the controls.
+     */
+    static boolean place(ViewGroup parent, ArrayList<Slot> placed, int base, Window window, int[] handles, float[] rectangles, ArrayList<Rect> holes) {
+        ArrayList<Slot> before = new ArrayList<>(placed);
+        ArrayList<Slot> now = new ArrayList<>();
+        ArrayList<Rect> cut = new ArrayList<>();
+        boolean materials = false;
+        /* Holes cut the controls placed before them: walk front to back. */
+        for (int index = handles.length - 1; index >= 0; index--) {
+            int at = index * 8;
+            Rect frame = new Rect(pixels(rectangles[at]), pixels(rectangles[at + 1]), pixels(rectangles[at] + rectangles[at + 2]), pixels(rectangles[at + 1] + rectangles[at + 3]));
+            Rect clip = new Rect(pixels(rectangles[at + 4]), pixels(rectangles[at + 5]), pixels(rectangles[at + 4] + rectangles[at + 6]), pixels(rectangles[at + 5] + rectangles[at + 7]));
+            if (handles[index] == 0) {
+                Rect hole = new Rect(frame);
+                if (hole.intersect(clip)) {
+                    cut.add(hole);
+                }
+                continue;
+            }
+            Control control = control(handles[index]);
+            if (control == null) {
+                continue;
+            }
+            materials |= control.kind == MATERIAL;
+            Slot slot = control.slot;
+            if (control.container != parent) {
+                if (control.container != null) {
+                    control.containerSlots.remove(slot);
+                    control.container.removeView(slot);
+                }
+                control.container = parent;
+                control.containerSlots = placed;
+            }
+            control.window = window;
+            FrameLayout.LayoutParams where = new FrameLayout.LayoutParams(frame.width(), frame.height());
+            where.leftMargin = frame.left;
+            where.topMargin = frame.top;
+            where.gravity = Gravity.TOP | Gravity.START;
+            slot.setLayoutParams(where);
+            control.view.setLayoutParams(new FrameLayout.LayoutParams(frame.width(), frame.height()));
+            slot.clip.set(clip.left - frame.left, clip.top - frame.top, clip.right - frame.left, clip.bottom - frame.top);
+            slot.holes.clear();
+            for (Rect hole : cut) {
+                slot.holes.add(new Rect(hole.left - frame.left, hole.top - frame.top, hole.right - frame.left, hole.bottom - frame.top));
+            }
+            slot.invalidate();
+            now.add(0, slot);
+        }
+        for (Slot slot : before) {
+            if (!now.contains(slot)) {
+                parent.removeView(slot);
+                if (slot.control != null && slot.control.container == parent) {
+                    slot.control.container = null;
+                    slot.control.containerSlots = null;
+                    slot.control.window = null;
+                }
+            }
+        }
+        /* The slots follow the parent's first `base` children, in order. */
+        for (int index = 0; index < now.size(); index++) {
+            Slot slot = now.get(index);
+            int at = index + base;
+            if (slot.getParent() != parent) {
+                parent.addView(slot, Math.min(at, parent.getChildCount()));
+            } else if (parent.indexOfChild(slot) != at) {
+                parent.removeView(slot);
+                parent.addView(slot, Math.min(at, parent.getChildCount()));
+            }
+        }
+        placed.clear();
+        placed.addAll(now);
+        if (holes != null) {
+            holes.clear();
+            holes.addAll(cut);
+        }
+        return materials;
     }
 
     /** Why the activity's windows cannot show materials now, or null. A
@@ -2412,7 +2481,7 @@ public final class Shim {
         });
     }
 
-    private static String materialLimitation(Context context) {
+    static String materialLimitation(Context context) {
         if (Build.VERSION.SDK_INT < 31) {
             return "blurring the screen behind a window needs Android 12 (API 31)";
         }
@@ -2437,9 +2506,9 @@ public final class Shim {
 
     /* While the shown window has a material placed, everything behind the
      * activity's window is blurred. UI thread. */
-    private static void showMaterials(Window window, boolean shown) {
+    static void showMaterials(Window window, boolean shown) {
         /* A blur behind the window would blur a SurfaceView's content too. */
-        shown &= window.content instanceof TextureView;
+        shown = (shown || window.backdropBlur) && window.content instanceof TextureView;
         if (window.materialsShown == shown || Build.VERSION.SDK_INT < 31) {
             return;
         }
@@ -2478,10 +2547,15 @@ public final class Shim {
                 Bitmap bitmap = Bitmap.createBitmap(pixelWidth, pixelHeight, Bitmap.Config.ARGB_8888);
                 Canvas canvas = new Canvas(bitmap);
                 canvas.scale(pixelWidth / (float) Math.max(1, window.getWidth()), pixelHeight / (float) Math.max(1, window.getHeight()));
-                for (Slot slot : window.placedSlots) {
+                /* Every child but the content: the placed controls and the composite views. */
+                for (int index = 1; index < window.getChildCount(); index++) {
+                    View child = window.getChildAt(index);
+                    if (child.getVisibility() != View.VISIBLE) {
+                        continue;
+                    }
                     int saved = canvas.save();
-                    canvas.translate(slot.getLeft(), slot.getTop());
-                    slot.draw(canvas);
+                    canvas.translate(child.getLeft() + child.getTranslationX(), child.getTop() + child.getTranslationY());
+                    child.draw(canvas);
                     canvas.restoreToCount(saved);
                 }
                 ByteBuffer pixels = ByteBuffer.allocate(pixelWidth * pixelHeight * 4);

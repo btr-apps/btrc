@@ -485,6 +485,8 @@ def test_android_menu_and_contact_frames(android_device, tmp_path, request):  # 
             provider / "Android/AndroidShim.c",
             provider / "Android/AndroidDrawn.c",
             provider / "Shim/ShimAccessibility.c",
+            provider / "Android/AndroidViews.c",
+            provider / "SymbolDrawings.c",
             provider / "Android/AndroidSurface.c",
             "-landroid",
             "-Wl,-z,max-page-size=16384",
@@ -510,3 +512,66 @@ def test_android_menu_and_contact_frames(android_device, tmp_path, request):  # 
     request.addfinalizer(runner.uninstall)
     status, stdout, stderr = runner.run(timeout=60)
     assert status == 0 and "PASS Android contact frames and menu choices" in stdout, (status, stdout, stderr)
+
+
+def test_android_composite_views(android_device, tmp_path, request):  # noqa: F811
+    """The composite views of ShimViews.h on the framework's widgets, touched as a person does."""
+    device = android_device
+    abi = device.property("ro.product.cpu.abi")
+    tools = AndroidBuildTools(device.sdk, abi)
+    provider = REPO / "src/stdlib/UI/Native"
+    fixture = REPO / "tests/native/gui/android/composites"
+    library = tmp_path / "libbtrcprogram.so"
+    subprocess.run(
+        [
+            tools.readelf.parent / "clang",
+            f"--target={tools.triple}",
+            "-std=c11",
+            "-D_GNU_SOURCE",
+            "-fPIC",
+            "-shared",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-I",
+            provider,
+            fixture / "CompositeViews.c",
+            provider / "Shim/Menu.c",
+            provider / "Shim/ShimSingleToolkit.c",
+            provider / "Android/Menus.c",
+            provider / "Android/AndroidShim.c",
+            provider / "Android/AndroidDrawn.c",
+            provider / "Shim/ShimAccessibility.c",
+            provider / "Android/AndroidViews.c",
+            provider / "SymbolDrawings.c",
+            provider / "Android/AndroidSurface.c",
+            "-landroid",
+            "-Wl,-z,max-page-size=16384",
+            "-Wl,--no-undefined",
+            "-o",
+            library,
+        ],
+        check=True,
+        timeout=120,
+    )
+    package = "dev.btrc.testhost.composites"
+    apk = GUIAppBuilder(device.sdk, abi=abi).package(
+        program=library,
+        libraries=[],
+        package=package,
+        label="Composites",
+        output=tmp_path / "composites.apk",
+        work=tmp_path / "apk",
+        java=[fixture],
+    )
+    runner = GUIAppRunner(device.sdk, device.serial, package)
+    runner.install(apk)
+    request.addfinalizer(runner.uninstall)
+    status, stdout, stderr = runner.run(timeout=120)
+    report = next((line for line in stdout.splitlines() if line.startswith("REPORT fling")), "")
+    evidence = os.environ.get("BTRC_ANDROID_UI_EVIDENCE")
+    if evidence and report:
+        directory = Path(evidence)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "composite-fling.txt").write_text(report + "\n", encoding="utf-8")
+    assert status == 0 and "PASS Android composite views" in stdout, (status, stdout, stderr)

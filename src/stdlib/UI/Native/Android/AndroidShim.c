@@ -68,6 +68,7 @@ static struct {
 static JavaVM* btrcAndroidMachine;
 static jclass btrcAndroidShim;
 static jclass btrcAndroidDrawn;
+static jclass btrcAndroidViews;
 static pthread_t btrcAndroidThread;
 static bool btrcAndroidStarted;
 static BtrcShimWindow* btrcAndroidWindows;
@@ -89,6 +90,7 @@ JNIEnv* btrcAndroidEnv(void) {
 jclass btrcAndroidShimClass(void) { return btrcAndroidShim; }
 
 jclass btrcAndroidDrawnClass(void) { return btrcAndroidDrawn; }
+jclass btrcAndroidViewsClass(void) { return btrcAndroidViews; }
 
 /* A static method of Shim, looked up once per call site. A missing one is a
  * build that does not match its Java: nothing can be done but say so. */
@@ -145,6 +147,8 @@ jint JNI_OnLoad(JavaVM* machine, void* reserved) {
 	btrcAndroidShim = (*env)->NewGlobalRef(env, shim);
 	jclass drawn = (*env)->FindClass(env, "dev/btrc/shim/ShimDrawn");
 	if (drawn == NULL) { (*env)->ExceptionClear(env); } else { btrcAndroidDrawn = (*env)->NewGlobalRef(env, drawn); }
+	jclass views = (*env)->FindClass(env, "dev/btrc/shim/ShimViews");
+	if (views == NULL) { (*env)->ExceptionClear(env); } else { btrcAndroidViews = (*env)->NewGlobalRef(env, views); }
 	return JNI_VERSION_1_6;
 }
 
@@ -829,6 +833,7 @@ static int btrcAndroidPop(BtrcShimEvent* out) {
 
 /* The UI thread runs by itself: there is nothing to let run before looking. */
 int btrcShimPollEvent(BtrcShimEvent* out) {
+	btrcAndroidViewsFlush();
 	pthread_mutex_lock(&btrcAndroidQueue.lock);
 	int popped = btrcAndroidPop(out);
 	pthread_mutex_unlock(&btrcAndroidQueue.lock);
@@ -845,6 +850,7 @@ static struct timespec btrcAndroidDeadline(int milliseconds) {
 }
 
 int btrcShimWaitEvent(BtrcShimEvent* out, int timeoutMilliseconds) {
+	btrcAndroidViewsFlush();
 	pthread_mutex_lock(&btrcAndroidQueue.lock);
 	if (btrcAndroidQueue.count == 0u) {
 		if (timeoutMilliseconds < 0) { pthread_cond_wait(&btrcAndroidQueue.arrived, &btrcAndroidQueue.lock); }
@@ -1148,7 +1154,7 @@ void btrcShimControlSetFont(BtrcShimControl* control, double size, bool bold) {
 
 /* A button's symbol and a select's items are given piece by piece; the
  * views take them whole, the next time something depends on them. */
-static void btrcAndroidSettle(BtrcShimControl* control) {
+void btrcAndroidSettle(BtrcShimControl* control) {
 	if (control->shapesChanged) {
 		control->shapesChanged = false;
 		BTRC_ANDROID_CALL(env, "buttonSetSymbol", "(ID[D)V");

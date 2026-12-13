@@ -187,6 +187,8 @@ def test_manifest_builds_the_dispatcher_where_a_platform_has_several_toolkits():
         ("Linux/Wayland/Toolkit.c", '["linux"]'),
         ("Windows/Win32Toolkit.c", '["windows"]'),
         ("Shim/ShimSingleToolkit.c", '["android", "ios"]'),
+        ("Shim/ShimViewsAbsent.c", '["ios"]'),
+        ("Android/AndroidViews.c", '["android"]'),
     ):
         entry = re.search(rf'path = "{re.escape(path)}"\n(?:[^\[\n][^\n]*\n)*?os = (\[[^\]]*\])', manifest)
         assert entry and entry.group(1) == systems, path

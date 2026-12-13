@@ -831,7 +831,8 @@ renames the hooks; `Win32Accessibility.c` does.
 `win32` and `wayland` set `accessibilityHooks` and leave the composite
 families null for now, which makes those views unavailable there; the
 toolkit agents fill them in for `win32`, `winui`, `qt` and `gtk`. iOS and
-Android link one toolkit without the dispatcher; they gain these functions
+Android link one toolkit without the dispatcher. Android implements every
+family (8.8), and `btrcShimToolkitHas` answers them there; iOS gains them
 with the BTRC views that call them. `test_shim_toolkit.py` holds the lists
 to `ShimViews.h` and the hooks, and `ToolkitDispatch.c` adds three runs: a
 module's composite families serve calls, a table from before them lacks
@@ -898,3 +899,49 @@ view in its host, drives it with the probe and checks the event and the
 accessible label; where it is not, the case checks the limitation and
 that members refuse. `tests/corpus/stdlib/CompositeViews.btrc` compiles
 every interface and runs the unavailable path without a display.
+
+### 8.8 Composite views on Android and the web
+
+**Android** implements `Shim/ShimViews.h` in `Android/AndroidViews.c`,
+which calls `Android/Java/ShimViews.java` through JNI. The views use the
+framework alone, because `tests/stdlib-dependencies.toml` keeps AndroidX
+out of the stdlib: no `MaterialToolbar`, `SlidingPaneLayout`,
+`RecyclerView` or `TabLayout`. Each family uses the framework class closest
+to them and matches their behaviour.
+
+| Family | Android |
+|---|---|
+| `host` | a `FrameLayout` that places controls as a window does; a popover is its own host, a dialog's content and each tab page are hosts |
+| `toolbar` | `android.widget.Toolbar` across the window's top: actions in its menu with `ShimSymbol` drawings from `SymbolDrawings.c`, a checkable 48 dp toggle, a `SearchView`, and a `Menu.h` menu as a submenu |
+| `split` | `ShimSplit`, a sliding-pane `ViewGroup`: side by side when every pane's minimum fits, otherwise an overlay with a scrim, an edge swipe, swipe back and Back; a 48 dp drag handle; the sidebar's navigation is a `ListView` of section headers and 56 dp entries |
+| `table` | `ShimTable`, a `ListView` whose `RecycleBin` keeps one pool per view type and binds rows by index; cells come from C in one `tableUpdate` call a batch, held in a ring of row slots four screens long, and a bind sets only the values that changed; rows are at least 48 dp |
+| `popover` | `PopupWindow` with 16 dp corners and 8 dp elevation, flipped and clamped to the window, dismissed by a touch outside |
+| `dialog` | `AlertDialog`: primary is the positive button, secondary the neutral one and close the negative one, with the default button focused |
+| `tabs` | `ShimTabs`, a tab strip with an animated indicator, 48 dp close buttons, long-press reordering and an add button, over host pages |
+| `backdrop` | `BASE` and `ALTERNATE` use the system neutral palettes on API 31 and later; `TRANSIENT` blurs behind the window where the device allows it; otherwise false with a limitation |
+
+A popover or dialog the program closes pushes no event, as on Win32.
+`test_native_ui_conformance_android.py::test_android_composite_views` runs
+every family on the emulator with real touches (`CompositeTouches.java`),
+and flings the 100,000-row table while `FrameMetrics` counts frames that
+miss their deadline.
+
+**The web** implements the same contract over element ids in
+`Web/WebDomViews.c` (`Web/WebDomViews.h`). The views' state is C, and the
+page draws it with semantic HTML and ARIA:
+
+| Family | Web |
+|---|---|
+| `host` | a positioned `<div>` whose `ResizeObserver` reports `HOST_RESIZED` |
+| `toolbar` | `role="toolbar"` with one tab stop and arrow keys; `<button>`s with `aria-pressed` for toggles and `aria-haspopup="menu"` for menus, `<input type="search">` |
+| `split` | absolutely placed panes with `role="separator"` dividers that drag and take arrow keys; an overlay with a scrim when narrow; the sidebar is a `<nav>` of `<details>` sections with `aria-current="page"` |
+| `table` | `<table role="grid">` (`treegrid` for an outline) with `aria-rowcount`; a fixed pool of `<tr>`s, a screen and eight rows, each placed by `transform` and bound to row `r` in slot `r mod pool`, rebinding only what changed once a frame |
+| `popover` | the `popover` attribute: top layer and light dismissal, placed beside its anchor and flipped when it does not fit |
+| `dialog` | `<dialog>` shown with `showModal()`, `aria-labelledby` its title, Escape as close |
+| `tabs` | `role="tablist"`, `role="tab"` and `role="tabpanel"`, arrow keys, Delete to close, drag to reorder |
+| `backdrop` | none: a page cannot show what is behind the browser, so only `NONE` succeeds |
+
+`test_ui_web_views.py` runs the C on the host with sanitizers, then builds
+`tests/native/gui/web/views_probe.c` with emcc and drives it in headless
+Chrome, reading Chrome's accessibility tree and acting through DevTools
+input.

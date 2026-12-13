@@ -20,6 +20,8 @@ final class ShimMenus {
     private PopupMenu popup;
     private View anchor;
     private int chosen;
+    /* A toolbar's submenu, whose choices are signalled as they are made. */
+    private boolean direct;
 
     ShimMenus(int token, int[] fields, String[] labels) {
         this.token = token;
@@ -81,13 +83,19 @@ final class ShimMenus {
                 if (fields[index + 4] != 0) item.setCheckable(true).setChecked(true);
                 if (key.length() == 1) item.setAlphabeticShortcut(Character.toLowerCase(key.charAt(0)), androidModifiers(fields[index + 5]));
                 item.setOnMenuItemClickListener(selected -> {
-                    if (this == bar) signal(CHOSEN, id);
+                    if (this == bar || direct) signal(CHOSEN, id);
                     else if (this == context) chosen = id;
                     return true;
                 });
             }
             item.setEnabled(fields[index + 3] != 0);
         }
+    }
+
+    /** Fills a toolbar item's submenu: each choice is MENU_CHOSEN with this menu's token at once. */
+    void populateFrom(Menu menu) {
+        direct = true;
+        populate(menu);
     }
 
     static boolean show(ShimActivity activity, Shim.Window window, boolean asBar, double x, double y, ShimMenus menu) {

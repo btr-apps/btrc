@@ -1508,6 +1508,23 @@ standard = "c11"
 modules = ["Shim.Shim"]
 os = ["android"]
 
+# The composite views of Shim/ShimViews.h over the framework's Toolbar,
+# ListView, PopupWindow and AlertDialog (Android/Java/ShimViews.java), and
+# the symbol drawings they show (SymbolDrawings.c, made from Library.UI.Icons).
+[[native.sources]]
+path = "Android/AndroidViews.c"
+language = "c"
+standard = "c11"
+modules = ["Shim.Shim"]
+os = ["android"]
+
+[[native.sources]]
+path = "SymbolDrawings.c"
+language = "c"
+standard = "c11"
+modules = ["Shim.Shim"]
+os = ["android"]
+
 [[native.sources]]
 path = "Android/AndroidSurface.c"
 language = "c"
@@ -1899,7 +1916,7 @@ path = "Shim/ShimViewsAbsent.c"
 language = "c"
 standard = "c11"
 modules = ["Shim.Shim"]
-os = ["android", "ios"]
+os = ["ios"]
 
 [[native.bindings]]
 module = "Shim.ShimToolkits"
@@ -2231,7 +2248,7 @@ symbols = [
 	"BTRC_WEB_DOM_EVENT_FILE_PICKER_DONE", "BTRC_WEB_DOM_EVENT_DIRECTORY_PICKER_DONE",
 	"BTRC_WEB_DOM_EVENT_DISPLAY_FRAME", "BTRC_WEB_DOM_EVENT_MAGNIFY", "BTRC_WEB_DOM_EVENT_TOUCH", "BTRC_WEB_DOM_EVENT_SLIDER_RESET",
 	"BTRC_WEB_DOM_EVENT_LIVE_RESIZE_START", "BTRC_WEB_DOM_EVENT_LIVE_RESIZE_END", "BTRC_WEB_DOM_EVENT_FRAME_AVAILABLE",
-	"BTRC_WEB_DOM_EVENT_WINDOW_MODE_CHANGED", "BTRC_WEB_DOM_EVENT_POINTER_MOTION_RELATIVE",
+	"BTRC_WEB_DOM_EVENT_WINDOW_MODE_CHANGED", "BTRC_WEB_DOM_EVENT_POINTER_MOTION_RELATIVE", "BTRC_WEB_DOM_EVENT_VIEW",
 	"BTRC_WEB_DOM_PICKER_PENDING", "BTRC_WEB_DOM_PICKER_SELECTED", "BTRC_WEB_DOM_PICKER_CANCELLED",
 	"BTRC_WEB_DOM_PICKER_FAILED", "BTRC_WEB_DOM_PICKER_UNAVAILABLE",
 	"btrcWebDomInit", "btrcWebDomShutdown", "btrcWebDomMonotonicNowNs", "btrcWebDomModifierState",
@@ -2286,6 +2303,23 @@ path = "Web/WebDom.c"
 language = "c"
 standard = "c11"
 modules = ["Web.WebApplication", "Web.WebWindow", "Web.WebView", "Web.WebGPUCanvas"]
+os = ["web"]
+
+# The composite views on the web (Web/WebDomViews.h): semantic HTML with
+# ARIA, a recycled <tr> pool for tables, [popover] and <dialog>, and the
+# symbol drawings they show.
+[[native.sources]]
+path = "Web/WebDomViews.c"
+language = "c"
+standard = "c11"
+modules = ["Web.WebApplication"]
+os = ["web"]
+
+[[native.sources]]
+path = "SymbolDrawings.c"
+language = "c"
+standard = "c11"
+modules = ["Web.WebApplication"]
 os = ["web"]
 
 [[package.providers]]
