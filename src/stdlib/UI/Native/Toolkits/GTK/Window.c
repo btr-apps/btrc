@@ -216,10 +216,25 @@ static void onScale(GObject* object, GParamSpec* property, gpointer data) {
 	btrcGtkLinkDisplay(data);
 }
 
+static void syncChromeFromAllocation(BtrcShimWindow* window) {
+	int winW = gtk_widget_get_width(window->window);
+	int winH = gtk_widget_get_height(window->window);
+	int contentW = gtk_widget_get_width(window->content);
+	int contentH = gtk_widget_get_height(window->content);
+	if (winW > 0 && winH > 0 && contentW > 0 && contentH > 0) {
+		int cw = winW - contentW;
+		int ch = winH - contentH;
+		window->chromeWidth = cw > 0 ? cw : 0;
+		window->chromeHeight = ch > 0 ? ch : 0;
+		window->chromeMeasured = true;
+	}
+}
+
 static void onMap(GtkWidget* content, gpointer data) {
 	BtrcShimWindow* window = data;
 	(void)content;
 	window->mapped = true;
+	syncChromeFromAllocation(window);
 	btrcGtkPlaceSurface(window);
 	btrcGtkPushWindow(window, BTRC_SHIM_EVENT_WINDOW_SHOWN);
 	btrcGtkPushWindow(window, BTRC_SHIM_EVENT_WINDOW_EXPOSED);
@@ -237,6 +252,7 @@ static void onResize(GtkWidget* content, int width, int height, gpointer data) {
 	BtrcShimWindow* window = data;
 	(void)content;
 	if (width <= 0 || height <= 0) { return; }
+	syncChromeFromAllocation(window);
 	bool changed = width != window->width || height != window->height;
 	window->width = width;
 	window->height = height;
@@ -792,20 +808,64 @@ bool btrcShimWindowIsMinimized(BtrcShimWindow* window) { return window->minimize
 
 void btrcShimWindowSetTitle(BtrcShimWindow* window, const char* title) { gtk_window_set_title(GTK_WINDOW(window->window), title); }
 
+static void measureChrome(BtrcShimWindow* window, int width, int height, int* chromeWidth, int* chromeHeight) {
+	bool isMapped = window->mapped || gtk_widget_get_mapped(window->window);
+	if (isMapped) {
+		/* Never mutate gtk_widget_set_size_request on a live mapped surface:
+		 * probing huge sizes on Wayland/AdwWindow blanks the mapped surface. */
+		syncChromeFromAllocation(window);
+		if (!window->chromeMeasured) {
+			int headerMin = 0;
+			int headerNat = 0;
+			gtk_widget_measure(window->header, GTK_ORIENTATION_VERTICAL, -1, &headerMin, &headerNat, NULL, NULL);
+			window->chromeWidth = 0;
+			window->chromeHeight = headerNat > headerMin ? headerNat : headerMin;
+			window->chromeMeasured = true;
+		}
+	} else if (!window->chromeMeasured) {
+		int probeW = width > 512 ? width : 512;
+		int probeH = height > 512 ? height : 512;
+		if (probeW < window->minimumWidth) { probeW = window->minimumWidth; }
+		if (probeH < window->minimumHeight) { probeH = window->minimumHeight; }
+		int probedW = 0;
+		int probedH = 0;
+		gtk_widget_set_size_request(window->content, probeW, probeH);
+		gtk_widget_measure(window->window, GTK_ORIENTATION_HORIZONTAL, -1, &probedW, NULL, NULL, NULL);
+		gtk_widget_measure(window->window, GTK_ORIENTATION_VERTICAL, -1, &probedH, NULL, NULL, NULL);
+		gtk_widget_set_size_request(window->content, window->minimumWidth, window->minimumHeight);
+		int cw = probedW - probeW;
+		int ch = probedH - probeH;
+		window->chromeWidth = cw > 0 ? cw : 0;
+		window->chromeHeight = ch > 0 ? ch : 0;
+		window->chromeMeasured = true;
+	}
+	*chromeWidth = window->chromeWidth;
+	*chromeHeight = window->chromeHeight;
+}
+
 /* The size asked for is the content's. The window adds its header bar and,
- * where the display does not composite, its drawn border: what GTK adds
- * around a content too large for anything else to matter. */
+ * where the display does not composite, its drawn border. On a mapped window
+ * we compute chrome from the live widget allocation without probing the
+ * content's size request, and keep cached dimensions synced to the actual
+ * compositor-allocated content size. */
 void btrcShimWindowSetSize(BtrcShimWindow* window, int width, int height) {
-	enum { PROBE = 16384 };
-	int probedWidth = 0;
-	int probedHeight = 0;
-	gtk_widget_set_size_request(window->content, PROBE, PROBE);
-	gtk_widget_measure(window->window, GTK_ORIENTATION_HORIZONTAL, -1, &probedWidth, NULL, NULL, NULL);
-	gtk_widget_measure(window->window, GTK_ORIENTATION_VERTICAL, -1, &probedHeight, NULL, NULL, NULL);
-	gtk_widget_set_size_request(window->content, window->minimumWidth, window->minimumHeight);
-	window->width = width;
-	window->height = height;
-	gtk_window_set_default_size(GTK_WINDOW(window->window), width + probedWidth - PROBE, height + probedHeight - PROBE);
+	if (window == NULL || width <= 0 || height <= 0) { return; }
+	int chromeWidth = 0;
+	int chromeHeight = 0;
+	measureChrome(window, width, height, &chromeWidth, &chromeHeight);
+	bool isMapped = window->mapped || gtk_widget_get_mapped(window->window);
+	gtk_window_set_default_size(GTK_WINDOW(window->window), width + chromeWidth, height + chromeHeight);
+	if (isMapped) {
+		int allocW = gtk_widget_get_width(window->content);
+		int allocH = gtk_widget_get_height(window->content);
+		if (allocW > 0 && allocH > 0) {
+			window->width = allocW;
+			window->height = allocH;
+		}
+	} else {
+		window->width = width;
+		window->height = height;
+	}
 }
 
 void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height) {

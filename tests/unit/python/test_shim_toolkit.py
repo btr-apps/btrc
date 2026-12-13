@@ -405,3 +405,124 @@ def test_dispatcher_init_takes_the_linked_in_toolkit(dispatcher):
     result = run(dispatcher, "init")
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["PASS: init without a choice takes the linked-in toolkit"]
+
+
+def test_gtk_set_size_avoids_mapped_probe_and_keeps_allocated_dimensions(tmp_path):
+    """btrc#317: GTK4 btrcShimWindowSetSize must not probe size_request on a mapped window."""
+    src = (NATIVE / "Toolkits/GTK/Window.c").read_text(encoding="utf-8")
+    sync_fn = src[src.index("static void syncChromeFromAllocation") : src.index("static void onMap")]
+    set_size_fns = src[src.index("static void measureChrome") : src.index("void btrcShimWindowSetMinimumSize")]
+    assert "16384" not in set_size_fns
+    harness = f"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+typedef struct GtkWidget {{
+    int width;
+    int height;
+    int reqWidth;
+    int reqHeight;
+    int mapped;
+}} GtkWidget;
+typedef GtkWidget GtkWindow;
+typedef int gboolean;
+typedef enum {{ GTK_ORIENTATION_HORIZONTAL, GTK_ORIENTATION_VERTICAL }} GtkOrientation;
+#define GTK_WINDOW(w) ((GtkWindow*)(w))
+static int sizeRequestCalls = 0;
+static int maxRequestedWidth = 0;
+static int maxRequestedHeight = 0;
+static int lastDefaultWidth = 0;
+static int lastDefaultHeight = 0;
+static int chromeW = 0;
+static int chromeH = 46;
+static int gtk_widget_get_width(GtkWidget* w) {{ return w->width; }}
+static int gtk_widget_get_height(GtkWidget* w) {{ return w->height; }}
+static gboolean gtk_widget_get_mapped(GtkWidget* w) {{ return w->mapped; }}
+static void gtk_widget_set_size_request(GtkWidget* w, int width, int height) {{
+    sizeRequestCalls++;
+    if (width > maxRequestedWidth) {{ maxRequestedWidth = width; }}
+    if (height > maxRequestedHeight) {{ maxRequestedHeight = height; }}
+    w->reqWidth = width;
+    w->reqHeight = height;
+}}
+static GtkWidget* g_content = NULL;
+static void gtk_widget_measure(GtkWidget* w, GtkOrientation orientation, int forSize, int* minimum, int* natural, int* minBase, int* natBase) {{
+    (void)w; (void)forSize; (void)minBase; (void)natBase;
+    if (orientation == GTK_ORIENTATION_HORIZONTAL) {{
+        int v = g_content->reqWidth + chromeW;
+        if (minimum) {{ *minimum = v; }}
+        if (natural) {{ *natural = v; }}
+    }} else {{
+        int v = g_content->reqHeight + chromeH;
+        if (minimum) {{ *minimum = v; }}
+        if (natural) {{ *natural = v; }}
+    }}
+}}
+static void gtk_window_set_default_size(GtkWindow* w, int width, int height) {{
+    (void)w;
+    lastDefaultWidth = width;
+    lastDefaultHeight = height;
+}}
+typedef struct BtrcShimWindow {{
+    GtkWidget* window;
+    GtkWidget* header;
+    GtkWidget* content;
+    bool mapped;
+    int width;
+    int height;
+    int minimumWidth;
+    int minimumHeight;
+    int chromeWidth;
+    int chromeHeight;
+    bool chromeMeasured;
+}} BtrcShimWindow;
+{sync_fn}
+{set_size_fns}
+int main(void) {{
+    GtkWidget top = {{0, 0, 0, 0, 0}};
+    GtkWidget header = {{0, 0, 0, 46, 0}};
+    GtkWidget content = {{0, 0, 0, 0, 0}};
+    g_content = &content;
+    BtrcShimWindow win = {{&top, &header, &content, false, 640, 480, 320, 240, 0, 0, false}};
+
+    /* 1. Unmapped initial sizing measures chrome with a modest probe (never 16384) and restores minimums. */
+    btrcShimWindowSetSize(&win, 520, 400);
+    assert(maxRequestedWidth <= 1024 && maxRequestedHeight <= 1024);
+    assert(content.reqWidth == 320 && content.reqHeight == 240);
+    assert(lastDefaultWidth == 520 && lastDefaultHeight == 446);
+    assert(win.width == 520 && win.height == 400);
+
+    /* 2. Mapped under a kiosk/tiling compositor (1280x720 window, 1280x674 content): zero size_request mutation, live dims preserved. */
+    sizeRequestCalls = 0;
+    top.mapped = 1;
+    top.width = 1280;
+    top.height = 720;
+    content.width = 1280;
+    content.height = 674;
+    win.mapped = true;
+    win.width = 1280;
+    win.height = 674;
+    btrcShimWindowSetSize(&win, 520, 340);
+    assert(sizeRequestCalls == 0);
+    assert(lastDefaultWidth == 520 && lastDefaultHeight == 386);
+    assert(win.width == 1280 && win.height == 674);
+    puts("PASS: gtk setSize avoids mapped probe");
+    return 0;
+}}
+"""
+    source = tmp_path / "gtk_set_size_317.c"
+    binary = tmp_path / "gtk_set_size_317"
+    source.write_text(harness, encoding="utf-8")
+    cc = shlex.split(os.environ.get("CC", "cc"))
+    compiled = subprocess.run(
+        [*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic-errors", str(source), "-o", str(binary)],
+        capture_output=True,
+        text=True,
+        timeout=C_COMPILE_TIMEOUT,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+    ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=TOOL_TIMEOUT)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.strip() == "PASS: gtk setSize avoids mapped probe"
+

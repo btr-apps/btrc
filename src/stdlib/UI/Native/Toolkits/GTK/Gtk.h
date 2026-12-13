@@ -58,6 +58,9 @@ struct BtrcShimWindow {
 	int height;
 	int minimumWidth;
 	int minimumHeight;
+	int chromeWidth;
+	int chromeHeight;
+	bool chromeMeasured;
 	/* The display link (Window.c): whether it runs, the frame clock's tick
 	 * callback before the GPU surface exists, and the GPU surface's frames
 	 * thread after. That thread reads the refresh rate in millihertz and the
