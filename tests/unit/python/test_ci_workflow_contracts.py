@@ -29,7 +29,7 @@ from tiers import TierManifest
 WORKFLOWS = REPO / ".github/workflows"
 UPLOAD_ARTIFACT = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
 # Every repository that takes local passes reads them through this one workflow, pinned by commit.
-LOCAL_PASSES = "btr-apps/btrci/.github/workflows/local-passes.yml@46bebec22a3affc1be02f115640488afdbbcf31a"
+LOCAL_PASSES = "btr-apps/btrci/.github/workflows/local-passes.yml@304ea1ab1134494da391ceaa9e8981959cedb5e7"
 SETUP_NODE = "actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e"
 SKIP_REPORTS = "build/skip-report*.json"
 

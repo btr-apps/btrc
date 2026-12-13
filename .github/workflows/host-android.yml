@@ -400,7 +400,7 @@ jobs:
   # `local/<platform>/<job>` contexts whose latest status, from the
   # repository's owner, is a success.
   local:
-    uses: btr-apps/btrci/.github/workflows/local-passes.yml@46bebec22a3affc1be02f115640488afdbbcf31a
+    uses: btr-apps/btrci/.github/workflows/local-passes.yml@304ea1ab1134494da391ceaa9e8981959cedb5e7
     permissions:
       statuses: read
 
