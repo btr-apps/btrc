@@ -7,15 +7,18 @@
 //! only the units it changed before the link. A failed build prints its
 //! diagnostics and the session keeps watching.
 
+import Library.Core.Time.Timer;
 import Library.System.FileSystem;
 import Library.System.FileSystem.FileWatcher;
+import Library.System.Process.ChildProcess;
+import Library.System.Process.Command;
 import Library.System.Terminal.Console;
 
 import ./BuildPlanner.btrc;
 import ./BuildRunner.btrc;
 import ./WorkspaceManifest.btrc;
 
-/// Watches a workspace and rebuilds on change.
+/// Watches a workspace and rebuilds (and optionally restarts a live process) on change.
 class WatchSession {
 	private string manifestPath;
 	private string rootDir;
@@ -23,13 +26,21 @@ class WatchSession {
 	private Vector<string> bins;
 	private BuildOptions opts;
 	private int debounceMs;
+	private bool runBinary;
+	private Vector<string> runArgs;
+	private int stopGraceMs;
+	private BackgroundProcess? runningChild;
+	private string runningBinName;
 	private WorkspaceManifest manifest;
 	private OutputStyle style;
 
 	/// Prepares to watch the workspace of `manifest`, rebuilding `bins` (all when empty).
 	///
 	/// @param debounceMs quiet time after the last change before a rebuild starts
-	public WatchSession(WorkspaceManifest manifest, Vector<string> bins, BuildOptions opts, int debounceMs) {
+	/// @param runBinary when true, launches the single watched binary and restarts it after every successful rebuild
+	/// @param runArgs extra arguments appended after `[bin.*].args` when `runBinary` is true
+	/// @param stopGraceMs grace period in milliseconds before SIGKILL when stopping a running process
+	public WatchSession(WorkspaceManifest manifest, Vector<string> bins, BuildOptions opts, int debounceMs, bool runBinary = false, Vector<string> runArgs = [], int stopGraceMs = 1500) {
 		self.manifest = manifest;
 		self.manifestPath = manifest.manifestPath;
 		self.rootDir = manifest.rootDir;
@@ -39,6 +50,11 @@ class WatchSession {
 		self.opts = opts;
 		self.opts.forceModuleUnits = true;
 		self.debounceMs = debounceMs < 0 ? 0 : debounceMs;
+		self.runBinary = runBinary;
+		self.runArgs = runArgs;
+		self.stopGraceMs = stopGraceMs < 0 ? 0 : stopGraceMs;
+		self.runningChild = null;
+		self.runningBinName = "";
 		self.style = OutputStyle();
 	}
 
@@ -77,6 +93,61 @@ class WatchSession {
 		return paths;
 	}
 
+	private void pollChild() {
+		BackgroundProcess? child = self.runningChild;
+		if (child == null) { return; }
+		try {
+			if (!child.running()) {
+				Console.log(self.style.dim(f"Exited {self.runningBinName} (code {child.code()})"));
+				Console.flush();
+				self.runningChild = null;
+			}
+		} catch (string ignoredError) {
+			self.runningChild = null;
+		}
+	}
+
+	private void stopChild() {
+		BackgroundProcess? child = self.runningChild;
+		if (child == null) { return; }
+		self.runningChild = null;
+		try {
+			child.stop(self.stopGraceMs);
+		} catch (string ignoredError) {
+			// Child already exited or could not be signaled during shutdown.
+		}
+	}
+
+	private void startChild(bool restart) {
+		if (!self.runBinary || self.bins.isEmpty()) { return; }
+		string binName = self.bins.get(0);
+		BinTarget? bin = self.manifest.findBin(binName);
+		if (bin == null) {
+			Console.error(self.style.red(f"btrc-build: cannot run '{binName}': target removed from manifest"));
+			Console.flushError();
+			return;
+		}
+		self.stopChild();
+		try {
+			BuildPlanner planner = BuildPlanner(self.manifest, Toolchain.discover());
+			int jobs = planner.resolveJobs(self.opts.jobs);
+			CompileTargetPlan plan = planner.planBinary(bin, self.opts, jobs);
+			ProcessCommand runCmd = planner.planRunBinary(bin, plan.outputBin, self.runArgs);
+			if (self.opts.verbose) {
+				Console.log(self.style.dim(f"+ {runCmd.render()}"));
+			}
+			BackgroundProcess child = BackgroundProcess.start(runCmd.executable, runCmd.args, environment=runCmd.envStrings(), unsetEnvironment=runCmd.unsetEnv, cwd=runCmd.cwd, stdout=COMMAND_OUTPUT_STREAM, stderr=COMMAND_OUTPUT_STREAM, stdinMode=CHILD_STDIN_NULL, killOnDrop=true);
+			self.runningChild = child;
+			self.runningBinName = bin.name;
+			string verb = restart ? "Restarted" : "Started";
+			Console.log(self.style.cyan(f"{verb} {bin.name} (pid {child.pid()})"));
+			Console.flush();
+		} catch (string error) {
+			Console.error(self.style.red(f"btrc-build: failed to start {bin.name}: {error}"));
+			Console.flushError();
+		}
+	}
+
 	private bool build(string label, long long startedMs) {
 		BuildRunner runner = BuildRunner(self.manifest, Toolchain.discover());
 		bool ok = false;
@@ -109,10 +180,12 @@ class WatchSession {
 		}
 		FileWatcher watcher = FileWatcher.open(self.rootDir, 10);
 		bool lastOk = self.build("Initial build", MonotonicClock.milliseconds());
+		if (lastOk && self.runBinary) { self.startChild(false); }
 		Console.log(self.style.dim(f"Watching {self.rootDir} (Ctrl-C stops)"));
 		Console.flush();
 		int rebuilds = 0;
 		while (maxRebuilds <= 0 || rebuilds < maxRebuilds) {
+			self.pollChild();
 			Vector<string> changed = self.relevantPaths(watcher.poll(1000));
 			if (changed.isEmpty()) { continue; }
 			long long firstSeen = MonotonicClock.milliseconds();
@@ -139,7 +212,19 @@ class WatchSession {
 			Console.log(self.style.cyan(f"Changed {first}{more}"));
 			Console.flush();
 			lastOk = self.build("Rebuilt", firstSeen);
+			if (lastOk && self.runBinary) { self.startChild(true); }
 			rebuilds++;
+		}
+		if (self.runBinary) {
+			BackgroundProcess? finalChild = self.runningChild;
+			if (finalChild != null) {
+				try {
+					finalChild.waitUntil(MonotonicClock.deadlineAfter(500LL));
+				} catch (string ignoredError) {
+					// Proceed directly to stopChild below.
+				}
+			}
+			self.stopChild();
 		}
 		watcher.close();
 		return lastOk ? 0 : 1;

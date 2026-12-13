@@ -90,9 +90,11 @@ class BtrcBuildCLI {
 
 		CLISpec watchCmd = CLISpec("watch", "Build, then rebuild with module units whenever a source changes");
 		watchCmd.flag("--release", "Build with release optimization (-O2, no debug info; the default is -O0 -g, with -O1 for hot units)");
+		watchCmd.flag("--run", "Run the built binary and restart it after every successful rebuild", "-r");
 		watchCmd.option("--target", "TRIPLE", "Compilation target triple");
 		watchCmd.option("--jobs", "N", "Maximum parallel build jobs", "-j");
 		watchCmd.option("--debounce", "MS", "Quiet time after the last change before rebuilding (default 50)");
+		watchCmd.option("--grace", "MS", "Grace period in milliseconds before killing a running binary on restart (default 1500)");
 		watchCmd.option("--max-rebuilds", "N", "Stop after N rebuilds (default: run until interrupted)");
 		watchCmd.flag("--verbose", "Print commands as they execute", "-v");
 		watchCmd.positional("bin_name", "Binary target name(s) to rebuild; omit to rebuild all", false);
@@ -145,13 +147,13 @@ class BtrcBuildCLI {
 		return value;
 	}
 
-	/// Counts trailing arguments passed after a literal `--` separator in a `task` invocation.
-	class int countTaskExtraArgs(Vector<string> rawArgs) {
-		bool inTask = false;
+	/// Counts trailing arguments passed after a literal `--` separator in a subcommand invocation.
+	class int countSubcommandExtraArgs(Vector<string> rawArgs, string subcommandName) {
+		bool inSubcommand = false;
 		int i = 0;
 		while (i < rawArgs.length) {
 			string tok = rawArgs.get(i);
-			if (!inTask) {
+			if (!inSubcommand) {
 				if (tok == "--manifest" || tok == "-m" || tok == "--dir" || tok == "-C") {
 					i = i + 2;
 					continue;
@@ -160,7 +162,7 @@ class BtrcBuildCLI {
 					i++;
 					continue;
 				}
-				if (tok == "task") { inTask = true; }
+				if (tok == subcommandName) { inSubcommand = true; }
 				i++;
 				continue;
 			}
@@ -218,7 +220,7 @@ class BtrcBuildCLI {
 				return runner.cmdClean(sub.flag("all"), sub.flag("dry-run"), sub.flag("verbose"));
 			}
 			if (parsed.command == "task") {
-				int extraCount = BtrcBuildCLI.countTaskExtraArgs(cliArgs.values);
+				int extraCount = BtrcBuildCLI.countSubcommandExtraArgs(cliArgs.values, "task");
 				int splitAt = sub.positionals.length - extraCount;
 				if (splitAt <= 0) {
 					Console.error("btrc-build: missing required argument: task_name");
@@ -280,7 +282,35 @@ class BtrcBuildCLI {
 				opts.target = sub.option("target");
 				opts.jobs = BtrcBuildCLI.parseJobsFlag(sub);
 				opts.verbose = sub.flag("verbose");
-				WatchSession session = WatchSession(manifest, sub.positionals, opts, BtrcBuildCLI.parseCountOption(sub, "debounce", 50));
+				bool runBinary = sub.flag("run");
+				int extraCount = BtrcBuildCLI.countSubcommandExtraArgs(cliArgs.values, "watch");
+				int splitAt = sub.positionals.length - extraCount;
+				Vector<string> binNames = splitAt > 0 ? sub.positionals.slice(0, splitAt) : [];
+				Vector<string> runArgs = extraCount > 0 ? sub.positionals.slice(splitAt, sub.positionals.length) : [];
+				if (extraCount > 0 && !runBinary) {
+					Console.error("btrc-build: extra arguments after '--' in 'watch' require --run");
+					return 2;
+				}
+				if (runBinary) {
+					if (binNames.isEmpty()) {
+						if (manifest.bins.length == 1) {
+							binNames.push(manifest.bins.get(0).name);
+						} else {
+							Console.error("btrc-build: watch --run requires a binary name when the manifest declares 0 or multiple binaries");
+							return 2;
+						}
+					} else if (binNames.length > 1) {
+						Console.error("btrc-build: watch --run accepts a single binary name");
+						return 2;
+					}
+					if (manifest.findBin(binNames.get(0)) == null) {
+						Console.error(f"btrc-build: unknown binary target '{binNames.get(0)}' (run 'btrc-build list' to inspect declared targets)");
+						return 1;
+					}
+				}
+				int debounceMs = BtrcBuildCLI.parseCountOption(sub, "debounce", 50);
+				int graceMs = BtrcBuildCLI.parseCountOption(sub, "grace", 1500);
+				WatchSession session = WatchSession(manifest, binNames, opts, debounceMs, runBinary, runArgs, graceMs);
 				return session.run(BtrcBuildCLI.parseCountOption(sub, "max-rebuilds", 0));
 			}
 			Console.error(f"btrc-build: unknown command '{parsed.command}'");

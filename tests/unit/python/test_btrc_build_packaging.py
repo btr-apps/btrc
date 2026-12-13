@@ -17,11 +17,13 @@ Covers:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import plistlib
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -638,6 +640,109 @@ def test_watch_rebuilds_debounces_and_survives_a_failed_build(btrc_build, tmp_pa
     assert (
         subprocess.run([str(binary)], capture_output=True, text=True, timeout=RUN_TIMEOUT).stdout.strip() == "value 6"
     )
+
+
+@pytest.mark.skipif(not (MAC or LINUX), reason="watch --run needs a file watcher and POSIX signals")
+def test_watch_run_restarts_live_process_and_forwards_args(btrc_build, tmp_path):
+    multi_ws = _minimal_workspace(tmp_path / "ws-multi", "")
+    bad_omit = _run(btrc_build, ["watch", "--run"], multi_ws)
+    assert bad_omit.returncode == 2
+    assert "requires a binary name" in bad_omit.stderr
+
+    workspace = tmp_path / "ws-run"
+    _write_text(
+        workspace / "btrc.toml",
+        'manifest-version = 1\n\n[package]\nname = "watch_run_app"\n\n[bin.app]\nentry = "App.btrc"\n',
+    )
+    _write_text(workspace / "Value.btrc", "class Value {\n\tclass int get() { return 1; }\n}\n")
+    _write_text(
+        workspace / "App.btrc",
+        """import Library.Core.Time.Timer;
+import Library.System.Terminal.Console;
+
+import ./Value.btrc;
+
+int main(Vector<string> args) {
+\tConsole.log(f"live value={Value.get()} args={args.join(",")}");
+\tConsole.flush();
+\tTimer.sleepMillis(30000);
+\treturn 0;
+}
+""",
+    )
+
+    def _pid_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def _extract_pid(line: str) -> int:
+        match = re.search(r"\(pid (\d+)\)", line)
+        assert match is not None, line
+        return int(match.group(1))
+
+    # Misuse checks: `--` without `--run` and multiple binary names with `--run`.
+    bad_extra = _run(btrc_build, ["watch", "app", "--", "--tag", "x"], workspace)
+    assert bad_extra.returncode == 2
+    assert "require --run" in bad_extra.stderr
+    bad_multi = _run(btrc_build, ["watch", "--run", "app", "other"], workspace)
+    assert bad_multi.returncode == 2
+    assert "single binary name" in bad_multi.stderr
+
+    def _wait_seen(text: str) -> str:
+        for line in watch.lines:
+            if text in line:
+                return line
+        return watch.wait_for(text)
+
+    # Omit `app` to verify sole-binary auto-selection and `--` arg forwarding.
+    watch = WatchProcess(
+        btrc_build,
+        workspace,
+        ["--run", "--max-rebuilds", "3", "--debounce", "500", "--grace", "500", "--", "--tag", "hot"],
+    )
+    pids: list[int] = []
+    try:
+        started_line = _wait_seen("Started app (pid ")
+        p1 = _extract_pid(started_line)
+        pids.append(p1)
+        _wait_seen("Watching")
+        _wait_seen("live value=1 args=--tag,hot")
+
+        # Edit source -> rebuilds incrementally, stops p1, and starts p2.
+        (workspace / "Value.btrc").write_text("class Value {\n\tclass int get() { return 2; }\n}\n")
+        restarted_line = watch.wait_for("Restarted app (pid ")
+        p2 = _extract_pid(restarted_line)
+        pids.append(p2)
+        assert p2 != p1
+        _wait_seen("live value=2 args=--tag,hot")
+        assert not _pid_alive(p1), f"previous watched process {p1} was not stopped on restart"
+
+        # Broken edit keeps watching and leaves the healthy p2 running.
+        (workspace / "Value.btrc").write_text("class Value {\n\tclass int get() { return ; }\n")
+        watch.wait_for("failed after")
+        assert _pid_alive(p2), f"healthy process {p2} should remain running across a failed rebuild"
+
+        # Recovery edit replaces p2 with p3, and session exit stops p3 cleanly.
+        (workspace / "Value.btrc").write_text("class Value {\n\tclass int get() { return 3; }\n}\n")
+        restarted_line_2 = watch.wait_for("Restarted app (pid ")
+        p3 = _extract_pid(restarted_line_2)
+        pids.append(p3)
+        assert p3 != p2
+        _wait_seen("live value=3 args=--tag,hot")
+        assert watch.finish() == 0
+        assert not _pid_alive(p2), f"previous process {p2} survived recovery restart"
+        assert not _pid_alive(p3), f"final watched process {p3} was not stopped on watch exit"
+    finally:
+        if watch.process.poll() is None:
+            watch.process.kill()
+        for pid in pids:
+            with contextlib.suppress(OSError):
+                os.kill(pid, 9)
 
 
 def _git(repo: Path, *args: str) -> str:
