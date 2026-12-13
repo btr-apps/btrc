@@ -304,7 +304,7 @@ interface IMidiDeviceWatcher {
 	///
 	/// @returns `MIDI_OK` when closed, or `MIDI_BUSY` to retry if a device
 	/// service has taken longer than 250 ms to finish listing
-	MidiStatus close();
+	@blocking(threadWait) MidiStatus close();
 }
 
 /// The outcome of listing devices: the list, or a status and message.

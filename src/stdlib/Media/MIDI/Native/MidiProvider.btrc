@@ -239,6 +239,7 @@ class NativeMidiDeviceWatcher implements IMidiDeviceWatcher {
 		return false;
 	}
 
+	@blocking(threadWait)
 	public MidiStatus close() {
 		if (!self._open) { return MIDI_OK; }
 		self._loop.stop();
