@@ -21,11 +21,7 @@ CONFORMANCE = ROOT / "tests" / "native" / "audio" / "NativeAudioDeviceConformanc
 
 
 def _clean_env() -> dict[str, str]:
-    return {
-        key: value
-        for key, value in os.environ.items()
-        if key not in {"SDKROOT", "DEVELOPER_DIR"}
-    }
+    return {key: value for key, value in os.environ.items() if key not in {"SDKROOT", "DEVELOPER_DIR"}}
 
 
 def _build_and_run_c_harness(tmp_path: Path, compiler: str, *, sanitize: bool) -> str:
@@ -141,9 +137,7 @@ int main(int argc, char **argv) {
 """,
         encoding="utf-8",
     )
-    exe = tmp_path / (
-        "web_audio_san" if sanitize else f"web_audio_{Path(compiler).name}"
-    )
+    exe = tmp_path / ("web_audio_san" if sanitize else f"web_audio_{Path(compiler).name}")
     san = (
         [
             "-fsanitize=address,undefined",
@@ -177,9 +171,7 @@ int main(int argc, char **argv) {
         timeout=60,
     )
     assert built.returncode == 0, built.stderr
-    ran = subprocess.run(
-        [str(exe)], env=_clean_env(), capture_output=True, text=True, timeout=30
-    )
+    ran = subprocess.run([str(exe)], env=_clean_env(), capture_output=True, text=True, timeout=30)
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert ran.stdout == "PASS WebAudioC11\n"
     dumped = subprocess.run(
@@ -195,16 +187,12 @@ int main(int argc, char **argv) {
 
 @pytest.mark.skipif(not HOST_C_COMPILERS, reason="requires GCC or Clang")
 @pytest.mark.parametrize("compiler", HOST_C_COMPILERS)
-def test_web_audio_c11_engine_compiles_and_passes(
-    tmp_path: Path, compiler: str
-) -> None:
+def test_web_audio_c11_engine_compiles_and_passes(tmp_path: Path, compiler: str) -> None:
     worklet_src = _build_and_run_c_harness(tmp_path, compiler, sanitize=False)
     assert "BtrcAudioWorkletProcessor" in worklet_src
 
 
-@pytest.mark.skipif(
-    sys.platform != "darwin", reason="darwin system clang ASan+UBSan verification"
-)
+@pytest.mark.skipif(sys.platform != "darwin", reason="darwin system clang ASan+UBSan verification")
 def test_web_audio_c11_engine_sanitized_darwin(tmp_path: Path) -> None:
     _build_and_run_c_harness(tmp_path, "/usr/bin/clang", sanitize=True)
 
@@ -214,9 +202,7 @@ def test_web_audio_c11_engine_sanitized_darwin(tmp_path: Path) -> None:
     reason="requires C compiler and node",
 )
 def test_web_audio_worklet_processor_js_in_node(tmp_path: Path) -> None:
-    worklet_src = _build_and_run_c_harness(
-        tmp_path, HOST_C_COMPILERS[0], sanitize=False
-    )
+    worklet_src = _build_and_run_c_harness(tmp_path, HOST_C_COMPILERS[0], sanitize=False)
     worklet_file = tmp_path / "btrc_worklet.js"
     worklet_file.write_text(worklet_src, encoding="utf-8")
 
@@ -328,9 +314,7 @@ console.log('PASS WebAudioWorkletJS');
 """,
         encoding="utf-8",
     )
-    ran = subprocess.run(
-        ["node", str(runner)], capture_output=True, text=True, timeout=30
-    )
+    ran = subprocess.run(["node", str(runner)], capture_output=True, text=True, timeout=30)
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert ran.stdout == "PASS WebAudioWorkletJS\n"
 
@@ -352,9 +336,7 @@ def _stub_emscripten_sysroot(root: Path) -> Path:
         "#pragma once\n#define EBUSY 16\n#define ENOTSUP 95\n#define ETIMEDOUT 110\n",
         encoding="utf-8",
     )
-    (inc / "sched.h").write_text(
-        "#pragma once\nint sched_yield(void);\n", encoding="utf-8"
-    )
+    (inc / "sched.h").write_text("#pragma once\nint sched_yield(void);\n", encoding="utf-8")
     (inc / "unistd.h").write_text(
         "#pragma once\n#define _SC_NPROCESSORS_ONLN 84\nlong sysconf(int);\n",
         encoding="utf-8",

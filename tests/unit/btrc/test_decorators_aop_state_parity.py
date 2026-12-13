@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from src.tools.formatter import BtrcFormatter
 from src.runtime.link_plan.native_plan import NativePlanBuilder
+from src.tools.formatter import BtrcFormatter
 from tests.harness.toolchains import HOST_C_COMPILERS
 
 REPOSITORY = Path(__file__).resolve().parents[3]

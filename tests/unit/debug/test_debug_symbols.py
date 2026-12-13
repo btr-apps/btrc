@@ -55,10 +55,7 @@ def test_method_lookup_uses_real_declarations_and_refreshes_after_an_edit(tmp_pa
 def test_generic_names_follow_the_compilers_specialization_spelling(tmp_path):
     path = tmp_path / "Generic.btrc"
     path.write_text(
-        "class Box<T> {\n"
-        "    public int amount() { return 1; }\n"
-        "    public U pick<U>(U item) { return item; }\n"
-        "}\n"
+        "class Box<T> {\n    public int amount() { return 1; }\n    public U pick<U>(U item) { return item; }\n}\n"
     )
     identity = TypeIdentity()
     integer = TypeExpr(base="int")

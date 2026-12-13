@@ -88,9 +88,7 @@ def _interface_files(cache: Path) -> list[bytes]:
     for record in sorted(cache.glob("modules-v1/*/record.txt")):
         lines = record.read_text().split("\n", 3)
         if len(lines) == 4 and lines[3] == "interface-file-v1":
-            files.append(
-                base64.b64decode((record.parent / "unit.c").read_text(), validate=True)
-            )
+            files.append(base64.b64decode((record.parent / "unit.c").read_text(), validate=True))
     return sorted(files)
 
 
@@ -169,9 +167,7 @@ def test_reference_interface_files_are_well_formed(tmp_path, request):
         count = _varint(names, at)
         keys = []
         for _ in range(count):
-            kind, name, ordinal, node_offset, node_length, position_offset = (
-                _varint(names, at) for _ in range(6)
-            )
+            kind, name, ordinal, node_offset, node_length, position_offset = (_varint(names, at) for _ in range(6))
             keys.append((kind, name, ordinal))
             reader = AstBinaryReader(
                 sections[1],

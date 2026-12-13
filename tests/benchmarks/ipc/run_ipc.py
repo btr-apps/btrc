@@ -43,7 +43,20 @@ def build(source: Path, work: Path, btrcc: str | None) -> Path:
     if btrcc:
         command = [btrcc, "--strict-imports", "--target", target_text, "--emit-link-plan", str(plan), str(source)]
     else:
-        command = [sys.executable, "-m", "src.compiler.python.main", str(source), "--strict-imports", "--target", target_text, "--emit-link-plan", str(plan), "--no-cache", "-o", str(generated)]
+        command = [
+            sys.executable,
+            "-m",
+            "src.compiler.python.main",
+            str(source),
+            "--strict-imports",
+            "--target",
+            target_text,
+            "--emit-link-plan",
+            str(plan),
+            "--no-cache",
+            "-o",
+            str(generated),
+        ]
     result = subprocess.run(command, cwd=REPO, env=environment, capture_output=True, text=True, timeout=600)
     if result.returncode != 0:
         raise RuntimeError(result.stderr)
@@ -58,12 +71,21 @@ def build(source: Path, work: Path, btrcc: str | None) -> Path:
     def run(command, **options):
         return subprocess.run(command, **{**options, "env": _environment()})
 
-    NativePlanBuilder(runner=run).build(plan_path=plan, generated_c=generated, output=executable, cc=cc, compile_flags=("-O2", "-DNDEBUG"), link_flags=tuple(linker))
+    NativePlanBuilder(runner=run).build(
+        plan_path=plan,
+        generated_c=generated,
+        output=executable,
+        cc=cc,
+        compile_flags=("-O2", "-DNDEBUG"),
+        link_flags=tuple(linker),
+    )
     return executable
 
 
 def measure(executable: Path, iterations: int) -> tuple[list[list[str]], int]:
-    ran = subprocess.run([str(executable), str(iterations)], capture_output=True, text=True, timeout=600, env=_environment())
+    ran = subprocess.run(
+        [str(executable), str(iterations)], capture_output=True, text=True, timeout=600, env=_environment()
+    )
     if ran.returncode != 0:
         raise RuntimeError(f"{executable.name} {iterations}: exit {ran.returncode}\n{ran.stderr}")
     lines = [line.split("|")[1:] for line in ran.stdout.splitlines() if line.startswith("IPC_BENCH|")]
@@ -103,7 +125,9 @@ def main(arguments: list[str] | None = None) -> int:
             }
             for line in lines:
                 print("|".join(line))
-            print(f"{source.stem}: {(double - single) / options.iterations:.4f} allocations per iteration in the steady state")
+            print(
+                f"{source.stem}: {(double - single) / options.iterations:.4f} allocations per iteration in the steady state"
+            )
     text = json.dumps(report, indent=2) + "\n"
     if options.out:
         options.out.write_text(text)

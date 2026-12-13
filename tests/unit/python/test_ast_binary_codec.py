@@ -56,12 +56,8 @@ def _row(path: Path, elide: bool) -> str:
     if ok and not elide:
         again = _encode(decoded, elide=False)
         renderer = AstCanonicalRenderer.position_free_renderer()
-        ok = again[1:] == (nodes, positions) and renderer.render(
-            decoded
-        ) == renderer.render(program)
-    digests = " ".join(
-        hashlib.sha256(part).hexdigest() for part in (table, nodes, positions)
-    )
+        ok = again[1:] == (nodes, positions) and renderer.render(decoded) == renderer.render(program)
+    digests = " ".join(hashlib.sha256(part).hexdigest() for part in (table, nodes, positions))
     size = len(table) + len(nodes) + len(positions)
     return f"{path} {digests} {size} roundtrip={'ok' if ok else 'FAIL'}"
 

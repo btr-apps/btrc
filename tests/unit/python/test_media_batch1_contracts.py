@@ -17,16 +17,10 @@ FIXTURE = ROOT / "tests" / "unit" / "btrc" / "fixtures" / "MediaBatch1Contracts.
 
 
 def _clean_env() -> dict[str, str]:
-    return {
-        key: value
-        for key, value in os.environ.items()
-        if key not in {"SDKROOT", "DEVELOPER_DIR"}
-    }
+    return {key: value for key, value in os.environ.items() if key not in {"SDKROOT", "DEVELOPER_DIR"}}
 
 
-def _build_from_plan(
-    plan_path: Path, generated_c: Path, output: Path, *, sanitize: bool
-) -> None:
+def _build_from_plan(plan_path: Path, generated_c: Path, output: Path, *, sanitize: bool) -> None:
     plan = json.loads(plan_path.read_text())
     env = _clean_env()
     includes = [f"-I{directory}" for directory in plan.get("include-directories", [])]
@@ -47,11 +41,7 @@ def _build_from_plan(
         if sanitize
         else []
     )
-    c_compiler = (
-        "/usr/bin/clang"
-        if sys.platform == "darwin"
-        else (HOST_C_COMPILERS[0] if HOST_C_COMPILERS else "cc")
-    )
+    c_compiler = "/usr/bin/clang" if sys.platform == "darwin" else (HOST_C_COMPILERS[0] if HOST_C_COMPILERS else "cc")
     cxx_compiler = "/usr/bin/clang++" if sys.platform == "darwin" else "c++"
     units = [
         {"path": str(generated_c), "language": "c", "standard": "c11"},
@@ -63,11 +53,7 @@ def _build_from_plan(
         lang = unit.get("language", "c")
         std = unit.get("standard") or ("c11" if lang in ("c", "objc") else "c++17")
         compiler = cxx_compiler if lang in ("cpp", "c++", "objcxx") else c_compiler
-        extra = (
-            ["-fobjc-arc"]
-            if lang in ("objc", "objcxx") or src.suffix in (".m", ".mm")
-            else []
-        )
+        extra = ["-fobjc-arc"] if lang in ("objc", "objcxx") or src.suffix in (".m", ".mm") else []
         obj = output.parent / f"batch1_{index}.o"
         built = subprocess.run(
             [
@@ -95,11 +81,7 @@ def _build_from_plan(
     for fw in plan.get("frameworks", []):
         name = fw if isinstance(fw, str) else fw["name"]
         frameworks.extend(["-framework", name])
-    linker = (
-        cxx_compiler
-        if plan.get("linker-language") in ("cpp", "c++", "objcxx")
-        else c_compiler
-    )
+    linker = cxx_compiler if plan.get("linker-language") in ("cpp", "c++", "objcxx") else c_compiler
     linked = subprocess.run(
         [
             linker,
@@ -125,9 +107,7 @@ def _build_from_plan(
 def test_media_batch1_contracts(tmp_path: Path, sanitize: bool) -> None:
     generated = tmp_path / "MediaBatch1Contracts.c"
     plan = tmp_path / "MediaBatch1Contracts.json"
-    executable = tmp_path / (
-        "MediaBatch1Contracts-san" if sanitize else "MediaBatch1Contracts"
-    )
+    executable = tmp_path / ("MediaBatch1Contracts-san" if sanitize else "MediaBatch1Contracts")
     transpiled = subprocess.run(
         [
             sys.executable,

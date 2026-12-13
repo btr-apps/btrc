@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from src.runtime.link_plan.native_plan import NativePlanBuilder
 from src.tools.driver.btrc_drive import (
     StdioMcpServer,
     assert_no_jump,
@@ -19,7 +20,6 @@ from src.tools.driver.btrc_drive import (
     compare_pngs,
     evaluate_budgets,
 )
-from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.harness.skips import HOSTED_RUNNERS
 from tests.unit.python.native_import_fixtures import apple_environment
 from tests.unit.python.native_import_fixtures import native_compile as native_compile

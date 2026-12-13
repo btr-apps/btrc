@@ -32,9 +32,7 @@ def test_capture_and_playback_blocks(compiler: str, tmp_path: Path) -> None:
     include = ROOT / "src/stdlib/Media/Audio/Native"
     flags = ["-std=c11", "-pedantic-errors", "-O2", "-Wall", "-Wextra", "-Werror"]
     sanitizers = (
-        [[]]
-        if sys.platform == "darwin"
-        else [[], ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]]
+        [[]] if sys.platform == "darwin" else [[], ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]]
     )
     for sanitizer in sanitizers:
         command = [
@@ -48,9 +46,7 @@ def test_capture_and_playback_blocks(compiler: str, tmp_path: Path) -> None:
             executable,
         ]
         subprocess.run(command, check=True, timeout=60)
-        ran = subprocess.run(
-            [executable], capture_output=True, text=True, check=True, timeout=10
-        )
+        ran = subprocess.run([executable], capture_output=True, text=True, check=True, timeout=10)
         assert ran.stdout == "PASS\n"
         assert ran.stderr == ""
 
@@ -81,8 +77,6 @@ def test_capture_and_playback_blocks_sanitized_darwin(tmp_path: Path) -> None:
     ]
     env = _plain_apple_env()
     subprocess.run(command, env=env, check=True, timeout=60)
-    ran = subprocess.run(
-        [executable], env=env, capture_output=True, text=True, check=True, timeout=10
-    )
+    ran = subprocess.run([executable], env=env, capture_output=True, text=True, check=True, timeout=10)
     assert ran.stdout == "PASS\n"
     assert ran.stderr == ""

@@ -628,7 +628,9 @@ def check(table: RunnerTable, outputs: dict[str, dict[int, bytes]], *, trace_pre
                 if not same:
                     wrong += 1
                     first = first or f"; first [{index}] got {got!r}, model {value!r}"
-            lines.append(f"{'OK  ' if wrong == 0 else 'DIFF'} {name} slot {slot}: {checked - wrong}/{checked} match{first}")
+            lines.append(
+                f"{'OK  ' if wrong == 0 else 'DIFF'} {name} slot {slot}: {checked - wrong}/{checked} match{first}"
+            )
             if tolerance is None:
                 lines.append(f"ULP  {name} slot {slot}: {checked} values, at most {worst} ULP from the host model")
                 if trace_precise:

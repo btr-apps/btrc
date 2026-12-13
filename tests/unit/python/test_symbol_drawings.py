@@ -17,7 +17,9 @@ ROOT = Path(__file__).resolve().parents[3]
 ICONS = ROOT / "src/stdlib/UI/Icons/IconSymbols.btrc"
 TABLE = ROOT / "src/stdlib/UI/Native/SymbolDrawings.c"
 HEADER = ROOT / "src/stdlib/UI/Native/SymbolDrawings.h"
-ENTRY = re.compile(r'symbols\.push\(IconSymbol\("([^"]*)", "([^"]*)", "([^"]*)", (0x[0-9A-Fa-f]+|\d+), "([^"]*)", "([^"]*)"\)\);')
+ENTRY = re.compile(
+    r'symbols\.push\(IconSymbol\("([^"]*)", "([^"]*)", "([^"]*)", (0x[0-9A-Fa-f]+|\d+), "([^"]*)", "([^"]*)"\)\);'
+)
 STRICT = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic"]
 
 
@@ -70,7 +72,9 @@ def generate():
 
 
 def test_the_table_is_generated_from_icon_symbols():
-    assert TABLE.read_text(encoding="utf-8") == generate(), "run: python3 -m tests.unit.python.test_symbol_drawings --write"
+    assert TABLE.read_text(encoding="utf-8") == generate(), (
+        "run: python3 -m tests.unit.python.test_symbol_drawings --write"
+    )
 
 
 def test_the_table_finds_a_drawing_by_any_of_its_names(tmp_path):

@@ -21,8 +21,8 @@ from src.compiler.python.frontend.packages import (
     PackageManifestValidator,
     PackageTarget,
 )
-from src.tools.driver import btrc_drive
 from src.runtime.link_plan.native_plan import NativePlanBuilder, NativePlanError, TargetToolchain
+from src.tools.driver import btrc_drive
 from tests.harness.native import ProviderSources
 from tests.unit.python.dom_host_fixtures import keep_host_services
 

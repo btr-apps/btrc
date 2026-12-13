@@ -26,7 +26,7 @@ import pytest
 from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT
 from tests.targets.android.build import ROWS
-from tests.targets.android.gui import STDLIB_JAVA
+from tests.targets.android.gui import JAVAC_FLAGS, STDLIB_JAVA
 
 ROOT = Path(__file__).resolve().parents[3]
 STRICT = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic-errors"]

@@ -45,9 +45,7 @@ class Page:
         self.tools = tools
 
     def lines(self) -> list[str]:
-        return json.loads(
-            self.tools.evaluate("JSON.stringify(window.btrcLines || [])") or "[]"
-        )
+        return json.loads(self.tools.evaluate("JSON.stringify(window.btrcLines || [])") or "[]")
 
     def wait(self, line: str) -> list[str]:
         """The program's lines once one starts with `line`."""
@@ -56,10 +54,7 @@ class Page:
             printed = self.lines()
             if any(text.startswith(line) for text in printed):
                 return printed
-            if any(
-                text.startswith("stderr:") or text.startswith("FAIL")
-                for text in printed
-            ):
+            if any(text.startswith("stderr:") or text.startswith("FAIL") for text in printed):
                 raise AssertionError(f"the program failed before {line!r}: {printed}")
             time.sleep(0.05)
         raise TimeoutError(f"the program never printed {line!r}: {self.lines()}")
@@ -88,9 +83,7 @@ class Page:
                 )
 
     def click(self, selector: str, count: int = 1) -> None:
-        self.click_at(
-            *self.center(f"document.querySelector({json.dumps(selector)})"), count=count
-        )
+        self.click_at(*self.center(f"document.querySelector({json.dumps(selector)})"), count=count)
 
     def key(self, name: str, code: int) -> None:
         for kind in ("keyDown", "keyUp"):
@@ -138,10 +131,7 @@ def drive(tools: DevTools, url: str) -> None:
     assert len(tree.named("button", "Add")) == 1
     sidebar = tree.named("button", "Sidebar")
     assert len(sidebar) == 1 and prop(sidebar[0], "pressed") == "false"
-    assert (
-        len(tree.named("searchbox", "Search")) == 1
-        or len(tree.named("searchbox", "Search rows")) == 1
-    )
+    assert len(tree.named("searchbox", "Search")) == 1 or len(tree.named("searchbox", "Search rows")) == 1
     more = tree.named("button", "More")
     assert len(more) == 1 and prop(more[0], "hasPopup") == "menu"
     assert len(tree.named("navigation", "Sidebar")) == 1
@@ -151,10 +141,7 @@ def drive(tools: DevTools, url: str) -> None:
     assert len(notes) == 1 and prop(notes[0], "selected") is True
     assert len(tree.named("button", "Close Photos")) == 1
     assert len(tree.named("button", "New tab")) == 1
-    assert (
-        len(tree.named("button", "Details")) == 1
-        and len(tree.named("button", "Remove")) == 1
-    )
+    assert len(tree.named("button", "Details")) == 1 and len(tree.named("button", "Remove")) == 1
     grid = json.loads(
         tools.evaluate(
             "JSON.stringify({rows: document.querySelector('[role=grid]').getAttribute('aria-rowcount'),"
@@ -174,9 +161,7 @@ def drive(tools: DevTools, url: str) -> None:
     tools.send("Input.insertText", {"text": "abc"})
     page.wait("toolbar searched find abc")
     page.click(".btrc-toolbar [data-btrc-item='4']")
-    tools.wait_for(
-        "document.querySelector('.btrc-context-menu [role=menuitem]') !== null"
-    )
+    tools.wait_for("document.querySelector('.btrc-context-menu [role=menuitem]') !== null")
     page.click(".btrc-context-menu [role=menuitem]")
     page.wait("menu chose 90")
 
@@ -200,9 +185,7 @@ def drive(tools: DevTools, url: str) -> None:
     tools.evaluate("window.firstCell = document.querySelector('.btrc-grid tbody td'); void 0")
     page.click(".btrc-grid th button")
     page.wait("table sort name true")
-    tools.wait_for(
-        "document.querySelector('[role=columnheader]').getAttribute('aria-sort') === 'ascending'"
-    )
+    tools.wait_for("document.querySelector('[role=columnheader]').getAttribute('aria-sort') === 'ascending'")
     # The accessible header keeps focus. Return sorts again, without activating the selected row.
     assert tools.evaluate("document.activeElement === document.querySelector('.btrc-grid th button')")
     page.key("Enter", 13)
@@ -216,9 +199,7 @@ def drive(tools: DevTools, url: str) -> None:
     page.wait("table activated 2")
     tools.wait_for("""document.activeElement.matches('.btrc-grid tbody input[type="text"]')""")
     tools.send("Input.insertText", {"text": "Renamed"})
-    tools.evaluate(
-        f"document.querySelector('.btrc-grid').scrollTop = {FAR_ROW * ROW_HEIGHT}"
-    )
+    tools.evaluate(f"document.querySelector('.btrc-grid').scrollTop = {FAR_ROW * ROW_HEIGHT}")
     page.wait("table edited 2 name Renamed")
     tools.wait_for("!document.querySelector('[role=grid]').hasAttribute('aria-activedescendant')")
     assert tools.evaluate("""!document.querySelector('.btrc-grid tbody input[type="text"]')""")
@@ -233,9 +214,7 @@ def drive(tools: DevTools, url: str) -> None:
     # The tabs: select one, close another, add one.
     page.click("[role=tab][data-tab='2']")
     page.wait("tabs selected photos")
-    tools.wait_for(
-        "document.querySelector(\"[role=tab][data-tab='2']\").getAttribute('aria-selected') === 'true'"
-    )
+    tools.wait_for("document.querySelector(\"[role=tab][data-tab='2']\").getAttribute('aria-selected') === 'true'")
     # Drag Photos before Notes. The strip, selected page and program must agree.
     tools.evaluate(
         """(() => {
@@ -264,9 +243,7 @@ def drive(tools: DevTools, url: str) -> None:
     page.click_button("Details")
     page.wait("popover shown true")
     tools.wait_for("document.querySelector('.btrc-popover').matches(':popover-open')")
-    assert tools.evaluate(
-        "document.querySelector('.btrc-popover').textContent.includes('Row details')"
-    )
+    assert tools.evaluate("document.querySelector('.btrc-popover').textContent.includes('Row details')")
     page.click_at(1080, 780)
     page.wait("popover dismissed by person true")
     tools.wait_for("!document.querySelector('.btrc-popover').matches(':popover-open')")
@@ -321,18 +298,13 @@ def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, comp
 
     report = program.run(devtools=drive)
     output = list(report.output)
-    failures = [
-        line for line in output if line.startswith("FAIL") or line.startswith("stderr:")
-    ]
+    failures = [line for line in output if line.startswith("FAIL") or line.startswith("stderr:")]
     assert report.error is None and report.status == 0 and not failures, (
         report.error,
         output,
     )
 
-    assert (
-        report.line("available")
-        == "toolbar true split true tabs true table true popover true dialog true"
-    )
+    assert report.line("available") == "toolbar true split true tabs true table true popover true dialog true"
     # Each event reached its handler once, with the item's string id.
     for line in (
         "toolbar pressed add",
@@ -360,9 +332,7 @@ def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, comp
     assert [line for line in output if line.startswith("table selection ")] == ["table selection 2"]
     # Setters raise nothing: selecting a sidebar item, a sort, a tab and sizing panes from the program printed no event.
     assert not any(
-        line.startswith("split selected library")
-        or line.startswith("tabs selected drafts")
-        for line in output
+        line.startswith("split selected library") or line.startswith("tabs selected drafts") for line in output
     )
 
     # The data source was asked for the rows near the top and near row 50,000, never the rows between.
@@ -378,15 +348,12 @@ def test_web_composite_views_from_btrc_take_a_persons_input(tmp_path: Path, comp
     for run in runs:
         first, last = (int(part) for part in run.split("-"))
         near_top = last < 200
-        near_far = FAR_ROW - 200 <= first and last <= FAR_ROW + 200
+        near_far = first >= FAR_ROW - 200 and last <= FAR_ROW + 200
         assert near_top or near_far, (run, runs)
     assert any(int(run.split("-")[1]) < 200 for run in runs) and any(
         int(run.split("-")[0]) >= FAR_ROW - 200 for run in runs
     ), runs
 
     # Closing the window closed the toolbar, the split layout, the dialog and the views in its panes, and hid the popover.
-    assert (
-        report.line("closed")
-        == "toolbar true split true dialog true table true tabs true popover shown false"
-    )
+    assert report.line("closed") == "toolbar true split true dialog true table true tabs true popover shown false"
     print(f"REPORT web composites from BTRC: {report.line('table asked')}")

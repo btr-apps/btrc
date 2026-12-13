@@ -231,7 +231,12 @@ SURFACE: dict[str, list[tuple[str, str, str, tuple[str, ...]]]] = {
         ("public", "void", "draw", ("GPURenderPipeline", "int", "int", "GPUArguments")),
         ("public", "void", "drawRange", ("GPURenderPipeline", "int", "int", "int", "int", "GPUArguments")),
         ("public", "void", "drawIndexed", ("GPURenderPipeline", "int", "int", "int", "int", "GPUArguments")),
-        ("public", "void", "drawIndexedRange", ("GPURenderPipeline", "int", "int", "int", "int", "int", "GPUArguments")),
+        (
+            "public",
+            "void",
+            "drawIndexedRange",
+            ("GPURenderPipeline", "int", "int", "int", "int", "int", "GPUArguments"),
+        ),
         ("public", "void", "drawIndirect", ("GPURenderPipeline", "IGPUBuffer", "long", "int", "GPUArguments")),
         (
             "public",

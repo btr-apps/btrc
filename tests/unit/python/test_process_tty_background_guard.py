@@ -154,9 +154,7 @@ def test_background_shell_and_process_avoid_sigttin_on_controlling_tty(
     assert "FGSHELL|0|fgshell:interactive-line" in lines, output
 
 
-@pytest.mark.skipif(
-    not sys.platform.startswith(("linux", "darwin")), reason="requires POSIX shell"
-)
+@pytest.mark.skipif(not sys.platform.startswith(("linux", "darwin")), reason="requires POSIX shell")
 @pytest.mark.skipif(C_COMPILER is None, reason="requires a hosted C11 compiler")
 def test_shell_still_inherits_non_tty_piped_stdin(tmp_path: Path) -> None:
     pipe_exe = _build(tmp_path, "pipe_inherit", PIPE_PROGRAM)

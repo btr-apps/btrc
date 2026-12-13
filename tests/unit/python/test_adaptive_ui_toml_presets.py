@@ -38,7 +38,6 @@ from src.compiler.python.frontend.packages import PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.harness.native import stub_sysroot
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TRANSPILE_TIMEOUT
-from tests.unit.python.dom_host_fixtures import keep_host_services
 
 REPO = Path(__file__).resolve().parents[3]
 DECL_DIR = REPO / "src" / "stdlib" / "UI" / "Declarative"
