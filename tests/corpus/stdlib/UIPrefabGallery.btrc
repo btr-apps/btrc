@@ -1,0 +1,86 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Reactive.StateCell;
+import Library.UI.Declarative;
+import Library.UI.Native.ViewportMetrics;
+
+class TitleIndex implements IGalleryTitles {
+	public int reads = 0;
+	public int length = 100000;
+	public int count() { return self.length; }
+
+	public string title(int index) {
+		self.reads++;
+		if (index < 0 || index >= self.length) { throw "Invalid title index"; }
+		return index == 99999 ? "Last" : "Other";
+	}
+}
+
+class CardFixture implements IPrefabPlacement {
+	public int last = -1;
+	public double left = -1.0;
+	public double top = -1.0;
+	public int hidden = 0;
+
+	public void place(int slot, int index, long long key, double x, double y, PrefabGeometry geometry) {
+		self.last = index;
+		self.left = x;
+		self.top = y;
+	}
+
+	public void hide(int slot) { self.hidden++; }
+}
+
+int main() {
+	var grid = GalleryGrid();
+	grid.configure(100000, 4, 100.0, 80.0, 8.0, 12.0, 12.0, 12.0);
+	if (grid.x(7) != 336.0 || grid.y(7) != 100.0 || grid.capacity(352.0) != 28) { return 1; }
+	if (grid.contentHeight != 2200016.0) { return 2; }
+	var host = CardFixture();
+	var template = PrefabCompiler.compile(PrefabDefinition("GalleryCard").height(1.0).slot("card", true).body(Parts.slot("card")));
+	var rows = PrefabCollection(template, IndexedRows(grid.count), grid.capacity(352.0)).positionWith(host);
+	rows.update(432.0, 352.0, 0.0, 4, 88.0);
+	if (host.last != 19 || host.left != 324.0 || host.top != 352.0) { return 3; }
+	rows.update(432.0, 352.0, 176.0, 4, 88.0);
+	if (rows.placements != 8 || host.last != 27 || host.hidden != 4) { return 4; }
+	if (rows.update(432.0, 352.0, 176.0, 4, 88.0) || rows.placements != 0) { return 5; }
+	rows.update(432.0, 352.0, 0.0, 4, 110.0);
+	if (host.top != 440.0 || rows.placements != 20) { return 6; }
+
+	Vector<string> titles = [];
+	for (int i = 0; i < 99999; i++) { titles.push("Track"); }
+	titles.push("End");
+	var metrics = ViewportMetrics(1000.0, 600.0);
+	var gallery = UI.gallery(160.0, 1.5).itemTitles(titles);
+	var start = gallery.solve(metrics);
+	if (start.resolvedColumns != 5 || start.rects.length >= 100 || start.requireRect("gallery_card_0").label != "Track") { return 7; }
+	var end = gallery.solveAt(metrics, 1e12);
+	if (end.rects.length >= 100 || end.requireRect("gallery_card_99999").label != "End" || end.findRect("gallery_card_0") != null) { return 8; }
+	if (gallery.densityScale(2.0).solve(metrics).resolvedColumns >= start.resolvedColumns) { return 9; }
+
+	var cell = new StateCell<Vector<string>>(titles);
+	var bindings = UITemplateBindings().bindStringList("games", cell);
+	var doc = UITOMLDocument.parse("schema = 1\n[window]\ntitle = \"Games\"\n[layout]\npreset = \"gallery\"\nbind = \"games\"\n");
+	var root = doc.buildRootNode(bindings);
+	if (root.solve(metrics).requireRect("gallery_card_0").label != "Track") { return 10; }
+	Vector<string> empty = [];
+	cell.set(empty);
+	if (root.solve(metrics).rects.length != 0) { return 11; }
+	Vector<string> next = ["New"];
+	cell.set(next);
+	if (root.solve(metrics).requireRect("gallery_card_0").label != "New") { return 12; }
+	var source = TitleIndex();
+	var indexed = doc.buildRootNode(bindings.bindGallery("games", source));
+	if (source.reads != 0) { return 13; }
+	var preview = indexed.solve(metrics);
+	if (source.reads != preview.rects.length || source.reads >= 100) { return 14; }
+	source.length = 0;
+	if (indexed.solve(metrics).rects.length != 0 || source.reads != preview.rects.length) { return 15; }
+	if (grid.indexAt(336.0, 100.0) != 7 || grid.indexAt(335.0, 100.0) != -1 || grid.indexAt(336.0, 99.0) != -1) { return 16; }
+	var zoomed = GalleryGrid();
+	zoomed.configure(100000, 2, 200.0, 160.0, 8.0, 12.0, 12.0, 12.0);
+	if (zoomed.offsetAfterZoom(grid, 88.0, 340.0, 52.0) != 544.0 || zoomed.offsetAfterZoom(grid, 88.0, 335.0, 52.0) != 88.0) { return 18; }
+	grid.configure(7, 4, 100.0, 80.0, 8.0, 12.0, 12.0, 12.0);
+	if (grid.indexAt(336.0, 100.0) != -1 || grid.indexAt(336.0, 1.0) != -1 || grid.indexAt(12.0, 12.0) != 0) { return 17; }
+	print("PASS: a bound gallery recycles a viewport of cards across 100000 titles");
+	return 0;
+}

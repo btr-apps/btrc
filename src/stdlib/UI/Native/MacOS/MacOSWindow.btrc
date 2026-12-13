@@ -532,7 +532,10 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		if (self._window == null) { throw "Window is closed"; }
 		if (self._closing || self._events.closed) { throw "Window is closing"; }
 		var pending = self._transaction;
-		if (pending != null && pending.pending()) { if (coordinated) { pending.holdForQuit(); } return pending; }
+		if (pending != null && pending.pending()) {
+			if (reason == WINDOW_CLOSE_APPLICATION_QUIT) { pending.joinQuit(coordinated); }
+			return pending;
+		}
 		var channel = self._closeChannel; var registration = self._closeRegistration;
 		if (registration == null || !registration.isOpen() || channel == null || !channel.isOpen()) {
 			if (!self._quitHeld && (self._viewContext == null || !self._viewContext.nativeQuitPending())) { self.close(); }
@@ -540,7 +543,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		}
 		if (self._nextCloseInteraction == 9223372036854775807LL) { throw "Window close interaction identities exhausted"; }
 		var ticket = channel.beginInteraction(); if (ticket == null) { throw "Window close handler is no longer live"; }
-		var transaction = MacOSWindowCloseTransaction(self, self.semanticContext(), coordinated || self._quitHeld); long long interaction = self._nextCloseInteraction++;
+		var transaction = MacOSWindowCloseTransaction(self, self.semanticContext(), coordinated || self._quitHeld, reason); long long interaction = self._nextCloseInteraction++;
 		try { channel.publishTerminal(transaction, 1LL, interaction, ticket); }
 		catch (string error) { ticket.retire(); transaction.resolve(WINDOW_CLOSE_CANCELLED); throw error; }
 		self._transaction = transaction; return transaction;
@@ -585,7 +588,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	public void captureQuitHold() {
 		self.requireMainThread(); if (!self.isOpen()) { throw "Cannot hold a closing window for native quit"; }
 		self._quitHeld = true; self._events.interceptClose = true;
-		var transaction = self._transaction; if (transaction != null && transaction.pending()) { transaction.holdForQuit(); }
+		var transaction = self._transaction; if (transaction != null && transaction.pending()) { transaction.joinQuit(true); }
 	}
 
 	public bool quitHoldCancelled() { self.requireMainThread(); return self._quitHoldCancelled; }
@@ -1141,7 +1144,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	}
 }
 
-class MacOSWindowCloseTransaction implements IWindowCloseTransaction {
+class MacOSWindowCloseTransaction implements IWindowCloseTransaction, IWindowCloseCause {
 	private MacOSViewContext _context;
 	private MacOSWindow? _owner;
 	private WindowCloseState _state = WINDOW_CLOSE_AWAITING_DECISION;
@@ -1149,16 +1152,27 @@ class MacOSWindowCloseTransaction implements IWindowCloseTransaction {
 	private bool _hasRevision = false;
 	private long long _attempt = 0LL;
 	private bool _coordinated;
+	private WindowCloseReason _reason;
 
-	public MacOSWindowCloseTransaction(MacOSWindow owner, MacOSViewContext context, bool coordinated) {
+	public MacOSWindowCloseTransaction(MacOSWindow owner, MacOSViewContext context, bool coordinated, WindowCloseReason reason) {
 		context.requireUI(); self._context = context; self._owner = owner; self._coordinated = coordinated;
+		self._reason = coordinated ? WINDOW_CLOSE_APPLICATION_QUIT : reason;
 	}
 
 	public WindowCloseState state() { self._context.requireUI(); return self._state; }
 
+	public WindowCloseReason reason() { self._context.requireUI(); return self._reason; }
+
 	public bool pending() { self._context.requireUI(); return self._state == WINDOW_CLOSE_AWAITING_DECISION || self._state == WINDOW_CLOSE_SAVING || self._state == WINDOW_CLOSE_AUTHORIZED; }
 
-	public void holdForQuit() { self._context.requireUI(); if (!self.pending()) { throw "Close transaction is not pending"; } self._coordinated = true; }
+	/* A programmatic quit can update the reason without transferring
+	 * authorization to the native all-windows coordinator. */
+	public void joinQuit(bool coordinated) {
+		self._context.requireUI();
+		if (!self.pending()) { throw "Close transaction is not pending"; }
+		self._reason = WINDOW_CLOSE_APPLICATION_QUIT;
+		if (coordinated) { self._coordinated = true; }
+	}
 
 	public long long acknowledgedRevision() { self._context.requireUI(); return self._revision; }
 

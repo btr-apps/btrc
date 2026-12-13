@@ -1,0 +1,163 @@
+/* CPU work from a stable model snapshot through the shared command buffer.
+ * The slot host counts changes. It does not create OS controls or submit GPU work.
+ * Use run_prefab_rows.py to measure CPU and steady-state allocations separately. */
+import Library.Testing.QA;
+import Library.UI.Declarative;
+import Library.UI.Layout;
+import Library.UI.Prefabs;
+import Library.UI.Render.UIRenderCommandBuffer;
+
+class AlternatingValues implements IPrefabColumn {
+	private PrefabColumnKind _kind;
+	private double _first;
+	private double _second;
+
+	public AlternatingValues(PrefabColumnKind kind, double first, double second) {
+		self._kind = kind;
+		self._first = first;
+		self._second = second;
+	}
+
+	public PrefabColumnKind kind() { return self._kind; }
+
+	public double sample(int index) { return index % 2 == 0 ? self._first : self._second; }
+
+	public long long changes(long long generation, ChangeRanges out) { return 0LL; }
+}
+
+class BenchRows implements IPrefabSource, IPrefabSlots {
+	public int total = 0;
+	public int writes = 0;
+	public bool rebind = false;
+	public long long checksum = 0LL;
+
+	public int count() { return self.total; }
+
+	public long long key(int index) { return (long long)index; }
+
+	public long long structure(long long generation, ChangeRanges out) {
+		if (self.rebind) { out.invalidate(); }
+		return generation;
+	}
+
+	public void place(int slot, int index, long long key, double x, double y, PrefabGeometry geometry) { self.checksum += key; }
+
+	public void change(int slot, int node, int input, double value) {
+		self.writes++;
+		self.checksum += (long long)value;
+	}
+
+	public void hide(int slot) { self.checksum -= (long long)slot; }
+}
+
+PrefabTemplate trackTemplate() {
+	var track = PrefabDefinition("TrackRow").height(56.0);
+	track.prop("name", PROP_STRING).prop("mute", PROP_BOOL).prop("solo", PROP_BOOL);
+	track.prop("arm", PROP_BOOL).prop("input", PROP_BOOL).prop("gain", PROP_NUMBER);
+	track.prop("pan", PROP_NUMBER).prop("track", PROP_KEY).prop("color", PROP_COLOR).prop("level", PROP_LEVEL);
+	Vector<Part> parts = [
+		Parts.draw("swatch").bind("color", "color").width(4.0),
+		Parts.use("Label").bind("text", "name").grow(1.0).truncate(TRUNCATE_END),
+		Parts.use("Toggle").set("title", "M").bind("value", "mute").command("track.mute", ["track"]),
+		Parts.use("Toggle").set("title", "S").bind("value", "solo"),
+		Parts.use("Toggle").set("title", "R").bind("value", "arm"),
+		Parts.use("Toggle").set("title", "I").bind("value", "input"),
+		Parts.use("Slider").bind("value", "gain").width(90.0),
+		Parts.use("Slider").bind("value", "pan").width(90.0),
+		Parts.draw("meter").bind("value", "level").width(120.0),
+	];
+	return PrefabCompiler.compile(track.body(Parts.row("4", parts)));
+}
+
+int main(Vector<string> args) {
+	if (args.length != 4) { throw "usage: UIPrefabRows <meters|scroll|unchanged|text|level> <rows> <frames> <cpu|alloc>"; }
+	string mode = args.get(0);
+	int count = Strings.toInt(args.get(1));
+	int frames = Strings.toInt(args.get(2));
+	bool timed = args.get(3) == "cpu";
+	bool scroll = mode == "scroll";
+	bool meters = mode == "meters";
+	bool binding = !scroll && !meters;
+	int visible = scroll ? 24 : 1024;
+	int capacity = scroll ? visible + 3 : visible;
+	if (frames < 1 || count < visible) { throw "Too few frames or rows"; }
+	PrefabLibrary.addAll();
+	var template = trackTemplate();
+	var source = BenchRows();
+	source.total = count;
+	source.rebind = binding;
+	var names = DenseTextColumn(visible);
+	var flags = AlternatingValues(COLUMN_BOOL, 0.0, 1.0);
+	var values = AlternatingValues(COLUMN_NUMBER, 0.25, 0.75);
+	var colors = AlternatingValues(COLUMN_INT, 0x5577AAFF, 0x226699FF);
+	Array<float> snapshot = Array(4 * visible);
+	var first = template.texts.intern("Kick");
+	var second = template.texts.intern("Snare");
+	var titles = AlternatingValues(COLUMN_TEXT, (double)first.id, (double)second.id);
+	for (int i = 0; i < visible; i++) { names.set(i, i % 2 == 0 ? first : second); }
+	long long start = QAProcessMetrics.cpuNanos();
+	if (start < 0LL) { throw "Process CPU clock unavailable"; }
+	var rows = PrefabCollection(template, source, capacity, scroll ? 1 : 0, source);
+	rows.bind("mute", flags).bind("solo", flags).bind("arm", flags).bind("input", flags);
+	rows.bind("gain", values).bind("pan", values).bind("track", titles).bind("color", colors);
+	if (scroll) {
+		rows.bind("name", titles).bind("level", values);
+	} else {
+		rows.bind("name", names).bind("level", SharedFloatColumn(snapshot, 4, 0));
+	}
+	var batch = PrefabBatch(rows);
+	var commands = UIRenderCommandBuffer(visible * 4);
+	double height = (double)visible * 56.0;
+	rows.update(960.0, height, 0.0);
+	commands.reset();
+	batch.emit(commands);
+	commands.sortByZ();
+	long long openNs = QAProcessMetrics.cpuNanos() - start;
+	if (commands.dropped != 0 || commands.length != visible * 3) { throw "Incomplete first frame"; }
+	Vector<double> times = [];
+	if (timed) {
+		times.reserve(frames);
+		for (int i = 0; i < frames; i++) { times.push(0.0); }
+	}
+	long long total = 0LL;
+	int writes = 0;
+	long long steps = rows.geometry.steps;
+	for (int frame = 0; frame < frames + 32; frame++) {
+		double offset = 0.0;
+		if (scroll) {
+			int phase = frame % 240;
+			offset = phase < 120 ? (double)phase * 37.0 : (double)(phase - 120) * (double)(count - visible) * 56.0 / 119.0;
+		}
+		if (meters || mode == "level") {
+			for (int i = 0; i < visible; i++) { snapshot[i * 4] = (float)((i + frame) % 256) / 256.0f; }
+		}
+		if (mode == "text") {
+			for (int i = 0; i < visible; i++) { names.set(i, (i + frame) % 2 == 0 ? first : second); }
+		}
+		if (frame == 32) { source.writes = 0; }
+		if (timed) { start = QAProcessMetrics.cpuNanos(); }
+		rows.update(960.0, height, offset);
+		if (!binding) {
+			commands.reset();
+			batch.emit(commands);
+			commands.sortByZ();
+		}
+		if (timed && frame >= 32) {
+			long long elapsed = QAProcessMetrics.cpuNanos() - start;
+			times.set(frame - 32, (double)elapsed);
+			total += elapsed;
+		}
+		if (commands.dropped != 0 || rows.geometry.steps != steps) { throw "Dropped a command or repeated a layout"; }
+		if (meters && frame > 0 && rows.changes != visible) { throw "Missing meter update"; }
+	}
+	writes = source.writes;
+	if (!scroll && writes != (mode == "text" ? frames * visible : 0)) { throw "Unexpected native input writes"; }
+	if (timed) {
+		times.sort();
+		double perBind = (double)total / ((double)frames * (double)visible);
+		long long rss = QAProcessMetrics.rssBytes();
+		print(f"PREFAB|{mode}|{count}|{frames}|{capacity}|{openNs}|{(long long)times.get(frames / 2)}|{(long long)times.get((frames * 99 - 1) / 100)}|{(long long)times.get(frames - 1)}|{perBind}|{writes}|{rss}|{source.checksum}");
+	}
+	PrefabLibrary.removeAll();
+	return 0;
+}

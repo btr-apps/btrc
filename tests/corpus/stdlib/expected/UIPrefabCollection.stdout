@@ -1,0 +1,1 @@
+PASS: 100000 rows use six slots and only changed native inputs reach the host

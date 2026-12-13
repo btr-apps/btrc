@@ -26,12 +26,24 @@ EXPECTED = [
 
 @pytest.mark.macos_gui
 def test_one_prefab_renders_native_and_themed_and_runs_the_same_commands(native_project, native_compile):
+    assert _run_prefab("PrefabThemedLive", native_project, native_compile) == EXPECTED
+
+
+@pytest.mark.macos_gui
+def test_gallery_recycles_native_cards(native_project, native_compile):
+    assert _run_prefab("PrefabGalleryLive", native_project, native_compile) == [
+        "PASS: mounted gallery recycles native cards and releases bindings",
+    ]
+
+
+def _run_prefab(name, native_project, native_compile):
     source, _sdk, _triple = native_project
     root = source.parent.parent
-    source.write_text((REPO / "tests/native/gui/PrefabThemedLive.btrc").read_text())
+    source.write_text((REPO / f"tests/native/gui/{name}.btrc").read_text())
     plan = root / "Prefabs.link.json"
     compiled = native_compile(source, plan_path=plan)
-    assert compiled.successful, (compiled.failure, compiled.diagnostics)
+    if not compiled.successful:
+        pytest.fail(f"{compiled.failure}: {compiled.diagnostics}")
     generated = root / "Prefabs.c"
     generated.write_text(compiled.c_source)
     executable = root / "Prefabs"
@@ -55,4 +67,4 @@ def test_one_prefab_renders_native_and_themed_and_runs_the_same_commands(native_
         timeout=60,
     )
     assert completed.returncode == 0, (completed.stdout, completed.stderr)
-    assert completed.stdout.splitlines() == EXPECTED
+    return completed.stdout.splitlines()

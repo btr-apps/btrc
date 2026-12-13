@@ -1,0 +1,144 @@
+//! A fixed-height list, table or gallery can find its visible items from
+//! the scroll offset alone. The window includes partially visible rows and
+//! a configurable margin at either end.
+//!
+//! @example
+//!     import Library.UI.Declarative.PrefabWindow;
+//!
+//!     var window = PrefabWindow();
+//!     window.select(100000, 4, 20.0, 40.0, 50.0, 1);
+//!     if (window.first != 4 || window.end != 24 || window.contentHeight != 500000.0) { return 1; }
+
+import Library.Core.Math;
+
+/// An existing prefix index, for example track tops that include extra
+/// take lanes below a fixed header. Indices run from zero through count.
+interface IPrefabOffsets {
+	/// Top of a row in document points. Starts are strictly increasing.
+	///
+	/// @param index row index, or the row count for the document end
+	/// @returns the top, or the bottom of the last row for the sentinel
+	double top(int index);
+}
+
+/// Bounds in item indices. Each end is exclusive.
+class PrefabWindow {
+	/// First resident item, including the leading margin.
+	public int first = 0;
+	/// Index just past the trailing margin.
+	public int end = 0;
+	/// First item intersecting the viewport.
+	public int visibleFirst = 0;
+	/// Index just past the last item intersecting the viewport.
+	public int visibleEnd = 0;
+	/// Scroll offset in points, clamped to the document.
+	public double offset = 0.0;
+	/// Height of all rows, including any partial last row.
+	public double contentHeight = 0.0;
+	/// Width of a horizontal collection, including both insets.
+	public double contentWidth = 0.0;
+
+	/// An empty window.
+	public PrefabWindow() {}
+
+	/// Selects equally spaced horizontal strips. The final pitch includes
+	/// its gap. A viewport over padding or a gap has no visible strips.
+	///
+	/// @param count number of strips
+	/// @param width width of a strip
+	/// @param pitch horizontal distance between strip starts
+	/// @param offset requested horizontal scroll position
+	/// @param viewport viewport width
+	/// @param margin extra strips at each end
+	/// @param leading padding before the first strip
+	/// @param trailing padding after the last pitch
+	/// @throws for invalid dimensions
+	public void selectStrips(int count, double width, double pitch, double offset, double viewport, int margin, double leading = 0.0, double trailing = 0.0) {
+		if (count < 0 || margin < 0 || width <= 0.0 || pitch < width || viewport < 0.0 || leading < 0.0 || trailing < 0.0 || !Math.isFinite(width) || !Math.isFinite(pitch) || !Math.isFinite(offset) || !Math.isFinite(viewport) || !Math.isFinite(leading) || !Math.isFinite(trailing)) { throw "Invalid prefab strip dimensions"; }
+		self.contentHeight = 0.0;
+		self.contentWidth = leading + (double)count * pitch + trailing;
+		self.offset = Math.clampDouble(offset, 0.0, Math.maxDouble(0.0, self.contentWidth - viewport));
+		double left = self.offset - leading;
+		double right = left + viewport;
+		int start = (int)Math.clampDouble(left / pitch, 0.0, (double)count);
+		if (start < count && left >= (double)start * pitch + width) { start++; }
+		self.visibleFirst = start;
+		self.visibleEnd = viewport == 0.0 ? start : (int)Math.clampDouble(Math.ceilDouble(right / pitch), (double)start, (double)count);
+		if (start == self.visibleEnd) {
+			self.first = start;
+			self.end = start;
+			return;
+		}
+		self.first = Math.max(0, start - margin);
+		self.end = count - self.visibleEnd <= margin ? count : self.visibleEnd + margin;
+	}
+
+	/// Finds both ends of a variable-height list by binary search. The
+	/// source already owns its layout facts, so the window allocates no
+	/// duplicate prefix table.
+	///
+	/// @param count number of rows
+	/// @param offsets existing row starts
+	/// @param offset requested scroll position
+	/// @param height viewport height
+	/// @param margin additional rows at either end
+	/// @param trailingSpace padding below the last row
+	/// @throws for invalid dimensions
+	public void selectRows(int count, IPrefabOffsets offsets, double offset, double height, int margin, double trailingSpace = 0.0) {
+		if (count < 0 || margin < 0 || height < 0.0 || !Math.isFinite(offset) || !Math.isFinite(height) || trailingSpace < 0.0 || !Math.isFinite(trailingSpace)) { throw "Invalid prefab row window dimensions"; }
+		self.contentWidth = 0.0;
+		self.contentHeight = (count > 0 ? offsets.top(count) : 0.0) + trailingSpace;
+		self.offset = Math.clampDouble(offset, 0.0, Math.maxDouble(0.0, self.contentHeight - height));
+		int low = 0;
+		int high = count;
+		while (low < high) {
+			int mid = low + (high - low) / 2;
+			if (offsets.top(mid + 1) <= self.offset) { low = mid + 1; } else { high = mid; }
+		}
+		self.visibleFirst = low;
+		if (height == 0.0 || low == count) {
+			self.first = low;
+			self.end = low;
+			self.visibleEnd = low;
+			return;
+		}
+		high = count;
+		while (low < high) {
+			int mid = low + (high - low) / 2;
+			if (offsets.top(mid) < self.offset + height) { low = mid + 1; } else { high = mid; }
+		}
+		self.visibleEnd = low;
+		self.first = Math.max(0, self.visibleFirst - margin);
+		self.end = count - low <= margin ? count : low + margin;
+	}
+
+	/// Selects a bounded range without visiting any rows.
+	///
+	/// @param count number of items
+	/// @param columns items per row, one for a list or table
+	/// @param pitch distance between row starts
+	/// @param offset requested scroll position
+	/// @param height viewport height
+	/// @param margin additional rows to keep on each side
+	/// @throws for invalid dimensions
+	public void select(int count, int columns, double pitch, double offset, double height, int margin) {
+		if (count < 0 || columns < 1 || margin < 0 || pitch <= 0.0 || height < 0.0 || !Math.isFinite(pitch) || !Math.isFinite(offset) || !Math.isFinite(height)) { throw "Invalid prefab window dimensions"; }
+		int rows = count > 0 ? (count - 1) / columns + 1 : 0;
+		self.contentWidth = 0.0;
+		self.contentHeight = (double)rows * pitch;
+		self.offset = Math.clampDouble(offset, 0.0, Math.maxDouble(0.0, self.contentHeight - height));
+		if (height == 0.0 || count == 0) {
+			self.first = 0;
+			self.end = 0;
+			self.visibleFirst = 0;
+			self.visibleEnd = 0;
+			return;
+		}
+		int top = (int)Math.minDouble((double)(rows - 1), self.offset / pitch);
+		int bottom = (int)Math.minDouble((double)rows, Math.ceilDouble((self.offset + height) / pitch));
+		self.visibleFirst = top * columns;
+		self.visibleEnd = bottom >= rows ? count : bottom * columns;
+		self.first = top <= margin ? 0 : (top - margin) * columns;
+		self.end = rows - bottom <= margin ? count : (bottom + margin) * columns;
+	}
+}

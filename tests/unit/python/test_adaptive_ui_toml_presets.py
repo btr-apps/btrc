@@ -1079,15 +1079,15 @@ def test_web_provider_live_declarative_toml_mount_and_resize_e2e(
     text = text.replace('implementation = "Shim.WebViewProvider"', 'implementation = "DomHost.WebView"')
     text = text.replace("Web.Web", "DomHost.Web")
     text = text.replace("Web/WebDom", "DomHost/WebDom")
-    text = text.replace('os = ["web"]', 'os = ["web", "macos", "linux", "windows"]')
-    text = keep_host_services(ui_native, text)
-    for duplicate in (
-        '[[package.providers]]\nmodule = "Native"\nimplementation = "DomHost.WebApplication"\nos = ["web", "macos", "linux", "windows"]\n',
-        '[[package.providers]]\nmodule = "WebView"\nimplementation = "DomHost.WebView"\nos = ["web", "macos", "linux", "windows"]\n',
-        '[[package.providers]]\nmodule = "SharedFrameView"\nimplementation = "DomHost.WebSharedFrameView"\nos = ["web", "macos", "linux", "windows"]\n',
-        '[[package.providers]]\nmodule = "Canvas2DView"\nimplementation = "DomHost.WebCanvas2DView"\nos = ["web", "macos", "linux", "windows"]\n',
-    ):
-        text = text.replace(duplicate, "", 1)
+    text = text.replace("Web/WebAccessibility", "DomHost/WebAccessibility")
+    # Only the DOM host's native code needs desktop targets. Providers already
+    # have disjoint OS lists, including the platform's MaterialView provider.
+    text = "".join(
+        table.replace('os = ["web"]', 'os = ["web", "macos", "linux", "windows"]')
+        if table.startswith("[[native.")
+        else table
+        for table in re.split(r"(?m)(?=^\[\[)", text)
+    )
     manifest_path.write_text(text, encoding="utf-8")
 
     # Also route Declarative's UITemplate file provider to UITemplateLoaderWeb in the web overlay!
@@ -1104,7 +1104,16 @@ import Library.UI.Declarative;
 import Library.UI.Native;
 import Library.UI.Native.ViewportMetrics;
 
+// The DOM test host replaces ShimFeatures.initialize. Desktop providers
+// still link Linux control code, which needs the normal system text bridge.
+#if defined(__linux__) && !defined(__ANDROID__)
+import Library.UI.Fonts.Linux.Fonts.SystemTextABI;
+#endif
+
 int main() {
+#if defined(__linux__) && !defined(__ANDROID__)
+	SystemTextABI.install();
+#endif
 	@state string clock = "00:00:00.000";
 	@state double zoom = 1.0;
 	var bindings = UITemplateBindings().bindString("transport.clock", clock).bindDouble("timeline.zoom", zoom);

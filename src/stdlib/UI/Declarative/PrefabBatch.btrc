@@ -1,0 +1,176 @@
+//! One surface draws the visible parts of a prefab collection. The host
+//! updates the collection from its scroll view or display callback and
+//! invalidates the surface only when the update reports damage.
+//!
+//! @example
+//!     import Library.UI.Declarative;
+//!     import Library.UI.Render.UIRenderCommandBuffer;
+//!
+//!     var row = PrefabDefinition("Meter").height(20.0).body(Parts.draw("meter"));
+//!     var items = PrefabCollection(PrefabCompiler.compile(row), IndexedRows(100000), 32);
+//!     var batch = PrefabBatch(items);
+//!     var commands = UIRenderCommandBuffer(64);
+//!     items.update(240.0, 400.0, 0.0);
+//!     batch.emit(commands);
+//!     if (commands.length != 40) { return 1; }
+
+import Library.Core.Collections.Vector;
+import Library.UI.Declarative.PrefabCollection;
+import Library.UI.Declarative.PrefabDefinition;
+import Library.UI.Layout;
+import Library.UI.Render.PrefabPainter;
+import Library.UI.Render.UIRenderCommand;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Render.UISurface;
+import Library.UI.Theme.Color;
+import Library.UI.Theme.ThemeTokens;
+
+/// A compiled operation over the resident records for one drawn part.
+class PrefabDrawRun {
+	private int _kind;
+	private int _node;
+	private int _color;
+	private int _value;
+	private int _peak;
+	private int _radius;
+	private int _size;
+	private int _phase;
+	private int _text;
+	private int _image;
+	private int _source;
+	private PrefabRecords _records;
+	private IPrefabPainter? _painter;
+	private PrefabRecords? _packed = null;
+	private Vector<int> _conditions = [];
+	private Float4 _badgeText = UIColors.clear();
+
+	/// Resolves field names and inherited visibility before drawing.
+	///
+	/// @param rows collection owning the records
+	/// @param op draw operation index
+	public PrefabDrawRun(PrefabCollection rows, int op) {
+		var template = rows.template;
+		self._node = template.opNode.get(op);
+		self._kind = template.opKind.get(op);
+		self._records = rows.records.get(op);
+		self._painter = template.opPainter.get(op);
+		var fields = self._records.layout;
+		if (self._painter != null) { self._packed = PrefabRecords(fields, rows.capacity); }
+		for (int node = self._node; node >= 0; node = template.nodeParent.get(node)) {
+			int prop = template.nodeWhen.get(node);
+			if (prop >= 0) { self._conditions.push(prop); }
+		}
+		self._color = fields.offset(self._kind == (int)DRAW_IMAGE ? "tint" : "color");
+		self._value = fields.offset("value");
+		self._peak = fields.offset("peak");
+		self._radius = fields.offset("radius");
+		self._size = fields.offset("size");
+		self._phase = fields.offset("phase");
+		self._text = fields.offset("text");
+		self._image = fields.offset("image");
+		self._source = fields.offset("source");
+		if (self._kind == (int)DRAW_BADGE) { self._badgeText = template.tokens.color("text.on_primary").toFloat4(); }
+	}
+
+	private bool shown(PrefabCollection rows, int index) {
+		for (int condition = 0; condition < self._conditions.length; condition++) {
+			if (rows.value(index, self._conditions.get(condition)) == 0.0) { return false; }
+		}
+		return true;
+	}
+
+	private Float4 color(int slot) { return Float4(self._records.get(slot, self._color), self._records.get(slot, self._color + 1), self._records.get(slot, self._color + 2), self._records.get(slot, self._color + 3)); }
+
+	private void draw(PrefabCollection rows, UIRenderCommandBuffer commands, int slot, BoundingBox box) {
+		Float4 color = self.color(slot);
+		if (self._kind == (int)DRAW_METER) {
+			float level = self._records.get(slot, self._value);
+			float peak = self._records.get(slot, self._peak);
+			level = level > 0.0f ? (level > 1.0f ? 1.0f : level) : 0.0f;
+			commands.rectangle(box, UIColors.withAlpha(color, color.w * 0.2f), 2.0f);
+			commands.rectangle(BoundingBoxes.of(box.x, box.y, box.width * level, box.height), color, 2.0f, 1);
+			if (peak > 0.0f && peak <= 1.0f) { commands.rectangle(BoundingBoxes.of(box.x + box.width * peak - 1.0f, box.y, 2.0f, box.height), color, 0.0f, 1); }
+		} else if (self._kind == (int)DRAW_SWATCH) {
+			commands.rectangle(box, color, 2.0f);
+		} else if (self._kind == (int)DRAW_RECT) {
+			commands.rectangle(box, color, self._records.get(slot, self._radius));
+		} else if (self._kind == (int)DRAW_SHIMMER) {
+			float phase = self._records.get(slot, self._phase);
+			commands.rectangle(box, UIColors.withAlpha(color, color.w * (0.35f + 0.25f * phase)), 4.0f);
+		} else if (self._kind == (int)DRAW_TEXT || self._kind == (int)DRAW_BADGE) {
+			string text = rows.template.texts.text(TextRefs.of((int)self._records.get(slot, self._text)));
+			float size = self._size < 0 ? 13.0f : self._records.get(slot, self._size);
+			if (self._kind == (int)DRAW_BADGE) {
+				commands.rectangle(box, color, box.height / 2.0f);
+				color = self._badgeText;
+			}
+			commands.text(box, text, 0, text.length, 0, size, color, 1);
+		} else if (self._kind == (int)DRAW_IMAGE) {
+			commands.image(box, (int)self._records.get(slot, self._image), color, self._records.get(slot, self._radius));
+		} else if (self._kind == (int)DRAW_WAVEFORM) {
+			commands.custom(box, (int)self._records.get(slot, self._source));
+		}
+	}
+
+	/// Emits visible instances in document order. A custom painter sees
+	/// one contiguous run even when the ring wraps or a condition hides rows.
+	///
+	/// @param rows collection owning the records
+	/// @param commands shared surface command buffer
+	public void emit(PrefabCollection rows, UIRenderCommandBuffer commands) {
+		if (!rows.template.visible(rows.geometry.sizeClass, self._node)) { return; }
+		var painter = self._painter;
+		var packed = self._packed;
+		int count = 0;
+		for (int index = rows.window.visibleFirst; index < rows.window.visibleEnd; index++) {
+			if (!self.shown(rows, index)) { continue; }
+			int slot = index % rows.capacity;
+			BoundingBox box = rows.box(index, self._node);
+			if (packed == null) {
+				self.draw(rows, commands, slot, box);
+			} else {
+				packed.setBox(count, box);
+				for (int offset = 0; offset < self._records.layout.stride; offset++) {
+					packed.set(count, offset, self._records.get(slot, offset));
+				}
+				count++;
+			}
+		}
+		if (count > 0 && painter != null && packed != null) { painter.paint(commands, packed, 0, count, 0); }
+	}
+}
+
+/// A single surface for the drawn parts of all visible slots. Native
+/// controls stay with the collection's slot host.
+class PrefabBatch implements IUISurfaceContent {
+	private PrefabCollection _rows;
+	private Vector<PrefabDrawRun> _runs = [];
+	private UILayoutStyle _style = UILayoutStyle.row().withSize(UISizing.grow(), UISizing.grow());
+
+	/// Compiles all runs once for this collection.
+	///
+	/// @param rows collection sharing this surface
+	public PrefabBatch(PrefabCollection rows) {
+		self._rows = rows;
+		for (int op = 0; op < rows.template.opCount; op++) { self._runs.push(PrefabDrawRun(rows, op)); }
+	}
+
+	/// Declares one viewport, independent of the number of rows.
+	///
+	/// @param layout surface layout arena
+	public void build(UILayoutArena layout) { layout.leaf(UIIds.none(), self._style); }
+
+	/// Appends visible instances to the surface command buffer.
+	///
+	/// @param layout solved viewport
+	/// @param commands surface command buffer
+	public void record(UILayoutArena layout, UIRenderCommandBuffer commands) { self.emit(commands); }
+
+	/// Appends the batch to an existing host's command buffer.
+	///
+	/// @param commands command buffer for the current frame
+	public void emit(UIRenderCommandBuffer commands) {
+		if (self._rows.window.visibleFirst == self._rows.window.visibleEnd) { return; }
+		for (int op = 0; op < self._runs.length; op++) { self._runs.get(op).emit(self._rows, commands); }
+	}
+}

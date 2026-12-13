@@ -17,9 +17,14 @@
 
 import Library.UI.Declarative.AdaptiveLayout;
 import Library.UI.Declarative.AdaptivePresets;
+import Library.UI.Declarative.GalleryCards;
+import Library.UI.Declarative.PrefabBatch;
+import Library.UI.Declarative.PrefabCollection;
+import Library.UI.Declarative.PrefabColumns;
 import Library.UI.Declarative.PrefabCompiler;
 import Library.UI.Declarative.PrefabDefinition;
 import Library.UI.Declarative.PrefabTemplate;
+import Library.UI.Declarative.PrefabWindow;
 import Library.UI.Declarative.TOMLPrefab;
 import Library.UI.Declarative.ThemedPrefabHost;
 import Library.UI.Declarative.UI;

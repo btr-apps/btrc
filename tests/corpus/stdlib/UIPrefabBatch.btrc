@@ -1,0 +1,66 @@
+import Library.UI.Declarative;
+import Library.UI.Layout;
+import Library.UI.Render.PrefabPainter;
+import Library.UI.Render.UIRenderCommandBuffer;
+
+class Peaks implements IPrefabPainter {
+	private PrefabRecordLayout _layout = PrefabRecordLayout().field("value", 1);
+	public int calls = 0;
+	public int drawn = 0;
+	public float sum = 0.0f;
+
+	public string name() { return "Peaks"; }
+
+	public PrefabRecordLayout record() { return self._layout; }
+
+	public void paint(UIRenderCommandBuffer commands, PrefabRecords records, int first, int count, int z) {
+		self.calls++;
+		self.drawn = count;
+		self.sum = 0.0f;
+		for (int i = first; i < first + count; i++) {
+			if (records.box(i).y < 0.0f || records.box(i).y >= 60.0f) { throw "Painter received a margin row"; }
+			self.sum += records.get(i, 0);
+		}
+	}
+}
+
+int main() {
+	var peaks = Peaks();
+	var definition = PrefabDefinition("Levels").height(20.0).sizeClasses([0.0, 200.0])
+		.prop("level", PROP_LEVEL).prop("shown", PROP_BOOL).prop("color", PROP_COLOR)
+		.body(Parts.row("0", [
+		Parts.draw("swatch").bind("color", "color").width(5.0),
+		Parts.draw("meter").bind("value", "level").width(120.0).fromSizeClass(1),
+		Parts.when("shown", Parts.paint(peaks).bind("value", "level").width(10.0)),
+	]));
+	var template = PrefabCompiler.compile(definition);
+	var colors = DenseIntColumn(100);
+	var visible = DenseBoolColumn(100);
+	Array<float> values = Array(100);
+	values[4] = 0.25f;
+	values[5] = 0.5f;
+	values[6] = 1.5f;
+	visible.set(4, true);
+	visible.set(6, true);
+	colors.set(4, 0x00FF00FF);
+	var rows = PrefabCollection(template, IndexedRows(100), 5).bind("level", SharedFloatColumn(values)).bind("shown", visible).bind("color", colors);
+	var batch = PrefabBatch(rows);
+	var commands = UIRenderCommandBuffer(32);
+	rows.update(240.0, 60.0, 80.0);
+	batch.emit(commands);
+	if (rows.window.first != 3 || rows.window.end != 8 || rows.slot(5) != 0) { return 1; }
+	if (commands.length != 9 || commands.dropped != 0 || peaks.calls != 1 || peaks.drawn != 2 || peaks.sum != 1.75f) { return 2; }
+	if (commands.command(0).color.y != 1.0f || commands.command(0).color.x != 0.0f || commands.command(0).color.w != 1.0f) { return 3; }
+	if (commands.command(4).box.width != 30.0f || commands.command(6).box.width != 60.0f || commands.command(8).box.width != 120.0f) { return 4; }
+	if (rows.update(240.0, 60.0, 80.0)) { return 5; }
+	commands.reset();
+	rows.update(180.0, 60.0, 80.0);
+	batch.emit(commands);
+	if (commands.length != 3 || peaks.calls != 2) { return 6; }
+	commands.reset();
+	rows.update(240.0, 0.0, 80.0);
+	batch.emit(commands);
+	if (commands.length != 0 || peaks.calls != 2) { return 7; }
+	print("PASS: one visible run crosses the ring boundary and respects conditions and size classes");
+	return 0;
+}

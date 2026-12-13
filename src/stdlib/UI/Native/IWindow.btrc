@@ -399,6 +399,26 @@ interface IWindowCloseTransaction {
 	WindowCloseState state();
 }
 
+/// A provider can expose the reason for a pending close. An application
+/// quit takes precedence over an earlier request to close just one window.
+interface IWindowCloseCause {
+	/// Returns the original reason, upgraded to quit if the app is closing.
+	WindowCloseReason reason();
+}
+
+/// Queries shared by handlers that distinguish closing a window from quitting.
+class WindowCloseRequests {
+	/// Checks the current reason, including a quit that arrived during a save.
+	/// Providers without a reason retain ordinary window-close behavior.
+	///
+	/// @param transaction pending or completed window-close request
+	/// @returns true if the application asked to quit
+	class bool isApplicationQuit(IWindowCloseTransaction transaction) {
+		var cause = (IWindowCloseCause?)transaction;
+		return cause != null && cause.reason() == WINDOW_CLOSE_APPLICATION_QUIT;
+	}
+}
+
 /// Receives the transaction used to decide or defer a requested close.
 interface IWindowCloseRequestHandler {
 	/// Receives the pending close transaction for an application decision.

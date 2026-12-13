@@ -1,0 +1,103 @@
+/* BTRDAW-style non-master rows. Track 1 has an extra 26-point take lane.
+ * The header remains 66 points tall. Capture keys separately from props so
+ * a recycled slot never directs a click to the old track. */
+import Library.UI.Declarative;
+import Library.UI.Layout;
+import Library.UI.Prefabs;
+import Library.UI.Render.PrefabPainter;
+import Library.UI.Render.UIRenderCommandBuffer;
+
+class TrackFixture implements IPrefabSource, IPrefabOffsets, IPrefabSlots {
+	public int extra = 26;
+	public int probes = 0;
+	public int writes = 0;
+	public Array<long long> keys = new Array<long long>(5);
+	public Array<double> positions = new Array<double>(5);
+
+	public int count() { return 1024; }
+
+	public long long key(int index) { return 4294967296LL + (long long)index; }
+
+	public long long structure(long long generation, ChangeRanges out) {
+		if (generation != (long long)self.extra) { out.add(2, 1024); }
+		return (long long)self.extra;
+	}
+
+	public double top(int index) {
+		self.probes++;
+		return (double)(index * 66 + (index > 1 ? self.extra : 0));
+	}
+
+	public void place(int slot, int index, long long key, double x, double y, PrefabGeometry geometry) {
+		self.keys[slot] = key;
+		self.positions[slot] = y;
+	}
+
+	public void change(int slot, int node, int input, double value) { self.writes++; }
+
+	public void hide(int slot) { self.keys[slot] = -1LL; }
+}
+
+class StereoMeter implements IPrefabPainter {
+	private PrefabRecordLayout _fields = PrefabRecordLayout().field("left", 1).field("right", 1);
+	public int calls = 0;
+	public int instances = 0;
+	public float lastRight = -1.0f;
+
+	public string name() { return "StereoMeter"; }
+
+	public PrefabRecordLayout record() { return self._fields; }
+
+	public void paint(UIRenderCommandBuffer commands, PrefabRecords records, int first, int count, int z) {
+		self.calls++;
+		self.instances = count;
+		for (int i = first; i < first + count; i++) {
+			self.lastRight = records.get(i, 1);
+		}
+	}
+}
+
+int main() {
+	PrefabLibrary.addAll();
+	var meter = StereoMeter();
+	var track = PrefabDefinition("AudioTrackRow").height(66.0);
+	track.prop("muted", PROP_BOOL).prop("left", PROP_LEVEL).prop("right", PROP_LEVEL);
+	Vector<Part> parts = [
+		Parts.use("Toggle").set("title", "M").bind("value", "muted").width(34.0).height(34.0),
+		Parts.paint(meter).bind("left", "left").bind("right", "right").width(12.0),
+	];
+	var template = PrefabCompiler.compile(track.body(Parts.row("4", parts)));
+	var host = TrackFixture();
+	Array<float> snapshot = Array(10);
+	snapshot[1] = 0.25f;
+	snapshot[3] = 0.75f;
+	var left = SharedFloatColumn(snapshot, 2, 0);
+	var right = SharedFloatColumn(snapshot, 2, 1);
+	var mute = DenseBoolColumn(1024);
+	var rows = PrefabCollection(template, host, 5, 1, host, host, 28.0);
+	rows.bind("muted", mute).bind("left", left).bind("right", right);
+	var batch = PrefabBatch(rows);
+	var commands = UIRenderCommandBuffer(32);
+	left.window(snapshot, 1, 2);
+	right.window(snapshot, 1, 2);
+	rows.update(240.0, 132.0, 66.0);
+	batch.emit(commands);
+	if (rows.window.visibleFirst != 1 || rows.window.visibleEnd != 3 || host.positions[2] != 158.0 || host.probes > 30) { return 1; }
+	if (meter.calls != 1 || meter.instances != 2 || meter.lastRight != 0.75f || rows.box(2, 0).y != 92.0f) { return 2; }
+	int writes = host.writes;
+	right.window(snapshot, 1, 1);
+	if (!rows.update(240.0, 132.0, 66.0) || rows.changes != 1 || host.writes != writes) { return 3; }
+	batch.emit(commands);
+	if (meter.lastRight != 0.0f) { return 4; }
+	host.extra = 0;
+	if (!rows.update(240.0, 132.0, 66.0) || host.positions[2] != 132.0 || rows.box(2, 0).y != 66.0f) { return 5; }
+	rows.update(240.0, 132.0, 1e12);
+	if (rows.window.end != 1024 || rows.window.offset != 1024.0 * 66.0 + 28.0 - 132.0) { return 6; }
+	int slot = rows.slot(1023);
+	if (host.keys[slot] != host.key(1023) || host.positions[slot] != 1023.0 * 66.0) { return 7; }
+	mute.set(1023, true);
+	if (!rows.update(240.0, 132.0, 1e12) || rows.changes != 1 || rows.placements != 0) { return 8; }
+	PrefabLibrary.removeAll();
+	print("PASS: track headers follow take lanes, preserve command keys and clear stale stereo samples");
+	return 0;
+}

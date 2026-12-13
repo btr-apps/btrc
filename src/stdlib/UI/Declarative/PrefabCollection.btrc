@@ -1,0 +1,474 @@
+//! Bind a compiled row template to a ring of slots. Storage depends on
+//! the viewport, even when the source describes a much larger table.
+//! A collection accepts shared layouts with a fixed row height. Solve
+//! once per cell width, then scroll by changing the window.
+//!
+//! @example
+//!     import Library.UI.Declarative;
+//!
+//!     var definition = PrefabDefinition("Strip").height(32.0).prop("level", PROP_LEVEL)
+//!     	.body(Parts.draw("meter").bind("value", "level"));
+//!     var levels = DenseDoubleColumn(1024);
+//!     levels.set(12, 0.75);
+//!     var rows = PrefabCollection(PrefabCompiler.compile(definition), IndexedRows(1024), 32).bind("level", levels);
+//!     rows.update(320.0, 640.0, 0.0);
+//!     if (rows.window.end != 21 || rows.value(12, 0) != 0.75 || rows.update(320.0, 640.0, 0.0)) { return 1; }
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.UI.Declarative.PrefabColumns;
+import Library.UI.Declarative.PrefabTemplate;
+import Library.UI.Declarative.PrefabWindow;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Layout.BoundingBox;
+import Library.UI.Render.PrefabPainter;
+import Library.UI.Render.UIRenderCommand;
+
+/// Places a template's native content in reusable slots.
+interface IPrefabPlacement {
+	/// Places or reassigns a slot. A new key replaces the previous identity.
+	///
+	/// @param slot physical slot
+	/// @param index source index
+	/// @param key stable key
+	/// @param x horizontal position in the document
+	/// @param y vertical position in the document
+	/// @param geometry shared layout in cell coordinates
+	void place(int slot, int index, long long key, double x, double y, PrefabGeometry geometry);
+	/// Hides a slot with no replacement in this update.
+	///
+	/// @param slot physical slot
+	void hide(int slot);
+}
+
+/// Receives changes to native control props as well as slot placement.
+interface IPrefabSlots extends IPrefabPlacement {
+	/// Patches an input of a native control.
+	///
+	/// @param slot physical slot
+	/// @param node control node in the compiled template
+	/// @param input input index in the compiled template
+	/// @param value new scalar, a text id for strings
+	void change(int slot, int node, int input, double value);
+}
+
+/// One column's cached values and its compiled destinations.
+class PrefabColumnBinding {
+	/// Values indexed by physical slot.
+	public Array<double> values;
+	private Array<bool> _initialized;
+	private IPrefabColumn? _column = null;
+	private long long _generation = 0LL;
+	private Vector<int> _nodes = [];
+	private Vector<int> _inputs = [];
+	private Vector<PrefabRecords> _records = [];
+	private Vector<int> _offsets = [];
+	private Vector<int> _widths = [];
+
+	/// Resolves one prop's destinations before the first frame.
+	///
+	/// @param template compiled template
+	/// @param prop index in the schema
+	/// @param records one array per draw operation
+	/// @param capacity slot count
+	public PrefabColumnBinding(PrefabTemplate template, int prop, Vector<PrefabRecords> records, int capacity) {
+		self.values = new Array<double>(capacity);
+		self._initialized = new Array<bool>(capacity);
+		for (int node = 0; node < template.nodeCount; node++) {
+			if (template.nodeKind.get(node) != (int)PREFAB_NODE_CONTROL) { continue; }
+			int first = template.nodeFirstInput.get(node);
+			for (int input = first; input < first + template.nodeInputCount.get(node); input++) {
+				if (template.inputProp.get(input) == prop) {
+					self._nodes.push(node);
+					self._inputs.push(input);
+				}
+			}
+		}
+		for (int op = 0; op < template.opCount; op++) {
+			int first = template.opFeedFirst.get(op);
+			for (int feed = first; feed < first + template.opFeedCount.get(op); feed++) {
+				if (template.feedProp.get(feed) != prop) { continue; }
+				self._records.push(records.get(op));
+				self._offsets.push(template.feedOffset.get(feed));
+				self._widths.push(template.feedWidth.get(feed));
+			}
+		}
+	}
+
+	/// Binds a column once before the collection starts.
+	///
+	/// @param column source values
+	public void bind(IPrefabColumn column) { self._column = column; }
+
+	/// Checks whether the collection can start.
+	///
+	/// @returns true when the column is bound
+	public bool bound() { return self._column != null; }
+
+	/// Forces one native input to be set when a replacement control arrives.
+	///
+	/// @param slot physical slot
+	public void invalidateSlot(int slot) {
+		if (self._nodes.length > 0) { self._initialized[slot] = false; }
+	}
+
+	private void write(int slot, double value, IPrefabSlots? slots) {
+		if (slots != null) {
+			for (int i = 0; i < self._nodes.length; i++) { slots.change(slot, self._nodes.get(i), self._inputs.get(i), value); }
+		}
+		for (int i = 0; i < self._records.length; i++) {
+			int offset = self._offsets.get(i);
+			var records = self._records.get(i);
+			if (self._widths.get(i) == 4) {
+				Float4 color = UIColors.hex((uint32_t)(int)value);
+				records.set(slot, offset, color.x);
+				records.set(slot, offset + 1, color.y);
+				records.set(slot, offset + 2, color.z);
+				records.set(slot, offset + 3, color.w);
+			} else {
+				records.set(slot, offset, (float)value);
+			}
+		}
+	}
+
+	/// Reads only arriving rows and reported changes within the window.
+	///
+	/// @param window current window
+	/// @param moved changed source indices
+	/// @param ranges reusable scratch ranges
+	/// @param damage output changed row indices
+	/// @param slots optional native host
+	/// @returns number of changed values
+	public int update(PrefabWindow window, ChangeRanges moved, ChangeRanges ranges, ChangeRanges damage, IPrefabSlots? slots) {
+		var column = self._column;
+		if (column == null) { throw "Missing prefab column"; }
+		ranges.clear();
+		long long generation = column.changes(self._generation, ranges);
+		if (moved.all) { ranges.invalidate(); }
+		for (int i = 0; i < moved.length && !ranges.all; i++) { ranges.add(moved.first(i), moved.end(i)); }
+		int changes = 0;
+		int total = ranges.all ? 1 : ranges.length;
+		for (int i = 0; i < total; i++) {
+			int first = ranges.all ? window.first : Math.max(window.first, ranges.first(i));
+			int end = ranges.all ? window.end : Math.min(window.end, ranges.end(i));
+			for (int index = first; index < end; index++) {
+				int slot = index % self.values.length;
+				double value = column.sample(index);
+				if (self._initialized[slot] && self.values[slot] == value) { continue; }
+				self.write(slot, value, slots);
+				self.values[slot] = value;
+				self._initialized[slot] = true;
+				changes++;
+				damage.add(index, index + 1);
+			}
+		}
+		self._generation = generation;
+		return changes;
+	}
+}
+
+/// Fixed-height rows, a grid of equal cells, or horizontal strips.
+/// A slot keeps its cached values when it changes identity. A native setter
+/// therefore runs only when its input changes, even during a long jump.
+class PrefabCollection {
+	/// Template shared by every slot.
+	public PrefabTemplate template;
+	/// Visible and resident bounds after the last update.
+	public PrefabWindow window = PrefabWindow();
+	/// Shared cell layout.
+	public PrefabGeometry geometry;
+	/// Source indices needing repaint. Scrolling or resizing damages the viewport.
+	public ChangeRanges damage = ChangeRanges();
+	/// Draw records per operation, addressed by physical slot.
+	public Vector<PrefabRecords> records = [];
+	/// Changed scalar values in the last update.
+	public int changes = 0;
+	/// Slots placed or reassigned in the last update.
+	public int placements = 0;
+	private IPrefabSource _source;
+	private IPrefabSlots? _slots;
+	private IPrefabPlacement? _placement = null;
+	private IPrefabOffsets? _offsets;
+	private Array<double> _starts;
+	private double _stripWidth = 0.0;
+	private double _stripPitch = 0.0;
+	private double _leading = 0.0;
+	private double _trailing = 0.0;
+	private double _viewportWidth = 0.0;
+	private double _trailingSpace;
+	private int _margin;
+	private int _columns = 1;
+	private double _width = 0.0;
+	private double _height = 0.0;
+	private double _pitch = 0.0;
+	private long long _generation = 0LL;
+	private Array<long long> _keys;
+	private Vector<PrefabColumnBinding> _bindings = [];
+	private ChangeRanges _moved = ChangeRanges();
+	private ChangeRanges _replay = ChangeRanges();
+	private ChangeRanges _ranges = ChangeRanges();
+	private PrefabWindow _next = PrefabWindow();
+	private bool _started = false;
+
+	/// Allocates the ring and fills constant draw fields once.
+	///
+	/// @param template compiled template with fixed height and shared geometry
+	/// @param source logical row count and stable keys
+	/// @param capacity maximum resident items, including margins
+	/// @param margin extra rows above and below the viewport
+	/// @param slots native controls, if any
+	/// @param offsets optional row positions for headers above variable-height lanes
+	/// @param trailingSpace padding after the last variable-height row
+	/// @throws for an invalid ring or a template requiring per-item layout or formatting
+	public PrefabCollection(PrefabTemplate template, IPrefabSource source, int capacity, int margin = 1, IPrefabSlots? slots = null, IPrefabOffsets? offsets = null, double trailingSpace = 0.0) {
+		if (capacity < 1 || margin < 0) { throw "Invalid prefab ring dimensions"; }
+		if (!template.sharedLayout() || template.definition.rowHeight <= 0.0) { throw "PrefabCollection needs a shared layout and a positive row height"; }
+		self.template = template;
+		self.geometry = template.geometry();
+		self._source = source;
+		self._slots = slots;
+		if (slots != null) { self._placement = slots; }
+		self._offsets = offsets;
+		self._starts = new Array<double>(capacity);
+		self._trailingSpace = trailingSpace;
+		if (offsets == null && trailingSpace != 0.0) { throw "Trailing space needs a row offset source"; }
+		self._margin = margin;
+		self._keys = new Array<long long>(capacity);
+		for (int op = 0; op < template.opCount; op++) {
+			var records = PrefabRecords(template.opRecord.get(op), capacity);
+			self.records.push(records);
+			int first = template.opFeedFirst.get(op);
+			for (int feed = first; feed < first + template.opFeedCount.get(op); feed++) {
+				if (template.feedProp.get(feed) >= 0) { continue; }
+				int constant = template.feedConst.get(feed);
+				if (constant < 0) { throw "Bind preformatted text to a DenseTextColumn"; }
+				int offset = template.feedOffset.get(feed);
+				for (int part = 0; part < template.feedWidth.get(feed); part++) {
+					float value = template.constants.get(constant + part);
+					for (int slot = 0; slot < capacity; slot++) { records.set(slot, offset + part, value); }
+				}
+			}
+		}
+		for (int prop = 0; prop < template.definition.schema.props.length; prop++) {
+			self._bindings.push(PrefabColumnBinding(template, prop, self.records, capacity));
+		}
+	}
+
+	/// Number of allocated slots.
+	public int capacity {
+		get { return self._keys.length; }
+	}
+
+	/// Supplies a placement host for a template containing a native slot.
+	///
+	/// @param host owner of the native cards
+	/// @returns this collection
+	/// @throws if the collection has already been placed or has a control host
+	public PrefabCollection positionWith(IPrefabPlacement host) {
+		if (self._started || self._slots != null) { throw "Configure one placement host before showing the collection"; }
+		self._placement = host;
+		return self;
+	}
+
+	/// Uses one horizontal row. Each strip takes the viewport height.
+	/// The document includes a full pitch for the last strip.
+	///
+	/// @param width width of one strip
+	/// @param pitch distance between strip starts, or -1 for no gap
+	/// @param leading padding before the first strip
+	/// @param trailing padding after the last pitch
+	/// @returns this collection
+	/// @throws for invalid dimensions, variable row offsets or late configuration
+	public PrefabCollection horizontal(double width, double pitch = -1.0, double leading = 0.0, double trailing = 0.0) {
+		if (self._started || self._offsets != null) { throw "Configure horizontal strips before showing a collection without variable row offsets"; }
+		if (pitch == -1.0) { pitch = width; }
+		self._next.selectStrips(0, width, pitch, 0.0, 0.0, self._margin, leading, trailing);
+		self._stripWidth = width;
+		self._stripPitch = pitch;
+		self._leading = leading;
+		self._trailing = trailing;
+		return self;
+	}
+
+	/// Replays the current native prop values to a replacement subtree.
+	/// Call from place when the slot's controls change, or before update.
+	///
+	/// @param slot resident physical slot
+	/// @throws for an invalid or unused slot
+	public void invalidateSlot(int slot) {
+		if (slot < 0 || slot >= self.capacity) { throw "Invalid prefab slot"; }
+		int distance = slot - self.window.first % self.capacity;
+		if (distance < 0) { distance += self.capacity; }
+		if (distance >= self.window.end - self.window.first) { throw "Cannot replay an unused prefab slot"; }
+		int index = self.window.first + distance;
+		for (int prop = 0; prop < self._bindings.length; prop++) { self._bindings.get(prop).invalidateSlot(slot); }
+		self._replay.add(index, index + 1);
+	}
+
+	/// Connects a named prop to its column before the first update.
+	/// Use an integer packed as 0xRRGGBBAA for a colour. Strings and
+	/// command arguments use ids from the template's text table.
+	///
+	/// @param name prop name
+	/// @param column source column
+	/// @returns this collection
+	/// @throws for an unknown prop, incompatible type or late binding
+	public PrefabCollection bind(string name, IPrefabColumn column) {
+		if (self._started) { throw "Bind all columns before the first prefab update"; }
+		int prop = self.template.propIndex(name);
+		if (prop < 0) { throw f"Unknown prefab prop {name}"; }
+		var type = self.template.definition.schema.props.get(prop).type;
+		var kind = column.kind();
+		bool matches = kind == COLUMN_NUMBER && PrefabPropTypes.isNumber(type);
+		if (kind == COLUMN_INT) { matches = type == PROP_INT || type == PROP_COLOR; }
+		if (kind == COLUMN_BOOL) { matches = type == PROP_BOOL; }
+		if (kind == COLUMN_TEXT) { matches = PrefabPropTypes.isText(type) && type != PROP_COLOR; }
+		if (!matches) { throw f"Column type does not match prefab prop {name}"; }
+		self._bindings.get(prop).bind(column);
+		return self;
+	}
+
+	/// Resolves a resident item to a physical slot.
+	///
+	/// @param index source index
+	/// @returns slot number or -1 outside the resident window
+	public int slot(int index) { return index >= self.window.first && index < self.window.end ? index % self._keys.length : -1; }
+
+	/// Reads the identity of a resident item.
+	///
+	/// @param index source index
+	/// @returns stable key
+	/// @throws when the item is outside the window
+	public long long key(int index) { return self._keys[self.slot(index)]; }
+
+	/// Reads the cached value of a bound prop.
+	///
+	/// @param index resident source index
+	/// @param prop index from the compiled template
+	/// @returns scalar value or text id
+	/// @throws when the item is outside the window
+	public double value(int index, int prop) { return self._bindings.get(prop).values[self.slot(index)]; }
+
+	private void place(int index) {
+		int slot = index % self._keys.length;
+		long long key = self._source.key(index);
+		var offsets = self._offsets;
+		bool horizontal = self._stripWidth > 0.0;
+		double start = offsets == null ? self._leading + (double)(index / self._columns) * self._pitch : offsets.top(index);
+		if (self._starts[slot] != start) { self.damage.invalidate(); }
+		else if (self._keys[slot] != key) { self.damage.add(index, index + 1); }
+		self._starts[slot] = start;
+		self._keys[slot] = key;
+		var slots = self._placement;
+		if (slots != null) {
+			double x = horizontal ? start : (double)(index % self._columns) * self._width;
+			slots.place(slot, index, key, x, horizontal ? 0.0 : start, self.geometry);
+		}
+		self.placements++;
+	}
+
+	private void retire(int first, int end) {
+		var slots = self._placement;
+		if (slots == null) { return; }
+		for (int index = first; index < end; index++) {
+			int slot = index % self._keys.length;
+			int distance = slot - self._next.first % self._keys.length;
+			if (distance < 0) { distance += self._keys.length; }
+			if (distance >= self._next.end - self._next.first) { slots.hide(slot); }
+		}
+	}
+
+	/// Selects the visible rows plus the margin and applies pending edits.
+	/// Coordinates are logical points. One column gives a vertical list.
+	///
+	/// @param width viewport width
+	/// @param height viewport height
+	/// @param offset scroll position along the collection axis
+	/// @param columns cells per row
+	/// @param pitch optional distance between row starts for a responsive grid
+	/// @returns whether the viewport needs repainting
+	/// @throws if a prop is unbound or the viewport exceeds the ring
+	public bool update(double width, double height, double offset, int columns = 1, double pitch = -1.0) {
+		if (width <= 0.0 || !Math.isFinite(width)) { throw "Invalid prefab viewport width"; }
+		bool horizontal = self._stripWidth > 0.0;
+		var offsets = self._offsets;
+		if (horizontal) {
+			if (columns != 1 || pitch != -1.0 || height < 0.0 || !Math.isFinite(height)) { throw "Horizontal strips need a single row and a valid height"; }
+			pitch = self._stripPitch;
+			self._next.selectStrips(self._source.count(), self._stripWidth, pitch, offset, width, self._margin, self._leading, self._trailing);
+			self._next.contentHeight = height;
+		} else if (offsets != null) {
+			if (pitch == -1.0) { pitch = self.template.definition.rowHeight; }
+			if (columns != 1 || pitch != self.template.definition.rowHeight) { throw "Variable row offsets need a single column with the template height"; }
+			self._next.selectRows(self._source.count(), offsets, offset, height, self._margin, self._trailingSpace);
+		} else {
+			if (pitch == -1.0) { pitch = self.template.definition.rowHeight; }
+			self._next.select(self._source.count(), columns, pitch, offset, height, self._margin);
+		}
+		if (self._next.end - self._next.first > self._keys.length) { throw "Prefab viewport and margins exceed the reserved slots"; }
+		if (!self._started) {
+			for (int prop = 0; prop < self._bindings.length; prop++) {
+				if (!self._bindings.get(prop).bound()) { throw f"Missing column for {self.template.definition.schema.props.get(prop).name}"; }
+			}
+		}
+		self.damage.clear();
+		self._moved.clear();
+		self.placements = 0;
+		self.changes = 0;
+		long long generation = self._source.structure(self._generation, self._moved);
+		double cellWidth = horizontal ? self._stripWidth : width / (double)columns;
+		bool resized = cellWidth != self._width || columns != self._columns || pitch != self._pitch || (horizontal && height != self._height);
+		if (resized || width != self._viewportWidth || height != self._height || self._next.offset != self.window.offset || self._next.end != self.window.end || self._next.first != self.window.first) { self.damage.invalidate(); }
+		self.retire(self.window.first, Math.min(self.window.end, self._next.first));
+		self.retire(Math.max(self.window.first, self._next.end), self.window.end);
+		self._moved.add(self._next.first, Math.min(self.window.first, self._next.end));
+		self._moved.add(Math.max(self.window.end, self._next.first), self._next.end);
+		var old = self.window;
+		self.window = self._next;
+		self._next = old;
+		self._columns = columns;
+		self._viewportWidth = width;
+		self._width = cellWidth;
+		self._height = height;
+		self._pitch = pitch;
+		if (resized) {
+			if (horizontal) { self.geometry.requestedHeight = (float)height; }
+			self.template.layout(self.geometry, cellWidth);
+		}
+		if (resized || self._moved.all) {
+			for (int index = self.window.first; index < self.window.end; index++) { self.place(index); }
+		} else {
+			for (int i = 0; i < self._moved.length; i++) {
+				int first = Math.max(self.window.first, self._moved.first(i));
+				int end = Math.min(self.window.end, self._moved.end(i));
+				for (int index = first; index < end; index++) { self.place(index); }
+			}
+		}
+		if (self._replay.all) { self._moved.invalidate(); }
+		for (int i = 0; i < self._replay.length && !self._moved.all; i++) { self._moved.add(self._replay.first(i), self._replay.end(i)); }
+		self._replay.clear();
+		for (int prop = 0; prop < self._bindings.length; prop++) {
+			self.changes += self._bindings.get(prop).update(self.window, self._moved, self._ranges, self.damage, self._slots);
+		}
+		self._generation = generation;
+		self._started = true;
+		return self.damage.all || self.damage.length > 0;
+	}
+
+	/// Translates a cell's precomputed box into viewport coordinates.
+	///
+	/// @param index resident row
+	/// @param node template node
+	/// @returns box in logical points
+	public BoundingBox box(int index, int node) {
+		BoundingBox box = self.geometry.box(node);
+		float start = (float)(self._starts[self.slot(index)] - self.window.offset);
+		if (self._stripWidth > 0.0) { box.x += start; }
+		else {
+			box.x += (float)((double)(index % self._columns) * self._width);
+			box.y += start;
+		}
+		return box;
+	}
+}

@@ -1,0 +1,50 @@
+import Library.UI.Declarative.PrefabColumns;
+import Library.UI.Layout.TextTable;
+
+int main() {
+	var ranges = ChangeRanges(3);
+	ranges.add(7, 9);
+	ranges.add(1, 4);
+	ranges.add(12, 14);
+	ranges.add(4, 7);
+	if (ranges.length != 2 || ranges.first(0) != 1 || ranges.end(0) != 9 || ranges.first(1) != 12) { return 1; }
+	ranges.add(0, 15);
+	if (ranges.length != 1 || ranges.first(0) != 0 || ranges.end(0) != 15) { return 2; }
+	ranges.add(16, 17);
+	ranges.add(20, 22);
+	ranges.add(26, 30);
+	if (!ranges.all || ranges.length != 0) { return 3; }
+	ranges.clear();
+	var flags = DenseBoolColumn(100);
+	flags.set(3, true);
+	flags.set(7, true);
+	flags.set(3, true);
+	long long generation = flags.changes(0LL, ranges);
+	if (generation != 2LL || ranges.length != 2 || ranges.first(1) != 7 || ranges.all) { return 4; }
+	ranges.clear();
+	flags.changes(0LL, ranges);
+	if (ranges.length != 2) { return 5; }
+	ranges.clear();
+	flags.changes(generation, ranges);
+	if (ranges.length != 0 || ranges.all) { return 6; }
+	for (int index = 10; index < 80; index++) { flags.set(index, true); }
+	generation = flags.changes(generation, ranges);
+	if (!ranges.all || flags.sample(10) != 1.0) { return 7; }
+	ranges.clear();
+	flags.set(30, false);
+	flags.changes(generation, ranges);
+	if (ranges.all || ranges.length != 1 || ranges.first(0) != 30 || flags.sample(30) != 0.0) { return 8; }
+	var texts = TextTable();
+	var titles = DenseTextColumn(2);
+	var name = texts.intern("Kick");
+	titles.set(1, name);
+	if ((int)titles.sample(1) != name.id || titles.sample(0) != 0.0) { return 9; }
+	Array<float> levels = Array(8);
+	levels[1] = 0.25f;
+	levels[5] = 0.75f;
+	var right = SharedFloatColumn(levels, 4, 1);
+	right.window(levels, 900);
+	if (right.sample(899) != 0.0 || right.sample(900) != 0.25 || right.sample(901) != 0.75 || right.sample(902) != 0.0) { return 10; }
+	print("PASS: ranges merge, readers keep independent generations and snapshots honor stride");
+	return 0;
+}

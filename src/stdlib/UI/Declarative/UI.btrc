@@ -111,6 +111,16 @@ class UI {
 		} catch (string error) {
 			if (error != "GUI is already initialized") { throw error; }
 		}
+		try { return UI.mountWindow(spec, showWindow, quitOnClose, startedGUI); }
+		catch (string error) {
+			if (startedGUI) {
+				try { GUI.close(); } catch (string ignored) {}
+			}
+			throw error;
+		}
+	}
+
+	private class MountedWindow mountWindow(UIWindowSpec spec, bool showWindow, bool quitOnClose, bool startedGUI) {
 		var context = UIMountContext();
 		context.setPresentation(spec.presentationSetting());
 		UIThemeTokens? tokens = spec.themeTokens();
@@ -149,18 +159,22 @@ class UI {
 			if (showWindow) {
 				window.show();
 			}
-			return MountedWindow(window, rootView, context, startedGUI);
+			return MountedWindow(window, rootView, context, startedGUI, spec.modalSource());
 		} catch (string error) {
 			context.dispose();
 			if (window != null && window.isOpen()) {
 				try { window.close(); } catch (string ignored) {}
 			}
-			if (startedGUI) {
-				try { GUI.close(); } catch (string ignored) {}
-			}
 			throw error;
 		}
 	}
+
+	/// Mounts an initially hidden sheet inside the parent's running application.
+	/// A sheet neither starts nor shuts down the application.
+	///
+	/// @param spec child window definition
+	/// @returns the child mount
+	class MountedWindow mountSheet(UIWindowSpec spec) { return UI.mountWindow(spec, false, false, false); }
 
 	/// Mounts a declarative window once onto native controls without entering `GUI.run()`.
 	///

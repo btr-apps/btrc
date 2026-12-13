@@ -1,0 +1,1 @@
+PASS: ranges merge, readers keep independent generations and snapshots honor stride

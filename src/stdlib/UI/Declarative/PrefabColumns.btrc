@@ -1,0 +1,439 @@
+//! A collection reads a stable row key and one scalar per bound prop.
+//! Dense columns record edits in bounded history. Readers keep independent
+//! generations, so polling a column in one window cannot hide another
+//! window's changes.
+//!
+//! @example
+//!     import Library.UI.Declarative.PrefabColumns;
+//!
+//!     var flags = DenseBoolColumn(100);
+//!     var ranges = ChangeRanges();
+//!     flags.set(3, true);
+//!     flags.set(4, true);
+//!     flags.changes(0LL, ranges);
+//!     if (ranges.length != 1 || ranges.first(0) != 3 || ranges.end(0) != 5) { return 1; }
+
+import Library.Core.Collections.Array;
+import Library.UI.Layout.TextTable;
+
+/// Sorted, disjoint half-open row intervals. Overflow asks the reader to
+/// check the whole visible window. Adding an interval never grows storage.
+class ChangeRanges {
+	private Array<int> _first;
+	private Array<int> _end;
+	private int _length = 0;
+	private bool _all = false;
+
+	/// Reserves space for disjoint ranges.
+	///
+	/// @param capacity maximum number of ranges
+	/// @throws when capacity is less than one
+	public ChangeRanges(int capacity = 32) {
+		if (capacity < 1) { throw "ChangeRanges needs space for at least one range"; }
+		self._first = new Array<int>(capacity);
+		self._end = new Array<int>(capacity);
+	}
+
+	/// Number of ranges, zero when everything changed.
+	public int length {
+		get { return self._length; }
+	}
+
+	/// Whether the reader must check the entire visible window.
+	public bool all {
+		get { return self._all; }
+	}
+
+	/// Starts a new set of changes.
+	public void clear() {
+		self._length = 0;
+		self._all = false;
+	}
+
+	/// Marks every row as potentially changed.
+	public void invalidate() {
+		self._length = 0;
+		self._all = true;
+	}
+
+	/// First index of a range.
+	///
+	/// @param range range index
+	/// @returns the inclusive lower bound
+	public int first(int range) { return self._first[range]; }
+
+	/// Index just past a range.
+	///
+	/// @param range range index
+	/// @returns the exclusive upper bound
+	public int end(int range) { return self._end[range]; }
+
+	/// Merges a range with every overlapping or adjacent range.
+	///
+	/// @param first first changed index
+	/// @param end index just past the last change
+	public void add(int first, int end) {
+		if (self._all || end <= first) { return; }
+		int left = 0;
+		while (left < self._length && self._end[left] < first) { left++; }
+		int right = left;
+		while (right < self._length && self._first[right] <= end) {
+			if (self._first[right] < first) { first = self._first[right]; }
+			if (self._end[right] > end) { end = self._end[right]; }
+			right++;
+		}
+		if (left == right) {
+			if (self._length == self._first.length) { self.invalidate(); return; }
+			for (int i = self._length; i > left; i--) {
+				self._first[i] = self._first[i - 1];
+				self._end[i] = self._end[i - 1];
+			}
+		} else if (right > left + 1) {
+			for (int i = right; i < self._length; i++) {
+				self._first[left + 1 + i - right] = self._first[i];
+				self._end[left + 1 + i - right] = self._end[i];
+			}
+		}
+		self._length += 1 - (right - left);
+		self._first[left] = first;
+		self._end[left] = end;
+	}
+}
+
+/// A source owns the model. Moving a row preserves its key.
+interface IPrefabSource {
+	/// Number of logical rows, including those outside the window.
+	///
+	/// @returns the row count
+	int count();
+	/// Identity used for commands and selection.
+	///
+	/// @param index current row index
+	/// @returns the stable key
+	long long key(int index);
+	/// Appends ranges whose identity or top changed. Include shifted indices
+	/// after an insertion or removal. Invalidate on missed history.
+	///
+	/// @param generation last value seen by this reader, initially zero
+	/// @param out empty ranges supplied by the reader
+	/// @returns the current generation
+	long long structure(long long generation, ChangeRanges out);
+}
+
+/// A fixed number of rows whose indices are their keys.
+class IndexedRows implements IPrefabSource {
+	private int _count;
+
+	/// Describes a table without allocating anything per row.
+	///
+	/// @param count row count
+	/// @throws when the count is negative
+	public IndexedRows(int count) {
+		if (count < 0) { throw "IndexedRows needs a nonnegative row count"; }
+		self._count = count;
+	}
+
+	/// Number of logical rows.
+	///
+	/// @returns the row count
+	public int count() { return self._count; }
+
+	/// Uses the row index as the key.
+	///
+	/// @param index row index
+	/// @returns the same index
+	public long long key(int index) { return (long long)index; }
+
+	/// The row order never changes.
+	///
+	/// @param generation reader generation
+	/// @param out unused change buffer
+	/// @returns zero
+	public long long structure(long long generation, ChangeRanges out) { return 0LL; }
+}
+
+/// Scalar types carried by a prefab column. Text uses an interned id.
+enum PrefabColumnKind {
+	/// Number or level.
+	COLUMN_NUMBER = 0,
+	/// Signed integer.
+	COLUMN_INT = 1,
+	/// Zero or one.
+	COLUMN_BOOL = 2,
+	/// Text id in the template's text table.
+	COLUMN_TEXT = 3
+};
+
+/// A prop read directly by row index. Double precision represents every
+/// 32-bit integer and text id exactly. Row keys stay 64-bit on the source.
+interface IPrefabColumn {
+	/// Type checked once at bind time.
+	///
+	/// @returns the scalar kind
+	PrefabColumnKind kind();
+	/// Reads one scalar.
+	///
+	/// @param index row index
+	/// @returns the current value
+	double sample(int index);
+	/// Reports edits without consuming them for other readers.
+	///
+	/// @param generation last value seen by this reader, initially zero
+	/// @param out empty ranges supplied by the reader
+	/// @returns the current generation
+	long long changes(long long generation, ChangeRanges out);
+}
+
+/// Fixed-size journal of row changes, shared by the dense columns.
+class ColumnEdits {
+	private Array<int> _rows = new Array<int>(64);
+	private long long _generation = 0LL;
+
+	/// Starts at generation zero.
+	public ColumnEdits() {}
+
+	/// Records one edit.
+	///
+	/// @param index changed row
+	public void record(int index) {
+		self._rows[(int)(self._generation % 64LL)] = index;
+		self._generation++;
+	}
+
+	/// Replays edits or requests a full window check after a missed edit.
+	///
+	/// @param generation last generation seen by the reader
+	/// @param out destination ranges
+	/// @returns the current generation
+	public long long changes(long long generation, ChangeRanges out) {
+		if (generation < self._generation - 64LL || generation > self._generation || generation < 0LL) {
+			out.invalidate();
+			return self._generation;
+		}
+		while (generation < self._generation && !out.all) {
+			int row = self._rows[(int)(generation % 64LL)];
+			out.add(row, row + 1);
+			generation++;
+		}
+		return self._generation;
+	}
+}
+
+/// A column of levels in a caller-owned snapshot, including interleaved
+/// meters. Publish a complete snapshot before the collection reads it.
+/// Concurrent writers must finish or swap buffers before the update.
+class SharedFloatColumn implements IPrefabColumn {
+	private Array<float> _values;
+	private int _stride;
+	private int _channel;
+	private int _first = 0;
+	private int _count = -1;
+
+	/// Borrows a snapshot. For stereo peak and RMS use stride four and
+	/// channel zero or one for the peaks.
+	///
+	/// @param values stable buffer for the duration of an update
+	/// @param stride floats per row
+	/// @param channel field within each row
+	/// @throws when the field lies outside its row
+	public SharedFloatColumn(Array<float> values, int stride = 1, int channel = 0) {
+		if (stride < 1 || channel < 0 || channel >= stride) { throw "SharedFloatColumn channel must be within its stride"; }
+		self._values = values;
+		self._stride = stride;
+		self._channel = channel;
+	}
+
+	/// Selects a complete snapshot for a new visible range.
+	///
+	/// @param values stable snapshot buffer
+	/// @param first row represented by the first record
+	/// @param count complete records copied, or -1 to use the entire buffer
+	public void window(Array<float> values, int first, int count = -1) {
+		self._values = values;
+		self._first = first;
+		self._count = count;
+	}
+
+	/// Numeric values.
+	///
+	/// @returns COLUMN_NUMBER
+	public PrefabColumnKind kind() { return COLUMN_NUMBER; }
+
+	/// Reads one channel. Rows outside the snapshot show an empty meter.
+	///
+	/// @param index row index
+	/// @returns the level or zero
+	public double sample(int index) {
+		long long row = (long long)index - (long long)self._first;
+		if (self._count >= 0 && row >= (long long)self._count) { return 0.0; }
+		long long offset = row * (long long)self._stride + (long long)self._channel;
+		if (offset < 0LL || offset >= (long long)self._values.length) { return 0.0; }
+		return (double)self._values[(int)offset];
+	}
+
+	/// Polls the visible range once per update.
+	///
+	/// @param generation reader generation
+	/// @param out destination ranges
+	/// @returns the unchanged generation
+	public long long changes(long long generation, ChangeRanges out) {
+		out.invalidate();
+		return generation;
+	}
+}
+
+/// Dense doubles. Only changes enter the journal.
+class DenseDoubleColumn implements IPrefabColumn {
+	private Array<double> _values;
+	private ColumnEdits _edits = ColumnEdits();
+
+	/// Reserves one scalar per row.
+	///
+	/// @param count number of rows
+	public DenseDoubleColumn(int count) { self._values = new Array<double> (count); }
+
+	/// Type of the scalar.
+	///
+	/// @returns COLUMN_NUMBER
+	public PrefabColumnKind kind() { return COLUMN_NUMBER; }
+
+	/// Sets a row.
+	///
+	/// @param index row index
+	/// @param value new value
+	public void set(int index, double value) {
+		if (self._values[index] == value) { return; }
+		self._values[index] = value;
+		self._edits.record(index);
+	}
+
+	/// Reads a row as a scalar.
+	///
+	/// @param index row index
+	/// @returns the stored value
+	public double sample(int index) { return self._values[index]; }
+
+	/// Reports changed rows.
+	///
+	/// @param generation reader generation
+	/// @param out destination ranges
+	/// @returns the current generation
+	public long long changes(long long generation, ChangeRanges out) { return self._edits.changes(generation, out); }
+}
+
+/// Dense integers. Only changes enter the journal.
+class DenseIntColumn implements IPrefabColumn {
+	private Array<int> _values;
+	private ColumnEdits _edits = ColumnEdits();
+
+	/// Reserves one scalar per row.
+	///
+	/// @param count number of rows
+	public DenseIntColumn(int count) { self._values = new Array<int> (count); }
+
+	/// Type of the scalar.
+	///
+	/// @returns COLUMN_INT
+	public PrefabColumnKind kind() { return COLUMN_INT; }
+
+	/// Sets a row.
+	///
+	/// @param index row index
+	/// @param value new value
+	public void set(int index, int value) {
+		if (self._values[index] == value) { return; }
+		self._values[index] = value;
+		self._edits.record(index);
+	}
+
+	/// Reads a row as a scalar.
+	///
+	/// @param index row index
+	/// @returns the stored value
+	public double sample(int index) { return (double)self._values[index]; }
+
+	/// Reports changed rows.
+	///
+	/// @param generation reader generation
+	/// @param out destination ranges
+	/// @returns the current generation
+	public long long changes(long long generation, ChangeRanges out) { return self._edits.changes(generation, out); }
+}
+
+/// Dense flags. Only changes enter the journal.
+class DenseBoolColumn implements IPrefabColumn {
+	private Array<bool> _values;
+	private ColumnEdits _edits = ColumnEdits();
+
+	/// Reserves one scalar per row.
+	///
+	/// @param count number of rows
+	public DenseBoolColumn(int count) { self._values = new Array<bool> (count); }
+
+	/// Type of the scalar.
+	///
+	/// @returns COLUMN_BOOL
+	public PrefabColumnKind kind() { return COLUMN_BOOL; }
+
+	/// Sets a row.
+	///
+	/// @param index row index
+	/// @param value new value
+	public void set(int index, bool value) {
+		if (self._values[index] == value) { return; }
+		self._values[index] = value;
+		self._edits.record(index);
+	}
+
+	/// Reads a row as a scalar.
+	///
+	/// @param index row index
+	/// @returns the stored value
+	public double sample(int index) { return self._values[index] ? 1.0 : 0.0; }
+
+	/// Reports changed rows.
+	///
+	/// @param generation reader generation
+	/// @param out destination ranges
+	/// @returns the current generation
+	public long long changes(long long generation, ChangeRanges out) { return self._edits.changes(generation, out); }
+}
+
+/// Dense text ids from the template's text table. Only changes enter the journal.
+class DenseTextColumn implements IPrefabColumn {
+	private Array<int> _values;
+	private ColumnEdits _edits = ColumnEdits();
+
+	/// Reserves one scalar per row.
+	///
+	/// @param count number of rows
+	public DenseTextColumn(int count) { self._values = new Array<int> (count); }
+
+	/// Type of the scalar.
+	///
+	/// @returns COLUMN_TEXT
+	public PrefabColumnKind kind() { return COLUMN_TEXT; }
+
+	/// Sets a row.
+	///
+	/// @param index row index
+	/// @param value new value
+	public void set(int index, TextRef value) {
+		if (self._values[index] == value.id) { return; }
+		self._values[index] = value.id;
+		self._edits.record(index);
+	}
+
+	/// Reads a row as a scalar.
+	///
+	/// @param index row index
+	/// @returns the stored value
+	public double sample(int index) { return (double)self._values[index]; }
+
+	/// Reports changed rows.
+	///
+	/// @param generation reader generation
+	/// @param out destination ranges
+	/// @returns the current generation
+	public long long changes(long long generation, ChangeRanges out) { return self._edits.changes(generation, out); }
+}
