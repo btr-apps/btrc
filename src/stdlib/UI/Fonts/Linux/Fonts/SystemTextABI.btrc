@@ -1,5 +1,6 @@
 //! Publishes the Linux system text bridge for shaping, measuring, caret hit testing and rasterization.
 
+import Library.Core.Collections.Vector;
 import Library.Core.Text.Strings;
 
 import ./DefaultTextFont.btrc;
@@ -12,11 +13,63 @@ struct NativeTextFont { SystemTextFont value; };
 /// Opaque native shaped-line object. Release it with systemTextCloseRun after reading its metrics and pixels.
 struct NativeInkRun { SystemInkRun value; };
 
+/// One open face and what it was opened with.
+class SystemTextOpenFace {
+	/// The font file.
+	public string path;
+	/// The logical size in points.
+	public double logicalSize;
+	/// The backing scale.
+	public double scale;
+	/// Whether glyphs take the desktop's whole-pixel positions.
+	public bool desktop;
+	/// Whether the face draws bold.
+	public bool bold;
+	/// The face.
+	public SystemTextFont font;
+
+	/// Records a face opened with these arguments.
+	public SystemTextOpenFace(string path, double logicalSize, double scale, bool desktop, bool bold, SystemTextFont font) {
+		self.path = path; self.logicalSize = logicalSize; self.scale = scale; self.desktop = desktop; self.bold = bold; self.font = font;
+	}
+}
+
+/// Every control that lays out text opens a face, and a face holds its whole
+/// font file. Opening the same file at the same size, scale and positioning
+/// again shares the face, so a window's labels hold one copy of the font,
+/// and the fallback faces it opens for other scripts are shared with it.
+class SystemTextFaces {
+	/// The faces opened most recently, oldest first.
+	class Vector<SystemTextOpenFace>? opened = null;
+	/// Faces kept for sharing; a handle keeps its own face after it leaves.
+	class int capacity() { return 32; }
+
+	/// The shared face for these arguments, opened on first use.
+	class SystemTextFont open(string path, double logicalSize, double scale, bool desktop, bool bold) {
+		var faces = SystemTextFaces.opened;
+		if (faces == null) {
+			Vector<SystemTextOpenFace> created = [];
+			faces = created;
+			SystemTextFaces.opened = created;
+		}
+		for face in faces {
+			if (face.logicalSize == logicalSize && face.scale == scale && face.desktop == desktop && face.bold == bold && face.path == path) { return face.font; }
+		}
+		var font = SystemTextFont(path, logicalSize, scale, desktop, bold);
+		if (faces.length >= SystemTextFaces.capacity()) { faces.remove(0); }
+		faces.push(SystemTextOpenFace(path, logicalSize, scale, desktop, bold, font));
+		return font;
+	}
+
+	/// Forgets every shared face, as when the installed fonts may have changed.
+	class void clear() { SystemTextFaces.opened = null; }
+}
+
 /// Opens the specified system font path with logical size and backing scale and returns an opaque face handle.
 void* systemTextFaceHandle(string path, double logicalSize, double scale, bool desktop, bool bold = false) {
 	if (path == null) { return null; }
 	try {
-		var font = SystemTextFont(path, logicalSize, scale, desktop, bold);
+		var font = SystemTextFaces.open(path, logicalSize, scale, desktop, bold);
 		var handle = (struct NativeTextFont*)calloc(1, sizeof(struct NativeTextFont));
 		if (handle == null) { return null; }
 		keep font;
@@ -132,6 +185,6 @@ void* systemTextOpenDefaultFace(double logicalSize, double scale, bool bold) {
 /// ```
 class SystemTextABI {
 	/// Registers the Linux system font operations used by native text layout.
-	class void install() { DefaultTextFont.invalidate();
+	class void install() { DefaultTextFont.invalidate(); SystemTextFaces.clear();
 		btrcSystemTextPublish(systemTextOpenDefaultFace, systemTextOpenFace, systemTextCloseFace, systemTextShapeLine, systemTextCloseRun, systemTextMeasure, systemTextPixels, systemTextCaretX, systemTextHitTest); }
 }

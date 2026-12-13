@@ -152,7 +152,31 @@ struct BtrcWaylandWindow {
     bool mapped;
     bool dirty;
     unsigned frames;
+    /* The compositor's time, in milliseconds, of the last presented frame. */
+    uint32_t presentedMs;
     uint32_t *pixels;
+    /* Counts the allocations of `pixels`: a new one holds no frame yet. */
+    unsigned pixelsSerial;
+    /* The pixels before a resize at the same scale, until new ones copy
+     * them, and which pixels the current ones were copied from. */
+    uint32_t *keptPixels;
+    int keptWidth, keptHeight;
+    unsigned keptSerial;
+    unsigned copiedSerial, copiedFrom;
+    int copiedWidth, copiedHeight;
+    /* Paints of `pixels` are numbered, and the changed areas of each of the
+     * last four are kept, so a buffer that holds one of them receives only
+     * what changed since. `committed` is what changed since the last commit,
+     * the damage the compositor is told; `commitAll` asks for all of it. The
+     * menu bar is drawn into a buffer only when `barSerial` moved on. */
+    unsigned long long paintSerial;
+    /* The first paint at the current size and scale: a buffer holding an
+     * earlier paint holds another size's content, whatever its own size. */
+    unsigned long long sizedSerial;
+    BtrcWaylandDamage paintAreas[4];
+    BtrcWaylandDamage committed;
+    bool commitAll;
+    unsigned long long barSerial;
     BtrcWaylandGPUView *gpuViews;
     /* The blur behind the window's materials: the protocol object (an
      * ext_background_effect_surface_v1 or an org_kde_kwin_blur) and the

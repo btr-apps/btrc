@@ -76,6 +76,14 @@ struct BtrcShimWindow {
 	BtrcWinHole* holes;
 	int holeCount;
 	int holeCapacity;
+	/* The pass's controls in placement order, and the last pass's: a pass
+	 * that stacks the same controls the same way asks the system nothing
+	 * about their order. The scale is read once a pass. */
+	struct BtrcShimControl** ordered;
+	struct BtrcShimControl** stacked;
+	int orderedCapacity;
+	int stackedCount;
+	double placeScale;
 	/* Demand-driven DWM vblank display-link worker state. */
 	bool displayFrameActive;
 	HANDLE displayThread;

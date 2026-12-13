@@ -54,8 +54,13 @@ class LinuxSharedFrameView extends ShimNodeView implements ISharedFrameView, ISh
 
 	public bool presentPending() {
 		self.node().requireOpen();
+		int width = btrcLinuxFrameWidth(self._frame);
+		int height = btrcLinuxFrameHeight(self._frame);
 		if (!btrcLinuxFramePresent(self._frame)) { return false; }
-		self.node().invalidate();
+		/* A frame of the same size changes only what the native picture
+		 * shows, which repaints itself. */
+		if (btrcLinuxFrameWidth(self._frame) != width || btrcLinuxFrameHeight(self._frame) != height) { self.node().invalidate(); }
+		else { self.node().invalidatePaint(); }
 		return true;
 	}
 

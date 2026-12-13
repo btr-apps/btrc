@@ -34,6 +34,8 @@ interface IShimGPUView extends IGPUView {
 
 class ShimGPUView extends ShimNodeView implements IShimGPUView {
 	private GPUTexture2D? _target = null;
+	/* The window pass that drew the current target; zero for none. */
+	private unsigned long long _recordedPass = 0ULL;
 	private GPUDevice? _targetDevice = null;
 	private GPUTextureFormat _targetFormat = GPU_FORMAT_BGRA8_UNORM;
 	private GPUSurfaceRenderer? _renderer = null;
@@ -86,6 +88,7 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView {
 		gpu.texture(target, x, y, self.node().width, self.node().height, RGBA(255, 255, 255, 255), 0.0, self._space, self._showsThrough);
 		/* Its pixels are drawn content: they show through the controls behind it. */
 		painter.hole(x, y, self.node().width, self.node().height);
+		self._recordedPass = host.passSerial;
 	}
 
 	private void requireOpen() { if (self._closing || self.node().closed) { throw "GPU view is closing or closed"; } }
@@ -181,6 +184,7 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView {
 	}
 
 	private void releaseTarget() {
+		self._recordedPass = 0ULL;
 		var renderer = self._renderer;
 		self._renderer = null;
 		if (renderer != null) { renderer.close(); }
@@ -223,7 +227,11 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView {
 			self.makeTarget(device, self._targetFormat, width, height);
 			renderer = self.frameRenderer();
 		}
-		self.node().invalidate();
+		/* The window's last pass drew this target where it is: the frame only
+		 * repaints. A new target, or one that pass did not draw, is placed. */
+		var current = self.node().host;
+		if (current == null || self._recordedPass != current.passSerial) { self.node().invalidatePlacement(); }
+		else { self.node().invalidatePaint(); }
 		return renderer.beginFrame(red, green, blue, alpha);
 	}
 

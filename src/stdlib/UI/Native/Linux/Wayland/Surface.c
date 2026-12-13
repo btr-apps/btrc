@@ -15,6 +15,7 @@ bool btrcShimWindowSurfaceSource(BtrcShimWindow *window, BtrcGpuSurfaceSource *s
         if (!child) { return false; }
         if (!btrcWaylandGPUViewPlaceBelowParent(child)) { btrcWaylandGPUViewDestroy(child); return false; }
         window->gpu = child;
+        btrcWaylandSceneDamageAll(window);
         if (!btrcWaylandScenePresent(window)) {
             window->gpu = NULL;
             btrcWaylandGPUViewDestroy(child);

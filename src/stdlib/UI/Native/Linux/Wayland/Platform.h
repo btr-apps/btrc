@@ -27,9 +27,36 @@ struct BtrcShimWindow {
     BtrcWaylandPlacements pending;
     bool placementFailed;
     bool sceneDirty;
+    /* A present repaints only the damaged areas, in frame pixels, of the
+     * composed frame (premultiplied ARGB) over the straight-RGBA layer its
+     * placements draw into. The frame is the native window's own pixels
+     * (btrcWaylandWindowCanvas), numbered by frameSerial. What a placement
+     * paints depends on the window's focus, hover and press, so a present
+     * also damages the controls whose state differs from the one it last
+     * painted. */
+    uint32_t *frame;
+    unsigned frameSerial;
+    unsigned char *layer;
+    int frameWidth, frameHeight;
+    double frameScale;
+    bool frameDark;
+    bool damageAll;
+    BtrcWaylandDamage damage;
+    /* Areas of the frame a scroll moved since the last present: they are
+     * presented again but not composed. */
+    BtrcWaylandDamage moved;
+    BtrcShimControl *paintedFocused, *paintedHovered, *paintedPressed;
+    unsigned paintedPressKey;
+    long long presentedAt;
     unsigned char *background;
     int backgroundWidth;
     int backgroundHeight;
+    /* Whether the background is one colour, and which; and what the last
+     * present composed the controls over (a SceneBackground). */
+    bool backgroundUniform;
+    unsigned char backgroundColor[4];
+    int paintedBackground;
+    unsigned char paintedColor[4];
     long long animationAt;
     struct BtrcWaylandSelect *menu;
     struct BtrcWaylandMenuLevel *applicationMenu;
@@ -79,6 +106,10 @@ bool btrcWaylandApplicationMenuInput(BtrcShimWindow *window, const BtrcShimEvent
 void btrcWaylandSceneClose(BtrcShimWindow *window);
 int btrcWaylandSceneAdvance(int timeout);
 bool btrcWaylandScenePresent(BtrcShimWindow *window);
+/* The next present repaints the whole window, or the placements of the
+ * control with `id`. */
+void btrcWaylandSceneDamageAll(BtrcShimWindow *window);
+void btrcWaylandSceneDamageControl(BtrcShimWindow *window, unsigned id);
 struct BtrcEditContext;
 bool btrcWaylandSceneEditContext(BtrcWaylandWindow *window, struct BtrcEditContext *context);
 bool btrcWaylandSceneDeleteAround(BtrcWaylandWindow *window, unsigned before, unsigned after);

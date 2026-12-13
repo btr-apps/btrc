@@ -898,10 +898,11 @@ void btrcShimWindowBeginPlacement(BtrcShimWindow* window) {
 	for (BtrcShimControl* control = window->placed; control != NULL; control = control->nextPlaced) { control->placed = false; }
 	window->placedCount = 0;
 	window->holeCount = 0;
+	window->placeScale = btrcWinScale(window->handle);
 }
 
 static RECT btrcWinPixels(BtrcShimWindow* window, double x, double y, double width, double height) {
-	double scale = btrcWinScale(window->handle);
+	double scale = window->placeScale > 0.0 ? window->placeScale : btrcWinScale(window->handle);
 	RECT area = {(LONG)(x * scale + 0.5), (LONG)(y * scale + 0.5), (LONG)((x + width) * scale + 0.5), (LONG)((y + height) * scale + 0.5)};
 	return area;
 }
@@ -978,7 +979,9 @@ static void btrcWinShape(BtrcShimWindow* window, BtrcShimControl* control) {
 
 /* A control the placement left out no longer belongs to this window. The
  * others take their frames, their regions, and their order: the first
- * placed lowest, just above the content. */
+ * placed lowest, just above the content. Only controls whose frames
+ * changed move, and the system is asked about the stacking only when the
+ * controls' order differs from the last pass's. */
 void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
 	BtrcShimControl** link = &window->placed;
 	bool reorder = false;
@@ -998,34 +1001,49 @@ void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
 		if (!control->shownOnce) { reorder = true; }
 		link = &control->nextPlaced;
 	}
-	if (count == 0) { return; }
-	/* The list in placement order. */
-	BtrcShimControl** ordered = calloc((size_t)count, sizeof *ordered);
-	if (ordered == NULL) { return; }
-	int previous = -1;
+	if (count == 0) { window->stackedCount = 0; return; }
+	/* The list in placement order, in storage kept across passes. */
+	if (count > window->orderedCapacity) {
+		BtrcShimControl** grown = realloc(window->ordered, (size_t)count * sizeof *grown);
+		if (grown == NULL) { return; }
+		window->ordered = grown;
+		BtrcShimControl** stacked = realloc(window->stacked, (size_t)count * sizeof *stacked);
+		if (stacked == NULL) { return; }
+		window->stacked = stacked;
+		window->orderedCapacity = count;
+	}
+	BtrcShimControl** ordered = window->ordered;
+	memset(ordered, 0, (size_t)count * sizeof *ordered);
 	int index = 0;
 	for (BtrcShimControl* control = window->placed; control != NULL; control = control->nextPlaced) {
 		if (control->order >= 0 && control->order < count) { ordered[control->order] = control; }
-		index++;
 	}
+	bool same = !reorder && count == window->stackedCount && memcmp(ordered, window->stacked, (size_t)count * sizeof *ordered) == 0;
+	for (index = 0; same && index < count; index++) { same = ordered[index] != NULL; }
 	/* Whether the windows are already stacked in this order, lowest first. */
 	HWND above = window->content;
-	for (index = 0; index < count && !reorder; index++) {
+	for (index = 0; index < count && !reorder && !same; index++) {
 		HWND next = GetWindow(above, GW_HWNDPREV);
 		if (ordered[index] == NULL || next != ordered[index]->handle) { reorder = true; }
 		above = next;
 	}
-	(void)previous;
-	HDWP hdwp = BeginDeferWindowPos(count);
+	int moving = 0;
 	for (index = 0; index < count; index++) {
 		BtrcShimControl* control = ordered[index];
+		if (control != NULL && (reorder || !control->shownOnce || !EqualRect(&control->frame, &control->shownFrame))) { moving++; }
+	}
+	HDWP hdwp = moving > 0 ? BeginDeferWindowPos(moving) : NULL;
+	for (index = 0; index < count && moving > 0; index++) {
+		BtrcShimControl* control = ordered[index];
 		if (control == NULL) { continue; }
+		bool moved = !control->shownOnce || !EqualRect(&control->frame, &control->shownFrame);
+		if (!moved && !reorder) { continue; }
 		int width = control->frame.right - control->frame.left;
 		int height = control->frame.bottom - control->frame.top;
 		/* A select is given two heights: its button's, which fills the
 		 * frame, and with it the room its list may take. */
 		int given = height;
-		if (control->kind == BTRC_WIN_SELECT) {
+		if (moved && control->kind == BTRC_WIN_SELECT) {
 			int edges = (int)SendMessageW(control->handle, CB_GETITEMHEIGHT, (WPARAM)-1, 0);
 			RECT button;
 			GetWindowRect(control->handle, &button);
@@ -1035,7 +1053,7 @@ void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
 			given = height + (int)(240.0 * btrcWinScale(window->handle));
 		}
 		UINT flags = SWP_NOACTIVATE | (reorder ? 0u : SWP_NOZORDER);
-		if (!control->shownOnce || !EqualRect(&control->frame, &control->shownFrame)) {
+		if (moved) {
 			if (hdwp != NULL) {
 				hdwp = DeferWindowPos(hdwp, control->handle, HWND_TOP, control->frame.left, control->frame.top, width, given, flags);
 			} else {
@@ -1058,7 +1076,8 @@ void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
 		if (!control->shownOnce) { control->shownOnce = true; ShowWindow(control->handle, SW_SHOWNA); }
 	}
 	if (window->batchDepth > 0) { window->batchRedrawPending = true; }
-	free(ordered);
+	memcpy(window->stacked, ordered, (size_t)count * sizeof *ordered);
+	window->stackedCount = count;
 }
 
 void btrcShimWindowBeginBatchUpdates(BtrcShimWindow* window) {

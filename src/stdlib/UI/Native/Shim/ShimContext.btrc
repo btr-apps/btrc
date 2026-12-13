@@ -7,14 +7,30 @@ import Library.UI.Native.ApplicationNativeWake;
 import Library.UI.Native.Shim;
 import Library.UI.Native.Shim.ShimActionQueue;
 
-/* A monotonically increasing revision a window compares against its last
- * frame. Its views bump it on every visible mutation; nothing retains them. */
+/* Monotonically increasing revisions a window compares against its last
+ * frame. Its views bump them on every visible mutation; nothing retains them.
+ * A frame does only the work its marks ask for: a size that may have changed
+ * lays the tree out again, a view that moved places the native controls
+ * again, and drawn content alone (a GPU view's frame) only repaints. */
 class ShimInvalidation {
 	private unsigned long long _revision = 1ULL;
+	private unsigned long long _placement = 1ULL;
+	private unsigned long long _layout = 1ULL;
 
-	public void mark() { self._revision++; }
+	/* Anything at all, sizes included. */
+	public void mark() { self._revision++; self._placement++; self._layout++; }
+
+	/* A view moved, showed or hid, but no size it measures changed. */
+	public void markPlacement() { self._revision++; self._placement++; }
+
+	/* Only drawn content changed. */
+	public void markPaint() { self._revision++; }
 
 	public unsigned long long revision() { return self._revision; }
+
+	public unsigned long long placementRevision() { return self._placement; }
+
+	public unsigned long long layoutRevision() { return self._layout; }
 }
 
 /* Stable identities for focus, capture and hover so no owner needs a back

@@ -37,11 +37,30 @@ CLIENT_SOURCES = tuple(
     for name in ("Wire", "Window", "Input", "TouchInput", "Keymap", "GPUConnection", "Cursor", "TextInput", "Clipboard")
 )
 
-# The toolkit's own sources, the dispatcher and the element store: whatever
-# the link plan links for Shim.Shim here, but the client sources above.
-LINKED = ProviderSources.of(f"linux-{platform.machine()}")
-PLATFORM_SOURCES = LINKED.without(*CLIENT_SOURCES)
-PLATFORM_LIBRARIES = tuple(f"-l{library}" for library in LINKED.libraries)
+PLATFORM_SOURCES = tuple(
+    PROVIDER / f"{name}.c"
+    for name in (
+        "Platform",
+        "Scene",
+        "Slider",
+        "Button",
+        "ControlText",
+        "Tooltip",
+        "Alert",
+        "Label",
+        "Select",
+        "Menus",
+        "TextLines",
+        "EditBuffer",
+        "TextField",
+        "AccessibleField",
+        "DrawnAccessibility",
+    )
+) + (
+    ROOT / "src/stdlib/UI/Native/Shim/ShimAccessibility.c",
+    ROOT / "src/stdlib/Core/Text/Unicode/LineBreak.c",
+    ROOT / "src/stdlib/Core/Text/Unicode/Grapheme.c",
+)
 SYSTEM_TEXT = ROOT / "src/stdlib/UI/Fonts/Linux/Fonts/SystemText.c"
 
 
@@ -473,8 +492,20 @@ def shim_program(fixture, directory, link_flags=()):
 
 
 def test_control_changes_submit_one_software_frame(client):
-    program = shim_program("WaylandFrameChanges", client.parent, ["-Wl,--wrap=btrcWaylandWindowPaint"])
+    program = shim_program("WaylandFrameChanges", client.parent, ["-Wl,--wrap=btrcWaylandWindowPaintDamage"])
     subprocess.run([SESSION, "--wayland", "--", program], check=True, timeout=15)
+
+
+def test_scene_present_budgets(client):
+    """Presents stay within their CPU budgets at -O2 and scale with the damaged area; on the session's 120 Hz
+    output a card changing every frame drops no frame and costs under 1 ms of CPU a frame, uncapped too; a
+    scrolled list moves the frame and stays exact."""
+    program = shim_program("WaylandScenePresent", client.parent, ["-O2", "-Wl,--wrap=btrcWaylandWindowPaintDamage"])
+    result = subprocess.run([SESSION, "--wayland", "--", program], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SCENE_PRESENT|" in result.stdout
+    assert "SCENE_DISPLAY|" in result.stdout and "SCENE_UNCAPPED|" in result.stdout
+    assert "SCENE_SCROLL|" in result.stdout
 
 
 @pytest.mark.parametrize(

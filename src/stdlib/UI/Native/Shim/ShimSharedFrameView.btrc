@@ -57,8 +57,13 @@ class ShimSharedFrameView extends ShimNodeView implements ISharedFrameView, IShi
 	}
 
 	public bool presentPending() {
+		int width = self.frameWidth();
+		int height = self.frameHeight();
 		if (!btrcShimFramePresent(self._picture)) { return false; }
-		self.node().invalidate();
+		/* A frame of the same size changes only what the native picture
+		 * shows, which repaints itself. */
+		if (self.frameWidth() != width || self.frameHeight() != height) { self.node().invalidate(); }
+		else { self.node().invalidatePaint(); }
 		return true;
 	}
 

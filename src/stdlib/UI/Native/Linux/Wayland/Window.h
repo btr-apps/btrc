@@ -48,7 +48,36 @@ void btrcWaylandWindowEndBatch(BtrcWaylandWindow *window);
 void btrcWaylandWindowTextInput(BtrcWaylandWindow *window, bool active);
 bool btrcWaylandWindowMapped(const BtrcWaylandWindow *window);
 bool btrcWaylandWindowPaint(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t strideBytes);
+/* `pixels` is a whole frame of which only the area [left, right) x [top,
+ * bottom) changed since the last paint; the window copies just that area. */
+bool btrcWaylandWindowPaintArea(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t strideBytes,
+                                int left, int top, int right, int bottom);
+/* Up to BTRC_WAYLAND_DAMAGE_RECTS disjoint pixel rectangles, [left, right)
+ * x [top, bottom). Adding a rectangle merges it with one it overlaps or
+ * touches when the two make a rectangle, and otherwise cuts it to fit;
+ * past the limit it joins the one it grows least, so the area stays close
+ * to what changed even when changes are far apart. */
+enum { BTRC_WAYLAND_DAMAGE_RECTS = 16 };
+typedef struct { int left, top, right, bottom; } BtrcWaylandPixelRect;
+typedef struct {
+    BtrcWaylandPixelRect rects[BTRC_WAYLAND_DAMAGE_RECTS];
+    int count;
+} BtrcWaylandDamage;
+void btrcWaylandDamageAdd(BtrcWaylandDamage *damage, int left, int top, int right, int bottom);
+/* As btrcWaylandWindowPaintArea, for each rectangle of `damage`. */
+bool btrcWaylandWindowPaintDamage(BtrcWaylandWindow *window, const uint32_t *pixels, int width, int height, size_t strideBytes,
+                                  const BtrcWaylandDamage *damage);
 unsigned btrcWaylandWindowFrames(const BtrcWaylandWindow *window);
+/* The compositor's millisecond clock when it last presented a frame of the window. */
+uint32_t btrcWaylandWindowPresentedMs(const BtrcWaylandWindow *window);
+/* The window's own frame pixels, width by height, for a painter to draw in
+ * place: btrcWaylandWindowPaintDamage then copies nothing. `serial` changes
+ * when the pixels are new and hold no frame. NULL for another size. */
+uint32_t *btrcWaylandWindowCanvas(BtrcWaylandWindow *window, int width, int height, unsigned *serial);
+/* After a resize at the same scale, new pixels start as a copy of the old
+ * ones where both sizes overlap. True when the pixels numbered `serial` were
+ * made so from the pixels numbered `from`, with the overlap's size. */
+bool btrcWaylandWindowCanvasKept(const BtrcWaylandWindow *window, unsigned serial, unsigned from, int *width, int *height);
 
 /* Display an input-transparent, compositor-positioned tooltip anchored to
  * the parent. Pixels are premultiplied ARGB at the parent's current scale. */

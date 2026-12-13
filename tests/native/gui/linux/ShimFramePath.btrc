@@ -1,0 +1,120 @@
+import Library.UI.Native;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IPanel;
+import Library.UI.Native.IStack;
+import Library.Interop.Callback;
+import Library.Media.Image;
+import Library.Testing;
+import Library.Testing.QA;
+
+/* The Shim provider's frame path in a typical window: a sidebar and a list
+ * of 200 cards, each a rounded panel holding a row of two labels and a
+ * button, in a scroll view. A scroll frame moves the list; a resize frame
+ * gives the window another size. Each is timed in process CPU, from the
+ * change through the frame it shows, and printed as one line for the
+ * driver to judge. */
+class BenchHost implements IApplicationHost {
+	public bool requestTurn() { return true; }
+
+	public void scheduleTurn(unsigned long long monotonicDeadlineNs) {}
+}
+
+class FrameTimes {
+	public Vector<double> samples = [];
+
+	public void add(double milliseconds) { self.samples.push(milliseconds); }
+
+	public double percentile(double fraction) {
+		Vector<double> sorted = [];
+		for sample in self.samples { sorted.push(sample); }
+		sorted.sort();
+		int rank = (int)Math.ceilDouble(fraction * (double)sorted.length) - 1;
+		if (rank < 0) { rank = 0; }
+		return sorted.get(rank);
+	}
+}
+
+double cpuMilliseconds() { return (double)QAProcessMetrics.cpuNanos() / 1000000.0; }
+
+int main() {
+	int rows = 200;
+	double rowHeight = 64.0;
+	double gap = 8.0;
+	GUI.initialize();
+	var host = BenchHost();
+	var scope = CallbackScope();
+	var attachment = GUI.attachHost(host, scope);
+	var window = GUI.createWindow("btrc frame path", 1380.0, 860.0);
+	var root = GUI.createContainer();
+	var sidebar = GUI.createPanel(RGBA(44, 44, 48, 255), 12.0);
+	var sections = GUI.createColumn(6.0);
+	for (int index = 0; index < 12; index++) { sections.attach(GUI.createLabel(f"Section {index + 1}")); }
+	sidebar.attach(sections);
+	var scroll = GUI.createScrollView();
+	var list = GUI.createContainer();
+	Vector<IPanel> cards = [];
+	Vector<IStack> lines = [];
+	for (int index = 0; index < rows; index++) {
+		var card = GUI.createPanel(RGBA(58, 58, 64, 230), 10.0);
+		var row = GUI.createRow(12.0);
+		lines.push(row);
+		row.attach(GUI.createLabel(f"Virtual machine {index + 1}"));
+		row.attach(GUI.createLabel("Running · 4 cores · 8 GB"));
+		row.attach(GUI.createButton("Open"));
+		card.attach(row);
+		list.attach(card);
+		cards.push(card);
+	}
+	scroll.attach(list);
+	root.attach(sidebar);
+	root.attach(scroll);
+	window.attachRoot(root);
+	double width = 1380.0;
+	double height = 860.0;
+	for (int pass = 0; pass < 2; pass++) {
+		sidebar.arrange(8.0, 8.0, 204.0, height - 16.0);
+		sections.arrange(12.0, 12.0, 180.0, height - 40.0);
+		scroll.arrange(220.0, 0.0, width - 220.0, height);
+		list.arrange(0.0, 0.0, width - 236.0, (double)rows * (rowHeight + gap));
+		for (int index = 0; index < rows; index++) {
+			var card = cards.get(index);
+			card.arrange(16.0, 16.0 + (double)index * (rowHeight + gap), width - 268.0, rowHeight);
+		}
+		scroll.setContentSize(width - 236.0, (double)rows * (rowHeight + gap) + 32.0);
+		if (pass == 0) { window.show(); }
+	}
+	for (int turn = 0; turn < 60; turn++) { attachment.serviceTurn(); }
+	// Each card's row of controls, laid out by its stack inside the card.
+	for row in lines { row.arrange(14.0, 14.0, width - 296.0, 36.0); }
+	for (int turn = 0; turn < 30; turn++) { attachment.serviceTurn(); }
+
+	var scrolled = FrameTimes();
+	double offset = 0.0;
+	for (int frame = 0; frame < 240; frame++) {
+		offset = offset + 7.0;
+		if (offset > 4000.0) { offset = 0.0; }
+		double start = cpuMilliseconds();
+		scroll.scrollTo(offset);
+		attachment.serviceTurn();
+		scrolled.add(cpuMilliseconds() - start);
+	}
+	Expect.isTrue(scroll.scrollOffset() > 0.0, "the list scrolled");
+
+	var resized = FrameTimes();
+	for (int frame = 0; frame < 60; frame++) {
+		width = frame % 2 == 0 ? 1300.0 : 1380.0;
+		height = frame % 2 == 0 ? 800.0 : 860.0;
+		double start = cpuMilliseconds();
+		window.setContentSize(width, height);
+		sidebar.arrange(8.0, 8.0, 204.0, height - 16.0);
+		scroll.arrange(220.0, 0.0, width - 220.0, height);
+		attachment.serviceTurn();
+		resized.add(cpuMilliseconds() - start);
+		for (int turn = 0; turn < 3; turn++) { attachment.serviceTurn(); }
+	}
+	print(f"FRAME_PATH|rows={rows}|scroll_p50_ms={scrolled.percentile(0.5)}|scroll_p95_ms={scrolled.percentile(0.95)}|scroll_max_ms={scrolled.percentile(1.0)}|resize_p50_ms={resized.percentile(0.5)}|resize_p95_ms={resized.percentile(0.95)}|resize_max_ms={resized.percentile(1.0)}");
+	window.close();
+	attachment.cancel();
+	for (int turn = 0; turn < 1000 && attachment.pollCompletion() == CALLBACK_CANCELLATION_PENDING; turn++) { attachment.serviceTurn(); }
+	return 0;
+}
