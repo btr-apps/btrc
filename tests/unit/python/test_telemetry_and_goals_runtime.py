@@ -29,6 +29,7 @@ import Library.Core.Data.JSON;
 import Library.Core.Time.Timer;
 import Library.Interop.MCP.JSONRPC;
 import Library.Interop.MCP.MCPServer;
+import Library.Interop.MCP.SessionTransport;
 import Library.System.FileSystem;
 import Library.System.Telemetry;
 import Library.Testing.Goals;
@@ -122,6 +123,30 @@ void emitFromUiThread(SessionRecorder recorder) {
     recorder.recordAction("ui.click", "BUTTON", 42LL, true);
     recorder.recordNav("view.loupe", "MENU", 10LL);
     recorder.recordMetric("frame.ms", 4.2, "ms");
+}
+
+@ui
+bool uiSettingsAndDrawerSurface(Commands commands, GoalPlayer player, string dbPath) {
+    Telemetry.attach("demo", commands, "1.2.3", 120, dbPath);
+    var st0 = Telemetry.status();
+    if (st0.enabled || st0.active) { return false; }
+    bool nowOn = Telemetry.toggle();
+    if (!nowOn || !Telemetry.isEnabled()) { return false; }
+    Telemetry.recordAction("ui.toggle.on", "MENU", 5LL, true);
+    Telemetry.recordNav("view.debug_drawer", "MENU", 3LL);
+    Telemetry.recordError("ui.soft_warn", "sample");
+    Telemetry.recordMetric("frame.p99_ms", 4.1, "ms");
+    Telemetry.markGoal("cull-fast");
+    Telemetry.recordCheck("cull-fast", "default", CHECK_CRAFT, CHECK_STATUS_PASS, "A grade");
+    var stJson = Telemetry.statusJSON();
+    if (!stJson.get("enabled").asBool() || !stJson.get("active").asBool()) { return false; }
+    player.tick(MonotonicClock.milliseconds());
+    player.pause();
+    player.resume();
+    player.stop();
+    Telemetry.setEnabled(false);
+    Telemetry.detachAsync();
+    return !Telemetry.isEnabled();
 }
 
 int main() {
@@ -358,12 +383,35 @@ int main() {
     var latestAfterSess = store.query().latestChecks("demo", "cull-fast");
     if (latestAfterSess.isEmpty() || !FileSystem.exists(sessReceipt)) { return 34; }
 
-    /* 8. Standard MCP commands via GoalsMCP.attach + MCPServer. */
-    GoalsMCP.attach(commands, loaded, runner.player(), store, tempRoot);
-    var mcp = MCPServer(commands, "demo", "1.2.3");
+    /* 8. Compile-time & runtime @ui proof for Telemetry.attach + toggle + async SQLite teardown. */
+    Telemetry.setEnabled(false);
+    string uiToggleDb = PathTools.join(tempRoot, "ui-toggle.db");
+    if (!uiSettingsAndDrawerSurface(commands, runner.player(), uiToggleDb)) { return 37; }
+    Telemetry.waitForPendingAsync();
+    var uiStore = SessionStore.open(uiToggleDb);
+    var uiSessions = uiStore.query().recentSessions("demo", "user", 10);
+    if (uiSessions.length != 1 || uiSessions.get(0).endedMs <= 0LL) { uiStore.close(); return 38; }
+    var uiEvs = uiStore.query().sessionEvents(uiSessions.get(0).id, 50, 0);
+    if (uiEvs.length < 5) { uiStore.close(); return 39; }
+    uiStore.close();
+
+    /* 9. Single-line GoalsMCP.attachApp + MCPServer + persistent MCPSessionServer over LocalSession (all 12 tools). */
+    var appCommands = Commands();
+    appCommands.registry.add(CommandSpec.edit("photo.rate", "Rate Photo").argument(ArgumentSpec.integer("stars")), RateCommand(doc));
+    appCommands.registry.add(CommandSpec.view("view.switch", "Switch View").argument(ArgumentSpec.text("view")), SwitchViewCommand(doc));
+    appCommands.registry.addQuery(CommandSpec.query("doc.state", "Read State"), ReadStateQuery(doc));
+    var appPlayer = GoalsMCP.attachApp(appCommands, loaded, store, tempRoot, 120);
+    if (appPlayer.state() != GOAL_PLAY_IDLE) { return 40; }
+    var mcp = MCPServer(appCommands, "demo", "1.2.3");
+
+    var listReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(10), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.list\\", \\"arguments\\": {}}")));
+    if (listReply == null || !listReply.has("result") || listReply.get("result").get("structuredContent").get("result").get("journeys").length != 2) { return 41; }
 
     var treeReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(1), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.tree\\", \\"arguments\\": {}}")));
     if (treeReply == null || !treeReply.has("result") || treeReply.get("result").get("isError").asBool()) { return 28; }
+
+    var covReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(11), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.coverage\\", \\"arguments\\": {}}")));
+    if (covReply == null || !covReply.has("result") || covReply.get("result").get("structuredContent").get("result").get("goals").length != 1) { return 42; }
 
     var gapsReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(2), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.gaps\\", \\"arguments\\": {}}")));
     if (gapsReply == null || !gapsReply.has("result") || gapsReply.get("result").get("structuredContent").get("result").get("gaps").length <= 0) { return 29; }
@@ -371,10 +419,22 @@ int main() {
     var playReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(3), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.play\\", \\"arguments\\": {\\"journey\\": \\"rate-and-view\\", \\"paceMs\\": 0}}")));
     if (playReply == null || !playReply.has("result") || !playReply.get("result").get("structuredContent").get("result").get("succeeded").asBool()) { return 30; }
 
+    var runReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(12), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.run\\", \\"arguments\\": {}}")));
+    if (runReply == null || !runReply.has("result") || runReply.get("result").get("structuredContent").get("result").get("journeysRun").asInt() != 2) { return 43; }
+
     var pacedPlayReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(6), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.play\\", \\"arguments\\": {\\"journey\\": \\"rate-and-view\\", \\"paceMs\\": 250}}")));
     if (pacedPlayReply == null || !pacedPlayReply.has("result") || pacedPlayReply.get("result").get("structuredContent").get("result").get("state").asString() != "running") { return 35; }
     var stopReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(7), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.stop\\", \\"arguments\\": {}}")));
     if (stopReply == null || !stopReply.has("result") || stopReply.get("result").get("structuredContent").get("result").get("state").asString() != "stopped") { return 36; }
+
+    var statusReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(13), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.status\\", \\"arguments\\": {}}")));
+    if (statusReply == null || !statusReply.has("result") || statusReply.get("result").get("structuredContent").get("result").get("enabled").asBool()) { return 44; }
+
+    var toggleOnReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(14), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.toggle\\", \\"arguments\\": {\\"enabled\\": true}}")));
+    if (toggleOnReply == null || !toggleOnReply.has("result") || !toggleOnReply.get("result").get("structuredContent").get("result").get("enabled").asBool()) { return 45; }
+    var toggleOffReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(15), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.toggle\\", \\"arguments\\": {}}")));
+    if (toggleOffReply == null || !toggleOffReply.has("result") || toggleOffReply.get("result").get("structuredContent").get("result").get("enabled").asBool()) { return 46; }
+    Telemetry.waitForPendingAsync();
 
     var sessReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(4), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.sessions\\", \\"arguments\\": {\\"app\\": \\"demo\\", \\"limit\\": 10}}")));
     if (sessReply == null || !sessReply.has("result") || sessReply.get("result").get("structuredContent").get("result").get("sessions").length < 5) { return 31; }
@@ -387,6 +447,31 @@ int main() {
     var inspReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(5), "tools/call", inspParams));
     if (inspReply == null || !inspReply.has("result") || !inspReply.get("result").get("structuredContent").get("result").get("found").asBool()) { return 32; }
 
+    var expReply = mcp.handle(JSONRPC.request(JSONValue.makeInt(16), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.export\\", \\"arguments\\": {\\"app\\": \\"demo\\", \\"limit\\": 3}}")));
+    if (expReply == null || !expReply.has("result") || expReply.get("result").get("structuredContent").get("result").get("count").asInt() < 1) { return 47; }
+
+    /* Live persistent duplex MCPSessionServer + MCPSessionClient round-trip over LocalSession. */
+    string sockPath = PathTools.join(tempRoot, "goals-mcp.sock");
+    var sessServer = MCPSessionServer.open(mcp, sockPath);
+    if (sessServer == null) { return 48; }
+    Thread<int> clientThread = spawn(() => {
+        var client = MCPSessionClient.connect(sockPath, 5000);
+        if (client == null) { return 3; }
+        var reply = client.call(JSONRPC.request(JSONValue.makeInt(99), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.coverage\\", \\"arguments\\": {}}")), 5000);
+        client.close();
+        if (!reply.has("result")) { return 1; }
+        return reply.get("result").get("structuredContent").get("result").get("goals").length == 1 ? 0 : 2;
+    });
+    bool handledSessionReq = false;
+    for step in range(200) {
+        if (sessServer.poll()) { handledSessionReq = true; break; }
+        Timer.sleepMillis(5);
+    }
+    int clientCode = clientThread.join();
+    sessServer.close();
+    if (!handledSessionReq || clientCode != 0) { return 49; }
+
+    Telemetry.detach();
     GoalSandbox.drainAsyncCleanups();
     store.close();
     FileSystem.removeRecursive(tempRoot);

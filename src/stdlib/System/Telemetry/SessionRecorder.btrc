@@ -3,7 +3,8 @@
 //! Recording methods check a single boolean when disabled, performing zero
 //! allocations, zero locks, and zero I/O. When enabled, events enter lock-safe
 //! bounded queues (`ConcurrentQueue`) and flush in batches on the shared I/O
-//! lane so UI and audio threads never wait on SQLite.
+//! lane via a single process-wide `TelemetryAsyncWorker`, so UI and audio
+//! threads never open, write, or close SQLite synchronously.
 
 import Library.Core.Collections.Vector;
 import Library.Core.Commands.Command;
@@ -17,6 +18,128 @@ import Library.System.Platform;
 import Library.System.Telemetry.SessionStore;
 
 static Atomic<int> btrcTelemetrySessionCounter;
+
+/// Shared single-client `TaskScheduler` worker draining async open, flush, and
+/// close operations for all `SessionRecorder` instances on the `TASK_IO` lane.
+class TelemetryAsyncWorker implements ITaskHandler {
+	private class TelemetryAsyncWorker? _shared = null;
+	private ConcurrentQueue<SessionRecorder> _queue;
+	private Atomic<bool> _inFlight;
+	private TaskScheduler? _scheduler = null;
+	private int _client = -1;
+
+	/// Creates the async telemetry worker.
+	public TelemetryAsyncWorker() {
+		self._queue = new ConcurrentQueue<SessionRecorder>(512);
+		self._inFlight.init(false);
+	}
+
+	/// Returns the process-wide `TelemetryAsyncWorker`, creating it on first use.
+	class TelemetryAsyncWorker shared() {
+		var existing = TelemetryAsyncWorker._shared;
+		if (existing != null) { return existing; }
+		var created = TelemetryAsyncWorker();
+		TelemetryAsyncWorker._shared = created;
+		return created;
+	}
+
+	private void ensureRegistered() {
+		if (self._scheduler != null && self._client >= 0) { return; }
+		var shared = TaskScheduler.shared();
+		int client = shared.addClient(self);
+		if (client >= 0) {
+			self._scheduler = shared;
+			self._client = client;
+		}
+	}
+
+	private void drainCompletions() {
+		var scheduler = self._scheduler;
+		if (scheduler == null || self._client < 0) { return; }
+		while (true) {
+			var done = scheduler.poll(self._client);
+			if (done.task < 0) { break; }
+		}
+	}
+
+	/// Enqueues `recorder` for background I/O on the `TASK_IO` lane. `@ui`-safe.
+	public void schedule(SessionRecorder recorder) {
+		self.ensureRegistered();
+		self.drainCompletions();
+		if (!self._queue.tryPush(recorder)) { return; }
+		var scheduler = self._scheduler;
+		if (scheduler == null || self._client < 0) { return; }
+		if (self._inFlight.exchange(true, MemoryOrder.ACQ_REL)) { return; }
+		int task = scheduler.submit(self._client, TASK_IDLE, 0.0, 0LL, 0, TASK_IO);
+		if (task < 0) {
+			self._inFlight.store(false, MemoryOrder.RELEASE);
+			return;
+		}
+		scheduler.pump();
+	}
+
+	/// Runs pending open, flush, and async-close work on a background I/O worker.
+	@blocking(io)
+	public int runTask(long long subject, int argument, int worker) {
+		try {
+			while (true) {
+				var polled = self._queue.tryPop();
+				if (polled.kind != CONCURRENT_QUEUE_READY) { break; }
+				var rec = polled.value();
+				if (rec != null) { rec.processBackgroundIo(); }
+			}
+			return 0;
+		} finally {
+			self._inFlight.store(false, MemoryOrder.RELEASE);
+			if (self._queue.length > 0) {
+				var scheduler = self._scheduler;
+				if (scheduler != null && self._client >= 0 && !self._inFlight.exchange(true, MemoryOrder.ACQ_REL)) {
+					int nextTask = scheduler.submit(self._client, TASK_IDLE, 0.0, 0LL, 0, TASK_IO);
+					if (nextTask >= 0) {
+						scheduler.pump();
+					} else {
+						self._inFlight.store(false, MemoryOrder.RELEASE);
+					}
+				}
+			}
+		}
+	}
+
+	/// Waits until all queued and in-flight background telemetry I/O completes.
+	public void drain() {
+		var scheduler = self._scheduler;
+		if (scheduler != null && self._client >= 0) {
+			while (self._inFlight.load(MemoryOrder.ACQUIRE) || scheduler.outstanding(self._client) > 0 || self._queue.length > 0) {
+				scheduler.pump();
+				self.drainCompletions();
+				if (self._queue.length > 0 && !self._inFlight.exchange(true, MemoryOrder.ACQ_REL)) {
+					int task = scheduler.submit(self._client, TASK_IDLE, 0.0, 0LL, 0, TASK_IO);
+					if (task >= 0) {
+						scheduler.pump();
+					} else {
+						self._inFlight.store(false, MemoryOrder.RELEASE);
+					}
+				}
+				if (self._inFlight.load(MemoryOrder.ACQUIRE) || scheduler.outstanding(self._client) > 0) {
+					scheduler.waitForCompletion(2);
+				}
+			}
+			self.drainCompletions();
+		}
+		while (true) {
+			var polled = self._queue.tryPop();
+			if (polled.kind != CONCURRENT_QUEUE_READY) { break; }
+			var rec = polled.value();
+			if (rec != null) { rec.processBackgroundIo(); }
+		}
+	}
+
+	/// Drains the process-wide async worker if it has been started.
+	class void drainShared() {
+		var existing = TelemetryAsyncWorker._shared;
+		if (existing != null) { existing.drain(); }
+	}
+}
 
 /// Configuration for opening a `SessionRecorder`.
 class SessionOptions {
@@ -56,7 +179,7 @@ class SessionOptions {
 }
 
 /// Records events and check results for one session without blocking UI or audio threads.
-class SessionRecorder implements ITaskHandler, ICommandObserver {
+class SessionRecorder implements ICommandObserver {
 	private bool _enabled;
 	private bool _closed = false;
 	private SessionRecord _session;
@@ -64,27 +187,36 @@ class SessionRecorder implements ITaskHandler, ICommandObserver {
 	private bool _ownsSink;
 	private int _batchSize;
 	private bool _useAsync;
+	private bool _pendingOpen = false;
+	private string _pendingDbPath = "";
+	private long long _pendingMaxBytes = 67108864LL;
 	private long long _epochBaseMs;
+	private long long _endedMs = 0LL;
 	private ConcurrentQueue<TelemetryEvent>? _events;
 	private ConcurrentQueue<CheckResultRecord>? _checks;
 	private Atomic<int> _seq;
 	private Atomic<int> _dropped;
-	private Atomic<bool> _inFlight;
-	private TaskScheduler? _scheduler = null;
-	private int _client = -1;
+	private Atomic<bool> _ioScheduled;
+	private Atomic<bool> _ioBusy;
+	private Atomic<bool> _closingAsync;
 
-	private SessionRecorder(bool enabled, SessionRecord session, ISessionSink? sink, bool ownsSink, int batchSize, int queueCapacity, bool useAsync) {
+	private SessionRecorder(bool enabled, SessionRecord session, ISessionSink? sink, bool ownsSink, int batchSize, int queueCapacity, bool useAsync, bool pendingOpen, string pendingDbPath, long long pendingMaxBytes) {
 		self._enabled = enabled;
 		self._session = session;
 		self._sink = sink;
 		self._ownsSink = ownsSink;
 		self._batchSize = batchSize < 1 ? 1 : batchSize;
 		self._useAsync = useAsync;
+		self._pendingOpen = pendingOpen;
+		self._pendingDbPath = pendingDbPath;
+		self._pendingMaxBytes = pendingMaxBytes;
 		long long monoNow = MonotonicClock.milliseconds();
 		self._epochBaseMs = DateTime.nowUtc().toUnix() * 1000LL - (monoNow > 0LL ? monoNow : 0LL);
 		self._seq.init(0);
 		self._dropped.init(0);
-		self._inFlight.init(false);
+		self._ioScheduled.init(false);
+		self._ioBusy.init(false);
+		self._closingAsync.init(false);
 		if (!enabled) {
 			self._events = null;
 			self._checks = null;
@@ -94,14 +226,19 @@ class SessionRecorder implements ITaskHandler, ICommandObserver {
 		self._events = new ConcurrentQueue<TelemetryEvent>(cap);
 		self._checks = new ConcurrentQueue<CheckResultRecord>(cap < 1024 ? cap : 1024);
 		if (sink != null) { sink.writeSession(session); }
-		if (useAsync) {
-			var shared = TaskScheduler.shared();
-			int client = shared.addClient(self);
-			if (client >= 0) {
-				self._scheduler = shared;
-				self._client = client;
-			}
-		}
+		else if (pendingOpen && useAsync) { self.scheduleAsyncIo(); }
+	}
+
+	private class SessionRecord buildRecord(SessionOptions options) {
+		long long startedMs = DateTime.nowUtc().toUnix() * 1000LL;
+		long long mono = MonotonicClock.milliseconds();
+		if (mono > 0LL) { startedMs += (mono % 1000LL); }
+		int seqId = btrcTelemetrySessionCounter.fetchAdd(1, MemoryOrder.RELAXED) + 1;
+		int pid = Platform.pid();
+		string sessionId = f"{options.app}-{startedMs}-{pid}-{seqId}";
+		string machine = options.machine.isEmpty() ? Platform.hostname() : options.machine;
+		if (machine.isEmpty()) { machine = Platform.hostSummary(); }
+		return SessionRecord(sessionId, options.app, options.kind, options.version, options.commitSha, machine, options.displayHz > 0 ? options.displayHz : 60, startedMs, 0LL, options.userGoal);
 	}
 
 	/// Creates a disabled recorder whose recording methods do nothing.
@@ -111,7 +248,7 @@ class SessionRecorder implements ITaskHandler, ICommandObserver {
 	/// @returns a zero-overhead disabled recorder
 	class SessionRecorder disabled(string app, SessionKind kind = SESSION_KIND_USER) {
 		var record = SessionRecord("", app, kind);
-		return SessionRecorder(false, record, null, false, 32, 16, false);
+		return SessionRecorder(false, record, null, false, 32, 16, false, false, "", 0LL);
 	}
 
 	/// Opens an active recorder writing into `sink`, or a local `SQLiteSessionSink` when `sink` is null.
@@ -120,20 +257,25 @@ class SessionRecorder implements ITaskHandler, ICommandObserver {
 	/// @param sink optional custom sink; null opens a local SQLite WAL store
 	/// @returns an open active recorder
 	class SessionRecorder open(SessionOptions options, ISessionSink? sink = null) {
-		long long startedMs = DateTime.nowUtc().toUnix() * 1000LL;
-		long long mono = MonotonicClock.milliseconds();
-		if (mono > 0LL) { startedMs += (mono % 1000LL); }
-		int seqId = btrcTelemetrySessionCounter.fetchAdd(1, MemoryOrder.RELAXED) + 1;
-		int pid = Platform.pid();
-		string sessionId = f"{options.app}-{startedMs}-{pid}-{seqId}";
-		string machine = options.machine.isEmpty() ? Platform.hostname() : options.machine;
-		if (machine.isEmpty()) { machine = Platform.hostSummary(); }
-		var record = SessionRecord(sessionId, options.app, options.kind, options.version, options.commitSha, machine, options.displayHz > 0 ? options.displayHz : 60, startedMs, 0LL, options.userGoal);
+		var record = SessionRecorder.buildRecord(options);
 		if (sink != null) {
-			return SessionRecorder(true, record, sink, false, options.batchSize, options.queueCapacity, options.useAsyncScheduler);
+			return SessionRecorder(true, record, sink, false, options.batchSize, options.queueCapacity, options.useAsyncScheduler, false, "", options.maxBytes);
 		}
 		ISessionSink owned = SQLiteSessionSink.open(options.databasePath, options.maxBytes);
-		return SessionRecorder(true, record, owned, true, options.batchSize, options.queueCapacity, options.useAsyncScheduler);
+		return SessionRecorder(true, record, owned, true, options.batchSize, options.queueCapacity, options.useAsyncScheduler, false, options.databasePath, options.maxBytes);
+	}
+
+	/// Opens an active recorder whose local SQLite WAL store is opened and written
+	/// asynchronously on `TaskScheduler.shared()`'s I/O lane.
+	///
+	/// Non-blocking and `@ui`-safe: never touches SQLite or the filesystem on the
+	/// calling thread.
+	///
+	/// @param options session metadata and buffering options
+	/// @returns an active recorder backed by deferred background SQLite I/O
+	class SessionRecorder openAsync(SessionOptions options) {
+		var record = SessionRecorder.buildRecord(options);
+		return SessionRecorder(true, record, null, true, options.batchSize, options.queueCapacity, true, true, options.databasePath, options.maxBytes);
 	}
 
 	private long long nowEpochMs() {
@@ -150,30 +292,25 @@ class SessionRecorder implements ITaskHandler, ICommandObserver {
 	/// The session metadata record.
 	public SessionRecord session() { return self._session; }
 
+	/// Number of events accepted by this recorder so far.
+	public long long recordedEvents() { return (long long)self._seq.load(MemoryOrder.RELAXED); }
+
 	/// How many events were dropped because the bounded queue filled before flush.
 	public int droppedEvents() { return self._dropped.load(MemoryOrder.RELAXED); }
 
-	private void drainCompletions() {
-		var scheduler = self._scheduler;
-		if (scheduler == null || self._client < 0) { return; }
-		while (true) {
-			var done = scheduler.poll(self._client);
-			if (done.task < 0) { break; }
-		}
+	private void scheduleAsyncIo() {
+		if (!self._useAsync) { return; }
+		if (self._ioScheduled.exchange(true, MemoryOrder.ACQ_REL)) { return; }
+		TelemetryAsyncWorker.shared().schedule(self);
 	}
 
-	private void requestAsyncFlush() {
-		if (!self._enabled || !self._useAsync) { return; }
-		var scheduler = self._scheduler;
-		if (scheduler == null || self._client < 0) { return; }
-		self.drainCompletions();
-		if (self._inFlight.exchange(true, MemoryOrder.ACQ_REL)) { return; }
-		int task = scheduler.submit(self._client, TASK_IDLE, 0.0, 0LL, 0, TASK_IO);
-		if (task < 0) {
-			self._inFlight.store(false, MemoryOrder.RELEASE);
-			return;
-		}
-		scheduler.pump();
+	private void ensureSinkOpened() {
+		if (!self._pendingOpen || self._sink != null) { return; }
+		ISessionSink opened = SQLiteSessionSink.open(self._pendingDbPath, self._pendingMaxBytes);
+		opened.writeSession(self._session);
+		self._sink = opened;
+		self._ownsSink = true;
+		self._pendingOpen = false;
 	}
 
 	private void drainToSink() {
@@ -203,16 +340,39 @@ class SessionRecorder implements ITaskHandler, ICommandObserver {
 		}
 	}
 
-	/// Executes one batched flush on the shared scheduler's I/O lane.
-	@blocking(io)
-	public int runTask(long long subject, int argument, int worker) {
+	/// Executes deferred open, queued batch drain, and async close on a worker thread.
+	public void processBackgroundIo() {
+		self._ioScheduled.store(false, MemoryOrder.RELEASE);
+		if (self._ioBusy.exchange(true, MemoryOrder.ACQ_REL)) {
+			self.scheduleAsyncIo();
+			return;
+		}
 		try {
-			self.drainToSink();
-			return 0;
-		} catch (string error) {
-			return -1;
+			if (self._closed) { return; }
+			self.ensureSinkOpened();
+			var eventsQ = self._events;
+			var checksQ = self._checks;
+			while ((eventsQ != null && eventsQ.length > 0) || (checksQ != null && checksQ.length > 0)) {
+				self.drainToSink();
+			}
+			if (self._closingAsync.load(MemoryOrder.ACQUIRE) && !self._closed) {
+				var sink = self._sink;
+				if (sink != null) {
+					self._session.endedMs = self._endedMs;
+					sink.finishSession(self._session.id, self._endedMs, self._session.userGoal);
+					if (self._ownsSink) { sink.close(); }
+				}
+				self._closed = true;
+				self._enabled = false;
+				if (eventsQ != null) { eventsQ.close(); }
+				if (checksQ != null) { checksQ.close(); }
+				self._events = null;
+				self._checks = null;
+				self._sink = null;
+			}
+		} catch (string ignored) {
 		} finally {
-			self._inFlight.store(false, MemoryOrder.RELEASE);
+			self._ioBusy.store(false, MemoryOrder.RELEASE);
 		}
 	}
 
@@ -225,7 +385,7 @@ class SessionRecorder implements ITaskHandler, ICommandObserver {
 		if (!queue.tryPush(ev)) {
 			self._dropped.fetchAdd(1, MemoryOrder.RELAXED);
 		}
-		if (queue.length >= self._batchSize) { self.requestAsyncFlush(); }
+		if (queue.length >= self._batchSize) { self.scheduleAsyncIo(); }
 	}
 
 	/// Records a command or user action. Non-blocking and `@ui`-safe.
@@ -310,7 +470,7 @@ class SessionRecorder implements ITaskHandler, ICommandObserver {
 		if (!queue.tryPush(item)) {
 			self._dropped.fetchAdd(1, MemoryOrder.RELAXED);
 		}
-		self.requestAsyncFlush();
+		self.scheduleAsyncIo();
 	}
 
 	/// Receives events automatically when attached to a `Commands` dispatcher.
@@ -346,38 +506,44 @@ class SessionRecorder implements ITaskHandler, ICommandObserver {
 
 	/// Waits for any in-flight async flush and writes all queued events and checks.
 	public void flush() {
-		if (!self._enabled) { return; }
-		var scheduler = self._scheduler;
-		if (scheduler != null && self._client >= 0) {
-			while (self._inFlight.load(MemoryOrder.ACQUIRE) || scheduler.outstanding(self._client) > 0) {
-				scheduler.pump();
-				self.drainCompletions();
-				if (self._inFlight.load(MemoryOrder.ACQUIRE) || scheduler.outstanding(self._client) > 0) {
-					scheduler.waitForCompletion(2);
-				}
-			}
-			self.drainCompletions();
-		}
-		while (self._inFlight.exchange(true, MemoryOrder.ACQ_REL)) {
-			if (scheduler != null) { scheduler.waitForCompletion(1); }
+		if (!self._enabled && !self._pendingOpen) { return; }
+		if (self._useAsync) { TelemetryAsyncWorker.drainShared(); }
+		while (self._ioBusy.exchange(true, MemoryOrder.ACQ_REL)) {
+			if (self._useAsync) { TelemetryAsyncWorker.drainShared(); }
 		}
 		try {
+			if (self._closed) { return; }
+			self.ensureSinkOpened();
 			var eventsQ = self._events;
 			var checksQ = self._checks;
 			while ((eventsQ != null && eventsQ.length > 0) || (checksQ != null && checksQ.length > 0)) {
 				self.drainToSink();
 			}
 		} finally {
-			self._inFlight.store(false, MemoryOrder.RELEASE);
+			self._ioBusy.store(false, MemoryOrder.RELEASE);
 		}
 	}
 
-	/// Flushes all pending records, finishes the session row, detaches from
-	/// `TaskScheduler.shared()`, and closes owned sinks. Idempotent.
+	/// Stops capturing immediately and schedules final flush, session finish,
+	/// and sink teardown on `TaskScheduler.shared()`'s I/O lane.
+	///
+	/// Non-blocking and `@ui`-safe. Idempotent.
+	public void closeAsync() {
+		if (self._closed) { return; }
+		self._enabled = false;
+		if (self._closingAsync.exchange(true, MemoryOrder.ACQ_REL)) { return; }
+		self._endedMs = self.nowEpochMs();
+		self._ioScheduled.store(true, MemoryOrder.RELEASE);
+		TelemetryAsyncWorker.shared().schedule(self);
+	}
+
+	/// Flushes all pending records, finishes the session row, and closes owned
+	/// sinks synchronously. Idempotent.
 	public void close() {
 		if (self._closed) { return; }
-		if (self._enabled) {
+		if (self._enabled || self._pendingOpen) {
 			self.flush();
+			if (self._closed) { return; }
 			long long endedMs = self.nowEpochMs();
 			self._session.endedMs = endedMs;
 			var sink = self._sink;
@@ -388,12 +554,6 @@ class SessionRecorder implements ITaskHandler, ICommandObserver {
 		}
 		self._closed = true;
 		self._enabled = false;
-		var scheduler = self._scheduler;
-		if (scheduler != null && self._client >= 0) {
-			scheduler.removeClient(self._client);
-		}
-		self._client = -1;
-		self._scheduler = null;
 		var eventsQ = self._events;
 		if (eventsQ != null) { eventsQ.close(); }
 		var checksQ = self._checks;

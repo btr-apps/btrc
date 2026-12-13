@@ -1,10 +1,16 @@
 //! Opt-in global telemetry switch and barrel module for `Library.System.Telemetry`.
 //!
-//! Telemetry is disabled by default. Call `Telemetry.setEnabled(true)` or launch
-//! with `BTRC_TELEMETRY=1` to record user sessions locally. When disabled, every
-//! `Telemetry.record*` call performs a single boolean check and returns at once.
+//! Telemetry is disabled by default. Call `Telemetry.attach(app, commands)` once
+//! at app startup and opt in via `Telemetry.setEnabled(true)`, `Telemetry.toggle()`,
+//! or `BTRC_TELEMETRY=1`. When disabled, every `Telemetry.record*` and command
+//! observer hook checks a single static boolean and returns with zero allocations,
+//! zero locks, and zero SQLite work. When enabled from `@ui` (such as a Settings
+//! switch), SQLite open, batch flush, and close all run off-thread on
+//! `TaskScheduler.shared()`.
 
+import Library.Core.Commands.Command;
 import Library.Core.Commands;
+import Library.Core.Data.JSON;
 import Library.System.Platform;
 import Library.System.Telemetry.SessionRecorder;
 import Library.System.Telemetry.SessionStore;
@@ -12,9 +18,71 @@ import Library.System.Telemetry.SessionStore;
 static bool btrcTelemetryInitialized = false;
 static bool btrcTelemetryEnabled = false;
 
+/// Live in-memory snapshot of local telemetry status for UI settings rows and MCP.
+class TelemetryStatus {
+	/// Whether opt-in user telemetry is currently enabled.
+	public bool enabled;
+	/// Whether an active recording session is currently open.
+	public bool active;
+	/// Attached or active application identifier.
+	public string app;
+	/// Active session identifier, or `""` when inactive.
+	public string sessionId;
+	/// Configured local SQLite database path.
+	public string databasePath;
+	/// Number of events recorded in the active session.
+	public long long recordedEvents;
+	/// Number of events dropped in the active session due to queue saturation.
+	public int droppedEvents;
+
+	/// Builds a status snapshot.
+	public TelemetryStatus(bool enabled, bool active, string app, string sessionId, string databasePath, long long recordedEvents, int droppedEvents) {
+		self.enabled = enabled;
+		self.active = active;
+		self.app = app;
+		self.sessionId = sessionId;
+		self.databasePath = databasePath;
+		self.recordedEvents = recordedEvents;
+		self.droppedEvents = droppedEvents;
+	}
+
+	/// Serializes this status snapshot to JSON.
+	public JSONValue toJSON() {
+		var obj = JSONValue.makeObject();
+		obj.set("enabled", JSONValue.makeBool(self.enabled));
+		obj.set("active", JSONValue.makeBool(self.active));
+		obj.set("app", JSONValue.makeString(self.app));
+		obj.set("sessionId", JSONValue.makeString(self.sessionId));
+		obj.set("databasePath", JSONValue.makeString(self.databasePath));
+		obj.set("recordedEvents", JSONValue.makeIntegral((double)self.recordedEvents));
+		obj.set("droppedEvents", JSONValue.makeInt(self.droppedEvents));
+		return obj;
+	}
+}
+
+/// Zero-overhead command observer forwarding command events only while telemetry is active.
+class TelemetryCommandBridge implements ICommandObserver {
+	/// Creates a command bridge.
+	public TelemetryCommandBridge() {}
+
+	/// Forwards `event` to the active `SessionRecorder`, checking a single boolean when off.
+	public void commandEvent(CommandEvent event) {
+		if (!btrcTelemetryEnabled) { return; }
+		var current = Telemetry.active();
+		if (current == null || !current.isEnabled()) { return; }
+		current.commandEvent(event);
+	}
+}
+
 /// Process-wide opt-in telemetry facade.
 class Telemetry {
 	private class SessionRecorder? _active = null;
+	private class TelemetryCommandBridge? _bridge = null;
+	private class Commands? _commands = null;
+	private class string _attachedApp = "";
+	private class string _attachedVersion = "";
+	private class int _attachedDisplayHz = 60;
+	private class string _attachedDbPath = "";
 
 	private class void ensureInitialized() {
 		if (btrcTelemetryInitialized) { return; }
@@ -23,21 +91,58 @@ class Telemetry {
 		btrcTelemetryEnabled = env == "1" || env == "true" || env == "yes";
 	}
 
+	private class void openAttachedSessionAsync() {
+		if (Telemetry._attachedApp.isEmpty()) { return; }
+		var existing = Telemetry._active;
+		if (existing != null && existing.isEnabled()) { return; }
+		var opts = SessionOptions(Telemetry._attachedApp, SESSION_KIND_USER);
+		opts.version = Telemetry._attachedVersion;
+		opts.displayHz = Telemetry._attachedDisplayHz;
+		opts.databasePath = Telemetry._attachedDbPath;
+		opts.useAsyncScheduler = true;
+		Telemetry._active = SessionRecorder.openAsync(opts);
+	}
+
 	/// Re-reads the `BTRC_TELEMETRY` environment variable.
 	class void refreshFromEnvironment() {
 		btrcTelemetryInitialized = false;
 		Telemetry.ensureInitialized();
 	}
 
-	/// Enables or disables process-wide user telemetry.
+	/// Enables or disables process-wide user telemetry without blocking `@ui`.
+	///
+	/// When `Telemetry.attach(...)` has been called, enabling starts an async
+	/// local session on `TaskScheduler.shared()` and disabling flushes and closes
+	/// the active session asynchronously on the I/O lane.
 	///
 	/// @param enabled true to opt in, false to disable
 	class void setEnabled(bool enabled) {
 		btrcTelemetryInitialized = true;
+		bool wasEnabled = btrcTelemetryEnabled;
 		btrcTelemetryEnabled = enabled;
+		if (enabled) {
+			if (!wasEnabled || Telemetry._active == null || !Telemetry._active.isEnabled()) {
+				Telemetry.openAttachedSessionAsync();
+			}
+		} else {
+			var current = Telemetry._active;
+			Telemetry._active = null;
+			if (current != null && current.isEnabled()) {
+				current.closeAsync();
+			}
+		}
 	}
 
-	/// Whether user telemetry is currently enabled.
+	/// Flips opt-in user telemetry on or off without blocking `@ui`.
+	///
+	/// @returns the new enabled state
+	class bool toggle() {
+		bool next = !Telemetry.isEnabled();
+		Telemetry.setEnabled(next);
+		return next;
+	}
+
+	/// Whether user telemetry is currently enabled. `@ui`-safe.
 	///
 	/// @returns true only when explicitly enabled or `BTRC_TELEMETRY=1`
 	class bool isEnabled() {
@@ -48,7 +153,88 @@ class Telemetry {
 	/// The active process-wide session recorder, or null if none is started.
 	class SessionRecorder? active() { return Telemetry._active; }
 
-	/// Starts a new session recorder.
+	/// Returns an in-memory status snapshot for UI settings rows and MCP queries.
+	/// Never touches SQLite and is `@ui`-safe.
+	class TelemetryStatus status() {
+		bool enabled = Telemetry.isEnabled();
+		var current = Telemetry._active;
+		string dbPath = Telemetry._attachedDbPath.isEmpty() ? SessionStore.defaultPath() : Telemetry._attachedDbPath;
+		if (current != null && current.isEnabled()) {
+			return TelemetryStatus(enabled, true, current.session().app, current.sessionId(), dbPath, current.recordedEvents(), current.droppedEvents());
+		}
+		return TelemetryStatus(enabled, false, Telemetry._attachedApp, "", dbPath, 0LL, 0);
+	}
+
+	/// Returns `Telemetry.status().toJSON()`. `@ui`-safe and never touches SQLite.
+	class JSONValue statusJSON() { return Telemetry.status().toJSON(); }
+
+	/// Single-line app startup wiring for opt-in local telemetry.
+	///
+	/// Registers a zero-overhead command observer on `commands` and remembers app
+	/// metadata so toggling telemetry later via `Telemetry.setEnabled(true)` or a
+	/// Settings UI switch starts recording asynchronously without touching SQLite
+	/// on `@ui`. When telemetry is disabled (default), performs zero SQLite I/O.
+	///
+	/// @param app application name (such as `"btrphoto"`)
+	/// @param commands application command dispatcher
+	/// @param version optional version string
+	/// @param displayHz active display refresh rate in Hertz
+	/// @param databasePath optional custom local DB path (`""` uses default state dir)
+	class void attach(string app, Commands commands, string version = "", int displayHz = 60, string databasePath = "") {
+		var prevCommands = Telemetry._commands;
+		var prevBridge = Telemetry._bridge;
+		if (prevCommands != null && prevBridge != null) { prevCommands.forget(prevBridge); }
+		Telemetry._attachedApp = app;
+		Telemetry._attachedVersion = version;
+		Telemetry._attachedDisplayHz = displayHz > 0 ? displayHz : 60;
+		Telemetry._attachedDbPath = databasePath;
+		var bridge = TelemetryCommandBridge();
+		Telemetry._bridge = bridge;
+		Telemetry._commands = commands;
+		commands.observe(bridge);
+		if (Telemetry.isEnabled()) {
+			Telemetry.openAttachedSessionAsync();
+		}
+	}
+
+	/// Detaches the command bridge and closes any active session asynchronously. `@ui`-safe.
+	class void detachAsync() {
+		var prevCommands = Telemetry._commands;
+		var prevBridge = Telemetry._bridge;
+		if (prevCommands != null && prevBridge != null) { prevCommands.forget(prevBridge); }
+		Telemetry._commands = null;
+		Telemetry._bridge = null;
+		Telemetry._attachedApp = "";
+		Telemetry._attachedVersion = "";
+		Telemetry._attachedDbPath = "";
+		var current = Telemetry._active;
+		Telemetry._active = null;
+		if (current != null) { current.closeAsync(); }
+	}
+
+	/// Detaches the command bridge and flushes/closes any active session synchronously.
+	class void detach() {
+		var prevCommands = Telemetry._commands;
+		var prevBridge = Telemetry._bridge;
+		if (prevCommands != null && prevBridge != null) { prevCommands.forget(prevBridge); }
+		Telemetry._commands = null;
+		Telemetry._bridge = null;
+		Telemetry._attachedApp = "";
+		Telemetry._attachedVersion = "";
+		Telemetry._attachedDbPath = "";
+		Telemetry.stopSession();
+		TelemetryAsyncWorker.drainShared();
+	}
+
+	/// Waits for all queued async opens, flushes, and closes to reach SQLite.
+	@blocking(io)
+	class void waitForPendingAsync() {
+		var current = Telemetry._active;
+		if (current != null && current.isEnabled()) { current.flush(); }
+		TelemetryAsyncWorker.drainShared();
+	}
+
+	/// Starts a new session recorder synchronously.
 	///
 	/// User sessions (`SESSION_KIND_USER`) return a zero-overhead disabled
 	/// recorder unless telemetry is enabled. Eval, CI, and playback sessions
@@ -76,42 +262,47 @@ class Telemetry {
 		if (current != null) { current.close(); }
 	}
 
-	/// Records an action on the active session. Zero overhead when off.
+	/// Records an action on the active session. Zero overhead when off, `@ui`-safe.
 	class void recordAction(string name, string source = "INTERNAL", long long durationUs = 0LL, bool ok = true, string detailJson = "{}") {
+		if (!btrcTelemetryEnabled && Telemetry._active == null) { return; }
 		var current = Telemetry._active;
 		if (current == null || !current.isEnabled()) { return; }
 		current.recordAction(name, source, durationUs, ok, detailJson);
 	}
 
-	/// Records a navigation event on the active session. Zero overhead when off.
+	/// Records a navigation event on the active session. Zero overhead when off, `@ui`-safe.
 	class void recordNav(string viewName, string source = "INTERNAL", long long durationUs = 0LL, string detailJson = "{}") {
+		if (!btrcTelemetryEnabled && Telemetry._active == null) { return; }
 		var current = Telemetry._active;
 		if (current == null || !current.isEnabled()) { return; }
 		current.recordNav(viewName, source, durationUs, detailJson);
 	}
 
-	/// Records an error on the active session. Zero overhead when off.
+	/// Records an error on the active session. Zero overhead when off, `@ui`-safe.
 	class void recordError(string name, string message, string source = "INTERNAL", string detailJson = "{}") {
+		if (!btrcTelemetryEnabled && Telemetry._active == null) { return; }
 		var current = Telemetry._active;
 		if (current == null || !current.isEnabled()) { return; }
 		current.recordError(name, message, source, detailJson);
 	}
 
-	/// Records a numeric metric on the active session. Zero overhead when off.
+	/// Records a numeric metric on the active session. Zero overhead when off, `@ui`-safe.
 	class void recordMetric(string name, double value, string unit = "", string detailJson = "{}") {
+		if (!btrcTelemetryEnabled && Telemetry._active == null) { return; }
 		var current = Telemetry._active;
 		if (current == null || !current.isEnabled()) { return; }
 		current.recordMetric(name, value, unit, detailJson);
 	}
 
-	/// Marks the active user goal. Zero overhead when off.
+	/// Marks the active user goal. Zero overhead when off, `@ui`-safe.
 	class void markGoal(string goal) {
+		if (!btrcTelemetryEnabled && Telemetry._active == null) { return; }
 		var current = Telemetry._active;
 		if (current == null || !current.isEnabled()) { return; }
 		current.markGoal(goal);
 	}
 
-	/// Records a goal check result on the active session.
+	/// Records a goal check result on the active session. `@ui`-safe.
 	class void recordCheck(string nodeId, string variant, CheckKind checkKind, CheckStatus status, string summary = "", string metricsJson = "{}", string artifactPath = "") {
 		var current = Telemetry._active;
 		if (current == null || !current.isEnabled()) { return; }
