@@ -1282,6 +1282,11 @@ EM_JS(void, btrcJsInstallElementBindings, (void), {
 	w.bindElementEvents = function(el, id, kind) {
 		if (kind === 3) {
 			el.addEventListener("click", function() { w.pushEvent(12, id, 0, 0, 0, 0, 0, 0, w.modifiers, 0, 0, ""); });
+		} else if (kind === 13) {
+			el.addEventListener("change", function() {
+				el.setAttribute("aria-checked", el.checked ? "true" : "false");
+				w.pushEvent(12, id, 0, 0, 0, 0, 0, 0, w.modifiers, el.checked ? 1 : 0, el.checked ? 1 : 0, "");
+			});
 		} else if (kind === 5) {
 			el.addEventListener("input", function() { w.pushEvent(13, id, 0, 0, 0, 0, 0, 0, w.modifiers, 0, 0, el.value); });
 			el.addEventListener("keydown", function(ev) {
@@ -1753,12 +1758,18 @@ EM_JS(void, btrcJsElementCreate, (int elementId, int kind, const char* textPtr, 
 	else if (kind === 10) tag = "input";
 	else if (kind === 11) tag = "select";
 	else if (kind === 12) tag = "iframe";
+	else if (kind === 13) tag = "input";
 	var el = document.createElement(tag);
 	el.dataset.btrcId = String(elementId);
 	el.style.boxSizing = "border-box";
 	if (kind === 5) {
 		el.type = "text";
 		el.value = UTF8ToString(textPtr);
+	} else if (kind === 13) {
+		el.type = "checkbox";
+		el.setAttribute("role", "switch");
+		el.setAttribute("aria-checked", "false");
+		el.className = "btrc-switch";
 	} else if (kind === 8) {
 		el.className = "btrc-progress";
 	} else if (kind === 10) {
@@ -2174,7 +2185,12 @@ EM_JS(void, btrcJsElementSetSelected, (int elementId, int selected), {
 	}
 	var el = window.__btrcWebDom.nodes[elementId];
 	if (el) {
-		el.setAttribute("aria-pressed", selected ? "true" : "false");
+		if (el.getAttribute("role") === "switch") {
+			el.checked = !!selected;
+			el.setAttribute("aria-checked", selected ? "true" : "false");
+		} else {
+			el.setAttribute("aria-pressed", selected ? "true" : "false");
+		}
 	}
 });
 
@@ -3694,6 +3710,14 @@ static void btrcHostCompositeSubtree(
 		} else if (rw > 0 && rh > 0) {
 			btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, 20, 24, 32, 255);
 		}
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_SWITCH && rw > 0 && rh > 0) {
+		int tr = node->selected ? 52 : (nodeDark ? 76 : 196);
+		int tg = node->selected ? 199 : (nodeDark ? 76 : 196);
+		int tb = node->selected ? 89 : (nodeDark ? 76 : 196);
+		btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, tr, tg, tb, 255);
+		int knob = rh > 4 ? rh - 4 : rh;
+		int kx = node->selected ? (rx + rw - knob - 2) : (rx + 2);
+		btrcHostFillRect(dst, dstW, dstH, kx, ry + 2, knob, knob, 255, 255, 255, 255);
 	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_BUTTON && rw > 0 && rh > 0) {
 		if (!node->transparent) {
 			int br = 224, bg = 224, bb = 228;
@@ -7223,6 +7247,7 @@ static const char* btrcWebDomElementKindName(int kind) {
 	case BTRC_WEB_DOM_ELEMENT_SLIDER: return "slider";
 	case BTRC_WEB_DOM_ELEMENT_SELECT: return "select";
 	case BTRC_WEB_DOM_ELEMENT_IFRAME: return "webview";
+	case BTRC_WEB_DOM_ELEMENT_SWITCH: return "switch";
 	default: return "view";
 	}
 }
@@ -7386,7 +7411,8 @@ bool btrcWebDriverInjectPointer(
 	);
 	if (action == 2) {
 		BtrcWebDomNode* hitNode = btrcWebDomNodeLookup(targetId);
-		if (hitNode != NULL && hitNode->kind == BTRC_WEB_DOM_ELEMENT_BUTTON && hitNode->enabled) {
+		if (hitNode != NULL && (hitNode->kind == BTRC_WEB_DOM_ELEMENT_BUTTON || hitNode->kind == BTRC_WEB_DOM_ELEMENT_SWITCH) && hitNode->enabled) {
+			if (hitNode->kind == BTRC_WEB_DOM_ELEMENT_SWITCH) { hitNode->selected = !hitNode->selected; }
 			(void)btrcWebDomPushEvent(
 				BTRC_WEB_DOM_EVENT_CLICK,
 				targetId,

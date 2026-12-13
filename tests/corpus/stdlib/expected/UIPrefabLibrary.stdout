@@ -1,4 +1,4 @@
-PASS: the library registers eleven prefabs
+PASS: the library registers twelve prefabs
 PASS: a themed button runs its command on a press, a key and an assistive press
 PASS: a themed toggle shows and runs its command, or flips its value
 PASS: a themed slider previews while dragged and commits on release, keys and assistive steps

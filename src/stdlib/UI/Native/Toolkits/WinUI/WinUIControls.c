@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { XAML_BUTTON, XAML_LABEL, XAML_SPINNER, XAML_LEVEL, XAML_SLIDER, XAML_SELECT, XAML_TEXT, XAML_PICTURE, XAML_FILL, XAML_SCROLLBAR };
+enum { XAML_BUTTON, XAML_LABEL, XAML_SPINNER, XAML_LEVEL, XAML_SLIDER, XAML_SELECT, XAML_TEXT, XAML_PICTURE, XAML_FILL, XAML_SCROLLBAR, XAML_SWITCH };
 
 typedef struct BtrcXamlControl {
 	BtrcShimControl* control;
@@ -232,6 +232,7 @@ static BtrcShimControl* make(unsigned int id, int kind, void* element) {
 		[XAML_SELECT] = "DefaultComboBoxStyle",
 		[XAML_TEXT] = "DefaultTextBoxStyle",
 		[XAML_SCROLLBAR] = "DefaultScrollBarStyle",
+		[XAML_SWITCH] = "DefaultToggleSwitchStyle",
 	};
 	if (kind >= 0 && (size_t)kind < sizeof styles / sizeof styles[0] && styles[kind] != NULL) { btrcXamlSetStyle(element, styles[kind]); }
 	xaml->kind = kind;
@@ -246,7 +247,7 @@ static BtrcShimControl* make(unsigned int id, int kind, void* element) {
 	/* The detached element can already be measured. A DesktopWindowXamlSource
 	 * created here would belong to the nursery after the host moves. */
 	btrcWinControlSetAdopt(xaml->control, mount, false);
-	if (kind == XAML_BUTTON || kind == XAML_SLIDER || kind == XAML_SELECT || kind == XAML_TEXT || kind == XAML_SCROLLBAR) {
+	if (kind == XAML_BUTTON || kind == XAML_SLIDER || kind == XAML_SELECT || kind == XAML_TEXT || kind == XAML_SCROLLBAR || kind == XAML_SWITCH) {
 		listen(xaml, BTRC_RT_M_UIElement_add_GotFocus, btrcRtIid(BTRC_RT_RoutedEventHandler), onFocusGained);
 		listen(xaml, BTRC_RT_M_UIElement_add_LostFocus, btrcRtIid(BTRC_RT_RoutedEventHandler), onFocusLost);
 	} else {
@@ -982,5 +983,37 @@ void btrcXamlScrollbarSet(BtrcShimControl* bar, double offset, double viewport, 
 	(void)btrcRtSetDouble(xaml->element, BTRC_RT_M_RangeBase_put_Maximum, range);
 	(void)btrcRtSetDouble(xaml->element, BTRC_RT_M_ScrollBar_put_ViewportSize, viewport);
 	(void)btrcRtSetDouble(xaml->element, BTRC_RT_M_RangeBase_put_Value, offset < 0.0 ? 0.0 : (offset > range ? range : offset));
+	xaml->quiet--;
+}
+
+/* Native WinUI 3 ToggleSwitch. */
+static void onSwitchToggled(void* context, void* sender, void* args) {
+	(void)sender;
+	(void)args;
+	BtrcXamlControl* xaml = context;
+	bool on = false;
+	if (SUCCEEDED(btrcRtGetBool(xaml->element, BTRC_RT_M_ToggleSwitch_get_IsOn, &on))) {
+		push(xaml, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, on ? 1 : 0, 0.0, NULL);
+	}
+}
+
+BtrcShimControl* btrcXamlSwitchCreate(unsigned int id, bool on) {
+	BtrcShimControl* control = make(id, XAML_SWITCH, btrcRtActivate(L"Microsoft.UI.Xaml.Controls.ToggleSwitch"));
+	BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == NULL) { return control; }
+	xaml->quiet++;
+	(void)btrcRtSetObject(xaml->element, BTRC_RT_M_ToggleSwitch_put_OnContent, NULL);
+	(void)btrcRtSetObject(xaml->element, BTRC_RT_M_ToggleSwitch_put_OffContent, NULL);
+	(void)btrcRtSetBool(xaml->element, BTRC_RT_M_ToggleSwitch_put_IsOn, on);
+	xaml->quiet--;
+	listen(xaml, BTRC_RT_M_ToggleSwitch_add_Toggled, btrcRtIid(BTRC_RT_RoutedEventHandler), onSwitchToggled);
+	return control;
+}
+
+void btrcXamlSwitchSet(BtrcShimControl* control, bool on) {
+	BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == NULL) { return; }
+	xaml->quiet++;
+	(void)btrcRtSetBool(xaml->element, BTRC_RT_M_ToggleSwitch_put_IsOn, on);
 	xaml->quiet--;
 }

@@ -10,6 +10,7 @@ import Library.UI.Native.IClipboard;
 import Library.UI.Native.IDirectoryPicker;
 import Library.UI.Native.IFilePicker;
 import Library.UI.Native.IButton;
+import Library.UI.Native.ISwitch;
 import Library.UI.Native.ITextField;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.IStack;
@@ -125,6 +126,10 @@ class GUI {
 	/// Creates an application-owned button with a visible title.
 	@RequireUIThread
 	class IButton createButton(string title) { return GUIApplicationSlot.require().createButton(title); }
+
+	/// Creates an application-owned native two-state on/off switch (`NSSwitch`, `UISwitch`, `GtkSwitch`, `ToggleSwitch`, `<input type="checkbox" role="switch">`).
+	@RequireUIThread
+	class ISwitch createSwitch(bool on = false) { return GUIProvider.createSwitch(GUIApplicationSlot.require(), on); }
 
 	/// Creates an editable native text field with an initial value and placeholder.
 	@RequireUIThread

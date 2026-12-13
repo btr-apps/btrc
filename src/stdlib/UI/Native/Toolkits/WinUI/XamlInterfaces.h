@@ -50,6 +50,7 @@
 	I(ContentControl, "Microsoft.UI.Xaml.Controls.IContentControl") \
 	I(ButtonFactory, "Microsoft.UI.Xaml.Controls.IButtonFactory") \
 	I(ButtonBase, "Microsoft.UI.Xaml.Controls.Primitives.IButtonBase") \
+	I(ToggleSwitch, "Microsoft.UI.Xaml.Controls.IToggleSwitch") \
 	I(TextBlock, "Microsoft.UI.Xaml.Controls.ITextBlock") \
 	I(TypographyStatics, "Microsoft.UI.Xaml.Documents.ITypographyStatics") \
 	I(ProgressRingFactory, "Microsoft.UI.Xaml.Controls.IProgressRingFactory") \
@@ -157,6 +158,11 @@
 	M(ContentControl, put_Content) \
 	M(ButtonFactory, CreateInstance) \
 	M(ButtonBase, add_Click) \
+	M(ToggleSwitch, get_IsOn) \
+	M(ToggleSwitch, put_IsOn) \
+	M(ToggleSwitch, put_OnContent) \
+	M(ToggleSwitch, put_OffContent) \
+	M(ToggleSwitch, add_Toggled) \
 	M(TextBlock, put_Text) \
 	M(TextBlock, put_FontSize) \
 	M(TextBlock, put_FontWeight) \

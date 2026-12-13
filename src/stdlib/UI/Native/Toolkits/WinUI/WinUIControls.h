@@ -62,4 +62,6 @@ void btrcXamlFillSet(BtrcShimControl* fill, int red, int green, int blue, int al
 void btrcXamlFillSetBorder(BtrcShimControl* fill, int red, int green, int blue, int alpha, double width);
 BtrcShimControl* btrcXamlScrollbarCreate(unsigned int id, bool vertical);
 void btrcXamlScrollbarSet(BtrcShimControl* bar, double offset, double viewport, double content);
+BtrcShimControl* btrcXamlSwitchCreate(unsigned int id, bool on);
+void btrcXamlSwitchSet(BtrcShimControl* control, bool on);
 #endif

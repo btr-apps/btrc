@@ -17,6 +17,8 @@ typedef struct {
     int (*measure)(BtrcWaylandButton *button, bool horizontal, int forWidth);
     void (*paint)(BtrcWaylandButton *button, const BtrcWaylandControlCanvas *canvas);
     void (*setFont)(BtrcWaylandButton *button, double size, bool bold);
+    /* Optional activation hook returning data1 for BTRC_SHIM_EVENT_CONTROL_ACTIVATED (used by switches). */
+    int (*onActivate)(BtrcWaylandButton *button);
 } BtrcWaylandButtonMethods;
 
 /* Takes ownership of the state, including on allocation failure. Methods live

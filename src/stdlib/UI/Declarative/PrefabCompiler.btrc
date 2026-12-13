@@ -419,7 +419,7 @@ class PrefabCompilation {
 			if (spec.type == PROP_COMMAND) { commandInput = input; }
 		}
 		NativeControlKind kind = part.control;
-		string textField = kind == NATIVE_CONTROL_LABEL ? "text" : (kind == NATIVE_CONTROL_TEXT_FIELD ? "placeholder" : (kind == NATIVE_CONTROL_BUTTON || kind == NATIVE_CONTROL_TOGGLE ? "title" : ""));
+		string textField = kind == NATIVE_CONTROL_LABEL ? "text" : (kind == NATIVE_CONTROL_TEXT_FIELD ? "placeholder" : (kind == NATIVE_CONTROL_BUTTON || kind == NATIVE_CONTROL_TOGGLE || kind == NATIVE_CONTROL_SWITCH ? "title" : ""));
 		int textInput = textField.isEmpty() ? -1 : template.inputOf(node, textField);
 		float size = 0.0f;
 		int sizeInput = template.inputOf(node, "size");
@@ -443,7 +443,7 @@ class PrefabCompilation {
 		if (commandInput >= 0) { entry = self.command(node, template.inputValue.get(commandInput), where); }
 		AccessibleRole role = ACCESSIBLE_TEXT;
 		if (kind == NATIVE_CONTROL_BUTTON || kind == NATIVE_CONTROL_SELECT) { role = ACCESSIBLE_BUTTON; }
-		else if (kind == NATIVE_CONTROL_TOGGLE) { role = ACCESSIBLE_SWITCH; }
+		else if (kind == NATIVE_CONTROL_TOGGLE || kind == NATIVE_CONTROL_SWITCH) { role = ACCESSIBLE_SWITCH; }
 		else if (kind == NATIVE_CONTROL_SLIDER) { role = ACCESSIBLE_SLIDER; }
 		else if (kind == NATIVE_CONTROL_TEXT_FIELD) { role = ACCESSIBLE_TEXT_FIELD; }
 		int label = textInput >= 0 ? textInput : template.inputOf(node, "title");

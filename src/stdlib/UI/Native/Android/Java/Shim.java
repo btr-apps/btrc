@@ -108,7 +108,7 @@ public final class Shim {
     private static volatile int heldModifiers;
     static int modState() { return heldModifiers; }
 
-    static final int BUTTON = 1, LABEL = 2, SPINNER = 3, LEVEL = 4, SLIDER = 5, SELECT = 6, TEXT = 7, PICTURE = 8, FILL = 9, SCROLLBAR = 10, WEB = 11, FRAME = 12, CANVAS = 13, MATERIAL = 14;
+    static final int BUTTON = 1, LABEL = 2, SPINNER = 3, LEVEL = 4, SLIDER = 5, SELECT = 6, TEXT = 7, PICTURE = 8, FILL = 9, SCROLLBAR = 10, WEB = 11, FRAME = 12, CANVAS = 13, MATERIAL = 14, SWITCH = 15;
     /* How far the screen behind a window with materials is blurred, in points. */
     static final float MATERIAL_BLUR = 30.0f;
 
@@ -1971,6 +1971,21 @@ public final class Shim {
                         watchFocus(control);
                         break;
                     }
+                    case SWITCH: {
+                        android.widget.Switch sw = new android.widget.Switch(themed());
+                        sw.setChecked(flag);
+                        sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+                            @Override
+                            public void onCheckedChanged(android.widget.CompoundButton view, boolean isChecked) {
+                                if (!control.silent) {
+                                    pushControl(control, CONTROL_ACTIVATED, isChecked ? 1 : 0, 0.0, null);
+                                }
+                            }
+                        });
+                        control.view = sw;
+                        watchFocus(control);
+                        break;
+                    }
                     case LABEL: {
                         TextView label = new TextView(themed());
                         label.setText(text);
@@ -2941,6 +2956,20 @@ public final class Shim {
             @Override
             public void run() {
                 ((Scrollbar) control(handle).view).set(offset, viewport, content);
+            }
+        });
+    }
+
+    static void switchSetOn(final int handle, final boolean on) {
+        onUi(new Runnable() {
+            @Override
+            public void run() {
+                Control c = control(handle);
+                if (c != null && c.view instanceof android.widget.Switch) {
+                    c.silent = true;
+                    ((android.widget.Switch) c.view).setChecked(on);
+                    c.silent = false;
+                }
             }
         });
     }

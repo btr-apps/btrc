@@ -178,6 +178,7 @@ BTRC_SHIM_TOOLKIT_EXPORT const BtrcShimToolkit* btrcShimToolkitEntry(unsigned in
 		fakeList.listEndVisible = moduleListEndVisible;
 		table.list = &fakeList;
 		table.childSurface = &fakeChildSurface;
+		table.switches = &fakeSwitch;
 	}
 	/* A provider built before the composite views were appended: its table
 	 * ends at portal, so the list after `connect` is not its own either. */

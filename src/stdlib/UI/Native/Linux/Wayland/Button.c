@@ -18,7 +18,7 @@ struct BtrcWaylandButton {
     bool bold;
     Shape *shapes;
     size_t count, capacity;
-    bool centered, bordered, selected, transparent;
+    bool centered, bordered, selected, transparent, isSwitch;
     int role;
 };
 
@@ -32,6 +32,7 @@ static void destroy(BtrcWaylandButton *button) {
  * Removing the frame preserves that content allocation. */
 static int measure(BtrcWaylandButton *button, bool horizontal, int forWidth) {
     (void)forWidth;
+    if (button->isSwitch) { return horizontal ? 40 : 24; }
     BtrcSystemTextRun *run = btrcWaylandLayoutControlText(&button->title, button->fontSize, button->bold, 1, 0,
                                                          BTRC_TEXT_UNBOUNDED);
     double width = button->side, height = button->side;
@@ -133,6 +134,40 @@ static void paintShape(const BtrcWaylandControlCanvas *canvas, const Shape *shap
 static void paint(BtrcWaylandButton *button, const BtrcWaylandControlCanvas *canvas) {
     BtrcWaylandRect frame = canvas->frame;
     if (button->transparent || frame.width <= 0 || frame.height <= 0) { return; }
+    if (button->isSwitch) {
+        double trackH = fmin(22.0, frame.height - 2.0);
+        double trackW = fmin(38.0, frame.width - 2.0);
+        if (trackH < 10.0) { trackH = frame.height; }
+        if (trackW < trackH) { trackW = trackH; }
+        double tx = (frame.width - trackW) * 0.5;
+        double ty = (frame.height - trackH) * 0.5;
+        double radius = trackH * 0.5;
+        unsigned char track[4];
+        if (button->selected) {
+            track[0] = canvas->pressed ? 40 : 52;
+            track[1] = canvas->pressed ? 168 : 199;
+            track[2] = canvas->pressed ? 74 : 89;
+            track[3] = canvas->enabled ? 255 : 130;
+        } else {
+            unsigned char base = canvas->dark ? (canvas->hovered ? 92 : 76) : (canvas->hovered ? 182 : 196);
+            track[0] = base; track[1] = base; track[2] = base; track[3] = canvas->enabled ? 255 : 130;
+        }
+        Shape pill = {RECTANGLE, tx, ty, trackW, trackH, radius, 0, 0};
+        paintShape(canvas, &pill, frame, frame.x, frame.y, track);
+        if (canvas->focused && canvas->enabled) {
+            const unsigned char focus[4] = {53, 132, 228, 255};
+            Shape ring = {RECTANGLE, tx - 1.5, ty - 1.5, trackW + 3.0, trackH + 3.0, radius + 1.5, 0, 2.0};
+            paintShape(canvas, &ring, frame, frame.x, frame.y, focus);
+        }
+        double pad = 2.0;
+        double knobR = fmax(3.0, radius - pad);
+        double knobCx = button->selected ? (tx + trackW - pad - knobR) : (tx + pad + knobR);
+        double knobCy = ty + radius;
+        unsigned char knob[4] = {255, 255, 255, canvas->enabled ? 255 : 185};
+        Shape circle = {CIRCLE, knobCx, knobCy, knobR, 0, 0, 0, 0};
+        paintShape(canvas, &circle, frame, frame.x, frame.y, knob);
+        return;
+    }
     unsigned char ink = canvas->dark ? 245 : 42;
     unsigned char color[4] = {ink, ink, ink, canvas->enabled ? 255 : 115};
     bool drawBackground = button->role == 1 || button->role == 2 ||
@@ -215,7 +250,7 @@ static void setFont(BtrcWaylandButton *button, double size, bool bold) {
 /* Any UTF-8 title is accepted. One the system text provider cannot lay
  * out now (no usable desktop font) measures and draws empty. */
 BtrcShimControl *btrcShimButtonCreate(unsigned id, const char *title) {
-    static const BtrcWaylandButtonMethods methods = {destroy, measure, paint, setFont};
+    static const BtrcWaylandButtonMethods methods = {destroy, measure, paint, setFont, NULL};
     if (!title) { return NULL; }
     BtrcWaylandButton *button = calloc(1, sizeof *button);
     if (!button) { return NULL; }
@@ -294,3 +329,26 @@ void btrcShimButtonSetRole(BtrcShimControl *c, int role) {
 }
 
 const char *btrcWaylandButtonAccessibleName(BtrcWaylandButton *item) { return item->title.value; }
+
+static int switchActivate(BtrcWaylandButton *button) {
+    button->selected = !button->selected;
+    return button->selected ? 1 : 0;
+}
+
+BtrcShimControl *btrcShimSwitchCreate(unsigned int id, bool on) {
+    static const BtrcWaylandButtonMethods switchMethods = {destroy, measure, paint, setFont, switchActivate};
+    BtrcWaylandButton *button = calloc(1, sizeof *button);
+    if (!button) { return NULL; }
+    button->isSwitch = true;
+    button->selected = on;
+    button->fontSize = 13;
+    return btrcWaylandAdoptButton(id, button, &switchMethods);
+}
+
+void btrcShimSwitchSet(BtrcShimControl *control, bool on) {
+    BtrcWaylandButton *button = btrcWaylandButtonState(control);
+    if (button && button->selected != on) {
+        button->selected = on;
+        btrcWaylandControlChanged(control);
+    }
+}

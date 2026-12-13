@@ -15,6 +15,7 @@
 #include <QtGui/QStandardItemModel>
 #include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
@@ -978,3 +979,28 @@ void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, 
 	widget->setSingleStep(qMax(1, (int)lround(20.0 * scrollScale)));
 	widget->setValue((int)lround(offset * scrollScale));
 }
+
+/* Native switch-role toggle control (ShimControls.h). */
+BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
+	auto* box = new QCheckBox();
+	box->setChecked(on);
+	box->setAccessibleDescription(QStringLiteral("switch"));
+	BtrcShimControl* control = btrcQtControlNew(id, box);
+	QObject::connect(box, &QAbstractButton::toggled, box, [control](bool checked) {
+		btrcQtControlPush(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, checked ? 1 : 0);
+	});
+	return control;
+}
+
+void btrcShimSwitchSet(BtrcShimControl* control, bool on) {
+	if (control == nullptr || control->widget == nullptr) { return; }
+	auto* box = static_cast<QCheckBox*>(control->widget);
+	QSignalBlocker quiet(box);
+	box->setChecked(on);
+}
+
+const BtrcShimSwitchFamily btrcQtSwitchFamily = {
+	.size = sizeof(BtrcShimSwitchFamily),
+	.switchCreate = btrcShimSwitchCreate,
+	.switchSet = btrcShimSwitchSet,
+};

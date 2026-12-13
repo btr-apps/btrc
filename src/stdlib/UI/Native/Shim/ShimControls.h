@@ -139,4 +139,11 @@ void btrcShimFillSetBorder(BtrcShimControl* fill, int red, int green, int blue, 
  * it to. */
 BtrcShimControl* btrcShimScrollbarCreate(unsigned int id, bool vertical);
 void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, double content);
+
+/* A two-state on/off switch (NSSwitch, UISwitch, GtkSwitch, Android Switch,
+ * WinUI ToggleSwitch, or switch-role toggle). User toggles push
+ * BTRC_SHIM_EVENT_CONTROL_ACTIVATED with data1 = 1 (on) or 0 (off);
+ * programmatic Set updates visual state without queuing an event. */
+BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on);
+void btrcShimSwitchSet(BtrcShimControl* control, bool on);
 #endif

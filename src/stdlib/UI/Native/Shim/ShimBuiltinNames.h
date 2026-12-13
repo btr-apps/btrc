@@ -299,4 +299,6 @@
 #define btrcShimChildSurfaceSource btrcShimBuiltinChildSurfaceSource
 #define btrcShimChildSurfacePlace btrcShimBuiltinChildSurfacePlace
 #define btrcShimChildSurfaceDestroy btrcShimBuiltinChildSurfaceDestroy
+#define btrcShimSwitchCreate btrcShimBuiltinSwitchCreate
+#define btrcShimSwitchSet btrcShimBuiltinSwitchSet
 #endif

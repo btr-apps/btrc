@@ -65,6 +65,7 @@ const BtrcShimToolkit toolkit = {
 	.color = nullptr,
 	.list = nullptr,
 	.childSurface = &btrcQtChildSurfaceFamily,
+	.switches = &btrcQtSwitchFamily,
 };
 
 } // namespace

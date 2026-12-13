@@ -21,6 +21,7 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 
 @interface BtrcUIKitControl (Events) <UITextFieldDelegate>
 - (void)activated:(id)sender;
+- (void)switchChanged:(UISwitch*)sender;
 - (void)textChanged:(UITextField*)field;
 - (void)textBegan:(UITextField*)field;
 - (void)textEnded:(UITextField*)field;
@@ -133,6 +134,10 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 - (void)activated:(id)sender {
 	(void)sender;
 	btrcUIKitPushControl(self, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, 0, 0.0, nil);
+}
+
+- (void)switchChanged:(UISwitch*)sender {
+	btrcUIKitPushControl(self, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, sender.isOn ? 1 : 0, 0.0, nil);
 }
 
 /* Text fields. UIKit owns the editing; what it leaves is reported. */
@@ -669,6 +674,12 @@ static BtrcShimControl* btrcUIKitControlNew(int kind, unsigned int identifier, c
 			view.backgroundColor = UIColor.clearColor;
 			view.contentMode = UIViewContentModeRedraw;
 			break;
+		case BTRC_UIKIT_SWITCH: {
+			UISwitch* sw = [[[UISwitch alloc] initWithFrame:CGRectZero] autorelease];
+			sw.on = flag ? YES : NO;
+			view = sw;
+			break;
+		}
 		default:
 			return;
 		}
@@ -699,6 +710,9 @@ static BtrcShimControl* btrcUIKitControlNew(int kind, unsigned int identifier, c
 		case BTRC_UIKIT_SCROLLBAR:
 			((BtrcUIKitScrollbar*)view)->owner = made;
 			made->vertical = flag ? YES : NO;
+			break;
+		case BTRC_UIKIT_SWITCH:
+			[(UISwitch*)view addTarget:made action:@selector(switchChanged:) forControlEvents:UIControlEventValueChanged];
 			break;
 		default:
 			break;
@@ -1336,5 +1350,17 @@ void btrcShimScrollbarSet(BtrcShimControl* handle, double offset, double viewpor
 		bar->viewport = viewport;
 		bar->content = content;
 		[bar->view setNeedsDisplay];
+	});
+}
+
+BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
+	return btrcUIKitControlNew(BTRC_UIKIT_SWITCH, id, "", "", on);
+}
+
+void btrcShimSwitchSet(BtrcShimControl* handle, bool on) {
+	BtrcUIKitControl* control = btrcUIKitControl(handle);
+	btrcUIKitOnMain(^{
+		UISwitch* sw = (UISwitch*)control->view;
+		if (sw.isOn != (on ? YES : NO)) { [sw setOn:(on ? YES : NO) animated:NO]; }
 	});
 }

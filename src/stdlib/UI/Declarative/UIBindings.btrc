@@ -697,38 +697,43 @@ class UIProgressRunningEffect implements IReactiveObserver, IUIDisposable {
 	}
 }
 
-/// Reactive binding that patches an `IButton`, `ISlider`, `ITextField` or `ISelect` enabled state in O(1).
+/// Reactive binding that patches an `IButton`, `ISlider`, `ITextField`, `ISelect` or `ISwitch` enabled state in O(1).
 class UIControlEnabledEffect implements IReactiveObserver, IUIDisposable {
 	private IButton? _button;
 	private ISlider? _slider;
 	private ITextField? _textField;
 	private ISelect? _select;
+	private ISwitch? _switch;
 	private IBoolProvider? _provider;
 	private UIMountStats? _stats;
 	private int _observerId;
 	private bool _disposed = false;
 
-	private UIControlEnabledEffect(IButton? button, ISlider? slider, ITextField? textField, ISelect? select, IBoolProvider provider, UIMountStats stats) {
+	private UIControlEnabledEffect(IButton? button, ISlider? slider, ITextField? textField, ISelect? select, ISwitch? sw, IBoolProvider provider, UIMountStats stats) {
 		self._button = button;
 		self._slider = slider;
 		self._textField = textField;
 		self._select = select;
+		self._switch = sw;
 		self._provider = provider;
 		self._stats = stats;
 		self._observerId = ReactiveScope.nextObserverId();
 	}
 
 	/// Creates a reactive enabled binding for a native button.
-	class UIControlEnabledEffect forButton(IButton button, IBoolProvider provider, UIMountStats stats) { return UIControlEnabledEffect(button, null, null, null, provider, stats); }
+	class UIControlEnabledEffect forButton(IButton button, IBoolProvider provider, UIMountStats stats) { return UIControlEnabledEffect(button, null, null, null, null, provider, stats); }
 
 	/// Creates a reactive enabled binding for a native slider.
-	class UIControlEnabledEffect forSlider(ISlider slider, IBoolProvider provider, UIMountStats stats) { return UIControlEnabledEffect(null, slider, null, null, provider, stats); }
+	class UIControlEnabledEffect forSlider(ISlider slider, IBoolProvider provider, UIMountStats stats) { return UIControlEnabledEffect(null, slider, null, null, null, provider, stats); }
 
 	/// Creates a reactive enabled binding for a native text field.
-	class UIControlEnabledEffect forTextField(ITextField field, IBoolProvider provider, UIMountStats stats) { return UIControlEnabledEffect(null, null, field, null, provider, stats); }
+	class UIControlEnabledEffect forTextField(ITextField field, IBoolProvider provider, UIMountStats stats) { return UIControlEnabledEffect(null, null, field, null, null, provider, stats); }
 
 	/// Creates a reactive enabled binding for a native selection control.
-	class UIControlEnabledEffect forSelect(ISelect select, IBoolProvider provider, UIMountStats stats) { return UIControlEnabledEffect(null, null, null, select, provider, stats); }
+	class UIControlEnabledEffect forSelect(ISelect select, IBoolProvider provider, UIMountStats stats) { return UIControlEnabledEffect(null, null, null, select, null, provider, stats); }
+
+	/// Creates a reactive enabled binding for a native switch control.
+	class UIControlEnabledEffect forSwitch(ISwitch sw, IBoolProvider provider, UIMountStats stats) { return UIControlEnabledEffect(null, null, null, null, sw, provider, stats); }
 
 	private void apply(bool enabled) {
 		IButton? button = self._button;
@@ -738,7 +743,9 @@ class UIControlEnabledEffect implements IReactiveObserver, IUIDisposable {
 		ITextField? field = self._textField;
 		if (field != null && field.isOpen()) { field.setEnabled(enabled); return; }
 		ISelect? select = self._select;
-		if (select != null && select.isOpen()) { select.setEnabled(enabled); }
+		if (select != null && select.isOpen()) { select.setEnabled(enabled); return; }
+		ISwitch? sw = self._switch;
+		if (sw != null && sw.isOpen()) { sw.setEnabled(enabled); }
 	}
 
 	/// Evaluates and applies initial enabled state while tracking reactive dependencies.
@@ -780,6 +787,7 @@ class UIControlEnabledEffect implements IReactiveObserver, IUIDisposable {
 		self._slider = null;
 		self._textField = null;
 		self._select = null;
+		self._switch = null;
 		self._provider = null;
 		self._stats = null;
 	}
@@ -1221,6 +1229,77 @@ class UIToggleBinding implements IReactiveObserver, IButtonAction, IUIDisposable
 			self._subscriptionId = 0;
 		}
 		self._button = null;
+		self._cell = null;
+		self._onToggle = null;
+		self._stats = null;
+	}
+}
+
+/// Two-way switch binding between a native `ISwitch` and a `StateCell<bool>`.
+class UISwitchBinding implements IReactiveObserver, ISwitchHandler, IUIDisposable {
+	private ISwitch? _switch;
+	private StateCell<bool>? _cell;
+	private IUIAction? _onToggle;
+	private UIMountStats? _stats;
+	private int _subscriptionId = 0;
+	private bool _value = false;
+	private bool _syncing = false;
+	private bool _disposed = false;
+
+	/// Creates a two-way switch binding for `sw` backed by optional `cell`.
+	public UISwitchBinding(ISwitch sw, StateCell<bool>? cell, bool initialValue, IUIAction? onToggle, UIMountStats stats) {
+		self._switch = sw;
+		self._cell = cell;
+		self._onToggle = onToggle;
+		self._stats = stats;
+		self._value = cell != null ? cell.peek() : initialValue;
+		if (cell != null) { self._subscriptionId = cell.subscribe(self); }
+	}
+
+	/// Updates the bound native switch when `@state` changes.
+	public void onStateChanged() {
+		if (self._disposed || self._syncing) { return; }
+		ISwitch? sw = self._switch;
+		StateCell<bool>? cell = self._cell;
+		if (sw == null || cell == null || !sw.isOpen()) { return; }
+		self._value = cell.peek();
+		self._syncing = true;
+		try {
+			sw.setOn(self._value);
+			UIMountStats? stats = self._stats;
+			if (stats != null) { stats.recordPatch(); }
+		} finally {
+			self._syncing = false;
+		}
+	}
+
+	/// Propagates a user switch flip into the bound cell and action callback.
+	@ui
+	public void switchChanged(bool on) {
+		if (self._disposed || self._syncing) { return; }
+		self._value = on;
+		StateCell<bool>? cell = self._cell;
+		self._syncing = true;
+		try {
+			if (cell != null) { cell.set(on); }
+			UIMountStats? stats = self._stats;
+			if (stats != null) { stats.recordPatch(); }
+		} finally {
+			self._syncing = false;
+		}
+		IUIAction? action = self._onToggle;
+		if (action != null) { action.invoke(); }
+	}
+
+	/// Unsubscribes from the bound `StateCell<bool>` and releases references.
+	public void dispose() {
+		self._disposed = true;
+		StateCell<bool>? cell = self._cell;
+		if (cell != null && self._subscriptionId > 0) {
+			cell.unsubscribe(self._subscriptionId);
+			self._subscriptionId = 0;
+		}
+		self._switch = null;
 		self._cell = null;
 		self._onToggle = null;
 		self._stats = null;

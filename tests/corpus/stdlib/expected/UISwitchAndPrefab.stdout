@@ -1,0 +1,4 @@
+PASS: SwitchPrefab value binding and accessibility
+PASS: SwitchPrefab command binding, disabled guard and audit
+PASS: Switch composes inside compiled PrefabTemplate definitions
+PASS: UI.switchControl constructs declarative switch node

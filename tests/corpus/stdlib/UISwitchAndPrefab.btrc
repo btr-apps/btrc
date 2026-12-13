@@ -1,0 +1,161 @@
+//! Corpus test verifying `SwitchPrefab`, `ThemedSwitch`, `NATIVE_CONTROL_SWITCH`,
+//! and compiled `Switch` template definitions.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Commands.Arguments;
+import Library.Core.Commands.Command;
+import Library.Core.Commands;
+import Library.Core.Reactive.StateCell;
+import Library.Testing.Expect;
+import Library.UI.Declarative;
+import Library.UI.Declarative.PrefabCompiler;
+import Library.UI.Declarative.PrefabDefinition;
+import Library.UI.Declarative.PrefabTemplate;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Declarative.UIPrefabRegistry;
+import Library.UI.Interaction.AccessibleElements;
+import Library.UI.Layout;
+import Library.UI.Native;
+import Library.UI.Native.AccessibilityTree;
+import Library.UI.Native.NativeMetricsCache;
+import Library.UI.Prefabs;
+import Library.UI.Render.UIRenderCommandBuffer;
+import Library.UI.Theme.ThemeTokens;
+
+class ToggleFlagCommand implements ICommand, ICheckedState {
+	public bool on = false;
+	public bool allow = true;
+	public int runs = 0;
+
+	public CommandAvailability availability(CommandArguments? args) {
+		(void)args;
+		return self.allow ? CommandAvailability.enabled() : CommandAvailability.disabled("locked");
+	}
+
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		(void)args;
+		(void)context;
+		self.on = !self.on;
+		self.runs++;
+		return CommandResult.done();
+	}
+
+	public bool checked() { return self.on; }
+}
+
+class SwitchStage {
+	public IThemedPrefab prefab;
+	public UIId id = UIIds.of("switch_stage");
+	public UILayoutArena layout = UILayoutArena(256);
+	public UIRenderCommandBuffer commands = UIRenderCommandBuffer(256);
+	public AccessibilityTree tree = AccessibilityTree();
+	public ThemeTokens tokens = UIThemeTokens.studioDark().semantic;
+
+	public SwitchStage(IThemedPrefab prefab) {
+		self.prefab = prefab;
+		self.frame();
+	}
+
+	public void frame() {
+		self.layout.beginFrame(280.0f, 48.0f);
+		self.prefab.measure(self.layout, self.id);
+		self.layout.endFrame();
+		self.commands.reset();
+		self.prefab.emitCommands(self.layout, self.commands, self.tokens);
+		self.tree.begin();
+		self.prefab.describe(self.tree, self.layout);
+		self.tree.end();
+	}
+
+	public bool click(UIId target) {
+		BoundingBox box = self.layout.boxOf(target);
+		double x = (double)(box.x + box.width * 0.5f);
+		double y = (double)(box.y + box.height * 0.5f);
+		UIId hit = self.layout.hitTest((float)x, (float)y);
+		var mods = AppKeyModifiers(false, false, false, false);
+		self.prefab.pointer(hit, AppPointerEvent(APP_POINTER_PRESSED, APP_POINTER_BUTTON_PRIMARY, x, y, mods));
+		bool handled = self.prefab.pointer(hit, AppPointerEvent(APP_POINTER_RELEASED, APP_POINTER_BUTTON_PRIMARY, x, y, mods));
+		self.frame();
+		return handled;
+	}
+
+	public bool press(AppKeyCode key) {
+		bool handled = self.prefab.key(AppKeyboardEvent(APP_KEY_PRESSED, key, AppKeyModifiers(false, false, false, false)));
+		self.frame();
+		return handled;
+	}
+
+	public bool assist(UIId target, AccessibleAction action) {
+		bool handled = self.prefab.perform(AccessibleElements.keyOf(target), action);
+		self.frame();
+		return handled;
+	}
+
+	public AccessibleNode? node(UIId target) { return self.tree.find(AccessibleElements.keyOf(target)); }
+}
+
+int main() {
+	PrefabLibrary.addAll();
+	Expect.isTrue(PrefabLibrary.all().length == 12, "twelve built-in prefabs");
+	IUIPrefab? found = UIPrefabRegistry.find("Switch");
+	Expect.isTrue(found != null, "Switch prefab registered");
+	Expect.isTrue(NativeFits.name(NATIVE_CONTROL_SWITCH) == "switch", "native control kind name");
+	var estimate = EstimatedNativeFitting().fit(NATIVE_CONTROL_SWITCH, 0.0, "");
+	Expect.isTrue(estimate.width == 40.0 && estimate.height == 24.0, "estimated switch fit");
+
+	// Value-bound themed switch
+	var valueProps = PrefabProps(SwitchPrefab().schema()).setText("title", "Hardware GPU").setBool("value", false);
+	var valueSwitch = ThemedSwitch(valueProps, PrefabBindings());
+	var stage = SwitchStage(valueSwitch);
+	Expect.isTrue(stage.commands.length >= 2, "draws track, knob and label");
+	var node = stage.node(stage.id);
+	Expect.isTrue(node != null && node.role == ACCESSIBLE_SWITCH && !node.checked && node.label == "Hardware GPU", "initial off accessible switch");
+	Expect.isTrue(stage.click(stage.id), "click toggles switch on");
+	Expect.isTrue(valueProps.flag("value"), "value flipped to true");
+	var onNode = stage.node(stage.id);
+	Expect.isTrue(onNode != null && onNode.checked, "accessible checked updated");
+	Expect.isTrue(stage.press(APP_KEY_SPACE), "Space toggles switch off");
+	Expect.isTrue(!valueProps.flag("value"), "value flipped back to false");
+	Expect.isTrue(stage.assist(stage.id, ACCESSIBLE_ACTION_PRESS), "assistive press toggles switch on");
+	Expect.isTrue(valueProps.flag("value"), "value flipped on via accessibility");
+	print("PASS: SwitchPrefab value binding and accessibility");
+
+	// Command-bound themed switch + disabled gating + audit
+	var commands = Commands();
+	var handler = ToggleFlagCommand();
+	commands.registry.add(CommandSpec.action("vm.gpu", "Hardware GPU"), handler, handler);
+	var bindings = PrefabBindings(commands);
+	var cmdProps = PrefabProps(SwitchPrefab().schema()).setText("title", "GPU").setText("command", "vm.gpu");
+	var cmdStage = SwitchStage(ThemedSwitch(cmdProps, bindings));
+	Expect.isTrue(cmdStage.click(cmdStage.id) && handler.on && handler.runs == 1, "command runs on click");
+	handler.allow = false;
+	cmdStage.frame();
+	var disabledNode = cmdStage.node(cmdStage.id);
+	Expect.isTrue(disabledNode != null && !disabledNode.enabled, "disabled command reflected in accessibility");
+	Expect.isTrue(!cmdStage.press(APP_KEY_SPACE) && handler.runs == 1, "disabled switch refuses Space");
+	var audit = PrefabAudit(commands);
+	SwitchPrefab().audit(PrefabProps(SwitchPrefab().schema()).setText("command", "vm.missing"), audit);
+	Expect.isTrue(audit.problems.length == 1, "audit reports missing command");
+	print("PASS: SwitchPrefab command binding, disabled guard and audit");
+
+	// Composed template using Switch by name
+	var rowDef = PrefabDefinition("SettingRow")
+		.prop("name", PROP_STRING)
+		.prop("enabled", PROP_BOOL)
+		.body(Parts.row("8", [
+			Parts.use("Label").bind("text", "name"),
+			Parts.use("Switch").bind("value", "enabled")
+		]));
+	var compiled = PrefabLibrary.define(rowDef);
+	Expect.isTrue(compiled.nodeKind.length >= 3, "compiled row includes Switch part");
+	print("PASS: Switch composes inside compiled PrefabTemplate definitions");
+
+	// Declarative UI.switchControl factory smoke check
+	var cell = new StateCell<bool>(true);
+	var nodeView = UI.switchControl("Audio", cell).id("audio_switch");
+	Expect.isTrue(nodeView != null, "UI.switchControl constructs cleanly");
+	print("PASS: UI.switchControl constructs declarative switch node");
+
+	PrefabLibrary.removeAll();
+	return 0;
+}

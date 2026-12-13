@@ -1000,3 +1000,34 @@ void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, 
 	gtk_adjustment_configure(adjustment, offset, 0.0, content, 48.0, page > 48.0 ? page - 48.0 : page, page);
 	bar->silent = false;
 }
+
+/* Native GtkSwitch (ShimControls.h). */
+static void onSwitchActive(GObject* object, GParamSpec* spec, gpointer data) {
+	(void)spec;
+	BtrcShimControl* control = data;
+	if (control->destroyed || control->silent) { return; }
+	bool active = gtk_switch_get_active(GTK_SWITCH(object)) != FALSE;
+	btrcGtkControlPushText(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, active ? 1 : 0, NULL);
+}
+
+BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
+	GtkWidget* sw = gtk_switch_new();
+	gtk_switch_set_active(GTK_SWITCH(sw), on ? TRUE : FALSE);
+	BtrcShimControl* control = btrcGtkControlNew(id, sw);
+	if (control == NULL) { return NULL; }
+	g_signal_connect(sw, "notify::active", G_CALLBACK(onSwitchActive), control);
+	return control;
+}
+
+void btrcShimSwitchSet(BtrcShimControl* control, bool on) {
+	if (control == NULL || control->destroyed) { return; }
+	control->silent = true;
+	gtk_switch_set_active(GTK_SWITCH(control->widget), on ? TRUE : FALSE);
+	control->silent = false;
+}
+
+const BtrcShimSwitchFamily btrcGtkSwitchFamily = {
+	.size = sizeof(BtrcShimSwitchFamily),
+	.switchCreate = btrcShimSwitchCreate,
+	.switchSet = btrcShimSwitchSet,
+};

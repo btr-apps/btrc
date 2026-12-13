@@ -88,7 +88,7 @@ class TestStage {
 
 void testSearchPrefab() {
 	PrefabLibrary.addAll();
-	Expect.isTrue(PrefabLibrary.all().length == 11, "eleven built-in prefabs");
+	Expect.isTrue(PrefabLibrary.all().length == 12, "twelve built-in prefabs");
 	IUIPrefab? found = UIPrefabRegistry.find("Search");
 	Expect.isTrue(found != null, "Search prefab registered");
 

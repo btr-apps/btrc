@@ -31,7 +31,9 @@ enum NativeControlKind {
 	/// A one-line text field.
 	NATIVE_CONTROL_TEXT_FIELD = 4,
 	/// A pop-up choice.
-	NATIVE_CONTROL_SELECT = 5
+	NATIVE_CONTROL_SELECT = 5,
+	/// A two-state on/off switch.
+	NATIVE_CONTROL_SWITCH = 6
 };
 
 /// A control's fitting size, in points.
@@ -78,6 +80,7 @@ class NativeFits {
 		if (kind == NATIVE_CONTROL_TOGGLE) { return "toggle"; }
 		if (kind == NATIVE_CONTROL_SLIDER) { return "slider"; }
 		if (kind == NATIVE_CONTROL_TEXT_FIELD) { return "text_field"; }
+		if (kind == NATIVE_CONTROL_SWITCH) { return "switch"; }
 		return "select";
 	}
 }
@@ -112,6 +115,7 @@ class EstimatedNativeFitting implements INativeFittingMeasure {
 		if (kind == NATIVE_CONTROL_SLIDER) { return NativeFits.of(120.0, line + 8.0); }
 		if (kind == NATIVE_CONTROL_TEXT_FIELD) { return NativeFits.of(textWidth + 16.0 < 120.0 ? 120.0 : textWidth + 16.0, line + 10.0); }
 		if (kind == NATIVE_CONTROL_SELECT) { return NativeFits.of(textWidth + 40.0, line + 10.0); }
+		if (kind == NATIVE_CONTROL_SWITCH) { return NativeFits.of(40.0, 24.0); }
 		return NativeFits.of(textWidth + 28.0, line + 10.0);
 	}
 }
@@ -136,6 +140,7 @@ class GUIFittingMeasure implements INativeFittingMeasure {
 	private ISlider? _slider = null;
 	private ITextField? _field = null;
 	private ISelect? _select = null;
+	private ISwitch? _switch = null;
 
 	/// A measure with no scratch controls yet; each is created on first use.
 	public GUIFittingMeasure() {}
@@ -184,6 +189,14 @@ class GUIFittingMeasure implements INativeFittingMeasure {
 			}
 			select.setItems([text], 0);
 			return NativeFits.of(select.fittingWidth(), select.fittingHeight());
+		}
+		if (kind == NATIVE_CONTROL_SWITCH) {
+			var sw = self._switch;
+			if (sw == null) {
+				sw = GUI.createSwitch(false);
+				self._switch = sw;
+			}
+			return NativeFits.of(sw.fittingWidth(), sw.fittingHeight());
 		}
 		var button = self._button;
 		if (button == null) {

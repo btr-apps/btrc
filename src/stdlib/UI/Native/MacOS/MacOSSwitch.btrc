@@ -1,0 +1,224 @@
+import Library.Interop.Callback;
+import Library.UI.Native.ISwitch;
+import Library.UI.Native.MacOS.MacOSView;
+import Library.UI.Native.MacOS.MacOSViewState;
+
+/* Registration for one switch change handler owned by a CallbackScope. */
+class MacOSSwitchRegistration implements ICallbackRegistration {
+	private MacOSSwitch? _owner;
+	private ISwitchHandler? _handler;
+	private bool _open = true;
+
+	public MacOSSwitchRegistration(MacOSSwitch owner, ISwitchHandler handler) {
+		self._owner = owner;
+		self._handler = handler;
+	}
+
+	public bool isOpen() { return self._open; }
+
+	@ui
+	public void deliver(bool on) {
+		if (!self._open) { return; }
+		var handler = self._handler;
+		if (handler != null) { handler.switchChanged(on); }
+	}
+
+	public CallbackCancellation cancel() {
+		if (!self._open) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._open = false;
+		var owner = self._owner;
+		self._owner = null;
+		self._handler = null;
+		if (owner != null) { owner.detachRegistration(self); }
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	public CallbackCancellation pollCompletion() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
+}
+
+/* Native AppKit target-action receiver forwarding NSSwitch flips into MacOSSwitch. */
+class MacOSSwitchTarget implements IAppKitSwitchAction {
+	private MacOSSwitch? _owner;
+
+	public MacOSSwitchTarget(MacOSSwitch owner) { self._owner = owner; }
+
+	public void detach() { self._owner = null; }
+
+	public void invoke() {
+		var owner = self._owner;
+		if (owner != null) { owner.nativeFlipped(); }
+	}
+}
+
+/* Native macOS NSSwitch control implementing ISwitch. */
+class MacOSSwitch implements ISwitch, IMacOSView {
+	private NSSwitch? _switch;
+	private MacOSView _view;
+	private CallbackScope _nativeScope = CallbackScope();
+	private MacOSSwitchTarget? _target = null;
+	private MacOSSwitchRegistration? _registration = null;
+	private bool _on = false;
+	private bool _enabled = true;
+	private bool _closing = false;
+	private bool _fittingValid = false;
+	private double _fittingWidth = 0.0;
+	private double _fittingHeight = 0.0;
+
+	public MacOSSwitch(bool on = false) {
+		if (!NSThread.isMainThread()) { throw "Native switches require the main thread"; }
+		var control = NSSwitch.new();
+		if (control == null) { throw "Cannot create native switch"; }
+		self._switch = control;
+		self._on = on;
+		self._view = MacOSView(control);
+		control.setState(on ? NSControlStateValueOn : NSControlStateValueOff);
+		var target = MacOSSwitchTarget(self);
+		self._target = target;
+		control.setTarget(target, self._nativeScope);
+	}
+
+	private NSSwitch control() {
+		self._view.nativeView();
+		if (self._switch == null) { throw "Native switch is closed"; }
+		return self._switch;
+	}
+
+	public MacOSViewState stateNode() { return self._view.stateNode(); }
+
+	public ViewInteractionState interactionState() { return self._view.interactionState(); }
+
+	public ICallbackRegistration onInteractionStateChanged(IViewInteractionStateHandler handler, CallbackScope owner) { return self._view.onInteractionStateChanged(handler, owner); }
+
+	public NSView nativeView() { return self._view.nativeView(); }
+
+	public void attachTo(NSView parent) { self._view.attachTo(parent); }
+
+	public void detachFrom(NSView parent) { self._view.detachFrom(parent); }
+
+	public bool isOpen() { return self._view.isOpen(); }
+
+	private void ensureFitting() {
+		if (self._fittingValid) { return; }
+		var size = self._view.nativeView().fittingSize();
+		self._fittingWidth = size.width;
+		self._fittingHeight = size.height;
+		self._fittingValid = true;
+	}
+
+	public double fittingWidth() { self.ensureFitting(); return self._fittingWidth; }
+
+	public double fittingHeight() { self.ensureFitting(); return self._fittingHeight; }
+
+	public void arrange(double x, double y, double width, double height) { self._view.arrange(x, y, width, height); }
+
+	public bool isVisible() { return self._view.isVisible(); }
+
+	public void setVisible(bool visible) { self._view.setVisible(visible); }
+
+	public ICallbackRegistration onPointer(IViewPointerHandler handler, CallbackScope owner) { return self._view.onPointer(handler, owner); }
+
+	public ICallbackRegistration onScroll(IViewScrollHandler handler, CallbackScope owner) { return self._view.onScroll(handler, owner); }
+
+	public ICallbackRegistration onMagnify(IViewMagnifyHandler handler, CallbackScope owner) { return self._view.onMagnify(handler, owner); }
+
+	public ICallbackRegistration onTouch(IViewTouchHandler handler, CallbackScope owner) { return self._view.onTouch(handler, owner); }
+
+	public ICallbackRegistration onContextAction(IViewContextActionHandler handler, CallbackScope owner) { return self._view.onContextAction(handler, owner); }
+
+	public void cancelPointerCapture() { self._view.cancelPointerCapture(); }
+
+	public void setCursor(ViewCursorKind kind) { self._view.setCursor(kind); }
+
+	public bool setPixelCursor(CursorImage? image) { return self._view.setPixelCursor(image); }
+
+	public void setToolTip(string text) { self._view.setToolTip(text); }
+
+	public string toolTip() { return self._view.toolTip(); }
+
+	public void setAccessibilityLabel(string label) { self._view.setAccessibilityLabel(label); }
+
+	public string accessibilityLabel() { return self._view.accessibilityLabel(); }
+
+	public bool isOn() {
+		self.control();
+		return self._on;
+	}
+
+	public void setOn(bool on) {
+		var control = self.control();
+		if (on == self._on) { return; }
+		self._on = on;
+		control.setState(on ? NSControlStateValueOn : NSControlStateValueOff);
+	}
+
+	public bool isEnabled() {
+		self.control();
+		return self._enabled;
+	}
+
+	public void setEnabled(bool enabled) {
+		var control = self.control();
+		if (enabled == self._enabled) { return; }
+		self._enabled = enabled;
+		control.setEnabled(enabled);
+	}
+
+	public bool toggle() {
+		var control = self.control();
+		if (!self._enabled) { return false; }
+		control.performClick(null);
+		return true;
+	}
+
+	@ui
+	public void nativeFlipped() {
+		if (self._closing || self._switch == null) { return; }
+		bool next = self._switch.state() == NSControlStateValueOn;
+		self._on = next;
+		var reg = self._registration;
+		if (reg != null && reg.isOpen()) { reg.deliver(next); }
+	}
+
+	public void detachRegistration(MacOSSwitchRegistration reg) {
+		if (self._registration == reg) { self._registration = null; }
+	}
+
+	public ICallbackRegistration onChange(ISwitchHandler handler, CallbackScope scope) {
+		self.control();
+		if (handler == null) { throw "Switch handler is missing"; }
+		if (scope == null) { throw "Switch callback scope is missing"; }
+		scope.requireExecutor();
+		if (!scope.isOpen()) { throw "Switch callback scope is closing"; }
+		if (self._registration != null && self._registration.isOpen()) { throw "Cancel the existing switch handler before replacing it"; }
+		var reg = MacOSSwitchRegistration(self, handler);
+		scope.track(reg);
+		self._registration = reg;
+		return reg;
+	}
+
+	public CallbackCancellation close() {
+		if (!self._view.isOpen()) { return CALLBACK_CANCELLATION_COMPLETE; }
+		if (!self._closing) {
+			self._closing = true;
+			var reg = self._registration;
+			self._registration = null;
+			if (reg != null) { (void)reg.cancel(); }
+			var target = self._target;
+			self._target = null;
+			if (target != null) { target.detach(); }
+			(void)self._nativeScope.cancel();
+			self._switch = null;
+		}
+		return self._view.close();
+	}
+
+	public CallbackCancellation pollClose() {
+		if (!self._closing) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
+		return self._view.pollClose();
+	}
+
+	public void __del__() {
+		if (self._view == null) { return; }
+		if (self.close() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native switch destroyed before native work drained"; }
+	}
+}

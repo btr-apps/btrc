@@ -24,7 +24,9 @@ enum {
 	/* A system material (UIKitMaterial.m): placed beneath the drawn frame. */
 	BTRC_UIKIT_MATERIAL,
 	/* A recycling list (UIKitList.m) whose cells hold other controls. */
-	BTRC_UIKIT_LIST
+	BTRC_UIKIT_LIST,
+	/* A native two-state on/off UISwitch. */
+	BTRC_UIKIT_SWITCH
 };
 
 @class BtrcUIKitWindow;

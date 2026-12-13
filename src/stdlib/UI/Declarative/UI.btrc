@@ -85,6 +85,9 @@ class UI {
 	/// Creates a two-way bound boolean toggle button.
 	class UIToggle toggle(string label, StateCell<bool>? value = null, bool initialValue = false, IUIAction? onToggle = null) { return UIToggle(label, value, initialValue, onToggle); }
 
+	/// Creates a two-way bound native boolean switch (`ISwitch`).
+	class UISwitch switchControl(string label = "", StateCell<bool>? value = null, bool initialValue = false, IUIAction? onToggle = null) { return UISwitch(label, value, initialValue, onToggle); }
+
 	/// Creates a segmented option selector bound to an optional `StateCell<int>`.
 	class UISegmented segmented(Vector<string> items, StateCell<int>? selected = null, int initialIndex = 0) { return UISegmented(items, selected, initialIndex); }
 

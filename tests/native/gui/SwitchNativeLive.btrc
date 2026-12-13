@@ -1,0 +1,87 @@
+//! Live native test exercising `GUI.createSwitch`, `ISwitch`, `UISwitch`,
+//! `UISwitchBinding`, `SwitchPrefab.mount` and `GUIFittingMeasure` on the host OS.
+
+import Library.Core.Reactive.StateCell;
+import Library.Testing.Expect;
+import Library.Interop.Callback;
+import Library.UI.Declarative;
+import Library.UI.Declarative.UIPrefab;
+import Library.UI.Native;
+import Library.UI.Native.NativeMetricsCache;
+import Library.UI.Prefabs;
+
+class SwitchRecorder implements ISwitchHandler {
+	public int calls = 0;
+	public bool last = false;
+
+	@ui
+	public void switchChanged(bool on) {
+		self.calls++;
+		self.last = on;
+	}
+}
+
+class ActionCounter implements IUIAction {
+	public int count = 0;
+	public void invoke() { self.count++; }
+}
+
+int main() {
+	GUI.initialize();
+	try {
+		// 1. Direct native ISwitch lifecycle and interaction
+		var scope = CallbackScope();
+		var recorder = SwitchRecorder();
+		ISwitch sw = GUI.createSwitch(true);
+		Expect.isTrue(sw.isOn(), "initial on state");
+		Expect.isTrue(sw.isEnabled(), "initially enabled");
+		Expect.isTrue(sw.fittingWidth() > 0.0 && sw.fittingHeight() > 0.0, "positive native fitting size");
+
+		var reg = sw.onChange(recorder, scope);
+		// Programmatic setOn updates state without synthesizing a user event
+		sw.setOn(false);
+		Expect.isTrue(!sw.isOn() && recorder.calls == 0, "setOn does not fire handler");
+		// Redundant setOn is a no-op
+		sw.setOn(false);
+		Expect.isTrue(!sw.isOn() && recorder.calls == 0, "redundant setOn is no-op");
+
+		// Disabled toggle returns false and does not fire handler
+		sw.setEnabled(false);
+		Expect.isTrue(!sw.isEnabled(), "disabled state");
+		Expect.isTrue(!sw.toggle() && !sw.isOn() && recorder.calls == 0, "disabled switch refuses toggle");
+
+		// Enabled user toggle fires native handler and updates state
+		sw.setEnabled(true);
+		Expect.isTrue(sw.toggle(), "enabled switch toggles");
+		Expect.isTrue(sw.isOn() && recorder.calls == 1 && recorder.last, "toggle turned switch on and notified handler");
+		Expect.isTrue(sw.toggle(), "second toggle");
+		Expect.isTrue(!sw.isOn() && recorder.calls == 2 && !recorder.last, "second toggle turned switch off");
+
+		// Native fitting measurement cache
+		var fit = GUIFittingMeasure().fit(NATIVE_CONTROL_SWITCH, 0.0, "");
+		Expect.isTrue(fit.width > 0.0 && fit.height > 0.0, "GUIFittingMeasure measures native switch");
+
+		(void)reg.cancel();
+		(void)scope.cancel();
+		(void)sw.close();
+
+		// 2. Declarative UISwitch two-way StateCell binding + SwitchPrefab.mount
+		var state = new StateCell<bool>(false);
+		var counter = ActionCounter();
+		var context = UIMountContext();
+		IView mounted = UI.switchControl("Hardware GPU", state, false, counter).mount(context);
+		Expect.isTrue(mounted.isOpen(), "UISwitch mounted cleanly");
+		state.set(true);
+		Expect.isTrue(context.stats().patchCount() >= 1, "StateCell write patched native switch");
+
+		var props = PrefabProps(SwitchPrefab().schema()).setText("title", "Rosetta").setBool("value", true);
+		IView prefabView = SwitchPrefab().mount(props, PrefabBindings(), context);
+		Expect.isTrue(prefabView.isOpen(), "SwitchPrefab mounted native switch");
+		context.dispose();
+
+		print("PASS: native ISwitch, UISwitch and SwitchPrefab live check");
+	} finally {
+		GUI.close();
+	}
+	return 0;
+}

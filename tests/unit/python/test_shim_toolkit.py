@@ -48,6 +48,7 @@ FAMILIES = {
     "COLOR": ("Shim.h",),
     "LIST": ("ShimViews.h",),
     "CHILD_SURFACE": ("ShimSurface.h",),
+    "SWITCH": ("ShimControls.h",),
 }
 # ShimViews.h's families, each the functions of one view; the backdrop's
 # are the rest.
@@ -75,6 +76,7 @@ OPTIONAL = (
     "COLOR",
     "LIST",
     "CHILD_SURFACE",
+    "SWITCH",
 )
 # Shim/Menu.c builds menus the same way for every toolkit.
 GENERIC = {"btrcShimMenuCreate", "btrcShimMenuAdd", "btrcShimMenuDestroy"}
@@ -153,6 +155,10 @@ def carried(family: str, name: str) -> bool:
     if family == "CHILD_SURFACE":
         return name.startswith("btrcShimChildSurface")
     if name.startswith("btrcShimChildSurface"):
+        return False
+    if family == "SWITCH":
+        return name.startswith("btrcShimSwitch")
+    if name.startswith("btrcShimSwitch"):
         return False
     if family == "WEB":
         return name != "btrcShimWebInstalled"

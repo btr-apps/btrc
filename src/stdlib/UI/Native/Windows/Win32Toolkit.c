@@ -24,6 +24,7 @@ static const BtrcShimTabsFamily tabs = {.size = sizeof(BtrcShimTabsFamily), BTRC
 static const BtrcShimBackdropFamily backdrop = {.size = sizeof(BtrcShimBackdropFamily), BTRC_SHIM_BACKDROP(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimAccessibilityHooksFamily accessibilityHooks = {.size = sizeof(BtrcShimAccessibilityHooksFamily), BTRC_SHIM_ACCESSIBILITY_HOOKS(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimChildSurfaceFamily childSurface = {.size = sizeof(BtrcShimChildSurfaceFamily), BTRC_SHIM_CHILD_SURFACE(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimSwitchFamily switches = {.size = sizeof(BtrcShimSwitchFamily), BTRC_SHIM_SWITCH(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 
 /* Win32 is part of every Windows installation. */
 static bool probe(char* reason, unsigned int reasonSize) {
@@ -54,4 +55,5 @@ const BtrcShimToolkit btrcShimBuiltinToolkit = {
 	.backdrop = &backdrop,
 	.accessibilityHooks = &accessibilityHooks,
 	.childSurface = &childSurface,
+	.switches = &switches,
 };

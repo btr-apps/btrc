@@ -1096,7 +1096,7 @@ int btrcShimAutomationTextFocused(unsigned int window) {
 
 /* Controls (ShimControls.h). */
 
-enum { BTRC_ANDROID_BUTTON = 1, BTRC_ANDROID_LABEL, BTRC_ANDROID_SPINNER, BTRC_ANDROID_LEVEL, BTRC_ANDROID_SLIDER, BTRC_ANDROID_SELECT, BTRC_ANDROID_TEXT, BTRC_ANDROID_PICTURE, BTRC_ANDROID_FILL, BTRC_ANDROID_SCROLLBAR };
+enum { BTRC_ANDROID_BUTTON = 1, BTRC_ANDROID_LABEL, BTRC_ANDROID_SPINNER, BTRC_ANDROID_LEVEL, BTRC_ANDROID_SLIDER, BTRC_ANDROID_SELECT, BTRC_ANDROID_TEXT, BTRC_ANDROID_PICTURE, BTRC_ANDROID_FILL, BTRC_ANDROID_SCROLLBAR, BTRC_ANDROID_SWITCH = 15 };
 
 BtrcShimControl* btrcAndroidControlNew(int kind, unsigned int id, const char* text, const char* more, bool flag) {
 	BtrcShimControl* control = calloc(1, sizeof *control);
@@ -1523,6 +1523,10 @@ void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, 
 	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)bar->handle, (jdouble)offset, (jdouble)viewport, (jdouble)content);
 	BTRC_ANDROID_DONE(env);
 }
+
+BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) { return btrcAndroidControlNew(BTRC_ANDROID_SWITCH, id, "", "", on); }
+
+void btrcShimSwitchSet(BtrcShimControl* control, bool on) { static jmethodID method; btrcAndroidSetFlag("switchSetOn", &method, control, on); }
 
 static BtrcShimWindow* btrcAndroidWindowById(unsigned int windowId) {
 	for (BtrcShimWindow* window = btrcAndroidWindows; window != NULL; window = window->next) {

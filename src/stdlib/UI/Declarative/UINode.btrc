@@ -1710,6 +1710,69 @@ class UIToggle implements IUINode {
 	}
 }
 
+/// Declarative boolean on/off switch backed by a native `ISwitch` and optional `StateCell<bool>`.
+class UISwitch implements IUINode {
+	private string _label;
+	private StateCell<bool>? _valueCell;
+	private bool _initialValue;
+	private IUIAction? _onToggle = null;
+	private IBoolProvider? _enabledFn = null;
+	private bool _disabled = false;
+	private UINodeStyle _style = UINodeStyle();
+
+	/// Creates a native switch optionally paired with a label and two-way bound to `value`.
+	public UISwitch(string label = "", StateCell<bool>? value = null, bool initialValue = false, IUIAction? onToggle = null) {
+		self._label = label;
+		self._valueCell = value;
+		self._initialValue = initialValue;
+		self._onToggle = onToggle;
+	}
+
+	/// Registers a callback invoked after the switch changes state.
+	public UISwitch onToggle(IUIAction handler) { self._onToggle = handler; return self; }
+
+	/// Binds reactive enabled state evaluated inside `ReactiveScope`.
+	public UISwitch enabled(IBoolProvider enabledFn) { self._enabledFn = enabledFn; return self; }
+
+	/// Sets static disabled state.
+	public UISwitch disabled(bool value = true) { self._disabled = value; return self; }
+
+	/// Sets an explicit logical size.
+	public UISwitch size(double width, double height) { self._style.setSize(width, height); return self; }
+
+	/// Assigns a lookup ID retrievable from `MountedWindow.viewById`.
+	public UISwitch id(string value) { self._style.setId(value); return self; }
+
+	/// Mounts one native `ISwitch` (optionally beside its label in a row) with two-way `UISwitchBinding`.
+	public IView mount(UIMountContext context) {
+		StateCell<bool>? cell = self._valueCell;
+		bool start = cell != null ? cell.peek() : self._initialValue;
+		ISwitch sw = GUI.createSwitch(start);
+		if (!self._label.isEmpty()) { sw.setAccessibilityLabel(self._label); }
+		context.stats().recordNativeControl();
+		var binding = UISwitchBinding(sw, cell, self._initialValue, self._onToggle, context.stats());
+		sw.onChange(binding, context.scope());
+		context.track(binding);
+		IBoolProvider? enabledProvider = self._enabledFn;
+		if (enabledProvider != null) {
+			var enabledEffect = UIControlEnabledEffect.forSwitch(sw, enabledProvider, context.stats());
+			enabledEffect.applyInitial();
+			context.track(enabledEffect);
+		} else if (self._disabled) {
+			sw.setEnabled(false);
+		}
+		if (self._label.isEmpty()) {
+			return self._style.apply(sw, context);
+		}
+		IStack row = GUI.createRow(8.0);
+		row.attach(sw);
+		ILabel text = GUI.createLabel(self._label);
+		row.attach(text);
+		row.layout();
+		return self._style.apply(row, context);
+	}
+}
+
 /// Declarative segmented option selector backed by `ISelect` with two-way `StateCell<int>` binding.
 class UISegmented implements IUINode {
 	private Vector<string> _items;

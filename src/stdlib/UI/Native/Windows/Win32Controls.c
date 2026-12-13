@@ -24,6 +24,7 @@ enum BtrcWinKind {
 	BTRC_WIN_PICTURE,
 	BTRC_WIN_FILL,
 	BTRC_WIN_SCROLLBAR,
+	BTRC_WIN_SWITCH,
 	/* A window another source file fills (Win32Web.c). */
 	BTRC_WIN_HOSTED
 };
@@ -182,6 +183,7 @@ static void btrcWinControlRefont(BtrcShimControl* control) {
 static int btrcWinControlTheme(const BtrcShimControl* control) {
 	switch (control->kind) {
 	case BTRC_WIN_BUTTON:
+	case BTRC_WIN_SWITCH:
 	case BTRC_WIN_SCROLLBAR: return BTRC_WIN_THEME_EXPLORER;
 	case BTRC_WIN_TEXT:
 	case BTRC_WIN_SELECT: return BTRC_WIN_THEME_FIELD;
@@ -365,6 +367,10 @@ bool btrcWinControlMessage(BtrcShimWindow* window, HWND handle, UINT message, WP
 		if (control == NULL) { return false; }
 		unsigned int code = HIWORD(wide);
 		if (control->kind == BTRC_WIN_BUTTON && code == BN_CLICKED) { btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, 0, 0.0, NULL); }
+		else if (control->kind == BTRC_WIN_SWITCH && code == BN_CLICKED && !control->silent) {
+			bool checked = SendMessageW(control->handle, BM_GETCHECK, 0u, 0) == BST_CHECKED;
+			btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, checked ? 1 : 0, 0.0, NULL);
+		}
 		else if (control->kind == BTRC_WIN_TEXT && code == EN_CHANGE && !control->silent) {
 			wchar_t* wideText = btrcWinControlText(control->handle);
 			char* text = btrcWinNarrow(wideText);
@@ -892,6 +898,10 @@ static SIZE btrcWinNatural(BtrcShimControl* control, int width) {
 		if (ideal.cy > size.cy && control->font == NULL) { size.cy = ideal.cy; }
 		break;
 	}
+	case BTRC_WIN_SWITCH:
+		size.cx = (LONG)(40.0 * scale);
+		size.cy = (LONG)(24.0 * scale);
+		break;
 	case BTRC_WIN_LABEL: {
 		wchar_t* text = btrcWinControlText(control->handle);
 		size = btrcWinMeasure(control, text == NULL ? L"" : text, width);
@@ -1749,4 +1759,22 @@ void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, 
 	info.nPage = viewport > 0.0 ? (UINT)(viewport + 0.5) : 0u;
 	info.nPos = (int)(offset + 0.5);
 	SetScrollInfo(bar->handle, SB_CTL, &info, TRUE);
+}
+
+BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
+	BtrcShimControl* control = btrcWinControlNew(id, BTRC_WIN_SWITCH, WC_BUTTONW, L"", WS_TABSTOP | BS_AUTOCHECKBOX, 0u);
+	if (control != NULL) {
+		control->silent = true;
+		SendMessageW(control->handle, BM_SETCHECK, (WPARAM)(on ? BST_CHECKED : BST_UNCHECKED), 0);
+		control->silent = false;
+	}
+	return control;
+}
+
+void btrcShimSwitchSet(BtrcShimControl* control, bool on) {
+	if (control == NULL || control->kind != BTRC_WIN_SWITCH) { return; }
+	control->silent = true;
+	SendMessageW(control->handle, BM_SETCHECK, (WPARAM)(on ? BST_CHECKED : BST_UNCHECKED), 0);
+	control->silent = false;
+	InvalidateRect(control->handle, NULL, TRUE);
 }

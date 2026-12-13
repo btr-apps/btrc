@@ -25,6 +25,7 @@ import Library.UI.Native.IScrollView;
 import Library.UI.Native.ISelect;
 import Library.UI.Native.ISlider;
 import Library.UI.Native.IStack;
+import Library.UI.Native.ISwitch;
 import Library.UI.Native.ITextField;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWebView;
@@ -1363,6 +1364,74 @@ class WebButton extends WebDomView implements IButton {
 		if (handler != null && registration != null && registration.isOpen()) {
 			self._pendingAction = false;
 			handler.invoke();
+		}
+	}
+}
+
+/// Browser DOM `<input type="checkbox" role="switch">` control implementing `ISwitch`.
+class WebSwitch extends WebDomView implements ISwitch {
+	private bool _on = false;
+	private ISwitchHandler? _handler = null;
+	private WebCallbackRegistration? _registration = null;
+
+	/// Creates a browser DOM switch initialized to `on`.
+	public WebSwitch(bool on = false) {
+		self._on = on;
+		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_SWITCH, ""));
+		btrcWebDomElementSetSelected(self.elementId(), on);
+		WebDomView.registerView(self);
+	}
+
+	/// Reports whether the switch is currently on.
+	public bool isOn() { self.requireOpen(); return self._on; }
+
+	/// Updates the switch visual state without synthesizing a change event.
+	public void setOn(bool on) {
+		self.requireOpen();
+		if (on == self._on) { return; }
+		self._on = on;
+		btrcWebDomElementSetSelected(self.elementId(), on);
+	}
+
+	/// Reports whether the switch accepts user interaction.
+	public bool isEnabled() { self.requireOpen(); return self.localEnabled(); }
+
+	/// Sets whether the switch accepts user interaction.
+	public void setEnabled(bool enabled) {
+		self.requireOpen();
+		self.setLocalEnabled(enabled);
+	}
+
+	/// Toggles the switch as a user interaction; returns false when disabled.
+	public bool toggle() {
+		self.requireOpen();
+		if (!self.localEnabled() || !self.isVisible()) { return false; }
+		self.dispatchClick();
+		return true;
+	}
+
+	/// Registers a scoped handler invoked when the user toggles the switch.
+	public ICallbackRegistration onChange(ISwitchHandler handler, CallbackScope scope) {
+		self.requireOpen();
+		if (handler == null) { throw "Switch handler is missing"; }
+		if (self._registration != null && self._registration.isOpen()) {
+			throw "Cancel the existing switch handler before replacing it";
+		}
+		var registration = WebCallbackRegistration(scope);
+		self._handler = handler;
+		self._registration = registration;
+		return registration;
+	}
+
+	/// Delivers a browser DOM switch change event.
+	public void dispatchClick() {
+		if (!self.isOpen() || !self.localEnabled() || !self.isVisible()) { return; }
+		self._on = !self._on;
+		btrcWebDomElementSetSelected(self.elementId(), self._on);
+		var handler = self._handler;
+		var registration = self._registration;
+		if (handler != null && registration != null && registration.isOpen()) {
+			handler.switchChanged(self._on);
 		}
 	}
 }

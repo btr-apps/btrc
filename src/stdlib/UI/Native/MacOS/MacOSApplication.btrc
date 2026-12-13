@@ -10,12 +10,14 @@ import Library.UI.Native.RetiringScopeQueue;
 import Library.UI.Native.IWindow;
 import Library.UI.Native.MacOS.MacOSWindow;
 import Library.UI.Native.IButton;
+import Library.UI.Native.ISwitch;
 import Library.UI.Native.IDirectoryPicker;
 import Library.UI.Native.IFilePicker;
 import Library.UI.Native.ITextField;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.IView;
 import Library.UI.Native.MacOS.MacOSButton;
+import Library.UI.Native.MacOS.MacOSSwitch;
 import Library.UI.Native.MacOS.MacOSDirectoryPicker;
 import Library.UI.Native.MacOS.MacOSFilePicker;
 import Library.UI.Native.MacOS.MacOSTextField;
@@ -413,6 +415,7 @@ class MacOSHostAttachment implements IApplicationHostAttachment {
 /* What a view made outside the application needs of it. */
 interface IMacOSApplication extends IApplication {
 	void adopt(IView view);
+	ISwitch createSwitch(bool on = false);
 }
 
 /* Bridges opt-in UIAppDriver commands into MacOSApplication without creating an
@@ -756,6 +759,8 @@ class MacOSApplication implements IMacOSApplication {
 	public void adopt(IView view) { self.requireCreation(); self.rememberView(view); }
 
 	public IButton createButton(string title) { self.requireCreation(); var button = MacOSButton(title, self._actions); self.rememberView(button); return button; }
+
+	public ISwitch createSwitch(bool on = false) { self.requireCreation(); var sw = MacOSSwitch(on); self.rememberView(sw); return sw; }
 
 	public ITextField createTextField(string text, string placeholder) { self.requireCreation(); var field = MacOSTextField(text, placeholder); self.rememberView(field); return field; }
 

@@ -552,6 +552,16 @@ typedef struct BtrcShimChildSurfaceFamily {
 	BTRC_SHIM_CHILD_SURFACE(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimChildSurfaceFamily;
 
+/* Two-state on/off native switch (ShimControls.h). Optional; appended after childSurface. */
+#define BTRC_SHIM_SWITCH(F, V) \
+	F(BtrcShimControl*, btrcShimSwitchCreate, switchCreate, (unsigned int id, bool on), (id, on)) \
+	V(btrcShimSwitchSet, switchSet, (BtrcShimControl* control, bool on), (control, on))
+
+typedef struct BtrcShimSwitchFamily {
+	unsigned int size;
+	BTRC_SHIM_SWITCH(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimSwitchFamily;
+
 /* What the program offers a toolkit module, handed to the module's
  * `connect` before its table is checked and before init: the program's
  * element store (ShimAccessibility.c), so that a module answering the
@@ -623,6 +633,7 @@ typedef struct BtrcShimToolkit {
 	const BtrcShimColorFamily* color;
 	const BtrcShimListFamily* list;
 	const BtrcShimChildSurfaceFamily* childSurface;
+	const BtrcShimSwitchFamily* switches;
 } BtrcShimToolkit;
 
 /* Only programs importing Shim.ShimWeb link the built-in web engine. */

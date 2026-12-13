@@ -8,6 +8,7 @@ import Library.UI.Native.MacOS.MacOSSystemText;
 import Library.UI.Native.MacOS.MacOSImageHandle;
 import Library.UI.Native.App;
 import Library.UI.Native.IApplication;
+import Library.UI.Native.ISwitch;
 import Library.UI.Native.IView;
 import Library.UI.Native.IDirectoryPicker;
 import Library.UI.Native.IFilePicker;
@@ -28,6 +29,12 @@ class GUIProvider {
 	class string toolkitReason() { return "AppKit is macOS's only native toolkit"; }
 
 	class IApplication createApplication(int workCapacity) { return MacOSApplication(workCapacity); }
+
+	class ISwitch createSwitch(IApplication application, bool on) {
+		var mac = (IMacOSApplication?)application;
+		if (mac == null) { throw "GUI application belongs to another provider"; }
+		return mac.createSwitch(on);
+	}
 
 	/* Trackpad touches through NSTouch; a Mac has no touchscreen. */
 	class AppTouchCapability touchCapability() { return AppTouchCapability(true, false, "macOS has no touchscreen, so every touch is a trackpad's"); }

@@ -32,6 +32,7 @@ import Library.UI.Native.IScrollView;
 import Library.UI.Native.ISelect;
 import Library.UI.Native.ISlider;
 import Library.UI.Native.IStack;
+import Library.UI.Native.ISwitch;
 import Library.UI.Native.ITextField;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWindow;
@@ -1348,6 +1349,9 @@ class WebApplication implements IApplication, IScopeRetirer, IWebMenuSource, IWe
 	/// Creates a browser DOM `<button>` control.
 	public IButton createButton(string title) { self.requireOpen(); return WebButton(title); }
 
+	/// Creates a browser DOM `<input type="checkbox" role="switch">` control.
+	public ISwitch createSwitch(bool on = false) { self.requireOpen(); return WebSwitch(on); }
+
 	/// Creates a browser DOM `<input type="text">` control.
 	public ITextField createTextField(string text, string placeholder) { self.requireOpen(); return WebTextField(text, placeholder); }
 
@@ -1651,6 +1655,13 @@ class GUIProvider {
 
 	/// Creates a reusable RGBA image handle for browser image views.
 	class IImageHandle createImageHandle(Image pixels, int maximumPixels) { return WebImageHandle.create(pixels, maximumPixels); }
+
+	/// Creates a browser DOM `<input type="checkbox" role="switch">` control.
+	class ISwitch createSwitch(IApplication application, bool on) {
+		var web = (WebApplication?)application;
+		if (web == null) { throw "GUI application belongs to another provider"; }
+		return web.createSwitch(on);
+	}
 
 	/// Reports direct touch availability in the browser DOM.
 	class AppTouchCapability touchCapability() { return AppTouchCapability(false, true, "Browser DOM reports direct touch via Pointer Events"); }

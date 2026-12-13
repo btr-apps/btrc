@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_ui_native"
-exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ClipboardOffers", "CompositeEvents", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IContentDialog", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IPopoverView", "IProgressIndicator", "IRecycledRows", "IScrollView", "ISelect", "ISharedFrameView", "ISlider", "ISplitLayout", "IStack", "ITabView", "ITableView", "ITextField", "IToolbar", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "NativeMetricsCache", "Popover", "RecycledSlots", "RecycledViewList", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "Unavailable.Views", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
+exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ClipboardOffers", "CompositeEvents", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IContentDialog", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IPopoverView", "IProgressIndicator", "IRecycledRows", "IScrollView", "ISelect", "ISharedFrameView", "ISlider", "ISplitLayout", "IStack", "ISwitch", "ITabView", "ITableView", "ITextField", "IToolbar", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "NativeMetricsCache", "Popover", "RecycledSlots", "RecycledViewList", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "Unavailable.Views", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
 [dependencies]
 core = { path = "../../Core" }
 gpu = { path = "../../GPU" }
@@ -143,7 +143,8 @@ symbols = [
 	"btrcShimLabelSetWrapping", "btrcShimLabelSetMonospacedDigits", "btrcShimLabelSetColor", "btrcShimLabelSetAlignment", "btrcShimSpinnerCreate", "btrcShimSpinnerSetRunning", "btrcShimSpinnerSetColor", "btrcShimLevelCreate", "btrcShimLevelSetValue",
 	"btrcShimSliderCreate", "btrcShimSliderSet", "btrcShimSliderSetAccentColor", "btrcShimSliderSetTrackColor", "btrcShimSelectCreate", "btrcShimSelectClear", "btrcShimSelectAppend", "btrcShimSelectShow",
 	"btrcShimSelectDismiss", "btrcShimSelectNaturalWidth", "btrcShimTextCreate", "btrcShimTextSet", "btrcShimTextSetPlaceholder", "btrcShimTextSetAlignment", "btrcShimTextSetBorderless",
-	"btrcShimPictureCreate", "btrcShimPictureSet", "btrcShimFillCreate", "btrcShimFillSet", "btrcShimFillSetBorder", "btrcShimScrollbarCreate", "btrcShimScrollbarSet"
+	"btrcShimPictureCreate", "btrcShimPictureSet", "btrcShimFillCreate", "btrcShimFillSet", "btrcShimFillSetBorder", "btrcShimScrollbarCreate", "btrcShimScrollbarSet",
+	"btrcShimSwitchCreate", "btrcShimSwitchSet"
 ]
 read-only-borrows = ["btrcShimControlSetToolTip.text", "btrcShimControlSetAccessibilityLabel.label", "btrcShimButtonCreate.title", "btrcShimButtonSetTitle.title", "btrcShimLabelCreate.text", "btrcShimLabelSetText.text", "btrcShimSelectAppend.title", "btrcShimSelectShow.shown", "btrcShimTextCreate.text", "btrcShimTextCreate.placeholder", "btrcShimTextSet.text", "btrcShimTextSetPlaceholder.placeholder", "btrcShimPictureSet.pixels"]
 os = ["linux", "windows", "android", "ios"]
@@ -535,7 +536,7 @@ read-only-borrows = ["sel_registerName.str"]
 
 [[native.frameworks]]
 name = "AppKit"
-modules = ["UITelemetry", "UIAppDriver", "MacOS.GUIProvider", "MacOS.MacOSGPUView", "MacOS.MacOSViewInput", "MacOS.MacOSSlider", "MacOS.AppKitEvents", "MacOS.MacOSDirectoryPicker", "MacOS.MacOSFilePicker", "MacOS.MacOSTextField", "MacOS.MacOSWindow", "MacOS.AppKitText", "MacOS.MacOSScrollView", "MacOS.MacOSApplication", "MacOS.MetalLayer", "MacOS.MacOSViewCapture", "MacOS.MacOSComposedCapture", "MacOS.MacOSView", "MacOS.MacOSLabel", "MacOS.MacOSImageView", "MacOS.MacOSImageHandle", "MacOS.MacOSPanel", "MacOS.MacOSProgressIndicator", "MacOS.MacOSActionQueue", "MacOS.MacOSButton", "MacOS.MacOSSelect", "MacOS.MacOSMenu", "MacOS.MacOSGrid", "MacOS.MacOSLevelIndicator", "MacOS.MacOSRunLoop", "MacOS.MacOSStack", "MacOS.MacOSContainer", "MacOS.AppKitWeb", "MacOS.MacOSWebView", "MacOS.MacOSSharedFrameView", "MacOS.MacOSMaterialView", "MacOS.AppKitAccessibility", "MacOS.AccessibilityProvider", "MacOS.AppKitTextInput", "MacOS.TextInputProvider", "MacOS.MacOSRecycledTable", "MacOS.RecycledListProvider"]
+modules = ["UITelemetry", "UIAppDriver", "MacOS.GUIProvider", "MacOS.MacOSGPUView", "MacOS.MacOSViewInput", "MacOS.MacOSSlider", "MacOS.AppKitEvents", "MacOS.MacOSDirectoryPicker", "MacOS.MacOSFilePicker", "MacOS.MacOSTextField", "MacOS.MacOSWindow", "MacOS.AppKitText", "MacOS.MacOSScrollView", "MacOS.MacOSApplication", "MacOS.MetalLayer", "MacOS.MacOSViewCapture", "MacOS.MacOSComposedCapture", "MacOS.MacOSView", "MacOS.MacOSLabel", "MacOS.MacOSImageView", "MacOS.MacOSImageHandle", "MacOS.MacOSPanel", "MacOS.MacOSProgressIndicator", "MacOS.MacOSActionQueue", "MacOS.MacOSButton", "MacOS.MacOSSwitch", "MacOS.MacOSSelect", "MacOS.MacOSMenu", "MacOS.MacOSGrid", "MacOS.MacOSLevelIndicator", "MacOS.MacOSRunLoop", "MacOS.MacOSStack", "MacOS.MacOSContainer", "MacOS.AppKitWeb", "MacOS.MacOSWebView", "MacOS.MacOSSharedFrameView", "MacOS.MacOSMaterialView", "MacOS.AppKitAccessibility", "MacOS.AccessibilityProvider", "MacOS.AppKitTextInput", "MacOS.TextInputProvider", "MacOS.MacOSRecycledTable", "MacOS.RecycledListProvider"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -646,6 +647,31 @@ symbols = [
 	"-[NSButton btrcConfigureTruncation]", "-[NSButton btrcSetButtonRole:bordered:]"
 ]
 os = ["macos"]
+
+[[native.bindings]]
+module = "MacOS.MacOSSwitch"
+header = "MacOS/AppKit.h"
+language = "objective-c"
+standard = "c11"
+symbols = [
+	"+[NSThread isMainThread]", "+[NSSwitch new]", "-[NSSwitch state]", "-[NSSwitch setState:]",
+	"-[NSSwitch setEnabled:]", "-[NSSwitch isEnabled]", "-[NSSwitch performClick:]",
+	"-[NSSwitch setTarget:]", "-[NSSwitch target]", "-[NSSwitch setAction:]", "-[NSSwitch action]",
+	"NSControlStateValueOn", "NSControlStateValueOff"
+]
+os = ["macos"]
+
+[native.bindings.callbacks."-[NSSwitch setTarget:].target"]
+interface = "IAppKitSwitchAction"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "-[NSSwitch setTarget:]"
+slot-getter = "-[NSSwitch target]"
+action-setter = "-[NSSwitch setAction:]"
+action-getter = "-[NSSwitch action]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
 
 [[native.bindings]]
 module = "MacOS.AppKitText"
@@ -2013,7 +2039,7 @@ symbols = [
 	"BTRC_WEB_DOM_ELEMENT_CONTAINER", "BTRC_WEB_DOM_ELEMENT_BUTTON", "BTRC_WEB_DOM_ELEMENT_LABEL",
 	"BTRC_WEB_DOM_ELEMENT_TEXT_INPUT", "BTRC_WEB_DOM_ELEMENT_IMAGE", "BTRC_WEB_DOM_ELEMENT_PROGRESS",
 	"BTRC_WEB_DOM_ELEMENT_METER", "BTRC_WEB_DOM_ELEMENT_SLIDER", "BTRC_WEB_DOM_ELEMENT_SELECT",
-	"BTRC_WEB_DOM_ELEMENT_IFRAME",
+	"BTRC_WEB_DOM_ELEMENT_IFRAME", "BTRC_WEB_DOM_ELEMENT_SWITCH",
 	"BTRC_WEB_DOM_CURSOR_DEFAULT", "BTRC_WEB_DOM_CURSOR_TEXT", "BTRC_WEB_DOM_CURSOR_POINTER",
 	"BTRC_WEB_DOM_CURSOR_CROSSHAIR", "BTRC_WEB_DOM_CURSOR_RESIZE_EW", "BTRC_WEB_DOM_CURSOR_RESIZE_NS",
 	"BTRC_WEB_DOM_CURSOR_OPEN_HAND", "BTRC_WEB_DOM_CURSOR_CLOSED_HAND", "BTRC_WEB_DOM_CURSOR_RESIZE_NWSE",

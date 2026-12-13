@@ -1324,7 +1324,12 @@ static const BtrcWaylandPlacement *inputTarget(BtrcShimWindow *w, double x, doub
 }
 
 static bool controlEvent(BtrcShimWindow *w, BtrcShimControl *c, unsigned type) {
-    return btrcWaylandQueueEvent(w->native->display, (BtrcShimEvent){.type=type, .window=btrcShimWindowId(w), .control=c->id});
+    int data1 = 0;
+    if (type == BTRC_SHIM_EVENT_CONTROL_ACTIVATED && c->type == BUTTON && c->button && c->buttonMethods && c->buttonMethods->onActivate) {
+        data1 = c->buttonMethods->onActivate(c->button);
+        w->sceneDirty = true;
+    }
+    return btrcWaylandQueueEvent(w->native->display, (BtrcShimEvent){.type=type, .window=btrcShimWindowId(w), .control=c->id, .data1=data1});
 }
 
 static bool setFocus(BtrcShimWindow *w, BtrcShimControl *c) {

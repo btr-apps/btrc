@@ -1,0 +1,45 @@
+//! Native two-state on/off switch control across all 7 UI platforms.
+//!
+//! Renders as `NSSwitch` on macOS, `UISwitch` on iOS, a Material/platform
+//! `Switch` on Android, `GtkSwitch` on GTK, `ToggleSwitch` on WinUI, a
+//! switch-role toggle on Qt/Win32/Wayland, and `<input type="checkbox" role="switch">`
+//! on the web.
+//!
+//! @example Create and toggle a native switch
+//! ```btrc no-run
+//! import Library.UI.Native;
+//!
+//! GUI.initialize();
+//! var sw = GUI.createSwitch(true);
+//! sw.setOn(false);
+//! GUI.close();
+//! ```
+
+import Library.Interop.Callback;
+import Library.UI.Native.IView;
+
+/// Receives a user-initiated switch state change through its callback registration.
+interface ISwitchHandler {
+	/// Handles delivery of a new switch state (`on` is true when enabled).
+	@ui void switchChanged(bool on);
+}
+
+/// Native two-state on/off switch control.
+///
+/// Programmatic `setOn` updates the visual state without synthesizing a user
+/// `ISwitchHandler.switchChanged` event, and skips redundant native calls when
+/// the state is unchanged.
+interface ISwitch extends IView {
+	/// Reports whether the switch is currently on.
+	bool isOn();
+	/// Sets the switch state without synthesizing a user change event.
+	void setOn(bool on);
+	/// Reports whether the switch currently accepts user interaction.
+	bool isEnabled();
+	/// Sets whether the switch accepts user interaction.
+	void setEnabled(bool enabled);
+	/// Attempts a user toggle; returns false when the switch is disabled.
+	bool toggle();
+	/// Registers a handler invoked on the UI executor when the user flips the switch.
+	ICallbackRegistration onChange(ISwitchHandler handler, CallbackScope scope);
+}
