@@ -142,6 +142,9 @@ class ActionSpec {
 		self.steps = [];
 	}
 
+	/// First declared scenario variant for this action, or `"default"` when empty.
+	public string defaultVariant() { return self.variants.isEmpty() ? "default" : self.variants.get(0); }
+
 	/// Serializes this action specification to JSON.
 	public JSONValue toJSON() {
 		var obj = JSONValue.makeObject();
@@ -188,6 +191,9 @@ class JourneySpec {
 		self.variants = ["default"];
 		self.steps = [];
 	}
+
+	/// First declared scenario variant for this journey, or `"default"` when empty.
+	public string defaultVariant() { return self.variants.isEmpty() ? "default" : self.variants.get(0); }
 
 	/// Serializes this journey specification to JSON.
 	public JSONValue toJSON() {

@@ -82,6 +82,9 @@ class GoalSession {
 	/// @returns true when written
 	@blocking(io)
 	public bool writeReceipt(string path) {
+		if (path.isEmpty()) { return false; }
+		string dir = PathTools.dirname(path);
+		if (!dir.isEmpty() && !FileSystem.isDir(dir)) { FileSystem.mkdirp(dir, 0o755); }
 		var receipt = JSONValue.makeObject();
 		receipt.set("session", self._recorder.session().toJSON());
 		receipt.set("report", self.report().toJSON());
@@ -120,8 +123,31 @@ class GoalRunner {
 	/// The underlying `GoalPlayer` (for registering programmatic `IGoalPlaybook`s).
 	public GoalPlayer player() { return self._player; }
 
-	/// Runs every journey and variant in `manifest`, writes an optional JSON receipt,
-	/// and returns the evaluated `GoalReport`.
+	/// Atomically writes a canonical goal evaluation receipt containing the
+	/// evaluated `report` and top-level `checks` array consumed by
+	/// `btrc-build goals check` and `btrc-build goals report`.
+	///
+	/// @param path destination JSON receipt path (parent directories created if absent)
+	/// @param app application identifier
+	/// @param report evaluated coverage rollup
+	/// @param checks check result records included in the rollup
+	/// @returns true when written
+	@blocking(io)
+	class bool writeReceipt(string path, string app, GoalReport report, Vector<CheckResultRecord> checks) {
+		if (path.isEmpty()) { return false; }
+		string dir = PathTools.dirname(path);
+		if (!dir.isEmpty() && !FileSystem.isDir(dir)) { FileSystem.mkdirp(dir, 0o755); }
+		var receipt = JSONValue.makeObject();
+		receipt.set("app", JSONValue.makeString(app));
+		receipt.set("report", report.toJSON());
+		var checksArr = JSONValue.makeArray();
+		for item in checks { checksArr.push(item.toJSON()); }
+		receipt.set("checks", checksArr);
+		return FileSystem.writeAtomic(path, receipt.stringify(), 0o644);
+	}
+
+	/// Runs every journey and variant in `manifest`, writes an optional canonical
+	/// JSON receipt (`{ app, report, checks }`), and returns the evaluated `GoalReport`.
 	///
 	/// @param fixtureRoot base directory for relative fixture paths
 	/// @param receiptPath optional path to write a JSON evaluation receipt
@@ -138,7 +164,7 @@ class GoalRunner {
 		var latest = self._store.query().latestChecks(self._manifest.app);
 		var report = GoalGraph(self._manifest).evaluate(latest, self._commands);
 		if (!receiptPath.isEmpty()) {
-			FileSystem.writeAtomic(receiptPath, report.toJSON().stringify(), 0o644);
+			GoalRunner.writeReceipt(receiptPath, self._manifest.app, report, latest);
 		}
 		return report;
 	}

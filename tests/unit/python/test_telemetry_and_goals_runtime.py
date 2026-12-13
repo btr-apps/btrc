@@ -102,6 +102,23 @@ class StepCounterObserver implements IGoalPlayObserver {
     public void onPlaybackFinished(GoalPlayResult result) { self.completed++; }
 }
 
+class SandboxLifecycleHook implements IGoalPlayLifecycle {
+    public int startCalls = 0;
+    public int finishCalls = 0;
+    public bool startedBeforeStepZero = false;
+    public bool sawLiveSandboxOnStart = false;
+    public string lastStartedVariant = "";
+    private StepCounterObserver _stepObs;
+    public SandboxLifecycleHook(StepCounterObserver stepObs) { self._stepObs = stepObs; }
+    public void onPlaybackStarted(string journeyId, string variant, GoalSandbox? sandbox) {
+        if (self.startCalls == 0 && self._stepObs.started == 0) { self.startedBeforeStepZero = true; }
+        self.startCalls++;
+        self.lastStartedVariant = variant;
+        if (sandbox != null && FileSystem.isDir(sandbox.workspacePath())) { self.sawLiveSandboxOnStart = true; }
+    }
+    public void onPlaybackFinished(GoalPlayResult result) { self.finishCalls++; }
+}
+
 class CustomPlaybook implements IGoalPlaybook {
     public bool sawWorkspace = false;
     public CustomPlaybook() {}
@@ -350,14 +367,24 @@ int main() {
     runner.player().registerPlaybook(playbook);
     var obs = StepCounterObserver();
     runner.player().observe(obs);
+    var lifeHook = SandboxLifecycleHook(obs);
+    runner.player().observeLifecycle(lifeHook);
 
-    string receiptPath = PathTools.join(tempRoot, "receipt.json");
+    string receiptPath = PathTools.join(PathTools.join(tempRoot, "nested"), "receipt.json");
     var evalReport = runner.runAll(tempRoot, receiptPath);
     if (!playbook.sawWorkspace) { return 18; }
     /* Original seed fixture MUST be untouched after sandbox mutation. */
     if (FileSystem.readText(seedFile) != "original-seed") { return 19; }
-    if (!FileSystem.exists(receiptPath) || JSONValue.parse(FileSystem.readText(receiptPath)).isError()) { return 20; }
+    if (!FileSystem.exists(receiptPath)) { return 20; }
+    var parsedReceipt = JSONValue.parse(FileSystem.readText(receiptPath));
+    if (parsedReceipt.isError() || !parsedReceipt.isObject() || !parsedReceipt.has("checks") || !parsedReceipt.get("checks").isArray()) { return 20; }
+    var receiptChecks = parsedReceipt.get("checks");
+    if (receiptChecks.length < 5 || !parsedReceipt.has("report") || parsedReceipt.get("app").asString() != "demo") { return 20; }
+    var firstCheck = receiptChecks.at(0);
+    if (!firstCheck.has("nodeId") || !firstCheck.has("checkKind") || !firstCheck.has("status") || !firstCheck.has("variant")) { return 20; }
     if (obs.started != 3 || obs.finished != 3 || obs.completed < 2) { return 21; }
+    if (!lifeHook.startedBeforeStepZero || !lifeHook.sawLiveSandboxOnStart || lifeHook.startCalls < 2 || lifeHook.finishCalls < 2) { return 50; }
+    if (!runner.player().forgetLifecycle(lifeHook)) { return 51; }
     if (evalReport.overall.failCount != 0 || evalReport.overall.passCount < 5 || evalReport.overall.gapCount <= 0) { return 22; }
 
     /* Watched live UI playback: startEmpty -> pause -> resume -> tick pacing -> stop. */
@@ -470,6 +497,54 @@ int main() {
     int clientCode = clientThread.join();
     sessServer.close();
     if (!handledSessionReq || clientCode != 0) { return 49; }
+
+    /* 10. Lazy GoalsMCP.attachApp with store = null: zero startup SQLite open, defaultVariant(), lazy read-only query after opt-in (#316). */
+    Telemetry.detach();
+    Telemetry.setEnabled(false);
+    string lazyDbPath = PathTools.join(tempRoot, "lazy-telemetry.db");
+    var lazyManifest = GoalManifest.parse(canonical1);
+    JourneySpec? customJ = lazyManifest.findJourney("rate-and-view");
+    if (customJ == null) { return 52; }
+    customJ.variants = ["smoke", "full"];
+    if (customJ.defaultVariant() != "smoke") { return 53; }
+    var lazyCommands = Commands();
+    lazyCommands.registry.add(CommandSpec.edit("photo.rate", "Rate Photo").argument(ArgumentSpec.integer("stars")), RateCommand(doc));
+    lazyCommands.registry.add(CommandSpec.view("view.switch", "Switch View").argument(ArgumentSpec.text("view")), SwitchViewCommand(doc));
+    lazyCommands.registry.addQuery(CommandSpec.query("doc.state", "Read State"), ReadStateQuery(doc));
+    var lazyPlayer = GoalsMCP.attachApp(lazyCommands, lazyManifest, null, tempRoot, 60, lazyDbPath);
+    if (lazyPlayer.state() != GOAL_PLAY_IDLE || FileSystem.exists(lazyDbPath)) { return 54; }
+    var lazyMcp = MCPServer(lazyCommands, "demo", "1.2.3");
+
+    var emptySessions = lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(201), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.sessions\\", \\"arguments\\": {}}")));
+    if (emptySessions == null || emptySessions.get("result").get("structuredContent").get("result").get("sessions").length != 0) { return 55; }
+    var emptyExport = lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(202), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.export\\", \\"arguments\\": {}}")));
+    if (emptyExport == null || emptyExport.get("result").get("structuredContent").get("result").get("count").asInt() != 0) { return 56; }
+    if (FileSystem.exists(lazyDbPath)) { return 57; }
+
+    var defaultVarPlay = lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(203), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.play\\", \\"arguments\\": {\\"journey\\": \\"rate-and-view\\"}}")));
+    if (defaultVarPlay == null || defaultVarPlay.get("result").get("structuredContent").get("result").get("variant").asString() != "smoke") { return 58; }
+
+    var lazyRun = lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(204), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.run\\", \\"arguments\\": {\\"journey\\": \\"rate-and-view\\"}}")));
+    if (lazyRun == null || lazyRun.get("result").get("structuredContent").get("result").get("overall").get("pass").asInt() < 2) { return 59; }
+
+    /* Opt in via telemetry.toggle, record a command, toggle off, and verify lazy read-only queries read the real DB. */
+    lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(205), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.toggle\\", \\"arguments\\": {\\"enabled\\": true}}")));
+    lazyCommands.invoke("photo.rate", JSONValue.parse("{\\"stars\\": 4}"), COMMAND_SOURCE_BUTTON);
+    lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(206), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.toggle\\", \\"arguments\\": {\\"enabled\\": false}}")));
+    Telemetry.waitForPendingAsync();
+    if (!FileSystem.exists(lazyDbPath)) { return 60; }
+    var lazySessions = lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(207), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.sessions\\", \\"arguments\\": {\\"app\\": \\"demo\\"}}")));
+    if (lazySessions == null || lazySessions.get("result").get("structuredContent").get("result").get("sessions").length != 1) { return 61; }
+    string lazySid = lazySessions.get("result").get("structuredContent").get("result").get("sessions").at(0).get("id").asString();
+    var lazyInspParams = JSONValue.makeObject();
+    lazyInspParams.set("name", JSONValue.makeString("telemetry.inspect"));
+    var lazyInspArgs = JSONValue.makeObject();
+    lazyInspArgs.set("session", JSONValue.makeString(lazySid));
+    lazyInspParams.set("arguments", lazyInspArgs);
+    var lazyInsp = lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(208), "tools/call", lazyInspParams));
+    if (lazyInsp == null || !lazyInsp.get("result").get("structuredContent").get("result").get("found").asBool()) { return 62; }
+    var lazyExp = lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(209), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.export\\", \\"arguments\\": {\\"app\\": \\"demo\\"}}")));
+    if (lazyExp == null || lazyExp.get("result").get("structuredContent").get("result").get("count").asInt() != 1) { return 63; }
 
     Telemetry.detach();
     GoalSandbox.drainAsyncCleanups();

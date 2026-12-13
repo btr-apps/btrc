@@ -168,6 +168,25 @@ interface IGoalPlayObserver {
 	void onPlaybackFinished(GoalPlayResult result);
 }
 
+/// Lifecycle hook notified when a `GoalPlayer` enters playback (before step 0)
+/// and when playback finishes, fails, or stops (before sandbox cleanup).
+///
+/// Apps register an `IGoalPlayLifecycle` via `GoalPlayer.observeLifecycle` to
+/// switch live state into non-destructive sandbox isolation before step 0 and
+/// restore live user state before the sandbox directory is deleted.
+interface IGoalPlayLifecycle {
+	/// Called immediately after playback starts and before step 0 executes.
+	///
+	/// @param journeyId active journey identifier in `goals.toml`
+	/// @param variant active scenario variant
+	/// @param sandbox isolated temporary sandbox for this run, or null for in-memory playback
+	void onPlaybackStarted(string journeyId, string variant, GoalSandbox? sandbox);
+	/// Called once playback completes, fails, or stops, before sandbox cleanup.
+	///
+	/// @param result terminal playback result
+	void onPlaybackFinished(GoalPlayResult result);
+}
+
 /// Programmatic playback hook for rich direct-manipulation journeys that go
 /// beyond declarative command steps.
 interface IGoalPlaybook {
@@ -213,6 +232,7 @@ class GoalPlayer {
 	private SessionStore? _store;
 	private Map<string, IGoalPlaybook> _playbooks = {};
 	private Vector<IGoalPlayObserver> _observers = [];
+	private Vector<IGoalPlayLifecycle> _lifecycles = [];
 	private GoalPlayState _state = GOAL_PLAY_IDLE;
 	private string _journeyId = "";
 	private string _variant = "default";
@@ -244,9 +264,13 @@ class GoalPlayer {
 		self._store = store;
 		self._playbooks = {};
 		self._observers = [];
+		self._lifecycles = [];
 		self._steps = [];
 		self._checks = [];
 	}
+
+	/// Updates the optional `SessionStore` used to record future playback/eval sessions.
+	public void setStore(SessionStore? store) { self._store = store; }
 
 	/// Current playback state.
 	public GoalPlayState state() { return self._state; }
@@ -274,6 +298,18 @@ class GoalPlayer {
 		int idx = self._observers.indexOf(observer);
 		if (idx < 0) { return false; }
 		self._observers.remove(idx);
+		return true;
+	}
+
+	/// Adds a lifecycle listener notified before step 0 (`onPlaybackStarted`) and
+	/// before sandbox cleanup (`onPlaybackFinished`).
+	public void observeLifecycle(IGoalPlayLifecycle listener) { self._lifecycles.push(listener); }
+
+	/// Removes a previously added lifecycle listener.
+	public bool forgetLifecycle(IGoalPlayLifecycle listener) {
+		int idx = self._lifecycles.indexOf(listener);
+		if (idx < 0) { return false; }
+		self._lifecycles.remove(idx);
 		return true;
 	}
 
@@ -348,15 +384,17 @@ class GoalPlayer {
 			rec.detachCommands(self._commands);
 			rec.close();
 		}
+		var result = GoalPlayResult(self._journeyId, self._variant, sid, terminalState, self._stepsRun, self._stepsPassed, self._stepsFailed, elapsedMs, self._error);
+		for c in self._checks { result.checks.push(c); }
+		self._lastResult = result;
+		for life in self._lifecycles { life.onPlaybackFinished(result); }
+
 		var sb = self._sandbox;
 		bool ownsSb = self._ownsSandbox;
 		self._sandbox = null;
 		self._ownsSandbox = true;
 		if (sb != null && ownsSb) { sb.closeAsync(); }
 
-		var result = GoalPlayResult(self._journeyId, self._variant, sid, terminalState, self._stepsRun, self._stepsPassed, self._stepsFailed, elapsedMs, self._error);
-		for c in self._checks { result.checks.push(c); }
-		self._lastResult = result;
 		for obs in self._observers { obs.onPlaybackFinished(result); }
 		return result;
 	}
@@ -408,6 +446,7 @@ class GoalPlayer {
 		self._startedMonoMs = MonotonicClock.milliseconds();
 		self._lastStepMonoMs = 0LL;
 		self._state = GOAL_PLAY_RUNNING;
+		for life in self._lifecycles { life.onPlaybackStarted(journeyId, options.variant, sandbox); }
 		return true;
 	}
 
@@ -614,6 +653,8 @@ class GoalPlayer {
 				self._stepsFailed = 0;
 				self._error = "";
 				self._startedMonoMs = MonotonicClock.milliseconds();
+				self._state = GOAL_PLAY_RUNNING;
+				for life in self._lifecycles { life.onPlaybackStarted(journeyId, options.variant, sandbox); }
 				bool ok = false;
 				try {
 					ok = self._playbooks.get(journeyId).play(sandbox, self._commands, recorder, options.variant);
