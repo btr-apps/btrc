@@ -18,6 +18,7 @@ import Library.UI.Native;
 import Library.UI.Native.AccessibilityTree;
 import Library.UI.Native.NativeMetricsCache;
 import Library.UI.Prefabs;
+import Library.UI.Render.PrefabPainter;
 import Library.UI.Render.UIRenderCommandBuffer;
 
 class Log {

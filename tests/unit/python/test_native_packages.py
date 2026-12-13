@@ -60,12 +60,14 @@ def test_stdlib_manifest_selects_only_loaded_provider_units():
         "btrc_stdlib_media_image",
     ]
     assert all(len(package.manifest_hash) == 64 for package in selected.packages)
-    assert [Path(binding.module).name for binding in selected.bindings] == [
-        "MacOSAudioDevice.btrc",
-        "AppleEncodedImageDecoder.btrc",
+    assert [(Path(binding.module).name, Path(binding.header).name) for binding in selected.bindings] == [
+        ("MacOSAudioDevice.btrc", "Hardware.h"),
+        ("MacOSAudioDevice.btrc", "AudioBlocks.h"),
+        ("AppleEncodedImageDecoder.btrc", "ImageIO.h"),
     ]
     assert selected.bindings[0].read_only_borrows == ("CFStringCreateWithCString.cStr",)
     assert selected.bindings[1].read_only_borrows == ()
+    assert selected.bindings[2].read_only_borrows == ()
     assert (
         selected.with_stdlib(
             str(library),
@@ -94,7 +96,7 @@ def test_stdlib_manifest_composes_siblings_of_an_existing_stdlib_package(tmp_pat
     existing = plan.with_stdlib(str(library), [audio])
     merged = existing.with_stdlib(str(library), [audio, image])
     assert merged == plan.with_stdlib(str(library), [audio, image])
-    assert len(merged.bindings) == 2
+    assert len(merged.bindings) == 3
     foreign = PackageNode("btrc_stdlib_media_audio", str(tmp_path), {}, {"path": str(tmp_path)}, "")
     spoofed = NativeLinkPlan(existing.target, (*existing.packages, foreign), existing.declarations)
     with pytest.raises(IncludeResolutionError, match="reserved for compiler-owned"):

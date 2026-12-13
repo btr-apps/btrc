@@ -131,13 +131,14 @@ class CorpusImportAudit:
         )
         # The testkit package the flake's lib places in a consumer's tree, and
         # the tools the compilers build as ordinary programs: btrcdoc,
-        # btrc-build, btrc-ui-preview and btrc-format.
+        # btrc-build, btrc-goals, btrc-ui-preview and btrc-format.
         library = (
             path
             for tree in (
                 "src/tools/testkit",
                 "src/tools/docgen",
                 "src/tools/build",
+                "src/tools/goals",
                 "src/tools/ui_preview",
                 "src/tools/format",
             )
@@ -325,6 +326,7 @@ def test_corpus_declares_every_direct_stdlib_owner(
         "src/tools/testkit",
         "src/tools/docgen",
         "src/tools/build",
+        "src/tools/goals",
         "src/tools/ui_preview",
         "src/tools/format",
     ),
