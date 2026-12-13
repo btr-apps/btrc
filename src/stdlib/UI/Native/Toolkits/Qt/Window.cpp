@@ -863,7 +863,7 @@ int btrcShimWindowPixelHeight(BtrcShimWindow* window) { return (int)lround((doub
 int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window) {
 	QScreen* screen = window->window->screen();
 	double rate = screen == nullptr ? 0.0 : screen->refreshRate();
-	return rate > 1.0 ? (int)lround(rate * 1000.0) : 60000;
+	return rate > 1.0 ? (int)lround(rate * 1000.0) : 120000;
 }
 
 /* The screen's place in the application's list, from one. */
@@ -892,7 +892,7 @@ int btrcShimInputModality(void) { return 0; }
 void btrcQtLinkDisplay(BtrcShimWindow* window) {
 	int rate = btrcShimWindowRefreshRateMillihertz(window);
 	double density = btrcShimWindowPixelDensity(window);
-	__atomic_store_n(&window->frameRate, rate > 0 ? rate : 60000, __ATOMIC_RELAXED);
+	__atomic_store_n(&window->frameRate, rate > 0 ? rate : 120000, __ATOMIC_RELAXED);
 	__atomic_store(&window->frameDensity, &density, __ATOMIC_RELAXED);
 	if (window->frames && window->presents == nullptr) { window->frameClock->start(qMax(1, (int)lround(1000000.0 / (double)window->frameRate))); }
 	else { window->frameClock->stop(); }

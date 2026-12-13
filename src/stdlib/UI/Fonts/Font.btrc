@@ -1,11 +1,18 @@
-//! Owns a scalable font face and exposes glyph images and baseline measurements.
+//! Owns a scalable font face and exposes cached glyph images and baseline measurements.
 
+import Library.Core.Collections.Array;
 import Library.UI.Fonts.IFontFace;
+
+const int FONT_GLYPH_CACHE_SLOTS = 256;
+const int FONT_GLYPH_CACHE_MASK = 255;
 
 /// A scalable raster font owns a face, never a process-global activation.
 /// Select it explicitly with surface.setFont(font). The surface retains the
 /// font; replacing selection cannot destroy a snapshot already being drawn.
 /// Native GUI controls continue to use their platform system fonts.
+///
+/// Glyphs and line metrics are cached per face in fixed direct-mapped slots so
+/// repeated CPU measurement and rasterization avoid re-rasterizing characters.
 ///
 /// @example Measure a glyph without rasterizing it
 /// ```btrc no-run
@@ -17,13 +24,102 @@ import Library.UI.Fonts.IFontFace;
 /// ```
 class Font {
 	private IFontFace face;
+	private FontMetrics? _cachedMetrics = null;
+	private Array<int>? _renderKeys = null;
+	private Array<int>? _renderStates = null;
+	private Array<FontGlyph?>? _renderGlyphs = null;
+	private Array<int>? _measureKeys = null;
+	private Array<int>? _measureStates = null;
+	private Array<FontGlyph?>? _measureGlyphs = null;
 
 	/// Wraps a font face for glyph loading and text measurement.
 	public Font(IFontFace face) { self.face = face; }
 
-	/// Returns an owned snapshot of the face's line metrics.
-	public FontMetrics metrics() { return self.face.metrics(); }
+	/// Returns an owned snapshot of the face's line metrics, cached after the first query.
+	public FontMetrics metrics() {
+		var cached = self._cachedMetrics;
+		if (cached != null) { return cached; }
+		var loaded = self.face.metrics();
+		self._cachedMetrics = loaded;
+		return loaded;
+	}
 
-	/// Loads a character's metrics or bitmap. Returns null when the face cannot load the code point.
-	public FontGlyph? glyph(int codepoint, bool render) { return self.face.glyph(codepoint, render); }
+	private void ensureRenderCache() {
+		if (self._renderKeys != null) { return; }
+		Array<int> keys = Array(FONT_GLYPH_CACHE_SLOTS);
+		Array<int> states = Array(FONT_GLYPH_CACHE_SLOTS);
+		Array<FontGlyph?> glyphs = Array(FONT_GLYPH_CACHE_SLOTS);
+		for (int i = 0; i < FONT_GLYPH_CACHE_SLOTS; i++) {
+			keys.set(i, -1);
+			states.set(i, 0);
+			glyphs.set(i, null);
+		}
+		self._renderKeys = keys;
+		self._renderStates = states;
+		self._renderGlyphs = glyphs;
+	}
+
+	private void ensureMeasureCache() {
+		if (self._measureKeys != null) { return; }
+		Array<int> keys = Array(FONT_GLYPH_CACHE_SLOTS);
+		Array<int> states = Array(FONT_GLYPH_CACHE_SLOTS);
+		Array<FontGlyph?> glyphs = Array(FONT_GLYPH_CACHE_SLOTS);
+		for (int i = 0; i < FONT_GLYPH_CACHE_SLOTS; i++) {
+			keys.set(i, -1);
+			states.set(i, 0);
+			glyphs.set(i, null);
+		}
+		self._measureKeys = keys;
+		self._measureStates = states;
+		self._measureGlyphs = glyphs;
+	}
+
+	/// Loads a character's metrics or bitmap, reusing cached immutable snapshots for valid codepoints.
+	/// Returns null when the face cannot load the code point.
+	public FontGlyph? glyph(int codepoint, bool render) {
+		if (codepoint < 0) { return self.face.glyph(codepoint, render); }
+		int slot = (int)((unsigned int)codepoint & (unsigned int)FONT_GLYPH_CACHE_MASK);
+		if (render) {
+			var rKeys = self._renderKeys;
+			var rStates = self._renderStates;
+			var rGlyphs = self._renderGlyphs;
+			if (rKeys != null && rStates != null && rGlyphs != null && rStates.get(slot) != 0 && rKeys.get(slot) == codepoint) {
+				return rStates.get(slot) == 1 ? rGlyphs.get(slot) : null;
+			}
+			var loaded = self.face.glyph(codepoint, true);
+			self.ensureRenderCache();
+			rKeys = self._renderKeys;
+			rStates = self._renderStates;
+			rGlyphs = self._renderGlyphs;
+			if (rKeys != null && rStates != null && rGlyphs != null) {
+				rKeys.set(slot, codepoint);
+				rGlyphs.set(slot, loaded);
+				rStates.set(slot, loaded != null ? 1 : 2);
+			}
+			return loaded;
+		}
+		var rKeys = self._renderKeys;
+		var rStates = self._renderStates;
+		var rGlyphs = self._renderGlyphs;
+		if (rKeys != null && rStates != null && rGlyphs != null && rStates.get(slot) != 0 && rKeys.get(slot) == codepoint) {
+			return rStates.get(slot) == 1 ? rGlyphs.get(slot) : null;
+		}
+		var mKeys = self._measureKeys;
+		var mStates = self._measureStates;
+		var mGlyphs = self._measureGlyphs;
+		if (mKeys != null && mStates != null && mGlyphs != null && mStates.get(slot) != 0 && mKeys.get(slot) == codepoint) {
+			return mStates.get(slot) == 1 ? mGlyphs.get(slot) : null;
+		}
+		var loaded = self.face.glyph(codepoint, false);
+		self.ensureMeasureCache();
+		mKeys = self._measureKeys;
+		mStates = self._measureStates;
+		mGlyphs = self._measureGlyphs;
+		if (mKeys != null && mStates != null && mGlyphs != null) {
+			mKeys.set(slot, codepoint);
+			mGlyphs.set(slot, loaded);
+			mStates.set(slot, loaded != null ? 1 : 2);
+		}
+		return loaded;
+	}
 }

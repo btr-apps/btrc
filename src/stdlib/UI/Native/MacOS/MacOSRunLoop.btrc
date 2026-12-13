@@ -10,6 +10,12 @@ interface IMacOSRunLoopFailure {
 	void failWork(string error);
 }
 
+/// Direct main-thread turn target invoked without allocating an NSNotification.
+interface IMacOSRunLoopTurn {
+	/// Services one application turn directly on the main thread.
+	void serviceDirectTurn();
+}
+
 /// The native registrations own one retained state. Each entered callback
 /// snapshots that state before dispatch, so close may invalidate and release
 /// its context while the entered callback finishes.
@@ -25,6 +31,7 @@ class MacOSRunLoopState {
 	private unsigned long long _deadline = 0ULL;
 	private NSString _name;
 	private IMacOSRunLoopFailure? _failureSink;
+	private IMacOSRunLoopTurn? _directTurn = null;
 	private bool _failed = false;
 	private string _failure = "";
 	private struct MacOSRunLoopContext* _context = null;
@@ -72,6 +79,28 @@ class MacOSRunLoopState {
 		catch (string error) { state.reportFailure(error, sink); }
 	}
 
+	/// Direct main-thread wake entry point invoked by display-link ticks without NSNotification overhead.
+	class void directPerform(void* raw) {
+		if (raw == null) { return; }
+		MacOSRunLoopState state = ((struct MacOSRunLoopContext*)raw)->state;
+		if (state._closed) { return; }
+		var turn = state._directTurn;
+		var sink = state._failureSink;
+		if (turn != null) {
+			try { turn.serviceDirectTurn(); }
+			catch (string error) { state.reportFailure(error, sink); }
+			return;
+		}
+		try { state.deliver(); }
+		catch (string error) { state.reportFailure(error, sink); }
+	}
+
+	/// Installs the direct turn receiver used to bypass NSNotification allocation on wakes and display ticks.
+	public void setDirectTurn(IMacOSRunLoopTurn? turn) { self._directTurn = turn; }
+
+	/// Returns the opaque callback context pointer passed to `directPerform`, or null when closed.
+	public void* directWakeContext() { return self._closed ? null : (void*)self._context; }
+
 	/// Installs the receiver used to report run-loop callback failures.
 	public void setFailureSink(IMacOSRunLoopFailure sink) { self._failureSink = sink; }
 
@@ -91,7 +120,11 @@ class MacOSRunLoopState {
 	private void deliver() {
 		if (self._closed) { return; }
 		self._wake.store(2u, MemoryOrder.RELEASE);
-		try { NSNotificationCenter.defaultCenter().postNotificationName(self._name, null); }
+		var direct = self._directTurn;
+		try {
+			if (direct != null) { direct.serviceDirectTurn(); }
+			else { NSNotificationCenter.defaultCenter().postNotificationName(self._name, null); }
+		}
 		catch (string error) {
 			if (!self._closed) {
 				try { self.armContinuation(); } catch (string secondary) {}
@@ -160,7 +193,7 @@ class MacOSRunLoopState {
 
 	/// Stops delivery and releases retained run-loop state.
 	public void close() {
-		if (self._closed) { return; } self._closed = true; self._failureSink = null;
+		if (self._closed) { return; } self._closed = true; self._failureSink = null; self._directTurn = null;
 		if (self._deadlineTimer != null) { CFRunLoopTimerInvalidate(self._deadlineTimer); CFRelease(self._deadlineTimer); self._deadlineTimer = null; }
 		if (self._continuation != null) { CFRunLoopTimerInvalidate(self._continuation); CFRelease(self._continuation); self._continuation = null; }
 		if (self._source != null) { CFRunLoopSourceInvalidate(self._source); CFRelease(self._source); self._source = null; }
@@ -250,6 +283,18 @@ class MacOSRunLoopSignal implements IApplicationNativeWake {
 
 	/// Returns the internal AppKit notification name used to wake this signal on the main thread.
 	public NSString? notificationName() { self.requireMainThread(); return self._name; }
+
+	/// Installs a direct main-thread turn receiver to service wakes and display-link ticks without NSNotification overhead.
+	public void setDirectTurn(IMacOSRunLoopTurn? turn) {
+		self.requireMainThread(); var state = self._state;
+		if (state != null) { state.setDirectTurn(turn); }
+	}
+
+	/// Returns the opaque context pointer for `MacOSRunLoopState.directPerform`, or null if closed.
+	public void* directWakeContext() {
+		self.requireMainThread(); var state = self._state;
+		return state != null ? state.directWakeContext() : null;
+	}
 
 	/// Stop a running AppKit loop. stop: is observed only after an NSEvent, not
 	/// after a timer or notification callback, so an application-defined event

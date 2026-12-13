@@ -46,6 +46,7 @@ const char* btrcShimTelemetryBufferText(const BtrcShimTelemetryBuffer* buffer);
 void btrcShimTelemetryBufferRelease(BtrcShimTelemetryBuffer* buffer);
 
 double btrcShimTelemetryMaxHitchMs(void);
+uint64_t btrcShimTelemetryHitches8Ms(void);
 uint64_t btrcShimTelemetryHitches16Ms(void);
 uint64_t btrcShimTelemetryHitches33Ms(void);
 uint64_t btrcShimTelemetryHitches100Ms(void);

@@ -42,6 +42,38 @@ enum InputModality {
 	INPUT_MODALITY_HYBRID = 2
 };
 
+/// Platform-native control sizing metrics derived from OS human-interface guidelines.
+///
+/// Matches the cross-platform hit-target table:
+/// - macOS: 28 pt (HIG)
+/// - Linux (GTK, Qt, Wayland): 34 px
+/// - Windows: 40 epx (Fluent)
+/// - iOS: 44 pt
+/// - Web: 44 CSS px
+/// - Android: 48 dp
+class ControlMetrics {
+	/// Minimum interactive hit-target size in logical points for the current compilation target.
+	class double minimumHitTarget() {
+		if (Platform.isAndroid()) { return 48.0; }
+		if (Platform.isIOS() || Platform.isWeb()) { return 44.0; }
+		if (Platform.isWindows()) { return 40.0; }
+		if (Platform.isLinux()) { return 34.0; }
+		if (Platform.isMacOS()) { return 28.0; }
+		return 34.0;
+	}
+
+	/// Minimum interactive hit-target size in logical points for the named platform
+	/// (`"macOS"`, `"Linux"`, `"Windows"`, `"iOS"`, `"Android"`, or `"Web"`).
+	class double minimumHitTargetForPlatform(string osName) {
+		if (osName == "Android") { return 48.0; }
+		if (osName == "iOS" || osName == "Web") { return 44.0; }
+		if (osName == "Windows") { return 40.0; }
+		if (osName == "Linux") { return 34.0; }
+		if (osName == "macOS") { return 28.0; }
+		return 34.0;
+	}
+}
+
 /// Deterministic responsive layout, safe-area, and hit-target snapshot for a window.
 ///
 /// @example Inspect responsive layout metrics for a viewport
@@ -50,7 +82,7 @@ enum InputModality {
 ///
 /// var phone = ViewportMetrics(390.0, 844.0, 3.0, INPUT_MODALITY_TOUCH);
 /// if (phone.sizeClass != VIEWPORT_COMPACT || !phone.isPhone() || !phone.isTall()) { return 1; }
-/// if (phone.minHitTargetPt() != 44.0) { return 2; }
+/// if (phone.minHitTargetPt() < 44.0) { return 2; }
 /// ```
 class ViewportMetrics {
 	/// Viewport width in logical points.
@@ -91,8 +123,13 @@ class ViewportMetrics {
 		self.orientation = ViewportMetrics.classifyOrientation(self.logicalWidth, self.logicalHeight);
 	}
 
-	/// Minimum interactive hit-target size in logical points: 44 pt for touch/hybrid, 24 pt for pointer-only.
-	public double minHitTargetPt() { return self.modality == INPUT_MODALITY_POINTER ? 24.0 : 44.0; }
+	/// Minimum interactive hit-target size in logical points from `ControlMetrics.minimumHitTarget()`
+	/// (28 pt macOS, 34 px Linux, 40 epx Windows, 44 pt iOS/Web, 48 dp Android), raised to at least
+	/// 44 pt for touch and hybrid input modalities.
+	public double minHitTargetPt() {
+		double platformMin = ControlMetrics.minimumHitTarget();
+		return self.modality == INPUT_MODALITY_POINTER ? platformMin : Math.maxDouble(platformMin, 44.0);
+	}
 
 	/// Reports whether interactive controls should use touch-sized spacing and targets.
 	public bool prefersTouchTargets() { return self.modality != INPUT_MODALITY_POINTER; }

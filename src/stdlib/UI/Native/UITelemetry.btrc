@@ -66,6 +66,15 @@ const int UI_FRAME_PHASES = 7;
 /// Frames the phase rings keep.
 const int UI_FRAME_PHASE_FRAMES = 2048;
 
+/// A part of every telemetry snapshot that another module keeps, such as a
+/// view's counts of how it received frames, under its own key.
+interface IUITelemetrySection {
+	/// The key the section appears under in the snapshot.
+	string telemetryKey();
+	/// The section's current value: one JSON value.
+	string telemetryJson();
+}
+
 /// Process-wide game-dev telemetry controller for main-thread hitches, Metal
 /// frame pacing, input coalescing, GPU memory, and OS memory/CPU pressure.
 class UITelemetry {
@@ -414,6 +423,21 @@ class UITelemetry {
 		return 0.0;
 #else
 		return btrcShimTelemetryMaxHitchMs();
+#endif
+	}
+
+	/// Returns the number of main-thread hitches exceeding 8.33 ms (one 120 Hz display period).
+	///
+	/// @returns count of 8.33 ms hitches
+	class unsigned long long hitches8ms() {
+		var bridge = UITelemetryBridgeSlot.current();
+		if (bridge != null) { return bridge.hitches8ms(); }
+#if defined(__APPLE__) && TARGET_OS_OSX
+		return (unsigned long long)btrcTelemetryHitches8Ms();
+#elif defined(__EMSCRIPTEN__)
+		return 0ULL;
+#else
+		return (unsigned long long)btrcShimTelemetryHitches8Ms();
 #endif
 	}
 

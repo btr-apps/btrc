@@ -32,10 +32,35 @@ typedef struct {
     uint32_t x, y, width, height;
 } BtrcDmaBufRect;
 
+/* How a YUV image's samples map to RGB. */
+enum BtrcDmaBufEncoding { BTRC_DMABUF_BT709 = 0, BTRC_DMABUF_BT601 = 1, BTRC_DMABUF_BT2020 = 2 };
+enum BtrcDmaBufRange { BTRC_DMABUF_LIMITED = 0, BTRC_DMABUF_FULL = 1 };
+/* Bits of `sync`: which syncobjs follow the planes, in this order. */
+enum { BTRC_DMABUF_ACQUIRE = 1, BTRC_DMABUF_RELEASE = 2 };
+
+/* All zero for a BTF1 frame: BT.709, limited range, implicit sync. BTF2
+ * carries all but `releasePoint`. */
+typedef struct {
+    uint32_t encoding, range, sync, reserved;
+    uint64_t acquirePoint, releasePoint;
+} BtrcDmaBufExtension;
+
+/* How a delivered frame's acquire point was waited for: it had none, it had
+ * signaled on arrival, the receiver's watch woke on the syncobj's eventfd
+ * (Linux 6.6 and later), or the receiver blocked for it briefly (earlier
+ * kernels). */
+enum BtrcDmaBufWait { BTRC_DMABUF_IMPLICIT, BTRC_DMABUF_SIGNALED, BTRC_DMABUF_EVENTFD, BTRC_DMABUF_BLOCKING };
+
+/* A frame's release point, signaled when its last holder lets go. */
+typedef struct BtrcDmaBufLease BtrcDmaBufLease;
+
 typedef struct {
     BtrcDmaBufHeader header;
     BtrcDmaBufExtension extension;
     int fd[4];
+    enum BtrcDmaBufWait wait;
+    /* The frame's own hold on its release point, or NULL. */
+    BtrcDmaBufLease* lease;
     BtrcDmaBufRect damage[BTRC_DMABUF_MAX_DAMAGE];
 } BtrcDmaBufFrame;
 

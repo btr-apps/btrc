@@ -22,6 +22,8 @@ interface IUITelemetryBridge {
 	bool writeSnapshot(string path);
 	/// Returns the longest main-thread hitch observed in milliseconds.
 	double maxHitchMillis();
+	/// Returns the count of hitches exceeding 8.33 ms (one 120 Hz display period).
+	unsigned long long hitches8ms();
 	/// Returns the count of hitches exceeding 16.67 ms.
 	unsigned long long hitches16ms();
 	/// Returns the count of hitches exceeding 33.33 ms.

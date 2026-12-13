@@ -25,6 +25,24 @@ enum PagerAxis {
 	PAGER_AXIS_VERTICAL = 2
 };
 
+/// Lifecycle phase of the media pager across all platforms.
+enum PagerPhase {
+	/// Resting with no active drag, zoom, momentum, or settle animation.
+	PAGER_IDLE = 0,
+	/// Active pointer drag or two-finger paging, panning, or pull gesture.
+	PAGER_DRAGGING = 1,
+	/// Post-lift settle animation, zoomed pan glide, momentum, or dismiss transition.
+	PAGER_SETTLING = 2,
+	/// Active pinch or magnify zoom gesture.
+	PAGER_ZOOMING = 3
+};
+
+/// Observes continuous pager offset and lifecycle phase changes on the UI thread.
+interface IPagerStateHandler {
+	/// Called at most once per frame while either `pageOffset` or `phase` changes.
+	@ui void onPagerChanged(double pageOffset, PagerPhase phase);
+}
+
 /// Reports a change of active source index or completion of viewer dismissal after an interaction step.
 enum class PagerEvent {
 	None,
@@ -148,6 +166,12 @@ class MediaPagerInteraction {
 	private double _touchAnchorY = 0.0;
 	/* The OS's post-lift scroll momentum, followed while a zoomed photo glides. */
 	private bool _momentumActive = false;
+	/* Post-lift pan glide for zoomed photos (zoom stops dead; pan glides and rubber-bands at edges). */
+	private double _panVelX = 0.0;
+	private double _panVelY = 0.0;
+	private double _lastPanSampleMs = -1.0;
+	private bool _panGlideActive = false;
+	private double _lastGlideMs = -1.0;
 	private bool _isTap = false;
 	private PagerAxis _axis = PAGER_AXIS_NONE;
 	private double _startX = 0.0;
@@ -204,6 +228,20 @@ class MediaPagerInteraction {
 		return v;
 	}
 
+	/// Continuous fractional page index (`index - page / stageW`), remaining smooth across page commits.
+	public double pageOffset(double stageW) {
+		double w = stageW > 1.0 ? stageW : 1.0;
+		return (double)self.index - (self.page / w);
+	}
+
+	/// Current lifecycle phase of the pager (`PAGER_IDLE`, `PAGER_DRAGGING`, `PAGER_SETTLING`, or `PAGER_ZOOMING`).
+	public PagerPhase pagerPhase() {
+		if (self._pinchActive && (self._touchZoom || !self._swipeActive)) { return PAGER_ZOOMING; }
+		if (self._pointerActive || self._swipeActive || self._pinchActive) { return PAGER_DRAGGING; }
+		if (self.animating || self.closing || self._momentumActive || self._panGlideActive) { return PAGER_SETTLING; }
+		return PAGER_IDLE;
+	}
+
 	/// Reports whether a pointer or gesture sequence is in progress.
 	public bool isGestureActive() { return self._pointerActive || self._swipeActive || self._pinchActive; }
 
@@ -211,7 +249,7 @@ class MediaPagerInteraction {
 	public bool isDismissPending() { return self._dismissRequested; }
 
 	/// Reports whether the current interaction or animation needs another frame.
-	public bool needsFrame() { return self.animating || self.isGestureActive() || self.closing || self._momentumActive; }
+	public bool needsFrame() { return self.pagerPhase() != PAGER_IDLE; }
 
 	/// Opens the viewer on the supplied item and initializes its fitted geometry.
 	public void open(int itemIndex, int count, double aspectRatio) {
@@ -237,6 +275,12 @@ class MediaPagerInteraction {
 		self._swipeActive = false;
 		self._pinchActive = false;
 		self._momentumActive = false;
+		self._touchZoom = false;
+		self._panVelX = 0.0;
+		self._panVelY = 0.0;
+		self._lastPanSampleMs = -1.0;
+		self._panGlideActive = false;
+		self._lastGlideMs = -1.0;
 		self._pullDist = 0.0;
 		self._pullGrabX = 0.0;
 		self._pullGrabY = 0.0;
@@ -340,6 +384,32 @@ class MediaPagerInteraction {
 		}
 		self.animating = false;
 		self._pageSettle = false;
+		self._panGlideActive = false;
+		self._panVelX = 0.0;
+		self._panVelY = 0.0;
+	}
+
+	private void resetPanVelocity(double nowMs) {
+		self._panVelX = 0.0;
+		self._panVelY = 0.0;
+		self._lastPanSampleMs = nowMs;
+		self._panGlideActive = false;
+		self._lastGlideMs = -1.0;
+	}
+
+	private void recordPanVelocity(double dx, double dy, double nowMs) {
+		if (self._lastPanSampleMs >= 0.0) {
+			double dtSec = (nowMs - self._lastPanSampleMs) * 0.001;
+			if (dtSec >= 0.001 && dtSec <= 0.15) {
+				double alpha = 0.35;
+				self._panVelX = self._panVelX * (1.0 - alpha) + (dx / dtSec) * alpha;
+				self._panVelY = self._panVelY * (1.0 - alpha) + (dy / dtSec) * alpha;
+			} else if (dtSec > 0.15) {
+				self._panVelX = 0.0;
+				self._panVelY = 0.0;
+			}
+		}
+		self._lastPanSampleMs = nowMs;
 	}
 
 	/* Turns `delta` pages now: the new photo takes the index and starts where it is on screen, a
@@ -517,6 +587,9 @@ class MediaPagerInteraction {
 		self._pointerActive = false;
 		self._swipeActive = false;
 		self._pinchActive = false;
+		self._panGlideActive = false;
+		self._panVelX = 0.0;
+		self._panVelY = 0.0;
 		double travel = self.dismissTravelFor(stageH);
 		double currentFade = self.fade > (1.0 - self.shade) ? self.fade : (1.0 - self.shade);
 		self.fade = MediaPagerInteraction.clampDouble(currentFade, 0.0, 1.0);
@@ -569,9 +642,28 @@ class MediaPagerInteraction {
 			}
 		}
 		if (self.zoom < 1.0 || self._pullActive) {
+			self.resetPanVelocity(nowMs);
 			self.startSettle(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, nowMs);
 		} else {
 			PagerGeometry g = self.geometry(stageW, stageH);
+			bool stalePan = self._lastPanSampleMs < 0.0 || (nowMs - self._lastPanSampleMs) > 150.0;
+			if (cancelled || stalePan || !self.pansWithoutPaging() || self.zoom <= 1.001 || self._momentumActive) {
+				self._panVelX = 0.0;
+				self._panVelY = 0.0;
+			}
+			double panSpeed = Math.sqrtDouble(self._panVelX * self._panVelX + self._panVelY * self._panVelY);
+			bool outsideX = self.x > g.limitX + 0.5 || self.x < -g.limitX - 0.5;
+			bool outsideY = self.y > g.limitY + 0.5 || self.y < -g.limitY - 0.5;
+			if (panSpeed > 25.0 && !outsideX && !outsideY) {
+				self._panGlideActive = true;
+				self._lastGlideMs = nowMs;
+				self.animating = true;
+				self._pageSettle = false;
+				return;
+			}
+			self._panGlideActive = false;
+			self._panVelX = 0.0;
+			self._panVelY = 0.0;
 			double cx = MediaPagerInteraction.clampDouble(self.x, -g.limitX, g.limitX);
 			double cy = MediaPagerInteraction.clampDouble(self.y, -g.limitY, g.limitY);
 			self.startSettle(self.zoom, cx, cy, 0.0, 0.0, 0.0, nowMs);
@@ -582,6 +674,7 @@ class MediaPagerInteraction {
 	public void pointerDown(double stageX, double stageY, double stageW, double stageH, double nowMs) {
 		if (self.closing) { return; }
 		self.cancelAnimation();
+		self.resetPanVelocity(nowMs);
 		self._pointerActive = true;
 		self._swipeActive = false;
 		self._isTap = true;
@@ -618,7 +711,12 @@ class MediaPagerInteraction {
 			self.setPullGrabAndCursor(self._lastX, self._lastY, stageW, stageH);
 		}
 		self.setPullCursor(stageX, stageY, stageW, stageH);
-		self.dragBy(stageX - self._lastX, stageY - self._lastY, stageW, stageH);
+		double moveDx = stageX - self._lastX;
+		double moveDy = stageY - self._lastY;
+		self.dragBy(moveDx, moveDy, stageW, stageH);
+		if (self.pansWithoutPaging() && self.zoom > 1.001) {
+			self.recordPanVelocity(moveDx, moveDy, nowMs);
+		}
 		self._lastX = stageX;
 		self._lastY = stageY;
 		self.recordSample(nowMs);
@@ -736,6 +834,7 @@ class MediaPagerInteraction {
 		bool direct = !cluster.touches.isEmpty() && cluster.touches.get(0).kind == APP_TOUCH_DIRECT;
 		if (previous == null) {
 			self.cancelAnimation();
+			self.resetPanVelocity(nowMs);
 			self._pointerActive = false;
 			self._isTap = false;
 			self._momentumActive = false;
@@ -784,7 +883,14 @@ class MediaPagerInteraction {
 		}
 		self._touchAnchorX += dx;
 		self._touchAnchorY += dy;
-		if (self._touchZoom) { self.x += dx; self.y += dy; }
+		if (self._touchZoom) {
+			PagerGeometry tg = self.geometry(stageW, stageH);
+			self.x = self.rubberStep(self.x, dx, tg.limitX, tg.stageW);
+			self.y = self.rubberStep(self.y, dy, tg.limitY, tg.stageH);
+			if (self.zoom > 1.001) {
+				self.recordPanVelocity(dx, dy, nowMs);
+			}
+		}
 		else {
 			self._swipeAccumX += dx;
 			self._swipeAccumY += dy;
@@ -878,6 +984,38 @@ class MediaPagerInteraction {
 		self._indexChanged = false;
 		if (!self.animating) {
 			self.updateShade(stageH);
+			return turned ? PagerEvent.IndexChanged(self.index) : PagerEvent.None();
+		}
+		if (self._panGlideActive) {
+			double dtSec = self._lastGlideMs >= 0.0 ? (nowMs - self._lastGlideMs) * 0.001 : (1.0 / 120.0);
+			if (dtSec < 0.0005) { dtSec = 0.0005; }
+			if (dtSec > 0.05) { dtSec = 0.05; }
+			self._lastGlideMs = nowMs;
+			PagerGeometry gg = self.geometry(stageW, stageH);
+			self.x = self.rubberStep(self.x, self._panVelX * dtSec, gg.limitX, gg.stageW);
+			self.y = self.rubberStep(self.y, self._panVelY * dtSec, gg.limitY, gg.stageH);
+			double decay = Math.expDouble(-4.5 * dtSec);
+			self._panVelX *= decay;
+			self._panVelY *= decay;
+			bool overEdge = Math.fabs(self.x) > gg.limitX + 0.5 || Math.fabs(self.y) > gg.limitY + 0.5;
+			if (overEdge) {
+				self._panVelX *= 0.65;
+				self._panVelY *= 0.65;
+			}
+			self.updateShade(stageH);
+			double remSpeed = Math.sqrtDouble(self._panVelX * self._panVelX + self._panVelY * self._panVelY);
+			if (remSpeed < 12.0) {
+				self._panGlideActive = false;
+				self._panVelX = 0.0;
+				self._panVelY = 0.0;
+				if (overEdge) {
+					double cx = MediaPagerInteraction.clampDouble(self.x, -gg.limitX, gg.limitX);
+					double cy = MediaPagerInteraction.clampDouble(self.y, -gg.limitY, gg.limitY);
+					self.startSettle(self.zoom, cx, cy, 0.0, 0.0, 0.0, nowMs);
+				} else {
+					self.animating = false;
+				}
+			}
 			return turned ? PagerEvent.IndexChanged(self.index) : PagerEvent.None();
 		}
 		double elapsed = nowMs - self._animStartMs;

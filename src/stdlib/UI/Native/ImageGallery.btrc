@@ -260,7 +260,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	private float _lastVw = 1280.0f;
 	private float _lastVh = 800.0f;
 	private double _lastScale = 1.0;
-	private double _displayPeriodMs = 16.6667;
+	private double _displayPeriodMs = 1000.0 / 120.0;
 	private double _lastPresentMs = -1000.0;
 	private double _lastRenderMs = -1000.0;
 	private float _lastGridOffset = 0.0f;
@@ -296,6 +296,10 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	private bool _inRenderFrame = false;
 	private bool _needsRender = true;
 	private bool _frameLoopStarted = false;
+	private IPagerStateHandler? _pagerHandler = null;
+	private double _lastNotifiedPageOffset = 0.0;
+	private PagerPhase _lastNotifiedPagerPhase = PAGER_IDLE;
+	private bool _pagerNotifiedOnce = false;
 	private Vector<IApplicationWork> _beforePresent = [];
 	private Vector<IApplicationWork> _presenting = [];
 
@@ -313,13 +317,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._presenting.reserve(4);
 		self._pager = MediaPagerInteraction();
 		self._zoomGrid = ZoomGridInteraction(180.0, 56.0, 0.56, 1.18);
-		self._gridTouch = ContinuousTransformSolver(ImageGalleryGridTransformAdapter(self));
-		self._gridTouch.allowPanX = false;
-		self._gridTouch.allowPanY = true;
-		self._gridTouch.allowZoom = true;
-		self._gridTouch.allowRotate = false;
-		self._gridTouch.allowPanMomentum = true;
-		self._gridTouch.allowScaleMomentum = false;
+		self._gridTouch = ContinuousTransformSolver.withCapabilities(TransformCapabilities.grid(), ImageGalleryGridTransformAdapter(self));
 		self._scrubber = FilmstripScrubber(true);
 		self._clock = Timer();
 		self._clock.start();
@@ -407,12 +405,30 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	/// Installs an observer for changes in viewer zoom.
 	public void setZoomHandler(IImageGalleryZoomHandler? handler) { self._zoomHandler = handler; }
 
+	/// Installs an observer notified at most once per frame whenever `pageOffset()` or `pagerPhase()` changes.
+	public void onPagerChanged(IPagerStateHandler? handler) {
+		self._pagerHandler = handler;
+		self._pagerNotifiedOnce = false;
+	}
+
+	/// Continuous fractional page index (`index - page / stageWidth`), smooth across page commits.
+	public double pageOffset() {
+		if (self.mode != GALLERY_MODE_VIEWER) { return 0.0; }
+		return self._pager.pageOffset((double)self._lastVw);
+	}
+
+	/// Current lifecycle phase of the viewer pager (`PAGER_IDLE`, `PAGER_DRAGGING`, `PAGER_SETTLING`, or `PAGER_ZOOMING`).
+	public PagerPhase pagerPhase() {
+		if (self.mode != GALLERY_MODE_VIEWER) { return PAGER_IDLE; }
+		return self._pager.pagerPhase();
+	}
+
 	/// Returns the zoom factor of the current viewer image.
 	public double viewerZoom() { return self._pager.zoom; }
 
-	/// True while the viewer is pinched, panned or swiped, or animates a settle or a zoom.
+	/// True while the viewer pager phase is not `PAGER_IDLE`.
 	/// Heavy GPU work (a full-resolution swap) waits until this is false so motion never stutters.
-	public bool isViewerInMotion() { return self.mode == GALLERY_MODE_VIEWER && self._pager.needsFrame(); }
+	public bool isViewerInMotion() { return self.pagerPhase() != PAGER_IDLE; }
 
 	/// Signed horizontal page displacement in physical pixels. Panning
 	/// inside a zoomed photo does not change this value.
@@ -849,7 +865,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 	}
 
 	private void applyRefreshRateMillihertz(int refreshRateMillihertz) {
-		double hz = refreshRateMillihertz > 0 ? ((double)refreshRateMillihertz / 1000.0) : 60.0;
+		double hz = refreshRateMillihertz > 0 ? ((double)refreshRateMillihertz / 1000.0) : 120.0;
 		if (hz < 30.0) { hz = 30.0; }
 		if (hz > 240.0) { hz = 240.0; }
 		self._displayPeriodMs = 1000.0 / hz;
@@ -1063,6 +1079,19 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		}
 	}
 
+	private void notifyPagerIfChanged() {
+		var handler = self._pagerHandler;
+		if (handler == null) { return; }
+		double offset = self.pageOffset();
+		PagerPhase phase = self.pagerPhase();
+		if (!self._pagerNotifiedOnce || phase != self._lastNotifiedPagerPhase || Math.fabs(offset - self._lastNotifiedPageOffset) > 0.00001) {
+			self._pagerNotifiedOnce = true;
+			self._lastNotifiedPageOffset = offset;
+			self._lastNotifiedPagerPhase = phase;
+			handler.onPagerChanged(offset, phase);
+		}
+	}
+
 	/// Scrolls to the item at the requested position in the visible order.
 	public void jumpToVisiblePosition(int pos) {
 		int n = self._visibleOrder.length;
@@ -1157,6 +1186,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 		self._viewerSawMagnify = false;
 		self.mode = GALLERY_MODE_GRID;
 		self._pager.resetToFitted();
+		self.notifyPagerIfChanged();
 		self._scrubber.collapseNow();
 		if (self._previewCache != null) { self._previewCache.setActiveItem(-1); }
 		if (self._content != null && self._streamer != null) { self._streamer.resetQueues(); }
@@ -1793,6 +1823,7 @@ class ImageGallery implements IApplicationWork, IViewTouchHandler, IViewTouchGes
 								self.syncActiveViewerItem(newItem, false);
 								self._pager.setAspectRatio(self.aspectForItem(newItem), (double)preVw, (double)preVh);
 							}
+							self.notifyPagerIfChanged();
 							if (!self._verifyCapture && self.mode == GALLERY_MODE_VIEWER) {
 								self._scrubber.tick(now, (double)preVw, (double)preVh, self._lastScale);
 							}

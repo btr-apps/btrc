@@ -8,6 +8,8 @@
 #include "../Shim/ShimExternal.h"
 #include <stddef.h>
 
+typedef BtrcShimExternalMethods BtrcExternalControlMethods;
+
 typedef struct BtrcEmbeddedWebBackend {
 	BtrcShimControl* (*create)(unsigned int id);
 	void (*serveDirectory)(BtrcShimControl*, const char*);

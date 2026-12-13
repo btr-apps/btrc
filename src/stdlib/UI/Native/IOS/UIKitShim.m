@@ -1838,7 +1838,7 @@ static UIScreen *btrcUIKitWindowScreen(BtrcUIKitWindow *window) {
 
 int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* handle) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
-	__block int mhz = 60000;
+	__block int mhz = 120000;
 	btrcUIKitOnMain(^{
 		UIScreen *screen = btrcUIKitWindowScreen(window);
 		if (screen != nil) {
@@ -1893,7 +1893,7 @@ int btrcShimInputModality(void) {
 	CFTimeInterval targetTs = link.targetTimestamp;
 	if (!(ts > 0.0)) { ts = CACurrentMediaTime(); }
 	UIScreen* screen = btrcUIKitWindowScreen(window);
-	int refreshMhz = 60000;
+	int refreshMhz = 120000;
 	if (screen != nil && screen.maximumFramesPerSecond > 0) {
 		refreshMhz = (int)(screen.maximumFramesPerSecond * 1000);
 	}
@@ -1905,7 +1905,7 @@ int btrcShimInputModality(void) {
 	unsigned long long tsNs = ts > 0.0 ? (unsigned long long)(ts * 1000000000.0) : 0ULL;
 	unsigned long long targetNs = targetTs > ts
 		? (unsigned long long)(targetTs * 1000000000.0)
-		: (tsNs + (1000000000000ULL / (unsigned long long)(refreshMhz > 0 ? refreshMhz : 60000)));
+		: (tsNs + (1000000000000ULL / (unsigned long long)(refreshMhz > 0 ? refreshMhz : 120000)));
 	CGFloat scale = screen != nil ? screen.scale : 1.0;
 	if (!(scale > 0.0)) { scale = 1.0; }
 	window->displayFrameSeq += 1ULL;

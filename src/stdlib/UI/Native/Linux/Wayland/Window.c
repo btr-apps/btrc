@@ -2071,7 +2071,7 @@ static const BtrcWaylandOutput *windowPrimaryOutput(const BtrcWaylandWindow *w) 
 
 int btrcWaylandWindowRefreshRateMillihertz(const BtrcWaylandWindow *w) {
     const BtrcWaylandOutput *out = windowPrimaryOutput(w);
-    return (out && out->refreshMhz > 0) ? out->refreshMhz : 60000;
+    return (out && out->refreshMhz > 0) ? out->refreshMhz : 120000;
 }
 
 long long btrcWaylandWindowDisplayId(const BtrcWaylandWindow *w) {

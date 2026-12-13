@@ -25,6 +25,7 @@ const char* btrcTelemetryBufferText(const BtrcTelemetryBuffer* buffer);
 void btrcTelemetryBufferRelease(BtrcTelemetryBuffer* buffer);
 
 double btrcTelemetryMaxHitchMs(void);
+uint64_t btrcTelemetryHitches8Ms(void);
 uint64_t btrcTelemetryHitches16Ms(void);
 uint64_t btrcTelemetryHitches33Ms(void);
 uint64_t btrcTelemetryHitches100Ms(void);
@@ -119,5 +120,20 @@ double btrcDriverMonotonicSeconds(void);
 /* Main-queue @ui class destructor affinity trampoline for MacOSApplication. */
 typedef void (*BtrcMacOSUiDestroyFn)(void*);
 void btrcMacOSUiDestroyDispatch(BtrcMacOSUiDestroyFn destroyFn, void* obj);
+
+/* Lock-free direct display-link state owned by an NSWindow (AppKitDisplayLink.m). */
+typedef struct BtrcDisplayLinkState BtrcDisplayLinkState;
+typedef void (*BtrcDisplayLinkWakeFn)(void* context);
+BtrcDisplayLinkState* btrcDisplayLinkFromHandle(unsigned long long handle);
+void btrcDisplayLinkSetWake(BtrcDisplayLinkState* state, BtrcDisplayLinkWakeFn wakeFn, void* wakeContext);
+void btrcDisplayLinkSetActive(BtrcDisplayLinkState* state, bool active);
+void btrcDisplayLinkRefreshScreen(BtrcDisplayLinkState* state);
+void btrcDisplayLinkDetach(BtrcDisplayLinkState* state);
+bool btrcDisplayLinkTake(BtrcDisplayLinkState* state);
+unsigned long long btrcDisplayLinkTimestampNs(const BtrcDisplayLinkState* state);
+unsigned long long btrcDisplayLinkTargetTimestampNs(const BtrcDisplayLinkState* state);
+int btrcDisplayLinkRefreshRateMillihertz(const BtrcDisplayLinkState* state);
+double btrcDisplayLinkDisplayScale(const BtrcDisplayLinkState* state);
+unsigned long long btrcDisplayLinkSequence(const BtrcDisplayLinkState* state);
 
 #endif

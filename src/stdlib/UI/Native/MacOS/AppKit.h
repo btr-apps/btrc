@@ -9,6 +9,7 @@
 @end
 
 @interface NSWindow (BtrcDisplayLink)
+- (unsigned long long)btrcAttachDisplayLink;
 - (void)btrcSetDisplayFrameActive:(BOOL)active wakeNotification:(NSString *)notificationName;
 - (void)btrcRefreshDisplayFrameScreen;
 - (BOOL)btrcTakeDisplayFrame;

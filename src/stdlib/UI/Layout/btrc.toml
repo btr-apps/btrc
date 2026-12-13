@@ -7,6 +7,7 @@ exports = [
 	"IUITextMeasure",
 	"Layout",
 	"ScrollExtents",
+	"TextTable",
 	"UIId",
 	"UILayoutArena",
 	"UILayoutStyle",

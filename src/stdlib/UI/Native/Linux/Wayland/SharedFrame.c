@@ -241,6 +241,7 @@ typedef struct Buffer {
     /* Committed and not yet released by the compositor, and the release
      * point of the frame last committed in it, held until then. */
     bool busy;
+    BtrcDmaBufLease *lease;
     bool refused;
     unsigned long used;
 } Buffer;
@@ -308,6 +309,8 @@ static bool bufferEvent(void *owner, uint32_t id, unsigned opcode, BtrcWaylandEv
     Buffer *buffer = owner;
     if (!buffer) { return true; }
     buffer->busy = false;
+    btrcDmaBufLetGo(buffer->lease);
+    buffer->lease = NULL;
     return true;
 }
 

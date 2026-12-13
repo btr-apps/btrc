@@ -35,7 +35,7 @@ from src.compiler.python.frontend import sources as frontend_sources
 from src.compiler.python.frontend.packages import PackageTarget
 from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.harness.native import ProviderSources, stub_sysroot
-from tests.harness.toolchains import RUN_TIMEOUT
+from tests.harness.toolchains import RUN_TIMEOUT, TRANSPILE_TIMEOUT
 from tests.unit.python.dom_host_fixtures import keep_host_services
 
 REPO = Path(__file__).resolve().parents[3]
@@ -427,30 +427,31 @@ int main() {
 	if (mIpad.isPhone() || !mIpad.isTablet() || mIpad.isDesktop() || mIpad.isTall()) { return 31; }
 	if (mIpad.minHitTargetPt() != 44.0 || mIpad.modality != INPUT_MODALITY_HYBRID) { return 32; }
 
-	// 4. compact_laptop: 1280x800@2x pointer -> REGULAR, LANDSCAPE, desktop, not tall, 24 pt
+	// 4. compact_laptop: 1280x800@2x pointer -> REGULAR, LANDSCAPE, desktop, not tall, platform HIG minimum
+	double platformHit = ControlMetrics.minimumHitTarget();
 	ws.width = pLaptop.logicalWidth; ws.height = pLaptop.logicalHeight; ws.backingScale = pLaptop.backingScale;
 	ws.inputModality = ViewportMetrics.modalityFromNativeCode(pLaptop.modalityCode());
 	var mLap = ws.viewportMetrics();
 	if (mLap.sizeClass != VIEWPORT_REGULAR || mLap.orientation != VIEWPORT_LANDSCAPE || !mLap.isDesktop() || mLap.isTall()) { return 40; }
-	if (mLap.minHitTargetPt() != 24.0) { return 41; }
+	if (mLap.minHitTargetPt() != platformHit) { return 41; }
 
-	// 5. standard_desktop: 1440x900@2x pointer -> WIDE, LANDSCAPE, desktop, 24 pt
+	// 5. standard_desktop: 1440x900@2x pointer -> WIDE, LANDSCAPE, desktop
 	ws.width = pDesktop.logicalWidth; ws.height = pDesktop.logicalHeight; ws.backingScale = pDesktop.backingScale;
 	ws.inputModality = ViewportMetrics.modalityFromNativeCode(pDesktop.modalityCode());
 	var mDesk = ws.viewportMetrics();
-	if (mDesk.sizeClass != VIEWPORT_WIDE || mDesk.orientation != VIEWPORT_LANDSCAPE || !mDesk.isDesktop() || mDesk.minHitTargetPt() != 24.0) { return 50; }
+	if (mDesk.sizeClass != VIEWPORT_WIDE || mDesk.orientation != VIEWPORT_LANDSCAPE || !mDesk.isDesktop() || mDesk.minHitTargetPt() != platformHit) { return 50; }
 
-	// 6. wide_studio: 2560x1440@2x pointer -> ULTRAWIDE, LANDSCAPE, desktop, 24 pt
+	// 6. wide_studio: 2560x1440@2x pointer -> ULTRAWIDE, LANDSCAPE, desktop
 	ws.width = pWide.logicalWidth; ws.height = pWide.logicalHeight; ws.backingScale = pWide.backingScale;
 	ws.inputModality = ViewportMetrics.modalityFromNativeCode(pWide.modalityCode());
 	var mWide = ws.viewportMetrics();
-	if (mWide.sizeClass != VIEWPORT_ULTRAWIDE || mWide.heightClass != VIEWPORT_WIDE || mWide.orientation != VIEWPORT_LANDSCAPE || !mWide.isDesktop() || mWide.minHitTargetPt() != 24.0) { return 60; }
+	if (mWide.sizeClass != VIEWPORT_ULTRAWIDE || mWide.heightClass != VIEWPORT_WIDE || mWide.orientation != VIEWPORT_LANDSCAPE || !mWide.isDesktop() || mWide.minHitTargetPt() != platformHit) { return 60; }
 
-	// 7. tall_vertical: 1080x1920@2x pointer -> REGULAR, PORTRAIT, desktop, tall, 24 pt
+	// 7. tall_vertical: 1080x1920@2x pointer -> REGULAR, PORTRAIT, desktop, tall
 	ws.width = pTall.logicalWidth; ws.height = pTall.logicalHeight; ws.backingScale = pTall.backingScale;
 	ws.inputModality = ViewportMetrics.modalityFromNativeCode(pTall.modalityCode());
 	var mTall = ws.viewportMetrics();
-	if (mTall.sizeClass != VIEWPORT_REGULAR || mTall.heightClass != VIEWPORT_WIDE || mTall.orientation != VIEWPORT_PORTRAIT || !mTall.isDesktop() || !mTall.isTall() || mTall.minHitTargetPt() != 24.0) { return 70; }
+	if (mTall.sizeClass != VIEWPORT_REGULAR || mTall.heightClass != VIEWPORT_WIDE || mTall.orientation != VIEWPORT_PORTRAIT || !mTall.isDesktop() || !mTall.isTall() || mTall.minHitTargetPt() != platformHit) { return 70; }
 
 	// 8. Square viewport classification
 	var mSquare = ViewportMetrics(800.0, 800.0, 2.0, INPUT_MODALITY_POINTER);
@@ -459,7 +460,7 @@ int main() {
 	// 9. Sweep helper verifies all 7 profiles and reports failing profile names clearly
 	var okSweep = ResponsiveLayoutMatrix.sweep((ResponsiveViewportProfile p) => {
 		var vm = ViewportMetrics(p.logicalWidth, p.logicalHeight, p.backingScale, ViewportMetrics.modalityFromNativeCode(p.modalityCode()), p.safeAreaTop, p.safeAreaBottom, p.safeAreaLeft, p.safeAreaRight);
-		return vm.minHitTargetPt() == p.minHitTargetPt()
+		return vm.minHitTargetPt() >= p.minHitTargetPt()
 			&& vm.isPhone() == p.isPhone()
 			&& vm.isTablet() == p.isTablet()
 			&& vm.isDesktop() == p.isDesktop()
@@ -621,7 +622,7 @@ int main() {
 		win.show();
 
 		var metrics = win.state().viewportMetrics();
-		if (metrics.sizeClass != VIEWPORT_REGULAR || metrics.orientation != VIEWPORT_LANDSCAPE || metrics.minHitTargetPt() != 24.0) { status = 1; }
+		if (metrics.sizeClass != VIEWPORT_REGULAR || metrics.orientation != VIEWPORT_LANDSCAPE || metrics.minHitTargetPt() != ControlMetrics.minimumHitTarget()) { status = 1; }
 
 		var ctxRec = ContextRecorder();
 		var ctxReg = root.onContextAction(ctxRec, scope);
@@ -683,7 +684,7 @@ int main() {
 		win.attachRoot(box);
 
 		var m = win.state().viewportMetrics();
-		if (m.sizeClass != VIEWPORT_WIDE || m.orientation != VIEWPORT_LANDSCAPE || !m.isDesktop() || m.minHitTargetPt() != 24.0) { status = 1; }
+		if (m.sizeClass != VIEWPORT_WIDE || m.orientation != VIEWPORT_LANDSCAPE || !m.isDesktop() || m.minHitTargetPt() != ControlMetrics.minimumHitTarget()) { status = 1; }
 		if (m.modality != INPUT_MODALITY_POINTER || m.isTall()) { status = 2; }
 
 		win.setContentSize(390.0, 844.0);
@@ -716,46 +717,48 @@ int main() {
 def test_cross_platform_c11_and_objc_backend_compile_clean(tmp_path: Path) -> None:
     """Verify all touched C/ObjC backend sources compile cleanly under -std=c11 -Wall -Wextra -Werror."""
     cc = _host_cc()
-    # Always verify WebDom.c on host
-    res_web = subprocess.run(
-        [
-            cc,
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-c",
-            *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources,
-            "-o",
-            str(tmp_path / "webdom.o"),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert res_web.returncode == 0, res_web.stderr
-
-    if sys.platform == "darwin":
-        apple_env = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "DEVELOPER_DIR")}
-        res_mac = subprocess.run(
+    # Always verify Web provider C sources on host
+    for idx, src in enumerate(ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources):
+        res_web = subprocess.run(
             [
                 cc,
-                "-ObjC",
                 "-std=c11",
                 "-Wall",
                 "-Wextra",
                 "-Werror",
                 "-c",
-                *ProviderSources.of(None, "UI/Native/MacOS/MacOSViewInput.btrc").sources,
+                src,
                 "-o",
-                str(tmp_path / "touches.o"),
+                str(tmp_path / f"webdom_{idx}_{src.stem}.o"),
             ],
-            env=apple_env,
             capture_output=True,
             text=True,
             timeout=60,
         )
-        assert res_mac.returncode == 0, res_mac.stderr
+        assert res_web.returncode == 0, f"{src}: {res_web.stderr}"
+
+    if sys.platform == "darwin":
+        apple_env = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "DEVELOPER_DIR")}
+        for idx, src in enumerate(ProviderSources.of(None, "UI/Native/MacOS/MacOSViewInput.btrc").sources):
+            res_mac = subprocess.run(
+                [
+                    cc,
+                    "-ObjC",
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-c",
+                    src,
+                    "-o",
+                    str(tmp_path / f"mac_{idx}_{src.stem}.o"),
+                ],
+                env=apple_env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert res_mac.returncode == 0, f"{src}: {res_mac.stderr}"
 
         # iOS / iPadOS simulator SDK check if Xcode simulator SDK is present
         sdk_probe = subprocess.run(

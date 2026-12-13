@@ -8,7 +8,9 @@ import Library.UI.Native.IView;
 import Library.UI.Native.DisplayFrameRegistration;
 import Library.UI.Native.WindowModes;
 import Library.UI.Native.RetiringScopeQueue;
+import Library.UI.Native.UITelemetry;
 import Library.UI.Native.UIWatchdog;
+import Library.Core.Time.Timer;
 import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.AppKitEvents;
 import Library.UI.Native.MacOS.MacOSView;
@@ -27,6 +29,7 @@ class MacOSWindowEvents implements IAppKitWindowEvents {
 	public bool screenChanged = false;
 	public bool inLiveResize = false;
 	public bool stateDirty = true;
+	public long long inputNs = 0LL;
 	private MacOSRunLoopSignal? _signal;
 	private MacOSViewContext? _context;
 	private IMacOSWindowResizeTarget? _resizeTarget = null;
@@ -228,7 +231,10 @@ class MacOSWindowKeys implements IAppKitEventMonitor {
 		var event = AppKeyboardEvent(action, key, modifiers, AppScanCode(APP_SCAN_MAC_VIRTUAL, (int)physical));
 		var editor = (NSTextView?)self._window.firstResponder();
 		event.textEditing = editor != null && editor.isEditable();
+		long long keyStart = MonotonicClock.nanoseconds();
 		bool consumed = self.invokeKeyHandler(event);
+		long long keyEnd = MonotonicClock.nanoseconds();
+		if (keyEnd > keyStart) { self._events.inputNs = self._events.inputNs + (keyEnd - keyStart); }
 		return consumed ? null : native;
 	}
 }
@@ -279,6 +285,7 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 	private Vector<DisplayFrameRegistration> _displayFrameHandlers = [];
 	private bool _displayFrameActive = false;
 	private DisplayFramePacing _displayFramePacing = DISPLAY_FRAME_PACING_DISPLAY;
+	private BtrcDisplayLinkState* _displayLink = null;
 	/* Reused by every frame, so delivering one allocates nothing. */
 	private DisplayFrameEvent _displayFrameEvent = DisplayFrameEvent(0ULL, 0ULL, 0, 1.0, 0ULL);
 	private Vector<DisplayFrameRegistration> _displayFrameSnapshot = [];
@@ -623,7 +630,8 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 			if (self._events.screenChanged) {
 				self._events.screenChanged = false;
 				var screenWindow = self._window;
-				if (screenWindow != null && self._displayFrameActive) { screenWindow.btrcRefreshDisplayFrameScreen(); }
+				if (self._displayLink != null && self._displayFrameActive) { btrcDisplayLinkRefreshScreen(self._displayLink); }
+				else if (screenWindow != null && self._displayFrameActive) { screenWindow.btrcRefreshDisplayFrameScreen(); }
 			}
 			if (self._events.closeRequested) { self._events.closeRequested = false; if (self._window != null && !self._closing) { self.requestClose(WINDOW_CLOSE_NATIVE_REQUEST); } }
 			if (self._events.stateDirty || self._statePending || self._screenPending) { self.refreshViewState(); }
@@ -691,21 +699,42 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		return false;
 	}
 
+	private BtrcDisplayLinkState* ensureDisplayLink(NSWindow window) {
+		if (self._displayLink != null) { return self._displayLink; }
+		var signal = self._signal;
+		void* wakeCtx = signal != null ? signal.directWakeContext() : null;
+		if (wakeCtx != null) {
+			var state = btrcDisplayLinkFromHandle(window.btrcAttachDisplayLink());
+			if (state != null) {
+				btrcDisplayLinkSetWake(state, MacOSRunLoopState.directPerform, wakeCtx);
+				self._displayLink = state;
+			}
+		}
+		return self._displayLink;
+	}
+
 	private void syncDisplayFrameLink() {
 		var window = self._window;
 		if (window == null) { return; }
 		bool shouldRun = self.isOpen() && self._displayFrameActive && self.hasOpenDisplayFrameHandlers();
 		if (shouldRun && self._displayFramePacing == DISPLAY_FRAME_PACING_UNCAPPED) {
 			/* Uncapped frames come from the event loop's turns, not the link. */
-			window.btrcSetDisplayFrameActive(false, null);
+			if (self._displayLink != null) { btrcDisplayLinkSetActive(self._displayLink, false); }
+			else { window.btrcSetDisplayFrameActive(false, null); }
 			self._events.wake();
 			return;
 		}
 		if (shouldRun) {
-			NSString? wakeName = self._signal != null ? self._signal.notificationName() : null;
-			window.btrcSetDisplayFrameActive(true, wakeName);
+			var link = self.ensureDisplayLink(window);
+			if (link != null) {
+				btrcDisplayLinkSetActive(link, true);
+			} else {
+				NSString? wakeName = self._signal != null ? self._signal.notificationName() : null;
+				window.btrcSetDisplayFrameActive(true, wakeName);
+			}
 		} else {
-			window.btrcSetDisplayFrameActive(false, null);
+			if (self._displayLink != null) { btrcDisplayLinkSetActive(self._displayLink, false); }
+			else { window.btrcSetDisplayFrameActive(false, null); }
 		}
 	}
 
@@ -724,6 +753,16 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 			unsigned long long stamp = now > 0LL ? (unsigned long long)now : 0ULL;
 			self._uncappedSequence++;
 			event.reuse(stamp, stamp, window.btrcRefreshRateMillihertz(), window.backingScaleFactor(), self._uncappedSequence);
+		} else if (self._displayLink != null) {
+			if (!btrcDisplayLinkTake(self._displayLink)) { return; }
+			if (!self._displayFrameActive) { return; }
+			event.reuse(
+				btrcDisplayLinkTimestampNs(self._displayLink),
+				btrcDisplayLinkTargetTimestampNs(self._displayLink),
+				btrcDisplayLinkRefreshRateMillihertz(self._displayLink),
+				btrcDisplayLinkDisplayScale(self._displayLink),
+				btrcDisplayLinkSequence(self._displayLink)
+			);
 		} else {
 			if (!window.btrcTakeDisplayFrame()) { return; }
 			if (!self._displayFrameActive) { return; }
@@ -739,10 +778,19 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 			}
 			snapshot.push(reg);
 		}
+		long long phasesBefore = UITelemetry.framePhaseFrames();
+		long long inputNs = self._events.inputNs;
+		self._events.inputNs = 0LL;
+		long long frameStart = MonotonicClock.nanoseconds();
 		for (int i = snapshot.length - 1; i >= 0; i--) {
 			if (!self.isOpen() || !self._displayFrameActive) { break; }
 			var reg = snapshot.get(i);
 			if (reg.isOpen()) { reg.invoke(event); }
+		}
+		long long frameEnd = MonotonicClock.nanoseconds();
+		if (UITelemetry.framePhaseFrames() == phasesBefore && snapshot.length > 0) {
+			long long updateNs = frameEnd > frameStart ? frameEnd - frameStart : 0LL;
+			UITelemetry.recordFramePhases(inputNs, updateNs, -1LL, -1LL, -1LL, -1LL, -1LL);
 		}
 		snapshot.clear();
 		self.syncDisplayFrameLink();
@@ -1074,7 +1122,12 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 		if (!self._closing) {
 			self._closing = true; self._events.interceptClose = false; self._events.clearResizeTarget();
 			self._displayFrameActive = false;
-			window.btrcSetDisplayFrameActive(false, null);
+			if (self._displayLink != null) {
+				btrcDisplayLinkDetach(self._displayLink);
+				self._displayLink = null;
+			} else {
+				window.btrcSetDisplayFrameActive(false, null);
+			}
 			/* Closing ends the window's modes without events and gives the pointer back. */
 			window.btrcEndModes();
 			var ownedScope = self._ownedScope;
@@ -1121,7 +1174,12 @@ class MacOSWindow implements IMacOSWindow, IControlEventTarget, IMacOSNativeSett
 			}
 			if (result == CALLBACK_CANCELLATION_COMPLETE) {
 				self._displayFrameHandlers.clear();
-				window.btrcSetDisplayFrameActive(false, null);
+				if (self._displayLink != null) {
+					btrcDisplayLinkDetach(self._displayLink);
+					self._displayLink = null;
+				} else {
+					window.btrcSetDisplayFrameActive(false, null);
+				}
 				var sheetParent = self._sheetParent;
 				if (sheetParent != null) {
 					sheetParent.btrcEndSheet(window);

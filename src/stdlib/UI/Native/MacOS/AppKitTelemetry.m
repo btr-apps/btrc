@@ -1358,6 +1358,13 @@ double btrcTelemetryMaxHitchMs(void) {
 	return pending > v ? pending : v;
 }
 
+uint64_t btrcTelemetryHitches8Ms(void) {
+	pthread_mutex_lock(&gTel.lock);
+	uint64_t v = gTel.hitches8Ms;
+	pthread_mutex_unlock(&gTel.lock);
+	return v + (btrcTelLivePendingHitchMs() >= (1000.0 / 120.0) ? 1ULL : 0ULL);
+}
+
 uint64_t btrcTelemetryHitches16Ms(void) {
 	pthread_mutex_lock(&gTel.lock);
 	uint64_t v = gTel.hitches16Ms;

@@ -835,7 +835,7 @@ static GdkMonitor* monitorOf(BtrcShimWindow* window) {
 int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window) {
 	GdkMonitor* monitor = monitorOf(window);
 	int rate = monitor == NULL ? 0 : gdk_monitor_get_refresh_rate(monitor);
-	return rate > 0 ? rate : 60000;
+	return rate > 0 ? rate : 120000;
 }
 
 /* The monitor's place in the display's list, from one; zero when the
@@ -896,7 +896,7 @@ static gboolean onTick(GtkWidget* widget, GdkFrameClock* clock, gpointer data) {
 void btrcGtkLinkDisplay(BtrcShimWindow* window) {
 	int rate = btrcShimWindowRefreshRateMillihertz(window);
 	double density = btrcShimWindowPixelDensity(window);
-	__atomic_store_n(&window->frameRate, rate > 0 ? rate : 60000, __ATOMIC_RELAXED);
+	__atomic_store_n(&window->frameRate, rate > 0 ? rate : 120000, __ATOMIC_RELAXED);
 	__atomic_store(&window->frameDensity, &density, __ATOMIC_RELAXED);
 	bool ticking = window->linked && window->frames == NULL;
 	if (ticking && window->tick == 0) { window->tick = gtk_widget_add_tick_callback(window->content, onTick, window, NULL); }

@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "AppKit.h"
+#include "AppKitTelemetry.h"
 
 #if __has_feature(objc_arc)
 #define BTRC_DL_RELEASE(obj) ((void)(obj))
@@ -24,27 +25,39 @@
 
 static const void *kBtrcDisplayLinkKey = &kBtrcDisplayLinkKey;
 
+struct BtrcDisplayLinkState {
+	void *driver;
+	BOOL hasPendingFrame;
+	unsigned long long pendingTimestampNs;
+	unsigned long long pendingTargetTimestampNs;
+	int pendingRefreshMhz;
+	double pendingScale;
+	unsigned long long takenTimestampNs;
+	unsigned long long takenTargetTimestampNs;
+	int takenRefreshMhz;
+	double takenScale;
+	unsigned long long takenSequence;
+	unsigned long long sequence;
+};
+
 @interface BtrcDisplayLinkDriver : NSObject {
 @public
 	NSWindow *_window;
 	NSString *_wakeNotification;
+	BtrcDisplayLinkWakeFn _wakeFn;
+	void *_wakeContext;
 	BOOL _active;
 	id _caLink;
 	CVDisplayLinkRef _cvLink;
 	_Atomic bool _cvStopped;
-	BOOL _hasPendingFrame;
-	unsigned long long _pendingTimestampNs;
-	unsigned long long _pendingTargetTimestampNs;
-	int _pendingRefreshMhz;
-	double _pendingScale;
-	unsigned long long _takenTimestampNs;
-	unsigned long long _takenTargetTimestampNs;
-	int _takenRefreshMhz;
-	double _takenScale;
-	unsigned long long _takenSequence;
-	unsigned long long _sequence;
+	int _cachedRefreshMhz;
+	double _cachedScale;
+	struct BtrcDisplayLinkState _state;
 }
 - (void)startForWindow:(NSWindow *)window wakeNotification:(NSString *)wake;
+- (void)attachWindow:(NSWindow *)window;
+- (void)setWakeFn:(BtrcDisplayLinkWakeFn)wakeFn context:(void *)wakeContext;
+- (void)setDirectActive:(BOOL)active;
 - (void)stop;
 - (void)refreshScreen;
 - (BOOL)takeFrame;
@@ -68,7 +81,7 @@ static CVReturn btrcCVDisplayLinkCallback(
 		return kCVReturnSuccess;
 	}
 	double nowSec = CACurrentMediaTime();
-	double periodSec = 1.0 / 60.0;
+	double periodSec = 1.0 / 120.0;
 	if (inOutputTime != NULL && inNow != NULL && inOutputTime->hostTime > inNow->hostTime) {
 		double hostDt = (double)(inOutputTime->hostTime - inNow->hostTime) / (double)CVGetHostClockFrequency();
 		if (hostDt >= 0.002 && hostDt <= 0.1) {
@@ -83,21 +96,21 @@ static CVReturn btrcCVDisplayLinkCallback(
 	BTRC_DL_RETAIN_STMT(driver);
 	dispatch_async(dispatch_get_main_queue(), ^{
 		if (driver->_active && !atomic_load(&driver->_cvStopped) && driver->_window != nil) {
-			int screenMhz = [driver->_window btrcRefreshRateMillihertz];
-			int refreshMhz = screenMhz > 0 ? screenMhz : (int)llround(1000.0 / periodSec);
-			if (refreshMhz <= 0) { refreshMhz = 60000; }
+			int refreshMhz = driver->_cachedRefreshMhz > 0 ? driver->_cachedRefreshMhz : (int)llround(1000.0 / periodSec);
+			if (refreshMhz <= 0) { refreshMhz = 120000; }
 			unsigned long long tsNs = nowSec > 0.0 ? (unsigned long long)(nowSec * 1000000000.0) : 0ULL;
 			unsigned long long periodNs = (unsigned long long)(periodSec * 1000000000.0);
 			if (periodNs == 0ULL) { periodNs = 1000000000000ULL / (unsigned long long)refreshMhz; }
-			double scale = [driver->_window backingScaleFactor];
-			if (!(scale > 0.0)) { scale = 1.0; }
-			driver->_pendingTimestampNs = tsNs;
-			driver->_pendingTargetTimestampNs = tsNs + periodNs;
-			driver->_pendingRefreshMhz = refreshMhz;
-			driver->_pendingScale = scale;
-			driver->_sequence += 1ULL;
-			driver->_hasPendingFrame = YES;
-			if (driver->_wakeNotification != nil && driver->_wakeNotification.length > 0) {
+			double scale = driver->_cachedScale > 0.0 ? driver->_cachedScale : 1.0;
+			driver->_state.pendingTimestampNs = tsNs;
+			driver->_state.pendingTargetTimestampNs = tsNs + periodNs;
+			driver->_state.pendingRefreshMhz = refreshMhz;
+			driver->_state.pendingScale = scale;
+			driver->_state.sequence += 1ULL;
+			driver->_state.hasPendingFrame = YES;
+			if (driver->_wakeFn != NULL) {
+				driver->_wakeFn(driver->_wakeContext);
+			} else if (driver->_wakeNotification != nil && driver->_wakeNotification.length > 0) {
 				[[NSNotificationCenter defaultCenter] postNotificationName:driver->_wakeNotification object:nil];
 			}
 		}
@@ -113,8 +126,21 @@ static CVReturn btrcCVDisplayLinkCallback(
 	self = [super init];
 	if (self != nil) {
 		atomic_init(&_cvStopped, true);
+		_cachedRefreshMhz = 120000;
+		_cachedScale = 1.0;
+		_state.driver = BTRC_DL_BRIDGE_TO_VOID(self);
+		_state.takenScale = 1.0;
+		_state.pendingScale = 1.0;
 	}
 	return self;
+}
+
+- (void)updateCachedScreenMetrics:(NSWindow *)window {
+	if (window == nil) { return; }
+	int mhz = [window btrcRefreshRateMillihertz];
+	_cachedRefreshMhz = mhz > 0 ? mhz : 120000;
+	double scale = [window backingScaleFactor];
+	_cachedScale = scale > 0.0 ? scale : 1.0;
 }
 
 - (void)stopNativeLink {
@@ -141,6 +167,7 @@ static CVReturn btrcCVDisplayLinkCallback(
 - (void)startNativeLinkForWindow:(NSWindow *)window {
 	[self stopNativeLink];
 	if (window == nil) { return; }
+	[self updateCachedScreenMetrics:window];
 #if defined(__MAC_14_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_14_0
 	if (@available(macOS 14.0, *)) {
 		CADisplayLink *link = nil;
@@ -155,7 +182,7 @@ static CVReturn btrcCVDisplayLinkCallback(
 			link = [[NSScreen mainScreen] displayLinkWithTarget:self selector:@selector(onCADisplayLink:)];
 		}
 		if (link != nil) {
-			int maxMhz = [window btrcRefreshRateMillihertz];
+			int maxMhz = _cachedRefreshMhz;
 			if (maxMhz >= 60000) {
 				float maxHz = (float)maxMhz / 1000.0f;
 				link.preferredFrameRateRange = CAFrameRateRangeMake(fminf(60.0f, maxHz), maxHz, maxHz);
@@ -186,6 +213,29 @@ static CVReturn btrcCVDisplayLinkCallback(
 #pragma clang diagnostic pop
 }
 
+- (void)attachWindow:(NSWindow *)window {
+	_window = window;
+	[self updateCachedScreenMetrics:window];
+}
+
+- (void)setWakeFn:(BtrcDisplayLinkWakeFn)wakeFn context:(void *)wakeContext {
+	_wakeFn = wakeFn;
+	_wakeContext = wakeContext;
+}
+
+- (void)setDirectActive:(BOOL)active {
+	if (!active) {
+		_active = NO;
+		_state.hasPendingFrame = NO;
+		[self stopNativeLink];
+		return;
+	}
+	if (_window == nil) { return; }
+	if (_active && (_caLink != nil || _cvLink != NULL)) { return; }
+	_active = YES;
+	[self startNativeLinkForWindow:_window];
+}
+
 - (void)startForWindow:(NSWindow *)window wakeNotification:(NSString *)wake {
 	_window = window;
 	if (_wakeNotification != wake) {
@@ -201,13 +251,17 @@ static CVReturn btrcCVDisplayLinkCallback(
 }
 
 - (void)refreshScreen {
-	if (!_active || _window == nil) { return; }
+	if (_window == nil) { return; }
+	[self updateCachedScreenMetrics:_window];
+	if (!_active) { return; }
 	[self startNativeLinkForWindow:_window];
 }
 
 - (void)stop {
 	_active = NO;
-	_hasPendingFrame = NO;
+	_state.hasPendingFrame = NO;
+	_wakeFn = NULL;
+	_wakeContext = NULL;
 	[self stopNativeLink];
 	_window = nil;
 }
@@ -218,8 +272,7 @@ static CVReturn btrcCVDisplayLinkCallback(
 	CFTimeInterval ts = link.timestamp;
 	CFTimeInterval targetTs = link.targetTimestamp;
 	if (!(ts > 0.0)) { ts = CACurrentMediaTime(); }
-	int screenMhz = [_window btrcRefreshRateMillihertz];
-	int refreshMhz = screenMhz;
+	int refreshMhz = _cachedRefreshMhz > 0 ? _cachedRefreshMhz : 120000;
 	double dt = targetTs - ts;
 	if (dt >= 0.002 && dt <= 0.1) {
 		int measuredMhz = (int)llround(1000.0 / dt);
@@ -227,33 +280,33 @@ static CVReturn btrcCVDisplayLinkCallback(
 			refreshMhz = measuredMhz;
 		}
 	}
-	if (refreshMhz <= 0) { refreshMhz = 60000; }
 	unsigned long long tsNs = ts > 0.0 ? (unsigned long long)(ts * 1000000000.0) : 0ULL;
 	unsigned long long targetNs = targetTs > ts
 		? (unsigned long long)(targetTs * 1000000000.0)
 		: (tsNs + (1000000000000ULL / (unsigned long long)refreshMhz));
-	double scale = [_window backingScaleFactor];
-	if (!(scale > 0.0)) { scale = 1.0; }
-	_pendingTimestampNs = tsNs;
-	_pendingTargetTimestampNs = targetNs;
-	_pendingRefreshMhz = refreshMhz;
-	_pendingScale = scale;
-	_sequence += 1ULL;
-	_hasPendingFrame = YES;
-	if (_wakeNotification != nil && _wakeNotification.length > 0) {
+	double scale = _cachedScale > 0.0 ? _cachedScale : 1.0;
+	_state.pendingTimestampNs = tsNs;
+	_state.pendingTargetTimestampNs = targetNs;
+	_state.pendingRefreshMhz = refreshMhz;
+	_state.pendingScale = scale;
+	_state.sequence += 1ULL;
+	_state.hasPendingFrame = YES;
+	if (_wakeFn != NULL) {
+		_wakeFn(_wakeContext);
+	} else if (_wakeNotification != nil && _wakeNotification.length > 0) {
 		[[NSNotificationCenter defaultCenter] postNotificationName:_wakeNotification object:nil];
 	}
 }
 #endif
 
 - (BOOL)takeFrame {
-	if (!_hasPendingFrame) { return NO; }
-	_hasPendingFrame = NO;
-	_takenTimestampNs = _pendingTimestampNs;
-	_takenTargetTimestampNs = _pendingTargetTimestampNs;
-	_takenRefreshMhz = _pendingRefreshMhz;
-	_takenScale = _pendingScale;
-	_takenSequence = _sequence;
+	if (!_state.hasPendingFrame) { return NO; }
+	_state.hasPendingFrame = NO;
+	_state.takenTimestampNs = _state.pendingTimestampNs;
+	_state.takenTargetTimestampNs = _state.pendingTargetTimestampNs;
+	_state.takenRefreshMhz = _state.pendingRefreshMhz;
+	_state.takenScale = _state.pendingScale;
+	_state.takenSequence = _state.sequence;
 	return YES;
 }
 
@@ -279,7 +332,73 @@ static BtrcDisplayLinkDriver *btrcDisplayLinkForWindow(NSWindow *window, BOOL cr
 	return driver;
 }
 
+BtrcDisplayLinkState *btrcDisplayLinkFromHandle(unsigned long long handle) {
+	return (BtrcDisplayLinkState *)(uintptr_t)handle;
+}
+
+void btrcDisplayLinkSetWake(BtrcDisplayLinkState *state, BtrcDisplayLinkWakeFn wakeFn, void *wakeContext) {
+	if (state == NULL || state->driver == NULL) { return; }
+	BtrcDisplayLinkDriver *driver = BTRC_DL_BRIDGE_FROM_VOID(BtrcDisplayLinkDriver *, state->driver);
+	[driver setWakeFn:wakeFn context:wakeContext];
+}
+
+void btrcDisplayLinkSetActive(BtrcDisplayLinkState *state, bool active) {
+	if (state == NULL || state->driver == NULL) { return; }
+	BtrcDisplayLinkDriver *driver = BTRC_DL_BRIDGE_FROM_VOID(BtrcDisplayLinkDriver *, state->driver);
+	[driver setDirectActive:(active ? YES : NO)];
+}
+
+void btrcDisplayLinkRefreshScreen(BtrcDisplayLinkState *state) {
+	if (state == NULL || state->driver == NULL) { return; }
+	BtrcDisplayLinkDriver *driver = BTRC_DL_BRIDGE_FROM_VOID(BtrcDisplayLinkDriver *, state->driver);
+	[driver refreshScreen];
+}
+
+void btrcDisplayLinkDetach(BtrcDisplayLinkState *state) {
+	if (state == NULL || state->driver == NULL) { return; }
+	BtrcDisplayLinkDriver *driver = BTRC_DL_BRIDGE_FROM_VOID(BtrcDisplayLinkDriver *, state->driver);
+	[driver stop];
+}
+
+bool btrcDisplayLinkTake(BtrcDisplayLinkState *state) {
+	if (state == NULL || !state->hasPendingFrame) { return false; }
+	state->hasPendingFrame = NO;
+	state->takenTimestampNs = state->pendingTimestampNs;
+	state->takenTargetTimestampNs = state->pendingTargetTimestampNs;
+	state->takenRefreshMhz = state->pendingRefreshMhz;
+	state->takenScale = state->pendingScale;
+	state->takenSequence = state->sequence;
+	return true;
+}
+
+unsigned long long btrcDisplayLinkTimestampNs(const BtrcDisplayLinkState *state) {
+	return state != NULL ? state->takenTimestampNs : 0ULL;
+}
+
+unsigned long long btrcDisplayLinkTargetTimestampNs(const BtrcDisplayLinkState *state) {
+	return state != NULL ? state->takenTargetTimestampNs : 0ULL;
+}
+
+int btrcDisplayLinkRefreshRateMillihertz(const BtrcDisplayLinkState *state) {
+	return state != NULL ? state->takenRefreshMhz : 0;
+}
+
+double btrcDisplayLinkDisplayScale(const BtrcDisplayLinkState *state) {
+	return state != NULL ? state->takenScale : 1.0;
+}
+
+unsigned long long btrcDisplayLinkSequence(const BtrcDisplayLinkState *state) {
+	return state != NULL ? state->takenSequence : 0ULL;
+}
+
 @implementation NSWindow (BtrcDisplayLink)
+
+- (unsigned long long)btrcAttachDisplayLink {
+	BtrcDisplayLinkDriver *driver = btrcDisplayLinkForWindow(self, YES);
+	if (driver == nil) { return 0ULL; }
+	[driver attachWindow:self];
+	return (unsigned long long)(uintptr_t)&driver->_state;
+}
 
 - (void)btrcSetDisplayFrameActive:(BOOL)active wakeNotification:(NSString *)notificationName {
 	if (!active) {
@@ -309,27 +428,27 @@ static BtrcDisplayLinkDriver *btrcDisplayLinkForWindow(NSWindow *window, BOOL cr
 
 - (unsigned long long)btrcDisplayFrameTimestampNs {
 	BtrcDisplayLinkDriver *driver = btrcDisplayLinkForWindow(self, NO);
-	return driver != nil ? driver->_takenTimestampNs : 0ULL;
+	return driver != nil ? driver->_state.takenTimestampNs : 0ULL;
 }
 
 - (unsigned long long)btrcDisplayFrameTargetTimestampNs {
 	BtrcDisplayLinkDriver *driver = btrcDisplayLinkForWindow(self, NO);
-	return driver != nil ? driver->_takenTargetTimestampNs : 0ULL;
+	return driver != nil ? driver->_state.takenTargetTimestampNs : 0ULL;
 }
 
 - (int)btrcDisplayFrameRefreshRateMillihertz {
 	BtrcDisplayLinkDriver *driver = btrcDisplayLinkForWindow(self, NO);
-	return driver != nil ? driver->_takenRefreshMhz : 0;
+	return driver != nil ? driver->_state.takenRefreshMhz : 0;
 }
 
 - (double)btrcDisplayFrameDisplayScale {
 	BtrcDisplayLinkDriver *driver = btrcDisplayLinkForWindow(self, NO);
-	return driver != nil ? driver->_takenScale : 1.0;
+	return driver != nil ? driver->_state.takenScale : 1.0;
 }
 
 - (unsigned long long)btrcDisplayFrameSequence {
 	BtrcDisplayLinkDriver *driver = btrcDisplayLinkForWindow(self, NO);
-	return driver != nil ? driver->_takenSequence : 0ULL;
+	return driver != nil ? driver->_state.takenSequence : 0ULL;
 }
 
 @end

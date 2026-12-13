@@ -66,7 +66,7 @@ struct BtrcShimWindow {
 	 * surface exists (Window.cpp). It reads the refresh rate in millihertz
 	 * and the pixel density from here; the main thread keeps them. */
 	struct BtrcWaylandFrames* presents = nullptr;
-	int frameRate = 60000;
+	int frameRate = 120000;
 	double frameDensity = 1.0;
 	/* A touchpad scroll under way, and the momentum after it, stepped by a
 	 * clock of its own (KineticScroll.h). */

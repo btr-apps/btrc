@@ -151,7 +151,7 @@ static void btrcMacApplyViewCursor(NSView *view, NSCursor *cursor) {
 			if (hz > 0.0) { return (int)llround(hz * 1000.0); }
 		}
 	}
-	return 60000;
+	return 120000;
 }
 
 - (long long)btrcDisplayId {

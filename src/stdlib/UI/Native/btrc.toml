@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_ui_native"
-exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ClipboardOffers", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IProgressIndicator", "IScrollView", "ISelect", "ISharedFrameView", "ISlider", "IStack", "ITextField", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "Popover", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
+exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ClipboardOffers", "CompositeEvents", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IContentDialog", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IPopoverView", "IProgressIndicator", "IRecycledRows", "IScrollView", "ISelect", "ISharedFrameView", "ISlider", "ISplitLayout", "IStack", "ITabView", "ITableView", "ITextField", "IToolbar", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "NativeMetricsCache", "Popover", "RecycledSlots", "RecycledViewList", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "Unavailable.Views", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
 [dependencies]
 core = { path = "../../Core" }
 gpu = { path = "../../GPU" }
@@ -911,7 +911,7 @@ standard = "c11"
 symbols = [
 	"-[NSWindow isMiniaturized]", "-[NSWindow inLiveResize]", "-[NSWindow backingScaleFactor]", "-[NSWindow btrcRefreshRateMillihertz]", "-[NSWindow btrcDisplayId]", "-[NSWindow btrcBeginSheet:]", "-[NSWindow btrcEndSheet:]", "-[NSWindow btrcPromptTitle:message:defaultValue:placeholder:confirmLabel:cancelLabel:]", "-[NSWindow occlusionState]", "NSWindowOcclusionStateVisible",
 	"-[NSWindow btrcSupportsMode:]", "-[NSWindow btrcWatchModesWithWakeNotification:]", "-[NSWindow btrcRequestMode:on:wakeNotification:]", "-[NSWindow btrcModeActive:]", "-[NSWindow btrcTakeModeChange]", "-[NSWindow btrcModeChangeMode]", "-[NSWindow btrcModeChangeActive]", "-[NSWindow btrcModeChangeReason]", "-[NSWindow btrcTakePointerMotion]", "-[NSWindow btrcPointerMotionDeltaX]", "-[NSWindow btrcPointerMotionDeltaY]", "-[NSWindow btrcPointerMotionTimestampNs]", "-[NSWindow btrcEndModes]",
-	"-[NSWindow btrcSetDisplayFrameActive:wakeNotification:]", "-[NSWindow btrcRefreshDisplayFrameScreen]", "-[NSWindow btrcTakeDisplayFrame]", "-[NSWindow btrcDisplayFrameTimestampNs]", "-[NSWindow btrcDisplayFrameTargetTimestampNs]", "-[NSWindow btrcDisplayFrameRefreshRateMillihertz]", "-[NSWindow btrcDisplayFrameDisplayScale]", "-[NSWindow btrcDisplayFrameSequence]",
+	"-[NSWindow btrcAttachDisplayLink]", "-[NSWindow btrcSetDisplayFrameActive:wakeNotification:]", "-[NSWindow btrcRefreshDisplayFrameScreen]", "-[NSWindow btrcTakeDisplayFrame]", "-[NSWindow btrcDisplayFrameTimestampNs]", "-[NSWindow btrcDisplayFrameTargetTimestampNs]", "-[NSWindow btrcDisplayFrameRefreshRateMillihertz]", "-[NSWindow btrcDisplayFrameDisplayScale]", "-[NSWindow btrcDisplayFrameSequence]",
 	"-[NSWindowDelegate windowDidResize:]", "-[NSWindowDelegate windowWillStartLiveResize:]", "-[NSWindowDelegate windowDidEndLiveResize:]", "-[NSWindowDelegate windowDidBecomeKey:]", "-[NSWindowDelegate windowDidResignKey:]", "-[NSWindowDelegate windowDidMiniaturize:]", "-[NSWindowDelegate windowDidDeminiaturize:]", "-[NSWindowDelegate windowDidChangeBackingProperties:]", "-[NSWindowDelegate windowDidChangeOcclusionState:]", "-[NSWindowDelegate windowDidChangeScreen:]",
 	"+[NSThread isMainThread]", "+[NSWindow new]", "-[NSWindow setReleasedWhenClosed:]",
 	"-[NSWindow setDelegate:]", "-[NSWindow delegate]", "-[NSWindowDelegate windowShouldClose:]", "-[NSWindowDelegate windowWillClose:]", "-[NSWindow endEditingFor:]",
@@ -1430,14 +1430,6 @@ os = ["windows"]
 
 [[native.libraries]]
 name = "oleaut32"
-modules = ["Shim.Shim"]
-os = ["windows"]
-
-# What the toolkit draws itself, antialiased through Direct2D (d2d1).
-[[native.sources]]
-path = "Windows/Win32Paint.c"
-language = "c"
-standard = "c11"
 modules = ["Shim.Shim"]
 os = ["windows"]
 
@@ -2045,7 +2037,7 @@ symbols = [
 	"btrcWebTelemetryStart", "btrcWebTelemetryStop", "btrcWebTelemetryIsRunning", "btrcWebTelemetryReset",
 	"btrcWebTelemetryRecordInputEvent", "btrcWebTelemetryUpdateDisplayRefresh",
 	"btrcWebTelemetrySnapshotJson", "btrcWebTelemetryWriteSnapshot", "btrcWebTelemetryMaxHitchMs",
-	"btrcWebTelemetryHitches16Ms", "btrcWebTelemetryHitches33Ms", "btrcWebTelemetryHitches100Ms", "btrcWebTelemetryHitches500Ms",
+	"btrcWebTelemetryHitches8Ms", "btrcWebTelemetryHitches16Ms", "btrcWebTelemetryHitches33Ms", "btrcWebTelemetryHitches100Ms", "btrcWebTelemetryHitches500Ms",
 	"btrcWebTelemetryFrameCount", "btrcWebTelemetryGpuErrorCount", "btrcWebTelemetryInputEventsReceived",
 	"btrcWebTelemetryDisplayRefreshHz", "btrcWebTelemetryPhysFootprintMb", "btrcWebTelemetryGpuAllocatedMb"
 ]
@@ -2125,7 +2117,7 @@ symbols = [
 	"btrcTelemetryRecordInputEvent", "btrcTelemetryUpdateDisplayRefresh",
 	"btrcTelemetrySnapshotJson", "btrcTelemetryWriteSnapshot", "btrcTelemetryWriteText",
 	"btrcTelemetryBufferText", "btrcTelemetryBufferRelease",
-	"btrcTelemetryMaxHitchMs", "btrcTelemetryHitches16Ms", "btrcTelemetryHitches33Ms",
+	"btrcTelemetryMaxHitchMs", "btrcTelemetryHitches8Ms", "btrcTelemetryHitches16Ms", "btrcTelemetryHitches33Ms",
 	"btrcTelemetryHitches100Ms", "btrcTelemetryHitches500Ms",
 	"btrcTelemetryFrameCount", "btrcTelemetryGpuErrorCount", "btrcTelemetryInputEventsReceived",
 	"btrcTelemetryDisplayRefreshHz", "btrcTelemetryPhysFootprintMb", "btrcTelemetryGpuAllocatedMb",
@@ -2166,6 +2158,20 @@ standard = "c11"
 symbols = ["BtrcMacOSUiDestroyFn", "btrcMacOSUiDestroyDispatch"]
 os = ["macos"]
 
+[[native.bindings]]
+module = "MacOS.MacOSWindow"
+header = "MacOS/AppKitTelemetry.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"BtrcDisplayLinkState", "BtrcDisplayLinkWakeFn",
+	"btrcDisplayLinkFromHandle", "btrcDisplayLinkSetWake",
+	"btrcDisplayLinkSetActive", "btrcDisplayLinkRefreshScreen", "btrcDisplayLinkDetach",
+	"btrcDisplayLinkTake", "btrcDisplayLinkTimestampNs", "btrcDisplayLinkTargetTimestampNs",
+	"btrcDisplayLinkRefreshRateMillihertz", "btrcDisplayLinkDisplayScale", "btrcDisplayLinkSequence"
+]
+os = ["macos"]
+
 [[native.sources]]
 modules = ["UITelemetry", "UIAppDriver", "MacOS.MacOSApplication"]
 path = "MacOS/AppKitTelemetry.m"
@@ -2184,7 +2190,7 @@ symbols = [
 	"btrcShimTelemetryRecordInputEvent", "btrcShimTelemetryUpdateDisplayRefresh",
 	"btrcShimTelemetrySnapshotJson", "btrcShimTelemetryWriteSnapshot", "btrcShimTelemetryWriteText",
 	"btrcShimTelemetryBufferText", "btrcShimTelemetryBufferRelease",
-	"btrcShimTelemetryMaxHitchMs", "btrcShimTelemetryHitches16Ms", "btrcShimTelemetryHitches33Ms",
+	"btrcShimTelemetryMaxHitchMs", "btrcShimTelemetryHitches8Ms", "btrcShimTelemetryHitches16Ms", "btrcShimTelemetryHitches33Ms",
 	"btrcShimTelemetryHitches100Ms", "btrcShimTelemetryHitches500Ms",
 	"btrcShimTelemetryFrameCount", "btrcShimTelemetryGpuErrorCount", "btrcShimTelemetryInputEventsReceived",
 	"btrcShimTelemetryDisplayRefreshHz", "btrcShimTelemetryPhysFootprintMb", "btrcShimTelemetryGpuAllocatedMb",
@@ -2788,3 +2794,87 @@ path = "ClipboardUnavailable.c"
 language = "c"
 standard = "c11"
 os = ["android", "ios", "web"]
+
+# Recycled lists (RecycledViewList): the platform's recycling list where it
+# hosts arbitrary views, a view-based NSTableView on macOS and a
+# UICollectionView list through the shim's `list` family on iOS; the
+# first-party ring in a native scroll view elsewhere, including shim toolkits
+# without the family.
+[[package.providers]]
+module = "RecycledViewList"
+implementation = "MacOS.RecycledListProvider"
+os = ["macos"]
+
+[[package.providers]]
+module = "RecycledViewList"
+implementation = "Shim.RecycledListProvider"
+os = ["linux", "windows", "android", "ios"]
+
+[[package.providers]]
+module = "RecycledViewList"
+implementation = "Web.RecycledListProvider"
+os = ["web"]
+
+[[native.bindings]]
+module = "Shim.ShimRecycledList"
+header = "Shim/ShimViews.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"btrcShimListCreate", "btrcShimListStage", "btrcShimListReload", "btrcShimListReloadRows", "btrcShimListInsert", "btrcShimListRemove",
+	"btrcShimListMove", "btrcShimListScrollToRow", "btrcShimListFirstVisible", "btrcShimListEndVisible", "btrcShimListBeginPlacement",
+	"btrcShimListPlace", "btrcShimListEndPlacement", "btrcShimListAccessibleRowCount", "BTRC_SHIM_EVENT_LIST_BIND", "BTRC_SHIM_EVENT_LIST_UNBIND"
+]
+os = ["linux", "windows", "android", "ios"]
+
+[[native.sources]]
+modules = ["Shim.ShimRecycledList"]
+path = "IOS/UIKitList.m"
+language = "objective-c"
+standard = "c11"
+os = ["ios"]
+
+[[native.sources]]
+modules = ["Shim.ShimRecycledList"]
+path = "Shim/ShimListAbsent.c"
+language = "c"
+standard = "c11"
+os = ["android"]
+
+[[native.bindings]]
+module = "MacOS.MacOSRecycledTable"
+header = "MacOS/AppKitRecycledTable.h"
+language = "objective-c"
+standard = "c11"
+symbols = [
+	"+[NSThread isMainThread]",
+	"+[BTRCRecycledTable new]", "-[BTRCRecycledTable setTarget:]", "-[BTRCRecycledTable target]", "-[BTRCRecycledTable setAction:]", "-[BTRCRecycledTable action]",
+	"-[BTRCRecycledTable view]", "-[BTRCRecycledTable setRowCount:]", "-[BTRCRecycledTable reloadRowsFrom:count:]", "-[BTRCRecycledTable insertRowsAt:count:]",
+	"-[BTRCRecycledTable removeRowsAt:count:]", "-[BTRCRecycledTable moveRowFrom:to:]", "-[BTRCRecycledTable scrollToRow:alignment:]",
+	"-[BTRCRecycledTable layoutRows]", "-[BTRCRecycledTable firstVisibleRow]", "-[BTRCRecycledTable endVisibleRow]", "-[BTRCRecycledTable noteHeightChangedForRow:]",
+	"-[BTRCRecycledTable accessibleRowCount]", "-[BTRCRecycledTable rowCount]", "-[BTRCRecycledTable cellView:]", "-[BTRCRecycledTable takeRequest]",
+	"-[BTRCRecycledTable requestCell]", "-[BTRCRecycledTable requestRow]", "-[BTRCRecycledTable requestKind]", "-[BTRCRecycledTable requestWidth]",
+	"-[BTRCRecycledTable requestHeight]", "-[BTRCRecycledTable answerKind:]", "-[BTRCRecycledTable answerHeight:]", "-[BTRCRecycledTable close]",
+	"BtrcRecycledRequestKind", "BtrcRecycledRequestHeight", "BtrcRecycledRequestCreate", "BtrcRecycledRequestBind", "BtrcRecycledRequestUnbind",
+	"BtrcRecycledRequestLayout"
+]
+os = ["macos"]
+
+[native.bindings.callbacks."-[BTRCRecycledTable setTarget:].target"]
+interface = "IAppKitRecycledTableRequests"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "-[BTRCRecycledTable setTarget:]"
+slot-getter = "-[BTRCRecycledTable target]"
+action-setter = "-[BTRCRecycledTable setAction:]"
+action-getter = "-[BTRCRecycledTable action]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
+
+[[native.sources]]
+modules = ["MacOS.MacOSRecycledTable"]
+path = "MacOS/AppKitRecycledTable.m"
+language = "objective-c"
+standard = "c11"
+os = ["macos"]

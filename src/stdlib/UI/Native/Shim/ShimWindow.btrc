@@ -12,6 +12,7 @@ import Library.UI.Native.DisplayFrameRegistration;
 import Library.UI.Native.WindowModes;
 import Library.UI.Native.RetiringScopeQueue;
 import Library.UI.Native.IView;
+import Library.UI.Native.UITelemetry;
 import Library.UI.Native.UIWatchdog;
 import Library.UI.Native.TouchRecording;
 import Library.UI.Native.ControlEventQueue;
@@ -231,6 +232,9 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	 * material's rectangle of the frame is cleared so the material beneath
 	 * shows through. */
 	private int _materials = 0;
+	private long long _frameInputNs = 0LL;
+	private long long _lastPlaceLayoutNs = 0LL;
+	private long long _lastRecordedPhases = 0LL;
 	private bool _visible = false;
 	private bool _requestedVisible = false;
 	private bool _focusObserved = false;
@@ -787,19 +791,32 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		 * scene; as one batch they present it once. The background is shown
 		 * again only when its size or colour changed. */
 		btrcShimWindowBeginBatchUpdates(self._window);
+		unsigned long long recordStart = btrcShimTicksNS();
+		long long layoutNs = 0LL;
+		long long recordNs = 0LL;
+		long long submitNs = 0LL;
 		try {
-			if (self._host.invalidation.placementRevision() != self._passRevision) { self.place(null); }
+			self._lastPlaceLayoutNs = 0LL;
+			if (self._host.invalidation.placementRevision() != self._passRevision) { self.place(null); layoutNs = self._lastPlaceLayoutNs; }
 			self._placedRevision = self._host.invalidation.revision();
 			var shown = self._softwareBackground;
 			if (!self._showingSoftware || shown == null || shown.width != width || shown.height != height || self._softwareDark != self._dark) {
 				var image = Image(width, height);
 				image.fill(self.background());
+				unsigned long long subStart = btrcShimTicksNS();
 				btrcShimWindowShowPicture(self._window, image.data, width, height);
+				unsigned long long subEnd = btrcShimTicksNS();
+				submitNs = subEnd > subStart ? (long long)(subEnd - subStart) : 0LL;
 				self._softwareBackground = image;
 				self._softwareDark = self._dark;
 			}
+			unsigned long long recordEnd = btrcShimTicksNS();
+			long long total = recordEnd > recordStart ? (long long)(recordEnd - recordStart) : 0LL;
+			recordNs = total - layoutNs - submitNs;
+			if (recordNs < 0LL) { recordNs = 0LL; }
 		} finally { btrcShimWindowEndBatchUpdates(self._window); }
 		self._showingSoftware = true;
+		self.recordWindowFramePhases(layoutNs, recordNs, submitNs, 0LL);
 		return null;
 	}
 
@@ -846,7 +863,10 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			presenter.setTransparent(self._materials > 0);
 			presenter.setPresentMode(self._host.presentMode);
 		}
+		unsigned long long waitStart = btrcShimTicksNS();
 		var availability = renderer.beginFrame(red, green, blue, 1.0);
+		unsigned long long waitEnd = btrcShimTicksNS();
+		long long presentWaitNs = waitEnd > waitStart ? (long long)(waitEnd - waitStart) : 0LL;
 		if (availability == GPU_SURFACE_FRAME_UNAVAILABLE) {
 			self._frameFailures++;
 			if (offscreen || self._frameFailures > 120) { throw "Cannot render native window: " + renderer.error(); }
@@ -872,11 +892,15 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			btrcShimWindowSetColorSpace(self._window, (int)frameSpace);
 		}
 		bool transparent = offscreen || presenter.isTransparent();
+		long long layoutNs = 0LL;
+		unsigned long long recordStart = btrcShimTicksNS();
+		self._lastPlaceLayoutNs = 0LL;
 		if (!replay || transparent != self._recordedTransparent) {
 			self._host.wakeSeconds = -1.0;
 			painter.beginFrame(surface.pixelWidth(), surface.pixelHeight(), scale);
 			self._host.paintedSpace = GPU_COLOR_SPACE_SRGB;
 			self.place(painter, transparent);
+			layoutNs = self._lastPlaceLayoutNs;
 			self._recordedWidth = surface.pixelWidth();
 			self._recordedHeight = surface.pixelHeight();
 			self._recordedScale = scale;
@@ -884,14 +908,21 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			self._wakeAt = self._host.wakeSeconds >= 0.0 ? ShimClock.after(self._host.wakeSeconds) : 0ULL;
 		}
 		painter.render(renderer, frameSpace);
+		unsigned long long recordEnd = btrcShimTicksNS();
+		long long recordNs = recordEnd > recordStart ? (long long)(recordEnd - recordStart) - layoutNs : 0LL;
+		if (recordNs < 0LL) { recordNs = 0LL; }
 		/* The views painted now render in another space than the swapchain
 		 * was asked for: the next frame asks for theirs. */
 		if (!offscreen && self._host.paintedSpace != (self._spaceConfigured ? self._wantedSpace : GPU_COLOR_SPACE_SRGB)) { self._host.invalidation.mark(); }
 		if (!offscreen) {
+			unsigned long long submitStart = btrcShimTicksNS();
 			if (renderer.present() && self._showingSoftware) {
 				btrcShimWindowShowPicture(self._window, null, 0, 0);
 				self._showingSoftware = false;
 			}
+			unsigned long long submitEnd = btrcShimTicksNS();
+			long long submitNs = submitEnd > submitStart ? (long long)(submitEnd - submitStart) : 0LL;
+			self.recordWindowFramePhases(layoutNs, recordNs, submitNs, presentWaitNs);
 			return null;
 		}
 		renderer.finishDrawing();
@@ -927,12 +958,28 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		self._laidOutRevision = self._host.invalidation.layoutRevision();
 	}
 
+	private void recordWindowFramePhases(long long layoutNs, long long recordNs, long long submitNs, long long presentWaitNs) {
+		long long inputNs = self._frameInputNs;
+		self._frameInputNs = 0LL;
+		long long recorded = UITelemetry.framePhaseFrames();
+		if (recorded != self._lastRecordedPhases) {
+			/* A hosted UISurface already recorded detailed phase timings this turn. */
+			self._lastRecordedPhases = recorded;
+			return;
+		}
+		UITelemetry.recordFramePhases(inputNs, 0LL, layoutNs, recordNs, submitNs, -1LL, presentWaitNs);
+		self._lastRecordedPhases = UITelemetry.framePhaseFrames();
+	}
+
 	/* One pass over the views: every native control is handed to the toolkit
 	 * with its frame, back to front, and with `gpu` the drawn content is
 	 * composed. Views outside their clips are skipped. */
 	private void place(ShimPainter? gpu, bool transparent = false) {
 		if (self._window == null) { return; }
+		unsigned long long layoutStart = btrcShimTicksNS();
 		self.layoutTree();
+		unsigned long long layoutEnd = btrcShimTicksNS();
+		self._lastPlaceLayoutNs = layoutEnd > layoutStart ? (long long)(layoutEnd - layoutStart) : 0LL;
 		var placer = self._placer;
 		self._host.passSerial++;
 		placer.transparent = transparent;
@@ -1022,7 +1069,10 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		return null;
 	}
 
-	/* The visible views under a window point, root first. */
+	/* The visible views under a window point, root first. The walk fills
+	 * lasting scratch vectors; the path it finds is the same object as the
+	 * last one whenever it holds the same views at the same origins, so a
+	 * pointer moving within a view allocates nothing. Callers only read it. */
 	private Vector<ShimHit> hitPath(double x, double y) {
 		self._hitViews.clear();
 		self._hitOrigins.clear();
@@ -1035,8 +1085,16 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		}
 		if (same) { return last; }
 		Vector<ShimHit> path = [];
+		for (int index = 0; index < self._hitViews.length; index++) {
+			path.push(ShimHit(self._hitViews.get(index), self._hitOrigins.get(index * 2), self._hitOrigins.get(index * 2 + 1)));
+		}
+		self._lastPath = path;
+		return path;
+	}
+
+	private void walkHits(double x, double y) {
 		var root = self.hitRoot(x, y);
-		if (root == null) { return path; }
+		if (root == null) { return; }
 		var node = root.node();
 		IShimView current = root;
 		double originX = node.x;
@@ -1587,14 +1645,23 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		if (type == (unsigned int)BTRC_SHIM_EVENT_WINDOW_MINIMIZED || type == (unsigned int)BTRC_SHIM_EVENT_WINDOW_RESTORED) { self.refreshInteraction(); self._host.invalidation.mark(); return; }
 		if (type == (unsigned int)BTRC_SHIM_EVENT_TOUCH_GESTURE) {
 			if (!self._host.eligible) { self.cancelTouches(); return; }
+			unsigned long long inStart = btrcShimTicksNS();
 			var gesture = AppTouchGesture((AppTouchGestureKind)event->gestureKind, (AppGesturePhase)event->gesturePhase, (int)event->gestureFingers, (double)event->x, (double)event->y, event->gestureX, event->gestureY, event->gestureScale, event->gestureRotation);
 			Vector<AppTouch> contacts = [];
 			var frame = AppTouchEvent(event->touchTime, contacts, event->touchWidth, event->touchHeight, ShimKeys.modifiers(event->modifiers), gesture);
 			self._gestureFrame = frame.activeCount() == 0 ? null : frame;
 			self.routeTouches(frame);
+			unsigned long long inEnd = btrcShimTicksNS();
+			if (inEnd > inStart) { self._frameInputNs = self._frameInputNs + (long long)(inEnd - inStart); }
 			return;
 		}
-		if (type == (unsigned int)BTRC_SHIM_EVENT_TOUCH) { self.deliverTouch(event); return; }
+		if (type == (unsigned int)BTRC_SHIM_EVENT_TOUCH) {
+			unsigned long long inStart = btrcShimTicksNS();
+			self.deliverTouch(event);
+			unsigned long long inEnd = btrcShimTicksNS();
+			if (inEnd > inStart) { self._frameInputNs = self._frameInputNs + (long long)(inEnd - inStart); }
+			return;
+		}
 		if (!self._host.eligible) { return; }
 		/* An assistive action names the drawn view in `control`. */
 		if (type == (unsigned int)BTRC_SHIM_EVENT_ACCESSIBILITY_ACTION) {
@@ -1618,6 +1685,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			return;
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_MOTION) {
+			unsigned long long inStart = btrcShimTicksNS();
 			self._pointerX = (double)event->x;
 			self._pointerY = (double)event->y;
 			self._pointerTimestampNs = event->timestampNs != 0ULL ? event->timestampNs : btrcShimTicksNS();
@@ -1625,9 +1693,12 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			self._modifiers = ShimKeys.modifiers((unsigned int)btrcShimModState());
 			bool dragging = self._captureButton != APP_POINTER_BUTTON_NONE && (self._captureViewId != 0 || self._captureInputViewId != 0);
 			self.deliverPointer(dragging ? APP_POINTER_DRAGGED : APP_POINTER_MOVED, dragging ? self._captureButton : APP_POINTER_BUTTON_NONE, 0);
+			unsigned long long inEnd = btrcShimTicksNS();
+			if (inEnd > inStart) { self._frameInputNs = self._frameInputNs + (long long)(inEnd - inStart); }
 			return;
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN || type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_BUTTON_UP) {
+			unsigned long long inStart = btrcShimTicksNS();
 			self._pointerX = (double)event->x;
 			self._pointerY = (double)event->y;
 			self._pointerTimestampNs = event->timestampNs != 0ULL ? event->timestampNs : btrcShimTicksNS();
@@ -1638,12 +1709,17 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			if (down && self._captureButton != APP_POINTER_BUTTON_NONE) { return; }
 			self.deliverPointer(down ? APP_POINTER_PRESSED : APP_POINTER_RELEASED, button, (int)event->clicks);
 			self.applyFocus();
+			unsigned long long inEnd = btrcShimTicksNS();
+			if (inEnd > inStart) { self._frameInputNs = self._frameInputNs + (long long)(inEnd - inStart); }
 			return;
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_WHEEL) {
+			unsigned long long inStart = btrcShimTicksNS();
 			self._pointerX = (double)event->x;
 			self._pointerY = (double)event->y;
 			self.deliverScroll((double)event->wheelX, (double)event->wheelY, event->data1 != 0, ShimKeys.scrollPhase(event->data2 & 255), ShimKeys.scrollPhase((event->data2 >> 8) & 255));
+			unsigned long long inEnd = btrcShimTicksNS();
+			if (inEnd > inStart) { self._frameInputNs = self._frameInputNs + (long long)(inEnd - inStart); }
 			return;
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_KEY_DOWN && event->down != 0 && self._host.focusedId != 0) {
@@ -1655,12 +1731,15 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			}
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_KEY_DOWN || type == (unsigned int)BTRC_SHIM_EVENT_KEY_UP) {
+			unsigned long long inStart = btrcShimTicksNS();
 			self._modifiers = ShimKeys.modifiers(event->modifiers);
 			var code = ShimKeys.keyCode(event->key, event->scancode);
 			AppKeyAction action = event->down != 0 ? (event->repeat != 0 ? APP_KEY_REPEATED : APP_KEY_PRESSED) : APP_KEY_RELEASED;
 			var physical = ShimKeys.physicalKey((unsigned int)event->physicalSet, (int)event->physicalCode);
 			self.deliverKey(AppKeyboardEvent(action, code, self._modifiers, physical));
 			self.applyFocus();
+			unsigned long long inEnd = btrcShimTicksNS();
+			if (inEnd > inStart) { self._frameInputNs = self._frameInputNs + (long long)(inEnd - inStart); }
 			return;
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_TEXT_EDITING) {
@@ -2025,7 +2104,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		if (!self._displayFrameActive) { return; }
 		int mhz = refreshRateMillihertz > 0 ? refreshRateMillihertz : btrcShimWindowRefreshRateMillihertz(self._window);
 		double scale = displayScale > 0.0 ? displayScale : btrcShimWindowPixelDensity(self._window);
-		unsigned long long target = targetTimestampNs > timestampNs ? targetTimestampNs : (timestampNs + (mhz > 0 ? 1000000000000ULL / (unsigned long long)mhz : 16666667ULL));
+		unsigned long long target = targetTimestampNs > timestampNs ? targetTimestampNs : (timestampNs + (mhz > 0 ? 1000000000000ULL / (unsigned long long)mhz : 8333333ULL));
 		self.deliverDisplayFrame(timestampNs, target, mhz, scale, self._displayFrameSequence + 1ULL);
 	}
 

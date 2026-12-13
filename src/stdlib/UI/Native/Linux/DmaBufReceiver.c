@@ -28,7 +28,88 @@ static_assert(sizeof(BtrcDmaBufHeader) == 64, "DMA-BUF header size");
 static_assert(sizeof(BtrcDmaBufExtension) == 32, "DMA-BUF extension size");
 #else
 _Static_assert(sizeof(BtrcDmaBufHeader) == 64, "DMA-BUF header size");
-_Static_assert(sizeof(BtrcDmaBufRect) == 16, "DMA-BUF rectangle size");
+_Static_assert(sizeof(BtrcDmaBufExtension) == 32, "DMA-BUF extension size");
+#endif
+
+/* The DRM syncobj interface of include/uapi/drm/drm.h, declared here so the
+ * receiver builds against kernel headers older than the eventfd ioctl (6.6). */
+typedef struct { uint64_t capability, value; } DrmGetCap;
+typedef struct { uint32_t handle, flags; } DrmSyncobjCreate;
+typedef struct { uint32_t handle, flags; int32_t fd; uint32_t pad; } DrmSyncobjHandle;
+typedef struct { uint32_t handle, pad; } DrmSyncobjDestroy;
+typedef struct { uint32_t source, target; uint64_t sourcePoint, targetPoint; uint32_t flags, pad; } DrmSyncobjTransfer;
+typedef struct { uint64_t handles, points; int64_t timeout; uint32_t count, flags, first, pad; } DrmSyncobjTimelineWait;
+typedef struct { uint64_t handles, points; uint32_t count, flags; } DrmSyncobjTimelineArray;
+typedef struct { uint32_t handle, flags; uint64_t point; int32_t fd; uint32_t pad; } DrmSyncobjEventfd;
+#define SYNC_GET_CAP _IOWR('d', 0x0C, DrmGetCap)
+#define SYNC_CREATE _IOWR('d', 0xBF, DrmSyncobjCreate)
+#define SYNC_DESTROY _IOWR('d', 0xC0, DrmSyncobjDestroy)
+#define SYNC_FD_TO_HANDLE _IOWR('d', 0xC2, DrmSyncobjHandle)
+#define SYNC_TIMELINE_WAIT _IOWR('d', 0xCA, DrmSyncobjTimelineWait)
+#define SYNC_TRANSFER _IOWR('d', 0xCC, DrmSyncobjTransfer)
+#define SYNC_TIMELINE_SIGNAL _IOWR('d', 0xCD, DrmSyncobjTimelineArray)
+#define SYNC_EVENTFD _IOWR('d', 0xCF, DrmSyncobjEventfd)
+enum {
+    CAP_SYNCOBJ_TIMELINE = 0x14, WAIT_FOR_SUBMIT = 1 << 1, IMPORT_SYNC_FILE = 1 << 0,
+    NV12 = 0x3231564E, P010 = 0x30313050,
+    /* How long a held frame's acquire point may take before the frame is
+     * refused, and how long a kernel without the syncobj eventfd blocks. */
+    ACQUIRE_MS = 5000, BLOCKING_MS = 250,
+    /* Planes, then an acquire and a release syncobj. */
+    DESCRIPTOR_LIMIT = 6
+};
+
+/* ---- The render node syncobjs live on ----
+ *
+ * One for the process, open only while it has users: a receiver whose
+ * stream sends syncobjs, and each release point not yet signaled. Any DRM
+ * device imports a syncobj another made. */
+static struct {
+    int fd;
+    unsigned users;
+} syncDevice = { -1, 0 };
+
+static BtrcDmaBufStatistics statistics;
+
+static void useSyncDevice(void) {
+    syncDevice.users++;
+    for (int minor = 128; syncDevice.fd < 0 && minor < 192; ++minor) {
+        char path[32];
+        snprintf(path, sizeof path, "/dev/dri/renderD%d", minor);
+        int fd = open(path, O_RDWR | O_CLOEXEC);
+        if (fd < 0) { continue; }
+        DrmGetCap cap = { CAP_SYNCOBJ_TIMELINE, 0 };
+        if (ioctl(fd, SYNC_GET_CAP, &cap) == 0 && cap.value) { syncDevice.fd = fd; }
+        else { close(fd); }
+    }
+}
+
+static void stopUsingSyncDevice(void) {
+    if (syncDevice.users > 0 && --syncDevice.users == 0 && syncDevice.fd >= 0) {
+        close(syncDevice.fd);
+        syncDevice.fd = -1;
+    }
+}
+
+static void destroySyncobj(uint32_t handle) {
+    DrmSyncobjDestroy destroy = { handle, 0 };
+    if (handle && syncDevice.fd >= 0) { ioctl(syncDevice.fd, SYNC_DESTROY, &destroy); }
+}
+
+/* Initializers name every member, so the file stays warning-free as C++. */
+static struct epoll_event readableEvent(void) {
+    struct epoll_event event;
+    memset(&event, 0, sizeof event);
+    event.events = EPOLLIN;
+    return event;
+}
+
+/* No frame: every descriptor closed over, the metadata zero. */
+static void emptyFrame(BtrcDmaBufFrame* frame) {
+    memset(frame, 0, sizeof *frame);
+    for (size_t i = 0; i < 4; ++i) { frame->fd[i] = -1; }
+}
+
 struct BtrcDmaBufReceiver {
     /* The socket, and the set the owner watches: the socket, or while a
      * frame is held, the eventfd its acquire point signals. */
@@ -37,7 +118,11 @@ struct BtrcDmaBufReceiver {
      * frame arrives without one, or the stream ends. */
     bool explicitStream;
     pid_t producer;
-    bool skipped;
+    bool holding;
+    BtrcDmaBufFrame held;
+    uint32_t heldSyncobj;
+    int heldEvent;
+    long long heldDeadline;
     char directory[sizeof("/tmp/btrc-frame-XXXXXX")];
     struct sockaddr_un address;
 };
@@ -342,12 +427,13 @@ bool btrcDmaBufReceive(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
     return btrcDmaBufTake(receiver, frame) == 1;
 }
 
-/* What a version's datagram holds after the header, and the `sync` bits it
- * may set. */
-static bool version(const BtrcDmaBufHeader* header, size_t* extension, uint32_t* syncBits) {
-    if (!memcmp(&header->magic, "BTF1", 4)) { *extension = 0; *syncBits = 0; return true; }
-    if (!memcmp(&header->magic, "BTF2", 4)) { *extension = offsetof(BtrcDmaBufExtension, releasePoint); *syncBits = BTRC_DMABUF_ACQUIRE; return true; }
-    if (!memcmp(&header->magic, "BTF3", 4)) { *extension = sizeof(BtrcDmaBufExtension); *syncBits = BTRC_DMABUF_ACQUIRE | BTRC_DMABUF_RELEASE; return true; }
+/* What a version's datagram holds after the header, the `sync` bits it
+ * may set, and whether it carries BTF4 damage rectangles. */
+static bool version(const BtrcDmaBufHeader* header, size_t* extension, uint32_t* syncBits, bool* hasDamage) {
+    if (!memcmp(&header->magic, "BTF1", 4)) { *extension = 0; *syncBits = 0; *hasDamage = false; return true; }
+    if (!memcmp(&header->magic, "BTF2", 4)) { *extension = offsetof(BtrcDmaBufExtension, releasePoint); *syncBits = BTRC_DMABUF_ACQUIRE; *hasDamage = false; return true; }
+    if (!memcmp(&header->magic, "BTF3", 4)) { *extension = sizeof(BtrcDmaBufExtension); *syncBits = BTRC_DMABUF_ACQUIRE | BTRC_DMABUF_RELEASE; *hasDamage = false; return true; }
+    if (!memcmp(&header->magic, "BTF4", 4)) { *extension = sizeof(BtrcDmaBufExtension); *syncBits = BTRC_DMABUF_ACQUIRE | BTRC_DMABUF_RELEASE; *hasDamage = true; return true; }
     return false;
 }
 
@@ -358,13 +444,15 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
         struct cmsghdr align;
         char data[CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(DESCRIPTOR_LIMIT * sizeof(int))];
     } ancillary;
-    /* Only the default color metadata and implicit sync are supported here. */
-    const unsigned char implicit[32] = {0};
-    unsigned char extension[32] = {0};
-    struct iovec payload[] = {{&frame->header, sizeof frame->header}, {extension, sizeof extension},
-                              {frame->damage, sizeof frame->damage}};
-    struct msghdr msg = { .msg_iov = payload, .msg_iovlen = 3,
-                          .msg_control = ancillary.data, .msg_controllen = sizeof ancillary.data };
+    struct iovec payload[3] = { { &frame->header, sizeof frame->header },
+                                { &frame->extension, sizeof frame->extension },
+                                { frame->damage, sizeof frame->damage } };
+    struct msghdr msg;
+    memset(&msg, 0, sizeof msg);
+    msg.msg_iov = payload;
+    msg.msg_iovlen = 3;
+    msg.msg_control = ancillary.data;
+    msg.msg_controllen = sizeof ancillary.data;
     ssize_t size = recvmsg(receiver->socket, &msg, MSG_CMSG_CLOEXEC);
     if (size < 0) { return 0; }
 
@@ -397,15 +485,30 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
     h->modifier = le64toh(h->modifier);
     h->planes = le32toh(h->planes);
     h->damageCount = le32toh(h->damageCount);
-    bool valid = authorized && !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))
-        && !memcmp(&h->magic, h->damageCount ? "BTF4" : "BTF1", 4)
-        && !memcmp(extension, implicit, sizeof extension) && h->damageCount <= BTRC_DMABUF_MAX_DAMAGE
-        && (size_t)size == sizeof *h + (h->damageCount ? sizeof extension : 0) + h->damageCount * sizeof *frame->damage
-        && h->fourcc &&
+    size_t extended = 0;
+    uint32_t syncBits = 0;
+    bool hasDamage = false;
+    bool known = version(h, &extended, &syncBits, &hasDamage);
+    /* What a shorter version does not carry is zero. */
+    memset((char*)e + extended, 0, sizeof *e - extended);
+    e->encoding = le32toh(e->encoding);
+    e->range = le32toh(e->range);
+    e->sync = le32toh(e->sync);
+    e->reserved = le32toh(e->reserved);
+    e->acquirePoint = le64toh(e->acquirePoint);
+    e->releasePoint = le64toh(e->releasePoint);
+    bool acquires = e->sync & BTRC_DMABUF_ACQUIRE, releases = e->sync & BTRC_DMABUF_RELEASE;
+    size_t syncobjs = (size_t)acquires + (size_t)releases;
+    bool damageOk = hasDamage ? (h->damageCount >= 1u && h->damageCount <= BTRC_DMABUF_MAX_DAMAGE) : (h->damageCount == 0u);
+    size_t damageBytes = hasDamage ? (size_t)h->damageCount * sizeof *frame->damage : 0u;
+    bool valid = authorized && known && damageOk && (size_t)size == sizeof *h + extended + damageBytes
+        && !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) && h->fourcc &&
         h->width && h->width <= 32768 && h->height && h->height <= 32768 &&
-        count >= 1 && count <= 4 && h->planes == count;
+        e->encoding <= BTRC_DMABUF_BT2020 && e->range <= BTRC_DMABUF_FULL &&
+        !(e->sync & ~syncBits) && !e->reserved && releases == (e->releasePoint != 0) &&
+        h->planes >= 1 && h->planes <= 4 && count == h->planes + syncobjs;
     for (uint32_t i = 0; valid && i < h->damageCount; ++i) {
-        BtrcDmaBufRect *r = &frame->damage[i];
+        BtrcDmaBufRect* r = &frame->damage[i];
         r->x = le32toh(r->x);
         r->y = le32toh(r->y);
         r->width = le32toh(r->width);
@@ -413,7 +516,26 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
         valid = r->x < h->width && r->y < h->height && r->width && r->height &&
                 r->width <= h->width - r->x && r->height <= h->height - r->y;
     }
-    for (size_t i = 0; valid && i < count; ++i) {
+    if (!valid) {
+        for (size_t i = 0; i < DESCRIPTOR_LIMIT; ++i) { if (fds[i] >= 0) { close(fds[i]); } }
+        return -1;
+    }
+    for (size_t i = 0; i < 4; ++i) { frame->fd[i] = i < h->planes ? fds[i] : -1; }
+    int acquireFd = acquires ? fds[h->planes] : -1;
+    int releaseFd = releases ? fds[h->planes + (size_t)acquires] : -1;
+
+    if (syncobjs) { useSyncDevice(); }
+    uint32_t acquire = acquires ? importSyncobj(acquireFd) : 0;
+    uint32_t release = releases ? importSyncobj(releaseFd) : 0;
+    /* Released whatever becomes of the frame. */
+    if (release) { frame->lease = lease(frame, release); }
+    valid = acquires == (acquire != 0) && releases == (release != 0);
+    /* A stream whose syncobjs import uses the sync device until it stops
+     * sending them or ends; the device is not opened for anything else. */
+    streamSyncobjs(receiver, acquire || release);
+    if (syncobjs) { stopUsingSyncDevice(); }
+
+    for (size_t i = 0; valid && i < h->planes; ++i) {
         h->plane[i].stride = le32toh(h->plane[i].stride);
         h->plane[i].offset = le32toh(h->plane[i].offset);
         /* Wayland compositors disconnect the entire client on out-of-bounds
@@ -428,13 +550,14 @@ int btrcDmaBufTake(BtrcDmaBufReceiver* receiver, BtrcDmaBufFrame* frame) {
         if (length >= 0) { lseek(frame->fd[i], 0, SEEK_SET); }
     }
     if (!valid) {
-        btrcDmaBufRelease(frame);
-        receiver->skipped = true;
-        return -1;
+        destroySyncobj(acquire);
+        return deliver(frame, false, true);
     }
-    /* A refused packet may have been the producer's previous successful
-     * send. Clear the hint on the next packet, before it enters read-ahead. */
-    if (receiver->skipped) { h->damageCount = 0; }
-    receiver->skipped = false;
-    return 1;
+    if (!acquire) { return deliver(frame, true, true); }
+    int acquired = await(receiver, frame, acquire);
+    if (acquired == 0) {
+        emptyFrame(frame);
+        return 0;
+    }
+    return deliver(frame, true, acquired == 1);
 }

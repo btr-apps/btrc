@@ -6967,6 +6967,7 @@ double btrcWebTelemetryGpuAllocatedMb(void) {
 }
 
 double btrcWebTelemetryMaxHitchMs(void) { return gWebTel.maxHitchMs; }
+uint64_t btrcWebTelemetryHitches8Ms(void) { return gWebTel.hitches8Ms; }
 uint64_t btrcWebTelemetryHitches16Ms(void) { return gWebTel.hitches16Ms; }
 uint64_t btrcWebTelemetryHitches33Ms(void) { return gWebTel.hitches33Ms; }
 uint64_t btrcWebTelemetryHitches100Ms(void) { return gWebTel.hitches100Ms; }

@@ -484,6 +484,7 @@ void btrcWebTelemetryRecordGpuMemory(uint64_t bytes);
 const char* btrcWebTelemetrySnapshotJson(void);
 bool btrcWebTelemetryWriteSnapshot(const char* path);
 double btrcWebTelemetryMaxHitchMs(void);
+uint64_t btrcWebTelemetryHitches8Ms(void);
 uint64_t btrcWebTelemetryHitches16Ms(void);
 uint64_t btrcWebTelemetryHitches33Ms(void);
 uint64_t btrcWebTelemetryHitches100Ms(void);

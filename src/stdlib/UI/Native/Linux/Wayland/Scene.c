@@ -1857,7 +1857,64 @@ static BtrcWaylandRect pixelArea(int left, int top, int right, int bottom, doubl
     return (BtrcWaylandRect){left / scale, top / scale, (right - left) / scale, (bottom - top) / scale};
 }
 
-bool btrcShimWindowDrawControls(BtrcShimWindow *window, unsigned char *rgba, int width, int height) {
+/* A picture whose pixels a capture source holds: on screen it is a child
+ * surface above the window. */
+static bool captured(const BtrcWaylandPlacement *p) {
+    const BtrcShimControl *c = p->control;
+    return c && c->type == PICTURE && !c->closed && !c->image && c->capture;
+}
+
+/* One captured picture and where the scene places it. */
+typedef struct {
+    const BtrcWaylandPlacement *placement;
+    BtrcWaylandCapturedPicture shot;
+} Captured;
+
+static void drawShot(BtrcShimWindow *window, const Captured *item, unsigned char *pixels, int width, int height, double scale, BtrcWaylandRect area) {
+    BtrcShimControl stand = *item->placement->control;
+    stand.image = item->shot.pixels;
+    stand.stride = item->shot.stride;
+    stand.width = item->shot.width;
+    stand.height = item->shot.height;
+    stand.layout = item->shot.layout;
+    BtrcWaylandPlacement placement = *item->placement;
+    placement.control = &stand;
+    draw(window, &placement, pixels, width, height, scale, area);
+}
+
+/* Reads every captured picture, then draws them over the controls in the
+ * compositor's order. False when a source fails. */
+static bool drawCapturedPictures(BtrcShimWindow *window, unsigned char *pixels, int width, int height, double scale, BtrcWaylandRect area) {
+    size_t count = 0;
+    for (size_t i = 0; i < window->visible.count; i++) { count += captured(&window->visible.items[i]); }
+    if (!count) { return true; }
+    Captured *items = calloc(count, sizeof *items);
+    if (!items) { return false; }
+    size_t taken = 0;
+    bool ok = true;
+    for (size_t i = 0; i < window->visible.count && ok; i++) {
+        const BtrcWaylandPlacement *p = &window->visible.items[i];
+        if (!captured(p)) { continue; }
+        BtrcShimControl *c = p->control;
+        BtrcWaylandCapturedPicture shot = {0};
+        enum BtrcWaylandCaptureResult result = c->capture(c->captureOwner, &shot);
+        if (result == BTRC_WL_CAPTURE_FAILED) { free(shot.pixels); ok = false; }
+        else if (result == BTRC_WL_CAPTURE_PIXELS && shot.pixels && shot.width > 0 && shot.height > 0) {
+            /* Insertion keeps equal keys in the scene's order. */
+            size_t at = taken++;
+            while (at > 0 && items[at - 1].shot.stacking > shot.stacking) { items[at] = items[at - 1]; at--; }
+            items[at] = (Captured){p, shot};
+        } else { free(shot.pixels); }
+    }
+    for (size_t i = 0; i < taken; i++) {
+        if (ok) { drawShot(window, &items[i], pixels, width, height, scale, area); }
+        free(items[i].shot.pixels);
+    }
+    free(items);
+    return ok;
+}
+
+static bool drawControls(BtrcShimWindow *window, unsigned char *rgba, int width, int height, bool capture) {
     size_t size;
     if (!rgba || !pixelSize(width, height, &size)) { return false; }
     if (!window->visible.count) { return true; }
@@ -1865,8 +1922,13 @@ bool btrcShimWindowDrawControls(BtrcShimWindow *window, unsigned char *rgba, int
     if (!overlay) { return false; }
     double scale = btrcWaylandWindowPixelDensity(window->native);
     BtrcWaylandRect area = pixelArea(0, 0, width, height, scale);
-    for (size_t i = 0; i < window->visible.count; i++) { draw(window, &window->visible.items[i], overlay, width, height, scale, area); }
-    for (size_t i = 0; i < size; i += 4) { over(rgba + i, overlay + i); }
+    for (size_t i = 0; i < window->visible.count; i++) {
+        if (!capture || !captured(&window->visible.items[i])) { draw(window, &window->visible.items[i], overlay, width, height, scale, area); }
+    }
+    bool drawn = !capture || drawCapturedPictures(window, overlay, width, height, scale, area);
+    if (drawn) {
+        for (size_t i = 0; i < size; i += 4) { over(rgba + i, overlay + i); }
+    }
     free(overlay);
     return drawn;
 }

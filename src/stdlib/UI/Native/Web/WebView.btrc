@@ -2376,6 +2376,9 @@ class WebTelemetryBridge implements IUITelemetryBridge {
 	/// Returns the longest main-thread hitch observed in milliseconds.
 	public double maxHitchMillis() { return btrcWebTelemetryMaxHitchMs(); }
 
+	/// Returns the count of hitches exceeding 8.33 ms (one 120 Hz display period).
+	public unsigned long long hitches8ms() { return (unsigned long long)btrcWebTelemetryHitches8Ms(); }
+
 	/// Returns the count of hitches exceeding 16.67 ms.
 	public unsigned long long hitches16ms() { return (unsigned long long)btrcWebTelemetryHitches16Ms(); }
 

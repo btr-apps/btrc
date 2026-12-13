@@ -182,6 +182,50 @@ interface IContinuousTransformHandler {
 	@ui void transform(ContinuousTransformFrame frame);
 }
 
+/// Bitmask flags selecting which continuous transforms a view's solver permits to combine.
+enum TransformCapability {
+	/// No continuous transforms enabled.
+	TRANSFORM_CAP_NONE = 0,
+	/// Horizontal translation (pan or horizontal scroll).
+	TRANSFORM_CAP_PAN_X = 1,
+	/// Vertical translation (pan or vertical scroll).
+	TRANSFORM_CAP_PAN_Y = 2,
+	/// Centroid- or cursor-anchored zoom (pinch, magnify, Primary+wheel).
+	TRANSFORM_CAP_ZOOM = 4,
+	/// Two-finger rotation (disabled by default across photo, grid, timeline and canvas views).
+	TRANSFORM_CAP_ROTATE = 8,
+	/// Post-lift momentum decay on pan and scroll.
+	TRANSFORM_CAP_PAN_MOMENTUM = 16,
+	/// Post-lift momentum decay on zoom (disabled by default: pinches stop dead on lift).
+	TRANSFORM_CAP_SCALE_MOMENTUM = 32
+};
+
+/// Standard gesture capability masks matching the cross-app gesture rulebook.
+class TransformCapabilities {
+	/// Photo viewer at fitted (1.0x) scale: pan/paging + dismiss + pinch zoom (5% cumulative deadzone); no rotation or momentum.
+	class int photoViewerFitted() {
+		return (int)TRANSFORM_CAP_PAN_X | (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM;
+	}
+
+	/// Photo viewer when zoomed in: simultaneous 2D pan + pinch zoom with pan momentum only; zoom stops dead on lift, no rotation.
+	class int photoViewerZoomed() {
+		return (int)TRANSFORM_CAP_PAN_X | (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM | (int)TRANSFORM_CAP_PAN_MOMENTUM;
+	}
+
+	/// Media grid: vertical scroll + pinch to scale tiles (5% cumulative deadzone) with scroll momentum only; no horizontal pan or rotation.
+	class int grid() {
+		return (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM | (int)TRANSFORM_CAP_PAN_MOMENTUM;
+	}
+
+	/// Timelines and canvases (BTRDAW, BTRGuitar, BTREmu): 2D pan/scroll + cursor-anchored zoom with pan momentum only; no rotation.
+	class int timeline() {
+		return (int)TRANSFORM_CAP_PAN_X | (int)TRANSFORM_CAP_PAN_Y | (int)TRANSFORM_CAP_ZOOM | (int)TRANSFORM_CAP_PAN_MOMENTUM;
+	}
+
+	/// Interactive 2D canvas preset: 2D pan/scroll + cursor-anchored zoom with pan momentum only; no rotation.
+	class int canvas() { return TransformCapabilities.timeline(); }
+}
+
 /// Unifies raw N-finger touch contacts, Wayland compositor gestures, trackpad scroll/magnify
 /// and mouse wheel input into one continuous zero-axis-lock `ContinuousTransformFrame` stream.
 ///
@@ -290,6 +334,41 @@ class ContinuousTransformSolver implements IViewTouchHandler, IViewTouchGestureH
 		if (minimumFingers < 1 || minimumFingers > 10) { throw "Continuous transform solver requires between 1 and 10 minimum fingers"; }
 		self._handler = handler;
 		self.minimumFingers = minimumFingers;
+	}
+
+	/// Creates a continuous transform solver configured with a `TransformCapability` bitmask preset.
+	class ContinuousTransformSolver withCapabilities(int capabilityMask, IContinuousTransformHandler? handler = null, int minimumFingers = 2) {
+		var solver = ContinuousTransformSolver(handler, minimumFingers);
+		solver.setCapabilities(capabilityMask);
+		return solver;
+	}
+
+	/// Applies a `TransformCapability` bitmask specifying which transforms may combine on this view.
+	public void setCapabilities(int capabilityMask) {
+		self.allowPanX = (capabilityMask & (int)TRANSFORM_CAP_PAN_X) != 0;
+		self.allowPanY = (capabilityMask & (int)TRANSFORM_CAP_PAN_Y) != 0;
+		self.allowZoom = (capabilityMask & (int)TRANSFORM_CAP_ZOOM) != 0;
+		self.allowRotate = (capabilityMask & (int)TRANSFORM_CAP_ROTATE) != 0;
+		self.allowPanMomentum = (capabilityMask & (int)TRANSFORM_CAP_PAN_MOMENTUM) != 0;
+		self.allowScaleMomentum = (capabilityMask & (int)TRANSFORM_CAP_SCALE_MOMENTUM) != 0;
+		if (!self.allowPanMomentum && !self.allowScaleMomentum) {
+			self.cancelMomentum();
+		} else {
+			if (!self.allowPanMomentum) { self._velX = 0.0; self._velY = 0.0; }
+			if (!self.allowScaleMomentum) { self._scaleVel = 0.0; }
+		}
+	}
+
+	/// Returns the active `TransformCapability` bitmask for this solver.
+	public int capabilities() {
+		int mask = (int)TRANSFORM_CAP_NONE;
+		if (self.allowPanX) { mask = mask | (int)TRANSFORM_CAP_PAN_X; }
+		if (self.allowPanY) { mask = mask | (int)TRANSFORM_CAP_PAN_Y; }
+		if (self.allowZoom) { mask = mask | (int)TRANSFORM_CAP_ZOOM; }
+		if (self.allowRotate) { mask = mask | (int)TRANSFORM_CAP_ROTATE; }
+		if (self.allowPanMomentum) { mask = mask | (int)TRANSFORM_CAP_PAN_MOMENTUM; }
+		if (self.allowScaleMomentum) { mask = mask | (int)TRANSFORM_CAP_SCALE_MOMENTUM; }
+		return mask;
 	}
 
 	/// Installs or clears the callback invoked for every emitted `ContinuousTransformFrame`.

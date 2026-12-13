@@ -1374,7 +1374,7 @@ double btrcShimWindowPixelDensity(BtrcShimWindow* window) { return btrcWinScale(
 /* The monitor's refresh rate, read from the display settings. */
 static LONG btrcWinReadRefreshRate(HWND handle) {
 	HMONITOR mon = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST);
-	if (mon == NULL) { return 60000; }
+	if (mon == NULL) { return 120000; }
 	MONITORINFOEXW info;
 	memset(&info, 0, sizeof(info));
 	info.cbSize = sizeof(info);
@@ -1386,7 +1386,7 @@ static LONG btrcWinReadRefreshRate(HWND handle) {
 			return (LONG)mode.dmDisplayFrequency * 1000;
 		}
 	}
-	return 60000;
+	return 120000;
 }
 
 /* Every frame asks, so the answer is the one kept for the window. */
@@ -1434,7 +1434,7 @@ static DWORD WINAPI btrcWinDisplayThread(LPVOID param) {
 		HRESULT hr = DwmFlush();
 		if (FAILED(hr)) {
 			int mhz = btrcShimWindowRefreshRateMillihertz(window);
-			DWORD waitMs = mhz > 0 ? (DWORD)(1000000 / mhz) : 16u;
+			DWORD waitMs = mhz > 0 ? (DWORD)(1000000 / mhz) : 8u;
 			if (waitMs < 4u) { waitMs = 4u; }
 			if (waitMs > 100u) { waitMs = 100u; }
 			if (WaitForSingleObject(window->displayStopEvent, waitMs) != WAIT_TIMEOUT) { break; }
@@ -1443,7 +1443,7 @@ static DWORD WINAPI btrcWinDisplayThread(LPVOID param) {
 		}
 		unsigned long long nowNs = btrcShimTicksNS();
 		int mhz = btrcShimWindowRefreshRateMillihertz(window);
-		if (mhz <= 0) { mhz = 60000; }
+		if (mhz <= 0) { mhz = 120000; }
 		unsigned long long periodNs = 1000000000000ULL / (unsigned long long)mhz;
 		double scale = window->handle != NULL ? btrcWinScale(window->handle) : 1.0;
 		window->displayFrameSeq += 1ULL;

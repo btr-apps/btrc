@@ -1,0 +1,212 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.System.Platform;
+import Library.Testing;
+import Library.UI.Fonts.Font;
+import Library.UI.Fonts.IFontFace;
+import Library.UI.Fonts.Raster;
+import Library.UI.Native.App;
+import Library.UI.Native.ContinuousGesture;
+import Library.UI.Native.MediaPagerInteraction;
+import Library.UI.Native.ViewportMetrics;
+
+class CountingFontFace implements IFontFace {
+	public int metricCalls = 0;
+	public int measureCalls = 0;
+	public int renderCalls = 0;
+
+	public FontMetrics metrics() {
+		self.metricCalls++;
+		return FontMetrics(12LL * 64LL, 16LL * 64LL);
+	}
+
+	public FontGlyph? glyph(int codepoint, bool render) {
+		if (render) { self.renderCalls++; }
+		else { self.measureCalls++; }
+		if (codepoint == 9999) { return null; }
+		var bmp = new Bytes();
+		if (render) {
+			bmp.push(255);
+			bmp.push(128);
+			bmp.push(128);
+			bmp.push(255);
+			return FontGlyph(8LL * 64LL, 1, 2, 2, 2, 2, FONT_PIXEL_GRAY, 256, bmp);
+		}
+		return FontGlyph(8LL * 64LL, 1, 2, 0, 0, 0, FONT_PIXEL_UNSUPPORTED, 0, bmp);
+	}
+}
+
+class TransformProbe implements IContinuousTransformHandler {
+	public int frames = 0;
+	public double totalDx = 0.0;
+	public double totalDy = 0.0;
+	public double scaleProduct = 1.0;
+	public double totalRot = 0.0;
+	public int momentumFrames = 0;
+
+	@ui
+	public void transform(ContinuousTransformFrame frame) {
+		self.frames++;
+		self.totalDx += frame.deltaX;
+		self.totalDy += frame.deltaY;
+		self.scaleProduct *= frame.scaleFactor;
+		self.totalRot += frame.rotationRadians;
+		if (frame.isMomentum) { self.momentumFrames++; }
+	}
+}
+
+void verifyControlMetrics() {
+	Expect.isTrue(ControlMetrics.minimumHitTargetForPlatform("macOS") == 28.0, "macOS HIG minimum 28 pt");
+	Expect.isTrue(ControlMetrics.minimumHitTargetForPlatform("Linux") == 34.0, "Linux minimum 34 px");
+	Expect.isTrue(ControlMetrics.minimumHitTargetForPlatform("Windows") == 40.0, "Windows Fluent minimum 40 epx");
+	Expect.isTrue(ControlMetrics.minimumHitTargetForPlatform("iOS") == 44.0, "iOS minimum 44 pt");
+	Expect.isTrue(ControlMetrics.minimumHitTargetForPlatform("Web") == 44.0, "Web minimum 44 CSS px");
+	Expect.isTrue(ControlMetrics.minimumHitTargetForPlatform("Android") == 48.0, "Android minimum 48 dp");
+	Expect.isTrue(ControlMetrics.minimumHitTarget() == ControlMetrics.minimumHitTargetForPlatform(Platform.osName()), "current platform matches table");
+
+	var desk = ViewportMetrics(1440.0, 900.0, 2.0, INPUT_MODALITY_POINTER);
+	Expect.isTrue(desk.minHitTargetPt() == ControlMetrics.minimumHitTarget(), "pointer viewport uses platform minimum");
+	var phone = ViewportMetrics(390.0, 844.0, 3.0, INPUT_MODALITY_TOUCH);
+	Expect.isTrue(phone.minHitTargetPt() >= 44.0, "touch viewport enforces at least 44 pt");
+}
+
+void verifyGestureCapabilities() {
+	var probe = TransformProbe();
+	var grid = ContinuousTransformSolver.withCapabilities(TransformCapabilities.grid(), probe);
+	Expect.intEq(grid.capabilities(), TransformCapabilities.grid(), "grid capability mask roundtrips");
+	Expect.isFalse(grid.allowPanX, "grid forbids horizontal pan");
+	Expect.isTrue(grid.allowPanY && grid.allowZoom && grid.allowPanMomentum, "grid enables vertical scroll, zoom, scroll momentum");
+	Expect.isFalse(grid.allowRotate || grid.allowScaleMomentum, "grid forbids rotation and zoom momentum");
+
+	var tl = ContinuousTransformSolver.withCapabilities(TransformCapabilities.timeline(), probe);
+	Expect.intEq(tl.capabilities(), TransformCapabilities.canvas(), "timeline and canvas share preset");
+	Expect.isTrue(tl.allowPanX && tl.allowPanY && tl.allowZoom && tl.allowPanMomentum, "timeline enables pan, zoom, pan momentum");
+	Expect.isFalse(tl.allowRotate || tl.allowScaleMomentum, "timeline forbids rotation and zoom momentum");
+
+	var fitted = ContinuousTransformSolver.withCapabilities(TransformCapabilities.photoViewerFitted(), probe);
+	Expect.isFalse(fitted.allowPanMomentum || fitted.allowScaleMomentum || fitted.allowRotate, "fitted photo disables momentum and rotation");
+
+	/* Grid raw two-finger stroke: panX masked out, panY kept, sub-5% wobble does not zoom,
+	 * and trailing macOS scroll momentum after lift is suppressed. */
+	var p1 = TransformProbe();
+	var s = ContinuousTransformSolver.withCapabilities(TransformCapabilities.grid(), p1);
+	s.setViewportSize(1000.0, 800.0);
+	Vector<AppTouch> startContacts = [
+		AppTouch(1LL, APP_TOUCH_BEGAN, 0.4, 0.5, 400.0, 400.0, APP_TOUCH_DIRECT),
+		AppTouch(2LL, APP_TOUCH_BEGAN, 0.6, 0.5, 600.0, 400.0, APP_TOUCH_DIRECT)
+	];
+	s.touches(AppTouchEvent(1.000, startContacts, 1000.0, 800.0));
+	Vector<AppTouch> moveContacts = [
+		AppTouch(1LL, APP_TOUCH_MOVED, 0.45, 0.55, 450.0, 440.0, APP_TOUCH_DIRECT),
+		AppTouch(2LL, APP_TOUCH_MOVED, 0.653, 0.55, 653.0, 440.0, APP_TOUCH_DIRECT)
+	];
+	s.touches(AppTouchEvent(1.016, moveContacts, 1000.0, 800.0));
+	Expect.isTrue(Math.fabs(p1.totalDx) < 0.0001, "grid suppresses horizontal pan delta");
+	Expect.isTrue(p1.totalDy > 35.0, "grid delivers vertical pan delta");
+	Expect.isTrue(Math.fabs(p1.scaleProduct - 1.0) < 0.0001, "sub-5% spread wobble stays inside cumulative deadzone");
+	Expect.isTrue(Math.fabs(p1.totalRot) < 0.0001, "rotation disabled by default");
+
+	Vector<AppTouch> liftContacts = [];
+	s.touches(AppTouchEvent(1.032, liftContacts, 1000.0, 800.0));
+	int framesAfterLift = p1.frames;
+	/* Trailing OS scroll momentum immediately after raw touch lift must be suppressed. */
+	s.scroll(AppScrollEvent(0.0, 25.0, 500.0, 400.0, true, APP_SCROLL_NONE, APP_SCROLL_CHANGED, null));
+	Expect.intEq(p1.frames, framesAfterLift, "trailing macOS scroll momentum dropped after raw multi-touch");
+}
+
+void verifyPagerStateAndZoomGlide() {
+	var pager = MediaPagerInteraction();
+	pager.open(0, 5, 1.25);
+	Expect.isTrue(pager.pagerPhase() == PAGER_IDLE, "starts idle");
+	Expect.isTrue(Math.fabs(pager.pageOffset(1000.0)) < 0.0001, "starts at offset 0.0");
+
+	/* Swipe left past commit threshold and verify pageOffset continuity across commitPage. */
+	pager.scroll(AppScrollEvent(0.0, 0.0, 500.0, 400.0, true, APP_SCROLL_BEGAN, APP_SCROLL_NONE, null), 1.0, 1000.0, 800.0, 0.0);
+	Expect.isTrue(pager.pagerPhase() == PAGER_DRAGGING, "swipe enters dragging phase");
+	for (int i = 1; i <= 10; i++) {
+		pager.scroll(AppScrollEvent(-60.0, 0.0, 500.0, 400.0, true, APP_SCROLL_CHANGED, APP_SCROLL_NONE, null), 1.0, 1000.0, 800.0, 8.0 * (double)i);
+	}
+	double offsetBeforeCommit = pager.pageOffset(1000.0);
+	Expect.isTrue(offsetBeforeCommit > 0.5 && offsetBeforeCommit < 0.7, "fractional offset reflects live drag");
+	pager.scroll(AppScrollEvent(0.0, 0.0, 500.0, 400.0, true, APP_SCROLL_ENDED, APP_SCROLL_NONE, null), 1.0, 1000.0, 800.0, 88.0);
+	Expect.intEq(pager.index, 1, "release commits page 1");
+	Expect.isTrue(pager.pagerPhase() == PAGER_SETTLING, "post-commit enters settling phase");
+	double offsetAfterCommit = pager.pageOffset(1000.0);
+	Expect.isTrue(Math.fabs(offsetAfterCommit - offsetBeforeCommit) < 0.0001, "pageOffset is continuous across commit boundary");
+
+	double t = 88.0;
+	for (int f = 0; f < 40 && pager.pagerPhase() != PAGER_IDLE; f++) {
+		t += 16.0;
+		pager.tick(t, 1000.0, 800.0);
+	}
+	Expect.isTrue(pager.pagerPhase() == PAGER_IDLE, "settles back to idle");
+	Expect.isTrue(Math.fabs(pager.pageOffset(1000.0) - 1.0) < 0.0001, "settles cleanly at pageOffset 1.0");
+
+	/* Pinch zoom enters PAGER_ZOOMING, then zoomed pan fling glides while zoom stays dead still. */
+	pager.magnify(AppMagnifyEvent(Math.logDouble(2.5), 500.0, 400.0, APP_GESTURE_BEGAN), 1.0, 1000.0, 800.0, t);
+	Expect.isTrue(pager.pagerPhase() == PAGER_ZOOMING, "magnify enters zooming phase");
+	pager.magnify(AppMagnifyEvent(0.0, 500.0, 400.0, APP_GESTURE_ENDED), 1.0, 1000.0, 800.0, t + 16.0);
+	double zoomedScale = pager.zoom;
+	Expect.isTrue(zoomedScale > 2.0, "zoomed past 2x");
+
+	/* Fling pan while zoomed: zoom must not drift, pan must glide after lift and settle inside bounds. */
+	t += 32.0;
+	pager.pointerDown(500.0, 400.0, 1000.0, 800.0, t);
+	for (int s = 1; s <= 5; s++) {
+		t += 8.0;
+		pager.pointerMove(500.0 + (double)(s * 24), 400.0, 1000.0, 800.0, t);
+	}
+	double xAtLift = pager.x;
+	pager.pointerUp(1000.0, 800.0, t + 4.0, false);
+	Expect.isTrue(pager.pagerPhase() == PAGER_SETTLING, "zoomed fling enters settling/glide phase");
+	t += 16.0;
+	pager.tick(t, 1000.0, 800.0);
+	Expect.isTrue(pager.x > xAtLift + 5.0, "zoomed pan glides forward after lift");
+	Expect.isTrue(Math.fabs(pager.zoom - zoomedScale) < 0.0001, "zoom stops dead on lift (zero scale momentum)");
+	for (int f = 0; f < 160 && pager.pagerPhase() != PAGER_IDLE; f++) {
+		t += 16.0;
+		pager.tick(t, 1000.0, 800.0);
+	}
+	Expect.isTrue(pager.pagerPhase() == PAGER_IDLE, "zoomed glide settles back to idle");
+	var geom = pager.geometry(1000.0, 800.0);
+	Expect.isTrue(pager.x <= geom.limitX + 0.5 && pager.x >= -geom.limitX - 0.5, "settled pan stays within bounds");
+}
+
+void verifyFontGlyphCache() {
+	var face = CountingFontFace();
+	var font = Font(face);
+	var m1 = font.metrics();
+	var m2 = font.metrics();
+	Expect.intEq(face.metricCalls, 1, "metrics cached after first query");
+	Expect.isTrue(m1.heightFixed() == m2.heightFixed(), "cached metrics identical");
+
+	int w = GUIRaster.fontWidth(font, "AAAAABBBBB");
+	Expect.intEq(w, 80, "measured width for 10 glyphs");
+	Expect.intEq(face.measureCalls, 2, "measure cache deduplicates repeated characters");
+	Expect.intEq(face.renderCalls, 0, "measure does not rasterize");
+
+	var surface = Surface(120, 32);
+	surface.setFont(font);
+	surface.text(4, 4, "AAAAABBBBB", RGBA(255, 255, 255), 1);
+	Expect.intEq(face.renderCalls, 2, "render cache deduplicates repeated rasterizations");
+
+	/* Measure query for already-rendered codepoint reuses rendered slot without another face call. */
+	var gA = font.glyph(65, false);
+	Expect.isTrue(gA != null && gA.advanceFixed() == 8LL * 64LL, "rendered cache satisfies measure query");
+	Expect.intEq(face.measureCalls, 2, "no extra measure call for cached rendered glyph");
+
+	/* Missing glyph returns null and is cached too. */
+	Expect.isTrue(font.glyph(9999, true) == null, "missing glyph returns null");
+	Expect.isTrue(font.glyph(9999, true) == null, "second missing lookup stays null");
+	Expect.intEq(face.renderCalls, 3, "missing glyph lookup cached after first miss");
+}
+
+int main() {
+	verifyControlMetrics();
+	verifyGestureCapabilities();
+	verifyPagerStateAndZoomGlide();
+	verifyFontGlyphCache();
+	printf("PASS: UIPlatformFoundations\n");
+	return 0;
+}

@@ -1142,9 +1142,9 @@ public final class Shim {
 
     static int windowRefreshRateMillihertz(final int id) {
         Display d = activeDisplay();
-        if (d == null) { return 60000; }
+        if (d == null) { return 120000; }
         float hz = d.getRefreshRate();
-        return hz > 1.0f ? Math.round(hz * 1000.0f) : 60000;
+        return hz > 1.0f ? Math.round(hz * 1000.0f) : 120000;
     }
 
     static long windowDisplayId(final int id) {
@@ -1228,7 +1228,7 @@ public final class Shim {
                             return;
                         }
                         int refreshMhz = windowRefreshRateMillihertz(id);
-                        if (refreshMhz <= 0) { refreshMhz = 60000; }
+                        if (refreshMhz <= 0) { refreshMhz = 120000; }
                         long periodNs = 1000000000000L / (long)refreshMhz;
                         window.displayFrameSeq += 1L;
                         pushDisplayFrame(id, frameTimeNanos, frameTimeNanos + periodNs, refreshMhz, (double)density, window.displayFrameSeq);

@@ -91,7 +91,7 @@ class MacOSActivation {
 
 /* Native quit captures a reversible group. Returning Cancel keeps AppKit
  * from exiting before the ordinary UI turn resolves it and runs shutdown. */
-class MacOSApplicationEvents implements IAppKitApplicationEvents, IAppKitNotificationObserver, IMacOSRunLoopFailure, IScopeRetirer {
+class MacOSApplicationEvents implements IAppKitApplicationEvents, IAppKitNotificationObserver, IMacOSRunLoopFailure, IMacOSRunLoopTurn, IScopeRetirer {
 	public bool quitRequested = false;
 	public bool loopActive = false;
 	private MacOSApplicationExecutor _executor;
@@ -119,6 +119,11 @@ class MacOSApplicationEvents implements IAppKitApplicationEvents, IAppKitNotific
 	}
 
 	public void invoke(NSNotification notification) {
+		if (!self.loopActive) { return; }
+		self.serviceTurn();
+	}
+
+	public void serviceDirectTurn() {
 		if (!self.loopActive) { return; }
 		self.serviceTurn();
 	}
@@ -512,6 +517,7 @@ class MacOSApplication implements IMacOSApplication {
 		try {
 			btrc_register_ui_destructor_dispatcher(MacOSApplication.dispatchUiDestroy, btrc_current_thread_token());
 			self._signal.subscribe(self._events, self._callbacks, self._events);
+			self._signal.setDirectTurn(self._events);
 			if (Environment.has("BTRC_DRIVER_SOCK") || Environment.has("BTRC_DRIVER_ADDR")) {
 				var driverHost = MacOSDriverHost(self);
 				if (UIAppDriver.configureFromEnvironment(driverHost)) {

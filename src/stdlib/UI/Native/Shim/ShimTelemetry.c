@@ -2110,6 +2110,13 @@ double btrcShimTelemetryMaxHitchMs(void) {
 	return pending > v ? pending : v;
 }
 
+uint64_t btrcShimTelemetryHitches8Ms(void) {
+	btrcShimMutexLock(&gTel.lock);
+	uint64_t v = gTel.hitches8Ms;
+	btrcShimMutexUnlock(&gTel.lock);
+	return v + (btrcShimLivePendingHitchMs() >= (1000.0 / 120.0) ? 1ULL : 0ULL);
+}
+
 uint64_t btrcShimTelemetryHitches16Ms(void) {
 	btrcShimMutexLock(&gTel.lock);
 	uint64_t v = gTel.hitches16Ms;

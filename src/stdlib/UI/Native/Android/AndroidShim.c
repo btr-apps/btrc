@@ -548,11 +548,11 @@ int btrcShimWindowPixelHeight(BtrcShimWindow* window) {
 double btrcShimWindowPixelDensity(BtrcShimWindow* window) { (void)window; return btrcAndroidDensity(); }
 
 int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window) {
-	if (!btrcAndroidShim) { return 60000; }
+	if (!btrcAndroidShim) { return 120000; }
 	BTRC_ANDROID_CALL(env, "windowRefreshRateMillihertz", "(I)I");
 	jint mhz = (*env)->CallStaticIntMethod(env, btrcAndroidShim, method, (jint)(window ? window->id : 0u));
 	BTRC_ANDROID_DONE(env);
-	return mhz > 0 ? (int)mhz : 60000;
+	return mhz > 0 ? (int)mhz : 120000;
 }
 
 long long btrcShimWindowDisplayId(BtrcShimWindow* window) {

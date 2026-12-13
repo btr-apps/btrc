@@ -1,5 +1,11 @@
 # Library.UI.Canvas
 
+> **Proof renderer only.** The GPU UI engine (`Library.UI.Render` / `UISurface`
+> over `Library.UI.Layout`) and `Library.UI.Native` supersede this package for
+> production applications. `UIRenderer.render` allocates on every render and is
+> kept as a deterministic test oracle, not a production surface; do not build
+> new application UI on `Library.UI.Canvas`.
+
 `Library.UI.Canvas` is a declarative element tree with deterministic layout,
 backend-neutral semantics, `UIEvent` messages and a proof raster. It holds no
 platform handles and has no presentation host: no GPU painter, window or
