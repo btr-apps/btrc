@@ -3,9 +3,11 @@
 //!
 //! The thread that opens a `BackgroundJobExecutor` is its owner, and every
 //! call but `open` must come from it; from another thread, a call that
-//! returns a result gets `NOT_OWNER`. The executor runs 1 to 16 workers and
-//! holds at most a fixed number of jobs (1 to 4096): queued, running, or
-//! finished and not yet claimed. A job is a `BackgroundJobWork` object holding its data, a
+//! returns a result gets `NOT_OWNER`. The executor runs 1 to 256 workers and
+//! holds up to its configured positive job capacity: queued, running, or
+//! finished and not yet claimed. Free slots are tracked in an O(1) ring, and
+//! `BackgroundJobWindow` streams arbitrarily large workloads through a small
+//! bounded in-flight window. A job is a `BackgroundJobWork` object holding its data, a
 //! `BackgroundJobAction` function that a worker calls with it, and a
 //! `BackgroundJobGeneration` that groups it with related jobs. The owner
 //! claims finished jobs with `poll`, which never waits, or `awaitCompletion`,
@@ -113,7 +115,7 @@ enum BackgroundJobsOpenKind {
 ///     if (opened.kind != BACKGROUND_JOBS_OPENED || executor == null) { return 1; }
 ///     executor.close(BACKGROUND_JOBS_CANCEL_PENDING);
 ///     bool refused = false;
-///     try { BackgroundJobExecutor.open(2, 100000); } catch (string message) { refused = message.contains("4096"); }
+///     try { BackgroundJobExecutor.open(2, 0); } catch (string message) { refused = message.contains("positive"); }
 ///     if (!refused) { return 1; }
 class BackgroundJobsOpen {
 	/// Whether the executor opened, and if not why.
@@ -901,6 +903,7 @@ class BackgroundJobQueue implements INativeWorkerBody {
 	private bool conditionReady;
 	private bool finishedReady;
 	private Vector<BackgroundJobSlot> slots;
+	private BackgroundJobRing freeSlots;
 	private BackgroundJobRing pending;
 	private BackgroundJobRing completed;
 	private unsigned long long nextSequence;
@@ -935,6 +938,7 @@ class BackgroundJobQueue implements INativeWorkerBody {
 		self.conditionReady = false;
 		self.finishedReady = false;
 		self.slots = [];
+		self.freeSlots = BackgroundJobRing(capacity);
 		self.pending = BackgroundJobRing(capacity);
 		self.completed = BackgroundJobRing(capacity);
 		self.nextSequence = 1ULL;
@@ -953,7 +957,7 @@ class BackgroundJobQueue implements INativeWorkerBody {
 		self.completionDelivery.init(0);
 		self.completionEpoch = 0ULL;
 		self.completionCancelling.init(false);
-		if (!self.pending.opened() || !self.completed.opened()) { return; }
+		if (!self.freeSlots.opened() || !self.pending.opened() || !self.completed.opened()) { return; }
 		self.mutex = btrcSyncMutexAlloc();
 		self.available = btrcSyncCondAlloc();
 		self.finished = btrcSyncCondAlloc();
@@ -965,7 +969,11 @@ class BackgroundJobQueue implements INativeWorkerBody {
 		self.conditionReady = true;
 		if (btrcSyncCondInit(self.finished) != 0) { return; }
 		self.finishedReady = true;
-		for (int index = 0; index < capacity; index++) { self.slots.push(BackgroundJobSlot()); }
+		self.slots.reserve(capacity);
+		for (int index = 0; index < capacity; index++) {
+			self.slots.push(BackgroundJobSlot());
+			self.freeSlots.push(index);
+		}
 		self.initStatus = QUEUE_INIT_READY;
 	}
 
@@ -1156,18 +1164,21 @@ class BackgroundJobQueue implements INativeWorkerBody {
 		if (self.closing) { outcome = 2; }
 		else if (self.nextSequence == 0ULL) { outcome = 3; }
 		else {
-			for (int index = 0; index < self.slots.length; index++) {
+			int index = self.freeSlots.pop();
+			if (index >= 0) {
 				BackgroundJobSlot slot = self.slots.get(index);
-				if (slot.state != BACKGROUND_SLOT_FREE) { continue; }
 				unsigned long long sequence = self.nextSequence;
 				slot.prepare(sequence, generation, work, action);
-				if (!self.pending.push(index)) { slot.clear(); break; }
-				self.nextSequence = sequence + 1ULL;
-				self.outstandingCount++;
-				ticket = BackgroundJobTicket(sequence, generation);
-				outcome = 0;
-				btrcSyncCondSignal(self.available);
-				break;
+				if (!self.pending.push(index)) {
+					slot.clear();
+					self.freeSlots.push(index);
+				} else {
+					self.nextSequence = sequence + 1ULL;
+					self.outstandingCount++;
+					ticket = BackgroundJobTicket(sequence, generation);
+					outcome = 0;
+					btrcSyncCondSignal(self.available);
+				}
 			}
 		}
 		btrcSyncMutexUnlock(self.mutex);
@@ -1239,6 +1250,7 @@ class BackgroundJobQueue implements INativeWorkerBody {
 		BackgroundJobSlot slot = self.slots.get(index);
 		BackgroundJobCompletion completion = slot.completion();
 		slot.clear();
+		self.freeSlots.push(index);
 		self.outstandingCount--;
 		bool deliver = self.stageCompletionReady();
 		btrcSyncMutexUnlock(self.mutex);
@@ -1263,6 +1275,7 @@ class BackgroundJobQueue implements INativeWorkerBody {
 				BackgroundJobSlot slot = self.slots.get(index);
 				BackgroundJobCompletion completion = slot.completion();
 				slot.clear();
+				self.freeSlots.push(index);
 				self.outstandingCount--;
 				bool deliver = self.stageCompletionReady();
 				btrcSyncMutexUnlock(self.mutex);
@@ -1354,6 +1367,7 @@ class BackgroundJobQueue implements INativeWorkerBody {
 		if (!self.retired) {
 			self.retired = true;
 			self.finalizer = null;
+			self.freeSlots.clear();
 			self.pending.clear();
 			self.completed.clear();
 			if (self.completionWake != null) { self.completionWake(self.completionContext, false); }
@@ -1454,19 +1468,18 @@ class BackgroundJobExecutor {
 
 	/// Starts an executor whose owner is the calling thread.
 	///
-	/// @param workerCount the number of worker threads, 1 to 16
-	/// @param capacity the most jobs outstanding at once, 1 to 4096: queued,
-	/// running, or finished and unclaimed
+	/// @param workerCount the number of worker threads, 1 to 256
+	/// @param capacity the most jobs outstanding at once (any positive integer):
+	/// queued, running, or finished and unclaimed
 	/// @returns the result: `BACKGROUND_JOBS_OPENED` with the executor;
 	/// `BACKGROUND_JOBS_OPEN_OOM` or
 	/// `BACKGROUND_JOBS_OPEN_THREAD_FAILED` when memory, a thread or a
 	/// synchronization object could not be had, the latter with the executor
 	/// and "partial worker startup requires close retry" when the workers
 	/// already started could not be stopped
-	/// @throws when the worker count or capacity is out of range. A caller
-	/// that sizes the queue to its item count must cap it instead: the
-	/// executor bounds outstanding work, and admission beyond it is the
-	/// caller's (or `TaskScheduler`'s) job
+	/// @throws when `workerCount` is outside 1..256 or `capacity <= 0`. For very
+	/// large scans, pair a modest bounded capacity with `BackgroundJobWindow`
+	/// (or `TaskScheduler`) to keep memory bounded to the active in-flight window.
 	class BackgroundJobsOpen open(int workerCount, int capacity) { return BackgroundJobExecutor.openWithPolicy(workerCount, capacity, true); }
 
 	/// Starts a single worker and installs cleanup before its first job.
@@ -1477,7 +1490,7 @@ class BackgroundJobExecutor {
 	/// queue, rejected submission or cancellation cannot displace it. If no
 	/// thread could start there is no callback.
 	///
-	/// @param capacity the number of outstanding jobs, 1 to 4096
+	/// @param capacity the number of outstanding jobs (any positive integer)
 	/// @param finalizer worker-local cleanup, including for an unused worker
 	/// @returns what `open(1, capacity)` returns, or `BACKGROUND_JOBS_OPEN_INVALID`
 	/// for a missing finalizer
@@ -1488,15 +1501,15 @@ class BackgroundJobExecutor {
 
 	/// Starts a shared executor callable from any thread (multi-producer / multi-consumer).
 	///
-	/// @param workerCount the number of worker threads, 1 to 16
-	/// @param capacity the most jobs outstanding at once, 1 to 4096
+	/// @param workerCount the number of worker threads, 1 to 256
+	/// @param capacity the most jobs outstanding at once (any positive integer)
 	/// @returns the result, as `open` returns it
-	/// @throws when the worker count or capacity is out of range
+	/// @throws when `workerCount` is outside 1..256 or `capacity <= 0`
 	class BackgroundJobsOpen openShared(int workerCount, int capacity) { return BackgroundJobExecutor.openWithPolicy(workerCount, capacity, false); }
 
 	private class BackgroundJobsOpen openWithPolicy(int workerCount, int capacity, bool ownerBound, IBackgroundJobFinalizer? finalizer = null) {
-		if (workerCount <= 0 || workerCount > 16 || capacity <= 0 || capacity > 4096) {
-			throw f"BackgroundJobExecutor needs 1 to 16 workers and a capacity of 1 to 4096 jobs, not {workerCount} workers and {capacity} jobs";
+		if (workerCount <= 0 || workerCount > 256 || capacity <= 0) {
+			throw f"BackgroundJobExecutor needs 1 to 256 workers and a positive capacity, not {workerCount} workers and {capacity} jobs";
 		}
 		BackgroundJobQueue queue = BackgroundJobQueue(capacity, finalizer);
 		if (queue.status() == QUEUE_INIT_OOM) { return BackgroundJobsOpen.OutOfMemory("background job initialization failed"); }
@@ -1917,4 +1930,118 @@ class BackgroundJobProducer {
 
 	/// Queues a job from any thread.
 	public BackgroundJobSubmit submit(BackgroundJobGeneration generation, BackgroundJobWork work, BackgroundJobAction action) { return self.executor.submitShared(generation, work, action); }
+}
+
+/// Cursor supplying work items on demand for a bounded `BackgroundJobWindow`.
+interface IBackgroundWorkSource {
+	/// Returns the next `BackgroundJobWork` item to submit, or null when no
+	/// more items remain in the current scan or priority window.
+	BackgroundJobWork? nextWork();
+}
+
+/// Receiver invoked on the owner thread as each job in a `BackgroundJobWindow` completes.
+interface IBackgroundWindowConsumer {
+	/// Handles one completed job returned by `BackgroundJobExecutor.poll`.
+	void onJobCompleted(BackgroundJobCompletion completion);
+}
+
+/// Drives an arbitrarily large cursor (`IBackgroundWorkSource`) through a
+/// bounded in-flight window on a `BackgroundJobExecutor` without sizing queue
+/// capacity to the total workload.
+class BackgroundJobWindow {
+	private BackgroundJobExecutor _executor;
+	private BackgroundJobGeneration _generation;
+	private BackgroundJobAction _action;
+	private IBackgroundWorkSource _source;
+	private IBackgroundWindowConsumer? _consumer;
+	private int _maxInFlight;
+	private int _inFlight = 0;
+	private long long _submitted = 0LL;
+	private long long _completed = 0LL;
+	private bool _sourceExhausted = false;
+	private BackgroundJobWork? _staged = null;
+
+	/// Creates a sliding in-flight window bound to `executor`.
+	///
+	/// @param executor open `BackgroundJobExecutor`
+	/// @param generation initial generation tagging submitted jobs
+	/// @param action worker action invoked for each pulled `BackgroundJobWork`
+	/// @param source cursor yielding work items on demand
+	/// @param maxInFlight maximum concurrent in-flight jobs kept queued/running
+	/// @param consumer optional callback notified on each claimed completion
+	public BackgroundJobWindow(BackgroundJobExecutor executor, BackgroundJobGeneration generation, BackgroundJobAction action, IBackgroundWorkSource source, int maxInFlight = 64, IBackgroundWindowConsumer? consumer = null) {
+		self._executor = executor;
+		self._generation = generation;
+		self._action = action;
+		self._source = source;
+		self._consumer = consumer;
+		self._maxInFlight = maxInFlight < 1 ? 1 : maxInFlight;
+	}
+
+	/// Number of jobs currently queued, running, or awaiting claim in this window.
+	public int inFlight() { return self._inFlight; }
+
+	/// Total jobs submitted across this window's lifetime.
+	public long long submittedCount() { return self._submitted; }
+
+	/// Total jobs completed and claimed across this window's lifetime.
+	public long long completedCount() { return self._completed; }
+
+	/// True when the source is exhausted and every submitted job has been claimed.
+	public bool isFinished() { return self._sourceExhausted && self._staged == null && self._inFlight == 0; }
+
+	/// Cancels the active generation and switches to a new generation and work cursor.
+	///
+	/// @param nextGeneration new generation token for subsequent jobs
+	/// @param nextSource replacement work cursor
+	public void reset(BackgroundJobGeneration nextGeneration, IBackgroundWorkSource nextSource) {
+		self._executor.cancelGeneration(self._generation);
+		self._generation = nextGeneration;
+		self._source = nextSource;
+		self._staged = null;
+		self._sourceExhausted = false;
+	}
+
+	/// Non-blocking owner-thread pump: claims up to `maxCompletions` finished
+	/// jobs and refills the in-flight window up to `maxInFlight`.
+	///
+	/// @param maxCompletions upper bound on completions drained per call
+	/// @returns number of completions claimed during this call
+	public int pump(int maxCompletions = 64) {
+		int claimed = 0;
+		int limit = maxCompletions < 1 ? 1 : maxCompletions;
+		while (claimed < limit) {
+			var polled = self._executor.poll();
+			if (polled.kind != BACKGROUND_JOB_POLL_READY || polled.completion == null) { break; }
+			if (self._inFlight > 0) { self._inFlight--; }
+			self._completed++;
+			claimed++;
+			var consumer = self._consumer;
+			if (consumer != null) { consumer.onJobCompleted(polled.completion); }
+		}
+		while (self._inFlight < self._maxInFlight) {
+			BackgroundJobWork? next = self._staged;
+			if (next == null) {
+				if (self._sourceExhausted) { break; }
+				next = self._source.nextWork();
+				if (next == null) {
+					self._sourceExhausted = true;
+					break;
+				}
+			}
+			self._staged = null;
+			var sub = self._executor.submit(self._generation, next, self._action);
+			if (sub.kind == BACKGROUND_JOB_SUBMITTED) {
+				self._inFlight++;
+				self._submitted++;
+			} else if (sub.kind == BACKGROUND_JOB_SUBMIT_QUEUE_FULL) {
+				self._staged = next;
+				break;
+			} else {
+				self._sourceExhausted = true;
+				break;
+			}
+		}
+		return claimed;
+	}
 }

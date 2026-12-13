@@ -240,3 +240,106 @@ int main() {
     ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
     assert ran.returncode == 0, ran.stdout + ran.stderr
 
+
+def test_background_job_executor_large_capacity_and_sliding_window(tmp_path: Path) -> None:
+    """btrphoto#2: BackgroundJobExecutor has no 4096 cap, uses O(1) free-slot ring, and streams via BackgroundJobWindow."""
+    source = tmp_path / "BackgroundJobScaleCheck.btrc"
+    source.write_text(
+        """
+import Library.Core.Time.Timer;
+import Library.System.Concurrency;
+
+class ItemWork extends BackgroundJobWork {
+    public int value;
+    public int result = 0;
+    public ItemWork(int value) { self.value = value; }
+}
+
+BackgroundJobCompletionKind doubleValue(BackgroundJobWork work, BackgroundJobCancellation cancellation) {
+    ItemWork item = (ItemWork)work;
+    if (cancellation.requested()) { return BACKGROUND_JOB_CANCELLED; }
+    item.result = item.value * 2;
+    return BACKGROUND_JOB_COMPLETED;
+}
+
+class RangeSource implements IBackgroundWorkSource {
+    private int _next = 0;
+    private int _limit;
+    public RangeSource(int limit) { self._limit = limit; }
+    public BackgroundJobWork? nextWork() {
+        if (self._next >= self._limit) { return null; }
+        int v = self._next;
+        self._next++;
+        return ItemWork(v);
+    }
+}
+
+class SumConsumer implements IBackgroundWindowConsumer {
+    public long long sum = 0LL;
+    public int count = 0;
+    public SumConsumer() {}
+    public void onJobCompleted(BackgroundJobCompletion completion) {
+        if (completion.kind == BACKGROUND_JOB_COMPLETED) {
+            ItemWork item = (ItemWork)completion.work();
+            self.sum += (long long)item.result;
+            self.count++;
+        }
+    }
+}
+
+int main() {
+    bool threwZero = false;
+    try { BackgroundJobExecutor.open(2, 0); } catch (string msg) { threwZero = msg.contains("positive"); }
+    if (!threwZero) { return 1; }
+
+    /* 1. Large capacity (> 4096) opens and submits in O(1) without rejecting. */
+    var bigOpen = BackgroundJobExecutor.open(2, 12000);
+    if (bigOpen.kind != BACKGROUND_JOBS_OPENED || bigOpen.executor == null) { return 2; }
+    var big = bigOpen.executor;
+    var gen = BackgroundJobGeneration(1ULL);
+    for (int i = 0; i < 6000; i++) {
+        var sub = big.submit(gen, ItemWork(i), doubleValue);
+        if (sub.kind != BACKGROUND_JOB_SUBMITTED) { return 3; }
+    }
+    long long bigSum = 0LL;
+    int bigCount = 0;
+    while (bigCount < 6000) {
+        var done = big.awaitCompletion();
+        if (done.kind != BACKGROUND_JOB_POLL_READY || done.completion == null) { return 4; }
+        bigSum += (long long)((ItemWork)done.completion.work()).result;
+        bigCount++;
+    }
+    if (bigSum != 5999LL * 6000LL) { return 5; }
+    if (big.close(BACKGROUND_JOBS_DRAIN).kind != BACKGROUND_JOBS_CLOSED) { return 6; }
+
+    /* 2. BackgroundJobWindow streams 10,000 items through a tiny 16-slot executor with zero drops. */
+    var smallOpen = BackgroundJobExecutor.open(2, 16);
+    if (smallOpen.kind != BACKGROUND_JOBS_OPENED || smallOpen.executor == null) { return 7; }
+    var small = smallOpen.executor;
+    var consumer = SumConsumer();
+    var window = BackgroundJobWindow(small, BackgroundJobGeneration(2ULL), doubleValue, RangeSource(10000), 32, consumer);
+    int spins = 0;
+    while (!window.isFinished()) {
+        int claimed = window.pump(64);
+        if (claimed == 0 && !window.isFinished()) { Timer.sleepMillis(1); }
+        spins++;
+        if (spins > 20000) { break; }
+    }
+    if (!window.isFinished() || consumer.count != 10000 || window.submittedCount() != 10000LL || window.completedCount() != 10000LL) { return 8; }
+    if (consumer.sum != 9999LL * 10000LL) { return 9; }
+    if (small.close(BACKGROUND_JOBS_DRAIN).kind != BACKGROUND_JOBS_CLOSED) { return 10; }
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+    out_c = tmp_path / "BackgroundJobScaleCheck.c"
+    plan = tmp_path / "BackgroundJobScaleCheck.json"
+    binary = tmp_path / "BackgroundJobScaleCheck"
+    compiled = _compile_btrc(source, out_c, plan)
+    assert compiled.returncode == 0, compiled.stderr
+    NativePlanBuilder().build(plan_path=plan, generated_c=out_c, output=binary, cc=_cc())
+    ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
