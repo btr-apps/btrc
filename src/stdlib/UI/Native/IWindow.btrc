@@ -15,6 +15,18 @@ enum ApplicationActivity {
 	APPLICATION_ACTIVITY_UNKNOWN
 };
 
+/// The system material a window shows behind its content (`IWindow.setBackdrop`).
+enum WindowBackdrop {
+	/// No material: the window's plain background.
+	WINDOW_BACKDROP_NONE,
+	/// The window's base material, as Mica on Windows.
+	WINDOW_BACKDROP_BASE,
+	/// The base material of a window with tabs, as Mica Alt on Windows.
+	WINDOW_BACKDROP_ALTERNATE,
+	/// The material of transient surfaces, as acrylic on Windows.
+	WINDOW_BACKDROP_TRANSIENT
+};
+
 /// Identifies the source of a window-close request.
 enum WindowCloseReason {
 	WINDOW_CLOSE_NATIVE_REQUEST,
@@ -223,6 +235,10 @@ interface IWindow {
 	void setDarkAppearance(bool dark);
 	/// Restores the window appearance to follow the system theme.
 	void inheritAppearance();
+	/// Asks for the system material behind the window's content. False when the provider or toolkit cannot show it; `backdropLimitation` says why. `WINDOW_BACKDROP_NONE`, the plain background, always succeeds.
+	bool setBackdrop(WindowBackdrop kind);
+	/// Why `setBackdrop` answers false here, naming the provider or toolkit; empty when it can set every backdrop.
+	string backdropLimitation();
 	/// Returns the window's attached root view, when present.
 	IView? root();
 	/// Installs the root view in the window's content area.

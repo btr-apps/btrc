@@ -1,0 +1,106 @@
+//! A native split or navigation view filling a window's content: a sidebar, a content pane and an optional inspector, each a host for views.
+
+import Library.Interop.Callback;
+import Library.UI.Native.IContainer;
+
+/// What a split layout event reports.
+enum SplitLayoutEventKind {
+	/// A person dragged a divider: the pane has a new width.
+	SPLIT_LAYOUT_RESIZED,
+	/// A pane was collapsed or expanded by a person or the system.
+	SPLIT_LAYOUT_COLLAPSED,
+	/// A person chose an item of the sidebar's navigation list.
+	SPLIT_LAYOUT_ITEM_SELECTED
+};
+
+/// One change of a split layout.
+class SplitLayoutEvent {
+	/// Which of the layout's events this is.
+	public SplitLayoutEventKind kind;
+	/// The pane, 0 for the sidebar; -1 for an item.
+	public int pane;
+	/// For a resize, the pane's width in points.
+	public double width;
+	/// For a collapse, whether the pane is collapsed now.
+	public bool collapsed;
+	/// For an item, the caller's id of the item chosen; empty otherwise.
+	public string itemId;
+
+	/// Creates an event for `pane`.
+	public SplitLayoutEvent(SplitLayoutEventKind kind, int pane, double width, bool collapsed, string itemId) {
+		self.kind = kind;
+		self.pane = pane;
+		self.width = width;
+		self.collapsed = collapsed;
+		self.itemId = itemId;
+	}
+}
+
+/// Receives a split layout's events on the UI executor, after native dispatch.
+interface ISplitLayoutHandler {
+	/// Receives one change of the layout.
+	@ui void splitLayoutEvent(SplitLayoutEvent event);
+}
+
+/// A split view that fills its window's content with 2 panes (sidebar and
+/// content) or 3 (sidebar, content and inspector). Each pane is a host: an
+/// `IContainer` whose frame follows the native pane, in which the caller
+/// arranges views in points from the pane's top-left, as in a window. Views
+/// attached to a pane belong to it, and closing the layout closes them.
+/// Adding items makes the sidebar a navigation list in place of its host.
+///
+/// A provider or toolkit without native split views answers an unavailable
+/// layout: `isAvailable()` is false, `limitation()` says which provider or
+/// toolkit lacks them, queries answer zero or false and every other member
+/// throws that limitation. The drawn `SplitView` is the fallback.
+///
+/// @example Put a list beside the content
+/// ```btrc no-run
+/// import Library.UI.Native;
+///
+/// GUI.initialize();
+/// var window = GUI.createWindow("Library", 800.0, 500.0);
+/// var split = GUI.createSplitLayout(window, 2);
+/// if (split.isAvailable()) {
+///     split.setPaneWidths(0, 180.0, 220.0, 320.0);
+///     split.addItem("all", "", "All Photos", "photo");
+///     split.pane(1).attach(GUI.createLabel("Nothing selected"));
+/// }
+/// GUI.close();
+/// ```
+interface ISplitLayout {
+	/// Whether the layout is native and its members work.
+	bool isAvailable();
+	/// Why the layout is unavailable, naming the provider or toolkit; empty when it is available.
+	string limitation();
+	/// The number of panes, 2 or 3.
+	int paneCount();
+	/// The host of pane `index`, 0 for the sidebar.
+	IContainer pane(int index);
+	/// Sets a pane's least, preferred and greatest width in points.
+	void setPaneWidths(int index, double minimum, double preferred, double maximum);
+	/// Collapses or expands a pane.
+	void setCollapsed(int index, bool collapsed);
+	/// Whether a pane is collapsed; false when unavailable.
+	bool isCollapsed(int index);
+	/// A pane's width in points now; zero when unavailable.
+	double paneWidth(int index);
+	/// Adds an item to the sidebar's navigation list, under the item `parentId` or at the top level when it is empty.
+	void addItem(string itemId, string parentId, string label, string symbol);
+	/// Selects a sidebar item without raising an event.
+	void selectItem(string itemId);
+	/// The id of the selected sidebar item, or null.
+	string? selectedItem();
+	/// Registers a scoped handler for pane width changes a person makes.
+	ICallbackRegistration onResized(ISplitLayoutHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for panes collapsing and expanding.
+	ICallbackRegistration onCollapsed(ISplitLayoutHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for sidebar items a person chooses.
+	ICallbackRegistration onItemSelected(ISplitLayoutHandler handler, CallbackScope owner);
+	/// Reports whether the layout has not been closed.
+	bool isOpen();
+	/// Removes the layout, closes the views in its panes and ends its registrations.
+	CallbackCancellation close();
+	/// Returns how far closing has got.
+	CallbackCancellation pollClose();
+}

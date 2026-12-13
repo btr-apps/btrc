@@ -23,6 +23,10 @@ class ShimMenuSession implements ICallbackRegistration {
 	private IMenuHandler? handler;
 	private MenuSelection? selection;
 	private bool calling = false;
+	/* A toolbar item shows a held tree: cancelling ends delivery and keeps
+	 * the tree until the toolbar releases it. */
+	private bool held = false;
+	private bool cancelled = false;
 	private CallbackScope deliveries = CallbackScope();
 
 	public ShimMenuSession(int token, bool bar, IMenuHandler handler) {
@@ -57,6 +61,17 @@ class ShimMenuSession implements ICallbackRegistration {
 		}
 	}
 
+	/* The tree a toolbar item shows; it stays until `unhold`. */
+	public BtrcShimMenu* nativeTree() { return self.tree; }
+
+	public void hold() { self.held = true; }
+
+	/* The toolbar no longer shows the tree: a cancelled session destroys it now. */
+	public void unhold() {
+		self.held = false;
+		if (self.cancelled && self.tree != null) { btrcShimMenuDestroy(self.tree); self.tree = null; }
+	}
+
 	public void present(BtrcShimWindow* window, double x, double y) {
 		if (!btrcShimMenuPresent(self.tree, window, x, y)) { throw "Cannot present native menu"; }
 	}
@@ -80,24 +95,25 @@ class ShimMenuSession implements ICallbackRegistration {
 		finally { self.calling = false; }
 	}
 
-	public bool isOpen() { self.deliveries.requireExecutor(); return self.tree != null; }
+	public bool isOpen() { self.deliveries.requireExecutor(); return self.tree != null && !self.cancelled; }
 
 	public CallbackCancellation cancel() {
 		self.deliveries.requireExecutor();
+		self.cancelled = true;
 		self.handler = null;
 		var selection = self.selection;
 		if (selection != null) { selection.cancel(); self.selection = null; }
-		if (self.tree != null) { btrcShimMenuDestroy(self.tree); self.tree = null; }
+		if (self.tree != null && !self.held) { btrcShimMenuDestroy(self.tree); self.tree = null; }
 		self.deliveries.cancel();
 		return self.pollCompletion();
 	}
 
 	public CallbackCancellation pollCompletion() {
 		self.deliveries.requireExecutor();
-		if (self.tree != null) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
+		if (!self.cancelled) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
 		if (self.calling) { return CALLBACK_CANCELLATION_PENDING; }
 		return self.deliveries.pollCompletion();
 	}
 
-	public void __del__() { if (self.tree != null) { self.cancel(); } }
+	public void __del__() { self.held = false; if (self.tree != null) { self.cancel(); } }
 }

@@ -594,6 +594,27 @@ GUIBACKGROUNDVALUEACTION_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
     BuiltinMemberSpec("deliverOnUI", "void", "method", (), "Delivers the computed value or error on the UI executor."),
 )
 
+# Generated from src/stdlib/compositeeventregistration.btrc
+COMPOSITEEVENTREGISTRATION_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
+    BuiltinMemberSpec("isOpen", "bool", "method", (), "Reports whether events are still delivered."),
+    BuiltinMemberSpec("handler", "Handler", "method", (), "The handler while the registration holds it; check `holds` first."),
+    BuiltinMemberSpec("holds", "bool", "method", (), "Whether the registration still holds its handler."),
+    BuiltinMemberSpec("enter", "void", "method", (), "Marks a delivery as running, so cancelling waits for it."),
+    BuiltinMemberSpec("leave", "void", "method", (), "Marks a delivery as finished and releases the handler once cancelled."),
+    BuiltinMemberSpec("cancel", "CallbackCancellation", "method", (), "Stops delivery, reporting pending while a delivery is on the stack."),
+    BuiltinMemberSpec("pollCompletion", "CallbackCancellation", "method", (), "Reports how far cancelling has got."),
+)
+
+# Generated from src/stdlib/compositeeventsource.btrc
+COMPOSITEEVENTSOURCE_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
+    BuiltinMemberSpec("add", "ICallbackRegistration", "method", (("Handler", "handler"), ("CallbackScope", "owner"),), "Registers `handler` until `owner` or the returned registration is cancelled."),
+    BuiltinMemberSpec("isObserved", "bool", "method", (), "Whether an open registration would receive an event noted now."),
+    BuiltinMemberSpec("note", "void", "method", (("Event", "event"),), "Keeps `event` for the next delivery when someone listens; otherwise drops it."),
+    BuiltinMemberSpec("pendingCount", "int", "method", (), "The events noted and not yet delivered."),
+    BuiltinMemberSpec("deliver", "int", "method", (), "Hands every noted event to every open handler, in order, and returns how many events it delivered."),
+    BuiltinMemberSpec("close", "void", "method", (), "Drops undelivered events and cancels every registration."),
+)
+
 # Generated from src/stdlib/gpuframestream.btrc
 GPUFRAMESTREAM_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
     BuiltinMemberSpec("upload", "GPUBuffer<T>", "method", (("Array<T>", "elements"), ("int", "count"),), "Elements 0 to count - 1 of `elements`, in a buffer no earlier frame still reads."),
@@ -630,6 +651,8 @@ MEMBER_TABLES: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("ConcurrentQueue", CONCURRENTQUEUE_MEMBERS),
     ("GUIBackgroundValueUICompletion", GUIBACKGROUNDVALUEUICOMPLETION_MEMBERS),
     ("GUIBackgroundValueAction", GUIBACKGROUNDVALUEACTION_MEMBERS),
+    ("CompositeEventRegistration", COMPOSITEEVENTREGISTRATION_MEMBERS),
+    ("CompositeEventSource", COMPOSITEEVENTSOURCE_MEMBERS),
     ("GPUFrameStream", GPUFRAMESTREAM_MEMBERS),
 )
 
@@ -2109,6 +2132,12 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("createSelect", "ISelect", "method", (), "Creates a native selection control with an initially empty option model."),
         BuiltinMemberSpec("createScrollView", "IScrollView", "method", (), "Creates a view that scrolls attached content within its viewport."),
         BuiltinMemberSpec("createGrid", "IGrid", "method", (("int", "columns"), ("int", "rows"), ("double", "columnSpacing"), ("double", "rowSpacing"),), "Creates a native layout grid with the requested dimensions and spacing."),
+        BuiltinMemberSpec("createToolbar", "IToolbar", "method", (("IWindow", "window"),), "Creates the native toolbar of `window`, or an unavailable one whose `limitation()` says why."),
+        BuiltinMemberSpec("createSplitLayout", "ISplitLayout", "method", (("IWindow", "window"), ("int", "panes"),), "Creates a native split layout of 2 or 3 panes filling `window`'s content, or an unavailable one."),
+        BuiltinMemberSpec("createTableView", "ITableView", "method", (("bool", "outline"),), "Creates a native table, or an outline when `outline`, or an unavailable one."),
+        BuiltinMemberSpec("createPopoverView", "IPopoverView", "method", (), "Creates a native popover, hidden until shown, or an unavailable one."),
+        BuiltinMemberSpec("createContentDialog", "IContentDialog", "method", (("IWindow", "window"), ("string", "title"),), "Creates a native content dialog over `window`, hidden until shown, or an unavailable one."),
+        BuiltinMemberSpec("createTabView", "ITabView", "method", (("TabViewStyle", "style"),), "Creates a native tab view, or an unavailable one."),
         BuiltinMemberSpec("hasSystemMenuBar", "bool", "method", (), "Reports whether this platform presents the application's menus in a system menu bar."),
         BuiltinMemberSpec("hasNativeContextMenus", "bool", "method", (), "Reports whether the installed provider can present native context menus."),
         BuiltinMemberSpec("setMenuBar", "ICallbackRegistration", "method", (("MenuBar", "bar"), ("IMenuHandler", "handler"), ("CallbackScope", "owner"),), "Install the application's menus in the system menu bar until the registration is cancelled (see IApplication)."),
@@ -2237,6 +2266,9 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("maxStallMillis", "double", "method", (), "Returns the longest observed callback duration in milliseconds since the last reset."),
         BuiltinMemberSpec("lastStallLabel", "string", "method", (), "Returns the label of the most recent callback that exceeded the budget, or empty string."),
         BuiltinMemberSpec("resetMetrics", "void", "method", (), "Clears recorded stall counts, blocking violation counts, maximum duration, and last stall label."),
+    )),
+    ("UnavailableViews", (
+        BuiltinMemberSpec("limitation", "string", "method", (("string", "provider"), ("string", "family"),), "The limitation text naming `provider` (as \"the wayland toolkit\") and the view `family` it lacks (as \"toolbar\")."),
     )),
     ("WebView", (
         BuiltinMemberSpec("create", "IWebView", "method", (), "Creates an embedded web view using the target's configured provider."),

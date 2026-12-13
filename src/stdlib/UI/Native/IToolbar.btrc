@@ -1,0 +1,109 @@
+//! A window's native toolbar (command bar): buttons, toggles, menus and a search field keyed by the caller's ids.
+
+import Library.Interop.Callback;
+import Library.UI.Native.Menu;
+
+/// What a toolbar event reports.
+enum ToolbarEventKind {
+	/// A person pressed a button item.
+	TOOLBAR_ITEM_PRESSED,
+	/// A person turned a toggle item on or off.
+	TOOLBAR_TOGGLE_CHANGED,
+	/// A person changed the text of a search item.
+	TOOLBAR_SEARCH_CHANGED
+};
+
+/// One thing a person did to a toolbar item.
+class ToolbarEvent {
+	/// Which of the toolbar's events this is.
+	public ToolbarEventKind kind;
+	/// The caller's id of the item.
+	public string itemId;
+	/// For a toggle, whether it is now on.
+	public bool checked;
+	/// For a search item, its text now.
+	public string text;
+
+	/// Creates an event for `itemId`.
+	public ToolbarEvent(ToolbarEventKind kind, string itemId, bool checked, string text) {
+		self.kind = kind;
+		self.itemId = itemId;
+		self.checked = checked;
+		self.text = text;
+	}
+}
+
+/// Receives a toolbar's events on the UI executor, after native dispatch.
+interface IToolbarHandler {
+	/// Receives one thing a person did to an item.
+	@ui void toolbarEvent(ToolbarEvent event);
+}
+
+/// A window's toolbar, across the top of its content: one per window. Items
+/// are added in order and keyed by the caller's ids, which must be unique and
+/// not empty. A symbol names a glyph of BTRC's symbol set (as "play.fill");
+/// the toolkit shows its own glyph for it, or the label alone. The bar takes
+/// `contentInset()` points from the top of the window's content, which the
+/// caller leaves free. Setters raise no events; only a person does.
+///
+/// A provider or toolkit without native toolbars answers an unavailable
+/// toolbar: `isAvailable()` is false, `limitation()` says which provider or
+/// toolkit lacks them, queries answer zero and every other member throws that
+/// limitation.
+///
+/// @example Add items and fall back when the toolkit has no toolbar
+/// ```btrc no-run
+/// import Library.UI.Native;
+///
+/// GUI.initialize();
+/// var window = GUI.createWindow("Editor", 640.0, 400.0);
+/// var toolbar = GUI.createToolbar(window);
+/// if (toolbar.isAvailable()) {
+///     toolbar.addButton("run", "Run", "play.fill", "Run the program");
+///     toolbar.addSpace(true);
+///     toolbar.addSearch("find", "Search");
+/// } else {
+///     print(toolbar.limitation());
+/// }
+/// GUI.close();
+/// ```
+interface IToolbar {
+	/// Whether the toolbar is native and its members work.
+	bool isAvailable();
+	/// Why the toolbar is unavailable, naming the provider or toolkit; empty when it is available.
+	string limitation();
+	/// Appends a button item.
+	void addButton(string id, string label, string symbol, string toolTip);
+	/// Appends a toggle item, on when `checked`.
+	void addToggle(string id, string label, string symbol, bool checked);
+	/// Appends an item that shows `menu`; a chosen menu item reaches `handler` until `owner` or the returned registration is cancelled.
+	ICallbackRegistration addMenu(string id, string label, string symbol, Menu menu, IMenuHandler handler, CallbackScope owner);
+	/// Appends a search field.
+	void addSearch(string id, string placeholder);
+	/// Appends a space, flexible to push the items after it to the far end.
+	void addSpace(bool flexible);
+	/// Appends a separator.
+	void addSeparator();
+	/// Enables or disables an item.
+	void setItemEnabled(string id, bool enabled);
+	/// Turns a toggle item on or off.
+	void setItemChecked(string id, bool checked);
+	/// Replaces an item's label.
+	void setItemLabel(string id, string label);
+	/// Whether an item with `id` was added.
+	bool hasItem(string id);
+	/// The points the bar takes from the top of the window's content; zero when unavailable.
+	double contentInset();
+	/// Registers a scoped handler for presses of button items.
+	ICallbackRegistration onItemPressed(IToolbarHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for changes of toggle items.
+	ICallbackRegistration onToggleChanged(IToolbarHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for the text of search items.
+	ICallbackRegistration onSearchChanged(IToolbarHandler handler, CallbackScope owner);
+	/// Reports whether the toolbar has not been closed.
+	bool isOpen();
+	/// Removes the toolbar and ends its registrations.
+	CallbackCancellation close();
+	/// Returns how far closing has got.
+	CallbackCancellation pollClose();
+}

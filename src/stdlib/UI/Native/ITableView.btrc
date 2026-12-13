@@ -1,0 +1,166 @@
+//! A native table, list or outline whose rows the program keeps and hands over as the toolkit shows them.
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.IView;
+
+/// Bits of `ITableView.addColumn`'s flags.
+enum TableColumnFlag {
+	/// A person can drag the column's edge.
+	TABLE_COLUMN_RESIZABLE = 1,
+	/// Pressing the column's header asks to sort by it.
+	TABLE_COLUMN_SORTABLE = 2,
+	/// A person can edit the column's cells in place.
+	TABLE_COLUMN_EDITABLE = 4,
+	/// The column's cells are check boxes.
+	TABLE_COLUMN_CHECK_BOX = 8
+};
+
+/// What a table event reports.
+enum TableViewEventKind {
+	/// The selected rows changed.
+	TABLE_VIEW_SELECTION_CHANGED,
+	/// A person activated a row: double-clicked it or pressed Return.
+	TABLE_VIEW_ACTIVATED,
+	/// A person asked to sort by a column.
+	TABLE_VIEW_SORT,
+	/// A person expanded or collapsed an outline row.
+	TABLE_VIEW_EXPANDED,
+	/// A person finished editing a cell.
+	TABLE_VIEW_EDITED,
+	/// A person turned a check box cell on or off.
+	TABLE_VIEW_TOGGLED
+};
+
+/// One thing a person did to a table.
+class TableViewEvent {
+	/// Which of the table's events this is.
+	public TableViewEventKind kind;
+	/// The row, or -1 for a selection change or a sort.
+	public int row;
+	/// The caller's id of the column, for a sort, an edit or a toggle; empty otherwise.
+	public string columnId;
+	/// For a sort, whether it is ascending.
+	public bool ascending;
+	/// For an outline row, whether it is expanded now.
+	public bool expanded;
+	/// For a check box cell, whether it is on now.
+	public bool checked;
+	/// For an edit, the cell's new text.
+	public string text;
+
+	/// Creates an event of `kind` about `row`.
+	public TableViewEvent(TableViewEventKind kind, int row, string columnId) {
+		self.kind = kind;
+		self.row = row;
+		self.columnId = columnId;
+		self.ascending = false;
+		self.expanded = false;
+		self.checked = false;
+		self.text = "";
+	}
+}
+
+/// What one cell shows.
+class TableCell {
+	/// The cell's text.
+	public string text;
+	/// A glyph of BTRC's symbol set shown before the text, or empty.
+	public string symbol;
+	/// For a check box column, whether the box is on.
+	public bool checked;
+
+	/// Creates a cell showing `text`.
+	public TableCell(string text, string symbol = "", bool checked = false) {
+		self.text = text;
+		self.symbol = symbol;
+		self.checked = checked;
+	}
+}
+
+/// The program's rows, asked for the cells of the rows the toolkit shows.
+interface ITableViewDataSource {
+	/// The cell of `row` in the column the caller added as `columnId`.
+	@ui TableCell cellAt(int row, string columnId);
+}
+
+/// Receives a table's events on the UI executor, after native dispatch.
+interface ITableViewHandler {
+	/// Receives one thing a person did to the table.
+	@ui void tableViewEvent(TableViewEvent event);
+}
+
+/// A table whose rows the program keeps. The toolkit realizes only the rows
+/// it shows and asks the data source for their cells, a turn after it shows
+/// them; `reloadRows` makes it ask again for rows whose cells changed. Rows
+/// are numbered from 0 in display order; in an outline, `setOutline` gives
+/// each row its depth and whether it can expand. Columns are keyed by the
+/// caller's ids. Setters raise no events; only a person does.
+///
+/// A provider or toolkit without native tables answers an unavailable table:
+/// `isAvailable()` is false, `limitation()` says which provider or toolkit
+/// lacks them, queries answer zero or empty, and the other table members and
+/// input registrations throw that limitation. As a view it keeps its frame,
+/// visibility and labels, takes no input, and containers refuse it.
+///
+/// @example Show three rows of one column
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.ITableView;
+///
+/// class Names implements ITableViewDataSource {
+///     public TableCell cellAt(int row, string columnId) { return TableCell(f"Row {row}"); }
+/// }
+///
+/// int main() {
+///     GUI.initialize();
+///     var table = GUI.createTableView(false);
+///     if (table.isAvailable()) {
+///         table.addColumn("name", "Name", 200.0, (int)TABLE_COLUMN_RESIZABLE | (int)TABLE_COLUMN_SORTABLE);
+///         table.setDataSource(Names());
+///         table.setRowCount(3);
+///     }
+///     GUI.close();
+///     return 0;
+/// }
+/// ```
+interface ITableView extends IView {
+	/// Whether the table is native and its members work.
+	bool isAvailable();
+	/// Why the table is unavailable, naming the provider or toolkit; empty when it is available.
+	string limitation();
+	/// Whether the table shows an outline (a tree) rather than flat rows.
+	bool isOutline();
+	/// Appends a column with a title, a width in points and `TableColumnFlag` bits.
+	void addColumn(string columnId, string title, double width, int flags);
+	/// Sets who answers for the cells of shown rows; null shows empty cells.
+	void setDataSource(ITableViewDataSource? source);
+	/// Sets how many rows the table has.
+	void setRowCount(int rows);
+	/// How many rows the table has; zero when unavailable.
+	int rowCount();
+	/// Asks again for the cells of `count` rows from `first`.
+	void reloadRows(int first, int count);
+	/// Gives an outline row its depth (0 at the top level) and whether it can expand and is expanded.
+	void setOutline(int row, int depth, bool expandable, bool expanded);
+	/// Selects exactly `rows`; an empty vector clears the selection.
+	void setSelection(Vector<int> rows);
+	/// The selected rows in ascending order; empty when unavailable.
+	Vector<int> selectedRows();
+	/// Scrolls until `row` shows.
+	void scrollToRow(int row);
+	/// Shows the table as sorted by a column, without sorting or raising an event.
+	void setSort(string columnId, bool ascending);
+	/// Registers a scoped handler for changes of the selection a person makes.
+	ICallbackRegistration onSelectionChanged(ITableViewHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for rows a person activates.
+	ICallbackRegistration onActivated(ITableViewHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for sorts a person asks for.
+	ICallbackRegistration onSort(ITableViewHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for outline rows a person expands or collapses.
+	ICallbackRegistration onExpanded(ITableViewHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for cells a person edits.
+	ICallbackRegistration onEdited(ITableViewHandler handler, CallbackScope owner);
+	/// Registers a scoped handler for check box cells a person toggles.
+	ICallbackRegistration onToggled(ITableViewHandler handler, CallbackScope owner);
+}

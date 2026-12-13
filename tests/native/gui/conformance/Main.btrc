@@ -5,6 +5,7 @@ import Library.UI.Native.WebView.EmbeddedWeb;
 
 import ./Buttons.btrc;
 import ./Canvas.btrc;
+import ./Composites.btrc;
 import ./Containers.btrc;
 import ./Controls.btrc;
 import ./Editing.btrc;
@@ -69,6 +70,13 @@ int main(Vector<string> args) {
 	suite.add(WebNavigation());
 	suite.add(MixOrder());
 	suite.add(ToolkitReport());
+	suite.add(CompositeToolbar());
+	suite.add(CompositeSplit());
+	suite.add(CompositeTable());
+	suite.add(CompositePopover());
+	suite.add(CompositeDialog());
+	suite.add(CompositeTabs());
+	suite.add(WindowBackdropCase());
 	Modal.add(suite);
 	if (args.length == 1 && args.get(0) == "--list") {
 		suite.list();

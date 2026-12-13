@@ -24,6 +24,12 @@ import Library.UI.Native.ISlider;
 import Library.UI.Native.ISelect;
 import Library.UI.Native.IScrollView;
 import Library.UI.Native.IGrid;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.ISplitLayout;
+import Library.UI.Native.ITableView;
+import Library.UI.Native.IPopoverView;
+import Library.UI.Native.IContentDialog;
+import Library.UI.Native.ITabView;
 import Library.UI.Native.GUICaptureLayer;
 import Library.UI.Native.GUITrayItem;
 import Library.UI.Native.ITrayItem;
@@ -179,6 +185,30 @@ class GUI {
 	/// Creates a native layout grid with the requested dimensions and spacing.
 	@RequireUIThread
 	class IGrid createGrid(int columns, int rows, double columnSpacing = 0.0, double rowSpacing = 0.0) { return GUIApplicationSlot.require().createGrid(columns, rows, columnSpacing, rowSpacing); }
+
+	/// Creates the native toolbar of `window`, or an unavailable one whose `limitation()` says why.
+	@RequireUIThread
+	class IToolbar createToolbar(IWindow window) { return GUIApplicationSlot.require().createToolbar(window); }
+
+	/// Creates a native split layout of 2 or 3 panes filling `window`'s content, or an unavailable one.
+	@RequireUIThread
+	class ISplitLayout createSplitLayout(IWindow window, int panes = 2) { return GUIApplicationSlot.require().createSplitLayout(window, panes); }
+
+	/// Creates a native table, or an outline when `outline`, or an unavailable one.
+	@RequireUIThread
+	class ITableView createTableView(bool outline = false) { return GUIApplicationSlot.require().createTableView(outline); }
+
+	/// Creates a native popover, hidden until shown, or an unavailable one.
+	@RequireUIThread
+	class IPopoverView createPopoverView() { return GUIApplicationSlot.require().createPopoverView(); }
+
+	/// Creates a native content dialog over `window`, hidden until shown, or an unavailable one.
+	@RequireUIThread
+	class IContentDialog createContentDialog(IWindow window, string title) { return GUIApplicationSlot.require().createContentDialog(window, title); }
+
+	/// Creates a native tab view, or an unavailable one.
+	@RequireUIThread
+	class ITabView createTabView(TabViewStyle style = TAB_VIEW_DOCUMENTS) { return GUIApplicationSlot.require().createTabView(style); }
 
 	/// Reports whether this platform presents the application's menus in a system menu bar.
 	@RequireUIThread

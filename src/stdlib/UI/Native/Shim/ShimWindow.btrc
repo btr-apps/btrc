@@ -23,6 +23,8 @@ import Library.UI.Native.Shim.ShimContext;
 import Library.UI.Native.Shim.ShimContainer;
 import Library.UI.Native.Shim.ShimGPUSurface;
 import Library.UI.Native.Shim.ShimPainter;
+import Library.UI.Native.Shim.ShimViews;
+import Library.UI.Native.Shim.ShimToolkits;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPUSurfaceRenderer;
 import Library.GPU.GPUTexture;
@@ -203,6 +205,8 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	/* The space last told to the window system (btrcShimWindowSetColorSpace). */
 	private GPUColorSpace _announcedSpace = GPU_COLOR_SPACE_SRGB;
 	private IShimView? _root = null;
+	/* The composite views the window holds (ShimViews.btrc). */
+	private Vector<IShimWindowPart> _parts = [];
 	private CallbackScope _callbacks = CallbackScope();
 	private WindowModeEvents _modes = WindowModeEvents();
 	private Vector<ShimWindowKeys> _keys = [];
@@ -530,6 +534,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		self._host.eligible = self.isOpen() && visible && !minimized && !self._suspended;
 		self._host.exposure = !visible || minimized ? WINDOW_EXPOSURE_NOT_EXPOSED : WINDOW_EXPOSURE_UNKNOWN;
 		if (self._root != null) { self._root.node().refreshInteraction(self._host.eligible); }
+		for part in self._parts.copy() { part.refreshPanes(self._host.eligible); }
 		if (!self._host.eligible) { self.cancelCapture(); if (self._host.focusedId != 0) { self.moveFocus(0); } }
 		self.refreshWindowState();
 	}
@@ -548,6 +553,34 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	}
 
 	public bool owns(int viewId) { return self.locate(viewId) != null; }
+
+	/* The host the window's views share, which a composite view's panes join. */
+	public ShimViewHost viewHost() { return self._host; }
+
+	/* A composite view the window holds until it lets go with removePart. */
+	public void addPart(IShimWindowPart part) {
+		self.requireOpen();
+		if (!self._parts.contains(part)) { self._parts.push(part); }
+		part.refreshPanes(self._host.eligible);
+		self._host.invalidation.mark();
+	}
+
+	public void removePart(IShimWindowPart part) {
+		int index = self._parts.indexOf(part);
+		if (index >= 0) { self._parts.remove(index); self._host.invalidation.mark(); }
+	}
+
+	/* Asks for a system material behind the content (ShimViews.h). */
+	public bool setBackdrop(WindowBackdrop kind) {
+		self.requireOpen();
+		/* Without the family the window already has the plain background. */
+		if (kind == WINDOW_BACKDROP_NONE && !ShimToolkits.has("backdrop")) { return true; }
+		bool applied = btrcShimWindowSetBackdrop(self._window, (int)kind);
+		if (applied) { self._host.invalidation.mark(); }
+		return applied;
+	}
+
+	public string backdropLimitation() { return Strings.copy((char*)btrcShimBackdropLimitation()); }
 
 	/* A capture is of the view it was asked for: that view's own part of the
 	 * window's picture, at the picture's scale. */
@@ -828,6 +861,10 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			else { btrcShimWindowPlace(self._window, placement.control, placement.x, placement.y, placement.width, placement.height, clip.x, clip.y, clip.width, clip.height); }
 		}
 		btrcShimWindowEndPlacement(self._window);
+		/* The hosts' passes follow the window's: a tab view's pages, then the
+		 * panes of the composite views the window holds. */
+		placer.placeHosts();
+		for part in self._parts.copy() { for pane in part.hostPanes() { pane.placeHost(); } }
 		self._placedRevision = self._host.invalidation.revision();
 	}
 
@@ -860,8 +897,19 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	/* Find a view by identity with its absolute origin. */
 	private ShimHit? locate(int id) {
 		var root = self._root;
-		if (root == null) { return null; }
-		return self.locateIn(root, root.node().x, root.node().y, id);
+		if (root != null) {
+			var found = self.locateIn(root, root.node().x, root.node().y, id);
+			if (found != null) { return found; }
+		}
+		/* A view in a composite's pane: its origin is in the pane, which the
+		 * window does not place. */
+		for part in self._parts {
+			for pane in part.hostPanes() {
+				var found = self.locateIn(pane, 0.0, 0.0, id);
+				if (found != null) { return found; }
+			}
+		}
+		return null;
 	}
 
 	private ShimHit? locateIn(IShimView view, double originX, double originY, int id) {
@@ -895,7 +943,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			for (int index = currentNode.children.length - 1; index >= 0; index--) {
 				var child = currentNode.children.get(index);
 				var childNode = child.node();
-				if (!childNode.effectiveEligible()) { continue; }
+				if (!childNode.effectiveEligible() || childNode.separateHost) { continue; }
 				double childX = originX + currentNode.contentOffsetX + childNode.x;
 				double childY = originY + currentNode.contentOffsetY + childNode.y;
 				if (x >= childX && y >= childY && x < childX + childNode.width && y < childY + childNode.height) { next = child; nextX = childX; nextY = childY; break; }
@@ -1883,6 +1931,12 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			if (callbacks != CALLBACK_CANCELLATION_COMPLETE) { return callbacks; }
 			self._keys.clear();
 			self._displayFrameHandlers.clear();
+			/* Composite views go before the root, while the native window is there. */
+			for part in self._parts.copy() {
+				var parted = part.windowClosing();
+				if (parted != CALLBACK_CANCELLATION_COMPLETE) { return parted; }
+			}
+			self._parts.clear();
 			var root = self._root;
 			if (root != null) {
 				IShimView closingRoot = root;

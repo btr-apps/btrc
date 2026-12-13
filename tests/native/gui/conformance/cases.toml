@@ -320,6 +320,70 @@ operations = [
   "GUI.toolkit", "GUI.toolkitReason", "GUI.preferToolkit"
 ]
 
+# The composite views (docs/design/native-and-themed-ui.md, 8.7). Each case
+# holds an available view to its contract, and an unavailable one to saying
+# which provider or toolkit lacks its family.
+
+[[case]]
+name = "composite.toolbar"
+operations = [
+  "GUI.createToolbar", "IApplication.createToolbar", "IToolbar.isAvailable", "IToolbar.limitation",
+  "IToolbar.addButton", "IToolbar.addToggle", "IToolbar.addSpace", "IToolbar.hasItem",
+  "IToolbar.setItemChecked", "IToolbar.contentInset", "IToolbar.onItemPressed",
+  "IToolbar.onToggleChanged", "IToolbarHandler.toolbarEvent", "IToolbar.isOpen", "IToolbar.close"
+]
+
+[[case]]
+name = "composite.split"
+operations = [
+  "GUI.createSplitLayout", "IApplication.createSplitLayout", "ISplitLayout.isAvailable",
+  "ISplitLayout.limitation", "ISplitLayout.paneCount", "ISplitLayout.pane", "ISplitLayout.setPaneWidths",
+  "ISplitLayout.paneWidth", "ISplitLayout.selectedItem", "ISplitLayout.isOpen", "ISplitLayout.close"
+]
+
+[[case]]
+name = "composite.table"
+operations = [
+  "GUI.createTableView", "IApplication.createTableView", "ITableView.isAvailable",
+  "ITableView.limitation", "ITableView.isOutline", "ITableView.addColumn", "ITableView.setDataSource",
+  "ITableViewDataSource.cellAt", "ITableView.setRowCount", "ITableView.rowCount",
+  "ITableView.setSelection", "ITableView.selectedRows", "ITableView.onSelectionChanged",
+  "ITableViewHandler.tableViewEvent"
+]
+
+[[case]]
+name = "composite.popover"
+operations = [
+  "GUI.createPopoverView", "IApplication.createPopoverView", "IPopoverView.isAvailable",
+  "IPopoverView.limitation", "IPopoverView.content", "IPopoverView.setContentSize",
+  "IPopoverView.showAt", "IPopoverView.isShown", "IPopoverView.onDismissed",
+  "IPopoverViewHandler.popoverDismissed", "IPopoverView.close"
+]
+
+[[case]]
+name = "composite.dialog"
+operations = [
+  "GUI.createContentDialog", "IApplication.createContentDialog", "IContentDialog.isAvailable",
+  "IContentDialog.limitation", "IContentDialog.title", "IContentDialog.setButtons",
+  "IContentDialog.content", "IContentDialog.show", "IContentDialog.isShown",
+  "IContentDialog.onDismissed", "IContentDialogHandler.contentDialogDismissed",
+  "IContentDialog.isOpen", "IContentDialog.close"
+]
+
+[[case]]
+name = "composite.tabs"
+operations = [
+  "GUI.createTabView", "IApplication.createTabView", "ITabView.isAvailable", "ITabView.limitation",
+  "ITabView.insertTab", "ITabView.tabIds", "ITabView.selectedTab", "ITabView.selectTab",
+  "ITabView.onSelected", "ITabViewHandler.tabViewEvent", "ITabView.removeTab"
+]
+
+[[case]]
+name = "window.backdrop"
+operations = [
+  "IWindow.setBackdrop", "IWindow.backdropLimitation"
+]
+
 # The windows that run a loop of their own. `modal` is a probe that can
 # answer one from beside the program.
 

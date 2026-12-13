@@ -1,0 +1,106 @@
+import Library.Interop.Callback;
+import Library.Testing.Expect;
+import Library.UI.Native.CompositeEvents;
+import Library.UI.Native.IContentDialog;
+import Library.UI.Native.IPopoverView;
+import Library.UI.Native.ISplitLayout;
+import Library.UI.Native.ITabView;
+import Library.UI.Native.ITableView;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.IView;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.Unavailable.Views;
+
+/* Each family's events, collected the way a program's handlers would. */
+class Heard implements IToolbarHandler, ISplitLayoutHandler, ITableViewHandler, IPopoverViewHandler, IContentDialogHandler, ITabViewHandler {
+	public Vector<string> events = [];
+
+	public void toolbarEvent(ToolbarEvent event) { self.events.push(f"toolbar {event.itemId}"); }
+
+	public void splitLayoutEvent(SplitLayoutEvent event) { self.events.push(f"split {event.pane} {event.width}"); }
+
+	public void tableViewEvent(TableViewEvent event) { self.events.push(f"table {event.row} {event.columnId}"); }
+
+	public void popoverDismissed(PopoverEvent event) { self.events.push(f"popover {event.byPerson}"); }
+
+	public void contentDialogDismissed(ContentDialogEvent event) { self.events.push(f"dialog {(int)event.button}"); }
+
+	public void tabViewEvent(TabViewEvent event) { self.events.push(f"tabs {event.tabId} {event.index}"); }
+}
+
+class Deliver {
+	class void toolbar(IToolbarHandler handler, ToolbarEvent event) { handler.toolbarEvent(event); }
+}
+
+int main() {
+	string wayland = "the wayland toolkit";
+	IToolbar toolbar = UnavailableToolbar(UnavailableViews.limitation(wayland, "toolbar"));
+	ISplitLayout split = UnavailableSplitLayout(UnavailableViews.limitation(wayland, "split"), 3);
+	ITableView table = UnavailableTableView(UnavailableViews.limitation(wayland, "table"), true);
+	IPopoverView popover = UnavailablePopoverView(UnavailableViews.limitation("the DOM provider", "popover"));
+	IContentDialog dialog = UnavailableContentDialog(UnavailableViews.limitation("the AppKit provider", "dialog"), "Rename");
+	ITabView tabs = UnavailableTabView(UnavailableViews.limitation(wayland, "tabs"));
+	Expect.isFalse(toolbar.isAvailable() || split.isAvailable() || table.isAvailable() || popover.isAvailable() || dialog.isAvailable() || tabs.isAvailable());
+	print(toolbar.limitation());
+	print(split.limitation());
+	print(table.limitation());
+	print(popover.limitation());
+	print(dialog.limitation());
+	print(tabs.limitation());
+	print("PASS: every unavailable family names its provider or toolkit");
+
+	Expect.isTrue(toolbar.contentInset() == 0.0 && !toolbar.hasItem("run"));
+	Expect.isTrue(split.paneCount() == 3 && split.paneWidth(0) == 0.0 && !split.isCollapsed(1) && split.selectedItem() == null);
+	Expect.isTrue(table.isOutline() && table.rowCount() == 0 && table.selectedRows().isEmpty());
+	Expect.isFalse(popover.isShown());
+	Expect.isTrue(dialog.title() == "Rename" && !dialog.isShown());
+	Expect.isTrue(tabs.tabIds().isEmpty() && tabs.selectedTab() == null);
+	print("PASS: their queries answer zero, false or empty");
+
+	var heard = Heard();
+	var scope = CallbackScope();
+	int refused = 0;
+	try { toolbar.addButton("run", "Run", "", ""); } catch (string error) { if (error == toolbar.limitation()) { refused++; } }
+	try { toolbar.onItemPressed(heard, scope); } catch (string error) { if (error == toolbar.limitation()) { refused++; } }
+	try { split.pane(0); } catch (string error) { if (error == split.limitation()) { refused++; } }
+	try { split.onResized(heard, scope); } catch (string error) { if (error == split.limitation()) { refused++; } }
+	try { table.setRowCount(4); } catch (string error) { if (error == table.limitation()) { refused++; } }
+	try { table.onActivated(heard, scope); } catch (string error) { if (error == table.limitation()) { refused++; } }
+	try { popover.content(); } catch (string error) { if (error == popover.limitation()) { refused++; } }
+	try { popover.onDismissed(heard, scope); } catch (string error) { if (error == popover.limitation()) { refused++; } }
+	try { dialog.show(); } catch (string error) { if (error == dialog.limitation()) { refused++; } }
+	try { dialog.onDismissed(heard, scope); } catch (string error) { if (error == dialog.limitation()) { refused++; } }
+	try { tabs.insertTab(0, "one", "One", "", true); } catch (string error) { if (error == tabs.limitation()) { refused++; } }
+	try { tabs.onSelected(heard, scope); } catch (string error) { if (error == tabs.limitation()) { refused++; } }
+	Expect.isTrue(refused == 12, f"{refused} of 12 members threw the limitation");
+	print("PASS: their other members throw the limitation");
+
+	IView view = table;
+	view.setVisible(false);
+	view.setAccessibilityLabel("Files");
+	view.setToolTip("Every file");
+	Expect.isTrue(!view.isVisible() && view.accessibilityLabel() == "Files" && view.toolTip() == "Every file");
+	Expect.isTrue(view.close() == CALLBACK_CANCELLATION_COMPLETE && !table.isOpen());
+	Expect.isTrue(toolbar.close() == CALLBACK_CANCELLATION_COMPLETE && split.close() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.isTrue(popover.close() == CALLBACK_CANCELLATION_COMPLETE && dialog.close() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.isTrue(tabs.close() == CALLBACK_CANCELLATION_COMPLETE && !tabs.isOpen());
+	print("PASS: an unavailable view keeps its labels and closes at once");
+
+	var source = new CompositeEventSource<IToolbarHandler, ToolbarEvent>(Deliver.toolbar);
+	source.note(ToolbarEvent(TOOLBAR_ITEM_PRESSED, "dropped", false, ""));
+	Expect.isTrue(source.pendingCount() == 0, "nobody listens, so nothing is kept");
+	var registration = source.add(heard, scope);
+	source.note(ToolbarEvent(TOOLBAR_ITEM_PRESSED, "run", false, ""));
+	source.note(ToolbarEvent(TOOLBAR_ITEM_PRESSED, "stop", false, ""));
+	Expect.isTrue(heard.events.isEmpty(), "noting delivers nothing");
+	Expect.isTrue(source.deliver() == 2);
+	Expect.isTrue(heard.events.join(",") == "toolbar run,toolbar stop");
+	Expect.isTrue(registration.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+	source.note(ToolbarEvent(TOOLBAR_ITEM_PRESSED, "late", false, ""));
+	Expect.isTrue(source.deliver() == 0 && heard.events.length == 2);
+	source.close();
+	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+	print("PASS: composite events are noted, then delivered in order to open registrations");
+	print(f"backdrop {(int)WINDOW_BACKDROP_TRANSIENT}");
+	return 0;
+}

@@ -288,6 +288,12 @@ class ShimPainter {
 	public void __del__() { self.close(); }
 }
 
+/* A host (ShimViews.h) whose views are placed in a pass of its own, after
+ * the pass of the window or host that holds the view it belongs to. */
+interface IShimHostPass {
+	void placeHost();
+}
+
 /* One pass over a window's views, back to front. Each view says where it
  * is: a native control records its frame, with the clip of the views around
  * it, for GTK to place it; a view with drawn content (a GPU view) draws it
@@ -297,6 +303,7 @@ class ShimPainter {
 class ShimPlacer {
 	private Vector<ShimClip> _clips = [];
 	private Vector<ShimPlacement> _placements = [];
+	private Vector<IShimHostPass> _hosts = [];
 	public ShimPainter? gpu;
 	/* How many materials this pass placed. */
 	public int materials = 0;
@@ -350,4 +357,11 @@ class ShimPlacer {
 
 	/* The native controls and holes of this pass, back to front. */
 	public Vector<ShimPlacement> placements() { return self._placements; }
+
+	/* A host a view of this pass holds (a tab page): its own pass runs once
+	 * this one has ended. */
+	public void deferHost(IShimHostPass host) { self._hosts.push(host); }
+
+	/* Ends the pass for the hosts it deferred: each places its views. */
+	public void placeHosts() { for host in self._hosts { host.placeHost(); } }
 }

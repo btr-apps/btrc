@@ -1,0 +1,138 @@
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.UI.Native.CompositeEvents;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.Menu;
+import Library.UI.Native.Shim;
+import Library.UI.Native.Shim.ShimContext;
+import Library.UI.Native.Shim.ShimControls;
+import Library.UI.Native.Shim.ShimMenu;
+import Library.UI.Native.Shim.ShimToolkits;
+import Library.UI.Native.Shim.ShimViews;
+import Library.UI.Native.Shim.ShimWindow;
+
+/* Makes the menu a toolbar item shows: the application keeps its sessions,
+ * so the menu's choices reach their handler like any popup menu's. */
+interface IShimMenuSource {
+	ShimMenuSession openMenu(Menu menu, IMenuHandler handler, CallbackScope owner);
+}
+
+/* A window's toolbar (ShimViews.h). The window holds it as a part, so it
+ * closes before the window does. */
+class ShimToolbar implements IToolbar, IShimComposite, IShimWindowPart, IShimClosable {
+	private BtrcShimControl* _control;
+	private ShimWindow _window;
+	private IShimMenuSource _menus;
+	private int _id;
+	private ShimItemIds _items = ShimItemIds();
+	private Vector<ShimMenuSession> _sessions = [];
+	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _pressed;
+	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _toggled;
+	private CompositeEventSource<IToolbarHandler, ToolbarEvent> _searched;
+
+	/* A toolbar for `window`, or null where the toolkit has none. */
+	class ShimToolbar? create(ShimContext context, ShimWindow window, IShimMenuSource menus) {
+		if (!ShimToolkits.has("toolbar")) { return null; }
+		int id = context.ids.next();
+		var control = btrcShimToolbarCreate(window.nativeWindowHandle(), (unsigned int)id);
+		if (control == null) { return null; }
+		var toolbar = ShimToolbar(control, window, menus, id);
+		window.addPart(toolbar);
+		return toolbar;
+	}
+
+	public ShimToolbar(BtrcShimControl* control, ShimWindow window, IShimMenuSource menus, int id) {
+		self._control = control;
+		self._window = window;
+		self._menus = menus;
+		self._id = id;
+		self._pressed = new CompositeEventSource<IToolbarHandler, ToolbarEvent>(ShimToolbar.deliver);
+		self._toggled = new CompositeEventSource<IToolbarHandler, ToolbarEvent>(ShimToolbar.deliver);
+		self._searched = new CompositeEventSource<IToolbarHandler, ToolbarEvent>(ShimToolbar.deliver);
+	}
+
+	class void deliver(IToolbarHandler handler, ToolbarEvent event) { handler.toolbarEvent(event); }
+
+	private BtrcShimControl* control() { if (self._control == null) { throw "The toolbar is closed"; } return self._control; }
+
+	/* The window the toolbar belongs to. */
+	public ShimWindow window() { return self._window; }
+
+	public bool isAvailable() { return true; }
+
+	public string limitation() { return ""; }
+
+	public void addButton(string id, string label, string symbol, string toolTip) { var control = self.control(); btrcShimToolbarAddButton(control, self._items.add(id), label, symbol, toolTip); }
+
+	public void addToggle(string id, string label, string symbol, bool checked) { var control = self.control(); btrcShimToolbarAddToggle(control, self._items.add(id), label, symbol, checked); }
+
+	public ICallbackRegistration addMenu(string id, string label, string symbol, Menu menu, IMenuHandler handler, CallbackScope owner) {
+		var control = self.control();
+		if (menu == null) { throw "A toolbar menu item needs a menu"; }
+		if (self._items.has(id)) { throw f"A composite view already has an item \"{id}\""; }
+		var session = self._menus.openMenu(menu, handler, owner);
+		session.hold();
+		self._sessions.push(session);
+		btrcShimToolbarAddMenu(control, self._items.add(id), label, symbol, session.nativeTree());
+		return session;
+	}
+
+	public void addSearch(string id, string placeholder) { var control = self.control(); btrcShimToolbarAddSearch(control, self._items.add(id), placeholder); }
+
+	public void addSpace(bool flexible) { btrcShimToolbarAddSpace(self.control(), flexible); }
+
+	public void addSeparator() { btrcShimToolbarAddSeparator(self.control()); }
+
+	public void setItemEnabled(string id, bool enabled) { var control = self.control(); btrcShimToolbarSetItemEnabled(control, self._items.number(id), enabled); }
+
+	public void setItemChecked(string id, bool checked) { var control = self.control(); btrcShimToolbarSetItemChecked(control, self._items.number(id), checked); }
+
+	public void setItemLabel(string id, string label) { var control = self.control(); btrcShimToolbarSetItemLabel(control, self._items.number(id), label); }
+
+	public bool hasItem(string id) { return self._items.has(id); }
+
+	public double contentInset() { return self._control == null ? 0.0 : btrcShimToolbarContentInset(self._control); }
+
+	public ICallbackRegistration onItemPressed(IToolbarHandler handler, CallbackScope owner) { self.control(); return self._pressed.add(handler, owner); }
+
+	public ICallbackRegistration onToggleChanged(IToolbarHandler handler, CallbackScope owner) { self.control(); return self._toggled.add(handler, owner); }
+
+	public ICallbackRegistration onSearchChanged(IToolbarHandler handler, CallbackScope owner) { self.control(); return self._searched.add(handler, owner); }
+
+	public int compositeId() { return self._id; }
+
+	public void compositeEvent(BtrcShimEvent* event) {
+		unsigned int type = event->type;
+		string item = self._items.id(event->data1);
+		if (item.isEmpty()) { return; }
+		if (type == (unsigned int)BTRC_SHIM_EVENT_TOOLBAR_ITEM) { self._pressed.note(ToolbarEvent(TOOLBAR_ITEM_PRESSED, item, false, "")); }
+		else if (type == (unsigned int)BTRC_SHIM_EVENT_TOOLBAR_TOGGLE) { self._toggled.note(ToolbarEvent(TOOLBAR_TOGGLE_CHANGED, item, event->data2 != 0, "")); }
+		else if (type == (unsigned int)BTRC_SHIM_EVENT_TOOLBAR_SEARCH) { self._searched.note(ToolbarEvent(TOOLBAR_SEARCH_CHANGED, item, false, ShimComposites.text(event))); }
+	}
+
+	public int deliverEvents() { return self._pressed.deliver() + self._toggled.deliver() + self._searched.deliver(); }
+
+	public Vector<ShimHostPane> hostPanes() { return []; }
+
+	public void refreshPanes(bool eligible) {}
+
+	public CallbackCancellation windowClosing() { return self.close(); }
+
+	public bool isOpen() { return self._control != null; }
+
+	public CallbackCancellation close() {
+		var control = self._control;
+		if (control == null) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._control = null;
+		self._pressed.close();
+		self._toggled.close();
+		self._searched.close();
+		btrcShimControlDestroy(control);
+		for session in self._sessions { session.unhold(); session.cancel(); }
+		self._sessions.clear();
+		self._window.removePart(self);
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+
+	public CallbackCancellation pollClose() { return self._control == null ? CALLBACK_CANCELLATION_COMPLETE : CALLBACK_CANCELLATION_NOT_REQUESTED; }
+}

@@ -55,6 +55,13 @@ import Library.UI.Native.UIAppDriver;
 import Library.UI.Native.MacOS.MacOSComposedCapture;
 import Library.Media.Image;
 import Library.Media.Image.SystemImageDecoder;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.ISplitLayout;
+import Library.UI.Native.ITableView;
+import Library.UI.Native.IPopoverView;
+import Library.UI.Native.IContentDialog;
+import Library.UI.Native.ITabView;
+import Library.UI.Native.Unavailable.Views;
 
 /* Native clipboard backed by AppKit's general NSPasteboard. */
 class MacOSClipboard implements IClipboard {
@@ -766,6 +773,23 @@ class MacOSApplication implements IMacOSApplication {
 	public IScrollView createScrollView() { self.requireCreation(); var view = MacOSScrollView(); self.rememberView(view); return view; }
 
 	public IGrid createGrid(int columns, int rows, double columnSpacing, double rowSpacing) { self.requireCreation(); var view = MacOSGrid(columns, rows, columnSpacing, rowSpacing); self.rememberView(view); return view; }
+
+	/* Composite views (8.7): the AppKit provider has none yet, so each is the documented unavailable view. */
+	public IToolbar createToolbar(IWindow window) { self.requireCreation(); return UnavailableToolbar(UnavailableViews.limitation("the AppKit provider", "toolbar")); }
+
+	public ISplitLayout createSplitLayout(IWindow window, int panes) {
+		self.requireCreation();
+		if (panes != 2 && panes != 3) { throw "A split layout has 2 or 3 panes"; }
+		return UnavailableSplitLayout(UnavailableViews.limitation("the AppKit provider", "split"), panes);
+	}
+
+	public ITableView createTableView(bool outline) { self.requireCreation(); return UnavailableTableView(UnavailableViews.limitation("the AppKit provider", "table"), outline); }
+
+	public IPopoverView createPopoverView() { self.requireCreation(); return UnavailablePopoverView(UnavailableViews.limitation("the AppKit provider", "popover")); }
+
+	public IContentDialog createContentDialog(IWindow window, string title) { self.requireCreation(); return UnavailableContentDialog(UnavailableViews.limitation("the AppKit provider", "dialog"), title); }
+
+	public ITabView createTabView(TabViewStyle style) { self.requireCreation(); return UnavailableTabView(UnavailableViews.limitation("the AppKit provider", "tabs")); }
 
 	public bool hasSystemMenuBar() { self.requireMainThread(); return true; }
 

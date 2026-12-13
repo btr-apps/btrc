@@ -23,6 +23,12 @@ import Library.UI.Native.ISlider;
 import Library.UI.Native.ISelect;
 import Library.UI.Native.IScrollView;
 import Library.UI.Native.IGrid;
+import Library.UI.Native.IToolbar;
+import Library.UI.Native.ISplitLayout;
+import Library.UI.Native.ITableView;
+import Library.UI.Native.IPopoverView;
+import Library.UI.Native.IContentDialog;
+import Library.UI.Native.ITabView;
 
 /// Determines how the application handles queued work while suspended.
 enum WorkSuspensionPolicy {
@@ -137,6 +143,21 @@ interface IApplication {
 	IScrollView createScrollView();
 	/// Creates a native layout grid with the requested dimensions and spacing.
 	IGrid createGrid(int columns, int rows, double columnSpacing, double rowSpacing);
+	/// Composite view factories (docs/design/native-and-themed-ui.md, 8.7).
+	/// Where the provider or its toolkit lacks a family, each returns that
+	/// family's unavailable view, whose `isAvailable()` is false.
+	/// Creates the toolbar of `window`, one per window.
+	IToolbar createToolbar(IWindow window);
+	/// Creates a split layout of 2 or 3 panes filling `window`'s content.
+	ISplitLayout createSplitLayout(IWindow window, int panes);
+	/// Creates a table, or an outline when `outline`, whose rows the program keeps.
+	ITableView createTableView(bool outline);
+	/// Creates a popover, hidden until it is shown next to a view or a rectangle of a window.
+	IPopoverView createPopoverView();
+	/// Creates a content dialog over `window`, hidden until it is shown.
+	IContentDialog createContentDialog(IWindow window, string title);
+	/// Creates a tab view whose tabs behave as `style` says.
+	ITabView createTabView(TabViewStyle style);
 	/// The modifier keys held now, whatever event is being handled.
 	AppKeyModifiers modifierState();
 	/// The installed application menu uses the system bar on macOS and iPad,

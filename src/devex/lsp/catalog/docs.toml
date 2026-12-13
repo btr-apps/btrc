@@ -7142,6 +7142,71 @@ name = "test"
 doc = "Whether the pattern matches anywhere in `text`."
 
 [[members]]
+type = "CompositeEventRegistration"
+name = "cancel"
+doc = "Stops delivery, reporting pending while a delivery is on the stack."
+
+[[members]]
+type = "CompositeEventRegistration"
+name = "enter"
+doc = "Marks a delivery as running, so cancelling waits for it."
+
+[[members]]
+type = "CompositeEventRegistration"
+name = "handler"
+doc = "The handler while the registration holds it; check `holds` first."
+
+[[members]]
+type = "CompositeEventRegistration"
+name = "holds"
+doc = "Whether the registration still holds its handler."
+
+[[members]]
+type = "CompositeEventRegistration"
+name = "isOpen"
+doc = "Reports whether events are still delivered."
+
+[[members]]
+type = "CompositeEventRegistration"
+name = "leave"
+doc = "Marks a delivery as finished and releases the handler once cancelled."
+
+[[members]]
+type = "CompositeEventRegistration"
+name = "pollCompletion"
+doc = "Reports how far cancelling has got."
+
+[[members]]
+type = "CompositeEventSource"
+name = "add"
+doc = "Registers `handler` until `owner` or the returned registration is cancelled."
+
+[[members]]
+type = "CompositeEventSource"
+name = "close"
+doc = "Drops undelivered events and cancels every registration."
+
+[[members]]
+type = "CompositeEventSource"
+name = "deliver"
+doc = "Hands every noted event to every open handler, in order, and returns how many events it delivered."
+
+[[members]]
+type = "CompositeEventSource"
+name = "isObserved"
+doc = "Whether an open registration would receive an event noted now."
+
+[[members]]
+type = "CompositeEventSource"
+name = "note"
+doc = "Keeps `event` for the next delivery when someone listens; otherwise drops it."
+
+[[members]]
+type = "CompositeEventSource"
+name = "pendingCount"
+doc = "The events noted and not yet delivered."
+
+[[members]]
 type = "ConcurrentQueue"
 name = "awaitPop"
 doc = "Blocking pop; returns `CONCURRENT_QUEUE_READY` with an item or `CONCURRENT_QUEUE_CLOSED` once closed and drained."
@@ -7310,6 +7375,11 @@ doc = "Index of the item in the current ordering."
 type = "ContainerEdit"
 name = "kind"
 doc = "Discriminator identifying which form of this record is active."
+
+[[members]]
+type = "ContentDialogEvent"
+name = "button"
+doc = "The button that closed it; `CONTENT_DIALOG_CLOSE` when it was dismissed otherwise."
 
 [[members]]
 type = "ContextActionDispatcher"
@@ -15138,6 +15208,11 @@ doc = "Creates an empty container whose children can be attached or reordered."
 
 [[members]]
 type = "GUI"
+name = "createContentDialog"
+doc = "Creates a native content dialog over `window`, hidden until shown, or an unavailable one."
+
+[[members]]
+type = "GUI"
 name = "createGPUView"
 doc = "Creates a GPU presentation view. Request capture when subsequent frames must support readback."
 
@@ -15173,6 +15248,11 @@ doc = "Creates a panel with the given background fill and corner radius."
 
 [[members]]
 type = "GUI"
+name = "createPopoverView"
+doc = "Creates a native popover, hidden until shown, or an unavailable one."
+
+[[members]]
+type = "GUI"
 name = "createProgressIndicator"
 doc = "Creates an indeterminate progress indicator owned by the application."
 
@@ -15203,8 +15283,28 @@ doc = "Creates a native slider over the inclusive range, with optional discrete 
 
 [[members]]
 type = "GUI"
+name = "createSplitLayout"
+doc = "Creates a native split layout of 2 or 3 panes filling `window`'s content, or an unavailable one."
+
+[[members]]
+type = "GUI"
+name = "createTabView"
+doc = "Creates a native tab view, or an unavailable one."
+
+[[members]]
+type = "GUI"
+name = "createTableView"
+doc = "Creates a native table, or an outline when `outline`, or an unavailable one."
+
+[[members]]
+type = "GUI"
 name = "createTextField"
 doc = "Creates an editable native text field with an initial value and placeholder."
+
+[[members]]
+type = "GUI"
+name = "createToolbar"
+doc = "Creates the native toolbar of `window`, or an unavailable one whose `limitation()` says why."
 
 [[members]]
 type = "GUI"
@@ -23972,6 +24072,11 @@ name = "key"
 doc = "Consumes Escape key presses while the popover is visible."
 
 [[members]]
+type = "PopoverEvent"
+name = "byPerson"
+doc = "True when a person dismissed it (clicked outside or pressed Escape); false when the program did."
+
+[[members]]
 type = "PopoverOverlayPointerAdapter"
 name = "pointer"
 doc = "Forwards backdrop pointer events into `Popover.handleOverlayPointer`."
@@ -31582,6 +31687,31 @@ name = "waitFor"
 doc = "Waits until a socket is ready for `events` or the deadline passes."
 
 [[members]]
+type = "SplitLayoutEvent"
+name = "collapsed"
+doc = "For a collapse, whether the pane is collapsed now."
+
+[[members]]
+type = "SplitLayoutEvent"
+name = "itemId"
+doc = "For an item, the caller's id of the item chosen; empty otherwise."
+
+[[members]]
+type = "SplitLayoutEvent"
+name = "kind"
+doc = "Which of the layout's events this is."
+
+[[members]]
+type = "SplitLayoutEvent"
+name = "pane"
+doc = "The pane, 0 for the sidebar; -1 for an item."
+
+[[members]]
+type = "SplitLayoutEvent"
+name = "width"
+doc = "For a resize, the pane's width in points."
+
+[[members]]
 type = "SplitPrefab"
 name = "audit"
 doc = "Reports a width outside the range the divider allows."
@@ -33410,6 +33540,71 @@ doc = "Chooses tab `value`."
 type = "TabChoice"
 name = "choose"
 doc = "Selects tab `index` and runs the command with its `index` and `tab`."
+
+[[members]]
+type = "TabViewEvent"
+name = "index"
+doc = "For a move, the tab's new index; -1 otherwise."
+
+[[members]]
+type = "TabViewEvent"
+name = "kind"
+doc = "Which of the tab view's events this is."
+
+[[members]]
+type = "TabViewEvent"
+name = "tabId"
+doc = "The caller's id of the tab; empty for an add request."
+
+[[members]]
+type = "TableCell"
+name = "checked"
+doc = "For a check box column, whether the box is on."
+
+[[members]]
+type = "TableCell"
+name = "symbol"
+doc = "A glyph of BTRC's symbol set shown before the text, or empty."
+
+[[members]]
+type = "TableCell"
+name = "text"
+doc = "The cell's text."
+
+[[members]]
+type = "TableViewEvent"
+name = "ascending"
+doc = "For a sort, whether it is ascending."
+
+[[members]]
+type = "TableViewEvent"
+name = "checked"
+doc = "For a check box cell, whether it is on now."
+
+[[members]]
+type = "TableViewEvent"
+name = "columnId"
+doc = "The caller's id of the column, for a sort, an edit or a toggle; empty otherwise."
+
+[[members]]
+type = "TableViewEvent"
+name = "expanded"
+doc = "For an outline row, whether it is expanded now."
+
+[[members]]
+type = "TableViewEvent"
+name = "kind"
+doc = "Which of the table's events this is."
+
+[[members]]
+type = "TableViewEvent"
+name = "row"
+doc = "The row, or -1 for a selection change or a sort."
+
+[[members]]
+type = "TableViewEvent"
+name = "text"
+doc = "For an edit, the cell's new text."
 
 [[members]]
 type = "TabsPrefab"
@@ -35425,6 +35620,26 @@ doc = "`title`, `command` and `value`."
 type = "TogglePrefab"
 name = "themed"
 doc = "The drawn switch."
+
+[[members]]
+type = "ToolbarEvent"
+name = "checked"
+doc = "For a toggle, whether it is now on."
+
+[[members]]
+type = "ToolbarEvent"
+name = "itemId"
+doc = "The caller's id of the item."
+
+[[members]]
+type = "ToolbarEvent"
+name = "kind"
+doc = "Which of the toolbar's events this is."
+
+[[members]]
+type = "ToolbarEvent"
+name = "text"
+doc = "For a search item, its text now."
 
 [[members]]
 type = "ToolbarPrefab"
@@ -44565,6 +44780,581 @@ doc = "The number of bytes in the well-formed scalar that starts at `offset`."
 type = "UTF8"
 name = "wordScalar"
 doc = "Whether the byte at `offset` starts a word scalar for keyboard navigation: an ASCII letter, digit or `_`, or any non-ASCII byte."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "close"
+doc = "Marks the dialog closed; there is nothing native to release."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "content"
+doc = "Throws the limitation: there is no dialog to host views."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "dismiss"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "isAvailable"
+doc = "False: the dialog is not native."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "isOpen"
+doc = "Whether `close` has not been called."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "isShown"
+doc = "False: it never shows."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "limitation"
+doc = "Which provider or toolkit lacks content dialogs."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "onDismissed"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "pollClose"
+doc = "Complete once closed."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "setButtons"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "show"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableContentDialog"
+name = "title"
+doc = "The title asked for."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "close"
+doc = "Marks the popover closed; there is nothing native to release."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "content"
+doc = "Throws the limitation: there is no panel to host views."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "dismiss"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "isAvailable"
+doc = "False: the popover is not native."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "isOpen"
+doc = "Whether `close` has not been called."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "isShown"
+doc = "False: it never shows."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "limitation"
+doc = "Which provider or toolkit lacks popovers."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "onDismissed"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "pollClose"
+doc = "Complete once closed."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "setContentSize"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "showAt"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailablePopoverView"
+name = "showFrom"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "addItem"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "close"
+doc = "Marks the layout closed; there is nothing native to release."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "isAvailable"
+doc = "False: the layout is not native."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "isCollapsed"
+doc = "False."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "isOpen"
+doc = "Whether `close` has not been called."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "limitation"
+doc = "Which provider or toolkit lacks split views."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "onCollapsed"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "onItemSelected"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "onResized"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "pane"
+doc = "Throws the limitation: there is no pane to host views."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "paneCount"
+doc = "The number of panes asked for."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "paneWidth"
+doc = "Zero."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "pollClose"
+doc = "Complete once closed."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "selectItem"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "selectedItem"
+doc = "Null: nothing is selected."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "setCollapsed"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableSplitLayout"
+name = "setPaneWidths"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTabView"
+name = "insertTab"
+doc = "Throws the limitation: there is no page to host views."
+
+[[members]]
+type = "UnavailableTabView"
+name = "isAvailable"
+doc = "False: the tab view is not native."
+
+[[members]]
+type = "UnavailableTabView"
+name = "limitation"
+doc = "Which provider or toolkit lacks tab views."
+
+[[members]]
+type = "UnavailableTabView"
+name = "onAddRequested"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTabView"
+name = "onCloseRequested"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTabView"
+name = "onMoved"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTabView"
+name = "onSelected"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTabView"
+name = "removeTab"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTabView"
+name = "selectTab"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTabView"
+name = "selectedTab"
+doc = "Null: nothing is selected."
+
+[[members]]
+type = "UnavailableTabView"
+name = "setAddButton"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTabView"
+name = "setTabLabel"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTabView"
+name = "tabIds"
+doc = "Empty."
+
+[[members]]
+type = "UnavailableTableView"
+name = "addColumn"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "isAvailable"
+doc = "False: the table is not native."
+
+[[members]]
+type = "UnavailableTableView"
+name = "isOutline"
+doc = "Whether an outline was asked for."
+
+[[members]]
+type = "UnavailableTableView"
+name = "limitation"
+doc = "Which provider or toolkit lacks tables."
+
+[[members]]
+type = "UnavailableTableView"
+name = "onActivated"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "onEdited"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "onExpanded"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "onSelectionChanged"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "onSort"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "onToggled"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "reloadRows"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "rowCount"
+doc = "Zero."
+
+[[members]]
+type = "UnavailableTableView"
+name = "scrollToRow"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "selectedRows"
+doc = "Empty."
+
+[[members]]
+type = "UnavailableTableView"
+name = "setDataSource"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "setOutline"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "setRowCount"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "setSelection"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableTableView"
+name = "setSort"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "addButton"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "addMenu"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "addSearch"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "addSeparator"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "addSpace"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "addToggle"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "close"
+doc = "Marks the toolbar closed; there is nothing native to release."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "contentInset"
+doc = "Zero: the toolbar takes no room."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "hasItem"
+doc = "False: the toolbar has no items."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "isAvailable"
+doc = "False: the toolbar is not native."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "isOpen"
+doc = "Whether `close` has not been called."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "limitation"
+doc = "Which provider or toolkit lacks toolbars."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "onItemPressed"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "onSearchChanged"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "onToggleChanged"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "pollClose"
+doc = "Complete once closed."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "setItemChecked"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "setItemEnabled"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableToolbar"
+name = "setItemLabel"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableView"
+name = "accessibilityLabel"
+doc = "The accessibility label last set."
+
+[[members]]
+type = "UnavailableView"
+name = "arrange"
+doc = "Accepts a frame; nothing is shown in it."
+
+[[members]]
+type = "UnavailableView"
+name = "close"
+doc = "Marks the view closed; there is nothing native to release."
+
+[[members]]
+type = "UnavailableView"
+name = "fittingHeight"
+doc = "Zero: nothing is shown."
+
+[[members]]
+type = "UnavailableView"
+name = "fittingWidth"
+doc = "Zero: nothing is shown."
+
+[[members]]
+type = "UnavailableView"
+name = "interactionState"
+doc = "The view's own flags, never eligible for input."
+
+[[members]]
+type = "UnavailableView"
+name = "isOpen"
+doc = "Whether `close` has not been called."
+
+[[members]]
+type = "UnavailableView"
+name = "isVisible"
+doc = "The visibility flag last set."
+
+[[members]]
+type = "UnavailableView"
+name = "onContextAction"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableView"
+name = "onInteractionStateChanged"
+doc = "Throws the limitation: the state never changes."
+
+[[members]]
+type = "UnavailableView"
+name = "onMagnify"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableView"
+name = "onPointer"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableView"
+name = "onScroll"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableView"
+name = "onTouch"
+doc = "Throws the limitation."
+
+[[members]]
+type = "UnavailableView"
+name = "pollClose"
+doc = "Complete once closed."
+
+[[members]]
+type = "UnavailableView"
+name = "setAccessibilityLabel"
+doc = "Keeps the accessibility label."
+
+[[members]]
+type = "UnavailableView"
+name = "setCursor"
+doc = "Accepts a cursor; nothing shows it."
+
+[[members]]
+type = "UnavailableView"
+name = "setPixelCursor"
+doc = "False: no pixel cursor is shown."
+
+[[members]]
+type = "UnavailableView"
+name = "setToolTip"
+doc = "Keeps the tool tip."
+
+[[members]]
+type = "UnavailableView"
+name = "setVisible"
+doc = "Sets the visibility flag."
+
+[[members]]
+type = "UnavailableView"
+name = "startView"
+doc = "Sets the view's starting state and the limitation its input registrations throw."
+
+[[members]]
+type = "UnavailableView"
+name = "toolTip"
+doc = "The tool tip last set."
+
+[[members]]
+type = "UnavailableViews"
+name = "limitation"
+doc = "The limitation text naming `provider` (as \"the wayland toolkit\") and the view `family` it lacks (as \"toolbar\")."
 
 [[members]]
 type = "UndoHistory"

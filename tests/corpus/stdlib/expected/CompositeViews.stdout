@@ -1,0 +1,12 @@
+the wayland toolkit lacks the toolbar view family
+the wayland toolkit lacks the split view family
+the wayland toolkit lacks the table view family
+the DOM provider lacks the popover view family
+the AppKit provider lacks the dialog view family
+the wayland toolkit lacks the tabs view family
+PASS: every unavailable family names its provider or toolkit
+PASS: their queries answer zero, false or empty
+PASS: their other members throw the limitation
+PASS: an unavailable view keeps its labels and closes at once
+PASS: composite events are noted, then delivered in order to open registrations
+backdrop 3

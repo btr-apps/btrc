@@ -1,0 +1,85 @@
+//! A native content dialog: modal to its window without a nested event loop, hosting views above its buttons.
+
+import Library.Interop.Callback;
+import Library.UI.Native.IContainer;
+
+/// A content dialog's buttons.
+enum ContentDialogButton {
+	/// The close (cancel) button, and dismissing the dialog any other way.
+	CONTENT_DIALOG_CLOSE,
+	/// The primary button.
+	CONTENT_DIALOG_PRIMARY,
+	/// The secondary button.
+	CONTENT_DIALOG_SECONDARY
+};
+
+/// A content dialog went away.
+class ContentDialogEvent {
+	/// The button that closed it; `CONTENT_DIALOG_CLOSE` when it was dismissed otherwise.
+	public ContentDialogButton button;
+
+	/// Creates the event.
+	public ContentDialogEvent(ContentDialogButton button) { self.button = button; }
+}
+
+/// Receives a content dialog's events on the UI executor, after native dispatch.
+interface IContentDialogHandler {
+	/// Receives the dialog closing and the button that closed it.
+	@ui void contentDialogDismissed(ContentDialogEvent event);
+}
+
+/// A dialog over its window: while it shows, the window takes no input, and
+/// the program's loop keeps running, since `show` returns at once. The
+/// dialog's content is a host: an `IContainer` whose frame follows the
+/// dialog's content area, in which the caller arranges views in points from
+/// its top-left. Views attached to the content belong to it, take input only
+/// while the dialog shows, and close with it. Its handlers hear which button
+/// closed it.
+///
+/// A provider or toolkit without native content dialogs answers an
+/// unavailable dialog: `isAvailable()` is false, `limitation()` says which
+/// provider or toolkit lacks them, queries answer false and every other
+/// member throws that limitation.
+///
+/// @example Ask before deleting
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.IContentDialog;
+///
+/// GUI.initialize();
+/// var window = GUI.createWindow("Files", 500.0, 360.0);
+/// window.show();
+/// var dialog = GUI.createContentDialog(window, "Delete the file?");
+/// if (dialog.isAvailable()) {
+///     dialog.setButtons("Delete", "", "Cancel", CONTENT_DIALOG_CLOSE);
+///     dialog.content().attach(GUI.createLabel("This cannot be undone."));
+///     dialog.show();
+/// }
+/// GUI.close();
+/// ```
+interface IContentDialog {
+	/// Whether the dialog is native and its members work.
+	bool isAvailable();
+	/// Why the dialog is unavailable, naming the provider or toolkit; empty when it is available.
+	string limitation();
+	/// The dialog's title.
+	string title();
+	/// Sets the buttons' labels, an empty label omitting that button, and the one Return presses.
+	void setButtons(string primary, string secondary, string close, ContentDialogButton defaultButton);
+	/// The host of the dialog's views.
+	IContainer content();
+	/// Shows the dialog over its window. False when it cannot show.
+	bool show();
+	/// Whether the dialog shows now; false when unavailable.
+	bool isShown();
+	/// Closes the dialog as its close button would; its handlers hear `CONTENT_DIALOG_CLOSE`.
+	void dismiss();
+	/// Registers a scoped handler for the dialog closing.
+	ICallbackRegistration onDismissed(IContentDialogHandler handler, CallbackScope owner);
+	/// Reports whether the dialog has not been closed.
+	bool isOpen();
+	/// Hides and removes the dialog, closes its views and ends its registrations.
+	CallbackCancellation close();
+	/// Returns how far closing has got.
+	CallbackCancellation pollClose();
+}
