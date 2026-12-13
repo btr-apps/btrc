@@ -97,6 +97,7 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	private IScopeRetirer? _scopeRetirer = null;
 	private CallbackScope? _ownedScope = null;
 	private bool _displayFrameActive = false;
+	private DisplayFramePacing _displayFramePacing = DISPLAY_FRAME_PACING_DISPLAY;
 	private Vector<DisplayFrameRegistration> _displayFrameRegistrations = [];
 	private bool _liveResizing = false;
 	private int _batchDepth = 0;
@@ -327,6 +328,11 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 
 	/// Reports whether demand-driven display-frame ticks are active on this window.
 	public bool isDisplayFrameActive() { return self._open && self._displayFrameActive; }
+
+	/* A browser paces every frame by its refresh: the choice is recorded. */
+	public void setDisplayFramePacing(DisplayFramePacing pacing) { self._displayFramePacing = pacing; }
+
+	public DisplayFramePacing displayFramePacing() { return self._displayFramePacing; }
 
 	/// Starts or returns an active close transaction for this window.
 	public IWindowCloseTransaction? requestClose(WindowCloseReason reason) {

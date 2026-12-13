@@ -111,6 +111,38 @@ class JPEGTransform {
 		out[outStride + 1] = (unsigned char)(p11 < 0LL ? 0LL : p11 > 255LL ? 255LL : p11);
 	}
 
+	// Exact 2x2 box-averaged 8x8 inverse DCT for 1/2-scale decoding: the
+	// mean of two neighbouring 8-point basis samples is the 4-point sample
+	// times cos(u pi / 16), so each 4x4 output is the average of the 2x2
+	// pixels a full decode would give, before rounding. 14-bit fixed point;
+	// the row pass keeps four fractional bits.
+	public void inverseBlock4x4(unsigned char* out, int outStride, int* coefficients, int* steps) {
+		static const int basis[32] = {
+			5793, 7423, 5352, 2607, 0, -1742, -2217, -1477,
+			5793, 3075, -5352, -6293, 0, 4205, 2217, -612,
+			5793, -3075, -5352, 6293, 0, -4205, 2217, 612,
+			5793, -7423, 5352, -2607, 0, 1742, -2217, 1477
+		};
+		long long dequantized[64];
+		for (int i = 0; i < 64; i++) { dequantized[self.zigzag.get(i)] = (long long)coefficients[i] * steps[i]; }
+		long long intermediate[32];
+		for (int u = 0; u < 8; u++) {
+			for (int y = 0; y < 4; y++) {
+				long long sum = 512LL;
+				for (int v = 0; v < 8; v++) { sum += dequantized[v * 8 + u] * basis[y * 8 + v]; }
+				intermediate[y * 8 + u] = sum >> 10;
+			}
+		}
+		for (int y = 0; y < 4; y++) {
+			for (int x = 0; x < 4; x++) {
+				long long sum = 131072LL;
+				for (int u = 0; u < 8; u++) { sum += intermediate[y * 8 + u] * basis[x * 8 + u]; }
+				var sample = 128LL + (sum >> 18);
+				out[y * outStride + x] = (unsigned char)(sample < 0LL ? 0LL : sample > 255LL ? 255LL : sample);
+			}
+		}
+	}
+
 	class int rounded(double value) { return (int)(value < 0.0 ? value - 0.5 : value + 0.5); }
 
 	class int clipped(int value) { return value < 0 ? 0 : value > 255 ? 255 : value; }

@@ -7,6 +7,7 @@ exports = ["JPEG", "PNG", "DDSEncodedImageDecoder", "EncodedImage", "EncodedImag
 [dependencies]
 core = { path = "../../Core" }
 crypto_hash = { path = "../../Crypto/Hash" }
+system_concurrency = { path = "../../System/Concurrency" }
 system_filesystem = { path = "../../System/FileSystem" }
 
 # ImageIO and CoreGraphics are on every Apple system.

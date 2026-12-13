@@ -1,0 +1,19 @@
+manifest-version = 1
+
+[package]
+name = "thumbnailGridCheck"
+
+# The allocation probe: it counts allocator calls while armed, on glibc by
+# replacing malloc and on macOS through libmalloc's malloc_logger hook.
+[[native.bindings]]
+module = "AllocationProbe"
+header = "AllocationProbe.h"
+language = "c"
+standard = "c11"
+symbols = ["thumbnailProbeAvailable", "thumbnailProbeArm", "thumbnailProbeDisarm", "thumbnailProbeThreadCalls", "thumbnailProbeAllCalls", "thumbnailProbeThreadCpuNanos"]
+
+[[native.sources]]
+path = "AllocationProbe.c"
+language = "c"
+standard = "c11"
+modules = ["AllocationProbe"]

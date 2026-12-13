@@ -1,0 +1,641 @@
+//! Places a large collection of photos in uniform cells, justified rows or
+//! masonry columns, from one compact aspect ratio per item.
+//!
+//! The layout needs nothing but the item count and the aspect ratios, so a
+//! grid can show and scroll its whole collection before a single image is
+//! decoded. Aspects are 16-bit fixed point (`encodeAspect`), read from file
+//! headers when a library is catalogued and persisted by the application; an
+//! unknown aspect (0) lays out as `defaultAspect` until it arrives.
+//!
+//! Results live in flat arrays. Uniform cells are computed on demand and
+//! store nothing per item. Justified rows store each row's first item and y,
+//! and every item's rectangle; masonry stores every item's rectangle. A pass
+//! is O(n) and restarts at the first changed item, so appends and aspect
+//! updates lay out only what follows them. `updateThrough` spreads a pass over
+//! frames: it places the items down to a point (the viewport's bottom, a
+//! pinch's anchor) and a budget more, and estimates the content height from
+//! what it placed until the rest follow in later frames. Item tops never
+//! decrease with the index in any arrangement, so `firstVisible` and
+//! `endVisible` find the items in a band of the content by binary search; they
+//! answer for the items placed so far.
+//!
+//! @example Justified rows over 1,000 items
+//! ```btrc
+//! import Library.UI.Collections.GridLayout;
+//!
+//! var layout = GridLayout(GRID_JUSTIFIED);
+//! layout.setCount(1000);
+//! for (int index = 0; index < 1000; index++) { layout.setAspect(index, index % 2 == 0 ? 1.5f : 0.75f); }
+//! layout.configure(1200.0f, 200.0f, 4.0f);
+//! layout.update();
+//! int first = layout.firstVisible(1000.0f);
+//! int end = layout.endVisible(1800.0f);
+//! if (first >= end || layout.itemY(first) > 1000.0f) { return 1; }
+//! ```
+
+import Library.Core.Collections.Array;
+
+/// How a grid arranges its items.
+enum GridArrangement {
+	/// Equal cells in rows; aspects only fit each photo inside its cell.
+	GRID_UNIFORM,
+	/// Rows of equal height that fill the width, each photo at its aspect.
+	GRID_JUSTIFIED,
+	/// Columns of equal width, each photo at its aspect, each item added to
+	/// the shortest column.
+	GRID_MASONRY
+};
+
+/// Item rectangles for a grid of photos, computed from their aspect ratios.
+class GridLayout {
+	private GridArrangement _arrangement;
+	private int _count = 0;
+	private Array<unsigned short> _aspects;
+	private Array<float> _x;
+	private Array<float> _y;
+	private Array<float> _w;
+	private Array<float> _h;
+	private Array<int> _rowStart;
+	private Array<float> _rowY;
+	private int _rows = 0;
+	private Array<float> _columnBottom;
+	private int _columns = 1;
+	private float _width = 0.0f;
+	private float _target = 200.0f;
+	private float _gap = 4.0f;
+	private float _cellWidth = 200.0f;
+	private float _cellHeight = 200.0f;
+	private float _contentHeight = 0.0f;
+	private float _tallest = 0.0f;
+	private int _dirty = 0;
+	/* Items whose rectangles are valid: a prefix of the collection. */
+	private int _placed = 0;
+	/* Where a partial masonry pass stopped, with `_columnBottom` valid
+	 * there, or -1. */
+	private int _resumeAt = -1;
+	private bool _configured = false;
+	private int _passes = 0;
+	private int _laidOut = 0;
+	/// The aspect an item has until its real one arrives.
+	public float defaultAspect = 1.5f;
+	/// The height of a uniform cell over its width.
+	public float cellAspect = 1.0f;
+
+	/// An empty layout.
+	///
+	/// @param arrangement how items are placed
+	public GridLayout(GridArrangement arrangement = GRID_UNIFORM) {
+		self._arrangement = arrangement;
+		self._aspects = Array(0);
+		self._x = Array(0);
+		self._y = Array(0);
+		self._w = Array(0);
+		self._h = Array(0);
+		self._rowStart = Array(0);
+		self._rowY = Array(0);
+		self._columnBottom = Array(1);
+	}
+
+	/// The fixed-point form of an aspect ratio (width over height): 4096 is
+	/// 1.0. Aspects are clamped to 1/4096 to 15.99.
+	///
+	/// @param aspect the width over the height; 0 or less means unknown
+	/// @returns the encoded aspect, 0 for unknown
+	@alloc(none)
+	class unsigned short encodeAspect(float aspect) {
+		if (!(aspect > 0.0f)) { return (unsigned short)0; }
+		float scaled = aspect * 4096.0f + 0.5f;
+		if (scaled < 1.0f) { return (unsigned short)1; }
+		if (scaled > 65535.0f) { return (unsigned short)65535; }
+		return (unsigned short)scaled;
+	}
+
+	/// The aspect ratio an encoded value stands for.
+	///
+	/// @param encoded a value `encodeAspect` made
+	/// @returns the aspect, or 0 for unknown
+	@alloc(none)
+	class float decodeAspect(unsigned short encoded) { return (float)encoded / 4096.0f; }
+
+	/// How items are placed.
+	public GridArrangement arrangement { get { return self._arrangement; } }
+
+	/// The number of items.
+	public int length { get { return self._count; } }
+
+	/// The full height of the laid-out content.
+	public float contentHeight { get { return self._contentHeight; } }
+
+	/// Columns of a uniform grid or masonry; 0 for justified rows.
+	public int columns { get { return self._arrangement == GRID_JUSTIFIED ? 0 : self._columns; } }
+
+	/// Rows of justified layout; the row count of a uniform grid.
+	public int rows { get { return self._arrangement == GRID_UNIFORM ? (self._count + self._columns - 1) / self._columns : self._rows; } }
+
+	/// How many layout passes ran.
+	public int passes { get { return self._passes; } }
+
+	/// How many items the last pass placed: the work it did.
+	public int lastPassItems { get { return self._laidOut; } }
+
+	/// The first item a pending change affects, or the item count when the
+	/// layout is current.
+	public int dirtyFrom { get { return self._dirty; } }
+
+	/// Whether `update` has work to do.
+	public bool needsUpdate { get { return self._dirty < self._count || !self._configured; } }
+
+	/// How many items, from the first, have rectangles. The others lie below
+	/// them and arrive in later passes.
+	public int placedCount { get { return self._arrangement == GRID_UNIFORM ? self._count : self._placed; } }
+
+	/// Whether every item is placed and the content height is exact.
+	public bool isComplete { get { return !self.needsUpdate; } }
+
+	/// The width of a uniform cell or a masonry column.
+	public float cellWidth { get { return self._cellWidth; } }
+
+	/// The height of a uniform cell.
+	public float cellHeight { get { return self._cellHeight; } }
+
+	/// The available width.
+	public float width { get { return self._width; } }
+
+	/// The target size: a uniform cell's width, a justified row's height or
+	/// a masonry column's width.
+	public float target { get { return self._target; } }
+
+	/// The space between items and around the edges.
+	public float gap { get { return self._gap; } }
+
+	/// Switches arrangement; the next `update` lays everything out again.
+	///
+	/// @param arrangement how items are placed
+	public void setArrangement(GridArrangement arrangement) {
+		if (arrangement == self._arrangement) { return; }
+		self._arrangement = arrangement;
+		self._dirty = 0;
+	}
+
+	private void reserve(int count) {
+		if (count <= self._aspects.length) { return; }
+		int capacity = self._aspects.length < 1024 ? 1024 : self._aspects.length;
+		while (capacity < count) { capacity = capacity * 2; }
+		self._aspects = GridLayout.grownShorts(self._aspects, capacity, self._count);
+		self._x = GridLayout.grownFloats(self._x, capacity, self._count);
+		self._y = GridLayout.grownFloats(self._y, capacity, self._count);
+		self._w = GridLayout.grownFloats(self._w, capacity, self._count);
+		self._h = GridLayout.grownFloats(self._h, capacity, self._count);
+		self._rowStart = GridLayout.grownInts(self._rowStart, capacity + 1, self._rows);
+		self._rowY = GridLayout.grownFloats(self._rowY, capacity + 1, self._rows);
+	}
+
+	private class Array<unsigned short> grownShorts(Array<unsigned short> old, int capacity, int kept) {
+		Array<unsigned short> grown = Array(capacity);
+		if (kept > 0) { grown.copyFrom(0, old, 0, kept); }
+		return grown;
+	}
+
+	private class Array<float> grownFloats(Array<float> old, int capacity, int kept) {
+		Array<float> grown = Array(capacity);
+		int used = kept < old.length ? kept : old.length;
+		if (used > 0) { grown.copyFrom(0, old, 0, used); }
+		return grown;
+	}
+
+	private class Array<int> grownInts(Array<int> old, int capacity, int kept) {
+		Array<int> grown = Array(capacity);
+		int used = kept < old.length ? kept : old.length;
+		if (used > 0) { grown.copyFrom(0, old, 0, used); }
+		return grown;
+	}
+
+	/// Sets the item count. New items have unknown aspects; removed items'
+	/// space is given back.
+	///
+	/// @param count the item count, 0 or more
+	public void setCount(int count) {
+		if (count < 0) { throw f"GridLayout count must not be negative, not {count}"; }
+		self.reserve(count);
+		for (int index = self._count; index < count; index++) { self._aspects[index] = (unsigned short)0; }
+		int from = count < self._count ? count : self._count;
+		self._count = count;
+		if (self._placed > count) { self._placed = count; }
+		self.markDirty(from);
+	}
+
+	/// Replaces every aspect with `aspects`, the encoded aspect of each item
+	/// in order, and sets the count to its length.
+	///
+	/// @param aspects one encoded aspect per item
+	/// @param count how many of them to use, or -1 for all
+	public void setAspects(Array<unsigned short> aspects, int count = -1) {
+		int used = count < 0 ? aspects.length : count;
+		if (used > aspects.length) { throw f"GridLayout.setAspects: {used} aspects asked for, {aspects.length} given"; }
+		self.reserve(used);
+		if (used > 0) { self._aspects.copyFrom(0, aspects, 0, used); }
+		self._count = used;
+		if (self._placed > used) { self._placed = used; }
+		self.markDirty(0);
+	}
+
+	/// Sets one item's aspect.
+	///
+	/// @param index the item
+	/// @param aspect its width over its height; 0 for unknown
+	public void setAspect(int index, float aspect) { self.setEncodedAspect(index, GridLayout.encodeAspect(aspect)); }
+
+	/// Sets one item's encoded aspect. Nothing is laid out until `update`.
+	///
+	/// @param index the item
+	/// @param encoded the aspect `encodeAspect` made
+	public void setEncodedAspect(int index, unsigned short encoded) {
+		if (index < 0 || index >= self._count) { throw f"GridLayout item {index} is outside 0 to {self._count - 1}"; }
+		if (self._aspects[index] == encoded) { return; }
+		self._aspects[index] = encoded;
+		if (self._arrangement != GRID_UNIFORM) { self.markDirty(index); }
+	}
+
+	/// The aspect an item is laid out with: its own, or `defaultAspect`.
+	///
+	/// @param index the item
+	/// @returns the width over the height
+	@alloc(none)
+	public float aspect(int index) {
+		unsigned short encoded = self._aspects[index];
+		return encoded == (unsigned short)0 ? self.defaultAspect : (float)encoded / 4096.0f;
+	}
+
+	/// Whether an item's aspect is known.
+	///
+	/// @param index the item
+	/// @returns false while it lays out with the default
+	@alloc(none)
+	public bool hasAspect(int index) { return self._aspects[index] != (unsigned short)0; }
+
+	private void markDirty(int index) { if (index < self._dirty) { self._dirty = index; } }
+
+	/// Sets the available width, the target size and the gap. A change lays
+	/// everything out again at the next `update`, except a masonry target
+	/// that keeps the column count, which moves nothing.
+	///
+	/// @param width the available width
+	/// @param target a uniform cell's width, a justified row's height or a
+	/// masonry column's width
+	/// @param gap the space between items and around the edges
+	public void configure(float width, float target, float gap) {
+		float usable = width > 1.0f ? width : 1.0f;
+		float wanted = target > 4.0f ? target : 4.0f;
+		float spacing = gap > 0.0f ? gap : 0.0f;
+		if (self._configured && usable == self._width && wanted == self._target && spacing == self._gap) { return; }
+		/* Masonry places by column count alone: a target that keeps the
+		 * count keeps every item where it is, so a pinch between two counts
+		 * costs nothing. */
+		if (self._configured && self._arrangement == GRID_MASONRY && usable == self._width && spacing == self._gap && self.columnsFor(wanted) == self.columnsFor(self._target)) {
+			self._target = wanted;
+			return;
+		}
+		self._width = usable;
+		self._target = wanted;
+		self._gap = spacing;
+		self._configured = true;
+		self._dirty = 0;
+	}
+
+	/// Columns a uniform grid or masonry fits for a target size.
+	///
+	/// @param target the cell or column width wanted
+	/// @returns at least 1
+	@alloc(none)
+	public int columnsFor(float target) {
+		int fitted = (int)((self._width - self._gap) / (target + self._gap));
+		return fitted < 1 ? 1 : fitted;
+	}
+
+	/// Lays out the items from the first changed one. A uniform grid stores
+	/// nothing and costs O(1).
+	///
+	/// @returns how many items were placed
+	public int update() { return self.updateThrough(-1, 3.0e38f, 0); }
+
+	/// Lays out from the first changed item until `item` is placed, every
+	/// column or row reaches below `bottom`, and `budget` more items are
+	/// placed, or the items run out; later calls continue from there. While
+	/// items remain, `contentHeight` is an estimate from those placed.
+	///
+	/// @param item the last item that must be placed, or -1
+	/// @param bottom the y in content coordinates the placed items must cover
+	/// @param budget items to place past those two
+	/// @returns how many items were placed
+	public int updateThrough(int item, float bottom, int budget) {
+		if (!self._configured) { self.configure(self._width, self._target, self._gap); }
+		self._passes++;
+		if (self._arrangement == GRID_UNIFORM) {
+			self._columns = self.columnsFor(self._target);
+			self._cellWidth = (self._width - self._gap * (float)(self._columns + 1)) / (float)self._columns;
+			self._cellHeight = self._cellWidth * self.cellAspect;
+			int rowCount = (self._count + self._columns - 1) / self._columns;
+			self._contentHeight = self._gap + (float)rowCount * (self._cellHeight + self._gap);
+			self._tallest = self._cellHeight;
+			self._dirty = self._count;
+			self._laidOut = 0;
+			return 0;
+		}
+		int from = self._dirty < self._count ? self._dirty : self._count;
+		int wanted = self.columnsFor(self._target);
+		if (self._columnBottom.length < wanted) { self._columnBottom = Array(wanted); }
+		int stop = self._arrangement == GRID_JUSTIFIED ? self.justify(from, item, bottom, budget) : self.masonry(from, item, bottom, budget);
+		self._dirty = stop;
+		self._placed = stop;
+		self._laidOut = stop - from;
+		if (stop < self._count && stop > 0) {
+			/* Scale what is placed to the whole collection. */
+			self._contentHeight = self._contentHeight * (float)self._count / (float)stop;
+		}
+		return self._laidOut;
+	}
+
+	/* The row that holds `index`, or the row count when it lies past them. */
+	@alloc(none)
+	private int rowOfItem(int index) {
+		int low = 0;
+		int high = self._rows;
+		while (low < high) {
+			int middle = (low + high) / 2;
+			if (self._rowStart[middle] <= index) { low = middle + 1; } else { high = middle; }
+		}
+		return low - 1;
+	}
+
+	/* Places rows from the one holding `from` until the stop condition;
+	 * returns the first item not placed. */
+	@alloc(none)
+	private int justify(int from, int through, float bottom, int budget) {
+		float width = self._width;
+		float gap = self._gap;
+		float target = self._target;
+		/* Restart at the row holding the first changed item. */
+		int row = 0;
+		int start = 0;
+		float y = gap;
+		if (from > 0 && self._rows > 0) {
+			row = self.rowOfItem(from);
+			if (row < 0) { row = 0; }
+			start = self._rowStart[row];
+			y = self._rowY[row];
+		}
+		if (row == 0) { self._tallest = 0.0f; }
+		int index = start;
+		int enough = from + budget;
+		while (index < self._count) {
+			if (index > through && y > bottom && index >= enough) { break; }
+			/* Grow the row until its photos at the target height fill the width. */
+			float sum = 0.0f;
+			int end = index;
+			while (end < self._count) {
+				sum += self.aspect(end) * target;
+				end++;
+				float spaced = sum + gap * (float)(end - index + 1);
+				if (spaced >= width) { break; }
+			}
+			int members = end - index;
+			float room = width - gap * (float)(members + 1);
+			bool full = sum + gap * (float)(members + 1) >= width;
+			float height = full ? target * room / sum : target;
+			if (height > target * 2.5f) { height = target * 2.5f; }
+			float x = gap;
+			for (int item = index; item < end; item++) {
+				float itemWidth = self.aspect(item) * height;
+				self._x[item] = x;
+				self._y[item] = y;
+				self._w[item] = itemWidth;
+				self._h[item] = height;
+				x += itemWidth + gap;
+			}
+			if (height > self._tallest) { self._tallest = height; }
+			self._rowStart[row] = index;
+			self._rowY[row] = y;
+			row++;
+			y += height + gap;
+			index = end;
+		}
+		self._rows = row;
+		self._contentHeight = self._count == 0 ? 0.0f : y;
+		return index;
+	}
+
+	/* Places items from `from` until the stop condition; returns the first
+	 * item not placed. */
+	@alloc(none)
+	private int masonry(int from, int through, float bottom, int budget) {
+		/* At most 256 columns: the placement loop keeps their bottoms on the stack. */
+		int columns = self.columnsFor(self._target);
+		if (columns > 256) { columns = 256; }
+		float gap = self._gap;
+		float columnWidth = (self._width - gap * (float)(columns + 1)) / (float)columns;
+		if (columns != self._columns || self._columnBottom.length < columns) {
+			self._columns = columns;
+			from = 0;
+		}
+		self._cellWidth = columnWidth;
+		bool resumed = from > 0 && from == self._resumeAt;
+		self._resumeAt = -1;
+		/* Column bottoms at `from`: every column's lowest edge so far, kept
+		 * from a pass that stopped there or found again from the items. */
+		if (!resumed) {
+			for (int column = 0; column < columns; column++) { self._columnBottom[column] = gap; }
+		}
+		if (!resumed && from > 0) {
+			for (int item = 0; item < from; item++) {
+				int column = (int)((self._x[item] - gap) / (columnWidth + gap) + 0.5f);
+				float bottom = self._y[item] + self._h[item] + gap;
+				if (column >= 0 && column < columns && bottom > self._columnBottom[column]) { self._columnBottom[column] = bottom; }
+			}
+		} else if (from == 0) {
+			self._tallest = 0.0f;
+		}
+		/* The column bottoms live on the stack while items are placed, with
+		 * the columns ordered as a binary min-heap on (bottom, column): the
+		 * shortest column, leftmost on a tie, sits at the root, so placing an
+		 * item costs O(log columns) rather than a scan of every column. That
+		 * matters when small cells give a wide window 40 or more columns. */
+		float bottoms[256];
+		int heap[256];
+		for (int column = 0; column < columns; column++) {
+			bottoms[column] = self._columnBottom[column];
+			heap[column] = column;
+		}
+		/* Insertion builds the heap: sift each column up from the end. */
+		for (int column = 1; column < columns; column++) {
+			int at = column;
+			while (at > 0) {
+				int parent = (at - 1) / 2;
+				int child = heap[at];
+				int above = heap[parent];
+				if (bottoms[child] < bottoms[above] || (bottoms[child] == bottoms[above] && child < above)) {
+					heap[at] = above;
+					heap[parent] = child;
+					at = parent;
+				} else {
+					break;
+				}
+			}
+		}
+		float tallest = self._tallest;
+		float step = columnWidth + gap;
+		int enough = from + budget;
+		int item = from;
+		while (item < self._count) {
+			int shortest = heap[0];
+			float lowest = bottoms[shortest];
+			/* The shortest column is below `bottom`, so every later item is too. */
+			if (item > through && lowest > bottom && item >= enough) { break; }
+			unsigned short encoded = self._aspects[item];
+			float aspect = encoded == (unsigned short)0 ? self.defaultAspect : (float)encoded / 4096.0f;
+			float height = columnWidth / aspect;
+			self._x[item] = gap + (float)shortest * step;
+			self._y[item] = lowest;
+			self._w[item] = columnWidth;
+			self._h[item] = height;
+			if (height > tallest) { tallest = height; }
+			bottoms[shortest] = lowest + height + gap;
+			/* The root grew: sift it down. */
+			int at = 0;
+			while (true) {
+				int left = at * 2 + 1;
+				if (left >= columns) { break; }
+				int smallest = left;
+				int right = left + 1;
+				if (right < columns) {
+					int r = heap[right];
+					int l = heap[left];
+					if (bottoms[r] < bottoms[l] || (bottoms[r] == bottoms[l] && r < l)) { smallest = right; }
+				}
+				int candidate = heap[smallest];
+				int here = heap[at];
+				if (bottoms[candidate] < bottoms[here] || (bottoms[candidate] == bottoms[here] && candidate < here)) {
+					heap[at] = candidate;
+					heap[smallest] = here;
+					at = smallest;
+				} else {
+					break;
+				}
+			}
+			item++;
+		}
+		self._tallest = tallest;
+		for (int column = 0; column < columns; column++) { self._columnBottom[column] = bottoms[column]; }
+		float content = gap;
+		for (int column = 0; column < columns; column++) {
+			if (self._columnBottom[column] > content) { content = self._columnBottom[column]; }
+		}
+		self._contentHeight = self._count == 0 ? 0.0f : content;
+		if (item < self._count) { self._resumeAt = item; }
+		return item;
+	}
+
+	/// An item's left edge.
+	///
+	/// @param index the item
+	/// @returns x in content coordinates
+	@alloc(none)
+	public float itemX(int index) {
+		if (self._arrangement == GRID_UNIFORM) { return self._gap + (float)(index % self._columns) * (self._cellWidth + self._gap); }
+		return self._x[index];
+	}
+
+	/// An item's top edge.
+	///
+	/// @param index the item
+	/// @returns y in content coordinates
+	@alloc(none)
+	public float itemY(int index) {
+		if (self._arrangement == GRID_UNIFORM) { return self._gap + (float)(index / self._columns) * (self._cellHeight + self._gap); }
+		return self._y[index];
+	}
+
+	/// An item's width.
+	///
+	/// @param index the item
+	/// @returns the width
+	@alloc(none)
+	public float itemWidth(int index) { return self._arrangement == GRID_UNIFORM ? self._cellWidth : self._w[index]; }
+
+	/// An item's height.
+	///
+	/// @param index the item
+	/// @returns the height
+	@alloc(none)
+	public float itemHeight(int index) { return self._arrangement == GRID_UNIFORM ? self._cellHeight : self._h[index]; }
+
+	/// The first item whose rectangle reaches below `top`.
+	///
+	/// @param top a y in content coordinates
+	/// @returns the item, or the count when none does
+	@alloc(none)
+	public int firstVisible(float top) {
+		if (self._count == 0) { return 0; }
+		if (self._arrangement == GRID_UNIFORM) {
+			int row = (int)((top - self._gap) / (self._cellHeight + self._gap));
+			if (row < 0) { row = 0; }
+			/* A top inside the gap below a row starts at the next row. */
+			if (self._gap + (float)row * (self._cellHeight + self._gap) + self._cellHeight <= top) { row++; }
+			int first = row * self._columns;
+			return first < self._count ? first : self._count;
+		}
+		if (self._arrangement == GRID_JUSTIFIED) {
+			int low = 0;
+			int high = self._rows;
+			while (low < high) {
+				int middle = (low + high) / 2;
+				int start = self._rowStart[middle];
+				if (self._rowY[middle] + self._h[start] < top) { low = middle + 1; } else { high = middle; }
+			}
+			return low < self._rows ? self._rowStart[low] : self._placed;
+		}
+		/* Masonry tops never decrease, so every item above top - tallest ends above top. */
+		int index = self.endVisible(top - self._tallest);
+		while (index < self._placed && self._y[index] < top && self._y[index] + self._h[index] <= top) { index++; }
+		return index;
+	}
+
+	/// The first item whose top is at or below `bottom`: the end of the
+	/// items that start above it.
+	///
+	/// @param bottom a y in content coordinates
+	/// @returns the item, or the count
+	@alloc(none)
+	public int endVisible(float bottom) {
+		if (self._count == 0) { return 0; }
+		if (self._arrangement == GRID_UNIFORM) {
+			int rows = (int)((bottom - self._gap) / (self._cellHeight + self._gap)) + 1;
+			if (rows < 0) { rows = 0; }
+			long long end = (long long)rows * (long long)self._columns;
+			return end < (long long)self._count ? (int)end : self._count;
+		}
+		int low = 0;
+		int high = self._placed;
+		while (low < high) {
+			int middle = (low + high) / 2;
+			if (self._y[middle] < bottom) { low = middle + 1; } else { high = middle; }
+		}
+		return low;
+	}
+
+	/// The item under a point, or -1.
+	///
+	/// @param x the point's x in content coordinates
+	/// @param y its y
+	/// @returns the item
+	@alloc(none)
+	public int itemAt(float x, float y) {
+		int first = self.firstVisible(y);
+		int end = self.endVisible(y + 0.5f);
+		for (int index = first; index < end; index++) {
+			float left = self.itemX(index);
+			float top = self.itemY(index);
+			if (x >= left && y >= top && x < left + self.itemWidth(index) && y < top + self.itemHeight(index)) { return index; }
+		}
+		return -1;
+	}
+}

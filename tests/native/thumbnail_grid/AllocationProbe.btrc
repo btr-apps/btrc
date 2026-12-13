@@ -1,0 +1,30 @@
+/* Counts calls into the C allocator while armed; see AllocationProbe.h. */
+
+/// Counts heap allocations made while armed.
+class AllocationProbe {
+	/// Whether this system lets the probe count (glibc and macOS).
+	///
+	/// @returns true when counts are real
+	class bool available() { return thumbnailProbeAvailable() != 0; }
+
+	/// Starts counting from zero, marking the calling thread.
+	class void arm() { thumbnailProbeArm(); }
+
+	/// Stops counting.
+	class void disarm() { thumbnailProbeDisarm(); }
+
+	/// Allocations by the thread that armed the probe.
+	///
+	/// @returns the count since `arm`
+	class long threadCalls() { return thumbnailProbeThreadCalls(); }
+
+	/// Allocations by every thread.
+	///
+	/// @returns the count since `arm`
+	class long allCalls() { return thumbnailProbeAllCalls(); }
+
+	/// CPU time the calling thread has used, unaffected by other load.
+	///
+	/// @returns nanoseconds, or -1 where the system cannot say
+	class long long threadCpuNanos() { return thumbnailProbeThreadCpuNanos(); }
+}

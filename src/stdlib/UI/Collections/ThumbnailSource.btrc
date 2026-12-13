@@ -1,0 +1,193 @@
+//! Where a `ThumbnailGrid` gets its pictures: an `IThumbnailSource` draws one
+//! item into a `ThumbnailTile` on a worker thread.
+//!
+//! The grid asks for the coarsest stage of every visible item first and for
+//! finer stages as motion slows, so a source should take the cheapest path
+//! the requested `edge` allows: an embedded preview for small edges, a
+//! reduced-size decode for middle ones, a full decode only for the viewer's
+//! stage. Whatever it writes is fitted inside the tile with its aspect kept.
+//!
+//! @example A source of flat colors
+//! ```btrc
+//! import Library.UI.Collections.ThumbnailSource;
+//!
+//! class Swatches implements IThumbnailSource {
+//! 	public Swatches() {}
+//! 	public bool drawThumbnail(int item, ThumbnailTile tile) {
+//! 		tile.fill(tile.edge, tile.edge * 2 / 3, (item * 37) % 256, (item * 91) % 256, 160);
+//! 		return true;
+//! 	}
+//! }
+//!
+//! int main() {
+//! 	IThumbnailSource source = Swatches();
+//! 	return source == null ? 1 : 0;
+//! }
+//! ```
+
+import Library.GPU.GPUTilePool;
+import Library.UI.Collections.ContentCache;
+import Library.Media.Image.JPEG;
+import Library.Media.Image.Pixels;
+
+/// Draws items for a `ThumbnailGrid`. Called on worker threads, several at
+/// once, never twice at the same moment with the same tile.
+interface IThumbnailSource {
+	/// Writes item `item` into `tile`, no larger than `tile.edge` on its long
+	/// side.
+	///
+	/// @param item the item
+	/// @param tile where the pixels go
+	/// @returns false when the item has no picture; the grid keeps its
+	/// placeholder
+	bool drawThumbnail(int item, ThumbnailTile tile);
+}
+
+/// The tile a source writes one item into: a span of the GPU upload ring,
+/// or host memory when coarser tiers are derived from it. A worker reuses one
+/// per thread, so writing into it allocates nothing.
+class ThumbnailTile {
+	private GPUTileTarget? _target = null;
+	private int _extent = 0;
+	/// The tile edge in texels: the most the picture's long side may span.
+	public int edge = 0;
+	/// The stage the tile is for, 0 for the coarsest.
+	public int stage = 0;
+	/// The worker thread drawing it, for sources that keep per-worker
+	/// decode buffers.
+	public int worker = 0;
+
+	/// An unbound tile.
+	public ThumbnailTile() {}
+
+	/// Points the tile at an open target. Loader only.
+	///
+	/// @param target where the pixels go
+	/// @param stage the stage
+	public void bind(GPUTileTarget target, int stage) {
+		self._target = target;
+		self._extent = 0;
+		self.edge = target.edge;
+		self.stage = stage;
+	}
+
+	private GPUTileTarget bound() {
+		var target = self._target;
+		if (target == null) { throw "ThumbnailTile is not bound to a target"; }
+		return target;
+	}
+
+	/// The packed size of what was written, 0 before anything was.
+	public int extent { get { return self._extent; } }
+
+	/// Scales a decoded picture into the tile, aspect kept.
+	///
+	/// @param image the pixels, RGBA
+	public void writeImage(Image image) { self._extent = self.bound().writeImage(image); }
+
+	/// Copies what was written out, for a `ContentCache`.
+	///
+	/// @returns the record: size, then RGBA rows
+	public Bytes record() { return self.bound().record(self._extent); }
+
+	/// Writes a record from `record` back, unscaled.
+	///
+	/// @param record a record of a tile of the same edge
+	/// @returns false when it does not fit, leaving the tile unwritten
+	public bool writeRecord(Bytes record) {
+		int extent = self.bound().writeRecord(record);
+		if (extent == 0) { return false; }
+		self._extent = extent;
+		return true;
+	}
+
+	/// Decodes a JPEG into the tile upright: at the smallest of half,
+	/// quarter or eighth size that still covers the tile, straight from the
+	/// DCT coefficients, then scaled to fit. Big tiles of the viewer's stages
+	/// decode on the shared thread pool.
+	///
+	/// @param encoded the file's bytes
+	/// @throws the decoder's message when the bytes are not a JPEG it reads
+	public void writeJPEG(Bytes encoded) {
+		var header = JPEGHeader.inspect(encoded);
+		Image decoded = JPEG.decodeScaled(encoded, self.edge, 64000000, null, null, self.edge >= 1024);
+		self.writeImage(header.orientation > 1 ? decoded.oriented(header.orientation) : decoded);
+	}
+
+	/// Fills a `width` by `height` picture with one opaque color.
+	///
+	/// @param width the picture width, 1 to `edge`
+	/// @param height the picture height, 1 to `edge`
+	/// @param red the red channel, 0 to 255
+	/// @param green the green channel, 0 to 255
+	/// @param blue the blue channel, 0 to 255
+	public void fill(int width, int height, int red, int green, int blue) { self._extent = self.bound().fill(width, height, red, green, blue, 255); }
+
+	/// Paints a rectangle over the picture `fill` or `writeImage` wrote,
+	/// clipped to it.
+	///
+	/// @param x the left edge
+	/// @param y the top edge
+	/// @param width the width
+	/// @param height the height
+	/// @param red the red channel, 0 to 255
+	/// @param green the green channel, 0 to 255
+	/// @param blue the blue channel, 0 to 255
+	public void fillRect(int x, int y, int width, int height, int red, int green, int blue) {
+		int pictureWidth = GPUTilePool.extentWidth(self._extent);
+		int pictureHeight = GPUTilePool.extentHeight(self._extent);
+		int right = x + width > pictureWidth ? pictureWidth : x + width;
+		int bottom = y + height > pictureHeight ? pictureHeight : y + height;
+		if (right <= x || bottom <= y) { return; }
+		self.bound().fillRect(x, y, right - x, bottom - y, red, green, blue);
+	}
+}
+
+/// Names an item's content for a cache: what it is and which version.
+interface IThumbnailIdentity {
+	/// A stable name, such as the file's path or the asset's id.
+	///
+	/// @param item the item
+	/// @returns the name
+	string thumbnailIdentity(int item);
+
+	/// Changes whenever the item's pixels do, such as the modification time.
+	///
+	/// @param item the item
+	/// @returns the version
+	long long thumbnailVersion(int item);
+}
+
+/// A source that answers from a `ContentCache` before asking the source it
+/// wraps, and keeps what that source draws. Each stage is its own record,
+/// keyed by the tile's edge, so a second visit to a library draws nothing.
+class CachedThumbnailSource implements IThumbnailSource {
+	private IThumbnailSource _source;
+	private IThumbnailIdentity _identity;
+	private ContentCache _cache;
+
+	/// Caches what `source` draws in `cache`, by `identity`.
+	///
+	/// @param source draws on a miss
+	/// @param identity names items
+	/// @param cache the records
+	public CachedThumbnailSource(IThumbnailSource source, IThumbnailIdentity identity, ContentCache cache) {
+		self._source = source;
+		self._identity = identity;
+		self._cache = cache;
+	}
+
+	/// Writes the cached record, or draws and caches one.
+	///
+	/// @param item the item
+	/// @param tile where it goes
+	/// @returns false when the wrapped source has nothing for the item
+	public bool drawThumbnail(int item, ThumbnailTile tile) {
+		long long key = ContentCache.keyOf(self._identity.thumbnailIdentity(item), self._identity.thumbnailVersion(item), tile.edge);
+		Bytes? cached = self._cache.get(key);
+		if (cached != null && tile.writeRecord(cached)) { return true; }
+		if (!self._source.drawThumbnail(item, tile)) { return false; }
+		if (tile.extent != 0) { self._cache.put(key, tile.record()); }
+		return true;
+	}
+}

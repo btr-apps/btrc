@@ -1,0 +1,232 @@
+//! The worker side of a `ThumbnailGrid`: one task draws one item straight
+//! into the GPU upload ring for the stages its job asks for.
+//!
+//! A job names an item and a mask of stages. The worker asks the source for
+//! the finest stage in the mask and derives every coarser stage in the mask
+//! from those pixels, so one decode fills several tiers. A tile nothing is
+//! derived from is written into a span of the device's upload ring, so it
+//! reaches GPU-visible memory with no copy; a tile others are derived from is
+//! written to the worker's host scratch first, read for the derivations, and
+//! moved into the ring once. Before drawing, the worker checks the item
+//! against the window the grid still wants: an item that scrolled away is
+//! dropped without decoding.
+//!
+//! The worker commits each tile's copy itself, only if its slot is still
+//! the one the grid leased to this job. Each slot has an atomic claim: the
+//! lease generation allowed to write it, with a bit a worker sets while it
+//! records its copy. The grid moves a claim to a new lease with one
+//! compare-and-swap, waiting only while a worker holds that bit, which lasts
+//! as long as recording one copy. A stale tile is given back to the ring
+//! uncopied, so a late decode can never overwrite a slot that moved on. The job tables are fixed arrays the grid fills before it submits and
+//! reads after completion.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.GPU.GPUTilePool;
+import Library.System.Concurrency.TaskScheduler;
+import Library.UI.Collections.ThumbnailSource;
+
+/// What a loader task returns.
+enum ThumbnailJobResult {
+	/// The item left the wanted window before it was drawn.
+	THUMBNAIL_JOB_DROPPED = 0,
+	/// Every stage in the mask was written and its copy committed, or given
+	/// back because its slot moved on.
+	THUMBNAIL_JOB_DRAWN = 1,
+	/// The source had no picture for the item.
+	THUMBNAIL_JOB_EMPTY = 2
+};
+
+/// Draws thumbnail jobs on worker threads. Internal to `ThumbnailGrid`.
+class ThumbnailLoader implements ITaskHandler {
+	private IThumbnailSource _source;
+	private Vector<GPUTilePool> _pools = [];
+	private Vector<ThumbnailTile> _tiles = [];
+	private Vector<GPUTileTarget> _targets = [];
+	private Vector<GPUTileScratch?> _scratch = [];
+	private int _stages;
+	private int _focusStage;
+	private Atomic<unsigned int>* _claims = null;
+	private int _claimCount = 0;
+	private Array<int> _claimBase;
+	/// The stage mask of each job.
+	public Array<int> jobMask;
+	/// The slot each job writes per stage: `job * stages + stage`.
+	public Array<int> jobSlot;
+	/// The lease generation each job writes per stage.
+	public Array<unsigned int> jobGeneration;
+	/// The packed extent written for each job and stage.
+	public Array<int> jobExtent;
+	/// The first item the grid still wants.
+	public Atomic<int> keepFirst;
+	/// One past the last item the grid still wants.
+	public Atomic<int> keepEnd;
+
+	/// A loader over `pools`, one per stage, coarsest first, the viewer's
+	/// stage last.
+	///
+	/// @param source draws the items
+	/// @param pools the stage pools
+	/// @param jobs how many jobs can be outstanding
+	/// @param workers how many worker threads may call it
+	public ThumbnailLoader(IThumbnailSource source, Vector<GPUTilePool> pools, int jobs, int workers) {
+		self._source = source;
+		for pool in pools { self._pools.push(pool); }
+		self._stages = pools.length;
+		self._focusStage = pools.length - 1;
+		for (int worker = 0; worker < workers; worker++) {
+			self._tiles.push(ThumbnailTile());
+			self._scratch.push(null);
+			for (int stage = 0; stage < self._stages; stage++) { self._targets.push(GPUTileTarget()); }
+		}
+		self._claimBase = Array(self._stages + 1);
+		int slots = 0;
+		for (int stage = 0; stage < self._stages; stage++) {
+			self._claimBase[stage] = slots;
+			slots += pools[stage].capacity;
+		}
+		self._claimBase[self._stages] = slots;
+		self._claimCount = slots;
+		self._claims = (Atomic<unsigned int>*)calloc((size_t)slots, sizeof(Atomic<unsigned int>));
+		if (self._claims == null) { throw f"ThumbnailLoader claims for {slots} slots are out of memory"; }
+		self.jobMask = Array(jobs);
+		self.jobSlot = Array(jobs * self._stages);
+		self.jobGeneration = Array(jobs * self._stages);
+		self.jobExtent = Array(jobs * self._stages);
+		self.keepFirst.init(0);
+		self.keepEnd.init(0);
+	}
+
+	/// Host memory the workers hold for tiles they derive others from.
+	public long long scratchBytes {
+		get {
+			long long bytes = 0LL;
+			for scratch in self._scratch {
+				if (scratch != null) { bytes += (long long)scratch.edge * (long long)scratch.edge * 4LL; }
+			}
+			return bytes;
+		}
+	}
+
+	/// Lets the job holding `generation` write `slot` of `stage`, and no
+	/// other. Waits while a worker records a copy into the slot. Frame
+	/// thread.
+	///
+	/// @param stage the stage
+	/// @param slot the slot
+	/// @param generation the lease generation
+	@alloc(none)
+	public void claim(int stage, int slot, unsigned int generation) {
+		int index = self._claimBase[stage] + slot;
+		unsigned int wanted = generation & 0x7FFFFFFFu;
+		unsigned int observed = self._claims[index].load(MemoryOrder.ACQUIRE);
+		while (true) {
+			if ((observed & 0x80000000u) != 0u) {
+				observed = self._claims[index].load(MemoryOrder.ACQUIRE);
+				continue;
+			}
+			if (self._claims[index].compareExchangeStrong(&observed, wanted, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) { return; }
+		}
+	}
+
+	/// Draws one job. Worker thread.
+	///
+	/// @param subject the item
+	/// @param argument the job
+	/// @param worker the worker
+	/// @returns a `ThumbnailJobResult`
+	public int runTask(long long subject, int argument, int worker) {
+		int item = (int)subject;
+		int job = argument;
+		int mask = self.jobMask[job];
+		int first = worker * self._stages;
+		/* A source that threw last time left its targets open. */
+		for (int stage = 0; stage < self._stages; stage++) { self._targets[first + stage].cancel(); }
+		bool forFocus = (mask & (1 << self._focusStage)) != 0;
+		if (!forFocus && (item < self.keepFirst.load(MemoryOrder.ACQUIRE) || item >= self.keepEnd.load(MemoryOrder.ACQUIRE))) { return (int)THUMBNAIL_JOB_DROPPED; }
+		int finest = self._stages - 1;
+		while (finest >= 0 && (mask & (1 << finest)) == 0) { finest--; }
+		if (finest < 0) { return (int)THUMBNAIL_JOB_DROPPED; }
+		bool derives = (mask & ((1 << finest) - 1)) != 0;
+		var finePool = self._pools[finest];
+		var fine = self._targets[first + finest];
+		if (derives) {
+			fine.openScratch(self.scratchFor(worker, finePool.tileSize), finePool);
+		} else {
+			fine.openSpan(finePool);
+		}
+		var tile = self._tiles[worker];
+		tile.bind(fine, finest);
+		tile.worker = worker;
+		if (!self._source.drawThumbnail(item, tile) || tile.extent == 0) {
+			fine.cancel();
+			return (int)THUMBNAIL_JOB_EMPTY;
+		}
+		int fineExtent = tile.extent;
+		self.jobExtent[job * self._stages + finest] = fineExtent;
+		for (int stage = finest - 1; stage >= 0; stage--) {
+			if ((mask & (1 << stage)) == 0) { continue; }
+			var target = self._targets[first + stage];
+			target.openSpan(self._pools[stage]);
+			self.jobExtent[job * self._stages + stage] = target.writeScaled(fine, fineExtent);
+		}
+		fine.stageInRing(finePool, fineExtent);
+		for (int stage = 0; stage < self._stages; stage++) {
+			if ((mask & (1 << stage)) == 0) { continue; }
+			int at = job * self._stages + stage;
+			self.commitIfClaimed(stage, self.jobSlot[at], self.jobGeneration[at], self._targets[first + stage], self.jobExtent[at]);
+		}
+		return (int)THUMBNAIL_JOB_DRAWN;
+	}
+
+	/* Records the copy while holding the slot's claim, or gives the tile
+	 * back when the slot was leased to newer work. */
+	private void commitIfClaimed(int stage, int slot, unsigned int generation, GPUTileTarget target, int extent) {
+		int index = self._claimBase[stage] + slot;
+		unsigned int expected = generation & 0x7FFFFFFFu;
+		unsigned int observed = expected;
+		if (!self._claims[index].compareExchangeStrong(&observed, expected | 0x80000000u, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) {
+			target.cancel();
+			return;
+		}
+		try {
+			self._pools[stage].commit(target, slot, extent);
+		} finally {
+			self._claims[index].store(expected, MemoryOrder.RELEASE);
+		}
+	}
+
+	/* The worker's host tile, grown to `edge` the first time a job needs it. */
+	private GPUTileScratch scratchFor(int worker, int edge) {
+		var held = self._scratch[worker];
+		if (held != null && held.edge >= edge) { return held; }
+		if (held != null) { held.close(); }
+		var grown = GPUTileScratch(edge);
+		self._scratch[worker] = grown;
+		return grown;
+	}
+
+	/// Drops the pools, targets and scratch so nothing they hold outlives
+	/// the grid. Call it after the scheduler has stopped.
+	public void close() {
+		for target in self._targets { target.cancel(); }
+		for scratch in self._scratch {
+			if (scratch != null) { scratch.close(); }
+		}
+		self._targets.clear();
+		self._scratch.clear();
+		self._pools.clear();
+		self._tiles.clear();
+		if (self._claims != null) {
+			free(self._claims);
+			self._claims = null;
+		}
+	}
+
+	public void __del__() {
+		if (self._claims != null) {
+			free(self._claims);
+			self._claims = null;
+		}
+	}
+}

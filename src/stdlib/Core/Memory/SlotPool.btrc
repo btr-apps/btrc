@@ -1,0 +1,420 @@
+//! A fixed pool of numbered slots for anything that comes and goes: decoded
+//! tiles, glyph pages, waveform tiles, audio blocks.
+//!
+//! The pool owns slot headers and nothing else. A header names the item a
+//! slot holds, its stage (an LOD tier, say), its state and a generation. The
+//! payload lives wherever the slot number points: a texture-array layer, a
+//! row of an `Array`, a block of a buffer. Every array is allocated once, in
+//! the constructor; no call allocates afterwards.
+//!
+//! A slot is placed one of two ways, chosen at construction.
+//! - `SLOT_PLACE_RING`: item `i` always lives in slot `i mod capacity`. A
+//!   `RingWindow` no wider than the pool then maps a sliding range of items
+//!   onto it with no index at all, and an item entering the window simply
+//!   replaces the one that left.
+//! - `SLOT_PLACE_KEYED`: any item takes any slot, found through an
+//!   open-addressed index. A full pool evicts with a clock hand, skipping
+//!   slots that are loading, touched since the hand last passed, or holding an
+//!   item inside the pinned range.
+//!
+//! Loading is a lease. `lease` (ring) or `acquire` (keyed) marks a slot
+//! loading and moves its generation on; the lease carries that generation.
+//! When the work finishes, `commit` makes the slot resident only if the slot
+//! still has that generation, so a result that arrives after its slot was
+//! given to another item is dropped instead of showing the wrong pixels.
+//!
+//! @example A ring of 4 slots over a sliding window of items
+//! ```btrc
+//! import Library.Core.Memory.SlotPool;
+//!
+//! var pool = SlotPool(4, SLOT_PLACE_RING);
+//! SlotLease first = pool.lease(10, 0);
+//! if (first.slot != 2 || pool.find(10, 0) != -1) { return 1; }
+//! SlotLease second = pool.lease(14, 0);          // 14 mod 4 is slot 2 again
+//! if (pool.commit(first) || !pool.commit(second)) { return 1; }
+//! if (pool.find(14, 0) != 2 || pool.itemAt(2) != 14) { return 1; }
+//! ```
+
+import Library.Core.Collections.Array;
+
+/// How a pool decides which slot an item takes.
+enum SlotPlacement {
+	/// Item `i` lives in slot `i mod capacity`.
+	SLOT_PLACE_RING,
+	/// Any item takes any free slot, found through an index, evicting by
+	/// clock when the pool is full.
+	SLOT_PLACE_KEYED
+};
+
+/// What a slot holds.
+enum SlotState {
+	/// Nothing.
+	SLOT_FREE,
+	/// An item whose payload is being produced.
+	SLOT_LOADING,
+	/// An item whose payload is complete.
+	SLOT_RESIDENT
+};
+
+/// A claim on one slot for one item, valid while the slot keeps its
+/// generation.
+struct SlotLease {
+	/// The slot, or -1 when nothing could be claimed.
+	int slot;
+	/// The item the slot was claimed for.
+	long long item;
+	/// The item's stage.
+	int stage;
+	/// The slot's generation when it was claimed.
+	unsigned int generation;
+};
+
+/// Fixed slot headers with generations, placed by ring or by key.
+class SlotPool {
+	private int _capacity;
+	private SlotPlacement _placement;
+	private Array<long long> _item;
+	private Array<int> _stage;
+	private Array<int> _state;
+	private Array<unsigned int> _generation;
+	private Array<long long> _lastUse;
+	private Array<unsigned char> _referenced;
+	private Array<int> _index;
+	private int _indexMask = 0;
+	private int _hand = 0;
+	private int _resident = 0;
+	private int _loading = 0;
+	private long long _pinFirst = 0LL;
+	private long long _pinEnd = 0LL;
+	private long long _evictions = 0LL;
+
+	/// A pool of `capacity` free slots.
+	///
+	/// @param capacity how many slots, 1 or more
+	/// @param placement ring or keyed placement
+	/// @throws when the capacity is not positive
+	public SlotPool(int capacity, SlotPlacement placement = SLOT_PLACE_KEYED) {
+		if (capacity <= 0) { throw f"SlotPool capacity must be positive, not {capacity}"; }
+		self._capacity = capacity;
+		self._placement = placement;
+		self._item = Array(capacity);
+		self._stage = Array(capacity);
+		self._state = Array(capacity);
+		self._generation = Array(capacity);
+		self._lastUse = Array(capacity);
+		self._referenced = Array(capacity);
+		self._item.fill(-1LL);
+		if (placement == SLOT_PLACE_KEYED) {
+			int size = 4;
+			while (size < capacity * 2) { size = size * 2; }
+			self._index = Array(size);
+			self._index.fill(-1);
+			self._indexMask = size - 1;
+		} else {
+			self._index = Array(0);
+		}
+	}
+
+	/// How many slots the pool has.
+	public int capacity { get { return self._capacity; } }
+
+	/// How slots are placed.
+	public SlotPlacement placement { get { return self._placement; } }
+
+	/// How many slots hold a complete payload.
+	public int residentCount { get { return self._resident; } }
+
+	/// How many slots are loading.
+	public int loadingCount { get { return self._loading; } }
+
+	/// How many times a slot holding an item was given to another.
+	public long long evictions { get { return self._evictions; } }
+
+	/// The ring slot of an item: `item mod capacity`, never negative.
+	///
+	/// @param item the item
+	/// @returns the slot
+	@alloc(none)
+	public int ringSlot(long long item) {
+		long long slot = item % (long long)self._capacity;
+		return (int)(slot < 0LL ? slot + (long long)self._capacity : slot);
+	}
+
+	/// The item a slot holds, or -1.
+	///
+	/// @param slot the slot
+	/// @returns the item
+	@alloc(none)
+	public long long itemAt(int slot) { return self._item[slot]; }
+
+	/// The stage a slot holds.
+	///
+	/// @param slot the slot
+	/// @returns the stage
+	@alloc(none)
+	public int stageAt(int slot) { return self._stage[slot]; }
+
+	/// What a slot holds.
+	///
+	/// @param slot the slot
+	/// @returns its state
+	@alloc(none)
+	public SlotState stateAt(int slot) { return (SlotState)self._state[slot]; }
+
+	/// A slot's generation: how many times it has been leased.
+	///
+	/// @param slot the slot
+	/// @returns the generation
+	@alloc(none)
+	public unsigned int generationAt(int slot) { return self._generation[slot]; }
+
+	/// The frame a slot was last touched.
+	///
+	/// @param slot the slot
+	/// @returns the frame number given to `touch`
+	@alloc(none)
+	public long long lastUseAt(int slot) { return self._lastUse[slot]; }
+
+	/// Whether a slot holds `item` at `stage` with a complete payload.
+	///
+	/// @param slot the slot
+	/// @param item the item
+	/// @param stage its stage
+	/// @returns true when resident
+	@alloc(none)
+	public bool holds(int slot, long long item, int stage) { return self._item[slot] == item && self._stage[slot] == stage && self._state[slot] == (int)SLOT_RESIDENT; }
+
+	/// The slot holding `item` at `stage` with a complete payload.
+	///
+	/// @param item the item
+	/// @param stage its stage
+	/// @returns the slot, or -1 when it is not resident
+	@alloc(none)
+	public int find(long long item, int stage) {
+		int slot = self.locate(item, stage);
+		if (slot < 0 || self._state[slot] != (int)SLOT_RESIDENT) { return -1; }
+		return slot;
+	}
+
+	/// The slot holding `item` at `stage` in any state but free: loading or
+	/// resident.
+	///
+	/// @param item the item
+	/// @param stage its stage
+	/// @returns the slot, or -1
+	@alloc(none)
+	public int locate(long long item, int stage) {
+		if (self._placement == SLOT_PLACE_RING) {
+			int slot = self.ringSlot(item);
+			if (self._item[slot] != item || self._stage[slot] != stage || self._state[slot] == (int)SLOT_FREE) { return -1; }
+			return slot;
+		}
+		int probe = self.hashOf(item, stage);
+		while (true) {
+			int slot = self._index[probe];
+			if (slot < 0) { return -1; }
+			if (self._item[slot] == item && self._stage[slot] == stage) { return slot; }
+			probe = (probe + 1) & self._indexMask;
+		}
+		return -1;
+	}
+
+	@alloc(none)
+	private int hashOf(long long item, int stage) {
+		unsigned long long key = (unsigned long long)item * 0x9E3779B97F4A7C15ULL ^ ((unsigned long long)(unsigned int)stage * 0xC2B2AE3D27D4EB4FULL);
+		key = key ^ (key >> 29);
+		return (int)(key & (unsigned long long)self._indexMask);
+	}
+
+	@alloc(none)
+	private void indexInsert(int slot) {
+		int probe = self.hashOf(self._item[slot], self._stage[slot]);
+		while (self._index[probe] >= 0) { probe = (probe + 1) & self._indexMask; }
+		self._index[probe] = slot;
+	}
+
+	/* Linear-probe deletion with backward shift, so no tombstones build up. */
+	@alloc(none)
+	private void indexRemove(int slot) {
+		int probe = self.hashOf(self._item[slot], self._stage[slot]);
+		while (self._index[probe] != slot) {
+			if (self._index[probe] < 0) { return; }
+			probe = (probe + 1) & self._indexMask;
+		}
+		int hole = probe;
+		int next = (hole + 1) & self._indexMask;
+		while (self._index[next] >= 0) {
+			int moved = self._index[next];
+			int home = self.hashOf(self._item[moved], self._stage[moved]);
+			/* Move the entry back when its home does not lie in (hole, next]. */
+			bool between = hole <= next ? (home > hole && home <= next) : (home > hole || home <= next);
+			if (!between) {
+				self._index[hole] = moved;
+				hole = next;
+			}
+			next = (next + 1) & self._indexMask;
+		}
+		self._index[hole] = -1;
+	}
+
+	@alloc(none)
+	private void vacate(int slot) {
+		int state = self._state[slot];
+		if (state == (int)SLOT_FREE) { return; }
+		if (state == (int)SLOT_RESIDENT) { self._resident--; } else { self._loading--; }
+		if (self._placement == SLOT_PLACE_KEYED) { self.indexRemove(slot); }
+		self._evictions++;
+		self._state[slot] = (int)SLOT_FREE;
+		self._item[slot] = -1LL;
+	}
+
+	@alloc(none)
+	private SlotLease claim(int slot, long long item, int stage) {
+		self.vacate(slot);
+		self._item[slot] = item;
+		self._stage[slot] = stage;
+		self._state[slot] = (int)SLOT_LOADING;
+		self._generation[slot] = self._generation[slot] + 1u;
+		self._referenced[slot] = (unsigned char)1;
+		self._loading++;
+		if (self._placement == SLOT_PLACE_KEYED) { self.indexInsert(slot); }
+		SlotLease lease;
+		lease.slot = slot;
+		lease.item = item;
+		lease.stage = stage;
+		lease.generation = self._generation[slot];
+		return lease;
+	}
+
+	@alloc(none)
+	private SlotLease noLease(long long item, int stage) {
+		SlotLease lease;
+		lease.slot = -1;
+		lease.item = item;
+		lease.stage = stage;
+		lease.generation = 0u;
+		return lease;
+	}
+
+	/// Claims the ring slot of `item` for loading `stage`, replacing whatever
+	/// the slot held. Ring pools only.
+	///
+	/// @param item the item
+	/// @param stage its stage
+	/// @returns the lease
+	/// @throws on a keyed pool
+	@alloc(none)
+	public SlotLease lease(long long item, int stage) {
+		if (self._placement != SLOT_PLACE_RING) { throw "SlotPool.lease places by ring; a keyed pool uses acquire"; }
+		return self.claim(self.ringSlot(item), item, stage);
+	}
+
+	/// Claims a slot for loading `item` at `stage`: a free slot, else the
+	/// first one the clock hand finds that is resident, untouched since the
+	/// hand last passed and outside the pinned range. Keyed pools only. An
+	/// item already loading or resident is claimed again in place.
+	///
+	/// @param item the item
+	/// @param stage its stage
+	/// @returns the lease; its slot is -1 when every slot is loading, pinned
+	/// or recently used
+	/// @throws on a ring pool
+	@alloc(none)
+	public SlotLease acquire(long long item, int stage) {
+		if (self._placement != SLOT_PLACE_KEYED) { throw "SlotPool.acquire places by key; a ring pool uses lease"; }
+		int existing = self.locate(item, stage);
+		if (existing >= 0) { return self.claim(existing, item, stage); }
+		/* Two sweeps: the first clears reference bits, the second takes one. */
+		for (int step = 0; step < self._capacity * 2; step++) {
+			int slot = self._hand;
+			self._hand = self._hand + 1 == self._capacity ? 0 : self._hand + 1;
+			int state = self._state[slot];
+			if (state == (int)SLOT_FREE) { return self.claim(slot, item, stage); }
+			if (state == (int)SLOT_LOADING) { continue; }
+			long long held = self._item[slot];
+			if (held >= self._pinFirst && held < self._pinEnd) { continue; }
+			if (self._referenced[slot] != (unsigned char)0) {
+				self._referenced[slot] = (unsigned char)0;
+				continue;
+			}
+			return self.claim(slot, item, stage);
+		}
+		return self.noLease(item, stage);
+	}
+
+	/// Whether a lease still owns its slot.
+	///
+	/// @param lease a lease from `lease` or `acquire`
+	/// @returns false once the slot was claimed again or released
+	@alloc(none)
+	public bool isCurrent(SlotLease lease) {
+		if (lease.slot < 0 || lease.slot >= self._capacity) { return false; }
+		return self._generation[lease.slot] == lease.generation && self._item[lease.slot] == lease.item && self._state[lease.slot] != (int)SLOT_FREE;
+	}
+
+	/// Marks a leased slot resident once its payload is complete.
+	///
+	/// @param lease the lease the payload was produced for
+	/// @returns false when the slot was claimed again meanwhile: the payload
+	/// is stale and must not be used
+	@alloc(none)
+	public bool commit(SlotLease lease) {
+		if (!self.isCurrent(lease)) { return false; }
+		if (self._state[lease.slot] == (int)SLOT_LOADING) {
+			self._loading--;
+			self._resident++;
+		}
+		self._state[lease.slot] = (int)SLOT_RESIDENT;
+		return true;
+	}
+
+	/// Gives up a lease whose work was dropped, freeing the slot if the lease
+	/// still owns it.
+	///
+	/// @param lease the lease
+	@alloc(none)
+	public void cancel(SlotLease lease) {
+		if (!self.isCurrent(lease)) { return; }
+		self.vacate(lease.slot);
+		self._evictions--;
+		self._generation[lease.slot] = self._generation[lease.slot] + 1u;
+	}
+
+	/// Frees a slot, whatever it holds.
+	///
+	/// @param slot the slot
+	@alloc(none)
+	public void evict(int slot) {
+		if (self._state[slot] == (int)SLOT_FREE) { return; }
+		self.vacate(slot);
+		self._evictions--;
+		self._generation[slot] = self._generation[slot] + 1u;
+	}
+
+	/// Frees every slot.
+	@alloc(none)
+	public void clear() {
+		for (int slot = 0; slot < self._capacity; slot++) { self.evict(slot); }
+	}
+
+	/// Records a use of a slot, so the clock spares it once.
+	///
+	/// @param slot the slot
+	/// @param frame the current frame number
+	@alloc(none)
+	public void touch(int slot, long long frame) {
+		self._lastUse[slot] = frame;
+		self._referenced[slot] = (unsigned char)1;
+	}
+
+	/// Keeps items `first` to `end - 1` from being evicted by `acquire`:
+	/// the visible window, typically.
+	///
+	/// @param first the first pinned item
+	/// @param end one past the last
+	@alloc(none)
+	public void pin(long long first, long long end) {
+		self._pinFirst = first;
+		self._pinEnd = end;
+	}
+}

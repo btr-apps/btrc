@@ -1,0 +1,22 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_ui_collections"
+exports = [
+	"ContentCache",
+	"GridLayout",
+	"ThumbnailGrid",
+	"ThumbnailGridCommands",
+	"ThumbnailGridView",
+	"ThumbnailSource",
+]
+
+[dependencies]
+core = { path = "../../Core" }
+gpu = { path = "../../GPU" }
+media_image = { path = "../../Media/Image" }
+system_concurrency = { path = "../../System/Concurrency" }
+system_filesystem = { path = "../../System/FileSystem" }
+ui_interaction = { path = "../Interaction" }
+ui_native = { path = "../Native" }
+ui_scroll = { path = "../Scroll" }

@@ -1,3 +1,6 @@
+import Library.System.Concurrency.Parallel;
+import Library.System.Concurrency.ParallelWork;
+
 import ./Component.btrc;
 import ./ArithmeticScan.btrc;
 
@@ -10,10 +13,14 @@ class JPEGScan {
 	private int high;
 	private int low;
 	private int eob = 0;
+	/* DC predictors, by the plane's place in the scan: a scan owns them so
+	 * that restart intervals can decode on several threads at once. */
+	private int predictors[4];
 
 	public JPEGScan(JPEGBits input, int start, int end, int high, int low) {
 		self.input = input; self.start = start; self.end = end;
 		self.high = high; self.low = low;
+		for (int i = 0; i < 4; i++) { self.predictors[i] = 0; }
 	}
 
 	private void refine(JPEGComponent plane, int index) {
@@ -24,16 +31,17 @@ class JPEGScan {
 		}
 	}
 
-	private void block(JPEGComponent plane, int base) {
+	private void block(JPEGComponent plane, int slot, int base) {
 		int k = self.start;
 		var bit = 1 << self.low;
 		if (k == 0) {
 			if (self.high == 0) {
 				var size = plane.dc.read(self.input);
 				if (size > 11) { throw "Invalid JPEG DC category"; }
-				plane.predictor += self.input.signedBits(size);
-				if (plane.predictor < -2048 || plane.predictor > 2047) { throw "Invalid JPEG DC predictor"; }
-				plane.coefficients.set(base, plane.predictor * bit);
+				int predictor = self.predictors[slot] + self.input.signedBits(size);
+				if (predictor < -2048 || predictor > 2047) { throw "Invalid JPEG DC predictor"; }
+				self.predictors[slot] = predictor;
+				plane.coefficients.set(base, predictor * bit);
 			} else if (self.input.bits(1) != 0) {
 				plane.coefficients.set(base, plane.coefficients.get(base) | bit);
 			}
@@ -82,7 +90,8 @@ class JPEGScan {
 		}
 	}
 
-	public void decode(Vector<JPEGComponent> planes, int columns, int rows, int restart, JPEGArithmeticScan? arithmetic = null) {
+	public void decode(Vector<JPEGComponent> planes, int columns, int rows, int restart, JPEGArithmeticScan? arithmetic = null, bool threaded = false) {
+		if (threaded && arithmetic == null && restart > 0 && self.decodeIntervalsInParallel(planes, columns, rows, restart)) { return; }
 		int interval = 0;
 		int sequence = 0;
 		if (arithmetic != null) { arithmetic.begin(planes); }
@@ -96,18 +105,9 @@ class JPEGScan {
 					interval = 0;
 					if (arithmetic != null) { arithmetic.begin(planes); }
 					for plane in planes { plane.predictor = 0; }
+					for (int i = 0; i < 4; i++) { self.predictors[i] = 0; }
 				}
-				for plane in planes {
-					var h = planes.length == 1 ? 1 : plane.h;
-					var v = planes.length == 1 ? 1 : plane.v;
-					for (int dy = 0; dy < v; dy++) {
-						for (int dx = 0; dx < h; dx++) {
-							var base = ((y * v + dy) * plane.columns + x * h + dx) * 64;
-							if (arithmetic != null) { arithmetic.block(plane, base, self.start, self.end, self.high, self.low); }
-							else { self.block(plane, base); }
-						}
-					}
-				}
+				self.mcu(planes, x, y, arithmetic);
 				interval++;
 			}
 		}
@@ -118,6 +118,130 @@ class JPEGScan {
 			var p = self.input.pos;
 			while (p < self.input.bytes.length && self.input.bytes.get(p) == 255) { p++; }
 			if (p > self.input.pos && p < self.input.bytes.length && self.input.bytes.get(p) == 0xd0 + sequence) { self.input.marker(); }
+		}
+	}
+
+	private void mcu(Vector<JPEGComponent> planes, int x, int y, JPEGArithmeticScan? arithmetic) {
+		int slot = 0;
+		for plane in planes {
+			var h = planes.length == 1 ? 1 : plane.h;
+			var v = planes.length == 1 ? 1 : plane.v;
+			for (int dy = 0; dy < v; dy++) {
+				for (int dx = 0; dx < h; dx++) {
+					var base = ((y * v + dy) * plane.columns + x * h + dx) * 64;
+					if (arithmetic != null) { arithmetic.block(plane, base, self.start, self.end, self.high, self.low); }
+					else { self.block(plane, slot, base); }
+				}
+			}
+			slot++;
+		}
+	}
+
+	/* MCUs first to end - 1 of a restart interval, from the start of its
+	 * entropy-coded bytes. */
+	public void decodeInterval(Vector<JPEGComponent> planes, int columns, int first, int end) {
+		for (int index = first; index < end; index++) { self.mcu(planes, index % columns, index / columns, null); }
+		if (self.eob != 0) { throw "Invalid JPEG restart"; }
+	}
+
+	/* Finds where each restart interval's bytes start, checking the RST
+	 * markers' order, and decodes the intervals on the shared pool: they
+	 * reset the predictors and end-of-block runs, and write disjoint blocks.
+	 * False, with nothing read, when the markers do not match the frame, so
+	 * the serial decoder reports the error where it lies. */
+	private bool decodeIntervalsInParallel(Vector<JPEGComponent> planes, int columns, int rows, int restart) {
+		int total = columns * rows;
+		int intervals = (total + restart - 1) / restart;
+		if (intervals < 2) { return false; }
+		int blocks = 0;
+		for plane in planes { blocks += planes.length == 1 ? 1 : plane.h * plane.v; }
+		if (blocks * total < JPEG_PARALLEL_BLOCKS) { return false; }
+		var bytes = self.input.bytes;
+		int length = bytes.length;
+		Array<int> starts = Array(intervals);
+		starts[0] = self.input.pos;
+		int found = 1;
+		int p = self.input.pos;
+		int scanEnd = -1;
+		while (p + 1 < length) {
+			if (bytes.get(p) != 255) {
+				p++;
+				continue;
+			}
+			int next = bytes.get(p + 1);
+			if (next == 0) {
+				p += 2;
+			} else if (next == 255) {
+				p++;
+			} else if (next >= 0xd0 && next <= 0xd7) {
+				if (next != 0xd0 + (found - 1) % 8) { return false; }
+				if (found < intervals) { starts[found] = p + 2; }
+				found++;
+				p += 2;
+			} else {
+				scanEnd = p;
+				break;
+			}
+		}
+		/* found counts the first interval plus each marker; a marker may
+		 * also close the last interval. */
+		if (scanEnd < 0 || (found != intervals && found != intervals + 1)) { return false; }
+		var work = JPEGIntervalWork(bytes, starts, planes, columns, total, restart, self.start, self.end, self.high, self.low);
+		Parallel.forRange(intervals, ParallelBudget.all(), work);
+		work.rethrow();
+		self.input.pos = scanEnd;
+		self.input.bitBuf = 0ULL;
+		self.input.bitCount = 0;
+		return true;
+	}
+}
+
+/* Blocks in a scan before its intervals decode in parallel. */
+const int JPEG_PARALLEL_BLOCKS = 8192;
+
+/* Restart intervals of one scan, each with its own bit reader. */
+class JPEGIntervalWork implements IParallelWork {
+	private Bytes _bytes;
+	private Array<int> _starts;
+	private Vector<JPEGComponent> _planes;
+	private Vector<string> _errors = [];
+	private int _columns;
+	private int _total;
+	private int _restart;
+	private int _start;
+	private int _end;
+	private int _high;
+	private int _low;
+
+	public JPEGIntervalWork(Bytes bytes, Array<int> starts, Vector<JPEGComponent> planes, int columns, int total, int restart, int start, int end, int high, int low) {
+		self._bytes = bytes;
+		self._starts = starts;
+		self._planes = planes;
+		self._columns = columns;
+		self._total = total;
+		self._restart = restart;
+		self._start = start;
+		self._end = end;
+		self._high = high;
+		self._low = low;
+		for (int i = 0; i < starts.length; i++) { self._errors.push(""); }
+	}
+
+	public void run(int index) {
+		try {
+			var scan = JPEGScan(JPEGBits(self._bytes, self._starts[index]), self._start, self._end, self._high, self._low);
+			int first = index * self._restart;
+			int end = first + self._restart < self._total ? first + self._restart : self._total;
+			scan.decodeInterval(self._planes, self._columns, first, end);
+		} catch (string error) {
+			self._errors.set(index, error);
+		}
+	}
+
+	/* Throws the first interval's error, as the serial decoder would. */
+	public void rethrow() {
+		for error in self._errors {
+			if (!error.isEmpty()) { throw error; }
 		}
 	}
 }

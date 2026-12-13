@@ -1,0 +1,919 @@
+//! Runs background work in priority order on bounded worker lanes, with
+//! generations and cancellation, and hands results back to the thread that
+//! asked for them.
+//!
+//! A client adds an `ITaskHandler` once with `addClient` and gets a client
+//! number. A task is then just numbers: the client, a priority class, a score inside the
+//! class (lower runs first; distance from the leading edge of motion, say), a
+//! 64-bit subject and an int argument. Nothing is allocated per task: tasks
+//! live in fixed tables sized at construction, the pending tasks of each
+//! lane and class sit in a binary heap, and work crosses threads through
+//! lock-free queues. A worker with nothing to do parks; handing it work costs
+//! one atomic add unless it is parked.
+//!
+//! The owning thread (the UI thread, typically) calls `pump` once a frame.
+//! It collects finished tasks and dispatches pending ones, highest class
+//! first, while each lane has fewer than `depth` tasks per worker in flight
+//! and each class is under its limit. Finished tasks wait in their client's
+//! list for `poll`. `cancel` moves a client's generation on: its pending
+//! tasks complete without running at the next `pump`, and a handler can
+//! check `isCurrent` to stop early.
+//!
+//! A score can be a deadline, so a class runs earliest deadline first.
+//! Deadlines change after submission: `setScore` moves one pending task,
+//! `reprioritize` moves it to another class too, and `rescore` asks an
+//! `ITaskRanker` for a new class and score, or a cancellation, for every
+//! pending task of a client's current generation: read-ahead that follows
+//! a playhead or a scroll velocity re-ranks its queue in one call, and a
+//! seek calls `cancel`.
+//!
+//! By default everything but `cancel`, `isCurrent` and the handlers runs on
+//! the owning thread, with no lock. A scheduler constructed `shared` takes
+//! a short spin lock in each call instead, so any thread that is not
+//! realtime may submit, move, cancel, pump and poll: a streaming cache's
+//! control and decode threads, say. Tasks on the `TASK_IO` lane may block
+//! on file reads without holding up computation.
+//!
+//! @example Square numbers on a worker
+//! ```btrc
+//! import Library.System.Concurrency.TaskScheduler;
+//!
+//! class Squares implements ITaskHandler {
+//! 	public Squares() {}
+//! 	public int runTask(long long subject, int argument, int worker) { return (int)subject * (int)subject; }
+//! }
+//!
+//! int main() {
+//! 	var scheduler = TaskScheduler(2, 1, 64);
+//! 	int client = scheduler.addClient(Squares());
+//! 	for (int value = 0; value < 10; value++) { scheduler.submit(client, TASK_VISIBLE, (double)value, (long long)value, 0); }
+//! 	int total = 0;
+//! 	int done = 0;
+//! 	while (done < 10) {
+//! 		scheduler.pump();
+//! 		TaskCompletion finished = scheduler.poll(client);
+//! 		if (finished.task < 0) { scheduler.waitForCompletion(5); continue; }
+//! 		total += finished.result;
+//! 		done++;
+//! 	}
+//! 	scheduler.close();
+//! 	return total == 285 ? 0 : 1;
+//! }
+//! ```
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Media.Realtime.MPSC;
+import Library.Media.Realtime.SPSC;
+import Library.System.Concurrency.NativeWorker;
+import Library.System.Concurrency.WakeSignal;
+
+/// Work a `TaskScheduler` runs for one client.
+interface ITaskHandler {
+	/// Runs one task on a worker thread.
+	///
+	/// @param subject the task's subject, as submitted
+	/// @param argument its argument
+	/// @param worker the worker running it, 0 to `workerCount - 1`, for
+	/// per-worker scratch space
+	/// @returns a result code handed back in the completion
+	int runTask(long long subject, int argument, int worker);
+}
+
+/// Priority classes, most urgent first.
+enum TaskPriority {
+	/// The user is waiting on it now.
+	TASK_INTERACTIVE = 0,
+	/// Something on screen is missing it.
+	TASK_VISIBLE = 1,
+	/// It will be on screen soon.
+	TASK_NEAR = 2,
+	/// Speculative work ahead of motion.
+	TASK_PREFETCH = 3,
+	/// Background work, held back while the user interacts.
+	TASK_IDLE = 4
+};
+
+/// The worker lanes. Each has its own workers, so slow I/O never holds up
+/// decoding.
+enum TaskLane {
+	/// Computation: decoding, resizing, rasterizing.
+	TASK_CPU = 0,
+	/// Blocking reads and writes.
+	TASK_IO = 1
+};
+
+/// A finished task, from `poll`.
+struct TaskCompletion {
+	/// The task number, or -1 when nothing had finished.
+	int task;
+	/// The task's subject.
+	long long subject;
+	/// The task's argument.
+	int argument;
+	/// What the handler returned; 0 when it did not run.
+	int result;
+	/// Whether the handler ran: false when the task was cancelled first.
+	bool ran;
+};
+
+/// A pending task's class and score, for `ITaskRanker`.
+struct TaskRank {
+	/// Its class.
+	TaskPriority priority;
+	/// Its order inside the class: lower runs first, so a deadline works.
+	double score;
+	/// True cancels the task: it completes without running.
+	bool drop;
+};
+
+/// Places a client's pending tasks again, for `TaskScheduler.rescore`.
+/// Runs on the owning thread.
+interface ITaskRanker {
+	/// The new place of one pending task.
+	///
+	/// @param task the task number
+	/// @param subject its subject, as submitted
+	/// @param argument its argument
+	/// @param current its class and score now, with `drop` false
+	/// @returns its class and score from now on, or `drop` true to cancel it
+	TaskRank rankTask(int task, long long subject, int argument, TaskRank current);
+}
+
+/// Where a task number is in its life. Internal to `TaskScheduler`.
+enum TaskSlotState {
+	/// Free for `submit`.
+	TASK_SLOT_FREE = 0,
+	/// In a heap.
+	TASK_SLOT_PENDING = 1,
+	/// With a worker.
+	TASK_SLOT_RUNNING = 2,
+	/// Finished and waiting for `poll`.
+	TASK_SLOT_DONE = 3
+};
+
+/// One worker thread of a lane.
+class TaskWorker implements INativeWorkerBody {
+	/// The scheduler, until it closes.
+	public TaskScheduler? owner = null;
+	/// The worker's number across all lanes.
+	public int index;
+	/// Its lane.
+	public int lane;
+
+	/// A worker body for `owner`.
+	///
+	/// @param owner the scheduler
+	/// @param index the worker's number
+	/// @param lane its lane
+	public TaskWorker(TaskScheduler owner, int index, int lane) {
+		self.owner = owner;
+		self.index = index;
+		self.lane = lane;
+	}
+
+	/// Runs tasks from this worker's inbox until the scheduler stops.
+	///
+	/// @returns 0
+	public int workLoop() {
+		var owner = self.owner;
+		if (owner == null) { return 0; }
+		owner.serve(self.index, self.lane);
+		return 0;
+	}
+}
+
+/// A priority scheduler over bounded worker lanes.
+class TaskScheduler {
+	private int _capacity;
+	private int _depth;
+	private int _workerCount;
+	private int _cpuWorkers;
+	private Vector<NativeWorker> _threads = [];
+	private Vector<TaskWorker> _bodies = [];
+	private Vector<ITaskHandler> _handlers = [];
+	private WakeSignal _cpuSignal;
+	private WakeSignal _ioSignal;
+	private WakeSignal _doneSignal;
+	private Atomic<bool> _stopping;
+	private Atomic<bool> _interacting;
+	private bool _shared = false;
+	private Atomic<int> _guard;
+	private struct SPSCQueueStorage** _inboxes = null;
+	private MPSCQueue<int> _finished;
+	private Atomic<int>* _generations = null;
+	private int _maxClients = 64;
+	private int _clients = 0;
+	/* Task tables, indexed by task number. */
+	private Array<long long> _subject;
+	private Array<int> _argument;
+	private Array<int> _client;
+	private Array<int> _priority;
+	private Array<int> _lane;
+	private Array<int> _generation;
+	private Array<int> _result;
+	private Array<int> _state;
+	private Array<int> _worker;
+	private Array<int> _heapPosition;
+	private Array<double> _score;
+	private Array<int> _next;
+	private Array<unsigned char> _ran;
+	private Array<int> _freeTasks;
+	private int _freeCount;
+	/* One heap per lane and class: `_heaps` holds them back to back. */
+	private Array<int> _heaps;
+	private Array<int> _heapSize;
+	private Array<int> _classLimit;
+	private Array<int> _classRunning;
+	private Array<int> _laneRunning;
+	private Array<int> _workerRunning;
+	private Array<int> _doneHead;
+	private Array<int> _doneTail;
+	private Array<int> _clientPending;
+	/* Each client's generation as the last `pump` saw it, and room to
+	 * collect the tasks a sweep or `rescore` moves. */
+	private Array<int> _seenGeneration;
+	private Array<int> _gathered;
+	private long long _dispatched = 0LL;
+	private long long _cancelled = 0LL;
+	private bool _closed = false;
+
+	/// Starts the workers.
+	///
+	/// @param cpuWorkers computation workers; 0 picks the core count less
+	/// two, at least 1
+	/// @param ioWorkers blocking I/O workers, 0 or more
+	/// @param capacity the most tasks pending, running or unpolled at once
+	/// @param depth tasks in flight per worker: one running and the rest
+	/// queued so the worker never waits for the next `pump`
+	/// @param shared whether threads other than the owner call it; each
+	/// call then takes a spin lock
+	/// @throws when a worker or a queue cannot be created
+	public TaskScheduler(int cpuWorkers = 0, int ioWorkers = 2, int capacity = 4096, int depth = 2, bool shared = false) {
+		int cores = btrcSyncCpuCount();
+		int cpu = cpuWorkers > 0 ? cpuWorkers : (cores > 3 ? cores - 2 : 1);
+		int io = ioWorkers > 0 ? ioWorkers : 0;
+		if (capacity < 1) { throw f"TaskScheduler capacity must be positive, not {capacity}"; }
+		self._capacity = capacity;
+		self._depth = depth < 1 ? 1 : depth;
+		self._cpuWorkers = cpu;
+		self._workerCount = cpu + io;
+		self._stopping.init(false);
+		self._interacting.init(false);
+		self._shared = shared;
+		self._guard.init(0);
+		self._handlers.reserve(self._maxClients);
+		self._cpuSignal = WakeSignal();
+		self._ioSignal = WakeSignal();
+		self._doneSignal = WakeSignal();
+		self._finished = MPSCQueue((uint)capacity);
+		self._subject = Array(capacity);
+		self._argument = Array(capacity);
+		self._client = Array(capacity);
+		self._priority = Array(capacity);
+		self._lane = Array(capacity);
+		self._generation = Array(capacity);
+		self._result = Array(capacity);
+		self._state = Array(capacity);
+		self._worker = Array(capacity);
+		self._heapPosition = Array(capacity);
+		self._score = Array(capacity);
+		self._next = Array(capacity);
+		self._ran = Array(capacity);
+		self._freeTasks = Array(capacity);
+		for (int task = 0; task < capacity; task++) { self._freeTasks[task] = capacity - 1 - task; }
+		self._freeCount = capacity;
+		self._heaps = Array(capacity * 10);
+		self._heapSize = Array(10);
+		self._classLimit = Array(5);
+		self._classLimit.fill(1 << 30);
+		self._classRunning = Array(5);
+		self._laneRunning = Array(2);
+		self._workerRunning = Array(self._workerCount);
+		self._doneHead = Array(self._maxClients);
+		self._doneTail = Array(self._maxClients);
+		self._doneHead.fill(-1);
+		self._doneTail.fill(-1);
+		self._clientPending = Array(self._maxClients);
+		self._seenGeneration = Array(self._maxClients);
+		self._gathered = Array(capacity);
+		self._generations = (Atomic<int>*)calloc((size_t)self._maxClients, sizeof(Atomic<int>));
+		self._inboxes = (struct SPSCQueueStorage**)calloc((size_t)self._workerCount, sizeof(struct SPSCQueueStorage*));
+		if (self._generations == null || self._inboxes == null) {
+			self.freeTables();
+			throw "TaskScheduler out of memory";
+		}
+		for (int client = 0; client < self._maxClients; client++) { self._generations[client].init(0); }
+		for (int worker = 0; worker < self._workerCount; worker++) {
+			struct SPSCQueueStorage* inbox = null;
+			if (SPSCQueues.tryOpen((uint)self._depth + 1u, sizeof(int), &inbox) != SPSC_QUEUE_OPENED) {
+				self.freeTables();
+				throw "TaskScheduler cannot open a worker queue";
+			}
+			self._inboxes[worker] = inbox;
+		}
+		for (int worker = 0; worker < self._workerCount; worker++) {
+			var body = TaskWorker(self, worker, worker < cpu ? (int)TASK_CPU : (int)TASK_IO);
+			var thread = NativeWorker();
+			if (thread.start(body) != NATIVE_WORKER_STARTED) {
+				self.close();
+				throw f"TaskScheduler cannot start worker {worker}";
+			}
+			self._bodies.push(body);
+			self._threads.push(thread);
+		}
+	}
+
+	private void freeTables() {
+		if (self._inboxes != null) {
+			for (int worker = 0; worker < self._workerCount; worker++) {
+				struct SPSCQueueStorage* inbox = self._inboxes[worker];
+				SPSCQueues.close(&inbox);
+			}
+			free(self._inboxes);
+			self._inboxes = null;
+		}
+		if (self._generations != null) {
+			free(self._generations);
+			self._generations = null;
+		}
+	}
+
+	/// Workers across both lanes.
+	public int workerCount { get { return self._workerCount; } }
+
+	/// Computation workers.
+	public int cpuWorkerCount { get { return self._cpuWorkers; } }
+
+	/// Tasks handed to workers so far.
+	public long long dispatched { get { return self._dispatched; } }
+
+	/// Tasks completed without running because they were cancelled.
+	public long long cancelled { get { return self._cancelled; } }
+
+	/// Task numbers free for `submit`.
+	public int freeTasks { get { return self._freeCount; } }
+
+	/// Adds a client and its handler.
+	///
+	/// @param handler the work the client's tasks run
+	/// @returns the client number for `submit`, `poll` and `cancel`
+	/// @throws when 64 clients are already registered
+	public int addClient(ITaskHandler handler) {
+		self.enter();
+		if (self._clients >= self._maxClients) {
+			self.leave();
+			throw f"TaskScheduler holds at most {self._maxClients} clients";
+		}
+		/* Reserved for every client, so a worker reading it never sees it move. */
+		self._handlers.push(handler);
+		int client = self._clients;
+		self._clients++;
+		self.leave();
+		return client;
+	}
+
+	/// Caps how many tasks of a class run at once across all lanes.
+	///
+	/// @param priority the class
+	/// @param limit the most in flight, 0 or more
+	public void setClassLimit(TaskPriority priority, int limit) { self._classLimit[(int)priority] = limit < 0 ? 0 : limit; }
+
+	/// Holds idle-class work back while the user interacts.
+	///
+	/// @param interacting whether the user is scrolling, dragging or typing
+	public void setInteracting(bool interacting) { self._interacting.store(interacting, MemoryOrder.RELEASE); }
+
+	/// A client's current generation.
+	///
+	/// @param client the client
+	/// @returns the generation its new tasks carry
+	@alloc(none)
+	public int generation(int client) { return self._generations[client].load(MemoryOrder.ACQUIRE); }
+
+	/// Whether a task's client has not cancelled since it was submitted.
+	/// Safe on any thread; a handler calls it to stop early.
+	///
+	/// @param task the task
+	/// @returns false once its generation is stale
+	@alloc(none)
+	public bool isCurrent(int task) { return self._generations[self._client[task]].load(MemoryOrder.ACQUIRE) == self._generation[task]; }
+
+	/// How many of a client's tasks are pending or running.
+	///
+	/// @param client the client
+	/// @returns the count
+	@alloc(none)
+	public int outstanding(int client) { return self._clientPending[client]; }
+
+	@alloc(none)
+	private int submitHeld(int client, TaskPriority priority, double score, long long subject, int argument, TaskLane lane) {
+		if (self._freeCount == 0) { return -1; }
+		self._freeCount--;
+		int task = self._freeTasks[self._freeCount];
+		self._subject[task] = subject;
+		self._argument[task] = argument;
+		self._client[task] = client;
+		self._priority[task] = (int)priority;
+		int chosen = (int)lane;
+		if (chosen == (int)TASK_IO && self._workerCount == self._cpuWorkers) { chosen = (int)TASK_CPU; }
+		self._lane[task] = chosen;
+		self._generation[task] = self._generations[client].load(MemoryOrder.ACQUIRE);
+		self._score[task] = score;
+		self._state[task] = (int)TASK_SLOT_PENDING;
+		self._result[task] = 0;
+		self._ran[task] = (unsigned char)0;
+		self._next[task] = -1;
+		self._clientPending[client]++;
+		self.heapPush(chosen * 5 + (int)priority, task);
+		return task;
+	}
+
+	@alloc(none)
+	private bool setScoreHeld(int task, double score) {
+		if (task < 0 || task >= self._capacity || self._state[task] != (int)TASK_SLOT_PENDING) { return false; }
+		return self.reprioritizeHeld(task, (TaskPriority)self._priority[task], score);
+	}
+
+	@alloc(none)
+	private bool reprioritizeHeld(int task, TaskPriority priority, double score) {
+		if (task < 0 || task >= self._capacity || self._state[task] != (int)TASK_SLOT_PENDING) { return false; }
+		int heap = self._lane[task] * 5 + self._priority[task];
+		self.heapRemove(heap, task);
+		self._priority[task] = (int)priority;
+		self._score[task] = score;
+		self.heapPush(self._lane[task] * 5 + (int)priority, task);
+		return true;
+	}
+
+	/// Cancels every task a client has submitted so far: pending ones
+	/// complete without running at the next `pump`, and running ones see
+	/// `isCurrent` turn false. Safe on any thread.
+	///
+	/// @param client the client
+	/// @returns the generation the client's new tasks carry
+	@alloc(none)
+	public int cancel(int client) { return self._generations[client].fetchAdd(1, MemoryOrder.ACQ_REL) + 1; }
+
+	private int rescoreHeld(int client, ITaskRanker ranker) {
+		int current = self._generations[client].load(MemoryOrder.ACQUIRE);
+		int count = self.gather(client, false);
+		int kept = 0;
+		for (int index = 0; index < count; index++) {
+			int task = self._gathered[index];
+			if (self._generation[task] != current) {
+				self.cancelHeld(task);
+				continue;
+			}
+			TaskRank now;
+			now.priority = (TaskPriority)self._priority[task];
+			now.score = self._score[task];
+			now.drop = false;
+			TaskRank next = ranker.rankTask(task, self._subject[task], self._argument[task], now);
+			if (next.drop) {
+				self.cancelHeld(task);
+				continue;
+			}
+			if ((int)next.priority != self._priority[task] || next.score != self._score[task]) { self.reprioritizeHeld(task, next.priority, next.score); }
+			kept++;
+		}
+		return kept;
+	}
+
+	/// The generation a task was submitted under.
+	///
+	/// @param task the task
+	/// @returns the generation, compared with `generation(client)`
+	@alloc(none)
+	public int taskGeneration(int task) { return self._generation[task]; }
+
+	/// A task's score.
+	///
+	/// @param task the task
+	/// @returns the score it was submitted or last moved with
+	@alloc(none)
+	public double taskScore(int task) { return self._score[task]; }
+
+	/// Whether a task is still waiting for a worker.
+	///
+	/// @param task the task
+	/// @returns true while `setScore`, `reprioritize` and `cancelTask` apply
+	@alloc(none)
+	public bool isPending(int task) { return task >= 0 && task < self._capacity && self._state[task] == (int)TASK_SLOT_PENDING; }
+
+	/// Queues a task.
+	///
+	/// @param client the client from `addClient`
+	/// @param priority its class
+	/// @param score its order inside the class: lower runs first
+	/// @param subject what the task is about, passed to the handler
+	/// @param argument a second number for the handler
+	/// @param lane the lane that runs it
+	/// @returns the task number, or -1 when every task number is in use
+	@alloc(none)
+	public int submit(int client, TaskPriority priority, double score, long long subject, int argument, TaskLane lane = TASK_CPU) {
+		self.enter();
+		int task = self.submitHeld(client, priority, score, subject, argument, lane);
+		self.leave();
+		return task;
+	}
+
+	/// Queues a task due by a monotonic time: earliest deadline first
+	/// inside its class. Nanosecond deadlines keep their order as scores.
+	///
+	/// @param client the client from `addClient`
+	/// @param priority its class
+	/// @param deadline when it must be done, in monotonic nanoseconds
+	/// @param subject what the task is about, passed to the handler
+	/// @param argument a second number for the handler
+	/// @param lane the lane that runs it
+	/// @returns the task number, or -1 when every task number is in use
+	@alloc(none)
+	public int submitBy(int client, TaskPriority priority, long long deadline, long long subject, int argument, TaskLane lane = TASK_CPU) { return self.submit(client, priority, (double)deadline, subject, argument, lane); }
+
+	/// Changes a pending task's score, its deadline when scores are
+	/// deadlines, keeping its class.
+	///
+	/// @param task the task
+	/// @param score its new score: lower runs first
+	/// @returns false when the task is no longer pending
+	@alloc(none)
+	public bool setScore(int task, double score) {
+		self.enter();
+		bool moved = self.setScoreHeld(task, score);
+		self.leave();
+		return moved;
+	}
+
+	/// Moves a pending task's deadline, keeping its class.
+	///
+	/// @param task the task
+	/// @param deadline its new deadline, in monotonic nanoseconds
+	/// @returns false when the task is no longer pending
+	@alloc(none)
+	public bool setDeadline(int task, long long deadline) { return self.setScore(task, (double)deadline); }
+
+	/// Moves a pending task to another class or score.
+	///
+	/// @param task the task
+	/// @param priority its new class
+	/// @param score its new score
+	/// @returns false when the task is no longer pending
+	@alloc(none)
+	public bool reprioritize(int task, TaskPriority priority, double score) {
+		self.enter();
+		bool moved = self.reprioritizeHeld(task, priority, score);
+		self.leave();
+		return moved;
+	}
+
+	/// Asks `ranker` for a new class and score for every pending task of a
+	/// client's current generation, and cancels those it does not keep.
+	/// Pending tasks of an older generation complete without running. The
+	/// ranker runs under the scheduler's lock when it is shared, so it must
+	/// not call the scheduler.
+	///
+	/// @param client the client
+	/// @param ranker decides each task's place
+	/// @returns how many tasks it kept
+	public int rescore(int client, ITaskRanker ranker) {
+		self.enter();
+		try {
+			return self.rescoreHeld(client, ranker);
+		} finally {
+			self.leave();
+		}
+	}
+
+	/// Cancels one pending task. A running task is left to finish.
+	///
+	/// @param task the task
+	/// @returns false when it was not pending
+	@alloc(none)
+	public bool cancelTask(int task) {
+		self.enter();
+		bool cancelled = self.cancelHeld(task);
+		self.leave();
+		return cancelled;
+	}
+
+	/// Collects finished tasks and dispatches pending ones to idle lane
+	/// capacity, most urgent class first. Call it once a frame on the owning
+	/// thread.
+	///
+	/// @returns how many tasks were dispatched
+	@alloc(none)
+	public int pump() {
+		self.enter();
+		int sent = self.pumpHeld();
+		self.leave();
+		return sent;
+	}
+
+	/// Takes the oldest finished task of a client and frees its number.
+	///
+	/// @param client the client
+	/// @returns the completion; its task is -1 when none had finished
+	@alloc(none)
+	public TaskCompletion poll(int client) {
+		self.enter();
+		TaskCompletion completion = self.pollHeld(client);
+		self.leave();
+		return completion;
+	}
+
+	/* The shared scheduler's lock: a spin lock, since every call holds it
+	 * for a few heap steps. An owner-only scheduler takes none. */
+	@alloc(none)
+	private void enter() {
+		if (!self._shared) { return; }
+		int spins = 0;
+		int expected = 0;
+		while (!self._guard.compareExchangeStrong(&expected, 1, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED)) {
+			expected = 0;
+			spins++;
+			if (spins > 64) { btrcSyncThreadYield(); }
+		}
+	}
+
+	@alloc(none)
+	private void leave() {
+		if (self._shared) { self._guard.store(0, MemoryOrder.RELEASE); }
+	}
+
+	/* Collects a client's pending tasks into `_gathered`, or only those of
+	 * an older generation when `staleOnly`. */
+	@alloc(none)
+	private int gather(int client, bool staleOnly) {
+		int current = self._generations[client].load(MemoryOrder.ACQUIRE);
+		int count = 0;
+		for (int heap = 0; heap < 10; heap++) {
+			int base = heap * self._capacity;
+			int size = self._heapSize[heap];
+			for (int position = 0; position < size; position++) {
+				int task = self._heaps[base + position];
+				if (self._client[task] != client || (staleOnly && self._generation[task] == current)) { continue; }
+				self._gathered[count] = task;
+				count++;
+			}
+		}
+		return count;
+	}
+
+	/* Completes the pending tasks of clients that cancelled since the last
+	 * pump, so a seek frees their numbers at once. */
+	@alloc(none)
+	private void sweepCancelled() {
+		for (int client = 0; client < self._clients; client++) {
+			int current = self._generations[client].load(MemoryOrder.ACQUIRE);
+			if (current == self._seenGeneration[client]) { continue; }
+			self._seenGeneration[client] = current;
+			int count = self.gather(client, true);
+			for (int index = 0; index < count; index++) { self.cancelHeld(self._gathered[index]); }
+		}
+	}
+
+	@alloc(none)
+	private bool cancelHeld(int task) {
+		if (task < 0 || task >= self._capacity || self._state[task] != (int)TASK_SLOT_PENDING) { return false; }
+		self.heapRemove(self._lane[task] * 5 + self._priority[task], task);
+		self.finish(task, false, 0);
+		return true;
+	}
+
+	/* ---- heaps: `_heaps[heap * capacity + position]` ---- */
+
+	@alloc(none)
+	private bool before(int left, int right) { return self._score[left] < self._score[right] || (self._score[left] == self._score[right] && left < right); }
+
+	@alloc(none)
+	private void heapPlace(int base, int position, int task) {
+		self._heaps[base + position] = task;
+		self._heapPosition[task] = position;
+	}
+
+	@alloc(none)
+	private void siftUp(int heap, int position) {
+		int base = heap * self._capacity;
+		int task = self._heaps[base + position];
+		while (position > 0) {
+			int parent = (position - 1) / 2;
+			int above = self._heaps[base + parent];
+			if (!self.before(task, above)) { break; }
+			self.heapPlace(base, position, above);
+			position = parent;
+		}
+		self.heapPlace(base, position, task);
+	}
+
+	@alloc(none)
+	private void siftDown(int heap, int position) {
+		int base = heap * self._capacity;
+		int size = self._heapSize[heap];
+		int task = self._heaps[base + position];
+		while (true) {
+			int child = position * 2 + 1;
+			if (child >= size) { break; }
+			if (child + 1 < size && self.before(self._heaps[base + child + 1], self._heaps[base + child])) { child++; }
+			int below = self._heaps[base + child];
+			if (!self.before(below, task)) { break; }
+			self.heapPlace(base, position, below);
+			position = child;
+		}
+		self.heapPlace(base, position, task);
+	}
+
+	@alloc(none)
+	private void heapPush(int heap, int task) {
+		int size = self._heapSize[heap];
+		self.heapPlace(heap * self._capacity, size, task);
+		self._heapSize[heap] = size + 1;
+		self.siftUp(heap, size);
+	}
+
+	@alloc(none)
+	private int heapPop(int heap) {
+		int base = heap * self._capacity;
+		int size = self._heapSize[heap];
+		int top = self._heaps[base];
+		size--;
+		self._heapSize[heap] = size;
+		if (size > 0) {
+			self.heapPlace(base, 0, self._heaps[base + size]);
+			self.siftDown(heap, 0);
+		}
+		return top;
+	}
+
+	@alloc(none)
+	private void heapRemove(int heap, int task) {
+		int base = heap * self._capacity;
+		int position = self._heapPosition[task];
+		int size = self._heapSize[heap] - 1;
+		self._heapSize[heap] = size;
+		if (position == size) { return; }
+		self.heapPlace(base, position, self._heaps[base + size]);
+		self.siftDown(heap, position);
+		self.siftUp(heap, self._heapPosition[self._heaps[base + position]]);
+	}
+
+	/* ---- completion ---- */
+
+	@alloc(none)
+	private void finish(int task, bool ran, int result) {
+		int client = self._client[task];
+		self._state[task] = (int)TASK_SLOT_DONE;
+		self._ran[task] = ran ? (unsigned char)1 : (unsigned char)0;
+		self._result[task] = result;
+		self._clientPending[client]--;
+		if (!ran) { self._cancelled++; }
+		self._next[task] = -1;
+		int tail = self._doneTail[client];
+		if (tail < 0) { self._doneHead[client] = task; } else { self._next[tail] = task; }
+		self._doneTail[client] = task;
+	}
+
+	@alloc(none)
+	private int pumpHeld() {
+		int done = 0;
+		while (self._finished.tryPop(&done)) {
+			int worker = self._worker[done];
+			self._workerRunning[worker]--;
+			self._laneRunning[self._lane[done]]--;
+			self._classRunning[self._priority[done]]--;
+			self.finish(done, self._ran[done] != (unsigned char)0, self._result[done]);
+		}
+		self.sweepCancelled();
+		int sent = 0;
+		bool interacting = self._interacting.load(MemoryOrder.ACQUIRE);
+		for (int lane = 0; lane < 2; lane++) {
+			int first = lane == 0 ? 0 : self._cpuWorkers;
+			int end = lane == 0 ? self._cpuWorkers : self._workerCount;
+			if (first == end) { continue; }
+			int room = (end - first) * self._depth - self._laneRunning[lane];
+			for (int priority = 0; priority < 5 && room > 0; priority++) {
+				if (priority == (int)TASK_IDLE && interacting) { break; }
+				int heap = lane * 5 + priority;
+				while (room > 0 && self._heapSize[heap] > 0 && self._classRunning[priority] < self._classLimit[priority]) {
+					int task = self.heapPop(heap);
+					if (self._generations[self._client[task]].load(MemoryOrder.ACQUIRE) != self._generation[task]) {
+						self.finish(task, false, 0);
+						continue;
+					}
+					/* The least busy worker of the lane takes it. */
+					int chosen = first;
+					for (int worker = first + 1; worker < end; worker++) {
+						if (self._workerRunning[worker] < self._workerRunning[chosen]) { chosen = worker; }
+					}
+					self._worker[task] = chosen;
+					self._state[task] = (int)TASK_SLOT_RUNNING;
+					if (!SPSCQueues.tryPushBorrowed(self._inboxes[chosen], &task)) {
+						self._state[task] = (int)TASK_SLOT_PENDING;
+						self.heapPush(heap, task);
+						room = 0;
+						break;
+					}
+					self._workerRunning[chosen]++;
+					self._laneRunning[lane]++;
+					self._classRunning[priority]++;
+					self._dispatched++;
+					room--;
+					sent++;
+				}
+			}
+			if (sent > 0) {
+				if (lane == 0) { self._cpuSignal.notify(); } else { self._ioSignal.notify(); }
+			}
+		}
+		return sent;
+	}
+
+	@alloc(none)
+	private TaskCompletion pollHeld(int client) {
+		TaskCompletion completion;
+		completion.task = -1;
+		completion.subject = 0LL;
+		completion.argument = 0;
+		completion.result = 0;
+		completion.ran = false;
+		int task = self._doneHead[client];
+		if (task < 0) { return completion; }
+		self._doneHead[client] = self._next[task];
+		if (self._doneHead[client] < 0) { self._doneTail[client] = -1; }
+		completion.task = task;
+		completion.subject = self._subject[task];
+		completion.argument = self._argument[task];
+		completion.result = self._result[task];
+		completion.ran = self._ran[task] != (unsigned char)0;
+		self._state[task] = (int)TASK_SLOT_FREE;
+		self._freeTasks[self._freeCount] = task;
+		self._freeCount++;
+		return completion;
+	}
+
+	/// Blocks the owning thread until a worker finishes a task or
+	/// `milliseconds` pass. For tools and tests that have no frame loop.
+	///
+	/// @param milliseconds the longest wait
+	public void waitForCompletion(int milliseconds) {
+		if (self._finished.length > 0u) { return; }
+		int seen = self._doneSignal.generation;
+		if (self._finished.length > 0u) { return; }
+		self._doneSignal.parkFor(seen, milliseconds);
+	}
+
+	/// The worker loop. Internal to `TaskWorker`.
+	///
+	/// @param worker the worker's number
+	/// @param lane its lane
+	public void serve(int worker, int lane) {
+		var signal = lane == (int)TASK_CPU ? self._cpuSignal : self._ioSignal;
+		struct SPSCQueueStorage* inbox = self._inboxes[worker];
+		while (true) {
+			int seen = signal.generation;
+			int task = 0;
+			if (SPSCQueues.tryPopBorrowed(inbox, &task)) {
+				int client = self._client[task];
+				bool current = self._generations[client].load(MemoryOrder.ACQUIRE) == self._generation[task];
+				int result = 0;
+				if (current) {
+					var handler = self._handlers[client];
+					try {
+						result = handler.runTask(self._subject[task], self._argument[task], worker);
+					} catch (string message) {
+						result = -1;
+					}
+				}
+				self._result[task] = result;
+				self._ran[task] = current ? (unsigned char)1 : (unsigned char)0;
+				while (!self._finished.tryPush(task)) { btrcSyncThreadYield(); }
+				self._doneSignal.notify();
+				continue;
+			}
+			if (self._stopping.load(MemoryOrder.ACQUIRE)) { return; }
+			signal.park(seen);
+		}
+	}
+
+	/// Stops and joins the workers. Tasks still queued are dropped.
+	/// Idempotent.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		self._stopping.store(true, MemoryOrder.RELEASE);
+		self._cpuSignal.notify();
+		self._ioSignal.notify();
+		for thread in self._threads { thread.join(); }
+		for body in self._bodies { body.owner = null; }
+		self._threads.clear();
+		self._bodies.clear();
+		self._handlers.clear();
+		self.freeTables();
+		self._cpuSignal.close();
+		self._ioSignal.close();
+		self._doneSignal.close();
+		self._finished.close();
+	}
+
+	public void __del__() { self.close(); }
+}

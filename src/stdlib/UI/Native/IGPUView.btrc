@@ -109,4 +109,13 @@ interface IGPUView extends IView {
 	/// GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16, potentialEdrHeadroom() says
 	/// how far above SDR white the display reaches.
 	bool supportsColorSpace(GPUColorSpace colorSpace);
+	/// Selects how the view's frames reach the display (GPUPresentMode).
+	/// IMMEDIATE and MAILBOX let a view render faster than the display, for
+	/// uncapped rendering and benchmarks. Before the view is ready the mode is
+	/// kept for its first frame. A view composited into its window's own
+	/// swapchain (Windows, Linux, Android) sets the window's mode; a browser
+	/// canvas always shows its newest frame at the browser's refresh.
+	void setPresentMode(GPUPresentMode mode);
+	/// The mode setPresentMode last selected; GPU_PRESENT_VSYNC until set.
+	GPUPresentMode presentMode();
 }

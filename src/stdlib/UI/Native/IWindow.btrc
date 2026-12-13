@@ -107,7 +107,20 @@ class WindowState {
 	public ViewportMetrics viewportMetrics() { return ViewportMetrics(self.width, self.height, self.backingScale > 0.0 ? self.backingScale : 1.0, self.inputModality, self.safeAreaTop, self.safeAreaBottom, self.safeAreaLeft, self.safeAreaRight); }
 }
 
+/// How a window paces its display frames.
+enum DisplayFramePacing {
+	/// One frame per display refresh, from the OS display link.
+	DISPLAY_FRAME_PACING_DISPLAY,
+	/// A frame on every turn of the event loop, as fast as the frame handlers
+	/// return: for uncapped rendering and benchmarks. Input and posted work
+	/// still get their turns between frames. A browser has no faster clock
+	/// than its refresh, so a web window keeps display pacing.
+	DISPLAY_FRAME_PACING_UNCAPPED
+};
+
 /// Timing and display metadata delivered on each demand-driven OS display-link tick.
+/// A window reuses one event object for all its frames: copy a field to keep
+/// it past the handler's return.
 class DisplayFrameEvent {
 	/// Monotonic frame start timestamp in nanoseconds.
 	public unsigned long long timestampNs;
@@ -122,6 +135,15 @@ class DisplayFrameEvent {
 
 	/// Creates a display-frame event payload.
 	public DisplayFrameEvent(unsigned long long timestampNs, unsigned long long targetTimestampNs, int refreshRateMillihertz, double displayScale, unsigned long long sequence) {
+		self.timestampNs = timestampNs;
+		self.targetTimestampNs = targetTimestampNs;
+		self.refreshRateMillihertz = refreshRateMillihertz;
+		self.displayScale = displayScale;
+		self.sequence = sequence;
+	}
+
+	/// Sets every field, for a window that reuses this event for its next frame.
+	public void reuse(unsigned long long timestampNs, unsigned long long targetTimestampNs, int refreshRateMillihertz, double displayScale, unsigned long long sequence) {
 		self.timestampNs = timestampNs;
 		self.targetTimestampNs = targetTimestampNs;
 		self.refreshRateMillihertz = refreshRateMillihertz;
@@ -278,6 +300,10 @@ interface IWindow {
 	void setDisplayFrameActive(bool active);
 	/// Reports whether display-link frame delivery is currently enabled for this window.
 	bool isDisplayFrameActive();
+	/// Selects how active display frames are paced: by the display, or uncapped.
+	void setDisplayFramePacing(DisplayFramePacing pacing);
+	/// The pacing setDisplayFramePacing last selected; display pacing until set.
+	DisplayFramePacing displayFramePacing();
 	/// Begins teardown of the window and its registrations.
 	CallbackCancellation close();
 	/// Returns the current completion state of pending native teardown.

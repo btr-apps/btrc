@@ -1274,12 +1274,12 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("segmentForegroundMaskWithProvenance", "ForegroundMask", "method", (("Image", "image"), ("int", "outWidth"), ("int", "outHeight"),), "Segments a foreground matte and reports whether hardware ML or the fallback border heuristic produced it."),
     )),
     ("JPEG", (
-        BuiltinMemberSpec("decode", "Image", "method", (("Bytes", "bytes"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"),), "Decodes a JPEG to an opaque RGBA image in its stored orientation."),
-        BuiltinMemberSpec("decodeScaled", "Image", "method", (("Bytes", "bytes"), ("int", "maxEdge"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"),), "Decodes at full, quarter or eighth resolution, keeping the long edge at least maxEdge when possible."),
+        BuiltinMemberSpec("decode", "Image", "method", (("Bytes", "bytes"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"), ("bool", "threaded"),), "Decodes a JPEG to an opaque RGBA image in its stored orientation."),
+        BuiltinMemberSpec("decodeScaled", "Image", "method", (("Bytes", "bytes"), ("int", "maxEdge"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"), ("bool", "threaded"),), "Decodes at full, quarter or eighth resolution, keeping the long edge at least maxEdge when possible."),
         BuiltinMemberSpec("decodeDctBlocks", "JPEGDctImage", "method", (("Bytes", "bytes"), ("int", "maxPixels"),), "Decodes sequential, progressive or arithmetic 8-bit JPEG entropy streams into quantized zig-zag DCT blocks, without the CPU inverse transform or color conversion. A JPEG decoded to quantized DCT blocks, one `JPEGDctComponent` per color component."),
         BuiltinMemberSpec("decodeLossless16", "JPEGLosslessPlane", "method", (("Bytes", "bytes"), ("int", "maxPixels"),), "Decodes a lossless Huffman JPEG (`SOF3`) of 2 to 16 bits, as DNG and TIFF camera RAW tiles hold, to its raw samples."),
         BuiltinMemberSpec("encodeLossless16", "Bytes", "method", (("int", "width"), ("int", "height"), ("int", "components"), ("int", "precision"), ("Array<unsigned short>", "samples"),), "Encodes raw samples as a lossless Huffman JPEG (`SOF3`) with predictor 1 and no point transform."),
-        BuiltinMemberSpec("encode", "Bytes", "method", (("Image", "image"), ("int", "quality"),), "Encodes an image as a baseline JPEG, dropping its alpha."),
+        BuiltinMemberSpec("encode", "Bytes", "method", (("Image", "image"), ("int", "quality"), ("int", "restartInterval"),), "Encodes an image as a baseline JPEG, dropping its alpha."),
     )),
     ("JPEGHeader", (
         BuiltinMemberSpec("exifOrientation", "int", "method", (("Bytes", "bytes"), ("int", "start"), ("int", "end"),), "Reads the orientation tag from the payload of an `APP1` segment."),
@@ -1544,7 +1544,6 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     )),
     ("BackgroundJobsOpen", (
         BuiltinMemberSpec("Opened", "BackgroundJobsOpen", "method", (("BackgroundJobExecutor", "executor"),), "A result for an executor that opened."),
-        BuiltinMemberSpec("Invalid", "BackgroundJobsOpen", "method", (("string", "error"),), "A result for a worker count or capacity out of range."),
         BuiltinMemberSpec("OutOfMemory", "BackgroundJobsOpen", "method", (("string", "error"),), "A result for an executor that ran out of memory while opening."),
         BuiltinMemberSpec("ThreadFailed", "BackgroundJobsOpen", "method", (("string", "error"), ("BackgroundJobExecutor?", "executor"),), "A result for a thread or synchronization object that could not be created."),
     )),
@@ -1923,6 +1922,9 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("rasterize", "Image", "method", (("UITypography", "typography"), ("string", "value"), ("int", "fontSize"), ("int", "lineHeight"), ("int", "fontWeight"), ("UIColor", "color"), ("float", "backingScale"),), "The deterministic raster: the 5x7 glyph run's own width (one advance per scalar at the scaled size) by the scaled line height. measure() still validates the run."),
         BuiltinMemberSpec("blit", "void", "method", (("Image", "target"), ("Image", "source"), ("int", "left"), ("int", "top"),), "Straight-alpha \"over\" of a raster onto a canvas; keeps the canvas's own transparency, unlike the frame compositor."),
     )),
+    ("ThumbnailGridCommands", (
+        BuiltinMemberSpec("install", "void", "method", (("Commands", "commands"), ("IThumbnailGridHost", "host"), ("string", "prefix"),), "install"),
+    )),
     ("AdaptiveLayout", (
         BuiltinMemberSpec("presentationModeName", "string", "method", (("AdaptivePresentationMode", "mode"),), "Stable lowercase name for an `AdaptivePresentationMode`."),
         BuiltinMemberSpec("parsePresentationMode", "AdaptivePresentationMode", "method", (("string", "name"),), "Parses a presentation mode name (`docked`, `overlay`, `sheet`, `tab_page`, `overflow_menu`, `hidden`)."),
@@ -2238,6 +2240,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("stop", "void", "method", (), "Stops the background hitch watchdog and releases its resources cleanly."),
         BuiltinMemberSpec("isRunning", "bool", "method", (), "Reports whether the telemetry watchdog and GPU frame hooks are active."),
         BuiltinMemberSpec("configureFromEnvironment", "bool", "method", (), "Reads `BTRC_TELEMETRY` and `BTRC_TELEMETRY_OUT` and starts telemetry when enabled."),
+        BuiltinMemberSpec("uncappedFromEnvironment", "bool", "method", (), "uncappedFromEnvironment"),
         BuiltinMemberSpec("finishApplicationSession", "void", "method", (), "Flushes `BTRC_TELEMETRY_OUT` if configured and stops telemetry when it was auto-started by the environment."),
         BuiltinMemberSpec("reset", "void", "method", (), "Resets all hitch buckets, stack samples, frame pacing rings, and input counters."),
         BuiltinMemberSpec("recordInputEvent", "void", "method", (("unsigned long long", "count"),), "Records `count` delivered pointer, scroll, touch, or keyboard input events for coalescing telemetry."),
@@ -2261,6 +2264,13 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("resetFrameWork", "void", "method", (), "Forgets the recorded frame work."),
         BuiltinMemberSpec("frameWorkPercentile", "double", "method", (("double", "fraction"),), "A percentile of the recorded frame work."),
         BuiltinMemberSpec("frameWorkDropped", "int", "method", (("double", "hertz"),), "How many recorded frames took longer than one display period."),
+        BuiltinMemberSpec("recordFramePhases", "void", "method", (("long long", "input"), ("long long", "update"), ("long long", "layout"), ("long long", "record"), ("long long", "submit"), ("long long", "gpu"), ("long long", "presentWait"),), "recordFramePhases"),
+        BuiltinMemberSpec("framePhaseFrames", "long long", "method", (), "framePhaseFrames"),
+        BuiltinMemberSpec("resetFramePhases", "void", "method", (), "resetFramePhases"),
+        BuiltinMemberSpec("framesPerSecond", "double", "method", (), "framesPerSecond"),
+        BuiltinMemberSpec("framePhaseMeanNanoseconds", "long long", "method", (("UIFramePhase", "phase"),), "framePhaseMeanNanoseconds"),
+        BuiltinMemberSpec("framePhasePercentileNanoseconds", "long long", "method", (("UIFramePhase", "phase"), ("double", "fraction"),), "framePhasePercentileNanoseconds"),
+        BuiltinMemberSpec("framePhaseReport", "string", "method", (), "framePhaseReport"),
         BuiltinMemberSpec("requireFrameBudget", "void", "method", (("double", "maxP95Milliseconds"), ("double", "hertz"),), "Fails when the recorded frame work is over budget."),
     )),
     ("UIWatchdog", (

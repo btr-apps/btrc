@@ -59,6 +59,8 @@ class ShimViewHost {
 	public GPUTextureFormat format = GPU_FORMAT_BGRA8_UNORM;
 	/* The window's swapchain renderer, once its device is ready. */
 	public GPUSurfaceRenderer? presenter = null;
+	/// How the window's swapchain presents: the mode its GPU views last selected.
+	public GPUPresentMode presentMode = GPU_PRESENT_VSYNC;
 	/* The widest color space a GPU view reported during the pass over the
 	 * views now running, or the last one that ran. */
 	public GPUColorSpace paintedSpace = GPU_COLOR_SPACE_SRGB;

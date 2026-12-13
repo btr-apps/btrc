@@ -1,0 +1,555 @@
+//! Whole textures that come and go while a frame loop keeps drawing: bezel
+//! art, backgrounds, shader look-up images. Workers decode them and write
+//! their rows straight into the device's upload ring; the frame thread
+//! hands the GPU at most a fixed number of bytes of copies a frame, so a
+//! twelve-layer 4K look loads over a few frames without a hitch.
+//!
+//! An asset is a key the app chooses and an `IAssetDecoder` that turns a key
+//! into RGBA pixels on a worker of a `TaskScheduler`. `request` makes a key
+//! resident: it returns at once, and the asset's texture appears in
+//! `texture` the frame its last rows are copied. A fixed number of slots,
+//! placed by a `SlotPool` with a clock hand, hold the textures; a request
+//! for a new key reuses the least recently requested resident slot.
+//!
+//! Requests carry the pool's generation. `advance` starts a new one and
+//! cancels the work of older requests that no request of the new generation
+//! repeated, so a newer selection drops an older one that is still loading
+//! while every resident texture keeps drawing. `pendingCount` reaches 0 when
+//! everything the current generation asked for is resident or has failed:
+//! the moment to swap a new look in.
+//!
+//! Each worker splits an asset's rows into bands no larger than the frame
+//! budget, one ring span each, with an optional box-filtered mip chain.
+//! `update`, once a frame on the owning thread, collects finished decodes
+//! and commits bands in request order until the budget is spent, at least
+//! one band a frame. The copies reach the GPU ahead of the device's next
+//! batch, so a texture is drawable in the frame `texture` first returns it.
+//!
+//! A `GPUTilePool` holds many small tiles of one size in a texture array;
+//! this pool holds few whole textures of any size.
+//!
+//! @example Load two layers within 8 MB a frame
+//! ```btrc no-run
+//! import Library.GPU.GPUAssetPool;
+//! import Library.GPU.GPUDevice;
+//! import Library.Media.Image.Pixels;
+//! import Library.System.Concurrency.TaskScheduler;
+//!
+//! class Gradients implements IAssetDecoder {
+//! 	public Gradients() {}
+//! 	public Image? decodeAsset(long long key, int argument) {
+//! 		var image = Image(1024, 512);
+//! 		for (int y = 0; y < 512; y++) {
+//! 			for (int x = 0; x < 1024; x++) { image.setRGBA(x, y, x / 4, y / 2, (int)key * 60); }
+//! 		}
+//! 		return image;
+//! 	}
+//! }
+//!
+//! int main() {
+//! 	var device = GPUDevice.open();
+//! 	var scheduler = TaskScheduler(2, 0, 64);
+//! 	var assets = GPUAssetPool(device, scheduler, Gradients(), 16, 8388608LL, true);
+//! 	assets.request(1LL);
+//! 	assets.request(2LL);
+//! 	while (assets.pendingCount() > 0) {
+//! 		scheduler.pump();
+//! 		assets.update();
+//! 		device.flushUploads();
+//! 		scheduler.waitForCompletion(5);
+//! 	}
+//! 	var layer = assets.texture(1LL);
+//! 	assets.close();
+//! 	scheduler.close();
+//! 	return layer != null ? 0 : 1;
+//! }
+//! ```
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Memory.SlotPool;
+import Library.GPU.Driver;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUTexture;
+import Library.Media.Image.Pixels;
+import Library.System.Concurrency.TaskScheduler;
+
+/// Decodes assets for a `GPUAssetPool`. Called on worker threads, several
+/// at once.
+interface IAssetDecoder {
+	/// The pixels of asset `key`.
+	///
+	/// @param key the asset, as requested
+	/// @param argument the number the request passed along
+	/// @returns RGBA pixels, or null when the asset has none
+	Image? decodeAsset(long long key, int argument);
+}
+
+/// Where an asset is, from `GPUAssetPool.stateOf`.
+enum AssetState {
+	/// Not requested, or evicted.
+	ASSET_ABSENT = 0,
+	/// A worker is decoding it, or it waits for one.
+	ASSET_DECODING = 1,
+	/// Decoded; its bands are being copied within the frame budget.
+	ASSET_UPLOADING = 2,
+	/// Its texture is complete.
+	ASSET_RESIDENT = 3,
+	/// The decoder had no pixels for it or threw.
+	ASSET_FAILED = 4
+};
+
+/// Rows of one mip level of an asset in a span of the upload ring.
+/// Internal to `GPUAssetPool`.
+class AssetBand {
+	/// The span, reserved by the worker that wrote it.
+	public BtrcGpuUploadSpan span;
+	/// The rows' layout in the span.
+	public BtrcGpuTexelLayout layout;
+	/// The mip level.
+	public int level = 0;
+	/// The first row.
+	public int y = 0;
+	/// The level's width.
+	public int width = 0;
+	/// The rows in the band.
+	public int rows = 0;
+
+	/// An empty band.
+	public AssetBand() {}
+}
+
+/// Whole textures decoded on workers and uploaded within a per-frame byte
+/// budget; see the module documentation.
+class GPUAssetPool implements ITaskHandler {
+	private GPUDevice _device;
+	private TaskScheduler _scheduler;
+	private IAssetDecoder _decoder;
+	private int _client;
+	private TaskLane _lane;
+	private SlotPool _slots;
+	private int _capacity;
+	private long long _budget;
+	private long long _bandBytes;
+	private bool _mipmapped;
+	private Atomic<int> _generation;
+	private long long _frame = 0LL;
+	private long long _lastFrameBytes = 0LL;
+	private long long _uploadedBytes = 0LL;
+	private bool _closed = false;
+	private int _usage = GPU_TEXTURE_USE_SAMPLED;
+	/* Per slot. A worker owns a slot's bands from submit to poll. */
+	private Vector<GPUTexture2D?> _textures = [];
+	private Vector<Vector<AssetBand>> _bands = [];
+	private Array<long long> _keys;
+	private Array<int> _state;
+	private Array<int> _arguments;
+	private Array<int> _wanted;
+	private Array<unsigned int> _leases;
+	private Array<int> _width;
+	private Array<int> _height;
+	private Array<int> _levels;
+	private Array<int> _nextBand;
+	private Array<int> _priority;
+	private Array<double> _score;
+	/* Slots waiting to upload, oldest first, in a ring. */
+	private Array<int> _queue;
+	private int _queueHead = 0;
+	private int _queueCount = 0;
+
+	/// A pool of `capacity` textures that registers itself as a client of
+	/// `scheduler`.
+	///
+	/// @param device the device the textures live on
+	/// @param scheduler runs the decodes; its owner calls `pump`
+	/// @param decoder turns keys into pixels
+	/// @param capacity the most textures held at once
+	/// @param uploadBytesPerFrame the copies `update` hands the GPU in one
+	/// frame, in bytes; a band larger than this still goes, alone
+	/// @param mipmapped whether each texture gets a full mip chain
+	/// @param lane the scheduler lane that decodes: `TASK_IO` for decoders
+	/// that read files
+	/// @param readable whether the textures can be read back, for tests
+	/// @throws when `capacity` or the budget is not positive
+	public GPUAssetPool(GPUDevice device, TaskScheduler scheduler, IAssetDecoder decoder, int capacity, long long uploadBytesPerFrame, bool mipmapped = false, TaskLane lane = TASK_CPU, bool readable = false) {
+		if (capacity < 1) { throw f"GPUAssetPool capacity must be positive, not {capacity}"; }
+		if (uploadBytesPerFrame < 1LL) { throw "GPUAssetPool needs a positive upload budget"; }
+		self._device = device;
+		self._scheduler = scheduler;
+		self._decoder = decoder;
+		self._capacity = capacity;
+		self._budget = uploadBytesPerFrame;
+		/* Ring pages hold 4 MB: bands that fit one never get a page of their own. */
+		self._bandBytes = uploadBytesPerFrame < 4194304LL ? uploadBytesPerFrame : 4194304LL;
+		self._mipmapped = mipmapped;
+		self._lane = lane;
+		self._usage = readable ? GPU_TEXTURE_USE_SAMPLED + GPU_TEXTURE_USE_COPY_SOURCE : GPU_TEXTURE_USE_SAMPLED;
+		self._generation.init(0);
+		self._slots = SlotPool(capacity, SLOT_PLACE_KEYED);
+		self._keys = Array(capacity);
+		self._state = Array(capacity);
+		self._arguments = Array(capacity);
+		self._wanted = Array(capacity);
+		self._leases = Array(capacity);
+		self._width = Array(capacity);
+		self._height = Array(capacity);
+		self._levels = Array(capacity);
+		self._nextBand = Array(capacity);
+		self._priority = Array(capacity);
+		self._score = Array(capacity);
+		self._queue = Array(capacity);
+		self._wanted.fill(-1);
+		for (int slot = 0; slot < capacity; slot++) {
+			self._textures.push(null);
+			Vector<AssetBand> bands = [];
+			self._bands.push(bands);
+		}
+		self._client = scheduler.addClient(self);
+	}
+
+	/// The current generation, which new requests carry.
+	public int generation { get { return self._generation.load(MemoryOrder.ACQUIRE); } }
+
+	/// The bytes `update` committed last frame.
+	public long long lastFrameBytes { get { return self._lastFrameBytes; } }
+
+	/// The bytes committed since the pool was made.
+	public long long uploadedBytes { get { return self._uploadedBytes; } }
+
+	/// The per-frame upload budget, in bytes.
+	public long long uploadBytesPerFrame { get { return self._budget; } }
+
+	/// The slots holding resident textures.
+	public int residentCount { get { return self._slots.residentCount; } }
+
+	/// Asks for `key` to be resident, and marks it used this frame so the
+	/// clock keeps it. A key already decoding or uploading keeps its place;
+	/// its class and score move to these.
+	///
+	/// @param key the asset
+	/// @param priority the decode's class
+	/// @param score its order inside the class: lower first, so a deadline
+	/// works
+	/// @param argument a number passed to the decoder
+	/// @returns the slot, or -1 when every slot is loading or was used since
+	/// the clock hand last passed
+	public int request(long long key, TaskPriority priority = TASK_VISIBLE, double score = 0.0, int argument = 0) {
+		if (self._closed) { throw "GPUAssetPool is closed"; }
+		int current = self.generation;
+		int held = self._slots.locate(key, 0);
+		if (held >= 0) {
+			self._slots.touch(held, self._frame);
+			self._wanted[held] = current;
+			self._priority[held] = (int)priority;
+			self._score[held] = score;
+			return held;
+		}
+		SlotLease lease = self._slots.acquire(key, 0);
+		if (lease.slot < 0) { return -1; }
+		int slot = lease.slot;
+		var previous = self._textures[slot];
+		if (previous != null) {
+			previous.close();
+			self._textures[slot] = null;
+		}
+		self._keys[slot] = key;
+		self._leases[slot] = lease.generation;
+		self._arguments[slot] = argument;
+		self._wanted[slot] = current;
+		self._priority[slot] = (int)priority;
+		self._score[slot] = score;
+		self._slots.touch(slot, self._frame);
+		self.submit(slot);
+		return slot;
+	}
+
+	/// The texture of a resident asset.
+	///
+	/// @param key the asset
+	/// @returns the texture, or null until every band of it is committed
+	public GPUTexture2D? texture(long long key) {
+		int slot = self._slots.find(key, 0);
+		if (slot < 0 || self._state[slot] != (int)ASSET_RESIDENT) { return null; }
+		return self._textures[slot];
+	}
+
+	/// Where an asset is.
+	///
+	/// @param key the asset
+	/// @returns its state
+	@alloc(none)
+	public AssetState stateOf(long long key) {
+		int slot = self._slots.locate(key, 0);
+		if (slot < 0) { return ASSET_ABSENT; }
+		return (AssetState)self._state[slot];
+	}
+
+	/// Requests of the current generation that are still decoding or
+	/// uploading.
+	///
+	/// @returns the count; 0 once everything asked for is resident or failed
+	@alloc(none)
+	public int pendingCount() {
+		int current = self.generation;
+		int count = 0;
+		for (int slot = 0; slot < self._capacity; slot++) {
+			int state = self._state[slot];
+			if (self._wanted[slot] == current && (state == (int)ASSET_DECODING || state == (int)ASSET_UPLOADING)) { count++; }
+		}
+		return count;
+	}
+
+	/// Starts a new generation. Decodes that no request of the new
+	/// generation repeats are cancelled; resident textures stay.
+	///
+	/// @returns the new generation
+	public int advance() {
+		int next = self._generation.fetchAdd(1, MemoryOrder.ACQ_REL) + 1;
+		self._scheduler.cancel(self._client);
+		return next;
+	}
+
+	/// Drops an asset: its texture is released and its slot freed. A decode
+	/// in flight finishes and is discarded.
+	///
+	/// @param key the asset
+	public void evict(long long key) {
+		int slot = self._slots.locate(key, 0);
+		if (slot < 0) { return; }
+		self._wanted[slot] = -1;
+		int state = self._state[slot];
+		if (state == (int)ASSET_DECODING) { return; }
+		self.vacate(slot);
+	}
+
+	/// Collects finished decodes and commits bands, oldest request first,
+	/// until the frame's budget is spent. Call it once a frame on the owning
+	/// thread, after `TaskScheduler.pump` and before the frame's submit.
+	///
+	/// @returns the bytes committed
+	/// @throws when the upload ring refuses a copy
+	public long long update() {
+		self._frame++;
+		int current = self.generation;
+		while (true) {
+			TaskCompletion done = self._scheduler.poll(self._client);
+			if (done.task < 0) { break; }
+			int slot = (int)done.subject;
+			bool wanted = self._wanted[slot] == current;
+			if (!wanted) {
+				self.vacate(slot);
+				continue;
+			}
+			if (!done.ran) {
+				self.submit(slot);
+				continue;
+			}
+			if (done.result != 1) {
+				self.cancelBands(slot);
+				self._state[slot] = (int)ASSET_FAILED;
+				self._slots.commit(self.leaseOf(slot));
+				continue;
+			}
+			self._state[slot] = (int)ASSET_UPLOADING;
+			self._nextBand[slot] = 0;
+			self._queue[(self._queueHead + self._queueCount) % self._capacity] = slot;
+			self._queueCount++;
+		}
+		long long spent = 0LL;
+		while (self._queueCount > 0) {
+			int slot = self._queue[self._queueHead];
+			if (self._state[slot] != (int)ASSET_UPLOADING) {
+				self.popQueue();
+				continue;
+			}
+			var bands = self._bands[slot];
+			int next = self._nextBand[slot];
+			if (next >= bands.length) {
+				self.finishUpload(slot);
+				self.popQueue();
+				continue;
+			}
+			var band = bands[next];
+			long long bytes = (long long)band.span.size;
+			if (spent > 0LL && spent + bytes > self._budget) { break; }
+			self.commitBand(slot, band);
+			self._nextBand[slot] = next + 1;
+			spent += bytes;
+			if (next + 1 == bands.length) {
+				self.finishUpload(slot);
+				self.popQueue();
+			}
+		}
+		self._lastFrameBytes = spent;
+		self._uploadedBytes += spent;
+		return spent;
+	}
+
+	/// Decodes one asset on a worker and writes its bands into the ring.
+	/// Internal to the scheduler.
+	///
+	/// @param subject the slot
+	/// @param argument unused
+	/// @param worker the worker
+	/// @returns 1 with bands written, 0 when there are no pixels
+	public int runTask(long long subject, int argument, int worker) {
+		int slot = (int)subject;
+		var bands = self._bands[slot];
+		bands.clear();
+		Image? image = self._decoder.decodeAsset(self._keys[slot], self._arguments[slot]);
+		if (image == null || image.data == null || image.width < 1 || image.height < 1) { return 0; }
+		int levels = 1;
+		if (self._mipmapped) {
+			int edge = image.width > image.height ? image.width : image.height;
+			while ((edge >> levels) > 0) { levels++; }
+		}
+		self._width[slot] = image.width;
+		self._height[slot] = image.height;
+		self._levels[slot] = levels;
+		try {
+			Image level = image;
+			for (int index = 0; index < levels; index++) {
+				if (index > 0) { level = GPUAssetPool.halve(level); }
+				self.writeBands(bands, level, index);
+			}
+		} catch (string message) {
+			for band in bands {
+				BtrcGpuUploadSpan span = band.span;
+				btrc_gpu_upload_cancel(self._device.driverDevice(), &span);
+			}
+			bands.clear();
+			return 0;
+		}
+		return 1;
+	}
+
+	/// Releases every texture and gives back the bands not yet committed.
+	/// Call it once no decode of this pool is running: after the
+	/// scheduler has stopped, or when `pendingCount` is 0. Idempotent.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		for (int slot = 0; slot < self._capacity; slot++) {
+			self.cancelBands(slot);
+			var texture = self._textures[slot];
+			if (texture != null) { texture.close(); }
+			self._textures[slot] = null;
+		}
+		self._slots.clear();
+	}
+
+	/* Splits one mip level's rows into ring spans of at most `_bandBytes`. */
+	private void writeBands(Vector<AssetBand> bands, Image level, int index) {
+		int rowBytes = level.width * 4;
+		int pitch = (rowBytes + 255) / 256 * 256;
+		int rowsPerBand = (int)(self._bandBytes / (long long)pitch);
+		if (rowsPerBand < 1) { rowsPerBand = 1; }
+		for (int y = 0; y < level.height; y += rowsPerBand) {
+			int rows = level.height - y < rowsPerBand ? level.height - y : rowsPerBand;
+			var band = AssetBand();
+			BtrcGpuError error = GPUDriver.noError();
+			BtrcGpuUploadSpan span;
+			unsigned long long size = (unsigned long long)pitch * (unsigned long long)(rows - 1) + (unsigned long long)rowBytes;
+			unsigned char* bytes = (unsigned char*)btrc_gpu_upload_reserve(self._device.driverDevice(), size, 512ULL, &span, &error);
+			if (bytes == null) { throw GPUDriver.describe(error); }
+			for (int row = 0; row < rows; row++) { memcpy(bytes + (size_t)row * (size_t)pitch, level.data + (size_t)(y + row) * (size_t)rowBytes, (size_t)rowBytes); }
+			band.span = span;
+			band.layout.offset = 0ULL;
+			band.layout.bytesPerRow = (uint32_t)pitch;
+			band.layout.rowsPerImage = (uint32_t)rows;
+			band.level = index;
+			band.y = y;
+			band.width = level.width;
+			band.rows = rows;
+			bands.push(band);
+		}
+	}
+
+	/* A level half the size, each texel the mean of up to 2 x 2 above it. */
+	private class Image halve(Image above) {
+		int width = above.width > 1 ? above.width / 2 : 1;
+		int height = above.height > 1 ? above.height / 2 : 1;
+		var below = Image(width, height);
+		int pitch = above.width * 4;
+		for (int y = 0; y < height; y++) {
+			int top = y * 2 < above.height ? y * 2 : above.height - 1;
+			int bottom = top + 1 < above.height ? top + 1 : top;
+			for (int x = 0; x < width; x++) {
+				int left = x * 2 < above.width ? x * 2 : above.width - 1;
+				int right = left + 1 < above.width ? left + 1 : left;
+				unsigned char* out = below.data + (size_t)(y * width + x) * (size_t)4;
+				for (int channel = 0; channel < 4; channel++) {
+					int sum = (int)above.data[(size_t)top * (size_t)pitch + (size_t)(left * 4 + channel)] + (int)above.data[(size_t)top * (size_t)pitch + (size_t)(right * 4 + channel)] + (int)above.data[(size_t)bottom * (size_t)pitch + (size_t)(left * 4 + channel)] + (int)above.data[(size_t)bottom * (size_t)pitch + (size_t)(right * 4 + channel)];
+					out[channel] = (unsigned char)((sum + 2) / 4);
+				}
+			}
+		}
+		return below;
+	}
+
+	/* Records one band's copy, making the texture on the first. */
+	private void commitBand(int slot, AssetBand band) {
+		var texture = self._textures[slot];
+		if (texture == null) {
+			texture = GPUTexture2D.create(self._device, self._width[slot], self._height[slot], GPU_FORMAT_RGBA8_UNORM, self._usage, true, self._levels[slot]);
+			self._textures[slot] = texture;
+		}
+		BtrcGpuTextureRegion region = GPUDriver.region(texture.driverTexture(), 0, band.y, 0, band.width, band.rows, 1);
+		region.mipLevel = (uint32_t)band.level;
+		BtrcGpuError error = GPUDriver.noError();
+		BtrcGpuUploadSpan span = band.span;
+		BtrcGpuTexelLayout layout = band.layout;
+		if (!btrc_gpu_upload_commit_texture(self._device.driverDevice(), &span, &layout, &region, &error)) { throw GPUDriver.describe(error); }
+	}
+
+	private void finishUpload(int slot) {
+		self._bands[slot].clear();
+		self._state[slot] = (int)ASSET_RESIDENT;
+		self._slots.commit(self.leaseOf(slot));
+	}
+
+	private void popQueue() {
+		self._queueHead = (self._queueHead + 1) % self._capacity;
+		self._queueCount--;
+	}
+
+	private void submit(int slot) {
+		self._state[slot] = (int)ASSET_DECODING;
+		self._nextBand[slot] = 0;
+		int task = self._scheduler.submit(self._client, (TaskPriority)self._priority[slot], self._score[slot], (long long)slot, 0, self._lane);
+		if (task < 0) { throw "GPUAssetPool: the scheduler has no free task numbers"; }
+	}
+
+	private void cancelBands(int slot) {
+		var bands = self._bands[slot];
+		for (int index = self._nextBand[slot]; index < bands.length; index++) {
+			BtrcGpuUploadSpan span = bands[index].span;
+			btrc_gpu_upload_cancel(self._device.driverDevice(), &span);
+		}
+		bands.clear();
+		self._nextBand[slot] = 0;
+	}
+
+	/* Frees a slot that no decode is using. */
+	private void vacate(int slot) {
+		self.cancelBands(slot);
+		var texture = self._textures[slot];
+		if (texture != null) { texture.close(); }
+		self._textures[slot] = null;
+		self._state[slot] = (int)ASSET_ABSENT;
+		self._wanted[slot] = -1;
+		self._slots.evict(slot);
+	}
+
+	@alloc(none)
+	private SlotLease leaseOf(int slot) {
+		SlotLease lease;
+		lease.slot = slot;
+		lease.item = self._keys[slot];
+		lease.stage = 0;
+		lease.generation = self._leases[slot];
+		return lease;
+	}
+
+	public void __del__() { self.close(); }
+}

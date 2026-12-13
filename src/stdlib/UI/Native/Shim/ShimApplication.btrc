@@ -948,7 +948,7 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 	private bool runnable() {
 		if (btrcShimPendingPostedCount() > 0 || self._quitRequested || self._scheduler.runnable(btrcShimTicksNS()) || self._context.actions.pendingCount() > 0 || self._context.detachedEvents.pendingCount() > 0) { return true; }
 		for publisher in self._publishers { if (publisher.pending()) { return true; } }
-		for window in self._windows { if (window.semanticPending() > 0 || (window.isOpen() && window.needsFrame())) { return true; } }
+		for window in self._windows { if (window.semanticPending() > 0 || (window.isOpen() && (window.needsFrame() || window.uncappedFrameDue()))) { return true; } }
 		return false;
 	}
 
@@ -985,7 +985,8 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 			var window = self._windows.get(self._windowCursor++);
 			if (!window.isOpen()) { continue; }
 			if (window.closeRequested()) { window.serviceNativeClose(); if (!window.isOpen()) { continue; } }
-			if (!window.readyForFrame()) { continue; }
+			window.deliverUncappedFrame();
+			if (!window.isOpen() || !window.readyForFrame()) { continue; }
 			if (window.needsFrame()) { window.render(false); }
 		}
 		for (int index = self._windows.length - 1; index >= 0; index--) {

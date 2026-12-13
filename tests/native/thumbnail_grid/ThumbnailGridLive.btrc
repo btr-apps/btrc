@@ -1,0 +1,158 @@
+/* ThumbnailGridView in a real window: 100,000 synthetic photos, a fling
+ * driven through the grid's own scroll physics (never desktop input),
+ * commands with undo, accessibility for the visible items, then an
+ * uncapped run whose frame phases print as GUI telemetry. The display link
+ * does not tick while the screen is locked or asleep, so the journey
+ * delivers display frames itself when none arrived for half a second.
+ * Run with BTRC_GUI_BACKGROUND=1.
+ *
+ * Arguments: [seconds uncapped, default 4] [item count, default 100000] */
+import Library.Core.Collections.Array;
+import Library.Core.Commands;
+import Library.Testing.Expect;
+import Library.UI.Collections.GridLayout;
+import Library.UI.Collections.ThumbnailGrid;
+import Library.UI.Collections.ThumbnailGridView;
+import Library.UI.Collections.ThumbnailSource;
+import Library.UI.Native;
+import Library.UI.Native.AccessibilityBridge;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IWindow;
+import Library.UI.Native.UITelemetry;
+
+class SyntheticPhotos implements IThumbnailSource {
+	private Array<unsigned short> _aspects;
+
+	public SyntheticPhotos(Array<unsigned short> aspects) { self._aspects = aspects; }
+
+	public bool drawThumbnail(int item, ThumbnailTile tile) {
+		float aspect = GridLayout.decodeAspect(self._aspects[item]);
+		int edge = tile.edge;
+		int width = aspect >= 1.0f ? edge : (int)((float)edge * aspect);
+		int height = aspect >= 1.0f ? (int)((float)edge / aspect) : edge;
+		if (width < 1) { width = 1; }
+		if (height < 1) { height = 1; }
+		int hue = (int)(((unsigned int)item * 2654435761u) >> 8);
+		tile.fill(width, height, 40 + (hue & 127), 40 + ((hue >> 7) & 127), 40 + ((hue >> 14) & 127));
+		tile.fillRect(0, height / 3, width, height / 6, 230, 230, 230);
+		return true;
+	}
+}
+
+class Journey implements IApplicationWork {
+	private ThumbnailGridView _view;
+	private Commands _commands;
+	private double _uncappedSeconds;
+	private Timer _clock = Timer();
+	private Timer _phase = Timer();
+	private long long _lastFrames = 0LL;
+	private double _lastFrameAt = 0.0;
+	private unsigned long long _sequence = 0ULL;
+	public int step = 0;
+	public bool done = false;
+
+	public Journey(ThumbnailGridView view, Commands commands, double uncappedSeconds) {
+		self._view = view;
+		self._commands = commands;
+		self._uncappedSeconds = uncappedSeconds;
+		self._clock.start();
+		self._phase.start();
+	}
+
+	public void run() {
+		double now = (double)self._clock.elapsed();
+		if (self._view.frames != self._lastFrames) {
+			self._lastFrames = self._view.frames;
+			self._lastFrameAt = now;
+		} else if (now - self._lastFrameAt > 0.5) {
+			self._sequence = self._sequence + 1ULL;
+			self._view.displayFrame(DisplayFrameEvent(1ULL, 2ULL, 120000, 2.0, self._sequence));
+		}
+		if (now > 60.0) { throw f"timeout at step {self.step} after {self._view.frames} frames"; }
+		var grid = self._view.grid;
+		if (grid != null) { self.advance(grid); }
+		if (self.done) { return; }
+		GUI.postAfter(0.002, self);
+	}
+
+	private void advance(ThumbnailGrid grid) {
+		if (self.step == 0 && grid.visibleCount > 0 && grid.visibleResident(0) == grid.visibleCount) {
+			print(f"PASS: first screen coarse after {fixed((double)self._clock.elapsed() * 1000.0)} ms, {grid.visibleCount} cells, {self._view.frames} frames");
+			self._commands.invoke("grid.select-range", JSONValue.parse("{\"first\": 2, \"last\": 6}"), COMMAND_SOURCE_SCRIPT);
+			Expect.isTrue(grid.selectedCount == 5);
+			self._commands.invoke("grid.select", JSONValue.parse("{\"items\": [4], \"mode\": \"remove\"}"), COMMAND_SOURCE_SCRIPT);
+			Expect.isTrue(grid.selectedCount == 4 && !grid.isSelected(4));
+			self._commands.undo();
+			Expect.isTrue(grid.selectedCount == 5 && grid.isSelected(4));
+			self._commands.undo();
+			Expect.isTrue(grid.selectedCount == 0);
+			self._commands.redo();
+			Expect.isTrue(grid.selectedCount == 5);
+			var selection = self._commands.invoke("grid.selection", null, COMMAND_SOURCE_SCRIPT);
+			print(f"PASS: commands select, undo and redo; selection query {selection.result.stringify()}");
+			self._view.invalidate();
+			self.step = 1;
+			self._phase.start();
+		} else if (self.step == 1 && self._phase.elapsed() > 0.3f) {
+			var bridge = AccessibilityBridge.platformApi();
+			print(f"PASS: accessibility through {bridge}");
+			grid.scroll.vertical.fling(30000.0, grid.driver.clock.now());
+			self._view.invalidate();
+			UITelemetry.resetFramePhases();
+			self.step = 2;
+			self._phase.start();
+		} else if (self.step == 2 && self._phase.elapsed() > 2.0f) {
+			print(f"display-paced fling: {UITelemetry.framePhaseReport()}");
+			Expect.isTrue(grid.offset > 1000.0);
+			self._view.setUncapped(true);
+			UITelemetry.resetFramePhases();
+			self.step = 3;
+			self._phase.start();
+		} else if (self.step == 3) {
+			var physics = grid.scroll.vertical;
+			if (!physics.isAnimating) {
+				double direction = physics.offset > physics.maximum * 0.5 ? -1.0 : 1.0;
+				physics.fling(direction * 12000.0, grid.driver.clock.now());
+			}
+			if (self._phase.elapsed() > (float)self._uncappedSeconds) {
+				print(f"uncapped fling: {UITelemetry.framePhaseReport()}");
+				print(f"uncapped fps={fixed(UITelemetry.framesPerSecond())}");
+				self._view.close();
+				GUI.requestQuit();
+				self.done = true;
+			}
+		}
+	}
+}
+
+string fixed(double value) {
+	long long scaled = (long long)(value * 10.0 + 0.5);
+	return f"{scaled / 10LL}.{scaled % 10LL}";
+}
+
+int main(Vector<string> args) {
+	double seconds = args.length > 0 ? (double)args.get(0).toInt() : 4.0;
+	int count = args.length > 1 ? args.get(1).toInt() : 100000;
+	GUI.initialize();
+	var window = GUI.createWindow("Thumbnail grid", 1280.0, 800.0);
+	var view = GUI.createGPUView();
+	window.attachRoot(view);
+	Array<unsigned short> aspects = Array(count);
+	for (int item = 0; item < count; item++) {
+		int pick = (int)(((unsigned int)item * 2246822519u) >> 29);
+		float aspect = pick < 3 ? 1.5f : (pick < 5 ? 0.6667f : (pick < 7 ? 1.0f : 1.7778f));
+		aspects[item] = GridLayout.encodeAspect(aspect);
+	}
+	var grid = ThumbnailGridView(window, view, SyntheticPhotos(aspects));
+	grid.setCount(count);
+	grid.setAspects(aspects);
+	var commands = Commands();
+	grid.registerCommands(commands);
+	window.show();
+	var journey = Journey(grid, commands, seconds);
+	GUI.postAfter(0.01, journey);
+	GUI.run();
+	Expect.isTrue(journey.done);
+	GUI.close();
+	return 0;
+}

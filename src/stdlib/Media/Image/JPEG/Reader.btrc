@@ -1,6 +1,8 @@
 import Library.Core.Memory.Arena;
 import Library.Core.Memory.BufferPool;
 import Library.Media.Image.Pixels;
+import Library.System.Concurrency.Parallel;
+import Library.System.Concurrency.ParallelWork;
 
 import ./Scan.btrc;
 import ./Lossless.btrc;
@@ -48,6 +50,9 @@ class JPEGReader {
 	private BufferPool? pool = null;
 	private Arena? scratch = null;
 	private Vector<Array<int>> pooledQuants = [];
+	/* Whether restart intervals, inverse transforms and colour conversion
+	 * use the shared thread pool (Library.System.Concurrency.Parallel). */
+	public bool threaded = false;
 
 	public JPEGReader(Bytes bytes, int maxPixels, BufferPool? pool = null, Arena? scratch = null) {
 		if (bytes == null || maxPixels <= 0) { throw "Invalid JPEG decode request"; }
@@ -212,7 +217,7 @@ class JPEGReader {
 		var rows = count == 1 ? (self.height * first.v + self.maxV * 8 - 1) / (self.maxV * 8) : self.rows;
 		JPEGArithmeticScan? arithmetic = null;
 		if (self.arithmetic) { arithmetic = JPEGArithmeticScan(self.input, self.conditioning); }
-		JPEGScan(self.input, start, last, high, low).decode(scan, columns, rows, self.restart, arithmetic);
+		JPEGScan(self.input, start, last, high, low).decode(scan, columns, rows, self.restart, arithmetic, self.threaded);
 	}
 
 	private Image raster(int scaleDiv = 1) {
@@ -220,13 +225,25 @@ class JPEGReader {
 		var transform = JPEGTransform();
 		for plane in self.planes {
 			if (plane.precision.get(0) < 0 || (!self.lossless && plane.quant == null)) { throw "Missing JPEG component scan"; }
-			if (!self.lossless) { plane.reconstruct(transform, scaleDiv, self.scratch); }
+			if (!self.lossless) { plane.reconstruct(transform, scaleDiv, self.scratch, self.threaded); }
 			plane.setRaster(self.width, self.height, self.maxH, self.maxV);
 		}
 		int outWidth = (self.width + scaleDiv - 1) / scaleDiv;
 		int outHeight = (self.height + scaleDiv - 1) / scaleDiv;
 		var image = Image.tryCreate(outWidth, outHeight);
 		if (image == null) { throw "Could not allocate JPEG raster"; }
+		int bands = (outHeight + JPEG_RASTER_BAND - 1) / JPEG_RASTER_BAND;
+		if (self.threaded && bands > 1) {
+			Parallel.forRange(bands, ParallelBudget.all(), JPEGRasterWork(self, image));
+		} else {
+			self.rasterRows(image, 0, outHeight);
+		}
+		return image;
+	}
+
+	/* Converts output rows first to end - 1 to RGBA. */
+	public void rasterRows(Image image, int first, int end) {
+		int outWidth = image.width;
 		var count = self.planes.length;
 		var rgb = self.dctIsRgb();
 		// The planes are looked up once: a lookup per sample costs more than the sample.
@@ -234,7 +251,7 @@ class JPEGReader {
 		var two = count > 1 ? self.planes.get(1) : one;
 		var three = count > 1 ? self.planes.get(2) : one;
 		var four = count == 4 ? self.planes.get(3) : one;
-		for (int y = 0; y < outHeight; y++) {
+		for (int y = first; y < end; y++) {
 			for (int x = 0; x < outWidth; x++) {
 				var r = one.expanded(x, y);
 				var g = r;
@@ -261,7 +278,6 @@ class JPEGReader {
 				image.setRGBA(x, y, r, g, b);
 			}
 		}
-		return image;
 	}
 
 	public void prepareDct() {
@@ -365,6 +381,7 @@ class JPEGReader {
 			if (maxEdge > 0 && !self.lossless) {
 				if (edge / 8 >= maxEdge) { divisor = 8; }
 				else if (edge / 4 >= maxEdge) { divisor = 4; }
+				else if (edge / 2 >= maxEdge) { divisor = 2; }
 			}
 			return self.raster(divisor);
 		} finally {
@@ -378,5 +395,26 @@ class JPEGReader {
 		self.allowWideLossless = true;
 		self.parseStream();
 		return self.losslessPlane();
+	}
+}
+
+/* Output rows per unit of a parallel colour conversion. */
+const int JPEG_RASTER_BAND = 64;
+
+/* One band of rows of a JPEG's colour conversion. */
+class JPEGRasterWork implements IParallelWork {
+	private JPEGReader _reader;
+	private Image _image;
+
+	public JPEGRasterWork(JPEGReader reader, Image image) {
+		self._reader = reader;
+		self._image = image;
+	}
+
+	public void run(int index) {
+		var image = self._image;
+		int first = index * JPEG_RASTER_BAND;
+		int end = first + JPEG_RASTER_BAND < image.height ? first + JPEG_RASTER_BAND : image.height;
+		self._reader.rasterRows(image, first, end);
 	}
 }

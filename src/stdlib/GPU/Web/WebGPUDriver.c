@@ -1182,7 +1182,8 @@ EM_JS(void, btrcWgInstallSurfaceConfigure, (void), {
 		var surface = G.get(id);
 		var dev = surface.dev;
 		if (dev.lost) { return G.fail(errorPtr, 6, dev.lost); }
-		if (presentMode === 2) { return G.fail(errorPtr, 2, "WebGPU: a canvas presents with the browser's compositor; immediate presentation does not exist"); }
+		/* A canvas is composited at the browser's refresh and shows the newest
+		 * frame drawn into it: every present mode behaves as MAILBOX. */
 		var spaces = G.canvasSpaces(dev);
 		if (colorSpace === 3) { return G.fail(errorPtr, 2, "WebGPU: a canvas has no Rec. 2020 color space"); }
 		if (colorSpace === 2 && (spaces & 4) === 0) { return G.fail(errorPtr, 2, "WebGPU: this browser's canvases do not take the display-p3 color space"); }

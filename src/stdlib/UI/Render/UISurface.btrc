@@ -9,6 +9,12 @@
 //! again when nothing else is pending. However many writes happen between
 //! two display frames, the surface builds once.
 //!
+//! Uncapped, a surface instead draws on every turn of the event loop and
+//! presents without waiting for the display (`setUncapped`, or
+//! `BTRC_UI_UNCAPPED=1`): the frame rate is bounded by the CPU and GPU work
+//! alone, for benchmarks. Every drawn frame records its phases with
+//! `UITelemetry.recordFramePhases`.
+//!
 //! The renderer's GPU objects live on the view's device, so call `close()`
 //! before `GUI.close()` closes that device.
 //!
@@ -46,6 +52,7 @@ import Library.Core.Collections.Vector;
 import Library.Core.Memory.CycleCollector;
 import Library.Core.Reactive.StateCell;
 import Library.GPU.GPUSurfaceRenderer;
+import Library.Core.Time.Timer;
 import Library.Interop.Callback;
 import Library.UI.Layout.BoundingBox;
 import Library.UI.Layout.UIId;
@@ -170,7 +177,9 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 	private int _observer;
 	private bool _dirty = true;
 	private bool _animating = false;
+	private bool _uncapped = false;
 	private bool _linkActive = false;
+	private long long _inputNanoseconds = 0LL;
 	private bool _closed = false;
 	private UIId _captured;
 	private float _scale = 0.0f;
@@ -187,6 +196,13 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 	/// Milliseconds of CPU work in the last frame: build, solve, record,
 	/// placement and the renderer's upload and draw encoding.
 	public double lastFrameMillis = 0.0;
+	/// Nanoseconds the last update spent building the element tree.
+	public long long lastUpdateNanoseconds = 0LL;
+	/// Nanoseconds the last update spent solving the layout.
+	public long long lastLayoutNanoseconds = 0LL;
+	/// Nanoseconds the last frame spent recording commands, placing native
+	/// views and encoding the draws.
+	public long long lastRecordNanoseconds = 0LL;
 
 	/// A surface showing `content`. It draws nothing until `attach`.
 	///
@@ -204,6 +220,33 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		self._captured = UIIds.none();
 		self._clear = Float4(0.0f, 0.0f, 0.0f, 1.0f);
 		self._clock = Timer();
+		self._uncapped = UITelemetry.uncappedFromEnvironment();
+	}
+
+	/// Draws on every turn of the event loop and presents without waiting
+	/// for the display, or returns to drawing on display frames when
+	/// something changed. Uncapped, the surface draws every frame whether or
+	/// not anything changed: the mode is for benchmarks and frame-rate
+	/// measurement. `BTRC_UI_UNCAPPED=1` turns it on for every surface.
+	///
+	/// @param uncapped whether to render uncapped
+	public void setUncapped(bool uncapped) {
+		self._uncapped = uncapped;
+		self.applyPacing();
+		if (uncapped) { self.wake(); }
+	}
+
+	/// Whether the surface renders uncapped.
+	public bool isUncapped {
+		get { return self._uncapped; }
+	}
+
+	private void applyPacing() {
+		var window = self._window;
+		var view = self._view;
+		if (window == null || view == null || self._closed || !window.isOpen()) { return; }
+		window.setDisplayFramePacing(self._uncapped ? DISPLAY_FRAME_PACING_UNCAPPED : DISPLAY_FRAME_PACING_DISPLAY);
+		view.setPresentMode(self._uncapped ? GPU_PRESENT_IMMEDIATE : GPU_PRESENT_VSYNC);
 	}
 
 	/// The arena, solved as of the last frame.
@@ -264,6 +307,7 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		view.onPointer(self, scope);
 		view.onScroll(self, scope);
 		self._linkActive = false;
+		if (self._uncapped) { self.applyPacing(); }
 		self.invalidate();
 	}
 
@@ -377,6 +421,7 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		}
 		self._dirty = false;
 		self._width = width;
+		long long started = MonotonicClock.nanoseconds();
 		self._layout.beginFrame(width, height);
 		ReactiveScope.pushWithId(self._observer, self);
 		try {
@@ -384,12 +429,17 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		} finally {
 			ReactiveScope.pop();
 		}
+		long long built = MonotonicClock.nanoseconds();
 		self._layout.endFrame();
+		long long solved = MonotonicClock.nanoseconds();
 		self._commands.reset();
 		self._content.record(self._layout, self._commands);
 		if (self.mirrored) { self._commands.mirror(width); }
 		self._commands.sortByZ();
 		self.placeChildren();
+		self.lastUpdateNanoseconds = built - started;
+		self.lastLayoutNanoseconds = solved - built;
+		self.lastRecordNanoseconds = MonotonicClock.nanoseconds() - solved;
 		self.builds++;
 	}
 
@@ -460,7 +510,7 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		bool ready = view.poll();
 		if (!view.error().isEmpty()) { throw view.error(); }
 		if (!ready) { return; }
-		if (!self._dirty && !self._animating) {
+		if (!self._dirty && !self._animating && !self._uncapped) {
 			self.sleep();
 			CycleCollector.collect();
 			return;
@@ -470,25 +520,21 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 			if (availability == GPU_SURFACE_FRAME_EMPTY) { self.sleep(); }
 			return;
 		}
-		/* The cycle collector waits until the frame is presented. */
-		CycleCollector.frameBegin();
-		try {
-			self._clock.start();
-			var target = view.frameRenderer();
-			float scale = (float)view.backingScale();
-			if (scale <= 0.0f) { scale = 1.0f; }
-			self.update((float)target.width() / scale, (float)target.height() / scale, scale);
-			self.draw(target);
-			self.lastFrameMillis = (double)self._clock.elapsed() * 1000.0;
-			UITelemetry.recordFrameWork(self.lastFrameMillis);
-			if (!target.present()) { throw f"UISurface: present failed: {target.error()}"; }
-		} finally {
-			CycleCollector.frameEnd();
-		}
-		if (!self._animating && !self._dirty) {
-			self.sleep();
-			CycleCollector.collect();
-		}
+		self._clock.start();
+		var target = view.frameRenderer();
+		float scale = (float)view.backingScale();
+		if (scale <= 0.0f) { scale = 1.0f; }
+		self.update((float)target.width() / scale, (float)target.height() / scale, scale, target);
+		long long encodeStart = MonotonicClock.nanoseconds();
+		self.draw(target);
+		long long encoded = MonotonicClock.nanoseconds() - encodeStart;
+		self.lastFrameMillis = (double)self._clock.elapsed() * 1000.0;
+		UITelemetry.recordFrameWork(self.lastFrameMillis);
+		self.present(target);
+		long long input = self._inputNanoseconds;
+		self._inputNanoseconds = 0LL;
+		UITelemetry.recordFramePhases(input, self.lastUpdateNanoseconds, self.lastLayoutNanoseconds, self.lastRecordNanoseconds + encoded, target.submitNanoseconds(), target.gpuNanoseconds(), target.presentWaitNanoseconds());
+		if (!self._animating && !self._dirty && !self._uncapped) { self.sleep(); }
 	}
 
 	/// Routes a pointer event to the element under it; a press captures its
@@ -499,6 +545,13 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 	public bool pointer(AppPointerEvent event) {
 		var input = self._input;
 		if (input == null || self._closed) { return false; }
+		long long started = MonotonicClock.nanoseconds();
+		bool handled = self.routePointer(input, event);
+		self._inputNanoseconds += MonotonicClock.nanoseconds() - started;
+		return handled;
+	}
+
+	private bool routePointer(IUISurfaceInput input, AppPointerEvent event) {
 		var routed = self.mirrored ? AppPointerEvent(event.action, event.button, (double)self._width - event.logicalX, event.logicalY, event.modifiers, event.clickCount, event.timestampNs, event.isDirectTouch) : event;
 		var target = self._captured;
 		if (UIIds.isNone(target)) { target = self._layout.hitTest((float)routed.logicalX, (float)routed.logicalY); }
@@ -514,6 +567,13 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 	public bool scroll(AppScrollEvent event) {
 		var input = self._input;
 		if (input == null || self._closed) { return false; }
+		long long started = MonotonicClock.nanoseconds();
+		bool handled = self.routeScroll(input, event);
+		self._inputNanoseconds += MonotonicClock.nanoseconds() - started;
+		return handled;
+	}
+
+	private bool routeScroll(IUISurfaceInput input, AppScrollEvent event) {
 		var routed = self.mirrored ? AppScrollEvent(-event.deltaX, event.deltaY, (double)self._width - event.logicalX, event.logicalY, event.precise, event.phase, event.momentumPhase, event.modifiers) : event;
 		return input.scroll(self._layout.hitTest((float)routed.logicalX, (float)routed.logicalY), routed);
 	}

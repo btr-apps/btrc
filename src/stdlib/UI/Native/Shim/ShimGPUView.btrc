@@ -56,6 +56,7 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView {
 	/* Its frames are premultiplied and let the views beneath show through
 	 * (MaterialView.showThrough), so the painter composites them as such. */
 	private bool _showsThrough = false;
+	private GPUPresentMode _presentMode = GPU_PRESENT_VSYNC;
 
 	public ShimGPUView(ShimContext context, bool capture) { self.adoptNode(ShimViewNode(context)); self._capture = capture; }
 
@@ -135,6 +136,8 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView {
 		if (host == null || !host.deviceReady()) { return false; }
 		var device = host.device;
 		if (device == null) { return false; }
+		/* The window's swapchain presents this view's frames. */
+		if (self._presentMode != GPU_PRESENT_VSYNC) { host.presentMode = self._presentMode; }
 		try {
 			/* Reparented under another window: its device owns the target now. */
 			if (self._target != null && self._targetDevice != device) { self.releaseTarget(); self.closePipelines(); }
@@ -248,6 +251,15 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView {
 		if (renderer == null) { self._captureRequestPending = true; return; }
 		renderer.requestCapture();
 	}
+
+	public void setPresentMode(GPUPresentMode mode) {
+		self.requireOpen();
+		self._presentMode = mode;
+		var host = self.node().host;
+		if (host != null) { host.presentMode = mode; }
+	}
+
+	public GPUPresentMode presentMode() { return self._presentMode; }
 
 	public void configure(GPUViewConfiguration configuration) {
 		self.requireOpen();

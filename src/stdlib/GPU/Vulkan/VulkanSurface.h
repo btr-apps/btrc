@@ -200,9 +200,13 @@ static VkSurfaceFormatKHR bvk_surface_format(const VkSurfaceFormatKHR* formats, 
     return formats[0];
 }
 
+/* IMMEDIATE prefers tearing, then the newest-frame queue; MAILBOX the
+ * other way round. FIFO is the fallback every surface has. */
 static VkPresentModeKHR bvk_present_mode(const VkPresentModeKHR* modes, uint32_t count, uint32_t wanted) {
-    if (wanted == BTRC_GPU_PRESENT_IMMEDIATE) {
-        const VkPresentModeKHR preferred[] = {VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR};
+    if (wanted == BTRC_GPU_PRESENT_IMMEDIATE || wanted == BTRC_GPU_PRESENT_MAILBOX) {
+        const VkPresentModeKHR immediateFirst[] = {VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR};
+        const VkPresentModeKHR mailboxFirst[] = {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR};
+        const VkPresentModeKHR* preferred = wanted == BTRC_GPU_PRESENT_IMMEDIATE ? immediateFirst : mailboxFirst;
         for (uint32_t choice = 0; choice < 2; choice++) {
             for (uint32_t index = 0; index < count; index++) {
                 if (modes[index] == preferred[choice]) { return preferred[choice]; }

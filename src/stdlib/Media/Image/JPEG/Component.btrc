@@ -1,4 +1,6 @@
 import Library.Core.Memory.Arena;
+import Library.System.Concurrency.Parallel;
+import Library.System.Concurrency.ParallelWork;
 
 import ./Huffman.btrc;
 import ./Transform.btrc;
@@ -160,15 +162,28 @@ class JPEGComponent {
 		return packed;
 	}
 
-	public void reconstruct(JPEGTransform transform, int scaleDiv = 1, Arena? scratch = null) {
+	public void reconstruct(JPEGTransform transform, int scaleDiv = 1, Arena? scratch = null, bool threaded = false) {
 		self.sampleBlockEdge = 8 / scaleDiv;
 		int samplesPerBlock = self.sampleBlockEdge * self.sampleBlockEdge;
-		self.samples = JPEGComponent.sampleStore(self.columns * self.rows * samplesPerBlock, scratch);
+		int blocks = self.columns * self.rows;
+		self.samples = JPEGComponent.sampleStore(blocks * samplesPerBlock, scratch);
+		int chunks = (blocks + JPEG_RECONSTRUCT_CHUNK - 1) / JPEG_RECONSTRUCT_CHUNK;
+		if (threaded && chunks > 1) {
+			Parallel.forRange(chunks, ParallelBudget.all(), JPEGReconstructWork(self, transform, scaleDiv));
+		} else {
+			self.reconstructBlocks(transform, scaleDiv, 0, blocks);
+		}
+		self.coefficients = JPEGComponent.coefficientStore(0);
+	}
+
+	/* Blocks first to end - 1: each writes only its own samples. */
+	public void reconstructBlocks(JPEGTransform transform, int scaleDiv, int first, int end) {
+		int samplesPerBlock = self.sampleBlockEdge * self.sampleBlockEdge;
 		int qsteps[64];
 		for (int i = 0; i < 64; i++) { qsteps[i] = self.quant.get(i); }
 		int blockCoef[64];
 		unsigned char blockOut[64];
-		for (int block = 0; block < self.columns * self.rows; block++) {
+		for (int block = first; block < end; block++) {
 			var base = block * 64;
 			int last = scaleDiv == 8 ? 0 : 63;
 			while (last > 0 && self.coefficients.get(base + last) == 0) { last--; }
@@ -182,10 +197,10 @@ class JPEGComponent {
 			}
 			for (int i = 0; i < 64; i++) { blockCoef[i] = self.coefficients.get(base + i); }
 			if (scaleDiv == 4) { transform.inverseBlock2x2(blockOut, 2, blockCoef, qsteps); }
+			else if (scaleDiv == 2) { transform.inverseBlock4x4(blockOut, 4, blockCoef, qsteps); }
 			else { transform.inverseBlock(blockOut, blockCoef, qsteps); }
 			for (int i = 0; i < samplesPerBlock; i++) { self.samples.set(block * samplesPerBlock + i, blockOut[i]); }
 		}
-		self.coefficients = JPEGComponent.coefficientStore(0);
 	}
 
 	public void setLossless(int x, int y, int value) {
@@ -208,5 +223,30 @@ class JPEGComponent {
 		int side = self.sampleBlockEdge;
 		var base = ((y / side) * self.columns + x / side) * side * side;
 		return (int)self.samples.get(base + (y % side) * side + x % side);
+	}
+}
+
+/* Blocks per unit of a parallel reconstruction: large enough that a unit
+ * outweighs the pool's hand-off, small enough to balance. */
+const int JPEG_RECONSTRUCT_CHUNK = 1024;
+
+/* One chunk of a component's inverse transforms. */
+class JPEGReconstructWork implements IParallelWork {
+	private JPEGComponent _plane;
+	private JPEGTransform _transform;
+	private int _scaleDiv;
+
+	public JPEGReconstructWork(JPEGComponent plane, JPEGTransform transform, int scaleDiv) {
+		self._plane = plane;
+		self._transform = transform;
+		self._scaleDiv = scaleDiv;
+	}
+
+	public void run(int index) {
+		var plane = self._plane;
+		int blocks = plane.columns * plane.rows;
+		int first = index * JPEG_RECONSTRUCT_CHUNK;
+		int end = first + JPEG_RECONSTRUCT_CHUNK < blocks ? first + JPEG_RECONSTRUCT_CHUNK : blocks;
+		plane.reconstructBlocks(self._transform, self._scaleDiv, first, end);
 	}
 }

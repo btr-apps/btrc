@@ -1,0 +1,268 @@
+//! A `ThumbnailGrid`'s commands for menus, shortcuts, scripts and MCP tools,
+//! run through `Library.Core.Commands` so each one is validated, recorded and
+//! observable like every other command in the application.
+//!
+//! Selection changes are edits: undo puts the previous selection back.
+//! Scrolling and zoom are view commands, which history does not record.
+//! Every command names its grid through `IThumbnailGridHost`, so a command
+//! registered before the GPU is ready refuses until the grid exists.
+//!
+//! | Command | Kind | Arguments |
+//! |---|---|---|
+//! | `<prefix>.select` | edit | `items` (list of integers), `mode` (`replace`, `add`, `remove`, `toggle`; default `replace`) |
+//! | `<prefix>.select-range` | edit | `first`, `last` |
+//! | `<prefix>.select-all` | edit | none |
+//! | `<prefix>.clear-selection` | edit | none |
+//! | `<prefix>.scroll-to` | view | `item`, `animated` (flag, optional) |
+//! | `<prefix>.zoom` | view | `factor` (above 1 enlarges) |
+//! | `<prefix>.selection` | query | none; returns the selected items |
+//!
+//! @example Select a range from a script, then undo it
+//! ```btrc no-run
+//! import Library.Core.Commands;
+//! import Library.Core.Data.JSON;
+//! import Library.UI.Collections.ThumbnailGridView;
+//! import Library.UI.Collections.ThumbnailSource;
+//! import Library.UI.Native;
+//!
+//! class Swatches implements IThumbnailSource {
+//! 	public Swatches() {}
+//! 	public bool drawThumbnail(int item, ThumbnailTile tile) {
+//! 		tile.fill(tile.edge, tile.edge * 2 / 3, (item * 37) % 256, (item * 91) % 256, 160);
+//! 		return true;
+//! 	}
+//! }
+//!
+//! int main() {
+//! 	GUI.initialize();
+//! 	var window = GUI.createWindow("Library", 1280.0, 800.0);
+//! 	var view = GUI.createGPUView();
+//! 	window.attachRoot(view);
+//! 	var grid = ThumbnailGridView(window, view, Swatches());
+//! 	grid.setCount(1000);
+//! 	var commands = Commands();
+//! 	grid.registerCommands(commands, "library");
+//! 	commands.invoke("library.select-range", JSONValue.parse("{\"first\": 3, \"last\": 9}"), COMMAND_SOURCE_SCRIPT);
+//! 	commands.undo();
+//! 	window.show();
+//! 	GUI.run();
+//! 	return 0;
+//! }
+//! ```
+
+import Library.Core.Collections.Vector;
+import Library.Core.Commands;
+import Library.Core.Commands.Arguments;
+import Library.Core.Commands.Command;
+import Library.Core.Commands.UndoHistory;
+import Library.Core.Data.JSON;
+import Library.UI.Collections.ThumbnailGrid;
+
+/// Gives commands the grid they act on, once it exists.
+interface IThumbnailGridHost {
+	/// The grid, or null before it is ready.
+	///
+	/// @returns the grid
+	ThumbnailGrid? thumbnailGrid();
+}
+
+/// Undoes a selection change by restoring the items selected before it.
+class ThumbnailSelectionEdit implements IEdit {
+	private IThumbnailGridHost _host;
+	private Vector<int> _before;
+	private Vector<int> _after;
+
+	/// An edit from `before` to `after`.
+	///
+	/// @param host the grid's host
+	/// @param before the items selected before
+	/// @param after the items selected after
+	public ThumbnailSelectionEdit(IThumbnailGridHost host, Vector<int> before, Vector<int> after) {
+		self._host = host;
+		self._before = before;
+		self._after = after;
+	}
+
+	/// Selects the items selected before.
+	public void undo() { ThumbnailSelectionEdit.apply(self._host, self._before); }
+
+	/// Selects the items selected after.
+	public void redo() { ThumbnailSelectionEdit.apply(self._host, self._after); }
+
+	/// The memory the edit holds.
+	///
+	/// @returns bytes
+	public long long sizeBytes() { return 64LL + 4LL * (long long)(self._before.length + self._after.length); }
+
+	/// Selection edits do not merge.
+	///
+	/// @param later the next edit
+	/// @returns false
+	public bool merge(IEdit later) { return false; }
+
+	/// Replaces a grid's selection with `items`.
+	///
+	/// @param host the grid's host
+	/// @param items the items to select
+	class void apply(IThumbnailGridHost host, Vector<int> items) {
+		var grid = host.thumbnailGrid();
+		if (grid == null) { return; }
+		grid.clearSelection();
+		for item in items { grid.setSelected(item, true); }
+	}
+}
+
+/// The kind of a grid command; one handler class serves all of them.
+enum ThumbnailGridCommandKind {
+	/// Select listed items.
+	THUMBNAIL_COMMAND_SELECT,
+	/// Select a range.
+	THUMBNAIL_COMMAND_SELECT_RANGE,
+	/// Select every item.
+	THUMBNAIL_COMMAND_SELECT_ALL,
+	/// Select nothing.
+	THUMBNAIL_COMMAND_CLEAR,
+	/// Scroll an item into view.
+	THUMBNAIL_COMMAND_SCROLL_TO,
+	/// Zoom the cells.
+	THUMBNAIL_COMMAND_ZOOM
+};
+
+/// Runs one grid command.
+class ThumbnailGridCommand implements ICommand {
+	private IThumbnailGridHost _host;
+	private ThumbnailGridCommandKind _kind;
+
+	/// A handler for `kind` on the host's grid.
+	///
+	/// @param host the grid's host
+	/// @param kind which command
+	public ThumbnailGridCommand(IThumbnailGridHost host, ThumbnailGridCommandKind kind) {
+		self._host = host;
+		self._kind = kind;
+	}
+
+	/// Enabled once the grid exists.
+	///
+	/// @param args the arguments, when known
+	/// @returns the availability
+	public CommandAvailability availability(CommandArguments? args) {
+		if (self._host.thumbnailGrid() == null) { return CommandAvailability.disabled("the grid is not ready"); }
+		return CommandAvailability.enabled();
+	}
+
+	/// Runs the command.
+	///
+	/// @param args the validated arguments
+	/// @param context who asked
+	/// @returns the result, with an undo step for selection changes
+	public CommandResult perform(CommandArguments args, CommandContext context) {
+		var grid = self._host.thumbnailGrid();
+		if (grid == null) { return CommandResult.refuse("the grid is not ready"); }
+		int count = grid.length;
+		var kind = self._kind;
+		if (kind == THUMBNAIL_COMMAND_SCROLL_TO) {
+			int item = (int)args.integer("item");
+			if (item < 0 || item >= count) { return CommandResult.refuse(f"item {item} is outside 0 to {count - 1}"); }
+			grid.scrollToItem(item, args.has("animated") && args.flag("animated"));
+			return CommandResult.done();
+		}
+		if (kind == THUMBNAIL_COMMAND_ZOOM) {
+			double factor = args.number("factor");
+			if (!(factor > 0.0)) { return CommandResult.refuse("the zoom factor must be above 0"); }
+			grid.zoomBy(factor, -1.0, -1.0);
+			return CommandResult.done();
+		}
+		var before = grid.selectedItems();
+		if (kind == THUMBNAIL_COMMAND_SELECT) {
+			string mode = args.has("mode") ? args.text("mode") : "replace";
+			if (mode == "replace") { grid.clearSelection(); }
+			for value in args.list("items") {
+				int item = value.asInt();
+				if (item < 0 || item >= count) {
+					ThumbnailSelectionEdit.apply(self._host, before);
+					return CommandResult.refuse(f"item {item} is outside 0 to {count - 1}");
+				}
+				if (mode == "remove") {
+					grid.setSelected(item, false);
+				} else if (mode == "toggle") {
+					grid.setSelected(item, !grid.isSelected(item));
+				} else {
+					grid.setSelected(item, true);
+				}
+			}
+		} else if (kind == THUMBNAIL_COMMAND_SELECT_RANGE) {
+			int first = (int)args.integer("first");
+			int last = (int)args.integer("last");
+			if (first < 0 || last < 0 || first >= count || last >= count) { return CommandResult.refuse(f"the range {first} to {last} is outside 0 to {count - 1}"); }
+			grid.selectRange(first, last);
+		} else if (kind == THUMBNAIL_COMMAND_SELECT_ALL) {
+			if (count > 0) { grid.selectRange(0, count - 1); }
+		} else {
+			grid.clearSelection();
+		}
+		return CommandResult.done(ThumbnailSelectionEdit(self._host, before, grid.selectedItems()));
+	}
+}
+
+/// Answers the selection query.
+class ThumbnailSelectionQuery implements IQuery {
+	private IThumbnailGridHost _host;
+
+	/// A query on the host's grid.
+	///
+	/// @param host the grid's host
+	public ThumbnailSelectionQuery(IThumbnailGridHost host) { self._host = host; }
+
+	/// The selected items in order, or an empty list before the grid exists.
+	///
+	/// @param args none
+	/// @returns a JSON array of item indexes
+	public JSONValue read(CommandArguments args) {
+		var result = JSONValue.makeArray();
+		var grid = self._host.thumbnailGrid();
+		if (grid == null) { return result; }
+		for item in grid.selectedItems() { result.push(JSONValue.makeInt(item)); }
+		return result;
+	}
+}
+
+/// Registers a grid's commands.
+class ThumbnailGridCommands {
+	/// Adds the grid's commands to `commands` under `prefix`.
+	///
+	/// @param commands the application's dispatcher
+	/// @param host gives the grid
+	/// @param prefix the name prefix, such as "grid" or "library"
+	class void install(Commands commands, IThumbnailGridHost host, string prefix = "grid") {
+		var registry = commands.registry;
+		var select = CommandSpec.edit(f"{prefix}.select", "Select Photos");
+		select.summary = "Selects, adds, removes or toggles the listed items.";
+		select.argument(ArgumentSpec.list("items", ArgumentSpec.integer("item")).describe("item indexes"));
+		select.argument(ArgumentSpec.choice("mode", ["replace", "add", "remove", "toggle"]).optional(JSONValue.makeString("replace")));
+		registry.add(select, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_SELECT));
+		var range = CommandSpec.edit(f"{prefix}.select-range", "Select Range");
+		range.summary = "Adds the items from first to last, both included, to the selection.";
+		range.argument(ArgumentSpec.integer("first"));
+		range.argument(ArgumentSpec.integer("last"));
+		registry.add(range, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_SELECT_RANGE));
+		var all = CommandSpec.edit(f"{prefix}.select-all", "Select All");
+		all.summary = "Selects every item.";
+		registry.add(all, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_SELECT_ALL));
+		var none = CommandSpec.edit(f"{prefix}.clear-selection", "Deselect All");
+		none.summary = "Deselects every item.";
+		registry.add(none, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_CLEAR));
+		var scroll = CommandSpec.view(f"{prefix}.scroll-to", "Scroll to Photo");
+		scroll.summary = "Scrolls the least distance that shows the item.";
+		scroll.argument(ArgumentSpec.integer("item"));
+		scroll.argument(ArgumentSpec.flag("animated").optional(JSONValue.makeBool(false)));
+		registry.add(scroll, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_SCROLL_TO));
+		var zoom = CommandSpec.view(f"{prefix}.zoom", "Zoom");
+		zoom.summary = "Scales the cells around the center; above 1 enlarges.";
+		zoom.argument(ArgumentSpec.number("factor"));
+		registry.add(zoom, ThumbnailGridCommand(host, THUMBNAIL_COMMAND_ZOOM));
+		var selection = CommandSpec.query(f"{prefix}.selection", "Selection");
+		selection.summary = "Returns the selected items in order.";
+		registry.addQuery(selection, ThumbnailSelectionQuery(host));
+	}
+}

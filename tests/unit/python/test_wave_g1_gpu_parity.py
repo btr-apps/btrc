@@ -605,6 +605,10 @@ int main(void) {
     assert(bvk_present_mode(allModes, 3u, BTRC_GPU_PRESENT_IMMEDIATE) == VK_PRESENT_MODE_IMMEDIATE_KHR);
     assert(bvk_present_mode(mailboxOnly, 2u, BTRC_GPU_PRESENT_IMMEDIATE) == VK_PRESENT_MODE_MAILBOX_KHR);
     assert(bvk_present_mode(fifoOnly, 1u, BTRC_GPU_PRESENT_IMMEDIATE) == VK_PRESENT_MODE_FIFO_KHR);
+    assert(bvk_present_mode(allModes, 3u, BTRC_GPU_PRESENT_MAILBOX) == VK_PRESENT_MODE_MAILBOX_KHR);
+    const VkPresentModeKHR immediateOnly[2] = {VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_FIFO_KHR};
+    assert(bvk_present_mode(immediateOnly, 2u, BTRC_GPU_PRESENT_MAILBOX) == VK_PRESENT_MODE_IMMEDIATE_KHR);
+    assert(bvk_present_mode(fifoOnly, 1u, BTRC_GPU_PRESENT_MAILBOX) == VK_PRESENT_MODE_FIFO_KHR);
 
     /* Wire mock instance and device. */
     memset(&bvk, 0, sizeof bvk);

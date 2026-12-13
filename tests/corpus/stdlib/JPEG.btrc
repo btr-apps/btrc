@@ -108,7 +108,63 @@ void arithmeticJPEG() {
 	throw "Missing DAC fixture";
 }
 
+// Restart intervals decoded on the thread pool give the serial pixels, and
+// the half size made from the coefficients is the mean of the full size.
+void parallelAndHalfJPEG() {
+	var image = Image(640, 480);
+	for (int y = 0; y < image.height; y++) {
+		for (int x = 0; x < image.width; x++) {
+			int ripple = ((x * 7 + y * 3) % 23) * 3;
+			image.setRGBA(x, y, 40 + (x * 150) / 640 + ripple, 60 + (y * 120) / 480, 200 - (x + y) / 10 - ripple);
+		}
+	}
+	var encoded = JPEG.encode(image, 90, 4);
+	var serial = JPEG.decode(encoded);
+	var threaded = JPEG.decode(encoded, 64000000, null, null, true);
+	Expect.intEq(threaded.width, 640);
+	bool same = true;
+	for (int y = 0; y < 480 && same; y++) {
+		for (int x = 0; x < 640; x++) {
+			var a = serial.pixel(x, y);
+			var b = threaded.pixel(x, y);
+			if (a.red != b.red || a.green != b.green || a.blue != b.blue) { same = false; break; }
+		}
+	}
+	Expect.isTrue(same, "parallel decode differs from serial");
+	var half = JPEG.decodeScaled(encoded, 320);
+	Expect.intEq(half.width, 320);
+	Expect.intEq(half.height, 240);
+	int worst = 0;
+	for (int y = 0; y < 240; y++) {
+		for (int x = 0; x < 320; x++) {
+			var got = half.pixel(x, y);
+			int red = 0;
+			int green = 0;
+			int blue = 0;
+			for (int i = 0; i < 4; i++) {
+				var full = serial.pixel(2 * x + i % 2, 2 * y + i / 2);
+				red += full.red;
+				green += full.green;
+				blue += full.blue;
+			}
+			int dr = got.red - (red + 2) / 4;
+			int dg = got.green - (green + 2) / 4;
+			int db = got.blue - (blue + 2) / 4;
+			if (dr < 0) { dr = -dr; }
+			if (dg < 0) { dg = -dg; }
+			if (db < 0) { db = -db; }
+			if (dr > worst) { worst = dr; }
+			if (dg > worst) { worst = dg; }
+			if (db > worst) { worst = db; }
+		}
+	}
+	Expect.isTrue(worst <= 8, f"half-size decode is {worst} from the 2x2 mean");
+	var halfParallel = JPEG.decodeScaled(encoded, 320, 64000000, null, null, true);
+	Expect.isTrue(halfParallel.pixel(123, 77).red == half.pixel(123, 77).red && halfParallel.pixel(319, 239).blue == half.pixel(319, 239).blue, "parallel half size differs");
+}
+
 int main() {
+	parallelAndHalfJPEG();
 	arithmeticJPEG();
 	subsampledJPEG();
 	losslessJPEG();
