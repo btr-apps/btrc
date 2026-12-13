@@ -540,6 +540,18 @@ typedef struct BtrcShimListFamily {
 	BTRC_SHIM_LIST(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimListFamily;
 
+/* Per-view native GPU surfaces (ShimSurface.h). Optional; appended after list. */
+#define BTRC_SHIM_CHILD_SURFACE(F, V) \
+	F(BtrcShimChildSurface*, btrcShimChildSurfaceCreate, childSurfaceCreate, (BtrcShimWindow* window), (window)) \
+	F(bool, btrcShimChildSurfaceSource, childSurfaceSource, (BtrcShimChildSurface* surface, BtrcGpuSurfaceSource* source), (surface, source)) \
+	V(btrcShimChildSurfacePlace, childSurfacePlace, (BtrcShimChildSurface* surface, double x, double y, double width, double height, bool visible), (surface, x, y, width, height, visible)) \
+	V(btrcShimChildSurfaceDestroy, childSurfaceDestroy, (BtrcShimChildSurface* surface), (surface))
+
+typedef struct BtrcShimChildSurfaceFamily {
+	unsigned int size;
+	BTRC_SHIM_CHILD_SURFACE(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimChildSurfaceFamily;
+
 /* What the program offers a toolkit module, handed to the module's
  * `connect` before its table is checked and before init: the program's
  * element store (ShimAccessibility.c), so that a module answering the
@@ -610,6 +622,7 @@ typedef struct BtrcShimToolkit {
 	const BtrcShimWebFamily* web;
 	const BtrcShimColorFamily* color;
 	const BtrcShimListFamily* list;
+	const BtrcShimChildSurfaceFamily* childSurface;
 } BtrcShimToolkit;
 
 /* Only programs importing Shim.ShimWeb link the built-in web engine. */

@@ -24,6 +24,8 @@ typedef struct {
 struct BtrcShimWindow {
     BtrcWaylandWindow *native;
     BtrcWaylandGPUView *gpu;
+    void *childSurfaces;
+    void (*releaseChildSurfaces)(BtrcShimWindow *window);
     BtrcShimWindow *next;
     BtrcWaylandPlacements visible;
     BtrcWaylandPlacements pending;

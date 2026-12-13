@@ -18,6 +18,7 @@
 #include <QtCore/QDeadlineTimer>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QWindow>
+#include <math.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -212,32 +213,81 @@ void btrcQtModesRequest(BtrcShimWindow* window, int mode, bool on) {
 	btrcWaylandModesRequest(window->modes, mode, on, window->mapped ? surfaceOf(window) : nullptr, pointer, seat);
 }
 
+struct BtrcShimChildSurface {
+	BtrcShimWindow* window = nullptr;
+	BtrcShimChildSurface* next = nullptr;
+	wl_surface* surface = nullptr;
+	wl_surface* parent = nullptr;
+	wl_subsurface* subsurface = nullptr;
+	wl_proxy* viewport = nullptr;
+	int x = 0;
+	int y = 0;
+	int width = 0;
+	int height = 0;
+	bool visible = false;
+	bool placed = false;
+};
+
+static void placeChildSurface(BtrcShimChildSurface* child, bool commitNow) {
+	if (child == nullptr || child->window == nullptr || child->surface == nullptr) { return; }
+	BtrcShimWindow* window = child->window;
+	wl_surface* parent = (window->mapped && child->visible && child->width > 0 && child->height > 0) ? surfaceOf(window) : nullptr;
+	if (parent != child->parent) {
+		if (child->subsurface != nullptr) {
+			wl_subsurface_destroy(child->subsurface);
+			child->subsurface = nullptr;
+		}
+		child->parent = nullptr;
+		if (parent != nullptr) {
+			child->subsurface = wl_subcompositor_get_subsurface(globals.subcompositor, child->surface, parent);
+			wl_subsurface_place_below(child->subsurface, parent);
+			wl_subsurface_set_desync(child->subsurface);
+			child->parent = parent;
+		}
+	}
+	if (child->subsurface == nullptr) {
+		if (commitNow && window->window != nullptr) { window->window->update(); }
+		return;
+	}
+	QPoint origin = contentOrigin(window);
+	wl_subsurface_set_position(child->subsurface, origin.x() + child->x, origin.y() + child->y);
+	wl_proxy_marshal_flags(child->viewport, VIEWPORT_SET_DESTINATION, nullptr, wl_proxy_get_version(child->viewport), 0, child->width, child->height);
+	if (commitNow && window->window != nullptr) { window->window->update(); }
+}
+
 /* Keep the GPU surface under the content. Its place applies with the
  * window's next commit, which the update brings. */
 void btrcQtPlaceSurface(BtrcShimWindow* window) {
-	if (window == nullptr || window->child == nullptr) { return; }
-	wl_surface* parent = window->mapped ? surfaceOf(window) : nullptr;
-	if (parent != parents.value(window)) {
-		unlink(window);
-		if (parent != nullptr) {
-			window->subsurface = wl_subcompositor_get_subsurface(globals.subcompositor, window->child, parent);
-			wl_subsurface_place_below(window->subsurface, parent);
-			wl_subsurface_set_desync(window->subsurface);
-			parents.insert(window, parent);
+	if (window == nullptr) { return; }
+	if (window->child != nullptr) {
+		wl_surface* parent = window->mapped ? surfaceOf(window) : nullptr;
+		if (parent != parents.value(window)) {
+			unlink(window);
+			if (parent != nullptr) {
+				window->subsurface = wl_subcompositor_get_subsurface(globals.subcompositor, window->child, parent);
+				wl_subsurface_place_below(window->subsurface, parent);
+				wl_subsurface_set_desync(window->subsurface);
+				parents.insert(window, parent);
+			}
+		}
+		int width = window->content->width();
+		int height = window->content->height();
+		if (window->subsurface != nullptr && width > 0 && height > 0) {
+			QPoint origin = contentOrigin(window);
+			/* The window repaints only to commit a new place: each paint asks to
+			 * place the surface again, and an idle window paints nothing. */
+			QRect placement(origin, QSize(width, height));
+			if (placements.value(window) != placement) {
+				placements.insert(window, placement);
+				wl_subsurface_set_position(window->subsurface, origin.x(), origin.y());
+				wl_proxy_marshal_flags(window->viewport, VIEWPORT_SET_DESTINATION, nullptr, wl_proxy_get_version(window->viewport), 0, width, height);
+				window->window->update();
+			}
 		}
 	}
-	int width = window->content->width();
-	int height = window->content->height();
-	if (window->subsurface == nullptr || width <= 0 || height <= 0) { return; }
-	QPoint origin = contentOrigin(window);
-	/* The window repaints only to commit a new place: each paint asks to
-	 * place the surface again, and an idle window paints nothing. */
-	QRect placement(origin, QSize(width, height));
-	if (placements.value(window) == placement) { return; }
-	placements.insert(window, placement);
-	wl_subsurface_set_position(window->subsurface, origin.x(), origin.y());
-	wl_proxy_marshal_flags(window->viewport, VIEWPORT_SET_DESTINATION, nullptr, wl_proxy_get_version(window->viewport), 0, width, height);
-	window->window->update();
+	for (BtrcShimChildSurface* cur = window->childSurfaces; cur != nullptr; cur = cur->next) {
+		placeChildSurface(cur, false);
+	}
 }
 
 namespace {
@@ -287,6 +337,20 @@ bool btrcQtEnsureSurface(BtrcShimWindow* window) {
 }
 
 void btrcQtDestroySurface(BtrcShimWindow* window) {
+	for (BtrcShimChildSurface* cur = window->childSurfaces; cur != nullptr; ) {
+		BtrcShimChildSurface* next = cur->next;
+		cur->next = nullptr;
+		cur->window = nullptr;
+		cur->parent = nullptr;
+		if (cur->viewport != nullptr) {
+			wl_proxy_marshal_flags(cur->viewport, VIEWPORT_DESTROY, nullptr, wl_proxy_get_version(cur->viewport), WL_MARSHAL_FLAG_DESTROY);
+			cur->viewport = nullptr;
+		}
+		if (cur->subsurface != nullptr) { wl_subsurface_destroy(cur->subsurface); cur->subsurface = nullptr; }
+		if (cur->surface != nullptr) { wl_surface_destroy(cur->surface); cur->surface = nullptr; }
+		cur = next;
+	}
+	window->childSurfaces = nullptr;
 	btrcWaylandFramesFree(window->presents);
 	window->presents = nullptr;
 	btrcQtLinkDisplay(window);
@@ -309,6 +373,79 @@ bool btrcShimWindowSurfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* s
 	source->second = window->child;
 	return true;
 }
+
+namespace {
+
+BtrcShimChildSurface* qtChildSurfaceCreate(BtrcShimWindow* window) {
+	if (window == nullptr || !btrcQtEnsureSurface(window)) { return nullptr; }
+	auto* child = new BtrcShimChildSurface();
+	child->window = window;
+	child->surface = wl_compositor_create_surface(globals.compositor);
+	if (child->surface == nullptr) { delete child; return nullptr; }
+	child->viewport = wl_proxy_marshal_flags(globals.viewporter, VIEWPORTER_GET_VIEWPORT, &viewportInterface, wl_proxy_get_version(globals.viewporter), 0, nullptr, child->surface);
+	wl_proxy_marshal_flags(child->viewport, VIEWPORT_SET_DESTINATION, nullptr, wl_proxy_get_version(child->viewport), 0, 1, 1);
+	wl_region* none = wl_compositor_create_region(globals.compositor);
+	wl_surface_set_input_region(child->surface, none);
+	wl_region_destroy(none);
+	child->next = window->childSurfaces;
+	window->childSurfaces = child;
+	return child;
+}
+
+bool qtChildSurfaceSource(BtrcShimChildSurface* surface, BtrcGpuSurfaceSource* source) {
+	if (surface == nullptr || source == nullptr || surface->window == nullptr || surface->surface == nullptr) { return false; }
+	*source = BtrcGpuSurfaceSource{};
+	source->kind = BTRC_GPU_SURFACE_WAYLAND;
+	source->first = surface->window->display;
+	source->second = surface->surface;
+	return true;
+}
+
+void qtChildSurfacePlace(BtrcShimChildSurface* surface, double x, double y, double width, double height, bool visible) {
+	if (surface == nullptr || surface->window == nullptr) { return; }
+	int ix = static_cast<int>(llround(x));
+	int iy = static_cast<int>(llround(y));
+	int iw = width > 0.0 ? static_cast<int>(llround(width)) : 0;
+	int ih = height > 0.0 ? static_cast<int>(llround(height)) : 0;
+	bool shown = visible && iw > 0 && ih > 0;
+	if (surface->placed && surface->visible == shown && (!shown || (surface->x == ix && surface->y == iy && surface->width == iw && surface->height == ih))) {
+		return;
+	}
+	surface->x = ix;
+	surface->y = iy;
+	surface->width = iw;
+	surface->height = ih;
+	surface->visible = shown;
+	surface->placed = true;
+	placeChildSurface(surface, true);
+}
+
+void qtChildSurfaceDestroy(BtrcShimChildSurface* surface) {
+	if (surface == nullptr) { return; }
+	if (surface->window != nullptr) {
+		BtrcShimChildSurface** where = &surface->window->childSurfaces;
+		while (*where != nullptr && *where != surface) { where = &(*where)->next; }
+		if (*where != nullptr) { *where = surface->next; }
+		surface->window = nullptr;
+	}
+	if (surface->viewport != nullptr) {
+		wl_proxy_marshal_flags(surface->viewport, VIEWPORT_DESTROY, nullptr, wl_proxy_get_version(surface->viewport), WL_MARSHAL_FLAG_DESTROY);
+		surface->viewport = nullptr;
+	}
+	if (surface->subsurface != nullptr) { wl_subsurface_destroy(surface->subsurface); surface->subsurface = nullptr; }
+	if (surface->surface != nullptr) { wl_surface_destroy(surface->surface); surface->surface = nullptr; }
+	delete surface;
+}
+
+} // namespace
+
+const BtrcShimChildSurfaceFamily btrcQtChildSurfaceFamily = {
+	.size = sizeof(BtrcShimChildSurfaceFamily),
+	.childSurfaceCreate = qtChildSurfaceCreate,
+	.childSurfaceSource = qtChildSurfaceSource,
+	.childSurfacePlace = qtChildSurfacePlace,
+	.childSurfaceDestroy = qtChildSurfaceDestroy,
+};
 
 /* A window named for the portal: on Wayland an xdg-foreign handle the
  * compositor gives for the window's surface, which comes back on a queue of

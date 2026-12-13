@@ -25,6 +25,7 @@ static const BtrcShimExternalFamily external = {.size = sizeof(BtrcShimExternalF
 static const BtrcShimPortalFamily portal = {.size = sizeof(BtrcShimPortalFamily), BTRC_SHIM_PORTAL(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimAccessibilityHooksFamily accessibilityHooks = {.size = sizeof(BtrcShimAccessibilityHooksFamily), BTRC_SHIM_ACCESSIBILITY_HOOKS(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimColorFamily color = {.size = sizeof(BtrcShimColorFamily), BTRC_SHIM_COLOR(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimChildSurfaceFamily childSurface = {.size = sizeof(BtrcShimChildSurfaceFamily), BTRC_SHIM_CHILD_SURFACE(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 
 /* A compositor is reachable when the socket Wire.c would connect to exists,
  * or the session handed over a connected one. */
@@ -66,4 +67,5 @@ const BtrcShimToolkit btrcShimBuiltinToolkit = {
 	.portal = &portal,
 	.accessibilityHooks = &accessibilityHooks,
 	.color = &color,
+	.childSurface = &childSurface,
 };

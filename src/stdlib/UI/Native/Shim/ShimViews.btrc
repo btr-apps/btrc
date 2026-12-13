@@ -69,8 +69,9 @@ interface IShimWindowPart {
  * closed by an alias. Drawn content
  * (a GPU or canvas view) is not composed in a host, which has no GPU surface
  * of its own: it is placed as a hole. */
-class ShimHostPane extends ShimContainerView implements IContainer, IShimHostPass {
+class ShimHostPane extends ShimContainerView implements IContainer, IShimHostPass, IShimPlacementSink {
 	private BtrcShimControl* _host;
+	private ShimPlacer _placer = ShimPlacer();
 
 	public ShimHostPane(ShimContext context, BtrcShimControl* host) {
 		self.adoptNode(ShimViewNode(context));
@@ -113,22 +114,27 @@ class ShimHostPane extends ShimContainerView implements IContainer, IShimHostPas
 		self.resize((double)event->x, (double)event->y);
 	}
 
+	public void beginPlacement() { btrcShimHostBeginPlacement(self._host); }
+
+	public void placeControl(BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+		btrcShimHostPlace(self._host, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+	}
+
+	public void placeHole(double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+		btrcShimHostPlaceHole(self._host, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+	}
+
+	public void endPlacement() { btrcShimHostEndPlacement(self._host); }
+
 	/* One pass: every view of the host is handed to it with its frame, back to front. */
 	public void placeHost() {
 		var host = self._host;
 		var node = self.node();
 		if (host == null || !node.isOpen()) { return; }
 		self.resize(btrcShimHostWidth(host), btrcShimHostHeight(host));
-		var placer = ShimPlacer(node.width, node.height, null);
-		if (node.visible) { ShimComposite.paintChildren(node, placer, 0.0, 0.0); }
-		btrcShimHostBeginPlacement(host);
-		for placement in placer.placements() {
-			var clip = placement.clip;
-			if (placement.control == null) { btrcShimHostPlaceHole(host, placement.x, placement.y, placement.width, placement.height, clip.x, clip.y, clip.width, clip.height); }
-			else { btrcShimHostPlace(host, placement.control, placement.x, placement.y, placement.width, placement.height, clip.x, clip.y, clip.width, clip.height); }
-		}
-		btrcShimHostEndPlacement(host);
-		placer.placeHosts();
+		self._placer.beginSink(self, node.width, node.height);
+		if (node.visible) { ShimComposite.paintChildren(node, self._placer, 0.0, 0.0); }
+		self._placer.end();
 	}
 
 	/* Moves the host's views to another window host (or none), as a window

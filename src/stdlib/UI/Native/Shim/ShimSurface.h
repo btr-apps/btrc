@@ -13,6 +13,28 @@
  * every driver surface made from them. UI thread. */
 bool btrcShimWindowSurfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* source);
 
+/* An independent native GPU surface for one GPU view inside a window
+ * (Wayland subsurface on Linux, DirectComposition visual + child HWND on
+ * Windows). When absent or unavailable, ShimGPUView falls back to an
+ * offscreen texture composited by the window. */
+typedef struct BtrcShimChildSurface BtrcShimChildSurface;
+
+/* Creates a child GPU surface attached to `window`, initially hidden, or NULL
+ * when the active toolkit does not support per-view surfaces. UI thread. */
+BtrcShimChildSurface* btrcShimChildSurfaceCreate(BtrcShimWindow* window);
+
+/* Fills `source` for a child GPU surface. The handles are borrowed until
+ * btrcShimChildSurfaceDestroy. UI thread. */
+bool btrcShimChildSurfaceSource(BtrcShimChildSurface* surface, BtrcGpuSurfaceSource* source);
+
+/* Places `surface` in logical window coordinates (x, y, width, height) and
+ * updates visibility. Called only when geometry or visibility changes. UI thread. */
+void btrcShimChildSurfacePlace(BtrcShimChildSurface* surface, double x, double y, double width, double height, bool visible);
+
+/* Destroys a child GPU surface. Any driver swapchain created from its source
+ * must be closed first. UI thread. */
+void btrcShimChildSurfaceDestroy(BtrcShimChildSurface* surface);
+
 /* Android can replace a queue while its view stays attached. Zero while
  * unavailable. Other providers keep their existing per-window surface. */
 #ifdef __ANDROID__

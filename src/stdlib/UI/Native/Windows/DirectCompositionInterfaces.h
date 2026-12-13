@@ -17,14 +17,28 @@ typedef struct BtrcDCompVisual BtrcDCompVisual;
 typedef struct BtrcDCompTarget BtrcDCompTarget;
 typedef struct BtrcDCompDevice BtrcDCompDevice;
 
+typedef struct {
+	float left;
+	float top;
+	float right;
+	float bottom;
+} BtrcDCompRect;
+
 /* IDCompositionVisual2 (IDCompositionVisual's methods, then two more). */
 typedef struct {
 	HRESULT(STDMETHODCALLTYPE* QueryInterface)(BtrcDCompVisual* self, REFIID iid, void** object);
 	ULONG(STDMETHODCALLTYPE* AddRef)(BtrcDCompVisual* self);
 	ULONG(STDMETHODCALLTYPE* Release)(BtrcDCompVisual* self);
-	BtrcDCompUnusedMethod slot3[12];
+	BtrcDCompUnusedMethod slot3[1];
+	HRESULT(STDMETHODCALLTYPE* SetOffsetX)(BtrcDCompVisual* self, float offsetX);
+	BtrcDCompUnusedMethod slot5[1];
+	HRESULT(STDMETHODCALLTYPE* SetOffsetY)(BtrcDCompVisual* self, float offsetY);
+	BtrcDCompUnusedMethod slot7[7];
+	HRESULT(STDMETHODCALLTYPE* SetClip)(BtrcDCompVisual* self, const BtrcDCompRect* rect);
 	HRESULT(STDMETHODCALLTYPE* SetContent)(BtrcDCompVisual* self, IUnknown* content);
-	BtrcDCompUnusedMethod slot16[6];
+	HRESULT(STDMETHODCALLTYPE* AddVisual)(BtrcDCompVisual* self, BtrcDCompVisual* visual, BOOL insertAbove, BtrcDCompVisual* referenceVisual);
+	HRESULT(STDMETHODCALLTYPE* RemoveVisual)(BtrcDCompVisual* self, BtrcDCompVisual* visual);
+	BtrcDCompUnusedMethod slot18[4];
 } BtrcDCompVisualVtbl;
 struct BtrcDCompVisual { const BtrcDCompVisualVtbl* lpVtbl; };
 

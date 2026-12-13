@@ -3,6 +3,24 @@
  * pointer reaches GTK. The GPU driver makes its swapchain on it, and the
  * canvas cuts holes in what GTK draws where the drawn content shows. */
 #include "Gtk.h"
+#include <math.h>
+#include <stdlib.h>
+
+#ifdef GDK_WINDOWING_WAYLAND
+struct BtrcShimChildSurface {
+	BtrcShimWindow* window;
+	struct BtrcShimChildSurface* next;
+	struct wl_surface* surface;
+	struct wl_subsurface* subsurface;
+	struct wl_proxy* viewport;
+	int x;
+	int y;
+	int width;
+	int height;
+	bool visible;
+	bool placed;
+};
+#endif
 
 #ifdef GDK_WINDOWING_WAYLAND
 /* wp_viewporter, stable since 2016, which wayland-client does not carry:
@@ -98,37 +116,77 @@ static void contentOrigin(BtrcShimWindow* window, double* x, double* y) {
 	*y = bounds.origin.y + surfaceY;
 }
 
+static void placeChildSurface(BtrcShimChildSurface* child, bool commitNow) {
+#ifdef GDK_WINDOWING_WAYLAND
+	if (child == NULL || child->window == NULL || child->surface == NULL) { return; }
+	BtrcShimWindow* window = child->window;
+	bool shown = window->mapped && child->visible && child->width > 0 && child->height > 0;
+	if (!shown) {
+		if (child->subsurface != NULL) {
+			wl_subsurface_destroy(child->subsurface);
+			child->subsurface = NULL;
+			if (commitNow && window->window != NULL) { gtk_widget_queue_draw(window->window); }
+		}
+		return;
+	}
+	GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(window->window));
+	struct wl_surface* parent = surface == NULL ? NULL : gdk_wayland_surface_get_wl_surface(surface);
+	if (parent == NULL) { return; }
+	if (child->subsurface == NULL) {
+		child->subsurface = wl_subcompositor_get_subsurface(globals.subcompositor, child->surface, parent);
+		wl_subsurface_place_below(child->subsurface, parent);
+		wl_subsurface_set_desync(child->subsurface);
+	}
+	double originX = 0.0;
+	double originY = 0.0;
+	contentOrigin(window, &originX, &originY);
+	wl_subsurface_set_position(child->subsurface, (int)llround(originX) + child->x, (int)llround(originY) + child->y);
+	resizeViewport(child->viewport, child->width, child->height);
+	if (commitNow) { gtk_widget_queue_draw(window->window); }
+#else
+	(void)child;
+	(void)commitNow;
+#endif
+}
+
 /* Keep the GPU surface under the content. Its place applies with the
  * toplevel's next commit, which the queued draw brings. */
 void btrcGtkPlaceSurface(BtrcShimWindow* window) {
 #ifdef GDK_WINDOWING_WAYLAND
-	if (window == NULL || window->child == NULL) { return; }
-	/* The swapchain keeps the child. GTK can replace the parent when a
-	 * hidden window is shown again, so link it for each mapping. */
-	if (!window->mapped) {
-		if (window->subsurface != NULL) {
-			wl_subsurface_destroy(window->subsurface);
-			window->subsurface = NULL;
+	if (window == NULL) { return; }
+	if (window->child != NULL) {
+		/* The swapchain keeps the child. GTK can replace the parent when a
+		 * hidden window is shown again, so link it for each mapping. */
+		if (!window->mapped) {
+			if (window->subsurface != NULL) {
+				wl_subsurface_destroy(window->subsurface);
+				window->subsurface = NULL;
+			}
+		} else {
+			if (window->subsurface == NULL) {
+				GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(window->window));
+				struct wl_surface* parent = surface == NULL ? NULL : gdk_wayland_surface_get_wl_surface(surface);
+				if (parent != NULL) {
+					window->subsurface = wl_subcompositor_get_subsurface(globals.subcompositor, window->child, parent);
+					wl_subsurface_place_below(window->subsurface, parent);
+					wl_subsurface_set_desync(window->subsurface);
+				}
+			}
+			int width = gtk_widget_get_width(window->content);
+			int height = gtk_widget_get_height(window->content);
+			if (window->subsurface != NULL && width > 0 && height > 0) {
+				double x = 0.0;
+				double y = 0.0;
+				contentOrigin(window, &x, &y);
+				wl_subsurface_set_position(window->subsurface, (int)x, (int)y);
+				resizeViewport(window->viewport, width, height);
+				gtk_widget_queue_draw(window->window);
+			}
 		}
-		return;
 	}
-	if (window->subsurface == NULL) {
-		GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(window->window));
-		struct wl_surface* parent = surface == NULL ? NULL : gdk_wayland_surface_get_wl_surface(surface);
-		if (parent == NULL) { return; }
-		window->subsurface = wl_subcompositor_get_subsurface(globals.subcompositor, window->child, parent);
-		wl_subsurface_place_below(window->subsurface, parent);
-		wl_subsurface_set_desync(window->subsurface);
+	for (BtrcShimChildSurface* cur = window->childSurfaces; cur != NULL; cur = cur->next) {
+		placeChildSurface(cur, false);
 	}
-	int width = gtk_widget_get_width(window->content);
-	int height = gtk_widget_get_height(window->content);
-	if (width <= 0 || height <= 0) { return; }
-	double x = 0.0;
-	double y = 0.0;
-	contentOrigin(window, &x, &y);
-	wl_subsurface_set_position(window->subsurface, (int)x, (int)y);
-	resizeViewport(window->viewport, width, height);
-	gtk_widget_queue_draw(window->window);
 #else
 	(void)window;
 #endif
@@ -214,6 +272,16 @@ bool btrcGtkEnsureSurface(BtrcShimWindow* window) {
 
 void btrcGtkDestroySurface(BtrcShimWindow* window) {
 #ifdef GDK_WINDOWING_WAYLAND
+	for (BtrcShimChildSurface* cur = window->childSurfaces; cur != NULL; ) {
+		BtrcShimChildSurface* next = cur->next;
+		cur->next = NULL;
+		cur->window = NULL;
+		if (cur->viewport != NULL) { destroyViewport(cur->viewport); cur->viewport = NULL; }
+		if (cur->subsurface != NULL) { wl_subsurface_destroy(cur->subsurface); cur->subsurface = NULL; }
+		if (cur->surface != NULL) { wl_surface_destroy(cur->surface); cur->surface = NULL; }
+		cur = next;
+	}
+	window->childSurfaces = NULL;
 	btrcWaylandFramesFree(window->frames);
 	window->frames = NULL;
 	btrcGtkLinkDisplay(window);
@@ -243,3 +311,86 @@ bool btrcShimWindowSurfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* s
 	return false;
 #endif
 }
+
+static BtrcShimChildSurface* gtkChildSurfaceCreate(BtrcShimWindow* window) {
+#ifdef GDK_WINDOWING_WAYLAND
+	if (window == NULL || !btrcGtkEnsureSurface(window)) { return NULL; }
+	BtrcShimChildSurface* child = calloc(1u, sizeof *child);
+	if (child == NULL) { return NULL; }
+	child->window = window;
+	child->surface = wl_compositor_create_surface(globals.compositor);
+	if (child->surface == NULL) { free(child); return NULL; }
+	child->viewport = viewportFor(child->surface);
+	resizeViewport(child->viewport, 1, 1);
+	struct wl_region* none = wl_compositor_create_region(globals.compositor);
+	wl_surface_set_input_region(child->surface, none);
+	wl_region_destroy(none);
+	child->next = window->childSurfaces;
+	window->childSurfaces = child;
+	return child;
+#else
+	(void)window;
+	return NULL;
+#endif
+}
+
+static bool gtkChildSurfaceSource(BtrcShimChildSurface* surface, BtrcGpuSurfaceSource* source) {
+#ifdef GDK_WINDOWING_WAYLAND
+	if (surface == NULL || source == NULL || surface->window == NULL || surface->surface == NULL) { return false; }
+	*source = (BtrcGpuSurfaceSource){.kind = BTRC_GPU_SURFACE_WAYLAND, .first = surface->window->display, .second = surface->surface};
+	return true;
+#else
+	(void)surface;
+	(void)source;
+	return false;
+#endif
+}
+
+static void gtkChildSurfacePlace(BtrcShimChildSurface* surface, double x, double y, double width, double height, bool visible) {
+#ifdef GDK_WINDOWING_WAYLAND
+	if (surface == NULL || surface->window == NULL) { return; }
+	int ix = (int)llround(x);
+	int iy = (int)llround(y);
+	int iw = width > 0.0 ? (int)llround(width) : 0;
+	int ih = height > 0.0 ? (int)llround(height) : 0;
+	bool shown = visible && iw > 0 && ih > 0;
+	if (surface->placed && surface->visible == shown && (!shown || (surface->x == ix && surface->y == iy && surface->width == iw && surface->height == ih))) {
+		return;
+	}
+	surface->x = ix;
+	surface->y = iy;
+	surface->width = iw;
+	surface->height = ih;
+	surface->visible = shown;
+	surface->placed = true;
+	placeChildSurface(surface, true);
+#else
+	(void)surface; (void)x; (void)y; (void)width; (void)height; (void)visible;
+#endif
+}
+
+static void gtkChildSurfaceDestroy(BtrcShimChildSurface* surface) {
+#ifdef GDK_WINDOWING_WAYLAND
+	if (surface == NULL) { return; }
+	if (surface->window != NULL) {
+		BtrcShimChildSurface** where = &surface->window->childSurfaces;
+		while (*where != NULL && *where != surface) { where = &(*where)->next; }
+		if (*where != NULL) { *where = surface->next; }
+		surface->window = NULL;
+	}
+	if (surface->viewport != NULL) { destroyViewport(surface->viewport); surface->viewport = NULL; }
+	if (surface->subsurface != NULL) { wl_subsurface_destroy(surface->subsurface); surface->subsurface = NULL; }
+	if (surface->surface != NULL) { wl_surface_destroy(surface->surface); surface->surface = NULL; }
+	free(surface);
+#else
+	(void)surface;
+#endif
+}
+
+const BtrcShimChildSurfaceFamily btrcGtkChildSurfaceFamily = {
+	.size = sizeof(BtrcShimChildSurfaceFamily),
+	.childSurfaceCreate = gtkChildSurfaceCreate,
+	.childSurfaceSource = gtkChildSurfaceSource,
+	.childSurfacePlace = gtkChildSurfacePlace,
+	.childSurfaceDestroy = gtkChildSurfaceDestroy,
+};

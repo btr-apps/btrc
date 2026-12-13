@@ -41,3 +41,10 @@ bool btrcShimWindowSurfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* s
 void btrcAndroidReleaseNativeWindow(BtrcShimWindow* window) {
 	if (window->native != NULL) { ANativeWindow_release(window->native); window->native = NULL; }
 }
+
+BtrcShimChildSurface* btrcShimChildSurfaceCreate(BtrcShimWindow* window) { (void)window; return NULL; }
+bool btrcShimChildSurfaceSource(BtrcShimChildSurface* surface, BtrcGpuSurfaceSource* source) { (void)surface; (void)source; return false; }
+void btrcShimChildSurfacePlace(BtrcShimChildSurface* surface, double x, double y, double width, double height, bool visible) {
+	(void)surface; (void)x; (void)y; (void)width; (void)height; (void)visible;
+}
+void btrcShimChildSurfaceDestroy(BtrcShimChildSurface* surface) { (void)surface; }

@@ -105,6 +105,7 @@ struct BtrcShimWindow {
 	struct wl_surface* child;
 	struct wl_subsurface* subsurface;
 	struct wl_proxy* viewport;
+	struct BtrcShimChildSurface* childSurfaces;
 #endif
 };
 
@@ -197,5 +198,6 @@ extern const BtrcShimPopoverFamily btrcGtkPopoverFamily;
 extern const BtrcShimDialogFamily btrcGtkDialogFamily;
 extern const BtrcShimTabsFamily btrcGtkTabsFamily;
 extern const BtrcShimBackdropFamily btrcGtkBackdropFamily;
+extern const BtrcShimChildSurfaceFamily btrcGtkChildSurfaceFamily;
 #pragma GCC visibility pop
 #endif

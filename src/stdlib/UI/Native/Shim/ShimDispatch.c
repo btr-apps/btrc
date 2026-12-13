@@ -76,6 +76,7 @@ BTRC_SHIM_FAMILY_CHECKER(ShimAccessibilityHooksFamily, BTRC_SHIM_ACCESSIBILITY_H
 BTRC_SHIM_FAMILY_CHECKER(ShimWebFamily, BTRC_SHIM_WEB)
 BTRC_SHIM_FAMILY_CHECKER(ShimColorFamily, BTRC_SHIM_COLOR)
 BTRC_SHIM_FAMILY_CHECKER(ShimListFamily, BTRC_SHIM_LIST)
+BTRC_SHIM_FAMILY_CHECKER(ShimChildSurfaceFamily, BTRC_SHIM_CHILD_SURFACE)
 
 static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
 	if (toolkit->size < BTRC_SHIM_TOOLKIT_FIRST_SIZE) { return fail("the %s table is older than this program's ABI%s", name, ""); }
@@ -101,6 +102,7 @@ static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
 	if (toolkit->web != NULL && !checkShimWebFamily(toolkit->web, "web")) { return false; }
 	if (toolkit->color != NULL && !checkShimColorFamily(toolkit->color, "color")) { return false; }
 	if (toolkit->list != NULL && !checkShimListFamily(toolkit->list, "list")) { return false; }
+	if (toolkit->childSurface != NULL && !checkShimChildSurfaceFamily(toolkit->childSurface, "childSurface")) { return false; }
 	/* The composite views place controls in hosts. */
 	if ((toolkit->split != NULL || toolkit->popover != NULL || toolkit->dialog != NULL || toolkit->tabs != NULL) && toolkit->host == NULL) { return fail("the %s table has views with hosts but no host family%s", name, ""); }
 	return true;
@@ -305,6 +307,7 @@ bool btrcShimToolkitHas(const char* family) {
 	if (strcmp(family, "web") == 0) { return chosen->web != NULL; }
 	if (strcmp(family, "color") == 0) { return chosen->color != NULL; }
 	if (strcmp(family, "list") == 0) { return chosen->list != NULL; }
+	if (strcmp(family, "childSurface") == 0) { return chosen->childSurface != NULL; }
 	return false;
 }
 
@@ -665,6 +668,25 @@ BTRC_SHIM_TABS(BTRC_SHIM_FORWARD_TABS, BTRC_SHIM_FORWARD_TABS_VOID)
 #define BTRC_SHIM_FORWARD_LIST(type, function, member, parameters, arguments) BTRC_SHIM_OPTIONAL(List, list, type, function, member, parameters, arguments)
 #define BTRC_SHIM_FORWARD_LIST_VOID(function, member, parameters, arguments) BTRC_SHIM_OPTIONAL_VOID(List, list, function, member, parameters, arguments)
 BTRC_SHIM_LIST(BTRC_SHIM_FORWARD_LIST, BTRC_SHIM_FORWARD_LIST_VOID)
+
+/* Per-view native GPU surfaces (ShimSurface.h): optional, absent falls back
+ * to offscreen compositing inside ShimGPUView. */
+BtrcShimChildSurface* btrcShimChildSurfaceCreate(BtrcShimWindow* window) {
+	const BtrcShimChildSurfaceFamily* family = btrcShimActive()->childSurface;
+	return family == NULL ? NULL : family->childSurfaceCreate(window);
+}
+bool btrcShimChildSurfaceSource(BtrcShimChildSurface* surface, BtrcGpuSurfaceSource* source) {
+	const BtrcShimChildSurfaceFamily* family = btrcShimActive()->childSurface;
+	return family != NULL && family->childSurfaceSource(surface, source);
+}
+void btrcShimChildSurfacePlace(BtrcShimChildSurface* surface, double x, double y, double width, double height, bool visible) {
+	const BtrcShimChildSurfaceFamily* family = btrcShimActive()->childSurface;
+	if (family != NULL) { family->childSurfacePlace(surface, x, y, width, height, visible); }
+}
+void btrcShimChildSurfaceDestroy(BtrcShimChildSurface* surface) {
+	const BtrcShimChildSurfaceFamily* family = btrcShimActive()->childSurface;
+	if (family != NULL) { family->childSurfaceDestroy(surface); }
+}
 
 bool btrcShimWindowSetBackdrop(BtrcShimWindow* window, int kind) {
 	const BtrcShimBackdropFamily* family = btrcShimActive()->backdrop;

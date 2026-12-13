@@ -279,9 +279,17 @@ interface IShimHostPass {
 	void placeHost();
 }
 
+/* Destination for a zero-allocation `ShimPlacer` pass over a composite host. */
+interface IShimPlacementSink {
+	void beginPlacement();
+	void placeControl(BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+	void placeHole(double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+	void endPlacement();
+}
+
 /* One pass over a window's views, back to front. Each view says where it
  * is: a native control records its frame, with the clip of the views around
- * it, for GTK to place it; a view with drawn content (a GPU view) draws it
+ * it, for the toolkit to place it; a view with drawn content (a GPU view) draws it
  * through `gpu` and records a hole, the rectangle where that content shows
  * among the controls. The pass needs no GPU: without one, `gpu` is null and
  * only the controls are placed. */
@@ -289,7 +297,9 @@ class ShimPlacer {
 	/* The clip stack, four values a level: x, y, width, height. It and the
 	 * placer last across frames, so a pass allocates nothing. */
 	private Vector<double> _clips = [];
+	private Vector<IShimHostPass> _hosts = [];
 	private BtrcShimWindow* _window = null;
+	private IShimPlacementSink? _sink = null;
 	public ShimPainter? gpu = null;
 	/* How many materials this pass placed. */
 	public int materials = 0;
@@ -305,14 +315,45 @@ class ShimPlacer {
 	 * placement goes to the window as it is made; end() finishes the pass. */
 	public void begin(BtrcShimWindow* window, double width, double height, ShimPainter? gpu) {
 		self._window = window;
+		self._sink = null;
 		self.gpu = gpu;
 		self.materials = 0;
+		self._hosts.clear();
 		self._clips.clear();
 		self._clips.push(0.0); self._clips.push(0.0); self._clips.push(width); self._clips.push(height);
 		btrcShimWindowBeginPlacement(window);
 	}
 
-	public void end() { btrcShimWindowEndPlacement(self._window); }
+	/* Begin a zero-allocation pass over a composite host sink. */
+	public void beginSink(IShimPlacementSink sink, double width, double height) {
+		self._window = null;
+		self._sink = sink;
+		self.gpu = null;
+		self.materials = 0;
+		self._hosts.clear();
+		self._clips.clear();
+		self._clips.push(0.0); self._clips.push(0.0); self._clips.push(width); self._clips.push(height);
+		sink.beginPlacement();
+	}
+
+	public void end() {
+		var sink = self._sink;
+		if (sink != null) { sink.endPlacement(); }
+		else if (self._window != null) { btrcShimWindowEndPlacement(self._window); }
+		self.placeHosts();
+	}
+
+	/* A host a view of this pass holds (a tab page): its own pass runs once
+	 * this one has ended. */
+	public void deferHost(IShimHostPass host) { self._hosts.push(host); }
+
+	/* Ends the pass for the hosts it deferred: each places its views. */
+	public void placeHosts() {
+		for (int i = 0; i < self._hosts.length; i++) {
+			self._hosts.get(i).placeHost();
+		}
+		self._hosts.clear();
+	}
 
 	private double clipValue(int field) { return self._clips.get(self._clips.length - 4 + field); }
 
@@ -345,6 +386,12 @@ class ShimPlacer {
 		double clipY = self.clipValue(1);
 		double clipWidth = self.clipValue(2);
 		double clipHeight = self.clipValue(3);
+		var sink = self._sink;
+		if (sink != null) {
+			if (control == null) { sink.placeHole(x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
+			else { sink.placeControl(control, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
+			return;
+		}
 		if (control == null) { btrcShimWindowPlaceHole(self._window, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
 		else { btrcShimWindowPlace(self._window, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
 	}

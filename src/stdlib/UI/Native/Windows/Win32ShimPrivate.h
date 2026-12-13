@@ -111,6 +111,8 @@ struct BtrcShimWindow {
 	 * it when the window goes. */
 	void* composition;
 	void (*releaseComposition)(void* composition);
+	void* childSurfaces;
+	void (*releaseChildSurfaces)(BtrcShimWindow* window);
 };
 
 void btrcWinFail(const char* message);

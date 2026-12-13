@@ -404,7 +404,11 @@ module = "Shim.ShimSurface"
 header = "Shim/ShimSurface.h"
 language = "c"
 standard = "c11"
-symbols = ["BtrcGpuSurfaceSource", "btrcShimWindowSurfaceSource", "btrcAndroidSurfaceGeneration"]
+symbols = [
+	"BtrcGpuSurfaceSource", "btrcShimWindowSurfaceSource", "btrcAndroidSurfaceGeneration",
+	"BtrcShimChildSurface", "btrcShimChildSurfaceCreate", "btrcShimChildSurfaceSource",
+	"btrcShimChildSurfacePlace", "btrcShimChildSurfaceDestroy",
+]
 os = ["linux", "windows", "android", "ios"]
 
 [[native.bindings]]

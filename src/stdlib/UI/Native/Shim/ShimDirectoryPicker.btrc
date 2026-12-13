@@ -111,6 +111,7 @@ class ShimDirectoryPicker implements IDirectoryPicker {
 		} finally { btrcShimFolderDialogRelease(dialog); }
 	}
 
+	@blocking(io)
 	public string? chooseDirectory(DirectoryPickerRequest request) {
 		if (request == null || !request.isValid()) { throw "invalid directory picker request"; }
 		if (self._pump.isDispatching()) { throw "Native event dispatch is already active"; }

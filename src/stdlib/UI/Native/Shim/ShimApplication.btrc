@@ -108,6 +108,7 @@ class ShimHostAttachment implements IApplicationHostAttachment {
 
 	public bool isOpen() { return !self._closing && self._application != null; }
 
+	@blocking(threadWait)
 	public void serviceTurn() {
 		var application = self._application;
 		if (application == null) { return; }
@@ -1008,6 +1009,7 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 	}
 
 	/* One loop turn: wait for events or the next deadline, then service everything. */
+	@blocking(threadWait)
 	public void pumpOnce(int timeoutMilliseconds) {
 		self.requireUIThread();
 		if (self._turnActive || self._context.mutationDepth > 0) { throw "Native event dispatch is already active"; }
@@ -1040,6 +1042,7 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 		self.updateHostDeadline();
 	}
 
+	@blocking(threadWait)
 	public void run() {
 		self.requireUIThread();
 		if (self._running || self._dispatching || self._attachment != null) { throw "Native application loop is already active or host-attached"; }

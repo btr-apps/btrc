@@ -63,6 +63,8 @@ const BtrcShimToolkit toolkit = {
 	.connect = nullptr,
 	.web = nullptr,
 	.color = nullptr,
+	.list = nullptr,
+	.childSurface = &btrcQtChildSurfaceFamily,
 };
 
 } // namespace

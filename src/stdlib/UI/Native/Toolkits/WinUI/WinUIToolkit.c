@@ -138,6 +138,7 @@ static const BtrcShimDialogFamily dialog = {.size = sizeof(BtrcShimDialogFamily)
 static const BtrcShimTabsFamily tabs = {.size = sizeof(BtrcShimTabsFamily), BTRC_SHIM_TABS(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimBackdropFamily backdrop = {.size = sizeof(BtrcShimBackdropFamily), BTRC_SHIM_BACKDROP(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimAccessibilityHooksFamily accessibilityHooks = {.size = sizeof(BtrcShimAccessibilityHooksFamily), BTRC_SHIM_ACCESSIBILITY_HOOKS(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimChildSurfaceFamily childSurface = {.size = sizeof(BtrcShimChildSurfaceFamily), BTRC_SHIM_CHILD_SURFACE(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 
 static void connect(const BtrcShimHostServices* services);
 
@@ -167,6 +168,7 @@ static BtrcShimToolkit toolkit = {
 	.accessibilityHooks = &accessibilityHooks,
 	.connect = connect,
 	.web = &btrcShimBuiltinWeb,
+	.childSurface = &childSurface,
 };
 
 /* Drawn accessibility answers from the module's windows over the program's

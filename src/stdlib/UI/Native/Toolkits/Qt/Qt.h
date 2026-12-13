@@ -86,6 +86,7 @@ struct BtrcShimWindow {
 	wl_surface* child = nullptr;
 	wl_subsurface* subsurface = nullptr;
 	wl_proxy* viewport = nullptr;
+	struct BtrcShimChildSurface* childSurfaces = nullptr;
 	/* Pointer lock and keyboard grab on Wayland (../WaylandModes.h), and
 	 * the program's cursor while the held pointer is hidden. */
 	struct BtrcWaylandModes* modes = nullptr;
@@ -254,5 +255,6 @@ extern const BtrcShimPopoverFamily btrcQtPopoverFamily;
 extern const BtrcShimDialogFamily btrcQtDialogFamily;
 extern const BtrcShimTabsFamily btrcQtTabsFamily;
 extern const BtrcShimBackdropFamily btrcQtBackdropFamily;
+extern const BtrcShimChildSurfaceFamily btrcQtChildSurfaceFamily;
 #pragma GCC visibility pop
 #endif

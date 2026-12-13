@@ -1274,6 +1274,9 @@ void btrcShimWindowDestroy(BtrcShimWindow* window) {
 	for (BtrcShimWindow* other = btrcWinWindows; other != NULL; other = other->next) {
 		if (other->sheetParent == window) { other->sheetParent = NULL; }
 	}
+	if (window->releaseChildSurfaces != NULL) { window->releaseChildSurfaces(window); }
+	window->childSurfaces = NULL;
+	window->releaseChildSurfaces = NULL;
 	if (window->releaseComposition != NULL) { window->releaseComposition(window->composition); }
 	window->composition = NULL;
 	window->releaseComposition = NULL;

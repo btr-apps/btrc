@@ -142,6 +142,7 @@ class ShimFilePicker implements IFilePicker {
 		} finally { btrcShimFileDialogRelease(dialog); }
 	}
 
+	@blocking(io)
 	public Vector<string>? chooseFile(FilePickerRequest request) {
 		if (request == null || !request.isValid()) { throw "invalid file picker request"; }
 		if (self._pump.isDispatching()) { throw "Native event dispatch is already active"; }

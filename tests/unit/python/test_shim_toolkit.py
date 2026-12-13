@@ -47,6 +47,7 @@ FAMILIES = {
     "WEB": ("ShimWeb.h",),
     "COLOR": ("Shim.h",),
     "LIST": ("ShimViews.h",),
+    "CHILD_SURFACE": ("ShimSurface.h",),
 }
 # ShimViews.h's families, each the functions of one view; the backdrop's
 # are the rest.
@@ -73,6 +74,7 @@ OPTIONAL = (
     "WEB",
     "COLOR",
     "LIST",
+    "CHILD_SURFACE",
 )
 # Shim/Menu.c builds menus the same way for every toolkit.
 GENERIC = {"btrcShimMenuCreate", "btrcShimMenuAdd", "btrcShimMenuDestroy"}
@@ -137,7 +139,9 @@ def declared(header: Path) -> list[str]:
 def listed(family: str) -> list[tuple[str, str]]:
     """The (function, member) pairs of one of ShimToolkit.h's lists, in order."""
     text = (SHIM / "ShimToolkit.h").read_text(encoding="utf-8")
-    body = re.search(rf"#define BTRC_SHIM_{family}\(F, V\) \\\n(.*?)\n\n", text, flags=re.S)
+    body = re.search(
+        rf"#define BTRC_SHIM_{family}\(F, V\) \\\n(.*?)\n\n", text, flags=re.S
+    )
     assert body, f"BTRC_SHIM_{family} is missing"
     return re.findall(r"\b[FV]\((?:[^,]+, )?(btrcShim\w+), (\w+),", body.group(1))
 
@@ -147,6 +151,10 @@ def carried(family: str, name: str) -> bool:
     if family == "COLOR":
         return name == "btrcShimWindowShowColor"
     if name == "btrcShimWindowShowColor":
+        return False
+    if family == "CHILD_SURFACE":
+        return name.startswith("btrcShimChildSurface")
+    if name.startswith("btrcShimChildSurface"):
         return False
     if family == "WEB":
         return name != "btrcShimWebInstalled"
@@ -161,7 +169,12 @@ def carried(family: str, name: str) -> bool:
 
 def test_lists_name_every_toolkit_function_of_the_headers():
     for family, headers in FAMILIES.items():
-        expected = [name for header in headers for name in declared(SHIM / header) if carried(family, name)]
+        expected = [
+            name
+            for header in headers
+            for name in declared(SHIM / header)
+            if carried(family, name)
+        ]
         assert expected, family
         assert [function for function, _ in listed(family)] == expected, family
 
@@ -175,16 +188,28 @@ def test_members_are_the_function_names_without_the_prefix():
 
 def test_rename_header_renames_exactly_the_listed_functions():
     text = (SHIM / "ShimBuiltinNames.h").read_text(encoding="utf-8")
-    renamed = re.findall(r"^#define (btrcShim\w+) (btrcShimBuiltin\w+)$", text, flags=re.M)
-    assert all(new == "btrcShimBuiltin" + old.removeprefix("btrcShim") for old, new in renamed)
-    assert [old for old, _ in renamed] == [function for family in FAMILIES for function, _ in listed(family)]
+    renamed = re.findall(
+        r"^#define (btrcShim\w+) (btrcShimBuiltin\w+)$", text, flags=re.M
+    )
+    assert all(
+        new == "btrcShimBuiltin" + old.removeprefix("btrcShim") for old, new in renamed
+    )
+    assert [old for old, _ in renamed] == [
+        function for family in FAMILIES for function, _ in listed(family)
+    ]
 
 
 def test_linked_in_toolkit_sources_include_the_rename_header_first():
     for directory in LINKED_IN:
         for source in sorted(directory.glob("*.c")):
-            includes = re.findall(r'^#include [<"]([^>"]+)[>"]', source.read_text(encoding="utf-8"), flags=re.M)
-            assert includes and includes[0].endswith("Shim/ShimBuiltinNames.h"), source.relative_to(ROOT)
+            includes = re.findall(
+                r'^#include [<"]([^>"]+)[>"]',
+                source.read_text(encoding="utf-8"),
+                flags=re.M,
+            )
+            assert includes and includes[0].endswith("Shim/ShimBuiltinNames.h"), (
+                source.relative_to(ROOT)
+            )
 
 
 def test_dispatcher_defines_every_optional_function():
@@ -193,7 +218,10 @@ def test_dispatcher_defines_every_optional_function():
     for family in OPTIONAL:
         if family in VIEWS or family == "WEB":
             source = web if family == "WEB" else text
-            assert f"BTRC_SHIM_{family}(BTRC_SHIM_FORWARD_{family}, BTRC_SHIM_FORWARD_{family}_VOID)" in source, family
+            assert (
+                f"BTRC_SHIM_{family}(BTRC_SHIM_FORWARD_{family}, BTRC_SHIM_FORWARD_{family}_VOID)"
+                in source
+            ), family
             continue
         for function, member in listed(family):
             assert re.search(rf"^[\w* ]+\b{function}\(", text, flags=re.M), function
@@ -224,24 +252,40 @@ def test_winui_module_is_the_win32_window_system_with_xaml_controls():
         and entry["path"].endswith(".c")
         and entry["path"] != "Windows/Win32Toolkit.c"
     }
-    own = {str(path.relative_to(NATIVE)) for path in (NATIVE / "Toolkits/WinUI").glob("*.c")}
-    assert set(winui["sources"]) == win32 | own | {"Canvas2DList.c", "Windows/Win32Web.c"}
+    own = {
+        str(path.relative_to(NATIVE))
+        for path in (NATIVE / "Toolkits/WinUI").glob("*.c")
+    }
+    assert set(winui["sources"]) == win32 | own | {
+        "Canvas2DList.c",
+        "Windows/Win32Web.c",
+    }
     assert "shlwapi" in winui["libraries"]
-    assert [(row["modules"], row["os"]) for row in native["sources"] if row["path"] == "Windows/Win32Web.c"] == [
-        (["Shim.ShimWeb"], ["windows"])
-    ]
-    assert [(row["modules"], row["os"]) for row in native["sources"] if row["path"] == "Shim/ShimWebDispatch.c"] == [
-        (["Shim.ShimWeb"], ["windows"])
-    ]
+    assert [
+        (row["modules"], row["os"])
+        for row in native["sources"]
+        if row["path"] == "Windows/Win32Web.c"
+    ] == [(["Shim.ShimWeb"], ["windows"])]
+    assert [
+        (row["modules"], row["os"])
+        for row in native["sources"]
+        if row["path"] == "Shim/ShimWebDispatch.c"
+    ] == [(["Shim.ShimWeb"], ["windows"])]
     for path in sorted(own - {"Toolkits/WinUI/WinRT.c"}):
-        includes = re.findall(r'^#include [<"]([^>"]+)[>"]', (NATIVE / path).read_text(encoding="utf-8"), flags=re.M)
+        includes = re.findall(
+            r'^#include [<"]([^>"]+)[>"]',
+            (NATIVE / path).read_text(encoding="utf-8"),
+            flags=re.M,
+        )
         assert includes and includes[0].endswith("Shim/ShimBuiltinNames.h"), path
 
 
 @pytest.fixture(scope="module")
 def dispatcher(tmp_path_factory):
     if sys.platform == "win32":
-        pytest.skip("the dispatcher test builds shared libraries with a Unix C compiler")
+        pytest.skip(
+            "the dispatcher test builds shared libraries with a Unix C compiler"
+        )
     compiler = shlex.split(os.environ.get("CC", "cc"))
     directory = tmp_path_factory.mktemp("toolkits")
     flags = [
@@ -319,14 +363,24 @@ def dispatcher(tmp_path_factory):
 
 
 def run(program: Path, mode: str, search: str = "") -> subprocess.CompletedProcess:
-    environment = {key: value for key, value in os.environ.items() if key != "BTRC_UI_TOOLKIT_PATH"}
+    environment = {
+        key: value for key, value in os.environ.items() if key != "BTRC_UI_TOOLKIT_PATH"
+    }
     if search:
         environment["BTRC_UI_TOOLKIT_PATH"] = search
-    return subprocess.run([program, mode], capture_output=True, text=True, env=environment, timeout=TOOL_TIMEOUT)
+    return subprocess.run(
+        [program, mode],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=TOOL_TIMEOUT,
+    )
 
 
 def test_dispatcher_loads_checks_and_chooses_modules(dispatcher):
-    result = run(dispatcher, "choose", os.pathsep.join(["/nonexistent", str(dispatcher.parent)]))
+    result = run(
+        dispatcher, "choose", os.pathsep.join(["/nonexistent", str(dispatcher.parent)])
+    )
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
         "PASS: calls before a choice reach the linked-in toolkit",
@@ -339,25 +393,33 @@ def test_dispatcher_loads_checks_and_chooses_modules(dispatcher):
 def test_dispatcher_forwards_the_composite_view_families(dispatcher):
     result = run(dispatcher, "views", str(dispatcher.parent))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["PASS: composite view families forward to the module"]
+    assert result.stdout.splitlines() == [
+        "PASS: composite view families forward to the module"
+    ]
 
 
 def test_dispatcher_takes_a_table_from_before_the_composite_views(dispatcher):
     result = run(dispatcher, "accessible", str(dispatcher.parent))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["PASS: a table from before the composite views lacks only them"]
+    assert result.stdout.splitlines() == [
+        "PASS: a table from before the composite views lacks only them"
+    ]
 
 
 def test_a_module_publishes_through_the_programs_element_store(dispatcher):
     result = run(dispatcher, "store", str(dispatcher.parent))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["PASS: a module publishes drawn content through the program's element store"]
+    assert result.stdout.splitlines() == [
+        "PASS: a module publishes drawn content through the program's element store"
+    ]
 
 
 def test_dispatcher_takes_a_table_from_before_a_family_was_appended(dispatcher):
     result = run(dispatcher, "first", str(dispatcher.parent))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["PASS: a table from before a family was appended lacks only that family"]
+    assert result.stdout.splitlines() == [
+        "PASS: a table from before a family was appended lacks only that family"
+    ]
 
 
 @pytest.mark.parametrize("mode", ["web", "beforeweb"])
@@ -375,4 +437,6 @@ def test_dispatcher_forwards_solid_pictures_only_when_supported(dispatcher, mode
 def test_dispatcher_init_takes_the_linked_in_toolkit(dispatcher):
     result = run(dispatcher, "init")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["PASS: init without a choice takes the linked-in toolkit"]
+    assert result.stdout.splitlines() == [
+        "PASS: init without a choice takes the linked-in toolkit"
+    ]

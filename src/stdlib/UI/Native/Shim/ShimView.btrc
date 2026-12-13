@@ -449,6 +449,10 @@ class ShimViewNode implements IControlEventTarget, IShimActionTarget {
 	public double contentOffsetX = 0.0;
 	public double contentOffsetY = 0.0;
 	public bool clipsChildren = false;
+	/* A host (ShimViews.h) of a composite view: its views are placed in a
+	 * pass of their own, not where its owner's frame is, so pointer hit
+	 * testing does not descend into it. */
+	public bool separateHost = false;
 	/* The view asked to be laid out again: its size, visibility or what it
 	 * measures changed. Its parent lays it out with it. subtreeDirty records,
 	 * for one layout pass, that the view or one under it asked. */

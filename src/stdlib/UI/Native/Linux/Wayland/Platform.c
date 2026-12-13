@@ -114,6 +114,7 @@ void btrcShimWindowDestroy(BtrcShimWindow *w) {
     btrcShimAccessibilityForget(w);
     btrcWaylandAccessibilityChanged();
     btrcWaylandSceneClose(w);
+    if (w->releaseChildSurfaces) { w->releaseChildSurfaces(w); w->releaseChildSurfaces = NULL; w->childSurfaces = NULL; }
     btrcWaylandWindowDestroy(w->native);
     free(w);
 }
