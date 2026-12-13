@@ -17,6 +17,18 @@ static void* recordOf(BtrcShimControl* control, int kind) {
 	return record != NULL && *record == kind ? record : NULL;
 }
 
+static void pushViewFrame(BtrcShimControl* view, unsigned int type, int data1, int data2, double x, double y, double originX, double originY) {
+	BtrcShimEvent event = {0};
+	event.type = type;
+	event.data1 = data1;
+	event.data2 = data2;
+	event.x = (float)x;
+	event.y = (float)y;
+	event.wheelX = (float)originX;
+	event.wheelY = (float)originY;
+	btrcGtkControlPushEvent(view, &event, NULL);
+}
+
 static void pushView(BtrcShimControl* view, unsigned int type, int data1, int data2, double x, double y, int down, const char* text) {
 	BtrcShimEvent event = {0};
 	event.type = type;
@@ -62,19 +74,61 @@ typedef struct Host {
 	int index;
 	int width;
 	int height;
+	double frameX;
+	double frameY;
+	int exposed;
+	bool reported;
 } Host;
 
 static void onSplitHostResized(Host* host);
+static bool resolveHostFrame(Host* host, int width, int height, GtkWidget** reference, int* exposed);
+static void reportSiblingHosts(Host* host);
+
+static void reportHostFrameSize(Host* host, int width, int height) {
+	if (host == NULL || host->canvas == NULL || host->view == NULL || btrcGtkControlWindow(host->view) == NULL) { return; }
+	GtkWidget* reference = NULL;
+	int exposed = 0;
+	double originX = 0.0;
+	double originY = 0.0;
+	if (resolveHostFrame(host, width, height, &reference, &exposed) && exposed == 1 && reference != NULL) {
+		graphene_point_t zero = GRAPHENE_POINT_INIT(0.0f, 0.0f);
+		graphene_point_t point = GRAPHENE_POINT_INIT(0.0f, 0.0f);
+		if (gtk_widget_compute_point(host->canvas, reference, &zero, &point)) {
+			originX = (double)point.x;
+			originY = (double)point.y;
+		} else {
+			exposed = -1;
+		}
+	}
+	if (host->reported && host->width == width && host->height == height && host->frameX == originX && host->frameY == originY && host->exposed == exposed) { return; }
+	bool widthChanged = host->width != width;
+	host->width = width;
+	host->height = height;
+	host->frameX = originX;
+	host->frameY = originY;
+	host->exposed = exposed;
+	host->reported = true;
+	pushViewFrame(host->view, BTRC_SHIM_EVENT_HOST_RESIZED, host->index, exposed, (double)width, (double)height, originX, originY);
+	if (widthChanged) { onSplitHostResized(host); }
+}
+
+static void reportHostFrame(Host* host) {
+	if (host == NULL || host->canvas == NULL) { return; }
+	reportHostFrameSize(host, gtk_widget_get_width(host->canvas), gtk_widget_get_height(host->canvas));
+}
 
 static void onHostResized(GtkWidget* canvas, int width, int height, gpointer data) {
 	Host* host = data;
 	(void)canvas;
-	if (host->width == width && host->height == height) { return; }
-	bool widthChanged = host->width != width;
-	host->width = width;
-	host->height = height;
-	pushView(host->view, BTRC_SHIM_EVENT_HOST_RESIZED, host->index, 0, width, height, 0, NULL);
-	if (widthChanged) { onSplitHostResized(host); }
+	reportHostFrameSize(host, width, height);
+	reportSiblingHosts(host);
+}
+
+static void onHostVisibility(GtkWidget* canvas, gpointer data) {
+	(void)canvas;
+	Host* host = data;
+	reportHostFrame(host);
+	reportSiblingHosts(host);
 }
 
 static void releaseHost(void* state) {
@@ -96,6 +150,8 @@ static Host* hostNew(BtrcShimControl* view, int index) {
 	}
 	btrcGtkControlOnDestroy(host->control, releaseHost, host);
 	g_signal_connect(host->canvas, "resized", G_CALLBACK(onHostResized), host);
+	g_signal_connect(host->canvas, "map", G_CALLBACK(onHostVisibility), host);
+	g_signal_connect(host->canvas, "unmap", G_CALLBACK(onHostVisibility), host);
 	return host;
 }
 
@@ -140,6 +196,7 @@ void btrcShimHostEndPlacement(BtrcShimControl* control) {
 		if (child != NULL && !btrcGtkSlotPlaced(slot)) { btrcGtkControlSetWindow(child, NULL); }
 	}
 	btrcGtkCanvasEnd(host->canvas);
+	reportHostFrame(host);
 	onDialogPlaced(host);
 	redrawWindow(hostWindow(host));
 }
@@ -396,7 +453,9 @@ static AdwOverlaySplitView* sidebarOf(Split* split, int pane) {
 static void onSidebarShown(GObject* object, GParamSpec* property, gpointer data) {
 	Split* split = splitOf(data);
 	(void)property;
-	if (split == NULL || split->silent) { return; }
+	if (split == NULL) { return; }
+	for (int pane = 0; pane < split->panes; pane++) { reportHostFrame(split->hosts[pane]); }
+	if (split->silent) { return; }
 	int pane = object == G_OBJECT(split->outer) ? 0 : 2;
 	bool collapsed = !adw_overlay_split_view_get_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(object));
 	pushView(split->control, BTRC_SHIM_EVENT_SPLIT_COLLAPSED, pane, collapsed ? 1 : 0, 0.0, 0.0, collapsed ? 1 : 0, NULL);
@@ -482,6 +541,7 @@ void btrcShimSplitSetCollapsed(BtrcShimControl* control, int pane, bool collapse
 	split->silent = true;
 	adw_overlay_split_view_set_show_sidebar(view, !collapsed);
 	split->silent = false;
+	for (int index = 0; index < split->panes; index++) { reportHostFrame(split->hosts[index]); }
 }
 
 bool btrcShimSplitCollapsed(BtrcShimControl* control, int pane) {
@@ -1364,6 +1424,56 @@ typedef struct Tabs {
 
 static Tabs* tabsOf(BtrcShimControl* control) { return recordOf(control, KIND_TABS); }
 
+static void reportTabHosts(Tabs* tabs) {
+	if (tabs == NULL) { return; }
+	for (guint index = 0; index < tabs->tabs->len; index++) {
+		Tab* tab = g_ptr_array_index(tabs->tabs, index);
+		reportHostFrame(tab->host);
+	}
+}
+
+static bool resolveHostFrame(Host* host, int width, int height, GtkWidget** reference, int* exposed) {
+	Split* split = splitOf(host->view);
+	if (split != NULL) {
+		*reference = windowAlive(split->window) ? split->window->content : NULL;
+		AdwOverlaySplitView* sidebar = sidebarOf(split, host->index);
+		bool shown = sidebar == NULL || adw_overlay_split_view_get_show_sidebar(sidebar);
+		*exposed = (shown && gtk_widget_get_mapped(host->canvas) && width > 0 && height > 0) ? 1 : -1;
+		return true;
+	}
+	Tabs* tabs = tabsOf(host->view);
+	if (tabs != NULL) {
+		*reference = tabs->box;
+		GtkWidget* current = NULL;
+		if (tabs->style == BTRC_SHIM_TABS_DOCUMENTS) {
+			AdwTabPage* page = adw_tab_view_get_selected_page(ADW_TAB_VIEW(tabs->view));
+			current = page == NULL ? NULL : adw_tab_page_get_child(page);
+		} else {
+			current = adw_view_stack_get_visible_child(ADW_VIEW_STACK(tabs->view));
+		}
+		*exposed = (current == host->canvas && gtk_widget_get_mapped(host->canvas) && width > 0 && height > 0) ? 1 : -1;
+		return true;
+	}
+	return false;
+}
+
+static void reportSiblingHosts(Host* host) {
+	Split* split = splitOf(host->view);
+	if (split != NULL) {
+		for (int pane = 0; pane < split->panes; pane++) {
+			if (split->hosts[pane] != NULL && split->hosts[pane] != host) { reportHostFrame(split->hosts[pane]); }
+		}
+		return;
+	}
+	Tabs* tabs = tabsOf(host->view);
+	if (tabs != NULL) {
+		for (guint index = 0; index < tabs->tabs->len; index++) {
+			Tab* tab = g_ptr_array_index(tabs->tabs, index);
+			if (tab->host != host) { reportHostFrame(tab->host); }
+		}
+	}
+}
+
 static Tab* tabOfHost(Tabs* tabs, GtkWidget* canvas, guint* at) {
 	for (guint index = 0; index < tabs->tabs->len; index++) {
 		Tab* tab = g_ptr_array_index(tabs->tabs, index);
@@ -1397,7 +1507,9 @@ static void freeTab(gpointer data) {
 static void onTabSelected(GObject* object, GParamSpec* property, gpointer data) {
 	Tabs* tabs = tabsOf(data);
 	(void)property;
-	if (tabs == NULL || tabs->silent) { return; }
+	if (tabs == NULL) { return; }
+	reportTabHosts(tabs);
+	if (tabs->silent) { return; }
 	GtkWidget* child = NULL;
 	if (tabs->style == BTRC_SHIM_TABS_DOCUMENTS) {
 		AdwTabPage* page = adw_tab_view_get_selected_page(ADW_TAB_VIEW(object));
@@ -1531,6 +1643,7 @@ BtrcShimControl* btrcShimTabsInsert(BtrcShimControl* control, int index, int num
 	}
 	g_ptr_array_insert(tabs->tabs, position, tab);
 	tabs->silent = false;
+	reportTabHosts(tabs);
 	return tab->host->control;
 }
 
@@ -1550,6 +1663,8 @@ void btrcShimTabsRemove(BtrcShimControl* control, int number) {
 	}
 	g_ptr_array_remove_index(tabs->tabs, at);
 	tabs->silent = false;
+	reportTabHosts(tabs);
+	redrawWindow(btrcGtkControlWindow(control));
 }
 
 void btrcShimTabsSelect(BtrcShimControl* control, int number) {
@@ -1560,6 +1675,10 @@ void btrcShimTabsSelect(BtrcShimControl* control, int number) {
 	if (tabs->style == BTRC_SHIM_TABS_DOCUMENTS) { adw_tab_view_set_selected_page(ADW_TAB_VIEW(tabs->view), adw_tab_view_get_page(ADW_TAB_VIEW(tabs->view), tab->host->canvas)); }
 	else { adw_view_stack_set_visible_child(ADW_VIEW_STACK(tabs->view), tab->host->canvas); }
 	tabs->silent = false;
+	BtrcShimWindow* window = btrcGtkControlWindow(control);
+	if (windowAlive(window)) { btrcGtkCanvasSettle(window->content); }
+	reportTabHosts(tabs);
+	redrawWindow(window);
 }
 
 void btrcShimTabsSetLabel(BtrcShimControl* control, int number, const char* label) {

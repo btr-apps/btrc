@@ -50,5 +50,5 @@ def test_every_logical_icon_has_an_sf_symbol(native_project, native_compile):
     )
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert "source: SF Symbols" in ran.stdout
-    assert "drawn: 61 of 61" in ran.stdout
+    assert "drawn: 62 of 62" in ran.stdout
     assert sheet.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"

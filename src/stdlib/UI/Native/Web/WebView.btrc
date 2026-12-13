@@ -1399,7 +1399,9 @@ class WebSwitch extends WebDomView implements ISwitch {
 	/// Sets whether the switch accepts user interaction.
 	public void setEnabled(bool enabled) {
 		self.requireOpen();
-		self.setLocalEnabled(enabled);
+		if (enabled == self.localEnabled()) { return; }
+		self.updateLocalEnabled(enabled);
+		btrcWebDomElementSetEnabled(self.elementId(), enabled);
 	}
 
 	/// Toggles the switch as a user interaction; returns false when disabled.

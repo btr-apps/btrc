@@ -44,6 +44,7 @@ static const BtrcToolkitSymbol btrcToolkitSymbols[] = {
 	{"error", "xmark.circle", "dialog-error"},
 	{"help", "questionmark.circle", "help-browser help-about"},
 	{"terminal", "terminal", "utilities-terminal"},
+	{"computer", "desktopcomputer", "computer"},
 	{"display", "display", "video-display"},
 	{"more", "ellipsis", "view-more-horizontal view-more"},
 	{"trash", "trash", "edit-delete user-trash"},

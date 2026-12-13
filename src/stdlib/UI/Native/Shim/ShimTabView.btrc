@@ -110,7 +110,7 @@ class ShimTabView extends ShimNodeView implements ITabView, IShimComposite {
 		}
 	}
 
-	public void selectTab(string tabId) { var control = self.control(); var page = self.page(tabId); btrcShimTabsSelect(control, page.number); self._selected = tabId; }
+	public void selectTab(string tabId) { var control = self.control(); var page = self.page(tabId); btrcShimTabsSelect(control, page.number); self._selected = tabId; page.pane.node().invalidate(); }
 
 	public string? selectedTab() { return self._selected; }
 

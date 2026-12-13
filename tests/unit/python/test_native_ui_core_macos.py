@@ -35,7 +35,8 @@ def test_callback_failure_returns_from_appkit_run(native_project, native_compile
         provider = providers / "MacOS/MacOSRunLoop.btrc"
         if fault == "delivery":
             operations = {
-                "NSNotificationCenter.defaultCenter().postNotificationName(self._name, null);": 'throw "delivery failed";'
+                "direct.serviceDirectTurn();": 'throw "delivery failed";',
+                "NSNotificationCenter.defaultCenter().postNotificationName(self._name, null);": 'throw "delivery failed";',
             }
             message = "delivery failed"
             setup = "var app = MacOSApplication(); var timer = app.postAfter(0.1, Wake());"

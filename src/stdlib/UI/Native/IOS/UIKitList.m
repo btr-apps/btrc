@@ -272,7 +272,7 @@ static BOOL btrcUIKitListGrow(int** kinds, double** heights, double** measured, 
 
 static BtrcUIKitList* btrcUIKitList(BtrcShimControl* handle) { return (BtrcUIKitList*)btrcUIKitControl(handle)->view; }
 
-void btrcUIKitListForget(UIView* view) {
+static void btrcUIKitListForget(UIView* view) {
 	BtrcUIKitList* list = (BtrcUIKitList*)view;
 	list->owner = nil;
 	[NSObject cancelPreviousPerformRequestsWithTarget:list];
@@ -289,6 +289,7 @@ void btrcUIKitListForget(UIView* view) {
 }
 
 BtrcShimControl* btrcShimListCreate(unsigned int id) {
+	btrcUIKitSetListForget(btrcUIKitListForget);
 	__block BtrcShimControl* made = NULL;
 	btrcUIKitOnMain(^{
 		BtrcUIKitList* list = [[BtrcUIKitList alloc] initList];

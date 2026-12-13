@@ -193,6 +193,7 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 	private int _observer;
 	private ReactiveFrame _frame = ReactiveFrame();
 	private bool _dirty = true;
+	private bool _pendingDraw = false;
 	private bool _animating = false;
 	private bool _uncapped = false;
 	private bool _linkActive = false;
@@ -299,7 +300,7 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 
 	/// Whether the next display frame builds and draws.
 	public bool isDirty {
-		get { return self._dirty; }
+		get { return self._dirty || self._pendingDraw; }
 	}
 
 	/// Sets who receives input that lands on drawn elements.
@@ -598,7 +599,7 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		bool ready = view.poll();
 		if (!view.error().isEmpty()) { throw view.error(); }
 		if (!ready) { return; }
-		if (!self._dirty && !self._animating && !self._uncapped) {
+		if (!self._dirty && !self._pendingDraw && !self._animating && !self._uncapped) {
 			self.sleep();
 			CycleCollector.collect();
 			return;
@@ -615,14 +616,18 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 			bool drew = false;
 			try {
 				self._clock.start();
-				self.update((float)viewW / scale, (float)viewH / scale, scale, null);
-				if (!self._uncapped && !self._clearDirty && self._frameDamage.isEmpty() && !renderer.atlas().hasPendingGlyphs()) {
+				if (self._dirty || !self._pendingDraw) {
+					if (self._pendingDraw) { self._hasPreviousCommands = false; }
+					self.update((float)viewW / scale, (float)viewH / scale, scale, null);
+				}
+				if (!self._pendingDraw && !self._uncapped && !self._clearDirty && self._frameDamage.isEmpty() && !renderer.atlas().hasPendingGlyphs()) {
 					self.skippedDraws++;
 				} else {
 					var availability = self._uncapped || self._frameDamage.isFull() ? view.beginFrame((double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w) : view.beginFrameDamaged(self._frameDamage, (double)self._clear.x, (double)self._clear.y, (double)self._clear.z, (double)self._clear.w);
 					if (availability == GPU_SURFACE_FRAME_READY) {
 						var target = view.frameRenderer();
 						if (target.width() != viewW || target.height() != viewH) {
+							self._hasPreviousCommands = false;
 							self.update((float)target.width() / scale, (float)target.height() / scale, scale, target);
 						}
 						long long encodeStart = MonotonicClock.nanoseconds();
@@ -631,6 +636,7 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 						self.lastFrameMillis = (double)self._clock.elapsed() * 1000.0;
 						UITelemetry.recordFrameWork(self.lastFrameMillis);
 						self.present(target);
+						self._pendingDraw = false;
 						self._presentedWidth = target.width();
 						self._presentedHeight = target.height();
 						self._presentedScale = scale;
@@ -639,19 +645,19 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 						UITelemetry.recordFramePhases(input, self.lastUpdateNanoseconds, self.lastLayoutNanoseconds, self.lastRecordNanoseconds + encoded, target.submitNanoseconds(), target.gpuNanoseconds(), target.presentWaitNanoseconds());
 						drew = true;
 					} else if (availability == GPU_SURFACE_FRAME_EMPTY) {
-						self.sleep();
-					} else {
+						self._pendingDraw = false;
+						self._hasPreviousCommands = false;
 						self._dirty = true;
 						self._pendingDamage.markFull();
+						self.sleep();
+					} else {
+						self._pendingDraw = true;
 					}
 				}
 			} finally {
 				CycleCollector.frameEnd();
 			}
-			if (drew && !self._animating && !self._dirty && !self._uncapped) {
-				self.sleep();
-				CycleCollector.collect();
-			} else if (!drew && !self._animating && !self._dirty && !self._uncapped) {
+			if (!self._animating && !self._dirty && !self._pendingDraw && !self._uncapped) {
 				self.sleep();
 				CycleCollector.collect();
 			}
@@ -667,13 +673,17 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		try {
 			self._clock.start();
 			var target = view.frameRenderer();
-			self.update((float)target.width() / scale, (float)target.height() / scale, scale, target);
+			if (self._dirty || !self._pendingDraw || (float)target.width() / scale != self._width || (float)target.height() / scale != self._height || scale != self._scale) {
+				if (self._pendingDraw) { self._hasPreviousCommands = false; }
+				self.update((float)target.width() / scale, (float)target.height() / scale, scale, target);
+			}
 			long long encodeStart = MonotonicClock.nanoseconds();
 			self.draw(target);
 			long long encoded = MonotonicClock.nanoseconds() - encodeStart;
 			self.lastFrameMillis = (double)self._clock.elapsed() * 1000.0;
 			UITelemetry.recordFrameWork(self.lastFrameMillis);
 			self.present(target);
+			self._pendingDraw = false;
 			self._presentedWidth = target.width();
 			self._presentedHeight = target.height();
 			self._presentedScale = scale;
@@ -683,7 +693,7 @@ class UISurface implements IReactiveObserver, IWindowDisplayFrameHandler, IViewP
 		} finally {
 			CycleCollector.frameEnd();
 		}
-		if (!self._animating && !self._dirty && !self._uncapped) {
+		if (!self._animating && !self._dirty && !self._pendingDraw && !self._uncapped) {
 			self.sleep();
 			CycleCollector.collect();
 		}

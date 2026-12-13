@@ -79,7 +79,7 @@ class Font {
 	/// Loads a character's metrics or bitmap, reusing cached immutable snapshots for valid codepoints.
 	/// Returns null when the face cannot load the code point.
 	public FontGlyph? glyph(int codepoint, bool render) {
-		if (codepoint < 0) { return self.face.glyph(codepoint, render); }
+		if (codepoint <= 0 || codepoint == 65533) { return self.face.glyph(codepoint, render); }
 		int slot = (int)((unsigned int)codepoint & (unsigned int)FONT_GLYPH_CACHE_MASK);
 		if (render) {
 			var rKeys = self._renderKeys;
@@ -99,12 +99,6 @@ class Font {
 				rStates.set(slot, loaded != null ? 1 : 2);
 			}
 			return loaded;
-		}
-		var rKeys = self._renderKeys;
-		var rStates = self._renderStates;
-		var rGlyphs = self._renderGlyphs;
-		if (rKeys != null && rStates != null && rGlyphs != null && rStates.get(slot) != 0 && rKeys.get(slot) == codepoint) {
-			return rStates.get(slot) == 1 ? rGlyphs.get(slot) : null;
 		}
 		var mKeys = self._measureKeys;
 		var mStates = self._measureStates;

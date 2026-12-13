@@ -52,6 +52,7 @@ static BtrcShimPopoverFamily fakePopover = {.size = sizeof(BtrcShimPopoverFamily
 static BtrcShimDialogFamily fakeDialog = {.size = sizeof(BtrcShimDialogFamily), BTRC_SHIM_DIALOG(FAKE_ENTRY, FAKE_VOID_ENTRY)};
 static BtrcShimTabsFamily fakeTabs = {.size = sizeof(BtrcShimTabsFamily), BTRC_SHIM_TABS(FAKE_ENTRY, FAKE_VOID_ENTRY)};
 static BtrcShimBackdropFamily fakeBackdrop = {.size = sizeof(BtrcShimBackdropFamily), BTRC_SHIM_BACKDROP(FAKE_ENTRY, FAKE_VOID_ENTRY)};
+static BtrcShimWebFamily fakeWeb = {.size = sizeof(BtrcShimWebFamily), BTRC_SHIM_WEB(FAKE_ENTRY, FAKE_VOID_ENTRY)};
 static BtrcShimListFamily fakeList = {.size = sizeof(BtrcShimListFamily), BTRC_SHIM_LIST(FAKE_ENTRY, FAKE_VOID_ENTRY)};
 static BtrcShimChildSurfaceFamily fakeChildSurface = {.size = sizeof(BtrcShimChildSurfaceFamily), BTRC_SHIM_CHILD_SURFACE(FAKE_ENTRY, FAKE_VOID_ENTRY)};
 static BtrcShimSwitchFamily fakeSwitch = {.size = sizeof(BtrcShimSwitchFamily), BTRC_SHIM_SWITCH(FAKE_ENTRY, FAKE_VOID_ENTRY)};

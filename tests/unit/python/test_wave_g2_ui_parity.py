@@ -895,25 +895,27 @@ def test_cross_compile_all_six_platforms_strict_c11_and_objc(tmp_path: Path) -> 
             "webdom_em.o",
         ),
     ):
-        web_res = subprocess.run(
-            [
-                cc,
-                "-std=c11",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-pedantic-errors",
-                *extra_flags,
-                "-c",
-                *ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources,
-                "-o",
-                str(tmp_path / out_name),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        assert web_res.returncode == 0, web_res.stderr
+        web_sources = ProviderSources.of("web-wasm32", "UI/Native/Web/WebApplication.btrc").sources
+        for idx, web_src in enumerate(web_sources):
+            web_res = subprocess.run(
+                [
+                    cc,
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-pedantic-errors",
+                    *extra_flags,
+                    "-c",
+                    str(web_src),
+                    "-o",
+                    str(tmp_path / f"{idx}_{out_name}"),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            assert web_res.returncode == 0, f"{web_src}: {web_res.stderr}"
 
     # 3. iOS Simulator (arm64-apple-ios17.0-simulator): ShimTelemetry.c + UIKitShim.m
     xcrun = shutil.which("xcrun")
@@ -1017,6 +1019,7 @@ struct JNINativeInterface_ {
     jclass (*GetObjectClass)(JNIEnv*, jobject);
     jmethodID (*GetMethodID)(JNIEnv*, jclass, const char*, const char*);
     jmethodID (*GetStaticMethodID)(JNIEnv*, jclass, const char*, const char*);
+    jobject (*NewObject)(JNIEnv*, jclass, jmethodID, ...);
     jobject (*CallObjectMethod)(JNIEnv*, jobject, jmethodID, ...);
     jobject (*CallStaticObjectMethod)(JNIEnv*, jclass, jmethodID, ...);
     jboolean (*CallStaticBooleanMethod)(JNIEnv*, jclass, jmethodID, ...);
@@ -1046,6 +1049,7 @@ struct JNINativeInterface_ {
     void (*ReleaseByteArrayElements)(JNIEnv*, jbyteArray, jbyte*, jint);
     void (*GetIntArrayRegion)(JNIEnv*, jintArray, jsize, jsize, jint*);
     void (*GetFloatArrayRegion)(JNIEnv*, jfloatArray, jsize, jsize, jfloat*);
+    void (*GetDoubleArrayRegion)(JNIEnv*, jdoubleArray, jsize, jsize, jdouble*);
     void (*SetBooleanArrayRegion)(JNIEnv*, jbooleanArray, jsize, jsize, const jboolean*);
     void (*SetByteArrayRegion)(JNIEnv*, jbyteArray, jsize, jsize, const jbyte*);
     void (*SetIntArrayRegion)(JNIEnv*, jintArray, jsize, jsize, const jint*);

@@ -375,6 +375,7 @@ def test_ui_native_web_manifest_and_sources_are_clean_and_isolated() -> None:
         "AccessibilityBridge.btrc": "Web/WebAccessibilityProvider.btrc",
         "MaterialView.btrc": "Web/WebMaterialView.btrc",
         "Native.btrc": "Web/WebApplication.btrc",
+        "RecycledViewList.btrc": "Web/RecycledListProvider.btrc",
         "TextInputBridge.btrc": "Web/WebTextInputProvider.btrc",
         "WebView.btrc": "Web/WebView.btrc",
         "SharedFrameView.btrc": "Web/WebSharedFrameView.btrc",
@@ -387,10 +388,12 @@ def test_ui_native_web_manifest_and_sources_are_clean_and_isolated() -> None:
         if not b.operating_systems or target.operating_system in b.operating_systems
     }
     assert matched_bindings == {
+        "Clipboard.btrc": "ClipboardRead.h",
         "UIWatchdog.btrc": "UIThreadIdentity.h",
         "Web/WebAccessibility.btrc": "Web/WebAccessibility.h",
         "Web/WebApplication.btrc": "Web/WebDom.h",
         "Web/WebCanvas2DView.btrc": "Web/WebDomCanvas2D.h",
+        "Web/WebComposites.btrc": "Web/WebDomViews.h",
         "Web/WebGPUCanvas.btrc": "Web/WebDom.h",
         "Web/WebMaterialView.btrc": "Web/WebDomMaterial.h",
         "Web/WebSharedFrameView.btrc": "Web/WebDomFrame.h",
@@ -403,22 +406,35 @@ def test_ui_native_web_manifest_and_sources_are_clean_and_isolated() -> None:
         for d in validator.native(manifest, str(ui_root), "btrc_stdlib_ui_native", str(ui_root / "btrc.toml"))
         if not d.operating_systems or target.operating_system in d.operating_systems
     ]
+    portable_root = sorted(
+        ("source", path.relative_to(ui_root).as_posix())
+        for path in ui_root.iterdir()
+        if path.suffix == ".c" and path.stem in {"Canvas2DList", "ClipboardUnavailable", "SymbolDrawings"}
+    )
     assert matched_native == [
-        ("source", "Canvas2DList.c"),
+        *portable_root,
         *(("source", path.relative_to(ui_root).as_posix()) for path in sorted(WEB_DIR.glob("*.c"))),
     ]
 
     # Every Web/*.btrc module parses cleanly and starts with a //! module doc comment.
     btrc_files = sorted(WEB_DIR.glob("*.btrc"))
     assert [path.name for path in btrc_files] == [
+        "RecycledListProvider.btrc",
         "WebAccessibility.btrc",
         "WebAccessibilityProvider.btrc",
         "WebApplication.btrc",
         "WebCanvas2DView.btrc",
+        "WebComposites.btrc",
+        "WebContentDialog.btrc",
         "WebGPUCanvas.btrc",
         "WebMaterialView.btrc",
+        "WebPopoverView.btrc",
         "WebSharedFrameView.btrc",
+        "WebSplitLayout.btrc",
+        "WebTabView.btrc",
+        "WebTableView.btrc",
         "WebTextInputProvider.btrc",
+        "WebToolbar.btrc",
         "WebView.btrc",
         "WebWindow.btrc",
     ]

@@ -1110,7 +1110,7 @@ def test_web_provider_live_declarative_toml_mount_and_resize_e2e(
     text = text.replace('implementation = "Shim.GUIProvider"', 'implementation = "DomHost.WebApplication"')
     text = text.replace('implementation = "MacOS.WebViewProvider"', 'implementation = "DomHost.WebView"')
     text = text.replace('implementation = "Shim.WebViewProvider"', 'implementation = "DomHost.WebView"')
-    text = text.replace("Web.Web", "DomHost.Web")
+    text = text.replace('"Web.', '"DomHost.')
     text = text.replace("Web/WebDom", "DomHost/WebDom")
     text = text.replace("Web/WebAccessibility", "DomHost/WebAccessibility")
     # Only the DOM host's native code needs desktop targets. Providers already
@@ -1121,6 +1121,17 @@ def test_web_provider_live_declarative_toml_mount_and_resize_e2e(
         else table
         for table in re.split(r"(?m)(?=^\[\[)", text)
     )
+    from tests.unit.python.dom_host_fixtures import keep_host_services
+
+    text = text.replace('os = ["web"]', 'os = ["web", "macos", "linux", "windows"]')
+    text = keep_host_services(ui_native, text)
+    for duplicate in (
+        '[[package.providers]]\nmodule = "Native"\nimplementation = "DomHost.WebApplication"\nos = ["web", "macos", "linux", "windows"]\n',
+        '[[package.providers]]\nmodule = "WebView"\nimplementation = "DomHost.WebView"\nos = ["web", "macos", "linux", "windows"]\n',
+        '[[package.providers]]\nmodule = "SharedFrameView"\nimplementation = "DomHost.WebSharedFrameView"\nos = ["web", "macos", "linux", "windows"]\n',
+        '[[package.providers]]\nmodule = "Canvas2DView"\nimplementation = "DomHost.WebCanvas2DView"\nos = ["web", "macos", "linux", "windows"]\n',
+    ):
+        text = text.replace(duplicate, "", 1)
     manifest_path.write_text(text, encoding="utf-8")
 
     # Also route Declarative's UITemplate file provider to UITemplateLoaderWeb in the web overlay!

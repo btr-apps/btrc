@@ -343,8 +343,10 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	public bool isDisplayFrameActive() { return self._open && self._displayFrameActive; }
 
 	/* A browser paces every frame by its refresh: the choice is recorded. */
+	/// Sets display frame pacing for this browser window.
 	public void setDisplayFramePacing(DisplayFramePacing pacing) { self._displayFramePacing = pacing; }
 
+	/// Returns the configured display frame pacing for this browser window.
 	public DisplayFramePacing displayFramePacing() { return self._displayFramePacing; }
 
 	/// Requests browser presentation feedback for display-frame `sequence`.

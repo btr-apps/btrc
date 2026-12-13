@@ -106,10 +106,9 @@ class UIGlyphAtlas {
 	private void initPages() {
 		int glyphStart = self._imageBandEnd;
 		int glyphArea = self._size - glyphStart;
-		int count = 8;
-		if (glyphArea < 256) { count = 4; }
-		if (glyphArea < 64) { count = 2; }
-		if (glyphArea < 16) { count = 1; }
+		int count = glyphArea / 32;
+		if (count < 1) { count = 1; }
+		if (count > 8) { count = 8; }
 		self._pageCount = count;
 		self._activePage = 0;
 		for (int p = 0; p < 8; p++) {
@@ -315,11 +314,20 @@ class UIGlyphAtlas {
 			/* Check if the glyph is taller than a single page before evicting. */
 			int maxPageH = self._pageBottom[0] - self._pageTop[0];
 			if (height + 2 > maxPageH) {
-				/* Oversized glyph: collapse to a single large glyph page cleanly. */
+				/* Oversized glyph: collapse to a single large glyph page cleanly without disturbing permanent images. */
 				self._pageCount = 1;
 				self._pageTop[0] = self._imageBandEnd;
 				self._pageBottom[0] = self._size;
-				self.evictLRUPage();
+				self._pageShelfX[0] = 0;
+				self._pageShelfY[0] = self._imageBandEnd;
+				self._pageShelfHeight[0] = 0;
+				self._pageLastUsed[0] = self._frameTick;
+				self._pageGlyphCount[0] = 0;
+				self._activePage = 0;
+				memset(self._glyphs, 0, (size_t)self._slots * sizeof(UIGlyph));
+				self._glyphCount = 0;
+				self.pageEvictions++;
+				self.generation++;
 				if (!self.placeInPage(0, width, height)) { throw f"UIGlyphAtlas: {width}x{height} glyph does not fit atlas"; }
 				page = 0;
 			} else {

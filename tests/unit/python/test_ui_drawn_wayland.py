@@ -66,7 +66,7 @@ def session(*command, timeout=120):
     # text-input-v3 seat. A Wayland display alone can also select GTK or Qt.
     return subprocess.run(
         [str(SESSION), "--wayland", "--", *map(str, command)],
-        env={**wayland_session_env(), "BTRC_UI_TOOLKIT": "wayland"},
+        env={**wayland_session_env(gpu=True), "BTRC_UI_TOOLKIT": "wayland"},
         capture_output=True,
         text=True,
         timeout=timeout,

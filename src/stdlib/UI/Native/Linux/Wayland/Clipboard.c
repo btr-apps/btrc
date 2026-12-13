@@ -358,6 +358,16 @@ struct BtrcClipboardRead {
     int limit;
 };
 
+static BtrcWaylandClipboard *(*currentClipboardProvider)(void);
+
+void btrcWaylandSetCurrentClipboardProvider(BtrcWaylandClipboard *(*provider)(void)) {
+    currentClipboardProvider = provider;
+}
+
+static BtrcWaylandClipboard *currentClipboard(void) {
+    return currentClipboardProvider ? currentClipboardProvider() : NULL;
+}
+
 void btrcWaylandClipboardChanged(BtrcWaylandClipboard *clip) {
     static long long next;
     next = next == INT64_MAX ? 1 : next + 1;
@@ -365,13 +375,13 @@ void btrcWaylandClipboardChanged(BtrcWaylandClipboard *clip) {
 }
 
 long long btrcClipboardRevision(void) {
-    BtrcWaylandClipboard *clip = btrcWaylandCurrentClipboard();
+    BtrcWaylandClipboard *clip = currentClipboard();
     if (!clip || !clip->device) { return -1; }
     return clip->lostFocus && !clip->pending && !clip->owner ? -1 : clip->revision;
 }
 
 int btrcClipboardFormats(void) {
-    BtrcWaylandClipboard *clip = btrcWaylandCurrentClipboard();
+    BtrcWaylandClipboard *clip = currentClipboard();
     if (!clip || !clip->device) { return 0; }
     if (clip->pending || clip->owner) { return 1; }
     if (!clip->selection || clip->lostFocus) { return 0; }
@@ -381,7 +391,7 @@ int btrcClipboardFormats(void) {
 BtrcClipboardRead *btrcClipboardRequest(long long revision, int format, int maximumBytes) {
     if ((format != 1 && format != 2) || maximumBytes < 0 || maximumBytes > 16777216 || revision < 0 ||
         revision != btrcClipboardRevision() || !(format & btrcClipboardFormats())) { return NULL; }
-    BtrcWaylandClipboard *clip = btrcWaylandCurrentClipboard();
+    BtrcWaylandClipboard *clip = currentClipboard();
     if (!clip) { return NULL; }
     BtrcClipboardRead *request = calloc(1, sizeof *request);
     if (!request) { return NULL; }

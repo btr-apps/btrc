@@ -4,7 +4,7 @@
 
 static BtrcWaylandClipboard testClip;
 
-BtrcWaylandClipboard *btrcWaylandCurrentClipboard(void) { return &testClip; }
+static BtrcWaylandClipboard *currentTestClipboard(void) { return &testClip; }
 
 long long btrcWaylandMilliseconds(void) {
     struct timespec now;
@@ -25,6 +25,7 @@ static int readBytes(const char *data, int length, int capacity, int expected) {
 }
 
 int main(void) {
+    btrcWaylandSetCurrentClipboardProvider(currentTestClipboard);
     if (!readBytes("", 0, 0, 0)) { return 1; }
     if (!readBytes("a", 1, 0, -1)) { return 2; }
     if (!readBytes("a\0bcd", 5, 5, 5)) { return 3; }

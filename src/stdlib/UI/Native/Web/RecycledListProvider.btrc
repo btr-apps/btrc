@@ -1,8 +1,13 @@
+//! Recycled view list provider for the web target.
+
 import Library.UI.Native.IRecycledRows;
 import Library.UI.Native.RecycledSlots;
 
-/* The web has no recycling list that hosts arbitrary views yet: every list
- * is the first-party ring in a scroll view. */
+/// Platform recycled-list provider on the web target.
+///
+/// The web target has no platform recycling list that hosts arbitrary views
+/// yet, so every list uses the first-party ring inside a scroll view.
 class RecycledListProvider {
+	/// Returns null on the web target so callers fall back to the first-party ring.
 	class IRecycledListBackend? platformBackend(IRecycledRows rows) { return null; }
 }

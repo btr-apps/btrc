@@ -64,6 +64,8 @@ void btrcShimSetLiveResizeCallback(BtrcShimLiveResizeFn callback) {
     if (current) { current->liveResize = callback; }
 }
 
+static BtrcWaylandClipboard *currentClipboard(void) { return btrcWaylandActiveClipboard(display); }
+
 bool btrcShimInit(void) {
     if (display) { return !disconnected; }
     BtrcWaylandDisplay *opened = btrcWaylandDisplayOpen();
@@ -76,6 +78,7 @@ bool btrcShimInit(void) {
     opened->routeInput = btrcWaylandSceneInput;
     opened->liveResize = liveResizeCallback;
     display = opened;
+    btrcWaylandSetCurrentClipboardProvider(currentClipboard);
     return true;
 }
 
@@ -333,8 +336,6 @@ int btrcShimAutomationAwait(unsigned long serial, int timeout) {
         if (btrcWaylandDisplayPoll(display, wait) < 0) { return 0; }
     }
 }
-
-BtrcWaylandClipboard *btrcWaylandCurrentClipboard(void) { return btrcWaylandActiveClipboard(display); }
 
 bool btrcShimSetClipboardText(const char *text) { return btrcWaylandClipboardSet(btrcWaylandActiveClipboard(display), text); }
 bool btrcShimHasClipboardText(void) { return btrcWaylandClipboardHas(btrcWaylandActiveClipboard(display)); }

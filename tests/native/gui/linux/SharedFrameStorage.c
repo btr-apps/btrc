@@ -42,6 +42,9 @@ void btrcWaylandPictureStorage(BtrcShimControl *picture, unsigned char *pixels, 
     (void)damage;
     (void)picture; (void)pixels; (void)stride; (void)width; (void)height; (void)layout; (void)owner; (void)release;
 }
+void btrcWaylandPictureCaptureSource(BtrcShimControl *picture, BtrcWaylandPictureCapture capture, void *owner) {
+    (void)picture; (void)capture; (void)owner;
+}
 BtrcShimControl *btrcShimPictureCreate(unsigned int id) { (void)id; return NULL; }
 void btrcShimPictureSet(BtrcShimControl *picture, const unsigned char *pixels, int width, int height) {
     (void)picture; (void)pixels; (void)width; (void)height;
@@ -54,6 +57,8 @@ void btrcDmaBufDisconnect(BtrcDmaBufReceiver *receiver) { (void)receiver; }
 int btrcDmaBufTake(BtrcDmaBufReceiver *receiver, BtrcDmaBufFrame *frame) { (void)receiver; (void)frame; return 0; }
 int btrcDmaBufDescriptor(BtrcDmaBufReceiver *receiver) { (void)receiver; return -1; }
 void btrcDmaBufRelease(BtrcDmaBufFrame *frame) { (void)frame; }
+BtrcDmaBufLease *btrcDmaBufHold(const BtrcDmaBufFrame *frame) { (void)frame; return NULL; }
+void btrcDmaBufLetGo(BtrcDmaBufLease *lease) { (void)lease; }
 
 static int buffer(void) {
     int fd = memfd_create("btrc-shared-frame-storage", MFD_CLOEXEC);

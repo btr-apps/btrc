@@ -43,7 +43,7 @@ def test_more_distinct_frames_than_the_cache_keeps_reuse_no_freed_buffer(tmp_pat
             "-fsanitize=address",
             "-fno-omit-frame-pointer",
             str(HARNESS),
-            *(source for source in plan.sources if source.parent == linux),
+            *(source for source in plan.sources if source.parent == linux and source.stem != "DmaBufReceiver"),
             "-o",
             str(executable),
             "-lm",

@@ -20,7 +20,7 @@ typedef struct {
     BtrcClipboardText *pending;
 } BtrcWaylandClipboard;
 
-BtrcWaylandClipboard *btrcWaylandCurrentClipboard(void);
+void btrcWaylandSetCurrentClipboardProvider(BtrcWaylandClipboard *(*provider)(void));
 void btrcWaylandClipboardChanged(BtrcWaylandClipboard *clip);
 bool btrcWaylandClipboardBind(BtrcWaylandClipboard *clip, BtrcWaylandDisplay *display, uint32_t seat);
 void btrcWaylandClipboardClose(BtrcWaylandClipboard *clip);

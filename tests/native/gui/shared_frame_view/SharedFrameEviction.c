@@ -99,6 +99,9 @@ void btrcWaylandPictureStorage(BtrcShimControl *picture, unsigned char *pixels, 
     (void)damage;
     (void)picture; (void)pixels; (void)stride; (void)width; (void)height; (void)layout; (void)owner; (void)release;
 }
+void btrcWaylandPictureCaptureSource(BtrcShimControl *picture, BtrcWaylandPictureCapture capture, void *owner) {
+    (void)picture; (void)capture; (void)owner;
+}
 BtrcShimControl *btrcShimPictureCreate(unsigned int id) { (void)id; return NULL; }
 void btrcShimPictureSet(BtrcShimControl *picture, const unsigned char *pixels, int width, int height) {
     (void)picture; (void)pixels; (void)width; (void)height;
@@ -112,6 +115,8 @@ struct BtrcDmaBufReceiver { BtrcDmaBufFrame frame; };
 int btrcDmaBufTake(BtrcDmaBufReceiver *receiver, BtrcDmaBufFrame *frame) { *frame = receiver->frame; return 1; }
 int btrcDmaBufDescriptor(BtrcDmaBufReceiver *receiver) { (void)receiver; return -1; }
 void btrcDmaBufRelease(BtrcDmaBufFrame *frame) { (void)frame; }
+BtrcDmaBufLease *btrcDmaBufHold(const BtrcDmaBufFrame *frame) { (void)frame; return NULL; }
+void btrcDmaBufLetGo(BtrcDmaBufLease *lease) { (void)lease; }
 
 /* Drive the actual presentation path, including a clipped 2x viewport.
  * Buffer damage stays in source coordinates. */

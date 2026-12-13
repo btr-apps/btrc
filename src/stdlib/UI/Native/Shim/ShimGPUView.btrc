@@ -228,7 +228,7 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView, IGPUViewOverlay 
 	 * DirectComposition visual) and swapchain renderer directly on `device`.
 	 * Returns false when unavailable so the caller falls back cleanly. */
 	private bool makeDirectSurface(ShimViewHost host, GPUDevice device) {
-		if (self._showsThrough || host.window == null || btrcShimWindowShowsPictures(host.window)) { return false; }
+		if (self._showsThrough || self._capture || host.window == null || btrcShimWindowShowsPictures(host.window)) { return false; }
 		BtrcShimChildSurface* child = btrcShimChildSurfaceCreate(host.window);
 		if (child == null) { return false; }
 		BtrcGpuSurfaceSource source = {0u};
@@ -271,7 +271,7 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView, IGPUViewOverlay 
 		var renderer = self._renderer;
 		if (renderer != null && renderer.frameActive(renderer.frameNumber())) { return; }
 		if (self._childSurface != null) {
-			if (self._showsThrough || host.window != self._childWindow || btrcShimWindowShowsPictures(host.window)) {
+			if (self._showsThrough || self._capture || host.window != self._childWindow || btrcShimWindowShowsPictures(host.window)) {
 				self.releaseTarget();
 				renderer = null;
 			} else if (renderer != null) {

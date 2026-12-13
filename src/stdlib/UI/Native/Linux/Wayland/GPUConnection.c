@@ -215,6 +215,27 @@ static const struct wl_message shortcutsInhibitManagerRequests[] = {
 };
 static const struct wl_message shortcutsInhibitorRequests[] = {{"destroy", "", NULL}};
 static const struct wl_message shortcutsInhibitorEvents[] = {{"active", "", NULL}, {"inactive", "", NULL}};
+static const struct wl_message activationRequests[] = {
+    {"destroy", "", NULL}, {"get_activation_token", "n", arguments}, {"activate", "so", arguments}
+};
+static const struct wl_message activationTokenRequests[] = {
+    {"set_serial", "uo", arguments}, {"set_app_id", "s", arguments}, {"set_surface", "o", arguments},
+    {"commit", "", NULL}, {"destroy", "", NULL}
+};
+static const struct wl_message activationTokenEvents[] = {{"done", "s", arguments}};
+static const struct wl_message backgroundEffectManagerRequests[] = {
+    {"destroy", "", NULL}, {"get_background_effect", "no", arguments}
+};
+static const struct wl_message backgroundEffectManagerEvents[] = {{"capabilities", "u", arguments}};
+static const struct wl_message backgroundEffectSurfaceRequests[] = {
+    {"destroy", "", NULL}, {"set_blur_region", "?o", arguments}
+};
+static const struct wl_message kwinBlurManagerRequests[] = {
+    {"create", "no", arguments}, {"unset", "o", arguments}
+};
+static const struct wl_message kwinBlurRequests[] = {
+    {"commit", "", NULL}, {"set_region", "?o", arguments}, {"release", "", NULL}
+};
 static const struct wl_interface shellInterfaces[] = {
     {"zwp_linux_dmabuf_v1", 4, 4, dmabufRequests, 2, dmabufEvents},
     {"zwp_linux_buffer_params_v1", 4, 4, dmabufParamsRequests, 2, dmabufParamsEvents},
@@ -223,6 +244,12 @@ static const struct wl_interface shellInterfaces[] = {
     {"zxdg_exported_v1", 1, 1, exportedRequests, 1, exportedEvents}, {"zxdg_exported_v2", 1, 1, exportedRequests, 1, exportedEvents},
     {"xdg_wm_dialog_v1", 1, 2, dialogManagerRequests, 0, NULL},
     {"xdg_dialog_v1", 1, 3, dialogRequests, 0, NULL},
+    {"xdg_activation_v1", 1, 3, activationRequests, 0, NULL},
+    {"xdg_activation_token_v1", 1, 5, activationTokenRequests, 1, activationTokenEvents},
+    {"ext_background_effect_manager_v1", 1, 2, backgroundEffectManagerRequests, 1, backgroundEffectManagerEvents},
+    {"ext_background_effect_surface_v1", 1, 2, backgroundEffectSurfaceRequests, 0, NULL},
+    {"org_kde_kwin_blur_manager", 1, 2, kwinBlurManagerRequests, 0, NULL},
+    {"org_kde_kwin_blur", 1, 3, kwinBlurRequests, 0, NULL},
     {"wp_color_manager_v1", 2, 7, colorManagerRequests, 5, colorManagerEvents},
     {"wp_color_management_output_v1", 2, 2, colorOutputRequests, 1, colorOutputEvents},
     {"wp_image_description_v1", 2, 2, imageDescRequests, 3, imageDescEvents},

@@ -37,8 +37,8 @@ class DamageBoard implements IUISurfaceContent {
 
 void verifyGlyphAtlasPagingAndBudget(GPUDevice device, string fontPath) {
 	var fonts = UIFontSet(fontPath);
-	/* Small 128x128 atlas forces per-page LRU eviction without resetting permanent images. */
-	var atlas = UIGlyphAtlas(device, fonts, 128);
+	/* Small 192x192 atlas forces per-page LRU eviction across frames without same-frame overflow or resetting permanent images. */
+	var atlas = UIGlyphAtlas(device, fonts, 192);
 	var icon = Image(8, 8);
 	icon.fill(RGBA(255, 200, 0, 255));
 	int iconSlot = atlas.addImage(icon);

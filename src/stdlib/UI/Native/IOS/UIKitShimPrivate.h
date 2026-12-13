@@ -164,8 +164,10 @@ void btrcUIKitPushControl(BtrcUIKitControl* control, unsigned int type, int data
  * control around a view, which the control then owns. */
 BtrcShimControl* btrcUIKitControlAdopt(int kind, unsigned int identifier, UIView* view);
 /* A list control is being destroyed (UIKitList.m), on the main thread: it
- * stops asking for rows and lets its cells' controls go. */
-void btrcUIKitListForget(UIView* view);
+ * stops asking for rows and lets its cells' controls go. Registered by
+ * UIKitList.m when a list is created so apps without ShimRecycledList link
+ * without pulling in UIKitList.m. */
+void btrcUIKitSetListForget(void (*forget)(UIView* view));
 
 /* What the window's own event observation asks of the controls
  * (UIKitControls.m), on the main thread. Each returns YES when the key was

@@ -73,6 +73,8 @@ static const BtrcSymbolDrawing btrcSymbolDrawings[] = {
 		"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='9'/><path d='M9.2 9.3a2.9 2.9 0 0 1 5.6 1c0 2-2.8 2.4-2.8 4.2'/><circle cx='12' cy='17.3' r='1.2' fill='currentColor' stroke='none'/></svg>"},
 	{"terminal", "terminal", "terminal",
 		"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='4' width='18' height='16' rx='2'/><polyline points='7,9 10,12 7,15'/><path d='M12 15h5'/></svg>"},
+	{"computer", "desktopcomputer", "computer",
+		"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='3.5' width='18' height='12.5' rx='2'/><path d='M3 12.5h18M9 20.5h6M12 16v4.5'/></svg>"},
 	{"display", "display", "desktop_windows",
 		"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect x='2.5' y='4' width='19' height='12' rx='2'/><path d='M8 20h8M12 16v4'/></svg>"},
 	{"more", "ellipsis", "more_horiz",

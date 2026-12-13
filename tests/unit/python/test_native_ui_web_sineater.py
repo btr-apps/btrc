@@ -137,30 +137,33 @@ def test_web_dom_c11_emscripten_branch_and_js_helpers_verify_strictly(tmp_path: 
         encoding="utf-8",
     )
     (stub_inc / "emscripten/html5.h").write_text("/* stub */\n", encoding="utf-8")
-    compiled = subprocess.run(
-        [
-            cc,
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-pedantic-errors",
-            "-Wno-unused-const-variable",
-            "-D__EMSCRIPTEN__",
-            "-I",
-            str(stub_inc),
-            "-I",
-            str(WEB_DIR),
-            "-c",
-            *ProviderSources.of("web-wasm32", WEB_APPLICATION).sources,
-            "-o",
-            str(tmp_path / "WebDom.em.o"),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=TOOL_TIMEOUT,
-    )
-    assert compiled.returncode == 0, compiled.stdout + compiled.stderr
+    for c_source in ProviderSources.of("web-wasm32", WEB_APPLICATION).sources:
+        compiled = subprocess.run(
+            [
+                cc,
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-pedantic-errors",
+                "-Wno-unused-const-variable",
+                "-D__EMSCRIPTEN__",
+                "-I",
+                str(stub_inc),
+                "-I",
+                str(WEB_DIR),
+                "-I",
+                str(WEB_DIR.parent),
+                "-c",
+                str(c_source),
+                "-o",
+                str(tmp_path / f"{c_source.stem}.em.o"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=TOOL_TIMEOUT,
+        )
+        assert compiled.returncode == 0, f"{c_source.name}:\n{compiled.stdout}{compiled.stderr}"
 
     # 2. Validate every EM_JS / EM_ASYNC_JS block is <= 4095 bytes (ISO C11 limit) and valid JS.
     pattern = re.compile(r"EM(?:_ASYNC)?_JS\([^,]+,\s*(\w+),\s*\(([^)]*)\),\s*\{(.*?)\n\}\);", re.S)
@@ -676,8 +679,9 @@ def test_web_wasm32_transpiles_web_fixture_verifies_bindings_and_links_asyncify(
         "WebDomCanvas2D.h",
         "WebDomFrame.h",
         "WebDomMaterial.h",
+        "WebDomViews.h",
     ]
-    assert len(web_bindings) == 8
+    assert len(web_bindings) == 9
     for binding in web_bindings:
         header_text = (ui_root / binding.header).read_text(encoding="utf-8")
         for sym in binding.symbols:
@@ -768,11 +772,13 @@ def test_ui_native_web_sineater_end_to_end_execution(tmp_path: Path, monkeypatch
     text = text.replace('implementation = "Shim.GUIProvider"', 'implementation = "DomHost.WebApplication"')
     text = text.replace('implementation = "MacOS.WebViewProvider"', 'implementation = "DomHost.WebView"')
     text = text.replace('implementation = "Shim.WebViewProvider"', 'implementation = "DomHost.WebView"')
+    text = text.replace('implementation = "MacOS.RecycledListProvider"', 'implementation = "DomHost.RecycledListProvider"')
+    text = text.replace('implementation = "Shim.RecycledListProvider"', 'implementation = "DomHost.RecycledListProvider"')
     # The overlay's DOM host also answers the accessibility and text input bridges on every host.
     for bridge in ("AccessibilityProvider", "TextInputProvider"):
         for host in ("MacOS", "Shim"):
             text = text.replace(f'implementation = "{host}.{bridge}"', f'implementation = "DomHost.Web{bridge}"')
-    text = text.replace("Web.Web", "DomHost.Web")
+    text = text.replace('"Web.', '"DomHost.')
     text = text.replace("Web/WebDom", "DomHost/WebDom")
     text = text.replace("Web/WebAccessibility", "DomHost/WebAccessibility")
     # Also expose host test/mock helpers inside the overlay test package so BTRC test code can drive events/mocks.
@@ -797,6 +803,7 @@ def test_ui_native_web_sineater_end_to_end_execution(tmp_path: Path, monkeypatch
         '[[package.providers]]\nmodule = "MaterialView"\nimplementation = "DomHost.WebMaterialView"\nos = ["web", "macos", "linux", "windows"]\n',
         '[[package.providers]]\nmodule = "AccessibilityBridge"\nimplementation = "DomHost.WebAccessibilityProvider"\nos = ["web", "macos", "linux", "windows"]\n',
         '[[package.providers]]\nmodule = "TextInputBridge"\nimplementation = "DomHost.WebTextInputProvider"\nos = ["web", "macos", "linux", "windows"]\n',
+        '[[package.providers]]\nmodule = "RecycledViewList"\nimplementation = "DomHost.RecycledListProvider"\nos = ["web", "macos", "linux", "windows"]\n',
     ):
         text = text.replace(duplicate, "", 1)
     manifest_path.write_text(text, encoding="utf-8")

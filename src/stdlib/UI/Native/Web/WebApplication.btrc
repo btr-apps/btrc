@@ -657,7 +657,13 @@ class WebDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
 }
 
 /// Browser DOM application owning windows, views, menus, pickers, event dispatch and scheduled UI work.
-class WebApplication implements IApplication, IScopeRetirer, IWebMenuSource, IWebWindowFinder {
+/// Internal web provider extension interface for controls created through `GUIProvider`.
+interface IWebApplication {
+	/// Creates a browser DOM `<input type="checkbox" role="switch">` control.
+	ISwitch createSwitch(bool on = false);
+}
+
+class WebApplication implements IApplication, IWebApplication, IScopeRetirer, IWebMenuSource, IWebWindowFinder {
 	private ApplicationScheduler _scheduler;
 	private WebNativeWake _wake = WebNativeWake();
 	private WebClipboard _clipboard = WebClipboard();
@@ -1658,7 +1664,7 @@ class GUIProvider {
 
 	/// Creates a browser DOM `<input type="checkbox" role="switch">` control.
 	class ISwitch createSwitch(IApplication application, bool on) {
-		var web = (WebApplication?)application;
+		var web = (IWebApplication?)application;
 		if (web == null) { throw "GUI application belongs to another provider"; }
 		return web.createSwitch(on);
 	}
@@ -1669,7 +1675,7 @@ class GUIProvider {
 	/// Reports whether the browser button renderer supports the named portable symbol.
 	class bool supportsSystemSymbol(string name) { return WebButton.symbolSupported(name); }
 
-	/* A page cannot bring its tab or window forward. */
+	/// Returns false on the web target because a browser page cannot bring its tab forward.
 	class bool activateApplication() { return false; }
 
 	/// Opens the browser directory picker via Asyncify and returns the MEMFS directory path, or null on cancel.

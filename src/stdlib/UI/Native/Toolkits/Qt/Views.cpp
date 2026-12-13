@@ -53,6 +53,18 @@ T* recordOf(BtrcShimControl* control, int kind) {
 	return record != nullptr && record->kind == kind ? static_cast<T*>(record) : nullptr;
 }
 
+void pushViewFrame(BtrcShimControl* view, unsigned int type, int data1, int data2, double x, double y, double originX, double originY) {
+	BtrcShimEvent event = {};
+	event.type = type;
+	event.data1 = data1;
+	event.data2 = data2;
+	event.x = (float)x;
+	event.y = (float)y;
+	event.wheelX = (float)originX;
+	event.wheelY = (float)originY;
+	btrcQtControlPushEvent(view, event, nullptr);
+}
+
 void pushView(BtrcShimControl* view, unsigned int type, int data1 = 0, int data2 = 0, double x = 0.0, double y = 0.0, int down = 0, const char* text = nullptr) {
 	BtrcShimEvent event = {};
 	event.type = type;
@@ -85,6 +97,8 @@ bool windowAlive(BtrcShimWindow* window) { return window != nullptr && btrcQtWin
 class Host;
 void onSplitHostResized(Host* host);
 void onDialogPlaced(Host* host);
+bool resolveHostFrame(Host* host, QWidget*& reference, int& exposed);
+void reportSiblingHosts(Host* host);
 
 class Host : public QWidget, public Record {
 public:
@@ -95,16 +109,53 @@ public:
 	BtrcQtPlacement placement;
 	QSize natural = QSize(0, 0);
 	QSize reported = QSize(-1, -1);
+	QPoint reportedOrigin = QPoint(0, 0);
+	int reportedExposed = 0;
+	bool hasReported = false;
+	bool closing = false;
 	QSize sizeHint() const override { return natural; }
+
+	~Host() override { closing = true; view = nullptr; }
+
+	void reportFrame() {
+		if (closing || view == nullptr || btrcQtControlClosed(view) || btrcQtControlWindow(view) == nullptr) { return; }
+		QWidget* reference = nullptr;
+		int exposed = 0;
+		QPoint origin(0, 0);
+		if (resolveHostFrame(this, reference, exposed) && exposed == 1 && reference != nullptr) {
+			if (reference->isAncestorOf(this)) {
+				origin = mapTo(reference, QPoint(0, 0));
+			} else {
+				exposed = -1;
+			}
+		}
+		if (hasReported && size() == reported && origin == reportedOrigin && exposed == reportedExposed) { return; }
+		bool widthChanged = width() != reported.width();
+		reported = size();
+		reportedOrigin = origin;
+		reportedExposed = exposed;
+		hasReported = true;
+		pushViewFrame(view, BTRC_SHIM_EVENT_HOST_RESIZED, index, exposed, width(), height(), origin.x(), origin.y());
+		if (widthChanged) { onSplitHostResized(this); }
+	}
 
 protected:
 	void resizeEvent(QResizeEvent* event) override {
 		QWidget::resizeEvent(event);
-		if (size() == reported) { return; }
-		bool widthChanged = width() != reported.width();
-		reported = size();
-		pushView(view, BTRC_SHIM_EVENT_HOST_RESIZED, index, 0, width(), height());
-		if (widthChanged) { onSplitHostResized(this); }
+		reportFrame();
+		reportSiblingHosts(this);
+	}
+	void moveEvent(QMoveEvent* event) override {
+		QWidget::moveEvent(event);
+		reportFrame();
+	}
+	void showEvent(QShowEvent* event) override {
+		QWidget::showEvent(event);
+		reportFrame();
+	}
+	void hideEvent(QHideEvent* event) override {
+		QWidget::hideEvent(event);
+		reportFrame();
 	}
 };
 
@@ -117,7 +168,10 @@ Host* hostNew(BtrcShimControl* view, int index) {
 
 /* The host's control goes; its widget goes with the view's widgets. */
 void hostRelease(Host* host) {
-	if (host == nullptr || host->control == nullptr) { return; }
+	if (host == nullptr) { return; }
+	host->closing = true;
+	host->view = nullptr;
+	if (host->control == nullptr) { return; }
 	BtrcShimControl* control = host->control;
 	host->control = nullptr;
 	btrcShimControlDestroy(control);
@@ -148,6 +202,7 @@ void btrcShimHostEndPlacement(BtrcShimControl* control) {
 	Host* host = hostOf(control);
 	if (host == nullptr) { return; }
 	btrcQtPlacementEnd(host->placement, host, hostWindow(host));
+	host->reportFrame();
 	onDialogPlaced(host);
 }
 
@@ -1162,6 +1217,45 @@ struct Tabs : Record {
 
 Tabs* tabsOf(BtrcShimControl* control) { return recordOf<Tabs>(control, KIND_TABS); }
 
+void reportTabHosts(Tabs* tabs) {
+	if (tabs == nullptr) { return; }
+	for (const QPointer<Host>& host : tabs->hosts) {
+		if (host != nullptr) { host->reportFrame(); }
+	}
+}
+
+bool resolveHostFrame(Host* host, QWidget*& reference, int& exposed) {
+	Split* split = splitOf(host->view);
+	if (split != nullptr) {
+		reference = windowAlive(split->window) ? static_cast<QWidget*>(split->window->content) : nullptr;
+		exposed = (host->isVisible() && host->width() > 0 && host->height() > 0) ? 1 : -1;
+		return true;
+	}
+	Tabs* tabs = tabsOf(host->view);
+	if (tabs != nullptr) {
+		reference = tabs->widget;
+		exposed = (tabs->widget->currentWidget() == host && host->isVisible() && host->width() > 0 && host->height() > 0) ? 1 : -1;
+		return true;
+	}
+	return false;
+}
+
+void reportSiblingHosts(Host* host) {
+	Split* split = splitOf(host->view);
+	if (split != nullptr) {
+		for (const QPointer<Host>& sibling : split->hosts) {
+			if (sibling != nullptr && sibling.data() != host) { sibling->reportFrame(); }
+		}
+		return;
+	}
+	Tabs* tabs = tabsOf(host->view);
+	if (tabs != nullptr) {
+		for (const QPointer<Host>& sibling : tabs->hosts) {
+			if (sibling != nullptr && sibling.data() != host) { sibling->reportFrame(); }
+		}
+	}
+}
+
 Host* tabHost(Tabs* tabs, int number) {
 	for (const QPointer<Host>& host : tabs->hosts) {
 		if (host != nullptr && host->index == number) { return host.data(); }
@@ -1193,7 +1287,9 @@ BtrcShimControl* btrcShimTabsCreate(unsigned int id, int style) {
 	BtrcShimControl* control = tabs->control;
 	QObject::connect(tabs->widget, &QTabWidget::currentChanged, tabs->widget, [control](int position) {
 		Tabs* owner = tabsOf(control);
-		if (owner == nullptr || owner->silent || position < 0) { return; }
+		if (owner == nullptr) { return; }
+		reportTabHosts(owner);
+		if (owner->silent || position < 0) { return; }
 		pushView(control, BTRC_SHIM_EVENT_TAB_SELECTED, hostAt(owner, position)->index);
 	});
 	QObject::connect(tabs->widget, &QTabWidget::tabCloseRequested, tabs->widget, [control](int position) {
@@ -1221,6 +1317,7 @@ BtrcShimControl* btrcShimTabsInsert(BtrcShimControl* control, int index, int num
 		tabs->widget->tabBar()->setTabButton(position, side, nullptr);
 	}
 	tabs->silent = false;
+	reportTabHosts(tabs);
 	return host->control;
 }
 
@@ -1234,6 +1331,7 @@ void btrcShimTabsRemove(BtrcShimControl* control, int number) {
 	tabs->hosts.removeAll(QPointer<Host>(host));
 	hostRelease(host);
 	delete host;
+	reportTabHosts(tabs);
 }
 
 void btrcShimTabsSelect(BtrcShimControl* control, int number) {
@@ -1243,6 +1341,7 @@ void btrcShimTabsSelect(BtrcShimControl* control, int number) {
 	tabs->silent = true;
 	tabs->widget->setCurrentWidget(host);
 	tabs->silent = false;
+	reportTabHosts(tabs);
 }
 
 void btrcShimTabsSetLabel(BtrcShimControl* control, int number, const char* label) {

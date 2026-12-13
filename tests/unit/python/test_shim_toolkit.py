@@ -409,7 +409,8 @@ def test_dispatcher_init_takes_the_linked_in_toolkit(dispatcher):
 
 def test_gtk_set_size_avoids_mapped_probe_and_keeps_allocated_dimensions(tmp_path):
     """btrc#317: GTK4 btrcShimWindowSetSize must not probe size_request on a mapped window."""
-    src = (NATIVE / "Toolkits/GTK/Window.c").read_text(encoding="utf-8")
+    gtk_window = next(p for p in (NATIVE / "Toolkits/GTK").iterdir() if p.stem == "Window" and p.suffix == ".c")
+    src = gtk_window.read_text(encoding="utf-8")
     sync_fn = src[src.index("static void syncChromeFromAllocation") : src.index("static void onMap")]
     set_size_fns = src[src.index("static void measureChrome") : src.index("void btrcShimWindowSetMinimumSize")]
     assert "16384" not in set_size_fns
