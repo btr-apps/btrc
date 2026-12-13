@@ -1,0 +1,110 @@
+/* The harness intercepts pthread_join only in this program's generated C.
+ * A failed join must keep the scheduler and all its dependent data alive. */
+import Library.Core.Bytes;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUTexture;
+import Library.Media.Image.EncodedImage;
+import Library.Media.Image.Pixels;
+import Library.Media.Image.SystemImageDecoder;
+import Library.Testing.Expect;
+import Library.UI.Collections.ThumbnailGrid;
+import Library.UI.Collections.ThumbnailGridView;
+import Library.UI.Native.ImageGrid;
+import Library.UI.Native.ImageTileCache;
+
+class ShutdownPhotos implements IImageGridSource {
+	public ShutdownPhotos() {}
+
+	public int itemCount() { return 4; }
+
+	public float itemAspectRatio(int index) { return 1.0f; }
+
+	public bool itemHasKnownAspectRatio(int index) { return true; }
+
+	public bool itemDimmed(int index) { return false; }
+
+	public bool itemFlagged(int index) { return false; }
+
+	public void onAspectRatioResolved(int index, float aspectRatio) {}
+
+	public Image decodeItem(int index, int maxEdge) { return Image(maxEdge, maxEdge); }
+}
+
+int failNextJoin() {
+	int call = job_fault_calls(FAULT_JOIN) + 1;
+	job_fault_at(FAULT_JOIN, call);
+	return call;
+}
+
+void decodeShutdown() {
+	int baseline = job_fault_live_threads();
+	var queue = ImageDecodeQueue(1, 2);
+	var limits = EncodedImageDecodeLimits(64, 16, 16, 256LL);
+	var destination = Image(4, 4);
+	var request = ImageDecodeRequest(Bytes.fromString("pending"), limits, 0, destination);
+	Expect.isTrue(queue.submit(request));
+	int call = failNextJoin();
+	bool failed = false;
+	try { queue.close(); } catch (string error) { failed = error == "TaskScheduler worker join failed. Retry close"; }
+	Expect.isTrue(failed && job_fault_live_threads() == baseline + 1);
+	Expect.isTrue(request.task >= 0 && !request.cancelled && request.destination == destination);
+	Expect.isTrue(!queue.submit(ImageDecodeRequest(Bytes(), limits)) && queue.poll() == null && queue.pump() == 0);
+	queue.close();
+	queue.close();
+	Expect.isTrue(request.task == -1 && request.cancelled && request.result == null);
+	Expect.isTrue(job_fault_live_threads() == baseline && job_fault_calls(FAULT_JOIN) == call + 1);
+}
+
+void streamerShutdown(GPUDevice device) {
+	int baseline = job_fault_live_threads();
+	var micro = ImageMicroAtlas(device, 4, 64, 16);
+	var thumbs = ImageThumbnailAtlas(device, 1, 128, 64);
+	var previews = ImagePreviewCache(device, 2, 64);
+	var stream = ImageTileStreamer(ShutdownPhotos(), micro, thumbs, previews, 1, 4);
+	stream.requestPreview(1, 64);
+	Expect.isTrue(stream.pumpDispatch() == 1);
+	int call = failNextJoin();
+	bool failed = false;
+	try { stream.close(); } catch (string error) { failed = error == "TaskScheduler worker join failed. Retry close"; }
+	Expect.isTrue(failed && job_fault_live_threads() == baseline + 1 && stream.outstanding() == 1);
+	stream.requestPreview(2, 64);
+	Expect.isTrue(stream.pumpDispatch() == 0 && stream.pendingCount() == 1);
+	stream.close();
+	stream.close();
+	Expect.isTrue(stream.pendingCount() == 0 && job_fault_live_threads() == baseline);
+	Expect.isTrue(job_fault_calls(FAULT_JOIN) == call + 1 && micro.texture.isOpen() && thumbs.texture.isOpen());
+	previews.close();
+	thumbs.close();
+	micro.close();
+}
+
+void attachedShutdown(GPUDevice device) {
+	int baseline = job_fault_live_threads();
+	var options = ThumbnailGridOptions();
+	options.workers = 1;
+	options.tierCapacities.fill(2);
+	options.focusSize = 128;
+	options.focusCapacity = 1;
+	options.jobsInFlight = 4;
+	var grid = ImageGrid.createForFormat(device, GPU_FORMAT_BGRA8_UNORM, 64);
+	grid.attachContent(GalleryThumbnailContent(options), ShutdownPhotos());
+	int call = failNextJoin();
+	bool failed = false;
+	try { grid.close(); } catch (string error) { failed = error == "TaskScheduler worker join failed. Retry close"; }
+	Expect.isTrue(failed && job_fault_live_threads() == baseline + 1);
+	grid.close();
+	grid.close();
+	Expect.isTrue(job_fault_live_threads() == baseline && job_fault_calls(FAULT_JOIN) == call + 1);
+}
+
+int main() {
+	decodeShutdown();
+	print("PASS decode shutdown");
+	if (!GPUDevice.isAvailable()) { return 77; }
+	var device = GPUDevice.openHeadless();
+	streamerShutdown(device);
+	attachedShutdown(device);
+	device.close();
+	print("PASS grid shutdown");
+	return 0;
+}

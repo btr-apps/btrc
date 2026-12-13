@@ -1,5 +1,8 @@
 import Library.Media.Image.Apple.AppleEncodedImageDecoder;
+import Library.Media.Image.PortableEncodedImageDecoder;
 
 class SystemImageDecoderProvider {
 	class EncodedImageDecodeResult decode(Bytes encoded, EncodedImageDecodeLimits limits) { return AppleEncodedImageDecoder().decode(encoded, limits); }
+
+	class EncodedImageDecodeResult decodeTarget(Bytes encoded, EncodedImageDecodeLimits limits, ImageDecodeTarget target) { return AppleEncodedImageDecoder().decodeTarget(encoded, limits, target); }
 }

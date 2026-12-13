@@ -47,6 +47,10 @@ class JPEGReader {
 	private bool allowWideLossless = false;
 	private int samplePrecision = 8;
 	private int maxPixels;
+	private int targetWidth = 0;
+	private int targetHeight = 0;
+	private int targetDivisor = 1;
+	private long long maxPlaneBytes = 0LL;
 	private BufferPool? pool = null;
 	private Arena? scratch = null;
 	private Vector<Array<int>> pooledQuants = [];
@@ -74,6 +78,26 @@ class JPEGReader {
 			for q in self.pooledQuants { pool.releaseInts(q); }
 		}
 		self.pooledQuants.clear();
+	}
+
+	/* A partial block contributes a final row or column. Match raster()
+	 * on both axes so a stretched output never loses avoidable detail. */
+	private void planTarget(long long units, bool wide) {
+		if (self.targetWidth == 0) { return; }
+		if (!self.lossless) {
+			for (int divisor = 8; divisor >= 2; divisor /= 2) {
+				if ((self.width + divisor - 1) / divisor < self.targetWidth || (self.height + divisor - 1) / divisor < self.targetHeight) { continue; }
+				self.targetDivisor = divisor;
+				break;
+			}
+		}
+		if (self.maxPlaneBytes <= 0LL) { return; }
+		int scale = self.targetDivisor;
+		long long bytes = self.lossless ? units * (wide ? 2LL : 1LL) : units * (long long)sizeof(int) + units / (scale * scale);
+		int w = (self.width + scale - 1) / scale;
+		int h = (self.height + scale - 1) / scale;
+		if (w != self.targetWidth || h != self.targetHeight) { bytes += (long long)w * h * 4LL; }
+		if (bytes > self.maxPlaneBytes) { throw "JPEG working planes exceed limit"; }
 	}
 
 	private void frame(int p, int end, int marker) {
@@ -112,8 +136,10 @@ class JPEGReader {
 		// Guard padded coefficient storage separately from the visible raster.
 		long long maxUnits = self.lossless ? 1073741820LL : ((long long)self.maxPixels * 4LL + 65536LL);
 		if (maxUnits > 1073741820LL) { maxUnits = 1073741820LL; }
-		if (blocks > 10 || (long long)self.columns * self.rows * blocks * unit * unit > maxUnits) { throw "JPEG coefficient storage exceeds limit"; }
+		long long units = (long long)self.columns * self.rows * blocks * unit * unit;
+		if (blocks > 10 || units > maxUnits) { throw "JPEG coefficient storage exceeds limit"; }
 		bool wide = self.lossless && self.samplePrecision > 8;
+		self.planTarget(units, wide);
 		for (int i = p; i < end; i += 3) {
 			var id = self.bytes.get(i);
 			for other in self.planes { if (id == other.id) { throw "Duplicate JPEG component"; } }
@@ -220,7 +246,7 @@ class JPEGReader {
 		JPEGScan(self.input, start, last, high, low).decode(scan, columns, rows, self.restart, arithmetic, self.threaded);
 	}
 
-	private Image raster(int scaleDiv = 1) {
+	private Image raster(int scaleDiv = 1, Image? destination = null) {
 		if (self.planes.isEmpty()) { throw "Missing JPEG frame"; }
 		var transform = JPEGTransform();
 		for plane in self.planes {
@@ -230,7 +256,8 @@ class JPEGReader {
 		}
 		int outWidth = (self.width + scaleDiv - 1) / scaleDiv;
 		int outHeight = (self.height + scaleDiv - 1) / scaleDiv;
-		var image = Image.tryCreate(outWidth, outHeight);
+		Image? image = destination;
+		if (image == null || image.width != outWidth || image.height != outHeight) { image = Image.tryCreate(outWidth, outHeight); }
 		if (image == null) { throw "Could not allocate JPEG raster"; }
 		int bands = (outHeight + JPEG_RASTER_BAND - 1) / JPEG_RASTER_BAND;
 		if (self.threaded && bands > 1) {
@@ -370,12 +397,18 @@ class JPEGReader {
 		}
 	}
 
-	public Image decodeScaled(int maxEdge) {
+	public Image decodeScaled(int maxEdge, Image? destination = null, long long maxPlaneBytes = 0LL) {
+		if (destination != null) {
+			self.targetWidth = destination.width;
+			self.targetHeight = destination.height;
+			self.maxPlaneBytes = maxPlaneBytes;
+		}
 		var scratch = self.scratch;
 		struct ArenaMark mark;
 		if (scratch != null) { mark = scratch.mark(); }
 		try {
 			self.parseStream();
+			if (destination != null) { return self.raster(self.targetDivisor, destination); }
 			int edge = self.width > self.height ? self.width : self.height;
 			int divisor = 1;
 			if (maxEdge > 0 && !self.lossless) {
@@ -383,7 +416,7 @@ class JPEGReader {
 				else if (edge / 4 >= maxEdge) { divisor = 4; }
 				else if (edge / 2 >= maxEdge) { divisor = 2; }
 			}
-			return self.raster(divisor);
+			return self.raster(divisor, destination);
 		} finally {
 			self.planes.clear();
 			self.releasePooledQuants();

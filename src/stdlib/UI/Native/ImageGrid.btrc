@@ -12,6 +12,7 @@
  * evaluate in the single instanced pixel shader (imageGridPixel) with zero texture re-uploads or re-decoding. */
 
 import Library.Core.Collections.Array;
+import Library.Core.Collections.Map;
 import Library.GPU.GPUBuffer;
 import Library.GPU.GPUCommandBatch;
 import Library.GPU.GPUDevice;
@@ -343,6 +344,8 @@ struct ImagePreviewParams {
 	float exposure;
 	float alpha;
 	int mode;
+	/* Limit bilinear filtering to the texel centres inside a page. */
+	Float2 sampleInset;
 };
 
 /// Values interpolated between the preview vertex and pixel stages.
@@ -383,8 +386,45 @@ struct ImagePreviewVaryings {
 	if (params.mode == IMAGE_PREVIEW_BACKDROP) {
 		return Float4(0.05f, 0.05f, 0.06f, params.alpha);
 	}
-	Float4 texel = photo.sampleLevel(varyings.uv, 0.0f);
+	Float2 limit = Float2(params.source.z, params.source.w) - params.sampleInset;
+	Float2 uv = min(max(varyings.uv, params.sampleInset), limit);
+	Float4 texel = photo.sampleLevel(uv, 0.0f);
 	return Float4(texel.rgb * params.exposure, params.alpha);
+}
+
+/// Optional live order binding for an attached gallery renderer.
+interface IImageGridOrderBinding {
+	/// Borrows the current order until the next replacement.
+	void setPreparedOrder(ImageVisibleOrder order);
+	/// Keeps the center of a surviving tile at its previous screen height.
+	void anchorPreparedItem(ImageGrid grid, int itemIndex, float centerY, float width, float height);
+}
+
+/// A replacement for the gallery's grid layout and tile storage. The
+/// gallery retains the pager, gesture handlers and presentation surface.
+interface IImageGridContent {
+	/// Creates the pools on the gallery's device.
+	void open(GPUDevice device, GPUTextureFormat format, IImageGridSource source);
+	/// Replaces the position to source mapping and its inverse.
+	void setOrder(Vector<int> order, Map<int, int> positions);
+	/// Drops one changed source item.
+	void invalidateItem(int itemIndex);
+	/// The highest vertical scroll offset in pixels.
+	float maxScrollY(ImageGrid grid, float width, float height);
+	/// A source item's rectangle in viewport pixels.
+	ImageGridTileRect? screenRect(ImageGrid grid, int itemIndex, float width, float height);
+	/// Advances a frame and writes the visible source rectangles.
+	int prepare(ImageGrid grid, float width, float height);
+	/// Records the prepared instances into the open render pass.
+	void draw(GPURenderPass pass, GPUTextureFormat format);
+	/// Whether layout, loading or animation needs another grid frame.
+	bool needsFrame();
+	/// The number of visible items with a decoded picture.
+	int visibleResident();
+	/// The number of outstanding jobs.
+	int pendingCount();
+	/// Releases the workers and pools.
+	void close();
 }
 
 /// GPU-backed thumbnail layout and preview renderer for surfaces and offscreen targets.
@@ -402,8 +442,13 @@ class ImageGrid {
 	/* The backdrop and glass pill sample no photo; a draw still binds one. */
 	private GPUTexture2D _backdropTexture;
 	private int _maxVisibleInstances;
-	private int _maxScrubberInstances = 256;
+	private int _maxScrubberInstances = SCRUBBER_FRAME_SLOTS;
 	private Array<ImageGridTile> _staging;
+	private Array<ImageGridTile> _viewerStaging;
+	private Array<ImageGridTile> _scrubberStaging;
+	private Vector<ImageGridTileRect> _rects = [];
+	private IImageGridContent? _content = null;
+	private Map<int, bool> _thumbnailOverrides = {};
 
 	/* Cached document-space layout columns (rebuilt only on resize, zoom, style change, or source update). */
 	private Array<float> _docX;
@@ -447,7 +492,8 @@ class ImageGrid {
 	public int selectedItemIndex = -1;
 	/// Source index of the image under the pointer.
 	public int hoveredItemIndex = -1;
-	/// Screen-space rects of tiles drawn in the last frame (for O(visible) hit-testing).
+	/// Screen-space rectangles for hit testing. Their contents are valid
+	/// until the next frame. Copy a rectangle to keep an earlier position.
 	public Vector<ImageGridTileRect> lastVisibleRects = [];
 	/// Screen-space rect of the active photo drawn in viewer mode (for overlays & interactive tools).
 	public float lastViewerPhotoX = 0.0f;
@@ -477,6 +523,8 @@ class ImageGrid {
 
 		Array<ImageGridTile> staging = Array(self._maxVisibleInstances);
 		self._staging = staging;
+		self._viewerStaging = Array(3);
+		self._scrubberStaging = Array(self._maxScrubberInstances);
 		self._gridTiles = new GPUFrameStream<ImageGridTile>(device, self._maxVisibleInstances);
 		self._viewerTiles = new GPUFrameStream<ImageGridTile>(device, 4);
 		self._scrubberTiles = new GPUFrameStream<ImageGridTile>(device, self._maxScrubberInstances);
@@ -547,6 +595,26 @@ class ImageGrid {
 
 	/// Invalidates cached tile positions before the next visible layout pass.
 	public void invalidateLayout() { self._layoutDirty = true; }
+
+	/// Installs a grid renderer before the first draw. The gallery retains
+	/// its existing viewer, overlay callbacks and coordinate system.
+	///
+	/// @param content the grid renderer, closed with this grid
+	/// @param source the gallery's source
+	public void attachContent(IImageGridContent content, IImageGridSource source) {
+		if (self._content != null) { throw "ImageGrid already has a renderer"; }
+		content.open(self._device, self._format, source);
+		self._content = content;
+	}
+
+	/// Uses an edited atlas tile while its source is being updated.
+	///
+	/// @param itemIndex source index of the edited item
+	/// @param enabled whether to show its atlas tile
+	public void setThumbnailOverride(int itemIndex, bool enabled) {
+		if (enabled) { self._thumbnailOverrides.put(itemIndex, true); }
+		else { self._thumbnailOverrides.remove(itemIndex); }
+	}
 
 	private float clampedAspect(IImageGridSource source, int itemIndex) {
 		float ar = source.itemAspectRatio(itemIndex);
@@ -711,6 +779,8 @@ class ImageGrid {
 
 	/// Computes the largest vertical offset for this data set and viewport.
 	public float maxScrollYFor(IImageGridSource source, Vector<int> visibleOrder, float viewportW, float viewportH) {
+		var content = self._content;
+		if (content != null) { return content.maxScrollY(self, viewportW, viewportH); }
 		self.ensureLayout(source, visibleOrder, viewportW);
 		float maxY = self._docTotalH - viewportH;
 		return maxY > 0.0f ? maxY : 0.0f;
@@ -718,6 +788,8 @@ class ImageGrid {
 
 	/// Looks up the item's tile rectangle in screen coordinates if it can be found.
 	public ImageGridTileRect? screenRectForItem(int itemIdx, IImageGridSource source, Vector<int> visibleOrder, float viewportW, float viewportH) {
+		var content = self._content;
+		if (content != null) { return content.screenRect(self, itemIdx, viewportW, viewportH); }
 		self.ensureLayout(source, visibleOrder, viewportW);
 		float maxY = self._docTotalH - viewportH;
 		if (maxY < 0.0f) { maxY = 0.0f; }
@@ -733,6 +805,17 @@ class ImageGrid {
 
 	/// Changes vertical scroll to reveal the requested source item.
 	public void scrollItemIntoView(int itemIdx, IImageGridSource source, Vector<int> visibleOrder, float viewportW, float viewportH) {
+		var content = self._content;
+		if (content != null) {
+			var rect = content.screenRect(self, itemIdx, viewportW, viewportH);
+			if (rect == null) { return; }
+			if (rect.y < 0.0f) { self.scrollY += rect.y - self.gap * 2.0f; }
+			else if (rect.y + rect.height > viewportH) { self.scrollY += rect.y + rect.height - viewportH + self.gap * 2.0f; }
+			float maximum = content.maxScrollY(self, viewportW, viewportH);
+			if (self.scrollY < 0.0f) { self.scrollY = 0.0f; }
+			if (self.scrollY > maximum) { self.scrollY = maximum; }
+			return;
+		}
 		self.ensureLayout(source, visibleOrder, viewportW);
 		for (int pos = 0; pos < self._docCount; pos++) {
 			if (visibleOrder.get(pos) == itemIdx) {
@@ -755,6 +838,16 @@ class ImageGrid {
 
 	/// Adjusts scroll to keep a particular source item near the supplied vertical position.
 	public void anchorItemAtY(int itemIdx, float targetScreenY, IImageGridSource source, Vector<int> visibleOrder, float viewportW, float viewportH) {
+		var content = self._content;
+		if (content != null) {
+			var rect = content.screenRect(self, itemIdx, viewportW, viewportH);
+			if (rect == null) { return; }
+			self.scrollY += rect.y + rect.height * 0.5f - targetScreenY;
+			float maximum = content.maxScrollY(self, viewportW, viewportH);
+			if (self.scrollY < 0.0f) { self.scrollY = 0.0f; }
+			if (self.scrollY > maximum) { self.scrollY = maximum; }
+			return;
+		}
 		self.ensureLayout(source, visibleOrder, viewportW);
 		for (int pos = 0; pos < self._docCount; pos++) {
 			if (visibleOrder.get(pos) == itemIdx) {
@@ -773,7 +866,14 @@ class ImageGrid {
 	/// Without a micro atlas every tile names its micro cell; with one, only
 	/// uploaded cells do, and the others draw the loading placeholder.
 	public int prepareVisibleGrid(IImageGridSource source, Vector<int> visibleOrder, ImageThumbnailAtlas thumbnailAtlas, float viewportW, float viewportH, ImageMicroAtlas? microAtlas = null) {
-		self.lastVisibleRects = [];
+		var content = self._content;
+		if (content != null) { return content.prepare(self, viewportW, viewportH); }
+		self.lastVisibleRects.clear();
+		if (self._rects.length == 0) {
+			self.lastVisibleRects.reserve(self._maxVisibleInstances);
+			self._rects.reserve(self._maxVisibleInstances);
+			for (int slot = 0; slot < self._maxVisibleInstances; slot++) { self._rects.push(ImageGridTileRect(-1, 0.0f, 0.0f, 0.0f, 0.0f)); }
+		}
 		int total = visibleOrder.length;
 		if (total == 0 || viewportW <= 1.0f || viewportH <= 1.0f) { return 0; }
 
@@ -832,13 +932,23 @@ class ImageGrid {
 	}
 
 	private void pushInstance(int slotIdx, IImageGridSource source, int itemIdx, ImageMicroAtlas? microAtlas, ImageThumbnailAtlas thumbnailAtlas, float x, float y, float w, float h) {
+		self.stageInstance(slotIdx, source, itemIdx, microAtlas, thumbnailAtlas, x, y, w, h);
+		var rect = self._rects[slotIdx];
+		rect.itemIndex = itemIdx;
+		rect.x = x;
+		rect.y = y;
+		rect.width = w;
+		rect.height = h;
+		self.lastVisibleRects.push(rect);
+	}
+
+	private void stageInstance(int slotIdx, IImageGridSource source, int itemIdx, ImageMicroAtlas? microAtlas, ImageThumbnailAtlas thumbnailAtlas, float x, float y, float w, float h) {
 		int state = source.itemDimmed(itemIdx) ? IMAGE_GRID_TILE_DIMMED : (source.itemFlagged(itemIdx) ? IMAGE_GRID_TILE_FLAGGED : IMAGE_GRID_TILE_NORMAL);
 		var tile = ImageGrid.tile(x, y, w, h, ImageGrid.microSlotOf(microAtlas, itemIdx), thumbnailAtlas.lookupSlot(itemIdx), source.itemAspectRatio(itemIdx));
 		tile.selected = itemIdx == self.selectedItemIndex ? 1 : 0;
 		tile.state = state;
 		tile.hovered = itemIdx == self.hoveredItemIndex ? 1 : 0;
 		self._staging.set(slotIdx, tile);
-		self.lastVisibleRects.push(ImageGridTileRect(itemIdx, x, y, w, h));
 	}
 
 	/// The micro atlas holds one cell per item, at the item's index: the
@@ -920,35 +1030,69 @@ class ImageGrid {
 		params.exposure = 1.0f;
 		params.alpha = alpha;
 		params.mode = mode;
+		params.sampleInset = Float2(0.0f, 0.0f);
 		return params;
+	}
+
+	private ImagePreviewParams pageParams(ImagePreviewParams params, ImagePreviewCache previews, int itemIdx) {
+		int edge = previews.pageEdge;
+		if (edge == 0) { return params; }
+		var size = previews.contentSize(itemIdx);
+		params.source = Float4(0.0f, 0.0f, (float)size.width / (float)edge, (float)size.height / (float)edge);
+		params.sampleInset = Float2(0.5f / (float)edge, 0.5f / (float)edge);
+		return params;
+	}
+
+	/* The pager atlas holds short-lived edits by source index. Resolve the
+	 * current slot at draw time so a reused slot cannot show a stale edit. */
+	private void drawGrid(GPURenderPass pass, GPUTextureFormat format, IImageGridSource source, ImageMicroAtlas micro, ImageThumbnailAtlas thumbs, float width, float height, int count) {
+		if (count <= 0) { return; }
+		var content = self._content;
+		if (content != null) {
+			content.draw(pass, format);
+			if (self._thumbnailOverrides.length == 0) { return; }
+			count = 0;
+			for (int i = 0; i < self.lastVisibleRects.length && count < self._maxVisibleInstances; i++) {
+				var rect = self.lastVisibleRects.get(i);
+				if (!self._thumbnailOverrides.has(rect.itemIndex) || thumbs.lookupSlot(rect.itemIndex) < 0) { continue; }
+				self.stageInstance(count, source, rect.itemIndex, micro, thumbs, rect.x, rect.y, rect.width, rect.height);
+				count++;
+			}
+		}
+		if (count == 0) { return; }
+		self.drawInto(format);
+		var params = self.gridParams(width, height, micro, thumbs, self.fit, self.shape, self.cornerRadiusPx);
+		var tiles = self._gridTiles.upload(self._staging, count);
+		pass.draw(self._gridPipeline, 6, count, params, tiles, micro.texture, thumbs.texture);
 	}
 
 	/// Renders the visible thumbnails into a caller-supplied GPU texture.
 	public int renderGridOffscreen(GPUTexture2D target, IImageGridSource source, Vector<int> visibleOrder, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas) {
+		var batch = GPUCommandBatch.begin(self._device);
+		var result = self.recordGridOffscreen(batch, target, source, visibleOrder, microAtlas, thumbnailAtlas);
+		batch.submitAndWait();
+		return result;
+	}
+
+	/// Records a grid pass without submitting or waiting. The caller
+	/// submits the batch and keeps its resources valid through completion.
+	///
+	/// @param batch open command batch on this grid's device
+	/// @returns number of visible items
+	public int recordGridOffscreen(GPUCommandBatch batch, GPUTexture2D target, IImageGridSource source, Vector<int> visibleOrder, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas) {
 		float w = (float)target.width();
 		float h = (float)target.height();
-		self.drawInto(target.format());
 		int count = self.prepareVisibleGrid(source, visibleOrder, thumbnailAtlas, w, h, microAtlas);
-		var params = self.gridParams(w, h, microAtlas, thumbnailAtlas, self.fit, self.shape, self.cornerRadiusPx);
-		GPUCommandBatch batch = GPUCommandBatch.begin(self._device);
 		var pass = batch.beginRenderPass(GPURenderTargets().color(target, GPU_LOAD_CLEAR, (double)self.bgRed, (double)self.bgGreen, (double)self.bgBlue, 1.0));
-		if (count > 0) {
-			var tiles = self._gridTiles.upload(self._staging, count);
-			pass.draw(self._gridPipeline, 6, count, params, tiles, microAtlas.texture, thumbnailAtlas.texture);
-		}
+		self.drawGrid(pass, target.format(), source, microAtlas, thumbnailAtlas, w, h, count);
 		pass.end();
-		batch.submitAndWait();
 		return count;
 	}
 
 	/// Draws the visible thumbnail set to a presentation surface.
 	public int renderGridToSurface(GPUSurfaceRenderer surface, IImageGridSource source, Vector<int> visibleOrder, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas, float viewportW, float viewportH) {
 		int count = self.prepareVisibleGrid(source, visibleOrder, thumbnailAtlas, viewportW, viewportH, microAtlas);
-		if (count <= 0) { return 0; }
-		self.drawInto(surface.format());
-		var params = self.gridParams(viewportW, viewportH, microAtlas, thumbnailAtlas, self.fit, self.shape, self.cornerRadiusPx);
-		var tiles = self._gridTiles.upload(self._staging, count);
-		surface.pass().draw(self._gridPipeline, 6, count, params, tiles, microAtlas.texture, thumbnailAtlas.texture);
+		self.drawGrid(surface.pass(), surface.format(), source, microAtlas, thumbnailAtlas, viewportW, viewportH, count);
 		return count;
 	}
 
@@ -964,10 +1108,8 @@ class ImageGrid {
 		if (overrideTex != null && itemIdx == overrideItemIdx && overrideTex.width() > 0 && overrideTex.height() > 0) {
 			return (float)overrideTex.width() / (float)overrideTex.height();
 		}
-		GPUTexture2D? tex = previewCache.getTexture(itemIdx);
-		if (tex != null && tex.width() > 0 && tex.height() > 0) {
-			return (float)tex.width() / (float)tex.height();
-		}
+		var size = previewCache.contentSize(itemIdx);
+		if (size.width > 0 && size.height > 0) { return (float)size.width / (float)size.height; }
 		float ar = source.itemAspectRatio(itemIdx);
 		return ar > 0.05f ? ar : 1.5f;
 	}
@@ -979,6 +1121,7 @@ class ImageGrid {
 		GPUTexture2D? previewTex = (overrideTex != null && itemIdx == overrideItemIdx) ? overrideTex : previewCache.getTexture(itemIdx);
 		if (previewTex != null) {
 			var params = ImageGrid.previewParams(x0, y0, drawW, drawH, viewportW, viewportH, IMAGE_PREVIEW_PHOTO, 1.0f);
+			if (overrideTex == null || itemIdx != overrideItemIdx) { params = self.pageParams(params, previewCache, itemIdx); }
 			GPUTexture2D photo = previewTex;
 			surface.pass().draw(self._previewPipeline, 6, 1, params, photo);
 			return 0;
@@ -1019,7 +1162,7 @@ class ImageGrid {
 		float panX = (float)pager.x;
 		float panY = (float)pager.y;
 
-		Array<ImageGridTile> fallbackTiles = Array(3);
+		var fallbackTiles = self._viewerStaging;
 		int fbCount = 0;
 
 		if (total > 1 && pagePx > 0.1f) {
@@ -1083,9 +1226,9 @@ class ImageGrid {
 
 	/// Render the auto-hiding Dock-style bottom filmstrip scrubber (frosted pill/bar + one-draw thumbnails).
 	public void renderScrubberToSurface(GPUSurfaceRenderer surface, IImageGridSource source, Vector<int> visibleOrder, FilmstripScrubber scrubber, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas, float viewportW, float viewportH, double scale) {
-		if (!scrubber.enabled || visibleOrder.length <= 1 || viewportW <= 1.0f || viewportH <= 1.0f) { return; }
 		double s = scale > 0.5 ? scale : 1.0;
-		var bar = scrubber.currentBarRect((double)viewportW, (double)viewportH, s);
+		var bar = scrubber.prepareFrame((double)viewportW, (double)viewportH, s);
+		if (!scrubber.enabled || visibleOrder.length <= 1 || viewportW <= 1.0f || viewportH <= 1.0f) { return; }
 		if (bar.width < 2.0f || bar.height < 2.0f) { return; }
 		self.drawInto(surface.format());
 
@@ -1102,14 +1245,13 @@ class ImageGrid {
 		pill.tint = Float3(tintR, tintG, tintG + 0.015f);
 		surface.pass().draw(self._previewPipeline, 6, 1, pill, self._backdropTexture);
 
-		var slots = scrubber.layoutVisibleTiles((double)viewportW, (double)viewportH, s);
-		int count = slots.length;
+		int count = scrubber.frameTileCount;
 		if (count <= 0) { return; }
 		if (count > self._maxScrubberInstances) { count = self._maxScrubberInstances; }
 
-		Array<ImageGridTile> tiles = Array(count);
+		var tiles = self._scrubberStaging;
 		for (int i = 0; i < count; i++) {
-			var slot = slots.get(i);
+			var slot = scrubber.frameTile(i);
 			int itemIdx = visibleOrder.get(slot.visiblePos);
 			var tile = ImageGrid.tile(slot.x, slot.y, slot.width, slot.height, ImageGrid.microSlotOf(microAtlas, itemIdx), thumbnailAtlas.lookupSlot(itemIdx), source.itemAspectRatio(itemIdx));
 			tile.selected = slot.isActive ? 1 : 0;
@@ -1132,7 +1274,7 @@ class ImageGrid {
 		float x0 = (viewportW - drawW) * 0.5f;
 		float y0 = (viewportH - drawH) * 0.5f;
 
-		Array<ImageGridTile> fallbackTiles = Array(1);
+		var fallbackTiles = self._viewerStaging;
 		int added = self.drawViewerPanel(surface, source, itemIdx, previewCache, x0, y0, drawW, drawH, viewportW, viewportH, fallbackTiles, 0);
 		if (added == 0) { return IMAGE_TILE_PREVIEW; }
 		self.useAtlases(fallbackTiles, 0, microAtlas, thumbnailAtlas, itemIdx);
@@ -1142,25 +1284,35 @@ class ImageGrid {
 
 	/// Draws one preview into the supplied texture and returns the tier used.
 	public ImageTileTier renderPreviewOffscreen(GPUTexture2D target, IImageGridSource source, int itemIdx, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas, ImagePreviewCache previewCache) {
+		var batch = GPUCommandBatch.begin(self._device);
+		var result = self.recordPreviewOffscreen(batch, target, source, itemIdx, microAtlas, thumbnailAtlas, previewCache);
+		batch.submitAndWait();
+		return result;
+	}
+
+	/// Records a preview pass without submitting or waiting. The caller
+	/// submits the batch and keeps its resources valid through completion.
+	///
+	/// @param batch open command batch on this grid's device
+	/// @returns the tier used
+	public ImageTileTier recordPreviewOffscreen(GPUCommandBatch batch, GPUTexture2D target, IImageGridSource source, int itemIdx, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas, ImagePreviewCache previewCache) {
 		float viewportW = (float)target.width();
 		float viewportH = (float)target.height();
 		self.drawInto(target.format());
 		GPUTexture2D? previewTex = previewCache.getTexture(itemIdx);
-		GPUCommandBatch batch = GPUCommandBatch.begin(self._device);
 		var pass = batch.beginRenderPass(GPURenderTargets().color(target, GPU_LOAD_CLEAR, 0.06, 0.06, 0.07, 1.0));
 		if (previewTex != null) {
-			float aspect = (previewTex.width() > 0 && previewTex.height() > 0) ? ((float)previewTex.width() / (float)previewTex.height()) : source.itemAspectRatio(itemIdx);
-			if (aspect <= 0.05f) { aspect = 1.5f; }
+			float aspect = self.aspectForItem(source, itemIdx, previewCache);
 			float drawW = viewportW * 0.92f;
 			float drawH = drawW / aspect;
 			if (drawH > viewportH * 0.92f) { drawH = viewportH * 0.92f; drawW = drawH * aspect; }
 			float x0 = (viewportW - drawW) * 0.5f;
 			float y0 = (viewportH - drawH) * 0.5f;
 			var params = ImageGrid.previewParams(x0, y0, drawW, drawH, viewportW, viewportH, IMAGE_PREVIEW_PHOTO, 1.0f);
+			params = self.pageParams(params, previewCache, itemIdx);
 			GPUTexture2D photo = previewTex;
 			pass.draw(self._previewPipeline, 6, 1, params, photo);
 			pass.end();
-			batch.submitAndWait();
 			return IMAGE_TILE_PREVIEW;
 		}
 		float aspect = source.itemAspectRatio(itemIdx);
@@ -1170,18 +1322,20 @@ class ImageGrid {
 		if (drawH > viewportH * 0.92f) { drawH = viewportH * 0.92f; drawW = drawH * aspect; }
 		float x0 = (viewportW - drawW) * 0.5f;
 		float y0 = (viewportH - drawH) * 0.5f;
-		Array<ImageGridTile> one = Array(1);
+		var one = self._viewerStaging;
 		one.set(0, ImageGrid.tile(x0, y0, drawW, drawH, ImageGrid.microSlotOf(microAtlas, itemIdx), thumbnailAtlas.lookupSlot(itemIdx), aspect));
 		var buffer = self._viewerTiles.upload(one, 1);
 		var params = self.gridParams(viewportW, viewportH, microAtlas, thumbnailAtlas, IMAGE_FIT_COVER, IMAGE_SHAPE_RECT, 0.0f);
 		pass.draw(self._gridPipeline, 6, 1, params, buffer, microAtlas.texture, thumbnailAtlas.texture);
 		pass.end();
-		batch.submitAndWait();
 		return thumbnailAtlas.lookupSlot(itemIdx) >= 0 ? IMAGE_TILE_THUMBNAIL : IMAGE_TILE_MICRO;
 	}
 
 	/// Releases the grid's pipelines and instance resources.
 	public void close() {
+		var content = self._content;
+		if (content != null) { content.close(); }
+		self._content = null;
 		self._gridPipeline.close();
 		self._previewPipeline.close();
 		self._gridTiles.close();

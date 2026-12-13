@@ -13,6 +13,9 @@ import Library.UI.Native.App;
 import Library.Core.Math;
 import Library.Core.Collections.Vector;
 
+/// Maximum number of thumbnail instances in a gallery filmstrip draw.
+const int SCRUBBER_FRAME_SLOTS = 256;
+
 /// Reports whether the filmstrip handled an input or selected a position in the visible item order.
 enum class ScrubberEvent {
 	Ignored,
@@ -143,11 +146,55 @@ class FilmstripScrubber {
 	/* Smooth centering target when active photo changes externally. */
 	private bool _hasTargetScroll = false;
 	private double _targetScrollX = 0.0;
-	/// Cached rects of visible thumbnails from the latest layout pass (for hit-testing).
-	public Vector<ScrubberTileSlot> visibleTiles = [];
+	private ScrubberRect _dock = ScrubberRect(0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	private ScrubberRect _pill = ScrubberRect(0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	private ScrubberRect _bar = ScrubberRect(0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+	private Vector<ScrubberTileSlot> _pool = [];
+	private Vector<ScrubberTileSlot> _frame = [];
+	private Vector<ScrubberTileSlot> _tiles = [];
+	private bool _borrowed = false;
 
-	/// Creates a filmstrip interaction model with the default dock and thumbnail dimensions.
-	public FilmstripScrubber() {}
+	/// The most recent layout. A caller can retain this list and its
+	/// rectangles while the gallery prepares subsequent frames.
+	public Vector<ScrubberTileSlot> visibleTiles {
+		get {
+			if (self._borrowed) {
+				Vector<ScrubberTileSlot> snapshot = [];
+				snapshot.reserve(self._tiles.length);
+				for t in self._tiles {
+					snapshot.push(ScrubberTileSlot(t.visiblePos, t.x, t.y, t.width, t.height, t.isActive, t.isHovered));
+				}
+				self._tiles = snapshot;
+				self._borrowed = false;
+			}
+			return self._tiles;
+		}
+		set {
+			self._tiles = value;
+			self._borrowed = false;
+		}
+	}
+
+	/// Creates a filmstrip interaction model.
+	///
+	/// @param gallery use the gallery renderer's fixed instance capacity
+	public FilmstripScrubber(bool gallery = false) {
+		if (gallery) {
+			self._frame.reserve(SCRUBBER_FRAME_SLOTS);
+			self._pool.reserve(SCRUBBER_FRAME_SLOTS);
+			for (int i = 0; i < SCRUBBER_FRAME_SLOTS; i++) { self._pool.push(ScrubberTileSlot(0, 0.0f, 0.0f, 0.0f, 0.0f, false, false)); }
+		}
+	}
+
+	private void clearTiles() {
+		self._borrowed = self._pool.length > 0;
+		if (self._borrowed) {
+			self._frame.clear();
+			self._tiles = self._frame;
+		} else {
+			self._tiles = [];
+		}
+	}
 
 	/// Limits the supplied value to the inclusive lower and upper bounds.
 	class double clampDouble(double v, double lo, double hi) {
@@ -179,7 +226,7 @@ class FilmstripScrubber {
 		self._velocityPxPerMs = 0.0;
 		self._hasTargetScroll = false;
 		self.scrollX = 0.0;
-		self.visibleTiles = [];
+		self.clearTiles();
 	}
 
 	/// Immediately returns the filmstrip to its collapsed state.
@@ -219,6 +266,11 @@ class FilmstripScrubber {
 
 	/// Expanded Dock geometry (independent of openProgress).
 	public ScrubberRect expandedDockRect(double stageW, double stageH, double scale) {
+		var dock = self.placeDock(stageW, stageH, scale);
+		return ScrubberRect(dock.x, dock.y, dock.width, dock.height, dock.cornerRadius);
+	}
+
+	private ScrubberRect placeDock(double stageW, double stageH, double scale) {
 		double s = scale > 0.5 ? scale : 1.0;
 		double maxW = stageW - 2.0 * self.dockHorizontalMarginPt * s;
 		if (maxW < 120.0 * s) { maxW = stageW * 0.92; }
@@ -226,42 +278,68 @@ class FilmstripScrubber {
 		double minW = 220.0 * s;
 		if (desiredW < minW) { desiredW = minW; }
 		double dockW = desiredW < maxW ? desiredW : maxW;
+		/* Leave room for a partially visible cell at each end while
+		 * scrolling. The last item remains reachable on a wide display. */
+		if (self._pool.length > 0 && self.itemCount > self._pool.length) {
+			double limit = (double)(self._pool.length - 1) * self.stridePx(s) + 2.0 * self.dockPaddingXPt * s;
+			if (dockW > limit) { dockW = limit; }
+		}
 		double dockH = self.dockHeightPt * s;
 		double x = (stageW - dockW) * 0.5;
 		double y = stageH - self.dockBottomMarginPt * s - dockH;
-		return ScrubberRect((float)x, (float)y, (float)dockW, (float)dockH, (float)(self.dockCornerRadiusPt * s));
+		self._dock.x = (float)x;
+		self._dock.y = (float)y;
+		self._dock.width = (float)dockW;
+		self._dock.height = (float)dockH;
+		self._dock.cornerRadius = (float)(self.dockCornerRadiusPt * s);
+		return self._dock;
 	}
 
 	/// Collapsed pill handle geometry at bottom center.
 	public ScrubberRect collapsedPillRect(double stageW, double stageH, double scale) {
+		var pill = self.placePill(stageW, stageH, scale);
+		return ScrubberRect(pill.x, pill.y, pill.width, pill.height, pill.cornerRadius);
+	}
+
+	private ScrubberRect placePill(double stageW, double stageH, double scale) {
 		double s = scale > 0.5 ? scale : 1.0;
 		double w = self.pillWidthPt * s;
 		double h = self.pillHeightPt * s;
 		double x = (stageW - w) * 0.5;
 		double y = stageH - self.pillBottomMarginPt * s - h;
-		return ScrubberRect((float)x, (float)y, (float)w, (float)h, (float)(h * 0.5));
+		self._pill.x = (float)x;
+		self._pill.y = (float)y;
+		self._pill.width = (float)w;
+		self._pill.height = (float)h;
+		self._pill.cornerRadius = (float)(h * 0.5);
+		return self._pill;
 	}
 
 	/// Current animated Dock container rect interpolated between pill and expanded bar.
 	public ScrubberRect currentBarRect(double stageW, double stageH, double scale) {
-		var pill = self.collapsedPillRect(stageW, stageH, scale);
-		var dock = self.expandedDockRect(stageW, stageH, scale);
+		var bar = self.placeBar(stageW, stageH, scale);
+		return ScrubberRect(bar.x, bar.y, bar.width, bar.height, bar.cornerRadius);
+	}
+
+	private ScrubberRect placeBar(double stageW, double stageH, double scale) {
+		var pill = self.placePill(stageW, stageH, scale);
+		var dock = self.placeDock(stageW, stageH, scale);
 		double t = FilmstripScrubber.clampDouble(self.openProgress, 0.0, 1.0);
 		/* Smooth ease-out curve for crisp Dock expansion. */
 		double inv = 1.0 - t;
 		double e = 1.0 - inv * inv * inv;
-		float x = pill.x + (dock.x - pill.x) * (float)e;
-		float y = pill.y + (dock.y - pill.y) * (float)e;
-		float w = pill.width + (dock.width - pill.width) * (float)e;
-		float h = pill.height + (dock.height - pill.height) * (float)e;
-		float r = pill.cornerRadius + (dock.cornerRadius - pill.cornerRadius) * (float)e;
-		return ScrubberRect(x, y, w, h, r);
+		self._bar.x = pill.x + (dock.x - pill.x) * (float)e;
+		self._bar.y = pill.y + (dock.y - pill.y) * (float)e;
+		self._bar.width = pill.width + (dock.width - pill.width) * (float)e;
+		self._bar.height = pill.height + (dock.height - pill.height) * (float)e;
+		self._bar.cornerRadius = pill.cornerRadius + (dock.cornerRadius - pill.cornerRadius) * (float)e;
+		return self._bar;
 	}
 
 	/// Largest horizontal scroll offset permitted by the filmstrip layout.
 	public double maxScrollXPx(double stageW, double stageH, double scale) {
 		double s = scale > 0.5 ? scale : 1.0;
-		var dock = self.expandedDockRect(stageW, stageH, s);
+		var dock = self.placeDock(stageW, stageH, s);
 		double innerW = (double)dock.width - 2.0 * self.dockPaddingXPt * s;
 		double maxS = self.contentWidthPx(s) - innerW;
 		return maxS > 0.0 ? maxS : 0.0;
@@ -272,7 +350,7 @@ class FilmstripScrubber {
 		if (self.itemCount <= 0) { return; }
 		self.activePos = ((pos % self.itemCount) + self.itemCount) % self.itemCount;
 		double s = scale > 0.5 ? scale : 1.0;
-		var dock = self.expandedDockRect(stageW, stageH, s);
+		var dock = self.placeDock(stageW, stageH, s);
 		double innerW = (double)dock.width - 2.0 * self.dockPaddingXPt * s;
 		double tileW = self.tileWidthPt * s;
 		double stride = self.stridePx(s);
@@ -293,7 +371,7 @@ class FilmstripScrubber {
 
 	private bool pointInExpandedDock(double px, double py, double stageW, double stageH, double scale, double topGracePt = 12.0) {
 		double s = scale > 0.5 ? scale : 1.0;
-		var dock = self.expandedDockRect(stageW, stageH, s);
+		var dock = self.placeDock(stageW, stageH, s);
 		return px >= (double)dock.x - 8.0 * s && px <= (double)(dock.x + dock.width) + 8.0 * s && py >= (double)dock.y - topGracePt * s && py <= stageH;
 	}
 
@@ -306,7 +384,7 @@ class FilmstripScrubber {
 
 	private bool pointInBottomHoverTrigger(double px, double py, double stageW, double stageH, double scale) {
 		double s = scale > 0.5 ? scale : 1.0;
-		var dock = self.expandedDockRect(stageW, stageH, s);
+		var dock = self.placeDock(stageW, stageH, s);
 		return py >= stageH - self.hoverTriggerHeightPt * s && px >= (double)dock.x - 24.0 * s && px <= (double)(dock.x + dock.width) + 24.0 * s;
 	}
 
@@ -386,28 +464,47 @@ class FilmstripScrubber {
 
 	/// Compute visible thumbnail slots inside the Dock (O(visible) even for 50k+ items).
 	public Vector<ScrubberTileSlot> layoutVisibleTiles(double stageW, double stageH, double scale) {
-		self.visibleTiles = [];
-		if (!self.enabled || self.itemCount <= 1 || self.openProgress < 0.08) {
-			return self.visibleTiles;
-		}
+		self.prepareFrame(stageW, stageH, scale);
+		return self.visibleTiles;
+	}
+
+	/// Number of tiles in the current frame, without making a snapshot.
+	public int frameTileCount { get { return self._tiles.length; } }
+
+	/// Borrows a tile from the current frame. Do not retain or modify it.
+	///
+	/// @param index index below frameTileCount
+	/// @returns the tile until the next frame or reset
+	public ScrubberTileSlot frameTile(int index) { return self._tiles.get(index); }
+
+	/// Prepares the bar, draw slots and hit targets together.
+	///
+	/// @param stageW viewport width in pixels
+	/// @param stageH viewport height in pixels
+	/// @param scale backing scale
+	/// @returns the bar, borrowed until the next layout
+	public ScrubberRect prepareFrame(double stageW, double stageH, double scale) {
+		self.clearTiles();
 		double s = scale > 0.5 ? scale : 1.0;
-		var bar = self.currentBarRect(stageW, stageH, s);
+		var bar = self.placeBar(stageW, stageH, s);
+		if (!self.enabled || self.itemCount <= 1 || self.openProgress < 0.08 || stageW <= 1.0 || stageH <= 1.0) { return bar; }
 		double padX = self.dockPaddingXPt * s;
 		double padY = self.dockPaddingYPt * s;
 		double innerLeft = (double)bar.x + padX;
 		double innerRight = (double)(bar.x + bar.width) - padX;
 		double innerW = innerRight - innerLeft;
-		if (innerW <= 4.0) { return self.visibleTiles; }
+		if (innerW <= 4.0) { return bar; }
 
 		double tileW = self.tileWidthPt * s;
 		double tileH = self.tileHeightPt * s;
 		double stride = self.stridePx(s);
+		if (stride <= 0.0 || tileW <= 0.0 || tileH <= 0.0) { return bar; }
 		double totalW = self.contentWidthPx(s);
 		double baseOffsetX = totalW < innerW ? ((innerW - totalW) * 0.5) : (-self.scrollX);
 
 		int firstPos = 0;
 		int lastPos = self.itemCount - 1;
-		if (totalW >= innerW && stride > 1.0) {
+		if (totalW >= innerW) {
 			firstPos = (int)((self.scrollX - tileW) / stride);
 			if (firstPos < 0) { firstPos = 0; }
 			lastPos = (int)((self.scrollX + innerW + tileW) / stride) + 1;
@@ -415,6 +512,7 @@ class FilmstripScrubber {
 		}
 
 		double openScale = FilmstripScrubber.clampDouble((self.openProgress - 0.08) / 0.92, 0.0, 1.0);
+		if (tileW * 1.22 * openScale <= 2.0 || tileH * 1.22 * openScale <= 2.0) { return bar; }
 		double baselineBottom = (double)(bar.y + bar.height) - padY;
 		double magRadius = 128.0 * s;
 
@@ -454,15 +552,24 @@ class FilmstripScrubber {
 			}
 			if (drawW <= 2.0 || drawH <= 2.0) { continue; }
 
-			self.visibleTiles.push(ScrubberTileSlot(pos, (float)drawX, (float)drawY, (float)drawW, (float)drawH, isActive, isHovered));
+			if (self._borrowed && self._tiles.length == self._pool.length) { break; }
+			var slot = self._borrowed ? self._pool.get(self._tiles.length) : ScrubberTileSlot(0, 0.0f, 0.0f, 0.0f, 0.0f, false, false);
+			slot.visiblePos = pos;
+			slot.x = (float)drawX;
+			slot.y = (float)drawY;
+			slot.width = (float)drawW;
+			slot.height = (float)drawH;
+			slot.isActive = isActive;
+			slot.isHovered = isHovered;
+			self._tiles.push(slot);
 		}
-		return self.visibleTiles;
+		return bar;
 	}
 
 	/// Returns the visible-order position of the tile at the point, or -1 when outside the tiles.
 	public int hitTestPosition(double px, double py) {
-		for (int i = 0; i < self.visibleTiles.length; i++) {
-			var t = self.visibleTiles.get(i);
+		for (int i = 0; i < self._tiles.length; i++) {
+			var t = self._tiles.get(i);
 			if ((float)px >= t.x - 3.0f && (float)px <= t.x + t.width + 3.0f && (float)py >= t.y - 6.0f && (float)py <= t.y + t.height + 6.0f) {
 				return t.visiblePos;
 			}

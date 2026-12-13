@@ -82,6 +82,18 @@ def test_benchmark_update_allocates_nothing(tmp_path: Path, request: pytest.Fixt
     summary = _fields([line for line in ran.stdout.splitlines() if "update_allocs_per_frame" in line][-1])
     if summary["probe"] == "true":
         assert float(summary["update_allocs_per_frame"]) == 0.0, ran.stdout
+    measured = subprocess.run(
+        [str(executable), "pinch", "100000", "36", "masonry", "phases"],
+        capture_output=True,
+        text=True,
+        timeout=RUN_TIMEOUT,
+    )
+    assert measured.returncode == 0, measured.stdout + measured.stderr
+    timing = _fields(measured.stdout.splitlines()[-1])
+    assert 0 <= int(timing["slow_frame"]) < 36
+    elapsed = sum(int(timing[f"slow_{phase}_ns"]) for phase in ("update", "record", "submit"))
+    assert elapsed == int(timing["slow_wall_ns"]) > 0
+    assert elapsed / 1_000_000 == pytest.approx(float(timing["cpu_frame_max"]), abs=0.00051)
 
 
 @pytest.mark.parametrize("arrangement", ["justified", "masonry"])
@@ -98,3 +110,4 @@ def test_layout_of_100000_items_fits_its_budget(
     assert float(fields["full_ms"]) < 25.0, ran.stdout
     assert float(fields["reflow_ms"]) <= float(fields["full_ms"]) * 1.5, ran.stdout
     assert fields["anchor_stable"] == "true", ran.stdout
+    assert 0 < int(fields["resize_frame_max_items"]) < 4096, ran.stdout

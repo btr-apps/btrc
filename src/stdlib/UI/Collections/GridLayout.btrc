@@ -17,7 +17,10 @@
 //! what it placed until the rest follow in later frames. Item tops never
 //! decrease with the index in any arrangement, so `firstVisible` and
 //! `endVisible` find the items in a band of the content by binary search; they
-//! answer for the items placed so far.
+//! answer for the items placed so far. During a pinch, `updateAround`
+//! places a band around the anchor first. Searches use that band until the
+//! exact layout reaches it. The caller can then shift the scroll offset by
+//! the change in the anchor's position.
 //!
 //! @example Justified rows over 1,000 items
 //! ```btrc
@@ -34,6 +37,7 @@
 //! ```
 
 import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
 
 /// How a grid arranges its items.
 enum GridArrangement {
@@ -51,6 +55,8 @@ class GridLayout {
 	private GridArrangement _arrangement;
 	private int _count = 0;
 	private Array<unsigned short> _aspects;
+	private Vector<int>? _catalogOrder = null;
+	private Array<unsigned short> _catalogAspects;
 	private Array<float> _x;
 	private Array<float> _y;
 	private Array<float> _w;
@@ -70,6 +76,16 @@ class GridLayout {
 	private int _dirty = 0;
 	/* Items whose rectangles are valid: a prefix of the collection. */
 	private int _placed = 0;
+	/* A provisional band shares the rectangle arrays with the exact prefix.
+	 * Its y coordinates start at zero. Keep its origin separate so a pinch
+	 * deep in the collection need not visit the items above it. */
+	private int _bandFirst = 0;
+	private int _bandEnd = 0;
+	private bool _bandDirty = false;
+	private float _bandOrigin = 0.0f;
+	private float _bandBottom = 0.0f;
+	private float _bandTallest = 0.0f;
+	private float _bandHeight = 0.0f;
 	/* Where a partial masonry pass stopped, with `_columnBottom` valid
 	 * there, or -1. */
 	private int _resumeAt = -1;
@@ -87,13 +103,14 @@ class GridLayout {
 	public GridLayout(GridArrangement arrangement = GRID_UNIFORM) {
 		self._arrangement = arrangement;
 		self._aspects = Array(0);
+		self._catalogAspects = Array(0);
 		self._x = Array(0);
 		self._y = Array(0);
 		self._w = Array(0);
 		self._h = Array(0);
 		self._rowStart = Array(0);
 		self._rowY = Array(0);
-		self._columnBottom = Array(1);
+		self._columnBottom = Array(256);
 	}
 
 	/// The fixed-point form of an aspect ratio (width over height): 4096 is
@@ -123,8 +140,8 @@ class GridLayout {
 	/// The number of items.
 	public int length { get { return self._count; } }
 
-	/// The full height of the laid-out content.
-	public float contentHeight { get { return self._contentHeight; } }
+	/// Estimated height while placement is in progress, exact height after it.
+	public float contentHeight { get { return self._bandEnd > 0 ? self._bandHeight : self._contentHeight; } }
 
 	/// Columns of a uniform grid or masonry; 0 for justified rows.
 	public int columns { get { return self._arrangement == GRID_JUSTIFIED ? 0 : self._columns; } }
@@ -148,6 +165,12 @@ class GridLayout {
 	/// How many items, from the first, have rectangles. The others lie below
 	/// them and arrive in later passes.
 	public int placedCount { get { return self._arrangement == GRID_UNIFORM ? self._count : self._placed; } }
+
+	/// First item in the band used for hit testing and visible range queries.
+	public int firstPlaced { get { return self._bandFirst; } }
+
+	/// One past the last item in the band used for visible range queries.
+	public int endPlaced { get { return self._bandEnd > 0 ? self._bandEnd : self.placedCount; } }
 
 	/// Whether every item is placed and the content height is exact.
 	public bool isComplete { get { return !self.needsUpdate; } }
@@ -174,6 +197,9 @@ class GridLayout {
 	public void setArrangement(GridArrangement arrangement) {
 		if (arrangement == self._arrangement) { return; }
 		self._arrangement = arrangement;
+		self.clearBand();
+		self._placed = 0;
+		self._resumeAt = -1;
 		self._dirty = 0;
 	}
 
@@ -210,16 +236,52 @@ class GridLayout {
 		return grown;
 	}
 
+	/// Borrows an immutable display order and a mutable source-indexed
+	/// aspect table. Sorting discards placements but keeps the measurements.
+	/// Reserve for the whole catalog once, including filtered items.
+	///
+	/// @param order validated source indices less than aspects.length
+	/// @param aspects one encoded aspect per source item
+	public void setCatalogOrder(Vector<int> order, Array<unsigned short> aspects) {
+		if (order.length > aspects.length) { throw "GridLayout order exceeds its catalog"; }
+		self._count = 0;
+		self._rows = 0;
+		self.reserve(aspects.length);
+		self._catalogOrder = order;
+		self._catalogAspects = aspects;
+		self._count = order.length;
+		self._placed = 0;
+		self._resumeAt = -1;
+		self._dirty = 0;
+		self._tallest = 0.0f;
+		self._contentHeight = 0.0f;
+		self.clearBand();
+	}
+
+	private void releaseCatalog() {
+		if (self._catalogOrder == null) { return; }
+		self._catalogOrder = null;
+		self._catalogAspects = Array(0);
+		self._count = 0;
+		self._rows = 0;
+		self._placed = 0;
+		self._resumeAt = -1;
+		self._dirty = 0;
+		self.clearBand();
+	}
+
 	/// Sets the item count. New items have unknown aspects; removed items'
 	/// space is given back.
 	///
 	/// @param count the item count, 0 or more
 	public void setCount(int count) {
 		if (count < 0) { throw f"GridLayout count must not be negative, not {count}"; }
+		self.releaseCatalog();
 		self.reserve(count);
 		for (int index = self._count; index < count; index++) { self._aspects[index] = (unsigned short)0; }
 		int from = count < self._count ? count : self._count;
 		self._count = count;
+		if (self._bandEnd > count) { self.clearBand(); }
 		if (self._placed > count) { self._placed = count; }
 		self.markDirty(from);
 	}
@@ -232,9 +294,11 @@ class GridLayout {
 	public void setAspects(Array<unsigned short> aspects, int count = -1) {
 		int used = count < 0 ? aspects.length : count;
 		if (used > aspects.length) { throw f"GridLayout.setAspects: {used} aspects asked for, {aspects.length} given"; }
+		self.releaseCatalog();
 		self.reserve(used);
 		if (used > 0) { self._aspects.copyFrom(0, aspects, 0, used); }
 		self._count = used;
+		self.clearBand();
 		if (self._placed > used) { self._placed = used; }
 		self.markDirty(0);
 	}
@@ -251,10 +315,31 @@ class GridLayout {
 	/// @param encoded the aspect `encodeAspect` made
 	public void setEncodedAspect(int index, unsigned short encoded) {
 		if (index < 0 || index >= self._count) { throw f"GridLayout item {index} is outside 0 to {self._count - 1}"; }
-		if (self._aspects[index] == encoded) { return; }
-		self._aspects[index] = encoded;
+		if (self.encodedAt(index) == encoded) { return; }
+		var order = self._catalogOrder;
+		if (order == null) { self._aspects[index] = encoded; }
+		else { self._catalogAspects[self.catalogItem(index)] = encoded; }
+		/* Keep the old anchor coordinates until updateAround can use them
+		 * to position the replacement band. */
+		if (index >= self._bandFirst && index < self._bandEnd) { self._bandDirty = true; }
 		if (self._arrangement != GRID_UNIFORM) { self.markDirty(index); }
 	}
+
+	/// Reads the same validated catalog ID for layout and worker dispatch.
+	///
+	/// @param index position in the active catalog order
+	/// @returns the source ID for this position
+	/// @throws if the order is missing or either index is out of bounds
+	@alloc(none)
+	public int catalogItem(int index) {
+		var order = self._catalogOrder;
+		int item = order == null ? -1 : order.getOrDefault(index, -1);
+		if (index >= self._count || item < 0 || item >= self._catalogAspects.length) { throw "GridLayout catalog index out of bounds"; }
+		return item;
+	}
+
+	@alloc(none)
+	private unsigned short encodedAt(int index) { return self._catalogOrder == null ? self._aspects[index] : self._catalogAspects[self.catalogItem(index)]; }
 
 	/// The aspect an item is laid out with: its own, or `defaultAspect`.
 	///
@@ -262,7 +347,7 @@ class GridLayout {
 	/// @returns the width over the height
 	@alloc(none)
 	public float aspect(int index) {
-		unsigned short encoded = self._aspects[index];
+		unsigned short encoded = self.encodedAt(index);
 		return encoded == (unsigned short)0 ? self.defaultAspect : (float)encoded / 4096.0f;
 	}
 
@@ -271,7 +356,7 @@ class GridLayout {
 	/// @param index the item
 	/// @returns false while it lays out with the default
 	@alloc(none)
-	public bool hasAspect(int index) { return self._aspects[index] != (unsigned short)0; }
+	public bool hasAspect(int index) { return self.encodedAt(index) != (unsigned short)0; }
 
 	private void markDirty(int index) { if (index < self._dirty) { self._dirty = index; } }
 
@@ -299,6 +384,9 @@ class GridLayout {
 		self._target = wanted;
 		self._gap = spacing;
 		self._configured = true;
+		self.clearBand();
+		self._placed = 0;
+		self._resumeAt = -1;
 		self._dirty = 0;
 	}
 
@@ -328,6 +416,11 @@ class GridLayout {
 	/// @param budget items to place past those two
 	/// @returns how many items were placed
 	public int updateThrough(int item, float bottom, int budget) {
+		self.clearBand();
+		return self.placeThrough(item, bottom, budget);
+	}
+
+	private int placeThrough(int item, float bottom, int budget) {
 		if (!self._configured) { self.configure(self._width, self._target, self._gap); }
 		self._passes++;
 		if (self._arrangement == GRID_UNIFORM) {
@@ -342,9 +435,7 @@ class GridLayout {
 			return 0;
 		}
 		int from = self._dirty < self._count ? self._dirty : self._count;
-		int wanted = self.columnsFor(self._target);
-		if (self._columnBottom.length < wanted) { self._columnBottom = Array(wanted); }
-		int stop = self._arrangement == GRID_JUSTIFIED ? self.justify(from, item, bottom, budget) : self.masonry(from, item, bottom, budget);
+		int stop = self._arrangement == GRID_JUSTIFIED ? self.justify(from, item, bottom, budget, false) : self.masonry(from, item, bottom, budget, false);
 		self._dirty = stop;
 		self._placed = stop;
 		self._laidOut = stop - from;
@@ -353,6 +444,72 @@ class GridLayout {
 			self._contentHeight = self._contentHeight * (float)self._count / (float)stop;
 		}
 		return self._laidOut;
+	}
+
+	@alloc(none)
+	private void clearBand() {
+		self._bandFirst = 0;
+		self._bandEnd = 0;
+		self._bandDirty = false;
+		self._bandOrigin = 0.0f;
+	}
+
+	/// Places the view around an item without first laying out a distant
+	/// prefix. Pass zero as the budget while the size changes. Later calls
+	/// advance the exact layout until it replaces the provisional band.
+	/// Keep the same point on the anchor visible across that change.
+	///
+	/// @param anchor the item to keep in view
+	/// @param radius distance to cover above and below it, including prefetch
+	/// @param budget extra items to place toward the exact layout
+	/// @returns how many items were placed, including the provisional band
+	public int updateAround(int anchor, float radius, int budget) {
+		if (anchor < 0 || anchor >= self._count || self._arrangement == GRID_UNIFORM) { return self.updateThrough(-1, radius, budget); }
+		if (!self._configured) { self.configure(self._width, self._target, self._gap); }
+		int work = 0;
+		if (self._dirty < anchor) {
+			bool covered = !self._bandDirty && anchor >= self._bandFirst && anchor < self._bandEnd && self._y[anchor] >= radius * 0.5f && (self._bandEnd == self._count || self._bandBottom >= self._y[anchor] + self._h[anchor] + radius * 0.5f);
+			if (!covered) { work = self.placeBand(anchor, radius); }
+			if (self._bandEnd > 0 && budget > 0) {
+				work += self.placeThrough(-1, 0.0f, budget);
+				budget = 0;
+			}
+			if (self._bandFirst > self._dirty) {
+				self._laidOut = work;
+				return work;
+			}
+		}
+		self.clearBand();
+		if (self._dirty <= anchor) { work += self.placeThrough(anchor, 0.0f, 0); }
+		if (self._dirty < self._count) { work += self.placeThrough(-1, self._y[anchor] + self._h[anchor] + radius, budget); }
+		self._laidOut = work;
+		return work;
+	}
+
+	/* Start with a screenful of square cells. If short photos leave the
+	 * top uncovered, double the margin. The instance pool bounds either
+	 * side even for extreme aspect ratios. */
+	private int placeBand(int anchor, float radius) {
+		self.clearBand();
+		int margin = ((int)(radius / (self._target + self._gap)) + 3) * (self.columnsFor(self._target) + 1);
+		if (margin > 16384) { margin = 16384; }
+		int work = 0;
+		while (anchor - margin > self._dirty) {
+			int first = anchor - margin;
+			self._passes++;
+			int end = self._arrangement == GRID_JUSTIFIED ? self.justify(first, anchor, radius, 0, true) : self.masonry(first, anchor, radius, 0, true);
+			work += end - first;
+			if (self._y[anchor] >= radius || margin == 16384) {
+				self._bandFirst = first;
+				self._bandEnd = end;
+				float step = (self._y[anchor] - self._gap) / (float)margin;
+				self._bandOrigin = (float)first * step;
+				self._bandHeight += self._bandOrigin + (float)(self._count - end) * step;
+				return work;
+			}
+			margin = margin > 8192 ? 16384 : margin * 2;
+		}
+		return work;
 	}
 
 	/* The row that holds `index`, or the row count when it lies past them. */
@@ -370,29 +527,30 @@ class GridLayout {
 	/* Places rows from the one holding `from` until the stop condition;
 	 * returns the first item not placed. */
 	@alloc(none)
-	private int justify(int from, int through, float bottom, int budget) {
+	private int justify(int from, int through, float bottom, int budget, bool band) {
 		float width = self._width;
 		float gap = self._gap;
 		float target = self._target;
 		/* Restart at the row holding the first changed item. */
 		int row = 0;
-		int start = 0;
+		int start = band ? from : 0;
 		float y = gap;
-		if (from > 0 && self._rows > 0) {
+		if (!band && from > 0 && self._rows > 0) {
 			row = self.rowOfItem(from);
 			if (row < 0) { row = 0; }
 			start = self._rowStart[row];
 			y = self._rowY[row];
 		}
-		if (row == 0) { self._tallest = 0.0f; }
+		float tallest = row == 0 ? 0.0f : self._tallest;
 		int index = start;
 		int enough = from + budget;
-		while (index < self._count) {
+		int limit = band && self._count - through > 16384 ? through + 16384 : self._count;
+		while (index < limit) {
 			if (index > through && y > bottom && index >= enough) { break; }
 			/* Grow the row until its photos at the target height fill the width. */
 			float sum = 0.0f;
 			int end = index;
-			while (end < self._count) {
+			while (end < limit) {
 				sum += self.aspect(end) * target;
 				end++;
 				float spaced = sum + gap * (float)(end - index + 1);
@@ -412,13 +570,24 @@ class GridLayout {
 				self._h[item] = height;
 				x += itemWidth + gap;
 			}
-			if (height > self._tallest) { self._tallest = height; }
-			self._rowStart[row] = index;
-			self._rowY[row] = y;
+			if (height > tallest) { tallest = height; }
+			if (band) {
+				if (index <= through && end > through) { bottom += y + height; }
+			} else {
+				self._rowStart[row] = index;
+				self._rowY[row] = y;
+			}
 			row++;
 			y += height + gap;
 			index = end;
 		}
+		if (band) {
+			self._bandBottom = y;
+			self._bandHeight = y;
+			self._bandTallest = tallest;
+			return index;
+		}
+		self._tallest = tallest;
 		self._rows = row;
 		self._contentHeight = self._count == 0 ? 0.0f : y;
 		return index;
@@ -427,25 +596,24 @@ class GridLayout {
 	/* Places items from `from` until the stop condition; returns the first
 	 * item not placed. */
 	@alloc(none)
-	private int masonry(int from, int through, float bottom, int budget) {
+	private int masonry(int from, int through, float bottom, int budget, bool band) {
 		/* At most 256 columns: the placement loop keeps their bottoms on the stack. */
 		int columns = self.columnsFor(self._target);
 		if (columns > 256) { columns = 256; }
 		float gap = self._gap;
 		float columnWidth = (self._width - gap * (float)(columns + 1)) / (float)columns;
-		if (columns != self._columns || self._columnBottom.length < columns) {
+		if (columns != self._columns) {
 			self._columns = columns;
-			from = 0;
+			if (!band) { from = 0; }
 		}
 		self._cellWidth = columnWidth;
 		bool resumed = from > 0 && from == self._resumeAt;
-		self._resumeAt = -1;
 		/* Column bottoms at `from`: every column's lowest edge so far, kept
 		 * from a pass that stopped there or found again from the items. */
-		if (!resumed) {
+		if (!band && !resumed) {
 			for (int column = 0; column < columns; column++) { self._columnBottom[column] = gap; }
 		}
-		if (!resumed && from > 0) {
+		if (!band && !resumed && from > 0) {
 			for (int item = 0; item < from; item++) {
 				int column = (int)((self._x[item] - gap) / (columnWidth + gap) + 0.5f);
 				float bottom = self._y[item] + self._h[item] + gap;
@@ -462,7 +630,7 @@ class GridLayout {
 		float bottoms[256];
 		int heap[256];
 		for (int column = 0; column < columns; column++) {
-			bottoms[column] = self._columnBottom[column];
+			bottoms[column] = band ? gap : self._columnBottom[column];
 			heap[column] = column;
 		}
 		/* Insertion builds the heap: sift each column up from the end. */
@@ -481,16 +649,17 @@ class GridLayout {
 				}
 			}
 		}
-		float tallest = self._tallest;
+		float tallest = band ? 0.0f : self._tallest;
 		float step = columnWidth + gap;
 		int enough = from + budget;
 		int item = from;
-		while (item < self._count) {
+		int limit = band && self._count - through > 16384 ? through + 16384 : self._count;
+		while (item < limit) {
 			int shortest = heap[0];
 			float lowest = bottoms[shortest];
 			/* The shortest column is below `bottom`, so every later item is too. */
 			if (item > through && lowest > bottom && item >= enough) { break; }
-			unsigned short encoded = self._aspects[item];
+			unsigned short encoded = self.encodedAt(item);
 			float aspect = encoded == (unsigned short)0 ? self.defaultAspect : (float)encoded / 4096.0f;
 			float height = columnWidth / aspect;
 			self._x[item] = gap + (float)shortest * step;
@@ -499,6 +668,7 @@ class GridLayout {
 			self._h[item] = height;
 			if (height > tallest) { tallest = height; }
 			bottoms[shortest] = lowest + height + gap;
+			if (band && item == through) { bottom += bottoms[shortest]; }
 			/* The root grew: sift it down. */
 			int at = 0;
 			while (true) {
@@ -523,14 +693,20 @@ class GridLayout {
 			}
 			item++;
 		}
-		self._tallest = tallest;
-		for (int column = 0; column < columns; column++) { self._columnBottom[column] = bottoms[column]; }
 		float content = gap;
 		for (int column = 0; column < columns; column++) {
-			if (self._columnBottom[column] > content) { content = self._columnBottom[column]; }
+			if (bottoms[column] > content) { content = bottoms[column]; }
 		}
+		if (band) {
+			self._bandBottom = bottoms[heap[0]];
+			self._bandHeight = content;
+			self._bandTallest = tallest;
+			return item;
+		}
+		self._tallest = tallest;
+		for (int column = 0; column < columns; column++) { self._columnBottom[column] = bottoms[column]; }
 		self._contentHeight = self._count == 0 ? 0.0f : content;
-		if (item < self._count) { self._resumeAt = item; }
+		self._resumeAt = item;
 		return item;
 	}
 
@@ -551,7 +727,7 @@ class GridLayout {
 	@alloc(none)
 	public float itemY(int index) {
 		if (self._arrangement == GRID_UNIFORM) { return self._gap + (float)(index / self._columns) * (self._cellHeight + self._gap); }
-		return self._y[index];
+		return self._y[index] + (index >= self._bandFirst && index < self._bandEnd ? self._bandOrigin : 0.0f);
 	}
 
 	/// An item's width.
@@ -583,7 +759,7 @@ class GridLayout {
 			int first = row * self._columns;
 			return first < self._count ? first : self._count;
 		}
-		if (self._arrangement == GRID_JUSTIFIED) {
+		if (self._arrangement == GRID_JUSTIFIED && self._bandEnd == 0) {
 			int low = 0;
 			int high = self._rows;
 			while (low < high) {
@@ -593,9 +769,10 @@ class GridLayout {
 			}
 			return low < self._rows ? self._rowStart[low] : self._placed;
 		}
-		/* Masonry tops never decrease, so every item above top - tallest ends above top. */
-		int index = self.endVisible(top - self._tallest);
-		while (index < self._placed && self._y[index] < top && self._y[index] + self._h[index] <= top) { index++; }
+		/* Tops never decrease, so every item above top - tallest ends above top. */
+		int index = self.endVisible(top - (self._bandEnd > 0 ? self._bandTallest : self._tallest));
+		int end = self.endPlaced;
+		while (index < end && self._y[index] + self._bandOrigin + self._h[index] <= top) { index++; }
 		return index;
 	}
 
@@ -613,11 +790,11 @@ class GridLayout {
 			long long end = (long long)rows * (long long)self._columns;
 			return end < (long long)self._count ? (int)end : self._count;
 		}
-		int low = 0;
-		int high = self._placed;
+		int low = self._bandFirst;
+		int high = self.endPlaced;
 		while (low < high) {
 			int middle = (low + high) / 2;
-			if (self._y[middle] < bottom) { low = middle + 1; } else { high = middle; }
+			if (self._y[middle] + self._bandOrigin < bottom) { low = middle + 1; } else { high = middle; }
 		}
 		return low;
 	}

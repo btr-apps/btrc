@@ -6,7 +6,7 @@ plan and runs it into an offscreen 3840x2160 target at scale 2 over 300,
 
 - fling: kinetic scrolling at 12,000 points per second, turning at each end;
   per-frame CPU (update, and the whole recorded frame) and GPU time, uncapped
-  frames per second, frames over the 8.33 ms budget of 120 Hz, and how long
+  frames per second, CPU and GPU samples over the 8.33 ms budget, and how long
   items entering the view wait for their coarse and display tiers.
 - pinch: a zoom sweep from 180 pt cells to 40, up to 600 and back.
 - cold: device open, time to the first usable frame, and time until every
@@ -17,11 +17,15 @@ plan and runs it into an offscreen 3840x2160 target at scale 2 over 300,
 - layout: justified and masonry passes, reflow, append, resize sweep.
 
 Usage: python3 tests/benchmarks/ui/run_thumbnail_grid.py [--compiler btrcpy|btrcc]
-       [--sizes 300,10000,100000] [--frames 1500] [--paced] [--json PATH]
+       [--sizes 300,10000,100000] [--frames 1500] [--paced] [--phases] [--json PATH]
        [--build-only PATH | --executable PATH]
 
 --build-only links the benchmark and exits, so a shared build lock is held
 only while it links; --executable then runs that build.
+
+--phases times the slowest frame's update, recording and submission in
+nanoseconds, with the frame thread's CPU time alongside elapsed time. The
+fence wait maximum is separate. Offscreen timings cannot measure display drops.
 
 Exits 1 when update() allocates in a steady-state frame.
 """
@@ -39,7 +43,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
-from src.runtime.link_plan.native_plan import NativePlanBuilder  # noqa: E402
+from src.runtime.link_plan.native_plan import NativePlanBuilder
 
 PROGRAM = REPO / "tests" / "native" / "thumbnail_grid" / "ThumbnailGridBench.btrc"
 RUN_TIMEOUT = 600
@@ -52,7 +56,11 @@ def build(compiler: str, directory: Path) -> Path:
     executable = directory / "bench"
     # A fresh checkout has no bin/btrcpy until `make build`; the module is the same compiler.
     wrapper = REPO / "bin" / compiler
-    command = [str(wrapper)] if compiler == "btrcc" or wrapper.exists() else [sys.executable, "-m", "src.compiler.python.main"]
+    command = (
+        [str(wrapper)]
+        if compiler == "btrcc" or wrapper.exists()
+        else [sys.executable, "-m", "src.compiler.python.main"]
+    )
     transpiled = subprocess.run(
         [*command, str(PROGRAM), "-o", str(generated), "--emit-link-plan", str(plan)],
         cwd=REPO,
@@ -101,12 +109,15 @@ def main() -> int:
     parser.add_argument("--sizes", default="300,10000,100000")
     parser.add_argument("--frames", type=int, default=1500)
     parser.add_argument("--paced", action="store_true", help="pace frames at 120 Hz instead of uncapped")
+    parser.add_argument("--phases", action="store_true", help="time each phase of the slowest frame")
     parser.add_argument("--json", type=Path)
     parser.add_argument("--executable", type=Path, help="run this benchmark build instead of building one")
     parser.add_argument("--build-only", type=Path, help="build the benchmark to this path and exit")
     arguments = parser.parse_args()
     sizes = [int(size) for size in arguments.sizes.split(",")]
     pacing = ["paced"] if arguments.paced else []
+    if arguments.phases:
+        pacing.append("phases")
     results: dict[str, list[dict[str, str]]] = {}
     if arguments.build_only:
         arguments.build_only.parent.mkdir(parents=True, exist_ok=True)
@@ -131,21 +142,66 @@ def main() -> int:
             for row in run(executable, "layout", str(size), "0", arrangement)
         ]
     frame_columns = [
-        "items", "arrangement", "fps", "cpu_update_p50", "cpu_update_p99", "cpu_frame_p50", "cpu_frame_p99", "thread_cpu_p50", "thread_cpu_p99",
-        "gpu_p50", "gpu_p99", "gpu_max", "over_8_33ms", "placeholder_pct", "display_pct",
-        "coarse_latency_p95", "display_latency_p50", "display_latency_p95", "tile_mb", "scratch_mb", "ring_mb", "rss_mb",
-    ]  # fmt: skip
+        "items",
+        "arrangement",
+        "fps",
+        "cpu_update_p50",
+        "cpu_update_p99",
+        "cpu_frame_p50",
+        "cpu_frame_p99",
+        "thread_cpu_p50",
+        "thread_cpu_p99",
+        "gpu_p50",
+        "gpu_p99",
+        "gpu_max",
+        "over_8_33ms",
+        "placeholder_pct",
+        "display_pct",
+        "coarse_latency_p95",
+        "display_latency_p50",
+        "display_latency_p95",
+        "tile_mb",
+        "scratch_mb",
+        "ring_mb",
+        "rss_mb",
+    ]
     host = f"{platform.node()} {platform.system()} {platform.machine()}"
     print(f"## ThumbnailGrid on {host}, 3840x2160 at scale 2, {'paced at 120 Hz' if arguments.paced else 'uncapped'}\n")
     print("Times in ms. Latency is from an item entering the view to its tier drawing.\n")
     print(table("Fling at 12,000 pt/s", results["fling"], frame_columns))
     print(table("Pinch-zoom sweep", results["pinch"], frame_columns))
+    if arguments.phases:
+        phases = [
+            "scenario",
+            "items",
+            "arrangement",
+            "slow_frame",
+            "slow_wall_ns",
+            "slow_update_ns",
+            "slow_record_ns",
+            "slow_submit_ns",
+            "slow_thread_update_ns",
+            "slow_thread_record_ns",
+            "slow_thread_submit_ns",
+            "max_fence_wait_ns",
+            "wall_over_1ms",
+            "thread_over_1ms",
+            "gpu_over_1ms",
+        ]
+        print(table("Slowest frame in each run", results["fling"] + results["pinch"], phases))
     print(
         table(
             "Cold start",
             results["cold"],
-            ["items", "device_open_ms", "first_frame_ms", "launch_to_interactive_ms", "coarse_resident_ms",
-             "display_resident_ms", "visible"],  # fmt: skip
+            [
+                "items",
+                "device_open_ms",
+                "first_frame_ms",
+                "launch_to_interactive_ms",
+                "coarse_resident_ms",
+                "display_resident_ms",
+                "visible",
+            ],
         )
     )
     print(
@@ -160,16 +216,33 @@ def main() -> int:
         table(
             "Allocator calls per frame",
             alloc_rows,
-            ["items", "probe", "update_allocs_per_frame", "update_allocs_all_threads_per_frame",
-             "full_frame_allocs_per_frame"],  # fmt: skip
+            [
+                "items",
+                "probe",
+                "update_allocs_per_frame",
+                "update_allocs_all_threads_per_frame",
+                "full_frame_allocs_per_frame",
+            ],
         )
     )
     print(
         table(
             "Layout",
             results["layout"],
-            ["items", "arrangement", "full_ms", "reflow_ms", "reflowed_items", "anchor_stable", "append_1000_ms",
-             "resize_p50_ms", "resize_max_ms", "resize_frame_p50_ms", "resize_frame_max_ms"],  # fmt: skip
+            [
+                "items",
+                "arrangement",
+                "full_ms",
+                "reflow_ms",
+                "reflowed_items",
+                "anchor_stable",
+                "append_1000_ms",
+                "resize_p50_ms",
+                "resize_max_ms",
+                "resize_frame_p50_ms",
+                "resize_frame_max_ms",
+                "resize_frame_max_items",
+            ],
         )
     )
     if arguments.json:

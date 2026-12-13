@@ -214,6 +214,52 @@ class JPEG {
 		return reader.decodeScaled(maxEdge);
 	}
 
+	/// Decodes into a reusable destination. Exact DCT sizes are rasterized
+	/// directly. Other sizes use the smallest adequate DCT raster and a
+	/// filtered resize. Orientation remains as stored.
+	///
+	/// @param bytes the JPEG
+	/// @param destination the output dimensions and storage
+	/// @param maxPixels limit on the original image, before reduction
+	/// @param pool optional quantization buffer pool for this worker
+	/// @param scratch optional worker arena for coefficient and sample planes
+	/// @param preferEmbedded whether a matching EXIF JPEG preview may substitute for the original
+	/// @param maxPlaneBytes optional limit on the sum of the padded coefficients,
+	/// reconstructed samples and any intermediate RGBA8 raster. Zero leaves
+	/// the pixel limit in force. Excludes destination, metadata and input.
+	/// @throws a decode error, or an invalid or empty destination
+	@blocking(compute)
+	class void decodeInto(Bytes bytes, Image destination, int maxPixels = 64000000, BufferPool? pool = null, Arena? scratch = null, bool preferEmbedded = false, long long maxPlaneBytes = 0LL) {
+		if (bytes == null || maxPixels <= 0 || maxPlaneBytes < 0LL) { throw "Invalid JPEG decode request"; }
+		if (destination == null || destination.isEmpty()) { throw "JPEG destination is empty"; }
+		int edge = destination.width > destination.height ? destination.width : destination.height;
+		if (preferEmbedded && edge <= 512) {
+			var header = JPEGHeader.inspect(bytes);
+			if (!Image.validDimensions(header.width, header.height) || header.width > maxPixels / header.height) { throw "JPEG exceeds pixel limit"; }
+			var preview = header.embeddedThumbnail(bytes);
+			if (preview != null) {
+				try {
+					var small = JPEGHeader.inspect(preview);
+					int w = small.orientation >= 5 ? small.height : small.width;
+					int h = small.orientation >= 5 ? small.width : small.height;
+					int sw = header.orientation >= 5 ? header.height : header.width;
+					int sh = header.orientation >= 5 ? header.width : header.height;
+					long long delta = (long long)w * sh - (long long)h * sw;
+					if (delta < 0LL) { delta = -delta; }
+					if (w >= destination.width && h >= destination.height && w <= sw && h <= sh && delta <= (long long)(sw > sh ? sw : sh)) {
+						JPEG.decodeInto(preview, destination, maxPixels, pool, scratch, false, maxPlaneBytes);
+						return;
+					}
+				} catch (string invalidPreview) {
+					/* The optional embedded stream may be damaged independently. */
+				}
+			}
+		}
+		var reader = JPEGReader(bytes, maxPixels, pool, scratch);
+		var decoded = reader.decodeScaled(edge, destination, maxPlaneBytes);
+		if (decoded != destination) { decoded.resizeInto(destination); }
+	}
+
 	/// Decodes sequential, progressive or arithmetic 8-bit JPEG entropy streams into quantized zig-zag DCT blocks, without the CPU inverse transform or color conversion.
 	/// A JPEG decoded to quantized DCT blocks, one `JPEGDctComponent` per color component.
 	@blocking(compute)
@@ -327,6 +373,8 @@ class JPEGHeader {
 	/// The ICC profile's `APP2` segments in file order, each one's whole payload
 	/// from "ICC_PROFILE" on; empty unless the frame has three components.
 	public Vector<Bytes> colorProfile = [];
+	private int _exifStart = 0;
+	private int _exifEnd = 0;
 
 	/// Makes a header from the stored dimensions and an orientation, swapping the
 	/// dimensions for orientations 5 to 8.
@@ -336,6 +384,45 @@ class JPEGHeader {
 		self.orientation = orientation;
 		self.width = orientation >= 5 ? storedHeight : storedWidth;
 		self.height = orientation >= 5 ? storedWidth : storedHeight;
+	}
+
+	/// Extracts a JPEG preview from EXIF IFD1. Every offset and byte count
+	/// must fit the APP1 segment in the file this header came from.
+	///
+	/// @param bytes the original JPEG passed to `inspect`
+	/// @returns the embedded JPEG or null if absent, unsupported or malformed
+	public Bytes? embeddedThumbnail(Bytes bytes) {
+		int base = self._exifStart;
+		int end = self._exifEnd;
+		if (base == 0 || end > bytes.length || end - base < 14) { return null; }
+		bool little = bytes.readU32BE(base) == 0x49492a00;
+		if (!little && bytes.readU32BE(base) != 0x4d4d002a) { return null; }
+		int offset = base + 4;
+		int start = 0;
+		int length = 0;
+		for (int directory = 0; directory < 2; directory++) {
+			unsigned int relative = little ? bytes.readU32LE(offset) : bytes.readU32BE(offset);
+			if (relative < 8u || relative > (unsigned int)(end - base - 2)) { return null; }
+			int pos = base + (int)relative;
+			int count = little ? bytes.readU16LE(pos) : bytes.readU16BE(pos);
+			pos += 2;
+			if (count > (end - pos - 4) / 12 || end - pos < 4) { return null; }
+			offset = pos + count * 12;
+			if (directory == 0) { continue; }
+			for (int i = 0; i < count; i++) {
+				int entry = pos + i * 12;
+				int tag = little ? bytes.readU16LE(entry) : bytes.readU16BE(entry);
+				if (tag != 0x201 && tag != 0x202) { continue; }
+				int type = little ? bytes.readU16LE(entry + 2) : bytes.readU16BE(entry + 2);
+				unsigned int n = little ? bytes.readU32LE(entry + 4) : bytes.readU32BE(entry + 4);
+				unsigned int value = little ? bytes.readU32LE(entry + 8) : bytes.readU32BE(entry + 8);
+				if (type != 4 || n != 1u || value > (unsigned int)(end - base)) { return null; }
+				if (tag == 0x201) { start = base + (int)value; }
+				else { length = (int)value; }
+			}
+		}
+		if (start < offset + 4 || length < 4 || length > end - start || bytes.readU16BE(start) != 0xffd8 || bytes.readU16BE(start + length - 2) != 0xffd9) { return null; }
+		return bytes.slice(start, start + length);
 	}
 
 	/// Reads the orientation tag from the payload of an `APP1` segment.
@@ -385,6 +472,8 @@ class JPEGHeader {
 		var width = 0;
 		var height = 0;
 		var components = 0;
+		int exifStart = 0;
+		int exifEnd = 0;
 		Vector<Bytes> profile = [];
 		while (cursor < bytes.length && bytes.get(cursor) == 255) {
 			while (cursor < bytes.length && bytes.get(cursor) == 255) { cursor++; }
@@ -394,7 +483,13 @@ class JPEGHeader {
 			if (marker == 0xda || marker == 0xd9) { break; }
 			var size = bytes.readU16BE(cursor);
 			if (size < 2 || size > bytes.length - cursor) { throw "Invalid JPEG segment length"; }
-			if (marker == 0xe1 && orientation == 1) { orientation = JPEGHeader.exifOrientation(bytes, cursor + 2, cursor + size); }
+			if (marker == 0xe1 && size >= 16 && bytes.readU32BE(cursor + 2) == 0x45786966 && bytes.readU16BE(cursor + 6) == 0) {
+				if (orientation == 1) { orientation = JPEGHeader.exifOrientation(bytes, cursor + 2, cursor + size); }
+				if (exifStart == 0) {
+					exifStart = cursor + 8;
+					exifEnd = cursor + size;
+				}
+			}
 			if (marker == 0xe2 && size >= 16 && bytes.readU32BE(cursor + 2) == 0x4943435f && bytes.readU32BE(cursor + 6) == 0x50524f46 && bytes.readU32BE(cursor + 10) == 0x494c4500) {
 				if (profile.length >= 255) { throw "Too many JPEG color profile segments"; }
 				profile.push(bytes.slice(cursor + 2, cursor + size));
@@ -408,6 +503,8 @@ class JPEGHeader {
 		}
 		if (width == 0 || height == 0) { throw "Missing JPEG dimensions"; }
 		var header = JPEGHeader(width, height, orientation);
+		header._exifStart = exifStart;
+		header._exifEnd = exifEnd;
 		if (components == 3) { header.colorProfile = profile; }
 		return header;
 	}

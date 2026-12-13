@@ -57,8 +57,15 @@
 //! ```
 
 import Library.Core.Collections.Array;
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
 import Library.Core.Commands;
+import Library.Core.Math;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPURenderPass;
 import Library.GPU.GPUSurfaceRenderer;
+import Library.GPU.GPUTexture;
+import Library.UI.Collections.GridLayout;
 import Library.UI.Collections.ThumbnailGrid;
 import Library.UI.Collections.ThumbnailGridCommands;
 import Library.UI.Collections.ThumbnailSource;
@@ -69,6 +76,9 @@ import Library.UI.Native.App;
 import Library.UI.Native.IGPUView;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWindow;
+import Library.UI.Native.ImageGallery;
+import Library.UI.Native.ImageGrid;
+import Library.UI.Native.ImageTileCache;
 import Library.UI.Native.UITelemetry;
 
 /// Names items for assistive technology.
@@ -78,6 +88,255 @@ interface IThumbnailLabels {
 	/// @param item the item
 	/// @returns the label
 	string thumbnailLabel(int item);
+}
+
+/// Adapts a gallery's decoder to a worker tile. The job already holds the
+/// catalog index, so workers never inspect a changing search result.
+class GalleryThumbnailSource implements IThumbnailSource {
+	private IImageGridSource _source;
+
+	/// Uses the gallery's source for all thumbnail tiers.
+	///
+	/// @param source the gallery source
+	public GalleryThumbnailSource(IImageGridSource source) { self._source = source; }
+
+	/// Decodes a catalog item into the requested tier.
+	///
+	/// @param item the source index
+	/// @param tile the worker's destination
+	/// @returns whether a picture was available
+	public bool drawThumbnail(int item, ThumbnailTile tile) {
+		var image = self._source.decodeItem(item, tile.edge);
+		if (image.isEmpty()) { return false; }
+		tile.writeImage(image);
+		return true;
+	}
+}
+
+/// The gallery owns the window, gestures and viewer. Its grid delegates
+/// layout, streaming and the base draw here, all in physical pixels.
+class GalleryThumbnailContent implements IImageGridContent, IImageGridOrderBinding {
+	private ThumbnailGridOptions _options;
+	private ThumbnailGrid? _grid = null;
+	private IImageGridSource? _source = null;
+	private Map<int, int> _positions = {};
+	private Array<int> _order;
+	private ImageVisibleOrder? _prepared = null;
+	private Array<unsigned short> _catalogAspects;
+	private int _nextAspect = 0;
+	private Vector<ImageGridTileRect> _rects = [];
+	private bool _busy = false;
+
+	/// Records the pool and worker limits for the first GPU frame.
+	///
+	/// @param options thumbnail settings
+	public GalleryThumbnailContent(ThumbnailGridOptions options) {
+		self._options = options;
+		self._order = Array(0);
+		self._catalogAspects = Array(0);
+	}
+
+	/// Creates the pools on the gallery's GPU device.
+	public void open(GPUDevice device, GPUTextureFormat format, IImageGridSource source) {
+		var grid = ThumbnailGrid(device, format, GalleryThumbnailSource(source), self._options);
+		self._grid = grid;
+		self._source = source;
+		self._catalogAspects = Array(source.itemCount());
+		self._rects.reserve(grid.visibleCapacity);
+		for (int i = 0; i < grid.visibleCapacity; i++) { self._rects.push(ImageGridTileRect(-1, 0.0f, 0.0f, 0.0f, 0.0f)); }
+	}
+
+	/// Takes a snapshot of the catalog indices and aspects on the UI thread.
+	public void setOrder(Vector<int> order, Map<int, int> positions) {
+		var grid = self._grid;
+		var source = self._source;
+		if (grid == null || source == null) { return; }
+		Array<int> indices = Array(order.length);
+		Array<unsigned short> aspects = Array(order.length);
+		int count = source.itemCount();
+		for (int i = 0; i < order.length; i++) {
+			int item = order.get(i);
+			if (item < 0 || item >= count) { throw f"Gallery source index {item} is outside the catalog"; }
+			indices[i] = item;
+			aspects[i] = GridLayout.encodeAspect(source.itemAspectRatio(item));
+		}
+		self._prepared = null;
+		self._positions = positions;
+		self._order = indices;
+		grid.setSourceOrder(indices, aspects);
+		self._busy = true;
+	}
+
+	/// Installs an already validated order. All decoders still receive the
+	/// source index captured when their job was submitted.
+	public void setPreparedOrder(ImageVisibleOrder order) {
+		var grid = self._grid;
+		var source = self._source;
+		if (grid == null || source == null) { return; }
+		if (!order.complete || order.catalogCount != source.itemCount()) { throw "Gallery order does not match the catalog"; }
+		if (self._catalogAspects.length != order.catalogCount) { self._catalogAspects = Array(order.catalogCount); }
+		self._prepared = order;
+		self._nextAspect = 0;
+		grid.setCatalogOrder(order.items(), self._catalogAspects);
+		self._busy = true;
+	}
+
+	private int positionOf(int item) {
+		var prepared = self._prepared;
+		return prepared != null ? prepared.positionOf(item) : self._positions.getOrDefault(item, -1);
+	}
+
+	/* Fetch missing measurements on the owner in bounded slices. Keep
+	 * distant jumps independent of the exact prefix. Visible tiles still
+	 * refresh their measurements as higher-resolution images arrive. */
+	private int measure(ThumbnailGrid grid, IImageGridSource source, int first, int budget) {
+		var prepared = self._prepared;
+		if (prepared == null) { return first; }
+		var order = prepared.items();
+		int pos = first;
+		for (int i = 0; i < budget && pos < order.length; i++) {
+			if (!grid.layout.hasAspect(pos)) { grid.layout.setAspect(pos, source.itemAspectRatio(order.get(pos))); }
+			pos++;
+		}
+		return pos;
+	}
+
+	/// Evicts only the changed source index if it is in the current order.
+	public void invalidateItem(int itemIndex) {
+		var grid = self._grid;
+		var source = self._source;
+		int pos = self.positionOf(itemIndex);
+		if (grid == null || source == null) { return; }
+		if (pos < 0) {
+			if (itemIndex >= 0 && itemIndex < self._catalogAspects.length) { self._catalogAspects[itemIndex] = (unsigned short)0; }
+			return;
+		}
+		grid.invalidateItem(pos);
+		grid.layout.setAspect(pos, source.itemAspectRatio(itemIndex));
+		self._busy = true;
+	}
+
+	private void place(ThumbnailGrid grid, ImageGrid owner, float width, float height, int pos) {
+		var layout = grid.layout;
+		layout.setArrangement(owner.layout == IMAGE_GRID_FIXED ? GRID_UNIFORM : (owner.layout == IMAGE_GRID_JUSTIFIED ? GRID_JUSTIFIED : GRID_MASONRY));
+		layout.cellAspect = owner.cellAspect > 0.1f ? 1.0f / owner.cellAspect : 1.0f;
+		layout.configure(width, owner.targetTileSize, owner.gap);
+		var source = self._source;
+		if (pos >= 0 && source != null && owner.layout != IMAGE_GRID_FIXED) { self.measure(grid, source, pos > 256 ? pos - 256 : 0, 512); }
+		grid.placeViewport(width, height, owner.scrollY, pos);
+		owner.scrollY = (float)grid.offset;
+	}
+
+	/// Keeps a surviving tile centered at its old screen coordinate.
+	public void anchorPreparedItem(ImageGrid grid, int itemIndex, float centerY, float width, float height) {
+		var tiles = self._grid;
+		int pos = self.positionOf(itemIndex);
+		if (tiles == null || pos < 0 || width <= 1.0f || height <= 1.0f) { return; }
+		self.place(tiles, grid, width, height, pos);
+		var layout = tiles.layout;
+		float y = layout.itemY(pos) + layout.itemHeight(pos) * 0.5f - centerY;
+		float maximum = layout.contentHeight - height;
+		if (y > maximum) { y = maximum; }
+		grid.scrollY = y > 0.0f ? y : 0.0f;
+	}
+
+	/// Returns the current scroll limit, including provisional estimates.
+	public float maxScrollY(ImageGrid grid, float width, float height) {
+		var tiles = self._grid;
+		if (tiles == null) { return 0.0f; }
+		self.place(tiles, grid, width, height, -1);
+		float maximum = tiles.layout.contentHeight - height;
+		return maximum > 0.0f ? maximum : 0.0f;
+	}
+
+	/// Finds a source item even when it lies outside the current viewport.
+	public ImageGridTileRect? screenRect(ImageGrid grid, int itemIndex, float width, float height) {
+		var tiles = self._grid;
+		int pos = self.positionOf(itemIndex);
+		if (tiles == null || pos < 0) { return null; }
+		self.place(tiles, grid, width, height, pos);
+		var layout = tiles.layout;
+		return ImageGridTileRect(itemIndex, layout.itemX(pos), layout.itemY(pos) - grid.scrollY, layout.itemWidth(pos), layout.itemHeight(pos));
+	}
+
+	/// Updates the visible rectangles and decorations for one draw.
+	public int prepare(ImageGrid grid, float width, float height) {
+		var tiles = self._grid;
+		var source = self._source;
+		var rects = grid.lastVisibleRects;
+		rects.clear();
+		if (tiles == null || source == null || width <= 1.0f || height <= 1.0f) { return 0; }
+		var prepared = self._prepared;
+		if (prepared != null && grid.layout != IMAGE_GRID_FIXED) {
+			int budget = self._options.layoutItemsPerFrame;
+			if (budget < 1) { budget = 1; }
+			if (budget > 1024) { budget = 1024; }
+			self._nextAspect = self.measure(tiles, source, self._nextAspect, budget);
+		}
+		self.place(tiles, grid, width, height, -1);
+		tiles.shape = grid.shape;
+		tiles.cornerRadius = grid.cornerRadiusPx;
+		tiles.contain = grid.fit == IMAGE_FIT_CONTAIN;
+		self._busy = tiles.update();
+		grid.scrollY = (float)tiles.offset;
+		rects.reserve(tiles.visibleCapacity);
+		for (int i = 0; i < tiles.visibleCount; i++) {
+			var tile = tiles.instanceAt(i);
+			int item = prepared == null ? self._order[tile.position] : prepared.items().get(tile.position);
+			var rect = self._rects.get(i);
+			rect.itemIndex = item;
+			rect.x = tile.rect.x;
+			rect.y = tile.rect.y;
+			rect.width = tile.rect.z;
+			rect.height = tile.rect.w;
+			rects.push(rect);
+			tiles.decorate(i, grid.selectedItemIndex == item, grid.hoveredItemIndex == item, source.itemDimmed(item), source.itemFlagged(item));
+			float aspect = source.itemAspectRatio(item);
+			if (tile.stage > 0 && !source.itemHasKnownAspectRatio(item)) {
+				float measured = tiles.residentAspect(tile.position);
+				if (measured > 0.05f && Math.fabs(measured - aspect) > 0.005f) {
+					source.onAspectRatioResolved(item, measured);
+					aspect = measured;
+				}
+			}
+			tiles.layout.setAspect(tile.position, aspect);
+		}
+		return rects.length;
+	}
+
+	/// Draws the base layer before the gallery records its overlays.
+	public void draw(GPURenderPass pass, GPUTextureFormat format) {
+		var grid = self._grid;
+		if (grid != null) { grid.drawInto(pass, format); }
+	}
+
+	/// Whether the gallery should request another grid frame.
+	public bool needsFrame() {
+		var grid = self._grid;
+		return grid != null && (self._busy || grid.isBusy);
+	}
+
+	/// How many visible tiles have pixels.
+	public int visibleResident() {
+		var grid = self._grid;
+		return grid == null ? 0 : grid.visibleResident(0);
+	}
+
+	/// The number of uncollected worker jobs.
+	public int pendingCount() {
+		var grid = self._grid;
+		return grid == null ? 0 : grid.pendingCount;
+	}
+
+	/// Joins the workers and releases the gallery's pools.
+	public void close() {
+		var grid = self._grid;
+		if (grid != null) { grid.close(); }
+		self._grid = null;
+		self._source = null;
+		self._prepared = null;
+		self._rects.clear();
+	}
 }
 
 /// A thumbnail grid that fills a GPU view in a native window.
@@ -93,6 +352,7 @@ class ThumbnailGridView implements IWindowDisplayFrameHandler, IViewPointerHandl
 	private int _count = 0;
 	private Array<unsigned short>? _aspects = null;
 	private bool _closed = false;
+	private bool _retryClose = false;
 	private bool _linkActive = false;
 	private bool _uncapped = false;
 	private bool _dirty = true;
@@ -111,6 +371,18 @@ class ThumbnailGridView implements IWindowDisplayFrameHandler, IViewPointerHandl
 	public Float4 background = Float4(0.06f, 0.06f, 0.07f, 1.0f);
 	/// Frames presented.
 	public long long frames = 0LL;
+
+	/// Uses a fixed-pool grid in an existing gallery. Call once before its
+	/// first frame. The gallery remains the only owner of input, display
+	/// frames, setup, overlay and viewer callbacks.
+	///
+	/// @param gallery the native gallery
+	/// @param options pool and scheduler settings, or null for the defaults
+	class void attachToGallery(ImageGallery gallery, ThumbnailGridOptions? options = null) {
+		var settings = options ?? ThumbnailGridOptions();
+		var content = GalleryThumbnailContent(settings);
+		gallery.setGridContent(content, content);
+	}
 
 	/// Hosts a grid in `view`, which `window` shows, and starts receiving
 	/// its display frames and input. The registrations belong to the
@@ -158,6 +430,7 @@ class ThumbnailGridView implements IWindowDisplayFrameHandler, IViewPointerHandl
 	///
 	/// @param count the number of items
 	public void setCount(int count) {
+		if (self._count != count) { self._aspects = null; }
 		self._count = count;
 		var grid = self._grid;
 		if (grid != null) { grid.setCount(count); }
@@ -169,6 +442,7 @@ class ThumbnailGridView implements IWindowDisplayFrameHandler, IViewPointerHandl
 	///
 	/// @param aspects one per item
 	public void setAspects(Array<unsigned short> aspects) {
+		self._count = aspects.length;
 		self._aspects = aspects;
 		var grid = self._grid;
 		if (grid != null) { grid.setAspects(aspects); }
@@ -196,15 +470,22 @@ class ThumbnailGridView implements IWindowDisplayFrameHandler, IViewPointerHandl
 
 	/// Stops drawing, closes the grid and removes the accessibility
 	/// elements. The window's scope ends the registrations.
+	/// If a worker cannot join, retry close before dropping the view.
 	public void close() {
-		if (self._closed) { return; }
+		if (self._closed && !self._retryClose) { return; }
 		self._closed = true;
-		var bridge = self._bridge;
-		if (bridge != null) { bridge.close(); }
-		self._bridge = null;
-		var grid = self._grid;
-		if (grid != null) { grid.close(); }
-		self._grid = null;
+		self._retryClose = false;
+		try {
+			var bridge = self._bridge;
+			if (bridge != null) { bridge.close(); }
+			self._bridge = null;
+			var grid = self._grid;
+			if (grid != null) { grid.close(); }
+			self._grid = null;
+		} catch (string error) {
+			self._retryClose = true;
+			throw error;
+		}
 	}
 
 	/* ---- frames ---- */
@@ -239,7 +520,7 @@ class ThumbnailGridView implements IWindowDisplayFrameHandler, IViewPointerHandl
 		}
 		var target = self._view.frameRenderer();
 		long long recordStart = MonotonicClock.nanoseconds();
-		grid.draw(target.pass());
+		grid.drawInto(target.pass(), target.format());
 		long long recorded = MonotonicClock.nanoseconds() - recordStart;
 		if (!target.present()) { throw target.error(); }
 		self.frames++;

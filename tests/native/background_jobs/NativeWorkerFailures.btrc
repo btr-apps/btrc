@@ -4,7 +4,8 @@
  * failures leave nothing retained or allow a join retry. */
 import Library.Testing.Expect;
 import Library.System.Concurrency.NativeWorker;
-
+import Library.System.Concurrency.TaskScheduler;
+import Library.System.Concurrency.WakeSignal;
 
 /* job_fault_* and ThreadFault come from NativeThreadFaultControl.h,
  * which the harness binds through [[native.bindings]]. */
@@ -82,12 +83,98 @@ void joinRetry() {
 	job_fault_reset();
 }
 
+class JoinGate {
+	public WakeSignal entered = WakeSignal();
+	public WakeSignal resume = WakeSignal();
+	public Atomic<int> finished;
+
+	public JoinGate() { self.finished.init(0); }
+}
+
+class HeldTask implements ITaskHandler {
+	private JoinGate gate;
+
+	public HeldTask(JoinGate gate) { self.gate = gate; }
+
+	public int runTask(long long subject, int argument, int worker) {
+		self.gate.entered.notify();
+		if (!self.gate.resume.parkFor(0, 10000)) { return -1; }
+		self.gate.finished.fetchAdd(1, MemoryOrder.RELEASE);
+		return 0;
+	}
+
+	public void __del__() { job_fault_dispose(); }
+}
+
+void failSchedulerJoin(TaskScheduler scheduler, int call) {
+	job_fault_at(FAULT_JOIN, call);
+	bool failed = false;
+	try { scheduler.close(); } catch (string error) { failed = error == "TaskScheduler worker join failed. Retry close"; }
+	Expect.isTrue(failed && job_fault_live_threads() == 1);
+	Expect.isTrue(job_fault_calls(FAULT_MUTEX_DESTROY) == 0 && job_fault_calls(FAULT_COND_DESTROY) == 0);
+	Expect.isTrue(job_fault_disposals() == 0);
+}
+
+void schedulerRetry(bool shared) {
+	job_fault_reset();
+	var gate = JoinGate();
+	var scheduler = TaskScheduler(1, 2, 8, 1, shared);
+	int client = scheduler.addClient(HeldTask(gate));
+	/* No worker references this second handler. Early table teardown
+	 * would destroy it immediately, even while the first task is held. */
+	scheduler.addClient(HeldTask(gate));
+	int running = scheduler.submit(client, TASK_VISIBLE, 0.0, 0LL, 0);
+	int pending = scheduler.submit(client, TASK_VISIBLE, 1.0, 1LL, 0);
+	Expect.isTrue(running >= 0 && pending >= 0 && scheduler.pump() == 1);
+	Expect.isTrue(gate.entered.parkFor(0, 5000));
+	int generation = scheduler.generation(client);
+	/* The first join targets the blocked CPU worker. Both idle IO
+	 * workers can still join. Retry only the outstanding handle. */
+	failSchedulerJoin(scheduler, 1);
+	Expect.isTrue(job_fault_calls(FAULT_JOIN) == 3);
+	Expect.isTrue(scheduler.generation(client) == generation && scheduler.taskGeneration(running) == generation);
+	Expect.isTrue(!scheduler.isCurrent(running) && !scheduler.isPending(pending));
+	Expect.isTrue(scheduler.submit(client, TASK_VISIBLE, 0.0, 2LL, 0) < 0);
+	Expect.isTrue(scheduler.pump() == 0 && scheduler.poll(client).task < 0 && scheduler.cancel(client) < 0);
+	bool busy = false;
+	try { scheduler.removeClient(client); } catch (string error) { busy = error == "Retry TaskScheduler.close before releasing clients"; }
+	Expect.isTrue(busy && job_fault_disposals() == 0);
+	failSchedulerJoin(scheduler, 4);
+	Expect.isTrue(job_fault_calls(FAULT_JOIN) == 4);
+	gate.resume.notify();
+	scheduler.close();
+	Expect.isTrue(gate.finished.load(MemoryOrder.ACQUIRE) == 1);
+	Expect.isTrue(job_fault_live_threads() == 0 && job_fault_disposals() == 2);
+	Expect.isTrue(job_fault_calls(FAULT_JOIN) == 5);
+	Expect.isTrue(scheduler.generation(client) < 0 && !scheduler.isCurrent(running));
+	scheduler.removeClient(client);
+	Expect.isTrue(scheduler.submit(client, TASK_VISIBLE, 0.0, 3LL, 0) < 0 && scheduler.pump() == 0);
+	scheduler.close();
+	Expect.isTrue(job_fault_calls(FAULT_JOIN) == 5 && job_fault_disposals() == 2);
+	gate.entered.close();
+	gate.resume.close();
+	job_fault_reset();
+}
+
+void partialSchedulerStartup() {
+	job_fault_reset();
+	job_fault_at(FAULT_CREATE, 3);
+	job_fault_at(FAULT_JOIN, 1);
+	bool failed = false;
+	try { TaskScheduler(2, 1, 8, 1); } catch (string error) { failed = error == "TaskScheduler cannot start worker 2"; }
+	Expect.isTrue(failed && job_fault_live_threads() == 0 && job_fault_calls(FAULT_JOIN) == 3);
+	job_fault_reset();
+}
+
 int main() {
 	runsOnce(0, false, false);
 	runsOnce(3, false, true);
 	runsOnce(0, true, true);
 	createFailure();
 	joinRetry();
+	schedulerRetry(false);
+	schedulerRetry(true);
+	partialSchedulerStartup();
 	print("PASS: native worker failure recovery");
 	return 0;
 }

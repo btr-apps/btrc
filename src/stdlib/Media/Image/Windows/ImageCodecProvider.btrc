@@ -16,27 +16,10 @@ class ImageCodecProvider {
 
 	class EncodedImageDecodeLimits defaultLimits() { return EncodedImageDecodeLimits(256 * 1024 * 1024, 32768, 32768, 250000000LL); }
 
-	class Image downscaleNearest(Image src, int maxEdge) {
-		if (maxEdge <= 0 || (src.width <= maxEdge && src.height <= maxEdge)) { return src; }
-		int dstW = src.width >= src.height ? maxEdge : (int)((long long)src.width * (long long)maxEdge / (long long)src.height);
-		int dstH = src.height > src.width ? maxEdge : (int)((long long)src.height * (long long)maxEdge / (long long)src.width);
-		if (dstW < 1) { dstW = 1; }
-		if (dstH < 1) { dstH = 1; }
-		Image out = Image(dstW, dstH);
-		for (int y = 0; y < dstH; y++) {
-			int sy = (int)((long long)y * (long long)src.height / (long long)dstH);
-			for (int x = 0; x < dstW; x++) {
-				int sx = (int)((long long)x * (long long)src.width / (long long)dstW);
-				out.setPixel(x, y, src.pixel(sx, sy));
-			}
-		}
-		return out;
-	}
-
 	class Image decodeRGBA8(Bytes encoded, int maxEdge) {
-		var result = SystemImageDecoderProvider.decode(encoded, ImageCodecProvider.defaultLimits());
+		var result = SystemImageDecoderProvider.decodeTarget(encoded, ImageCodecProvider.defaultLimits(), ImageDecodeTarget(maxEdge));
 		if (!result.succeeded()) { throw "Portable ImageCodec failed to decode image"; }
-		return ImageCodecProvider.downscaleNearest(result.image(), maxEdge);
+		return result.image();
 	}
 
 	class DecodedPhoto decodeLinear(Bytes encoded, int maxEdge, bool linearRec2020) {
@@ -52,12 +35,12 @@ class ImageCodecProvider {
 			orientation = tiff.orientation;
 			linear = tiff.decode(maxEdge);
 		} else {
-			var result = SystemImageDecoderProvider.decode(encoded, limits);
+			var target = ImageDecodeTarget(maxEdge);
+			var result = SystemImageDecoderProvider.decodeTarget(encoded, limits, target);
 			if (!result.succeeded()) { throw "Portable ImageCodec failed to decode image"; }
-			Image full = result.image();
-			origW = full.width;
-			origH = full.height;
-			linear = FloatImage.fromRGBA8(ImageCodecProvider.downscaleNearest(full, maxEdge), true);
+			origW = target.originalWidth;
+			origH = target.originalHeight;
+			linear = FloatImage.fromRGBA8(result.image(), true);
 		}
 		if (linearRec2020) { ImageCodecProvider.toLinearRec2020(linear); }
 		return DecodedPhoto(linear, origW, origH, orientation, linearRec2020, null);

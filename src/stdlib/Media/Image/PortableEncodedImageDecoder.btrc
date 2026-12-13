@@ -1,7 +1,7 @@
 //! Bounded decoding of PNG, JPEG, linear TIFF and DDS through btrc's own codecs, with no
 //! native codec behind it.
 //!
-//! `SystemImageDecoder` uses it on Linux, Windows and Android. It builds and
+//! Linux uses this decoder. Windows and Android can fall back to it. It builds and
 //! behaves the same on every platform, macOS and iOS included, for a program
 //! that needs identical pixels everywhere.
 
@@ -12,6 +12,88 @@ import Library.Media.Image.PNG;
 import Library.Media.Image.Pixels;
 
 import ./LinearTIFF.btrc;
+
+/// The requested size, optional reusable raster and original dimensions
+/// of a single decode. Providers check source limits before reducing.
+class ImageDecodeTarget {
+	/// Longest edge, or zero to keep the source size.
+	public int maxEdge;
+	/// An existing raster to fill, or null to preserve the source aspect.
+	public Image? destination;
+	/// Whether an embedded JPEG preview may be used.
+	public bool preferEmbedded;
+	/// Optional portable JPEG working-plane budget in bytes, excluding
+	/// the caller's destination. Zero keeps the existing pixel limits.
+	public long long jpegPlaneBytes;
+	/// Source width before reduction.
+	public int originalWidth = 0;
+	/// Source height before reduction.
+	public int originalHeight = 0;
+
+	/// Requests a bounded image or a particular destination.
+	///
+	/// @param maxEdge longest requested edge when no destination is supplied
+	/// @param destination optional raster, stretched to fill
+	/// @param preferEmbedded allow an EXIF preview for small JPEGs
+	/// @param jpegPlaneBytes optional JPEG working-plane limit
+	public ImageDecodeTarget(int maxEdge, Image? destination = null, bool preferEmbedded = false, long long jpegPlaneBytes = 0LL) {
+		self.maxEdge = maxEdge > 0 ? maxEdge : 0;
+		self.destination = destination;
+		self.preferEmbedded = preferEmbedded;
+		self.jpegPlaneBytes = jpegPlaneBytes;
+		if (destination != null) { self.maxEdge = destination.width > destination.height ? destination.width : destination.height; }
+	}
+
+	/// Fits one side without enlarging the source.
+	///
+	/// @param side the width or height
+	/// @param other the opposite dimension
+	/// @returns the dimension after fitting
+	public int fitted(int side, int other) {
+		int edge = side > other ? side : other;
+		if (self.maxEdge <= 0 || edge <= self.maxEdge) { return side; }
+		int value = (int)((long long)side * self.maxEdge / edge);
+		return value > 0 ? value : 1;
+	}
+
+	/// Reuses the caller's raster when it matches a codec output.
+	///
+	/// @param width decoded width
+	/// @param height decoded height
+	/// @returns the output raster or null if allocation failed
+	public Image? storage(int width, int height) {
+		var dst = self.destination;
+		if (dst != null && dst.width == width && dst.height == height) { return dst; }
+		return Image.tryCreate(width, height);
+	}
+
+	/// Fits a successful decode to the requested dimensions.
+	///
+	/// @param result the codec result
+	/// @returns the original failure or the requested raster
+	public EncodedImageDecodeResult finish(EncodedImageDecodeResult result) {
+		if (!result.succeeded()) { return result; }
+		var src = result.image();
+		if (self.originalWidth == 0) {
+			self.originalWidth = src.width;
+			self.originalHeight = src.height;
+		}
+		var dst = self.destination;
+		if (dst == null) {
+			int w = self.fitted(self.originalWidth, self.originalHeight);
+			int h = self.fitted(self.originalHeight, self.originalWidth);
+			if (src.width == w && src.height == h) { return result; }
+			dst = Image.tryCreate(w, h);
+			if (dst == null) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY, result.inputBytes()); }
+		}
+		if (dst == src) {
+			dst.markDirty(0, 0, dst.width, dst.height);
+			return result;
+		}
+		if (!src.resizeInto(dst)) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_INVALID_ARGUMENT, result.inputBytes()); }
+		return EncodedImageSignature.decoded(dst, result.inputBytes());
+	}
+}
 
 /// A bounded, synchronous decoder of PNG, JPEG, linear TIFF and DDS that needs no platform
 /// codec.
@@ -64,6 +146,31 @@ class PortableEncodedImageDecoder implements IEncodedImageDecoder, IEncodedImage
 	/// refused it; bad input never throws
 	public EncodedImageDecodeResult decode(Bytes encoded, EncodedImageDecodeLimits limits) { return EncodedImageDispatch.decode(encoded, limits, self); }
 
+	/// Reduces JPEG during inverse transform and TIFF while reading strips.
+	/// Portable PNG and DDS still need an intermediate full raster.
+	///
+	/// @param encoded the source image
+	/// @param limits limits on the original
+	/// @param target requested output
+	/// @returns the bounded decode result
+	public EncodedImageDecodeResult decodeTarget(Bytes encoded, EncodedImageDecodeLimits limits, ImageDecodeTarget target) {
+		var rejected = EncodedImageSignature.admit(encoded, limits);
+		if (rejected != null) { return rejected; }
+		if (target == null || target.jpegPlaneBytes < 0LL) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_INVALID_ARGUMENT, encoded.length); }
+		target.originalWidth = 0;
+		target.originalHeight = 0;
+		var dst = target.destination;
+		if (dst != null) {
+			if (dst.isEmpty()) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_INVALID_ARGUMENT, encoded.length); }
+			if (!limits.allowsDimensions(dst.width, dst.height)) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED, encoded.length); }
+		}
+		var format = EncodedImageSignature.sniff(encoded);
+		if (format == ENCODED_IMAGE_FORMAT_JPEG || format == ENCODED_IMAGE_FORMAT_TIFF) {
+			return target.finish(self.decodeSized(format, encoded, limits, target));
+		}
+		return target.finish(self.decode(encoded, limits));
+	}
+
 	/* The codecs fail by throwing a message. One that ends in "limit" names
 	 * a bound of the codec itself, such as the JPEG coefficient store, and
 	 * "Could not allocate ..." a raster or plane the host could not supply.
@@ -85,10 +192,17 @@ class PortableEncodedImageDecoder implements IEncodedImageDecoder, IEncodedImage
 	/// any other is `ENCODED_IMAGE_DECODE_CORRUPT`.
 	///
 	/// @returns the image; `ENCODED_IMAGE_DECODE_UNSUPPORTED` for other formats or unsupported TIFF layouts; or one of the failures above
-	public EncodedImageDecodeResult decodeFormat(EncodedImageFormat format, Bytes encoded, EncodedImageDecodeLimits limits) {
+	public EncodedImageDecodeResult decodeFormat(EncodedImageFormat format, Bytes encoded, EncodedImageDecodeLimits limits) { return self.decodeSized(format, encoded, limits, null); }
+
+	private EncodedImageDecodeResult decodeSized(EncodedImageFormat format, Bytes encoded, EncodedImageDecodeLimits limits, ImageDecodeTarget? target) {
 		if (format == ENCODED_IMAGE_FORMAT_TIFF) {
 			try {
 				var tiff = LinearTIFF(encoded, limits);
+				if (target != null) {
+					target.originalWidth = tiff.width;
+					target.originalHeight = tiff.height;
+					return EncodedImageSignature.decoded(tiff.decode(target.maxEdge).toRGBA8(true), encoded.length);
+				}
 				return EncodedImageSignature.decoded(tiff.decode().toRGBA8(true), encoded.length);
 			} catch (string error) {
 				var status = error == "Unsupported TIFF layout" ? ENCODED_IMAGE_DECODE_UNSUPPORTED : self.failure(error);
@@ -116,6 +230,15 @@ class PortableEncodedImageDecoder implements IEncodedImageDecoder, IEncodedImage
 		try {
 			// The codec may decode exactly the raster that was admitted.
 			if (png) { image = PNG.decodeForDisplay(encoded, width * height); }
+			else if (target != null) {
+				target.originalWidth = width;
+				target.originalHeight = height;
+				var dst = target.destination;
+				if (dst == null) { dst = Image.tryCreate(target.fitted(width, height), target.fitted(height, width)); }
+				if (dst == null) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY, encoded.length); }
+				JPEG.decodeInto(encoded, dst, width * height, null, null, target.preferEmbedded, target.jpegPlaneBytes);
+				return EncodedImageSignature.decoded(dst, encoded.length);
+			}
 			else { image = JPEG.decode(encoded, width * height); }
 		} catch (string error) { return EncodedImageSignature.rejected(self.failure(error), encoded.length); }
 		if (image == null || image.width != width || image.height != height) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_CORRUPT, encoded.length); }

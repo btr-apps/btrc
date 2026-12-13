@@ -4,27 +4,49 @@ import Library.Media.Image.Pixels;
 import Library.Media.Image.PortableEncodedImageDecoder;
 
 class SystemImageDecoderProvider {
-	class EncodedImageDecodeResult decode(Bytes encoded, EncodedImageDecodeLimits limits) {
+	class EncodedImageDecodeResult decode(Bytes encoded, EncodedImageDecodeLimits limits) { return SystemImageDecoderProvider.decodeTarget(encoded, limits, ImageDecodeTarget(0)); }
+
+	class EncodedImageDecodeResult decodeTarget(Bytes encoded, EncodedImageDecodeLimits limits, ImageDecodeTarget target) {
 		var rejected = EncodedImageSignature.admit(encoded, limits);
 		if (rejected != null) { return rejected; }
-		if (EncodedImageSignature.sniff(encoded) == ENCODED_IMAGE_FORMAT_DDS) {
-			return PortableEncodedImageDecoder().decode(encoded, limits);
+		var format = EncodedImageSignature.sniff(encoded);
+		if (format == ENCODED_IMAGE_FORMAT_DDS || (format == ENCODED_IMAGE_FORMAT_JPEG && target.preferEmbedded)) {
+			return PortableEncodedImageDecoder().decodeTarget(encoded, limits, target);
 		}
+		int originalW = 0;
+		int originalH = 0;
 		int w = 0;
 		int h = 0;
 		int status = 0;
-		unsigned char* raw = btrcWicDecodeRGBA8((const unsigned char*)encoded.rawPointer(), (size_t)encoded.length, limits.maximumWidth(), limits.maximumHeight(), (unsigned long long)limits.maximumPixels(), &w, &h, &status);
-		if (raw != null && status == 0 && w > 0 && h > 0) {
-			Image out = Image(w, h);
-			size_t total = (size_t)w * (size_t)h * (size_t)4;
-			memcpy(out.data, raw, total);
-			btrcWicFree(raw);
-			return EncodedImageSignature.decoded(out, encoded.length);
+		unsigned char* output = null;
+		int destW = 0;
+		int destH = 0;
+		var dst = target.destination;
+		if (dst != null) {
+			output = dst.data;
+			destW = dst.width;
+			destH = dst.height;
 		}
-		if (raw != null) { btrcWicFree(raw); }
+		unsigned char* raw = btrcWicDecodeRGBA8((const unsigned char*)encoded.rawPointer(), (size_t)encoded.length, limits.maximumWidth(), limits.maximumHeight(), (unsigned long long)limits.maximumPixels(), target.maxEdge, output, destW, destH, &originalW, &originalH, &w, &h, &status);
+		if (raw != null && status == 0 && w > 0 && h > 0) {
+			target.originalWidth = originalW;
+			target.originalHeight = originalH;
+			var out = target.storage(w, h);
+			if (out == null) {
+				if (raw != output) { btrcWicFree(raw); }
+				return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY, encoded.length);
+			}
+			size_t total = (size_t)w * (size_t)h * (size_t)4;
+			if (raw != output) {
+				memcpy(out.data, raw, total);
+				btrcWicFree(raw);
+			}
+			return target.finish(EncodedImageSignature.decoded(out, encoded.length));
+		}
+		if (raw != null && raw != output) { btrcWicFree(raw); }
 		if (status == 2) {
 			return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED, encoded.length);
 		}
-		return PortableEncodedImageDecoder().decode(encoded, limits);
+		return PortableEncodedImageDecoder().decodeTarget(encoded, limits, target);
 	}
 }
