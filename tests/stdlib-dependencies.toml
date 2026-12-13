@@ -129,19 +129,19 @@ libraries = [
 headers = [
 	"aclapi.h", "afunix.h", "audioclient.h", "avrt.h", "bluetoothapis.h", "functiondiscoverykeys_devpkey.h",
 	"hidpi.h", "hidsdi.h", "imm.h", "initguid.h", "ks.h", "ksmedia.h", "mmdeviceapi.h", "projectedfslib.h",
-	"sddl.h", "setupapi.h", "wincodec.h", "winusb.h", "ws2bth.h",
-	"bcrypt.h", "commctrl.h", "commdlg.h", "d3d11_1.h", "d3d12.h", "direct.h", "dwmapi.h", "dxgi1_2.h", "dxgi1_6.h", "io.h", "objbase.h", "objidl.h", "ole2.h",
+	"sddl.h", "setupapi.h", "uiautomation.h", "wincodec.h", "winusb.h", "ws2bth.h",
+	"appmodel.h", "bcrypt.h", "commctrl.h", "commdlg.h", "cor.h", "d3d11_1.h", "d3d12.h", "direct.h", "dwmapi.h", "dxgi1_2.h", "dxgi1_3.h", "dxgi1_6.h", "io.h", "objbase.h", "objidl.h", "ole2.h",
 	"oleauto.h", "process.h", "shellapi.h", "shlobj.h", "shlwapi.h", "shobjidl.h", "tlhelp32.h",
-	"uiautomation.h", "uxtheme.h", "winbase.h", "wincrypt.h", "windef.h", "windows.h", "windowsx.h", "winhttp.h", "appmodel.h", "cor.h", "inspectable.h", "oleacc.h",
+	"uxtheme.h", "inspectable.h", "oleacc.h", "winbase.h", "wincrypt.h", "windef.h", "windows.h", "windowsx.h", "winhttp.h",
 	"winioctl.h", "winnls.h", "winsock2.h", "winternl.h", "ws2tcpip.h", "xinput.h",
 	# The C library's POSIX subset, and the first-party overlays in src/runtime/windows-posix.
 	"arpa/*", "dirent.h", "fcntl.h", "fnmatch.h", "glob.h", "grp.h", "netinet/*", "poll.h", "pthread.h",
 	"pwd.h", "regex.h", "sched.h", "sys/*", "termios.h", "unistd.h",
 ]
 loads = [
-	"advapi32.dll", "bcrypt.dll", "comctl32.dll", "crypt32.dll", "d3d12.dll", "dwmapi.dll", "dxgi.dll", "kernel32.dll", "ntdll.dll",
-	"ole32.dll", "oleaut32.dll", "powrprof.dll", "ProjectedFSLib.dll", "shell32.dll", "shlwapi.dll", "user32.dll", "uxtheme.dll", "winhttp.dll",
-	"winsqlite3.dll", "ws2_32.dll", "api-ms-win-ro-typeresolution-l1-1-0.dll", "combase.dll", "rometadata.dll", "wintypes.dll",
+	"advapi32.dll", "api-ms-win-ro-typeresolution-l1-1-0.dll", "bcrypt.dll", "combase.dll", "comctl32.dll", "crypt32.dll", "d3d12.dll", "dcomp.dll", "dwmapi.dll", "dxgi.dll", "kernel32.dll", "ntdll.dll",
+	"ole32.dll", "oleaut32.dll", "powrprof.dll", "ProjectedFSLib.dll", "rometadata.dll", "shell32.dll", "shlwapi.dll", "user32.dll", "uxtheme.dll", "winhttp.dll",
+	"winsqlite3.dll", "wintypes.dll", "ws2_32.dll",
 ]
 programs = ["cmd.exe"]
 binaries = [
@@ -198,22 +198,6 @@ dependency = "the Windows App Runtime"
 os = "windows"
 source = "UI/Native/Toolkits/WinUI/WinUIXaml.c"
 name = "Microsoft.Internal.FrameworkUdk.dll"
-
-# A captured window draws a shared GPU frame the Vulkan import refuses (an
-# NVIDIA compressed layout, YUV, 10-bit RGB) through the GPU driver's EGL and
-# GLES, loaded through their vendor-neutral loaders only when such a frame is
-# captured. A machine without them reports the frame as not capturable.
-[[feature-loads]]
-dependency = "libEGL"
-os = "linux"
-source = "UI/Native/Linux/Wayland/SharedFrameGles.c"
-name = "libEGL.so.1"
-
-[[feature-loads]]
-dependency = "libGLESv2"
-os = "linux"
-source = "UI/Native/Linux/Wayland/SharedFrameGles.c"
-name = "libGLESv2.so.2"
 
 # The CUDA backend loads NVIDIA's driver library and cuBLAS, and Library.GPU.Collective
 # loads NCCL, at run time and only when a program asks for CUDA; nothing links them,

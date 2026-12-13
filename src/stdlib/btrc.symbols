@@ -1,4 +1,4 @@
-btrc-symbols 1 c70db8a7-6128654-423
+btrc-symbols 1 987992eb-6261389-425
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -3190,6 +3190,9 @@ UI_PHASE_PRESENT_WAIT	UI/Native/UITelemetry.btrc
 UI_PHASE_RECORD	UI/Native/UITelemetry.btrc
 UI_PHASE_SUBMIT	UI/Native/UITelemetry.btrc
 UI_PHASE_UPDATE	UI/Native/UITelemetry.btrc
+UI_PRESENTATION_INHERIT	UI/Declarative/UIPresentation.btrc
+UI_PRESENTATION_NATIVE	UI/Declarative/UIPresentation.btrc
+UI_PRESENTATION_THEMED	UI/Declarative/UIPresentation.btrc
 UI_RANGE_ADJUSTED	UI/Canvas/Element.btrc
 UI_RANGE_ADJUST_LARGE_DECREMENT	UI/Canvas/Element.btrc
 UI_RANGE_ADJUST_LARGE_INCREMENT	UI/Canvas/Element.btrc

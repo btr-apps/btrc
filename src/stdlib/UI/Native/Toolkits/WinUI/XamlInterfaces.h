@@ -5,7 +5,9 @@
  * metadata gives it (or its Overload attribute's, for an overload). WinRT.c
  * resolves each interface's identifier and each method's slot from the
  * installed runtime when the toolkit is probed; the toolkit starts only if
- * all of them resolve.
+ * all of them resolve. Windows.Graphics.Capture's, which only a capture
+ * calls (WinUICapture.c), are resolved by the first capture instead, and
+ * a system without them refuses captures, not the toolkit.
  *
  * I(name, "Namespace.IInterface") declares an interface, or a delegate type
  * whose identifier an event handler answers to; M(name, method) one of an
@@ -26,6 +28,10 @@
 	I(DesktopSiteBridge, "Microsoft.UI.Content.IDesktopSiteBridge") \
 	I(ApplicationFactory, "Microsoft.UI.Xaml.IApplicationFactory") \
 	I(Application, "Microsoft.UI.Xaml.IApplication") \
+	I(Application2, "Microsoft.UI.Xaml.IApplication2") \
+	I(ResourceManagerRequestedEventArgs, "Microsoft.UI.Xaml.IResourceManagerRequestedEventArgs") \
+	I(ResourceManagerFactory, "Microsoft.Windows.ApplicationModel.Resources.IResourceManagerFactory") \
+	I(ResourceManager, "Microsoft.Windows.ApplicationModel.Resources.IResourceManager") \
 	I(XamlMetadataProvider, "Microsoft.UI.Xaml.Markup.IXamlMetadataProvider") \
 	I(ResourceDictionary, "Microsoft.UI.Xaml.IResourceDictionary") \
 	I(UIElement, "Microsoft.UI.Xaml.IUIElement") \
@@ -67,6 +73,7 @@
 	I(WriteableBitmap, "Microsoft.UI.Xaml.Media.Imaging.IWriteableBitmap") \
 	I(Border, "Microsoft.UI.Xaml.Controls.IBorder") \
 	I(SolidColorBrushFactory, "Microsoft.UI.Xaml.Media.ISolidColorBrushFactory") \
+	I(SwapChainPanelFactory, "Microsoft.UI.Xaml.Controls.ISwapChainPanelFactory") \
 	I(ScrollBar, "Microsoft.UI.Xaml.Controls.Primitives.IScrollBar") \
 	I(ScrollEventArgs, "Microsoft.UI.Xaml.Controls.Primitives.IScrollEventArgs") \
 	I(Shape, "Microsoft.UI.Xaml.Shapes.IShape") \
@@ -81,7 +88,13 @@
 	I(SelectionChangedEventHandler, "Microsoft.UI.Xaml.Controls.SelectionChangedEventHandler") \
 	I(TextChangedEventHandler, "Microsoft.UI.Xaml.Controls.TextChangedEventHandler") \
 	I(ScrollEventHandler, "Microsoft.UI.Xaml.Controls.Primitives.ScrollEventHandler") \
-	I(PointerEventHandler, "Microsoft.UI.Xaml.Input.PointerEventHandler")
+	I(PointerEventHandler, "Microsoft.UI.Xaml.Input.PointerEventHandler") \
+	I(GraphicsCaptureItem, "Windows.Graphics.Capture.IGraphicsCaptureItem") \
+	I(CaptureFramePoolStatics2, "Windows.Graphics.Capture.IDirect3D11CaptureFramePoolStatics2") \
+	I(CaptureFramePool, "Windows.Graphics.Capture.IDirect3D11CaptureFramePool") \
+	I(CaptureFrame, "Windows.Graphics.Capture.IDirect3D11CaptureFrame") \
+	I(CaptureSession, "Windows.Graphics.Capture.IGraphicsCaptureSession") \
+	I(CaptureSession2, "Windows.Graphics.Capture.IGraphicsCaptureSession2")
 
 #define BTRC_XAML_METHODS(M) \
 	M(PropertyValueStatics, CreateString) \
@@ -98,6 +111,9 @@
 	M(DesktopSiteBridge, Show) \
 	M(ApplicationFactory, CreateInstance) \
 	M(Application, get_Resources) \
+	M(Application2, add_ResourceManagerRequested) \
+	M(ResourceManagerRequestedEventArgs, put_CustomResourceManager) \
+	M(ResourceManagerFactory, CreateInstance) \
 	M(XamlMetadataProvider, GetXamlType) \
 	M(XamlMetadataProvider, GetXamlTypeByFullName) \
 	M(XamlMetadataProvider, GetXmlnsDefinitions) \
@@ -186,6 +202,7 @@
 	M(Border, put_BorderThickness) \
 	M(Border, put_CornerRadius) \
 	M(SolidColorBrushFactory, CreateInstanceWithColor) \
+	M(SwapChainPanelFactory, CreateInstance) \
 	M(ScrollBar, put_Orientation) \
 	M(ScrollBar, put_ViewportSize) \
 	M(ScrollBar, put_IndicatorMode) \
@@ -204,7 +221,14 @@
 	M(Rectangle, put_RadiusX) \
 	M(Rectangle, put_RadiusY) \
 	M(ToolTipServiceStatics, SetToolTip) \
-	M(AutomationPropertiesStatics, SetName)
+	M(AutomationPropertiesStatics, SetName) \
+	M(GraphicsCaptureItem, get_Size) \
+	M(CaptureFramePoolStatics2, CreateFreeThreaded) \
+	M(CaptureFramePool, TryGetNextFrame) \
+	M(CaptureFramePool, CreateCaptureSession) \
+	M(CaptureFrame, get_Surface) \
+	M(CaptureSession, StartCapture) \
+	M(CaptureSession2, put_IsCursorCaptureEnabled)
 
 /* Enumerations, as the WinRT ABI passes them. */
 enum {

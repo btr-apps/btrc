@@ -2,7 +2,7 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_ui_native"
-exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IProgressIndicator", "IRecycledRows", "IScrollView", "ISelect", "ISharedFrameView", "ISlider", "IStack", "ITextField", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "Popover", "RecycledSlots", "RecycledViewList", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
+exports = ["AccessibilityBridge", "AccessibilityTree", "ActionMailbox", "App", "BackgroundDispatch", "Canvas2D", "Canvas2DView", "Clipboard", "ContextInteraction", "ContinuousGesture", "ControlEvents", "FilmstripScrubber", "GPUFrameStream", "GUICaptureLayer", "IApplication", "IButton", "ICanvas2DView", "IClipboard", "IContainer", "IDirectoryPicker", "IFilePicker", "IGPUView", "IGrid", "IImageHandle", "IImageView", "ILabel", "ILevelIndicator", "IMaterialView", "IPanel", "IProgressIndicator", "IScrollView", "ISelect", "ISharedFrameView", "ISlider", "IStack", "ITextField", "ITrayItem", "IView", "IWebView", "IWindow", "ImageGallery", "ImageGrid", "ImageTileCache", "KeyChords", "MacOS.AppKitText", "MacOS.MacOSRunLoop", "MaterialView", "MediaPagerInteraction", "Menu", "Native", "Popover", "SearchField", "ShapeDistance", "SharedFrameView", "SliderInteraction", "SliderValue", "SplitView", "SymbolRasterizer", "TextCache", "TextInputBridge", "ToolkitChoice", "TouchGestures", "TouchRecording", "UIAppDriver", "UIMonkey", "UITelemetry", "UIWatchdog", "ViewportMetrics", "WebView", "ZoomGridInteraction"]
 [dependencies]
 core = { path = "../../Core" }
 gpu = { path = "../../GPU" }
@@ -1401,6 +1401,23 @@ standard = "c11"
 modules = ["Shim.Shim"]
 os = ["windows"]
 
+# What the toolkit draws itself, antialiased through Direct2D (d2d1).
+[[native.sources]]
+path = "Windows/Win32Paint.c"
+language = "c"
+standard = "c11"
+modules = ["Shim.Shim"]
+os = ["windows"]
+
+# Composite views: hosts, toolbars, split views, tables, popovers, dialogs,
+# tab views and window backdrops (Shim/ShimViews.h).
+[[native.sources]]
+path = "Windows/Win32Views.c"
+language = "c"
+standard = "c11"
+modules = ["Shim.Shim"]
+os = ["windows"]
+
 [[native.libraries]]
 name = "uiautomationcore"
 modules = ["Shim.Shim"]
@@ -1890,7 +1907,9 @@ sources = [
   "Toolkits/WinUI/WinRT.c",
   "Toolkits/WinUI/WinUIAccessibility.c",
   "Toolkits/WinUI/WinUIBootstrap.c",
+  "Toolkits/WinUI/WinUICapture.c",
   "Toolkits/WinUI/WinUIControls.c",
+  "Toolkits/WinUI/WinUISurface.c",
   "Toolkits/WinUI/WinUIToolkit.c",
   "Toolkits/WinUI/WinUIXaml.c",
   "Windows/Menus.c",
@@ -1903,6 +1922,7 @@ sources = [
   "Windows/Win32SharedFrame.c",
   "Windows/Win32Shim.c",
   "Windows/Win32Surface.c",
+  "Windows/Win32Views.c",
 ]
 libraries = ["advapi32", "comctl32", "d2d1", "d3d11", "dwmapi", "dwrite", "dxgi", "dxguid", "gdi32", "hid", "imm32", "ole32", "oleaut32", "shell32", "uiautomationcore", "user32", "uuid"]
 

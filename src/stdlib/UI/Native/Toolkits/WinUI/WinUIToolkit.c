@@ -1,12 +1,15 @@
 /* The WinUI 3 toolkit module, btrc-toolkit-winui.dll (../../Shim/ShimToolkit.h).
  *
  * Its window system is Win32's, compiled into the module: windows, events,
- * menus, dialogs, clipboard, the GPU surface (for now: surfaceSource),
- * the canvas and the shared frame are the Win32 toolkit's. Its controls are WinUI 3 elements, each in
- * a XAML island of its own (WinUIControls.c). The probe starts the Windows
+ * menus, dialogs, clipboard, the canvas, the shared frame, the composite
+ * views, and UI Automation and the input method for drawn content are the
+ * Win32 toolkit's. Its controls are WinUI 3 elements, each in a XAML island
+ * of its own (WinUIControls.c), and a SwapChainPanel shows drawn content
+ * (WinUISurface.c). The probe starts the Windows
  * Runtime, checks the metadata reader on Windows.Foundation, bootstraps the
- * Windows App Runtime and resolves every interface the toolkit calls; any
- * failure names its cause, and automatic selection goes on to win32. */
+ * Windows App Runtime, resolves every interface the toolkit calls and
+ * starts XAML; any failure names its cause, and automatic selection goes on
+ * to win32. */
 #include "../../Shim/ShimBuiltinNames.h"
 #include "../../Shim/ShimToolkit.h"
 #include "WinUIPrivate.h"
@@ -15,16 +18,28 @@
 
 static char failure[512];
 
+/* The probe takes the path the start takes, so it cannot pass and the start
+ * then fail: it bootstraps the runtime and starts XAML on this thread (the
+ * dispatcher queue, the application, the XAML manager and the control
+ * styles). The program chooses the toolkit and starts it on one thread
+ * (ShimToolkits.choose, then btrcShimInit), and the start reuses what the
+ * probe made. */
 static bool probe(char* reason, unsigned int reasonSize) {
 	if (!btrcRtStart(reason, reasonSize) || !btrcRtSelfTest(reason, reasonSize) || !btrcXamlBootstrap(reason, reasonSize)) { return false; }
-	if (!btrcRtResolve("", reason, reasonSize)) {
+	if (!btrcRtResolve("Microsoft.", reason, reasonSize) || !btrcRtResolve("Windows.Foundation.", reason, reasonSize)) {
 		btrcXamlBootstrapShutdown();
 		return false;
 	}
-	return true;
+	/* XAML makes windows of its own, so the awareness Win32's start sets
+	 * comes first. */
+	if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) && !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
+		(void)snprintf(reason, reasonSize, "the process already chose a DPI awareness other than per-monitor v2");
+		return false;
+	}
+	return btrcXamlStart(reason, reasonSize);
 }
 
-/* Win32's start, then XAML's on the same thread. */
+/* Win32's start on the thread XAML started on. */
 static bool start(void) {
 	if (!btrcShimInit()) { return false; }
 	if (!btrcXamlStart(failure, sizeof failure)) {
@@ -37,15 +52,9 @@ static bool start(void) {
 #define BTRC_SHIM_ENTRY(type, function, member, parameters, arguments) .member = function,
 #define BTRC_SHIM_ENTRY_VOID(function, member, parameters, arguments) .member = function,
 
-/* The GPU view's surface: the hook for SwapChainPanel (native-and-themed-ui.md,
- * 8.5). Today it is Win32's, the content window's HWND, because Vulkan, the
- * only Windows GPU backend, cannot present to a composition swap chain. Once
- * the Direct3D 12 backend lands with a surface kind for a SwapChainPanel,
- * this function creates the panel in a XAML island over the content window,
- * returns that kind with the panel's ISwapChainPanelNative, and leaves
- * SetSwapChain, resizing and CompositionScale to the backend. A backend that
- * cannot take the panel still gets the HWND from here. */
-static bool surfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* source) { return btrcShimWindowSurfaceSource(window, source); }
+/* The GPU view's surface: a SwapChainPanel (WinUISurface.c), else Win32's
+ * DirectComposition visual when the panel cannot be made. */
+static bool surfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* source) { return btrcXamlWindowSurfaceSource(window, source) || btrcShimWindowSurfaceSource(window, source); }
 
 static BtrcShimCoreFamily core = {.size = sizeof(BtrcShimCoreFamily), BTRC_SHIM_CORE(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimSurfaceFamily surface = {.size = sizeof(BtrcShimSurfaceFamily), .windowSurfaceSource = surfaceSource};
@@ -67,7 +76,7 @@ static const BtrcShimControlsFamily controls = {
 	.windowPlace = btrcShimWindowPlace,
 	.windowPlaceHole = btrcShimWindowPlaceHole,
 	.windowEndPlacement = btrcShimWindowEndPlacement,
-	.windowDrawControls = btrcShimWindowDrawControls,
+	.windowDrawControls = btrcXamlWindowDrawControls,
 	.buttonCreate = btrcXamlButtonCreate,
 	.buttonSetTitle = btrcXamlButtonSetTitle,
 	.buttonSetCentered = btrcXamlButtonSetCentered,
@@ -117,6 +126,17 @@ static const BtrcShimControlsFamily controls = {
 	.scrollbarSet = btrcXamlScrollbarSet,
 };
 
+/* The composite views are Win32's for now (Win32Views.c): a XAML control
+ * sits in a Win32 host as it sits in a window, each in an island of its
+ * own. */
+static const BtrcShimHostFamily host = {.size = sizeof(BtrcShimHostFamily), BTRC_SHIM_HOST(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimToolbarFamily toolbar = {.size = sizeof(BtrcShimToolbarFamily), BTRC_SHIM_TOOLBAR(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimSplitFamily split = {.size = sizeof(BtrcShimSplitFamily), BTRC_SHIM_SPLIT(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimTableFamily table = {.size = sizeof(BtrcShimTableFamily), BTRC_SHIM_TABLE(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimPopoverFamily popover = {.size = sizeof(BtrcShimPopoverFamily), BTRC_SHIM_POPOVER(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimDialogFamily dialog = {.size = sizeof(BtrcShimDialogFamily), BTRC_SHIM_DIALOG(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimTabsFamily tabs = {.size = sizeof(BtrcShimTabsFamily), BTRC_SHIM_TABS(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
+static const BtrcShimBackdropFamily backdrop = {.size = sizeof(BtrcShimBackdropFamily), BTRC_SHIM_BACKDROP(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 static const BtrcShimAccessibilityHooksFamily accessibilityHooks = {.size = sizeof(BtrcShimAccessibilityHooksFamily), BTRC_SHIM_ACCESSIBILITY_HOOKS(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 
 static void connect(const BtrcShimHostServices* services);
@@ -136,6 +156,14 @@ static BtrcShimToolkit toolkit = {
 	.sharedFrame = &sharedFrame,
 	/* Set by connect when the program has an element store. */
 	.accessibility = NULL,
+	.host = &host,
+	.toolbar = &toolbar,
+	.split = &split,
+	.table = &table,
+	.popover = &popover,
+	.dialog = &dialog,
+	.tabs = &tabs,
+	.backdrop = &backdrop,
 	.accessibilityHooks = &accessibilityHooks,
 	.connect = connect,
 };

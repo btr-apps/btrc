@@ -128,9 +128,11 @@ void btrcWinLookWindow(HWND handle, bool dark) {
 	BOOL value = dark ? TRUE : FALSE;
 	if (build >= 18985u) { DwmSetWindowAttribute(handle, BTRC_WIN_DWM_DARK_MODE, &value, sizeof value); }
 	else if (build >= 17763u) { DwmSetWindowAttribute(handle, BTRC_WIN_DWM_DARK_MODE - 1, &value, sizeof value); }
-	/* Mica behind the title bar: the client area is the program's. */
+	/* Mica behind the title bar, or the backdrop the program chose
+	 * (Win32Views.c): the client area is the program's. */
 	if (build >= 22621u) {
-		int backdrop = BTRC_WIN_DWM_BACKDROP_MICA;
+		HANDLE chosen = GetPropW(handle, L"BtrcWinBackdrop");
+		int backdrop = chosen != NULL ? (int)(INT_PTR)chosen : BTRC_WIN_DWM_BACKDROP_MICA;
 		DwmSetWindowAttribute(handle, BTRC_WIN_DWM_BACKDROP_TYPE, &backdrop, sizeof backdrop);
 	}
 }

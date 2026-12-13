@@ -850,14 +850,12 @@ class NativeBuildReport:
     deployment_target: str = ""
     warnings: list[str] = field(default_factory=list)
     auxiliary: dict[str, object] | None = None
+    # The toolkit modules built beside the executable, by file name.
+    toolkits: list[str] = field(default_factory=list)
     # The level hot units compiled at, when the build chose levels per unit,
     # and how many units it compiled there.
     hot_optimization: int | None = None
     hot_units: int = 0
-    # The toolkit modules built beside the executable, by file name.
-    toolkits: list[str] = field(default_factory=list)
-    # Their compiles, each a hit when the object cache already held it.
-    toolkit_units: list[NativeCompileResult] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, object]:
         result = asdict(self)

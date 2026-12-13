@@ -5,6 +5,7 @@
 #include "WinUIPrivate.h"
 #include <stdint.h>
 #include <stdio.h>
+#include <wchar.h>
 
 /* The application object XAML asks for type information: an outer object
  * over Microsoft.UI.Xaml.Application whose IXamlMetadataProvider forwards
@@ -142,9 +143,106 @@ static bool findWindowId(void) {
 
 static HRESULT windowId(HWND window, BtrcRtWindowId* id) { return windowIdOf == NULL ? E_NOTIMPL : windowIdOf(window, id); }
 
+/* Resources. XamlControlsResources loads the WinUI control styles from
+ * ms-appx:///Microsoft.UI.Xaml/Themes/themeresources.xaml, which XAML finds
+ * through the process's resource index. In an unpackaged process that is
+ * the program's own resources.pri or <program>.pri, the file a WinUI
+ * program's build merges the runtime's resources into. Adding the runtime to
+ * the package graph does not make its index the program's, and without one
+ * the styles cannot be made. So when the program has no index, the toolkit
+ * answers XAML's ResourceManagerRequested with a resource manager over the
+ * runtime's own resources.pri, beside Microsoft.UI.Xaml.dll. */
+
+typedef HRESULT(STDMETHODCALLTYPE* BtrcXamlManagerFn)(void* self, HSTRING file, void** manager);
+
+/* Replaces the file name of `path` with `name`; false when it does not fit. */
+static bool beside(wchar_t* path, size_t capacity, const wchar_t* name) {
+	wchar_t* slash = wcsrchr(path, L'\\');
+	if (slash == NULL) { return false; }
+	size_t used = (size_t)(slash + 1 - path);
+	if (used + wcslen(name) + 1u > capacity) { return false; }
+	wcscpy(slash + 1, name);
+	return true;
+}
+
+static bool exists(const wchar_t* path) { return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES; }
+
+/* Whether the program carries an index: resources.pri or <program>.pri
+ * beside it. */
+static bool programHasIndex(void) {
+	wchar_t path[MAX_PATH];
+	DWORD length = GetModuleFileNameW(NULL, path, MAX_PATH);
+	if (length == 0u || length >= MAX_PATH) { return false; }
+	wchar_t named[MAX_PATH];
+	wcscpy(named, path);
+	wchar_t* dot = wcsrchr(named, L'.');
+	if (dot != NULL && dot > wcsrchr(named, L'\\') && (size_t)(dot - named) + 5u <= MAX_PATH) {
+		wcscpy(dot, L".pri");
+		if (exists(named)) { return true; }
+	}
+	return beside(path, MAX_PATH, L"resources.pri") && exists(path);
+}
+
+/* The runtime's index, resources.pri beside Microsoft.UI.Xaml.dll. */
+static bool runtimeIndex(wchar_t* path, size_t capacity) {
+	HMODULE xaml = GetModuleHandleW(L"Microsoft.UI.Xaml.dll");
+	DWORD length = xaml == NULL ? 0u : GetModuleFileNameW(xaml, path, (DWORD)capacity);
+	return length != 0u && length < capacity && beside(path, capacity, L"resources.pri") && exists(path);
+}
+
+static void onResourceManagerRequested(void* context, void* sender, void* args) {
+	(void)context;
+	(void)sender;
+	wchar_t path[MAX_PATH];
+	if (!runtimeIndex(path, MAX_PATH)) { return; }
+	void* managers = btrcRtFactory(L"Microsoft.Windows.ApplicationModel.Resources.ResourceManager", BTRC_RT_ResourceManagerFactory);
+	HSTRING file = btrcRtWide(path);
+	void* manager = NULL;
+	HRESULT result = managers == NULL || file == NULL ? E_FAIL : ((BtrcXamlManagerFn)btrcRtMethod(managers, BTRC_RT_M_ResourceManagerFactory_CreateInstance))(managers, file, &manager);
+	btrcRtDrop(file);
+	btrcRtRelease(managers);
+	void* custom = SUCCEEDED(result) ? btrcRtAs(manager, BTRC_RT_ResourceManager) : NULL;
+	btrcRtRelease(manager);
+	if (custom != NULL) { (void)btrcRtSetObject(args, BTRC_RT_M_ResourceManagerRequestedEventArgs_put_CustomResourceManager, custom); }
+	btrcRtRelease(custom);
+}
+
+/* Gives XAML the runtime's index when the program has none of its own. */
+static bool offerRuntimeIndex(char* reason, size_t size);
+
+/* The thread XAML started on, and the reason it could not. */
+static DWORD xamlThread;
+static char xamlFailure[512];
+
+static bool startOnce(char* reason, size_t size);
+
 bool btrcXamlStart(char* reason, size_t size) {
+	if (xamlThread != 0u) {
+		if (xamlThread == GetCurrentThreadId()) { return true; }
+		(void)snprintf(reason, size, "XAML started on thread %lu, not this one", (unsigned long)xamlThread);
+		return false;
+	}
+	if (xamlFailure[0] != '\0') {
+		(void)snprintf(reason, size, "%s", xamlFailure);
+		return false;
+	}
+	if (startOnce(reason, size)) {
+		xamlThread = GetCurrentThreadId();
+		return true;
+	}
+	(void)snprintf(xamlFailure, sizeof xamlFailure, "%s", reason);
+	/* What was made is let go; the runtime stays in the package graph,
+	 * because its libraries are loaded and may still run. */
+	if (xamlManager != NULL) { (void)btrcRtCall(xamlManager, BTRC_RT_M_Closable_Close); }
+	btrcRtRelease(xamlManager);
+	xamlManager = NULL;
+	btrcRtRelease(styleMap);
+	styleMap = NULL;
+	return false;
+}
+
+static bool startOnce(char* reason, size_t size) {
 	if (!findWindowId()) { return fail(reason, size, "the Windows App Runtime has no Windowing_GetWindowIdFromWindow in Microsoft.Internal.FrameworkUdk.dll", E_NOTIMPL); }
-	if (application != NULL) { return true; }
 	void* queues = btrcRtFactory(L"Microsoft.UI.Dispatching.DispatcherQueueController", BTRC_RT_DispatcherQueueControllerStatics);
 	HRESULT result = queues == NULL ? E_NOINTERFACE : ((BtrcXamlOutFn)btrcRtMethod(queues, BTRC_RT_M_DispatcherQueueControllerStatics_CreateOnCurrentThread))(queues, &dispatcherQueue);
 	btrcRtRelease(queues);
@@ -159,6 +257,7 @@ bool btrcXamlStart(char* reason, size_t size) {
 	application = btrcRtComposeWith(L"Microsoft.UI.Xaml.Application", BTRC_RT_ApplicationFactory, BTRC_RT_M_ApplicationFactory_CreateInstance, &outer, &inner);
 	outer.inner = inner;
 	if (application == NULL) { return fail(reason, size, "the XAML application cannot be made", E_FAIL); }
+	if (!offerRuntimeIndex(reason, size)) { return false; }
 
 	void* managers = btrcRtFactory(L"Microsoft.UI.Xaml.Hosting.WindowsXamlManager", BTRC_RT_WindowsXamlManagerStatics);
 	result = managers == NULL ? E_NOINTERFACE : ((BtrcXamlOutFn)btrcRtMethod(managers, BTRC_RT_M_WindowsXamlManagerStatics_InitializeForCurrentThread))(managers, &xamlManager);
@@ -186,6 +285,22 @@ bool btrcXamlStart(char* reason, size_t size) {
 	if (SUCCEEDED(result)) { styleMap = btrcRtObjectMap(dictionary); }
 	btrcRtRelease(dictionary);
 	if (FAILED(result)) { return fail(reason, size, "the WinUI control styles cannot be merged into the application's resources", result); }
+	return true;
+}
+
+static bool offerRuntimeIndex(char* reason, size_t size) {
+	if (programHasIndex()) { return true; }
+	wchar_t path[MAX_PATH];
+	if (!runtimeIndex(path, MAX_PATH)) { return fail(reason, size, "the program has no resources.pri and the Windows App Runtime has none beside Microsoft.UI.Xaml.dll", E_FAIL); }
+	IID type;
+	if (!btrcRtTypedObjectHandler("Microsoft.UI.Xaml.ResourceManagerRequestedEventArgs", BTRC_RT_ResourceManagerRequestedEventArgs, &type)) {
+		return fail(reason, size, "the ResourceManagerRequested handler's type cannot be derived", E_NOINTERFACE);
+	}
+	void* handler = btrcRtDelegate(&type, onResourceManagerRequested, NULL);
+	INT64 token = 0;
+	HRESULT result = handler == NULL ? E_OUTOFMEMORY : btrcRtListen(application, BTRC_RT_M_Application2_add_ResourceManagerRequested, handler, &token);
+	btrcRtRelease(handler);
+	if (FAILED(result)) { return fail(reason, size, "the toolkit cannot give XAML the runtime's resources", result); }
 	return true;
 }
 

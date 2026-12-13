@@ -388,12 +388,9 @@ first file it finds: a file that fails to load or to pass the table checks
 is reported, not skipped. The package manifest declares a module with a
 `[[native.toolkits]]` entry (name, OS, sources, `pkg-config` packages or
 libraries, language `c` or `c++`), and the link plan builds it next to the
-executable. A module's objects go through the program's object cache
-(`--object-cache`, which `btrc build` passes), keyed like the program's own
-units on the preprocessed source, the command and the compiler, so a build
-compiles a module again only when something it reads changes and otherwise
-only links it. Modules that use C++ (Qt, WinUI) keep C++ inside the module
-and export only the C entry.
+executable. A module that uses C++ (Qt) keeps C++ inside the module and
+exports only the C entry; the WinUI module is C against the Windows Runtime
+ABI (section 8.6).
 
 Linux's own BTRC services that speak to Wayland directly (AT-SPI for drawn
 content, the Unicode text input, the alert and `LinuxSharedFrameView`) run
@@ -431,8 +428,10 @@ its `probe`. The order:
      the other, then `wayland`.
    - Windows: `winui`, then `win32`. The `winui` module's `probe` succeeds
      only on Windows 10 1809 or later with a Windows App Runtime from 1.4
-     that the module can add to the process (section 8.6) and whose
-     metadata has every interface the module calls.
+     that the module can add to the process (section 8.6), whose metadata
+     has every interface the module calls, and on which XAML starts with
+     the WinUI control styles. The probe starts XAML itself, so `winui`
+     cannot pass the probe and then fail to start.
 
 Each toolkit is tried once. `GUI.toolkit()` returns the chosen name and
 `GUI.toolkitReason()` says why, followed by the toolkits that could not
@@ -499,8 +498,9 @@ material views. `btrcShimToolkitHas(family)` tells BTRC which optional
 families the chosen toolkit has. `wayland` fills `canvas`, `material`,
 `accessibility`, `external` and `portal` (its shared frame view is
 `LinuxSharedFrameView`, which needs no family); `win32` fills `canvas`,
-`sharedFrame` and `accessibility`; `winui` fills `canvas` and `sharedFrame`;
-`gtk` and `qt` fill every optional family but `material` and
+`sharedFrame`, `accessibility` and the composite families of 8.7;
+`winui` fills the same, its `accessibility` over the program's element
+store (8.6); `gtk` and `qt` fill every optional family but `material` and
 `accessibility` (8.5).
 
 The `accessibility` family carries the public functions of
@@ -561,15 +561,13 @@ them; the first five items record the mappings 8.7 started from.
 - **Surface** (required since version 1; listed for its mapping). A GPU
   view is a control whose `surfaceSource` fills a
   `BtrcGpuSurfaceSource`: `BTRC_GPU_SURFACE_WAYLAND` from a subsurface of the
-  toplevel for `gtk`, `qt` and `wayland`; `BTRC_GPU_SURFACE_WIN32` from a
-  child `HWND` for `win32` and for `winui`, whose controls are islands in
-  child windows of their own above it (section 8.6). A `SwapChainPanel`
-  surface, a composition swap chain made with
-  `CreateSwapChainForComposition` and given to the panel through
-  `ISwapChainPanelNative`, needs a Direct3D backend: Vulkan, the only GPU
-  backend on Windows, cannot present to one, so the driver has no surface
-  kind for it yet. Bars drawn by the toolkit sit
-  above the GPU view, so content scrolls under them (section 4).
+  toplevel for `gtk`, `qt` and `wayland`; `BTRC_GPU_SURFACE_COMPOSITION` for
+  `win32` and `winui` (`gpu-native.md`, section 5.7), whose `second` is the
+  child `HWND` below every control. Direct3D 12 hands its composition swap
+  chain to the source's `attach`, which shows it in a DirectComposition
+  visual (`win32`) or a `SwapChainPanel` (`winui`, section 8.6); Vulkan
+  presents to the `HWND`. Bars drawn by the toolkit sit above the GPU view,
+  so content scrolls under them (section 4).
 - **Accessibility** (appended to version 1; listed for its mapping). A GPU
   view's drawn elements are published with `GtkAccessible`,
   `QAccessibleInterface`, a WinUI `AutomationPeer`, or UI Automation
@@ -610,7 +608,7 @@ The seam adds what the suite cannot see from the facade:
 | `tests/native/gui/toolkit/ToolkitDispatch.c` (run by the same test) | against a fake linked-in toolkit and modules built from `ToolkitModule.c`: calls before a choice reach the linked-in toolkit, bad names and bad modules (missing, unset member, other ABI, refusing probe, no table, short family, wrong name) are refused with their reason, a module is loaded, chosen once and serves every call, `btrcShimInit` keeps a choice or takes the linked-in toolkit, and absent optional families answer null, false or empty |
 | `tests/corpus/stdlib/ToolkitChoice.btrc` | the selection rule of 8.2 for every platform |
 | conformance case `toolkit.report` | the running toolkit is one of the platform's, honours `BTRC_UI_TOOLKIT`, has a reason, and refuses a preference once the application exists |
-| `test_shim_toolkit.py`, `test_windows_winui_starts_or_says_why` | the `winui` module compiles every Windows source of the linked-in toolkit but its table, plus its own; on Windows, `BTRC_UI_TOOLKIT=winui` starts WinUI or refuses with the probe's reason, and automatic selection starts either way |
+| `test_shim_toolkit.py`, `test_windows_winui_starts_or_says_why`, `test_windows_winui_falls_back_when_xaml_cannot_start` | the `winui` module compiles every Windows source of the linked-in toolkit but its table, plus its own; on Windows, `BTRC_UI_TOOLKIT=winui` starts WinUI or refuses with the probe's reason, and automatic selection starts WinUI exactly when that starts and otherwise win32 with WinUI's reason; with a broken `resources.pri` beside the program, XAML cannot start, automatic selection runs on win32 and `BTRC_UI_TOOLKIT=winui` refuses |
 
 Each toolkit agent adds its module's own probe and the cases its new
 families need (toolbar, split, table, popover and the rest of 8.3), owns
@@ -713,92 +711,186 @@ since Qt closes a list opened by a press when a held button comes up
 outside it. And a control keeps the keyboard, as far as BTRC hears, while
 its own popup has it.
 
-A touchpad scroll reaches BTRC with its phases. `BTRC_SHIM_EVENT_MOUSE_WHEEL`
-carries them in `data2`, the scroll's phase in the low byte and its momentum's
-in the next (`BTRC_SHIM_SCROLL_PHASES`), with the values of `AppScrollPhase`,
-so a drawn view gets one began, changes and one ended for the fingers, then
-the momentum's began, changes and ended. GTK makes the momentum itself from
-the controller's deceleration; Qt reports none, so its module makes it from
-the scroll's last tenth of a second (`KineticScroll.h`: velocity decaying
-with a 325 ms time constant until it is under 20 points a second). Swipes,
-pinches and holds arrive as `BTRC_SHIM_EVENT_TOUCH_GESTURE`; Qt reports no
-holds, and names no gesture kind, so two fingers make a pinch and three or
-more a swipe. `tests/native/gui/toolkit/ToolkitGestures.c` gives each module
-these as its own Wayland listeners would get them.
+### 8.6 The Windows toolkits
 
-The display link runs off the main thread. Once a window has its GPU
-surface, a thread of the module's own (`WaylandFrames.c`) asks for the
-surface's frame callbacks on an event queue of its own and sends
-`DISPLAY_FRAME` as each frame is on screen, so the program draws the next
-with a whole refresh to spare; while the surface presents nothing, the same
-thread beats at the refresh rate. Neither toolkit draws or commits its window
-for it, and an idle window commits nothing. Before the surface exists, GTK's
-frame clock and a precise Qt timer beat instead. Both modules commit the
-window once the GPU subsurface is made: a subsurface maps only with its
-parent's next commit, and until it maps the compositor sends no frame
-callback, so a driver presenting with FIFO waits on the main thread for one
-that never comes. On a loaded PC, 16 of about 45 Photo Editor starts under
-GTK hung that way before; none of 40 GTK and 20 Qt starts did after.
+`win32` is the linked-in toolkit, `Windows/`. A program that links it
+carries an application manifest, `Windows/Application.manifest`, embedded
+from `Windows/Application.rc` by the builder's resource compiler
+(`src/runtime/link_plan/windows_resources.py`): Common Controls 6,
+per-monitor DPI awareness (version 2), long paths where the system enables
+them, the UTF-8 code page and
+Windows 10 and 11 as supported systems. Its look follows the
+system's: per-monitor DPI with fonts and controls
+remade on `WM_DPICHANGED`; common controls 6 from the manifest, and
+otherwise through an activation context on Windows' own manifest (shell32
+resource 124) for a program linked without it; the message font in Segoe UI
+Variable's optical sizes where installed (`Win32Look.c`); dark title bars,
+dark field and list colours and the `DarkMode_Explorer` and
+`DarkMode_CFD` visual styles from build 17763; Mica behind the window
+(`DWMWA_SYSTEMBACKDROP_TYPE`) from build 22621, or the backdrop the
+program sets; wheel scrolling by the
+system's lines and characters per notch; the common item dialogs for files
+and folders; Direct2D for drawn controls, symbols and pictures
+(`Win32Paint.c`) and for the canvas (`Win32Canvas2D.c`); and names and
+roles for native controls through `IAccPropServices`. UI Automation
+providers for drawn content and input methods through IMM are
+`Win32Accessibility.c`.
 
-Qt asks the platform theme for a dark or light scheme when a program sets
-one. Where no theme answers with a palette of that scheme, as with Fusion
-and no desktop theme, the module gives the application a palette of its
-own and puts the earlier one back when the program lets the desktop
-decide again. A GTK label that does not fit ends in an ellipsis, so it
-asks for no more than that. A capture of a window whose frames go to its
-GPU surface is drawn off screen by `ShimWindow.render`, GPU content and
-controls together, since neither toolkit can read back what the compositor
-shows on that surface.
+DirectComposition shows drawn content (`Win32Surface.c`). The window's
+surface source is a composition target: a visual under a topmost
+DirectComposition target on the content window, the child window below
+every control. The visual covers that window's own background, and the
+controls above the window cover the visual, as toolbars, split views and
+holes expect. It stays empty until the Direct3D 12 backend's `attach`
+sets its swap chain, once when the backend makes the swap chain and once
+per resize; DWM composes every frame from then on. The top-level window
+keeps its redirection surface. On Windows 11 with WARP, under
+`WS_EX_NOREDIRECTIONBITMAP` plain child controls do not show, layered ones
+show beneath the visual even when the target is not topmost, and a
+layered child takes neither a DirectComposition target nor a swap chain.
+When DirectComposition cannot be made, the source is the content window
+as a `WIN32` source.
 
-The suite builds its programs with an object cache per sanitizer mode, so
-a module's sources compile once per mode rather than once per program.
-One case (`toolkit.report` under `gtk`, plain) took 169 seconds before,
-199 seconds while filling the cache and 118 seconds after; a module's
-sources now also compile in parallel, up to the build's job count.
+The composite views of 8.7 are `Win32Views.c`, mapped as 8.8's Win32
+rows say. A host is a child window with a placement of its own: the code
+that places controls in a window (`Win32Controls.c`) takes a placement,
+which a window and each host have, so a host clips, stacks and cuts holes
+as a window does. A hole placed in a host is left out of the host's window
+region and of every window above it up to the top-level one, so the
+drawn content beneath shows through. A toolbar and a split view are
+children of their window that follow its size, the split just above the
+content window and below the controls placed in the window. A popover
+and a dialog are top-level windows their window owns; while a dialog
+shows, its window is disabled, and Escape, Tab and Return reach it
+through the message pump, since `DialogBox`'s own loop would block
+`btrcShimPoll`. A symbol is drawn from Segoe Fluent Icons (Segoe MDL2
+Assets on Windows 10) by the code point `IconSymbols` gives it.
 
-The session script (`.github/ci/headless-session.sh`) keeps its
-compositor socket and buses in a private directory under
-`$XDG_RUNTIME_DIR` when that is the user's own, mode 700, so a sweep of
-`/tmp` cannot take the socket from a running suite; the command still
-gets the caller's `TMPDIR`.
+`winui` is a toolkit module, `Toolkits/WinUI/`, written in C against the
+Windows Runtime ABI with no Windows App SDK headers, libraries or
+packages. Its window system is Win32's, compiled into the module: windows,
+events, menus, dialogs, the canvas, the shared frame and
+the composite views are the same code, so a XAML control sits in a Win32
+host as it sits in a window. Each control is a WinUI 3 element (`Button`,
+`TextBlock`, `TextBox`, `ComboBox`, `Slider`, `ProgressRing`,
+`ProgressBar`, `Image`, `Border`, `ScrollBar`) in a XAML island of its own,
+a `DesktopWindowXamlSource` filling the child window Win32 places, clips and
+orders for it, so WinUI controls stack above GPU views as Win32's do.
 
-Pointer lock and the keyboard grab are not in the suite, whose headless
-seat has neither a keyboard nor protocol support in every compositor. They
-were checked by hand in private headless sessions: under labwc (pointer
-constraints and relative pointer, no shortcuts inhibitor) both modules
-lock, report `MODE_CHANGED` on with `REQUESTED`, deliver the relative
-motion and none of the absolute, and unlock; under sway both grab the
-keyboard. The zero-copy shared frames were checked under a labwc on the
-NVIDIA GPU's GLES renderer, with a producer that renders into a tiled
-buffer (NVIDIA's block-linear modifier) a copy cannot read, and a screen
-capture after each frame. Qt's subsurface layer showed every frame, a
-640 by 320 rectangle of the producer's colour on screen, even with the
-viewer's own EGL on a driver that cannot read the buffer, since only the
-compositor touches it. With the viewer on the NVIDIA EGL, the
-`QOpenGLWidget` (`BTRC_QT_SHARED_FRAME=texture`) and GTK's offload showed
-them too, and with `BTRC_QT_SHARED_FRAME=copy` the copy path declined
-them as expected.
+The module imports only system libraries. Its probe
 
-The display link was measured with `tests/native/gui/toolkit/ToolkitFrames.c`,
-which commits shared-memory frames to a window's GPU surface and counts
-what `wp_presentation` reports shown, in a private labwc whose headless
-output was set to 60, 120 and 240 Hz. The headless output paces its frames
-from commits, so it shows a little under the rate it is set to (about 117
-at 120 Hz and 225 at 240 Hz). On a PC with a load average near 24, paced
-by `DISPLAY_FRAME`, neither toolkit dropped a refresh at 120 Hz; at 240 Hz
-GTK dropped 4 of 1,126 and Qt 1 of 1,135, and an unpaced producer dropped
-about as many. The event reached the program a median 21 to 39 µs after the
-frame callback, 99th percentile under 0.12 ms; in an earlier run at load
-27, GTK's 99th percentile was 1 ms and it dropped 26 of 1,095 at 240 Hz,
-so GTK's main loop is the more sensitive to load. A producer that commits
-as fast as it can reached 48,000 to 69,000 commits a second in either
-toolkit's window. The toolkit's cost is the wakeups of
-the threads that read the shared Wayland connection: per committed frame,
-about 4 µs of CPU on GTK's main thread and 3.5 µs on its other threads,
-and 4 µs on Qt's main thread and 11 µs on its other threads (Qt reads the
-connection on two threads of its own). Neither window is repainted: over
-a paced 4 s run the window's surface committed 5 times under GTK and 7
-under Qt, all at start, against 244 commits of the GPU surface.
+1. loads combase and the metadata reader (`RoGetMetaDataFile`) and makes
+   the thread a single-threaded apartment;
+2. checks the calling path on `Windows.Foundation`: it reads
+   `IPropertyValueStatics` and `IPropertyValue` from the system's
+   metadata, boxes a string through the slot it found and reads it back;
+3. adds the newest runtime it can use to the process. With
+   `Microsoft.WindowsAppRuntime.Bootstrap.dll` beside the module or the
+   program, it calls that bootstrapper's `MddBootstrapInitialize2`.
+   Otherwise, on Windows 11, it adds the newest installed
+   `Microsoft.WindowsAppRuntime.1.N_8wekyb3d8bbwe` package for its
+   architecture (N from 8 down to 4) through Windows' own dynamic
+   dependencies (`TryCreatePackageDependency`, `AddPackageDependency`),
+   since the runtime installer's packages do not carry the bootstrapper.
+   Last, it looks for a bootstrapper inside those packages;
+4. resolves every interface `XamlInterfaces.h` names: its identifier from
+   the metadata's `GuidAttribute` and each method's vtable slot from the
+   order of its methods (an `OverloadAttribute` gives an overload's ABI
+   name), from `RoGetMetaDataFile` or the `.winmd` files beside
+   `Microsoft.UI.Xaml.dll`;
+5. starts XAML on the thread, the one that will start the toolkit: a
+   dispatcher queue, an `Application` composed with an outer object whose
+   `IXamlMetadataProvider` forwards to the WinUI controls' provider, the
+   XAML manager, and `XamlControlsResources` merged into the application's
+   resources.
+
+A failed step is the reason `GUI.toolkitReason()` reports, and automatic
+selection goes on to `win32`; `BTRC_UI_TOOLKIT=winui` fails with it. A
+failure in step 5 closes what XAML made and leaves the runtime in the
+package graph, since its libraries are loaded. Initialization then starts
+Win32's window system on the same thread and keeps what the probe made.
+
+`XamlControlsResources` loads the control styles from
+`ms-appx:///Microsoft.UI.Xaml/Themes/themeresources.xaml`, which XAML
+looks up in the process's resource index. In an unpackaged process that
+index is the program's own `resources.pri` or `<program>.pri`, which a
+WinUI program's build merges the runtime's resources into; the runtime's
+place in the package graph does not make its index the program's. A btrc
+program has none, and on a clean machine with the runtime installer's 1.8
+(8000.921.1539.0) the styles then cannot be made (earlier runs on the
+Store's servicing build, 8000.994.2142.0, made them). So when the program has
+no index of its own, the module answers `Application.ResourceManagerRequested`
+with an MRT Core `ResourceManager` over the runtime's `resources.pri`
+beside `Microsoft.UI.Xaml.dll`. The handler's type,
+`TypedEventHandler<Object, ResourceManagerRequestedEventArgs>`, is
+parameterized; its identifier is derived from its signature and the
+argument's interface identifier in the metadata, as Windows derives it.
+A program that ships its own index keeps it.
+
+Islands take their parent's `WindowId` from
+`Windowing_GetWindowIdFromWindow` in the runtime's
+`Microsoft.Internal.FrameworkUdk.dll`, as the SDK's `Microsoft.UI.Interop.h`
+does; the runtime has no Windows Runtime class for it.
+
+XAML applies the WinUI styles by control type only once a control is in a
+live tree, while a program measures a control as soon as it has made it.
+So each control is given its named style (`DefaultButtonStyle` and the
+like) from `XamlControlsResources` when it is made, a button's title is a
+`TextBlock` rather than a string XAML would present in a later layout
+pass, a progress ring, whose style has no name, gets a 32 point minimum,
+and a level bar, whose sizes are theme resources that resolve only in a
+live tree, gets win32's 100 by 16. Event handlers answer only their delegate type's identifier,
+read from the metadata like an interface's or, for a parameterized type
+such as `EventHandler<Object>`, derived from its signature. A slider's
+press and release come from its pointer events, which its thumb handles:
+the module adds its handlers with `AddHandler` and handled events included,
+boxed as the `IReference<PointerEventHandler>` that method takes.
+
+Reading identifiers and slots from the installed metadata, rather than
+copying them from SDK headers, means a runtime that lacks a method the
+module calls refuses at the probe instead of calling a wrong slot. The
+module has no `material` family: a material sits beneath the drawn
+content, and the swap chain the panel shows is opaque.
+
+The GPU view's surface is where `winui` differs from `win32`.
+`WinUISurface.c` puts a `SwapChainPanel` in a XAML island in Win32's
+content window, below every control's island, and `surfaceSource` returns
+it as a composition target. Its `attach` sets the Direct3D 12 backend's swap
+chain on the panel with `ISwapChainPanelNative::SetSwapChain`, once when the
+backend makes the swap chain and once per resize, and scales the swap chain
+by the inverse of the window's scale (`IDXGISwapChain2::SetMatrixTransform`),
+because a panel shows a swap chain's pixels as device-independent pixels.
+XAML composes every frame from then on. The island's own window is
+disabled, so the pointer falls through it to the window, as it does over
+Win32's content window. When the panel cannot be made, the source is
+Win32's. A panel whose swap chain has alpha would show what lies beneath it,
+which a `material` family needs.
+
+A capture's controls under `winui` come from the window as the system
+composes it. `GUI.capture` renders the drawn content offscreen and asks
+the toolkit's `windowDrawControls` to put the controls over it. Win32
+prints each control with `WM_PRINT`, which does not reach a XAML island,
+because XAML draws through the system's compositor. `WinUICapture.c`
+instead takes one frame of the top-level window through
+Windows.Graphics.Capture (`IGraphicsCaptureItemInterop::CreateForWindow`,
+a free-threaded frame pool, the pointer left out), reads it back through
+Direct3D 11, and copies each placed control's visible part over the drawn
+content, where Win32 copies its prints. A capture therefore needs the
+window on the screen: not hidden and not minimized. The first capture
+resolves the Windows.Graphics.Capture interfaces, not the probe, so a
+system without them refuses captures and still runs the toolkit.
+
+Drawn content is accessible under `winui` as under `win32`.
+`Win32Accessibility.c` is compiled into the module and answers UI
+Automation and the input method from the module's window procedure, while
+the element store stays in the program. The module's `connect`
+(`WinUIAccessibility.c`) keeps the host services: its `accessibility`
+family is the services' store with `Win32Accessibility.c`'s platform name
+and text input members, its `accessibilityHooks` are
+`Win32Accessibility.c`'s hooks, and the store helpers that file calls
+(`btrcShimAccessibleViewOf`, `btrcShimAccessibleNode` and the rest) forward
+to the services. A program built without a store leaves the module's
+`accessibility` null.
 
 ### 8.7 Composite view families
 
@@ -856,36 +948,185 @@ own. A module may still build `ShimAccessibility.c` in instead. Linked-in
 sources include `Shim/ShimBuiltinNames.h` first, as before, which now also
 renames the hooks; `Win32Accessibility.c` does.
 
-`win32` and `wayland` set `accessibilityHooks` and leave the composite
-families null for now, which makes those views unavailable there; the
-toolkit agents fill them in for `win32`, `winui`, `qt` and `gtk`. iOS and
-Android link one toolkit without the dispatcher. Android implements every
-family (8.8), and `btrcShimToolkitHas` answers them there; iOS gains them
+`wayland` sets `accessibilityHooks` and leaves the composite families
+null, which makes those views unavailable there. `win32` and `winui` fill
+them and set `accessibilityHooks` (8.6); the toolkit agents fill them in
+for `qt` and `gtk`. iOS and
+Android link one toolkit without the dispatcher; they gain these functions
 with the BTRC views that call them. `test_shim_toolkit.py` holds the lists
 to `ShimViews.h` and the hooks, and `ToolkitDispatch.c` adds three runs: a
 module's composite families serve calls, a table from before them lacks
 only them, and a module publishes drawn content through the program's
 store, which calls the module's hooks with the elements it kept.
 
-**Recycling lists.** `list` is appended after `connect`, the last member
-before it, so a table built before it ends there and reads it as absent.
-It is the toolkit's recycling list for `RecycledViewList`
-(docs/design/ui-prefabs.md 3.5), whose rows show BTRC's own controls.
+### 8.8 How each toolkit maps the composite families
 
-| Family | Functions | Events |
-| --- | --- | --- |
-| `list` | `listCreate(id)`, `listStage(list, kind, height)`, `listReload`, `listReloadRows`, `listInsert`, `listRemove`, `listMove`, `listScrollToRow`, `listFirstVisible`, `listEndVisible`, `listBeginPlacement(list, cell, height)`, `listPlace(list, cell, control, x, y, width, height)`, `listEndPlacement`, `listAccessibleRowCount` | `LIST_BIND`, `LIST_UNBIND` |
+The families of 8.7 began as a proposal on the Windows toolkit track.
+Where its function lists differ from 8.7 and `Shim/ShimViews.h`, those
+two are the contract: the backdrop is a family of its own, and
+`HOST_RESIZED` carries the view and the pane or tab. What the proposal
+adds is how each toolkit maps each family, kept here. The Win32 rows are
+what `win32` and `winui` do today (8.6); the WinUI rows are where `winui`
+goes next, once its controls can move from their own islands into a XAML
+host.
 
-The toolkit pools cells per row kind and asks for a row when a cell is
-about to show it (`LIST_BIND`: the cell in `data1`, the row in `data2`, its
-size in `x` and `y`, a generation in `clicks`) and lets it go when the cell
-stops showing it (`LIST_UNBIND`). BTRC binds the cell's slot and places the
-slot's controls in the cell with the placement calls, as it places them in
-a host. Each call that adds, removes, moves or replaces rows starts a
-generation and announces every cell still shown under it, so BTRC drops
-binds from before an edit. UIKit implements it (`IOS/UIKitList.m`, a
-`UICollectionView` with a list layout and a cell registration per kind);
-Android answers it absent from `Shim/ShimListAbsent.c`, as the dispatcher
-does for a table without it; the Linux and Windows toolkits leave it null.
-Without it `RecycledViewList` uses its first-party ring in a native scroll
-view. `ShimSingleToolkit.c` reports it on iOS only.
+A `symbol` argument is a name from BTRC's symbol set. Each toolkit maps it
+to a glyph of Segoe Fluent Icons on Windows or a freedesktop icon name on
+Linux, and shows the label alone where it has none.
+
+**Hosts** come first, because split panes, popovers, dialogs and tabs each
+return one. A host is a control in which BTRC places controls absolutely,
+as it places them in a window today.
+
+- `hostBeginPlacement(host)`, `hostPlace(host, control, x, y, width,
+  height, clipX, clipY, clipWidth, clipHeight)`, `hostPlaceHole(...)` and
+  `hostEndPlacement(host)` take the parameters of the window calls.
+- `hostWidth(host)` and `hostHeight(host)` in points; event `HOST_RESIZED`.
+
+Win32 makes a host a child window with `WS_CLIPCHILDREN` and reparents
+controls into it. Qt uses a `QWidget` without a layout and GTK a
+`GtkFixed`. WinUI differs: a host inside a XAML container (a pane, flyout,
+dialog or tab) is a `Canvas`, and a control placed there is its XAML
+element itself, positioned with `Canvas.SetLeft`/`SetTop`, not an island of
+its own. The `winui` controls therefore need to move between their own
+island and a host's `Canvas`. A GPU view in a XAML host would be its
+`SwapChainPanel` in the host's `Canvas`; the module does not do that yet.
+
+**Toolbar** (command bar), one per window:
+
+- `toolbarCreate(window, id)`; `toolbarAddButton(toolbar, item, label,
+  symbol, toolTip)`; `toolbarAddToggle(toolbar, item, label, symbol,
+  checked)`; `toolbarAddMenu(toolbar, item, label, symbol, menu)` with a
+  `Menu.h` menu; `toolbarAddSearch(toolbar, item, placeholder)`;
+  `toolbarAddSpace(toolbar, flexible)`; `toolbarAddSeparator(toolbar)`.
+- `toolbarSetItemEnabled`, `toolbarSetItemChecked`, `toolbarSetItemLabel`
+  (each `toolbar, item, value`) and `toolbarContentInset(toolbar)`, the
+  points the bar takes from the content's top.
+- Events `TOOLBAR_ITEM` (`data1` item), `TOOLBAR_TOGGLE` (`data1` item,
+  `data2` checked) and `TOOLBAR_SEARCH` (`data1` item, the text).
+
+| Toolkit | Toolbar |
+|---|---|
+| Win32 | `TOOLBARCLASSNAME` with `TBSTYLE_FLAT` and `TBSTYLE_LIST`, glyphs drawn into its image list, a `WC_EDIT` with a cue banner for search over a placeholder item; items that do not fit are hidden (`TBSTYLE_EX_HIDECLIPPEDBUTTONS`) |
+| WinUI | `CommandBar` of `AppBarButton`, `AppBarToggleButton` and `AppBarSeparator`, with an `AutoSuggestBox` as its content for search, in an island across the window's top |
+| Qt | `QToolBar` in a `QMainWindow`: `QAction`s, checkable ones for toggles, a `QLineEdit` with a clear button |
+| GTK | `AdwHeaderBar` in an `AdwToolbarView`: icon `GtkButton`s, `GtkToggleButton`s, `GtkMenuButton`, `GtkSearchEntry` |
+
+**Split** (and navigation view):
+
+- `splitCreate(window, id, panes)` with 2 panes (sidebar, content) or 3
+  (sidebar, content, inspector); `splitPane(split, pane)` returns the
+  pane's host.
+- `splitSetWidths(split, pane, minimum, preferred, maximum)`,
+  `splitSetCollapsed(split, pane, collapsed)`, `splitCollapsed(split,
+  pane)`, `splitWidth(split, pane)`.
+- A sidebar can be a navigation list instead of a host:
+  `splitAddItem(split, item, parent, label, symbol)` (parent -1 for the
+  top level) and `splitSelectItem(split, item)`.
+- Events `SPLIT_RESIZED` (`data1` pane, `x` width), `SPLIT_COLLAPSED`
+  (`data1` pane, `data2` collapsed) and `SPLIT_ITEM` (`data1` item).
+
+| Toolkit | Split |
+|---|---|
+| Win32 | Host windows with a divider the toolkit drags (`IDC_SIZEWE`); the list is a `WC_TREEVIEW` with `TVS_FULLROWSELECT` |
+| WinUI | `NavigationView` (left pane, `NavigationViewItem`s) whose content is the content host; the inspector a `SplitView` with its pane on the right |
+| Qt | `QSplitter` of hosts; the list a `QTreeView` |
+| GTK | `AdwOverlaySplitView`, a second one for the inspector; the list a `GtkListBox` with the `navigation-sidebar` style |
+
+**Table** (and list and outline), realized a page at a time so BTRC keeps
+the rows:
+
+- `tableCreate(id, outline)`; `tableAddColumn(table, column, title, width,
+  flags)` with flags for resizable, sortable, editable and check box.
+- `tableSetRowCount(table, rows)`; `tableSetCell(table, row, column, text,
+  symbol, checked)`; `tableReloadRows(table, first, count)`;
+  `tableSetOutline(table, row, depth, expandable, expanded)`.
+- `tableSetSelection(table, first, count, extend)`,
+  `tableSelectedCount(table)`, `tableSelected(table, index)`,
+  `tableScrollToRow(table, row)`, `tableSetSort(table, column, ascending)`.
+- Events `TABLE_VISIBLE` (`data1` first row, `data2` count): BTRC answers
+  with `tableSetCell` for those rows and a small overscan. Then
+  `TABLE_SELECTION`, `TABLE_ACTIVATED` (`data1` row), `TABLE_SORT`
+  (`data1` column, `data2` ascending), `TABLE_EXPANDED` (`data1` row,
+  `data2` expanded), `TABLE_EDITED` (row, column and the text) and
+  `TABLE_TOGGLED` (row, column, `down` checked).
+
+| Toolkit | Table |
+|---|---|
+| Win32 | `WC_LISTVIEW`, `LVS_REPORT` with `LVS_OWNERDATA`: `LVN_ODCACHEHINT` gives `TABLE_VISIBLE` and `LVN_GETDISPINFO` reads the cells set. An outline is the same list with `LVIF_INDENT` and an expander glyph as the first column's image, since a tree view has neither columns nor a virtual mode. Check boxes are glyphs too, and an editable cell takes an edit field over it on a double click |
+| WinUI | WinUI has no data grid: a header `Grid` over an `ItemsRepeater` in a `ScrollViewer`, whose element factory, written in C, builds the rows it is asked for and reports them as `TABLE_VISIBLE` |
+| Qt | `QTableView`, or `QTreeView` for an outline, over a model whose `data` reads the cells set; the visible range from the viewport |
+| GTK | `GtkColumnView` over a `GListModel` of row numbers (`GtkTreeListModel` for an outline), its factory's `bind` giving the visible rows |
+
+**Popover** (flyout):
+
+- `popoverCreate(id)` returns a host; `popoverSetSize(popover, width,
+  height)`.
+- `popoverShow(popover, anchor, window, x, y, width, height, edge)`
+  anchors to a control, or to a rectangle of the window when `anchor` is
+  null; `edge` is the preferred side. `popoverClose(popover)`.
+- Event `POPOVER_CLOSED`, `data1` 1 when the person dismissed it.
+
+| Toolkit | Popover |
+|---|---|
+| Win32 | An owned `WS_POPUP` window with rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`) and a drop shadow, closed when it loses activation or on Escape |
+| WinUI | A `Popup` with `ShouldConstrainToRootBounds` false, so it is a window of its own and may leave the anchor's small island, holding a `Flyout`-styled presenter |
+| Qt | A `QWidget` with `Qt::Popup` |
+| GTK | `GtkPopover`, parented to the anchor, with `pointing-to` |
+
+**Content dialog**, modal to its window without a nested loop:
+
+- `dialogCreate(window, id, title)`; `dialogSetButtons(dialog, primary,
+  secondary, close, defaultButton)`, a null label omitting a button;
+  `dialogContent(dialog)` returns its host.
+- `dialogShow(dialog)` and `dialogClose(dialog)`.
+- Event `DIALOG_CLOSED`, `data1` the button: 0 close or dismissed, 1
+  primary, 2 secondary.
+
+| Toolkit | Dialog |
+|---|---|
+| Win32 | An owned captioned window with push buttons (`BS_DEFPUSHBUTTON` for the default) while its owner is disabled; not `DialogBox`, whose modal loop would block the poll |
+| WinUI | `ContentDialog` in a window-sized island shown only while it is open, above the other islands, which also gives it its smoke layer: a control island is too small to hold one |
+| Qt | `QDialog` with a `QDialogButtonBox`, opened with `open` (window modal) |
+| GTK | `AdwAlertDialog` with an extra child, `adw_dialog_present` |
+
+**Tab view**:
+
+- `tabsCreate(id, style)`, style 0 for document tabs (closable and
+  reorderable) or 1 for pages; `tabsInsert(tabs, index, tab, label,
+  symbol, closable)` returns the tab's host.
+- `tabsRemove(tabs, tab)`, `tabsSelect(tabs, tab)`, `tabsSetLabel(tabs,
+  tab, label)`, `tabsSetAddButton(tabs, shown)`.
+- Events `TAB_SELECTED` (`data1` tab), `TAB_CLOSE_REQUESTED` (`data1`
+  tab), `TAB_MOVED` (`data1` tab, `data2` new index), `TAB_ADD_REQUESTED`.
+
+| Toolkit | Tabs |
+|---|---|
+| Win32 | `WC_TABCONTROL` with owner-drawn tabs for the close buttons, and the selected tab's host below; reordering dragged by the toolkit |
+| WinUI | `TabView` of `TabViewItem`s (`TabCloseRequested`, `AddTabButtonClick`, `CanReorderTabs`) |
+| Qt | `QTabWidget` with closable, movable tabs |
+| GTK | `AdwTabView` with an `AdwTabBar` (`close-page`, `page-reordered`) |
+
+**Backdrop**: a window's system backdrop rather than a material view.
+
+- `windowSetBackdrop(window, kind)`, kind 0 none, 1 base (Mica), 2 alt
+  (Mica Alt, for tabbed windows), 3 transient (acrylic); false where the
+  toolkit cannot, with `backdropLimitation` saying why.
+
+| Toolkit | Backdrop |
+|---|---|
+| Win32 | `DWMWA_SYSTEMBACKDROP_TYPE` (`DWMSBT_MAINWINDOW`, `DWMSBT_TABBEDWINDOW`, `DWMSBT_TRANSIENTWINDOW`) from build 22621; `Win32Look.c` sets Mica until the program chooses, and keeps the choice when the appearance changes |
+| WinUI | The same DWM attribute, since its windows are Win32's, with the islands' backgrounds left transparent |
+| Qt | False: Qt has no backdrop API |
+| GTK | False: GTK has none; the `wayland` toolkit's material views use the compositor's blur |
+
+On Windows a backdrop shows only where nothing opaque covers it. A GPU
+view's swap chain is opaque and fills the client area, so under `win32`
+and `winui` the backdrop shows in the title bar, and in the content only
+once drawn content presents with alpha (8.6).
+`backdropLimitation` is empty after a backdrop was set, and otherwise
+names the build or the refusal.
+
+Accessibility and text input for drawn content, which the proposal left
+to the ui-foundation track, became the host services and
+`accessibilityHooks` of 8.7.

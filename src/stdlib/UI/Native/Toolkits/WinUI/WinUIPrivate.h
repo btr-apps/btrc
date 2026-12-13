@@ -28,6 +28,15 @@ bool btrcXamlStart(char* reason, size_t size);
  * it cannot be made. Released with btrcXamlIslandClose. */
 void* btrcXamlIsland(HWND host, void* content);
 void btrcXamlIslandClose(void* island);
+/* The window's surface for drawn content: a composition target whose swap
+ * chain a SwapChainPanel shows, in an island in the content window
+ * (WinUISurface.c). False when the panel cannot be made. */
+bool btrcXamlWindowSurfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* source);
+/* The window's controls over a capture of its drawn content, taken from
+ * the window as the system composes it (WinUICapture.c): XAML islands do
+ * not answer WM_PRINT. False with the reason (btrcShimError) when the
+ * window is not on the screen or the system gives no frame of it. */
+bool btrcXamlWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight);
 /* Sets the WinUI control style named `key` as an element's Style. XAML
  * applies those styles by type only once an element is in a live tree, and
  * a program measures a control it has just made, so each control is given

@@ -1289,8 +1289,8 @@ the swapchain.
 | AppKit, UIKit | `METAL_LAYER` | `CAMetalLayer*`, NULL | `MacOS/MacOSGPUSurface.btrc`, `IOS/UIKitSurface.c` | Metal: sets the layer's device, pixel format and drawable size; `extendedRange` selects `RGBA16Float` with an extended-range colour space and leaves `wantsExtendedDynamicRangeContent` to the UI layer |
 | Wayland | `WAYLAND` | `wl_display*`, `wl_surface*` | `Linux/Wayland/Surface.c` | Vulkan: `VK_KHR_wayland_surface` |
 | Android | `ANDROID_WINDOW` | `ANativeWindow*`, NULL | `Android/AndroidSurface.c` | Vulkan: `VK_KHR_android_surface` |
-| Win32 | `WIN32` | `HINSTANCE`, `HWND` | `Windows/Win32Surface.c` | Direct3D 12: a flip-model swap chain (`CreateSwapChainForHwnd`); Vulkan: `VK_KHR_win32_surface` |
-| DirectComposition, WinUI `SwapChainPanel` | `COMPOSITION` | `BtrcGpuCompositionTarget*`, the host `HWND` or NULL | the Windows toolkits | Direct3D 12: `CreateSwapChainForComposition`, handed to the target's `attach` callback after every (re)creation and NULL on destroy; Vulkan: `VK_KHR_win32_surface` on the host `HWND` |
+| Win32 | `WIN32` | `HINSTANCE`, `HWND` | `Windows/Win32Surface.c`, when DirectComposition cannot be made | Direct3D 12: a flip-model swap chain (`CreateSwapChainForHwnd`); Vulkan: `VK_KHR_win32_surface` |
+| DirectComposition, WinUI `SwapChainPanel` | `COMPOSITION` | `BtrcGpuCompositionTarget*`, the host `HWND` or NULL | `Windows/Win32Surface.c` (a visual on the content window), `Toolkits/WinUI/WinUISurface.c` (a `SwapChainPanel`) | Direct3D 12: `CreateSwapChainForComposition`, handed to the target's `attach` callback after every (re)creation and NULL on destroy; Vulkan: `VK_KHR_win32_surface` on the host `HWND` |
 | Web | `WEB_CANVAS` | `const char*` CSS selector of a `<canvas>`, NULL | `GPU/Web/WebCanvasSurface.c` (`WebCanvasSurface.source`) | WebGPU: the canvas's `webgpu` context, configured with the device |
 
 **One Windows source, two paths.** A Windows toolkit that hosts GPU content

@@ -24,7 +24,7 @@ platform implements it once, in C, beside the suite:
 
 | Platform | Source | How input arrives |
 | --- | --- | --- |
-| Linux, Windows, Android (the shim provider) | `probes/shim/ConformanceProbe.c`, `ShimProbe.c` | Real input: XTEST on X11 (`probes/linux/X11Input.c`), a wlroots compositor's virtual pointer and keyboard on Wayland (`probes/linux/WaylandInput.c`), `SendInput` on Windows (`probes/windows/Win32Input.c`), the system's event injection on Android (`probes/android/AndroidInput.c` and `probes/android/java`) |
+| Linux, Windows, Android (the shim provider) | `probes/shim/ConformanceProbe.c`, `ShimProbe.c` | Input through the system: XTEST on X11 (`probes/linux/X11Input.c`); a wlroots compositor's virtual pointer and keyboard on Wayland (`probes/linux/WaylandInput.c`); on Windows, `SendInput` for the keyboard, the wheel and drawn or web content, UI Automation's patterns for a click on a native control, and a synthetic touch (`InjectSyntheticPointerInput`) for a drag on one (`probes/windows/Win32Input.c`); the system's event injection on Android (`probes/android/AndroidInput.c` and `probes/android/java`) |
 
 | iOS and iPadOS (the shim provider over UIKit) | `probes/ios/SimulatorProbe.c` | Real input from beside the simulated device: its HID service takes a finger, a hardware keyboard's keys and a pointer's wheel from `tests/targets/ios/simhid.m`, which the driver runs on the host |
 

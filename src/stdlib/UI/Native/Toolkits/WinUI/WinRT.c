@@ -356,14 +356,16 @@ void* btrcRtActivate(const wchar_t* className) {
 
 HRESULT btrcRtLastActivation(void) { return lastActivation; }
 
-void* btrcRtFactory(const wchar_t* className, int interfaceIndex) {
-	if (!resolved[interfaceIndex]) { return NULL; }
+void* btrcRtFactoryAs(const wchar_t* className, const IID* iid) {
+	if (!rt.started || iid == NULL) { return NULL; }
 	HSTRING name = btrcRtWide(className);
 	void* factory = NULL;
-	HRESULT got = name == NULL ? E_OUTOFMEMORY : rt.factory(name, &iids[interfaceIndex], &factory);
+	HRESULT got = name == NULL ? E_OUTOFMEMORY : rt.factory(name, iid, &factory);
 	btrcRtDrop(name);
 	return SUCCEEDED(got) ? factory : NULL;
 }
+
+void* btrcRtFactory(const wchar_t* className, int interfaceIndex) { return resolved[interfaceIndex] ? btrcRtFactoryAs(className, &iids[interfaceIndex]) : NULL; }
 
 typedef HRESULT(STDMETHODCALLTYPE* BtrcRtComposeFn)(void* self, void* outer, void** inner, void** instance);
 
@@ -497,7 +499,101 @@ void* btrcRtBoxDouble(double value) {
 	return boxed;
 }
 
+/* Parameterized type identifiers: the version 5 UUID (SHA-1) of the type's
+ * signature in the namespace 11f47ad5-7b73-42c0-abae-878b1e16adee. */
+
+typedef struct BtrcRtSha1 {
+	uint32_t state[5];
+	uint64_t length;
+	uint8_t block[64];
+	size_t used;
+} BtrcRtSha1;
+
+static uint32_t rotate(uint32_t value, int bits) { return (value << bits) | (value >> (32 - bits)); }
+
+static void sha1Block(BtrcRtSha1* sha, const uint8_t* block) {
+	uint32_t words[80];
+	for (int index = 0; index < 16; index++) {
+		words[index] = (uint32_t)block[index * 4] << 24 | (uint32_t)block[index * 4 + 1] << 16 | (uint32_t)block[index * 4 + 2] << 8 | (uint32_t)block[index * 4 + 3];
+	}
+	for (int index = 16; index < 80; index++) { words[index] = rotate(words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16], 1); }
+	uint32_t a = sha->state[0], b = sha->state[1], c = sha->state[2], d = sha->state[3], e = sha->state[4];
+	for (int index = 0; index < 80; index++) {
+		uint32_t mix;
+		uint32_t constant;
+		if (index < 20) { mix = (b & c) | (~b & d); constant = 0x5a827999u; }
+		else if (index < 40) { mix = b ^ c ^ d; constant = 0x6ed9eba1u; }
+		else if (index < 60) { mix = (b & c) | (b & d) | (c & d); constant = 0x8f1bbcdcu; }
+		else { mix = b ^ c ^ d; constant = 0xca62c1d6u; }
+		uint32_t next = rotate(a, 5) + mix + e + constant + words[index];
+		e = d;
+		d = c;
+		c = rotate(b, 30);
+		b = a;
+		a = next;
+	}
+	sha->state[0] += a;
+	sha->state[1] += b;
+	sha->state[2] += c;
+	sha->state[3] += d;
+	sha->state[4] += e;
+}
+
+static void sha1Add(BtrcRtSha1* sha, const uint8_t* bytes, size_t count) {
+	for (size_t index = 0u; index < count; index++) {
+		sha->block[sha->used++] = bytes[index];
+		if (sha->used == 64u) {
+			sha1Block(sha, sha->block);
+			sha->used = 0u;
+		}
+	}
+	sha->length += (uint64_t)count * 8u;
+}
+
+static void sha1End(BtrcRtSha1* sha, uint8_t digest[20]) {
+	uint64_t length = sha->length;
+	uint8_t pad = 0x80u;
+	sha1Add(sha, &pad, 1u);
+	pad = 0u;
+	while (sha->used != 56u) { sha1Add(sha, &pad, 1u); }
+	uint8_t bits[8];
+	for (int index = 0; index < 8; index++) { bits[index] = (uint8_t)(length >> (56 - index * 8)); }
+	sha1Add(sha, bits, 8u);
+	for (int index = 0; index < 20; index++) { digest[index] = (uint8_t)(sha->state[index / 4] >> (24 - (index % 4) * 8)); }
+}
+
+static void signatureIid(const char* signature, IID* type) {
+	static const uint8_t space[16] = {0x11, 0xf4, 0x7a, 0xd5, 0x7b, 0x73, 0x42, 0xc0, 0xab, 0xae, 0x87, 0x8b, 0x1e, 0x16, 0xad, 0xee};
+	BtrcRtSha1 sha = {{0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u, 0xc3d2e1f0u}, 0u, {0}, 0u};
+	uint8_t digest[20];
+	sha1Add(&sha, space, sizeof space);
+	sha1Add(&sha, (const uint8_t*)signature, strlen(signature));
+	sha1End(&sha, digest);
+	digest[6] = (uint8_t)((digest[6] & 0x0fu) | 0x50u);
+	digest[8] = (uint8_t)((digest[8] & 0x3fu) | 0x80u);
+	type->Data1 = (uint32_t)digest[0] << 24 | (uint32_t)digest[1] << 16 | (uint32_t)digest[2] << 8 | digest[3];
+	type->Data2 = (uint16_t)(digest[4] << 8 | digest[5]);
+	type->Data3 = (uint16_t)(digest[6] << 8 | digest[7]);
+	memcpy(type->Data4, digest + 8, 8u);
+}
+
+bool btrcRtTypedObjectHandler(const char* argsClass, int argsInterface, IID* type) {
+	const IID* args = btrcRtIid(argsInterface);
+	if (args == NULL) { return false; }
+	char signature[256];
+	int written = snprintf(signature, sizeof signature,
+	                       "pinterface({9de1c534-6ae1-11e0-84e1-18a905bcc53f};cinterface(IInspectable);rc(%s;{%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}))", argsClass,
+	                       (unsigned long)args->Data1, args->Data2, args->Data3, args->Data4[0], args->Data4[1], args->Data4[2], args->Data4[3], args->Data4[4], args->Data4[5],
+	                       args->Data4[6], args->Data4[7]);
+	if (written < 0 || (size_t)written >= sizeof signature) { return false; }
+	signatureIid(signature, type);
+	return true;
+}
+
 bool btrcRtSelfTest(char* reason, size_t size) {
+	IID derived;
+	signatureIid("pinterface({9de1c535-6ae1-11e0-84e1-18a905bcc53f};cinterface(IInspectable))", &derived);
+	if (!IsEqualIID(&derived, &btrcRtObjectEventHandler)) { say(reason, size, "a parameterized type's identifier is not derived from its signature as Windows derives it", "", 0); return false; }
 	if (!btrcRtResolve("Windows.Foundation.", reason, size)) { return false; }
 	void* boxed = btrcRtBoxText("btrc");
 	if (boxed == NULL) { say(reason, size, "Windows.Foundation.PropertyValue does not box a string through its resolved slot", "", 0); return false; }
