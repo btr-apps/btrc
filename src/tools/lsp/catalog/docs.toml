@@ -1247,6 +1247,31 @@ name = "exit"
 doc = "Leaves the intentional blocking scope when the target callable exits or throws."
 
 [[members]]
+type = "AnsiSpanParser"
+name = "parseBytes"
+doc = "Parses ANSI SGR spans directly over `data[offset .. offset + length)`."
+
+[[members]]
+type = "AnsiSpanParser"
+name = "parseLine"
+doc = "Parses ANSI SGR spans for one `string` line."
+
+[[members]]
+type = "AnsiSpanParser"
+name = "parseStoreLine"
+doc = "Parses ANSI SGR spans directly from `store`'s contiguous byte buffer for visible row `row` without allocating an intermediate `string`. `@ui`-safe."
+
+[[members]]
+type = "AnsiSpanParser"
+name = "stripAnsi"
+doc = "Returns `line` with all ANSI CSI/OSC escape sequences removed."
+
+[[members]]
+type = "AnsiStyles"
+name = "normal"
+doc = "Returns the default unstyled terminal state."
+
+[[members]]
 type = "AppContextActionEvent"
 name = "isKeyboardTriggered"
 doc = "Reports whether a keyboard accessibility shortcut triggered this context action."
@@ -3610,6 +3635,36 @@ doc = "The job's generation."
 type = "BackgroundJobTicket"
 name = "sequence"
 doc = "The job's number within its executor."
+
+[[members]]
+type = "BackgroundJobWindow"
+name = "completedCount"
+doc = "Total jobs completed and claimed across this window's lifetime."
+
+[[members]]
+type = "BackgroundJobWindow"
+name = "inFlight"
+doc = "Number of jobs currently queued, running, or awaiting claim in this window."
+
+[[members]]
+type = "BackgroundJobWindow"
+name = "isFinished"
+doc = "True when the source is exhausted and every submitted job has been claimed."
+
+[[members]]
+type = "BackgroundJobWindow"
+name = "pump"
+doc = "Non-blocking owner-thread pump: claims up to `maxCompletions` finished jobs and refills the in-flight window up to `maxInFlight`."
+
+[[members]]
+type = "BackgroundJobWindow"
+name = "reset"
+doc = "Cancels the active generation and switches to a new generation and work cursor."
+
+[[members]]
+type = "BackgroundJobWindow"
+name = "submittedCount"
+doc = "Total jobs submitted across this window's lifetime."
 
 [[members]]
 type = "BackgroundJobsClose"
@@ -6140,6 +6195,166 @@ doc = "Encrypts `length` bytes and writes the detached 16-byte tag."
 type = "ChaCha20Poly1305"
 name = "sealBytes"
 doc = "Encrypts the plaintext and appends its 16-byte authentication tag."
+
+[[members]]
+type = "ChangeJournal"
+name = "baseSequence"
+doc = "Highest sequence number compacted into a checkpoint."
+
+[[members]]
+type = "ChangeJournal"
+name = "checkpoint"
+doc = "Atomically compacts the journal after deltas through `throughSequence` have been persisted into the primary store (such as `ColumnTable`)."
+
+[[members]]
+type = "ChangeJournal"
+name = "close"
+doc = "Flushes all remaining records synchronously and closes the journal. Idempotent."
+
+[[members]]
+type = "ChangeJournal"
+name = "closeAsync"
+doc = "Stops accepting new records and schedules a final background flush on `TaskScheduler.shared()`. Non-blocking and `@ui`-safe. Idempotent."
+
+[[members]]
+type = "ChangeJournal"
+name = "enqueue"
+doc = "Enqueues a delta record without blocking on disk I/O and without ever silently dropping updates under bursts. Safe to call from `@ui`."
+
+[[members]]
+type = "ChangeJournal"
+name = "enqueueText"
+doc = "Enqueues a UTF-8 text delta record without blocking `@ui`."
+
+[[members]]
+type = "ChangeJournal"
+name = "flush"
+doc = "Flushes all queued delta records synchronously to disk."
+
+[[members]]
+type = "ChangeJournal"
+name = "flushBackgroundStep"
+doc = "Executes one background flush pass on the `TASK_IO` lane."
+
+[[members]]
+type = "ChangeJournal"
+name = "latestSequence"
+doc = "Highest sequence number accepted via `enqueue` or recovered at open."
+
+[[members]]
+type = "ChangeJournal"
+name = "open"
+doc = "Opens or creates a durable `ChangeJournal` at `path`."
+
+[[members]]
+type = "ChangeJournal"
+name = "path"
+doc = "Journal file path."
+
+[[members]]
+type = "ChangeJournal"
+name = "pendingCount"
+doc = "Number of enqueued records not yet flushed to disk. `@ui`-safe."
+
+[[members]]
+type = "ChangeJournal"
+name = "persistedSequence"
+doc = "Highest sequence number durably written to the journal file on disk."
+
+[[members]]
+type = "ChangeJournal"
+name = "readAll"
+doc = "Flushes pending records and reads every active record currently in the journal."
+
+[[members]]
+type = "ChangeJournal"
+name = "readFile"
+doc = "Reads all valid records from `path` without mutating the file."
+
+[[members]]
+type = "ChangeJournal"
+name = "recovery"
+doc = "Recovery summary observed when this journal was opened."
+
+[[members]]
+type = "ChangeJournal"
+name = "replay"
+doc = "Flushes pending records and visits each active record in sequence order."
+
+[[members]]
+type = "ChangeJournalAsyncWorker"
+name = "drain"
+doc = "Waits until all queued background journal flushes finish."
+
+[[members]]
+type = "ChangeJournalAsyncWorker"
+name = "drainShared"
+doc = "Drains the shared journal worker if started."
+
+[[members]]
+type = "ChangeJournalAsyncWorker"
+name = "runTask"
+doc = "Flushes queued journals on the `TASK_IO` worker lane."
+
+[[members]]
+type = "ChangeJournalAsyncWorker"
+name = "schedule"
+doc = "Schedules `journal` for a background I/O flush. `@ui`-safe."
+
+[[members]]
+type = "ChangeJournalAsyncWorker"
+name = "shared"
+doc = "Returns the process-wide `ChangeJournalAsyncWorker`."
+
+[[members]]
+type = "ChangeJournalCrc"
+name = "computeRange"
+doc = "Computes IEEE CRC-32 over `data[start .. start + length)`."
+
+[[members]]
+type = "ChangeJournalRecord"
+name = "kind"
+doc = "Caller-defined delta or operation tag."
+
+[[members]]
+type = "ChangeJournalRecord"
+name = "payload"
+doc = "Raw binary payload bytes."
+
+[[members]]
+type = "ChangeJournalRecord"
+name = "payloadText"
+doc = "Decodes `payload` as UTF-8 text (lossy on invalid sequences)."
+
+[[members]]
+type = "ChangeJournalRecord"
+name = "sequence"
+doc = "Strictly monotonic 1-based sequence number."
+
+[[members]]
+type = "ChangeJournalRecovery"
+name = "baseSequence"
+doc = "Highest sequence previously compacted into a checkpoint."
+
+[[members]]
+type = "ChangeJournalRecovery"
+name = "discardedTailBytes"
+doc = "Number of trailing corrupt or truncated bytes discarded at recovery."
+
+[[members]]
+type = "ChangeJournalRecovery"
+name = "hadCorruptTail"
+doc = "True when a partial or corrupt tail frame was repaired on open."
+
+[[members]]
+type = "ChangeJournalRecovery"
+name = "lastSequence"
+doc = "Highest valid sequence present on disk (`>= baseSequence`)."
+
+[[members]]
+type = "ChangeJournalRecovery"
+name = "validRecords"
+doc = "Number of valid checksummed records present on disk at open."
 
 [[members]]
 type = "ChangeRanges"
@@ -12798,6 +13013,11 @@ doc = "An absolute form of a path, canonical when the path exists."
 
 [[members]]
 type = "FileSystem"
+name = "appendBytes"
+doc = "Appends raw bytes to a file, creating it if it is missing."
+
+[[members]]
+type = "FileSystem"
 name = "appendText"
 doc = "Appends text to a file, creating it if it is missing."
 
@@ -19012,14 +19232,359 @@ name = "toJSON"
 doc = "Serializes this issue as JSON."
 
 [[members]]
+type = "GoalsCoverageQuery"
+name = "read"
+doc = "Returns overall pass/fail/gap ratios and per-goal / per-journey summaries."
+
+[[members]]
+type = "GoalsDrawer"
+name = "view"
+doc = "Builds the embeddable declarative native drawer backed by `controller` and optional `settings`."
+
+[[members]]
+type = "GoalsDrawer"
+name = "window"
+doc = "Builds a standalone `Debug -> Goals & Telemetry` `UIWindowSpec`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "activeTab"
+doc = "Active drawer tab (`0` = Goals tree, `1` = Recent Sessions)."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "applyEdit"
+doc = "Applies the inline `editTitle` and `editFixture` fields onto the selected manifest node."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "applySaveResult"
+doc = "Internal completion callback receiving canonical `goals.toml` write status on `@ui`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "applySessionEvents"
+doc = "Internal completion callback receiving ordered trace events on `@ui`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "applyStoreSnapshot"
+doc = "Internal completion callback receiving SQLite check and session snapshots on `@ui`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "attachWindow"
+doc = "Attaches this controller's display-frame ticker to `window` for live watched playback."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "close"
+doc = "Stops active playback and cancels display-frame subscriptions. Idempotent."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "cycleSpeed"
+doc = "Cycles through watchable playback speeds (`350ms -> 150ms -> 600ms -> Max`)."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "databasePath"
+doc = "Configured local SQLite database path used for session inspection."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "displayFrame"
+doc = "Drives watchable paced playback on display ticks; single-bool zero-alloc exit when idle."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "dispose"
+doc = "Disposes subscriptions and active playback on declarative unmount."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "editFixture"
+doc = "Editable seed fixture path bound to the selected journey or action."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "editTitle"
+doc = "Editable title bound to the selected goal, journey, or action."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "eventRowLabels"
+doc = "Reactive ordered trace event lines for the selected session."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "feedbackText"
+doc = "Short feedback line for save, edit, mark, and playback events."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "flagGap"
+doc = "Records a gap marker and `CHECK_STATUS_GAP` entry for `nodeId` and refreshes the tree. `@ui`-safe."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "flagGapFromInput"
+doc = "Flags a gap on the currently selected node using `markerInput`. `@ui`-safe."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "goalRowLabels"
+doc = "Reactive flattened `Goal -> Journey -> Action` row labels."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "isPlaying"
+doc = "True while `GoalPlayer` is running or paused."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "lastReport"
+doc = "Most recently evaluated `GoalReport`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "loadSessionEvents"
+doc = "Synchronously loads ordered trace events for `sessionId` (for tests)."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "manifest"
+doc = "The underlying editable `GoalManifest`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "markGoal"
+doc = "Records a user goal marker into `Telemetry` (or attached bridge). `@ui`-safe."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "markGoalFromInput"
+doc = "Records a user goal marker from the inspector input field. `@ui`-safe."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "markerInput"
+doc = "Text input for `\"Mark Goal\"` and `\"Flag Gap\"` annotations."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "onPlaybackFinished"
+doc = "Receives terminal playback completion notifications from `GoalPlayer` and updates check badges."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "onSandboxReady"
+doc = "Internal completion callback starting `GoalPlayer` once `GoalSandbox.open` finishes off `@ui`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "onStepFinished"
+doc = "Receives step-completion notifications from `GoalPlayer`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "onStepStarted"
+doc = "Receives step-start notifications from `GoalPlayer` to highlight the active row."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "paceMs"
+doc = "Watchable step delay in milliseconds (`> 0` for live UI observation)."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "pausePlayback"
+doc = "Pauses paced playback between steps."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "playJourney"
+doc = "Starts non-destructive live playback of `journeyId` at `paceMs` on `@ui`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "playJourneyInSandbox"
+doc = "Starts playback of `journeyId` inside a caller-supplied `GoalSandbox` (for deterministic tests)."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "playSelected"
+doc = "Starts non-destructive playback of the selected Goal/Journey/Action on `@ui`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "playbackStatusText"
+doc = "Live playback status line (idle, running step N/M, paused, passed, failed)."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "player"
+doc = "The underlying deterministic `GoalPlayer`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "rebuildTree"
+doc = "Re-evaluates `GoalGraph` and refreshes the flattened tree rows and coverage summary."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "refreshFromStore"
+doc = "Synchronously refreshes check results and recent sessions from `SessionStore` (for tests or startup)."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "refreshFromStoreAsync"
+doc = "Refreshes latest check evidence and recent local sessions off `@ui` via `GUI.dispatchBackground`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "resumePlayback"
+doc = "Resumes paused playback."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "rows"
+doc = "Flattened `Goal -> Journey -> Action` rows currently displayed."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "sandboxBannerText"
+doc = "Prominent banner text shown during sandbox playback."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "sandboxBannerVisible"
+doc = "True while non-destructive sandbox playback is active or starting."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "saveManifest"
+doc = "Synchronously saves the canonical `goals.toml` to `manifestPath` (for tests or CLI)."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "saveManifestAsync"
+doc = "Atomically saves canonical `goals.toml` off the UI thread via `GUI.dispatchBackground`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "selectGoalRow"
+doc = "Selects tree row `index` and populates the inline editable inspector fields."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "selectSessionAsync"
+doc = "Selects session row `index` and loads its ordered trace off `@ui`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "selectedEvents"
+doc = "Ordered events loaded for the currently selected session."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "selectedGoalRow"
+doc = "Currently selected row index in `rows()`, or `-1`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "selectedSessionRow"
+doc = "Currently selected session index in `sessions()`, or `-1`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "sessionRowLabels"
+doc = "Reactive recent session labels."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "sessions"
+doc = "Most recently loaded local telemetry sessions."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "setDatabasePath"
+doc = "Overrides the local SQLite database path read by `refreshFromStore` and `loadSessionEvents`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "setPaceMs"
+doc = "Sets the watchable step delay in milliseconds."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "speedLabel"
+doc = "Speed label displayed on the speed-cycle button (for example `\"Speed: 350ms\"`)."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "stepPlayback"
+doc = "Executes one single step of the active journey."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "stopPlayback"
+doc = "Stops active playback immediately and tears down any owned `GoalSandbox`."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "summaryText"
+doc = "Overall coverage summary header text."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "tickPlayback"
+doc = "Advances paced playback using monotonic timestamp `nowMs`. Zero work when idle."
+
+[[members]]
+type = "GoalsDrawerController"
+name = "togglePause"
+doc = "Toggles between paused and running playback states."
+
+[[members]]
+type = "GoalsDrawerPrefab"
+name = "audit"
+doc = "Audits configured command names against the app's command registry."
+
+[[members]]
+type = "GoalsDrawerPrefab"
+name = "mount"
+doc = "Mounts a compact native header strip for template-driven placement."
+
+[[members]]
+type = "GoalsDrawerPrefab"
+name = "schema"
+doc = "Declares the `GoalsDrawerPrefab` schema (`app`, `summary`, `sandbox_active`, `play_command`, `mark_goal_command`, `flag_gap_command`)."
+
+[[members]]
+type = "GoalsDrawerPrefab"
+name = "themed"
+doc = "Returns the themed GPU-drawn renderer for `GoalsDrawerPrefab`."
+
+[[members]]
 type = "GoalsGapsQuery"
 name = "read"
 doc = "Evaluates and returns all failing or uncovered checks and validation issues."
 
 [[members]]
+type = "GoalsListQuery"
+name = "read"
+doc = "Returns goals, journeys (with variants, fixture, and step counts), actions, scale, and budgets."
+
+[[members]]
 type = "GoalsMCP"
 name = "attach"
-doc = "Registers `goals.tree`, `goals.gaps`, `goals.play`, `goals.stop`, `telemetry.sessions`, and `telemetry.inspect` on `commands.registry`."
+doc = "Registers `goals.list`, `goals.tree`, `goals.coverage`, `goals.gaps`, `goals.play`, `goals.run`, `goals.stop`, `telemetry.status`, `telemetry.toggle`, `telemetry.sessions`, `telemetry.inspect`, and `telemetry.export` on `commands.registry`."
+
+[[members]]
+type = "GoalsMCP"
+name = "attachApp"
+doc = "Single-line app integration: attaches `Telemetry.attach(...)`, creates a `GoalPlayer`, and registers all 12 `goals.*` and `telemetry.*` MCP tools on `commands` so any `MCPServer` or `MCPSessionServer` exposes them automatically."
 
 [[members]]
 type = "GoalsPlayCommand"
@@ -19030,6 +19595,16 @@ doc = "Always enabled."
 type = "GoalsPlayCommand"
 name = "perform"
 doc = "Starts paced playback (`paceMs > 0`) or executes immediate playback (`paceMs == 0`)."
+
+[[members]]
+type = "GoalsRunCommand"
+name = "availability"
+doc = "Always enabled."
+
+[[members]]
+type = "GoalsRunCommand"
+name = "perform"
+doc = "Runs one journey (when `journey` is provided) or all journeys in `goals.toml`, returning individual run results and refreshed coverage counts."
 
 [[members]]
 type = "GoalsStopCommand"
@@ -19045,6 +19620,71 @@ doc = "Stops active goal playback and returns its terminal status."
 type = "GoalsTreeQuery"
 name = "read"
 doc = "Evaluates and returns the full goal coverage tree as JSON."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "checkBadges"
+doc = "Compact 5-check badge string (`[T:P P:G U:P C:G B:G]`)."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "command"
+doc = "Mapped `Core.Commands` command name for action rows, or `\"\"`."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "depth"
+doc = "Tree indentation depth (`0` = goal, `1` = journey, `2` = action)."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "failCount"
+doc = "Count of failing 5-check cells rolled up to this row."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "fixture"
+doc = "Optional seed fixture path configured on this journey or action."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "formatLabel"
+doc = "Formats this row into a compact aligned display label for native or themed lists."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "gapCount"
+doc = "Count of uncovered gap cells rolled up to this row."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "id"
+doc = "Node identifier (`GoalSpec.id`, `JourneySpec.id`, or `ActionSpec.id`)."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "journeyId"
+doc = "Owning journey identifier (used to resolve one-click Play from any row)."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "kind"
+doc = "Node kind (`\"goal\"`, `\"journey\"`, or `\"action\"`)."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "passCount"
+doc = "Count of passing 5-check cells rolled up to this row."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "playable"
+doc = "Whether one-click sandbox playback is available from this row."
+
+[[members]]
+type = "GoalsTreeRow"
+name = "title"
+doc = "Human-readable display title."
 
 [[members]]
 type = "GraphCLI"
@@ -23780,6 +24420,86 @@ doc = "The UTF-8 byte offset of the break: the line would end just before this b
 type = "LineBreakOpportunity"
 name = "mandatory"
 doc = "Whether the line must break here, as after a newline and at the end of the text, rather than merely may."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "appendBytes"
+doc = "Appends a raw byte chunk, indexing all lines in a single linear pass with zero per-line `string` allocations."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "appendText"
+doc = "Appends UTF-8 text into the store with zero per-line `string` allocations."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "clear"
+doc = "Clears all retained lines and bytes while keeping `maxBytes`."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "copyLineBytes"
+doc = "Copies the raw bytes of row `row` into caller-reused `into` without allocating a `string`."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "firstLineIndex"
+doc = "Logical 0-based line number of row `0` (advances when old lines are trimmed). `@ui`-safe."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "lineAt"
+doc = "Extracts row `row` as a string (allocates only for the requested visible line)."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "lineByteLength"
+doc = "Byte length of row `row` excluding trailing `\\r`/`\\n`, or `0` if out of bounds (O(1))."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "lineByteStart"
+doc = "Byte offset inside `rawBuffer()` where row `row` begins, or `-1` if out of bounds."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "lineCount"
+doc = "Number of lines currently retained in the store (O(1)). `@ui`-safe."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "loadFromFile"
+doc = "Loads a log file into a fresh `LineIndexedLogStore`."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "maxBytes"
+doc = "Configured maximum byte cap (`0` when unbounded). `@ui`-safe."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "rawBuffer"
+doc = "Raw byte buffer exposed for zero-copy visible-row parsing."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "saveToFile"
+doc = "Writes the raw retained log bytes atomically to `path`."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "searchSubstring"
+doc = "Searches retained lines directly in the contiguous byte buffer without allocating per-line strings."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "totalBytes"
+doc = "Total retained bytes in the underlying contiguous buffer (O(1)). `@ui`-safe."
+
+[[members]]
+type = "LineIndexedLogStore"
+name = "totalLinesIngested"
+doc = "Total number of logical lines ever ingested (including evicted prefix). `@ui`-safe."
 
 [[members]]
 type = "List"
@@ -37319,7 +38039,12 @@ doc = "Attaches this recorder as an observer on `commands`."
 [[members]]
 type = "SessionRecorder"
 name = "close"
-doc = "Flushes all pending records, finishes the session row, detaches from `TaskScheduler.shared()`, and closes owned sinks. Idempotent."
+doc = "Flushes all pending records, finishes the session row, and closes owned sinks synchronously. Idempotent."
+
+[[members]]
+type = "SessionRecorder"
+name = "closeAsync"
+doc = "Stops capturing immediately and schedules final flush, session finish, and sink teardown on `TaskScheduler.shared()`'s I/O lane."
 
 [[members]]
 type = "SessionRecorder"
@@ -37363,6 +38088,16 @@ doc = "Opens an active recorder writing into `sink`, or a local `SQLiteSessionSi
 
 [[members]]
 type = "SessionRecorder"
+name = "openAsync"
+doc = "Opens an active recorder whose local SQLite WAL store is opened and written asynchronously on `TaskScheduler.shared()`'s I/O lane."
+
+[[members]]
+type = "SessionRecorder"
+name = "processBackgroundIo"
+doc = "Executes deferred open, queued batch drain, and async close on a worker thread."
+
+[[members]]
+type = "SessionRecorder"
 name = "recordAction"
 doc = "Records a command or user action. Non-blocking and `@ui`-safe."
 
@@ -37388,8 +38123,8 @@ doc = "Records a navigation or view-state transition. Non-blocking and `@ui`-saf
 
 [[members]]
 type = "SessionRecorder"
-name = "runTask"
-doc = "Executes one batched flush on the shared scheduler's I/O lane."
+name = "recordedEvents"
+doc = "Number of events accepted by this recorder so far."
 
 [[members]]
 type = "SessionRecorder"
@@ -42148,43 +42883,58 @@ doc = "The active process-wide session recorder, or null if none is started."
 
 [[members]]
 type = "Telemetry"
+name = "attach"
+doc = "Single-line app startup wiring for opt-in local telemetry."
+
+[[members]]
+type = "Telemetry"
 name = "attachCommands"
 doc = "Attaches the active session recorder to `commands` when active and enabled."
 
 [[members]]
 type = "Telemetry"
+name = "detach"
+doc = "Detaches the command bridge and flushes/closes any active session synchronously."
+
+[[members]]
+type = "Telemetry"
+name = "detachAsync"
+doc = "Detaches the command bridge and closes any active session asynchronously. `@ui`-safe."
+
+[[members]]
+type = "Telemetry"
 name = "isEnabled"
-doc = "Whether user telemetry is currently enabled."
+doc = "Whether user telemetry is currently enabled. `@ui`-safe."
 
 [[members]]
 type = "Telemetry"
 name = "markGoal"
-doc = "Marks the active user goal. Zero overhead when off."
+doc = "Marks the active user goal. Zero overhead when off, `@ui`-safe."
 
 [[members]]
 type = "Telemetry"
 name = "recordAction"
-doc = "Records an action on the active session. Zero overhead when off."
+doc = "Records an action on the active session. Zero overhead when off, `@ui`-safe."
 
 [[members]]
 type = "Telemetry"
 name = "recordCheck"
-doc = "Records a goal check result on the active session."
+doc = "Records a goal check result on the active session. `@ui`-safe."
 
 [[members]]
 type = "Telemetry"
 name = "recordError"
-doc = "Records an error on the active session. Zero overhead when off."
+doc = "Records an error on the active session. Zero overhead when off, `@ui`-safe."
 
 [[members]]
 type = "Telemetry"
 name = "recordMetric"
-doc = "Records a numeric metric on the active session. Zero overhead when off."
+doc = "Records a numeric metric on the active session. Zero overhead when off, `@ui`-safe."
 
 [[members]]
 type = "Telemetry"
 name = "recordNav"
-doc = "Records a navigation event on the active session. Zero overhead when off."
+doc = "Records a navigation event on the active session. Zero overhead when off, `@ui`-safe."
 
 [[members]]
 type = "Telemetry"
@@ -42194,17 +42944,102 @@ doc = "Re-reads the `BTRC_TELEMETRY` environment variable."
 [[members]]
 type = "Telemetry"
 name = "setEnabled"
-doc = "Enables or disables process-wide user telemetry."
+doc = "Enables or disables process-wide user telemetry without blocking `@ui`."
 
 [[members]]
 type = "Telemetry"
 name = "startSession"
-doc = "Starts a new session recorder."
+doc = "Starts a new session recorder synchronously."
+
+[[members]]
+type = "Telemetry"
+name = "status"
+doc = "Returns an in-memory status snapshot for UI settings rows and MCP queries. Never touches SQLite and is `@ui`-safe."
+
+[[members]]
+type = "Telemetry"
+name = "statusJSON"
+doc = "Returns `Telemetry.status().toJSON()`. `@ui`-safe and never touches SQLite."
 
 [[members]]
 type = "Telemetry"
 name = "stopSession"
 doc = "Flushes and closes the active process-wide session, if any."
+
+[[members]]
+type = "Telemetry"
+name = "toggle"
+doc = "Flips opt-in user telemetry on or off without blocking `@ui`."
+
+[[members]]
+type = "Telemetry"
+name = "waitForPendingAsync"
+doc = "Waits for all queued async opens, flushes, and closes to reach SQLite."
+
+[[members]]
+type = "TelemetryAsyncWorker"
+name = "drain"
+doc = "Waits until all queued and in-flight background telemetry I/O completes."
+
+[[members]]
+type = "TelemetryAsyncWorker"
+name = "drainShared"
+doc = "Drains the process-wide async worker if it has been started."
+
+[[members]]
+type = "TelemetryAsyncWorker"
+name = "runTask"
+doc = "Runs pending open, flush, and async-close work on a background I/O worker."
+
+[[members]]
+type = "TelemetryAsyncWorker"
+name = "schedule"
+doc = "Enqueues `recorder` for background I/O on the `TASK_IO` lane. `@ui`-safe."
+
+[[members]]
+type = "TelemetryAsyncWorker"
+name = "shared"
+doc = "Returns the process-wide `TelemetryAsyncWorker`, creating it on first use."
+
+[[members]]
+type = "TelemetryAttach"
+name = "attach"
+doc = "Attaches local opt-in telemetry to `commands` and `window` for `app`."
+
+[[members]]
+type = "TelemetryAttach"
+name = "attachWithOptions"
+doc = "Attaches telemetry with explicit `TelemetryAttachOptions`."
+
+[[members]]
+type = "TelemetryAttachOptions"
+name = "app"
+doc = "Application identifier (for example `\"btrphoto\"` or `\"btrdaw\"`)."
+
+[[members]]
+type = "TelemetryAttachOptions"
+name = "databasePath"
+doc = "Local SQLite database path, or `\"\"` for `SessionStore.defaultPath()`."
+
+[[members]]
+type = "TelemetryAttachOptions"
+name = "frameSampleIntervalMs"
+doc = "Minimum interval in milliseconds between frame-budget metric samples (default 1000 ms)."
+
+[[members]]
+type = "TelemetryAttachOptions"
+name = "sampleFrameBudget"
+doc = "Whether to sample `UITelemetry` frame-budget metrics periodically while enabled."
+
+[[members]]
+type = "TelemetryAttachOptions"
+name = "version"
+doc = "Optional application version string."
+
+[[members]]
+type = "TelemetryCommandBridge"
+name = "commandEvent"
+doc = "Forwards `event` to the active `SessionRecorder`, checking a single boolean when off."
 
 [[members]]
 type = "TelemetryEvent"
@@ -42267,6 +43102,11 @@ name = "parse"
 doc = "Parses a canonical event kind name."
 
 [[members]]
+type = "TelemetryExportQuery"
+name = "read"
+doc = "Exports one session (when `session` is given) or recent sessions with their ordered events and check results as a structured JSON bundle."
+
+[[members]]
 type = "TelemetryInspectQuery"
 name = "read"
 doc = "Returns session metadata, ordered events, and check results for one session ID."
@@ -42275,6 +43115,201 @@ doc = "Returns session metadata, ordered events, and check results for one sessi
 type = "TelemetrySessionsQuery"
 name = "read"
 doc = "Lists recent local telemetry sessions matching optional `app`, `kind`, and `limit` filters."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "applyClearResult"
+doc = "Internal completion callback invoked on `@ui` after clearing local telemetry data."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "applyStatsResult"
+doc = "Internal completion callback receiving background database size stats on `@ui`."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "busy"
+doc = "True while a background clear or stats operation is running."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "clearData"
+doc = "Synchronously clears all local telemetry sessions from SQLite (for headless tests)."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "clearDataAsync"
+doc = "Clears all local telemetry sessions off the UI thread via `GUI.dispatchBackground`."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "clearDatabaseFile"
+doc = "Synchronously clears all recorded sessions from the SQLite store at `dbPath`."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "databasePath"
+doc = "Resolved path to the local SQLite database file."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "enabled"
+doc = "Reactive switch value driving the native `ISwitch`."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "folderPath"
+doc = "Parent directory holding the local SQLite database file."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "formatBytes"
+doc = "Formats a byte count cleanly for Settings status text (`\"0 B\"`, `\"12 KB\"`, `\"4.2 MB\"`)."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "lastFeedback"
+doc = "Last user-visible action feedback message (such as `\"Cleared local telemetry data\"`)."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "openFolder"
+doc = "Invokes the configured folder-reveal handler or surfaces the folder path in status text."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "pathText"
+doc = "Local database path shown to the user."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "refreshStats"
+doc = "Synchronously refreshes `sizeBytes` from disk (for headless tests or startup)."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "refreshStatsAsync"
+doc = "Dispatches a background file-size check off `@ui` and updates the status line when finished."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "refreshStatusLabel"
+doc = "Rebuilds the concise status text from in-memory `Telemetry.status()` and cached byte size. `@ui`-safe."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "setEnabled"
+doc = "Enables or disables local telemetry without blocking `@ui`."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "setOpenFolderHandler"
+doc = "Installs an optional platform handler invoked when the user presses `\"Open Folder\"`."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "sizeBytes"
+doc = "Last measured local SQLite database size in bytes."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "statusText"
+doc = "Concise status line describing recording state, DB size, and location."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "subtitle"
+doc = "Optional explanatory subtitle confirming data stays local."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "syncFromSwitch"
+doc = "Synchronizes telemetry state after the bound `UISwitch` flips `self.enabled`."
+
+[[members]]
+type = "TelemetrySettingsController"
+name = "title"
+doc = "Optional title displayed beside the switch."
+
+[[members]]
+type = "TelemetrySettingsRow"
+name = "audit"
+doc = "Audits any bound command names."
+
+[[members]]
+type = "TelemetrySettingsRow"
+name = "mount"
+doc = "Mounts the native Settings row using `SwitchPrefab` (`ISwitch`) and native buttons."
+
+[[members]]
+type = "TelemetrySettingsRow"
+name = "node"
+doc = "Builds a ready-to-embed declarative native Settings row backed by `controller`."
+
+[[members]]
+type = "TelemetrySettingsRow"
+name = "schema"
+doc = "Declares the `TelemetrySettingsRow` prefab schema (`title`, `subtitle`, `database_path`, `enabled`, `toggle_command`, `open_folder_command`, `clear_command`)."
+
+[[members]]
+type = "TelemetrySettingsRow"
+name = "themed"
+doc = "Returns the themed GPU-drawn renderer for `TelemetrySettingsRow`."
+
+[[members]]
+type = "TelemetryStatus"
+name = "active"
+doc = "Whether an active recording session is currently open."
+
+[[members]]
+type = "TelemetryStatus"
+name = "app"
+doc = "Attached or active application identifier."
+
+[[members]]
+type = "TelemetryStatus"
+name = "databasePath"
+doc = "Configured local SQLite database path."
+
+[[members]]
+type = "TelemetryStatus"
+name = "droppedEvents"
+doc = "Number of events dropped in the active session due to queue saturation."
+
+[[members]]
+type = "TelemetryStatus"
+name = "enabled"
+doc = "Whether opt-in user telemetry is currently enabled."
+
+[[members]]
+type = "TelemetryStatus"
+name = "recordedEvents"
+doc = "Number of events recorded in the active session."
+
+[[members]]
+type = "TelemetryStatus"
+name = "sessionId"
+doc = "Active session identifier, or `\"\"` when inactive."
+
+[[members]]
+type = "TelemetryStatus"
+name = "toJSON"
+doc = "Serializes this status snapshot to JSON."
+
+[[members]]
+type = "TelemetryStatusQuery"
+name = "read"
+doc = "Returns live in-memory local telemetry status without touching SQLite."
+
+[[members]]
+type = "TelemetryToggleCommand"
+name = "availability"
+doc = "Always enabled."
+
+[[members]]
+type = "TelemetryToggleCommand"
+name = "perform"
+doc = "Toggles opt-in local user telemetry (or sets it explicitly when `enabled` is supplied)."
 
 [[members]]
 type = "TemporaryDirectory"
@@ -43492,6 +44527,41 @@ name = "install"
 doc = "Registers the one observer, once, when the first host is made."
 
 [[members]]
+type = "ThemedGoalsDrawer"
+name = "describe"
+doc = "Publishes accessible drawer group and Play / Mark Goal / Flag Gap buttons."
+
+[[members]]
+type = "ThemedGoalsDrawer"
+name = "emitCommands"
+doc = "Emits elevated drawer surface, action buttons, summary, and optional sandbox banner."
+
+[[members]]
+type = "ThemedGoalsDrawer"
+name = "key"
+doc = "Invokes `play_command` when Space or Return activates the focused drawer."
+
+[[members]]
+type = "ThemedGoalsDrawer"
+name = "measure"
+doc = "Lays out header, Play / Mark Goal / Flag Gap buttons, summary, and optional sandbox banner."
+
+[[members]]
+type = "ThemedGoalsDrawer"
+name = "perform"
+doc = "Handles assistive press actions for Play, Mark Goal, and Flag Gap."
+
+[[members]]
+type = "ThemedGoalsDrawer"
+name = "pointer"
+doc = "Handles pointer activation on Play, Mark Goal, or Flag Gap buttons."
+
+[[members]]
+type = "ThemedGoalsDrawer"
+name = "textInput"
+doc = "No direct text input in the compact themed header."
+
+[[members]]
 type = "ThemedInspector"
 name = "describe"
 doc = "A group named by the title, with the title as its heading."
@@ -44110,6 +45180,51 @@ doc = "Chooses the tab a press is released over."
 type = "ThemedTabs"
 name = "textInput"
 doc = "Tabs edit no text."
+
+[[members]]
+type = "ThemedTelemetrySettingsRow"
+name = "describe"
+doc = "Publishes accessible switch and action buttons."
+
+[[members]]
+type = "ThemedTelemetrySettingsRow"
+name = "emitCommands"
+doc = "Emits elevated surface, pill switch, buttons, and typography commands."
+
+[[members]]
+type = "ThemedTelemetrySettingsRow"
+name = "flip"
+doc = "Flips the row's enabled flag and invokes `Telemetry.setEnabled` or `toggle_command`."
+
+[[members]]
+type = "ThemedTelemetrySettingsRow"
+name = "isOn"
+doc = "Reports whether telemetry is currently enabled in this themed row."
+
+[[members]]
+type = "ThemedTelemetrySettingsRow"
+name = "key"
+doc = "Flips the switch on Space or Return."
+
+[[members]]
+type = "ThemedTelemetrySettingsRow"
+name = "measure"
+doc = "Lays out the row container, switch track, labels, and action buttons."
+
+[[members]]
+type = "ThemedTelemetrySettingsRow"
+name = "perform"
+doc = "Handles assistive press on the switch or buttons."
+
+[[members]]
+type = "ThemedTelemetrySettingsRow"
+name = "pointer"
+doc = "Handles pointer presses on the switch or action buttons."
+
+[[members]]
+type = "ThemedTelemetrySettingsRow"
+name = "textInput"
+doc = "No text input on this row."
 
 [[members]]
 type = "ThemedTextField"
@@ -52455,6 +53570,106 @@ doc = "Updates the live display refresh rate used for dynamic dropped-vsync clas
 type = "UITelemetry"
 name = "writeSnapshot"
 doc = "Writes the current telemetry JSON snapshot to `path`: the text `snapshotJson` returns, with any sections added with `addSection`."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "appName"
+doc = "Application identifier associated with this bridge."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "close"
+doc = "Detaches listeners and flushes/closes any active session synchronously (for shutdown or tests). Idempotent."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "databasePath"
+doc = "Resolved local SQLite database path configured for this bridge."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "detachAsync"
+doc = "Detaches window listeners and closes any active session asynchronously. `@ui`-safe and idempotent."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "displayFrame"
+doc = "Periodically samples `UITelemetry` frame budgets on display ticks."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "dispose"
+doc = "Disposes the bridge without blocking `@ui` when its declarative mount unmounts."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "flagGap"
+doc = "Records an interactive user-flagged gap marker and `CHECK_STATUS_GAP` entry. `@ui`-safe."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "isEnabled"
+doc = "Whether local opt-in user telemetry is currently enabled. `@ui`-safe."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "markGoal"
+doc = "Marks the active user goal for this session. Zero work when off, `@ui`-safe."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "recordError"
+doc = "Records an error surfaced to the user or caught at a UI boundary. Zero work when off, `@ui`-safe."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "recordMetric"
+doc = "Records a numeric telemetry metric. Zero work when off, `@ui`-safe."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "recordModal"
+doc = "Records opening or closing a modal sheet, dialog, or popover. Zero work when off, `@ui`-safe."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "recordScreen"
+doc = "Records a screen or primary-view navigation event. Zero work when off, `@ui`-safe."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "sampleFrameMetricsNow"
+doc = "Samples current `UITelemetry` frame-budget and memory metrics into the active session."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "screenChanged"
+doc = "Observes display changes and logs the live refresh rate. Zero work when off."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "sessionId"
+doc = "Active session identifier, or `\"\"` when disabled or closed."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "setEnabled"
+doc = "Enables or disables local telemetry without blocking `@ui`."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "stateChanged"
+doc = "Observes native window focus and visibility changes. Zero work when off."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "status"
+doc = "Live in-memory telemetry status snapshot (never touches SQLite). `@ui`-safe."
+
+[[members]]
+type = "UITelemetryBridge"
+name = "toggle"
+doc = "Flips opt-in telemetry on or off without blocking `@ui`."
 
 [[members]]
 type = "UITemplate"

@@ -1667,6 +1667,9 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("resolve", "ApplicationDirectoryResolve", "method", (("ApplicationDirectoryLimits", "limits"),), "Resolves the three roots within a length budget."),
         BuiltinMemberSpec("resolveStandard", "ApplicationDirectoryResolve", "method", (), "Resolves the three roots within the standard 32768-byte budget."),
     )),
+    ("ChangeJournalCrc", (
+        BuiltinMemberSpec("computeRange", "uint", "method", (("Bytes", "data"), ("int", "start"), ("int", "length"),), "Computes IEEE CRC-32 over `data[start .. start + length)`."),
+    )),
     ("PathTools", (
         BuiltinMemberSpec("isSeparatorFor", "bool", "method", (("char", "value"), ("bool", "windows"),), "Whether a character separates path components."),
         BuiltinMemberSpec("hasDrivePrefixFor", "bool", "method", (("string", "path"), ("bool", "windows"),), "Whether a path starts with a drive letter and a colon, as in `C:`."),
@@ -1718,6 +1721,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("stat", "FileStatus", "method", (("string", "path"),), "Looks at a path once."),
         BuiltinMemberSpec("writeBytes", "bool", "method", (("string", "path"), ("Bytes", "content"),), "Creates or truncates a file and writes bytes to it, NUL bytes included."),
         BuiltinMemberSpec("appendText", "bool", "method", (("string", "path"), ("string", "content"),), "Appends text to a file, creating it if it is missing."),
+        BuiltinMemberSpec("appendBytes", "bool", "method", (("string", "path"), ("Bytes", "content"),), "Appends raw bytes to a file, creating it if it is missing."),
         BuiltinMemberSpec("rename", "int", "method", (("string", "source"), ("string", "destination"),), "Renames or moves an entry, replacing a file already at `destination`."),
         BuiltinMemberSpec("removeFile", "int", "method", (("string", "path"),), "Removes a file or a symbolic link, but not a directory."),
         BuiltinMemberSpec("removeIfExists", "bool", "method", (("string", "path"),), "Removes a file or a symbolic link if one is there."),
@@ -1747,6 +1751,15 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("readAll", "string", "method", (("string", "path"),), "A whole file as text, read in binary mode."),
         BuiltinMemberSpec("readJSON", "JSONValue", "method", (("string", "path"),), "Parses a whole file as JSON."),
         BuiltinMemberSpec("writeAll", "bool", "method", (("string", "path"), ("string", "content"),), "Creates or truncates a file and writes text to it, in binary mode."),
+    )),
+    ("AnsiStyles", (
+        BuiltinMemberSpec("normal", "AnsiStyle", "method", (), "Returns the default unstyled terminal state."),
+    )),
+    ("AnsiSpanParser", (
+        BuiltinMemberSpec("parseBytes", "AnsiStyle", "method", (("Bytes", "data"), ("int", "offset"), ("int", "length"), ("Vector<AnsiSpan>", "outSpans"), ("AnsiStyle", "initial"),), "Parses ANSI SGR spans directly over `data[offset .. offset + length)`."),
+        BuiltinMemberSpec("parseLine", "AnsiStyle", "method", (("string", "line"), ("Vector<AnsiSpan>", "outSpans"), ("AnsiStyle", "initial"),), "Parses ANSI SGR spans for one `string` line."),
+        BuiltinMemberSpec("parseStoreLine", "AnsiStyle", "method", (("LineIndexedLogStore", "store"), ("int", "row"), ("Vector<AnsiSpan>", "outSpans"), ("AnsiStyle", "initial"),), "Parses ANSI SGR spans directly from `store`'s contiguous byte buffer for visible row `row` without allocating an intermediate `string`. `@ui`-safe."),
+        BuiltinMemberSpec("stripAnsi", "string", "method", (("string", "line"),), "Returns `line` with all ANSI CSI/OSC escape sequences removed."),
     )),
     ("GraphCLI", (
         BuiltinMemberSpec("args", "Map<string, string>", "method", (("CLIArgs", "args"), ("int", "startIndex"),), "The `--arg key=value` pairs of a command line."),
@@ -1870,17 +1883,24 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     )),
     ("Telemetry", (
         BuiltinMemberSpec("refreshFromEnvironment", "void", "method", (), "Re-reads the `BTRC_TELEMETRY` environment variable."),
-        BuiltinMemberSpec("setEnabled", "void", "method", (("bool", "enabled"),), "Enables or disables process-wide user telemetry."),
-        BuiltinMemberSpec("isEnabled", "bool", "method", (), "Whether user telemetry is currently enabled."),
+        BuiltinMemberSpec("setEnabled", "void", "method", (("bool", "enabled"),), "Enables or disables process-wide user telemetry without blocking `@ui`."),
+        BuiltinMemberSpec("toggle", "bool", "method", (), "Flips opt-in user telemetry on or off without blocking `@ui`."),
+        BuiltinMemberSpec("isEnabled", "bool", "method", (), "Whether user telemetry is currently enabled. `@ui`-safe."),
         BuiltinMemberSpec("active", "SessionRecorder?", "method", (), "The active process-wide session recorder, or null if none is started."),
-        BuiltinMemberSpec("startSession", "SessionRecorder", "method", (("SessionOptions", "options"), ("ISessionSink?", "sink"),), "Starts a new session recorder."),
+        BuiltinMemberSpec("status", "TelemetryStatus", "method", (), "Returns an in-memory status snapshot for UI settings rows and MCP queries. Never touches SQLite and is `@ui`-safe."),
+        BuiltinMemberSpec("statusJSON", "JSONValue", "method", (), "Returns `Telemetry.status().toJSON()`. `@ui`-safe and never touches SQLite."),
+        BuiltinMemberSpec("attach", "void", "method", (("string", "app"), ("Commands", "commands"), ("string", "version"), ("int", "displayHz"), ("string", "databasePath"),), "Single-line app startup wiring for opt-in local telemetry."),
+        BuiltinMemberSpec("detachAsync", "void", "method", (), "Detaches the command bridge and closes any active session asynchronously. `@ui`-safe."),
+        BuiltinMemberSpec("detach", "void", "method", (), "Detaches the command bridge and flushes/closes any active session synchronously."),
+        BuiltinMemberSpec("waitForPendingAsync", "void", "method", (), "Waits for all queued async opens, flushes, and closes to reach SQLite."),
+        BuiltinMemberSpec("startSession", "SessionRecorder", "method", (("SessionOptions", "options"), ("ISessionSink?", "sink"),), "Starts a new session recorder synchronously."),
         BuiltinMemberSpec("stopSession", "void", "method", (), "Flushes and closes the active process-wide session, if any."),
-        BuiltinMemberSpec("recordAction", "void", "method", (("string", "name"), ("string", "source"), ("long long", "durationUs"), ("bool", "ok"), ("string", "detailJson"),), "Records an action on the active session. Zero overhead when off."),
-        BuiltinMemberSpec("recordNav", "void", "method", (("string", "viewName"), ("string", "source"), ("long long", "durationUs"), ("string", "detailJson"),), "Records a navigation event on the active session. Zero overhead when off."),
-        BuiltinMemberSpec("recordError", "void", "method", (("string", "name"), ("string", "message"), ("string", "source"), ("string", "detailJson"),), "Records an error on the active session. Zero overhead when off."),
-        BuiltinMemberSpec("recordMetric", "void", "method", (("string", "name"), ("double", "value"), ("string", "unit"), ("string", "detailJson"),), "Records a numeric metric on the active session. Zero overhead when off."),
-        BuiltinMemberSpec("markGoal", "void", "method", (("string", "goal"),), "Marks the active user goal. Zero overhead when off."),
-        BuiltinMemberSpec("recordCheck", "void", "method", (("string", "nodeId"), ("string", "variant"), ("CheckKind", "checkKind"), ("CheckStatus", "status"), ("string", "summary"), ("string", "metricsJson"), ("string", "artifactPath"),), "Records a goal check result on the active session."),
+        BuiltinMemberSpec("recordAction", "void", "method", (("string", "name"), ("string", "source"), ("long long", "durationUs"), ("bool", "ok"), ("string", "detailJson"),), "Records an action on the active session. Zero overhead when off, `@ui`-safe."),
+        BuiltinMemberSpec("recordNav", "void", "method", (("string", "viewName"), ("string", "source"), ("long long", "durationUs"), ("string", "detailJson"),), "Records a navigation event on the active session. Zero overhead when off, `@ui`-safe."),
+        BuiltinMemberSpec("recordError", "void", "method", (("string", "name"), ("string", "message"), ("string", "source"), ("string", "detailJson"),), "Records an error on the active session. Zero overhead when off, `@ui`-safe."),
+        BuiltinMemberSpec("recordMetric", "void", "method", (("string", "name"), ("double", "value"), ("string", "unit"), ("string", "detailJson"),), "Records a numeric metric on the active session. Zero overhead when off, `@ui`-safe."),
+        BuiltinMemberSpec("markGoal", "void", "method", (("string", "goal"),), "Marks the active user goal. Zero overhead when off, `@ui`-safe."),
+        BuiltinMemberSpec("recordCheck", "void", "method", (("string", "nodeId"), ("string", "variant"), ("CheckKind", "checkKind"), ("CheckStatus", "status"), ("string", "summary"), ("string", "metricsJson"), ("string", "artifactPath"),), "Records a goal check result on the active session. `@ui`-safe."),
         BuiltinMemberSpec("attachCommands", "void", "method", (("Commands", "commands"),), "Attaches the active session recorder to `commands` when active and enabled."),
     )),
     ("Console", (
@@ -1912,7 +1932,8 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("name", "string", "method", (("GoalPlayState", "state"),), "Canonical name for `state`."),
     )),
     ("GoalsMCP", (
-        BuiltinMemberSpec("attach", "void", "method", (("Commands", "commands"), ("GoalManifest", "manifest"), ("GoalPlayer", "player"), ("SessionStore", "store"), ("string", "fixtureRoot"),), "Registers `goals.tree`, `goals.gaps`, `goals.play`, `goals.stop`, `telemetry.sessions`, and `telemetry.inspect` on `commands.registry`."),
+        BuiltinMemberSpec("attach", "void", "method", (("Commands", "commands"), ("GoalManifest", "manifest"), ("GoalPlayer", "player"), ("SessionStore", "store"), ("string", "fixtureRoot"),), "Registers `goals.list`, `goals.tree`, `goals.coverage`, `goals.gaps`, `goals.play`, `goals.run`, `goals.stop`, `telemetry.status`, `telemetry.toggle`, `telemetry.sessions`, `telemetry.inspect`, and `telemetry.export` on `commands.registry`."),
+        BuiltinMemberSpec("attachApp", "GoalPlayer", "method", (("Commands", "commands"), ("GoalManifest", "manifest"), ("SessionStore", "store"), ("string", "fixtureRoot"), ("int", "displayHz"),), "Single-line app integration: attaches `Telemetry.attach(...)`, creates a `GoalPlayer`, and registers all 12 `goals.*` and `telemetry.*` MCP tools on `commands` so any `MCPServer` or `MCPSessionServer` exposes them automatically."),
     )),
     ("QAProcessMetrics", (
         BuiltinMemberSpec("setAllocationCounting", "void", "method", (("bool", "enabled"),), "Explicitly enables or disables `allocations()` counter reporting for the current process."),
@@ -2474,6 +2495,10 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("install", "void", "method", (), "Installs the embedded web provider used by the native UI facade."),
         BuiltinMemberSpec("create", "IWebView", "method", (), "Creates a web view through the installed embedded web provider."),
     )),
+    ("GoalsDrawer", (
+        BuiltinMemberSpec("view", "IUINode", "method", (("GoalsDrawerController", "controller"), ("TelemetrySettingsController?", "settings"),), "Builds the embeddable declarative native drawer backed by `controller` and optional `settings`."),
+        BuiltinMemberSpec("window", "UIWindowSpec", "method", (("GoalsDrawerController", "controller"), ("TelemetrySettingsController?", "settings"), ("double", "width"), ("double", "height"),), "Builds a standalone `Debug -> Goals & Telemetry` `UIWindowSpec`."),
+    )),
     ("PrefabLibrary", (
         BuiltinMemberSpec("definitions", "Vector<PrefabDefinition>", "method", (), "The built-in prefabs that are definitions: `Button`, `Toggle`, `Switch`, `Slider` and `Label`, each one control part over its renderer."),
         BuiltinMemberSpec("all", "Vector<IUIPrefab>", "method", (), "The twelve built-in prefabs, in documentation order: `Button`, `Toggle`, `Switch` and `Slider` as their compiled templates, the rest as their hand-written renderers."),
@@ -2502,6 +2527,10 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("ThemedKeys", (
         BuiltinMemberSpec("pressed", "bool", "method", (("AppKeyboardEvent", "event"), ("AppKeyCode", "key"),), "Whether an event presses `key`."),
         BuiltinMemberSpec("activates", "bool", "method", (("AppKeyboardEvent", "event"),), "Whether an event presses Space or Return, which activate a control."),
+    )),
+    ("TelemetryAttach", (
+        BuiltinMemberSpec("attach", "UITelemetryBridge", "method", (("string", "app"), ("Commands?", "commands"), ("IWindow?", "window"), ("string", "version"), ("string", "databasePath"),), "Attaches local opt-in telemetry to `commands` and `window` for `app`."),
+        BuiltinMemberSpec("attachWithOptions", "UITelemetryBridge", "method", (("TelemetryAttachOptions", "options"), ("Commands?", "commands"), ("IWindow?", "window"),), "Attaches telemetry with explicit `TelemetryAttachOptions`."),
     )),
     ("UIColors", (
         BuiltinMemberSpec("rgba", "Float4", "method", (("int", "red"), ("int", "green"), ("int", "blue"), ("int", "alpha"),), "A colour from 8-bit components."),

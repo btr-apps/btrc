@@ -1,4 +1,4 @@
-btrc-symbols 1 a0139df2-7789162-501
+btrc-symbols 1 e5cc5c6a-7959086-506
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -35,6 +35,10 @@ ADAPTIVE_PRESENTATION_SHEET	UI/Declarative/AdaptiveLayout.btrc
 ADAPTIVE_PRESENTATION_TAB_PAGE	UI/Declarative/AdaptiveLayout.btrc
 AESBlock	Crypto/Primitives/AESGCM.btrc
 AESGCM	Crypto/Primitives/AESGCM.btrc
+ANSI_COLOR_DEFAULT	System/FileSystem/LogStore.btrc
+ANSI_COLOR_INDEXED	System/FileSystem/LogStore.btrc
+ANSI_COLOR_RGB	System/FileSystem/LogStore.btrc
+ANSI_COLOR_STANDARD	System/FileSystem/LogStore.btrc
 APPLICATION_ACTIVITY_ACTIVE	UI/Native/IWindow.btrc
 APPLICATION_ACTIVITY_BACKGROUND	UI/Native/IWindow.btrc
 APPLICATION_ACTIVITY_INACTIVE	UI/Native/IWindow.btrc
@@ -232,6 +236,11 @@ AdaptiveString	UI/Declarative/AdaptiveLayout.btrc
 AdvisoryFileLock	System/FileSystem/FileSystemHandles.btrc
 AdvisoryLockOpen	System/FileSystem/FileSystemHandles.btrc
 AllowUIBlocking	UI/Native/UIWatchdog.btrc
+AnsiColorKind	System/FileSystem/LogStore.btrc
+AnsiSpan	System/FileSystem/LogStore.btrc
+AnsiSpanParser	System/FileSystem/LogStore.btrc
+AnsiStyle	System/FileSystem/LogStore.btrc
+AnsiStyles	System/FileSystem/LogStore.btrc
 AppContextActionEvent	UI/Native/ContextInteraction.btrc
 AppError	UI/Native/App.btrc
 AppErrorCode	UI/Native/App.btrc
@@ -425,6 +434,7 @@ BackgroundJobState	System/Concurrency/BackgroundJobExecutor.btrc
 BackgroundJobSubmit	System/Concurrency/BackgroundJobExecutor.btrc
 BackgroundJobSubmitKind	System/Concurrency/BackgroundJobExecutor.btrc
 BackgroundJobTicket	System/Concurrency/BackgroundJobExecutor.btrc
+BackgroundJobWindow	System/Concurrency/BackgroundJobExecutor.btrc
 BackgroundJobWork	System/Concurrency/BackgroundJobExecutor.btrc
 BackgroundJobsClose	System/Concurrency/BackgroundJobExecutor.btrc
 BackgroundJobsCloseKind	System/Concurrency/BackgroundJobExecutor.btrc
@@ -508,6 +518,9 @@ CANVAS2D_STROKE_ROUNDED_RECT	UI/Native/Canvas2D.btrc
 CANVAS2D_STROKE_WIDTH	UI/Native/Canvas2D.btrc
 CANVAS2D_TRANSFORM	UI/Native/Canvas2D.btrc
 CFA_XTRANS_6X6	Media/Image/RawMosaic.btrc
+CHANGE_JOURNAL_HEADER_BYTES	System/FileSystem/ChangeJournal.btrc
+CHANGE_JOURNAL_RECORD_HEADER_BYTES	System/FileSystem/ChangeJournal.btrc
+CHANGE_JOURNAL_RECORD_MAGIC	System/FileSystem/ChangeJournal.btrc
 CHECK_BUDGET	System/Telemetry/SessionStore.btrc
 CHECK_CRAFT	System/Telemetry/SessionStore.btrc
 CHECK_PARITY	System/Telemetry/SessionStore.btrc
@@ -635,6 +648,11 @@ Canvas2DPathStep	UI/Native/Canvas2D.btrc
 Canvas2DView	UI/Native/Canvas2DView.btrc
 ChaCha20	Crypto/Primitives/ChaCha20.btrc
 ChaCha20Poly1305	Crypto/Primitives/ChaCha20.btrc
+ChangeJournal	System/FileSystem/ChangeJournal.btrc
+ChangeJournalAsyncWorker	System/FileSystem/ChangeJournal.btrc
+ChangeJournalCrc	System/FileSystem/ChangeJournal.btrc
+ChangeJournalRecord	System/FileSystem/ChangeJournal.btrc
+ChangeJournalRecovery	System/FileSystem/ChangeJournal.btrc
 ChangeRanges	UI/Declarative/PrefabColumns.btrc
 CharacterProperties	Core/Text/CharacterProperties.btrc
 CheckCell	Testing/Goals/GoalGraph.btrc
@@ -1359,11 +1377,30 @@ GoalSpec	Testing/Goals/GoalManifest.btrc
 GoalStepEvent	Testing/Goals/GoalPlayer.btrc
 GoalStepSpec	Testing/Goals/GoalManifest.btrc
 GoalValidationIssue	Testing/Goals/GoalGraph.btrc
+GoalsCellText	UI/Prefabs/GoalsDrawer.btrc
+GoalsCoverageQuery	Testing/Goals/GoalsMCP.btrc
+GoalsDrawer	UI/Prefabs/GoalsDrawer.btrc
+GoalsDrawerButtonAction	UI/Prefabs/GoalsDrawer.btrc
+GoalsDrawerController	UI/Prefabs/GoalsDrawer.btrc
+GoalsDrawerPrefab	UI/Prefabs/GoalsDrawer.btrc
+GoalsEventRowBuilder	UI/Prefabs/GoalsDrawer.btrc
 GoalsGapsQuery	Testing/Goals/GoalsMCP.btrc
+GoalsIntEqualsProvider	UI/Prefabs/GoalsDrawer.btrc
+GoalsListQuery	Testing/Goals/GoalsMCP.btrc
 GoalsMCP	Testing/Goals/GoalsMCP.btrc
+GoalsManifestSaveWork	UI/Prefabs/GoalsDrawer.btrc
 GoalsPlayCommand	Testing/Goals/GoalsMCP.btrc
+GoalsRunCommand	Testing/Goals/GoalsMCP.btrc
+GoalsSandboxOpenWork	UI/Prefabs/GoalsDrawer.btrc
+GoalsSelectSessionRowAction	UI/Prefabs/GoalsDrawer.btrc
+GoalsSelectTreeRowAction	UI/Prefabs/GoalsDrawer.btrc
+GoalsSessionEventsWork	UI/Prefabs/GoalsDrawer.btrc
+GoalsSessionRowBuilder	UI/Prefabs/GoalsDrawer.btrc
 GoalsStopCommand	Testing/Goals/GoalsMCP.btrc
+GoalsStoreRefreshWork	UI/Prefabs/GoalsDrawer.btrc
 GoalsTreeQuery	Testing/Goals/GoalsMCP.btrc
+GoalsTreeRow	UI/Prefabs/GoalsDrawer.btrc
+GoalsTreeRowBuilder	UI/Prefabs/GoalsDrawer.btrc
 GracefulStop	System/Process/ChildProcess.btrc
 GraphCLI	System/Graph/Graph.btrc
 GraphNode	System/Graph/Graph.btrc
@@ -1462,7 +1499,9 @@ IBackgroundJobCompletionHandler	System/Concurrency/BackgroundJobExecutor.btrc
 IBackgroundJobFinalizer	System/Concurrency/BackgroundJobExecutor.btrc
 IBackgroundJobsClosed	System/Concurrency/BackgroundJobExecutor.btrc
 IBackgroundUICompletion	UI/Native/BackgroundDispatch.btrc
+IBackgroundWindowConsumer	System/Concurrency/BackgroundJobExecutor.btrc
 IBackgroundWork	UI/Native/BackgroundDispatch.btrc
+IBackgroundWorkSource	System/Concurrency/BackgroundJobExecutor.btrc
 IBinaryDigest	Crypto/Hash/SHA256.btrc
 IBluetoothPairing	Hardware/Bluetooth/BluetoothPairing.btrc
 IBoolProvider	UI/Declarative/UIBindings.btrc
@@ -1471,6 +1510,7 @@ IButtonAction	UI/Native/IButton.btrc
 ICallbackContext	Interop/Callback/Callback.btrc
 ICallbackRegistration	Interop/Callback/Callback.btrc
 ICanvas2DView	UI/Native/ICanvas2DView.btrc
+IChangeJournalVisitor	System/FileSystem/ChangeJournal.btrc
 ICheckedState	Core/Commands/Command.btrc
 ICheckpointBlock	ML/Tape.btrc
 IClipboard	UI/Native/IClipboard.btrc
@@ -1917,6 +1957,7 @@ LazyScrollPanel	UI/Scroll/LazyScrollPanel.btrc
 LeasedAudioSessionBackend	Media/Audio/AudioDevice.btrc
 LineBreak	Core/Text/LineBreak.btrc
 LineBreakOpportunity	Core/Text/LineBreak.btrc
+LineIndexedLogStore	System/FileSystem/LogStore.btrc
 List	Core/Collections/List.btrc
 ListChoice	UI/Prefabs/ListPrefab.btrc
 ListNode	Core/Collections/List.btrc
@@ -3240,11 +3281,27 @@ TaskScheduler	System/Concurrency/TaskScheduler.btrc
 TaskSlotState	System/Concurrency/TaskScheduler.btrc
 TaskWorker	System/Concurrency/TaskScheduler.btrc
 Telemetry	System/Telemetry/Telemetry.btrc
+TelemetryAsyncWorker	System/Telemetry/SessionRecorder.btrc
+TelemetryAttach	UI/Prefabs/TelemetryAttach.btrc
+TelemetryAttachOptions	UI/Prefabs/TelemetryAttach.btrc
+TelemetryCellText	UI/Prefabs/TelemetrySettingsRow.btrc
+TelemetryClearDataAction	UI/Prefabs/TelemetrySettingsRow.btrc
+TelemetryClearWork	UI/Prefabs/TelemetrySettingsRow.btrc
+TelemetryCommandBridge	System/Telemetry/Telemetry.btrc
 TelemetryEvent	System/Telemetry/SessionStore.btrc
 TelemetryEventKind	System/Telemetry/SessionStore.btrc
 TelemetryEventKinds	System/Telemetry/SessionStore.btrc
+TelemetryExportQuery	Testing/Goals/GoalsMCP.btrc
 TelemetryInspectQuery	Testing/Goals/GoalsMCP.btrc
+TelemetryOpenFolderAction	UI/Prefabs/TelemetrySettingsRow.btrc
 TelemetrySessionsQuery	Testing/Goals/GoalsMCP.btrc
+TelemetrySettingsController	UI/Prefabs/TelemetrySettingsRow.btrc
+TelemetrySettingsRow	UI/Prefabs/TelemetrySettingsRow.btrc
+TelemetryStatsWork	UI/Prefabs/TelemetrySettingsRow.btrc
+TelemetryStatus	System/Telemetry/Telemetry.btrc
+TelemetryStatusQuery	Testing/Goals/GoalsMCP.btrc
+TelemetrySwitchAction	UI/Prefabs/TelemetrySettingsRow.btrc
+TelemetryToggleCommand	Testing/Goals/GoalsMCP.btrc
 TemporaryDirectory	System/FileSystem/FileSystemHandles.btrc
 TemporaryDirectoryOpen	System/FileSystem/FileSystemHandles.btrc
 Tensor	ML/Tensor.btrc
@@ -3287,6 +3344,7 @@ ThemedButton	UI/Prefabs/ButtonPrefab.btrc
 ThemedDialog	UI/Prefabs/DialogPrefab.btrc
 ThemedFocus	UI/Declarative/ThemedPrefabHost.btrc
 ThemedFontsArrival	UI/Declarative/ThemedPrefabHost.btrc
+ThemedGoalsDrawer	UI/Prefabs/GoalsDrawer.btrc
 ThemedInspector	UI/Prefabs/InspectorPrefab.btrc
 ThemedKeys	UI/Prefabs/PrefabSupport.btrc
 ThemedLabel	UI/Prefabs/LabelPrefab.btrc
@@ -3301,6 +3359,7 @@ ThemedSlider	UI/Prefabs/SliderPrefab.btrc
 ThemedSplit	UI/Prefabs/SplitPrefab.btrc
 ThemedSwitch	UI/Prefabs/SwitchPrefab.btrc
 ThemedTabs	UI/Prefabs/TabsPrefab.btrc
+ThemedTelemetrySettingsRow	UI/Prefabs/TelemetrySettingsRow.btrc
 ThemedTextField	UI/Prefabs/TextFieldPrefab.btrc
 ThemedToggle	UI/Prefabs/TogglePrefab.btrc
 ThemedToolbar	UI/Prefabs/ToolbarPrefab.btrc
@@ -3502,6 +3561,7 @@ UITOMLSectionSpec	UI/Declarative/UITOMLTemplate.btrc
 UITOMLSlotSpec	UI/Declarative/UITOMLTemplate.btrc
 UITOMLWidgetSpec	UI/Declarative/UITOMLTemplate.btrc
 UITelemetry	UI/Native/UITelemetry.btrc
+UITelemetryBridge	UI/Prefabs/TelemetryAttach.btrc
 UITemplate	UI/Declarative/UITemplate.btrc
 UITemplateBindings	UI/Declarative/UITemplate.btrc
 UITemplateBoolCellProvider	UI/Declarative/UIBindings.btrc
