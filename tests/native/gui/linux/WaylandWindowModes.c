@@ -202,6 +202,51 @@ static void configure(BtrcWaylandWindow *w, int width, int height, bool fullscre
 
 static void done(uint32_t callback) { event(callback, 0, (uint32_t[]){0}, 1); }
 
+/* A frame callback permits a new commit. Only wl_buffer.release permits
+ * writing to that buffer's storage again. */
+static void resizeStorage(BtrcWaylandDisplay *d) {
+    forget();
+    BtrcWaylandWindow *w = btrcWaylandWindowCreate(d, "resize", 128, 96);
+    CHECK(w && btrcWaylandWindowShow(w));
+    configure(w, 0, 0, false, false);
+    pump(d);
+    uint32_t pool = take(d->shm, 0).words[0];
+    uint32_t first = take(pool, 0).words[0];
+    done(take(w->surface, 3).words[0]);
+    pump(d);
+    CHECK(!sent(pool, 1));
+    forget();
+
+    CHECK(btrcWaylandWindowResize(w, 121, 95));
+    CHECK(!sent(pool, 0) && !sent(first, 0));
+    uint32_t other = take(d->shm, 0).words[0];
+    uint32_t second = take(other, 0).words[0];
+    event(first, 0, NULL, 0);
+    done(take(w->surface, 3).words[0]);
+    pump(d);
+    forget();
+
+    CHECK(btrcWaylandWindowResize(w, 130, 97));
+    CHECK(!sent(d->shm, 0) && !sent(other, 0) && !sent(second, 0));
+    CHECK(sent(first, 0) && madeBuffer(130, 97));
+    uint32_t resized = take(pool, 0).words[0];
+    CHECK(take(w->surface, 1).words[0] == resized);
+    event(resized, 0, NULL, 0);
+    event(second, 0, NULL, 0);
+    done(take(w->surface, 3).words[0]);
+    pump(d);
+    forget();
+
+    CHECK(btrcWaylandWindowResize(w, 480, 320));
+    CHECK(sent(pool, 1) && sent(other, 1) && madeBuffer(480, 320));
+    uint32_t large = take(d->shm, 0).words[0];
+    btrcWaylandWindowDestroy(w);
+    CHECK(sent(large, 1));
+    BtrcShimEvent e;
+    while (btrcWaylandDisplayPop(d, &e)) { }
+    forget();
+}
+
 static void scenario(bool viewporter, bool modes) {
     int pair[2];
     char name[32];
@@ -230,6 +275,7 @@ static void scenario(bool viewporter, bool modes) {
         if (seen[i].object == d->registry && seen[i].opcode == 0 && seen[i].words[0] == 8) { seat = seen[i].words[seen[i].count - 1]; }
     }
     CHECK(seat);
+    if (viewporter) { resizeStorage(d); }
     forget();
     event(seat, 0, (uint32_t[]){3}, 1);
     pump(d);

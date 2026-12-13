@@ -29,10 +29,12 @@ struct BtrcWaylandBuffer {
     BtrcWaylandWindow *window;
     BtrcWaylandBuffer *next;
     uint32_t object;
+    uint32_t pool;
     int width;
     int height;
     void *memory;
     size_t size;
+    size_t capacity;
     bool busy;
     bool popup;
     /* The paint whose content area this buffer holds; zero for none. */
@@ -362,17 +364,19 @@ static void destroyRequest(BtrcWaylandWire *wire, uint32_t object, unsigned opco
 
 static void freeBuffer(BtrcWaylandBuffer *b) {
     destroyRequest(b->window->display->wire, b->object, 0);
-    munmap(b->memory, b->size);
+    destroyRequest(b->window->display->wire, b->pool, 1);
+    munmap(b->memory, b->capacity);
     free(b);
 }
 
 static void discardOldBuffers(BtrcWaylandWindow *w) {
     int wantW = scaledPixels(w, w->width);
     int wantH = scaledPixels(w, w->height) + scaledPixels(w, w->barHeight);
+    size_t size = (size_t)wantW * wantH * 4;
     BtrcWaylandBuffer **where = &w->buffers;
     while (*where) {
         BtrcWaylandBuffer *b = *where;
-        if (!b->busy && (b->width != wantW || b->height != wantH)) {
+        if (!b->busy && btrcWaylandFrameCapacity(b->capacity, size) != b->capacity) {
             *where = b->next;
             freeBuffer(b);
         } else { where = &b->next; }
@@ -384,15 +388,17 @@ static bool changeSize(BtrcWaylandWindow *w, int width, int height, int scale) {
     bool resized = w->width != width || w->height != height;
     bool scaled = w->scale != scale;
     if (!resized && !scaled) { return true; }
-    free(w->keptPixels);
-    w->keptPixels = NULL;
-    if (!scaled && w->pixels) {
+    if (scaled) {
+        free(w->keptPixels);
+        free(w->pixels);
+        w->keptPixels = NULL;
+        w->pixelCapacity = 0;
+    } else if (w->pixels) {
+        /* Consecutive size changes before a paint keep the last canvas. */
         w->keptPixels = w->pixels;
         w->keptWidth = scaledPixels(w, w->width);
         w->keptHeight = scaledPixels(w, w->height);
         w->keptSerial = w->pixelsSerial;
-    } else {
-        free(w->pixels);
     }
     w->width = width;
     w->height = height;
@@ -457,6 +463,7 @@ static bool fractionalScaleEvent(void *owner, uint32_t object, unsigned opcode, 
     w->pixels = NULL;
     free(w->keptPixels);
     w->keptPixels = NULL;
+    w->pixelCapacity = 0;
     w->dirty = w->commitAll = true;
     w->sizedSerial = w->paintSerial + 1;
     discardOldBuffers(w);
@@ -989,32 +996,51 @@ static bool bufferEvent(void *owner, uint32_t id, unsigned opcode, BtrcWaylandEv
     return redraw(w);
 }
 
+/* A wl_buffer has fixed dimensions. Once released, its mapping can back a
+ * new wl_buffer with a different stride. Neither the old paint history nor
+ * the menu bar describes the new rows. */
+static bool sizeBuffer(BtrcWaylandBuffer *b, int width, int height) {
+    size_t size = (size_t)width * height * 4;
+    if (b->busy || b->popup || size > b->capacity) { return false; }
+    BtrcWaylandWire *wire = b->window->display->wire;
+    uint32_t object = btrcWaylandObject(wire, "wl_buffer", b, bufferEvent, 0);
+    if (!object) { return false; }
+    if (!btrcWaylandSend(wire, b->pool, 0, "uiiiiu", object, 0, width, height, width * 4, 0u)) {
+        btrcWaylandRetire(wire, object);
+        return false;
+    }
+    destroyRequest(wire, b->object, 0);
+    b->object = object;
+    b->width = width;
+    b->height = height;
+    b->size = size;
+    b->painted = b->bar = 0;
+    return true;
+}
+
 static BtrcWaylandBuffer *newBuffer(BtrcWaylandWindow *w, int width, int height) {
-    int size = width * height * 4;
+    if (!dimensions(width, height, 1)) { return NULL; }
+    size_t capacity = btrcWaylandFrameCapacity(0, (size_t)width * height * 4);
     int fd = memfd_create("btrc-wayland-buffer", MFD_CLOEXEC);
     if (fd < 0) { return NULL; }
     void *memory = MAP_FAILED;
-    if (ftruncate(fd, size) == 0) { memory = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); }
+    if (ftruncate(fd, (off_t)capacity) == 0) { memory = mmap(NULL, capacity, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); }
     BtrcWaylandBuffer *b = memory != MAP_FAILED ? calloc(1, sizeof(*b)) : NULL;
     BtrcWaylandWire *wire = w->display->wire;
     uint32_t pool = b ? btrcWaylandObject(wire, "wl_shm_pool", NULL, NULL, 0) : 0;
-    bool made = pool && btrcWaylandSend(wire, w->display->shm, 0, "uhi", pool, fd, size);
+    bool made = pool && btrcWaylandSend(wire, w->display->shm, 0, "uhi", pool, fd, (int)capacity);
     close(fd);
-    if (made) {
-        b->object = btrcWaylandObject(wire, "wl_buffer", b, bufferEvent, 0);
-        made = b->object && btrcWaylandSend(wire, pool, 0, "uiiiiu", b->object, 0, width, height, width * 4, 0u);
-        destroyRequest(wire, pool, 1);
-    }
     if (!made) {
-        if (memory != MAP_FAILED) { munmap(memory, (size_t)size); }
+        if (pool) { btrcWaylandRetire(wire, pool); }
+        if (memory != MAP_FAILED) { munmap(memory, capacity); }
         free(b);
         return NULL;
     }
     b->window = w;
-    b->width = width;
-    b->height = height;
+    b->pool = pool;
     b->memory = memory;
-    b->size = (size_t)size;
+    b->capacity = capacity;
+    if (!sizeBuffer(b, width, height)) { freeBuffer(b); return NULL; }
     b->next = w->buffers;
     w->buffers = b;
     return b;
@@ -1150,13 +1176,66 @@ static bool trim(BtrcWaylandPixelRect *rect, BtrcWaylandPixelRect cut) {
     return true;
 }
 
+/* Cut the stored rectangles around the incoming one. Each band lies inside
+ * one old rectangle, so it cannot overlap another one. Keep the original
+ * list intact if the bands and the incoming rectangle do not all fit. */
+static bool splitDamage(BtrcWaylandDamage *damage, BtrcWaylandPixelRect rect) {
+    BtrcWaylandDamage split = *damage;
+    for (int i = 0; i < damage->count; i++) {
+        BtrcWaylandPixelRect old = damage->rects[i];
+        if (!overlaps(old, rect)) { continue; }
+        BtrcWaylandPixelRect bands[4];
+        int n = 0;
+        if (old.top < rect.top) {
+            bands[n++] = (BtrcWaylandPixelRect){old.left, old.top, old.right, rect.top};
+            old.top = rect.top;
+        }
+        if (old.bottom > rect.bottom) {
+            bands[n++] = (BtrcWaylandPixelRect){old.left, rect.bottom, old.right, old.bottom};
+            old.bottom = rect.bottom;
+        }
+        if (old.left < rect.left) { bands[n++] = (BtrcWaylandPixelRect){old.left, old.top, rect.left, old.bottom}; }
+        if (old.right > rect.right) { bands[n++] = (BtrcWaylandPixelRect){rect.right, old.top, old.right, old.bottom}; }
+        /* One band replaces old. Reserve one slot for rect. */
+        if (!n || split.count + n > BTRC_WAYLAND_DAMAGE_RECTS) { return false; }
+        split.rects[i] = bands[0];
+        for (int j = 1; j < n; j++) { split.rects[split.count++] = bands[j]; }
+    }
+    *damage = split;
+    return true;
+}
+
+static BtrcWaylandPixelRect mergeDamage(BtrcWaylandDamage *damage, BtrcWaylandPixelRect rect) {
+    int best = 0;
+    long long growth = -1;
+    for (int i = 0; i < damage->count; i++) {
+        long long grown = rectArea(unite(damage->rects[i], rect)) - rectArea(damage->rects[i]);
+        if (growth < 0 || grown < growth) { best = i; growth = grown; }
+    }
+    rect = unite(rect, damage->rects[best]);
+    damage->rects[best] = damage->rects[--damage->count];
+    return rect;
+}
+
 void btrcWaylandDamageAdd(BtrcWaylandDamage *damage, int left, int top, int right, int bottom) {
     if (left >= right || top >= bottom) { return; }
     BtrcWaylandPixelRect rect = {left, top, right, bottom};
     /* Two rectangles become one when that adds no area. Otherwise they stay
-     * apart, cut so as not to overlap where a cut leaves one rectangle: a
-     * thin strip along an edge is not grown into the box around both. */
-    for (int i = 0; i < damage->count;) {
+     * apart so two scrollbars crossing at a corner leave the view clean. */
+    bool split = false;
+    for (int i = 0;;) {
+        if (i == damage->count) {
+            if (damage->count < BTRC_WAYLAND_DAMAGE_RECTS && (!split || splitDamage(damage, rect))) {
+                damage->rects[damage->count++] = rect;
+                return;
+            }
+            /* Every retry removes one rectangle, even when the enlarged
+             * rectangle crosses another one. */
+            rect = mergeDamage(damage, rect);
+            split = false;
+            i = 0;
+            continue;
+        }
         BtrcWaylandPixelRect old = damage->rects[i];
         if (!touches(old, rect)) { i++; continue; }
         if (holds(old, rect)) { return; }
@@ -1177,23 +1256,9 @@ void btrcWaylandDamageAdd(BtrcWaylandDamage *damage, int left, int top, int righ
         if (!overlap) { i++; continue; }
         if (trim(&rect, old)) { i = 0; continue; }
         if (trim(&old, rect)) { damage->rects[i++] = old; continue; }
-        rect = both;
-        damage->rects[i] = damage->rects[--damage->count];
-        i = 0;
+        split = true;
+        i++;
     }
-    if (damage->count < BTRC_WAYLAND_DAMAGE_RECTS) {
-        damage->rects[damage->count++] = rect;
-        return;
-    }
-    int best = 0;
-    long long growth = -1;
-    for (int i = 0; i < damage->count; i++) {
-        long long grown = rectArea(unite(damage->rects[i], rect)) - rectArea(damage->rects[i]);
-        if (growth < 0 || grown < growth) { best = i; growth = grown; }
-    }
-    rect = unite(rect, damage->rects[best]);
-    damage->rects[best] = damage->rects[--damage->count];
-    btrcWaylandDamageAdd(damage, rect.left, rect.top, rect.right, rect.bottom);
 }
 
 static void copyRect(uint32_t *to, const uint32_t *from, int width, BtrcWaylandPixelRect r) {
@@ -1207,7 +1272,7 @@ static void copyRect(uint32_t *to, const uint32_t *from, int width, BtrcWaylandP
  * whole content. */
 static void copyContent(BtrcWaylandWindow *w, BtrcWaylandBuffer *b, uint32_t *content, int width, int height) {
     unsigned long long behind = w->paintSerial - b->painted;
-    if (b->painted && !behind) { return; }
+    if (b->painted && !behind && b->painted >= w->sizedSerial) { return; }
     if (!b->painted || behind > 4 || b->painted < w->sizedSerial) {
         memcpy(content, w->pixels, (size_t)width * height * 4);
     } else {
@@ -1245,7 +1310,16 @@ static bool redraw(BtrcWaylandWindow *w) {
     int height = scaledPixels(w, w->height) + barPx;
     int count = 0;
     BtrcWaylandBuffer *b = w->buffers;
-    while (b && (b->busy || b->width != width || b->height != height)) { ++count; b = b->next; }
+    BtrcWaylandBuffer *spare = NULL;
+    while (b && (b->busy || b->width != width || b->height != height)) {
+        if (!b->busy) { spare = b; }
+        ++count;
+        b = b->next;
+    }
+    if (!b && spare) {
+        if (!sizeBuffer(spare, width, height)) { return false; }
+        b = spare;
+    }
     if (!b) {
         if (count >= 3) { return true; }
         b = newBuffer(w, width, height);
@@ -1260,8 +1334,15 @@ static bool redraw(BtrcWaylandWindow *w) {
     uint32_t *content = (uint32_t *)b->memory + header;
     if (w->pixels) { copyContent(w, b, content, width, height - barPx); }
     else {
-        uint32_t *pixels = content;
-        for (size_t i = 0; i < b->size / 4 - header; i++) { pixels[i] = 0xff000000u; }
+        /* A resize can commit before the scene paints. Preserve the overlap
+         * here too, including a shrink that exposes no new pixels. */
+        int keepW = width < w->keptWidth ? width : w->keptWidth;
+        for (int y = 0; y < height - barPx; y++) {
+            uint32_t *row = content + (size_t)y * width;
+            int copied = w->keptPixels && y < w->keptHeight ? keepW : 0;
+            if (copied) { memcpy(row, w->keptPixels + (size_t)y * w->keptWidth, (size_t)copied * 4); }
+            for (int x = copied; x < width; x++) { row[x] = 0xff000000u; }
+        }
         b->painted = 0;
     }
     BtrcWaylandWire *wire = w->display->wire;
@@ -1548,6 +1629,7 @@ bool btrcWaylandWindowPaintDamage(BtrcWaylandWindow *w, const uint32_t *pixels, 
     if (!w->pixels) {
         w->pixels = malloc((size_t)width * height * 4);
         if (!w->pixels) { return false; }
+        w->pixelCapacity = (size_t)width * height * 4;
         ++w->pixelsSerial;
         btrcWaylandDamageAdd(&areas, 0, 0, width, height);
     } else {
@@ -1566,6 +1648,7 @@ bool btrcWaylandWindowPaintDamage(BtrcWaylandWindow *w, const uint32_t *pixels, 
         }
         btrcWaylandDamageAdd(&w->committed, r.left, r.top, r.right, r.bottom);
     }
+    if (w->keptPixels) { free(w->keptPixels); w->keptPixels = NULL; }
     w->paintAreas[++w->paintSerial % 4] = areas;
     w->dirty = true;
     return redraw(w);
@@ -1575,19 +1658,27 @@ uint32_t *btrcWaylandWindowCanvas(BtrcWaylandWindow *w, int width, int height, u
     if (width <= 0 || height <= 0 || width != scaledPixels(w, w->width) || height != scaledPixels(w, w->height) ||
         (size_t)width > SIZE_MAX / 4 / (size_t)height) { return NULL; }
     if (!w->pixels) {
-        w->pixels = malloc((size_t)width * height * 4);
+        size_t capacity = btrcWaylandFrameCapacity(w->pixelCapacity, (size_t)width * height * 4);
+        bool reuse = w->keptPixels && capacity == w->pixelCapacity;
+        w->pixels = reuse ? w->keptPixels : malloc(capacity);
         if (!w->pixels) { return NULL; }
+        w->pixelCapacity = capacity;
         ++w->pixelsSerial;
         if (w->keptPixels) {
             int keepW = width < w->keptWidth ? width : w->keptWidth, keepH = height < w->keptHeight ? height : w->keptHeight;
-            for (int y = 0; y < keepH; y++) {
-                memcpy(w->pixels + (size_t)y * width, w->keptPixels + (size_t)y * w->keptWidth, (size_t)keepW * 4);
+            /* A wider stride moves rows toward the end. Move those rows
+             * last to first so each source row survives until it is read. */
+            if (!reuse || width != w->keptWidth) {
+                for (int row = 0; row < keepH; row++) {
+                    int y = width > w->keptWidth ? keepH - 1 - row : row;
+                    memmove(w->pixels + (size_t)y * width, w->keptPixels + (size_t)y * w->keptWidth, (size_t)keepW * 4);
+                }
             }
             w->copiedSerial = w->pixelsSerial;
             w->copiedFrom = w->keptSerial;
             w->copiedWidth = keepW;
             w->copiedHeight = keepH;
-            free(w->keptPixels);
+            if (!reuse) { free(w->keptPixels); }
             w->keptPixels = NULL;
         }
     }

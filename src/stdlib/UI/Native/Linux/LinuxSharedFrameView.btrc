@@ -43,7 +43,7 @@ class LinuxSharedFrameView extends ShimNodeView implements ISharedFrameView, ISh
 		self.node().invalidate();
 		if (address == null) { throw "Cannot open DMA-BUF receiver"; }
 		var events = self._events; if (events != null) { events.restart(); }
-		return SharedFrameEndpoint("dmabuf", Strings.copy((char*)address));
+		return SharedFrameEndpoint("dmabuf", Strings.copy((char*)address), true);
 	}
 
 	public void disconnect() {
@@ -57,10 +57,10 @@ class LinuxSharedFrameView extends ShimNodeView implements ISharedFrameView, ISh
 		int width = btrcLinuxFrameWidth(self._frame);
 		int height = btrcLinuxFrameHeight(self._frame);
 		if (!btrcLinuxFramePresent(self._frame)) { return false; }
-		/* A frame of the same size changes only what the native picture
-		 * shows, which repaints itself. */
+		/* A direct child commits independently. A new natural size still
+		 * needs layout, and software pictures still need the window turn. */
 		if (btrcLinuxFrameWidth(self._frame) != width || btrcLinuxFrameHeight(self._frame) != height) { self.node().invalidate(); }
-		else { self.node().invalidatePaint(); }
+		else if (!btrcLinuxFrameDirect(self._frame)) { self.node().invalidatePaint(); }
 		return true;
 	}
 

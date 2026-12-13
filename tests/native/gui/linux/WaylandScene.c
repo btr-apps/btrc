@@ -2,6 +2,7 @@
 /* Calls the linked-in toolkit directly: this test links its sources without the dispatcher. */
 #include "../../../../src/stdlib/UI/Native/Shim/ShimBuiltinNames.h"
 #include "Platform.h"
+#include "../../../../src/stdlib/UI/Native/EmbeddedWebHost/BtrcEmbeddedWebHost.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,77 @@ enum { WIDTH = 160, HEIGHT = 100 };
 static const unsigned char green[4] = {37,179,125,255};
 static const unsigned char yellow[4] = {255,255,0,255};
 static const unsigned char blue[4] = {0,0,255,255};
+
+typedef struct {
+    const unsigned char *snapshot;
+    unsigned borrows, paints;
+    bool destroyed;
+} Engine;
+
+static const unsigned char *borrowSnapshot(void *state, int *width, int *height) {
+    Engine *engine = state;
+    assert(!engine->destroyed);
+    ++engine->borrows;
+    *width = *height = 2;
+    return engine->snapshot;
+}
+
+static bool paintFallback(void *state, unsigned char *rgba, size_t stride, int width, int height) {
+    Engine *engine = state;
+    assert(!engine->destroyed && width == 4 && height == 4 && stride == 16);
+    ++engine->paints;
+    for (size_t i = 0; i < stride * height; i++) { assert(!rgba[i]); }
+    memcpy(rgba, yellow, 4);
+    return true;
+}
+
+static void destroyEngine(void *state) {
+    Engine *engine = state;
+    assert(!engine->destroyed);
+    engine->destroyed = true;
+}
+
+static void checkSnapshots(BtrcShimWindow *w) {
+    static const BtrcExternalControlMethods methods = {.paint = paintFallback, .destroy = destroyEngine};
+    const BtrcExternalControlMethods legacy = methods;
+    static const BtrcEmbeddedWebSnapshots source = {&methods, borrowSnapshot};
+    btrcEmbeddedWebRegisterSnapshots(&source);
+    unsigned char first[16] = {255,0,0,255, 37,179,125,255, 0,0,255,255, 255,255,255,128};
+    Engine web = {.snapshot = first}, old = {0};
+    BtrcShimControl *picture = btrcExternalControlCreate(4, &web, &methods);
+    BtrcShimControl *painted = btrcExternalControlCreate(5, &old, &legacy);
+    assert(picture && painted);
+    btrcShimWindowBeginPlacement(w);
+    btrcShimWindowPlace(w, picture, 0, 0, 4, 4, 1, 0, 3, 3);
+    btrcShimWindowPlace(w, painted, 4, 0, 4, 4, 4, 0, 4, 4);
+    btrcShimWindowEndPlacement(w);
+    unsigned char pixels[4][8][4] = {0};
+    unsigned borrows = web.borrows, paints = old.paints;
+    assert(btrcShimWindowDrawControls(w, pixels[0][0], 8, 4));
+    assert(web.borrows == borrows + 1 && !web.paints && !old.borrows && old.paints == paints + 1);
+    assert(!pixels[0][0][3] && !pixels[3][2][3] && !pixels[0][5][3]);
+    assert(!memcmp(pixels[0][1], first, 4) && !memcmp(pixels[0][2], green, 4));
+    assert(!memcmp(pixels[2][1], blue, 4) && !memcmp(pixels[2][2], first + 12, 4));
+    assert(!memcmp(pixels[0][4], yellow, 4));
+    /* The engine can replace or drop the snapshot immediately after draw. */
+    const unsigned char second[16] = {0,0,255,255};
+    web.snapshot = second;
+    memset(first, 0, sizeof first);
+    btrcExternalControlMarkDirty(picture);
+    memset(pixels, 0, sizeof pixels);
+    assert(btrcShimWindowDrawControls(w, pixels[0][0], 8, 4));
+    assert(!memcmp(pixels[0][1], blue, 4) && !pixels[0][2][3]);
+    web.snapshot = NULL;
+    btrcExternalControlMarkDirty(picture);
+    memset(pixels, 0, sizeof pixels);
+    assert(btrcShimWindowDrawControls(w, pixels[0][0], 8, 4));
+    assert(!pixels[0][1][3] && !web.paints && !memcmp(pixels[0][4], yellow, 4));
+    btrcShimControlDestroy(picture);
+    btrcShimControlDestroy(painted);
+    btrcShimWindowBeginPlacement(w);
+    btrcShimWindowEndPlacement(w);
+    assert(web.destroyed && old.destroyed);
+}
 
 static void slots(BtrcShimWindow *w, BtrcShimControl *fill, BtrcShimControl *picture) {
     btrcShimWindowBeginPlacement(w);
@@ -31,11 +103,12 @@ int main(void) {
     BtrcShimWindow *w = btrcShimWindowCreate("btrc input and pixels", WIDTH, HEIGHT);
     assert(w && btrcShimWindowSupportsSoftware(w) && btrcShimWindowIsHidden(w));
     assert(btrcShimAutomationWindows() == 1 && btrcShimWindowNamed("btrc input and pixels") == btrcShimWindowId(w));
+    checkSnapshots(w);
     BtrcShimControl *fill = btrcShimFillCreate(7), *picture = btrcShimPictureCreate(8);
     assert(fill && picture);
     unsigned char mapped[4] = {0, 0, 128, 128};
     bool released = false;
-    btrcWaylandPictureStorage(picture, mapped, 4, 1, 1, BTRC_WL_DRM_ARGB, &released, releaseTestPlane);
+    btrcWaylandPictureStorage(picture, mapped, 4, 1, 1, BTRC_WL_DRM_ARGB, &released, releaseTestPlane, NULL);
     btrcShimWindowBeginPlacement(w);
     btrcShimWindowPlace(w, picture, 0, 0, 1, 1, 0, 0, 1, 1);
     btrcShimWindowEndPlacement(w);

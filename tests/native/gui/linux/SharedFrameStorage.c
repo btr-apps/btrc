@@ -38,7 +38,8 @@ BtrcShimWindow *btrcWaylandPlatformWindows(void) { return NULL; }
 bool btrcWaylandWindowMapped(const BtrcWaylandWindow *window) { (void)window; return false; }
 bool btrcWaylandQueueEvent(BtrcWaylandDisplay *display, BtrcShimEvent event) { (void)display; (void)event; return false; }
 void btrcWaylandPictureStorage(BtrcShimControl *picture, unsigned char *pixels, size_t stride, int width, int height,
-                               enum BtrcWaylandPixelLayout layout, void *owner, void (*release)(void *)) {
+                               enum BtrcWaylandPixelLayout layout, void *owner, void (*release)(void *), const BtrcWaylandDamage *damage) {
+    (void)damage;
     (void)picture; (void)pixels; (void)stride; (void)width; (void)height; (void)layout; (void)owner; (void)release;
 }
 BtrcShimControl *btrcShimPictureCreate(unsigned int id) { (void)id; return NULL; }

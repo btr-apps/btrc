@@ -1,6 +1,7 @@
 #ifndef BTRC_WAYLAND_CLIENT_H
 #define BTRC_WAYLAND_CLIENT_H
 #include "Window.h"
+#include <limits.h>
 #include <pthread.h>
 
 typedef struct BtrcClipboardTransfer BtrcClipboardTransfer;
@@ -11,6 +12,14 @@ typedef struct BtrcWaylandEntered BtrcWaylandEntered;
 typedef struct BtrcWaylandQueuedEvent BtrcWaylandQueuedEvent;
 
 struct BtrcEditContext;
+
+/* Frame storage is in bytes. Allow small resize steps without allocating on
+ * every step, and give space back when a window uses less than half of it.
+ * A wl_shm pool takes a signed 32-bit size. */
+static inline size_t btrcWaylandFrameCapacity(size_t capacity, size_t size) {
+    if (capacity >= size && size >= capacity / 2) { return capacity; }
+    return size <= INT_MAX - size / 8 ? size + size / 8 : size;
+}
 
 /* A pixel cursor as the program gave it: straight RGBA rows, the hot spot in
  * image pixels, and how many image pixels cover one point. */
@@ -158,7 +167,8 @@ struct BtrcWaylandWindow {
     /* The compositor's time, in milliseconds, of the last presented frame. */
     uint32_t presentedMs;
     uint32_t *pixels;
-    /* Counts the allocations of `pixels`: a new one holds no frame yet. */
+    size_t pixelCapacity;
+    /* A new size or scale starts a new canvas even when storage is reused. */
     unsigned pixelsSerial;
     /* The pixels before a resize at the same scale, until new ones copy
      * them, and which pixels the current ones were copied from. */

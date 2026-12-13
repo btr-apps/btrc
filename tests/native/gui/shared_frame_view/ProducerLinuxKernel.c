@@ -32,7 +32,7 @@ static int allocate(size_t length, bool heap) {
     return frame;
 }
 
-static void deliver(const char *address, unsigned width, bool valid, bool heap) {
+static void deliver(const char *address, unsigned width, unsigned mode, bool heap) {
     unsigned height = width / 2;
     unsigned stride = width * 4 + 64, offset = 1024;
     long page = sysconf(_SC_PAGESIZE);
@@ -52,10 +52,24 @@ static void deliver(const char *address, unsigned width, bool valid, bool heap) 
             row[x * 4 + 3] = alpha ? (y < height / 2 ? 128 : 255) : 0;
         }
     }
+    const uint32_t damage[] = {42, 42, 12, 12, 42, 122, 12, 12};
+    if (mode == 2) {
+        REQUIRE(alpha);
+        const unsigned char bgra[][4] = {{102, 204, 51, 255}, {185, 58, 209, 255}};
+        for (unsigned i = 0; i < 2; ++i) {
+            const uint32_t *r = damage + 4 * i;
+            for (unsigned y = r[1]; y < r[1] + r[3]; ++y) {
+                for (unsigned x = r[0]; x < r[0] + r[2]; ++x) {
+                    memcpy(pixels + offset + y * stride + 4 * x, bgra[i], 4);
+                }
+            }
+        }
+    }
     REQUIRE(munmap(pixels, length) == 0);
     sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE;
     REQUIRE(ioctl(frame, DMA_BUF_IOCTL_SYNC, &sync) == 0);
-    sendFrame(address, frame, width, height, alpha ? 0x34325241u : 0x34325258u, stride, valid ? offset : UINT32_MAX);
+    if (mode == 2) { sendFramePacket(address, frame, width, height, 0x34325241u, stride, offset, damage, 2); }
+    else { sendFrame(address, frame, width, height, alpha ? 0x34325241u : 0x34325258u, stride, mode == 1 ? offset : UINT32_MAX); }
     close(frame);
 }
 
@@ -63,10 +77,10 @@ int main(int argc, char **argv) {
     bool heap = argc > 1 && !strcmp(argv[1], "system");
     REQUIRE(argc == 1 || ((argc == 2 || argc == 4) && (heap || !strcmp(argv[1], "udmabuf"))));
     char address[108];
-    unsigned width, valid;
-    while (scanf("%107s %u %u", address, &width, &valid) == 3) {
+    unsigned width, mode;
+    while (scanf("%107s %u %u", address, &width, &mode) == 3) {
         REQUIRE(width >= 32 && width <= 640 && width % 2 == 0);
-        deliver(address, width, valid == 1, heap);
+        deliver(address, width, mode, heap);
         /* The optional EGL producer inherits the authenticated PID. */
         if (argc == 4) {
             execl(argv[2], argv[2], argv[3], (char *)NULL);

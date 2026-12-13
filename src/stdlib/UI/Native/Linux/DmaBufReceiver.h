@@ -3,28 +3,18 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* One local Unix datagram per image. Row zero is at the top of the image.
- * The first four bytes name the version, and a receiver takes all three.
+/* One local Unix datagram per completed, immutable image. SCM_RIGHTS carries
+ * one fd per plane in order. All fields are little-endian.
  *
- * A "BTF1" datagram is the 64-byte little-endian header alone, and SCM_RIGHTS
- * carries one fd per plane in the same order. The image is complete when it
- * is sent: its writes are fenced on the DMA-BUF itself (implicit sync).
- *
- * A "BTF2" datagram is the same header followed by the first 24 bytes of the
- * extension, which name the color encoding and range of a YUV image and may
- * name an acquire point: with BTRC_DMABUF_ACQUIRE in `sync`, SCM_RIGHTS
- * carries one more fd after the planes, a DRM timeline syncobj, and the image
- * is complete once the syncobj reaches `acquirePoint` (explicit sync, as
- * linux-drm-syncobj-v1 producers render). Such a frame may be sent before its
- * rendering is submitted; the receiver holds it until the point signals.
- *
- * A "BTF3" datagram carries the whole 32-byte extension and may also name a
- * release point: with BTRC_DMABUF_RELEASE in `sync`, the last fd is a second
- * timeline syncobj (it may be the same one), and the receiver signals
- * `releasePoint` on it once nothing reads the planes any more: not the view,
- * not a capture, and not the compositor. The point carries the fences of
- * any reads still running on the GPU, so a producer that waits for it may
- * draw into the buffer again. A refused frame is released too.
+ * BTF1 consists of the 64-byte header alone, with damageCount zero.
+ * BTF4 adds a 32-byte color and synchronization extension (all zero for
+ * this implicit-sync receiver) and 1 to 16 rectangles. The count is at byte 28.
+ * Each contains four uint32_t fields: x, y, width, height. Coordinates
+ * are buffer pixels from the top left, before scaling or clipping. The
+ * rectangles cover every pixel changed since the last successful send to
+ * this endpoint, even if intervening sends failed or used another buffer.
+ * Send BTF1 for a new subscription, a mode change or uncertain history.
+ * Both versions carry a complete image so the receiver can always recover.
  *
  * The datagram is the signal: a view that announces frames watches the
  * receiver's descriptor and counts each valid frame once. It reads two ahead
@@ -33,39 +23,20 @@
 typedef struct {
     uint32_t magic, width, height, fourcc;
     uint64_t modifier;
-    uint32_t planes, reserved;
+    uint32_t planes, damageCount;
     struct { uint32_t stride, offset; } plane[4];
 } BtrcDmaBufHeader;
 
-/* How a YUV image's samples map to RGB. */
-enum BtrcDmaBufEncoding { BTRC_DMABUF_BT709 = 0, BTRC_DMABUF_BT601 = 1, BTRC_DMABUF_BT2020 = 2 };
-enum BtrcDmaBufRange { BTRC_DMABUF_LIMITED = 0, BTRC_DMABUF_FULL = 1 };
-/* Bits of `sync`: which syncobjs follow the planes, in this order. */
-enum { BTRC_DMABUF_ACQUIRE = 1, BTRC_DMABUF_RELEASE = 2 };
-
-/* All zero for a BTF1 frame: BT.709, limited range, implicit sync. BTF2
- * carries all but `releasePoint`. */
+enum { BTRC_DMABUF_MAX_DAMAGE = 16 };
 typedef struct {
-    uint32_t encoding, range, sync, reserved;
-    uint64_t acquirePoint, releasePoint;
-} BtrcDmaBufExtension;
-
-/* How a delivered frame's acquire point was waited for: it had none, it had
- * signaled on arrival, the receiver's watch woke on the syncobj's eventfd
- * (Linux 6.6 and later), or the receiver blocked for it briefly (earlier
- * kernels). */
-enum BtrcDmaBufWait { BTRC_DMABUF_IMPLICIT, BTRC_DMABUF_SIGNALED, BTRC_DMABUF_EVENTFD, BTRC_DMABUF_BLOCKING };
-
-/* A frame's release point, signaled when its last holder lets go. */
-typedef struct BtrcDmaBufLease BtrcDmaBufLease;
+    uint32_t x, y, width, height;
+} BtrcDmaBufRect;
 
 typedef struct {
     BtrcDmaBufHeader header;
     BtrcDmaBufExtension extension;
     int fd[4];
-    enum BtrcDmaBufWait wait;
-    /* The frame's own hold on its release point, or NULL. */
-    BtrcDmaBufLease* lease;
+    BtrcDmaBufRect damage[BTRC_DMABUF_MAX_DAMAGE];
 } BtrcDmaBufFrame;
 
 typedef struct BtrcDmaBufReceiver BtrcDmaBufReceiver;

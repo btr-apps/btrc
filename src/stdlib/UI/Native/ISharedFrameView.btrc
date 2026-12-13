@@ -13,15 +13,17 @@ import Library.UI.Native.IView;
 /// import Library.UI.Native.ISharedFrameView;
 ///
 /// var endpoint = SharedFrameEndpoint("example", "local");
-/// if (endpoint.address() != "local") { return 1; }
+/// if (endpoint.address() != "local" || endpoint.damageRectangles()) { return 1; }
 /// ```
 class SharedFrameEndpoint {
 	private string _transport;
 	private string _address;
+	private bool _damageRectangles;
 	/// Names the transport and address used to connect the shared-frame producer and view.
-	public SharedFrameEndpoint(string transport, string address) {
+	public SharedFrameEndpoint(string transport, string address, bool damageRectangles = false) {
 		self._transport = transport;
 		self._address = address;
+		self._damageRectangles = damageRectangles;
 	}
 
 	/// Identifies the transport used to receive shared frames.
@@ -29,6 +31,13 @@ class SharedFrameEndpoint {
 
 	/// Returns the transport-specific address of the frame endpoint.
 	public string address() { return self._address; }
+
+	/// True when the receiver accepts changed rectangles with a complete frame.
+	/// The producer may always send a full update. Linux DMA-BUF producers can
+	/// send BTF4 with up to 16 rectangles in top-left buffer pixels, covering
+	/// all changes since the last successful send to this endpoint. Send BTF1
+	/// for the first frame, a mode change or any gap in the producer's history.
+	public bool damageRectangles() { return self._damageRectangles; }
 }
 
 /// Told on the UI thread that the producer published a frame.

@@ -286,229 +286,19 @@ def test_wayland_preview_shared_frame_view(tmp_path, request, frontend, case):
                     (folder / "alpha").touch()
                     wait_file(folder / "blended", app)
                     observe_shared_pixels(mixed=True, red=128)
+                    assert send(producer, lines, address, 320, "2") == "sent"
+                    (folder / "damage").touch()
+                    wait_file(folder / "damaged", app)
+                    observe_shared_pixels(mixed=True, red=128, damaged=True)
+                    (folder / "check-damage").touch()
+                    wait_file(folder / "checked-damage", app)
                 (folder / "finish").touch()
                 assert app.wait(timeout=5) == 0, app.stderr.read()
 
 
-@pytest.mark.linux_gui
-@pytest.mark.parametrize("frontend", ["python", "selfhost"])
-def test_wayland_direct_shared_frame_capture(tmp_path, request, frontend):
-    """Frames the compositor shows on a child surface appear in GUI.capture and the app driver's screenshot.
-
-    One viewer receives every kind of frame the GPU producer makes (ProducerLinux.c): a
-    layout Vulkan imports, the driver's own default layout (compressed on NVIDIA, which only
-    EGL imports), a frame sent before it is drawn behind a DRM syncobj acquire point whose
-    release point must signal once a later frame replaces it, YUV in BT.709, BT.601 and
-    BT.2020 and in limited and full range, and the four 10-bit RGB formats. The view's
-    telemetry must name the route each capture took and how the acquire point was waited
-    for, and the syncobj render node must be closed once the stream stops using syncobjs.
-
-    The viewer runs in a private labwc session rendering on the machine's GPU, so any Linux
-    machine with a render node runs this, display or not."""
-    from src.devex.driver.btrc_drive import AppDriverClient, decode_png_rgba
-
-    require_linux_reader()
-    nodes = sorted(Path("/dev/dri").glob("renderD*"))
-    if not nodes:
-        pytest.skip("requires a GPU render node")
-    missing = [tool for tool in ("labwc", "dbus-daemon", "wlr-randr") if shutil.which(tool) is None]
-    if missing:
-        pytest.skip(f"the GPU-rendered session needs the dev shell's {', '.join(missing)}")
-    if subprocess.run(["pkg-config", "--exists", "egl", "glesv2", "gbm"], timeout=TOOL_TIMEOUT).returncode:
-        pytest.skip("the GPU producer requires EGL/GBM development files")
-    source = REPO / "tests/native/gui/shared_frame_view"
-    viewer = build_provider_program(source / "DirectFrameCapture.btrc", tmp_path, frontend, False, request)
-    sender = tmp_path / "egl-producer"
-    compile_gpu_producer(source, sender)
-    modes = [
-        "1",
-        "default",
-        "explicit",
-        "NV12",
-        "NV12-601",
-        "NV12-2020",
-        "NV12-full",
-        "P010",
-        "P010-2020",
-        "XR30",
-        "AR30",
-        "XB30",
-        "AB30",
-    ]
-    refused = []
-    with contextlib.ExitStack() as stack:
-        session = stack.enter_context(gpu_wayland_session(tmp_path / "session"))
-        # Pytest's worker path can exceed sun_path. The private session
-        # already fits a Wayland socket here and owns the directory.
-        socket_path = Path(session["XDG_RUNTIME_DIR"]) / "driver"
-        # Only the Wayland toolkit hands the frame to a child surface.
-        # With the optional modules installed, automatic selection prefers GTK or Qt.
-        env = provider_environment(False, BTRC_UI_TOOLKIT="wayland", BTRC_DRIVER_SOCK=str(socket_path), **session)
-        for name, software in (
-            ("VK_DRIVER_FILES", "BTRC_LAVAPIPE_ICD"),
-            ("__EGL_VENDOR_LIBRARY_FILENAMES", "BTRC_MESA_EGL"),
-        ):
-            # Software drivers a virtual display put in front would hide the GPU.
-            if env.get(name) and env.get(name) == env.get(software):
-                env.pop(name)
-        producer = launch(stack, [sender, str(nodes[0])], env)
-        lines = read_output(producer)
-        app = launch(stack, [viewer, tmp_path, str(producer.pid)], env)
-        address = wait_file(tmp_path / "address", app)
-        for step, mode in enumerate(modes):
-            assert send(producer, lines, address, 640, mode) == "sent", mode
-            (tmp_path / f"sent-{step}").touch()
-            sent = time.monotonic()
-            deadline = sent + 30
-            while not (tmp_path / f"captured-{step}").exists() and not (tmp_path / f"refused-{step}").exists():
-                if app.poll() is not None:
-                    pytest.fail(f"viewer exited early at {mode}: {app.stderr.read()}")
-                assert time.monotonic() < deadline, f"the viewer did not capture the {mode} frame"
-                time.sleep(0.01)
-            if (tmp_path / f"refused-{step}").exists():
-                if step == 0:
-                    (tmp_path / "finish").touch()
-                    assert app.wait(timeout=10) == 0, app.stderr.read()
-                    pytest.skip("the compositor does not import the GPU producer's buffers")
-                refused.append(mode)
-                continue
-            if mode == "explicit":
-                # The producer signals the acquire point half a second after sending.
-                assert time.monotonic() - sent >= 0.4, "the explicit-sync frame was shown before its acquire point"
-            if modes[step - 1 : step] == ["explicit"] and "explicit" not in refused:
-                # A newer frame replaced it, so nothing reads the explicit frame's buffer.
-                assert send(producer, lines, "-", 640, "released") == "released", "the release point never signaled"
-            if step == 0:
-                client = AppDriverClient(socket_path, timeout=30)
-                stack.callback(client.close)
-                client.wait_ready(proc=app)
-                screenshot = tmp_path / "screenshot.png"
-                reply = client.call("screenshot", {"path": str(screenshot)})
-                assert reply.get("ok"), reply
-                width, height, rgba = decode_png_rgba(screenshot)
-                scale = width // 640
-                assert scale >= 1 and height == 400 * scale, (width, height)
-                for x, y, color in (
-                    (64, 64, (204, 102, 51)),
-                    (560, 64, (204, 102, 51)),
-                    (64, 256, (51, 102, 204)),
-                    (560, 280, (51, 102, 204)),
-                    (560, 360, (0, 255, 0)),
-                ):
-                    offset = (y * scale * width + x * scale) * 4
-                    assert tuple(rgba[offset : offset + 4]) == (*color, 255), (x, y, tuple(rgba[offset : offset + 4]))
-        reply = client.call("telemetry", {})
-        assert reply.get("ok"), reply
-        check_frame_telemetry(reply["telemetry"]["shared_frames"], nodes[0], refused)
-        (tmp_path / "finish").touch()
-        assert app.wait(timeout=10) == 0, app.stderr.read()
-    if os.environ.get("BTRC_WAYLAND_RENDERER") == "vulkan":
-        # wlroots' Vulkan renderer imports through Vulkan too, so it refuses the driver's
-        # compressed default layout, as the capture's own Vulkan route does.
-        refused = [mode for mode in refused if mode != "default"]
-    assert not refused, f"the compositor did not show these frames: {refused}"
-
-
-def nvidia_compressed(modifier):
-    """DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D with a nonzero compression field."""
-    return modifier >> 56 == 0x03 and (modifier >> 23) & 0x7 != 0
-
-
-def check_frame_telemetry(shared, node, refused):
-    """The direct test's frames as the view's telemetry recorded them."""
-    eight_bit = {"XR24", "AR24", "XB24", "AB24"}
-    nvidia = Path(f"/sys/class/drm/{node.name}/device/driver").resolve().name == "nvidia"
-    routes = shared["capture"]["routes"]
-    assert routes, shared
-    for entry in routes:
-        modifier = int(entry["modifier"], 16)
-        if entry["fourcc"] in {"NV12", "P010"}:
-            # Converted from the planes' samples where the layout allows: NVIDIA's EGL
-            # ignores a full-range hint.
-            assert entry["route"] == "egl-planes" if nvidia else entry["route"].startswith("egl"), entry
-        elif entry["fourcc"] not in eight_bit or nvidia_compressed(modifier):
-            assert entry["route"] == "egl", entry
-        elif nvidia:
-            assert entry["route"] == "vulkan", entry
-    if nvidia and "default" not in refused:
-        # The driver's default layout for XRGB8888 is a compressed one Vulkan does not import.
-        assert any(e["fourcc"] == "XR24" and nvidia_compressed(int(e["modifier"], 16)) for e in routes), routes
-    assert shared["capture"]["failed"] == 0, shared
-    if "explicit" not in refused:
-        acquire = shared["acquire"]
-        assert acquire["unacquired"] == 0, acquire
-        # The syncobj eventfd arrived in Linux 6.6; earlier kernels block briefly instead.
-        release = tuple(int(part) for part in re.findall(r"\d+", os.uname().release)[:2])
-        expected = "eventfd" if release >= (6, 6) else "blocking"
-        assert acquire[expected] == 1, acquire
-        assert shared["release"]["signaled"] >= 1, shared
-    # Every later frame is implicitly synchronized, and the explicit one was released.
-    assert shared["sync_device_open"] is False, shared
-
-
-@contextlib.contextmanager
-def gpu_wayland_session(ready):
-    """A private labwc session that renders on the GPU (headless-session.sh --renderer):
-    with GLES2, or Vulkan when BTRC_WAYLAND_RENDERER says so. Yields the variables that
-    reach it, and ends it on exit."""
-    renderer = "vulkan" if os.environ.get("BTRC_WAYLAND_RENDERER") == "vulkan" else "gles2"
-    report = 'printf "%s\\n%s\\n%s" "$XDG_RUNTIME_DIR" "$WAYLAND_DISPLAY" "$DBUS_SESSION_BUS_ADDRESS" > "$1.tmp" && mv "$1.tmp" "$1" && exec sleep 3600'
-    hidden = (
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "GDK_BACKEND",
-        "BTRC_UI_SESSION",
-        "BTRC_UI_PRIVATE_SESSION",
-    )
-    environment = {name: value for name, value in os.environ.items() if name not in hidden}
-    log = ready.with_suffix(".log")
-    with log.open("w") as diagnostics:
-        session = subprocess.Popen(
-            [
-                REPO / ".github/ci/headless-session.sh",
-                "--wayland",
-                f"--renderer={renderer}",
-                "--",
-                "sh",
-                "-c",
-                report,
-                "sh",
-                ready,
-            ],
-            cwd=REPO,
-            env=environment,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=diagnostics,
-        )
-    try:
-        deadline = time.monotonic() + 60
-        while not ready.exists():
-            if session.poll() is not None:
-                pytest.fail(f"the GPU-rendered session did not start: {log.read_text()}")
-            assert time.monotonic() < deadline, "the GPU-rendered session did not start in time"
-            time.sleep(0.05)
-        runtime, display, bus = ready.read_text().split("\n")
-        yield {
-            "XDG_RUNTIME_DIR": runtime,
-            "WAYLAND_DISPLAY": display,
-            "DBUS_SESSION_BUS_ADDRESS": bus,
-            "GDK_BACKEND": "wayland",
-            "BTRC_UI_SESSION": "wayland",
-            "BTRC_UI_PRIVATE_SESSION": "1",
-        }
-    finally:
-        session.terminate()
-        try:
-            session.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            session.kill()
-            session.wait()
-
-
-def observe_shared_pixels(mixed=False, red=255):
+def observe_shared_pixels(mixed=False, red=255, damaged=False):
     deadline = time.monotonic() + 5
+    upper_patch = lower_patch = 0
     while time.monotonic() < deadline:
         ppm = subprocess.check_output(["grim", "-t", "ppm", "-"], timeout=5)
         header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", ppm)
@@ -517,6 +307,7 @@ def observe_shared_pixels(mixed=False, red=255):
         pixels = memoryview(ppm)[header.end() :]
         assert len(pixels) == width * height * 3
         reds = blues = greens = red_y = blue_y = 0
+        upper_patch = lower_patch = 0
         for i, (r, g, b) in enumerate(struct.iter_unpack("BBB", pixels)):
             if (r, g, b) == (red, 0, 0):
                 reds += 1
@@ -526,12 +317,18 @@ def observe_shared_pixels(mixed=False, red=255):
                 blue_y += i // width
             elif (r, g, b) == (0, 255, 0):
                 greens += 1
-        if red_y * blues < blue_y * reds:
+            elif damaged and (r, g, b) == (51, 204, 102):
+                upper_patch += 1
+            elif damaged and (r, g, b) == (209, 58, 185):
+                lower_patch += 1
+        if red_y * blues < blue_y * reds and (not damaged or min(upper_patch, lower_patch) >= 110):
             if mixed and reds >= 24000 and greens >= 18500 and blues >= 12500:
                 return
             if not mixed and min(reds, blues) >= 80000:
                 return
         time.sleep(0.05)
+    if damaged:
+        pytest.fail(f"shared-frame changed rectangle pixel counts were {upper_patch} and {lower_patch}")
     pytest.fail("shared-frame pixels did not show the producer's red upper and blue lower halves")
 
 

@@ -15,6 +15,8 @@ typedef struct {
 
 typedef struct {
     BtrcWaylandPlacement *items;
+    /* One scratch byte per slot, stored after the items in the same block. */
+    unsigned char *matches;
     size_t count;
     size_t capacity;
 } BtrcWaylandPlacements;
@@ -37,6 +39,7 @@ struct BtrcShimWindow {
     uint32_t *frame;
     unsigned frameSerial;
     unsigned char *layer;
+    size_t layerCapacity;
     int frameWidth, frameHeight;
     double frameScale;
     bool frameDark;
@@ -49,6 +52,7 @@ struct BtrcShimWindow {
     unsigned paintedPressKey;
     long long presentedAt;
     unsigned char *background;
+    size_t backgroundCapacity;
     int backgroundWidth;
     int backgroundHeight;
     /* Whether the background is one colour, and which; and what the last
@@ -74,26 +78,12 @@ struct BtrcShimWindow {
 };
 
 /* The software painter samples immutable, premultiplied DRM XRGB/ARGB planes
- * directly from their producer's mapping. Replacing a plane releases its owner. */
+ * directly from their producer's mapping. Replacing a plane releases its owner.
+ * Damage is in source pixels. NULL or empty means a complete replacement. */
 enum BtrcWaylandPixelLayout { BTRC_WL_RGBA, BTRC_WL_DRM_XRGB, BTRC_WL_DRM_ARGB };
 void btrcWaylandPictureStorage(BtrcShimControl *picture, unsigned char *pixels, size_t stride,
                                int width, int height, enum BtrcWaylandPixelLayout layout,
-                               void *owner, void (*release)(void *));
-/* A picture whose pixels the scene does not hold, because the compositor
- * shows them on a child surface (SharedFrame.c), names a source that reads
- * them for a capture. On screen a child surface is above the whole window,
- * and a newer sibling above an older one, so a capture draws these pictures
- * after every control, where the scene places them, in `stacking` order. */
-typedef struct {
-    unsigned char *pixels; /* malloc'd rows of `layout` texels; the scene frees them */
-    size_t stride;
-    int width, height;
-    enum BtrcWaylandPixelLayout layout;
-    unsigned long long stacking; /* when the child surface was made: higher is above */
-} BtrcWaylandCapturedPicture;
-enum BtrcWaylandCaptureResult { BTRC_WL_CAPTURE_NOTHING, BTRC_WL_CAPTURE_PIXELS, BTRC_WL_CAPTURE_FAILED };
-typedef enum BtrcWaylandCaptureResult (*BtrcWaylandPictureCapture)(void *owner, BtrcWaylandCapturedPicture *picture);
-void btrcWaylandPictureCaptureSource(BtrcShimControl *picture, BtrcWaylandPictureCapture capture, void *owner);
+                               void *owner, void (*release)(void *), const BtrcWaylandDamage *damage);
 BtrcShimWindow *btrcWaylandPlatformWindows(void);
 /* The open connection, or NULL. Application thread. */
 BtrcWaylandDisplay *btrcWaylandPlatformDisplay(void);
