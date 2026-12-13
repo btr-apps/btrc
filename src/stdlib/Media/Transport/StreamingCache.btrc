@@ -768,8 +768,10 @@ class StreamingCacheOpenResult {
 	}
 }
 
+/// Spin-lock guard serializing lazy creation of the process-wide shared `StreamingCache`.
 static Atomic<int> streamingSharedState;
 
+/// Acquires the shared `StreamingCache` initialization guard if currently unlocked.
 static bool btrcStreamingTryEnterShared() {
 	int expected = 0;
 	return streamingSharedState.compareExchangeStrong(&expected, 1, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
@@ -778,6 +780,7 @@ static bool btrcStreamingTryEnterShared() {
 /// A budgeted cache shared by all the timelines registered with it.
 class StreamingCache {
 	private StreamingCoordinator _owner;
+	/// Cached process-wide shared `StreamingCache` singleton populated by `StreamingCache.shared()`.
 	class StreamingCache? instance = null;
 
 	private StreamingCache(StreamingCoordinator owner) { self._owner = owner; }

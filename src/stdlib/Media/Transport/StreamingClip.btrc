@@ -55,6 +55,7 @@ struct StreamingMixView {
 	int channels;
 };
 
+/// Realtime period callback updating playhead position and latching per-stem gains.
 @realtime static void btrcStreamingBegin(void* opaque, long long frame, double speed) {
 	struct StreamingMixView* mix = (struct StreamingMixView*)opaque;
 	StreamingGroups.setPlayhead(mix->group, StreamingReaders.scale(frame, mix->deviceRate, mix->timelineRate, false), speed);
@@ -65,6 +66,7 @@ struct StreamingMixView {
 	}
 }
 
+/// Realtime helper fetching one channel sample from a stem's buffered streaming window.
 @realtime static float btrcStreamingFetch(struct StreamingStemView* stem, long long frame, int channel, bool* missed) {
 	if (stem->count == 0 || frame < stem->first || frame - stem->first >= (long long)stem->count) {
 		long long remaining = stem->frames - frame;
@@ -85,6 +87,7 @@ struct StreamingMixView {
 	return (stem->left[index] + stem->right[index]) * 0.5f;
 }
 
+/// Realtime sample callback summing all active streaming stems at `frame` and `channel`.
 @realtime static float btrcStreamingSample(void* opaque, long long frame, int channel, bool* missed) {
 	struct StreamingMixView* mix = (struct StreamingMixView*)opaque;
 	float sum = 0.0f;

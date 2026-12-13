@@ -17,6 +17,7 @@ import Library.System.Concurrency.TaskScheduler;
 import Library.System.Platform;
 import Library.System.Telemetry.SessionStore;
 
+/// Monotonic counter disambiguating telemetry session identifiers opened in the same millisecond.
 static Atomic<int> btrcTelemetrySessionCounter;
 
 /// Shared single-client `TaskScheduler` worker draining async open, flush, and

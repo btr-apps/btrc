@@ -187,8 +187,10 @@ class TaskWorker implements INativeWorkerBody {
 	}
 }
 
+/// Spin-lock guard serializing lazy creation of the process-wide shared `TaskScheduler`.
 static Atomic<int> btrcTaskSchedulerSharedGuard;
 
+/// Acquires the shared `TaskScheduler` initialization guard if currently unlocked.
 static bool btrcTaskSchedulerTryEnterShared() {
 	int expected = 0;
 	return btrcTaskSchedulerSharedGuard.compareExchangeStrong(&expected, 1, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);

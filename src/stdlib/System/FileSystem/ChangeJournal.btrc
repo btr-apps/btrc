@@ -27,8 +27,11 @@ import Library.System.Concurrency.ConcurrentQueue;
 import Library.System.Concurrency.TaskScheduler;
 #endif
 
+/// Little-endian record magic (`"LRNJ"`) framing every `ChangeJournal` WAL entry.
 const uint CHANGE_JOURNAL_RECORD_MAGIC = 0x4A524E4CU;
+/// Size in bytes of the fixed `ChangeJournal` file header.
 const int CHANGE_JOURNAL_HEADER_BYTES = 16;
+/// Size in bytes of each per-record WAL frame header (magic, sequence, kind, length, CRC-32).
 const int CHANGE_JOURNAL_RECORD_HEADER_BYTES = 24;
 
 /// Pure-BTRC IEEE 802.3 CRC-32 helper for journal frame integrity.

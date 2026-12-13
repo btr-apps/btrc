@@ -15,7 +15,9 @@ import Library.System.Platform;
 import Library.System.Telemetry.SessionRecorder;
 import Library.System.Telemetry.SessionStore;
 
+/// Tracks whether `Telemetry` has read `BTRC_TELEMETRY` from the environment.
 static bool btrcTelemetryInitialized = false;
+/// Fast-path gate controlling opt-in local telemetry recording (false by default).
 static bool btrcTelemetryEnabled = false;
 
 /// Live in-memory snapshot of local telemetry status for UI settings rows and MCP.

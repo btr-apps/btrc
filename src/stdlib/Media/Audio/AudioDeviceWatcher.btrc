@@ -366,6 +366,7 @@ class AudioDeviceWatchLoop implements INativeWorkerBody {
 		if (wake != null) { wake.wake(); }
 	}
 
+	/// Returns the device identifier, or `""` when `device` is null.
 	class string defaultId(AudioDeviceDescriptor? device) { return device == null ? "" : device.id(); }
 }
 
