@@ -2711,7 +2711,7 @@ class FePackageManifestParser {
 		return null;
 	}
 
-	private bool isBuildTable(string name) { return name == "workspace" || name.startsWith("workspace.") || name == "defaults" || name.startsWith("defaults.") || name == "build" || name.startsWith("build.") || name == "bin" || name.startsWith("bin.") || name == "tests" || name.startsWith("tests.") || name == "checks" || name.startsWith("checks.") || name == "task" || name.startsWith("task.") || name == "bundle" || name.startsWith("bundle.") || name == "update" || name.startsWith("update."); }
+	private bool isBuildTable(string name) { return name == "workspace" || name.startsWith("workspace.") || name == "defaults" || name.startsWith("defaults.") || name == "build" || name.startsWith("build.") || name == "bin" || name.startsWith("bin.") || name == "lib" || name.startsWith("lib.") || name == "tests" || name.startsWith("tests.") || name == "checks" || name.startsWith("checks.") || name == "task" || name.startsWith("task.") || name == "bundle" || name.startsWith("bundle.") || name == "update" || name.startsWith("update."); }
 
 	private int bracketDepthDelta(string text) {
 		int delta = 0;
@@ -3244,6 +3244,9 @@ class FeNativeLinkPlan {
 	public Vector<string> retainedRuntimeHelpers = [];
 	/* Prebuilt stdlib archive directory when linked via --stdlib DIR, else empty. */
 	public string stdlibArchiveDirectory = "";
+	/* The C symbols the program's @export functions define, sorted; a shared
+	 * library build makes exactly these visible. */
+	public Vector<string> exports = [];
 
 	/* Record one secondary output and the digest of its text. A caller that
 	 * has already verified the text against its SHA-256 passes that digest. */
@@ -3707,6 +3710,14 @@ class FeNativeLinkPlan {
 				restored.generatedUnits.push(FeNativeGeneratedUnit(name, language, standard, memory, row.get("source").asString()));
 			}
 		}
+		if (document.has("exports")) {
+			var exported = document.get("exports");
+			if (!exported.isArray()) { return null; }
+			for (int index = 0; index < exported.length; index++) {
+				if (!exported.at(index).isString()) { return null; }
+				restored.exports.push(exported.at(index).asString());
+			}
+		}
 		Vector<string>? units = FeNativeLinkPlan.cachedUnitPaths(document, prefix, count);
 		if (units == null) { return null; }
 		for (int index = 0; index < units.length; index++) { restored.addEmittedUnit(units.get(index), unitSources.get(index), unitDigests.length == 0 ? "" : unitDigests.get(index)); }
@@ -3818,6 +3829,11 @@ class FeNativeLinkPlan {
 			var emitted = JSONValue.makeArray();
 			for path in self.emittedUnits { emitted.push(JSONValue.makeString(path)); }
 			root.set("emitted-units", emitted);
+		}
+		if (self.exports.length > 0) {
+			var exported = JSONValue.makeArray();
+			for name in self.exports { exported.push(JSONValue.makeString(name)); }
+			root.set("exports", exported);
 		}
 		root.set("frameworks", self.nameRecords("framework"));
 		if (self.generatedUnits.length > 0) {

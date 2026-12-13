@@ -7,6 +7,7 @@ import ../generated/ast/Node.btrc;
 import ../frontend/Models.btrc;
 import ../syntax/Identity.btrc;
 import ../syntax/Literals.btrc;
+import ./Exports.btrc;
 import ./HostedAbi.btrc;
 import ./Models.btrc;
 import ./Types.btrc;
@@ -1199,6 +1200,8 @@ class DeclarationRegistry {
 		if (declaration.bodyNode == null || declaration.gpu != null) {
 			return name;
 		}
+		string exported = ExportSymbols.symbol(declaration);
+		if (!exported.isEmpty()) { return exported; }
 		return self.hostedAbi.sourceFunctionSymbol(name);
 	}
 
@@ -1338,8 +1341,13 @@ class AspectWeaver {
 		for d in node.declarations() { self.forbidProceed(d, callParam); }
 	}
 
-	private void validateDecoratorList(Vector<Node> decorators, bool allowAspect, bool isGpu = false) {
+	private void validateDecoratorList(Vector<Node> decorators, bool allowAspect, bool isGpu = false, bool allowExport = false) {
 		for dec in decorators {
+			if (dec.name == "export") {
+				/* ExportValidator checks the symbol and signature once types resolve. */
+				if (!allowExport) { FeDiagnosticSources.fail("@export applies only to top-level functions", dec.line, dec.col); }
+				continue;
+			}
 			if (dec.name == "skip") {
 				for arg in dec.args() {
 					if (arg.kind != NK_IDENTIFIER || !self.analyzed.aspectTable.has(arg.name)) {
@@ -1402,7 +1410,7 @@ class AspectWeaver {
 				}
 			}
 		} else if (decl.kind == NK_FUNCTION_DECL) {
-			if (decl.decoratorsStorage != null) { self.validateDecoratorList(decl.decoratorsStorage, true, decl.gpu != null); }
+			if (decl.decoratorsStorage != null) { self.validateDecoratorList(decl.decoratorsStorage, true, decl.gpu != null, true); }
 		} else if (decl.kind == NK_INTERFACE_DECL) {
 			if (decl.decoratorsStorage != null) { self.validateDecoratorList(decl.decoratorsStorage, false); }
 			if (decl.methodsStorage != null) {

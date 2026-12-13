@@ -1,0 +1,126 @@
+/* `@export("symbol")` functions: what a shared library exports under a fixed
+ * C name. A foreign program calls them through the C ABI, so an exported
+ * function takes and returns only what C represents (numbers, bool, enums,
+ * plain structs, pointers and CFunction values), has a body, and is
+ * @noThrow: an error has no way across the C ABI. Mirrors exports.py's
+ * ExportAnalyzer: the same checks in the same order with the same messages. */
+
+import ../../generated/ast/Node.btrc;
+import ../../syntax/Types.btrc;
+import ../Exports.btrc;
+import ../HostedAbi.btrc;
+import ./Types.btrc;
+
+/// Checks every `@export` function and the symbol it names.
+class ExportValidator {
+	private TypeValidator types;
+	private HostedAbiRepository hostedAbi;
+
+	/// Creates a validator that reads types through `types`.
+	public ExportValidator(TypeValidator types, HostedAbiRepository hostedAbi) {
+		self.types = types;
+		self.hostedAbi = hostedAbi;
+	}
+
+	/// Fails at the first `@export` function, in program order, that C cannot call as written.
+	public void validate(Node program) {
+		Vector<Node> declarations = [];
+		for declaration in program.declarations() {
+			if (declaration.kind != NK_IMPORT_DECL) { declarations.push(declaration); }
+		}
+		Map<string, string> exported = {};
+		for decl in declarations {
+			if (decl.kind != NK_FUNCTION_DECL) { continue; }
+			Vector<Node> decorators = [];
+			for decorator in decl.decorators() {
+				if (decorator.name == "export") { decorators.push(decorator); }
+			}
+			if (decorators.length == 0) { continue; }
+			string symbol = self.check(decl, decorators);
+			if (exported.has(symbol)) {
+				TypeValidator.fail(f"@export symbol '{symbol}' is already exported by function '{exported.get(symbol)}'", decl);
+			}
+			exported.put(symbol, decl.name);
+			if (symbol == decl.name) { continue; }
+			for other in declarations {
+				if (ExportValidator.topLevelName(other) == symbol) {
+					TypeValidator.fail(f"@export symbol '{symbol}' is the name of another declaration", decl);
+				}
+			}
+		}
+	}
+
+	private class string topLevelName(Node decl) {
+		if (decl.kind == NK_TYPEDEF_DECL) { return decl.alias; }
+		if (decl.kind == NK_CLASS_DECL || decl.kind == NK_INTERFACE_DECL || decl.kind == NK_FUNCTION_DECL || decl.kind == NK_STRUCT_DECL || decl.kind == NK_ENUM_DECL || decl.kind == NK_RICH_ENUM_DECL || decl.kind == NK_VAR_DECL_STMT) {
+			return decl.name;
+		}
+		return "";
+	}
+
+	/* Returns the symbol of one exported function that passes every check. */
+	private string check(Node decl, Vector<Node> decorators) {
+		Node decorator = decorators.get(0);
+		if (decorators.length > 1) {
+			TypeValidator.fail(f"function '{decl.name}' is exported twice", decorators.get(1));
+		}
+		if (decorator.args().length == 1 && decorator.args().get(0).kind == NK_STRING_CONCAT) {
+			TypeValidator.fail("@export symbol must be one string literal, not a concatenation", decorator.args().get(0));
+		}
+		if (decorator.args().length != 1 || decorator.args().get(0).kind != NK_STRING_LITERAL || !decorator.argNames().get(0).isEmpty()) {
+			TypeValidator.fail("@export takes one string literal naming the C symbol", decorator);
+		}
+		string quoted = decorator.args().get(0).valueString;
+		if (!ExportSymbols.quotedIdentifier(quoted)) {
+			TypeValidator.fail(f"@export symbol {quoted} is not a plain C identifier", decorator);
+		}
+		string symbol = quoted.substring(1, quoted.length - 2);
+		if (symbol.startsWith("__") || (symbol[0] == '_' && symbol.length > 1 && symbol[1] >= 'A' && symbol[1] <= 'Z')) {
+			TypeValidator.fail(f"@export symbol '{symbol}' is reserved for the C implementation", decorator);
+		}
+		if (self.hostedAbi.ownedName(symbol)) {
+			TypeValidator.fail(f"@export symbol '{symbol}' names a C library function", decorator);
+		}
+		if (decl.name == "main" || decl.gpu != null || decl.bodyNode == null) {
+			TypeValidator.fail(f"@export function '{decl.name}' must be an ordinary function with a body", decl);
+		}
+		if (!decl.isNothrow) {
+			TypeValidator.fail(f"@export function '{decl.name}' must be @noThrow: an error cannot cross the C ABI", decl);
+		}
+		for parameter in decl.params() {
+			if (parameter.default_ != null) {
+				TypeValidator.fail(f"@export function '{decl.name}': parameter '{parameter.name}' cannot have a default value", parameter);
+			}
+			if (!self.cType(parameter.type, false)) {
+				TypeValidator.fail(f"@export function '{decl.name}': parameter '{parameter.name}' has no C type", parameter);
+			}
+		}
+		if (!self.cType(decl.returnType, true)) {
+			TypeValidator.fail(f"@export function '{decl.name}': its return type has no C type", decl);
+		}
+		return symbol;
+	}
+
+	/* Whether C represents a value of this type the way btrc stores it. */
+	private bool cType(Node? typeExpr, bool allowVoid) {
+		Node? resolved = self.types.resolveAliases(typeExpr);
+		if (resolved == null || resolved.isArray) { return false; }
+		Node canonical = resolved;
+		if (canonical.isNullable) {
+			/* C spells a nullable pointer as the pointer; `int?` adds storage C has no name for. */
+			Node stripped = TypeComposition.withoutNullable(canonical);
+			if (stripped.isNullable || stripped.pointerDepth == canonical.pointerDepth) { return false; }
+			canonical = stripped;
+		}
+		if (canonical.base == "__fn_ptr") {
+			Vector<Node> arguments = canonical.genericArgs();
+			if (arguments.length == 0 || !self.cType(arguments.get(0), true)) { return false; }
+			for index in range(1, arguments.length) {
+				if (!self.cType(arguments.get(index), false)) { return false; }
+			}
+			return true;
+		}
+		if (canonical.base == "void" && canonical.pointerDepth == 0) { return allowVoid; }
+		return self.types.plainCObject(canonical);
+	}
+}

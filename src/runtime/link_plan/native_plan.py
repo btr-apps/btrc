@@ -76,6 +76,7 @@ TARGET_ROWS_BY_LABEL = MappingProxyType({row.label: row for row in TARGET_ROWS})
 # Rows whose executables are Mach-O: Darwin debug maps and link receipts apply.
 APPLE_OPERATING_SYSTEMS = frozenset({"macos", "ios"})
 SHA256_DIGEST = re.compile(r"[0-9a-f]{64}")
+C_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 SOURCE_STANDARDS = {
     "c": frozenset({"c11"}),
     "c++": frozenset({"c++17", "c++20"}),
@@ -103,6 +104,28 @@ DEFINE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 class NativePlanError(ValueError):
     """A plan or build input violated the closed adapter contract."""
+
+
+class SharedExports:
+    """What makes a shared library's @export functions its only visible symbols.
+
+    Apple's linker takes each symbol on the command line and ELF linkers take
+    a version script; both then hide every other global, the runtime's and the
+    packages' included. A Windows DLL exports exactly the functions the
+    generated C marks dllexport, which also turns off MinGW's auto-export.
+    """
+
+    @staticmethod
+    def link_flags(plan: NativeBuildPlan, apple: bool, scratch: Path) -> list[str]:
+        if not plan.exports or plan.operating_system == "windows":
+            return []
+        if plan.operating_system == "web":
+            raise NativePlanError("a Web side module cannot export C symbols with @export")
+        if apple:
+            return [f"-Wl,-exported_symbol,_{name}" for name in plan.exports]
+        script = scratch / "exports.map"
+        script.write_text("{\n  global:\n" + "".join(f"    {name};\n" for name in plan.exports) + "  local: *;\n};\n")
+        return [f"-Wl,--version-script={script}"]
 
 
 class PlanJson:
@@ -269,7 +292,8 @@ class NativeBuildPlan:
     auxiliary: NativeAuxiliaryExecutable | None = None
     # Precompiled stdlib archive directory when linked via --stdlib DIR.
     stdlib_archive: Path | None = None
-    toolkits: tuple[NativeToolkitModule, ...] = ()
+    # The C symbols a shared library makes visible (@export), sorted.
+    exports: tuple[str, ...] = ()
 
     @property
     def operating_system(self) -> str:
@@ -387,7 +411,7 @@ class NativePlanReader:
                         "libraries",
                         "auxiliary-executables",
                         "stdlib-archive",
-                        "toolkits",
+                        "exports",
                     }
                     & payload.keys()
                 )
@@ -512,55 +536,15 @@ class NativePlanReader:
             )
             if "stdlib-archive" in root
             else None,
-            self._toolkits(root["toolkits"], package_roots, row) if "toolkits" in root else (),
+            self._exports(root["exports"]) if "exports" in root else (),
         )
 
-    def _toolkits(
-        self, value: object, roots: Mapping[str, Path], row: GeneratedTargetRow
-    ) -> tuple[NativeToolkitModule, ...]:
-        """Shim toolkit modules: present exactly when non-empty, sorted by name, Linux and Windows only."""
-        records = PlanJson.array(value, "native link plan toolkits")
-        if not records:
-            raise NativePlanError("native link plan toolkits must not be empty")
-        if row.operating_system not in {"linux", "windows"}:
-            raise NativePlanError(f"native link plan toolkits require a linux or windows target, not {row.label}")
-        result = []
-        for index, raw in enumerate(records):
-            where = f"native link plan toolkits[{index}]"
-            record = PlanJson.exact_mapping(
-                raw,
-                frozenset({"language", "libraries", "name", "package", "pkg-config", "sources", "standard"}),
-                where,
-            )
-            name = PlanJson.text(record["name"], f"{where}.name")
-            package = PlanJson.text(record["package"], f"{where}.package")
-            language = PlanJson.text(record["language"], f"{where}.language")
-            standard = PlanJson.text(record["standard"], f"{where}.standard")
-            if re.fullmatch(r"[a-z0-9]{1,32}", name) is None or package not in roots:
-                raise NativePlanError(f"{where} is invalid")
-            if language not in {"c", "c++"} or standard not in SOURCE_STANDARDS[language]:
-                raise NativePlanError(f"{where} has unsupported language or standard")
-            sources = []
-            for position, path in enumerate(PlanJson.array(record["sources"], f"{where}.sources")):
-                source = PlanPaths.regular_file(PlanJson.text(path, f"{where}.sources[{position}]"), f"{where}.sources")
-                PlanPaths.inside(source, roots[package], f"{where}.sources[{position}]")
-                sources.append(source)
-            named = []
-            for key in ("pkg-config", "libraries"):
-                values = [
-                    PlanJson.text(item, f"{where}.{key}") for item in PlanJson.array(record[key], f"{where}.{key}")
-                ]
-                if values != sorted(set(values)) or not all(NATIVE_NAME.fullmatch(item) for item in values):
-                    raise NativePlanError(f"{where}.{key} must be sorted, unique names")
-                named.append(tuple(values))
-            if not sources or [str(path) for path in sources] != sorted({str(path) for path in sources}):
-                raise NativePlanError(f"{where}.sources must be sorted, unique and not empty")
-            if named[0] and row.sysroot_kind == "windows-sdk":
-                raise NativePlanError(f"{where} pkg-config is unavailable for {row.label}")
-            result.append(NativeToolkitModule(name, package, language, standard, tuple(sources), named[0], named[1]))
-        if [module.name for module in result] != sorted({module.name for module in result}):
-            raise NativePlanError("native link plan toolkits must be sorted by unique name")
-        return tuple(result)
+    @staticmethod
+    def _exports(value: object) -> tuple[str, ...]:
+        names = tuple(PlanJson.text(name, "native link plan export") for name in PlanJson.array(value, "exports"))
+        if not names or list(names) != sorted(set(names)) or not all(C_IDENTIFIER.fullmatch(name) for name in names):
+            raise NativePlanError("native link plan exports must be sorted, distinct C identifiers")
+        return names
 
     def _auxiliary(
         self, value: object, roots: Mapping[str, Path], row: GeneratedTargetRow
@@ -3099,6 +3083,7 @@ class NativePlanBuilder:
                                 shared_flags = ["-sSIDE_MODULE=1"]
                             else:
                                 shared_flags = ["-shared", f"-Wl,-soname,{install_name or output.name}"]
+                            shared_flags += SharedExports.link_flags(plan, apple, temporary)
                         report.link_command = [
                             *link_driver,
                             *toolchain.arguments,

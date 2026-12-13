@@ -23,6 +23,7 @@ EXPECTED_BTRC_FILES = frozenset(
     analyzer/Analyzer.btrc
     analyzer/Declarations.btrc
     analyzer/DSP.btrc
+    analyzer/Exports.btrc
     analyzer/Expressions.btrc
     analyzer/Generics.btrc
     analyzer/GPU.btrc
@@ -40,6 +41,7 @@ EXPECTED_BTRC_FILES = frozenset(
     analyzer/validation/Constants.btrc
     analyzer/validation/ControlFlow.btrc
     analyzer/validation/Declarations.btrc
+    analyzer/validation/Exports.btrc
     analyzer/validation/Expressions.btrc
     analyzer/validation/Names.btrc
     analyzer/validation/Ownership.btrc
@@ -221,6 +223,7 @@ REQUIRED_OWNER_BY_PATH = {
     "analyzer/Analyzer.btrc": "SemanticAnalyzer",
     "analyzer/Declarations.btrc": "DeclarationRegistry",
     "analyzer/DSP.btrc": "DspAnalyzer",
+    "analyzer/Exports.btrc": "ExportSymbols",
     "analyzer/Types.btrc": "SemanticTypeSystem",
     "analyzer/Expressions.btrc": "ExpressionTypeResolver",
     "analyzer/Generics.btrc": "GenericSpecializer",
@@ -242,6 +245,7 @@ REQUIRED_OWNER_BY_PATH = {
     "analyzer/validation/Expressions.btrc": "ExpressionValidator",
     "analyzer/validation/ControlFlow.btrc": "ControlFlowValidator",
     "analyzer/validation/Declarations.btrc": "DeclarationValidator",
+    "analyzer/validation/Exports.btrc": "ExportValidator",
     "ir/runtime/Catalog.btrc": "RuntimeHelperCatalog",
     "ir/runtime/References.btrc": "RuntimeReferenceCollector",
     "ir/lowering/Context.btrc": "LoweringContext",
@@ -570,7 +574,7 @@ def test_selfhost_tree_is_the_exact_ownership_namespace() -> None:
     actual = {path.relative_to(SELFHOST).as_posix() for path in SELFHOST.rglob("*.btrc")}
 
     assert actual == EXPECTED_BTRC_FILES
-    assert len(actual) == 127
+    assert len(actual) == 128
     assert {path.name for path in SELFHOST.glob("*.btrc")} == {"BtrccMain.btrc", "Compiler.btrc"}
 
 
@@ -1119,6 +1123,8 @@ def test_hosted_abi_is_pipeline_owned_and_injected_only_into_query_owners() -> N
         "analyzer/validation/Calls.btrc",
         "analyzer/validation/ControlFlow.btrc",
         "analyzer/validation/Declarations.btrc",
+        # An @export symbol may not name a C library function.
+        "analyzer/validation/Exports.btrc",
         "analyzer/validation/Names.btrc",
         "analyzer/validation/Ownership.btrc",
         # Goto's plain-C-object policy queries the generated hosted type names.

@@ -724,6 +724,9 @@ class NativeLinkPlan:
     sysroot_identity: str = ""
     retained_runtime_helpers: tuple[str, ...] = ()
     stdlib_archive: str = ""
+    # The C symbols the program's @export functions define, sorted; a shared
+    # library build makes exactly these visible.
+    exports: tuple[str, ...] = ()
 
     @property
     def bindings(self) -> tuple[NativeBinding, ...]:
@@ -912,6 +915,8 @@ class NativeLinkPlan:
             result["emitted-unit-digests"] = list(self.emitted_unit_digests)
         if self.stdlib_archive:
             result["stdlib-archive"] = self.stdlib_archive
+        if self.exports:
+            result["exports"] = list(self.exports)
         return result
 
     def canonical_json(self) -> str:
@@ -1074,8 +1079,11 @@ class NativeLinkPlan:
                     }
                 )
             )
+            exports = document.get("exports", [])
+            if not isinstance(exports, list) or any(not isinstance(name, str) for name in exports):
+                return None
             restored = replace(
-                self, generated_units=tuple(units), retained_runtime_helpers=retained
+                self, generated_units=tuple(units), retained_runtime_helpers=retained, exports=tuple(exports)
             ).with_emitted_units(units_prefix, emitted_units, unit_sources)
             # Canonical equality rejects unknown/duplicate fields, wrong unit
             # count, stale package roots/flags/target, and changed schema/order.
@@ -1548,7 +1556,7 @@ class PackageManifestValidator:
 
     _RUNTIME_FUNCTIONS = frozenset(row.name for row in HOSTED_FUNCTION_ROWS if row.origin == "runtime")
     _BUILD_TOP_LEVEL_FIELDS = frozenset(
-        {"workspace", "defaults", "build", "bin", "tests", "checks", "task", "bundle", "update"}
+        {"workspace", "defaults", "build", "bin", "lib", "tests", "checks", "task", "bundle", "update"}
     )
     _TOP_LEVEL_FIELDS = frozenset({"manifest-version", "package", "dependencies", "native"}) | _BUILD_TOP_LEVEL_FIELDS
     _NATIVE_FIELDS = frozenset(

@@ -86,6 +86,17 @@ from .gpu_shaders import GpuEmissionError, GpuShaderEmitters, GpuShaderPayload, 
 from .runtime_state import RuntimeUnitState
 
 _INLINE_EXPRESSION_LIMIT = 1000
+# What marks an @export function visible outside a shared library: the build
+# hides every other symbol (a version script or exported-symbol list), and
+# Windows exports only the functions marked dllexport.
+EXPORT_MACRO = (
+    "#if defined(_WIN32)",
+    "#define __BTRC_EXPORT __declspec(dllexport)",
+    "#else",
+    '#define __BTRC_EXPORT __attribute__((visibility("default")))',
+    "#endif",
+    "",
+)
 
 
 def _inline_width(text: str) -> int:
@@ -130,6 +141,8 @@ class CEmitter:
         self._include_once = False
         # The layout checks of each record, written after its definition.
         self._static_asserts: dict[str, list[IRStaticAssert]] = {}
+        # The C symbols this unit's module exports (@export).
+        self._exported: frozenset[str] = frozenset()
 
     @staticmethod
     def _prepare_module(module: IRModule) -> None:
@@ -241,6 +254,7 @@ class CEmitter:
         self._reset_lines()
         self._indent = 0
         self._module = module
+        self._exported = frozenset(function.name for function in module.function_defs if function.c_export)
         self._shared_linkage = unit_index >= 0
         self._declarations_only = unit_index > 0
         self._include_once = runtime_definitions is not None
@@ -321,6 +335,8 @@ class CEmitter:
 
         # Fill in the reserved include slot now that the body is complete.
         preprocessor_lines = self._build_preprocessor_lines(module)
+        if self._exported:
+            preprocessor_lines.extend(EXPORT_MACRO)
         self._lines[preprocessor_slot:preprocessor_slot] = preprocessor_lines
 
         # Resolve #line-reset placeholders now that all line positions are final.
@@ -1351,6 +1367,8 @@ class CEmitter:
         )
         internal = declaration.is_static and not self._shared_linkage
         storage = 'extern "C" ' if declaration.c_linkage else "static " if internal else ""
+        if declaration.name in self._exported:
+            storage = "__BTRC_EXPORT "
         return f"{storage}{declaration.return_type} {declaration.name}({parameters})"
 
     def _emit_function_decl(self, declaration: IRFunctionDecl):

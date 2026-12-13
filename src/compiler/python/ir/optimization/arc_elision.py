@@ -1364,6 +1364,7 @@ class ArcElisionPass:
     def _make_borrowed_twin(cls, fn: IRFunctionDef, twin_name: str) -> IRFunctionDef:
         twin = deepcopy(fn)
         twin.name = twin_name
+        twin.c_export = False
         if isinstance(twin.body, IRBlock):
             for stmts in cls.statement_lists(twin.body):
                 new_stmts: list[IRNode] = []
@@ -3152,7 +3153,8 @@ class ArcElisionPass:
         ):
             return False
         for fn in self._module.function_defs:
-            if fn.role in ("foreign_entry", "native_adapter"):
+            # A foreign thread may call an @export function.
+            if fn.role in ("foreign_entry", "native_adapter") or fn.c_export:
                 return False
         for g in self._module.global_decls:
             if g.is_extern:

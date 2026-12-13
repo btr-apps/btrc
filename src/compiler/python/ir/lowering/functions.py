@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
+from src.compiler.python.analyzer.exports import ExportAnalyzer
 from src.compiler.python.ir.nodes import (
     CType,
     IRBinOp,
@@ -483,6 +484,8 @@ class FunctionLowerer:
             # An error that reaches it is reported there (section 3.3).
             function.role = "program_entry"
         self._session.module.function_defs.append(function)
+        # An @export function is named by its symbol (source_function_c_name).
+        function.c_export = bool(ExportAnalyzer.symbol(decl))
 
     @contextmanager
     def isolated_function_context(self, return_c_type, return_type):

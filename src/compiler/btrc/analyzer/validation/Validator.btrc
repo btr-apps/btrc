@@ -17,6 +17,7 @@ import ./Calls.btrc;
 import ./Constants.btrc;
 import ./ControlFlow.btrc;
 import ./Declarations.btrc;
+import ./Exports.btrc;
 import ./Expressions.btrc;
 import ./Names.btrc;
 import ./Ownership.btrc;
@@ -36,6 +37,7 @@ class SemanticValidator implements IParallelBodyTask {
 	private ExpressionValidator expressions;
 	private ControlFlowValidator controlFlow;
 	private DeclarationValidator declarations;
+	private ExportValidator exports;
 	private IValidationRecords? records = null;
 	private IParallelBodyRunner? parallelRunner = null;
 
@@ -57,6 +59,7 @@ class SemanticValidator implements IParallelBodyTask {
 		self.calls.setInitializerValidator(self.expressions);
 		self.controlFlow = ControlFlowValidator(self.state, operators, self.types, self.constants, self.names, self.storage, self.ownership, self.borrows, self.expressions, NullableFlow(self.state, self.types, hostedAbi));
 		self.declarations = DeclarationValidator(self.state, hostedAbi, operators, self.types, self.constants, self.names, self.storage, self.ownership, self.expressions, self.controlFlow);
+		self.exports = ExportValidator(self.types, hostedAbi);
 	}
 
 	public void validate() {
@@ -474,6 +477,9 @@ class SemanticValidator implements IParallelBodyTask {
 	public void validateCompletedGeneratedSymbols() { self.names.validateCompletedGeneratedSymbols(self.program); }
 
 	public void validateGenericSpecializations() { self.ownership.validateGenericSpecializations(); }
+
+	/// Checks every `@export` function once the program's types are known.
+	public void validateExports() { self.exports.validate(self.program); }
 
 	/* The type rules GPU analysis checks typed calls' binding arguments under. */
 	public IGpuArgumentRules gpuArgumentRules() { return self.types; }

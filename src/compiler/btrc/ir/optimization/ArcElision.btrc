@@ -2682,7 +2682,8 @@ class ArcElisionPass {
 		if (!definedFns.has("main") && !definedFns.has("btrc_main")) { return false; }
 		if (self.module.errorDefinitions.length > 0 || self.module.archiveErrorClauses.length > 0 || self.module.nativeUnits.length > 0 || self.module.objectiveCClasses.length > 0) { return false; }
 		for fn in self.module.functions {
-			if (fn.role == "foreign_entry" || fn.role == "native_adapter") { return false; }
+			/* A foreign thread may call an @export function. */
+			if (fn.role == "foreign_entry" || fn.role == "native_adapter" || fn.cExport) { return false; }
 		}
 		for g in self.module.globalDecls {
 			if (g.isExtern) { return false; }

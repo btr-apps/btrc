@@ -197,54 +197,77 @@ Manifests cannot inject compiler flags or shell commands. Pass
 plans for the host. The Nix package installs the builder as
 `btrc-native-plan`.
 
-On Linux and Windows a package can also declare a GUI toolkit module, a
-shared library the program loads at run time to draw its native controls
-with another toolkit (`docs/design/native-and-themed-ui.md`, section 8):
+## Shared libraries
+
+A program can be built as a shared library that C code loads and calls, such
+as a Vulkan driver loaded by the Vulkan loader. `@export("symbol")` exports a
+top-level function under a fixed C name:
+
+```btrc
+#include <stdint.h>
+
+int commands = 0;
+
+@export("vk_icdNegotiateLoaderICDInterfaceVersion")
+@noThrow
+int negotiate(uint32_t* supported) {
+    if (*supported > 7) { *supported = 7; }
+    commands = commands + 1;
+    return 0;
+}
+```
+
+The function is defined in C as `vk_icdNegotiateLoaderICDInterfaceVersion`
+with the signature written in btrc. The compiler refuses an export that C
+could not call as written:
+
+- The symbol is one string literal, not a concatenation, holding a C
+  identifier. It cannot start with `__` or `_` and a capital letter, name a
+  C library function, or name another top-level declaration or export.
+- The function has a body, is not `main`, and is `@noThrow`, since an error
+  has no way across the C ABI. Catch errors inside and return a status.
+- Parameters have no defaults, and every parameter and the result have a C
+  type: numbers, `bool`, enums, structs whose fields are all C types,
+  pointers, and `CFunction` values with C types. A `?` is allowed on a
+  pointer or `CFunction`, which C spells as the pointer itself. Strings,
+  classes, collections and other managed values are refused; take
+  `const char*` and copy it with `Strings.copy` instead.
+
+Build the library with `--library shared`:
+
+```bash
+./bin/btrcpy --emit-link-plan build/icd.link.json src/Icd.btrc -o build/icd.c
+python3 -m src.runtime.link_plan.native_plan --library shared \
+    --plan build/icd.link.json --generated-c build/icd.c --output build/libicd.so
+```
+
+The output is a `.so`, `.dylib` or `.dll` depending on the target. Only the
+exported functions are visible: the build passes the linker a version script
+on Linux and Android and `-exported_symbol` on Apple platforms, and on
+Windows only the exported functions are marked `dllexport`. The runtime and
+every other function stay internal, so two btrc libraries in one process
+never share a symbol. A Web side module cannot export symbols.
+
+`btrc-build` builds a library from a `[lib.<name>]` table in the workspace
+`btrc.toml`:
 
 ```toml
-[[native.toolkits]]
-name = "gtk"
-os = ["linux"]
-modules = ["Shim.Shim"]
-language = "c"
-standard = "c11"
-sources = ["Toolkits/GTK/Toolkit.c"]
-pkg-config = ["gtk4", "libadwaita-1"]
+[lib.icd]
+entry = "src/Icd.btrc"
+kind = "shared"   # or "static" for an archive; "shared" is the default
 ```
 
-When the program reaches one of `modules`, the builder links the sources
-into `libbtrc-toolkit-gtk.so` (`btrc-toolkit-gtk.dll` on Windows) beside the
-executable, with the package's include directories and defines and the
-toolkit's own `pkg-config` packages and `libraries`. A module whose
-`pkg-config` packages the build machine lacks is left out and named in the
-build report's warnings; the program then runs on the toolkits it has.
+`btrc-build build icd` writes `build/lib/libicd.so` (`libicd.dylib` on
+Apple platforms, `icd.dll` on Windows, `libicd.a` for a static archive).
 
-A Windows program can carry resources such as its application manifest.
-Declare a resource script as a source in `rc`, selected for Windows only:
-
-```toml
-[[native.sources]]
-path = "Windows/Application.rc"
-language = "rc"
-standard = "win32"
-os = ["windows"]
-```
-
-```text
-// 1 is CREATEPROCESS_MANIFEST_RESOURCE_ID and 24 is RT_MANIFEST.
-1 24 "Application.manifest"
-```
-
-The builder compiles every resource script of a program into one object
-itself, the same bytes for every Windows toolchain. It reads a subset of the
-resource-definition language: resources whose data is a file, named by a
-number or an identifier, of a numbered type, `RCDATA` or a named type of the
-program's own, and `LANGUAGE` statements. It has no preprocessor, so a
-script writes `24` where winuser.h would spell `RT_MANIFEST`, and it refuses
-resources that rc.exe converts from another format, such as `ICON`,
-`DIALOG` and `VERSIONINFO`. A file a script names must sit in the script's
-directory or below. `Library.UI.Native` embeds its application manifest this
-way.
+The library needs no initialization call. Globals and class statics have
+constant initializers, and the runtime's per-thread state starts empty on
+each thread the first time an export runs there, so the host may call
+exports from any of its own threads. Nothing is registered with `atexit` and
+nothing runs when the library unloads. When a host thread that called an
+export exits, the runtime does not run its thread cleanup, so the small
+queue it keeps for values released across threads stays allocated if that
+thread used one.
 
 ## Callbacks
 

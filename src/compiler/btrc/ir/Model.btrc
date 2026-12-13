@@ -1174,6 +1174,9 @@ class IRFunction {
 	public bool archiveExport;
 	public bool isRealtime;
 	public bool cLinkage = false;
+	/* Exported from a shared library under its own name (@export): emitted
+	 * with __BTRC_EXPORT and kept by dead-code elimination as an entry point. */
+	public bool cExport = false;
 	public string sourceFile = "";  /* the .btrc module this came from; "" for synthesized code */
 	/* An ordinary method or property accessor of a generic class instance, or
 	 * a function its body created. Lowering emits every one, the reference

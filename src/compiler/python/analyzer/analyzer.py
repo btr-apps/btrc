@@ -19,6 +19,7 @@ from .declarations import (
     StateAndLambdaLowerer,
 )
 from .dsp import DspAnalyzer, DspLowerer
+from .exports import ExportAnalyzer
 from .expressions import ExpressionAnalyzer
 from .flow import ControlFlowAnalyzer
 from .generated_symbols import GeneratedSymbolRegistry
@@ -194,6 +195,7 @@ class SemanticAnalyzer:
             self.generics.close_generic_instance_graph()
         self.ownership.validate_native_invocations(program)
         DspAnalyzer(self.session, self.index, dsp_lowerer).analyze(program, dsp_only_roots=dsp_only_roots)
+        ExportAnalyzer(self.session, self.index, self.types).analyze(program)
         realtime_safe_callables = self.realtime.analyze(
             program,
             external_blocking_effects=external_blocking_effects,

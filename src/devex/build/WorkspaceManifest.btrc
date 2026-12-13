@@ -1,10 +1,11 @@
 //! Declarative workspace and build manifest model for extended `btrc.toml`.
 //!
-//! Supports `[workspace]`, `[defaults]`, `[build]`, `[bin.*]`, `[tests.*]`, `[checks]`,
+//! Supports `[workspace]`, `[defaults]`, `[build]`, `[bin.*]`, `[lib.*]`, `[tests.*]`, `[checks]`,
 //! `[task.*]`, `[bundle]` and `[update]` alongside standard `[package]`, `[dependencies]`, and
 //! `[native]` sections with full backward compatibility.
 
 import Library.Core.Data.TOML;
+import Library.Core.Text.Strings;
 import Library.System.FileSystem;
 
 import ./BundleManifest.btrc;
@@ -84,6 +85,41 @@ class BinTarget {
 
 	/// Whether this binary declares desktop/macOS bundle metadata.
 	public bool hasBundleMetadata() { return !self.bundleName.isEmpty() || !self.bundleId.isEmpty() || !self.bundleIcon.isEmpty(); }
+}
+
+/// `[lib.<name>]` library target: a shared library (`.so`, `.dylib` or
+/// `.dll`) that exports the entry's `@export` functions, or a static archive.
+class LibTarget {
+	public string name;
+	public string entry;
+	/// Whether the library is shared (`kind = "shared"`, the default) or a static archive (`kind = "static"`).
+	public bool shared;
+	/// `-1` inherit from `[defaults].module_units`, `0` false, `1` true.
+	public int moduleUnitsOverride;
+
+	/// Creates the `[lib.<name>]` target built from `entry`, shared or static.
+	public LibTarget(string name, string entry, bool shared) {
+		self.name = name;
+		self.entry = entry;
+		self.shared = shared;
+		self.moduleUnitsOverride = -1;
+	}
+
+	/// Effective `--module-units` choice given workspace defaults.
+	public bool useModuleUnits(DefaultsConfig defaults) {
+		if (self.moduleUnitsOverride == 1) { return true; }
+		if (self.moduleUnitsOverride == 0) { return false; }
+		return defaults.moduleUnits;
+	}
+
+	/// The library's file name on `target`: `lib<name>.so`, `lib<name>.dylib`,
+	/// `<name>.dll` or `lib<name>.a`.
+	public string fileName(string target) {
+		if (!self.shared) { return f"lib{self.name}.a"; }
+		if (target.startsWith("windows")) { return f"{self.name}.dll"; }
+		if (target.startsWith("macos") || target.startsWith("ios")) { return f"lib{self.name}.dylib"; }
+		return f"lib{self.name}.so";
+	}
 }
 
 /// Kind of declarative `[tests.<name>]` suite.
@@ -205,6 +241,7 @@ class WorkspaceManifest {
 	/// The `[build]` table, or its defaults.
 	public BuildConfig buildConfig;
 	public Vector<BinTarget> bins;
+	public Vector<LibTarget> libs;
 	public Vector<TestSuiteConfig> tests;
 	public ChecksConfig checks;
 	public Vector<TaskConfig> tasks;
@@ -223,6 +260,7 @@ class WorkspaceManifest {
 		self.defaults = DefaultsConfig();
 		self.buildConfig = BuildConfig();
 		self.bins = [];
+		self.libs = [];
 		self.tests = [];
 		self.checks = ChecksConfig();
 		self.tasks = [];
@@ -267,6 +305,14 @@ class WorkspaceManifest {
 		return null;
 	}
 
+	/// Looks up a declared `[lib.<name>]` target, or returns null.
+	public LibTarget? findLib(string name) {
+		for lib in self.libs {
+			if (lib.name == name) { return lib; }
+		}
+		return null;
+	}
+
 	/// Looks up a declared `[tests.<name>]` suite, or returns null.
 	public TestSuiteConfig? findTestSuite(string name) {
 		for suite in self.tests {
@@ -301,7 +347,7 @@ class WorkspaceManifest {
 	/// Finds the nearest workspace `btrc.toml` by walking upward from `startDir`.
 	///
 	/// Prefers a manifest containing workspace/build sections (`[workspace]`,
-	/// `[defaults]`, `[bin]`, `[tests]`, `[checks]`, `[task]`), falling back to
+	/// `[defaults]`, `[bin]`, `[lib]`, `[tests]`, `[checks]`, `[task]`), falling back to
 	/// the closest `btrc.toml` if none declare build sections.
 	class string findManifest(string startDir) {
 		string current = PathTools.absolute(startDir);
@@ -325,7 +371,7 @@ class WorkspaceManifest {
 	class bool looksLikeWorkspaceManifest(string path) {
 		try {
 			TOMLTable root = TOMLDocument.load(path);
-			return root.entry("workspace") != null || root.entry("defaults") != null || root.entry("bin") != null || root.entry("tests") != null || root.entry("checks") != null || root.entry("task") != null;
+			return root.entry("workspace") != null || root.entry("defaults") != null || root.entry("bin") != null || root.entry("lib") != null || root.entry("tests") != null || root.entry("checks") != null || root.entry("task") != null;
 		} catch (string error) {
 			// Let the caller load and report the parse error directly.
 			return true;
@@ -387,6 +433,7 @@ class WorkspaceManifest {
 			"defaults",
 			"build",
 			"bin",
+			"lib",
 			"tests",
 			"checks",
 			"task",
@@ -507,6 +554,33 @@ class WorkspaceManifest {
 					throw f"{manifestPath}: [bin.{bin.name}].bundle_helpers references unknown binary '{helper}'";
 				}
 			}
+		}
+
+		// Optional [lib.<name>] targets, named apart from the binaries.
+		Vector<NamedTomlTable> libTables = ManifestToml.readNamedSubtables(root, "lib");
+		for named in libTables {
+			TOMLTable lt = named.table;
+			string sectionLabel = f"[lib.{named.name}]";
+			ManifestToml.rejectUnknownKeys(lt, ["entry", "kind", "module_units"], sectionLabel);
+			string entry = ManifestToml.requireNonEmptyString(lt, "entry", sectionLabel);
+			WorkspaceManifest.validateSafeRelativePath(entry, f"{lt.source}:{lt.line}", f"{sectionLabel}.entry");
+			string kind = ManifestToml.optionalString(lt, "kind", "shared");
+			if (kind != "shared" && kind != "static") {
+				throw f"{lt.source}:{lt.line}: {sectionLabel}.kind must be \"shared\" or \"static\", not \"{kind}\"";
+			}
+			bool fileSafe = !named.name.isEmpty();
+			for letter in named.name {
+				if (!Strings.isAlnum(letter) && letter != '_' && letter != '-') { fileSafe = false; }
+			}
+			if (!fileSafe) {
+				throw f"{lt.source}:{lt.line}: {sectionLabel} needs a name of letters, digits, '_' and '-'";
+			}
+			if (manifest.findBin(named.name) != null) {
+				throw f"{lt.source}:{lt.line}: {sectionLabel} has the name of a [bin] target";
+			}
+			LibTarget target = LibTarget(named.name, entry, kind == "shared");
+			target.moduleUnitsOverride = ManifestToml.optionalBoolTriState(lt, "module_units");
+			manifest.libs.push(target);
 		}
 
 		// Optional [tests.<name>] suites.

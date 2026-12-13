@@ -21,6 +21,7 @@ from src.compiler.python.ir.lowering.types import CodegenError
 from ..abi.freestanding import FreestandingRuntime
 from ..abi.hosted import HOSTED_ABI
 from ..analyzer.analyzer import SemanticAnalyzer
+from ..analyzer.exports import ExportAnalyzer
 from ..backend.c_emitter import CEmitter
 from ..frontend.imports import FrontendVisibilityError
 from ..frontend.native.models import NativeHeaderSource
@@ -1135,6 +1136,11 @@ class CompilationPipeline:
             c_units=values.get("c_units", ()),
             c_unit_names=values.get("c_unit_names"),
         )
+        analyzed = values.get("analyzed")
+        if analyzed is not None:
+            exports = ExportAnalyzer.program_symbols(analyzed.function_table.values())
+            if exports:
+                native_plan = replace(native_plan, exports=exports)
         return CompilerResult(
             options=options,
             source_bundle=source,

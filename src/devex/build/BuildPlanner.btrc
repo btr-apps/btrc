@@ -306,6 +306,8 @@ class BuildLayout {
 	public string objectsSanDir;
 	public string generatedDir;
 	public string binDir;
+	/// Where `[lib.*]` targets are written.
+	public string libDir;
 
 	public BuildLayout(string rootDir, string relBuildDir) {
 		self.rootDir = PathTools.absolute(rootDir);
@@ -316,6 +318,7 @@ class BuildLayout {
 		self.objectsSanDir = PathTools.join(self.buildDir, "objects-san");
 		self.generatedDir = PathTools.join(self.buildDir, "generated");
 		self.binDir = PathTools.join(self.buildDir, "bin");
+		self.libDir = PathTools.join(self.buildDir, "lib");
 	}
 }
 
@@ -593,6 +596,17 @@ class BuildPlanner {
 		return self.buildCompilePlan(bin.name, bin.entry, genSubdir, binName, outBin, moduleUnits, releaseMode, target, innerJobs, sanitizers);
 	}
 
+	/// Builds a `CompileTargetPlan` for a declared `[lib.<name>]` target.
+	public CompileTargetPlan planLibrary(LibTarget lib, BuildOptions opts, int innerJobs) {
+		Vector<string> sanitizers = [];
+		bool releaseMode = opts.releaseMode || self.manifest.defaults.releaseMode;
+		string target = self.resolveTarget(opts.target);
+		string genSubdir = PathTools.join(PathTools.join(self.layout.generatedDir, "lib"), lib.name);
+		string output = PathTools.join(self.layout.libDir, lib.fileName(target));
+		bool moduleUnits = opts.forceModuleUnits || lib.useModuleUnits(self.manifest.defaults);
+		return self.buildCompilePlan(lib.name, lib.entry, genSubdir, lib.name, output, moduleUnits, releaseMode, target, innerJobs, sanitizers, lib.shared ? "shared" : "static");
+	}
+
 	/// Builds a `CompileTargetPlan` for one glob-discovered `.btrc` test file.
 	public CompileTargetPlan planGlobTestBinary(TestSuiteConfig suite, string relSource, BuildOptions opts, int innerJobs) {
 		string base = PathTools.basenameFor(relSource, false);
@@ -655,8 +669,9 @@ class BuildPlanner {
 		compile.setEnv("BTRC_NATIVE_SYSROOT", PathTools.join(libDir, "libc"));
 	}
 
-	/// Plans compile + link commands for any `.btrc` entry file.
-	private CompileTargetPlan buildCompilePlan(string displayName, string relEntry, string genSubdir, string fileStem, string outBin, bool useModuleUnits, bool releaseMode, string target, int innerJobs, Vector<string> sanitizers) {
+	/// Plans compile + link commands for any `.btrc` entry file; `library` is
+	/// "" for an executable, else "shared" or "static".
+	private CompileTargetPlan buildCompilePlan(string displayName, string relEntry, string genSubdir, string fileStem, string outBin, bool useModuleUnits, bool releaseMode, string target, int innerJobs, Vector<string> sanitizers, string library = "") {
 		string absEntry = PathTools.join(self.layout.rootDir, relEntry);
 		string pkgDir = BuildPlanner.owningPackageDir(absEntry, self.layout.rootDir);
 		string outC = PathTools.join(genSubdir, f"{fileStem}.c");
@@ -717,6 +732,10 @@ class BuildPlanner {
 		link.args.push(outC);
 		link.args.push("--output");
 		link.args.push(outBin);
+		if (!library.isEmpty()) {
+			link.args.push("--library");
+			link.args.push(library);
+		}
 		if (innerJobs > 0) {
 			link.args.push("--jobs");
 			link.args.push(Strings.fromInt(innerJobs));
@@ -814,7 +833,8 @@ class BuildPlanner {
 		return cmd;
 	}
 
-	/// Selects requested `[bin.*]` targets (or all binaries when `requested` is empty).
+	/// Selects requested `[bin.*]` targets (or all binaries when `requested` is
+	/// empty); a requested name may also be a `[lib.*]` target, which `selectLibs` selects.
 	public Vector<BinTarget> selectBins(Vector<string> requested) {
 		if (requested.isEmpty()) { return self.manifest.bins; }
 		Vector<BinTarget> selected = [];
@@ -822,9 +842,25 @@ class BuildPlanner {
 		for name in requested {
 			BinTarget? found = self.manifest.findBin(name);
 			if (found == null) {
+				if (self.manifest.findLib(name) != null) { continue; }
 				throw f"unknown binary target '{name}' (run 'btrc-build list' to inspect declared targets)";
 			}
 			if (!seen.has(name)) {
+				seen.put(name, true);
+				selected.push(found);
+			}
+		}
+		return selected;
+	}
+
+	/// Selects the requested names that are `[lib.*]` targets (or all libraries when `requested` is empty).
+	public Vector<LibTarget> selectLibs(Vector<string> requested) {
+		if (requested.isEmpty()) { return self.manifest.libs; }
+		Vector<LibTarget> selected = [];
+		Map<string, bool> seen = {};
+		for name in requested {
+			LibTarget? found = self.manifest.findLib(name);
+			if (found != null && !seen.has(name)) {
 				seen.put(name, true);
 				selected.push(found);
 			}

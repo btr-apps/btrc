@@ -134,6 +134,7 @@ class SemanticAnalyzer {
 		if (activeDspLowerer != null) {
 			DspAnalyzer(self.analysis, activeDspLowerer, self.expressions, self.dspOnlyRoots, self.dspStdlibLineCount, self.dspUserLines).validate(program);
 		}
+		validator.validateExports();
 		RealtimeAnalyzer realtime = RealtimeAnalyzer(program, self.analysis, hostedAbi, self.sourceRuntimeSymbols, self.expressions);
 		realtime.useRecords(self.validationRecords);
 		realtime.configureExternalBlockingEffects(self.externalBlockingEffects);
