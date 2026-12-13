@@ -346,6 +346,7 @@ VECTOR_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
     BuiltinMemberSpec("push", "void", "method", (("T", "val"),), "Appends an element at the end, in amortized O(1)."),
     BuiltinMemberSpec("pop", "T", "method", (), "Removes the last element and returns it."),
     BuiltinMemberSpec("get", "T", "method", (("int", "i"),), "The element at an index; `values[i]` calls this method."),
+    BuiltinMemberSpec("getOrDefault", "T", "method", (("int", "i"), ("T", "fallback"),), "getOrDefault"),
     BuiltinMemberSpec("set", "void", "method", (("int", "i"), ("T", "val"),), "Replaces the element at an index; `values[i] = x` calls this method."),
     BuiltinMemberSpec("free", "void", "method", (), "Drops every element and returns the storage to the allocator."),
     BuiltinMemberSpec("remove", "void", "method", (("int", "idx"),), "Removes the element at an index and shifts the later elements down one place, in O(length)."),
@@ -598,27 +599,6 @@ GUIBACKGROUNDVALUEACTION_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
     BuiltinMemberSpec("deliverOnUI", "void", "method", (), "Delivers the computed value or error on the UI executor."),
 )
 
-# Generated from src/stdlib/compositeeventregistration.btrc
-COMPOSITEEVENTREGISTRATION_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
-    BuiltinMemberSpec("isOpen", "bool", "method", (), "Reports whether events are still delivered."),
-    BuiltinMemberSpec("handler", "Handler", "method", (), "The handler while the registration holds it; check `holds` first."),
-    BuiltinMemberSpec("holds", "bool", "method", (), "Whether the registration still holds its handler."),
-    BuiltinMemberSpec("enter", "void", "method", (), "Marks a delivery as running, so cancelling waits for it."),
-    BuiltinMemberSpec("leave", "void", "method", (), "Marks a delivery as finished and releases the handler once cancelled."),
-    BuiltinMemberSpec("cancel", "CallbackCancellation", "method", (), "Stops delivery, reporting pending while a delivery is on the stack."),
-    BuiltinMemberSpec("pollCompletion", "CallbackCancellation", "method", (), "Reports how far cancelling has got."),
-)
-
-# Generated from src/stdlib/compositeeventsource.btrc
-COMPOSITEEVENTSOURCE_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
-    BuiltinMemberSpec("add", "ICallbackRegistration", "method", (("Handler", "handler"), ("CallbackScope", "owner"),), "Registers `handler` until `owner` or the returned registration is cancelled."),
-    BuiltinMemberSpec("isObserved", "bool", "method", (), "Whether an open registration would receive an event noted now."),
-    BuiltinMemberSpec("note", "void", "method", (("Event", "event"),), "Keeps `event` for the next delivery when someone listens; otherwise drops it."),
-    BuiltinMemberSpec("pendingCount", "int", "method", (), "The events noted and not yet delivered."),
-    BuiltinMemberSpec("deliver", "int", "method", (), "Hands every noted event to every open handler, in order, and returns how many events it delivered."),
-    BuiltinMemberSpec("close", "void", "method", (), "Drops undelivered events and cancels every registration."),
-)
-
 # Generated from src/stdlib/gpuframestream.btrc
 GPUFRAMESTREAM_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
     BuiltinMemberSpec("driverSlot", "int", "field", doc="For renderers that keep a frame's elements: the buffer the next `driverReserve` or `driverCommitUnchanged` hands out, from 0 to GPU_FRAME_STREAM_DEPTH - 1. Each buffer keeps what was written to it until it is written again."),
@@ -659,8 +639,6 @@ MEMBER_TABLES: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("ConcurrentQueue", CONCURRENTQUEUE_MEMBERS),
     ("GUIBackgroundValueUICompletion", GUIBACKGROUNDVALUEUICOMPLETION_MEMBERS),
     ("GUIBackgroundValueAction", GUIBACKGROUNDVALUEACTION_MEMBERS),
-    ("CompositeEventRegistration", COMPOSITEEVENTREGISTRATION_MEMBERS),
-    ("CompositeEventSource", COMPOSITEEVENTSOURCE_MEMBERS),
     ("GPUFrameStream", GPUFRAMESTREAM_MEMBERS),
 )
 
@@ -819,6 +797,11 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("sign", "int", "method", (("int", "x"),), "The sign of an `int`."),
         BuiltinMemberSpec("fsign", "float", "method", (("float", "x"),), "The sign of a `float`."),
         BuiltinMemberSpec("signDouble", "double", "method", (("double", "x"),), "The sign of a `double`."),
+    )),
+    ("CycleCollector", (
+        BuiltinMemberSpec("frameBegin", "void", "method", (), "frameBegin"),
+        BuiltinMemberSpec("frameEnd", "void", "method", (), "frameEnd"),
+        BuiltinMemberSpec("collect", "int", "method", (("int", "budgetMicros"),), "collect"),
     )),
     ("RuntimeCounters", (
         BuiltinMemberSpec("allocations", "unsigned long long", "method", (), "allocations"),
@@ -1216,14 +1199,6 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("createGpu", "GPUDSP", "method", (), "Creates a hardware-accelerated `GPUDSP` backend directly."),
         BuiltinMemberSpec("createHybrid", "HybridDspScheduler", "method", (("int", "smallFrameThreshold"), ("int", "smallTrackThreshold"), ("int", "statefulGpuTrackThreshold"),), "Creates an adaptive `HybridDspScheduler` with custom live-monitoring and stateful GPU crossover thresholds."),
     )),
-    ("PitchDetectors", (
-        BuiltinMemberSpec("detect", "PitchEstimate", "method", (("struct PitchDetectorView", "detector"), ("float*", "samples"), ("int", "count"),), "detect"),
-    )),
-    ("RealFfts", (
-        BuiltinMemberSpec("forward", "void", "method", (("struct RealFftView", "fft"), ("float*", "input"), ("float*", "spectrum"),), "forward"),
-        BuiltinMemberSpec("inverse", "void", "method", (("struct RealFftView", "fft"), ("float*", "spectrum"), ("float*", "output"),), "inverse"),
-        BuiltinMemberSpec("powerSpectrum", "void", "method", (("struct RealFftView", "fft"), ("float*", "input"), ("float*", "power"),), "powerSpectrum"),
-    )),
     ("DspBiquadParams", (
         BuiltinMemberSpec("bypass", "DspBiquadParams", "method", (), "Unity passthrough biquad descriptor."),
     )),
@@ -1271,12 +1246,6 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("pitchShift", "SignalGraphNode", "method", (("string", "id"), ("DspPitchShiftParams", "params"), ("int", "latencySamples"),), "TD-PSOLA pitch/formant shift node."),
         BuiltinMemberSpec("custom", "SignalGraphNode", "method", (("string", "id"), ("ISignalNodeProcessor", "processor"), ("int", "latencySamples"),), "Custom processor node."),
     )),
-    ("TimeStretchers", (
-        BuiltinMemberSpec("inputFramesNeeded", "int", "method", (("struct TimeStretcherView", "stretcher"), ("int", "outputFrames"), ("double", "speed"),), "inputFramesNeeded"),
-        BuiltinMemberSpec("process", "int", "method", (("struct TimeStretcherView", "stretcher"), ("float*", "input"), ("int", "inputFrames"), ("float*", "output"), ("int", "outputFrames"), ("double", "speed"),), "process"),
-        BuiltinMemberSpec("reset", "void", "method", (("struct TimeStretcherView", "stretcher"),), "reset"),
-        BuiltinMemberSpec("position", "double", "method", (("struct TimeStretcherView", "stretcher"),), "position"),
-    )),
     ("EncodedImageSignature", (
         BuiltinMemberSpec("sniff", "EncodedImageFormat", "method", (("Bytes", "encoded"),), "Recognizes a format by the bytes it starts with."),
         BuiltinMemberSpec("portable", "bool", "method", (("EncodedImageFormat", "format"),), "Whether every platform's decoder reads a format."),
@@ -1298,14 +1267,11 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("JPEG", (
         BuiltinMemberSpec("decode", "Image", "method", (("Bytes", "bytes"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"), ("bool", "threaded"),), "Decodes a JPEG to an opaque RGBA image in its stored orientation."),
         BuiltinMemberSpec("decodeScaled", "Image", "method", (("Bytes", "bytes"), ("int", "maxEdge"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"), ("bool", "threaded"),), "Decodes at full, quarter or eighth resolution, keeping the long edge at least maxEdge when possible."),
+        BuiltinMemberSpec("decodeInto", "void", "method", (("Bytes", "bytes"), ("Image", "destination"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"), ("bool", "preferEmbedded"), ("long long", "maxPlaneBytes"),), "decodeInto"),
         BuiltinMemberSpec("decodeDctBlocks", "JPEGDctImage", "method", (("Bytes", "bytes"), ("int", "maxPixels"),), "Decodes sequential, progressive or arithmetic 8-bit JPEG entropy streams into quantized zig-zag DCT blocks, without the CPU inverse transform or color conversion. A JPEG decoded to quantized DCT blocks, one `JPEGDctComponent` per color component."),
         BuiltinMemberSpec("decodeLossless16", "JPEGLosslessPlane", "method", (("Bytes", "bytes"), ("int", "maxPixels"),), "Decodes a lossless Huffman JPEG (`SOF3`) of 2 to 16 bits, as DNG and TIFF camera RAW tiles hold, to its raw samples."),
         BuiltinMemberSpec("encodeLossless16", "Bytes", "method", (("int", "width"), ("int", "height"), ("int", "components"), ("int", "precision"), ("Array<unsigned short>", "samples"),), "Encodes raw samples as a lossless Huffman JPEG (`SOF3`) with predictor 1 and no point transform."),
         BuiltinMemberSpec("encode", "Bytes", "method", (("Image", "image"), ("int", "quality"), ("int", "restartInterval"),), "Encodes an image as a baseline JPEG, dropping its alpha."),
-    )),
-    ("JPEGHeader", (
-        BuiltinMemberSpec("exifOrientation", "int", "method", (("Bytes", "bytes"), ("int", "start"), ("int", "end"),), "Reads the orientation tag from the payload of an `APP1` segment."),
-        BuiltinMemberSpec("inspect", "JPEGHeader", "method", (("Bytes", "bytes"),), "Reads a JPEG's segments up to its first scan, decoding no pixels."),
     )),
     ("PNG", (
         BuiltinMemberSpec("decode", "Image", "method", (("Bytes", "bytes"), ("int", "maxPixels"), ("BufferPool?", "pool"), ("Arena?", "scratch"),), "Decodes a PNG to straight 8-bit RGBA, with colour samples as stored."),
@@ -1442,7 +1408,9 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("close", "void", "method", (("struct OwnedBufferStorage**", "owner"),), "Frees a buffer and sets the caller's token to null."),
     )),
     ("RealtimeWorkers", (
+        BuiltinMemberSpec("isIdle", "bool", "method", (("struct RealtimeWorkerPoolView", "pool"),), "isIdle"),
         BuiltinMemberSpec("run", "RealtimeRunStatus", "method", (("struct RealtimeWorkerPoolView", "pool"), ("struct RealtimeTaskGraphView", "graph"), ("RealtimeTask", "task"), ("void*", "context"), ("long long", "timeoutNanoseconds"),), "Runs every task of a sealed graph, each after the tasks it waits for."),
+        BuiltinMemberSpec("runOffline", "RealtimeRunStatus", "method", (("struct RealtimeWorkerPoolView", "pool"), ("struct RealtimeTaskGraphView", "graph"), ("RealtimeTask", "task"), ("void*", "context"), ("int", "level"),), "runOffline"),
         BuiltinMemberSpec("runLevel", "RealtimeRunStatus", "method", (("struct RealtimeWorkerPoolView", "pool"), ("struct RealtimeTaskGraphView", "graph"), ("int", "level"), ("RealtimeTask", "task"), ("void*", "context"), ("long long", "timeoutNanoseconds"),), "Runs the tasks of one level of a sealed graph, side by side."),
         BuiltinMemberSpec("beginPeriod", "void", "method", (("struct RealtimeWorkerPoolView", "pool"),), "Marks the start of one device period on the thread that makes the runs."),
         BuiltinMemberSpec("endPeriod", "void", "method", (("struct RealtimeWorkerPoolView", "pool"),), "Marks the end of the period `beginPeriod` started."),
@@ -1462,6 +1430,14 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("pushManyBorrowed", "uint", "method", (("struct SPSCQueueStorage*", "queue"), ("void*", "values"), ("uint", "count"),), "Copies up to `count` values into the queue with one cursor update, from the producer thread."),
         BuiltinMemberSpec("popManyBorrowed", "uint", "method", (("struct SPSCQueueStorage*", "queue"), ("void*", "output"), ("uint", "maximum"),), "Copies up to `maximum` of the oldest values out of the queue with one cursor update, from the consumer thread."),
         BuiltinMemberSpec("close", "void", "method", (("struct SPSCQueueStorage**", "owner"),), "Frees a queue and sets the caller's token to null."),
+    )),
+    ("StreamingGroups", (
+        BuiltinMemberSpec("setPlayhead", "void", "method", (("struct StreamingGroupView", "group"), ("long long", "songFrame"), ("double", "velocity"),), "setPlayhead"),
+    )),
+    ("StreamingReaders", (
+        BuiltinMemberSpec("scale", "long long", "method", (("long long", "frame"), ("int", "fromRate"), ("int", "toRate"), ("bool", "roundUp"),), "scale"),
+        BuiltinMemberSpec("locate", "long long", "method", (("long long", "frame"), ("int", "fromRate"), ("int", "toRate"), ("float*", "fraction"),), "locate"),
+        BuiltinMemberSpec("read", "int", "method", (("struct StreamingReaderView", "reader"), ("long long", "frame"), ("float*", "left"), ("float*", "right"), ("int", "frames"),), "read"),
     )),
     ("HTTP", (
         BuiltinMemberSpec("get", "HTTPClientResponse", "method", (("string", "url"), ("int", "timeoutSecs"),), "Performs a synchronous HTTP GET request to `url`."),
@@ -1956,6 +1932,51 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("parsePresentationMode", "AdaptivePresentationMode", "method", (("string", "name"),), "Parses a presentation mode name (`docked`, `overlay`, `sheet`, `tab_page`, `overflow_menu`, `hidden`)."),
         BuiltinMemberSpec("estimateTextWidth", "double", "method", (("string", "text"), ("double", "fontSize"), ("bool", "mono"),), "Conservative logical width estimate in points so labels like `\"100%\"` or `\"Grid: 1/16\"` never truncate."),
     )),
+    ("AdaptivePresetTheme", (
+        BuiltinMemberSpec("standard", "UIThemeTokens", "method", (), "standard"),
+    )),
+    ("PrefabCompiler", (
+        BuiltinMemberSpec("metrics", "PrefabMetrics", "method", (), "metrics"),
+        BuiltinMemberSpec("useMetrics", "void", "method", (("PrefabMetrics", "metrics"),), "useMetrics"),
+        BuiltinMemberSpec("clear", "void", "method", (), "clear"),
+        BuiltinMemberSpec("cached", "int", "method", (), "cached"),
+        BuiltinMemberSpec("contentHash", "uint64_t", "method", (("PrefabDefinition", "definition"),), "contentHash"),
+        BuiltinMemberSpec("compile", "PrefabTemplate", "method", (("PrefabDefinition", "definition"),), "compile"),
+    )),
+    ("PrefabDefinitions", (
+        BuiltinMemberSpec("define", "PrefabTemplate", "method", (("PrefabDefinition", "definition"),), "define"),
+        BuiltinMemberSpec("find", "PrefabDefinition?", "method", (("string", "name"),), "find"),
+        BuiltinMemberSpec("template", "PrefabTemplate", "method", (("string", "name"),), "template"),
+        BuiltinMemberSpec("remove", "void", "method", (("string", "name"),), "remove"),
+        BuiltinMemberSpec("names", "Vector<string>", "method", (), "names"),
+        BuiltinMemberSpec("uses", "Vector<string>", "method", (("string", "name"),), "uses"),
+        BuiltinMemberSpec("dependents", "Vector<string>", "method", (("string", "name"),), "dependents"),
+    )),
+    ("PrefabDraws", (
+        BuiltinMemberSpec("known", "bool", "method", (("string", "name"),), "known"),
+        BuiltinMemberSpec("kind", "PrefabDrawKind", "method", (("string", "name"),), "kind"),
+        BuiltinMemberSpec("record", "PrefabRecordLayout", "method", (("PrefabDrawKind", "kind"),), "record"),
+    )),
+    ("Parts", (
+        BuiltinMemberSpec("isPoints", "bool", "method", (("string", "text"),), "isPoints"),
+        BuiltinMemberSpec("row", "Part", "method", (("string", "gap"), ("Vector<Part>", "parts"),), "row"),
+        BuiltinMemberSpec("column", "Part", "method", (("string", "gap"), ("Vector<Part>", "parts"),), "column"),
+        BuiltinMemberSpec("grid", "Part", "method", (("string", "gap"), ("int", "columns"), ("Vector<Part>", "parts"),), "grid"),
+        BuiltinMemberSpec("overlay", "Part", "method", (("Vector<Part>", "parts"),), "overlay"),
+        BuiltinMemberSpec("spacer", "Part", "method", (), "spacer"),
+        BuiltinMemberSpec("control", "Part", "method", (("NativeControlKind", "kind"), ("IUIPrefab", "renderer"),), "control"),
+        BuiltinMemberSpec("draw", "Part", "method", (("string", "kind"),), "draw"),
+        BuiltinMemberSpec("paint", "Part", "method", (("IPrefabPainter", "painter"),), "paint"),
+        BuiltinMemberSpec("use", "Part", "method", (("string", "name"),), "use"),
+        BuiltinMemberSpec("slot", "Part", "method", (("string", "name"),), "slot"),
+        BuiltinMemberSpec("when", "Part", "method", (("string", "prop"), ("Part", "part"),), "when"),
+        BuiltinMemberSpec("kindName", "string", "method", (("Part", "part"),), "kindName"),
+    )),
+    ("TOMLParts", (
+        BuiltinMemberSpec("needsParts", "bool", "method", (("TOMLTable", "table"),), "needsParts"),
+        BuiltinMemberSpec("part", "Part", "method", (("TOMLTable", "table"), ("string", "owner"),), "part"),
+        BuiltinMemberSpec("value", "PartValue", "method", (("TOMLValue", "value"),), "value"),
+    )),
     ("ThemedFocus", (
         BuiltinMemberSpec("host", "ThemedPrefabHost?", "method", (), "host"),
         BuiltinMemberSpec("holds", "bool", "method", (("UILayoutArena", "layout"), ("UIId", "id"),), "holds"),
@@ -1988,14 +2009,17 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("gallery", "UIGallery", "method", (("double", "minCardWidth"), ("double", "aspectRatio"),), "Creates a virtualized responsive media grid with pinch-to-scale density support."),
         BuiltinMemberSpec("stageHud", "UIStageHud", "method", (("IUINode?", "stage"),), "Creates a full-bleed 3D / Video / VM stage canvas with safe-area floating HUD controls."),
         BuiltinMemberSpec("inspectorForm", "UIInspectorForm", "method", (("string", "title"),), "Creates a responsive inspector/settings form (2-column desktop, 1-column 44 pt touch)."),
+        BuiltinMemberSpec("mountSheet", "MountedWindow", "method", (("UIWindowSpec", "spec"),), "mountSheet"),
         BuiltinMemberSpec("mount", "MountedWindow", "method", (("UIWindowSpec", "spec"), ("bool", "showWindow"),), "Mounts a declarative window once onto native controls without entering `GUI.run()`."),
         BuiltinMemberSpec("run", "void", "method", (("UIWindowSpec", "spec"),), "Initializes `GUI`, mounts `spec` once, shows the window, runs the native event loop and cleans up on exit."),
     )),
     ("PrefabPropTypes", (
         BuiltinMemberSpec("name", "string", "method", (("PrefabPropType", "type"),), "The type's name."),
         BuiltinMemberSpec("known", "bool", "method", (("string", "name"),), "Whether `name` spells a prop type."),
+        BuiltinMemberSpec("unknown", "string", "method", (("string", "name"),), "unknown"),
         BuiltinMemberSpec("parse", "PrefabPropType", "method", (("string", "name"),), "The type a name spells."),
         BuiltinMemberSpec("isText", "bool", "method", (("PrefabPropType", "type"),), "Whether props of `type` hold text."),
+        BuiltinMemberSpec("isNumber", "bool", "method", (("PrefabPropType", "type"),), "isNumber"),
     )),
     ("UIPrefabRegistry", (
         BuiltinMemberSpec("add", "void", "method", (("IUIPrefab", "prefab"),), "Registers a prefab under its schema's name, replacing any prefab of that name; mounted uses of a replaced prefab rebuild."),
@@ -2145,6 +2169,8 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("getText", "string?", "method", (), "Reads plain UTF-8 text from the system clipboard, or returns null when no text is available."),
         BuiltinMemberSpec("setText", "bool", "method", (("string", "text"),), "Replaces the system clipboard contents with plain UTF-8 text."),
         BuiltinMemberSpec("hasText", "bool", "method", (), "Reports whether plain UTF-8 text is currently available on the system clipboard."),
+        BuiltinMemberSpec("offer", "ClipboardOffer?", "method", (), "offer"),
+        BuiltinMemberSpec("onChange", "ICallbackRegistration?", "method", (("IClipboardChangeHandler", "handler"), ("CallbackScope", "owner"),), "onChange"),
     )),
     ("ButtonTypography", (
         BuiltinMemberSpec("borderedMaximumSize", "double", "method", (), "The largest font a bordered button's bezel holds."),
@@ -2156,6 +2182,9 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     ("WebBundle", (
         BuiltinMemberSpec("fromDirectory", "WebBundle", "method", (("string", "directory"),), "Creates a bundle of web assets rooted at a nonempty directory path."),
         BuiltinMemberSpec("fromFiles", "WebBundle", "method", (("Map<string, Bytes>", "files"),), "Creates a bundle backed by an in-memory map of asset paths to bytes."),
+    )),
+    ("WindowCloseRequests", (
+        BuiltinMemberSpec("isApplicationQuit", "bool", "method", (("IWindowCloseTransaction", "transaction"),), "isApplicationQuit"),
     )),
     ("AppKitText", (
         BuiltinMemberSpec("nativeValue", "NSString", "method", (("string", "text"),), "Returns a native AppKit string representation of BTRC text."),
@@ -2231,16 +2260,6 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("rasterize", "Image", "method", (("SymbolKind", "kind"), ("int", "pixelSize"), ("RGBA", "color"), ("double", "strokeWidth"),), "Rasterizes one portable vector symbol onto a transparent square RGBA8 image."),
         BuiltinMemberSpec("rasterizeHandle", "IImageHandle", "method", (("SymbolKind", "kind"), ("int", "pixelSize"), ("RGBA", "color"), ("double", "strokeWidth"),), "Rasterizes one portable vector symbol and converts it into a native image handle."),
         BuiltinMemberSpec("badge", "Image", "method", (("SymbolKind", "kind"), ("int", "pixelSize"), ("RGBA", "background"), ("RGBA", "foreground"), ("double", "cornerRadius"),), "Rasterizes a circular or rounded-rectangle badge with a centered vector symbol."),
-    )),
-    ("ToolkitChoice", (
-        BuiltinMemberSpec("qtDesktops", "Vector<string>", "method", (), "The desktops whose own toolkit is Qt."),
-        BuiltinMemberSpec("isQtDesktop", "bool", "method", (("string", "desktop"), ("bool", "kdeSession"),), "Whether a desktop is built on Qt."),
-        BuiltinMemberSpec("automatic", "Vector<ToolkitCandidate>", "method", (("string", "os"), ("string", "desktop"), ("bool", "kdeSession"),), "The toolkits a platform tries when nobody chose one."),
-        BuiltinMemberSpec("only", "string", "method", (("string", "os"),), "The one toolkit of a platform that has only one."),
-        BuiltinMemberSpec("order", "Vector<ToolkitCandidate>", "method", (("string", "os"), ("string", "environmentChoice"), ("string", "userChoice"), ("string", "appChoice"), ("string", "desktop"), ("bool", "kdeSession"),), "The selection rule."),
-        BuiltinMemberSpec("userSettingsPath", "string", "method", (), "Where the user's toolkit choice is read from."),
-        BuiltinMemberSpec("userChoice", "string", "method", (), "The user's toolkit choice."),
-        BuiltinMemberSpec("current", "Vector<ToolkitCandidate>", "method", (("string", "os"), ("string", "appChoice"),), "The rule applied to this process: its environment, the user's settings and the app's preference."),
     )),
     ("TrayItemPeers", (
         BuiltinMemberSpec("supported", "bool", "method", (), "Whether this target has a status area for applications."),
@@ -2332,9 +2351,6 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("lastStallLabel", "string", "method", (), "Returns the label of the most recent callback that exceeded the budget, or empty string."),
         BuiltinMemberSpec("resetMetrics", "void", "method", (), "Clears recorded stall counts, blocking violation counts, maximum duration, and last stall label."),
     )),
-    ("UnavailableViews", (
-        BuiltinMemberSpec("limitation", "string", "method", (("string", "provider"), ("string", "family"),), "The limitation text naming `provider` (as \"the wayland toolkit\") and the view `family` it lacks (as \"toolbar\")."),
-    )),
     ("WebView", (
         BuiltinMemberSpec("create", "IWebView", "method", (), "Creates an embedded web view using the target's configured provider."),
     )),
@@ -2343,9 +2359,11 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("create", "IWebView", "method", (), "Creates a web view through the installed embedded web provider."),
     )),
     ("PrefabLibrary", (
+        BuiltinMemberSpec("definitions", "Vector<PrefabDefinition>", "method", (), "definitions"),
         BuiltinMemberSpec("all", "Vector<IUIPrefab>", "method", (), "The built-in prefabs, in documentation order."),
         BuiltinMemberSpec("addAll", "void", "method", (), "Registers every built-in prefab under its name, replacing any registered under the same name."),
         BuiltinMemberSpec("removeAll", "void", "method", (), "Unregisters the built-in prefabs."),
+        BuiltinMemberSpec("define", "PrefabTemplate", "method", (("PrefabDefinition", "definition"),), "define"),
     )),
     ("PrefabEditing", (
         BuiltinMemberSpec("dropLast", "string", "method", (("string", "text"),), "Text without its last character, keeping UTF-8 whole."),

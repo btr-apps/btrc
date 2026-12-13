@@ -390,19 +390,14 @@ class BtrcAstRenderer:
         {"captures", "docComments", "requiresClauses", "ensuresClauses"}
     )
 
-    def _lazy_list_names(self, declarations: tuple[_BtrcFieldDeclaration, ...]) -> frozenset[str]:
+    def _lazy_list_names(
+        self, declarations: tuple[_BtrcFieldDeclaration, ...]
+    ) -> frozenset[str]:
         """Derive every source AST list from ASDL, including newly added fields."""
 
-        return self._LAZY_LIST_FIELDS if self._node_name == "Node" else frozenset()
-
-    def _validate_lazy_list_fields(
-        self, declarations: tuple[_BtrcFieldDeclaration, ...], lazy: frozenset[str]
-    ) -> None:
-        """Reject a lazy name that is not a generated ASDL list field."""
-
-        if not lazy:
-            return
-        list_fields = frozenset(
+        if self._node_name != "Node":
+            return frozenset()
+        lists = frozenset(
             declaration.name
             for declaration in declarations
             if declaration.declared_type.startswith("Vector<")
@@ -545,7 +540,8 @@ class BtrcAstRenderer:
         """Per constructor (name, kind tag, fields in ASDL order then attributes): each
         field's fat-node storage, for generated code that walks nodes field by field."""
 
-        self._build_declarations()
+        declarations = self._build_declarations()
+        lazy = self._lazy_list_names(declarations)
         layout = []
         tag = 0
         for schema_type in self._schema.types:
@@ -567,7 +563,7 @@ class BtrcAstRenderer:
                             category=category,
                             declared_type=declared_type,
                             nullable_string=backing in self._nullable_strings,
-                            lazy=self._to_camel(backing) in self._lazy_list_names(),
+                            lazy=self._to_camel(backing) in lazy,
                             read_only=self._to_camel(backing)
                             in self._LAZY_READ_ONLY_FIELDS,
                             simple_enum=self._is_simple_enum(field.type_name),

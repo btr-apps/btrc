@@ -61,6 +61,7 @@ from ..nodes import (
     IRVarDecl,
     IRWhile,
 )
+from . import FunctionMap
 from .loops import ElementAccessor, ElementAccessors, PureScalarCalls
 
 _ARC_RETAIN_HELPERS = frozenset({"__btrc_arc_retain", "__btrc_arc_retain_nonnull", "__btrc_arc_retain_local"})

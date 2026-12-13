@@ -519,7 +519,7 @@ class SemanticValidator implements IParallelBodyTask {
 		return reused;
 	}
 
-	private class bool generic(Node declaration) { return declaration.genericParams().length > 0 || declaration.genericValueParams.length > 0; }
+	private class bool generic(Node declaration) { return declaration.genericParams().length > 0 || declaration.genericValueParams().length > 0; }
 
 	public void validateCompletedGeneratedSymbols() { self.names.validateCompletedGeneratedSymbols(self.program); }
 

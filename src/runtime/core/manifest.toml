@@ -8103,3 +8103,33 @@ headers = []
 source_visible = true
 realtime_effect = "io"
 order = { python = 780, btrc = 780 }
+
+[[helpers]]
+name = "__btrc_arc_frame_begin"
+category = "cycles"
+asset = "cycles.c"
+dependencies = ["__btrc_arc_drain"]
+headers = []
+source_visible = true
+realtime_effect = "safe"
+order = { python = 781, btrc = 781 }
+
+[[helpers]]
+name = "__btrc_arc_frame_end"
+category = "cycles"
+asset = "cycles.c"
+dependencies = ["__btrc_arc_drain", "__btrc_suspect_state"]
+headers = ["stdio.h", "stdlib.h"]
+source_visible = true
+realtime_effect = "blocking"
+order = { python = 782, btrc = 782 }
+
+[[helpers]]
+name = "__btrc_arc_collect_idle"
+category = "cycles"
+asset = "cycles.c"
+dependencies = ["__btrc_arc_drain", "__btrc_suspect_state"]
+headers = []
+source_visible = true
+realtime_effect = "blocking"
+order = { python = 783, btrc = 783 }

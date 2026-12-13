@@ -41,8 +41,8 @@ class AstBinaryCodec {
 				if (template) { w.enterTemplate(); }
 				w.str(node.name);
 				w.strList(node.genericParams());
-				w.varint((unsigned long long)node.genericValueParams.length);
-				for item in node.genericValueParams { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.genericValueParams().length);
+				for item in node.genericValueParams() { AstBinaryCodec.encode(w, item); }
 				w.varint((unsigned long long)node.members().length);
 				for item in node.members() { AstBinaryCodec.encode(w, item); }
 				w.optStr(node.parent);
@@ -68,8 +68,8 @@ class AstBinaryCodec {
 				for item in node.methods() { AstBinaryCodec.encode(w, item); }
 				w.optStr(node.parent);
 				w.strList(node.genericParams());
-				w.varint((unsigned long long)node.genericValueParams.length);
-				for item in node.genericValueParams { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.genericValueParams().length);
+				for item in node.genericValueParams() { AstBinaryCodec.encode(w, item); }
 				w.varint((unsigned long long)node.decorators().length);
 				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
 				w.line(node.nameLine);
@@ -171,6 +171,7 @@ class AstBinaryCodec {
 				w.str(node.kind_);
 				w.varint((unsigned long long)node.workgroup().length);
 				for item in node.workgroup() { AstBinaryCodec.encode(w, item); }
+				w.str(node.math);
 				w.line(node.line);
 				w.column(node.col);
 				break;
@@ -252,8 +253,8 @@ class AstBinaryCodec {
 				AstBinaryCodec.encode(w, node.returnType);
 				w.str(node.name);
 				w.strList(node.genericParams());
-				w.varint((unsigned long long)node.genericValueParams.length);
-				for item in node.genericValueParams { AstBinaryCodec.encode(w, item); }
+				w.varint((unsigned long long)node.genericValueParams().length);
+				for item in node.genericValueParams() { AstBinaryCodec.encode(w, item); }
 				w.varint((unsigned long long)node.params().length);
 				for item in node.params() { AstBinaryCodec.encode(w, item); }
 				if (node.bodyNode != null && w.elides(node)) { w.elided(node, 97); }
@@ -838,7 +839,7 @@ class AstBinaryCodec {
 				{
 					int count = r.count();
 					if (count > 0) {
-						Vector<Node> items = node.genericValueParams;
+						Vector<Node> items = node.genericValueParamsMut();
 						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
 					}
 				}
@@ -899,7 +900,7 @@ class AstBinaryCodec {
 				{
 					int count = r.count();
 					if (count > 0) {
-						Vector<Node> items = node.genericValueParams;
+						Vector<Node> items = node.genericValueParamsMut();
 						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
 					}
 				}
@@ -1097,6 +1098,7 @@ class AstBinaryCodec {
 						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
 					}
 				}
+				node.math = r.str();
 				node.line = r.line();
 				node.col = r.column();
 				break;
@@ -1238,7 +1240,7 @@ class AstBinaryCodec {
 				{
 					int count = r.count();
 					if (count > 0) {
-						Vector<Node> items = node.genericValueParams;
+						Vector<Node> items = node.genericValueParamsMut();
 						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
 					}
 				}

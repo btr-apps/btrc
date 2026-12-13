@@ -50,7 +50,13 @@ from ..lexer.lexer import Lexer, LexerError
 from ..parser.parser import ParseError, Parser
 from ..runtime.catalog import RuntimeHelperCatalog
 from ..syntax.ast.generated import Program
-from .modules import ModuleUnitCompiler, ModuleUnitStore, ProgramInterface, StdlibArchivePartition
+from .modules import (
+    ForkedFunctionMap,
+    ModuleUnitCompiler,
+    ModuleUnitStore,
+    ProgramInterface,
+    StdlibArchivePartition,
+)
 from .parsed_imports import ParsedImports
 from .results import (
     CompilerActionResult,

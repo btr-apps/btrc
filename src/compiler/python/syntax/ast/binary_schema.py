@@ -23,7 +23,7 @@ CONSTRUCTORS: tuple[tuple[str, int, tuple[tuple[str, str], ...]], ...] = (
     ("TypedefDecl", 10, (("original", "node"), ("alias", "str"), ("name_line", "line"), ("name_col", "column"), ("line", "line"), ("col", "column"), ("source_file", "provenance"))),
     ("AnnotationDecl", 11, (("name", "str"), ("forbids", "strlist"), ("requires_caller", "strlist"), ("name_line", "line"), ("name_col", "column"), ("line", "line"), ("col", "column"), ("source_file", "provenance"))),
     ("Decorator", 12, (("name", "str"), ("args", "nodelist"), ("arg_names", "strlist"), ("line", "line"), ("col", "column"))),
-    ("GpuStage", 13, (("kind", "str"), ("workgroup", "nodelist"), ("line", "line"), ("col", "column"))),
+    ("GpuStage", 13, (("kind", "str"), ("workgroup", "nodelist"), ("math", "str"), ("line", "line"), ("col", "column"))),
     ("LibraryGlob", 14, (("recursive", "bool"),)),
     ("LibraryModules", 15, (("names", "strlist"),)),
     ("PackagePath", 16, (("segments", "strlist"),)),

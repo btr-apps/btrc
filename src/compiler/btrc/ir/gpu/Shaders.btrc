@@ -58,7 +58,7 @@ class GpuTargetSelection {
  * composes one. A tool that is missing or refuses the payload throws the
  * diagnostic, which the registry reports as a target error. */
 interface GpuMetallibCompiler {
-	Bytes compile(string source, string languageVersion);
+	@blocking(io) Bytes compile(string source, string languageVersion);
 }
 
 class GpuShaderEmitters {

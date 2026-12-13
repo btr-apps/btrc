@@ -358,10 +358,11 @@ class CompilerCommand:
             parser.error("--module-units requires --emit-units")
         if args.emit_summaries is not None and not args.module_units:
             parser.error("--emit-summaries requires --module-units")
-        if args.jobs is not None and not args.module_units:
-            parser.error("--jobs requires --module-units")
-        if args.jobs is not None and not 1 <= args.jobs <= 64:
-            parser.error("--jobs requires a worker count from 1 to 64")
+        if args.jobs is not None:
+            # Read as btrcc reads it: one or two decimal digits, 1 to 64.
+            if not (args.jobs.isascii() and args.jobs.isdigit() and len(args.jobs) <= 2 and 1 <= int(args.jobs) <= 64):
+                parser.error("--jobs requires a worker count from 1 to 64")
+            args.jobs = int(args.jobs)
         target = self._selected_target(args.target)
         gpu_target = self._selected_gpu_target(args.gpu_target, target, args.freestanding, args.gpu_metallib)
 
