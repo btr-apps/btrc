@@ -133,12 +133,56 @@ class PureChecker {
 
 	/// Replaces string literals, character literals, and comments with neutral
 	/// placeholders while preserving exact `\n` line structure.
+	///
+	/// Inside `f"..."` literals, `{...}` interpolations are scrubbed recursively
+	/// so nested string literals (plain or `\"`-escaped) and nested f-strings do
+	/// not close the outer f-string while raw C tokens inside interpolations
+	/// remain visible to the pure-BTRC checks.
 	class string scrubSource(string text) {
 		StringBuilder out = StringBuilder();
+		PureChecker.scrubCode(text, 0, false, out);
+		return out.toString();
+	}
+
+	/// Scans BTRC code starting at `start`, appending scrubbed text to `out`.
+	/// When `inInterpolation` is true, stops after consuming the matching `}`
+	/// that closes the enclosing f-string interpolation and also recognizes
+	/// `\"`-escaped nested string literals.
+	class int scrubCode(string text, int start, bool inInterpolation, StringBuilder out) {
 		int n = text.length;
-		int i = 0;
+		int i = start;
+		int braceDepth = 0;
 		while (i < n) {
 			char c = text[i];
+			// Close the enclosing f-string interpolation at depth 0.
+			if (inInterpolation && c == '}') {
+				if (braceDepth == 0) {
+					out.appendChar(')');
+					return i + 1;
+				}
+				braceDepth--;
+				out.appendChar('}');
+				i++;
+				continue;
+			}
+			if (inInterpolation && c == '{') {
+				braceDepth++;
+				out.appendChar('{');
+				i++;
+				continue;
+			}
+			// F-string literal: `f"..."` when `f` is not part of a longer identifier.
+			if (c == 'f' && i + 1 < n && text[i + 1] == '"' && (i == 0 || !PureChecker.isWordChar(text[i - 1]))) {
+				out.append("\"\"");
+				i = PureChecker.scrubFString(text, i + 2, false, out);
+				continue;
+			}
+			// Escaped nested f-string inside an interpolation: `f\"...\"`.
+			if (inInterpolation && c == 'f' && i + 2 < n && text[i + 1] == '\\' && text[i + 2] == '"' && (i == 0 || !PureChecker.isWordChar(text[i - 1]))) {
+				out.append("\"\"");
+				i = PureChecker.scrubFString(text, i + 3, true, out);
+				continue;
+			}
 			// Character literal (checked before '"' so '"' never opens a string).
 			if (c == '\'') {
 				out.append("''");
@@ -153,6 +197,25 @@ class PureChecker {
 					if (ch == '\n') { out.appendChar('\n'); }
 					i++;
 					if (ch == '\'') { break; }
+				}
+				continue;
+			}
+			// Escaped double-quoted string literal inside an f-string interpolation (`\"...\"`).
+			if (inInterpolation && c == '\\' && i + 1 < n && text[i + 1] == '"') {
+				out.append("\"\"");
+				i += 2;
+				while (i < n) {
+					if (text[i] == '\\' && i + 1 < n && text[i + 1] == '"') {
+						i += 2;
+						break;
+					}
+					if (text[i] == '\\' && i + 1 < n) {
+						if (text[i + 1] == '\n') { out.appendChar('\n'); }
+						i += 2;
+						continue;
+					}
+					if (text[i] == '\n') { out.appendChar('\n'); }
+					i++;
 				}
 				continue;
 			}
@@ -209,7 +272,45 @@ class PureChecker {
 			out.appendChar(c);
 			i++;
 		}
-		return out.toString();
+		return i;
+	}
+
+	/// Scans the body of an `f"..."` literal starting just after the opening quote.
+	/// When `escapedQuotes` is true, the closing delimiter is `\"` (for an escaped
+	/// nested f-string inside an interpolation).
+	class int scrubFString(string text, int start, bool escapedQuotes, StringBuilder out) {
+		int n = text.length;
+		int i = start;
+		while (i < n) {
+			char ch = text[i];
+			if (escapedQuotes && ch == '\\' && i + 1 < n && text[i + 1] == '"') {
+				return i + 2;
+			}
+			if (!escapedQuotes && ch == '"') {
+				return i + 1;
+			}
+			if (ch == '\\' && i + 1 < n) {
+				if (text[i + 1] == '\n') { out.appendChar('\n'); }
+				i += 2;
+				continue;
+			}
+			if (ch == '{') {
+				if (i + 1 < n && text[i + 1] == '{') {
+					i += 2;
+					continue;
+				}
+				out.append(" (");
+				i = PureChecker.scrubCode(text, i + 1, true, out);
+				continue;
+			}
+			if (ch == '}' && i + 1 < n && text[i + 1] == '}') {
+				i += 2;
+				continue;
+			}
+			if (ch == '\n') { out.appendChar('\n'); }
+			i++;
+		}
+		return i;
 	}
 
 	private void indexLayers() {

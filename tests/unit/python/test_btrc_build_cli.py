@@ -1110,3 +1110,55 @@ cmd = ["python3", "-c", "import sys, termios; attrs = termios.tcgetattr(0); term
             if slave_fd >= 0:
                 os.close(slave_fd)
             os.close(master_fd)
+
+    def test_pure_check_handles_nested_strings_in_fstrings(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+        """Regression test for btr-apps/btrc#280: nested quotes inside f-string interpolations."""
+        ws = tmp_path / "pure-fstring"
+        _write_text(
+            ws / "btrc.toml",
+            """manifest-version = 1
+
+[checks]
+format = false
+pure_btrc = true
+pure_roots = ["src"]
+""",
+        )
+        _write_text(
+            ws / "src" / "Clean.btrc",
+            """class DisplayText {
+\tclass string symbol(string unicode, string ascii) { return unicode; }
+\tclass string fmtMap(Map<string, string> m) { return ""; }
+
+\tpublic string label(bool empty, char ch) {
+\t\tif (empty) { return f"VM shared/{DisplayText.symbol(" → ", " -> ")}/mnt/shared"; }
+\t\tstring escaped = f"VM shared/{DisplayText.symbol(\\" → \\", \\" -> \\")}/mnt/shared";
+\t\tstring nested = f"outer {f"inner {" -> "}"} tail";
+\t\tstring braces = f"escaped {{ -> }} ok";
+\t\tstring charBrace = f"ch={ch == '}' ? " -> " : "ok"}";
+\t\tstring mapExpr = f"m={DisplayText.fmtMap({"k": " -> "})}";
+\t\treturn escaped + nested + braces + charBrace + mapExpr;
+\t}
+}
+""",
+        )
+        ok = _run_cli(btrc_build_bin, ["check", "--pure"], cwd=ws)
+        assert ok.returncode == 0, f"expected clean pure check:\n{ok.stdout}\n{ok.stderr}"
+
+        # Real raw C inside an f-string interpolation must still be caught on its exact line.
+        _write_text(
+            ws / "src" / "Leaky.btrc",
+            """class Leaky {
+\tpublic string bad(int x) {
+\t\tstring a = f"val={x->field}";
+\t\tstring b = f"mem={malloc(4)}";
+\t\treturn a + b;
+\t}
+}
+""",
+        )
+        bad = _run_cli(btrc_build_bin, ["check", "--pure"], cwd=ws)
+        assert bad.returncode != 0
+        combined = bad.stdout + bad.stderr
+        assert "src/Leaky.btrc:3: forbidden raw pointer dereference: '->'" in combined
+        assert "src/Leaky.btrc:4: forbidden raw C call: 'malloc('" in combined
