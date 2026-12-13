@@ -42,14 +42,45 @@ def test_app_timings_stay_informational_before_qualification(baseline_ms: float)
         "btrcc.phase.CompileAppScale.analyze_ms": 100,
         "cc.CompileAppScale.O2_ms": 100,
         "reference.compile.CompileAppScale_ms": 100,
+        "btrcc.compile.CompileAppScale_peak": 600 << 20,
         "c.CompileAppScale.bytes": 100,
         "c.CompileAppScale.parity": 1,
     }
     current = {name: value * 2 for name, value in baseline.items()}
+    current["btrcc.compile.CompileAppScale_peak"] = 613 << 20  # Just above the 2% peak limit.
     findings = {finding.name: finding.status for finding in Baseline.compare(current, baseline)}
     assert {status for name, status in findings.items() if name.endswith("_ms")} == {"ok"}
+    assert findings["btrcc.compile.CompileAppScale_peak"] == "regression"
     assert findings["c.CompileAppScale.bytes"] == "regression"
     assert findings["c.CompileAppScale.parity"] == "regression"
+
+
+@pytest.mark.parametrize(("app_ratio", "run_ratio", "expected"), [(0.5, 1.0, "ok"), (2.0, 1.6, "regression")])
+def test_unqualified_app_timings_cannot_create_or_hide_a_runtime_regression(
+    app_ratio: float, run_ratio: float, expected: str
+) -> None:
+    app = {
+        "btrcc.compile.CompileAppScale_ms": 20_000,
+        "btrcc.compile.CompileAppScale_cpu_ms": 20_000,
+        "btrcc.phase.CompileAppScale.lower_ms": 5_000,
+        "cc.CompileAppScale.O2_ms": 500,
+    }
+    controls = {"cc.BenchHello.O0_ms": 100, "cc.BenchHello.O2_ms": 200}
+    baseline = {**app, **controls, "run.RunStrings_ms": 10}
+    current = {name: value * app_ratio for name, value in app.items()}
+    current.update(controls)
+    current["run.RunStrings_ms"] = 10 * run_ratio
+    assert Baseline.machine_factor(current, baseline) == 1.0
+    findings = {f.name: f.status for f in Baseline.compare(current, baseline, relative_timings=True)}
+    assert findings.pop("run.RunStrings_ms") == expected
+    assert set(findings.values()) == {"ok"}
+
+
+def test_relative_timings_include_app_stages_at_the_qualification_threshold() -> None:
+    baseline = {"btrcc.compile.CompileAppScale_ms": 10_000, "btrcc.phase.CompileAppScale.lower_ms": 1_000}
+    current = {"btrcc.compile.CompileAppScale_ms": 16_000, "btrcc.phase.CompileAppScale.lower_ms": 2_000}
+    assert Baseline.machine_factor(current, baseline) == pytest.approx(1.8)
+    assert {f.status for f in Baseline.compare(current, baseline, relative_timings=True)} == {"ok"}
 
 
 def test_reference_and_individual_marks_do_not_gate_after_promotion() -> None:
@@ -65,6 +96,7 @@ def test_reference_and_individual_marks_do_not_gate_after_promotion() -> None:
         "btrcc.phase.CompileAppScale.a-bodies_ms": 900,
         "btrcc.phase.CompileAppScale.marks.lower_ms": 900,
     }
+    assert Baseline.machine_factor(current, baseline) == 1.0
     assert all(finding.status == "ok" for finding in Baseline.compare(current, baseline))
 
 

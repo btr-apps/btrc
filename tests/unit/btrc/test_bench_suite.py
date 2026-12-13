@@ -7,9 +7,42 @@ import subprocess
 import sys
 from pathlib import Path
 
+from src.compiler.python import Compiler, CompilerOptions
+from src.compiler.python.artifacts.cache import CompilerCache
+from src.runtime.link_plan.native_plan import NativePlanBuilder
 from tests.benchmarks.main import main
-from tests.benchmarks.suite import REPO
-from tests.harness.toolchains import TRANSPILE_TIMEOUT
+from tests.benchmarks.suite import PROGRAMS, REPO
+from tests.harness.toolchains import RUN_TIMEOUT, TRANSPILE_TIMEOUT
+
+
+def test_exception_benchmark_selects_one_runtime_in_both_compilers(immutable_btrcc: Path, tmp_path: Path) -> None:
+    """Switch variants without clearing either compiler's cache or changing the source."""
+
+    program = PROGRAMS / "RunExceptions.btrc"
+    generated = tmp_path / "RunExceptions.c"
+    plan = tmp_path / "RunExceptions.link.json"
+    binary = tmp_path / "RunExceptions"
+    compiler = Compiler(cache=CompilerCache())
+    checksum = sum(len(f"holder-{i}") for i in range(150_000)) + 50_000 * len("divisible ")
+    for batch in (False, True):
+        options = CompilerOptions(batch_runtime=batch, map_stdlib_positions=True)
+        reference = compiler.compile(program.read_text(), str(program), options)
+        assert reference.failure is None and reference.c_source is not None, reference.failure
+        flags = ["--batch-runtime"] if batch else []
+        subprocess.run(
+            [str(immutable_btrcc), *flags, "--emit-link-plan", str(plan), str(program), "-o", str(generated)],
+            cwd=REPO,
+            check=True,
+            timeout=TRANSPILE_TIMEOUT,
+        )
+        emitted = generated.read_bytes()
+        assert emitted == reference.c_source.encode("utf-8")
+        assert b"BTRC_SINGLE_THREADED" not in emitted and b"BTRC_BATCH_FAST_RUNTIME" not in emitted
+        assert (b"__btrc_fast_str_hdr" in emitted) == batch
+        assert (b"__btrc_string_addr_bounds" in emitted) != batch
+        NativePlanBuilder().build(plan_path=plan, generated_c=generated, output=binary)
+        run = subprocess.run([str(binary)], capture_output=True, check=True, timeout=RUN_TIMEOUT)
+        assert run.stdout == f"{checksum}\n".encode()
 
 
 def test_suite_measures_hello_and_checks_against_a_fresh_baseline(immutable_btrcc: Path, tmp_path: Path) -> None:
