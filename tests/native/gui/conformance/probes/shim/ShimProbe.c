@@ -149,6 +149,14 @@ static bool activate(unsigned int window, const char *title) {
 static bool pointer(unsigned int window, const char *title, double x, double y) {
     if (!realInput()) { trace("no real input", x, y, 0.0, 0.0); return false; }
     if (!activate(window, title)) { trace("not activated", x, y, 0.0, 0.0); return false; }
+#ifdef _WIN32
+    if (input->moveInWindow) {
+        unsigned long serial = btrcShimAutomationSerial();
+        if (!input->moveInWindow(x, y)) { return false; }
+        arrived(serial, ARRIVAL_MILLISECONDS);
+        return true;
+    }
+#endif
     if (!locate(window, title)) { trace("not located", x, y, 0.0, 0.0); return false; }
     for (int attempt = 0; attempt < 2; attempt++) {
         double seenX = 0.0;

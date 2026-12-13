@@ -166,6 +166,7 @@ static BtrcShimToolkit toolkit = {
 	.backdrop = &backdrop,
 	.accessibilityHooks = &accessibilityHooks,
 	.connect = connect,
+	.web = &btrcShimBuiltinWeb,
 };
 
 /* Drawn accessibility answers from the module's windows over the program's

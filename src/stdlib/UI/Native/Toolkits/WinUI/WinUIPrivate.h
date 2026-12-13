@@ -24,14 +24,22 @@ const BtrcShimAccessibilityFamily* btrcWinUIConnect(const BtrcShimHostServices* 
  * manager, and an application whose resources are the WinUI control styles.
  * False with the reason. */
 bool btrcXamlStart(char* reason, size_t size);
-/* An island showing `content` in `host`, a child window it fills; null when
- * it cannot be made. Released with btrcXamlIslandClose. */
-void* btrcXamlIsland(HWND host, void* content);
-void btrcXamlIslandClose(void* island);
+/* Each island fills one host until the host leaves its top-level window.
+ * Its owner keeps the element so it can be mounted again. */
+typedef struct BtrcXamlIsland {
+	HWND host;
+	void* source;
+	void* bridge;
+} BtrcXamlIsland;
+bool btrcXamlIslandOpen(BtrcXamlIsland* island, HWND host, void* content);
+void btrcXamlIslandClose(BtrcXamlIsland* island);
 /* The window's surface for drawn content: a composition target whose swap
  * chain a SwapChainPanel shows, in an island in the content window
  * (WinUISurface.c). False when the panel cannot be made. */
 bool btrcXamlWindowSurfaceSource(BtrcShimWindow* window, BtrcGpuSurfaceSource* source);
+/* Finish pending layout in the window's visible control islands for a
+ * synchronous capture, including a capture made directly after show. */
+HRESULT btrcXamlLayoutForCapture(HWND window);
 /* The window's controls over a capture of its drawn content, taken from
  * the window as the system composes it (WinUICapture.c): XAML islands do
  * not answer WM_PRINT. False with the reason (btrcShimError) when the

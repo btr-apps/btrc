@@ -8,10 +8,9 @@ each row's executable, the toolkit module built beside it
 (btrc-toolkit-winui.dll), and the suite's web bundle are copied into
 gui-conformance-<target> there; WebView2 runs directly against the
 system Evergreen runtime without shipping WebView2Loader.dll. On Windows, each
-case of each published executable runs as its own process, with real input: the
-probe moves the session's pointer and types on its keyboard (SendInput), so the
-rows run only in a session made for tests. windows.yml's win32-native job
-is one; the local guest is another (tests/targets/windows/vm.py).
+case of each published executable runs as its own process. The probe uses UI
+Automation and targeted window messages in a private test session on
+the win32-native runner or in the local guest (tests/targets/windows/vm.py).
 """
 
 import os
@@ -36,7 +35,8 @@ NEEDS = {case["name"]: case["needs"] for case in CASES if "needs" in case}
 # What the Windows provider has of what a case may need: a web view, and no
 # FreeType (a font face from a file is FreeType's, which the Windows SDK
 # does not carry).
-HAS = {"web", "modal", "wheel"}
+HAS = {"web", "modal", "wheel", "draw"}
+WINDOWS_CASES = [name for name in NAMES if name not in NEEDS or NEEDS[name] in HAS]
 
 
 def suite_name(frontend, target, sanitized):
@@ -46,6 +46,24 @@ def suite_name(frontend, target, sanitized):
 def published(target):
     evidence = os.environ.get("BTRC_WIN32_EVIDENCE_DIR")
     return Path(evidence) / f"gui-conformance-{target}" if evidence else None
+
+
+def test_windows_conformance_coverage():
+    # The previous Windows selector also omitted the textured draw.
+    assert "gpu.texture" in WINDOWS_CASES
+    assert set(NAMES) - set(WINDOWS_CASES) == {"font.face"}
+
+
+def test_windows_conformance_input_stays_in_the_application():
+    source = (SUITE / "probes/windows/Win32Input.c").read_text(encoding="utf-8")
+    forbidden = (
+        "SendInput", "InjectSyntheticPointerInput", "InjectTouchInput", "SetCursorPos", "SetPhysicalCursorPos",
+        "keybd_event", "mouse_event", "AttachThreadInput", "SetForegroundWindow", "BringWindowToTop",
+    )
+    assert not any(name in source for name in forbidden)
+    assert "IUIAutomationElement_get_CurrentProcessId" in source
+    assert "IUIAutomationElement_get_CurrentNativeWindowHandle" in source
+    assert "BtrcWebBrowserProcess" in source
 
 
 @pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "ubsan"])
@@ -72,12 +90,13 @@ def test_windows_conformance_builds(tmp_path, request, monkeypatch, frontend, ta
         assert DependencyAudit().binary_problems(module, target_label) == []
     imports = {name.lower() for name in BinaryImports.read(executable)}
     assert "advapi32.dll" in imports and "webview2loader.dll" not in imports, sorted(imports)
-    binary = executable.read_bytes()
-    assert b"webview2loader" not in binary.lower()
-    assert re.search(b"w\x00e\x00b\x00v\x00i\x00e\x00w\x002\x00l\x00o\x00a\x00d\x00e\x00r\x00", binary, re.I) is None
     architecture = "x64" if target == "windows-x64" else "arm64"
-    assert f"EBWebView\\{architecture}\\EmbeddedBrowserWebView.dll".encode("utf-16le") in binary
-    assert b"CreateWebViewEnvironmentWithOptionsInternal" in binary
+    for artifact in (executable, *toolkits):
+        binary = artifact.read_bytes()
+        assert b"webview2loader" not in binary.lower()
+        assert "webview2loader".encode("utf-16le") not in binary.lower()
+        assert f"EBWebView\\{architecture}\\EmbeddedBrowserWebView.dll".encode("utf-16le") in binary
+        assert b"CreateWebViewEnvironmentWithOptionsInternal" in binary
     directory = published(target)
     if directory is None:
         return
@@ -95,11 +114,7 @@ def test_windows_conformance_builds(tmp_path, request, monkeypatch, frontend, ta
     shutil.copytree(SUITE / "web", directory / "web", dirs_exist_ok=True)
 
 
-@pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "ubsan"])
-@pytest.mark.parametrize("target", sorted(shell.TARGETS))
-@pytest.mark.parametrize("frontend", sorted(shell.FRONTENDS))
-@pytest.mark.parametrize("name", [name for name in NAMES if name not in NEEDS or NEEDS[name] in HAS])
-def test_windows_conformance_case(name, frontend, target, sanitized):
+def windows_suite(frontend, target, sanitized):
     if sys.platform != "win32":
         pytest.skip("requires Windows: windows.yml's win32-native job runs the executables the build tests publish")
     directory = published(target)
@@ -109,18 +124,33 @@ def test_windows_conformance_case(name, frontend, target, sanitized):
     assert not (directory / "WebView2Loader.dll").exists()
     executable = directory / suite_name(frontend, target, sanitized)
     assert executable.is_file(), sorted(path.name for path in directory.iterdir()) if directory.is_dir() else directory
-    environment = {
+    return executable, {
         **os.environ,
-        # The probe sends real input: this session was made for tests.
         "BTRC_UI_PRIVATE_SESSION": "1",
+        "BTRC_GUI_BACKGROUND": "1",
         # A hosted runner cannot be watched: the probe says what it found.
         "BTRC_CONFORMANCE_TRACE": "1",
         "BTRC_CONFORMANCE_WEB": str(directory / "web"),
         "UBSAN_OPTIONS": "halt_on_error=1",
     }
+
+
+def case_failure(executable, name, environment):
     result = shell.run_shell([str(executable), name], environment, 180)
-    report = f"{name} on {target} ({frontend}, {'ubsan' if sanitized else 'plain'})\n{result.stdout}{result.stderr}"
-    assert result.returncode == 0 and f"CASE {name} PASS" in result.stdout, report
+    if result.returncode == 0 and f"CASE {name} PASS" in result.stdout:
+        return ""
+    toolkit = environment.get("BTRC_UI_TOOLKIT", "automatic")
+    return f"{name} on {toolkit} ({executable.name})\n{result.stdout}{result.stderr}"
+
+
+@pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "ubsan"])
+@pytest.mark.parametrize("target", sorted(shell.TARGETS))
+@pytest.mark.parametrize("frontend", sorted(shell.FRONTENDS))
+@pytest.mark.parametrize("name", WINDOWS_CASES)
+def test_windows_conformance_case(name, frontend, target, sanitized):
+    executable, environment = windows_suite(frontend, target, sanitized)
+    failure = case_failure(executable, name, environment)
+    assert not failure, failure
 
 
 def toolkit_report(executable, environment, choice=""):
@@ -137,8 +167,33 @@ def toolkit_report(executable, environment, choice=""):
 
 def windows_report_environment():
     environment = {key: value for key, value in os.environ.items() if key != "BTRC_UI_TOOLKIT"}
-    environment.update({"BTRC_UI_PRIVATE_SESSION": "1", "BTRC_CONFORMANCE_TRACE": "1"})
+    environment.update({"BTRC_UI_PRIVATE_SESSION": "1", "BTRC_CONFORMANCE_TRACE": "1", "BTRC_GUI_BACKGROUND": "1"})
     return environment
+
+
+@pytest.mark.parametrize("toolkit", ["win32", "winui"])
+@pytest.mark.parametrize("sanitized", [False, True], ids=["plain", "ubsan"])
+@pytest.mark.parametrize("target", sorted(shell.TARGETS))
+@pytest.mark.parametrize("frontend", sorted(shell.FRONTENDS))
+def test_windows_forced_toolkit(frontend, target, sanitized, toolkit):
+    """Qualify each toolkit on WARP in a guest with the Windows App Runtime.
+
+    A forced toolkit must start. Report every failing case in the row so
+    control, capture and web failures can be compared between providers.
+    """
+    executable, environment = windows_suite(frontend, target, sanitized)
+    environment.update({"BTRC_UI_TOOLKIT": toolkit, "BTRC_GPU_BACKEND": "d3d12", "BTRC_GPU_D3D12_WARP": "1"})
+    code, output, chosen = toolkit_report(executable, environment, toolkit)
+    assert code == 0 and "CASE toolkit.report PASS" in output, f"{toolkit} failed to start in {executable.name}\n{output}"
+    assert chosen == (toolkit, f"BTRC_UI_TOOLKIT={toolkit}"), output
+    failures = []
+    for name in WINDOWS_CASES:
+        if name == "toolkit.report":
+            continue
+        failure = case_failure(executable, name, environment)
+        if failure:
+            failures.append(failure)
+    assert not failures, "\n".join(failures)
 
 
 @pytest.mark.parametrize("target", sorted(shell.TARGETS))
@@ -158,6 +213,9 @@ def test_windows_winui_starts_or_says_why(frontend, target):
     environment = windows_report_environment()
     code, output, chosen = toolkit_report(executable, environment)
     assert code == 0 and "CASE toolkit.report PASS" in output and chosen is not None, output
+    linked_code, linked, linked_chosen = toolkit_report(executable, environment, "win32")
+    assert linked_code == 0 and "CASE toolkit.report PASS" in linked, linked
+    assert linked_chosen == ("win32", "BTRC_UI_TOOLKIT=win32"), linked
     forced_code, forced, forced_chosen = toolkit_report(executable, environment, "winui")
     if forced_code != 0:
         assert "BTRC_UI_TOOLKIT=winui: winui cannot start here: " in forced, forced

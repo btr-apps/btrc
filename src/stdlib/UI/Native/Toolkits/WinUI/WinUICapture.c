@@ -100,15 +100,18 @@ typedef struct BtrcXamlFrame {
 /* Where the client area is in a frame of `size`: the frame is the window's
  * visible bounds, without the resize borders the system leaves invisible,
  * or its whole rectangle. */
-static void origin(HWND window, int width, int height, BtrcXamlFrame* frame) {
+static bool origin(HWND window, int width, int height, BtrcXamlFrame* frame) {
 	POINT client = {0, 0};
 	RECT bounds;
 	RECT whole;
-	(void)ClientToScreen(window, &client);
+	if (!ClientToScreen(window, &client)) { return false; }
 	bool extended = SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof bounds));
-	if (GetWindowRect(window, &whole) && (!extended || (whole.right - whole.left == width && whole.bottom - whole.top == height))) { bounds = whole; }
+	if (GetWindowRect(window, &whole)) {
+		if (!extended || (whole.right - whole.left == width && whole.bottom - whole.top == height)) { bounds = whole; }
+	} else if (!extended) { return false; }
 	frame->originX = client.x - bounds.left;
 	frame->originY = client.y - bounds.top;
+	return true;
 }
 
 static HRESULT capture(HWND window, BtrcXamlFrame* frame) {
@@ -126,6 +129,7 @@ static HRESULT capture(HWND window, BtrcXamlFrame* frame) {
 	if (SUCCEEDED(result)) { result = (*(BtrcCaptureItemInteropVtbl**)interop)->CreateForWindow(interop, window, btrcRtIid(BTRC_RT_GraphicsCaptureItem), &item); }
 	if (SUCCEEDED(result)) { result = ((BtrcCaptureSizeFn)btrcRtMethod(item, BTRC_RT_M_GraphicsCaptureItem_get_Size))(item, &size); }
 	if (SUCCEEDED(result) && (size.width <= 0 || size.height <= 0)) { result = E_UNEXPECTED; }
+	if (SUCCEEDED(result) && !origin(window, size.width, size.height, frame)) { result = E_HANDLE; }
 	if (SUCCEEDED(result)) { result = ((BtrcCapturePoolFn)btrcRtMethod(statics, BTRC_RT_M_CaptureFramePoolStatics2_CreateFreeThreaded))(statics, reader.direct3d, CAPTURE_BGRA, 1, size, &pool); }
 	if (SUCCEEDED(result)) { result = ((BtrcCaptureSessionFn)btrcRtMethod(pool, BTRC_RT_M_CaptureFramePool_CreateCaptureSession))(pool, item, &session); }
 	/* A system before IGraphicsCaptureSession2 shows the pointer it is over. */
@@ -162,7 +166,6 @@ static HRESULT capture(HWND window, BtrcXamlFrame* frame) {
 				frame->pitch = mapped.RowPitch;
 				frame->width = (int)description.Width < size.width ? (int)description.Width : size.width;
 				frame->height = (int)description.Height < size.height ? (int)description.Height : size.height;
-				origin(window, size.width, size.height, frame);
 			}
 		}
 	}
@@ -220,6 +223,12 @@ bool btrcXamlWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, i
 		return false;
 	}
 	if (!start()) { return false; }
+	HRESULT layout = btrcXamlLayoutForCapture(window->handle);
+	if (FAILED(layout)) { return fail("XAML could not lay out the window's controls", layout); }
+	/* This synchronous snapshot needs the newly placed controls in the
+	 * compositor's frame. Ordinary presentation never waits here. */
+	HRESULT flushed = DwmFlush();
+	if (FAILED(flushed)) { return fail("the compositor could not present the controls", flushed); }
 	BtrcXamlFrame frame;
 	memset(&frame, 0, sizeof frame);
 	HRESULT captured = capture(window->handle, &frame);

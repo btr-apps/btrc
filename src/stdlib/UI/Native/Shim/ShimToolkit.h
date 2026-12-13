@@ -56,6 +56,7 @@
 #include "ShimExternal.h"
 #include "ShimPortal.h"
 #include "ShimViews.h"
+#include "ShimWeb.h"
 
 #define BTRC_SHIM_TOOLKIT_ABI 1u
 
@@ -398,23 +399,19 @@
 	F(bool, btrcShimAccessibilityPlatformPerform, accessibilityPlatformPerform, (BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, int action), (window, view, index, action)) \
 	F(long long, btrcShimAccessibilityPlatformKeyAt, accessibilityPlatformKeyAt, (BtrcShimWindow* window, BtrcShimAccessibleView* view, double x, double y), (window, view, x, y))
 
-/* Recycling lists whose cells show BTRC's controls (ShimViews.h). Optional;
- * appended after `connect`. */
-#define BTRC_SHIM_LIST(F, V) \
-	F(BtrcShimControl*, btrcShimListCreate, listCreate, (unsigned int id), (id)) \
-	V(btrcShimListStage, listStage, (BtrcShimControl* list, int kind, double height), (list, kind, height)) \
-	V(btrcShimListReload, listReload, (BtrcShimControl* list, int count), (list, count)) \
-	V(btrcShimListReloadRows, listReloadRows, (BtrcShimControl* list, int first, int count), (list, first, count)) \
-	V(btrcShimListInsert, listInsert, (BtrcShimControl* list, int index, int count), (list, index, count)) \
-	V(btrcShimListRemove, listRemove, (BtrcShimControl* list, int index, int count), (list, index, count)) \
-	V(btrcShimListMove, listMove, (BtrcShimControl* list, int from, int to), (list, from, to)) \
-	V(btrcShimListScrollToRow, listScrollToRow, (BtrcShimControl* list, int row, int alignment), (list, row, alignment)) \
-	F(int, btrcShimListFirstVisible, listFirstVisible, (BtrcShimControl* list), (list)) \
-	F(int, btrcShimListEndVisible, listEndVisible, (BtrcShimControl* list), (list)) \
-	V(btrcShimListBeginPlacement, listBeginPlacement, (BtrcShimControl* list, int cell, double height), (list, cell, height)) \
-	V(btrcShimListPlace, listPlace, (BtrcShimControl* list, int cell, BtrcShimControl* control, double x, double y, double width, double height), (list, cell, control, x, y, width, height)) \
-	V(btrcShimListEndPlacement, listEndPlacement, (BtrcShimControl* list, int cell), (list, cell)) \
-	F(int, btrcShimListAccessibleRowCount, listAccessibleRowCount, (BtrcShimControl* list), (list))
+/* Web views that the toolkit hosts itself (ShimWeb.h). Optional. */
+#define BTRC_SHIM_WEB(F, V) \
+	F(BtrcShimControl*, btrcShimWebCreate, webCreate, (unsigned int id), (id)) \
+	V(btrcShimWebServeDirectory, webServeDirectory, (BtrcShimControl* web, const char* directory), (web, directory)) \
+	V(btrcShimWebServeFiles, webServeFiles, (BtrcShimControl* web), (web)) \
+	V(btrcShimWebServeFile, webServeFile, (BtrcShimControl* web, const char* path, const unsigned char* bytes, unsigned long long length), (web, path, bytes, length)) \
+	V(btrcShimWebAllowOrigin, webAllowOrigin, (BtrcShimControl* web, const char* origin), (web, origin)) \
+	V(btrcShimWebLoad, webLoad, (BtrcShimControl* web, const char* entryPath), (web, entryPath)) \
+	V(btrcShimWebPost, webPost, (BtrcShimControl* web, const char* json), (web, json))
+
+/* A solid frame without a pixel buffer (Shim.h). Optional. */
+#define BTRC_SHIM_COLOR(F, V) \
+	F(bool, btrcShimWindowShowColor, windowShowColor, (BtrcShimWindow* window, int width, int height, int red, int green, int blue, int alpha), (window, width, height, red, green, blue, alpha))
 
 #define BTRC_SHIM_MEMBER(type, function, member, parameters, arguments) type (*member) parameters;
 #define BTRC_SHIM_VOID_MEMBER(function, member, parameters, arguments) void (*member) parameters;
@@ -509,10 +506,15 @@ typedef struct BtrcShimAccessibilityHooksFamily {
 	BTRC_SHIM_ACCESSIBILITY_HOOKS(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimAccessibilityHooksFamily;
 
-typedef struct BtrcShimListFamily {
+typedef struct BtrcShimWebFamily {
 	unsigned int size;
-	BTRC_SHIM_LIST(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
-} BtrcShimListFamily;
+	BTRC_SHIM_WEB(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimWebFamily;
+
+typedef struct BtrcShimColorFamily {
+	unsigned int size;
+	BTRC_SHIM_COLOR(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimColorFamily;
 
 /* What the program offers a toolkit module, handed to the module's
  * `connect` before its table is checked and before init: the program's
@@ -580,9 +582,14 @@ typedef struct BtrcShimToolkit {
 	/* Called once on a module's table with the program's services, before
 	 * the table is checked; may be null. The services outlive the module. */
 	void (*connect)(const BtrcShimHostServices* services);
-	/* Optional, appended after `connect`. */
-	const BtrcShimListFamily* list;
+	/* Optional families appended after connect. */
+	const BtrcShimWebFamily* web;
+	const BtrcShimColorFamily* color;
 } BtrcShimToolkit;
+
+/* Only programs importing Shim.ShimWeb link the built-in web engine. */
+extern const BtrcShimWebFamily btrcShimBuiltinWeb;
+const BtrcShimWebFamily* btrcShimSelectedWeb(const BtrcShimWebFamily* builtin);
 
 /* The size of ABI 1's first table, which ended at sharedFrame: the
  * smallest the dispatcher takes. Members past a table's size are absent. */

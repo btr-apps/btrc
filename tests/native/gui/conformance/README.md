@@ -24,12 +24,12 @@ platform implements it once, in C, beside the suite:
 
 | Platform | Source | How input arrives |
 | --- | --- | --- |
-| Linux, Windows, Android (the shim provider) | `probes/shim/ConformanceProbe.c`, `ShimProbe.c` | Input through the system: XTEST on X11 (`probes/linux/X11Input.c`); a wlroots compositor's virtual pointer and keyboard on Wayland (`probes/linux/WaylandInput.c`); on Windows, `SendInput` for the keyboard, the wheel and drawn or web content, UI Automation's patterns for a click on a native control, and a synthetic touch (`InjectSyntheticPointerInput`) for a drag on one (`probes/windows/Win32Input.c`); the system's event injection on Android (`probes/android/AndroidInput.c` and `probes/android/java`) |
-
+| Linux and Android | `probes/shim/ConformanceProbe.c`, `ShimProbe.c` | XTEST on X11 (`probes/linux/X11Input.c`), a wlroots compositor's virtual pointer and keyboard on Wayland (`probes/linux/WaylandInput.c`), and Android system events (`probes/android/AndroidInput.c` and `probes/android/java`) |
+| Windows | `probes/windows/Win32Input.c` | UI Automation for control clicks and messages to the selected window for drags, wheel, text and keys. WebView2 input must belong to that window and its registered browser process. |
 | iOS and iPadOS (the shim provider over UIKit) | `probes/ios/SimulatorProbe.c` | Real input from beside the simulated device: its HID service takes a finger, a hardware keyboard's keys and a pointer's wheel from `tests/targets/ios/simhid.m`, which the driver runs on the host |
 
-The probe is the input itself: it moves the session's one pointer and types
-on its one keyboard, so it runs only where `BTRC_UI_PRIVATE_SESSION=1` says
+The Windows probe leaves the desktop pointer and keyboard alone.
+Every probe runs only where `BTRC_UI_PRIVATE_SESSION=1` says
 the session was made for tests (`.github/ci/headless-session.sh` sets it; on a
 dedicated test host it is set by hand). Two things the display server will not tell an
 input tool it asks the provider's shim, through hooks that deliver nothing:
@@ -84,9 +84,14 @@ A case prints `CASE <name> PASS`, or `CASE <name> FAIL <what it found>`.
 driver supplies both. A case with `needs` in `cases.toml` applies to the
 providers that have what it names: the web view's cases need `web`, the
 alert's and the folder chooser's `modal`, and the wheel's `wheel`, a pointer
-device a phone does not have. `draw` is the textured draw's (`gpu.texture`),
-which the macOS driver and the iOS simulators' run; the other drivers name it
-once their platform has run the case.
+device a phone does not have. The `draw` case (`gpu.texture`) runs on macOS,
+the iOS simulators and Windows.
+
+On a Windows guest with the Windows App Runtime, select
+`test_windows_forced_toolkit` in `test_native_ui_conformance_windows.py`
+to qualify Win32 and WinUI separately on Direct3D 12 WARP. Each row checks
+the selected provider before running the remaining cases in fresh processes.
+A missing runtime fails the forced WinUI row with the startup reason.
 
 ## Coverage
 

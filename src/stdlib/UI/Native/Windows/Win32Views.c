@@ -292,7 +292,7 @@ static BtrcShimControl* hostNew(unsigned int id, unsigned int view, int part) {
 	SetPropW(handle, VIEW_PROPERTY, host);
 	/* Tab moves through the controls inside it. */
 	SetWindowLongPtrW(handle, GWL_EXSTYLE, GetWindowLongPtrW(handle, GWL_EXSTYLE) | WS_EX_CONTROLPARENT);
-	btrcWinControlSetAdopt(control, hostAdopt);
+	btrcWinControlSetAdopt(control, hostAdopt, true);
 	return control;
 }
 
@@ -866,7 +866,7 @@ BtrcShimControl* btrcShimSplitCreate(BtrcShimWindow* window, unsigned int id, in
 		split->pane[pane].maximum = 400.0;
 		split->pane[pane].width = 240.0;
 	}
-	btrcWinControlSetAdopt(control, splitAdopt);
+	btrcWinControlSetAdopt(control, splitAdopt, true);
 	btrcWinControlAdopt(control, window);
 	/* Just above the drawn content; what BTRC places in the window stacks
 	 * above the split. */
@@ -1812,7 +1812,7 @@ BtrcShimControl* btrcShimDialogCreate(BtrcShimWindow* window, unsigned int id, c
 	}
 	SetParent(btrcWinControlHandle(dialog->content), dialog->frame);
 	ShowWindow(btrcWinControlHandle(dialog->content), SW_SHOWNA);
-	btrcWinControlSetAdopt(control, dialogAdopt);
+	btrcWinControlSetAdopt(control, dialogAdopt, true);
 	btrcWinControlAdopt(control, window);
 	/* Its content is 448 by 200 points to start; the person may resize it. */
 	RECT frame = {0, 0, pixels(window->handle, 448.0), pixels(window->handle, 200.0)};
@@ -2078,7 +2078,7 @@ BtrcShimControl* btrcShimTabsCreate(unsigned int id, int style) {
 	SendMessageW(tabs->strip, TCM_SETIMAGELIST, 0u, (LPARAM)tabs->glyphs.list);
 	SendMessageW(tabs->strip, TCM_SETITEMSIZE, 0u, MAKELPARAM(0, tabsRowHeight(tabs) - pixels(tabs->strip, 4.0)));
 	SetWindowSubclass(tabs->strip, stripProcedure, 3u, (DWORD_PTR)tabs);
-	btrcWinControlSetAdopt(control, tabsAdopt);
+	btrcWinControlSetAdopt(control, tabsAdopt, true);
 	return control;
 }
 
@@ -2411,8 +2411,8 @@ void btrcWinViewsWindowGone(BtrcShimWindow* window) {
 		Toolbar* toolbar = toolbarOf(window->toolbar);
 		HWND handle = btrcWinControlHandle(window->toolbar);
 		ShowWindow(handle, SW_HIDE);
-		SetParent(handle, nursery);
 		btrcWinControlAdopt(window->toolbar, NULL);
+		SetParent(handle, nursery);
 		if (toolbar != NULL) { toolbar->window = NULL; }
 		window->toolbar = NULL;
 	}
@@ -2420,8 +2420,8 @@ void btrcWinViewsWindowGone(BtrcShimWindow* window) {
 		Split* split = splitOf(window->split);
 		HWND handle = btrcWinControlHandle(window->split);
 		ShowWindow(handle, SW_HIDE);
-		SetParent(handle, nursery);
 		btrcWinControlAdopt(window->split, NULL);
+		SetParent(handle, nursery);
 		if (split != NULL) { split->window = NULL; }
 		window->split = NULL;
 		window->placement.bottom = window->content;

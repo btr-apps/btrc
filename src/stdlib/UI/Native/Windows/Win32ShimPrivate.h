@@ -31,6 +31,10 @@ typedef struct BtrcWinHole {
  * (Win32Views.c). The placement in progress and the one before it. */
 typedef struct BtrcWinPlacement {
 	struct BtrcShimControl* placed;
+	/* Current pass in front-to-back order, using the controls' own links. */
+	struct BtrcShimControl* ordered;
+	double scale;
+	bool stackChanged;
 	int placedCount;
 	BtrcWinHole* holes;
 	int holeCount;
@@ -168,11 +172,10 @@ void btrcWinPlacementAdopt(BtrcWinPlacement* placement, struct BtrcShimWindow* w
  * when it has none; one whose region is empty is left out). Stops when
  * `each` returns false, and returns what it last returned. */
 bool btrcWinEachPlacedControl(BtrcShimWindow* window, bool (*each)(void* context, HWND handle, const RECT* frame, const RECT* visible, HRGN region), void* context);
-/* A control that holds placements of its own (a host, or a view of hosts):
- * how it hands its window on to them, and the region of its descendants'
- * holes in its client area, which a host and every view above it leave
- * out of their window regions so the drawn content shows there. */
-void btrcWinControlSetAdopt(struct BtrcShimControl* control, void (*adopt)(struct BtrcShimControl* control, struct BtrcShimWindow* window));
+/* A control adopts a window after reparenting and releases it before
+ * leaving. Hosts pass the window to their children. Set containsHosts
+ * when descendants can introduce new holes in the control's clip. */
+void btrcWinControlSetAdopt(struct BtrcShimControl* control, void (*adopt)(struct BtrcShimControl* control, struct BtrcShimWindow* window), bool containsHosts);
 void btrcWinControlAdopt(struct BtrcShimControl* control, struct BtrcShimWindow* window);
 struct BtrcShimWindow* btrcWinControlWindow(struct BtrcShimControl* control);
 unsigned int btrcWinControlId(struct BtrcShimControl* control);
@@ -222,6 +225,10 @@ void btrcWinTouchInit(void);
 void btrcWinTouchAttach(BtrcShimWindow *window);
 void btrcWinTouchReset(BtrcShimWindow *window);
 void btrcWinObserveTouch(BtrcShimWindow *window, UINT message, WPARAM w, LPARAM l);
+/* A pointer notification identifies a frame. Its reader is the touch
+ * screen or precision touchpad function with the same two-call ABI. */
+typedef BOOL (WINAPI *BtrcWinGetTouchFrame)(UINT32, UINT32 *, POINTER_TOUCH_INFO *);
+void btrcWinReadTouchFrame(BtrcShimWindow *window, const POINTER_INFO *info, BtrcWinGetTouchFrame readFrame);
 BtrcShimWindow *btrcWinFirstWindow(void);
 bool btrcWinMenuAttach(HWND window);
 void btrcWinMenuDetach(HWND window);

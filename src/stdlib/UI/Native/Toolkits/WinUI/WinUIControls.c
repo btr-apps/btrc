@@ -17,7 +17,7 @@ typedef struct BtrcXamlControl {
 	int kind;
 	/* The element the island shows, and the island. */
 	void* element;
-	void* island;
+	BtrcXamlIsland island;
 	/* Above zero while the program changes the element. */
 	int quiet;
 	/* The text the program last set on a text field: its change is not a
@@ -53,6 +53,24 @@ static BtrcXamlControl* xamlOf(BtrcShimControl* control) {
 	wchar_t name[32];
 	if (GetClassNameW(btrcWinControlHandle(control), name, 32) == 0 || wcscmp(name, XAML_HOST_CLASS) != 0) { return NULL; }
 	return btrcWinControlExtension(control);
+}
+
+/* The first capture may precede XAML's first layout turn. Visit visible
+ * islands, including those inside hosts, without pumping application input. */
+static BOOL CALLBACK layoutIsland(HWND handle, LPARAM context) {
+	if (GetWindowThreadProcessId(handle, NULL) != GetCurrentThreadId() || !IsWindowVisible(handle)) { return TRUE; }
+	BtrcShimControl* control = GetPropW(handle, L"BtrcShimControl");
+	BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == NULL) { return TRUE; }
+	HRESULT* result = (HRESULT*)context;
+	*result = xaml->island.source != NULL ? btrcRtCall(xaml->element, BTRC_RT_M_UIElement_UpdateLayout) : E_UNEXPECTED;
+	return SUCCEEDED(*result);
+}
+
+HRESULT btrcXamlLayoutForCapture(HWND window) {
+	HRESULT result = S_OK;
+	EnumChildWindows(window, layoutIsland, (LPARAM)&result);
+	return result;
 }
 
 static void push(BtrcXamlControl* xaml, unsigned int type, int data, double value, const char* text) {
@@ -159,6 +177,15 @@ static void listen(BtrcXamlControl* xaml, int method, const IID* type, BtrcRtInv
 
 /* Hosts. */
 
+static void mount(BtrcShimControl* control, BtrcShimWindow* window) {
+	BtrcXamlControl* xaml = btrcWinControlExtension(control);
+	if (window == NULL) {
+		btrcXamlIslandClose(&xaml->island);
+	} else if (xaml->island.source == NULL) {
+		(void)btrcXamlIslandOpen(&xaml->island, btrcWinControlHandle(control), xaml->element);
+	}
+}
+
 static LRESULT CALLBACK hostProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value) {
 	if (message == WM_THEMECHANGED) {
 		BtrcShimControl* control = GetPropW(handle, L"BtrcShimControl");
@@ -171,7 +198,7 @@ static LRESULT CALLBACK hostProcedure(HWND handle, UINT message, WPARAM wide, LP
 
 static void forget(void* extension) {
 	BtrcXamlControl* xaml = extension;
-	btrcXamlIslandClose(xaml->island);
+	btrcXamlIslandClose(&xaml->island);
 	btrcRtRelease(xaml->titleBlock);
 	btrcRtRelease(xaml->symbol);
 	btrcRtRelease(xaml->stack);
@@ -216,13 +243,9 @@ static BtrcShimControl* make(unsigned int id, int kind, void* element) {
 	(void)btrcRtSetInt(element, BTRC_RT_M_FrameworkElement_put_HorizontalAlignment, BTRC_XAML_ALIGN_STRETCH);
 	(void)btrcRtSetInt(element, BTRC_RT_M_FrameworkElement_put_VerticalAlignment, BTRC_XAML_ALIGN_STRETCH);
 	btrcXamlApplyTheme(element);
-	void* root = btrcRtAs(element, BTRC_RT_UIElement);
-	xaml->island = root == NULL ? NULL : btrcXamlIsland(btrcWinControlHandle(xaml->control), root);
-	btrcRtRelease(root);
-	if (xaml->island == NULL) {
-		btrcShimControlDestroy(xaml->control);
-		return NULL;
-	}
+	/* The detached element can already be measured. A DesktopWindowXamlSource
+	 * created here would belong to the nursery after the host moves. */
+	btrcWinControlSetAdopt(xaml->control, mount, false);
 	if (kind == XAML_BUTTON || kind == XAML_SLIDER || kind == XAML_SELECT || kind == XAML_TEXT || kind == XAML_SCROLLBAR) {
 		listen(xaml, BTRC_RT_M_UIElement_add_GotFocus, btrcRtIid(BTRC_RT_RoutedEventHandler), onFocusGained);
 		listen(xaml, BTRC_RT_M_UIElement_add_LostFocus, btrcRtIid(BTRC_RT_RoutedEventHandler), onFocusLost);

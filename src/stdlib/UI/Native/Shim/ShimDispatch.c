@@ -73,7 +73,8 @@ BTRC_SHIM_FAMILY_CHECKER(ShimDialogFamily, BTRC_SHIM_DIALOG)
 BTRC_SHIM_FAMILY_CHECKER(ShimTabsFamily, BTRC_SHIM_TABS)
 BTRC_SHIM_FAMILY_CHECKER(ShimBackdropFamily, BTRC_SHIM_BACKDROP)
 BTRC_SHIM_FAMILY_CHECKER(ShimAccessibilityHooksFamily, BTRC_SHIM_ACCESSIBILITY_HOOKS)
-BTRC_SHIM_FAMILY_CHECKER(ShimListFamily, BTRC_SHIM_LIST)
+BTRC_SHIM_FAMILY_CHECKER(ShimWebFamily, BTRC_SHIM_WEB)
+BTRC_SHIM_FAMILY_CHECKER(ShimColorFamily, BTRC_SHIM_COLOR)
 
 static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
 	if (toolkit->size < BTRC_SHIM_TOOLKIT_FIRST_SIZE) { return fail("the %s table is older than this program's ABI%s", name, ""); }
@@ -96,7 +97,8 @@ static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
 	if (toolkit->tabs != NULL && !checkShimTabsFamily(toolkit->tabs, "tabs")) { return false; }
 	if (toolkit->backdrop != NULL && !checkShimBackdropFamily(toolkit->backdrop, "backdrop")) { return false; }
 	if (toolkit->accessibilityHooks != NULL && !checkShimAccessibilityHooksFamily(toolkit->accessibilityHooks, "accessibilityHooks")) { return false; }
-	if (toolkit->list != NULL && !checkShimListFamily(toolkit->list, "list")) { return false; }
+	if (toolkit->web != NULL && !checkShimWebFamily(toolkit->web, "web")) { return false; }
+	if (toolkit->color != NULL && !checkShimColorFamily(toolkit->color, "color")) { return false; }
 	/* The composite views place controls in hosts. */
 	if ((toolkit->split != NULL || toolkit->popover != NULL || toolkit->dialog != NULL || toolkit->tabs != NULL) && toolkit->host == NULL) { return fail("the %s table has views with hosts but no host family%s", name, ""); }
 	return true;
@@ -298,8 +300,16 @@ bool btrcShimToolkitHas(const char* family) {
 	if (strcmp(family, "tabs") == 0) { return chosen->tabs != NULL; }
 	if (strcmp(family, "backdrop") == 0) { return chosen->backdrop != NULL; }
 	if (strcmp(family, "accessibilityHooks") == 0) { return chosen->accessibilityHooks != NULL; }
-	if (strcmp(family, "list") == 0) { return chosen->list != NULL; }
+	if (strcmp(family, "web") == 0) { return chosen->web != NULL; }
+	if (strcmp(family, "color") == 0) { return chosen->color != NULL; }
 	return false;
+}
+
+/* A module must use its own window system and event queue. Falling back to
+ * the program's web engine here would pass controls between toolkits. */
+const BtrcShimWebFamily* btrcShimSelectedWeb(const BtrcShimWebFamily* builtin) {
+	const BtrcShimToolkit* chosen = btrcShimActive();
+	return chosen == &btrcShimBuiltinToolkit ? builtin : chosen->web;
 }
 
 /* The required families forward every function. btrcShimInit's forwarder
@@ -338,6 +348,11 @@ static const char* absent(const char* family) {
 	static char text[160];
 	snprintf(text, sizeof text, "the %s toolkit has no %s views", btrcShimActive()->name, family);
 	return text;
+}
+
+bool btrcShimWindowShowColor(BtrcShimWindow* window, int width, int height, int red, int green, int blue, int alpha) {
+	const BtrcShimColorFamily* family = btrcShimActive()->color;
+	return family != NULL && family->windowShowColor(window, width, height, red, green, blue, alpha);
 }
 
 BtrcShimControl* btrcShimCanvasCreate(unsigned int id) {

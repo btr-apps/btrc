@@ -25,7 +25,7 @@ static const IID panelNativeId = {0x63aad0b8, 0x7c24, 0x40ff, {0x85, 0xa8, 0x64,
 typedef struct BtrcXamlSurface {
 	BtrcGpuCompositionTarget target;
 	HWND window;
-	void* island;
+	BtrcXamlIsland island;
 	BtrcXamlPanelNative* panel;
 } BtrcXamlSurface;
 
@@ -52,7 +52,7 @@ static void release(void* composition) {
 	if (surface == NULL) { return; }
 	(void)surface->panel->lpVtbl->SetSwapChain(surface->panel, NULL);
 	surface->panel->lpVtbl->Release(surface->panel);
-	btrcXamlIslandClose(surface->island);
+	btrcXamlIslandClose(&surface->island);
 	free(surface);
 }
 
@@ -64,14 +64,12 @@ static BtrcXamlSurface* make(BtrcShimWindow* window) {
 	BtrcXamlSurface* surface = content == NULL ? NULL : calloc(1u, sizeof *surface);
 	if (surface == NULL) { return NULL; }
 	void* panel = btrcRtCompose(L"Microsoft.UI.Xaml.Controls.SwapChainPanel", BTRC_RT_SwapChainPanelFactory, BTRC_RT_M_SwapChainPanelFactory_CreateInstance);
-	void* root = btrcRtAs(panel, BTRC_RT_UIElement);
-	if (root != NULL) { (void)btrcRtSetBool(root, BTRC_RT_M_UIElement_put_IsHitTestVisible, false); }
+	if (panel != NULL) { (void)btrcRtSetBool(panel, BTRC_RT_M_UIElement_put_IsHitTestVisible, false); }
 	IUnknown* unknown = panel;
 	if (unknown != NULL && FAILED(unknown->lpVtbl->QueryInterface(unknown, &panelNativeId, (void**)&surface->panel))) { surface->panel = NULL; }
-	surface->island = surface->panel == NULL || root == NULL ? NULL : btrcXamlIsland(content, root);
-	btrcRtRelease(root);
+	bool mounted = surface->panel != NULL && btrcXamlIslandOpen(&surface->island, content, panel);
 	btrcRtRelease(panel);
-	if (surface->island == NULL) {
+	if (!mounted) {
 		if (surface->panel != NULL) { surface->panel->lpVtbl->Release(surface->panel); }
 		free(surface);
 		return NULL;

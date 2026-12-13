@@ -263,7 +263,7 @@ operations = [
 
 # A program's draw with a uniform buffer and an image texture, which are the
 # GPU package's and no operation of the catalog's. `draw` is a provider whose
-# driver has run it: macOS and the iOS simulators so far.
+# driver runs the case, including Direct3D 12 on Windows.
 [[case]]
 name = "gpu.texture"
 needs = "draw"

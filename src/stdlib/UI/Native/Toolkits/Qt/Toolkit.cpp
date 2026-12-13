@@ -61,7 +61,8 @@ const BtrcShimToolkit toolkit = {
 	.backdrop = &btrcQtBackdropFamily,
 	.accessibilityHooks = nullptr,
 	.connect = nullptr,
-	.list = nullptr,
+	.web = nullptr,
+	.color = nullptr,
 };
 
 } // namespace

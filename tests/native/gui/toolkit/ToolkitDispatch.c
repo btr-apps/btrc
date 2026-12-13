@@ -7,6 +7,8 @@
 #include "FakeToolkit.h"
 #include "Shim/ShimSelection.h"
 
+const BtrcShimWebFamily btrcShimBuiltinWeb = {.size = sizeof(BtrcShimWebFamily), BTRC_SHIM_WEB(FAKE_ENTRY, FAKE_VOID_ENTRY)};
+
 const BtrcShimToolkit btrcShimBuiltinToolkit = {
 	.size = sizeof(BtrcShimToolkit),
 	.abiVersion = BTRC_SHIM_TOOLKIT_ABI,
@@ -64,6 +66,7 @@ static int choose(void) {
 	puts("PASS: a module is loaded, chosen once, and serves every call");
 
 	expect(!btrcShimToolkitHas("canvas") && btrcShimToolkitHas("material") && !btrcShimToolkitHas("sharedFrame") && !btrcShimToolkitHas("core"), "families are reported");
+	expect(!btrcShimWindowShowColor(NULL, 640, 480, 5, 47, 129, 254), "a module without solid pictures requests the pixel buffer");
 	expect(btrcShimCanvasCreate(1u) == NULL && !btrcShimCanvasEnd(NULL), "an absent canvas family creates nothing");
 	btrcShimCanvasBegin(NULL);
 	expect(btrcShimFrameCreate(1u) == NULL && strcmp(btrcShimFrameTransport(), "") == 0, "an absent shared frame family creates nothing");
@@ -130,12 +133,41 @@ static int store(void) {
 	return failures == 0 ? 0 : 1;
 }
 
+static int web(bool current) {
+	expect(refused("badweb", "web.webPost is not set"), "an incomplete web family is refused");
+	expect(btrcShimToolkitUse(current ? "web" : "beforeweb"), "the requested module is chosen");
+	expect(btrcShimToolkitHas("web") == current, "only the current module reports web support");
+	BtrcShimControl* view = btrcShimWebCreate(0u);
+	expect((view != NULL) == current, "only the current module creates a web view");
+	btrcShimWebServeDirectory(view, "web");
+	btrcShimWebServeFiles(view);
+	btrcShimWebServeFile(view, "index.html", (const unsigned char*)"ab", 2u);
+	btrcShimWebAllowOrigin(view, "https://example.com");
+	btrcShimWebLoad(view, "index.html");
+	btrcShimWebPost(view, "{}");
+	expect(btrcShimWebCreate(6u) == view && fakeCalls == 0, "all web calls stay in the selected toolkit");
+	return failures == 0 ? 0 : 1;
+}
+
+static int color(bool current) {
+	expect(refused("badcolor", "color.windowShowColor is not set"), "an incomplete color family is refused");
+	expect(btrcShimToolkitUse(current ? "color" : "beforecolor"), "the requested module is chosen");
+	expect(btrcShimToolkitHas("color") == current, "only the current module reports solid picture support");
+	BtrcShimWindow* window = (BtrcShimWindow*)&fakeCalls;
+	expect(btrcShimWindowShowColor(window, 640, 480, 5, 47, 129, 254) == current, "the window, size and straight RGBA reach the module");
+	expect(!btrcShimWindowShowColor(window, 640, 480, 5, 47, 129, 255), "the module can decline a frame");
+	return failures == 0 ? 0 : 1;
+}
+
 static int initialize(void) {
 	expect(!btrcShimInit(), "init forwards to the linked-in toolkit");
 	expect(strcmp(btrcShimToolkitName(), "fake") == 0, "init without a choice takes the linked-in toolkit");
 	expect(btrcShimToolkitHas("canvas") && !btrcShimToolkitHas("material"), "the linked-in toolkit's families are reported");
 	expect(strstr(btrcShimMaterialLimitation(), "the fake toolkit has no material views") != NULL, "an absent family names what is missing");
 	expect(!btrcShimToolkitUse("fake") && strstr(btrcShimToolkitError(), "already chosen") != NULL, "init fixes the choice");
+	int before = fakeCalls;
+	btrcShimWebCreate(0u);
+	expect(fakeCalls == before + 1, "the linked-in toolkit uses its own web engine");
 	puts("PASS: init without a choice takes the linked-in toolkit");
 	return failures == 0 ? 0 : 1;
 }
@@ -147,6 +179,10 @@ int main(int argc, char** argv) {
 	if (argc == 2 && strcmp(argv[1], "views") == 0) { return views(); }
 	if (argc == 2 && strcmp(argv[1], "accessible") == 0) { return accessible(); }
 	if (argc == 2 && strcmp(argv[1], "store") == 0) { return store(); }
-	fprintf(stderr, "usage: ToolkitDispatch choose|first|init|views|accessible|store\n");
+	if (argc == 2 && strcmp(argv[1], "web") == 0) { return web(true); }
+	if (argc == 2 && strcmp(argv[1], "beforeweb") == 0) { return web(false); }
+	if (argc == 2 && strcmp(argv[1], "color") == 0) { return color(true); }
+	if (argc == 2 && strcmp(argv[1], "beforecolor") == 0) { return color(false); }
+	fprintf(stderr, "usage: ToolkitDispatch choose|first|init|views|accessible|store|web|beforeweb|color|beforecolor\n");
 	return 2;
 }

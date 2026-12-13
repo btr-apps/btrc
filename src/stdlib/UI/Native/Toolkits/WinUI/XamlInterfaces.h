@@ -108,6 +108,7 @@
 	M(DesktopWindowXamlSource, get_SiteBridge) \
 	M(DesktopWindowXamlSource, Initialize) \
 	M(DesktopChildSiteBridge, put_ResizePolicy) \
+	M(DesktopSiteBridge, MoveAndResize) \
 	M(DesktopSiteBridge, Show) \
 	M(ApplicationFactory, CreateInstance) \
 	M(Application, get_Resources) \
@@ -121,6 +122,7 @@
 	M(UIElement, put_IsHitTestVisible) \
 	M(UIElement, put_Opacity) \
 	M(UIElement, Measure) \
+	M(UIElement, UpdateLayout) \
 	M(UIElement, get_DesiredSize) \
 	M(UIElement, Focus) \
 	M(UIElement, add_GotFocus) \

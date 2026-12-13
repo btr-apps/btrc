@@ -12,7 +12,7 @@
  * the engine as a secure one, and every request to it is answered here from
  * the bundle's directory or files. */
 #include "../Shim/ShimBuiltinNames.h"
-#include "../Shim/ShimWeb.h"
+#include "../Shim/ShimToolkit.h"
 #include "Win32ShimPrivate.h"
 
 #include <shellapi.h>
@@ -20,6 +20,10 @@
 #include <stdio.h>
 #include <wchar.h>
 #include "WebView2Interfaces.h"
+
+#define BTRC_SHIM_ENTRY(type, function, member, parameters, arguments) .member = function,
+#define BTRC_SHIM_ENTRY_VOID(function, member, parameters, arguments) .member = function,
+const BtrcShimWebFamily btrcShimBuiltinWeb = {.size = sizeof(BtrcShimWebFamily), BTRC_SHIM_WEB(BTRC_SHIM_ENTRY, BTRC_SHIM_ENTRY_VOID)};
 
 #define BTRC_WIN_GUID(name, a, b, c, d0, d1, d2, d3, d4, d5, d6, d7) static const GUID name = {a, b, c, {d0, d1, d2, d3, d4, d5, d6, d7}}
 BTRC_WIN_GUID(btrcWinIidUnknown, 0x00000000, 0x0000, 0x0000, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46);
@@ -258,6 +262,14 @@ static void btrcWinWebAttach(BtrcWinWeb* web, ICoreWebView2Controller* controlle
 	web->controller = controller;
 	controller->lpVtbl->AddRef(controller);
 	if (FAILED(controller->lpVtbl->get_CoreWebView2(controller, &web->view)) || web->view == NULL) { return; }
+	/* A web view's input window may belong to its browser process. Let a
+	 * private test session verify that process against the hosting view. */
+	wchar_t session[2];
+	UINT32 browser = 0;
+	if (GetEnvironmentVariableW(L"BTRC_UI_PRIVATE_SESSION", session, 2) == 1 && session[0] == L'1' &&
+		SUCCEEDED(web->view->lpVtbl->get_BrowserProcessId(web->view, &browser)) && browser != 0) {
+		SetPropW(web->host, L"BtrcWebBrowserProcess", (HANDLE)(UINT_PTR)browser);
+	}
 	ICoreWebView2Settings* settings = NULL;
 	if (SUCCEEDED(web->view->lpVtbl->get_Settings(web->view, &settings)) && settings != NULL) {
 		settings->lpVtbl->put_IsStatusBarEnabled(settings, FALSE);
@@ -902,6 +914,7 @@ static LRESULT CALLBACK btrcWinWebHostProcedure(HWND handle, UINT message, WPARA
 static void btrcWinWebFree(void* data) {
 	BtrcWinWeb* web = data;
 	web->closed = true;
+	RemovePropW(web->host, L"BtrcWebBrowserProcess");
 	for (int index = 0; index < btrcWinEngine.waitingCount; index++) {
 		if (btrcWinEngine.waiting[index] == web) { btrcWinEngine.waiting[index] = btrcWinEngine.waiting[--btrcWinEngine.waitingCount]; break; }
 	}
