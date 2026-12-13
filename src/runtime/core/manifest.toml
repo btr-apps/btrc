@@ -1036,7 +1036,7 @@ name = "__btrc_arc_lock_state"
 category = "cycles"
 asset = "cycles.c"
 dependencies = ["__btrc_tls_state", "__btrc_arc_header_of"]
-headers = ["stdatomic.h", "stdint.h", "time.h"]
+headers = ["stdatomic.h", "stdint.h", "stdlib.h", "time.h"]
 source_visible = false
 order = { python = 91, btrc = 91 }
 
@@ -1298,6 +1298,7 @@ dependencies = [
   "__btrc_arc_mutation_lock",
   "__btrc_arc_deferred_state",
   "__btrc_arc_validate_unlocked",
+  "__btrc_arc_release_impl",
 ]
 headers = []
 source_visible = false
@@ -1352,6 +1353,7 @@ dependencies = [
   "__btrc_arc_topology_depth_state",
   "__btrc_arc_validate_unlocked",
   "__btrc_arc_lock_state",
+  "__btrc_arc_drain",
 ]
 headers = []
 source_visible = false
@@ -1540,6 +1542,7 @@ dependencies = [
   "__btrc_arc_exclusive_snapshot",
   "__btrc_arc_deferred_state",
   "__btrc_arc_drain",
+  "__btrc_arc_release_impl",
 ]
 headers = ["stdio.h", "stdlib.h"]
 source_visible = false
@@ -7919,6 +7922,7 @@ dependencies = [
   "__btrc_weak_state",
   "__btrc_arc_header_of",
   "__btrc_arc_lock_state",
+  "__btrc_arc_mutation_lock",
   "__btrc_ptr_hash",
   "__btrc_safe_calloc",
 ]
