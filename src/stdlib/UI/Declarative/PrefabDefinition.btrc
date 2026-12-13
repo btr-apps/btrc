@@ -723,17 +723,7 @@ class Parts {
 	/// `accent`, `background`, `left`, `top`, `diameter`, `clipTop` and `clipBottom`.
 	///
 	/// @returns the rotary program part
-	class Part rotary() {
-		return Parts.program("UIRotary", PrefabRecordLayout()
-			.field("value", 1)
-			.field("accent", 4)
-			.field("background", 4)
-			.field("left", 1)
-			.field("top", 1)
-			.field("diameter", 1)
-			.field("clipTop", 1)
-			.field("clipBottom", 1));
-	}
+	class Part rotary() { return Parts.program("UIRotary", PrefabRecordLayout().field("value", 1).field("accent", 4).field("background", 4).field("left", 1).field("top", 1).field("diameter", 1).field("clipTop", 1).field("clipBottom", 1)); }
 
 	/// Another prefab, stdlib or app, by name; it is inlined when the
 	/// template compiles.

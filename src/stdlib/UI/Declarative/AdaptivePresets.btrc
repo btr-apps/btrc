@@ -173,6 +173,7 @@ class UIFlowBar implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private double _gap = 8.0;
 	private double _padX = 8.0;
 	private UIThemeTokens _theme = AdaptivePresetTheme.standard();
+	private bool _hasExplicitTheme = false;
 	private UINodeStyle _style = UINodeStyle();
 	private IContainer? _mountedContainer = null;
 	private Vector<IView> _mountedItemViews = [];
@@ -391,6 +392,7 @@ class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private bool _bottomOpen = true;
 	private AdaptiveDouble _canvasMinShare;
 	private UIThemeTokens _theme = AdaptivePresetTheme.standard();
+	private bool _hasExplicitTheme = false;
 	private UINodeStyle _style = UINodeStyle();
 	private IContainer? _mountedRoot = null;
 	private IView? _mountedTopBar = null;
@@ -1031,8 +1033,7 @@ class UIGalleryTransformHook implements IContinuousTransformHandler, IUIInWindow
 	}
 
 	/// Updates gallery card density from pinch `scaleFactor` and triggers immediate re-layout.
-	@ui
-	public void transform(ContinuousTransformFrame frame) {
+	@ui public void transform(ContinuousTransformFrame frame) {
 		if (frame.scaleFactor == 1.0) { return; }
 		self._gallery.applyTransform(frame);
 		ViewportMetrics? last = self._context.lastViewportMetrics();
@@ -1285,6 +1286,7 @@ class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private double _stageMinShare = 0.85;
 	private double _hudInset = 12.0;
 	private UIThemeTokens _theme = AdaptivePresetTheme.standard();
+	private bool _hasExplicitTheme = false;
 	private UINodeStyle _style = UINodeStyle();
 	private IContainer? _mountedRoot = null;
 	private IView? _mountedStage = null;
@@ -1344,6 +1346,17 @@ class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 		self._hudInset = inset >= 0.0 ? inset : 0.0;
 		return self;
 	}
+
+	/// Sets explicit theme tokens for this stage HUD. When unset, an empty stage
+	/// inherits the native OS window appearance rather than forcing `studioDark()`.
+	public UIStageHud theme(UIThemeTokens tokens) {
+		self._theme = tokens;
+		self._hasExplicitTheme = true;
+		return self;
+	}
+
+	/// Reports whether explicit theme tokens were applied via `theme(...)`.
+	public bool hasExplicitTheme() { return self._hasExplicitTheme; }
 
 	/// Assigns a lookup ID retrievable from `MountedWindow.viewById`.
 	public UIStageHud id(string value) { self._style.setId(value); return self; }
@@ -1456,8 +1469,14 @@ class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 			IView v = stageNode.mount(context);
 			root.attach(v);
 			self._mountedStage = v;
-		} else {
+		} else if (self._hasExplicitTheme) {
 			IPanel bg = GUI.createPanel(self._theme.surfaceCanvas, 0.0);
+			context.stats().recordNativeControl();
+			root.attach(bg);
+			self._mountedStage = bg;
+		} else {
+			/* Inherit native OS window appearance when no explicit theme was set. */
+			IContainer bg = GUI.createContainer();
 			context.stats().recordNativeControl();
 			root.attach(bg);
 			self._mountedStage = bg;
@@ -1592,6 +1611,7 @@ class UIInspectorForm implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private double _sectionGap = 18.0;
 	private double _columnGap = 12.0;
 	private UIThemeTokens _theme = AdaptivePresetTheme.standard();
+	private bool _hasExplicitTheme = false;
 	private UINodeStyle _style = UINodeStyle();
 	private IScrollView? _mountedScroll = null;
 	private IContainer? _mountedContent = null;

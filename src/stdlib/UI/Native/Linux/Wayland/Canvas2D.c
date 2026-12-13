@@ -120,6 +120,6 @@ bool btrcShimCanvasEnd(BtrcShimControl *control) {
     bool accepted = btrcCanvasListCheck(&canvas->list);
     canvas->current = false;
     /* The scene composes the window again and asks for the new pixels then. */
-    btrcWaylandControlChanged(control);
+    btrcWaylandControlDamaged(control);
     return accepted;
 }

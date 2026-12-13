@@ -39,11 +39,12 @@
 }
 
 - (void)drawRect:(NSRect)dirty {
-	(void)dirty;
+	NSRect clip = NSIntersectionRect(dirty, self.bounds);
+	if (NSIsEmptyRect(clip)) { return; }
 	CGContextRef context = NSGraphicsContext.currentContext.CGContext;
 	if (!context) { return; }
 	CGContextSaveGState(context);
-	CGContextClipToRect(context, NSRectToCGRect(self.bounds));
+	CGContextClipToRect(context, NSRectToCGRect(clip));
 	btrcCanvasQuartzDraw(&_canvas, context);
 	CGContextRestoreGState(context);
 }

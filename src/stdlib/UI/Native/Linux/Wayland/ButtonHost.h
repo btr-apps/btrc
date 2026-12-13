@@ -26,6 +26,7 @@ typedef struct {
 BtrcShimControl *btrcWaylandAdoptButton(unsigned id, BtrcWaylandButton *state, const BtrcWaylandButtonMethods *methods);
 BtrcWaylandButton *btrcWaylandButtonState(BtrcShimControl *control);
 void btrcWaylandControlChanged(BtrcShimControl *control);
+void btrcWaylandControlDamaged(BtrcShimControl *control);
 
 /* Blend straight-alpha RGBA into the clipped scene at backing-pixel x,y. */
 void btrcWaylandPaintPixel(const BtrcWaylandControlCanvas *canvas, int x, int y, const unsigned char color[4]);

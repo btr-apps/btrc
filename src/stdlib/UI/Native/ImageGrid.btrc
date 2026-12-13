@@ -455,6 +455,10 @@ class ImageGrid {
 	private Array<float> _docY;
 	private Array<float> _docW;
 	private Array<float> _docH;
+	private Array<float> _docAspect;
+	private Array<int> _docRowStart;
+	/* Dense inverse lookup: `_docPosByItem[itemIdx]` stores `pos + 1`, verified against `visibleOrder.get(pos) == itemIdx` (zero clear pass). */
+	private Array<int> _docPosByItem;
 	private int _docCount = 0;
 	private float _docTotalH = 0.0f;
 	private float _docMaxTileH = 200.0f;
@@ -466,6 +470,11 @@ class ImageGrid {
 	private int _cacheOrderLen = -1;
 	private ImageGridLayout _cacheLayout = IMAGE_GRID_JUSTIFIED;
 	private bool _layoutDirty = true;
+	private bool _aspectDirty = false;
+	private int _dirtyMinPos = 0;
+	private int _dirtyMaxPos = -1;
+	private int _layoutFullRebuilds = 0;
+	private int _layoutIncrementalRebuilds = 0;
 	/// Runtime-mutable layout and styling properties (pixel units for GPU rendering).
 	public ImageGridLayout layout = IMAGE_GRID_JUSTIFIED;
 	/// How source images fit in their tile bounds.
@@ -520,6 +529,9 @@ class ImageGrid {
 		Array<float> empty1 = Array(1); self._docY = empty1;
 		Array<float> empty2 = Array(1); self._docW = empty2;
 		Array<float> empty3 = Array(1); self._docH = empty3;
+		Array<float> empty4 = Array(1); self._docAspect = empty4;
+		Array<int> empty5 = Array(1); self._docRowStart = empty5;
+		Array<int> empty6 = Array(1); self._docPosByItem = empty6;
 
 		Array<ImageGridTile> staging = Array(self._maxVisibleInstances);
 		self._staging = staging;
@@ -594,7 +606,169 @@ class ImageGrid {
 	}
 
 	/// Invalidates cached tile positions before the next visible layout pass.
-	public void invalidateLayout() { self._layoutDirty = true; }
+	public void invalidateLayout() {
+		self._layoutDirty = true;
+		self._aspectDirty = false;
+	}
+
+	/// Marks a single source item's aspect ratio dirty so layout avoids a full
+	/// rebuild in fixed mode or skips rows above the item in justified mode.
+	///
+	/// @param itemIdx source index whose aspect ratio changed
+	public void invalidateItemAspect(int itemIdx) {
+		if (self.layout == IMAGE_GRID_FIXED || self._layoutDirty) { return; }
+		if (itemIdx < 0 || itemIdx >= self._docPosByItem.length) {
+			self._layoutDirty = true;
+			self._aspectDirty = false;
+			return;
+		}
+		int pos = self._docPosByItem.get(itemIdx) - 1;
+		if (pos < 0 || pos >= self._docCount) { return; }
+		if (!self._aspectDirty) {
+			self._aspectDirty = true;
+			self._dirtyMinPos = pos;
+			self._dirtyMaxPos = pos;
+		} else {
+			if (pos < self._dirtyMinPos) { self._dirtyMinPos = pos; }
+			if (pos > self._dirtyMaxPos) { self._dirtyMaxPos = pos; }
+		}
+	}
+
+	/// Marks a batch of source item indices whose aspect ratios resolved during decode.
+	///
+	/// @param items source indices with updated aspect ratios
+	public void invalidateItemAspects(Vector<int> items) {
+		if (self.layout == IMAGE_GRID_FIXED || self._layoutDirty) { return; }
+		if (items.isEmpty()) {
+			self._layoutDirty = true;
+			self._aspectDirty = false;
+			return;
+		}
+		for (int i = 0; i < items.length; i++) {
+			self.invalidateItemAspect(items.get(i));
+		}
+	}
+
+	/// Number of full document-layout passes performed so far.
+	public int fullLayoutRebuildCount() { return self._layoutFullRebuilds; }
+
+	/// Number of incremental row-level layout passes performed so far.
+	public int incrementalLayoutRebuildCount() { return self._layoutIncrementalRebuilds; }
+
+	private int positionOfItem(int itemIdx, Vector<int> visibleOrder) {
+		if (itemIdx >= 0 && itemIdx < self._docPosByItem.length) {
+			int pos = self._docPosByItem.get(itemIdx) - 1;
+			if (pos >= 0 && pos < self._docCount && pos < visibleOrder.length && visibleOrder.get(pos) == itemIdx) {
+				return pos;
+			}
+		}
+		return -1;
+	}
+
+	private void rebuildDocInverse(Vector<int> visibleOrder, int total) {
+		int maxItem = total;
+		for (int pos = 0; pos < total; pos++) {
+			int idx = visibleOrder.get(pos);
+			if (idx >= maxItem) { maxItem = idx + 1; }
+		}
+		if (self._docPosByItem.length < maxItem) {
+			Array<int> inv = Array(maxItem);
+			self._docPosByItem = inv;
+		}
+		for (int pos = 0; pos < total; pos++) {
+			int idx = visibleOrder.get(pos);
+			if (idx >= 0) { self._docPosByItem.set(idx, pos + 1); }
+		}
+	}
+
+	/* Incrementally reflows justified rows starting at `dirtyRowStart`, shifting
+	 * downstream rows in O(remaining) or exiting early once a row boundary realigns. */
+	private void reflowJustifiedFrom(IImageGridSource source, Vector<int> visibleOrder, float viewportW, int startPos, int maxDirtyPos) {
+		int total = self._docCount;
+		if (total <= 0 || startPos < 0 || startPos >= total) { return; }
+		float pad = self.gap;
+		float innerW = viewportW - 2.0f * pad;
+		if (innerW < 40.0f) { innerW = 40.0f; }
+		float targetSize = self.targetTileSize;
+		if (targetSize < 40.0f) { targetSize = 40.0f; }
+
+		int rowStart = self._docRowStart.get(startPos);
+		if (rowStart < 0 || rowStart >= total) { rowStart = 0; }
+		float y = self._docY.get(rowStart);
+		float maxRowH = self._docMaxTileH;
+
+		while (rowStart < total) {
+			float firstAr = self.clampedAspect(source, visibleOrder.get(rowStart));
+			float sumAr = firstAr;
+			int rowEnd = rowStart + 1;
+			while (rowEnd < total) {
+				float nextAr = self.clampedAspect(source, visibleOrder.get(rowEnd));
+				int curCount = rowEnd - rowStart;
+				float usableCur = innerW - (float)(curCount - 1) * pad;
+				float usableNext = innerW - (float)curCount * pad;
+				if (usableNext < 20.0f) { break; }
+				float hWithout = usableCur / sumAr;
+				float hWith = usableNext / (sumAr + nextAr);
+				if (hWithout <= targetSize) { break; }
+				if (hWith < targetSize && (hWithout * hWith < targetSize * targetSize)) { break; }
+				sumAr += nextAr;
+				rowEnd++;
+			}
+
+			int count = rowEnd - rowStart;
+			float usableW = innerW - (float)(count - 1) * pad;
+			if (usableW < 20.0f) { usableW = 20.0f; }
+			bool isLastRow = (rowEnd == total);
+			float justifiedH = usableW / sumAr;
+			float rowH = justifiedH;
+			bool justifyFull = !isLastRow;
+			if (isLastRow && justifiedH > targetSize) {
+				rowH = targetSize;
+				justifyFull = false;
+			}
+			float singleCapH = innerW * 1.35f;
+			if (count == 1 && rowH > singleCapH) {
+				rowH = singleCapH;
+				justifyFull = false;
+			}
+			if (rowH > maxRowH) { maxRowH = rowH; }
+
+			float curX = pad;
+			for (int pos = rowStart; pos < rowEnd; pos++) {
+				float ar = self.clampedAspect(source, visibleOrder.get(pos));
+				float w = (justifyFull && pos == rowEnd - 1) ? (pad + innerW - curX) : (rowH * ar);
+				if (w < 1.0f) { w = 1.0f; }
+				self._docX.set(pos, curX);
+				self._docY.set(pos, y);
+				self._docW.set(pos, w);
+				self._docH.set(pos, rowH);
+				self._docAspect.set(pos, ar);
+				self._docRowStart.set(pos, rowStart);
+				curX += w + pad;
+			}
+			y += rowH + pad;
+			rowStart = rowEnd;
+
+			/* Once past all dirty items, if the next row starts at the exact same
+			 * cached row break, downstream row geometry is identical — shift Y only. */
+			if (rowStart < total && rowStart > maxDirtyPos && self._docRowStart.get(rowStart) == rowStart) {
+				float oldNextY = self._docY.get(rowStart);
+				float deltaY = y - oldNextY;
+				if (Math.fabs(deltaY) > 0.0001f) {
+					for (int p = rowStart; p < total; p++) {
+						self._docY.set(p, self._docY.get(p) + deltaY);
+					}
+					self._docTotalH += deltaY;
+				}
+				self._docMaxTileH = maxRowH;
+				self._layoutIncrementalRebuilds++;
+				return;
+			}
+		}
+		self._docMaxTileH = maxRowH;
+		self._docTotalH = y;
+		self._layoutIncrementalRebuilds++;
+	}
 
 	/// Installs a grid renderer before the first draw. The gallery retains
 	/// its existing viewer, overlay callbacks and coordinate system.
@@ -626,10 +800,34 @@ class ImageGrid {
 	/* Rebuild cached document-space layout only when viewport width, tile size, gap, mode, aspect, or item list changes. */
 	private void ensureLayout(IImageGridSource source, Vector<int> visibleOrder, float viewportW) {
 		int total = visibleOrder.length;
-		if (!self._layoutDirty && self._cacheOrderLen == total && self._cacheLayout == self.layout && self._cacheViewportW == viewportW && self._cacheTargetTileSize == self.targetTileSize && self._cacheGap == self.gap && self._cacheCellAspect == self.cellAspect) {
+		bool fullClean = !self._layoutDirty && self._cacheOrderLen == total && self._cacheLayout == self.layout && self._cacheViewportW == viewportW && self._cacheTargetTileSize == self.targetTileSize && self._cacheGap == self.gap && self._cacheCellAspect == self.cellAspect;
+		if (fullClean && !self._aspectDirty) {
 			return;
 		}
+		if (fullClean && self._aspectDirty) {
+			self._aspectDirty = false;
+			if (self.layout == IMAGE_GRID_FIXED || total <= 0 || viewportW <= 1.0f) { return; }
+			int minPos = self._dirtyMinPos;
+			int maxPos = self._dirtyMaxPos;
+			if (minPos < 0) { minPos = 0; }
+			if (maxPos >= total) { maxPos = total - 1; }
+			bool anyChanged = false;
+			for (int p = minPos; p <= maxPos; p++) {
+				float ar = self.clampedAspect(source, visibleOrder.get(p));
+				if (Math.fabs(ar - self._docAspect.get(p)) > 0.0005f) {
+					anyChanged = true;
+					break;
+				}
+			}
+			if (!anyChanged) { return; }
+			if (self.layout == IMAGE_GRID_JUSTIFIED) {
+				self.reflowJustifiedFrom(source, visibleOrder, viewportW, minPos, maxPos);
+				return;
+			}
+			/* Masonry depends on shortest-column placement; fall through to rebuild. */
+		}
 		self._layoutDirty = false;
+		self._aspectDirty = false;
 		self._cacheOrderLen = total;
 		self._cacheLayout = self.layout;
 		self._cacheViewportW = viewportW;
@@ -642,13 +840,17 @@ class ImageGrid {
 			self._docTotalH = 0.0f;
 			return;
 		}
+		self._layoutFullRebuilds++;
 
 		if (self._docX.length < total) {
 			Array<float> nx = Array(total); self._docX = nx;
 			Array<float> ny = Array(total); self._docY = ny;
 			Array<float> nw = Array(total); self._docW = nw;
 			Array<float> nh = Array(total); self._docH = nh;
+			Array<float> na = Array(total); self._docAspect = na;
+			Array<int> nr = Array(total); self._docRowStart = nr;
 		}
+		self.rebuildDocInverse(visibleOrder, total);
 
 		float pad = self.gap;
 		float innerW = viewportW - 2.0f * pad;
@@ -710,6 +912,8 @@ class ImageGrid {
 				self._docY.set(pos, minY);
 				self._docW.set(pos, w);
 				self._docH.set(pos, tileH);
+				self._docAspect.set(pos, ar);
+				self._docRowStart.set(pos, pos);
 				float nextH = minY + tileH + pad;
 				colHeights.set(bestCol, nextH);
 				if (nextH > maxH) { maxH = nextH; }
@@ -767,6 +971,8 @@ class ImageGrid {
 					self._docY.set(pos, y);
 					self._docW.set(pos, w);
 					self._docH.set(pos, rowH);
+					self._docAspect.set(pos, ar);
+					self._docRowStart.set(pos, rowStart);
 					curX += w + pad;
 				}
 				y += rowH + pad;
@@ -795,10 +1001,9 @@ class ImageGrid {
 		if (maxY < 0.0f) { maxY = 0.0f; }
 		if (self.scrollY > maxY) { self.scrollY = maxY; }
 		if (self.scrollY < 0.0f) { self.scrollY = 0.0f; }
-		for (int pos = 0; pos < self._docCount; pos++) {
-			if (visibleOrder.get(pos) == itemIdx) {
-				return ImageGridTileRect(itemIdx, self._docX.get(pos), self._docY.get(pos) - self.scrollY, self._docW.get(pos), self._docH.get(pos));
-			}
+		int pos = self.positionOfItem(itemIdx, visibleOrder);
+		if (pos >= 0) {
+			return ImageGridTileRect(itemIdx, self._docX.get(pos), self._docY.get(pos) - self.scrollY, self._docW.get(pos), self._docH.get(pos));
 		}
 		return null;
 	}
@@ -817,17 +1022,15 @@ class ImageGrid {
 			return;
 		}
 		self.ensureLayout(source, visibleOrder, viewportW);
-		for (int pos = 0; pos < self._docCount; pos++) {
-			if (visibleOrder.get(pos) == itemIdx) {
-				float top = self._docY.get(pos);
-				float bot = top + self._docH.get(pos);
-				float margin = self.gap * 2.0f;
-				if (top < self.scrollY) {
-					self.scrollY = top - margin;
-				} else if (bot > self.scrollY + viewportH) {
-					self.scrollY = bot - viewportH + margin;
-				}
-				break;
+		int pos = self.positionOfItem(itemIdx, visibleOrder);
+		if (pos >= 0) {
+			float top = self._docY.get(pos);
+			float bot = top + self._docH.get(pos);
+			float margin = self.gap * 2.0f;
+			if (top < self.scrollY) {
+				self.scrollY = top - margin;
+			} else if (bot > self.scrollY + viewportH) {
+				self.scrollY = bot - viewportH + margin;
 			}
 		}
 		float maxY = self._docTotalH - viewportH;
@@ -849,12 +1052,10 @@ class ImageGrid {
 			return;
 		}
 		self.ensureLayout(source, visibleOrder, viewportW);
-		for (int pos = 0; pos < self._docCount; pos++) {
-			if (visibleOrder.get(pos) == itemIdx) {
-				float centerDocY = self._docY.get(pos) + self._docH.get(pos) * 0.5f;
-				self.scrollY = centerDocY - targetScreenY;
-				break;
-			}
+		int pos = self.positionOfItem(itemIdx, visibleOrder);
+		if (pos >= 0) {
+			float centerDocY = self._docY.get(pos) + self._docH.get(pos) * 0.5f;
+			self.scrollY = centerDocY - targetScreenY;
 		}
 		float maxY = self._docTotalH - viewportH;
 		if (maxY < 0.0f) { maxY = 0.0f; }

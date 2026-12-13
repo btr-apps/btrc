@@ -1380,9 +1380,7 @@ class UIForEachRecycledSlot {
 	public bool everBound = false;
 
 	/// Wraps recycled row container `container`.
-	public UIForEachRecycledSlot(IStack container) {
-		self.container = container;
-	}
+	public UIForEachRecycledSlot(IStack container) { self.container = container; }
 }
 
 /// `IRecycledRows` adapter backing virtualized `UIForEach` lists with O(visible) native row slots.
@@ -1446,8 +1444,7 @@ class UIForEachRecycledRows implements IRecycledRows {
 	}
 
 	/// Binds recycled slot `slot` to logical item `index`.
-	@ui
-	public void bind(IView slot, int kind, int index) {
+	@ui public void bind(IView slot, int kind, int index) {
 		var entry = self.slotFor(slot);
 		if (entry == null) { return; }
 		Vector<string> items = self._itemsCell.peek();
@@ -1473,8 +1470,7 @@ class UIForEachRecycledRows implements IRecycledRows {
 	}
 
 	/// Releases the currently bound item in recycled slot `slot`.
-	@ui
-	public void unbind(IView slot, int kind, int index) {
+	@ui public void unbind(IView slot, int kind, int index) {
 		var entry = self.slotFor(slot);
 		if (entry != null) { self.clearSlot(entry); }
 	}
@@ -1562,9 +1558,7 @@ class UIForEach implements IUINode {
 	}
 
 	/// Reports whether this list mounts through `RecycledViewList`.
-	public bool isVirtualized() {
-		return self._virtualized || (!self._horizontal && self._itemsCell.peek().length > UI_FOREACH_VIRTUALIZE_THRESHOLD);
-	}
+	public bool isVirtualized() { return self._virtualized || (!self._horizontal && self._itemsCell.peek().length > UI_FOREACH_VIRTUALIZE_THRESHOLD); }
 
 	/// Assigns a lookup ID retrievable from `MountedWindow.viewById`.
 	public UIForEach id(string value) { self._style.setId(value); return self; }

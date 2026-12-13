@@ -67,8 +67,7 @@ class PrefabWatcher implements IUIDisposable {
 	/// @param path filesystem path to a `.prefab.toml` file
 	/// @returns the compiled prefab name
 	/// @throws when the initial file cannot be read, parsed, or compiled
-	@blocking(io)
-	public string watch(string path) {
+	@blocking(io) public string watch(string path) {
 		int existing = self.indexOfPath(path);
 		string text = FileSystem.readText(path);
 		var status = FileSystem.stat(path);
@@ -90,8 +89,7 @@ class PrefabWatcher implements IUIDisposable {
 	/// @param directory directory containing `.prefab.toml` files
 	/// @param latencyMs coalescing latency hint for the OS watcher
 	/// @returns number of `.prefab.toml` files loaded
-	@blocking(io)
-	public int watchDirectory(string directory, int latencyMs = 50) {
+	@blocking(io) public int watchDirectory(string directory, int latencyMs = 50) {
 		if (!self._directories.contains(directory)) {
 			self._directories.push(directory);
 			if (FileWatcher.supported()) {
@@ -116,8 +114,7 @@ class PrefabWatcher implements IUIDisposable {
 	/// @returns watched file count
 	public int watchedCount() { return self._files.length; }
 
-	@blocking(io)
-	private bool reloadEntry(WatchedPrefabFile entry) {
+	@blocking(io) private bool reloadEntry(WatchedPrefabFile entry) {
 		if (!FileSystem.exists(entry.path)) { return false; }
 		string text = FileSystem.readText(entry.path);
 		if (text == entry.lastText) { return false; }
@@ -154,8 +151,7 @@ class PrefabWatcher implements IUIDisposable {
 	///
 	/// @param timeoutMs non-blocking by default (`0`); maximum wait for OS watcher events
 	/// @returns number of `.prefab.toml` files successfully reloaded on this poll
-	@blocking(io)
-	public int poll(int timeoutMs = 0) {
+	@blocking(io) public int poll(int timeoutMs = 0) {
 		for watcher in self._watchers {
 			if (watcher.isOpen()) { (void)watcher.poll(timeoutMs); }
 		}

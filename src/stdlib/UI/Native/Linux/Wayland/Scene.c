@@ -197,9 +197,13 @@ void btrcWaylandSceneDamageControl(BtrcShimWindow *window, unsigned id) {
     window->sceneDirty = true;
 }
 
+void btrcWaylandControlDamaged(BtrcShimControl *control) {
+    for (BtrcShimWindow *w = btrcWaylandPlatformWindows(); w; w = w->next) { damageControl(w, control); }
+}
+
 void btrcWaylandControlChanged(BtrcShimControl *control) {
     btrcWaylandAccessibilityChanged();
-    for (BtrcShimWindow *w = btrcWaylandPlatformWindows(); w; w = w->next) { damageControl(w, control); }
+    btrcWaylandControlDamaged(control);
 }
 
 static BtrcShimControl *createControl(enum ControlType type, unsigned id) {
@@ -532,26 +536,24 @@ void btrcShimSliderSet(BtrcShimControl *control, double minimum, double maximum,
 
 void btrcShimSliderSetAccentColor(BtrcShimControl *control, bool custom, int red, int green, int blue, int alpha) {
     if (!control || control->type != SLIDER) { return; }
+    const unsigned char color[4] = {(unsigned char)red, (unsigned char)green, (unsigned char)blue, (unsigned char)alpha};
+    if (control->slider.hasAccent == custom && (!custom || !memcmp(control->slider.accent, color, 4))) { return; }
     control->slider.hasAccent = custom;
     if (custom) {
-        control->slider.accent[0] = (unsigned char)red;
-        control->slider.accent[1] = (unsigned char)green;
-        control->slider.accent[2] = (unsigned char)blue;
-        control->slider.accent[3] = (unsigned char)alpha;
+        memcpy(control->slider.accent, color, 4);
     }
-    btrcWaylandControlChanged(control);
+    btrcWaylandControlDamaged(control);
 }
 
 void btrcShimSliderSetTrackColor(BtrcShimControl *control, bool custom, int red, int green, int blue, int alpha) {
     if (!control || control->type != SLIDER) { return; }
+    const unsigned char color[4] = {(unsigned char)red, (unsigned char)green, (unsigned char)blue, (unsigned char)alpha};
+    if (control->slider.hasTrack == custom && (!custom || !memcmp(control->slider.track, color, 4))) { return; }
     control->slider.hasTrack = custom;
     if (custom) {
-        control->slider.track[0] = (unsigned char)red;
-        control->slider.track[1] = (unsigned char)green;
-        control->slider.track[2] = (unsigned char)blue;
-        control->slider.track[3] = (unsigned char)alpha;
+        memcpy(control->slider.track, color, 4);
     }
-    btrcWaylandControlChanged(control);
+    btrcWaylandControlDamaged(control);
 }
 
 BtrcShimControl *btrcShimScrollbarCreate(unsigned id, bool vertical) {
@@ -577,8 +579,10 @@ BtrcShimControl *btrcShimFillCreate(unsigned id) { return createControl(FILL, id
 BtrcShimControl *btrcWaylandMaterialCreate(unsigned id) { return createControl(MATERIAL, id); }
 
 void btrcWaylandMaterialSetRadius(BtrcShimControl *material, double radius) {
-    material->radius = radius > 0 ? radius : 0;
-    btrcWaylandControlChanged(material);
+    double clamped = radius > 0 ? radius : 0;
+    if (material->radius == clamped) { return; }
+    material->radius = clamped;
+    btrcWaylandControlDamaged(material);
 }
 
 /* The rectangles of the window's content, in whole points, that the
@@ -644,7 +648,7 @@ void btrcShimFillSet(BtrcShimControl *fill, int red, int green, int blue, int al
     fill->color[2] = (unsigned char)blue;
     fill->color[3] = (unsigned char)alpha;
     fill->radius = radius;
-    btrcWaylandControlChanged(fill);
+    btrcWaylandControlDamaged(fill);
 }
 
 void btrcShimFillSetBorder(BtrcShimControl *fill, int red, int green, int blue, int alpha, double width) {
@@ -656,7 +660,7 @@ void btrcShimFillSetBorder(BtrcShimControl *fill, int red, int green, int blue, 
     fill->borderColor[2] = (unsigned char)blue;
     fill->borderColor[3] = (unsigned char)alpha;
     fill->borderWidth = width > 0.0 ? width : 0.0;
-    btrcWaylandControlChanged(fill);
+    btrcWaylandControlDamaged(fill);
 }
 
 BtrcShimControl *btrcShimPictureCreate(unsigned id) { return createControl(PICTURE, id); }
@@ -723,7 +727,7 @@ void btrcWaylandPictureStorage(BtrcShimControl *picture, unsigned char *pixels, 
     picture->layout = layout;
     picture->imageOwner = owner;
     picture->releaseImage = release;
-    btrcWaylandAccessibilityChanged();
+    if (resized) { btrcWaylandAccessibilityChanged(); }
     if (pixels) { damagePicture(picture, damage); }
 }
 

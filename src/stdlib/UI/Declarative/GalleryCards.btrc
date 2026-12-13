@@ -104,8 +104,7 @@ class GallerySelection implements IWindowKeyHandler, IViewPointerHandler {
 	///
 	/// @param index source index whose cached thumbnail changed
 	/// @returns false when the requested card is no longer resident
-	@ui
-	public bool refreshCover(int index) {
+	@ui public bool refreshCover(int index) {
 		var host = self._host;
 		return host != null && host.refreshCover(index);
 	}
@@ -126,8 +125,7 @@ class GallerySelection implements IWindowKeyHandler, IViewPointerHandler {
 	///
 	/// @param event native keyboard event
 	/// @returns whether the gallery handled the key
-	@ui
-	public bool key(AppKeyboardEvent event) {
+	@ui public bool key(AppKeyboardEvent event) {
 		var host = self._host;
 		return host != null && host.handleKey(event);
 	}
@@ -136,8 +134,7 @@ class GallerySelection implements IWindowKeyHandler, IViewPointerHandler {
 	///
 	/// @param event native pointer event
 	/// @returns whether the gallery handled the event
-	@ui
-	public bool pointer(AppPointerEvent event) {
+	@ui public bool pointer(AppPointerEvent event) {
 		var host = self._host;
 		return host != null && host.handlePointer(event);
 	}
@@ -146,8 +143,7 @@ class GallerySelection implements IWindowKeyHandler, IViewPointerHandler {
 	///
 	/// @param index source index
 	/// @returns false for an invalid index or an unmounted gallery
-	@ui
-	public bool select(int index) {
+	@ui public bool select(int index) {
 		var host = self._host;
 		if (host == null || index < -1 || index >= host.count()) { return false; }
 		int previous = self._index;
@@ -160,8 +156,7 @@ class GallerySelection implements IWindowKeyHandler, IViewPointerHandler {
 	/// Activates the selected item if it is still in the source.
 	///
 	/// @returns whether an action ran
-	@ui
-	public bool activate() {
+	@ui public bool activate() {
 		var host = self._host;
 		if (host == null || self._index < 0 || self._index >= host.count()) { return false; }
 		self._actions.activate(self._index);
@@ -169,8 +164,7 @@ class GallerySelection implements IWindowKeyHandler, IViewPointerHandler {
 	}
 
 	/// Rechecks the visible titles after an indexed source changes.
-	@ui
-	public void reload() {
+	@ui public void reload() {
 		var host = self._host;
 		if (host == null) { return; }
 		host.onStateChanged();
@@ -431,8 +425,7 @@ class GalleryCards implements IPrefabSource, IPrefabPlacement, IScrollControlEve
 	///
 	/// @param index source index of a completed thumbnail
 	/// @returns whether a matching live card exists
-	@ui
-	public bool refreshCover(int index) {
+	@ui public bool refreshCover(int index) {
 		var rows = self._rows;
 		var covers = self._covers;
 		if (self._disposed || self._queued || rows == null || covers == null || index < 0 || index >= self.count() || !self._scroll.isOpen()) { return false; }
@@ -468,8 +461,7 @@ class GalleryCards implements IPrefabSource, IPrefabPlacement, IScrollControlEve
 	///
 	/// @param event native pointer event
 	/// @returns whether the gallery consumed the event
-	@ui
-	public bool handlePointer(AppPointerEvent event) {
+	@ui public bool handlePointer(AppPointerEvent event) {
 		var selection = self._selection;
 		if (selection == null || self._disposed || self._queued || !self._scroll.interactionState().effectiveEligible) { return false; }
 		if (event.action == APP_POINTER_CANCELLED || event.action == APP_POINTER_DRAGGED) {
@@ -497,8 +489,7 @@ class GalleryCards implements IPrefabSource, IPrefabPlacement, IScrollControlEve
 	///
 	/// @param event context menu request
 	/// @returns whether the registered handler accepted the request
-	@ui
-	public bool contextAction(AppContextActionEvent event) {
+	@ui public bool contextAction(AppContextActionEvent event) {
 		var handler = self._contextHandler;
 		if (self._disposed || self._queued || handler == null) { return false; }
 		self._pressed = -1;
@@ -514,8 +505,7 @@ class GalleryCards implements IPrefabSource, IPrefabPlacement, IScrollControlEve
 	///
 	/// @param event native keyboard event
 	/// @returns whether the gallery handled the key
-	@ui
-	public bool handleKey(AppKeyboardEvent event) {
+	@ui public bool handleKey(AppKeyboardEvent event) {
 		var selection = self._selection;
 		if (selection == null || self._disposed || event.action == APP_KEY_RELEASED || event.textEditing || event.modifiers.primary() || event.modifiers.alt || !self._scroll.interactionState().effectiveEligible) { return false; }
 		if (event.key == APP_KEY_ENTER) { return event.action == APP_KEY_PRESSED && selection.activate(); }
@@ -587,8 +577,7 @@ class GalleryCards implements IPrefabSource, IPrefabPlacement, IScrollControlEve
 	}
 
 	/// Grows the ring outside native event dispatch after a size change.
-	@ui
-	public void run() {
+	@ui public void run() {
 		self._queued = false;
 		self.refresh(true);
 	}
@@ -596,8 +585,7 @@ class GalleryCards implements IPrefabSource, IPrefabPlacement, IScrollControlEve
 	/// Advances the existing ring during native scrolling.
 	///
 	/// @param event updated offset
-	@ui
-	public void scrollEvent(ScrollControlEvent event) {
+	@ui public void scrollEvent(ScrollControlEvent event) {
 		if (!self._arranging) { self.update(event.offset.y); }
 	}
 

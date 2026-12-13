@@ -259,7 +259,6 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	public int dematerializations = 0;
 	/// Number of currently materialized lazy `native = "focus"`/`"hover"` controls.
 	public int activeMaterializedCount = 0;
-
 	private IPrefabSource _source;
 	private IPrefabSlots? _slots;
 	private IPrefabPlacement? _placement = null;
@@ -511,9 +510,7 @@ class PrefabCollection implements IUIPrefabListener, IUIDisposable {
 	/// Sets the selected row key (`-1` clears selection), preserved across hot-reloads and exposed in accessibility.
 	///
 	/// @param key stable row key, or -1
-	public void setSelectedRow(long long key) {
-		self.selectedRowKey = key;
-	}
+	public void setSelectedRow(long long key) { self.selectedRowKey = key; }
 
 	/// Reports whether control `node` in row `index` is currently materialized as a native control.
 	///

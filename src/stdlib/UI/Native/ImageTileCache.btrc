@@ -111,8 +111,7 @@ class ImageVisibleOrder {
 
 	/// @param item source index
 	/// @returns its position in the indexed prefix, or -1 when absent
-	@alloc(none)
-	public int positionOf(int item) {
+	@alloc(none) public int positionOf(int item) {
 		if (item < 0 || item >= self._count) { return -1; }
 		int pos = self._positions[item] - 1;
 		return pos >= 0 && pos < self._indexed && self._items.getOrDefault(pos, -1) == item ? pos : -1;
@@ -951,6 +950,7 @@ class ImageTileStreamer {
 	private int _stripFirst = -1;
 	private int _stripEnd = -1;
 	private Map<int, int>? _positions = null;
+	private ImageVisibleOrder? _preparedOrder = null;
 	private bool _closed = true;
 	private bool _joinPending = false;
 	private Vector<ImageTileRequest> _spareRequests = [];
@@ -984,6 +984,8 @@ class ImageTileStreamer {
 	public int totalCancelledGenerations;
 	/// Tracks changes to source aspect ratios discovered during decode.
 	public bool aspectRatiosUpdated;
+	/// Preallocated list of item indices whose aspect ratio resolved during the last `drainUploads` call.
+	public Vector<int> updatedAspectItems = [];
 
 	/// Connects background decode workers to the GPU atlases and preview cache with a bounded number of jobs in flight.
 	public ImageTileStreamer(IImageGridSource source, ImageMicroAtlas microAtlas, ImageThumbnailAtlas thumbnailAtlas, ImagePreviewCache previewCache, int workerCount = 4, int maxInFlight = 24) {
@@ -1000,6 +1002,8 @@ class ImageTileStreamer {
 		self.totalDroppedStale = 0;
 		self.totalCancelledGenerations = 0;
 		self.aspectRatiosUpdated = false;
+		self.updatedAspectItems = [];
+		self.updatedAspectItems.reserve(64);
 
 		int workers = workerCount < 1 ? 1 : (workerCount > 8 ? 8 : workerCount);
 		int count = self._maxInFlight + 4;
@@ -1255,6 +1259,7 @@ class ImageTileStreamer {
 		self._scrollGeneration++;
 		self._viewportCenterIndex = newCenterIndex;
 		self._positions = null;
+		self._preparedOrder = null;
 		self._first = -1;
 		self._end = -1;
 		self.clearViewportQueue();
@@ -1268,13 +1273,15 @@ class ImageTileStreamer {
 	/// overlap, drop stale requests and refill nearest to the leading edge.
 	///
 	/// @param order visible position to source index
-	/// @param positions inverse map for the same order
+	/// @param positions inverse map for the same order (used when `prepared` is null)
 	/// @param first first visible position
 	/// @param end position after the last visible item
 	/// @param velocity scroll speed in viewports per second
-	public void requestWindow(Vector<int> order, Map<int, int> positions, int first, int end, double velocity) {
+	/// @param prepared optional dense `ImageVisibleOrder` replacing hash-map lookups
+	public void requestWindow(Vector<int> order, Map<int, int> positions, int first, int end, double velocity, ImageVisibleOrder? prepared = null) {
 		if (self._closed || first < 0 || end <= first || end > order.length) { return; }
 		self._positions = positions;
+		self._preparedOrder = prepared;
 		int direction = velocity < -0.01 ? -1 : (velocity > 0.01 ? 1 : self._direction);
 		int visible = end - first;
 		int span = visible > self._maxInFlight ? self._maxInFlight : visible;
@@ -1294,7 +1301,7 @@ class ImageTileStreamer {
 			self.clearViewportQueue();
 			for work in self._handler.jobs {
 				if (work.itemIndex < 0 || (work.lane != 1 && work.lane != 2)) { continue; }
-				int pos = positions.getOrDefault(work.itemIndex, -1);
+				int pos = prepared != null ? prepared.positionOf(work.itemIndex) : positions.getOrDefault(work.itemIndex, -1);
 				if (pos < low || pos >= high) { self.retireWork(work); continue; }
 				if (work.generation != self._scrollGeneration - 1ULL) { continue; }
 				work.generation = self._scrollGeneration;
@@ -1444,9 +1451,15 @@ class ImageTileStreamer {
 		TaskPriority priority = req.lane == 1 ? TASK_VISIBLE : (req.lane == 2 ? TASK_PREFETCH : TASK_IDLE);
 		if (req.lane == 0) { priority = req.itemIndex == self._previewCache.activeItem() ? TASK_INTERACTIVE : TASK_NEAR; }
 		double score = (double)work.ticket;
+		var prepared = self._preparedOrder;
 		var positions = self._positions;
-		if (positions != null && (req.lane == 1 || req.lane == 2)) {
-			int pos = positions.getOrDefault(req.itemIndex, -1);
+		if ((prepared != null || positions != null) && (req.lane == 1 || req.lane == 2)) {
+			int pos = -1;
+			if (prepared != null) {
+				pos = prepared.positionOf(req.itemIndex);
+			} else if (positions != null) {
+				pos = positions.getOrDefault(req.itemIndex, -1);
+			}
 			if (pos >= self._first && pos < self._end) {
 				score = (double)(self._direction < 0 ? pos - self._first : self._end - 1 - pos);
 			} else if (pos >= 0) {
@@ -1546,6 +1559,7 @@ class ImageTileStreamer {
 	/// @param allowHoverPreviews whether previews requested by hover are eligible for upload
 	public int drainUploads(float budgetMs = 1.5f, bool allowHoverPreviews = true) {
 		self.aspectRatiosUpdated = false;
+		self.updatedAspectItems.clear();
 		if (self._closed || (self._inFlight == 0 && self.pendingUploadCount() == 0)) { return 0; }
 		var frameClock = self._uploadTimer;
 		frameClock.start();
@@ -1576,6 +1590,7 @@ class ImageTileStreamer {
 				if (Math.fabs(curAr - done.decodedAspect) > 0.005f) {
 					self._source.onAspectRatioResolved(done.itemIndex, done.decodedAspect);
 					self.aspectRatiosUpdated = true;
+					self.updatedAspectItems.push(done.itemIndex);
 				}
 			}
 			if ((done.lane == 1 || done.lane == 2) && done.generation != self._scrollGeneration) {
@@ -1670,6 +1685,7 @@ class ImageTileStreamer {
 		self._first = -1;
 		self._end = -1;
 		self._positions = null;
+		self._preparedOrder = null;
 		self.clearViewportQueue();
 		while (self._lane0.length > 0) { self._spareRequests.push(self._lane0.pop()); }
 		while (self._lane3.length > 0) { self._spareRequests.push(self._lane3.pop()); }

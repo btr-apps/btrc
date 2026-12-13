@@ -13,6 +13,13 @@ import Library.UI.Native.MacOS.MacOSView;
  * child views to the same rounded outline. Child owners outlive attachment. */
 class MacOSPanelLayout implements IMacOSContainerLayout {
 	private NSBox? _box;
+	private bool _hasFill = false;
+	private int _fillPacked = 0;
+	private bool _hasCornerRadius = false;
+	private double _cornerRadius = 0.0;
+	private bool _hasBorder = false;
+	private int _borderPacked = 0;
+	private double _borderWidth = 0.0;
 
 	public MacOSPanelLayout(RGBA fill, double radius) {
 		if (!NSThread.isMainThread()) { throw "Native panels require the main thread"; }
@@ -55,25 +62,37 @@ class MacOSPanelLayout implements IMacOSContainerLayout {
 
 	public void setFill(RGBA fill) {
 		if (fill == null) { throw "Native panel fill is missing"; }
+		int packed = ((fill.red & 255) << 24) | ((fill.green & 255) << 16) | ((fill.blue & 255) << 8) | (fill.alpha & 255);
+		if (self._hasFill && packed == self._fillPacked) { return; }
 		self.control().setFillColor(NSColor.colorWithSRGBRed((double)fill.red / 255.0, (double)fill.green / 255.0, (double)fill.blue / 255.0, (double)fill.alpha / 255.0));
+		self._fillPacked = packed;
+		self._hasFill = true;
 	}
 
 	public void setCornerRadius(double radius) {
 		if (!Math.isFinite(radius) || radius < 0.0 || radius > 4096.0) { throw "Invalid native panel corner radius"; }
+		if (self._hasCornerRadius && radius == self._cornerRadius) { return; }
 		var box = self.control();
 		var layer = self.nativeView().layer();
 		if (layer == null) { throw "Native panel has no backing layer"; }
 		box.setCornerRadius(radius);
 		layer.setCornerRadius(radius);
 		layer.setMasksToBounds(true);
+		self._cornerRadius = radius;
+		self._hasCornerRadius = true;
 	}
 
 	public void setBorder(RGBA color, double width) {
 		if (color == null) { throw "Native panel border color is missing"; }
 		if (!Math.isFinite(width) || width < 0.0 || width > 128.0) { throw "Invalid native panel border width"; }
+		int packed = ((color.red & 255) << 24) | ((color.green & 255) << 16) | ((color.blue & 255) << 8) | (color.alpha & 255);
+		if (self._hasBorder && packed == self._borderPacked && width == self._borderWidth) { return; }
 		var box = self.control();
 		box.setBorderColor(NSColor.colorWithSRGBRed((double)color.red / 255.0, (double)color.green / 255.0, (double)color.blue / 255.0, (double)color.alpha / 255.0));
 		box.setBorderWidth(width);
+		self._borderPacked = packed;
+		self._borderWidth = width;
+		self._hasBorder = true;
 	}
 
 	public void close() { self._box = null; }
@@ -159,6 +178,7 @@ class MacOSPanel implements IPanel, IMacOSView {
 
 	public void setDarkAppearance(bool dark) {
 		self.stateNode().requireMutation(); var view = self.nativeView();
+		if (self._hasCustomAppearance && self._darkAppearance == dark) { return; }
 		var appearance = NSAppearance.appearanceNamed(dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua);
 		if (appearance == null) { throw "Native view appearance is unavailable"; }
 		view.setAppearance(appearance);
@@ -168,7 +188,9 @@ class MacOSPanel implements IPanel, IMacOSView {
 
 	public void inheritAppearance() {
 		self.stateNode().requireMutation();
-		self.nativeView().setAppearance(null);
+		var view = self.nativeView();
+		if (!self._hasCustomAppearance) { return; }
+		view.setAppearance(null);
 		self._darkAppearance = false;
 		self._hasCustomAppearance = false;
 	}

@@ -140,8 +140,7 @@ class UIPresentations {
 	///
 	/// @param content what the surface draws
 	/// @returns the surface
-	@ui(allowBlocking)
-	class UISurface surface(IUISurfaceContent content) {
+	@ui(allowBlocking) class UISurface surface(IUISurfaceContent content) {
 		var fonts = UIPresentations.fonts();
 		UIPresentations.startLoading(true);
 		return UISurface(content, fonts);
@@ -190,8 +189,7 @@ class UIPresentations {
 
 	/* Where no background work runs, a browser's one thread, the first
 	 * themed surface reads and unpacks the fonts itself. */
-	@ui(allowBlocking)
-	private class void loadNow(UIFontLoad load) {
+	@ui(allowBlocking) private class void loadNow(UIFontLoad load) {
 		load.run();
 		load.onComplete();
 	}
@@ -242,8 +240,7 @@ class UIFontLoad implements IBackgroundWork, IBackgroundCompletion {
 	public UIFontLoad(string path) { self._path = path; }
 
 	/// Reads and unpacks the font, on a worker thread.
-	@blocking(io, compute)
-	public void run() {
+	@blocking(io, compute) public void run() {
 		try {
 			self._loaded = UIFontSet(self._path);
 		} catch (string error) {

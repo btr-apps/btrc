@@ -1,0 +1,158 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.GPU.GPUDevice;
+import Library.GPU.GPUTexture;
+import Library.Media.Image.Pixels;
+import Library.Media.Image;
+import Library.Testing.Expect;
+import Library.UI.Declarative;
+import Library.UI.Native;
+import Library.UI.Native.ImageGrid;
+import Library.UI.Native.ImageTileCache;
+import Library.UI.Theme.ThemeTokens;
+
+class MutableAspectSource implements IImageGridSource {
+	public Array<float> aspects;
+	public int count;
+
+	public MutableAspectSource(int count) {
+		self.count = count;
+		Array<float> arr = Array(count);
+		for (int i = 0; i < count; i++) {
+			float ar = (i % 3 == 0) ? 1.5f : ((i % 3 == 1) ? 0.75f : 1.33f);
+			arr.set(i, ar);
+		}
+		self.aspects = arr;
+	}
+
+	public int itemCount() { return self.count; }
+
+	public float itemAspectRatio(int itemIndex) { return (itemIndex >= 0 && itemIndex < self.count) ? self.aspects.get(itemIndex) : 1.0f; }
+
+	public bool itemHasKnownAspectRatio(int itemIndex) {
+		(void)itemIndex;
+		return true;
+	}
+
+	public void onAspectRatioResolved(int itemIndex, float aspectRatio) {
+		if (itemIndex >= 0 && itemIndex < self.count) { self.aspects.set(itemIndex, aspectRatio); }
+	}
+
+	public bool itemFlagged(int itemIndex) {
+		(void)itemIndex;
+		return false;
+	}
+
+	public bool itemDimmed(int itemIndex) {
+		(void)itemIndex;
+		return false;
+	}
+
+	@blocking(io, gpuWait, threadWait, compute, spawn) public Image decodeItem(int itemIndex, int maxEdge) {
+		(void)itemIndex;
+		(void)maxEdge;
+		return Image.empty();
+	}
+}
+
+int main() {
+	/* 1. ImageGrid O(1) lookup + incremental justified/fixed aspect invalidation at 20k scale. */
+	GPUDevice device = GPUDevice.openHeadless();
+	try {
+		int n = 20000;
+		var source = MutableAspectSource(n);
+		Vector<int> order = [];
+		order.reserve(n);
+		/* Reverse-shuffled permutation so itemIdx != pos everywhere. */
+		for (int pos = 0; pos < n; pos++) {
+			order.push(n - 1 - pos);
+		}
+
+		var grid = ImageGrid.createForFormat(device, GPU_FORMAT_BGRA8_UNORM, 512);
+		try {
+			grid.setLayout(IMAGE_GRID_JUSTIFIED);
+			grid.setTargetTileSize(180.0f);
+			grid.setGap(6.0f);
+
+			/* Initial full build */
+			float vw = 1280.0f;
+			float vh = 800.0f;
+			int targetItem = 4999; /* pos = 15000 */
+			ImageGridTileRect? r0 = grid.screenRectForItem(targetItem, source, order, vw, vh);
+			Expect.isTrue(r0 != null, "screenRectForItem finds shuffled item");
+			Expect.isTrue(grid.fullLayoutRebuildCount() == 1, "initial full rebuild == 1");
+			Expect.isTrue(grid.incrementalLayoutRebuildCount() == 0, "initial incremental == 0");
+
+			/* O(1) scrollItemIntoView + anchorItemAtY */
+			grid.scrollItemIntoView(targetItem, source, order, vw, vh);
+			Expect.isTrue(grid.scrollY > 0.0f, "scrollItemIntoView scrolled down to item 15000");
+			grid.anchorItemAtY(targetItem, 400.0f, source, order, vw, vh);
+			ImageGridTileRect? anchored = grid.screenRectForItem(targetItem, source, order, vw, vh);
+			Expect.isTrue(anchored != null && Math.fabs((anchored.y + anchored.height * 0.5f) - 400.0f) < 1.0f, "anchorItemAtY centers item at 400px");
+
+			/* Single-item aspect update at pos=15000: MUST use incremental rebuild, NOT full rebuild! */
+			source.onAspectRatioResolved(targetItem, 2.2f);
+			grid.invalidateItemAspect(targetItem);
+			ImageGridTileRect? incBefore = grid.screenRectForItem(n - 1, source, order, vw, vh); /* pos 0 */
+			ImageGridTileRect? incTarget = grid.screenRectForItem(targetItem, source, order, vw, vh);
+			ImageGridTileRect? incAfter = grid.screenRectForItem(100, source, order, vw, vh); /* pos 19899 */
+			Expect.isTrue(grid.fullLayoutRebuildCount() == 1, "incremental justified update did NOT trigger full rebuild");
+			Expect.isTrue(grid.incrementalLayoutRebuildCount() == 1, "incremental justified rebuild ran once");
+
+			/* Compare pixel-for-pixel against a forced full rebuild. */
+			float savedScroll = grid.scrollY;
+			grid.invalidateLayout();
+			ImageGridTileRect? fullBefore = grid.screenRectForItem(n - 1, source, order, vw, vh);
+			ImageGridTileRect? fullTarget = grid.screenRectForItem(targetItem, source, order, vw, vh);
+			ImageGridTileRect? fullAfter = grid.screenRectForItem(100, source, order, vw, vh);
+			Expect.isTrue(grid.fullLayoutRebuildCount() == 2, "forced full rebuild counted");
+			Expect.isTrue(incBefore != null && fullBefore != null && Math.fabs(incBefore.y - fullBefore.y) < 0.01f && Math.fabs(incBefore.width - fullBefore.width) < 0.01f, "row before dirty matches full rebuild");
+			Expect.isTrue(incTarget != null && fullTarget != null && Math.fabs(incTarget.y - fullTarget.y) < 0.01f && Math.fabs(incTarget.width - fullTarget.width) < 0.01f, "dirty row matches full rebuild");
+			Expect.isTrue(incAfter != null && fullAfter != null && Math.fabs(incAfter.y - fullAfter.y) < 0.01f && Math.fabs(incAfter.width - fullAfter.width) < 0.01f, "row after dirty matches full rebuild");
+			(void)savedScroll;
+
+			/* Fixed-aspect mode: aspect update is an O(1) no-op (zero rebuilds). */
+			grid.setLayout(IMAGE_GRID_FIXED);
+			grid.screenRectForItem(targetItem, source, order, vw, vh);
+			int fullBeforeFixed = grid.fullLayoutRebuildCount();
+			int incBeforeFixed = grid.incrementalLayoutRebuildCount();
+			source.onAspectRatioResolved(targetItem, 0.5f);
+			grid.invalidateItemAspect(targetItem);
+			grid.screenRectForItem(targetItem, source, order, vw, vh);
+			Expect.isTrue(grid.fullLayoutRebuildCount() == fullBeforeFixed && grid.incrementalLayoutRebuildCount() == incBeforeFixed, "IMAGE_GRID_FIXED skips aspect rebuilds");
+		} finally {
+			grid.close();
+		}
+	} finally {
+		device.close();
+	}
+
+	/* 2. UIStageHud native theme inheritance + MacOSPanel compare-before-set smoke check. */
+	var hudDefault = UI.stageHud();
+	Expect.isTrue(!hudDefault.hasExplicitTheme(), "UIStageHud defaults to native OS theme");
+	var hudThemed = UI.stageHud().theme(UIThemeTokens.studioDark());
+	Expect.isTrue(hudThemed.hasExplicitTheme(), "UIStageHud records explicit theme");
+
+	var spec = UI.window("StageHudNativeCheck", 360.0, 240.0).body(hudDefault);
+	var mounted = UI.mount(spec, false);
+	try {
+		var panel = GUI.createPanel(RGBA(24, 28, 34, 255), 8.0);
+		/* Repeated identical calls hit compare-before-set fast path; changed values still apply. */
+		panel.setFill(RGBA(24, 28, 34, 255));
+		panel.setCornerRadius(8.0);
+		panel.setBorder(RGBA(60, 66, 76, 255), 1.0);
+		panel.setBorder(RGBA(60, 66, 76, 255), 1.0);
+		panel.setDarkAppearance(true);
+		panel.setDarkAppearance(true);
+		panel.inheritAppearance();
+		panel.inheritAppearance();
+		panel.setFill(RGBA(40, 44, 52, 255));
+		panel.setCornerRadius(12.0);
+		panel.close();
+	} finally {
+		mounted.close();
+	}
+
+	print("PASS: ImageGridIncrementalLayoutCheck");
+	return 0;
+}

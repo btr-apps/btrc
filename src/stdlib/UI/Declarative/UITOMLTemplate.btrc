@@ -848,6 +848,9 @@ class UITOMLDocument {
 
 	private UIStageHud buildStageHud(UIThemeTokens tokens, IUITemplateBindingSource? bindings) {
 		var hud = UI.stageHud().stageMinShare(self._stageMinShare).hudInset(self._hudInset);
+		if (self._explicitTheme || UIPresentations.resolve(UI_PRESENTATION_INHERIT, self._presentation) == UI_PRESENTATION_THEMED) {
+			hud.theme(tokens);
+		}
 		if (self._slots.has("primary_canvas")) {
 			hud.stage(self.buildSlotContent(self._slots.get("primary_canvas"), tokens, bindings));
 		} else if (self._slots.has("stage")) {
