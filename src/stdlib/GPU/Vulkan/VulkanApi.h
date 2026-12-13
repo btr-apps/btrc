@@ -119,6 +119,7 @@ struct wl_surface;
     X(DestroyDescriptorPool) \
     X(ResetDescriptorPool) \
     X(AllocateDescriptorSets) \
+    X(FreeDescriptorSets) \
     X(UpdateDescriptorSets) \
     X(CreateCommandPool) \
     X(DestroyCommandPool) \
@@ -175,7 +176,8 @@ struct wl_surface;
     X(GetMemoryHostPointerPropertiesEXT) \
     X(GetMemoryFdPropertiesKHR) \
     X(GetImageMemoryRequirements2) \
-    X(BindImageMemory2)
+    X(BindImageMemory2) \
+    X(CmdPushDescriptorSetKHR)
 
 #define BVK_DECLARE(name) PFN_vk##name name;
 

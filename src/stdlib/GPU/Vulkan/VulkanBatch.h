@@ -44,6 +44,7 @@ typedef struct BvkBindings {
     BtrcGpuBoundResource* resources;
     uint32_t resourceCount;
     VkBuffer uniformBuffer[2];
+    uint64_t uniformBufferId[2];
     VkDeviceSize uniformOffset[2];
 } BvkBindings;
 
@@ -438,7 +439,7 @@ static bool bvk_record_failed(BtrcGpuBatch* batch, BtrcGpuError* error) {
 }
 
 /* Copies `size` bytes into the staging ring and says where they went. */
-static bool bvk_stage(BtrcGpuBatch* batch, const void* bytes, VkDeviceSize size, VkBuffer* buffer, VkDeviceSize* offset, BtrcGpuError* error) {
+static bool bvk_stage(BtrcGpuBatch* batch, const void* bytes, VkDeviceSize size, VkBuffer* buffer, uint64_t* bufferId, VkDeviceSize* offset, BtrcGpuError* error) {
     BtrcGpuDevice* device = batch->device;
     VkDeviceSize alignment = device->limits.minStorageBufferOffsetAlignment > 0 ? device->limits.minStorageBufferOffsetAlignment : 1;
     BvkChunk* chunk = batch->chunks;
@@ -453,6 +454,7 @@ static bool bvk_stage(BtrcGpuBatch* batch, const void* bytes, VkDeviceSize size,
         } else {
             chunk = calloc(1, sizeof *chunk);
             if (chunk == NULL) { return bvk_record_failed(batch, error); }
+            chunk->id = ++device->nextObjectId;
             chunk->size = size > BVK_CHUNK_SIZE ? size : BVK_CHUNK_SIZE;
             void* mapped = NULL;
             const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -470,6 +472,7 @@ static bool bvk_stage(BtrcGpuBatch* batch, const void* bytes, VkDeviceSize size,
     memcpy(chunk->bytes + start, bytes, (size_t)size);
     chunk->used = start + size;
     *buffer = chunk->buffer;
+    *bufferId = chunk->id;
     *offset = start;
     return true;
 }
@@ -499,7 +502,7 @@ static bool bvk_capture(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const Bt
         const void* image = arguments->uniforms[stage];
         if (image == NULL) { image = bvk_batch_allocate(batch, size); }
         if (image == NULL) { return bvk_record_failed(batch, error); }
-        if (!bvk_stage(batch, image, size, &bindings->uniformBuffer[stage], &bindings->uniformOffset[stage], error)) { return false; }
+        if (!bvk_stage(batch, image, size, &bindings->uniformBuffer[stage], &bindings->uniformBufferId[stage], &bindings->uniformOffset[stage], error)) { return false; }
     }
     return true;
 }
@@ -1097,6 +1100,7 @@ static bool bvk_descriptor_set(BvkEncoder* encoder, VkDescriptorSetLayout layout
         } else {
             const VkDescriptorPoolSize sizes[] = {
                 {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4u * BVK_POOL_SETS},
+                {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, BVK_POOL_SETS},
                 {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, BVK_POOL_SETS},
                 {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, BVK_POOL_SETS},
                 {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, BVK_POOL_SETS},
@@ -1122,8 +1126,141 @@ static bool bvk_descriptor_set(BvkEncoder* encoder, VkDescriptorSetLayout layout
     return false;
 }
 
+static uint64_t bvk_hash_u64(uint64_t hash, uint64_t value) {
+    hash ^= value;
+    hash *= 1099511628211ull;
+    return hash;
+}
+
+static uint64_t bvk_descriptor_key_hash(uint64_t layoutId, uint32_t stage, const BvkDescriptorBindingKey* keys, uint32_t count) {
+    uint64_t hash = 14695981039346656037ull;
+    hash = bvk_hash_u64(hash, layoutId);
+    hash = bvk_hash_u64(hash, stage);
+    hash = bvk_hash_u64(hash, count);
+    for (uint32_t index = 0; index < count; index++) {
+        hash = bvk_hash_u64(hash, ((uint64_t)keys[index].slot << 32) | keys[index].kind);
+        hash = bvk_hash_u64(hash, keys[index].primary);
+        hash = bvk_hash_u64(hash, keys[index].secondary);
+        hash = bvk_hash_u64(hash, keys[index].range);
+    }
+    return hash;
+}
+
+/* Lazily prepares the device's persistent descriptor cache and pool. */
+static bool bvk_descriptor_cache_ready(BtrcGpuDevice* device, BtrcGpuError* error) {
+    if (device->descriptorCache == NULL) {
+        device->descriptorCache = calloc(BVK_DESCRIPTOR_CACHE, sizeof *device->descriptorCache);
+        if (device->descriptorCache == NULL) {
+            bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory allocating the descriptor cache");
+            return false;
+        }
+    }
+    if (device->cacheDescriptorPool == VK_NULL_HANDLE) {
+        const VkDescriptorPoolSize sizes[] = {
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8u * BVK_DESCRIPTOR_CACHE},
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, BVK_DESCRIPTOR_CACHE},
+            {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 4u * BVK_DESCRIPTOR_CACHE},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4u * BVK_DESCRIPTOR_CACHE},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4u * BVK_DESCRIPTOR_CACHE},
+            {VK_DESCRIPTOR_TYPE_SAMPLER, 4u * BVK_DESCRIPTOR_CACHE},
+        };
+        VkDescriptorPoolCreateInfo create = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+            .maxSets = BVK_DESCRIPTOR_CACHE,
+            .poolSizeCount = sizeof sizes / sizeof sizes[0],
+            .pPoolSizes = sizes,
+        };
+        if (!bvk_check(device, device->vk.CreateDescriptorPool(device->device, &create, NULL, &device->cacheDescriptorPool), "vkCreateDescriptorPool", error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Looks up or populates a cached descriptor set for one stage. Falls back to
+ * the batch's transient pool when every way in the bucket is still in flight. */
+static bool bvk_descriptor_cache_acquire(BvkEncoder* encoder, VkDescriptorSetLayout layout, uint64_t layoutId, uint32_t stage, const BvkDescriptorBindingKey* keys, uint32_t keyCount, VkWriteDescriptorSet* writes, uint32_t writeCount, VkDescriptorSet* outSet, BtrcGpuError* error) {
+    BtrcGpuDevice* device = encoder->device;
+    uint64_t submitValue = atomic_load(&device->submitted) + 1u;
+    uint64_t hash = bvk_descriptor_key_hash(layoutId, stage, keys, keyCount);
+    if (bvk_descriptor_cache_ready(device, error)) {
+        uint32_t base = (uint32_t)(hash & (BVK_DESCRIPTOR_BUCKETS - 1u)) * BVK_DESCRIPTOR_WAYS;
+        BvkDescriptorEntry* victim = NULL;
+        for (uint32_t way = 0; way < BVK_DESCRIPTOR_WAYS; way++) {
+            BvkDescriptorEntry* entry = &device->descriptorCache[base + way];
+            if (entry->used && entry->hash == hash && entry->layoutId == layoutId && entry->stage == stage
+                && entry->bindingCount == keyCount
+                && (keyCount == 0 || memcmp(entry->bindings, keys, keyCount * sizeof *keys) == 0)) {
+                entry->lastValue = submitValue;
+                *outSet = entry->set;
+                return true;
+            }
+            if (!entry->used) {
+                victim = entry;
+            } else if (victim == NULL && bvk_submission_complete(device, entry->lastValue)) {
+                victim = entry;
+            } else if (victim != NULL && victim->used && bvk_submission_complete(device, entry->lastValue)) {
+                /* Prefer reusing a completed entry with the same set layout so
+                 * no vkFreeDescriptorSets / vkAllocateDescriptorSets runs. */
+                bool entrySame = entry->layout == layout;
+                bool victimSame = victim->layout == layout;
+                if ((entrySame && !victimSame) || (entrySame == victimSame && entry->lastValue < victim->lastValue)) {
+                    victim = entry;
+                }
+            }
+        }
+        if (victim != NULL) {
+            bool ready = true;
+            if (!victim->used || victim->layout != layout) {
+                if (victim->used && victim->set != VK_NULL_HANDLE) {
+                    device->vk.FreeDescriptorSets(device->device, device->cacheDescriptorPool, 1, &victim->set);
+                    victim->set = VK_NULL_HANDLE;
+                    victim->used = false;
+                }
+                VkDescriptorSetAllocateInfo allocate = {
+                    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                    .descriptorPool = device->cacheDescriptorPool,
+                    .descriptorSetCount = 1,
+                    .pSetLayouts = &layout,
+                };
+                VkResult allocResult = device->vk.AllocateDescriptorSets(device->device, &allocate, &victim->set);
+                if (allocResult == VK_ERROR_OUT_OF_POOL_MEMORY || allocResult == VK_ERROR_FRAGMENTED_POOL) {
+                    victim->set = VK_NULL_HANDLE;
+                    victim->used = false;
+                    ready = false;
+                } else if (!bvk_check(device, allocResult, "vkAllocateDescriptorSets", error)) {
+                    return false;
+                }
+            }
+            if (ready) {
+                for (uint32_t w = 0; w < writeCount; w++) { writes[w].dstSet = victim->set; }
+                device->vk.UpdateDescriptorSets(device->device, writeCount, writes, 0, NULL);
+                victim->hash = hash;
+                victim->layout = layout;
+                victim->layoutId = layoutId;
+                victim->stage = stage;
+                victim->bindingCount = keyCount;
+                if (keyCount > 0) { memcpy(victim->bindings, keys, keyCount * sizeof *keys); }
+                victim->lastValue = submitValue;
+                victim->used = true;
+                *outSet = victim->set;
+                return true;
+            }
+        }
+    }
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (!bvk_descriptor_set(encoder, layout, &set, error)) { return false; }
+    for (uint32_t w = 0; w < writeCount; w++) { writes[w].dstSet = set; }
+    device->vk.UpdateDescriptorSets(device->device, writeCount, writes, 0, NULL);
+    *outSet = set;
+    return true;
+}
+
 /* Binds an argument pack's pipeline and one descriptor set per stage that
- * has bindings: set s holds stage s. */
+ * has bindings: set s holds stage s. Push-descriptor stages push directly
+ * into the command buffer; cached stages reuse sets with dynamic uniform
+ * offsets. */
 static bool bvk_bind(BvkEncoder* encoder, const BvkBindings* bindings, BtrcGpuError* error) {
     BtrcGpuDevice* device = encoder->device;
     BtrcGpuPipeline* pipeline = bindings->pipeline;
@@ -1136,46 +1273,77 @@ static bool bvk_bind(BvkEncoder* encoder, const BvkBindings* bindings, BtrcGpuEr
     for (uint32_t index = 0; index < pipeline->stageCount; index++) {
         const BtrcGpuShaderDescriptor* shader = pipeline->shaders[index];
         if (shader->bindingCount == 0) { continue; }
-        VkDescriptorSet set = VK_NULL_HANDLE;
-        if (!bvk_descriptor_set(encoder, pipeline->setLayouts[index], &set, error)) { return false; }
+        bool isPush = pipeline->pushStage[index];
+        bool useDynamic = pipeline->dynamicUniform[index];
         VkWriteDescriptorSet writes[BTRC_GPU_MAX_BINDING_SLOTS];
         VkDescriptorBufferInfo buffers[BTRC_GPU_MAX_BINDING_SLOTS];
         VkDescriptorImageInfo images[BTRC_GPU_MAX_BINDING_SLOTS];
+        BvkDescriptorBindingKey keys[BTRC_GPU_MAX_BINDING_SLOTS];
+        uint32_t dynamicOffsets[BTRC_GPU_MAX_BINDING_SLOTS];
+        uint32_t dynamicCount = 0;
         uint32_t count = 0;
         for (uint32_t row = 0; row < shader->bindingCount && row < BTRC_GPU_MAX_BINDING_SLOTS; row++) {
             const BtrcGpuBindingDescriptor* binding = &shader->bindings[row];
             const BtrcGpuBoundResource* resource = bvk_bound(bindings, shader->stage, binding->slot);
+            VkDescriptorType descType = bvk_descriptor_type(binding->kind);
+            if (!isPush && useDynamic && binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) {
+                descType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+            }
             VkWriteDescriptorSet write = {
                 .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = set,
+                .dstSet = VK_NULL_HANDLE,
                 .dstBinding = binding->slot,
                 .descriptorCount = 1,
-                .descriptorType = bvk_descriptor_type(binding->kind),
+                .descriptorType = descType,
             };
+            BvkDescriptorBindingKey key = {.slot = binding->slot, .kind = binding->kind};
             if (binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) {
                 if (bindings->uniformBuffer[index] == VK_NULL_HANDLE) { continue; }
-                buffers[count] = (VkDescriptorBufferInfo){bindings->uniformBuffer[index], bindings->uniformOffset[index], shader->uniformSize};
+                VkDeviceSize boundOffset = (!isPush && useDynamic) ? 0u : bindings->uniformOffset[index];
+                buffers[count] = (VkDescriptorBufferInfo){bindings->uniformBuffer[index], boundOffset, shader->uniformSize};
                 write.pBufferInfo = &buffers[count];
+                key.primary = bindings->uniformBufferId[index];
+                key.secondary = boundOffset;
+                key.range = shader->uniformSize;
+                if (!isPush && useDynamic) { dynamicOffsets[dynamicCount++] = (uint32_t)bindings->uniformOffset[index]; }
             } else if (resource == NULL) {
                 continue;
             } else if (binding->kind == BTRC_GPU_BINDING_BUFFER) {
                 VkDeviceSize range = resource->size != 0 ? resource->size : resource->buffer->size - resource->offset;
                 buffers[count] = (VkDescriptorBufferInfo){resource->buffer->buffer, resource->offset, range};
                 write.pBufferInfo = &buffers[count];
+                key.primary = resource->buffer->object.id;
+                key.secondary = resource->offset;
+                key.range = range;
             } else if (binding->kind == BTRC_GPU_BINDING_SAMPLER) {
                 images[count] = (VkDescriptorImageInfo){resource->sampler->sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
                 write.pImageInfo = &images[count];
+                key.primary = resource->sampler->object.id;
             } else {
                 VkSampler sampler = VK_NULL_HANDLE;
-                if (binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) { sampler = resource->sampler != NULL ? resource->sampler->sampler : device->defaultSampler; }
+                uint64_t samplerId = 0u;
+                if (binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) {
+                    sampler = resource->sampler != NULL ? resource->sampler->sampler : device->defaultSampler;
+                    samplerId = resource->sampler != NULL ? resource->sampler->object.id : 0u;
+                }
                 VkImageLayout layout = binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 images[count] = (VkDescriptorImageInfo){sampler, resource->texture->view, layout};
                 write.pImageInfo = &images[count];
+                key.primary = resource->texture->object.id;
+                key.secondary = samplerId;
             }
+            keys[count] = key;
             writes[count++] = write;
         }
-        device->vk.UpdateDescriptorSets(device->device, count, writes, 0, NULL);
-        device->vk.CmdBindDescriptorSets(encoder->commands, pipeline->bindPoint, pipeline->layout, index, 1, &set, 0, NULL);
+        if (isPush) {
+            device->vk.CmdPushDescriptorSetKHR(encoder->commands, pipeline->bindPoint, pipeline->layout, index, count, writes);
+        } else {
+            VkDescriptorSet set = VK_NULL_HANDLE;
+            if (!bvk_descriptor_cache_acquire(encoder, pipeline->setLayouts[index], pipeline->object.id, index, keys, count, writes, count, &set, error)) {
+                return false;
+            }
+            device->vk.CmdBindDescriptorSets(encoder->commands, pipeline->bindPoint, pipeline->layout, index, 1, &set, dynamicCount, dynamicCount > 0 ? dynamicOffsets : NULL);
+        }
     }
     return true;
 }
@@ -1801,23 +1969,8 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
         signalValues[0] = value;
         signalCount = 1;
     } else {
-        sync = calloc(1, sizeof *sync);
+        sync = bvk_sync_take(device, value, error);
         if (sync == NULL) {
-            if (waits != inlineWaits) { free(waits); }
-            if (waitStages != inlineWaitStages) { free(waitStages); }
-            if (waitValues != inlineWaitValues) { free(waitValues); }
-            if (signals != inlineSignals) { free(signals); }
-            if (signalValues != inlineSignalValues) { free(signalValues); }
-            bvk_fence_give(fence);
-            bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory allocating a submission fence");
-            bvk_batch_retire(batch);
-            return NULL;
-        }
-        atomic_init(&sync->refs, 1u);
-        sync->value = value;
-        VkFenceCreateInfo fenceCreate = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if (!bvk_check(device, device->vk.CreateFence(device->device, &fenceCreate, NULL, &sync->fence), "vkCreateFence", error)) {
-            bvk_sync_release(device, sync);
             if (waits != inlineWaits) { free(waits); }
             if (waitStages != inlineWaitStages) { free(waitStages); }
             if (waitValues != inlineWaitValues) { free(waitValues); }
@@ -1870,6 +2023,7 @@ static BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) 
     }
     uint64_t queryGeneration = batch->querySlot < BVK_QUERY_SLOTS ? (uint64_t)atomic_load(&device->queryGeneration[batch->querySlot]) : 0u;
     if (sync != NULL) {
+        sync->submitted = true;
         bvk_fence_lock(device);
         BvkSync* previous = device->lastSync;
         device->lastSync = bvk_sync_retain(sync);

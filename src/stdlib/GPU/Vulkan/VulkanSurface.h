@@ -363,6 +363,7 @@ static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
             return false;
         }
         texture->object.kind = BVK_KIND_TEXTURE;
+        texture->object.id = ++device->nextObjectId;
         texture->device = device;
         texture->surface = surface;
         texture->image = handles[index];
