@@ -41,7 +41,7 @@ in DWARF or CodeView.
 
 ### Generated code
 
-For a top-level function, LLDB resolves a lookup by name to the declaration
+For a function or method, LLDB resolves a lookup by name to the declaration
 in the `.btrc` file. The lowerer records that declaration separately from
 the statement markers. Signatures without a declaration marker, unmapped
 prologues and closing braces belong to the generated file.
@@ -64,6 +64,7 @@ standard input and output.
 | `protocol/transport.py` | `DapReader` and `DapWriter` |
 | `toolchain/build.py` | immutable `LaunchConfig`, `ProgramBuilder`, and `BuildArtifact` |
 | `backend/lldb.py` | `LldbSession` manages targets, breakpoints, frames, variables and execution |
+| `backend/symbols.py` | `MethodSymbol` resolves method names for LLDB and `LinuxTrace` |
 | `backend/values.py` | `BtrcValuePresenter` for strings, collections, and class fields |
 | `runtime/bootstrap.py` | `LldbBootstrap`, including bounded LLDB discovery and re-exec |
 
@@ -71,6 +72,36 @@ The adapter supports conditional breakpoints, hit counts and logpoints with
 `{expr}` interpolation. Use `stopOnEntry`, continue or step over, into and
 out of calls. You can inspect threads, stack frames and scopes, expand
 variables, evaluate expressions and read program output.
+
+## Reading saved Linux stack addresses
+
+Use the executable or shared library that produced the addresses. Keep the
+debug information and the corresponding source files. With the ELF load
+bias and saved return addresses from one image, run
+
+```sh
+python3 -m src.devex.debug.backend.symbols --load-bias 0x555555554000 --return-addresses ./program 0x555555555987 0x555555555450
+```
+
+The resolver subtracts the image's load bias, then subtracts one byte
+from each saved return address to look up the call site. For a faulting
+instruction, run the command separately without `--return-addresses`.
+The output shows the address relative to the load bias. A nonrelocated
+executable has zero load bias, the default.
+
+The resolver uses `llvm-symbolizer` for inline frames and DWARF columns.
+GNU `addr2line` can supply names and lines when LLVM is unavailable.
+The resolver runs in a separate process after capture. It does not install
+signal handlers or change the executable. Both the resolver and the debug
+adapter use the source declaration enclosing a frame's line to show
+`Trace_Point.read_value`. They keep the native spelling if the source is
+missing, fails to parse or leaves the method ambiguous.
+
+On Linux, run `python3 -m tests.native.debug.check_optimized` in the
+development shell with `llvm-nm` and `llvm-symbolizer` on `PATH`.
+The probe calls into C from two btrc modules built with `-O2 -g`. It
+checks the frames on a cold build and a cache hit, then moves the two
+calls and checks that the DWARF lines and columns move with them.
 
 ## Extension wiring
 
@@ -97,3 +128,44 @@ lldb ./foo
 
 You need a C compiler and LLDB. The Xcode Command Line Tools include LLDB
 on macOS. On Linux, use the `lldb` package.
+
+### Source names in a terminal
+
+Start the debugger in the repository root with its Python support enabled.
+For LLDB, register `btrc-bt` in the current session. At a breakpoint the
+command prints the selected thread with source names and DWARF locations.
+
+```text
+(lldb) script import os, sys; sys.path.insert(0, os.getcwd()); import src.devex.debug.backend.frames
+(lldb) command script add -c src.devex.debug.backend.frames.LldbBacktrace btrc-bt
+(lldb) btrc-bt
+```
+
+Register `btrc-locals` to see the selected frame's arguments and local
+variables with the same summaries as the editor.
+
+```text
+(lldb) script import src.devex.debug.backend.values
+(lldb) command script add -c src.devex.debug.backend.values.LldbLocals btrc-locals
+(lldb) btrc-locals
+```
+
+A `Bytes` summary shows up to 100 bytes in hex, including embedded zeroes.
+An `enum class` summary reads only the selected variant. A null pointer
+displays as `null`. A nonzero primitive pointer retains its address since
+the debug type cannot distinguish `int?` from `int*`. To check the
+summaries at a real breakpoint, run `python3 -m tests.native.debug.check_values`.
+
+For GDB, load the executable first. Register the frame filter in its
+program space. The usual `bt` command now shows the source method names.
+
+```text
+(gdb) python import os, sys; sys.path.insert(0, os.getcwd()); import src.devex.debug.backend.frames; src.devex.debug.backend.frames.GdbMethodFilter.install()
+(gdb) bt
+```
+
+These commands leave debugger startup files unchanged. To exercise both
+sessions on Linux, run `python3 -m tests.native.debug.check_debuggers`
+in the development shell with GDB and LLDB on `PATH`. The proof builds a
+temporary program and stops inside `Trace_Point.read_value`. It verifies
+the caller's source line and the value of `subtotal` before and after a step.

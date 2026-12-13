@@ -1,0 +1,22 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+
+enum class Reading {
+	Count(int amount),
+	Empty
+}
+
+int main() {
+	Bytes payload = Bytes();
+	payload.append(0);
+	payload.append(255);
+	string key = "ok";
+	Vector<int> points = [5, 8];
+	Map<string, int> scores = {"ok": 7};
+	int? missing = null;
+	Reading reading = Reading.Count(42);
+	Reading empty = Reading.Empty();
+	if (missing != null || empty.tag != Reading.Empty || payload.length != 2) { return 1; }
+	return reading.data.Count.amount + points.get(0) + scores.get(key) - 54;
+}

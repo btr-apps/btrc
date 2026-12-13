@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 
+from .symbols import MethodSymbol
 from .values import BtrcValuePresenter
 
 
@@ -175,10 +176,12 @@ class LldbSession:
             line_entry = fr.GetLineEntry()
             fe = line_entry.GetFileSpec()
             path = self._filespec_path(fe)
+            symbol = fr.GetFunctionName() or fr.GetDisplayFunctionName() or "??"
+            line = line_entry.GetLine()
             frame = {
                 "id": fid,
-                "name": fr.GetFunctionName() or fr.GetDisplayFunctionName() or "??",
-                "line": line_entry.GetLine(),
+                "name": MethodSymbol.display(symbol, path, line),
+                "line": line,
                 "column": line_entry.GetColumn() or 0,
             }
             if path:

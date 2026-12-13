@@ -1,0 +1,7 @@
+extern int captureTrace(int input);
+
+class Trace_Point {
+	class int read_value(int input) {
+		return captureTrace(input) + 29;
+	}
+}

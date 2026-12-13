@@ -1368,6 +1368,7 @@ class ArcElisionPass {
 		twin.isRealtime = fn.isRealtime;
 		twin.cLinkage = fn.cLinkage;
 		twin.sourceFile = fn.sourceFile;
+		twin.declarationMarker = fn.declarationMarker;
 		twin.onDemand = fn.onDemand;
 		twin.role = fn.role;
 		twin.implementsDispatcher = fn.implementsDispatcher;
@@ -2316,6 +2317,7 @@ class ArcElisionPass {
 		twin.isRealtime = fnDestroy.isRealtime;
 		twin.cLinkage = fnDestroy.cLinkage;
 		twin.sourceFile = fnDestroy.sourceFile;
+		twin.declarationMarker = fnDestroy.declarationMarker;
 		twin.onDemand = fnDestroy.onDemand;
 		twin.role = fnDestroy.role;
 		twin.implementsDispatcher = fnDestroy.implementsDispatcher;

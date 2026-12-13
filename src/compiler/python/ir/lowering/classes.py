@@ -1169,6 +1169,7 @@ class ClassLowerer:
             params=params,
             is_static=self._specialized_linkage(),
             is_realtime=method.is_realtime,
+            declaration_marker=self._statements.source_marker(method) if method.body is not None else None,
         )
         body = IRBlock()
         batched_release = False

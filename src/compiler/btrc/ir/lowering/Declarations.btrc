@@ -2275,6 +2275,7 @@ class DeclarationLowerer {
 		IRFunction fn = IRFunction();
 		fn.name = name + "_" + method.name;
 		fn.isRealtime = method.isRealtime;
+		self.functions.markDeclaration(fn, method);
 		string ret = self.cTypes.lower(method.returnType);
 		fn.returnType = ret;
 		Map<string, Node> vt = self.functions.acquireBodyVarTypes();

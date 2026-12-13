@@ -187,10 +187,41 @@ def test_debug_locations_match_in_both_compilers(tmp_path, immutable_btrcc, layo
     first = leaf.read_text().splitlines()[1]
     assert ("return 701;", leaf_path, 2, first.index("return") + 1) in lines
     assert ("return 702;", leaf_path, 3, 2) in lines
+    lambda_column = source.read_text().splitlines()[2].index("(") + 1
+    signatures = [
+        (file, line, col) for code, file, line, col in lines if " __btrc_lambda_" in code and code.endswith(") {")
+    ]
+    assert signatures == [(main_path, 3, lambda_column)]
     assert any("703" in code and (file, line) == (main_path, 4) for code, file, line, _ in lines)
     assert any('"@@BTRC_CLINE@@"' in code and (file, line) == (main_path, 5) for code, file, line, _ in lines)
     declarations = {(file, line) for code, file, line, _ in lines if " choose(" in code and code.endswith(") {")}
     assert declarations == {(leaf_path, 1)}
+
+
+def test_debug_nested_closures_keep_their_own_signatures_and_generated_prologues(tmp_path, immutable_btrcc):
+    source = tmp_path.resolve() / "Closure.btrc"
+    source.write_text(
+        "int main() {\n"
+        "    int a = 10;\n"
+        "    var outer = (int x) => {\n"
+        "        int b = x + a;\n"
+        "        var inner = (int y) =>\n"
+        "            y + b + 740;\n"
+        "        return inner(100);\n"
+        "    };\n"
+        "    return outer(5) - 855;\n"
+        "}\n"
+    )
+    lines = list(_compile_both(source, immutable_btrcc, "--no-stdlib"))
+    path = CEmitter._c_line_filename(str(source))
+    statements = source.read_text().splitlines()
+    functions = [
+        (file, line, col) for code, file, line, col in lines if " __btrc_lambda_" in code and code.endswith(") {")
+    ]
+    assert sorted(functions) == [(path, i, statements[i - 1].index("(") + 1) for i in (3, 5)]
+    assert [(file, line) for code, file, line, _ in lines if "740" in code] == [(path, 6)]
+    prologues = [file for code, file, _, _ in lines if "__btrc_env" in code and "__env =" in code]
+    assert prologues == [CEmitter._c_line_filename(str(source.with_suffix(".c")))] * 2
 
 
 def test_debug_c_for_declarations_do_not_change_the_loop_location(tmp_path, immutable_btrcc):
@@ -256,7 +287,14 @@ int main() {
 """
     )
     file = CEmitter._c_line_filename(str(source))
-    mapped = [(code, line) for code, path, line, _ in _compile_both(source, immutable_btrcc) if path == file]
+    locations = list(_compile_both(source, immutable_btrcc))
+    mapped = [(code, line) for code, path, line, _ in locations if path == file]
+    method = [
+        (path, line, col)
+        for code, path, line, col in locations
+        if "DebugBox_int_amount(" in code and code.endswith(") {")
+    ]
+    assert method == [(file, 4, 5)]
     statements = source.read_text().splitlines()
     for token in ("9123", "9124", "9125", "9126", "9127", "9128", "mapped total", "63879"):
         expected = next(i for i, statement in enumerate(statements, 1) if token in statement)
