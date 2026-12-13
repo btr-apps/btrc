@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import ast as python_ast
 import importlib.util
+import sys
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from src.compiler.python import Compiler, CompilerOptions, CompilerResult
 from src.compiler.python.application.pipeline import CompilationPipeline
 from src.compiler.python.application.results import CompilerOutput
 from src.compiler.python.artifacts.cache import CompilerCache
+from src.compiler.python.frontend.packages import NativeLinkPlan, PackageTarget
+from src.compiler.python.frontend.sources import ResolvedSource
+from src.compiler.python.ir.nodes import CType, IRModule, IRStructDef, IRStructField
+from src.compiler.python.ir.optimization.optimizer import IROptimizer
 
 SOURCE = "int main() { return 0; }\n"
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -263,6 +270,69 @@ def test_tokens_output_skips_native_pkg_config_resolution(tmp_path):
 
     assert result.successful, result.failure
     assert result.tokens and result.program is None
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        CompilerOutput.IR,
+        CompilerOutput.OPTIMIZED_IR,
+        CompilerOutput.ERROR_EFFECTS,
+        CompilerOutput.GPU_IR,
+    ],
+)
+def test_non_c_outputs_skip_native_adapter_emission(output):
+    adapter = IRModule(
+        language="objective-c",
+        struct_defs=[IRStructDef("ProbeAdapter", [IRStructField(CType("int"), "value")])],
+    )
+    assert not adapter.type_declaration_plan_is_current()
+    module = IRModule(native_units={"ObjectiveCAdapters": adapter})
+    source = ResolvedSource(
+        user_source=SOURCE,
+        source=SOURCE,
+        native_plan=NativeLinkPlan(PackageTarget.parse("macos-arm64")),
+    )
+
+    plan = CompilationPipeline._enriched_native_plan(source, module, CompilerOptions(output=output))
+    assert plan.generated_units == ()
+
+    IROptimizer.refresh_type_declarations(module)
+    c_plan = CompilationPipeline._enriched_native_plan(source, module, CompilerOptions(output=CompilerOutput.C))
+    assert len(c_plan.generated_units) == 1
+    assert c_plan.generated_units[0].name == "ObjectiveCAdapters"
+    assert "ProbeAdapter" in c_plan.generated_units[0].source
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="AppKit headers require macOS")
+def test_emit_ir_with_native_tray_unit(tmp_path):
+    source_text = (
+        "import Library.UI.Native.Tray;\n"
+        "int main() {\n"
+        "    TrayIcon? tray = null;\n"
+        "    if (tray != null) { return 1; }\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    source_path = tmp_path / "Main.btrc"
+    source_path.write_text(source_text, encoding="utf-8")
+
+    result = Compiler(CompilationPipeline()).compile(
+        source_text,
+        str(source_path),
+        CompilerOptions(
+            output=CompilerOutput.IR,
+            strict_imports=True,
+            use_cache=False,
+        ),
+    )
+
+    assert result.successful, result.failure
+    assert result.ir_module is not None
+    assert result.ir_module.native_units
+    assert result.native_plan.generated_units == ()
+    assert result.c_source is None
+    assert any("ObjectiveCAdapters" in line for line in result.ir_dump_lines())
 
 
 def test_compiler_uses_injected_cache_without_reentering_pipeline(tmp_path):

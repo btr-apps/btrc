@@ -1122,7 +1122,7 @@ class CompilationPipeline:
             native_plan = replace(native_plan, stdlib_archive=os.path.abspath(options.stdlib_archive))
         if c_units:
             native_plan = native_plan.with_emitted_units(options.units_prefix, c_unit_names or len(c_units), c_units)
-        if module is not None and module.native_units:
+        if options.output is CompilerOutput.C and module is not None and module.native_units:
             native_plan = replace(
                 native_plan,
                 generated_units=tuple(

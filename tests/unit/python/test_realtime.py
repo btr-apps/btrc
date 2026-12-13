@@ -273,9 +273,9 @@ def test_transitive_diagnostic_names_exact_operation_and_call_path() -> None:
     (
         ("class Box {} @realtime void audio() { Box(); }", "allocation", "constructor call 'Box'"),
         ("@realtime void audio(string value) {}", "ARC", "managed parameter 'value'"),
-        ("@realtime void audio() { throw 1; }", "exceptions", "ThrowStmt"),
+        ("@realtime void audio() { throw 1; }", "exceptions", "exception operation"),
         ('@realtime void audio() { "text"; }', "strings", "string value"),
-        ("@realtime void audio() { [1, 2]; }", "collections", "ListLiteral"),
+        ("@realtime void audio() { [1, 2]; }", "collections", "collection literal"),
         ("@realtime void audio() { sleep(1); }", "blocking", "external call 'sleep()'"),
         ("@realtime void audio() { write(1, null, 0); }", "I/O", "external call 'write()'"),
         ("extern void foreign(); @realtime void audio() { foreign(); }", "unknown", "bodyless"),

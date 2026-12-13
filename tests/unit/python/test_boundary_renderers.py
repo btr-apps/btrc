@@ -87,6 +87,7 @@ def test_ir_renderer_serializes_every_module_field_and_nested_body() -> None:
         "gpu_metallib",
         "gpu_includes",
         "external_gpu_entries",
+        "batch_runtime",
     }
     omitted_when_empty = {"gpu_module", "gpu_descriptors", "static_asserts"}
     assert (
