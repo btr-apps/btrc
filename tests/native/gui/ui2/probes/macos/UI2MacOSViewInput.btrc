@@ -59,6 +59,23 @@ int main() {
 	context.endTreeMutation(); Expect.isTrue(context.dispatchOne());
 	Expect.isTrue(receiver.cancels == cancelled + 1 && receiver.exits == exited + 1);
 	Expect.isTrue(deferred.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE);
+	/* btrc#325: subscribing before attaching to an NSWindow succeeds, ignores events while detached, and delivers once attached. */
+	var preAttach = MacOSView(); preAttach.stateNode().configure(context);
+	var preObs = InputObservation(preAttach.stateNode()); var preOwner = CallbackScope();
+	var preReg = preAttach.onPointer(preObs, preOwner);
+	var preInput = MacOSViewInput(preAttach.nativeView(), preObs, null, null, preAttach.stateNode());
+	Expect.isTrue(preInput.invoke(down) == down && preObs.presses == 0);
+	var preFrame = preAttach.nativeView().frame(); preFrame.size.width = 200.0; preFrame.size.height = 100.0;
+	var preWin = NSWindow.new(); if (preWin == null) { throw "cannot create second NSWindow"; }
+	preWin.setReleasedWhenClosed(false);
+	preWin.setContentSize(preFrame.size); preWin.setContentView(preAttach.nativeView());
+	preAttach.stateNode().attachWindow(events, true, WINDOW_EXPOSURE_EXPOSED);
+	var preDown = NSEvent.mouseEventWithType(NSEventTypeLeftMouseDown, location, 0UL, 0.0, preWin.windowNumber(), null, 1L, 1L, 1.0);
+	if (preDown == null) { throw "missing pre-attach mouse event"; }
+	Expect.isTrue(preInput.invoke(preDown) == null && preObs.presses == 1);
+	Expect.isTrue(preOwner.cancel() == CALLBACK_CANCELLATION_COMPLETE && preInput.cancel() == CALLBACK_CANCELLATION_COMPLETE && preReg.pollCompletion() == CALLBACK_CANCELLATION_COMPLETE);
+	preAttach.stateNode().detachWindow(); preWin.setContentView(null); Expect.isTrue(preAttach.close() == CALLBACK_CANCELLATION_COMPLETE);
+	preWin.close();
 	var failedInput = MacOSViewInput(view.nativeView(), receiver, null, null, view.stateNode());
 	Expect.isTrue(failedInput.invoke(down) == null); cancelled = receiver.cancels; exited = receiver.exits;
 	context.beginTreeMutation(); Expect.isTrue(failedInput.cancel() == CALLBACK_CANCELLATION_PENDING);

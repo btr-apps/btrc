@@ -45,6 +45,12 @@
 	return YES;
 }
 
+- (void)viewDidMoveToWindow {
+	[super viewDidMoveToWindow];
+	NSWindow *window = [self window];
+	if (window != nil) { [window setAcceptsMouseMovedEvents:YES]; }
+}
+
 - (void)setFrameSize:(NSSize)size {
 	NSSize before = [self frame].size;
 	[super setFrameSize:size];

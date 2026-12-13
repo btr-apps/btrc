@@ -1584,6 +1584,43 @@ class UIForEach implements IUINode {
 	}
 }
 
+/// Defers `UIGPUCanvas` native input subscriptions (`onTouch`, `onScroll`,
+/// `onMagnify`, `onContextAction`) until the view has joined its native window.
+class UIGPUCanvasInputBinding implements IUIInWindow {
+	private IGPUView _view;
+	private UIMountContext _context;
+	private ContinuousTransformSolver? _solver;
+	private IViewContextActionHandler? _contextAction;
+
+	/// Creates a deferred input binding for `view` inside `context`.
+	///
+	/// @param view mounted native GPU view
+	/// @param context mount lifetime context owning the callback scope
+	/// @param solver optional continuous pan/zoom/rotate gesture solver
+	/// @param contextAction optional context-action handler
+	public UIGPUCanvasInputBinding(IGPUView view, UIMountContext context, ContinuousTransformSolver? solver, IViewContextActionHandler? contextAction) {
+		self._view = view;
+		self._context = context;
+		self._solver = solver;
+		self._contextAction = contextAction;
+	}
+
+	/// Subscribes configured input handlers once `view` is attached to its native window.
+	public void inWindow() {
+		if (self._context.isDisposed() || !self._view.isOpen()) { return; }
+		ContinuousTransformSolver? solver = self._solver;
+		if (solver != null) {
+			self._view.onTouch(solver, self._context.scope());
+			self._view.onScroll(solver, self._context.scope());
+			self._view.onMagnify(solver, self._context.scope());
+		}
+		IViewContextActionHandler? ctxHandler = self._contextAction;
+		if (ctxHandler != null) {
+			self._view.onContextAction(ctxHandler, self._context.scope());
+		}
+	}
+}
+
 /// Declarative GPU presentation surface backed by a native `IGPUView` with optional continuous gesture and context-action bindings.
 class UIGPUCanvas implements IUINode {
 	private bool _capture = false;
@@ -1620,16 +1657,17 @@ class UIGPUCanvas implements IUINode {
 	/// Configured gesture names declared for this canvas.
 	public Vector<string> gestureNames() { return self._gestures; }
 
-	/// Mounts one native `IGPUView` and connects configured continuous gesture and context-action handlers.
+	/// Mounts one native `IGPUView` and schedules configured continuous gesture and context-action subscriptions once attached to its window.
 	public IView mount(UIMountContext context) {
 		IGPUView view = GUI.createGPUView(self._capture);
 		context.stats().recordNativeControl();
 		if (self._hdr) {
 			view.setExtendedDynamicRange(true);
 		}
+		ContinuousTransformSolver? solver = null;
 		IContinuousTransformHandler? transformHandler = self._onTransform;
 		if (transformHandler != null) {
-			var solver = ContinuousTransformSolver(transformHandler);
+			solver = ContinuousTransformSolver(transformHandler);
 			if (!self._gestures.isEmpty()) {
 				/* The declared gestures are the policy: pan, zoom and rotation only when named. */
 				solver.allowPanX = self._gestures.contains("pan_2d");
@@ -1637,13 +1675,10 @@ class UIGPUCanvas implements IUINode {
 				solver.allowZoom = self._gestures.contains("pinch_zoom");
 				solver.allowRotate = self._gestures.contains("rotate");
 			}
-			view.onTouch(solver, context.scope());
-			view.onScroll(solver, context.scope());
-			view.onMagnify(solver, context.scope());
 		}
 		IViewContextActionHandler? ctxHandler = self._onContextAction;
-		if (ctxHandler != null) {
-			view.onContextAction(ctxHandler, context.scope());
+		if (solver != null || ctxHandler != null) {
+			context.registry().whenInWindow(UIGPUCanvasInputBinding(view, context, solver, ctxHandler));
 		}
 		return self._style.apply(view, context);
 	}

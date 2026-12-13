@@ -1,0 +1,64 @@
+import Library.Testing.Expect;
+import Library.UI.Declarative.UI;
+import Library.UI.Declarative.UINode;
+import Library.UI.Declarative.UITOMLTemplate;
+import Library.UI.Declarative.UITemplate;
+import Library.UI.Declarative.UIWindow;
+import Library.UI.Native;
+import Library.UI.Native.App;
+import Library.UI.Native.ContinuousGesture;
+import Library.UI.Native.ContextInteraction;
+
+class CanvasTransformSpy implements IContinuousTransformHandler {
+	public int calls = 0;
+
+	public CanvasTransformSpy() {}
+
+	@ui public void transform(ContinuousTransformFrame frame) {
+		(void)frame;
+		self.calls++;
+	}
+}
+
+class CanvasContextSpy implements IViewContextActionHandler {
+	public int calls = 0;
+
+	public CanvasContextSpy() {}
+
+	@ui public bool contextAction(AppContextActionEvent event) {
+		(void)event;
+		self.calls++;
+		return true;
+	}
+}
+
+int main() {
+	var transformSpy = CanvasTransformSpy();
+	var contextSpy = CanvasContextSpy();
+
+	/* 1. Direct UIGPUCanvas with both onTransform and onContextAction mounts cleanly on macOS. */
+	var canvas = UI.gpuCanvas(true).gestures(["pan_2d", "pinch_zoom", "rotate"]).onTransform(transformSpy).onContextAction(contextSpy).size(640.0, 360.0).id("primary_canvas");
+	var spec = UI.window("UIGPUCanvas Live Mount", 640.0, 360.0).body(UI.column([canvas], 0.0, 0.0));
+	var mounted = UI.mount(spec, false);
+	try {
+		Expect.isTrue(mounted.window().isOpen(), "primary window open");
+		Expect.isTrue(mounted.viewById("primary_canvas") != null, "UIGPUCanvas mounted with deferred input handlers");
+
+		/* 2. .ui.toml template with preset = "gpu_canvas" + onTransform + onContextAction (btrc#324 reproducer). */
+		string toml = "schema = 1\n" + "[window]\n" + "title = \"GPU Template Check\"\n" + "width = 640\n" + "height = 360\n" + "\n" + "[layout]\n" + "preset = \"stage_hud\"\n" + "stage = \"primary_canvas\"\n" + "\n" + "[slots.primary_canvas]\n" + "preset = \"gpu_canvas\"\n" + "capture = true\n" + "gestures = [\"pan_2d\", \"pinch_zoom\", \"rotate\"]\n" + "on_transform = \"canvas_transform\"\n" + "on_context_action = \"canvas_context\"\n";
+		var bindings = UITemplateBindings().onTransform("canvas_transform", transformSpy).onContextAction("canvas_context", contextSpy);
+		var doc = UITOMLDocument.parse(toml, "inline.ui.toml");
+		var tmplSpec = doc.buildWindowSpec(bindings);
+		var secondary = UI.mountSecondary(tmplSpec, false);
+		try {
+			Expect.isTrue(secondary.window().isOpen(), "secondary template window open");
+			Expect.isTrue(secondary.viewById("primary_canvas") != null, "TOML gpu_canvas mounted cleanly");
+		} finally {
+			secondary.closeWindow();
+		}
+	} finally {
+		mounted.close();
+	}
+	print("PASS: UIGPUCanvasLiveMount");
+	return 0;
+}

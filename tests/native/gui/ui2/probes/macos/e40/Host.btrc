@@ -16,7 +16,7 @@ class E40ApplicationHost implements IApplicationHost, IAppKitNotificationObserve
 
 	public void scheduleTurn(unsigned long long deadline) { self._signal.scheduleDeadline(deadline); }
 
-	public void invoke(NSNotification notification) {
+	@blocking(threadWait) public void invoke(NSNotification notification) {
 		var attached = self.attachment; if (attached == null) { return; }
 		attached.serviceTurn();
 		var completion = attached.pollCompletion();

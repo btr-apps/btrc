@@ -45,6 +45,7 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 	private bool _terminalTouches = false;
 	private CallbackScope _native = CallbackScope();
 	private NSTrackingArea? _tracking;
+	private bool _mouseMovedEnabled = false;
 	private bool _open = true;
 	private bool _inside = false;
 	private AppPointerButton _captured = APP_POINTER_BUTTON_NONE;
@@ -67,12 +68,10 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		self._settlement = context.registerNativeSettlement(self, self._settlementOwner);
 	}
 
-	@RequireMainThread("View input requires the main thread")
-	public void start() {
+	@RequireMainThread("View input requires the main thread") public void start() {
 		var view = self._view;
 		if (view == null) { throw "View input is closed"; }
 		var window = view.window();
-		if (window == null) { throw "Attach the view to a window before subscribing to input"; }
 		unsigned long mask = self._magnify != null ? NSEventMaskMagnify : NSEventMaskScrollWheel;
 		if (self._touch != null) {
 			/* Trackpad touches reach a view that allows indirect touches as
@@ -85,11 +84,17 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		}
 		if (self._contextAction != null) {
 			mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskKeyDown;
-			window.setAcceptsMouseMovedEvents(true);
+			if (window != null) {
+				window.setAcceptsMouseMovedEvents(true);
+				self._mouseMovedEnabled = true;
+			}
 		}
 		if (self._pointer != null) {
 			mask = NSEventMaskMouseMoved | NSEventMaskMouseEntered | NSEventMaskMouseExited | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDown | NSEventMaskRightMouseUp | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp | NSEventMaskOtherMouseDragged;
-			window.setAcceptsMouseMovedEvents(true);
+			if (window != null) {
+				window.setAcceptsMouseMovedEvents(true);
+				self._mouseMovedEnabled = true;
+			}
 			self._tracking = NSTrackingArea.initWithRect(view.bounds(), NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect, view, null);
 			if (self._tracking == null) { throw "Cannot create native view tracking area"; }
 			view.addTrackingArea(self._tracking);
@@ -123,8 +128,7 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		return APP_SCROLL_NONE;
 	}
 
-	@Watchdog("IViewPointerHandler.pointer")
-	private bool invokePointer(IViewPointerHandler handler, AppPointerEvent event) {
+	@Watchdog("IViewPointerHandler.pointer") private bool invokePointer(IViewPointerHandler handler, AppPointerEvent event) {
 		bool consumed = false; self._entered++;
 		try { consumed = handler.pointer(event); }
 		finally { self._entered--; }
@@ -147,8 +151,7 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		return APP_GESTURE_NONE;
 	}
 
-	@Watchdog("IViewScrollHandler.scroll")
-	private bool invokeScroll(IViewScrollHandler handler, AppScrollEvent event) {
+	@Watchdog("IViewScrollHandler.scroll") private bool invokeScroll(IViewScrollHandler handler, AppScrollEvent event) {
 		bool consumed = false; self._entered++;
 		try { consumed = handler.scroll(event); }
 		finally { self._entered--; }
@@ -161,8 +164,7 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		return consumed;
 	}
 
-	@Watchdog("IViewMagnifyHandler.magnify")
-	private bool invokeMagnify(IViewMagnifyHandler handler, AppMagnifyEvent event) {
+	@Watchdog("IViewMagnifyHandler.magnify") private bool invokeMagnify(IViewMagnifyHandler handler, AppMagnifyEvent event) {
 		bool consumed = false; self._entered++;
 		try { consumed = handler.magnify(event); }
 		finally { self._entered--; }
@@ -175,8 +177,7 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		return consumed;
 	}
 
-	@Watchdog("IViewTouchHandler.touches")
-	private bool invokeTouches(IViewTouchHandler handler, AppTouchEvent event) {
+	@Watchdog("IViewTouchHandler.touches") private bool invokeTouches(IViewTouchHandler handler, AppTouchEvent event) {
 		bool consumed = false; self._entered++;
 		try { consumed = handler.touches(event); }
 		finally { self._entered--; }
@@ -189,8 +190,7 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		return consumed;
 	}
 
-	@Watchdog("IViewContextActionHandler.contextAction")
-	private bool invokeContextAction(IViewContextActionHandler handler, AppContextActionEvent event) {
+	@Watchdog("IViewContextActionHandler.contextAction") private bool invokeContextAction(IViewContextActionHandler handler, AppContextActionEvent event) {
 		bool consumed = false; self._entered++;
 		try { consumed = handler.contextAction(event); }
 		finally { self._entered--; }
@@ -317,6 +317,10 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		if (!self._open || view == null) { return native; }
 		var window = view.window();
 		if (window == null || !self._state.effectiveEligible() || view.isHiddenOrHasHiddenAncestor()) { self.cancelCapture(); return native; }
+		if (!self._mouseMovedEnabled && (self._pointer != null || self._contextAction != null)) {
+			window.setAcceptsMouseMovedEvents(true);
+			self._mouseMovedEnabled = true;
+		}
 		bool matching = native.window() == window;
 		var location = view.convertPoint(native.locationInWindow(), null);
 		var bounds = view.bounds();
@@ -416,11 +420,9 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		return consumed ? null : native;
 	}
 
-	@RequireMainThread("View input requires the main thread")
-	public bool isOpen() { return self._open; }
+	@RequireMainThread("View input requires the main thread") public bool isOpen() { return self._open; }
 
-	@RequireMainThread("View input requires the main thread")
-	public CallbackCancellation cancel() {
+	@RequireMainThread("View input requires the main thread") public CallbackCancellation cancel() {
 		if (self._open) {
 			self._open = false;
 			self._native.cancel();
@@ -431,8 +433,7 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 		return self.pollCompletion();
 	}
 
-	@RequireMainThread("View input requires the main thread")
-	public CallbackCancellation pollCompletion() {
+	@RequireMainThread("View input requires the main thread") public CallbackCancellation pollCompletion() {
 		if (self._open) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
 		self.settleNative();
 		if (self._terminalPending || self._entered != 0) { return CALLBACK_CANCELLATION_PENDING; }

@@ -1,0 +1,182 @@
+import Library.Core.Collections.Vector;
+import Library.Interop.Callback;
+import Library.Media.Image.Pixels;
+import Library.Testing.Expect;
+import Library.UI.Native;
+import Library.UI.Native.App;
+import Library.UI.Native.IApplication;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.RecycledViewList;
+
+class RecycledRowPointerSpy implements IViewPointerHandler {
+	public int calls = 0;
+
+	public RecycledRowPointerSpy() {}
+
+	@ui public bool pointer(AppPointerEvent event) {
+		(void)event;
+		self.calls++;
+		return true;
+	}
+}
+
+class RecycledRowContextSpy implements IViewContextActionHandler {
+	public int calls = 0;
+
+	public RecycledRowContextSpy() {}
+
+	@ui public bool contextAction(AppContextActionEvent event) {
+		(void)event;
+		self.calls++;
+		return true;
+	}
+}
+
+class RecycledRowSlot {
+	public IContainer root;
+	public IPanel pill;
+	public ILabel label;
+	public CallbackScope createScope = CallbackScope();
+	public CallbackScope bindScope = CallbackScope();
+
+	public RecycledRowSlot(IContainer root, IPanel pill, ILabel label) {
+		self.root = root;
+		self.pill = pill;
+		self.label = label;
+	}
+}
+
+class InputRecycledRows implements IRecycledRows {
+	public int total;
+	public int createdCount = 0;
+	public int boundCount = 0;
+	public int unboundCount = 0;
+	public RecycledRowPointerSpy createPointerSpy = RecycledRowPointerSpy();
+	public RecycledRowContextSpy createContextSpy = RecycledRowContextSpy();
+	public RecycledRowPointerSpy bindPointerSpy = RecycledRowPointerSpy();
+	public RecycledRowContextSpy bindContextSpy = RecycledRowContextSpy();
+	private Vector<RecycledRowSlot> _slots = [];
+
+	public InputRecycledRows(int total) { self.total = total; }
+
+	public int count() { return self.total; }
+
+	public int kind(int index) { (void)index; return 0; }
+
+	public double height(int index) { (void)index; return 44.0; }
+
+	public long long key(int index) { return (long long)index; }
+
+	public IView create(int kind) {
+		(void)kind;
+		var root = GUI.createContainer();
+		var pill = GUI.createPanel(RGBA(38, 44, 54, 255), 8.0);
+		var label = GUI.createLabel("VM Row");
+		pill.attach(label);
+		label.arrange(10.0, 6.0, 260.0, 20.0);
+		root.attach(pill);
+		pill.arrange(16.0, 6.0, 288.0, 32.0);
+		var slot = RecycledRowSlot(root, pill, label);
+		/* btrc#325: subscribe to pointer + context action inside IRecycledRows.create() before NSTableRowView attachment. */
+		pill.onPointer(self.createPointerSpy, slot.createScope);
+		pill.onContextAction(self.createContextSpy, slot.createScope);
+		self._slots.push(slot);
+		self.createdCount++;
+		return root;
+	}
+
+	private RecycledRowSlot? findSlot(IView view) {
+		for (int i = 0; i < self._slots.length; i++) {
+			var s = self._slots.get(i);
+			if ((IView)s.root == view) { return s; }
+		}
+		return null;
+	}
+
+	public void bind(IView view, int kind, int index) {
+		(void)kind;
+		var slot = self.findSlot(view);
+		if (slot == null) { return; }
+		slot.bindScope.cancel();
+		slot.bindScope = CallbackScope();
+		slot.label.setText(f"VM Instance #{index}");
+		/* btrc#325: subscribe to pointer + context action inside IRecycledRows.bind() while cell.window() == nil. */
+		slot.pill.onPointer(self.bindPointerSpy, slot.bindScope);
+		slot.pill.onContextAction(self.bindContextSpy, slot.bindScope);
+		self.boundCount++;
+	}
+
+	public void unbind(IView view, int kind, int index) {
+		(void)kind;
+		(void)index;
+		var slot = self.findSlot(view);
+		if (slot == null) { return; }
+		slot.bindScope.cancel();
+		slot.bindScope = CallbackScope();
+		self.unboundCount++;
+	}
+
+	public void disposeAll() {
+		for (int i = 0; i < self._slots.length; i++) {
+			self._slots.get(i).bindScope.cancel();
+			self._slots.get(i).createScope.cancel();
+		}
+		self._slots.clear();
+	}
+}
+
+class RecycledInputPump implements IApplicationWork {
+	private RecycledViewList _list;
+	public string failure = "";
+
+	public RecycledInputPump(RecycledViewList list) { self._list = list; }
+
+	@ui public void run() {
+		try {
+			self._list.scrollToRow(16);
+			self._list.update();
+			self._list.scrollToRow(0);
+			self._list.update();
+		} catch (string error) {
+			self.failure = error;
+		}
+		GUI.requestQuit();
+	}
+}
+
+int main() {
+	GUI.initialize();
+	try {
+		var window = GUI.createWindow("RecycledViewList Input Live", 320.0, 260.0);
+		var root = GUI.createContainer();
+		window.attachRoot(root);
+
+		var rows = InputRecycledRows(24);
+		var list = RecycledViewList(rows);
+		root.attach(list.root());
+		list.arrange(0.0, 0.0, 320.0, 260.0);
+		window.show();
+
+		/* Also verify a truly detached view accepts subscription without throwing but stays ineligible. */
+		var detached = GUI.createPanel(RGBA(20, 20, 20, 255), 4.0);
+		var detachedScope = CallbackScope();
+		detached.onPointer(RecycledRowPointerSpy(), detachedScope);
+		detached.onContextAction(RecycledRowContextSpy(), detachedScope);
+		Expect.isTrue(!detached.interactionState().effectiveEligible, "detached view stays ineligible");
+		detachedScope.cancel();
+		detached.close();
+
+		var pump = RecycledInputPump(list);
+		GUI.post(pump);
+		GUI.run();
+
+		Expect.isTrue(pump.failure.isEmpty(), f"RecycledViewList pump failed: {pump.failure}");
+		Expect.isTrue(rows.createdCount > 0, "at least one recycled slot created with input handlers");
+		Expect.isTrue(rows.boundCount > 0, "at least one recycled slot bound with input handlers");
+		rows.disposeAll();
+		print("PASS: MacOSRecycledTableInputLive");
+		return 0;
+	} finally {
+		GUI.close();
+	}
+}
