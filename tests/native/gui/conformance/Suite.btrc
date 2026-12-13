@@ -11,14 +11,14 @@ import ./Probe.btrc;
  * the GUI facade, lets turns pass, and throws what it found wrong. */
 interface IConformanceCase {
 	string name();
-	void run(Turns turns);
+	@blocking(io, gpuWait, threadWait, compute, spawn) void run(Turns turns);
 }
 
 /* A check of the application's own loop, which therefore cannot run inside
  * the suite's host: it initializes, runs and closes the application itself. */
 interface ILoopCase {
 	string name();
-	void run();
+	@blocking(io, gpuWait, threadWait, compute, spawn) void run();
 }
 
 /* The suite drives the application the way a host does (IApplicationHost):
