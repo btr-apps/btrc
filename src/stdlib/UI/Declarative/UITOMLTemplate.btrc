@@ -805,6 +805,12 @@ class UITOMLDocument {
 		return UI.panel(UI.text(slot.title.isEmpty() ? slot.name : slot.title), tokens.surfacePanel, tokens.radiusMd, 8.0).id(slot.name);
 	}
 
+	private StateCell<bool>? slotOpenCell(UITOMLSlotSpec slot, IUITemplateBindingSource? bindings) {
+		if (bindings == null || slot.bind.isEmpty()) { return null; }
+		if (slot.preset == "gpu_canvas" || slot.preset == "shared_frame") { return null; }
+		return bindings.boolCell(slot.bind);
+	}
+
 	private UIWorkspaceShell buildWorkspaceShell(UIThemeTokens tokens, IUITemplateBindingSource? bindings) {
 		var shell = UI.workspaceShell().theme(tokens);
 		if (self._canvasMinShare.hasAny()) {
@@ -826,21 +832,21 @@ class UITOMLDocument {
 		if (self._slots.has("leading_drawer")) {
 			UITOMLSlotSpec slot = self._slots.get("leading_drawer");
 			string title = slot.title.isEmpty() ? "Library" : slot.title;
-			shell.leadingDrawer(self.buildSlotContent(slot, tokens, bindings), title, slot.open);
+			shell.leadingDrawer(self.buildSlotContent(slot, tokens, bindings), title, slot.open, self.slotOpenCell(slot, bindings));
 			if (slot.width.hasAny()) { shell.leadingDrawerWidth(slot.width); }
 			if (slot.mode.hasAny()) { shell.leadingDrawerMode(slot.mode); }
 		}
 		if (self._slots.has("trailing_inspector")) {
 			UITOMLSlotSpec slot = self._slots.get("trailing_inspector");
 			string title = slot.title.isEmpty() ? "Inspector" : slot.title;
-			shell.trailingInspector(self.buildSlotContent(slot, tokens, bindings), title, slot.open);
+			shell.trailingInspector(self.buildSlotContent(slot, tokens, bindings), title, slot.open, self.slotOpenCell(slot, bindings));
 			if (slot.width.hasAny()) { shell.trailingInspectorWidth(slot.width); }
 			if (slot.mode.hasAny()) { shell.trailingInspectorMode(slot.mode); }
 		}
 		if (self._slots.has("bottom_dock")) {
 			UITOMLSlotSpec slot = self._slots.get("bottom_dock");
 			string title = slot.title.isEmpty() ? "Dock" : slot.title;
-			shell.bottomDock(self.buildSlotContent(slot, tokens, bindings), title, slot.tabs, slot.open);
+			shell.bottomDock(self.buildSlotContent(slot, tokens, bindings), title, slot.tabs, slot.open, self.slotOpenCell(slot, bindings));
 			if (slot.heightDim.hasAny()) { shell.bottomDockHeight(slot.heightDim); }
 		}
 		return shell;
@@ -883,7 +889,8 @@ class UITOMLDocument {
 		if (self._slots.has("overlay_drawer")) {
 			UITOMLSlotSpec slot = self._slots.get("overlay_drawer");
 			string title = slot.title.isEmpty() ? "Quick Menu" : slot.title;
-			hud.overlayDrawer(self.buildSlotContent(slot, tokens, bindings), title, slot.open);
+			hud.overlayDrawer(self.buildSlotContent(slot, tokens, bindings), title, slot.open, self.slotOpenCell(slot, bindings));
+			if (slot.width.hasAny()) { hud.overlayDrawerWidth(slot.width); }
 		}
 		return hud;
 	}

@@ -505,7 +505,7 @@ int main() {
 	// 2. UIThemeTokens & hitTargetPt
 	var dark = UIThemeTokens.studioDark();
 	var light = UIThemeTokens.studioLight();
-	if (!dark.isDark || light.isDark || dark.hitTargetPt(phone) < 44.0 || dark.hitTargetPt(ipad) < 44.0 || dark.hitTargetPt(laptop) != 24.0) { return 10; }
+	if (!dark.isDark || light.isDark || dark.hitTargetPt(phone) < 44.0 || dark.hitTargetPt(ipad) < 44.0 || dark.hitTargetPt(laptop) != ControlMetrics.minimumHitTarget()) { return 10; }
 
 	// 3. Preset 1: workspace_shell across ALL 7 canonical screen sizes
 	var transport = UI.flowBar()
@@ -600,6 +600,17 @@ int main() {
 	if (!phoneBar.requireRect("pct").visible || !phoneBar.requireRect("grid").visible) { return 52; }
 	var studioBar = bar.solve(studio);
 	if (studioBar.overflowItems.length != 0) { return 53; }
+	// Icon + title flow_bar items must include symbol + gap width (+34 pt) while icon-only and explicit minWidth keep their rules
+	var textOnlyMenu = UIFlowBarItem("menu_txt", "button", "Menu", 1, 0.0, true, null, "");
+	var iconTitleMenu = UIFlowBarItem("menu_ico", "button", "Menu", 1, 0.0, true, null, "line.3.horizontal");
+	var iconOnlyPlay = UIFlowBarItem("play_ico", "button", "", 1, 0.0, true, null, "play.fill");
+	var explicitMenu = UIFlowBarItem("menu_exp", "button", "Menu", 1, 96.0, true, null, "line.3.horizontal");
+	var iconTitleSettings = UIFlowBarItem("set_ico", "button", "Settings", 3, 0.0, true, null, "gearshape");
+	if (Math.absDouble((iconTitleMenu.effectiveMinWidth(24.0) - textOnlyMenu.effectiveMinWidth(24.0)) - 34.0) > 1e-9) { return 54; }
+	if (Math.absDouble(iconOnlyPlay.effectiveMinWidth(24.0) - 32.0) > 1e-9) { return 55; }
+	if (Math.absDouble(iconOnlyPlay.effectiveMinWidth(44.0) - 44.0) > 1e-9) { return 56; }
+	if (Math.absDouble(explicitMenu.effectiveMinWidth(24.0) - 96.0) > 1e-9) { return 57; }
+	if (iconTitleSettings.effectiveMinWidth(24.0) < 105.0) { return 58; }
 
 	// 6. Preset 4: gallery responsive columns + aspect preservation + ContinuousTransformSolver pinch density hook
 	var gallery = UI.gallery(160.0, 1.5)
@@ -618,11 +629,13 @@ int main() {
 	int colsAfter = gallery.solve(desktop).resolvedColumns;
 	if (colsAfter >= colsBefore) { return 62; }
 
-	// 7. Preset 5: stage_hud 85-100% stage + safe-area floating HUD
+	// 7. Preset 5: stage_hud 85-100% stage + safe-area floating HUD + reactive overlay_drawer
+	@state bool drawerOpen = false;
 	var stageHud = UI.stageHud(UI.gpuCanvas())
 		.topHudFlow(bar, false)
 		.cornerHud(UI.text("60 FPS"), "60 FPS", 120.0, 44.0)
-		.overlayDrawer(UI.text("Quick Menu"), "Quick Menu", false)
+		.overlayDrawer(UI.text("Quick Menu"), "Quick Menu", false, drawerOpen)
+		.overlayDrawerWidth(AdaptiveDouble().compact(280.0).regular(320.0).wide(360.0))
 		.stageMinShare(0.90);
 	for p in ResponsiveLayoutMatrix.standardProfiles() {
 		var m = profileToMetrics(p);
@@ -632,6 +645,27 @@ int main() {
 		var topHud = ss.requireRect("top_hud");
 		if (topHud.y < m.safeAreaTop - 0.1) { return 72; }
 	}
+	if (stageHud.isOverlayDrawerOpen() || stageHud.solve(desktop).requireRect("overlay_drawer").visible) { return 73; }
+	drawerOpen = true;
+	var openSnap = stageHud.solve(desktop);
+	if (!stageHud.isOverlayDrawerOpen() || !openSnap.requireRect("overlay_drawer").visible) { return 74; }
+	if (Math.absDouble(openSnap.requireRect("overlay_drawer").width - 360.0) > 0.1 || !openSnap.audit().passed) { return 75; }
+	stageHud.toggleOverlayDrawer();
+	if (drawerOpen || stageHud.isOverlayDrawerOpen() || stageHud.solve(desktop).requireRect("overlay_drawer").visible) { return 76; }
+
+	// Unbound overlay_drawer supports runtime toggle too, and workspace_shell leading_drawer supports reactive bind
+	var unboundHud = UI.stageHud(UI.gpuCanvas()).overlayDrawer(UI.text("Menu"), "Menu", false);
+	if (unboundHud.isOverlayDrawerOpen()) { return 77; }
+	unboundHud.setOverlayDrawerOpen(true);
+	if (!unboundHud.isOverlayDrawerOpen() || !unboundHud.solve(desktop).requireRect("overlay_drawer").visible) { return 78; }
+	@state bool libOpen = true;
+	var reactiveShell = UI.workspaceShell()
+		.primaryCanvas(UI.gpuCanvas())
+		.leadingDrawer(UI.text("Library"), "Library", true, libOpen);
+	double canvasWithDrawer = reactiveShell.solve(laptop).requireRect("primary_canvas").width;
+	libOpen = false;
+	double canvasWithoutDrawer = reactiveShell.solve(laptop).requireRect("primary_canvas").width;
+	if (canvasWithoutDrawer <= canvasWithDrawer + 100.0) { return 79; }
 
 	// 8. Preset 6: inspector_form 2-col desktop vs 1-col >=44 pt touch
 	var form = UI.inspectorForm("Settings").section(
@@ -1210,3 +1244,92 @@ int main() {
         f"TomlLiveAppKit failed ({proc.returncode}):\nstdout={proc.stdout}\nstderr={proc.stderr}"
     )
     assert proc.stdout.strip() == "TOML_LIVE_APPKIT_OK"
+
+
+@pytest.mark.macos_gui
+def test_stage_hud_icon_buttons_and_reactive_overlay_drawer_appkit(tmp_path: Path) -> None:
+    """Verify flow_bar icon+title button sizing and live reactive [slots.overlay_drawer] toggle on macOS AppKit (#335)."""
+    if sys.platform != "darwin":
+        pytest.skip("macOS AppKit live mount test runs on macOS")
+
+    program = """
+import Library.Core.Reactive.StateCell;
+import Library.UI.Declarative;
+import Library.UI.Native;
+import Library.UI.Native.ViewportMetrics;
+
+int main() {
+	@state bool quickMenuOpen = false;
+	var bindings = UITemplateBindings()
+		.bindBool("quick_menu.open", quickMenuOpen)
+		.onAction("quick_menu.toggle", () => { quickMenuOpen = !quickMenuOpen; });
+
+	string toml = "schema = 1\\n[window]\\ntitle = \\"BTREmu Gameplay\\"\\nwidth = 1280\\nheight = 800\\n[layout]\\npreset = \\"stage_hud\\"\\nstage_min_share = 0.90\\nhud_inset = 10\\n[slots.primary_canvas]\\npreset = \\"gpu_canvas\\"\\n[slots.top_hud]\\npreset = \\"flow_bar\\"\\nheight = { pointer = 44, touch = 52 }\\nitems = [\\n  { preset = \\"button\\", id = \\"btn_menu\\", title = \\"Menu\\", icon = \\"line.3.horizontal\\", action = \\"quick_menu.toggle\\", priority = 1 },\\n  { preset = \\"button\\", id = \\"btn_save\\", title = \\"Save\\", icon = \\"square.and.arrow.down\\", priority = 2 },\\n  { preset = \\"button\\", id = \\"btn_load\\", title = \\"Load\\", icon = \\"folder\\", priority = 2 },\\n  { preset = \\"button\\", id = \\"btn_settings\\", title = \\"Settings\\", icon = \\"gearshape\\", priority = 3 },\\n]\\n[slots.overlay_drawer]\\ntitle = \\"Quick Menu\\"\\nopen = false\\nbind = \\"quick_menu.open\\"\\nwidth = { compact = 280, regular = 320, wide = 360 }\\nchild = { preset = \\"column\\", id = \\"quick_menu_drawer\\", gap = 8, pad = 12, items = [{ preset = \\"button\\", title = \\"Resume\\", action = \\"quick_menu.toggle\\" }] }\\n";
+
+	var tpl = UITemplate.parseToml(toml, "emu_gameplay.ui.toml");
+	var spec = tpl.build(bindings);
+	var mounted = UI.mount(spec, false);
+	if (mounted.mountCount() != 1 || mounted.patchCount() != 0) { mounted.close(); return 1; }
+
+	// 1. Verify every icon+title flow_bar button gets enough intrinsic width for real AppKit fittingWidth
+	string[] ids = ["btn_menu", "btn_save", "btn_load", "btn_settings"];
+	string[] titles = ["Menu", "Save", "Load", "Settings"];
+	string[] icons = ["line.3.horizontal", "square.and.arrow.down", "folder", "gearshape"];
+	int fitFail = -1;
+	for (int i = 0; i < 4; i++) {
+		IButton? btn = (IButton?)mounted.viewById(ids[i]);
+		if (btn == null) { mounted.close(); return 10 + i; }
+		double fitW = btn.fittingWidth();
+		double estW = UIFlowBarItem(ids[i], "button", titles[i], 1, 0.0, true, null, icons[i]).effectiveMinWidth(24.0);
+		if (estW + 0.5 < fitW) {
+			print(f"FIT_MISMATCH id={ids[i]} estW={estW} fitW={fitW}");
+			if (fitFail < 0) { fitFail = 20 + i; }
+		}
+	}
+	if (fitFail >= 0) { mounted.close(); return fitFail; }
+
+	// 2. Verify [slots.overlay_drawer] bind toggles mounted drawer live with zero rebuilds and clean teardown
+	IView? drawer = mounted.viewById("quick_menu_drawer");
+	if (drawer == null) { mounted.close(); return 30; }
+	if (drawer.isVisible()) { mounted.close(); return 31; }
+	int controlsBefore = mounted.nativeControlCount();
+
+	quickMenuOpen = true;
+	if (!drawer.isVisible() || mounted.mountCount() != 1 || mounted.patchCount() != 1 || mounted.nativeControlCount() != controlsBefore) {
+		mounted.close();
+		return 32;
+	}
+
+	// Viewport resize while open keeps drawer visible
+	mounted.applyViewport(ViewportMetrics(1600.0, 960.0, 2.0, INPUT_MODALITY_POINTER));
+	if (!drawer.isVisible() || mounted.mountCount() != 1) { mounted.close(); return 33; }
+
+	// Close live
+	quickMenuOpen = false;
+	if (drawer.isVisible() || mounted.patchCount() != 2 || mounted.mountCount() != 1) { mounted.close(); return 34; }
+
+	// Resize while closed keeps drawer hidden, then re-open live cleanly
+	mounted.applyViewport(ViewportMetrics(960.0, 640.0, 2.0, INPUT_MODALITY_POINTER));
+	if (drawer.isVisible()) { mounted.close(); return 35; }
+	quickMenuOpen = true;
+	if (!drawer.isVisible() || mounted.patchCount() != 3 || mounted.mountCount() != 1) { mounted.close(); return 36; }
+
+	// Dispose unsubscribes cleanly: later cell mutations must not touch closed views or increment patchCount
+	mounted.close();
+	int patchesAtClose = mounted.patchCount();
+	quickMenuOpen = false;
+	quickMenuOpen = true;
+	if (mounted.patchCount() != patchesAtClose) { return 37; }
+
+	print("STAGE_HUD_335_APPKIT_OK");
+	return 0;
+}
+"""
+    exe = _compile_and_link_host(program, tmp_path, "StageHud335AppKit")
+    env = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "DEVELOPER_DIR")}
+    env["BTRC_GUI_BACKGROUND"] = "1"
+    proc = subprocess.run([str(exe)], cwd=REPO, env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, (
+        f"StageHud335AppKit failed ({proc.returncode}):\nstdout={proc.stdout}\nstderr={proc.stderr}"
+    )
+    assert proc.stdout.strip() == "STAGE_HUD_335_APPKIT_OK"

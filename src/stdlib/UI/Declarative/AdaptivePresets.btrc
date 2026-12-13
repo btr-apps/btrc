@@ -30,6 +30,53 @@ interface IAdaptiveUINode extends IUINode {
 	void applyViewport(ViewportMetrics metrics);
 }
 
+/// Adaptive layout preset whose collapsible slots synchronize with reactive open-state cells.
+interface IAdaptiveOpenTarget {
+	/// Synchronizes mounted collapsible slots with their current open state without rebuilding views.
+	void syncOpenSlots();
+}
+
+/// Reactive binding that synchronizes an `IAdaptiveOpenTarget` whenever a bound `StateCell<bool>` changes.
+class UIAdaptiveOpenBinding implements IReactiveObserver, IUIDisposable {
+	private IAdaptiveOpenTarget? _target;
+	private StateCell<bool>? _cell;
+	private UIMountStats? _stats;
+	private int _subscriptionId = 0;
+	private bool _disposed = false;
+
+	/// Subscribes `target` to live open/close updates from `cell` until `dispose`.
+	public UIAdaptiveOpenBinding(IAdaptiveOpenTarget target, StateCell<bool> cell, UIMountStats stats) {
+		self._target = target;
+		self._cell = cell;
+		self._stats = stats;
+		self._subscriptionId = cell.subscribe(self);
+	}
+
+	/// Synchronizes the target's collapsible slots when `cell` changes.
+	public void onStateChanged() {
+		if (self._disposed) { return; }
+		IAdaptiveOpenTarget? target = self._target;
+		if (target == null) { return; }
+		target.syncOpenSlots();
+		UIMountStats? stats = self._stats;
+		if (stats != null) { stats.recordPatch(); }
+	}
+
+	/// Unsubscribes from `cell` and releases all references so unmount leaks nothing.
+	public void dispose() {
+		if (self._disposed) { return; }
+		self._disposed = true;
+		StateCell<bool>? cell = self._cell;
+		if (cell != null && self._subscriptionId > 0) {
+			cell.unsubscribe(self._subscriptionId);
+		}
+		self._subscriptionId = 0;
+		self._target = null;
+		self._cell = null;
+		self._stats = null;
+	}
+}
+
 /// The theme a preset reads until `theme(...)` gives it another.
 ///
 /// Resolving a theme reads its whole definition, and an application builds
@@ -134,7 +181,8 @@ class UIFlowBarItem {
 		if (self.label.isEmpty() && !self.icon.isEmpty()) {
 			return Math.maxDouble(32.0, floor);
 		}
-		double btnW = AdaptiveLayout.estimateTextWidth(self.label, 13.0, self.monoDigits) + 16.0;
+		double iconW = !self.icon.isEmpty() ? 34.0 : 0.0;
+		double btnW = AdaptiveLayout.estimateTextWidth(self.label, 13.0, self.monoDigits) + 16.0 + iconW;
 		return Math.maxDouble(btnW, floor);
 	}
 
@@ -370,7 +418,7 @@ class UIFlowBar implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 // ============================================================================
 
 /// Five-slot pro-app adaptive shell (`top_bar`, `primary_canvas`, `leading_drawer`, `trailing_inspector`, `bottom_dock`).
-class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
+class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget, IAdaptiveOpenTarget {
 	private IUINode? _topBarNode = null;
 	private UIFlowBar? _topBarFlow = null;
 	private AdaptiveDouble _topBarHeight;
@@ -380,16 +428,19 @@ class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private AdaptiveDouble _leadingWidth;
 	private AdaptiveString _leadingMode;
 	private bool _leadingOpen = true;
+	private StateCell<bool>? _leadingOpenCell = null;
 	private IUINode? _trailingInspector = null;
 	private string _trailingTitle = "Inspector";
 	private AdaptiveDouble _trailingWidth;
 	private AdaptiveString _trailingMode;
 	private bool _trailingOpen = true;
+	private StateCell<bool>? _trailingOpenCell = null;
 	private IUINode? _bottomDock = null;
 	private string _bottomTitle = "Dock";
 	private Vector<string> _bottomTabs = [];
 	private AdaptiveDimension _bottomHeight;
 	private bool _bottomOpen = true;
+	private StateCell<bool>? _bottomOpenCell = null;
 	private AdaptiveDouble _canvasMinShare;
 	private UIThemeTokens _theme = AdaptivePresetTheme.standard();
 	private bool _hasExplicitTheme = false;
@@ -400,6 +451,7 @@ class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private IView? _mountedLeading = null;
 	private IView? _mountedTrailing = null;
 	private IView? _mountedBottom = null;
+	private ViewportMetrics? _lastMetrics = null;
 
 	/// Creates an empty 5-slot adaptive workspace shell with studio defaults.
 	public UIWorkspaceShell() {
@@ -428,11 +480,13 @@ class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	/// Sets the primary canvas node (for example a `UIGPUCanvas` timeline or photo viewport).
 	public UIWorkspaceShell primaryCanvas(IUINode node) { self._primaryCanvas = node; return self; }
 
-	/// Configures the leading drawer slot (`Library`, track list, project browser).
-	public UIWorkspaceShell leadingDrawer(IUINode node, string title = "Library", bool open = true) {
+	/// Configures the leading drawer slot (`Library`, track list, project browser),
+	/// optionally bound to a reactive `openCell` for live open/close toggling.
+	public UIWorkspaceShell leadingDrawer(IUINode node, string title = "Library", bool open = true, StateCell<bool>? openCell = null) {
 		self._leadingDrawer = node;
 		self._leadingTitle = title;
 		self._leadingOpen = open;
+		self._leadingOpenCell = openCell;
 		return self;
 	}
 
@@ -442,11 +496,18 @@ class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	/// Sets responsive presentation mode (`docked`, `overlay`, `sheet`) for the leading drawer.
 	public UIWorkspaceShell leadingDrawerMode(AdaptiveString mode) { self._leadingMode = mode; return self; }
 
-	/// Configures the trailing inspector slot.
-	public UIWorkspaceShell trailingInspector(IUINode node, string title = "Inspector", bool open = true) {
+	/// Reports whether the leading drawer is currently open.
+	public bool isLeadingDrawerOpen() {
+		StateCell<bool>? cell = self._leadingOpenCell;
+		return cell != null ? cell.peek() : self._leadingOpen;
+	}
+
+	/// Configures the trailing inspector slot, optionally bound to a reactive `openCell`.
+	public UIWorkspaceShell trailingInspector(IUINode node, string title = "Inspector", bool open = true, StateCell<bool>? openCell = null) {
 		self._trailingInspector = node;
 		self._trailingTitle = title;
 		self._trailingOpen = open;
+		self._trailingOpenCell = openCell;
 		return self;
 	}
 
@@ -456,17 +517,31 @@ class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	/// Sets responsive presentation mode (`docked`, `overlay`, `sheet`) for the trailing inspector.
 	public UIWorkspaceShell trailingInspectorMode(AdaptiveString mode) { self._trailingMode = mode; return self; }
 
-	/// Configures the bottom dock slot (`Mixer`, `Plugin FX`, `Filmstrip`, `Piano Roll`).
-	public UIWorkspaceShell bottomDock(IUINode node, string title = "Dock", Vector<string>? tabs = null, bool open = true) {
+	/// Reports whether the trailing inspector is currently open.
+	public bool isTrailingInspectorOpen() {
+		StateCell<bool>? cell = self._trailingOpenCell;
+		return cell != null ? cell.peek() : self._trailingOpen;
+	}
+
+	/// Configures the bottom dock slot (`Mixer`, `Plugin FX`, `Filmstrip`, `Piano Roll`),
+	/// optionally bound to a reactive `openCell`.
+	public UIWorkspaceShell bottomDock(IUINode node, string title = "Dock", Vector<string>? tabs = null, bool open = true, StateCell<bool>? openCell = null) {
 		self._bottomDock = node;
 		self._bottomTitle = title;
 		if (tabs != null) { self._bottomTabs = tabs; }
 		self._bottomOpen = open;
+		self._bottomOpenCell = openCell;
 		return self;
 	}
 
 	/// Sets responsive height/sheet specification for the bottom dock (`280`, `"45pct"`, `"sheet_60pct"`).
 	public UIWorkspaceShell bottomDockHeight(AdaptiveDimension height) { self._bottomHeight = height; return self; }
+
+	/// Reports whether the bottom dock is currently open.
+	public bool isBottomDockOpen() {
+		StateCell<bool>? cell = self._bottomOpenCell;
+		return cell != null ? cell.peek() : self._bottomOpen;
+	}
 
 	/// Sets responsive minimum area share preserved for `primary_canvas`.
 	public UIWorkspaceShell canvasMinShare(AdaptiveDouble share) { self._canvasMinShare = share; return self; }
@@ -599,7 +674,7 @@ class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 			double minShare = self._canvasMinShare.hasTall() ? self._canvasMinShare.resolveWithDefault(metrics, 0.50) : 0.50;
 			snapshot.canvasMinShare = minShare;
 			double dockH = 0.0;
-			if (hasBottom && self._bottomOpen) {
+			if (hasBottom && self.isBottomDockOpen()) {
 				double desiredDock = self._bottomHeight.resolvePoints(metrics, bodyH, bodyH * 0.45);
 				double maxDock = bodyH * Math.maxDouble(0.0, 1.0 - minShare);
 				dockH = Math.clampDouble(desiredDock, 0.0, maxDock);
@@ -652,9 +727,9 @@ class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 
 		AdaptivePresentationMode leadingReq = AdaptiveLayout.parsePresentationMode(self._leadingMode.resolveWithDefault(metrics, "docked"));
 		AdaptivePresentationMode trailingReq = AdaptiveLayout.parsePresentationMode(self._trailingMode.resolveWithDefault(metrics, "docked"));
-		bool wantLeadingDocked = hasLeading && self._leadingOpen && leadingReq == ADAPTIVE_PRESENTATION_DOCKED;
-		bool wantTrailingDocked = hasTrailing && self._trailingOpen && trailingReq == ADAPTIVE_PRESENTATION_DOCKED;
-		bool wantBottomDocked = hasBottom && self._bottomOpen && !self._bottomHeight.isSheetHint(metrics);
+		bool wantLeadingDocked = hasLeading && self.isLeadingDrawerOpen() && leadingReq == ADAPTIVE_PRESENTATION_DOCKED;
+		bool wantTrailingDocked = hasTrailing && self.isTrailingInspectorOpen() && trailingReq == ADAPTIVE_PRESENTATION_DOCKED;
+		bool wantBottomDocked = hasBottom && self.isBottomDockOpen() && !self._bottomHeight.isSheetHint(metrics);
 
 		// On regular viewports (e.g. 1280x800 / iPad landscape), dock at most 1 side pane so canvas stays >= 65%
 		if (metrics.sizeClass == VIEWPORT_REGULAR && wantLeadingDocked && wantTrailingDocked) {
@@ -768,18 +843,24 @@ class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 			IView v = leadingNode.mount(context);
 			root.attach(v);
 			self._mountedLeading = v;
+			StateCell<bool>? leadingCell = self._leadingOpenCell;
+			if (leadingCell != null) { context.track(UIAdaptiveOpenBinding(self, leadingCell, context.stats())); }
 		}
 		IUINode? trailingNode = self._trailingInspector;
 		if (trailingNode != null) {
 			IView v = trailingNode.mount(context);
 			root.attach(v);
 			self._mountedTrailing = v;
+			StateCell<bool>? trailingCell = self._trailingOpenCell;
+			if (trailingCell != null) { context.track(UIAdaptiveOpenBinding(self, trailingCell, context.stats())); }
 		}
 		IUINode? bottomNode = self._bottomDock;
 		if (bottomNode != null) {
 			IView v = bottomNode.mount(context);
 			root.attach(v);
 			self._mountedBottom = v;
+			StateCell<bool>? bottomCell = self._bottomOpenCell;
+			if (bottomCell != null) { context.track(UIAdaptiveOpenBinding(self, bottomCell, context.stats())); }
 		}
 		context.registerAdaptiveTarget(self);
 		return self._style.apply(root, context);
@@ -795,8 +876,17 @@ class UIWorkspaceShell implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 		}
 	}
 
+	/// Re-applies the shell layout using the last applied viewport when a bound drawer/dock state toggles.
+	public void syncOpenSlots() {
+		ViewportMetrics? last = self._lastMetrics;
+		if (last != null) {
+			self.applyViewport(last);
+		}
+	}
+
 	/// Re-solves and applies slot rectangles onto all mounted native child views without rebuilding them.
 	public void applyViewport(ViewportMetrics metrics) {
+		self._lastMetrics = metrics;
 		IContainer? root = self._mountedRoot;
 		if (root == null || !root.isOpen()) { return; }
 		AdaptiveLayoutSnapshot snap = self.solve(metrics);
@@ -1271,7 +1361,7 @@ class UIGallery implements IAdaptiveUINode, IAdaptiveLayoutTarget, IGalleryTitle
 // ============================================================================
 
 /// Full-bleed GPU or shared-frame stage allocating 85-100% of the viewport with safe-area floating HUD controls.
-class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
+class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget, IAdaptiveOpenTarget {
 	private IUINode? _stage = null;
 	private UIFlowBar? _topHudFlow = null;
 	private IUINode? _topHudNode = null;
@@ -1284,6 +1374,7 @@ class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private string _overlayDrawerTitle = "Quick Menu";
 	private AdaptiveDouble _overlayDrawerWidth;
 	private bool _overlayDrawerOpen = false;
+	private StateCell<bool>? _overlayDrawerOpenCell = null;
 	private double _stageMinShare = 0.85;
 	private double _hudInset = 12.0;
 	private UIThemeTokens _theme = AdaptivePresetTheme.standard();
@@ -1294,6 +1385,8 @@ class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 	private IView? _mountedTopHud = null;
 	private IView? _mountedCornerHud = null;
 	private IView? _mountedDrawer = null;
+	private ViewportMetrics? _lastMetrics = null;
+	private AdaptiveRect? _lastDrawerRect = null;
 
 	/// Creates a full-bleed stage HUD layout preset.
 	public UIStageHud(IUINode? stage = null) {
@@ -1328,13 +1421,49 @@ class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 		return self;
 	}
 
-	/// Configures the collapsible floating overlay drawer (Studio / Quick-Menu / Tab drawer).
-	public UIStageHud overlayDrawer(IUINode node, string title = "Quick Menu", bool open = false) {
+	/// Configures the collapsible floating overlay drawer (Studio / Quick-Menu / Tab drawer),
+	/// optionally bound to a reactive `openCell` for live show/hide toggling.
+	public UIStageHud overlayDrawer(IUINode node, string title = "Quick Menu", bool open = false, StateCell<bool>? openCell = null) {
 		self._overlayDrawer = node;
 		self._overlayDrawerTitle = title;
 		self._overlayDrawerOpen = open;
+		self._overlayDrawerOpenCell = openCell;
 		return self;
 	}
+
+	/// Sets responsive width for the floating overlay drawer.
+	public UIStageHud overlayDrawerWidth(AdaptiveDouble width) {
+		self._overlayDrawerWidth = width;
+		return self;
+	}
+
+	/// Binds a reactive `StateCell<bool>` controlling whether the overlay drawer is open.
+	public UIStageHud overlayDrawerOpen(StateCell<bool> openCell) {
+		self._overlayDrawerOpenCell = openCell;
+		return self;
+	}
+
+	/// Reports whether the overlay drawer is currently open, reading the bound cell when present.
+	public bool isOverlayDrawerOpen() {
+		StateCell<bool>? cell = self._overlayDrawerOpenCell;
+		return cell != null ? cell.peek() : self._overlayDrawerOpen;
+	}
+
+	/// Shows or hides the overlay drawer at runtime without rebuilding the mounted view tree.
+	public void setOverlayDrawerOpen(bool open) {
+		StateCell<bool>? cell = self._overlayDrawerOpenCell;
+		if (cell != null) {
+			bool changed = cell.peek() != open;
+			cell.set(open);
+			if (!changed) { self.syncOpenSlots(); }
+			return;
+		}
+		self._overlayDrawerOpen = open;
+		self.syncOpenSlots();
+	}
+
+	/// Toggles the overlay drawer open or closed at runtime.
+	public void toggleOverlayDrawer() { self.setOverlayDrawerOpen(!self.isOverlayDrawerOpen()); }
 
 	/// Sets the minimum viewport share guaranteed for the stage canvas (`0.85` .. `1.0`).
 	public UIStageHud stageMinShare(double share) {
@@ -1455,7 +1584,7 @@ class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 			double dy = topHudBottom + self._hudInset;
 			double dh = Math.maxDouble(minHit, (uy + uh - self._hudInset) - dy);
 			double dx = ux + uw - self._hudInset - dw;
-			snapshot.addRect(AdaptiveRect("overlay_drawer", "overlay_drawer", self._overlayDrawerTitle, dx, dy, dw, dh, self._overlayDrawerOpen, ADAPTIVE_PRESENTATION_OVERLAY, minHit, false, 0.0, "overlay_drawer"));
+			snapshot.addRect(AdaptiveRect("overlay_drawer", "overlay_drawer", self._overlayDrawerTitle, dx, dy, dw, dh, self.isOverlayDrawerOpen(), ADAPTIVE_PRESENTATION_OVERLAY, minHit, false, 0.0, "overlay_drawer"));
 		}
 		return snapshot;
 	}
@@ -1497,8 +1626,13 @@ class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 		IUINode? drawerNode = self._overlayDrawer;
 		if (drawerNode != null) {
 			IView v = drawerNode.mount(context);
+			v.setVisible(self.isOverlayDrawerOpen());
 			root.attach(v);
 			self._mountedDrawer = v;
+			StateCell<bool>? openCell = self._overlayDrawerOpenCell;
+			if (openCell != null) {
+				context.track(UIAdaptiveOpenBinding(self, openCell, context.stats()));
+			}
 		}
 		context.registerAdaptiveTarget(self);
 		return self._style.apply(root, context);
@@ -1514,8 +1648,31 @@ class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 		}
 	}
 
+	/// Synchronizes the mounted overlay drawer visibility and bounds with `isOverlayDrawerOpen()`.
+	public void syncOpenSlots() {
+		IView? drawer = self._mountedDrawer;
+		if (drawer == null || !drawer.isOpen()) { return; }
+		if (!self.isOverlayDrawerOpen()) {
+			drawer.setVisible(false);
+			return;
+		}
+		AdaptiveRect? rect = self._lastDrawerRect;
+		if (rect != null) {
+			drawer.setVisible(true);
+			drawer.arrange(rect.x, rect.y, rect.width, rect.height);
+			return;
+		}
+		ViewportMetrics? last = self._lastMetrics;
+		if (last != null) {
+			self.applyViewport(last);
+			return;
+		}
+		drawer.setVisible(true);
+	}
+
 	/// Re-solves and positions the stage and safe-area HUD layers when `metrics` changes.
 	public void applyViewport(ViewportMetrics metrics) {
+		self._lastMetrics = metrics;
 		IContainer? root = self._mountedRoot;
 		if (root == null || !root.isOpen()) { return; }
 		AdaptiveLayoutSnapshot snap = self.solve(metrics);
@@ -1528,7 +1685,9 @@ class UIStageHud implements IAdaptiveUINode, IAdaptiveLayoutTarget {
 			flow.applySnapshot(fSnap, topRect.x, topRect.y);
 		}
 		self.arrangePart(self._mountedCornerHud, snap.findRect("corner_hud"));
-		self.arrangePart(self._mountedDrawer, snap.findRect("overlay_drawer"));
+		AdaptiveRect? drawerRect = snap.findRect("overlay_drawer");
+		self._lastDrawerRect = drawerRect;
+		self.arrangePart(self._mountedDrawer, drawerRect);
 	}
 }
 
