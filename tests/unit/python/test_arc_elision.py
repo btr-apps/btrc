@@ -851,13 +851,14 @@ LocalToken makeLocalToken(int v) {
 int exerciseLocalTokens() {
     LocalToken heapTok = makeLocalToken(10);
     LocalToken alias = heapTok;
+    heapTok = makeLocalToken(15);
     LocalToken stackTok = new LocalToken(20, "stack");
-    return alias.value() + stackTok.value();
+    return alias.value() + heapTok.value() + stackTok.value();
 }
 
 int main() {
     int localSum = exerciseLocalTokens();
-    assert(localSum == 40);
+    assert(localSum == 60);
 
     SharedCounter shared = new SharedCounter(7);
     Thread<int> t1 = spawn(() => {
@@ -1122,6 +1123,185 @@ def test_stack_promotion_inside_cyclic_constructor_and_virtual_destructor(tmp_pa
         assert res.returncode == 0, res.stderr
 
 
+_BORROWED_LOOP_AND_FIELD_SOURCE = """
+#include <assert.h>
+
+int gSideEffect = 0;
+
+class Item {
+    public int value;
+    public Item(int v) { self.value = v; }
+    public int getValue() { return self.value; }
+}
+
+class Wrapper {
+    public Item item;
+    public Wrapper(Item it) { self.item = it; }
+    public Item peekWithGlobalWrite() {
+        gSideEffect = gSideEffect + 1;
+        return self.item;
+    }
+}
+
+Item makeItem(int v) {
+    return new Item(v);
+}
+
+int borrowFieldLoop(Wrapper w, int n) {
+    int acc = 0;
+    for (int i = 0; i < n; i++) {
+        Item b = w.item;
+        acc = acc + b.getValue();
+    }
+    return acc;
+}
+
+int mutatedFieldMustRetain(Wrapper w, Item replacement) {
+    Item b = w.item;
+    w.item = replacement;
+    return b.value + w.item.value;
+}
+
+int borrowLocalAlias(int v) {
+    Item orig = makeItem(v);
+    Item alias = orig;
+    return alias.value;
+}
+
+int borrowVecObjects(Vector<Item> items) {
+    int acc = 0;
+    int len = items.length;
+    for (int i = 0; i < len; i++) {
+        Item cur = items.get(i);
+        acc = acc + cur.value;
+    }
+    for (int i = 0; i < len; i++) {
+        acc = acc + items.get(i).value;
+    }
+    return acc;
+}
+
+int mutatedVecMustRetain(Vector<Item> items) {
+    Item cur = items.get(0);
+    items.set(0, new Item(99));
+    return cur.value + items.get(0).value;
+}
+
+int borrowVecStrings(Vector<string> words) {
+    int acc = 0;
+    int len = words.length;
+    for (int i = 0; i < len; i++) {
+        string s = words.get(i);
+        acc = acc + s.length;
+    }
+    return acc;
+}
+
+int globalMutatingGetterNotBorrowed(Wrapper w) {
+    Item cur = w.peekWithGlobalWrite();
+    return cur.value;
+}
+
+int unusedLocalsKeepCleanWarnings(Wrapper w, Vector<Item> items) {
+    Item unusedField = w.item;
+    Item unusedElem = items.get(0);
+    return w.item.value + items.length;
+}
+
+int main() {
+    Wrapper w = new Wrapper(new Item(7));
+    assert(borrowFieldLoop(w, 4) == 28);
+    assert(mutatedFieldMustRetain(w, new Item(11)) == 18);
+    assert(borrowLocalAlias(13) == 13);
+
+    Vector<Item> items = [];
+    items.push(new Item(3));
+    items.push(new Item(5));
+    items.push(new Item(8));
+    assert(borrowVecObjects(items) == 32);
+    assert(mutatedVecMustRetain(items) == 102);
+
+    Vector<string> words = [];
+    words.push("alpha");
+    words.push("beta");
+    assert(borrowVecStrings(words) == 9);
+
+    assert(globalMutatingGetterNotBorrowed(w) == 11);
+    assert(gSideEffect == 1);
+    assert(unusedLocalsKeepCleanWarnings(w, items) == 14);
+    return 0;
+}
+"""
+
+
+@requires_host_c_compiler
+def test_field_local_borrow_and_borrowed_vector_getters_with_bounds_versioning(tmp_path: Path) -> None:
+    from src.compiler.python.application.results import CompilerOptions
+
+    compiled = Compiler().compile(
+        _BORROWED_LOOP_AND_FIELD_SOURCE,
+        str(tmp_path / "borrowed_loops.btrc"),
+        CompilerOptions(verify_opt=True),
+    )
+    assert compiled.successful, (compiled.failure, compiled.diagnostics)
+    c_source = compiled.c_source
+
+    field_fn = _extract_c_function(c_source, "int borrowFieldLoop(")
+    assert "__btrc_arc_retain" not in field_fn
+    assert "__btrc_arc_release" not in field_fn
+
+    mut_field_fn = _extract_c_function(c_source, "int mutatedFieldMustRetain(")
+    assert "__btrc_arc_retain" in mut_field_fn
+    assert "__btrc_arc_release" in mut_field_fn
+
+    local_fn = _extract_c_function(c_source, "int borrowLocalAlias(")
+    assert "__btrc_arc_retain" not in local_fn
+
+    vec_obj_fn = _extract_c_function(c_source, "int borrowVecObjects(")
+    assert "__btrc_arc_retain" not in vec_obj_fn
+    assert "__btrc_arc_release" not in vec_obj_fn
+    assert "_get__btrc_borrowed(" in vec_obj_fn
+    assert "__btrc_loop_data_" in vec_obj_fn
+
+    mut_vec_fn = _extract_c_function(c_source, "int mutatedVecMustRetain(")
+    assert "Item* cur = btrc_Vector_Item_p1_get(items, 0);" in mut_vec_fn
+    assert "__btrc_arc_release" in mut_vec_fn
+
+    vec_str_fn = _extract_c_function(c_source, "int borrowVecStrings(")
+    assert "__btrc_string_retain" not in vec_str_fn
+    assert "__btrc_string_release" not in vec_str_fn
+    assert "btrc_Vector_string_get__btrc_borrowed(" in vec_str_fn
+    assert "__btrc_loop_data_" in vec_str_fn
+
+    global_mut_fn = _extract_c_function(c_source, "int globalMutatingGetterNotBorrowed(")
+    assert "peekWithGlobalWrite__btrc_borrowed(" not in global_mut_fn
+
+    for compiler in HOST_C_COMPILERS:
+        cc_name = Path(compiler).name
+        for opt_flag in ("-O0", "-O2"):
+            res = _build_and_run_c11(
+                tmp_path,
+                c_source,
+                compiler,
+                f"borrowed-loops-{cc_name}-{opt_flag[1:]}",
+                opt_flag=opt_flag,
+            )
+            assert res.returncode == 0, res.stderr
+
+    san = sanitizer_clang()
+    if san is not None:
+        res = _build_and_run_c11(
+            tmp_path,
+            c_source,
+            san,
+            "borrowed-loops-asan",
+            opt_flag="-O1",
+            extra_flags=("-fsanitize=address,undefined", "-fno-omit-frame-pointer"),
+            extra_env={"ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1", "UBSAN_OPTIONS": "halt_on_error=1"},
+        )
+        assert res.returncode == 0, res.stderr
+
+
 @pytest.mark.parametrize(
     ("name", "source"),
     [
@@ -1129,6 +1309,7 @@ def test_stack_promotion_inside_cyclic_constructor_and_virtual_destructor(tmp_pa
         ("stack_escape", _STACK_PROMO_ESCAPE_SOURCE),
         ("stack_reentrant", _STACK_PROMO_REENTRANT_SOURCE),
         ("thread_local_and_shared", _THREAD_LOCAL_AND_SHARED_SOURCE),
+        ("borrowed_loops", _BORROWED_LOOP_AND_FIELD_SOURCE),
     ],
 )
 def test_stack_promotion_and_thread_local_arc_dual_compiler_parity(

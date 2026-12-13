@@ -187,6 +187,8 @@ class IROptimizer:
         accessors = ElementAccessors.collect(self._module)
         arc = ArcElisionPass(self._module, accessors, function_map=self._function_map)
         arc.run()
+        accessors = ElementAccessors.collect(self._module)
+        arc.register_accessors(accessors)
         BoundsCheckVersioning(
             self._module, accessors, arc, restrict_allowed=not (self._module_unit or self._for_archive)
         ).run()
@@ -1724,6 +1726,12 @@ class Stage5TranslationValidator:
         post_solution = analysis.solve_archive(post_flows) if for_archive else analysis.solve(post_flows)
         for atom in post_solution.lines():
             if atom not in solved:
+                if (
+                    atom.startswith("T:")
+                    and atom.endswith("__btrc_borrowed")
+                    and atom.removesuffix("__btrc_borrowed") in solved
+                ):
+                    continue
                 raise CodegenError(
                     f"Stage 5 optimization validation failed: post-optimization error effect '{atom}' "
                     "missing from solved error_effects"

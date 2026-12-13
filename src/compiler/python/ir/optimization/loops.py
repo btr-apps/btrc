@@ -191,7 +191,10 @@ class ElementAccessors:
         index = params[1].name
         writes = len(params) == 3
         stmts = body.stmts
-        if len(stmts) != (5 if writes else 4):
+        if writes:
+            if len(stmts) != 5:
+                return None
+        elif len(stmts) not in (4, 5):
             return None
         length_field = cls._bounds_check(stmts[0], receiver, index, function.error_exit)
         if not length_field:
@@ -206,9 +209,23 @@ class ElementAccessors:
             tail = stmts[2]
             if not isinstance(tail, IRReturn) or tail.value is not None or stmts[-1].value is not None:
                 return None
-        else:
+        elif len(stmts) == 4:
             read = stmts[1]
             data_field = cls._element(read.value, receiver, index) if isinstance(read, IRReturn) else ""
+        else:
+            decl, tail = stmts[1], stmts[2]
+            if (
+                isinstance(decl, IRVarDecl)
+                and not decl.is_static
+                and not decl.is_extern
+                and decl.array_size is None
+                and decl.init is not None
+                and isinstance(tail, IRReturn)
+                and cls._is_var(tail.value, decl.name)
+            ):
+                data_field = cls._element(decl.init, receiver, index)
+            else:
+                data_field = ""
         if not data_field or data_field == length_field:
             return None
         return ElementAccessor(function.name, writes, data_field, length_field)

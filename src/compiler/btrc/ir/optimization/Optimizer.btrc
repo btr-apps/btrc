@@ -157,6 +157,8 @@ class IROptimizer {
 		Map<string, ElementAccessor> accessors = ElementAccessors.collect(module);
 		ArcElisionPass arc = ArcElisionPass(module, ElementAccessors.names(accessors));
 		arc.run();
+		accessors = ElementAccessors.collect(module);
+		arc.registerReadAccessors(ElementAccessors.readNames(accessors));
 		BoundsCheckVersioning(module, accessors, arc, !self.forArchive).run();
 		self.deleteUnneededProgramBoundaries(module, CycleReturnBoundaryLowerer().releasesCyclableValues(module));
 		if (eliminateDeadCode) {
@@ -221,6 +223,8 @@ class IROptimizer {
 		Map<string, ElementAccessor> accessors = ElementAccessors.collect(module);
 		ArcElisionPass arc = ArcElisionPass(module, ElementAccessors.names(accessors));
 		arc.run();
+		accessors = ElementAccessors.collect(module);
+		arc.registerReadAccessors(ElementAccessors.readNames(accessors));
 		BoundsCheckVersioning(module, accessors, arc, false).run();
 		self.deleteUnneededProgramBoundaries(module, programCyclableRelease);
 		if (eliminateDeadCode) {
@@ -2981,6 +2985,9 @@ class Stage5TranslationValidator {
 		ErrorEffectSolution postSolution = forArchive ? postAnalysis.solveArchive(module, postFlows) : postAnalysis.solve(postFlows);
 		for atom in postSolution.lines() {
 			if (!solved.has(atom)) {
+				if (atom.startsWith("T:") && atom.endsWith("__btrc_borrowed") && solved.has(atom.substring(0, atom.length - 15))) {
+					continue;
+				}
 				return f"Stage 5 optimization validation failed: post-optimization error effect '{atom}' missing from solved error_effects";
 			}
 		}

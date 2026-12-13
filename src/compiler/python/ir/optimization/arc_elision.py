@@ -140,6 +140,7 @@ _PURE_BTRC_HELPERS = frozenset(
     {
         "__btrc_string_or_empty",
         "__btrc_string_len",
+        "__btrc_string_length",
         "__btrc_string_eq",
         "__btrc_string_alloc",
         "__btrc_strdup",
@@ -159,8 +160,31 @@ _PURE_BTRC_HELPERS = frozenset(
         "__btrc_parseLong",
         "__btrc_parseBool",
         "__btrc_error_raise",
+        "__btrc_isEmpty",
+        "__btrc_startsWith",
+        "__btrc_endsWith",
+        "__btrc_strContains",
+        "__btrc_indexOf",
+        "__btrc_lastIndexOf",
+        "__btrc_charAt",
+        "__btrc_count",
+        "__btrc_find",
+        "__btrc_isDigitStr",
+        "__btrc_isAlphaStr",
+        "__btrc_isBlank",
+        "__btrc_isUpper",
+        "__btrc_isLower",
+        "__btrc_isAlnumStr",
+        "__btrc_utf8_charlen",
+        "__btrc_charLen",
+        "__btrc_hash_str",
+        "__btrc_hash_real",
+        "strcmp",
+        "strlen",
+        "memcmp",
     }
 )
+_RAISE_PATH_CALLEES = frozenset({"snprintf", "__btrc_string_alloc", "__btrc_error_raise", "__btrc_string_release"})
 _ASSIGNMENT_OPS = frozenset({"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="})
 _INCDEC_OPS = frozenset({"++", "--"})
 _TRY_RETAIN_PREFIX = "__btrc_arc_try_retain"
@@ -183,6 +207,7 @@ class FunctionFacts:
     var_use_counts: dict[str, int] = field(default_factory=dict)
     cleanup_triples: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     decl_counts: dict[str, int] = field(default_factory=dict)
+    non_cleanup_assign_counts: dict[str, int] = field(default_factory=dict)
     occupied: set[str] = field(default_factory=set)
 
     def is_stable_var(self, name: str) -> bool:
@@ -652,6 +677,10 @@ class ArcElisionPass:
                 if not node.is_static and not node.is_extern:
                     facts.local_vars.add(node.name)
                 if node.init is not None and id(node) not in cleanup_load_ids:
+                    if not self.is_null_literal(node.init):
+                        facts.non_cleanup_assign_counts[node.name] = (
+                            facts.non_cleanup_assign_counts.get(node.name, 0) + 1
+                        )
                     init_var = self.unwrap_cast(node.init)
                     if isinstance(init_var, IRVar):
                         facts.alias_escaped.add(init_var.name)
@@ -663,6 +692,7 @@ class ArcElisionPass:
                 tgt = self.unwrap_cast(node.target)
                 if isinstance(tgt, IRVar) and id(node) not in cleanup_null_ids:
                     facts.non_cleanup_assigned.add(tgt.name)
+                    facts.non_cleanup_assign_counts[tgt.name] = facts.non_cleanup_assign_counts.get(tgt.name, 0) + 1
                 if id(node) not in cleanup_load_ids:
                     val = self.unwrap_cast(node.value)
                     if isinstance(val, IRVar):
@@ -680,6 +710,7 @@ class ArcElisionPass:
                 lhs = self.unwrap_cast(node.left)
                 if isinstance(lhs, IRVar) and id(node) not in cleanup_null_ids:
                     facts.non_cleanup_assigned.add(lhs.name)
+                    facts.non_cleanup_assign_counts[lhs.name] = facts.non_cleanup_assign_counts.get(lhs.name, 0) + 1
                 if node.op == "=" and id(node) not in cleanup_load_ids:
                     rhs = self.unwrap_cast(node.right)
                     if isinstance(rhs, IRVar):
@@ -688,6 +719,7 @@ class ArcElisionPass:
                 inner = self.unwrap_cast(node.operand)
                 if isinstance(inner, IRVar):
                     facts.non_cleanup_assigned.add(inner.name)
+                    facts.non_cleanup_assign_counts[inner.name] = facts.non_cleanup_assign_counts.get(inner.name, 0) + 1
             elif isinstance(node, IRReturn):
                 if node.value is not None:
                     ret_var = self.unwrap_cast(node.value)
@@ -741,13 +773,26 @@ class ArcElisionPass:
             if isinstance(node, IRStmtExpr) and isinstance(node.result, IRCommaExpr):
                 self._elide_pins_in_comma(node.result, facts, summary, elided_kept_slots, elided_released_vars)
 
-        # Item e: elide retain/release on unmutated non-escaping local aliases of parameters
+        # Item e: elide retain/release on unmutated non-escaping local aliases of parameters, locals, or stable fields
         if isinstance(fn.body, IRBlock):
             for stmts in self.statement_lists(fn.body):
-                self._elide_local_param_aliases(stmts, facts, elided_kept_slots)
+                self._elide_local_param_aliases(stmts, facts, summary, elided_kept_slots)
 
         if elided_kept_slots or elided_released_vars:
             self._strip_elided_slot_cleanups(fn.body, elided_kept_slots, elided_released_vars)
+
+    def register_accessors(self, accessors: dict[str, ElementAccessor]) -> None:
+        """Record newly recognized read element accessors (such as borrowed getters) as field-preserving."""
+        if self._summary is None:
+            return
+        for name, acc in accessors.items():
+            if name in self._accessors or acc.writes:
+                continue
+            self._accessors[name] = acc
+            self._summary.direct_fields[name] = set()
+            self._summary.closed_fields[name] = set()
+            self._summary.opaque_funcs.discard(name)
+            self._summary.closed_opaque.discard(name)
 
     def nodes_modify_field(self, nodes: list[IRNode], field_name: str) -> bool:
         """Whether ``nodes`` may change ``field_name`` of any object, by the summary ``run`` built."""
@@ -1047,13 +1092,82 @@ class ArcElisionPass:
         if to_remove:
             comma.expressions = [e for i, e in enumerate(exprs) if i not in to_remove]
 
+    @classmethod
+    def _stmt_mentions_var(cls, stmt: IRNode, var_name: str) -> bool:
+        return any(isinstance(node, IRVar) and node.name == var_name for node in IRNode.walk_value(stmt))
+
+    @classmethod
+    def _local_live_end(cls, stmts: list[IRNode], start: int, local_name: str) -> int:
+        """End index (exclusive) of statements in ``stmts[start:]`` where ``local_name`` may still be live."""
+        last_use = start - 1
+        has_label = False
+        k = start
+        while k < len(stmts):
+            triple = cls.match_cleanup_triple(stmts, k)
+            if triple is not None and triple[0] == local_name:
+                k += 3
+                continue
+            if isinstance(stmts[k], IRLabel):
+                has_label = True
+            if cls._stmt_mentions_var(stmts[k], local_name):
+                last_use = k
+            k += 1
+        if last_use < start:
+            return start
+        if has_label:
+            return len(stmts)
+        return last_use + 1
+
+    @classmethod
+    def _base_survives_local(cls, stmts: list[IRNode], start: int, local_name: str, base_name: str) -> bool:
+        """Whether ``base_name`` is not cleaned up in ``stmts[start:]`` before ``local_name`` finishes."""
+        saw_label = False
+        k = start
+        while k < len(stmts):
+            triple = cls.match_cleanup_triple(stmts, k)
+            if triple is not None and triple[0] == local_name:
+                k += 3
+                continue
+            step = 0
+            if triple is not None and triple[0] == base_name:
+                step = 3
+            else:
+                rel = cls.release_stmt_info(stmts[k])
+                if rel is not None and rel[0] == base_name:
+                    step = 1
+            if step > 0:
+                if saw_label:
+                    return False
+                m = k + step
+                while m < len(stmts):
+                    mt = cls.match_cleanup_triple(stmts, m)
+                    if mt is not None and mt[0] == local_name:
+                        m += 3
+                        continue
+                    if cls._stmt_mentions_var(stmts[m], local_name):
+                        return False
+                    m += 1
+                k += step
+                continue
+            if isinstance(stmts[k], IRLabel):
+                saw_label = True
+            k += 1
+        return True
+
+    def _stable_field_root(self, src: IRFieldAccess) -> str:
+        node: IRNode | None = src
+        while isinstance(node, IRFieldAccess) and node.arrow:
+            node = self.unwrap_cast(node.obj)
+        return node.name if isinstance(node, IRVar) else ""
+
     def _elide_local_param_aliases(
         self,
         stmts: list[IRNode],
         facts: FunctionFacts,
+        summary: FieldModSummary,
         elided_slots: set[str],
     ) -> None:
-        """Item e: elide retain and matched scope-exit releases on unmutated local param aliases."""
+        """Item e: elide retain and matched scope-exit releases on unmutated local borrow aliases."""
         to_remove: set[int] = set()
         for idx, st in enumerate(stmts):
             if not isinstance(st, IRVarDecl) or st.init is None or st.is_static or st.is_extern:
@@ -1061,10 +1175,7 @@ class ArcElisionPass:
             local_name = st.name
             if not local_name or local_name.startswith("__btrc_"):
                 continue
-            init_var = self.unwrap_cast(st.init)
-            if not isinstance(init_var, IRVar) or init_var.name not in facts.params:
-                continue
-            if not facts.is_stable_var(init_var.name):
+            if facts.decl_counts.get(local_name, 0) != 1:
                 continue
             if not facts.is_stable_var(local_name) or local_name in facts.alias_escaped:
                 continue
@@ -1076,6 +1187,33 @@ class ArcElisionPass:
             family = ret[1]
             triples = facts.cleanup_triples.get(local_name, ())
             if not triples or any(t[1] != family for t in triples):
+                continue
+            if facts.var_use_counts.get(local_name, 0) <= 1 + 2 * len(triples):
+                continue
+            init_node = self.unwrap_cast(st.init)
+            can_borrow = False
+            if isinstance(init_node, IRVar) and facts.is_stable_var(init_node.name):
+                if init_node.name in facts.params or (
+                    init_node.name in facts.local_vars
+                    and facts.decl_counts.get(init_node.name, 0) == 1
+                    and self._base_survives_local(stmts, idx + 2, local_name, init_node.name)
+                ):
+                    can_borrow = True
+            elif isinstance(init_node, IRFieldAccess) and init_node.arrow:
+                chain = self._stable_field_chain(init_node, facts)
+                if chain is not None:
+                    base_name = self._stable_field_root(init_node)
+                    base_ok = base_name in facts.params or (
+                        base_name in facts.local_vars
+                        and facts.decl_counts.get(base_name, 0) == 1
+                        and self._base_survives_local(stmts, idx + 2, local_name, base_name)
+                    )
+                    if base_ok:
+                        live_end = self._local_live_end(stmts, idx + 2, local_name)
+                        between = stmts[idx + 2 : live_end]
+                        if not any(self._nodes_modify_field(between, field_name, summary) for field_name in chain):
+                            can_borrow = True
+            if not can_borrow:
                 continue
             to_remove.add(idx + 1)
             elided_slots.add(local_name)
@@ -1219,17 +1357,17 @@ class ArcElisionPass:
     # -- item c: borrowed getter specialization ---------------------------------
 
     def _specialize_borrowed_getters(self, summary: FieldModSummary) -> None:
-        """Item c: synthesize F__btrc_borrowed for static retaining getters when called non-escaping."""
-        getter_candidates: dict[str, tuple[IRFunctionDef, str]] = {}
+        """Item c: synthesize static F__btrc_borrowed for retaining getters when called non-escaping."""
+        getter_candidates: dict[str, tuple[IRFunctionDef, str, str]] = {}
         existing_names = {fn.name for fn in self._module.function_defs}
         for fn in self._module.function_defs:
-            if not fn.is_static or fn.body is None or not isinstance(fn.body, IRBlock):
+            if fn.body is None or not isinstance(fn.body, IRBlock):
                 continue
             if not fn.params or not str(fn.return_type).endswith("*") or fn.name in summary.destructor_reachable:
                 continue
-            getter_field = self._matches_retaining_getter(fn)
-            if getter_field is not None:
-                getter_candidates[fn.name] = (fn, getter_field)
+            matched = self._matches_retaining_getter(fn)
+            if matched is not None:
+                getter_candidates[fn.name] = (fn, matched[0], matched[1])
 
         if not getter_candidates:
             return
@@ -1284,27 +1422,50 @@ class ArcElisionPass:
         return None
 
     @classmethod
-    def _matches_retaining_getter(cls, fn: IRFunctionDef) -> str | None:
-        """Return the loaded field name (or '' for NULL-only) if every non-NULL return in fn
-        retains a field-loaded local temp directly before returning it; otherwise None."""
+    def _matches_retaining_getter(cls, fn: IRFunctionDef) -> tuple[str, str] | None:
+        """Return ``(loaded_field, family)`` if every non-NULL return in ``fn`` retains a field-loaded
+        local temp directly before returning it and ``fn`` mutates no object state; otherwise None."""
         if not isinstance(fn.body, IRBlock) or not fn.params:
             return None
         self_param = fn.params[0].name
+        local_names = {p.name for p in fn.params}
+        for node in IRNode.walk_value(fn.body):
+            if isinstance(node, IRVarDecl) and not node.is_static and not node.is_extern:
+                local_names.add(node.name)
 
-        # Getter must not mutate state or call arbitrary functions (only ARC retain or error raise)
+        # Getter must not mutate object or global state or call arbitrary functions
         for node in IRNode.walk_value(fn.body):
             if isinstance(node, IRCall):
                 if not isinstance(node.callee, str):
                     return None
-                if node.callee not in _ARC_RETAIN_HELPERS and node.callee != "__btrc_error_raise":
+                if node.callee not in _RETAIN_HELPERS and node.callee not in _RAISE_PATH_CALLEES:
                     return None
+                if node.callee == "snprintf":
+                    if not node.args:
+                        return None
+                    dst = cls.unwrap_cast(node.args[0])
+                    if not cls.is_null_literal(dst) and not (isinstance(dst, IRVar) and dst.name in local_names):
+                        return None
             elif isinstance(node, IRAddressOf):
                 inner = cls.unwrap_cast(node.expr)
-                if isinstance(inner, (IRFieldAccess, IRDeref, IRIndex)):
+                if not isinstance(inner, IRVar) or inner.name not in local_names:
+                    return None
+            elif isinstance(node, IRAssign):
+                tgt = cls.unwrap_cast(node.target)
+                if not isinstance(tgt, IRVar) or tgt.name not in local_names:
+                    return None
+            elif isinstance(node, IRBinOp) and node.op in _ASSIGNMENT_OPS:
+                tgt = cls.unwrap_cast(node.left)
+                if not isinstance(tgt, IRVar) or tgt.name not in local_names:
+                    return None
+            elif isinstance(node, IRUnaryOp) and node.op in _INCDEC_OPS:
+                tgt = cls.unwrap_cast(node.operand)
+                if not isinstance(tgt, IRVar) or tgt.name not in local_names:
                     return None
 
         # Recursively verify EVERY IRReturn across ALL nested statement lists
         retained_vars: set[str] = set()
+        family = ""
         for stmts in cls.statement_lists(fn.body):
             for idx, st in enumerate(stmts):
                 if not isinstance(st, IRReturn):
@@ -1317,11 +1478,15 @@ class ArcElisionPass:
                 if idx < 1:
                     return None
                 prev_ret = cls.retain_stmt_info(stmts[idx - 1])
-                if prev_ret is None or prev_ret[0] != ret_expr.name or prev_ret[1] != "arc":
+                if prev_ret is None or prev_ret[0] != ret_expr.name:
+                    return None
+                if not family:
+                    family = prev_ret[1]
+                elif family != prev_ret[1]:
                     return None
                 retained_vars.add(ret_expr.name)
 
-        if not retained_vars:
+        if not retained_vars or not family:
             return None
 
         # Check every value assigned/initialized to every returned temp comes from NULL
@@ -1358,13 +1523,15 @@ class ArcElisionPass:
 
         if not saw_source:
             return None
-        return loaded_field or ""
+        return (loaded_field or "", family)
 
     @classmethod
-    def _make_borrowed_twin(cls, fn: IRFunctionDef, twin_name: str) -> IRFunctionDef:
+    def _make_borrowed_twin(cls, fn: IRFunctionDef, twin_name: str, family: str) -> IRFunctionDef:
         twin = deepcopy(fn)
         twin.name = twin_name
+        twin.is_static = True
         twin.c_export = False
+        twin.archive_export = False
         if isinstance(twin.body, IRBlock):
             for stmts in cls.statement_lists(twin.body):
                 new_stmts: list[IRNode] = []
@@ -1376,7 +1543,7 @@ class ArcElisionPass:
                             isinstance(ret_val, IRVar)
                             and ret_info is not None
                             and ret_info[0] == ret_val.name
-                            and ret_info[1] == "arc"
+                            and ret_info[1] == family
                         ):
                             continue
                     new_stmts.append(st)
@@ -1386,7 +1553,7 @@ class ArcElisionPass:
     def _rewrite_borrowed_getter_calls(
         self,
         stmts: list[IRNode],
-        getters: dict[str, tuple[IRFunctionDef, str]],
+        getters: dict[str, tuple[IRFunctionDef, str, str]],
         existing_names: set[str],
         synthesized: dict[str, IRFunctionDef],
         facts: FunctionFacts,
@@ -1396,23 +1563,52 @@ class ArcElisionPass:
     ) -> None:
         to_remove: set[int] = set()
         for idx, st in enumerate(stmts):
-            assigned = self.extract_stmt_assign(st)
-            if assigned is None:
-                continue
-            lhs = self.unwrap_cast(assigned[0])
-            call = assigned[1]
-            if not (isinstance(lhs, IRVar) and isinstance(call, IRCall) and isinstance(call.callee, str)):
+            res_name = ""
+            call: IRNode | None = None
+            is_var_decl = False
+            if (
+                isinstance(st, IRVarDecl)
+                and not st.is_static
+                and not st.is_extern
+                and st.init is not None
+                and st.name
+                and not st.name.startswith("__btrc_")
+                and isinstance(st.init, IRCall)
+            ):
+                res_name = st.name
+                call = st.init
+                is_var_decl = True
+            else:
+                assigned = self.extract_stmt_assign(st)
+                if assigned is not None:
+                    lhs = self.unwrap_cast(assigned[0])
+                    if (
+                        isinstance(lhs, IRVar)
+                        and isinstance(assigned[1], IRCall)
+                        and (lhs.name.startswith(_CALL_RESULT_PREFIX) or lhs.name.startswith(_OPERAND_PREFIX))
+                    ):
+                        res_name = lhs.name
+                        call = assigned[1]
+            if not res_name or not isinstance(call, IRCall) or not isinstance(call.callee, str):
                 continue
             if call.callee not in getters or not call.args:
                 continue
             recv = self.unwrap_cast(call.args[0])
             if not isinstance(recv, IRVar) or not facts.is_stable_var(recv.name):
                 continue
-            res_name = lhs.name
-            if not res_name.startswith(_CALL_RESULT_PREFIX) or res_name in facts.escaped:
+            if facts.decl_counts.get(recv.name, 0) > 1:
+                continue
+            if res_name in facts.escaped or facts.decl_counts.get(res_name, 0) > 1:
+                continue
+            if is_var_decl:
+                if not facts.is_stable_var(res_name) or res_name in facts.alias_escaped:
+                    continue
+            elif facts.non_cleanup_assign_counts.get(res_name, 0) != 1:
                 continue
 
-            # Find matching ARC release of res_name in the same statement list without crossing labels
+            getter_fn, getter_field, getter_family = getters[call.callee]
+
+            # Find matching release of res_name in the same statement list without crossing labels
             rel_indices: list[int] = []
             rel_tmp: str | None = None
             j = idx + 1
@@ -1421,12 +1617,12 @@ class ArcElisionPass:
                 if isinstance(sj, IRLabel):
                     break
                 triple = self.match_cleanup_triple(stmts, j)
-                if triple is not None and triple[0] == res_name and triple[2] == "arc":
+                if triple is not None and triple[0] == res_name and triple[2] == getter_family:
                     rel_tmp = triple[1]
                     rel_indices = [j, j + 1, j + 2]
                     break
                 rel = self.release_stmt_info(sj)
-                if rel is not None and rel[0] == res_name and rel[1] == "arc":
+                if rel is not None and rel[0] == res_name and rel[1] == getter_family:
                     rel_indices = [j]
                     break
                 # Stop if res_name is reassigned before release
@@ -1439,56 +1635,107 @@ class ArcElisionPass:
 
             if not rel_indices:
                 continue
-            if any(t[1] != "arc" for t in facts.cleanup_triples.get(res_name, ())):
+            if any(t[1] != getter_family for t in facts.cleanup_triples.get(res_name, ())):
+                continue
+            if recv.name in facts.local_vars and not self._base_survives_local(stmts, idx + 1, res_name, recv.name):
+                continue
+
+            # Ensure res_name has no non-cleanup uses after its normal release
+            used_after = False
+            m = rel_indices[-1] + 1
+            while m < len(stmts):
+                mt = self.match_cleanup_triple(stmts, m)
+                if mt is not None and mt[0] == res_name:
+                    m += 3
+                    continue
+                if self._stmt_mentions_var(stmts[m], res_name):
+                    used_after = True
+                    break
+                m += 1
+            if used_after:
                 continue
 
             # Ensure res_name never escapes (except its own matched cleanup / synthetic stmt_expr result)
             between = stmts[idx + 1 : rel_indices[0]]
-            escapes = False
-            for bnode in between:
-                for node in IRNode.walk_value(bnode):
-                    if (
-                        isinstance(node, IRReturn)
-                        and isinstance(self.unwrap_cast(node.value), IRVar)
-                        and self.unwrap_cast(node.value).name == res_name
-                    ):
-                        escapes = True
-                        break
-                    if (
-                        isinstance(node, IRVarDecl)
-                        and node.init is not None
-                        and isinstance(self.unwrap_cast(node.init), IRVar)
-                        and self.unwrap_cast(node.init).name == res_name
-                    ):
-                        escapes = True
-                        break
-                    if (
-                        isinstance(node, IRAssign)
-                        and isinstance(self.unwrap_cast(node.value), IRVar)
-                        and self.unwrap_cast(node.value).name == res_name
-                    ):
-                        escapes = True
-                        break
-                    if (
-                        isinstance(node, IRBinOp)
-                        and node.op == "="
-                        and isinstance(self.unwrap_cast(node.right), IRVar)
-                        and self.unwrap_cast(node.right).name == res_name
-                    ):
-                        escapes = True
+            if is_var_decl:
+                if not any(self._stmt_mentions_var(bnode, res_name) for bnode in between):
+                    continue
+            else:
+                escapes = False
+                for bnode in between:
+                    for node in IRNode.walk_value(bnode):
+                        if (
+                            isinstance(node, IRReturn)
+                            and isinstance(self.unwrap_cast(node.value), IRVar)
+                            and self.unwrap_cast(node.value).name == res_name
+                        ):
+                            escapes = True
+                            break
+                        if (
+                            isinstance(node, IRVarDecl)
+                            and node.init is not None
+                            and isinstance(self.unwrap_cast(node.init), IRVar)
+                            and self.unwrap_cast(node.init).name == res_name
+                        ):
+                            escapes = True
+                            break
+                        if (
+                            isinstance(node, IRAssign)
+                            and isinstance(self.unwrap_cast(node.value), IRVar)
+                            and self.unwrap_cast(node.value).name == res_name
+                        ):
+                            escapes = True
+                            break
+                        if (
+                            isinstance(node, IRBinOp)
+                            and node.op == "="
+                            and isinstance(self.unwrap_cast(node.right), IRVar)
+                            and self.unwrap_cast(node.right).name == res_name
+                        ):
+                            escapes = True
+                            break
+                        if isinstance(node, IRTernary) and (
+                            (
+                                isinstance(self.unwrap_cast(node.true_expr), IRVar)
+                                and self.unwrap_cast(node.true_expr).name == res_name
+                            )
+                            or (
+                                isinstance(self.unwrap_cast(node.false_expr), IRVar)
+                                and self.unwrap_cast(node.false_expr).name == res_name
+                            )
+                        ):
+                            escapes = True
+                            break
+                        if isinstance(node, IRInitializerList) and any(
+                            isinstance(self.unwrap_cast(elem), IRVar) and self.unwrap_cast(elem).name == res_name
+                            for elem in node.elements
+                        ):
+                            escapes = True
+                            break
+                        if isinstance(node, IRCompoundLiteral) and any(
+                            isinstance(self.unwrap_cast(val), IRVar) and self.unwrap_cast(val).name == res_name
+                            for _fname, val in node.fields
+                        ):
+                            escapes = True
+                            break
+                        if (
+                            isinstance(node, IRDesignation)
+                            and isinstance(self.unwrap_cast(node.value), IRVar)
+                            and self.unwrap_cast(node.value).name == res_name
+                        ):
+                            escapes = True
+                            break
+                    if escapes:
                         break
                 if escapes:
-                    break
-            if escapes:
-                continue
+                    continue
 
-            getter_fn, getter_field = getters[call.callee]
             if self._nodes_modify_field(between, getter_field, summary):
                 continue
 
             twin_name = f"{call.callee}__btrc_borrowed"
             if twin_name not in synthesized and twin_name not in existing_names:
-                synthesized[twin_name] = self._make_borrowed_twin(getter_fn, twin_name)
+                synthesized[twin_name] = self._make_borrowed_twin(getter_fn, twin_name, getter_family)
                 existing_names.add(twin_name)
             call.callee = twin_name
             to_remove.update(rel_indices)

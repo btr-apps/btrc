@@ -364,6 +364,14 @@ class ElementAccessors {
 		return result;
 	}
 
+	class Map<string, bool> readNames(Map<string, ElementAccessor> accessors) {
+		Map<string, bool> result = {};
+		for name in accessors.keys() {
+			if (!accessors.get(name).writes) { result.put(name, true); }
+		}
+		return result;
+	}
+
 	/* The accessor `fn` is, or null.
 	 *
 	 * A get is `if (i < 0 || i >= self->LEN) { raise; goto exit; }
@@ -377,7 +385,11 @@ class ElementAccessors {
 		string index = fn.params.get(1).name;
 		bool writes = fn.params.length == 3;
 		Vector<IRNode> stmts = fn.body.stmts();
-		if (stmts.length != (writes ? 5 : 4)) { return null; }
+		if (writes) {
+			if (stmts.length != 5) { return null; }
+		} else if (stmts.length != 4 && stmts.length != 5) {
+			return null;
+		}
 		string lengthField = ElementAccessors.boundsCheck(stmts.get(0), receiver, index, fn.errorExit);
 		if (lengthField.isEmpty()) { return null; }
 		IRNode exitLabel = stmts.get(stmts.length - 2);
@@ -389,9 +401,18 @@ class ElementAccessors {
 			dataField = ElementAccessors.store(stmts.get(1), receiver, index, fn.params.get(2).name);
 			IRNode tail = stmts.get(2);
 			if (tail.kind != IRK_RETURN || ((IRValuePayload)tail.payload).value != null || ((IRValuePayload)last.payload).value != null) { return null; }
-		} else {
+		} else if (stmts.length == 4) {
 			IRNode read = stmts.get(1);
 			dataField = read.kind == IRK_RETURN ? ElementAccessors.element(((IRValuePayload)read.payload).value, receiver, index) : "";
+		} else {
+			IRNode decl = stmts.get(1);
+			IRNode tail = stmts.get(2);
+			if (decl.kind == IRK_VAR_DECL && tail.kind == IRK_RETURN) {
+				IRDeclarationPayload dp = (IRDeclarationPayload)decl.payload;
+				if (!dp.isStatic && !dp.isExtern && dp.arraySize == null && dp.init != null && LoopIR.isVar(((IRValuePayload)tail.payload).value, decl.name)) {
+					dataField = ElementAccessors.element(dp.init, receiver, index);
+				}
+			}
 		}
 		if (dataField.isEmpty() || dataField == lengthField) { return null; }
 		return ElementAccessor(fn.name, writes, dataField, lengthField);
