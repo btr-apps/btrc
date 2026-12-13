@@ -6,6 +6,116 @@ import Library.GPU.GPUTexture;
 import Library.GPU.GPUTilePool;
 import Library.Media.DSP.PeakTileUpload;
 
+int checkExclusions() {
+	var slots = SlotPool(2, SLOT_PLACE_KEYED);
+	Array<unsigned char> mask = Array(2);
+	Array<unsigned char> shortMask = Array(1);
+	bool rejected = false;
+	try { slots.acquireExcept(1LL, 0, shortMask); } catch (string error) { rejected = true; }
+	if (!rejected || slots.loadingCount != 0) { return 30; }
+	mask[0] = (unsigned char)1;
+	var held = slots.acquireExcept(12LL, 5, mask);
+	if (held.slot != 1) { return 31; }
+	SlotLease wrong = held;
+	wrong.stage = 4;
+	slots.cancel(wrong);
+	if (slots.isCurrent(wrong) || slots.commit(wrong) || !slots.isCurrent(held)) { return 32; }
+	mask[1] = (unsigned char)255;
+	if (slots.acquireExcept(12LL, 5, mask).slot >= 0 || !slots.commit(held)) { return 33; }
+	if (slots.acquireExcept(12LL, 5, mask).slot >= 0 || slots.acquireExcept(13LL, 5, mask).slot >= 0) { return 34; }
+	slots.evict(held.slot);
+	if (slots.acquireExcept(13LL, 5, mask).slot >= 0) { return 35; }
+	mask[0] = (unsigned char)0;
+	var next = slots.acquireExcept(13LL, 5, mask);
+	if (next.slot != 0 || !slots.commit(next)) { return 36; }
+	slots.pin(12LL, 14LL);
+	if (slots.acquireExcept(14LL, 5, mask).slot >= 0) { return 37; }
+	if (slots.acquire(14LL, 5).slot != 1) { return 38; }
+	return 0;
+}
+
+int checkDrawLifetime(GPUDevice device, Array<short> data) {
+	var pool = GPUTilePool(device, 64, 2, SLOT_PLACE_KEYED, 128, true);
+	var cache = PeakTileCache(pool);
+	var worker = PeakTileUpload(pool);
+	var coarse = cache.request(17, 1, 6, 0LL);
+	worker.stage(data, 0, 1);
+	if (coarse.slot != 0 || !cache.commit(coarse, worker)) { return 40; }
+	cache.beginFrame();
+	bool nested = false;
+	try { cache.beginFrame(); } catch (string error) { nested = true; }
+	if (!nested) { return 41; }
+	// Recording the same coarse fallback many times pins one physical slot.
+	for (int i = 0; i < 32; i++) {
+		var hit = cache.lookup(17, 1, 0, (long long)i * 16LL, 1LL);
+		if (hit.slot != coarse.slot || hit.level != 6) { return 42; }
+	}
+	if (cache.request(17, 2, 6, 0LL).slot >= 0) { return 43; }
+	// Exhaust both clock passes repeatedly while an earlier instance still
+	// refers to slot zero. Only the other slot may receive a new upload.
+	for (int asset = 20; asset < 28; asset++) {
+		var next = cache.request(asset, 1, 0, 0LL);
+		worker.stage(data, 4, 1);
+		if (next.slot != 1 || !cache.commit(next, worker)) { return 44; }
+	}
+	cache.remove(17);
+	if (cache.lookup(17, 1, 0, 0LL, 1LL).slot >= 0 || !pool.slots.isCurrent(coarse)) { return 45; }
+	if (cache.request(17, 0, 6, 0LL).slot >= 0 || cache.lookup(27, 1, 0, 0LL, 1LL).slot != 1) { return 46; }
+	if (cache.request(99, 1, 0, 0LL).slot >= 0 || cache.request(27, 2, 0, 0LL).slot >= 0) { return 47; }
+	GPUCommandBatch.begin(device).submitAndWait();
+	var original = pool.texture().readbackBytes();
+	if (original[0] != 1 || original[1] != 128 || original[2] != 255 || original[3] != 127) { return 48; }
+	cache.endFrame();
+	if (pool.slots.isCurrent(coarse) || pool.slots.residentCount != 1) { return 49; }
+	bool unmatched = false;
+	try { cache.endFrame(); } catch (string error) { unmatched = true; }
+	if (!unmatched) { return 50; }
+	// An abandoned frame releases its mask without submitting GPU work.
+	cache.beginFrame();
+	if (cache.lookup(27, 1, 0, 0LL, 2LL).slot != 1) { return 51; }
+	cache.endFrame();
+	var updated = cache.request(27, 2, 0, 0LL);
+	if (updated.slot != 1) { return 52; }
+	cache.cancel(updated);
+	var replacement = cache.request(17, 0, 6, 0LL);
+	if (replacement.slot < 0) { return 53; }
+	worker.stage(data, 4, 1);
+	if (!cache.commit(replacement, worker)) { return 54; }
+	GPUCommandBatch.begin(device).submitAndWait();
+	pool.close();
+	return 0;
+}
+
+int checkRefinement(GPUDevice device, Array<short> data) {
+	var pool = GPUTilePool(device, 64, 1, SLOT_PLACE_KEYED, 64, true);
+	var cache = PeakTileCache(pool);
+	var worker = PeakTileUpload(pool);
+	var coarse = cache.request(8, 1, 6, 0LL);
+	worker.stage(data, 4, 1);
+	if (!cache.commit(coarse, worker)) { return 60; }
+	cache.beginFrame();
+	if (cache.lookupExact(8, 1, 0, 0LL, 1LL).slot >= 0) { return 61; }
+	if (cache.lookup(8, 1, 0, 0LL, 1LL).slot != coarse.slot) { return 62; }
+	if (cache.request(8, 1, 0, 0LL).slot >= 0) { return 63; }
+	GPUCommandBatch.begin(device).submitAndWait();
+	cache.endFrame();
+	// The next frame can replace the coarse tile if no draw needs it yet.
+	cache.beginFrame();
+	if (cache.lookupExact(8, 1, 0, 0LL, 2LL).slot >= 0) { return 64; }
+	var fine = cache.request(8, 1, 0, 0LL);
+	if (fine.slot != coarse.slot || pool.slots.isCurrent(coarse)) { return 65; }
+	worker.stage(data, 0, 1);
+	if (!cache.commit(fine, worker)) { return 66; }
+	if (cache.lookupExact(8, 1, 0, 0LL, 2LL).slot != fine.slot) { return 67; }
+	if (cache.request(9, 1, 0, 0LL).slot >= 0 || cache.request(8, 2, 0, 0LL).slot >= 0) { return 68; }
+	GPUCommandBatch.begin(device).submitAndWait();
+	cache.endFrame();
+	var bytes = pool.texture().readbackBytes();
+	if (bytes[0] != 1 || bytes[1] != 128) { return 69; }
+	pool.close();
+	return 0;
+}
+
 int checkCache(GPUDevice device, Array<short> data) {
 	var pool = GPUTilePool(device, 64, 2, SLOT_PLACE_KEYED, 128, true);
 	var cache = PeakTileCache(pool);
@@ -68,6 +178,8 @@ int checkCache(GPUDevice device, Array<short> data) {
 }
 
 int main() {
+	int exclusions = checkExclusions();
+	if (exclusions != 0) { return exclusions; }
 	var device = GPUDevice.open();
 	var pool = GPUTilePool(device, 64, 1, SLOT_PLACE_RING, 64, true);
 	var upload = PeakTileUpload(pool);
@@ -90,6 +202,10 @@ int main() {
 	pool.close();
 	int checked = checkCache(device, tile);
 	if (checked != 0) { return checked; }
+	int lifetime = checkDrawLifetime(device, tile);
+	if (lifetime != 0) { return lifetime; }
+	int refinement = checkRefinement(device, tile);
+	if (refinement != 0) { return refinement; }
 	device.close();
 	print("PASS");
 	return 0;

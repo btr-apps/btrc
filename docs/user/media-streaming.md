@@ -268,22 +268,23 @@ starts a new block so each block covers one clock mapping. Allocate a
 `PracticeInputBlocks` once, then reuse it on the control thread.
 
 ```btrc
-struct PracticeInputBlockHeader {
-    long long deviceFrame;        // device frame of the block's first sample
-    long long transportFrame;     // transport frame of the block's first sample
-    long long mappingGeneration;  // changes when a seek or device gap re-anchors the clock
-    uint offset;                  // where the block's samples start in the buffer
-    uint frames;                  // how many samples it holds
-};
-
 PracticeInputBlocks blocks = PracticeInputBlocks(64u, 65536u);   // headers, samples
 int count = transport.readPracticeInput(blocks);
 for (int i = 0; i < count; i++) {
     struct PracticeInputBlockHeader header = blocks.header(i);
     const float* samples = blocks.samples(header);
-    detector.accept(samples, header.frames, header.transportFrame);
+    for (uint j = 0u; j < header.frames; j++) {
+        long long frame = PracticeInputBlocks.transportFrameAt(header, j);
+        detector.accept(samples[j], frame);
+    }
 }
 ```
+
+A header stores the first input device frame, practice frame, mapping
+generation and the captured clock anchors. `transportFrameAt(header, j)`
+uses the clock and input latency from capture time. It returns -1 for an
+index outside that header. The result stays valid across speed changes,
+loop wraps and device restarts.
 
 The callback publishes one header per block through an SPSC queue. If the
 ring lacks space for a block, it drops that block and adds its length to
