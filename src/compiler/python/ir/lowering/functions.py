@@ -140,6 +140,7 @@ class FunctionLowerer:
             return_type=declaration.return_type,
             params=list(declaration.params),
             is_static=True,
+            declaration_marker=self._statements.source_marker(method),
         )
         try:
             with (
@@ -626,6 +627,7 @@ class FunctionLowerer:
                 params=params,
                 body=IRBlock(stmts=body_stmts),
                 is_static=True,
+                declaration_marker=self._statements.source_marker(node),
             )
         )
         self._last_lambda_id = lambda_id

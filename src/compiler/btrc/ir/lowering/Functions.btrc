@@ -286,6 +286,7 @@ class FunctionLowerer {
 
 		IRFunction fn = IRFunction();
 		fn.name = fnName;
+		self.markDeclaration(fn, method);
 		fn.returnType = retC;
 		fn.isStatic = true;
 		if (instanceMethod) { fn.params.push(IRParam(selfMangled + "*", selfParamName)); }
@@ -619,6 +620,7 @@ class FunctionLowerer {
 					self.context.activeTypeMap = plan.typeMap;
 					self.context.currentClass = plan.currentClass;
 					string previousInstance = self.analyzed.beginInstance(plan.instanceContext);
+					self.markDeclaration(plan.liftedFunction, plan.source);
 					IRNode body = self.lowerLiftedCallableBody(plan.source, plan.bodyVariableTypes, plan.captures, plan.returnCType, plan.returnType, plan.arrayLengthCaptures, plan.captureAbis);
 					self.callableLowering.materializeLifted(plan, body, self.context.activeModule());
 					self.analyzed.endInstance(previousInstance);
@@ -681,12 +683,18 @@ class FunctionLowerer {
 		return lowered;
 	}
 
+	public void markDeclaration(IRFunction fn, Node declaration) {
+		if (self.context.debug && declaration.bodyNode != null) {
+			IRNode? marker = self.statements.sourceMarker(declaration);
+			fn.declarationMarker = marker;
+		}
+	}
+
 	public IRFunction lowerFunction(Node d) {
 		self.statements.resetArrayCapacities();
 		IRFunction fn = IRFunction();
 		fn.name = self.declarations.sourceFunctionSymbol(d.name);
-		IRNode? declarationMarker = self.statements.sourceMarker(d);
-		fn.declarationMarker = declarationMarker;
+		self.markDeclaration(fn, d);
 		bool isRealtime = d.isRealtime || d.dspMode == "elementwise";
 		fn.isRealtime = isRealtime;
 		/* A source `static` lives on the return type, as functions.py reads it. */
