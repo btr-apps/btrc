@@ -907,6 +907,7 @@ class StatementAnalyzer:
                     self.check_nullable_store(
                         parameter_type, node.args[index], f"argument {index + 1} of '{callee}'", known
                     )
+                self._narrow_gpu_call_arguments(node, known)
 
     def check_nullable_store(self, target_type, value, context: str, facts=None) -> None:
         """Warn when a value that may be null is stored into a non-nullable reference."""
@@ -958,6 +959,52 @@ class StatementAnalyzer:
                 if path is None or path not in known:
                     value_type = self.expressions.infer_type(node)
                     if value_type is not None and value_type.is_nullable:
+                        return True
+        return False
+
+    def _narrow_gpu_call_arguments(self, call: CallExpr, facts) -> None:
+        pending = self.gpu.typed_calls.pending_call(call)
+        if pending is None:
+            return
+        if pending.shader is not None and pending.shader_type is not None:
+            pending.shader_type = self._narrow_gpu_argument_type(pending.shader, pending.shader_type, facts)
+        for index, (argument, argument_type) in enumerate(zip(pending.arguments, pending.argument_types, strict=True)):
+            if argument_type is not None:
+                pending.argument_types[index] = self._narrow_gpu_argument_type(argument, argument_type, facts)
+
+    def _narrow_gpu_argument_type(self, argument, argument_type: TypeExpr, facts) -> TypeExpr:
+        canonical = self.types.canonical_type(argument_type)
+        if not argument_type.is_nullable and (canonical is None or not canonical.is_nullable):
+            return argument_type
+        if self._gpu_argument_may_be_null(argument, facts):
+            return argument_type
+        if argument_type.is_nullable:
+            return dataclasses.replace(argument_type, is_nullable=False)
+        assert canonical is not None
+        return dataclasses.replace(canonical, is_nullable=False)
+
+    def _gpu_argument_may_be_null(self, value, facts) -> bool:
+        if self.session.flow_unreachable:
+            return False
+        pending = [(value, facts)]
+        while pending:
+            node, known = pending.pop()
+            if self.flow.is_null_literal(node):
+                return True
+            if isinstance(node, BinaryExpr) and node.op == "??":
+                pending.append((node.right, known))
+            elif isinstance(node, TernaryExpr):
+                true_facts = known | self.flow.nonnull_facts_for_outcome(node.condition, True)
+                false_facts = known | self.flow.nonnull_facts_for_outcome(node.condition, False)
+                pending.extend(((node.false_expr, false_facts), (node.true_expr, true_facts)))
+            else:
+                path = self.flow.access_path(node)
+                if path is None or path not in known:
+                    value_type = self.expressions.infer_type(node)
+                    canonical = self.types.canonical_type(value_type) if value_type is not None else None
+                    if value_type is not None and (
+                        value_type.is_nullable or (canonical is not None and canonical.is_nullable)
+                    ):
                         return True
         return False
 

@@ -3563,7 +3563,7 @@ class GpuTypedCalls {
 	class string CONSTRUCTION = "'GPUArguments' cannot be constructed; a typed GPU call builds it from its GPU arguments";
 	private Analyzed analyzed;
 	private GpuCatalog catalog;
-	private Map<string, bool> callKeys = {};
+	private Map<string, GpuPendingCall> callByKey = {};
 	private Vector<GpuPendingCall> calls = [];
 	private Map<string, bool> refinementKeys = {};
 	private Vector<Node> refinements = [];
@@ -3650,13 +3650,18 @@ class GpuTypedCalls {
 		return -1;
 	}
 
+	public GpuPendingCall? pendingCall(Node call) {
+		string key = AstIdentity.key(call);
+		return self.callByKey.has(key) ? self.callByKey.get(key) : null;
+	}
+
 	/* Record one typed GPU call whose declared arguments the caller checked.
 	 * `callee` names it in diagnostics; `arguments` holds every argument of
 	 * the call. */
 	public void recordCall(Node call, string callee, Vector<Node> params, Vector<GpuCallArgument> arguments) {
 		self.analyzed.recordGpuTypedCall();
 		string key = AstIdentity.key(call);
-		if (self.callKeys.has(key)) { return; }
+		if (self.callByKey.has(key)) { return; }
 		int position = GpuTypedCalls.shaderParameter(params);
 		if (position < 0) {
 			FeDiagnosticSources.fail(f"'{callee}' declares GPUArguments but neither a GPUComputeShader nor a GPURenderPipeline parameter", call.line, call.col);
@@ -3670,7 +3675,7 @@ class GpuTypedCalls {
 			pending.shaderType = arguments.get(position).type;
 		}
 		for (int index = pending.declared; index < arguments.length; index++) { pending.arguments.push(arguments.get(index)); }
-		self.callKeys.put(key, true);
+		self.callByKey.put(key, pending);
 		self.calls.push(pending);
 	}
 
@@ -3886,7 +3891,7 @@ class GpuTypedCalls {
 			}
 			Node erased = SemanticTypeSystem.primitive(self.catalog.typedCallName("erased_buffer"));
 			erased.pointerDepth = 1;
-			if (canonical != null && self.analyzed.interfaceTable.has(erased.base) && canonical.base != row.binds && rules.compatible(erased, actual)) {
+			if (canonical != null && !canonical.isNullable && self.analyzed.interfaceTable.has(erased.base) && canonical.base != row.binds && rules.compatible(erased, actual)) {
 				return GpuBoundArgument(position, "erased", erased, slot.targetStages, slot.targetParameters, analyzer.layout.sizeAlign(parameter.type).size);
 			}
 			self.mismatch(analyzer, rules, entry, number, parameter, expected, actual, argument.node);
@@ -3904,7 +3909,18 @@ class GpuTypedCalls {
 
 	/* D28's mismatch form: `number` counts the binding arguments from 1. */
 	private void mismatch(GpuAnalyzer analyzer, IGpuArgumentRules rules, GpuEntryInfo entry, int number, GpuParameter parameter, string expected, Node? argumentType, Node argument) {
-		string actual = argumentType == null ? "unknown" : rules.sourceText(argumentType);
+		string actual = "unknown";
+		if (argumentType != null) {
+			Node shown = argumentType;
+			Node? canonical = SemanticTypeSystem.resolveTypedefType(argumentType, self.analyzed.typedefTable);
+			if (!argumentType.isNullable && canonical != null && canonical.isNullable) {
+				shown = canonical;
+			}
+			actual = rules.sourceText(shown);
+			if (shown.isNullable && !actual.endsWith("?")) {
+				actual = actual + "?";
+			}
+		}
 		analyzer.error(f"GPU argument {number} of '{entry.name}' ('{parameter.name}') must be '{expected}', got '{actual}'", argument);
 	}
 

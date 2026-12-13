@@ -3094,9 +3094,13 @@ class ExpressionAnalyzer:
                         if not any(id(p) in pending for p in parts):
                             for entry in expr.entries:
                                 if self.types.is_empty_contextual_literal(entry.key):
-                                    self.calls.contextualize_empty_collection(inferred_literal.generic_args[0], entry.key)
+                                    self.calls.contextualize_empty_collection(
+                                        inferred_literal.generic_args[0], entry.key
+                                    )
                                 if self.types.is_empty_contextual_literal(entry.value):
-                                    self.calls.contextualize_empty_collection(inferred_literal.generic_args[1], entry.value)
+                                    self.calls.contextualize_empty_collection(
+                                        inferred_literal.generic_args[1], entry.value
+                                    )
                     self.session.inferred_literal_instances.append((expr, inferred_literal, "put"))
         elif isinstance(expr, FStringLiteral):
             for part in expr.parts:
@@ -3541,15 +3545,32 @@ class ExpressionAnalyzer:
                     f"'{self.types.format_type(canonical_obj)}' has no member '{expr.field}'", expr.line, expr.col
                 )
                 return
+        if canonical_obj is not None and canonical_obj.base in {"__fn_ptr", "__realtime_fn_ptr"}:
+            self.session.error(
+                f"'{self.types.format_type(canonical_obj)}' has no member '{expr.field}'", expr.line, expr.col
+            )
+            return
         if obj_type and obj_type.base == "Thread":
             valid = {"join"}
             if expr.field not in valid:
                 self.session.error(f"Thread<T> has no method '{expr.field}'", expr.line, expr.col)
+            elif not call_target:
+                self.session.error(
+                    f"Instance method 'Thread.{expr.field}' cannot be used as a value without a call",
+                    expr.line,
+                    expr.col,
+                )
             return
         if obj_type and obj_type.base == "Mutex":
             valid = {"get", "set", "destroy"}
             if expr.field not in valid:
                 self.session.error(f"Mutex<T> has no method '{expr.field}'", expr.line, expr.col)
+            elif not call_target:
+                self.session.error(
+                    f"Instance method 'Mutex.{expr.field}' cannot be used as a value without a call",
+                    expr.line,
+                    expr.col,
+                )
             return
         if obj_type and obj_type.base == "Atomic":
             if expr.field not in {
@@ -3565,10 +3586,22 @@ class ExpressionAnalyzer:
                 "compareExchangeStrong",
             }:
                 self.session.error(f"Atomic<T> has no method '{expr.field}'", expr.line, expr.col)
+            elif not call_target:
+                self.session.error(
+                    f"Instance method 'Atomic.{expr.field}' cannot be used as a value without a call",
+                    expr.line,
+                    expr.col,
+                )
             return
         if obj_type and obj_type.base == "Span":
             if expr.field not in {"length", "isEmpty", "isValid", "tryGet", "trySet"}:
                 self.session.error(f"Span<T> has no method '{expr.field}'", expr.line, expr.col)
+            elif not call_target and expr.field != "length":
+                self.session.error(
+                    f"Instance method 'Span.{expr.field}' cannot be used as a value without a call",
+                    expr.line,
+                    expr.col,
+                )
             return
         if obj_type and obj_type.base in self.index.rich_enum_table:
             if expr.field not in {"tag", "data"} and (not (call_target and expr.field == "toString")):
@@ -3653,12 +3686,19 @@ class ExpressionAnalyzer:
                         expr.line,
                         expr.col,
                     )
-                if method.access == "private":
+                elif method.access == "private" and not self._can_access_private(
+                    cls.method_owners.get(expr.field, cls.name)
+                ):
                     owner = cls.method_owners.get(expr.field, cls.name)
-                    if not self._can_access_private(owner):
-                        self.session.error(
-                            f"Cannot access private method '{expr.field}' of class '{owner}'", expr.line, expr.col
-                        )
+                    self.session.error(
+                        f"Cannot access private method '{expr.field}' of class '{owner}'", expr.line, expr.col
+                    )
+                else:
+                    self.session.error(
+                        f"Instance method '{cls.name}.{expr.field}' cannot be used as a value without a call",
+                        expr.line,
+                        expr.col,
+                    )
             elif (
                 not call_target
                 and expr.field == "length"

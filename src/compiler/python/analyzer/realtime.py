@@ -1362,7 +1362,9 @@ class UiEffectAnalyzer:
 
     def summary_check(self, group_of, exported) -> tuple[list[str], int]:
         """Composition check of the blocking verdicts; see summary_composition_mismatches."""
-        return RealtimeAnalyzer.summary_composition_mismatches("blocking", self.callables, self.unsafe, exported, group_of)
+        return RealtimeAnalyzer.summary_composition_mismatches(
+            "blocking", self.callables, self.unsafe, exported, group_of
+        )
 
     def analyze(
         self,

@@ -1,0 +1,49 @@
+/* Flow-sensitive non-null narrowing applies to typed GPU call arguments
+ * (btr-apps/btrc#283): early-return guards, if-guards, field guards, and
+ * ternary narrowing on nullable textures, buffers, and samplers all satisfy
+ * dispatch2D without opening a GPU device. */
+import Library.GPU.GPUBuffer;
+import Library.GPU.GPUCommandBatch;
+import Library.GPU.GPUSampler;
+import Library.GPU.GPUTexture;
+import Library.Testing.Expect;
+
+struct SplitParams {
+	float splitPos;
+}
+
+@gpu(compute) void splitComposite(PixelCoordinate pixel, SplitParams sp, ReadTexture2D beforeTex, ReadTexture2D afterTex, WriteTexture2D outputTex, Sampler sampler, ReadWriteBuffer<float> stats) {
+	Float4 a = beforeTex.load(pixel.column, pixel.row);
+	Float4 b = afterTex.load(pixel.column, pixel.row);
+	Float4 c = pixel.column < (int)sp.splitPos ? a : b;
+	outputTex.store(pixel.column, pixel.row, c);
+	if (pixel.column == 0 && pixel.row == 0) {
+		stats[0] = c.x;
+	}
+}
+
+class SplitComposer {
+	public GPUTexture2D? beforeSlot = null;
+	public GPUTexture2D? afterSlot = null;
+
+	public GPUTexture2D? compose(GPUCommandBatch? batch, GPUTexture2D? output, GPUSampler? sampler, GPUBuffer<float>? stats, float splitPos, bool run) {
+		var before = self.beforeSlot;
+		var after = self.afterSlot;
+		if (before == null || after == null || !before.isOpen() || !after.isOpen()) { return null; }
+		if (batch == null || output == null || sampler == null || stats == null) { return null; }
+		if (run) {
+			SplitParams sp;
+			sp.splitPos = splitPos;
+			batch.dispatch2D(splitComposite, 16, 16, sp, before, after, output, sampler, stats);
+			batch.dispatch2D(splitComposite, 16, 16, sp, before != null ? before : after, after, output, sampler, stats);
+		}
+		return output;
+	}
+}
+
+int main() {
+	SplitComposer composer = SplitComposer();
+	Expect.isTrue(composer.compose(null, null, null, null, 0.5f, false) == null);
+	print("PASS: GpuTypedCallNullNarrowing");
+	return 0;
+}

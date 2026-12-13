@@ -116,16 +116,12 @@ class CompilerCodegenCommand:
             for value in values:
                 name, separator, above = value.partition("=")
                 if not separator or not name or name in placements[option]:
-                    parser.error(
-                        f"--{option} {value}: expected one NAME=NAME per name, or NAME= for none"
-                    )
+                    parser.error(f"--{option} {value}: expected one NAME=NAME per name, or NAME= for none")
                 placements[option][name] = above or None
         if arguments.selfhost_compiler is not None and (
             arguments.operation != "boundary-check" or arguments.candidate is not None
         ):
-            parser.error(
-                "--selfhost-compiler belongs to a boundary-check that captures its candidate"
-            )
+            parser.error("--selfhost-compiler belongs to a boundary-check that captures its candidate")
         try:
             verifier = CompilerBoundaryVerifier(self._repository_root)
             if arguments.operation == "dump-ast":
@@ -143,9 +139,7 @@ class CompilerCodegenCommand:
                 manifest = verifier.boundary_manifest(arguments.manifest)
                 if arguments.operation == "boundary-capture":
                     if arguments.require_observed:
-                        parser.error(
-                            "boundary-capture does not accept --require-observed"
-                        )
+                        parser.error("boundary-capture does not accept --require-observed")
                     report = verifier.capture_boundary_candidate(
                         manifest,
                         arguments.candidate,
@@ -173,18 +167,14 @@ class CompilerCodegenCommand:
                 for capability in report.skipped_capabilities:
                     print(f"skipped incompatible observed capability: {capability}")
                 unchecked = len(manifest.records) - report.checked_records
-                print(
-                    f"unchecked {unchecked} of {len(manifest.records)} frozen boundary records on this host"
-                )
+                print(f"unchecked {unchecked} of {len(manifest.records)} frozen boundary records on this host")
                 if arguments.report is not None:
                     self._write_boundary_report(arguments.report, manifest, report)
                 return 0
             if arguments.manifest is not None or arguments.candidate is not None:
                 parser.error(f"{arguments.operation} does not accept boundary paths")
             if arguments.revision is not None or arguments.require_observed:
-                parser.error(
-                    f"{arguments.operation} does not accept boundary gate options"
-                )
+                parser.error(f"{arguments.operation} does not accept boundary gate options")
             if arguments.source is not None:
                 parser.error(f"{arguments.operation} does not accept SOURCE")
             if arguments.operation in {"native-headers", "native-headers-check"}:
@@ -243,37 +233,21 @@ class CompilerCodegenCommand:
         spec = self._repository_root / "src/language/hosted_abi.toml"
         staged = spec.with_name(f".{spec.name}.partial")
         try:
-            texts = tuple(
-                path.read_text(encoding="utf-8") for path in (spec, *fragments)
-            )
-            folded_text = HostedAbiPlatformSection(texts[0]).folded(
-                texts[1:], families, parents, removed
-            )
+            texts = tuple(path.read_text(encoding="utf-8") for path in (spec, *fragments))
+            folded_text = HostedAbiPlatformSection(texts[0]).folded(texts[1:], families, parents, removed)
             staged.write_text(folded_text, encoding="utf-8")
-            runtime = RuntimeManifest.load(
-                self._repository_root / "src/runtime/core/manifest.toml"
-            )
+            runtime = RuntimeManifest.load(self._repository_root / "src/runtime/core/manifest.toml")
             folded = HostedAbiManifest.load(staged, runtime)
-            TargetManifest.load(
-                self._repository_root / "src/language/targets.toml", folded
-            )
+            TargetManifest.load(self._repository_root / "src/language/targets.toml", folded)
         except (OSError, UnicodeDecodeError, ValueError) as error:
             staged.unlink(missing_ok=True)
-            raise GeneratedSourceError(
-                f"fold-platform left the hosted spec as it was: {error}"
-            ) from error
+            raise GeneratedSourceError(f"fold-platform left the hosted spec as it was: {error}") from error
         staged.replace(spec)
-        names = (
-            ", ".join(family.family for family in folded.platform_families) or "none"
-        )
-        print(
-            f"folded {len(folded.platform_targets)} target rows into the families {names}"
-        )
+        names = ", ".join(family.family for family in folded.platform_families) or "none"
+        print(f"folded {len(folded.platform_targets)} target rows into the families {names}")
 
     @staticmethod
-    def _write_boundary_report(
-        path: Path, manifest: BoundaryManifest, report: BoundaryCheckReport
-    ) -> None:
+    def _write_boundary_report(path: Path, manifest: BoundaryManifest, report: BoundaryCheckReport) -> None:
         """Record every frozen boundary record and whether this host checked it.
 
         The count checked inside the dev shell is lower than outside it, because
@@ -282,9 +256,7 @@ class CompilerCodegenCommand:
         that delta from this file.
         """
 
-        skipped = {
-            tuple(reversed(item.split("@", 1))) for item in report.skipped_capabilities
-        }
+        skipped = {tuple(reversed(item.split("@", 1))) for item in report.skipped_capabilities}
         records = [
             {
                 "id": record.id,
@@ -296,44 +268,32 @@ class CompilerCodegenCommand:
         ]
         document = {
             "schema": "btrc.boundary-check/1",
-            "created_at": datetime.datetime.now(datetime.UTC).isoformat(
-                timespec="seconds"
-            ),
+            "created_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
             "total_records": len(records),
             "checked_records": report.checked_records,
             "skipped_capabilities": list(report.skipped_capabilities),
             "records": records,
         }
         if sum(1 for record in records if record["checked"]) != report.checked_records:
-            raise CompilerVerificationError(
-                "boundary report disagrees with the records the check counted"
-            )
+            raise CompilerVerificationError("boundary report disagrees with the records the check counted")
         path.parent.mkdir(parents=True, exist_ok=True)
         staged = path.with_name(f".{path.name}.partial")
         staged.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
         staged.replace(path)
 
     def _sources(self) -> GeneratedSourceSet:
-        runtime = RuntimeManifest.load(
-            self._repository_root / "src/runtime/core/manifest.toml"
-        )
-        intrinsic_effects = IntrinsicEffectManifest.load(
-            self._repository_root / "src/language/intrinsic_effects.toml"
-        )
+        runtime = RuntimeManifest.load(self._repository_root / "src/runtime/core/manifest.toml")
+        intrinsic_effects = IntrinsicEffectManifest.load(self._repository_root / "src/language/intrinsic_effects.toml")
         hosted_abi = HostedAbiManifest.load(
             self._repository_root / "src/language/hosted_abi.toml",
             runtime,
         )
-        targets = TargetManifest.load(
-            self._repository_root / "src/language/targets.toml", hosted_abi
-        )
+        targets = TargetManifest.load(self._repository_root / "src/language/targets.toml", hosted_abi)
         gpu = GpuManifest.load(self._repository_root / "src/language/gpu.toml")
         return GeneratedSourceSet(
             (
                 *AstCatalogGenerator(self._repository_root).artifacts(),
-                *AstBinaryCodecGenerator.for_repository(
-                    self._repository_root
-                ).artifacts(),
+                *AstBinaryCodecGenerator.for_repository(self._repository_root).artifacts(),
                 *InfixOperatorGenerator(self._repository_root).artifacts(),
                 *NativeAbiCatalogGenerator(self._repository_root).artifacts(),
                 *RuntimeCatalogGenerator(runtime, intrinsic_effects).artifacts(),
@@ -347,6 +307,4 @@ class CompilerCodegenCommand:
 
 
 if __name__ == "__main__":
-    raise SystemExit(
-        CompilerCodegenCommand(Path(__file__).resolve().parents[3]).run(sys.argv[1:])
-    )
+    raise SystemExit(CompilerCodegenCommand(Path(__file__).resolve().parents[3]).run(sys.argv[1:]))

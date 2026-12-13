@@ -3057,6 +3057,9 @@ class GpuTypedCalls:
                 return position, "render"
         return -1, ""
 
+    def pending_call(self, call) -> GpuPendingCall | None:
+        return self._calls.get(id(call))
+
     def record_call(self, call, callee: str, params, argument_types) -> None:
         """Record one typed GPU call; its declared arguments were checked by the caller."""
         if id(call) in self._calls:
@@ -3282,6 +3285,7 @@ class GpuTypedCalls:
             erased = TypeExpr(base=self.catalog.typed_call_name("erased_buffer"), pointer_depth=1)
             if (
                 canonical is not None
+                and not canonical.is_nullable
                 and erased.base in self.index.interface_table
                 and canonical.base != row.binds
                 and self.types.types_compatible(erased, argument_type)
@@ -3304,7 +3308,18 @@ class GpuTypedCalls:
         return None
 
     def _mismatch(self, entry, number, parameter, expected: str, argument_type, argument) -> None:
-        actual = self.types.format_source_type(argument_type) if argument_type is not None else "unknown"
+        if argument_type is None:
+            actual = "unknown"
+        else:
+            canonical = self.types.canonical_type(argument_type)
+            shown = (
+                canonical
+                if (not argument_type.is_nullable and canonical is not None and canonical.is_nullable)
+                else argument_type
+            )
+            actual = self.types.format_source_type(shown)
+            if shown.is_nullable and not actual.endswith("?"):
+                actual = f"{actual}?"
         self.gpu.error(
             f"GPU argument {number} of '{entry.name}' ('{parameter.name}') must be '{expected}', got '{actual}'",
             argument,

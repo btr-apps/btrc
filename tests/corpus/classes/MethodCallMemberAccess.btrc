@@ -1,0 +1,33 @@
+// Called methods expose members on their return values, and Span<T>.length works
+// both as a field and as a method call.
+
+import Library.Testing.Expect;
+
+class Node {
+	public Vector<int> items = [];
+
+	public Node() {
+		self.items.push(10);
+		self.items.push(20);
+	}
+
+	public Vector<int> values() { return self.items; }
+
+	class Vector<int> emptyValues() { return []; }
+}
+
+Vector<int> singleValue() { return [42]; }
+
+int main() {
+	Node node = Node();
+	Expect.isTrue(node.values().length == 2, "called instance method result exposes .length");
+	Expect.isTrue(Node.emptyValues().length == 0, "called static method result exposes .length");
+	Expect.isTrue(singleValue().length == 1, "called free function result exposes .length");
+	CFunction<Vector<int>> getter = Node.emptyValues;
+	Expect.isTrue(getter().length == 0, "called CFunction result exposes .length");
+	int raw[3] = {1, 2, 3};
+	Span<int> view = Span(raw);
+	Expect.isTrue(view.length == (size_t)3 && view.length() == (size_t)3, "Span.length works as field and call");
+	print("PASS: method calls and Span.length member access");
+	return 0;
+}

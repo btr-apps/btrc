@@ -75,9 +75,7 @@ class PythonAstRenderer:
             elif schema_type.is_sum:
                 sum_types.append(schema_type)
                 for constructor in schema_type.constructors:
-                    constructors.append(
-                        (constructor, schema_type.attributes, schema_type)
-                    )
+                    constructors.append((constructor, schema_type.attributes, schema_type))
             else:
                 product_types.append(schema_type)
                 constructors.append(
@@ -94,9 +92,7 @@ class PythonAstRenderer:
                 lines.append(f'{constructor.name} = "{constructor.name}"')
 
         for constructor, attributes, _schema_type in constructors:
-            lines.extend(
-                ("", "", "@dataclass(kw_only=True)", f"class {constructor.name}:")
-            )
+            lines.extend(("", "", "@dataclass(kw_only=True)", f"class {constructor.name}:"))
             if not constructor.fields and not attributes:
                 lines.append("    pass")
                 continue
@@ -107,9 +103,7 @@ class PythonAstRenderer:
 
         lines.extend(("", "", "# --- Union type aliases for sum types ---", ""))
         for schema_type in sum_types:
-            names = ", ".join(
-                constructor.name for constructor in schema_type.constructors
-            )
+            names = ", ".join(constructor.name for constructor in schema_type.constructors)
             lines.append(f"{schema_type.name} = Union[{names}]")
 
         lines.extend(
@@ -276,48 +270,24 @@ class BtrcAstRenderer:
                 lines.append("    public int kind;")
                 kind_emitted = True
             if declaration.name in lazy:
-                lines.append(
-                    "    /* Null until written: a node pays neither a list allocation nor a"
-                )
-                lines.append(
-                    f"     * managed edge for a `{declaration.name}` it never fills. Read it"
-                )
-                lines.append(
-                    f"     * through {declaration.name}(), write it through {declaration.name}Mut(). */"
-                )
-                lines.append(
-                    f"    public {declaration.declared_type}? {self._storage_name(declaration.name)};"
-                )
+                lines.append("    /* Null until written: a node pays neither a list allocation nor a")
+                lines.append(f"     * managed edge for a `{declaration.name}` it never fills. Read it")
+                lines.append(f"     * through {declaration.name}(), write it through {declaration.name}Mut(). */")
+                lines.append(f"    public {declaration.declared_type}? {self._storage_name(declaration.name)};")
             else:
-                lines.append(
-                    f"    public {declaration.declared_type} {declaration.name};"
-                )
+                lines.append(f"    public {declaration.declared_type} {declaration.name};")
         if not kind_emitted:
             lines.append("    public int kind;")
         shared = self._lazy_shared_statics(declarations, lazy)
         for declared_type, static_name in sorted(shared.items()):
             lines.append("")
-            lines.append(
-                f"    /* One empty {declared_type} answered for every unwritten field."
-            )
-            lines.append(
-                "     * A reference held by a local is a reference count, not a managed"
-            )
-            lines.append(
-                "     * edge, so answering it costs no allocation. A static takes no"
-            )
-            lines.append(
-                "     * literal initializer, so it is created on first need; that first"
-            )
-            lines.append(
-                "     * read happens while parsing, on one thread, and the static is never"
-            )
-            lines.append(
-                "     * written again. Nothing may store it in a field or mutate it: the"
-            )
-            lines.append(
-                "     * readers check it is still empty each time they answer it. */"
-            )
+            lines.append(f"    /* One empty {declared_type} answered for every unwritten field.")
+            lines.append("     * A reference held by a local is a reference count, not a managed")
+            lines.append("     * edge, so answering it costs no allocation. A static takes no")
+            lines.append("     * literal initializer, so it is created on first need; that first")
+            lines.append("     * read happens while parsing, on one thread, and the static is never")
+            lines.append("     * written again. Nothing may store it in a field or mutate it: the")
+            lines.append("     * readers check it is still empty each time they answer it. */")
             lines.append(f"    class {declared_type}? {static_name} = null;")
         lines.extend(
             (
@@ -330,9 +300,7 @@ class BtrcAstRenderer:
         # null needs no store: each one cost a managed-edge replacement.
         for declaration in declarations:
             if declaration.name not in lazy and declaration.initializer != "null":
-                lines.append(
-                    f"        self.{declaration.name} = {declaration.initializer};"
-                )
+                lines.append(f"        self.{declaration.name} = {declaration.initializer};")
         lines.append("    }")
         for declaration in declarations:
             if declaration.name not in lazy:
@@ -390,17 +358,13 @@ class BtrcAstRenderer:
         {"captures", "docComments", "requiresClauses", "ensuresClauses"}
     )
 
-    def _lazy_list_names(
-        self, declarations: tuple[_BtrcFieldDeclaration, ...]
-    ) -> frozenset[str]:
+    def _lazy_list_names(self, declarations: tuple[_BtrcFieldDeclaration, ...]) -> frozenset[str]:
         """Derive every source AST list from ASDL, including newly added fields."""
 
         if self._node_name != "Node":
             return frozenset()
         lists = frozenset(
-            declaration.name
-            for declaration in declarations
-            if declaration.declared_type.startswith("Vector<")
+            declaration.name for declaration in declarations if declaration.declared_type.startswith("Vector<")
         )
         stray = sorted(self._LAZY_READ_ONLY_FIELDS - lists)
         if stray:
@@ -421,9 +385,7 @@ class BtrcAstRenderer:
         for declaration in declarations:
             if declaration.name not in lazy or declaration.declared_type in names:
                 continue
-            suffix = (
-                "Nodes" if self._node_name in declaration.declared_type else "Strings"
-            )
+            suffix = "Nodes" if self._node_name in declaration.declared_type else "Strings"
             names[declaration.declared_type] = f"sharedEmpty{suffix}"
         return names
 
@@ -436,11 +398,7 @@ class BtrcAstRenderer:
             if character.isupper() and index > 0:
                 previous = name[index - 1]
                 next_is_lower = index + 1 < len(name) and name[index + 1].islower()
-                if (
-                    previous.islower()
-                    or previous.isdigit()
-                    or (next_is_lower and previous.isupper())
-                ):
+                if previous.islower() or previous.isdigit() or (next_is_lower and previous.isupper()):
                     result.append("_")
             result.append(character.upper())
         return "".join(result)
@@ -511,16 +469,12 @@ class BtrcAstRenderer:
         return f"{name}_{self._variant_suffix(category, declared_type)}"
 
     def _emit_node_kind_enum(self, lines: list[str]) -> None:
-        lines.extend(
-            (f"enum {self._node_name}Kind {{", f"    {self._kind_prefix}NONE = 0,")
-        )
+        lines.extend((f"enum {self._node_name}Kind {{", f"    {self._kind_prefix}NONE = 0,"))
         for schema_type in self._schema.types:
             if schema_type.is_simple_enum:
                 continue
             for constructor in schema_type.constructors:
-                lines.append(
-                    f"    {self._kind_prefix}{self._to_screaming_snake(constructor.name)},"
-                )
+                lines.append(f"    {self._kind_prefix}{self._to_screaming_snake(constructor.name)},")
         lines.extend(("};", ""))
 
     def _emit_simple_enums(self, lines: list[str]) -> None:
@@ -531,9 +485,7 @@ class BtrcAstRenderer:
             last_index = len(schema_type.constructors) - 1
             for index, constructor in enumerate(schema_type.constructors):
                 comma = "," if index < last_index else ""
-                lines.append(
-                    f"    {self._to_screaming_snake(constructor.name)} = {index}{comma}"
-                )
+                lines.append(f"    {self._to_screaming_snake(constructor.name)} = {index}{comma}")
             lines.extend(("};", ""))
 
     def field_layout(self) -> tuple[tuple[str, int, tuple[BtrcFieldLayout, ...]], ...]:
@@ -553,9 +505,7 @@ class BtrcAstRenderer:
                 for field in constructor.fields + schema_type.attributes:
                     name = self._safe_name(field.name)
                     category, declared_type = self._fat_type(self._btrc_type(field))
-                    backing = self._backing_name(
-                        name, category, declared_type, self._conflicted
-                    )
+                    backing = self._backing_name(name, category, declared_type, self._conflicted)
                     fields.append(
                         BtrcFieldLayout(
                             field=field,
@@ -564,8 +514,7 @@ class BtrcAstRenderer:
                             declared_type=declared_type,
                             nullable_string=backing in self._nullable_strings,
                             lazy=self._to_camel(backing) in lazy,
-                            read_only=self._to_camel(backing)
-                            in self._LAZY_READ_ONLY_FIELDS,
+                            read_only=self._to_camel(backing) in self._LAZY_READ_ONLY_FIELDS,
                             simple_enum=self._is_simple_enum(field.type_name),
                         )
                     )
@@ -573,10 +522,7 @@ class BtrcAstRenderer:
         return tuple(layout)
 
     def _is_simple_enum(self, type_name: str) -> bool:
-        return any(
-            schema_type.name == type_name and schema_type.is_simple_enum
-            for schema_type in self._schema.types
-        )
+        return any(schema_type.name == type_name and schema_type.is_simple_enum for schema_type in self._schema.types)
 
     def _build_declarations(self) -> tuple[_BtrcFieldDeclaration, ...]:
         constructors: list[_BtrcConstructorPlan] = []
@@ -595,9 +541,7 @@ class BtrcAstRenderer:
         for plan in constructors:
             for field in plan.fields:
                 category, declared_type = self._fat_type(self._btrc_type(field))
-                seen.setdefault(self._safe_name(field.name), set()).add(
-                    (category, declared_type)
-                )
+                seen.setdefault(self._safe_name(field.name), set()).add((category, declared_type))
         conflicted = frozenset(name for name, uses in seen.items() if len(uses) > 1)
         self._conflicted = conflicted
 
@@ -606,13 +550,9 @@ class BtrcAstRenderer:
             for field in plan.fields:
                 category, declared_type = self._fat_type(self._btrc_type(field))
                 if category == "scalar" and declared_type == "string":
-                    optional_strings.setdefault(self._safe_name(field.name), []).append(
-                        field.is_optional
-                    )
+                    optional_strings.setdefault(self._safe_name(field.name), []).append(field.is_optional)
         nullable_strings = frozenset(
-            name
-            for name, flags in optional_strings.items()
-            if all(flags) and name not in conflicted
+            name for name, flags in optional_strings.items() if all(flags) and name not in conflicted
         )
         self._nullable_strings = nullable_strings
 
@@ -631,9 +571,7 @@ class BtrcAstRenderer:
             for field in plan.fields:
                 name = self._safe_name(field.name)
                 category, declared_type = self._fat_type(self._btrc_type(field))
-                backing_name = self._backing_name(
-                    name, category, declared_type, conflicted
-                )
+                backing_name = self._backing_name(name, category, declared_type, conflicted)
                 is_optional_string = backing_name in nullable_strings
                 if backing_name not in declarations:
                     if is_optional_string:
@@ -647,22 +585,10 @@ class BtrcAstRenderer:
         # Disambiguation above runs on the spec's own names; the btrc
         # spelling is applied once at the end so the two never diverge.
         spelled = {name: self._to_camel(name) for name in declaration_order}
-        collisions = sorted(
-            {
-                name
-                for name in spelled.values()
-                if list(spelled.values()).count(name) > 1
-            }
-        )
+        collisions = sorted({name for name in spelled.values() if list(spelled.values()).count(name) > 1})
         if collisions:
-            raise GeneratedSourceError(
-                "ASDL field names collide when spelled for btrc: "
-                + ", ".join(collisions)
-            )
-        return tuple(
-            _BtrcFieldDeclaration(spelled[name], *declarations[name])
-            for name in declaration_order
-        )
+            raise GeneratedSourceError("ASDL field names collide when spelled for btrc: " + ", ".join(collisions))
+        return tuple(_BtrcFieldDeclaration(spelled[name], *declarations[name]) for name in declaration_order)
 
 
 class BtrcCanonicalRendererContract:
@@ -673,9 +599,7 @@ class BtrcCanonicalRendererContract:
         r"^    public (?P<type>[^;]+) (?P<name>[A-Za-z_][A-Za-z0-9_]*);$",
         re.MULTILINE,
     )
-    _RENDER_BRANCH = re.compile(
-        r"(?:if|else if) \(node\.kind == (?P<kind>NK_[A-Z0-9_]+)\) \{"
-    )
+    _RENDER_BRANCH = re.compile(r"(?:if|else if) \(node\.kind == (?P<kind>NK_[A-Z0-9_]+)\) \{")
     _RENDERED_NAME = re.compile(r'string out = "\((?P<name>[A-Za-z0-9_]+)";')
     _RENDERED_FIELD = re.compile(
         r'"(?P<label>[A-Za-z_][A-Za-z0-9_]*)=" \+ '
@@ -702,23 +626,16 @@ class BtrcCanonicalRendererContract:
 
         renderer = self._renderer_class(renderer_source)
         constructors = self._rendered_constructors()
-        expected_kinds = tuple(
-            kind
-            for kind in self._NODE_KIND.findall(self._generated_node)
-            if kind != "NK_NONE"
-        )
+        expected_kinds = tuple(kind for kind in self._NODE_KIND.findall(self._generated_node) if kind != "NK_NONE")
         branches = tuple(self._RENDER_BRANCH.finditer(renderer))
         actual_kinds = tuple(branch.group("kind") for branch in branches)
         if actual_kinds != expected_kinds:
             self._mismatch("constructor branches", expected_kinds, actual_kinds)
         if len(branches) != len(constructors):
-            raise GeneratedSourceError(
-                "AstCanonicalRenderer constructor count differs from ast.asdl"
-            )
+            raise GeneratedSourceError("AstCanonicalRenderer constructor count differs from ast.asdl")
 
         node_fields = {
-            match.group("name"): match.group("type")
-            for match in self._NODE_FIELD.finditer(self._generated_node)
+            match.group("name"): match.group("type") for match in self._NODE_FIELD.finditer(self._generated_node)
         }
         # A lazy list field keeps nullable storage and is read through an
         # accessor named for the field, which is what the renderer calls.
@@ -727,11 +644,7 @@ class BtrcCanonicalRendererContract:
                 node_fields.setdefault(name[: -len("Storage")], declared[:-1])
         for index, (constructor, fields) in enumerate(constructors):
             start = branches[index].end()
-            end = (
-                branches[index + 1].start()
-                if index + 1 < len(branches)
-                else len(renderer)
-            )
+            end = branches[index + 1].start() if index + 1 < len(branches) else len(renderer)
             body = renderer[start:end]
             rendered_name = self._RENDERED_NAME.search(body)
             if rendered_name is None or rendered_name.group("name") != constructor.name:
@@ -771,9 +684,7 @@ class BtrcCanonicalRendererContract:
             raise GeneratedSourceError("missing handwritten AstCanonicalRenderer")
         renderer, separator, _ = remainder.partition("\nclass TypeIdentity {")
         if not separator:
-            raise GeneratedSourceError(
-                "AstCanonicalRenderer must remain a cohesive owner before TypeIdentity"
-            )
+            raise GeneratedSourceError("AstCanonicalRenderer must remain a cohesive owner before TypeIdentity")
         if "public string render(Node node)" not in renderer:
             raise GeneratedSourceError("AstCanonicalRenderer must expose render(Node)")
         return renderer
@@ -789,9 +700,7 @@ class BtrcCanonicalRendererContract:
             if is_simple_enum:
                 continue
             for constructor in schema_type.constructors:
-                constructors.append(
-                    (constructor, constructor.fields + schema_type.attributes)
-                )
+                constructors.append((constructor, constructor.fields + schema_type.attributes))
         return tuple(constructors)
 
     def _mismatch(
@@ -813,12 +722,8 @@ class NativeAbiCatalogGenerator:
 
     def artifacts(self) -> tuple[GeneratedArtifact, ...]:
         schema_path = "src/language/native_abi.asdl"
-        schema = AsdlSchemaParser(
-            (self._repository_root / schema_path).read_text(encoding="utf-8")
-        ).parse()
-        grammar = GrammarRepository(
-            str(self._repository_root / "src/language/grammar.ebnf")
-        ).load()
+        schema = AsdlSchemaParser((self._repository_root / schema_path).read_text(encoding="utf-8")).parse()
+        grammar = GrammarRepository(str(self._repository_root / "src/language/grammar.ebnf")).load()
         python_path = PurePosixPath("src/compiler/python/abi/native_generated.py")
         btrc_path = PurePosixPath("src/compiler/btrc/generated/native_abi/Models.btrc")
         python = PythonAstRenderer(
@@ -835,9 +740,7 @@ class NativeAbiCatalogGenerator:
         ).render()
         return (
             GeneratedArtifact(python_path, python.encode("utf-8")),
-            GeneratedArtifact(
-                btrc_path, GeneratedSourceStyle.format_btrc(btrc, btrc_path)
-            ),
+            GeneratedArtifact(btrc_path, GeneratedSourceStyle.format_btrc(btrc, btrc_path)),
         )
 
 
@@ -854,14 +757,10 @@ class AstCatalogGenerator:
     def artifacts(self) -> tuple[GeneratedArtifact, ...]:
         schema_path = self._repository_root / "src/language/ast.asdl"
         schema = AsdlSchemaParser(schema_path.read_text(encoding="utf-8")).parse()
-        grammar = GrammarRepository(
-            str(self._repository_root / "src/language/grammar.ebnf")
-        ).load()
+        grammar = GrammarRepository(str(self._repository_root / "src/language/grammar.ebnf")).load()
         selfhost = BtrcAstRenderer(schema, grammar.keywords).render()
         renderer_path = self._repository_root.joinpath(*self._SELFHOST_RENDERER.parts)
-        BtrcCanonicalRendererContract(schema, selfhost).verify(
-            renderer_path.read_text(encoding="utf-8")
-        )
+        BtrcCanonicalRendererContract(schema, selfhost).verify(renderer_path.read_text(encoding="utf-8"))
         return (
             GeneratedArtifact(
                 path=self._PYTHON_OUTPUT,
@@ -869,8 +768,6 @@ class AstCatalogGenerator:
             ),
             GeneratedArtifact(
                 path=self._SELFHOST_OUTPUT,
-                content=GeneratedSourceStyle.format_btrc(
-                    selfhost, self._SELFHOST_OUTPUT
-                ),
+                content=GeneratedSourceStyle.format_btrc(selfhost, self._SELFHOST_OUTPUT),
             ),
         )

@@ -5,6 +5,7 @@ import Library.Core.Text.Strings;
 import ../../generated/ast/Node.btrc;
 import ../../syntax/Identity.btrc;
 import ../../syntax/Types.btrc;
+import ../GPU.btrc;
 import ../HostedAbi.btrc;
 import ../Models.btrc;
 import ../Operators.btrc;
@@ -1919,6 +1920,7 @@ class NullableFlow {
 			} else if (expression.kind == NK_CALL_EXPR) {
 				self.checkArguments(expression, facts, vars);
 				self.checkNullableCallee(expression, facts, vars);
+				self.narrowGpuCallArguments(expression, facts, vars);
 			}
 			if (expression.kind == NK_BINARY_EXPR && (expression.op == "&&" || expression.op == "||")) {
 				pending.push(expression.right);
@@ -2020,6 +2022,67 @@ class NullableFlow {
 			}
 			string path = self.path(value);
 			if ((path.isEmpty() || !facts.has(path)) && self.nullableType(self.types.inferType(value, vars))) { return true; }
+		}
+		return false;
+	}
+
+	private void narrowGpuCallArguments(Node call, Map<string, bool> facts, Map<string, Node> vars) {
+		GpuPendingCall? pending = self.state.gpuCalls.pendingCall(call);
+		if (pending == null) { return; }
+		if (pending.shader != null && pending.shaderType != null) {
+			pending.shaderType = self.narrowGpuArgumentType(pending.shader, pending.shaderType, facts, vars);
+		}
+		for argument in pending.arguments {
+			if (argument.type != null) {
+				argument.type = self.narrowGpuArgumentType(argument.node, argument.type, facts, vars);
+			}
+		}
+	}
+
+	private Node narrowGpuArgumentType(Node argument, Node argumentType, Map<string, bool> facts, Map<string, Node> vars) {
+		Node? canonical = self.types.resolveAliases(argumentType);
+		if (argumentType.isNullable) {
+			if (self.gpuArgumentMayBeNull(argument, facts, vars)) { return argumentType; }
+			Node narrowed = TypeShape.copy(argumentType);
+			narrowed.isNullable = false;
+			return narrowed;
+		}
+		if (canonical != null && canonical.isNullable) {
+			if (self.gpuArgumentMayBeNull(argument, facts, vars)) { return argumentType; }
+			Node narrowed = TypeShape.copy(canonical);
+			narrowed.isNullable = false;
+			return narrowed;
+		}
+		return argumentType;
+	}
+
+	private bool gpuArgumentMayBeNull(Node root, Map<string, bool> initial, Map<string, Node> vars) {
+		if (self.unreachable) { return false; }
+		Vector<Node> pending = [root];
+		Vector<Map<string, bool>> known = [initial];
+		while (pending.length > 0) {
+			Node value = pending.pop();
+			Map<string, bool> facts = known.pop();
+			if (NullableFlow.nullLiteral(value)) { return true; }
+			if (value.kind == NK_BINARY_EXPR && value.op == "??" && value.right != null) {
+				pending.push(value.right); known.push(facts);
+				continue;
+			}
+			if (value.kind == NK_TERNARY_EXPR) {
+				if (value.falseExpr != null) {
+					pending.push(value.falseExpr); known.push(NullableFlow.unite(facts, self.outcome(value.condition, false)));
+				}
+				if (value.trueExpr != null) {
+					pending.push(value.trueExpr); known.push(NullableFlow.unite(facts, self.outcome(value.condition, true)));
+				}
+				continue;
+			}
+			string path = self.path(value);
+			if (path.isEmpty() || !facts.has(path)) {
+				Node? valueType = self.types.inferType(value, vars);
+				Node? canonical = valueType == null ? null : self.types.resolveAliases(valueType);
+				if (valueType != null && (valueType.isNullable || (canonical != null && canonical.isNullable))) { return true; }
+			}
 		}
 		return false;
 	}

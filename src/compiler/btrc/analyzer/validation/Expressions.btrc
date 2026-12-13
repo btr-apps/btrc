@@ -685,7 +685,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 			return;
 		}
 		if (!callTarget && self.names.validateResolvedMemberAccess(receiver.base, expression.field, NK_METHOD_DECL, false, true, "method", expression)) {
-			return;
+			TypeValidator.fail("Instance method '" + receiver.base + "." + expression.field + "' cannot be used as a value without a call", expression);
 		}
 		string classPropertyOwner = self.names.resolveMemberOwner(receiver.base, expression.field, NK_PROPERTY_DECL, true, false, self.state.analyzed);
 		if (classPropertyOwner != "") {
@@ -745,22 +745,39 @@ class ExpressionValidator implements ICallInitializerValidator {
 		Node? receiver = self.types.inferType(expression.obj,  vars);
 		if (receiver == null) { return; }
 		if (self.arrayMemberFailure(expression, receiver)) { return; }
+		if (self.functionPointerMemberFailure(expression, receiver)) { return; }
 		if (self.gpuValueMemberFailure(expression, receiver, false)) { return; }
 		if (self.state.analyzed.isInterface(receiver.base)) {
 			if (self.state.analyzed.interfaceMethod(receiver.base, expression.field) == null) { TypeValidator.fail("Interface '" + receiver.base + "' has no method '" + expression.field + "'", expression); }
 			TypeValidator.fail("Interface methods require a receiver-bound call; capture the receiver in a closure", expression);
+		}
+		if (receiver.base == "Thread") {
+			if (expression.field != "join") {
+				TypeValidator.fail("Thread<T> has no method '" + expression.field + "'", expression);
+			}
+			TypeValidator.fail("Instance method 'Thread." + expression.field + "' cannot be used as a value without a call", expression);
+		}
+		if (receiver.base == "Mutex") {
+			string member = expression.field;
+			if (member != "get" && member != "set" && member != "destroy") {
+				TypeValidator.fail("Mutex<T> has no method '" + member + "'", expression);
+			}
+			TypeValidator.fail("Instance method 'Mutex." + member + "' cannot be used as a value without a call", expression);
 		}
 		if (receiver.base == "Atomic") {
 			string member = expression.field;
 			if (member != "init" && member != "load" && member != "store" && member != "exchange" && member != "fetchAdd" && member != "fetchSub" && member != "fetchAnd" && member != "fetchOr" && member != "fetchXor" && member != "compareExchangeStrong") {
 				TypeValidator.fail("Atomic<T> has no method '" + member + "'", expression);
 			}
-			return;
+			TypeValidator.fail("Instance method 'Atomic." + member + "' cannot be used as a value without a call", expression);
 		}
 		if (receiver.base == "Span") {
 			string member = expression.field;
 			if (member != "length" && member != "isEmpty" && member != "isValid" && member != "tryGet" && member != "trySet") {
 				TypeValidator.fail("Span<T> has no method '" + member + "'", expression);
+			}
+			if (member != "length") {
+				TypeValidator.fail("Instance method 'Span." + member + "' cannot be used as a value without a call", expression);
 			}
 			return;
 		}
@@ -809,6 +826,13 @@ class ExpressionValidator implements ICallInitializerValidator {
 		if (canonical == null || !canonical.isArray || canonical.base == "Tuple") { return false; }
 		bool arrowRecord = expression.arrow && canonical.pointerDepth == 0 && (SemanticTypeSystem.resolvedStructName(canonical, self.state.analyzed) != "" || self.state.analyzed.isClass(canonical.base) || self.state.analyzed.isGenericClass(canonical.base) || self.state.analyzed.isInterface(canonical.base) || canonical.base.startsWith("struct ") || canonical.base.startsWith("union "));
 		if (arrowRecord) { return false; }
+		TypeValidator.fail("'" + self.types.formatType(canonical) + "' has no member '" + expression.field + "'", expression);
+		return true;
+	}
+
+	private bool functionPointerMemberFailure(Node expression, Node receiver) {
+		Node? canonical = self.types.resolveAliases(receiver);
+		if (canonical == null || (canonical.base != "__fn_ptr" && canonical.base != "__realtime_fn_ptr")) { return false; }
 		TypeValidator.fail("'" + self.types.formatType(canonical) + "' has no member '" + expression.field + "'", expression);
 		return true;
 	}
@@ -1173,6 +1197,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 		if (receiver == null) { return; }
 		string member = callee.field;
 		if (self.arrayMemberFailure(callee, receiver)) { return; }
+		if (self.functionPointerMemberFailure(callee, receiver)) { return; }
 		if (self.gpuValueMemberFailure(callee, receiver, true)) { return; }
 		if (receiver.base == "Thread") {
 			if (member != "join") { TypeValidator.fail("Thread<T> has no method '" + member + "'", callee); }

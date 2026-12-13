@@ -20,9 +20,7 @@ from .asdl import AsdlModule, AsdlSchemaParser
 from .ast import BtrcAstRenderer, BtrcFieldLayout
 
 # Position fields go to the positions stream; provenance is not encoded.
-POSITION_FIELDS = frozenset(
-    {"line", "col", "name_line", "name_col", "target_line", "target_col"}
-)
+POSITION_FIELDS = frozenset({"line", "col", "name_line", "name_col", "target_line", "target_col"})
 PROVENANCE_FIELDS = frozenset({"source_file"})
 # Callable bodies an interface may elide outside templates.
 ELIDABLE_BODIES = frozenset(
@@ -51,12 +49,8 @@ class AstBinaryCodecGenerator:
     @classmethod
     def for_repository(cls, repository_root: Path) -> AstBinaryCodecGenerator:
         schema_path = "src/language/ast.asdl"
-        schema = AsdlSchemaParser(
-            (repository_root / schema_path).read_text(encoding="utf-8")
-        ).parse()
-        grammar = GrammarRepository(
-            str(repository_root / "src/language/grammar.ebnf")
-        ).load()
+        schema = AsdlSchemaParser((repository_root / schema_path).read_text(encoding="utf-8")).parse()
+        grammar = GrammarRepository(str(repository_root / "src/language/grammar.ebnf")).load()
         return cls(schema, BtrcAstRenderer(schema, grammar.keywords), schema_path)
 
     PYTHON_OUTPUT = PurePosixPath("src/compiler/python/syntax/ast/binary_schema.py")
@@ -74,10 +68,7 @@ class AstBinaryCodecGenerator:
             (
                 name,
                 tag,
-                tuple(
-                    _Field(layout.field.name, self._kind(name, layout), layout)
-                    for layout in fields
-                ),
+                tuple(_Field(layout.field.name, self._kind(name, layout), layout) for layout in fields),
             )
             for name, tag, fields in renderer.field_layout()
         )
@@ -86,9 +77,7 @@ class AstBinaryCodecGenerator:
     def artifacts(self) -> tuple[GeneratedArtifact, ...]:
         btrc = self._render_btrc()
         return (
-            GeneratedArtifact(
-                self.PYTHON_OUTPUT, self._render_python().encode("utf-8")
-            ),
+            GeneratedArtifact(self.PYTHON_OUTPUT, self._render_python().encode("utf-8")),
             GeneratedArtifact(
                 self.SELFHOST_OUTPUT,
                 GeneratedSourceStyle.format_btrc(btrc, self.SELFHOST_OUTPUT),
@@ -101,16 +90,12 @@ class AstBinaryCodecGenerator:
             return "provenance"
         if field.name in POSITION_FIELDS:
             if field.type_name != "int" or field.is_sequence or field.is_optional:
-                raise GeneratedSourceError(
-                    f"position field {constructor}.{field.name} must be a plain int"
-                )
+                raise GeneratedSourceError(f"position field {constructor}.{field.name} must be a plain int")
             return "line" if field.name.endswith("line") else "column"
         if (constructor, field.name) in DERIVED_FROM_RAW:
             return "derived-int"
         if layout.simple_enum:
-            raise GeneratedSourceError(
-                f"simple enum field {constructor}.{field.name} has no binary encoding yet"
-            )
+            raise GeneratedSourceError(f"simple enum field {constructor}.{field.name} has no binary encoding yet")
         if layout.category == "strlist":
             return "strlist"
         if layout.category == "nodelist":
@@ -125,21 +110,15 @@ class AstBinaryCodecGenerator:
             return "int"
         if layout.declared_type == "double":
             return "float"
-        raise GeneratedSourceError(
-            f"no binary encoding for {constructor}.{field.name}: {layout.declared_type}"
-        )
+        raise GeneratedSourceError(f"no binary encoding for {constructor}.{field.name}: {layout.declared_type}")
 
     def _ordered(self, name: str, fields: tuple[_Field, ...]) -> tuple[_Field, ...]:
         """Encoding order: a derived value follows the field it derives from."""
 
         if not any((name, field.name) in DERIVED_FROM_RAW for field in fields):
             return fields
-        derived = tuple(
-            field for field in fields if (name, field.name) in DERIVED_FROM_RAW
-        )
-        rest = tuple(
-            field for field in fields if (name, field.name) not in DERIVED_FROM_RAW
-        )
+        derived = tuple(field for field in fields if (name, field.name) in DERIVED_FROM_RAW)
+        rest = tuple(field for field in fields if (name, field.name) not in DERIVED_FROM_RAW)
         return rest + derived
 
     # -- Python ------------------------------------------------------------
@@ -161,13 +140,8 @@ class AstBinaryCodecGenerator:
             "CONSTRUCTORS: tuple[tuple[str, int, tuple[tuple[str, str], ...]], ...] = (",
         ]
         for name, tag, fields in self._constructors:
-            rows = ", ".join(
-                f'("{field.name}", "{field.kind}")'
-                for field in self._ordered(name, fields)
-            )
-            lines.append(
-                f'    ("{name}", {tag}, ({rows}{"," if len(fields) == 1 else ""})),'
-            )
+            rows = ", ".join(f'("{field.name}", "{field.kind}")' for field in self._ordered(name, fields))
+            lines.append(f'    ("{name}", {tag}, ({rows}{"," if len(fields) == 1 else ""})),')
         lines.append(")")
         lines.append("")
         lines.append("ELIDABLE_BODIES: frozenset[tuple[str, str]] = frozenset(")
@@ -203,9 +177,7 @@ class AstBinaryCodecGenerator:
         ]
         for name, tag, fields in self._constructors:
             out.append(f"            case {tag}: {{")
-            out.extend(
-                "                " + line for line in self._btrc_encode(name, fields)
-            )
+            out.extend("                " + line for line in self._btrc_encode(name, fields))
             out.append("                break;")
             out.append("            }")
         out.extend(
@@ -226,9 +198,7 @@ class AstBinaryCodecGenerator:
         )
         for name, tag, fields in self._constructors:
             out.append(f"            case {tag}: {{")
-            out.extend(
-                "                " + line for line in self._btrc_decode(name, fields)
-            )
+            out.extend("                " + line for line in self._btrc_decode(name, fields))
             out.append("                break;")
             out.append("            }")
         out.extend(
@@ -245,11 +215,7 @@ class AstBinaryCodecGenerator:
         )
         for _name, tag, fields in self._constructors:
             named = next(
-                (
-                    field
-                    for field in fields
-                    if field.name == "name" and field.kind == "str"
-                ),
+                (field for field in fields if field.name == "name" and field.kind == "str"),
                 None,
             )
             if named is not None:
@@ -276,10 +242,7 @@ class AstBinaryCodecGenerator:
         lines: list[str] = []
         bools = [field for field in self._ordered(name, fields) if field.kind == "bool"]
         if bools:
-            terms = " | ".join(
-                f"({self._read(field)} ? {1 << index}ULL : 0ULL)"
-                for index, field in enumerate(bools)
-            )
+            terms = " | ".join(f"({self._read(field)} ? {1 << index}ULL : 0ULL)" for index, field in enumerate(bools))
             lines.append(f"w.varint({terms});")
         template = self._template_field(fields)
         if template is not None:
@@ -295,9 +258,7 @@ class AstBinaryCodecGenerator:
             elif kind == "column":
                 lines.append(f"w.column({read});")
             elif kind == "derived-int":
-                lines.append(
-                    f"if (node.raw.isEmpty()) {{ w.zigzag((long long){read}); }}"
-                )
+                lines.append(f"if (node.raw.isEmpty()) {{ w.zigzag((long long){read}); }}")
             elif kind == "str":
                 lines.append(f"w.str({read});")
             elif kind == "optstr":
@@ -313,17 +274,13 @@ class AstBinaryCodecGenerator:
                 lines.append(f"w.float64({read});")
             elif kind == "node":
                 if (name, field.name) in ELIDABLE_BODIES:
-                    lines.append(
-                        f"if ({read} != null && w.elides(node)) {{ w.elided(node, {self._elided_tag}); }}"
-                    )
+                    lines.append(f"if ({read} != null && w.elides(node)) {{ w.elided(node, {self._elided_tag}); }}")
                     lines.append(f"else {{ AstBinaryCodec.encode(w, {read}); }}")
                 else:
                     lines.append(f"AstBinaryCodec.encode(w, {read});")
             elif kind == "nodelist":
                 lines.append(f"w.varint((unsigned long long){read}.length);")
-                lines.append(
-                    f"for item in {read} {{ AstBinaryCodec.encode(w, item); }}"
-                )
+                lines.append(f"for item in {read} {{ AstBinaryCodec.encode(w, item); }}")
             else:
                 raise GeneratedSourceError(f"unhandled kind {kind}")
         if template is not None:
@@ -336,9 +293,7 @@ class AstBinaryCodecGenerator:
         if bools:
             lines.append("unsigned long long flags = r.varint();")
             for index, field in enumerate(bools):
-                lines.append(
-                    f"node.{field.layout.storage} = (flags & {1 << index}ULL) != 0ULL;"
-                )
+                lines.append(f"node.{field.layout.storage} = (flags & {1 << index}ULL) != 0ULL;")
         for field in self._ordered(name, fields):
             layout = field.layout
             kind = field.kind
@@ -350,15 +305,11 @@ class AstBinaryCodecGenerator:
             elif kind == "column":
                 lines.append(f"{target} = r.column();")
             elif kind == "derived-int":
-                lines.append(
-                    f"{target} = node.raw.isEmpty() ? (int)r.zigzag() : r.integerFromRaw(node.raw);"
-                )
+                lines.append(f"{target} = node.raw.isEmpty() ? (int)r.zigzag() : r.integerFromRaw(node.raw);")
             elif kind == "str":
                 lines.append(f"{target} = r.str();")
             elif kind == "optstr":
-                lines.append(
-                    f"{target} = {'r.optStr()' if layout.nullable_string else 'r.optStrEmpty()'};"
-                )
+                lines.append(f"{target} = {'r.optStr()' if layout.nullable_string else 'r.optStrEmpty()'};")
             elif kind == "int":
                 lines.append(f"{target} = (int)r.zigzag();")
             elif kind == "float":
@@ -369,26 +320,18 @@ class AstBinaryCodecGenerator:
                 )
             elif kind in {"strlist", "nodelist"}:
                 element = "string" if kind == "strlist" else "Node"
-                read = (
-                    "r.str()" if kind == "strlist" else "(Node)AstBinaryCodec.decode(r)"
-                )
+                read = "r.str()" if kind == "strlist" else "(Node)AstBinaryCodec.decode(r)"
                 lines.append("{")
                 lines.append("    int count = r.count();")
                 lines.append("    if (count > 0) {")
                 if layout.lazy and not layout.read_only:
-                    lines.append(
-                        f"        Vector<{element}> items = node.{layout.storage}Mut();"
-                    )
+                    lines.append(f"        Vector<{element}> items = node.{layout.storage}Mut();")
                 elif layout.lazy:
                     lines.append(f"        Vector<{element}> items = [];")
                     lines.append(f"        node.{layout.storage}Storage = items;")
                 else:
-                    lines.append(
-                        f"        Vector<{element}> items = node.{layout.storage};"
-                    )
-                lines.append(
-                    f"        for (int index = 0; index < count; index++) {{ items.push({read}); }}"
-                )
+                    lines.append(f"        Vector<{element}> items = node.{layout.storage};")
+                lines.append(f"        for (int index = 0; index < count; index++) {{ items.push({read}); }}")
                 lines.append("    }")
                 lines.append("}")
             else:
