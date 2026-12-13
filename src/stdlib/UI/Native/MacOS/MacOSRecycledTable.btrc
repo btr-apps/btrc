@@ -1,0 +1,290 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Layout.ScrollExtents;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.IView;
+import Library.UI.Native.MacOS.MacOSContainer;
+import Library.UI.Native.MacOS.MacOSView;
+import Library.UI.Native.MacOS.MacOSViewState;
+import Library.UI.Native.RecycledSlots;
+
+/* The table's scroll view as a container whose children, the slots, each go
+ * into their own cell: the backend names the cell before it attaches or
+ * detaches a slot. */
+class MacOSRecycledTableLayout implements IMacOSContainerLayout {
+	private NSView _view;
+	public NSView? cell = null;
+
+	public MacOSRecycledTableLayout(NSView view) { self._view = view; }
+
+	public NSView nativeView() { return self._view; }
+
+	public NSView childParent() {
+		var cell = self.cell;
+		if (cell == null) { throw "RecycledViewList: a slot has no cell"; }
+		return cell;
+	}
+
+	public MacOSContainerPlacement captureChild(NSView child) { return MacOSContainerPlacement(); }
+
+	public MacOSContainerPlacement insertionPlacement(int index) { return MacOSContainerPlacement(); }
+
+	public void placeChild(NSView child, int index, MacOSContainerPlacement placement) {}
+
+	public void forgetChild(NSView child) {}
+}
+
+/* The table's target: AppKit sends it each request while it lays rows out,
+ * and the backend answers before the send returns. A failure is kept for the
+ * next call into the list to throw, never thrown into AppKit. */
+class MacOSRecycledTableRequests implements IAppKitRecycledTableRequests {
+	public MacOSRecycledTable? owner = null;
+	public string failure = "";
+
+	public void invoke() {
+		var owner = self.owner;
+		if (owner == null) { return; }
+		try { owner.serve(); }
+		catch (string error) { if (self.failure == "") { self.failure = error; } }
+	}
+}
+
+/* RecycledViewList over a view-based NSTableView (AppKitRecycledTable.h):
+ * AppKit scrolls, reuses a cell per kind and reads the rows to VoiceOver;
+ * each cell holds one slot for its life, attached to the list's container so
+ * its controls take part in the window like any other view. Rows that
+ * measure keep their measured heights in a ScrollExtents. */
+class MacOSRecycledTable implements IRecycledListBackend {
+	private IRecycledRows _rows;
+	private BTRCRecycledTable _table;
+	private MacOSRecycledTableLayout _layout;
+	private MacOSContainer _container;
+	private MacOSRecycledTableRequests _requests = MacOSRecycledTableRequests();
+	private CallbackScope _scope = CallbackScope();
+	private RecycledSlots _slots;
+	private ScrollExtents _extents;
+	private Vector<int> _cellSlots = [];
+	private Vector<double> _cellWidths = [];
+	private bool _closed = false;
+
+	public MacOSRecycledTable(IRecycledRows rows) {
+		if (!NSThread.isMainThread()) { throw "Recycled lists require the main thread"; }
+		var table = BTRCRecycledTable.new();
+		if (table == null) { throw "Cannot create the native table"; }
+		self._rows = rows;
+		self._table = table;
+		self._slots = RecycledSlots(rows);
+		int count = rows.count();
+		double estimate = count > 0 ? rows.height(0) : 44.0;
+		self._extents = ScrollExtents(estimate > 0.0 ? estimate : 44.0);
+		self._extents.resize(count);
+		self._layout = MacOSRecycledTableLayout(table.view());
+		self._container = MacOSContainer(self._layout);
+		self._requests.owner = self;
+		table.setTarget(self._requests, self._scope);
+		table.setRowCount((long)count);
+	}
+
+	public string name() { return "NSTableView"; }
+
+	public IView root() { return self._container; }
+
+	public RecycledSlots slots() { return self._slots; }
+
+	private void rethrow() {
+		string failure = self._requests.failure;
+		if (failure != "") {
+			self._requests.failure = "";
+			throw failure;
+		}
+		if (self._closed) { throw "RecycledViewList is closed"; }
+	}
+
+	public void arrange(double x, double y, double width, double height) {
+		self.rethrow();
+		self._container.arrange(x, y, width, height);
+		self._table.layoutRows();
+		self.rethrow();
+	}
+
+	public void update() {
+		self.rethrow();
+		self._table.layoutRows();
+		self.rethrow();
+	}
+
+	/* Answers the table's request in progress. */
+	public void serve() {
+		var table = self._table;
+		var request = table.takeRequest();
+		int cell = (int)table.requestCell();
+		int row = (int)table.requestRow();
+		if (request == BtrcRecycledRequestKind) {
+			table.answerKind((long)self._rows.kind(row));
+		} else if (request == BtrcRecycledRequestHeight) {
+			table.answerHeight(self.heightOf(row));
+		} else if (request == BtrcRecycledRequestCreate) {
+			self.create(cell, (int)table.requestKind());
+		} else if (request == BtrcRecycledRequestBind) {
+			self.bind(cell, row, table.requestWidth(), table.requestHeight());
+		} else if (request == BtrcRecycledRequestUnbind) {
+			int slot = self.slotOf(cell);
+			if (slot >= 0) { self._slots.unbind(slot); }
+		} else if (request == BtrcRecycledRequestLayout) {
+			int slot = self.slotOf(cell);
+			if (slot >= 0 && self._slots.rowOf(slot) >= 0) { self._slots.view(slot).arrange(0.0, 0.0, table.requestWidth(), table.requestHeight()); }
+		}
+	}
+
+	private int slotOf(int cell) { return cell > 0 && cell < self._cellSlots.length ? self._cellSlots.get(cell) : -1; }
+
+	/* A row's height: its own, or as measured, or the estimate until then. */
+	private double heightOf(int row) {
+		double height = self._rows.height(row);
+		if (height >= 0.0) { return height; }
+		return row < self._extents.length ? self._extents.lengthOf(row) : self._extents.estimate;
+	}
+
+	private void create(int cell, int kind) {
+		while (self._cellSlots.length <= cell) {
+			self._cellSlots.push(-1);
+			self._cellWidths.push(0.0);
+		}
+		int slot = self._slots.create(kind);
+		self._cellSlots.set(cell, slot);
+		self._layout.cell = self._table.cellView((long)cell);
+		try { self._container.attach(self._slots.view(slot)); }
+		finally { self._layout.cell = null; }
+	}
+
+	private void bind(int cell, int row, double width, double height) {
+		int slot = self.slotOf(cell);
+		if (slot < 0) { throw "RecycledViewList: the table bound a cell it never made"; }
+		if (self._slots.kindOf(slot) != self._rows.kind(row)) { throw "RecycledViewList: the table gave a row to a cell of another kind"; }
+		self._slots.bind(slot, row);
+		var view = self._slots.view(slot);
+		if (self._rows.height(row) < 0.0 && row < self._extents.length) {
+			view.arrange(0.0, 0.0, width, height);
+			double measured = Math.maxDouble(1.0, view.fittingHeight());
+			if (self._extents.setLength(row, measured) != 0.0 || measured != height) {
+				self._table.noteHeightChangedForRow((long)row);
+				height = measured;
+			}
+		}
+		view.arrange(0.0, 0.0, width, height);
+	}
+
+	public void reload(bool contentChanged) {
+		self.rethrow();
+		int count = self._rows.count();
+		self._extents.resize(count);
+		self._extents.clearMeasurements();
+		self._table.setRowCount((long)count);
+		self.rethrow();
+	}
+
+	public void reloadRows(int first, int count) {
+		self.rethrow();
+		if (first < 0 || count < 0 || first + count > self._extents.length) { throw "RecycledViewList: reloaded rows outside the rows"; }
+		for (int cell = 1; cell < self._cellSlots.length; cell++) {
+			int slot = self._cellSlots.get(cell);
+			if (slot < 0) { continue; }
+			int row = self._slots.rowOf(slot);
+			if (row >= first && row < first + count && self._rows.kind(row) == self._slots.kindOf(slot)) { self._slots.bind(slot, row); }
+		}
+		self._table.reloadRowsFrom((long)first, (long)count);
+		self.rethrow();
+	}
+
+	/* Slots of rows at or after `at` follow them by `shift`. */
+	private void follow(int at, int shift) {
+		for (int cell = 1; cell < self._cellSlots.length; cell++) {
+			int slot = self._cellSlots.get(cell);
+			if (slot < 0) { continue; }
+			int row = self._slots.rowOf(slot);
+			if (row >= at) { self._slots.follow(slot, row + shift); }
+		}
+	}
+
+	public void insertRows(int index, int count) {
+		self.rethrow();
+		if (index < 0 || index > self._extents.length) { throw "RecycledViewList: insert position outside the rows"; }
+		if (count <= 0) { return; }
+		self._extents.insert(index, count);
+		self.follow(index, count);
+		self._table.insertRowsAt((long)index, (long)count);
+		self.rethrow();
+	}
+
+	public void removeRows(int index, int count) {
+		self.rethrow();
+		if (index < 0 || count < 0 || index + count > self._extents.length) { throw "RecycledViewList: removed rows outside the rows"; }
+		if (count == 0) { return; }
+		for (int cell = 1; cell < self._cellSlots.length; cell++) {
+			int slot = self._cellSlots.get(cell);
+			if (slot < 0) { continue; }
+			int row = self._slots.rowOf(slot);
+			if (row >= index && row < index + count) { self._slots.unbind(slot); }
+		}
+		self.follow(index + count, -count);
+		self._extents.remove(index, count);
+		self._table.removeRowsAt((long)index, (long)count);
+		self.rethrow();
+	}
+
+	public void moveRow(int from, int to) {
+		self.rethrow();
+		int count = self._extents.length;
+		if (from < 0 || from >= count || to < 0 || to >= count) { throw "RecycledViewList: moved row outside the rows"; }
+		if (from == to) { return; }
+		double length = self._extents.lengthOf(from);
+		bool measured = self._extents.isMeasured(from);
+		self._extents.remove(from, 1);
+		self._extents.insert(to, 1);
+		if (measured) { self._extents.setLength(to, length); }
+		for (int cell = 1; cell < self._cellSlots.length; cell++) {
+			int slot = self._cellSlots.get(cell);
+			if (slot < 0) { continue; }
+			int row = self._slots.rowOf(slot);
+			if (row >= 0) { self._slots.follow(slot, RecycledSlots.movedIndex(row, from, to)); }
+		}
+		self._table.moveRowFrom((long)from, (long)to);
+		self.rethrow();
+	}
+
+	public void scrollToRow(int row, RecycledRowAlignment alignment) {
+		self.rethrow();
+		if (row < 0 || row >= self._extents.length) { throw "RecycledViewList: scroll target outside the rows"; }
+		self._table.scrollToRow((long)row, (long)(int)alignment);
+		self.rethrow();
+	}
+
+	public int firstRow() { return (int)self._table.firstVisibleRow(); }
+
+	public int endRow() { return (int)self._table.endVisibleRow(); }
+
+	/* How many rows the table reports to VoiceOver. */
+	public int accessibleRowCount() { return (int)self._table.accessibleRowCount(); }
+
+	/* Lets every slot go, detaches each from its cell and closes it, then
+	 * the container with the table. */
+	public CallbackCancellation close() {
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._closed = true;
+		self._table.close();
+		self._requests.owner = null;
+		self._scope.cancel();
+		self._slots.unbindAll();
+		for (int cell = 1; cell < self._cellSlots.length; cell++) {
+			int slot = self._cellSlots.get(cell);
+			if (slot < 0) { continue; }
+			self._layout.cell = self._table.cellView((long)cell);
+			try { self._container.detach(self._slots.view(slot)); }
+			finally { self._layout.cell = null; }
+		}
+		var state = self._slots.closeViews();
+		var closed = self._container.close();
+		return closed != CALLBACK_CANCELLATION_COMPLETE ? closed : state;
+	}
+}

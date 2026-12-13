@@ -12,7 +12,7 @@
 import Library.UI.Scroll.IScrollItems;
 import Library.UI.Scroll.LazyScrollPanel;
 import Library.UI.Scroll.ScrollBody;
-import Library.UI.Scroll.ScrollExtents;
+import Library.UI.Layout.ScrollExtents;
 import Library.UI.Scroll.ScrollPhysics;
 import Library.UI.Scroll.ScrollRows;
 import Library.UI.Scroll.ScrollSections;

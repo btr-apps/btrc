@@ -1,0 +1,65 @@
+//! The rows a `RecycledViewList` shows: how many, which pool each draws
+//! from, how tall each is, which is which, and how a slot of native views
+//! is built once and bound to row after row.
+
+import Library.UI.Native.IView;
+
+/// Rows by index, shown in recycled slots of native views. A slot is built
+/// once by `create` and then shows one row after another: `bind` fills it
+/// for a row and `unbind` lets it go. Every `bind` is followed by exactly
+/// one `unbind` of the same slot and row before that slot binds again; the
+/// unbind gives the row's index when it leaves, which rows inserted, removed
+/// or moved before it may have changed, while its key stays the same. A
+/// slot only ever binds rows of the kind it was created for.
+///
+/// @example Rows of two kinds
+/// ```btrc no-run
+/// import Library.UI.Native;
+/// import Library.UI.Native.ILabel;
+/// import Library.UI.Native.IRecycledRows;
+/// import Library.UI.Native.IView;
+///
+/// class Songs implements IRecycledRows {
+/// 	public int count() { return 100000; }
+/// 	public int kind(int index) { return index % 50 == 0 ? 1 : 0; }
+/// 	public double height(int index) { return index % 50 == 0 ? 28.0 : 44.0; }
+/// 	public long long key(int index) { return (long long)index; }
+/// 	public IView create(int kind) { return GUI.createLabel(""); }
+/// 	@ui
+/// 	public void bind(IView slot, int kind, int index) { ((ILabel)slot).setText(kind == 1 ? f"Album {index / 50}" : f"Song {index}"); }
+/// 	@ui
+/// 	public void unbind(IView slot, int kind, int index) {}
+/// }
+/// ```
+interface IRecycledRows {
+	/// How many rows there are.
+	int count();
+	/// Which pool the row draws from: a small number from 0, the same for
+	/// rows that share a shape.
+	int kind(int index);
+	/// The row's height in points, or -1 to measure it from its slot's
+	/// fitting height once bound.
+	double height(int index);
+	/// A stable key: a row keeps its key when rows are inserted, removed or
+	/// moved around it, so slots and the scroll anchor follow it.
+	long long key(int index);
+	/// Builds one slot of a kind, once per slot.
+	IView create(int kind);
+	/// Shows row `index` in a slot of its kind.
+	@ui void bind(IView slot, int kind, int index);
+	/// The slot leaves row `index`.
+	@ui void unbind(IView slot, int kind, int index);
+}
+
+/// Where `RecycledViewList.scrollToRow` puts a row.
+enum RecycledRowAlignment {
+	/// At the top of the list.
+	RECYCLED_ROW_START,
+	/// In the middle.
+	RECYCLED_ROW_CENTER,
+	/// At the bottom.
+	RECYCLED_ROW_END,
+	/// Wherever it moves least to be fully visible; not at all when it
+	/// already is.
+	RECYCLED_ROW_NEAREST
+};

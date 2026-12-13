@@ -1,0 +1,393 @@
+#import "AppKitRecycledTable.h"
+#import <objc/message.h>
+
+/* Compiled without ARC, like the other first-party Objective-C sources. */
+
+/* A cell: the view NSTableView reuses for rows of one kind. It holds the
+ * program's slot for its life. Flipped, so the slot's frames count from the
+ * top like the program's. */
+@interface BTRCRecycledCell : NSTableCellView {
+@public
+	NSInteger number;
+	NSInteger kind;
+	/* The row it shows, or -1. */
+	NSInteger row;
+	/* Not retained: the table outlives its cells' use. */
+	BTRCRecycledTable *table;
+}
+@end
+
+@interface BTRCRecycledTable () <NSTableViewDataSource, NSTableViewDelegate> {
+	NSScrollView *_scroll;
+	NSTableView *_table;
+	NSTableColumn *_column;
+	/* Every cell made, by number - 1. */
+	NSMutableArray<BTRCRecycledCell *> *_cells;
+	NSInteger _rows;
+	NSInteger _request;
+	NSInteger _requestCell;
+	NSInteger _requestRow;
+	NSInteger _requestKind;
+	double _requestWidth;
+	double _requestHeight;
+	NSInteger _answeredKind;
+	double _answeredHeight;
+	/* How deep requests nest, and rows whose heights changed meanwhile. */
+	NSInteger _depth;
+	NSMutableIndexSet *_changedHeights;
+	BOOL _closed;
+}
+- (void)cell:(BTRCRecycledCell *)cell resizedTo:(NSSize)size;
+@end
+
+@implementation BTRCRecycledCell
+- (BOOL)isFlipped {
+	return YES;
+}
+
+- (void)setFrameSize:(NSSize)size {
+	NSSize before = [self frame].size;
+	[super setFrameSize:size];
+	if (row >= 0 && table != nil && !NSEqualSizes(before, size)) [table cell:self resizedTo:size];
+}
+@end
+
+@implementation BTRCRecycledTable
+- (instancetype)init {
+	self = [super init];
+	if (self == nil) return nil;
+	_cells = [[NSMutableArray alloc] init];
+	_changedHeights = [[NSMutableIndexSet alloc] init];
+	_scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 320.0, 480.0)];
+	[_scroll setHasVerticalScroller:YES];
+	[_scroll setHasHorizontalScroller:NO];
+	[_scroll setAutohidesScrollers:YES];
+	[_scroll setAutomaticallyAdjustsContentInsets:NO];
+	[_scroll setDrawsBackground:NO];
+	_table = [[NSTableView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 320.0, 480.0)];
+	_column = [[NSTableColumn alloc] initWithIdentifier:@"btrc.rows"];
+	[_column setResizingMask:NSTableColumnAutoresizingMask];
+	[_table addTableColumn:_column];
+	[_table setHeaderView:nil];
+	[_table setColumnAutoresizingStyle:NSTableViewUniformColumnAutoresizingStyle];
+	[_table setIntercellSpacing:NSMakeSize(0.0, 0.0)];
+	[_table setStyle:NSTableViewStylePlain];
+	[_table setUsesAutomaticRowHeights:NO];
+	[_table setAccessibilityLabel:@"Rows"];
+	[_table setDataSource:self];
+	[_table setDelegate:self];
+	[_scroll setDocumentView:_table];
+	[_column setWidth:[_scroll contentSize].width];
+	return self;
+}
+
+- (void)dealloc {
+	[_table setDataSource:nil];
+	[_table setDelegate:nil];
+	for (BTRCRecycledCell *cell in _cells) cell->table = nil;
+	[_cells release];
+	[_changedHeights release];
+	[_column release];
+	[_table release];
+	[_scroll release];
+	[super dealloc];
+}
+
+- (NSView *)view {
+	return _scroll;
+}
+
+/* Sends a request and waits for its answer: the target answers before the
+ * send returns. A request made while one is answered keeps the outer one. */
+- (void)send:(NSInteger)request cell:(NSInteger)cell row:(NSInteger)row kind:(NSInteger)kind width:(double)width height:(double)height {
+	id target = self.target;
+	SEL action = self.action;
+	if (_closed || target == nil || action == NULL) return;
+	NSInteger savedRequest = _request, savedCell = _requestCell, savedRow = _requestRow, savedKind = _requestKind;
+	double savedWidth = _requestWidth, savedHeight = _requestHeight;
+	_request = request;
+	_requestCell = cell;
+	_requestRow = row;
+	_requestKind = kind;
+	_requestWidth = width;
+	_requestHeight = height;
+	_depth++;
+	((void (*)(id, SEL, id))objc_msgSend)(target, action, self);
+	_depth--;
+	_request = savedRequest;
+	_requestCell = savedCell;
+	_requestRow = savedRow;
+	_requestKind = savedKind;
+	_requestWidth = savedWidth;
+	_requestHeight = savedHeight;
+	if (_depth == 0 && [_changedHeights count] > 0) [self performSelector:@selector(flushHeights) withObject:nil afterDelay:0.0];
+}
+
+- (NSInteger)kindOfRow:(NSInteger)row {
+	_answeredKind = 0;
+	[self send:BtrcRecycledRequestKind cell:0 row:row kind:0 width:0.0 height:0.0];
+	return _answeredKind < 0 ? 0 : _answeredKind;
+}
+
+- (void)unbindCell:(BTRCRecycledCell *)cell {
+	if (cell->row < 0) return;
+	cell->row = -1;
+	[self send:BtrcRecycledRequestUnbind cell:cell->number row:-1 kind:cell->kind width:0.0 height:0.0];
+}
+
+- (void)cell:(BTRCRecycledCell *)cell resizedTo:(NSSize)size {
+	[self send:BtrcRecycledRequestLayout cell:cell->number row:cell->row kind:cell->kind width:size.width height:size.height];
+}
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
+	(void)tableView;
+	return _rows;
+}
+
+- (CGFloat)tableView:(NSTableView *)tableView heightOfRow:(NSInteger)row {
+	(void)tableView;
+	_answeredHeight = 44.0;
+	[self send:BtrcRecycledRequestHeight cell:0 row:row kind:0 width:0.0 height:0.0];
+	return _answeredHeight > 0.0 ? _answeredHeight : 1.0;
+}
+
+- (nullable NSView *)tableView:(NSTableView *)tableView viewForTableColumn:(nullable NSTableColumn *)tableColumn row:(NSInteger)row {
+	(void)tableColumn;
+	NSInteger kind = [self kindOfRow:row];
+	/* The cell the row shows now, when it is replaced. */
+	BTRCRecycledCell *shown = (BTRCRecycledCell *)[tableView viewAtColumn:0 row:row makeIfNecessary:NO];
+	NSString *identifier = [NSString stringWithFormat:@"btrc.kind.%ld", (long)kind];
+	BTRCRecycledCell *cell = [tableView makeViewWithIdentifier:identifier owner:self];
+	if (cell == nil) {
+		cell = [[[BTRCRecycledCell alloc] initWithFrame:NSMakeRect(0.0, 0.0, [_column width], [tableView rectOfRow:row].size.height)] autorelease];
+		[cell setIdentifier:identifier];
+		cell->kind = kind;
+		cell->row = -1;
+		cell->table = self;
+		[_cells addObject:cell];
+		cell->number = (NSInteger)[_cells count];
+		[self send:BtrcRecycledRequestCreate cell:cell->number row:row kind:kind width:0.0 height:0.0];
+	}
+	if (shown != nil && shown != cell && [shown isKindOfClass:[BTRCRecycledCell class]]) [self unbindCell:shown];
+	[self unbindCell:cell];
+	NSRect frame = [tableView rectOfRow:row];
+	cell->row = row;
+	[self send:BtrcRecycledRequestBind cell:cell->number row:row kind:kind width:frame.size.width height:frame.size.height];
+	return cell;
+}
+
+- (void)tableView:(NSTableView *)tableView didRemoveRowView:(NSTableRowView *)rowView forRow:(NSInteger)row {
+	(void)tableView;
+	(void)row;
+	NSView *view = [rowView numberOfColumns] > 0 ? [rowView viewAtColumn:0] : nil;
+	if (view != nil && [view isKindOfClass:[BTRCRecycledCell class]]) [self unbindCell:(BTRCRecycledCell *)view];
+}
+
+/* Rows that kept their views moved: each cell learns its row again. */
+- (void)renumber {
+	[_table enumerateAvailableRowViewsUsingBlock:^(NSTableRowView *rowView, NSInteger row) {
+		NSView *view = [rowView numberOfColumns] > 0 ? [rowView viewAtColumn:0] : nil;
+		if (view != nil && [view isKindOfClass:[BTRCRecycledCell class]] && ((BTRCRecycledCell *)view)->row >= 0) ((BTRCRecycledCell *)view)->row = row;
+	}];
+}
+
+/* The row at the top, and how far into it the top is; -1 at the very top,
+ * where rows inserted above show. */
+- (NSInteger)anchorInto:(double *)into {
+	NSRect visible = [_table visibleRect];
+	*into = 0.0;
+	if (NSMinY(visible) <= 0.0) return -1;
+	NSInteger row = [_table rowAtPoint:NSMakePoint(NSMinX(visible), NSMinY(visible))];
+	*into = row >= 0 ? NSMinY(visible) - NSMinY([_table rectOfRow:row]) : 0.0;
+	return row;
+}
+
+- (void)scrollToTop:(double)top {
+	NSClipView *clip = [_scroll contentView];
+	double limit = NSHeight([_table frame]) - NSHeight([clip bounds]);
+	if (top > limit) top = limit;
+	if (top < 0.0) top = 0.0;
+	[clip scrollToPoint:NSMakePoint(0.0, top)];
+	[_scroll reflectScrolledClipView:clip];
+}
+
+- (void)keepAnchor:(NSInteger)row into:(double)into {
+	if (row < 0 || row >= _rows) return;
+	[self scrollToTop:NSMinY([_table rectOfRow:row]) + into];
+}
+
+- (void)setRowCount:(NSInteger)count {
+	_rows = count < 0 ? 0 : count;
+	[_changedHeights removeAllIndexes];
+	[_table reloadData];
+}
+
+- (void)reloadRowsFrom:(NSInteger)first count:(NSInteger)count {
+	if (first < 0 || count <= 0 || first + count > _rows) return;
+	NSMutableIndexSet *replaced = [NSMutableIndexSet indexSet];
+	for (NSInteger row = first; row < first + count; row++) {
+		NSView *view = [_table viewAtColumn:0 row:row makeIfNecessary:NO];
+		if (view != nil && [view isKindOfClass:[BTRCRecycledCell class]] && ((BTRCRecycledCell *)view)->kind != [self kindOfRow:row]) [replaced addIndex:(NSUInteger)row];
+	}
+	[_table noteHeightOfRowsWithIndexesChanged:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange((NSUInteger)first, (NSUInteger)count)]];
+	if ([replaced count] > 0) [_table reloadDataForRowIndexes:replaced columnIndexes:[NSIndexSet indexSetWithIndex:0]];
+}
+
+- (void)insertRowsAt:(NSInteger)index count:(NSInteger)count {
+	if (index < 0 || index > _rows || count <= 0) return;
+	double into = 0.0;
+	NSInteger anchor = [self anchorInto:&into];
+	_rows += count;
+	[_table insertRowsAtIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange((NSUInteger)index, (NSUInteger)count)] withAnimation:NSTableViewAnimationEffectNone];
+	[self renumber];
+	if (anchor >= 0) [self keepAnchor:anchor >= index ? anchor + count : anchor into:into];
+}
+
+- (void)removeRowsAt:(NSInteger)index count:(NSInteger)count {
+	if (index < 0 || count <= 0 || index + count > _rows) return;
+	double into = 0.0;
+	NSInteger anchor = [self anchorInto:&into];
+	_rows -= count;
+	[_table removeRowsAtIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange((NSUInteger)index, (NSUInteger)count)] withAnimation:NSTableViewAnimationEffectNone];
+	[self renumber];
+	if (anchor >= 0) {
+		NSInteger moved = anchor;
+		if (anchor >= index + count) {
+			moved = anchor - count;
+		} else if (anchor >= index) {
+			moved = index;
+			into = 0.0;
+		}
+		if (moved >= _rows) moved = _rows - 1;
+		[self keepAnchor:moved into:into];
+	}
+}
+
+- (void)moveRowFrom:(NSInteger)from to:(NSInteger)to {
+	if (from < 0 || from >= _rows || to < 0 || to >= _rows || from == to) return;
+	double into = 0.0;
+	NSInteger anchor = [self anchorInto:&into];
+	[_table moveRowAtIndex:from toIndex:to];
+	[self renumber];
+	if (anchor >= 0) {
+		NSInteger moved = anchor;
+		if (anchor == from) {
+			moved = to;
+		} else if (from < to && anchor > from && anchor <= to) {
+			moved = anchor - 1;
+		} else if (from > to && anchor >= to && anchor < from) {
+			moved = anchor + 1;
+		}
+		[self keepAnchor:moved into:into];
+	}
+}
+
+- (void)scrollToRow:(NSInteger)row alignment:(NSInteger)alignment {
+	if (row < 0 || row >= _rows) return;
+	NSRect rect = [_table rectOfRow:row];
+	double height = NSHeight([[_scroll contentView] bounds]);
+	double top = NSMinY([[_scroll contentView] bounds]);
+	switch (alignment) {
+	case BtrcRecycledAlignCenter: top = NSMinY(rect) - (height - NSHeight(rect)) / 2.0; break;
+	case BtrcRecycledAlignEnd: top = NSMaxY(rect) - height; break;
+	case BtrcRecycledAlignNearest:
+		if (NSMinY(rect) < top) {
+			top = NSMinY(rect);
+		} else if (NSMaxY(rect) > top + height) {
+			top = NSMaxY(rect) - height;
+		}
+		break;
+	default: top = NSMinY(rect); break;
+	}
+	[self scrollToTop:top];
+	[self layoutRows];
+}
+
+- (void)layoutRows {
+	if (_closed) return;
+	[_scroll layoutSubtreeIfNeeded];
+	[_table layoutSubtreeIfNeeded];
+}
+
+- (NSInteger)firstVisibleRow {
+	NSRange rows = [_table rowsInRect:[_table visibleRect]];
+	return rows.length == 0 ? 0 : (NSInteger)rows.location;
+}
+
+- (NSInteger)endVisibleRow {
+	NSRange rows = [_table rowsInRect:[_table visibleRect]];
+	return rows.length == 0 ? 0 : (NSInteger)(rows.location + rows.length);
+}
+
+- (void)flushHeights {
+	if (_closed || [_changedHeights count] == 0) return;
+	NSIndexSet *rows = [[_changedHeights copy] autorelease];
+	[_changedHeights removeAllIndexes];
+	[_table noteHeightOfRowsWithIndexesChanged:rows];
+}
+
+- (void)noteHeightChangedForRow:(NSInteger)row {
+	if (row < 0 || row >= _rows) return;
+	[_changedHeights addIndex:(NSUInteger)row];
+	if (_depth == 0) [self flushHeights];
+}
+
+/* VoiceOver reads the row count as AXRowCount, and the rows as AXRows. */
+- (NSInteger)accessibleRowCount {
+	id count = [_table accessibilityAttributeValue:NSAccessibilityRowCountAttribute];
+	if ([count respondsToSelector:@selector(integerValue)]) return [count integerValue];
+	return (NSInteger)[[_table accessibilityRows] count];
+}
+
+- (NSInteger)rowCount {
+	return _rows;
+}
+
+- (NSView *)cellView:(NSInteger)cell {
+	if (cell < 1 || cell > (NSInteger)[_cells count]) return _table;
+	return [_cells objectAtIndex:(NSUInteger)(cell - 1)];
+}
+
+- (NSInteger)takeRequest {
+	return _request;
+}
+
+- (NSInteger)requestCell {
+	return _requestCell;
+}
+
+- (NSInteger)requestRow {
+	return _requestRow;
+}
+
+- (NSInteger)requestKind {
+	return _requestKind;
+}
+
+- (double)requestWidth {
+	return _requestWidth;
+}
+
+- (double)requestHeight {
+	return _requestHeight;
+}
+
+- (void)answerKind:(NSInteger)kind {
+	_answeredKind = kind;
+}
+
+- (void)answerHeight:(double)height {
+	_answeredHeight = height;
+}
+
+- (void)close {
+	if (_closed) return;
+	for (BTRCRecycledCell *cell in _cells) [self unbindCell:cell];
+	_closed = YES;
+	[NSObject cancelPreviousPerformRequestsWithTarget:self];
+	[_table setDataSource:nil];
+	[_table setDelegate:nil];
+	self.target = nil;
+	self.action = NULL;
+}
+@end

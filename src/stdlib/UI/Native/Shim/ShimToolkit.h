@@ -398,6 +398,24 @@
 	F(bool, btrcShimAccessibilityPlatformPerform, accessibilityPlatformPerform, (BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, int action), (window, view, index, action)) \
 	F(long long, btrcShimAccessibilityPlatformKeyAt, accessibilityPlatformKeyAt, (BtrcShimWindow* window, BtrcShimAccessibleView* view, double x, double y), (window, view, x, y))
 
+/* Recycling lists whose cells show BTRC's controls (ShimViews.h). Optional;
+ * appended after `connect`. */
+#define BTRC_SHIM_LIST(F, V) \
+	F(BtrcShimControl*, btrcShimListCreate, listCreate, (unsigned int id), (id)) \
+	V(btrcShimListStage, listStage, (BtrcShimControl* list, int kind, double height), (list, kind, height)) \
+	V(btrcShimListReload, listReload, (BtrcShimControl* list, int count), (list, count)) \
+	V(btrcShimListReloadRows, listReloadRows, (BtrcShimControl* list, int first, int count), (list, first, count)) \
+	V(btrcShimListInsert, listInsert, (BtrcShimControl* list, int index, int count), (list, index, count)) \
+	V(btrcShimListRemove, listRemove, (BtrcShimControl* list, int index, int count), (list, index, count)) \
+	V(btrcShimListMove, listMove, (BtrcShimControl* list, int from, int to), (list, from, to)) \
+	V(btrcShimListScrollToRow, listScrollToRow, (BtrcShimControl* list, int row, int alignment), (list, row, alignment)) \
+	F(int, btrcShimListFirstVisible, listFirstVisible, (BtrcShimControl* list), (list)) \
+	F(int, btrcShimListEndVisible, listEndVisible, (BtrcShimControl* list), (list)) \
+	V(btrcShimListBeginPlacement, listBeginPlacement, (BtrcShimControl* list, int cell, double height), (list, cell, height)) \
+	V(btrcShimListPlace, listPlace, (BtrcShimControl* list, int cell, BtrcShimControl* control, double x, double y, double width, double height), (list, cell, control, x, y, width, height)) \
+	V(btrcShimListEndPlacement, listEndPlacement, (BtrcShimControl* list, int cell), (list, cell)) \
+	F(int, btrcShimListAccessibleRowCount, listAccessibleRowCount, (BtrcShimControl* list), (list))
+
 #define BTRC_SHIM_MEMBER(type, function, member, parameters, arguments) type (*member) parameters;
 #define BTRC_SHIM_VOID_MEMBER(function, member, parameters, arguments) void (*member) parameters;
 
@@ -491,6 +509,11 @@ typedef struct BtrcShimAccessibilityHooksFamily {
 	BTRC_SHIM_ACCESSIBILITY_HOOKS(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
 } BtrcShimAccessibilityHooksFamily;
 
+typedef struct BtrcShimListFamily {
+	unsigned int size;
+	BTRC_SHIM_LIST(BTRC_SHIM_MEMBER, BTRC_SHIM_VOID_MEMBER)
+} BtrcShimListFamily;
+
 /* What the program offers a toolkit module, handed to the module's
  * `connect` before its table is checked and before init: the program's
  * element store (ShimAccessibility.c), so that a module answering the
@@ -557,6 +580,8 @@ typedef struct BtrcShimToolkit {
 	/* Called once on a module's table with the program's services, before
 	 * the table is checked; may be null. The services outlive the module. */
 	void (*connect)(const BtrcShimHostServices* services);
+	/* Optional, appended after `connect`. */
+	const BtrcShimListFamily* list;
 } BtrcShimToolkit;
 
 /* The size of ABI 1's first table, which ended at sharedFrame: the

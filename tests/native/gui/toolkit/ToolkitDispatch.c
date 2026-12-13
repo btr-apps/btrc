@@ -75,6 +75,9 @@ static int choose(void) {
 	expect(!btrcShimToolkitHas("toolbar") && !btrcShimToolkitHas("host") && !btrcShimToolkitHas("backdrop"), "the good module has no composite views");
 	expect(btrcShimToolbarCreate(NULL, 1u) == NULL && btrcShimSplitPane(NULL, 0) == NULL && btrcShimHostWidth(NULL) == 0.0 && btrcShimTableSelected(NULL, 0) == 0 && !btrcShimDialogShow(NULL), "absent composite views create nothing and answer zero");
 	btrcShimTabsSelect(NULL, 1);
+	expect(!btrcShimToolkitHas("list") && btrcShimListCreate(1u) == NULL && btrcShimListEndVisible(NULL) == 0 && btrcShimListAccessibleRowCount(NULL) == 0, "an absent list creates nothing and answers zero");
+	btrcShimListStage(NULL, 0, 44.0);
+	btrcShimListPlace(NULL, 1, NULL, 0.0, 0.0, 10.0, 10.0);
 	expect(!btrcShimWindowSetBackdrop(NULL, BTRC_SHIM_BACKDROP_BASE) && strstr(btrcShimBackdropLimitation(), "the good toolkit has no window backdrops") != NULL, "an absent backdrop says why");
 	puts("PASS: absent optional families answer null, false or empty");
 	expect(btrcShimToolkitHas("accessibility") && btrcShimAccessibilityPlatformName() == NULL, "the good module's accessibility forwards");
@@ -96,14 +99,15 @@ static int views(void) {
 	expect(btrcShimToolkitUse("views"), "a module with composite views is chosen");
 	expect(btrcShimToolkitHas("host") && btrcShimToolkitHas("toolbar") && btrcShimToolkitHas("split") && btrcShimToolkitHas("table") && btrcShimToolkitHas("popover") && btrcShimToolkitHas("dialog") && btrcShimToolkitHas("tabs") && btrcShimToolkitHas("backdrop"), "its families are reported");
 	expect(btrcShimToolbarCreate(NULL, 1u) != NULL && strcmp(btrcShimBackdropLimitation(), "module backdrop") == 0, "calls reach its families");
+	expect(btrcShimToolkitHas("list") && btrcShimListEndVisible(NULL) == 7, "the list appended after connect forwards");
 	puts("PASS: composite view families forward to the module");
 	return failures == 0 ? 0 : 1;
 }
 
 static int accessible(void) {
 	expect(btrcShimToolkitUse("accessible"), "a table from before the composite views is chosen");
-	expect(btrcShimToolkitHas("accessibility") && !btrcShimToolkitHas("toolbar") && !btrcShimToolkitHas("host"), "families past its end are absent");
-	expect(btrcShimToolbarCreate(NULL, 1u) == NULL, "what lies past its end is not read");
+	expect(btrcShimToolkitHas("accessibility") && !btrcShimToolkitHas("toolbar") && !btrcShimToolkitHas("host") && !btrcShimToolkitHas("list"), "families past its end are absent");
+	expect(btrcShimToolbarCreate(NULL, 1u) == NULL && btrcShimListEndVisible(NULL) == 0, "what lies past its end is not read");
 	puts("PASS: a table from before the composite views lacks only them");
 	return failures == 0 ? 0 : 1;
 }

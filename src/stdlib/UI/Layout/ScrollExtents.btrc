@@ -10,7 +10,7 @@
 //! tree in O(n).
 //!
 //! @example
-//!     import Library.UI.Scroll.ScrollExtents;
+//!     import Library.UI.Layout.ScrollExtents;
 //!
 //!     var extents = ScrollExtents(20.0);
 //!     extents.resize(1000);

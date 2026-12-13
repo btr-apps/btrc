@@ -1,0 +1,11 @@
+PASS: opening binds the rows of the window once each
+PASS: 2,400 frames of scrolling bind only rows that entered and keep the window right
+PASS: once warm, scrolling grows no storage and makes no slots
+PASS: scrollToRow reaches the end, the middle and the top with the right rows bound
+PASS: inserting rows binds only the new rows and keeps the top row in place
+PASS: removing rows unbinds their slots and rebinds no other
+PASS: moving a row within the window moves its slot without a bind
+PASS: reloads follow rows by key, binding again only for new content
+PASS: rows inserted above the window move nothing that shows
+PASS: slots of tracks and headers never mixed kinds
+PASS: closing unbinds every bind exactly once

@@ -721,6 +721,7 @@ void btrcShimControlDestroy(BtrcShimControl* handle) {
 		if (control->kind == BTRC_UIKIT_TEXT) { ((UITextField*)control->view).delegate = nil; }
 		if (control->kind == BTRC_UIKIT_SLIDER) { ((BtrcUIKitSlider*)control->view)->owner = nil; }
 		if (control->kind == BTRC_UIKIT_SCROLLBAR) { ((BtrcUIKitScrollbar*)control->view)->owner = nil; }
+		if (control->kind == BTRC_UIKIT_LIST) { btrcUIKitListForget(control->view); }
 		if (control->window != nil) { [control->window->placed removeObject:control->slot]; }
 		control->slot->owner = nil;
 		[control->slot removeFromSuperview];

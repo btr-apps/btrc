@@ -1,0 +1,8 @@
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.RecycledSlots;
+
+/* The web has no recycling list that hosts arbitrary views yet: every list
+ * is the first-party ring in a scroll view. */
+class RecycledListProvider {
+	class IRecycledListBackend? platformBackend(IRecycledRows rows) { return null; }
+}

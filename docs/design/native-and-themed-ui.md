@@ -839,125 +839,25 @@ module's composite families serve calls, a table from before them lacks
 only them, and a module publishes drawn content through the program's
 store, which calls the module's hooks with the elements it kept.
 
-**The BTRC interfaces.** Programs reach the families through six
-interfaces in `src/stdlib/UI/Native`, made by `GUI` (and `IApplication`)
-factories, and two members of `IWindow`:
+**Recycling lists.** `list` is appended after `connect`, the last member
+before it, so a table built before it ends there and reads it as absent.
+It is the toolkit's recycling list for `RecycledViewList`
+(docs/design/ui-prefabs.md 3.5), whose rows show BTRC's own controls.
 
-| Interface | Factory | What a program does with it |
+| Family | Functions | Events |
 | --- | --- | --- |
-| `IToolbar` | `GUI.createToolbar(window)` | buttons, toggles, menus, a search field, spaces and separators by string id; `contentInset()`; `onItemPressed`, `onToggleChanged`, `onSearchChanged` |
-| `ISplitLayout` | `GUI.createSplitLayout(window, panes)` | 2 or 3 panes, each an `IContainer`; widths, collapsing, a sidebar's items; `onResized`, `onCollapsed`, `onItemSelected` |
-| `ITableView` (an `IView`) | `GUI.createTableView(outline)` | columns, a row count and an `ITableViewDataSource` asked for the rows on screen; outline rows, selection, sorting; six events |
-| `IPopoverView` | `GUI.createPopoverView()` | an `IContainer` of content shown next to a view (`showFrom`) or a rectangle of a window (`showAt`); `onDismissed` |
-| `IContentDialog` | `GUI.createContentDialog(window, title)` | an `IContainer` of content over the window with up to three buttons; `onDismissed` names the button |
-| `ITabView` (an `IView`) | `GUI.createTabView(style)` | tabs by string id, each `insertTab` an `IContainer` page; `onSelected`, `onCloseRequested`, `onMoved`, `onAddRequested` |
-| `IWindow` | | `setBackdrop(WindowBackdrop)` and `backdropLimitation()` |
+| `list` | `listCreate(id)`, `listStage(list, kind, height)`, `listReload`, `listReloadRows`, `listInsert`, `listRemove`, `listMove`, `listScrollToRow`, `listFirstVisible`, `listEndVisible`, `listBeginPlacement(list, cell, height)`, `listPlace(list, cell, control, x, y, width, height)`, `listEndPlacement`, `listAccessibleRowCount` | `LIST_BIND`, `LIST_UNBIND` |
 
-Each composite has `isAvailable()` and `limitation()`. Where the provider
-or the toolkit lacks a family, the factory returns that family's
-unavailable view (`Unavailable/Views.btrc`): `isAvailable()` is false,
-`limitation()` says which provider or toolkit lacks which family (as "the
-wayland toolkit lacks the toolbar view family"), queries answer zero,
-false or empty, and every other member throws the limitation. An
-unavailable table or tab view keeps its frame, visibility and labels as
-any view does, takes no input, and containers refuse it. The AppKit
-provider returns these for every family for now. The DOM provider builds
-every family (section 8.8) and returns an unavailable view only when the
-page cannot make one, as when its 256 views are in use. Both set only the
-plain backdrop, which `setBackdrop(WINDOW_BACKDROP_NONE)` always is.
-
-Events reach handlers the way control events do: the provider notes each
-one while it pumps the toolkit's queue and delivers them later in the same
-turn, after the windows have settled, through `CompositeEventSource`
-(`CompositeEvents.btrc`). Registrations are `ICallbackRegistration`s an
-owner's `CallbackScope` tracks; a setter raises no event.
-
-**How the shim provider places views in hosts.** A host is a native
-surface a composite hands out: a split view's pane, a dialog's or
-popover's content, a tab's page. `ShimHostPane` (`Shim/ShimViews.btrc`)
-is the `IContainer` over one host. It holds views like any container and
-places them with a placement pass of its own, at the host's size
-(`btrcShimHostWidth`, `btrcShimHostHeight`): `btrcShimHostBeginPlacement`,
-then `btrcShimHostPlace` for each control in painting order and
-`btrcShimHostPlaceHole` where drawn content shows through, then
-`btrcShimHostEndPlacement`. These passes follow the window's own pass in
-`ShimWindow.place`: first the pages of the tab views the window's pass
-placed (a tab view's pages are its node's children, deferred through
-`ShimPlacer.deferHost`), then the panes of the toolbar, split layout,
-dialog and shown popover the window holds (`IShimWindowPart`). A pane's
-views share the window's view host, so they follow its eligibility, focus
-and pointer routing; the window finds a view in a pane by id, with the
-pane's origin as its own. `HOST_RESIZED` resizes the pane it names
-(`control` the owner's id, `data1` the pane or tab) and the next pass
-places it again. Closing a window closes its composites first, each
-releasing its panes' views before destroying the native control that owns
-the hosts.
-
-`tests/native/gui/conformance/Composites.btrc` holds each family to its
-contract (`composite.toolbar`, `composite.split`, `composite.table`,
-`composite.popover`, `composite.dialog`, `composite.tabs`,
-`window.backdrop`): where the family is there, a case builds it, places a
-view in its host, drives it with the probe and checks the event and the
-accessible label; where it is not, the case checks the limitation and
-that members refuse. `tests/corpus/stdlib/CompositeViews.btrc` compiles
-every interface and runs the unavailable path without a display.
-
-### 8.8 Composite views on Android and the web
-
-**Android** implements `Shim/ShimViews.h` in `Android/AndroidViews.c`,
-which calls `Android/Java/ShimViews.java` through JNI. The views use the
-framework alone, because `tests/stdlib-dependencies.toml` keeps AndroidX
-out of the stdlib: no `MaterialToolbar`, `SlidingPaneLayout`,
-`RecyclerView` or `TabLayout`. Each family uses the framework class closest
-to them and matches their behaviour.
-
-| Family | Android |
-|---|---|
-| `host` | a `FrameLayout` that places controls as a window does; a popover is its own host, a dialog's content and each tab page are hosts |
-| `toolbar` | `android.widget.Toolbar` across the window's top: actions in its menu with `ShimSymbol` drawings from `SymbolDrawings.c`, a checkable 48 dp toggle, a `SearchView`, and a `Menu.h` menu as a submenu |
-| `split` | `ShimSplit`, a sliding-pane `ViewGroup`: side by side when every pane's minimum fits, otherwise an overlay with a scrim, an edge swipe, swipe back and Back; a 48 dp drag handle; the sidebar's navigation is a `ListView` of section headers and 56 dp entries |
-| `table` | `ShimTable`, a `ListView` whose `RecycleBin` keeps one pool per view type and binds rows by index; cells come from C in one `tableUpdate` call a batch, held in a ring of row slots four screens long, and a bind sets only the values that changed; rows are at least 48 dp |
-| `popover` | `PopupWindow` with 16 dp corners and 8 dp elevation, flipped and clamped to the window, dismissed by a touch outside |
-| `dialog` | `AlertDialog`: primary is the positive button, secondary the neutral one and close the negative one, with the default button focused |
-| `tabs` | `ShimTabs`, a tab strip with an animated indicator, 48 dp close buttons, long-press reordering and an add button, over host pages |
-| `backdrop` | `BASE` and `ALTERNATE` use the system neutral palettes on API 31 and later; `TRANSIENT` blurs behind the window where the device allows it; otherwise false with a limitation |
-
-A popover or dialog the program closes pushes no event, as on Win32.
-`test_native_ui_conformance_android.py::test_android_composite_views` runs
-every family on the emulator with real touches (`CompositeTouches.java`),
-and flings the 100,000-row table while `FrameMetrics` counts frames that
-miss their deadline.
-
-**The web** implements the same contract over element ids in
-`Web/WebDomViews.c` (`Web/WebDomViews.h`). The views' state is C, and the
-page draws it with semantic HTML and ARIA:
-
-| Family | Web |
-|---|---|
-| `host` | a positioned `<div>` whose `ResizeObserver` reports `HOST_RESIZED` |
-| `toolbar` | `role="toolbar"` with one tab stop and arrow keys; `<button>`s with `aria-pressed` for toggles and `aria-haspopup="menu"` for menus, `<input type="search">` |
-| `split` | absolutely placed panes with `role="separator"` dividers that drag and take arrow keys; an overlay with a scrim when narrow; the sidebar is a `<nav>` of `<details>` sections with `aria-current="page"` |
-| `table` | `<table role="grid">` (`treegrid` for an outline) with `aria-rowcount`; a fixed pool of `<tr>`s, a screen and eight rows, each placed by `transform` and bound to row `r` in slot `r mod pool`, rebinding only what changed once a frame |
-| `popover` | the `popover` attribute: top layer and light dismissal, placed beside its anchor and flipped when it does not fit |
-| `dialog` | `<dialog>` shown with `showModal()`, `aria-labelledby` its title, Escape as close |
-| `tabs` | `role="tablist"`, `role="tab"` and `role="tabpanel"`, arrow keys, Delete to close, drag to reorder |
-| `backdrop` | none: a page cannot show what is behind the browser, so only `NONE` succeeds |
-
-The provider's classes are in `Web/` beside the C: `WebComposites.btrc`
-holds `WebHostPane`, the `IContainer` over a host element, and the event
-the application routes by its target; `WebToolbar`, `WebSplitLayout`,
-`WebTableView`, `WebPopoverView`, `WebContentDialog` and `WebTabView`
-each have a file. The page lays a host out, so a pane needs no placement
-pass: views are placed in it with `btrcWebDomElementSetRect` as in a
-window. `WebApplication` routes `BTRC_WEB_DOM_EVENT_VIEW` to the
-composite whose element is the target, delivers what it noted after the
-queue is drained, and closes the toolbars, split layouts, popovers and
-dialogs before the windows. A table asks its data source for exactly the
-rows of `TABLE_VISIBLE`, which already reach a screen ahead.
-
-`test_ui_web_views.py` runs the C on the host with sanitizers, then builds
-`tests/native/gui/web/views_probe.c` with emcc and drives it in headless
-Chrome, reading Chrome's accessibility tree and acting through DevTools
-input. `test_ui_web_composites.py` does the same for
-`tests/native/gui/web/Composites.btrc`, a BTRC program with every family,
-built through the reference compiler and the link plan.
+The toolkit pools cells per row kind and asks for a row when a cell is
+about to show it (`LIST_BIND`: the cell in `data1`, the row in `data2`, its
+size in `x` and `y`, a generation in `clicks`) and lets it go when the cell
+stops showing it (`LIST_UNBIND`). BTRC binds the cell's slot and places the
+slot's controls in the cell with the placement calls, as it places them in
+a host. Each call that adds, removes, moves or replaces rows starts a
+generation and announces every cell still shown under it, so BTRC drops
+binds from before an edit. UIKit implements it (`IOS/UIKitList.m`, a
+`UICollectionView` with a list layout and a cell registration per kind);
+Android answers it absent from `Shim/ShimListAbsent.c`, as the dispatcher
+does for a table without it; the Linux and Windows toolkits leave it null.
+Without it `RecycledViewList` uses its first-party ring in a native scroll
+view. `ShimSingleToolkit.c` reports it on iOS only.

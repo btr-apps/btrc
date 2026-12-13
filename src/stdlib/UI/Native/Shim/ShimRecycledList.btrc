@@ -1,0 +1,264 @@
+import Library.Core.Collections.Vector;
+import Library.Core.Math;
+import Library.Interop.Callback;
+import Library.UI.Native.ApplicationSlot;
+import Library.UI.Native.IRecycledRows;
+import Library.UI.Native.IView;
+import Library.UI.Native.RecycledSlots;
+import Library.UI.Native.Shim;
+import Library.UI.Native.Shim.ShimApplication;
+import Library.UI.Native.Shim.ShimContainer;
+import Library.UI.Native.Shim.ShimContext;
+import Library.UI.Native.Shim.ShimControls;
+import Library.UI.Native.Shim.ShimPainter;
+import Library.UI.Native.Shim.ShimView;
+
+/* The view of a toolkit's recycling list (ShimViews.h): the list control in
+ * the window, and the slots as its children, so their controls' events find
+ * them. The window places only the list; each slot's controls go into the
+ * cell that shows its row. */
+class ShimListView extends ShimContainerView {
+	private BtrcShimControl* _control;
+	public ShimRecycledList? owner = null;
+
+	public ShimListView(ShimContext context) {
+		self.adoptNode(ShimViewNode(context));
+		self._control = btrcShimListCreate((unsigned int)self.node().id);
+		if (self._control == null) { throw "Cannot create the native list"; }
+	}
+
+	public BtrcShimControl* control() {
+		if (self._control == null) { throw "Native list is closed"; }
+		return self._control;
+	}
+
+	public void paint(ShimPlacer painter, double x, double y) {
+		painter.place(self.control(), x, y, self.node().width, self.node().height);
+	}
+
+	public void controlEvent(BtrcShimEvent* event) {
+		var owner = self.owner;
+		if (owner != null) { owner.listEvent(event); }
+	}
+
+	private void releaseNative() {
+		if (self._control != null) {
+			btrcShimControlDestroy(self._control);
+			self._control = null;
+		}
+	}
+
+	public CallbackCancellation close() {
+		var state = self.node().close();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self.releaseNative(); }
+		return state;
+	}
+
+	public CallbackCancellation pollClose() {
+		var state = self.node().pollClose();
+		if (state == CALLBACK_CANCELLATION_COMPLETE) { self.releaseNative(); }
+		return state;
+	}
+
+	public void __del__() { self.releaseNative(); }
+}
+
+/* A RecycledViewList over the toolkit's recycling list: UIKit's
+ * UICollectionView with a list layout. The toolkit pools cells per kind and
+ * asks for rows as they show (LIST_BIND) and lets them go (LIST_UNBIND);
+ * each cell has one slot of its kind for its life. Drawn content inside a
+ * slot does not show in a cell: only native controls do. */
+class ShimRecycledList implements IRecycledListBackend {
+	private IRecycledRows _rows;
+	private ShimListView _view;
+	private RecycledSlots _slots;
+	private Vector<int> _cellSlots = [];
+	private Vector<double> _cellWidths = [];
+	private int _count = 0;
+	private unsigned int _generation = 0u;
+	private bool _closed = false;
+
+	public ShimRecycledList(IRecycledRows rows, ShimContext context) {
+		self._rows = rows;
+		self._slots = RecycledSlots(rows);
+		self._view = ShimListView(context);
+		self._view.owner = self;
+		self._count = rows.count();
+		self.stage(0, self._count);
+		btrcShimListReload(self._view.control(), self._count);
+	}
+
+	/* Whether the running toolkit has a recycling list. */
+	class bool available() { return btrcShimToolkitHas("list"); }
+
+	public string name() { return "UICollectionView"; }
+
+	public IView root() { return self._view; }
+
+	public RecycledSlots slots() { return self._slots; }
+
+	public void arrange(double x, double y, double width, double height) { self._view.arrange(x, y, width, height); }
+
+	public void update() { self._view.node().invalidate(); }
+
+	/* Describes `count` rows from `first` to the toolkit. */
+	private void stage(int first, int count) {
+		var control = self._view.control();
+		for (int row = first; row < first + count; row++) {
+			double height = self._rows.height(row);
+			btrcShimListStage(control, self._rows.kind(row), height > 0.0 ? height : -1.0);
+		}
+	}
+
+	/* The slot a cell shows rows in, made the first time the cell asks. */
+	private int slotOfCell(int cell, int kind) {
+		while (self._cellSlots.length <= cell) {
+			self._cellSlots.push(-1);
+			self._cellWidths.push(0.0);
+		}
+		int slot = self._cellSlots.get(cell);
+		if (slot >= 0) { return slot; }
+		slot = self._slots.create(kind);
+		self._cellSlots.set(cell, slot);
+		self._view.attach(self._slots.view(slot));
+		return slot;
+	}
+
+	public void listEvent(BtrcShimEvent* event) {
+		if (self._closed) { return; }
+		int cell = (int)event->data1;
+		if (cell <= 0) { return; }
+		if (event->type == (unsigned int)BTRC_SHIM_EVENT_LIST_UNBIND) {
+			if (cell < self._cellSlots.length && self._cellSlots.get(cell) >= 0) { self._slots.unbind(self._cellSlots.get(cell)); }
+			return;
+		}
+		if (event->type != (unsigned int)BTRC_SHIM_EVENT_LIST_BIND || event->clicks != self._generation) { return; }
+		int row = (int)event->data2;
+		if (row < 0 || row >= self._count) { return; }
+		int slot = self.slotOfCell(cell, self._rows.kind(row));
+		if (self._slots.kindOf(slot) != self._rows.kind(row)) { throw "Native list gave a row to a cell of another kind"; }
+		self._cellWidths.set(cell, (double)event->x);
+		if (self._slots.rowOf(slot) != row) { self._slots.bind(slot, row); }
+		self.placeCell(cell, slot);
+	}
+
+	/* Places a slot's controls in its cell: the slot is laid out at the
+	 * cell's width and its row's height, or its fitting height when the row
+	 * measures, and painted into a pass of its own. This happens when the
+	 * cell binds; a bind changes its controls in place. */
+	private void placeCell(int cell, int slot) {
+		var view = self._slots.view(slot);
+		int row = self._slots.rowOf(slot);
+		double width = self._cellWidths.get(cell);
+		double height = self._rows.height(row);
+		if (height <= 0.0) { height = Math.maxDouble(1.0, view.fittingHeight()); }
+		view.arrange(0.0, 0.0, width, height);
+		var placer = ShimPlacer(width, height, null);
+		ShimComposite.projection(view).paint(placer, 0.0, 0.0);
+		var control = self._view.control();
+		btrcShimListBeginPlacement(control, cell, height);
+		for placement in placer.placements() {
+			if (placement.control == null) { continue; }
+			btrcShimListPlace(control, cell, placement.control, placement.x, placement.y, placement.width, placement.height);
+		}
+		btrcShimListEndPlacement(control, cell);
+	}
+
+	private void advance() { self._generation++; }
+
+	public void reload(bool contentChanged) {
+		int count = self._rows.count();
+		for (int cell = 1; cell < self._cellSlots.length; cell++) {
+			int slot = self._cellSlots.get(cell);
+			if (slot < 0) { continue; }
+			int row = self._slots.rowOf(slot);
+			if (row < 0) { continue; }
+			bool same = !contentChanged && row < count && self._rows.key(row) == self._slots.keyOf(slot) && self._rows.kind(row) == self._slots.kindOf(slot);
+			if (!same) { self._slots.unbind(slot); }
+		}
+		self.advance();
+		self._count = count;
+		self.stage(0, count);
+		btrcShimListReload(self._view.control(), count);
+	}
+
+	public void reloadRows(int first, int count) {
+		if (first < 0 || count < 0 || first + count > self._count) { throw "RecycledViewList: reloaded rows outside the rows"; }
+		for (int cell = 1; cell < self._cellSlots.length; cell++) {
+			int slot = self._cellSlots.get(cell);
+			if (slot < 0) { continue; }
+			int row = self._slots.rowOf(slot);
+			if (row < first || row >= first + count) { continue; }
+			if (self._rows.kind(row) == self._slots.kindOf(slot)) { self._slots.bind(slot, row); }
+		}
+		self.advance();
+		self.stage(first, count);
+		btrcShimListReloadRows(self._view.control(), first, count);
+	}
+
+	private void follow(int from, int to, int shift) {
+		for (int cell = 1; cell < self._cellSlots.length; cell++) {
+			int slot = self._cellSlots.get(cell);
+			if (slot < 0) { continue; }
+			int row = self._slots.rowOf(slot);
+			if (row < 0) { continue; }
+			if (row >= from && row < to) {
+				self._slots.unbind(slot);
+			} else if (row >= to) {
+				self._slots.follow(slot, row + shift);
+			}
+		}
+	}
+
+	public void insertRows(int index, int count) {
+		if (index < 0 || index > self._count) { throw "RecycledViewList: insert position outside the rows"; }
+		if (count <= 0) { return; }
+		self.follow(index, index, count);
+		self.advance();
+		self._count += count;
+		self.stage(index, count);
+		btrcShimListInsert(self._view.control(), index, count);
+	}
+
+	public void removeRows(int index, int count) {
+		if (index < 0 || count < 0 || index + count > self._count) { throw "RecycledViewList: removed rows outside the rows"; }
+		if (count == 0) { return; }
+		self.follow(index, index + count, -count);
+		self.advance();
+		self._count -= count;
+		btrcShimListRemove(self._view.control(), index, count);
+	}
+
+	public void moveRow(int from, int to) {
+		if (from < 0 || from >= self._count || to < 0 || to >= self._count) { throw "RecycledViewList: moved row outside the rows"; }
+		if (from == to) { return; }
+		for (int cell = 1; cell < self._cellSlots.length; cell++) {
+			int slot = self._cellSlots.get(cell);
+			if (slot < 0) { continue; }
+			int row = self._slots.rowOf(slot);
+			if (row >= 0) { self._slots.follow(slot, RecycledSlots.movedIndex(row, from, to)); }
+		}
+		self.advance();
+		btrcShimListMove(self._view.control(), from, to);
+	}
+
+	public void scrollToRow(int row, RecycledRowAlignment alignment) {
+		if (row < 0 || row >= self._count) { throw "RecycledViewList: scroll target outside the rows"; }
+		btrcShimListScrollToRow(self._view.control(), row, (int)alignment);
+	}
+
+	public int firstRow() { return btrcShimListFirstVisible(self._view.control()); }
+
+	public int endRow() { return btrcShimListEndVisible(self._view.control()); }
+
+	/* How many rows assistive technology reads. */
+	public int accessibleRowCount() { return btrcShimListAccessibleRowCount(self._view.control()); }
+
+	public CallbackCancellation close() {
+		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._closed = true;
+		self._view.owner = null;
+		self._slots.unbindAll();
+		return self._view.close();
+	}
+}

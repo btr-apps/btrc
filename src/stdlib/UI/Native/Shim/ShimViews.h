@@ -2,8 +2,8 @@
 #define BTRC_SHIM_VIEWS_H
 /* Composite native views (docs/design/native-and-themed-ui.md, section
  * 8.7): hosts, toolbars, split views, tables, popovers, content dialogs and
- * tab views, and window backdrops. Each group is an optional family of
- * ShimToolkit.h; without it, its creators answer null and its queries zero,
+ * tab views, window backdrops, and recycling lists. Each group is an
+ * optional family of ShimToolkit.h; without it, its creators answer null and its queries zero,
  * false or an empty string.
  *
  * Every object made here is a BtrcShimControl made with the caller's `id`,
@@ -171,4 +171,58 @@ enum BtrcShimBackdrop {
  * cannot, and btrcShimBackdropLimitation says why. */
 bool btrcShimWindowSetBackdrop(BtrcShimWindow* window, int kind);
 const char* btrcShimBackdropLimitation(void);
+
+/* btrcShimListScrollToRow's alignment. */
+enum BtrcShimListAlignment {
+	BTRC_SHIM_LIST_START = 0,
+	BTRC_SHIM_LIST_CENTER,
+	BTRC_SHIM_LIST_END,
+	/* Wherever it moves least to be fully visible. */
+	BTRC_SHIM_LIST_NEAREST
+};
+
+/* A recycling list whose rows show BTRC's own controls: a UICollectionView
+ * with a list layout on iOS. The toolkit keeps a pool of cells per row kind
+ * and each row's kind and height. BTRC describes rows before each call that
+ * adds or replaces them: btrcShimListStage describes the next row, and that
+ * call takes the staged rows in order. A kind is a small number from 0.
+ *
+ * Cells have the toolkit's numbers, from 1, kept for the list's life, and a
+ * cell only ever shows rows of one kind. LIST_BIND asks BTRC to show a row
+ * in a cell: data1 the cell, data2 the row, x and y the cell's width and
+ * height, clicks the generation. BTRC answers by placing the controls of
+ * the row in the cell with btrcShimListBeginPlacement, btrcShimListPlace
+ * and btrcShimListEndPlacement, in the cell's points; a control placed in a
+ * cell leaves the window or cell it was placed in before. The height given
+ * to btrcShimListBeginPlacement is the row's, which a row staged with a
+ * height that is not positive takes.
+ * LIST_UNBIND says a cell no longer shows a row: data1 the cell, data2 the
+ * row it showed, clicks the generation.
+ *
+ * The generation counts, from 0, the calls that add, remove, move or replace
+ * rows. Each such call announces every cell still shown with LIST_BIND under
+ * the new generation, and LIST_UNBIND for every cell that showed a row and
+ * no longer does, so BIND events of an older generation can be dropped. */
+BtrcShimControl* btrcShimListCreate(unsigned int id);
+void btrcShimListStage(BtrcShimControl* list, int kind, double height);
+/* Replaces every row with `count` staged rows. */
+void btrcShimListReload(BtrcShimControl* list, int count);
+/* Replaces `count` rows from `first` with as many staged rows; their cells
+ * are asked for again. */
+void btrcShimListReloadRows(BtrcShimControl* list, int first, int count);
+/* Inserts `count` staged rows at `index`. Each of these three keeps the row
+ * at the top of the list where it is. */
+void btrcShimListInsert(BtrcShimControl* list, int index, int count);
+void btrcShimListRemove(BtrcShimControl* list, int index, int count);
+void btrcShimListMove(BtrcShimControl* list, int from, int to);
+/* `alignment` is a BtrcShimListAlignment. */
+void btrcShimListScrollToRow(BtrcShimControl* list, int row, int alignment);
+/* The first row shown, and one past the last; both 0 when none is. */
+int btrcShimListFirstVisible(BtrcShimControl* list);
+int btrcShimListEndVisible(BtrcShimControl* list);
+void btrcShimListBeginPlacement(BtrcShimControl* list, int cell, double height);
+void btrcShimListPlace(BtrcShimControl* list, int cell, BtrcShimControl* control, double x, double y, double width, double height);
+void btrcShimListEndPlacement(BtrcShimControl* list, int cell);
+/* How many rows the list reports to assistive technology. */
+int btrcShimListAccessibleRowCount(BtrcShimControl* list);
 #endif

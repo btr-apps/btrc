@@ -1,5 +1,5 @@
-//! Imports the layout arena, its identities, boxes, sizing rules, styles and
-//! text measurement.
+//! Imports the layout arena, its identities, boxes, sizing rules, styles,
+//! text measurement and the extents of long runs of items.
 //!
 //! @example
 //!     import Library.UI.Layout;
@@ -12,7 +12,7 @@
 
 import Library.UI.Layout.BoundingBox;
 import Library.UI.Layout.IUITextMeasure;
-import Library.UI.Layout.TextTable;
+import Library.UI.Layout.ScrollExtents;
 import Library.UI.Layout.UIId;
 import Library.UI.Layout.UILayoutArena;
 import Library.UI.Layout.UILayoutStyle;

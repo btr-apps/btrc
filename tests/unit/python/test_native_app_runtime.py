@@ -409,3 +409,60 @@ def test_btrc_text_field_and_scroll_view_appkit(tmp_path, request, frontend, san
     assert completed.returncode == 0, completed.stdout + completed.stderr
     expected = "scroll view composition" if scrolling else "text field editing"
     assert completed.stdout == f"PASS: AppKit {expected} from BTRC\n"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires real AppKit")
+@pytest.mark.macos_gui
+def test_recycled_view_list_appkit(tmp_path):
+    """RecycledViewList over a view-based NSTableView: 100,000 rows of two kinds,
+    scrolled to the end and back by the scroll API, with the row count VoiceOver
+    reads taken from the table's accessibility in process."""
+    environment = {key: value for key, value in os.environ.items() if key not in {"DEVELOPER_DIR", "SDKROOT"}}
+    environment.update(BTRC_HOME=str(ROOT / "src"), BTRC_CACHE_DIR=str(tmp_path / "compiler-cache"))
+    generated = tmp_path / "RecycledViewList.c"
+    plan = tmp_path / "RecycledViewList.link.json"
+    compiled = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "src.compiler.python.main",
+            str(FIXTURE / "RecycledViewListMacOS.btrc"),
+            "--emit-link-plan",
+            str(plan),
+            "-o",
+            str(generated),
+        ],
+        cwd=ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=BTRC_TRANSPILE_TIMEOUT,
+    )
+    assert compiled.returncode == 0, compiled.stderr
+
+    def run(command, **kwargs):
+        return subprocess.run(command, env=apple_environment(kwargs.pop("env", environment)), **kwargs)
+
+    executable = tmp_path / "RecycledViewList"
+    NativePlanBuilder(runner=run).build(
+        plan_path=plan,
+        generated_c=generated,
+        output=executable,
+        cc="/usr/bin/clang",
+        cxx="/usr/bin/clang++",
+    )
+    ran = subprocess.run(
+        [str(executable)],
+        env={**environment, "BTRC_GUI_BACKGROUND": "1"},
+        capture_output=True,
+        text=True,
+        timeout=RUN_TIMEOUT * 4,
+    )
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    passes = [line for line in ran.stdout.splitlines() if line.startswith("PASS: ")]
+    assert passes[1:] == [
+        "PASS: scrolling to the end and back rebinds slots with each row's text",
+        "PASS: VoiceOver is told the table has 100000 rows",
+        "PASS: closing the list unbinds every bound row",
+    ], ran.stdout
