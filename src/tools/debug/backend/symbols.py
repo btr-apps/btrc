@@ -62,7 +62,7 @@ class MethodSymbol:
         try:
             tokens = lexer.tokenize()
             program = Parser(tokens, lexer.doc_comments).parse()
-        except (LexerError, ParseError):
+        except LexerError, ParseError:
             return ()
         starts = []
         ends = {}
@@ -102,7 +102,7 @@ class MethodSymbol:
             if not stat.S_ISREG(info.st_mode) or info.st_size > 4 * 1024 * 1024:
                 return symbol
             methods = cls._index(path, (info.st_ino, info.st_mtime_ns, info.st_size))
-        except (OSError, ValueError, RecursionError, ImportError, SyntaxError):
+        except OSError, ValueError, RecursionError, ImportError, SyntaxError:
             return symbol
         names = {f"{m.owner}.{m.name}" for m in methods if m.first <= line <= m.last and m.matches(symbol)}
         return names.pop() if len(names) == 1 else symbol
